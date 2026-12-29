@@ -148,10 +148,10 @@ fn holds(outer: Rect, inner: Rect) -> bool {
 }
 
 impl HeldNet {
-    /// The held metal that `route` still holds: the wires it covers end to end and the vias it
-    /// has. A hop that was released is not in `route`, so none of its pieces is left.
+    /// The held metal without the hops of `gone`: the held wires that a wire of `gone` lies on
+    /// and the held vias that `gone` has. A hop that lost a wire but kept its vias stays.
     #[must_use]
-    pub(crate) fn restricted_to(&self, route: &RoutedNet) -> HeldNet {
+    pub(crate) fn without(&self, gone: &RoutedNet) -> HeldNet {
         HeldNet {
             net: self.net,
             route: RoutedNet {
@@ -159,14 +159,14 @@ impl HeldNet {
                     .route
                     .wires
                     .iter()
-                    .filter(|h| covered(route, h))
+                    .filter(|h| !gone.wires.iter().any(|w| on_wire(h, w)))
                     .copied()
                     .collect(),
                 vias: self
                     .route
                     .vias
                     .iter()
-                    .filter(|v| route.vias.contains(v))
+                    .filter(|v| !gone.vias.contains(v))
                     .copied()
                     .collect(),
             },

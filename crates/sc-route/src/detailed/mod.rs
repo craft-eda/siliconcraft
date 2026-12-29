@@ -825,69 +825,78 @@ pub(crate) fn route_inner(
 }
 
 /// Settles the holds of an ECO on the tidied routes and gives the held nets (as
-/// `DetailedNet::id`, ascending) whose hold failed, and those whose dead hops were released.
-/// A hold fails when the held metal is not whole, has a hop end that is a stub, floats, or is
-/// bypassed by metal of the net on the layer below that no cut can take out
-/// (`held::HeldNet::state`). A bypass that can be cut is cut: the metal below the hop is taken
-/// out between the ends, or the loop the hop closes is cut where it may (`loops::look`), when
-/// the net stays connected and the hold is whole. A hold that is not whole and holds a hop that
-/// no path between the pins uses, on a loop, is released: the hop goes as a whole and the net
-/// keeps the rest of its hold (`loops::release_dead`); it is no failed hold. Parallel over the
-/// held nets (each found by a search on the ascending ids of the input), the answers in net
-/// order; the new routes are written back serially, in net order. Memory beyond the routes: the
-/// new routes of the nets that have one, until they are written back.
+/// `DetailedNet::id`, ascending) whose hold failed, and the nets that released a dead hop with
+/// the held metal they keep. A hold fails when the held metal is not whole, has a hop end that
+/// is a stub, floats, or is bypassed by metal of the net on the layer below that no cut can
+/// take out (`held::HeldNet::state`). A net with a loop or a hold that is not whole is settled
+/// in steps: the metal below a bypassed hop is cut between its ends; the loop is cut where it
+/// may (`loops::look`); a hop that lies on a loop and that no path between the pins uses is
+/// released as a whole with the metal that hung on it alone, and the loops that are left are
+/// cut (`loops::release_dead`), the other hops of the net stay held and are judged; a hold that
+/// failed gets the plain loop removal, since its caller releases it and the ECO that follows
+/// does not look at a net it does not change. Parallel over the held nets (each found by a
+/// search on the ascending ids of the input), the answers in net order; the new routes are
+/// written back serially, in net order. Memory beyond the routes: the new routes of the nets
+/// that have one, until they are written back.
 fn settle_holds(
     kit: &Kit<'_>,
     input: &DetailedInput,
     tidy: &mut [Vec<(RoutedNet, bool)>],
     terms: &[Vec<Terminal>],
-) -> (Vec<u32>, Vec<u32>) {
-    /// What was found for one held net: the new route, whether the hold failed, whether a hop
-    /// was released.
-    type Found = (Option<(usize, RoutedNet)>, bool, bool);
+) -> (Vec<u32>, Vec<(u32, RoutedNet)>) {
+    /// What was found for one held net: the new route, whether the hold failed, the held metal
+    /// left after a release.
+    type Found = (Option<(usize, RoutedNet)>, bool, Option<RoutedNet>);
     let nets = input.held.nets();
     // One task per held net, reading the routes as they are; the answers come back in net order.
     let judged: Vec<Found> = sc_kernel::map_range(nets.len(), |i| {
         let h = &nets[i];
         let Some(k) = input.net_index(h.net) else {
-            return (None, true, false);
+            return (None, true, None);
         };
         let slot = &tidy[k >> 12][k & 0xfff].0;
         let t = repair::terminals_now(terms, input, k);
         let state = h.state(input, kit, t, slot);
-        if state == held::Hold::Whole {
-            return (None, false, false);
+        if state == held::Hold::Whole && loops::cycles(kit, input, t, slot) == 0 {
+            return (None, false, None);
         }
         if state == held::Hold::Bypassed
             && let Some(cut) = h.cut_between_ends(slot)
             && connected(kit, input, t, &cut)
             && h.state(input, kit, t, &cut) == held::Hold::Whole
         {
-            return (Some((k, cut)), false, false);
+            return (Some((k, cut)), false, None);
         }
         if let loops::Look::Cut(cut) = loops::look(kit, input, t, slot, Some(h))
             && h.state(input, kit, t, &cut.route) == held::Hold::Whole
         {
-            return (Some((k, cut.route)), false, false);
+            return (Some((k, cut.route)), false, None);
         }
         if let Some(rel) = loops::release_dead(kit, input, t, slot, h) {
             let failed = rel.held.state(input, kit, t, &rel.route) != held::Hold::Whole;
-            return (Some((k, rel.route)), failed, true);
+            return (Some((k, rel.route)), failed, Some(rel.held.route));
         }
-        (None, true, false)
+        let failed = state != held::Hold::Whole;
+        let route = if failed && let loops::Look::Cut(cut) = loops::look(kit, input, t, slot, None)
+        {
+            Some((k, cut.route))
+        } else {
+            None
+        };
+        (route, failed, None)
     });
     // The edit of the routes is serial and as long as the new routes (edit-sized).
     let mut open: Vec<u32> = Vec::new();
-    let mut released: Vec<u32> = Vec::new();
-    for (h, (route, failed, rel)) in nets.iter().zip(judged) {
+    let mut released: Vec<(u32, RoutedNet)> = Vec::new();
+    for (h, (route, failed, left)) in nets.iter().zip(judged) {
         if let Some((k, route)) = route {
             tidy[k >> 12][k & 0xfff].0 = route;
         }
         if failed {
             open.push(h.net);
         }
-        if rel {
-            released.push(h.net);
+        if let Some(left) = left {
+            released.push((h.net, left));
         }
     }
     (open, released)

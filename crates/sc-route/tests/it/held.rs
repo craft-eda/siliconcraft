@@ -525,22 +525,170 @@ fn a_dead_hop_that_closes_a_loop_is_released_as_a_whole_and_no_stub_is_left() {
     assert_eq!(independent_cycles(&i, &t, &cheap(8), 0, &m).unwrap(), 1);
     let e = run_eco(&i, &[m]);
     let r = &e.result.routes[0];
-    assert_eq!(e.report.held_released, [0]);
+    assert_eq!(
+        e.report
+            .held_released
+            .iter()
+            .map(|x| x.0)
+            .collect::<Vec<_>>(),
+        [0]
+    );
+    assert_eq!(e.result.loops_left, Vec::<u32>::new());
     assert_eq!(e.report.held_open, Vec::<u32>::new());
     assert_eq!(e.result.opens, Vec::<u32>::new());
     assert_eq!(e.result.loops_left, Vec::<u32>::new());
     // Neither the wire of the hop nor one of its vias is left.
     assert!(!r.wires.iter().any(|w| w.layer == 2), "{r:?}");
     assert!(!r.vias.iter().any(|v| v.via == 1), "{r:?}");
+    // The `m2` wire that bypassed it is a branch that ends in no pin now: it goes too.
+    assert!(!holds_wire(r, &wire(1, pt(X, LOW), pt(X, HIGH))), "{r:?}");
     assert_eq!(independent_cycles(&i, &t, &cheap(8), 0, r).unwrap(), 0);
 }
 
 #[test]
 fn a_hop_that_a_pin_path_needs_is_never_released() {
+    // The pin on the hop wire is reached over the hop: the hop is no dead hop. Its hold fails
+    // (the part of the ring beyond the pin goes with the loop removal the failed hold gets, which
+    // the ECO that follows would not do), the pin stays joined, and no loop is left.
     let (i, m) = dead_hop_net(true);
     let e = run_eco(&i, &[m]);
     let r = &e.result.routes[0];
-    assert_eq!(e.report.held_released, Vec::<u32>::new());
-    assert!(holds_hop(r), "{r:?}");
+    assert_eq!(e.report.held_released, Vec::<(u32, RoutedNet)>::new());
+    assert_eq!(e.report.held_open, [0]);
+    assert!(holds_wire(r, &wire(2, pt(X, LOW), pt(X, 3300))), "{r:?}");
     assert_eq!(e.result.opens, Vec::<u32>::new());
+    assert_eq!(e.result.loops_left, Vec::<u32>::new());
+}
+
+/// A trunk of net 0 on `m3` with the pins at its ends, and the hop of `held_net0` that hangs on
+/// it at (X, LOW) with the `m2` wire it bypasses: the hop is on a loop and no pin path needs it,
+/// and the `m2` wire has no other via.
+fn trunk_with_dead_hop() -> (DetailedInput, RoutedNet) {
+    let mut r = hop();
+    r.wires.push(wire(1, pt(X, LOW), pt(X, HIGH)));
+    r.wires.push(wire(2, pt(500, LOW), pt(2900, LOW)));
+    // A branch that hangs on the far end of the hop and joins no pin.
+    r.wires.push(wire(2, pt(X, HIGH), pt(1900, HIGH)));
+    r.wires.sort_unstable();
+    let n0 = net(0, vec![term(500, LOW, 2), term(2900, LOW, 2)]);
+    let i = DetailedInput {
+        held: held_net0(),
+        ..input(8, vec![n0])
+    };
+    (i, r)
+}
+
+#[test]
+fn the_metal_that_hung_on_a_released_hop_alone_goes_with_it() {
+    let (i, m) = trunk_with_dead_hop();
+    let e = run_eco(&i, &[m]);
+    let r = &e.result.routes[0];
+    let released: Vec<u32> = e.report.held_released.iter().map(|x| x.0).collect();
+    assert_eq!(released, [0]);
+    // The `m2` wire and the branch have no via and no pin once the hop is gone: they go too.
+    assert!(
+        r.wires
+            .iter()
+            .all(|w| w.layer == 2 && w.a.y == LOW && w.b.y == LOW),
+        "{r:?}"
+    );
+    assert!(r.vias.is_empty(), "{r:?}");
+    assert_eq!(e.result.loops_left, Vec::<u32>::new());
+    assert_eq!(e.result.opens, Vec::<u32>::new());
+}
+
+#[test]
+fn a_hop_released_with_a_second_hop_keeps_the_second_one_held_and_judged() {
+    // A second hop on the same net, far from the first, that lost its wire and kept its vias.
+    let (mut i, m) = trunk_with_dead_hop();
+    let second = |at: Point| RoutedVia { via: 1, at };
+    let mut h = held_net0();
+    let mut held = h.nets()[0].clone();
+    held.route.vias.push(second(pt(2500, LOW)));
+    held.route.vias.sort_unstable();
+    h = Held::new(vec![held]);
+    i.held = h;
+    let mut m = m;
+    m.vias.push(second(pt(2500, LOW)));
+    m.vias.sort_unstable();
+    let e = run_eco(&i, &[m]);
+    let kept: Vec<_> = e
+        .report
+        .held_released
+        .iter()
+        .map(|x| x.1.vias.clone())
+        .collect();
+    assert_eq!(kept, [vec![second(pt(2500, LOW))]]);
+}
+
+#[test]
+fn two_held_hops_in_series_on_a_detour_beside_a_direct_wire_leave_no_loop() {
+    let via = |at| RoutedVia { via: 1, at };
+    let (a, d) = (pt(X, 1500), pt(X, 5500));
+    let h1 = wire(2, a, pt(X, 2500));
+    let h2 = wire(2, pt(X, 4500), d);
+    let mut r = RoutedNet {
+        wires: vec![
+            wire(1, pt(X, 500), pt(X, 6500)),
+            h1,
+            wire(2, pt(X, 2500), pt(X, 4500)),
+            h2,
+        ],
+        vias: vec![via(a), via(d)],
+    };
+    r.wires.sort_unstable();
+    r.vias.sort_unstable();
+    let held = Held::new(vec![HeldNet {
+        net: 0,
+        route: RoutedNet {
+            wires: vec![h1, h2],
+            vias: vec![via(a), via(d)],
+        },
+        shapes: Vec::new(),
+    }]);
+    let n0 = net(0, vec![term(X, 500, 1), term(X, 6500, 1)]);
+    let i = DetailedInput {
+        held,
+        ..input(8, vec![n0])
+    };
+    let t = tech(|_| {});
+    assert_eq!(independent_cycles(&i, &t, &cheap(8), 0, &r).unwrap(), 1);
+    let e = run_eco(&i, &[r]);
+    assert_eq!(e.result.loops_left, Vec::<u32>::new());
+    assert_eq!(e.result.opens, Vec::<u32>::new());
+    assert_eq!(
+        independent_cycles(&i, &t, &cheap(8), 0, &e.result.routes[0]).unwrap(),
+        0
+    );
+}
+
+#[test]
+fn a_whole_hold_with_a_detour_on_its_own_layer_beside_it_loses_the_detour() {
+    // The hop is whole and anchored, and an `m3` detour between its ends closes a loop: no
+    // metal on the layer below bypasses the hop, so the hold is whole and the ring stays unless
+    // a whole hold goes through the loop removal too.
+    let jog = [
+        wire(2, pt(X, LOW), pt(1500, LOW)),
+        wire(2, pt(1500, LOW), pt(1500, HIGH)),
+        wire(2, pt(1500, HIGH), pt(X, HIGH)),
+    ];
+    let mut r = hop();
+    r.wires.extend(jog);
+    r.wires.push(wire(1, pt(X, 500), pt(X, LOW)));
+    r.wires.push(wire(1, pt(X, HIGH), pt(X, 6500)));
+    r.wires.sort_unstable();
+    r.vias.sort_unstable();
+    let n0 = net(0, vec![term(X, 500, 1), term(X, 6500, 1)]);
+    let i = DetailedInput {
+        held: held_net0(),
+        ..input(8, vec![n0])
+    };
+    let t = tech(|_| {});
+    assert_eq!(independent_cycles(&i, &t, &cheap(8), 0, &r).unwrap(), 1);
+    let e = run_eco(&i, &[r]);
+    let out = &e.result.routes[0];
+    assert!(holds_hop(out), "{out:?}");
+    assert!(!holds_wire(out, &jog[1]), "{out:?}");
+    assert_eq!(e.report.held_open, Vec::<u32>::new());
+    assert_eq!(e.result.loops_left, Vec::<u32>::new());
 }

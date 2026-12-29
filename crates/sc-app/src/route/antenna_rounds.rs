@@ -440,9 +440,10 @@ pub struct EcoFigures {
     pub violations: u64,
     /// The nets (rows, ascending) whose held hops are open or in violation after the run.
     pub failed: Vec<u32>,
-    /// The nets (rows, ascending) whose dead hop on a loop the run released: the hop is gone from
-    /// the wiring and the net leaves the held set, with no run after it.
-    pub released: Vec<u32>,
+    /// The hops the nets keep that released a dead hop on a loop in the run: the hop is gone from
+    /// the wiring and from the held set, with no run after it; the other hops of the net stay
+    /// held and are judged.
+    pub released: Vec<HeldHops>,
 }
 
 /// One run of the ECO of a round: the count of rule violations the design may keep and the hops
@@ -509,15 +510,18 @@ fn eco_passes(
         let e = eco(ctx, rules, hops)?;
         total += e.rerouted;
         let figures = (e.violations, e.opens, total);
-        // A dead hop the run took out leaves the held set; it asks for no run.
-        let gone: Vec<u32> = e
-            .released
-            .iter()
-            .copied()
-            .filter(|n| hops.iter().any(|h| h.net == *n))
-            .collect();
-        hops.retain(|h| !gone.contains(&h.net));
-        dropped.extend(&gone);
+        // A dead hop the run took out leaves the held set; it asks for no run. The other hops
+        // of its net stay held and are judged with the failed holds below.
+        for left in &e.released {
+            if let Some(at) = hops.iter().position(|h| h.net == left.net) {
+                dropped.push(left.net);
+                if left.wires.is_empty() && left.vias.is_empty() {
+                    hops.remove(at);
+                } else {
+                    hops[at] = left.clone();
+                }
+            }
+        }
         let (new, old): (Vec<u32>, Vec<u32>) = e
             .failed
             .iter()
@@ -1235,8 +1239,13 @@ mod tests {
     fn a_dead_hop_the_eco_released_leaves_the_held_set_and_asks_for_no_run() {
         // Net 2 had a dead hop on a loop and the run took it out: it is released and noted, the
         // others stay held, and no second run follows.
+        let gone = |net| HeldHops {
+            net,
+            wires: Vec::new(),
+            vias: Vec::new(),
+        };
         let (held, ran, left) = passes(&[1, 2, 3], &[2], |_, _| EcoFigures {
-            released: vec![2],
+            released: vec![gone(2)],
             ..EcoFigures::default()
         });
         assert_eq!(held, [vec![1, 2, 3]], "{held:?}");
@@ -1244,6 +1253,57 @@ mod tests {
             (ran.released, ran.unresolved, left),
             (vec![2], false, vec![1, 3])
         );
+    }
+
+    #[test]
+    fn a_net_that_released_a_dead_hop_keeps_its_other_hops_held_and_judged() {
+        // Net 2 released one hop and keeps another, which fails in the same run: the net stays
+        // held with the hop it keeps, and the failed hold is released with a run after it.
+        let via = |x| sc_route::antenna::NewVia {
+            lib: 0,
+            at: sc_core::geom::Point { x, y: 0 },
+            shapes: Vec::new(),
+        };
+        let both = HeldHops {
+            net: 2,
+            wires: Vec::new(),
+            vias: vec![via(1), via(2)],
+        };
+        let kept = HeldHops {
+            vias: vec![via(2)],
+            ..both.clone()
+        };
+        let mut ctx = sc_kernel::Ctx::new(sc_db::Db::new());
+        let mut hops = vec![both];
+        let mut seen: Vec<Vec<HeldHops>> = Vec::new();
+        let ran = eco_passes(
+            &mut ctx,
+            &mut |_, _, h| {
+                seen.push(h.to_vec());
+                Ok(if seen.len() == 1 {
+                    EcoFigures {
+                        released: vec![kept.clone()],
+                        failed: vec![2],
+                        ..EcoFigures::default()
+                    }
+                } else {
+                    EcoFigures::default()
+                })
+            },
+            0,
+            &mut hops,
+            &[2],
+        )
+        .unwrap();
+        assert_eq!(
+            seen.len(),
+            2,
+            "the failed hold of the kept hop asks for a run"
+        );
+        // The failed hold of the hop it kept is released in turn: the run after holds nothing.
+        assert_eq!(seen[1], Vec::<HeldHops>::new());
+        assert_eq!((ran.released, ran.unresolved), (vec![2], false));
+        assert_eq!(hops, Vec::<HeldHops>::new());
     }
 
     #[test]

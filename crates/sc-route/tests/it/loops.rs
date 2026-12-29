@@ -397,10 +397,10 @@ impl Rng {
     }
 }
 
-/// The points of `r` that are joined, as the pins see them: wire ends and via origins on their
-/// layers (every wire of the generator runs between two neighbouring points), `m2` and `m3`
-/// for the via 1 and `m1` and `m2` for the via 0.
-fn joined_pins(r: &RoutedNet, pins: &[Terminal]) -> bool {
+/// The parts of `r` that the wire ends, the via origins and the pins join: wires join their two
+/// ends, a via joins its two layers (`m1` and `m2` for the via 0, `m2` and `m3` for the via 1),
+/// and a pin on a wire joins it. The parts are the keys of a union of (layer, x, y).
+fn parts(r: &RoutedNet, pins: &[Terminal]) -> (sc_core::dsu::Dsu, Vec<usize>, Vec<usize>) {
     use std::collections::BTreeMap;
     let mut id: BTreeMap<(u8, i32, i32), usize> = BTreeMap::new();
     let mut key = |l: u8, x: i32, y: i32| {
@@ -408,28 +408,66 @@ fn joined_pins(r: &RoutedNet, pins: &[Terminal]) -> bool {
         *id.entry((l, x, y)).or_insert(n)
     };
     let mut edges: Vec<(usize, usize)> = Vec::new();
+    let mut wire_keys: Vec<usize> = Vec::new();
     for w in &r.wires {
-        edges.push((key(w.layer, w.a.x, w.a.y), key(w.layer, w.b.x, w.b.y)));
+        let a = key(w.layer, w.a.x, w.a.y);
+        edges.push((a, key(w.layer, w.b.x, w.b.y)));
+        wire_keys.push(a);
     }
+    let mut via_keys: Vec<usize> = Vec::new();
     for v in &r.vias {
         let (lo, hi) = if v.via == 0 { (0, 1) } else { (1, 2) };
-        edges.push((key(lo, v.at.x, v.at.y), key(hi, v.at.x, v.at.y)));
+        let a = key(lo, v.at.x, v.at.y);
+        edges.push((a, key(hi, v.at.x, v.at.y)));
+        via_keys.push(a);
     }
     let ps: Vec<usize> = pins.iter().map(|t| key(t.layer, t.at.x, t.at.y)).collect();
+    // A pin on a wire joins the wire.
+    for (t, &p) in pins.iter().zip(&ps) {
+        for (w, &a) in r.wires.iter().zip(&wire_keys) {
+            let inside = w.layer == t.layer
+                && w.a.x.min(w.b.x) <= t.at.x
+                && t.at.x <= w.a.x.max(w.b.x)
+                && w.a.y.min(w.b.y) <= t.at.y
+                && t.at.y <= w.a.y.max(w.b.y);
+            if inside {
+                edges.push((p, a));
+            }
+        }
+    }
     let mut uf = sc_core::dsu::Dsu::new(id.len());
     for (a, b) in edges {
         uf.union(a as u32, b as u32);
     }
+    (uf, ps, wire_keys.into_iter().chain(via_keys).collect())
+}
+
+/// True when the pins of `r` are in one part.
+fn joined_pins(r: &RoutedNet, pins: &[Terminal]) -> bool {
+    let (mut uf, ps, _) = parts(r, pins);
     ps.iter()
         .all(|&p| uf.find(p as u32) == uf.find(ps[0] as u32))
 }
 
-/// A random net on a 4 by 4 lattice (`m1` along x, `m2` along y, vias 0 between them), with a
-/// hop on a random vertical edge (an `m3` wire and two vias 1) that is held, and 2 to 4 pins.
+/// The wires and vias of `r` that the pins do not reach.
+fn floating(r: &RoutedNet, pins: &[Terminal]) -> usize {
+    let (mut uf, ps, objects) = parts(r, pins);
+    let root = uf.find(ps[0] as u32);
+    objects
+        .into_iter()
+        .filter(|&o| uf.find(o as u32) != root)
+        .count()
+}
+
+/// A random net on a 4 by 4 lattice (`m1` along x, `m2` along y, vias 0 between them) with 1 to 3
+/// held hops on random vertical edges (an `m3` wire and two vias 1 each), other `m3` metal (random
+/// edges along x, with vias 1 at some ends), and 2 to 4 pins, at nodes or inside wires.
 fn random_net(rng: &mut Rng) -> Option<(Vec<Terminal>, RoutedNet, RoutedNet)> {
     let at = |k: u64| 500 + 1000 * k as i32;
+    let pt = |x: u64, y: u64| Point { x: at(x), y: at(y) };
     let mut r = RoutedNet::default();
     let mut touched: Vec<(u8, i32, i32)> = Vec::new();
+    let mut vertical: Vec<(u64, u64)> = Vec::new();
     for x in 0..4 {
         for y in 0..4 {
             if x < 3 && rng.chance(60) {
@@ -441,44 +479,69 @@ fn random_net(rng: &mut Rng) -> Option<(Vec<Terminal>, RoutedNet, RoutedNet)> {
                 r.wires.push(w(1, (at(x), at(y)), (at(x), at(y + 1))));
                 touched.push((1, at(x), at(y)));
                 touched.push((1, at(x), at(y + 1)));
+                vertical.push((x, y));
+            }
+            // Other metal on `m3`, with vias 1 at a vertical wire of `m2`.
+            if x < 3 && rng.chance(25) {
+                r.wires.push(w(2, (at(x), at(y)), (at(x + 1), at(y))));
+                for k in [x, x + 1] {
+                    if rng.chance(60) {
+                        r.vias.push(RoutedVia {
+                            via: 1,
+                            at: pt(k, y),
+                        });
+                    }
+                }
             }
         }
     }
     for x in 0..4 {
         for y in 0..4 {
-            let p = (at(x), at(y));
-            if touched.contains(&(0, p.0, p.1))
-                && touched.contains(&(1, p.0, p.1))
+            let p = pt(x, y);
+            if touched.contains(&(0, p.x, p.y))
+                && touched.contains(&(1, p.x, p.y))
                 && rng.chance(85)
             {
-                r.vias.push(RoutedVia {
-                    via: 0,
-                    at: Point { x: p.0, y: p.1 },
-                });
+                r.vias.push(RoutedVia { via: 0, at: p });
             }
         }
     }
-    let vertical: Vec<RoutedWire> = r.wires.iter().filter(|w| w.layer == 1).copied().collect();
     if vertical.is_empty() {
         return None;
     }
-    let v = vertical[rng.below(vertical.len() as u64) as usize];
-    let mut hop = RoutedNet {
-        wires: vec![RoutedWire {
-            layer: 2,
-            a: v.a,
-            b: v.b,
-        }],
-        vias: vec![RoutedVia { via: 1, at: v.a }, RoutedVia { via: 1, at: v.b }],
-    };
-    r.wires.extend(hop.wires.iter().copied());
-    r.vias.extend(hop.vias.iter().copied());
-    let pool: Vec<(u8, i32, i32)> = touched
+    let mut hops = RoutedNet::default();
+    for _ in 0..=rng.below(3) {
+        let (x, y) = vertical[rng.below(vertical.len() as u64) as usize];
+        let (a, b) = (pt(x, y), pt(x, y + 1));
+        let wire = RoutedWire { layer: 2, a, b };
+        // Hops that meet at a point are one hop for the release: the generator keeps them apart.
+        if hops
+            .wires
+            .iter()
+            .any(|h| [h.a, h.b].iter().any(|p| *p == a || *p == b))
+        {
+            continue;
+        }
+        hops.wires.push(wire);
+        hops.vias.push(RoutedVia { via: 1, at: a });
+        hops.vias.push(RoutedVia { via: 1, at: b });
+    }
+    r.wires.extend(hops.wires.iter().copied());
+    r.vias.extend(hops.vias.iter().copied());
+    // Nodes and middles of the wires of `m1` and `m2`.
+    let mut pool: Vec<(u8, i32, i32)> = touched
         .iter()
         .copied()
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();
+    for wire in r.wires.iter().filter(|x| x.layer < 2) {
+        pool.push((
+            wire.layer,
+            i32::midpoint(wire.a.x, wire.b.x),
+            i32::midpoint(wire.a.y, wire.b.y),
+        ));
+    }
     let n = 2 + rng.below(3) as usize;
     let pins: Vec<Terminal> = (0..n)
         .map(|_| {
@@ -492,10 +555,11 @@ fn random_net(rng: &mut Rng) -> Option<(Vec<Terminal>, RoutedNet, RoutedNet)> {
     if seen.len() < 2 {
         return None;
     }
-    let r = sorted(r);
-    hop = sorted(hop);
-    // Only nets the pins of which the metal joins start the property.
-    joined_pins(&r, &pins).then_some((pins, r, hop))
+    let (mut r, hops) = (sorted(r), sorted(hops));
+    r.wires.dedup();
+    r.vias.dedup();
+    // Only nets the metal of which joins the pins start the property.
+    joined_pins(&r, &pins).then_some((pins, r, hops))
 }
 
 fn cycles_of(t: &[Terminal], r: &RoutedNet) -> u32 {
@@ -504,66 +568,103 @@ fn cycles_of(t: &[Terminal], r: &RoutedNet) -> u32 {
 }
 
 #[test]
-fn after_the_removal_the_pins_stay_joined_no_loop_is_left_and_a_needed_hop_is_never_lost() {
+fn after_the_settling_the_pins_stay_joined_no_loop_floats_or_stays_and_a_needed_hop_is_kept() {
     use sc_route::detailed::without_dead_hops;
-    let (mut ran, mut looped, mut released) = (0, 0, 0);
+    let (mut ran, mut looped, mut released, mut clean) = (0, 0, 0, 0);
     let mut rng = Rng(7);
-    for _ in 0..600 {
-        let Some((t, r, hop)) = random_net(&mut rng) else {
+    for _ in 0..1500 {
+        let Some((t, r, hops)) = random_net(&mut rng) else {
             continue;
         };
         ran += 1;
-        let i = hop_input(t.clone(), Some(hop.clone()));
+        let i = hop_input(t.clone(), Some(hops.clone()));
         let tech = tech(|_| {});
         let o = options();
         let before = cycles_of(&t, &r);
-        // The loop removal, with the hop held.
-        let out = without_loops(&i, &tech, &o, 0, &r).unwrap();
-        assert!(joined_pins(&out, &t), "pins lost: {r:?} -> {out:?}");
-        let after = cycles_of(&t, &out);
-        if out != r {
-            assert!(after < before, "no loop was cut: {r:?} -> {out:?}");
-            assert!(
-                hop.wires.iter().all(|x| out.wires.contains(x))
-                    && hop.vias.iter().all(|x| out.vias.contains(x)),
-                "the removal took a held hop: {r:?} -> {out:?}"
-            );
-        }
         looped += u32::from(before > 0);
-        // The release of the hops that no path uses.
-        let without_hop = RoutedNet {
-            wires: r
-                .wires
-                .iter()
-                .filter(|x| !hop.wires.contains(x))
-                .copied()
-                .collect(),
-            vias: r
-                .vias
-                .iter()
-                .filter(|x| !hop.vias.contains(x))
-                .copied()
-                .collect(),
-        };
-        let needed = !joined_pins(&without_hop, &t);
-        if let Some(out) = without_dead_hops(&i, &tech, &o, 0, &r).unwrap() {
-            {
-                released += 1;
-                assert!(!needed, "a needed hop was released: {r:?}");
-                assert!(before > 0, "a hop that closes no loop was released");
-                assert!(joined_pins(&out, &t), "pins lost: {r:?} -> {out:?}");
+        // The loop removal with the hops held, then the release of the dead ones.
+        let mut out = without_loops(&i, &tech, &o, 0, &r).unwrap();
+        assert!(joined_pins(&out, &t), "pins lost: {r:?} -> {out:?}");
+        assert!(
+            hops.wires.iter().all(|x| out.wires.contains(x))
+                && hops.vias.iter().all(|x| out.vias.contains(x)),
+            "the removal took a held hop: {r:?} -> {out:?}"
+        );
+        if cycles_of(&t, &out) > 0
+            && let Some(x) = without_dead_hops(&i, &tech, &o, 0, &out).unwrap()
+        {
+            released += 1;
+            out = x;
+        }
+        assert!(joined_pins(&out, &t), "pins lost: {r:?} -> {out:?}");
+        assert_eq!(cycles_of(&t, &out), 0, "a loop is left: {r:?} -> {out:?}");
+        // A hop is whole or released; a released hop leaves a via only when a pin path needs it,
+        // and a hop that a pin path needs is whole.
+        for wire in &hops.wires {
+            let pieces = [
+                RoutedVia { via: 1, at: wire.a },
+                RoutedVia { via: 1, at: wire.b },
+            ];
+            let wire_here = out.wires.contains(wire);
+            if wire_here {
                 assert!(
-                    !out.wires.iter().any(|x| hop.wires.contains(x))
-                        && !out.vias.iter().any(|x| hop.vias.contains(x)),
+                    pieces.iter().all(|x| out.vias.contains(x)),
                     "half a hop is left: {r:?} -> {out:?}"
                 );
-                assert!(cycles_of(&t, &out) < before);
+            }
+            for via in pieces.iter().filter(|x| !wire_here && out.vias.contains(x)) {
+                let without = RoutedNet {
+                    wires: out.wires.clone(),
+                    vias: out.vias.iter().filter(|x| *x != via).copied().collect(),
+                };
+                assert!(
+                    !joined_pins(&without, &t),
+                    "a via of a released hop is left for nothing: {r:?} -> {out:?}"
+                );
+            }
+            let without = RoutedNet {
+                wires: r.wires.iter().filter(|x| *x != wire).copied().collect(),
+                vias: r.vias.clone(),
+            };
+            if !joined_pins(&without, &t) {
+                assert!(wire_here, "a needed hop is gone: {r:?} -> {out:?}");
             }
         }
+        // Metal that no pin reaches comes from nowhere: a net that had none has none.
+        if floating(&r, &t) == 0 {
+            clean += 1;
+            assert_eq!(floating(&out, &t), 0, "metal floats: {r:?} -> {out:?}");
+        }
     }
-    // The generator reaches nets with loops and dead hops.
+    // The generator reaches nets with loops, dead hops and no floating metal.
     assert!(
-        ran > 100 && looped > 20 && released > 3,
-        "{ran} {looped} {released}"
+        ran > 300 && looped > 100 && released > 10 && clean > 100,
+        "{ran} {looped} {released} {clean}"
+    );
+}
+
+#[test]
+fn a_pin_that_touches_a_wire_off_its_centre_line_is_a_node_of_the_wire() {
+    // The pin lies 40 beside the straight wire, inside its metal (half a width is 50): it joins
+    // the wire at the nearest point, and the rectangle of wires is the loop.
+    let direct = w(0, (500, 500), (1500, 500));
+    let r = sorted(RoutedNet {
+        wires: vec![
+            direct,
+            w(0, (500, 500), (500, 900)),
+            w(0, (500, 900), (1500, 900)),
+            w(0, (1500, 500), (1500, 900)),
+        ],
+        vias: vec![],
+    });
+    let t = vec![term(500, 500, 0), term(1000, 540, 0), term(1500, 500, 0)];
+    let (before, out, after) = run(t, &r);
+    assert_eq!((before, after), (1, 0));
+    assert_eq!(
+        out.wires,
+        vec![
+            w(0, (500, 500), (1000, 500)),
+            w(0, (1000, 500), (1500, 500))
+        ]
     );
 }

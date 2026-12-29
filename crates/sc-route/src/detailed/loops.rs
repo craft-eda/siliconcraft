@@ -19,16 +19,19 @@
 //!   its nodes, so the pieces that stay are exact and none is shrunk.
 //! - The reference knows no held metal. Here the search steps over the objects of a held hop at
 //!   no cost, so a ring through a hop keeps the hop and loses the piece that bypasses it.
-//!   A hop that lies on a loop and that no path between the pins uses is released as a whole
-//!   (`release_dead`, called when the ECO settles its holds).
+//!   A hop that lies on a loop and that no path between the pins uses is released as a whole,
+//!   with the metal that hung on it alone (`release_dead`, called when the ECO settles its
+//!   holds); a via of it that other metal needs stays.
 //!
 //! A net whose pins the graph does not join in one part, or that the shapes do not join, is left
 //! as it is (`Look::Skipped`); so is a net whose removal would open it by the shapes. A pin on
-//! the metal of its layer is a node of the wire that runs through it (`canonical`).
+//! the metal of its layer is a node of the wire that touches it: the wire is cut at the point of
+//! its centre line nearest to the pin (`Snap`, `canonical`).
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
+use super::held::HeldNet;
 use super::{
     DetailedInput, Kit, RoutedNet, RoutedVia, RoutedWire, Terminal, connected, split_at_junctions,
 };
@@ -78,14 +81,88 @@ pub(super) fn canonical(
     }
     r.vias.sort_unstable();
     r.vias.dedup();
-    // A pin on the metal of its layer joins the wire that runs through it: the wire is cut there.
+    // A pin on the metal of its layer joins the wire it touches: the wire is cut at the point of
+    // the wire that is nearest to the pin.
+    let snap = Snap::new(&r.wires);
     let pins: Vec<(u8, Point)> = terminals
         .iter()
         .filter(|t| t.via.is_none())
-        .map(|t| (t.layer, t.at))
+        .map(|t| (t.layer, snap.point(kit, t)))
         .collect();
     split_at_junctions(kit, input, &mut r, &pins);
     r
+}
+
+/// The wires of a route by layer and line, to find the wire a pin touches.
+struct Snap {
+    /// (layer, y, low x, high x) of the wires along x, sorted.
+    hor: Vec<(u8, i32, i32, i32)>,
+    /// (layer, x, low y, high y) of the wires along y, sorted.
+    ver: Vec<(u8, i32, i32, i32)>,
+}
+
+impl Snap {
+    fn new(wires: &[RoutedWire]) -> Snap {
+        let mut hor = Vec::new();
+        let mut ver = Vec::new();
+        for w in wires {
+            if w.a.y == w.b.y {
+                hor.push((w.layer, w.a.y, w.a.x.min(w.b.x), w.a.x.max(w.b.x)));
+            } else if w.a.x == w.b.x {
+                ver.push((w.layer, w.a.x, w.a.y.min(w.b.y), w.a.y.max(w.b.y)));
+            }
+        }
+        hor.sort_unstable();
+        ver.sort_unstable();
+        Snap { hor, ver }
+    }
+
+    /// The point of the metal where pin `t` meets it: the pin itself when it is on a centre
+    /// line, else the nearest point of the wire that its metal (half a width around the wire)
+    /// holds; the pin when no wire touches it. Ties go to the first wire in sorted order.
+    fn point(&self, kit: &Kit<'_>, t: &Terminal) -> Point {
+        let Some(info) = kit.layers.get(usize::from(t.layer)) else {
+            return t.at;
+        };
+        let hw = info.width / 2;
+        let mut best: Option<(i32, Point)> = None;
+        let mut consider = |dist: i32, p: Point| {
+            if best.is_none_or(|b| dist < b.0) {
+                best = Some((dist, p));
+            }
+        };
+        let from = self
+            .hor
+            .partition_point(|e| (e.0, e.1) < (t.layer, t.at.y - hw));
+        for e in self.hor[from..]
+            .iter()
+            .take_while(|e| e.0 == t.layer && e.1 <= t.at.y + hw)
+        {
+            if e.2 - hw <= t.at.x && t.at.x <= e.3 + hw {
+                let x = t.at.x.clamp(e.2, e.3);
+                consider(
+                    (t.at.x - x).abs() + (t.at.y - e.1).abs(),
+                    Point { x, y: e.1 },
+                );
+            }
+        }
+        let from = self
+            .ver
+            .partition_point(|e| (e.0, e.1) < (t.layer, t.at.x - hw));
+        for e in self.ver[from..]
+            .iter()
+            .take_while(|e| e.0 == t.layer && e.1 <= t.at.x + hw)
+        {
+            if e.2 - hw <= t.at.y && t.at.y <= e.3 + hw {
+                let y = t.at.y.clamp(e.2, e.3);
+                consider(
+                    (t.at.y - y).abs() + (t.at.x - e.1).abs(),
+                    Point { x: e.1, y },
+                );
+            }
+        }
+        best.map_or(t.at, |b| b.1)
+    }
 }
 
 /// The wires with the ones that lie on one line and overlap (more than touch) made one.
@@ -172,9 +249,17 @@ impl Graph {
                 e[1] = kid;
             }
         }
+        let snap = Snap::new(&r.wires);
         let pins = terminals
             .iter()
-            .map(|t| id((t.layer, t.at.x, t.at.y)))
+            .map(|t| {
+                let at = if t.via.is_none() {
+                    snap.point(kit, t)
+                } else {
+                    t.at
+                };
+                id((t.layer, at.x, at.y))
+            })
             .collect();
         Graph {
             n_wires,
@@ -182,6 +267,25 @@ impl Graph {
             n_keys: keys.len(),
             pins,
         }
+    }
+
+    /// True when the pins are in one part of the graph of the objects `skip` does not select.
+    fn pins_joined(&self, skip: &dyn Fn(usize) -> bool) -> bool {
+        let mut uf = Dsu::new(self.n_keys);
+        for o in 0..self.ends.len() {
+            if skip(o) {
+                continue;
+            }
+            if let Some((a, b)) = self.edge(o) {
+                uf.union(a, b);
+            }
+        }
+        let first = self.pins.first().copied().flatten();
+        first.is_some()
+            && self.pins.iter().all(|p| match (p, first) {
+                (Some(p), Some(f)) => uf.find(*p) == uf.find(f),
+                _ => false,
+            })
     }
 
     /// The edges: the objects with two different keys.
@@ -403,107 +507,120 @@ pub(super) fn cycles(
     Graph::new(kit, input, terminals, &c).cycles(&|_| true)
 }
 
+/// A net as the check reads it: its canonical metal, the graph of it, and the metal held.
+struct View<'a> {
+    c: RoutedNet,
+    g: Graph,
+    terminals: &'a [Terminal],
+    held: Option<&'a HeldNet>,
+}
+
+impl<'a> View<'a> {
+    fn new(
+        kit: &Kit<'_>,
+        input: &DetailedInput,
+        terminals: &'a [Terminal],
+        r: &RoutedNet,
+        held: Option<&'a HeldNet>,
+    ) -> View<'a> {
+        let c = canonical(kit, input, terminals, r);
+        let g = Graph::new(kit, input, terminals, &c);
+        View {
+            c,
+            g,
+            terminals,
+            held,
+        }
+    }
+
+    /// True when object `o` is held metal.
+    fn is_held(&self, o: usize) -> bool {
+        self.held.is_some_and(|h| {
+            if o < self.g.n_wires {
+                h.wire(&self.c.wires[o])
+            } else {
+                h.via(&self.c.vias[o - self.g.n_wires])
+            }
+        })
+    }
+
+    /// True when object `o` is the access via of a pin.
+    fn is_access(&self, o: usize) -> bool {
+        o >= self.g.n_wires && {
+            let v = &self.c.vias[o - self.g.n_wires];
+            self.terminals
+                .iter()
+                .any(|t| t.via == Some(v.via) && t.at == v.at)
+        }
+    }
+
+    /// The metal of the objects `keep` selects.
+    fn route_of(&self, keep: &dyn Fn(usize) -> bool) -> RoutedNet {
+        let n_wires = self.g.n_wires;
+        RoutedNet {
+            wires: (0..n_wires)
+                .filter(|&o| keep(o))
+                .map(|o| self.c.wires[o])
+                .collect(),
+            vias: (n_wires..self.g.ends.len())
+                .filter(|&o| keep(o))
+                .map(|o| self.c.vias[o - n_wires])
+                .collect(),
+        }
+    }
+}
+
 /// The loops of `r`, the route of one net as the repair holds it, and the metal without them.
-#[allow(
-    clippy::many_single_char_names,
-    reason = "the route, its canonical form, the graph and its objects"
-)]
 pub(super) fn look(
     kit: &Kit<'_>,
     input: &DetailedInput,
     terminals: &[Terminal],
     r: &RoutedNet,
-    held: Option<&super::held::HeldNet>,
+    held: Option<&HeldNet>,
 ) -> Look {
-    let c = canonical(kit, input, terminals, r);
-    let g = Graph::new(kit, input, terminals, &c);
+    let v = View::new(kit, input, terminals, r, held);
+    let g = &v.g;
     let before = g.cycles(&|_| true);
     if before == 0 {
         return Look::Clean;
     }
     // The graph must join the pins in one part, and the shapes too.
-    let all = g.reached(&|_| true);
-    let pins_joined = {
-        // Every pin key is reached from the first pin: the objects at the pin keys are reached,
-        // and the keys of the pins are in one part.
-        let mut uf = Dsu::new(g.n_keys);
-        for o in 0..g.ends.len() {
-            if let Some((a, b)) = g.edge(o) {
-                uf.union(a, b);
-            }
-        }
-        let first = g.pins.first().copied().flatten();
-        first.is_some()
-            && g.pins.iter().all(|p| match (p, first) {
-                (Some(p), Some(f)) => uf.find(*p) == uf.find(f),
-                _ => false,
-            })
-    };
-    if !pins_joined || terminals.len() < 2 || !connected(kit, input, terminals, &c) {
+    if !g.pins_joined(&|_| false) || terminals.len() < 2 || !connected(kit, input, terminals, &v.c)
+    {
         return Look::Skipped;
     }
-    let n_wires = g.n_wires;
-    let is_access = |o: usize| -> bool {
-        o >= n_wires
-            && terminals
-                .iter()
-                .any(|t| t.via == Some(c.vias[o - n_wires].via) && t.at == c.vias[o - n_wires].at)
-    };
     // Held metal stays: it is never cut, and a cut that would leave a piece of it with no way
-    // to the pins (a stub, whose lone pad breaks the minimum area) is not made.
-    let is_held = |o: usize| {
-        held.is_some_and(|h| {
-            if o < n_wires {
-                h.wire(&c.wires[o])
-            } else {
-                h.via(&c.vias[o - n_wires])
-            }
-        })
-    };
-    // The search prefers held metal: a ring through a held hop keeps the hop and loses the piece
-    // that bypasses it.
-    let free: Vec<bool> = (0..g.ends.len()).map(is_held).collect();
+    // to the pins (a stub, whose lone pad breaks the minimum area) is not made. The search
+    // prefers it: a ring through a held hop keeps the hop and loses the piece that bypasses it.
+    let n = g.ends.len();
+    let free: Vec<bool> = (0..n).map(|o| v.is_held(o)).collect();
     let Some(visited) = g.visited(&free) else {
         return Look::Skipped;
     };
     let on_cycle = g.on_cycle();
-    let gone: Vec<bool> = (0..g.ends.len())
-        .map(|o| !visited[o] && on_cycle[o] && !is_access(o) && !is_held(o))
+    let gone: Vec<bool> = (0..n)
+        .map(|o| !visited[o] && on_cycle[o] && !v.is_access(o) && !free[o])
         .collect();
     if !gone.iter().any(|&x| x) {
         return Look::Clean;
     }
     // A branch the loop was its way to the pins is cut off with it.
+    let all = g.reached(&|_| true);
     let after = g.reached(&|o| !gone[o]);
-    if held.is_some() && (0..g.ends.len()).any(|o| is_held(o) && all[o] && !after[o]) {
+    if held.is_some() && (0..n).any(|o| free[o] && all[o] && !after[o]) {
         return Look::Skipped;
     }
     let drop = |o: usize| gone[o] || (all[o] && !after[o]);
-    let kept: Vec<usize> = (0..g.ends.len()).filter(|&o| !drop(o)).collect();
-    let route = RoutedNet {
-        wires: kept
-            .iter()
-            .filter(|&&o| o < n_wires)
-            .map(|&o| c.wires[o])
-            .collect(),
-        vias: kept
-            .iter()
-            .filter(|&&o| o >= n_wires)
-            .map(|&o| c.vias[o - n_wires])
-            .collect(),
-    };
+    let route = v.route_of(&|o| !drop(o));
     if !connected(kit, input, terminals, &route) {
         return Look::Skipped;
     }
     // A cut that takes the metal under an end of a held hop leaves the hop a stub.
-    if let Some(h) = held {
-        let whole = RoutedNet {
-            wires: c.wires.clone(),
-            vias: c.vias.clone(),
-        };
-        if h.anchored(input, kit, terminals, &whole) && !h.anchored(input, kit, terminals, &route) {
-            return Look::Skipped;
-        }
+    if let Some(h) = held
+        && h.anchored(input, kit, terminals, &v.c)
+        && !h.anchored(input, kit, terminals, &route)
+    {
+        return Look::Skipped;
     }
     let cycles_after = g.cycles(&|o| !drop(o));
     Look::Cut(Cut {
@@ -515,60 +632,28 @@ pub(super) fn look(
 /// A net after the release of its dead hops.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Released {
-    /// The metal without the dead hops and without the loops that were left (canonical form).
+    /// The metal without the dead hops, the metal that hung on them alone and the loops that
+    /// were left (canonical form).
     pub route: RoutedNet,
+    /// The metal of the hops released.
+    pub hops: RoutedNet,
     /// The held metal that is left.
-    pub held: super::held::HeldNet,
+    pub held: HeldNet,
 }
 
-/// Releases the held hops of `r` that no path between the pins uses and that lie on a loop. A
-/// hop is the held objects that meet at their points; it is dead when all the pins are joined
-/// without it, in the graph and by the shapes. A dead hop goes as a whole, never in part: its
-/// wires and vias are taken out, and the loops that are left are cut as `look` does. A hop that
-/// a pin path needs, or that closes no loop, stays. `None` when no hop is released.
-#[allow(
-    clippy::many_single_char_names,
-    reason = "the route, its canonical form, the graph and its objects"
-)]
-pub(super) fn release_dead(
-    kit: &Kit<'_>,
-    input: &DetailedInput,
-    terminals: &[Terminal],
-    r: &RoutedNet,
-    held: &super::held::HeldNet,
-) -> Option<Released> {
-    if terminals.len() < 2 {
-        return None;
-    }
-    let c = canonical(kit, input, terminals, r);
-    let g = Graph::new(kit, input, terminals, &c);
-    if g.cycles(&|_| true) == 0 {
-        return None;
-    }
-    let n_wires = g.n_wires;
-    let is_held = |o: usize| {
-        if o < n_wires {
-            held.wire(&c.wires[o])
-        } else {
-            held.via(&c.vias[o - n_wires])
-        }
-    };
-    let is_access = |o: usize| {
-        o >= n_wires
-            && terminals
-                .iter()
-                .any(|t| t.via == Some(c.vias[o - n_wires].via) && t.at == c.vias[o - n_wires].at)
-    };
-    let on_cycle = g.on_cycle();
-    // The hops: held objects that share a point.
+/// The dead hops of a net: per object whether it goes (the wires of a dead hop and the vias of it
+/// that no other metal of the net needs) and whether it belongs to a dead hop. A hop is the held
+/// objects that meet at a point. It is dead when it lies on a loop and the pins are joined
+/// without its wires, in the graph; a hop with an access via is never dead. `None` when no hop
+/// is dead.
+fn dead_hops(v: &View<'_>) -> Option<(Vec<bool>, Vec<bool>)> {
+    let g = &v.g;
     let n = g.ends.len();
+    let on_cycle = g.on_cycle();
     let mut hop = Dsu::new(n);
     let mut first_at: Vec<u32> = vec![u32::MAX; g.n_keys];
-    for o in (0..n).filter(|&o| is_held(o)) {
-        for &k in &g.ends[o] {
-            if k == u32::MAX {
-                continue;
-            }
+    for o in (0..n).filter(|&o| v.is_held(o)) {
+        for &k in g.ends[o].iter().filter(|&&k| k != u32::MAX) {
             match first_at[k as usize] {
                 u32::MAX => first_at[k as usize] = o as u32,
                 f => {
@@ -578,65 +663,123 @@ pub(super) fn release_dead(
         }
     }
     let mut roots: Vec<u32> = (0..n)
-        .filter(|&o| is_held(o))
+        .filter(|&o| v.is_held(o))
         .map(|o| hop.find(o as u32))
         .collect();
     roots.sort_unstable();
     roots.dedup();
     let mut gone = vec![false; n];
-    let mut any = false;
+    let mut released = vec![false; n];
     for root in roots {
         let members: Vec<usize> = (0..n)
-            .filter(|&o| is_held(o) && hop.find(o as u32) == root)
+            .filter(|&o| v.is_held(o) && hop.find(o as u32) == root)
             .collect();
-        if members.iter().any(|&o| is_access(o)) || !members.iter().any(|&o| on_cycle[o]) {
+        let wires: Vec<usize> = members.iter().copied().filter(|&o| o < g.n_wires).collect();
+        if members.iter().any(|&o| v.is_access(o)) || !wires.iter().any(|&o| on_cycle[o]) {
             continue;
         }
-        // Dead: the pins are joined without the hop and without the hops released before.
-        let mut uf = Dsu::new(g.n_keys);
-        for (o, &released) in gone.iter().enumerate() {
-            if released || members.contains(&o) {
-                continue;
-            }
-            if let Some((a, b)) = g.edge(o) {
-                uf.union(a, b);
-            }
+        // Dead: the pins are joined without the wires of the hop and without the hops released
+        // before.
+        if !g.pins_joined(&|o| gone[o] || wires.contains(&o)) {
+            continue;
         }
-        let first = g.pins.first().copied().flatten();
-        let joined = first.is_some()
-            && g.pins.iter().all(|p| match (p, first) {
-                (Some(p), Some(f)) => uf.find(*p) == uf.find(f),
-                _ => false,
-            });
-        if joined {
-            for &o in &members {
+        for &o in &wires {
+            gone[o] = true;
+        }
+        // The vias of the hop go too, but a via that other metal of the net needs stays.
+        for &o in members.iter().filter(|&&o| o >= g.n_wires) {
+            if g.pins_joined(&|x| gone[x] || x == o) {
                 gone[o] = true;
             }
-            any = true;
+        }
+        for &o in &members {
+            released[o] = true;
         }
     }
-    if !any {
+    gone.iter().any(|&x| x).then_some((gone, released))
+}
+
+/// Takes out of `gone` what hung on the dead hops alone: the metal no pin reaches any more, then
+/// the branches of the loop that end in no pin.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "the view, its graph and its objects"
+)]
+fn strip_leftovers(v: &View<'_>, gone: &mut [bool]) {
+    let g = &v.g;
+    let n = g.ends.len();
+    let on_cycle = g.on_cycle();
+    let all = g.reached(&|_| true);
+    let after = g.reached(&|o| !gone[o]);
+    for o in 0..n {
+        gone[o] |= all[o] && !after[o];
+    }
+    let mut degree = vec![0u32; g.n_keys];
+    for o in (0..n).filter(|&o| !gone[o]) {
+        for &k in g.ends[o].iter().filter(|&&k| k != u32::MAX) {
+            degree[k as usize] += 1;
+        }
+    }
+    let mut is_pin = vec![false; g.n_keys];
+    for &k in g.pins.iter().flatten() {
+        is_pin[k as usize] = true;
+    }
+    loop {
+        let mut changed = false;
+        for o in 0..n {
+            if gone[o] || !on_cycle[o] || v.is_held(o) || v.is_access(o) {
+                continue;
+            }
+            let Some((a, b)) = g.edge(o) else { continue };
+            let dead_end = |k: u32| degree[k as usize] == 1 && !is_pin[k as usize];
+            if dead_end(a) || dead_end(b) {
+                gone[o] = true;
+                degree[a as usize] -= 1;
+                degree[b as usize] -= 1;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
+/// Releases the held hops of `route` that no path between the pins uses and that lie on a loop
+/// (`dead_hops`). A dead hop goes as a whole: its wires, and its vias unless other metal needs
+/// them. The metal that hung on the hops alone goes with them (`strip_leftovers`), and the loops
+/// that are left are cut as `look` does. A hop that a pin path needs, or that closes no loop,
+/// stays. `None` when no hop is released.
+pub(super) fn release_dead(
+    kit: &Kit<'_>,
+    input: &DetailedInput,
+    terminals: &[Terminal],
+    route: &RoutedNet,
+    held: &HeldNet,
+) -> Option<Released> {
+    if terminals.len() < 2 {
         return None;
     }
-    let keep = |o: usize| !gone[o];
-    let route = RoutedNet {
-        wires: (0..n_wires)
-            .filter(|&o| keep(o))
-            .map(|o| c.wires[o])
-            .collect(),
-        vias: (n_wires..n)
-            .filter(|&o| keep(o))
-            .map(|o| c.vias[o - n_wires])
-            .collect(),
-    };
-    if !connected(kit, input, terminals, &route) {
+    let v = View::new(kit, input, terminals, route, Some(held));
+    if v.g.cycles(&|_| true) == 0 {
         return None;
     }
-    let held = held.restricted_to(&route);
+    let (mut gone, released) = dead_hops(&v)?;
+    let hops = v.route_of(&|o| released[o]);
+    strip_leftovers(&v, &mut gone);
+    let rest = super::prune_unjoined(kit, input, terminals, &v.route_of(&|o| !gone[o]));
+    if !connected(kit, input, terminals, &rest) {
+        return None;
+    }
+    let held = held.without(&hops);
     // The loops that are left go as for any net.
-    let route = match look(kit, input, terminals, &route, Some(&held)) {
+    let rest = match look(kit, input, terminals, &rest, Some(&held)) {
         Look::Cut(cut) => cut.route,
-        _ => route,
+        _ => rest,
     };
-    Some(Released { route, held })
+    Some(Released {
+        route: rest,
+        hops,
+        held,
+    })
 }

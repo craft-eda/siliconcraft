@@ -274,6 +274,83 @@ route.eco -label eco
     }
 }
 
+/// The metal of the hops `h` as the router reads it, `None` when a layer or a via of it is not in
+/// the input.
+fn route_of_hops<'a>(
+    via_name: &dyn Fn(u32) -> Option<&'a str>,
+    input: &DetailedInput,
+    h: &HeldHops,
+) -> Option<RoutedNet> {
+    let mut route = RoutedNet::default();
+    for w in &h.wires {
+        let l = input
+            .layers
+            .iter()
+            .position(|x| x.lib == w.layer)
+            .and_then(|l| u8::try_from(l).ok())?;
+        route.wires.push(RoutedWire {
+            layer: l,
+            a: w.a,
+            b: w.b,
+        });
+    }
+    for v in &h.vias {
+        let i = via_name(v.lib).and_then(|n| input.vias.iter().position(|x| x.name == n))?;
+        route.vias.push(RoutedVia {
+            via: u32::try_from(i).unwrap_or(u32::MAX),
+            at: v.at,
+        });
+    }
+    Some(route)
+}
+
+/// The hops of the nets that released a dead hop, with the metal `released` says they keep (the
+/// held metal of the net in the form of the router, by net): the wires and vias of a hop that
+/// went are no longer in the list, so the net stays held with its other hops.
+fn hops_left<'a>(
+    via_name: &dyn Fn(u32) -> Option<&'a str>,
+    input: &DetailedInput,
+    hops: &[HeldHops],
+    released: &[(u32, RoutedNet)],
+) -> Vec<HeldHops> {
+    let mut out = Vec::new();
+    for (net, left) in released {
+        let Some(h) = hops.iter().find(|h| h.net == *net) else {
+            continue;
+        };
+        let keep_wire = |w: &sc_route::antenna::NewWire| {
+            input
+                .layers
+                .iter()
+                .position(|x| x.lib == w.layer)
+                .and_then(|l| u8::try_from(l).ok())
+                .is_some_and(|l| {
+                    left.wires.contains(&RoutedWire {
+                        layer: l,
+                        a: w.a,
+                        b: w.b,
+                    })
+                })
+        };
+        let keep_via = |v: &sc_route::antenna::NewVia| {
+            via_name(v.lib)
+                .and_then(|n| input.vias.iter().position(|x| x.name == n))
+                .is_some_and(|i| {
+                    left.vias.contains(&RoutedVia {
+                        via: u32::try_from(i).unwrap_or(u32::MAX),
+                        at: v.at,
+                    })
+                })
+        };
+        out.push(HeldHops {
+            net: *net,
+            wires: h.wires.iter().filter(|w| keep_wire(w)).copied().collect(),
+            vias: h.vias.iter().filter(|v| keep_via(v)).cloned().collect(),
+        });
+    }
+    out
+}
+
 /// The metal of `hops` as the router holds it: layers and vias of `input`, and the nets
 /// (ascending) whose hops it cannot hold: a net that is not in the input (a net with fewer than
 /// two accessible pins is left out of it), or a hop on a layer outside the range of the router or
@@ -287,39 +364,15 @@ fn held_of<'a>(
 ) -> (Held, Vec<u32>) {
     let mut nets: Vec<HeldNet> = Vec::with_capacity(hops.len());
     let mut skipped: Vec<u32> = Vec::new();
-    'hops: for h in hops {
+    for h in hops {
         if input.net_index(h.net).is_none() {
             skipped.push(h.net);
             continue;
         }
-        let mut route = RoutedNet::default();
-        for w in &h.wires {
-            let Some(l) = input
-                .layers
-                .iter()
-                .position(|x| x.lib == w.layer)
-                .and_then(|l| u8::try_from(l).ok())
-            else {
-                skipped.push(h.net);
-                continue 'hops;
-            };
-            route.wires.push(RoutedWire {
-                layer: l,
-                a: w.a,
-                b: w.b,
-            });
-        }
-        for v in &h.vias {
-            let Some(i) = via_name(v.lib).and_then(|n| input.vias.iter().position(|x| x.name == n))
-            else {
-                skipped.push(h.net);
-                continue 'hops;
-            };
-            route.vias.push(RoutedVia {
-                via: u32::try_from(i).unwrap_or(u32::MAX),
-                at: v.at,
-            });
-        }
+        let Some(mut route) = route_of_hops(via_name, input, h) else {
+            skipped.push(h.net);
+            continue;
+        };
         route.wires.sort_unstable();
         route.vias.sort_unstable();
         nets.push(HeldNet {
@@ -331,6 +384,36 @@ fn held_of<'a>(
     skipped.sort_unstable();
     skipped.dedup();
     (Held::new(nets), skipped)
+}
+
+/// The held metal after a run that released dead hops, and the hops the nets keep that released
+/// one: the held set of `input` when none was released.
+fn held_after(
+    libs: &LibSet,
+    input: &DetailedInput,
+    hops: &[HeldHops],
+    released: &[(u32, RoutedNet)],
+) -> (Held, Vec<HeldHops>) {
+    let via_name = |i: u32| libs.vias().get(i as usize).map(|x| x.name.as_str());
+    let left = hops_left(&via_name, input, hops, released);
+    if left.is_empty() {
+        return (input.held.clone(), left);
+    }
+    let mut now: Vec<HeldHops> = hops
+        .iter()
+        .filter(|h| !left.iter().any(|l| l.net == h.net))
+        .cloned()
+        .collect();
+    now.extend(left.iter().cloned());
+    (held_of(&via_name, input, &now).0, left)
+}
+
+/// The values of `lists` once each, ascending.
+fn sorted_union(lists: &[&[u32]]) -> Vec<u32> {
+    let mut out: Vec<u32> = lists.iter().flat_map(|l| l.iter().copied()).collect();
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// Sets the held metal of `input` to that of `hops` and gives the nets (ascending) it cannot hold.
@@ -372,12 +455,12 @@ fn held_violated(held: &Held, violations: &[sc_drc::Violation]) -> Vec<u32> {
 /// The step of `route.eco` with the hops of the antenna repair held (see
 /// `sc_route::detailed::held`), and the held nets (rows, ascending) whose hold failed: the hold
 /// is open at the end or the held metal has a rule violation on it, and the held nets (rows,
-/// ascending) whose dead hop on a loop was released: no run follows from them.
+/// ascending) whose dead hop on a loop was released, as the hops they keep: no run follows.
 pub(super) fn run_held(
     ctx: &mut Ctx,
     p: &RouteEcoParams,
     hops: &[HeldHops],
-) -> Result<(RouteEcoOut, Vec<u32>, Vec<u32>), Diagnostic> {
+) -> Result<(RouteEcoOut, Vec<u32>, Vec<HeldHops>), Diagnostic> {
     let knobs = RouteDetailedKnobs::from_values(&ctx.env.knobs)?;
     let snap = ctx.db.snapshot();
     let d = &snap.design;
@@ -447,11 +530,10 @@ pub(super) fn run_held(
     let done = commit(ctx, &libs, &input, &r.result, Some(&replace))?;
     let (_, _, _, violations) = check_design(ctx, Scope::Routed)?;
     let rules = report_violations(ctx, &libs, p.violations_out.as_deref(), &violations)?;
-    let in_violation = held_violated(&input.held, &violations);
-    let mut failed: Vec<u32> = r.report.held_open.clone();
-    failed.extend(in_violation.iter().chain(&unheld));
-    failed.sort_unstable();
-    failed.dedup();
+    // The hops a released net keeps: the shapes of the hops that went are no violation of a hold.
+    let (held_now, left) = held_after(&libs, &input, hops, &r.report.held_released);
+    let in_violation = held_violated(&held_now, &violations);
+    let failed = sorted_union(&[&r.report.held_open, &in_violation, &unheld]);
     finish_rows(
         &mut end,
         &units,
@@ -480,7 +562,7 @@ pub(super) fn run_held(
         stop,
     };
     record_metrics(&mut ctx.env.events, &out, r.report.changed.len() as u64);
-    Ok((out, failed, r.report.held_released.clone()))
+    Ok((out, failed, left))
 }
 
 /// The metal of every net of `input` from its wiring; the wiring of other nets is read by
@@ -764,13 +846,14 @@ fn finish_rows(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "test code")]
 mod tests {
-    use super::{held_of, held_violated};
+    use super::{held_of, held_violated, hops_left};
     use sc_core::geom::{Point, Rect};
     use sc_drc::{Owner, Rule, Violation};
     use sc_route::antenna::HeldHops;
-    use sc_route::detailed::DetailedInput;
+    use sc_route::antenna::NewWire;
     use sc_route::detailed::RoutedNet;
     use sc_route::detailed::held::{Held, HeldNet};
+    use sc_route::detailed::{DetailedInput, DetailedLayer, RoutedWire};
 
     fn rect(x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {
         Rect {
@@ -795,6 +878,63 @@ mod tests {
         );
         assert!(held.is_empty());
         assert_eq!(unheld, [4, 9]);
+    }
+
+    #[test]
+    fn the_hops_a_net_keeps_after_a_release_are_the_ones_whose_wires_are_left_and_count_for_violations()
+     {
+        // Two hops of net 4 on layer 6 (library layer 6 is layer 0 of the input): the one that
+        // went has its shape out of the held shapes, the one that is left keeps its shape.
+        let input = DetailedInput {
+            layers: vec![DetailedLayer {
+                lib: 6,
+                horizontal: true,
+                width: 100,
+                tracks: Vec::new(),
+            }],
+            nets: vec![sc_route::detailed::DetailedNet {
+                id: 4,
+                ..sc_route::detailed::DetailedNet::default()
+            }],
+            ..DetailedInput::default()
+        };
+        let wire = |x: i32| NewWire {
+            layer: 6,
+            a: Point { x, y: 0 },
+            b: Point { x: x + 500, y: 0 },
+            width: 100,
+            ext_a: None,
+            ext_b: None,
+            rect: rect(x, -50, x + 500, 50),
+            hop: true,
+        };
+        let hops = [HeldHops {
+            net: 4,
+            wires: vec![wire(0), wire(2000)],
+            vias: Vec::new(),
+        }];
+        let left_route = RoutedNet {
+            wires: vec![RoutedWire {
+                layer: 0,
+                a: Point { x: 2000, y: 0 },
+                b: Point { x: 2500, y: 0 },
+            }],
+            vias: Vec::new(),
+        };
+        let left = hops_left(&|_| None, &input, &hops, &[(4, left_route)]);
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].wires, [wire(2000)]);
+        let (held, _) = held_of(&|_| None, &input, &left);
+        let v = |x0, x1| Violation {
+            layer: 6,
+            rect: rect(x0, -50, x1, 50),
+            rule: Rule::MetalSpacing,
+            owners: [Some(Owner::Net(4)), None],
+            measure: None,
+        };
+        // A violation on the shape of the hop that went is no violation of the hold.
+        assert_eq!(held_violated(&held, &[v(0, 500)]), Vec::<u32>::new());
+        assert_eq!(held_violated(&held, &[v(2000, 2500)]), [4]);
     }
 
     fn held() -> Held {
