@@ -14,7 +14,7 @@ use sc_equiv_model::step::Step;
 
 use super::map::RegisterMap;
 use super::points::Point;
-use super::view::{Logic, get, next_of};
+use super::view::{Logic, get, next_of, reached};
 
 /// The registers of both sides, by position.
 #[derive(Clone)]
@@ -93,8 +93,6 @@ impl Program {
                 Leaf::Undefined
             });
         }
-        // Depth first from what the step makes: a gate comes soon after its operands, so most of them are
-        // still in the cache.
         let roots = || {
             let own = points.iter().flat_map(Point::lits);
             let flops = step.imp.iter().filter_map(|l| next_of(&step.aig, l.var()));
@@ -104,26 +102,7 @@ impl Program {
             });
             own.chain(gold).chain(flops)
         };
-        let mut gates = Vec::new();
-        let mut stack = Vec::new();
-        for root in roots() {
-            stack.push((root.var(), false));
-            while let Some((v, done)) = stack.pop() {
-                let Some(Node::And(a, b)) = step.aig.node(v) else {
-                    continue;
-                };
-                if !live[v as usize] || to[v as usize] != 0 {
-                    continue;
-                }
-                if done {
-                    next += 1;
-                    to[v as usize] = next;
-                    gates.push(v);
-                } else {
-                    stack.extend([(v, true), (b.var(), false), (a.var(), false)]);
-                }
-            }
-        }
+        let gates = depth_first(step, live, roots(), (&mut to, next));
         let first = leaves.len() + 1;
         let (gates, places) = assign(step, (&gates, first), &mut to, roots().map(Lit::var));
         let of = |l: Lit| Lit::new(to[l.var() as usize], l.is_negated());
@@ -204,6 +183,93 @@ impl Program {
         }
         Taken { wrong, next }
     }
+}
+
+/// The logic that some literals read inside a step, for a few evaluations of the whole of it by the search for
+/// the register map. It has the order and the places of a [`Program`].
+pub(super) struct Part {
+    /// The variables of the registers and inputs. Their values come after the constant.
+    leaves: Vec<u32>,
+    gates: Vec<Gate>,
+    places: usize,
+    roots: Vec<Lit>,
+}
+
+impl Part {
+    pub(super) fn new(step: &Step, roots: impl Iterator<Item = Lit>) -> Part {
+        let roots: Vec<Lit> = roots.collect();
+        let live = reached(step, roots.iter().copied());
+        let is_leaf = |v: &u32| {
+            live[*v as usize] && *v != 0 && !matches!(step.aig.node(*v), Some(Node::And(..)))
+        };
+        let leaves: Vec<u32> = (1..=step.aig.num_vars()).filter(is_leaf).collect();
+        let mut to = vec![0u32; live.len()];
+        let mut next = 0;
+        for v in &leaves {
+            next += 1;
+            to[*v as usize] = next;
+        }
+        let gates = depth_first(step, &live, roots.iter().copied(), (&mut to, next));
+        let kept = roots.iter().map(|l| l.var());
+        let (gates, places) = assign(step, (&gates, leaves.len() + 1), &mut to, kept);
+        let of = |l: &Lit| Lit::new(to[l.var() as usize], l.is_negated());
+        Part {
+            roots: roots.iter().map(of).collect(),
+            leaves,
+            gates,
+            places,
+        }
+    }
+
+    /// The values of the literals that it was made for. `leaf` gives the value of the variable of a
+    /// register or an input.
+    pub(super) fn run<L: Logic>(
+        &self,
+        g: &mut L,
+        leaf: &mut dyn FnMut(&mut L, u32) -> L::V,
+    ) -> Vec<L::V> {
+        let mut vals = vec![g.constant(false); self.places];
+        for (v, x) in self.leaves.iter().zip(&mut vals[1..]) {
+            *x = leaf(g, *v);
+        }
+        for Gate(a, b, to) in &self.gates {
+            let of = |l: &Lit| (&vals[l.var() as usize], l.is_negated());
+            vals[*to as usize] = g.gate(of(a), of(b));
+        }
+        self.roots.iter().map(|l| get(g, &vals, *l)).collect()
+    }
+}
+
+/// The gates that `roots` read among the variables `live`, each after its operands. Depth first: a gate comes
+/// soon after its operands, so most of them are still in the cache. Those with a number in `to` are left out,
+/// and the others get the numbers after `next`.
+fn depth_first(
+    step: &Step,
+    live: &[bool],
+    roots: impl Iterator<Item = Lit>,
+    (to, mut next): (&mut [u32], u32),
+) -> Vec<u32> {
+    let mut gates = Vec::new();
+    let mut stack = Vec::new();
+    for root in roots {
+        stack.push((root.var(), false));
+        while let Some((v, done)) = stack.pop() {
+            let Some(Node::And(a, b)) = step.aig.node(v) else {
+                continue;
+            };
+            if !live[v as usize] || to[v as usize] != 0 {
+                continue;
+            }
+            if done {
+                next += 1;
+                to[v as usize] = next;
+                gates.push(v);
+            } else {
+                stack.extend([(v, true), (b.var(), false), (a.var(), false)]);
+            }
+        }
+    }
+    gates
 }
 
 /// Gives each of the gates of the variables `order` a place for its value, from `first` on, and writes it to

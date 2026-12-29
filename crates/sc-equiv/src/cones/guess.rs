@@ -23,9 +23,9 @@
 //! Nothing is trusted: an entry is a guess that its point has to prove. An undefined bit of gold
 //! splits nothing.
 //!
-//! Cost: a round is one simulation of [`WORDS`] words of the logic that the open classes read,
-//! each word a task. Memory: that logic times the words that run at once, and the next values of
-//! the open bits.
+//! Cost: a round is one simulation of [`WORDS`] words of the logic that the open classes read, [`WIDE`] words
+//! a task. Memory: 12 bytes for each gate of that logic, for each thread the values that are live at once
+//! ([`Part`]), and the next values.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -37,8 +37,9 @@ use sc_kernel::{Job, try_map};
 use super::graph::mix;
 use super::map::{Entry, RegisterMap, Source, constant};
 use super::points::{self, Answer, Effort, Point, Values};
+use super::program::Part;
 use super::samples::{self, Trail};
-use super::view::{Word, get, reached, run};
+use super::view::{WIDE, Words};
 
 /// The words of 64 states of one round.
 const WORDS: usize = 16;
@@ -93,7 +94,7 @@ impl Classes {
         map: &RegisterMap,
         trail: &Trail,
         open: &[usize],
-        at: &BTreeMap<u32, usize>,
+        at: &Places,
     ) -> (Classes, Spares) {
         let mut of_shape: BTreeMap<u64, u32> = BTreeMap::new();
         let mut count = CONSTANT + 1;
@@ -151,8 +152,8 @@ impl Classes {
             .map(|k| {
                 let near = map.near(step, *k).into_iter().take(NEAR);
                 let mut list: Vec<(Option<usize>, bool)> = near
-                    .filter_map(|v| at.get(&v))
-                    .flat_map(|f| [(Some(*f), false), (Some(*f), true)])
+                    .filter_map(|v| at.of(v))
+                    .flat_map(|f| [(Some(f), false), (Some(f), true)])
                     .chain([(None, false), (None, true)])
                     .chain(own(*k))
                     .collect();
@@ -324,8 +325,48 @@ fn flipped(r: &Row, flip: bool) -> Row {
     if flip { r.map(|x| !x) } else { *r }
 }
 
+/// The position of each flop in [`Step::imp`] plus 1, by variable; 0 for another variable.
+struct Places(Vec<u32>);
+
+impl Places {
+    fn new(step: &Step) -> Places {
+        let mut at = vec![0; step.aig.num_vars() as usize + 1];
+        for (l, k) in step.imp.iter().zip(1..) {
+            at[l.var() as usize] = k;
+        }
+        Places(at)
+    }
+
+    fn of(&self, v: u32) -> Option<usize> {
+        (self.0[v as usize] as usize).checked_sub(1)
+    }
+}
+
 /// The known lanes of a word and their values, by class or by variable.
 type Known = BTreeMap<u32, (u64, u64)>;
+
+/// The states of one word of a round.
+struct Given {
+    salt: u64,
+    classes: Known,
+    others: Known,
+    /// The resets that are held, by variable, with their value.
+    resets: Vec<(u32, u64)>,
+}
+
+impl Given {
+    fn random(&self, kind: u64, n: u32) -> u64 {
+        mix(self.salt ^ mix(kind << 32 | u64::from(n)))
+    }
+}
+
+/// The known lanes, and `r` in the others.
+fn fill(known: Option<&(u64, u64)>, r: u64) -> u64 {
+    match known {
+        Some((k, x)) => x | (!k & r),
+        None => r,
+    }
+}
 
 /// Where the states of a round come from.
 enum States<'a> {
@@ -345,9 +386,12 @@ struct Refine<'a> {
     spare: Spares,
     /// The flops whose next value is looked at: those that share a class with another member.
     live: Vec<usize>,
-    /// The position of each flop in [`Step::imp`], by variable.
-    at: BTreeMap<u32, usize>,
-    reached: Vec<bool>,
+    /// The open bits.
+    open: Vec<usize>,
+    at: Places,
+    /// The logic of the next values of the flops in `live`, then for each open bit of its next value and where it
+    /// is undefined.
+    logic: Part,
     /// The rounds so far, which name the random values.
     rounds: u32,
 }
@@ -360,7 +404,7 @@ impl<'a> Refine<'a> {
         open: &[usize],
         seed: u64,
     ) -> Refine<'a> {
-        let at: BTreeMap<u32, usize> = step.imp.iter().map(|l| l.var()).zip(0..).collect();
+        let at = Places::new(step);
         let (classes, all) = Classes::new(step, map, trail, open, &at);
         let mut size: BTreeMap<u32, u32> = BTreeMap::new();
         size.insert(CONSTANT, 1);
@@ -373,19 +417,20 @@ impl<'a> Refine<'a> {
             .collect();
         let roots = live
             .iter()
-            .filter_map(|k| step.next_of(step.imp[*k].var()))
+            .map(|k| step.next_of(step.imp[*k].var()).unwrap_or(Lit::FALSE))
             .chain(open.iter().flat_map(|k| {
                 let g = &step.gold[*k];
                 [g.next, g.undefined]
             }));
-        let reached = reached(step, roots);
+        let logic = Part::new(step, roots);
         Refine {
             step,
             map,
             seed,
             live,
             at,
-            reached,
+            logic,
+            open: open.to_vec(),
             spare: all,
             classes,
             rounds: 0,
@@ -399,9 +444,9 @@ impl<'a> Refine<'a> {
         let mut others = Known::default();
         for (lane, state) in (0..64).zip(some.iter().cycle()) {
             for (v, x) in state.iter() {
-                let (word, x) = match self.at.get(&v) {
+                let (word, x) = match self.at.of(v) {
                     Some(k) => {
-                        let m = self.classes.flops[*k];
+                        let m = self.classes.flops[k];
                         (classes.entry(m.class).or_default(), x != m.flip)
                     }
                     None => (others.entry(v).or_default(), x),
@@ -416,79 +461,82 @@ impl<'a> Refine<'a> {
         (classes, others)
     }
 
+    /// What names the values of word `w` of the states of this round.
+    fn word(&self, states: &States<'_>, w: usize) -> Given {
+        let salt = mix(self.seed ^ u64::from(self.rounds) << 32 ^ w as u64);
+        let (classes, others) = match states {
+            States::Random => (Known::default(), Known::default()),
+            States::Failed(all) => {
+                let part = all.chunks(64).nth(w);
+                self.given(part.unwrap_or(&all[..all.len().min(64)]))
+            }
+        };
+        // The resets are inactive in all words but one.
+        let resets = { self.step.resets.iter() }
+            .filter(|_| w != 0)
+            .map(|r| (r.2.var(), if r.1 { 0 } else { u64::MAX }))
+            .collect();
+        Given {
+            salt,
+            classes,
+            others,
+            resets,
+        }
+    }
+
+    /// The value of the variable `v`, which is no gate, in the states `of`.
+    fn leaf(&self, of: &Given, v: u32) -> u64 {
+        let member = |m: Member| {
+            let x = if m.class == CONSTANT {
+                0
+            } else {
+                fill(of.classes.get(&m.class), of.random(1, m.class))
+            };
+            if m.flip { !x } else { x }
+        };
+        let flop = |v: u32| self.at.of(v).map(|k| member(self.classes.flops[k]));
+        if let Some(x) = flop(v) {
+            return x;
+        }
+        if let Some(k) = self.map.bit(v) {
+            if let Some(l) = self.map.stands_for(v) {
+                let x = if l.is_const() {
+                    0
+                } else {
+                    flop(l.var()).unwrap_or(0)
+                };
+                return if l.is_negated() { !x } else { x };
+            }
+            if let Some(m) = self.classes.gold.get(&k) {
+                return member(*m);
+            }
+        }
+        let idle = of.resets.iter().find(|r| r.0 == v);
+        fill(
+            of.others.get(&v),
+            idle.map_or_else(|| of.random(2, v), |r| r.1),
+        )
+    }
+
     /// One round. Returns whether something split.
     fn round(&mut self, states: &States<'_>) -> Result<bool, Diagnostic> {
         self.rounds += 1;
-        let words: Vec<u64> = (0..WORDS as u64).collect();
         let this = &*self;
-        let step = self.step;
-        let gold: Vec<usize> = self.classes.gold.keys().copied().collect();
-        let found = try_map(&words, |_, w| {
-            let salt = mix(this.seed ^ u64::from(this.rounds) << 32 ^ *w);
-            let random = |kind: u64, n: u32| mix(salt ^ mix(kind << 32 | u64::from(n)));
-            let (classes, others) = match states {
-                States::Random => (Known::default(), Known::default()),
-                States::Failed(all) => {
-                    let part = all.chunks(64).nth(usize::try_from(*w).unwrap_or(0));
-                    this.given(part.unwrap_or(&all[..all.len().min(64)]))
-                }
-            };
-            let fill = |known: Option<&(u64, u64)>, r: u64| match known {
-                Some((k, x)) => x | (!k & r),
-                None => r,
-            };
-            let of = |m: Member| {
-                let x = if m.class == CONSTANT {
-                    0
-                } else {
-                    fill(classes.get(&m.class), random(1, m.class))
-                };
-                if m.flip { !x } else { x }
-            };
-            // The resets are inactive in all words but one.
-            let resets: Vec<(u32, u64)> = step
-                .resets
-                .iter()
-                .map(|r| (r.2.var(), if r.1 { 0 } else { u64::MAX }))
-                .collect();
-            let flop = |v: u32| this.at.get(&v).map(|k| of(this.classes.flops[*k]));
-            let vals = run(step, &this.reached, &mut Word, &mut |_, v| {
-                if let Some(x) = flop(v) {
-                    return x;
-                }
-                if let Some(k) = this.map.bit(v) {
-                    if let Some(l) = this.map.stands_for(v) {
-                        let x = if l.is_const() {
-                            0
-                        } else {
-                            flop(l.var()).unwrap_or(0)
-                        };
-                        return if l.is_negated() { !x } else { x };
-                    }
-                    if let Some(m) = this.classes.gold.get(&k) {
-                        return of(*m);
-                    }
-                }
-                let idle = resets.iter().find(|r| r.0 == v).filter(|_| *w != 0);
-                fill(others.get(&v), idle.map_or_else(|| random(2, v), |r| r.1))
-            });
-            let next = |v: u32| step.next_of(v).map_or(0, |n| get(&Word, &vals, n));
-            let flops: Vec<u64> = this.live.iter().map(|k| next(step.imp[*k].var())).collect();
-            let gold: Vec<[u64; 2]> = gold
-                .iter()
-                .map(|k| {
-                    let g = &step.gold[*k];
-                    [g.next, g.undefined].map(|l| get(&Word, &vals, l))
-                })
-                .collect();
-            Ok((flops, gold))
+        let words: Vec<usize> = (0..WORDS).step_by(WIDE).collect();
+        // Some words at once: a gate that is not in the cache costs as much as for one.
+        let found = try_map(&words, |_, first| {
+            let of: [Given; WIDE] = std::array::from_fn(|k| this.word(states, first + k));
+            Ok(this.logic.run(&mut Words, &mut |_, v| {
+                std::array::from_fn(|k| this.leaf(&of[k], v))
+            }))
         })?;
-        let row = |f: &dyn Fn(usize) -> u64| -> Row { std::array::from_fn(f) };
-        let flops: Vec<Row> = (0..self.live.len())
-            .map(|k| row(&|w| found[w].0[k]))
-            .collect();
-        let gold: Vec<(Row, Row)> = (0..gold.len())
-            .map(|k| (row(&|w| found[w].1[k][0]), row(&|w| found[w].1[k][1])))
+        let row = |i: usize| -> Row { std::array::from_fn(|w| found[w / WIDE][i][w % WIDE]) };
+        let flops: Vec<Row> = (0..self.live.len()).map(row).collect();
+        // The bits without a class have no part in the round.
+        let gold: Vec<(Row, Row)> = { self.open.iter().zip(0..) }
+            .filter(|(k, _)| self.classes.gold.contains_key(k))
+            .map(|(_, i): (_, usize)| self.live.len() + 2 * i)
+            .map(|i| (row(i), row(i + 1)))
             .collect();
         Ok(self.classes.split(&self.live, &flops, &gold))
     }
