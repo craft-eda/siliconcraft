@@ -1856,7 +1856,7 @@ impl Timer {
             cfg.density = None;
         }
         let (t, _) = Timer::build(
-            Box::new(src),
+            Box::new(src.in_mode(&views.scenarios[0].mode)),
             Wires {
                 placement,
                 para,

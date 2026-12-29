@@ -69,6 +69,20 @@ impl Constraints {
         }
         out
     }
+
+    /// The index in [`Constraints::files`] of file `file` of [`Constraints::of_mode`]`(mode)`.
+    /// `None` when the mode has no such file.
+    #[must_use]
+    pub fn stored_file(&self, mode: &str, file: u32) -> Option<u32> {
+        let nth = usize::try_from(file).ok()?;
+        let (at, _) = self
+            .file_modes
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| *m == mode)
+            .nth(nth)?;
+        u32::try_from(at).ok()
+    }
 }
 
 /// One command with its place in a file.
@@ -2260,6 +2274,11 @@ mod tests {
         assert_eq!(scan.cmds[0].file, 0);
         assert_eq!(scan.cmds[0].cmd, c.cmds[2].cmd);
         assert_eq!(c.of_mode("other"), Constraints::default());
+        // The way back from an index inside the view to the stored one.
+        let stored: Vec<_> = (0..3).map(|f| c.stored_file("func", f)).collect();
+        assert_eq!(stored, [Some(0), Some(2), None]);
+        assert_eq!(c.stored_file("scan", 0), Some(1));
+        assert_eq!(c.stored_file("other", 0), None);
         // Undo removes the file and its mode together.
         db.undo().unwrap();
         let c = db.snapshot().design.constraints.clone();

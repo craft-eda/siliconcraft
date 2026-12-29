@@ -537,10 +537,9 @@ impl HierRecord {
     /// How many constraint files the stored constraints held when the stage `lower` chose the
     /// pins to keep: a constraint file with an index from this number on was stored after the
     /// choice, so a pin of a dissolved scope that it names can only be found when a file before
-    /// it named it too. The timer compares it with the index of a file inside its mode, so with
-    /// several modes a late file can read as an early one (`TIM0241` instead of `TIM0243`), never the
-    /// other way round. `None` when the record holds no such look (the scopes did not come from
-    /// the stage `lower`).
+    /// it named it too. The index is the one in the stored constraints, not the one inside a mode
+    /// ([`crate::constraints::Constraints::stored_file`]). `None` when the record holds no such
+    /// look (the scopes did not come from the stage `lower`).
     #[must_use]
     pub fn pin_files(&self) -> Option<u32> {
         self.tree.pin_files

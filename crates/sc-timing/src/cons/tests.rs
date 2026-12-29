@@ -2829,6 +2829,45 @@ fn a_pin_named_by_a_file_stored_after_lower_has_its_own_error() {
     }
 }
 
+/// The timer reads the files of one mode, and `lower` counted the files of every mode: a file is
+/// late by its stored index, not by its index inside the mode.
+#[test]
+fn a_late_file_of_a_mode_is_late_by_its_stored_index() {
+    let clock = format!("{U}create_clock -name c -period 10 [get_pins u_x/out]\n");
+    let cmds = |text: &str, name: &str| sc_io::sdc::read(text.as_bytes(), name).unwrap().0;
+    // `lower` saw `seen` files; the pin is named by the second file of the mode `a`, which is
+    // the third stored one.
+    let code = |seen: u32| {
+        let mut fx = crossing_dissolved_at(Some(seen));
+        fx.edit(|t| {
+            for (name, mode, text) in [
+                ("a0.sdc", "a", U),
+                ("b0.sdc", "b", U),
+                ("a1.sdc", "a", clock.as_str()),
+            ] {
+                t.add_constraints(name, mode, cmds(text, name)).unwrap();
+            }
+        });
+        let k = crate::knobs::TimingKnobs::default();
+        let w = crate::knobs::WireKnobs::default();
+        let job = Job::new(None);
+        // A timer of the scenarios of the mode, and one of the mode in the first corner.
+        let d = crate::timer::Timer::new_in_mode(&fx.snap(), "a", &k, &w, &job)
+            .err()
+            .unwrap();
+        let clocks = crate::skew::ClockNetworkTimer::new_in_mode(&fx.snap(), "a", &k, &w, &job)
+            .err()
+            .unwrap();
+        assert_eq!(clocks.code(), d.code());
+        (d.code().as_str().to_owned(), d.message.clone())
+    };
+    let (late, message) = code(2);
+    assert_eq!(late, PIN_LATE.as_str(), "{message}");
+    assert!(message.contains("`a1.sdc`"), "{message}");
+    let (early, message) = code(3);
+    assert_eq!(early, PIN_NOT_KEPT.as_str(), "{message}");
+}
+
 /// A constraint on a pin of a scope that synthesis dissolved is told so, not that the name
 /// matches nothing; a name that matches nothing in any scope, a cell query in the same scope
 /// and the same pin of a flattened netlist (whose border is recorded) are unchanged.

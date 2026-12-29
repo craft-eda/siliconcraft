@@ -389,8 +389,9 @@ pub trait ObjectIndex: Send + Sync {
     }
 
     /// Whether the stage `lower` chose the pins to keep before constraint file `file` (an index
-    /// of the stored files) was stored: the record of the hierarchy holds the number of files it
-    /// saw, and a file from that number on is late. `false` when the record holds none.
+    /// of the files the timer reads, those of one mode) was stored: the record of the hierarchy
+    /// holds the number of files of all modes it saw, and a file whose stored index is that number
+    /// or more is late. `false` when the record holds none.
     fn pins_chosen_before(&self, _file: u32) -> bool {
         false
     }

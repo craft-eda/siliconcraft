@@ -68,6 +68,9 @@ pub(crate) struct BlockPinRef {
 /// A flattened design as a [`TimingSource`].
 pub struct NetlistSource {
     d: Design,
+    /// The mode whose constraints are resolved against the source. `None` for the mode of the
+    /// first scenario (`sc_db::scenarios::timed_mode`).
+    mode: Option<String>,
     /// Hierarchy and numbering built by the common borrowed materializer.
     pub(super) flat: FlatNetlist,
     /// Exact names by kind, built on the first literal lookup.
@@ -223,6 +226,7 @@ impl NetlistSource {
         })?;
         Ok(NetlistSource {
             d,
+            mode: None,
             flat,
             literal: Default::default(),
             members: OnceLock::new(),
@@ -247,6 +251,13 @@ impl NetlistSource {
     /// The errors of [`Self::new`].
     pub fn new_cut_blocks(snap: &Snapshot) -> Result<NetlistSource, Diagnostic> {
         Self::new_checked(snap, None, true)
+    }
+
+    /// The source for the constraints of the mode `mode`: the file indices of its lookups count
+    /// the files of that mode.
+    pub(crate) fn in_mode(mut self, mode: &str) -> NetlistSource {
+        self.mode = Some(mode.to_owned());
+        self
     }
 
     /// The input pins of the block instances kept as cells: the pins that add no load to their
@@ -337,6 +348,7 @@ impl NetlistSource {
         })?;
         Ok(Self {
             d,
+            mode: None,
             flat,
             literal: Default::default(),
             members: OnceLock::new(),
@@ -2004,9 +2016,21 @@ impl ObjectIndex for NetlistSource {
     }
 
     fn pins_chosen_before(&self, file: u32) -> bool {
-        sc_db::hierarchy::scoped(&self.d)
-            .and_then(sc_db::HierRecord::pin_files)
-            .is_some_and(|n| file >= n)
+        let Some(seen) = sc_db::hierarchy::scoped(&self.d).and_then(sc_db::HierRecord::pin_files)
+        else {
+            return false;
+        };
+        // The record counts the files of every mode, and the timer reads the files of one.
+        let cons = &self.d.constraints;
+        let stored = if cons.modes().len() <= 1 {
+            Some(file)
+        } else {
+            self.mode
+                .clone()
+                .or_else(|| sc_db::scenarios::timed_mode(&self.d))
+                .and_then(|m| cons.stored_file(&m, file))
+        };
+        stored.is_some_and(|f| f >= seen)
     }
 
     fn dissolved_pin_scope(&self, pattern: &Pattern) -> Option<String> {

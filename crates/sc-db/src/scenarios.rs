@@ -60,11 +60,19 @@ pub fn timed_constraints(d: &crate::design::Design) -> std::borrow::Cow<'_, Cons
     if d.constraints.modes().len() <= 1 {
         return std::borrow::Cow::Borrowed(&*d.constraints);
     }
-    let first = effective(&d.scenarios, &d.corners, &d.constraints);
-    match first.first() {
-        Some(s) => std::borrow::Cow::Owned(d.constraints.of_mode(&s.mode)),
+    match timed_mode(d) {
+        Some(mode) => std::borrow::Cow::Owned(d.constraints.of_mode(&mode)),
         None => std::borrow::Cow::Borrowed(&*d.constraints),
     }
+}
+
+/// The mode of [`timed_constraints`]: that of the first scenario, declared or implicit.
+#[must_use]
+pub fn timed_mode(d: &crate::design::Design) -> Option<String> {
+    effective(&d.scenarios, &d.corners, &d.constraints)
+        .into_iter()
+        .next()
+        .map(|s| s.mode)
 }
 
 /// Checks `defs` against the corners and the constraints: every name is not empty and unique,

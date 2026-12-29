@@ -756,7 +756,7 @@ impl Timer {
         };
         let seeded_in = matches!(seeding, Some(crate::boundary::Seeding::Blocks(_)));
         let (t, mut notes) = Timer::build(
-            Box::new(src),
+            Box::new(src.in_mode(&views.scenarios[0].mode)),
             Wires {
                 placement,
                 para,
