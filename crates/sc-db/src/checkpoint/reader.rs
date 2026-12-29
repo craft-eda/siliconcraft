@@ -375,7 +375,7 @@ impl Reader {
     /// Lets the resident pages of `section` go, once its values are copied out. Reading it
     /// again still works and gives the same bytes; its chunks stay verified, since the file
     /// cannot change under the reader. A section that does not exist is ignored.
-    pub(super) fn release(&self, section: &str) {
+    pub(crate) fn release(&self, section: &str) {
         let Ok((_, s)) = self.find(section) else {
             return;
         };

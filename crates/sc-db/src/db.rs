@@ -568,7 +568,11 @@ impl Db {
     pub fn from_checkpoint(r: &Reader, reg: &SectionRegistry) -> Result<Db, CheckpointError> {
         let design = to_design(r, reg)?;
         let mut db = Db::new();
-        if let Err(i) = db.index.fill(&design.names) {
+        let filled = db.index.fill(&design.names);
+        // Indexing read every stored name; none of them is needed in memory.
+        r.release("names.offsets");
+        r.release("names.bytes");
+        if let Err(i) = filled {
             return Err(CheckpointError::Malformed {
                 what: format!("name {i} appears twice"),
             });
