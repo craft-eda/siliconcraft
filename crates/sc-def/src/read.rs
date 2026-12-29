@@ -541,6 +541,10 @@ struct Reader<'a> {
     jump: Option<parallel::Jump>,
     /// Set when the reading is not wanted any more.
     stop: Option<&'a std::sync::atomic::AtomicBool>,
+    /// Whether the items of `NETS` are read in parts ([`parallel`]).
+    split_nets: bool,
+    /// The components of the reader that a reader of a part of `NETS` reads for.
+    outer: Option<(&'a [Component], &'a CompIndex)>,
 }
 
 /// The parts of a pin while its option groups are read.
@@ -635,6 +639,8 @@ impl<'a> Reader<'a> {
             done: false,
             jump: None,
             stop: None,
+            split_nets: false,
+            outer: None,
         }
     }
 
@@ -1371,6 +1377,14 @@ impl<'a> Reader<'a> {
                 {
                     return Err(Halt);
                 }
+                if items == 0
+                    && name == "NETS"
+                    && let Some((n, end)) = self.nets_in_parts(t)
+                {
+                    items = n;
+                    self.sc.seek(end);
+                    continue;
+                }
                 items += 1;
                 item(self, t)?;
             } else if self.word_is(t, "END") {
@@ -1947,8 +1961,9 @@ impl<'a> Reader<'a> {
 
     /// The text of the component named `name`, shared when `COMPONENTS` has declared it.
     fn comp_name(&self, name: &str) -> crate::model::Name {
-        match self.comp_index.find(&self.components, name) {
-            Some(i) => std::sync::Arc::clone(&self.components[i].name.value),
+        let (components, index) = self.outer.unwrap_or((&self.components, &self.comp_index));
+        match index.find(components, name) {
+            Some(i) => std::sync::Arc::clone(&components[i].name.value),
             None => std::sync::Arc::from(name),
         }
     }
