@@ -573,3 +573,45 @@ fn the_tree_rules_and_the_planner_agree() {
         }
     }
 }
+
+/// The database drops the stored network of a net whose pins move: the check of a removal
+/// holds those drops.
+#[test]
+fn a_removal_on_a_net_with_stored_parasitics_passes_the_check() {
+    use sc_db::parasitics::{RcNet, RcNode};
+    let (mut f, _) = with_tree();
+    let snap = f.w.db.snapshot();
+    let corner = snap.design.corners[0].rc.clone();
+    let root = marked(&snap.design)[0];
+    let pins = [
+        pin_of(&snap.design, f.drv, "Y"),
+        pin_of(&snap.design, root, "A"),
+    ];
+    let node = |p, x| RcNode {
+        pin: Some(p),
+        at: sc_core::geom::Point { x, y: 0 },
+        layer: None,
+    };
+    let rc = RcNet {
+        nodes: vec![node(pins[0], 0), node(pins[1], 10)],
+        res: vec![(0, 1, 1.0)],
+        gnd: vec![0.5, 0.5],
+        couple: Vec::new(),
+    };
+    let mut tx = f.w.db.begin();
+    tx.set_parasitics(&corner, vec![(f.a, rc)]).unwrap();
+    let _ = tx.commit("extract");
+    let (_, plan) = plan_of(&f);
+    let before = f.w.db.snapshot().design;
+    let hier = Hier::new(&before, &f.w.libs).unwrap();
+    let mut t = f.w.db.begin();
+    remove::apply(&mut t, &plan).unwrap();
+    assert!(
+        t.ops()
+            .unwrap()
+            .iter()
+            .any(|o| matches!(o, sc_db::Op::DropParasitics { .. })),
+        "the edit drops a stored network"
+    );
+    remove::verify(&hier, &t, remove::Scope::Marked).unwrap();
+}

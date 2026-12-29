@@ -798,7 +798,7 @@ pub struct Removed {
 /// The independent check of a removal in `txn`, against the design the transaction started
 /// from (the design of `hier`). It reads the operation log and both designs, never a plan:
 ///
-/// - (a) The log holds only `Connect`, `DeleteInst` and `DeleteNets`; a bulk transaction fails.
+/// - (a) The log holds only `Connect`, `DeleteInst`, `DeleteNets` and `DropParasitics` of a net the removal touches; a bulk transaction fails.
 /// - (b) Under [`Scope::Marked`]: every deleted instance was marked `Repair` in `before`, is a
 ///   buffer by its Liberty function and had no connected pin besides its input and output.
 ///   Under [`Scope::All`]: every deleted instance is a buffer by its Liberty function, had no
@@ -873,14 +873,20 @@ fn check(
     let mut moved: BTreeMap<PinId, Option<NetId>> = BTreeMap::new();
     let mut dissolved = false;
     let mut retagged: Vec<&str> = Vec::new();
+    let mut touched: BTreeSet<NetId> = BTreeSet::new();
+    let mut dropped: Vec<NetId> = Vec::new();
     for op in ops {
         match op {
-            Op::Connect { pin, prev, .. } => {
+            Op::Connect { pin, prev, net, .. } => {
                 moved.entry(*pin).or_insert(*prev);
+                touched.extend(net.iter().chain(prev.iter()));
             }
             Op::DeleteInst { inst, .. } => {
                 deleted.insert(*inst);
             }
+            // The database drops the stored network of a net that changes; checked below
+            // against the nets the removal touches.
+            Op::DropParasitics { net } => dropped.push(*net),
             Op::DeleteNets { nets: n } => nets.extend(n.iter().copied()),
             // A region that names a removed net ends with it (note `DB0016`): its mark, not
             // the netlist, changes.
@@ -895,12 +901,30 @@ fn check(
                     "a",
                     format!(
                         "operation `{name}` is not allowed in a buffer removal (allowed: \
-                         Connect, DeleteInst, DeleteNets, DissolveDpRegion, and SetExtension \
-                         with a dissolve)"
+                         Connect, DeleteInst, DeleteNets, DropParasitics of a net the removal \
+                         touches, DissolveDpRegion, and SetExtension with a dissolve)"
                     ),
                 ));
             }
         }
+    }
+    touched.extend(nets.iter().copied());
+    for &i in &deleted {
+        touched.extend(
+            before
+                .pins_of(i)
+                .into_iter()
+                .filter_map(|p| *before.pins.net.get(p.raw())),
+        );
+    }
+    if let Some(net) = dropped.iter().find(|n| !touched.contains(n)) {
+        return Err(fail(
+            "a",
+            format!(
+                "operation `DropParasitics` on net {net}, which the removal does not touch, is \
+                 not allowed in a buffer removal"
+            ),
+        ));
     }
     // A region that ends with a removed net retags the extensions that tag rows with it, one
     // `SetExtension` each; with no dissolve in the log an extension was set by other means.

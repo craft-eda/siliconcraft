@@ -106,6 +106,13 @@ struct Log {
     ext_pins: BTreeMap<PinId, (InstId, NameId, Option<i32>)>,
     /// The new port that each of those pins stands for, once checked.
     punch_pins: BTreeMap<PinId, PortId>,
+    /// The nets whose stored parasitics the database dropped, in order.
+    dropped: Vec<NetId>,
+    /// The nets a `Connect` joined or left.
+    joined: BTreeSet<NetId>,
+    /// The instances whose cell or place changed: the database drops the networks of the nets
+    /// on their pins.
+    moved_insts: BTreeSet<InstId>,
 }
 
 /// The variant name of an operation, for a message.
@@ -159,18 +166,23 @@ fn read_log(ops: &[Op]) -> Result<Log, Diagnostic> {
                     return Err(fail("a", format!("the new port {port} was bound twice")));
                 }
             }
-            Op::Connect { pin, prev, .. } => {
+            Op::DropParasitics { net } => log.dropped.push(*net),
+            Op::Connect { pin, prev, net, .. } => {
+                log.joined.extend(net.iter().chain(prev.iter()));
                 log.touched.insert(*pin);
                 if !log.new_pins.contains(pin) {
                     log.old_net.entry(*pin).or_insert(*prev);
                 }
             }
             Op::SetMaster { inst, prev, .. } => {
+                log.moved_insts.insert(*inst);
                 if !log.new_insts.contains_key(inst) {
                     log.old_master.entry(*inst).or_insert(*prev);
                 }
             }
-            Op::Place { .. } => {}
+            Op::Place { inst, .. } => {
+                log.moved_insts.insert(*inst);
+            }
             Op::SetInstOrigin { inst, .. } => {
                 if !log.new_insts.contains_key(inst) {
                     return Err(fail(
@@ -193,7 +205,8 @@ fn read_log(ops: &[Op]) -> Result<Log, Diagnostic> {
                     format!(
                         "operation `{}` is not allowed in a buffer edit (allowed: AddInst, \
                          AddNet, AddPin, Connect, SetMaster, Place, AddPort, ConnectPort, \
-                         SetInstOrigin of a new instance)",
+                         SetInstOrigin of a new instance, DropParasitics of a net the edit \
+                         touches)",
                         op_name(other)
                     ),
                 ));
@@ -201,6 +214,32 @@ fn read_log(ops: &[Op]) -> Result<Log, Diagnostic> {
         }
     }
     Ok(log)
+}
+
+/// The database drops the stored parasitics of a net when the net changes: a pin joins or leaves
+/// it, or an instance on it changes its cell or place. A drop on any other net is no part of a
+/// buffer edit.
+fn check_drops(log: &Log, after: &Design) -> Result<(), Diagnostic> {
+    if log.dropped.is_empty() {
+        return Ok(());
+    }
+    let mut allowed: BTreeSet<NetId> = log.joined.clone();
+    allowed.extend(log.new_nets.keys().copied());
+    for &inst in &log.moved_insts {
+        for pin in after.pins_of(inst) {
+            allowed.extend(*after.pins.net.get(pin.raw()));
+        }
+    }
+    match log.dropped.iter().find(|n| !allowed.contains(n)) {
+        None => Ok(()),
+        Some(net) => Err(fail(
+            "a",
+            format!(
+                "operation `DropParasitics` on net {net}, which the edit does not touch, is not \
+                 allowed in a buffer edit"
+            ),
+        )),
+    }
 }
 
 /// The pairs of input pins that traded their nets (check g): removed from the log, so that the
@@ -922,6 +961,7 @@ pub fn verify(hier: &Hier<'_>, txn: &Txn<'_>) -> Result<Verified, Diagnostic> {
     };
     let mut log = read_log(ops)?;
     let after = txn.design();
+    check_drops(&log, after)?;
     let swapped = take_swaps(&mut log, after, hier.libs, txn)?;
     // An index that is larger than the design is certainly of another snapshot.
     if hier.design.generation != after.generation
@@ -1259,4 +1299,26 @@ pub(crate) fn same_cell(label: &str, old: &Master, new: &Master) -> Result<(), D
         return Err(err("the sequential behaviour differs".to_owned()));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_drop_of_the_parasitics_of_a_net_the_edit_does_not_touch_is_refused() {
+        let design = Design::default();
+        let mut log = Log::default();
+        log.joined.insert(NetId::new(1));
+        log.new_nets.insert(NetId::new(2), ModuleId::new(0));
+        log.dropped = vec![NetId::new(1), NetId::new(2)];
+        check_drops(&log, &design).unwrap();
+        log.dropped.push(NetId::new(3));
+        let e = check_drops(&log, &design).unwrap_err();
+        assert!(
+            e.message.contains("DropParasitics") && e.message.contains("does not touch"),
+            "{}",
+            e.message
+        );
+    }
 }

@@ -843,3 +843,53 @@ fn a_clone_of_a_block_instance_is_refused_by_its_own_code() {
         r.err().map(|e| e.message)
     );
 }
+
+/// The database drops the stored network of a net when a pin joins or leaves it: the buffer
+/// edit of a design with extracted parasitics holds those drops and passes its check.
+#[test]
+fn a_buffer_on_a_net_with_stored_parasitics_passes_the_check() {
+    use sc_db::parasitics::{RcNet, RcNode};
+    let mut f = flat();
+    let snap = f.w.db.snapshot();
+    let corner = snap.design.corners[0].rc.clone();
+    let pins = [
+        pin_of(&snap.design, f.drv, "Y"),
+        pin_of(&snap.design, f.sinks[0], "A"),
+    ];
+    let node = |p, x| RcNode {
+        pin: Some(p),
+        at: sc_core::geom::Point { x, y: 0 },
+        layer: None,
+    };
+    let rc = RcNet {
+        nodes: vec![node(pins[0], 0), node(pins[1], 10)],
+        res: vec![(0, 1, 1.0)],
+        gnd: vec![0.5, 0.5],
+        couple: Vec::new(),
+    };
+    let mut t = f.w.db.begin();
+    t.set_parasitics(&corner, vec![(f.a, rc)]).unwrap();
+    let _ = t.commit("extract");
+    let (plan, snap) = plain(&f, &[0, 1]);
+    let hier = Hier::new(&snap.design, &f.w.libs).unwrap();
+    let mut names = Names::scan(&snap.design, &[f.top]);
+    let mut t = f.w.db.begin();
+    apply(
+        &mut t,
+        &f.w.libs,
+        &mut names,
+        &[plan],
+        &[],
+        sc_db::InstOrigin::Repair,
+        &sc_db::dont_touch::DontTouch::none(),
+    )
+    .unwrap();
+    assert!(
+        t.ops()
+            .unwrap()
+            .iter()
+            .any(|o| matches!(o, Op::DropParasitics { net } if *net == f.a)),
+        "the edit drops the network of the net"
+    );
+    assert_eq!(verify(&hier, &t).unwrap().buffers, 1);
+}
