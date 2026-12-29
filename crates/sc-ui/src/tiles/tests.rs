@@ -1936,6 +1936,23 @@ fn a_blob_that_comes_back_into_the_view_is_decoded_from_the_cache_without_a_requ
 }
 
 #[test]
+fn the_gpu_takes_the_rasters_out_of_an_upload_once_and_the_memory_stops_counting_them() {
+    let mut c = core(16 << 20);
+    let t = id(0, 0, 0);
+    c.insert(t, Some(raster_tile(t)));
+    let work = c.take_gpu_work();
+    let [GpuOp::Upload(up)] = &work.ops[..] else {
+        panic!("{} operations", work.ops.len());
+    };
+    let held = c.memory().decoded_cpu_bytes;
+    assert_eq!(up.raster_bytes(), sc_tiles::RASTER_BYTES);
+    assert_eq!(up.take_rasters().len(), 1);
+    assert!(up.take_rasters().is_empty(), "taken twice");
+    assert_eq!(up.raster_bytes(), 0);
+    assert_eq!(c.memory().decoded_cpu_bytes, held - sc_tiles::RASTER_BYTES);
+}
+
+#[test]
 fn the_upload_is_the_only_holder_of_the_rasters_and_goes_with_the_acknowledgement() {
     let mut c = core(16 << 20);
     let t = id(0, 0, 0);
