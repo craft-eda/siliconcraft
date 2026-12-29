@@ -2101,13 +2101,108 @@ where
     Ok(Column::lazy(len, &source))
 }
 
-/// The tables a long read moves out of memory as it goes: the large ones.
-const SPILLED: [&str; 5] = ["insts.", "nets.", "pins.", "segs.", "vias."];
+/// Splices the columns `$f` of table `$t` at chunk `$k` with those of `$tail`.
+macro_rules! splice {
+    ($t:expr, $tail:expr, $k:expr, [$($f:ident),*]) => {
+        $( $t.$f = $t.$f.spliced($k, &$tail.$f); )*
+    };
+}
+
+/// The leading chunks of a table that an earlier spill put on disk: the least of its columns.
+macro_rules! lead {
+    ($t:expr, [$($f:ident),*]) => {
+        [$( $t.$f.lazy_lead() ),*].into_iter().min().unwrap_or(0)
+    };
+}
+
+/// The large tables a long read moves out of memory as it goes, by section prefix, each with
+/// the leading chunks an earlier spill put on disk.
+fn spilled_leads(d: &Design) -> [(&'static str, usize); 5] {
+    [
+        (
+            "insts.",
+            lead!(
+                d.insts,
+                [
+                    name, parent, master, alive, x, y, orient, status, group, dp_region, origin,
+                    keep, scope
+                ]
+            ),
+        ),
+        (
+            "nets.",
+            lead!(d.nets, [name, parent, alive, bit, constant, scope]),
+        ),
+        ("pins.", lead!(d.pins, [inst, port, net, alive, bit])),
+        (
+            "segs.",
+            lead!(
+                d.segs,
+                [
+                    net, layer, a, b, width, ext_a, ext_b, kind, status, shape, form, mask, alive
+                ]
+            ),
+        ),
+        (
+            "vias.",
+            lead!(
+                d.vias,
+                [net, via, at, orient, kind, status, shape, mask, alive]
+            ),
+        ),
+    ]
+}
+
+/// The tables a spill read back.
+type Tails = (
+    InstTable,
+    NetTable,
+    PinTable,
+    SegTable,
+    crate::route_tables::ViaTable,
+);
+
+/// Puts the rows a spill wrote after the leading chunks `ks` of the tables of
+/// [`spilled_leads`].
+fn splice_tails(design: &mut Design, ks: [usize; 5], (insts, nets, pins, segs, vias): Tails) {
+    let [ki, kn, kp, ks, kv] = ks;
+    splice!(
+        design.insts,
+        insts,
+        ki,
+        [
+            name, parent, master, alive, x, y, orient, status, group, dp_region, origin, keep,
+            scope
+        ]
+    );
+    splice!(
+        design.nets,
+        nets,
+        kn,
+        [name, parent, alive, bit, constant, scope]
+    );
+    splice!(design.pins, pins, kp, [inst, port, net, alive, bit]);
+    splice!(
+        design.segs,
+        segs,
+        ks,
+        [
+            net, layer, a, b, width, ext_a, ext_b, kind, status, shape, form, mask, alive
+        ]
+    );
+    splice!(
+        design.vias,
+        vias,
+        kv,
+        [net, via, at, orient, kind, status, shape, mask, alive]
+    );
+}
 
 /// Writes the large tables of `design` to a file in `scratch` and reads them back lazily, so
-/// their rows stay on disk until they are used. Chunks already on disk from an earlier spill
-/// are copied, not read. `names` and `hwm` are those of the database, as for a checkpoint.
-/// The derived pin links are kept as they are.
+/// their rows stay on disk until they are used. The chunks an earlier spill put on disk stay
+/// where they are: only the rows after them are written. `names` and `hwm` are those of the
+/// database, as for a checkpoint. The derived pin links are kept as they are. On an error
+/// the design is as it was.
 pub(crate) fn spill(
     design: &mut Design,
     names: &Column<Arc<str>>,
@@ -2117,11 +2212,32 @@ pub(crate) fn spill(
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let path = scratch.join(format!("spill-{}-{n}.sckpt", std::process::id()));
+    let d = &*design;
+    let lead = spilled_leads(d);
+    let skip = |name: &str| {
+        lead.iter()
+            .find(|(p, _)| name.starts_with(p))
+            .map(|&(_, k)| k)
+    };
     let written = {
-        let mut secs = design_sections(design, names)?;
-        secs.retain(|s| SPILLED.iter().any(|p| s.name.starts_with(p)));
+        let secs = design_sections(d, names)?;
+        let tails: Vec<RawSection<'_>> = secs
+            .into_iter()
+            .filter_map(|s| {
+                let k = skip(s.name)?;
+                let first = k as u64 * u64::from(CHUNK_ROWS);
+                let chunk = s.chunk;
+                Some(RawSection {
+                    name: s.name,
+                    kind: s.kind,
+                    rows: s.rows - first,
+                    chunk: Box::new(move |i| chunk(i + k)),
+                    stored: None,
+                })
+            })
+            .collect();
         super::writer::write_sections(
-            &secs,
+            &tails,
             super::CheckpointHash::root(b"spill"),
             "",
             sc_api::fact::FactSet::new(),
@@ -2135,20 +2251,19 @@ pub(crate) fn spill(
     let r = r?;
     let size = Sizes {
         names: names.len(),
-        modules: design.modules.len(),
-        scopes: design.scopes.len(),
-        insts: design.insts.len(),
-        nets: design.nets.len(),
+        modules: d.modules.len(),
+        scopes: d.scopes.len(),
+        insts: d.insts.len(),
+        nets: d.nets.len(),
     };
-    let (mut insts, _) = load_insts(&r, size)?;
-    insts.last_pin = std::mem::take(&mut design.insts.last_pin);
-    let (mut pins, _) = load_pins(&r, size)?;
-    pins.prev_in_inst = std::mem::take(&mut design.pins.prev_in_inst);
-    design.insts = insts;
-    design.pins = pins;
-    design.nets = load_nets(&r, size)?.0;
-    design.segs = load_segs(&r)?;
-    design.vias = route::load_vias(&r)?;
+    let insts = load_insts(&r, size)?.0;
+    let nets = load_nets(&r, size)?.0;
+    let pins = load_pins(&r, size)?.0;
+    let segs = load_segs(&r)?;
+    let vias = route::load_vias(&r)?;
+    let k = |p: &str| skip(p).unwrap_or(0);
+    let ks = [k("insts."), k("nets."), k("pins."), k("segs."), k("vias.")];
+    splice_tails(design, ks, (insts, nets, pins, segs, vias));
     Ok(())
 }
 

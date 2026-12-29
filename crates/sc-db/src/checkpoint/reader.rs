@@ -678,13 +678,13 @@ mod tests {
     }
 
     /// Instances, nets and pins made in one transaction, which spills its tables into
-    /// `spill` once the first chunk is full, when given.
+    /// `spill` once the first and the second chunk are full, when given.
     fn grown_db(spill: Option<&Path>) -> Db {
         let mut db = Db::new();
         let mut txn = db.begin();
         txn.bulk();
         let top = txn.add_module("top");
-        for i in 0..70_000 {
+        for i in 0..140_000 {
             let u = txn
                 .add_inst(
                     crate::ROOT_SCOPE,
@@ -698,7 +698,7 @@ mod tests {
                 .unwrap();
             let p = txn.add_pin(u, "a").unwrap();
             txn.connect(p, Some(n)).unwrap();
-            if let (Some(dir), 66_000) = (spill, i) {
+            if let (Some(dir), 66_000 | 132_000) = (spill, i) {
                 txn.spill(dir).unwrap();
             }
         }
