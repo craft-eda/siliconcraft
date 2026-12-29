@@ -10,7 +10,7 @@ use sc_core::id::{
     ModuleId, NameId, NetId, PinId, PortId, RegionId, RowId, ScopeId, SegId, TrackId, ViaDefId,
     ViaId,
 };
-use sc_core::names::NameLookup;
+use sc_core::names::{NameLookup, port_bit_names};
 
 use crate::column::Column;
 use crate::constraints::{Constraint, ConstraintRule, Constraints};
@@ -65,6 +65,16 @@ pub struct Txn<'a> {
     /// How many times the net table was scanned for constant nets.
     #[cfg(test)]
     const_scans: u32,
+}
+
+/// The error for a net to delete that `obj` is still on; `on` says what `obj` is, by name.
+fn net_in_use(d: &Design, net: NetId, obj: ObjRef, on: String) -> DbError {
+    DbError::NetInUse {
+        net,
+        net_name: port_bit_names(&d.net_name(net), d.nets.bit_of(net)).0,
+        obj,
+        on,
+    }
 }
 
 fn check(len: u32, alive: impl FnOnce() -> bool, raw: u32, obj: ObjRef) -> Result<(), DbError> {
@@ -941,19 +951,28 @@ impl<'a> Txn<'a> {
                 && d.insts.is_alive(*d.pins.inst.get(p))
                 && listed(*d.pins.net.get(p))
             {
-                return Err(DbError::NetInUse {
-                    net: d.pins.net.get(p).unwrap_or(nets[0]),
-                    obj: ObjRef::Pin(PinId::new(p)),
-                });
+                let id = PinId::new(p);
+                let inst = d.inst_name(*d.pins.inst.get(p));
+                let port = d.name(*d.pins.port.get(p));
+                let pin = sc_core::hier_name::port_pin(&inst, port, d.pins.bit_of(id));
+                return Err(net_in_use(
+                    d,
+                    d.pins.net.get(p).unwrap_or(nets[0]),
+                    ObjRef::Pin(id),
+                    format!("pin `{pin}`"),
+                ));
             }
         }
         for p in 0..d.ports.len() {
             let id = PortId::new(p);
             if d.ports.is_alive(id) && listed(d.ports.net_of(id)) {
-                return Err(DbError::NetInUse {
-                    net: d.ports.net_of(id).unwrap_or(nets[0]),
-                    obj: ObjRef::Port(id),
-                });
+                let port = d.name(*d.ports.name.get(p));
+                return Err(net_in_use(
+                    d,
+                    d.ports.net_of(id).unwrap_or(nets[0]),
+                    ObjRef::Port(id),
+                    format!("port `{}`", port_bit_names(port, d.ports.bit_of(id)).0),
+                ));
             }
         }
         for s in 0..d.segs.len() {
@@ -5478,12 +5497,12 @@ mod tests {
         let mut t = db.begin();
         let top = t.add_module("top");
         let a = t.add_net(crate::ROOT_SCOPE, "a", top).unwrap();
-        let b = t.add_net(crate::ROOT_SCOPE, "b", top).unwrap();
+        let b = t.add_net_bit(crate::ROOT_SCOPE, "b", Some(2), top).unwrap();
         let c = t.add_net(crate::ROOT_SCOPE, "c", top).unwrap();
         let u = t.add_inst(crate::ROOT_SCOPE, "u", top, M(top)).unwrap();
         let p = t.add_pin(u, "A").unwrap();
         t.connect(p, Some(a)).unwrap();
-        let port = t.add_port(top, "x", None, PortDir::Input).unwrap();
+        let port = t.add_port(top, "x", Some(3), PortDir::Input).unwrap();
         t.connect_port(port, Some(b)).unwrap();
         let _ = t.commit("nets");
         let mut t = db.begin();
@@ -5492,7 +5511,9 @@ mod tests {
             e,
             DbError::NetInUse {
                 net: a,
-                obj: ObjRef::Pin(p)
+                net_name: "a".to_owned(),
+                obj: ObjRef::Pin(p),
+                on: "pin `u/A`".to_owned(),
             }
         );
         let e = t.delete_nets(&[b]).unwrap_err();
@@ -5500,8 +5521,14 @@ mod tests {
             e,
             DbError::NetInUse {
                 net: b,
-                obj: ObjRef::Port(port)
+                net_name: "b[2]".to_owned(),
+                obj: ObjRef::Port(port),
+                on: "port `x[3]`".to_owned(),
             }
+        );
+        assert_eq!(
+            e.to_string(),
+            "net `b[2]` is still connected to port `x[3]`"
         );
         assert!(t.design().nets.is_alive(c));
         // A pin of a dead instance does not hold a net.

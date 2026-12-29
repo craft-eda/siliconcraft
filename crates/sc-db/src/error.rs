@@ -541,12 +541,16 @@ pub enum DbError {
         one: String,
     },
     /// A net cannot be deleted while a live pin or port is on it.
-    #[error("{net} is still connected to {obj}")]
+    #[error("net `{net_name}` is still connected to {on}")]
     NetInUse {
         /// The net.
         net: NetId,
+        /// The flat name of the net, with its bit.
+        net_name: String,
         /// A live pin or port on it.
         obj: ObjRef,
+        /// The kind and the flat name of `obj`, with its bit: "pin `u/A`" or "port `x[3]`".
+        on: String,
     },
     /// A net cannot be deleted while a live route segment or via is on it.
     #[error("{net} still has the routing {obj}")]
@@ -1248,7 +1252,9 @@ mod tests {
             DbError::UnknownLibVia(3),
             DbError::NetInUse {
                 net: NetId::new(0),
+                net_name: "n".into(),
                 obj: ObjRef::Pin(sc_core::id::PinId::new(0)),
+                on: "pin `u/A`".into(),
             },
             DbError::NetRouted {
                 net: NetId::new(0),
