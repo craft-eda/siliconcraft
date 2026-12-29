@@ -1199,7 +1199,7 @@ fn load(cx: &Ctx<'_>, st: &mut State, rules: Rules) -> Option<(Model, Model)> {
                 Ok((nl, notes)) => {
                     st.diags.extend(notes);
                     let deps = sc_equiv_net::CellDeps::from_liberty(&lib);
-                    sc_equiv_net::map_netlist_with(&nl, job.top, &cells, &deps, &cx.rules)
+                    sc_equiv_net::map_netlist_with(&nl, job.top, &cells, &deps)
                 }
                 Err(ds) => Err(ds),
             };
