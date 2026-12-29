@@ -294,6 +294,22 @@ impl Tally {
         }
     }
 
+    /// Whether [`Tally::absorb`] takes in each of `others`, in turn.
+    #[must_use]
+    pub fn fits(&self, others: &[&Tally]) -> bool {
+        if self.overflow.is_some() || others.iter().any(|o| o.overflow.is_some()) {
+            return false;
+        }
+        let mut keys: std::collections::BTreeSet<&(String, String)> = self.entries.keys().collect();
+        for o in others {
+            keys.extend(o.entries.keys());
+            if keys.len() > MAX_DISTINCT {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Adds the records of `other`, made on other text: counts add up, and the first record
     /// of a pair is the one with the earlier span. False, with this tally in part changed,
     /// when either is past [`MAX_DISTINCT`] pairs or both together would be.
