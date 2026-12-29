@@ -13,9 +13,11 @@
 //! vertex is computed from the same inputs in the same order as in a fresh build.
 //!
 //! The patch keeps the clock network, the resolved constraints and the endpoints as they
-//! were: it traces and resolves them again on the new graph and builds the timer again when
-//! they differ (`Rebuild::ClockNetwork`, `Rebuild::Resolution`, `Rebuild::Topology`), as it
-//! does for a graph with a broken loop, an edit that makes a loop or a net with two drivers.
+//! were. Local rules judge the clock network and the endpoints (`Timer::kept`), and the log of
+//! the queries judges the constraints (`Timer::resolution_changed`): only a hit resolves them
+//! again on the new graph, and a difference in more than the pins of the lists of exceptions
+//! (`incr::patch_res`) builds the timer again. So do a change the local rules find, a graph with
+//! a broken loop, an edit that makes a loop and a net with two drivers (`Rebuild`).
 //! When the vertices in overflow lists pass `timing.overflow_rebuild` of the live vertices,
 //! the sync renumbers the graph in place after the patch (`incr::renumber`), keeping every
 //! value; `Timer::update_full` renumbers a graph with any overflow.
