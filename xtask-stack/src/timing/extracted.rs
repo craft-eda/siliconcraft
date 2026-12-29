@@ -190,16 +190,17 @@ impl Wire {
 /// called for every via.
 pub(crate) fn route_items(
     net: &sc_def::model::Net,
+    names: &[sc_def::model::Name],
     mut seg: impl FnMut(&str, i32),
     mut via: impl FnMut(),
 ) {
     use sc_def::model::{Wire as W, WireItem};
-    for p in &net.wiring {
+    for p in net.wiring.iter(names) {
         let W::Path { layer, items, .. } = p else {
             continue;
         };
         let mut last: Option<(i32, i32)> = None;
-        for it in items {
+        for it in &items {
             if matches!(it, WireItem::Via { .. }) {
                 via();
             }
@@ -226,6 +227,7 @@ fn wires(file: &Path) -> Result<BTreeMap<String, Wire>> {
         };
         route_items(
             n,
+            &def.wire_names,
             |layer, len| {
                 *w.by_layer.entry(layer.to_owned()).or_default() += f64::from(len) / 1000.0;
             },

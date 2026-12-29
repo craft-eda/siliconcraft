@@ -421,6 +421,8 @@ struct Reader<'a> {
     scan_names: BTreeSet<String>,
     special: BTreeSet<(String, Option<i32>)>,
     special_wiring: Vec<crate::model::SpecialNet>,
+    /// The numbers of the names of the encoded wiring.
+    wire_names: crate::WireNames,
     /// The names of the wiring, each once.
     names: BTreeSet<crate::model::Name>,
     special_supplies: Vec<crate::model::SpecialSupply>,
@@ -511,6 +513,7 @@ impl<'a> Reader<'a> {
             scan_names: BTreeSet::new(),
             special: BTreeSet::new(),
             special_wiring: Vec::new(),
+            wire_names: crate::WireNames::default(),
             names: BTreeSet::new(),
             special_supplies: Vec::new(),
             vias: Vec::new(),
@@ -1675,6 +1678,7 @@ impl<'a> Reader<'a> {
         }
         let mut use_ = None;
         let mut wiring = Vec::new();
+        let mut wires = crate::WiresBuilder::new();
         let mut ndr = None;
         for g in &groups {
             let kw = self.kw(toks[g.start]);
@@ -1685,6 +1689,9 @@ impl<'a> Reader<'a> {
                 Class::Supported if wiring::status_of(kw.as_bytes()).is_some() => {
                     let r = self.regular_wiring(&toks[g.start..g.end], gspan, &mut wiring);
                     failed |= !self.taken(r);
+                    for w in wiring.drain(..) {
+                        wires.push(&w, &mut self.wire_names);
+                    }
                 }
                 Class::Supported if kw == "NONDEFAULTRULE" => {
                     let mut gc = Cur::new(src, &toks[g.range()], gspan);
@@ -1712,13 +1719,12 @@ impl<'a> Reader<'a> {
         if let (false, Some(name), Some(nets)) = (failed, name, self.nets.as_mut()) {
             // A file can have many million nets: none keeps spare room.
             conns.shrink_to_fit();
-            wiring.shrink_to_fit();
             nets.push(Net {
                 name,
                 conns,
                 use_,
                 special: false,
-                wiring,
+                wiring: wires.finish(),
                 ndr,
             });
         }
@@ -2314,6 +2320,7 @@ impl Reader<'_> {
             .map(|(name, bit)| NameBit { name, bit })
             .collect();
         def.special_wiring = std::mem::take(&mut self.special_wiring);
+        def.wire_names = std::mem::take(&mut self.wire_names).into_list();
         def.special_supplies = std::mem::take(&mut self.special_supplies);
         def.vias = std::mem::take(&mut self.vias);
         def.gcell_grid = std::mem::take(&mut self.gcell_grid);
@@ -3099,7 +3106,7 @@ END NETS
         let d = ok(&src).0;
         let got: Vec<_> = d.special_wiring[0]
             .wiring
-            .iter()
+            .iter(&d.wire_names)
             .map(|w| match w {
                 Wire::Path {
                     status,
@@ -3107,18 +3114,18 @@ END NETS
                     width,
                     shape,
                     items,
-                } => (*status, &*layer.value, *width, *shape, items.len()),
+                } => (status, layer.value, width, shape, items.len()),
                 other => panic!("{other:?}"),
             })
             .collect();
         assert_eq!(
             got,
             [
-                (WireStatus::Fixed, "m1", Some(10), Some("STRIPE"), 2),
-                (WireStatus::Fixed, "m2", Some(20), Some("RING"), 3),
-                (WireStatus::Fixed, "m3", Some(30), None, 2),
-                (WireStatus::Routed, "m1", Some(40), None, 2),
-                (WireStatus::Routed, "m1", Some(50), None, 2),
+                (WireStatus::Fixed, "m1".into(), Some(10), Some("STRIPE"), 2),
+                (WireStatus::Fixed, "m2".into(), Some(20), Some("RING"), 3),
+                (WireStatus::Fixed, "m3".into(), Some(30), None, 2),
+                (WireStatus::Routed, "m1".into(), Some(40), None, 2),
+                (WireStatus::Routed, "m1".into(), Some(50), None, 2),
             ]
         );
         for (wiring, want) in [
@@ -3151,8 +3158,9 @@ END NETS
 
     fn wires(body: &str) -> Vec<Wire> {
         let d = ok(&def(body)).0;
-        let nets = d.nets.into_iter().flatten().flat_map(|n| n.wiring);
-        nets.chain(d.special_wiring.into_iter().flat_map(|n| n.wiring))
+        let names = &d.wire_names;
+        let nets = d.nets.iter().flatten().flat_map(|n| n.wiring.iter(names));
+        nets.chain(d.special_wiring.iter().flat_map(|n| n.wiring.iter(names)))
             .collect()
     }
 

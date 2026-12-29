@@ -231,7 +231,7 @@ pub struct Net {
     /// True when `SPECIALNETS` also declares a net with this name and bit.
     pub special: bool,
     /// The regular wiring, in file order.
-    pub wiring: Vec<Wire>,
+    pub wiring: crate::Wires,
     /// `NONDEFAULTRULE`: the name of the non-default rule of the net.
     pub ndr: Option<Spanned<String>>,
 }
@@ -251,7 +251,7 @@ pub struct SpecialNet {
     /// The net name.
     pub name: Spanned<NameBit>,
     /// The special wiring, in file order.
-    pub wiring: Vec<Wire>,
+    pub wiring: crate::Wires,
 }
 
 /// The supply connections of a net of `SPECIALNETS`: the pin names of its `( * pin )`
@@ -628,6 +628,8 @@ pub struct Def {
     pub special_nets: Vec<NameBit>,
     /// The nets of `SPECIALNETS` that have wiring, in file order.
     pub special_wiring: Vec<SpecialNet>,
+    /// The names of the wiring by number ([`crate::Wires::iter`]).
+    pub wire_names: Vec<Name>,
     /// The nets of `SPECIALNETS` with a `( * pin )` connection, in file order.
     pub special_supplies: Vec<SpecialSupply>,
     /// `VIAS`.
@@ -665,6 +667,7 @@ impl Def {
             nets: None,
             special_nets: Vec::new(),
             special_wiring: Vec::new(),
+            wire_names: Vec::new(),
             special_supplies: Vec::new(),
             vias: Vec::new(),
             gcell_grid: Vec::new(),

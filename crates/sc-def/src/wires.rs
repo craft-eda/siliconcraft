@@ -1,0 +1,781 @@
+//! The wiring of a net in a compact encoding. A large file has many million wiring statements;
+//! as [`Wire`] values each takes well over a hundred bytes, as bytes a few dozen. The names of
+//! the wiring are numbers into the [`WireNames`] of the file, the coordinates and the spans are
+//! differences to the ones before, and each number takes as few bytes as it needs.
+
+use std::collections::BTreeMap;
+use std::num::NonZeroU8;
+use std::sync::Arc;
+
+use sc_core::mask::{Mask, ViaMask};
+
+use crate::constructs;
+use crate::model::{DefOrient, Name, PathItems, Pt, Wire, WireItem, WireStatus};
+use crate::{Span, Spanned};
+
+/// The names of the wiring of a file (layers, vias and rules), each once, by number.
+#[derive(Clone, Debug, Default)]
+pub struct WireNames {
+    list: Vec<Name>,
+    index: BTreeMap<Name, u32>,
+    /// The name asked last: most wires are on the layer of the wire before.
+    last: Option<(Name, u32)>,
+}
+
+impl WireNames {
+    /// The number of `name`, given one the first time.
+    fn number(&mut self, name: &Name) -> u32 {
+        if let Some((n, i)) = &self.last
+            && Arc::ptr_eq(n, name)
+        {
+            return *i;
+        }
+        let i = if let Some(&i) = self.index.get(name) {
+            i
+        } else {
+            let i = u32::try_from(self.list.len()).unwrap_or(u32::MAX);
+            self.list.push(name.clone());
+            self.index.insert(name.clone(), i);
+            i
+        };
+        self.last = Some((name.clone(), i));
+        i
+    }
+
+    /// The names by number.
+    #[must_use]
+    pub fn into_list(self) -> Vec<Name> {
+        self.list
+    }
+}
+
+/// The wiring of one net, in file order. [`Wires::iter`] gives the wires with the names of
+/// the file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Wires(Box<[u8]>);
+
+/// Collects the wires of one net.
+#[derive(Debug, Default)]
+pub struct WiresBuilder {
+    body: Vec<u8>,
+    count: u64,
+    /// The start of the last span.
+    cursor: u64,
+}
+
+const PATH: u8 = 0;
+const RECT: u8 = 1;
+const VIAS: u8 = 2;
+
+const POINT: u8 = 0;
+const WIDTH: u8 = 1;
+const TAPER: u8 = 2;
+const VIA: u8 = 3;
+const ITEM_RECT: u8 = 4;
+const VIRTUAL: u8 = 5;
+
+/// The keywords of `SPECIALNETS SHAPE`, numbered from 1 in the tag of a wire.
+const SHAPES: &[&str] = &[
+    "RING",
+    "PADRING",
+    "BLOCKRING",
+    "STRIPE",
+    "FOLLOWPIN",
+    "IOWIRE",
+    "COREWIRE",
+    "BLOCKWIRE",
+    "BLOCKAGEWIRE",
+    "FILLWIRE",
+    "FILLWIREOPC",
+    "DRCFILL",
+];
+
+const ORIENTS: [DefOrient; 8] = [
+    DefOrient::N,
+    DefOrient::S,
+    DefOrient::E,
+    DefOrient::W,
+    DefOrient::Fn,
+    DefOrient::Fs,
+    DefOrient::Fe,
+    DefOrient::Fw,
+];
+
+const STATUSES: [WireStatus; 4] = [
+    WireStatus::Routed,
+    WireStatus::Fixed,
+    WireStatus::Cover,
+    WireStatus::NoShield,
+];
+
+fn status_code(s: WireStatus) -> u8 {
+    match s {
+        WireStatus::Routed => 0,
+        WireStatus::Fixed => 1,
+        WireStatus::Cover => 2,
+        WireStatus::NoShield => 3,
+    }
+}
+
+fn orient_code(o: Option<DefOrient>) -> u8 {
+    o.map_or(0, |o| match o {
+        DefOrient::N => 1,
+        DefOrient::S => 2,
+        DefOrient::E => 3,
+        DefOrient::W => 4,
+        DefOrient::Fn => 5,
+        DefOrient::Fs => 6,
+        DefOrient::Fe => 7,
+        DefOrient::Fw => 8,
+    })
+}
+
+/// The number of a shape keyword; 0 for none. A keyword outside [`SHAPES`] is kept by its text
+/// in the construct table (number 15).
+fn shape_code(s: Option<&'static str>) -> u8 {
+    s.map_or(0, |s| {
+        SHAPES
+            .iter()
+            .position(|k| *k == s)
+            .and_then(|i| u8::try_from(i + 1).ok())
+            .unwrap_or(15)
+    })
+}
+
+fn len64(n: usize) -> u64 {
+    u64::try_from(n).unwrap_or(u64::MAX)
+}
+
+fn mask_code(m: Mask) -> u8 {
+    m.map_or(0, NonZeroU8::get)
+}
+
+impl WiresBuilder {
+    /// No wires.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// True before the first wire.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    fn byte(&mut self, b: u8) {
+        self.body.push(b);
+    }
+
+    fn unsigned(&mut self, mut v: u64) {
+        while v >= 0x80 {
+            // The low seven bits, with the high bit set: more bytes follow.
+            self.body.push(v.to_le_bytes()[0] | 0x80);
+            v >>= 7;
+        }
+        self.body.push(v.to_le_bytes()[0]);
+    }
+
+    fn signed(&mut self, v: i64) {
+        self.unsigned(((v << 1) ^ (v >> 63)).cast_unsigned());
+    }
+
+    fn span(&mut self, s: Span) {
+        let d = s
+            .start
+            .cast_signed()
+            .wrapping_sub(self.cursor.cast_signed());
+        self.signed(d);
+        self.unsigned(s.end.wrapping_sub(s.start));
+        self.cursor = s.start;
+    }
+
+    fn name(&mut self, n: &Spanned<Name>, names: &mut WireNames) {
+        let i = names.number(&n.value);
+        self.unsigned(u64::from(i));
+        self.span(n.span);
+    }
+
+    fn shape_text(&mut self, s: Option<&'static str>) {
+        if shape_code(s) == 15 {
+            let s = s.unwrap_or_default();
+            self.unsigned(len64(s.len()));
+            self.body.extend_from_slice(s.as_bytes());
+        }
+    }
+
+    fn point(&mut self, p: Pt, last: &mut Pt) {
+        self.signed(i64::from(p.x) - i64::from(last.x));
+        self.signed(i64::from(p.y) - i64::from(last.y));
+        *last = p;
+    }
+
+    /// Adds `w` after the wires before.
+    pub fn push(&mut self, w: &Wire, names: &mut WireNames) {
+        self.count += 1;
+        let mut last = Pt::default();
+        match w {
+            Wire::Path {
+                status,
+                layer,
+                width,
+                shape,
+                items,
+            } => {
+                self.byte(PATH | status_code(*status) << 2 | shape_code(*shape) << 4);
+                self.shape_text(*shape);
+                self.name(layer, names);
+                match width {
+                    Some(v) => {
+                        self.byte(1);
+                        self.signed(i64::from(*v));
+                    }
+                    None => self.byte(0),
+                }
+                self.unsigned(len64(items.len()));
+                for item in items {
+                    self.item(item, names, &mut last);
+                }
+            }
+            Wire::Rect {
+                status,
+                layer,
+                corners,
+                shape,
+                mask,
+            } => {
+                self.byte(RECT | status_code(*status) << 2 | shape_code(*shape) << 4);
+                self.shape_text(*shape);
+                self.name(layer, names);
+                self.point(corners.0, &mut last);
+                self.point(corners.1, &mut last);
+                self.byte(mask_code(*mask));
+            }
+            Wire::Vias {
+                status,
+                name,
+                orient,
+                at,
+                shape,
+                mask,
+            } => {
+                self.byte(VIAS | status_code(*status) << 2 | shape_code(*shape) << 4);
+                self.shape_text(*shape);
+                self.name(name, names);
+                self.byte(orient_code(*orient));
+                self.unsigned(u64::from(mask.bits()));
+                self.unsigned(len64(at.len()));
+                for p in at {
+                    self.point(*p, &mut last);
+                }
+            }
+        }
+    }
+
+    fn item(&mut self, item: &WireItem, names: &mut WireNames, last: &mut Pt) {
+        match item {
+            WireItem::Point {
+                at,
+                ext,
+                mask,
+                span,
+            } => {
+                self.byte(POINT | u8::from(ext.is_some()) << 3);
+                self.point(*at, last);
+                if let Some(e) = ext {
+                    self.signed(i64::from(*e));
+                }
+                self.byte(mask_code(*mask));
+                self.span(*span);
+            }
+            WireItem::Width(v) => {
+                self.byte(WIDTH);
+                self.signed(i64::from(*v));
+            }
+            WireItem::Taper(rule) => {
+                self.byte(TAPER | u8::from(rule.is_some()) << 3);
+                if let Some(r) = rule {
+                    self.name(r, names);
+                }
+            }
+            WireItem::Via {
+                name,
+                orient,
+                array,
+                mask,
+            } => {
+                self.byte(VIA | u8::from(array.is_some()) << 3);
+                self.name(name, names);
+                self.byte(orient_code(*orient));
+                self.unsigned(u64::from(mask.bits()));
+                if let Some(a) = array {
+                    let (nx, ny, sx, sy) = **a;
+                    self.unsigned(u64::from(nx));
+                    self.unsigned(u64::from(ny));
+                    self.signed(i64::from(sx));
+                    self.signed(i64::from(sy));
+                }
+            }
+            WireItem::Rect(a, b, mask, span) => {
+                self.byte(ITEM_RECT);
+                let mut zero = Pt::default();
+                self.point(*a, &mut zero);
+                let mut zero = Pt::default();
+                self.point(*b, &mut zero);
+                self.byte(mask_code(*mask));
+                self.span(*span);
+            }
+            WireItem::Virtual(at, span) => {
+                self.byte(VIRTUAL);
+                self.point(*at, last);
+                self.span(*span);
+            }
+        }
+    }
+
+    /// The wires added so far.
+    #[must_use]
+    pub fn finish(self) -> Wires {
+        if self.count == 0 {
+            return Wires::default();
+        }
+        let mut head = WiresBuilder::new();
+        head.unsigned(self.count);
+        let mut bytes = head.body;
+        bytes.extend_from_slice(&self.body);
+        Wires(bytes.into_boxed_slice())
+    }
+}
+
+impl Wires {
+    /// The wires of `wires` with the names numbered in `names`.
+    #[must_use]
+    pub fn of(wires: &[Wire], names: &mut WireNames) -> Self {
+        let mut b = WiresBuilder::new();
+        for w in wires {
+            b.push(w, names);
+        }
+        b.finish()
+    }
+
+    /// The number of wires.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        let mut r = Decoder::new(&self.0, &[]);
+        r.unsigned()
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(0)
+    }
+
+    /// True without wires.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The bytes the wires take.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        self.0.len()
+    }
+
+    /// The wires in order, with the names of `names` ([`crate::Def::wire_names`]).
+    #[must_use]
+    pub fn iter<'w>(&'w self, names: &'w [Name]) -> WireIter<'w> {
+        let mut d = Decoder::new(&self.0, names);
+        let left = d.unsigned().unwrap_or(0);
+        WireIter { d, left }
+    }
+
+    /// The wires, as [`Wires::iter`] gives them.
+    #[must_use]
+    pub fn to_vec(&self, names: &[Name]) -> Vec<Wire> {
+        self.iter(names).collect()
+    }
+}
+
+/// The wires of [`Wires::iter`].
+#[derive(Debug)]
+pub struct WireIter<'w> {
+    d: Decoder<'w>,
+    left: u64,
+}
+
+impl Iterator for WireIter<'_> {
+    type Item = Wire;
+
+    fn next(&mut self) -> Option<Wire> {
+        if self.left == 0 {
+            return None;
+        }
+        self.left -= 1;
+        let w = self.d.wire();
+        if w.is_none() {
+            self.left = 0;
+        }
+        w
+    }
+}
+
+/// Bytes that are not wires of [`WiresBuilder`].
+#[derive(Debug)]
+struct Broken;
+
+#[derive(Debug)]
+struct Decoder<'w> {
+    bytes: &'w [u8],
+    at: usize,
+    names: &'w [Name],
+    cursor: u64,
+}
+
+impl<'w> Decoder<'w> {
+    fn new(bytes: &'w [u8], names: &'w [Name]) -> Self {
+        Self {
+            bytes,
+            at: 0,
+            names,
+            cursor: 0,
+        }
+    }
+
+    fn byte(&mut self) -> Option<u8> {
+        let b = *self.bytes.get(self.at)?;
+        self.at += 1;
+        Some(b)
+    }
+
+    fn unsigned(&mut self) -> Option<u64> {
+        let mut v = 0_u64;
+        let mut shift = 0_u32;
+        loop {
+            let b = self.byte()?;
+            v |= u64::from(b & 0x7f).checked_shl(shift)?;
+            if b < 0x80 {
+                return Some(v);
+            }
+            shift += 7;
+        }
+    }
+
+    fn signed(&mut self) -> Option<i64> {
+        let u = self.unsigned()?;
+        Some((u >> 1).cast_signed() ^ -((u & 1).cast_signed()))
+    }
+
+    fn int(&mut self) -> Option<i32> {
+        i32::try_from(self.signed()?).ok()
+    }
+
+    fn span(&mut self) -> Option<Span> {
+        let start = self
+            .cursor
+            .cast_signed()
+            .wrapping_add(self.signed()?)
+            .cast_unsigned();
+        let len = self.unsigned()?;
+        self.cursor = start;
+        Some(Span {
+            start,
+            end: start.wrapping_add(len),
+        })
+    }
+
+    fn name(&mut self) -> Option<Spanned<Name>> {
+        let i = usize::try_from(self.unsigned()?).ok()?;
+        let value = self.names.get(i)?.clone();
+        let span = self.span()?;
+        Some(Spanned { value, span })
+    }
+
+    fn shape(&mut self, code: u8) -> Result<Option<&'static str>, Broken> {
+        Ok(match code {
+            0 => None,
+            15 => {
+                let n = usize::try_from(self.unsigned().ok_or(Broken)?).map_err(|_| Broken)?;
+                let text = self.bytes.get(self.at..self.at + n).ok_or(Broken)?;
+                self.at += n;
+                let text = std::str::from_utf8(text).map_err(|_| Broken)?;
+                Some(
+                    constructs::find("SPECIALNETS SHAPE", text)
+                        .ok_or(Broken)?
+                        .name,
+                )
+            }
+            c => Some(*SHAPES.get(usize::from(c) - 1).ok_or(Broken)?),
+        })
+    }
+
+    fn point(&mut self, last: &mut Pt) -> Option<Pt> {
+        let x = i32::try_from(i64::from(last.x) + self.signed()?).ok()?;
+        let y = i32::try_from(i64::from(last.y) + self.signed()?).ok()?;
+        *last = Pt { x, y };
+        Some(*last)
+    }
+
+    fn orient(&mut self) -> Result<Option<DefOrient>, Broken> {
+        Ok(match self.byte().ok_or(Broken)? {
+            0 => None,
+            c => Some(*ORIENTS.get(usize::from(c) - 1).ok_or(Broken)?),
+        })
+    }
+
+    fn mask(&mut self) -> Option<Mask> {
+        Some(NonZeroU8::new(self.byte()?))
+    }
+
+    fn via_mask(&mut self) -> Option<ViaMask> {
+        ViaMask::from_bits(u32::try_from(self.unsigned()?).ok()?)
+    }
+
+    fn wire(&mut self) -> Option<Wire> {
+        let tag = self.byte()?;
+        let status = *STATUSES.get(usize::from(tag >> 2 & 3))?;
+        let shape = self.shape(tag >> 4).ok()?;
+        let mut last = Pt::default();
+        Some(match tag & 3 {
+            PATH => {
+                let layer = self.name()?;
+                let width = match self.byte()? {
+                    0 => None,
+                    _ => Some(self.int()?),
+                };
+                let n = self.unsigned()?;
+                let mut items = PathItems::new();
+                for _ in 0..n {
+                    items.push(self.item(&mut last)?);
+                }
+                items.shrink_to_fit();
+                Wire::Path {
+                    status,
+                    layer,
+                    width,
+                    shape,
+                    items,
+                }
+            }
+            RECT => {
+                let layer = self.name()?;
+                let a = self.point(&mut last)?;
+                let b = self.point(&mut last)?;
+                Wire::Rect {
+                    status,
+                    layer,
+                    corners: (a, b),
+                    shape,
+                    mask: self.mask()?,
+                }
+            }
+            VIAS => {
+                let name = self.name()?;
+                let orient = self.orient().ok()?;
+                let mask = self.via_mask()?;
+                let n = self.unsigned()?;
+                let mut at = Vec::with_capacity(usize::try_from(n).ok()?.min(1 << 16));
+                for _ in 0..n {
+                    at.push(self.point(&mut last)?);
+                }
+                Wire::Vias {
+                    status,
+                    name,
+                    orient,
+                    at,
+                    shape,
+                    mask,
+                }
+            }
+            _ => return None,
+        })
+    }
+
+    fn item(&mut self, last: &mut Pt) -> Option<WireItem> {
+        let tag = self.byte()?;
+        let flag = tag >> 3 & 1 == 1;
+        Some(match tag & 7 {
+            POINT => {
+                let at = self.point(last)?;
+                let ext = if flag { Some(self.int()?) } else { None };
+                let mask = self.mask()?;
+                WireItem::Point {
+                    at,
+                    ext,
+                    mask,
+                    span: self.span()?,
+                }
+            }
+            WIDTH => WireItem::Width(self.int()?),
+            TAPER => WireItem::Taper(if flag { Some(self.name()?) } else { None }),
+            VIA => {
+                let name = self.name()?;
+                let orient = self.orient().ok()?;
+                let mask = self.via_mask()?;
+                let array = if flag {
+                    let nx = u32::try_from(self.unsigned()?).ok()?;
+                    let ny = u32::try_from(self.unsigned()?).ok()?;
+                    let sx = self.int()?;
+                    let sy = self.int()?;
+                    Some(Box::new((nx, ny, sx, sy)))
+                } else {
+                    None
+                };
+                WireItem::Via {
+                    name,
+                    orient,
+                    array,
+                    mask,
+                }
+            }
+            ITEM_RECT => {
+                let a = self.point(&mut Pt::default())?;
+                let b = self.point(&mut Pt::default())?;
+                let mask = self.mask()?;
+                WireItem::Rect(a, b, mask, self.span()?)
+            }
+            VIRTUAL => {
+                let at = self.point(last)?;
+                WireItem::Virtual(at, self.span()?)
+            }
+            _ => return None,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn name(s: &str, at: u64) -> Spanned<Name> {
+        Spanned {
+            value: Arc::from(s),
+            span: Span {
+                start: at,
+                end: at + len64(s.len()),
+            },
+        }
+    }
+
+    fn sp(start: u64, end: u64) -> Span {
+        Span { start, end }
+    }
+
+    fn sample() -> Vec<Wire> {
+        let pt = |x, y| Pt { x, y };
+        vec![
+            Wire::Path {
+                status: WireStatus::Fixed,
+                layer: name("M1", 100),
+                width: Some(40),
+                shape: Some("FOLLOWPIN"),
+                items: [
+                    WireItem::Point {
+                        at: pt(10, -20),
+                        ext: None,
+                        mask: None,
+                        span: sp(110, 120),
+                    },
+                    WireItem::Point {
+                        at: pt(5000, -20),
+                        ext: Some(7),
+                        mask: NonZeroU8::new(2),
+                        span: sp(121, 130),
+                    },
+                ]
+                .into_iter()
+                .collect(),
+            },
+            Wire::Path {
+                status: WireStatus::NoShield,
+                layer: name("M2", 90),
+                width: None,
+                shape: None,
+                items: [
+                    WireItem::Point {
+                        at: pt(i32::MIN, i32::MAX),
+                        ext: None,
+                        mask: None,
+                        span: sp(95, 99),
+                    },
+                    WireItem::Width(-3),
+                    WireItem::Taper(None),
+                    WireItem::Taper(Some(name("rule", 200))),
+                    WireItem::Via {
+                        name: name("V12", 210),
+                        orient: Some(DefOrient::Fw),
+                        array: Some(Box::new((3, 4, -50, 60))),
+                        mask: ViaMask::from_hex("1a3").unwrap_or_default(),
+                    },
+                    WireItem::Via {
+                        name: name("V12", 220),
+                        orient: None,
+                        array: None,
+                        mask: ViaMask::default(),
+                    },
+                    WireItem::Rect(pt(-1, -2), pt(3, 4), NonZeroU8::new(1), sp(230, 240)),
+                    WireItem::Virtual(pt(i32::MAX, 0), sp(241, 250)),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            Wire::Rect {
+                status: WireStatus::Cover,
+                layer: name("M3", u64::MAX - 10),
+                corners: (pt(1, 2), pt(-3, -4)),
+                shape: Some("DRCFILL"),
+                mask: None,
+            },
+            Wire::Vias {
+                status: WireStatus::Routed,
+                name: name("V23", 7),
+                orient: Some(DefOrient::N),
+                at: vec![pt(0, 0), pt(100, 0), pt(-100, 50)],
+                shape: None,
+                mask: ViaMask::from_hex("100").unwrap_or_default(),
+            },
+            Wire::Vias {
+                status: WireStatus::Routed,
+                name: name("V23", 8),
+                orient: None,
+                at: Vec::new(),
+                shape: Some("STRIPE"),
+                mask: ViaMask::default(),
+            },
+        ]
+    }
+
+    #[test]
+    fn the_wires_come_back_as_they_were_given() {
+        let wires = sample();
+        let mut names = WireNames::default();
+        let enc = Wires::of(&wires, &mut names);
+        let names = names.into_list();
+        assert_eq!(enc.len(), wires.len());
+        assert_eq!(enc.to_vec(&names), wires);
+        assert_eq!(names.len(), 6, "each name once: {names:?}");
+    }
+
+    #[test]
+    fn no_wires_take_no_bytes() {
+        let enc = WiresBuilder::new().finish();
+        assert!(enc.is_empty());
+        assert_eq!(enc.len(), 0);
+        assert_eq!(enc.bytes(), 0);
+        assert_eq!(enc.iter(&[]).count(), 0);
+    }
+
+    #[test]
+    fn a_two_point_path_takes_a_few_dozen_bytes() {
+        let wires = sample();
+        let mut names = WireNames::default();
+        let enc = Wires::of(&wires[..1], &mut names);
+        assert!(enc.bytes() <= 32, "{} bytes", enc.bytes());
+    }
+
+    #[test]
+    fn the_shapes_are_those_of_the_construct_table() {
+        for s in SHAPES {
+            let row = constructs::find("SPECIALNETS SHAPE", s);
+            assert_eq!(row.map(|r| r.name), Some(*s));
+        }
+        assert_eq!(SHAPES.len(), 12);
+    }
+}

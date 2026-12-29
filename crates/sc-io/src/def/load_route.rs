@@ -21,6 +21,7 @@ use crate::codes::{
 };
 use crate::def::load::{Bail, Loader, NetKey, Plan, Step, file_key, key};
 use crate::def::model::{Def, DefOrient, DefTrackDir, Name, Pt, Wire, WireItem, WireStatus};
+use sc_def::Wires;
 use sc_def::codes::DEF0013;
 use sc_format::Spanned;
 
@@ -158,8 +159,8 @@ struct Walk {
 /// once it is planned: on a large file the wiring is most of what the parser holds. By net, in
 /// the order of the file.
 pub(super) struct Wiring {
-    special: Vec<Vec<Wire>>,
-    regular: Vec<Vec<Wire>>,
+    special: Vec<Wires>,
+    regular: Vec<Wires>,
 }
 
 impl Wiring {
@@ -552,10 +553,10 @@ impl Loader<'_> {
                 RouteKind::Regular
             };
             let from = (plan.segs.len(), plan.vias.len());
-            for w in &wires {
+            for w in wires.iter(&def.wire_names) {
                 let before = self.diags.len();
                 if self
-                    .plan_wire(kind, w, ndr.map(|r| r.value.as_str()), &vias, &mut plan)
+                    .plan_wire(kind, &w, ndr.map(|r| r.value.as_str()), &vias, &mut plan)
                     .is_err()
                 {
                     bad = true;

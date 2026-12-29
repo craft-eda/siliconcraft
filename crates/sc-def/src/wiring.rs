@@ -479,6 +479,8 @@ impl Reader<'_> {
             mask: None,
             open: false,
         };
+        // The wires that no later piece changes, encoded.
+        let mut wires = crate::WiresBuilder::new();
         // True after an error in a group: its further paths are not read.
         let mut skip = false;
         loop {
@@ -514,6 +516,14 @@ impl Reader<'_> {
             };
             failed |= !ok;
             skip = !ok;
+            // Only an open path may still change.
+            let done = st.wires.len() - usize::from(st.open && !st.wires.is_empty());
+            for w in st.wires.drain(..done) {
+                wires.push(&w, &mut self.wire_names);
+            }
+        }
+        for w in st.wires.drain(..) {
+            wires.push(&w, &mut self.wire_names);
         }
         if let Some(m) = st.mask.filter(|_| !failed) {
             self.report(stray_mask(m));
@@ -529,10 +539,10 @@ impl Reader<'_> {
                 pins: supply_pins,
             });
         }
-        if !st.wires.is_empty() {
+        if !wires.is_empty() {
             self.special_wiring.push(SpecialNet {
                 name,
-                wiring: st.wires,
+                wiring: wires.finish(),
             });
         }
         Ok(())
