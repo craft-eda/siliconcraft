@@ -165,7 +165,7 @@ pub(super) fn load_seg_columns(r: &Reader, segs: &mut SegTable) -> Result<(), Ch
     segs.status = load(r, "segs.status", codes::status_from)?;
     segs.shape = load(r, "segs.shape", codes::shape_from)?;
     segs.form = load(r, "segs.form", codes::form_from)?;
-    segs.mask = load(r, "segs.mask", |v: u8| Some(NonZeroU8::new(v)))?;
+    segs.mask = load(r, "segs.mask", move |v: u8| Some(NonZeroU8::new(v)))?;
     table_len(&[
         ("segs.net", segs.net.len()),
         ("segs.ext_a", segs.ext_a.len()),
@@ -199,7 +199,7 @@ pub(super) fn load_route(r: &Reader, names: u32) -> Result<Route, CheckpointErro
         });
     }
     let vias = ViaTable {
-        net: load(r, "vias.net", |v: u32| Some(NetId::new(v)))?,
+        net: load(r, "vias.net", move |v: u32| Some(NetId::new(v)))?,
         via,
         at: load(r, "vias.at", point)?,
         orient: load(r, "vias.orient", orient_from_code)?,
@@ -220,19 +220,23 @@ pub(super) fn load_route(r: &Reader, names: u32) -> Result<Route, CheckpointErro
         ("vias.mask", vias.mask.len()),
         ("vias.alive", vias.alive.len()),
     ])?;
-    let name = |section: &str| load(r, section, |v: u32| (v < names).then_some(NameId::new(v)));
-    let layer = |section: &str| load(r, section, |v: u32| Some(LayerId::new(v)));
+    let name = |section: &str| {
+        load(r, section, move |v: u32| {
+            (v < names).then_some(NameId::new(v))
+        })
+    };
+    let layer = |section: &str| load(r, section, move |v: u32| Some(LayerId::new(v)));
     let pts = |section: &str| load(r, section, point);
     let def_names = name("via_defs.name")?;
     let rule = name("via_defs.rule")?;
-    let pattern = load(r, "via_defs.pattern", |v: u32| {
+    let pattern = load(r, "via_defs.pattern", move |v: u32| {
         if v == NO_PATTERN {
             Some(None)
         } else {
             (v < names).then_some(Some(NameId::new(v)))
         }
     })?;
-    let rowcol = load(r, "via_defs.rowcol", |v: [u32; 2]| Some(v))?;
+    let rowcol = load(r, "via_defs.rowcol", move |v: [u32; 2]| Some(v))?;
     let cols = [
         pts("via_defs.cut_size")?,
         pts("via_defs.cut_spacing")?,
@@ -278,7 +282,7 @@ pub(super) fn load_route(r: &Reader, names: u32) -> Result<Route, CheckpointErro
     let pool_layer = layer("via_def_rects.layer")?;
     let pool_lo = pts("via_def_rects.lo")?;
     let pool_hi = pts("via_def_rects.hi")?;
-    let pool_mask = load(r, "via_def_rects.mask", |v: u32| {
+    let pool_mask = load(r, "via_def_rects.mask", move |v: u32| {
         Some((v != 0).then_some(v))
     })?;
     let pool_len = table_len(&[

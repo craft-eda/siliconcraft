@@ -136,7 +136,7 @@ where
         let lo = edits.partition_point(|e| (e.0 as usize / C) < ch);
         let hi = edits.partition_point(|e| (e.0 as usize / C) <= ch);
         // the copy of a chunk that a clone shares happens here, in the task
-        let rows: &mut Vec<T> = Arc::make_mut(&mut *part[0]);
+        let rows: &mut Vec<T> = Arc::<sc_db::column::Rows<T>>::make_mut(&mut *part[0]);
         for (row, v) in &edits[lo..hi] {
             let slot = &mut rows[*row as usize % C];
             if slot != v {

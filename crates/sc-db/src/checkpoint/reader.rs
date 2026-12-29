@@ -3,7 +3,7 @@
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use bytemuck::Pod;
 use sc_api::fact::FactSet;
@@ -34,8 +34,15 @@ struct ChunkState {
 ///
 /// Opening checks the header, the manifest and the layout. The data hashes are checked
 /// per chunk, on first access through [`Reader::chunk`].
+///
+/// A reader is a handle: clones share the open file, so columns read from it lazily can keep
+/// it open.
+#[derive(Clone, Debug)]
+pub struct Reader(Arc<Opened>);
+
+/// The state of an open checkpoint behind a [`Reader`].
 #[derive(Debug)]
-pub struct Reader {
+pub struct Opened {
     map: Mapped,
     manifest: Manifest,
     manifest_hash: Digest,
@@ -104,6 +111,14 @@ fn check_layout(data: &[u8], m: &Manifest, manifest_offset: u64) -> Result<(), C
         return Err(malformed("manifest is not at its canonical offset"));
     }
     check_zero(data, pos, manifest_offset, "padding")
+}
+
+impl std::ops::Deref for Reader {
+    type Target = Opened;
+
+    fn deref(&self) -> &Opened {
+        &self.0
+    }
 }
 
 impl Reader {
@@ -177,14 +192,14 @@ impl Reader {
             .iter()
             .map(|s| s.chunks.iter().map(|_| ChunkState::default()).collect())
             .collect();
-        Ok(Reader {
+        Ok(Reader(Arc::new(Opened {
             map,
             manifest,
             manifest_hash: header.manifest_hash,
             state,
             #[cfg(test)]
             hashed: std::sync::atomic::AtomicUsize::new(0),
-        })
+        })))
     }
 
     /// The bytes of the verified file.
@@ -247,6 +262,61 @@ impl Reader {
             .binary_search_by(|s| s.name.as_str().cmp(section))
             .map_err(|_| malformed(format!("section {section} is missing")))?;
         Ok((at, &self.manifest.sections[at]))
+    }
+
+    /// The number of rows in a section.
+    pub(super) fn rows(&self, section: &str) -> Result<u64, CheckpointError> {
+        Ok(self.find(section)?.1.rows)
+    }
+
+    /// Lets the resident pages of chunk `i` of `section` go. As [`Reader::release`].
+    pub(super) fn release_chunk(&self, section: &str, i: usize) {
+        let Ok((_, s)) = self.find(section) else {
+            return;
+        };
+        let size = s.kind.size() as u64;
+        let first = (i as u64).saturating_mul(u64::from(CHUNK_ROWS));
+        let rows = s.rows.saturating_sub(first).min(u64::from(CHUNK_ROWS));
+        let start = first
+            .checked_mul(size)
+            .and_then(|n| n.checked_add(s.offset));
+        let end = start.and_then(|a| rows.checked_mul(size).and_then(|n| n.checked_add(a)));
+        if let (Some(Ok(start)), Some(Ok(end))) = (start.map(index), end.map(index)) {
+            // The pages only stay resident when the kernel refuses: nothing else changes.
+            let _ = self.map.release(start..end);
+        }
+    }
+
+    /// Elements `start..end` of a section of bytes, with every chunk they touch verified.
+    pub(super) fn span(
+        &self,
+        section: &str,
+        start: u64,
+        end: u64,
+    ) -> Result<&[u8], CheckpointError> {
+        let (_, s) = self.find(section)?;
+        if s.kind.size() != 1 || start > end || end > s.rows {
+            return Err(malformed(format!(
+                "section {section} has no bytes {start}..{end}"
+            )));
+        }
+        let rows = u64::from(CHUNK_ROWS);
+        if start < end {
+            for c in start / rows..=(end - 1) / rows {
+                self.chunk(
+                    section,
+                    u32::try_from(c).map_err(|_| malformed("chunk overflows"))?,
+                )?;
+            }
+        }
+        let at = |n: u64| {
+            n.checked_add(s.offset)
+                .ok_or_else(|| malformed("offset overflows"))
+        };
+        self.map
+            .bytes()
+            .get(index(at(start)?)?..index(at(end)?)?)
+            .ok_or_else(|| malformed(format!("section {section} is outside the file")))
     }
 
     /// The number of chunks in a section.
@@ -553,6 +623,28 @@ mod tests {
         assert_eq!(d.insts.len(), 70_000);
         assert_eq!(d.insts.name.chunk_count(), 2);
         assert!(columns_equal(&db.snapshot().design, &d));
+    }
+
+    #[test]
+    fn an_opened_checkpoint_saves_again_without_reading_its_rows() {
+        let texts: Vec<String> = (0..70_000).map(|i| format!("n{i}")).collect();
+        let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+        let db = big_db(140_000, &refs);
+        let tmp = dir();
+        let (a, b) = (tmp.path().join("a.sccp"), tmp.path().join("b.sccp"));
+        let written = write(&db, hash(), "t", FactSet::new(), &a).unwrap();
+        let (loaded, _) = read_owned(&written.file, &SectionRegistry::core()).unwrap();
+        write(&loaded, hash(), "t", FactSet::new(), &b).unwrap();
+        assert_eq!(bytes(&a), bytes(&b));
+        let d = loaded.snapshot().design;
+        assert_eq!(d.insts.name.chunks_in_memory(), 0);
+        assert_eq!(loaded.names_column().chunks_in_memory(), 0);
+        assert_eq!(loaded.find_name("n69999"), Some(NameId::new(69_999)));
+        assert_eq!(loaded.names_column().chunks_in_memory(), 0);
+        assert_eq!(*d.insts.name.get(70_001), NameId::new(1));
+        assert_eq!(d.insts.name.chunks_in_memory(), 1);
+        assert_eq!(loaded.name(NameId::new(65_537)), "n65537");
+        assert_eq!(loaded.names_column().chunks_in_memory(), 1);
     }
 
     fn section_range(r: &Reader, name: &str) -> (usize, usize) {

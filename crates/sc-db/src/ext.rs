@@ -17,7 +17,7 @@ use sc_core::id::DpRegionId;
 use crate::checkpoint::error::CheckpointError;
 use crate::checkpoint::reader::Reader;
 use crate::checkpoint::sections::{
-    OPTIONAL_GROUPS, RawSection, SECTIONS, SectionDoc, bad, load, load_strings, table_len,
+    OPTIONAL_GROUPS, RawSection, SECTIONS, SectionDoc, bad, load_now, load_strings, table_len,
 };
 use crate::column::Column;
 use crate::error::DB0301;
@@ -406,7 +406,7 @@ impl<'a> ExtReader<'a> {
         f: impl Fn(P) -> Option<T>,
     ) -> Result<Column<T>, CheckpointError> {
         self.own(section)?;
-        load(self.r, section, f)
+        load_now(self.r, section, f)
     }
 
     /// Reads a string pool: an offsets section and a bytes section, named like
