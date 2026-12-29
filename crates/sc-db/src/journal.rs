@@ -395,20 +395,9 @@ pub enum Op {
         /// The instances of `from`, which the call retagged to `into`.
         insts: Vec<InstId>,
     },
-    /// `add_seg`.
-    AddSeg {
-        /// The values of the segment.
-        seg: Box<crate::route_tables::Seg>,
-        /// The new segment.
-        id: SegId,
-    },
-    /// `add_via`.
-    AddVia {
-        /// The values of the via.
-        via: crate::route_tables::Via,
-        /// The new via.
-        id: sc_core::id::ViaId,
-    },
+    /// `add_seg` and `add_via` calls in a row, counted: a routed design adds many million rows
+    /// in one transaction.
+    AddRoutes(Box<Routes>),
     /// `delete_via`.
     DeleteVia {
         /// The via.
@@ -537,6 +526,31 @@ pub enum Op {
         /// The flag it had before.
         prev: bool,
     },
+}
+
+/// A run of `add_seg` and `add_via` calls ([`Op::AddRoutes`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Routes {
+    /// Segments added.
+    pub segs: u64,
+    /// Vias added.
+    pub vias: u64,
+    /// The nets of the rows in call order, each once for calls in a row on it.
+    pub nets: Vec<NetId>,
+}
+
+impl Routes {
+    /// Counts a row of `net`.
+    pub(crate) fn add(&mut self, net: NetId, seg: bool) {
+        if seg {
+            self.segs += 1;
+        } else {
+            self.vias += 1;
+        }
+        if self.nets.last() != Some(&net) {
+            self.nets.push(net);
+        }
+    }
 }
 
 /// The netlist calls that a bulk transaction counted instead of logging one by one.
@@ -758,9 +772,8 @@ impl Group {
                 | Op::DropParasitics { net }
                 | Op::DeleteSeg { net, .. }
                 | Op::DeleteVia { net, .. } => d.nets.push(*net),
-                Op::AddSeg { seg, .. } => d.nets.push(seg.net),
+                Op::AddRoutes(r) => d.nets.extend(r.nets.iter().copied()),
                 Op::SetParasitics { nets, .. } => d.nets.extend(nets.iter()),
-                Op::AddVia { via, .. } => d.nets.push(via.net),
                 Op::ConnectPort {
                     port, net, prev, ..
                 } => {
@@ -1206,6 +1219,7 @@ pub(crate) mod invalidation_tests {
         let m = ModuleId::new(1);
         let i = InstId::new(2);
         let n = NetId::new(3);
+        let n2 = NetId::new(4);
         let p = PinId::new(4);
         let port = PortId::new(5);
         let bus = BusId::new(6);
@@ -1532,11 +1546,12 @@ pub(crate) mod invalidation_tests {
                 d!(topology: true, names: true, insts: vec![i], dp_regions: vec![dp, dp2]),
             ),
             (
-                Op::AddSeg {
-                    seg: Box::new(crate::Seg::wire(n, layer, point, point, 1)),
-                    id: seg,
-                },
-                d!(nets: vec![n]),
+                Op::AddRoutes(Box::new(Routes {
+                    segs: 2,
+                    vias: 1,
+                    nets: vec![n, n2, n],
+                })),
+                d!(nets: vec![n, n2]),
             ),
             (Op::DeleteSeg { seg, net: n }, d!(nets: vec![n])),
             (

@@ -20,7 +20,7 @@ use crate::design::Design;
 use crate::dp_region::{dissolved_note, merged_note};
 use crate::error::{DbError, ShapeRule};
 use crate::ext::{Extension, ExtensionDef};
-use crate::journal::{Bulk, Op};
+use crate::journal::{Bulk, Op, Routes};
 use crate::libset::LibSet;
 use crate::parasitics::{Parasitics, RcNet};
 use crate::route_tables::{RouteRule, Seg, Via, ViaDef, ViaDefParams, ViaRef};
@@ -2048,10 +2048,7 @@ impl<'a> Txn<'a> {
         let id = self.design.segs.push(&seg);
         let net = seg.net;
         self.db.hwm.segs = id.raw() + 1;
-        self.ops.push(Op::AddSeg {
-            seg: Box::new(seg),
-            id,
-        });
+        self.log_route(net, true);
         self.drop_parasitics(Some(net));
         Ok(id)
     }
@@ -2102,7 +2099,7 @@ impl<'a> Txn<'a> {
         let id = self.design.vias.push(&via);
         self.db.hwm.vias = id.raw() + 1;
         let net = via.net;
-        self.ops.push(Op::AddVia { via, id });
+        self.log_route(net, false);
         self.drop_parasitics(Some(net));
         Ok(id)
     }
@@ -2690,6 +2687,18 @@ impl<'a> Txn<'a> {
         self.bulk.get_or_insert_with(Bulk::default);
     }
 
+    /// Counts an added segment (`seg`) or via of `net` into the run of route rows at the end of
+    /// the log, or starts one.
+    fn log_route(&mut self, net: NetId, seg: bool) {
+        if let Some(Op::AddRoutes(r)) = self.ops.last_mut() {
+            r.add(net, seg);
+        } else {
+            let mut r = Routes::default();
+            r.add(net, seg);
+            self.ops.push(Op::AddRoutes(Box::new(r)));
+        }
+    }
+
     /// Logs `op`, or counts it with `count` in a bulk transaction.
     fn log_netlist(&mut self, count: fn(&mut Bulk), op: impl FnOnce() -> Op) {
         match &mut self.bulk {
@@ -3127,6 +3136,82 @@ mod tests {
         ));
         t.bulk();
         assert!(t.ops().is_none());
+    }
+
+    /// Route rows added in a row are one counted operation with their nets, so a routed design
+    /// does not log one operation per row; another call between them starts a new count.
+    #[test]
+    fn route_rows_in_a_row_are_one_counted_operation_with_their_nets() {
+        use crate::journal::Routes;
+        use sc_core::geom::{Orient, Point, Rect};
+        let mut db = Db::new();
+        let (_, n0, n1) = logic(&mut db);
+        let mut t = db.begin();
+        let (l0, l1) = (sc_core::id::LayerId::new(0), sc_core::id::LayerId::new(1));
+        let pt = |x, y| Point { x, y };
+        let def = t
+            .add_via_def(
+                "v",
+                l0,
+                l0,
+                l1,
+                vec![crate::library::Shape::unmasked(
+                    l0,
+                    Rect::new(pt(-1, -1), pt(1, 1)),
+                )],
+                None,
+            )
+            .unwrap();
+        let via = |net| crate::Via {
+            mask: sc_core::mask::ViaMask::NONE,
+            net,
+            via: crate::ViaRef::Design(def),
+            at: pt(0, 8),
+            orient: Orient::N,
+            kind: crate::RouteKind::Regular,
+            status: crate::RouteStatus::Routed,
+            shape: crate::RouteShape::None,
+        };
+        let s0 = t
+            .add_seg(crate::Seg::wire(n0, l0, pt(0, 0), pt(0, 8), 2))
+            .unwrap();
+        t.add_seg(crate::Seg::wire(n0, l0, pt(1, 0), pt(1, 8), 2))
+            .unwrap();
+        t.add_via(via(n1)).unwrap();
+        t.add_seg(crate::Seg::wire(n0, l0, pt(2, 0), pt(2, 8), 2))
+            .unwrap();
+        t.delete_seg(s0).unwrap();
+        t.add_via(via(n1)).unwrap();
+        let change = t.commit("routes");
+        let ops = &db.history().last().unwrap().ops;
+        let [
+            Op::AddViaDef { .. },
+            Op::AddRoutes(first),
+            Op::DeleteSeg { .. },
+            Op::AddRoutes(second),
+        ] = ops.as_slice()
+        else {
+            panic!("{ops:?}");
+        };
+        let want = Routes {
+            segs: 3,
+            vias: 1,
+            nets: vec![n0, n1, n0],
+        };
+        assert_eq!(**first, want);
+        assert_eq!(
+            **second,
+            Routes {
+                segs: 0,
+                vias: 1,
+                nets: vec![n1]
+            }
+        );
+        let mut nets = change.dirty.nets.clone();
+        nets.sort_unstable();
+        assert_eq!(nets, vec![n0, n1]);
+        let design = db.snapshot().design;
+        assert_eq!((design.segs.len(), design.vias.len()), (3, 2));
     }
 
     /// A bulk transaction counts its netlist calls into one operation at the end and keeps

@@ -72,7 +72,7 @@ pub use flatten::{
     Flattened, clear_blocks, flatten, flatten_with, merged_note, set_block, unflatten, unflatten_db,
 };
 pub use hierarchy::{HIER, HierRecord, ScopeView, TopScopes, blocks, common_scope};
-pub use journal::{Dirty, Group, Op};
+pub use journal::{Dirty, Group, Op, Routes};
 pub use libset::{LibSet, LibSetError, LoadedLib};
 pub use names::{Names, NotScanned};
 pub use overlay::{

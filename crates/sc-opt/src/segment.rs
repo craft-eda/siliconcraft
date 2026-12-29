@@ -305,8 +305,7 @@ impl HierDelta {
                 | Op::SetInstDpRegion { .. }
                 | Op::DissolveDpRegion { .. }
                 | Op::MergeDpRegions { .. }
-                | Op::AddSeg { .. }
-                | Op::AddVia { .. }
+                | Op::AddRoutes(_)
                 | Op::DeleteVia { .. }
                 | Op::AddViaDef { .. }
                 | Op::DeleteViaDef { .. }
