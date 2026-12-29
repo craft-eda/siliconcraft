@@ -42,9 +42,11 @@ struct Build<'a> {
     ir: WordIr,
     /// Per module of `astli` that is built.
     interfaces: BTreeMap<ModuleId, Interface>,
-    /// The placeholders of the pieces of the signals, and the value that replaces each. They are
-    /// replaced once for all modules: the pass over the operands costs the whole design.
-    placeholders: Vec<OpId>,
+    /// The ops that nothing reads in the end: the placeholders of the pieces of the signals, and
+    /// the selects that were tried and are not one-hot.
+    unread: Vec<OpId>,
+    /// The value that replaces each placeholder. They are replaced once for all modules: the
+    /// pass over the operands costs the whole design.
     replaced: BTreeMap<ValueId, ValueId>,
     findings: Vec<Finding>,
     /// The notes of the ports on pad wires.
@@ -102,7 +104,7 @@ pub(crate) fn lower(
         read,
         ir: WordIr::new(),
         interfaces: BTreeMap::new(),
-        placeholders: Vec::new(),
+        unread: Vec::new(),
         replaced: BTreeMap::new(),
         findings: Vec::new(),
         pads: Vec::new(),
@@ -156,10 +158,7 @@ pub(crate) fn lower(
         .ir
         .replace_uses_map(&build.replaced)
         .map_err(Failure::Word)?;
-    build
-        .ir
-        .kill_ops(&build.placeholders)
-        .map_err(Failure::Word)?;
+    build.ir.kill_ops(&build.unread).map_err(Failure::Word)?;
     let tops = roots.iter().map(|id| build.interfaces[id].module).collect();
     let mut findings = build.findings;
     findings.sort_by(|a, b| (&a.place, a.code, &a.message).cmp(&(&b.place, b.code, &b.message)));

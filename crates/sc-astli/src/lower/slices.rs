@@ -52,12 +52,14 @@ pub(super) fn operands(op: &Op, mut f: impl FnMut(ValueId)) {
         Op::Binary { lhs: a, rhs: b, .. } | Op::Pick { of: a, at: b, .. } => {
             [*a, *b].into_iter().for_each(f);
         }
-        Op::Mux {
-            select: a,
-            then: b,
-            other: c,
+        Op::Mux { arms, other } => {
+            for arm in arms {
+                f(arm.select);
+                f(arm.then);
+            }
+            f(*other);
         }
-        | Op::Put {
+        Op::Put {
             of: a,
             at: b,
             with: c,
@@ -115,13 +117,11 @@ impl Needed {
                         need(*lhs, run);
                         need(*rhs, run);
                     }
-                    Op::Mux {
-                        select,
-                        then,
-                        other,
-                    } => {
-                        need(*select, all(*select));
-                        need(*then, run);
+                    Op::Mux { arms, other } => {
+                        for arm in arms {
+                            need(arm.select, all(arm.select));
+                            need(arm.then, run);
+                        }
                         need(*other, run);
                     }
                     // A part as a whole is a part of the whole: its value is made once.

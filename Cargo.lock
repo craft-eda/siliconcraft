@@ -219,7 +219,7 @@ dependencies = [
 [[package]]
 name = "astli-ir"
 version = "0.10.1"
-source = "git+https://github.com/fischeti/astli?rev=04e53969188b3b834d1c8aa6941f78e6c4778119#04e53969188b3b834d1c8aa6941f78e6c4778119"
+source = "git+https://github.com/fischeti/astli?rev=d9c21c7e43ae7efe222885fb51e1b62b2cf0758c#d9c21c7e43ae7efe222885fb51e1b62b2cf0758c"
 dependencies = [
  "astli-sema",
  "astli-syntax",
@@ -231,7 +231,7 @@ dependencies = [
 [[package]]
 name = "astli-parse"
 version = "0.10.1"
-source = "git+https://github.com/fischeti/astli?rev=04e53969188b3b834d1c8aa6941f78e6c4778119#04e53969188b3b834d1c8aa6941f78e6c4778119"
+source = "git+https://github.com/fischeti/astli?rev=d9c21c7e43ae7efe222885fb51e1b62b2cf0758c#d9c21c7e43ae7efe222885fb51e1b62b2cf0758c"
 dependencies = [
  "astli-preproc",
  "astli-syntax",
@@ -243,7 +243,7 @@ dependencies = [
 [[package]]
 name = "astli-preproc"
 version = "0.10.1"
-source = "git+https://github.com/fischeti/astli?rev=04e53969188b3b834d1c8aa6941f78e6c4778119#04e53969188b3b834d1c8aa6941f78e6c4778119"
+source = "git+https://github.com/fischeti/astli?rev=d9c21c7e43ae7efe222885fb51e1b62b2cf0758c#d9c21c7e43ae7efe222885fb51e1b62b2cf0758c"
 dependencies = [
  "astli-syntax",
  "astli-text",
@@ -253,7 +253,7 @@ dependencies = [
 [[package]]
 name = "astli-sema"
 version = "0.10.1"
-source = "git+https://github.com/fischeti/astli?rev=04e53969188b3b834d1c8aa6941f78e6c4778119#04e53969188b3b834d1c8aa6941f78e6c4778119"
+source = "git+https://github.com/fischeti/astli?rev=d9c21c7e43ae7efe222885fb51e1b62b2cf0758c#d9c21c7e43ae7efe222885fb51e1b62b2cf0758c"
 dependencies = [
  "astli-parse",
  "astli-syntax",
@@ -267,7 +267,7 @@ dependencies = [
 [[package]]
 name = "astli-syntax"
 version = "0.10.1"
-source = "git+https://github.com/fischeti/astli?rev=04e53969188b3b834d1c8aa6941f78e6c4778119#04e53969188b3b834d1c8aa6941f78e6c4778119"
+source = "git+https://github.com/fischeti/astli?rev=d9c21c7e43ae7efe222885fb51e1b62b2cf0758c#d9c21c7e43ae7efe222885fb51e1b62b2cf0758c"
 dependencies = [
  "logos",
  "rowan",
@@ -277,7 +277,7 @@ dependencies = [
 [[package]]
 name = "astli-text"
 version = "0.10.1"
-source = "git+https://github.com/fischeti/astli?rev=04e53969188b3b834d1c8aa6941f78e6c4778119#04e53969188b3b834d1c8aa6941f78e6c4778119"
+source = "git+https://github.com/fischeti/astli?rev=d9c21c7e43ae7efe222885fb51e1b62b2cf0758c#d9c21c7e43ae7efe222885fb51e1b62b2cf0758c"
 
 [[package]]
 name = "async-trait"

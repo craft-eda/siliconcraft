@@ -12,6 +12,7 @@ use sc_frontend::cells::{CellPort, Cells, Dir, Standing};
 use sc_word::fold::{Decided, Operand, decide};
 use sc_word::{
     Bits, OpId, OpKind, OpSpec, Pred, Reset, ResetKind, SrcSpan, Ty, ValueId, WModuleId,
+    select_decode_under,
 };
 
 use super::Build;
@@ -71,6 +72,8 @@ struct Body<'b, 'a> {
     pieces: Vec<Vec<Piece>>,
     /// The value of each run that is made.
     made: BTreeMap<(usize, Run), ValueId>,
+    /// The select made for each list of conditions, if at most one of them is ever 1.
+    selects: BTreeMap<Vec<ValueId>, Option<ValueId>>,
     /// The value of each placeholder of this module.
     drivers: BTreeMap<ValueId, ValueId>,
     /// What is on a pad wire and has no value.
@@ -206,6 +209,7 @@ pub(super) fn build(build: &mut Build<'_>, md: &Module, name: &str) -> Made<Inte
         m,
         pieces: md.signals.iter().map(|_| Vec::new()).collect(),
         made: BTreeMap::new(),
+        selects: BTreeMap::new(),
         drivers: BTreeMap::new(),
         wires,
         instances: Vec::new(),
@@ -461,6 +465,35 @@ impl Body<'_, '_> {
         }
     }
 
+    /// The select of a `onehot_mux` with an entry for each of `hits`, the first at bit 0, and a
+    /// last one for the paths where none is 1; `None` unless the constants that the hits test
+    /// show that no two of them are ever 1 together. It is made once for all the variables of a
+    /// `case`.
+    fn exclusive(&mut self, hits: &[ValueId], source: Source) -> Made<Option<ValueId>> {
+        if hits.len() < 2 {
+            return Ok(None);
+        }
+        if let Some(made) = self.selects.get(hits) {
+            return Ok(*made);
+        }
+        let any = self.nary(OpKind::Or, hits, source)?;
+        let none = self.nary(OpKind::Not, &[any], source)?;
+        let mut parts = vec![none];
+        parts.extend(hits.iter().rev());
+        let sel = self.concat(&parts, source)?;
+        let decoded = select_decode_under(&self.build.ir, sel, &[]);
+        let sel = if decoded.exclusive && decoded.total {
+            Some(sel)
+        } else {
+            let made = [any, none, sel].into_iter().filter(|v| !hits.contains(v));
+            let made: Vec<OpId> = made.map(|v| self.build.ir.value_op(v)).collect();
+            self.build.unread.extend(made);
+            None
+        };
+        self.selects.insert(hits.to_vec(), sel);
+        Ok(sel)
+    }
+
     fn constant(&mut self, count: u32, bit: impl Fn(u32) -> bool, source: Source) -> Made<ValueId> {
         let bits = Bits::from_words(count, &words(count, bit)).map_err(Failure::Word)?;
         self.value(OpSpec::Const(&bits), source)
@@ -596,7 +629,7 @@ impl Body<'_, '_> {
         let width = width(count);
         let op = self.op(OpSpec::Undef { width }, source)?;
         let value = ValueId::new(self.build.ir.op_results(op).start);
-        self.build.placeholders.push(op);
+        self.build.unread.push(op);
         self.pieces[signal.index()].push(Piece {
             low,
             end: low + count,
@@ -855,14 +888,24 @@ impl Body<'_, '_> {
                 let of = self.get(*of, run)?;
                 self.nary(OpKind::Not, &[of], source)
             }
-            Op::Mux {
-                select,
-                then,
-                other,
-            } => {
-                let sel = self.all(*select)?;
-                let (t, f) = (self.get(*then, run)?, self.get(*other, run)?);
-                self.mux([sel, t, f], source)
+            Op::Mux { arms, other } => {
+                let mut hits = Vec::with_capacity(arms.len());
+                let mut data = Vec::with_capacity(arms.len() + 1);
+                for arm in arms {
+                    hits.push(self.all(arm.select)?);
+                    data.push(self.get(arm.then, run)?);
+                }
+                let other = self.get(*other, run)?;
+                // Else the first that holds counts, which a chain says.
+                if let Some(sel) = self.exclusive(&hits, source)? {
+                    data.push(other);
+                    return self.value(OpSpec::OnehotMux { sel, data: &data }, source);
+                }
+                let mut value = other;
+                for (sel, then) in hits.into_iter().zip(data).rev() {
+                    value = self.mux([sel, then, value], source)?;
+                }
+                Ok(value)
             }
             Op::Concat(parts) => {
                 let mut args = Vec::new();

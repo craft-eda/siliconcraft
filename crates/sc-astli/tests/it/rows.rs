@@ -8,7 +8,7 @@ use sc_word::{Bits, Evaluator, OpId, OpKind, StrId, ValueId, WModuleId, WordIr};
 use crate::elaborate::{one, print};
 
 /// The output `y` of the top for the inputs, by name.
-fn run(ir: &WordIr, m: WModuleId, inputs: &[(&str, u64)]) -> u64 {
+pub(crate) fn run(ir: &WordIr, m: WModuleId, inputs: &[(&str, u64)]) -> u64 {
     let ops = ir.ops_of(m);
     let name = |op: OpId| ir.str(StrId::new(ir.op_attr(op)[0]));
     let free: Vec<(ValueId, Bits)> = ops

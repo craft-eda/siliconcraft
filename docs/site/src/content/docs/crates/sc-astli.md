@@ -40,6 +40,8 @@ The command `elaborate` uses the crate when the knob `frontend.sv_reader` is `as
 | Latch that nothing reads, such as a variable that a process reads only after it writes it | Nothing |
 | Asynchronous reset | `reg` with a constant reset value; an undefined bit of it is 0, with a finding |
 | Array of instances | One instance for each element, `name[i]` |
+| Selection with one arm (`if`, `?:`) | `mux` |
+| Selection with several arms (`case`, `unique if`, `priority if`) | `onehot_mux` when the constants that the arms test show that no two hold together, with a last entry for the paths where none holds; else a chain of `mux`, the first arm outermost |
 | Row of a value at an index | `array_get`; `shiftx` for a part that is not one row |
 | Value with a row or a part of a row replaced | `array_inject`; for a part of a row, of the row that `array_get` reads with the part in it |
 | Value with another part replaced at an index | A mask and the part, both shifted |
