@@ -51,7 +51,7 @@
 //! (`Packed`); those of `WAITING` tasks for each thread wait to be put into them.
 
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BTreeMap, BinaryHeap};
 use std::sync::{Mutex, PoisonError};
 
 use hashbrown::HashTable;
@@ -69,7 +69,8 @@ use crate::rolling::WORDS;
 use crate::sim::{LazySim, Sim};
 use crate::sweep::{HintTable, OverOpen, Pass, first_rung, marks, second_pass_fits, take_second};
 use crate::task::{
-    Cause, Goal, Hint, HintCounts, Outcome, ProveError, ProveOpts, Stats, Task, Verdict,
+    Assignment, Cause, Goal, Hint, HintCounts, Outcome, ProveError, ProveOpts, Stats, Task,
+    Verdict,
 };
 use crate::word::{Block, Reading};
 
@@ -374,12 +375,12 @@ impl Copied {
 
     /// The assignment `v` of the leaves of the copy for a cone of `leaves` leaves. The others are
     /// 0: the logic does not read them.
-    fn assignment(&self, v: &[bool], leaves: u32) -> Vec<bool> {
+    fn assignment(&self, v: &Assignment, leaves: u32) -> Assignment {
         let mut out = vec![false; leaves as usize];
-        for (&i, &x) in self.leaves.iter().zip(v) {
+        for (&i, x) in self.leaves.iter().zip(v.iter()) {
             out[i as usize] = x;
         }
-        out
+        out.into_iter().collect()
     }
 }
 
@@ -928,12 +929,15 @@ impl<'a> Run<'a> {
                 .iter()
                 .fold(old[k], |h, &w| digest(h, w ^ m))
         });
+        // The goals that fail under one pattern share its values.
+        let mut shown: BTreeMap<u32, Assignment> = BTreeMap::new();
         for (g, d) in self.goals.iter().zip(&mut self.verdicts) {
             if let Goal::Equal(a, b) = *g
                 && d.is_open()
                 && let Some(p) = v.first_difference(a, b)
             {
-                *d = Verdict::Refuted((0..leaves).map(|i| pats.bit(i, p)).collect());
+                let of = || (0..leaves).map(|i| pats.bit(i, p)).collect();
+                *d = Verdict::Refuted(shown.entry(p).or_insert_with(of).clone());
             }
         }
         Ok(())

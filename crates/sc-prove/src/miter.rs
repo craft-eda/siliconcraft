@@ -12,6 +12,7 @@ use crate::local::Cut;
 use crate::parity::Parity;
 use crate::proof::{Proof, Rule};
 use crate::rolling::Pattern;
+use crate::task::Assignment;
 
 /// The solver is restarted, and the logic is loaded again as it is asked for, when it holds more
 /// than this many variables and has answered [`RESTART_CALLS`] calls since its last restart. A
@@ -300,7 +301,7 @@ impl<'a> Miter<'a> {
 
     /// The value of each leaf under `model`. A leaf that no loaded cone reads is 0: no queried
     /// literal depends on it.
-    pub(crate) fn assignment(&self, model: &Model) -> Vec<bool> {
+    pub(crate) fn assignment(&self, model: &Model) -> Assignment {
         let nodes = self.cone.leaf_nodes().iter();
         nodes
             .map(|&n| n != 0 && self.leaf_value(n, model))

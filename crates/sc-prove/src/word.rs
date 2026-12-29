@@ -1012,7 +1012,8 @@ impl<'a, 's> Block<'a, 's> {
                 SatResult::Sat(model) => {
                     if rows.is_none() && self.cex.len() < 64 {
                         let x = m.assignment(&model);
-                        self.cex.push(leaves.iter().copied().zip(x).collect());
+                        self.cex
+                            .push(leaves.iter().copied().zip(x.iter()).collect());
                     }
                     open.push(i);
                 }

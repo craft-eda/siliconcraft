@@ -387,7 +387,7 @@ pub(crate) fn check_on(cone: &Cone, goals: &[Goal], out: &Outcome, v: &[Vec<bool
             Verdict::Refuted(leaves) => {
                 let mut shown: Vec<Vec<bool>> = Vec::with_capacity(cone.len());
                 for n in 0..u32::try_from(cone.len()).unwrap() {
-                    let of = cone.leaf_of(n).map(|i| leaves[i as usize]);
+                    let of = cone.leaf_of(n).map(|i| leaves.get(i as usize));
                     let x = of.unwrap_or_else(|| {
                         let [a, b] = cone.fanins(n).map(|l| (n > 0).then(|| value(&shown, l, 0)));
                         let (a, b) = (a.unwrap_or(false), b.unwrap_or(false));

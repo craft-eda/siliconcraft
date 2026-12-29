@@ -512,9 +512,9 @@ impl<'a> Question<'a> {
             .map(|(p, v)| {
                 let status = match v {
                     Verdict::Proved { .. } => OutStatus::Equal,
-                    Verdict::Refuted(leaves) => {
-                        OutStatus::Differs(inputs.iter().map(|q| q.a.0).zip(leaves).collect())
-                    }
+                    Verdict::Refuted(leaves) => OutStatus::Differs(
+                        inputs.iter().map(|q| q.a.0).zip(leaves.iter()).collect(),
+                    ),
                     Verdict::Open(_) => OutStatus::Undecided,
                 };
                 (p.a.0, status)

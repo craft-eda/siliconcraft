@@ -36,7 +36,7 @@ use sc_kernel::{Job, try_map};
 
 use super::graph::mix;
 use super::map::{Entry, RegisterMap, Source, constant};
-use super::points::{self, Answer, Effort, Point};
+use super::points::{self, Answer, Effort, Point, Values};
 use super::samples::{self, Trail};
 use super::view::{Word, get, reached, run};
 
@@ -332,7 +332,7 @@ enum States<'a> {
     /// Random values of the classes and the inputs.
     Random,
     /// The values of failed points, completed with random ones.
-    Failed(&'a [Vec<(u32, bool)>]),
+    Failed(&'a [Values]),
 }
 
 /// The refinement of one run.
@@ -394,17 +394,17 @@ impl<'a> Refine<'a> {
 
     /// One word of the values of the classes, the inputs and the gold bits without a class in the
     /// failed states `some`, 64 at most: known bits and their values.
-    fn given(&self, some: &[Vec<(u32, bool)>]) -> (Known, Known) {
+    fn given(&self, some: &[Values]) -> (Known, Known) {
         let mut classes = Known::default();
         let mut others = Known::default();
         for (lane, state) in (0..64).zip(some.iter().cycle()) {
-            for (v, x) in state {
-                let (word, x) = match self.at.get(v) {
+            for (v, x) in state.iter() {
+                let (word, x) = match self.at.get(&v) {
                     Some(k) => {
                         let m = self.classes.flops[*k];
-                        (classes.entry(m.class).or_default(), *x != m.flip)
+                        (classes.entry(m.class).or_default(), x != m.flip)
                     }
-                    None => (others.entry(*v).or_default(), *x),
+                    None => (others.entry(v).or_default(), x),
                 };
                 // The first flop of a class says its value: the state is one of the partition.
                 if word.0 >> lane & 1 == 0 {

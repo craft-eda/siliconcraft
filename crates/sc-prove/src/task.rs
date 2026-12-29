@@ -1,6 +1,7 @@
 //! What a caller asks and what it gets back.
 
 use std::fmt;
+use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 use sc_sat::Budget;
@@ -91,6 +92,67 @@ pub enum Cause {
     NotAsked,
 }
 
+/// The value of every leaf, one bit for each. A clone shares the bits: many goals fail under one pattern, and a
+/// cone can have more leaves than a goal reads by some orders of magnitude.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Assignment {
+    words: Arc<[u64]>,
+    len: usize,
+}
+
+impl Assignment {
+    /// The number of leaves.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Whether there is no leaf.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// The value of leaf `i`.
+    ///
+    /// # Panics
+    /// Panics when `i` is no leaf.
+    #[must_use]
+    pub fn get(&self, i: usize) -> bool {
+        assert!(i < self.len, "leaf {i} of {}", self.len);
+        self.words[i / 64] >> (i % 64) & 1 == 1
+    }
+
+    /// The values in the order of the leaves.
+    pub fn iter(&self) -> impl Iterator<Item = bool> + '_ {
+        (0..self.len).map(|i| self.get(i))
+    }
+}
+
+impl FromIterator<bool> for Assignment {
+    fn from_iter<T: IntoIterator<Item = bool>>(values: T) -> Assignment {
+        let mut words: Vec<u64> = Vec::new();
+        let mut len = 0;
+        for x in values {
+            if len % 64 == 0 {
+                words.push(0);
+            }
+            if let Some(w) = words.last_mut() {
+                *w |= u64::from(x) << (len % 64);
+            }
+            len += 1;
+        }
+        let words = words.into();
+        Assignment { words, len }
+    }
+}
+
+impl fmt::Debug for Assignment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
+}
+
 /// The answer to one goal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -100,7 +162,7 @@ pub enum Verdict {
         steps: u32,
     },
     /// The goal fails under this assignment: the value of every leaf.
-    Refuted(Vec<bool>),
+    Refuted(Assignment),
     /// No answer.
     Open(Cause),
 }

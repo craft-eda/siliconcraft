@@ -53,7 +53,7 @@ pub use sc_sat::Budget;
 pub use shared::{SharedOpts, Stopped, prove_shared, prove_shared_so_far};
 pub use sweep::{prove, simulate};
 pub use task::{
-    Cause, Goal, Hint, HintCounts, MEMBER_TRIES, Outcome, ProveError, ProveOpts, Stats, Task,
-    Verdict,
+    Assignment, Cause, Goal, Hint, HintCounts, MEMBER_TRIES, Outcome, ProveError, ProveOpts, Stats,
+    Task, Verdict,
 };
 pub use word::{Adder, Output, WordProof};

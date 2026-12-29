@@ -14,6 +14,7 @@
 //! The checker makes the set of points again and takes nothing from here.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 use sc_equiv_aig::Lit;
@@ -282,6 +283,24 @@ fn closure(step: &Step, map: &RegisterMap, mut list: Vec<Point>) -> Points {
 /// The failures of one run whose values are kept.
 const KEPT: usize = 1024;
 
+/// The values of a failure: the variables that the question has, shared by all of its failures, and the
+/// answer of the engine with a bit for each ([`Verdict::Refuted`]).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(super) struct Values {
+    vars: Arc<[u32]>,
+    refuted: Verdict,
+}
+
+impl Values {
+    pub(super) fn iter(&self) -> impl Iterator<Item = (u32, bool)> + '_ {
+        let bits = match &self.refuted {
+            Verdict::Refuted(bits) => Some(bits.iter()),
+            Verdict::Proved { .. } | Verdict::Open(_) => None,
+        };
+        self.vars.iter().copied().zip(bits.into_iter().flatten())
+    }
+}
+
 /// How a point ended.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) enum Answer {
@@ -292,8 +311,8 @@ pub(super) enum Answer {
     Chosen,
     /// It fails for these values of the variables of the step that it reads. The state of the
     /// netlist may be out of reach. The values are kept for the first [`KEPT`] failures of a run:
-    /// each holds a value for every register bit and input.
-    Fails(Option<Vec<(u32, bool)>>),
+    /// each holds a bit for every register bit and input of the question.
+    Fails(Option<Values>),
     /// The budget was used.
     Open,
 }
@@ -483,7 +502,7 @@ struct Question {
     cone: Cone,
     goals: Vec<Goal>,
     /// The variable of the step behind each leaf.
-    leaves: Vec<u32>,
+    leaves: Arc<[u32]>,
 }
 
 /// The variables behind the leaves of a question whose two sides read the variables `live`, and by
@@ -623,18 +642,18 @@ fn question(
     Ok(Question {
         cone,
         goals,
-        leaves,
+        leaves: leaves.into(),
     })
 }
 
 /// The answer of one goal. `kept` counts the failures so far.
-fn answer(v: Verdict, leaves: &[u32], kept: &mut usize) -> Answer {
+fn answer(v: Verdict, leaves: &Arc<[u32]>, kept: &mut usize) -> Answer {
     match v {
         Verdict::Proved { .. } => Answer::Holds,
-        Verdict::Refuted(values) => {
+        refuted @ Verdict::Refuted(_) => {
             *kept += 1;
-            let values = (*kept <= KEPT).then(|| leaves.iter().copied().zip(values));
-            Answer::Fails(values.map(Iterator::collect))
+            let vars = leaves.clone();
+            Answer::Fails((*kept <= KEPT).then_some(Values { vars, refuted }))
         }
         Verdict::Open(_) => Answer::Open,
     }
@@ -694,11 +713,18 @@ pub(super) fn prove(
         let Answer::Fails(Some(values)) = a else {
             continue;
         };
+        let mut all: Vec<bool> = Vec::new();
         for (f, of) in &places {
-            let bits: Vec<bool> = of.iter().map(|k| values[*k].1).collect();
-            for (k, x) in of.iter().zip(f.legal(&mut Bits, &bits)) {
-                values[*k].1 = x;
+            if all.is_empty() {
+                all.extend(values.iter().map(|v| v.1));
             }
+            let bits: Vec<bool> = of.iter().map(|k| all[*k]).collect();
+            for (k, x) in of.iter().zip(f.legal(&mut Bits, &bits)) {
+                all[*k] = x;
+            }
+        }
+        if !all.is_empty() {
+            values.refuted = Verdict::Refuted(all.into_iter().collect());
         }
     }
     let name = |i: u32| certify::name(step, q.leaves[i as usize], 0);
@@ -736,12 +762,7 @@ pub(super) enum Replay {
 
 /// Looks at the values of a failed point on the graph of the step itself, which shares no code with
 /// the building of the question but the reading of the step.
-pub(super) fn replay(
-    step: &Step,
-    map: &RegisterMap,
-    point: &Point,
-    values: &[(u32, bool)],
-) -> Replay {
+pub(super) fn replay(step: &Step, map: &RegisterMap, point: &Point, values: &Values) -> Replay {
     let see = |with_undefined| self::values(step, map, point, values, with_undefined);
     let [g, u, i] = see(true);
     if u || g == i {
@@ -759,7 +780,7 @@ pub(super) fn values(
     step: &Step,
     map: &RegisterMap,
     point: &Point,
-    values: &[(u32, bool)],
+    values: &Values,
     with_undefined: bool,
 ) -> [bool; 3] {
     let roots: Vec<Lit> = point.roots(map).collect();
@@ -792,10 +813,10 @@ pub(super) fn evaluate(
     step: &Step,
     map: &RegisterMap,
     roots: &[Lit],
-    values: &[(u32, bool)],
+    values: &Values,
     with_undefined: bool,
 ) -> Vec<bool> {
-    let of: BTreeMap<u32, bool> = values.iter().copied().collect();
+    let of: BTreeMap<u32, bool> = values.iter().collect();
     let live = reached(step, roots.iter().copied());
     let hidden: BTreeSet<u32> = step.undefined.iter().map(|l| l.var()).collect();
     let vals = run(step, &live, &mut Bits, &mut |_, v| {
@@ -880,15 +901,20 @@ mod tests {
     #[test]
     fn only_a_proof_holds() {
         let mut kept = 0;
-        let mut ask = |v| answer(v, &[7, 9], &mut kept);
+        let vars: Arc<[u32]> = [7, 9].into();
+        let mut ask = |v| answer(v, &vars, &mut kept);
         assert_eq!(ask(Verdict::Proved { steps: 3 }), Answer::Holds);
         assert_eq!(ask(Verdict::Open(Cause::Budget)), Answer::Open);
-        let fails =
-            |ask: &mut dyn FnMut(Verdict) -> Answer| ask(Verdict::Refuted(vec![true, false]));
+        let fails = |ask: &mut dyn FnMut(Verdict) -> Answer| {
+            ask(Verdict::Refuted([true, false].into_iter().collect()))
+        };
         for _ in 0..KEPT {
             assert_eq!(
                 fails(&mut ask),
-                Answer::Fails(Some(vec![(7, true), (9, false)]))
+                Answer::Fails(Some(Values {
+                    vars: vars.clone(),
+                    refuted: Verdict::Refuted([true, false].into_iter().collect())
+                }))
             );
         }
         assert_eq!(fails(&mut ask), Answer::Fails(None));

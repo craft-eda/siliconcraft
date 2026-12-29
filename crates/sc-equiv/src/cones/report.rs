@@ -12,7 +12,7 @@ use sc_equiv_model::step::Step;
 
 use super::cover::Shows;
 use super::hunt::Hunt;
-use super::points::{self, Answer, Point, Replay, What};
+use super::points::{self, Answer, Point, Replay, Values, What};
 use super::{Asked, Run, Stopped, exact, view};
 use crate::codes::EQV0036;
 
@@ -501,7 +501,7 @@ pub(super) fn make(run: &Run<'_>, end: &Asked) -> Outcome {
 }
 
 /// The variables at 1 among those that the point reads.
-fn at_one(run: &Run<'_>, p: &Point, values: &[(u32, bool)]) -> Vec<u32> {
+fn at_one(run: &Run<'_>, p: &Point, values: &Values) -> Vec<u32> {
     let live = view::reached(run.step, p.roots(&run.map));
     let mut read = vec![false; live.len()];
     for v in (1..live.len()).filter(|v| live[*v]) {
@@ -512,12 +512,12 @@ fn at_one(run: &Run<'_>, p: &Point, values: &[(u32, bool)]) -> Vec<u32> {
     values
         .iter()
         .filter(|(v, x)| *x && read[*v as usize])
-        .map(|(v, _)| *v)
+        .map(|(v, _)| v)
         .collect()
 }
 
 /// The variables at 1 as evidence of a failure.
-fn failure(run: &Run<'_>, p: &Point, values: &[(u32, bool)]) -> String {
+fn failure(run: &Run<'_>, p: &Point, values: &Values) -> String {
     let on = at_one(run, p, values);
     let n = on.len();
     let names: Vec<String> = on

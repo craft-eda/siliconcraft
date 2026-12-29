@@ -175,8 +175,14 @@ fn both_zero_asks_whether_either_literal_can_be_1() {
     let out = run(&t);
     check(&c, &goals, &out);
     assert!(matches!(out.verdicts[0], Verdict::Proved { steps: 2.. }));
-    assert_eq!(out.verdicts[1], Verdict::Refuted(vec![false, false]));
-    assert_eq!(out.verdicts[2], Verdict::Refuted(vec![true, true]));
+    assert_eq!(
+        out.verdicts[1],
+        Verdict::Refuted([false; 2].into_iter().collect())
+    );
+    assert_eq!(
+        out.verdicts[2],
+        Verdict::Refuted([true; 2].into_iter().collect())
+    );
     // Patterns alone do not answer it.
     let sim = simulate(&t).unwrap();
     assert!(

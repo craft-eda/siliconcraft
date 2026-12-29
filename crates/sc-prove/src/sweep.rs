@@ -47,7 +47,7 @@ use crate::proof::{Proof, Rule};
 use crate::rolling::{Pattern, RollingCex};
 use crate::sim::{LazySim, Sim, Values};
 use crate::task::{
-    Cause, Goal, Hint, HintCounts, Outcome, ProveError, ProveOpts, Stats, Task, Verdict,
+    Assignment, Cause, Goal, Hint, HintCounts, Outcome, ProveError, ProveOpts, Stats, Task, Verdict,
 };
 
 /// The rounds of the sweep at most. A proposed bound, not a measured one: a round only asks
@@ -158,7 +158,7 @@ pub fn simulate(task: &Task<'_>) -> Result<Outcome, ProveError> {
 }
 
 /// The value of every leaf in pattern `p`.
-fn column(pats: &Patterns, p: u32) -> Vec<bool> {
+fn column(pats: &Patterns, p: u32) -> Assignment {
     (0..pats.inputs()).map(|i| pats.bit(i, p)).collect()
 }
 
@@ -1088,16 +1088,16 @@ impl<'a, 'c: 'a> Pass<'a, 'c> {
 
     /// An assignment under which goal `g` fails, when the patterns or the counterexamples in the
     /// buffer show one.
-    fn shown(&mut self, g: Goal) -> Option<Vec<bool>> {
+    fn shown(&mut self, g: Goal) -> Option<Assignment> {
         let Goal::Equal(a, b) = g else {
             return None;
         };
         self.on_patterns(a, b)
-            .or_else(|| self.rolling.difference(a, b))
+            .or_else(|| Some(self.rolling.difference(a, b)?.into_iter().collect()))
     }
 
     /// The value of every leaf in the first pattern on which `a` and `b` differ.
-    fn on_patterns(&self, a: Lit, b: Lit) -> Option<Vec<bool>> {
+    fn on_patterns(&self, a: Lit, b: Lit) -> Option<Assignment> {
         let (pats, vals) = self.vals.as_ref()?;
         vals.first_difference(a, b).map(|p| column(pats, p))
     }
