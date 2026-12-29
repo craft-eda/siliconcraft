@@ -211,6 +211,9 @@ fn band_fault_of(name: &str) -> Option<BandFault> {
         "band.no_isolate" => BandFault::NoIsolate,
         "band.isolate_all" => BandFault::IsolateAll,
         "band.no_min_gain" => BandFault::NoMinGain,
+        "band.gain_of_one_pass" => BandFault::GainOfOnePass,
+        "band.cone_again" => BandFault::ConeAgain,
+        "band.settled_stays" => BandFault::SettledStays,
         _ => return None,
     })
 }

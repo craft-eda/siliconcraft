@@ -664,7 +664,11 @@ pub(crate) fn nets_around(
 /// The cells next to the cells `insts`: the cells with a pin on a net of one of them (the
 /// drivers of their input nets, the loads of their output nets and the other loads of their
 /// input nets), read from the graph of `timer`. Work: the pins of those nets.
-fn cells_around(timer: &sc_timing::Timer, snap: &Snapshot, insts: &[InstId]) -> BTreeSet<InstId> {
+pub(crate) fn cells_around(
+    timer: &sc_timing::Timer,
+    snap: &Snapshot,
+    insts: &[InstId],
+) -> BTreeSet<InstId> {
     let d = &snap.design;
     let g = timer.graph();
     let mut out: BTreeSet<InstId> = BTreeSet::new();

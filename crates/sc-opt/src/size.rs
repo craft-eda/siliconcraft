@@ -82,6 +82,18 @@
 //!   compared by key on the nets around its cells, the nets it splits and the new nets. Not
 //!   in a step that places its cells (`OPT0273`); a library with no buffer for it is `OPT0279`.
 //!
+//! - The passes end at `opt.sizing.band_passes`, when a pass picks or keeps nothing (a pass
+//!   whose every gaining move is settled picks nothing, and so would each pass after it), or when the last
+//!   `opt.sizing.band_gain_passes` passes together raised the worst slack by less than
+//!   `opt.sizing.band_min_gain_pct` percent of the shortest clock period (`small_gain`). The
+//!   worst endpoint changes from pass to pass, so the rise of one pass alone says little.
+//! - A move whose cone found no gain is settled (`St::settled`): it gets no cone in the later
+//!   passes until a resize is kept on one of its cells or on a cell with a pin on one of their
+//!   nets (`release`, `recover::cells_around`). The cones are the serial work of a pass, and
+//!   without this a pass spends about a third of them on moves it dropped before. It is an
+//!   approximation that can only leave a move out: a change further away, or a higher top of
+//!   the band, that would let the move pass does not bring it back.
+//!
 //! Parallel: the paths of step 1, the cells of step 2 and the offers of step 3 are one unit
 //! each (`map_range`, `try_map`: one small task per unit, so the threads steal and no thread
 //! is left with a long tail), merged in input order, so the output is the same at any
@@ -90,11 +102,13 @@
 //! one cone at a time; a pass asks for cones only for the offers it is about to pick, in rank
 //! order, never for the offers it reads. Step 5 is one transaction and one sync of the one
 //! timer per part, and a set that loses costs up to two parts for each of its picks: it is
-//! tried again in halves with no cone of a half in between. The placement of `legalize` is
-//! one placement of the changed cells and one sync, once per run.
+//! tried again in halves with no cone of a half in between. The release of the settled moves
+//! of the band reads the nets of the cells a pass kept a resize on, once per pass. The
+//! placement of `legalize` is one placement of the changed cells and one sync, once per run.
 //!
 //! Memory: the pins of the worst paths of the failing endpoints, one offer per candidate
-//! cell, and per thread the stages of the nets of one cell. The passes size nothing by the
+//! cell, the settled moves (one for each cone that found no gain, kept while they stay
+//! settled), and per thread the stages of the nets of one cell. The passes size nothing by the
 //! design; the one placement of `legalize` builds the placement model of the design.
 
 use std::collections::BTreeSet;
@@ -132,8 +146,8 @@ use crate::engine::vt::VtMap;
 use crate::hold::guard::hold_harm;
 use crate::hooks::{BandFault, SizeFault, armed};
 use crate::recover::{
-    Judged, RuleCx, Run, commit_edits, larger_members, nets_around, next_larger, next_smaller,
-    rules_hold, show_ps, timer_key,
+    Judged, RuleCx, Run, cells_around, commit_edits, larger_members, nets_around, next_larger,
+    next_smaller, rules_hold, show_ps, timer_key,
 };
 use crate::remap::{CONE_LIMIT, UNJUDGEABLE};
 use crate::{
@@ -166,8 +180,8 @@ pub enum SizeStop {
     /// `size_band`: the band has no width (`opt.sizing.band_pct` is 0, or no clock has a
     /// finite period), so no pass ran.
     NoBand,
-    /// `size_band`: a pass raised the worst slack by less than `opt.sizing.band_min_gain_pct`
-    /// percent of the shortest clock period.
+    /// `size_band`: the last `opt.sizing.band_gain_passes` passes together raised the worst
+    /// slack by less than `opt.sizing.band_min_gain_pct` percent of the shortest clock period.
     SmallGain,
 }
 
@@ -190,6 +204,9 @@ pub struct SizePass {
     pub cones: u64,
     /// The offers left out for a pick on a net they share.
     pub conflicts: u64,
+    /// `size_band`: the offers left out because their cone found no gain in an earlier pass
+    /// and no cell next to their cells has changed since.
+    pub settled: u64,
     /// The moves picked: a resize, or in the band the resizes of a driver and its sink as one.
     pub picked: u64,
     /// The picked moves of two cells (`size_band`).
@@ -352,9 +369,11 @@ struct Band {
     /// The least number of sinks of a net of the band whose sinks above the band are offered
     /// to go behind a buffer; 0 for none.
     isolate: usize,
-    /// The least rise of the worst slack of a pass that lets the passes go on, in percent of
+    /// The least rise of the worst slack over `gain_passes` passes that lets the passes go on, in percent of
     /// the shortest clock period; 0 for none.
     min_gain_pct: f64,
+    /// The number of passes that rise is read over.
+    gain_passes: usize,
     /// The knob asks for splits and the step places its cells, so no net is split (`OPT0273`).
     placed_split: bool,
 }
@@ -496,6 +515,9 @@ struct Faults {
     no_isolate: bool,
     isolate_all: bool,
     no_min_gain: bool,
+    gain_of_one_pass: bool,
+    cone_again: bool,
+    settled_stays: bool,
 }
 
 impl Faults {
@@ -524,6 +546,9 @@ impl Faults {
             no_isolate: armed(BandFault::NoIsolate),
             isolate_all: armed(BandFault::IsolateAll),
             no_min_gain: armed(BandFault::NoMinGain),
+            gain_of_one_pass: armed(BandFault::GainOfOnePass),
+            cone_again: armed(BandFault::ConeAgain),
+            settled_stays: armed(BandFault::SettledStays),
         }
     }
 }
@@ -616,12 +641,17 @@ struct St {
     target: f64,
     /// The nets whose split lost alone.
     split_tabu: BTreeSet<NetId>,
+    /// `size_band`: the moves whose cone found no gain. A settled move gets no cone again
+    /// until a resize is kept on one of its cells or on a cell next to them ([`release`]).
+    settled: BTreeSet<Vec<Step>>,
+    /// The cells with a resize kept in the pass that is running.
+    kept_now: Vec<InstId>,
     /// The slew above the bound at `slew_pins` in the state the last kept part left, in the
     /// fixed point of the slack figures.
     excess: i64,
     /// The slew above the bound at the pins of the first pass, before it.
     slew_first: i64,
-    /// The least rise of the worst slack of a pass in ps that lets the passes of the band go
+    /// The least rise of the worst slack over the last passes in ps that lets the passes of the band go
     /// on; 0 for no floor.
     min_gain_ps: f64,
     /// The row of the pass whose parts are being tried.
@@ -707,6 +737,7 @@ fn body(
                 usize::try_from(sk.band_isolate).unwrap_or(0)
             },
             min_gain_pct: sk.band_min_gain_pct,
+            gain_passes: usize::try_from(sk.band_gain_passes).unwrap_or(1),
             placed_split: legalize && sk.band_isolate > 0,
         })
     } else {
@@ -758,6 +789,8 @@ fn passes(
         bufs: Vec::new(),
         target: 0.0,
         split_tabu: BTreeSet::new(),
+        settled: BTreeSet::new(),
+        kept_now: Vec::new(),
         excess: 0,
         slew_first: 0,
         min_gain_ps: 0.0,
@@ -805,9 +838,14 @@ fn passes(
             out.stop = SizeStop::NoneKept;
             break;
         }
-        // A pass of the band that moved the worst slack by less than the floor ends the
-        // passes: the worst slack sets the period, and each pass costs its cones.
-        if !again && small_gain(&row, st.min_gain_ps) && !st.faults.no_min_gain {
+        // The passes of the band end when the last ones together moved the worst slack by
+        // less than the floor: the worst slack sets the period, and each pass costs its cones.
+        // One pass alone says little: the worst endpoint changes from pass to pass, so a pass
+        // that moves the worst slack by a few fs is often followed by one that moves it by a ps.
+        if !again
+            && small_gain(&out.passes, gain_passes(mode, st.faults), st.min_gain_ps)
+            && !st.faults.no_min_gain
+        {
             out.stop = SizeStop::SmallGain;
             break;
         }
@@ -828,10 +866,27 @@ fn passes(
     Ok(out)
 }
 
-/// Whether the pass of `row` raised the worst slack by less than `min_ps` (0 for no floor). A
-/// pass after which no endpoint is timed did not gain little.
-fn small_gain(row: &SizePass, min_ps: f64) -> bool {
-    match (row.wns_before_ps, row.wns_after_ps) {
+/// The number of passes the floor of the band reads the rise of the worst slack over; 1 for
+/// `size_setup`, which has no floor, and with the test fault that reads the last pass alone.
+fn gain_passes(mode: Mode, faults: Faults) -> usize {
+    match mode {
+        Mode::Band(b) if !faults.gain_of_one_pass => b.gain_passes.max(1),
+        _ => 1,
+    }
+}
+
+/// Whether the last `window` passes of `rows` together raised the worst slack by less than
+/// `min_ps` (0 for no floor): the worst slack after the last one against the worst slack
+/// before the first of them. Fewer passes than `window` have not gained little yet, and
+/// neither has a pass after which no endpoint is timed.
+fn small_gain(rows: &[SizePass], window: usize, min_ps: f64) -> bool {
+    let Some(first) = rows.len().checked_sub(window.max(1)) else {
+        return false;
+    };
+    match (
+        rows.get(first).and_then(|r| r.wns_before_ps),
+        rows.last().and_then(|r| r.wns_after_ps),
+    ) {
         (Some(before), Some(after)) => min_ps > 0.0 && after - before < min_ps,
         _ => false,
     }
@@ -845,7 +900,7 @@ enum Start {
     NoBand,
 }
 
-/// The start of a run in the band: the width of the band, and in `st` the floor of the gain
+/// The start of a run in the band: the width of the band, and in `st` the floor of the rise
 /// of a pass, the slew bound and the buffers of the splits. A band of no width raises the
 /// note `OPT0274` and no pass runs, since such a band holds no endpoint.
 fn band_start(
@@ -911,7 +966,7 @@ fn note_summary(cx: &mut Cx<'_>, out: &SizeOut, st: &St) {
                 SizeStop::PassLimit => "at the pass limit",
                 SizeStop::TakenBack => "with every resize taken back after the placement",
                 SizeStop::NoBand => "with no band",
-                SizeStop::SmallGain => "when a pass raised the worst slack by less than its floor",
+                SizeStop::SmallGain => "when its last passes raised the worst slack by less than their floor",
             },
         ),
     ));
@@ -942,7 +997,10 @@ fn one_pass(
     if first {
         st.slew_first = excess;
     }
-    let picks = choose(cx, run, &snap, st, &ranked, &mut row)?;
+    let (picks, no_gain) = choose(cx, run, &snap, st, &ranked, &mut row)?;
+    if matches!(st.mode, Mode::Band(_)) {
+        st.settled.extend(no_gain);
+    }
     row.picked = picks.len() as u64;
     row.joint = picks.iter().filter(|o| o.steps.len() > 1).count() as u64;
     row.split = picks.iter().filter(|o| o.split.is_some()).count() as u64;
@@ -953,6 +1011,16 @@ fn one_pass(
     }
     row.wns_after_ps = st.base.f.wns_ps;
     row.tns_after_ps = st.base.f.tns_ps;
+    // A kept resize changes what the cone of a move next to it would find.
+    let kept = std::mem::take(&mut st.kept_now);
+    if !st.settled.is_empty() && !kept.is_empty() && !st.faults.settled_stays {
+        let snap = cx.db.snapshot();
+        let at = DesignPlacement::of(cx.db.id(), &snap);
+        let (view, _) = run.timing.placed(cx.db, &at, run.rules, &cx.env.job)?;
+        let mut near = cells_around(view.timer(), &snap, &kept);
+        near.extend(kept);
+        release(&mut st.settled, &near);
+    }
     Ok((row, st.tabu.len() + st.split_tabu.len() > lost_before))
 }
 
@@ -1134,8 +1202,8 @@ fn note_pass(cx: &mut Cx<'_>, mode: Mode, pass_no: u32, row: &SizePass) {
             match mode {
                 Mode::Total => String::new(),
                 Mode::Band(_) => format!(
-                    "{} of two cells, {} splits of a net, ",
-                    row.joint, row.split
+                    "{} of two cells, {} splits of a net, {} left out for a cone that found no gain before, ",
+                    row.joint, row.split, row.settled
                 ),
             },
             row.conflicts,
@@ -2394,7 +2462,7 @@ fn choose(
     st: &St,
     ranked: &[Offer],
     row: &mut SizePass,
-) -> Result<Vec<Offer>, Diagnostic> {
+) -> Result<(Vec<Offer>, Vec<Vec<Step>>), Diagnostic> {
     let _p = cx.env.live.phase("size_cones");
     let d = &snap.design;
     let at = DesignPlacement::of(cx.db.id(), snap);
@@ -2408,6 +2476,7 @@ fn choose(
     };
     let mut taken = Taken::default();
     let mut picks: Vec<Offer> = Vec::new();
+    let mut no_gain: Vec<Vec<Step>> = Vec::new();
     for o in ranked {
         if picks.len() >= want {
             break;
@@ -2426,6 +2495,12 @@ fn choose(
         let free = taken.free(&insts, &nets, st.faults.shared_net);
         if !free {
             row.conflicts += 1;
+            continue;
+        }
+        // A move whose cone found no gain before gets no cone again while the cells around
+        // it are as they were: its cone is the serial work of a pass.
+        if st.settled.contains(&o.steps) && !st.faults.cone_again {
+            row.settled += 1;
             continue;
         }
         // A split has no cone: it is picked by its estimate and judged with its part.
@@ -2455,13 +2530,20 @@ fn choose(
                 Err(e) => return Err(e),
             }
             if !sum.gains(worst, st.faults.cone_no_worst, o.slew) {
+                no_gain.push(o.steps.clone());
                 continue;
             }
         }
         taken.take(&insts, &nets, st.faults.shared_net);
         picks.push(o.clone());
     }
-    Ok(picks)
+    Ok((picks, no_gain))
+}
+
+/// Takes out of `settled` every move with a cell in `near`: the cells with a kept resize and
+/// the cells next to them. The state its cone read is gone, so it gets a cone again.
+fn release(settled: &mut BTreeSet<Vec<Step>>, near: &BTreeSet<InstId>) {
+    settled.retain(|steps| !steps.iter().any(|s| near.contains(&s.inst)));
 }
 
 /// Step 5 for `part`: its resizes in one transaction, one timer sync and the keep rule against
@@ -2534,6 +2616,15 @@ fn try_part(
         st.base = now;
         st.excess = excess;
         st.changed.extend(insts.iter().copied());
+        st.kept_now.extend(insts.iter().copied());
+        // A kept split changes the load of its driver and the arrival at the sinks it moved:
+        // those sinks count as changed, and their driver is next to them.
+        st.kept_now.extend(
+            part.iter()
+                .filter_map(|p| p.split.as_ref())
+                .flat_map(|i| i.pins.iter())
+                .map(|q| *snap.design.pins.inst.get(q.raw())),
+        );
         st.row.kept += steps.len() as u64;
         st.row.splits += splits;
         st.row.kept_parts += 1;
@@ -2758,7 +2849,7 @@ fn all_rules(cx: &mut Cx<'_>, run: &mut Run<'_>) -> Result<u64, Diagnostic> {
 }
 
 /// The metrics of a run: `opt.sizing.*` for `size_setup` and `opt.sizing.band.*` for
-/// `size_band`, which also counts its splits.
+/// `size_band`, which also counts its splits and, per pass, the settled moves it left out.
 fn metrics(cx: &mut Cx<'_>, mode: Mode, out: &SizeOut) {
     #[allow(clippy::cast_precision_loss, reason = "counts for metrics")]
     let n = |v: u64| v as f64;
@@ -2786,6 +2877,9 @@ fn metrics(cx: &mut Cx<'_>, mode: Mode, out: &SizeOut) {
         ev.metric(r, &name("pass.kept"), n(p.kept));
         ev.metric(r, &name("pass.undone_parts"), n(p.undone_parts));
         ev.metric(r, &name("pass.syncs"), n(p.syncs));
+        if band {
+            ev.metric(r, &name("pass.settled"), n(p.settled));
+        }
     }
 }
 
@@ -2930,18 +3024,46 @@ mod tests {
     }
 
     #[test]
+    fn a_settled_move_is_released_when_one_of_its_cells_is_near_a_kept_resize() {
+        let step = |i: u32| Step {
+            inst: InstId::new(i),
+            from: LibCellId::new(0),
+            to: LibCellId::new(1),
+        };
+        let mut settled: BTreeSet<Vec<Step>> =
+            [vec![step(1)], vec![step(2), step(3)], vec![step(4)]].into();
+        // Cell 3 is next to a kept resize: the move of two cells goes, the others stay.
+        release(&mut settled, &[InstId::new(3), InstId::new(9)].into());
+        assert_eq!(settled, [vec![step(1)], vec![step(4)]].into());
+        release(&mut settled, &BTreeSet::new());
+        assert_eq!(settled.len(), 2);
+    }
+
+    #[test]
     fn a_pass_gains_little_when_the_worst_slack_rises_by_less_than_the_floor() {
         let row = |before: Option<f64>, after: Option<f64>| SizePass {
             wns_before_ps: before,
             wns_after_ps: after,
             ..SizePass::default()
         };
-        assert!(small_gain(&row(Some(-100.0), Some(-99.5)), 1.0));
-        assert!(small_gain(&row(Some(-100.0), Some(-100.0)), 1.0));
-        assert!(!small_gain(&row(Some(-100.0), Some(-98.0)), 1.0));
+        assert!(small_gain(&[row(Some(-100.0), Some(-99.5))], 1, 1.0));
+        assert!(small_gain(&[row(Some(-100.0), Some(-100.0))], 1, 1.0));
+        assert!(!small_gain(&[row(Some(-100.0), Some(-98.0))], 1, 1.0));
         // No floor, or no timed endpoint after the pass: the passes go on.
-        assert!(!small_gain(&row(Some(-100.0), Some(-99.5)), 0.0));
-        assert!(!small_gain(&row(Some(-100.0), None), 1.0));
+        assert!(!small_gain(&[row(Some(-100.0), Some(-99.5))], 1, 0.0));
+        assert!(!small_gain(&[row(Some(-100.0), None)], 1, 1.0));
+        // Over two passes the rise of both together counts, and one pass alone is too few.
+        let two = [
+            row(Some(-100.0), Some(-99.2)),
+            row(Some(-99.2), Some(-98.8)),
+        ];
+        assert!(small_gain(&two, 1, 1.0));
+        assert!(!small_gain(&two, 2, 1.0));
+        assert!(small_gain(&two, 2, 1.5));
+        assert!(!small_gain(&two[..1], 2, 1.5));
+        assert!(!small_gain(&two, 3, 1.5));
+        // A window of 0 reads one pass.
+        assert!(small_gain(&two, 0, 1.0));
     }
 
     #[test]

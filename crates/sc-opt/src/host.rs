@@ -139,6 +139,7 @@ const SIZE_OPTIONS: &[(&str, &str)] = &[
     ("band_slew", "opt.sizing.band_slew"),
     ("band_isolate", "opt.sizing.band_isolate"),
     ("band_min_gain_pct", "opt.sizing.band_min_gain_pct"),
+    ("band_gain_passes", "opt.sizing.band_gain_passes"),
     ("setup_margin", "opt.repair_timing.setup_margin"),
     ("ripple_ps", "opt.repair_timing.ripple_ps"),
     ("max_fanout", "opt.max_fanout"),

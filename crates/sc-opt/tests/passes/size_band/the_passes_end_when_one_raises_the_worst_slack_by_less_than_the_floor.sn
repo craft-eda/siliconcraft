@@ -1,4 +1,4 @@
-# RUN: netlist(size_band{band_passes=4,band_pct=100.0,band_min_gain_pct=50.0})
+# RUN: netlist(size_band{band_passes=4,band_pct=100.0,band_min_gain_pct=50.0,band_gain_passes=1})
 # MUTATE: band.no_min_gain
 sc.netlist 1
 liberty ../../libs/sky130.lib
@@ -112,5 +112,5 @@ endmodule
 # CHECK-NEXT: // diag TIM0207: `netlist.sdc` has no `set_units` for capacitance; using the library unit of 1000 fF
 # CHECK-NEXT: // diag TIM0209: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
 # CHECK-NEXT: // diag TIM0452: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
-# CHECK-NEXT: // diag OPT0270: pass 1 of the band sizing: 1 endpoints below the top of the band, 6 moves offered, 0 refused by a design rule, 0 with no estimate, 3 with an estimated gain, 1 cones, 1 picked (0 of two cells, 0 splits of a net, 2 left out next to a pick), 1 resizes and 0 splits kept in 1 parts, 0 parts taken back, 1 timer syncs, 7.507 um2 added; worst setup slack -511.951 ps after -676.687 ps, total negative slack -511.951 ps after -676.687 ps
-# CHECK-NEXT: // diag OPT0271: the band sizing kept 1 resizes and 0 splits of a net in 1 passes and added 7.507 um2: worst setup slack -511.951 ps after -676.687 ps, total negative slack -511.951 ps after -676.687 ps; slew bound 142.378 ps, 150.707 ps of slew above it at the pins of the last pass, 320.233 ps at those of the first pass before it; it ended when a pass raised the worst slack by less than its floor
+# CHECK-NEXT: // diag OPT0270: pass 1 of the band sizing: 1 endpoints below the top of the band, 6 moves offered, 0 refused by a design rule, 0 with no estimate, 3 with an estimated gain, 1 cones, 1 picked (0 of two cells, 0 splits of a net, 0 left out for a cone that found no gain before, 2 left out next to a pick), 1 resizes and 0 splits kept in 1 parts, 0 parts taken back, 1 timer syncs, 7.507 um2 added; worst setup slack -511.951 ps after -676.687 ps, total negative slack -511.951 ps after -676.687 ps
+# CHECK-NEXT: // diag OPT0271: the band sizing kept 1 resizes and 0 splits of a net in 1 passes and added 7.507 um2: worst setup slack -511.951 ps after -676.687 ps, total negative slack -511.951 ps after -676.687 ps; slew bound 142.378 ps, 150.707 ps of slew above it at the pins of the last pass, 320.233 ps at those of the first pass before it; it ended when its last passes raised the worst slack by less than their floor

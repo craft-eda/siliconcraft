@@ -342,29 +342,31 @@ note[TIM0452]: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff`
 note[TIM0436]: 27 nets have a driver waveform read below the first load point of the library and continued linearly; first: ra[0], ra[1], ra[2]
 note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
 note[APP1316]: before: WNS -563 ps, TNS -6339 ps, 17 failing
-✓ setup  optimize   WNS −0.261 → 0.004 ns   TNS −2.00 → 0.00 ns   violators 15 → 0   area +6.11 %   54 iterations · stopped: every endpoint meets the setup margin
+✓ setup  optimize   WNS −0.261 → 0.001 ns   TNS −1.97 → 0.00 ns   violators 14 → 0   area +6.85 %   59 iterations · stopped: every endpoint meets the setup margin
     iter   accepted   WNS ns   TNS ns   violators   area µm²   moves
-       0          0   −0.261    −2.00          15      7 674
-       6          1   −0.194    −1.60          14      7 681   upsize 1
-      12          1   −0.163    −1.30          11      7 689   upsize 1
-      18          1   −0.136    −1.09          10      7 722
-      24          1   −0.103    −0.75          10      7 791   upsize 1
-      30          1   −0.087    −0.41          10      7 875
-      36          1   −0.037    −0.14           8      7 956
-      42          0   −0.071    −0.17           7      8 035
-      48          1   −0.011    −0.02           4      8 082
-      54          1    0.004     0.00           0      8 143   upsize 1
-    10 of 55 rows; all of them are in the run record
-note[OPT0270]: pass 1 of the band sizing: 9 endpoints below the top of the band, 170 moves offered, 0 refused by a design rule, 0 with no estimate, 38 with an estimated gain, 22 cones, 19 picked (0 of two cells, 0 splits of a net, 16 left out next to a pick), 19 resizes and 0 splits kept in 1 parts, 0 parts taken back, 1 timer syncs, 78.826 um2 added; worst setup slack -518.482 ps after -562.885 ps, total negative slack -5460.386 ps after -6339.388 ps
-note[OPT0270]: pass 2 of the band sizing: 10 endpoints below the top of the band, 181 moves offered, 0 refused by a design rule, 0 with no estimate, 36 with an estimated gain, 23 cones, 17 picked (0 of two cells, 0 splits of a net, 13 left out next to a pick), 17 resizes and 0 splits kept in 1 parts, 0 parts taken back, 1 timer syncs, 51.299 um2 added; worst setup slack -429.805 ps after -518.482 ps, total negative slack -4413.234 ps after -5460.386 ps
-note[OPT0270]: pass 3 of the band sizing: 12 endpoints below the top of the band, 222 moves offered, 0 refused by a design rule, 0 with no estimate, 35 with an estimated gain, 19 cones, 18 picked (0 of two cells, 0 splits of a net, 10 left out next to a pick), 18 resizes and 0 splits kept in 1 parts, 0 parts taken back, 1 timer syncs, 26.275 um2 added; worst setup slack -383.019 ps after -429.805 ps, total negative slack -3428.154 ps after -4413.234 ps
+       0          0   −0.261    −1.97          14      7 729
+       6          1   −0.218    −1.57          13      7 736   upsize 1
+      13          1   −0.157    −1.19          11      7 745   upsize 1
+      19          1   −0.142    −0.79          10      7 774
+      26          1   −0.107    −0.59          10      7 864   upsize 1
+      32          1   −0.089    −0.55          10      7 985
+      39          1   −0.068    −0.24           6      8 118   upsize 1
+      45          0   −0.081    −0.13           6      8 174
+      52          1   −0.010    −0.02           4      8 212   upsize 1
+      59          1    0.001     0.00           0      8 258   upsize 1
+    10 of 60 rows; all of them are in the run record
+note[OPT0270]: pass 1 of the band sizing: 9 endpoints below the top of the band, 170 moves offered, 0 refused by a design rule, 0 with no estimate, 38 with an estimated gain, 22 cones, 19 picked (0 of two cells, 0 splits of a net, 0 left out for a cone that found no gain before, 16 left out next to a pick), 19 resizes and 0 splits kept in 1 parts, 0 parts taken back, 1 timer syncs, 78.826 um2 added; worst setup slack -518.482 ps after -562.885 ps, total negative slack -5460.386 ps after -6339.388 ps
+note[OPT0270]: pass 2 of the band sizing: 10 endpoints below the top of the band, 181 moves offered, 0 refused by a design rule, 0 with no estimate, 36 with an estimated gain, 21 cones, 17 picked (0 of two cells, 0 splits of a net, 2 left out for a cone that found no gain before, 13 left out next to a pick), 17 resizes and 0 splits kept in 1 parts, 0 parts taken back, 1 timer syncs, 51.299 um2 added; worst setup slack -429.805 ps after -518.482 ps, total negative slack -4413.234 ps after -5460.386 ps
+note[OPT0270]: pass 3 of the band sizing: 12 endpoints below the top of the band, 222 moves offered, 0 refused by a design rule, 0 with no estimate, 35 with an estimated gain, 19 cones, 18 picked (0 of two cells, 0 splits of a net, 0 left out for a cone that found no gain before, 10 left out next to a pick), 18 resizes and 0 splits kept in 1 parts, 0 parts taken back, 1 timer syncs, 26.275 um2 added; worst setup slack -383.019 ps after -429.805 ps, total negative slack -3428.154 ps after -4413.234 ps
 note[PLC0605]: 1 changed cells needed a window of twice the width
-note[OPT0044]: 43 of 88 cells the repair inserted or resized moved to the nearest free sites: median 0.0 um, largest 5.5 um (`g751`)
-note[OPT0271]: the band sizing kept 106 resizes and 0 splits of a net in 8 passes and added 284.022 um2: worst setup slack -260.611 ps after -562.885 ps, total negative slack -2001.399 ps after -6339.388 ps; slew bound 132.938 ps, 4575.355 ps of slew above it at the pins of the last pass, 5397.997 ps at those of the first pass before it; it ended when a pass raised the worst slack by less than its floor
-note[OPT0044]: 58 of 72 cells the repair inserted or resized moved to the nearest free sites: median 1.8 um, largest 10.5 um (`rb_reg[4]`)
-note: 5 more OPT0270 in the run record
+note[OPT0044]: 47 of 93 cells the repair inserted or resized moved to the nearest free sites: median 0.5 um, largest 4.6 um (`g814`)
+note[OPT0271]: the band sizing kept 118 resizes and 0 splits of a net in 11 passes and added 339.075 um2: worst setup slack -260.611 ps after -562.885 ps, total negative slack -1970.638 ps after -6339.388 ps; slew bound 132.938 ps, 3922.284 ps of slew above it at the pins of the last pass, 5397.997 ps at those of the first pass before it; it ended when its last passes raised the worst slack by less than their floor
+note[PLC0605]: 1 changed cells needed a window of twice the width
+note[PLC0605]: 1 changed cells needed a window of twice the width
+note[OPT0044]: 66 of 80 cells the repair inserted or resized moved to the nearest free sites: median 1.8 um, largest 17.0 um (`ra_reg[4]`)
+note: 8 more OPT0270 in the run record
 ✓ wns.after
-note[APP1316]: after: WNS 4 ps, TNS 0 ps, 0 failing
+note[APP1316]: after: WNS 1 ps, TNS 0 ps, 0 failing
 27 repeated diagnostics not shown; all are in the run record
 ```
 
@@ -404,19 +406,19 @@ siliconcraft run out/mac/rounds.tcl --run-dir out/mac/rounds 2>&1
 ```
 
 ```text out
-✓ setup  optimize   WNS −0.261 → 0.004 ns   TNS −2.00 → 0.00 ns   violators 15 → 0   area +6.11 %   54 iterations · stopped: every endpoint meets the setup margin
+✓ setup  optimize   WNS −0.261 → 0.001 ns   TNS −1.97 → 0.00 ns   violators 14 → 0   area +6.85 %   59 iterations · stopped: every endpoint meets the setup margin
     iter   accepted   WNS ns   TNS ns   violators   area µm²   moves
-       0          0   −0.261    −2.00          15      7 674
-       6          1   −0.194    −1.60          14      7 681   upsize 1
-      12          1   −0.163    −1.30          11      7 689   upsize 1
-      18          1   −0.136    −1.09          10      7 722
-      24          1   −0.103    −0.75          10      7 791   upsize 1
-      30          1   −0.087    −0.41          10      7 875
-      36          1   −0.037    −0.14           8      7 956
-      42          0   −0.071    −0.17           7      8 035
-      48          1   −0.011    −0.02           4      8 082
-      54          1    0.004     0.00           0      8 143   upsize 1
-    10 of 55 rows; all of them are in the run record
+       0          0   −0.261    −1.97          14      7 729
+       6          1   −0.218    −1.57          13      7 736   upsize 1
+      13          1   −0.157    −1.19          11      7 745   upsize 1
+      19          1   −0.142    −0.79          10      7 774
+      26          1   −0.107    −0.59          10      7 864   upsize 1
+      32          1   −0.089    −0.55          10      7 985
+      39          1   −0.068    −0.24           6      8 118   upsize 1
+      45          0   −0.081    −0.13           6      8 174
+      52          1   −0.010    −0.02           4      8 212   upsize 1
+      59          1    0.001     0.00           0      8 258   upsize 1
+    10 of 60 rows; all of them are in the run record
 note[TIM0304]: 12 arcs of kind NonSeqSetupRising are not timed
 note[TIM0304]: 12 arcs of kind NonSeqHoldRising are not timed
 note[TIM0304]: 113 arcs of kind MinPulseWidth are not timed
@@ -427,27 +429,29 @@ note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does no
 note[TIM0452]: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 note[TIM0436]: 27 nets have a driver waveform read below the first load point of the library and continued linearly; first: ra[0], ra[1], ra[2]
 note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
-note[OPT0270]: pass 1 of the band sizing: 9 endpoints below the top of the band, 170 moves offered, 0 refused by a design rule, 0 with no estimate, 38 with an estimated gain, 22 cones, 19 picked (0 of two cells, 0 splits of a net, 16 left out next to a pick), 19 resizes and 0 splits kept in 1 parts, 0 parts taken back, 1 timer syncs, 78.826 um2 added; worst setup slack -518.482 ps after -562.885 ps, total negative slack -5460.386 ps after -6339.388 ps
-note[OPT0270]: pass 2 of the band sizing: 10 endpoints below the top of the band, 181 moves offered, 0 refused by a design rule, 0 with no estimate, 36 with an estimated gain, 23 cones, 17 picked (0 of two cells, 0 splits of a net, 13 left out next to a pick), 17 resizes and 0 splits kept in 1 parts, 0 parts taken back, 1 timer syncs, 51.299 um2 added; worst setup slack -429.805 ps after -518.482 ps, total negative slack -4413.234 ps after -5460.386 ps
-note[OPT0270]: pass 3 of the band sizing: 12 endpoints below the top of the band, 222 moves offered, 0 refused by a design rule, 0 with no estimate, 35 with an estimated gain, 19 cones, 18 picked (0 of two cells, 0 splits of a net, 10 left out next to a pick), 18 resizes and 0 splits kept in 1 parts, 0 parts taken back, 1 timer syncs, 26.275 um2 added; worst setup slack -383.019 ps after -429.805 ps, total negative slack -3428.154 ps after -4413.234 ps
+note[OPT0270]: pass 1 of the band sizing: 9 endpoints below the top of the band, 170 moves offered, 0 refused by a design rule, 0 with no estimate, 38 with an estimated gain, 22 cones, 19 picked (0 of two cells, 0 splits of a net, 0 left out for a cone that found no gain before, 16 left out next to a pick), 19 resizes and 0 splits kept in 1 parts, 0 parts taken back, 1 timer syncs, 78.826 um2 added; worst setup slack -518.482 ps after -562.885 ps, total negative slack -5460.386 ps after -6339.388 ps
+note[OPT0270]: pass 2 of the band sizing: 10 endpoints below the top of the band, 181 moves offered, 0 refused by a design rule, 0 with no estimate, 36 with an estimated gain, 21 cones, 17 picked (0 of two cells, 0 splits of a net, 2 left out for a cone that found no gain before, 13 left out next to a pick), 17 resizes and 0 splits kept in 1 parts, 0 parts taken back, 1 timer syncs, 51.299 um2 added; worst setup slack -429.805 ps after -518.482 ps, total negative slack -4413.234 ps after -5460.386 ps
+note[OPT0270]: pass 3 of the band sizing: 12 endpoints below the top of the band, 222 moves offered, 0 refused by a design rule, 0 with no estimate, 35 with an estimated gain, 19 cones, 18 picked (0 of two cells, 0 splits of a net, 0 left out for a cone that found no gain before, 10 left out next to a pick), 18 resizes and 0 splits kept in 1 parts, 0 parts taken back, 1 timer syncs, 26.275 um2 added; worst setup slack -383.019 ps after -429.805 ps, total negative slack -3428.154 ps after -4413.234 ps
 note[PLC0605]: 1 changed cells needed a window of twice the width
-note[OPT0044]: 43 of 88 cells the repair inserted or resized moved to the nearest free sites: median 0.0 um, largest 5.5 um (`g751`)
-note[OPT0271]: the band sizing kept 106 resizes and 0 splits of a net in 8 passes and added 284.022 um2: worst setup slack -260.611 ps after -562.885 ps, total negative slack -2001.399 ps after -6339.388 ps; slew bound 132.938 ps, 4575.355 ps of slew above it at the pins of the last pass, 5397.997 ps at those of the first pass before it; it ended when a pass raised the worst slack by less than its floor
+note[OPT0044]: 47 of 93 cells the repair inserted or resized moved to the nearest free sites: median 0.5 um, largest 4.6 um (`g814`)
+note[OPT0271]: the band sizing kept 118 resizes and 0 splits of a net in 11 passes and added 339.075 um2: worst setup slack -260.611 ps after -562.885 ps, total negative slack -1970.638 ps after -6339.388 ps; slew bound 132.938 ps, 3922.284 ps of slew above it at the pins of the last pass, 5397.997 ps at those of the first pass before it; it ended when its last passes raised the worst slack by less than their floor
 note[TIM0425]: 2684 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__a2111o_1: A1 -> X rise, sky130_fd_sc_hd__a2111o_1: A1 -> X fall, sky130_fd_sc_hd__a2111o_1: A2 -> X rise)
 note[TIM0110]: 76 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
 note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
 note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `ra_reg[0]/CLK`, `ra_reg[1]/CLK`, `ra_reg[2]/CLK`, `ra_reg[3]/CLK`, `ra_reg[4]/CLK`, `ra_reg[5]/CLK`, `ra_reg[6]/CLK`, `ra_reg[7]/CLK`, `ra_reg[8]/CLK`, `ra_reg[9]/CLK`
-note[OPT0044]: 58 of 72 cells the repair inserted or resized moved to the nearest free sites: median 1.8 um, largest 10.5 um (`rb_reg[4]`)
+note[PLC0605]: 1 changed cells needed a window of twice the width
+note[PLC0605]: 1 changed cells needed a window of twice the width
+note[OPT0044]: 66 of 80 cells the repair inserted or resized moved to the nearest free sites: median 1.8 um, largest 17.0 um (`ra_reg[4]`)
 note: 3 more TIM0304 in the run record
-note: 5 more OPT0270 in the run record
+note: 8 more OPT0270 in the run record
 note[APP1316]: round 1: size_up, better, WNS -261 -> -259 ps
-note[APP1316]: round 2: size_up, better, WNS -259 -> -232 ps
-note[APP1316]: round 3: size_up, better, WNS -232 -> -222 ps
-note[APP1316]: round 4: size_up, better, WNS -222 -> -207 ps
-note[APP1316]: round 5: size_up, better, WNS -207 -> -194 ps
-note[APP1316]: round 6: size_up, better, WNS -194 -> -194 ps
-note[APP1316]: round 7: size_up, better, WNS -194 -> -193 ps
-note[APP1316]: round 8: size_up, better, WNS -193 -> -192 ps
+note[APP1316]: round 2: size_up, better, WNS -259 -> -233 ps
+note[APP1316]: round 3: size_up, better, WNS -233 -> -232 ps
+note[APP1316]: round 4: size_up, better, WNS -232 -> -222 ps
+note[APP1316]: round 5: size_up, better, WNS -222 -> -220 ps
+note[APP1316]: round 6: size_up, better, WNS -220 -> -218 ps
+note[APP1316]: round 7: size_up, better, WNS -218 -> -201 ps
+note[APP1316]: round 8: size_up, better, WNS -201 -> -195 ps
 ```
 
 All eight rounds are kept and make the slack better, from -695 ps to -581 ps. All eight are sizes: a driver on the worst path gets the next stronger cell.
@@ -772,33 +776,38 @@ note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does no
 note[TIM0452]: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 ✓ legalize  place.lg.disp.max 8 765.25  place.hpwl.dbu 17 357 015
 ✓ detailed  place.dp.gain.dbu 387 807.50  place.hpwl.dbu 16 969 207.50
-✓ setup  optimize   WNS −0.582 → −0.194 ns   TNS −7.84 → −1.46 ns   violators 20 → 14   area +10.19 %   266 iterations · stopped: no move is left in the total phase
+✓ setup  optimize   WNS −0.554 → −0.129 ns   TNS −7.53 → −1.18 ns   violators 19 → 13   area +16.54 %   413 iterations · stopped: no move is left in the total phase
     iter   accepted   WNS ns   TNS ns   violators   area µm²   moves
-       0          0   −0.582    −7.84          20      8 816
-      29          1   −0.356    −4.24          19      9 183
-      59          0   −0.282    −2.14          15      9 498   upsize 1
-      88          0   −0.241    −1.95          15      9 632
-     118          0   −0.310    −2.80          16      9 736   upsize 1
-     147          0   −0.195    −2.16          15      9 829   upsize 1
-     177          0   −0.291    −2.73          15      9 761   upsize 1
-     206          0   −0.237    −2.10          15      9 702
-     236          0   −0.219    −1.84          15      9 854   upsize 1
-     266          0   −0.194    −1.46          14      9 714
-    10 of 267 rows; all of them are in the run record
-note[OPT0270]: pass 1 of the band sizing: 11 endpoints below the top of the band, 173 moves offered, 0 refused by a design rule, 0 with no estimate, 28 with an estimated gain, 14 cones, 14 picked (0 of two cells, 0 splits of a net, 4 left out next to a pick), 14 resizes and 0 splits kept in 1 parts, 0 parts taken back, 1 timer syncs, 32.531 um2 added; worst setup slack -754.130 ps after -844.581 ps, total negative slack -11588.775 ps after -12570.156 ps
-note[OPT0270]: pass 2 of the band sizing: 14 endpoints below the top of the band, 241 moves offered, 0 refused by a design rule, 0 with no estimate, 37 with an estimated gain, 24 cones, 19 picked (0 of two cells, 0 splits of a net, 7 left out next to a pick), 19 resizes and 0 splits kept in 1 parts, 0 parts taken back, 1 timer syncs, 68.816 um2 added; worst setup slack -704.802 ps after -754.130 ps, total negative slack -9994.963 ps after -11588.775 ps
-note[OPT0270]: pass 3 of the band sizing: 12 endpoints below the top of the band, 201 moves offered, 0 refused by a design rule, 0 with no estimate, 26 with an estimated gain, 19 cones, 13 picked (0 of two cells, 0 splits of a net, 6 left out next to a pick), 13 resizes and 0 splits kept in 1 parts, 0 parts taken back, 1 timer syncs, 31.280 um2 added; worst setup slack -687.618 ps after -704.802 ps, total negative slack -9649.450 ps after -9994.963 ps
-note[OPT0044]: 34 of 71 cells the repair inserted or resized moved to the nearest free sites: median 0.0 um, largest 5.5 um (`g1340`)
-note[OPT0271]: the band sizing kept 88 resizes and 0 splits of a net in 6 passes and added 217.709 um2: worst setup slack -582.094 ps after -844.581 ps, total negative slack -7837.690 ps after -12570.156 ps; slew bound 132.938 ps, 6657.716 ps of slew above it at the pins of the last pass, 4932.032 ps at those of the first pass before it; it ended when a pass raised the worst slack by less than its floor
+       0          0   −0.554    −7.53          19      8 871
+      45          1   −0.215    −1.66          15      9 484   upsize 1
+      92          0   −0.262    −2.30          15      9 694   upsize 1
+     138          0   −0.179    −1.36          14      9 878
+     184          0   −0.173    −1.59          14     10 101   upsize 1
+     229          0   −0.239    −2.42          16     10 048   upsize 1
+     275          0   −0.190    −1.41          14     10 053   upsize 1
+     321          0   −0.326    −3.47          16     10 199
+     367          0   −0.158    −1.47          13     10 171
+     413          0   −0.129    −1.18          13     10 339   upsize 1
+    10 of 414 rows; all of them are in the run record
+note[OPT0270]: pass 1 of the band sizing: 11 endpoints below the top of the band, 173 moves offered, 0 refused by a design rule, 0 with no estimate, 28 with an estimated gain, 14 cones, 14 picked (0 of two cells, 0 splits of a net, 0 left out for a cone that found no gain before, 4 left out next to a pick), 14 resizes and 0 splits kept in 1 parts, 0 parts taken back, 1 timer syncs, 32.531 um2 added; worst setup slack -754.130 ps after -844.581 ps, total negative slack -11588.775 ps after -12570.156 ps
+note[OPT0270]: pass 2 of the band sizing: 14 endpoints below the top of the band, 241 moves offered, 0 refused by a design rule, 0 with no estimate, 37 with an estimated gain, 24 cones, 19 picked (0 of two cells, 0 splits of a net, 0 left out for a cone that found no gain before, 7 left out next to a pick), 19 resizes and 0 splits kept in 1 parts, 0 parts taken back, 1 timer syncs, 68.816 um2 added; worst setup slack -704.802 ps after -754.130 ps, total negative slack -9994.963 ps after -11588.775 ps
+note[OPT0270]: pass 3 of the band sizing: 12 endpoints below the top of the band, 201 moves offered, 0 refused by a design rule, 0 with no estimate, 26 with an estimated gain, 19 cones, 13 picked (0 of two cells, 0 splits of a net, 0 left out for a cone that found no gain before, 6 left out next to a pick), 13 resizes and 0 splits kept in 1 parts, 0 parts taken back, 1 timer syncs, 31.280 um2 added; worst setup slack -687.618 ps after -704.802 ps, total negative slack -9649.450 ps after -9994.963 ps
+note[OPT0044]: 47 of 102 cells the repair inserted or resized moved to the nearest free sites: median 0.0 um, largest 5.5 um (`g1340`)
+note[OPT0271]: the band sizing kept 128 resizes and 0 splits of a net in 14 passes and added 306.544 um2: worst setup slack -554.254 ps after -844.581 ps, total negative slack -7529.227 ps after -12570.156 ps; slew bound 132.938 ps, 4877.431 ps of slew above it at the pins of the last pass, 4932.032 ps at those of the first pass before it; it ended when its last passes raised the worst slack by less than their floor
 note[PLC0605]: 1 changed cells needed a window of twice the width
-note[OPT0149]: the main phase left the worst endpoint stuck at pass 147, but this step places the cells it changes, so it does not rebuffer there: the rebuffer places its buffers off the sites
-note[OPT0125]: 2 endpoints were left after 51 passes that did not improve, the first is endpoint 1
-note[OPT0153]: the main phase left 12 endpoints below the margin as they are: their slack is more than the window of 40.000 ps above the worst slack, -193.62611389160156 ps at the end of the phase
-note[OPT0153]: the last gasp left 10 endpoints below the margin as they are: their slack is more than the window of 40.000 ps above the worst slack, -193.62611389160156 ps at the end of the phase
-note[OPT0044]: 96 of 125 cells the repair inserted or resized moved to the nearest free sites: median 1.6 um, largest 8.1 um (`g1534`)
-note: 3 more OPT0270 in the run record
-note[APP1316]: sized up 59, loads split 0, pins swapped 14
-note[APP1316]: rounds kept 66, undone 10, stop: no_gain
+note[PLC0605]: 1 changed cells needed a window of twice the width
+note[OPT0149]: the main phase left the worst endpoint stuck at pass 215, but this step places the cells it changes, so it does not rebuffer there: the rebuffer places its buffers off the sites
+note[PLC0605]: 1 changed cells needed a window of twice the width
+note[OPT0125]: 3 endpoints were left after 51 passes that did not improve, the first is endpoint 1
+note[OPT0148]: the main phase went back to a worst endpoint it had left stuck 2 times, after its slack moved by more than the band of 6.000 ps; 1 of them raised the worst slack
+note[OPT0153]: the main phase left 11 endpoints below the margin as they are: their slack is more than the window of 40.000 ps above the worst slack, -128.98065376281738 ps at the end of the phase
+note[OPT0126]: 1 endpoints have no move at any driver of their worst path, the first is endpoint 8
+note[OPT0153]: the last gasp left 6 endpoints below the margin as they are: their slack is more than the window of 40.000 ps above the worst slack, -128.98065376281738 ps at the end of the phase
+note[OPT0044]: 163 of 206 cells the repair inserted or resized moved to the nearest free sites: median 1.8 um, largest 11.0 um (`g1555`)
+note: 11 more OPT0270 in the run record
+note: 2 more PLC0605 in the run record
+note[APP1316]: sized up 104, loads split 1, pins swapped 52
+note[APP1316]: rounds kept 96, undone 16, stop: no_gain
 37 repeated diagnostics not shown; all are in the run record
 ```
 

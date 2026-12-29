@@ -316,8 +316,9 @@ sc_api::knobs! {
         /// period, there is no band and the pass sizes no cell (`OPT0274`).
         band_pct: f64 = 5.0, range(0.0, 100.0), proposed, experimental, semantic;
         /// The most passes of `size_band`: a cost cap, not a target. The passes end earlier
-        /// when one keeps nothing or no endpoint is below the setup margin.
-        band_passes: i64 = 12, range(1, 1000), proposed, experimental, semantic;
+        /// when one keeps nothing, when no endpoint is below the setup margin or when the
+        /// worst slack stops rising (`band_min_gain_pct`).
+        band_passes: i64 = 40, range(1, 1000), measured("ibex.minimal and cv32e40p.default, ASAP7 and sky130, see the design page of the optimisation engine"), experimental, semantic;
         /// The most steps up of its size family that a cell of the band is offered in a pass
         /// of `size_band`, the nearest in size first. 1 offers the next larger cell only.
         band_rungs: i64 = 8, range(1, 1000), proposed, experimental, semantic;
@@ -329,11 +330,18 @@ sc_api::knobs! {
         /// new buffer at the driver and the sinks of the band stay on the driver. 0 splits no
         /// net. A step that places its cells splits none (`OPT0273`).
         band_isolate: i64 = 0, range(0, 1_000_000), proposed, experimental, semantic;
-        /// The least rise of the worst slack in a pass of `size_band` that lets its passes go
-        /// on, in percent of the shortest clock period. A pass that raises the worst slack by
-        /// less ends the passes: the worst slack sets the achieved period and each pass costs
-        /// its cones. 0 sets no floor.
+        /// The least rise of the worst slack over the last `band_gain_passes` passes of
+        /// `size_band` that lets its passes go on, in percent of the shortest clock period.
+        /// When those passes together raise the worst slack by less, the passes end: the
+        /// worst slack sets the achieved period and each pass costs its cones. 0 sets no
+        /// floor.
         band_min_gain_pct: f64 = 0.15, range(0.0, 100.0), proposed, experimental, semantic;
+        /// The number of passes of `size_band` that the floor `band_min_gain_pct` reads the
+        /// rise of the worst slack over: the passes end when the last this many passes
+        /// together raised it by less than the floor, so at least this many run. 1 reads
+        /// each pass alone, which ends the passes at the first pass that moves the worst
+        /// slack little, though the next one often moves it more.
+        band_gain_passes: i64 = 4, range(1, 1000), measured("ibex.minimal and cv32e40p.default, ASAP7 and sky130, see the design page of the optimisation engine"), experimental, semantic;
         /// Whether the pass `size_band` counts the slew above its bound at the input pins of
         /// the worst paths of the band against a move: a ps of slew above the bound as a ps
         /// of slack. The bound is the target slew of the buffers of the library (each buffer

@@ -758,9 +758,18 @@ pub enum BandFault {
     /// A split moves every sink that can move behind the buffer, whatever its slack
     /// (`band.isolate_all`).
     IsolateAll,
-    /// The passes go on after a pass that raised the worst slack by less than the floor
+    /// The passes go on after their last passes raised the worst slack by less than the floor
     /// (`band.no_min_gain`).
     NoMinGain,
+    /// The floor reads the rise of the worst slack of the last pass alone, not of the last
+    /// `opt.sizing.band_gain_passes` passes (`band.gain_of_one_pass`).
+    GainOfOnePass,
+    /// A move whose cone found no gain in an earlier pass gets a cone again in every pass
+    /// (`band.cone_again`).
+    ConeAgain,
+    /// A move whose cone found no gain stays left out when a resize is kept on a cell next
+    /// to it (`band.settled_stays`).
+    SettledStays,
 }
 
 /// A fault of the edit or of the engine, whichever pass it belongs to.
@@ -1196,6 +1205,9 @@ pub const MUTATION_NAMES: &[&str] = &[
     "band.no_isolate",
     "band.isolate_all",
     "band.no_min_gain",
+    "band.gain_of_one_pass",
+    "band.cone_again",
+    "band.settled_stays",
     "trees.threshold_exclusive",
     "trees.corner_placed",
     "remove.fixed_goes",
@@ -1373,7 +1385,7 @@ mod bit_tests {
             ),
             (
                 Fault::Band(BandFault::Total),
-                Fault::Band(BandFault::NoMinGain),
+                Fault::Band(BandFault::SettledStays),
             ),
         ];
         for w in groups.windows(2) {
@@ -1504,9 +1516,9 @@ impl SizeFault {
 
 #[cfg(feature = "testing")]
 impl BandFault {
-    /// The number of variants: the last one plus one. A variant added after `NoMinGain`
+    /// The number of variants: the last one plus one. A variant added after `SettledStays`
     /// changes this line.
-    const COUNT: u8 = BandFault::NoMinGain as u8 + 1;
+    const COUNT: u8 = BandFault::SettledStays as u8 + 1;
 }
 
 #[cfg(feature = "testing")]
