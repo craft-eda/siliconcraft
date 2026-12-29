@@ -258,7 +258,8 @@ fn inputs_of(step: &Step) -> (Vec<u32>, Vec<(String, usize)>) {
 fn without_edges(step: &Step, input: &[u32]) -> Vec<u32> {
     let mut out = input.to_vec();
     let edges = step.ticks.iter().map(|t| t.input);
-    for l in edges.chain(step.levels.iter().map(|l| l.1)) {
+    let levels = step.levels.iter().chain(&step.opens).map(|l| l.1);
+    for l in edges.chain(levels) {
         out[l.var() as usize] = 0;
     }
     out
@@ -278,6 +279,9 @@ struct Edges {
     names: Vec<String>,
     /// The inputs that are the level of a port, by position, each with the place of the port in `both`.
     levels: Vec<(usize, usize)>,
+    /// The inputs that let a latch follow its enable at the edge of its clock, by position, each with the place of the
+    /// port in `both`. A reader that gets the level before the edge gets what the latch holds.
+    opens: Vec<(usize, usize)>,
 }
 
 impl Edges {
@@ -307,6 +311,7 @@ impl Edges {
             port: Vec::new(),
             names: Vec::new(),
             levels: Vec::new(),
+            opens: Vec::new(),
         };
         for port in names {
             let level = step.levels.iter().find(|l| l.0 == port);
@@ -330,8 +335,11 @@ impl Edges {
             let last = out.ticks.len() - 1;
             out.port.extend((first..=last).map(|_| [first, last]));
             if last > first {
-                if let Some(k) = level.and_then(|l| at(l.1)) {
-                    out.levels.push((k, out.both.len()));
+                if let Some(l) = level {
+                    out.levels.extend(at(l.1).map(|k| (k, out.both.len())));
+                    let own = step.opens.iter().filter(|o| o.0 == port);
+                    out.opens
+                        .extend(own.filter_map(|o| Some((at(o.1)?, out.both.len()))));
                 }
                 out.both.push([out.ticks[first], out.ticks[last]]);
             }
@@ -433,7 +441,7 @@ impl<'a> Search<'a> {
             .iter()
             .map(|r| r.0)
             .chain(edges.ticks.iter().copied())
-            .chain(edges.levels.iter().map(|l| l.0));
+            .chain(edges.levels.iter().chain(&edges.opens).map(|l| l.0));
         let quiet = quiet(&inputs, &in_word, &others.collect());
         let few = |v: &Values| v.iter().all(|(k, _)| sets[*k] <= KEPT);
         let (kept, moving) = all.into_iter().partition(few);
@@ -488,17 +496,21 @@ impl<'a> Search<'a> {
             let (still, rests) = (g.not(&up), g.not(&down));
             let rests = g.and(&still, &rests);
             let changes = g.not(&rests);
-            read.push(g.raced(level, &changes));
+            read.push((g.raced(level, &changes), g.raced(&zero, &changes)));
             let now = g.mux(&down, &zero, level);
             levels.push(g.mux(&up, &one, &now));
             edges.extend([(*rise, up), (*fall, down)]);
         }
-        let mut input = |g: &mut L, k: usize| match edges.iter().find(|e| e.0 == k) {
-            Some((_, on)) => on.clone(),
-            None => match self.edges.levels.iter().find(|l| l.0 == k) {
-                Some((_, port)) => read[*port].clone(),
-                None => input(g, k),
-            },
+        let mut input = |g: &mut L, k: usize| {
+            if let Some((_, on)) = edges.iter().find(|e| e.0 == k) {
+                return on.clone();
+            }
+            let of = |l: &[(usize, usize)]| l.iter().find(|l| l.0 == k).map(|l| l.1);
+            match (of(&self.edges.levels), of(&self.edges.opens)) {
+                (Some(port), _) => read[port].0.clone(),
+                (_, Some(port)) => read[port].1.clone(),
+                _ => input(g, k),
+            }
         };
         let mut taken = self.program.take(g, vals, state, &mut input);
         taken.next.levels = levels;

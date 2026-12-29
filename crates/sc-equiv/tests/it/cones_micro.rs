@@ -82,7 +82,18 @@ struct Design {
 struct Shape {
     /// Whether logic reads clocks behind gates.
     gated_data: bool,
+    /// A seeded fault: a run counts as different for the one reading that it has.
+    one_reading: bool,
 }
+
+const PLAIN: Shape = Shape {
+    gated_data: false,
+    one_reading: false,
+};
+const GATED: Shape = Shape {
+    gated_data: true,
+    one_reading: false,
+};
 
 fn leaf(r: &mut R, regs: usize, clocks: &[usize]) -> Ex {
     match r.below(10) {
@@ -139,7 +150,11 @@ fn gold(r: &mut R, shape: Shape) -> Design {
             .filter(|c| matches!(c, From::Clock(_, _, Some(_))));
         let gate = (gates.count() < 2 && r.pct(75)).then(|| {
             // An enable seldom reads a clock.
-            let read = if r.pct(15) { vec![0, 1] } else { vec![] };
+            let read = match r.below(8) {
+                0 => vec![0, 1],
+                1 if shape.gated_data => (0..d.clocks.len()).collect(),
+                _ => vec![],
+            };
             ex(r, 1, regs, &read)
         });
         d.clocks.push(From::Clock(on, r.pct(40), gate));
@@ -159,6 +174,17 @@ fn gold(r: &mut R, shape: Shape) -> Design {
     }
     d.outs.push(Ex::Reg(r.below(regs)));
     d
+}
+
+/// Puts `to` in place of each read of clock `k` in `e`.
+fn swap(e: &mut Ex, k: usize, to: &Ex) {
+    match e {
+        Ex::Clock(j) if *j == k => *e = to.clone(),
+        Ex::In(_) | Ex::Reg(_) | Ex::Clock(_) => {}
+        Ex::Not(a) => swap(a, k, to),
+        Ex::Two(_, a, b) => [a, b].into_iter().for_each(|e| swap(e, k, to)),
+        Ex::Mux(of) => of.iter_mut().for_each(|e| swap(e, k, to)),
+    }
 }
 
 /// Another way to write the same design, and with some chance an error.
@@ -222,6 +248,35 @@ fn implement(r: &mut R, gold: &Design, shape: Shape) -> (Design, &'static str) {
             f.falls ^= inverted;
             f.clock = on;
             "enable"
+        }
+        8 | 9 if shape.gated_data => {
+            // The clock and a flop that has the enable, in place of the gate where logic reads it.
+            let is_gate = |k: &usize| matches!(d.clocks[*k], From::Clock(_, _, Some(_)));
+            let gates: Vec<usize> = (0..d.clocks.len()).filter(is_gate).collect();
+            let Some(g) = gates.first().copied() else {
+                return (d, "none");
+            };
+            let From::Clock(on, inverted, Some(e)) = d.clocks[g].clone() else {
+                return (d, "none");
+            };
+            d.flops.push(Flop {
+                clock: on,
+                falls: inverted,
+                d: e,
+                init: false,
+                reset: false,
+            });
+            let mut clk = Box::new(Ex::Clock(on));
+            if inverted {
+                clk = Box::new(Ex::Not(clk));
+            }
+            let level = Ex::Two(Op::And, clk, Box::new(Ex::Reg(regs)));
+            let all = d
+                .outs
+                .iter_mut()
+                .chain(d.flops.iter_mut().map(|f| &mut f.d));
+            all.for_each(|e| swap(e, g, &level));
+            "flop"
         }
         _ => "none",
     };
@@ -484,7 +539,7 @@ impl Sim<'_> {
         let mut seen = read;
         for (k, e) in self.gates() {
             if !self.gate_clock(k, v) && self.gate_clock(k, now) {
-                let e = self.ex(e, read);
+                let e = self.ex(e, seen);
                 set(&mut now.at.held, k, e);
                 set(&mut seen.at.held, k, e);
             }
@@ -666,7 +721,10 @@ fn case(seed: u64, shape: Shape, rules: Rules, n: &mut Seen) -> Result<(), Strin
     if let Err(why) = accepted {
         return bad(0, &format!("has a certificate that is refused: {why}"));
     }
-    let m = build(&gm, &im, &sp, &rules).unwrap();
+    let mut m = build(&gm, &im, &sp, &rules).unwrap();
+    if shape.one_reading {
+        m.races.clear();
+    }
     let mut shown = vec![false; same.len()];
     for k in found.confirmed(&m).into_iter().flatten() {
         if !any[k] {
@@ -712,12 +770,42 @@ fn is_seen(fault: Mutation, shape: Shape) -> bool {
 /// A rule that is wrong proves a wrong netlist, or takes a right one for a wrong one.
 #[test]
 fn a_wrong_rule_for_the_closing_edge_is_seen() {
-    let shape = Shape { gated_data: false };
+    let shape = PLAIN;
     assert!(is_seen(Mutation::HeldEnableOfNow, shape));
+}
+
+/// The same for a gated clock that logic reads. The latch of its gate follows its enable until the edge.
+#[test]
+fn a_wrong_rule_for_a_gated_clock_as_data_is_seen() {
+    let shape = GATED;
+    assert!(is_seen(Mutation::GatedLevelReadsHeld, shape));
+    assert!(is_seen(Mutation::GatedLevelReadsNext, shape));
+}
+
+/// A run that differs for one reading of a clock at its edge is no difference when gold can read the other level.
+#[test]
+fn a_run_with_one_reading_only_is_seen() {
+    let shape = Shape {
+        one_reading: true,
+        ..PLAIN
+    };
+    let mut n = Seen::default();
+    let mut wrong = (1..400).map(|seed| case(seed, shape, Rules::exact(), &mut n));
+    let why = wrong.find_map(Result::err).unwrap();
+    assert!(
+        why.contains("is shown to differ, and gold can agree"),
+        "{why}"
+    );
+}
+
+/// As [`a_bit_proved_with_levels_and_held_enables_has_no_difference_at_any_edge`], with logic that reads gated clocks.
+#[test]
+fn a_bit_proved_with_gated_clocks_as_data_has_no_difference_at_any_edge() {
+    cases(GATED);
 }
 
 /// `SC_CONES_RUNS` and `SC_CONES_SEED` as in `cones_random`.
 #[test]
 fn a_bit_proved_with_levels_and_held_enables_has_no_difference_at_any_edge() {
-    cases(Shape { gated_data: false });
+    cases(PLAIN);
 }

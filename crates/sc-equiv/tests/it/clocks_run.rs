@@ -803,6 +803,71 @@ fn a_wrong_reader_of_a_clock_is_different_when_both_levels_show_it() {
     assert_eq!(of("other_o"), BitStatus::Proved);
 }
 
+const GDATA: Gold = Gold {
+    name: "net_clk_gdata",
+    clocks: &["clk_i", "clk_b"],
+    resets: &[],
+};
+
+const GDATA_NET: &str = "module net_clk_gdata (clk_i, clk_b, en_i, d_i, q_o, r_o, p_o);
+  input clk_i, clk_b, en_i, d_i;
+  output q_o, r_o, p_o;
+  wire g, x;
+  sky130_fd_sc_hd__dlclkp_1 icg (.CLK(clk_i), .GATE(en_i), .GCLK(g));
+  sky130_fd_sc_hd__dfxtp_1 q_o_reg (.CLK(clk_i), .D(g), .Q(q_o));
+  sky130_fd_sc_hd__xor2_1 u0 (.A(g), .B(d_i), .X(x));
+  sky130_fd_sc_hd__dfxtp_1 r_o_reg (.CLK(clk_b), .D(x), .Q(r_o));
+  sky130_fd_sc_hd__or2_1 u1 (.A(g), .B(d_i), .X(p_o));
+endmodule
+";
+
+/// The bits of a run by the port, with their status.
+fn status_of(gold: &Gold, text: &str) -> Vec<(String, BitStatus)> {
+    let d = tempfile::tempdir().unwrap();
+    let r = run_netlist(&job(d.path(), gold, text), &checker(), &FakeMeter::open());
+    let bits = r.verdict.bits().iter();
+    bits.map(|b| (b.bit.clone(), b.status)).collect()
+}
+
+/// A gated clock that a register on its own clock, a register on another one and an output read. The gate is a cell of
+/// the library in the netlist.
+#[test]
+fn a_gated_clock_that_is_read_as_data_is_proved() {
+    proved(&GDATA, GDATA_NET);
+}
+
+/// A flop that has the enable, with the clock, is the gated clock between two edges. At the rising edge the latch of the
+/// gate shows the enable of now and the flop the one before. So a register at this edge that gets the clock from after
+/// it differs, and the bits are not proved. No run is called different: gold can read the clock from before the edge,
+/// and what the other readers get is right.
+#[test]
+fn a_gated_clock_made_from_a_flop_is_not_proved() {
+    let icg = GDATA_NET.lines().find(|l| l.contains("dlclkp_1")).unwrap();
+    let flop = GDATA_NET.replace(
+        icg,
+        "  wire e;
+  sky130_fd_sc_hd__dfxtp_1 e_q_reg (.CLK(clk_i), .D(en_i), .Q(e));
+  sky130_fd_sc_hd__and2_1 a0 (.A(clk_i), .B(e), .X(g));",
+    );
+    for (bit, status) in status_of(&GDATA, &flop) {
+        assert_eq!(status, BitStatus::Undecided, "{bit}");
+    }
+}
+
+/// The enable without a latch: between two edges the clock follows it. A register on another clock and an output see
+/// that. The register on the clock itself can read it from before the edge in both designs.
+#[test]
+fn a_gated_clock_without_its_latch_is_different() {
+    let icg = GDATA_NET.lines().find(|l| l.contains("dlclkp_1")).unwrap();
+    let bare = "  sky130_fd_sc_hd__and2_1 a0 (.A(clk_i), .B(en_i), .X(g));";
+    let wrong = GDATA_NET.replace(icg, bare);
+    different(&GDATA, &wrong);
+    let of = status_of(&GDATA, &wrong);
+    let status = |port: &str| of.iter().find(|b| b.0 == port).unwrap().1;
+    assert_eq!(status("p_o"), BitStatus::Different);
+    assert_ne!(status("r_o"), BitStatus::Proved);
+}
+
 const TEST: Gold = Gold {
     name: "net_clk_test",
     clocks: &["clk_i", "tck_i"],
