@@ -30,6 +30,7 @@
     reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
 )]
 
+pub mod cells;
 pub mod codes;
 pub mod constructs;
 pub mod elab_bundle;
