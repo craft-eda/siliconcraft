@@ -6,7 +6,7 @@
 
 use std::fmt;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output};
 
 use anyhow::{Context, Result, bail};
 
@@ -38,6 +38,9 @@ pub(crate) enum Reason {
     Dirty,
     /// The commit of the newest result is not an ancestor of the main branch.
     NotOnMain,
+    /// Git cannot tell whether the commit of the newest result is on the main branch, for example
+    /// because this clone does not have the commit. Holds what git says.
+    Unknown(String),
     /// These inputs changed since the commit of the newest result.
     Changed(Vec<String>),
 }
@@ -49,6 +52,7 @@ impl fmt::Display for Reason {
             Reason::NoResult => f.write_str("no result"),
             Reason::Dirty => f.write_str("result from a dirty tree"),
             Reason::NotOnMain => f.write_str("result commit is not on main"),
+            Reason::Unknown(e) => write!(f, "cannot look for the result commit on main: {e}"),
             Reason::Changed(files) => write!(f, "changed: {}", files.join(", ")),
         }
     }
@@ -117,14 +121,19 @@ fn newest(root: &Path, target: &str) -> Result<Option<Recorded>> {
         .map(Some)
 }
 
-/// Runs git in `root`; `Ok(None)` on a non-zero exit.
-fn git(root: &Path, args: &[&str]) -> Result<Option<String>> {
-    let out = Command::new("git")
+/// Runs git in `root`.
+fn git_output(root: &Path, args: &[&str]) -> Result<Output> {
+    Command::new("git")
         .arg("-C")
         .arg(root)
         .args(args)
         .output()
-        .context("cannot run git")?;
+        .context("cannot run git")
+}
+
+/// The output of git in `root`; `Ok(None)` on a non-zero exit.
+fn git(root: &Path, args: &[&str]) -> Result<Option<String>> {
+    let out = git_output(root, args)?;
     if !out.status.success() {
         return Ok(None);
     }
@@ -157,15 +166,23 @@ fn reason_for(
     if dirty {
         return Ok(Some(Reason::Dirty));
     }
-    if git(root, &["merge-base", "--is-ancestor", &commit, main])?.is_none() {
-        return Ok(Some(Reason::NotOnMain));
+    // The exit is 0 for an ancestor and 1 for a commit that is none; every other one is an error.
+    let on_main = git_output(root, &["merge-base", "--is-ancestor", &commit, main])?;
+    match on_main.status.code() {
+        Some(0) => {}
+        Some(1) => return Ok(Some(Reason::NotOnMain)),
+        _ => {
+            let e = String::from_utf8_lossy(&on_main.stderr).trim().to_owned();
+            return Ok(Some(Reason::Unknown(e)));
+        }
     }
-    let mut args = vec!["diff", "--name-only", &commit, main, "--"];
+    // With `-z` git writes each path as it is, without quotes, and ends it with a zero byte.
+    let mut args = vec!["diff", "--name-only", "-z", &commit, main, "--"];
     args.extend(INPUTS);
     let Some(diff) = git(root, &args)? else {
         bail!("cannot compare {commit} with {main}");
     };
-    let files: Vec<String> = diff.lines().map(str::to_owned).collect();
+    let files: Vec<String> = diff.split_terminator('\0').map(str::to_owned).collect();
     Ok((!files.is_empty()).then_some(Reason::Changed(files)))
 }
 
@@ -333,6 +350,20 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_path_is_named_as_it_is() {
+        let r = repo(false, true);
+        commit_file(&r.root, "crates/a/ü \"b\".rs", "y\n");
+        commit_file(&r.root, "crates/a/c.rs", "y\n");
+        assert_eq!(
+            reason(&r, false),
+            Some(Reason::Changed(vec![
+                "crates/a/c.rs".into(),
+                "crates/a/ü \"b\".rs".into()
+            ]))
+        );
+    }
+
+    #[test]
     fn dirty_result_is_stale() {
         let r = repo(true, true);
         assert_eq!(reason(&r, false), Some(Reason::Dirty));
@@ -430,8 +461,12 @@ mod tests {
             .join(crate::pulp::set::RESULTS_DIR)
             .join("sc-pnr-sky130/20261102T000000Z-sc-pnr-sky130.json");
         std::fs::write(&file, pnr_text("20261102T000000Z", absent, false)).unwrap();
-        assert_eq!(reason(&r, false), Some(Reason::NotOnMain));
-        // A commit that exists but is on another branch is not on main either.
+        // The repository does not have the commit: git gives an error, which the reason names.
+        let Some(Reason::Unknown(e)) = reason(&r, false) else {
+            panic!("a commit that is not in the repository has the reason `Unknown`");
+        };
+        assert!(e.contains(absent), "{e}");
+        // A commit that exists but is on another branch is not on main.
         git_ok(&r.root, &["checkout", "-q", "-b", "side"]);
         let side = commit_file(&r.root, "side.txt", "s\n");
         git_ok(&r.root, &["checkout", "-q", "main"]);
