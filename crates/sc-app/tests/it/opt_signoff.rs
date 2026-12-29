@@ -206,7 +206,7 @@ fn the_trial_placement_file_holds_every_cell_at_its_trial_place() {
             .iter()
             .find(|n| {
                 n.conns.iter().any(|c| {
-                    matches!(c, NetConn::Comp { comp, pin } if comp.value == *name && pin.value == "X")
+                    matches!(c, NetConn::Comp { comp, pin } if comp.value == *name && &*pin.value == "X")
                 })
             })
             .unwrap_or_else(|| panic!("no output net of {name}"));
@@ -214,7 +214,7 @@ fn the_trial_placement_file_holds_every_cell_at_its_trial_place() {
             .conns
             .iter()
             .filter_map(|c| match c {
-                NetConn::Comp { comp, pin } if pin.value != "X" => Some(at(&comp.value)),
+                NetConn::Comp { comp, pin } if &*pin.value != "X" => Some(at(&comp.value)),
                 _ => None,
             })
             .collect();

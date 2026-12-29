@@ -408,7 +408,7 @@ impl Loader<'_> {
                     .and_then(|inst| {
                         nl.pins_of(inst)
                             .into_iter()
-                            .find(|p| name(nl, *nl.pins.port.get(p.raw())) == pin.value)
+                            .find(|p| name(nl, *nl.pins.port.get(p.raw())) == &*pin.value)
                     });
                 Some(found.map_or_else(
                     || Conn::Other(format!("{} {}", comp.value, pin.value)),

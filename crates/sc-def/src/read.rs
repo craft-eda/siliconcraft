@@ -1791,10 +1791,20 @@ impl<'a> Reader<'a> {
                 span: first.span(),
             },
             pin: Spanned {
-                value: unescape(c.text(second)),
+                value: self.intern(&unescape(c.text(second))),
                 span: second.span(),
             },
         }))
+    }
+
+    /// The one shared text of a name of the wiring or of a pin of a connection.
+    pub(crate) fn intern(&mut self, text: &str) -> crate::model::Name {
+        if let Some(n) = self.names.get(text) {
+            return std::sync::Arc::clone(n);
+        }
+        let n: crate::model::Name = std::sync::Arc::from(text);
+        self.names.insert(std::sync::Arc::clone(&n));
+        n
     }
 
     fn blockage(&mut self, dash: Tok) -> Flow {
@@ -2532,6 +2542,27 @@ END GROUPS
     }
 
     #[test]
+    fn the_pins_of_connections_share_one_text_per_name() {
+        let (d, _) = ok(&def(FULL));
+        let pins: Vec<&crate::model::Name> = d
+            .nets
+            .iter()
+            .flatten()
+            .flat_map(|n| &n.conns)
+            .filter_map(|c| match c {
+                NetConn::Comp { pin, .. } => Some(&pin.value),
+                NetConn::Pin(_) => None,
+            })
+            .collect();
+        assert!(pins.len() >= 2, "{pins:?}");
+        for a in &pins {
+            for b in &pins {
+                assert_eq!(a == b, std::sync::Arc::ptr_eq(a, b), "{a} {b}");
+            }
+        }
+    }
+
+    #[test]
     fn reads_nets_blockages_regions_and_groups() {
         let (d, _) = ok(&def(FULL));
         let nets = d.nets.unwrap();
@@ -2539,7 +2570,7 @@ END GROUPS
         assert_eq!(nets[0].conns.len(), 2);
         assert!(matches!(&nets[0].conns[0], NetConn::Pin(p) if p.value.name == "a"));
         assert!(
-            matches!(&nets[0].conns[1], NetConn::Comp { comp, pin } if comp.value == "u1" && pin.value == "A")
+            matches!(&nets[0].conns[1], NetConn::Comp { comp, pin } if comp.value == "u1" && &*pin.value == "A")
         );
         assert_eq!(nets[1].use_, Some(NetUse::Clock));
         let blocks: Vec<_> = d
