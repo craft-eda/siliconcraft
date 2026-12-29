@@ -18,7 +18,7 @@ use sc_api::diag::Diagnostic;
 use sc_equiv_model::aig::{AigBuilder, Init, Trace, eval};
 use sc_equiv_model::blast::Encoding;
 use sc_equiv_model::ir::{Bit4, Bits4, Dir, Edge, Level, Model, Module, Op, SigId};
-use sc_equiv_model::rules::Rules;
+use sc_equiv_model::rules::{Mutation, Rules};
 use sc_equiv_model::seq::{ClockSpec, clock_nets_with, one_clock};
 use sc_equiv_model::verify::verify;
 use sc_equiv_rtl::codes::{EQV0101, EQV0121, EQV0126, EQV0154, EQV0155, EQV0156};
@@ -614,6 +614,77 @@ fn a_compare_that_is_no_reset_test_is_eqv0154() {
     for name in ["ff_async_cmp_two", "ff_async_cmp_sext", "ff_async_cmp_not"] {
         crate::map_stream::refused(name, &EQV0154, "does not test a signal of the event list");
     }
+}
+
+/// An edge of a constant member or bit is an edge of that bit (9.4.2); the values are those of the
+/// simulator.
+#[test]
+fn a_reset_that_is_a_member_or_a_bit_is_that_bit() {
+    let rows = crate::map_stream::table("ff_async_member", &Rules::exact());
+    assert_eq!(rows, Ok(24));
+    let m = ok("ff_async_member");
+    let got: Vec<(Level, Bits4)> = top(&m)
+        .regs
+        .iter()
+        .map(|r| {
+            r.async_rst
+                .map(|(_, l, v)| (l, const_of(top(&m), v)))
+                .expect("async reset")
+        })
+        .collect();
+    let want = [
+        (Level::Low, "0001"),
+        (Level::High, "0010"),
+        (Level::Low, "0011"),
+        (Level::High, "0100"),
+        (Level::Low, "0101"),
+    ];
+    assert_eq!(got, want.map(|(l, v)| (l, Bits4::new(bits(v)))));
+}
+
+/// The clock of the register is the slice of that bit. Whether such a clock is a clock of the run is
+/// a question of the model.
+#[test]
+fn a_clock_that_is_a_member_or_a_bit_is_that_bit() {
+    let m = ok("ff_clock_member");
+    let t = top(&m);
+    let bit_of = |s: SigId| {
+        let n = t.nodes.iter().find(|n| n.out == s).expect("a slice");
+        match n.op {
+            Op::Slice { lo, width: 1 } => (n.args[0], lo),
+            _ => panic!("{n:?}"),
+        }
+    };
+    let (ctl, clks) = (port(t, "ctl", Dir::In), port(t, "clks", Dir::In));
+    let [a, b] = t.regs.as_slice() else {
+        panic!("{:?}", t.regs)
+    };
+    assert_eq!((bit_of(a.clk), a.edge), ((ctl, 1), Edge::Pos));
+    let (rst, level, value) = a.async_rst.expect("async reset");
+    assert_eq!((bit_of(rst), level), ((ctl, 0), Level::Low));
+    assert_eq!(const_of(t, value), Bits4::new(bits("1")));
+    assert_eq!((bit_of(b.clk), b.edge), ((clks, 1), Edge::Neg));
+    assert!(b.async_rst.is_none());
+}
+
+/// The `if` has to test the bit of the event list: not another member, not the whole vector, and
+/// not a bit that a run-time index chooses.
+#[test]
+fn a_test_of_other_bits_than_those_of_the_edge_is_eqv0154() {
+    for name in [
+        "ff_async_member_two",
+        "ff_async_member_dyn",
+        "ff_async_member_wide",
+    ] {
+        crate::map_stream::refused(name, &EQV0154, "does not test a signal of the event list");
+    }
+}
+
+/// The seeded fault compares the variables only and takes the edge of the other member.
+#[test]
+fn mutation_edge_ignores_member_is_caught() {
+    let rules = Rules::mutated(Mutation::EdgeIgnoresMember);
+    assert!(crate::map_stream::map_with("ff_async_member_two", &rules).is_ok());
 }
 
 // ---- synchronous reset ----

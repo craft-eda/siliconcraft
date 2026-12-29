@@ -592,7 +592,9 @@ pub const CODES: &[CodeInfo] = &[
                       but its body is not one `if` that tests the reset signal of the \
                       list at the level the edge names. The mapping reads the flip-flop \
                       idiom only: `always_ff @(posedge clk or negedge rst_n) if (!rst_n) \
-                      ... else ...`. Write the body as that single `if`, with the reset \
+                      ... else ...`. The reset may be a constant member or bit of a \
+                      variable, and the `if` tests that bit; a bit that a run-time index \
+                      chooses is refused. Write the body as that single `if`, with the reset \
                       test matching the edge (`negedge` is active low). Severity: error.",
     },
     CodeInfo {

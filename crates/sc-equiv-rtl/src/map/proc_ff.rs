@@ -19,7 +19,8 @@
 //!   events) is `EQV0121`; a two-edge block whose body is
 //!   not that `if` is `EQV0154`.
 //! - Asynchronous reset rule. The body is one `if (<reset active>) A else B`, possibly inside
-//!   `begin end`. The condition is the reset signal of the event list, or its `!` or `~`, or its
+//!   `begin end`. The condition is the reset of the event list (a variable or net, or a constant
+//!   member or bit of one, 9.4.2), or its `!` or `~`, or its
 //!   comparison with the constant 0 or 1 of any width; it must be active at the level the edge
 //!   names (`negedge` is active low) or the block is `EQV0154`. `A` is lowered with constant
 //!   folding. A register bit that `A` assigns a constant on every path gets that constant as its
@@ -63,13 +64,13 @@ use sc_equiv_model::rules::Rules;
 
 use crate::ast::{Ast, Node, NodeId, Value};
 use crate::codes::{EQV0101, EQV0104, EQV0121, EQV0126, EQV0139, EQV0154, EQV0155};
-use crate::map::expr::ExprCtx;
+use crate::map::expr::{ExprCtx, LvPart};
 use crate::map::hier::BodyMap;
 use crate::map::proc_comb::{Assign, Lowered, lower_stmts, lower_stmts_held};
 
 /// The slang kinds this module maps, as `Supported` rows (context: the enum, name: the value).
 pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
-    Supported("TimingControlKind", "an edge event: the clock, or the asynchronous reset, 9.4.2; without an edge it is a combinational block"; "SignalEvent");
+    Supported("TimingControlKind", "an edge event of a signal, or of a constant member or bit of one: the clock, or the asynchronous reset, 9.4.2; without an edge it is a combinational block"; "SignalEvent");
     Supported("TimingControlKind", "an event list of edges joined by `or` or a comma, 9.4.2; a list of signals without an edge is a combinational block"; "EventList");
     Supported("EdgeKind", "the rising edge of the clock, or the active-high reset"; "PosEdge");
     Supported("EdgeKind", "the falling edge of the clock, or the active-low reset"; "NegEdge");
@@ -231,24 +232,48 @@ fn peel<'a>(ast: &'a Ast, mut n: &'a Node) -> R<&'a Node> {
     Ok(n)
 }
 
-/// A signal and the level at which a condition is true.
+/// The bits that a condition tests and the level at which it is true.
 struct Active {
-    symbol: NodeId,
+    place: LvPart,
     level: Level,
 }
 
-fn named(ast: &Ast, n: &Node) -> R<Option<NodeId>> {
-    let n = peel(ast, n)?;
-    if n.kind != "NamedValue" {
+/// The bits of a variable or net that `n` is: the whole of it, or a constant member, bit or part
+/// of it. The same bits are the same place, whatever members name them (a packed union). `None`
+/// for any other expression, a select at a run-time index among them.
+fn place_of(ctx: &mut ExprCtx<'_>, n: &Node) -> R<Option<LvPart>> {
+    let n = peel(ctx.ast, n)?;
+    if !matches!(
+        n.kind.as_str(),
+        "NamedValue" | "HierarchicalValue" | "ElementSelect" | "RangeSelect" | "MemberAccess"
+    ) {
         return Ok(None);
     }
-    match n.get("symbol") {
-        Some(Value::Link(l)) => Ok(Some(ast.target(l).map_err(one)?)),
-        _ => Err(malformed(n, "symbol")),
+    match ctx.lvalue_parts(n) {
+        Ok(parts) => Ok(match parts.as_slice() {
+            [one_part] => Some(*one_part),
+            _ => None,
+        }),
+        // No constant place. The expression is mapped where its value is read.
+        Err(d) if d.iter().all(|d| d.code() == EQV0101) => Ok(None),
+        Err(d) => Err(d),
     }
 }
 
-/// The signal that the reset test `cond` reads and the level at which it is true: `x` is high,
+/// Whether two places are the same bits.
+#[cfg_attr(
+    not(feature = "mutation-controls"),
+    allow(unused_variables, reason = "the seeded fault reads the rules")
+)]
+fn same_place(rules: Rules, a: &LvPart, b: &LvPart) -> bool {
+    #[cfg(feature = "mutation-controls")]
+    if rules.mutation() == Some(sc_equiv_model::rules::Mutation::EdgeIgnoresMember) {
+        return a.symbol == b.symbol;
+    }
+    a == b
+}
+
+/// The bits that the reset test `cond` reads and the level at which it is true: `x` is high,
 /// `!x` and `~x` are low, and a compare with the constant 0 or 1 of any width is read by
 /// [`zero_test`] (`x == 0` widens `x` to the 32 bits of the literal, 11.6.1, which keeps its
 /// value). `None` for any other condition.
@@ -257,7 +282,7 @@ fn active_of<'a>(ctx: &mut ExprCtx<'a>, cond: &'a Node) -> R<Option<Active>> {
     let Some((sig, level)) = gate_enable(ctx, peel(ast, cond)?)? else {
         return Ok(None);
     };
-    Ok(named(ast, sig)?.map(|symbol| Active { symbol, level }))
+    Ok(place_of(ctx, sig)?.map(|place| Active { place, level }))
 }
 
 // ---- the event control ----------------------------------------------------------------------
@@ -519,14 +544,15 @@ fn async_pair<'a, 'e>(
             "the `if` does not test a signal of the event list",
         ));
     };
-    let sym_of = |e: &Event<'_>| named(ast, e.expr);
-    let (sa, sb) = (sym_of(a)?, sym_of(b)?);
-    if sa == sb {
+    let (pa, pb) = (place_of(ctx, a.expr)?, place_of(ctx, b.expr)?);
+    if pa.is_some() && pa == pb {
         return Err(reset_shape(block, "both edges are on the same signal"));
     }
-    let (reset_ev, clock_ev) = if sa == Some(active.symbol) {
+    let rules = ctx.rules;
+    let tested = |p: Option<LvPart>| p.is_some_and(|p| same_place(rules, &p, &active.place));
+    let (reset_ev, clock_ev) = if tested(pa) {
         (a, b)
-    } else if sb == Some(active.symbol) {
+    } else if tested(pb) {
         (b, a)
     } else {
         return Err(reset_shape(

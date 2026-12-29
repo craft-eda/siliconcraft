@@ -134,6 +134,8 @@ pub enum Mutation {
     IfaceArrayFromRight,
     /// A two-state variable carries the missing drive of an undriven net that is converted to it. Mapping level.
     ConversionKeepsDrive,
+    /// The reset test of a clocked block and the edge of its event list agree when they name the same variable, whatever member of it. Mapping level.
+    EdgeIgnoresMember,
 }
 
 /// The rule set the blasters apply.
