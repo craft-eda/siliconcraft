@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use sc_equiv::aig::aig::Node as ANode;
 use sc_equiv::aig::{Aig, Init, Lit};
 use sc_equiv::model::ir::{
-    Bit4, Bits4, ClockGate, Dir, Edge, InstTarget, Level, Model, Node, Op, Port, Sig, SigId,
+    Bit4, Bits4, ClockGate, Dir, Edge, InstTarget, Level, Model, Module, Node, Op, Port, Sig, SigId,
 };
 use sc_equiv::model::miter::{Miter, MiterSpec};
 use sc_equiv::model::rules::Rules;
@@ -63,19 +63,45 @@ pub fn port_sig(m: &Model, p: usize) -> SigId {
         .sig
 }
 
-/// The port that `clk` of the top comes from, and the gates on the way, the last one first.
-fn root(m: &Model, mut clk: SigId) -> (usize, Vec<usize>) {
-    let mut gates = Vec::new();
+/// Where a clock of the top comes from.
+pub struct Way {
+    pub port: usize,
+    /// Whether it falls when the port rises.
+    pub falls: bool,
+    /// The gates on the way, the last one first.
+    pub gates: Vec<usize>,
+    /// Whether the clock of the first gate, the last in `gates`, falls when the port rises.
+    pub gate_falls: bool,
+}
+
+/// The way of `clk` from its port, through gates and inverters.
+pub fn root(m: &Model, mut clk: SigId) -> Way {
+    let top = &m.modules[0];
+    let (mut gates, mut falls, mut gate_falls) = (Vec::new(), false, false);
     loop {
-        if let Some(p) = (0..PORTS.len()).find(|p| port_sig(m, *p) == clk) {
-            return (p, gates);
+        if let Some(port) = (0..PORTS.len()).find(|p| port_sig(m, *p) == clk) {
+            return Way {
+                port,
+                falls,
+                gates,
+                gate_falls,
+            };
         }
-        let k = m.modules[0].clock_gates.iter().position(|g| g.gclk == clk);
+        if let Some(n) = top.nodes.iter().find(|n| n.out == clk) {
+            assert_eq!(n.op, Op::Not, "a clock gate or an inverter");
+            (falls, gate_falls, clk) = (!falls, !gate_falls, n.args[0]);
+            continue;
+        }
+        let k = top.clock_gates.iter().position(|g| g.gclk == clk);
         let k = k.expect("a clock gate");
         gates.push(k);
-        clk = m.modules[0].clock_gates[k].clk;
+        gate_falls = false;
+        clk = top.clock_gates[k].clk;
     }
 }
+
+/// The output port of a model that shows a clock.
+pub const SHOWN: &str = "co";
 
 /// Puts the registers and cells of a model with the one clock `clk` on edges of two clocks. The registers of
 /// a gated clock are on a rising edge.
@@ -144,22 +170,26 @@ pub fn spread(r: &mut R, m: &mut Model) {
     }
 }
 
-/// The edges that the registers of `m` are on, and the ports of the clock pins of its cells.
+/// The edges that the registers of `m` are on, and the ports of the clock pins of its cells and of the clock
+/// at an output port.
 fn used(m: &Model) -> (BTreeSet<Event>, BTreeSet<usize>) {
     let falls = |e: Edge| e == Edge::Neg;
     let top = &m.modules[0];
-    let regs = top.regs.iter().map(|r| (root(m, r.clk).0, falls(r.edge)));
-    let mut events: BTreeSet<Event> = regs.collect();
-    let mut pins = BTreeSet::new();
+    let of = |clk: SigId, e: Edge| {
+        let way = root(m, clk);
+        (way.port, falls(e) != way.falls)
+    };
+    let mut events: BTreeSet<Event> = top.regs.iter().map(|r| of(r.clk, r.edge)).collect();
+    let shown = top.ports.iter().filter(|p| p.name.to_string() == SHOWN);
+    let mut pins: BTreeSet<usize> = shown.map(|p| root(m, p.sig).port).collect();
     for i in &top.insts {
         for c in &i.conns {
             match &i.target {
                 InstTarget::Module(_) if c.port == "clk" => {
-                    let port = root(m, c.sig).0;
-                    events.extend(m.modules[1].regs.iter().map(|r| (port, falls(r.edge))));
+                    events.extend(m.modules[1].regs.iter().map(|r| of(c.sig, r.edge)));
                 }
                 InstTarget::Cell(t) if t.clock_pins.contains(&c.port) => {
-                    pins.insert(root(m, c.sig).0);
+                    pins.insert(root(m, c.sig).port);
                 }
                 InstTarget::Module(_) | InstTarget::Cell(_) => {}
             }
@@ -181,36 +211,114 @@ pub fn events(g: &Model, i: &Model) -> Vec<Event> {
     all.into_iter().collect()
 }
 
+/// The bits that show a clock which is behind a gate in one of the models: clock pins of cells and the output
+/// port, with the edge that opens the gate.
+type Gated = BTreeMap<String, Event>;
+
+/// The clock pins and the output port that show a clock, with their signals.
+fn showing(m: &Model) -> Vec<(String, SigId)> {
+    let top = &m.modules[0];
+    let shown = top.ports.iter().filter(|p| p.name.to_string() == SHOWN);
+    let mut out: Vec<(String, SigId)> = shown.map(|p| (SHOWN.to_owned(), p.sig)).collect();
+    for i in &top.insts {
+        if let InstTarget::Cell(t) = &i.target {
+            let pins = i.conns.iter().filter(|c| t.clock_pins.contains(&c.port));
+            out.extend(pins.map(|c| (i.name.display(), c.sig)));
+        }
+    }
+    out
+}
+
+fn gated(models: [&Model; 2]) -> Gated {
+    let of = |m: &Model| {
+        let all = showing(m).into_iter().filter_map(|(name, s)| {
+            let way = root(m, s);
+            (!way.gates.is_empty()).then_some((name, (way.port, way.gate_falls)))
+        });
+        all.collect::<Vec<_>>()
+    };
+    models.map(of).into_iter().flatten().collect()
+}
+
+fn new_sig(top: &mut Module) -> SigId {
+    top.sigs.push(Sig {
+        width: 1,
+        name: None,
+    });
+    SigId(top.sigs.len() as u32 - 1)
+}
+
+fn new_node(top: &mut Module, op: Op, args: Vec<SigId>) -> SigId {
+    let out = new_sig(top);
+    top.nodes.push(Node { op, args, out });
+    out
+}
+
+/// Takes the gates and inverters out of `top`, made from the top of `m`, that nothing reads any more: those of
+/// a pin or a port. They may be on the clock port that goes.
+fn drop_unread_clocks(m: &Model, top: &mut Module) {
+    let read: BTreeSet<SigId> = { top.regs.iter().map(|r| r.clk) }
+        .chain(top.insts.iter().flat_map(|i| &i.conns).map(|c| c.sig))
+        .collect();
+    loop {
+        let gates = top.clock_gates.len();
+        let inner: BTreeSet<SigId> = top.clock_gates.iter().map(|g| g.clk).collect();
+        top.clock_gates
+            .retain(|g| read.contains(&g.gclk) || inner.contains(&g.gclk));
+        if top.clock_gates.len() == gates {
+            break;
+        }
+    }
+    let read: BTreeSet<SigId> = read
+        .into_iter()
+        .chain(top.clock_gates.iter().map(|g| g.clk))
+        .collect();
+    let clocks: BTreeSet<SigId> = {
+        let mut of: BTreeSet<SigId> = PORTS.iter().zip(0..).map(|(_, p)| port_sig(m, p)).collect();
+        of.extend(m.modules[0].clock_gates.iter().map(|g| g.gclk));
+        // An inverter comes after what it reads.
+        for n in m.modules[0].nodes.iter().filter(|n| n.op == Op::Not) {
+            if of.contains(&n.args[0]) {
+                of.insert(n.out);
+            }
+        }
+        of
+    };
+    loop {
+        let nodes = top.nodes.len();
+        let args: BTreeSet<SigId> = { top.nodes.iter() }.flat_map(|n| n.args.clone()).collect();
+        top.nodes.retain(|n| {
+            let is_clock = n.op == Op::Not && clocks.contains(&n.args[0]);
+            !is_clock || read.contains(&n.out) || args.contains(&n.out)
+        });
+        if top.nodes.len() == nodes {
+            break;
+        }
+    }
+}
+
 /// The model with one clock, in which event `k` of `events` is a clock gate with the input `t<k>` as its
 /// enable. A register without an edge holds then, and its asynchronous reset acts all the same.
-fn onto_one_clock(m: &Model, events: &[Event]) -> Model {
+///
+/// A clock behind a gate that a pin or a port shows (`shown`) becomes data: the and of the enables in a
+/// step with the event that opens the gate, and x in the others. Any other clock that a port shows is 1.
+fn onto_one_clock(m: &Model, events: &[Event], shown: &Gated) -> Model {
     let mut out = m.clone();
     let clk = port_sig(m, 0);
-    let roots: Vec<(usize, Vec<usize>)> =
-        m.modules[0].regs.iter().map(|r| root(m, r.clk)).collect();
-    let child: Vec<Option<usize>> = { m.modules[0].insts.iter() }
+    let ways: Vec<Way> = m.modules[0].regs.iter().map(|r| root(m, r.clk)).collect();
+    let child: Vec<Option<Way>> = { m.modules[0].insts.iter() }
         .map(|i| {
             let c = i.conns.iter().find(|c| c.port == "clk")?;
-            Some(root(m, c.sig).0)
+            Some(root(m, c.sig))
         })
         .collect();
     let top = &mut out.modules[0];
-    let sig = |sigs: &mut Vec<Sig>| {
-        sigs.push(Sig {
-            width: 1,
-            name: None,
-        });
-        SigId(sigs.len() as u32 - 1)
-    };
-    let zero = sig(&mut top.sigs);
-    top.nodes.push(Node {
-        op: Op::Const(Bits4::new(vec![Bit4::Zero])),
-        args: vec![],
-        out: zero,
-    });
-    let mut gated: BTreeMap<Event, SigId> = BTreeMap::new();
+    let [zero, one, any] = [Bit4::Zero, Bit4::One, Bit4::X]
+        .map(|b| new_node(top, Op::Const(Bits4::new(vec![b])), vec![]));
+    let mut gclks: BTreeMap<Event, SigId> = BTreeMap::new();
+    let mut inputs: BTreeMap<Event, SigId> = BTreeMap::new();
     for (k, e) in events.iter().enumerate() {
-        let (en, gclk) = (sig(&mut top.sigs), sig(&mut top.sigs));
+        let (en, gclk) = (new_sig(top), new_sig(top));
         top.ports.push(Port {
             name: sc_equiv::model::ir::DeclName::parse(&format!("t{k}")).unwrap(),
             dir: Dir::In,
@@ -222,11 +330,25 @@ fn onto_one_clock(m: &Model, events: &[Event]) -> Model {
             te: zero,
             gclk,
         });
-        gated.insert(*e, gclk);
+        gclks.insert(*e, gclk);
+        inputs.insert(*e, en);
     }
-    for (reg, (port, gates)) in top.regs.iter_mut().zip(roots) {
-        let on = gated[&(port, reg.edge == Edge::Neg)];
-        match gates.last() {
+    let mut data: BTreeMap<String, SigId> = BTreeMap::new();
+    for (name, s) in showing(m) {
+        let mut en = one;
+        for k in root(m, s).gates {
+            let g = &m.modules[0].clock_gates[k];
+            let either = new_node(top, Op::Or, vec![g.en, g.te]);
+            en = new_node(top, Op::And, vec![en, either]);
+        }
+        if let Some(t) = shown.get(&name).and_then(|e| inputs.get(e)) {
+            en = new_node(top, MUX, vec![*t, en, any]);
+        }
+        data.insert(name, en);
+    }
+    for (reg, way) in top.regs.iter_mut().zip(ways) {
+        let on = gclks[&(way.port, (reg.edge == Edge::Neg) != way.falls)];
+        match way.gates.last() {
             Some(k) => top.clock_gates[*k].clk = on,
             None => reg.clk = on,
         }
@@ -236,22 +358,37 @@ fn onto_one_clock(m: &Model, events: &[Event]) -> Model {
         .modules
         .get(1)
         .is_some_and(|m| m.regs[0].edge == Edge::Neg);
-    for (i, port) in top.insts.iter_mut().zip(child) {
+    for (i, way) in top.insts.iter_mut().zip(child) {
+        let name = i.name.display();
+        let mut enable = None;
         for c in &mut i.conns {
-            if let Some(p) = port.filter(|_| c.port == "clk") {
-                c.sig = gated[&(p, falls)];
+            if let Some(way) = way.as_ref().filter(|_| c.port == "clk") {
+                c.sig = gclks[&(way.port, falls != way.falls)];
             }
             if c.port == "ck" {
                 c.sig = clk;
+                enable = data.get(&name).filter(|_| shown.contains_key(&name));
             }
         }
+        i.conns.extend(enable.map(|s| sc_equiv::model::ir::Conn {
+            port: ENABLE.to_owned(),
+            dir: Dir::In,
+            sig: *s,
+        }));
     }
+    for p in top.ports.iter_mut().filter(|p| p.name.to_string() == SHOWN) {
+        p.sig = data[SHOWN];
+    }
+    drop_unread_clocks(m, top);
     top.ports.retain(|p| p.name.to_string() != PORTS[1]);
     if let Some(m) = out.modules.get_mut(1) {
         m.regs.iter_mut().for_each(|r| r.edge = Edge::Pos);
     }
     out
 }
+
+/// The input of a cell that stands for the enable of its clock pin.
+const ENABLE: &str = "ck_en";
 
 /// The latches, the count of each event in four bits each and the level of each port.
 type At = (u64, u32, u32);
@@ -364,7 +501,8 @@ pub fn exact(
         regs.any(|r| r.async_rst.is_some())
     };
     let always = events.len() == 1 && !is_async(g) && !is_async(i);
-    let models = [g, i].map(|m| onto_one_clock(m, &events));
+    let shown = gated([g, i]);
+    let models = [g, i].map(|m| onto_one_clock(m, &events, &shown));
     let one = MiterSpec {
         clock: ClockSpec::One {
             port: PORTS[0].to_owned(),
@@ -381,9 +519,16 @@ pub fn exact(
     let pins: Vec<bool> = { m.outputs.iter() }
         .map(|o| o.kind == BadKind::CellInput)
         .collect();
+    // The enable of a clock pin comes before the inputs of the cells.
+    let is_enable = |o: &str| o.ends_with(&format!(".{ENABLE}"));
+    let (first, rest): (Vec<usize>, Vec<usize>) = (0..pins.len()).partition(|k| !pins[*k]);
+    let (own, rest): (Vec<_>, Vec<_>) =
+        { rest.into_iter() }.partition(|k| is_enable(&m.outputs[*k].bit));
+    let order = [first, own, rest].concat();
+    let sorted = |of: Vec<bool>| order.iter().map(|k| of[*k]).collect::<Vec<bool>>();
     Some((
-        runs(&m.model, (&events, always), spec, &pins),
-        runs(&m.cover, (&events, always), spec, &pins),
+        sorted(runs(&m.model, (&events, always), spec, &pins)),
+        sorted(runs(&m.cover, (&events, always), spec, &pins)),
     ))
 }
 

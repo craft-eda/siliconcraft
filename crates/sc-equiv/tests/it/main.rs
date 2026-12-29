@@ -9,6 +9,7 @@ mod clock_gate_run;
 mod clocks_run;
 mod common;
 mod cones;
+mod cones_clock_nets;
 mod cones_clocks;
 mod cones_oracle;
 mod cones_random;

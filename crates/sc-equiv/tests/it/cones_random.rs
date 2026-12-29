@@ -45,7 +45,8 @@ use sc_equiv::model::step::{Step, one_step};
 use sc_equiv::model::verify::verify;
 use sc_equiv::testing::rules_of;
 
-use crate::cones_clocks::{PORTS, Seen, both_ports, check_miter, port_sig, spread};
+use crate::cones_clock_nets::{gate_more, rewire};
+use crate::cones_clocks::{PORTS, SHOWN, Seen, both_ports, check_miter, root, spread};
 
 pub struct R(pub u64);
 
@@ -60,7 +61,7 @@ impl R {
     pub fn below(&mut self, n: usize) -> usize {
         (self.next() % n as u64) as usize
     }
-    fn pct(&mut self, p: usize) -> bool {
+    pub fn pct(&mut self, p: usize) -> bool {
         self.below(100) < p
     }
 }
@@ -1003,6 +1004,13 @@ fn implement(
     for p in top.ports.iter().filter(|p| p.dir == Dir::Out) {
         let w = top.sigs[p.sig.index()].width as usize;
         let name = p.name.to_string();
+        if name == SHOWN {
+            let en = table(&mut b, &tables[at], false, None);
+            let y = like(&mut b, ports, m, p.sig, en, seeded.as_deref_mut());
+            b.output(&name, y);
+            at += 1;
+            continue;
+        }
         if s.compares[at].bit.strip_suffix(".en").is_some() {
             let en = table(&mut b, &tables[at], false, None);
             let d = table(&mut b, &tables[at + 1], false, None);
@@ -1027,8 +1035,10 @@ fn implement(
             at += w;
         }
     }
+    // The enables of the clock pins come before the inputs of the cells.
+    let enables = s.compares.iter().filter(|c| is_clock_pin(&c.port)).count();
     for (p, o) in cell_os.iter().enumerate() {
-        let i = table(&mut b, &tables[at + p], false, Some(p));
+        let i = table(&mut b, &tables[at + enables + p], false, Some(p));
         b.cell_named(&s.boxes[p].inst, i, *o, false);
         let gold = top.insts.iter().find_map(|i| match &i.target {
             InstTarget::Cell(c) if i.name == net_inst_name(&s.boxes[p].inst).unwrap() => {
@@ -1047,17 +1057,34 @@ fn implement(
                 .flat_map(|i| &i.conns)
                 .find(|c| c.port == "ck")
                 .unwrap();
-            let mut port = usize::from(mine.sig == port_sig(m, 1));
+            let way = root(m, mine.sig);
+            let mut port = way.port;
+            let name = format!("inst:{}.ck", s.boxes[p].inst);
+            let own = s.compares.iter().position(|c| c.port == name);
+            let en = own.map(|k| table(&mut b, &tables[k], false, None));
             if r.pct(4) {
                 port = 1 - port;
                 if let Some(e) = &mut seeded {
                     e.pin = true;
                 }
             }
+            let is_wired = seeded.as_ref().is_some_and(|e| e.wire.is_some());
+            let on = if is_wired {
+                let one = b.bit(Bit4::One);
+                let ports = if port == way.port {
+                    ports
+                } else {
+                    [ports[1], ports[0]]
+                };
+                let en = en.unwrap_or(one);
+                like(&mut b, ports, m, mine.sig, en, seeded.as_deref_mut())
+            } else {
+                ports[port]
+            };
             b.0.insts.last_mut().unwrap().conns.push(Conn {
                 port: "ck".to_owned(),
                 dir: Dir::In,
-                sig: ports[port],
+                sig: on,
             });
         }
         b.0.insts.last_mut().unwrap().target = InstTarget::Cell(gold);
@@ -1071,6 +1098,51 @@ fn implement(
     Some((model(vec![b.0]), entry, said))
 }
 
+/// Whether a compared bit of the pin `port` is the enable of the clock pin `ck` of a cell.
+pub fn is_clock_pin(port: &str) -> bool {
+    port.rsplit_once('.').is_some_and(|(_, pin)| pin == "ck")
+}
+
+/// The clock of the netlist for one of gold at a pin or a port: `clk` of the top `m`, from `ports` in place of its
+/// ports. A gate has the enable `en`, and a clock without one sometimes has a gate that is always open.
+fn like(
+    b: &mut B,
+    ports: [SigId; 2],
+    m: &Model,
+    clk: SigId,
+    en: SigId,
+    errors: Option<&mut Errors>,
+) -> SigId {
+    let way = root(m, clk);
+    let mut errors = errors;
+    let wire = errors.as_mut().and_then(|e| e.wire.as_mut());
+    let (more, wrong) = wire.map_or((false, false), |w| (w.pct(20), w.pct(4)));
+    let is_gated = !way.gates.is_empty();
+    let mut on = ports[way.port];
+    let mut falls = false;
+    if is_gated || more {
+        let gate_falls = if is_gated { way.gate_falls } else { way.falls };
+        if gate_falls {
+            on = b.node(Op::Not, &[on], 1);
+            falls = true;
+        }
+        let te = b.bit(Bit4::Zero);
+        let gclk = b.sig(1);
+        let clk = on;
+        b.0.clock_gates.push(ClockGate { clk, en, te, gclk });
+        on = gclk;
+    }
+    if let Some(e) = errors.filter(|_| wrong) {
+        e.pin = true;
+        falls = !falls;
+    }
+    if falls == way.falls {
+        on
+    } else {
+        b.node(Op::Not, &[on], 1)
+    }
+}
+
 /// The seeded errors of a netlist with several clocks.
 #[derive(Default)]
 pub struct Errors {
@@ -1082,6 +1154,8 @@ pub struct Errors {
     pub pin: bool,
     /// Whether the netlist has a clock gate.
     pub gate: bool,
+    /// The draws of the clocks at pins and ports, for a case with such ones.
+    pub wire: Option<R>,
 }
 
 /// The variables of the logic that `roots` read, and of what the latches there read.
@@ -1596,6 +1670,8 @@ pub struct Case {
     pub rules: Rules,
     /// The step of gold against itself.
     alone: Step,
+    /// Gold and the netlist with each clock on a signal of its own, when they have clocks in vectors.
+    pub plain: Option<(Model, Model)>,
     rng: R,
 }
 
@@ -1664,6 +1740,7 @@ fn draw_from(mut rng: R, rules: Rules, state: bool, n: &mut Count) -> Option<Cas
         facts,
         rules,
         alone: s,
+        plain: None,
         rng,
     })
 }
@@ -1674,12 +1751,27 @@ pub fn draw_clocks(
     n: &mut Count,
     count: &mut Seen,
 ) -> Option<(Case, BTreeSet<&'static str>)> {
+    draw_with_clocks(seed, false, n, count)
+}
+
+/// As [`draw_clocks`]. With `wired` the clocks go to pins and output ports behind gates and inverters too, and
+/// all of them through vectors and inverters.
+pub fn draw_with_clocks(
+    seed: u64,
+    wired: bool,
+    n: &mut Count,
+    count: &mut Seen,
+) -> Option<(Case, BTreeSet<&'static str>)> {
     let mut rng = R(seed.wrapping_mul(0xD6E8_FEB8_6659_FD93));
+    let mut wire = wired.then(|| R(seed.wrapping_mul(0xA24B_AED4_963E_E407)));
     let r = &mut rng;
     // In some the first register is a state register, and there are facts about it.
     let state = r.pct(25);
     let mut g = gold(r, state, true);
     spread(r, &mut g);
+    if let Some(w) = &mut wire {
+        gate_more(w, &mut g);
+    }
     if verify(&g).is_err() {
         return None;
     }
@@ -1692,7 +1784,10 @@ pub fn draw_clocks(
     }
     let rules = rules_of_seed(seed);
     let s = one_step(&g, &g, &sp, &rules, &BTreeSet::new()).ok()?;
-    let mut errors = Errors::default();
+    let mut errors = Errors {
+        wire,
+        ..Errors::default()
+    };
     let rare = state.then_some((sp.reset_steps, sp.resets.first()?.1 == Level::High));
     let (imp, copied, facts) = implement(r, &g, &s, rare, Some(&mut errors))?;
     if verify(&imp).is_err() {
@@ -1706,7 +1801,12 @@ pub fn draw_clocks(
         Err(d) => {
             let codes: Vec<&str> = d.iter().map(|d| d.code().as_str()).collect();
             assert!(errors.pin, "seed {seed}: {d:?}");
-            assert_eq!(codes, vec!["EQV0365"; codes.len()], "seed {seed}");
+            let is_known = |c: &&str| match *c {
+                "EQV0365" => true,
+                "EQV0366" | "EQV0367" => wired,
+                _ => false,
+            };
+            assert!(codes.iter().all(is_known), "seed {seed}: {d:?}");
             count.other_pin += 1;
             return None;
         }
@@ -1726,8 +1826,26 @@ pub fn draw_clocks(
         facts,
         rules,
         alone: s,
+        plain: None,
         rng,
     };
+    let Some(mut w) = errors.wire else {
+        return Some((case, errors.what));
+    };
+    let plain = (case.gold.clone(), case.imp.clone());
+    let mut case = case;
+    rewire(&mut w, &mut case.gold);
+    rewire(&mut w, &mut case.imp);
+    // The clocks are the same ones, so the step is.
+    let of = |g: &Model, i: &Model| {
+        let s = one_step(g, i, &case.spec, &rules, &BTreeSet::new());
+        s.unwrap_or_else(|d| panic!("seed {seed}: {d:?}\n{g:?}"))
+    };
+    let (was, is) = (of(&plain.0, &plain.1), of(&case.gold, &case.imp));
+    assert_eq!(was.clocks, is.clocks, "seed {seed}");
+    assert_eq!(was.gold_ticks, is.gold_ticks, "seed {seed}");
+    assert_eq!(was.imp_ticks, is.imp_ticks, "seed {seed}");
+    case.plain = Some(plain);
     Some((case, errors.what))
 }
 
@@ -1840,6 +1958,7 @@ pub fn one(seed: u64, case: Option<Case>, n: &mut Count) {
     let Some(case) = case else { return };
     let facts = case.facts;
     let (g, imp, sp, s, faults) = (case.gold, case.imp, case.spec, case.alone, case.faults);
+    let plain = case.plain;
     let (mut rng, rules) = (case.rng, case.rules);
     let r = &mut rng;
     // In half of the runs a claim that reads an undefined bit is left open for free values.
@@ -1877,7 +1996,8 @@ pub fn one(seed: u64, case: Option<Case>, n: &mut Count) {
     let bad = reachable(&m.model);
     let cover = reachable(&m.cover);
     assert_eq!(found.proved.len(), bad.len(), "seed {seed}");
-    check_miter(seed, (&g, &imp), &sp, &starts, (&bad, &cover));
+    let models = plain.as_ref().map_or((&g, &imp), |p| (&p.0, &p.1));
+    check_miter(seed, models, &sp, &starts, (&bad, &cover));
     let others = other_sums(rules);
     let refused = &mut n.sums_refused;
     if let Some(other) = other_answer((&g, &imp), &sp, (&starts, &m), others, refused) {
