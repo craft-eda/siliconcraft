@@ -381,6 +381,7 @@ fn run_flow(root: &Path, o: &Opts, design: &str, stop: &str) -> Result<PathBuf> 
             stop_after: Some(stop.to_owned()),
             to: std::collections::BTreeMap::new(),
             after_row: None,
+            snapshots: None,
             resume: false,
             front: crate::pulp::pnr::FrontMode::Off,
             front_at: Vec::new(),

@@ -895,6 +895,7 @@ fn options(variant: &str, ps: u64, threads: u32, logs: &Path) -> pnr::Options {
         stop_after: None,
         to: std::collections::BTreeMap::new(),
         after_row: None,
+        snapshots: None,
         resume: false,
         front: pnr::FrontMode::FrontAt,
         front_at: vec![ps],

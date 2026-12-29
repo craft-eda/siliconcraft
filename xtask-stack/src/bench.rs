@@ -236,6 +236,13 @@ pub enum Suite {
     /// credentials of the environment (`R2_*`); the nightly runs it before the sweep. Without the
     /// credentials `--optional` prints a notice, otherwise it fails. Needs `rclone`.
     Probe(crate::bench_upload::ProbeOptions),
+    /// The snapshot of a design that is running, in the private bucket under
+    /// `nightly/snapshots/<sha>/<design>/`: `put` stores the files of a folder (each compressed
+    /// with zstd, the manifest with the SHA-256 of every file last, the older snapshot deleted
+    /// after it), `get` fills an empty folder with the newest snapshot that comes back whole (none
+    /// is no error), `drop` deletes them. `bench corpus pnr --snapshots` calls it. Needs `rclone`
+    /// and the variables of `upload`, or `--store-dir`.
+    Snapshot(crate::bench_snapshot::Options),
     /// Result files outside the repository: `push` puts files in the store and writes their
     /// entries, `fetch` puts the objects of the entries in the cache (page
     /// `design/platform/scheduled-benchmarks`).
@@ -1625,6 +1632,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
         Suite::Upload(o) => return crate::bench_upload::run(root, o),
         Suite::Rows(o) => return crate::bench_upload::rows(o),
         Suite::Probe(o) => return crate::bench_upload::probe(o),
+        Suite::Snapshot(o) => return crate::bench_snapshot::run(o),
         Suite::Results { cmd } => return crate::result_store::command::run(root, cmd),
         Suite::SpefRoundtrip => return crate::spef_roundtrip::run(),
         Suite::PlaceEval {

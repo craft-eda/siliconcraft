@@ -280,6 +280,20 @@ pub enum Action {
         /// rows out of the machine with it. A failing command is a note.
         #[arg(long, value_name = "COMMAND")]
         after_row: Option<String>,
+        /// A shell command for the snapshots of a design that is running, so a machine that is
+        /// lost goes on after the last long step of the design: the harness calls it as
+        /// `COMMAND put DESIGN FOLDER` beside the flow after a step when enough wall time has
+        /// passed since the last snapshot, `COMMAND get DESIGN FOLDER` before a design starts
+        /// and `COMMAND drop DESIGN` after its row is stored (the nightly uses
+        /// `bench snapshot`). A snapshot is used only for the same commit, target, thread count,
+        /// tool, flow file and steps; any other case starts the design from its first step with a
+        /// note. Failures are counted and shown at the end. Plain flow only.
+        #[arg(long, value_name = "COMMAND", requires = "run_dir")]
+        snapshots: Option<String>,
+        /// The wall time of the steps of a design since its last snapshot after which the end of
+        /// a step takes the next one (`--snapshots`), in s. Default: 900.
+        #[arg(long, value_name = "S", requires = "snapshots")]
+        snapshot_every: Option<f64>,
         /// Take the rows of `rows.jsonl` that an earlier run of the same commit wrote to
         /// `--run-dir` and run only the designs that have none.
         #[arg(long, requires = "run_dir")]
@@ -559,6 +573,8 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             nightly,
             to,
             after_row,
+            snapshots,
+            snapshot_every,
             resume,
             jobs,
             dry,
@@ -607,6 +623,9 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 variants: variant_ids,
                 to: stages,
                 after_row: after_row.clone(),
+                snapshots: snapshots
+                    .as_deref()
+                    .map(|c| pnr::snapshot_hook(c, *snapshot_every)),
                 resume: *resume,
                 max_cells: rtl_bench::parse_cells(max_size)?,
                 max_size: max_size.clone(),
@@ -742,6 +761,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 stop_after: None,
                 to: std::collections::BTreeMap::new(),
                 after_row: None,
+                snapshots: None,
                 resume: false,
                 front: pnr::FrontMode::Off,
                 front_at: Vec::new(),

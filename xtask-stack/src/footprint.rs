@@ -79,6 +79,7 @@ pub(crate) fn run_flow_to(root: &Path, f: &FlowRun, design: &str) -> Result<Path
             stop_after: Some(f.stop.to_owned()),
             to: std::collections::BTreeMap::new(),
             after_row: None,
+            snapshots: None,
             resume: false,
             front: crate::pulp::pnr::FrontMode::Off,
             front_at: Vec::new(),

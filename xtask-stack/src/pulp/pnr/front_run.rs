@@ -1517,6 +1517,7 @@ pub(super) mod tests {
             stop_after: None,
             to: std::collections::BTreeMap::new(),
             after_row: None,
+            snapshots: None,
             resume: false,
             front,
             front_at: Vec::new(),

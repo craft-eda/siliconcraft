@@ -308,7 +308,7 @@ The provider name for the variable below is `projects/<NUM>/locations/global/wor
 | `GCP_ZONE` | `us-east1-b` |
 | `GCP_WIF_PROVIDER` | the provider name above |
 
-The secret `BOT_APP_KEY` is required. Three more secrets enable the buckets of Cloudflare R2 (the result files, the run folders and the rows; `bench results push`, `bench upload` and `bench rows`); while any is empty the steps print a notice and skip. When all are set, the step `Check the storage` (`bench probe`) writes a small object to each bucket, reads it back, compares it and deletes it before the sweep starts, with the commands of the commit that is measured, and fails the job when that does not work:
+The secret `BOT_APP_KEY` is required. Three more secrets enable the buckets of Cloudflare R2 (the result files, the run folders, the rows and the snapshots of the designs that run; `bench results push`, `bench upload`, `bench rows` and `bench snapshot`); while any is empty the steps print a notice and skip. When all are set, the step `Check the storage` (`bench probe`) writes a small object to each bucket, reads it back, compares it and deletes it before the sweep starts, with the commands of the commit that is measured, and fails the job when that does not work:
 
 - `R2_ACCOUNT_ID`: the account that owns the buckets `siliconcraft-public` and `siliconcraft-ci`.
 - `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`: an object read and write key for these two buckets.
@@ -325,6 +325,8 @@ In the Actions tab, run `bench-nightly` with `workflow_dispatch`. The inputs:
 - `commit`: the commit to measure, the head of `main` by default. The retry step sets it to the commit of the first attempt. The VM runs the commands of that commit, so the plan job keeps it only when `bench/nightly-api` there holds the same number as in the workflow; else it measures the head of `main` and prints a warning (`bot pick-commit`).
 
 Without `force`, a run with no changed input reports that and creates no VM.
+
+When the spot VM is reclaimed, the next attempt of the same commit takes the finished rows (`bench rows down`) and, for the design that was running, the snapshot it kept in the private bucket (`--snapshots`, `bench snapshot`): the design goes on after its last long step instead of from its start. The row of such a design says `resumed`, has the times of both parts and is not compared with other runs for time; the time between the snapshot and the loss is in no row. A snapshot is used only for the same commit, target, thread count, tools and flow; any other case runs the design from the start and the log says why. The job summary says how many snapshot commands failed. Run `bench snapshot put|get|drop` with `--store-dir DIR` to try it on a folder, with no bucket.
 
 ## CI VMs
 

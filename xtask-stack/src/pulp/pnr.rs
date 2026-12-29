@@ -66,6 +66,7 @@ mod front_run;
 mod orfs;
 mod rows;
 mod schedule;
+mod snapshot;
 pub(crate) use orfs::{rtl_files, synth_job};
 
 use front_run::FrontCtx;
@@ -1565,6 +1566,11 @@ pub(crate) struct Equiv {
 /// reads; the check steps follow it.
 pub(crate) const EQUIV_AFTER: &str = "verilog";
 
+/// The hook of `--snapshots`.
+pub(crate) fn snapshot_hook(command: &str, every_s: Option<f64>) -> snapshot::Hook {
+    snapshot::Hook::new(command, every_s)
+}
+
 /// The options of a sweep.
 #[derive(Clone)]
 #[allow(
@@ -1601,6 +1607,9 @@ pub(crate) struct Options {
     /// A shell command that runs after each row is written to `rows.jsonl` of the run folder
     /// (`--after-row`): it takes the rows out of the machine. Its failure is a note.
     pub after_row: Option<String>,
+    /// The command of the snapshots of a design that is running (`--snapshots`, see
+    /// [`snapshot`]): it is called with `put`, `get` or `drop`, the design and a folder.
+    pub snapshots: Option<snapshot::Hook>,
     /// Take the rows of `rows.jsonl` of the run folder that an earlier run of the same commit
     /// wrote and run only the variants without a row (`--resume`).
     pub resume: bool,
@@ -1955,6 +1964,7 @@ impl Row {
             front_index: None,
             setup_margin_ps: None,
             beside: 0,
+            resumed: None,
             equiv: None,
         }
     }
@@ -2151,6 +2161,24 @@ pub(crate) struct Row {
     /// both.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub beside: u32,
+    /// The design was resumed from a snapshot after a machine was lost. Its steps, times and
+    /// CPU time are the sums of both parts and count against the budgets, but they are not
+    /// those of one run, so no reader compares them with other runs. The time between the
+    /// snapshot and the loss is in no row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed: Option<ResumedRow>,
+}
+
+/// What a resumed row says about the part that ran before the machine was lost.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ResumedRow {
+    /// The last step of the snapshot: the machine that went on ran the steps after it.
+    pub after_step: String,
+    /// Wall time of the steps of the first part, in s.
+    pub earlier_wall_s: f64,
+    /// CPU time of the steps of the first part, in s.
+    pub earlier_cpu_s: f64,
 }
 
 /// Whether `n` is 0 (the field `beside` is left out then).
@@ -2298,6 +2326,19 @@ impl Sweep {
                 "New failures, no issue yet: {} ({})",
                 new.len(),
                 new.join(", ")
+            ));
+        }
+        let resumed: Vec<&str> = self
+            .rows
+            .iter()
+            .filter(|r| r.resumed.is_some())
+            .map(|r| r.design_id.as_str())
+            .collect();
+        if !resumed.is_empty() {
+            out.push(format!(
+                "Resumed from a snapshot after a lost machine: {} ({}); their times are the sums of both parts, the time lost between the snapshot and the loss is in no row, and no reader compares them with other runs",
+                resumed.len(),
+                resumed.join(", ")
             ));
         }
         if !self.missing.is_empty() {
@@ -3548,6 +3589,8 @@ struct Env<'a> {
     timer_knobs: &'a str,
     /// The clock and resets per variant ([`EQUIV_TABLE`]).
     equiv: &'a BTreeMap<String, EquivEntry>,
+    /// What the snapshots of a design are of; none: no snapshots.
+    snap: Option<&'a snapshot::Session>,
 }
 
 impl Env<'_> {
@@ -4008,6 +4051,7 @@ fn run_thread(
     plan: &[Plan],
     threads: u32,
     run_dir: &Path,
+    restored: Option<&snapshot::Meta>,
 ) -> ThreadOutcome {
     std::fs::create_dir_all(run_dir.join("out")).ok();
     let mut sets = p.sets.clone();
@@ -4017,19 +4061,26 @@ fn run_thread(
         .unwrap_or_else(|_| flow_steps(env, p.macros, p.chip));
     let cap_kib = env.mem_cap_mib * 1024;
     let stage_of = budget::stage_of(plan, &all);
-    let mut rows: Vec<StepRow> = Vec::new();
-    let mut cpu_spent = vec![0.0_f64; plan.len()];
-    let mut wall_spent = vec![0.0_f64; plan.len()];
-    let mut overflow = None;
-    let mut hpwl_dbu = None;
-    let mut hpwl_after_repair_dbu = None;
-    let mut hpwl_after_cts_dbu = None;
-    let mut cts = None;
-    let mut outputs = BTreeMap::new();
-    let mut route = None;
-    let mut detailed = None;
-    let mut antenna = None;
-    let mut last_ok = None;
+    // A design resumed from a snapshot takes what the steps before it carried: their rows, the
+    // CPU and wall time spent in each stage (which count against the budgets) and their results.
+    let carry = restored.map(|m| m.carry.clone()).unwrap_or_default();
+    let resume_at = restored
+        .and_then(|m| all.iter().position(|s| *s == m.step))
+        .map_or(0, |k| k + 1);
+    let mut rows: Vec<StepRow> = carry.steps.clone();
+    let (mut cpu_spent, mut wall_spent) = carry.spent(plan.len());
+    let mut overflow = carry.overflow;
+    let mut hpwl_dbu = carry.hpwl_dbu;
+    let mut hpwl_after_repair_dbu = carry.hpwl_after_repair_dbu;
+    let mut hpwl_after_cts_dbu = carry.hpwl_after_cts_dbu;
+    let mut cts = carry.cts;
+    let mut outputs = carry.outputs;
+    let mut route = carry.route;
+    let mut detailed = carry.detailed;
+    let mut antenna = carry.antenna;
+    let mut last_ok = restored.map(|m| m.step.clone());
+    let mut snap = snapshot_identity(env, v, p, &all)
+        .map(|(s, id)| snapshot::Run::new(s, env.root, &p.work, run_dir, id));
     let mut stopped = None;
     let mut failure = None;
     let mut power_failed = false;
@@ -4054,7 +4105,12 @@ fn run_thread(
         env.o.arm.from.is_some(),
         env.o.arm.freeze.is_some(),
     );
-    for (i, step) in all.iter().enumerate().take(range.end).skip(range.start) {
+    for (i, step) in all
+        .iter()
+        .enumerate()
+        .take(range.end)
+        .skip(range.start.max(resume_at))
+    {
         if failure.is_some() {
             break;
         }
@@ -4311,6 +4367,27 @@ fn run_thread(
         if env.o.stop_after.as_deref() == Some(*step) {
             break;
         }
+        if let Some(sn) = snap.as_mut()
+            && i + 1 < range.end
+        {
+            sn.after_step(step, got.wall_s, || snapshot::Carry {
+                steps: rows.clone(),
+                cpu_spent: cpu_spent.clone(),
+                wall_spent: wall_spent.clone(),
+                overflow,
+                hpwl_dbu,
+                hpwl_after_repair_dbu,
+                hpwl_after_cts_dbu,
+                cts: cts.clone(),
+                route: route.clone(),
+                detailed: detailed.clone(),
+                antenna: antenna.clone(),
+                outputs: outputs.clone(),
+            });
+        }
+    }
+    if let Some(sn) = snap.as_mut() {
+        sn.finish();
     }
     if env.o.arm.freeze.is_some()
         && failure.is_none()
@@ -4356,6 +4433,34 @@ fn run_thread(
         last_ok,
         stopped,
     }
+}
+
+/// The snapshots of a variant: what they are of, when the sweep takes them. None for a run that
+/// is no plain flow (an arm, a front, a comparison of thread counts, kept steps, a replay or a
+/// netlist check read more than the run folder of the last step), and for a sweep without
+/// `--snapshots`.
+fn snapshot_identity<'a>(
+    env: &Env<'a>,
+    v: &Variant,
+    p: &Prepared,
+    all: &[&str],
+) -> Option<(&'a snapshot::Session, snapshot::Identity)> {
+    let o = env.o;
+    let plain = env.tag.is_none()
+        && !o.compare
+        && o.front == FrontMode::Off
+        && o.arm.from.is_none()
+        && o.arm.freeze.is_none()
+        && o.keep_steps.is_empty()
+        && o.rtl_trace.is_none()
+        && o.equiv.is_none();
+    let session = env.snap.filter(|_| plain)?;
+    let flow = std::fs::read_to_string(&p.flow).ok()?;
+    let sets = std::fs::read_to_string(p.work.join("sets.txt")).ok()?;
+    Some((
+        session,
+        snapshot::identity(session, &v.id, &[&flow, &sets], all),
+    ))
 }
 
 /// Whether the flow ran to its end: the last step ran, or a measurement step (the power report or
@@ -4703,6 +4808,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
                 front_index: None,
                 setup_margin_ps: None,
                 beside: 0,
+                resumed: None,
                 equiv: None,
             };
         }
@@ -4718,10 +4824,22 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         .map(str::to_owned);
     let dirs = run_dirs(&prepared.work, env.o.threads, env.o.compare);
     let two_runs = dirs.len() > 1;
+    // A snapshot of the design from an earlier attempt of this commit, only for the plain flow
+    // with one run (`snapshot_identity`): the run goes on after its last step.
+    let restored = snapshot_identity(env, v, &prepared, &all)
+        .filter(|_| !two_runs)
+        .and_then(|(s, id)| snapshot::restore(s, env.root, &prepared.work, &dirs[0].1, &id));
     let outcomes: Vec<ThreadOutcome> = dirs
         .iter()
-        .map(|(threads, dir)| run_thread(env, v, &prepared, &plan, *threads, dir))
+        .map(|(threads, dir)| {
+            run_thread(env, v, &prepared, &plan, *threads, dir, restored.as_ref())
+        })
         .collect();
+    let resumed = restored.as_ref().map(|m| ResumedRow {
+        after_step: m.step.clone(),
+        earlier_wall_s: round1(m.carry.steps.iter().map(|s| s.wall_s).sum()),
+        earlier_cpu_s: round1(m.carry.steps.iter().map(|s| s.cpu_s).sum()),
+    });
     let determinism_mismatch = two_runs
         .then(|| compare_runs(&all, &outcomes[0], &dirs[0].1, &outcomes[1], &dirs[1].1))
         .flatten();
@@ -4839,6 +4957,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         front_index: None,
         setup_margin_ps: None,
         beside: 0,
+        resumed,
         equiv,
     }
 }
@@ -5269,6 +5388,17 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     if o.rtl_trace.is_some() && cts.is_none() {
         bail!("--rtl-trace replays after `timing_cts`: the kit has no clock tree data");
     }
+    let session = o.snapshots.clone().map(|hook| snapshot::Session {
+        hook,
+        commit: commit.clone(),
+        dirty,
+        target: target_id.to_owned(),
+        threads: o.threads,
+        tool: format!(
+            "workers {workers}, lock file {}",
+            sha256_hex(&std::fs::read(root.join("flake.lock")).unwrap_or_default())
+        ),
+    });
     let env = Env {
         shared: false,
         tag: None,
@@ -5295,6 +5425,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         areas: &areas,
         o,
         budgets: &budgets,
+        snap: session.as_ref(),
     };
     let items = front_run::items(&variants, o)?;
     let planned: Vec<String> = items
@@ -5354,11 +5485,18 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             if let Err(e) = rows::append_row(&logs, row) {
                 println!("note: the row of {} is not written: {e:#}", row.design_id);
             }
+            let mut stored = true;
             if let Some(cmd) = &o.after_row {
                 hooks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if !rows::after_row(cmd, root, &logs) {
                     hooks_failed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    stored = false;
                 }
+            }
+            // The row is out of the machine: the snapshot of the design is of no use any more.
+            // A row that did not get out keeps it, for the next attempt.
+            if stored && let Some(h) = &o.snapshots {
+                h.drop_design(root, &row.design_id);
             }
         }
     };
@@ -5428,6 +5566,10 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     if let Some(n) = &hook_note {
         rows::show_hook_note(n);
     }
+    let snapshot_note = o.snapshots.as_ref().and_then(snapshot::Hook::note);
+    if let Some(n) = &snapshot_note {
+        rows::show_hook_note(n);
+    }
     let (new_rows, searches) = front_run::split(done);
     let rows = if resumed.is_empty() {
         new_rows
@@ -5455,7 +5597,12 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
                 &sweep.target_id,
                 &path,
                 &pairs(&sweep),
-                &[sweep.notes(), hook_note.into_iter().collect()].concat(),
+                &[
+                    sweep.notes(),
+                    hook_note.into_iter().collect(),
+                    snapshot_note.into_iter().collect(),
+                ]
+                .concat(),
                 |t| Ok(pairs(&Sweep::parse(t)?)),
             )?;
         }
@@ -5520,6 +5667,24 @@ mod tests {
         assert_eq!(back.beside, 2);
         let old: Row = serde_json::from_str(&lone).unwrap();
         assert_eq!(old.beside, 0);
+    }
+
+    #[test]
+    fn a_resumed_row_says_so_and_the_sweep_notes_it() {
+        let mut r = Row::blank("a.b", 1);
+        let plain = serde_json::to_string(&r).unwrap();
+        assert!(!plain.contains("resumed"), "{plain}");
+        r.resumed = Some(ResumedRow {
+            after_step: "map".into(),
+            earlier_wall_s: 12.5,
+            earlier_cpu_s: 30.0,
+        });
+        let text = serde_json::to_string(&r).unwrap();
+        assert!(text.contains("\"after_step\":\"map\""), "{text}");
+        let back: Row = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.resumed, r.resumed);
+        let old: Row = serde_json::from_str(&plain).unwrap();
+        assert_eq!(old.resumed, None);
     }
 
     #[test]
@@ -5751,6 +5916,7 @@ mod tests {
             stop_after: None,
             to: BTreeMap::new(),
             after_row: None,
+            snapshots: None,
             resume: false,
             front: FrontMode::Off,
             front_at: Vec::new(),
@@ -7429,6 +7595,7 @@ mod tests {
             stop_after: None,
             to: BTreeMap::new(),
             after_row: None,
+            snapshots: None,
             resume: false,
             front: FrontMode::Off,
             front_at: Vec::new(),
@@ -8761,6 +8928,7 @@ mod tests {
             stop_after: None,
             to: BTreeMap::new(),
             after_row: None,
+            snapshots: None,
             resume: false,
             front: FrontMode::Off,
             front_at: Vec::new(),
@@ -8831,6 +8999,7 @@ mod tests {
             stop_after: None,
             to: BTreeMap::new(),
             after_row: None,
+            snapshots: None,
             resume: false,
             front: FrontMode::Off,
             front_at: Vec::new(),
@@ -9040,6 +9209,7 @@ mod tests {
                     mem_cap_mib: 1024,
                     timer_knobs: "",
                     equiv: &BTreeMap::new(),
+                    snap: None,
                 }
             };
         }
@@ -9134,6 +9304,7 @@ mod tests {
             stop_after: None,
             to: BTreeMap::new(),
             after_row: None,
+            snapshots: None,
             resume: false,
             front: FrontMode::Off,
             front_at: Vec::new(),
@@ -9178,6 +9349,7 @@ mod tests {
             mem_cap_mib: 1024,
             timer_knobs: "",
             equiv: &BTreeMap::new(),
+            snap: None,
         };
         let mut v = shaped_variant(tmp.path(), "serial_link.default");
         // The later steps of the preparation may fail in this stub environment; the constraint
@@ -9296,6 +9468,7 @@ mod tests {
             stop_after: None,
             to: BTreeMap::new(),
             after_row: None,
+            snapshots: None,
             resume: false,
             front: FrontMode::Off,
             front_at: Vec::new(),
@@ -9340,6 +9513,7 @@ mod tests {
             mem_cap_mib: 1024,
             timer_knobs: "",
             equiv: &BTreeMap::new(),
+            snap: None,
         };
         let v = shaped_variant(tmp.path(), "serial_link.default");
         // The later steps of the preparation may fail in this stub environment; the constraint
@@ -9500,6 +9674,7 @@ mod tests {
                 front_index: None,
                 setup_margin_ps: None,
                 beside: 0,
+                resumed: None,
                 equiv: None,
                 route: Some(route_row(ROUTE_OUT, 4.5, 20.0, 310).unwrap()),
                 detailed: Some(detailed_row(DETAILED_OUT, 4.5, 20.0, 310).unwrap()),
@@ -10200,6 +10375,7 @@ mod tests {
             stop_after: None,
             to: BTreeMap::new(),
             after_row: None,
+            snapshots: None,
             resume: false,
             front: FrontMode::Off,
             front_at: Vec::new(),
@@ -10752,6 +10928,7 @@ mod tests {
             stop_after: None,
             to: BTreeMap::new(),
             after_row: None,
+            snapshots: None,
             resume: false,
             front: FrontMode::Off,
             front_at: Vec::new(),
@@ -10960,6 +11137,7 @@ mod tests {
             stop_after: None,
             to: BTreeMap::new(),
             after_row: None,
+            snapshots: None,
             resume: false,
             front: FrontMode::Off,
             front_at: Vec::new(),
@@ -11061,6 +11239,7 @@ mod tests {
             stop_after: None,
             to: BTreeMap::new(),
             after_row: None,
+            snapshots: None,
             resume: false,
             front: FrontMode::Off,
             front_at: Vec::new(),

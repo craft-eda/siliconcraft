@@ -11,6 +11,7 @@ mod arith_bench;
 mod arith_mul;
 mod bench;
 mod bench_metrics;
+mod bench_snapshot;
 mod bench_upload;
 mod benchmarks;
 mod brand;

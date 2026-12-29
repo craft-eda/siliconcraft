@@ -465,6 +465,10 @@ pub(crate) struct Row {
     /// beside it are never compared with other runs (`changes`, `phase_changes`).
     #[serde(skip_serializing_if = "is_zero")]
     beside: u32,
+    /// The design was resumed from a snapshot after a lost machine: its times are the sums of
+    /// two runs on two machines, never compared with other runs.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    resumed: bool,
     /// The numbers of the registry (`bench/metrics.toml`): every numeric leaf of the step outputs
     /// and the cost of every step, by key. Absent for what the run did not measure.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -647,6 +651,7 @@ fn pnr_row(r: &pnr::Row, registry: &Registry) -> Result<Row> {
         cpu_s: last.map(|x| norm(x.cpu_s)),
         max_rss_mib: last.map_or(0, |x| x.max_rss_mib),
         beside: r.beside,
+        resumed: r.resumed.is_some(),
         metrics,
         metric_order,
         phases: last.map_or_else(Vec::new, |x| step_phases(&x.steps, x.threads)),
@@ -1197,7 +1202,7 @@ pub(crate) fn changes(from: &Run, to: &Run, registry: &Registry) -> Vec<Change> 
         };
         // The times of a design that shared the machine are not those of a lone run: a change of
         // `--jobs` is no change of the code. Only two lone rows are compared.
-        let lone = p.beside == 0 && r.beside == 0;
+        let lone = p.beside == 0 && r.beside == 0 && !p.resumed && !r.resumed;
         if cpu_ok && lone {
             out.extend(metric(ChangeKind::Cpu, p.cpu_s, r.cpu_s, CPU_CHANGE_PCT));
         }
@@ -1249,7 +1254,7 @@ pub(crate) fn phase_changes(before: &[&Run], to: &Run) -> Vec<Change> {
     for r in &to.rows {
         // A design that shared the machine is timed against nothing; the earlier lone rows
         // only count for a lone one.
-        if r.beside > 0 {
+        if r.beside > 0 || r.resumed {
             continue;
         }
         for p in &r.phases {
@@ -1259,7 +1264,7 @@ pub(crate) fn phase_changes(before: &[&Run], to: &Run) -> Vec<Change> {
             let was: Vec<f64> = recent
                 .iter()
                 .filter_map(|run| run.rows.iter().find(|x| x.design_id == r.design_id))
-                .filter(|x| x.beside == 0)
+                .filter(|x| x.beside == 0 && !x.resumed)
                 .filter_map(|x| {
                     x.phases
                         .iter()
@@ -2224,6 +2229,21 @@ stages = ["routing"]
         no_changes(&changes(&shared(100.0, 0), &shared(150.0, 2)));
         no_changes(&changes(&shared(100.0, 2), &shared(150.0, 0)));
         no_changes(&changes(&shared(100.0, 2), &shared(150.0, 2)));
+    }
+
+    #[test]
+    fn the_times_of_a_resumed_design_are_never_compared() {
+        let resumed = |cpu: f64, resumed: bool| {
+            let mut r = row("a", "ok", Some(cpu));
+            r.resumed = resumed;
+            run(0.1, 16, vec![r])
+        };
+        assert_eq!(
+            kinds(&changes(&resumed(100.0, false), &resumed(150.0, false))),
+            [("a", ChangeKind::Cpu)]
+        );
+        no_changes(&changes(&resumed(100.0, false), &resumed(150.0, true)));
+        no_changes(&changes(&resumed(100.0, true), &resumed(150.0, false)));
     }
 
     #[test]

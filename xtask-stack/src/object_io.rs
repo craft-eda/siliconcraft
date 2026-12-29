@@ -135,20 +135,43 @@ impl R2 {
     /// # Errors
     /// `rclone` is missing, or it exits with a failure; the message holds the exit status only.
     pub(crate) fn rclone(&self, args: &[String]) -> Result<()> {
-        let status = Command::new("rclone")
-            .args(args)
-            .env("RCLONE_S3_PROVIDER", "Cloudflare")
-            .env("RCLONE_S3_ENDPOINT", &self.endpoint)
-            .env("RCLONE_S3_REGION", "auto")
-            .env("RCLONE_S3_NO_CHECK_BUCKET", "true")
-            .env("RCLONE_S3_ACCESS_KEY_ID", &self.key_id)
-            .env("RCLONE_S3_SECRET_ACCESS_KEY", &self.secret_key)
+        let status = self
+            .command(args)
             .status()
             .context("cannot run rclone (it comes from `nix develop .#nightly`)")?;
         if !status.success() {
             bail!("rclone failed: {status}");
         }
         Ok(())
+    }
+
+    /// Runs `rclone` with the arguments and returns what it printed. A failure holds the exit
+    /// status only.
+    ///
+    /// # Errors
+    /// `rclone` is missing, or it exits with a failure.
+    pub(crate) fn rclone_output(&self, args: &[String]) -> Result<String> {
+        let out = self
+            .command(args)
+            .stderr(std::process::Stdio::inherit())
+            .output()
+            .context("cannot run rclone (it comes from `nix develop .#nightly`)")?;
+        if !out.status.success() {
+            bail!("rclone failed: {}", out.status);
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    fn command(&self, args: &[String]) -> Command {
+        let mut c = Command::new("rclone");
+        c.args(args)
+            .env("RCLONE_S3_PROVIDER", "Cloudflare")
+            .env("RCLONE_S3_ENDPOINT", &self.endpoint)
+            .env("RCLONE_S3_REGION", "auto")
+            .env("RCLONE_S3_NO_CHECK_BUCKET", "true")
+            .env("RCLONE_S3_ACCESS_KEY_ID", &self.key_id)
+            .env("RCLONE_S3_SECRET_ACCESS_KEY", &self.secret_key);
+        c
     }
 }
 

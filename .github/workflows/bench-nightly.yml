@@ -197,12 +197,20 @@ jobs:
       # three at a time (`--jobs 3`). `--mem-cap` is the total for the designs that run together
       # and leaves 8 GB of the 64 GB to the runner, so a design that needs more fails alone and not
       # the machine.
+      #
+      # `--snapshots` keeps the state of a design that runs a long time in the private bucket, one
+      # snapshot per design, so the next attempt of this commit goes on after the last long step of
+      # a design that was running when the VM was lost and not from its start. The uploads run
+      # beside the flow at low priority, never fail a design, and are counted in the job summary
+      # like the row hooks. The bucket is checked by the probe above.
       - name: Place and route
         timeout-minutes: 1080
         run: |
           hook="nix develop .#nightly -c cargo xtask bench rows up --sha $SHA --dir $RUN_DIR --optional"
+          snap="nice -n 15 nix develop .#nightly -c cargo xtask bench snapshot --sha $SHA --optional"
           nix develop .#synth -c cargo xtask bench corpus pnr --kit sky130 --nightly --record \
-            --run-dir "$RUN_DIR" --resume --jobs 3 --mem-cap 56 --after-row "$hook" --summary "$RUNNER_TEMP/pnr.md"
+            --run-dir "$RUN_DIR" --resume --jobs 3 --mem-cap 56 --after-row "$hook" --snapshots "$snap" \
+            --summary "$RUNNER_TEMP/pnr.md"
       # After a sweep that was stopped (the step timeout, a crash) the result file is made from
       # the rows on disk; after one that ended it does nothing.
       - name: Record the rows of a stopped sweep
