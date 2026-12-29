@@ -888,7 +888,7 @@ fn options(variant: &str, ps: u64, threads: u32, logs: &Path) -> pnr::Options {
         jobs: 1,
         dry: false,
         record: false,
-        kit: super::kit::Kit::Sky130,
+        kit: super::kit::Kit::SKY130,
         threads,
         compare: false,
         extra_sets: Vec::new(),
@@ -1083,7 +1083,7 @@ fn one_run(
 fn sweep_files(logs: &Path) -> Result<Vec<PathBuf>> {
     let dir = logs.join(pnr::target_for(
         pnr::Flow::Ours,
-        super::kit::Kit::Sky130,
+        super::kit::Kit::SKY130,
         pnr::FrontMode::FrontAt,
     ));
     if !dir.is_dir() {

@@ -161,7 +161,7 @@ pub(crate) fn synth_job(
     job_for(
         root,
         pkg,
-        Kit::Sky130,
+        Kit::SKY130,
         threads,
         timeout_s,
         STAGE_CAP_GIB,
@@ -192,6 +192,7 @@ fn job_for(
     sdc: &Path,
     stop_after: &'static str,
 ) -> Result<FullJob> {
+    kit.require_orfs_flow()?;
     let rv = rtl_bench::variant_of(root, &v.id)?;
     let list = rv.file_list(pkg)?;
     let slang_args: Vec<String> = rv
@@ -200,10 +201,7 @@ fn job_for(
         .filter(|s| !ORFS_SLANG_ARGS.contains(&s.as_str()))
         .collect();
     Ok(FullJob {
-        kit: match kit {
-            Kit::Sky130 => crate::ref_pnr::Kit::Sky130,
-            Kit::Asap7 | Kit::Asap7Mvt => crate::ref_pnr::Kit::Asap7,
-        },
+        kit,
         // The top of the package: the wrapper top of a source copy (`pnr_top`) exists in the copy
         // only, and the job reads the sources of the package.
         top: rv.top.clone(),
@@ -248,7 +246,7 @@ fn kept_sdc_text(
     };
     crate::pulp::timing::kit_sdc(
         &package,
-        &buffering.sdc_units(kit),
+        &buffering.sdc_units(kit)?,
         period.filter(|p| p.in_sdc).map(|p| p.ps),
     )
 }
@@ -545,6 +543,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_kit_without_a_reference_flow_has_no_job_of_orfs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = crate::pulp::testpkg::write(tmp.path());
+        let v = crate::pulp::rtl_bench::variant_of(tmp.path(), "serial_link.default").unwrap();
+        let sdc = tmp.path().join("a.sdc");
+        let e = job_for(
+            tmp.path(),
+            &pkg,
+            Kit::ASAP7_MVT,
+            1,
+            60,
+            STAGE_CAP_GIB,
+            &v,
+            &sdc,
+            SYNTH_STAGE,
+        )
+        .map(|_| ())
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("asap7-mvt") && e.contains("one Vt class"), "{e}");
+    }
+
+    #[test]
     fn the_orfs_constraint_text_has_the_overlay_of_its_kit() {
         let tmp = tempfile::tempdir().unwrap();
         let pkg = crate::pulp::testpkg::write(tmp.path());
@@ -558,7 +579,7 @@ mod tests {
             reference: None,
             place_density: 0.6,
         };
-        let text = kept_sdc_text(tmp.path(), &pkg, &v, Kit::Sky130, &kit, None, true).unwrap();
+        let text = kept_sdc_text(tmp.path(), &pkg, &v, Kit::SKY130, &kit, None, true).unwrap();
         assert!(
             text.contains("create_generated_clock -name clk_slow"),
             "{text}"
@@ -567,10 +588,10 @@ mod tests {
             text.contains("[get_nets -hierarchical *clk_slow]"),
             "{text}"
         );
-        let text = kept_sdc_text(tmp.path(), &pkg, &v, Kit::Asap7, &kit, None, true).unwrap();
+        let text = kept_sdc_text(tmp.path(), &pkg, &v, Kit::ASAP7, &kit, None, true).unwrap();
         assert!(!text.contains("clk_slow"), "{text}");
         // A plain run (no front mode) reads the package file as it is, as our full flow does.
-        let text = kept_sdc_text(tmp.path(), &pkg, &v, Kit::Sky130, &kit, None, false).unwrap();
+        let text = kept_sdc_text(tmp.path(), &pkg, &v, Kit::SKY130, &kit, None, false).unwrap();
         assert!(!text.contains("clk_slow"), "{text}");
     }
 
@@ -594,7 +615,7 @@ mod tests {
             .cloned()
             .collect();
         assert_eq!(all.len(), 4);
-        let (run, skipped) = orfs_variants(all, Kit::Sky130).unwrap();
+        let (run, skipped) = orfs_variants(all, Kit::SKY130).unwrap();
         let run: Vec<&str> = run.iter().map(|v| v.id.as_str()).collect();
         // `cva6.default` keeps the top of its manifest with the sources of the package.
         assert_eq!(run, ["cva6.default", "ibex.minimal"]);
@@ -612,7 +633,7 @@ mod tests {
         assert!(why("cva6.narrow").contains("source copies of its base cva6.default"));
     }
 
-    fn job(kit: crate::ref_pnr::Kit, stop: Option<&'static str>) -> FullJob {
+    fn job(kit: crate::pulp::kit::Kit, stop: Option<&'static str>) -> FullJob {
         FullJob {
             kit,
             top: "ibex_top".into(),
@@ -636,14 +657,14 @@ mod tests {
 
     #[test]
     fn stop_after_cts_ends_the_stage_list_at_4_1_cts() {
-        let j = job(crate::ref_pnr::Kit::Sky130, Some(CTS_STAGE));
+        let j = job(crate::pulp::kit::Kit::SKY130, Some(CTS_STAGE));
         let names: Vec<&str> = j.stages().iter().map(|s| s.name).collect();
         assert_eq!(names.last().copied(), Some("4_1_cts"));
         assert!(names.contains(&"3_5_place_dp"));
         assert!(!names.contains(&"5_1_grt"));
         assert_eq!(names.len(), 11);
         // Without a stop every stage runs.
-        let all = job(crate::ref_pnr::Kit::Sky130, None);
+        let all = job(crate::pulp::kit::Kit::SKY130, None);
         assert_eq!(all.stages().last().map(|s| s.name), Some("6_finish"));
     }
 
@@ -688,8 +709,8 @@ mod tests {
     #[test]
     fn the_4_1_cts_database_and_def_are_at_stable_paths_for_both_kits() {
         for (kit, platform) in [
-            (crate::ref_pnr::Kit::Sky130, "sky130hd"),
-            (crate::ref_pnr::Kit::Asap7, "asap7"),
+            (crate::pulp::kit::Kit::SKY130, "sky130hd"),
+            (crate::pulp::kit::Kit::ASAP7, "asap7"),
         ] {
             let j = job(kit, Some(CTS_STAGE));
             assert_eq!(

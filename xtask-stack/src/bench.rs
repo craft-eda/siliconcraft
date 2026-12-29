@@ -291,8 +291,8 @@ pub enum Suite {
         #[arg(long, value_name = "NAME", requires = "netlist")]
         top: Option<String>,
         /// The technology kit of an explicit netlist; every pinned design is sky130.
-        #[arg(long, value_enum, default_value = "sky130")]
-        kit: crate::ref_pnr::Kit,
+        #[arg(long, default_value = "sky130")]
+        kit: crate::pulp::kit::Kit,
         /// Fraction of the core area the cells fill (`CORE_UTILIZATION`), 0 to 1. Default
         /// 0.5, printed as such when not given (no silent default).
         #[arg(long, value_name = "FRACTION")]
@@ -326,7 +326,7 @@ pub enum Suite {
         #[arg(long, value_name = "FILE")]
         sdc: PathBuf,
         /// The technology kit of the placements.
-        #[arg(long, value_enum)]
+        #[arg(long)]
         kit: crate::pulp::kit::Kit,
         /// Score the same DEFs with `OpenROAD` and compare.
         #[arg(long)]
@@ -381,7 +381,7 @@ pub enum Suite {
         #[arg(long, value_name = "FILE")]
         sdc: PathBuf,
         /// The technology kit of the placements.
-        #[arg(long, value_enum)]
+        #[arg(long)]
         kit: crate::pulp::kit::Kit,
         /// The result file. Default: `target/bench/route-eval/<UTC time>-route-eval-<kit>.json`.
         #[arg(long, value_name = "FILE")]
@@ -426,7 +426,7 @@ pub enum Suite {
         #[arg(long = "def", value_name = "[NAME=]FILE", required = true)]
         defs: Vec<String>,
         /// The technology kit of the placements.
-        #[arg(long, value_enum)]
+        #[arg(long)]
         kit: crate::pulp::kit::Kit,
         /// `run.threads` of `siliconcraft` and the thread count of `OpenROAD`.
         #[arg(long, value_name = "N")]
@@ -762,7 +762,7 @@ pub enum Suite {
         #[arg(long, value_name = "FILE")]
         sdc: PathBuf,
         /// The technology kit (with `cts_cells`).
-        #[arg(long, value_enum)]
+        #[arg(long)]
         kit: crate::pulp::kit::Kit,
         /// The result file. Default: `target/bench/cts-compare/<UTC time>-cts-compare-<kit>.json`.
         #[arg(long, value_name = "FILE")]
@@ -804,7 +804,7 @@ pub enum Suite {
         #[arg(long, value_name = "FILE")]
         checkpoint: PathBuf,
         /// The technology kit (the clock tree data of `bench/reference/synth.toml`).
-        #[arg(long, value_enum, default_value = "sky130")]
+        #[arg(long, default_value = "sky130")]
         kit: crate::pulp::kit::Kit,
         /// `run.threads` of `siliconcraft`. Default: the physical cores.
         #[arg(long, value_name = "N")]
@@ -960,7 +960,7 @@ pub enum Suite {
         #[arg(long = "design", value_name = "ID")]
         designs: Vec<String>,
         /// The technology kit.
-        #[arg(long, value_enum, default_value = "sky130")]
+        #[arg(long, default_value = "sky130")]
         kit: crate::pulp::kit::Kit,
         /// A knob for the timers and the stage `buffer` (`NAME=VALUE`); repeatable. With a knob set
         /// the limits are not checked.
@@ -995,7 +995,7 @@ pub enum Suite {
         #[arg(long = "design", value_name = "ID")]
         designs: Vec<String>,
         /// The technology kit.
-        #[arg(long, value_enum, default_value = "sky130")]
+        #[arg(long, default_value = "sky130")]
         kit: crate::pulp::kit::Kit,
         /// A knob for the flow (`NAME=VALUE`); repeatable.
         #[arg(long = "set", value_name = "NAME=VALUE")]
@@ -1028,7 +1028,7 @@ pub enum Suite {
         #[arg(long = "design", value_name = "ID")]
         designs: Vec<String>,
         /// The technology kit.
-        #[arg(long, value_enum, default_value = "sky130")]
+        #[arg(long, default_value = "sky130")]
         kit: crate::pulp::kit::Kit,
         /// `run.threads` of the flow and the workers of the per-module work.
         #[arg(long, default_value_t = 16)]
@@ -1078,7 +1078,7 @@ pub enum Suite {
         #[arg(long = "design", value_name = "ID")]
         designs: Vec<String>,
         /// The technology kit.
-        #[arg(long, value_enum, default_value = "sky130")]
+        #[arg(long, default_value = "sky130")]
         kit: crate::pulp::kit::Kit,
         /// `run.threads` of the flow and the workers of the per-module work.
         #[arg(long, default_value_t = 16)]

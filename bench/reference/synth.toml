@@ -210,6 +210,37 @@ input_pin = "A"
 output_pin = "Y"
 fanout = 4
 
+# The kits of the corpus flows (`bench corpus`, `bench place-eval`, ...): one table each, read by
+# `xtask-stack/src/pulp/kit.rs`. A new kit is a new table here. The keys below are the facts of a
+# kit (identity, platform of the reference flow, where its files are); the rest of a table is
+# its data (Liberty and LEF files, cells, wire estimate, flow knobs). The time and capacitance
+# units are not stated here: they are read from the Liberty files.
+#
+# sky130 HD: its data is the library table above (`library`), not this table.
+[kit.sky130]
+# The name in the manifests, the constraint overlay, result targets and `--kit`.
+id = "sky130"
+# The constraint folder of the package and the kit name of `bench/corpus/macros.toml`.
+technology = "sky130"
+library = "sky130_hd"
+# The folders that the environment names: the Liberty files, the LEF files that the view tables
+# are relative to, and the I/O cell package.
+liberty_env = "SC_SKY130_HD"
+lef_env = "SC_ORFS"
+io_package_env = "SC_SKY130_IO"
+# The platform of the reference flow scripts (`flow/platforms/<platform>`) and its LEF files.
+platform = "sky130hd"
+platform_tech_lef = "lef/sky130_fd_sc_hd.tlef"
+platform_cell_lef = "lef/sky130_fd_sc_hd_merged.lef"
+# The `unithd` site, 0.46 by 2.72 um.
+site_um = [0.46, 2.72]
+# The clock tree of the reference flow is built from our `cts_cells`.
+cts_reference = "same_cells"
+# The platform track rules are the LEF pitches and offsets (`floorplan.init` takes them without rules).
+track_source = "lef"
+# The extraction rules (OpenRCX patterns) of the platform.
+rcx_rules = "crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules"
+
 # The sign-off equivalence check (`cargo xtask bench sec`, rIC3). Proposed values, not measured
 # defaults: a run longer than `timeout_s` is a failure, so the limit is a bound on the cost of a
 # run, not a way to pass. `per_output_s` bounds one rIC3 run for a single output (these runs
@@ -223,6 +254,27 @@ fanout = 4
 # the NLDM tables and the current waveforms), the LEF files to SC_ASAP7 (`nix/asap7.nix`); the five
 # Liberty files are built into one library (`lib.build` with `extra_liberty`) with the tech LEF and the cell LEF.
 [kit.asap7]
+id = "asap7"
+technology = "asap7"
+# The Liberty files listed below are the CCS files of `SC_ASAP7_CCS`; the reference tools read the
+# plain files of the same cells in `SC_ASAP7` (`_nldm_` in the name).
+liberty_env = "SC_ASAP7"
+ccs_liberty_env = "SC_ASAP7_CCS"
+lef_env = "SC_ASAP7"
+platform = "asap7"
+platform_tech_lef = "lef/asap7_tech_1x_201209.lef"
+platform_cell_lef = "lef/asap7sc7p5t_28_R_1x_220121a.lef"
+# `CORNER` of the platform: it defaults to `BC`, the Liberty files are TT.
+platform_corner = "TC"
+platform_blocks_pdn = "openRoad/pdn/BLOCKS_grid_strategy.tcl"
+# The name of the compiled library (`out/designs/<sclib>.sclib`).
+sclib = "asap7sc7p5t_rvt_tt"
+# The `asap7sc7p5t` site, 0.054 by 0.27 um.
+site_um = [0.054, 0.27]
+# The reference flow infers its clock buffers (after `repair_clock_inverters` and `dont_use`).
+cts_reference = "inferred"
+# The platform track rules differ from the LEF: the `tracks` rows below.
+track_source = "table"
 # The target density of both global placements of `bench corpus pnr`: 0.7. On ibex.minimal 0.6
 # gave no fewer detailed-route violations at iteration 8 (690 against 682) for 6.2 % more HPWL.
 place_density = 0.7
@@ -529,6 +581,10 @@ via_arrays = [
 # `synth_vt_classes` limits only the synthesis steps.
 [kit.asap7_mvt]
 extends = "asap7"
+id = "asap7-mvt"
+sclib = "asap7sc7p5t_mvt_tt"
+# The reference flow reads one Vt class.
+no_orfs_flow = "the reference flow reads one Vt class"
 vt_classes = ["R", "R", "R", "R", "R", "L", "L", "L", "L", "L", "SL", "SL", "SL", "SL", "SL"]
 # The buffers of the three classes: a Vt move needs two classes among the buffers the repair may
 # use, so the list of `kit.asap7` (R cells only) would leave every Vt swap off.

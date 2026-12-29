@@ -1727,7 +1727,7 @@ fn sta_libertys(root: &Path, pdk: Kind) -> Result<Vec<PathBuf>> {
         ]),
         Kind::Asap7 => {
             let text = std::fs::read_to_string(root.join("bench/reference/synth.toml"))?;
-            let e = crate::pulp::kit::entry(&text, crate::pulp::kit::Kit::Asap7.entry_name())?;
+            let e = crate::pulp::kit::entry(&text, crate::pulp::kit::Kit::ASAP7.entry_name())?;
             Ok(crate::pulp::kit::reference_libertys(&dir("SC_ASAP7")?, &e))
         }
     }
@@ -1769,8 +1769,8 @@ fn read_case(
     let (stages, mut left) = sample::from_dump(&paths, set, lib, worst_paths)?;
     let config = std::fs::read_to_string(root.join("bench/reference/synth.toml"))?;
     let kit = match pdk {
-        Kind::Sky130 => crate::pulp::kit::Kit::Sky130,
-        Kind::Asap7 => crate::pulp::kit::Kit::Asap7,
+        Kind::Sky130 => crate::pulp::kit::Kit::SKY130,
+        Kind::Asap7 => crate::pulp::kit::Kit::ASAP7,
     };
     let c_per_um = crate::place_eval::kit_wire(&config, kit)?
         .signal
@@ -2419,8 +2419,8 @@ pub fn prepare_case(
 ) -> Result<()> {
     let config = std::fs::read_to_string(root.join("bench/reference/synth.toml"))?;
     let kit = match pdk {
-        Kind::Sky130 => crate::pulp::kit::Kit::Sky130,
-        Kind::Asap7 => crate::pulp::kit::Kit::Asap7,
+        Kind::Sky130 => crate::pulp::kit::Kit::SKY130,
+        Kind::Asap7 => crate::pulp::kit::Kit::ASAP7,
     };
     let wire = crate::place_eval::kit_wire(&config, kit)?;
     super::case::write(&super::case::Options {
@@ -2444,8 +2444,8 @@ pub fn libs(root: &Path, pdk: Kind, given: &[PathBuf], sc: Option<&Path>) -> Res
         return Ok(given.to_vec());
     }
     let kit = match pdk {
-        Kind::Sky130 => crate::pulp::kit::Kit::Sky130,
-        Kind::Asap7 => crate::pulp::kit::Kit::Asap7,
+        Kind::Sky130 => crate::pulp::kit::Kit::SKY130,
+        Kind::Asap7 => crate::pulp::kit::Kit::ASAP7,
     };
     let sc = sc.map_or_else(|| root.join("target/release/siliconcraft"), Path::to_owned);
     Ok(crate::pulp::kit::prepare(root, kit, &sc)?.sclibs)

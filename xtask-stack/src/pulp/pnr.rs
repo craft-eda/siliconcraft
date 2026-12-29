@@ -384,9 +384,6 @@ const PLACE_STEPS: [(&str, &str); 13] = [
 /// (measured on the sizing and buffering design page).
 const LAST_REPAIR_STEPS: [(&str, &str); 1] = [("repair_last", OPTIMIZE)];
 
-/// The extraction rules of the sky130 kit, relative to the repository root.
-const RCX_RULES: &str = "crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules";
-
 /// The timing repair steps: the setup repair (`optimize` with the phase `setup`, resize rounds)
 /// after the repair of the first placement (`timing_gp`, ideal clocks), after the repair of the
 /// legal placement (`timing_legal`, ideal clocks) and after the clock tree (`timing_cts`,
@@ -689,7 +686,8 @@ pub(crate) fn check_rtl_trace(o: &Options) -> Result<()> {
     if o.rtl_trace.is_none() {
         return Ok(());
     }
-    if o.kit != Kit::Sky130 {
+    // Stays code: the testbench, the programs and the power measurement exist for sky130 only.
+    if o.kit != Kit::SKY130 {
         bail!("--rtl-trace runs on sky130 only: power is measured on sky130, drop --kit");
     }
     if o.flow != Flow::Ours || o.front != FrontMode::Off {
@@ -1403,21 +1401,8 @@ pub(crate) const FLOORPLAN_ASPECT_RATIO: f64 = 1.0;
 pub(crate) const FLOORPLAN_CORE_MARGIN_UM: f64 = 5.0;
 
 /// The target of a pnr sweep.
-/// The name of a kit in `bench/corpus/pnr-budgets.toml`.
-fn kit_name(kit: Kit) -> &'static str {
-    match kit {
-        Kit::Sky130 => "sky130",
-        Kit::Asap7 => "asap7",
-        Kit::Asap7Mvt => "asap7_mvt",
-    }
-}
-
 pub(crate) fn target(kit: Kit) -> &'static str {
-    match kit {
-        Kit::Sky130 => "sc-pnr-sky130",
-        Kit::Asap7 => "sc-pnr-asap7",
-        Kit::Asap7Mvt => "sc-pnr-asap7-mvt",
-    }
+    kit.target_of("sc-pnr")
 }
 
 pub(crate) use front_run::{GradeArgs, summary as front_summary};
@@ -1426,8 +1411,8 @@ pub(crate) use front_run::{GradeArgs, summary as front_summary};
 pub(crate) fn run_flow(root: &Path, o: &Options) -> Result<PathBuf> {
     check_buffer_order(o, false)?;
     check_arm(o)?;
-    if o.flow == Flow::Orfs && o.kit == Kit::Asap7Mvt {
-        bail!("--kit asap7-mvt has no flow of ORFS: the reference flow reads one Vt class");
+    if o.flow == Flow::Orfs {
+        o.kit.require_orfs_flow()?;
     }
     match o.flow {
         Flow::Ours => run(root, o),
@@ -1444,8 +1429,9 @@ pub(crate) fn resolve_order(
     kit: Kit,
     front_summary: bool,
 ) -> BufferOrder {
+    // Stays code: the order was chosen by a three-design front measurement on sky130.
     given.unwrap_or(
-        if flow == Flow::Ours && kit == Kit::Sky130 && !front_summary {
+        if flow == Flow::Ours && kit == Kit::SKY130 && !front_summary {
             BufferOrder::Placed
         } else {
             BufferOrder::Synthesis
@@ -1476,49 +1462,18 @@ pub(crate) fn target_for(flow: Flow, kit: Kit, front: FrontMode) -> &'static str
     // The runs of `--front-at` have a target of their own: `--front-summary` reads the newest
     // sweep of the target of `--front`, and a sweep of chosen periods is no front.
     let at = front == FrontMode::FrontAt;
-    match (flow, kit, front.measures()) {
-        (Flow::Ours, k, false) => target(k),
-        (Flow::Ours, Kit::Sky130, true) => {
-            if at {
-                "sc-frontat-sky130"
-            } else {
-                "sc-front-sky130"
-            }
-        }
-        (Flow::Ours, Kit::Asap7, true) => {
-            if at {
-                "sc-frontat-asap7"
-            } else {
-                "sc-front-asap7"
-            }
-        }
-        (Flow::Orfs, Kit::Sky130, false) => "orfs-pnr-sky130",
-        (Flow::Orfs, Kit::Asap7, false) => "orfs-pnr-asap7",
-        (Flow::Orfs, Kit::Sky130, true) => {
-            if at {
-                "orfs-frontat-sky130"
-            } else {
-                "orfs-front-sky130"
-            }
-        }
-        (Flow::Orfs, Kit::Asap7, true) => {
-            if at {
-                "orfs-frontat-asap7"
-            } else {
-                "orfs-front-asap7"
-            }
-        }
-        // The multi-Vt kit has no flow of ORFS (`run_flow` refuses it) and no front (the fronts
-        // are sky130 only); the names keep its rows apart from those of the other kits.
-        (Flow::Ours, Kit::Asap7Mvt, true) => {
-            if at {
-                "sc-frontat-asap7-mvt"
-            } else {
-                "sc-front-asap7-mvt"
-            }
-        }
-        (Flow::Orfs, Kit::Asap7Mvt, _) => "orfs-pnr-asap7-mvt",
-    }
+    // A kit without a flow of ORFS (`run_flow` refuses it) has its whole-flow name for ORFS,
+    // whatever the mode: the names keep its rows apart from those of the other kits.
+    let prefix = match (flow, front.measures(), at) {
+        (Flow::Orfs, _, _) if kit.facts().no_orfs_flow.is_some() => "orfs-pnr",
+        (Flow::Ours, false, _) => "sc-pnr",
+        (Flow::Orfs, false, _) => "orfs-pnr",
+        (Flow::Ours, true, true) => "sc-frontat",
+        (Flow::Ours, true, false) => "sc-front",
+        (Flow::Orfs, true, true) => "orfs-frontat",
+        (Flow::Orfs, true, false) => "orfs-front",
+    };
+    kit.target_of(prefix)
 }
 
 /// The target of the all-out points (`--front-at` with `--all-out`, our flow, sky130): their rows
@@ -3652,8 +3607,14 @@ fn variant_floorplan(env: &Env, v: &Variant) -> Result<FloorplanRecord> {
     );
     fp.utilisation = super::utilisation::Utilisations::builtin()?.of(&v.id, FLOORPLAN_UTILISATION);
     fp.pdn = env.pdn.cloned();
-    fp.rcx_rules =
-        (env.route.is_some() && env.o.kit == Kit::Sky130).then(|| env.root.join(RCX_RULES));
+    fp.rcx_rules = env
+        .o
+        .kit
+        .facts()
+        .rcx_rules
+        .as_ref()
+        .filter(|_| env.route.is_some())
+        .map(|r| env.root.join(r));
     fp.front = env.o.front.measures();
     fp.buffer_order = env.o.buffer_order;
     if fp.scan {
@@ -4755,7 +4716,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         let all = flow_steps_of(env, v, p.macros, p.chip)?;
         let plan = match env.o.cpu_limit_s {
             Some(c) => budget::whole(all[0], c),
-            None => env.budgets.plan(kit_name(env.o.kit), &v.id, &all)?,
+            None => env.budgets.plan(env.o.kit.entry_name(), &v.id, &all)?,
         };
         let plan = if env.shared {
             budget::shared(plan)
@@ -5909,7 +5870,7 @@ mod tests {
             jobs: 1,
             dry: true,
             record: false,
-            kit: Kit::Sky130,
+            kit: Kit::SKY130,
             threads: 1,
             compare: false,
             extra_sets: Vec::new(),
@@ -6096,7 +6057,7 @@ mod tests {
 
     #[test]
     fn the_flow_takes_the_calibrated_estimate_for_the_clock_tree_and_the_timers() {
-        let (cts, wire) = flow_cts_and_wire(&config_text(), Kit::Sky130).unwrap();
+        let (cts, wire) = flow_cts_and_wire(&config_text(), Kit::SKY130).unwrap();
         assert!(wire.signal_c_by_table);
         assert_eq!(cts.unwrap().wire, wire);
         assert_eq!(
@@ -6113,7 +6074,7 @@ mod tests {
     }
 
     fn cts_data() -> CtsKit {
-        crate::pulp::kit::cts_kit(&config_text(), Kit::Sky130)
+        crate::pulp::kit::cts_kit(&config_text(), Kit::SKY130)
             .unwrap()
             .unwrap()
     }
@@ -6451,10 +6412,10 @@ mod tests {
                 .join(crate::ref_synth::CONFIG),
         )
         .unwrap();
-        for kit in [Kit::Sky130, Kit::Asap7] {
+        for kit in [Kit::SKY130, Kit::ASAP7] {
             assert!(crate::pulp::kit::pdn_kit(&text, kit).unwrap().is_some());
         }
-        let k = crate::pulp::kit::pdn_kit(&text, Kit::Asap7)
+        let k = crate::pulp::kit::pdn_kit(&text, Kit::ASAP7)
             .unwrap()
             .unwrap();
         let io = crate::pulp::kit::IoLayers {
@@ -6505,7 +6466,7 @@ mod tests {
         let text =
             std::fs::read_to_string(crate::xtask_dir().join("..").join(crate::ref_synth::CONFIG))
                 .unwrap();
-        let e = crate::pulp::kit::entry(&text, Kit::Asap7Mvt.entry_name()).unwrap();
+        let e = crate::pulp::kit::entry(&text, Kit::ASAP7_MVT.entry_name()).unwrap();
         let synth_list = crate::pulp::kit::synth_dont_use(&e).unwrap();
         let fp = FloorplanRecord::new(
             "asap7sc7p5t",
@@ -6601,7 +6562,7 @@ mod tests {
                 horizontal: vec!["met3".into()],
                 vertical: vec!["met2".into()],
             },
-            crate::place_eval::flow_wire(&config_text(), Kit::Sky130).unwrap(),
+            crate::place_eval::flow_wire(&config_text(), Kit::SKY130).unwrap(),
             Some(0.6),
         )
         .unwrap();
@@ -6657,7 +6618,7 @@ mod tests {
                 horizontal: vec!["met3".into()],
                 vertical: vec!["met2".into()],
             },
-            crate::place_eval::flow_wire(&config_text(), Kit::Sky130).unwrap(),
+            crate::place_eval::flow_wire(&config_text(), Kit::SKY130).unwrap(),
             Some(0.6),
         )
         .unwrap();
@@ -6920,7 +6881,7 @@ mod tests {
         let k = cts_data();
         assert_eq!(k.max_slew_ps, Some(400.0));
         assert!(k.cells.iter().all(|c| c.contains("clkbuf")));
-        let a = crate::pulp::kit::cts_kit(&cfg, Kit::Asap7)
+        let a = crate::pulp::kit::cts_kit(&cfg, Kit::ASAP7)
             .unwrap()
             .unwrap();
         assert_eq!(a.max_slew_ps, Some(100.0));
@@ -6945,10 +6906,10 @@ mod tests {
         }
         // A slew limit with no cells, or one that is not above 0, is refused.
         let no_cells = cfg.replace("cts_cells = [", "cts_cells_x = [");
-        let e = crate::pulp::kit::cts_kit(&no_cells, Kit::Sky130);
+        let e = crate::pulp::kit::cts_kit(&no_cells, Kit::SKY130);
         assert!(e.is_err());
         let bad = cfg.replace("cts_max_slew_ps = 400.0", "cts_max_slew_ps = 0.0");
-        let e = crate::pulp::kit::cts_kit(&bad, Kit::Sky130).unwrap_err();
+        let e = crate::pulp::kit::cts_kit(&bad, Kit::SKY130).unwrap_err();
         assert!(format!("{e}").contains("not above 0"), "{e}");
     }
 
@@ -7327,7 +7288,7 @@ mod tests {
     fn hand_fp(def_dir: &Path) -> FloorplanRecord {
         let data = crate::pulp::macros::MacroData::builtin().unwrap();
         let h = data
-            .hand_floorplan("cva6.default", Kit::Sky130, def_dir)
+            .hand_floorplan("cva6.default", Kit::SKY130, def_dir)
             .unwrap()
             .expect("hand floorplan");
         let mut fp = FloorplanRecord::new(
@@ -7588,7 +7549,7 @@ mod tests {
             jobs: 1,
             dry: true,
             record: false,
-            kit: crate::pulp::kit::Kit::Sky130,
+            kit: crate::pulp::kit::Kit::SKY130,
             threads: 1,
             compare: false,
             extra_sets: Vec::new(),
@@ -7709,7 +7670,7 @@ mod tests {
                 .unwrap()
                 .to_owned()
         };
-        let s = step(Kit::Sky130);
+        let s = step(Kit::SKY130);
         assert!(
             s.contains(r#"tap_master = "sky130_fd_sc_hd__tapvpwrvgnd_1""#),
             "{s}"
@@ -7720,7 +7681,7 @@ mod tests {
         );
         // The design-rule steps of synthesis read the Liberty tables, and of the steps without
         // timed knobs (empty in this flow text) only they set the delay mode.
-        let tap = crate::pulp::kit::tap_kit(&cfg, Kit::Sky130).unwrap();
+        let tap = crate::pulp::kit::tap_kit(&cfg, Kit::SKY130).unwrap();
         let text = back_steps(Path::new("/x/s.sdc"), &fp("s"), &tap, None, None).unwrap();
         let parsed: toml::Value = toml::from_str(&text).unwrap();
         let steps = parsed["step"].as_array().unwrap();
@@ -7741,7 +7702,7 @@ mod tests {
                 "{s}"
             );
         }
-        let a = step(Kit::Asap7);
+        let a = step(Kit::ASAP7);
         assert!(a.contains(r#"tap_master = "TAPCELL_ASAP7_75t_R""#), "{a}");
         assert!(a.contains("distance_um = 25.0"), "{a}");
         assert!(
@@ -8378,18 +8339,18 @@ mod tests {
     fn the_kit_has_a_placement_density_and_the_global_placements_take_it() {
         let cfg = config_text();
         let kit = |k| crate::pulp::kit::place_density(&cfg, k).unwrap();
-        assert_eq!(kit(Kit::Sky130), 0.6);
-        assert_eq!(kit(Kit::Asap7), 0.7);
+        assert_eq!(kit(Kit::SKY130), 0.6);
+        assert_eq!(kit(Kit::ASAP7), 0.7);
         // No entry is an error naming the key, for each kit.
         let e =
-            crate::pulp::kit::place_density(&cfg.replace("place_density = 0.6", ""), Kit::Sky130)
+            crate::pulp::kit::place_density(&cfg.replace("place_density = 0.6", ""), Kit::SKY130)
                 .unwrap_err();
         assert!(
             format!("{e:#}").contains("kit `sky130_hd` has no `place_density`"),
             "{e:#}"
         );
         let e =
-            crate::pulp::kit::place_density(&cfg.replace("place_density = 0.7", ""), Kit::Asap7)
+            crate::pulp::kit::place_density(&cfg.replace("place_density = 0.7", ""), Kit::ASAP7)
                 .unwrap_err();
         assert!(
             format!("{e:#}").contains("kit `asap7` has no `place_density`"),
@@ -8397,7 +8358,7 @@ mod tests {
         );
         let e = crate::pulp::kit::place_density(
             &cfg.replace("place_density = 0.7", "place_density = 1.5"),
-            Kit::Asap7,
+            Kit::ASAP7,
         )
         .unwrap_err();
         assert!(format!("{e:#}").contains("outside (0, 1]"), "{e:#}");
@@ -8435,7 +8396,7 @@ mod tests {
     #[test]
     fn the_kit_data_has_a_routing_grid_per_kit() {
         let cfg = config_text();
-        let g = crate::pulp::kit::route_kit(&cfg, Kit::Sky130)
+        let g = crate::pulp::kit::route_kit(&cfg, Kit::SKY130)
             .unwrap()
             .unwrap();
         // sky130 plans without a reserve (the capacity counts the pads and the pins); the rest is the plain grid.
@@ -8444,19 +8405,19 @@ mod tests {
         assert_eq!((reserve.mid, reserve.slope), (None, None));
         assert_eq!(reserve.layers.len(), 0);
         assert_eq!(crate::place_eval::RouteGrid { reserve: None, ..g }, grid());
-        let asap7 = crate::pulp::kit::route_kit(&cfg, Kit::Asap7)
+        let asap7 = crate::pulp::kit::route_kit(&cfg, Kit::ASAP7)
             .unwrap()
             .unwrap();
         assert_eq!(asap7.min_layer, "M2");
         assert_eq!(asap7.max_layer, "M7");
         assert!(asap7.reserve.is_none());
         let no_tile = cfg.replace("route_tile_um = 6.9", "route_tile_um_x = 6.9");
-        assert!(crate::pulp::kit::route_kit(&no_tile, Kit::Sky130).is_err());
+        assert!(crate::pulp::kit::route_kit(&no_tile, Kit::SKY130).is_err());
         let zero = cfg.replace("route_tile_um = 6.9", "route_tile_um = 0.0");
-        let e = crate::pulp::kit::route_kit(&zero, Kit::Sky130).unwrap_err();
+        let e = crate::pulp::kit::route_kit(&zero, Kit::SKY130).unwrap_err();
         assert!(format!("{e:#}").contains("not above 0"), "{e:#}");
         let one_layer = cfg.replace("route_max_layer = \"met5\"", "");
-        let e = crate::pulp::kit::route_kit(&one_layer, Kit::Sky130).unwrap_err();
+        let e = crate::pulp::kit::route_kit(&one_layer, Kit::SKY130).unwrap_err();
         assert!(format!("{e:#}").contains("both routing layers"), "{e:#}");
     }
 
@@ -8863,7 +8824,7 @@ mod tests {
         .unwrap();
         let get = |id: &str| m.variant.iter().find(|v| v.id == id).unwrap();
         let mut o = options_for_arm();
-        o.kit = Kit::Sky130;
+        o.kit = Kit::SKY130;
         // A variant of the place and route set runs.
         assert_eq!(
             pnr_skip_reason(get("ibex.minimal"), false, false, &o, true),
@@ -8921,7 +8882,7 @@ mod tests {
             jobs: 1,
             dry: true,
             record: false,
-            kit: Kit::Sky130,
+            kit: Kit::SKY130,
             threads: 1,
             compare: false,
             extra_sets: Vec::new(),
@@ -8992,7 +8953,7 @@ mod tests {
             jobs: 1,
             dry: true,
             record: true,
-            kit: Kit::Sky130,
+            kit: Kit::SKY130,
             threads: 1,
             compare: false,
             extra_sets: Vec::new(),
@@ -9297,7 +9258,7 @@ mod tests {
             jobs: 1,
             dry: true,
             record: false,
-            kit: Kit::Sky130,
+            kit: Kit::SKY130,
             threads: 1,
             compare: false,
             extra_sets: Vec::new(),
@@ -9419,7 +9380,7 @@ mod tests {
         );
         // A variant without a period never reaches the copy.
         v.sky130_period_ps = None;
-        let e = v.period_ps(Kit::Sky130, None).unwrap_err();
+        let e = v.period_ps(Kit::SKY130, None).unwrap_err();
         assert!(e.to_string().contains("no sky130_period_ps"), "{e}");
     }
 
@@ -9461,7 +9422,7 @@ mod tests {
             jobs: 1,
             dry: true,
             record: false,
-            kit: Kit::Sky130,
+            kit: Kit::SKY130,
             threads: 1,
             compare: false,
             extra_sets: Vec::new(),
@@ -9835,13 +9796,13 @@ mod tests {
     #[test]
     fn the_run_folder_of_a_commit_is_named_by_its_time_and_the_target() {
         // 2026-12-26T00:00:00Z
-        let d = run_dir_of(1_798_243_200, Kit::Sky130);
+        let d = run_dir_of(1_798_243_200, Kit::SKY130);
         assert_eq!(
             d,
             Path::new(super::super::set::LOGS_DIR).join("20261226T000000Z-sc-pnr-sky130")
         );
         assert!(
-            run_dir_of(1_798_243_200, Kit::Asap7)
+            run_dir_of(1_798_243_200, Kit::ASAP7)
                 .to_string_lossy()
                 .ends_with("-sc-pnr-asap7")
         );
@@ -10368,7 +10329,7 @@ mod tests {
             jobs: 1,
             dry: true,
             record: false,
-            kit: Kit::Sky130,
+            kit: Kit::SKY130,
             threads: 1,
             compare: true,
             extra_sets: Vec::new(),
@@ -10921,7 +10882,7 @@ mod tests {
             jobs: 1,
             dry: false,
             record: true,
-            kit: Kit::Sky130,
+            kit: Kit::SKY130,
             threads: 1,
             compare: false,
             extra_sets: Vec::new(),
@@ -11161,19 +11122,19 @@ mod tests {
     #[test]
     fn the_rtl_trace_flag_is_refused_for_another_variant() {
         let one = vec!["ibex.minimal".to_owned()];
-        check_rtl_trace(&rtl_options(Kit::Sky130, one.clone())).unwrap();
+        check_rtl_trace(&rtl_options(Kit::SKY130, one.clone())).unwrap();
         let e =
-            check_rtl_trace(&rtl_options(Kit::Sky130, vec!["cva6.default".into()])).unwrap_err();
+            check_rtl_trace(&rtl_options(Kit::SKY130, vec!["cva6.default".into()])).unwrap_err();
         assert!(e.to_string().contains("`ibex.minimal` only"), "{e}");
-        let e = check_rtl_trace(&rtl_options(Kit::Sky130, Vec::new())).unwrap_err();
+        let e = check_rtl_trace(&rtl_options(Kit::SKY130, Vec::new())).unwrap_err();
         assert!(e.to_string().contains("`ibex.minimal` only"), "{e}");
-        let e = check_rtl_trace(&rtl_options(Kit::Asap7, one.clone())).unwrap_err();
+        let e = check_rtl_trace(&rtl_options(Kit::ASAP7, one.clone())).unwrap_err();
         assert!(e.to_string().contains("sky130 only"), "{e}");
-        let mut o = rtl_options(Kit::Sky130, one.clone());
+        let mut o = rtl_options(Kit::SKY130, one.clone());
         o.record = true;
         let e = check_rtl_trace(&o).unwrap_err();
         assert!(e.to_string().contains("--record is refused"), "{e}");
-        let mut o = rtl_options(Kit::Sky130, one.clone());
+        let mut o = rtl_options(Kit::SKY130, one.clone());
         o.timing_steps = vec!["timing_gp".into()];
         let e = check_rtl_trace(&o).unwrap_err();
         assert!(e.to_string().contains("timing_cts"), "{e}");
@@ -11181,13 +11142,13 @@ mod tests {
             |o: &mut Options| o.flow = Flow::Orfs,
             |o: &mut Options| o.front = FrontMode::Front,
         ] {
-            let mut o = rtl_options(Kit::Sky130, one.clone());
+            let mut o = rtl_options(Kit::SKY130, one.clone());
             edit(&mut o);
             let e = check_rtl_trace(&o).unwrap_err();
             assert!(e.to_string().contains("whole flow of ours"), "{e}");
         }
         // Without the flag nothing is refused.
-        let mut o = rtl_options(Kit::Asap7, Vec::new());
+        let mut o = rtl_options(Kit::ASAP7, Vec::new());
         o.rtl_trace = None;
         check_rtl_trace(&o).unwrap();
     }
@@ -11195,14 +11156,14 @@ mod tests {
     #[test]
     fn missing_traces_are_found_before_any_work_and_name_the_command() {
         let root = Path::new("/nonexistent/root");
-        let mut o = rtl_options(Kit::Sky130, vec!["ibex.minimal".into()]);
+        let mut o = rtl_options(Kit::SKY130, vec!["ibex.minimal".into()]);
         let e = load_rtl_traces(&mut o, root).unwrap_err();
         assert!(
             e.to_string()
                 .contains("bench timing-correlate --design ibex.minimal --rtl-trace"),
             "{e}"
         );
-        let mut off = rtl_options(Kit::Sky130, vec!["ibex.minimal".into()]);
+        let mut off = rtl_options(Kit::SKY130, vec!["ibex.minimal".into()]);
         off.rtl_trace = None;
         load_rtl_traces(&mut off, root).unwrap();
         assert!(off.rtl_trace.is_none());
@@ -11212,12 +11173,12 @@ mod tests {
     fn the_default_order_is_placed_for_our_flow_on_sky130() {
         use BufferOrder::{Placed, Synthesis};
         let r = |f, k, s| resolve_order(None, f, k, s);
-        assert_eq!(r(Flow::Ours, Kit::Sky130, false), Placed);
-        assert_eq!(r(Flow::Ours, Kit::Asap7, false), Synthesis);
-        assert_eq!(r(Flow::Orfs, Kit::Sky130, false), Synthesis);
-        assert_eq!(r(Flow::Ours, Kit::Sky130, true), Synthesis);
+        assert_eq!(r(Flow::Ours, Kit::SKY130, false), Placed);
+        assert_eq!(r(Flow::Ours, Kit::ASAP7, false), Synthesis);
+        assert_eq!(r(Flow::Orfs, Kit::SKY130, false), Synthesis);
+        assert_eq!(r(Flow::Ours, Kit::SKY130, true), Synthesis);
         // A given order wins.
-        let g = resolve_order(Some(Synthesis), Flow::Ours, Kit::Sky130, false);
+        let g = resolve_order(Some(Synthesis), Flow::Ours, Kit::SKY130, false);
         assert_eq!(g, Synthesis);
     }
 
@@ -11232,7 +11193,7 @@ mod tests {
             jobs: 1,
             dry: true,
             record: false,
-            kit: Kit::Sky130,
+            kit: Kit::SKY130,
             threads: 1,
             compare: false,
             extra_sets: Vec::new(),

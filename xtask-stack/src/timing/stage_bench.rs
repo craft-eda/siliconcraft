@@ -983,7 +983,7 @@ pub(crate) fn run(root: &Path, mode: &Mode) -> Result<()> {
     };
     let wire = crate::place_eval::kit_wire(
         &std::fs::read_to_string(root.join("bench/reference/synth.toml"))?,
-        crate::pulp::kit::Kit::Sky130,
+        crate::pulp::kit::Kit::SKY130,
     )?;
     let nets = stage_nets::bench_nets();
     let work = root.join(WORK_DIR);
@@ -1149,7 +1149,7 @@ pub(crate) fn run(root: &Path, mode: &Mode) -> Result<()> {
 fn clock_trees(root: &Path, trees: &[(String, PathBuf)]) -> Result<()> {
     let wire = crate::place_eval::kit_wire(
         &std::fs::read_to_string(root.join("bench/reference/synth.toml"))?,
-        crate::pulp::kit::Kit::Sky130,
+        crate::pulp::kit::Kit::SKY130,
     )?;
     let work = root.join(WORK_DIR);
     let scratch = work.join("clock-scratch");

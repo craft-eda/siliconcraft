@@ -70,8 +70,9 @@ pub(super) fn check_options(o: &Options) -> Result<()> {
     if !o.front.measures() {
         return Ok(());
     }
+    // Stays code: the stored front periods (`pnr_relaxed_ps`, minima) are sky130 periods.
     if o.front == FrontMode::FrontAt {
-        if o.kit != Kit::Sky130 || o.compare {
+        if o.kit != Kit::SKY130 || o.compare {
             bail!("--front-at runs on sky130, and does not combine with the thread-count check");
         }
         if o.stop_after.is_some() {
@@ -87,7 +88,7 @@ pub(super) fn check_options(o: &Options) -> Result<()> {
     if o.compare {
         bail!("--front and --min-search do not combine with the thread-count check");
     }
-    if o.kit != Kit::Sky130 {
+    if o.kit != Kit::SKY130 {
         bail!(
             "--front and --min-search run on sky130: the periods of the table are sky130 periods"
         );
@@ -152,7 +153,7 @@ pub(crate) fn front_runs(variants: &[Variant], kit: Kit, o: &Options) -> Result<
             let mut periods = o.front_at.clone();
             if !o.arm.targets.is_empty() {
                 let base = v
-                    .period_ps(Kit::Sky130, None)?
+                    .period_ps(Kit::SKY130, None)?
                     .map(|p| p.ps)
                     .with_context(|| format!("{} has no sky130 period for --target-set", v.id))?;
                 periods.extend(o.arm.targets.iter().map(|t| t.target_ps(base)));
@@ -710,7 +711,7 @@ pub(super) fn context(kit: Kit, libertys: &[PathBuf]) -> Result<FrontCtx> {
                 lefs: lefs.iter().map(|l| pdir.join(l)).collect(),
                 libertys: libertys.to_vec(),
                 set_rc: pdir.join("setRC.tcl"),
-                time_unit_ns: kit.time_unit_ns(),
+                time_unit_ns: kit.time_unit_ns()?,
             },
         },
         outputs: front::liberty_files_outputs(libertys)?,
@@ -1510,7 +1511,7 @@ pub(super) mod tests {
             jobs: 1,
             dry: true,
             record: false,
-            kit: Kit::Sky130,
+            kit: Kit::SKY130,
             threads: 1,
             compare: false,
             extra_sets: Vec::new(),
@@ -1558,7 +1559,7 @@ pub(super) mod tests {
     #[test]
     fn front_runs_one_run_per_target_with_its_index_and_folder() {
         let o = options(FrontMode::Front);
-        let runs = front_runs(&[variant("a.x", 13000, Some(10000))], Kit::Sky130, &o).unwrap();
+        let runs = front_runs(&[variant("a.x", 13000, Some(10000))], Kit::SKY130, &o).unwrap();
         let ps: Vec<u64> = runs.iter().map(|r| r.period.ps).collect();
         assert_eq!(ps, [13000, 12000, 11000, 10000, 9000]);
         let idx: Vec<u8> = runs.iter().map(|r| r.index.unwrap()).collect();
@@ -1577,7 +1578,7 @@ pub(super) mod tests {
         // Never a thread folder.
         assert!(dirs.iter().all(|d| !d.contains("/t")));
         // A variant without a minimum period has no front.
-        let e = front_runs(&[variant("a.x", 13000, None)], Kit::Sky130, &o)
+        let e = front_runs(&[variant("a.x", 13000, None)], Kit::SKY130, &o)
             .unwrap_err()
             .to_string();
         assert!(e.starts_with("a.x has no sky130_min_ps"), "{e}");
@@ -1589,13 +1590,13 @@ pub(super) mod tests {
         o.flow = super::super::Flow::Orfs;
         let mut v = variant("a.x", 13000, Some(10000));
         // Our minimum is no stand-in for the ORFS one.
-        let e = front_runs(&[v.clone()], Kit::Sky130, &o)
+        let e = front_runs(&[v.clone()], Kit::SKY130, &o)
             .unwrap_err()
             .to_string();
         assert!(e.starts_with("a.x has no orfs_min_ps"), "{e}");
         v.orfs_min_ps = Some(11000);
         v.orfs_min_source = Some("orfs search".into());
-        let runs = front_runs(&[v], Kit::Sky130, &o).unwrap();
+        let runs = front_runs(&[v], Kit::SKY130, &o).unwrap();
         let ps: Vec<u64> = runs.iter().map(|r| r.period.ps).collect();
         assert_eq!(ps, [13000, 12334, 11667, 11000, 9900]);
     }
@@ -1604,7 +1605,7 @@ pub(super) mod tests {
     fn front_with_period_ps_is_refused() {
         let mut o = options(FrontMode::Front);
         o.period_ps = Some(9000);
-        let e = front_runs(&[variant("a.x", 13000, Some(10000))], Kit::Sky130, &o)
+        let e = front_runs(&[variant("a.x", 13000, Some(10000))], Kit::SKY130, &o)
             .unwrap_err()
             .to_string();
         assert!(e.contains("--period-ps is refused"), "{e}");
@@ -1620,7 +1621,7 @@ pub(super) mod tests {
         o.record = true;
         o.dry = false;
         assert_eq!(
-            front_runs(&[variant("a.x", 13000, Some(10000))], Kit::Sky130, &o)
+            front_runs(&[variant("a.x", 13000, Some(10000))], Kit::SKY130, &o)
                 .unwrap()
                 .len(),
             5
@@ -1637,7 +1638,7 @@ pub(super) mod tests {
     fn front_at_runs_at_the_given_targets_in_their_folders() {
         let o = at_options(&[5927, 5134]);
         // No minimum period and no relaxed period needed.
-        let runs = front_runs(&[variant("a.x", 0, None)], Kit::Sky130, &o).unwrap();
+        let runs = front_runs(&[variant("a.x", 0, None)], Kit::SKY130, &o).unwrap();
         let ps: Vec<u64> = runs.iter().map(|r| r.period.ps).collect();
         assert_eq!(ps, [5927, 5134]);
         let dirs: Vec<String> = runs.iter().map(|r| r.dir.display().to_string()).collect();
@@ -1648,7 +1649,7 @@ pub(super) mod tests {
             ..at_options(&[5927])
         };
         assert_eq!(
-            front_runs(&[variant("a.x", 0, None)], Kit::Sky130, &orfs)
+            front_runs(&[variant("a.x", 0, None)], Kit::SKY130, &orfs)
                 .unwrap()
                 .len(),
             1
@@ -1679,7 +1680,7 @@ pub(super) mod tests {
             );
         }
         let mut o = at_options(&[5000]);
-        o.kit = Kit::Asap7;
+        o.kit = Kit::ASAP7;
         assert!(msg(&o).contains("sky130"), "{}", msg(&o));
         assert!(msg(&at_options(&[])).contains("at least one period"));
         assert!(msg(&at_options(&[5000, 0])).contains("0 ps"));
@@ -1695,7 +1696,7 @@ pub(super) mod tests {
         o.margin = crate::pulp::pnr::Margin::AllOut;
         assert!(check_options(&o).is_ok());
         // Only the setup margin knob changes: the period and the constraint text stay.
-        let runs = front_runs(&[variant("a.x", 0, None)], Kit::Sky130, &o).unwrap();
+        let runs = front_runs(&[variant("a.x", 0, None)], Kit::SKY130, &o).unwrap();
         assert_eq!(runs[0].period.ps, 5000);
         // 4.5 percent of the period, rounded: the same share on every design.
         assert_eq!(all_out_margin_ps(5000), 225);
@@ -1742,7 +1743,7 @@ pub(super) mod tests {
     #[test]
     fn a_front_at_sweep_is_not_read_as_a_front() {
         // Its rows have no front index and its target is its own folder.
-        let t = |f| super::super::target_for(Flow::Ours, Kit::Sky130, f);
+        let t = |f| super::super::target_for(Flow::Ours, Kit::SKY130, f);
         assert_ne!(t(FrontMode::FrontAt), t(FrontMode::Front));
         let o = Options {
             flow: Flow::Orfs,
@@ -1750,7 +1751,7 @@ pub(super) mod tests {
         };
         assert_ne!(
             super::super::target_for(o.flow, o.kit, FrontMode::FrontAt),
-            super::super::target_for(Flow::Orfs, Kit::Sky130, FrontMode::Front)
+            super::super::target_for(Flow::Orfs, Kit::SKY130, FrontMode::Front)
         );
         let tmp = tempfile::tempdir().unwrap();
         let mut r = crate::pulp::pnr::tests::empty_row();
@@ -2048,7 +2049,7 @@ pub(super) mod tests {
     #[test]
     fn front_and_search_runs_have_targets_of_their_own() {
         use crate::pulp::pnr::{Flow, target_for};
-        let k = Kit::Sky130;
+        let k = Kit::SKY130;
         assert_eq!(target_for(Flow::Ours, k, FrontMode::Off), "sc-pnr-sky130");
         assert_eq!(
             target_for(Flow::Ours, k, FrontMode::Front),
@@ -2064,7 +2065,7 @@ pub(super) mod tests {
             "orfs-front-sky130"
         );
         assert_eq!(
-            target_for(Flow::Orfs, Kit::Asap7, FrontMode::MinSearch),
+            target_for(Flow::Orfs, Kit::ASAP7, FrontMode::MinSearch),
             "orfs-front-asap7"
         );
     }

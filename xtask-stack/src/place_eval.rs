@@ -37,7 +37,7 @@ use sha2::{Digest as _, Sha256};
 pub(crate) mod route;
 
 use crate::pulp::kit::{Kit, WireRcRow};
-use crate::ref_synth::{CONFIG, Config};
+use crate::ref_synth::CONFIG;
 use crate::synth_area::{LibCells, liberty_files_cells};
 
 /// The version of the result file.
@@ -299,26 +299,8 @@ impl WireRc {
 /// The wire estimate of the kit in `bench/reference/synth.toml` (`wire_signal`, `wire_clock`);
 /// a kit without both is an error.
 pub(crate) fn kit_wire(config_text: &str, kit: Kit) -> Result<WireRc> {
-    let (signal, clock) = match kit {
-        Kit::Sky130 => {
-            let cfg: Config =
-                toml::from_str(config_text).with_context(|| format!("bad {CONFIG}"))?;
-            let lib = cfg
-                .library
-                .get("sky130_hd")
-                .with_context(|| format!("{CONFIG}: no library `sky130_hd`"))?;
-            (lib.wire_signal, lib.wire_clock)
-        }
-        Kit::Asap7 | Kit::Asap7Mvt => {
-            let e = crate::pulp::kit::entry(config_text, "asap7")?;
-            (e.wire_signal, e.wire_clock)
-        }
-    };
-    let name = match kit {
-        Kit::Sky130 => "library `sky130_hd`",
-        Kit::Asap7 | Kit::Asap7Mvt => "kit `asap7`",
-    };
-    WireRc::of(name, signal, clock)
+    let d = crate::pulp::kit::data(config_text, kit)?;
+    WireRc::of(&d.what(), d.wire_signal, d.wire_clock)
 }
 
 /// The wire estimate of the corpus flow on `kit`: the rows `flow_wire_signal` and
@@ -328,21 +310,8 @@ pub(crate) fn kit_wire(config_text: &str, kit: Kit) -> Result<WireRc> {
 /// with the reference tools use [`kit_wire`], so both timers see the platform RC.
 pub(crate) fn flow_wire(config_text: &str, kit: Kit) -> Result<WireRc> {
     let platform = kit_wire(config_text, kit)?;
-    let (flow_signal, flow_clock) = match kit {
-        Kit::Sky130 => {
-            let cfg: Config =
-                toml::from_str(config_text).with_context(|| format!("bad {CONFIG}"))?;
-            let lib = cfg
-                .library
-                .get("sky130_hd")
-                .with_context(|| format!("{CONFIG}: no library `sky130_hd`"))?;
-            (lib.flow_wire_signal, lib.flow_wire_clock)
-        }
-        Kit::Asap7 | Kit::Asap7Mvt => (
-            crate::pulp::kit::entry(config_text, "asap7")?.flow_wire_signal,
-            None,
-        ),
-    };
+    let d = crate::pulp::kit::data(config_text, kit)?;
+    let (flow_signal, flow_clock) = (d.flow_wire_signal, d.flow_wire_clock);
     let (signal, by_table) = match flow_signal {
         Some(r) => (
             WireRcRow {
@@ -1954,19 +1923,11 @@ struct OpenroadFiles {
 
 /// The platform folder and its `TECH_LEF` and `SC_LEF`, relative to it.
 pub(crate) fn platform_files(kit: Kit) -> (&'static str, [&'static str; 2]) {
-    match kit {
-        Kit::Sky130 => (
-            "sky130hd",
-            ["lef/sky130_fd_sc_hd.tlef", "lef/sky130_fd_sc_hd_merged.lef"],
-        ),
-        Kit::Asap7 | Kit::Asap7Mvt => (
-            "asap7",
-            [
-                "lef/asap7_tech_1x_201209.lef",
-                "lef/asap7sc7p5t_28_R_1x_220121a.lef",
-            ],
-        ),
-    }
+    let f = kit.facts();
+    (
+        &f.platform,
+        [&f.platform_tech_lef, &f.platform_cell_lef].map(String::as_str),
+    )
 }
 
 /// What the `OpenROAD` check needs: with a routing grid, the platform folder and its routing
@@ -2096,7 +2057,7 @@ fn score_openroad(
             crate::ref_pnr::tail(&log, 40)
         );
     }
-    let mut s = parse_openroad(&text, kit.time_unit_ns())?;
+    let mut s = parse_openroad(&text, kit.time_unit_ns()?)?;
     s.wall_s = m.wall_s;
     s.cpu_s = m.cpu_s;
     s.max_rss_mib = m.max_rss_kib / 1024;
@@ -2175,7 +2136,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         let set_rc = dir.join("setRC.tcl");
         let text = std::fs::read_to_string(&set_rc)
             .with_context(|| format!("cannot read {}", set_rc.display()))?;
-        check_wire(&wire, &platform_wire_rc(&text, o.kit.cap_unit_pf())?)
+        check_wire(&wire, &platform_wire_rc(&text, o.kit.cap_unit_pf()?)?)
             .with_context(|| set_rc.display().to_string())?;
         let version = crate::ref_pnr::tool_version(&bin, "-version")?;
         let route = match &route {
@@ -2235,10 +2196,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let buffers = buffer_cells(&kit.libertys)?;
     let exe = std::env::current_exe().context("the xtask binary")?;
     let stamp = now_stamp();
-    let kit_name = match o.kit {
-        Kit::Sky130 => "sky130",
-        Kit::Asap7 | Kit::Asap7Mvt => "asap7",
-    };
+    let kit_name = o.kit.technology();
     let work_root = root.join("out/place-eval").join(&stamp);
     let load_start = crate::pulp::host::load_average();
     match &route {
@@ -2516,12 +2474,12 @@ dont_use = []
     /// The RC comes from the kit entry; a kit without it is an error, never a default.
     #[test]
     fn the_wire_rc_is_the_kit_data() {
-        let w = kit_wire(CONFIG_TEXT, Kit::Sky130).unwrap();
+        let w = kit_wire(CONFIG_TEXT, Kit::SKY130).unwrap();
         assert_eq!(w.signal.resistance_kohm_per_um, 1.0e-3);
         assert_eq!(w.signal.capacitance_ff_per_um, 0.17);
         assert_eq!(w.clock.resistance_kohm_per_um, 2.0e-4);
         assert_eq!(w.clock.capacitance_ff_per_um, 0.21);
-        let e = kit_wire(CONFIG_TEXT, Kit::Asap7).unwrap_err().to_string();
+        let e = kit_wire(CONFIG_TEXT, Kit::ASAP7).unwrap_err().to_string();
         assert!(e.contains("kit `asap7` has no `wire_signal`"), "{e}");
     }
 
@@ -2533,8 +2491,8 @@ dont_use = []
             "wire_clock =",
             "flow_wire_signal = { resistance_kohm_per_um = 1.0e-3, capacitance_ff_per_um = 0.25 }\nwire_clock =",
         );
-        let platform = kit_wire(&text, Kit::Sky130).unwrap();
-        let flow = flow_wire(&text, Kit::Sky130).unwrap();
+        let platform = kit_wire(&text, Kit::SKY130).unwrap();
+        let flow = flow_wire(&text, Kit::SKY130).unwrap();
         assert_eq!(platform.signal.capacitance_ff_per_um, 0.17);
         assert_eq!(flow.signal.capacitance_ff_per_um, 0.25);
         assert!(!flow.signal_c_by_table);
@@ -2543,7 +2501,7 @@ dont_use = []
             "wire_clock =",
             "flow_wire_signal = { resistance_kohm_per_um = 1.0e-3 }\nwire_clock =",
         );
-        let flow = flow_wire(&text, Kit::Sky130).unwrap();
+        let flow = flow_wire(&text, Kit::SKY130).unwrap();
         assert!(flow.signal_c_by_table);
         assert_eq!(flow.signal.resistance_kohm_per_um, 1.0e-3);
         let names: Vec<&str> = flow.knobs().iter().map(|k| k.0).collect();
@@ -2556,8 +2514,8 @@ dont_use = []
             ]
         );
         assert_eq!(flow.clock, platform.clock);
-        let none = flow_wire(CONFIG_TEXT, Kit::Sky130).unwrap();
-        assert_eq!(none, kit_wire(CONFIG_TEXT, Kit::Sky130).unwrap());
+        let none = flow_wire(CONFIG_TEXT, Kit::SKY130).unwrap();
+        assert_eq!(none, kit_wire(CONFIG_TEXT, Kit::SKY130).unwrap());
     }
 
     /// The signal capacitance of the corpus flow is the table of the kit (no capacitance knob),
@@ -2565,8 +2523,8 @@ dont_use = []
     #[test]
     fn the_repository_flow_wire_is_the_calibrated_one() {
         let text = std::fs::read_to_string(crate::workspace_root().join(CONFIG)).unwrap();
-        let platform = kit_wire(&text, Kit::Sky130).unwrap();
-        let flow = flow_wire(&text, Kit::Sky130).unwrap();
+        let platform = kit_wire(&text, Kit::SKY130).unwrap();
+        let flow = flow_wire(&text, Kit::SKY130).unwrap();
         assert!(flow.signal_c_by_table);
         assert!(
             flow.knobs()
@@ -2585,8 +2543,8 @@ dont_use = []
         // ASAP7 the same: the resistance and the clock row of the platform, the capacitance
         // of signal wires from the table of the kit.
         let (platform, flow) = (
-            kit_wire(&text, Kit::Asap7).unwrap(),
-            flow_wire(&text, Kit::Asap7).unwrap(),
+            kit_wire(&text, Kit::ASAP7).unwrap(),
+            flow_wire(&text, Kit::ASAP7).unwrap(),
         );
         assert!(flow.signal_c_by_table && !platform.signal_c_by_table);
         assert_eq!(
@@ -2605,7 +2563,7 @@ dont_use = []
     #[test]
     fn the_repository_wire_rc_is_the_platform_rc() {
         let text = std::fs::read_to_string(crate::workspace_root().join(CONFIG)).unwrap();
-        let sky = kit_wire(&text, Kit::Sky130).unwrap();
+        let sky = kit_wire(&text, Kit::SKY130).unwrap();
         let sky130_set_rc = "set_layer_rc -layer li1 -capacitance 1.499e-04 -resistance 7.176e-02\n\
             set_layer_rc -layer met1 -capacitance 1.72375E-04 -resistance 1.20565E-03\n\
             set_layer_rc -layer met2 -capacitance 1.36233E-04 -resistance 1.22132E-03\n\
@@ -2613,7 +2571,7 @@ dont_use = []
             set_wire_rc -signal -layer met1\n\
             set_wire_rc -clock -layer met3\n";
         check_wire(&sky, &platform_wire_rc(sky130_set_rc, 1.0).unwrap()).unwrap();
-        let asap7 = kit_wire(&text, Kit::Asap7).unwrap();
+        let asap7 = kit_wire(&text, Kit::ASAP7).unwrap();
         let asap7_set_rc = "set_wire_rc -signal -resistance 2.65684E-02 -capacitance 1.65790E-01\n\
             set_wire_rc -clock -resistance 2.14161E-02 -capacitance 1.45426E-01\n";
         check_wire(&asap7, &platform_wire_rc(asap7_set_rc, 0.001).unwrap()).unwrap();
@@ -3024,7 +2982,7 @@ dont_use = []
             load_average_start: "1.0 1.0 1.0".into(),
             load_average_end: "1.0 1.0 1.0".into(),
             openroad: Some("6556255".into()),
-            route_grid: route_grid(Kit::Sky130),
+            route_grid: route_grid(Kit::SKY130),
             tolerances: TOLERANCES
                 .iter()
                 .map(|(m, t)| ((*m).to_owned(), *t))
@@ -3105,12 +3063,12 @@ dont_use = []
     /// wirelength, with the tile and layers of the kit and the map file; asap7 has none.
     #[test]
     fn the_flow_measures_congestion_on_the_routing_grid() {
-        let r = route_grid(Kit::Sky130).unwrap();
+        let r = route_grid(Kit::SKY130).unwrap();
         assert_eq!(
             (r.tile_um, r.min_layer.as_str(), r.max_layer.as_str()),
             (6.9, "met1", "met5")
         );
-        assert!(route_grid(Kit::Asap7).is_some());
+        assert!(route_grid(Kit::ASAP7).is_some());
         let t = flow_text(
             &[PathBuf::from("/l/hd.sclib")],
             Path::new("/d/placed.def"),

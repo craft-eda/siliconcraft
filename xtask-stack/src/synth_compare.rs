@@ -423,7 +423,7 @@ fn ours_options(
         to: None,
         profile: None,
         equiv,
-        kit: Kit::Sky130,
+        kit: Kit::SKY130,
         buffering: o.buffering,
         threads: o.threads,
         extra_sets: o.sets.clone(),
@@ -459,11 +459,11 @@ pub(crate) fn eval_sdc(sdc: &str, driving_cell: &str, load_ff: f64, kit: Kit) ->
         driving_pin: DRIVING_PIN.to_owned(),
         input_pin: String::new(),
         fanout: 0,
-        load: load_ff * 0.001 / kit.cap_unit_pf(),
+        load: load_ff * 0.001 / kit.cap_unit_pf()?,
     };
     let units = SdcUnits {
-        time_ns: kit.time_unit_ns(),
-        cap_pf: kit.cap_unit_pf(),
+        time_ns: kit.time_unit_ns()?,
+        cap_pf: kit.cap_unit_pf()?,
         reference: Some(&reference),
     };
     timing::timed_text(sdc, timing::CLOCK_PERIOD, &units)
@@ -1099,8 +1099,8 @@ fn orfs_sdc_of(
 ) -> Result<String> {
     let file = kit_sdc_file(root, pkg, v)?;
     crate::pulp::timing::kit_sdc(
-        &crate::pulp::sdc_overlay::package_sdc(&file, &v.id, Kit::Sky130)?,
-        &buffering.sdc_units(Kit::Sky130),
+        &crate::pulp::sdc_overlay::package_sdc(&file, &v.id, Kit::SKY130)?,
+        &buffering.sdc_units(Kit::SKY130)?,
         Some(target_ps),
     )
 }
@@ -1310,10 +1310,10 @@ fn judge_sdc_text(
 ) -> Result<String> {
     let file = kit_sdc_file(root, pkg, v)?;
     eval_sdc(
-        &crate::pulp::sdc_overlay::package_sdc(&file, &v.id, Kit::Sky130)?,
+        &crate::pulp::sdc_overlay::package_sdc(&file, &v.id, Kit::SKY130)?,
         driving_cell,
         load_ff,
-        Kit::Sky130,
+        Kit::SKY130,
     )
 }
 
@@ -1330,7 +1330,7 @@ fn judge_of<'a>(
     let mut view = None;
     let data = crate::pulp::macros::MacroData::builtin()?;
     if data.has_views(&v.id) {
-        let views = data.views(&v.id, Kit::Sky130, &env.sc, &dir.join("views"))?;
+        let views = data.views(&v.id, Kit::SKY130, &env.sc, &dir.join("views"))?;
         let names: Vec<&String> = views.files.keys().collect();
         if let [n] = names.as_slice() {
             view = Some((*n).clone());
@@ -1440,7 +1440,7 @@ fn design_row(env: &Env, id: &str) -> Result<Row> {
         .find(|v| v.id == id)
         .with_context(|| format!("{MANIFEST}: no variant `{id}`"))?;
     let period = v
-        .period_ps(Kit::Sky130, None)?
+        .period_ps(Kit::SKY130, None)?
         .with_context(|| format!("{id}: no sky130 period"))?;
     let design = env
         .cfg
@@ -1621,7 +1621,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
     }
     let manifest = Manifest::parse(&read(&root.join(MANIFEST))?)?;
     let sc = crate::ref_designs::sc_binary(root)?;
-    let kit = crate::pulp::kit::prepare(root, Kit::Sky130, &sc)?;
+    let kit = crate::pulp::kit::prepare(root, Kit::SKY130, &sc)?;
     let yosys = crate::reference::binary("Yosys", "SC_YOSYS", "bin/yosys")?;
     let opensta = crate::reference::binary("OpenSTA", "SC_OPENSTA", "bin/sta")?;
     let hd = crate::ref_synth::env_dir("SC_SKY130_HD")?;
@@ -2152,7 +2152,7 @@ mod tests {
                    set_input_delay 100 -clock clk [get_ports a]\n\
                    set_driving_cell -lib_cell INVx1_ASAP7_75t_R -pin Y [get_ports a]\n\
                    set_load 1.0 [all_outputs]\n";
-        let t = eval_sdc(sdc, "sky130_fd_sc_hd__buf_2", 10.0, Kit::Sky130).unwrap();
+        let t = eval_sdc(sdc, "sky130_fd_sc_hd__buf_2", 10.0, Kit::SKY130).unwrap();
         assert!(t.contains("-lib_cell sky130_fd_sc_hd__buf_2 -pin X"), "{t}");
         // 10 fF in the pF of the library.
         assert!(t.contains("set_load 0.01 [all_outputs]"), "{t}");
@@ -2165,11 +2165,11 @@ mod tests {
             "create_clock -period 1 [get_ports c]\n",
             "sky130_fd_sc_hd__buf_2",
             10.0,
-            Kit::Sky130,
+            Kit::SKY130,
         )
         .unwrap_err();
         assert!(e.to_string().contains("no set_driving_cell"), "{e}");
-        let e = eval_sdc(sdc, "sky130_fd_sc_hd__inv_2", 10.0, Kit::Sky130).unwrap_err();
+        let e = eval_sdc(sdc, "sky130_fd_sc_hd__inv_2", 10.0, Kit::SKY130).unwrap_err();
         assert!(e.to_string().contains("not a plain buffer"), "{e}");
     }
 

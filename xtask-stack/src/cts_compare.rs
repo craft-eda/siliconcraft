@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::pulp::kit::{CtsKit, Kit};
+use crate::pulp::kit::{CtsKit, CtsReference, Kit};
 use crate::pulp::proctree::Measured;
 
 /// The version of the result file.
@@ -830,10 +830,7 @@ pub fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let limits = (timeout_s, mem_cap_gib);
     let config_text = std::fs::read_to_string(root.join(crate::ref_synth::CONFIG))
         .with_context(|| crate::ref_synth::CONFIG.to_owned())?;
-    let kit_name = match o.kit {
-        Kit::Sky130 => "sky130",
-        Kit::Asap7 | Kit::Asap7Mvt => "asap7",
-    };
+    let kit_name = o.kit.technology();
     let cts = crate::pulp::kit::cts_kit(&config_text, o.kit)?
         .with_context(|| format!("kit `{kit_name}` has no clock tree data (`cts_cells`)"))?;
     let sc = crate::ref_designs::sc_binary(root)?;
@@ -870,15 +867,15 @@ pub fn run(root: &Path, o: &Options) -> Result<PathBuf> {
                     .collect(),
                 libertys: kit.libertys.clone(),
                 set_rc: dir.join("setRC.tcl"),
-                time_unit_ns: o.kit.time_unit_ns(),
+                time_unit_ns: o.kit.time_unit_ns()?,
             }),
             Some(version),
         )
     };
     let knobs = knobs_text(&cts, &o.set)?;
-    let or_tree = match o.kit {
-        Kit::Sky130 => OrTree::SameCells(&cts.cells),
-        Kit::Asap7 | Kit::Asap7Mvt => OrTree::Inferred {
+    let or_tree = match o.kit.facts().cts_reference {
+        CtsReference::SameCells => OrTree::SameCells(&cts.cells),
+        CtsReference::Inferred => OrTree::Inferred {
             dont_use: &kit.dont_use,
         },
     };

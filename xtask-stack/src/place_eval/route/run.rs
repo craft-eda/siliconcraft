@@ -647,7 +647,7 @@ pub(crate) fn run_levels(
         estimate: super::parse_tile_map(&read(&d1, ESTIMATE_MAP)?)?,
         global,
         dbu_per_um,
-        site_um2: super::site_um2(kit),
+        site_um2: kit.site_um2(),
         viol0,
         viol_n,
         insts,

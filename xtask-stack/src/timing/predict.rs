@@ -519,7 +519,7 @@ pub(crate) fn timer_error_line(root: &Path, rec: &Record) -> String {
     let measured = measured_timer_error(rec);
     let kit = std::fs::read_to_string(root.join("bench/reference/synth.toml"))
         .map_err(anyhow::Error::from)
-        .and_then(|t| crate::pulp::kit::datapath_timer_error_ps(&t, crate::pulp::kit::Kit::Sky130));
+        .and_then(|t| crate::pulp::kit::datapath_timer_error_ps(&t, crate::pulp::kit::Kit::SKY130));
     match (kit, measured) {
         (Ok(k), Some(m)) if (k - m).abs() <= 0.5 => {
             format!("datapath.timer_error: the kit value {k} ps is the measured {m:.1} ps")
@@ -1301,7 +1301,7 @@ pub(crate) fn run(root: &Path, mode: &Mode) -> Result<()> {
 /// `bench corpus pnr` at a time.
 fn start_run(root: &Path, design: &str, ps: u64, threads: usize) -> Result<PathBuf> {
     use crate::pulp::pnr::{Flow, FrontMode, Margin, Options};
-    let kit = crate::pulp::kit::Kit::Sky130;
+    let kit = crate::pulp::kit::Kit::SKY130;
     crate::pulp::pnr::run(
         root,
         &Options {

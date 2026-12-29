@@ -444,15 +444,7 @@ pub fn build_sclib_of(
 /// # Errors
 /// The config does not parse or has no library `sky130_hd`.
 pub fn via_rc_args(config_text: &str) -> Result<Vec<String>> {
-    let cfg: Config = toml::from_str(config_text).with_context(|| format!("bad {CONFIG}"))?;
-    let lib = cfg
-        .library
-        .get("sky130_hd")
-        .with_context(|| format!("{CONFIG}: no library `sky130_hd`"))?;
-    if lib.via_rc.is_empty() {
-        return Ok(Vec::new());
-    }
-    Ok(vec!["--via-rc".into(), serde_json::to_string(&lib.via_rc)?])
+    crate::pulp::kit::rc_args(config_text, crate::pulp::kit::Kit::SKY130)
 }
 
 /// The technology LEF and the merged cell LEF of the sky130hd platform of the pinned ORFS
@@ -465,8 +457,9 @@ pub fn sky130_lefs() -> Result<(PathBuf, PathBuf)> {
     let orfs = std::env::var_os("SC_ORFS")
         .map(PathBuf::from)
         .context("SC_ORFS is not set (run inside `nix develop .#synth`)")?;
+    // Stays code: `build_sclib` is the sky130 library of the pinned designs.
     let (platform, [tech, cells]) =
-        crate::place_eval::platform_files(crate::pulp::kit::Kit::Sky130);
+        crate::place_eval::platform_files(crate::pulp::kit::Kit::SKY130);
     let dir = orfs.join("flow/platforms").join(platform);
     let (tech, cells) = (dir.join(tech), dir.join(cells));
     for f in [&tech, &cells] {

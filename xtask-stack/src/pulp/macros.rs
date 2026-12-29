@@ -247,7 +247,7 @@ impl MacroData {
         kit: Kit,
         root: &Path,
     ) -> Result<Option<HandFloorplan>> {
-        let name = kit_name(kit);
+        let name = kit.technology();
         let Some(f) = self
             .variant
             .iter()
@@ -304,7 +304,7 @@ impl MacroData {
     }
 
     fn views_in(&self, id: &str, kit: Kit, sc: Option<&Path>, dir: &Path) -> Result<VariantViews> {
-        let name = kit_name(kit);
+        let name = kit.technology();
         let v = self
             .variant
             .iter()
@@ -316,14 +316,10 @@ impl MacroData {
             .find(|k| k.name == name)
             .with_context(|| format!("{MACROS}: kit `{name}` has no view generator profile"))?;
         let profile = Profile::named(&k.profile)?;
-        let kit_dir = match kit {
-            Kit::Sky130 => {
-                PathBuf::from(std::env::var_os("SC_ORFS").context("SC_ORFS is not set")?)
-            }
-            Kit::Asap7 | Kit::Asap7Mvt => {
-                PathBuf::from(std::env::var_os("SC_ASAP7").context("SC_ASAP7 is not set")?)
-            }
-        };
+        let lef_env = &kit.facts().lef_env;
+        let kit_dir = PathBuf::from(
+            std::env::var_os(lef_env).with_context(|| format!("{lef_env} is not set"))?,
+        );
         let tlef = kit_dir.join(&k.tech_lef);
         let config =
             std::fs::read_to_string(crate::workspace_root().join(crate::ref_synth::CONFIG))?;
@@ -447,14 +443,6 @@ pub(crate) fn check_kits(kits: &[KitMacros], file: &str) -> Result<()> {
     Ok(())
 }
 
-/// The name of a kit in the data, as `--kit` names it.
-pub(crate) fn kit_name(kit: Kit) -> &'static str {
-    match kit {
-        Kit::Sky130 => "sky130",
-        Kit::Asap7 | Kit::Asap7Mvt => "asap7",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -490,7 +478,7 @@ view = { name = "v4", words = 4, bits = 8, ports = "1rw", write_mask = 0 }
     fn cva6_default_on_sky130_has_a_hand_floorplan() {
         let d = MacroData::builtin().unwrap();
         let h = d
-            .hand_floorplan("cva6.default", Kit::Sky130, &repo_root())
+            .hand_floorplan("cva6.default", Kit::SKY130, &repo_root())
             .unwrap()
             .expect("cva6.default sky130");
         assert_eq!(h.die_um, [4553.54, 5203.36]);
@@ -515,9 +503,9 @@ view = { name = "v4", words = 4, bits = 8, ports = "1rw", write_mask = 0 }
             assert_eq!(k["place.global.target_density"].as_float(), Some(0.35));
         }
         for (id, kit) in [
-            ("cva6.default", Kit::Asap7),
-            ("cva6.narrow", Kit::Sky130),
-            ("no.such", Kit::Sky130),
+            ("cva6.default", Kit::ASAP7),
+            ("cva6.narrow", Kit::SKY130),
+            ("no.such", Kit::SKY130),
         ] {
             assert_eq!(
                 d.hand_floorplan(id, kit, &repo_root()).unwrap(),
@@ -532,7 +520,7 @@ view = { name = "v4", words = 4, bits = 8, ports = "1rw", write_mask = 0 }
     fn a_missing_floorplan_def_is_an_error() {
         let d = MacroData::builtin().unwrap();
         let err = d
-            .hand_floorplan("cva6.default", Kit::Sky130, Path::new("/no/such/root"))
+            .hand_floorplan("cva6.default", Kit::SKY130, Path::new("/no/such/root"))
             .unwrap_err()
             .to_string();
         assert!(err.contains("cva6.default"), "{err}");

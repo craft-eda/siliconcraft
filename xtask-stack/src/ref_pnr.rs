@@ -38,17 +38,9 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
+use crate::pulp::kit::Kit;
 use crate::pulp::pnr::FloorplanRecord;
 use crate::ref_synth::{CONFIG, Config};
-
-/// The technology kit. Every pinned design (`--design`) is sky130.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
-pub enum Kit {
-    /// `sky130_fd_sc_hd`, TT 025C 1v80 (`SC_SKY130_HD`); ORFS platform `sky130hd`.
-    Sky130,
-    /// asap7sc7p5t RVT TT NLDM (`SC_ASAP7`); ORFS platform `asap7`.
-    Asap7,
-}
 
 /// The command line of `bench ref-pnr`.
 pub struct Options {
@@ -120,29 +112,11 @@ struct Setting<T> {
 }
 
 impl Kit {
-    fn name(self) -> &'static str {
-        match self {
-            Kit::Sky130 => "sky130",
-            Kit::Asap7 => "asap7",
-        }
-    }
-
-    /// The ORFS platform of the kit.
-    fn platform(self) -> &'static str {
-        match self {
-            Kit::Sky130 => "sky130hd",
-            Kit::Asap7 => "asap7",
-        }
-    }
-
     /// `CORNER` of the ORFS platform, the corner of the kit's Liberty files (TT), for the
     /// platforms that select one. The `asap7` platform defaults to `BC`; `sky130hd` has one
     /// Liberty file and no `CORNER`.
     fn corner(self) -> Option<&'static str> {
-        match self {
-            Kit::Sky130 => None,
-            Kit::Asap7 => Some("TC"),
-        }
+        self.facts().platform_corner.as_deref()
     }
 }
 
@@ -250,7 +224,7 @@ fn variant_job(root: &Path, id: &str, kit: Kit, run_dir: Option<&Path>) -> Resul
         .iter()
         .find(|v| v.id == id)
         .with_context(|| format!("unknown corpus variant `{id}`"))?;
-    let kit_name = kit.name();
+    let kit_name = kit.id();
     let dir = match run_dir {
         Some(d) => d.to_path_buf(),
         None => latest_variant_dir(&root.join("out/corpus"), &format!("sc-pnr-{kit_name}"), id)?,
@@ -324,66 +298,53 @@ fn pinned_job(root: &Path, name: &str) -> Result<Job> {
     })
 }
 
-/// The sky130 library entry of `bench/reference/synth.toml`, with its row site and I/O layer.
-fn sky130_files(root: &Path) -> Result<KitFiles> {
-    let hd = std::env::var_os("SC_SKY130_HD")
-        .map(PathBuf::from)
-        .context("SC_SKY130_HD is not set (run inside `nix develop .#ref`)")?;
+/// The files and layers of `kit` for the reference flow, from its entry in
+/// `bench/reference/synth.toml`.
+fn kit_files(root: &Path, kit: Kit) -> Result<KitFiles> {
+    let f = kit.facts();
     let text = std::fs::read_to_string(root.join(CONFIG)).with_context(|| CONFIG.to_owned())?;
-    let cfg: Config = toml::from_str(&text).with_context(|| format!("bad {CONFIG}"))?;
-    let lib = cfg
-        .library
-        .get("sky130_hd")
-        .with_context(|| format!("{CONFIG}: no library `sky130_hd`"))?;
-    let site = lib
+    let d = crate::pulp::kit::data(&text, kit)?;
+    let site = d
         .site
         .clone()
-        .with_context(|| format!("{CONFIG}: library `sky130_hd` has no `site`"))?;
-    let io = crate::pulp::kit::IoLayers::of(
-        "sky130_hd",
-        &lib.io_layers_horizontal,
-        &lib.io_layers_vertical,
-    )?;
-    // The placed DEF of `bench corpus pnr` has the tap cells of the kit, which the netlist does
-    // not name, and the single-cell LEF of a tap cell is version 5.5 with a `WELLTAP` class (5.6
-    // syntax), which the LEF reader refuses. So the platform's LEF files, the ones ORFS reads,
-    // serve: the technology LEF and the merged cell LEF.
-    let orfs = std::env::var_os("SC_ORFS")
-        .map(PathBuf::from)
-        .context("SC_ORFS is not set (run inside `nix develop .#ref`)")?;
-    let platform = orfs.join("flow/platforms/sky130hd/lef");
-    let tech_lef = platform.join("sky130_fd_sc_hd.tlef");
-    let cell_lefs = vec![platform.join("sky130_fd_sc_hd_merged.lef")];
-    let pin_layers = (io.horizontal, io.vertical);
-    Ok(KitFiles {
-        pin_layers,
-        tech_lef,
-        cell_lefs,
-        libertys: vec![hd.join(&lib.liberty)],
-        site,
-    })
-}
-
-/// The ASAP7 kit entry of `bench/reference/synth.toml` (`[kit.asap7]`).
-fn asap7_files(root: &Path) -> Result<KitFiles> {
-    let dir = std::env::var_os("SC_ASAP7")
-        .map(PathBuf::from)
-        .context("SC_ASAP7 is not set (run inside `nix develop .#ref`)")?;
-    let text = std::fs::read_to_string(root.join(CONFIG)).with_context(|| CONFIG.to_owned())?;
-    let e = crate::pulp::kit::entry(&text, "asap7")?;
-    let site = e
-        .site
-        .clone()
-        .with_context(|| format!("{CONFIG}: kit `asap7` has no `site`"))?;
+        .with_context(|| format!("{CONFIG}: {} has no `site`", d.what()))?;
     let io =
-        crate::pulp::kit::IoLayers::of("asap7", &e.io_layers_horizontal, &e.io_layers_vertical)?;
-    let tech_lef = dir.join(&e.tech_lef);
+        crate::pulp::kit::IoLayers::of(&d.label, &d.io_layers_horizontal, &d.io_layers_vertical)?;
     let pin_layers = (io.horizontal, io.vertical);
+    let hint = |v: &str| format!("{v} is not set (run inside `nix develop .#ref`)");
+    let dir = |v: &str| {
+        std::env::var_os(v)
+            .map(PathBuf::from)
+            .with_context(|| hint(v))
+    };
+    let libs = dir(&f.liberty_env)?;
+    if let Some(name) = &f.library {
+        // The placed DEF of `bench corpus pnr` has the tap cells of the kit, which the netlist
+        // does not name, and the single-cell LEF of a tap cell is version 5.5 with a `WELLTAP`
+        // class (5.6 syntax), which the LEF reader refuses. So the platform's LEF files, the
+        // ones ORFS reads, serve: the technology LEF and the merged cell LEF.
+        let cfg: Config = toml::from_str(&text).with_context(|| format!("bad {CONFIG}"))?;
+        let lib = cfg
+            .library
+            .get(name)
+            .with_context(|| format!("{CONFIG}: no library `{name}`"))?;
+        let orfs = dir("SC_ORFS")?;
+        let platform = orfs.join("flow/platforms").join(&f.platform);
+        return Ok(KitFiles {
+            pin_layers,
+            tech_lef: platform.join(&f.platform_tech_lef),
+            cell_lefs: vec![platform.join(&f.platform_cell_lef)],
+            libertys: vec![libs.join(&lib.liberty)],
+            site,
+        });
+    }
+    let lefs = dir(&f.lef_env)?;
+    let e = crate::pulp::kit::entry(&text, kit.entry_name())?;
     Ok(KitFiles {
         pin_layers,
-        tech_lef,
-        cell_lefs: e.cell_lefs.iter().map(|c| dir.join(c)).collect(),
-        libertys: crate::pulp::kit::reference_libertys(&dir, &e),
+        tech_lef: lefs.join(&e.tech_lef),
+        cell_lefs: e.cell_lefs.iter().map(|c| lefs.join(c)).collect(),
+        libertys: crate::pulp::kit::reference_libertys(&libs, &e),
         site,
     })
 }
@@ -1520,7 +1481,7 @@ impl FullJob {
     pub(crate) fn results_dir(&self) -> PathBuf {
         self.out
             .join("results")
-            .join(self.kit.platform())
+            .join(self.kit.facts().platform.as_str())
             .join(&self.top)
             .join(BASE)
     }
@@ -1531,12 +1492,9 @@ impl FullJob {
     }
 
     fn config(&self, root: &Path) -> Result<(DesignConfig, KitFiles)> {
-        let files = match self.kit {
-            Kit::Sky130 => sky130_files(root)?,
-            Kit::Asap7 => asap7_files(root)?,
-        };
+        let files = kit_files(root, self.kit)?;
         let cfg = DesignConfig {
-            platform: self.kit.platform(),
+            platform: self.kit.facts().platform.as_str(),
             top: self.top.clone(),
             source: Start::Rtl(self.rtl.clone()),
             no_gpl_repair: false,
@@ -1672,6 +1630,7 @@ pub(crate) fn orfs_version(root: &Path) -> String {
     reason = "the inputs, the settings, the stages and the exports of one run in one place"
 )]
 pub fn run(root: &Path, o: &Options) -> Result<()> {
+    o.kit.require_orfs_flow()?;
     let job = match (&o.variant, &o.design, &o.netlist, &o.sdc, &o.top) {
         (Some(id), ..) => variant_job(root, id, o.kit, o.run_dir.as_deref())?,
         (None, Some(name), ..) => pinned_job(root, name)?,
@@ -1697,10 +1656,7 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
     let python = on_path("python3")?;
     std::fs::metadata(&job.netlist)
         .with_context(|| format!("cannot read {}", job.netlist.display()))?;
-    let mut files = match o.kit {
-        Kit::Sky130 => sky130_files(root)?,
-        Kit::Asap7 => asap7_files(root)?,
-    };
+    let mut files = kit_files(root, o.kit)?;
     let utilisation = if let Some(r) = &job.record {
         if o.utilisation.is_some() {
             bail!(
@@ -1725,7 +1681,7 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
     let out = root.join("out/ref-pnr").join(&job.slug);
     clean_outputs(&out)?;
     let cfg = DesignConfig {
-        platform: o.kit.platform(),
+        platform: o.kit.facts().platform.as_str(),
         top: job.top.clone(),
         source: Start::Netlist(job.netlist.clone()),
         no_gpl_repair: true,
@@ -1741,8 +1697,17 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
             yosys: yosys.clone(),
             python,
         },
-        pdn_tcl: (o.kit == Kit::Asap7 && job.record.as_ref().is_some_and(|r| r.macros.is_some()))
-            .then(|| flow.join("platforms/asap7/openRoad/pdn/BLOCKS_grid_strategy.tcl")),
+        pdn_tcl: o
+            .kit
+            .facts()
+            .platform_blocks_pdn
+            .as_ref()
+            .filter(|_| job.record.as_ref().is_some_and(|r| r.macros.is_some()))
+            .map(|t| {
+                flow.join("platforms")
+                    .join(o.kit.facts().platform.as_str())
+                    .join(t)
+            }),
         macro_lefs: job
             .record
             .as_ref()
@@ -1779,7 +1744,7 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
             ),
             |name| format!("design {name}")
         ),
-        o.kit.name(),
+        o.kit.id(),
         crate::pulp::host::load_average(),
     );
 
@@ -1952,7 +1917,7 @@ mod tests {
 
     fn config(kit: Kit) -> DesignConfig {
         DesignConfig {
-            platform: kit.platform(),
+            platform: kit.facts().platform.as_str(),
             top: "ibex_top".to_owned(),
             source: Start::Netlist(PathBuf::from("/r/netlist.v")),
             no_gpl_repair: true,
@@ -1984,7 +1949,7 @@ mod tests {
     /// global placement of ORFS and has no netlist.
     #[test]
     fn a_run_from_rtl_reads_the_sources_and_leaves_the_repair_to_orfs() {
-        let mut c = config(Kit::Sky130);
+        let mut c = config(Kit::SKY130);
         c.no_gpl_repair = false;
         c.source = Start::Rtl(RtlSources {
             files: vec![PathBuf::from("/p/a.sv"), PathBuf::from("/p/b.sv")],
@@ -2054,7 +2019,7 @@ mod tests {
     /// The views of the macros go to ORFS, and its Liberty list must then hold them.
     #[test]
     fn macro_views_are_additional_files() {
-        let mut c = config(Kit::Sky130);
+        let mut c = config(Kit::SKY130);
         c.macro_lefs = vec![PathBuf::from("/v/m.lef"), PathBuf::from("/v/n.lef")];
         c.macro_libs = vec![PathBuf::from("/v/m.lib"), PathBuf::from("/v/n.lib")];
         let t = c.text();
@@ -2075,14 +2040,14 @@ mod tests {
         check_library(&vars, &files(), &c.macro_libs).unwrap();
         let e = check_library(&vars, &files(), &[]).unwrap_err().to_string();
         assert!(e.contains("would not time the same library"), "{e}");
-        assert!(!config(Kit::Sky130).text().contains("ADDITIONAL_"));
+        assert!(!config(Kit::SKY130).text().contains("ADDITIONAL_"));
     }
 
     /// Every input lands on its ORFS variable; a mutation that writes the utilisation as a
     /// fraction (`0.3`) or drops the no-repair setting fails.
     #[test]
     fn config_mk_has_our_inputs_and_nothing_else() {
-        let t = config(Kit::Asap7).text();
+        let t = config(Kit::ASAP7).text();
         for line in [
             "export PLATFORM = asap7\n",
             "export DESIGN_NAME = ibex_top\n",
@@ -2118,7 +2083,7 @@ mod tests {
     /// fails.
     #[test]
     fn sky130_sets_no_corner() {
-        let t = config(Kit::Sky130).text();
+        let t = config(Kit::SKY130).text();
         assert!(t.contains("export PLATFORM = sky130hd\n"), "{t}");
         assert!(!t.contains("CORNER"), "{t}");
     }
@@ -2560,7 +2525,7 @@ mod tests {
             .variant[0]
             .id
             .clone();
-        let job = variant_job(&root, &id, Kit::Sky130, Some(rel)).unwrap();
+        let job = variant_job(&root, &id, Kit::SKY130, Some(rel)).unwrap();
         for p in [&job.netlist, &job.sdc, job.sc_def.as_ref().unwrap()] {
             assert!(p.is_absolute(), "{}", p.display());
         }

@@ -58,11 +58,11 @@ fn parse(text: &str) -> Result<Vec<Overlay>> {
         if o.kits.is_empty() {
             bail!("sdc.toml: {} names no kit", o.variant);
         }
-        if let Some(k) = o.kits.iter().find(|k| {
-            ![Kit::Sky130, Kit::Asap7]
-                .iter()
-                .any(|x| x.id() == k.as_str())
-        }) {
+        if let Some(k) = o
+            .kits
+            .iter()
+            .find(|k| !Kit::all().iter().any(|x| x.technology() == k.as_str()))
+        {
             bail!("sdc.toml: {}: {k} is not a kit", o.variant);
         }
         if f.overlay[..i]
@@ -162,7 +162,7 @@ mod tests {
     #[test]
     fn the_rendered_file_of_serial_link_has_the_overlay_of_its_kit_after_the_package_lines() {
         let all = overlays().unwrap();
-        let text = append(PKG, ID, Kit::Sky130, &all);
+        let text = append(PKG, ID, Kit::SKY130, &all);
         assert!(text.starts_with(PKG), "{text}");
         assert!(text.contains("-divide_by 8"), "{text}");
         assert!(
@@ -172,17 +172,17 @@ mod tests {
             "{text}"
         );
         // asap7 has no entry: QN is the net in our netlist and its inverse in the reference one.
-        assert_eq!(append(PKG, ID, Kit::Asap7, &all), PKG);
+        assert_eq!(append(PKG, ID, Kit::ASAP7, &all), PKG);
     }
 
     #[test]
     fn other_variants_and_kits_are_unchanged_byte_for_byte() {
         let all = overlays().unwrap();
         for id in ["serial_link.other", "cva6.default", "ibex.default"] {
-            assert_eq!(append(PKG, id, Kit::Sky130, &all), PKG);
+            assert_eq!(append(PKG, id, Kit::SKY130, &all), PKG);
         }
-        assert!(has(ID, Kit::Sky130).unwrap() && !has(ID, Kit::Asap7).unwrap());
-        assert!(!has("ibex.default", Kit::Sky130).unwrap());
+        assert!(has(ID, Kit::SKY130).unwrap() && !has(ID, Kit::ASAP7).unwrap());
+        assert!(!has("ibex.default", Kit::SKY130).unwrap());
     }
 
     #[test]
@@ -197,7 +197,7 @@ mod tests {
         };
         let cases = [
             (
-                Kit::Sky130,
+                Kit::SKY130,
                 SdcUnits {
                     time_ns: 1.0,
                     cap_pf: 1.0,
@@ -205,7 +205,7 @@ mod tests {
                 },
             ),
             (
-                Kit::Sky130,
+                Kit::SKY130,
                 SdcUnits {
                     time_ns: 1.0,
                     cap_pf: 1.0,

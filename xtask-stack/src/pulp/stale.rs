@@ -189,7 +189,7 @@ fn reason_for(
 /// The state of the place-and-route target. `main` is the branch the results are compared with.
 pub(crate) fn stale(root: &Path, main: &str, force: bool) -> Result<Stale> {
     main_sha(root, main)?;
-    let target_id = pnr::target(Kit::Sky130);
+    let target_id = pnr::target(Kit::SKY130);
     let recorded = newest(root, target_id)?;
     Ok(Stale {
         target_id,
@@ -267,7 +267,7 @@ mod tests {
             missing: Vec::new(),
             schema_version: pnr::SCHEMA_VERSION,
             id: format!("{stamp}-sc-pnr-sky130"),
-            target_id: pnr::target(Kit::Sky130).into(),
+            target_id: pnr::target(Kit::SKY130).into(),
             corpus_version: "v".into(),
             corpus_commit: "c".into(),
             corpus_path: "/p".into(),

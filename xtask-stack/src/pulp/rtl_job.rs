@@ -77,7 +77,7 @@ pub(crate) fn rtl_bench_job(
         r.check_also(&v.id, pkg)?;
     }
     let skip: Vec<&str> = replaced.iter().map(|r| r.module.as_str()).collect();
-    let mut views = data.views(runner, v, &job, Kit::Sky130, &dir, &skip)?;
+    let mut views = data.views(runner, v, &job, Kit::SKY130, &dir, &skip)?;
     eprintln!("{} macro views in {}", views.sclibs.len(), dir.display());
     for line in &views.summaries {
         eprintln!("  {line}");

@@ -210,7 +210,7 @@ pub enum Action {
         /// The commit.
         #[arg(long)]
         sha: String,
-        #[arg(long, value_enum, default_value = "sky130")]
+        #[arg(long, default_value = "sky130")]
         kit: kit::Kit,
     },
     /// Writes the result file of a place-and-route sweep that was stopped before its end (the
@@ -309,9 +309,8 @@ pub enum Action {
         /// `origin/main`). Without it the file goes to `target/bench/`.
         #[arg(long, conflicts_with = "dry")]
         record: bool,
-        /// The technology kit: `sky130` (target `sc-pnr-sky130`) or `asap7` (target
-        /// `sc-pnr-asap7`).
-        #[arg(long, value_enum, default_value = "sky130")]
+        /// The technology kit, a kit of `bench/reference/synth.toml` (target `sc-pnr-<kit>`).
+        #[arg(long, default_value = "sky130")]
         kit: kit::Kit,
         /// `run.threads` of the run of every variant. Default: the physical cores of the host. A `--set run.threads=N` is
         /// refused: use this option.
@@ -439,8 +438,8 @@ pub enum Action {
         /// A variant (`design.variant`); repeatable, at least one.
         #[arg(long = "variant", value_name = "ID", required = true)]
         variants: Vec<String>,
-        /// The technology kit: `sky130` or `asap7`.
-        #[arg(long, value_enum, default_value = "sky130")]
+        /// The technology kit, a kit of `bench/reference/synth.toml`.
+        #[arg(long, default_value = "sky130")]
         kit: kit::Kit,
         /// The thread count to compare with 1. Default: the physical cores of the host.
         #[arg(long, value_name = "N")]

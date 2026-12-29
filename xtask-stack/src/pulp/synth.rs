@@ -1523,7 +1523,14 @@ fn run_timing(
     // The period of the variant in ps, whatever the kit (`Variant::period_ps`).
     let design_period_ns =
         period_ps.map(|ps| f64::from(u32::try_from(ps).unwrap_or(u32::MAX)) / 1000.0);
-    let units = env.buffering_kit.sdc_units(env.o.kit);
+    let units = match env.buffering_kit.sdc_units(env.o.kit) {
+        Ok(u) => u,
+        Err(e) => {
+            fail(&mut rows, "timing", Status::Error, format!("{e:#}"));
+            result.steps = outcomes(&rows, &codes);
+            return (rows, result);
+        }
+    };
     // The package file with the overlay of the corpus, or its failure as a failed timing step.
     let timed = variant_sdc(env, v, work)
         .and_then(|sdc| std::fs::read_to_string(sdc).map_err(anyhow::Error::from))
@@ -1885,7 +1892,7 @@ fn constraints_of(
             } else {
                 package
             };
-            let text = timing::kit_sdc(&package, &c.buffering_kit.sdc_units(c.kit), sdc_ps)?;
+            let text = timing::kit_sdc(&package, &c.buffering_kit.sdc_units(c.kit)?, sdc_ps)?;
             let path = place(&text)?;
             Constraints::one(&path)
         } else {
@@ -1905,7 +1912,8 @@ fn constraints_of(
         }
     } else if let Some(ps) = period.map(|p| p.ps) {
         // The package lists no constraint file: the clocks get the period of the run.
-        let path = place(&rv.period_sdc(ps, c.kit == Kit::Sky130)?)?;
+        // Stays code: `sky130_clock_ps` is a column of the variant row for sky130 only.
+        let path = place(&rv.period_sdc(ps, c.kit == Kit::SKY130)?)?;
         Constraints {
             timed: true,
             ..Constraints::one(&path)
@@ -2563,7 +2571,7 @@ mod tests {
             to: None,
             profile: None,
             equiv: None,
-            kit: Kit::Sky130,
+            kit: Kit::SKY130,
             buffering: Buffering::Off,
             threads: 8,
             extra_sets: Vec::new(),
@@ -2850,7 +2858,7 @@ mod tests {
             to: None,
             profile: None,
             equiv: None,
-            kit: Kit::Sky130,
+            kit: Kit::SKY130,
             buffering: Buffering::Off,
             threads: 8,
             extra_sets: Vec::new(),
@@ -2931,7 +2939,7 @@ mod tests {
             to: None,
             profile: None,
             equiv: None,
-            kit: Kit::Sky130,
+            kit: Kit::SKY130,
             buffering: Buffering::Off,
             threads: 1,
             extra_sets: Vec::new(),
@@ -3014,7 +3022,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             to: None,
             profile: None,
             equiv: None,
-            kit: Kit::Asap7,
+            kit: Kit::ASAP7,
             buffering: Buffering::Off,
             threads: 8,
             extra_sets: Vec::new(),
@@ -3115,7 +3123,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             to: None,
             profile: None,
             equiv: None,
-            kit: Kit::Sky130,
+            kit: Kit::SKY130,
             buffering: Buffering::Logical,
             threads: 1,
             extra_sets: Vec::new(),
@@ -3196,7 +3204,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             to: None,
             profile: None,
             equiv: None,
-            kit: Kit::Sky130,
+            kit: Kit::SKY130,
             buffering: Buffering::Full,
             threads: 8,
             extra_sets: vec!["run.threads=2".into()],
@@ -3292,7 +3300,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             to: None,
             profile: None,
             equiv: None,
-            kit: Kit::Sky130,
+            kit: Kit::SKY130,
             buffering: Buffering::Full,
             threads: 1,
             extra_sets: Vec::new(),
@@ -3643,7 +3651,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             to: None,
             profile: None,
             equiv: None,
-            kit: Kit::Sky130,
+            kit: Kit::SKY130,
             buffering: Buffering::Full,
             threads: 1,
             extra_sets: Vec::new(),
@@ -3970,7 +3978,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             to: None,
             profile: None,
             equiv: None,
-            kit: Kit::Sky130,
+            kit: Kit::SKY130,
             buffering: Buffering::Off,
             threads: 8,
             extra_sets: Vec::new(),
@@ -4117,7 +4125,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             (Buffering::Logical, false),
         ] {
             let tmp = tempfile::tempdir().unwrap();
-            let got = with_serial_link_in(&tmp, Kit::Sky130, buffering, |env, _, _| {
+            let got = with_serial_link_in(&tmp, Kit::SKY130, buffering, |env, _, _| {
                 env.input_env().views
             });
             assert_eq!(got, takes, "{buffering:?}");
@@ -4125,7 +4133,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
     }
 
     fn assert_clk_slow(text: &str, kit: Kit) {
-        if kit == Kit::Asap7 {
+        if kit == Kit::ASAP7 {
             assert!(!text.contains("clk_slow"), "{kit:?}: {text}");
             return;
         }
@@ -4141,7 +4149,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
 
     #[test]
     fn the_flow_constraint_copy_of_the_synthesis_has_the_overlay_of_its_kit() {
-        for kit in [Kit::Sky130, Kit::Asap7] {
+        for kit in [Kit::SKY130, Kit::ASAP7] {
             let tmp = tempfile::tempdir().unwrap();
             let text = with_serial_link(&tmp, kit, |env, v, work| {
                 let sdc = work.join("buffering.sdc");
@@ -4170,7 +4178,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
 
     #[test]
     fn the_timing_steps_read_the_overlay_of_their_kit() {
-        for kit in [Kit::Sky130, Kit::Asap7] {
+        for kit in [Kit::SKY130, Kit::ASAP7] {
             let tmp = tempfile::tempdir().unwrap();
             let (text, design) = with_serial_link(&tmp, kit, |env, v, work| {
                 let libs = FlowLibs {
@@ -4192,7 +4200,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
     #[test]
     fn the_job_has_the_top_of_the_variant_it_is_given() {
         let tmp = tempfile::tempdir().unwrap();
-        let tops = with_serial_link(&tmp, Kit::Sky130, |env, v, work| {
+        let tops = with_serial_link(&tmp, Kit::SKY130, |env, v, work| {
             let mut v = v.clone();
             "wrapper_top".clone_into(&mut v.top);
             let sdc = work.join("buffering.sdc");
@@ -4222,7 +4230,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
     #[test]
     fn a_failed_overlay_is_a_failed_timing_step() {
         let tmp = tempfile::tempdir().unwrap();
-        let (rows, t) = with_serial_link(&tmp, Kit::Sky130, |env, _, work| {
+        let (rows, t) = with_serial_link(&tmp, Kit::SKY130, |env, _, work| {
             // A variant that is not in the manifest has no constraint file: the read fails like
             // any other.
             let libs = FlowLibs {
@@ -4253,7 +4261,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
     fn the_issue_table_of_every_recorded_pnr_sweep_is_sound() {
         let base = crate::xtask_dir().join("../bench/results/corpus");
         let mut n = 0;
-        for kit in [Kit::Sky130, Kit::Asap7] {
+        for kit in [Kit::SKY130, Kit::ASAP7] {
             let dir = base.join(crate::pulp::pnr::target(kit));
             let loader = crate::result_store::Loader::new(&crate::workspace_root());
             for run in crate::result_store::list(&dir).unwrap() {
@@ -4362,7 +4370,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             to: None,
             profile: None,
             equiv: None,
-            kit: Kit::Sky130,
+            kit: Kit::SKY130,
             buffering: Buffering::Full,
             threads: 1,
             extra_sets: vec!["corpus.scan=true".to_owned()],
@@ -4453,7 +4461,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             to: None,
             profile: None,
             equiv: None,
-            kit: Kit::Sky130,
+            kit: Kit::SKY130,
             buffering: Buffering::Off,
             threads: 8,
             extra_sets: Vec::new(),
@@ -4553,7 +4561,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         assert!(!vhdl_sets.iter().any(|s| s.starts_with("frontend.compat=")));
         // PULP still gets its compatibility mode from prepare via pulp_job_and_sdc.
         let tmp = tempfile::tempdir().unwrap();
-        let pulp_sets = with_serial_link(&tmp, Kit::Sky130, |env, v, _| {
+        let pulp_sets = with_serial_link(&tmp, Kit::SKY130, |env, v, _| {
             prepare(env, v, None).unwrap().1
         });
         let compat_set = pulp_compat_set();

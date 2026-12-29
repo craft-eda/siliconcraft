@@ -1893,8 +1893,10 @@ impl Variant {
                 in_sdc: true,
             }));
         }
+        // Stays code: the period columns are fields of `Variant` and of the manifest files, one
+        // set per kit, not a table keyed by the kit id.
         match kit {
-            Kit::Asap7Mvt => {
+            Kit::ASAP7_MVT => {
                 match self
                     .asap7_mvt_period_ps
                     .zip(self.asap7_mvt_period_source.clone())
@@ -1910,7 +1912,7 @@ impl Variant {
                     ),
                 }
             }
-            Kit::Asap7 => Ok(self.asap7_period_ps.map(|ps| Period {
+            Kit::ASAP7 => Ok(self.asap7_period_ps.map(|ps| Period {
                 ps,
                 source: match &self.asap7_period_clock {
                     Some(c) => {
@@ -1920,7 +1922,7 @@ impl Variant {
                 },
                 in_sdc: false,
             })),
-            Kit::Sky130 => match (self.sky130_period_ps, &self.period_source) {
+            Kit::SKY130 => match (self.sky130_period_ps, &self.period_source) {
                 (Some(ps), Some(source)) => Ok(Some(Period {
                     ps,
                     source: source.clone(),
@@ -1931,6 +1933,11 @@ impl Variant {
                     self.id
                 ),
             },
+            other => bail!(
+                "{}: no period column is defined for kit {} (`Variant::period_ps`)",
+                self.id,
+                other.id()
+            ),
         }
     }
 }
@@ -1942,7 +1949,7 @@ impl Variant {
     /// # Errors
     /// The variant has no `pnr_relaxed_ps`, or another kit than sky130.
     pub(crate) fn pnr_relaxed(&self, kit: Kit) -> Result<Period> {
-        if kit != Kit::Sky130 {
+        if kit != Kit::SKY130 {
             bail!("{}: pnr_relaxed_ps is a sky130 period", self.id);
         }
         match (self.pnr_relaxed_ps, &self.pnr_relaxed_source) {
@@ -1988,7 +1995,7 @@ fn flow_min(v: &Variant, flow: Flow) -> Option<(u64, &String)> {
 /// # Errors
 /// No placed relaxed period, a minimum above it, or another kit.
 pub(crate) fn front_targets(v: &Variant, kit: Kit, flow: Flow) -> Result<Vec<FrontTarget>> {
-    if kit != Kit::Sky130 {
+    if kit != Kit::SKY130 {
         bail!("{}: the front targets are stored for sky130 only", v.id);
     }
     let relaxed = v.pnr_relaxed(kit)?;
@@ -2145,7 +2152,7 @@ mod tests {
             .iter()
             .find(|v| v.id == "occamy.q2c2_blocks")
             .unwrap();
-        let p = v.period_ps(Kit::Sky130, None).unwrap().unwrap();
+        let p = v.period_ps(Kit::SKY130, None).unwrap().unwrap();
         let (ps, source) = (p.ps, p.source);
         assert_eq!(ps, 43000);
         assert!(source.contains("snitch_cluster.occamy"), "{source}");
@@ -2158,7 +2165,7 @@ mod tests {
             ),
             "{sdc}"
         );
-        assert_eq!(v.period_ps(Kit::Asap7, None).unwrap().unwrap().ps, 2000);
+        assert_eq!(v.period_ps(Kit::ASAP7, None).unwrap().unwrap().ps, 2000);
     }
 
     #[test]
@@ -3556,11 +3563,11 @@ reason = "whole file"
         assert_eq!(v.clocks[1].port, None);
         assert_eq!(v.clocks[0].reference[0].frequency_mhz, 920.0);
         assert_eq!(scaled_ps(43000, 1000.0, 300.0), 143_333);
-        let p = v.period_ps(Kit::Asap7, None).unwrap().unwrap();
+        let p = v.period_ps(Kit::ASAP7, None).unwrap().unwrap();
         let (ps, source) = (p.ps, p.source);
         assert_eq!(ps, 1000);
         assert!(source.contains("period_ps.asap7 of clock clk"), "{source}");
-        let e = v.period_ps(Kit::Sky130, None).unwrap_err();
+        let e = v.period_ps(Kit::SKY130, None).unwrap_err();
         assert!(e.to_string().contains("no sky130_period_ps"), "{e}");
         // A variable with a value is set for every kit; one without is the kit's.
         assert_eq!(v.sdc_variables.len(), 1);
@@ -3639,27 +3646,27 @@ reason = "whole file"
     fn periods_come_from_the_kit_never_from_the_other_kit() {
         let mut v = pvariant("a.x");
         // ASAP7: the package value, already in the file.
-        let p = v.period_ps(Kit::Asap7, None).unwrap().unwrap();
+        let p = v.period_ps(Kit::ASAP7, None).unwrap().unwrap();
         assert_eq!((p.ps, p.in_sdc), (1000, false));
         // sky130 without a value is an error that names the variant and the file.
-        let e = v.period_ps(Kit::Sky130, None).unwrap_err().to_string();
+        let e = v.period_ps(Kit::SKY130, None).unwrap_err().to_string();
         assert!(e.starts_with("a.x has no sky130_period_ps"), "{e}");
         assert!(e.contains("rtl-bench-periods.toml"), "{e}");
-        assert!(v.period_ps(Kit::Sky130, Some(0)).is_err());
+        assert!(v.period_ps(Kit::SKY130, Some(0)).is_err());
         // The override is a measurement and says so.
-        let p = v.period_ps(Kit::Sky130, Some(9000)).unwrap().unwrap();
+        let p = v.period_ps(Kit::SKY130, Some(9000)).unwrap().unwrap();
         assert_eq!((p.ps, p.in_sdc), (9000, true));
         assert!(p.source.contains("measurement"), "{}", p.source);
         v.sky130_period_ps = Some(8000);
         v.period_source = Some("v0: test".into());
-        let p = v.period_ps(Kit::Sky130, None).unwrap().unwrap();
+        let p = v.period_ps(Kit::SKY130, None).unwrap().unwrap();
         assert_eq!(
             (p.ps, p.in_sdc, p.source.as_str()),
             (8000, true, "v0: test")
         );
         // No period in the ASAP7 file: none, not a default.
         v.asap7_period_ps = None;
-        assert_eq!(v.period_ps(Kit::Asap7, None).unwrap(), None);
+        assert_eq!(v.period_ps(Kit::ASAP7, None).unwrap(), None);
     }
 
     #[test]
@@ -3672,7 +3679,7 @@ reason = "whole file"
         v.pnr_relaxed_source = Some("v0: relaxed".into());
         v.sky130_min_ps = Some(10000);
         v.sky130_min_source = Some("search of run 1".into());
-        let t = front_targets(&v, Kit::Sky130, Flow::Ours).unwrap();
+        let t = front_targets(&v, Kit::SKY130, Flow::Ours).unwrap();
         let ps: Vec<u64> = t.iter().map(|t| t.period.ps).collect();
         assert_eq!(ps, [13000, 12000, 11000, 10000, 9000]);
         let idx: Vec<u8> = t.iter().map(|t| t.index).collect();
@@ -3688,10 +3695,10 @@ reason = "whole file"
             t[3].period.source
         );
         assert!(t.iter().all(|t| t.period.in_sdc));
-        front_targets_complete(&v, Kit::Sky130, Flow::Ours).unwrap();
+        front_targets_complete(&v, Kit::SKY130, Flow::Ours).unwrap();
         // Spaced targets round toward the relaxed end.
         v.sky130_min_ps = Some(10001);
-        let ps: Vec<u64> = front_targets(&v, Kit::Sky130, Flow::Ours)
+        let ps: Vec<u64> = front_targets(&v, Kit::SKY130, Flow::Ours)
             .unwrap()
             .iter()
             .map(|t| t.period.ps)
@@ -3704,13 +3711,13 @@ reason = "whole file"
         let mut v = pvariant("a.x");
         v.pnr_relaxed_ps = Some(13000);
         v.pnr_relaxed_source = Some("v0".into());
-        let t = front_targets(&v, Kit::Sky130, Flow::Ours).unwrap();
+        let t = front_targets(&v, Kit::SKY130, Flow::Ours).unwrap();
         assert_eq!(t.len(), 1);
-        let e = front_targets_complete(&v, Kit::Sky130, Flow::Ours)
+        let e = front_targets_complete(&v, Kit::SKY130, Flow::Ours)
             .unwrap_err()
             .to_string();
         assert!(e.starts_with("a.x has no sky130_min_ps"), "{e}");
-        assert!(front_targets(&pvariant("a.x"), Kit::Sky130, Flow::Ours).is_err());
+        assert!(front_targets(&pvariant("a.x"), Kit::SKY130, Flow::Ours).is_err());
     }
 
     #[test]
@@ -3721,16 +3728,16 @@ reason = "whole file"
         v.sky130_min_ps = Some(10000);
         v.sky130_min_source = Some("search".into());
         for flow in [Flow::Ours, Flow::Orfs] {
-            let e = front_targets(&v, Kit::Sky130, flow)
+            let e = front_targets(&v, Kit::SKY130, flow)
                 .unwrap_err()
                 .to_string();
             assert!(e.starts_with("a.x has no pnr_relaxed_ps"), "{e}");
         }
-        let e = front_targets_complete(&v, Kit::Sky130, Flow::Ours)
+        let e = front_targets_complete(&v, Kit::SKY130, Flow::Ours)
             .unwrap_err()
             .to_string();
         assert!(e.contains("pnr_relaxed_ps"), "{e}");
-        let e = v.pnr_relaxed(Kit::Sky130).unwrap_err().to_string();
+        let e = v.pnr_relaxed(Kit::SKY130).unwrap_err().to_string();
         assert!(e.contains("pnr_relaxed_ps"), "{e}");
     }
 
@@ -3748,7 +3755,7 @@ reason = "whole file"
     }
 
     fn targets(v: &Variant, flow: Flow) -> Vec<(u8, u64)> {
-        front_targets(v, Kit::Sky130, flow)
+        front_targets(v, Kit::SKY130, flow)
             .unwrap()
             .iter()
             .map(|t| (t.index, t.period.ps))
@@ -3768,7 +3775,7 @@ reason = "whole file"
             orfs,
             [(0, 13000), (1, 12334), (2, 11667), (3, 11000), (4, 9900)]
         );
-        let t = front_targets(&v, Kit::Sky130, Flow::Orfs).unwrap();
+        let t = front_targets(&v, Kit::SKY130, Flow::Orfs).unwrap();
         assert!(
             t[3].period.source.contains("orfs search"),
             "{}",
@@ -3777,7 +3784,7 @@ reason = "whole file"
         // No minimum of its own: an error naming the field, never the other flow's minimum.
         let e = front_targets_complete(
             &with_mins(13000, Some(10000), None),
-            Kit::Sky130,
+            Kit::SKY130,
             Flow::Orfs,
         )
         .unwrap_err()
@@ -3785,7 +3792,7 @@ reason = "whole file"
         assert!(e.starts_with("a.x has no orfs_min_ps"), "{e}");
         let e = front_targets_complete(
             &with_mins(13000, None, Some(10000)),
-            Kit::Sky130,
+            Kit::SKY130,
             Flow::Ours,
         )
         .unwrap_err()
@@ -3819,7 +3826,7 @@ reason = "whole file"
             .iter()
             .find(|v| v.id == "ibex.minimal")
             .unwrap()
-            .period_ps(Kit::Asap7Mvt, None)
+            .period_ps(Kit::ASAP7_MVT, None)
             .unwrap()
             .unwrap();
         assert_eq!(p.ps, 890);
@@ -3827,12 +3834,12 @@ reason = "whole file"
         assert!(p.in_sdc);
         // A variant with no row is refused, naming the field, and `--period-ps` still overrides.
         let e = pvariant("a.x")
-            .period_ps(Kit::Asap7Mvt, None)
+            .period_ps(Kit::ASAP7_MVT, None)
             .unwrap_err()
             .to_string();
         assert!(e.contains("a.x has no asap7_mvt_period_ps"), "{e}");
         let o = pvariant("a.x")
-            .period_ps(Kit::Asap7Mvt, Some(700))
+            .period_ps(Kit::ASAP7_MVT, Some(700))
             .unwrap()
             .unwrap();
         assert_eq!(o.ps, 700);

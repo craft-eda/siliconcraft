@@ -19,7 +19,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use super::kit::Kit;
-use super::macros::{KitMacros, check_kits, kit_name};
+use super::macros::{KitMacros, check_kits};
 use super::rtl_bench;
 use crate::corpus::{Job, Runner};
 use crate::frontend::Worker;
@@ -180,7 +180,7 @@ impl RtlMacroData {
         if v.macros.iter().all(|m| skip.contains(&m.module.as_str())) {
             return Ok(out);
         }
-        let name = kit_name(kit);
+        let name = kit.technology();
         let rows = self
             .variant
             .iter()
@@ -192,14 +192,10 @@ impl RtlMacroData {
             .find(|k| k.name == name)
             .with_context(|| format!("{MACROS}: kit `{name}` is not in the data"))?;
         let profile = Profile::named(&k.profile)?;
-        let kit_dir = match kit {
-            Kit::Sky130 => {
-                PathBuf::from(std::env::var_os("SC_ORFS").context("SC_ORFS is not set")?)
-            }
-            Kit::Asap7 | Kit::Asap7Mvt => {
-                PathBuf::from(std::env::var_os("SC_ASAP7").context("SC_ASAP7 is not set")?)
-            }
-        };
+        let lef_env = &kit.facts().lef_env;
+        let kit_dir = PathBuf::from(
+            std::env::var_os(lef_env).with_context(|| format!("{lef_env} is not set"))?,
+        );
         let tlef = kit_dir.join(&k.tech_lef);
         let tech = Tech::from_lef(&tlef, &profile)?;
         let rc = kit_tech_rc(kit)?;
@@ -296,12 +292,12 @@ fn kit_tech_rc(kit: Kit) -> Result<sc_libbuild::TechRc> {
 
 /// The directory of the I/O cell package of `kit`: the `SC_SKY130_IO` of the sky130 kit.
 fn io_package(kit: Kit) -> Result<PathBuf> {
-    match kit {
-        Kit::Sky130 => std::env::var_os("SC_SKY130_IO")
-            .map(PathBuf::from)
-            .context("SC_SKY130_IO is not set (run inside `nix develop`)"),
-        Kit::Asap7 | Kit::Asap7Mvt => bail!("kit asap7 has no I/O cell package"),
-    }
+    let Some(var) = &kit.facts().io_package_env else {
+        bail!("kit {} has no I/O cell package", kit.technology());
+    };
+    std::env::var_os(var)
+        .map(PathBuf::from)
+        .with_context(|| format!("{var} is not set (run inside `nix develop`)"))
 }
 
 /// Builds the library of the I/O cells that the adapter of `r` instantiates, from the files the
@@ -333,18 +329,18 @@ pub(crate) fn io_library_of(
     lef: &[String],
     dir: &Path,
 ) -> Result<PathBuf> {
-    let name = kit_name(kit);
+    let name = kit.technology();
     let k = data
         .kit
         .iter()
         .find(|k| k.name == name)
         .with_context(|| format!("{MACROS}: kit `{name}` is not in the data"))?;
-    let orfs = match kit {
-        Kit::Sky130 => PathBuf::from(std::env::var_os("SC_ORFS").context("SC_ORFS is not set")?),
-        Kit::Asap7 | Kit::Asap7Mvt => bail!("kit asap7 has no I/O cell package"),
-    };
-    let tlef = orfs.join(&k.tech_lef);
+    // The package comes first: a kit without I/O cells has no package to name its LEF folder.
     let pkg = io_package(kit)?;
+    let lef_env = &kit.facts().lef_env;
+    let orfs =
+        PathBuf::from(std::env::var_os(lef_env).with_context(|| format!("{lef_env} is not set"))?);
+    let tlef = orfs.join(&k.tech_lef);
     let file = |n: &str| -> Result<PathBuf> {
         let p = pkg.join(n);
         if !p.is_file() {
@@ -559,12 +555,12 @@ leakage_mw = 0.0
     fn a_kit_without_an_io_package_or_table_has_no_io_library() {
         let data = RtlMacroData::builtin().unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let e = io_library(&data, Kit::Asap7, &earl_grey_row(), dir.path())
+        let e = io_library(&data, Kit::ASAP7, &earl_grey_row(), dir.path())
             .unwrap_err()
             .to_string();
         assert_eq!(e, format!("{MACROS}: kit `asap7` is not in the data"));
         assert_eq!(
-            io_package(Kit::Asap7).unwrap_err().to_string(),
+            io_package(Kit::ASAP7).unwrap_err().to_string(),
             "kit asap7 has no I/O cell package"
         );
     }
@@ -581,8 +577,8 @@ leakage_mw = 0.0
         let dir = tempfile::tempdir().unwrap();
         let row = earl_grey_row();
         // A second run replaces the read only copy of the first.
-        io_library(&data, Kit::Sky130, &row, dir.path()).unwrap();
-        let lib = io_library(&data, Kit::Sky130, &row, dir.path()).unwrap();
+        io_library(&data, Kit::SKY130, &row, dir.path()).unwrap();
+        let lib = io_library(&data, Kit::SKY130, &row, dir.path()).unwrap();
         assert_eq!(lib, dir.path().join("prim_pad_wrapper_io.sclib"));
         assert!(lib.is_file());
         let liberty = std::fs::read_to_string(lib.with_extension("lib")).unwrap();
@@ -599,7 +595,7 @@ leakage_mw = 0.0
         // A file that the package does not have is named.
         let mut bad = row;
         bad.lef.push("sky130_ef_io__nothing.lef".to_owned());
-        let e = io_library(&data, Kit::Sky130, &bad, dir.path())
+        let e = io_library(&data, Kit::SKY130, &bad, dir.path())
             .unwrap_err()
             .to_string();
         assert_eq!(

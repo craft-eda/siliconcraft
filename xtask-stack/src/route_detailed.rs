@@ -558,7 +558,7 @@ mod tests {
     fn options() -> Options {
         Options {
             defs: vec![],
-            kit: Kit::Sky130,
+            kit: Kit::SKY130,
             threads: 4,
             thread_counts: vec![],
             sets: vec![],
