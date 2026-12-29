@@ -14,6 +14,7 @@ workspace = true
 testing = []
 
 [dependencies]
+hashbrown = { version = "0.17.1", default-features = false }
 sc-api = { path = "../sc-api" }
 sc-core = { path = "../sc-core" }
 sc-format = { path = "../sc-format" }

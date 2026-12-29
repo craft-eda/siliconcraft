@@ -164,10 +164,10 @@ pub struct Tracks {
 /// A component in `COMPONENTS`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Component {
-    /// The instance name.
-    pub name: Spanned<String>,
-    /// The LEF macro.
-    pub master: Spanned<String>,
+    /// The instance name. The connections of the nets share its text.
+    pub name: Spanned<Name>,
+    /// The LEF macro. Components of one master share its text.
+    pub master: Spanned<Name>,
     /// Where it is.
     pub place: Placement,
 }
@@ -209,8 +209,9 @@ pub struct PinPort {
 pub enum NetConn {
     /// `( comp pin )`.
     Comp {
-        /// The component name.
-        comp: Spanned<String>,
+        /// The component name, the text of the component of that name when `COMPONENTS`
+        /// declares it before: a large netlist names each component in several connections.
+        comp: Spanned<Name>,
         /// The pin name of the component's master. Equal names share one text: a large netlist
         /// names the same few pins many million times.
         pin: Spanned<Name>,

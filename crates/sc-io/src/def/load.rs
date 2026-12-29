@@ -372,7 +372,7 @@ impl<'a> Loader<'a> {
         let mut comp_ix: HashMap<&str, usize> = HashMap::new();
         let mut npins = 0usize;
         for (i, c) in def.components.iter().enumerate() {
-            if comp_ix.contains_key(c.name.value.as_str()) {
+            if comp_ix.contains_key(&*c.name.value) {
                 self.err(
                     DEF0114,
                     c.name.span,
@@ -483,12 +483,7 @@ impl<'a> Loader<'a> {
             None => plan
                 .unplaced
                 .iter()
-                .map(|&i| {
-                    (
-                        def.components[i].name.value.as_str(),
-                        def.components[i].name.span,
-                    )
-                })
+                .map(|&i| (&*def.components[i].name.value, def.components[i].name.span))
                 .collect(),
         };
         if opts.require_placed && !unplaced.is_empty() {
@@ -613,7 +608,7 @@ impl<'a> Loader<'a> {
     ) -> Step<()> {
         match conn {
             NetConn::Comp { comp, pin } => {
-                let Some(&ci) = comp_ix.get(comp.value.as_str()) else {
+                let Some(&ci) = comp_ix.get(&*comp.value) else {
                     return self.fail(
                         DEF0125,
                         comp.span,
@@ -1168,11 +1163,7 @@ impl Loader<'_> {
             "a name has the divider `{d}` of the file and is stored as written, the writer declares `/`"
         );
         let mut seen: Vec<(&str, Span)> = Vec::new();
-        seen.extend(
-            def.components
-                .iter()
-                .map(|c| (c.name.value.as_str(), c.name.span)),
-        );
+        seen.extend(def.components.iter().map(|c| (&*c.name.value, c.name.span)));
         seen.extend(
             def.pins
                 .iter()

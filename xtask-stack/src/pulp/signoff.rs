@@ -56,7 +56,7 @@ fn def_components(text: &[u8]) -> Result<BTreeMap<String, Option<Place>>> {
                 }
                 Placement::Unplaced => None,
             };
-            (c.name.value, at)
+            (c.name.value.to_string(), at)
         })
         .collect())
 }

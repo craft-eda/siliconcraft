@@ -7,6 +7,7 @@
 //! a file. The reader never allocates from a declared count.
 
 use std::collections::BTreeSet;
+use std::hash::BuildHasher;
 use std::ops::Range;
 
 use sc_api::diag::{Code, Diagnostic, Severity};
@@ -384,6 +385,50 @@ impl Grp {
     }
 }
 
+/// The components of a file by name: the index of each in the components read, hashed by its
+/// name, which the table reads from the components. One number per component and no second
+/// copy of the name.
+#[derive(Default)]
+struct CompIndex {
+    table: hashbrown::HashTable<u32>,
+    /// Random keys, so a file cannot choose names that collide; no output depends on them.
+    hasher: std::hash::RandomState,
+}
+
+impl CompIndex {
+    /// The index of the first component named `name`.
+    fn find(&self, components: &[Component], name: &str) -> Option<usize> {
+        let h = self.hasher.hash_one(name);
+        let at = |i: u32| usize::try_from(i).ok().and_then(|i| components.get(i));
+        self.table
+            .find(h, |&i| at(i).is_some_and(|c| &*c.name.value == name))
+            .and_then(|&i| usize::try_from(i).ok())
+    }
+
+    /// Adds the last of `components` unless a component of its name is there already.
+    fn add_last(&mut self, components: &[Component]) {
+        let Some(last) = components.last() else {
+            return;
+        };
+        let Ok(i) = u32::try_from(components.len() - 1) else {
+            return;
+        };
+        if self.find(components, &last.name.value).is_some() {
+            return;
+        }
+        let hasher = &self.hasher;
+        let h = hasher.hash_one(&*last.name.value);
+        let name_of = |&x: &u32| {
+            usize::try_from(x)
+                .ok()
+                .and_then(|x| components.get(x))
+                .map(|c| hasher.hash_one(&*c.name.value))
+                .unwrap_or_default()
+        };
+        self.table.insert_unique(h, i, name_of);
+    }
+}
+
 /// How far behind the reader the text is given back to `release` ([`read_released`]).
 const RELEASE_STEP: usize = 64 << 20;
 
@@ -423,6 +468,8 @@ struct Reader<'a> {
     special_wiring: Vec<crate::model::SpecialNet>,
     /// The numbers of the names of the encoded wiring.
     wire_names: crate::WireNames,
+    /// The components read so far by name ([`Reader::comp_name`]).
+    comp_index: CompIndex,
     /// The names of the wiring, each once.
     names: BTreeSet<crate::model::Name>,
     special_supplies: Vec<crate::model::SpecialSupply>,
@@ -514,6 +561,7 @@ impl<'a> Reader<'a> {
             special: BTreeSet::new(),
             special_wiring: Vec::new(),
             wire_names: crate::WireNames::default(),
+            comp_index: CompIndex::default(),
             names: BTreeSet::new(),
             special_supplies: Vec::new(),
             vias: Vec::new(),
@@ -1341,11 +1389,19 @@ impl<'a> Reader<'a> {
             }
         }
         if !failed {
+            let master = Spanned {
+                value: self.intern(&master.value),
+                span: master.span,
+            };
             self.components.push(Component {
-                name,
+                name: Spanned {
+                    value: name.value.into(),
+                    span: name.span,
+                },
                 master,
                 place: place.unwrap_or(Placement::Unplaced),
             });
+            self.comp_index.add_last(&self.components);
         }
         Ok(())
     }
@@ -1793,7 +1849,7 @@ impl<'a> Reader<'a> {
         }
         Ok(Some(NetConn::Comp {
             comp: Spanned {
-                value: unescape(c.text(first)),
+                value: self.comp_name(&unescape(c.text(first))),
                 span: first.span(),
             },
             pin: Spanned {
@@ -1801,6 +1857,14 @@ impl<'a> Reader<'a> {
                 span: second.span(),
             },
         }))
+    }
+
+    /// The text of the component named `name`, shared when `COMPONENTS` has declared it.
+    fn comp_name(&self, name: &str) -> crate::model::Name {
+        match self.comp_index.find(&self.components, name) {
+            Some(i) => std::sync::Arc::clone(&self.components[i].name.value),
+            None => std::sync::Arc::from(name),
+        }
     }
 
     /// The one shared text of a name of the wiring or of a pin of a connection.
@@ -2498,7 +2562,7 @@ END GROUPS
                 Placement::Unplaced,
             ]
         );
-        assert_eq!(d.components[0].master.value, "BUF");
+        assert_eq!(&*d.components[0].master.value, "BUF");
         assert_eq!(d.pins.len(), 2);
         let pin_a = &d.pins[0];
         assert_eq!(pin_a.name.value.name, "a");
@@ -2577,7 +2641,7 @@ END GROUPS
         assert_eq!(nets[0].conns.len(), 2);
         assert!(matches!(&nets[0].conns[0], NetConn::Pin(p) if p.value.name == "a"));
         assert!(
-            matches!(&nets[0].conns[1], NetConn::Comp { comp, pin } if comp.value == "u1" && &*pin.value == "A")
+            matches!(&nets[0].conns[1], NetConn::Comp { comp, pin } if &*comp.value == "u1" && &*pin.value == "A")
         );
         assert_eq!(nets[1].use_, Some(NetUse::Clock));
         let blocks: Vec<_> = d
@@ -2722,7 +2786,7 @@ END GROUPS
             "COMPONENTS 1 ;\n - u[1] BUF ;\nEND COMPONENTS\nPINS 1 ;\n - p[2] + NET n ;\nEND PINS\n",
         );
         let (d, _) = ok(&src);
-        assert_eq!(d.components[0].name.value, "u[1]");
+        assert_eq!(&*d.components[0].name.value, "u[1]");
         assert_eq!(
             (d.pins[0].name.value.name.as_str(), d.pins[0].name.value.bit),
             ("p", Some(2))
