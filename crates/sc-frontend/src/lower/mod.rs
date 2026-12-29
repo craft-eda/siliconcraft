@@ -490,7 +490,7 @@ pub fn anchor_undefs(ir: &mut WordIr) {
 /// Sorts diagnostics by place, then code, then message, and drops a repeat: the same problem
 /// found by both passes of a module is reported once, and the order does not depend on the
 /// order of the passes.
-fn sort_diags(diags: &mut Vec<Diagnostic>) {
+pub fn sort_diags(diags: &mut Vec<Diagnostic>) {
     let place = |d: &Diagnostic| match d.locations.first() {
         Some(Location::Span { file, start, end }) => (0u8, file.clone(), *start, *end),
         _ => (1, String::new(), 0, 0),

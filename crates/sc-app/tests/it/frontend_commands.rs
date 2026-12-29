@@ -2143,13 +2143,17 @@ fn a_design_that_astli_does_not_read_is_refused() {
     assert!(same);
     let first = shown(&all, text)[0];
     assert_eq!((first.0, first.2), ("RTL0438", "nowhere"));
-    let text =
-        "module t (inout wire a, inout wire b, output logic y);\n  assign y = a;\nendmodule\n";
+    let text = "module t (ref logic a, ref logic b, output logic y);\n  assign y = a;\nendmodule\n";
     let (all, same) = run(text, json!({"top": ["t"]}));
     assert!(same);
     let uses = shown(&all, text);
     assert_eq!(uses.len(), 2, "every use is said: {uses:?}");
     assert!(uses.iter().all(|u| u.0 == "RTL0441"), "{uses:?}");
+    let text = "module t (inout wire a, output logic y);\n  assign y = ~a;\nendmodule\n";
+    let (all, same) = run(text, json!({"top": ["t"]}));
+    assert!(same);
+    let message = "logic reads the inout `a`; tri-state logic on an inout is not supported";
+    assert_eq!(shown(&all, text), [("RTL0272", message, "y = ~a")]);
     for (params, message) in [
         (json!({"top": ["u"]}), "no source declares the module `u`"),
         (
@@ -2229,6 +2233,44 @@ endmodule
             printed.contains(&format!("library \"{cell}\"")),
             "{printed}"
         );
+    }
+}
+
+/// A pad goes through the hierarchy to the pin of a cell with the reader `astli`, and a port that
+/// is declared with a direction gives a note.
+#[test]
+fn elaborate_with_astli_joins_pads() {
+    use crate::pin_role_users::{lib_set, master, pin};
+    use sc_db::library::PinDirection::{Inout, Output};
+    let reg = registry();
+    let dir = tempfile::tempdir().unwrap();
+    let text = "module wrap (input wire pad, output logic y);
+  PAD u_pad (.IO(pad), .Y(y));
+endmodule
+module t (inout wire [1:0] io, output logic [1:0] y);
+  wrap u [1:0] (.pad(io), .y(y));
+endmodule
+";
+    let mut c = astli_ctx(&reg, dir.path(), &[("t.sv", text)]);
+    let pad = master("PAD", vec![pin("IO", Inout), pin("Y", Output)]);
+    let mut t = c.db.begin();
+    t.set_libs(lib_set(vec![pad])).unwrap();
+    let _ = t.commit("libs");
+    call(&reg, &mut c, "elaborate", json!({"top": ["t"]})).unwrap();
+    let all = emitted(&mut c);
+    let notes: Vec<_> = all
+        .into_iter()
+        .filter(|d| d.code().as_str() == "RTL0279")
+        .collect();
+    let message = "port `pad` of module `wrap` is declared input and is on a pad wire (an `inout` pin); it is lowered as an `inout` port";
+    assert_eq!(shown(&notes, text), [("RTL0279", message, "pad")]);
+    let d = design(&c);
+    let printed = sc_word::print(word_of(&d), &d);
+    for entry in [
+        "attach \"pad\" port \"pad\" 0..1, pin \"u_pad\" \"IO\" 0..1",
+        "attach \"io[1]\" port \"io\" 1..2, pin \"u[1]\" \"pad\" 0..1",
+    ] {
+        assert!(printed.contains(entry), "{printed}");
     }
 }
 

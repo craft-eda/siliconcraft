@@ -104,7 +104,6 @@ const EXPECTED: &[(&str, &str)] = &[
         "include_missing",
         "include-not-found: cannot find `not_there.svh`",
     ),
-    ("inout_padring", "unsupported: the `inout` port `pad_io`"),
     (
         "invalid_node",
         "undeclared-name: `undeclared_name` is not declared",

@@ -14,6 +14,7 @@ Layer 2. It depends on `sc-frontend` of the same layer, whose bundle of sources 
 | `parameter_sets` | Each module that is not the first of its definition, with the name of that definition |
 | `findings` | The warnings of `astli`, and what the lowering says: `undriven` for bits that nothing drives, `ignored` for what has no effect, `translate-off` for each skipped region |
 | `unused` | A warning for each entry of `black_boxes` that names no module of the design |
+| `pads` | A note for each port that is on a pad wire and declared with another direction than `inout` (`RTL0279`) |
 
 It returns a `Failure` when there is no result:
 
@@ -23,9 +24,10 @@ It returns a `Failure` when there is no result:
 | `Sources` | The sources have errors; every finding of `astli` is in it. A region to skip with no end (`unclosed-translate-off`) comes alone, before `astli` reads anything. |
 | `Cells` | Modules stand for no library cell or do not fit it, or an instantiated module with an output has nothing in it; every such module that the step finds is in it. |
 | `Unsupported` | The design uses constructs that have no form; every use is in it, with its file and byte range. |
+| `Pads` | Logic is on a pad wire, a port is on one in part, or two pads are on one; every module with such an error is in it, but not the modules above it. |
 | `Word` | The Word IR refuses an op, for example a word over its size limit. |
 
-The command `elaborate` uses the crate when the knob `frontend.sv_reader` is `astli`; by default SystemVerilog designs are read through `sc-slang` and `sc-frontend`. `Cells` and `unused` are diagnostics with the codes of `sc-frontend`. The rest has no codes: `elaborate` reports a finding as `RTL0438`, `RTL0439` or `RTL0440` by its severity, an unsupported construct as `RTL0441` and a request that does not fit the sources as `RTL0442`.
+The command `elaborate` uses the crate when the knob `frontend.sv_reader` is `astli`; by default SystemVerilog designs are read through `sc-slang` and `sc-frontend`. `Cells`, `Pads`, `unused` and `pads` are diagnostics with the codes of `sc-frontend`. The rest has no codes: `elaborate` reports a finding as `RTL0438`, `RTL0439` or `RTL0440` by its severity, an unsupported construct as `RTL0441` and a request that does not fit the sources as `RTL0442`.
 
 ## How it maps a design
 
@@ -33,6 +35,7 @@ The command `elaborate` uses the crate when the knob `frontend.sv_reader` is `as
 | --- | --- |
 | Module with its parameter values | One module, callees first. The first of a definition has its name, the others get a suffix |
 | Port | One port for each element of an unpacked array and each member of an unpacked struct, named as by [sc-frontend](/crates/sc-frontend/) |
+| `inout` port, and any port on a pad wire | `inout` port with entries of the attach list, no value |
 | Register, latch | `reg`, `latch` with the name of its bits; a clock or reset of the other edge is inverted |
 | Latch that nothing reads, such as a variable that a process reads only after it writes it | Nothing |
 | Asynchronous reset | `reg` with a constant reset value; an undefined bit of it is 0, with a finding |
@@ -63,9 +66,16 @@ An entry gives parameter values as slang prints them, and the crate writes the v
 
 An instantiated module with an output and nothing in it is an error (`RTL0278`).
 
+## Pad wires
+
+An `inout` port is a pad wire. It goes to the `inout` pins of instances, and no logic of the design reads or drives it. The rules, their codes (`RTL0202`, `RTL0272` to `RTL0274`, `RTL0279`, `RTL0280`, `RTL0282`, `RTL0283`) and the attach list are those of the lowering of the exchange, in `sc_frontend::pads` ([RTL lowering](/design/frontend-and-synthesis/rtl-lowering/)): a port declared with another direction whose net is on an `inout` pin is an `inout` port too, and an assignment with no logic on either side joins wires.
+
+`astli` gives an assignment and a connection by the bits that they join, so three cases are read that the lowering of the exchange refuses: an assignment that drops the top bits of its right side joins the bits that are left, a replication `{2{p}}` joins each copy, and an output pin of a cell can be on a concatenation of pad wires.
+
 ## What is unsupported
 
-- `inout` ports, tri-state drivers and a net with two drivers
+- tri-state drivers, also in a pad cell that has a body, and a net with two drivers
+- a signal of an interface port with no modport, and `ref` ports
 - an instance of a module that is neither declared nor a library cell
 - an asynchronous reset to a value that is no constant. An input of the module is one when every instance in the design gives it the same constant.
 - names that reach into another module, and streaming concatenations as targets

@@ -124,6 +124,9 @@ pub enum Failure {
     /// in them stand for none: the errors of [`sc_frontend::cells`], and those of an `extern`
     /// module.
     Cells(Vec<Diagnostic>),
+    /// Logic or a part of a port is on a pad wire, or two pads are on one: the errors of
+    /// [`sc_frontend::pads`]. The modules above one with an error are not looked at.
+    Pads(Vec<Diagnostic>),
     /// The Word IR refuses an op: a word over its size limit, or a fault of this crate.
     Word(Diagnostic),
 }
@@ -142,6 +145,9 @@ pub struct Elaborated {
     pub findings: Vec<Finding>,
     /// A warning for each entry of the black boxes that names no module of the design.
     pub unused: Vec<Diagnostic>,
+    /// The note of each port that is on a pad wire and declared with another direction than
+    /// `inout`.
+    pub pads: Vec<Diagnostic>,
 }
 
 /// Elaborates `rtl`, read as `options` say, from `tops` and gives the Word IR of what they build,
@@ -156,7 +162,7 @@ pub struct Elaborated {
 /// [`Failure::Sources`] when `astli` reports an error or a region to skip has no end;
 /// [`Failure::Cells`] when a module that stands for a library cell does not fit it, or one with
 /// outputs has nothing in it; [`Failure::Unsupported`] when a construct has no form in the Word
-/// IR; [`Failure::Word`] when the Word IR refuses an op.
+/// IR; [`Failure::Pads`] when logic is on a pad wire; [`Failure::Word`] when the Word IR refuses an op.
 pub fn elaborate(
     rtl: &Rtl,
     options: Options,
@@ -191,5 +197,6 @@ pub fn elaborate(
         parameter_sets: lowered.parameter_sets,
         findings,
         unused: bound.warnings,
+        pads: lowered.pads,
     })
 }

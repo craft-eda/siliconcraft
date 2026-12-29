@@ -91,13 +91,14 @@ fn cell(name: &str, pins: &str) -> Master {
 /// The cells, sorted by name, each with its pins sorted by name.
 fn libs() -> LibSet {
     let masters = vec![
+        cell("ESD", "A:i P[0]:p P[1]:p Y:o"),
         cell("GAP", "A[0]:i A[2]:i Y:o"),
         cell("MEM", "A[0]:i A[1]:i CLK:c Q[0]:o Q[1]:o VDD:v"),
         cell("NAND2", "A:i B:i VDD:v Y:o"),
         cell("PAD", "IO:p Y:o"),
         cell("leaf_1", "A:i Y:o"),
     ];
-    let members = (0..5).map(LibCellId::new).collect();
+    let members = (0..6).map(LibCellId::new).collect();
     let library = sc_db::library::Library {
         fixed_mask: false,
         mask_shift: Vec::new(),
@@ -146,7 +147,7 @@ fn entry(module: &str, parameters: &[(&str, &str)], ignore: &[&str], cell: &str)
 }
 
 /// The result for one source `t.sv` with the top `t`.
-fn run(text: &str, black_boxes: &[BlackBox]) -> Result<Elaborated, Failure> {
+pub(crate) fn run(text: &str, black_boxes: &[BlackBox]) -> Result<Elaborated, Failure> {
     run_all(&rtl(&[("t.sv", text)]), black_boxes)
 }
 
@@ -179,7 +180,7 @@ fn refused(text: &str, black_boxes: &[BlackBox]) -> Vec<String> {
     all.iter().map(|d| say(text, d)).collect()
 }
 
-fn say(text: &str, d: &Diagnostic) -> String {
+pub(crate) fn say(text: &str, d: &Diagnostic) -> String {
     let at = match d.locations.first() {
         Some(Location::Span { file, start, end }) => {
             assert_eq!(file, "t.sv");

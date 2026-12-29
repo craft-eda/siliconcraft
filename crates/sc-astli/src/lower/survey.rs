@@ -107,7 +107,11 @@ impl Survey {
                     }
                     Link::In(_) => {}
                     Link::Out(parts) => {
-                        if connection.direction != Some(Direction::Output) {
+                        // A callee says what is no pad of its `inout` ports.
+                        if !matches!(
+                            connection.direction,
+                            Some(Direction::Output | Direction::Inout)
+                        ) {
                             say(instance.source, format!("{at}, which is no output"));
                         }
                         for construct in parts.iter().filter_map(part) {
@@ -125,26 +129,30 @@ impl Survey {
 fn ports(read: &Read, md: &Module, say: &mut impl FnMut(Source, String)) {
     for port in &md.ports {
         let signal = &md[port.signal];
+        let declared = signal.declared;
+        let name = &read.elaboration.design().symbol(declared).name;
         let construct = match port.direction {
-            Direction::Inout => format!("the `inout` port `{}`", signal.name),
+            // A signal of an interface without a modport is one too, and is no pad.
+            Direction::Inout if signal.name != name.text => {
+                format!("the `inout` port `{}`", signal.name)
+            }
             Direction::Ref => format!("the `ref` port `{}`", signal.name),
-            Direction::Input | Direction::Output if names::leaves(&signal.ty).is_some() => continue,
-            Direction::Input | Direction::Output => {
+            _ if names::leaves(&signal.ty).is_some() => continue,
+            Direction::Input | Direction::Output | Direction::Inout => {
                 format!("the type of the port `{}`", signal.name)
             }
         };
-        let declared = signal.declared;
         let source = Source {
             frame: md.frame,
             file: declared.file,
-            span: read.elaboration.design().symbol(declared).name.span,
+            span: name.span,
         };
         say(source, construct);
     }
 }
 
 /// How many instances `instance` is: the elements of an array of them.
-fn count(instance: &Instance) -> u32 {
+pub(super) fn count(instance: &Instance) -> u32 {
     let dims = instance.dims.iter().flatten();
     dims.fold(1, |n, (left, right)| {
         let size = left.abs_diff(*right).saturating_add(1);
