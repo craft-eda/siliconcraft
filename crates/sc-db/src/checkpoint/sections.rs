@@ -2838,34 +2838,28 @@ fn check_scope_refs(d: &Design) -> Result<(), CheckpointError> {
     let n = &d.nets;
     each_chunk(n.alive.chunk_count(), |k| {
         let (scope, alive) = (n.scope.cold_chunk(k), n.alive.cold_chunk(k));
+        if (0..alive.len()).all(|j| !alive[j] || scope[j].is_root()) {
+            return Ok(());
+        }
+        let (parent, name) = (n.parent.cold_chunk(k), n.name.cold_chunk(k));
         for j in (0..alive.len()).filter(|&j| alive[j] && !scope[j].is_root()) {
-            check_net_scope(d, Column::<bool>::row_of(k, j))?;
+            let i = Column::<bool>::row_of(k, j);
+            if t.owner_of(scope[j]) != Some(parent[j]) {
+                return Err(bad(
+                    "nets.scope",
+                    &format!("row {i} names a scope of another module"),
+                ));
+            }
+            let name = d.name(name[j]);
+            if name == "<const0>" || name == "<const1>" {
+                return Err(bad(
+                    "nets.scope",
+                    &format!("row {i} is a constant net in a scope"),
+                ));
+            }
         }
         Ok(())
     })?;
-    Ok(())
-}
-
-/// A live net in scope `scope` other than the root: the scope is of its module, and it is no
-/// constant net.
-fn check_net_scope(d: &Design, i: u32) -> Result<(), CheckpointError> {
-    let t = &d.scopes;
-    let scope = *d.nets.scope.get(i);
-    {
-        if t.owner_of(scope) != Some(*d.nets.parent.get(i)) {
-            return Err(bad(
-                "nets.scope",
-                &format!("row {i} names a scope of another module"),
-            ));
-        }
-        let name = d.name(*d.nets.name.get(i));
-        if name == "<const0>" || name == "<const1>" {
-            return Err(bad(
-                "nets.scope",
-                &format!("row {i} is a constant net in a scope"),
-            ));
-        }
-    }
     Ok(())
 }
 
@@ -2929,31 +2923,27 @@ fn load_insts(r: &Reader, size: Sizes) -> Result<(InstTable, u32), CheckpointErr
 fn check_unplaced_insts(t: &InstTable) -> Result<(), CheckpointError> {
     each_chunk(t.status.chunk_count(), |k| {
         let status = t.status.cold_chunk(k);
-        for j in (0..status.len()).filter(|&j| status[j] == PlaceStatus::Unplaced) {
-            check_unplaced_inst(t, Column::<bool>::row_of(k, j))?;
+        if !status.contains(&PlaceStatus::Unplaced) {
+            return Ok(());
         }
-        Ok(())
-    })?;
-    Ok(())
-}
-
-/// Unplaced instance `i` stores (0, 0) with `N`.
-fn check_unplaced_inst(t: &InstTable, i: u32) -> Result<(), CheckpointError> {
-    {
-        for (name, ok) in [
-            ("insts.x", *t.x.get(i) == 0),
-            ("insts.y", *t.y.get(i) == 0),
-            ("insts.orient", *t.orient.get(i) == Orient::N),
-        ] {
-            if !ok {
-                return Err(bad(
-                    name,
-                    &format!("row {i} is unplaced but stores a location"),
-                ));
+        let (x, y, orient) = (t.x.cold_chunk(k), t.y.cold_chunk(k), t.orient.cold_chunk(k));
+        for j in (0..status.len()).filter(|&j| status[j] == PlaceStatus::Unplaced) {
+            for (name, ok) in [
+                ("insts.x", x[j] == 0),
+                ("insts.y", y[j] == 0),
+                ("insts.orient", orient[j] == Orient::N),
+            ] {
+                if !ok {
+                    let i = Column::<bool>::row_of(k, j);
+                    return Err(bad(
+                        name,
+                        &format!("row {i} is unplaced but stores a location"),
+                    ));
+                }
             }
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 /// `DB0106` for an unplaced I/O pin, live or not, that stores a location or an orientation.

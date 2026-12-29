@@ -666,6 +666,9 @@ mod tests {
         assert_eq!(bytes(&a), bytes(&b));
         let d = loaded.snapshot().design;
         assert_eq!(d.insts.name.chunks_in_memory(), 0);
+        assert!(d.insts.name.stored("insts.name").is_some());
+        assert!(d.insts.x.stored("insts.x").is_some());
+        assert!(loaded.names_column().stored("names.bytes").is_some());
         assert_eq!(d.insts.alive.chunks_in_memory(), 0);
         assert_eq!(d.insts.status.chunks_in_memory(), 0);
         assert_eq!(d.insts.master.chunks_in_memory(), 0);
