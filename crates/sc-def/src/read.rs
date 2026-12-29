@@ -460,10 +460,21 @@ impl Classes {
         ctx: &'static str,
         kw: &str,
     ) -> (Option<&'static crate::coverage::Construct>, Versions, bool) {
+        let k = self.known(ctx, kw);
+        let met = k.met;
+        k.met = true;
+        (k.row, k.introduced, met)
+    }
+
+    /// The row of `kw` in `ctx`.
+    fn row(&mut self, ctx: &'static str, kw: &str) -> Option<&'static crate::coverage::Construct> {
+        self.known(ctx, kw).row
+    }
+
+    fn known(&mut self, ctx: &'static str, kw: &str) -> &mut Known {
         let h = self.hasher.hash_one((ctx, kw));
         let hasher = &self.hasher;
-        let k = self
-            .table
+        self.table
             .entry(
                 h,
                 |k| k.ctx == ctx && &*k.kw == kw,
@@ -476,10 +487,7 @@ impl Classes {
                 introduced: introduced(ctx, kw),
                 met: false,
             })
-            .into_mut();
-        let met = k.met;
-        k.met = true;
-        (k.row, k.introduced, met)
+            .into_mut()
     }
 }
 
