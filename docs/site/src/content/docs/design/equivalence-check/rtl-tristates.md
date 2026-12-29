@@ -10,8 +10,8 @@ The model side of three-state drivers is in [Tristates](/design/equivalence-chec
 A z on the right side of a continuous assignment, a net declaration assignment or an input connection infers a driver (IEEE 1800-2023 6.6.1, p. 91; 10.3.2, p. 255) [@ieee1800-2023]. The value is read through its conditional, concatenation and conversion skeleton:
 
 - A constant with z bits: each run of z bits is a driver that is never enabled, each other run is the constant.
-- `c ? a : z` is an `Op::Tristate` with enable `c` and value `a`; `c ? z : a` has the enable `!c`. A wide condition is reduced with a reduction or first. A condition that is a known constant keeps the live arm only.
-- A nested conditional merges its arms: with one arm z the enable is the conjunction of the conditions, with two driver arms the enable and the value are muxed with the same condition (an x condition merges as 11.4.11, Table 11-20).
+- `c ? a : z` is an `Op::Tristate` with enable `c` and value `a`; `c ? z : a` has the enable `!c`. A condition wider than one bit is first reduced to one bit with a reduction OR. A condition that is a known constant keeps the live arm only.
+- A nested conditional merges its arms: with one arm z the enable is the conjunction of the conditions, with two driver arms the enable and the value are muxed with the same condition (an x condition merges as 11.4.11, Table 11-20). With both arms z the result is a driver that is never enabled, also for an x condition: the bits are undriven, not x.
 - A concatenation of such forms is a concatenation of the drivers. A conversion that keeps width and four-state type is transparent.
 
 A z that reaches logic in another way (an operator on a z constant, a z in a replication) is not a driver; the model refuses it with `EQV0311`. A conditional that merges a concatenation of drivers with another value, and a z that passes a conversion that changes the width, are `EQV0134`.

@@ -4433,9 +4433,9 @@ impl Repair<'_> {
                         cur: &cur_terms,
                         on,
                     };
-                    // The nets with metal in each window, and the one window that takes each: a net
-                    // is ripped in one window of a colour, because two windows would each count on
-                    // the kept metal that the other one lost to join its terminals.
+                    // The nets with metal in each window. A net can be ripped in several windows
+                    // of a colour: each takes only the metal inside it, and the wires are cut at
+                    // the edges of the windows first (`cut_wires`), so no two share a wire.
                     let wanted: Vec<Vec<Wanted>> = if first_row {
                         // Row 0 has no metal to find the members by; `initdr` gives them.
                         vec![Vec::new(); mine.len()]
