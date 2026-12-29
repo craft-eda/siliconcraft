@@ -610,7 +610,7 @@ impl Loader<'_> {
                 let master = self.libs.master(cell);
                 let Ok(k) = master
                     .pins
-                    .binary_search_by(|p| p.name.as_str().cmp(&pin.value))
+                    .binary_search_by(|p| p.name.as_str().cmp(&*pin.value))
                 else {
                     let msg = format!(
                         "component `{}`: master `{}` has no pin `{}`",

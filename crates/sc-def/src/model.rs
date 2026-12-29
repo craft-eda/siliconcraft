@@ -211,8 +211,9 @@ pub enum NetConn {
     Comp {
         /// The component name.
         comp: Spanned<String>,
-        /// The pin name of the component's master.
-        pin: Spanned<String>,
+        /// The pin name of the component's master. Equal names share one text: a large netlist
+        /// names the same few pins many million times.
+        pin: Spanned<Name>,
     },
     /// `( PIN pin )`.
     Pin(Spanned<NameBit>),

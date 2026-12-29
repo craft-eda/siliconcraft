@@ -2,7 +2,6 @@
 //! Regular Wiring Statement, Special Wiring Statement, Vias, gcell grid).
 
 use std::borrow::Cow;
-use std::sync::Arc;
 
 use sc_core::mask::{Mask, ViaMask};
 
@@ -140,13 +139,7 @@ impl Reader<'_> {
             Ok(s) if !raw.contains(&b'\\') => Cow::Borrowed(s),
             _ => Cow::Owned(unescape(raw)),
         };
-        let value = if let Some(n) = self.names.get(text.as_ref()) {
-            Arc::clone(n)
-        } else {
-            let n: Name = Arc::from(text.as_ref());
-            self.names.insert(Arc::clone(&n));
-            n
-        };
+        let value = self.intern(&text);
         Ok(Spanned {
             value,
             span: t.span(),
