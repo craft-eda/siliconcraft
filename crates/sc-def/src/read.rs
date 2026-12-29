@@ -1710,6 +1710,9 @@ impl<'a> Reader<'a> {
             }
         }
         if let (false, Some(name), Some(nets)) = (failed, name, self.nets.as_mut()) {
+            // A file can have many million nets: none keeps spare room.
+            conns.shrink_to_fit();
+            wiring.shrink_to_fit();
             nets.push(Net {
                 name,
                 conns,
