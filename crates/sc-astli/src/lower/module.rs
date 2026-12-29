@@ -72,8 +72,9 @@ struct Body<'b, 'a> {
     pieces: Vec<Vec<Piece>>,
     /// The value of each run that is made.
     made: BTreeMap<(usize, Run), ValueId>,
-    /// The select made for each list of conditions, if at most one of them is ever 1.
-    selects: BTreeMap<Vec<ValueId>, Option<ValueId>>,
+    /// The select made for each list of conditions, and whether the source calls them `unique`,
+    /// if at most one of them is taken to be 1.
+    selects: BTreeMap<(Vec<ValueId>, bool), Option<ValueId>>,
     /// The value of each placeholder of this module.
     drivers: BTreeMap<ValueId, ValueId>,
     /// What is on a pad wire and has no value.
@@ -493,14 +494,21 @@ impl Body<'_, '_> {
     }
 
     /// The select of a `onehot_mux` with an entry for each of `hits`, the first at bit 0, and a
-    /// last one for the paths where none is 1; `None` unless the constants that the hits test
-    /// show that no two of them are ever 1 together. It is made once for all the variables of a
-    /// `case`.
-    fn exclusive(&mut self, hits: &[ValueId], source: Source) -> Made<Option<ValueId>> {
+    /// last one for the paths where none is 1; `None` unless no two of them are ever 1 together.
+    /// The constants that they test show it, or the source says it with `unique` or `unique0`:
+    /// where that is wrong, the `onehot_mux` is undefined, as in the lowering of the exchange. It
+    /// is made once for all the variables of a `case`.
+    fn exclusive(
+        &mut self,
+        hits: &[ValueId],
+        unique: bool,
+        source: Source,
+    ) -> Made<Option<ValueId>> {
         if hits.len() < 2 {
             return Ok(None);
         }
-        if let Some(made) = self.selects.get(hits) {
+        let key = (hits.to_vec(), unique);
+        if let Some(made) = self.selects.get(&key) {
             return Ok(*made);
         }
         let any = self.nary(OpKind::Or, hits, source)?;
@@ -508,8 +516,11 @@ impl Body<'_, '_> {
         let mut parts = vec![none];
         parts.extend(hits.iter().rev());
         let sel = self.concat(&parts, source)?;
-        let decoded = select_decode_under(&self.build.ir, sel, &[]);
-        let sel = if decoded.exclusive && decoded.total {
+        let proved = || {
+            let decoded = select_decode_under(&self.build.ir, sel, &[]);
+            decoded.exclusive && decoded.total
+        };
+        let sel = if unique || proved() {
             Some(sel)
         } else {
             let made = [any, none, sel].into_iter().filter(|v| !hits.contains(v));
@@ -517,7 +528,7 @@ impl Body<'_, '_> {
             self.build.unread.extend(made);
             None
         };
-        self.selects.insert(hits.to_vec(), sel);
+        self.selects.insert(key, sel);
         Ok(sel)
     }
 
@@ -927,7 +938,11 @@ impl Body<'_, '_> {
                 let of = self.get(*of, run)?;
                 self.nary(OpKind::Not, &[of], source)
             }
-            Op::Mux { arms, other } => {
+            Op::Mux {
+                arms,
+                other,
+                unique,
+            } => {
                 let mut hits = Vec::with_capacity(arms.len());
                 let mut data = Vec::with_capacity(arms.len() + 1);
                 for arm in arms {
@@ -936,7 +951,7 @@ impl Body<'_, '_> {
                 }
                 let other = self.get(*other, run)?;
                 // Else the first that holds counts, which a chain says.
-                if let Some(sel) = self.exclusive(&hits, source)? {
+                if let Some(sel) = self.exclusive(&hits, *unique, source)? {
                     data.push(other);
                     return self.value(OpSpec::OnehotMux { sel, data: &data }, source);
                 }

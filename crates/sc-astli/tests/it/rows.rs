@@ -9,6 +9,11 @@ use crate::elaborate::{one, print};
 
 /// The output `y` of the top for the inputs, by name.
 pub(crate) fn run(ir: &WordIr, m: WModuleId, inputs: &[(&str, u64)]) -> u64 {
+    known(ir, m, inputs).expect("the output is defined")
+}
+
+/// The output `y` of the top for the inputs, by name; `None` if a bit of it is undefined.
+pub(crate) fn known(ir: &WordIr, m: WModuleId, inputs: &[(&str, u64)]) -> Option<u64> {
     let ops = ir.ops_of(m);
     let name = |op: OpId| ir.str(StrId::new(ir.op_attr(op)[0]));
     let free: Vec<(ValueId, Bits)> = ops
@@ -28,13 +33,9 @@ pub(crate) fn run(ir: &WordIr, m: WModuleId, inputs: &[(&str, u64)]) -> u64 {
         .unwrap();
     let value = ir.op_args(*output)[0];
     let (_, value) = values.iter().find(|(v, _)| *v == value).unwrap();
-    assert!(value.is_known(), "{value:?}");
-    value
-        .bits
-        .words()
-        .iter()
-        .rev()
-        .fold(0, |a, w| a << 32 | u64::from(*w))
+    let words = value.bits.words().iter().rev();
+    let whole = words.fold(0, |a, w| a << 32 | u64::from(*w));
+    value.is_known().then_some(whole)
 }
 
 #[test]
