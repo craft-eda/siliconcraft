@@ -112,12 +112,20 @@ pub(super) fn key(n: &NameBit) -> NetKey {
     (n.name.clone(), n.bit)
 }
 
+/// A net name and bit of the file, borrowed from the model: the plan of a large file names
+/// many million nets, and a copy of each name would be as large as the names of the model.
+pub(super) type FileKey<'d> = (&'d str, Option<i32>);
+
+pub(super) fn file_key(n: &NameBit) -> FileKey<'_> {
+    (&n.name, n.bit)
+}
+
 /// What the checks found out about the file, for the database calls.
 #[derive(Default)]
-pub(super) struct Plan {
+pub(super) struct Plan<'d> {
     /// Net names in creation order.
-    pub(super) nets: Vec<NetKey>,
-    pub(super) net_index: HashMap<NetKey, usize>,
+    pub(super) nets: Vec<FileKey<'d>>,
+    pub(super) net_index: HashMap<FileKey<'d>, usize>,
     /// Per component, the group it belongs to.
     pub(super) group_of: Vec<Option<usize>>,
     /// Per component, the cell and the index of its first pin in `pin_net`.
@@ -156,6 +164,8 @@ pub(super) struct Loader<'a> {
     pub(super) net_uses: Vec<(NetId, UseClass)>,
     /// The `USE` of each pin of the file that has one, by port of the design.
     pub(super) port_uses: Vec<(PortId, UseClass)>,
+    /// Build mode: the net of the design of each net of the plan, by its index in the plan.
+    pub(super) built_nets: Vec<NetId>,
 }
 
 /// The class of a `USE` value of the file.
@@ -169,7 +179,7 @@ pub(super) fn use_class(u: Option<&NetUse>) -> Option<UseClass> {
     })
 }
 
-impl Loader<'_> {
+impl<'a> Loader<'a> {
     pub(super) fn err(&mut self, code: Code, span: Span, msg: impl Into<String>) {
         self.diags
             .push(Diagnostic::new(code, msg).at(span.loc(self.file)));
@@ -284,7 +294,7 @@ impl Loader<'_> {
         clippy::too_many_lines,
         reason = "one pass over the sections of the file"
     )]
-    fn check(&mut self, opts: &LoadOptions, netlist: Option<&Design>) -> Step<Plan> {
+    fn check(&mut self, opts: &LoadOptions, netlist: Option<&Design>) -> Step<Plan<'a>> {
         let def = self.def;
         let mut plan = Plan::default();
         let mut bad = false;
@@ -425,9 +435,14 @@ impl Loader<'_> {
         if let (Some(nl), Some(a)) = (netlist, ann.as_mut()) {
             keep!(self.annotate_pins(nl, a));
         }
-        let mut seen_nets: HashMap<NetKey, Span> = HashMap::new();
+        // Per net of the plan, true once `NETS` declares it.
+        let mut declared: Vec<bool> = Vec::new();
         for n in def.nets.iter().flatten() {
-            if seen_nets.insert(key(&n.name.value), n.name.span).is_some() {
+            let ni = plan.touch_net(&n.name.value);
+            if declared.len() <= ni {
+                declared.resize(ni + 1, false);
+            }
+            if std::mem::replace(&mut declared[ni], true) {
                 self.err(
                     DEF0114,
                     n.name.span,
@@ -436,7 +451,6 @@ impl Loader<'_> {
                 bad = true;
                 continue;
             }
-            let ni = plan.touch_net(&n.name.value);
             for conn in &n.conns {
                 keep!(self.check_conn(&mut plan, &comp_ix, ni, n.name.span, conn));
             }
@@ -588,7 +602,7 @@ impl Loader<'_> {
 
     fn check_conn(
         &mut self,
-        plan: &mut Plan,
+        plan: &mut Plan<'_>,
         comp_ix: &HashMap<&str, usize>,
         net: usize,
         net_span: Span,
@@ -643,7 +657,7 @@ impl Loader<'_> {
                         ),
                     );
                 };
-                if key(&self.def.pins[pi].net.value) != plan.nets[net] {
+                if file_key(&self.def.pins[pi].net.value) != plan.nets[net] {
                     return self.fail(
                         DEF0126,
                         net_span,
@@ -687,7 +701,7 @@ impl Loader<'_> {
 
     fn check_groups(
         &mut self,
-        plan: &mut Plan,
+        plan: &mut Plan<'_>,
         comp_ix: &HashMap<&str, usize>,
         regions: &HashMap<&str, Span>,
     ) -> Step<()> {
@@ -777,14 +791,14 @@ impl Loader<'_> {
     }
 }
 
-impl Plan {
-    pub(super) fn touch_net(&mut self, n: &NameBit) -> usize {
-        let k = key(n);
+impl<'d> Plan<'d> {
+    pub(super) fn touch_net(&mut self, n: &'d NameBit) -> usize {
+        let k = file_key(n);
         if let Some(&i) = self.net_index.get(&k) {
             return i;
         }
         let i = self.nets.len();
-        self.net_index.insert(k.clone(), i);
+        self.net_index.insert(k, i);
         self.nets.push(k);
         i
     }
@@ -875,6 +889,7 @@ fn load_with(
         disconnects: Vec::new(),
         net_uses: Vec::new(),
         port_uses: Vec::new(),
+        built_nets: Vec::new(),
     };
     let annotating = txn.design().top.is_some();
     let netlist = annotating.then(|| txn.design());
@@ -885,15 +900,11 @@ fn load_with(
     if !annotating {
         // A net that only SPECIALNETS declares and that has wiring is a net of the design.
         for sn in &def.special_wiring {
-            let k = key(&sn.name.value);
-            if !plan.net_index.contains_key(&k) {
-                plan.net_index.insert(k.clone(), plan.nets.len());
-                plan.nets.push(k);
-            }
+            plan.touch_net(&sn.name.value);
         }
     }
-    let future = Loader::future_nets(&plan, netlist);
-    let Ok(route) = l.check_routes(wiring, &|k| future.contains(k), annotating) else {
+    let future = Loader::future_nets(netlist);
+    let Ok(route) = l.check_routes(wiring, &plan, &|k| future.contains(k), annotating) else {
         return Err(l.diags);
     };
     if !annotating {
@@ -904,7 +915,7 @@ fn load_with(
     } else {
         l.build(&plan, txn)
     };
-    let built = built.and_then(|summary| l.add_routes(&route, txn).map(|()| summary));
+    let built = built.and_then(|summary| l.add_routes(&route, &plan, txn).map(|()| summary));
     let built = built.and_then(|summary| l.store_uses(txn).map(|()| summary));
     match built {
         Ok(summary) => {
@@ -922,7 +933,7 @@ impl Loader<'_> {
         clippy::too_many_lines,
         reason = "one pass over the sections of the file"
     )]
-    fn build(&mut self, plan: &Plan, txn: &mut Txn<'_>) -> Step<DefSummary> {
+    fn build(&mut self, plan: &Plan<'_>, txn: &mut Txn<'_>) -> Step<DefSummary> {
         // The read makes the whole netlist: its calls are counted, not logged one by one.
         txn.bulk();
         let def = self.def;
@@ -940,7 +951,7 @@ impl Loader<'_> {
         for n in def.nets.iter().flatten() {
             if let (Some(u), Some(&i)) = (
                 use_class(n.use_.as_ref()),
-                plan.net_index.get(&key(&n.name.value)),
+                plan.net_index.get(&file_key(&n.name.value)),
             ) {
                 self.net_uses.push((nets[i], u));
             }
@@ -965,7 +976,7 @@ impl Loader<'_> {
             };
             let r = txn.add_port(top, &p.name.value.name, p.name.value.bit, dir);
             let port = self.db(r, p.name.span)?;
-            let net = nets[plan.net_index[&key(&p.net.value)]];
+            let net = nets[plan.net_index[&file_key(&p.net.value)]];
             let r = txn.connect_port(port, Some(net));
             self.db(r, p.name.span)?;
             ports.push((port, key(&p.name.value)));
@@ -1010,12 +1021,14 @@ impl Loader<'_> {
         self.blockages(txn)?;
         let regions = self.regions(txn)?;
         self.groups(txn, plan, &insts, &regions)?;
-        Ok(DefSummary {
+        let summary = DefSummary {
             mode: Mode::Build,
             components: count(def.components.len()),
             nets: count(nets.len()),
             unplaced: count(plan.unplaced.len()),
-        })
+        };
+        self.built_nets = nets;
+        Ok(summary)
     }
 
     /// Stores the `USE` of the nets and pins in the design (the extension `def_use`), or
@@ -1227,7 +1240,7 @@ impl Loader<'_> {
     pub(super) fn groups(
         &mut self,
         txn: &mut Txn<'_>,
-        plan: &Plan,
+        plan: &Plan<'_>,
         insts: &[InstId],
         regions: &HashMap<String, RegionId>,
     ) -> Step<()> {
@@ -2016,6 +2029,7 @@ pub(in crate::def) mod tests {
             disconnects: Vec::new(),
             net_uses: Vec::new(),
             port_uses: Vec::new(),
+            built_nets: Vec::new(),
         };
         let span = Span { start: 3, end: 9 };
         let bad = Rect {
@@ -2092,6 +2106,7 @@ pub(in crate::def) mod tests {
             disconnects: Vec::new(),
             net_uses: Vec::new(),
             port_uses: Vec::new(),
+            built_nets: Vec::new(),
         };
         let pin_ix: HashMap<NetKey, usize> = [(("a".to_owned(), None), 0)].into_iter().collect();
         let ports = [(a, ("a".to_owned(), None)), (z, ("z".to_owned(), None))];

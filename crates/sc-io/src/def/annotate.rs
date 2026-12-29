@@ -792,7 +792,11 @@ impl Loader<'_> {
     }
 
     /// The database calls of annotate mode.
-    pub(super) fn annotate(&mut self, plan: &Plan, txn: &mut sc_db::Txn<'_>) -> Step<DefSummary> {
+    pub(super) fn annotate(
+        &mut self,
+        plan: &Plan<'_>,
+        txn: &mut sc_db::Txn<'_>,
+    ) -> Step<DefSummary> {
         let def = self.def;
         let libs = self.libs.clone();
         let ann = plan.ann.as_ref().ok_or(Bail)?;
