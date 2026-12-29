@@ -1351,7 +1351,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: ASTLI_UNSUPPORTED,
         summary: "construct without a form for the astli reader",
-        explanation: "The knob `frontend.sv_reader` is `astli`, and the design uses a construct that this reader has no form for in the Word IR, such as an `inout` port, a tri-state driver, a library cell that is connected by position or a name that reaches into another module. There is one error per use, with its location, and nothing is left out in silence. The page of the crate `sc-astli` lists the constructs. Rewrite the RTL, or read the design with `slang`. Severity: error.",
+        explanation: "The knob `frontend.sv_reader` is `astli`, and the design uses a construct that this reader has no form for in the Word IR, such as an interface port with no modport, a tri-state driver, a library cell that is connected by position or a name that reaches into another module. There is one error per use, with its location, and nothing is left out in silence. The page of the crate `sc-astli` lists the constructs. Rewrite the RTL, or read the design with `slang`. Severity: error.",
     },
     CodeInfo {
         code: ASTLI_TOP,

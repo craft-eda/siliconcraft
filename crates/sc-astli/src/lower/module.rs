@@ -17,6 +17,7 @@ use sc_word::{
 use super::Build;
 use super::names::{self, Leaf};
 use super::slices::{self, Form, Needed, Run};
+use super::wires::{Pads, Wires};
 use crate::{Failure, Finding, IGNORED, Severity, UNDRIVEN};
 
 /// A port of a built module: a leaf of a signal of `astli`.
@@ -32,6 +33,22 @@ pub(super) struct Interface {
     pub(super) module: WModuleId,
     inputs: Vec<PortLeaf>,
     outputs: Vec<PortLeaf>,
+    pub(super) pads: Pads,
+    /// Whether it stands for a library cell.
+    pub(super) is_cell: bool,
+}
+
+impl Interface {
+    /// The place of the port `name` of a cell among its outputs or its inputs.
+    pub(super) fn place(&self, name: &str, is_output: bool) -> Option<u32> {
+        let leaves = if is_output {
+            &self.outputs
+        } else {
+            &self.inputs
+        };
+        let at = leaves.iter().position(|leaf| *leaf.port == *name)?;
+        u32::try_from(at).ok()
+    }
 }
 
 /// A run of bits of a signal and what drives it.
@@ -56,6 +73,10 @@ struct Body<'b, 'a> {
     made: BTreeMap<(usize, Run), ValueId>,
     /// The value of each placeholder of this module.
     drivers: BTreeMap<ValueId, ValueId>,
+    /// What is on a pad wire and has no value.
+    wires: Wires,
+    /// The op of each instance, those of an array one by one.
+    instances: Vec<Option<OpId>>,
 }
 
 type Made<T> = Result<T, Failure>;
@@ -172,7 +193,12 @@ fn words(count: u32, bit: impl Fn(u32) -> bool) -> Vec<u32> {
 }
 
 /// Builds `md` as the module `name`.
+///
+/// # Errors
+///
+/// [`Failure::Pads`], before anything is built, and [`Failure::Word`].
 pub(super) fn build(build: &mut Build<'_>, md: &Module, name: &str) -> Made<Interface> {
+    let wires = Wires::of(build.read, md, &build.interfaces).map_err(Failure::Pads)?;
     let m = build.ir.add_module(name).map_err(Failure::Word)?;
     let mut body = Body {
         build,
@@ -181,6 +207,8 @@ pub(super) fn build(build: &mut Build<'_>, md: &Module, name: &str) -> Made<Inte
         pieces: md.signals.iter().map(|_| Vec::new()).collect(),
         made: BTreeMap::new(),
         drivers: BTreeMap::new(),
+        wires,
+        instances: Vec::new(),
     };
     let inputs = body.inputs()?;
     let nodes = body.hold_nodes(&cuts(md), &read_latches(md))?;
@@ -190,15 +218,22 @@ pub(super) fn build(build: &mut Build<'_>, md: &Module, name: &str) -> Made<Inte
     for (node, holes) in md.nodes.iter().zip(&nodes) {
         body.node(node, holes)?;
     }
-    for (instance, holes) in md.instances.iter().zip(&instances) {
-        body.instance(instance, holes)?;
+    for (at, holes) in instances.iter().enumerate() {
+        body.instance(at, holes)?;
     }
     let outputs = body.outputs()?;
     body.settle()?;
+    let Body {
+        wires, instances, ..
+    } = body;
+    let pads = wires.write((&mut build.ir, m), md, &instances);
+    build.pads.extend(wires.notes);
     Ok(Interface {
         module: m,
         inputs,
         outputs,
+        pads: pads.map_err(Failure::Word)?,
+        is_cell: false,
     })
 }
 
@@ -225,6 +260,7 @@ pub(super) fn cell(
     };
     let mut ports = Vec::with_capacity(md.ports.len());
     let (mut inputs, mut outputs) = (Vec::new(), Vec::new());
+    let mut pads = Pads::new();
     for port in &md.ports {
         let signal = &md[port.signal];
         let declared = design.symbol(signal.declared);
@@ -253,7 +289,11 @@ pub(super) fn cell(
                 outputs.push(leaf);
                 Dir::Out
             }
-            Direction::Inout | Direction::Ref => Dir::InOut,
+            Direction::Inout | Direction::Ref => {
+                let at = u32::try_from(pads.len()).unwrap_or(u32::MAX);
+                pads.insert(leaf.port, (at, None));
+                Dir::InOut
+            }
         };
         ports.push(CellPort {
             name: name.to_string(),
@@ -266,6 +306,8 @@ pub(super) fn cell(
         module,
         inputs,
         outputs,
+        pads,
+        is_cell: true,
     })
 }
 
@@ -480,7 +522,8 @@ impl Body<'_, '_> {
 
     /// The ports of one direction, a leaf each.
     fn leaves(&self, direction: Direction) -> Vec<(SignalId, Leaf)> {
-        let ports = self.md.ports.iter().filter(|p| p.direction == direction);
+        let ports = self.md.ports.iter();
+        let ports = ports.filter(|p| p.direction == direction && !self.wires.has_port(p.signal));
         ports
             .flat_map(|port| {
                 let leaves = names::leaves(&self.md[port.signal].ty).unwrap_or_default();
@@ -566,9 +609,10 @@ impl Body<'_, '_> {
     /// and end, from the lowest bit up; a register or a latch is one piece.
     fn hold_nodes(&mut self, cuts: &[BTreeSet<u64>], read_latches: &[bool]) -> Made<Vec<Holes>> {
         let mut out = Vec::with_capacity(self.md.nodes.len());
-        for (node, is_read) in self.md.nodes.iter().zip(read_latches) {
+        for (at, (node, is_read)) in self.md.nodes.iter().zip(read_latches).enumerate() {
             let mut holes = Vec::new();
-            if matches!(node.kind, NodeKind::Latch { .. }) && !is_read {
+            let is_temporary = matches!(node.kind, NodeKind::Latch { .. }) && !is_read;
+            if is_temporary || self.wires.has_node(at) {
                 out.push(holes);
                 continue;
             }
@@ -606,11 +650,13 @@ impl Body<'_, '_> {
     /// most significant first.
     fn hold_instances(&mut self) -> Made<Vec<Vec<Holes>>> {
         let mut out = Vec::with_capacity(self.md.instances.len());
-        for instance in &self.md.instances {
+        for (i, instance) in self.md.instances.iter().enumerate() {
             let mut connections = Vec::with_capacity(instance.connections.len());
-            for connection in &instance.connections {
+            for (c, connection) in instance.connections.iter().enumerate() {
                 let mut holes = Vec::new();
-                if let Link::Out(parts) = &connection.link {
+                if let Link::Out(parts) = &connection.link
+                    && !self.wires.has_connection(i, c)
+                {
                     for part in parts {
                         let run = self.part(part);
                         holes.push((run.1, self.hold(part.signal, run, instance.source)?));
@@ -735,9 +781,13 @@ impl Body<'_, '_> {
                 NodeKind::Latch { .. } | NodeKind::Opaque(_) | NodeKind::Simulation => {}
             }
         }
-        for connection in md.instances.iter().flat_map(|i| &i.connections) {
-            if let Link::In(value) = connection.link {
-                roots.push(all(value));
+        for (i, instance) in md.instances.iter().enumerate() {
+            for (c, connection) in instance.connections.iter().enumerate() {
+                if let Link::In(value) = connection.link
+                    && !self.wires.has_connection(i, c)
+                {
+                    roots.push(all(value));
+                }
             }
         }
         let needed = Needed::new(md, roots);
@@ -1072,7 +1122,8 @@ impl Body<'_, '_> {
 
     /// An instance, or each element of an array of them. What an array is given or drives is
     /// that of its elements side by side, the last one's in the lowest bits.
-    fn instance(&mut self, instance: &Instance, holes: &[Holes]) -> Made<()> {
+    fn instance(&mut self, at: usize, holes: &[Holes]) -> Made<()> {
+        let instance = &self.md.instances[at];
         let Of::Module(of) = &instance.of else {
             return Ok(());
         };
@@ -1083,7 +1134,7 @@ impl Body<'_, '_> {
             let below = elements.len() - 1 - place;
             let mut args = Vec::new();
             for port in 0..self.build.interfaces[of].inputs.len() {
-                args.push(self.argument(instance, *of, port, below, elements.len())?);
+                args.push(self.argument(at, *of, port, below, elements.len())?);
             }
             let name = format!("{}{suffix}", names::path(&instance.name));
             let spec = OpSpec::Inst {
@@ -1092,6 +1143,7 @@ impl Body<'_, '_> {
                 args: &args,
             };
             let op = self.op(spec, instance.source)?;
+            self.instances.push(Some(op));
             results.push(self.build.ir.op_results(op));
         }
         for (connection, holes) in instance.connections.iter().zip(holes) {
@@ -1123,7 +1175,7 @@ impl Body<'_, '_> {
     /// The operand for the input `port` of an element of an instance of `of`.
     fn argument(
         &mut self,
-        instance: &Instance,
+        at: usize,
         of: astli_ir::ModuleId,
         port: usize,
         below: usize,
@@ -1131,6 +1183,13 @@ impl Body<'_, '_> {
     ) -> Made<ValueId> {
         let leaf = &self.build.interfaces[&of].inputs[port];
         let (low, width) = (leaf.low, leaf.width);
+        let instance = &self.md.instances[at];
+        let mut connections = instance.connections.iter();
+        let place = connections.position(|c| c.port == leaf.port);
+        if place.is_some_and(|place| self.wires.has_connection(at, place)) {
+            // A load: its bits are those of the wire.
+            return self.value(OpSpec::Undef { width }, instance.source);
+        }
         let given = instance.connections.iter().find_map(|c| match c.link {
             Link::In(value) if c.port == leaf.port => Some(value),
             _ => None,

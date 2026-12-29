@@ -42,6 +42,7 @@ pub(super) fn read(
             let mut diags = settings(rtl, options, &done.findings);
             diags.extend(diagnostics(done.findings));
             diags.extend(done.unused);
+            diags.extend(done.pads);
             Ok(Lowered {
                 ir: done.ir,
                 tops: done.tops,
@@ -59,7 +60,7 @@ pub(super) fn read(
                 Diagnostic::new(ASTLI_UNSUPPORTED, message).at(location(u.place))
             })
             .collect()),
-        Err(Failure::Cells(d)) => Err(d),
+        Err(Failure::Cells(d) | Failure::Pads(d)) => Err(d),
         Err(Failure::Word(d)) => Err(vec![d]),
     }
 }

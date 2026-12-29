@@ -308,29 +308,33 @@ fn a_reset_to_an_input_is_constant_when_every_instance_gives_the_same() {
 
 #[test]
 fn every_unsupported_construct_is_named_at_its_place() {
-    let text = "module leaf (inout wire p, inout wire q, output logic y);
-  assign y = 1'b0;
+    let text = "interface bus;
+  logic a;
+endinterface
+module leaf (bus b, ref logic r, output logic y);
+  assign y = b.a;
 endmodule
-module t (inout wire pad);
-  leaf u (.p(pad), .q(pad), .y());
+module t (input logic a, output logic y);
+  bus u_bus ();
+  assign u_bus.a = a;
+  logic r;
+  leaf u (.b(u_bus), .r(r), .y(y));
 endmodule
 ";
     let Err(Failure::Unsupported(all)) = one(text) else {
-        panic!("an inout is not supported");
+        panic!("a port without a direction is not supported");
     };
     let found: Vec<_> = all
         .iter()
         .map(|u| (u.construct.as_str(), at(text, &u.place)))
         .collect();
-    let instance = "leaf u (.p(pad), .q(pad), .y())";
+    let instance = "leaf u (.b(u_bus), .r(r), .y(y))";
     assert_eq!(
         found,
         [
-            ("the `inout` port `p`", "p"),
-            ("the `inout` port `q`", "q"),
-            ("the `inout` port `pad`", "pad"),
-            ("the port `p` of `u`, which is no output", instance),
-            ("the port `q` of `u`, which is no output", instance),
+            ("the `inout` port `b.a`", "a"),
+            ("the `ref` port `r`", "r"),
+            ("the port `r` of `u`, which is no output", instance),
         ]
     );
 }

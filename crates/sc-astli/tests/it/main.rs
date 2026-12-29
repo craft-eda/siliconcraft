@@ -3,5 +3,6 @@
 mod cells;
 mod differential;
 mod elaborate;
+mod pads;
 mod rows;
 mod sim;

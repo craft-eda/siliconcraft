@@ -9,14 +9,17 @@ mod module;
 mod names;
 mod slices;
 pub(crate) mod survey;
+mod wires;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use astli_ir::{Module, ModuleId, Modules};
 use rayon::prelude::*;
+use sc_api::diag::Diagnostic;
 use sc_core::copy_name::fresh_copy_name;
 use sc_db::LibSet;
 use sc_frontend::cells::Cells;
+use sc_frontend::lower::sort_diags;
 use sc_word::{OpId, ValueId, WModuleId, WordIr};
 
 use crate::design::{Read, Tops};
@@ -30,6 +33,7 @@ pub(crate) struct Lowered {
     pub(crate) tops: Vec<WModuleId>,
     pub(crate) parameter_sets: Vec<(String, String)>,
     pub(crate) findings: Vec<Finding>,
+    pub(crate) pads: Vec<Diagnostic>,
 }
 
 /// What the modules share while they are built.
@@ -43,6 +47,8 @@ struct Build<'a> {
     placeholders: Vec<OpId>,
     replaced: BTreeMap<ValueId, ValueId>,
     findings: Vec<Finding>,
+    /// The notes of the ports on pad wires.
+    pads: Vec<Diagnostic>,
 }
 
 /// The modules of the tops.
@@ -99,6 +105,7 @@ pub(crate) fn lower(
         placeholders: Vec::new(),
         replaced: BTreeMap::new(),
         findings: Vec::new(),
+        pads: Vec::new(),
     };
     let mut library = Cells::new(libs);
     let mut errors = Vec::new();
@@ -124,9 +131,26 @@ pub(crate) fn lower(
             })
             .collect();
         for md in &lowered {
-            let interface = module::build(&mut build, md, &names[&md.id])?;
-            build.interfaces.insert(md.id, interface);
+            let callees = &surveys[md.id.index()].callees;
+            if !callees
+                .iter()
+                .all(|(id, _)| build.interfaces.contains_key(id))
+            {
+                // One below has an error.
+                continue;
+            }
+            match module::build(&mut build, md, &names[&md.id]) {
+                Ok(interface) => {
+                    build.interfaces.insert(md.id, interface);
+                }
+                Err(Failure::Pads(all)) => errors.extend(all),
+                Err(other) => return Err(other),
+            }
         }
+    }
+    if !errors.is_empty() {
+        sort_diags(&mut errors);
+        return Err(Failure::Pads(errors));
     }
     build
         .ir
@@ -140,11 +164,14 @@ pub(crate) fn lower(
     let mut findings = build.findings;
     findings.sort_by(|a, b| (&a.place, a.code, &a.message).cmp(&(&b.place, b.code, &b.message)));
     findings.dedup();
+    let mut pads = build.pads;
+    sort_diags(&mut pads);
     Ok(Lowered {
         ir: build.ir,
         tops,
         parameter_sets,
         findings,
+        pads,
     })
 }
 
