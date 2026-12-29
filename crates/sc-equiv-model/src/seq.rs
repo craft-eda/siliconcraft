@@ -1896,7 +1896,7 @@ fn encode(
             .and_then(|()| unroll_cycles(&mut sub, &mut live, &values))
             .map(|()| {
                 if rules.read_bits_only() {
-                    fold_known(&mut sub, &input_z, folds_any_arms(rules));
+                    fold_known(&mut sub, &input_z, rules);
                 }
             })
             .map_err(|e| {
@@ -2701,6 +2701,16 @@ fn folds_any_arms(_rules: &Rules) -> bool {
     false
 }
 
+#[cfg(feature = "mutation-controls")]
+fn fold_ignores_label_x(rules: &Rules) -> bool {
+    rules.mutation() == Some(crate::rules::Mutation::FoldIgnoresLabelX)
+}
+
+#[cfg(not(feature = "mutation-controls"))]
+fn fold_ignores_label_x(_rules: &Rules) -> bool {
+    false
+}
+
 /// Rewrites nodes whose result is known from the text of the design, without a change of a bit:
 ///
 /// - A conditional or a select whose arms are all one signal becomes a copy of it. IEEE 1800-2023
@@ -2716,7 +2726,8 @@ fn folds_any_arms(_rules: &Rules) -> bool {
 ///   (`blast::fill`), and gold could not take the value of the netlist in each of them.
 ///
 /// Cost: one pass over the nodes, in topological order.
-fn fold_known(sub: &mut Module, input_z: &BTreeMap<SigId, Vec<bool>>, any_arms: bool) {
+fn fold_known(sub: &mut Module, input_z: &BTreeMap<SigId, Vec<bool>>, rules: &Rules) {
+    let any_arms = folds_any_arms(rules);
     let zs = may_be_z(sub, input_z);
     let def: HashMap<SigId, usize> = sub.nodes.iter().map(|n| n.out).zip(0..).collect();
     let mut waits = vec![0u32; sub.nodes.len()];
@@ -2728,7 +2739,11 @@ fn fold_known(sub: &mut Module, input_z: &BTreeMap<SigId, Vec<bool>>, any_arms: 
         }
     }
     let mut ready: Vec<usize> = (0..waits.len()).filter(|i| waits[*i] == 0).collect();
-    let labels = reaches_label(sub, &def);
+    let labels = if fold_ignores_label_x(rules) {
+        vec![false; sub.nodes.len()]
+    } else {
+        reaches_label(sub, &def)
+    };
     // What each signal is a copy of.
     let mut of: HashMap<SigId, SigId> = HashMap::new();
     while let Some(i) = ready.pop() {

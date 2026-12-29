@@ -461,6 +461,17 @@ struct PendingLatch {
     block: String,
 }
 
+/// Whether the seeded fault of [`BodyMap::merge_same_constant`] is on.
+#[cfg(feature = "mutation-controls")]
+fn merges_any_constant(rules: Rules) -> bool {
+    rules.mutation() == Some(sc_equiv_model::rules::Mutation::MergesAnyConstant)
+}
+
+#[cfg(not(feature = "mutation-controls"))]
+fn merges_any_constant(_rules: Rules) -> bool {
+    false
+}
+
 impl<'a> BodyMap<'a> {
     fn new(ast: &'a Ast, name: &str) -> BodyMap<'a> {
         BodyMap {
@@ -837,7 +848,7 @@ impl<'a> BodyMap<'a> {
                 None => return false,
             },
         };
-        if old_bits != new_bits {
+        if old_bits != new_bits && !merges_any_constant(self.ctx.rules) {
             return false;
         }
         let first = self.cont_place(old_cont);

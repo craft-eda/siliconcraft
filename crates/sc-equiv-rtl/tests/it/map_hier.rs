@@ -997,3 +997,10 @@ fn continuous_drivers_that_are_not_one_constant_stay_eqv0112() {
         assert!(d[0].message.contains(bits), "{name}: {}", d[0].message);
     }
 }
+
+/// The seeded fault takes the first of two constants that differ.
+#[test]
+fn mutation_merges_any_constant_is_caught() {
+    let rules = Rules::mutated(sc_equiv_model::rules::Mutation::MergesAnyConstant);
+    assert!(crate::map_stream::map_with("hier_same_const_net_diff", &rules).is_ok());
+}

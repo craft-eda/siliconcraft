@@ -140,6 +140,16 @@ pub enum Mutation {
     BitsOfOneElement,
     /// The operators of a chain of binary operators are applied in reverse order. Mapping level.
     ChainAppliedInReverse,
+    /// An item of a `case` covers a value of the selector although a constant bit of the extended selector differs from it. Mapping level.
+    CoverIgnoresExtension,
+    /// An x or z bit of a select of a parameter is a 0 in a pattern, not a wildcard. Mapping level.
+    ParameterXReadsZero,
+    /// A call that is a statement leaves the variables of the module as they were. Mapping level.
+    CallDropsWrites,
+    /// Continuous assignments of two constants to the same bits are one driver, also when the constants differ. Mapping level.
+    MergesAnyConstant,
+    /// A choice whose arms are one constant with an x is that constant also where it reaches a label.
+    FoldIgnoresLabelX,
 }
 
 /// The rule set the blasters apply.

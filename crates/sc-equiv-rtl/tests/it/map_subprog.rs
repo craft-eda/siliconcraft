@@ -384,6 +384,13 @@ fn a_call_as_a_statement_writes_variables_of_the_module_in_order() {
 }
 
 #[test]
+fn mutation_call_drops_writes_is_caught() {
+    let rules = Rules::mutated(sc_equiv_model::rules::Mutation::CallDropsWrites);
+    let e = crate::map_stream::table("subprog_effect", &rules).unwrap_err();
+    assert!(e.contains(" is "), "{e}");
+}
+
+#[test]
 fn a_call_that_writes_on_some_paths_only_is_a_latch() {
     let d = err("subprog_effect_latch");
     assert_eq!(d[0].code(), EQV0122, "{}", msgs(&d));

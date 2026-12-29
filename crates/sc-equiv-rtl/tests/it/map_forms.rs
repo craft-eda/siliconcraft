@@ -185,6 +185,13 @@ fn an_item_that_the_extended_selector_never_is_covers_nothing() {
     refused("comb_case_wide_open", &EQV0122, "`y` on some paths only");
 }
 
+/// The seeded fault takes the item `-1` for the value 3 of the selector: no latch is seen.
+#[test]
+fn mutation_cover_ignores_extension_is_caught() {
+    let rules = Rules::mutated(Mutation::CoverIgnoresExtension);
+    assert!(map_with("comb_case_wide_open", &rules).is_ok());
+}
+
 /// The selects of a parameter are constants: the x and z bits are wildcards of `inside`, `==?` and
 /// `casez` (11.4.13, 11.4.6, 12.5.1). The `x` of `P[0]` is none for `casez`, which `z` does not read.
 #[test]
@@ -195,6 +202,13 @@ fn a_select_of_a_parameter_is_a_pattern() {
     // another bit differs.
     assert_eq!(out(&m, &[("a", "1x0x")], "y"), "10x");
     assert_eq!(out(&m, &[("a", "1xxx")], "y"), "x0x");
+}
+
+#[test]
+fn mutation_parameter_x_reads_zero_is_caught() {
+    let rules = Rules::mutated(Mutation::ParameterXReadsZero);
+    let e = table("expr_inside_param", &rules).unwrap_err();
+    assert!(e.starts_with("y is"), "{e}");
 }
 
 /// The operand that no value takes holds what the text has in its dead default, where that assigns all

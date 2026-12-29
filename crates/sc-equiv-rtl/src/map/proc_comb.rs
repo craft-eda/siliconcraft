@@ -116,6 +116,28 @@ pub const MAX_STMT_DEPTH: u32 = 256;
 /// The steps the cover test of a `case` without `default` takes before it gives up.
 const COVER_BUDGET: usize = 1 << 16;
 
+/// Whether the seeded fault of [`covers`] is on.
+#[cfg(feature = "mutation-controls")]
+fn cover_ignores_extension(rules: Rules) -> bool {
+    rules.mutation() == Some(sc_equiv_model::rules::Mutation::CoverIgnoresExtension)
+}
+
+#[cfg(not(feature = "mutation-controls"))]
+fn cover_ignores_extension(_rules: Rules) -> bool {
+    false
+}
+
+/// Whether the seeded fault of [`Lower::call_stmt`] is on.
+#[cfg(feature = "mutation-controls")]
+fn call_drops_writes(rules: Rules) -> bool {
+    rules.mutation() == Some(sc_equiv_model::rules::Mutation::CallDropsWrites)
+}
+
+#[cfg(not(feature = "mutation-controls"))]
+fn call_drops_writes(_rules: Rules) -> bool {
+    false
+}
+
 /// Whether the constant labels cover every value of the selector `sel`. The selector is extended to the
 /// size of the longest item (12.5, 11.6.1), so its upper bits are 0 or copies of its sign: a bit
 /// that is wired to a constant has one value, and bits that are wired to one bit have the same.
@@ -142,7 +164,7 @@ fn covers(ctx: &ExprCtx<'_>, sel: SigId, labels: &[(Label, usize)]) -> bool {
             };
             match bits.get(i)? {
                 WiredBit::Const(b) => {
-                    if b != k {
+                    if b != k && !cover_ignores_extension(ctx.rules) {
                         return None;
                     }
                 }
@@ -1335,8 +1357,10 @@ impl Lower<'_, '_> {
             self.early.extend(inl.early);
         }
         self.violation.extend(inl.violation);
-        for (sym, st) in inl.outer {
-            self.put(sym, st);
+        if !call_drops_writes(self.ctx.rules) {
+            for (sym, st) in inl.outer {
+                self.put(sym, st);
+            }
         }
         if inl.outs.is_empty() {
             return Ok(());

@@ -942,6 +942,11 @@ impl<'a> ExprCtx<'a> {
             Some(bits) => Some(Bits4::new(bits)),
             None => self.fold(s),
         };
+        #[cfg(feature = "mutation-controls")]
+        if self.rules.mutation() == Some(sc_equiv_model::rules::Mutation::ParameterXReadsZero) {
+            let known = |b: &Bit4| if *b == Bit4::One { *b } else { Bit4::Zero };
+            return Ok(bits.map(|b| Bits4::new(b.bits().iter().map(known).collect())));
+        }
         match bits {
             Some(b) if !b.is_two_valued() && !self.is_part_of_parameter(n)? => Ok(None),
             bits => Ok(bits),

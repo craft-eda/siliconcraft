@@ -495,6 +495,7 @@ fn place(m: Mutation) -> Place {
         | Mutation::FuseIgnoresExternal
         | Mutation::FuseNarrowsTooFar
         | Mutation::FoldsAnyArms
+        | Mutation::FoldIgnoresLabelX
         | Mutation::LabelXzTaintDropped => Place::Model,
         Mutation::UniqueViolationKeepsOld
         | Mutation::JumpOnXNotTaken
@@ -517,7 +518,11 @@ fn place(m: Mutation) -> Place {
         | Mutation::ConversionKeepsDrive
         | Mutation::EdgeIgnoresMember
         | Mutation::BitsOfOneElement
-        | Mutation::ChainAppliedInReverse => Place::Mapping,
+        | Mutation::ChainAppliedInReverse
+        | Mutation::CoverIgnoresExtension
+        | Mutation::ParameterXReadsZero
+        | Mutation::CallDropsWrites
+        | Mutation::MergesAnyConstant => Place::Mapping,
     }
 }
 
@@ -528,6 +533,10 @@ const MODEL_LEVEL: &[(Mutation, &str)] = &[
     (
         Mutation::FoldsAnyArms,
         "seq::check_async_reset_visible_in_active_step",
+    ),
+    (
+        Mutation::FoldIgnoresLabelX,
+        "seq::check_label_x_of_a_choice_is_an_unknown_bit",
     ),
     (
         Mutation::FuseNarrowsTooFar,
@@ -713,6 +722,22 @@ const MAPPING_LEVEL: &[(Mutation, &str)] = &[
         Mutation::ChainAppliedInReverse,
         "mutation_chain_applied_in_reverse_is_caught",
     ),
+    (
+        Mutation::CoverIgnoresExtension,
+        "mutation_cover_ignores_extension_is_caught",
+    ),
+    (
+        Mutation::ParameterXReadsZero,
+        "mutation_parameter_x_reads_zero_is_caught",
+    ),
+    (
+        Mutation::CallDropsWrites,
+        "mutation_call_drops_writes_is_caught",
+    ),
+    (
+        Mutation::MergesAnyConstant,
+        "mutation_merges_any_constant_is_caught",
+    ),
 ];
 
 /// Requires that the check of the table fails under one mutation.
@@ -787,6 +812,7 @@ model_mutation_tests! {
     model_mutation_fuse_ignores_external_is_caught => Mutation::FuseIgnoresExternal,
     model_mutation_fuse_narrows_too_far_is_caught => Mutation::FuseNarrowsTooFar,
     model_mutation_folds_any_arms_is_caught => Mutation::FoldsAnyArms,
+    model_mutation_fold_ignores_label_x_is_caught => Mutation::FoldIgnoresLabelX,
 }
 
 /// The table and the tests above agree: every model-level mutation has a test, and only those.
@@ -864,7 +890,7 @@ fn every_mutation_is_in_exactly_one_list() {
         .map(|(m, _)| format!("{m:?}"))
         .collect();
     let declared = declared_variants();
-    assert_eq!(declared.len(), 56, "the variants read: {declared:?}");
+    assert_eq!(declared.len(), 61, "the variants read: {declared:?}");
     for v in &declared {
         let n = model.iter().chain(&mapping).filter(|x| *x == v).count();
         assert_eq!(n, 1, "{v} is in {n} lists");
