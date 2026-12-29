@@ -10,7 +10,7 @@ sc_api::knobs! {
     pub struct FrontendKnobs in "frontend" {
         /// The storage above which lowering warns, in bits: an unpacked array variable (`RTL0212`) and a constant table (an unpacked parameter) that a computed index reads (`RTL0250`). The measured default comes from variable arrays only.
         array_warn_bits: i64 = 4096, range(0, i64::MAX), measured("Ibex and EPFL, docs/design/frontend-and-synthesis/rtl-frontend"), experimental, semantic;
-        /// What reads SystemVerilog and Verilog: `slang` is the slang worker, `astli` the library `astli`, linked in-process, which needs no worker. `astli` does not read every construct yet (`RTL0441`) and refuses the settings it has no form for (`RTL0443`): `frontend.compat` and `frontend.allow_use_before_declare` when set, one compilation unit of several files, and a design with VHDL sources. It reads neither `frontend.unroll_limit` nor `frontend.array_warn_bits`. A design of VHDL sources alone does not depend on this knob.
+        /// What reads SystemVerilog and Verilog: `slang` is the slang worker, `astli` the library `astli`, linked in-process, which needs no worker. `astli` does not read every construct yet (`RTL0441`) and refuses a design that also has VHDL sources (`RTL0443`). `frontend.compat` and `frontend.allow_use_before_declare` have no effect on it (`RTL0446`). It reads neither `frontend.unroll_limit` nor `frontend.array_warn_bits`. A design of VHDL sources alone does not depend on this knob.
         sv_reader: String = "slang", one_of("slang", "astli"), proposed, experimental, semantic;
         /// The most loop iterations, and the most inlined subroutine calls, that one procedure
         /// unrolls. The loops of a procedure count together, nested loops included, and so do

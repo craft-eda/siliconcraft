@@ -5,7 +5,7 @@ description: The SystemVerilog library astli, linked in-process.
 
 Layer 2. It depends on `sc-frontend` of the same layer, whose bundle of sources and library cells it uses, and on `sc-kernel`.
 
-`sc-astli` links the SystemVerilog library `astli` and gives the Word IR of a design. `elaborate` takes the sources as an `Rtl`, the options, the tops with their parameters, each as the text of a literal, and the library: the loaded cells and the `black_boxes` of the command. The options are `translate_off` and `synthesis_define`, the knobs of the same names. With `synthesis_define` the macro `SYNTHESIS` is `1`, unless the sources come with a define of that name. With `translate_off` the text between a comment such as `synthesis translate_off` and the one that ends it is not read, in the six formats of the knob. `astli` has no such option, so the text is replaced by spaces before `astli` reads it. It returns:
+`sc-astli` links the SystemVerilog library `astli` and gives the Word IR of a design. `elaborate` takes the sources as an `Rtl`, the options, the tops with their parameters, each as the text of a literal, and the library: the loaded cells and the `black_boxes` of the command. The options are `translate_off` and `synthesis_define`, the knobs of the same names. With `synthesis_define` the macro `SYNTHESIS` is `1`, unless the sources come with a define of that name. The sources are one compilation unit or one each, as the `Rtl` says. With `translate_off` the text between a comment such as `synthesis translate_off` and the one that ends it is not read, in the six formats of the knob. `astli` has no such option, so the text is replaced by spaces before `astli` reads it. It returns:
 
 | Part of `Elaborated` | Meaning |
 | --- | --- |
@@ -19,7 +19,7 @@ It returns a `Failure` when there is no result:
 
 | `Failure` | Meaning |
 | --- | --- |
-| `Request` | A top or a parameter is not there, a source is VHDL, or the sources are one compilation unit of several files. |
+| `Request` | A top or a parameter is not there, or a source is VHDL. |
 | `Sources` | The sources have errors; every finding of `astli` is in it. A region to skip with no end (`unclosed-translate-off`) comes alone, before `astli` reads anything. |
 | `Cells` | Modules stand for no library cell or do not fit it, or an instantiated module with an output has nothing in it; every such module that the step finds is in it. |
 | `Unsupported` | The design uses constructs that have no form; every use is in it, with its file and byte range. |
@@ -70,7 +70,7 @@ An instantiated module with an output and nothing in it is an error (`RTL0278`).
 - an asynchronous reset to a value that is no constant
 - names that reach into another module, and streaming concatenations as targets
 - a variable of a block that is read before it is written
-- one compilation unit of several files, and VHDL
+- VHDL
 
 The initial value of a variable that nothing writes drives it. The initial value of any other variable and attributes, `keep` included, have no effect; each is a finding.
 

@@ -6,19 +6,19 @@ use std::collections::BTreeMap;
 use sc_api::diag::{Diagnostic, Location};
 use sc_astli::{Failure, Finding, Library, Options, Place, SKIPPED, Severity, Top};
 use sc_frontend::codes::{
-    ASTLI_ERROR, ASTLI_NOTE, ASTLI_SETTING, ASTLI_TOP, ASTLI_UNSUPPORTED, ASTLI_WARNING,
-    SYNTHESIS_DEFINE_APPLIED, TRANSLATE_OFF_APPLIED,
+    ASTLI_ERROR, ASTLI_NO_EFFECT, ASTLI_NOTE, ASTLI_SETTING, ASTLI_TOP, ASTLI_UNSUPPORTED,
+    ASTLI_WARNING, SYNTHESIS_DEFINE_APPLIED, TRANSLATE_OFF_APPLIED,
 };
-use sc_frontend::exchange::bundle::{Compat, CompilationUnit, SLANG_SETTINGS, SlangOptions};
+use sc_frontend::exchange::bundle::{Compat, SLANG_SETTINGS, SlangOptions};
 use sc_frontend::lower::{Lowered, Peaks};
-use sc_frontend::rtl::{FileKind, Rtl};
+use sc_frontend::rtl::Rtl;
 use serde_json::json;
 
 /// The Word IR of `rtl` from its `tops`, each with the overrides `parameters`, with the cells of
 /// `library`.
 ///
 /// # Errors
-/// `RTL0443` for a setting that `sc-astli` does not take, else every reason that there is no
+/// `RTL0443` for a design with VHDL sources, else every reason that there is no
 /// Word IR (`RTL0438`, `RTL0441`, `RTL0442`, or a code of a module that stands for a library
 /// cell), with the warnings and notes.
 pub(super) fn read(
@@ -28,8 +28,8 @@ pub(super) fn read(
     options: &SlangOptions,
     library: Library<'_>,
 ) -> Result<Lowered, Vec<Diagnostic>> {
-    if let Some(setting) = not_taken(rtl, options) {
-        let message = format!("the reader `astli` does not take {setting}");
+    if rtl.has_vhdl() {
+        let message = "the reader `astli` does not take a design with VHDL sources";
         return Err(vec![Diagnostic::new(ASTLI_SETTING, message)]);
     }
     let tops: Vec<Top<'_>> = tops.iter().map(|name| Top { name, parameters }).collect();
@@ -64,24 +64,8 @@ pub(super) fn read(
     }
 }
 
-/// The first setting that `sc-astli` does not take, in words.
-fn not_taken(rtl: &Rtl, options: &SlangOptions) -> Option<&'static str> {
-    let files = rtl.files();
-    let sources = files.iter().filter(|(kind, ..)| *kind == FileKind::Source);
-    if rtl.has_vhdl() {
-        Some("a design with VHDL sources")
-    } else if rtl.unit() != CompilationUnit::PerFile && sources.count() > 1 {
-        Some("one compilation unit of several files (`compilation_unit` of `read`)")
-    } else if options.compat != Compat::Default {
-        Some("`frontend.compat`")
-    } else if options.allow_use_before_declare {
-        Some("`frontend.allow_use_before_declare`")
-    } else {
-        None
-    }
-}
-
-/// The notes of the settings that change what is read, as the slang worker gives them.
+/// The notes of the settings that change what is read, as the slang worker gives them, and of
+/// those that only slang has.
 fn settings(rtl: &Rtl, options: &SlangOptions, findings: &[Finding]) -> Vec<Diagnostic> {
     let mut notes = Vec::new();
     if options.synthesis_define {
@@ -111,6 +95,17 @@ fn settings(rtl: &Rtl, options: &SlangOptions, findings: &[Finding]) -> Vec<Diag
                 "text between a start and an end comment is skipped: {count} {regions} skipped"
             ),
         ));
+    }
+    let of_slang = [
+        (options.compat != Compat::Default, "frontend.compat"),
+        (
+            options.allow_use_before_declare,
+            "frontend.allow_use_before_declare",
+        ),
+    ];
+    for (_, name) in of_slang.iter().filter(|(is_set, _)| *is_set) {
+        let message = format!("the knob `{name}` has no effect on the reader `astli`");
+        notes.push(Diagnostic::new(ASTLI_NO_EFFECT, message));
     }
     notes
 }

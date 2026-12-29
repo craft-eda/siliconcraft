@@ -2232,52 +2232,58 @@ endmodule
     }
 }
 
-/// A setting that the reader `astli` has no form for stops the run and is named.
+/// The files of one compilation unit are read with `astli`, a setting that only slang has gives
+/// a note and changes nothing, and a design with VHDL stops the run.
 #[test]
-fn a_setting_that_astli_does_not_take_is_refused() {
+fn what_astli_does_with_the_settings_of_read_and_slang() {
     let reg = registry();
     let dir = tempfile::tempdir().unwrap();
-    let text = "module t (input logic a, output logic y);\n  assign y = a;\nendmodule\n";
-    let refused = |c: &mut Ctx, params: Value| -> String {
-        let e = call(&reg, c, "elaborate", params).unwrap_err();
-        assert_eq!(e.code().as_str(), "RTL0443");
-        e.message
-    };
-    let mut c = astli_ctx(&reg, dir.path(), &[("t.sv", text)]);
-    for (knob, on, off) in [
-        (
-            "frontend.compat",
-            KnobValue::Str("vcs".into()),
-            KnobValue::Str("default".into()),
-        ),
-        (
-            "frontend.allow_use_before_declare",
-            KnobValue::Bool(true),
-            KnobValue::Bool(false),
-        ),
-    ] {
-        c.env.knobs.insert(knob.into(), on);
-        let message = refused(&mut c, json!({"top": ["t"]}));
-        assert!(message.contains(&format!("`{knob}`")), "{message}");
-        c.env.knobs.insert(knob.into(), off);
-    }
-    call(&reg, &mut c, "elaborate", json!({"top": ["t"]})).unwrap();
-    // One unit of several files, and a design with VHDL beside the SystemVerilog.
-    let v = dir.path().join("v.vhd");
-    std::fs::write(&v, "entity v is\nend entity;\n").unwrap();
-    let (t, u) = (dir.path().join("t.sv"), dir.path().join("u.sv"));
-    std::fs::write(&u, "module u; endmodule\n").unwrap();
-    for (second, unit, named) in [
-        (&u, "single", "compilation unit of several files"),
-        (&v, "per_file", "VHDL"),
-    ] {
+    let text = "module t (input logic a, output logic y);\n  assign y = `INV(a);\nendmodule\n";
+    let (u, t) = (dir.path().join("u.sv"), dir.path().join("t.sv"));
+    std::fs::write(&u, "`define INV(x) (~x)\n").unwrap();
+    std::fs::write(&t, text).unwrap();
+    let of_files = |files: &[&Path], unit: &str| {
         let mut c = ctx(&reg, None);
         let astli = KnobValue::Str("astli".into());
         c.env.knobs.insert("frontend.sv_reader".into(), astli);
-        let mut params = read_params(&[&t, second]);
+        let mut params = read_params(files);
         params["compilation_unit"] = json!(unit);
         call(&reg, &mut c, "read", params).unwrap();
-        let message = refused(&mut c, json!({"top": ["t"]}));
-        assert!(message.contains(named), "{message}");
-    }
+        c
+    };
+    let top = json!({"top": ["t"]});
+    let mut c = of_files(&[&u, &t], "per_file");
+    let e = call(&reg, &mut c, "elaborate", top.clone()).unwrap_err();
+    assert_eq!(e.code().as_str(), "RTL0438", "{e:?}");
+
+    let mut c = of_files(&[&u, &t], "single");
+    let mut run = |of_slang: &[(&str, KnobValue)]| {
+        for (knob, value) in of_slang {
+            c.env.knobs.insert((*knob).into(), value.clone());
+        }
+        call(&reg, &mut c, "elaborate", top.clone()).unwrap();
+        let all = emitted(&mut c);
+        let notes = all.iter().filter(|d| d.code().as_str() == "RTL0446");
+        let notes: Vec<String> = notes.map(|d| d.message.clone()).collect();
+        let d = design(&c);
+        (sc_word::print(word_of(&d), &d), notes)
+    };
+    let (plain, notes) = run(&[]);
+    assert!(plain.contains(" not %"), "{plain}");
+    assert_eq!(notes, Vec::<String>::new());
+    let (compat, before) = ("frontend.compat", "frontend.allow_use_before_declare");
+    let (same, notes) = run(&[
+        (compat, KnobValue::Str("vcs".into())),
+        (before, KnobValue::Bool(true)),
+    ]);
+    assert_eq!(same, plain);
+    let said = |knob| format!("the knob `{knob}` has no effect on the reader `astli`");
+    assert_eq!(notes, [said(compat), said(before)]);
+
+    let v = dir.path().join("v.vhd");
+    std::fs::write(&v, "entity v is\nend entity;\n").unwrap();
+    let mut c = of_files(&[&t, &v], "per_file");
+    let e = call(&reg, &mut c, "elaborate", top).unwrap_err();
+    assert_eq!(e.code().as_str(), "RTL0443");
+    assert!(e.message.contains("VHDL"), "{e:?}");
 }
