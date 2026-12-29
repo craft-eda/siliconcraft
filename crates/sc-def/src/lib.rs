@@ -11,6 +11,7 @@ pub mod fuzz;
 pub mod model;
 pub mod read;
 pub mod scan;
+pub mod wires;
 
 // Crate-private aliases keep the `crate::` paths of the reader modules valid.
 pub(crate) use sc_format::{ReadResult, Span, Spanned, coverage, folds, lefdef};
@@ -28,6 +29,7 @@ pub use model::{
     Row, ScanChains, ScanItem, SpecialNet, SpecialSupply, Tracks, Wire, WireItem, WireStatus,
 };
 pub use read::{read, read_released};
+pub use wires::{WireIter, WireNames, Wires, WiresBuilder};
 
 /// The inventory of the DEF references: one line per construct (see the file header).
 pub const INVENTORY: &str = include_str!("../data/def-inventory.tsv");

@@ -139,7 +139,7 @@ pub fn routes(def: &Def) -> Result<(BTreeMap<String, Routed>, f64)> {
             dbu: 0,
             clock: n.use_ == Some(NetUse::Clock),
         };
-        route_items(n, |_, len| r.dbu += i64::from(len), || {});
+        route_items(n, &def.wire_names, |_, len| r.dbu += i64::from(len), || {});
         let name = n.name.value.name.replace('\\', "");
         let name = match n.name.value.bit {
             Some(b) => format!("{name}[{b}]"),
