@@ -33,7 +33,8 @@
 //! `w` bits is `O(w)` nodes (a balanced adder tree with `O(w log w)` result bits), `$onehot` and
 //! `$onehot0` `O(w)`. A dynamic select with a non-trivial offset adds an add and a multiply of
 //! `O(max(index width, 24))` bits. The recursion depth is the nesting of the expression, capped
-//! by [`MAX_EXPR_DEPTH`] (512 levels), which fits a stack of 2 MiB (a test checks it).
+//! by [`MAX_EXPR_DEPTH`] (512 levels), which fits a stack of 2 MiB (a test checks it). The left
+//! operands of a chain of binary operators are one level: they are followed without recursion.
 
 use std::collections::BTreeMap;
 
@@ -127,7 +128,7 @@ pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
     Supported("SymbolKind", "a type the model cannot hold, refused with EQV0111"; "FloatingType", "StringType", "QueueType", "DynamicArrayType", "AssociativeArrayType");
 };
 
-/// The deepest expression nesting [`map_expr`] follows.
+/// The deepest expression nesting [`map_expr`] follows. A chain of binary operators is one level.
 pub const MAX_EXPR_DEPTH: u32 = 512;
 
 /// The deepest chain of type references (alias, enum base, element type) followed.
@@ -1346,24 +1347,85 @@ pub(crate) fn start_bit(rules: Rules, four_state: bool, site: ZeroSite) -> Bit4 
     Bit4::Zero
 }
 
+/// A binary operator whose left operand is being mapped.
+struct OpenBinary<'n> {
+    e: &'n Node,
+    ty: TypeInfo,
+    nonzero_divisor: bool,
+}
+
+/// A binary operator. A chain `a op b op c ..` is read as `((a op b) op c) ..` (IEEE 1800-2023
+/// 11.3.2: the binary operators associate left), so its length is the depth of
+/// the left operands. They are followed with a list of the open operators, not with the stack: a
+/// chain is one level of [`MAX_EXPR_DEPTH`] whatever its length. Cost `O(length)` memory.
 fn binary(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
+    let ast = ctx.ast;
+    let mut open = Vec::new();
+    let mut at = e;
+    let mut value = loop {
+        let done =
+            open_binary(ctx, at, &mut open).map_err(|d| crate::ast::place_unplaced(at, d))?;
+        if let Some(value) = done {
+            break value;
+        }
+        let left = child(ast, at, "left")?;
+        if left.kind != "BinaryOp" {
+            break map_expr(ctx, left)?;
+        }
+        at = left;
+    };
+    #[cfg(feature = "mutation-controls")]
+    if ctx.rules.mutation() == Some(sc_equiv_model::rules::Mutation::ChainAppliedInReverse) {
+        open.reverse();
+    }
+    while let Some(b) = open.pop() {
+        let at = b.e;
+        value = close_binary(ctx, &b, value).map_err(|d| crate::ast::place_unplaced(at, d))?;
+    }
+    Ok(value)
+}
+
+/// Reads what the operator `e` needs in front of its operands and puts it on `open`. An operator
+/// whose operands have rules of their own is mapped here: its value.
+fn open_binary<'n>(
+    ctx: &mut ExprCtx<'_>,
+    e: &'n Node,
+    open: &mut Vec<OpenBinary<'n>>,
+) -> R<Option<SigId>> {
     let ast = ctx.ast;
     let op = text(e, "op")?;
     crate::check("BinaryOperator", op).map_err(one)?;
     let ty = ctx.type_of(e)?;
-    let ln = child(ast, e, "left")?;
     let rn = child(ast, e, "right")?;
     if op == "WildcardEquality" || op == "WildcardInequality" {
-        return wildcard(ctx, e, ln, rn, op == "WildcardInequality", ty);
+        let ln = child(ast, e, "left")?;
+        return wildcard(ctx, e, ln, rn, op == "WildcardInequality", ty).map(Some);
     }
     // A zero divisor makes the whole result x (IEEE 1800-2023 11.4.3, p. 275).
     let nonzero_divisor = matches!(op, "Divide" | "Mod")
         && ctx
             .const_of(rn)?
             .is_some_and(|b| b.is_two_valued() && truth(&b) == Some(true));
+    open.push(OpenBinary {
+        e,
+        ty,
+        nonzero_divisor,
+    });
+    Ok(None)
+}
+
+/// The value of the operator `b` with the left operand `l`; maps the right operand.
+fn close_binary(ctx: &mut ExprCtx<'_>, b: &OpenBinary<'_>, l: SigId) -> R<SigId> {
+    let ast = ctx.ast;
+    let OpenBinary {
+        e,
+        ty,
+        nonzero_divisor,
+    } = *b;
+    let op = text(e, "op")?;
+    let (ln, rn) = (child(ast, e, "left")?, child(ast, e, "right")?);
     let lt = ctx.type_of(ln)?;
     let rt = ctx.type_of(rn)?;
-    let l = map_expr(ctx, ln)?;
     let r = map_expr(ctx, rn)?;
     if op == "Power" {
         return power_expr(ctx, e, (l, lt.signed), (r, rt.signed), ty.width);

@@ -138,6 +138,8 @@ pub enum Mutation {
     EdgeIgnoresMember,
     /// `$bits` of an array gives the bits of one element. Mapping level.
     BitsOfOneElement,
+    /// The operators of a chain of binary operators are applied in reverse order. Mapping level.
+    ChainAppliedInReverse,
 }
 
 /// The rule set the blasters apply.

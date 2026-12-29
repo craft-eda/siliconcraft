@@ -371,7 +371,8 @@ pub const CODES: &[CodeInfo] = &[
         code: EQV0125,
         summary: "expression or type nests too deeply",
         explanation: "An expression of the golden design nests deeper than the 512 \
-                      levels that the mapping follows on a stack of 2 MiB, or a type is \
+                      levels that the mapping follows on a stack of 2 MiB (a chain of \
+                      binary operators `a + b + c ..` is one level), or a type is \
                       made of more than 64 levels of aliases, element types and members. \
                       Split the expression with intermediate signals. Severity: error.",
     },

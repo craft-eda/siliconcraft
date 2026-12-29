@@ -19,7 +19,7 @@ use sc_equiv_model::blast::{self, Encoding, XLit};
 use sc_equiv_model::ir::{
     Base, Bit4, Bits4, DeclName, Dir, Model, Module, ModuleId, Op, Port, SigId,
 };
-use sc_equiv_model::rules::Rules;
+use sc_equiv_model::rules::{Mutation, Rules};
 use sc_equiv_rtl::ast::{Ast, NodeId, Value};
 use sc_equiv_rtl::codes::{
     EQV0101, EQV0107, EQV0111, EQV0117, EQV0118, EQV0120, EQV0125, EQV0135, EQV0139, EQV0157,
@@ -1058,6 +1058,92 @@ fn the_depth_cap_fits_the_default_test_stack_and_has_its_own_code() {
     let d = h.err("o_not");
     assert!(is(d, &EQV0125), "{d:?}");
     assert!(!is(d, &EQV0101));
+}
+
+/// The nesting on the right of a binary operator is on the stack too.
+#[test]
+fn right_operands_at_the_cap_fit_the_default_test_stack() {
+    let nested = |levels: usize| {
+        let mut v: J = serde_json::from_slice(&augmented("expr_ops", &Aug::full())).unwrap();
+        let a = assignment_of(&mut v, "o_add").unwrap();
+        let base = a["right"].clone();
+        assert_eq!(base["kind"], "BinaryOp");
+        for _ in 1..levels {
+            let mut next = base.clone();
+            next["right"] = a["right"].take();
+            a["right"] = next;
+        }
+        run_bytes("expr_ops", &serde_json::to_vec(&v).unwrap())
+    };
+    let h = nested(510);
+    assert!(h.results.iter().any(|(n, r)| n == "o_add" && r.is_ok()));
+    assert!(is(nested(520).err("o_add"), &EQV0125));
+}
+
+/// Makes each `x - y` of a file a chain of `levels` operators, `((x - y) - y) - ..`.
+fn lengthen(v: &mut J, levels: usize) {
+    if v["kind"] == "BinaryOp" && v["op"] == "Subtract" {
+        let base = v.take();
+        *v = base.clone();
+        for _ in 1..levels {
+            let mut next = base.clone();
+            next["left"] = v.take();
+            *v = next;
+        }
+        return;
+    }
+    match v {
+        J::Object(o) => o.values_mut().for_each(|x| lengthen(x, levels)),
+        J::Array(a) => a.iter_mut().for_each(|x| lengthen(x, levels)),
+        _ => {}
+    }
+}
+
+/// A chain of binary operators associates left (11.3.2) and is one level of the expression, in an
+/// assignment, a loop, a condition and a clocked block: its length is not on the stack of 2 MiB. The
+/// longest chain is near the depth that the reader accepts.
+#[test]
+fn a_chain_of_binary_operators_is_no_nesting() {
+    for levels in [1, 2, 600, 8000] {
+        let mut v: J = serde_json::from_slice(&fixture("expr_chain")).unwrap();
+        lengthen(&mut v, levels);
+        let (ast, _) = read(&serde_json::to_vec(&v).unwrap()).unwrap();
+        let m = sc_equiv_rtl::map::map(&ast, "expr_chain", None, &Rules::exact()).unwrap();
+        sc_equiv_model::verify::verify(&m).unwrap();
+        let n = levels as u8;
+        for (a, b) in [
+            (0x35u8, 3u8),
+            (0xf0, 0x1d),
+            (n.wrapping_mul(7).wrapping_add(3), 7),
+        ] {
+            let ins = [
+                ("rst_n", "1".to_owned()),
+                ("a", format!("{a:08b}")),
+                ("b", format!("{b:08b}")),
+            ];
+            let ins: Vec<(&str, &str)> = ins.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            let got = crate::map_ff::run_with(&m, "clk", &[&ins, &ins], &Rules::exact());
+            let y = a.wrapping_sub(b.wrapping_mul(n));
+            let part = |x: u8| x.wrapping_sub((b & 15).wrapping_mul(n)) & 15;
+            let last = got.last().unwrap();
+            assert_eq!(last["o_net"], format!("{y:08b}"), "{levels}");
+            assert_eq!(last["o_mix"], format!("{:08b}", y ^ b), "{levels}");
+            assert_eq!(last["o_reg"], format!("{y:08b}"), "{levels}");
+            assert_eq!(last["o_if"], if y == 3 { "1" } else { "0" }, "{levels}");
+            let halves = part(a >> 4) << 4 | part(a & 15);
+            assert_eq!(last["o_comb"], format!("{halves:08b}"), "{levels}");
+        }
+    }
+}
+
+/// The seeded fault reads `(a - b) ^ b` as `(a ^ b) - b`.
+#[test]
+fn mutation_chain_applied_in_reverse_is_caught() {
+    let rules = Rules::mutated(Mutation::ChainAppliedInReverse);
+    let m = crate::map_stream::ok("expr_chain", &rules);
+    let ins = [("a", "00000110"), ("b", "00000011")];
+    let got = crate::map_ff::run_with(&m, "clk", &[&ins], &Rules::exact());
+    assert_eq!(got[0]["o_mix"], "00000010");
 }
 
 /// A type without a fixed size has no constant number of bits (20.6.2).

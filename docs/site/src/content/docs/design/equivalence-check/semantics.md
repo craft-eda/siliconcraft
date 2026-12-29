@@ -203,3 +203,4 @@ Every mutation is in exactly one of two lists. A model-level mutation is a fault
 | `IfaceArrayFromRight` (mapping) | The elements of an array of interfaces are matched with those of the port, or with the instances of an array, from the right. | mapping-level: `mutation_iface_array_from_right_is_caught` in `sc-equiv-rtl` |
 | `EdgeIgnoresMember` (mapping) | The reset test and the edge of the event list agree when they name the same variable, whatever member of it. | mapping-level: `mutation_edge_ignores_member_is_caught` in `sc-equiv-rtl` |
 | `BitsOfOneElement` (mapping) | `$bits` of an array gives the bits of one element. | mapping-level: `mutation_bits_of_one_element_is_caught` in `sc-equiv-rtl` |
+| `ChainAppliedInReverse` (mapping) | The operators of a chain of binary operators are applied in reverse order. | mapping-level: `mutation_chain_applied_in_reverse_is_caught` in `sc-equiv-rtl` |
