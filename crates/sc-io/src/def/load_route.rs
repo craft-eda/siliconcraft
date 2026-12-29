@@ -19,7 +19,7 @@ use crate::codes::{
     DEF0134, DEF0135, DEF0136, DEF0137, DEF0138, DEF0139, DEF0140, DEF0141, DEF0142, DEF0151,
     DEF0152, DEF0153,
 };
-use crate::def::load::{Bail, Loader, NetKey, Plan, Step, key};
+use crate::def::load::{Bail, Loader, NetKey, Plan, Step, file_key, key};
 use crate::def::model::{Def, DefOrient, DefTrackDir, Name, Pt, Wire, WireItem, WireStatus};
 use sc_def::codes::DEF0013;
 use sc_format::Spanned;
@@ -58,9 +58,17 @@ struct PlanRow {
     span: Span,
 }
 
+/// The net of a net entry of the file.
+enum NetOf {
+    /// Build mode: the index of the net in the plan of the file.
+    Planned(usize),
+    /// Annotate mode: the name of the net in the netlist.
+    Named(NetKey),
+}
+
 /// The rows of one net entry of the file, as ranges of the rows of the plan.
 struct PlanNet {
-    key: NetKey,
+    net: NetOf,
     segs: Range<usize>,
     vias: Range<usize>,
 }
@@ -476,6 +484,7 @@ impl Loader<'_> {
     pub(super) fn check_routes(
         &mut self,
         wiring: Wiring,
+        nets: &Plan<'_>,
         has_net: &dyn Fn(&NetKey) -> bool,
         annotating: bool,
     ) -> Step<RoutePlan> {
@@ -500,24 +509,29 @@ impl Loader<'_> {
             }
             // Annotate matches nets by the name in the netlist (the file's divider mapped to
             // `/`), so the wiring follows the net it matched.
-            let k = if annotating {
-                self.nl_key(&key(&name.value))
+            let net = if annotating {
+                let k = self.nl_key(&key(&name.value));
+                let k = self.net_alias.get(&k).cloned().unwrap_or(k);
+                if !has_net(&k) {
+                    // Annotate skipped the entry (DEF0123, DEF0149); its wiring has no net.
+                    let section = if special { "SPECIALNETS" } else { "NETS" };
+                    self.note(
+                        DEF0141,
+                        section,
+                        "wiring",
+                        name.span,
+                        "the wiring of a net that the netlist lacks is skipped",
+                    );
+                    continue;
+                }
+                NetOf::Named(k)
             } else {
-                key(&name.value)
+                // Every net of the file with wiring is a net of the plan.
+                let Some(&i) = nets.net_index.get(&file_key(&name.value)) else {
+                    continue;
+                };
+                NetOf::Planned(i)
             };
-            let k = self.net_alias.get(&k).cloned().unwrap_or(k);
-            if annotating && !has_net(&k) {
-                // Annotate skipped the entry (DEF0123, DEF0149); its wiring has no net.
-                let section = if special { "SPECIALNETS" } else { "NETS" };
-                self.note(
-                    DEF0141,
-                    section,
-                    "wiring",
-                    name.span,
-                    "the wiring of a net that the netlist lacks is skipped",
-                );
-                continue;
-            }
             if let Some(r) = ndr
                 && !def.nondefault_rules.iter().any(|x| x.name.value == r.value)
             {
@@ -552,7 +566,7 @@ impl Loader<'_> {
                 }
             }
             plan.nets.push(PlanNet {
-                key: k,
+                net,
                 segs: from.0..plan.segs.len(),
                 vias: from.1..plan.vias.len(),
             });
@@ -904,7 +918,12 @@ impl Loader<'_> {
     /// Adds the planned rows: the via definitions, then the segments and vias in net ID order
     /// (stable, so the order of the file within a net stays), then the gcell grid.
     #[allow(clippy::many_single_char_names, reason = "the three layers of a via")]
-    pub(super) fn add_routes(&mut self, plan: &RoutePlan, txn: &mut Txn<'_>) -> Step<()> {
+    pub(super) fn add_routes(
+        &mut self,
+        plan: &RoutePlan,
+        file: &Plan<'_>,
+        txn: &mut Txn<'_>,
+    ) -> Step<()> {
         let mut def_ids = Vec::with_capacity(plan.defs.len());
         for d in &plan.defs {
             let [b, c, t] = d.layers;
@@ -920,17 +939,34 @@ impl Loader<'_> {
                 }
             }
         }
-        let ids = Self::net_ids(txn.design());
+        // Only annotate mode looks the nets up by name.
+        let ids = if plan.nets.iter().any(|p| matches!(p.net, NetOf::Named(_))) {
+            Self::net_ids(txn.design())
+        } else {
+            HashMap::new()
+        };
+        let built = std::mem::take(&mut self.built_nets);
+        let name = |p: &PlanNet| match &p.net {
+            NetOf::Planned(i) => file.nets[*i].0.to_owned(),
+            NetOf::Named(k) => k.0.clone(),
+        };
         let mut nets: Vec<(NetId, &PlanNet)> = plan
             .nets
             .iter()
-            .filter_map(|p| ids.get(&p.key).map(|n| (*n, p)))
+            .filter_map(|p| {
+                match &p.net {
+                    NetOf::Planned(i) => built.get(*i),
+                    NetOf::Named(k) => ids.get(k),
+                }
+                .map(|n| (*n, p))
+            })
             .collect();
+        drop(ids);
         nets.sort_by_key(|(n, _)| *n);
         for &(net, p) in &nets {
             for &(seg, span) in &plan.segs[p.segs.clone()] {
                 if let Err(e) = txn.add_seg(Seg { net, ..seg }) {
-                    return self.fail(DEF0140, span, format!("net `{}`: {e}", p.key.0));
+                    return self.fail(DEF0140, span, format!("net `{}`: {e}", name(p)));
                 }
             }
         }
@@ -951,7 +987,7 @@ impl Loader<'_> {
                         at,
                         ..v.row
                     }) {
-                        return self.fail(DEF0140, v.span, format!("net `{}`: {e}", p.key.0));
+                        return self.fail(DEF0140, v.span, format!("net `{}`: {e}", name(p)));
                     }
                 }
             }
@@ -964,13 +1000,10 @@ impl Loader<'_> {
         Ok(())
     }
 
-    /// The nets the design will have: those of the plan in build mode, the live nets of the
-    /// top module of the netlist in annotate mode.
-    pub(super) fn future_nets(plan: &Plan, netlist: Option<&Design>) -> HashSet<NetKey> {
-        match netlist {
-            Some(nl) => Self::net_ids(nl).into_keys().collect(),
-            None => plan.nets.iter().cloned().collect(),
-        }
+    /// Annotate mode: the nets the design will have, the live nets of the top module of the
+    /// netlist. Build mode asks no net by name.
+    pub(super) fn future_nets(netlist: Option<&Design>) -> HashSet<NetKey> {
+        netlist.map_or_else(HashSet::new, |nl| Self::net_ids(nl).into_keys().collect())
     }
 }
 
