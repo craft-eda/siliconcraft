@@ -254,6 +254,7 @@ impl Extension for PinRecord {
             col.push(b);
         }
         Ok(vec![RawSection {
+            stored: None,
             name: "pin_rules.record",
             kind: ElemKind::U8,
             rows: u64::from(col.len()),

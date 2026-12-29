@@ -631,6 +631,7 @@ impl Extension for PdnData {
             col.push(b);
         }
         Ok(vec![RawSection {
+            stored: None,
             name: "pdn.record",
             kind: ElemKind::U8,
             rows: u64::from(col.len()),

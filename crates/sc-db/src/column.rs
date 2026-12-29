@@ -63,6 +63,13 @@ pub trait ChunkSource<T>: Send + Sync {
     /// them.
     fn bytes(&self, i: usize, section: &str) -> Option<Vec<u8>>;
 
+    /// The whole section `section` of an open checkpoint, when this source reads it and a
+    /// column of `len` rows holds all of it unread.
+    fn stored(&self, section: &str, len: u32) -> Option<crate::checkpoint::reader::Stored> {
+        let _ = (section, len);
+        None
+    }
+
     /// The stored bytes of row `row` of chunk `i`, when the source can give them without
     /// reading the chunk.
     fn peek(&self, i: usize, row: usize) -> Option<&[u8]> {
@@ -350,6 +357,25 @@ impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Column<T, CHUNK, FANOUT>
             return None;
         }
         self.top[i / FANOUT][i % FANOUT].bytes(section)
+    }
+
+    /// The section `section` of an open checkpoint that holds every row of the column, when
+    /// no chunk was read or changed since the column was read from it: a writer copies it.
+    #[must_use]
+    pub fn stored(&self, section: &str) -> Option<crate::checkpoint::reader::Stored> {
+        let mut first: Option<&Arc<dyn ChunkSource<T>>> = None;
+        for (k, c) in self.top.iter().flat_map(|n| n.iter()).enumerate() {
+            let (s, i) = c.source.as_ref()?;
+            if c.rows.get().is_some() || *i != k {
+                return None;
+            }
+            match first {
+                None => first = Some(s),
+                Some(f) if std::ptr::addr_eq(Arc::as_ptr(f), Arc::as_ptr(s)) => {}
+                Some(_) => return None,
+            }
+        }
+        first?.stored(section, self.len)
     }
 
     /// The rows of chunk `i`. A chunk that is not in memory is read for this call only and

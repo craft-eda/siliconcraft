@@ -175,14 +175,32 @@ impl NameIndex {
     /// Adds every name of `names` to an empty index; `Err` with the row of the first name
     /// that appears twice.
     fn fill(&mut self, names: &Column<Arc<str>>) -> Result<(), u32> {
-        self.table.reserve(names.len() as usize, |x| {
-            self.hasher.hash_one(name_at(names, x.raw()))
-        });
-        for row in 0..names.len() {
-            if self.find(names, name_at(names, row)).is_some() {
-                return Err(row);
+        use rayon::prelude::*;
+        /// Names hashed at once: the hashes of a batch are in memory together.
+        const BATCH: u32 = 1 << 20;
+        let (table, hasher) = (&mut self.table, &self.hasher);
+        let rehash = |x: &NameId| hasher.hash_one(name_at(names, x.raw()));
+        table.reserve(names.len() as usize, rehash);
+        let mut start = 0;
+        while start < names.len() {
+            let end = start.saturating_add(BATCH).min(names.len());
+            let hash = |k: u32| hasher.hash_one(name_at(names, k));
+            // Few names are hashed here: a parallel pass would start the thread pool for nothing.
+            let digests: Vec<u64> = if end - start < 1 << 16 {
+                (start..end).map(hash).collect()
+            } else {
+                (start..end).into_par_iter().map(hash).collect()
+            };
+            for (row, h) in (start..end).zip(digests) {
+                let s = name_at(names, row);
+                match table.entry(h, |id| name_at(names, id.raw()) == s, rehash) {
+                    hashbrown::hash_table::Entry::Occupied(_) => return Err(row),
+                    hashbrown::hash_table::Entry::Vacant(v) => {
+                        v.insert(NameId::new(row));
+                    }
+                }
             }
-            self.insert(names, NameId::new(row));
+            start = end;
         }
         Ok(())
     }

@@ -483,6 +483,7 @@ impl Extension for ScanRecord {
             col.push(b);
         }
         Ok(vec![RawSection {
+            stored: None,
             name: "scan.record",
             kind: ElemKind::U8,
             rows: u64::from(col.len()),

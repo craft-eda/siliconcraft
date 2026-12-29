@@ -339,13 +339,16 @@ impl ViaTable {
         *self.alive.get(id.raw())
     }
 
-    /// Calls `f` with each live row in ID order. Chunks that are not in memory are read for
+    /// Calls `f` with each live row, chunks in parallel; the error is the first in ID order. Chunks that are not in memory are read for
     /// the call only (see [`Column::cold_chunk`]).
     ///
     /// # Errors
     /// The first error of `f`.
-    pub fn try_each_live<E>(&self, mut f: impl FnMut(u32, Via) -> Result<(), E>) -> Result<(), E> {
-        for k in 0..self.alive.chunk_count() {
+    pub fn try_each_live<E: Send>(
+        &self,
+        f: impl Fn(u32, Via) -> Result<(), E> + Sync + Send,
+    ) -> Result<(), E> {
+        crate::checkpoint::sections::each_chunk(self.alive.chunk_count(), |k| {
             let alive = self.alive.cold_chunk(k);
             let (net, via, at, orient) = (
                 self.net.cold_chunk(k),
@@ -372,8 +375,8 @@ impl ViaTable {
                 };
                 f(Column::<bool>::row_of(k, j), row)?;
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     /// The values of a row.

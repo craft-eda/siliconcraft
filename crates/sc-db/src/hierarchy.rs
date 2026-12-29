@@ -1220,6 +1220,7 @@ impl Extension for HierRecord {
             col.push(b);
         }
         Ok(vec![RawSection {
+            stored: None,
             name: "hier.record",
             kind: ElemKind::U8,
             rows: u64::from(col.len()),
