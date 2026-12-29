@@ -700,7 +700,7 @@ pub fn check_clock_traced_through_instance_ports(rules: &Rules) -> Res {
         let got = run(&m, &pos("clk"), enc, rules, &steps, &[], &[q])?;
         expect_nums(&format!("{enc:?}"), &got, 0, &[Some(0), Some(2), Some(1)])?;
     }
-    // The clock into a callee that reads it as data is refused in the callee.
+    // A callee can read the clock as data.
     let mut sub = B::new("sub");
     let sc = sub.input("clk", 1);
     let y = sub.node(Op::RedXor, &[sc], 1);
@@ -725,12 +725,14 @@ pub fn check_clock_traced_through_instance_ports(rules: &Rules) -> Res {
         ],
     });
     top.output("y", y);
-    let found = codes(clock_nets_with(
-        &model(vec![top.0, sub.0]),
-        &pos("clk"),
-        rules,
-    ));
-    has(&found, "EQV0316", "node 0 (RedXor) in instance `u`")
+    let m = model(vec![top.0, sub.0]);
+    // The one input is the level of the clock.
+    for enc in BOTH {
+        let steps = [vec![true], vec![false]];
+        let got = run(&m, &pos("clk"), enc, rules, &steps, &[], &[y])?;
+        expect_nums(&format!("the level, {enc:?}"), &got, 0, &[Some(1), Some(0)])?;
+    }
+    Ok(())
 }
 
 pub fn check_clock_traced_through_identity_assign(rules: &Rules) -> Res {
@@ -751,25 +753,35 @@ pub fn check_clock_traced_through_identity_assign(rules: &Rules) -> Res {
     Ok(())
 }
 
+/// A clock that logic and registers read has one level in each step: an input after those of the ports. An inverter and
+/// a vector on the way hand it on as they hand on any bit.
 pub fn check_clock_read_as_data(rules: &Rules) -> Res {
     let mut b = B::new("top");
     let clk = b.input("clk", 1);
     let a = b.input("a", 1);
     let y = b.node(Op::And, &[clk, a], 1);
-    b.output("y", y);
-    let found = codes(clock_nets_with(&model(vec![b.0]), &pos("clk"), rules));
-    has(
-        &found,
-        "EQV0316",
-        "read as data by node 0 (And) in the top module",
-    )?;
-    // The clock as the data of a register.
-    let mut b = B::new("top");
-    let clk = b.input("clk", 1);
-    let (_, q) = b.reg(clk, clk, 1);
-    b.output("q", q);
-    let found = codes(clock_nets_with(&model(vec![b.0]), &pos("clk"), rules));
-    has(&found, "EQV0316", "the data of register 0")?;
+    let not = b.node(Op::Not, &[clk], 1);
+    let v = b.node(Op::Concat, &[not, a, clk], 3);
+    let same = b.konst(Bits4::from_u64(3, 0b011));
+    let is = b.node(Op::Eq, &[v, same], 1);
+    // The clock as the data of a register on the clock itself, which is on a bit of the vector.
+    let ck = b.node(Op::Slice { lo: 0, width: 1 }, &[v], 1);
+    let (r, q) = b.reg(ck, clk, 1);
+    b.0.regs[r].init = Some(Bits4::from_u64(1, 0));
+    for (n, s) in [("y", y), ("is", is), ("q", q)] {
+        b.output(n, s);
+    }
+    let m = model(vec![b.0]);
+    // a and the level.
+    let steps = [(1, 1), (1, 0), (0, 1), (0, 0), (1, 1)];
+    let rows = steps.map(|(a, l)| vec![a == 1, l == 1]);
+    for enc in BOTH {
+        let got = run(&m, &pos("clk"), enc, rules, &rows, &[], &[y, is, q])?;
+        let of = |v: [u64; 5]| v.map(Some);
+        expect_nums(&format!("y, {enc:?}"), &got, 0, &of([1, 0, 0, 0, 1]))?;
+        expect_nums(&format!("is, {enc:?}"), &got, 1, &of([1, 0, 0, 0, 1]))?;
+        expect_nums(&format!("q, {enc:?}"), &got, 2, &of([0, 1, 0, 1, 0]))?;
+    }
     // Logic on the clock that clocks a register is a different refusal.
     let mut b = B::new("top");
     let clk = b.input("clk", 1);
@@ -783,7 +795,7 @@ pub fn check_clock_read_as_data(rules: &Rules) -> Res {
     if found.iter().any(|(c, _)| c == "EQV0316" || c == "EQV0317") {
         return Err(format!("only EQV0318 expected, found {found:#?}"));
     }
-    // A clock on the input of a library cell is read as data.
+    // A clock on the input of a library cell is read as data, and is one of its compared bits.
     let mut b = B::new("top");
     let clk = b.input("clk", 1);
     let y = b.sig(1);
@@ -805,11 +817,11 @@ pub fn check_clock_read_as_data(rules: &Rules) -> Res {
     });
     b.output("y", y);
     let found = codes(clock_nets_with(&model(vec![b.0]), &pos("clk"), rules));
-    has(
-        &found,
-        "EQV0316",
-        "input `CK` of library cell instance `icg`",
-    )
+    if found.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("the clock at the input of a cell: {found:?}"))
+    }
 }
 
 pub fn check_gated_clock_read_as_data(rules: &Rules) -> Res {

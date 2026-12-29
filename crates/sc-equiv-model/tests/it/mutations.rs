@@ -513,6 +513,7 @@ fn place(m: Mutation) -> Place {
         | Mutation::ClockInverterDropped
         | Mutation::ClockEnableDropped
         | Mutation::ClockSelectInverted
+        | Mutation::HeldEnableOfNow
         | Mutation::ResetXMakesAllX
         | Mutation::TwoStateKeepsX
         | Mutation::TwoStateReadsValueRail
@@ -580,6 +581,10 @@ const MODEL_LEVEL: &[(Mutation, &str)] = &[
     (
         Mutation::ClockEnableDropped,
         "clock_nets::check_a_gated_pin_and_port_have_a_claim",
+    ),
+    (
+        Mutation::HeldEnableOfNow,
+        "clock_nets::check_inverters_and_gates_follow_the_waves",
     ),
     (
         Mutation::ClockSelectInverted,
@@ -864,6 +869,7 @@ model_mutation_tests! {
     model_mutation_clock_vector_swaps_bits_is_caught => Mutation::ClockVectorSwapsBits,
     model_mutation_clock_inverter_dropped_is_caught => Mutation::ClockInverterDropped,
     model_mutation_clock_enable_dropped_is_caught => Mutation::ClockEnableDropped,
+    model_mutation_held_enable_of_now_is_caught => Mutation::HeldEnableOfNow,
     model_mutation_clock_select_inverted_is_caught => Mutation::ClockSelectInverted,
     model_mutation_clock_gate_takes_or_is_caught => Mutation::ClockGateTakesOr,
     model_mutation_clock_gate_latch_ignored_is_caught => Mutation::ClockGateLatchIgnored,
@@ -965,7 +971,7 @@ fn every_mutation_is_in_exactly_one_list() {
         .map(|(m, _)| format!("{m:?}"))
         .collect();
     let declared = declared_variants();
-    assert_eq!(declared.len(), 69, "the variants read: {declared:?}");
+    assert_eq!(declared.len(), 70, "the variants read: {declared:?}");
     for v in &declared {
         let n = model.iter().chain(&mapping).filter(|x| *x == v).count();
         assert_eq!(n, 1, "{v} is in {n} lists");

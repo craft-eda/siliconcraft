@@ -94,9 +94,17 @@ A rule that compares the clock and the edge of a register with those of its flop
 
 Both edges of one port in one step are more than a clock can do. The proof covers them. A run that shows a difference has none (see below).
 
-**Falling edges behind a clock gate.** A gated clock falls with its clock when the enable was 1 at the rising edge before. A step reads the enable of now, which an input or another register can have changed since. So a register on the falling edge of a gated clock is refused (`EQV0364`), with one clock too.
+**Moments.** A step is a moment: a set of edges and nothing before the next one. All registers that take a value at one moment change together, whichever edges come then. This is an assumption ([Limits](#limits)).
 
-**Inverters.** The inverse of a clock has the edges of the clock with their directions swapped, so each clock net has a phase. A register on it waits for the edge that the phase gives. A gate on the inverse of a clock is a gate like any other: its latch is transparent while the inverse is low and holds the enable from before the inverse rises, so the enable of the step with the falling edge of the port. Behind a gate only the edge that opens it is there exactly when the enable of its step is 1. So an inverter behind a gate is right for a register that waits for that edge, and refused for one that waits for the other edge (`EQV0364`) and for a further gate, whose clock would rise there (`EQV0368`). `rules/clock_nets.rs` of `sc-equiv-model` compares every way of at most three inverters and gates with a simulation of half cycles: each one that is accepted has the values of the simulation, and for each one that is refused some run differs from the reading with the enable of the step.
+**Inverters.** The inverse of a clock has the edges of the clock with their directions swapped, so each clock net has a phase. A register on it waits for the edge that the phase gives. A gate on the inverse of a clock is a gate like any other: its latch is transparent while the inverse is low and holds the enable from before the inverse rises, so the enable of the step with the falling edge of the port.
+
+**The closing edge of a gated clock.** A gated clock goes back with its clock when the enable was 1 at the edge that opened it. At the closing edge an input or another register can have changed the enable, so the enable of now says nothing. What says it is the latch of the gate. So each gate whose closing edge is used gets a register $H$, on the edge at which its clock rises, with the enable $E$ as its next value. With $c$ the clock of the gate:
+
+$$
+\text{the gated clock rises when } c \text{ rises} \wedge E, \qquad \text{and falls when } c \text{ falls} \wedge H
+$$
+
+A gate can be on the inverse of a gated clock. Then $c$ rises when the gate before it closes, by the same rule, and $H$ keeps its value when that edge does not come. $H$ is a register of the design from there on. It has a point and an entry like every other one, and no initial value, because nothing writes a latch before its first edge. The two edges of a port never come at one moment, so $H$ was written at an earlier moment than it is read here. The two sides need not have the same gates: a netlist that keeps the old enable in a flop has the entry of $H$ there. `rules/clock_nets.rs` of `sc-equiv-model` compares every way of at most three inverters and gates, with a register on each edge at its end, with a simulation of half cycles.
 
 **The reset phase.** It assumes one thing: each event comes at least `equiv.reset_steps` times while the resets are active. Nothing is known about the order, so the phase cannot be taken step by step. The register bits and flops with an entry and the facts are its *members*. The set $H$ grows by a rule that needs the counts only (`sc_equiv_cert::cones::order`). All questions are about one step from any state in which the members of a set hold, every other one has any value of its own, and the resets are active:
 
@@ -130,6 +138,24 @@ A flop that fails 1 gets more values, by a variable $f$ of its own. When such a 
 ### Known selectors
 
 A test multiplexer on a clock is a wire when the run holds its selector (`equiv.constants`) or the design ties it. So a clock is followed through logic whose other operands are known: a conditional and a `case` hand on the clock of the item that the selector takes, an `and` with 1 and an `or` with 0 the clock, an exclusive or with 1 its inverse. This covers the multiplexer cell of a netlist too, whose function is made of these. Known is a constant of the design, a held input, and what the tables of the operators give from known bits (IEEE 1800-2023 11.4.7, 11.4.8, 11.4.11 [@ieee1800-2023]). The output of a register is never known, and an operator that the rule has no table for gives a bit that is not known, so the rule can miss a clock and not take a wrong one. The result is about the held value only, and `EQV0028` names it. `rules/clock_nets.rs` holds 6,000 random networks of clocks, data and known bits to their truth tables.
+
+### Clocks that are read as data
+
+Logic can read a clock: an output that is `clk & en`, a register that samples one clock with another. A clock port $p$ that something reads has a free input $\ell_p$ in each step, its level, one for both designs. It is tied to no edge.
+
+- **Outputs.** The points hold for each state and each level, so for what an output shows before an edge, after it and between two edges.
+- **A register on another clock** samples the level that the port has then. That is a value of $\ell_p$.
+- **A register on an edge of $p$ itself** reads $p$ while $p$ changes. In a simulator a direct read gives the level after the edge, because the change of the clock is what starts the process, and a read through an assignment can give either one: active events have no order (IEEE 1800-2023 4.7, 4.8 [@ieee1800-2023]). The free level covers both.
+
+All readers of $p$ get one level at one moment, in both designs. This is an assumption ([Limits](#limits)).
+
+A step with one clock can be without the edge when something reads the level, as with an asynchronous reset.
+
+The enable of a gate must not read the level of the clock that the gate is on (`EQV0369`). The latch follows its enable until the edge, so it holds the enable for the level before it, while another reader can have the level after it.
+
+A gated clock is refused there (`EQV0316`).
+
+**A run that shows a difference.** The miter has the level of the port and no free one. A reader at an edge of the port gets the level from before or after the edge, by an input of the miter for each side. A bit is compared in the steps without an edge of such a port, where the level is one value. The check of a run ([Verdict](#verdict)) leaves these inputs free, for each side alone and in each step. So a bit is `different` only when it differs for every reading that the standard allows. A netlist that reads the inverse of the clock at an edge of this clock is undecided for this reason: each side can get a 1.
 
 ### Clocks at pins and ports
 
@@ -255,7 +281,7 @@ Seen from the side of gold: gold has a run with equal outputs when it may choose
 | The points use the encoder of the miter | `step::one_step` and `miter::build` share `miter::sides` |
 | Free values of the netlist stand for each value | the two-valued encoding makes them inputs |
 | Cells that are not modelled pair one to one, with the same clock edges | `pair_cells`, `EQV0344`, `EQV0365`, `EQV0366`, and a claim about the enable of a gated clock pin |
-| A clock is read as a value nowhere | the trace (`clock_gate.rs`) refuses each reader but wiring, inverters, gates, registers, clock pins and output ports. The bits of a clock in a vector that is encoded are free inputs of one design alone, so a claim that did read one would fail |
+| A clock that is read as a value has the level of the step | the trace (`clock_gate.rs`) finds each reader but wiring, inverters, gates, registers, clock pins and output ports, and gives the clocks that it reads their level. The other bits of a clock in a vector that is encoded are free inputs of one design alone, so a claim that did read one would fail |
 | With several clocks the next value of each register reads the event of its own clock only, and no compared bit reads one | `step.claims` lists the events and the event of each latch, and the checker looks at the graph (`check_clocks`) |
 | The resets are active in the phase, and nothing else is held | the base puts their level in at the input itself, not by its name: a free value can have the name of a port |
 
@@ -515,6 +541,8 @@ On `cva6.default` the check takes more than half of the CPU time of the run. Nea
 
 ## Limits
 
+- **All registers of one moment change together.** The check has no run in which a register has its new value and another one, which took its value at the same moment, still has the old one for a third register. A simulator can have it: the updates of one time step have no order, and a clock that one of them makes can start a process in between. With a multiplexer that hands `clk` on, or two ports that change together, the registers of one moment can be on several edges. A chip has it when a hold check fails. The proof needs this for every register that is wider than a bit: its bits are one update in the RTL and a flop each in the netlist.
+- **A clock has one level for all readers at one moment**, in both designs. That is a part of the same hold check.
 - **One value for a stored x.** Gold reads a register as one value. A netlist that resolves one stored x in two ways, for example the register as 0 and its copy as 1, is right by the [semantics](/design/equivalence-check/semantics/), and the bits that read it are undecided (`tests/it/dont_care_cert.rs`).
 - **Copies of flops.** A netlist with a copy of a flop that the record does not relate to it is not proved.
 - **States out of reach.** A state that no run reaches can fail a claim. Only the facts that the RTL states rule such states out.

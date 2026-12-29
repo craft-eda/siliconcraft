@@ -17,8 +17,9 @@
 //! A run can have several clocks, each a root net with the edges that the run has. Every clock net
 //! comes from one of them.
 //!
-//! A clock net has no value inside a step: it may clock a register, enter a gate, pass through an
-//! instance port, drive a clock pin of a library cell or an output port, and nothing else.
+//! A clock net clocks a register, enters a gate, passes through an instance port, and drives a clock pin of a
+//! library cell or an output port. Where anything else reads one that is behind no gate, it reads its level, a free
+//! value in each step ([`levels`]).
 //!
 //! # Inverters
 //!
@@ -36,8 +37,7 @@
 //! the enables on the way from the root. `Net::gate` is the edge of the root at which they are read.
 //! The gated clock goes back with its clock when the enable was 1 at that edge. A step has the
 //! enable of now, and between the two edges an input or another register can change it. So what waits for the
-//! other edge is refused, also in a run with one clock and behind an inverter: a register (`EQV0364`)
-//! and a further gate (`EQV0368`).
+//! other edge, a register or a further gate, reads the enable that the latch holds ([`levels`]).
 //!
 //! A clock pin of a cell and an output port show the whole wave of the net, both edges of it. Two waves of
 //! one root, one phase and one gate edge are equal when the enables are equal at each edge that opens the
@@ -58,12 +58,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use sc_api::diag::Diagnostic;
 
-use crate::codes::{EQV0314, EQV0316, EQV0317, EQV0318, EQV0344, EQV0364, EQV0368};
+use crate::codes::{EQV0314, EQV0316, EQV0317, EQV0318, EQV0344};
 use crate::ir::{Edge, Level, Model, Op, SigId};
 use crate::rules::Rules;
 use crate::seq::{Flat, NodeKind, wire_source};
 
 mod known;
+pub(crate) mod levels;
 use known::{Known, Left};
 
 /// A bit of a signal of the flattened design.
@@ -77,6 +78,8 @@ pub(crate) enum NetSrc {
     Latch {
         src: SigId,
         latch: usize,
+        /// The signal of the clock: the operand of the `and`.
+        on: SigId,
     },
     /// A clock gate node.
     Gate {
@@ -127,8 +130,16 @@ pub(crate) struct Gates {
     /// of the gates.
     pub skip_node: Vec<bool>,
     /// The signals of clocks that a node which is blasted reads: wiring with other bits beside a clock.
-    /// Nothing reads the bits of the clock there, and a clock has no value.
+    /// Nothing reads the bits of the clock there, so it has no value.
     pub beside: Vec<SigId>,
+    /// The clocks of the run whose level something reads, by position ([`levels`]).
+    pub levels: BTreeSet<usize>,
+    /// The registers on the closing edge of a gated clock, each with the signal that says whether the edge comes.
+    pub late_regs: BTreeMap<usize, SigId>,
+    /// The gated clocks whose gate is on the closing edge of another one, with the same signal for their rising edge.
+    pub late: BTreeMap<SigId, SigId>,
+    /// Those gated clocks and what is gated from them. Their two edges do not depend on one enable.
+    pub uneven: BTreeSet<SigId>,
 }
 
 impl Gates {
@@ -262,8 +273,6 @@ struct Tracer<'a> {
     offsets: BTreeMap<usize, BTreeMap<SigId, Vec<u32>>>,
     /// Whether a node hands a clock on.
     carries: Vec<bool>,
-    /// The gates whose clock rises at the edge that a gate before them does not decide.
-    late: Vec<(SigId, NetSrc)>,
     /// The nodes with known operands that hand one bit of a clock on and read another one as data.
     mixes: BTreeSet<usize>,
     known: Known<'a>,
@@ -296,9 +305,6 @@ impl Tracer<'_> {
     fn add_gate(&mut self, out: SigId, net: Net, src: NetSrc) {
         if self.gates.nets.contains_key(&(out, 0)) {
             return;
-        }
-        if !net.reads_enable_at(Edge::Pos) {
-            self.late.push((out, src));
         }
         self.gates.order.push((out, src));
         let gated = Net {
@@ -511,15 +517,15 @@ impl Tracer<'_> {
             if !self.roots[clk.root].has(clk.edge(Edge::Pos)) {
                 return false;
             }
-            ands.push((i as usize, clk, node.out));
+            ands.push((i as usize, clk, node.out, other));
         }
         for i in copies {
             self.gates.skip_node[i] = true;
         }
-        for (i, clk, out) in ands {
+        for (i, clk, out, on) in ands {
             self.gates.skip_node[i] = true;
             let src = clk.base;
-            self.add_gate(out, clk, NetSrc::Latch { src, latch: l });
+            self.add_gate(out, clk, NetSrc::Latch { src, latch: l, on });
         }
         true
     }
@@ -619,7 +625,7 @@ pub(crate) fn trace(
     roots: &[Root],
     held: &[(String, bool)],
     rules: &Rules,
-) -> Result<Gates, Vec<Diagnostic>> {
+) -> Result<(Gates, Vec<SigId>), Vec<Diagnostic>> {
     let fm = &flat.module;
     let node_count = fm.nodes.len();
     let mut t = Tracer {
@@ -634,7 +640,6 @@ pub(crate) fn trace(
         },
         offsets: BTreeMap::new(),
         carries: vec![false; node_count],
-        late: Vec::new(),
         mixes: BTreeSet::new(),
         known: Known::new(flat, held, swaps_known_select(rules)),
         queue: VecDeque::new(),
@@ -674,20 +679,6 @@ pub(crate) fn trace(
                 ),
             ));
         }
-    }
-    for (out, src) in &t.late {
-        let what = match *src {
-            NetSrc::Latch { latch, .. } => flat.latch_label(latch),
-            NetSrc::Gate { gate, .. } => flat.gate_label(gate),
-            NetSrc::Root | NetSrc::Bare { .. } => "a gate".to_owned(),
-        };
-        diags.push(Diagnostic::new(
-            EQV0368,
-            format!(
-                "{what} gates a clock (sig {}) that rises when another gated clock falls",
-                out.0
-            ),
-        ));
     }
 
     // The signals that feed a clock input, and the signals derived from a clock net by logic.
@@ -739,7 +730,10 @@ pub(crate) fn trace(
     }
 
     // A part-select of one bit is wiring, so what is left reads the whole signal.
+    let mut read: Vec<SigId> = Vec::new();
     for n in clocks {
+        let mut bits = (0..flat.width(n)).filter_map(|b| t.gates.nets.get(&(n, b)));
+        let is_gated = bits.any(|net| net.gate.is_some());
         for r in entered(&t.reads, n, WHOLE) {
             let what = match r.2 {
                 Read::Node(i) => {
@@ -777,14 +771,6 @@ pub(crate) fn trace(
                                 flip(edge)
                             ),
                         ));
-                    } else if !net.reads_enable_at(r.edge) {
-                        let edge = match r.edge {
-                            Edge::Neg => "falling edge of a gated clock",
-                            Edge::Pos => "rising edge of the inverse of a gated clock",
-                        };
-                        let label = flat.reg_label(i as usize);
-                        let text = format!("{label} is clocked on the {edge} (sig {})", net.base.0);
-                        diags.push(Diagnostic::new(EQV0364, text));
                     }
                     continue;
                 }
@@ -811,10 +797,13 @@ pub(crate) fn trace(
                     flat.gate_label(i as usize)
                 ),
             };
-            diags.push(Diagnostic::new(
-                EQV0316,
-                format!("the clock net (sig {}) is read as data by {what}", n.0),
-            ));
+            read.push(n);
+            if is_gated {
+                diags.push(Diagnostic::new(
+                    EQV0316,
+                    format!("the gated clock (sig {}) is read as data by {what}", n.0),
+                ));
+            }
         }
     }
     // Registers and gates on something that is not a clock net of this run.
@@ -875,7 +864,8 @@ pub(crate) fn trace(
         diags.push(Diagnostic::new(EQV0318, text));
     }
     if diags.is_empty() {
-        Ok(t.gates)
+        read.dedup();
+        Ok((t.gates, read))
     } else {
         Err(diags)
     }

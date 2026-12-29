@@ -33,6 +33,12 @@
 //! ([`Tick`]). So a trace is a run of clocks that can be. The reset phase lasts until each event
 //! happened `N` times, in any order: `N` latches for each event count them.
 //!
+//! # The level of a clock as data
+//!
+//! In the graph of one step the level is a free input that both sides read. Here it is the level of the port. In a
+//! step with an edge of the port a reader gets the level from before or after it, which is a race; each side has an
+//! input that says which ([`Miter::races`]). A bit is compared in the steps without an edge of such a port only.
+//!
 //! # Library cells
 //!
 //! Instances of library cells are paired by instance name (the path of the instance with its
@@ -93,7 +99,7 @@ use crate::left_out::{LeftOut, LeftOutCells};
 use crate::rules::Rules;
 use crate::seq::{
     CellPin, CellPinInfo, ClockEvent, ClockNets, ClockSpec, Encoded, Shared, Wave, bit_name,
-    clock_nets_of, one_clock_shared,
+    clock_nets_of, level_name, one_clock_shared,
 };
 use sc_equiv_aig::{NameTable, RailMap, Side};
 
@@ -305,6 +311,10 @@ pub struct Miter {
     /// node). They stand for any value gold may take, so the gold start check of a trace leaves
     /// them free. The RTL mapping makes no such node today.
     pub gold_frees: Vec<Lit>,
+    /// The inputs that choose, for each side, whether the readers of a clock read its level from before or after
+    /// an edge. The standard allows both, so a trace shows a difference only when each choice does, and the
+    /// check of a trace leaves them free.
+    pub races: Vec<Lit>,
     /// The free values that the encoding of impl makes, in its order. It is the order of
     /// `crate::step::Step::free` for the same impl; the names differ, because they count all inputs.
     pub impl_frees: Vec<Lit>,
@@ -842,6 +852,8 @@ pub(crate) struct Sides<'a> {
     start_inputs: BTreeMap<RegBitRef, Lit>,
     /// The events of a run with several, in their order.
     pub(crate) ticks: Vec<Tick>,
+    /// The clock ports whose level something reads.
+    pub(crate) levels: Vec<LevelOf>,
     pub(crate) clocks: Clocks,
     /// For each register of gold and of impl the position of its event in `ticks`.
     pub(crate) reg_events: [Vec<Option<u32>>; 2],
@@ -1234,6 +1246,67 @@ fn make_ticks(b: &mut AigBuilder, events: &[ClockEvent], one_step: bool) -> Vec<
     out
 }
 
+/// The level of a clock port that something reads as data.
+#[derive(Clone, Debug)]
+pub(crate) struct LevelOf {
+    pub(crate) port: String,
+    /// What gold and impl read. In a graph of one step one free input.
+    pub(crate) read: [Lit; 2],
+    /// In a graph from reset whether the level changes in the step, and the inputs that choose which of its two values
+    /// each side reads in such a step.
+    changes: Lit,
+    pub(crate) choices: Vec<Lit>,
+}
+
+/// Makes the levels of the clocks that something reads. In a graph from reset each side reads the level of the
+/// port, and in a step with an edge of the port the one before or the one after it, by an input of its own
+/// (the race of IEEE 1800-2023 4.8).
+fn make_levels(
+    b: &mut AigBuilder,
+    nets: [&ClockNets; 2],
+    ticks: &[Tick],
+    one_step: bool,
+) -> Result<Vec<LevelOf>, Vec<Diagnostic>> {
+    let ports: BTreeSet<String> = nets.iter().flat_map(|n| n.level_ports()).collect();
+    let mut out = Vec::new();
+    for port in ports {
+        if one_step {
+            let l = b.input(level_name(&port));
+            out.push(LevelOf {
+                port,
+                read: [l, l],
+                changes: Lit::FALSE,
+                choices: Vec::new(),
+            });
+            continue;
+        }
+        let mut of = ticks.iter().filter(|t| t.event.port == port);
+        let (Some(rise), Some(fall)) = (of.next(), of.next()) else {
+            return Err(internal_msg(format!("the clock `{port}` has no level")));
+        };
+        let Some(level) = rise.level else {
+            return Err(internal_msg(format!("the clock `{port}` has no level")));
+        };
+        let (rise, fall) = (rise.on, fall.on);
+        let mut g = G::new(b);
+        let changes = g.or(rise, fall);
+        let mut choices = Vec::new();
+        let read = ["gold", "impl"].map(|side| {
+            let late = g.aig.input(format!("late {port} {side}"));
+            choices.push(late);
+            let flips = g.and(late, changes);
+            g.xor(level, flips)
+        });
+        out.push(LevelOf {
+            port,
+            read,
+            changes,
+            choices,
+        });
+    }
+    Ok(out)
+}
+
 /// The clock nets of both designs, or the diagnostics of both.
 fn both_nets(
     gold: &Model,
@@ -1327,7 +1400,7 @@ pub(crate) fn sides<'a>(
     let rules = &rules;
     let left = LeftOut::of(gold, imp);
     let (mut gn, mut inn) = both_nets(gold, imp, spec, *rules, &left)?;
-    let (events, is_free) = ClockNets::settle(&mut gn, &mut inn);
+    let (events, free) = ClockNets::settle(&mut gn, &mut inn, !one_step);
     let clock: BTreeSet<String> = spec.clock.ports().into_iter().map(|p| p.port).collect();
     let clock = &clock;
     let gold_reg_origins = gn.reg_origins();
@@ -1340,17 +1413,16 @@ pub(crate) fn sides<'a>(
     let first = (!clock.is_empty() && !one_step).then(|| first_step(&mut b));
     // The graph of one step gets the edge of a single clock at its end.
     let is_last = one_step && events.len() == 1;
-    let free = if is_free && !is_last {
-        &events[..]
-    } else {
-        &[]
-    };
+    let free = if is_last { &[] } else { &free[..] };
     let ticks = make_ticks(&mut b, free, one_step);
     shared.set_ticks(ticks.iter().map(|t| t.on).collect());
+    // An edge that only changes a level is not one that the phase waits for.
+    let counted = ticks.iter().filter(|t| events.contains(&t.event));
     let phase = first.map(|f| match ticks[..] {
         [] => reset_phase(&mut b, f, spec.reset_steps),
-        _ => phase_of_ticks(&mut b, &ticks, spec.reset_steps),
+        _ => phase_of_ticks(&mut b, &counted.collect::<Vec<_>>(), spec.reset_steps),
     });
+    let levels = make_levels(&mut b, [&gn, &inn], &ticks, one_step)?;
     let mut inputs = Inputs {
         shared: &mut shared,
         admit: &admit,
@@ -1366,6 +1438,7 @@ pub(crate) fn sides<'a>(
     if let Some(f) = pairs {
         shared.set_starts(f, gold_starts.clone());
     }
+    shared.set_levels(levels.iter().map(|l| (l.port.clone(), l.read[0])).collect());
     let gold_inputs = b.num_inputs();
     let ge = one_clock_shared(gold, &gn, Encoding::Dual, rules, &mut b, &mut shared)
         .map_err(tagged("gold"))?;
@@ -1375,6 +1448,7 @@ pub(crate) fn sides<'a>(
     if let Some(f) = pairs {
         shared.set_starts(f, imp_starts.clone());
     }
+    shared.set_levels(levels.iter().map(|l| (l.port.clone(), l.read[1])).collect());
     let ie = one_clock_shared(imp, &inn, Encoding::Two, rules, &mut b, &mut shared)
         .map_err(tagged("impl"))?;
     check_starts_used(&shared, pairs, imp_starts.len(), "impl")?;
@@ -1402,6 +1476,7 @@ pub(crate) fn sides<'a>(
         free_impl,
         start_inputs,
         ticks,
+        levels,
         clocks: Clocks::new(&spec.clock, events),
         reg_events: [gn.reg_events(), inn.reg_events()],
         left_out: left.cells(),
@@ -1495,6 +1570,9 @@ pub fn build(
         reg_bits,
         start_inputs: sides.start_inputs,
         gold_frees,
+        races: { sides.levels.iter() }
+            .flat_map(|l| l.choices.iter().copied())
+            .collect(),
         impl_frees,
         gold_reg_origins: sides.gold_reg_origins,
         held,
@@ -1518,6 +1596,9 @@ pub struct Cover {
     pub free_starts: BTreeMap<RegBitRef, Lit>,
     /// As [`Miter::reset_inputs`].
     pub reset_inputs: Vec<(String, bool)>,
+    /// For each clock port whose level something reads the literal that is 1 in a step in which the level changes. No
+    /// output bit is compared in such a step.
+    pub changes: Vec<Lit>,
 }
 
 /// Builds the cover model of `gold` and `imp`.
@@ -1550,6 +1631,7 @@ pub fn cover(
         reset_inputs: (sides.reset_inputs.into_iter())
             .map(|(n, high, _)| (n, high))
             .collect(),
+        changes: sides.levels.iter().map(|l| l.changes).collect(),
         aig: b.finish().map_err(|e| internal(&e))?,
     })
 }
@@ -1582,7 +1664,7 @@ fn reset_phase(b: &mut AigBuilder, first: Lit, steps: u32) -> Lit {
 
 /// The literal that is 1 until each event of `ticks` happened `steps` times: for each event a row of
 /// latches, the `k`-th one set when it happened `k` times.
-fn phase_of_ticks(b: &mut AigBuilder, ticks: &[Tick], steps: u32) -> Lit {
+fn phase_of_ticks(b: &mut AigBuilder, ticks: &[&Tick], steps: u32) -> Lit {
     let mut phase = Lit::FALSE;
     for t in ticks {
         let mut before = Lit::TRUE;
@@ -1658,8 +1740,8 @@ pub(crate) fn internal_msg(message: String) -> Vec<Diagnostic> {
     vec![Diagnostic::new(EQV0320, message)]
 }
 
-/// The value `gold` where the event `on` happens, and x, so not compared, in the other steps. Without an event it
-/// is `gold`.
+/// The value `gold` in the steps with `on`, and x, so not compared, in the others. Without a condition it is
+/// `gold`.
 fn read_at(g: &mut G<'_>, gold: XLit, on: Option<Lit>) -> XLit {
     let Some(on) = on else { return gold };
     let known = g.and(on, !gold.x);
@@ -1685,14 +1767,31 @@ impl Props {
     ) -> Result<(), Vec<Diagnostic>> {
         let (first, phase) = (sides.first, sides.phase);
         // The enable of a clock is read at one event, so it is compared in the steps with it.
-        let on = |edge: Option<u32>| Some(sides.ticks.get(edge? as usize)?.on);
+        let tick_of = |edge: Option<u32>| sides.ticks.get(edge? as usize);
         let mut g = G::new(b);
+        // A level that changes in the step has two values, so nothing is compared there. The enable of a clock is read
+        // at an edge of its port, and it does not depend on the level of that port.
+        let on = |g: &mut G<'_>, edge: Option<u32>| {
+            let tick = tick_of(edge);
+            let port = tick.map(|t| t.event.port.as_str());
+            let others = sides
+                .levels
+                .iter()
+                .filter(|l| Some(l.port.as_str()) != port);
+            let mut at = tick.map(|t| t.on);
+            for l in others {
+                at = Some(at.map_or(!l.changes, |a| g.and(a, !l.changes)));
+            }
+            at
+        };
         for row in outputs {
             let (name, label, ix) = (row.port, row.label, row.imp);
-            let gx = read_at(&mut g, row.gold, on(row.edge));
+            let at = on(&mut g, row.edge);
+            let gx = read_at(&mut g, row.gold, at);
             match row.drives {
                 None => self.add(&mut g, first, phase, BadKind::Output, gx, ix, &name, label),
                 Some((gd, id)) => {
+                    let gd = read_at(&mut g, gd, at);
                     self.add_tristate(&mut g, first, phase, (gx, gd), (ix, id), &name, label);
                 }
             }
@@ -1700,7 +1799,8 @@ impl Props {
         for (base, bit, a, c, edge) in cell_input_bits(&sides.ge.cells, &sides.ie.cells)? {
             // No reset phase mask: the shared cell outputs are sound only while the cell inputs agree
             // in every step (see the module description).
-            let a = read_at(&mut g, a, on(edge));
+            let at = on(&mut g, edge);
+            let a = read_at(&mut g, a, at);
             self.add(&mut g, first, None, BadKind::CellInput, a, c, &base, bit);
         }
         Ok(())

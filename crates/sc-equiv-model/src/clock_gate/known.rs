@@ -115,7 +115,7 @@ impl<'a> Known<'a> {
                 for k in 0..items {
                     let label = self.all(self.bits(n.args[1 + 2 * k]))?;
                     let wild = wild.get(k);
-                    let is_read = |b: usize| !wild.is_some_and(|w| w.get(b) == Some(&true));
+                    let is_read = |b: usize| wild.is_none_or(|w| w.get(b) != Some(&true));
                     let pairs = sel.iter().zip(&label).zip(0usize..);
                     let pairs = pairs.filter(|x| is_read(x.1));
                     let pairs: Vec<Option<bool>> =

@@ -232,18 +232,256 @@ fn a_clock_or_an_edge_that_the_list_lacks_is_refused() {
     assert_eq!(d[0].0, "EQV0344");
 }
 
-/// The enable of a gate is the one before the rising edge. At the falling edge it can be another.
+/// A register on the falling edge of a gated clock waits for the enable that the latch of the gate holds: a
+/// register on the rising edge, with the name of the latch when there is one. Without such a reader there is none.
 #[test]
-fn a_register_on_the_falling_edge_of_a_gated_clock_is_refused() {
-    for on in [On::Gated(Edge::Neg), On::Latched(Edge::Neg)] {
+fn the_falling_edge_of_a_gated_clock_reads_what_the_latch_holds() {
+    for (on, name) in [
+        (On::Gated(Edge::Neg), "gate0_enable"),
+        (On::Latched(Edge::Neg), "en_q"),
+    ] {
         let m = top(&[on, On::B(Edge::Pos)], None);
-        let d = step(&m, &m, &list(&BOTH)).unwrap_err();
-        assert_eq!(d[0].0, "EQV0364", "{d:?}");
-        assert!(d[0].1.contains("register `q0`"), "{}", d[0].1);
+        let s = step(&m, &m, &list(&BOTH)).unwrap();
+        let events: Vec<String> = s.clocks.events.iter().map(ToString::to_string).collect();
+        assert_eq!(events, ["posedge a", "negedge a", "posedge b"]);
+        // One more bit on each side, on the opening edge, with a claim like any other.
+        assert_eq!(
+            (s.gold.len(), s.imp.len(), s.expected.register_bits),
+            (3, 3, 3)
+        );
+        assert_eq!((s.gold_ticks[2], s.imp_ticks[2]), (0, 0));
+        assert_eq!((s.gold_ticks[0], s.imp_ticks[0]), (1, 1));
+        assert!(!s.gold[2].has_init);
+        assert!(s.names.iter().any(|(_, _, n)| n == name), "{:?}", s.names);
     }
     for on in [On::Gated(Edge::Pos), On::Latched(Edge::Pos)] {
         let m = top(&[on, On::B(Edge::Pos)], None);
-        step(&m, &m, &list(&BOTH)).unwrap();
+        assert_eq!(step(&m, &m, &list(&BOTH)).unwrap().gold.len(), 2);
+    }
+    // The run has to have the edge at which the gate opens.
+    let m = top(&[On::Gated(Edge::Neg)], None);
+    let d = step(&m, &m, &list(&[("a", false, true)])).unwrap_err();
+    assert_eq!(d[0].0, "EQV0317");
+    assert!(
+        d[0].1
+            .contains("clock gate 0 in the top module opens on the Pos edge"),
+        "{}",
+        d[0].1
+    );
+}
+
+/// Two gates on `a` with an inverter between them, so the second one opens when the clock of the first one falls. With
+/// `pin` a memory cell is on its clock, else an output port is.
+fn uneven(pin: bool) -> Model {
+    let mut b = B::new("top");
+    let clk = b.input("a", 1);
+    let (_, d, _) = (b.input("b", 1), b.input("d", 1), b.input("rst", 1));
+    let gate = |b: &mut B, clk: SigId| {
+        let gclk = b.sig(1);
+        b.0.clock_gates.push(ClockGate {
+            clk,
+            en: d,
+            te: d,
+            gclk,
+        });
+        gclk
+    };
+    let first = gate(&mut b, clk);
+    let not = b.node(Op::Not, &[first], 1);
+    let second = gate(&mut b, not);
+    if pin {
+        let mut target = CellTarget::new("MEM");
+        target.clock_pins = Arc::from(["ck".to_owned()]);
+        b.0.insts.push(Inst {
+            name: net_inst_name("u0").unwrap(),
+            target: InstTarget::Cell(target),
+            conns: vec![Conn {
+                port: "ck".to_owned(),
+                dir: Dir::In,
+                sig: second,
+            }],
+        });
+    }
+    b.output("y", if pin { d } else { second });
+    model(vec![b.0])
+}
+
+/// A pin and a port show both edges of a clock, and there is one claim about an enable.
+#[test]
+fn a_clock_with_two_enables_is_at_no_pin_and_no_port() {
+    for (pin, what) in [
+        (true, "the clock pin `ck` of the cell instance `u0`"),
+        (false, "bit 0 of the output port `y`"),
+    ] {
+        let m = uneven(pin);
+        let d = step(&m, &m, &list(&BOTH)).unwrap_err();
+        assert_eq!(d.len(), 2, "{d:?}");
+        assert_eq!(d[0].0, "EQV0370");
+        assert!(d[0].1.contains(what), "{}", d[0].1);
+    }
+}
+
+/// A clock `a` that an output reads with `d`, and a register on `b` and one on `a` that store it.
+fn level(inverted: bool) -> Model {
+    let mut b = B::new("top");
+    let (ck_a, ck_b) = (b.input("a", 1), b.input("b", 1));
+    let (d, _) = (b.input("d", 1), b.input("rst", 1));
+    let mut of = ck_a;
+    if inverted {
+        of = b.node(Op::Not, &[ck_a], 1);
+    }
+    let y = b.node(Op::And, &[of, d], 1);
+    b.output("y", y);
+    for (k, clk) in [ck_b, ck_a].into_iter().enumerate() {
+        let (r, q) = b.reg(clk, of, 1);
+        b.0.regs[r].name = RegName::parse(&format!("q{k}")).unwrap();
+        b.output(&format!("q{k}"), q);
+    }
+    model(vec![b.0])
+}
+
+/// In the graph of one step the level of a clock is one input that both sides read, and it is no edge.
+#[test]
+fn a_clock_as_data_is_one_level_for_both_sides() {
+    let (m, not) = (level(false), level(true));
+    let s = step(&m, &not, &list(&BOTH)).unwrap();
+    let [(port, l)] = s.levels.as_slice() else {
+        panic!("{:?}", s.levels);
+    };
+    assert_eq!(port, "a");
+    assert!(s.ticks.iter().all(|t| t.input != *l));
+    assert_eq!(s.ticks.len(), 2);
+    for (d, a) in [(false, false), (false, true), (true, false), (true, true)] {
+        let row = s
+            .aig
+            .inputs()
+            .map(|(n, v)| (n == "d" && d) || (v == l.var() && a));
+        let trace = Trace {
+            init: vec![false; s.aig.latches().len()],
+            steps: vec![row.collect()],
+        };
+        let ev = eval(&s.aig, &trace);
+        assert_eq!(ev.value(0, s.compares[0].gold), a && d);
+        assert_eq!(ev.value(0, s.compares[0].imp), !a && d);
+    }
+    // A run with one edge has steps without it, because the level changes between two of them.
+    let one = step(&m, &m, &list(&[("a", true, false), ("b", true, false)])).unwrap();
+    assert_eq!(one.ticks.len(), 2);
+}
+
+/// In the miter the level is that of the port. A register on the edge that changes it reads the one before or the one after
+/// it, and each side has a choice of its own. Nothing is compared in a step in which the level changes.
+#[test]
+fn the_miter_reads_the_level_from_before_or_after_the_edge() {
+    let m = level(false);
+    let miter = build(
+        &m,
+        &m,
+        &list(&[("a", true, false), ("b", true, false)]),
+        &Rules::exact(),
+    );
+    let miter = miter.unwrap();
+    let names: Vec<String> = miter.ticks.iter().map(|t| t.event.to_string()).collect();
+    // No register is on the falling edge of `a`, but it changes the level.
+    assert_eq!(names, ["posedge a", "negedge a", "posedge b"]);
+    let races: Vec<&str> = { miter.model.inputs() }
+        .filter(|(_, v)| miter.races.iter().any(|l| l.var() == *v))
+        .map(|x| x.0)
+        .collect();
+    assert_eq!(races, ["late a gold", "late a impl"]);
+    let latches = miter.model.latches();
+    let run = |asked: &[&str]| {
+        let steps = asked.iter().map(|names| {
+            let mut row = vec![false; miter.model.num_inputs()];
+            for name in names.split(',').filter(|n| !n.is_empty()) {
+                row[input_index(&miter.model, name)] = true;
+            }
+            row
+        });
+        let trace = Trace {
+            init: latches.iter().map(|l| l.init == Init::One).collect(),
+            steps: steps.collect(),
+        };
+        let ev = eval(&miter.model, &trace);
+        // `q1` in the last step, on both sides, and whether a bit differs there.
+        let last = asked.len() - 1;
+        let q1 = |side| {
+            let mut bits = miter.reg_bits.iter();
+            let l = bits.find(|(_, (s, r))| *s == side && r.reg == 1).unwrap().0;
+            ev.value(last, *l)
+        };
+        let of = [
+            q1(sc_equiv_model::aig::Side::Gold),
+            q1(sc_equiv_model::aig::Side::Impl),
+        ];
+        (of, (0..miter.outputs.len()).any(|k| ev.bad_at(k, last)))
+    };
+    let (up, both) = (
+        "posedge a,posedge b",
+        "posedge a,posedge b,late a gold,late a impl",
+    );
+    assert_eq!(run(&[up, ""]), ([false, false], false));
+    assert_eq!(run(&[both, ""]), ([true, true], false));
+    assert_eq!(
+        run(&["posedge a,posedge b,late a gold", ""]),
+        ([true, false], true)
+    );
+    // The same difference is not looked at while the level changes.
+    assert_eq!(
+        run(&["posedge a,posedge b,late a gold", "negedge a"]),
+        ([true, false], false)
+    );
+}
+
+/// The latch of a gate stops to follow at the edge of its clock, so its enable does not read that clock.
+#[test]
+fn an_enable_that_reads_the_clock_of_its_gate_is_refused() {
+    let of = |own: bool, latch: bool| {
+        let mut b = B::new("top");
+        let (ck_a, ck_b) = (b.input("a", 1), b.input("b", 1));
+        let (d, rst) = (b.input("d", 1), b.input("rst", 1));
+        let read = if own { ck_a } else { ck_b };
+        // Through the output of a register whose reset reads the clock.
+        let arst = b.node(Op::And, &[read, rst], 1);
+        let zero = b.konst(sc_equiv_model::ir::Bits4::from_u64(1, 0));
+        let (r, en) = b.reg(ck_b, d, 1);
+        b.0.regs[r].async_rst = Some((arst, Level::High, zero));
+        let gclk = if latch {
+            let q = b.sig(1);
+            b.0.latches.push(Latch {
+                name: RegName::parse("en_q").unwrap(),
+                en: ck_a,
+                en_level: Level::Low,
+                d: en,
+                q,
+            });
+            b.node(Op::And, &[ck_a, q], 1)
+        } else {
+            let gclk = b.sig(1);
+            b.0.clock_gates.push(ClockGate {
+                clk: ck_a,
+                en: d,
+                te: en,
+                gclk,
+            });
+            gclk
+        };
+        let (_, q) = b.reg(gclk, d, 1);
+        b.output("y", q);
+        let m = model(vec![b.0]);
+        step(&m, &m, &list(&BOTH))
+    };
+    for latch in [false, true] {
+        of(false, latch).unwrap();
+        let d = of(true, latch).unwrap_err();
+        assert_eq!(d.len(), 2, "{d:?}");
+        assert_eq!(d[0].0, "EQV0369");
+        let gate = if latch {
+            "latch `en_q`"
+        } else {
+            "clock gate 0"
+        };
+        assert!(d[0].1.contains(gate), "{}", d[0].1);
     }
 }
 

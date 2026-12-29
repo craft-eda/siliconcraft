@@ -49,7 +49,7 @@ use crate::rules::Rules;
 
 /// A graph builder with constant folding and structural sharing.
 pub(crate) struct G<'a> {
-    aig: &'a mut AigBuilder,
+    pub(crate) aig: &'a mut AigBuilder,
     ands: HashMap<(u32, u32), Lit>,
 }
 

@@ -45,7 +45,7 @@ rule_tests! {
     clock_traced_through_instance_ports => seq::check_clock_traced_through_instance_ports,
     clock_traced_through_identity_assign => seq::check_clock_traced_through_identity_assign,
     x_gate_enable_merges_held_and_next => seq::check_x_gate_enable_merges_held_and_next,
-    clock_read_as_data_is_eqv0316 => seq::check_clock_read_as_data,
+    clock_read_as_data_is_a_level => seq::check_clock_read_as_data,
     gated_clock_read_as_data_is_eqv0316 => seq::check_gated_clock_read_as_data,
     standard_clock_gate_becomes_enable => seq::check_standard_clock_gate_becomes_enable,
     gate_latch_through_identity_copy => seq::check_gate_latch_through_identity_copy,

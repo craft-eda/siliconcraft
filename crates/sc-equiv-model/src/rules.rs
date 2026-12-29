@@ -57,6 +57,8 @@ pub enum Mutation {
     ClockInverterDropped,
     /// A choice between clocks whose selector is known hands on the clock of the other value.
     ClockSelectInverted,
+    /// The closing edge of a gated clock reads the enable of its own step, and not the one that the latch holds.
+    HeldEnableOfNow,
     /// The enable of a gated clock at the pin of a cell or at an output port is read as 1.
     ClockEnableDropped,
     /// An x on a register control (reset, enable or gate enable) makes every bit of the stored

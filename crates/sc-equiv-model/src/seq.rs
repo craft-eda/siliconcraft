@@ -37,10 +37,10 @@
 //! accepted for either edge: the enable decides whether the edge of the run happens. The latch form is
 //! recognised when its clock rises at an edge of the run.
 //!
-//! A clock net has no value inside a step. It may clock a register, enter a gate, pass an
-//! instance port, wiring or an inverter, and drive a clock pin of a cell that is not modelled
-//! (`CellTarget::clock_pins`, a memory view) or an output port. Anything else reads it as data
-//! and is refused (`EQV0316`), a data input of a library cell among them. A clock pin on any other net
+//! A clock net clocks a register, enters a gate, passes an instance port, wiring or an inverter, and
+//! drives a clock pin of a cell that is not modelled (`CellTarget::clock_pins`, a memory view) or an output
+//! port. Anything else reads it as data, a data input of a library cell among them: its value is the level of the
+//! clock port, a free value in each step, and a gated clock is refused there (`EQV0316`). A clock pin on any other net
 //! is `EQV0344`. At a pin and at a port both sides have to have the same wave: the same clock
 //! (`Wave`, compared by `crate::miter`) and equal enables, which are a compared bit.
 //!
@@ -51,6 +51,8 @@
 //! `and` that forms the gated clock). It holds no state across steps: at the edge of a step it
 //! holds the enable of that step, so the gate enable is that signal. Every other latch is
 //! refused (`EQV0314`), so a loop through a transparent latch never reaches the encoder.
+//! What is on the closing edge of a gated clock reads the enable that the latch holds: that is a register of the flat
+//! design, made by [`crate::clock_gate::levels`].
 //!
 //! # Cost
 //!
@@ -863,6 +865,15 @@ impl ClockNets {
         self.flat.outputs.iter().any(|o| o.0 == name)
     }
 
+    /// The clock ports whose level something reads.
+    pub(crate) fn level_ports(&self) -> BTreeSet<String> {
+        let ports = self.spec.ports();
+        let levels = self.gates.iter().flat_map(|g| &g.levels);
+        levels
+            .filter_map(|k| Some(ports.get(*k)?.port.clone()))
+            .collect()
+    }
+
     /// The position in the events of the run of the one at which the gates of a wave read their enables.
     fn opens(&self, of: &Wave) -> Option<u32> {
         let e = of.event()?;
@@ -875,10 +886,16 @@ impl ClockNets {
     /// clock pins of cells or clocks of output ports and no register the rising edge, which stands for
     /// both.
     ///
-    /// Says whether a step can have any of them or none. That is so with several events, and with one
-    /// when a register of one side has an asynchronous reset, which acts between two edges too. Without
-    /// one nothing changes between them, and every step is the edge.
-    pub(crate) fn settle(gold: &mut ClockNets, imp: &mut ClockNets) -> (Vec<ClockEvent>, bool) {
+    /// Gives the events that a step can have any of, or none, too. There are some with several events, and with one
+    /// when a register of one side has an asynchronous reset, which acts between two edges, or when something reads
+    /// the level of a clock, which changes between two edges. Without either nothing changes between them, and every
+    /// step is the edge. In a graph from reset (`from_reset`) a port whose level is read has both edges
+    /// here, because they are what changes the level.
+    pub(crate) fn settle(
+        gold: &mut ClockNets,
+        imp: &mut ClockNets,
+        from_reset: bool,
+    ) -> (Vec<ClockEvent>, Vec<ClockEvent>) {
         let ports = gold.spec.ports();
         let mut used: BTreeSet<(String, bool)> = BTreeSet::new();
         let mut pins: BTreeSet<String> = BTreeSet::new();
@@ -893,20 +910,33 @@ impl ClockNets {
                 used.insert((p, false));
             }
         }
+        let levels: BTreeSet<String> = { gold.level_ports().into_iter() }
+            .chain(imp.level_ports())
+            .collect();
         let mut events = Vec::new();
+        let mut free = Vec::new();
         for p in ports {
             for edge in [Edge::Pos, Edge::Neg] {
-                if used.contains(&(p.port.clone(), edge == Edge::Neg)) {
-                    let port = p.port.clone();
-                    events.push(ClockEvent { port, edge });
+                let event = ClockEvent {
+                    port: p.port.clone(),
+                    edge,
+                };
+                let is_used = used.contains(&(p.port.clone(), edge == Edge::Neg));
+                if is_used {
+                    events.push(event.clone());
+                }
+                if is_used || from_reset && levels.contains(&p.port) {
+                    free.push(event);
                 }
             }
         }
         let is_async = |n: &ClockNets| n.flat.module.regs.iter().any(|r| r.async_rst.is_some());
-        let is_free = events.len() > 1 || events.len() == 1 && (is_async(gold) || is_async(imp));
-        let free = if is_free { events.clone() } else { Vec::new() };
+        let is_late = is_async(gold) || is_async(imp) || !levels.is_empty();
+        if free.len() == 1 && !is_late {
+            free.clear();
+        }
         gold.events = Some(free.clone());
-        imp.events = Some(free);
+        imp.events = Some(free.clone());
         let gated = [&*gold, &*imp]
             .map(ClockNets::cell_clocks)
             .into_iter()
@@ -914,7 +944,7 @@ impl ClockNets {
         let gated: BTreeSet<_> = gated.filter(|w| w.1.gate.is_some()).map(|w| w.0).collect();
         gold.gated_pins.clone_from(&gated);
         imp.gated_pins = gated;
-        (events, is_free)
+        (events, free)
     }
 
     /// For each register the position of its event in those of the run; none when every step is the one
@@ -1008,7 +1038,7 @@ pub(crate) fn clock_nets_of(
     left: &LeftOut,
 ) -> Result<ClockNets, Vec<Diagnostic>> {
     verify_under(m, rules)?;
-    let flat = flatten(m, side, left)?;
+    let mut flat = flatten(m, side, left)?;
     match clock {
         ClockSpec::None => {
             let fm = &flat.module;
@@ -1095,7 +1125,8 @@ pub(crate) fn clock_nets_of(
                 return Err(diags);
             }
             let several = matches!(clock, ClockSpec::Several(_));
-            let gates = clock_gate::trace(&flat, m, &roots, held, rules)?;
+            let (mut gates, read) = clock_gate::trace(&flat, m, &roots, held, rules)?;
+            clock_gate::levels::lower(&mut flat, &mut gates, &roots, read, rules)?;
             Ok(ClockNets {
                 spec: clock.clone(),
                 flat,
@@ -1514,6 +1545,8 @@ pub struct Shared {
     stuck: BTreeSet<(u32, u32)>,
     /// For each event of a run with several the literal that is 1 when it happens.
     ticks: Vec<Lit>,
+    /// For each clock port whose level something reads the literal of it.
+    levels: BTreeMap<String, Lit>,
 }
 
 /// The paired starts of a miter (rule "paired start"): a register bit of this side that is
@@ -1554,6 +1587,11 @@ impl Shared {
     /// Sets the literals of the events of the run, in their order.
     pub(crate) fn set_ticks(&mut self, ticks: Vec<Lit>) {
         self.ticks = ticks;
+    }
+
+    /// Sets the levels of the clock ports that the side encoded next reads.
+    pub(crate) fn set_levels(&mut self, levels: BTreeMap<String, Lit>) {
+        self.levels = levels;
     }
 
     /// The undefined bits of the gold side encoded with [`Shared::one_step`].
@@ -1600,6 +1638,11 @@ impl Shared {
             ))),
         }
     }
+}
+
+/// The name of the input that is the level of the clock port `port`.
+pub(crate) fn level_name(port: &str) -> String {
+    format!("level {port}")
 }
 
 /// The name of bit `i` of a top input or a cell pin of `width` bits: `base` for one bit,
@@ -1929,6 +1972,24 @@ fn encode(
         values.insert(*sig, bits);
     }
 
+    // The levels of the clocks that something reads.
+    let ports = nets.spec.ports();
+    let mut levels: HashSet<SigId> = HashSet::new();
+    for k in &gates.levels {
+        let port = &ports[*k].port;
+        let given = shared.as_ref().map(|s| s.levels.get(port).copied());
+        let level = match given {
+            None => aig.input(level_name(port)),
+            Some(Some(l)) => l,
+            Some(None) => {
+                let text = format!("the level of the clock `{port}` has no value");
+                return Err(one(Diagnostic::new(EQV0320, text)));
+            }
+        };
+        values.insert(nets.roots[*k], vec![XLit::defined(level)]);
+        levels.insert(nets.roots[*k]);
+    }
+
     // The outputs of library cell instances are free values.
     for (path, inst, port, sig) in &flat.cell_out {
         let w = flat.width(*sig);
@@ -1995,7 +2056,8 @@ fn encode(
     // below.
     let mut input_z: BTreeMap<SigId, Vec<bool>> = BTreeMap::new();
     if m.has_z_constant_source() {
-        for s in values.keys().filter(|s| !stored.contains(s)) {
+        let is_plain = |s: &&SigId| !stored.contains(s) && !levels.contains(s);
+        for s in values.keys().filter(is_plain) {
             input_z.insert(*s, vec![true; flat.width(*s) as usize]);
         }
     }
@@ -2009,6 +2071,9 @@ fn encode(
         .filter(|i| !gates.skip_node.get(*i).copied().unwrap_or(false))
         .collect();
     let mut external = external_reads(flat, fm, &live);
+    external.extend(gates.late_regs.values().chain(gates.late.values()));
+    external.sort_unstable();
+    external.dedup();
     if !rules.read_bits_only() {
         external.extend(flat.net_bits.iter().map(|x| x.0));
         external.sort_unstable();
@@ -2087,7 +2152,7 @@ fn encode(
         for &(n, src) in &gates.order {
             let en = match src {
                 NetSrc::Root => t,
-                NetSrc::Latch { src, latch } => {
+                NetSrc::Latch { src, latch, .. } => {
                     let d = bit0(&values, fm.latches[latch].d)?;
                     g.and_x(net_en[&src], d)
                 }
@@ -2101,6 +2166,11 @@ fn encode(
                     let d = bit0(&values, other)?;
                     g.and_x(net_en[&src], d)
                 }
+            };
+            // The gate of such a clock is on the closing edge of another one, and `en` has the enable of its opening edge.
+            let en = match gates.late.get(&n) {
+                Some(s) => bit0(&values, *s)?,
+                None => en,
             };
             net_en.insert(n, en);
         }
@@ -2146,6 +2216,10 @@ fn encode(
             let text = format!("{} is on no clock of the run", flat.reg_label(ri));
             one(Diagnostic::new(EQV0320, text))
         })?;
+        let edge_en = match gates.late_regs.get(&ri) {
+            Some(s) => bit0(&values, *s)?,
+            None => edge_en,
+        };
         let mut g = G::new(aig);
         let mut next = d;
         if let Some(en) = en {
@@ -2374,6 +2448,7 @@ fn flop_net_names(m: &Model, flat: &Flat) -> Vec<Option<(String, bool)>> {
         let path = flat.reg_org[i].path;
         let module = &m.modules[flat.path_mod[path as usize].index()];
         if path == 0
+            || flat.reg_org[i].index == clock_gate::levels::HELD
             || module.regs.len() != 1
             || !module.insts.is_empty()
             || !module.latches.is_empty()

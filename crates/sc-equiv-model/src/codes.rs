@@ -41,7 +41,7 @@ pub const EQV0314: Code = Code::error("EQV0314");
 /// Clock `none`, but the design has a register, a latch or a clock gate.
 pub const EQV0315: Code = Code::error("EQV0315");
 
-/// A clock or a gated clock is read as data.
+/// A gated clock is read as data.
 pub const EQV0316: Code = Code::error("EQV0316");
 
 /// A register or a clock gate is on another clock or another edge.
@@ -145,14 +145,16 @@ pub const EQV0359: Code = Code::error("EQV0359");
 pub const EQV0360: Code = Code::error("EQV0360");
 /// A clock pin of a paired library cell instance is on two clock ports in the two designs.
 pub const EQV0365: Code = Code::error("EQV0365");
-/// A register is on the falling edge of a gated clock.
-pub const EQV0364: Code = Code::error("EQV0364");
 /// A clock pin of a paired library cell instance is on two waves of one clock port in the two designs.
 pub const EQV0366: Code = Code::error("EQV0366");
 /// A bit of an output port is not the same clock in the two designs.
 pub const EQV0367: Code = Code::error("EQV0367");
-/// A clock gate is on a clock that rises when a gated clock falls.
-pub const EQV0368: Code = Code::error("EQV0368");
+/// The enable of a clock gate reads the clock that the gate is on.
+pub const EQV0369: Code = Code::error("EQV0369");
+/// A clock pin of a cell or an output port is on a clock behind a gate that is on the closing edge of a gated clock.
+pub const EQV0370: Code = Code::error("EQV0370");
+// `EQV0364` (a register on the falling edge of a gated clock) and `EQV0368` (a clock gate on a clock that rises
+// when a gated clock falls) are retired and never reused: both are encoded.
 
 /// Two occurrences of one netlist content have Gold modules of different content.
 pub const EQV0361: Code = Code::error("EQV0361");
@@ -330,16 +332,16 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: EQV0316,
-        summary: "clock or gated clock is read as data",
-        explanation: "A clock has no value inside a step. A clock, a gated clock or the inverse of \
-                      one may clock a register, enter a clock gate, form a gated clock in the \
-                      standard form, drive a clock pin of a library cell or an output port of the \
-                      top module, and pass through an instance port, an inverter or wiring with \
-                      constant bounds (a concatenation, a replication, a part-select, an extension). \
-                      Any other use is refused: an operand of another node, the data, enable or \
-                      reset of a register, the data of a latch, the enable of a clock gate, a \
-                      tri-state driver or a data input of a library cell instance. The message names \
-                      the module path, the reader and the clock. Severity: error.",
+        summary: "gated clock is read as data",
+        explanation: "A gated clock or the inverse of one may clock a register, enter a clock gate, drive a \
+                      clock pin of a library cell or an output port of the top module, and pass through an \
+                      instance port, an inverter or wiring with constant bounds (a concatenation, a \
+                      replication, a part-select, an extension). Any other use reads its level: an operand \
+                      of another node, the data, enable or reset of a register, the enable of a clock gate, a \
+                      tri-state driver or a data input of a library cell instance. The check has no value for \
+                      it, because the latch of the gate changes at the edge itself. The message names the \
+                      module path, the reader and the clock. A clock that is behind no gate can be read. \
+                      Severity: error.",
     },
     CodeInfo {
         code: EQV0317,
@@ -750,17 +752,6 @@ pub const CODES: &[CodeInfo] = &[
                       to the clock that gold gives it. Severity: error.",
     },
     CodeInfo {
-        code: EQV0364,
-        summary: "register on the falling edge of a gated clock",
-        explanation: "A register is clocked on the edge at which a clock behind a clock gate goes \
-                      back: its falling edge, or the rising edge of its inverse. That edge comes \
-                      when the enable of the gate was 1 at the rising edge before it. The check \
-                      reads the enable of the step itself, which an input or a register can have \
-                      changed since. The message names the register. Gate the clock of such a \
-                      register with a gate of its own on the other edge, or use an enable. Severity: \
-                      error.",
-    },
-    CodeInfo {
         code: EQV0366,
         summary: "clock pin of a library cell has another phase or gate in the two designs",
         explanation: "A clock pin (`clock : true`) of a library cell that is not modelled comes from \
@@ -786,13 +777,23 @@ pub const CODES: &[CodeInfo] = &[
                       error.",
     },
     CodeInfo {
-        code: EQV0368,
-        summary: "clock gate on a clock that rises when a gated clock falls",
-        explanation: "A clock gate is on the inverse of a gated clock, so its clock rises when that \
-                      gated clock goes back. This edge comes when the enable of the gate before was \
-                      1 at the edge before it. The check reads the enable of the step itself, which \
-                      an input or a register can have changed since. The message names the gate or \
-                      its latch. Gate the inverse of the clock before the gate instead. Severity: \
-                      error.",
+        code: EQV0369,
+        summary: "enable of a clock gate reads the clock of the gate",
+        explanation: "Logic reads the level of a clock, and the enable of a clock gate on the same clock \
+                      depends on it. The latch of the gate stops to follow its enable at the edge of the \
+                      clock, so it holds the enable for the level before the edge, while other readers of \
+                      the clock can have the level after it. The check gives all readers of a clock one \
+                      level in a step. The message names the gate or its latch. Make the enable from a \
+                      register instead of the clock. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0370,
+        summary: "pin or port on a clock that is gated by a clock with a closing edge",
+        explanation: "A clock pin of a library cell that is not modelled, or an output port of the top \
+                      module, is on a clock behind a gate that opens at the closing edge of another \
+                      gated clock. Such a clock goes up and down by two different enables. The check \
+                      compares one enable for the clock of a pin or a port, so it cannot say that the clocks \
+                      of the two designs are the same there. The message names the instance and the pin, \
+                      or the port and the bit. Severity: error.",
     },
 ];
