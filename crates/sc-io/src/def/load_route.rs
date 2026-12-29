@@ -6,13 +6,14 @@
 //! order, so that reading the written file gives the same rows.
 
 use std::collections::{HashMap, HashSet};
-use std::ops::Range;
 
 use sc_core::geom::{Orient, Point, Rect};
-use sc_core::id::{LayerId, NetId};
+use sc_core::id::{LayerId, NetId, ViaDefId};
 use sc_core::mask::{Mask, ViaMask};
 use sc_db::library::{LayerKind, Shape, ViaParams};
-use sc_db::{Design, RouteKind, RouteShape, RouteStatus, Seg, SegForm, TrackDir, Txn, Via, ViaRef};
+use sc_db::{
+    DbError, Design, RouteKind, RouteShape, RouteStatus, Seg, SegForm, TrackDir, Txn, Via, ViaRef,
+};
 
 use crate::Span;
 use crate::codes::{
@@ -20,7 +21,9 @@ use crate::codes::{
     DEF0152, DEF0153,
 };
 use crate::def::load::{Bail, Loader, NetKey, Plan, Step, file_key, key};
-use crate::def::model::{Def, DefOrient, DefTrackDir, Name, Pt, Wire, WireItem, WireStatus};
+use crate::def::model::{
+    Def, DefOrient, DefTrackDir, Name, NameBit, Pt, Wire, WireItem, WireStatus,
+};
 use sc_def::Wires;
 use sc_def::codes::DEF0013;
 use sc_format::Spanned;
@@ -59,32 +62,32 @@ struct PlanRow {
     span: Span,
 }
 
-/// The net of a net entry of the file.
-enum NetOf {
-    /// Build mode: the index of the net in the plan of the file.
-    Planned(usize),
-    /// Annotate mode: the name of the net in the netlist.
-    Named(NetKey),
-}
-
-/// The rows of one net entry of the file, as ranges of the rows of the plan.
-struct PlanNet {
-    net: NetOf,
-    segs: Range<usize>,
-    vias: Range<usize>,
-}
-
 /// The routing of the file in library units, checked.
 #[derive(Default)]
 pub(super) struct RoutePlan {
     defs: Vec<PlanDef>,
-    nets: Vec<PlanNet>,
     /// Segments; the net of the `Seg` is set when the rows are added.
     segs: Vec<(Seg, Span)>,
     vias: Vec<PlanRow>,
     /// The vias of `vias`, arrays expanded.
     via_count: u64,
     gcells: Vec<(TrackDir, i32, u32, i32, Span)>,
+}
+
+/// A net entry of a file with wiring: the name, the wiring, true for a special net, and the
+/// non-default rule.
+type Entry<'a, 'w> = (
+    &'a Spanned<NameBit>,
+    &'w Wires,
+    bool,
+    Option<&'a Spanned<String>>,
+);
+
+/// The via definitions and the gcell grid of a file, checked, and the rows of the net entry
+/// that is being added.
+pub(super) struct RouteDefs {
+    plan: RoutePlan,
+    vias: HashMap<String, ViaInfo>,
 }
 
 /// A via definition by name, with its layers.
@@ -155,9 +158,8 @@ struct Walk {
     mask_next: Mask,
 }
 
-/// The wiring of the nets of a file, moved out of it so that the wiring of a net can be freed
-/// once it is planned: on a large file the wiring is most of what the parser holds. By net, in
-/// the order of the file.
+/// The wiring of the nets of a file, moved out of it, by net in the order of the file. The rows
+/// of a net are planned from it just before they are added.
 pub(super) struct Wiring {
     special: Vec<Wires>,
     regular: Vec<Wires>,
@@ -182,7 +184,7 @@ impl Wiring {
     }
 }
 
-impl Loader<'_> {
+impl<'a> Loader<'a> {
     /// The live nets of the top module of `d` by name and bit.
     pub(super) fn net_ids(d: &Design) -> HashMap<NetKey, NetId> {
         let Some(top) = d.top else {
@@ -478,113 +480,213 @@ impl Loader<'_> {
         if bad { Err(Bail) } else { Ok(by_name) }
     }
 
-    /// Checks the routing of the file and computes its rows. `has_net` tells whether the
-    /// design will have a net: in build mode every net with wiring is made, in annotate mode
-    /// the wiring of a net the netlist lacks is skipped. The wiring of each net is freed once
-    /// its rows are planned.
-    pub(super) fn check_routes(
+    /// Checks the via definitions and the gcell grid of the file, before the database changes.
+    /// A bad gcell grid fails the read after the checks of the wiring, so that the diagnostics
+    /// are those of a read that checks all the routing first.
+    pub(super) fn route_defs(
         &mut self,
-        wiring: Wiring,
-        nets: &Plan<'_>,
+        wiring: &Wiring,
         has_net: &dyn Fn(&NetKey) -> bool,
         annotating: bool,
-    ) -> Step<RoutePlan> {
+    ) -> Step<RouteDefs> {
         let def = self.def;
         let mut plan = RoutePlan::default();
         let vias = self.plan_vias(&mut plan)?;
-        let mut bad = false;
-        let regular = def
-            .nets
-            .iter()
-            .flatten()
-            .zip(wiring.regular)
-            .map(|(n, w)| (&n.name, w, false, n.ndr.as_ref()));
-        let special = def
-            .special_wiring
-            .iter()
-            .zip(wiring.special)
-            .map(|(n, w)| (&n.name, w, true, None));
-        for (name, wires, special, ndr) in special.chain(regular) {
-            if wires.is_empty() {
-                continue;
-            }
-            // Annotate matches nets by the name in the netlist (the file's divider mapped to
-            // `/`), so the wiring follows the net it matched.
-            let net = if annotating {
-                let k = self.nl_key(&key(&name.value));
-                let k = self.net_alias.get(&k).cloned().unwrap_or(k);
-                if !has_net(&k) {
-                    // Annotate skipped the entry (DEF0123, DEF0149); its wiring has no net.
-                    let section = if special { "SPECIALNETS" } else { "NETS" };
-                    self.note(
-                        DEF0141,
-                        section,
-                        "wiring",
-                        name.span,
-                        "the wiring of a net that the netlist lacks is skipped",
-                    );
-                    continue;
-                }
-                NetOf::Named(k)
-            } else {
-                // Every net of the file with wiring is a net of the plan.
-                let Some(&i) = nets.net_index.get(&file_key(&name.value)) else {
-                    continue;
-                };
-                NetOf::Planned(i)
-            };
-            if let Some(r) = ndr
-                && !def.nondefault_rules.iter().any(|x| x.name.value == r.value)
-            {
-                self.err(
-                    DEF0138,
-                    r.span,
-                    format!(
-                        "net `{}` names the NONDEFAULTRULE `{}`, which the file does not define",
-                        name.value.name, r.value
-                    ),
-                );
-                bad = true;
-                continue;
-            }
-            let kind = if special {
-                RouteKind::Special
-            } else {
-                RouteKind::Regular
-            };
-            let from = (plan.segs.len(), plan.vias.len());
-            for w in wires.iter(&def.wire_names) {
-                let before = self.diags.len();
-                if self
-                    .plan_wire(kind, &w, ndr.map(|r| r.value.as_str()), &vias, &mut plan)
-                    .is_err()
-                {
-                    bad = true;
-                    // The messages of the wiring name its net.
-                    for d in &mut self.diags[before..] {
-                        d.message = format!("net `{}`: {}", name.value.name, d.message);
-                    }
-                }
-            }
-            plan.nets.push(PlanNet {
-                net,
-                segs: from.0..plan.segs.len(),
-                vias: from.1..plan.vias.len(),
-            });
-        }
+        let mut grid_errors = Vec::new();
         for g in &def.gcell_grid {
             let axis = match g.value.axis {
                 DefTrackDir::X => TrackDir::X,
                 DefTrackDir::Y => TrackDir::Y,
             };
+            let before = self.diags.len();
             let start = self.route_scale(g.value.start, g.span);
             let step = self.route_scale(g.value.step, g.span);
             match (start, step) {
                 (Ok(s), Ok(st)) => plan.gcells.push((axis, s, g.value.count, st, g.span)),
-                _ => bad = true,
+                _ => grid_errors.extend(self.diags.drain(before..)),
             }
         }
-        if bad { Err(Bail) } else { Ok(plan) }
+        let defs = RouteDefs { plan, vias };
+        if grid_errors.is_empty() {
+            return Ok(defs);
+        }
+        self.check_wiring(wiring, has_net, annotating, &defs);
+        self.diags.extend(grid_errors);
+        Err(Bail)
+    }
+
+    /// The net entries of the file that have wiring, special ones first, each in file order,
+    /// with their index among all the entries ([`Loader::entry`]): the name, the wiring, true
+    /// for a special net, and the non-default rule.
+    fn entries<'w>(
+        &self,
+        wiring: &'w Wiring,
+    ) -> impl Iterator<Item = (usize, Entry<'a, 'w>)> + use<'a, 'w> {
+        let def = self.def;
+        let regular = def
+            .nets
+            .iter()
+            .flatten()
+            .zip(&wiring.regular)
+            .map(|(n, w)| (&n.name, w, false, n.ndr.as_ref()));
+        let special = def
+            .special_wiring
+            .iter()
+            .zip(&wiring.special)
+            .map(|(n, w)| (&n.name, w, true, None));
+        special
+            .chain(regular)
+            .enumerate()
+            .filter(|(_, e)| !e.1.is_empty())
+    }
+
+    /// Annotate mode: the key in the netlist of the net of entry `name`. Annotate matches nets
+    /// by the name in the netlist (the file's divider mapped to `/`), so the wiring follows the
+    /// net it matched.
+    fn netlist_key(&self, name: &Spanned<NameBit>) -> NetKey {
+        let k = self.nl_key(&key(&name.value));
+        self.net_alias.get(&k).cloned().unwrap_or(k)
+    }
+
+    /// Annotate mode: the key of the netlist net that the wiring of entry `name` follows, or
+    /// `None` with a note when the netlist lacks it.
+    fn annotated_net(
+        &mut self,
+        name: &Spanned<NameBit>,
+        special: bool,
+        has_net: &dyn Fn(&NetKey) -> bool,
+    ) -> Option<NetKey> {
+        let k = self.netlist_key(name);
+        if has_net(&k) {
+            return Some(k);
+        }
+        // Annotate skipped the entry (DEF0123, DEF0149); its wiring has no net.
+        let section = if special { "SPECIALNETS" } else { "NETS" };
+        self.note(
+            DEF0141,
+            section,
+            "wiring",
+            name.span,
+            "the wiring of a net that the netlist lacks is skipped",
+        );
+        None
+    }
+
+    /// False, with `DEF0138`, when `ndr` names a rule the file does not define.
+    fn rule_known(&mut self, name: &Spanned<NameBit>, ndr: Option<&Spanned<String>>) -> bool {
+        let Some(r) = ndr else {
+            return true;
+        };
+        if self
+            .def
+            .nondefault_rules
+            .iter()
+            .any(|x| x.name.value == r.value)
+        {
+            return true;
+        }
+        self.err(
+            DEF0138,
+            r.span,
+            format!(
+                "net `{}` names the NONDEFAULTRULE `{}`, which the file does not define",
+                name.value.name, r.value
+            ),
+        );
+        false
+    }
+
+    /// Plans the rows of the wiring of one entry into `plan`. False after an error, whose
+    /// messages name the net.
+    fn plan_entry(
+        &mut self,
+        name: &Spanned<NameBit>,
+        wires: &Wires,
+        special: bool,
+        ndr: Option<&Spanned<String>>,
+        defs: &mut RouteDefs,
+    ) -> bool {
+        let names = &self.def.wire_names;
+        let kind = if special {
+            RouteKind::Special
+        } else {
+            RouteKind::Regular
+        };
+        let mut ok = true;
+        for w in wires.iter(names) {
+            let before = self.diags.len();
+            if self
+                .plan_wire(
+                    kind,
+                    &w,
+                    ndr.map(|r| r.value.as_str()),
+                    &defs.vias,
+                    &mut defs.plan,
+                )
+                .is_err()
+            {
+                ok = false;
+                // The messages of the wiring name its net.
+                for d in &mut self.diags[before..] {
+                    d.message = format!("net `{}`: {}", name.value.name, d.message);
+                }
+            }
+        }
+        ok
+    }
+
+    /// Entry `i` of [`Loader::entries`]: the special entries, `specials` of them, then the
+    /// regular ones.
+    fn entry<'w>(&self, wiring: &'w Wiring, i: usize, specials: usize) -> Option<Entry<'a, 'w>> {
+        let def = self.def;
+        if i < specials {
+            let n = def.special_wiring.get(i)?;
+            return Some((&n.name, wiring.special.get(i)?, true, None));
+        }
+        let n = def.nets.as_ref()?.get(i - specials)?;
+        let w = wiring.regular.get(i - specials)?;
+        Some((&n.name, w, false, n.ndr.as_ref()))
+    }
+
+    /// Fails the read for an error in the wiring with the diagnostics of a check of all of it
+    /// in file order, in place of those after `start`.
+    fn wiring_failed(
+        &mut self,
+        start: usize,
+        wiring: &Wiring,
+        has_net: &dyn Fn(&NetKey) -> bool,
+        annotating: bool,
+        defs: &RouteDefs,
+    ) -> Step<()> {
+        self.diags.truncate(start);
+        self.check_wiring(wiring, has_net, annotating, defs);
+        Err(Bail)
+    }
+
+    /// Checks the wiring of every entry in file order without adding a row, for the
+    /// diagnostics of a read that fails: those of every entry, in the order of the file.
+    fn check_wiring(
+        &mut self,
+        wiring: &Wiring,
+        has_net: &dyn Fn(&NetKey) -> bool,
+        annotating: bool,
+        defs: &RouteDefs,
+    ) {
+        let mut scratch = RouteDefs {
+            plan: RoutePlan::default(),
+            vias: defs.vias.clone(),
+        };
+        for (_, (name, wires, special, ndr)) in self.entries(wiring) {
+            if annotating && self.annotated_net(name, special, has_net).is_none() {
+                continue;
+            }
+            if !self.rule_known(name, ndr) {
+                continue;
+            }
+            self.plan_entry(name, wires, special, ndr, &mut scratch);
+            scratch.plan.segs.clear();
+            scratch.plan.vias.clear();
+        }
     }
 
     /// The wire width of non-default rule `rule` on `layer`: every routing layer of a rule has
@@ -916,17 +1018,23 @@ impl Loader<'_> {
         Ok(())
     }
 
-    /// Adds the planned rows: the via definitions, then the segments and vias in net ID order
-    /// (stable, so the order of the file within a net stays), then the gcell grid.
+    /// Adds the routing: the via definitions, then the rows of the wiring of each net in net
+    /// ID order (stable, so the order of the file within a net stays), then the gcell grid.
+    /// The rows of one net entry are planned just before they are added, so no plan of all the
+    /// rows is held. When the wiring has an error the read fails with the diagnostics of every
+    /// entry in file order ([`Loader::check_wiring`]), as if all of it were checked first.
     #[allow(clippy::many_single_char_names, reason = "the three layers of a via")]
     pub(super) fn add_routes(
         &mut self,
-        plan: &RoutePlan,
+        wiring: &Wiring,
         file: &Plan<'_>,
+        has_net: &dyn Fn(&NetKey) -> bool,
+        annotating: bool,
+        mut defs: RouteDefs,
         txn: &mut Txn<'_>,
     ) -> Step<()> {
-        let mut def_ids = Vec::with_capacity(plan.defs.len());
-        for d in &plan.defs {
+        let mut def_ids = Vec::with_capacity(defs.plan.defs.len());
+        for d in &defs.plan.defs {
             let [b, c, t] = d.layers;
             let r = txn.add_via_def(&d.name, b, c, t, d.rects.clone(), d.params.as_ref());
             match r {
@@ -940,62 +1048,105 @@ impl Loader<'_> {
                 }
             }
         }
+        let start = self.diags.len();
         // Only annotate mode looks the nets up by name.
-        let ids = if plan.nets.iter().any(|p| matches!(p.net, NetOf::Named(_))) {
+        let ids = if annotating {
             Self::net_ids(txn.design())
         } else {
             HashMap::new()
         };
         let built = std::mem::take(&mut self.built_nets);
-        let name = |p: &PlanNet| match &p.net {
-            NetOf::Planned(i) => file.nets[*i].0.to_owned(),
-            NetOf::Named(k) => k.0.clone(),
-        };
-        let mut nets: Vec<(NetId, &PlanNet)> = plan
-            .nets
-            .iter()
-            .filter_map(|p| {
-                match &p.net {
-                    NetOf::Planned(i) => built.get(*i),
-                    NetOf::Named(k) => ids.get(k),
-                }
-                .map(|n| (*n, p))
-            })
-            .collect();
-        drop(ids);
-        nets.sort_by_key(|(n, _)| *n);
-        for &(net, p) in &nets {
-            for &(seg, span) in &plan.segs[p.segs.clone()] {
-                if let Err(e) = txn.add_seg(Seg { net, ..seg }) {
-                    return self.fail(DEF0140, span, format!("net `{}`: {e}", name(p)));
-                }
-            }
-        }
-        for &(net, p) in &nets {
-            for v in &plan.vias[p.vias.clone()] {
-                let via = match v.via {
-                    PlanVia::Lib(i) => ViaRef::Lib(i),
-                    PlanVia::Def(i) => ViaRef::Design(def_ids[i]),
+        // The entries by net: the index of the entry in `entries` order.
+        let mut order: Vec<(NetId, usize)> = Vec::new();
+        let mut bad = false;
+        for (i, (name, _, special, ndr)) in self.entries(wiring) {
+            let net = if annotating {
+                let Some(k) = self.annotated_net(name, special, has_net) else {
+                    continue;
                 };
-                let (nx, ny, sx, sy) = v.array;
-                for (iy, ix) in (0..ny).flat_map(|iy| (0..nx).map(move |ix| (iy, ix))) {
-                    let Some(at) = array_at(v.row.at, (sx, sy), (ix, iy)) else {
-                        return Err(Bail);
-                    };
-                    if let Err(e) = txn.add_via(Via {
-                        net,
-                        via,
-                        at,
-                        ..v.row
-                    }) {
-                        return self.fail(DEF0140, v.span, format!("net `{}`: {e}", name(p)));
-                    }
-                }
+                ids.get(&k).copied()
+            } else {
+                // Every net of the file with wiring is a net of the plan.
+                let Some(&n) = file.net_index.get(&file_key(&name.value)) else {
+                    continue;
+                };
+                built.get(n).copied()
+            };
+            bad |= !self.rule_known(name, ndr);
+            if let Some(net) = net {
+                order.push((net, i));
             }
         }
-        for &(axis, start, count, step, span) in &plan.gcells {
+        drop(ids);
+        drop(built);
+        if bad {
+            return self.wiring_failed(start, wiring, has_net, annotating, &defs);
+        }
+        order.sort_by_key(|&(net, _)| net);
+        let specials = self.def.special_wiring.len();
+        for (net, i) in order {
+            let Some((name, wires, special, ndr)) = self.entry(wiring, i, specials) else {
+                return Err(Bail);
+            };
+            if !self.plan_entry(name, wires, special, ndr, &mut defs) {
+                return self.wiring_failed(start, wiring, has_net, annotating, &defs);
+            }
+            let add_error = match Self::add_rows(&mut defs.plan, &def_ids, net, txn) {
+                Ok(()) => None,
+                Err(None) => return Err(Bail),
+                Err(Some(e)) => Some(e),
+            };
+            if let Some((span, e)) = add_error {
+                // A check of a later entry fails the read first, as when all were checked
+                // before the first row was added.
+                let _ = self.wiring_failed(start, wiring, has_net, annotating, &defs);
+                if self.diags.len() > start {
+                    return Err(Bail);
+                }
+                let shown = if annotating {
+                    self.netlist_key(name).0
+                } else {
+                    name.value.name.clone()
+                };
+                return self.fail(DEF0140, span, format!("net `{shown}`: {e}"));
+            }
+        }
+        for &(axis, start, count, step, span) in &defs.plan.gcells {
             if let Err(e) = txn.add_gcell_grid(axis, start, count, step) {
                 return self.fail(DEF0140, span, e.to_string());
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds the planned rows of one entry to `net` and empties the plan: `Err` with the span of
+    /// the first row the database refuses and its error, or `None` for a via of an array
+    /// outside 32 bits, which the checks rule out.
+    fn add_rows(
+        plan: &mut RoutePlan,
+        def_ids: &[ViaDefId],
+        net: NetId,
+        txn: &mut Txn<'_>,
+    ) -> Result<(), Option<(Span, DbError)>> {
+        for (seg, span) in plan.segs.drain(..) {
+            txn.add_seg(Seg { net, ..seg })
+                .map_err(|e| Some((span, e)))?;
+        }
+        for v in plan.vias.drain(..) {
+            let via = match v.via {
+                PlanVia::Lib(i) => ViaRef::Lib(i),
+                PlanVia::Def(i) => ViaRef::Design(*def_ids.get(i).ok_or(None)?),
+            };
+            let (nx, ny, sx, sy) = v.array;
+            for (iy, ix) in (0..ny).flat_map(|iy| (0..nx).map(move |ix| (iy, ix))) {
+                let at = array_at(v.row.at, (sx, sy), (ix, iy)).ok_or(None)?;
+                txn.add_via(Via {
+                    net,
+                    via,
+                    at,
+                    ..v.row
+                })
+                .map_err(|e| Some((v.span, e)))?;
             }
         }
         Ok(())
