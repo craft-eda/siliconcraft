@@ -775,6 +775,17 @@ impl Tech {
             .map_or(0, |x| x.maxxy_reach)
     }
 
+    /// The negative run lengths at which [`Tech::table_spacing`] of layer `l` can change,
+    /// ascending. A threshold must be exceeded: two run lengths below 0 with no threshold from
+    /// the lower one up to below the higher one get the same answer.
+    #[must_use]
+    pub fn table_runs(&self, l: usize) -> &[Dbu] {
+        self.layers
+            .get(l)
+            .and_then(|t| t.tables.as_ref())
+            .map_or(&[], |x| x.runs.as_slice())
+    }
+
     /// The end-of-line rules of layer `l`.
     #[must_use]
     pub fn eol(&self, l: usize) -> &[Eol] {

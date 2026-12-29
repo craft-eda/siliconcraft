@@ -23,6 +23,8 @@ pub struct Tables {
     pub(crate) largest: Dbu,
     /// The largest magnitude of a negative run length of any of them.
     pub(crate) maxxy_reach: Dbu,
+    /// The negative run lengths at which what they ask can change, ascending, each once.
+    pub(crate) runs: Vec<Dbu>,
     /// True when one of them has `EXCEPTEOL`.
     pub(crate) except_eol: bool,
 }
@@ -225,15 +227,12 @@ impl Tables {
         }
         let v = |d: Dbu| i64::from(d);
         let mut largest = 0;
-        let mut reach = 0;
+        let mut runs: Vec<Dbu> = Vec::new();
         let mut list = Vec::with_capacity(tables.len());
         for t in tables {
             let (form, spacings, lengths) = compile(&t.kind);
             largest = spacings.iter().copied().fold(largest, Dbu::max);
-            reach = lengths
-                .iter()
-                .map(|&x| x.saturating_neg())
-                .fold(reach, Dbu::max);
+            runs.extend(lengths.iter().filter(|&&x| x < 0));
             // A `WRONGDIRECTION` table is for gaps along the preferred direction. A span length
             // table without it is for the other axis; a table by widths without it is for both.
             // A layer without a direction takes every table on both axes.
@@ -253,11 +252,22 @@ impl Tables {
                 form,
             });
         }
+        // An exact spacing asks for nothing: its run length changes the answer, not the reach.
+        let reach = runs.iter().map(|&x| x.saturating_neg()).fold(0, Dbu::max);
+        for t in &list {
+            if let Form::Span(s) = &t.form {
+                runs.extend(s.exact.iter().filter_map(|e| Dbu::try_from(e.prl).ok()));
+            }
+        }
+        runs.retain(|&x| x < 0);
+        runs.sort_unstable();
+        runs.dedup();
         Some(Tables {
             except_eol: list.iter().any(|t| t.except_eol.is_some()),
             list,
             largest,
             maxxy_reach: reach,
+            runs,
         })
     }
 

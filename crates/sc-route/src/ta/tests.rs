@@ -689,6 +689,53 @@ fn an_exact_gap_of_a_table_opens_that_track_and_not_the_one_beyond() {
 }
 
 #[test]
+fn an_exact_gap_of_a_table_opens_that_track_past_the_end_of_a_wire() {
+    use sc_db::library::{
+        RoutingSpacingTable, RoutingTableKind, SpanAllowance, SpanLengthRow, SpanLengthTable,
+    };
+    // 600 across the tracks of `m1` from a run length of -500, or exactly `exact`.
+    let costs = |exact| {
+        let mut rules = vec![LayerRules::default(); 5];
+        rules[0].routing_spacing_tables = vec![RoutingSpacingTable {
+            wrong_direction: false,
+            same_mask: false,
+            except_eol: None,
+            kind: RoutingTableKind::DirectionalSpanLength(SpanLengthTable {
+                exact_span_lengths: Vec::new(),
+                prl: vec![-500],
+                rows: vec![SpanLengthRow {
+                    span_length: 0,
+                    allowance: Some(SpanAllowance::Exact(exact)),
+                    exact_self: None,
+                    eol: None,
+                    spacing: vec![600],
+                }],
+            }),
+        }];
+        let t = Tech::new(&lib_layers(), &rules, 1000, 1).0;
+        let mut out = [0; 3];
+        with_shared_of(t, pair(), Vec::new(), &[], |sh, _| {
+            let strips = strips_of(sh, true);
+            // The metal of `a` ends at 3050 and that of `b` starts `gap` further.
+            let cost = |gap: i32, track| {
+                let a = ir(0, 0, 0, (1000, 3000), 0);
+                let b = ir(1, 1, 0, (3100 + gap, 5000), 0);
+                let mut w = Worker::build(sh, &strips[0], 0, vec![a, b]);
+                placed(&mut w, 0, 1100);
+                w.get_cost(1, track).1
+            };
+            out = [cost(300, 900), cost(300, 700), cost(600, 700)];
+        });
+        out
+    };
+    let [next, second, far] = costs(100);
+    assert_eq!(next, 0, "the exact gap on the next track");
+    assert!(second > 0, "a gap of 300");
+    assert_eq!(far, 0, "beyond the run length");
+    assert!(costs(101)[0] > 0, "a gap of 100 with 101 allowed");
+}
+
+#[test]
 fn an_exact_gap_beside_a_fixed_shape_is_read_to_the_unit() {
     use sc_db::library::{
         RoutingSpacingTable, RoutingTableKind, SpanAllowance, SpanLengthRow, SpanLengthTable,

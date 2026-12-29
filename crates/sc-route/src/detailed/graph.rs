@@ -32,7 +32,7 @@ use std::cell::Cell;
 
 use sc_core::geom::{Point, Rect};
 use sc_drc::Tech;
-use sc_drc::rules::{Axis, FacingEdge, SpacingPair};
+use sc_drc::rules::{Axis, FacingEdge, Required, SpacingPair};
 
 /// The most nodes of a window: node indexes of a search stay below 2^31, and the arrays
 /// of a window stay small enough to allocate per thread.
@@ -1238,7 +1238,8 @@ pub(crate) struct TableGaps<'t> {
     /// The distance between shapes apart along both axes.
     corner: i64,
     /// The windows of a negative run length for shapes apart along both axes: two rectangles
-    /// `[across, along]` of gaps, both strict.
+    /// `[across, along]` of gaps, both strict. Outside them no table holds such a gap on its
+    /// own; inside, [`TableGaps::diagonal`] asks at the gap.
     windows: [[i32; 2]; 2],
 }
 
@@ -1280,23 +1281,81 @@ impl TableGaps<'_> {
             (false, false) => self.across > 0 || self.along > 0,
             (true, false) => self.beside(across),
             (false, true) => self.ahead(along),
-            (true, true) => along < self.corner_along(across),
+            (true, true) => self.diagonal(across, along),
         }
     }
 
-    /// The least gap along the wires that is legal for shapes apart along both axes by
-    /// `across` across them; 0 when every gap is.
+    /// Whether shapes apart along both axes are too close at the gaps `across` and `along`,
+    /// both above 0. Each axis is asked at its own gap, with the other gap as the negative run
+    /// length, as the checker reads such a pair.
+    fn diagonal(&self, across: i32, along: i32) -> bool {
+        let [most_across, most_along] = self.most();
+        if across >= most_across || along >= most_along {
+            return false;
+        }
+        let (a, b) = (i64::from(across), i64::from(along));
+        let held = |q: &SpacingPair, gap: i64, run: i64| {
+            self.apart(q, run, Some(gap))
+                .is_some_and(|r| gap < r.maxxy || a * a + b * b < r.euclid * r.euclid)
+        };
+        held(&self.side, a, -b) || held(&self.end, b, -a)
+    }
+
+    /// What the tables ask of the pair `q` at the run length `run`, below 0.
+    fn apart(&self, q: &SpacingPair, run: i64, gap: Option<i64>) -> Option<Required> {
+        let q = SpacingPair {
+            gap,
+            run: Some(run),
+            ..*q
+        };
+        self.tech.table_spacing(self.lib, &q)
+    }
+
+    /// The least gap along the wires from which on every gap is legal for shapes apart along
+    /// both axes by `across` across them; 0 when every gap is. Where the legal gaps have a hole
+    /// below it, the hole counts as closed, and the distance between the shapes is held without
+    /// the allowances: one interval a track.
     pub fn corner_along(&self, across: i32) -> i32 {
-        let left = self.corner * self.corner - i64::from(across) * i64::from(across);
-        let round = if left > 0 {
+        let gap = i64::from(across);
+        let left = self.corner * self.corner - gap * gap;
+        let mut least = if left > 0 {
             i32::try_from((left - 1).isqrt() + 1).unwrap_or(i32::MAX)
         } else {
             0
         };
-        self.windows
-            .iter()
-            .filter(|w| across < w[0])
-            .fold(round, |m, w| m.max(w[1]))
+        let [side, end] = self.windows;
+        if across < side[0] {
+            // The answer for the gap across changes at the thresholds of the run length only, so
+            // the largest gap along of each step stands for the step.
+            for reach in self.tech.table_runs(self.lib).iter().map(|r| -r) {
+                if reach <= least.max(1) {
+                    break;
+                }
+                let need = self.apart(&self.side, 1 - i64::from(reach), Some(gap));
+                if need.is_some_and(|r| gap < r.maxxy) {
+                    least = reach;
+                    break;
+                }
+            }
+        }
+        if across < end[0] {
+            // The run length is fixed. Below what is asked without a gap, only the gaps of an
+            // allowance are legal.
+            let need = self.apart(&self.end, -gap, None).map_or(0, |r| r.maxxy);
+            let mut top = i32::try_from(need).unwrap_or(i32::MAX) - 1;
+            while top >= least.max(1) {
+                let b = i64::from(top);
+                if self
+                    .apart(&self.end, -gap, Some(b))
+                    .is_some_and(|r| b < r.maxxy)
+                {
+                    least = top + 1;
+                    break;
+                }
+                top -= 1;
+            }
+        }
+        least
     }
 
     /// The gaps across and along the wires from which every pair of shapes is legal.
@@ -1382,6 +1441,12 @@ pub(crate) fn table_gaps<'t>(
     let along_gap = tech.table_spacing(lib, &end)?.largest();
     let (cross, run) = (at(along.other(), Some(-1))?, at(along, Some(-1))?);
     let window = tech.maxxy_reach(lib);
+    // Below every threshold of the run length a table by widths still holds its first column, as
+    // a distance.
+    let below = Some(-i64::from(window.max(1)));
+    let beyond = at(along.other(), below)?
+        .euclid
+        .max(at(along, below)?.euclid);
     Some(TableGaps {
         tech,
         lib,
@@ -1390,7 +1455,7 @@ pub(crate) fn table_gaps<'t>(
         last: Cell::new((0, false)),
         across: dbu(across_gap),
         along: dbu(along_gap),
-        corner: cross.euclid.max(run.euclid),
+        corner: cross.euclid.max(run.euclid).max(beyond),
         windows: [[dbu(cross.maxxy), window], [window, dbu(run.maxxy)]],
     })
 }
@@ -1958,6 +2023,136 @@ mod tests {
                 spacing: vec![200],
             }];
         }));
+    }
+
+    /// Whether the checker finds the metal of the step of [`step_marked`] and `metal` too close.
+    fn step_checked(table: &sc_db::library::RoutingSpacingTable, metal: Rect) -> bool {
+        let (layers, mut rules) = tech_layers();
+        rules[0].routing_spacing_tables = vec![table.clone()];
+        let tech = Tech::new(&layers, &rules, 1000, 1).0;
+        spacing_violations(tech, rect(450, 450, 750, 550), metal) > 0
+    }
+
+    /// Metal `ga` across the wires and `gb` along them from the step of [`step_marked`]. It is
+    /// 100 wide across, as the step.
+    fn diagonal(ga: i32, gb: i32) -> Rect {
+        rect(750 + gb, 550 + ga, 1600, 650 + ga)
+    }
+
+    #[test]
+    fn an_exact_gap_stays_open_past_the_end_of_a_shape() {
+        use sc_db::library::{ExactSpanLength, SpanAllowance};
+        // 400 from a run length of -80, or exactly 200, given in each of the three forms.
+        let tables = [
+            one_row(|t| t.rows[0].allowance = Some(SpanAllowance::Exact(200))),
+            one_row(|t| t.rows[0].exact_self = Some(200)),
+            one_row(|t| {
+                t.exact_span_lengths = vec![ExactSpanLength {
+                    from: 100,
+                    to: 100,
+                    prl: Some(-80),
+                    spacing: vec![200],
+                }];
+            }),
+        ];
+        for (k, mut t) in tables.into_iter().enumerate() {
+            let sc_db::library::RoutingTableKind::DirectionalSpanLength(s) = &mut t.kind else {
+                unreachable!()
+            };
+            s.prl = vec![-80];
+            for (ga, gb, held) in [
+                (200, 30, false),
+                (199, 30, true),
+                (201, 30, true),
+                (399, 79, true),
+                (400, 30, false),
+                (201, 80, false),
+            ] {
+                assert_eq!(step_marked(&t, diagonal(ga, gb)), held, "{k}: {ga}, {gb}");
+                assert_eq!(step_checked(&t, diagonal(ga, gb)), held, "{k}: {ga}, {gb}");
+            }
+        }
+    }
+
+    #[test]
+    fn past_the_end_of_a_shape_the_column_of_the_run_length_counts() {
+        // 150 from a run length of -90, 300 from one of -40.
+        let t = one_row(|t| {
+            t.prl = vec![-90, -40];
+            t.rows[0].spacing = vec![150, 300];
+        });
+        for (ga, gb, held) in [
+            (299, 39, true),
+            (300, 39, false),
+            (299, 40, false),
+            (149, 89, true),
+            (150, 40, false),
+            (149, 90, false),
+        ] {
+            assert_eq!(step_marked(&t, diagonal(ga, gb)), held, "{ga}, {gb}");
+            assert_eq!(step_checked(&t, diagonal(ga, gb)), held, "{ga}, {gb}");
+        }
+    }
+
+    #[test]
+    fn the_marks_past_the_end_of_a_shape_equal_the_checker() {
+        use sc_db::library::{ExactSpanLength, RoutingTableKind, SpanAllowance};
+        let columns = |t: &mut sc_db::library::SpanLengthTable| {
+            t.prl = vec![-120, -50];
+            t.rows[0].spacing = vec![180, 320];
+        };
+        // The exact spacing holds from -70 only, so the gaps along the wires have a hole.
+        let hole = one_row(|t| {
+            columns(t);
+            t.exact_span_lengths = vec![ExactSpanLength {
+                from: 100,
+                to: 100,
+                prl: Some(-70),
+                spacing: vec![110, 160, 250],
+            }];
+        });
+        let row = one_row(|t| {
+            columns(t);
+            t.rows[0].allowance = Some(SpanAllowance::Exact(160));
+        });
+        let mut within = one_column(false, -60, 300);
+        let RoutingTableKind::ParallelRunLength { except_within, .. } = &mut within.kind else {
+            unreachable!()
+        };
+        *except_within = vec![Some((150, 200))];
+        let mut round = one_column(false, 0, 300);
+        let RoutingTableKind::ParallelRunLength { except_within, .. } = &mut round.kind else {
+            unreachable!()
+        };
+        *except_within = vec![Some((150, 200))];
+        let along = one_column(true, -60, 300);
+        let gaps = [
+            1, 49, 50, 69, 70, 71, 109, 110, 111, 119, 120, 149, 150, 160, 161, 179, 180, 199, 200,
+            249, 250, 299, 300, 319, 320,
+        ];
+        for (name, t) in [
+            ("hole", hole),
+            ("row", row),
+            ("within", within),
+            ("round", round),
+            ("along", along),
+        ] {
+            let mut held = 0;
+            for ga in gaps {
+                for gb in gaps {
+                    let marked = step_marked(&t, diagonal(ga, gb));
+                    // A mark keeps the rectangle of the classic spacing, the checker its circle.
+                    if ga < 100 && gb < 100 {
+                        assert!(marked, "{name}: {ga}, {gb}");
+                        continue;
+                    }
+                    let want = step_checked(&t, diagonal(ga, gb));
+                    assert_eq!(marked, want, "{name}: {ga}, {gb}");
+                    held += usize::from(want);
+                }
+            }
+            assert!(held > 0, "{name}");
+        }
     }
 
     #[test]
