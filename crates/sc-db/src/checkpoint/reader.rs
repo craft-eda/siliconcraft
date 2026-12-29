@@ -119,6 +119,8 @@ fn check_layout(data: &[u8], m: &Manifest, manifest_offset: u64) -> Result<(), C
 pub struct Stored {
     r: Reader,
     at: usize,
+    /// The leading chunks to copy, when not the whole section.
+    prefix: Option<usize>,
 }
 
 impl Stored {
@@ -127,10 +129,31 @@ impl Stored {
         &self.r.manifest.sections[self.at]
     }
 
-    /// Copies the data of the section to the end of `out`.
+    /// Only the first `chunks` chunks, which are full.
+    #[must_use]
+    pub(crate) fn prefix(mut self, chunks: usize) -> Stored {
+        self.prefix = Some(chunks);
+        self
+    }
+
+    /// The chunks to copy: all, or a prefix of full chunks.
+    pub(crate) fn chunks(&self) -> usize {
+        self.prefix.unwrap_or(self.entry().chunks.len())
+    }
+
+    /// The rows the copied chunks hold.
+    pub(crate) fn rows(&self) -> u64 {
+        let e = self.entry();
+        match self.prefix {
+            None => e.rows,
+            Some(k) => (k as u64 * u64::from(CHUNK_ROWS)).min(e.rows),
+        }
+    }
+
+    /// Copies the data of the copied chunks to the end of `out`.
     pub(crate) fn copy_to(&self, out: &mut sc_mmap::OwnedWriter) -> std::io::Result<()> {
         let e = self.entry();
-        let len = e.rows.saturating_mul(e.kind.size() as u64);
+        let len = self.rows().saturating_mul(e.kind.size() as u64);
         self.r
             .map
             .copy_range(e.offset..e.offset.saturating_add(len), out)
@@ -307,6 +330,7 @@ impl Reader {
         Some(Stored {
             r: self.clone(),
             at,
+            prefix: None,
         })
     }
 
@@ -651,6 +675,36 @@ mod tests {
         assert_eq!(d.insts.len(), 70_000);
         assert_eq!(d.insts.name.chunk_count(), 2);
         assert!(columns_equal(&db.snapshot().design, &d));
+    }
+
+    #[test]
+    fn rows_added_to_an_opened_checkpoint_save_as_rows_in_memory_do() {
+        let texts: Vec<String> = (0..1000).map(|i| format!("n{i}")).collect();
+        let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+        let tmp = dir();
+        let (a, b, c) = (
+            tmp.path().join("a.sccp"),
+            tmp.path().join("b.sccp"),
+            tmp.path().join("c.sccp"),
+        );
+        let written = write(&big_db(140_000, &refs), hash(), "t", FactSet::new(), &a).unwrap();
+        let (loaded, _) = read_owned(&written.file, &SectionRegistry::core()).unwrap();
+        let mut design = loaded.snapshot().design;
+        let top = sc_core::id::ModuleId::new(0);
+        design.insts.push(
+            crate::ROOT_SCOPE,
+            NameId::new(140_000 % 1000),
+            top,
+            MasterRef::Module(top),
+        );
+        let stored = design.insts.x.stored("insts.x").unwrap();
+        assert_eq!(stored.chunks(), 2);
+        let mut hwm = loaded.high_water();
+        hwm.insts += 1;
+        let grown = Db::from_parts(design, loaded.names_column().clone(), hwm);
+        write(&grown, hash(), "t", FactSet::new(), &b).unwrap();
+        write(&big_db(140_001, &refs), hash(), "t", FactSet::new(), &c).unwrap();
+        assert_eq!(bytes(&b), bytes(&c));
     }
 
     #[test]

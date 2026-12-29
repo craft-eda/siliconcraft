@@ -70,6 +70,13 @@ pub trait ChunkSource<T>: Send + Sync {
         None
     }
 
+    /// The section `section` of an open checkpoint when this source reads it, to copy some
+    /// of its leading chunks.
+    fn stored_chunks(&self, section: &str) -> Option<crate::checkpoint::reader::Stored> {
+        let _ = section;
+        None
+    }
+
     /// The stored bytes of row `row` of chunk `i`, when the source can give them without
     /// reading the chunk.
     fn peek(&self, i: usize, row: usize) -> Option<&[u8]> {
@@ -361,21 +368,37 @@ impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Column<T, CHUNK, FANOUT>
 
     /// The section `section` of an open checkpoint that holds every row of the column, when
     /// no chunk was read or changed since the column was read from it: a writer copies it.
+    ///
+    /// When only the leading chunks are such, and at least one later chunk is not, the
+    /// result covers those leading chunks ([`Stored::prefix`]): a writer copies them and
+    /// writes the rest.
+    ///
+    /// [`Stored::prefix`]: crate::checkpoint::reader::Stored
     #[must_use]
     pub fn stored(&self, section: &str) -> Option<crate::checkpoint::reader::Stored> {
         let mut first: Option<&Arc<dyn ChunkSource<T>>> = None;
+        let mut lead = 0;
         for (k, c) in self.top.iter().flat_map(|n| n.iter()).enumerate() {
-            let (s, i) = c.source.as_ref()?;
-            if c.rows.get().is_some() || *i != k {
-                return None;
+            let same = match (&c.source, first) {
+                (Some((s, i)), f) if c.rows.get().is_none() && *i == k => {
+                    f.is_none_or(|f| std::ptr::addr_eq(Arc::as_ptr(f), Arc::as_ptr(s)))
+                }
+                _ => false,
+            };
+            if !same {
+                break;
             }
-            match first {
-                None => first = Some(s),
-                Some(f) if std::ptr::addr_eq(Arc::as_ptr(f), Arc::as_ptr(s)) => {}
-                Some(_) => return None,
+            if let Some((s, _)) = &c.source {
+                first = Some(s);
             }
+            lead = k + 1;
         }
-        first?.stored(section, self.len)
+        let source = first?;
+        if lead == self.chunk_count() {
+            source.stored(section, self.len)
+        } else {
+            source.stored_chunks(section).map(|s| s.prefix(lead))
+        }
     }
 
     /// The rows of chunk `i`. A chunk that is not in memory is read for this call only and
