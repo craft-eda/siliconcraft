@@ -350,7 +350,7 @@ impl Command<Ctx> for RepairAntennasCmd {
         .with_optional_phases(phases())
         .with_description(
             "Runs the antenna repair until no violation is left. A round is `route.antenna` (jumpers), `route.diodes` for the gates the jumpers leave, and `route.eco` for the nets that got a diode or whose pins moved with a cell; the rerouting can make a new violation, so the next round starts from a new check.\n\n\
-            Where no legal hop is left for a gate, the jumper step of a round makes a hop against the wiring of other nets (never against supply wiring, pins, obstructions or another hop) and the ECO of the round holds the metal of the hop while it moves that wiring away. After an ECO run, a net whose held metal is not whole, has a hop end with no wiring of the net below it, or has a rule violation on it, is released: its hops are no longer held, the ECO runs again, and the net takes no such hop in the rounds after (`RTE0079`), so its gates go to the diodes in a later round. The hops of the rounds kept stay held in the ECO of every round after them, so the rerouting of a neighbour does not take them away. A round that ends with violations that did not fall gets up to two more passes (jumpers, diodes, ECO) on the design it left, because the rerouting of a pass can make a violation on a net it moved, and it is judged after them. A round that made such a hop and whose ECO refuses the wiring, or that is stalled or rejected, or that ends with a hold that failed, is taken back and runs again with legal hops only, as do the rounds after it (`RTE0080`); the hops of the rounds kept before stay held. A failed hold of such an earlier hop is released and noted (`RTE0079`) and never takes the round back.\n\n\
+            Where no legal hop is left for a gate, the jumper step of a round makes a hop against the wiring of other nets (never against supply wiring, pins, obstructions or another hop) and the ECO of the round holds the metal of the hop while it moves that wiring away. After an ECO run, a net whose held metal is not whole, has a hop end with no wiring of the net below it, or has a rule violation on it, is released: its hops are no longer held, the ECO runs again, and the net takes no such hop in the rounds after (`RTE0079`), so its gates go to the diodes in a later round. A hop that lies on a loop and that no path between the pins uses is taken out by the ECO as a whole and released the same way, with no further run. The hops of the rounds kept stay held in the ECO of every round after them, so the rerouting of a neighbour does not take them away. A round that ends with violations that did not fall gets up to two more passes (jumpers, diodes, ECO) on the design it left, because the rerouting of a pass can make a violation on a net it moved, and it is judged after them. A round that made such a hop and whose ECO refuses the wiring, or that is stalled or rejected, or that ends with a hold that failed, is taken back and runs again with legal hops only, as do the rounds after it (`RTE0080`); the hops of the rounds kept before stay held. A failed hold of such an earlier hop is released and noted (`RTE0079`) and never takes the round back.\n\n\
 The rounds end at the first of: `clean` (the check finds no violation), `no_fix` (a round has no hop and no diode: the gates left cannot be fixed), `stalled` (a round did not lower the number of violations; it is taken back), `rejected` (a round left more rule violations than there were or left a net open; it is taken back) and `rounds` (`max_rounds` rounds were kept). A round that is taken back is undone completely, so the design at the end has no more rule violations than at the start, no open net that the ECO could not close, and no more antenna violations. `require` is `clean` (violations left are an error, `RTE0076`, the design is the legal one above) or `report`. A design with open nets at the start is left as it is when a round needs the ECO: the ECO leaves them open and the round is taken back. A step that fails for any reason, `require = clean` included, takes back every round and changes nothing.\n\n\
             The output lists for each round the violations by layer before and after, the hops, diodes, cells moved, nets routed again, rule violations, open nets, wire length and vias, and in total the change in wire length, vias, cell instances and cell area. The knobs of `route.detailed` apply to the ECO. The rounds run on the commands' own parallel parts, so the result is the same at any thread count.",
         )
@@ -440,6 +440,9 @@ pub struct EcoFigures {
     pub violations: u64,
     /// The nets (rows, ascending) whose held hops are open or in violation after the run.
     pub failed: Vec<u32>,
+    /// The nets (rows, ascending) whose dead hop on a loop the run released: the hop is gone from
+    /// the wiring and the net leaves the held set, with no run after it.
+    pub released: Vec<u32>,
 }
 
 /// One run of the ECO of a round: the count of rule violations the design may keep and the hops
@@ -453,7 +456,7 @@ fn route_eco_step(
     allowed: u64,
     hops: &[HeldHops],
 ) -> Result<EcoFigures, Diagnostic> {
-    let (e, failed) = run_held(
+    let (e, failed, released) = run_held(
         ctx,
         &RouteEcoParams {
             violations_out: None,
@@ -466,6 +469,7 @@ fn route_eco_step(
         opens: e.opens,
         violations: e.violations,
         failed,
+        released,
     })
 }
 
@@ -505,6 +509,15 @@ fn eco_passes(
         let e = eco(ctx, rules, hops)?;
         total += e.rerouted;
         let figures = (e.violations, e.opens, total);
+        // A dead hop the run took out leaves the held set; it asks for no run.
+        let gone: Vec<u32> = e
+            .released
+            .iter()
+            .copied()
+            .filter(|n| hops.iter().any(|h| h.net == *n))
+            .collect();
+        hops.retain(|h| !gone.contains(&h.net));
+        dropped.extend(&gone);
         let (new, old): (Vec<u32>, Vec<u32>) = e
             .failed
             .iter()
@@ -1215,6 +1228,21 @@ mod tests {
         assert_eq!(
             (ran.released, ran.unresolved, left),
             (vec![1, 2, 3], false, vec![])
+        );
+    }
+
+    #[test]
+    fn a_dead_hop_the_eco_released_leaves_the_held_set_and_asks_for_no_run() {
+        // Net 2 had a dead hop on a loop and the run took it out: it is released and noted, the
+        // others stay held, and no second run follows.
+        let (held, ran, left) = passes(&[1, 2, 3], &[2], |_, _| EcoFigures {
+            released: vec![2],
+            ..EcoFigures::default()
+        });
+        assert_eq!(held, [vec![1, 2, 3]], "{held:?}");
+        assert_eq!(
+            (ran.released, ran.unresolved, left),
+            (vec![2], false, vec![1, 3])
         );
     }
 

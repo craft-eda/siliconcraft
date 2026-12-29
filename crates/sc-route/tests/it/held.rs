@@ -489,3 +489,58 @@ fn a_held_wire_with_no_via_at_an_end_is_reported_even_when_it_is_whole() {
     );
     assert_eq!(e.report.held_open, [0]);
 }
+
+/// Net 0 as a repair can leave it after a reroute: the pins are joined by `m2`, a jog on `m1`
+/// at the lower end A of the hop (x = X, y = LOW) and `m2` again; the hop between A and B and
+/// the `m2` wire it bypasses hang on A and lead nowhere. `pin_on_hop` puts a third pin on the
+/// hop wire, which then is on a path between pins.
+fn dead_hop_net(pin_on_hop: bool) -> (DetailedInput, RoutedNet) {
+    let via12 = |at| RoutedVia { via: 0, at };
+    let east = 2300;
+    let mut r = hop();
+    r.wires.push(wire(1, pt(X, 500), pt(X, LOW)));
+    r.wires.push(wire(1, pt(X, LOW), pt(X, HIGH)));
+    r.wires.push(wire(0, pt(X, LOW), pt(east, LOW)));
+    r.wires.push(wire(1, pt(east, LOW), pt(east, 6500)));
+    r.vias.push(via12(pt(X, LOW)));
+    r.vias.push(via12(pt(east, LOW)));
+    r.wires.sort_unstable();
+    r.vias.sort_unstable();
+    let mut pins = vec![term(X, 500, 1), term(east, 6500, 1)];
+    if pin_on_hop {
+        pins.push(term(X, 3300, 2));
+    }
+    let n0 = net(0, pins);
+    let i = DetailedInput {
+        held: held_net0(),
+        ..input(8, vec![n0])
+    };
+    (i, r)
+}
+
+#[test]
+fn a_dead_hop_that_closes_a_loop_is_released_as_a_whole_and_no_stub_is_left() {
+    let (i, m) = dead_hop_net(false);
+    let t = tech(|_| {});
+    assert_eq!(independent_cycles(&i, &t, &cheap(8), 0, &m).unwrap(), 1);
+    let e = run_eco(&i, &[m]);
+    let r = &e.result.routes[0];
+    assert_eq!(e.report.held_released, [0]);
+    assert_eq!(e.report.held_open, Vec::<u32>::new());
+    assert_eq!(e.result.opens, Vec::<u32>::new());
+    assert_eq!(e.result.loops_left, Vec::<u32>::new());
+    // Neither the wire of the hop nor one of its vias is left.
+    assert!(!r.wires.iter().any(|w| w.layer == 2), "{r:?}");
+    assert!(!r.vias.iter().any(|v| v.via == 1), "{r:?}");
+    assert_eq!(independent_cycles(&i, &t, &cheap(8), 0, r).unwrap(), 0);
+}
+
+#[test]
+fn a_hop_that_a_pin_path_needs_is_never_released() {
+    let (i, m) = dead_hop_net(true);
+    let e = run_eco(&i, &[m]);
+    let r = &e.result.routes[0];
+    assert_eq!(e.report.held_released, Vec::<u32>::new());
+    assert!(holds_hop(r), "{r:?}");
+    assert_eq!(e.result.opens, Vec::<u32>::new());
+}

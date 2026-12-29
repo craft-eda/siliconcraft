@@ -71,6 +71,9 @@ pub struct EcoReport {
     /// The held nets (`DetailedNet::id`, ascending) whose held metal is not whole at the end or
     /// has a hop end with no metal of the net on its lower layer: the hold failed there.
     pub held_open: Vec<u32>,
+    /// The held nets (`DetailedNet::id`, ascending) with a dead hop on a loop: no path between
+    /// the pins uses it, so the hop was taken out as a whole and its hold is released.
+    pub held_released: Vec<u32>,
 }
 
 /// The result of [`route_eco`].

@@ -19,6 +19,8 @@
 //!   its nodes, so the pieces that stay are exact and none is shrunk.
 //! - The reference knows no held metal. Here the search steps over the objects of a held hop at
 //!   no cost, so a ring through a hop keeps the hop and loses the piece that bypasses it.
+//!   A hop that lies on a loop and that no path between the pins uses is released as a whole
+//!   (`release_dead`, called when the ECO settles its holds).
 //!
 //! A net whose pins the graph does not join in one part, or that the shapes do not join, is left
 //! as it is (`Look::Skipped`); so is a net whose removal would open it by the shapes. A pin on
@@ -508,4 +510,133 @@ pub(super) fn look(
         route,
         cycles: (before, cycles_after),
     })
+}
+
+/// A net after the release of its dead hops.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Released {
+    /// The metal without the dead hops and without the loops that were left (canonical form).
+    pub route: RoutedNet,
+    /// The held metal that is left.
+    pub held: super::held::HeldNet,
+}
+
+/// Releases the held hops of `r` that no path between the pins uses and that lie on a loop. A
+/// hop is the held objects that meet at their points; it is dead when all the pins are joined
+/// without it, in the graph and by the shapes. A dead hop goes as a whole, never in part: its
+/// wires and vias are taken out, and the loops that are left are cut as `look` does. A hop that
+/// a pin path needs, or that closes no loop, stays. `None` when no hop is released.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "the route, its canonical form, the graph and its objects"
+)]
+pub(super) fn release_dead(
+    kit: &Kit<'_>,
+    input: &DetailedInput,
+    terminals: &[Terminal],
+    r: &RoutedNet,
+    held: &super::held::HeldNet,
+) -> Option<Released> {
+    if terminals.len() < 2 {
+        return None;
+    }
+    let c = canonical(kit, input, terminals, r);
+    let g = Graph::new(kit, input, terminals, &c);
+    if g.cycles(&|_| true) == 0 {
+        return None;
+    }
+    let n_wires = g.n_wires;
+    let is_held = |o: usize| {
+        if o < n_wires {
+            held.wire(&c.wires[o])
+        } else {
+            held.via(&c.vias[o - n_wires])
+        }
+    };
+    let is_access = |o: usize| {
+        o >= n_wires
+            && terminals
+                .iter()
+                .any(|t| t.via == Some(c.vias[o - n_wires].via) && t.at == c.vias[o - n_wires].at)
+    };
+    let on_cycle = g.on_cycle();
+    // The hops: held objects that share a point.
+    let n = g.ends.len();
+    let mut hop = Dsu::new(n);
+    let mut first_at: Vec<u32> = vec![u32::MAX; g.n_keys];
+    for o in (0..n).filter(|&o| is_held(o)) {
+        for &k in &g.ends[o] {
+            if k == u32::MAX {
+                continue;
+            }
+            match first_at[k as usize] {
+                u32::MAX => first_at[k as usize] = o as u32,
+                f => {
+                    hop.union(f, o as u32);
+                }
+            }
+        }
+    }
+    let mut roots: Vec<u32> = (0..n)
+        .filter(|&o| is_held(o))
+        .map(|o| hop.find(o as u32))
+        .collect();
+    roots.sort_unstable();
+    roots.dedup();
+    let mut gone = vec![false; n];
+    let mut any = false;
+    for root in roots {
+        let members: Vec<usize> = (0..n)
+            .filter(|&o| is_held(o) && hop.find(o as u32) == root)
+            .collect();
+        if members.iter().any(|&o| is_access(o)) || !members.iter().any(|&o| on_cycle[o]) {
+            continue;
+        }
+        // Dead: the pins are joined without the hop and without the hops released before.
+        let mut uf = Dsu::new(g.n_keys);
+        for (o, &released) in gone.iter().enumerate() {
+            if released || members.contains(&o) {
+                continue;
+            }
+            if let Some((a, b)) = g.edge(o) {
+                uf.union(a, b);
+            }
+        }
+        let first = g.pins.first().copied().flatten();
+        let joined = first.is_some()
+            && g.pins.iter().all(|p| match (p, first) {
+                (Some(p), Some(f)) => uf.find(*p) == uf.find(f),
+                _ => false,
+            });
+        if joined {
+            for &o in &members {
+                gone[o] = true;
+            }
+            any = true;
+        }
+    }
+    if !any {
+        return None;
+    }
+    let keep = |o: usize| !gone[o];
+    let route = RoutedNet {
+        wires: (0..n_wires)
+            .filter(|&o| keep(o))
+            .map(|o| c.wires[o])
+            .collect(),
+        vias: (n_wires..n)
+            .filter(|&o| keep(o))
+            .map(|o| c.vias[o - n_wires])
+            .collect(),
+    };
+    if !connected(kit, input, terminals, &route) {
+        return None;
+    }
+    let held = held.restricted_to(&route);
+    // The loops that are left go as for any net.
+    let route = match look(kit, input, terminals, &route, Some(&held)) {
+        Look::Cut(cut) => cut.route,
+        _ => route,
+    };
+    Some(Released { route, held })
 }

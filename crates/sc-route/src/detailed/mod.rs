@@ -808,7 +808,7 @@ pub(crate) fn route_inner(
     let net_ids: Vec<u32> = (0..input.nets.len() as u32).collect();
     let chunks: Vec<&[u32]> = net_ids.chunks(1 << 12).collect();
     let mut tidy = tidy_all(&kit, input, &phases, &chunks, &routes, &final_terms)?;
-    let held_open = settle_holds(&kit, input, &mut tidy, &final_terms);
+    let (held_open, held_released) = settle_holds(&kit, input, &mut tidy, &final_terms);
     let loops_left = nets_with_loops(&kit, input, &phases, &chunks, &tidy, &final_terms)?;
     let eco_report = match (&plan, eco) {
         (Some(p), Some(e)) => Some(eco::EcoReport {
@@ -816,6 +816,7 @@ pub(crate) fn route_inner(
             rerouted: eco_rerouted(&kit, input, &phases, &chunks, (p, e), &tidy)?,
             fell_back: report.eco_fell_back.clone(),
             held_open,
+            held_released,
         }),
         _ => None,
     };
@@ -824,49 +825,72 @@ pub(crate) fn route_inner(
 }
 
 /// Settles the holds of an ECO on the tidied routes and gives the held nets (as
-/// `DetailedNet::id`, ascending) whose hold failed: the held metal is not whole, has a hop end
-/// that is a stub, floats, or is bypassed by metal of the net on the layer below that the cut
-/// between the ends cannot take out (`held::HeldNet::state`). A bypass that can be cut is cut:
-/// the metal below the hop is taken out between the ends when the net stays connected and the
-/// hold is whole. Parallel over the held nets (each found by a search on the ascending ids of
-/// the input), the answers in net order; the cuts are written back serially, in net order. Memory
-/// beyond the routes: the cut routes of the nets that have one, until they are written back.
+/// `DetailedNet::id`, ascending) whose hold failed, and those whose dead hops were released.
+/// A hold fails when the held metal is not whole, has a hop end that is a stub, floats, or is
+/// bypassed by metal of the net on the layer below that no cut can take out
+/// (`held::HeldNet::state`). A bypass that can be cut is cut: the metal below the hop is taken
+/// out between the ends, or the loop the hop closes is cut where it may (`loops::look`), when
+/// the net stays connected and the hold is whole. A hold that is not whole and holds a hop that
+/// no path between the pins uses, on a loop, is released: the hop goes as a whole and the net
+/// keeps the rest of its hold (`loops::release_dead`); it is no failed hold. Parallel over the
+/// held nets (each found by a search on the ascending ids of the input), the answers in net
+/// order; the new routes are written back serially, in net order. Memory beyond the routes: the
+/// new routes of the nets that have one, until they are written back.
 fn settle_holds(
     kit: &Kit<'_>,
     input: &DetailedInput,
     tidy: &mut [Vec<(RoutedNet, bool)>],
     terms: &[Vec<Terminal>],
-) -> Vec<u32> {
+) -> (Vec<u32>, Vec<u32>) {
+    /// What was found for one held net: the new route, whether the hold failed, whether a hop
+    /// was released.
+    type Found = (Option<(usize, RoutedNet)>, bool, bool);
     let nets = input.held.nets();
     // One task per held net, reading the routes as they are; the answers come back in net order.
-    let judged: Vec<(Option<(usize, RoutedNet)>, bool)> = sc_kernel::map_range(nets.len(), |i| {
+    let judged: Vec<Found> = sc_kernel::map_range(nets.len(), |i| {
         let h = &nets[i];
         let Some(k) = input.net_index(h.net) else {
-            return (None, true);
+            return (None, true, false);
         };
         let slot = &tidy[k >> 12][k & 0xfff].0;
         let t = repair::terminals_now(terms, input, k);
         let state = h.state(input, kit, t, slot);
+        if state == held::Hold::Whole {
+            return (None, false, false);
+        }
         if state == held::Hold::Bypassed
             && let Some(cut) = h.cut_between_ends(slot)
             && connected(kit, input, t, &cut)
             && h.state(input, kit, t, &cut) == held::Hold::Whole
         {
-            return (Some((k, cut)), false);
+            return (Some((k, cut)), false, false);
         }
-        (None, state != held::Hold::Whole)
+        if let loops::Look::Cut(cut) = loops::look(kit, input, t, slot, Some(h))
+            && h.state(input, kit, t, &cut.route) == held::Hold::Whole
+        {
+            return (Some((k, cut.route)), false, false);
+        }
+        if let Some(rel) = loops::release_dead(kit, input, t, slot, h) {
+            let failed = rel.held.state(input, kit, t, &rel.route) != held::Hold::Whole;
+            return (Some((k, rel.route)), failed, true);
+        }
+        (None, true, false)
     });
-    // The edit of the routes is serial and as long as the cuts (edit-sized).
+    // The edit of the routes is serial and as long as the new routes (edit-sized).
     let mut open: Vec<u32> = Vec::new();
-    for (h, (cut, failed)) in nets.iter().zip(judged) {
-        if let Some((k, route)) = cut {
+    let mut released: Vec<u32> = Vec::new();
+    for (h, (route, failed, rel)) in nets.iter().zip(judged) {
+        if let Some((k, route)) = route {
             tidy[k >> 12][k & 0xfff].0 = route;
         }
         if failed {
             open.push(h.net);
         }
+        if rel {
+            released.push(h.net);
+        }
     }
-    open
+    (open, released)
 }
 
 /// The independent cycles of the metal `route` of net `net` of `input`: the wires and vias that
@@ -919,6 +943,35 @@ pub fn without_loops(
             _ => route.clone(),
         },
     )
+}
+
+/// `route`, the metal of net `net`, without the held hops that no path between its pins uses
+/// and that lie on a loop (`loops::release_dead`), and without the loops that are left; `None`
+/// when no hop is released. The hops that stay are the held metal of `input` that `route`
+/// still holds.
+///
+/// # Errors
+/// As [`independent_cycles`].
+pub fn without_dead_hops(
+    input: &DetailedInput,
+    tech: &Tech,
+    options: &DetailedOptions,
+    net: usize,
+    route: &RoutedNet,
+) -> Result<Option<RoutedNet>, Diagnostic> {
+    let pairs = choose_vias(input, tech)?;
+    let kit = kit_of(input, pairs, tech, options, &mut Vec::new())?;
+    let t = &input.nets[net].terminals;
+    Ok(input
+        .held
+        .of(input.nets[net].id)
+        .and_then(|h| loops::release_dead(&kit, input, t, route, h))
+        .map(|r| {
+            let mut r = r.route;
+            // The access vias are the pins' own.
+            r.vias.retain(|v| route.vias.binary_search(v).is_ok());
+            r
+        }))
 }
 
 /// A shape of a via as the store holds it: layer, owner, rectangle.

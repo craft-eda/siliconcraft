@@ -270,7 +270,7 @@ route.eco -label eco
     }
 
     fn run(&self, ctx: &mut Ctx, p: RouteEcoParams) -> Result<RouteEcoOut, Diagnostic> {
-        run_held(ctx, &p, &[]).map(|(out, _)| out)
+        run_held(ctx, &p, &[]).map(|(out, _, _)| out)
     }
 }
 
@@ -371,12 +371,13 @@ fn held_violated(held: &Held, violations: &[sc_drc::Violation]) -> Vec<u32> {
 
 /// The step of `route.eco` with the hops of the antenna repair held (see
 /// `sc_route::detailed::held`), and the held nets (rows, ascending) whose hold failed: the hold
-/// is open at the end or the held metal has a rule violation on it.
+/// is open at the end or the held metal has a rule violation on it, and the held nets (rows,
+/// ascending) whose dead hop on a loop was released: no run follows from them.
 pub(super) fn run_held(
     ctx: &mut Ctx,
     p: &RouteEcoParams,
     hops: &[HeldHops],
-) -> Result<(RouteEcoOut, Vec<u32>), Diagnostic> {
+) -> Result<(RouteEcoOut, Vec<u32>, Vec<u32>), Diagnostic> {
     let knobs = RouteDetailedKnobs::from_values(&ctx.env.knobs)?;
     let snap = ctx.db.snapshot();
     let d = &snap.design;
@@ -479,7 +480,7 @@ pub(super) fn run_held(
         stop,
     };
     record_metrics(&mut ctx.env.events, &out, r.report.changed.len() as u64);
-    Ok((out, failed))
+    Ok((out, failed, r.report.held_released.clone()))
 }
 
 /// The metal of every net of `input` from its wiring; the wiring of other nets is read by

@@ -148,6 +148,32 @@ fn holds(outer: Rect, inner: Rect) -> bool {
 }
 
 impl HeldNet {
+    /// The held metal that `route` still holds: the wires it covers end to end and the vias it
+    /// has. A hop that was released is not in `route`, so none of its pieces is left.
+    #[must_use]
+    pub(crate) fn restricted_to(&self, route: &RoutedNet) -> HeldNet {
+        HeldNet {
+            net: self.net,
+            route: RoutedNet {
+                wires: self
+                    .route
+                    .wires
+                    .iter()
+                    .filter(|h| covered(route, h))
+                    .copied()
+                    .collect(),
+                vias: self
+                    .route
+                    .vias
+                    .iter()
+                    .filter(|v| route.vias.contains(v))
+                    .copied()
+                    .collect(),
+            },
+            shapes: self.shapes.clone(),
+        }
+    }
+
     /// True when `w` is held metal or a piece of it.
     #[must_use]
     pub fn wire(&self, w: &RoutedWire) -> bool {
