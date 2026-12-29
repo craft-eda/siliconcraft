@@ -123,12 +123,16 @@ pub(super) fn file_key(n: &NameBit) -> FileKey<'_> {
     (&n.name, n.bit)
 }
 
+/// The components by name, the first of each name. A large file has many millions, and each
+/// connection of the nets looks its component up: the hash is a fast one.
+pub(super) type CompIx<'d> = hashbrown::HashMap<&'d str, usize>;
+
 /// What the checks found out about the file, for the database calls.
 #[derive(Default)]
 pub(super) struct Plan<'d> {
     /// Net names in creation order.
     pub(super) nets: Vec<FileKey<'d>>,
-    pub(super) net_index: HashMap<FileKey<'d>, usize>,
+    pub(super) net_index: hashbrown::HashMap<FileKey<'d>, usize>,
     /// Per component, the group it belongs to.
     pub(super) group_of: Vec<Option<usize>>,
     /// Per component, the cell and the index of its first pin in `pin_net`.
@@ -373,7 +377,9 @@ impl<'a> Loader<'a> {
             }
         }
         // Components.
-        let mut comp_ix: HashMap<&str, usize> = HashMap::new();
+        let mut comp_ix = CompIx::default();
+        // The cell of each master, by its text: the components of a master share it.
+        let mut cells: hashbrown::HashMap<*const u8, Option<LibCellId>> = hashbrown::HashMap::new();
         let mut npins = 0usize;
         for (i, c) in def.components.iter().enumerate() {
             if comp_ix.contains_key(&*c.name.value) {
@@ -392,7 +398,11 @@ impl<'a> Loader<'a> {
             if matches!(c.place, Placement::Unplaced) {
                 plan.unplaced.push(i);
             }
-            if let Some(cell) = self.libs.cell(&c.master.value) {
+            let master = &c.master.value;
+            let cell = *cells
+                .entry(master.as_ptr())
+                .or_insert_with(|| self.libs.cell(master));
+            if let Some(cell) = cell {
                 plan.comps.push((cell, npins));
                 npins += self.libs.master(cell).pins.len();
             } else {
@@ -605,7 +615,7 @@ impl<'a> Loader<'a> {
     fn check_conn(
         &mut self,
         plan: &mut Plan<'_>,
-        comp_ix: &HashMap<&str, usize>,
+        comp_ix: &CompIx<'_>,
         net: usize,
         net_span: Span,
         conn: &NetConn,
@@ -704,7 +714,7 @@ impl<'a> Loader<'a> {
     fn check_groups(
         &mut self,
         plan: &mut Plan<'_>,
-        comp_ix: &HashMap<&str, usize>,
+        comp_ix: &CompIx<'_>,
         regions: &HashMap<&str, Span>,
     ) -> Step<()> {
         let def = self.def;

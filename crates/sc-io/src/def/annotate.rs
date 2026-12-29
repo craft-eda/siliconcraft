@@ -189,7 +189,7 @@ impl Loader<'_> {
         &mut self,
         nl: &Design,
         ann: &mut Annotation,
-        comp_ix: &HashMap<&str, usize>,
+        comp_ix: &super::load::CompIx<'_>,
     ) -> Step<()> {
         let def = self.def;
         let mut bad = false;
@@ -397,7 +397,7 @@ impl Loader<'_> {
         &self,
         nl: &Design,
         ann: &Annotation,
-        comp_ix: &HashMap<&str, usize>,
+        comp_ix: &super::load::CompIx<'_>,
         c: &NetConn,
     ) -> Option<Conn> {
         match c {
@@ -438,7 +438,7 @@ impl Loader<'_> {
         &mut self,
         nl: &Design,
         ann: &Annotation,
-        comp_ix: &HashMap<&str, usize>,
+        comp_ix: &super::load::CompIx<'_>,
         all_conns: &[NetConn],
     ) -> Step<()> {
         let def = self.def;
