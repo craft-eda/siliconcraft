@@ -2054,7 +2054,6 @@ where
         .into_par_iter()
         .map(|i| {
             let ok = r.chunk_as::<P>(section, i)?.iter().all(|&p| f(p).is_some());
-            r.release_chunk(section, i as usize);
             if ok {
                 Ok(())
             } else {
@@ -2063,6 +2062,8 @@ where
         })
         .collect();
     checked.into_iter().collect::<Result<(), _>>()?;
+    // One release per section: each one interrupts every thread of the process.
+    r.release(section);
     let len = u32::try_from(r.rows(section)?).map_err(|_| bad(section, "is too long"))?;
     let source: Arc<dyn ChunkSource<T>> = Arc::new(SectionRows {
         r: r.clone(),
@@ -2122,7 +2123,7 @@ where
             .iter()
             .map(|&p| (self.f)(p).expect("the values were checked when the column was opened"))
             .collect();
-        self.r.release_chunk(&self.section, i);
+        self.let_go(i);
         rows
     }
 
@@ -2131,8 +2132,19 @@ where
             return None;
         }
         let bytes = self.r.chunk(section, u32::try_from(i).ok()?).ok()?.to_vec();
-        self.r.release_chunk(section, i);
+        self.let_go(i);
         Some(bytes)
+    }
+}
+
+impl<P, F> SectionRows<P, F> {
+    /// Lets the pages of the section go after its last chunk is read: a pass reads the chunks
+    /// in order, and one release per section is cheaper than one per chunk, since each one
+    /// interrupts every thread of the process.
+    fn let_go(&self, i: usize) {
+        if self.r.chunk_count(&self.section).is_ok_and(|n| i + 1 == n) {
+            self.r.release(&self.section);
+        }
     }
 }
 
