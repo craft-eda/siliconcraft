@@ -430,6 +430,28 @@ with = "c910-tc_sram_stubs.sv"
 # is the original leaf.
 reason = "the joint TLB tag array of 196 bits as two columns of 256 x 98"
 
+[[source]]
+variant = "snitch_cluster.minimal"
+source = "designs/snitch_cluster/src/variants/minimal/snitch_cluster_wrapper_pkg.sv"
+sha256 = "10535229b772643d89b903d20d52675755e32fb5a567b199739c1b438ec54176"
+with = "snitch-minimal-wrapper_pkg.sv"
+# The data banks of the instruction cache are a `tc_sram` (an owner decision): the package sets
+# `ICacheL1DataScm` to 1 (a register file of flip-flops, `gen_data_scm` of
+# `snitch_icache_lookup_parallel.sv`), and the copy sets it to 0 (`gen_data_sram`). The tag banks
+# stay a register file (`ICacheL1TagScm` is 1).
+reason = "the data banks of the instruction cache as `tc_sram` (`ICacheL1DataScm` 0), the tags a register file"
+
+[[source]]
+variant = "snitch_cluster.minimal"
+source = "designs/snitch_cluster/src/support/tc_sram_stubs.sv"
+sha256 = "4575ea0e349e647e8128ffa021c3c47fa280640fc715fda19e6fba0a5d9ff23a"
+with = "snitch-tc_sram_stubs.sv"
+# The data bank of the instruction cache is one `tc_sram` of 128 x 512 bits, one port and 8-bit
+# bytes, wider than the 128 bits of the sky130 view model. The copy makes it four columns of 128
+# bits (`snitch_tc_sram_split512`), with the byte enables of each column's own bytes; every
+# other `tc_sram` is the original leaf.
+reason = "the data banks of the instruction cache of 128 x 512 bits as four columns of 128 x 128"
+
 [[derived]]
 id = "cva6.narrow"
 base = "cva6.default"

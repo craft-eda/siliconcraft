@@ -2173,6 +2173,18 @@ port = "clk_i"
 [variant.clocks.period_ps]
 asap7 = 1000.0
 
+[[variant.source_copies]]
+source = "designs/snitch_cluster/src/variants/minimal/snitch_cluster_wrapper_pkg.sv"
+sha256 = "10535229b772643d89b903d20d52675755e32fb5a567b199739c1b438ec54176"
+with = "snitch-minimal-wrapper_pkg.sv"
+reason = "the data banks of the instruction cache as `tc_sram` (`ICacheL1DataScm` 0), the tags a register file"
+
+[[variant.source_copies]]
+source = "designs/snitch_cluster/src/support/tc_sram_stubs.sv"
+sha256 = "4575ea0e349e647e8128ffa021c3c47fa280640fc715fda19e6fba0a5d9ff23a"
+with = "snitch-tc_sram_stubs.sv"
+reason = "the data banks of the instruction cache of 128 x 512 bits as four columns of 128 x 128"
+
 [[variant]]
 id = "snitch_cluster.default"
 design = "snitch_cluster"

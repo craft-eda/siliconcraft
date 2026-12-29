@@ -459,6 +459,20 @@ source = "designs/pulp_c910/src/support/tc_sram_stubs.sv of the rtl-bench packag
 how = "one change: the 196-bit single-port tc_sram with 1-bit bytes is split in two columns (file header); bench/corpus/rtl-bench-overlay.toml has the hash of the original"
 
 [[data]]
+path = "bench/corpus/snitch-tc_sram_stubs.sv"
+origin = "copied"
+licence = "SHL-0.51"
+source = "designs/snitch_cluster/src/support/tc_sram_stubs.sv of the rtl-bench package (nix/rtl-bench.nix), Solderpad Hardware License 0.51, copyright ETH Zurich and University of Bologna (file header)"
+how = "one change: the 512-bit single-port tc_sram of 128 words is split in four columns (file header); bench/corpus/rtl-bench-overlay.toml has the hash of the original"
+
+[[data]]
+path = "bench/corpus/snitch-minimal-wrapper_pkg.sv"
+origin = "copied"
+licence = "SHL-0.51"
+source = "designs/snitch_cluster/src/variants/minimal/snitch_cluster_wrapper_pkg.sv of the rtl-bench package (nix/rtl-bench.nix), Solderpad Hardware License 0.51, copyright ETH Zurich and University of Bologna (file header)"
+how = "one change: ICacheL1DataScm is 0 (file header); bench/corpus/rtl-bench-overlay.toml has the hash of the original"
+
+[[data]]
 path = "bench/corpus/floorplans/*.{def,toml}"
 origin = "written"
 licence = "Apache-2.0"

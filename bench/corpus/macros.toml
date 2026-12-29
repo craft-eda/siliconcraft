@@ -246,11 +246,14 @@ dout = "rdata_o"
 wmask = "be_i"
 extra_inputs = ["rst_ni"]
 
-# Snitch cluster, minimal configuration: every black-box memory is a `tc_sram` of 512 words of
-# 64 bits, one port, a latency of one cycle (one parameter set, as the message of `RTL0266`
-# lists it); the other memories of the variant are register files written as logic. Same pin
-# names and parameters left out as for CVA6; `mux = 2` is what the generator's rule takes for
-# 512 words of 64 bits.
+# Snitch cluster, minimal configuration: the black-box memories are the 32 banks of the data
+# memory (a `tc_sram` of 512 words of 64 bits) and the data banks of the instruction cache (two
+# ways, each a `tc_sram` of 128 words of 512 bits that the copy of the memory stubs
+# `bench/corpus/snitch-tc_sram_stubs.sv` cuts into four columns of 128 words of 128 bits). All
+# have one port, a latency of one cycle and 8-bit bytes. The tag banks of the instruction cache
+# and the other memories of the variant are register files written as logic. Same pin names and
+# parameters left out as for CVA6; `mux` is what the generator's rule takes for each shape:
+# 2 for 512 words of 64 bits, 1 for 128 words of 128 bits.
 [[variant]]
 id = "snitch_cluster.minimal"
 ignore_parameters = ["SimInit", "PrintSimCfg", "FPGAImplKey"]
@@ -273,6 +276,38 @@ name = "snitch_sram_512x64"
 words = 512
 bits = 64
 mux = 2
+ports = "1rw"
+write_mask = 8
+
+[variant.black_box.view.pin_names]
+clk = "clk_i"
+select = "req_i"
+write_enable = "we_i"
+addr = "addr_i"
+din = "wdata_i"
+dout = "rdata_o"
+wmask = "be_i"
+extra_inputs = ["rst_ni"]
+
+# 8 instances: 2 ways of the instruction cache, 4 columns each.
+[[variant.black_box]]
+module = "tc_sram_blackbox"
+parameters = [
+  "NumWords=32'd128",
+  "DataWidth=32'd128",
+  "ByteWidth=32'd8",
+  "NumPorts=32'd1",
+  "Latency=32'd1",
+  "ImplKey=32'd1852796517",
+  "AddrWidth=32'd7",
+  "BeWidth=32'd16",
+]
+
+[variant.black_box.view]
+name = "snitch_sram_128x128"
+words = 128
+bits = 128
+mux = 1
 ports = "1rw"
 write_mask = 8
 
