@@ -44,7 +44,7 @@ $$
 
 This is the relation of cgt with the reset taken out: where `r` wins over the enable, the flop loads its reset value whatever `d` is, so that case is outside the obligation, and the gate enable is `g | r` as for any group with a winning reset. Every register and port is free, as in cgt, so the relation holds in every state and not only in the reachable ones.
 
-**Candidate set and window.** The candidates of a bit are the nodes of the cone of `d` in the Bit IR that cgt takes (the walk stops at a node with a datapath region tag), with these differences: the level is the arrival of the lowering (an AND is one level, an XOR two, inputs and register outputs 0) [Bit lowering](/design/frontend-and-synthesis/bit-lowering/), a constant is not a candidate (a constant hold is a constant register, which `seq_constprop` takes), and a bit whose candidates exceed the candidate cap is skipped and counted. The order is the post-order of cgt, first fanin first, direct polarity before reverse, and so total. The proposed caps are the defaults of cgt: window depth 25 levels, candidates 1000 for each bit, conflicts 10 for each query. They are proposed values. The candidate cap is not enforced in cgt; it is enforced here because the work of a pass has to follow its input (a cone can be larger than the level bound lets through).
+**Candidate set and window.** The candidates of a bit are the nodes of the cone of `d` in the Bit IR that cgt takes (the walk stops at a node with a datapath region tag), with these differences: the level is the arrival of the lowering (an AND is one level, an XOR two, inputs and register outputs 0) [Bit lowering](/design/frontend-and-synthesis/bit-lowering/), a constant is not a candidate (a constant hold is a constant register, which `seq_constprop` takes), and a bit whose candidates exceed the candidate cap is skipped and counted. The order is the post-order of cgt, first fanin first, direct polarity before reverse, and so total. The caps are window depth 25 levels and candidates 1000 for each bit, the defaults of cgt, and conflicts 100 for each query, ten times the 10 of cgt (see Evidence). The candidate cap is not enforced in cgt; it is enforced here because the work of a pass has to follow its input (a cone can be larger than the level bound lets through).
 
 **Simulation filter.** The cone of the `d`, `q` and `r` of the bits of a task (registers cut by cone cost) is one `ConeSim`, built once for each task in parallel. Its patterns are the seeded random patterns of S1 plus the counterexamples of the proofs, so the filter drops a candidate when `c & !r & (q ^ d)` is 1 in any pattern. cgt starts with no pattern; the random start only drops candidates that a proof would refute, so the proved set is the same except where the budget of a query ends. A counterexample is the model of a refuted query on the leaves of the cone; it is added to the patterns of the module and applied to the untried candidates, in lazy chunks, as the equality merge does. A task keeps at most 64 words of counterexamples (64 each); a later one is dropped and the filter only gets weaker, so the memory of a task is bounded by 68 words over the nodes of its cones.
 
@@ -73,6 +73,7 @@ It holds because the node is the constant in the region of `g`. No size test is 
 | Random patterns before the first counterexample | They only drop candidates a proof would refute; the proved set is the same. |
 | Candidate cap enforced, bit skipped over it | Cost follows the cone, and a cap that is not enforced bounds nothing. |
 | Constants are not candidates | A constant hold is a constant register. |
+| 100 conflicts for each query, not 10 | On the sweep it gates more bits on two designs and fewer on none, at area within 0.001 % and 6 % more CPU of the step on `opentitan.earlgrey` (see Evidence). |
 | Candidates stop at nodes with a datapath region tag | A region (arithmetic or array read) keeps its mark for its own proofs and later resynthesis; cgt has none. The frozen nodes of the logic optimisation are a state of its session and the pinned port bits are a record of the stage `lower`; neither has a form on the Bit IR that this step reads, so there is no stop for them. |
 | Level counts an XOR as two | The Bit IR has XOR nodes; levels follow the lowering. |
 | In tasks of whole registers, in parallel | cgt solves partitions one after the other; the partition of cgt is a solver size, and a task cut by the cone sizes of its bits (a register is never split, a module is the least unit) is the unit here, so one flat module also runs in parallel. The sequential run of the choice is one run for each module that has proved conditions. The output is identical at any thread count. |
@@ -235,14 +236,30 @@ S2 adds 35 to 40 % to the CPU of the step and a little area for a few bits, so i
 
 **Large colliding enables (`wally.rv64gc`, `cva6.default`, `ita.default`, `run.self_check=true`).** On `wally.rv64gc` (1038 enable groups, 982 colliding in 9 classes over an 87295-node union cone), resuming `clock_gate` from `opt` (`cargo xtask bench corpus measure` on `siliconcraft` release, S2 off): at 8 threads (load average 7.35 to 8.04), `clock_gate` runs in 5.25 s wall, 30.04 s CPU, 468 MiB max RSS (451 MiB sampled peak), with `share` at 4.89 s wall, 29.71 s CPU (0.76 parallel efficiency, 0.79 s one-thread wall share), `self_check` at 0.008 s, inserting 195 clock gates over 17761 gated bits (`884` solver calls, `0` undecided); at 1 thread (load average 8.04 to 7.81), `clock_gate` runs in 14.44 s wall, 14.50 s CPU, 279 MiB max RSS (`share` 14.09 s wall, 14.23 s CPU), with byte-identical diagnostic and metric output to 8 threads. On `cargo xtask bench corpus synth --buffering off --threads 8`: `cva6.default` (load average 6.07 to 6.23) `clock_gate` runs in 0.42 s wall, 0.35 s CPU, 155 MiB max RSS (`144` gates, `10238` gated bits, `32` solver calls; flow `ok` with 192100 cells, 23336 flops, 1649547 um2), and `ita.default` (load average 5.01 to 5.18) `clock_gate` runs in 0.63 s wall, 0.59 s CPU, 142 MiB max RSS (`141` gates, `29924` gated bits, `13` solver calls; flow `ok` with 349331 cells, 33255 flops, 3873345 um2).
 
+**Sweep of the caps of the hold and cover searches.** `cargo xtask bench corpus pnr --to synth --threads 4 --jobs 1` at sky130 on main at 33f5cf7408 (the later commits of the sweep change docs only), one knob changed at a time from the defaults, load average 3 to 4. Gated bits against the cgt values (`hold_conflicts` 10) and the other defaults (1921 on `ibex.minimal`, 19839 on `cva6.default`, 115850 on `opentitan.earlgrey`), with the CPU of the step:
+
+| Knob (default) | Value | `ibex.minimal` | `cva6.default` | `opentitan.earlgrey` |
+|---|---|---|---|---|
+| `hold_levels` (25) | 10 | 0 | 0 | |
+| | 50 | 0 | 0 (19 % more solver calls) | -33 |
+| `hold_candidates` (1000) | 250 | 0 | -255 | |
+| | 4000 | 0 | -9 (CPU 944 s against 222 s) | +349 (CPU 297 s against 217 s) |
+| `hold_conflicts` (10) | 100 | 0 | +3 | +280 (CPU 230.5 s) |
+| | 1000 | 0 | +3 | |
+| `hold_cover_vars` (16) | 8 | 0 | -674 | |
+| | 12 | 0 | +2 | -594 |
+| `hold_cover_alphas` (4) | 2, 8 | 0 | 0 | |
+| `hold_cover_steps` (4096) | 1024, 16384 | 0 | 0 | |
+
+Area moves by at most 0.009 % at any point. `hold_conflicts` 100 and 1000 both gate more bits on some design and fewer on none (1000 not run on `opentitan.earlgrey`, same result as 100 on `cva6.default`); 100 gates 280 more bits (0.24 %) on `opentitan.earlgrey` with area 0.001 % lower and the CPU of the step 6 % higher (230.5 s against 217 s). 100, the smaller, is the default. `hold_candidates` 4000 gains 0.3 % on `opentitan.earlgrey` for 1.4 times the CPU and loses bits on `cva6.default` at 4.3 times the CPU, and `hold_cover_vars` 8 loses 674 bits on `cva6.default` and 12 loses 594 on `opentitan.earlgrey`, so the other defaults stay. The step takes 222 s of CPU (57 s wall, 268 MiB) on `cva6.default` and 217 s (83 s wall, 748 MiB) on `opentitan.earlgrey`.
+
 **Not measured.**
 
+- The sweep points on `opentitan.earlgrey` left empty in the table (`hold_levels` 10, `hold_candidates` 250, `hold_conflicts` 1000, `hold_cover_vars` 8, `hold_cover_alphas`, `hold_cover_steps`).
 - Area and best period of the flow on the five designs of the corpus (only `ibex.minimal` has power and timing after clock tree synthesis).
 - asap7. The numbers are sky130 only.
 - The budget sweep of `implication_conflicts` and `max_candidates`, so both keep their proposed values.
-- The sweep of `hold_levels`, `hold_candidates` and `hold_conflicts`, so they keep the values of cgt.
 - The power effect of the gates the hold search adds, and the hold search on asap7.
-- The step CPU of the hold search on the large designs of the corpus.
 - `min_width` 8 and 16.
 - The slack of the gate enable paths.
 - Scale against main (the cost of the knob on the other steps of a large flow).
@@ -255,6 +272,7 @@ S2 adds 35 to 40 % to the CPU of the step and a little area for a few bits, so i
 - `min_width` changes when widths 8 and 16, or another design, give a lower power sum than 4.
 - `implication` turns on if a measurement shows that the extra gated bits lower power by more than the 35 to 40 % CPU of the step and the area cost justify; the share of bits it gates (0.04 to 0.1 %) is the number to beat.
 - `implication_conflicts` and `max_candidates` change when the budget sweep shows a design where more conflicts or candidates gate more bits.
+- `hold_levels`, `hold_candidates`, `hold_conflicts` and the `hold_cover_*` caps change when a sweep point gates more bits on some design and fewer on none, at area within the quality bar of synthesis.
 - `constraint_roots` turns off by default if a design loses area or gets a longer run than with the knob off.
 - A parent gate over child gates (see Levels) is built in this step if the replay power of a design with such groups (as in Evidence) is lower with the parent gates than without.
 - Searched gating conditions per register, proved by simulation and SAT, would find conditions the RTL does not write [@hurst-dac2008; @openroad-cgt].

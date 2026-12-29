@@ -452,9 +452,9 @@ sc_api::knobs! {
         /// The most candidate nodes the search tries for one flop bit; a bit over it is skipped
         /// and counted (`nCandMax` of `cgt`, which does not enforce it).
         hold_candidates: i64 = 1000, range(1, 1_000_000), literature("ABC, src/opt/cgt/cgtCore.c, Cgt_SetDefaultParams (nCandMax = 1000), berkeley-abc/abc as read at commit 6c5104934c90eb3cdef9ea063318f7588908a185 of YosysHQ/abc"), experimental, semantic;
-        /// The SAT conflicts the search spends on one candidate (`nConfMax` of `cgt`). A
+        /// The SAT conflicts the search spends on one candidate (`nConfMax` of `cgt`, 10 there). A
         /// candidate that is not decided is dropped and counted.
-        hold_conflicts: i64 = 10, range(1, 1_000_000_000), literature("ABC, src/opt/cgt/cgtCore.c, Cgt_SetDefaultParams (nConfMax = 10), berkeley-abc/abc as read at commit 6c5104934c90eb3cdef9ea063318f7588908a185 of YosysHQ/abc"), experimental, semantic;
+        hold_conflicts: i64 = 100, range(1, 1_000_000_000), measured("ibex.minimal, cva6.default and opentitan.earlgrey synthesis at sky130, one-knob sweep against the cgt value 10 (nConfMax, ABC src/opt/cgt/cgtCore.c), docs/design/frontend-and-synthesis/clock-gating"), experimental, semantic;
         /// The variables a solver of the hold search holds before it is dropped for a new one at
         /// the next flop (`nVarsMin` of `cgt`). A query propagates through every clause that
         /// reads its literals, so a solver that keeps the cones of a whole task costs more for
@@ -470,13 +470,13 @@ sc_api::knobs! {
         hold_cover: bool = true, any, measured("synthesis of cva6.default at sky130, search off against on, docs/design/frontend-and-synthesis/clock-gating"), experimental, semantic;
         /// The most variables of the cut of one bit, with the flop and its synchronous control.
         /// The truth tables of the search have `2^vars` bits; the bound of the ISOP is 16.
-        hold_cover_vars: i64 = 16, range(2, 16), proposed, experimental, semantic;
+        hold_cover_vars: i64 = 16, range(2, 16), measured("ibex.minimal, cva6.default and opentitan.earlgrey synthesis at sky130, one-knob sweep, docs/design/frontend-and-synthesis/clock-gating"), experimental, semantic;
         /// The probability constraints `i / alphas`, `i = 1..alphas`, of the prime selection (the
         /// `alpha_i` of Benini and De Micheli, TCAD 1996, p. 639, a fixed schedule).
-        hold_cover_alphas: i64 = 4, range(1, 64), proposed, experimental, semantic;
+        hold_cover_alphas: i64 = 4, range(1, 64), measured("ibex.minimal and cva6.default synthesis at sky130, one-knob sweep, docs/design/frontend-and-synthesis/clock-gating"), experimental, semantic;
         /// The recursion steps of the branch and bound of one bit and one constraint; at the cap
         /// the best selection so far stands (`SYN1230`).
-        hold_cover_steps: i64 = 4096, range(1, 1_000_000_000), proposed, experimental, semantic;
+        hold_cover_steps: i64 = 4096, range(1, 1_000_000_000), measured("ibex.minimal and cva6.default synthesis at sky130, one-knob sweep, docs/design/frontend-and-synthesis/clock-gating"), experimental, semantic;
         /// End the clock trace at the clock sources of the constraints (the objects of
         /// `create_clock`, the targets of `create_generated_clock`) as well as at module inputs,
         /// so flops clocked from a pad pin, a black-box pin or a generated clock count as traced.
