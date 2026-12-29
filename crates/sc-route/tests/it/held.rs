@@ -17,7 +17,9 @@ use sc_drc::shape::rect;
 use sc_kernel::Job;
 use sc_route::detailed::eco::{EcoResult, Why, route_eco};
 use sc_route::detailed::held::{Held, HeldNet};
-use sc_route::detailed::{DetailedInput, RoutedNet, RoutedVia, RoutedWire, independent_cycles};
+use sc_route::detailed::{
+    DetailedInput, RoutedNet, RoutedVia, RoutedWire, Terminal, independent_cycles,
+};
 
 use crate::detailed::{cheap, input, net, rules_with, store_of, tech, term};
 
@@ -691,4 +693,157 @@ fn a_whole_hold_with_a_detour_on_its_own_layer_beside_it_loses_the_detour() {
     assert!(!holds_wire(out, &jog[1]), "{out:?}");
     assert_eq!(e.report.held_open, Vec::<u32>::new());
     assert_eq!(e.result.loops_left, Vec::<u32>::new());
+}
+
+/// The metal of two nets of `cva6.default` after the first round of the antenna repair, around
+/// the hop whose end via sits on a loop: the layers `met3` and `met4` are `m2` and `m3` here, the
+/// via `M3M4` is the via 1, and the coordinates are moved to the origin of the harness. Every
+/// wire, via, hop and pin of the part that joins the pins is kept as the run held it.
+/// A wire as (layer, a.x, a.y, b.x, b.y) and a via as (x, y), in the coordinates of the run.
+type Wires = [(u8, i32, i32, i32, i32)];
+
+struct Cva6Net {
+    pins: Vec<Terminal>,
+    metal: RoutedNet,
+    held: RoutedNet,
+    /// The wires the loop is made of, which a cut may take.
+    ring: Vec<RoutedWire>,
+}
+
+fn cva6_net(
+    (dx, dy): (i32, i32),
+    wires: &Wires,
+    vias: &[(i32, i32)],
+    pins: &[(u8, i32, i32)],
+    held: (&Wires, &[(i32, i32)]),
+    ring: &Wires,
+) -> Cva6Net {
+    let w = |&(l, ax, ay, bx, by): &(u8, i32, i32, i32, i32)| {
+        wire(l - 2, pt(ax - dx, ay - dy), pt(bx - dx, by - dy))
+    };
+    let v = |&(x, y): &(i32, i32)| via23(pt(x - dx, y - dy));
+    let sorted = |mut r: RoutedNet| {
+        r.wires.sort_unstable();
+        r.vias.sort_unstable();
+        r
+    };
+    Cva6Net {
+        pins: pins
+            .iter()
+            .map(|&(l, x, y)| term(x - dx, y - dy, l - 2))
+            .collect(),
+        metal: sorted(RoutedNet {
+            wires: wires.iter().map(w).collect(),
+            vias: vias.iter().map(v).collect(),
+        }),
+        held: sorted(RoutedNet {
+            wires: held.0.iter().map(w).collect(),
+            vias: held.1.iter().map(v).collect(),
+        }),
+        ring: ring.iter().map(w).collect(),
+    }
+}
+
+/// `sc_hfn79814`: the left `met3` wire reaches the hop over its via at the left end, the hop ends
+/// at a via on the `met4` line that runs down and up, and the loop is that line between two vias
+/// beside a `met3` piece. The `met3` piece is the only metal under the end via of the hop.
+fn sc_hfn79814() -> Cva6Net {
+    cva6_net(
+        (2_173_000, 2_615_000),
+        &[
+            (3, 2_174_420, 2_625_140, 2_186_620, 2_625_140),
+            (3, 2_187_300, 2_624_460, 2_187_300, 2_625_140),
+            (3, 2_187_300, 2_627_180, 2_194_890, 2_627_180),
+            (4, 2_186_620, 2_625_140, 2_187_300, 2_625_140),
+            (4, 2_187_300, 2_616_300, 2_187_300, 2_624_460),
+            (4, 2_187_300, 2_624_460, 2_187_300, 2_625_140),
+            (4, 2_187_300, 2_625_140, 2_187_300, 2_627_180),
+        ],
+        &[
+            (2_186_620, 2_625_140),
+            (2_187_300, 2_624_460),
+            (2_187_300, 2_625_140),
+            (2_187_300, 2_627_180),
+        ],
+        &[
+            (3, 2_174_420, 2_625_140),
+            (4, 2_187_300, 2_616_300),
+            (3, 2_194_890, 2_627_180),
+        ],
+        (
+            &[(4, 2_186_620, 2_625_140, 2_187_300, 2_625_140)],
+            &[(2_186_620, 2_625_140), (2_187_300, 2_625_140)],
+        ),
+        &[(4, 2_187_300, 2_624_460, 2_187_300, 2_625_140)],
+    )
+}
+
+/// `sc_hfn79891`: the loop hangs on the end via of a hop; no pin path uses it.
+fn sc_hfn79891() -> Cva6Net {
+    cva6_net(
+        (1_875_000, 3_733_000),
+        &[
+            (3, 1_876_800, 3_735_580, 1_892_670, 3_735_580),
+            (3, 1_892_900, 3_734_220, 1_892_900, 3_734_900),
+            (3, 1_893_580, 3_734_900, 1_893_580, 3_735_580),
+            (3, 1_893_580, 3_735_580, 1_893_820, 3_735_580),
+            (4, 1_892_670, 3_734_900, 1_892_670, 3_735_580),
+            (4, 1_892_670, 3_734_900, 1_892_900, 3_734_900),
+            (4, 1_892_900, 3_734_220, 1_892_900, 3_734_900),
+            (4, 1_892_900, 3_734_900, 1_893_580, 3_734_900),
+            (4, 1_893_820, 3_735_580, 1_893_820, 3_739_660),
+        ],
+        &[
+            (1_892_670, 3_735_580),
+            (1_892_900, 3_734_220),
+            (1_892_900, 3_734_900),
+            (1_893_580, 3_734_900),
+            (1_893_820, 3_735_580),
+        ],
+        &[(3, 1_876_800, 3_735_580), (4, 1_893_820, 3_739_660)],
+        (
+            &[(4, 1_892_900, 3_734_900, 1_893_580, 3_734_900)],
+            &[(1_892_900, 3_734_900), (1_893_580, 3_734_900)],
+        ),
+        &[(4, 1_892_900, 3_734_220, 1_892_900, 3_734_900)],
+    )
+}
+
+/// The ECO of `n` with its hop held: no loop, no open net, the hop and the metal under its end
+/// via still there.
+fn check_cva6_net(n: &Cva6Net) {
+    let i = DetailedInput {
+        held: Held::new(vec![HeldNet {
+            net: 0,
+            route: n.held.clone(),
+            shapes: Vec::new(),
+        }]),
+        ..input(12, vec![net(0, n.pins.clone())])
+    };
+    let t = tech(|_| {});
+    assert_eq!(
+        independent_cycles(&i, &t, &cheap(8), 0, &n.metal).unwrap(),
+        1
+    );
+    let e = run_eco(&i, std::slice::from_ref(&n.metal));
+    let out = &e.result.routes[0];
+    assert_eq!(e.result.loops_left, Vec::<u32>::new(), "{out:?}");
+    assert_eq!(e.result.opens, Vec::<u32>::new());
+    assert_eq!(e.report.held_open, Vec::<u32>::new());
+    assert_eq!(e.report.held_released, Vec::<(u32, RoutedNet)>::new());
+    assert!(n.held.wires.iter().all(|w| holds_wire(out, w)), "{out:?}");
+    assert!(n.held.vias.iter().all(|v| out.vias.contains(v)), "{out:?}");
+    // The metal under the end via of the hop is the `m2` piece of the loop: it stays, and the
+    // `m3` wire of the loop goes.
+    assert!(n.ring.iter().all(|w| !holds_wire(out, w)), "{out:?}");
+}
+
+#[test]
+fn a_loop_on_the_end_via_of_a_hop_with_a_line_on_the_layer_of_the_hop_loses_that_line() {
+    check_cva6_net(&sc_hfn79814());
+}
+
+#[test]
+fn a_loop_that_hangs_on_the_end_via_of_a_hop_loses_the_wire_on_the_layer_of_the_hop() {
+    check_cva6_net(&sc_hfn79891());
 }

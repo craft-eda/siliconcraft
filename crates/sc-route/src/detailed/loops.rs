@@ -19,6 +19,8 @@
 //!   its nodes, so the pieces that stay are exact and none is shrunk.
 //! - The reference knows no held metal. Here the search steps over the objects of a held hop at
 //!   no cost, so a ring through a hop keeps the hop and loses the piece that bypasses it.
+//!   When that cut would leave a held via bare, the loop is cut one object at a time
+//!   (`ring_cut`): the first object whose removal keeps the pins joined and the hops anchored.
 //!   A hop that lies on a loop and that no path between the pins uses is released as a whole,
 //!   with the metal that hung on it alone (`release_dead`, called when the ECO settles its
 //!   holds); a via of it that other metal needs stays.
@@ -607,8 +609,10 @@ pub(super) fn look(
     // A branch the loop was its way to the pins is cut off with it.
     let all = g.reached(&|_| true);
     let after = g.reached(&|o| !gone[o]);
-    if held.is_some() && (0..n).any(|o| free[o] && all[o] && !after[o]) {
-        return Look::Skipped;
+    if let Some(h) = held
+        && (0..n).any(|o| free[o] && all[o] && !after[o])
+    {
+        return ring_cut(kit, input, &v, h).map_or(Look::Skipped, Look::Cut);
     }
     let drop = |o: usize| gone[o] || (all[o] && !after[o]);
     let route = v.route_of(&|o| !drop(o));
@@ -620,12 +624,58 @@ pub(super) fn look(
         && h.anchored(input, kit, terminals, &v.c)
         && !h.anchored(input, kit, terminals, &route)
     {
-        return Look::Skipped;
+        return ring_cut(kit, input, &v, h).map_or(Look::Skipped, Look::Cut);
     }
     let cycles_after = g.cycles(&|o| !drop(o));
     Look::Cut(Cut {
         route,
         cycles: (before, cycles_after),
+    })
+}
+
+/// The loops of a net with held metal that the search cannot take out without leaving the metal
+/// under a held via bare (the shortest path used the object that the loop cannot do without, and
+/// the rest of the loop is what holds the via up): one object at a time, in object order, the
+/// first whose removal keeps the pins joined by the graph and by the shapes, takes no held metal,
+/// leaves no held hop a stub and lowers the cycles. `None` when no object does.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "the view, its graph and its objects"
+)]
+fn ring_cut(kit: &Kit<'_>, input: &DetailedInput, v: &View<'_>, held: &HeldNet) -> Option<Cut> {
+    let g = &v.g;
+    let n = g.ends.len();
+    let on_cycle = g.on_cycle();
+    let all = g.reached(&|_| true);
+    let before = g.cycles(&|_| true);
+    let mut gone = vec![false; n];
+    let mut cycles = before;
+    while cycles > 0 {
+        let step = (0..n)
+            .filter(|&o| on_cycle[o] && !gone[o] && !v.is_held(o) && !v.is_access(o))
+            .find_map(|o| {
+                let mut trial = gone.clone();
+                trial[o] = true;
+                let after = g.reached(&|x| !trial[x]);
+                let drop = |x: usize| trial[x] || (all[x] && !after[x]);
+                let left = g.cycles(&|x| !drop(x));
+                let route = v.route_of(&|x| !drop(x));
+                let ok = left < cycles
+                    && !(0..n).any(|x| v.is_held(x) && all[x] && !after[x])
+                    && g.pins_joined(&drop)
+                    && connected(kit, input, v.terminals, &route)
+                    && held.anchored(input, kit, v.terminals, &route);
+                ok.then_some((trial, left))
+            });
+        let (trial, left) = step?;
+        gone = trial;
+        cycles = left;
+    }
+    let after = g.reached(&|x| !gone[x]);
+    let route = v.route_of(&|x| !(gone[x] || (all[x] && !after[x])));
+    Some(Cut {
+        route,
+        cycles: (before, cycles),
     })
 }
 

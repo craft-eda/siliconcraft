@@ -303,7 +303,7 @@ fn a_loop_that_a_held_hop_closes_loses_the_piece_that_bypasses_the_hop() {
 }
 
 #[test]
-fn a_cut_that_would_leave_a_held_hop_with_no_way_to_the_pins_is_not_made() {
+fn a_cut_that_would_leave_a_held_hop_bare_is_made_on_another_piece_of_the_loop() {
     // The straight wire joins the pins; a detour of `m1` and `m2` with a hop to `m3` in it
     // closes a loop. Every piece of the detour but the hop is cut by the loop removal, which
     // would leave the hop alone.
@@ -344,10 +344,13 @@ fn a_cut_that_would_leave_a_held_hop_with_no_way_to_the_pins_is_not_made() {
     };
     let held = hop_input(t, Some(hop));
     let kept = without_loops(&held, &tech, &o, 0, &r).unwrap();
-    // The straight piece is the shorter way, so the detour with the hop is what the search
-    // would cut, which leaves the hop with no way to the pins: the loop stays, with the hop in it.
-    assert_eq!(kept, r);
-    assert_eq!(independent_cycles(&held, &tech, &o, 0, &kept).unwrap(), 1);
+    // The straight piece is the shorter way, so the search would cut the detour, which leaves
+    // the hop bare; the loop goes by another piece of it instead, and the hop stays.
+    assert_eq!(independent_cycles(&held, &tech, &o, 0, &kept).unwrap(), 0);
+    assert!(
+        kept.wires.contains(&w(2, (1500, 1700), (1500, 2300))),
+        "{kept:?}"
+    );
 }
 
 #[test]
