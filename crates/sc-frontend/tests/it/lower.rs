@@ -22,7 +22,7 @@ use sc_frontend::lower::{LowerOptions, lower};
 use sc_word::{VerifyOptions, print, verify};
 
 /// The recorded cases: the files of `tests/exchange`, which `cargo xtask frontend record` writes.
-const RECORDED: [&str; 222] = [
+const RECORDED: [&str; 223] = [
     "array_names_2d",
     "array_names_asc",
     "array_names_desc",
@@ -34,6 +34,7 @@ const RECORDED: [&str; 222] = [
     "array_reg_file",
     "array_reg_flat_read",
     "array_reg_part",
+    "array_reg_ports",
     "array_reg_sync",
     "arrays",
     "case_full_four_state",
@@ -637,6 +638,33 @@ fn a_register_file_is_one_register_of_array_type_that_holds_as_itself() {
         "the read does not go to the register\n{text}"
     );
     assert_no_casts(&text);
+}
+
+/// Two `always` procedures that write one memory at the same edge: the second reads the memory
+/// from before the edge, not the nonblocking write of the first, and its write is the outer one,
+/// so it wins where both write one element.
+#[test]
+fn merged_memory_procedures_read_the_register_and_the_later_one_wins() {
+    let (text, q, data) = the_array_register("array_reg_ports", "!array<4 x i8>");
+    let inject = |id: &str| -> Vec<String> {
+        let d = defn(&text, id);
+        let args = d
+            .strip_prefix("array_inject ")
+            .unwrap_or_else(|| panic!("{id} is `{d}`, not an array_inject\n{text}"));
+        args.split(", ").map(str::to_owned).collect()
+    };
+    let later = inject(&data);
+    let read = defn(&text, &later[2]);
+    assert!(
+        read.starts_with(&format!("array_get {q}, ")),
+        "the second procedure reads `{read}`, not the register\n{text}"
+    );
+    let first = inject(&later[0]);
+    assert_eq!(first[0], q, "{text}");
+    assert!(
+        text.contains(&format!("{} = input \"x\" ", first[2])),
+        "the inner write is not the one of the first procedure\n{text}"
+    );
 }
 
 /// An asynchronous reset of the whole array is an array constant, and the hold is the register.

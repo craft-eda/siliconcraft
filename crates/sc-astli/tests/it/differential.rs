@@ -18,6 +18,10 @@ use crate::sim::compare;
 /// exchange refuses is not in it: there is nothing to compare with.
 const EXPECTED: &[(&str, &str)] = &[
     (
+        "array_reg_ports",
+        "unsupported-construct: astli does not lower a memory that another process writes too to hardware",
+    ),
+    (
         "case_xz_selector",
         "unsupported-construct: astli does not lower a `z` to hardware",
     ),

@@ -718,8 +718,20 @@ impl<'e> Exec<'e> {
     /// # Errors
     /// The first error of the statements.
     pub(crate) fn run(&mut self, cx: &mut Cx<'_>, body: u32) -> R<()> {
-        self.tasks.push(Task::Stmt(body));
-        self.drain(cx)?;
+        self.run_merged(cx, body, &[])
+    }
+
+    /// Runs statement `body` and then each of `merged`, the bodies of other procedures at the same
+    /// clock edge, and applies the nonblocking assignments of all of them after the last one: no
+    /// body reads what another one writes with them.
+    ///
+    /// # Errors
+    /// The first error of the statements.
+    pub(crate) fn run_merged(&mut self, cx: &mut Cx<'_>, body: u32, merged: &[u32]) -> R<()> {
+        for &b in std::iter::once(&body).chain(merged) {
+            self.tasks.push(Task::Stmt(b));
+            self.drain(cx)?;
+        }
         self.apply_nba(cx)
     }
 

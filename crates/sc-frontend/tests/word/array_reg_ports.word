@@ -1,0 +1,17 @@
+sc.word 1
+module "array_reg_ports" {
+  %0 = input "clk" : i1 loc "array_reg_ports.sv" 323..326
+  %1 = input "a" : i2 loc "array_reg_ports.sv" 351..352
+  %2 = input "b" : i2 loc "array_reg_ports.sv" 377..378
+  %3 = input "x" : i8 loc "array_reg_ports.sv" 403..404
+  %4 = zext %2 : i34 loc "array_reg_ports.sv" 553..559
+  %5 = array_get %12, %4 : i8 loc "array_reg_ports.sv" 553..559
+  %6 = zext %1 : i34 loc "array_reg_ports.sv" 484..490
+  %7 = array_inject %12, %6, %3 : !array<4 x i8> loc "array_reg_ports.sv" 484..495
+  %8 = zext %1 : i34 loc "array_reg_ports.sv" 531..537
+  %9 = array_get %12, %8 : i8 loc "array_reg_ports.sv" 531..537
+  %10 = zext %2 : i34 loc "array_reg_ports.sv" 521..527
+  %11 = array_inject %7, %10, %9 : !array<4 x i8> loc "array_reg_ports.sv" 521..537
+  %12 = reg "mem[0:3][7:0]" %0, %11 : !array<4 x i8> loc "array_reg_ports.sv" 462..496
+  output "q" %5 loc "array_reg_ports.sv" 429..430
+}

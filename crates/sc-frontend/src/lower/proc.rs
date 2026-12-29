@@ -1780,10 +1780,7 @@ fn ff(
         Some(o) => {
             let mut ex = Exec::new(&mut *d, layouts, limit, false);
             ex.clocked = true;
-            ex.run(cx, o)?;
-            for &body in merged_bodies {
-                ex.run(cx, body)?;
-            }
+            ex.run_merged(cx, o, merged_bodies)?;
             let done = ex.finish();
             cx.fold.peak_run(done.iters, done.calls);
             undefined_reads(cx, &done.undef);
