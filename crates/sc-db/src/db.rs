@@ -160,32 +160,40 @@ impl NameIndex {
     fn find(&self, names: &Column<Arc<str>>, s: &str) -> Option<NameId> {
         let h = self.hasher.hash_one(s);
         self.table
-            .find(h, |id| &**names.get(id.raw()) == s)
+            .find(h, |id| name_at(names, id.raw()) == s)
             .copied()
     }
 
     /// Adds `id`, which `names` holds and the table does not.
     fn insert(&mut self, names: &Column<Arc<str>>, id: NameId) {
         let hasher = &self.hasher;
-        let h = hasher.hash_one(&**names.get(id.raw()));
+        let h = hasher.hash_one(name_at(names, id.raw()));
         self.table
-            .insert_unique(h, id, |x| hasher.hash_one(&**names.get(x.raw())));
+            .insert_unique(h, id, |x| hasher.hash_one(name_at(names, x.raw())));
     }
 
     /// Adds every name of `names` to an empty index; `Err` with the row of the first name
     /// that appears twice.
     fn fill(&mut self, names: &Column<Arc<str>>) -> Result<(), u32> {
         self.table.reserve(names.len() as usize, |x| {
-            self.hasher.hash_one(&**names.get(x.raw()))
+            self.hasher.hash_one(name_at(names, x.raw()))
         });
-        for (i, n) in names.iter().enumerate() {
-            let row = u32::try_from(i).unwrap_or(u32::MAX);
-            if self.find(names, n).is_some() {
+        for row in 0..names.len() {
+            if self.find(names, name_at(names, row)).is_some() {
                 return Err(row);
             }
             self.insert(names, NameId::new(row));
         }
         Ok(())
+    }
+}
+
+/// Name `k`, read from where it is stored when its chunk was not read, so that indexing the
+/// names of an open checkpoint keeps none of them in memory.
+fn name_at(names: &Column<Arc<str>>, k: u32) -> &str {
+    match names.peek(k).map(std::str::from_utf8) {
+        Some(Ok(s)) => s,
+        _ => names.get(k),
     }
 }
 

@@ -1,6 +1,6 @@
 //! A chunked copy-on-write column.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use thiserror::Error;
 
@@ -50,7 +50,119 @@ pub fn unit_parts(unit: u32) -> (u16, usize) {
     )
 }
 
-type Chunk<T> = Arc<Vec<T>>;
+/// Where the rows of the chunks of a column come from when they are not in memory: an open
+/// checkpoint, or a file a reader spills a large table to. The rows of a chunk are read the
+/// first time they are used and kept from then on.
+pub trait ChunkSource<T>: Send + Sync {
+    /// The rows of chunk `i`.
+    fn rows(&self, i: usize) -> Vec<T>;
+
+    /// The bytes of chunk `i` as the checkpoint section `section` stores them, when this
+    /// source reads that section: a checkpoint written from a chunk that was never read copies
+    /// them.
+    fn bytes(&self, i: usize, section: &str) -> Option<Vec<u8>>;
+
+    /// The stored bytes of row `row` of chunk `i`, when the source can give them without
+    /// reading the chunk.
+    fn peek(&self, i: usize, row: usize) -> Option<&[u8]> {
+        let _ = (i, row);
+        None
+    }
+}
+
+/// The rows of one chunk: in memory, or read from a [`ChunkSource`] the first time they are
+/// used. It reads as the vector of its rows.
+pub struct Rows<T> {
+    rows: OnceLock<Vec<T>>,
+    source: Option<(Arc<dyn ChunkSource<T>>, usize)>,
+}
+
+impl<T> Rows<T> {
+    /// Rows in memory.
+    #[must_use]
+    pub fn new(rows: Vec<T>) -> Self {
+        Self {
+            rows: OnceLock::from(rows),
+            source: None,
+        }
+    }
+
+    /// Chunk `i` of `source`, read when it is first used.
+    #[must_use]
+    pub fn lazy(source: Arc<dyn ChunkSource<T>>, i: usize) -> Self {
+        Self {
+            rows: OnceLock::new(),
+            source: Some((source, i)),
+        }
+    }
+
+    fn rows(&self) -> &Vec<T> {
+        self.rows.get_or_init(|| match &self.source {
+            Some((s, i)) => s.rows(*i),
+            None => Vec::new(),
+        })
+    }
+
+    /// The stored bytes of row `row`, when the chunk was never read.
+    fn peek(&self, row: usize) -> Option<&[u8]> {
+        if self.rows.get().is_some() {
+            return None;
+        }
+        let (s, i) = self.source.as_ref()?;
+        s.peek(*i, row)
+    }
+
+    /// The stored bytes of the chunk for `section`, when it was never read.
+    fn bytes(&self, section: &str) -> Option<Vec<u8>> {
+        if self.rows.get().is_some() {
+            return None;
+        }
+        let (s, i) = self.source.as_ref()?;
+        s.bytes(*i, section)
+    }
+}
+
+impl<T: Clone> Clone for Rows<T> {
+    fn clone(&self) -> Self {
+        match self.rows.get() {
+            Some(rows) => Self::new(rows.clone()),
+            None => Self {
+                rows: OnceLock::new(),
+                source: self.source.clone(),
+            },
+        }
+    }
+}
+
+impl<T: std::fmt::Debug> std::fmt::Debug for Rows<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.rows.get() {
+            Some(rows) => rows.fmt(f),
+            None => f.write_str("[not read]"),
+        }
+    }
+}
+
+impl<T> std::ops::Deref for Rows<T> {
+    type Target = Vec<T>;
+
+    fn deref(&self) -> &Vec<T> {
+        self.rows()
+    }
+}
+
+impl<T> std::ops::DerefMut for Rows<T> {
+    fn deref_mut(&mut self) -> &mut Vec<T> {
+        self.rows();
+        self.source = None;
+        match self.rows.get_mut() {
+            Some(rows) => rows,
+            None => unreachable!("the rows were read just above"),
+        }
+    }
+}
+
+type Chunk<T> = Arc<Rows<T>>;
 type Node<T> = Arc<Vec<Chunk<T>>>;
 
 /// The least spare rows of the copy of a shared chunk that is appended to
@@ -124,7 +236,7 @@ impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Column<T, CHUNK, FANOUT>
                 top.push(Arc::new(Vec::new()));
             }
             if let Some(node) = top.last_mut() {
-                Arc::make_mut(node).push(Arc::new(Vec::new()));
+                Arc::make_mut(node).push(Arc::new(Rows::new(Vec::new())));
             }
         }
         if let Some(node) = top.last_mut()
@@ -148,9 +260,9 @@ impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Column<T, CHUNK, FANOUT>
             let room = (len / 16).max(APPEND_ROOM).min(CHUNK.saturating_sub(len));
             let mut copy = Vec::with_capacity(len + room);
             copy.extend_from_slice(chunk);
-            *chunk = Arc::new(copy);
+            *chunk = Arc::new(Rows::new(copy));
         }
-        Arc::make_mut(chunk)
+        Arc::<Rows<T>>::make_mut(chunk)
     }
 
     /// Builds a column from whole chunks.
@@ -184,7 +296,7 @@ impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Column<T, CHUNK, FANOUT>
             if node.len() == FANOUT {
                 top.push(Arc::new(std::mem::take(&mut node)));
             }
-            node.push(Arc::new(c));
+            node.push(Arc::new(Rows::new(c)));
         }
         if !node.is_empty() {
             top.push(Arc::new(node));
@@ -193,6 +305,58 @@ impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Column<T, CHUNK, FANOUT>
             top: Arc::new(top),
             len,
         })
+    }
+
+    /// A column of `len` rows whose chunks `source` reads when they are first used.
+    #[must_use]
+    pub fn lazy(len: u32, source: &Arc<dyn ChunkSource<T>>) -> Self {
+        let n = (len as usize).div_ceil(CHUNK);
+        let mut top: Vec<Node<T>> = Vec::with_capacity(n.div_ceil(FANOUT));
+        let mut node: Vec<Chunk<T>> = Vec::new();
+        for i in 0..n {
+            if node.len() == FANOUT {
+                top.push(Arc::new(std::mem::take(&mut node)));
+            }
+            node.push(Arc::new(Rows::lazy(Arc::clone(source), i)));
+        }
+        if !node.is_empty() {
+            top.push(Arc::new(node));
+        }
+        Self {
+            top: Arc::new(top),
+            len,
+        }
+    }
+
+    /// The bytes of chunk `i` as the checkpoint section `section` stores them, when the chunk
+    /// was read from such a section and has not been read since: writing them again needs no
+    /// rows in memory.
+    #[must_use]
+    pub fn chunk_bytes(&self, i: usize, section: &str) -> Option<Vec<u8>> {
+        if i >= self.chunk_count() {
+            return None;
+        }
+        self.top[i / FANOUT][i % FANOUT].bytes(section)
+    }
+
+    /// The stored bytes of `row` when its chunk was read lazily and has not been read yet.
+    #[must_use]
+    pub fn peek(&self, row: u32) -> Option<&[u8]> {
+        if row >= self.len {
+            return None;
+        }
+        let i = row as usize / CHUNK;
+        self.top[i / FANOUT][i % FANOUT].peek(row as usize % CHUNK)
+    }
+
+    /// How many chunks hold their rows in memory.
+    #[cfg(test)]
+    pub(crate) fn chunks_in_memory(&self) -> usize {
+        self.top
+            .iter()
+            .flat_map(|n| n.iter())
+            .filter(|c| c.rows.get().is_some())
+            .count()
     }
 
     /// Returns the value at `row`.
@@ -244,7 +408,7 @@ impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Column<T, CHUNK, FANOUT>
             assert!(i < n, "chunk {i} out of range ({n} chunks)");
             let node = &mut top[i / FANOUT];
             let chunk = &mut Arc::make_mut(node)[i % FANOUT];
-            let rows: &mut Vec<T> = Arc::make_mut(chunk);
+            let rows: &mut Vec<T> = Arc::<Rows<T>>::make_mut(chunk);
             f(i, rows.as_mut_slice());
         }
     }
@@ -321,7 +485,7 @@ impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Column<T, CHUNK, FANOUT>
                 if let Some(node) = top.last_mut() {
                     let mut c = Vec::with_capacity(CHUNK.min(1 << 16));
                     c.push(v);
-                    Arc::make_mut(node).push(Arc::new(c));
+                    Arc::make_mut(node).push(Arc::new(Rows::new(c)));
                 }
                 len = Self::next_len(len);
                 continue;
@@ -378,8 +542,8 @@ impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Column<T, CHUNK, FANOUT>
     pub(crate) fn replace_chunk(
         &mut self,
         i: usize,
-        data: Arc<Vec<T>>,
-    ) -> Result<Arc<Vec<T>>, ColumnError> {
+        data: Chunk<T>,
+    ) -> Result<Chunk<T>, ColumnError> {
         if i >= self.chunk_count() {
             return Err(ColumnError::ChunkOutOfRange { index: i });
         }
@@ -732,19 +896,20 @@ mod tests {
         for i in 0..6u32 {
             c.push(i);
         }
-        let old = c.replace_chunk(0, Arc::new(vec![9, 9, 9, 9])).unwrap();
-        assert_eq!(*old, vec![0, 1, 2, 3]);
+        let rows = |v: Vec<u32>| Arc::new(Rows::new(v));
+        let old = c.replace_chunk(0, rows(vec![9, 9, 9, 9])).unwrap();
+        assert_eq!(**old, vec![0, 1, 2, 3]);
         assert_eq!(*c.get(2), 9);
         assert_eq!(
-            c.replace_chunk(0, Arc::new(vec![1])),
-            Err(ColumnError::ChunkLength {
+            c.replace_chunk(0, rows(vec![1])).err(),
+            Some(ColumnError::ChunkLength {
                 expected: 4,
                 got: 1
             })
         );
         assert_eq!(
-            c.replace_chunk(5, Arc::new(vec![])),
-            Err(ColumnError::ChunkOutOfRange { index: 5 })
+            c.replace_chunk(5, rows(vec![])).err(),
+            Some(ColumnError::ChunkOutOfRange { index: 5 })
         );
     }
 

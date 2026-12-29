@@ -1,6 +1,7 @@
 //! The checkpoint sections: one per column, plus the name store.
 
 use std::collections::BTreeMap;
+use std::marker::PhantomData;
 use std::sync::Arc;
 
 use bytemuck::Pod;
@@ -16,7 +17,7 @@ use sc_core::scope::ScopeState;
 use super::error::CheckpointError;
 use super::format::{CHUNK_ROWS, ElemKind};
 use super::reader::Reader;
-use crate::column::Column;
+use crate::column::{ChunkSource, Column};
 use crate::constraints::Constraints;
 use crate::corners::{Corner, match_cells};
 use crate::design::Design;
@@ -1193,7 +1194,9 @@ fn col<'a, T: Clone + 'a>(
         kind,
         rows: u64::from(c.len()),
         chunk: Box::new(move |i| {
-            if i < c.chunk_count() {
+            if let Some(bytes) = c.chunk_bytes(i, name) {
+                bytes
+            } else if i < c.chunk_count() {
                 enc(c.chunk(i))
             } else {
                 Vec::new()
@@ -1762,7 +1765,7 @@ fn load_dp_arith(r: &Reader, t: &mut DpRegionTable) -> Result<(), CheckpointErro
     let tag = load(r, "dp_ports.role_tag", Some::<u32>)?;
     let idx = load(r, "dp_ports.role_index", Some::<u32>)?;
     let net = load(r, "dp_ports.net", Some::<u32>)?;
-    let inv = load(r, "dp_ports.inverted", |v: u32| (v <= 1).then_some(v))?;
+    let inv = load(r, "dp_ports.inverted", move |v: u32| (v <= 1).then_some(v))?;
     let n = t.name.len();
     table_len(&[
         ("dp_regions.name", n),
@@ -1895,7 +1898,7 @@ fn string_sections<'a>(
             off_starts.push(total);
         }
         if k < len {
-            let l = names.get(k).len() as u64;
+            let l = text(names, k).len() as u64;
             let end = total.checked_add(l).ok_or_else(too_big)?;
             while (byte_starts.len() as u64) * (CHUNK as u64) < end {
                 let at = (byte_starts.len() as u64) * (CHUNK as u64) - total;
@@ -1921,7 +1924,7 @@ fn string_sections<'a>(
                 if let Ok(k) = u32::try_from(k)
                     && k < len
                 {
-                    run += names.get(k).len() as u64;
+                    run += text(names, k).len() as u64;
                 }
             }
             out
@@ -1937,7 +1940,7 @@ fn string_sections<'a>(
             };
             let mut out = Vec::with_capacity(CHUNK);
             while out.len() < CHUNK && k < len {
-                let rest = &names.get(k).as_bytes()[skip..];
+                let rest = &text(names, k)[skip..];
                 let take = rest.len().min(CHUNK - out.len());
                 out.extend_from_slice(&rest[..take]);
                 k += 1;
@@ -1947,6 +1950,11 @@ fn string_sections<'a>(
         }),
     };
     Ok((offsets, bytes))
+}
+
+/// The bytes of string `k`, read from where they are stored when the chunk was not read.
+fn text(names: &Column<Arc<str>>, k: u32) -> &[u8] {
+    names.peek(k).unwrap_or_else(|| names.get(k).as_bytes())
 }
 
 /// A string pool is `<p>.offsets` plus `<p>.bytes` with the same prefix `<p>`, so the row
@@ -2029,7 +2037,35 @@ fn check_sections(
 
 /// Reads a whole column of `P` elements, converting each one. `None` from `f` means the
 /// value is not allowed.
-pub(crate) fn load<P: Pod, T: Clone>(
+pub(crate) fn load<P: Pod, T, F>(
+    r: &Reader,
+    section: &str,
+    f: F,
+) -> Result<Column<T>, CheckpointError>
+where
+    T: Clone + Send + Sync + 'static,
+    F: Fn(P) -> Option<T> + Send + Sync + 'static,
+{
+    let n = u32::try_from(r.chunk_count(section)?).map_err(|_| bad(section, "is too long"))?;
+    for i in 0..n {
+        if !r.chunk_as::<P>(section, i)?.iter().all(|&p| f(p).is_some()) {
+            return Err(bad(section, "has a value that is not allowed"));
+        }
+    }
+    r.release(section);
+    let len = u32::try_from(r.rows(section)?).map_err(|_| bad(section, "is too long"))?;
+    let source: Arc<dyn ChunkSource<T>> = Arc::new(SectionRows {
+        r: r.clone(),
+        section: section.to_owned(),
+        f,
+        p: PhantomData,
+    });
+    Ok(Column::lazy(len, &source))
+}
+
+/// Reads a section into memory at once, for columns whose types cannot be shared between
+/// threads.
+pub(crate) fn load_now<P: Pod, T: Clone>(
     r: &Reader,
     section: &str,
     f: impl Fn(P) -> Option<T>,
@@ -2046,6 +2082,48 @@ pub(crate) fn load<P: Pod, T: Clone>(
     }
     r.release(section);
     Column::from_chunks(chunks).map_err(|_| bad(section, "has chunks of the wrong length"))
+}
+
+/// The rows of a checkpoint section, read a chunk at a time when a lazily read column first
+/// uses them. The values were checked when the column was opened.
+struct SectionRows<P, F> {
+    r: Reader,
+    section: String,
+    f: F,
+    p: PhantomData<fn() -> P>,
+}
+
+impl<P: Pod, T, F> ChunkSource<T> for SectionRows<P, F>
+where
+    F: Fn(P) -> Option<T> + Send + Sync,
+{
+    #[allow(
+        clippy::expect_used,
+        reason = "the chunk was verified and its values checked when the column was opened, \
+                  and the mapped file cannot change"
+    )]
+    fn rows(&self, i: usize) -> Vec<T> {
+        let at = u32::try_from(i).expect("a column has fewer than 2^32 chunks");
+        let raw = self
+            .r
+            .chunk_as::<P>(&self.section, at)
+            .expect("the chunk was verified when the column was opened");
+        let rows = raw
+            .iter()
+            .map(|&p| (self.f)(p).expect("the values were checked when the column was opened"))
+            .collect();
+        self.r.release_chunk(&self.section, i);
+        rows
+    }
+
+    fn bytes(&self, i: usize, section: &str) -> Option<Vec<u8>> {
+        if section != self.section {
+            return None;
+        }
+        let bytes = self.r.chunk(section, u32::try_from(i).ok()?).ok()?.to_vec();
+        self.r.release_chunk(section, i);
+        Some(bytes)
+    }
 }
 
 fn flag(v: u8) -> Option<bool> {
@@ -2076,51 +2154,114 @@ fn load_names(r: &Reader) -> Result<Column<Arc<str>>, CheckpointError> {
     load_strings(r, "names.offsets", "names.bytes")
 }
 
-/// Reads a string pool: an offsets section and a bytes section.
+/// Reads a string pool: an offsets section and a bytes section. The strings are checked now
+/// and read when they are first used.
 pub(crate) fn load_strings(
     r: &Reader,
     offsets_name: &str,
     bytes_name: &str,
 ) -> Result<Column<Arc<str>>, CheckpointError> {
-    check_pool_names(offsets_name, bytes_name)?;
-    let count = u32::try_from(r.chunk_count(offsets_name)?)
-        .map_err(|_| bad(offsets_name, "is too long"))?;
-    let mut offsets: Vec<u64> = Vec::new();
-    for i in 0..count {
-        offsets.extend_from_slice(r.chunk_as::<u64>(offsets_name, i)?);
-    }
-    let count =
-        u32::try_from(r.chunk_count(bytes_name)?).map_err(|_| bad(bytes_name, "is too long"))?;
-    let mut text: Vec<u8> = Vec::new();
-    for i in 0..count {
-        text.extend_from_slice(r.chunk(bytes_name, i)?);
-    }
-    r.release(offsets_name);
-    r.release(bytes_name);
-    if offsets.first() != Some(&0) {
-        return Err(bad(offsets_name, "does not start at 0"));
-    }
-    if offsets.last() != Some(&(text.len() as u64)) {
-        return Err(bad(offsets_name, "does not end at the byte count"));
-    }
-    if offsets.windows(2).any(|w| w[0] > w[1]) {
-        return Err(bad(offsets_name, "decreases"));
-    }
-    let to_usize = |n: u64| usize::try_from(n).map_err(|_| bad(offsets_name, "is too large"));
-    let mut chunks: Vec<Vec<Arc<str>>> = Vec::new();
-    for w in offsets.windows(2) {
-        if chunks.last().is_none_or(|c| c.len() == CHUNK) {
-            chunks.push(Vec::with_capacity(CHUNK.min(offsets.len())));
+    let pool = Pool::open(r, offsets_name, bytes_name)?;
+    let len = pool.len;
+    let source: Arc<dyn ChunkSource<Arc<str>>> = Arc::new(pool);
+    Ok(Column::lazy(len, &source))
+}
+
+/// A string pool of an open checkpoint, checked: an offsets section and a bytes section.
+pub(crate) struct Pool {
+    r: Reader,
+    offsets: String,
+    bytes: String,
+    len: u32,
+}
+
+impl Pool {
+    /// Opens and checks the pool.
+    pub(crate) fn open(
+        r: &Reader,
+        offsets_name: &str,
+        bytes_name: &str,
+    ) -> Result<Pool, CheckpointError> {
+        check_pool_names(offsets_name, bytes_name)?;
+        let count = u32::try_from(r.chunk_count(offsets_name)?)
+            .map_err(|_| bad(offsets_name, "is too long"))?;
+        let total = r.rows(bytes_name)?;
+        let text = r.span(bytes_name, 0, total)?;
+        let (mut first, mut last, mut decreases) = (None, None, false);
+        for i in 0..count {
+            for &o in r.chunk_as::<u64>(offsets_name, i)? {
+                decreases |= last.is_some_and(|l| o < l);
+                first.get_or_insert(o);
+                last = Some(o);
+            }
         }
-        let raw = text
-            .get(to_usize(w[0])?..to_usize(w[1])?)
-            .ok_or_else(|| bad(offsets_name, &format!("points outside {bytes_name}")))?;
-        let s = std::str::from_utf8(raw).map_err(|_| bad(bytes_name, "is not UTF-8"))?;
-        if let Some(c) = chunks.last_mut() {
-            c.push(Arc::from(s));
+        if first != Some(0) {
+            return Err(bad(offsets_name, "does not start at 0"));
         }
+        if last != Some(total) {
+            return Err(bad(offsets_name, "does not end at the byte count"));
+        }
+        if decreases {
+            return Err(bad(offsets_name, "decreases"));
+        }
+        // Every string is text when the whole is and each offset is at a character boundary.
+        let text = std::str::from_utf8(text).map_err(|_| bad(bytes_name, "is not UTF-8"))?;
+        for i in 0..count {
+            for &o in r.chunk_as::<u64>(offsets_name, i)? {
+                let at = usize::try_from(o).map_err(|_| bad(offsets_name, "is too large"))?;
+                if !text.is_char_boundary(at) {
+                    return Err(bad(bytes_name, "is not UTF-8"));
+                }
+            }
+        }
+        r.release(offsets_name);
+        r.release(bytes_name);
+        let rows = r.rows(offsets_name)?.saturating_sub(1);
+        Ok(Pool {
+            r: r.clone(),
+            offsets: offsets_name.to_owned(),
+            bytes: bytes_name.to_owned(),
+            len: u32::try_from(rows).map_err(|_| bad(offsets_name, "is too long"))?,
+        })
     }
-    Column::from_chunks(chunks).map_err(|_| bad(offsets_name, "is too long"))
+
+    /// String `k`, as stored.
+    #[allow(
+        clippy::expect_used,
+        reason = "the pool was checked when it was opened, and the mapped file cannot change"
+    )]
+    pub(crate) fn get(&self, k: u32) -> &str {
+        let at = |k: u32| {
+            let rows = CHUNK_ROWS;
+            let chunk = self
+                .r
+                .chunk_as::<u64>(&self.offsets, k / rows)
+                .expect("the offsets were checked when the pool was opened");
+            chunk[(k % rows) as usize]
+        };
+        let text = self
+            .r
+            .span(&self.bytes, at(k), at(k + 1))
+            .expect("the bytes were checked when the pool was opened");
+        std::str::from_utf8(text).expect("the strings were checked when the pool was opened")
+    }
+}
+
+impl ChunkSource<Arc<str>> for Pool {
+    fn rows(&self, i: usize) -> Vec<Arc<str>> {
+        let first = u32::try_from(i * CHUNK).unwrap_or(u32::MAX).min(self.len);
+        let last = first.saturating_add(CHUNK_ROWS).min(self.len);
+        (first..last).map(|k| Arc::from(self.get(k))).collect()
+    }
+
+    fn bytes(&self, _: usize, _: &str) -> Option<Vec<u8>> {
+        None
+    }
+
+    fn peek(&self, i: usize, row: usize) -> Option<&[u8]> {
+        let k = u32::try_from(i * CHUNK + row).ok()?;
+        (k < self.len).then(|| self.get(k).as_bytes())
+    }
 }
 
 /// Each high-water mark must reach the row count of its table.
@@ -2171,13 +2312,13 @@ fn load_scenarios(
         return Ok(Vec::new());
     }
     let nn = names.len();
-    let id = |section: &str| load(r, section, |v: u32| below(v, nn));
+    let id = |section: &str| load(r, section, move |v: u32| below(v, nn));
     let (name, corner, mode) = (
         id("scenario.name")?,
         id("scenario.corner")?,
         id("scenario.mode")?,
     );
-    let checks = load(r, "scenario.checks", |v: u8| {
+    let checks = load(r, "scenario.checks", move |v: u8| {
         (1..=3).contains(&v).then_some(v)
     })?;
     if name.is_empty() {
@@ -2280,7 +2421,7 @@ fn load_corners(
         return Ok(out);
     }
     let nn = names.len();
-    let id = |section: &str| load(r, section, |v: u32| below(v, nn));
+    let id = |section: &str| load(r, section, move |v: u32| below(v, nn));
     let (cn, rc, paths) = (id("corner.name")?, id("corner.rc")?, id("corner.path")?);
     let counts = load(r, "corner.lib_count", Some::<u32>)?;
     let digests = load(r, "corner.digest", Some::<u8>)?;
@@ -2340,7 +2481,7 @@ fn load_corners(
 /// [`CheckpointError::Library`]. Paths are opened as recorded.
 fn load_libs(r: &Reader, names: &Column<Arc<str>>) -> Result<Option<Arc<LibSet>>, CheckpointError> {
     let nn = names.len();
-    let id = |section: &str| load(r, section, |v: u32| below(v, nn));
+    let id = |section: &str| load(r, section, move |v: u32| below(v, nn));
     let corner = id("libset.corner")?;
     let paths = id("libset.path")?;
     let digests = load(r, "libset.digest", Some::<u8>)?;
@@ -2394,15 +2535,15 @@ fn load_logic(r: &Reader, size: Sizes) -> Result<Logic, CheckpointError> {
         nets: nl,
         ..
     } = size;
-    let id = |section: &str| load(r, section, |v: u32| below(v, nn).map(NameId::new));
+    let id = |section: &str| load(r, section, move |v: u32| below(v, nn).map(NameId::new));
     let alive = |section: &str| load(r, section, flag);
-    let module = |section: &str| load(r, section, |v: u32| below(v, ml).map(ModuleId::new));
+    let module = |section: &str| load(r, section, move |v: u32| below(v, ml).map(ModuleId::new));
     let ports = PortTable {
         module: module("ports.module")?,
         name: id("ports.name")?,
         bit: load(r, "ports.bit", Some::<i32>)?,
         dir: load(r, "ports.dir", dir_from_code)?,
-        net: load(r, "ports.net", |v: u32| match v {
+        net: load(r, "ports.net", move |v: u32| match v {
             u32::MAX => Some(v),
             v => below(v, nl),
         })?,
@@ -2432,7 +2573,7 @@ fn load_logic(r: &Reader, size: Sizes) -> Result<Logic, CheckpointError> {
         ("buses.kind", buses.kind.len()),
         ("buses.alive", buses.alive.len()),
     ])?;
-    let top = load(r, "design.top", |v: u32| match v {
+    let top = load(r, "design.top", move |v: u32| match v {
         u32::MAX => Some(None),
         v => below(v, ml).map(|m| Some(ModuleId::new(m))),
     })?;
@@ -2449,19 +2590,19 @@ fn load_logic(r: &Reader, size: Sizes) -> Result<Logic, CheckpointError> {
 /// Reads the scopes sections. The range of each value is checked here; the tree (parents, names,
 /// paths) is checked by [`check_scope_refs`] once the name text is at hand.
 fn load_scopes(r: &Reader, nn: u32, ml: u32) -> Result<ScopeTable, CheckpointError> {
-    let id = |section: &str| load(r, section, |v: u32| below(v, nn).map(NameId::new));
+    let id = |section: &str| load(r, section, move |v: u32| below(v, nn).map(NameId::new));
     let name = id("scopes.name")?;
     let n = name.len();
     let t = ScopeTable {
         name,
         path: id("scopes.path")?,
-        owner: load(r, "scopes.owner", |v: u32| {
+        owner: load(r, "scopes.owner", move |v: u32| {
             (v < ml || v == u32::MAX).then(|| ModuleId::new(v))
         })?,
-        parent: load(r, "scopes.parent", |v: u32| Some(ScopeId::new(v)))?,
+        parent: load(r, "scopes.parent", move |v: u32| Some(ScopeId::new(v)))?,
         module: id("scopes.module")?,
         def: id("scopes.def")?,
-        state: load(r, "scopes.state", |v: u8| match v {
+        state: load(r, "scopes.state", move |v: u8| match v {
             0 => Some(ScopeState::Dissolved),
             1 => Some(ScopeState::Kept),
             _ => None,
@@ -2572,13 +2713,13 @@ fn load_insts(r: &Reader, size: Sizes) -> Result<(InstTable, u32), CheckpointErr
         scopes: sl,
         ..
     } = size;
-    let id = |section: &str| load(r, section, |v: u32| below(v, nn).map(NameId::new));
+    let id = |section: &str| load(r, section, move |v: u32| below(v, nn).map(NameId::new));
     let alive = |section: &str| load(r, section, flag);
-    let module = |section: &str| load(r, section, |v: u32| below(v, ml).map(ModuleId::new));
+    let module = |section: &str| load(r, section, move |v: u32| below(v, ml).map(ModuleId::new));
     let insts = InstTable {
         name: id("insts.name")?,
         parent: module("insts.parent")?,
-        master: load(r, "insts.master", |v: [u32; 2]| match v {
+        master: load(r, "insts.master", move |v: [u32; 2]| match v {
             [0, c] => Some(MasterRef::LibCell(LibCellId::new(c))),
             [1, m] => below(m, ml).map(|m| MasterRef::Module(ModuleId::new(m))),
             _ => None,
@@ -2590,13 +2731,13 @@ fn load_insts(r: &Reader, size: Sizes) -> Result<(InstTable, u32), CheckpointErr
         status: load(r, "insts.status", status_from_code)?,
         last_pin: Column::new(),
         group: load(r, "insts.group", Some::<u32>)?,
-        dp_region: load(r, "insts.dp_region", |v: u32| match v {
+        dp_region: load(r, "insts.dp_region", move |v: u32| match v {
             u32::MAX => Some(None),
             v => Some(Some(DpRegionId::new(v))),
         })?,
         origin: load(r, "insts.origin", inst_origin_from_code)?,
         keep: load(r, "insts.keep", flag)?,
-        scope: load(r, "insts.scope", |v: u32| {
+        scope: load(r, "insts.scope", move |v: u32| {
             (v <= sl).then(|| ScopeId::new(v))
         })?,
     };
@@ -2685,21 +2826,23 @@ fn load_nets(r: &Reader, size: Sizes) -> Result<(NetTable, u32), CheckpointError
         scopes: sl,
         ..
     } = size;
-    let id = |section: &str| load(r, section, |v: u32| below(v, nn).map(NameId::new));
+    let id = |section: &str| load(r, section, move |v: u32| below(v, nn).map(NameId::new));
     let alive = |section: &str| load(r, section, flag);
-    let module = |section: &str| load(r, section, |v: u32| below(v, ml).map(ModuleId::new));
+    let module = |section: &str| load(r, section, move |v: u32| below(v, ml).map(ModuleId::new));
     let nets = NetTable {
         name: id("nets.name")?,
         parent: module("nets.parent")?,
         alive: alive("nets.alive")?,
         bit: load(r, "nets.bit", Some::<i32>)?,
-        constant: load(r, "nets.constant", |v: u8| match v {
+        constant: load(r, "nets.constant", move |v: u8| match v {
             0 => Some(None),
             1 => Some(Some(false)),
             2 => Some(Some(true)),
             _ => None,
         })?,
-        scope: load(r, "nets.scope", |v: u32| (v <= sl).then(|| ScopeId::new(v)))?,
+        scope: load(r, "nets.scope", move |v: u32| {
+            (v <= sl).then(|| ScopeId::new(v))
+        })?,
     };
     let len = table_len(&[
         ("nets.name", nets.name.len()),
@@ -2720,12 +2863,12 @@ fn load_pins(r: &Reader, size: Sizes) -> Result<(PinTable, u32), CheckpointError
         nets: nl,
         ..
     } = size;
-    let id = |section: &str| load(r, section, |v: u32| below(v, nn).map(NameId::new));
+    let id = |section: &str| load(r, section, move |v: u32| below(v, nn).map(NameId::new));
     let alive = |section: &str| load(r, section, flag);
     let pins = PinTable {
-        inst: load(r, "pins.inst", |v: u32| below(v, il).map(InstId::new))?,
+        inst: load(r, "pins.inst", move |v: u32| below(v, il).map(InstId::new))?,
         port: id("pins.port")?,
-        net: load(r, "pins.net", |v: u32| match v {
+        net: load(r, "pins.net", move |v: u32| match v {
             u32::MAX => Some(None),
             v => below(v, nl).map(|n| Some(NetId::new(n))),
         })?,
@@ -2792,7 +2935,7 @@ fn load_floorplan(r: &Reader) -> Result<Floorplan, CheckpointError> {
         _ => return Err(bad("design.die", "does not have 0 or 2 rows")),
     };
     let tracks = TrackTable {
-        layer: load(r, "tracks.layer", |v: u32| Some(LayerId::new(v)))?,
+        layer: load(r, "tracks.layer", move |v: u32| Some(LayerId::new(v)))?,
         dir: load(r, "tracks.dir", track_dir_from_code)?,
         start: load(r, "tracks.start", Some::<i32>)?,
         count: load(r, "tracks.count", Some::<u32>)?,
@@ -2808,7 +2951,7 @@ fn load_floorplan(r: &Reader) -> Result<Floorplan, CheckpointError> {
         ("tracks.alive", tracks.alive.len()),
     ])?;
     let io_pins = IoPinTable {
-        port: load(r, "iopins.port", |v: u32| Some(PortId::new(v)))?,
+        port: load(r, "iopins.port", move |v: u32| Some(PortId::new(v)))?,
         layer: load(r, "iopins.layer", Some::<u32>)?,
         shape: load_rects(r, "iopins.shape_lo", "iopins.shape_hi")?,
         at: load(r, "iopins.at", point)?,
@@ -2846,12 +2989,14 @@ struct Physical {
 /// Reads the blockage, region, group and segment sections. References to other tables are
 /// checked later, by [`check_physical_refs`], because dead rows may hold any reference.
 fn load_physical(r: &Reader, names: u32) -> Result<Physical, CheckpointError> {
-    let id = |section: &str| load(r, section, |v: u32| below(v, names).map(NameId::new));
+    let id = |section: &str| load(r, section, move |v: u32| below(v, names).map(NameId::new));
     let alive = |section: &str| load(r, section, flag);
     let blockages = BlockageTable {
         kind: load(r, "blockages.kind", blockage_kind_from_code)?,
         rect: load_rects(r, "blockages.rect_lo", "blockages.rect_hi")?,
-        max_density: load(r, "blockages.max_density", |v: u64| Some(f64::from_bits(v)))?,
+        max_density: load(r, "blockages.max_density", move |v: u64| {
+            Some(f64::from_bits(v))
+        })?,
         layer: load(r, "blockages.layer", Some::<u32>)?,
         alive: alive("blockages.alive")?,
     };
@@ -2873,7 +3018,9 @@ fn load_physical(r: &Reader, names: u32) -> Result<Physical, CheckpointError> {
         ("regions.alive", regions.alive.len()),
     ])?;
     let region_rects = RegionRectTable {
-        region: load(r, "region_rects.region", |v: u32| Some(RegionId::new(v)))?,
+        region: load(r, "region_rects.region", move |v: u32| {
+            Some(RegionId::new(v))
+        })?,
         rect: load_rects(r, "region_rects.rect_lo", "region_rects.rect_hi")?,
         alive: alive("region_rects.alive")?,
     };
@@ -2903,8 +3050,8 @@ fn load_physical(r: &Reader, names: u32) -> Result<Physical, CheckpointError> {
         ("dp_regions.alive", dp_regions.alive.len()),
     ])?;
     let segs = SegTable {
-        net: load(r, "segs.net", |v: u32| Some(NetId::new(v)))?,
-        layer: load(r, "segs.layer", |v: u32| Some(LayerId::new(v)))?,
+        net: load(r, "segs.net", move |v: u32| Some(NetId::new(v)))?,
+        layer: load(r, "segs.layer", move |v: u32| Some(LayerId::new(v)))?,
         a: load(r, "segs.a", point)?,
         b: load(r, "segs.b", point)?,
         width: load(r, "segs.width", Some::<i32>)?,
@@ -3191,7 +3338,7 @@ pub(crate) fn to_design(r: &Reader, reg: &SectionRegistry) -> Result<Design, Che
     let present = check_sections(r, reg)?;
     let names = load_names(r)?;
     let nn = names.len();
-    let id = |section: &str| load(r, section, |v: u32| below(v, nn).map(NameId::new));
+    let id = |section: &str| load(r, section, move |v: u32| below(v, nn).map(NameId::new));
     let alive = |section: &str| load(r, section, flag);
     let hwm = r.manifest().hwm;
 
