@@ -166,15 +166,16 @@ io.read_def -def crates/sc-io/testdata/def/sky130_flat.def -label def
     fn run(&self, ctx: &mut Ctx, p: ReadDefParams) -> Result<DefRead, Diagnostic> {
         let id = Command::meta(self).id;
         let text = text_of(&p.def, ctx.env.scratch.as_deref())?;
-        // The reader gives back the text it has gone past, and the model holds what the load
-        // needs, so the text of a large file is never all in memory.
-        let read = def::read_released(text.bytes(), &p.def, &|r| {
+        // The reader gives back the text it has gone past, and reads the nets a batch at a
+        // time while the load takes them, so neither the text nor the nets of a large file
+        // are all in memory.
+        let release = |r| {
             let _ = text.release(r);
-        });
-        drop(text);
-        let (mut model, mut diags) = match read {
-            Ok(r) => r,
-            Err(d) => return Err(fail(ctx, d, "reading DEF")),
+        };
+        let (model, mut nets) = def::read_streamed(text.bytes(), &p.def, Some(&release));
+        let Some(mut model) = model.filter(|_| !nets.failed()) else {
+            let diags = nets.finish(None).0.err().unwrap_or_default();
+            return Err(fail(ctx, diags, "reading DEF"));
         };
         let opts = LoadOptions {
             require_placed: self.placed,
@@ -183,7 +184,17 @@ io.read_def -def crates/sc-io/testdata/def/sky130_flat.def -label def
             scratch: Some(ctx.env.scratch.clone().unwrap_or_else(std::env::temp_dir)),
         };
         let mut t = ctx.db.begin();
-        match def_io::load(&mut model, opts, &mut t) {
+        let loaded = def_io::load_streamed(&mut model, &mut nets, opts, &mut t);
+        // A read that fails in the nets fails as a whole: the load is dropped.
+        let (model, mut diags) = match nets.finish(Some(model)).0 {
+            Ok(r) => r,
+            Err(d) => {
+                drop(t);
+                return Err(fail(ctx, d, "reading DEF"));
+            }
+        };
+        drop(text);
+        match loaded {
             Ok((s, d)) => {
                 diags.extend(d);
                 let _ = t.commit(id);

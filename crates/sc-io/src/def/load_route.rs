@@ -6,6 +6,7 @@
 //! order, so that reading the written file gives the same rows.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use sc_core::geom::{Orient, Point, Rect};
 use sc_core::id::{LayerId, NetId, ViaDefId};
@@ -20,7 +21,7 @@ use crate::codes::{
     DEF0134, DEF0135, DEF0136, DEF0137, DEF0138, DEF0139, DEF0140, DEF0141, DEF0142, DEF0151,
     DEF0152, DEF0153,
 };
-use crate::def::load::{Bail, Loader, NetKey, Plan, Step, file_key, key};
+use crate::def::load::{Bail, Loader, NetKey, Plan, Step, key};
 use crate::def::model::{
     Def, DefOrient, DefTrackDir, Name, NameBit, Pt, Wire, WireItem, WireStatus,
 };
@@ -80,13 +81,14 @@ pub(super) struct RoutePlan {
     gcells: Vec<(TrackDir, i32, u32, i32, Span)>,
 }
 
-/// A net entry of a file with wiring: the name, the wiring, true for a special net, and the
-/// non-default rule.
-type Entry<'a, 'w> = (
-    &'a Spanned<NameBit>,
+/// A net entry of a file with wiring: the name, the wiring, true for a special net, the
+/// non-default rule, and in build mode the net of the plan of a regular net.
+type Entry<'w> = (
+    &'w Spanned<NameBit>,
     &'w Wires,
     bool,
-    Option<&'a Spanned<String>>,
+    Option<&'w Spanned<String>>,
+    Option<usize>,
 );
 
 /// The via definitions and the gcell grid of a file, checked, and the rows of the net entry
@@ -168,7 +170,17 @@ struct Walk {
 /// of a net are planned from it just before they are added.
 pub(super) struct Wiring {
     special: Vec<Wires>,
-    regular: Vec<Wires>,
+    /// The regular nets that have wiring.
+    pub(super) regular: Vec<Routed>,
+}
+
+/// A regular net of the file with wiring.
+pub(super) struct Routed {
+    pub(super) name: Spanned<NameBit>,
+    pub(super) ndr: Option<Spanned<String>>,
+    pub(super) wires: Wires,
+    /// Build mode: the net of the plan.
+    pub(super) net: Option<usize>,
 }
 
 impl Wiring {
@@ -184,7 +196,13 @@ impl Wiring {
                 .nets
                 .iter_mut()
                 .flatten()
-                .map(|n| std::mem::take(&mut n.wiring))
+                .filter(|n| !n.wiring.is_empty())
+                .map(|n| Routed {
+                    name: n.name.clone(),
+                    ndr: n.ndr.clone(),
+                    wires: std::mem::take(&mut n.wiring),
+                    net: None,
+                })
                 .collect(),
         }
     }
@@ -527,19 +545,20 @@ impl<'a> Loader<'a> {
     fn entries<'w>(
         &self,
         wiring: &'w Wiring,
-    ) -> impl Iterator<Item = (usize, Entry<'a, 'w>)> + use<'a, 'w> {
+    ) -> impl Iterator<Item = (usize, Entry<'w>)> + use<'a, 'w>
+    where
+        'a: 'w,
+    {
         let def = self.def;
-        let regular = def
-            .nets
+        let regular = wiring
+            .regular
             .iter()
-            .flatten()
-            .zip(&wiring.regular)
-            .map(|(n, w)| (&n.name, w, false, n.ndr.as_ref()));
+            .map(|r| (&r.name, &r.wires, false, r.ndr.as_ref(), r.net));
         let special = def
             .special_wiring
             .iter()
             .zip(&wiring.special)
-            .map(|(n, w)| (&n.name, w, true, None));
+            .map(|(n, w)| (&n.name, w, true, None, None));
         special
             .chain(regular)
             .enumerate()
@@ -612,9 +631,9 @@ impl<'a> Loader<'a> {
         ndr: Option<&Spanned<String>>,
         defs: &mut RouteDefs,
     ) -> bool {
-        let def = self.def;
         let mut ok = true;
-        for w in wires.iter(&def.wire_names) {
+        let names = Arc::clone(&self.wire_names);
+        for w in wires.iter(&names) {
             ok &= self.plan_one(name, &w, special, ndr, defs);
         }
         ok
@@ -654,15 +673,17 @@ impl<'a> Loader<'a> {
 
     /// Entry `i` of [`Loader::entries`]: the special entries, `specials` of them, then the
     /// regular ones.
-    fn entry<'w>(&self, wiring: &'w Wiring, i: usize, specials: usize) -> Option<Entry<'a, 'w>> {
+    fn entry<'w>(&self, wiring: &'w Wiring, i: usize, specials: usize) -> Option<Entry<'w>>
+    where
+        'a: 'w,
+    {
         let def = self.def;
         if i < specials {
             let n = def.special_wiring.get(i)?;
-            return Some((&n.name, wiring.special.get(i)?, true, None));
+            return Some((&n.name, wiring.special.get(i)?, true, None, None));
         }
-        let n = def.nets.as_ref()?.get(i - specials)?;
-        let w = wiring.regular.get(i - specials)?;
-        Some((&n.name, w, false, n.ndr.as_ref()))
+        let r = wiring.regular.get(i - specials)?;
+        Some((&r.name, &r.wires, false, r.ndr.as_ref(), r.net))
     }
 
     /// Fails the read for an error in the wiring with the diagnostics of a check of all of it
@@ -693,7 +714,7 @@ impl<'a> Loader<'a> {
             plan: RoutePlan::default(),
             vias: defs.vias.clone(),
         };
-        for (_, (name, wires, special, ndr)) in self.entries(wiring) {
+        for (_, (name, wires, special, ndr, _)) in self.entries(wiring) {
             if annotating && self.annotated_net(name, special, has_net).is_none() {
                 continue;
             }
@@ -1073,11 +1094,11 @@ impl<'a> Loader<'a> {
         } else {
             HashMap::new()
         };
-        let built = std::mem::take(&mut self.built_nets);
+        let built = &file.nets.ids;
         // The entries by net: the index of the entry in `entries` order.
         let mut order: Vec<(NetId, usize)> = Vec::new();
         let mut bad = false;
-        for (i, (name, _, special, ndr)) in self.entries(wiring) {
+        for (i, (name, _, special, ndr, plan_net)) in self.entries(wiring) {
             let net = if annotating {
                 let Some(k) = self.annotated_net(name, special, has_net) else {
                     continue;
@@ -1085,7 +1106,8 @@ impl<'a> Loader<'a> {
                 ids.get(&k).copied()
             } else {
                 // Every net of the file with wiring is a net of the plan.
-                let Some(&n) = file.net_index.get(&file_key(&name.value)) else {
+                let n = plan_net.or_else(|| file.nets.find(&name.value, txn.design()));
+                let Some(n) = n else {
                     continue;
                 };
                 built.get(n).copied()
@@ -1096,7 +1118,6 @@ impl<'a> Loader<'a> {
             }
         }
         drop(ids);
-        drop(built);
         drop(file);
         if bad {
             return self.wiring_failed(start, wiring, has_net, annotating, &defs);
@@ -1105,12 +1126,13 @@ impl<'a> Loader<'a> {
         let def = self.def;
         let specials = def.special_wiring.len();
         for (net, i) in order {
-            let Some((name, wires, special, ndr)) = self.entry(wiring, i, specials) else {
+            let Some((name, wires, special, ndr, _)) = self.entry(wiring, i, specials) else {
                 return Err(Bail);
             };
             let mut ok = true;
             let mut added = Ok(());
-            for w in wires.iter(&def.wire_names) {
+            let names = Arc::clone(&self.wire_names);
+            for w in wires.iter(&names) {
                 ok &= self.plan_one(name, &w, special, ndr, &mut defs);
                 // The wiring of a supply can be many million rows: it goes in a part at a time.
                 if ok && defs.plan.segs.len() + defs.plan.vias.len() >= ROWS_AT_ONCE {
@@ -1404,7 +1426,7 @@ mod tests {
 
     /// The load moves the wiring out of the model and frees it, and keeps the rest of the model.
     #[test]
-    fn the_load_takes_the_wiring_out_of_the_model() {
+    fn the_load_takes_the_nets_and_the_wiring_out_of_the_model() {
         let src = body(
             "NETS 1 ;\n - n + ROUTED M1 ( 0 0 ) ( 50 0 ) ;\nEND NETS\nSPECIALNETS 1 ;\n - vdd + ROUTED M1 100 ( 0 500 ) ( 900 500 ) ;\nEND SPECIALNETS\n",
         );
@@ -1426,8 +1448,11 @@ mod tests {
                     .sum::<usize>()
         };
         assert_eq!((wires(&before), wires(&def)), (2, 0));
+        // Build mode takes the nets and their connections too.
         let mut stripped = before;
         let _ = super::Wiring::take(&mut stripped);
+        stripped.nets = Some(Vec::new());
+        stripped.conns = Vec::new();
         assert_eq!(def, stripped);
     }
 

@@ -1,11 +1,14 @@
 //! Loads a DEF model into the design database.
 //!
 //! The checks of the netlist, the floorplan, the via definitions and the gcell grid run on the
-//! model and the library set before the first database call. The wiring of each net is checked
-//! just before its rows are added, so no plan of all the routing is held; a failed check of the
-//! wiring fails the read with the diagnostics of all the wiring, in file order, and leaves the
-//! transaction part-filled. The only errors that can still come from the database are mapped to
-//! diagnostics with the span of the item.
+//! model and the library set. In build mode the nets come a batch at a time ([`NetSource`]):
+//! the top module and the floorplan are made once they are checked, and each net when the
+//! checks meet it, so the design holds the names and no model of all the nets is held. A
+//! failed check leaves the transaction part-filled, and the caller drops it. The wiring of
+//! each net is checked just before its rows are added, so no plan of all the routing is held;
+//! a failed check of the wiring fails the read with the diagnostics of all the wiring, in file
+//! order. The only errors that can still come from the database are mapped to diagnostics with
+//! the span of the item.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -13,7 +16,7 @@ use std::sync::Arc;
 use sc_api::diag::{Code, Diagnostic};
 use sc_core::geom::{Orient, Point, Rect};
 use sc_core::hier_name;
-use sc_core::id::{InstId, LayerId, LibCellId, NetId, PortId, RegionId};
+use sc_core::id::{InstId, LayerId, LibCellId, ModuleId, NetId, PortId, RegionId};
 use sc_db::{
     BlockageKind, DbError, Design, LibSet, MasterRef, PlaceStatus, PortDir, RegionKind, TrackDir,
     Txn,
@@ -26,14 +29,15 @@ use crate::codes::{
     DEF0146,
 };
 use crate::def::annotate::Annotation;
-use crate::def::load_route::Wiring;
+use crate::def::load_route::{Routed, Wiring};
 use crate::def::model::{
-    Def, DefBlockageKind, DefDir, DefOrient, DefRegionKind, DefTrackDir, NameBit, NetConn, NetUse,
-    Pin, Placement, Pt,
+    Def, DefBlockageKind, DefDir, DefOrient, DefRegionKind, DefTrackDir, Name, NameBit, NetConn,
+    NetUse, Pin, Placement, Pt,
 };
 use crate::def::use_record::{DEF_USE, DefUse, UseClass};
 use crate::folds::Folds;
 use crate::glob::Pattern;
+use sc_def::NetBatch;
 use sc_def::codes::{DEF0002, DEF0005, DEF0006, DEF0010};
 
 /// The most glob steps the wildcard group members of one file may take in all. A step is one
@@ -181,20 +185,134 @@ pub(super) type CompIx<'d> = hashbrown::HashMap<&'d str, usize>;
 /// What the checks found out about the file, for the database calls.
 #[derive(Default)]
 pub(super) struct Plan<'d> {
-    /// Net names in creation order.
-    pub(super) nets: Vec<FileKey<'d>>,
-    pub(super) net_index: hashbrown::HashMap<FileKey<'d>, usize>,
+    /// The nets in creation order.
+    pub(super) nets: PlanNets<'d>,
     /// Per component, the group it belongs to.
     pub(super) group_of: Vec<Option<usize>>,
     /// Per component, the cell and the index of its first pin in `pin_net`.
     pub(super) comps: Vec<(LibCellId, usize)>,
-    /// Per instance pin, the index of the net it connects to.
-    pub(super) pin_net: Vec<Option<usize>>,
+    /// Per instance pin, the index of the net it connects to, or [`NO_NET`].
+    pub(super) pin_net: Vec<u32>,
     pub(super) unplaced: Vec<usize>,
     /// The index in `PINS` of each pin name.
     pub(super) pin_ix: HashMap<NetKey, usize>,
+    /// Per pin of `PINS`, the index of its net.
+    pub(super) pin_nets: Vec<usize>,
     /// What annotate mode found out about the netlist; `None` in build mode.
     pub(super) ann: Option<Annotation>,
+    /// Build mode: the top module the read makes.
+    pub(super) top: Option<ModuleId>,
+}
+
+/// The checks while the nets of the file come in ([`Loader::check_head`]).
+pub(super) struct Checks<'a> {
+    pub(super) plan: Plan<'a>,
+    /// A check failed.
+    pub(super) bad: bool,
+    ann: Option<Annotation>,
+    comp_ix: CompIx<'a>,
+    /// Per net of the plan, true once `NETS` declares it.
+    declared: Vec<bool>,
+}
+
+/// An instance pin of [`Plan::pin_net`] that no net connects.
+pub(super) const NO_NET: u32 = u32::MAX;
+
+/// The nets of a file by name and bit, numbered as the checks meet them. In build mode each is
+/// made in the design when it is met, and the design holds its name; in annotate mode the
+/// model holds the names.
+#[derive(Default)]
+pub(super) struct PlanNets<'d> {
+    /// The numbers by the hash of the name and bit.
+    table: hashbrown::HashTable<u32>,
+    /// The hash of each.
+    hashes: Vec<u64>,
+    /// Seeded keys of a fast hash, so a file cannot choose names that collide; no output
+    /// depends on them.
+    hasher: hashbrown::DefaultHashBuilder,
+    /// Annotate mode: the names of the file.
+    file: Vec<FileKey<'d>>,
+    /// Build mode: the nets of the design.
+    pub(super) ids: Vec<NetId>,
+}
+
+/// Whether `id` is the net of the design `n` names.
+fn same_net(d: &Design, id: NetId, n: (&str, Option<i32>)) -> bool {
+    d.nets.bit_of(id) == n.1 && d.net_name(id) == n.0
+}
+
+impl<'d> PlanNets<'d> {
+    fn hash(&self, n: (&str, Option<i32>)) -> u64 {
+        use std::hash::BuildHasher as _;
+        self.hasher.hash_one(n)
+    }
+
+    fn find_by(&self, h: u64, same: impl Fn(usize) -> bool) -> Option<usize> {
+        self.table
+            .find(h, |&i| same(i as usize))
+            .map(|&i| i as usize)
+    }
+
+    fn push(&mut self, h: u64) -> usize {
+        let i = self.hashes.len();
+        self.hashes.push(h);
+        let hashes = &self.hashes;
+        self.table
+            .insert_unique(h, u32::try_from(i).unwrap_or(u32::MAX), |&j| {
+                hashes[j as usize]
+            });
+        i
+    }
+
+    /// Annotate mode: the number of the net `n` of the file, given one the first time.
+    pub(super) fn touch_file(&mut self, n: &'d NameBit) -> usize {
+        let k = file_key(n);
+        let h = self.hash(k);
+        let file = &self.file;
+        if let Some(i) = self.find_by(h, |i| file[i] == k) {
+            return i;
+        }
+        self.file.push(k);
+        self.push(h)
+    }
+
+    /// Build mode: the number of the net `n` of the file, made in the top module `top` of the
+    /// design the first time.
+    pub(super) fn touch_built(
+        &mut self,
+        n: &NameBit,
+        top: ModuleId,
+        txn: &mut Txn<'_>,
+    ) -> Result<usize, DbError> {
+        let k = file_key(n);
+        let h = self.hash(k);
+        let (d, ids) = (txn.design(), &self.ids);
+        if let Some(i) = self.find_by(h, |i| same_net(d, ids[i], k)) {
+            return Ok(i);
+        }
+        let id = txn.add_net_bit(sc_db::ROOT_SCOPE, &n.name, n.bit, top)?;
+        self.ids.push(id);
+        Ok(self.push(h))
+    }
+
+    /// The number of the net `n` of the file, if it has one. `design` is that of build mode.
+    pub(super) fn find(&self, n: &NameBit, design: &Design) -> Option<usize> {
+        let k = file_key(n);
+        let h = self.hash(k);
+        if self.ids.is_empty() {
+            return self.find_by(h, |i| self.file.get(i) == Some(&k));
+        }
+        self.find_by(h, |i| same_net(design, self.ids[i], k))
+    }
+
+    /// The name of net `i`, for a message. `design` is that of build mode.
+    pub(super) fn name(&self, i: usize, design: Option<&Design>) -> String {
+        match (self.file.get(i), self.ids.get(i), design) {
+            (Some(k), _, _) => k.0.to_owned(),
+            (None, Some(&id), Some(d)) => d.net_name(id).into_owned(),
+            _ => String::new(),
+        }
+    }
 }
 
 pub(super) struct Loader<'a> {
@@ -222,12 +340,12 @@ pub(super) struct Loader<'a> {
     pub(super) net_uses: Vec<(NetId, UseClass)>,
     /// The `USE` of each pin of the file that has one, by port of the design.
     pub(super) port_uses: Vec<(PortId, UseClass)>,
-    /// Build mode: the net of the design of each net of the plan, by its index in the plan.
-    pub(super) built_nets: Vec<NetId>,
     /// The connections of the nets, moved out of the model; the checks take and free them.
     pub(super) conns: Vec<NetConn>,
     /// `LoadOptions::scratch`, with the rows of the large tables at the last spill.
     pub(super) spill: Option<(std::path::PathBuf, u64)>,
+    /// The names of the wiring by number.
+    pub(super) wire_names: Arc<[Name]>,
 }
 
 /// The class of a `USE` value of the file.
@@ -363,15 +481,34 @@ impl<'a> Loader<'a> {
             || (0..d.io_pins.len()).any(|i| *d.io_pins.alive.get(i))
     }
 
-    /// Checks everything and returns what the database calls need.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one pass over the sections of the file"
-    )]
+    /// Checks everything of a model that holds its nets and returns what the database calls
+    /// need (annotate mode).
     fn check(&mut self, opts: &LoadOptions, netlist: Option<&Design>) -> Step<Plan<'a>> {
         let def = self.def;
         // Only the checks read the connections: they go with the end of the checks.
         let conns = std::mem::take(&mut self.conns);
+        let mut c = self.check_head(netlist, None)?;
+        for n in def.nets.iter().flatten() {
+            let ni = c.plan.nets.touch_file(&n.name.value);
+            let net = conns.get(n.conns.clone()).unwrap_or_default();
+            self.check_net(&mut c, ni, n.name.span, net, None);
+        }
+        self.check_tail(c, opts, netlist, &conns)
+    }
+
+    /// The checks of the file up to the nets: the floorplan, the components and the pins. In
+    /// build mode, `build` is the transaction: the top module and the floorplan are made once
+    /// they are checked, and each net when the checks meet it.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one pass over the sections of the file"
+    )]
+    fn check_head(
+        &mut self,
+        netlist: Option<&Design>,
+        mut build: Option<&mut Txn<'_>>,
+    ) -> Step<Checks<'a>> {
+        let def = self.def;
         let mut plan = Plan::default();
         let mut bad = false;
         macro_rules! keep {
@@ -441,6 +578,17 @@ impl<'a> Loader<'a> {
                 }
             }
         }
+        if let Some(txn) = build.as_deref_mut() {
+            // The read makes the whole netlist: its calls are counted, not logged one by one.
+            txn.bulk();
+            let top = txn.add_module(&def.design.value);
+            let r = txn.set_top(Some(top));
+            self.db(r, def.design.span)?;
+            plan.top = Some(top);
+            if !bad {
+                self.floorplan(txn)?;
+            }
+        }
         // Components.
         let mut comp_ix = CompIx::default();
         // The cell of each master, by its text: the components of a master share it.
@@ -483,7 +631,7 @@ impl<'a> Loader<'a> {
                 plan.comps.push((NO_CELL, npins));
             }
         }
-        plan.pin_net = vec![None; npins];
+        plan.pin_net = vec![NO_NET; npins];
         if let (Some(nl), Some(a)) = (netlist, ann.as_mut()) {
             keep!(self.annotate_components(nl, a, &comp_ix));
         }
@@ -515,31 +663,82 @@ impl<'a> Loader<'a> {
         }
         // The nets of the pins come first, in the order of the ports: a file that is written from
         // the design lists its pins so, and reads back to the same net IDs.
+        plan.pin_nets = vec![0; def.pins.len()];
         for i in port_order(&def.pins) {
-            plan.touch_net(&def.pins[i].net.value);
+            let p = &def.pins[i];
+            let ni = match (build.as_deref_mut(), plan.top) {
+                (Some(txn), Some(top)) => {
+                    let r = plan.nets.touch_built(&p.net.value, top, txn);
+                    self.db(r, p.name.span)?
+                }
+                _ => plan.nets.touch_file(&p.net.value),
+            };
+            plan.pin_nets[i] = ni;
         }
         if let (Some(nl), Some(a)) = (netlist, ann.as_mut()) {
             keep!(self.annotate_pins(nl, a));
         }
-        // Per net of the plan, true once `NETS` declares it.
-        let mut declared: Vec<bool> = Vec::new();
-        for n in def.nets.iter().flatten() {
-            let ni = plan.touch_net(&n.name.value);
-            if declared.len() <= ni {
-                declared.resize(ni + 1, false);
+        Ok(Checks {
+            plan,
+            bad,
+            ann,
+            comp_ix,
+            declared: Vec::new(),
+        })
+    }
+
+    /// Checks net `ni` of the plan, which `NETS` declares at `span` with the connections
+    /// `conns`. `design` is that of build mode, for the names of the messages.
+    pub(super) fn check_net(
+        &mut self,
+        c: &mut Checks<'a>,
+        ni: usize,
+        span: Span,
+        conns: &[NetConn],
+        design: Option<&Design>,
+    ) {
+        if c.declared.len() <= ni {
+            c.declared.resize(ni + 1, false);
+        }
+        if std::mem::replace(&mut c.declared[ni], true) {
+            let name = c.plan.nets.name(ni, design);
+            self.err(DEF0114, span, format!("net `{name}` is declared twice"));
+            c.bad = true;
+            return;
+        }
+        for conn in conns {
+            if self
+                .check_conn(&mut c.plan, &c.comp_ix, ni, span, conn, design)
+                .is_err()
+            {
+                c.bad = true;
             }
-            if std::mem::replace(&mut declared[ni], true) {
-                self.err(
-                    DEF0114,
-                    n.name.span,
-                    format!("net `{}` is declared twice", n.name.value.name),
-                );
-                bad = true;
-                continue;
-            }
-            for conn in conns.get(n.conns.clone()).unwrap_or_default() {
-                keep!(self.check_conn(&mut plan, &comp_ix, ni, n.name.span, conn));
-            }
+        }
+    }
+
+    /// The checks of the file after the nets: the blockages, the regions, the groups and the
+    /// placement. `conns` are the connections of annotate mode.
+    fn check_tail(
+        &mut self,
+        c: Checks<'a>,
+        opts: &LoadOptions,
+        netlist: Option<&Design>,
+        conns: &[NetConn],
+    ) -> Step<Plan<'a>> {
+        let def = self.def;
+        let Checks {
+            mut plan,
+            mut bad,
+            ann,
+            comp_ix,
+            declared: _,
+        } = c;
+        macro_rules! keep {
+            ($e:expr) => {
+                if $e.is_err() {
+                    bad = true;
+                }
+            };
         }
         // Blockages and regions.
         for b in &def.blockages {
@@ -559,7 +758,7 @@ impl<'a> Loader<'a> {
         }
         keep!(self.check_groups(&mut plan, &comp_ix, &region_names));
         if let (Some(nl), Some(a)) = (netlist, ann.as_ref()) {
-            keep!(self.annotate_nets(nl, a, &comp_ix, &conns));
+            keep!(self.annotate_nets(nl, a, &comp_ix, conns));
         }
         let unplaced: Vec<(&str, Span)> = match &ann {
             Some(a) => a.unplaced.iter().map(|(n, s)| (n.as_str(), *s)).collect(),
@@ -688,6 +887,7 @@ impl<'a> Loader<'a> {
         net: usize,
         net_span: Span,
         conn: &NetConn,
+        design: Option<&Design>,
     ) -> Step<()> {
         match conn {
             NetConn::Comp { comp, pin } => {
@@ -714,16 +914,20 @@ impl<'a> Loader<'a> {
                     );
                     return self.fail(DEF0105, pin.span, msg);
                 };
+                let id = u32::try_from(net).unwrap_or(NO_NET);
                 match plan.pin_net[base + k] {
-                    Some(prev) if prev != net => {
+                    prev if prev != NO_NET && prev != id => {
                         let msg = format!(
                             "pin `{}` of `{}` is on two nets, `{}` and `{}`",
-                            pin.value, comp.value, plan.nets[prev].0, plan.nets[net].0
+                            pin.value,
+                            comp.value,
+                            plan.nets.name(prev as usize, design),
+                            plan.nets.name(net, design)
                         );
                         self.fail(DEF0126, pin.span, msg)
                     }
                     _ => {
-                        plan.pin_net[base + k] = Some(net);
+                        plan.pin_net[base + k] = id;
                         Ok(())
                     }
                 }
@@ -739,13 +943,15 @@ impl<'a> Loader<'a> {
                         ),
                     );
                 };
-                if file_key(&self.def.pins[pi].net.value) != plan.nets[net] {
+                if plan.pin_nets.get(pi) != Some(&net) {
                     return self.fail(
                         DEF0126,
                         net_span,
                         format!(
                             "pin `{}` is on net `{}` in PINS but listed under net `{}`",
-                            p.value.name, self.def.pins[pi].net.value.name, plan.nets[net].0
+                            p.value.name,
+                            self.def.pins[pi].net.value.name,
+                            plan.nets.name(net, design)
                         ),
                     );
                 }
@@ -873,16 +1079,51 @@ impl<'a> Loader<'a> {
     }
 }
 
-impl<'d> Plan<'d> {
-    pub(super) fn touch_net(&mut self, n: &'d NameBit) -> usize {
-        let k = file_key(n);
-        if let Some(&i) = self.net_index.get(&k) {
-            return i;
+/// Where a load takes the nets of `NETS` from, a batch at a time: the read that went past
+/// them ([`sc_def::Streamed`]), or a model that holds them.
+pub trait NetSource {
+    /// The next batch of nets for `def`; `None` once all are given.
+    fn next_batch(&mut self, def: &Def) -> Option<NetBatch>;
+    /// The names of the wiring by number, those of the batches given so far included.
+    fn wire_names(&self) -> &[Name];
+}
+
+impl NetSource for sc_def::Streamed<'_> {
+    fn next_batch(&mut self, def: &Def) -> Option<NetBatch> {
+        self.next(def)
+    }
+
+    fn wire_names(&self) -> &[Name] {
+        sc_def::Streamed::wire_names(self)
+    }
+}
+
+/// The nets a model held, moved out of it as one batch.
+struct Resident {
+    batch: Option<NetBatch>,
+    names: Vec<Name>,
+}
+
+impl Resident {
+    fn take(def: &mut Def) -> Self {
+        let batch = def.nets.as_mut().map(|nets| NetBatch {
+            nets: std::mem::take(nets),
+            conns: std::mem::take(&mut def.conns),
+        });
+        Resident {
+            batch,
+            names: def.wire_names.clone(),
         }
-        let i = self.nets.len();
-        self.net_index.insert(k, i);
-        self.nets.push(k);
-        i
+    }
+}
+
+impl NetSource for Resident {
+    fn next_batch(&mut self, _: &Def) -> Option<NetBatch> {
+        self.batch.take()
+    }
+
+    fn wire_names(&self) -> &[Name] {
+        &self.names
     }
 }
 
@@ -894,17 +1135,15 @@ impl<'d> Plan<'d> {
 /// annotate mode a wrong `DESIGN` name or a netlist that is not flat stops the checks that
 /// need the netlist (components, pins, nets); the checks of the file itself still run.
 ///
-/// The connections and the wiring of the nets are moved out of `def` and freed during the
-/// read, the connections after the checks and the wiring after the routes; the rest of `def`
-/// stays as it was.
+/// The nets, their connections and the wiring are moved out of `def` and freed during the
+/// read; in annotate mode the nets stay. The rest of `def` stays as it was.
 ///
 /// # Errors
 ///
 /// The diagnostics of every check that failed, in file order within each check. A failed
-/// check of the netlist, the floorplan, the via definitions or the gcell grid leaves the
-/// transaction untouched; a failed check of the wiring, or a database error (a bug in the
-/// checks, mapped to a diagnostic with the span of the item), may leave a half-built
-/// transaction, so the caller must drop the transaction on any error.
+/// check, a database error (a bug in the checks, mapped to a diagnostic with the span of the
+/// item) or a failed check of the wiring may leave a half-built transaction, so the caller
+/// must drop the transaction on any error.
 #[allow(
     clippy::needless_pass_by_value,
     reason = "the options are part of the loader interface"
@@ -914,19 +1153,58 @@ pub fn load(
     opts: LoadOptions,
     txn: &mut Txn<'_>,
 ) -> Result<(DefSummary, Vec<Diagnostic>), Vec<Diagnostic>> {
-    load_with(def, &opts, txn, MAX_GROUP_WORK)
+    let mut nets = Resident::take(def);
+    load_with(def, &mut nets, &opts, txn, MAX_GROUP_WORK)
 }
 
-/// [`load`] with a budget of `group_steps` glob steps for the group patterns.
-fn load_with(
+/// [`load`] of a model whose nets `nets` gives a batch at a time, such as a read that went past
+/// them ([`sc_def::read_streamed`]): in build mode the nets of a batch are checked and made, and
+/// go before the next batch comes.
+///
+/// # Errors
+///
+/// As [`load`].
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "the options are part of the loader interface"
+)]
+pub fn load_streamed(
     def: &mut Def,
-    opts: &LoadOptions,
+    nets: &mut dyn NetSource,
+    opts: LoadOptions,
     txn: &mut Txn<'_>,
-    group_steps: u64,
 ) -> Result<(DefSummary, Vec<Diagnostic>), Vec<Diagnostic>> {
-    let wiring = Wiring::take(def);
-    let conns = std::mem::take(&mut def.conns);
-    let def: &Def = def;
+    load_with(def, nets, &opts, txn, MAX_GROUP_WORK)
+}
+
+/// Annotate mode: moves the nets of `nets` into `def`, as a model that holds them.
+fn gather(def: &mut Def, nets: &mut dyn NetSource) {
+    let mut all = Vec::new();
+    while let Some(b) = nets.next_batch(def) {
+        let offset = def.conns.len();
+        def.conns.extend(b.conns);
+        all.extend(b.nets.into_iter().map(|mut n| {
+            n.conns = n.conns.start + offset..n.conns.end + offset;
+            n
+        }));
+    }
+    if let Some(held) = def.nets.as_mut() {
+        held.extend(all);
+    }
+    def.wire_names = nets.wire_names().to_vec();
+}
+
+/// What build mode notes of the nets after the checks: the spans of the `POWER` and `GROUND`
+/// nets and of the names with the divider of the file.
+#[derive(Default)]
+pub(super) struct NetNotes {
+    pub(super) supply: Vec<Span>,
+    pub(super) divider: Vec<Span>,
+}
+
+/// The library set of the design behind `txn` and the factor from the units of `def` to its
+/// units, or the diagnostic of why the file cannot be read into it.
+fn units(def: &Def, txn: &Txn<'_>) -> Result<(Arc<LibSet>, i32), Vec<Diagnostic>> {
     let span = def.design.span;
     let fail =
         |code: Code, msg: &str| Err(vec![Diagnostic::new(code, msg).at(span.loc(&def.file))]);
@@ -959,6 +1237,25 @@ fn load_with(
             .at(dbu.span.loc(&def.file)),
         ]);
     };
+    Ok((libs, factor))
+}
+
+/// [`load`] with a budget of `group_steps` glob steps for the group patterns.
+fn load_with(
+    def: &mut Def,
+    nets: &mut dyn NetSource,
+    opts: &LoadOptions,
+    txn: &mut Txn<'_>,
+    group_steps: u64,
+) -> Result<(DefSummary, Vec<Diagnostic>), Vec<Diagnostic>> {
+    let annotating = txn.design().top.is_some();
+    if annotating {
+        gather(def, nets);
+    }
+    let mut wiring = Wiring::take(def);
+    let conns = std::mem::take(&mut def.conns);
+    let def: &Def = def;
+    let (libs, factor) = units(def, txn)?;
     let mut l = Loader {
         def,
         libs,
@@ -974,34 +1271,35 @@ fn load_with(
         disconnects: Vec::new(),
         net_uses: Vec::new(),
         port_uses: Vec::new(),
-        built_nets: Vec::new(),
         conns,
         spill: opts.scratch.clone().map(|dir| (dir, 0)),
+        wire_names: def.wire_names.clone().into(),
     };
-    let annotating = txn.design().top.is_some();
-    let netlist = annotating.then(|| txn.design());
-    let mut plan = match l.check(opts, netlist) {
-        Ok(p) => p,
-        Err(Bail) => return Err(l.diags),
+    let mut notes = NetNotes::default();
+    let checked = if annotating {
+        l.check(opts, Some(txn.design()))
+    } else {
+        l.check_built(opts, nets, &mut wiring, &mut notes, txn)
+    };
+    let Ok(plan) = checked else {
+        return Err(l.diags);
     };
     if !annotating {
-        // A net that only SPECIALNETS declares and that has wiring is a net of the design.
-        for sn in &def.special_wiring {
-            plan.touch_net(&sn.name.value);
-        }
+        l.wire_names = nets.wire_names().into();
     }
+    let netlist = annotating.then(|| txn.design());
     let future = Loader::future_nets(netlist);
     let has_net = |k: &NetKey| future.contains(k);
     let Ok(defs) = l.route_defs(&wiring, &has_net, annotating) else {
         return Err(l.diags);
     };
     if !annotating {
-        l.divider_notes();
+        l.divider_notes(&notes.divider);
     }
     let built = if annotating {
         l.annotate(&plan, txn)
     } else {
-        l.build(&plan, txn)
+        l.build(&plan, &notes.supply, txn)
     };
     if built.is_ok() {
         l.spill(txn);
@@ -1021,35 +1319,90 @@ fn load_with(
     }
 }
 
+impl<'a> Loader<'a> {
+    /// Build mode: the checks of the file with the nets of `nets`, which are made in the
+    /// design as the checks meet them, a batch at a time. The wiring of the nets goes to
+    /// `wiring`, and what later notes need to `notes`.
+    fn check_built(
+        &mut self,
+        opts: &LoadOptions,
+        nets: &mut dyn NetSource,
+        wiring: &mut Wiring,
+        notes: &mut NetNotes,
+        txn: &mut Txn<'_>,
+    ) -> Step<Plan<'a>> {
+        let def = self.def;
+        let mut c = self.check_head(None, Some(txn))?;
+        let Some(top) = c.plan.top else {
+            return Err(Bail);
+        };
+        while let Some(batch) = nets.next_batch(def) {
+            self.take_batch(&mut c, batch, top, wiring, notes, txn)?;
+            self.spill(txn);
+        }
+        let mut plan = self.check_tail(c, opts, None, &[])?;
+        // A net that only SPECIALNETS declares and that has wiring is a net of the design.
+        for sn in &def.special_wiring {
+            let r = plan.nets.touch_built(&sn.name.value, top, txn);
+            self.db(r, sn.name.span)?;
+        }
+        Ok(plan)
+    }
+
+    /// Build mode: checks the nets of `batch` and makes them in the top module `top`.
+    fn take_batch(
+        &mut self,
+        c: &mut Checks<'a>,
+        batch: NetBatch,
+        top: ModuleId,
+        wiring: &mut Wiring,
+        notes: &mut NetNotes,
+        txn: &mut Txn<'_>,
+    ) -> Step<()> {
+        let d = self.def.divider;
+        let sep = hier_name::is_sep(d);
+        let NetBatch { nets, conns } = batch;
+        for n in nets {
+            let r = c.plan.nets.touch_built(&n.name.value, top, txn);
+            let ni = self.db(r, n.name.span)?;
+            let of = conns.get(n.conns.clone()).unwrap_or_default();
+            self.check_net(c, ni, n.name.span, of, Some(txn.design()));
+            if let Some(u) = use_class(n.use_.as_ref()) {
+                self.net_uses.push((c.plan.nets.ids[ni], u));
+            }
+            if matches!(n.use_, Some(NetUse::Power | NetUse::Ground)) {
+                notes.supply.push(n.name.span);
+            }
+            if !sep && n.name.value.name.contains(d) {
+                notes.divider.push(n.name.span);
+            }
+            if !n.wiring.is_empty() {
+                wiring.regular.push(Routed {
+                    name: n.name,
+                    ndr: n.ndr,
+                    wires: n.wiring,
+                    net: Some(ni),
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Loader<'_> {
     /// The database calls of build mode.
     #[allow(
         clippy::too_many_lines,
         reason = "one pass over the sections of the file"
     )]
-    fn build(&mut self, plan: &Plan<'_>, txn: &mut Txn<'_>) -> Step<DefSummary> {
-        // The read makes the whole netlist: its calls are counted, not logged one by one.
-        txn.bulk();
+    fn build(&mut self, plan: &Plan<'_>, supply: &[Span], txn: &mut Txn<'_>) -> Step<DefSummary> {
         let def = self.def;
         let libs = self.libs.clone();
-        let top = txn.add_module(&def.design.value);
-        let r = txn.set_top(Some(top));
-        self.db(r, def.design.span)?;
-        self.floorplan(txn)?;
-        // Nets and ports.
-        let mut nets: Vec<NetId> = Vec::with_capacity(plan.nets.len());
-        for (name, bit) in &plan.nets {
-            let r = txn.add_net_bit(sc_db::ROOT_SCOPE, name, *bit, top);
-            nets.push(self.db(r, def.design.span)?);
-        }
-        for n in def.nets.iter().flatten() {
-            if let (Some(u), Some(&i)) = (
-                use_class(n.use_.as_ref()),
-                plan.net_index.get(&file_key(&n.name.value)),
-            ) {
-                self.net_uses.push((nets[i], u));
-            }
-        }
+        let Some(top) = plan.top else {
+            return Err(Bail);
+        };
+        // The nets are made: the checks made each as they met it.
+        let nets = &plan.nets.ids;
         let mut ports: Vec<(PortId, NetKey)> = Vec::new();
         for i in port_order(&def.pins) {
             let p = &def.pins[i];
@@ -1071,7 +1424,7 @@ impl Loader<'_> {
             };
             let r = txn.add_port(top, &p.name.value.name, p.name.value.bit, dir);
             let port = self.db(r, p.name.span)?;
-            let net = nets[plan.net_index[&file_key(&p.net.value)]];
+            let net = nets[plan.pin_nets[i]];
             let r = txn.connect_port(port, Some(net));
             self.db(r, p.name.span)?;
             ports.push((port, key(&p.name.value)));
@@ -1089,8 +1442,9 @@ impl Loader<'_> {
             for (k, mp) in libs.master(cell).pins.iter().enumerate() {
                 let r = txn.add_pin(inst, &mp.name);
                 let pin = self.db(r, c.name.span)?;
-                if let Some(n) = plan.pin_net[base + k] {
-                    let r = txn.connect(pin, Some(nets[n]));
+                let n = plan.pin_net[base + k];
+                if n != NO_NET {
+                    let r = txn.connect(pin, Some(nets[n as usize]));
                     self.db(r, c.name.span)?;
                 }
             }
@@ -1101,16 +1455,14 @@ impl Loader<'_> {
             }
             insts.push(inst);
         }
-        for n in def.nets.iter().flatten() {
-            if matches!(n.use_, Some(NetUse::Power | NetUse::Ground)) {
-                self.note(
-                    DEF0124,
-                    "NETS",
-                    "USE",
-                    n.name.span,
-                    "a POWER or GROUND net is loaded as a plain net, not a logic constant",
-                );
-            }
+        for &span in supply {
+            self.note(
+                DEF0124,
+                "NETS",
+                "USE",
+                span,
+                "a POWER or GROUND net is loaded as a plain net, not a logic constant",
+            );
         }
         self.io_pins(txn, &ports, &plan.pin_ix)?;
         self.blockages(txn)?;
@@ -1122,7 +1474,6 @@ impl Loader<'_> {
             nets: count(nets.len()),
             unplaced: count(plan.unplaced.len()),
         };
-        self.built_nets = nets;
         Ok(summary)
     }
 
@@ -1245,7 +1596,9 @@ impl Loader<'_> {
     }
 
     /// Notes every name that has a divider other than `/`: a build stores it as written.
-    fn divider_notes(&mut self) {
+    /// Notes the names of the components, the pins and the nets (at `nets`) that have the
+    /// divider of the file when it is not `/`.
+    fn divider_notes(&mut self, nets: &[Span]) {
         let def = self.def;
         let d = def.divider;
         if hier_name::is_sep(d) {
@@ -1254,23 +1607,22 @@ impl Loader<'_> {
         let msg = format!(
             "a name has the divider `{d}` of the file and is stored as written, the writer declares `/`"
         );
-        let mut seen: Vec<(&str, Span)> = Vec::new();
-        seen.extend(def.components.iter().map(|c| (&*c.name.value, c.name.span)));
+        let mut seen: Vec<Span> = Vec::new();
+        seen.extend(
+            def.components
+                .iter()
+                .filter(|c| c.name.value.contains(d))
+                .map(|c| c.name.span),
+        );
         seen.extend(
             def.pins
                 .iter()
-                .map(|p| (p.name.value.name.as_str(), p.name.span)),
+                .filter(|p| p.name.value.name.contains(d))
+                .map(|p| p.name.span),
         );
-        seen.extend(
-            def.nets
-                .iter()
-                .flatten()
-                .map(|n| (n.name.value.name.as_str(), n.name.span)),
-        );
-        for (name, span) in seen {
-            if name.contains(d) {
-                self.note(DEF0132, "top", "DIVIDERCHAR", span, &msg);
-            }
+        seen.extend(nets);
+        for span in seen {
+            self.note(DEF0132, "top", "DIVIDERCHAR", span, &msg);
         }
     }
 
@@ -1590,6 +1942,16 @@ pub(in crate::def) mod tests {
         format!("{HEAD}{FLOORPLAN}{rest}END DESIGN\n")
     }
 
+    /// [`load`] with a budget of `steps` glob steps.
+    fn load_budget(
+        def: &mut Def,
+        txn: &mut Txn<'_>,
+        steps: u64,
+    ) -> Result<(DefSummary, Vec<Diagnostic>), Vec<Diagnostic>> {
+        let mut nets = Resident::take(def);
+        load_with(def, &mut nets, &opts(), txn, steps)
+    }
+
     fn load_in(db: &mut Db, src: &str) -> Result<(DefSummary, Vec<Diagnostic>), Vec<Diagnostic>> {
         let mut txn = db.begin();
         load(&mut parse(src), opts(), &mut txn)
@@ -1605,13 +1967,10 @@ pub(in crate::def) mod tests {
 
     fn load_err(src: &str) -> Vec<Diagnostic> {
         let mut db = db_with_libs();
-        let before = db.snapshot().design;
         let mut txn = db.begin();
-        let e = load(&mut parse(src), opts(), &mut txn)
+        load(&mut parse(src), opts(), &mut txn)
             .err()
-            .unwrap_or_else(|| panic!("expected errors"));
-        assert!(txn.design().content_eq(&before), "design changed: {e:#?}");
-        e
+            .unwrap_or_else(|| panic!("expected errors"))
     }
 
     pub(in crate::def) fn codes(d: &[Diagnostic]) -> Vec<&str> {
@@ -2155,8 +2514,8 @@ pub(in crate::def) mod tests {
             disconnects: Vec::new(),
             net_uses: Vec::new(),
             port_uses: Vec::new(),
-            built_nets: Vec::new(),
             conns: Vec::new(),
+            wire_names: Arc::default(),
         };
         let span = Span { start: 3, end: 9 };
         let bad = Rect {
@@ -2234,8 +2593,8 @@ pub(in crate::def) mod tests {
             disconnects: Vec::new(),
             net_uses: Vec::new(),
             port_uses: Vec::new(),
-            built_nets: Vec::new(),
             conns: Vec::new(),
+            wire_names: Arc::default(),
         };
         let pin_ix: HashMap<NetKey, usize> = [(("a".to_owned(), None), 0)].into_iter().collect();
         let ports = [(a, ("a".to_owned(), None)), (z, ("z".to_owned(), None))];
@@ -2248,19 +2607,21 @@ pub(in crate::def) mod tests {
     }
 
     #[test]
-    fn a_load_that_spills_its_tables_saves_what_one_in_memory_saves() {
+    fn a_load_that_spills_or_streams_saves_what_one_in_memory_saves() {
         let n = 40;
         let mut rest = format!("COMPONENTS {n} ;\n");
         for i in 0..n {
             let _ = writeln!(rest, " - u{i} BUF + PLACED ( {} 0 ) N ;", i * 230);
         }
-        let _ = write!(rest, "END COMPONENTS\nNETS {} ;\n", n - 1);
+        rest.push_str("END COMPONENTS\nPINS 1 ;\n - a + NET n1 + DIRECTION INPUT ;\nEND PINS\n");
+        let _ = writeln!(rest, "NETS {} ;", n - 1);
         for i in 1..n {
             let x = i * 230;
             let _ = writeln!(
                 rest,
-                " - n{i} ( u{} Y ) ( u{i} A ) + ROUTED M1 ( {x} 0 ) ( {} 0 ) ;",
+                " - n{i} ( u{} Y ) ( u{i} A ){} + ROUTED M1 ( {x} 0 ) ( {} 0 ) ;",
                 i - 1,
+                if i == 1 { " ( PIN a )" } else { "" },
                 x + 30
             );
         }
@@ -2268,11 +2629,22 @@ pub(in crate::def) mod tests {
         let src = body(&rest);
         let tmp = std::env::temp_dir().join(format!("sc-io-def-spill-{}", std::process::id()));
         std::fs::create_dir_all(&tmp).unwrap();
-        let saved = |scratch: Option<std::path::PathBuf>, name: &str| {
+        // `batch`: the nets come from a read that went past them, that many bytes at a time.
+        let saved = |scratch: Option<std::path::PathBuf>, batch: Option<usize>, name: &str| {
             let mut db = db_with_libs();
             let mut txn = db.begin();
             let o = LoadOptions { scratch, ..opts() };
-            load(&mut parse(&src), o, &mut txn).unwrap_or_else(|d| panic!("{d:#?}"));
+            if let Some(batch) = batch {
+                let (def, mut nets) = sc_def::read_streamed(src.as_bytes(), "t.def", None);
+                let mut def = def.unwrap_or_else(|| panic!("no model"));
+                nets.set_batch(batch);
+                load_streamed(&mut def, &mut nets, o, &mut txn)
+                    .unwrap_or_else(|d| panic!("{d:#?}"));
+                let (read, _) = nets.finish(Some(def));
+                read.unwrap_or_else(|d| panic!("{d:#?}"));
+            } else {
+                load(&mut parse(&src), o, &mut txn).unwrap_or_else(|d| panic!("{d:#?}"));
+            }
             let _ = txn.commit("def");
             let lead = db.snapshot().design.insts.x.lazy_lead();
             let path = tmp.join(name);
@@ -2281,8 +2653,10 @@ pub(in crate::def) mod tests {
                 .unwrap();
             (lead, std::fs::read(&path).unwrap())
         };
-        let (kept, a) = saved(None, "a.sckpt");
-        let (spilled, b) = saved(Some(tmp.clone()), "b.sckpt");
+        let (kept, held) = saved(None, None, "a.sckpt");
+        let (spilled, moved) = saved(Some(tmp.clone()), None, "b.sckpt");
+        let (_, streamed) = saved(None, Some(200), "c.sckpt");
+        let (_, both) = saved(Some(tmp.clone()), Some(200), "d.sckpt");
         let left = std::fs::read_dir(&tmp).unwrap().count();
         std::fs::remove_dir_all(&tmp).unwrap();
         assert_eq!(
@@ -2290,8 +2664,13 @@ pub(in crate::def) mod tests {
             (0, 1),
             "only the second load moved its rows to disk"
         );
-        assert!(a == b, "the two loads save different checkpoints");
-        assert_eq!(left, 2, "a spill leaves no file behind");
+        assert!(held == moved, "a load that spills saves another checkpoint");
+        assert!(held == streamed, "a streamed load saves another checkpoint");
+        assert!(
+            held == both,
+            "a streamed load that spills saves another checkpoint"
+        );
+        assert_eq!(left, 4, "a spill leaves no file behind");
     }
 
     #[test]
@@ -2382,9 +2761,7 @@ pub(in crate::def) mod tests {
         let mut def = parse(&src);
         let mut db = db_with_libs();
         let mut txn = db.begin();
-        let e = load_with(&mut def, &opts(), &mut txn, 100_000)
-            .err()
-            .unwrap();
+        let e = load_budget(&mut def, &mut txn, 100_000).err().unwrap();
         assert_eq!(codes(&e), ["DEF0133"]);
         assert!(e[0].message.contains("4294967296"), "{}", e[0].message);
         drop(txn);
@@ -2401,7 +2778,7 @@ pub(in crate::def) mod tests {
             let mut def = parse(&one);
             let mut db = db_with_libs();
             let mut txn = db.begin();
-            let r = load_with(&mut def, &opts(), &mut txn, budget);
+            let r = load_budget(&mut def, &mut txn, budget);
             assert_eq!(r.is_err(), fails, "budget {budget}, taken {taken}");
         }
         // The same file is within the real limit (about 4 * 10^6 steps).
@@ -2426,8 +2803,8 @@ pub(in crate::def) mod tests {
         let mut def = parse(&src);
         let mut db = db_with_libs();
         let mut txn = db.begin();
-        let (_, diags) = load_with(&mut def, &opts(), &mut txn, 100 * 5000 * 20)
-            .unwrap_or_else(|e| panic!("{e:#?}"));
+        let (_, diags) =
+            load_budget(&mut def, &mut txn, 100 * 5000 * 20).unwrap_or_else(|e| panic!("{e:#?}"));
         assert_eq!(has(&diags, &DEF0133), 0);
     }
 
