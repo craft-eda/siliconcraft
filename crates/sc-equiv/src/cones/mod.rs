@@ -1715,6 +1715,20 @@ pub mod testing {
             };
             self.trails.iter().map(of).collect()
         }
+
+        /// Those of [`Found::replay`] that differ for every start of gold and every reading of a clock at its own
+        /// edge: the bits that a job would call different.
+        #[must_use]
+        pub fn confirmed(&self, m: &sc_equiv_model::miter::Miter) -> Vec<Vec<usize>> {
+            let of = |(t, bits): (&super::hunt::Trail, Vec<usize>)| {
+                let sure = crate::run::is_sure(m, &crate::run::miter_trace(m, t), &bits);
+                bits.into_iter()
+                    .zip(sure)
+                    .filter_map(|(k, sure)| sure.then_some(k))
+                    .collect()
+            };
+            self.trails.iter().zip(self.replay(m)).map(of).collect()
+        }
     }
 
     /// The design and the certificate of a check, as the checker reads them from their files.

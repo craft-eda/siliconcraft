@@ -205,6 +205,7 @@ pub(crate) fn gold_only(cover: Cover) -> Result<Cover, Diagnostic> {
         first: cover.first.as_ref().and_then(to),
         free_starts: starts.filter_map(|(k, l)| Some((*k, to(l)?))).collect(),
         reset_inputs: cover.reset_inputs,
+        changes: cover.changes.iter().filter_map(to).collect(),
         aig: part.aig,
     })
 }
@@ -333,9 +334,11 @@ impl Runs {
         check_targets(&cover.aig, step)?;
         let all: Vec<u32> = (0..index(cover.aig.bads().len())).collect();
         let starts = chosen_starts(&cover, step, map);
-        let aig = part(&cover.aig, &all, cover.first, &starts)
-            .map_err(|e| bad(&e))?
-            .aig;
+        let part = part(&cover.aig, &all, cover.first, &starts).map_err(|e| bad(&e))?;
+        // The steps in which a clock that is read as data has two values, and in which nothing is compared.
+        let to = |l: &Lit| part.to[l.var() as usize].map(|x| if l.is_negated() { !x } else { x });
+        let changes: Vec<Lit> = cover.changes.iter().filter_map(to).collect();
+        let aig = part.aig;
         let resets = cover.reset_inputs;
         drop(cover.aig);
         // With several clocks the phase ends when each edge came often enough. An edge comes in every
@@ -363,8 +366,10 @@ impl Runs {
         let mut total = 0;
         sample_run(&model, rounds, steps, seed, kind, |s| {
             let after = s.step >= from;
+            let quiet = |w: usize| changes.iter().fold(u64::MAX, |q, l| q & !s.word(*l, w));
             if after {
-                total += 64 * s.words() as u64;
+                let steps = (0..s.words()).map(|w| u64::from(quiet(w).count_ones()));
+                total += steps.sum::<u64>();
             }
             for_chunks_mut(&mut shown, CHUNK, |start, chunk| {
                 for (n, l) in chunk.iter_mut().zip(&targets[start..]) {
@@ -372,7 +377,7 @@ impl Runs {
                         let word = s.word(*l, w);
                         n.add(index(s.first_round + w), word);
                         if after {
-                            n.undefined += u64::from(word.count_zeros());
+                            n.undefined += u64::from((!word & quiet(w)).count_ones());
                         }
                     }
                 }

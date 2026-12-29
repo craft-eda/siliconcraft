@@ -32,6 +32,11 @@ pub(super) trait Logic {
     fn where_undefined(&mut self, undefined: &Self::V, imp: &Self::V, gold: &Self::V) -> Self::V {
         self.mux(undefined, imp, gold)
     }
+    /// What reads the level of a clock gets in a step in which it changes when `changes` is 1. A reader can have the
+    /// one before and the one after.
+    fn raced(&mut self, level: &Self::V, _changes: &Self::V) -> Self::V {
+        level.clone()
+    }
     /// `s ? t : e`.
     fn mux(&mut self, s: &Self::V, t: &Self::V, e: &Self::V) -> Self::V {
         let n = self.not(s);
@@ -108,6 +113,9 @@ impl Logic for Known {
     }
     fn undefined(&mut self) -> (u64, u64) {
         (0, 0)
+    }
+    fn raced(&mut self, level: &(u64, u64), changes: &(u64, u64)) -> (u64, u64) {
+        (level.0 & changes.1, level.1 & changes.1)
     }
     fn where_undefined(&mut self, u: &(u64, u64), _: &(u64, u64), gold: &(u64, u64)) -> (u64, u64) {
         (gold.0 & u.1, gold.1 & u.1)

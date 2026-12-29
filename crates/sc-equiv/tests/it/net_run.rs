@@ -222,17 +222,27 @@ fn latch_cell_clock_gate_on_the_wrong_enable_is_different() {
     assert_eq!(r.verdict.counts().internal_errors, 0);
 }
 
+/// [`LATCH_GATE`] with a latch that `clear` clears.
+fn with_clear(clear: &str) -> String {
+    let latch = format!("dlrtn_1 g0_lat (.RESET_B({clear}), ");
+    LATCH_GATE.replace("dlxtn_1 g0_lat (", &latch)
+}
+
+/// A clear that is tied inactive leaves the clock alone in the enable of the latch.
+#[test]
+fn latch_cell_with_a_tied_clear_is_a_clock_gate() {
+    assert_equivalent("net_gate_rtl", &with_clear("1'b1"), true);
+}
+
 /// A latch cell outside the clock gate form is refused with `EQV0314`, which names the cell
 /// and the instance: its output read as data, and a latch enabled by data instead of the clock.
 #[test]
 fn latch_cell_not_in_clock_gate_form_is_refused() {
     let read_as_data = LATCH_GATE.replace(".D(d_i), .RESET_B", ".D(en_l), .RESET_B");
     let data_enable = LATCH_GATE.replace(".GATE_N(clk_i)", ".GATE_N(d_i)");
-    // A latch with a clear held inactive: the model enable is `!GATE_N | !RESET_B`, not the
-    // clock, so the gate is refused, not taken as open.
-    let with_clear = LATCH_GATE
-        .replace("dlxtn_1 g0_lat (", "dlrtn_1 g0_lat (.RESET_B(1'b1), ")
-        .replace("dlxtn_1`", "dlrtn_1`");
+    // A latch with a clear: the model enable is `!GATE_N | !RESET_B`, not the clock, so the gate is
+    // refused, not taken as open.
+    let with_clear = with_clear("rst_ni");
     for (text, cell) in [
         (read_as_data, "dlxtn_1"),
         (data_enable, "dlxtn_1"),

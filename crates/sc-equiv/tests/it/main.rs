@@ -11,6 +11,7 @@ mod common;
 mod cones;
 mod cones_clock_nets;
 mod cones_clocks;
+mod cones_micro;
 mod cones_oracle;
 mod cones_random;
 mod dont_care_cert;

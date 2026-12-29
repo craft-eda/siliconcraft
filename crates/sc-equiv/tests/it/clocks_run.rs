@@ -508,21 +508,15 @@ fn a_wrong_clock_of_a_vector_is_different() {
         assert_ne!(wrong, VECTOR_NET, "{from}");
         different(&VECTOR, &wrong);
     }
-    // The inverse of a gated clock rises when the gated clock falls.
-    let late = VECTOR_NET.replace("[1].bit_q_reg (.CLK(c1)", "[1].bit_q_reg (.CLK(m0)");
-    let (code, why) = refused(&VECTOR, &late);
-    assert_eq!(code, "EQV0364");
-    assert!(
-        why.contains("rising edge of the inverse of a gated clock"),
-        "{why}"
-    );
-    let late = VECTOR_NET.replace("icg0 (.CLK(n1)", "icg0 (.CLK(m0)");
-    let (code, why) = refused(&VECTOR, &late);
-    assert_eq!(code, "EQV0368");
-    assert!(
-        why.contains("rises when another gated clock falls"),
-        "{why}"
-    );
+    // The inverse of a gated clock rises when the gated clock falls, and a gate on it opens there.
+    for (from, to) in [
+        ("[1].bit_q_reg (.CLK(c1)", "[1].bit_q_reg (.CLK(m0)"),
+        ("icg0 (.CLK(n1)", "icg0 (.CLK(m0)"),
+    ] {
+        let late = VECTOR_NET.replace(from, to);
+        assert_ne!(late, VECTOR_NET);
+        different(&VECTOR, &late);
+    }
 }
 
 /// Runs a netlist that is refused and gives the first error.
@@ -662,25 +656,63 @@ fn a_reset_that_waits_for_the_edge_is_no_asynchronous_one() {
     );
 }
 
-/// The gated clock falls when the enable was 1 at the rising edge, and the register reads it at the falling
-/// one.
+const GATED: Gold = Gold {
+    name: "net_clk_gated",
+    clocks: &["clk_i"],
+    resets: &[],
+};
+
+const GATED_NET: &str = "module net_clk_gated (clk_i, en_i, go_i, d_i, a_o, b_o, c_o);
+  input clk_i, en_i, go_i, d_i;
+  output a_o, b_o, c_o;
+  wire g, n, k;
+  sky130_fd_sc_hd__dlclkp_1 icg (.CLK(clk_i), .GATE(en_i), .GCLK(g));
+  sky130_fd_sc_hd__inv_1 u0 (.A(g), .Y(n));
+  sky130_fd_sc_hd__dlclkp_1 icg2 (.CLK(n), .GATE(go_i), .GCLK(k));
+  sky130_fd_sc_hd__dfxtp_1 a_o_reg (.CLK(g), .D(d_i), .Q(a_o));
+  sky130_fd_sc_hd__dfrtn_1 b_o_reg (.CLK_N(g), .D(a_o), .RESET_B(1'b1), .Q(b_o));
+  sky130_fd_sc_hd__dfxtp_1 c_o_reg (.CLK(k), .D(d_i), .Q(c_o));
+endmodule
+";
+
+/// The gated clock falls when the enable was 1 at the rising edge, and a gate on its inverse opens there. The
+/// latches of both gates are latches in the RTL and cells in the netlist. No name says that they are one.
 #[test]
-fn a_register_on_the_falling_edge_of_a_gated_clock_is_refused() {
-    let d = tempfile::tempdir().unwrap();
-    let j = one_clock(d.path(), &FALL, Edge::Neg, FALL_NET);
-    let r = run_netlist(&j, &no_runner(), &FakeMeter::open());
+fn both_edges_of_a_gated_clock_are_proved() {
+    let (clocks, ..) = equivalent(&GATED, GATED_NET);
     assert_eq!(
-        r.verdict.status(),
-        RunStatus::Refused,
-        "{:?}",
-        r.diagnostics
+        clocks,
+        "a step is any set of these clock edges, in every order: posedge clk_i, negedge clk_i"
     );
-    let why = message(&r, "EQV0364");
-    assert!(
-        why.contains("r_q") && why.contains("falling edge of a gated clock"),
-        "{why}"
-    );
-    // The enable in front of the data is right.
+}
+
+/// The enable of now in place of the one of the rising edge, in a gate for the falling edge or in front of the
+/// data, and a gate that opens at the wrong edge.
+#[test]
+fn a_falling_edge_with_the_enable_of_now_is_different() {
+    let b = GATED_NET.lines().find(|l| l.contains("b_o_reg")).unwrap();
+    let own = "  wire m, h;
+  sky130_fd_sc_hd__inv_1 u1 (.A(clk_i), .Y(m));
+  sky130_fd_sc_hd__dlclkp_1 icg3 (.CLK(m), .GATE(en_i), .GCLK(h));
+  sky130_fd_sc_hd__dfxtp_1 b_o_reg (.CLK(h), .D(a_o), .Q(b_o));";
+    let mux = "  wire m;
+  sky130_fd_sc_hd__mux2_1 u1 (.A0(b_o), .A1(a_o), .S(en_i), .X(m));
+  sky130_fd_sc_hd__dfrtn_1 b_o_reg (.CLK_N(clk_i), .D(m), .RESET_B(1'b1), .Q(b_o));";
+    for wrong in [
+        GATED_NET.replace(b, own),
+        GATED_NET.replace(b, mux),
+        GATED_NET.replace("icg2 (.CLK(n)", "icg2 (.CLK(g)"),
+        GATED_NET.replace("icg2 (.CLK(n), .GATE(go_i)", "icg2 (.CLK(n), .GATE(en_i)"),
+    ] {
+        assert_ne!(wrong, GATED_NET);
+        different(&GATED, &wrong);
+    }
+}
+
+/// A register on the falling edge of the gated clock is none that has the enable at the falling edge.
+#[test]
+fn an_enable_at_the_falling_edge_is_not_the_one_of_a_gate() {
+    different(&FALL, FALL_NET);
     let right = "module net_clk_fall (clk_i, rst_ni, en_i, d_i, q_o);
   input clk_i, rst_ni, en_i, d_i;
   output q_o;
@@ -692,13 +724,83 @@ endmodule
     let d = tempfile::tempdir().unwrap();
     let j = one_clock(d.path(), &FALL, Edge::Neg, right);
     let r = run_netlist(&j, &checker(), &FakeMeter::open());
-    assert_eq!(
-        r.verdict.status(),
-        RunStatus::Equivalent,
-        "{:?}",
-        r.diagnostics
-    );
+    let status = r.verdict.status();
+    assert_eq!(status, RunStatus::Equivalent, "{:?}", r.diagnostics);
     assert!(accepted(d.path()));
+}
+
+const DATA: Gold = Gold {
+    name: "net_clk_data",
+    clocks: &["clk_i", "clk_b"],
+    resets: &["rst_ni"],
+};
+
+const DATA_NET: &str =
+    "module net_clk_data (clk_i, clk_b, rst_ni, en_i, d_i, pulse_o, same_o, other_o);
+  input clk_i, clk_b, rst_ni, en_i, d_i;
+  output pulse_o, same_o, other_o;
+  wire s, o;
+  sky130_fd_sc_hd__and2_1 u0 (.A(en_i), .B(clk_i), .X(pulse_o));
+  sky130_fd_sc_hd__xor2_1 u1 (.A(clk_i), .B(d_i), .X(s));
+  sky130_fd_sc_hd__dfrtp_1 same_o_reg (.CLK(clk_i), .D(s), .RESET_B(rst_ni), .Q(same_o));
+  sky130_fd_sc_hd__nor2b_1 u2 (.A(clk_i), .B_N(d_i), .Y(o));
+  sky130_fd_sc_hd__dfrtp_1 other_o_reg (.CLK(clk_b), .D(o), .RESET_B(rst_ni), .Q(other_o));
+endmodule
+";
+
+/// An output that is a function of the clock, a register that reads its own clock and one that reads another one.
+#[test]
+fn a_clock_that_is_read_as_data_is_proved() {
+    let (clocks, ..) = equivalent(&DATA, DATA_NET);
+    assert_eq!(
+        clocks,
+        "a step is any set of these clock edges, in every order: posedge clk_i, posedge clk_b"
+    );
+}
+
+/// A reader of the clock that takes its inverse, or none. A register on the clock itself reads the level from before or
+/// after its edge, so there a wrong one is seen only when it is wrong for both.
+#[test]
+fn a_wrong_reader_of_a_clock_is_different_when_both_levels_show_it() {
+    for (from, to) in [
+        (
+            "and2_1 u0 (.A(en_i), .B(clk_i)",
+            "nor2b_1 u0 (.A(clk_i), .B_N(en_i)",
+        ),
+        (
+            "nor2b_1 u2 (.A(clk_i), .B_N(d_i), .Y(o))",
+            "and2_1 u2 (.A(clk_i), .B(d_i), .X(o))",
+        ),
+    ] {
+        let wrong = DATA_NET
+            .replace(from, to)
+            .replace("(en_i), .X(pulse_o)", "(en_i), .Y(pulse_o)");
+        let wrong = wrong.replace(".B_N(en_i), .X(", ".B_N(en_i), .Y(");
+        assert_ne!(wrong, DATA_NET);
+        let (edges, _) = different(&DATA, &wrong);
+        // The level is no edge, and it does not change in the step that shows the difference.
+        let last = edges.lines().last().unwrap();
+        assert!(!last.contains("clk_i"), "{edges}");
+    }
+    // An inverter: the netlist reads 1 before the edge where gold can read 1 after it.
+    let wrong = DATA_NET.replace(
+        "xor2_1 u1 (.A(clk_i), .B(d_i), .X(s))",
+        "xnor2_1 u1 (.A(clk_i), .B(d_i), .Y(s))",
+    );
+    assert_ne!(wrong, DATA_NET);
+    let d = tempfile::tempdir().unwrap();
+    let r = run_netlist(
+        &job(d.path(), &DATA, &wrong),
+        &checker(),
+        &FakeMeter::open(),
+    );
+    let of = |port: &str| {
+        let mut bits = r.verdict.bits().iter();
+        bits.find(|b| b.bit.contains(port)).unwrap().status
+    };
+    assert_eq!(of("same_o"), BitStatus::Undecided, "{:?}", r.diagnostics);
+    assert_eq!(of("pulse_o"), BitStatus::Proved);
+    assert_eq!(of("other_o"), BitStatus::Proved);
 }
 
 const TEST: Gold = Gold {

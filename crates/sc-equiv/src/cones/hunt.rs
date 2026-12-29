@@ -21,7 +21,8 @@
 //!
 //! With several clocks each step has a set of edges too. The runs of a word take them all together, at
 //! random, one at a time, or each clock at a rate of its own, and the solver any set. The two edges of a
-//! port alternate, by a level that the state has, as in the miter: a run with other edges is none.
+//! port alternate, by a level that the state has, as in the miter: a run with other edges is none. Logic that reads a
+//! clock reads this level, in a step with an edge the one before it.
 //!
 //! Every bound counts runs, steps, gates and conflicts. The tasks depend on the seed and the step only, and
 //! the first in order wins, so the answer is the same at any thread count.
@@ -37,7 +38,9 @@ use std::time::Duration;
 use sc_api::diag::Diagnostic;
 use sc_equiv_aig::aig::Node;
 use sc_equiv_aig::{Aig, Init, Lit};
+use sc_equiv_model::ir::Edge as ClockEdge;
 use sc_equiv_model::miter::RegBitRef;
+use sc_equiv_model::seq::ClockEvent;
 use sc_equiv_model::step::Step;
 use sc_equiv_search::SearchBudget;
 use sc_equiv_search::bmc::{BmcResult, bmc_with_job};
@@ -251,11 +254,12 @@ fn inputs_of(step: &Step) -> (Vec<u32>, Vec<(String, usize)>) {
     (input, inputs)
 }
 
-/// The positions `input` of the inputs by variable without the edges of the clocks.
+/// The positions `input` of the inputs by variable without the edges and the levels of the clocks.
 fn without_edges(step: &Step, input: &[u32]) -> Vec<u32> {
     let mut out = input.to_vec();
-    for t in &step.ticks {
-        out[t.input.var() as usize] = 0;
+    let edges = step.ticks.iter().map(|t| t.input);
+    for l in edges.chain(step.levels.iter().map(|l| l.1)) {
+        out[l.var() as usize] = 0;
     }
     out
 }
@@ -264,31 +268,75 @@ fn without_edges(step: &Step, input: &[u32]) -> Vec<u32> {
 struct Edges {
     /// The position of the input of each edge.
     ticks: Vec<usize>,
+    /// The same for the edges of the step alone.
+    own: Vec<usize>,
     /// The ports with both edges: the inputs of the rising and the falling one, by position.
     both: Vec<[usize; 2]>,
     /// For each edge the first and the last one of its port, by position in `ticks`.
     port: Vec<[usize; 2]>,
+    /// For each edge the name of its port.
+    names: Vec<String>,
+    /// The inputs that are the level of a port, by position, each with the place of the port in `both`.
+    levels: Vec<(usize, usize)>,
 }
 
 impl Edges {
-    /// The edges whose inputs are at the positions `ticks`.
-    fn new(step: &Step, ticks: Vec<usize>) -> Edges {
-        let same = |a: usize, b: usize| {
-            let port = |k: usize| step.ticks.get(k).map(|t| &t.event.port);
-            port(a).is_some() && port(a) == port(b)
+    /// The edges of `step`, whose inputs are at the positions that `at` gives. A port whose level something reads
+    /// has both edges, because they change the level. One that no register is on is no input of the step, and
+    /// gets a place at the end of `inputs`.
+    fn new(
+        step: &Step,
+        at: &dyn Fn(Lit) -> Option<usize>,
+        inputs: &mut Vec<(String, usize)>,
+    ) -> Edges {
+        let mut names: Vec<String> = Vec::new();
+        for port in step.ticks.iter().map(|t| &t.event.port) {
+            if names.last() != Some(port) {
+                names.push(port.clone());
+            }
+        }
+        for (port, _) in &step.levels {
+            if !names.contains(port) {
+                names.push(port.clone());
+            }
+        }
+        let mut out = Edges {
+            ticks: Vec::new(),
+            own: step.ticks.iter().filter_map(|t| at(t.input)).collect(),
+            both: Vec::new(),
+            port: Vec::new(),
+            names: Vec::new(),
+            levels: Vec::new(),
         };
-        // The rising edge comes right before the falling one.
-        let port: Vec<[usize; 2]> = (0..ticks.len())
-            .map(|k| {
-                [
-                    k - usize::from(k > 0 && same(k - 1, k)),
-                    k + usize::from(same(k, k + 1)),
-                ]
-            })
-            .collect();
-        let both = { port.iter().zip(0..) }.filter(|(p, k)| p[0] == *k && p[1] > *k);
-        let both = both.map(|(p, _)| p.map(|k| ticks[k])).collect();
-        Edges { ticks, both, port }
+        for port in names {
+            let level = step.levels.iter().find(|l| l.0 == port);
+            let first = out.ticks.len();
+            for edge in [ClockEdge::Pos, ClockEdge::Neg] {
+                let event = ClockEvent {
+                    port: port.clone(),
+                    edge,
+                };
+                let tick = step.ticks.iter().find(|t| t.event == event);
+                match (tick.and_then(|t| at(t.input)), level) {
+                    (Some(k), _) => out.ticks.push(k),
+                    (None, Some(_)) => {
+                        out.ticks.push(inputs.len());
+                        inputs.push((event.to_string(), 0));
+                    }
+                    (None, None) => continue,
+                }
+                out.names.push(port.clone());
+            }
+            let last = out.ticks.len() - 1;
+            out.port.extend((first..=last).map(|_| [first, last]));
+            if last > first {
+                if let Some(k) = level.and_then(|l| at(l.1)) {
+                    out.levels.push((k, out.both.len()));
+                }
+                out.both.push([out.ticks[first], out.ticks[last]]);
+            }
+        }
+        out
     }
 }
 
@@ -358,15 +406,12 @@ impl<'a> Search<'a> {
             std::mem::swap(&mut stack, &mut next);
             steps += 1;
         }
-        let (input, inputs) = inputs_of(step);
+        let (input, mut inputs) = inputs_of(step);
         let at = |l: Lit| (input[l.var() as usize] as usize).checked_sub(1);
         let free = step.free.iter().filter_map(|l| at(*l)).collect();
         let resets = step.resets.iter();
         let resets: Vec<(usize, bool)> = resets.filter_map(|r| Some((at(r.2)?, r.1))).collect();
-        let edges = Edges::new(
-            step,
-            step.ticks.iter().filter_map(|t| at(t.input)).collect(),
-        );
+        let edges = Edges::new(step, &at, &mut inputs);
         // An edge is no value that gold compares with.
         let data = without_edges(step, &input);
         let mut sets = vec![0usize; inputs.len()];
@@ -387,7 +432,8 @@ impl<'a> Search<'a> {
         let others = resets
             .iter()
             .map(|r| r.0)
-            .chain(edges.ticks.iter().copied());
+            .chain(edges.ticks.iter().copied())
+            .chain(edges.levels.iter().map(|l| l.0));
         let quiet = quiet(&inputs, &in_word, &others.collect());
         let few = |v: &Values| v.iter().all(|(k, _)| sets[*k] <= KEPT);
         let (kept, moving) = all.into_iter().partition(few);
@@ -419,7 +465,7 @@ impl<'a> Search<'a> {
     }
 
     /// One step of the program from `state` with the inputs that `input` gives by position. Of the two edges
-    /// of a port only the one that fits its level happens.
+    /// of a port only the one that fits its level happens, and what reads a clock reads the level before the step.
     fn take<L: Logic>(
         &self,
         g: &mut L,
@@ -432,19 +478,27 @@ impl<'a> Search<'a> {
         }
         let mut edges: Vec<(usize, L::V)> = Vec::new();
         let mut levels = Vec::new();
+        let mut read = Vec::new();
         for ([rise, fall], level) in self.edges.both.iter().zip(&state.levels) {
             let (up, down) = (input(g, *rise), input(g, *fall));
             let low = g.not(level);
             let (up, down) = (g.and(&up, &low), g.and(&down, level));
             let one = g.constant(true);
             let zero = g.constant(false);
+            let (still, rests) = (g.not(&up), g.not(&down));
+            let rests = g.and(&still, &rests);
+            let changes = g.not(&rests);
+            read.push(g.raced(level, &changes));
             let now = g.mux(&down, &zero, level);
             levels.push(g.mux(&up, &one, &now));
             edges.extend([(*rise, up), (*fall, down)]);
         }
         let mut input = |g: &mut L, k: usize| match edges.iter().find(|e| e.0 == k) {
             Some((_, on)) => on.clone(),
-            None => input(g, k),
+            None => match self.edges.levels.iter().find(|l| l.0 == k) {
+                Some((_, port)) => read[*port].clone(),
+                None => input(g, k),
+            },
         };
         let mut taken = self.program.take(g, vals, state, &mut input);
         taken.next.levels = levels;
@@ -1239,7 +1293,8 @@ impl<'a> Search<'a> {
     ///
     /// The enable of a gated clock is read at one edge, and the miter compares it only there. No compared bit
     /// reads an edge, so the last step can have the edges of the bits that it shows. An edge that does not fit
-    /// the level of its port is dropped by the miter, and the run then shows nothing.
+    /// the level of its port is dropped by the miter, and the run then shows nothing. Where something reads the level of
+    /// a clock, the miter compares the other bits in a step without an edge of that clock only.
     fn trail(&self, path: &Path, shows: &[usize]) -> Trail {
         let step = self.this.step;
         let position = |p: &usize| match self.points[*p].what {
@@ -1249,8 +1304,21 @@ impl<'a> Search<'a> {
         let shows: Vec<usize> = shows.iter().filter_map(position).collect();
         let mut steps = path.steps.clone();
         if let Some(last) = steps.last_mut() {
+            for (_, port) in &self.edges.levels {
+                for at in self.edges.both[*port] {
+                    last[at] = false;
+                }
+            }
+            let is_plain = shows.iter().any(|k| step.compares[*k].edge.is_none());
             let edges = shows.iter().filter_map(|k| step.compares[*k].edge);
-            for at in edges.filter_map(|e| self.edges.ticks.get(e as usize)) {
+            for e in edges {
+                let Some(at) = self.edges.own.get(e as usize) else {
+                    continue;
+                };
+                let mut levels = self.edges.levels.iter();
+                if is_plain && levels.any(|l| self.edges.both[l.1].contains(at)) {
+                    continue;
+                }
                 last[*at] = true;
             }
         }
@@ -1271,7 +1339,7 @@ impl<'a> Search<'a> {
                 .collect(),
             levels: { self.edges.port.iter().zip(0..) }
                 .filter(|(p, k)| p[0] == *k && p[1] > *k)
-                .map(|(_, k)| step.ticks[k].event.port.clone())
+                .map(|(_, k)| self.edges.names[k].clone())
                 .zip(path.levels.iter().copied())
                 .collect(),
             inputs: self.inputs.clone(),

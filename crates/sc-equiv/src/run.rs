@@ -2293,7 +2293,11 @@ const START_GATES: usize = 1 << 25;
 /// it refutes the claim; a difference that needs two bits at once stays undecided; SAT refutes only the pairing
 /// (`EQV0016`) and the bit stays undecided; a check that cannot run or stops leaves it
 /// undecided. The result is written next to the trace. A miter without a free gold start
-/// needs no check.
+/// and without a clock that is read as data needs no check.
+///
+/// Where a clock is read as data, a register on an edge of that clock can read the level before the edge or the
+/// one after it. The check leaves this choice free in every step, for each side. So the bit counts only when it
+/// differs for every choice.
 ///
 /// The bits `targets` of one trace share the unrolling and the solver, with one answer for each.
 fn claims_refuted(
@@ -2312,7 +2316,7 @@ fn claims_refuted(
                 Some((Side::Gold, _))
             )
     });
-    if !gold_free && m.start_inputs.is_empty() {
+    if !gold_free && m.start_inputs.is_empty() && m.races.is_empty() {
         return vec![true; targets.len()];
     }
     // A bit that differs whatever gold chooses, by three values, needs no solver.
@@ -2337,6 +2341,24 @@ fn claims_refuted(
             };
             r.is_some_and(|r| settle_start(cx, st, m, (target, trace.steps.len()), &r))
         })
+        .collect()
+}
+
+/// The answer of [`claims_refuted`] for each of `bits` on a miter without pairs, outside a run.
+#[cfg(any(test, feature = "testing"))]
+pub(crate) fn is_sure(m: &Miter, trace: &Trace, bits: &[usize]) -> Vec<bool> {
+    let targets: Vec<u32> = bits.iter().filter_map(|k| u32::try_from(*k).ok()).collect();
+    let budget = SearchBudget {
+        conflicts: None,
+        work: u64::MAX,
+        backstop: Duration::from_hours(1),
+    };
+    let Some(query) = gold_start_query(m, m, trace, &targets) else {
+        return vec![false; bits.len()];
+    };
+    let (results, _) = covers_counted(&query, 0, &budget);
+    { results.iter() }
+        .map(|r| matches!(r.1, BmcResult::NoneUpTo(_)))
         .collect()
 }
 
@@ -2532,7 +2554,8 @@ fn gold_start_query(m: &Miter, m0: &Miter, trace: &Trace, targets: &[u32]) -> Op
 /// The miter without pairs `m0` unrolled over the steps of `trace` (a trace of the paired miter
 /// `m`), with the inputs and the impl starts of the trace as constants and a value that gold
 /// chooses for each free gold start and, in each step, for each gold free value
-/// (`Miter::gold_frees`). Gives for each of `targets` whether that bad of `m0` holds in some step.
+/// (`Miter::gold_frees`), and for what each side reads where a clock is read at its own edge
+/// (`Miter::races`). Gives for each of `targets` whether that bad of `m0` holds in some step.
 /// `None` when the inputs or the latches of the two miters do not line up.
 #[allow(
     clippy::many_single_char_names,
@@ -2588,8 +2611,9 @@ fn unroll_starts<G: StartGates>(
         };
         state.push(v);
     }
-    let gold_frees: std::collections::BTreeSet<u32> =
-        m0.gold_frees.iter().map(|l| l.var()).collect();
+    let gold_frees: std::collections::BTreeSet<u32> = { m0.gold_frees.iter().chain(&m0.races) }
+        .map(|l| l.var())
+        .collect();
     let mut all_equal = vec![g.constant(true); targets.len()];
     for step in &trace.steps {
         if g.is_full() {
@@ -2793,6 +2817,7 @@ mod tests {
             reg_bits,
             start_inputs: std::collections::BTreeMap::new(),
             gold_frees: vec![],
+            races: vec![],
             impl_frees: vec![],
             gold_reg_origins: vec![],
             held: sc_equiv_model::miter::Held::default(),
