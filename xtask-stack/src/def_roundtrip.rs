@@ -459,14 +459,14 @@ fn compare_to_db(db: &Db, text: &str) -> Result<Routing> {
 }
 
 fn load_db(libs: &LibSet, text: &str, what: &str) -> Result<Db> {
-    let (parsed, mut diags) = sc_def::read(text.as_bytes(), what)
+    let (mut parsed, mut diags) = sc_def::read(text.as_bytes(), what)
         .map_err(|d| anyhow::anyhow!("{what}: read failed: {d:#?}"))?;
     let mut db = Db::new();
     let mut txn = db.begin();
     txn.set_libs(libs.clone())
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
     let (_, more) = def::load(
-        &parsed,
+        &mut parsed,
         LoadOptions {
             require_placed: true,
             file_nets_win: false,

@@ -20,7 +20,7 @@ use crate::codes::{
     DEF0152, DEF0153,
 };
 use crate::def::load::{Bail, Loader, NetKey, Plan, Step, key};
-use crate::def::model::{DefOrient, DefTrackDir, Name, Pt, Wire, WireItem, WireStatus};
+use crate::def::model::{Def, DefOrient, DefTrackDir, Name, Pt, Wire, WireItem, WireStatus};
 use sc_def::codes::DEF0013;
 use sc_format::Spanned;
 
@@ -144,6 +144,33 @@ struct Walk {
     width_next: Option<i32>,
     /// `MASK maskNum` for the next wire.
     mask_next: Mask,
+}
+
+/// The wiring of the nets of a file, moved out of it so that the wiring of a net can be freed
+/// once it is planned: on a large file the wiring is most of what the parser holds. By net, in
+/// the order of the file.
+pub(super) struct Wiring {
+    special: Vec<Vec<Wire>>,
+    regular: Vec<Vec<Wire>>,
+}
+
+impl Wiring {
+    /// Moves the wiring of every net out of `def`, which keeps the rest.
+    pub(super) fn take(def: &mut Def) -> Wiring {
+        Wiring {
+            special: def
+                .special_wiring
+                .iter_mut()
+                .map(|n| std::mem::take(&mut n.wiring))
+                .collect(),
+            regular: def
+                .nets
+                .iter_mut()
+                .flatten()
+                .map(|n| std::mem::take(&mut n.wiring))
+                .collect(),
+        }
+    }
 }
 
 impl Loader<'_> {
@@ -444,9 +471,11 @@ impl Loader<'_> {
 
     /// Checks the routing of the file and computes its rows. `has_net` tells whether the
     /// design will have a net: in build mode every net with wiring is made, in annotate mode
-    /// the wiring of a net the netlist lacks is skipped.
+    /// the wiring of a net the netlist lacks is skipped. The wiring of each net is freed once
+    /// its rows are planned.
     pub(super) fn check_routes(
         &mut self,
+        wiring: Wiring,
         has_net: &dyn Fn(&NetKey) -> bool,
         annotating: bool,
     ) -> Step<RoutePlan> {
@@ -458,11 +487,13 @@ impl Loader<'_> {
             .nets
             .iter()
             .flatten()
-            .map(|n| (&n.name, &n.wiring, false, n.ndr.as_ref()));
+            .zip(wiring.regular)
+            .map(|(n, w)| (&n.name, w, false, n.ndr.as_ref()));
         let special = def
             .special_wiring
             .iter()
-            .map(|n| (&n.name, &n.wiring, true, None));
+            .zip(wiring.special)
+            .map(|(n, w)| (&n.name, w, true, None));
         for (name, wires, special, ndr) in special.chain(regular) {
             if wires.is_empty() {
                 continue;
@@ -507,7 +538,7 @@ impl Loader<'_> {
                 RouteKind::Regular
             };
             let from = (plan.segs.len(), plan.vias.len());
-            for w in wires {
+            for w in &wires {
                 let before = self.diags.len();
                 if self
                     .plan_wire(kind, w, ndr.map(|r| r.value.as_str()), &vias, &mut plan)
@@ -958,7 +989,7 @@ mod tests {
         let src = body(rest);
         let mut db = db_with_libs();
         let mut txn = db.begin();
-        match load(&parse(&src), opts(), &mut txn) {
+        match load(&mut parse(&src), opts(), &mut txn) {
             Ok(_) => Vec::new(),
             Err(d) => d
                 .iter()
@@ -1112,8 +1143,8 @@ mod tests {
             let mut db = sc_db::Db::new();
             let mut txn = db.begin();
             txn.set_libs(libs.clone()).unwrap();
-            let (_, diags) =
-                load(&parse(&src), opts(), &mut txn).unwrap_or_else(|d| panic!("{d:#?}\n{src}"));
+            let (_, diags) = load(&mut parse(&src), opts(), &mut txn)
+                .unwrap_or_else(|d| panic!("{d:#?}\n{src}"));
             let t = &txn.design().vias;
             let got: Vec<ViaRef> = (0..t.len()).map(|i| *t.via.get(i)).collect();
             assert_eq!(got, want, "{src}");
@@ -1140,12 +1171,41 @@ mod tests {
         );
         let mut db = db_with_libs();
         let mut txn = db.begin();
-        load(&parse(&src), opts(), &mut txn).unwrap();
+        load(&mut parse(&src), opts(), &mut txn).unwrap();
         let g = &txn.design().segs;
         let masks: Vec<_> = (0..g.len())
             .map(|r| g.mask.get(r).map_or(0, std::num::NonZeroU8::get))
             .collect();
         assert_eq!(masks, [2, 0]);
+    }
+
+    /// The load moves the wiring out of the model and frees it, and keeps the rest of the model.
+    #[test]
+    fn the_load_takes_the_wiring_out_of_the_model() {
+        let src = body(
+            "NETS 1 ;\n - n + ROUTED M1 ( 0 0 ) ( 50 0 ) ;\nEND NETS\nSPECIALNETS 1 ;\n - vdd + ROUTED M1 100 ( 0 500 ) ( 900 500 ) ;\nEND SPECIALNETS\n",
+        );
+        let mut def = parse(&src);
+        let before = def.clone();
+        let mut db = db_with_libs();
+        let mut txn = db.begin();
+        load(&mut def, opts(), &mut txn).unwrap();
+        assert_eq!(txn.design().segs.len(), 2);
+        let wires = |d: &crate::def::model::Def| {
+            d.special_wiring
+                .iter()
+                .map(|n| n.wiring.len())
+                .sum::<usize>()
+                + d.nets
+                    .iter()
+                    .flatten()
+                    .map(|n| n.wiring.len())
+                    .sum::<usize>()
+        };
+        assert_eq!((wires(&before), wires(&def)), (2, 0));
+        let mut stripped = before;
+        let _ = super::Wiring::take(&mut stripped);
+        assert_eq!(def, stripped);
     }
 
     /// The wire widths of a net under a non-default rule: the rule, `TAPER` the default of the
@@ -1158,7 +1218,7 @@ mod tests {
         let mut db = db_with_libs();
         let default = db.snapshot().design.libs.as_ref().unwrap().layers()[0].width;
         let mut txn = db.begin();
-        load(&parse(&src), opts(), &mut txn).unwrap();
+        load(&mut parse(&src), opts(), &mut txn).unwrap();
         let g = &txn.design().segs;
         let widths: Vec<i32> = (0..g.len()).map(|r| *g.width.get(r)).collect();
         // The file has half the database units of the library.
@@ -1193,10 +1253,10 @@ mod tests {
         let src = body(
             "VIAS 1 ;\n - g + VIARULE r + CUTSIZE 10 10 + LAYERS M1 V12 M2 + CUTSPACING 10 10 + ENCLOSURE 0 0 0 0 ;\nEND VIAS\nSPECIALNETS 1 ;\n - s + RECT M1 ( 0 0 ) ( 10 10 ) + VIA g ( 5 5 ) ;\nEND SPECIALNETS\n",
         );
-        let (def, mut diags) = read(src.as_bytes(), "t.def").unwrap();
+        let (mut def, mut diags) = read(src.as_bytes(), "t.def").unwrap();
         let mut db = db_with_libs();
         let mut txn = db.begin();
-        let (_, more) = load(&def, opts(), &mut txn).unwrap_or_else(|d| panic!("{d:#?}"));
+        let (_, more) = load(&mut def, opts(), &mut txn).unwrap_or_else(|d| panic!("{d:#?}"));
         diags.extend(more);
         let mut got: Vec<String> = diags
             .iter()

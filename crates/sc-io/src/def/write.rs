@@ -1393,7 +1393,7 @@ END DESIGN
     fn build(src: &str) -> Db {
         let mut db = db_with_libs();
         let mut txn = db.begin();
-        load(&parse(src), opts(), &mut txn).unwrap_or_else(|d| panic!("{d:#?}"));
+        load(&mut parse(src), opts(), &mut txn).unwrap_or_else(|d| panic!("{d:#?}"));
         let _ = txn.commit("def");
         db
     }
@@ -1601,11 +1601,12 @@ END SCANCHAINS
     /// give no note but the one for a region without `TYPE`.
     fn round(db: &Db, v: Version) -> (String, Db) {
         let text = written(db, v);
-        let (def, mut diags) =
+        let (mut def, mut diags) =
             read::read(text.as_bytes(), "w.def").unwrap_or_else(|d| panic!("{d:#?}\n{text}"));
         let mut db2 = db_with_libs();
         let mut txn = db2.begin();
-        let (_, more) = load(&def, opts(), &mut txn).unwrap_or_else(|d| panic!("{d:#?}\n{text}"));
+        let (_, more) =
+            load(&mut def, opts(), &mut txn).unwrap_or_else(|d| panic!("{d:#?}\n{text}"));
         let _ = txn.commit("def");
         diags.extend(more);
         assert!(
@@ -2081,7 +2082,8 @@ END SCANCHAINS
         };
         let mut db = db_with_libs();
         let mut txn = db.begin();
-        let (_, diags) = load(&parse(&src), skip, &mut txn).unwrap_or_else(|d| panic!("{d:#?}"));
+        let (_, diags) =
+            load(&mut parse(&src), skip, &mut txn).unwrap_or_else(|d| panic!("{d:#?}"));
         let _ = txn.commit("def");
         assert_eq!(diags.len(), 1);
         assert_eq!(diags[0].code(), DEF0146);
@@ -2097,10 +2099,10 @@ END SCANCHAINS
                 "the design has no row: the file has no ROW statement"
             );
             // The file is not one the reader takes: it has no row to make.
-            let (def, _) = read::read(out.text.as_bytes(), "w.def").unwrap();
+            let (mut def, _) = read::read(out.text.as_bytes(), "w.def").unwrap();
             let mut back = db_with_libs();
             let mut txn = back.begin();
-            let e = load(&def, opts(), &mut txn).err().unwrap();
+            let e = load(&mut def, opts(), &mut txn).err().unwrap();
             assert_eq!(e.len(), 1, "{e:#?}");
             assert_eq!(e[0].code(), DEF0107);
         }
@@ -2422,10 +2424,10 @@ END SCANCHAINS
             // The path text reads without a version warning and makes the same design.
             let mut db2 = db_with_libs();
             let mut txn = db2.begin();
-            let (def, diags) =
+            let (mut def, diags) =
                 read::read(text.as_bytes(), "p.def").unwrap_or_else(|d| panic!("{d:#?}\n{text}"));
             assert!(diags.iter().all(|d| d.code() != DEF0008), "{diags:#?}");
-            load(&def, opts(), &mut txn).unwrap_or_else(|d| panic!("{d:#?}\n{text}"));
+            load(&mut def, opts(), &mut txn).unwrap_or_else(|d| panic!("{d:#?}\n{text}"));
             let _ = txn.commit("def");
             assert_same(&db, &db2, &text);
             assert_eq!(path_form(&db2, v), text);
@@ -2967,7 +2969,7 @@ END SCANCHAINS
             let (src, missing_shape) = text_of(&p);
             let mut db = db_with_libs();
             let mut txn = db.begin();
-            let loaded = load(&parse(&src), opts(), &mut txn);
+            let loaded = load(&mut parse(&src), opts(), &mut txn);
             prop_assert!(loaded.is_ok(), "{:?}\n{}", loaded.err(), src);
             let _ = txn.commit("def");
             if missing_shape {

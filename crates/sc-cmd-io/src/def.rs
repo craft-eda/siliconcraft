@@ -170,7 +170,7 @@ io.read_def -def crates/sc-io/testdata/def/sky130_flat.def -label def
         // the text stays bounded by the file.
         let bytes = gzip::decoded(raw, u64::MAX)
             .map_err(|e| Diagnostic::new(DEF0150, format!("cannot decompress {}: {e}", p.def)))?;
-        let (model, mut diags) = match def::read(&bytes, &p.def) {
+        let (mut model, mut diags) = match def::read(&bytes, &p.def) {
             Ok(r) => r,
             Err(d) => return Err(fail(ctx, d, "reading DEF")),
         };
@@ -182,7 +182,7 @@ io.read_def -def crates/sc-io/testdata/def/sky130_flat.def -label def
             skip_unknown_site_rows: matches!(p.unknown_site, UnknownSite::Skip),
         };
         let mut t = ctx.db.begin();
-        match def_io::load(&model, opts, &mut t) {
+        match def_io::load(&mut model, opts, &mut t) {
             Ok((s, d)) => {
                 diags.extend(d);
                 let _ = t.commit(id);

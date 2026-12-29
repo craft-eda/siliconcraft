@@ -23,6 +23,7 @@ use crate::codes::{
     DEF0146,
 };
 use crate::def::annotate::Annotation;
+use crate::def::load_route::Wiring;
 use crate::def::model::{
     Def, DefBlockageKind, DefDir, DefOrient, DefRegionKind, DefTrackDir, NameBit, NetConn, NetUse,
     Placement, Pt,
@@ -797,6 +798,9 @@ impl Plan {
 /// annotate mode a wrong `DESIGN` name or a netlist that is not flat stops the checks that
 /// need the netlist (components, pins, nets); the checks of the file itself still run.
 ///
+/// The wiring of the nets is moved out of `def` and the wiring of each net is freed once it is
+/// read, since on a large file it is most of the model; the rest of `def` stays as it was.
+///
 /// # Errors
 ///
 /// The diagnostics of every check that failed, in file order within each check. A check
@@ -808,7 +812,7 @@ impl Plan {
     reason = "the options are part of the loader interface"
 )]
 pub fn load(
-    def: &Def,
+    def: &mut Def,
     opts: LoadOptions,
     txn: &mut Txn<'_>,
 ) -> Result<(DefSummary, Vec<Diagnostic>), Vec<Diagnostic>> {
@@ -817,11 +821,13 @@ pub fn load(
 
 /// [`load`] with a budget of `group_steps` glob steps for the group patterns.
 fn load_with(
-    def: &Def,
+    def: &mut Def,
     opts: &LoadOptions,
     txn: &mut Txn<'_>,
     group_steps: u64,
 ) -> Result<(DefSummary, Vec<Diagnostic>), Vec<Diagnostic>> {
+    let wiring = Wiring::take(def);
+    let def: &Def = def;
     let span = def.design.span;
     let fail =
         |code: Code, msg: &str| Err(vec![Diagnostic::new(code, msg).at(span.loc(&def.file))]);
@@ -887,7 +893,7 @@ fn load_with(
         }
     }
     let future = Loader::future_nets(&plan, netlist);
-    let Ok(route) = l.check_routes(&|k| future.contains(k), annotating) else {
+    let Ok(route) = l.check_routes(wiring, &|k| future.contains(k), annotating) else {
         return Err(l.diags);
     };
     if !annotating {
@@ -1479,13 +1485,13 @@ pub(in crate::def) mod tests {
 
     fn load_in(db: &mut Db, src: &str) -> Result<(DefSummary, Vec<Diagnostic>), Vec<Diagnostic>> {
         let mut txn = db.begin();
-        load(&parse(src), opts(), &mut txn)
+        load(&mut parse(src), opts(), &mut txn)
     }
 
     fn load_ok(src: &str) -> (Db, DefSummary, Vec<Diagnostic>) {
         let mut db = db_with_libs();
         let mut txn = db.begin();
-        let (s, d) = load(&parse(src), opts(), &mut txn).unwrap_or_else(|d| panic!("{d:#?}"));
+        let (s, d) = load(&mut parse(src), opts(), &mut txn).unwrap_or_else(|d| panic!("{d:#?}"));
         let _ = txn.commit("def");
         (db, s, d)
     }
@@ -1494,7 +1500,7 @@ pub(in crate::def) mod tests {
         let mut db = db_with_libs();
         let before = db.snapshot().design;
         let mut txn = db.begin();
-        let e = load(&parse(src), opts(), &mut txn)
+        let e = load(&mut parse(src), opts(), &mut txn)
             .err()
             .unwrap_or_else(|| panic!("expected errors"));
         assert!(txn.design().content_eq(&before), "design changed: {e:#?}");
@@ -1764,7 +1770,7 @@ pub(in crate::def) mod tests {
         };
         let mut db = db_with_libs();
         let mut txn = db.begin();
-        let (_, diags) = load(&parse(&src), skip.clone(), &mut txn).unwrap();
+        let (_, diags) = load(&mut parse(&src), skip.clone(), &mut txn).unwrap();
         let _ = txn.commit("def");
         assert_eq!(codes(&diags), ["DEF0146"]);
         assert_eq!(
@@ -1781,7 +1787,7 @@ pub(in crate::def) mod tests {
             format!("{HEAD}DIEAREA ( 0 0 ) ( 20000 10000 ) ;\nROW x1 nosite 0 0 N ;\nEND DESIGN\n");
         let mut db = db_with_libs();
         let mut txn = db.begin();
-        let (_, diags) = load(&parse(&src), skip.clone(), &mut txn).unwrap();
+        let (_, diags) = load(&mut parse(&src), skip.clone(), &mut txn).unwrap();
         let _ = txn.commit("def");
         assert_eq!(codes(&diags), ["DEF0146"]);
         let d = db.snapshot().design;
@@ -1790,7 +1796,7 @@ pub(in crate::def) mod tests {
         let mut db = db_with_libs();
         let mut txn = db.begin();
         let src = format!("{HEAD}DIEAREA ( 0 0 ) ( 1 1 ) ;\nEND DESIGN\n");
-        let e = load(&parse(&src), skip, &mut txn).err().unwrap();
+        let e = load(&mut parse(&src), skip, &mut txn).err().unwrap();
         assert_eq!(codes(&e), ["DEF0107"]);
     }
 
@@ -1807,7 +1813,7 @@ pub(in crate::def) mod tests {
     fn no_library_set() {
         let mut db = Db::new();
         let mut txn = db.begin();
-        let e = load(&parse(&body("")), opts(), &mut txn).err().unwrap();
+        let e = load(&mut parse(&body("")), opts(), &mut txn).err().unwrap();
         assert_eq!(codes(&e), ["DEF0113"]);
     }
 
@@ -1825,7 +1831,7 @@ pub(in crate::def) mod tests {
         let _ = txn.commit("die");
         let before = db.snapshot().design;
         let mut txn = db.begin();
-        let e = load(&parse(&src), opts(), &mut txn).err().unwrap();
+        let e = load(&mut parse(&src), opts(), &mut txn).err().unwrap();
         assert_eq!(codes(&e), ["DEF0121"]);
         assert!(txn.design().content_eq(&before));
         // A live row.
@@ -1842,7 +1848,7 @@ pub(in crate::def) mod tests {
         let _ = txn.commit("row");
         let before = db.snapshot().design;
         let mut txn = db.begin();
-        let e = load(&parse(&src), opts(), &mut txn).err().unwrap();
+        let e = load(&mut parse(&src), opts(), &mut txn).err().unwrap();
         assert_eq!(codes(&e), ["DEF0121"]);
         assert!(txn.design().content_eq(&before));
         // A live I/O pin; a deleted row does not count.
@@ -1855,7 +1861,7 @@ pub(in crate::def) mod tests {
         let _ = txn.commit("pin");
         let before = db.snapshot().design;
         let mut txn = db.begin();
-        let e = load(&parse(&src), opts(), &mut txn).err().unwrap();
+        let e = load(&mut parse(&src), opts(), &mut txn).err().unwrap();
         assert_eq!(codes(&e), ["DEF0121"]);
         assert!(txn.design().content_eq(&before));
         let mut db = db_with_libs();
@@ -2098,7 +2104,7 @@ pub(in crate::def) mod tests {
             file_nets_win: false,
             skip_unknown_site_rows: false,
         };
-        let e = load(&parse(&body(rest)), o, &mut txn).err().unwrap();
+        let e = load(&mut parse(&body(rest)), o, &mut txn).err().unwrap();
         assert_eq!(codes(&e), ["DEF0111"]);
         assert!(e[0].message.contains("2 instances") && e[0].message.contains("`u2`"));
         let (s, _) = load_in(&mut db, &body(rest)).unwrap();
@@ -2172,10 +2178,12 @@ pub(in crate::def) mod tests {
         // name that runs out.
         let pat = format!("*{}b", "a".repeat(100));
         let src = named(200, &"a".repeat(294), &pat);
-        let def = parse(&src);
+        let mut def = parse(&src);
         let mut db = db_with_libs();
         let mut txn = db.begin();
-        let e = load_with(&def, &opts(), &mut txn, 100_000).err().unwrap();
+        let e = load_with(&mut def, &opts(), &mut txn, 100_000)
+            .err()
+            .unwrap();
         assert_eq!(codes(&e), ["DEF0133"]);
         assert!(e[0].message.contains("4294967296"), "{}", e[0].message);
         drop(txn);
@@ -2189,10 +2197,10 @@ pub(in crate::def) mod tests {
         assert_eq!(taken, 24_853);
         let one = named(1, &"a".repeat(294), &pat);
         for (budget, fails) in [(taken - 1, true), (taken, false)] {
-            let def = parse(&one);
+            let mut def = parse(&one);
             let mut db = db_with_libs();
             let mut txn = db.begin();
-            let r = load_with(&def, &opts(), &mut txn, budget);
+            let r = load_with(&mut def, &opts(), &mut txn, budget);
             assert_eq!(r.is_err(), fails, "budget {budget}, taken {taken}");
         }
         // The same file is within the real limit (about 4 * 10^6 steps).
@@ -2214,10 +2222,10 @@ pub(in crate::def) mod tests {
             "{comps}GROUPS 1 ;\n - g {} ;\nEND GROUPS\n",
             members.join(" ")
         ));
-        let def = parse(&src);
+        let mut def = parse(&src);
         let mut db = db_with_libs();
         let mut txn = db.begin();
-        let (_, diags) = load_with(&def, &opts(), &mut txn, 100 * 5000 * 20)
+        let (_, diags) = load_with(&mut def, &opts(), &mut txn, 100 * 5000 * 20)
             .unwrap_or_else(|e| panic!("{e:#?}"));
         assert_eq!(has(&diags, &DEF0133), 0);
     }

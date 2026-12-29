@@ -178,14 +178,14 @@ pub(crate) fn libset(tech: &Path, cells: &[PathBuf], lib: &Path) -> Result<LibSe
 }
 
 pub(crate) fn load(libs: &LibSet, text: &str) -> Result<Db> {
-    let (parsed, _) = sc_def::read(text.as_bytes(), "design.def")
+    let (mut parsed, _) = sc_def::read(text.as_bytes(), "design.def")
         .map_err(|d| anyhow::anyhow!("read failed: {d:#?}"))?;
     let mut db = Db::new();
     let mut txn = db.begin();
     txn.set_libs(libs.clone())
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
     def::load(
-        &parsed,
+        &mut parsed,
         LoadOptions {
             require_placed: false,
             file_nets_win: false,
