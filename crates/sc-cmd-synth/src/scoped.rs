@@ -121,7 +121,11 @@ pub(crate) fn run(
     }
     let env = &ctx.env;
     let wire = NoWire;
-    let model = CellLine::gain(lib_set, lib, &tk);
+    let model = CellLine::gain(lib_set, lib, &tk).priced_at(
+        sc_synth::rewrite::Hooks::current().cell_gain(sc_synth::CellGain::of_knob(&map.cell_gain)),
+        lib_set,
+        lib,
+    );
     let crit = map.scope == "critical";
     let run = RegionRun {
         model: &model,

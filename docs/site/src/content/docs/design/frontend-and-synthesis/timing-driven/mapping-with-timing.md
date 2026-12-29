@@ -36,6 +36,8 @@ The default implementation is the gain-based line of the cell that the cover pla
 
 The default model assumes that buffering and sizing hold each stage near `h_t`; that step is required after delay mapping (see [Sizing and buffering](/design/frontend-and-synthesis/timing-driven/sizing-and-buffering/)). The verdict is always the timer on the netlist.
 
+**The gain of a cell (`map.cell_gain`).** With `target`, the default, every cell is priced at `h_t`, whatever its load. With `load` a pin is priced at the gain its load gives: $d = p + g\,h$ with $h = C / C_{in}$, `C` the structural load of the node and $C_{in}$ the capacitance of the pin, held between 1 and `h_t` while the largest cell of the sizing family of the cell reaches `h_t` at `C` [@sutherland99]. Sizing brings a stage down to the target gain and no further. A cell of the smallest size on a net with one small sink runs below the target gain and cannot be made smaller, so the line at `h_t` prices a single-stage cell too slow there against a cell with an inner stage (an AND-OR cell against the AND-OR-invert cell, an AND against a NAND). The lower bound of 1 says that a stage on a late path drives at least its own input capacitance, because its sinks are sized with it. Above the reach of the family its largest cell drives the load itself, on its own line at `C`, or, with the fanout term, it is the root of the ideal buffer tree at `h_t`, whichever is earlier; the fanout term is then part of the pin delay, and its stages are counted from the largest cell of the family, as the timer's gain mode counts them. The family is the one of the sizing (`sc_buffer::Sizes`), among the usable cells. The arcs of a cell with several outputs are priced the same way. A caller with no load gets the line at `h_t`. The knob is read by the scoped map, the remap of synthesis and the placed restructuring. It is off by default: see "The gain of a cell" under Evidence.
+
 ### Load and fanout term
 
 One structural load model serves every pass and the cut enumeration, so arrivals and required times of all passes agree:
@@ -357,6 +359,7 @@ The cap `opt.remap_timing.rounds` of 4 stops rounds that M1 still counts as gain
 |---|---|---|
 | `map.gain` | 4 | fanout-of-4 [@sutherland99]; measured |
 | `map.fanout_term` | on | [@sutherland99; @rezvani03] |
+| `map.cell_gain` | `target` | [@sutherland99]; measured on a carry chain |
 | `map.library_view` | every usable cell | |
 | `map.scope` | `all` | |
 | `map.critical` | `wns_range` | [@singh88]; measured |
@@ -443,7 +446,39 @@ The cap `opt.remap_timing.rounds` of 4 stops rounds that M1 still counts as gain
 
 The stage `remap` takes 7.2 s against 4.2 s at one thread, 1.7 times, for four rounds against four; the count of rounds that ran two and three times was not read. The peak memory of the step is 515 MiB against 516 MiB: one way of a round is live at a time. The parallel efficiency at 16 threads (CPU time over wall time times threads) is 0.13 for the stage `remap` of main and 0.12 for the default, 0.16 and 0.15 for the steps of `synthesize`, and 0.33 and 0.30 for the step `timing_gp`, where 16 threads are 2.8 and 2.7 times as fast as one. The stage `remap` is no faster at 16 threads: on a design of this size its covers are a small part of its time, so the figure says nothing about how the covers of a large design scale. The share of the wall time with one thread busy was not measured.
 
+### The gain of a cell
+
+Measured on a small block, because the cover of a block of a few cells can be compared with every cover a set of templates gives. The block is a chain of three carry merges with a sum and a result select behind it: $c_i = g_i \lor p_i c_{i-1}$, $s = p_s \oplus c_3$, $o = sel\,?\,s : d$. The carry $c_0$ is late. In the profile `flat` every other input arrives at 0. In the profile `ramp` the inputs $g_i$ and $p_i$ arrive one step in front of the carry of their stage (12 ps on ASAP7, 100 ps on sky130, below one merge delay) and $p_s$ one step behind the last, so every stage has one late input and side inputs that are not early. The output drives 5 fF (ASAP7) or 30 fF (sky130) and the inputs are driven by the smallest inverter. Kits, `dont_use` lists and wire knobs are those of `cargo xtask bench corpus pnr`. Each netlist goes through the floorplan at utilisation 0.2, the global placement and `optimize` at the stage `placed` with the phases `design_rules` and `setup`, and is timed by the placed timer (`correlate`, Steiner wires). The figure is the delay from the late input to the output in ps, one run each, deterministic.
+
+The enumerated covers take one template for each merge (AND-OR, AND-OR-invert and OR-AND-invert cells, two NAND2, two NOR2, AND2 with OR2 or NOR2, with inverters on the side inputs where a template needs them), one for the sum (the XOR or XNOR cell, or NAND2 cells) and one for the select (a multiplexer cell, NAND2 cells, an AND-OR-invert cell): 950 netlists on ASAP7, 1274 on sky130, each simulated against the function.
+
+The model against the timer on those netlists. The arrival of each netlist under a model is the longest path with the delay of the model on every pin, for the smallest cell of each function. The correlation is that of the model's arrival with the timer's delay over the netlists; the regret is the timer's delay of the netlist the model rates fastest minus that of the netlist the timer rates fastest:
+
+| model | sky130 ramp | sky130 flat | ASAP7 ramp | ASAP7 flat |
+|---|---|---|---|---|
+| every cell at gain 4: correlation, regret | 0.74, 161 ps (26 %) | 0.74, 153 ps (25 %) | 0.74, 17.2 ps (16 %) | 0.74, 17.2 ps (16 %) |
+| the same, the latest input on the fastest pin of a symmetric cell | 0.75, 170 ps | 0.75, 167 ps | 0.76, 1.2 ps | 0.76, 1.3 ps |
+| every cell at gain 2 | 0.87, 19 ps | 0.87, 20 ps | 0.89, 0.5 ps | 0.89, 0.5 ps |
+| the gain of the load, with no bound | 0.89, 62 ps | 0.89, 71 ps | 0.92, 0.5 ps | 0.92, 0.5 ps |
+| the gain of the load between 1 and 4 | 0.93, 11.5 ps (1.9 %) | 0.93, 20 ps (3.3 %) | 0.95, 0.5 ps (0.4 %) | 0.95, 0.5 ps (0.4 %) |
+
+On sky130 the line at gain 4 has `a21o_1` at 194 ps and `a21oi_1` at 225 to 240 ps, and `nand2_1` at 115 to 121 ps. After the sizing the timer has `a21o_1` at 152 to 173 ps, `a21oi_2` at 103 to 134 ps and a `nand2` at 40 to 55 ps: the nets of the chain have one sink and run at a gain of 1 to 2. The line at one gain puts the cell with an output stage of its own in front of the single-stage cell, and the timer has them the other way round.
+
+The flow on the block, `map.cell_gain = target` against `load`, synthesis from the RTL of the block and the same placed steps:
+
+| | sky130 ramp | sky130 flat | ASAP7 ramp | ASAP7 flat |
+|---|---|---|---|---|
+| `target` | 708.4 | 547.4 | 104.2 | 76.3 |
+| `load` | 661.3 | 459.0 | 104.2 | 76.3 |
+| fastest enumerated netlist | 614.4 | 605.8 | 110.5 | 110.2 |
+
+With `target` the sky130 netlist of the profile `ramp` has `a21o_1` on the carry (169 ps) and `o21a_4` at the output (234 ps on 30 fF); with `load` it has `o21ai_1`, `o21bai_1` and `a21oi_2` on the carry (56 to 147 ps a cell) and two NAND2 at the output (224 ps). On ASAP7 both give the alternating AND-OR-invert and OR-AND-invert chain. Where the flow is faster than every enumerated netlist, synthesis has moved the late carry behind the early merges, which no template does.
+
+The knob is off by default because the block is no flow: the points of `cargo xtask bench corpus pnr` are not measured with it. The gain timer of synthesis times a cell at the gain of its load too, so `load` brings the cover of the remap nearer to the timer that judges its rounds.
+
 ## Revisit when
+
+`map.cell_gain` stays `target` until the placed flow of the corpus is measured with `load`. It becomes the default when the worst slack after legalisation is better in the median of five perturbed periods at the missed points and the met points stay met and no larger. A measurement that shows the lower bound of 1 or the choice of the largest cell of a family wrong on a kit changes the rule, not the knob.
 
 - Another `MatchDelay` (the family line, the sizeless gain from the structural load over the family's input capacitance, load bins) correlates better with slack after sizing on every kit.
 - Cover reference counts with a recheck correlate better than the structural load, or the fanout term moves no gate result.

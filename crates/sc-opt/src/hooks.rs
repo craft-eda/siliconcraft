@@ -410,6 +410,9 @@ pub enum RemapFault {
     /// A region with a miss relaxes every output to at least its latest delay-optimal arrival,
     /// not by its worst slack, whatever `map.relax` says (`remap.relax_to_latest`).
     RelaxToLatest,
+    /// The covers price every cell at the target gain, whatever `map.cell_gain` says
+    /// (`remap.cells_at_target_gain`).
+    CellsAtTargetGain,
 }
 
 /// A fault of the units of the stage `remap` (pass `remap_timing`, a design with a block that
@@ -654,6 +657,15 @@ pub enum RestructureFault {
     /// No region is covered in its sum-of-products form, whatever `opt.restructure.sop` says
     /// (`restructure.no_sop`).
     NoSop,
+    /// The covers price every cell at the target gain, whatever `map.cell_gain` says
+    /// (`restructure.cells_at_target_gain`).
+    CellsAtTargetGain,
+    /// The cells a round makes are not sized at their splice, whatever
+    /// `opt.restructure.size_new` says (`restructure.new_cells_unsized`).
+    NewCellsUnsized,
+    /// A round that is not kept never runs again on the regions that ended faster,
+    /// whatever `opt.restructure.region_judge` says (`restructure.no_region_judge`).
+    NoRegionJudge,
     /// An arrival-driven form of a region is taken when the worst output slack of its cover is
     /// lower than that of the covers before it, not higher (`restructure.worse_form_wins`).
     WorseFormWins,
@@ -1074,6 +1086,7 @@ pub fn arm_remap(f: RemapFault) -> sc_synth::rewrite::Armed {
         RemapFault::NoTieBand => sc_synth::rewrite::Hooks::ties_on_equal_slack_only(),
         RemapFault::NoWiden => sc_synth::rewrite::Hooks::never_widens(),
         RemapFault::RelaxToLatest => sc_synth::rewrite::Hooks::relax_to_latest(),
+        RemapFault::CellsAtTargetGain => sc_synth::rewrite::Hooks::cells_at_target_gain(),
     }
 }
 
@@ -1148,6 +1161,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "remap.no_tie_band",
     "remap.no_widen",
     "remap.relax_to_latest",
+    "remap.cells_at_target_gain",
     "restructure.corrupt_splices",
     "restructure.keep_without_gain",
     "restructure.start_when_met",
@@ -1177,6 +1191,9 @@ pub const MUTATION_NAMES: &[&str] = &[
     "restructure.rebuffer_all_roots",
     "restructure.rebuffer_knob_bound",
     "restructure.no_sop",
+    "restructure.cells_at_target_gain",
+    "restructure.new_cells_unsized",
+    "restructure.no_region_judge",
     "restructure.worse_form_wins",
     "restructure.gates_by_name",
     "restructure.no_left_out_note",

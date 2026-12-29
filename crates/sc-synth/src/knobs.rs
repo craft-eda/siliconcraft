@@ -219,6 +219,13 @@ sc_api::knobs! {
         /// pays for the ideal buffer tree that buffering builds. A scoped map takes it on,
         /// whatever this says (`APP1439` for a value given).
         fanout_term: bool = true, any, literature("Sutherland, Sproull and Harris, Logical Effort, 1999; Rezvani and Pedram, 2003"), experimental, semantic;
+        /// The gain a cover prices a cell at. `target`: every cell at the target gain, whatever
+        /// its load. `load`: the gain the load of its node gives, held between 1 and the target
+        /// gain while the largest cell of the sizing family of the cell reaches the target at
+        /// that load; above it that largest cell drives the load itself or, with the fanout
+        /// term, the root of the ideal buffer tree, whichever is earlier. Read by the scoped
+        /// map, the remap of synthesis and the placed restructuring.
+        cell_gain: String = "target", one_of("target", "load"), literature("Sutherland, Sproull and Harris, Logical Effort, 1999: the delay of a stage is p + g h at the gain h its load gives, and sizing brings a stage to the target gain only within the sizes its family has"), experimental, semantic;
         /// How outputs that miss their required time are relaxed in a scoped map:
         /// `per_output` each to its own best arrival; `slack` every output of the module by
         /// the worst slack of the best arrivals, so no output is left with less slack than

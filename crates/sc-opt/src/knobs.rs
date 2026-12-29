@@ -248,6 +248,19 @@ sc_api::knobs! {
         /// their cuts, which moves a late input up through a chain of selects. Off, the
         /// arrival-driven form is the one with the AND trees built again.
         sop: bool = true, any, literature("mishchenko11 (delay optimisation by SOP balancing)"), experimental, semantic;
+        /// Whether the cells a round makes are sized in the transaction of their splice, before
+        /// the repair of the round: each takes the smallest cell of its sizing family that
+        /// holds `timing.gain_target` at the input capacitance of the pins it drives, the
+        /// deepest cell first (the sizing of the synthesis remap, `OPT0291`). Off, a cover
+        /// leaves the smallest cell of each function and the repair of the round sizes it.
+        size_new: bool = false, any, literature("Sutherland, Sproull and Harris, Logical Effort, 1999: a stage sized to the target gain at its load"), experimental, semantic;
+        /// Whether a round that is not kept is run once more on the regions that ended faster:
+        /// the delay through each spliced region, from its most critical leaf to its most
+        /// critical root, is read on the placed timer before the covers and after the repair,
+        /// the round is taken back, and its second run covers only the cells of the regions
+        /// whose delay did not rise (`OPT0292`). The second run is judged as a round is. It
+        /// replaces the second run without the arrival-driven forms.
+        region_judge: bool = false, any, proposed, experimental, semantic;
         /// The most repair rounds after the rounds: a cost cap, not a target. A repair round
         /// runs the design-rule repair and the setup repair once more on the design as it is,
         /// with nothing changed before them, and is kept when the placed timer judges it better

@@ -22,8 +22,8 @@ use sc_db::{LibSet, LoadedLib};
 use sc_synth::codes::{SYN0411, SYN0413};
 use sc_synth::timing::NoWire;
 use sc_synth::{
-    CellLine, Cover, CutRank, CutTimes, DelayInputs, DontUse, FS_INF, Fs, MatchDelay, MatchLib,
-    ModuleTimes, Relax, cover, cover_timed, enumerate_priced, enumerate_timed,
+    CellGain, CellLine, Cover, CutRank, CutTimes, DelayInputs, DontUse, FS_INF, Fs, MatchDelay,
+    MatchLib, ModuleTimes, Relax, cover, cover_timed, enumerate_priced, enumerate_timed,
 };
 
 // ---- a library of cells with lines ------------------------------------------------------------
@@ -1249,4 +1249,126 @@ fn a_wire_per_sink_grows_with_the_sinks() {
     let (a, b) = (w.net(&net(1)).unwrap(), w.net(&net(4)).unwrap());
     assert!((a.cap_ff - 1.0).abs() < 1e-12 && (b.cap_ff - 4.0).abs() < 1e-12);
     assert!((b.res_kohm - 0.08).abs() < 1e-12);
+}
+
+// ---- the line at the load ---------------------------------------------------------------------
+
+const NAND2: u64 = 0b0111;
+
+/// NAND2 in two sizes of one family (pins of 1 fF and 4 fF, `10 + 5 h` on both pins), an AND2
+/// with an inner stage (`26 + h`), an inverter (`5 + 5 h`) and a buffer (25 ps at gain 4).
+fn lib_sizes() -> LibSet {
+    libset(vec![
+        comb("INV", 1.0, 1, INV, 1.0, &[(5.0, 5.0)]),
+        comb("BUF", 2.0, 1, BUF, 1.0, &[(5.0, 5.0)]),
+        comb("NAND2", 2.0, 2, NAND2, 1.0, &[(10.0, 5.0); 2]),
+        comb("NAND2_4", 8.0, 2, NAND2, 4.0, &[(10.0, 5.0); 2]),
+        comb("AND2", 3.0, 2, AND2, 1.0, &[(26.0, 1.0); 2]),
+    ])
+}
+
+fn cell_named(libs: &LibSet, n: &str) -> LibCellId {
+    (0..libs.cell_count())
+        .map(LibCellId::new)
+        .find(|c| libs.master(*c).name == n)
+        .unwrap()
+}
+
+fn line_at(libs: &LibSet, how: CellGain, fanout_term: bool) -> CellLine {
+    let lib = MatchLib::new(libs, &DontUse::none()).unwrap();
+    CellLine::new(libs, &lib, 4.0, fanout_term).priced_at(how, libs, &lib)
+}
+
+#[test]
+fn a_cell_is_priced_at_the_gain_of_its_load_between_one_and_the_target() {
+    let libs = lib_sizes();
+    let nand = cell_named(&libs, "NAND2");
+    let load = line_at(&libs, CellGain::Load, false);
+    // 2 fF on a pin of 1 fF is gain 2; half a fF is held at gain 1; 4 fF is the target.
+    assert_eq!(load.pin_delay(nand, 0, 2.0), Some(ps(20)));
+    assert_eq!(load.pin_delay(nand, 0, 0.5), Some(ps(15)));
+    assert_eq!(load.pin_delay(nand, 0, 4.0), Some(ps(30)));
+    // A caller with no load asks for the line at the target gain.
+    assert_eq!(load.pin_delay(nand, 0, 0.0), Some(ps(30)));
+    // The model as built does not read the load.
+    let target = line_at(&libs, CellGain::Target, false);
+    for c in [0.5, 2.0, 4.0, 64.0] {
+        assert_eq!(target.pin_delay(nand, 0, c), Some(ps(30)), "{c}");
+    }
+}
+
+#[test]
+fn a_load_the_family_reaches_is_priced_at_the_target_gain() {
+    let libs = lib_sizes();
+    let nand = cell_named(&libs, "NAND2");
+    let load = line_at(&libs, CellGain::Load, false);
+    // 16 fF is gain 4 of the largest NAND2 (4 fF): a larger cell of the family takes the load.
+    for c in [5.0, 10.0, 16.0] {
+        assert_eq!(load.pin_delay(nand, 0, c), Some(ps(30)), "{c}");
+    }
+}
+
+#[test]
+fn a_load_above_the_largest_cell_of_the_family_is_priced_on_the_line_of_that_cell() {
+    let libs = lib_sizes();
+    let nand = cell_named(&libs, "NAND2");
+    let alone = line_at(&libs, CellGain::Load, false);
+    // 32 fF on the 4 fF pin of the largest NAND2: gain 8, 10 + 5 * 8.
+    assert_eq!(alone.pin_delay(nand, 0, 32.0), Some(ps(50)));
+    assert_eq!(alone.pin_delay(nand, 0, 64.0), Some(ps(90)));
+    // A cell with no larger one is its own largest: the AND2 at gain 8.
+    assert_eq!(
+        alone.pin_delay(cell_named(&libs, "AND2"), 0, 8.0),
+        Some(ps(34))
+    );
+}
+
+#[test]
+fn with_the_fanout_term_the_earlier_of_the_largest_cell_alone_and_the_tree_is_taken() {
+    let libs = lib_sizes();
+    let nand = cell_named(&libs, "NAND2");
+    let tree = line_at(&libs, CellGain::Load, true);
+    assert_eq!(tree.stage(), ps(25));
+    // Gain 8 of the largest cell: alone 50 ps, the root at gain 4 plus one stage 55 ps.
+    assert_eq!(tree.pin_delay(nand, 0, 32.0), Some(ps(50)));
+    // Gain 16: alone 90 ps, the root plus one stage 55 ps.
+    assert_eq!(tree.pin_delay(nand, 0, 64.0), Some(ps(55)));
+    // The pin delay carries the tree, so the fanout term adds nothing.
+    assert_eq!(tree.fanout_delay(64.0, nand), 0);
+    // The model as built counts the stages from the cell itself: gain 64, two stages.
+    let target = line_at(&libs, CellGain::Target, true);
+    assert_eq!(target.fanout_delay(64.0, nand), ps(50));
+}
+
+/// `o = a & b`, covered with `model` under the required time `r`.
+fn and2_cover(libs: &LibSet, how: CellGain, r: Fs) -> Vec<String> {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let o = ir.and(m, a, b, None).unwrap();
+    ir.add_output(m, "o", 0, o).unwrap();
+    let lib = MatchLib::new(libs, &DontUse::none()).unwrap();
+    let model = CellLine::new(libs, &lib, 4.0, false).priced_at(how, libs, &lib);
+    let cuts = enumerate_priced(&ir, m, 6, 8, &lib);
+    let times = required(o, r);
+    let t = DelayInputs {
+        model: &model,
+        wire: &NoWire,
+        times: &times,
+        sink_caps: None,
+        relax: Relax::PerOutput,
+    };
+    let c = cover_timed(&ir, m, &cuts, &lib, 2, &[o], &t).unwrap();
+    names(libs, &c)
+}
+
+#[test]
+fn on_a_net_of_one_sink_two_single_stage_cells_beat_the_cell_with_an_inner_stage() {
+    let libs = lib_sizes();
+    // At the target gain the AND2 is 30 ps and the NAND2 with its inverter 30 + 25 ps.
+    assert_eq!(and2_cover(&libs, CellGain::Target, ps(30)), ["AND2"]);
+    // The output has one sink of 1 fF: the NAND2 is 15 ps and the inverter 10 ps at gain 1,
+    // the AND2 27 ps.
+    assert_eq!(and2_cover(&libs, CellGain::Load, ps(25)), ["INV", "NAND2"]);
 }

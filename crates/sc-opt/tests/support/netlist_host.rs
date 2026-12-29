@@ -84,6 +84,7 @@ fn remap_fault_of(name: &str) -> Option<RemapFault> {
         "remap.no_tie_band" => Some(RemapFault::NoTieBand),
         "remap.no_widen" => Some(RemapFault::NoWiden),
         "remap.relax_to_latest" => Some(RemapFault::RelaxToLatest),
+        "remap.cells_at_target_gain" => Some(RemapFault::CellsAtTargetGain),
         _ => None,
     }
 }
@@ -129,6 +130,9 @@ fn restructure_fault_of(name: &str) -> Option<RestructureFault> {
         "restructure.no_least_gain" => RestructureFault::NoLeastGain,
         "restructure.no_form_note" => RestructureFault::NoFormNote,
         "restructure.no_sop" => RestructureFault::NoSop,
+        "restructure.cells_at_target_gain" => RestructureFault::CellsAtTargetGain,
+        "restructure.new_cells_unsized" => RestructureFault::NewCellsUnsized,
+        "restructure.no_region_judge" => RestructureFault::NoRegionJudge,
         "restructure.worse_form_wins" => RestructureFault::WorseFormWins,
         "restructure.gates_by_name" => RestructureFault::GatesByName,
         "restructure.no_left_out_note" => RestructureFault::NoLeftOutNote,

@@ -44,6 +44,7 @@ struct Settings {
     no_widen: bool,
     /// A region with a miss relaxes every output to its latest delay-optimal arrival.
     relax_latest: bool,
+    target_gain: bool,
 }
 
 #[cfg(feature = "testing")]
@@ -59,6 +60,7 @@ const OFF: Settings = Settings {
     no_tie_band: false,
     no_widen: false,
     relax_latest: false,
+    target_gain: false,
 };
 
 #[cfg(feature = "testing")]
@@ -212,6 +214,19 @@ impl Hooks {
         }
         mode
     }
+
+    /// The gain the covers of a command price a cell at: `how`, the value of `map.cell_gain`,
+    /// unless a test set the fault of the target gain.
+    #[must_use]
+    pub fn cell_gain(&self, how: crate::CellGain) -> crate::CellGain {
+        #[cfg(feature = "testing")]
+        if let Some(s) = &self.set
+            && s.target_gain
+        {
+            return crate::CellGain::Target;
+        }
+        how
+    }
 }
 
 #[cfg(feature = "testing")]
@@ -303,6 +318,11 @@ impl Hooks {
     /// the region, not by its worst slack.
     pub fn relax_to_latest() -> Armed {
         arm(|s| s.relax_latest = true)
+    }
+
+    /// The covers price every cell at the target gain, whatever `map.cell_gain` says.
+    pub fn cells_at_target_gain() -> Armed {
+        arm(|s| s.target_gain = true)
     }
 
     /// The cover of every region of more than `gates` gates reads a constant (a cover that

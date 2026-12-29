@@ -98,7 +98,9 @@
 //! The cover model is the gain line of the synthesis remap (`sc_synth::CellLine`) at
 //! `timing.gain_target`, without the fanout term: the delay of a cell is that of its family
 //! driving `gain` times its input capacitance, since the repair that follows sizes each cell
-//! to its load. The Liberty tables at the loads of the placement (`sc_synth::TableLine`) price
+//! to its load. With `map.cell_gain = load` the line reads the load of a node
+//! (`sc_synth::CellGain::Load`): the gain the load gives, between 1 and the target, and the
+//! line of the largest cell of the sizing family where that cell cannot reach the target. The Liberty tables at the loads of the placement (`sc_synth::TableLine`) price
 //! the smallest cell of a function at a load that cell will not keep. The load of a root of a
 //! region is the load the placed timer gives, with its wire; a net inside a cover is its pins
 //! only (`sc_synth::NoWire`: the cells of a cover are placed after it). The cover carries no
@@ -157,7 +159,7 @@ use sc_api::knob::Knobs as _;
 use sc_bit::{BIT, BitIr};
 use sc_check::CheckKnobs;
 use sc_core::geom::{Orient, Point};
-use sc_core::id::{InstId, NetId};
+use sc_core::id::{InstId, ModuleId, NetId};
 use sc_core::names::NameLookup as _;
 use sc_db::library::PinDirection;
 use sc_db::{InstOrigin, MasterRef, PlaceStatus, PortDir};
@@ -183,7 +185,8 @@ use crate::codes::{
     REPAIR_ROUND_RULES, REPAIR_ROUND_RULES_AGAIN, REPAIR_ROUND_UNDO_FAILED, RESTRUCTURE_AGAIN,
     RESTRUCTURE_FORM_UNCOVERED, RESTRUCTURE_KEPT, RESTRUCTURE_LEFT_OUT, RESTRUCTURE_MET,
     RESTRUCTURE_NO_GAIN, RESTRUCTURE_NO_GATE, RESTRUCTURE_NO_SLACK, RESTRUCTURE_NO_UNIT,
-    RESTRUCTURE_ROUND_LIMIT, RESTRUCTURE_RULES, RESTRUCTURE_RULES_AGAIN, RESTRUCTURE_UNDO_FAILED,
+    RESTRUCTURE_REGIONS_AGAIN, RESTRUCTURE_ROUND_LIMIT, RESTRUCTURE_RULES, RESTRUCTURE_RULES_AGAIN,
+    RESTRUCTURE_SIZED, RESTRUCTURE_UNDO_FAILED,
 };
 use crate::engine::legacy::{band_of, beyond_band, shortest_period};
 use crate::hooks::{RestructureFault, armed};
@@ -347,7 +350,7 @@ impl RestructureTiming {
     .with_codes(&[
         "OPT0160", "OPT0161", "OPT0162", "OPT0163", "OPT0164", "OPT0165", "OPT0166", "OPT0167",
         "OPT0168", "OPT0169", "OPT0230", "OPT0234", "OPT0256", "OPT0257", "OPT0258", "OPT0259",
-        "OPT0260", "OPT0261", "OPT0262", "OPT0090", "SYN0416", "SYN0418", "SYN0429", "SYN0432", "SYN0433", "SYN0436",
+        "OPT0260", "OPT0261", "OPT0262", "OPT0291", "OPT0292", "OPT0090", "SYN0416", "SYN0418", "SYN0429", "SYN0432", "SYN0433", "SYN0436",
         "SYN0437",
     ])
     .with_phases(&["restructure"])
@@ -521,9 +524,116 @@ struct Block {
     created: u32,
     decomposed: u32,
     sop_balanced: u32,
+    /// The spliced regions with their delay before the covers, with
+    /// `opt.restructure.region_judge`; empty without.
+    region_reads: Vec<RegionRead>,
+    /// The note of the sizing of the new cells (`OPT0291`), emitted when the block is kept.
+    sized: Option<Diagnostic>,
+}
+
+/// One spliced region of a round, for the judge of the regions
+/// (`opt.restructure.region_judge`). Sized by the region.
+#[derive(Clone, Debug)]
+struct RegionRead {
+    module: ModuleId,
+    roots: Vec<NetId>,
+    leaves: Vec<NetId>,
+    /// The cells the splice replaced: the gates of the second run when the region ended faster.
+    deleted: Vec<InstId>,
+    /// The delay through the region before the covers in ps, `None` with no read.
+    before: Option<f64>,
+}
+
+/// The delay through the region of `roots` and `leaves` on the placed timer in ps: the arrival
+/// at the driver of the root of least slack less the arrival at the driver of the leaf of least
+/// slack (the first of equals), among the nets that are still there. `None` when no root or no
+/// leaf is left with its times. Work: the nets of the region.
+fn region_delay(
+    view: &mut PlacedRegions<'_>,
+    d: &sc_db::Design,
+    module: ModuleId,
+    roots: &[NetId],
+    leaves: &[NetId],
+    job: &sc_kernel::Job,
+) -> Result<Option<f64>, Diagnostic> {
+    // A repair takes out nets with the buffers it removes: the read is of the nets that are left.
+    let alive = |n: &&NetId| d.nets.is_alive(**n);
+    let roots: Vec<NetId> = roots.iter().filter(alive).copied().collect();
+    let leaves: Vec<NetId> = leaves.iter().filter(alive).copied().collect();
+    if roots.is_empty() || leaves.is_empty() {
+        return Ok(None);
+    }
+    let nets: Vec<NetId> = roots.iter().chain(&leaves).copied().collect();
+    let groups: Vec<&[NetId]> = nets.chunks(1).collect();
+    let slack = view.inst_slack(&groups, job)?;
+    let some: Vec<Option<NetId>> = nets.iter().map(|n| Some(*n)).collect();
+    let arrival = view.boundary(module, &[], &some, &[], job)?.arrival;
+    let pick = |range: std::ops::Range<usize>| {
+        range
+            .filter(|&i| slack[i].is_finite() && arrival[i].is_finite())
+            .min_by(|&a, &b| slack[a].total_cmp(&slack[b]).then(a.cmp(&b)))
+    };
+    let (r, l) = (pick(0..roots.len()), pick(roots.len()..nets.len()));
+    Ok(match (r, l) {
+        (Some(r), Some(l)) => Some(arrival[r] - arrival[l]),
+        _ => None,
+    })
+}
+
+/// The regions of `block` after its repair: how many ended faster, slower (a rise of the delay
+/// by more than [`REGION_TOLERANCE_PS`]) and with no read, and the cells the faster ones
+/// replaced.
+fn region_verdict(
+    cx: &mut Cx<'_>,
+    an: &mut Analyses,
+    block: &Block,
+) -> Result<RegionsJudged, Diagnostic> {
+    let (key, rules) = timer_key(cx.env)?;
+    let mut timing = an.lease::<Timing>(cx.db, cx.env, (), key)?;
+    let r = (|| {
+        let (mut view, _) = PlacedRegions::new(&mut timing, cx.db, rules, &cx.env.job)?;
+        let snap = cx.db.snapshot();
+        let mut out = RegionsJudged::default();
+        for r in &block.region_reads {
+            let after = region_delay(
+                &mut view,
+                &snap.design,
+                r.module,
+                &r.roots,
+                &r.leaves,
+                &cx.env.job,
+            )?;
+            match (r.before, after) {
+                (Some(b), Some(a)) if a <= b + REGION_TOLERANCE_PS => {
+                    out.faster += 1;
+                    out.keep.extend(&r.deleted);
+                }
+                (Some(_), Some(_)) => out.slower += 1,
+                _ => out.unread += 1,
+            }
+        }
+        Ok(out)
+    })();
+    an.give_back(cx.db, timing);
+    r
+}
+
+/// The rise of the delay through a region that the judge of the regions reads as none, in ps:
+/// the placed timer after a repair is not the timer before it to the last digit.
+const REGION_TOLERANCE_PS: f64 = 0.5;
+
+/// What [`region_verdict`] found.
+#[derive(Clone, Debug, Default)]
+struct RegionsJudged {
+    faster: u32,
+    slower: u32,
+    unread: u32,
+    /// The cells of the regions that ended faster: the only gates of the second run.
+    keep: Vec<InstId>,
 }
 
 /// What the covers of a round came to.
+#[allow(clippy::large_enum_variant, reason = "one value per round")]
 enum Covered {
     /// Nothing was spliced and the rounds end with this stop.
     Stop(&'static str),
@@ -546,6 +656,8 @@ fn rounds(
     // Whether the round is the second run of its number: a round with an arrival-driven form
     // that was taken back, run once more with no form.
     let mut again = false;
+    // The only gates of the second run of a round under `opt.restructure.region_judge`.
+    let mut only: Option<Vec<InstId>> = None;
     while round <= limit {
         let mut an = sc_kernel::take(env);
         let mark = an.mark(subject.db_mut(), &mut []);
@@ -555,7 +667,7 @@ fn rounds(
                 env,
             },
             &mut an,
-            (round, again),
+            (round, again, only.as_deref()),
             &mut out,
         );
         let block = match r {
@@ -571,27 +683,26 @@ fn rounds(
         env.analyses = an;
         let mut j = repair_and_judge(subject, env, (round, Kind::Covers, false, band), &block)?;
         let after = figures(&j.f, j.area);
-        out.rounds.push(RestructureRound {
-            found: block.found,
-            regions: block.regions,
-            unchanged: block.unchanged,
-            replaced: block.replaced,
-            created: block.created,
-            decomposed: block.decomposed,
-            sop_balanced: block.sop_balanced,
-            kept: j.keep,
-            covered: block.covered,
-            after,
-        });
+        out.rounds.push(round_row(&block, j.keep, after));
         let what = round_text(round, &block, &j);
         if j.keep || armed(RestructureFault::KeepUndoneNotes) {
-            env.events.append(std::mem::take(&mut j.repairs));
+            keep_notes(env, &block, &mut j);
         }
         if !j.keep {
             // A round that took a form and is not kept says nothing of the round without one:
             // the form is chosen by the times of its cover, and the repair may not confirm
             // them. One more run of the round with no form; it costs a repair, so it runs
             // only here.
+            // With the judge of the regions the second run covers the regions that ended faster.
+            if !again && let Some(g) = regions_again(subject, env, &block)? {
+                let kind = (round, Kind::Covers);
+                take_back(subject, env, mark, kind, &what, &block, (&j, false, true))?;
+                env.emit(g.note(&what));
+                out.undone_rounds += 1;
+                only = Some(g.keep);
+                again = true;
+                continue;
+            }
             let retry = block.decomposed > 0 && !again && !armed(RestructureFault::NoFallback);
             let why = take_back(
                 subject,
@@ -600,7 +711,7 @@ fn rounds(
                 (round, Kind::Covers),
                 &what,
                 &block,
-                (&j, retry),
+                (&j, retry, false),
             )?;
             out.undone_rounds += 1;
             let Some(why) = why else {
@@ -637,10 +748,74 @@ fn rounds(
         }
         round += 1;
         again = false;
+        only = None;
     }
     stop.clone_into(&mut out.stop);
     repair_rounds(subject, env, (&rk, band), &mut out)?;
     Ok(out)
+}
+
+/// The judge of the regions of a block that is not kept (`opt.restructure.region_judge`): the
+/// cells the second run of the round covers, when some regions ended faster and some did not;
+/// `None` when the round has no such second run.
+fn regions_again(
+    subject: &mut NetlistSubject,
+    env: &mut Env,
+    block: &Block,
+) -> Result<Option<RegionsJudged>, Diagnostic> {
+    if block.region_reads.is_empty() {
+        return Ok(None);
+    }
+    let mut an = sc_kernel::take(env);
+    let r = region_verdict(
+        &mut Cx {
+            db: subject.db_mut(),
+            env,
+        },
+        &mut an,
+        block,
+    );
+    let g = sc_kernel::put_back(env, an, r)?;
+    Ok((g.faster > 0 && g.slower + g.unread > 0).then_some(g))
+}
+
+impl RegionsJudged {
+    /// The note of the second run (`OPT0292`) of the round `what` describes.
+    fn note(&self, what: &str) -> Diagnostic {
+        Diagnostic::new(
+            RESTRUCTURE_REGIONS_AGAIN,
+            format!(
+                "{what}; not kept: the round is taken back and runs once more on the cells of the regions that ended faster: {} regions ended faster, {} slower, {} have no read",
+                self.faster, self.slower, self.unread
+            ),
+        )
+    }
+}
+
+/// The row of a round of covers in the output of the pass.
+fn round_row(block: &Block, kept: bool, after: RestructureFigures) -> RestructureRound {
+    RestructureRound {
+        found: block.found,
+        regions: block.regions,
+        unchanged: block.unchanged,
+        replaced: block.replaced,
+        created: block.created,
+        decomposed: block.decomposed,
+        sop_balanced: block.sop_balanced,
+        kept,
+        covered: block.covered,
+        after,
+    }
+}
+
+/// Emits what a block held until its judge: the note of the sizing of its new cells and the
+/// notes of its repairs. The notes of a block that is taken back describe a design that is
+/// gone, so they are dropped with it.
+fn keep_notes(env: &mut Env, block: &Block, j: &mut Judgement) {
+    if let Some(n) = &block.sized {
+        env.emit(n.clone());
+    }
+    env.events.append(std::mem::take(&mut j.repairs));
 }
 
 /// The label of the group of the journal that the commits of a kept block are joined into.
@@ -747,7 +922,7 @@ fn repair_rounds(
                 (round, Kind::Repair),
                 &what,
                 &block,
-                (&j, false),
+                (&j, false, false),
             )?;
             stop = why.unwrap_or("no_gain");
             break;
@@ -844,6 +1019,8 @@ fn repair_round_start(
         created: 0,
         decomposed: 0,
         sop_balanced: 0,
+        region_reads: Vec::new(),
+        sized: None,
     }))
 }
 
@@ -1076,7 +1253,7 @@ fn take_back(
     (round, kind): (u32, Kind),
     what: &str,
     block: &Block,
-    (j, retry): (&Judgement, bool),
+    (j, retry, quiet): (&Judgement, bool, bool),
 ) -> Result<Option<&'static str>, Diagnostic> {
     let mut an = sc_kernel::take(env);
     let r = an
@@ -1099,6 +1276,10 @@ fn take_back(
             )
         });
     sc_kernel::put_back(env, an, r)?;
+    // The caller says what follows.
+    if quiet {
+        return Ok(None);
+    }
     if retry {
         let why = if j.for_rules {
             format!(
@@ -1231,6 +1412,9 @@ struct Setup<'a> {
     rules: Rules,
     /// The second run of a round: no region is covered in an arrival-driven form.
     again: bool,
+    /// The second run of a round under `opt.restructure.region_judge`: the only cells that
+    /// are gates of it.
+    only: Option<&'a [InstId]>,
 }
 
 /// The covers of round `round`: the timer, the guards and one round of the round driver. The
@@ -1240,7 +1424,7 @@ struct Setup<'a> {
 fn covers(
     cx: &mut Cx<'_>,
     an: &mut Analyses,
-    (round, again): (u32, bool),
+    (round, again, only): (u32, bool, Option<&[InstId]>),
     out: &mut RestructureOut,
 ) -> Result<Covered, Diagnostic> {
     let rk = OptRestructureKnobs::from_values(&cx.env.knobs)?;
@@ -1286,7 +1470,8 @@ fn covers(
         goal,
         gain_target,
         rules,
-        again,
+        again: again && only.is_none(),
+        only,
     };
     let r = covers_on(cx, an, &mut timing, setup, round, out);
     an.give_back(cx.db, timing);
@@ -1438,6 +1623,48 @@ fn selector(wns_ps: f64, band_ps: f64, goal_ps: f64) -> Selector {
     }
 }
 
+/// The cover model: the gain line at `timing.gain_target`, no fanout term (a net of the
+/// placement has its buffers), priced as `map.cell_gain` says unless the fault is armed.
+fn cover_line(s: &Setup<'_>, lib: &MatchLib) -> CellLine {
+    let how = if armed(RestructureFault::CellsAtTargetGain) {
+        sc_synth::CellGain::Target
+    } else {
+        sc_synth::CellGain::of_knob(&s.map.cell_gain)
+    };
+    CellLine::new(s.libs, lib, s.gain_target, false).priced_at(how, s.libs, lib)
+}
+
+/// The job of the reads of the regions, with `opt.restructure.region_judge` and no fault.
+fn region_job(rk: &OptRestructureKnobs, env: &Env) -> Option<sc_kernel::Job> {
+    (rk.region_judge && !armed(RestructureFault::NoRegionJudge)).then(|| env.job.clone())
+}
+
+/// The second run of a round under the judge of the regions: every gate that is not in
+/// `only` is out, so the regions grow in the cells that ended faster; with `None` every gate
+/// stays. Work: the gates, once.
+fn only_gates(st: &mut EngineState, d: &sc_db::Design, only: Option<&[InstId]>) {
+    let Some(only) = only else {
+        return;
+    };
+    let keep: std::collections::BTreeSet<InstId> = only.iter().copied().collect();
+    let mut others: Vec<InstId> = Vec::new();
+    for (_, gates) in st.gates() {
+        others.extend(gates.iter().map(|g| g.inst).filter(|i| !keep.contains(i)));
+    }
+    st.exclude(d, &others);
+}
+
+/// With `opt.restructure.size_new`: the families of the sizing among the cells
+/// `synth.dont_use` leaves. Work: the cells times the families, once per round that sizes.
+fn new_cell_sizes(
+    rk: &OptRestructureKnobs,
+    libs: &sc_db::LibSet,
+    dont_use: &DontUse,
+) -> Option<sc_buffer::Sizes> {
+    (rk.size_new && !armed(RestructureFault::NewCellsUnsized))
+        .then(|| sc_buffer::Sizes::new(libs, |name| dont_use.matches(name)))
+}
+
 /// The covers of round `round` on the timer `timing` of the phase.
 fn covers_on(
     cx: &mut Cx<'_>,
@@ -1461,9 +1688,7 @@ fn covers_on(
         Ok(l) => l,
         Err(diags) => return Err(fail_in(cx.env, diags, "reading the usable library")),
     };
-    // The cover model: the gain line at `timing.gain_target`, no fanout term (a net of the
-    // placement has its buffers), no wire inside a cover.
-    let line = CellLine::new(s.libs, &lib, s.gain_target, false);
+    let line = cover_line(&s, &lib);
     let wire = NoWire;
     let opts = crate::remap::cover_opts(&s.map);
     let run = RegionRun {
@@ -1484,6 +1709,7 @@ fn covers_on(
     }
     let mut st = an.lease::<EngineState>(cx.db, cx.env, s.fixed, ())?;
     let blocked = guards(&mut st, &mut view, &s.snap.design, out)?;
+    only_gates(&mut st, &s.snap.design, s.only);
     #[cfg(feature = "testing")]
     let _corrupt =
         armed(RestructureFault::CorruptSplices).then(sc_synth::rewrite::Hooks::corrupt_splices);
@@ -1521,7 +1747,10 @@ fn covers_on(
         label: "opt.restructure",
         undo: Some((RESTRUCTURE_UNDO_FAILED, "a restructure round")),
     };
+    let sizes = new_cell_sizes(&s.rk, s.libs, s.dont_use);
     let mut hooks = CoverRound::new(&ports, &mut view, &mut st);
+    hooks.sizing = sizes.as_ref().map(|z| (z, s.gain_target));
+    hooks.region_job = region_job(&s.rk, cx.env);
     let driven = sc_synth::rewrite::run_rounds(cx, an, &mut one, &mut hooks);
     let read = hooks.finish();
     view.hold_required(0.0);
@@ -1564,6 +1793,8 @@ struct Driven {
     rule_nets: Vec<NetId>,
     rules_before: u64,
     all_rules_before: u64,
+    region_reads: Vec<RegionRead>,
+    sized: Option<Diagnostic>,
 }
 
 /// The block of round `round` from what its driver round did, or the stop of the rounds when
@@ -1614,6 +1845,8 @@ fn block_of(
         created: done.created,
         decomposed: done.decomposed,
         sop_balanced: done.sop_balanced,
+        region_reads: read.region_reads,
+        sized: read.sized,
     })
 }
 
@@ -1666,6 +1899,15 @@ struct CoverRound<'a, 'v> {
     noop: Option<((u32, u32, u32), String)>,
     /// The regions covered in their own form because the arrival-driven form has no cover.
     form_uncovered: u32,
+    /// With `opt.restructure.size_new`: the sizing families among the usable cells and the
+    /// target gain the cells a round makes are sized to at their splice.
+    sizing: Option<(&'a sc_buffer::Sizes, f64)>,
+    /// The note of that sizing, which the block carries to its judge.
+    sized: Option<Diagnostic>,
+    /// With `opt.restructure.region_judge`: the job of the reads of the regions.
+    region_job: Option<sc_kernel::Job>,
+    /// The spliced regions with their delay before the covers.
+    region_reads: Vec<RegionRead>,
 }
 
 impl<'a, 'v> CoverRound<'a, 'v> {
@@ -1686,6 +1928,10 @@ impl<'a, 'v> CoverRound<'a, 'v> {
             done: None,
             noop: None,
             form_uncovered: 0,
+            sizing: None,
+            sized: None,
+            region_job: None,
+            region_reads: Vec::new(),
         }
     }
 
@@ -1698,6 +1944,8 @@ impl<'a, 'v> CoverRound<'a, 'v> {
             rule_nets: self.rule_nets,
             rules_before: self.rules_before,
             all_rules_before: self.all_rules_before,
+            region_reads: self.region_reads,
+            sized: self.sized,
         }
     }
 }
@@ -1777,8 +2025,51 @@ impl RoundHooks for CoverRound<'_, '_> {
             return Ok(());
         }
         let created: Vec<InstId> = rep.created_ids.iter().map(|x| x.1).collect();
+        // The delay through each region before its cover: the timer is still on the netlist
+        // before the round. Work: the nets of the regions.
+        if let (Some(job), Some(snap)) = (self.region_job.as_ref(), self.before.as_ref()) {
+            let mut at = 0usize;
+            for sp in &rep.splices {
+                let n = sp.deleted as usize;
+                let own = rep.deleted_ids.get(at..at + n).unwrap_or(&[]);
+                at += n;
+                let Some(&(module, _)) = own.first() else {
+                    continue;
+                };
+                let before =
+                    region_delay(self.view, &snap.design, module, &sp.roots, &sp.leaves, job)?;
+                self.region_reads.push(RegionRead {
+                    module,
+                    roots: sp.roots.clone(),
+                    leaves: sp.leaves.clone(),
+                    deleted: own.iter().map(|x| x.1).collect(),
+                    before,
+                });
+            }
+        }
         let anchors = self.anchors(rep);
         place_created(t, self.st.view(), self.ports, &created, &anchors)?;
+        // The new cells are sized to the target gain at their pin loads, never a second
+        // sizer: the sizing of the synthesis remap. The load of a port is left to the repair
+        // of the round, which reads the placed timer. Serial and edit-sized.
+        if let Some((sizes, gain)) = self.sizing {
+            let port_load = |_: NetId| -> Result<f64, Diagnostic> { Ok(0.0) };
+            let view = crate::rewrite::RoundView {
+                nets: self.st.view(),
+                port_load: &port_load,
+            };
+            let sized = crate::rewrite::size_by_gain(t, &view, sizes, &created, &[], gain)?;
+            self.sized = Some(Diagnostic::new(
+                RESTRUCTURE_SIZED,
+                format!(
+                    "the restructuring sized {} of the {} cells its covers made to gain {} at their splice: {:+.3} um2",
+                    sized.resized,
+                    created.len(),
+                    gain,
+                    sized.area_delta_um2
+                ),
+            ));
+        }
         // The design rules of the nets the round touches, read before its commit: the timer
         // is still on the netlist before the round. Work: the pins of those nets.
         let d = t.design();

@@ -235,6 +235,11 @@ pub const REPAIR_ROUND_LIMIT: Code = Code::note("OPT0260");
 pub const REPAIR_ROUND_UNDO_FAILED: Code = Code::error("OPT0261");
 /// A repair round after the restructuring built the buffer trees of the failing roots again.
 pub const REPAIR_ROUND_REBUFFERED: Code = Code::note("OPT0262");
+/// A round of the restructuring sized the cells it made to the target gain at its splice.
+pub const RESTRUCTURE_SIZED: Code = Code::note("OPT0291");
+/// A round of the restructuring that was not kept runs again on the regions that ended
+/// faster.
+pub const RESTRUCTURE_REGIONS_AGAIN: Code = Code::note("OPT0292");
 /// The step model has no gate delay to turn arrivals into levels; the timing remap covers no
 /// region in an arrival-driven form.
 pub const REMAP_NO_UNIT: Code = Code::warning("OPT0232");
@@ -839,6 +844,16 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "With `opt.restructure.repair_rebuffer` (the default) a repair round of the phase `restructure` of `optimize` starts with the body of the pass `rebuffer` on the roots below slack 0: the removable buffers below each such root are taken out and the tree is built again for the required time at its driver by the dynamic program, with the cell of the driver chosen with the tree and with no area bound; a root whose tree is already the best keeps it. The design-rule repair and the setup repair of the round follow, and the judge of the round keeps or takes back all of it. The message gives the round, the roots that got a new tree, the buffers taken out and put in, the drivers resized and the change of the buffer area. The note is dropped with a round that is taken back. Severity: note.",
     },
     CodeInfo {
+        code: RESTRUCTURE_REGIONS_AGAIN,
+        summary: "a restructure round runs again on the regions that ended faster",
+        explanation: "With `opt.restructure.region_judge` a round of the phase `restructure` of `optimize` that is not kept is not the end of the rounds when some of its regions ended faster and some did not. The delay through a region is the arrival at the driver of its root of least slack less the arrival at the driver of its leaf of least slack, among its nets that are still there, read on the placed timer before the covers and after the repair of the round. The round is taken back and runs once more with the cells of the regions whose delay did not rise as its only gates; that second run is kept or ends the rounds. The note gives the round as it was judged and the number of regions that ended faster, slower and with no read (none of their roots or leaves is left with its times; they count as slower). Severity: note.",
+    },
+    CodeInfo {
+        code: RESTRUCTURE_SIZED,
+        summary: "a restructure round sized the cells it made",
+        explanation: "With `opt.restructure.size_new` a round of the phase `restructure` of `optimize` sizes the cells its covers made in the transaction of their splice, before its repair: each takes the smallest cell of its sizing family that holds `timing.gain_target` at the input capacitance of the pins it drives, the deepest cell first, so a cell reads the size of the cells behind it. The note gives the number of cells whose size changed, the number the round made and the cell area the sizing added. A family with no cell that holds the gain gives its largest. The note is held until the round is judged and dropped with a round that is taken back. Severity: note.",
+    },
+    CodeInfo {
         code: RESTRUCTURE_KEPT,
         summary: "a restructure round was kept",
         explanation: "A round of the phase `restructure` of `optimize` covered the regions around the gates within the band of the worst setup slack again, placed the new cells and ran the design-rule repair and the setup repair on the result, and the placed timer judged the design better than before the round: the worst setup slack rose by more than `opt.repair_timing.wns_band_pct` percent of the shortest clock period, or the design meets its timing. The round stays. The message gives the regions and cells of the round, the worst slack before the round, after the covers and after the repair, the total negative slack and the area before and after. Severity: note.",
@@ -1318,6 +1333,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 172);
+        assert_eq!(CODES.len(), 174);
     }
 }

@@ -15,6 +15,17 @@
 //! capacitance `C_in` of its cell the delay of an ideal buffer tree: `n` stages of the reference
 //! buffer at `h_t`, with `n` from [`sc_db::library::ideal_tree_stages`] (the function of the
 //! timer's gain mode) (Rezvani and Pedram, 2003).
+//!
+//! With [`CellGain::Load`] the line reads the load ([`CellLine::priced_at`]). Sizing brings a
+//! stage down to the target gain, and no further: a cell of the smallest size on a net with one
+//! small sink runs below the target and cannot be made smaller, and a family whose largest cell
+//! is too small for a load runs above it. So a pin is priced at `p + g*h` with
+//! `h = C / C_in` held between 1 and `h_t` while the largest cell of the sizing family of the
+//! cell ([`sc_buffer::Sizes`], the family of the timer's gain mode) reaches `h_t` at `C`. Above
+//! that the largest cell drives the load itself, which adds its effort above `h_t`, or, with the
+//! fanout term, it is the root of the ideal buffer tree at `h_t`, whichever is earlier; the fanout
+//! term itself is then 0, because the pin delay carries it. The lower bound of 1 says that a
+//! stage on a late path drives at least its own input capacitance: its sinks are sized with it.
 
 use std::collections::BTreeMap;
 
@@ -113,6 +124,125 @@ pub struct CellLine {
     arcs: BTreeMap<(LibCellId, u16, u16), Fs>,
     /// One stage of the reference buffer at the target gain.
     stage: Fs,
+    /// The lines that read the load ([`CellGain::Load`]), `None` for [`CellGain::Target`].
+    load: Option<LoadLines>,
+}
+
+/// The gain a [`CellLine`] prices a cell at (knob `map.cell_gain`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CellGain {
+    /// Every cell at the target gain, whatever its load.
+    Target,
+    /// The gain the load of the node gives, between 1 and the target gain, and the largest
+    /// cell of the sizing family above it (module documentation).
+    Load,
+}
+
+impl CellGain {
+    /// The mode named `value` (`target` or `load`); any other value is [`CellGain::Target`],
+    /// which the knob type refuses before.
+    #[must_use]
+    pub fn of_knob(value: &str) -> CellGain {
+        if value == "load" {
+            CellGain::Load
+        } else {
+            CellGain::Target
+        }
+    }
+}
+
+/// The line `p + g*h` of one arc in ps, with `h` the load over `cin_ff`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ArcLine {
+    p_ps: f64,
+    g_ps: f64,
+    cin_ff: f64,
+}
+
+/// What [`CellGain::Load`] reads: the line of every arc and the largest cell of each family.
+/// Sized by the usable cells of the library.
+#[derive(Clone, Debug, Default)]
+struct LoadLines {
+    /// Per cell: the line of each input pin by index in `Master::pins`.
+    pins: BTreeMap<LibCellId, Vec<Option<ArcLine>>>,
+    /// Per (cell, input pin, output pin) of a cell with several outputs: the line of the arc.
+    arcs: BTreeMap<(LibCellId, u16, u16), ArcLine>,
+    /// The usable cell of the sizing family of each cell with the largest area, the last in
+    /// (area, `LibCellId`) order; a cell without a larger one is absent.
+    largest: BTreeMap<LibCellId, LibCellId>,
+}
+
+/// The line through the delays `at` (at gain `gain`) and `next` (at `gain + 1`) of an arc whose
+/// gain is the load over `cin_ff`; `None` for an arc with no input capacitance.
+fn arc_line(at: f64, next: f64, gain: f64, cin_ff: f64) -> Option<ArcLine> {
+    let g_ps = next - at;
+    (cin_ff > 0.0 && at.is_finite() && g_ps.is_finite() && g_ps >= 0.0).then_some(ArcLine {
+        p_ps: at - g_ps * gain,
+        g_ps,
+        cin_ff,
+    })
+}
+
+impl LoadLines {
+    fn new(libs: &LibSet, lib: &MatchLib, gain: f64) -> LoadLines {
+        let (inv, _) = lib.inverter();
+        let usable: std::collections::BTreeSet<LibCellId> = lib
+            .comb_cells()
+            .chain(std::iter::once(inv))
+            .chain(lib.multi_cells().iter().map(|m| m.cell))
+            .collect();
+        // The families of the sizing; the name filter of the cover is in `usable`.
+        let sizes = sc_buffer::Sizes::new(libs, |_| false);
+        let mut out = LoadLines::default();
+        for &cell in &usable {
+            let m = libs.master(cell);
+            let library = &libs.libs[libs.lib_of(cell).0].library;
+            let at = pin_delays_ps(library, m, gain);
+            let next = pin_delays_ps(library, m, gain + 1.0);
+            let pins = (0u16..)
+                .zip(at.iter().zip(&next))
+                .map(|(i, (a, b))| arc_line((*a)?, (*b)?, gain, m.gain_cap_ff(i)))
+                .collect();
+            out.pins.insert(cell, pins);
+            let next = arc_delays_ps(library, m, gain + 1.0);
+            for a in arc_delays_ps(library, m, gain) {
+                let Some(b) = next.iter().find(|b| (b.from, b.to) == (a.from, a.to)) else {
+                    continue;
+                };
+                if let Some(l) = arc_line(a.ps, b.ps, gain, m.gain_cap_ff(a.from)) {
+                    out.arcs.insert((cell, a.from, a.to), l);
+                }
+            }
+            // The largest by area, the rule of the timer's gain mode, among the usable cells.
+            if let Some(big) = sizes.largest(cell, |c| usable.contains(&c)) {
+                out.largest.insert(cell, big);
+            }
+        }
+        out
+    }
+
+    /// The delay of the arc with the line `own` at `load_ff`, `big` the line of the same arc of
+    /// the largest cell of the family (`own` without one), `tree` one stage of the reference
+    /// buffer when the model has the fanout term.
+    fn price(own: ArcLine, big: ArcLine, load_ff: f64, gain: f64, tree: Option<Fs>) -> Option<Fs> {
+        // The unit of the family, as the timer's gain mode has it: the larger of the two pins.
+        let unit = big.cin_ff.max(own.cin_ff);
+        let at_target = own.p_ps + own.g_ps * gain;
+        if load_ff <= gain * unit {
+            let h = (load_ff / own.cin_ff).max(1.0).min(gain);
+            return fs_of_ps(own.p_ps + own.g_ps * h);
+        }
+        // The family cannot reach the target gain: its largest cell drives the load itself,
+        // which costs its effort above the target gain, or the root of an ideal tree at the
+        // target gain. The price never falls as the load rises.
+        let alone = fs_of_ps(at_target + big.g_ps * (load_ff / unit - gain))?;
+        let Some(stage) = tree else {
+            return Some(alone);
+        };
+        let n = ideal_tree_stages(load_ff / unit, gain);
+        let rooted = add(fs_of_ps(at_target)?, stage.saturating_mul(i64::from(n)));
+        Some(alone.min(rooted))
+    }
 }
 
 impl CellLine {
@@ -202,7 +332,30 @@ impl CellLine {
             cells,
             arcs,
             stage,
+            load: None,
         }
+    }
+
+    /// The model with its cells priced as `how` says: [`CellGain::Target`] is the model as
+    /// built, [`CellGain::Load`] reads the load of a node (module documentation). `libs` and
+    /// `lib` are those the model was built from. Work: the usable cells times the families of
+    /// the sizing, once.
+    #[must_use]
+    pub fn priced_at(mut self, how: CellGain, libs: &LibSet, lib: &MatchLib) -> CellLine {
+        self.load = (how == CellGain::Load).then(|| LoadLines::new(libs, lib, self.gain));
+        self
+    }
+
+    /// The line of an arc of `cell` and of the same arc of the largest cell of its family.
+    fn lines(
+        &self,
+        cell: LibCellId,
+        of: impl Fn(&LoadLines, LibCellId) -> Option<ArcLine>,
+    ) -> Option<(ArcLine, ArcLine)> {
+        let l = self.load.as_ref()?;
+        let own = of(l, cell)?;
+        let big = l.largest.get(&cell).and_then(|b| of(l, *b)).unwrap_or(own);
+        Some((own, big))
     }
 
     /// One stage of the reference buffer at the target gain.
@@ -217,19 +370,43 @@ impl MatchDelay for CellLine {
         "cell_line"
     }
 
-    fn pin_delay(&self, cell: LibCellId, pin: u16, _load_ff: f64) -> Option<Fs> {
+    fn pin_delay(&self, cell: LibCellId, pin: u16, load_ff: f64) -> Option<Fs> {
+        // A caller with no load (0) asks for the line at the target gain.
+        if load_ff > 0.0
+            && load_ff.is_finite()
+            && let Some((own, big)) = self.lines(cell, |l, c| {
+                l.pins.get(&c)?.get(usize::from(pin)).copied().flatten()
+            })
+        {
+            let tree = self.fanout_term.then_some(self.stage);
+            return LoadLines::price(own, big, load_ff, self.gain, tree);
+        }
         self.cells
             .get(&cell)
             .and_then(|(d, _)| d.get(usize::from(pin)).copied().flatten())
     }
 
-    fn arc_delay(&self, cell: LibCellId, from: u16, to: u16, _load_ff: f64) -> Option<Fs> {
-        // Only a cell with several outputs has arcs; the line does not read the load.
+    fn arc_delay(&self, cell: LibCellId, from: u16, to: u16, load_ff: f64) -> Option<Fs> {
+        // Only a cell with several outputs has arcs.
+        if load_ff > 0.0
+            && load_ff.is_finite()
+            && let Some((own, big)) = self.lines(cell, |l, c| l.arcs.get(&(c, from, to)).copied())
+        {
+            let tree = self.fanout_term.then_some(self.stage);
+            return LoadLines::price(own, big, load_ff, self.gain, tree);
+        }
         self.arcs.get(&(cell, from, to)).copied()
     }
 
     fn fanout_delay(&self, load_ff: f64, cell: LibCellId) -> Fs {
-        if !self.fanout_term {
+        // With the load read by the pin delay, the pin delay carries the tree.
+        // A cell with no line keeps the term: its pin delay is the one at the target gain.
+        let lined = self.load.as_ref().is_some_and(|l| {
+            l.pins
+                .get(&cell)
+                .is_some_and(|v| v.iter().any(Option::is_some))
+        });
+        if !self.fanout_term || lined {
             return 0;
         }
         let cin = self.cells.get(&cell).map_or(0.0, |c| c.1);

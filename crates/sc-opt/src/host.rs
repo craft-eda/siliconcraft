@@ -84,7 +84,10 @@ const REPAIR_SETUP_OPTIONS: &[(&str, &str)] = &[
 /// `region_cost` (`opt.restructure.*`), `halo` and `multi_output` (`map.scope_halo`,
 /// `map.multi_output`), `wns_band_pct` (`opt.repair_timing.wns_band_pct`, the band of the
 /// judge), `wire` and `delay_calc` (`timing.wire`, `timing.delay_calc`), `dont_use` (a list of
-/// name patterns, `synth.dont_use`), `sop` (`opt.restructure.sop`), `repair_rounds`
+/// name patterns, `synth.dont_use`), `sop` (`opt.restructure.sop`), `cell_gain`
+/// (`map.cell_gain`, the gain a cover prices a cell at), `size_new`
+/// (`opt.restructure.size_new`), `region_judge`
+/// (`opt.restructure.region_judge`), `repair_rounds`
 /// and `repair_rebuffer` (`opt.restructure.*`), `area_bound`
 /// (`opt.rebuffer.area_bound`, which the rebuffer of a repair round does not read) and the options of
 /// the setup repair that end one call of it early (`max_passes`, `stuck_passes`, `patience`,
@@ -102,6 +105,9 @@ const RESTRUCTURE_OPTIONS: &[(&str, &str)] = &[
     ("delay_calc", "timing.delay_calc"),
     ("dont_use", "synth.dont_use"),
     ("sop", "opt.restructure.sop"),
+    ("cell_gain", "map.cell_gain"),
+    ("size_new", "opt.restructure.size_new"),
+    ("region_judge", "opt.restructure.region_judge"),
     ("repair_rounds", "opt.restructure.repair_rounds"),
     ("repair_rebuffer", "opt.restructure.repair_rebuffer"),
     ("area_bound", "opt.rebuffer.area_bound"),
@@ -116,7 +122,8 @@ const RESTRUCTURE_OPTIONS: &[(&str, &str)] = &[
 /// The options of `remap_timing` and the knobs they set: `decompose`
 /// (`opt.remap_timing.decompose`), `widen` (`opt.remap_timing.widen`) and `wns_band_pct` (`opt.repair_timing.wns_band_pct`, the tie
 /// band of the two ways of a round), `critical` and `critical_percent` (`map.critical`,
-/// `map.critical_percent`: the seeds of a round, for the cases of the units). Its other knobs
+/// `map.critical_percent`: the seeds of a round, for the cases of the units) and `cell_gain`
+/// (`map.cell_gain`, the gain a cover prices a cell at). Its other knobs
 /// (`opt.remap_timing.*`, `map.*`) are at their defaults.
 const REMAP_OPTIONS: &[(&str, &str)] = &[
     ("decompose", "opt.remap_timing.decompose"),
@@ -124,6 +131,7 @@ const REMAP_OPTIONS: &[(&str, &str)] = &[
     ("wns_band_pct", "opt.repair_timing.wns_band_pct"),
     ("critical", "map.critical"),
     ("critical_percent", "map.critical_percent"),
+    ("cell_gain", "map.cell_gain"),
 ];
 
 /// The options of `size_setup` and the knobs they set: `max_passes` (`opt.sizing.max_passes`),
