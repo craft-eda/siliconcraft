@@ -374,7 +374,7 @@ pub fn one_step(
         start_pairs: Vec::new(),
         ..spec.clone()
     };
-    let mut s = sides(gold, imp, &spec, *rules, Some(stuck))?;
+    let mut s = sides(gold, imp, &spec, *rules, (Some(stuck), true))?;
     let (free, nets) = (s.inputs_of_impl(), s.port_nets());
     let gtop = &gold.modules[gold.top.index()];
     let expected = Expected {

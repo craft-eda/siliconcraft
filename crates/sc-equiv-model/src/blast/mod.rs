@@ -293,6 +293,7 @@ pub fn comb(
         design_has_z || m.has_z_source(),
         None,
         None,
+        None,
     )
     .map(|(b, _)| b)
 }
@@ -311,10 +312,14 @@ pub fn comb_with_z(
     inputs: &BTreeMap<SigId, Vec<XLit>>,
     input_z: &BTreeMap<SigId, Vec<bool>>,
 ) -> Result<(Blasted, BTreeMap<SigId, Vec<bool>>), Refusal> {
-    comb_inner(m, enc, *rules, aig, inputs, input_z, false, None, None)
+    comb_inner(
+        m, enc, *rules, aig, inputs, input_z, false, None, None, None,
+    )
 }
 
-/// As [`comb_with_z`], with the sums of [`comb_fused`] and the undefined bits of [`fill`].
+/// As [`comb_with_z`], with the sums of [`comb_fused`] and the undefined bits of [`fill`]. With `keep`
+/// the result has the bits of `inputs` and of the signals in `keep` only: those of any other signal are
+/// freed when the last node has read them ([`Readers`]).
 #[allow(
     clippy::too_many_arguments,
     reason = "the state that the one caller, the encoder, chooses"
@@ -328,8 +333,11 @@ pub(crate) fn comb_encoded(
     input_z: &BTreeMap<SigId, Vec<bool>>,
     fuse: Option<&[SigId]>,
     fills: Option<&mut fill::Fills>,
+    keep: Option<&[SigId]>,
 ) -> Result<(Blasted, BTreeMap<SigId, Vec<bool>>), Refusal> {
-    comb_inner(m, enc, rules, aig, inputs, input_z, false, fuse, fills)
+    comb_inner(
+        m, enc, rules, aig, inputs, input_z, false, fuse, fills, keep,
+    )
 }
 
 /// As [`comb`], and builds the sums that `Rules::fuse_sums` says as counter trees (see
@@ -359,6 +367,7 @@ pub fn comb_fused(
         m.has_z_source(),
         Some(&[external, &fuse::results(m)].concat()),
         None,
+        None,
     )
     .map(|(b, _)| b)
 }
@@ -379,7 +388,221 @@ pub fn comb_z(
     inputs: &BTreeMap<SigId, Vec<XLit>>,
     input_z: &BTreeMap<SigId, Vec<bool>>,
 ) -> Result<Blasted, Refusal> {
-    comb_inner(m, enc, *rules, aig, inputs, input_z, false, None, None).map(|(b, _)| b)
+    comb_inner(
+        m, enc, *rules, aig, inputs, input_z, false, None, None, None,
+    )
+    .map(|(b, _)| b)
+}
+
+/// The nodes that have still to read each signal, for the signals that are freed after the last one.
+///
+/// Memory: 4 bytes for each signal, and the bits that are live at once instead of those of the whole
+/// design. A write of one element of an array makes a copy of the array, so an array of `n` elements that is
+/// written in a loop has `n` copies, of which one is live.
+///
+/// A signal that is freed has no entry, and a node that reads a signal without one is refused, as is a
+/// caller that asks for one: a wrong count is an error and never a value.
+struct Readers {
+    /// By signal: the operands that are still to be read; [`Readers::KEPT`] for one that stays.
+    left: Vec<u32>,
+}
+
+impl Readers {
+    const KEPT: u32 = u32::MAX;
+
+    /// `reads` gives the operands of a node. The signals in `keep` stay, and those that [`fill`] reads for the
+    /// place of an undefined bit after their own readers: an index that is compared with a constant.
+    fn new(m: &Module, keep: &[SigId], reads: impl Fn(usize) -> Vec<SigId>) -> Readers {
+        let mut left = vec![0u32; m.sigs.len()];
+        for (i, n) in m.nodes.iter().enumerate() {
+            for s in reads(i) {
+                if let Some(k) = left.get_mut(s.index()) {
+                    *k = k.saturating_add(1);
+                }
+            }
+            if let (Op::Eq, Some(s)) = (&n.op, n.args.first())
+                && let Some(k) = left.get_mut(s.index())
+            {
+                *k = Readers::KEPT;
+            }
+        }
+        for s in keep {
+            if let Some(k) = left.get_mut(s.index()) {
+                *k = Readers::KEPT;
+            }
+        }
+        Readers { left }
+    }
+
+    /// Counts one operand as read. Whether nothing reads the signal any more.
+    fn read(&mut self, s: SigId) -> bool {
+        match self.left.get_mut(s.index()) {
+            Some(k) if *k != Readers::KEPT => {
+                *k = k.saturating_sub(1);
+                *k == 0
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether nothing reads the signal at all.
+    fn is_unread(&self, s: SigId) -> bool {
+        self.left.get(s.index()) == Some(&0)
+    }
+}
+
+/// Which bits of a signal may be z, are a constant x or z, and come from a three-state driver. The data of a
+/// conditional, select or dynamic slice may not read the last ones, as the drive would be lost.
+struct Taints {
+    z: Vec<bool>,
+    unknown: Vec<bool>,
+    driver: Vec<bool>,
+}
+
+impl Taints {
+    /// Those of the result of `n`, `width` bits wide, from the bits of its operands that may be z, that are a
+    /// constant x or z, and that come from a driver.
+    fn new(
+        n: &crate::ir::Node,
+        [z, unknown, driver]: [&[Vec<bool>]; 3],
+        width: u32,
+        rules: Rules,
+    ) -> Taints {
+        // A constant label bit: only wiring keeps it constant. The data of a conditional, a
+        // select or a dynamic slice is a value chosen at run time, so an x there is an unknown
+        // label bit (the semantics page), not a constant one.
+        let is_choice = matches!(
+            n.op,
+            Op::Mux { .. } | Op::Select { .. } | Op::DynSlice { .. }
+        );
+        let is_x = |b| matches!(b, Bit4::X | Bit4::Z);
+        Taints {
+            driver: taint(&n.op, driver, width, |_| false, true),
+            z: taint(&n.op, z, width, |b| b == Bit4::Z, true),
+            unknown: if is_choice || drops_label_taint(rules) {
+                Vec::new()
+            } else {
+                taint(&n.op, unknown, width, is_x, false)
+            },
+        }
+    }
+}
+
+/// What is known about the signals that have bits.
+#[derive(Default)]
+struct Signals {
+    values: BTreeMap<SigId, Vec<XLit>>,
+    /// See [`Taints`].
+    zmap: BTreeMap<SigId, Vec<bool>>,
+    umap: BTreeMap<SigId, Vec<bool>>,
+    tmap: BTreeMap<SigId, Vec<bool>>,
+    drives: BTreeMap<SigId, Vec<XLit>>,
+}
+
+/// The widest result of wiring that is made at once.
+const NARROW: u32 = 256;
+/// A slice is made at once when its operand is at least so many times as wide: it is the smaller one to keep.
+const PART: u32 = 64;
+
+/// Whether `n` is wiring whose bits are made when a node reads them ([`Signals::make`]).
+///
+/// The bits of a concatenation, a replication, a slice and an extension are those of the operands, and no gate is
+/// made for them. So the graph is the same whenever they are made, and one that is made late takes no memory
+/// before. The writes of `n` elements of an array in a loop are `n` concatenations as wide as the array, and
+/// all of them can be made before the first choice that reads one.
+fn is_late(m: &Module, n: &crate::ir::Node) -> bool {
+    let width = |s: SigId| m.sigs.get(s.index()).map_or(0, |s| s.width);
+    let w = width(n.out);
+    match n.op {
+        Op::Concat | Op::Repl(_) | Op::Ext { .. } => w > NARROW,
+        Op::Slice { .. } => {
+            let from = n.args.first().map_or(0, |a| width(*a));
+            w > NARROW && from / w.max(1) < PART
+        }
+        _ => false,
+    }
+}
+
+impl Signals {
+    fn insert(&mut self, s: SigId, bits: Vec<XLit>, t: Taints) {
+        self.values.insert(s, bits);
+        self.zmap.insert(s, t.z);
+        self.umap.insert(s, t.unknown);
+        self.tmap.insert(s, t.driver);
+    }
+
+    /// Frees the result `s` of a node. An input stays.
+    fn free(&mut self, s: SigId, def: &BTreeMap<SigId, usize>) {
+        if !def.contains_key(&s) {
+            return;
+        }
+        self.values.remove(&s);
+        self.umap.remove(&s);
+        self.tmap.remove(&s);
+        self.drives.remove(&s);
+        // No entry means the same as one without a z.
+        if self.zmap.get(&s).is_some_and(|z| !z.contains(&true)) {
+            self.zmap.remove(&s);
+        }
+    }
+
+    /// Makes the bits of signal `s` when it is late wiring ([`is_late`]) without them, and of the wiring that it
+    /// reads.
+    ///
+    /// # Errors
+    /// [`Refusal::Internal`] when another node had to be made for it, and when it adds to the graph.
+    fn make(
+        &mut self,
+        s: SigId,
+        (m, def): (&Module, &BTreeMap<SigId, usize>),
+        (enc, rules): (Encoding, Rules),
+        readers: &mut Option<Readers>,
+        aig: &mut AigBuilder,
+    ) -> Result<(), Refusal> {
+        let mut stack = vec![s];
+        while let Some(&s) = stack.last() {
+            if self.values.contains_key(&s) {
+                stack.pop();
+                continue;
+            }
+            let n = def.get(&s).map(|i| &m.nodes[*i]);
+            let n = n.filter(|n| is_late(m, n)).ok_or_else(|| {
+                Refusal::internal("comb", format!("sig {} has no bits when it is read", s.0))
+            })?;
+            let open = |a: &&SigId| !self.values.contains_key(a);
+            let len = stack.len();
+            stack.extend(n.args.iter().filter(open));
+            if stack.len() > len {
+                continue;
+            }
+            stack.pop();
+            let width = m.sigs.get(s.index()).map_or(0, |s| s.width);
+            let args: Vec<&[XLit]> = n.args.iter().map(|a| &self.values[a][..]).collect();
+            let before = aig.num_vars();
+            let bits = logic::blast(&n.op, &args, width, enc, &rules, aig)?;
+            if aig.num_vars() != before {
+                let text = format!("the wiring of sig {} made a gate", s.0);
+                return Err(Refusal::internal("comb", text));
+            }
+            let of = |map: &BTreeMap<SigId, Vec<bool>>| -> Vec<Vec<bool>> {
+                n.args.iter().map(|a| bits_of(m, map, *a)).collect()
+            };
+            let taints = [of(&self.zmap), of(&self.umap), of(&self.tmap)];
+            let taints = Taints::new(n, [&taints[0], &taints[1], &taints[2]], width, rules);
+            if let Some(d) = drive_through(&n.op, &n.args, &self.values, &self.drives, width) {
+                self.drives.insert(s, d);
+            }
+            self.insert(s, bits, taints);
+            if let Some(r) = readers {
+                for a in &n.args {
+                    if r.read(*a) {
+                        self.free(*a, def);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 #[allow(
@@ -397,8 +620,9 @@ fn comb_inner(
     z_source: bool,
     fuse: Option<&[SigId]>,
     mut fills: Option<&mut fill::Fills>,
+    keep: Option<&[SigId]>,
 ) -> Result<(Blasted, BTreeMap<SigId, Vec<bool>>), Refusal> {
-    let mut values: BTreeMap<SigId, Vec<XLit>> = inputs.clone();
+    let values: BTreeMap<SigId, Vec<XLit>> = inputs.clone();
     let mut def: BTreeMap<SigId, usize> = BTreeMap::new();
     for (i, n) in m.nodes.iter().enumerate() {
         if def.insert(n.out, i).is_some() {
@@ -448,21 +672,22 @@ fn comb_inner(
             queue.push(Reverse(i));
         }
     }
-    let mut zmap: BTreeMap<SigId, Vec<bool>> = BTreeMap::new();
+    let mut sigs = Signals {
+        values,
+        ..Signals::default()
+    };
     for (s, bits) in inputs {
         let mut z = input_z.get(s).cloned().unwrap_or_default();
         z.resize(bits.len(), false);
         if z_source {
             z = vec![true; bits.len()];
         }
-        zmap.insert(*s, z);
+        sigs.zmap.insert(*s, z);
     }
-    let mut umap: BTreeMap<SigId, Vec<bool>> = BTreeMap::new();
-    // The bits that come from a three-state driver (not from a z constant): the data of a
-    // conditional, select or dynamic slice may not read them, as the drive would be lost.
-    let mut tmap: BTreeMap<SigId, Vec<bool>> = BTreeMap::new();
-    let mut drives: BTreeMap<SigId, Vec<XLit>> = BTreeMap::new();
     let mut dividers = arith::DivCache::default();
+    let mut readers = keep.map(|k| Readers::new(m, k, reads));
+    // The nodes whose turn has come, in the order of the graph.
+    let mut passed = vec![false; m.nodes.len()];
     let mut done = 0usize;
     while let Some(Reverse(i)) = queue.pop() {
         if fuse_plan.inner.contains(&i) {
@@ -476,61 +701,48 @@ fn comb_inner(
             continue;
         }
         let n = eff.get(&i).unwrap_or(&m.nodes[i]);
+        passed[i] = true;
+        if readers.is_some() && is_late(m, n) {
+            done += 1;
+            for &u in users.get(&i).map(Vec::as_slice).unwrap_or_default() {
+                waiting[u] -= 1;
+                if waiting[u] == 0 {
+                    queue.push(Reverse(u));
+                }
+            }
+            continue;
+        }
+        let own = reads(i);
+        for s in &own {
+            sigs.make(*s, (m, &def), (enc, rules), &mut readers, aig)?;
+        }
         let arms = match fills.as_deref_mut() {
             Some(f) => {
                 let around = fill::Around {
                     module: m,
                     def: &def,
                     users: &users,
-                    values: &values,
+                    values: &sigs.values,
+                    passed: &passed,
                 };
                 f.arms(&around, i, n, aig)
             }
             None => BTreeMap::new(),
         };
-        let args: Vec<&[XLit]> = reads(i)
-            .iter()
-            .enumerate()
-            .map(|(k, s)| {
-                arms.get(&k)
-                    .or_else(|| values.get(s))
-                    .map(Vec::as_slice)
-                    .unwrap_or_default()
-            })
-            .collect();
+        let mut args: Vec<&[XLit]> = Vec::with_capacity(own.len());
+        for (k, s) in own.iter().enumerate() {
+            let bits = arms.get(&k).or_else(|| sigs.values.get(s)).ok_or_else(|| {
+                Refusal::internal("comb", format!("sig {} was freed before node {i}", s.0))
+            })?;
+            args.push(bits);
+        }
         let width = m.sigs.get(n.out.index()).map_or(0, |s| s.width);
-        let arg_z: Vec<Vec<bool>> = n.args.iter().map(|a| bits_of(m, &zmap, *a)).collect();
-        let arg_u: Vec<Vec<bool>> = n.args.iter().map(|a| bits_of(m, &umap, *a)).collect();
+        let arg_z: Vec<Vec<bool>> = n.args.iter().map(|a| bits_of(m, &sigs.zmap, *a)).collect();
+        let arg_u: Vec<Vec<bool>> = n.args.iter().map(|a| bits_of(m, &sigs.umap, *a)).collect();
         check_x_z_use(i, n, &arg_z, &arg_u)?;
-        let arg_t: Vec<Vec<bool>> = n.args.iter().map(|a| bits_of(m, &tmap, *a)).collect();
+        let arg_t: Vec<Vec<bool>> = n.args.iter().map(|a| bits_of(m, &sigs.tmap, *a)).collect();
         check_drive_use(i, n, &arg_t)?;
-        tmap.insert(n.out, taint(&n.op, &arg_t, width, |_| false, true));
-        zmap.insert(n.out, taint(&n.op, &arg_z, width, |b| b == Bit4::Z, true));
-        // A constant label bit: only wiring keeps it constant. The data of a conditional, a
-        // select or a dynamic slice is a value chosen at run time, so an x there is an unknown
-        // label bit (the semantics page), not a constant one.
-        let u = if matches!(
-            n.op,
-            Op::Mux { .. } | Op::Select { .. } | Op::DynSlice { .. }
-        ) {
-            Vec::new()
-        } else {
-            taint(
-                &n.op,
-                &arg_u,
-                width,
-                |b| matches!(b, Bit4::X | Bit4::Z),
-                false,
-            )
-        };
-        umap.insert(
-            n.out,
-            if drops_label_taint(rules) {
-                Vec::new()
-            } else {
-                u
-            },
-        );
+        let taints = Taints::new(n, [&arg_z, &arg_u, &arg_t], width, rules);
         let mut bits = match OpClass::of(&n.op) {
             _ if fuse_plan.roots.contains_key(&i) => fuse::blast(
                 &fuse_plan.roots[&i],
@@ -548,8 +760,9 @@ fn comb_inner(
                 None => arith::blast_shared(&n.op, &args, width, enc, &rules, &mut dividers, aig)?,
             },
             OpClass::Tristate => {
-                let (bits, drive) = blast_tristate(i, n, &args, enc, aig, &zmap, &drives, m)?;
-                drives.insert(n.out, drive);
+                let (bits, drive) =
+                    blast_tristate(i, n, &args, enc, aig, &sigs.zmap, &sigs.drives, m)?;
+                sigs.drives.insert(n.out, drive);
                 bits
             }
         };
@@ -568,11 +781,17 @@ fn comb_inner(
             }
         }
         if !matches!(n.op, Op::Tristate { .. } | Op::Resolve | Op::Undriven)
-            && let Some(d) = drive_through(&n.op, &n.args, &values, &drives, width)
+            && let Some(d) = drive_through(&n.op, &n.args, &sigs.values, &sigs.drives, width)
         {
-            drives.insert(n.out, d);
+            sigs.drives.insert(n.out, d);
         }
-        values.insert(n.out, bits);
+        sigs.insert(n.out, bits, taints);
+        if let Some(r) = &mut readers {
+            let unread = r.is_unread(n.out).then_some(n.out);
+            for s in own.into_iter().filter(|s| r.read(*s)).chain(unread) {
+                sigs.free(s, &def);
+            }
+        }
         done += 1;
         for &u in users.get(&i).map(Vec::as_slice).unwrap_or_default() {
             waiting[u] -= 1;
@@ -587,12 +806,17 @@ fn comb_inner(
             format!("{} nodes are in a combinational loop", m.nodes.len() - done),
         ));
     }
+    // A signal inside a sum tree has no bits.
+    let has_bits = |s: &&SigId| def.get(s).is_some_and(|i| !fuse_plan.inner.contains(i));
+    for s in keep.unwrap_or_default().iter().filter(has_bits) {
+        sigs.make(*s, (m, &def), (enc, rules), &mut readers, aig)?;
+    }
     Ok((
         Blasted {
-            sigs: values,
-            drives,
+            sigs: sigs.values,
+            drives: sigs.drives,
         },
-        zmap,
+        sigs.zmap,
     ))
 }
 

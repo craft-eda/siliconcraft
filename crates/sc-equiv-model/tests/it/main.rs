@@ -15,6 +15,7 @@ mod logic_blast;
 mod miter;
 mod model;
 mod mutations;
+mod ports_only;
 mod rules;
 mod rules_arith;
 mod rules_fuse;

@@ -94,6 +94,10 @@ pub struct Fills {
     pub bits: Vec<Bit>,
 }
 
+/// The wiring without bits that [`Around::lits`] looks through, one after the other. Nothing rests on what is
+/// behind it: a place then has fewer rows.
+const LATE: u32 = 256;
+
 /// What [`Fills::arms`] reads of the module and of the bits made so far.
 pub(crate) struct Around<'a> {
     pub(crate) module: &'a Module,
@@ -102,6 +106,8 @@ pub(crate) struct Around<'a> {
     /// The nodes that read each node.
     pub(crate) users: &'a BTreeMap<usize, Vec<usize>>,
     pub(crate) values: &'a BTreeMap<SigId, Vec<XLit>>,
+    /// By node, whether its turn has come. Wiring among them can have no bits yet.
+    pub(crate) passed: &'a [bool],
 }
 
 impl Around<'_> {
@@ -113,7 +119,42 @@ impl Around<'_> {
     }
 
     fn lits(&self, s: SigId) -> Option<Vec<Lit>> {
-        Some(self.values.get(&s)?.iter().map(|b| b.v).collect())
+        self.lits_within(s, LATE)
+    }
+
+    /// [`Around::lits`] through at most `depth` pieces of wiring without bits.
+    fn lits_within(&self, s: SigId, depth: u32) -> Option<Vec<Lit>> {
+        if let Some(bits) = self.values.get(&s) {
+            return Some(bits.iter().map(|b| b.v).collect());
+        }
+        // Wiring whose bits are made late has those of its operands, which have their bits or are such wiring too.
+        let d = *self.def.get(&s)?;
+        let n = self
+            .passed
+            .get(d)
+            .filter(|p| **p)
+            .map(|_| &self.module.nodes[d])?;
+        let depth = depth.checked_sub(1)?;
+        let of = |a: &SigId| self.lits_within(*a, depth);
+        match n.op {
+            Op::Concat => {
+                let parts: Option<Vec<Vec<Lit>>> = n.args.iter().rev().map(of).collect();
+                Some(parts?.concat())
+            }
+            Op::Repl(k) => Some(of(n.args.first()?)?.repeat(k as usize)),
+            Op::Slice { lo, width } => {
+                let v = of(n.args.first()?)?;
+                v.get(lo as usize..(lo + width) as usize)
+                    .map(<[Lit]>::to_vec)
+            }
+            Op::Ext { signed, width } => {
+                let mut v = of(n.args.first()?)?;
+                let fill = v.last().copied().filter(|_| signed).unwrap_or(Lit::FALSE);
+                v.resize(width as usize, fill);
+                Some(v)
+            }
+            _ => None,
+        }
     }
 
     /// The bits of a row. A slice of an array may have no bits yet when the array has.

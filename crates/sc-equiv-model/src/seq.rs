@@ -1557,6 +1557,8 @@ pub struct Shared {
     levels: BTreeMap<String, Lit>,
     /// For each edge of [`ClockNets::open_edges`] the literal that is 1 when a latch still follows its enable.
     opens: BTreeMap<(String, bool), Lit>,
+    /// Whether the encoding keeps the bits of what the caller compares only ([`Shared::ports_only`]).
+    ports_only: bool,
 }
 
 /// The paired starts of a miter (rule "paired start"): a register bit of this side that is
@@ -1591,6 +1593,16 @@ impl Shared {
             fills: Some(Fills::default()),
             stuck,
             ..Shared::default()
+        }
+    }
+
+    /// The encoding keeps the bits of the ports, the pins and the registers only: [`Encoded::all`] is empty, and
+    /// [`Encoded::sigs`] has the ports of the top module only. The graph is the same.
+    #[must_use]
+    pub fn ports_only(self) -> Shared {
+        Shared {
+            ports_only: true,
+            ..self
         }
     }
 
@@ -2109,6 +2121,8 @@ fn encode(
     external.extend(gates.late_regs.values().chain(gates.late.values()));
     external.sort_unstable();
     external.dedup();
+    let is_small = shared.as_deref().is_some_and(|s| s.ports_only);
+    let keep = is_small.then(|| [external.as_slice(), flat.port_sigs.as_slice()].concat());
     if !rules.read_bits_only() {
         external.extend(flat.net_bits.iter().map(|x| x.0));
         external.sort_unstable();
@@ -2150,6 +2164,7 @@ fn encode(
                 .as_deref_mut()
                 .filter(|_| one_step)
                 .and_then(|s| s.fills.as_mut()),
+            keep.as_deref(),
         )
         .map_err(|e| {
             let at = match &e {
@@ -2304,8 +2319,14 @@ fn encode(
 
     let mut sigs = BTreeMap::new();
     let mut top_drives = BTreeMap::new();
+    let ports: HashSet<SigId> = { m.modules[m.top.index()].ports.iter() }
+        .map(|p| p.sig)
+        .collect();
     for (i, f) in flat.top_map.iter().enumerate() {
         let id = SigId(u32::try_from(i).unwrap_or(u32::MAX));
+        if is_small && !ports.contains(&id) {
+            continue;
+        }
         if let Some(b) = values.get(f) {
             sigs.insert(id, b.clone());
         }
@@ -2444,7 +2465,7 @@ fn encode(
                 .collect()
         })
         .collect();
-    let all = (0..fm.sigs.len())
+    let all = (0..if is_small { 0 } else { fm.sigs.len() })
         .filter_map(|s| values.get(&SigId(u32::try_from(s).unwrap_or(u32::MAX))))
         .flatten()
         .copied()

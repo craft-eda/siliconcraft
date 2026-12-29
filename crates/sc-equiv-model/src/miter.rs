@@ -1405,18 +1405,22 @@ fn pair_all(
 
 /// Pairs the ports, the cells and the resets of the two models and encodes both. With `one_step`
 /// (the gold register bits that read as x, [`Shared::one_step`]) the graph is one step from any state: the resets are plain inputs
-/// and there is no step counter.
+/// and there is no step counter. With `ports_only` the bits of the inner signals are not kept
+/// ([`Shared::ports_only`]).
 pub(crate) fn sides<'a>(
     gold: &Model,
     imp: &Model,
     spec: &'a MiterSpec,
     rules: Rules,
-    one_step: Option<&BTreeSet<RegBitRef>>,
+    (one_step, ports_only): (Option<&BTreeSet<RegBitRef>>, bool),
 ) -> Result<Sides<'a>, Vec<Diagnostic>> {
     let mut shared = match one_step {
         Some(stuck) => Shared::one_step(stuck.iter().map(|b| (b.reg, b.bit)).collect()),
         None => Shared::new(),
     };
+    if ports_only {
+        shared = shared.ports_only();
+    }
     let one_step = one_step.is_some();
     let rules = &rules;
     let left = LeftOut::of(gold, imp);
@@ -1535,7 +1539,7 @@ pub fn build(
     spec: &MiterSpec,
     rules: &Rules,
 ) -> Result<Miter, Vec<Diagnostic>> {
-    let mut sides = sides(gold, imp, spec, *rules, None)?;
+    let mut sides = sides(gold, imp, spec, *rules, (None, false))?;
     let names = sides.names();
     let impl_inputs = sides.inputs_of_impl();
     let outputs = sides.outputs(gold, imp)?;
@@ -1640,7 +1644,7 @@ pub fn cover(
     spec: &MiterSpec,
     rules: &Rules,
 ) -> Result<Cover, Vec<Diagnostic>> {
-    let mut sides = sides(gold, imp, spec, *rules, None)?;
+    let mut sides = sides(gold, imp, spec, *rules, (None, true))?;
     let outputs = sides.outputs(gold, imp)?;
     let mut b = std::mem::take(&mut sides.b);
     let mut props = Props::default();
