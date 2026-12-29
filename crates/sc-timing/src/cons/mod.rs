@@ -1487,7 +1487,11 @@ impl Cx<'_> {
             self.diags.push(
                 Diagnostic::new(
                     CLOCK_TWICE,
-                    format!("clock `{name}` is already defined (clock {i} of the file order)"),
+                    format!(
+                        "clock `{name}` is already defined (clock {i} of the file order); the \
+                         timer does not replace a clock, so remove one of the two commands or \
+                         read them in two modes"
+                    ),
                 )
                 .at(self.loc_of(k)),
             );

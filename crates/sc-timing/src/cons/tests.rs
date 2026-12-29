@@ -1025,7 +1025,8 @@ fn generated_clock_twice_is_tim0214() {
     let d = err(run(&fx, &text));
     assert_eq!(
         d[0].message,
-        "clock `clk` is already defined (clock 0 of the file order)"
+        "clock `clk` is already defined (clock 0 of the file order); the timer does not replace a \
+         clock, so remove one of the two commands or read them in two modes"
     );
     // With `-add` and a new name it is a second clock on the pin.
     let text = format!(
