@@ -24,8 +24,8 @@ pub use constructs::{CONSTRUCTS, INTRODUCED, Version, introduced};
 pub use model::{
     Blockage, Component, DEFAULT_BUSBITCHARS, DEFAULT_DIVIDERCHAR, Def, DefBlockageKind, DefDir,
     DefOrient, DefRegionKind, DefScanChain, DefTrackDir, DefVia, DefViaRule, GcellLine, Group,
-    NameBit, Net, NetConn, NetUse, NonDefaultRule, Pin, PinPort, Placement, Pt, Region, Row,
-    ScanChains, ScanItem, SpecialNet, SpecialSupply, Tracks, Wire, WireItem, WireStatus,
+    NameBit, Net, NetConn, NetUse, NonDefaultRule, PathItems, Pin, PinPort, Placement, Pt, Region,
+    Row, ScanChains, ScanItem, SpecialNet, SpecialSupply, Tracks, Wire, WireItem, WireStatus,
 };
 pub use read::{read, read_released};
 

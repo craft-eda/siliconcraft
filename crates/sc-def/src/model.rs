@@ -296,7 +296,7 @@ pub enum Wire {
         /// The special wiring `SHAPE` keyword.
         shape: Option<&'static str>,
         /// The points, vias, rectangles and virtual points, in order.
-        items: Vec<WireItem>,
+        items: PathItems,
     },
     /// `+ RECT layerName pt pt` of special wiring.
     Rect {
@@ -353,8 +353,9 @@ pub enum WireItem {
         name: Spanned<Name>,
         /// The orientation; `None` for the default `N`.
         orient: Option<DefOrient>,
-        /// `DO numX BY numY STEP stepX stepY`.
-        array: Option<(u32, u32, i32, i32)>,
+        /// `DO numX BY numY STEP stepX stepY`; boxed, since few vias have one and every item
+        /// of a path is as large as its largest kind.
+        array: Option<Box<(u32, u32, i32, i32)>>,
         /// `MASK viaMaskNum` before the via.
         mask: ViaMask,
     },
@@ -362,6 +363,109 @@ pub enum WireItem {
     Rect(Pt, Pt, Mask, Span),
     /// `VIRTUAL ( x y )` with `*` resolved.
     Virtual(Pt, Span),
+}
+
+/// The items of a path, in order. Nearly every path of a large file has one or two items, so up
+/// to two are kept in the path itself: many million paths make no allocation each, and the
+/// memory of the wiring goes back in one piece when it is dropped.
+#[derive(Clone, Debug)]
+pub struct PathItems(Items);
+
+#[derive(Clone, Debug)]
+enum Items {
+    /// Up to two items: the number used, then the items (a slot past the number holds
+    /// [`FILLER`]).
+    Inline(u8, [WireItem; 2]),
+    /// More than two.
+    Heap(Vec<WireItem>),
+}
+
+/// What an unused inline slot of [`PathItems`] holds.
+const FILLER: WireItem = WireItem::Width(0);
+
+impl PathItems {
+    /// No items.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(Items::Inline(0, [FILLER, FILLER]))
+    }
+
+    /// Adds an item at the end.
+    pub fn push(&mut self, item: WireItem) {
+        match &mut self.0 {
+            Items::Inline(n @ (0 | 1), slots) => {
+                slots[usize::from(*n)] = item;
+                *n += 1;
+            }
+            Items::Inline(_, slots) => {
+                let [a, b] = std::mem::replace(slots, [FILLER, FILLER]);
+                self.0 = Items::Heap(vec![a, b, item]);
+            }
+            Items::Heap(v) => v.push(item),
+        }
+    }
+
+    /// The items.
+    #[must_use]
+    pub fn as_slice(&self) -> &[WireItem] {
+        match &self.0 {
+            Items::Inline(n, slots) => &slots[..usize::from(*n)],
+            Items::Heap(v) => v,
+        }
+    }
+
+    /// Gives back the spare room of a path of more than two items.
+    pub fn shrink_to_fit(&mut self) {
+        if let Items::Heap(v) = &mut self.0 {
+            v.shrink_to_fit();
+        }
+    }
+}
+
+impl Default for PathItems {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl std::ops::Deref for PathItems {
+    type Target = [WireItem];
+
+    fn deref(&self) -> &[WireItem] {
+        self.as_slice()
+    }
+}
+
+impl PartialEq for PathItems {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl FromIterator<WireItem> for PathItems {
+    fn from_iter<I: IntoIterator<Item = WireItem>>(iter: I) -> Self {
+        let mut items = Self::new();
+        for i in iter {
+            items.push(i);
+        }
+        items.shrink_to_fit();
+        items
+    }
+}
+
+impl From<Vec<WireItem>> for PathItems {
+    fn from(v: Vec<WireItem>) -> Self {
+        v.into_iter().collect()
+    }
+}
+
+impl<'a> IntoIterator for &'a PathItems {
+    type Item = &'a WireItem;
+    type IntoIter = std::slice::Iter<'a, WireItem>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.as_slice().iter()
+    }
 }
 
 /// A via of `VIAS`.
@@ -570,5 +674,46 @@ impl Def {
             scan_chains: None,
             bytes: 0,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn point(x: i32) -> WireItem {
+        WireItem::Point {
+            at: Pt { x, y: 0 },
+            ext: None,
+            mask: Mask::default(),
+            span: crate::Span::from_range(0, 1),
+        }
+    }
+
+    #[test]
+    fn path_items_keep_their_order_past_the_inline_room() {
+        for n in 0..6 {
+            let want: Vec<WireItem> = (0..n).map(point).collect();
+            let mut items = PathItems::new();
+            for i in &want {
+                items.push(i.clone());
+            }
+            assert_eq!(items.as_slice(), &want[..]);
+            assert_eq!(items, PathItems::from(want.clone()));
+            assert_eq!(items.iter().count(), want.len());
+            assert_eq!(
+                (&items).into_iter().collect::<Vec<_>>(),
+                want.iter().collect::<Vec<_>>()
+            );
+        }
+        assert_eq!(PathItems::default().len(), 0);
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn a_path_of_two_items_is_one_wire_with_no_allocation_of_its_own() {
+        // The wiring of a large file is mostly such paths: what one costs is what the file costs.
+        assert!(size_of::<WireItem>() <= 48);
+        assert!(size_of::<Wire>() <= 168);
     }
 }
