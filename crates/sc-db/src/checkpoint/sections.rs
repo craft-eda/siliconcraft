@@ -2114,6 +2114,92 @@ pub(crate) fn load_now<P: Pod, T: Clone>(
     Column::from_chunks(chunks).map_err(|_| bad(section, "has chunks of the wrong length"))
 }
 
+/// Reads a column stored as two sections of the same row count, row `i` of the column made of
+/// rows `i` of both. As [`load`], the values are checked now and read when first used.
+pub(crate) fn load_pair<P, Q, T, F>(
+    r: &Reader,
+    first: &str,
+    second: &str,
+    f: F,
+) -> Result<Column<T>, CheckpointError>
+where
+    P: Pod,
+    Q: Pod,
+    T: Clone + Send + Sync + 'static,
+    F: Fn(P, Q) -> Option<T> + Send + Sync + 'static,
+{
+    let count = r.chunk_count(first)?;
+    if r.chunk_count(second)? != count || r.rows(first)? != r.rows(second)? {
+        return Err(bad(second, &format!("has another row count than {first}")));
+    }
+    each_chunk(count, |i| {
+        let i = u32::try_from(i).map_err(|_| bad(first, "is too long"))?;
+        let (ps, qs) = (r.chunk_as::<P>(first, i)?, r.chunk_as::<Q>(second, i)?);
+        if ps.iter().zip(qs).all(|(&p, &q)| f(p, q).is_some()) {
+            Ok(())
+        } else {
+            Err(bad(first, "has a value that is not allowed"))
+        }
+    })?;
+    r.release(first);
+    r.release(second);
+    let len = u32::try_from(r.rows(first)?).map_err(|_| bad(first, "is too long"))?;
+    let source: Arc<dyn ChunkSource<T>> = Arc::new(SectionPair {
+        a: SectionRows {
+            r: r.clone(),
+            section: first.to_owned(),
+            f: Some::<P>,
+            p: PhantomData,
+        },
+        b: SectionRows {
+            r: r.clone(),
+            section: second.to_owned(),
+            f: Some::<Q>,
+            p: PhantomData,
+        },
+        f,
+    });
+    Ok(Column::lazy(len, &source))
+}
+
+/// The rows of two sections of a checkpoint, zipped.
+struct SectionPair<P, Q, F> {
+    a: SectionRows<P, fn(P) -> Option<P>>,
+    b: SectionRows<Q, fn(Q) -> Option<Q>>,
+    f: F,
+}
+
+impl<P: Pod, Q: Pod, T, F> ChunkSource<T> for SectionPair<P, Q, F>
+where
+    F: Fn(P, Q) -> Option<T> + Send + Sync,
+{
+    #[allow(
+        clippy::expect_used,
+        reason = "the values were checked when the column was opened"
+    )]
+    fn rows(&self, i: usize) -> Vec<T> {
+        let (a, b) = (self.a.rows(i), self.b.rows(i));
+        a.into_iter()
+            .zip(b)
+            .map(|(p, q)| {
+                (self.f)(p, q).expect("the values were checked when the column was opened")
+            })
+            .collect()
+    }
+
+    fn bytes(&self, i: usize, section: &str) -> Option<Vec<u8>> {
+        self.a
+            .bytes(i, section)
+            .or_else(|| self.b.bytes(i, section))
+    }
+
+    fn stored(&self, section: &str, len: u32) -> Option<Stored> {
+        self.a
+            .stored(section, len)
+            .or_else(|| self.b.stored(section, len))
+    }
+}
+
 /// The rows of a checkpoint section, read a chunk at a time when a lazily read column first
 /// uses them. The values were checked when the column was opened.
 struct SectionRows<P, F> {

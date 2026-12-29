@@ -11,8 +11,8 @@ use sc_core::mask::ViaMask;
 use sc_core::names::NameLookup;
 
 use super::{
-    RawSection, bad, col, flag, le, load, mapped, orient_code, orient_from_code, owned, point,
-    table_len, track_dir_code, track_dir_from_code,
+    RawSection, bad, col, flag, le, load, load_pair, mapped, orient_code, orient_from_code, owned,
+    point, table_len, track_dir_code, track_dir_from_code,
 };
 use crate::checkpoint::error::CheckpointError;
 use crate::checkpoint::format::ElemKind;
@@ -184,20 +184,18 @@ pub(super) fn load_seg_columns(r: &Reader, segs: &mut SegTable) -> Result<(), Ch
 #[allow(clippy::too_many_lines, reason = "one line per section")]
 pub(super) fn load_route(r: &Reader, names: u32) -> Result<Route, CheckpointError> {
     let alive = |section: &str| load(r, section, flag);
-    let kinds = load(r, "vias.def_kind", flag)?;
-    let defs = load(r, "vias.def", Some::<u32>)?;
-    if kinds.len() != defs.len() {
+    if r.rows("vias.def_kind")? != r.rows("vias.def")? {
         return Err(bad("vias.def", "has a different row count"));
     }
-    let mut via = Column::new();
-    for i in 0..defs.len() {
-        let d = *defs.get(i);
-        via.push(if *kinds.get(i) {
-            ViaRef::Design(ViaDefId::new(d))
-        } else {
-            ViaRef::Lib(d)
-        });
-    }
+    let via = load_pair(r, "vias.def_kind", "vias.def", |kind: u8, d: u32| {
+        flag(kind).map(|design| {
+            if design {
+                ViaRef::Design(ViaDefId::new(d))
+            } else {
+                ViaRef::Lib(d)
+            }
+        })
+    })?;
     let vias = ViaTable {
         net: load(r, "vias.net", move |v: u32| Some(NetId::new(v)))?,
         via,

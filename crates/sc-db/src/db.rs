@@ -192,8 +192,9 @@ impl NameIndex {
                 (start..end).into_par_iter().map(hash).collect()
             };
             for (row, h) in (start..end).zip(digests) {
-                let s = name_at(names, row);
-                match table.entry(h, |id| name_at(names, id.raw()) == s, rehash) {
+                // The name is read only when another one has a hash that looks the same.
+                let same = |id: &NameId| name_at(names, id.raw()) == name_at(names, row);
+                match table.entry(h, same, rehash) {
                     hashbrown::hash_table::Entry::Occupied(_) => return Err(row),
                     hashbrown::hash_table::Entry::Vacant(v) => {
                         v.insert(NameId::new(row));
