@@ -85,7 +85,8 @@ pub struct Finding {
     pub place: Place,
     /// How much it matters.
     pub severity: Severity,
-    /// The code of `astli`, or one of [`UNDRIVEN`], [`IGNORED`], [`SKIPPED`] and [`UNCLOSED`].
+    /// The code of `astli`, or one of [`UNDRIVEN`], [`IGNORED`], [`RESOLVED`], [`SKIPPED`]
+    /// and [`UNCLOSED`].
     pub code: &'static str,
     /// The message.
     pub message: String,
@@ -95,6 +96,9 @@ pub struct Finding {
 pub const UNDRIVEN: &str = "undriven";
 /// The code of a finding: a part of the sources that has no effect on the logic.
 pub const IGNORED: &str = "ignored";
+/// The code of a finding: assignments of one constant to the same bits of a net, which are one
+/// driver.
+pub const RESOLVED: &str = "resolved";
 /// The code of a finding: a region of a source that is not read ([`Options::translate_off`]).
 pub const SKIPPED: &str = "translate-off";
 /// The code of a finding: a comment starts a region to skip and none ends it.

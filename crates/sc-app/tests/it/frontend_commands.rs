@@ -2070,6 +2070,9 @@ fn the_findings_of_astli_are_diagnostics() {
   logic open;
   (* mark *) logic b;
   (* mark *) logic c;
+  wire tied;
+  assign tied = 1'b0;
+  assign tied = 1'b0;
   assign b = a;
   assign c = ~b;
   assign y = c & open;
@@ -2100,13 +2103,20 @@ endmodule
                 "mark"
             ),
             (
+                "RTL0277",
+                "bits [0:0] of net `tied` are driven by 2 continuous drivers of the same defined \
+                 constant, resolved into one driver under IEEE 1800-2023 Table 28-8: \
+                 R/t.sv:208..219, R/t.sv:230..241",
+                "tied = 1'b0"
+            ),
+            (
                 "RTL0439",
                 "nothing drives the bits 0 to 0 of `open`",
                 "open"
             ),
         ]
     );
-    assert_eq!(all[3].payload, json!({"astli": "undriven"}));
+    assert_eq!(all[4].payload, json!({"astli": "undriven"}));
     // With both knobs off nothing is said of them, and the text is read.
     for knob in ["frontend.translate_off", "frontend.synthesis_define"] {
         c.env.knobs.insert(knob.into(), KnobValue::Bool(false));

@@ -6,7 +6,8 @@ use astli_ir::{
     Binary, Bits as PartBits, Connection, Direction, Edge, Instance, Link, Module, Node, NodeKind,
     Of, Op, Part, SignalId, Source, ValueId as Value, What,
 };
-use astli_sema::Bit;
+use astli_sema::{Bit, SymbolKind};
+use astli_syntax::SyntaxKind::{TRI_KW, WIRE_KW};
 use sc_api::diag::{Diagnostic, Location};
 use sc_frontend::cells::{CellPort, Cells, Dir, Standing};
 use sc_word::fold::{Decided, Operand, decide};
@@ -18,7 +19,7 @@ use super::Build;
 use super::names::{self, Leaf};
 use super::slices::{self, Form, Needed, Run};
 use super::wires::{Pads, Wires};
-use crate::{Failure, Finding, IGNORED, Severity, UNDRIVEN};
+use crate::{Failure, Finding, IGNORED, RESOLVED, Severity, UNDRIVEN};
 
 /// A port of a built module: a leaf of a signal of `astli`.
 struct PortLeaf {
@@ -265,7 +266,7 @@ pub(super) fn cell(
         let signal = &md[port.signal];
         let declared = design.symbol(signal.declared);
         let name = &declared.name.text;
-        if !matches!(declared.kind, astli_sema::SymbolKind::Port(_)) {
+        if !matches!(declared.kind, SymbolKind::Port(_)) {
             return Err(of.unpacked(&signal.name, "a signal of an interface"));
         }
         let packed = match &signal.ty {
@@ -605,14 +606,70 @@ impl Body<'_, '_> {
         Ok(value)
     }
 
+    /// The assignments that give bits of a `wire` or `tri` net the defined constant that an
+    /// assignment before them gives the same bits: equal drivers resolve to their value (IEEE
+    /// 1800-2023 Table 28-8), so the first stands for all. Each such group is a finding.
+    fn resolve_constants(&mut self) -> BTreeSet<usize> {
+        let md = self.md;
+        let design = self.build.read.elaboration.design();
+        let resolves = |signal: SignalId| {
+            let keyword = match &design.symbol(md[signal].declared).kind {
+                SymbolKind::Net(net) => net.keyword,
+                SymbolKind::Port(port) => port.keyword,
+                _ => return false,
+            };
+            md[signal].net && matches!(keyword, None | Some(WIRE_KW | TRI_KW))
+        };
+        let mut by_run: BTreeMap<(SignalId, Run), Vec<(usize, Value)>> = BTreeMap::new();
+        for (at, node) in md.nodes.iter().enumerate() {
+            if let (NodeKind::Assign(value), [part]) = (&node.kind, &node.uses.writes[..])
+                && !self.wires.has_node(at)
+            {
+                let drivers = by_run.entry((part.signal, self.part(part))).or_default();
+                drivers.push((at, *value));
+            }
+        }
+        let mut repeats = BTreeSet::new();
+        by_run.retain(|(signal, _), drivers| drivers.len() > 1 && resolves(*signal));
+        for ((signal, (low, count)), drivers) in by_run {
+            let mut by_bits: BTreeMap<Vec<bool>, Vec<usize>> = BTreeMap::new();
+            for (at, value) in drivers {
+                let bits = constant(md, value).and_then(|bits| bits.into_iter().collect());
+                if let Some(bits) = bits {
+                    by_bits.entry(bits).or_default().push(at);
+                }
+            }
+            for same in by_bits.into_values().filter(|same| same.len() > 1) {
+                let places = same.iter().map(|at| {
+                    let source = md.nodes[*at].source;
+                    let place = self.build.read.place(source.file, source.span);
+                    format!("{}:{}..{}", place.path, place.start, place.end)
+                });
+                let message = format!(
+                    "bits [{}:{low}] of net `{}` are driven by {} continuous drivers of the same \
+                     defined constant, resolved into one driver under IEEE 1800-2023 Table 28-8: {}",
+                    low + count - 1,
+                    md[signal].name,
+                    same.len(),
+                    places.collect::<Vec<_>>().join(", ")
+                );
+                let first = md.nodes[same[0]].source;
+                self.find(Severity::Note, RESOLVED, first, message);
+                repeats.extend(&same[1..]);
+            }
+        }
+        repeats
+    }
+
     /// The placeholders of the nodes: an assignment is cut where the reads of its signal begin
     /// and end, from the lowest bit up; a register or a latch is one piece.
     fn hold_nodes(&mut self, cuts: &[BTreeSet<u64>], read_latches: &[bool]) -> Made<Vec<Holes>> {
+        let repeats = self.resolve_constants();
         let mut out = Vec::with_capacity(self.md.nodes.len());
         for (at, (node, is_read)) in self.md.nodes.iter().zip(read_latches).enumerate() {
             let mut holes = Vec::new();
             let is_temporary = matches!(node.kind, NodeKind::Latch { .. }) && !is_read;
-            if is_temporary || self.wires.has_node(at) {
+            if is_temporary || self.wires.has_node(at) || repeats.contains(&at) {
                 out.push(holes);
                 continue;
             }
@@ -669,8 +726,8 @@ impl Body<'_, '_> {
         Ok(out)
     }
 
-    /// Sorts the pieces of each signal and closes the gaps. A bit with two drivers is refused:
-    /// the Word IR has no resolution of a net.
+    /// Sorts the pieces of each signal and closes the gaps. A bit with two drivers that
+    /// [`Self::resolve_constants`] leaves is refused: the Word IR has no resolution of a net.
     fn close_signals(&mut self) -> Made<()> {
         let mut unsupported = Vec::new();
         for (at, signal) in self.md.signals.iter().enumerate() {

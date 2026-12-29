@@ -3,8 +3,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
 use sc_astli::{
-    Elaborated, Failure, Finding, IGNORED, Library, Options, Place, SKIPPED, Severity, Top,
-    UNCLOSED, UNDRIVEN, elaborate,
+    Elaborated, Failure, Finding, IGNORED, Library, Options, Place, RESOLVED, SKIPPED, Severity,
+    Top, UNCLOSED, UNDRIVEN, elaborate,
 };
 use sc_frontend::exchange::bundle::CompilationUnit;
 use sc_frontend::rtl::{Rtl, RtlInput};
@@ -389,6 +389,98 @@ endmodule
         .map(|u| (u.construct.as_str(), at(text, &u.place)))
         .collect();
     assert_eq!(found, [("two drivers of bit 0 of `y`", "y")]);
+}
+
+/// Equal defined constants on the same bits of a `wire` or `tri` net are one driver.
+#[test]
+fn equal_constants_on_a_net_are_one_driver() {
+    let text = "module t (output wire [3:0] y, output tri z);
+  assign y[1:0] = 2'b10;
+  assign y[3:2] = '1;
+  assign y[1:0] = {1'b1, 1'b0};
+  assign y[1:0] = 2'd2;
+  assign z = 1'b0;
+  assign z = 1'b0;
+endmodule
+";
+    let made = one(text).unwrap();
+    let places = |of: &[&str]| {
+        let starts = of.iter().map(|part| {
+            let start = text.find(part).unwrap();
+            format!("t.sv:{start}..{}", start + part.len())
+        });
+        starts.collect::<Vec<_>>().join(", ")
+    };
+    let second = text.rfind("z = 1'b0").unwrap();
+    let found: Vec<_> = made
+        .findings
+        .iter()
+        .map(|f| (f.severity, f.code, at(text, &f.place), f.message.clone()))
+        .collect();
+    let message = |bits: &str, count: usize, places: String| {
+        format!(
+            "bits {bits} are driven by {count} continuous drivers of the same defined constant, \
+             resolved into one driver under IEEE 1800-2023 Table 28-8: {places}"
+        )
+    };
+    let on_y = ["y[1:0] = 2'b10", "y[1:0] = {1'b1, 1'b0}", "y[1:0] = 2'd2"];
+    let on_z = format!("{}, t.sv:{second}..{}", places(&["z = 1'b0"]), second + 8);
+    assert_eq!(
+        found,
+        [
+            (
+                Severity::Note,
+                RESOLVED,
+                on_y[0],
+                message("[1:0] of net `y`", 3, places(&on_y))
+            ),
+            (
+                Severity::Note,
+                RESOLVED,
+                "z = 1'b0",
+                message("[0:0] of net `z`", 2, on_z)
+            ),
+        ]
+    );
+    let ir = print(&made.ir);
+    for line in [
+        "%0 = const 0x2 : i2",
+        "%1 = const 0x3 : i2",
+        "%2 = const 0x0 : i1",
+        "%3 = concat %1, %0 : i4",
+        "output \"y\" %3",
+        "output \"z\" %2",
+    ] {
+        assert!(ir.contains(line), "{line} in {ir}");
+    }
+}
+
+/// Any other second driver is refused: another constant, an undefined one, other bits, a net type
+/// that resolves in another way or takes one driver, and a value beside two constants.
+#[test]
+fn other_drivers_of_a_net_are_unsupported() {
+    for (net, drivers) in [
+        ("wire", ["y = 2'b10", "y = 2'b11"]),
+        ("wire", ["y = 2'b1x", "y = 2'b1x"]),
+        ("wire", ["y = 2'b00", "y[0] = 1'b0"]),
+        ("uwire", ["y = 2'b00", "y = 2'b00"]),
+        ("wand", ["y = 2'b00", "y = 2'b00"]),
+        ("wire", ["y = 2'b00; assign y = 2'b00", "y = a"]),
+    ] {
+        let [one_, two] = drivers;
+        let text = format!(
+            "module t (input logic [1:0] a, output {net} [1:0] y);
+  assign {one_};
+  assign {two};
+endmodule
+"
+        );
+        let Err(Failure::Unsupported(all)) = one(&text) else {
+            panic!("{net} {drivers:?}");
+        };
+        let found: Vec<_> = all.iter().map(|u| u.construct.as_str()).collect();
+        assert_eq!(found, ["two drivers of bit 0 of `y`"], "{net} {drivers:?}");
+    }
 }
 
 /// Each element of an unpacked port is a port of its own.

@@ -4,10 +4,10 @@
 use std::collections::BTreeMap;
 
 use sc_api::diag::{Diagnostic, Location};
-use sc_astli::{Failure, Finding, Library, Options, Place, SKIPPED, Severity, Top};
+use sc_astli::{Failure, Finding, Library, Options, Place, RESOLVED, SKIPPED, Severity, Top};
 use sc_frontend::codes::{
     ASTLI_ERROR, ASTLI_NO_EFFECT, ASTLI_NOTE, ASTLI_SETTING, ASTLI_TOP, ASTLI_UNSUPPORTED,
-    ASTLI_WARNING, SYNTHESIS_DEFINE_APPLIED, TRANSLATE_OFF_APPLIED,
+    ASTLI_WARNING, RTL0277, SYNTHESIS_DEFINE_APPLIED, TRANSLATE_OFF_APPLIED,
 };
 use sc_frontend::exchange::bundle::{Compat, SLANG_SETTINGS, SlangOptions};
 use sc_frontend::lower::{Lowered, Peaks};
@@ -123,6 +123,7 @@ fn diagnostics(findings: Vec<Finding>) -> Vec<Diagnostic> {
         let (code, message) = match f.severity {
             Severity::Error => (ASTLI_ERROR, f.message),
             Severity::Warning => (ASTLI_WARNING, f.message),
+            Severity::Note if f.code == RESOLVED => (RTL0277, f.message),
             Severity::Note => match uses.remove(&(f.code, f.message.clone())) {
                 Some(1) => (ASTLI_NOTE, f.message),
                 Some(n) => (ASTLI_NOTE, format!("{} ({n} uses)", f.message)),

@@ -12,7 +12,7 @@ Layer 2. It depends on `sc-frontend` of the same layer, whose bundle of sources 
 | `ir` | The Word IR, not verified yet |
 | `tops` | The Word modules of the tops, in the order of the request |
 | `parameter_sets` | Each module that is not the first of its definition, with the name of that definition |
-| `findings` | The warnings of `astli`, and what the lowering says: `undriven` for bits that nothing drives, `ignored` for what has no effect, `translate-off` for each skipped region |
+| `findings` | The warnings of `astli`, and what the lowering says: `undriven` for bits that nothing drives, `resolved` for assignments of one constant to the same bits of a net, `ignored` for what has no effect, `translate-off` for each skipped region |
 | `unused` | A warning for each entry of `black_boxes` that names no module of the design |
 | `pads` | A note for each port that is on a pad wire and declared with another direction than `inout` (`RTL0279`) |
 
@@ -27,7 +27,7 @@ It returns a `Failure` when there is no result:
 | `Pads` | Logic is on a pad wire, a port is on one in part, or two pads are on one; every module with such an error is in it, but not the modules above it. |
 | `Word` | The Word IR refuses an op, for example a word over its size limit. |
 
-The command `elaborate` uses the crate when the knob `frontend.sv_reader` is `astli`; by default SystemVerilog designs are read through `sc-slang` and `sc-frontend`. `Cells`, `Pads`, `unused` and `pads` are diagnostics with the codes of `sc-frontend`. The rest has no codes: `elaborate` reports a finding as `RTL0438`, `RTL0439` or `RTL0440` by its severity, an unsupported construct as `RTL0441` and a request that does not fit the sources as `RTL0442`.
+The command `elaborate` uses the crate when the knob `frontend.sv_reader` is `astli`; by default SystemVerilog designs are read through `sc-slang` and `sc-frontend`. `Cells`, `Pads`, `unused` and `pads` are diagnostics with the codes of `sc-frontend`. The rest has no codes: `elaborate` reports a finding as `RTL0438`, `RTL0439` or `RTL0440` by its severity, but `resolved` as `RTL0277`, an unsupported construct as `RTL0441` and a request that does not fit the sources as `RTL0442`.
 
 ## How it maps a design
 
@@ -45,6 +45,7 @@ The command `elaborate` uses the crate when the knob `frontend.sv_reader` is `as
 | Value with another part replaced at an index | A mask and the part, both shifted |
 | Concatenation with zeros on top, or with copies of the top bit | `zext`, `sext` |
 | Bits that nothing drives | `undef`, with a finding |
+| Bits of a `wire` or `tri` net that several assignments give the same defined constant | The constant, with a finding |
 
 An op whose constant operands decide it is replaced by its value, with the rules that the lowering of the exchange uses.
 
@@ -74,7 +75,7 @@ An `inout` port is a pad wire. It goes to the `inout` pins of instances, and no 
 
 ## What is unsupported
 
-- tri-state drivers, also in a pad cell that has a body, and a net with two drivers
+- tri-state drivers, also in a pad cell that has a body, and a net with two drivers that are not the same defined constant on the same bits
 - a signal of an interface port with no modport, and `ref` ports
 - an instance of a module that is neither declared nor a library cell
 - an asynchronous reset to a value that is no constant. An input of the module is one when every instance in the design gives it the same constant.
