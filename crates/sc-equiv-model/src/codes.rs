@@ -41,8 +41,7 @@ pub const EQV0314: Code = Code::error("EQV0314");
 /// Clock `none`, but the design has a register, a latch or a clock gate.
 pub const EQV0315: Code = Code::error("EQV0315");
 
-/// A gated clock is read as data.
-pub const EQV0316: Code = Code::error("EQV0316");
+// `EQV0316` (a clock is read as data) is retired and never reused: such a clock has a level.
 
 /// A register or a clock gate is on another clock or another edge.
 pub const EQV0317: Code = Code::error("EQV0317");
@@ -328,19 +327,6 @@ pub const CODES: &[CodeInfo] = &[
                       combinational, but the design (with its instances) has a register, a \
                       latch or a clock gate. The message names the first of each kind and \
                       their numbers. Name the clock port, or remove the sequential items. \
-                      Severity: error.",
-    },
-    CodeInfo {
-        code: EQV0316,
-        summary: "gated clock is read as data",
-        explanation: "A gated clock or the inverse of one may clock a register, enter a clock gate, drive a \
-                      clock pin of a library cell or an output port of the top module, and pass through an \
-                      instance port, an inverter or wiring with constant bounds (a concatenation, a \
-                      replication, a part-select, an extension). Any other use reads its level: an operand \
-                      of another node, the data, enable or reset of a register, the enable of a clock gate, a \
-                      tri-state driver or a data input of a library cell instance. The check has no value for \
-                      it, because the latch of the gate changes at the edge itself. The message names the \
-                      module path, the reader and the clock. A clock that is behind no gate can be read. \
                       Severity: error.",
     },
     CodeInfo {

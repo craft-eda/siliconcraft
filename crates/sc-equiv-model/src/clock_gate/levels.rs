@@ -24,6 +24,13 @@
 //! before or after the edge (a race when the value passes an assignment, IEEE 1800-2023 4.8), and the free
 //! input is each of the two. That all readers at one edge have the same one is an assumption of the page.
 //!
+//! A gated clock is the level of its clock and what the latch of the gate shows. The latch shows what it holds while
+//! its clock is high. At the edge at which its clock rises it has followed the enable until then, so a reader that gets
+//! the clock from after this edge gets the enable of now, the value that `H` takes at this very edge. So the
+//! latch is `w ? next of H : H`. The input `w` is free, one for each edge of a port at which gates open, for both
+//! designs and all latches: 1 for a reader at this edge, 0 for one at any other time. The four pairs of a level and
+//! a `w` are more than what can be. With `H` alone a reader at the edge would get the enable of the edge before.
+//!
 //! The enable of a gate must not read the level of the clock that the gate is on. The latch stops to follow at
 //! the edge itself, so it holds the enable for the level before the edge, and other readers can have the one
 //! after it.
@@ -58,6 +65,8 @@ struct Lower<'a> {
     src: BTreeMap<SigId, NetSrc>,
     enables: BTreeMap<Gate, SigId>,
     held: BTreeMap<Gate, SigId>,
+    /// The next value of each of them.
+    nexts: BTreeMap<Gate, SigId>,
     diags: Vec<Diagnostic>,
 }
 
@@ -70,6 +79,21 @@ fn reads_now(rules: &Rules) -> bool {
 #[cfg(not(feature = "mutation-controls"))]
 fn reads_now(_rules: &Rules) -> bool {
     false
+}
+
+/// The seeded faults that read one value of a latch always: its next value with 1, what it holds with 2.
+#[cfg(feature = "mutation-controls")]
+fn fixed_latch(rules: &Rules) -> Option<usize> {
+    match rules.mutation() {
+        Some(crate::rules::Mutation::GatedLevelReadsNext) => Some(1),
+        Some(crate::rules::Mutation::GatedLevelReadsHeld) => Some(2),
+        _ => None,
+    }
+}
+
+#[cfg(not(feature = "mutation-controls"))]
+fn fixed_latch(_rules: &Rules) -> Option<usize> {
+    None
 }
 
 impl Lower<'_> {
@@ -192,6 +216,7 @@ impl Lower<'_> {
                 self.node(Op::Mux { form }, vec![rises, now, h], path)
             }
         };
+        self.nexts.insert(g, next);
         self.flat.module.regs.push(Reg {
             name,
             clk: root.sig,
@@ -206,6 +231,35 @@ impl Lower<'_> {
         self.flat.reg_org.push(Origin { path, index: HELD });
         self.flat.reg_mux.push(None);
         h
+    }
+
+    /// What the latch of gate `g` on the clock `on` shows to a reader, for `out` or a new signal.
+    fn shows(&mut self, g: Gate, on: SigId, out: Option<SigId>) -> SigId {
+        let h = self.hold(g, on);
+        let next = self.nexts.get(&g).copied().unwrap_or(h);
+        let clk = self.gates.net(on);
+        let at = clk.map(|c| (c.root, c.edge(Edge::Pos) == Edge::Neg));
+        let sigs = &mut self.flat.module.sigs;
+        let opens = &mut self.gates.opens;
+        let w = *opens.entry(at.unwrap_or_default()).or_insert_with(|| {
+            sigs.push(Sig {
+                width: 1,
+                name: None,
+            });
+            SigId(u(sigs.len() - 1))
+        });
+        let form = SelectForm::Cond;
+        let mut args = vec![w, next, h];
+        if let Some(always) = fixed_latch(self.rules) {
+            args = vec![w, args[always], args[always]];
+        }
+        let path = self.path(g);
+        let made = self.node(Op::Mux { form }, args, path);
+        if let (Some(out), Some(n)) = (out, self.flat.module.nodes.last_mut()) {
+            n.out = out;
+            return out;
+        }
+        made
     }
 
     /// Finds the closing edges that are used, and what says whether they come.
@@ -240,7 +294,8 @@ impl Lower<'_> {
         }
     }
 
-    /// Gives the clocks in `read` a value: the levels of their roots, and the wiring and inverters on the way.
+    /// Gives the clocks in `read` a value: the levels of their roots, and the wiring, the inverters and the gates on
+    /// the way.
     fn values(&mut self, read: Vec<SigId>) {
         let mut driver = vec![u32::MAX; self.flat.module.sigs.len()];
         for (n, i) in self.flat.module.nodes.iter().zip(0..) {
@@ -248,6 +303,7 @@ impl Lower<'_> {
         }
         let is_clock: BTreeSet<SigId> = self.gates.nets.keys().map(|at: &At| at.0).collect();
         let mut seen: BTreeSet<SigId> = BTreeSet::new();
+        let mut shown: BTreeSet<usize> = BTreeSet::new();
         let mut work = read;
         while let Some(s) = work.pop() {
             if !seen.insert(s) {
@@ -256,6 +312,37 @@ impl Lower<'_> {
             if let Some(k) = self.roots.iter().position(|r| r.sig == s) {
                 self.gates.levels.insert(k);
                 continue;
+            }
+            match self.gate_of(s) {
+                Some((g @ Gate::Node(_), on)) => {
+                    let latch = self.shows(g, on, None);
+                    let path = self.path(g);
+                    self.node(Op::And, vec![on, latch], path);
+                    if let Some(n) = self.flat.module.nodes.last_mut() {
+                        n.out = s;
+                    }
+                    work.push(on);
+                    continue;
+                }
+                Some((g @ Gate::Latch(l), on)) => {
+                    let q = self.flat.module.latches[l].q;
+                    // The `and` of the gate, and the copies between the latch and it.
+                    let mut at = s;
+                    while at != q {
+                        let i = driver[at.index()] as usize;
+                        let Some(n) = self.flat.module.nodes.get(i) else {
+                            break;
+                        };
+                        self.gates.skip_node[i] = false;
+                        at = *n.args.iter().find(|a| **a != on).unwrap_or(&q);
+                    }
+                    if shown.insert(l) {
+                        self.shows(g, on, Some(q));
+                    }
+                    work.push(on);
+                    continue;
+                }
+                None => {}
             }
             let i = driver[s.index()];
             if i == u32::MAX {
@@ -365,6 +452,7 @@ pub(crate) fn lower(
         src,
         enables: BTreeMap::new(),
         held: BTreeMap::new(),
+        nexts: BTreeMap::new(),
         diags: Vec::new(),
     };
     l.closing();

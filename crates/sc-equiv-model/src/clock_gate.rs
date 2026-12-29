@@ -18,8 +18,8 @@
 //! comes from one of them.
 //!
 //! A clock net clocks a register, enters a gate, passes through an instance port, and drives a clock pin of a
-//! library cell or an output port. Where anything else reads one that is behind no gate, it reads its level, a free
-//! value in each step ([`levels`]).
+//! library cell or an output port. Where anything else reads one, it reads its level, which a free value of the port
+//! gives in each step ([`levels`]).
 //!
 //! # Inverters
 //!
@@ -58,7 +58,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use sc_api::diag::Diagnostic;
 
-use crate::codes::{EQV0314, EQV0316, EQV0317, EQV0318, EQV0344};
+use crate::codes::{EQV0314, EQV0317, EQV0318, EQV0344};
 use crate::ir::{Edge, Level, Model, Op, SigId};
 use crate::rules::Rules;
 use crate::seq::{Flat, NodeKind, wire_source};
@@ -134,6 +134,9 @@ pub(crate) struct Gates {
     pub beside: Vec<SigId>,
     /// The clocks of the run whose level something reads, by position ([`levels`]).
     pub levels: BTreeSet<usize>,
+    /// For a clock of the run and an edge of it, falling with `true`, at which a gate opens whose clock something reads:
+    /// the signal that says whether the latches of these gates still follow their enables ([`levels`]).
+    pub opens: BTreeMap<(usize, bool), SigId>,
     /// The registers on the closing edge of a gated clock, each with the signal that says whether the edge comes.
     pub late_regs: BTreeMap<usize, SigId>,
     /// The gated clocks whose gate is on the closing edge of another one, with the same signal for their rising edge.
@@ -732,10 +735,8 @@ pub(crate) fn trace(
     // A part-select of one bit is wiring, so what is left reads the whole signal.
     let mut read: Vec<SigId> = Vec::new();
     for n in clocks {
-        let mut bits = (0..flat.width(n)).filter_map(|b| t.gates.nets.get(&(n, b)));
-        let is_gated = bits.any(|net| net.gate.is_some());
         for r in entered(&t.reads, n, WHOLE) {
-            let what = match r.2 {
+            match r.2 {
                 Read::Node(i) => {
                     let i = i as usize;
                     if hands_on(i) {
@@ -754,9 +755,8 @@ pub(crate) fn trace(
                         ));
                         continue;
                     }
-                    flat.node_label(i)
+                    read.push(n);
                 }
-                Read::Tri(i) => flat.node_label(i as usize),
                 Read::RegClk(i) => {
                     let r = &fm.regs[i as usize];
                     // A signal that clocks a register has one bit.
@@ -772,37 +772,11 @@ pub(crate) fn trace(
                             ),
                         ));
                     }
-                    continue;
-                }
-                Read::RegData(i, k) => {
-                    let role = ["data", "enable", "synchronous reset", "asynchronous reset"]
-                        [usize::from(k.min(3))];
-                    format!("the {role} of {}", flat.reg_label(i as usize))
                 }
                 // A latch that is not a gate latch is reported as EQV0314. `crate::miter` compares a pin and
                 // a port with the other design.
-                Read::LatchEn(_) | Read::GateClk(_) | Read::CellClock(_) | Read::Out(_) => continue,
-                Read::LatchD(i) => format!("the data of {}", flat.latch_label(i as usize)),
-                Read::Cell(i) => {
-                    let (path, inst, port, _) = &flat.cell_in[i as usize];
-                    format!(
-                        "input `{port}` of library cell instance `{}{}`",
-                        flat.paths[*path as usize],
-                        inst.as_flat()
-                    )
-                }
-                Read::GateData(i, k) => format!(
-                    "the {} of {}",
-                    if k == 0 { "enable" } else { "test enable" },
-                    flat.gate_label(i as usize)
-                ),
-            };
-            read.push(n);
-            if is_gated {
-                diags.push(Diagnostic::new(
-                    EQV0316,
-                    format!("the gated clock (sig {}) is read as data by {what}", n.0),
-                ));
+                Read::LatchEn(_) | Read::GateClk(_) | Read::CellClock(_) | Read::Out(_) => {}
+                _ => read.push(n),
             }
         }
     }

@@ -145,6 +145,9 @@ pub struct Step {
     pub clocks: Clocks,
     /// The clock ports whose level something reads, each with the free input that is the level.
     pub levels: Vec<(String, Lit)>,
+    /// The free inputs that say whether a latch still follows its enable at an edge at which gates open, where something
+    /// reads the clock of such a gate, each with its port.
+    pub opens: Vec<(String, Lit)>,
     /// With one clock that a step can be without, for each latch its next value in a step with the edge and
     /// in one without it. Empty otherwise.
     pub halves: Vec<[Lit; 2]>,
@@ -439,6 +442,9 @@ pub fn one_step(
         imp_ticks,
         levels: { s.levels.iter() }
             .map(|l| (l.port.clone(), l.read[0]))
+            .collect(),
+        opens: { s.levels.iter() }
+            .flat_map(|l| l.opens.iter().flatten().map(|w| (l.port.clone(), w[0])))
             .collect(),
         clocks: std::mem::take(&mut s.clocks),
         halves: halves.iter().map(|[e, r, _]| [e.v, r.v]).collect(),

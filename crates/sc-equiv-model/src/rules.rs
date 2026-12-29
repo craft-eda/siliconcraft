@@ -59,6 +59,10 @@ pub enum Mutation {
     ClockSelectInverted,
     /// The closing edge of a gated clock reads the enable of its own step, and not the one that the latch holds.
     HeldEnableOfNow,
+    /// A gated clock that is read as data shows the enable that the latch held before the edge, also at the edge.
+    GatedLevelReadsHeld,
+    /// A gated clock that is read as data shows the enable of now, also between two edges.
+    GatedLevelReadsNext,
     /// The enable of a gated clock at the pin of a cell or at an output port is read as 1.
     ClockEnableDropped,
     /// An x on a register control (reset, enable or gate enable) makes every bit of the stored

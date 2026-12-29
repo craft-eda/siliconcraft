@@ -824,6 +824,8 @@ pub fn check_clock_read_as_data(rules: &Rules) -> Res {
     }
 }
 
+/// A gated clock as data is the clock and what the latch shows: the enable of the last opening edge, or, for a reader at
+/// this edge, the enable of now. The inputs after those of the ports are the level and whether the latch still follows.
 pub fn check_gated_clock_read_as_data(rules: &Rules) -> Res {
     for node in [true, false] {
         let (mut m, _) = gate_design(node);
@@ -845,8 +847,31 @@ pub fn check_gated_clock_read_as_data(rules: &Rules) -> Res {
             dir: Dir::Out,
             sig: y,
         });
-        let found = codes(clock_nets_with(&m, &pos("clk"), rules));
-        has(&found, "EQV0316", "(RedOr)")?;
+        // The enable, the level and whether the latch follows, and the value of the clock. The latch holds the enable of
+        // the step before, 0 at the start.
+        let steps = [
+            (1, 1, 0, 0),
+            (0, 1, 0, 1),
+            (1, 1, 1, 1),
+            (0, 0, 0, 0),
+            (0, 1, 1, 0),
+            (1, 1, 0, 0),
+            (1, 0, 1, 0),
+            (0, 1, 0, 1),
+        ];
+        let row = |&(en, l, w, _): &(u8, u8, u8, u64)| {
+            let te = node.then_some(false);
+            [Some(en == 1), te, Some(l == 1), Some(w == 1)]
+                .into_iter()
+                .flatten()
+                .collect()
+        };
+        let rows: Vec<Vec<bool>> = steps.iter().map(row).collect();
+        let want: Vec<Option<u64>> = steps.iter().map(|s| Some(s.3)).collect();
+        for enc in BOTH {
+            let got = run(&m, &pos("clk"), enc, rules, &rows, &[], &[y])?;
+            expect_nums(&format!("node {node}, {enc:?}"), &got, 0, &want)?;
+        }
     }
     Ok(())
 }

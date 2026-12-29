@@ -39,9 +39,8 @@
 //!
 //! A clock net clocks a register, enters a gate, passes an instance port, wiring or an inverter, and
 //! drives a clock pin of a cell that is not modelled (`CellTarget::clock_pins`, a memory view) or an output
-//! port. Anything else reads it as data, a data input of a library cell among them: its value is the level of the
-//! clock port, a free value in each step, and a gated clock is refused there (`EQV0316`). A clock pin on any other net
-//! is `EQV0344`. At a pin and at a port both sides have to have the same wave: the same clock
+//! port. Anything else reads it as data, a data input of a library cell among them: its value is made from the level of
+//! the clock port, a free value in each step. A clock pin on any other net is `EQV0344`. At a pin and at a port both sides have to have the same wave: the same clock
 //! (`Wave`, compared by `crate::miter`) and equal enables, which are a compared bit.
 //!
 //! # Latches
@@ -874,6 +873,15 @@ impl ClockNets {
             .collect()
     }
 
+    /// The clock edges at which a gate opens whose clock something reads: the port, and `true` for the falling one.
+    pub(crate) fn open_edges(&self) -> BTreeSet<(String, bool)> {
+        let ports = self.spec.ports();
+        let opens = self.gates.iter().flat_map(|g| g.opens.keys());
+        opens
+            .filter_map(|(k, falls)| Some((ports.get(*k)?.port.clone(), *falls)))
+            .collect()
+    }
+
     /// The position in the events of the run of the one at which the gates of a wave read their enables.
     fn opens(&self, of: &Wave) -> Option<u32> {
         let e = of.event()?;
@@ -996,7 +1004,7 @@ impl ClockNets {
 ///
 /// The diagnostics of the verifier when the model is not valid, `EQV0319` when the clock port
 /// is not a one-bit input of the top module, `EQV0315` for sequential items under clock
-/// `none`, and `EQV0314`, `EQV0316`, `EQV0317` and `EQV0318` for the clock rules.
+/// `none`, and `EQV0314`, `EQV0317`, `EQV0318`, `EQV0369` and `EQV0370` for the clock rules.
 pub fn clock_nets(m: &Model, clock: &ClockSpec) -> Result<ClockNets, Vec<Diagnostic>> {
     clock_nets_with(m, clock, &Rules::exact())
 }
@@ -1547,6 +1555,8 @@ pub struct Shared {
     ticks: Vec<Lit>,
     /// For each clock port whose level something reads the literal of it.
     levels: BTreeMap<String, Lit>,
+    /// For each edge of [`ClockNets::open_edges`] the literal that is 1 when a latch still follows its enable.
+    opens: BTreeMap<(String, bool), Lit>,
 }
 
 /// The paired starts of a miter (rule "paired start"): a register bit of this side that is
@@ -1590,8 +1600,13 @@ impl Shared {
     }
 
     /// Sets the levels of the clock ports that the side encoded next reads.
-    pub(crate) fn set_levels(&mut self, levels: BTreeMap<String, Lit>) {
+    pub(crate) fn set_levels(
+        &mut self,
+        levels: BTreeMap<String, Lit>,
+        opens: BTreeMap<(String, bool), Lit>,
+    ) {
         self.levels = levels;
+        self.opens = opens;
     }
 
     /// The undefined bits of the gold side encoded with [`Shared::one_step`].
@@ -1643,6 +1658,12 @@ impl Shared {
 /// The name of the input that is the level of the clock port `port`.
 pub(crate) fn level_name(port: &str) -> String {
     format!("level {port}")
+}
+
+/// The name of the input that says whether a latch still follows its enable at an edge ([`ClockNets::open_edges`]).
+pub(crate) fn open_name((port, falls): &(String, bool)) -> String {
+    let edge = if *falls { "negedge" } else { "posedge" };
+    format!("open {edge} {port}")
 }
 
 /// The name of bit `i` of a top input or a cell pin of `width` bits: `base` for one bit,
@@ -1988,6 +2009,20 @@ fn encode(
         };
         values.insert(nets.roots[*k], vec![XLit::defined(level)]);
         levels.insert(nets.roots[*k]);
+    }
+    for ((k, falls), s) in &gates.opens {
+        let at = (ports[*k].port.clone(), *falls);
+        let given = shared.as_ref().map(|s| s.opens.get(&at).copied());
+        let open = match given {
+            None => aig.input(open_name(&at)),
+            Some(Some(l)) => l,
+            Some(None) => {
+                let text = format!("the edge of the clock `{}` has no value", at.0);
+                return Err(one(Diagnostic::new(EQV0320, text)));
+            }
+        };
+        values.insert(*s, vec![XLit::defined(open)]);
+        levels.insert(*s);
     }
 
     // The outputs of library cell instances are free values.

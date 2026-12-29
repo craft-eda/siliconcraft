@@ -99,7 +99,7 @@ use crate::left_out::{LeftOut, LeftOutCells};
 use crate::rules::Rules;
 use crate::seq::{
     CellPin, CellPinInfo, ClockEvent, ClockNets, ClockSpec, Encoded, Shared, Wave, bit_name,
-    clock_nets_of, level_name, one_clock_shared,
+    clock_nets_of, level_name, one_clock_shared, open_name,
 };
 use sc_equiv_aig::{NameTable, RailMap, Side};
 
@@ -1252,6 +1252,9 @@ pub(crate) struct LevelOf {
     pub(crate) port: String,
     /// What gold and impl read. In a graph of one step one free input.
     pub(crate) read: [Lit; 2],
+    /// For the rising and the falling edge whether the latches that open there still follow their enables, for each side;
+    /// `None` where nothing reads the clock of such a gate.
+    pub(crate) opens: [Option<[Lit; 2]>; 2],
     /// In a graph from reset whether the level changes in the step, and the inputs that choose which of its two values
     /// each side reads in such a step.
     changes: Lit,
@@ -1260,7 +1263,8 @@ pub(crate) struct LevelOf {
 
 /// Makes the levels of the clocks that something reads. In a graph from reset each side reads the level of the
 /// port, and in a step with an edge of the port the one before or the one after it, by an input of its own
-/// (the race of IEEE 1800-2023 4.8).
+/// (the race of IEEE 1800-2023 4.8). A latch that opens at this edge still follows its enable for a reader that gets the
+/// level after it, and for no other one.
 fn make_levels(
     b: &mut AigBuilder,
     nets: [&ClockNets; 2],
@@ -1268,13 +1272,19 @@ fn make_levels(
     one_step: bool,
 ) -> Result<Vec<LevelOf>, Vec<Diagnostic>> {
     let ports: BTreeSet<String> = nets.iter().flat_map(|n| n.level_ports()).collect();
+    let edges: BTreeSet<(String, bool)> = nets.iter().flat_map(|n| n.open_edges()).collect();
     let mut out = Vec::new();
     for port in ports {
         if one_step {
             let l = b.input(level_name(&port));
+            let opens = [false, true].map(|falls| {
+                let at = edges.get(&(port.clone(), falls))?;
+                Some([b.input(open_name(at)); 2])
+            });
             out.push(LevelOf {
                 port,
                 read: [l, l],
+                opens,
                 changes: Lit::FALSE,
                 choices: Vec::new(),
             });
@@ -1291,13 +1301,24 @@ fn make_levels(
         let mut g = G::new(b);
         let changes = g.or(rise, fall);
         let mut choices = Vec::new();
+        let mut opens = [Vec::new(), Vec::new()];
         let read = ["gold", "impl"].map(|side| {
             let late = g.aig.input(format!("late {port} {side}"));
             choices.push(late);
+            for (of, on) in opens.iter_mut().zip([rise, fall]) {
+                of.push(g.and(late, on));
+            }
             let flips = g.and(late, changes);
             g.xor(level, flips)
         });
         out.push(LevelOf {
+            opens: [false, true].map(|falls| {
+                let is_read = edges.contains(&(port.clone(), falls));
+                let [gold, imp] = opens[usize::from(falls)][..] else {
+                    return None;
+                };
+                is_read.then_some([gold, imp])
+            }),
             port,
             read,
             changes,
@@ -1438,7 +1459,15 @@ pub(crate) fn sides<'a>(
     if let Some(f) = pairs {
         shared.set_starts(f, gold_starts.clone());
     }
-    shared.set_levels(levels.iter().map(|l| (l.port.clone(), l.read[0])).collect());
+    let set_levels = |shared: &mut Shared, side: usize| {
+        let of = levels.iter().map(|l| (l.port.clone(), l.read[side]));
+        let opens = levels.iter().flat_map(|l| {
+            let of = [false, true].into_iter().zip(l.opens);
+            of.filter_map(move |(falls, w)| Some(((l.port.clone(), falls), w?[side])))
+        });
+        shared.set_levels(of.collect(), opens.collect());
+    };
+    set_levels(&mut shared, 0);
     let gold_inputs = b.num_inputs();
     let ge = one_clock_shared(gold, &gn, Encoding::Dual, rules, &mut b, &mut shared)
         .map_err(tagged("gold"))?;
@@ -1448,7 +1477,7 @@ pub(crate) fn sides<'a>(
     if let Some(f) = pairs {
         shared.set_starts(f, imp_starts.clone());
     }
-    shared.set_levels(levels.iter().map(|l| (l.port.clone(), l.read[1])).collect());
+    set_levels(&mut shared, 1);
     let ie = one_clock_shared(imp, &inn, Encoding::Two, rules, &mut b, &mut shared)
         .map_err(tagged("impl"))?;
     check_starts_used(&shared, pairs, imp_starts.len(), "impl")?;

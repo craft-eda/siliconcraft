@@ -153,9 +153,21 @@ A step with one clock can be without the edge when something reads the level, as
 
 The enable of a gate must not read the level of the clock that the gate is on (`EQV0369`). The latch follows its enable until the edge, so it holds the enable for the level before it, while another reader can have the level after it.
 
-A gated clock is refused there (`EQV0316`).
+**A gated clock** is the level of its clock and what the latch of the gate shows, $\ell_c \wedge q$. The latch follows the enable $E$ while its clock is low and holds it from the rising edge on (IEEE 1800-2023 9.2.2.3 [@ieee1800-2023]). So between two edges $q$ is the state $H$ of [the closing edge](#several-clocks). At the opening edge itself it is not. Take a register on `clk` that reads `gclk`, with `gclk = clk & q`:
 
-**A run that shows a difference.** The miter has the level of the port and no free one. A reader at an edge of the port gets the level from before or after the edge, by an input of the miter for each side. A bit is compared in the steps without an edge of such a port, where the level is one value. The check of a run ([Verdict](#verdict)) leaves these inputs free, for each side alone and in each step. So a bit is `different` only when it differs for every reading that the standard allows. A netlist that reads the inverse of the clock at an edge of this clock is undecided for this reason: each side can get a 1.
+1. Before the edge `clk` is 0, the latch is open and $q = E$. `gclk` is 0.
+2. `clk` changes to 1. Now the processes that wait for it are active events: the one of the register, the one of the latch, whose condition is false so that $q$ stays $E$, and the assignment of `gclk`. They have no order (4.7).
+3. The register can run before the assignment and gets 0, or after it and gets $E$ of the state before the edge. $H$ gets this value at this very edge, so $H$ itself still has the enable of the edge before.
+
+So a reader at the opening edge gets $\ell_c \wedge E$, and every other one $\ell_c \wedge H$. Which one it is follows from the step, but a compared bit may read no edge. So the latch is
+
+$$
+q = \begin{cases} H' & w_e = 1 \\ H & w_e = 0 \end{cases}
+$$
+
+with $H'$ the next value of $H$ at this edge, the same signal that $H$ loads, and with one more free input $w_e$ for each edge $e$ of a port at which gates open. All latches of this edge and both designs share it. A pair of $\ell$ and $w$ that no edge gives, such as $\ell = 0$ with $w = 1$, is a claim about more than there is. It can cost a proof, and it never gives a wrong one. With $H$ alone this netlist is `equivalent`, and wrong: a flop that takes the enable at the rising edge, and `clk & flop` in place of the gate. At the edge gold can read the enable of now, and the netlist reads the one before. It is undecided. Where only an output or another clock reads such a netlist it is right, and it is undecided too.
+
+**A run that shows a difference.** The miter has the level of the port and no free one. A reader at an edge of the port gets the level from before or after the edge, by an input of the miter for each side, and a latch follows its enable only for a reader that gets the level after the edge that closes it. A bit is compared in the steps without an edge of such a port, where the level is one value. The check of a run ([Verdict](#verdict)) leaves these inputs free, for each side alone and in each step. So a bit is `different` only when it differs for every reading that the standard allows. A netlist that reads the inverse of the clock at an edge of this clock is undecided for this reason: each side can get a 1.
 
 ### Clocks at pins and ports
 
