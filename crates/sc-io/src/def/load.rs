@@ -933,7 +933,7 @@ fn load_with(
         l.build(&plan, txn)
     };
     let built = built.and_then(|summary| {
-        l.add_routes(&wiring, &plan, &has_net, annotating, defs, txn)
+        l.add_routes(&wiring, plan, &has_net, annotating, defs, txn)
             .map(|()| summary)
     });
     let built = built.and_then(|summary| l.store_uses(txn).map(|()| summary));

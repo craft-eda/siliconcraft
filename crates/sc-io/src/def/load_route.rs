@@ -1021,13 +1021,14 @@ impl<'a> Loader<'a> {
     /// Adds the routing: the via definitions, then the rows of the wiring of each net in net
     /// ID order (stable, so the order of the file within a net stays), then the gcell grid.
     /// The rows of one net entry are planned just before they are added, so no plan of all the
-    /// rows is held. When the wiring has an error the read fails with the diagnostics of every
+    /// rows is held, and the plan of the netlist goes once the nets of the entries are known.
+    /// When the wiring has an error the read fails with the diagnostics of every
     /// entry in file order ([`Loader::check_wiring`]), as if all of it were checked first.
     #[allow(clippy::many_single_char_names, reason = "the three layers of a via")]
     pub(super) fn add_routes(
         &mut self,
         wiring: &Wiring,
-        file: &Plan<'_>,
+        file: Plan<'_>,
         has_net: &dyn Fn(&NetKey) -> bool,
         annotating: bool,
         mut defs: RouteDefs,
@@ -1079,6 +1080,7 @@ impl<'a> Loader<'a> {
         }
         drop(ids);
         drop(built);
+        drop(file);
         if bad {
             return self.wiring_failed(start, wiring, has_net, annotating, &defs);
         }
