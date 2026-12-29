@@ -295,7 +295,11 @@ impl InstTable {
     /// The group of the instance, if it has one.
     #[must_use]
     pub fn group_of(&self, id: InstId) -> Option<GroupId> {
-        let raw = *self.group.get(id.raw());
+        Self::group_from(*self.group.get(id.raw()))
+    }
+
+    /// The group a stored `group` value names, if any.
+    pub(crate) fn group_from(raw: u32) -> Option<GroupId> {
         (raw != NO_GROUP).then(|| GroupId::new(raw))
     }
 
@@ -1509,6 +1513,53 @@ impl SegTable {
         ));
         self.kill(id);
         id
+    }
+
+    /// Calls `f` with each live row in ID order. Chunks that are not in memory are read for
+    /// the call only (see [`Column::cold_chunk`]).
+    ///
+    /// # Errors
+    /// The first error of `f`.
+    pub fn try_each_live<E>(&self, mut f: impl FnMut(u32, Seg) -> Result<(), E>) -> Result<(), E> {
+        for k in 0..self.alive.chunk_count() {
+            let alive = self.alive.cold_chunk(k);
+            let (net, layer, a, b) = (
+                self.net.cold_chunk(k),
+                self.layer.cold_chunk(k),
+                self.a.cold_chunk(k),
+                self.b.cold_chunk(k),
+            );
+            let (width, ext_a, ext_b, kind) = (
+                self.width.cold_chunk(k),
+                self.ext_a.cold_chunk(k),
+                self.ext_b.cold_chunk(k),
+                self.kind.cold_chunk(k),
+            );
+            let (status, shape, form, mask) = (
+                self.status.cold_chunk(k),
+                self.shape.cold_chunk(k),
+                self.form.cold_chunk(k),
+                self.mask.cold_chunk(k),
+            );
+            for j in (0..alive.len()).filter(|&j| alive[j]) {
+                let seg = Seg {
+                    net: net[j],
+                    layer: layer[j],
+                    a: a[j],
+                    b: b[j],
+                    width: width[j],
+                    ext_a: ext_a[j],
+                    ext_b: ext_b[j],
+                    kind: kind[j],
+                    status: status[j],
+                    shape: shape[j],
+                    form: form[j],
+                    mask: mask[j],
+                };
+                f(Column::<bool>::row_of(k, j), seg)?;
+            }
+        }
+        Ok(())
     }
 
     /// The values of a row.

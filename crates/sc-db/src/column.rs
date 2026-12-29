@@ -1,5 +1,6 @@
 //! A chunked copy-on-write column.
 
+use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
 
 use thiserror::Error;
@@ -101,6 +102,18 @@ impl<T> Rows<T> {
             Some((s, i)) => s.rows(*i),
             None => Vec::new(),
         })
+    }
+
+    /// The rows, read for this call only when they are not in memory.
+    fn cold(&self) -> Cow<'_, [T]>
+    where
+        T: Clone,
+    {
+        match (self.rows.get(), &self.source) {
+            (Some(rows), _) => Cow::Borrowed(rows),
+            (None, Some((s, i))) => Cow::Owned(s.rows(*i)),
+            (None, None) => Cow::Borrowed(&[]),
+        }
     }
 
     /// The stored bytes of row `row`, when the chunk was never read.
@@ -337,6 +350,22 @@ impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Column<T, CHUNK, FANOUT>
             return None;
         }
         self.top[i / FANOUT][i % FANOUT].bytes(section)
+    }
+
+    /// The rows of chunk `i`. A chunk that is not in memory is read for this call only and
+    /// stays as it was, so a pass over a whole column read lazily keeps none of it.
+    ///
+    /// # Panics
+    /// When `i` is not below [`Column::chunk_count`].
+    #[must_use]
+    pub fn cold_chunk(&self, i: usize) -> Cow<'_, [T]> {
+        self.top[i / FANOUT][i % FANOUT].cold()
+    }
+
+    /// The row of element `j` of chunk `k`.
+    #[must_use]
+    pub fn row_of(k: usize, j: usize) -> u32 {
+        u32::try_from(k * CHUNK + j).unwrap_or(u32::MAX)
     }
 
     /// The stored bytes of `row` when its chunk was read lazily and has not been read yet.

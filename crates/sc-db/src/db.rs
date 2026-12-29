@@ -190,7 +190,7 @@ impl NameIndex {
 
 /// Name `k`, read from where it is stored when its chunk was not read, so that indexing the
 /// names of an open checkpoint keeps none of them in memory.
-fn name_at(names: &Column<Arc<str>>, k: u32) -> &str {
+pub(crate) fn name_at(names: &Column<Arc<str>>, k: u32) -> &str {
     match names.peek(k).map(std::str::from_utf8) {
         Some(Ok(s)) => s,
         _ => names.get(k),

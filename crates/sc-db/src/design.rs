@@ -119,7 +119,7 @@ pub struct Design {
 
 impl NameLookup for Design {
     fn name(&self, id: NameId) -> &str {
-        self.names.get(id.raw())
+        crate::db::name_at(&self.names, id.raw())
     }
 }
 
@@ -348,24 +348,24 @@ impl Design {
     /// enter the list of instance 0.
     pub(crate) fn rebuild_pin_links(&mut self) {
         let mut last = vec![NO_PIN; self.insts.len() as usize];
-        let mut prev = Vec::with_capacity(self.pins.len() as usize);
-        for p in 0..self.pins.len() {
-            if *self.pins.alive.get(p) {
-                let slot = &mut last[self.pins.inst.get(p).index()];
-                prev.push(*slot);
-                *slot = p;
-            } else {
-                prev.push(NO_PIN);
+        let mut prev = Column::new();
+        for k in 0..self.pins.alive.chunk_count() {
+            let (alive, inst) = (self.pins.alive.cold_chunk(k), self.pins.inst.cold_chunk(k));
+            for j in 0..alive.len() {
+                if alive[j] {
+                    let slot = &mut last[inst[j].index()];
+                    prev.push(*slot);
+                    *slot = Column::<bool>::row_of(k, j);
+                } else {
+                    prev.push(NO_PIN);
+                }
             }
         }
         self.insts.last_pin = Column::new();
         for l in last {
             self.insts.last_pin.push(l);
         }
-        self.pins.prev_in_inst = Column::new();
-        for v in prev {
-            self.pins.prev_in_inst.push(v);
-        }
+        self.pins.prev_in_inst = prev;
     }
 
     /// Live pins whose instance is live, as `(pin row, instance)` in pin-ID order.

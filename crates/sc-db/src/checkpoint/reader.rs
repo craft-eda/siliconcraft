@@ -638,6 +638,9 @@ mod tests {
         assert_eq!(bytes(&a), bytes(&b));
         let d = loaded.snapshot().design;
         assert_eq!(d.insts.name.chunks_in_memory(), 0);
+        assert_eq!(d.insts.alive.chunks_in_memory(), 0);
+        assert_eq!(d.insts.status.chunks_in_memory(), 0);
+        assert_eq!(d.insts.master.chunks_in_memory(), 0);
         assert_eq!(loaded.names_column().chunks_in_memory(), 0);
         assert_eq!(loaded.find_name("n69999"), Some(NameId::new(69_999)));
         assert_eq!(loaded.names_column().chunks_in_memory(), 0);
