@@ -275,6 +275,8 @@ fn ctx(clock_unit: Result<UnitRc, Diagnostic>) -> WireCtx {
     }
 }
 
+/// Both sides run the same `StageCalc`, so a change of its arithmetic passes here. The pinned
+/// digests of this file guard the values.
 #[test]
 fn a_stage_calc_without_a_design_gives_the_bits_of_the_timer() {
     let (lib, _) = PackedLib::build(with_rc()).unwrap();
@@ -301,6 +303,8 @@ fn a_stage_calc_without_a_design_gives_the_bits_of_the_timer() {
     }
 }
 
+/// The estimates are made from the detail, so a change of the arithmetic of both passes here. The
+/// pinned digests of this file guard the values.
 #[test]
 fn the_estimates_are_the_maxima_of_the_detail() {
     let t = timer("correlate");
