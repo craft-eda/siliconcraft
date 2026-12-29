@@ -468,10 +468,9 @@ sc_api::knobs! {
         /// End the clock trace at the clock sources of the constraints (the objects of
         /// `create_clock`, the targets of `create_generated_clock`) as well as at module inputs,
         /// so flops clocked from a pad pin, a black-box pin or a generated clock count as traced.
-        /// Off, only module inputs end it. Off by default until the measurement bound on
-        /// `opentitan.earlgrey` (hold and cover search time per searched bit within 1.5 times
-        /// that of `gemmini.rocket16x16`, stage peak memory within 1.2 times) holds (#2052).
-        constraint_roots: bool = false, any, proposed, experimental, semantic;
+        /// Off, only module inputs end it. On by default: on `opentitan.earlgrey` it lowers the
+        /// area, the run time and the peak memory of the whole synthesis run.
+        constraint_roots: bool = true, any, measured("opentitan.earlgrey synthesis at sky130, area, step time and peak memory with the knob on and off, docs/design/frontend-and-synthesis/clock-gating"), experimental, semantic;
     }
 }
 
