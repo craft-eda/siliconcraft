@@ -166,7 +166,7 @@ fn the_trial_placement_file_holds_every_cell_at_its_trial_place() {
     let comps: BTreeMap<&str, &Placement> = f
         .components
         .iter()
-        .map(|c| (c.name.value.as_str(), &c.place))
+        .map(|c| (&*c.name.value, &c.place))
         .collect();
     assert_eq!(
         comps.keys().copied().collect::<BTreeSet<_>>(),
@@ -206,7 +206,7 @@ fn the_trial_placement_file_holds_every_cell_at_its_trial_place() {
             .iter()
             .find(|n| {
                 n.conns.iter().any(|c| {
-                    matches!(c, NetConn::Comp { comp, pin } if comp.value == *name && &*pin.value == "X")
+                    matches!(c, NetConn::Comp { comp, pin } if *comp.value == **name && &*pin.value == "X")
                 })
             })
             .unwrap_or_else(|| panic!("no output net of {name}"));

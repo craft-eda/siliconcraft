@@ -197,7 +197,7 @@ impl Loader<'_> {
         let mut added = Vec::new();
         for (i, c) in def.components.iter().enumerate() {
             ann.comp_inst.push(None);
-            let first = comp_ix.get(c.name.value.as_str()) == Some(&i);
+            let first = comp_ix.get(&*c.name.value) == Some(&i);
             let Some(cell) = self.libs.cell(&c.master.value).filter(|_| first) else {
                 continue;
             };
@@ -283,7 +283,7 @@ impl Loader<'_> {
         for i in added {
             let c = &def.components[i];
             if matches!(c.place, Placement::Unplaced) {
-                ann.unplaced.push((c.name.value.clone(), c.name.span));
+                ann.unplaced.push((c.name.value.to_string(), c.name.span));
             }
         }
         if bad { Err(Bail) } else { Ok(()) }
@@ -403,7 +403,7 @@ impl Loader<'_> {
         match c {
             NetConn::Comp { comp, pin } => {
                 let found = comp_ix
-                    .get(comp.value.as_str())
+                    .get(&*comp.value)
                     .and_then(|&ci| ann.comp_inst[ci])
                     .and_then(|inst| {
                         nl.pins_of(inst)
