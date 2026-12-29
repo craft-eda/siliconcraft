@@ -473,13 +473,40 @@ pub(crate) fn measure_tree(mut cmd: Command, log: &Path, lim: Limits) -> Result<
     })
 }
 
+/// Where [`run`] leaves the reason when it gives no measurement: `out` with `.failure` added.
+fn failure_path(out: &Path) -> std::path::PathBuf {
+    let mut p = out.as_os_str().to_owned();
+    p.push(".failure");
+    p.into()
+}
+
+/// The error of a `bench corpus measure` that left no readable measurement in `out`: its exit
+/// status `st` and the reason it wrote, or a note that it wrote none (it was killed, or it
+/// ended before its own start).
+pub(crate) fn no_measurement(out: &Path, st: std::process::ExitStatus) -> anyhow::Error {
+    let why = std::fs::read_to_string(failure_path(out))
+        .ok()
+        .map(|t| t.trim().to_owned())
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| "no reason written".to_owned());
+    anyhow::anyhow!("`bench corpus measure` gave no measurement ({st}): {why}")
+}
+
 /// The hidden `bench corpus measure`: runs `argv` in a fresh process and writes the
 /// [`Measured`] as JSON to `out`.
 pub(crate) fn run(argv: &[String], log: &Path, out: &Path, lim: Limits) -> Result<()> {
     let (prog, rest) = argv.split_first().context("no command to measure")?;
     let mut cmd = Command::new(prog);
     cmd.args(rest);
-    let m = measure_tree(cmd, log, lim)?;
+    let _ = std::fs::remove_file(failure_path(out));
+    let m = match measure_tree(cmd, log, lim) {
+        Ok(m) => m,
+        Err(e) => {
+            // The caller reads the reason from here: this process has no other channel to it.
+            let _ = std::fs::write(failure_path(out), format!("{e:#}"));
+            return Err(e);
+        }
+    };
     std::fs::write(out, serde_json::to_string(&m)?)
         .with_context(|| format!("cannot write {}", out.display()))
 }
@@ -512,6 +539,30 @@ mod tests {
         let mut c = Command::new("bash");
         c.arg("-c").arg(script);
         c
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_measurement_leaves_its_reason() {
+        use std::os::unix::process::ExitStatusExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("step.measure.json");
+        let log = tmp.path().join("no-such-folder").join("step.log");
+        let argv = vec!["true".to_owned()];
+        let e = run(&argv, &log, &out, lim(1, 1024)).unwrap_err();
+        assert!(format!("{e:#}").contains("cannot create"), "{e:#}");
+        let msg = no_measurement(&out, std::process::ExitStatus::from_raw(1 << 8)).to_string();
+        assert!(
+            msg.starts_with(
+                "`bench corpus measure` gave no measurement (exit status: 1): cannot create "
+            ),
+            "{msg}"
+        );
+        assert!(msg.contains("no-such-folder"), "{msg}");
+        let none = tmp.path().join("other.measure.json");
+        let msg = no_measurement(&none, std::process::ExitStatus::from_raw(9)).to_string();
+        assert!(msg.ends_with("no reason written"), "{msg}");
+        assert!(msg.contains("signal: 9"), "{msg}");
     }
 
     fn lim(secs: u64, cap_kib: u64) -> Limits {

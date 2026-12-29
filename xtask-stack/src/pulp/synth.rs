@@ -1016,7 +1016,7 @@ fn measure(
     let m: Measured = read(&out)
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
-        .with_context(|| format!("`bench corpus measure` gave no measurement ({st})"))?;
+        .ok_or_else(|| crate::pulp::proctree::no_measurement(&out, st))?;
     Ok((m, std::fs::read_to_string(&log).unwrap_or_default()))
 }
 
