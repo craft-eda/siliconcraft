@@ -339,6 +339,43 @@ impl ViaTable {
         *self.alive.get(id.raw())
     }
 
+    /// Calls `f` with each live row in ID order. Chunks that are not in memory are read for
+    /// the call only (see [`Column::cold_chunk`]).
+    ///
+    /// # Errors
+    /// The first error of `f`.
+    pub fn try_each_live<E>(&self, mut f: impl FnMut(u32, Via) -> Result<(), E>) -> Result<(), E> {
+        for k in 0..self.alive.chunk_count() {
+            let alive = self.alive.cold_chunk(k);
+            let (net, via, at, orient) = (
+                self.net.cold_chunk(k),
+                self.via.cold_chunk(k),
+                self.at.cold_chunk(k),
+                self.orient.cold_chunk(k),
+            );
+            let (kind, status, shape, mask) = (
+                self.kind.cold_chunk(k),
+                self.status.cold_chunk(k),
+                self.shape.cold_chunk(k),
+                self.mask.cold_chunk(k),
+            );
+            for j in (0..alive.len()).filter(|&j| alive[j]) {
+                let row = Via {
+                    net: net[j],
+                    via: via[j],
+                    at: at[j],
+                    orient: orient[j],
+                    kind: kind[j],
+                    status: status[j],
+                    shape: shape[j],
+                    mask: mask[j],
+                };
+                f(Column::<bool>::row_of(k, j), row)?;
+            }
+        }
+        Ok(())
+    }
+
     /// The values of a row.
     #[must_use]
     pub fn row(&self, id: ViaId) -> Via {

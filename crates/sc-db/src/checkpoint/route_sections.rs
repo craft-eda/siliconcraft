@@ -371,19 +371,18 @@ fn check_fixed_params(t: &ViaDefTable) -> Result<(), CheckpointError> {
 /// Live route rows must follow the rules the `Txn` calls enforce and refer to live rows.
 /// Dead rows are not checked.
 pub(super) fn check_route_refs(d: &Design) -> Result<(), CheckpointError> {
-    let t = &d.segs;
-    for i in (0..t.len()).filter(|&i| *t.alive.get(i)) {
-        let net = *t.net.get(i);
-        if net.raw() >= d.nets.len() {
+    d.segs.try_each_live(|_, s| {
+        if s.net.raw() >= d.nets.len() {
             return Err(bad("segs.net", "is out of range"));
         }
-        if !d.nets.is_alive(net) {
+        if !d.nets.is_alive(s.net) {
             return Err(bad("segs.net", "names a deleted net"));
         }
-        if let Err(e) = check_seg(&t.row(sc_core::id::SegId::new(i))) {
+        if let Err(e) = check_seg(&s) {
             return Err(bad("segs", &format!("has a row that breaks a rule: {e}")));
         }
-    }
+        Ok(())
+    })?;
     let t = &d.via_defs;
     let mut seen = HashSet::new();
     for i in (0..t.len()).filter(|&i| *t.alive.get(i)) {
@@ -402,19 +401,17 @@ pub(super) fn check_route_refs(d: &Design) -> Result<(), CheckpointError> {
         }
     }
     let lib_vias = d.libs.as_ref().map(|l| l.vias().len());
-    let t = &d.vias;
-    for i in (0..t.len()).filter(|&i| *t.alive.get(i)) {
-        let net = *t.net.get(i);
-        if net.raw() >= d.nets.len() {
+    d.vias.try_each_live(|_, v| {
+        if v.net.raw() >= d.nets.len() {
             return Err(bad("vias.net", "is out of range"));
         }
-        if !d.nets.is_alive(net) {
+        if !d.nets.is_alive(v.net) {
             return Err(bad("vias.net", "names a deleted net"));
         }
-        if let Err(e) = crate::route_tables::check_via(&t.row(sc_core::id::ViaId::new(i))) {
+        if let Err(e) = crate::route_tables::check_via(&v) {
             return Err(bad("vias", &format!("has a row that breaks a rule: {e}")));
         }
-        match *t.via.get(i) {
+        match v.via {
             ViaRef::Design(def) => {
                 if def.raw() >= d.via_defs.len() {
                     return Err(bad("vias.def", "is out of range"));
@@ -429,7 +426,8 @@ pub(super) fn check_route_refs(d: &Design) -> Result<(), CheckpointError> {
                 }
             }
         }
-    }
+        Ok(())
+    })?;
     let t = &d.gcell_grid;
     for i in (0..t.len()).filter(|&i| *t.alive.get(i)) {
         if check_gcell(*t.count.get(i), *t.step.get(i)).is_err() {

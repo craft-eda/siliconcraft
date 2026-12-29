@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
+
+use rayon::prelude::*;
 use std::sync::Arc;
 
 use bytemuck::Pod;
@@ -2047,12 +2049,20 @@ where
     F: Fn(P) -> Option<T> + Send + Sync + 'static,
 {
     let n = u32::try_from(r.chunk_count(section)?).map_err(|_| bad(section, "is too long"))?;
-    for i in 0..n {
-        if !r.chunk_as::<P>(section, i)?.iter().all(|&p| f(p).is_some()) {
-            return Err(bad(section, "has a value that is not allowed"));
-        }
-    }
-    r.release(section);
+    // The chunks are checked in parallel; the error is the one of the first bad chunk.
+    let checked: Vec<Result<(), CheckpointError>> = (0..n)
+        .into_par_iter()
+        .map(|i| {
+            let ok = r.chunk_as::<P>(section, i)?.iter().all(|&p| f(p).is_some());
+            r.release_chunk(section, i as usize);
+            if ok {
+                Ok(())
+            } else {
+                Err(bad(section, "has a value that is not allowed"))
+            }
+        })
+        .collect();
+    checked.into_iter().collect::<Result<(), _>>()?;
     let len = u32::try_from(r.rows(section)?).map_err(|_| bad(section, "is too long"))?;
     let source: Arc<dyn ChunkSource<T>> = Arc::new(SectionRows {
         r: r.clone(),
@@ -2671,23 +2681,39 @@ fn check_scope_refs(d: &Design) -> Result<(), CheckpointError> {
             ));
         }
     }
-    for i in 0..d.insts.len() {
-        let scope = *d.insts.scope.get(i);
-        if *d.insts.alive.get(i)
-            && !scope.is_root()
-            && t.owner_of(scope) != Some(*d.insts.parent.get(i))
-        {
-            return Err(bad(
-                "insts.scope",
-                &format!("row {i} names a scope of another module"),
-            ));
+    let n = &d.insts;
+    for k in 0..n.alive.chunk_count() {
+        let (scope, alive, parent) = (
+            n.scope.cold_chunk(k),
+            n.alive.cold_chunk(k),
+            n.parent.cold_chunk(k),
+        );
+        for j in 0..alive.len() {
+            if alive[j] && !scope[j].is_root() && t.owner_of(scope[j]) != Some(parent[j]) {
+                let i = Column::<bool>::row_of(k, j);
+                return Err(bad(
+                    "insts.scope",
+                    &format!("row {i} names a scope of another module"),
+                ));
+            }
         }
     }
-    for i in 0..d.nets.len() {
-        let scope = *d.nets.scope.get(i);
-        if scope.is_root() || !*d.nets.alive.get(i) {
-            continue;
+    let n = &d.nets;
+    for k in 0..n.alive.chunk_count() {
+        let (scope, alive) = (n.scope.cold_chunk(k), n.alive.cold_chunk(k));
+        for j in (0..alive.len()).filter(|&j| alive[j] && !scope[j].is_root()) {
+            check_net_scope(d, Column::<bool>::row_of(k, j))?;
         }
+    }
+    Ok(())
+}
+
+/// A live net in scope `scope` other than the root: the scope is of its module, and it is no
+/// constant net.
+fn check_net_scope(d: &Design, i: u32) -> Result<(), CheckpointError> {
+    let t = &d.scopes;
+    let scope = *d.nets.scope.get(i);
+    {
         if t.owner_of(scope) != Some(*d.nets.parent.get(i)) {
             return Err(bad(
                 "nets.scope",
@@ -2763,10 +2789,18 @@ fn load_insts(r: &Reader, size: Sizes) -> Result<(InstTable, u32), CheckpointErr
 /// `DB0106` for an unplaced instance, live or not, that stores a location or an orientation:
 /// the one stored value is (0, 0) with `N`.
 fn check_unplaced_insts(t: &InstTable) -> Result<(), CheckpointError> {
-    for i in 0..t.status.len() {
-        if *t.status.get(i) != PlaceStatus::Unplaced {
-            continue;
+    for k in 0..t.status.chunk_count() {
+        let status = t.status.cold_chunk(k);
+        for j in (0..status.len()).filter(|&j| status[j] == PlaceStatus::Unplaced) {
+            check_unplaced_inst(t, Column::<bool>::row_of(k, j))?;
         }
+    }
+    Ok(())
+}
+
+/// Unplaced instance `i` stores (0, 0) with `N`.
+fn check_unplaced_inst(t: &InstTable, i: u32) -> Result<(), CheckpointError> {
+    {
         for (name, ok) in [
             ("insts.x", *t.x.get(i) == 0),
             ("insts.y", *t.y.get(i) == 0),
@@ -3201,47 +3235,51 @@ fn check_blockage_refs(d: &Design) -> Result<(), CheckpointError> {
         check_region_ref(d, "region_rects.region", *t.region.get(i))?;
     }
     let t = &d.insts;
-    for i in (0..t.len()).filter(|&i| *t.alive.get(i)) {
-        if let Some(group) = t.group_of(InstId::new(i)) {
-            if group.raw() >= d.groups.len() {
-                return Err(bad("insts.group", "is out of range"));
-            }
-            if !d.groups.is_alive(group) {
-                return Err(bad("insts.group", "names a deleted group"));
-            }
-        }
-    }
-    for i in (0..d.insts.len()).filter(|&i| *d.insts.alive.get(i)) {
-        if let Some(r) = d.insts.dp_region_of(InstId::new(i)) {
-            if r.raw() >= d.dp_regions.len() {
-                return Err(bad("insts.dp_region", "is out of range"));
-            }
-            if !d.dp_regions.is_alive(r) {
-                return Err(bad("insts.dp_region", "names a dead region"));
+    for k in 0..t.alive.chunk_count() {
+        let (alive, group) = (t.alive.cold_chunk(k), t.group.cold_chunk(k));
+        for j in (0..alive.len()).filter(|&j| alive[j]) {
+            if let Some(group) = InstTable::group_from(group[j]) {
+                if group.raw() >= d.groups.len() {
+                    return Err(bad("insts.group", "is out of range"));
+                }
+                if !d.groups.is_alive(group) {
+                    return Err(bad("insts.group", "names a deleted group"));
+                }
             }
         }
     }
-    let t = &d.segs;
-    for i in (0..t.len()).filter(|&i| *t.alive.get(i)) {
-        let net = *t.net.get(i);
-        if net.raw() >= d.nets.len() {
+    for k in 0..t.alive.chunk_count() {
+        let (alive, region) = (t.alive.cold_chunk(k), t.dp_region.cold_chunk(k));
+        for j in (0..alive.len()).filter(|&j| alive[j]) {
+            if let Some(r) = region[j] {
+                if r.raw() >= d.dp_regions.len() {
+                    return Err(bad("insts.dp_region", "is out of range"));
+                }
+                if !d.dp_regions.is_alive(r) {
+                    return Err(bad("insts.dp_region", "names a dead region"));
+                }
+            }
+        }
+    }
+    d.segs.try_each_live(|_, s| {
+        if s.net.raw() >= d.nets.len() {
             return Err(bad("segs.net", "is out of range"));
         }
-        if !d.nets.is_alive(net) {
+        if !d.nets.is_alive(s.net) {
             return Err(bad("segs.net", "names a deleted net"));
         }
-        if t.layer.get(i).raw() == NO_LAYER {
+        if s.layer.raw() == NO_LAYER {
             return Err(bad("segs.layer", "is the reserved no-layer value"));
         }
-        let (a, b) = (t.a.get(i), t.b.get(i));
-        let path = *t.form.get(i) == crate::route_tables::SegForm::Path;
-        if path && a.x != b.x && a.y != b.y {
+        let path = s.form == crate::route_tables::SegForm::Path;
+        if path && s.a.x != s.b.x && s.a.y != s.b.y {
             return Err(bad("segs.b", "is not horizontal or vertical"));
         }
-        if path && *t.width.get(i) < 1 {
+        if path && s.width < 1 {
             return Err(bad("segs.width", "is below 1"));
         }
-    }
+        Ok(())
+    })?;
     route::check_route_refs(d)
 }
 
@@ -3250,11 +3288,14 @@ fn check_blockage_refs(d: &Design) -> Result<(), CheckpointError> {
 fn check_lib_refs(d: &Design) -> Result<(), CheckpointError> {
     let cells = d.libs.as_ref().map_or(0, |l| l.cell_count());
     let t = &d.insts;
-    for i in (0..t.len()).filter(|&i| *t.alive.get(i)) {
-        if let MasterRef::LibCell(c) = *t.master.get(i)
-            && c.raw() >= cells
-        {
-            return Err(bad("insts.master", "names a cell outside the library set"));
+    for k in 0..t.alive.chunk_count() {
+        let (alive, master) = (t.alive.cold_chunk(k), t.master.cold_chunk(k));
+        for j in (0..alive.len()).filter(|&j| alive[j]) {
+            if let MasterRef::LibCell(c) = master[j]
+                && c.raw() >= cells
+            {
+                return Err(bad("insts.master", "names a cell outside the library set"));
+            }
         }
     }
     let Some(libs) = &d.libs else {
@@ -3286,8 +3327,9 @@ fn check_lib_refs(d: &Design) -> Result<(), CheckpointError> {
         }
     }
     let t = &d.segs;
-    for i in (0..t.len()).filter(|&i| *t.alive.get(i)) {
-        if outside(t.layer.get(i).raw()) {
+    for k in 0..t.alive.chunk_count() {
+        let (alive, layer) = (t.alive.cold_chunk(k), t.layer.cold_chunk(k));
+        if (0..alive.len()).any(|j| alive[j] && outside(layer[j].raw())) {
             return Err(bad("segs.layer", "names a layer outside the library set"));
         }
     }
