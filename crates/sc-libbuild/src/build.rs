@@ -361,24 +361,51 @@ fn build_core(
     if cells.iter().any(Option::is_none) {
         return Err(ctx.finish());
     }
-    let cells: Vec<_> = cells.into_iter().flatten().collect();
+    let mut cells: Vec<_> = cells.into_iter().flatten().collect();
+    let mut libertys = libertys;
+    let orders: Vec<Vec<crate::bus::BusOrder>> = lib_files
+        .iter()
+        .zip(&mut libertys)
+        .map(|(f, l)| crate::bus::expand_in_place(l, &f.path, &mut ctx))
+        .collect();
 
+    // The cell LEF files in the order of the blake3 of their bytes, like the input hash: the
+    // order the files are given in changes neither the sites nor which copy of a repeated name
+    // is kept.
+    let mut order: Vec<(usize, [u8; 32])> = inputs
+        .cell_lefs
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (i, *blake3::hash(&f.bytes).as_bytes()))
+        .collect();
+    order.sort_by_key(|&(_, d)| d);
+    let order: Vec<usize> = order.into_iter().map(|(i, _)| i).collect();
+    // A cell whose Liberty and LEF pin names differ is left out of both views before any step
+    // reads them (`LB0174`), in place: no model is copied.
+    let left_out = {
+        let libs: Vec<(&str, &sc_liberty::Library)> = lib_files
+            .iter()
+            .map(|f| f.path.as_str())
+            .zip(&libertys)
+            .collect();
+        let lefs: Vec<(&str, &sc_lef::Lef)> = order
+            .iter()
+            .map(|&i| (inputs.cell_lefs[i].path.as_str(), &cells[i]))
+            .collect();
+        merge::mismatched_cells(&libs, &lefs, &mut ctx)
+    };
+    if !left_out.is_empty() {
+        merge::remove_cells(&mut libertys, &mut cells, &left_out);
+    }
     let libs: Vec<(&str, &sc_liberty::Library)> = lib_files
         .iter()
         .map(|f| f.path.as_str())
         .zip(&libertys)
         .collect();
-    // In the order of the blake3 of their bytes, like the input hash: the order the files are
-    // given in changes neither the sites nor which copy of a repeated name is kept.
-    let mut lefs: Vec<([u8; 32], &str, &sc_lef::Lef)> = inputs
-        .cell_lefs
+    let lefs: Vec<(&str, &sc_lef::Lef)> = order
         .iter()
-        .map(|f| (*blake3::hash(&f.bytes).as_bytes(), f.path.as_str()))
-        .zip(&cells)
-        .map(|((d, p), l)| (d, p, l))
+        .map(|&i| (inputs.cell_lefs[i].path.as_str(), &cells[i]))
         .collect();
-    lefs.sort_by_key(|(d, _, _)| *d);
-    let lefs: Vec<(&str, &sc_lef::Lef)> = lefs.into_iter().map(|(_, p, l)| (p, l)).collect();
 
     let library = import(
         &libs,
@@ -386,7 +413,7 @@ fn build_core(
         &inputs.tech_lef.path,
         &lefs,
         knobs,
-        (rc, vt),
+        (rc, vt, &orders),
         &mut ctx,
     )
     .map(|(mut library, summary)| {
@@ -600,22 +627,17 @@ fn liberty_data(
     })
 }
 
-/// Runs the import steps on read files. `None` when a step cannot continue.
+/// Runs the import steps on read files. `None` when a step cannot continue. The Liberty files
+/// are expanded (`bus::expand_in_place`) and `orders` are their bus orders.
 fn import(
     libs: &[(&str, &sc_liberty::Library)],
     tech_lef: &sc_lef::Lef,
     tech_path: &str,
     lefs: &[(&str, &sc_lef::Lef)],
     knobs: &FitKnobs,
-    (rc, vt): (&TechRc, &[String]),
+    (rc, vt, orders): (&TechRc, &[String], &[Vec<crate::bus::BusOrder>]),
     ctx: &mut Ctx,
 ) -> Option<(Library, FitSummary)> {
-    let expanded: Vec<_> = libs
-        .iter()
-        .map(|&(path, lib)| (path, crate::bus::expand(lib, path, ctx)))
-        .collect();
-    let libs: Vec<(&str, &sc_liberty::Library)> =
-        expanded.iter().map(|(p, (l, _))| (*p, &**l)).collect();
     let (dbu, grid, mut layers, mut sites) = physical::tech_with(tech_lef, tech_path, rc, ctx)?;
     rc.apply(&mut layers, ctx);
     physical::cell_sites(lefs, dbu, &mut sites, ctx);
@@ -625,9 +647,9 @@ fn import(
     let fixed_mask = crate::masks::fixed_mask(tech_lef, lefs);
     let mask_shift = crate::masks::library_shifts((tech_path, tech_lef), lefs, &layers, ctx);
     crate::masks::unmasked(lefs, fixed_mask, &mask_shift, &layers, ctx);
-    merge::check(&libs, lefs, ctx);
+    merge::check(libs, lefs, ctx);
     let from_liberty = if let Some(&first) = libs.first() {
-        liberty_data(first, &libs, vt, &mut masters, ctx)?
+        liberty_data(first, libs, vt, &mut masters, ctx)?
     } else {
         ctx.emit(
             LB0173,
@@ -637,14 +659,14 @@ fn import(
         );
         LibertyData::none()
     };
-    for (_, (_, orders)) in &expanded {
+    for orders in orders {
         crate::bus::attach(orders, &mut masters);
     }
-    crate::pads::apply(&libs, &mut masters, ctx)?;
-    let (operating_conditions, default_operating_conditions) = crate::lowpower::library(&libs, ctx);
+    crate::pads::apply(libs, &mut masters, ctx)?;
+    let (operating_conditions, default_operating_conditions) = crate::lowpower::library(libs, ctx);
     let mut library = Library {
         route,
-        name: joined_name(&libs),
+        name: joined_name(libs),
         dbu_per_micron: dbu.get(),
         manufacturing_grid: grid,
         delay: from_liberty.delay,

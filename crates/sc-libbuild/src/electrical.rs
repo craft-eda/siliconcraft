@@ -864,8 +864,9 @@ struct GatePins {
 ///
 /// `named` holds the pins that carry each role. Clock, enable and out are required (Liberty RM
 /// R-2020.09 p105, p234); a role is on one pin only; clock, enable and test are inputs and out
-/// and observability are outputs (p234 to p235). A role pin that the LEF macro lacks is
-/// `LB0004`; it gives no error here and no clock gate (an empty list).
+/// and observability are outputs (p234 to p235). A role pin that the LEF macro lacks does not
+/// reach this step: the cell is left out first (`LB0174`); if one did, it gives no error here and
+/// no clock gate (an empty list).
 fn gate_pins(
     named: &[Vec<&Pin>],
     index: &HashMap<String, u16>,
@@ -3338,23 +3339,6 @@ pub(crate) mod tests {
         let (m, d) = run(NS_PF, &cell, ICG_LEF);
         assert_eq!(codes(&d), ["LB0008"]);
         assert_eq!(m[0].seq.as_ref().unwrap().kind, SeqKind::ClockGate);
-    }
-
-    #[test]
-    fn role_on_a_pin_missing_from_the_macro_gives_no_clock_gate() {
-        let cell = icg(
-            "clock_gating_integrated_cell : \"latch_posedge\";",
-            ["true", "", "true", "", ""],
-        );
-        let cell = cell.replacen(
-            "pin (EN) { direction : input; capacitance : 1; }",
-            "pin (ZZ) { direction : input; capacitance : 1; clock_gate_enable_pin : true; }",
-            1,
-        );
-        let (m, d) = run(NS_PF, &cell, ICG_LEF);
-        // The merge step reports the pin (LB0004); this step adds nothing.
-        assert_eq!(codes(&d), ["LB0008"]);
-        assert!(m[0].seq.is_none());
     }
 
     #[test]

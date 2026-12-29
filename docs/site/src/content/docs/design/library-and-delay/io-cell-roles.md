@@ -40,7 +40,7 @@ The roles themselves are not stored. `Library::io_cells` derives them from the s
 
 The pinned files are read unmodified. Three gaps of the readers came up and are fixed in the readers:
 
-- A Liberty `pin` with `is_pad` on a LEF power or ground pin (the pad pin of a sky130 supply pad) is accepted. Without `is_pad` it stays `LB0004`.
+- A Liberty `pin` with `is_pad` on a LEF power or ground pin (the pad pin of a sky130 supply pad) is accepted. Without `is_pad` the cell is left out (`LB0174`).
 - A LEF `PIN` given twice with the same direction and use, after the LEF defaults (two sky130 supply pads), keeps the ports of both (`LB0089`). The LEF reference does not say what a repeated pin means; this is our reading. A second statement with another direction or use stays `LB0041`. The library model keeps no other pin attribute.
 - An obstruction `POLYGON` with edges at 45 degrees (the sky130 pad cells have tiny triangles) is stored as its bounding rectangle, which blocks at least what the polygon blocks (`LB0088`). An edge at another angle, or fewer than three points, is malformed (`LB0100`); a rectilinear polygon over the point limit is `LB0072`. A pin polygon with a diagonal edge stays `LB0072`: a pin must be exact.
 

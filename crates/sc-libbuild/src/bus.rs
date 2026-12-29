@@ -39,6 +39,15 @@ pub(crate) struct BusOrder {
     pub(crate) members: Vec<String>,
 }
 
+/// As [`expand`], and the library is replaced by the expanded one when it has buses.
+pub(crate) fn expand_in_place(lib: &mut Library, file: &str, ctx: &mut Ctx) -> Vec<BusOrder> {
+    let (expanded, orders) = expand(lib, file, ctx);
+    if let Cow::Owned(out) = expanded {
+        *lib = out;
+    }
+    orders
+}
+
 /// The library with every `bus` and `bundle` of every cell replaced by its member pins, and the
 /// member order of each bus. A library without buses is returned as it is. A group that cannot
 /// be expanded is an error and is dropped.

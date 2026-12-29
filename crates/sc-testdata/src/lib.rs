@@ -97,6 +97,31 @@ pub fn ihp_io() -> PathBuf {
     }
 }
 
+/// The directory of the `ICsprout55` kit (`nix/icsprout55.nix`, `SC_ICS55`): `tech/` (two
+/// technology LEF files), `HVT/`, `SVT/` and `LVT/` (cell LEF, Verilog and the TT 1.20 V 25 C
+/// Liberty file) and `io/` (I/O LEF, bond pad LEF and the TT I/O Liberty file). `None` when the
+/// variable is not set; the caller states the reason it skips.
+#[must_use]
+pub fn ics55() -> Option<PathBuf> {
+    std::env::var_os("SC_ICS55").map(PathBuf::from)
+}
+
+/// The directory of the three `ICsprout55` SRAM macros (`nix/icsprout55-sram.nix`,
+/// `SC_ICS55_SRAM`): `<macro>.lef`, `<macro>_tt1p2v25cctyp.lib` and the Verilog files, for the
+/// macros of [`ICS55_SRAM_MACROS`]. `None` when the variable is not set; the caller states the
+/// reason it skips.
+#[must_use]
+pub fn ics55_sram() -> Option<PathBuf> {
+    std::env::var_os("SC_ICS55_SRAM").map(PathBuf::from)
+}
+
+/// The names of the three `ICsprout55` SRAM macros of [`ics55_sram`].
+pub const ICS55_SRAM_MACROS: [&str; 3] = [
+    "ics55_ecos_sram_1024x32_m4_vt2",
+    "ics55_ecos_sram_64x28_m8_vt5",
+    "ics55_ecos_sram_256x8_m32",
+];
+
 /// The names of the three efabless SRAM macros of [`sky130_sram`].
 pub const SKY130_SRAM_MACROS: [&str; 3] = [
     "sky130_sram_1kbyte_1rw1r_32x256_8",

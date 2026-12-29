@@ -11,8 +11,8 @@ pub const LB0002: Code = Code::error("LB0002");
 /// A Liberty cell has no LEF macro.
 pub const LB0003: Code = Code::error("LB0003");
 
-/// A signal pin is present in only one of Liberty and LEF.
-pub const LB0004: Code = Code::error("LB0004");
+// `LB0004` (a signal pin in only one of Liberty and LEF) is retired and never reused: `LB0174`
+// leaves such a cell out of the library.
 
 /// A cell or macro name appears twice.
 pub const LB0005: Code = Code::error("LB0005");
@@ -527,6 +527,9 @@ pub const LB0172: Code = Code::error("LB0172");
 /// The library is built without a Liberty file.
 pub const LB0173: Code = Code::note("LB0173");
 
+/// A cell is left out because its Liberty pins and LEF pins have different names (warning).
+pub const LB0174: Code = Code::warning("LB0174");
+
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -551,14 +554,6 @@ pub const CODES: &[CodeInfo] = &[
                       macro of the same name. The library would have timing but no \
                       geometry. Add the LEF file of the cell or remove the cell from the \
                       Liberty file. Severity: error.",
-    },
-    CodeInfo {
-        code: LB0004,
-        summary: "signal pin in only one of Liberty and LEF",
-        explanation: "A signal pin of a cell is in the Liberty file but not in the LEF \
-                      macro, or the other way round. Power and ground pins and Liberty \
-                      `internal` pins are not compared. Make the two files describe the \
-                      same pins. Severity: error.",
     },
     CodeInfo {
         code: LB0005,
@@ -1788,6 +1783,11 @@ pub const CODES: &[CodeInfo] = &[
         code: LB0173,
         summary: "library built from LEF alone",
         explanation: "The build (`lib.build`) is given no Liberty file, so the library holds the layers, vias, sites, and the size, pins and shapes of the cells, and no delay, power, function or pin capacitance. It serves the commands that need the geometry only, such as `io.read_def` and the views. A command that needs timing or cell functions finds none in it. Give the Liberty files in `liberty` to have them. Severity: note.",
+    },
+    CodeInfo {
+        code: LB0174,
+        summary: "cell left out: pin names differ between Liberty and LEF",
+        explanation: "The signal pins of a Liberty cell and of its LEF macro have different names: a pin is in one view and not in the other (power and ground pins and Liberty `internal` pins are not compared). The two views then do not describe one cell, and the build cannot tell which name is right, so it leaves the cell out of the library, with its LEF macro, and goes on with the others. The message names the cell, the Liberty file and the LEF file, the pins only in Liberty and the pins only in LEF. Make the two files give the same pin names to have the cell. If the pin names of a whole kit disagree (bus notation such as `A[0]` and `A0`, or letter case), every cell of that file is left out, with one warning each, and a netlist that uses those cells fails later; the build does not fold names. A cell with no LEF macro (`LB0003`), a cell in two Liberty files (`LB0005`) and a pin that disagrees in direction (`LB0038`) are not this case. Severity: warning.",
     },
 ];
 

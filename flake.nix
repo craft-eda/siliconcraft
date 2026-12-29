@@ -28,6 +28,8 @@
         # The sky130 I/O cells (`sky130_ef_io` of open_pdks) and the IHP sg13g2 I/O cells.
         sky130-io = pkgs.callPackage ./nix/sky130-io.nix { };
         ihp-io = pkgs.callPackage ./nix/ihp-io.nix { };
+        icsprout55 = pkgs.callPackage ./nix/icsprout55.nix { };
+        icsprout55-sram = pkgs.callPackage ./nix/icsprout55-sram.nix { };
         # The OpenROAD pad test `skywater130_coyote_tc` (script, golden DEF, netlist, I/O LEF
         # files) at the pinned OpenROAD commit: the gate of the I/O ring.
         openroad-pad-test = pkgs.callPackage ./nix/openroad-pad-test.nix { };
@@ -188,6 +190,10 @@
           # (technology LEF, I/O LEF, bond pad LEF, Liberty): the data of the I/O roles.
           SC_SKY130_IO = self.packages.${pkgs.stdenv.hostPlatform.system}.sky130-io;
           SC_IHP_IO = self.packages.${pkgs.stdenv.hostPlatform.system}.ihp-io;
+          # The ICsprout55 55 nm open PDK (technology LEF, cell LEF, TT Liberty of the three Vt classes,
+          # I/O cells) and three of its SRAM macros (`nix/icsprout55.nix`, `nix/icsprout55-sram.nix`).
+          SC_ICS55 = self.packages.${pkgs.stdenv.hostPlatform.system}.icsprout55;
+          SC_ICS55_SRAM = self.packages.${pkgs.stdenv.hostPlatform.system}.icsprout55-sram;
           # The OpenROAD pad test `skywater130_coyote_tc`: the reference of the I/O ring gate.
           SC_OPENROAD_PAD_TEST = self.packages.${pkgs.stdenv.hostPlatform.system}.openroad-pad-test;
           # The wrapper of the sccache builds; the hook below unsets it for mbx. The cache
