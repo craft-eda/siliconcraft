@@ -912,7 +912,7 @@ mod tests {
     fn annotate_ok(src: &str) -> (Db, DefSummary, Vec<Diagnostic>) {
         let mut db = netlist_db();
         let mut txn = db.begin();
-        let (s, d) = load(&parse(src), opts(), &mut txn).unwrap_or_else(|d| panic!("{d:#?}"));
+        let (s, d) = load(&mut parse(src), opts(), &mut txn).unwrap_or_else(|d| panic!("{d:#?}"));
         let _ = txn.commit("def");
         (db, s, d)
     }
@@ -920,7 +920,7 @@ mod tests {
     fn annotate_with(db: &mut Db, src: &str, o: LoadOptions) -> Loaded {
         let before = db.snapshot().design;
         let mut txn = db.begin();
-        let r = load(&parse(src), o, &mut txn);
+        let r = load(&mut parse(src), o, &mut txn);
         if r.is_err() {
             assert!(txn.design().content_eq(&before), "design changed: {r:#?}");
         } else {
@@ -1877,7 +1877,7 @@ mod tests {
         );
         // The database refuses in the middle of the changes, so the caller drops the transaction.
         let mut txn = db.begin();
-        let e = load(&parse(&src), opts(), &mut txn).err().unwrap();
+        let e = load(&mut parse(&src), opts(), &mut txn).err().unwrap();
         drop(txn);
         assert_eq!(codes(&e), ["DB0228"]);
         assert!(e[0].message.contains("`h/tap1`") && e[0].message.contains("scope `h`"));

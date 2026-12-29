@@ -184,7 +184,7 @@ fn build_db(libs: &LibSet, def: &str, sdc: &str) -> Result<Db> {
     let mut t = db.begin();
     t.set_libs(libs.clone())
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
-    let parsed = sc_def::read(def.as_bytes(), "stage.def").map_err(|d| {
+    let mut parsed = sc_def::read(def.as_bytes(), "stage.def").map_err(|d| {
         anyhow::anyhow!(
             "the DEF does not read: {}",
             d.iter()
@@ -194,7 +194,7 @@ fn build_db(libs: &LibSet, def: &str, sdc: &str) -> Result<Db> {
                 .join("; ")
         )
     })?;
-    sc_io::def::load(&parsed.0, sc_io::def::LoadOptions::default(), &mut t).map_err(|d| {
+    sc_io::def::load(&mut parsed.0, sc_io::def::LoadOptions::default(), &mut t).map_err(|d| {
         anyhow::anyhow!(
             "the DEF does not load: {}",
             d.iter()

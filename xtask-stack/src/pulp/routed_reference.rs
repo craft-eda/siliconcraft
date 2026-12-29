@@ -104,7 +104,7 @@ mod tests {
         assert_eq!(summary.insts, INSTS, "instances of the netlist");
 
         let text = std::fs::read(dir.join("routed.def")).unwrap();
-        let (parsed, rd) = sc_def::read(&text, "routed.def").unwrap();
+        let (mut parsed, rd) = sc_def::read(&text, "routed.def").unwrap();
         assert!(
             rd.iter()
                 .all(|d| d.severity() != sc_api::diag::Severity::Error),
@@ -119,7 +119,7 @@ mod tests {
             .count();
         let mut t = db.begin();
         let (_, dd) = def::load(
-            &parsed,
+            &mut parsed,
             LoadOptions {
                 require_placed: true,
                 file_nets_win: false,
