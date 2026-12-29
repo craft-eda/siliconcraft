@@ -29,7 +29,7 @@ use crate::def::annotate::Annotation;
 use crate::def::load_route::Wiring;
 use crate::def::model::{
     Def, DefBlockageKind, DefDir, DefOrient, DefRegionKind, DefTrackDir, NameBit, NetConn, NetUse,
-    Placement, Pt,
+    Pin, Placement, Pt,
 };
 use crate::def::use_record::{DEF_USE, DefUse, UseClass};
 use crate::folds::Folds;
@@ -121,6 +121,33 @@ pub(super) type FileKey<'d> = (&'d str, Option<i32>);
 
 pub(super) fn file_key(n: &NameBit) -> FileKey<'_> {
     (&n.name, n.bit)
+}
+
+/// The order in which a build adds the ports of the `PINS` items: file order, with the bits of a
+/// bus together at the place of its first item. DEF declares no range for a bus, and a file may
+/// list its bits in any order (`p[0]`, `p[10]`, `p[1]`). Bits that do not step by one in file
+/// order come from the highest to the lowest, so the rows of the port are those of one range.
+fn port_order(pins: &[Pin]) -> Vec<usize> {
+    let mut group_of: HashMap<&str, usize> = HashMap::new();
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for (i, p) in pins.iter().enumerate() {
+        let g = *group_of.entry(&p.name.value.name).or_insert(groups.len());
+        match groups.get_mut(g) {
+            Some(group) => group.push(i),
+            None => groups.push(vec![i]),
+        }
+    }
+    let bit = |i: usize| pins[i].name.value.bit.map(i64::from);
+    for g in &mut groups {
+        let by = |step: i64| {
+            g.windows(2)
+                .all(|w| matches!((bit(w[0]), bit(w[1])), (Some(a), Some(b)) if b - a == step))
+        };
+        if !by(1) && !by(-1) {
+            g.sort_by_key(|&i| std::cmp::Reverse(bit(i)));
+        }
+    }
+    groups.concat()
 }
 
 /// The cell in [`Plan::comps`] of a component whose master is not a library cell, or that is
@@ -451,7 +478,11 @@ impl<'a> Loader<'a> {
                 }
                 keep!(self.at(port.place, "PINS", p.name.span, false));
             }
-            plan.touch_net(&p.net.value);
+        }
+        // The nets of the pins come first, in the order of the ports: a file that is written from
+        // the design lists its pins so, and reads back to the same net IDs.
+        for i in port_order(&def.pins) {
+            plan.touch_net(&def.pins[i].net.value);
         }
         if let (Some(nl), Some(a)) = (netlist, ann.as_mut()) {
             keep!(self.annotate_pins(nl, a));
@@ -982,7 +1013,8 @@ impl Loader<'_> {
             }
         }
         let mut ports: Vec<(PortId, NetKey)> = Vec::new();
-        for p in &def.pins {
+        for i in port_order(&def.pins) {
+            let p = &def.pins[i];
             let dir = match p.dir {
                 Some(DefDir::Input) => PortDir::Input,
                 Some(DefDir::Output) => PortDir::Output,
@@ -1552,6 +1584,39 @@ pub(in crate::def) mod tests {
     }
 
     pub(in crate::def) const NETLIST: &str = "COMPONENTS 2 ;\n - u1 BUF + PLACED ( 1000 2000 ) FS ;\n - u2 INV + UNPLACED ;\nEND COMPONENTS\nPINS 2 ;\n - a + NET n1 + DIRECTION INPUT + LAYER M2 ( -50 0 ) ( 50 100 ) + PLACED ( 500 0 ) N ;\n - y + NET n2 + DIRECTION OUTPUT ;\nEND PINS\nNETS 3 ;\n - n1 ( PIN a ) ( u1 A ) ;\n - n2 ( u1 Y ) ( u2 A ) ( PIN y ) ;\n - n3 ( u2 Y ) ;\nEND NETS\n";
+
+    #[test]
+    fn the_bits_of_a_bus_port_are_rows_of_one_range() {
+        let pin = |n: &str| format!(" - {n} + NET {n} + DIRECTION INPUT ;\n");
+        let read = |names: &[&str]| {
+            let pins: String = names.iter().map(|n| pin(n)).collect();
+            let n = names.len();
+            let (db, _, _) = load_ok(&body(&format!("PINS {n} ;\n{pins}END PINS\n")));
+            let d = db.snapshot().design;
+            let ports: Vec<String> = (0..d.ports.len())
+                .map(|i| {
+                    let p = PortId::new(i);
+                    let net = d.ports.net_of(p).unwrap();
+                    // Each port keeps the net of its own item.
+                    assert_eq!(d.net_name(net), db.name(*d.ports.name.get(i)));
+                    assert_eq!(d.nets.bit_of(net), d.ports.bit_of(p));
+                    match d.ports.bit_of(p) {
+                        Some(b) => format!("{}[{b}]", d.net_name(net)),
+                        None => d.net_name(net).into_owned(),
+                    }
+                })
+                .collect();
+            let text = crate::verilog::write(&d).unwrap_or_else(|e| panic!("{e:#?}"));
+            (ports, text)
+        };
+        let (ports, text) = read(&["p[0]", "p[2]", "q", "p[1]"]);
+        assert_eq!(ports, ["p[2]", "p[1]", "p[0]", "q"]);
+        assert!(text.contains("input [2:0] p;"), "{text}");
+        // A bus that is in order already keeps its direction.
+        let (ports, text) = read(&["q", "p[0]", "p[1]", "p[2]"]);
+        assert_eq!(ports, ["q", "p[0]", "p[1]", "p[2]"]);
+        assert!(text.contains("input [0:2] p;"), "{text}");
+    }
 
     #[test]
     fn build_mode_creates_netlist() {
