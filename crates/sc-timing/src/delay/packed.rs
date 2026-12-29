@@ -645,7 +645,7 @@ impl PackedLib {
             let Ok(raw) = u32::try_from(i) else {
                 break;
             };
-            let Some(largest) = sizes.larger(LibCellId::new(raw)).last() else {
+            let Some(largest) = sizes.largest(LibCellId::new(raw), |_| true) else {
                 continue;
             };
             let m = libs.master(largest);

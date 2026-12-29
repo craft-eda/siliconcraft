@@ -117,6 +117,14 @@ impl Sizes {
             .map(|&(_, c)| c)
     }
 
+    /// The largest cell that can stand for `cell`, has a strictly larger area and that `keep`
+    /// holds for: the last of [`Sizes::larger`] in (area, ID) order. `None` when `cell` has no
+    /// such cell. The root of the ideal buffer tree of the timer's gain mode and the reach of a
+    /// family in the cover model are this cell.
+    pub fn largest(&self, cell: LibCellId, keep: impl Fn(LibCellId) -> bool) -> Option<LibCellId> {
+        self.larger(cell).filter(|c| keep(*c)).last()
+    }
+
     /// The cells that can stand for `cell` and have a strictly smaller area, the nearest in
     /// size first: descending (area, ID).
     pub fn smaller(&self, cell: LibCellId) -> impl Iterator<Item = LibCellId> + '_ {
