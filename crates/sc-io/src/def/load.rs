@@ -1,8 +1,11 @@
 //! Loads a DEF model into the design database.
 //!
-//! All checks run on the model and the library set before the first database call, so a
-//! failed load leaves the transaction untouched. The only errors that can still come from
-//! the database are mapped to diagnostics with the span of the item.
+//! The checks of the netlist, the floorplan, the via definitions and the gcell grid run on the
+//! model and the library set before the first database call. The wiring of each net is checked
+//! just before its rows are added, so no plan of all the routing is held; a failed check of the
+//! wiring fails the read with the diagnostics of all the wiring, in file order, and leaves the
+//! transaction part-filled. The only errors that can still come from the database are mapped to
+//! diagnostics with the span of the item.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -812,14 +815,15 @@ impl<'d> Plan<'d> {
 /// annotate mode a wrong `DESIGN` name or a netlist that is not flat stops the checks that
 /// need the netlist (components, pins, nets); the checks of the file itself still run.
 ///
-/// The wiring of the nets is moved out of `def` and the wiring of each net is freed once it is
-/// read, since on a large file it is most of the model; the rest of `def` stays as it was.
+/// The wiring of the nets is moved out of `def` and freed after the read; the rest of `def`
+/// stays as it was.
 ///
 /// # Errors
 ///
-/// The diagnostics of every check that failed, in file order within each check. A check
-/// failure leaves the transaction untouched. A database error during the build (a bug in the
-/// checks, mapped to a diagnostic with the span of the item) may leave a half-built
+/// The diagnostics of every check that failed, in file order within each check. A failed
+/// check of the netlist, the floorplan, the via definitions or the gcell grid leaves the
+/// transaction untouched; a failed check of the wiring, or a database error (a bug in the
+/// checks, mapped to a diagnostic with the span of the item), may leave a half-built
 /// transaction, so the caller must drop the transaction on any error.
 #[allow(
     clippy::needless_pass_by_value,
@@ -904,7 +908,8 @@ fn load_with(
         }
     }
     let future = Loader::future_nets(netlist);
-    let Ok(route) = l.check_routes(wiring, &plan, &|k| future.contains(k), annotating) else {
+    let has_net = |k: &NetKey| future.contains(k);
+    let Ok(defs) = l.route_defs(&wiring, &has_net, annotating) else {
         return Err(l.diags);
     };
     if !annotating {
@@ -915,7 +920,10 @@ fn load_with(
     } else {
         l.build(&plan, txn)
     };
-    let built = built.and_then(|summary| l.add_routes(&route, &plan, txn).map(|()| summary));
+    let built = built.and_then(|summary| {
+        l.add_routes(&wiring, &plan, &has_net, annotating, defs, txn)
+            .map(|()| summary)
+    });
     let built = built.and_then(|summary| l.store_uses(txn).map(|()| summary));
     match built {
         Ok(summary) => {
