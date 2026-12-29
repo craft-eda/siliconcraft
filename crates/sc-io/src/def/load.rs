@@ -123,6 +123,10 @@ pub(super) fn file_key(n: &NameBit) -> FileKey<'_> {
     (&n.name, n.bit)
 }
 
+/// The cell in [`Plan::comps`] of a component whose master is not a library cell, or that is
+/// declared a second time: the read fails, and nothing builds it.
+const NO_CELL: LibCellId = LibCellId::new(u32::MAX);
+
 /// The components by name, the first of each name. A large file has many millions, and each
 /// connection of the nets looks its component up: the hash is a fast one.
 pub(super) type CompIx<'d> = hashbrown::HashMap<&'d str, usize>;
@@ -390,7 +394,7 @@ impl<'a> Loader<'a> {
                 );
                 bad = true;
                 // Keep `comps` in step with the components; the first of the name is used.
-                plan.comps.push((LibCellId::new(0), npins));
+                plan.comps.push((NO_CELL, npins));
                 continue;
             }
             comp_ix.insert(&c.name.value, i);
@@ -415,7 +419,7 @@ impl<'a> Loader<'a> {
                     ),
                 );
                 bad = true;
-                plan.comps.push((LibCellId::new(0), npins));
+                plan.comps.push((NO_CELL, npins));
             }
         }
         plan.pin_net = vec![None; npins];
@@ -630,7 +634,8 @@ impl<'a> Loader<'a> {
                     );
                 };
                 let (cell, base) = plan.comps[ci];
-                if self.libs.cell(&self.def.components[ci].master.value) != Some(cell) {
+                // The master is not a library cell: that is reported already.
+                if cell == NO_CELL {
                     return Err(Bail);
                 }
                 let master = self.libs.master(cell);
