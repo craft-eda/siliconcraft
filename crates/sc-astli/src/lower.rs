@@ -115,7 +115,14 @@ pub(crate) fn lower(
         return Err(Failure::Cells(errors));
     }
     for some in order.chunks(sc_kernel::pool::threads()) {
-        let lowered: Vec<Module> = some.par_iter().map(|id| modules.lower(*id)).collect();
+        let lowered: Vec<Module> = some
+            .par_iter()
+            .map(|id| {
+                let mut md = modules.lower(*id);
+                modules.settle_resets(&mut md);
+                md
+            })
+            .collect();
         for md in &lowered {
             let interface = module::build(&mut build, md, &names[&md.id])?;
             build.interfaces.insert(md.id, interface);

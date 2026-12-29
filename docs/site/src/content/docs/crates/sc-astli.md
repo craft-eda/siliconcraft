@@ -67,7 +67,7 @@ An instantiated module with an output and nothing in it is an error (`RTL0278`).
 
 - `inout` ports, tri-state drivers and a net with two drivers
 - an instance of a module that is neither declared nor a library cell
-- an asynchronous reset to a value that is no constant
+- an asynchronous reset to a value that is no constant. An input of the module is one when every instance in the design gives it the same constant.
 - names that reach into another module, and streaming concatenations as targets
 - a variable of a block that is read before it is written
 - VHDL
