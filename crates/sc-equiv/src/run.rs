@@ -2094,7 +2094,8 @@ const FEW_BITS: usize = 4;
 const MISSES: u32 = 2;
 
 /// The trace of a run of the step on the miter `m`: the inputs by name and place among those of one
-/// name, the registers by their bits. What the miter has beside them is 0.
+/// name, the free values of the implementation by their order, the registers by their bits. What the
+/// miter has beside them is 0.
 pub(crate) fn miter_trace(m: &Miter, t: &Trail) -> Trace {
     let mut times: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
     let at: std::collections::BTreeMap<(&str, usize), usize> = t
@@ -2103,11 +2104,18 @@ pub(crate) fn miter_trace(m: &Miter, t: &Trail) -> Trace {
         .zip(0..)
         .map(|((n, k), i)| ((n.as_str(), *k), i))
         .collect();
+    let frees: std::collections::BTreeMap<u32, usize> =
+        m.impl_frees.iter().map(|l| l.var()).zip(0..).collect();
+    // Both encodings make the free values of one implementation, so another number is no match.
+    let same = frees.len() == t.free.len();
     let mut from: Vec<Option<usize>> = Vec::with_capacity(m.model.num_inputs());
     let mut input_of = std::collections::BTreeMap::new();
     for (i, (name, v)) in m.model.inputs().enumerate() {
         let k = times.entry(name).or_default();
-        from.push(at.get(&(name, *k)).copied());
+        from.push(match frees.get(&v) {
+            Some(at) => t.free.get(*at).filter(|_| same).copied(),
+            None => at.get(&(name, *k)).copied(),
+        });
         *k += 1;
         input_of.insert(v, i);
     }
@@ -2785,6 +2793,7 @@ mod tests {
             reg_bits,
             start_inputs: std::collections::BTreeMap::new(),
             gold_frees: vec![],
+            impl_frees: vec![],
             gold_reg_origins: vec![],
             held: sc_equiv_model::miter::Held::default(),
             reset_inputs: vec![],

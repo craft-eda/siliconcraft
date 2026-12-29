@@ -147,6 +147,10 @@ pub(crate) struct Trail {
     pub(crate) levels: Vec<(String, bool)>,
     /// The inputs: the name, and how many inputs before it have the same one.
     pub(crate) inputs: Vec<(String, usize)>,
+    /// Which of them are the free values of the netlist or the Word IR, in the order of
+    /// [`sc_equiv_model::step::Step::free`]. Their names count all inputs in front of them, so
+    /// another encoding has them under other names.
+    pub(crate) free: Vec<usize>,
     /// The values of the inputs in each step.
     pub(crate) steps: Rows,
     /// The compared bits that differ in the last step, by position in
@@ -198,6 +202,8 @@ struct Search<'a> {
     /// By variable: the position plus one in the register bits of the netlist.
     imp: Vec<u32>,
     inputs: Vec<(String, usize)>,
+    /// The positions of the free values of the implementation, in the order of the step.
+    free: Vec<usize>,
     /// The position and the active level of each reset.
     resets: Vec<(usize, bool)>,
     edges: Edges,
@@ -354,6 +360,7 @@ impl<'a> Search<'a> {
         }
         let (input, inputs) = inputs_of(step);
         let at = |l: Lit| (input[l.var() as usize] as usize).checked_sub(1);
+        let free = step.free.iter().filter_map(|l| at(*l)).collect();
         let resets = step.resets.iter();
         let resets: Vec<(usize, bool)> = resets.filter_map(|r| Some((at(r.2)?, r.1))).collect();
         let edges = Edges::new(
@@ -397,6 +404,7 @@ impl<'a> Search<'a> {
             program,
             imp,
             inputs,
+            free,
             resets,
             edges,
             kept,
@@ -1255,6 +1263,7 @@ impl<'a> Search<'a> {
                 .zip(path.levels.iter().copied())
                 .collect(),
             inputs: self.inputs.clone(),
+            free: self.free.clone(),
             steps: path.steps.clone(),
         }
     }

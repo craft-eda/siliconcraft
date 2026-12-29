@@ -567,6 +567,37 @@ fn a_register_that_loads_an_x_may_hold_any_value() {
     assert!(accepted(d.path()));
 }
 
+/// An input variable of a two-state type that nothing is connected to is 0 (IEEE 1800-2023
+/// 23.3.3.2, Table 6-7), and the Word IR has a free value there. The run that shows it needs the free
+/// value of the implementation, which has another name in the miter than in the check of one step:
+/// gold has undefined bits of its own in front of it.
+#[test]
+fn a_free_value_of_the_implementation_where_gold_is_defined_is_different() {
+    let text = "sc.word 1\nmodule \"undriven_var_port\" {\n  %0 = undef : i2\n  \
+                %1 = undef : i2\n  %2 = undef : i2\n  %3 = undef : i2\n  output \"yb\" %0\n  \
+                output \"yv\" %1\n  output \"yl\" %2\n  output \"yn\" %3\n}\n";
+    let d = tempfile::tempdir().unwrap();
+    let r = run_frontend(
+        &job(d.path(), "undriven_var_port", text),
+        &no_runner(),
+        &meter(),
+    );
+    assert_eq!(r.verdict.counts().internal_errors, 0);
+    let of = |name: &str| {
+        let bit = r.verdict.bits().iter().find(|b| b.bit == name);
+        bit.unwrap_or_else(|| panic!("no bit {name}")).status
+    };
+    assert_eq!(
+        [of("yv[0]"), of("yv[1]")],
+        [BitStatus::Different; 2],
+        "{:?}",
+        r.diagnostics
+    );
+    for name in ["yb[0]", "yb[1]", "yl[0]", "yl[1]", "yn[0]", "yn[1]"] {
+        assert_eq!(of(name), BitStatus::Vacuous, "{name}");
+    }
+}
+
 /// Rule "paired start": the same register pairs with the gold register by name, so the gold
 /// start is the impl start and the run proves `equivalent`.
 #[test]

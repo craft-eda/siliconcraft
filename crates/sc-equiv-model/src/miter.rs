@@ -296,6 +296,9 @@ pub struct Miter {
     /// node). They stand for any value gold may take, so the gold start check of a trace leaves
     /// them free. The RTL mapping makes no such node today.
     pub gold_frees: Vec<Lit>,
+    /// The free values that the encoding of impl makes, in its order. It is the order of
+    /// `crate::step::Step::free` for the same impl; the names differ, because they count all inputs.
+    pub impl_frees: Vec<Lit>,
     /// The module and the index in its `Module::regs` of each register of the flattened gold
     /// design, in the register order of `reg_bits`: where a fact of the mapping
     /// (`crate::facts`) lands in each instance.
@@ -1363,6 +1366,7 @@ pub fn build(
 ) -> Result<Miter, Vec<Diagnostic>> {
     let mut sides = sides(gold, imp, spec, *rules, None)?;
     let names = sides.names();
+    let impl_inputs = sides.inputs_of_impl();
     let outputs = sides.outputs(gold, imp)?;
     let mut b = std::mem::take(&mut sides.b);
     let first = sides.first;
@@ -1402,6 +1406,12 @@ pub fn build(
         .filter(|(k, (name, _))| sides.gold_inputs.contains(k) && name.starts_with("free"))
         .map(|(_, (_, var))| Lit::new(var, false))
         .collect();
+    let starts: BTreeSet<u32> = sides.start_inputs.values().map(|l| l.var()).collect();
+    let impl_frees = { model.inputs().skip(impl_inputs.start) }
+        .take(impl_inputs.len())
+        .filter(|(_, var)| !starts.contains(var))
+        .map(|(_, var)| Lit::new(var, false))
+        .collect();
     let cover = cover.finish().map_err(|e| internal(&e))?;
     if !sides.free_impl.is_empty() {
         sides.check_free_impl(&read_by_bads(&model))?;
@@ -1418,6 +1428,7 @@ pub fn build(
         reg_bits,
         start_inputs: sides.start_inputs,
         gold_frees,
+        impl_frees,
         gold_reg_origins: sides.gold_reg_origins,
         held,
         reset_inputs: sides
