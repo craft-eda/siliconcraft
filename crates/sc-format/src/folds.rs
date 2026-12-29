@@ -46,6 +46,26 @@ impl Folds {
             });
     }
 
+    /// Adds the occurrences of `other`, folded from other text: counts add up, and the first
+    /// occurrence is the one with the earlier span.
+    pub fn absorb(&mut self, other: Folds) {
+        for (key, f) in other.rows {
+            match self.rows.entry(key) {
+                std::collections::btree_map::Entry::Vacant(v) => {
+                    v.insert(f);
+                }
+                std::collections::btree_map::Entry::Occupied(mut o) => {
+                    let o = o.get_mut();
+                    let count = o.count + f.count;
+                    if (f.first.start, f.first.end) < (o.first.start, o.first.end) {
+                        *o = f;
+                    }
+                    o.count = count;
+                }
+            }
+        }
+    }
+
     /// Emits one diagnostic per distinct `(code, context, name)`, ordered by first span.
     #[must_use]
     pub fn finish(self, file: &str) -> Vec<Diagnostic> {

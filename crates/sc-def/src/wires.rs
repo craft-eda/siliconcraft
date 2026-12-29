@@ -47,6 +47,22 @@ impl WireNames {
     pub fn into_list(self) -> Vec<Name> {
         self.list
     }
+
+    /// The names by number.
+    pub(crate) fn list(&self) -> &[Name] {
+        &self.list
+    }
+
+    /// The names as one reader numbers them when it reads the first `k` names of these, then
+    /// the names of `section`, then the rest of these. `None` when there are fewer than `k`.
+    pub(crate) fn merged(&self, k: usize, section: &WireNames) -> Option<WireNames> {
+        let (before, after) = (self.list.get(..k)?, self.list.get(k..)?);
+        let mut m = WireNames::default();
+        for n in before.iter().chain(&section.list).chain(after) {
+            m.number(n);
+        }
+        Some(m)
+    }
 }
 
 /// The wiring of one net, in file order. [`Wires::iter`] gives the wires with the names of
@@ -356,6 +372,18 @@ impl Wires {
             b.push(w, names);
         }
         b.finish()
+    }
+
+    /// The same wires with the names numbered in `names`; `old` are the names they were
+    /// numbered in. `None` for bytes that are not wires.
+    pub(crate) fn renumbered(&self, old: &[Name], names: &mut WireNames) -> Option<Wires> {
+        let mut b = WiresBuilder::new();
+        let mut n = 0_usize;
+        for w in self.iter(old) {
+            b.push(&w, names);
+            n += 1;
+        }
+        (n == self.len()).then(|| b.finish())
     }
 
     /// The number of wires.

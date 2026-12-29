@@ -5676,6 +5676,7 @@ name = "sc-def"
 version = "0.0.0"
 dependencies = [
  "hashbrown 0.17.1",
+ "memchr",
  "proptest",
  "sc-api",
  "sc-core",
