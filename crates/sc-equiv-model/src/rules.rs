@@ -154,6 +154,9 @@ pub enum Mutation {
     MergesAnyConstant,
     /// A choice whose arms are one constant with an x is that constant also where it reaches a label.
     FoldIgnoresLabelX,
+    /// The loop check and the plan of the copies leave the control of a choice out, also where its arms
+    /// differ.
+    LoopIgnoresControl,
 }
 
 /// The rule set the blasters apply.

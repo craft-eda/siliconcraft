@@ -8,6 +8,7 @@
 pub mod arith;
 pub mod fuse;
 pub mod logic;
+pub mod loops;
 pub mod rails;
 pub mod seq;
 pub mod step;

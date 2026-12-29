@@ -23,7 +23,7 @@ compile_error!("tests/it/mutations.rs needs the feature mutation-controls");
 
 use crate::rules;
 
-use rules::{arith, fuse, logic, rails, seq, step};
+use rules::{arith, fuse, logic, loops, rails, seq, step};
 use sc_equiv_model::rules::{Mutation, Rules};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -448,7 +448,17 @@ fn all_checks() -> Vec<Check> {
             step::check_fills_against_none,
         ),
     ];
-    [logic, seq, arith, fuse, rails].concat()
+    let loops: &[Check] = &[
+        (
+            "loops::check_a_bit_that_an_arm_changes_is_a_loop",
+            loops::check_a_bit_that_an_arm_changes_is_a_loop,
+        ),
+        (
+            "loops::check_a_model_without_a_loop_has_one_value",
+            loops::check_a_model_without_a_loop_has_one_value,
+        ),
+    ];
+    [logic, seq, arith, fuse, rails, loops].concat()
 }
 
 /// Where a mutation is checked.
@@ -496,6 +506,7 @@ fn place(m: Mutation) -> Place {
         | Mutation::FuseNarrowsTooFar
         | Mutation::FoldsAnyArms
         | Mutation::FoldIgnoresLabelX
+        | Mutation::LoopIgnoresControl
         | Mutation::LabelXzTaintDropped => Place::Model,
         Mutation::UniqueViolationKeepsOld
         | Mutation::JumpOnXNotTaken
@@ -531,6 +542,10 @@ fn place(m: Mutation) -> Place {
 /// Model-level mutations, each with the check that must fail under it (one of possibly several
 /// that fail).
 const MODEL_LEVEL: &[(Mutation, &str)] = &[
+    (
+        Mutation::LoopIgnoresControl,
+        "loops::check_a_model_without_a_loop_has_one_value",
+    ),
     (Mutation::FuseDropsBorrow, "fuse::check_fused_sums_values"),
     (
         Mutation::FoldsAnyArms,
@@ -788,6 +803,7 @@ macro_rules! model_mutation_tests {
 }
 
 model_mutation_tests! {
+    model_mutation_loop_ignores_control_is_caught => Mutation::LoopIgnoresControl,
     model_mutation_if_on_x_takes_else_is_caught => Mutation::IfOnXTakesElse,
     model_mutation_case_on_x_no_match_is_caught => Mutation::CaseOnXNoMatch,
     model_mutation_cond_on_x_takes_false_is_caught => Mutation::CondOnXTakesFalse,
@@ -900,7 +916,7 @@ fn every_mutation_is_in_exactly_one_list() {
         .map(|(m, _)| format!("{m:?}"))
         .collect();
     let declared = declared_variants();
-    assert_eq!(declared.len(), 63, "the variants read: {declared:?}");
+    assert_eq!(declared.len(), 64, "the variants read: {declared:?}");
     for v in &declared {
         let n = model.iter().chain(&mapping).filter(|x| *x == v).count();
         assert_eq!(n, 1, "{v} is in {n} lists");

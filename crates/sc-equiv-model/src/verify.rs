@@ -24,6 +24,7 @@ use crate::codes::{
 use crate::ir::{
     Bit4, Dir, Inst, InstTarget, Model, Module, ModuleId, Node, Op, SelectForm, SigId,
 };
+use crate::rules::Rules;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum UseKind {
@@ -783,6 +784,24 @@ impl Default for Limits {
     }
 }
 
+/// The bounds and the rules of one loop check.
+#[derive(Clone, Copy)]
+struct Setup {
+    limits: Limits,
+    rules: Rules,
+}
+
+/// Whether the seeded fault that leaves the control of every choice out of the loop check is on.
+#[cfg(feature = "mutation-controls")]
+fn control_ignored(rules: Rules) -> bool {
+    rules.mutation() == Some(crate::rules::Mutation::LoopIgnoresControl)
+}
+
+#[cfg(not(feature = "mutation-controls"))]
+fn control_ignored(_rules: Rules) -> bool {
+    false
+}
+
 /// What the bit-level loop check did, for tests that count work instead of time.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub struct Work {
@@ -1048,6 +1067,201 @@ struct Class {
     outs: Vec<(u32, u32)>,
 }
 
+/// Where a bit comes from through wiring and choices of one value (see [`Origins`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Origin {
+    /// A constant 0 or 1.
+    Const(bool),
+    /// A bit of a signal.
+    Bit(SigId, u32),
+}
+
+/// Follows a bit through nodes that pass it on: wiring (concatenation, replication, slice and
+/// extension) and a choice whose arms all have one origin for the bit. IEEE 1800-2023 11.4.11 merges
+/// the arms bit by bit under an x condition, and Table 11-20 gives a 0 for two 0, a 1 for two 1 and
+/// an x for every other pair, so a bit merged with itself is itself, x included. A z of a constant is
+/// an x in the model, and a net with a three-state driver may not be the data of a choice (`EQV0311`).
+///
+/// Cost: one entry for each bit of a choice that is reached, and its wiring once for each reader.
+struct Origins<'a> {
+    module: &'a Module,
+    /// The node that drives a signal, filled on the first use.
+    def: Vec<u32>,
+    /// The origin of the bits of choices; a bit that is not decided yet is its own origin.
+    memo: HashMap<(SigId, u32), Origin>,
+}
+
+/// The values that a choice chooses between: the data of a conditional, the values and the default
+/// of a select. Empty for every other op.
+fn arms_of(n: &Node) -> Vec<SigId> {
+    match n.op {
+        Op::Mux { .. } if n.args.len() == 3 => n.args[1..].to_vec(),
+        Op::Select { .. } if n.args.len() >= 4 && n.args.len().is_multiple_of(2) => {
+            let values = n.args[..n.args.len() - 1].iter().skip(2).step_by(2);
+            values.chain(n.args.last()).copied().collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+impl<'a> Origins<'a> {
+    fn new(module: &'a Module) -> Origins<'a> {
+        Origins {
+            module,
+            def: Vec::new(),
+            memo: HashMap::new(),
+        }
+    }
+
+    fn width(&self, s: SigId) -> u32 {
+        self.module.sigs[s.index()].width
+    }
+
+    fn driver(&mut self, s: SigId) -> Option<&'a Node> {
+        if self.def.is_empty() {
+            self.def = vec![NONE; self.module.sigs.len()];
+            for (i, n) in self.module.nodes.iter().enumerate() {
+                self.def[n.out.index()] = index_u32(i);
+            }
+        }
+        self.module.nodes.get(self.def[s.index()] as usize)
+    }
+
+    /// The bit that bit `at` of `sig` is a copy of by one node of wiring.
+    fn before(&mut self, sig: SigId, at: u32) -> Option<(SigId, u32)> {
+        let node = self.driver(sig)?;
+        let first = *node.args.first()?;
+        match node.op {
+            Op::Concat => {
+                let mut pos = at;
+                for part in node.args.iter().rev() {
+                    let width = self.width(*part);
+                    if pos < width {
+                        return Some((*part, pos));
+                    }
+                    pos -= width;
+                }
+                None
+            }
+            Op::Repl(_) => Some((first, at % self.width(first).max(1))),
+            Op::Slice { lo, .. } => Some((first, at.checked_add(lo)?)),
+            Op::Ext { signed, .. } if at >= self.width(first) => {
+                signed.then(|| (first, self.width(first).saturating_sub(1)))
+            }
+            Op::Ext { .. } => Some((first, at)),
+            _ => None,
+        }
+        .filter(|(from, bit)| *bit < self.width(*from))
+    }
+
+    /// Follows wiring only. Wiring in a ring stops at a bit of the ring.
+    fn wired(&mut self, s: SigId, j: u32) -> Origin {
+        let mut at = (s, j);
+        // Brent: `mark` moves to the current bit after 1, 2, 4, ... steps.
+        let (mut mark, mut steps, mut limit) = (at, 0u32, 1u32);
+        while let Some(next) = self.before(at.0, at.1) {
+            at = next;
+            if at == mark {
+                break;
+            }
+            steps += 1;
+            if steps == limit {
+                (mark, steps, limit) = (at, 0, limit.saturating_mul(2));
+            }
+        }
+        if let Some(n) = self.driver(at.0) {
+            match (&n.op, n.args.first()) {
+                (Op::Const(b), _) => match b.bits().get(at.1 as usize) {
+                    Some(Bit4::Zero) => return Origin::Const(false),
+                    Some(Bit4::One) => return Origin::Const(true),
+                    _ => {}
+                },
+                // The bits above a zero extension.
+                (Op::Ext { signed: false, .. }, Some(a)) if at.1 >= self.width(*a) => {
+                    return Origin::Const(false);
+                }
+                _ => {}
+            }
+        }
+        Origin::Bit(at.0, at.1)
+    }
+
+    /// The origin of a bit. A choice on the path that is not decided yet is taken as an origin of its
+    /// own: that is true of it, and a path that leads back to it is a loop of data, whose edges stay.
+    fn of(&mut self, s: SigId, j: u32) -> Origin {
+        let first = self.wired(s, j);
+        let mut path: Vec<Frame> = Vec::new();
+        self.enter(first, &mut path);
+        while let Some(top) = path.last_mut() {
+            let key = (top.sig, top.bit);
+            let Some(&arm) = top.arms.get(top.next) else {
+                if let Some(o) = top.one {
+                    self.memo.insert(key, o);
+                }
+                path.pop();
+                continue;
+            };
+            let below = self.wired(arm, key.1);
+            if self.enter(below, &mut path) {
+                continue;
+            }
+            let o = self.settled(below);
+            if let Some(top) = path.last_mut() {
+                if top.one.is_some_and(|x| x != o) {
+                    path.pop();
+                } else {
+                    top.one = Some(o);
+                    top.next += 1;
+                }
+            }
+        }
+        self.settled(first)
+    }
+
+    fn settled(&self, o: Origin) -> Origin {
+        match o {
+            Origin::Bit(s, j) => self.memo.get(&(s, j)).copied().unwrap_or(o),
+            Origin::Const(_) => o,
+        }
+    }
+
+    /// Puts a choice that has not been seen on the path.
+    fn enter(&mut self, o: Origin, path: &mut Vec<Frame>) -> bool {
+        let Origin::Bit(sig, bit) = o else {
+            return false;
+        };
+        if self.memo.contains_key(&(sig, bit)) {
+            return false;
+        }
+        let Some(n) = self.driver(sig) else {
+            return false;
+        };
+        let arms = arms_of(n);
+        if arms.is_empty() || arms.iter().any(|a| self.width(*a) != self.width(sig)) {
+            return false;
+        }
+        self.memo.insert((sig, bit), o);
+        path.push(Frame {
+            sig,
+            bit,
+            arms,
+            next: 0,
+            one: None,
+        });
+        true
+    }
+}
+
+/// A bit of a choice whose arms [`Origins::of`] follows.
+struct Frame {
+    sig: SigId,
+    bit: u32,
+    arms: Vec<SigId>,
+    next: usize,
+    /// The origin of the arms before `next`.
+    one: Option<Origin>,
+}
+
 /// The bit graph of the signals of a module that a scope marks.
 struct Bits<'a> {
     module: &'a Module,
@@ -1070,10 +1284,14 @@ struct Bits<'a> {
     /// one x bit makes the whole result x), for the encoder's plan; the loop check keeps the
     /// carry chain of the value rail.
     x_rail: bool,
+    /// The origins of bits, for the choices of one value.
+    origins: Origins<'a>,
+    rules: Rules,
 }
 
 impl<'a> Bits<'a> {
-    fn new(module: &'a Module, scope: &[bool], limits: Limits) -> Bits<'a> {
+    fn new(module: &'a Module, scope: &[bool], setup: Setup) -> Bits<'a> {
+        let limits = setup.limits;
         let limit = limits.nodes;
         let mut base = vec![NONE; module.sigs.len()];
         let mut total = 0u64;
@@ -1116,6 +1334,8 @@ impl<'a> Bits<'a> {
             approx: BTreeMap::new(),
             consts,
             x_rail: false,
+            origins: Origins::new(module),
+            rules: setup.rules,
         }
     }
 
@@ -1178,19 +1398,20 @@ impl<'a> Bits<'a> {
     /// Every bit of `srcs` feeds every bit of `out`.
     fn all_to(&mut self, srcs: &[SigId], out: SigId) {
         let from: Vec<u32> = srcs.iter().flat_map(|s| self.span(*s)).collect();
-        let to = self.span(out);
-        self.fan(&from, to);
+        let to: Vec<u32> = self.span(out).collect();
+        self.fan(&from, &to);
     }
 
-    fn fan(&mut self, from: &[u32], to: std::ops::Range<u32>) {
+    /// Every node of `from` feeds every node of `to`.
+    fn fan(&mut self, from: &[u32], to: &[u32]) {
         let n = from.len();
-        let m = (to.end - to.start) as usize;
+        let m = to.len();
         if n == 0 || m == 0 {
             return;
         }
         if n == 1 || m == 1 {
             for &a in from {
-                for b in to.clone() {
+                for &b in to {
                     self.push(a, b);
                 }
             }
@@ -1202,7 +1423,7 @@ impl<'a> Bits<'a> {
             for &a in from {
                 self.push(a, hub);
             }
-            for b in to {
+            for &b in to {
                 self.push(hub, b);
             }
         }
@@ -1284,7 +1505,8 @@ impl<'a> Bits<'a> {
             return;
         }
         let from: Vec<u32> = self.span(amt).collect();
-        self.fan(&from, self.span(out));
+        let to: Vec<u32> = self.span(out).collect();
+        self.fan(&from, &to);
         let order: Vec<u32> = if matches!(op, Op::Shl) {
             (0..w).collect()
         } else {
@@ -1301,6 +1523,37 @@ impl<'a> Bits<'a> {
             self.edge(Some(p), self.bit(out, j));
             prev = Some(p);
         }
+    }
+
+    /// A conditional or a select: result bit `j` reads bit `j` of every value, and all of `control`
+    /// unless the values have one origin for the bit. The edges to the values stay in any case, so what
+    /// is left out is only a read that does not decide the bit (see [`Origins`]).
+    fn choice(&mut self, control: &[SigId], values: &[SigId], out: SigId) {
+        self.same(values, out);
+        let w = self.width(out);
+        let from: Vec<u32> = control.iter().flat_map(|s| self.span(*s)).collect();
+        let Some(base) = self.bit(out, 0).filter(|_| !from.is_empty()) else {
+            return;
+        };
+        let to: Vec<u32> = if values.iter().any(|a| self.width(*a) != w) {
+            (base..base + w).collect()
+        } else {
+            (0..w)
+                .filter(|j| !self.one_origin(values, *j))
+                .map(|j| base + j)
+                .collect()
+        };
+        self.fan(&from, &to);
+    }
+
+    /// Whether bit `j` of all `values` comes from one place.
+    fn one_origin(&mut self, values: &[SigId], j: u32) -> bool {
+        if control_ignored(self.rules) {
+            return true;
+        }
+        let mut all = values.iter().map(|v| self.origins.of(*v, j));
+        let first = all.next();
+        all.all(|o| Some(o) == first)
     }
 
     fn node(&mut self, n: &Node) {
@@ -1353,8 +1606,7 @@ impl<'a> Bits<'a> {
                 }
             }
             Op::Mux { .. } if args.len() == 3 => {
-                self.all_to(&args[..1], out);
-                self.same(&args[1..], out);
+                self.choice(&args[..1], &args[1..], out);
             }
             Op::Select { .. } if args.len() >= 4 && args.len().is_multiple_of(2) => {
                 let last = args.len() - 1;
@@ -1364,8 +1616,7 @@ impl<'a> Bits<'a> {
                     control.push(args[k]);
                     values.push(args[k + 1]);
                 }
-                self.all_to(&control, out);
-                self.same(&values, out);
+                self.choice(&control, &values, out);
             }
             Op::Tristate { en, d } => {
                 self.all_to(&[*en], out);
@@ -1500,10 +1751,10 @@ fn build_bits<'a>(
     scope: &[bool],
     insts: &[bool],
     summaries: &[Summary],
-    limits: Limits,
+    setup: Setup,
     work: &mut Work,
 ) -> Result<Bits<'a>, String> {
-    let mut b = Bits::new(module, scope, limits);
+    let mut b = Bits::new(module, scope, setup);
     for n in &module.nodes {
         if b.over {
             break;
@@ -1572,7 +1823,11 @@ pub(crate) struct Unroll {
     clippy::too_many_lines,
     reason = "one pass: word graph, bit graph, longest path, copies"
 )]
-pub(crate) fn unroll_plan(module: &Module, stuck: &[usize]) -> Result<Vec<Unroll>, String> {
+pub(crate) fn unroll_plan(
+    module: &Module,
+    stuck: &[usize],
+    rules: Rules,
+) -> Result<Vec<Unroll>, String> {
     let local: HashMap<SigId, u32> = stuck
         .iter()
         .enumerate()
@@ -1607,12 +1862,15 @@ pub(crate) fn unroll_plan(module: &Module, stuck: &[usize]) -> Result<Vec<Unroll
     }) {
         return Err("a three-state net in a cycle".to_owned());
     }
-    let limits = Limits::default();
+    let setup = Setup {
+        limits: Limits::default(),
+        rules,
+    };
     let mut scope = vec![false; module.sigs.len()];
     for &i in regions.iter().flatten() {
         scope[module.nodes[i].out.index()] = true;
     }
-    let mut b = Bits::new(module, &scope, limits);
+    let mut b = Bits::new(module, &scope, setup);
     b.x_rail = true;
     // The edges each node adds, as a range of `b.edges`.
     let mut ranges: Vec<(usize, usize, usize)> = Vec::new();
@@ -2076,11 +2334,12 @@ fn summarize(
     mi: usize,
     cone: &Cone,
     summaries: &[Summary],
-    limits: Limits,
+    setup: Setup,
     work: &mut Work,
 ) -> Summary {
     let module = &m.modules[mi];
-    let b = match build_bits(m, module, &cone.sigs, &cone.insts, summaries, limits, work) {
+    let limits = setup.limits;
+    let b = match build_bits(m, module, &cone.sigs, &cone.insts, summaries, setup, work) {
         Ok(b) => b,
         Err(why) => return Summary::Overflow(why),
     };
@@ -2234,7 +2493,7 @@ fn check_loops(
     module: &Module,
     plan: &LoopPlan,
     summaries: &[Summary],
-    limits: Limits,
+    setup: Setup,
     work: &mut Work,
     diags: &mut Vec<Diagnostic>,
 ) {
@@ -2251,7 +2510,7 @@ fn check_loops(
             inst_scope[*k as usize] = true;
         }
     }
-    let b = match build_bits(m, module, &scope, &inst_scope, summaries, limits, work) {
+    let b = match build_bits(m, module, &scope, &inst_scope, summaries, setup, work) {
         Ok(b) => b,
         Err(why) => {
             for t in &plan.through {
@@ -2334,7 +2593,20 @@ fn check_loops(
 ///
 /// Returns every diagnostic found (`EQV0301` to `EQV0310`), in a deterministic order.
 pub fn verify(m: &Model) -> Result<(), Vec<Diagnostic>> {
-    verify_with(m, Limits::default()).0
+    verify_under(m, &Rules::exact())
+}
+
+/// [`verify`] under a set of rules: only a seeded fault makes a difference.
+///
+/// # Errors
+///
+/// As [`verify`].
+pub fn verify_under(m: &Model, rules: &Rules) -> Result<(), Vec<Diagnostic>> {
+    let setup = Setup {
+        limits: Limits::default(),
+        rules: *rules,
+    };
+    run(m, setup).0
 }
 
 /// The modules whose summaries the bit-level checks need, with their cones: the callees of the
@@ -2377,9 +2649,17 @@ fn needed_summaries(m: &Model, plans: &[LoopPlan]) -> (Vec<bool>, Vec<Option<Con
 
 /// [`verify`] with the bounds of the bit-level loop check given, and a count of its work.
 pub fn verify_with(m: &Model, limits: Limits) -> (Result<(), Vec<Diagnostic>>, Work) {
-    let limits = limits.clamped();
+    let rules = Rules::exact();
+    run(m, Setup { limits, rules })
+}
+
+fn run(m: &Model, setup: Setup) -> (Result<(), Vec<Diagnostic>>, Work) {
+    let setup = Setup {
+        limits: setup.limits.clamped(),
+        ..setup
+    };
     let mut work = Work {
-        limits,
+        limits: setup.limits,
         ..Work::default()
     };
     let mut diags = Vec::new();
@@ -2392,7 +2672,7 @@ pub fn verify_with(m: &Model, limits: Limits) -> (Result<(), Vec<Diagnostic>>, W
     let mut summaries: Vec<Summary> = m.modules.iter().map(|_| Summary::Missing).collect();
     for &mi in &order {
         if let (true, Some(c)) = (needed[mi], &cones[mi]) {
-            summaries[mi] = summarize(m, mi, c, &summaries, limits, &mut work);
+            summaries[mi] = summarize(m, mi, c, &summaries, setup, &mut work);
         }
     }
     for (mi, module) in m.modules.iter().enumerate() {
@@ -2401,7 +2681,7 @@ pub fn verify_with(m: &Model, limits: Limits) -> (Result<(), Vec<Diagnostic>>, W
         check_widths(m, module, &mut diags);
         check_drivers(module, &mut diags);
         check_loops(
-            m, module, &plans[mi], &summaries, limits, &mut work, &mut diags,
+            m, module, &plans[mi], &summaries, setup, &mut work, &mut diags,
         );
     }
     let result = if diags.is_empty() { Ok(()) } else { Err(diags) };

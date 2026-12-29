@@ -12,9 +12,10 @@
 //! with x bits are worked out by hand from the clause or the semantics page.
 
 use sc_api::diag::Code;
+use sc_equiv_model::codes::EQV0303;
 use sc_equiv_model::ir::{Dir, Model, Op, SigId};
 use sc_equiv_model::rules::{Mutation, Rules};
-use sc_equiv_model::verify::{Limits, verify_with};
+use sc_equiv_model::verify::{Limits, verify, verify_with};
 use sc_equiv_rtl::codes::{EQV0101, EQV0122, EQV0134, EQV0157};
 
 use crate::map_comb::run;
@@ -331,6 +332,24 @@ fn mutation_type_query_reads_value_is_caught() {
     let rules = Rules::mutated(Mutation::TypeQueryReadsValue);
     let d = map_with("comb_bits_early", &rules).expect_err("an early read");
     assert_eq!(d[0].code().as_str(), "EQV0147", "{d:?}");
+}
+
+/// A bit that every arm of an `if` or a `case` leaves alone does not depend on the choice (12.4, 12.5), so
+/// a choice that reads such a bit of its own variable is no loop.
+#[test]
+fn a_choice_that_reads_a_bit_every_arm_keeps_is_no_loop() {
+    assert_eq!(table("comb_kept_bits", &Rules::exact()), Ok(16));
+}
+
+#[test]
+fn a_choice_that_changes_the_bit_it_reads_is_still_a_loop() {
+    let m = map_with("comb_kept_bits_real", &Rules::exact()).unwrap();
+    let d = verify(&m).expect_err("two loops");
+    assert_eq!(d.len(), 2, "{d:#?}");
+    assert!(d.iter().all(|x| *x.code() == EQV0303), "{d:#?}");
+    for (x, name) in d.iter().zip(["resp[1]", "kind[1]"]) {
+        assert!(x.message.contains(name), "{name}: {}", x.message);
+    }
 }
 
 #[test]

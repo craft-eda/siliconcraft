@@ -93,7 +93,7 @@ use crate::ir::{
 };
 use crate::left_out::LeftOut;
 use crate::rules::Rules;
-use crate::verify::verify;
+use crate::verify::verify_under;
 use sc_equiv_aig::Side;
 
 /// The clock of a run.
@@ -906,7 +906,7 @@ pub(crate) fn clock_nets_of(
     side: Side,
     left: &LeftOut,
 ) -> Result<ClockNets, Vec<Diagnostic>> {
-    verify(m)?;
+    verify_under(m, rules)?;
     let mut flat = flatten(m, side, left)?;
     match clock {
         ClockSpec::None => {
@@ -1893,7 +1893,7 @@ fn encode(
         sub.latches.clear();
         sub.clock_gates.clear();
         fold_wiring(&mut sub, &mut live, &values, &input_z)
-            .and_then(|()| unroll_cycles(&mut sub, &mut live, &values))
+            .and_then(|()| unroll_cycles(&mut sub, &mut live, &values, rules))
             .map(|()| {
                 if rules.read_bits_only() {
                     fold_known(&mut sub, &input_z, rules);
@@ -2903,12 +2903,13 @@ fn unroll_cycles(
     sub: &mut Module,
     origin: &mut Vec<usize>,
     known: &BTreeMap<SigId, Vec<XLit>>,
+    rules: &Rules,
 ) -> Result<(), Refusal> {
     let stuck = word_stuck(sub, known);
     if stuck.is_empty() {
         return Ok(());
     }
-    let Ok(plan) = crate::verify::unroll_plan(sub, &stuck) else {
+    let Ok(plan) = crate::verify::unroll_plan(sub, &stuck, *rules) else {
         return Ok(());
     };
     let overflow =
@@ -3289,11 +3290,11 @@ mod unroll_tests {
         let mut origin: Vec<usize> = (0..m.nodes.len()).collect();
         let stuck = word_stuck(&m, &known());
         assert_eq!(stuck, [0, 1, 2, 4]);
-        let plan = crate::verify::unroll_plan(&m, &stuck).unwrap();
+        let plan = crate::verify::unroll_plan(&m, &stuck, Rules::exact()).unwrap();
         assert_eq!(plan.len(), 1);
         assert_eq!(plan[0].nodes, [0, 1, 2, 4]);
         assert_eq!(plan[0].passes, 3);
-        unroll_cycles(&mut m, &mut origin, &known()).unwrap();
+        unroll_cycles(&mut m, &mut origin, &known(), &Rules::exact()).unwrap();
         assert_eq!(word_stuck(&m, &known()), Vec::<usize>::new());
         // The zero placeholder of the join (first read, by the slice) and two copies of four nodes, mapped to their nodes.
         assert_eq!(m.nodes.len(), 5 + 2 * 4 + 1);
@@ -3307,13 +3308,13 @@ mod unroll_tests {
         let mut m = join(1);
         let mut origin: Vec<usize> = (0..m.nodes.len()).collect();
         let stuck = word_stuck(&m, &known());
-        let e = crate::verify::unroll_plan(&m, &stuck).unwrap_err();
+        let e = crate::verify::unroll_plan(&m, &stuck, Rules::exact()).unwrap_err();
         assert_eq!(
             e,
             "combinational loop through bits sig 3[1], sig 4[0], sig 5[0], sig 6[1]"
         );
         let before = m.clone();
-        unroll_cycles(&mut m, &mut origin, &known()).unwrap();
+        unroll_cycles(&mut m, &mut origin, &known(), &Rules::exact()).unwrap();
         assert_eq!(m, before);
         assert_eq!(origin.len(), m.nodes.len());
         assert_eq!(word_stuck(&m, &known()), stuck);

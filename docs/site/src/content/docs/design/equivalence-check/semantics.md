@@ -182,6 +182,7 @@ Every mutation is in exactly one of two lists. A model-level mutation is a fault
 | `ClockGateLatchIgnored` | A gate without a latch is accepted. | `check_and_without_latch_is_refused` |
 | `ResetXMakesAllX` | An x control makes every stored bit x. | `check_enable_holds` |
 | `LabelXzTaintDropped` | A constant x or z label bit no wildcard covers is not refused. | `check_x_label_on_async_reset_output_is_eqv0311` |
+| `LoopIgnoresControl` | The loop check and the plan of the copies leave the control of a choice out, also where its arms differ. | `check_a_model_without_a_loop_has_one_value` |
 | `FoldIgnoresLabelX` | A choice whose arms are one constant with an x is that constant also where it reaches a case label. | `check_label_x_of_a_choice_is_an_unknown_bit` |
 | `UniqueViolationKeepsOld` (mapping) | A `unique` violation keeps the old value. | mapping-level: `mutation_unique_violation_keeps_old_is_caught` in `sc-equiv-rtl` |
 | `JumpOnXNotTaken` (mapping) | The statements after a jump under an x condition run as if no jump ran. | mapping-level: `mutation_jump_on_x_not_taken_is_caught` in `sc-equiv-rtl` |

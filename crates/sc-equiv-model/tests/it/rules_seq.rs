@@ -3,7 +3,7 @@
 
 use crate::rules;
 
-use rules::seq;
+use rules::{loops, seq};
 use sc_equiv_model::rules::Rules;
 
 macro_rules! rule_tests {
@@ -20,6 +20,10 @@ macro_rules! rule_tests {
 }
 
 rule_tests! {
+    a_bit_that_every_arm_keeps_is_no_loop => loops::check_a_bit_that_every_arm_keeps_is_no_loop,
+    a_bit_that_an_arm_changes_is_a_loop => loops::check_a_bit_that_an_arm_changes_is_a_loop,
+    a_ring_of_choices_of_one_value_is_a_loop => loops::check_a_ring_of_choices_of_one_value_is_a_loop,
+    a_model_without_a_loop_has_one_value => loops::check_a_model_without_a_loop_has_one_value,
     choice_of_one_signal_is_a_copy => seq::check_choice_of_one_signal_is_a_copy,
     choice_of_one_signal_refuses_a_z => seq::check_choice_of_one_signal_refuses_a_z,
     label_x_of_a_choice_is_an_unknown_bit => seq::check_label_x_of_a_choice_is_an_unknown_bit,
