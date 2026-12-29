@@ -5461,6 +5461,7 @@ dependencies = [
  "sc-io",
  "sc-kernel",
  "sc-libbuild",
+ "sc-mmap",
  "sc-power",
  "sc-power-intent",
  "sc-saif",

@@ -384,9 +384,18 @@ impl Grp {
     }
 }
 
+/// How far behind the reader the text is given back to `release` ([`read_released`]).
+const RELEASE_STEP: usize = 64 << 20;
+
 struct Reader<'a> {
     sc: Scanner<'a>,
     src: &'a [u8],
+    /// Takes back the text before a statement ([`read_released`]).
+    release: Option<&'a dyn Fn(std::ops::Range<usize>)>,
+    /// The text given back so far: `0..released`.
+    released: usize,
+    /// The least text given back at a time.
+    step: usize,
     file: &'a str,
     diags: Vec<Diagnostic>,
     tally: Tally,
@@ -476,6 +485,9 @@ impl<'a> Reader<'a> {
         Self {
             sc: Scanner::new(src, file),
             src,
+            release: None,
+            released: 0,
+            step: RELEASE_STEP,
             file,
             diags: Vec::new(),
             tally: Tally::new(),
@@ -620,6 +632,13 @@ impl<'a> Reader<'a> {
 
     /// The tokens of a statement up to `;`.
     fn collect(&mut self, k: Tok) -> Result<(Vec<Tok>, Tok), Halt> {
+        // The statements before this one are read: their text may go.
+        if let Some(release) = self.release
+            && k.start >= self.released + self.step
+        {
+            release(self.released..k.start);
+            self.released = k.start;
+        }
         let mut toks = Vec::new();
         loop {
             let t = self.stmt_tok(k)?;
@@ -2141,9 +2160,41 @@ pub fn read(src: &[u8], file: &str) -> ReadResult<Def> {
 /// The Supported rows of the construct table that a read used, as (context, name).
 pub type Met = BTreeSet<(&'static str, &'static str)>;
 
+/// Like [`read`], and tells `release` which text the reader has gone past (a range from the
+/// start, some megabytes at a time), for a caller that can drop it, such as the pages of a
+/// memory map. The model owns all it keeps, so text after `release` is only read again for the
+/// rare look back of a diagnostic.
+///
+/// # Errors
+///
+/// As [].
+pub fn read_released(
+    src: &[u8],
+    file: &str,
+    release: &dyn Fn(std::ops::Range<usize>),
+) -> ReadResult<Def> {
+    read_every(src, file, RELEASE_STEP, release)
+}
+
+/// [`read_released`] with text given back `step` bytes at a time at least.
+fn read_every(
+    src: &[u8],
+    file: &str,
+    step: usize,
+    release: &dyn Fn(std::ops::Range<usize>),
+) -> ReadResult<Def> {
+    let mut r = Reader::new(src, file);
+    r.release = Some(release);
+    r.step = step;
+    read_from(r, file).0
+}
+
 /// Like [`read`], and also returns the Supported rows the text used.
 pub fn read_with(src: &[u8], file: &str) -> (ReadResult<Def>, Met) {
-    let mut r = Reader::new(src, file);
+    read_from(Reader::new(src, file), file)
+}
+
+fn read_from(mut r: Reader<'_>, file: &str) -> (ReadResult<Def>, Met) {
     let halted = r.run().is_err();
     let mut diags = std::mem::take(&mut r.diags);
     let def = if halted { None } else { r.finish(&mut diags) };
@@ -2452,6 +2503,29 @@ END GROUPS
             diags.iter().all(|x| x.severity() != Severity::Error),
             "{diags:#?}"
         );
+    }
+
+    #[test]
+    fn the_text_given_back_is_read_already_and_the_model_is_the_same() {
+        let text = def(FULL);
+        let src = text.as_bytes();
+        let given = std::cell::RefCell::new(Vec::new());
+        let read = read_every(src, "t.def", 1, &|r| given.borrow_mut().push(r)).unwrap();
+        assert_eq!(read, ok(&text));
+        let given = given.into_inner();
+        assert!(given.len() > 3, "{given:?}");
+        // From the start, in order, without a gap, and each ends where a statement starts.
+        let mut at = 0;
+        for r in &given {
+            assert_eq!(r.start, at);
+            assert!(r.end > r.start && r.end < src.len());
+            assert!(matches!(src[r.end - 1], b' ' | b'\n'), "{r:?}");
+            at = r.end;
+        }
+        // With the step of a large file, a small one gives nothing back.
+        let none = std::cell::Cell::new(0);
+        read_released(src, "t.def", &|_| none.set(none.get() + 1)).unwrap();
+        assert_eq!(none.get(), 0);
     }
 
     #[test]

@@ -12,6 +12,7 @@ use sc_io::codes::DEF0150;
 use sc_io::def::{self as def_io, LoadOptions, Mode};
 use sc_io::gzip;
 use sc_kernel::Ctx;
+use sc_mmap::Mapped;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -164,18 +165,17 @@ io.read_def -def crates/sc-io/testdata/def/sky130_flat.def -label def
 
     fn run(&self, ctx: &mut Ctx, p: ReadDefParams) -> Result<DefRead, Diagnostic> {
         let id = Command::meta(self).id;
-        let raw = std::fs::read(&p.def)
-            .map_err(|e| Diagnostic::new(IO0002, format!("cannot read {}: {e}", p.def)))?;
-        // A DEF file has no length limit. A gzip stream grows at most about a thousand times, so
-        // the text stays bounded by the file.
-        let bytes = gzip::decoded(raw, u64::MAX)
-            .map_err(|e| Diagnostic::new(DEF0150, format!("cannot decompress {}: {e}", p.def)))?;
-        let (mut model, mut diags) = match def::read(&bytes, &p.def) {
+        let text = text_of(&p.def, ctx.env.scratch.as_deref())?;
+        // The reader gives back the text it has gone past, and the model holds what the load
+        // needs, so the text of a large file is never all in memory.
+        let read = def::read_released(text.bytes(), &p.def, &|r| {
+            let _ = text.release(r);
+        });
+        drop(text);
+        let (mut model, mut diags) = match read {
             Ok(r) => r,
             Err(d) => return Err(fail(ctx, d, "reading DEF")),
         };
-        // The model holds what the load needs, so the text of a large file goes now.
-        drop(bytes);
         let opts = LoadOptions {
             require_placed: self.placed,
             file_nets_win: matches!(p.net_conflict, NetConflict::File),
@@ -223,6 +223,35 @@ io.read_def -def crates/sc-io/testdata/def/sky130_flat.def -label def
 ///
 /// # Errors
 /// The errors of `sc_floorplan::pdn::supply::supply_nets`.
+/// The text of the DEF file at `path`, decompressed when it is gzip, in an unlinked file in
+/// `scratch` (the system's temporary directory without one) that is mapped: the text of a large
+/// file is not held in memory, and a DEF file has no length limit.
+fn text_of(path: &str, scratch: Option<&std::path::Path>) -> Result<Mapped, Diagnostic> {
+    let cannot_read =
+        |e: std::io::Error| Diagnostic::new(IO0002, format!("cannot read {path}: {e}"));
+    let file = std::fs::File::open(path).map_err(cannot_read)?;
+    let scratch = scratch.map_or_else(std::env::temp_dir, std::path::Path::to_path_buf);
+    let mut damaged = None;
+    let text = Mapped::written(&scratch, |w| {
+        gzip::stream(file, w).map_err(|e| match e {
+            gzip::StreamError::Io(e) => e,
+            gzip::StreamError::Damaged(e) => {
+                let io = std::io::Error::new(e.kind(), e.to_string());
+                damaged = Some(e);
+                io
+            }
+        })
+    });
+    match (text, damaged) {
+        (Ok(t), _) => Ok(t),
+        (Err(_), Some(e)) => Err(Diagnostic::new(
+            DEF0150,
+            format!("cannot decompress {path}: {e}"),
+        )),
+        (Err(e), None) => Err(cannot_read(e)),
+    }
+}
+
 fn bind_supplies(ctx: &mut Ctx, model: &def::Def) -> Result<(), Diagnostic> {
     let mut decl: Vec<sc_floorplan::pdn::data::Supply> = Vec::new();
     for s in &model.special_supplies {

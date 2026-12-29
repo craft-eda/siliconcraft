@@ -27,7 +27,7 @@ pub use model::{
     NameBit, Net, NetConn, NetUse, NonDefaultRule, Pin, PinPort, Placement, Pt, Region, Row,
     ScanChains, ScanItem, SpecialNet, SpecialSupply, Tracks, Wire, WireItem, WireStatus,
 };
-pub use read::read;
+pub use read::{read, read_released};
 
 /// The inventory of the DEF references: one line per construct (see the file header).
 pub const INVENTORY: &str = include_str!("../data/def-inventory.tsv");
