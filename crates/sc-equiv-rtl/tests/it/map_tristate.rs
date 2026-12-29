@@ -556,3 +556,11 @@ fn an_unconnected_input_port_is_a_net_or_the_default_of_its_type() {
         ["xx", "00", "xx", "xx"]
     );
 }
+
+/// One of an unpacked struct has the initial values of its members (IEEE 1800-2023 7.2.2), also
+/// in an array.
+#[test]
+fn an_unconnected_input_port_has_the_initial_values_of_its_members() {
+    let v = crate::map_array::run_flat(&ok("undriven_var_struct"), &[]);
+    assert_eq!([v["ys"].as_str(), v["ym"].as_str()], ["100", "01x"]);
+}
