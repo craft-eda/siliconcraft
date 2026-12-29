@@ -361,6 +361,14 @@ impl Survey {
     pub fn meta(&self) -> &Meta {
         &self.meta
     }
+
+    /// About the most bytes one tile takes while it is built: a raster for each layer. A layer
+    /// that is still a list holds at most twice the feature cap of rectangles, which at the
+    /// default cap is of about the same size.
+    #[must_use]
+    pub fn build_bytes_per_tile(&self) -> usize {
+        self.meta.layers.len() * crate::RASTER_LEN
+    }
 }
 
 /// Tiles along a side of a block of counters.

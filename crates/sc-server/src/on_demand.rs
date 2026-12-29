@@ -26,6 +26,10 @@ pub struct Limits {
     pub batch: usize,
     /// The bytes of the built tiles that stay in memory.
     pub kept_bytes: usize,
+    /// About the most bytes the tiles of one build take while they are built
+    /// ([`sc_tiles::Survey::build_bytes_per_tile`]). A design of many layers gets fewer asked
+    /// tiles in a build than `batch`, at least one; the tiles above them still come on top.
+    pub build_bytes: usize,
 }
 
 impl Default for Limits {
@@ -34,6 +38,7 @@ impl Default for Limits {
             gather: Duration::from_millis(20),
             batch: 64,
             kept_bytes: 256 << 20,
+            build_bytes: 1 << 30,
         }
     }
 }
@@ -176,13 +181,23 @@ impl OnDemand {
         rx.await.ok()
     }
 
+    /// The most asked tiles of one build: `batch`, fewer when their layers would take more than
+    /// `build_bytes`, and at least one.
+    fn batch(&self) -> usize {
+        let per_tile = self.survey.build_bytes_per_tile().max(1);
+        self.limits
+            .batch
+            .min(self.limits.build_bytes / per_tile)
+            .max(1)
+    }
+
     /// Builds what is asked for until nothing waits.
     async fn work(self: Arc<Self>) {
         loop {
             tokio::time::sleep(self.limits.gather).await;
             let (asked, ids) = {
                 let mut desk = lock(&self.desk);
-                let asked = desk.next(self.limits.batch);
+                let asked = desk.next(self.batch());
                 if asked.is_empty() {
                     desk.busy = false;
                     return;
@@ -289,6 +304,27 @@ mod tests {
         let got = ask(&tiles, &ids).await;
         assert_eq!(got.iter().map(|t| t.id).collect::<Vec<_>>(), ids);
         assert_eq!(builds(&tiles), 3);
+    }
+
+    #[tokio::test]
+    async fn the_build_bytes_lower_the_batch_to_what_fits_and_never_below_one() {
+        let with = |build_bytes| Limits {
+            gather: Duration::from_millis(200),
+            build_bytes,
+            ..Limits::default()
+        };
+        let (_d1, wide) = tiles(with(usize::MAX));
+        assert_eq!(wide.batch(), Limits::default().batch);
+        let per_tile = wide.survey.build_bytes_per_tile();
+        assert!(per_tile > 0);
+        let (_d2, none) = tiles(with(0));
+        assert_eq!(none.batch(), 1);
+        let (_d3, two) = tiles(with(2 * per_tile + per_tile / 2));
+        assert_eq!(two.batch(), 2);
+        let ids: Vec<TileId> = (0..6).map(|i| at(2, i % 4, i / 4)).collect();
+        let got = ask(&two, &ids).await;
+        assert_eq!(got.iter().map(|t| t.id).collect::<Vec<_>>(), ids);
+        assert_eq!(builds(&two), 3);
     }
 
     #[tokio::test]
