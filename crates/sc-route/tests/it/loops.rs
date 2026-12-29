@@ -671,3 +671,22 @@ fn a_pin_that_touches_a_wire_off_its_centre_line_is_a_node_of_the_wire() {
         ]
     );
 }
+
+#[test]
+fn a_loop_through_the_crossing_of_two_wires_goes() {
+    // Two wires along x overlap and make one run; a wire along y crosses its inside, so the
+    // metal is one piece there and the way down and round to the right end is a loop.
+    let r = sorted(RoutedNet {
+        wires: vec![
+            w(0, (500, 500), (1100, 500)),
+            w(0, (900, 500), (1500, 500)),
+            w(0, (1100, 300), (1100, 700)),
+            w(0, (1100, 300), (1500, 300)),
+            w(0, (1500, 300), (1500, 500)),
+        ],
+        vias: vec![],
+    });
+    let (before, out, after) = run(vec![term(500, 500, 0), term(1500, 500, 0)], &r);
+    assert_eq!((before, after), (1, 0));
+    assert!(out.wires.len() < r.wires.len());
+}

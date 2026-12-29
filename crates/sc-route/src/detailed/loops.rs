@@ -9,7 +9,8 @@
 //! only, so the nets of an iteration run in parallel.
 //!
 //! The same is done here on one net at a time, on its canonical form (`canonical`: the wires
-//! merged where they overlap and cut at every junction, the access vias of the pins added).
+//! merged where they overlap and cut at every junction, the end of a wire on another wire and
+//! the crossing of two wires included, the access vias of the pins added).
 //! Three departures, all to take away loops and nothing else:
 //!
 //! - Only an object that lies on a cycle is removed. The reference also removes a branch that
@@ -26,7 +27,8 @@
 //!   holds); a via of it that other metal needs stays.
 //!
 //! A net whose pins the graph does not join in one part, or that the shapes do not join, is left
-//! as it is (`Look::Skipped`); so is a net whose removal would open it by the shapes. A pin on
+//! as it is (`Look::Skipped`); so is a net whose removal would open it by the shapes and a net
+//! with a loop of which no object may go. A pin on
 //! the metal of its layer is a node of the wire that touches it: the wire is cut at the point of
 //! its centre line nearest to the pin (`Snap`, `canonical`).
 
@@ -45,8 +47,8 @@ use sc_core::geom::Point;
 pub(super) enum Look {
     /// No loop.
     Clean,
-    /// Loops the check cannot judge: the pins are not in one part of the graph, or the removal
-    /// would open the net by its shapes.
+    /// Loops the check cannot judge or take out: the pins are not in one part of the graph, the
+    /// removal would open the net by its shapes, or no object of the loop may go.
     Skipped,
     /// The metal without its loops.
     Cut(Cut),
@@ -603,8 +605,10 @@ pub(super) fn look(
     let gone: Vec<bool> = (0..n)
         .map(|o| !visited[o] && on_cycle[o] && !v.is_access(o) && !free[o])
         .collect();
+    // A loop with nothing to take out (every object of it is on a path or held) stays: it is
+    // counted, never reported as clean.
     if !gone.iter().any(|&x| x) {
-        return Look::Clean;
+        return Look::Skipped;
     }
     // A branch the loop was its way to the pins is cut off with it.
     let all = g.reached(&|_| true);

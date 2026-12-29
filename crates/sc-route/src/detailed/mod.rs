@@ -1083,11 +1083,11 @@ fn access_into_routes(
     });
 }
 
-/// Cuts every wire of `r` at the points where another wire of the net ends on it or a via of
-/// the net has its origin on its layer, then sorts the wires and drops the equal ones. The
-/// wires of the reference router (`src/drt`) run between nodes, so a junction is always the end
-/// of the wires that meet there; the metal is the same. `pins` are more points (layer and point
-/// of a pin on the metal of its layer) that cut a wire that runs through them.
+/// Cuts every wire of `r` at the points where another wire of the net ends on it or crosses it
+/// or a via of the net has its origin on its layer, then sorts the wires and drops the equal
+/// ones. The wires of the reference router (`src/drt`) run between nodes, so a junction is
+/// always the end of the wires that meet there; the metal is the same. `pins` are more points
+/// (layer and point of a pin on the metal of its layer) that cut a wire that runs through them.
 fn split_at_junctions(
     kit: &Kit<'_>,
     input: &DetailedInput,
@@ -1108,6 +1108,7 @@ fn split_at_junctions(
             }
         }
     }
+    cuts.extend(crossings(&r.wires));
     // Sorted by layer then column then row (vertical wires), and by layer then row then column.
     let mut by_x: Vec<(u8, i32, i32)> = cuts.iter().map(|&(l, p)| (l, p.x, p.y)).collect();
     let mut by_y: Vec<(u8, i32, i32)> = cuts.iter().map(|&(l, p)| (l, p.y, p.x)).collect();
@@ -1157,6 +1158,53 @@ fn split_at_junctions(
     out.sort_unstable();
     out.dedup();
     r.wires = out;
+}
+
+/// The points where a wire along x and a wire along y of one layer cross, each in the inside of
+/// the other (a meeting at the end of either is a cut already). A sweep along x over the rows of
+/// the wires along x that the sweep line is inside of: `O((n + k) log n)` for `n` wires and `k`
+/// crossings.
+fn crossings(wires: &[RoutedWire]) -> Vec<(u8, Point)> {
+    use std::collections::BTreeMap;
+    // (layer, x, kind, y low, y high): kind 0 ends a wire along x, 1 asks, 2 starts a wire along x
+    // (for the wires along x the y is the row and the other end is carried in `hi`).
+    let mut events: Vec<(u8, i32, u8, i32, i32)> = Vec::new();
+    for w in wires {
+        if w.a.y == w.b.y && w.a.x != w.b.x {
+            let (lo, hi) = (w.a.x.min(w.b.x), w.a.x.max(w.b.x));
+            events.push((w.layer, lo, 2, w.a.y, hi));
+            events.push((w.layer, hi, 0, w.a.y, lo));
+        } else if w.a.x == w.b.x && w.a.y != w.b.y {
+            events.push((w.layer, w.a.x, 1, w.a.y.min(w.b.y), w.a.y.max(w.b.y)));
+        }
+    }
+    events.sort_unstable();
+    let mut out: Vec<(u8, Point)> = Vec::new();
+    let mut rows: BTreeMap<i32, u32> = BTreeMap::new();
+    let mut layer = u8::MAX;
+    for (l, x, kind, a, b) in events {
+        if l != layer {
+            rows.clear();
+            layer = l;
+        }
+        match kind {
+            0 => {
+                if let Some(c) = rows.get_mut(&a) {
+                    *c -= 1;
+                    if *c == 0 {
+                        rows.remove(&a);
+                    }
+                }
+            }
+            1 => {
+                for (&y, _) in rows.range(a + 1..b) {
+                    out.push((l, Point { x, y }));
+                }
+            }
+            _ => *rows.entry(a).or_insert(0) += 1,
+        }
+    }
+    out
 }
 
 /// The union of the shapes of one net: per layer the rectangles that touch are one, a via joins
