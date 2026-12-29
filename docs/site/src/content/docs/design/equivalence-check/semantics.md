@@ -180,6 +180,7 @@ Every mutation is in exactly one of two lists. A model-level mutation is a fault
 | `UnresetGoldStartsZero` | An unreset gold register starts at 0. | `check_unreset_gold_starts_free` |
 | `UnresetGoldStartsX` | An unreset gold register starts at x. | `check_unreset_gold_starts_free` |
 | `ClockGateLatchIgnored` | A gate without a latch is accepted. | `check_and_without_latch_is_refused` |
+| `ClockGateTakesOr` | The logical or of a clock and the latch of a gate is taken for the and of them. | `check_gate_by_logical_and` |
 | `ResetXMakesAllX` | An x control makes every stored bit x. | `check_enable_holds` |
 | `LabelXzTaintDropped` | A constant x or z label bit no wildcard covers is not refused. | `check_x_label_on_async_reset_output_is_eqv0311` |
 | `LoopIgnoresControl` | The loop check and the plan of the copies leave the control of a choice out, also where its arms differ. | `check_a_model_without_a_loop_has_one_value` |

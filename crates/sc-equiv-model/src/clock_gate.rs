@@ -5,7 +5,8 @@
 //! bit), or the gated clock of a gate. Two gates are recognised:
 //!
 //! - the standard latch form: a latch transparent while the clock is low (positive edge only)
-//!   whose data is the enable and whose output is read only by `and` nodes with that same clock;
+//!   whose data is the enable and whose output is read only by `and` nodes with that same clock (`&`,
+//!   or `&&` of two single bits);
 //!   each such `and` output is a gated clock whose enable is the latch data;
 //! - a [`crate::ir::ClockGate`] node, whose gated clock is enabled by `en | te`.
 //!
@@ -121,6 +122,17 @@ fn latch_ignored(rules: &Rules) -> bool {
 
 #[cfg(not(feature = "mutation-controls"))]
 fn latch_ignored(_rules: &Rules) -> bool {
+    false
+}
+
+/// Whether the seeded fault that takes `||` for the `and` of a gate is on.
+#[cfg(feature = "mutation-controls")]
+fn or_is_a_gate(rules: &Rules) -> bool {
+    rules.mutation() == Some(crate::rules::Mutation::ClockGateTakesOr)
+}
+
+#[cfg(not(feature = "mutation-controls"))]
+fn or_is_a_gate(_rules: &Rules) -> bool {
     false
 }
 
@@ -289,7 +301,7 @@ impl Tracer<'_> {
     /// Tries to recognise latch `l` as the latch of a standard gate. The output of the latch may
     /// pass identity copies (a one-bit concatenation, as the mapping of a variable writes) before
     /// the `and`; the copies are dropped with the gate.
-    fn try_latch(&mut self, l: usize) -> bool {
+    fn try_latch(&mut self, l: usize, rules: &Rules) -> bool {
         let lt = &self.flat.module.latches[l];
         let (q, en) = (lt.q, lt.en);
         let Some(&c) = self.canon.get(&en) else {
@@ -318,7 +330,14 @@ impl Tracer<'_> {
                 return false;
             };
             let node = &self.flat.module.nodes[i as usize];
-            if !matches!(node.op, Op::And) || node.args.len() != 2 {
+            // `&&` of two single bits is `&` of them, x included (IEEE 1800-2023 11.4.7, 11.4.8).
+            let and = match node.op {
+                Op::And => true,
+                Op::LogOr if or_is_a_gate(rules) => true,
+                Op::LogAnd => node.args.iter().all(|a| self.flat.width(*a) == 1),
+                _ => false,
+            };
+            if !and || node.args.len() != 2 {
                 return false;
             }
             let (a, b) = (node.args[0], node.args[1]);
@@ -488,7 +507,7 @@ pub(crate) fn trace(
             {
                 continue;
             }
-            if t.try_latch(l) {
+            if t.try_latch(l, rules) {
                 recognised.insert(l);
                 progress = true;
             }

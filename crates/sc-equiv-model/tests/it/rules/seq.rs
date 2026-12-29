@@ -913,6 +913,63 @@ pub fn check_standard_clock_gate_becomes_enable(rules: &Rules) -> Res {
     Ok(())
 }
 
+/// `&&` of the clock and the latch is `&` of them (11.4.7, 11.4.8), so it is the gate as well. `||`, an
+/// inverse and a latch of two bits are none.
+pub fn check_gate_by_logical_and(rules: &Rules) -> Res {
+    let gate = |op: &Op, args: fn(SigId, SigId) -> Vec<SigId>, width: u32| {
+        let mut b = B::new("top");
+        let clk = b.input("clk", 1);
+        let en = b.input("en", width);
+        let q = b.sig(width);
+        b.0.latches.push(Latch {
+            name: RegName(vec![]),
+            en: clk,
+            en_level: Level::Low,
+            d: en,
+            q,
+        });
+        let gclk = b.node(op.clone(), &args(clk, q), 1);
+        let rq = b.sig(1);
+        let nq = b.node(Op::Not, &[rq], 1);
+        b.0.regs.push(Reg {
+            name: RegName(vec![]),
+            clk: gclk,
+            edge: Edge::Pos,
+            d: nq,
+            en: None,
+            sync_rst: None,
+            async_rst: None,
+            init: Some(Bits4::from_u64(1, 0)),
+            q: rq,
+        });
+        b.output("q", rq);
+        (model(vec![b.0]), rq)
+    };
+    let steps: Vec<Vec<bool>> = [true, false, true, true, false]
+        .iter()
+        .map(|e| vec![*e])
+        .collect();
+    for args in [|c, q| vec![c, q], |c, q| vec![q, c]] {
+        let (m, q) = gate(&Op::LogAnd, args, 1);
+        for enc in BOTH {
+            let got = run(&m, &pos("clk"), enc, rules, &steps, &[], &[q])?;
+            expect_nums(
+                &format!("&& {enc:?}"),
+                &got,
+                0,
+                &[Some(0), Some(1), Some(1), Some(0), Some(1)],
+            )?;
+        }
+    }
+    for (op, width) in [(Op::LogOr, 1), (Op::Or, 1), (Op::Xor, 1), (Op::LogAnd, 2)] {
+        let (m, _) = gate(&op, |c, q| vec![c, q], width);
+        let found = codes(clock_nets_with(&m, &pos("clk"), rules));
+        has(&found, "EQV0314", "latch 0 in the top module")
+            .map_err(|e| format!("{op:?} of {width} bits: {e}"))?;
+    }
+    Ok(())
+}
+
 /// The latch output may pass a one-bit identity copy (the mapping of a variable) before the `and`.
 pub fn check_gate_latch_through_identity_copy(rules: &Rules) -> Res {
     let mut b = B::new("top");

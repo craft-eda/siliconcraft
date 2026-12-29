@@ -49,6 +49,8 @@ pub enum Mutation {
     /// A clock gate latch is ignored: the form `clk & (en | te)` without a latch is accepted as a
     /// clock gate.
     ClockGateLatchIgnored,
+    /// The logical or of a clock and the latch of a gate is taken for the and of them.
+    ClockGateTakesOr,
     /// An x on a register control (reset, enable or gate enable) makes every bit of the stored
     /// next value x instead of the merge, which keeps the bits where the two values agree. The
     /// visible output of an asynchronous reset is a conditional and is not changed.

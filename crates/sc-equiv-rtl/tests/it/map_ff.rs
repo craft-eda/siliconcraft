@@ -773,6 +773,8 @@ fn equal_spellings_of_clock_low_are_accepted() {
         "not_ne_b0",
         "ne_w1",
         "star_eq",
+        // `clk && en_latch` is `clk & en_latch` for single bits (11.4.7).
+        "logical",
     ];
     let steps: &[&[(&str, &str)]] = &[
         &[("en_i", "1"), ("d", "0101")],
