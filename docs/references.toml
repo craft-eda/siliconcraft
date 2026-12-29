@@ -3551,6 +3551,23 @@ pages = "654-657"
 year = 2008
 doi = "10.1145/1391469.1391637"
 
+[donno-dac2003]
+authors = ["Monica Donno", "Alessandro Ivaldi", "Luca Benini", "Enrico Macii"]
+title = "Clock-Tree Power Optimization based on RTL Clock-Gating"
+venue = "Proceedings of the 40th annual Design Automation Conference"
+pages = "622-627"
+year = 2003
+doi = "10.1145/775832.775989"
+summary = "Builds the levels of a gated clock tree from the gates of the RTL modules: a bottom-up binary clustering of the clock sinks by placement distance and by the probability that both are idle, then a post-order gate move that puts a gate at a parent when a power model of wires, sinks and enable changes says it saves. It is the published method of gating levels that the clock gating page sets against the step; the clustering and the gate move need positions and enable activity and belong to clock tree work."
+
+[han-icicdt2016]
+authors = ["Inhak Han", "Jonggyu Kim", "Joonhwan Yi", "Youngsoo Shin"]
+title = "Register Grouping for Synthesis of Clock Gating Logic"
+venue = "2016 International Conference on IC Design and Technology (ICICDT)"
+year = 2016
+doi = "10.1109/ICICDT.2016.7542070"
+summary = "Groups flip-flops under one clock gate, with the AND of their gating functions as the condition that stops the group clock, by iterated maximum weight matching on the power a merge saves, and undoes groups that save nothing. It is relevant as the published power test (eq. 8) for adding a flop to a gated group."
+
 [benini-todaes1999]
 authors = ["L. Benini", "G. De Micheli", "E. Macii", "M. Poncino", "R. Scarsi"]
 title = "Symbolic Synthesis of Clock-Gating Logic for Power Optimization of Synchronous Controllers"
