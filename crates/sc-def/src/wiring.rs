@@ -10,8 +10,8 @@ use super::{Bad, Class, Cur, Flow, Halt, Reader, bad, dup, group_span, short, sp
 use crate::codes::{DEF0013, DEF0015, DEF0016};
 use crate::constructs;
 use crate::model::{
-    DefTrackDir, DefVia, DefViaRule, GcellLine, Name, NetUse, Pt, SpecialNet, SpecialSupply, Wire,
-    WireItem, WireStatus,
+    DefTrackDir, DefVia, DefViaRule, GcellLine, Name, NetUse, PathItems, Pt, SpecialNet,
+    SpecialSupply, Wire, WireItem, WireStatus,
 };
 use crate::scan::{Kind, Tok};
 use crate::{Span, Spanned};
@@ -183,7 +183,7 @@ impl Reader<'_> {
                 layer,
                 width,
                 shape,
-                items: Vec::new(),
+                items: PathItems::new(),
             });
         }
         // The last point of the current path, for `*`.
@@ -258,7 +258,7 @@ impl Reader<'_> {
                         layer,
                         width,
                         shape: None,
-                        items: Vec::new(),
+                        items: PathItems::new(),
                     });
                     last = None;
                     continue;
@@ -348,7 +348,7 @@ impl Reader<'_> {
                         if nx == 0 || ny == 0 {
                             return Err(bad("a via array needs at least one via", d));
                         }
-                        Some((nx, ny, sx, sy))
+                        Some(Box::new((nx, ny, sx, sy)))
                     } else {
                         None
                     };

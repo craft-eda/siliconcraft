@@ -803,7 +803,8 @@ impl Loader<'_> {
                             let Some((at, _)) = walk.last else {
                                 return Err(Bail);
                             };
-                            let (nx, ny, sx, sy) = array.unwrap_or((1, 1, 0, 0));
+                            let (nx, ny, sx, sy) =
+                                array.as_deref().copied().unwrap_or((1, 1, 0, 0));
                             let budget = self
                                 .def
                                 .bytes
