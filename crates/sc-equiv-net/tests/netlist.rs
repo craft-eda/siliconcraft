@@ -49,7 +49,7 @@ fn parse(src: &str) -> Netlist<'_> {
 
 fn map(src: &str, top: &str) -> Result<Model, Vec<Diagnostic>> {
     let l = lib();
-    map_netlist_with(&parse(src), top, &l.cells, &l.deps, &Rules::exact())
+    map_netlist_with(&parse(src), top, &l.cells, &l.deps)
 }
 
 fn codes(r: Result<Model, Vec<Diagnostic>>) -> Vec<String> {
@@ -272,7 +272,7 @@ fn a_ring_through_a_flop_is_no_loop_but_a_ring_of_gates_is() {
     // The flop is a register in its functional module: q -> u_fb -> u_d -> u_ff.D -> q is no
     // loop, with or without dependency tables.
     let l = lib();
-    map_netlist(&parse(CELLS), "top", &l.cells, &Rules::exact()).unwrap();
+    map_netlist(&parse(CELLS), "top", &l.cells).unwrap();
     // Two inverters in a ring are a combinational loop.
     let src = "module t (y); output y; wire a;
         sky130_fd_sc_hd__inv_1 u1 (.A(y), .Y(a));
@@ -314,7 +314,7 @@ fn a_cell_that_cannot_be_built_stops_the_run_once_for_the_cell() {
         FFN u2 (.CLK(clk), .D(d), .RB(r), .SB(s), .Q(q2));
         FFLL u3 (.CLK(clk), .D(d), .RB(r), .SB(s), .Q(q3));
         FFLL u4 (.CLK(clk), .D(d), .RB(r), .SB(s), .Q(q4)); endmodule";
-    let d = map_netlist_with(&parse(src), "t", &cells, &deps, &Rules::exact()).unwrap_err();
+    let d = map_netlist_with(&parse(src), "t", &cells, &deps).unwrap_err();
     let got: Vec<(&str, bool, bool)> = d
         .iter()
         .map(|d| {
@@ -865,7 +865,7 @@ fn gate_accounting_checks_gate_only_and_extra_pin_instances() {
          gate only (.CLK(clk), .EN(en), .GCLK(g0));
          gate extra (.CLK(clk), .EN(en), .SIDE(side), .GCLK(g1)); endmodule",
     );
-    let model = map_netlist(&nl, "t", &cells, &Rules::exact()).unwrap();
+    let model = map_netlist(&nl, "t", &cells).unwrap();
     let top = &model.modules[0];
     assert_eq!(gate_instances(&nl.modules[0], top, &cells), (1, 1));
     let port = |name: &str| {
@@ -943,7 +943,7 @@ fn ibex_small_reads_to_a_verified_model_with_the_counts_of_the_netlist() {
         nl.modules.iter().any(|m| m.text(m.name) == top),
         "no {top} in {path}"
     );
-    let model = map_netlist_with(&nl, top, &l.cells, &l.deps, &Rules::exact()).unwrap();
+    let model = map_netlist_with(&nl, top, &l.cells, &l.deps).unwrap();
     // The counts, from the parse model and the Liberty cells (not from the mapping).
     let gates: HashSet<&str> = l
         .liberty
@@ -1234,7 +1234,7 @@ fn ibex_small_flops_are_named_after_their_nets() {
     let (nl, _) = sc_verilog::read(&bytes, &path).unwrap();
     let l = lib();
     let rules = Rules::exact();
-    let m = map_netlist_with(&nl, "ibex_top", &l.cells, &l.deps, &rules).unwrap();
+    let m = map_netlist_with(&nl, "ibex_top", &l.cells, &l.deps).unwrap();
     let spec = ClockSpec::One {
         port: "clk_i".to_owned(),
         edge: Edge::Pos,
@@ -1448,8 +1448,7 @@ fn mem_refusal(lib: &str, src: &str, code: &str) -> String {
     let (liberty, _) = sc_liberty::read(lib.as_bytes(), "mem.lib").unwrap();
     let cells = from_liberty(&liberty).unwrap();
     let deps = CellDeps::from_liberty(&liberty);
-    let d = map_netlist_with(&parse(src), "top", &cells, &deps, &Rules::exact())
-        .expect_err("a refusal");
+    let d = map_netlist_with(&parse(src), "top", &cells, &deps).expect_err("a refusal");
     d.iter()
         .find(|d| d.code().as_str() == code)
         .unwrap_or_else(|| panic!("{code} not in {d:?}"))
@@ -1559,7 +1558,7 @@ endmodule
 #[test]
 fn a_wire_port_and_pin_make_one_wire_with_its_driver_and_load() {
     use sc_equiv_model::ir::WireMember as M;
-    let m = map_netlist(&parse(PADS), "top", &pad_lib(), &Rules::exact()).unwrap();
+    let m = map_netlist(&parse(PADS), "top", &pad_lib()).unwrap();
     // The ring is module 1 (file order of the modules the top reaches: ring, top).
     let ring = m.modules.iter().position(|x| x.name == "ring").unwrap();
     let top = m.modules.iter().position(|x| x.name == "top").unwrap();
@@ -1624,7 +1623,7 @@ fn a_cell_output_on_a_wire_is_a_drive() {
   BUF drv (.Y(p));
 endmodule
 ";
-    let m = map_netlist(&parse(src), "top", &pad_lib(), &Rules::exact()).unwrap();
+    let m = map_netlist(&parse(src), "top", &pad_lib()).unwrap();
     let w = &m.wires[&0];
     assert!(
         w[0].members
@@ -1651,7 +1650,7 @@ fn a_bus_wire_has_one_wire_for_each_bit_with_the_bit_of_the_pin() {
   PAD pad1 (.PAD(p[1]));
 endmodule
 ";
-    let m = map_netlist(&parse(src), "top", &pad_lib(), &Rules::exact()).unwrap();
+    let m = map_netlist(&parse(src), "top", &pad_lib()).unwrap();
     let w = &m.wires[&0];
     assert_eq!(w.len(), 2);
     for (k, wire) in w.iter().enumerate() {
@@ -1680,7 +1679,7 @@ fn logic_on_a_wire_is_eqv0416() {
         "module s (a, y); input a; output y; assign y = a; endmodule
          module top (p, y); inout p; output y; PAD pad (.PAD(p)); s u (.a(p), .y(y)); endmodule",
     ] {
-        let e = map_netlist(&parse(src), "top", &lib, &Rules::exact()).unwrap_err();
+        let e = map_netlist(&parse(src), "top", &lib).unwrap_err();
         assert!(
             e.iter().any(|d| d.code().as_str() == "EQV0416"),
             "{e:?}\n{src}"
@@ -1706,7 +1705,7 @@ fn a_load_pin_with_wire_and_other_bits_is_eqv0417() {
     let lib = CellLib::from_cells(cells);
     let src =
         "module top (p, a); inout p; input a; PAD pad (.PAD(p)); TWO t (.A({p, a})); endmodule";
-    let e = map_netlist(&parse(src), "top", &lib, &Rules::exact()).unwrap_err();
+    let e = map_netlist(&parse(src), "top", &lib).unwrap_err();
     let d = e
         .iter()
         .find(|d| d.code().as_str() == "EQV0417")
@@ -1736,8 +1735,7 @@ fn pad_bus_lib(ty: &str) -> CellLib {
 
 fn pad_bus_pins(lib: &CellLib, src: &str) -> Vec<Vec<(String, u32)>> {
     use sc_equiv_model::ir::WireMember as M;
-    let m =
-        map_netlist(&parse(src), "top", lib, &Rules::exact()).unwrap_or_else(|d| panic!("{d:?}"));
+    let m = map_netlist(&parse(src), "top", lib).unwrap_or_else(|d| panic!("{d:?}"));
     m.wires[&0]
         .iter()
         .map(|w| {
@@ -1807,7 +1805,7 @@ fn a_constant_on_an_inout_pin_is_eqv0418() {
         "module top (i); input i; PAD pad (.I(i), .PAD(1'b0)); endmodule",
         "module top (p, i); inout p; input i; PAD pad (.I(i), .PAD({p, 1'b1})); endmodule",
     ] {
-        let e = map_netlist(&parse(src), "top", &lib, &Rules::exact());
+        let e = map_netlist(&parse(src), "top", &lib);
         let d = e.expect_err("a refusal");
         let hit = d.iter().find(|d| d.code().as_str() == "EQV0418");
         assert!(hit.is_some(), "{d:?}\n{src}");
@@ -1824,7 +1822,7 @@ fn a_constant_on_an_inout_pin_is_eqv0418() {
 #[test]
 fn a_module_instance_named_with_a_path_is_read_as_that_path() {
     let src = PADS.replace("ring r (", "ring \\u1/u2  (");
-    let m = map_netlist(&parse(&src), "top", &pad_lib(), &Rules::exact()).unwrap();
+    let m = map_netlist(&parse(&src), "top", &pad_lib()).unwrap();
     let top = m.modules.iter().find(|x| x.name == "top").unwrap();
     let inst = &top.insts[0];
     assert_eq!(inst.name.segments().collect::<Vec<_>>(), ["u1", "u2"]);
@@ -1834,7 +1832,7 @@ fn a_module_instance_named_with_a_path_is_read_as_that_path() {
 fn an_instance_name_with_an_empty_part_is_eqv0354() {
     for bad in ["\\a//b ", "\\/a ", "\\a/ "] {
         let src = PADS.replace("ring r (", &format!("ring {bad} ("));
-        let d = map_netlist(&parse(&src), "top", &pad_lib(), &Rules::exact()).unwrap_err();
+        let d = map_netlist(&parse(&src), "top", &pad_lib()).unwrap_err();
         assert!(
             d.iter().any(|d| d.code().as_str() == "EQV0354"
                 && d.message.contains(bad.trim_start_matches('\\').trim_end())),

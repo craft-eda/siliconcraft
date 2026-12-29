@@ -61,7 +61,6 @@ use sc_equiv_model::ir::{
     NamePiece, Node, Op, Port, Selector, Sig, SigId,
 };
 use sc_equiv_model::ir::{Wire, WireMember};
-use sc_equiv_model::rules::Rules;
 use sc_equiv_model::verify::verify;
 use sc_verilog::model::{
     Assign, Bit, Conns, DeclKind, Expr, Instance, Module as VModule, Netlist, Sel,
@@ -84,20 +83,14 @@ const MAX_ERRS: usize = 200;
 /// function is a black box without dependency data here, so a ring through it is refused as a
 /// loop; use [`map_netlist_with`] with the [`CellDeps`] of the library to read the registered
 /// outputs of black boxes.
-/// `rules` is the rule set the model is checked under (the mapping itself applies none).
 ///
 /// The model is returned only after the verifier of the model has accepted it.
 ///
 /// # Errors
 ///
 /// `EQV0401` to `EQV0412`, and every error of the verifier of the model.
-pub fn map_netlist(
-    nl: &Netlist<'_>,
-    top: &str,
-    cells: &CellLib,
-    rules: &Rules,
-) -> Result<Model, Vec<Diagnostic>> {
-    map_netlist_with(nl, top, cells, &CellDeps::default(), rules)
+pub fn map_netlist(nl: &Netlist<'_>, top: &str, cells: &CellLib) -> Result<Model, Vec<Diagnostic>> {
+    map_netlist_with(nl, top, cells, &CellDeps::default())
 }
 
 /// As [`map_netlist`], with the combinational dependencies of the library cells.
@@ -114,9 +107,7 @@ pub fn map_netlist_with(
     top: &str,
     cells: &CellLib,
     deps: &CellDeps,
-    rules: &Rules,
 ) -> Result<Model, Vec<Diagnostic>> {
-    let _ = rules;
     let mut errs = Errs::default();
     let mut midx: HashMap<&str, usize> = HashMap::with_capacity(nl.modules.len());
     for (i, m) in nl.modules.iter().enumerate() {
