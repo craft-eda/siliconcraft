@@ -1244,7 +1244,7 @@ fn name_ids(names: &Column<Arc<str>>, wanted: &[&str]) -> Result<Vec<u32>, Check
         if missing == 0 {
             break;
         }
-        let name: &str = names.get(i);
+        let name: &str = crate::db::name_at(names, i);
         for (w, slot) in wanted.iter().zip(&mut ids) {
             if slot.is_none() && *w == name {
                 *slot = Some(i);
@@ -2478,9 +2478,9 @@ fn load_scenarios(
     }
     let defs: Vec<ScenarioDef> = (0..name.len())
         .map(|i| ScenarioDef {
-            name: names.get(*name.get(i)).to_string(),
-            corner: names.get(*corner.get(i)).to_string(),
-            mode: names.get(*mode.get(i)).to_string(),
+            name: crate::db::name_at(names, *name.get(i)).to_string(),
+            corner: crate::db::name_at(names, *corner.get(i)).to_string(),
+            mode: crate::db::name_at(names, *mode.get(i)).to_string(),
             setup: *checks.get(i) & 1 != 0,
             hold: *checks.get(i) & 2 != 0,
         })
@@ -2520,7 +2520,7 @@ fn reopen(
 ) -> Result<Vec<LoadedLib>, CheckpointError> {
     let mut libs = Vec::new();
     for i in from..to {
-        let path = &**names.get(*paths.get(i));
+        let path = crate::db::name_at(names, *paths.get(i));
         let mut expected = [0u8; 32];
         for (b, k) in expected.iter_mut().zip(32 * i..) {
             *b = *digests.get(k);
@@ -2590,7 +2590,7 @@ fn load_corners(
             .checked_add(count)
             .filter(|e| *e <= paths.len() && count > 0)
             .ok_or_else(|| bad("corner.lib_count", "does not match corner.path"))?;
-        let name = &**names.get(*cn.get(k));
+        let name = crate::db::name_at(names, *cn.get(k));
         if out.iter().any(|c| c.name == name) {
             return Err(bad("corner.name", "repeats a corner name"));
         }
@@ -2610,7 +2610,7 @@ fn load_corners(
         }
         out.push(Corner {
             name: name.to_owned(),
-            rc: names.get(*rc.get(k)).to_string(),
+            rc: crate::db::name_at(names, *rc.get(k)).to_string(),
             libs: Arc::new(set),
             map,
         });
@@ -2651,7 +2651,7 @@ fn load_libs(r: &Reader, names: &Column<Arc<str>>) -> Result<Option<Arc<LibSet>>
         return Err(bad("libset.digest", "does not have 32 rows per library"));
     }
     let libs = reopen(names, &paths, &digests, 0, paths.len())?;
-    let set = LibSet::from_libraries(names.get(*corner.get(0)), libs)
+    let set = LibSet::from_libraries(crate::db::name_at(names, *corner.get(0)), libs)
         .map_err(|e| bad("libset.path", &format!("does not make a library set: {e}")))?;
     Ok(Some(Arc::new(set)))
 }
