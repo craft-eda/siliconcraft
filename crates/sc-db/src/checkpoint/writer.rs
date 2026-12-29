@@ -198,11 +198,13 @@ enum Piece<'b> {
     Copy(&'b Stored),
 }
 
-/// The stored section a writer can copy for `s`: one with its kind and row count.
+/// The stored section a writer can copy for `s`, whole or its leading chunks: one with its
+/// kind, and its row count when whole.
 fn copyable<'b>(s: &'b RawSection<'_>) -> Option<&'b Stored> {
-    s.stored
-        .as_ref()
-        .filter(|st| st.entry().kind == s.kind && st.entry().rows == s.rows)
+    s.stored.as_ref().filter(|st| {
+        let whole = st.chunks() == st.entry().chunks.len();
+        st.entry().kind == s.kind && st.rows() <= s.rows && (!whole || st.entry().rows == s.rows)
+    })
 }
 
 fn layout(
@@ -218,28 +220,23 @@ fn layout(
     for s in sections {
         let offset = align_up(pos)?;
         pos = offset;
+        let mut chunks = Vec::new();
+        let mut copied = 0;
         if let Some(st) = copyable(s) {
             emit(pos, Piece::Copy(st))?;
-            let len = s
-                .rows
+            let len = st
+                .rows()
                 .checked_mul(s.kind.size() as u64)
                 .ok_or_else(|| malformed("section is too large"))?;
             pos = pos
                 .checked_add(len)
                 .ok_or_else(|| malformed("file is too large"))?;
-            entries.push(SectionEntry {
-                name: s.name.to_owned(),
-                kind: s.kind,
-                rows: s.rows,
-                offset,
-                chunks: st.entry().chunks.clone(),
-            });
-            continue;
+            copied = st.chunks();
+            chunks.extend_from_slice(&st.entry().chunks[..copied]);
         }
         let count = usize::try_from(s.rows.div_ceil(u64::from(CHUNK_ROWS)))
             .map_err(|_| malformed("section is too large"))?;
-        let mut chunks = Vec::new();
-        for i in 0..count {
+        for i in copied..count {
             let bytes = (s.chunk)(i);
             if bytes.len() as u64 != expected_len(s, i)? {
                 return Err(malformed(&format!(
@@ -295,8 +292,7 @@ fn encode_sections(
                 Piece::Copy(st) => {
                     w.flush().map_err(io)?;
                     st.copy_to(w.get_mut()).map_err(io)?;
-                    let e = st.entry();
-                    pos = offset + e.rows * e.kind.size() as u64;
+                    pos = offset + st.rows() * st.entry().kind.size() as u64;
                 }
             }
             Ok(())

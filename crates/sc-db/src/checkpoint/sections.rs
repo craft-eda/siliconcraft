@@ -1897,7 +1897,11 @@ fn string_sections<'a>(
         what: format!("{offsets_name} and {bytes_name} are too large"),
     };
     let len = names.len();
-    if let (Some(offsets), Some(bytes)) = (names.stored(offsets_name), names.stored(bytes_name)) {
+    let whole = |s: Option<Stored>| s.filter(|s| s.chunks() == s.entry().chunks.len());
+    if let (Some(offsets), Some(bytes)) = (
+        whole(names.stored(offsets_name)),
+        whole(names.stored(bytes_name)),
+    ) {
         // The writer copies both: the chunks are never asked for.
         let copied = |name, kind, stored: Stored| RawSection {
             name,
@@ -2212,6 +2216,12 @@ where
             .stored(section, len)
             .or_else(|| self.b.stored(section, len))
     }
+
+    fn stored_chunks(&self, section: &str) -> Option<Stored> {
+        self.a
+            .stored_chunks(section)
+            .or_else(|| self.b.stored_chunks(section))
+    }
 }
 
 /// The rows of a checkpoint section, read a chunk at a time when a lazily read column first
@@ -2244,6 +2254,12 @@ where
             .collect();
         self.let_go(i);
         rows
+    }
+
+    fn stored_chunks(&self, section: &str) -> Option<Stored> {
+        (section == self.section)
+            .then(|| self.r.stored(section))
+            .flatten()
     }
 
     fn stored(&self, section: &str, len: u32) -> Option<Stored> {
