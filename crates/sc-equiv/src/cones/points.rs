@@ -644,6 +644,8 @@ fn answer(v: Verdict, leaves: &[u32], kept: &mut usize) -> Answer {
 pub(super) struct Proved {
     /// One answer for each point.
     pub(super) answers: Vec<Answer>,
+    /// For each point whether folding decides the claim: its two sides are one literal.
+    pub(super) folded: Vec<bool>,
     /// The proof for the checker.
     pub(super) section: Section,
     pub(super) work: Work,
@@ -700,8 +702,10 @@ pub(super) fn prove(
         }
     }
     let name = |i: u32| certify::name(step, q.leaves[i as usize], 0);
+    let one = |g: &Goal| matches!(g, Goal::Equal(a, b) if a == b);
     Ok(Proved {
         answers,
+        folded: q.goals.iter().map(one).collect(),
         section: certify::section(&q.cone, proof, name, (None, choices.is_some(), facts)),
         work,
     })

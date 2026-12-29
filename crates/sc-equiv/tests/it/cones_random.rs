@@ -2320,6 +2320,17 @@ fn a_random_record_proves_no_wrong_bit_and_costs_no_right_one() {
     assert!(100 * n.lost <= 2 * n.decided, "{n:?}");
 }
 
+/// The seeded error "nothing is proved for all values" leaves out a claim that folding decides, because the checker
+/// proves that one without a step. In this module such a claim was asked again for the states of a fact, and the
+/// certificate had the proof of another question about the reset phase than the checker asked.
+#[test]
+fn a_claim_that_folding_decides_rests_on_no_fact() {
+    let mut n = Count::default();
+    let case = draw_states(2_102_659, &mut n);
+    one(2_102_659, case, &mut n);
+    assert_eq!((n.decided, n.all_proved, n.on_facts), (1, 1, 1));
+}
+
 /// The same for netlists that need what the RTL says about the values of its registers, some of it false.
 #[test]
 fn a_bit_proved_on_a_fact_has_no_reachable_difference() {

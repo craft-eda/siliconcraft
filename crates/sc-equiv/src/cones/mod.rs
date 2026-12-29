@@ -164,7 +164,8 @@ pub enum Fault {
     LostSteps,
     /// The runs from reset of the samples end after their first step.
     CutRuns,
-    /// When a claim reads an undefined bit, no claim but those about flops is proved for all values.
+    /// When a claim reads an undefined bit, no claim but those about flops and those that folding decides is
+    /// proved for all values.
     OpenForFree,
     /// A claim about every state that fails counts as open, as if the solver had given up.
     FailuresAreOpen,
@@ -555,8 +556,11 @@ impl Run<'_> {
             let undefined: BTreeSet<u32> = step.undefined.iter().map(|l| l.var()).collect();
             if (self.reads(ask, &|v| undefined.contains(&v))).contains(&true) {
                 r.section.steps.clear();
-                let holds = r.answers.iter_mut().filter(|a| **a == Answer::Holds);
-                holds.for_each(|a| *a = Answer::Open);
+                // The checker needs no step for a claim that folding decides, so it proves it all the same. Called
+                // open here, the two would ask other questions about the reset phase.
+                let holds = r.answers.iter_mut().zip(&r.folded);
+                let holds = holds.filter(|(a, folded)| **a == Answer::Holds && !**folded);
+                holds.for_each(|(a, _)| *a = Answer::Open);
             }
         }
         if !facts && self.cfg.faults.contains(&Fault::FailuresAreOpen) {
