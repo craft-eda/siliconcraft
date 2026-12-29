@@ -700,3 +700,58 @@ endmodule
     );
     assert!(accepted(d.path()));
 }
+
+const TEST: Gold = Gold {
+    name: "net_clk_test",
+    clocks: &["clk_i", "tck_i"],
+    resets: &[],
+};
+
+const TEST_NET: &str = "module net_clk_test (clk_i, tck_i, test_i, d_i, q_o);
+  input clk_i, tck_i, test_i, d_i;
+  output q_o;
+  wire ck, a;
+  sky130_fd_sc_hd__mux2_1 m (.A0(clk_i), .A1(tck_i), .S(test_i), .X(ck));
+  sky130_fd_sc_hd__dfxtp_1 a_q_reg (.CLK(ck), .D(d_i), .Q(a));
+  sky130_fd_sc_hd__dfrtn_1 r_q_reg (.CLK_N(ck), .D(a), .RESET_B(1'b1), .Q(q_o));
+endmodule
+";
+
+/// A test multiplexer is a wire when the run holds its selector, in the RTL and as a cell of the netlist. The clock
+/// that it does not take clocks nothing.
+#[test]
+fn a_multiplexer_of_clocks_with_a_held_selector_is_a_wire() {
+    let run = |text: &str, test: bool, runner: &FakeRunner| {
+        let d = tempfile::tempdir().unwrap();
+        let mut j = job(d.path(), &TEST, text);
+        j.constants = vec![("test_i".to_owned(), test)];
+        let r = run_netlist(&j, runner, &FakeMeter::open());
+        (d, r)
+    };
+    let direct = |clk: &str| {
+        let line = TEST_NET.lines().find(|l| l.contains("mux2_1")).unwrap();
+        TEST_NET
+            .replace(line, "")
+            .replace("(ck)", &format!("({clk})"))
+    };
+    for (test, clk, other) in [(false, "clk_i", "tck_i"), (true, "tck_i", "clk_i")] {
+        for text in [TEST_NET.to_owned(), direct(clk)] {
+            let (d, r) = run(&text, test, &checker());
+            let status = r.verdict.status();
+            assert_eq!(status, RunStatus::Equivalent, "{:?}", r.diagnostics);
+            assert!(accepted(d.path()));
+            assert_eq!(
+                message(&r, "EQV0040"),
+                format!(
+                    "a step is any set of these clock edges, in every order: posedge {clk}, negedge \
+                     {clk}; nothing is clocked by {other}"
+                )
+            );
+            // The result says under which value of the port it holds.
+            assert!(message(&r, "EQV0028").contains("test_i"));
+        }
+        let (_, r) = run(&direct(other), test, &no_runner());
+        let status = r.verdict.status();
+        assert_eq!(status, RunStatus::Different, "{:?}", r.diagnostics);
+    }
+}

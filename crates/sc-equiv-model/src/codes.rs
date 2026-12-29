@@ -359,7 +359,9 @@ pub const CODES: &[CodeInfo] = &[
                       gate or a latch. A clock that is divided, multiplexed or combined by logic, \
                       and a bit of a vector of clocks that a signal selects, have a value inside a \
                       step, which the check does not model. The message names the module path and \
-                      the node. Severity: error.",
+                      the node. A choice between clocks is followed when its selector is a constant \
+                      of the design or comes from input ports that `equiv.constants` holds: hold the \
+                      test mode of a design to prove its functional mode. Severity: error.",
     },
     CodeInfo {
         code: EQV0319,

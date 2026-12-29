@@ -18,7 +18,7 @@ use std::sync::Arc;
 use sc_equiv_model::aig::{Lit, Trace, eval};
 use sc_equiv_model::ir::{
     Bit4, Bits4, CellTarget, ClockGate, Conn, Dir, Edge, Inst, InstTarget, Latch, Level, Model, Op,
-    RegName, SigId, net_inst_name,
+    RegName, SelectForm, SigId, net_inst_name,
 };
 use sc_equiv_model::miter::MiterSpec;
 use sc_equiv_model::rules::Rules;
@@ -290,6 +290,136 @@ pub fn check_inverters_and_gates_follow_the_waves(rules: &Rules) -> Res {
             "{} ways, {accepted} accepted, refused with {refused:?}",
             ways.len()
         ));
+    }
+    Ok(())
+}
+
+/// A bit of a random network: what drives it, and its value for each of the eight values of the clocks `a` and
+/// `b` and the data `d`, in this order from the lowest bit of the index.
+type Bit = (SigId, u8);
+
+/// One more node of a random network over `pool`. Its table is made here, from the tables of the operators in
+/// IEEE 1800-2023 11.4.7, 11.4.8, 11.4.11 and 12.5, and not by the code under test.
+fn more(b: &mut B, pool: &[Bit], draw: &mut impl FnMut(usize) -> usize) -> Bit {
+    let mut pick = |n: usize| -> Vec<Bit> { (0..n).map(|_| pool[draw(pool.len())]).collect() };
+    let [x, y, z, w] = pick(4)[..] else {
+        unreachable!()
+    };
+    match draw(10) {
+        0 => (b.node(Op::And, &[x.0, y.0], 1), x.1 & y.1),
+        1 => (b.node(Op::Or, &[x.0, y.0], 1), x.1 | y.1),
+        2 => (b.node(Op::Xor, &[x.0, y.0], 1), x.1 ^ y.1),
+        3 => (b.node(Op::Xnor, &[x.0, y.0], 1), !(x.1 ^ y.1)),
+        4 => (b.node(Op::LogAnd, &[x.0, y.0], 1), x.1 & y.1),
+        5 => (b.node(Op::LogOr, &[x.0, y.0], 1), x.1 | y.1),
+        6 => (b.node(Op::Not, &[x.0], 1), !x.1),
+        7 | 8 => {
+            let table = x.1 & y.1 | !x.1 & z.1;
+            let form = SelectForm::Cond;
+            (b.node(Op::Mux { form }, &[x.0, y.0, z.0], 1), table)
+        }
+        _ => {
+            // `case ({x, y}) 2'b1?: z; 2'b01: w; default: x`, the first label with a wildcard in some.
+            let is_wild = draw(2) == 0;
+            let sel = b.node(Op::Concat, &[x.0, y.0], 2);
+            let labels = [2, 1].map(|v| b.konst(Bits4::from_u64(2, v)));
+            let wild = if is_wild {
+                vec![vec![true, false], vec![false, false]]
+            } else {
+                vec![]
+            };
+            let args = [sel, labels[0], z.0, labels[1], w.0, x.0];
+            let first = if is_wild { x.1 } else { x.1 & !y.1 };
+            let second = !x.1 & y.1;
+            let rest = !(first | second);
+            let table = first & z.1 | second & w.1 | rest & x.1;
+            let form = SelectForm::Case;
+            (b.node(Op::Select { form, wild }, &args, 1), table)
+        }
+    }
+}
+
+/// Random networks of clocks, data, constants and an input that the run holds. Where the trace takes the end of one for
+/// a clock, the network is that clock, or its inverse, for every value of the clocks and the data.
+pub fn check_logic_with_known_operands_is_a_wire(rules: &Rules) -> Res {
+    let mut seed = 0x2545_F491_4F6C_DD1D_u64;
+    let mut draw = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 20) as usize % n
+    };
+    let (mut taken, mut left, mut wires) = (0, 0, 0);
+    for case in 0..6000 {
+        let held = case % 2 == 1;
+        let mut b = B::new("top");
+        let mut pool: Vec<Bit> = Vec::new();
+        for (name, table) in [
+            ("a", 0b1010_1010),
+            ("b", 0b1100_1100),
+            ("d", 0b1111_0000),
+            ("h", if held { 0xff } else { 0 }),
+        ] {
+            pool.push((b.input(name, 1), table));
+        }
+        for v in [0, 1] {
+            pool.push((
+                b.konst(Bits4::from_u64(1, v)),
+                if v == 1 { 0xff } else { 0 },
+            ));
+        }
+        for _ in 0..1 + draw(6) {
+            let bit = more(&mut b, &pool, &mut draw);
+            pool.push(bit);
+        }
+        let (clk, table) = *pool.last().unwrap();
+        let q = toggle(&mut b, clk, Edge::Pos);
+        b.output("q", q);
+        let m = model(vec![b.0]);
+        let spec = MiterSpec {
+            clock: ClockSpec::Several(
+                ["a", "b"]
+                    .map(|p| ClockPort {
+                        port: p.to_owned(),
+                        pos: true,
+                        neg: true,
+                    })
+                    .to_vec(),
+            ),
+            resets: vec![],
+            reset_steps: 1,
+            start_pairs: vec![],
+            constants: vec![("h".to_owned(), held)],
+            ignored_outputs: vec![],
+        };
+        let want = [
+            ("posedge a", 0b1010_1010),
+            ("negedge a", 0b0101_0101),
+            ("posedge b", 0b1100_1100),
+            ("negedge b", 0b0011_0011),
+        ];
+        let want = want.iter().find(|w| w.1 == table).map(|w| w.0);
+        wires += u32::from(want.is_some());
+        match one_step(&m, &m, &spec, rules, &BTreeSet::new()) {
+            Ok(s) => {
+                let events: Vec<String> = s.clocks.events.iter().map(ToString::to_string).collect();
+                if events.len() != 1 || want != Some(events[0].as_str()) {
+                    return Err(format!("case {case}: {events:?}, not {want:?}: {m:?}"));
+                }
+                taken += 1;
+            }
+            Err(d) => {
+                let of = |c: &str| d.iter().any(|d| d.code().as_str() == c);
+                if !["EQV0316", "EQV0317", "EQV0318"].iter().any(|c| of(c)) {
+                    return Err(format!("case {case}: {d:?}"));
+                }
+                left += 1;
+            }
+        }
+    }
+    // What is a clock by its table only, `a & a` or `d ? a : a`, need not be followed.
+    if taken < 500 || left < 1000 || taken * 3 < wires {
+        return Err(format!("{taken} taken, {left} refused, {wires} are wires"));
     }
     Ok(())
 }

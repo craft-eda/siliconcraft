@@ -55,6 +55,8 @@ pub enum Mutation {
     ClockVectorSwapsBits,
     /// The inverse of a clock is taken for the clock itself.
     ClockInverterDropped,
+    /// A choice between clocks whose selector is known hands on the clock of the other value.
+    ClockSelectInverted,
     /// The enable of a gated clock at the pin of a cell or at an output port is read as 1.
     ClockEnableDropped,
     /// An x on a register control (reset, enable or gate enable) makes every bit of the stored

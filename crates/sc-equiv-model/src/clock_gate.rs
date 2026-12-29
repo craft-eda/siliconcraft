@@ -4,7 +4,10 @@
 //! net when it is the root, the gated clock of a gate, or the bit of a clock net that wiring or an
 //! inverter hands on (`Tracer::carried`): a concatenation, a replication, a part-select with
 //! constant bounds, an extension, `~`, or `!` of one bit. The other bits of the same signal
-//! are no clocks. Two gates are recognised:
+//! are no clocks. Logic with an operand that is known hands a clock on too, when what is left of it is wiring or
+//! an inverter: a conditional or a `case` whose selector is known, an `and` with a 1, an `or` with a 0, an
+//! exclusive or with either. Known are the constants of the design and the inputs that the run holds, and what
+//! follows from them through logic ([`Known`]). Two gates are recognised:
 //!
 //! - the standard latch form: a latch transparent while the clock net is low, whose data is the enable
 //!   and whose output is read only by `and` nodes with that same clock (`&`, or `&&` of two single bits);
@@ -59,6 +62,9 @@ use crate::codes::{EQV0314, EQV0316, EQV0317, EQV0318, EQV0344, EQV0364, EQV0368
 use crate::ir::{Edge, Level, Model, Op, SigId};
 use crate::rules::Rules;
 use crate::seq::{Flat, NodeKind, wire_source};
+
+mod known;
+use known::{Known, Left};
 
 /// A bit of a signal of the flattened design.
 pub(crate) type At = (SigId, u32);
@@ -214,6 +220,17 @@ fn drops_inversion(_rules: &Rules) -> bool {
     false
 }
 
+/// Whether the seeded fault that reads a known selector as its inverse is on.
+#[cfg(feature = "mutation-controls")]
+fn swaps_known_select(rules: &Rules) -> bool {
+    rules.mutation() == Some(crate::rules::Mutation::ClockSelectInverted)
+}
+
+#[cfg(not(feature = "mutation-controls"))]
+fn swaps_known_select(_rules: &Rules) -> bool {
+    false
+}
+
 /// The table of reads: every use of a signal, sorted by signal, the bit and the reader. A part-select of
 /// one bit is a read of that bit; every other use is one of the whole signal ([`WHOLE`]).
 type Reads = Vec<(SigId, u32, Read)>;
@@ -247,6 +264,9 @@ struct Tracer<'a> {
     carries: Vec<bool>,
     /// The gates whose clock rises at the edge that a gate before them does not decide.
     late: Vec<(SigId, NetSrc)>,
+    /// The nodes with known operands that hand one bit of a clock on and read another one as data.
+    mixes: BTreeSet<usize>,
+    known: Known<'a>,
     queue: VecDeque<At>,
 }
 
@@ -303,7 +323,7 @@ impl Tracer<'_> {
     }
 
     /// The bits of the output of node `i` that are bit `b` of its operand `s`, or the inverse of it (`true`).
-    /// `None` for a node that is neither wiring nor an inverter.
+    /// `None` for a node that is neither wiring nor an inverter and is not one by its known operands either.
     ///
     /// IEEE 1800-2023: the first operand of a concatenation is the leftmost part (11.4.12), a replication
     /// repeats its operand (11.4.12.1), a part-select with constant bounds takes the bits between them
@@ -345,7 +365,12 @@ impl Tracer<'_> {
             }
             Op::Not => vec![(b, not)],
             Op::LogNot if w == 1 => vec![(0, not)],
-            _ => return None,
+            _ => {
+                return match self.known.left(i, (s, b))? {
+                    Left::Nothing => Some(Vec::new()),
+                    Left::Copy(inverse) => Some(vec![(b, inverse)]),
+                };
+            }
         })
     }
 
@@ -380,7 +405,10 @@ impl Tracer<'_> {
                 };
                 self.add((n.out, b), net);
             }
-        } else if latch_ignored(self.rules)
+            return;
+        }
+        self.mixes.insert(i);
+        if latch_ignored(self.rules)
             && matches!(n.op, Op::And)
             && n.args.len() == 2
             && self.flat.width(n.out) == 1
@@ -397,6 +425,10 @@ impl Tracer<'_> {
     /// Finds the nodes that only hand clocks on, and the clocks that the other nodes read.
     fn finish(&mut self) {
         let nodes = &self.flat.module.nodes;
+        // The trace names a node only when each bit of a clock that it reads is handed on.
+        for i in &self.mixes {
+            self.carries[*i] = false;
+        }
         for (i, n) in nodes.iter().enumerate().filter(|(i, _)| self.carries[*i]) {
             let is_clock = |b: u32| self.gates.nets.contains_key(&(n.out, b));
             if (0..self.flat.width(n.out)).all(is_clock) {
@@ -579,11 +611,13 @@ fn port_behind<'a>(
     None
 }
 
-/// Traces the clock nets from `roots` and reports every violation of the clock rules.
+/// Traces the clock nets from `roots` and reports every violation of the clock rules. `held` has the input ports
+/// that the run holds, with their values. Gives the clocks too that something reads as data.
 pub(crate) fn trace(
     flat: &Flat,
     model: &Model,
     roots: &[Root],
+    held: &[(String, bool)],
     rules: &Rules,
 ) -> Result<Gates, Vec<Diagnostic>> {
     let fm = &flat.module;
@@ -601,6 +635,8 @@ pub(crate) fn trace(
         offsets: BTreeMap::new(),
         carries: vec![false; node_count],
         late: Vec::new(),
+        mixes: BTreeSet::new(),
+        known: Known::new(flat, held, swaps_known_select(rules)),
         queue: VecDeque::new(),
     };
     for (r, k) in roots.iter().zip(0..) {
@@ -716,8 +752,8 @@ pub(crate) fn trace(
                             EQV0318,
                             format!(
                                 "{} reads the clock net (sig {}) and its result reaches a \
-                                 clock input; only wiring, inverters and standard clock gates \
-                                 may carry a clock",
+                                 clock input; only wiring, inverters, standard clock \
+                                 gates and choices with a known selector may carry a clock",
                                 flat.node_label(i),
                                 n.0
                             ),

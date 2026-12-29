@@ -183,6 +183,7 @@ Every mutation is in exactly one of two lists. A model-level mutation is a fault
 | `ClockGateLatchIgnored` | A gate without a latch is accepted. | `check_and_without_latch_is_refused` |
 | `ClockGateTakesOr` | The logical or of a clock and the latch of a gate is taken for the and of them. | `check_gate_by_logical_and` |
 | `ClockVectorSwapsBits` | The bits of a clock that passes a concatenation are counted from the wrong end. | `check_a_vector_carries_its_clocks` |
+| `ClockSelectInverted` | A choice between clocks whose selector is known hands on the clock of the other value. | `check_logic_with_known_operands_is_a_wire` |
 | `ClockInverterDropped` | The inverse of a clock is taken for the clock itself. | `check_inverters_and_gates_follow_the_waves` |
 | `ClockEnableDropped` | The enable of a gated clock at the pin of a cell or at an output port is read as 1. | `check_a_gated_pin_and_port_have_a_claim` |
 | `ResetXMakesAllX` | An x control makes every stored bit x. | `check_enable_holds` |

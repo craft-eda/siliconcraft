@@ -981,14 +981,28 @@ pub fn clock_nets_with(
     clock: &ClockSpec,
     rules: &Rules,
 ) -> Result<ClockNets, Vec<Diagnostic>> {
-    clock_nets_of(m, clock, rules, Side::Gold, &LeftOut::default())
+    clock_nets_held(m, clock, &[], rules)
 }
 
-/// As [`clock_nets_with`] for one side of a pair of designs, without the library cells that
+/// As [`clock_nets_with`] with the input ports in `held` at a constant.
+///
+/// # Errors
+///
+/// As [`clock_nets`].
+pub fn clock_nets_held(
+    m: &Model,
+    clock: &ClockSpec,
+    held: &[(String, bool)],
+    rules: &Rules,
+) -> Result<ClockNets, Vec<Diagnostic>> {
+    clock_nets_of(m, (clock, held), rules, Side::Gold, &LeftOut::default())
+}
+
+/// As [`clock_nets_held`] for one side of a pair of designs, without the library cells that
 /// `left` leaves out.
 pub(crate) fn clock_nets_of(
     m: &Model,
-    clock: &ClockSpec,
+    (clock, held): (&ClockSpec, &[(String, bool)]),
     rules: &Rules,
     side: Side,
     left: &LeftOut,
@@ -1081,7 +1095,7 @@ pub(crate) fn clock_nets_of(
                 return Err(diags);
             }
             let several = matches!(clock, ClockSpec::Several(_));
-            let gates = clock_gate::trace(&flat, m, &roots, rules)?;
+            let gates = clock_gate::trace(&flat, m, &roots, held, rules)?;
             Ok(ClockNets {
                 spec: clock.clone(),
                 flat,

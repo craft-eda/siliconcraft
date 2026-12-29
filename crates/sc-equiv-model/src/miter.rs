@@ -1238,10 +1238,11 @@ fn make_ticks(b: &mut AigBuilder, events: &[ClockEvent], one_step: bool) -> Vec<
 fn both_nets(
     gold: &Model,
     imp: &Model,
-    clock: &ClockSpec,
+    spec: &MiterSpec,
     rules: Rules,
     left: &LeftOut,
 ) -> Result<(ClockNets, ClockNets), Vec<Diagnostic>> {
+    let clock = (&spec.clock, spec.constants.as_slice());
     let (gn, inn) = (
         clock_nets_of(gold, clock, &rules, Side::Gold, left),
         clock_nets_of(imp, clock, &rules, Side::Impl, left),
@@ -1325,7 +1326,7 @@ pub(crate) fn sides<'a>(
     let one_step = one_step.is_some();
     let rules = &rules;
     let left = LeftOut::of(gold, imp);
-    let (mut gn, mut inn) = both_nets(gold, imp, &spec.clock, *rules, &left)?;
+    let (mut gn, mut inn) = both_nets(gold, imp, spec, *rules, &left)?;
     let (events, is_free) = ClockNets::settle(&mut gn, &mut inn);
     let clock: BTreeSet<String> = spec.clock.ports().into_iter().map(|p| p.port).collect();
     let clock = &clock;

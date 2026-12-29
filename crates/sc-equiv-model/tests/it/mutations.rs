@@ -475,6 +475,10 @@ fn all_checks() -> Vec<Check> {
             "clock_nets::check_a_gated_pin_and_port_have_a_claim",
             clock_nets::check_a_gated_pin_and_port_have_a_claim,
         ),
+        (
+            "clock_nets::check_logic_with_known_operands_is_a_wire",
+            clock_nets::check_logic_with_known_operands_is_a_wire,
+        ),
     ];
     [logic, seq, arith, fuse, rails, loops, clocks].concat()
 }
@@ -508,6 +512,7 @@ fn place(m: Mutation) -> Place {
         | Mutation::ClockVectorSwapsBits
         | Mutation::ClockInverterDropped
         | Mutation::ClockEnableDropped
+        | Mutation::ClockSelectInverted
         | Mutation::ResetXMakesAllX
         | Mutation::TwoStateKeepsX
         | Mutation::TwoStateReadsValueRail
@@ -575,6 +580,10 @@ const MODEL_LEVEL: &[(Mutation, &str)] = &[
     (
         Mutation::ClockEnableDropped,
         "clock_nets::check_a_gated_pin_and_port_have_a_claim",
+    ),
+    (
+        Mutation::ClockSelectInverted,
+        "clock_nets::check_logic_with_known_operands_is_a_wire",
     ),
     (Mutation::ClockGateTakesOr, "seq::check_gate_by_logical_and"),
     (
@@ -855,6 +864,7 @@ model_mutation_tests! {
     model_mutation_clock_vector_swaps_bits_is_caught => Mutation::ClockVectorSwapsBits,
     model_mutation_clock_inverter_dropped_is_caught => Mutation::ClockInverterDropped,
     model_mutation_clock_enable_dropped_is_caught => Mutation::ClockEnableDropped,
+    model_mutation_clock_select_inverted_is_caught => Mutation::ClockSelectInverted,
     model_mutation_clock_gate_takes_or_is_caught => Mutation::ClockGateTakesOr,
     model_mutation_clock_gate_latch_ignored_is_caught => Mutation::ClockGateLatchIgnored,
     model_mutation_reset_x_makes_all_x_is_caught => Mutation::ResetXMakesAllX,
@@ -955,7 +965,7 @@ fn every_mutation_is_in_exactly_one_list() {
         .map(|(m, _)| format!("{m:?}"))
         .collect();
     let declared = declared_variants();
-    assert_eq!(declared.len(), 68, "the variants read: {declared:?}");
+    assert_eq!(declared.len(), 69, "the variants read: {declared:?}");
     for v in &declared {
         let n = model.iter().chain(&mapping).filter(|x| *x == v).count();
         assert_eq!(n, 1, "{v} is in {n} lists");

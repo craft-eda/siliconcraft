@@ -127,6 +127,10 @@ A flop that fails 1 gets more values, by a variable $f$ of its own. When such a 
 
 **A run that shows a difference** is one of clocks that can be: the edges of one port alternate. The miter holds the level of each port with both events and drops an edge that does not fit, and its reset phase ends when each event came often enough, in the order of the run. The search takes the events of a run all together, at random, one at a time or each at a rate of its own. `equiv/cex/b<i>.clocks` lists the edges of each step of a trace, and the waveform has a signal for each.
 
+### Known selectors
+
+A test multiplexer on a clock is a wire when the run holds its selector (`equiv.constants`) or the design ties it. So a clock is followed through logic whose other operands are known: a conditional and a `case` hand on the clock of the item that the selector takes, an `and` with 1 and an `or` with 0 the clock, an exclusive or with 1 its inverse. This covers the multiplexer cell of a netlist too, whose function is made of these. Known is a constant of the design, a held input, and what the tables of the operators give from known bits (IEEE 1800-2023 11.4.7, 11.4.8, 11.4.11 [@ieee1800-2023]). The output of a register is never known, and an operator that the rule has no table for gives a bit that is not known, so the rule can miss a clock and not take a wrong one. The result is about the held value only, and `EQV0028` names it. `rules/clock_nets.rs` holds 6,000 random networks of clocks, data and known bits to their truth tables.
+
 ### Clocks at pins and ports
 
 A clock pin of a cell that is not modelled and an output port show the whole wave of a clock. A wave has four parts:
