@@ -225,8 +225,8 @@ pub enum NetConn {
 pub struct Net {
     /// The net name.
     pub name: Spanned<NameBit>,
-    /// The connections, in file order.
-    pub conns: Vec<NetConn>,
+    /// The connections, in file order: a range of [`Def::conns`].
+    pub conns: std::ops::Range<usize>,
     /// `USE`.
     pub use_: Option<NetUse>,
     /// True when `SPECIALNETS` also declares a net with this name and bit.
@@ -623,6 +623,9 @@ pub struct Def {
     pub components: Vec<Component>,
     /// `PINS`.
     pub pins: Vec<Pin>,
+    /// The connections of the nets of `NETS`, net after net ([`Def::conns_of`]): one list for
+    /// all, which goes back to the system in one piece when it is dropped.
+    pub conns: Vec<NetConn>,
     /// `NETS`; `None` when the file has no `NETS` section.
     pub nets: Option<Vec<Net>>,
     /// The names of the nets that `SPECIALNETS` declares, sorted by name and bit.
@@ -652,6 +655,12 @@ pub struct Def {
 }
 
 impl Def {
+    /// The connections of `net`, a net of [`Def::nets`]; none once a load has taken them.
+    #[must_use]
+    pub fn conns_of(&self, net: &Net) -> &[NetConn] {
+        self.conns.get(net.conns.clone()).unwrap_or_default()
+    }
+
     pub(crate) fn new(design: Spanned<String>, file: &str) -> Self {
         Self {
             file: file.to_owned(),
@@ -665,6 +674,7 @@ impl Def {
             tracks: Vec::new(),
             components: Vec::new(),
             pins: Vec::new(),
+            conns: Vec::new(),
             nets: None,
             special_nets: Vec::new(),
             special_wiring: Vec::new(),

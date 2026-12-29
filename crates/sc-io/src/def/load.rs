@@ -169,6 +169,8 @@ pub(super) struct Loader<'a> {
     pub(super) port_uses: Vec<(PortId, UseClass)>,
     /// Build mode: the net of the design of each net of the plan, by its index in the plan.
     pub(super) built_nets: Vec<NetId>,
+    /// The connections of the nets, moved out of the model; the checks take and free them.
+    pub(super) conns: Vec<NetConn>,
 }
 
 /// The class of a `USE` value of the file.
@@ -299,6 +301,8 @@ impl<'a> Loader<'a> {
     )]
     fn check(&mut self, opts: &LoadOptions, netlist: Option<&Design>) -> Step<Plan<'a>> {
         let def = self.def;
+        // Only the checks read the connections: they go with the end of the checks.
+        let conns = std::mem::take(&mut self.conns);
         let mut plan = Plan::default();
         let mut bad = false;
         macro_rules! keep {
@@ -454,7 +458,7 @@ impl<'a> Loader<'a> {
                 bad = true;
                 continue;
             }
-            for conn in &n.conns {
+            for conn in conns.get(n.conns.clone()).unwrap_or_default() {
                 keep!(self.check_conn(&mut plan, &comp_ix, ni, n.name.span, conn));
             }
         }
@@ -476,7 +480,7 @@ impl<'a> Loader<'a> {
         }
         keep!(self.check_groups(&mut plan, &comp_ix, &region_names));
         if let (Some(nl), Some(a)) = (netlist, ann.as_ref()) {
-            keep!(self.annotate_nets(nl, a, &comp_ix));
+            keep!(self.annotate_nets(nl, a, &comp_ix, &conns));
         }
         let unplaced: Vec<(&str, Span)> = match &ann {
             Some(a) => a.unplaced.iter().map(|(n, s)| (n.as_str(), *s)).collect(),
@@ -810,7 +814,8 @@ impl<'d> Plan<'d> {
 /// annotate mode a wrong `DESIGN` name or a netlist that is not flat stops the checks that
 /// need the netlist (components, pins, nets); the checks of the file itself still run.
 ///
-/// The wiring of the nets is moved out of `def` and freed after the read; the rest of `def`
+/// The connections and the wiring of the nets are moved out of `def` and freed during the
+/// read, the connections after the checks and the wiring after the routes; the rest of `def`
 /// stays as it was.
 ///
 /// # Errors
@@ -840,6 +845,7 @@ fn load_with(
     group_steps: u64,
 ) -> Result<(DefSummary, Vec<Diagnostic>), Vec<Diagnostic>> {
     let wiring = Wiring::take(def);
+    let conns = std::mem::take(&mut def.conns);
     let def: &Def = def;
     let span = def.design.span;
     let fail =
@@ -889,6 +895,7 @@ fn load_with(
         net_uses: Vec::new(),
         port_uses: Vec::new(),
         built_nets: Vec::new(),
+        conns,
     };
     let annotating = txn.design().top.is_some();
     let netlist = annotating.then(|| txn.design());
@@ -2029,6 +2036,7 @@ pub(in crate::def) mod tests {
             net_uses: Vec::new(),
             port_uses: Vec::new(),
             built_nets: Vec::new(),
+            conns: Vec::new(),
         };
         let span = Span { start: 3, end: 9 };
         let bad = Rect {
@@ -2106,6 +2114,7 @@ pub(in crate::def) mod tests {
             net_uses: Vec::new(),
             port_uses: Vec::new(),
             built_nets: Vec::new(),
+            conns: Vec::new(),
         };
         let pin_ix: HashMap<NetKey, usize> = [(("a".to_owned(), None), 0)].into_iter().collect();
         let ports = [(a, ("a".to_owned(), None)), (z, ("z".to_owned(), None))];

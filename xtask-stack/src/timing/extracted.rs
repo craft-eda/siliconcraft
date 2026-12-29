@@ -251,7 +251,7 @@ fn port_aliases(def: &[u8], name: &str) -> Result<BTreeMap<String, String>> {
     let mut out = BTreeMap::new();
     for n in def.nets.as_deref().unwrap_or_default() {
         let own = key(&n.name.value.name, n.name.value.bit);
-        for c in &n.conns {
+        for c in def.conns_of(n) {
             if let NetConn::Pin(p) = c {
                 let port = key(&p.value.name, p.value.bit);
                 if port != own {
