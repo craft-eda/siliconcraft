@@ -180,6 +180,7 @@ io.read_def -def crates/sc-io/testdata/def/sky130_flat.def -label def
             require_placed: self.placed,
             file_nets_win: matches!(p.net_conflict, NetConflict::File),
             skip_unknown_site_rows: matches!(p.unknown_site, UnknownSite::Skip),
+            scratch: Some(ctx.env.scratch.clone().unwrap_or_else(std::env::temp_dir)),
         };
         let mut t = ctx.db.begin();
         match def_io::load(&mut model, opts, &mut t) {

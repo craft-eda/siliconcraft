@@ -1604,6 +1604,7 @@ mod tests {
             require_placed: true,
             file_nets_win: false,
             skip_unknown_site_rows: false,
+            scratch: None,
         };
         let src = tied_ports_def("( PIN z0 ) ( PIN z1 ) ( u3 A )", "( PIN o1 )");
         let mut db = tied_ports_db();
@@ -1717,6 +1718,7 @@ mod tests {
             require_placed: true,
             file_nets_win: false,
             skip_unknown_site_rows: false,
+            scratch: None,
         };
         let e = annotate_with(&mut db, &src, placed).err().unwrap();
         let mut got = codes(&e);
@@ -1917,6 +1919,7 @@ mod tests {
             require_placed: true,
             file_nets_win: false,
             skip_unknown_site_rows: false,
+            scratch: None,
         };
         let mut db = netlist_db();
         // u2 is missing from COMPONENTS: the annotate half of DEF0111.

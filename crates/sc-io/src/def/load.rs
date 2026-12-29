@@ -56,6 +56,26 @@ pub struct LoadOptions {
     /// A `ROW` that names a site the library set does not have is skipped, and one note
     /// (`DEF0146`) counts the skipped rows per site, instead of failing with `DEF0108`.
     pub skip_unknown_site_rows: bool,
+    /// A folder for the files a large read moves the tables it made to as it goes
+    /// ([`Txn::spill`]), so that they need not stay in memory; without one they do.
+    pub scratch: Option<std::path::PathBuf>,
+}
+
+/// The rows a read adds to the large tables before it moves them to disk.
+pub(super) const SPILL_ROWS: u64 = if cfg!(test) { 4 } else { 1 << 24 };
+
+/// The rows of the large tables of `d`, which [`Txn::spill`] moves.
+fn spilled_rows(d: &sc_db::Design) -> u64 {
+    [
+        d.insts.len(),
+        d.nets.len(),
+        d.pins.len(),
+        d.segs.len(),
+        d.vias.len(),
+    ]
+    .into_iter()
+    .map(u64::from)
+    .sum()
 }
 
 /// What a load did.
@@ -206,6 +226,8 @@ pub(super) struct Loader<'a> {
     pub(super) built_nets: Vec<NetId>,
     /// The connections of the nets, moved out of the model; the checks take and free them.
     pub(super) conns: Vec<NetConn>,
+    /// `LoadOptions::scratch`, with the rows of the large tables at the last spill.
+    pub(super) spill: Option<(std::path::PathBuf, u64)>,
 }
 
 /// The class of a `USE` value of the file.
@@ -220,6 +242,18 @@ pub(super) fn use_class(u: Option<&NetUse>) -> Option<UseClass> {
 }
 
 impl<'a> Loader<'a> {
+    /// Moves the large tables to disk once [`SPILL_ROWS`] rows were added since the last
+    /// time, when the load has a scratch folder. A spill that fails leaves them in memory.
+    pub(super) fn spill(&mut self, txn: &mut Txn<'_>) {
+        let Some((dir, last)) = &mut self.spill else {
+            return;
+        };
+        let rows = spilled_rows(txn.design());
+        if rows.saturating_sub(*last) >= SPILL_ROWS && txn.spill(dir).is_ok() {
+            *last = rows;
+        }
+    }
+
     pub(super) fn err(&mut self, code: Code, span: Span, msg: impl Into<String>) {
         self.diags
             .push(Diagnostic::new(code, msg).at(span.loc(self.file)));
@@ -942,6 +976,7 @@ fn load_with(
         port_uses: Vec::new(),
         built_nets: Vec::new(),
         conns,
+        spill: opts.scratch.clone().map(|dir| (dir, 0)),
     };
     let annotating = txn.design().top.is_some();
     let netlist = annotating.then(|| txn.design());
@@ -968,6 +1003,9 @@ fn load_with(
     } else {
         l.build(&plan, txn)
     };
+    if built.is_ok() {
+        l.spill(txn);
+    }
     let built = built.and_then(|summary| {
         l.add_routes(&wiring, plan, &has_net, annotating, defs, txn)
             .map(|()| summary)
@@ -1544,6 +1582,7 @@ pub(in crate::def) mod tests {
             require_placed: false,
             file_nets_win: false,
             skip_unknown_site_rows: false,
+            scratch: None,
         }
     }
 
@@ -2111,6 +2150,7 @@ pub(in crate::def) mod tests {
             net_alias: HashMap::new(),
             file_nets_win: false,
             skip_unknown_site_rows: false,
+            spill: None,
             moves: Vec::new(),
             disconnects: Vec::new(),
             net_uses: Vec::new(),
@@ -2189,6 +2229,7 @@ pub(in crate::def) mod tests {
             net_alias: HashMap::new(),
             file_nets_win: false,
             skip_unknown_site_rows: false,
+            spill: None,
             moves: Vec::new(),
             disconnects: Vec::new(),
             net_uses: Vec::new(),
@@ -2207,6 +2248,53 @@ pub(in crate::def) mod tests {
     }
 
     #[test]
+    fn a_load_that_spills_its_tables_saves_what_one_in_memory_saves() {
+        let n = 40;
+        let mut rest = format!("COMPONENTS {n} ;\n");
+        for i in 0..n {
+            let _ = writeln!(rest, " - u{i} BUF + PLACED ( {} 0 ) N ;", i * 230);
+        }
+        let _ = write!(rest, "END COMPONENTS\nNETS {} ;\n", n - 1);
+        for i in 1..n {
+            let x = i * 230;
+            let _ = writeln!(
+                rest,
+                " - n{i} ( u{} Y ) ( u{i} A ) + ROUTED M1 ( {x} 0 ) ( {} 0 ) ;",
+                i - 1,
+                x + 30
+            );
+        }
+        rest.push_str("END NETS\n");
+        let src = body(&rest);
+        let tmp = std::env::temp_dir().join(format!("sc-io-def-spill-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let saved = |scratch: Option<std::path::PathBuf>, name: &str| {
+            let mut db = db_with_libs();
+            let mut txn = db.begin();
+            let o = LoadOptions { scratch, ..opts() };
+            load(&mut parse(&src), o, &mut txn).unwrap_or_else(|d| panic!("{d:#?}"));
+            let _ = txn.commit("def");
+            let lead = db.snapshot().design.insts.x.lazy_lead();
+            let path = tmp.join(name);
+            let hash = sc_db::checkpoint::CheckpointHash::root(b"t");
+            sc_db::checkpoint::writer::write(&db, hash, "t", sc_api::fact::FactSet::new(), &path)
+                .unwrap();
+            (lead, std::fs::read(&path).unwrap())
+        };
+        let (kept, a) = saved(None, "a.sckpt");
+        let (spilled, b) = saved(Some(tmp.clone()), "b.sckpt");
+        let left = std::fs::read_dir(&tmp).unwrap().count();
+        std::fs::remove_dir_all(&tmp).unwrap();
+        assert_eq!(
+            (kept, spilled),
+            (0, 1),
+            "only the second load moved its rows to disk"
+        );
+        assert!(a == b, "the two loads save different checkpoints");
+        assert_eq!(left, 2, "a spill leaves no file behind");
+    }
+
+    #[test]
     fn require_placed_counts_unplaced() {
         let rest = "COMPONENTS 3 ;\n - u1 BUF + PLACED ( 0 0 ) N ;\n - u2 BUF + UNPLACED ;\n - u3 BUF ;\nEND COMPONENTS\n";
         let mut db = db_with_libs();
@@ -2215,6 +2303,7 @@ pub(in crate::def) mod tests {
             require_placed: true,
             file_nets_win: false,
             skip_unknown_site_rows: false,
+            scratch: None,
         };
         let e = load(&mut parse(&body(rest)), o, &mut txn).err().unwrap();
         assert_eq!(codes(&e), ["DEF0111"]);

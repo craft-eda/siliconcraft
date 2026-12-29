@@ -1118,6 +1118,7 @@ impl<'a> Loader<'a> {
                     if added.is_err() {
                         break;
                     }
+                    self.spill(txn);
                 }
             }
             if !ok {
@@ -1125,6 +1126,7 @@ impl<'a> Loader<'a> {
             }
             if added.is_ok() {
                 added = Self::add_rows(&mut defs.plan, &def_ids, net, txn);
+                self.spill(txn);
             }
             let add_error = match added {
                 Ok(()) => None,
