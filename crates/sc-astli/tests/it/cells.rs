@@ -15,8 +15,10 @@ use sc_db::library::{
 };
 use sc_db::{LibSet, LoadedLib};
 use sc_frontend::cells::BlackBox;
+use sc_frontend::exchange::bundle::CompilationUnit;
+use sc_frontend::rtl::Rtl;
 
-use crate::elaborate::{READ, print, rtl};
+use crate::elaborate::{READ, of_unit, print, rtl};
 
 /// A pin written as `name:i`, `:c` (a clock), `:o`, `:p` (a pad) or `:v` (a supply).
 fn pin(text: &str) -> MasterPin {
@@ -145,6 +147,11 @@ fn entry(module: &str, parameters: &[(&str, &str)], ignore: &[&str], cell: &str)
 
 /// The result for one source `t.sv` with the top `t`.
 fn run(text: &str, black_boxes: &[BlackBox]) -> Result<Elaborated, Failure> {
+    run_all(&rtl(&[("t.sv", text)]), black_boxes)
+}
+
+/// The result for `rtl` with the top `t`.
+fn run_all(rtl: &Rtl, black_boxes: &[BlackBox]) -> Result<Elaborated, Failure> {
     let top = Top {
         name: "t",
         parameters: &[],
@@ -154,7 +161,7 @@ fn run(text: &str, black_boxes: &[BlackBox]) -> Result<Elaborated, Failure> {
         libs: Some(&libs),
         black_boxes,
     };
-    elaborate(&rtl(&[("t.sv", text)]), READ, &[top], library)
+    elaborate(rtl, READ, &[top], library)
 }
 
 fn word(text: &str, black_boxes: &[BlackBox]) -> String {
@@ -331,6 +338,27 @@ fn a_black_box_is_not_looked_into() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// The directives of a unit hold for its files and not for the declarations of the cells.
+#[test]
+fn the_files_of_one_unit_have_cells() {
+    let (model, top) = MODEL.split_at(MODEL.find("module t ").unwrap());
+    let top = top.replace(
+        "endmodule",
+        "  NAND2 n (.A(clk), .B(clk), .Y());\nendmodule",
+    );
+    let first = "`default_nettype none\n`define wire nothing\n";
+    let sources = [("a.sv", first), ("mem.sv", model), ("t.sv", &top)];
+    let rtl = of_unit(CompilationUnit::Single, &sources);
+    let entries = [entry("mem", &[("N", "32'd4")], &["Key"], "MEM")];
+    let done = run_all(&rtl, &entries).unwrap();
+    assert_eq!(done.findings, []);
+    let ir = print(&done.ir);
+    assert_eq!(ir.matches("library").count(), 2, "{ir}");
+    assert!(ir.contains("inst \"MEM\" \"v\" (%1, %0) : i2"), "{ir}");
+    assert!(ir.contains("inst \"NAND2\" \"n\""), "{ir}");
+    assert!(matches!(run_all(&rtl, &[]), Err(Failure::Sources(_))));
 }
 
 #[test]

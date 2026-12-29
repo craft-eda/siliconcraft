@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use astli_parse::{Parsed, parse_expanded};
-use astli_preproc::{Build, Session};
+use astli_preproc::{Build, MacroTable, Session};
 use astli_sema::{
-    BodyId, Built, Design, Elaboration, FileId, Hir, SymbolRef, TopError, TopSetting,
+    BodyId, Built, Design, Elaboration, FileId, Hir, InForce, SymbolRef, TopError, TopSetting,
 };
 use astli_syntax::SyntaxKind;
 use astli_text::{Diagnostic, Origins, Reader, Severity, Span};
@@ -37,17 +37,23 @@ impl Reader for Sources<'_> {
     }
 }
 
+/// What was read of one file.
+struct Source {
+    hir: Arc<Hir>,
+    /// What the preprocessor and the parser found.
+    found: Vec<Diagnostic>,
+    /// Its attributes, none of which has an effect.
+    attributes: Vec<(Span, String)>,
+    /// Where its modules are, when some may stand for a cell and hold a model of it.
+    extents: Vec<Span>,
+}
+
 /// The design of the sources, with no top yet.
 pub(crate) struct Read {
     pub(crate) elaboration: Elaboration,
-    /// Per file of the design: what its spans resolve against.
-    origins: Vec<Origins>,
-    /// Per file: what the preprocessor and the parser found.
-    parsed: Vec<Vec<Diagnostic>>,
-    /// Per file: its attributes, none of which has an effect.
-    attributes: Vec<Vec<(Span, String)>>,
-    /// Per file: where its modules are, when some may stand for a cell and hold a model of it.
-    extents: Vec<Vec<Span>>,
+    files: Vec<Source>,
+    /// Per file: what its spans resolve against, one for all files of a compilation unit.
+    origins: Vec<Arc<Origins>>,
     /// How many files are sources; the one after them declares library cells.
     sources: usize,
     /// The regions that were skipped, in the order of the sources and then the headers.
@@ -60,7 +66,10 @@ pub(crate) struct Tops {
     pub(crate) bodies: Vec<BodyId>,
 }
 
-/// Reads every source, each as a compilation unit of its own, in parallel.
+/// Reads every source.
+///
+/// Sources that are each a compilation unit are read in parallel. The files of one unit are read
+/// one after the other, because each starts from the macros and the directives of those before it.
 pub(crate) fn read(rtl: &Rtl, options: Options, library: Library<'_>) -> Result<Read, Failure> {
     if rtl.has_vhdl() {
         return Err(Failure::Request("the sources hold VHDL".to_owned()));
@@ -72,11 +81,6 @@ pub(crate) fn read(rtl: &Rtl, options: Options, library: Library<'_>) -> Result<
         .filter(|(kind, ..)| *kind == FileKind::Source)
         .map(|(_, path, text)| (*path, text.as_ref()))
         .collect();
-    if rtl.unit() != CompilationUnit::PerFile && sources.len() > 1 {
-        return Err(Failure::Request(
-            "the sources are one compilation unit of several files".to_owned(),
-        ));
-    }
     let reader = Sources(
         files
             .iter()
@@ -97,62 +101,109 @@ pub(crate) fn read(rtl: &Rtl, options: Options, library: Library<'_>) -> Result<
         // A define without a value is 1, as the slang worker takes it.
         build = build.define(name, value.unwrap_or("1"));
     }
-    let each: Vec<_> = sources
-        .par_iter()
-        .map(|(path, text)| {
-            let mut session = Session::reading(&reader).building(build.clone());
-            let file = session.add(*path, (*text).to_owned());
-            let expanded = session.expand(file);
-            let parsed = parse_expanded(&session, &expanded.tokens);
-            let hir = Arc::new(astli_sema::lower(&parsed));
-            let mut found = expanded.diagnostics;
-            // What the grammar does not cover would be left out of the design.
-            found.extend(parsed.unparsed().into_iter().map(|mut d| {
-                d.severity = Severity::Error;
-                d
-            }));
-            let attributes = attributes(&parsed);
-            let extents = if library.black_boxes.is_empty() {
-                Vec::new()
-            } else {
-                extents(&parsed)
-            };
-            found.extend(parsed.diagnostics);
-            (hir, session.into_origins(), found, attributes, extents)
-        })
-        .collect();
-    let mut hirs = Vec::with_capacity(each.len());
-    let mut origins = Vec::with_capacity(each.len());
-    let mut parsed = Vec::with_capacity(each.len());
-    let mut ignored = Vec::with_capacity(each.len());
-    let mut extents = Vec::with_capacity(each.len());
-    for (hir, origin, found, attributes, of_modules) in each {
-        extents.push(of_modules);
-        hirs.push(hir);
-        ignored.push(attributes);
-        origins.push(origin);
-        parsed.push(found);
+    let with_extents = !library.black_boxes.is_empty();
+    let mut origins = Vec::with_capacity(sources.len());
+    let mut each: Vec<Source> = Vec::with_capacity(sources.len());
+    let is_one_unit = rtl.unit() == CompilationUnit::Single;
+    let mut session = Session::reading(&reader).building(build.clone());
+    if is_one_unit {
+        let mut before = Before::default();
+        for (path, text) in &sources {
+            each.push(source(&mut session, path, text, &mut before, with_extents));
+        }
+    } else {
+        let read: Vec<_> = sources
+            .par_iter()
+            .map(|(path, text)| {
+                let mut session = Session::reading(&reader).building(build.clone());
+                let read = source(
+                    &mut session,
+                    path,
+                    text,
+                    &mut Before::default(),
+                    with_extents,
+                );
+                (read, Arc::new(session.into_origins()))
+            })
+            .collect();
+        for (read, of) in read {
+            each.push(read);
+            origins.push(of);
+        }
     }
-    let count = hirs.len();
-    let files: Vec<&Hir> = hirs.iter().map(|hir| &**hir).collect();
+    let files: Vec<&Hir> = each.iter().map(|read| &*read.hir).collect();
     let declared = cells::declarations(&files, library);
     if !declared.is_empty() {
-        let mut session = Session::new();
-        let file = session.add("library cells", declared);
-        let expanded = session.expand(file);
-        let hir = astli_sema::lower(&parse_expanded(&session, &expanded.tokens));
-        hirs.push(Arc::new(hir));
-        origins.push(session.into_origins());
+        let before = &mut Before::default();
+        each.push(source(
+            &mut session,
+            "library cells",
+            &declared,
+            before,
+            false,
+        ));
     }
+    // The files of one unit share the session, and the library cells have it to themselves else.
+    origins.resize(each.len(), Arc::new(session.into_origins()));
+    let hirs = each.iter().map(|read| read.hir.clone()).collect();
+    let design = if is_one_unit {
+        Design::one_unit(hirs)
+    } else {
+        Design::new(hirs)
+    };
     Ok(Read {
-        elaboration: Elaboration::new(Arc::new(Design::new(hirs))),
-        extents,
-        sources: count,
+        elaboration: Elaboration::new(Arc::new(design)),
+        files: each,
         origins,
-        parsed,
-        attributes: ignored,
+        sources: sources.len(),
         skipped,
     })
+}
+
+/// What the files of a compilation unit leave in force for the one after them.
+#[derive(Default)]
+struct Before {
+    macros: Option<MacroTable>,
+    directives: InForce,
+}
+
+/// Reads one file, after those of its unit that left `before`, and leaves there what holds after
+/// it. The text of its modules is kept if `with_extents`.
+fn source(
+    session: &mut Session<'_>,
+    path: &str,
+    text: &str,
+    before: &mut Before,
+    with_extents: bool,
+) -> Source {
+    let file = session.add(path, text.to_owned());
+    let expanded = match before.macros.take() {
+        Some(macros) => session.expand_from(file, macros),
+        None => session.expand(file),
+    };
+    before.macros = Some(expanded.macros);
+    let parsed = parse_expanded(session, &expanded.tokens);
+    let (hir, after) = astli_sema::lower_after(&parsed, before.directives);
+    before.directives = after;
+    let mut found = expanded.diagnostics;
+    // What the grammar does not cover would be left out of the design.
+    found.extend(parsed.unparsed().into_iter().map(|mut d| {
+        d.severity = Severity::Error;
+        d
+    }));
+    let attributes = attributes(&parsed);
+    let extents = if with_extents {
+        extents(&parsed)
+    } else {
+        Vec::new()
+    };
+    found.extend(parsed.diagnostics);
+    Source {
+        hir: Arc::new(hir),
+        found,
+        attributes,
+        extents,
+    }
 }
 
 /// A file as (kind, logical path, text).
@@ -267,7 +318,7 @@ impl Read {
 
     /// The module of a file that `span` is in, with the file.
     fn module_at(&self, file: FileId, span: Span) -> Option<(FileId, Span)> {
-        let mut extents = self.extents.get(file.index())?.iter();
+        let mut extents = self.files.get(file.index())?.extents.iter();
         let is_in = |all: &&Span| {
             all.src_id == span.src_id && all.start <= span.start && span.end <= all.end
         };
@@ -293,8 +344,8 @@ impl Read {
             .par_iter()
             .map(|file| astli_sema::check(&self.elaboration, *file, Some(&tops.built)))
             .collect();
-        for (all, parsed) in found.iter_mut().zip(&self.parsed) {
-            all.extend(parsed.iter().cloned());
+        for (all, read) in found.iter_mut().zip(&self.files) {
+            all.extend(read.found.iter().cloned());
         }
         let of_built = astli_sema::check_built(&self.elaboration, &tops.built);
         let of_hardware = astli_ir::check(&self.elaboration, &tops.built, &tops.bodies);
@@ -320,8 +371,8 @@ impl Read {
                     message: d.message,
                 })
                 .collect();
-            let attributes = self.attributes.get(file.index()).into_iter().flatten();
-            all.extend(attributes.map(|(at, text)| {
+            let read = self.files.get(file.index()).into_iter();
+            all.extend(read.flat_map(|read| &read.attributes).map(|(at, text)| {
                 // `keep` has a meaning in the Word IR, so its loss can change the result.
                 let is_keep = text.split('=').next().is_some_and(|n| n.trim() == "keep");
                 Finding {

@@ -364,6 +364,8 @@ pub const ASTLI_SETTING: Code = Code::error("RTL0443");
 pub const EXTERN_NO_CELL: Code = Code::error("RTL0444");
 /// An `extern` module is given parameters, which the library cell of its name does not have.
 pub const EXTERN_PARAMETERS: Code = Code::error("RTL0445");
+/// A setting of slang that is on and has no effect on the reader `astli`.
+pub const ASTLI_NO_EFFECT: Code = Code::note("RTL0446");
 
 /// Every code of this crate, each with a summary and an explanation that ends with its
 /// severity.
@@ -1359,7 +1361,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: ASTLI_SETTING,
         summary: "setting not taken by the astli reader",
-        explanation: "The knob `frontend.sv_reader` is `astli`, and the run asks for something that this reader does not do: `frontend.compat` other than `default`, `frontend.allow_use_before_declare`, one compilation unit of several files, or a design that mixes SystemVerilog and VHDL. The run stops, because the result would not be what the setting asks for. The message names the setting. Leave it out, or read the design with `slang`. Severity: error.",
+        explanation: "The knob `frontend.sv_reader` is `astli`, and the run asks for something that this reader does not do: a design that mixes SystemVerilog and VHDL. The run stops, because the result would not be what the setting asks for. The message names the setting. Leave it out, or read the design with `slang`. Severity: error.",
     },
     CodeInfo {
         code: EXTERN_NO_CELL,
@@ -1370,6 +1372,11 @@ pub const CODES: &[CodeInfo] = &[
         code: EXTERN_PARAMETERS,
         summary: "extern module given parameters its cell does not have",
         explanation: "The knob `frontend.sv_reader` is `astli`, and an instance gives an `extern` module parameter values that are not the defaults it declares. The module stands for the library cell of its name, which has no parameters, so the values would be lost. The message names the module and the values. Declare one `extern` module per cell and choose it in the RTL, or name the cell of these values in the `black_boxes` of `elaborate`. Severity: error.",
+    },
+    CodeInfo {
+        code: ASTLI_NO_EFFECT,
+        summary: "setting of slang without effect on the astli reader",
+        explanation: "The knob `frontend.sv_reader` is `astli`, and `frontend.compat` is `vcs` or `frontend.allow_use_before_declare` is on. Both make slang accept what IEEE 1800-2023 does not allow. `astli` has no such mode, so it reads the sources as without the setting, and what it refuses is `RTL0438`. It takes a name that is used before its declaration. When an outer scope declares the same name, such a use reads the outer one, as the standard says, while slang with the setting reads the one that follows. The message names the setting. Severity: note.",
     },
 ];
 
@@ -1569,6 +1576,9 @@ mod tests {
             (ASTLI_UNSUPPORTED, "error"),
             (ASTLI_TOP, "error"),
             (ASTLI_SETTING, "error"),
+            (EXTERN_NO_CELL, "error"),
+            (EXTERN_PARAMETERS, "error"),
+            (ASTLI_NO_EFFECT, "note"),
         ];
         for (code, sev) in want {
             let info = CODES

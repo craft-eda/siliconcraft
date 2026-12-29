@@ -147,16 +147,16 @@ pub struct Elaborated {
 /// Elaborates `rtl`, read as `options` say, from `tops` and gives the Word IR of what they build,
 /// with the cells of `library`.
 ///
-/// Each source is a compilation unit of its own, as `CompilationUnit::PerFile` says. The result
-/// does not depend on the number of threads.
+/// The sources are one compilation unit or one each, as `Rtl::unit` says. The result does not
+/// depend on the number of threads.
 ///
 /// # Errors
 ///
-/// [`Failure::Request`] when the sources hold VHDL or are one compilation unit of several files,
-/// or when a top or a parameter is not there; [`Failure::Sources`] when `astli` reports an error
-/// or a region to skip has no end; [`Failure::Cells`] when a module that stands for a library cell
-/// does not fit it, or one with outputs has nothing in it; [`Failure::Unsupported`] when a
-/// construct has no form in the Word IR; [`Failure::Word`] when the Word IR refuses an op.
+/// [`Failure::Request`] when the sources hold VHDL, or when a top or a parameter is not there;
+/// [`Failure::Sources`] when `astli` reports an error or a region to skip has no end;
+/// [`Failure::Cells`] when a module that stands for a library cell does not fit it, or one with
+/// outputs has nothing in it; [`Failure::Unsupported`] when a construct has no form in the Word
+/// IR; [`Failure::Word`] when the Word IR refuses an op.
 pub fn elaborate(
     rtl: &Rtl,
     options: Options,

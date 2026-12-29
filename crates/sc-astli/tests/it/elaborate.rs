@@ -17,6 +17,11 @@ pub(crate) const READ: Options = Options {
 };
 
 pub(crate) fn rtl(sources: &[(&str, &str)]) -> Rtl {
+    of_unit(CompilationUnit::PerFile, sources)
+}
+
+/// The sources as `unit` says.
+pub(crate) fn of_unit(unit: CompilationUnit, sources: &[(&str, &str)]) -> Rtl {
     let owned = |(path, text): &(&str, &str)| ((*path).to_owned(), (*text).to_owned());
     Rtl::new(RtlInput {
         sources: sources.iter().map(owned).collect(),
@@ -26,7 +31,7 @@ pub(crate) fn rtl(sources: &[(&str, &str)]) -> Rtl {
         )],
         include_dirs: vec!["inc".to_owned()],
         defines: vec![("WIDTH".to_owned(), Some("3".to_owned()))],
-        unit: CompilationUnit::PerFile,
+        unit,
     })
     .unwrap()
 }
@@ -130,25 +135,6 @@ fn a_request_that_does_not_fit_the_sources_is_refused() {
             Library::default()
         )),
         "no source declares the module `u`"
-    );
-    let single = Rtl::new(RtlInput {
-        sources: vec![
-            ("a.sv".to_owned(), String::new()),
-            ("t.sv".to_owned(), PAIR.to_owned()),
-        ],
-        headers: Vec::new(),
-        include_dirs: Vec::new(),
-        defines: Vec::new(),
-        unit: CompilationUnit::Single,
-    });
-    assert_eq!(
-        request(elaborate(
-            &single.unwrap(),
-            READ,
-            &[top("t")],
-            Library::default()
-        )),
-        "the sources are one compilation unit of several files"
     );
     let entity = (
         "work".to_owned(),
@@ -464,6 +450,116 @@ endmodule
     let single = on(1);
     assert!(single.contains("module \"m39\""), "{single}");
     assert_eq!(single, on(7));
+}
+
+/// The result for `sources` with the top `t`.
+fn all(unit: CompilationUnit, sources: &[(&str, &str)]) -> Result<Elaborated, Failure> {
+    let top = Top {
+        name: "t",
+        parameters: &[],
+    };
+    elaborate(&of_unit(unit, sources), READ, &[top], Library::default())
+}
+
+/// The errors as path, code and text of the place.
+fn errors<'a>(
+    result: Result<Elaborated, Failure>,
+    sources: &'a [(&str, &str)],
+) -> Vec<(String, &'static str, &'a str)> {
+    let Err(Failure::Sources(all)) = result else {
+        panic!("{result:?}");
+    };
+    let errors = all.into_iter().filter(|f| f.severity == Severity::Error);
+    let shown = errors.map(|f| {
+        let (_, text) = sources.iter().find(|(p, _)| *p == f.place.path).unwrap();
+        let text = &text[f.place.start as usize..f.place.end as usize];
+        (f.place.path, f.code, text)
+    });
+    shown.collect()
+}
+
+/// IEEE 1800-2023, 3.12.1 and 22.2: a macro, a directive and a declaration outside every module
+/// hold for the files after it, in the order of the sources.
+#[test]
+fn the_files_of_one_unit_see_what_is_before_them() {
+    let sources = [
+        (
+            "z.sv",
+            "`define STEP(x) (x + 1)
+typedef logic [3:0] word_t;
+function automatic word_t twice(word_t x);
+  return x << 1;
+endfunction
+",
+        ),
+        (
+            "p.sv",
+            "package p;\n  localparam int N = 2;\nendpackage\nimport p::*;\n",
+        ),
+        (
+            "t.sv",
+            "module t (input word_t a, output word_t [N-1:0] y);
+  assign y[0] = twice(a);
+  assign y[1] = `STEP(a);
+endmodule
+",
+        ),
+    ];
+    let done = all(CompilationUnit::Single, &sources).unwrap();
+    let together: String = sources.iter().map(|(_, text)| *text).collect();
+    assert_eq!(print(&done.ir), print(&one(&together).unwrap().ir));
+    assert!(matches!(
+        all(CompilationUnit::PerFile, &sources),
+        Err(Failure::Sources(_))
+    ));
+    // The order counts: here the macro comes after its use.
+    let late = [sources[2], sources[1], sources[0]];
+    let found = errors(all(CompilationUnit::Single, &late), &late);
+    let first = ("t.sv".to_owned(), "undefined-macro", "`STEP(a)");
+    assert!(found.contains(&first), "{found:?}");
+}
+
+#[test]
+fn a_directive_holds_for_the_files_after_it() {
+    let sources = [
+        ("a.sv", "`default_nettype none\n"),
+        (
+            "t.sv",
+            "module t (input logic a, output logic y);\n  assign w = a;\n  assign y = w;\nendmodule\n",
+        ),
+    ];
+    assert!(all(CompilationUnit::PerFile, &sources).is_ok());
+    let found = errors(all(CompilationUnit::Single, &sources), &sources);
+    let place = |code| ("t.sv".to_owned(), code, "w");
+    assert!(found.contains(&place("undeclared-name")), "{found:?}");
+}
+
+/// A finding is in its own file, and one in the text of a macro of another file is at the call.
+#[test]
+fn a_finding_of_one_unit_has_its_own_file() {
+    let sources = [
+        ("a.sv", "`define PART open\nmodule n; logic x; endmodule\n"),
+        (
+            "t.sv",
+            "module t (input logic a, output logic y, z);
+  logic open;
+  assign y = a & `PART;
+  assign z = a & nowhere;
+endmodule
+",
+        ),
+    ];
+    let found = errors(all(CompilationUnit::Single, &sources), &sources);
+    assert_eq!(found, [("t.sv".to_owned(), "undeclared-name", "nowhere")]);
+    let good = sources[1].1.replace("nowhere", "a");
+    let done = all(CompilationUnit::Single, &[sources[0], ("t.sv", &good)]).unwrap();
+    let undriven: Vec<_> = done
+        .findings
+        .iter()
+        .filter(|f| f.code == UNDRIVEN)
+        .map(|f| at(&good, &f.place))
+        .collect();
+    assert_eq!(undriven, ["`PART"]);
 }
 
 /// A chain of 4,000 assignments is one value of that depth: the walks keep their own stack.
