@@ -799,6 +799,120 @@ fn strip_leftovers(v: &View<'_>, gone: &mut [bool]) {
     }
 }
 
+/// The point of the metal of `route` nearest to `t` (planar distance, then a wire on the layer of
+/// `t`, then the first wire), as a pin on the metal; `None` when `route` has no wire.
+fn nearest_on_metal(route: &RoutedNet, t: &Terminal) -> Option<Terminal> {
+    route
+        .wires
+        .iter()
+        .enumerate()
+        .map(|(i, w)| {
+            let p = Point {
+                x: t.at.x.clamp(w.a.x.min(w.b.x), w.a.x.max(w.b.x)),
+                y: t.at.y.clamp(w.a.y.min(w.b.y), w.a.y.max(w.b.y)),
+            };
+            let d = i64::from((t.at.x - p.x).abs()) + i64::from((t.at.y - p.y).abs());
+            (
+                (d, w.layer != t.layer, i),
+                Terminal {
+                    at: p,
+                    layer: w.layer,
+                    via: None,
+                },
+            )
+        })
+        .min_by_key(|e| e.0)
+        .map(|e| e.1)
+}
+
+/// `route` without the metal that lies on no path between two of the pins: the branches that end
+/// in no pin, taken from their free end back to the node where they leave the metal that is
+/// needed (`canonical` form: wires are cut at junctions, ends and pins, so the end of a wire
+/// that goes on beyond its last node is a leaf of its own). Held metal and the access vias of
+/// the pins never go. The point of the metal nearest to each pin of `reach` (a pin the metal
+/// does not reach) is needed too, so the metal that leads to a pin that moved a little stays up
+/// to that point. `None` when no branch ends in no pin, when the trimmed metal would not join
+/// the pins by its shapes, or when it would leave a held hop with less than it was anchored by.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::many_single_char_names,
+    reason = "object counts of one net; the view, its graph and its objects"
+)]
+pub(super) fn trim_dead_ends(
+    kit: &Kit<'_>,
+    input: &DetailedInput,
+    terminals: &[Terminal],
+    reach: &[Terminal],
+    route: &RoutedNet,
+    held: Option<&HeldNet>,
+) -> Option<RoutedNet> {
+    if terminals.is_empty() {
+        return None;
+    }
+    let needed: Vec<Terminal> = terminals
+        .iter()
+        .copied()
+        .chain(reach.iter().filter_map(|t| nearest_on_metal(route, t)))
+        .collect();
+    let v = View::new(kit, input, &needed, route, held);
+    let g = &v.g;
+    // A net the graph cannot judge is left as it is.
+    if g.pins.iter().any(Option::is_none) || !g.pins_joined(&|_| false) {
+        return None;
+    }
+    let n = g.ends.len();
+    let mut at_key: Vec<Vec<u32>> = vec![Vec::new(); g.n_keys];
+    for o in 0..n {
+        if let Some((a, b)) = g.edge(o) {
+            at_key[a as usize].push(o as u32);
+            at_key[b as usize].push(o as u32);
+        }
+    }
+    let mut degree: Vec<u32> = at_key.iter().map(|x| x.len() as u32).collect();
+    let mut is_pin = vec![false; g.n_keys];
+    for &k in g.pins.iter().flatten() {
+        is_pin[k as usize] = true;
+    }
+    let mut gone = vec![false; n];
+    let mut leaves: Vec<u32> = (0..g.n_keys as u32)
+        .filter(|&k| degree[k as usize] == 1 && !is_pin[k as usize])
+        .collect();
+    while let Some(k) = leaves.pop() {
+        if degree[k as usize] != 1 {
+            continue;
+        }
+        let Some(&o) = at_key[k as usize].iter().find(|&&o| !gone[o as usize]) else {
+            continue;
+        };
+        let o = o as usize;
+        if v.is_held(o) || v.is_access(o) {
+            continue;
+        }
+        let Some((a, b)) = g.edge(o) else { continue };
+        gone[o] = true;
+        for k2 in [a, b] {
+            degree[k2 as usize] -= 1;
+            if degree[k2 as usize] == 1 && !is_pin[k2 as usize] {
+                leaves.push(k2);
+            }
+        }
+    }
+    if !gone.iter().any(|&x| x) {
+        return None;
+    }
+    let out = v.route_of(&|o| !gone[o]);
+    if !connected(kit, input, terminals, &out) {
+        return None;
+    }
+    if let Some(h) = held
+        && h.anchored(input, kit, terminals, &v.c)
+        && !h.anchored(input, kit, terminals, &out)
+    {
+        return None;
+    }
+    Some(out)
+}
+
 /// Releases the held hops of `route` that no path between the pins uses and that lie on a loop
 /// (`dead_hops`). A dead hop goes as a whole: its wires, and its vias unless other metal needs
 /// them. The metal that hung on the hops alone goes with them (`strip_leftovers`), and the loops

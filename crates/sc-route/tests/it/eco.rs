@@ -734,3 +734,130 @@ fn an_eco_checks_again_only_the_tiles_around_the_metal_it_changed() {
     // What the narrow check leaves is the answer of a full one.
     assert_eq!(violations(&j, &e.result, fixed), 0);
 }
+
+/// The wires of `r` on layer 0 along x = `x` (a vertical branch).
+fn vertical_at(r: &RoutedNet, x: i32) -> Vec<RoutedWire> {
+    r.wires
+        .iter()
+        .filter(|w| w.layer == 0 && w.a.x == x && w.b.x == x && w.a.y != w.b.y)
+        .copied()
+        .collect()
+}
+
+/// The long net with `branch` added to its metal: the input and the metal.
+fn with_branch(branch: &[RoutedWire]) -> (DetailedInput, Vec<RoutedNet>) {
+    let (i, mut metal) = long_net();
+    metal[0].wires.extend_from_slice(branch);
+    (i, metal)
+}
+
+/// `i` with a pin added to net 0 at (5500, 1100), which its metal does not reach and which is
+/// far from the branches of the tests.
+fn new_pin(i: &DetailedInput) -> DetailedInput {
+    let mut j = i.clone();
+    j.nets[0].terminals.push(term(5500, 1100, 0));
+    j.nets[0].wires.push((1, 2, 0, 0));
+    j
+}
+
+#[test]
+fn a_changed_net_loses_a_branch_in_the_middle_that_ends_in_no_pin() {
+    let (i, metal) = with_branch(&[wire(0, (30500, 500), (30500, 900))]);
+    let j = new_pin(&i);
+    let fixed = vec![pin_shape(0, 5500, 1100)];
+    let e = eco(&j, fixed, &metal);
+    assert_eq!(e.report.changed, [(0, Why::NewPin)]);
+    assert_eq!(e.result.opens, Vec::<u32>::new());
+    assert_eq!(vertical_at(&e.result.routes[0], 30500), Vec::new());
+    assert!(
+        covers(&e.result.routes[0], 0, 500, 5500, 44500),
+        "{:?}",
+        e.result.routes[0]
+    );
+}
+
+#[test]
+fn a_branch_that_leaves_a_crossing_of_two_wires_goes_in_both_directions() {
+    // The wire along y crosses the wire along x inside both: each half is a branch.
+    let (i, metal) = with_branch(&[wire(0, (30500, 100), (30500, 900))]);
+    let j = new_pin(&i);
+    let fixed = vec![pin_shape(0, 5500, 1100)];
+    let e = eco(&j, fixed, &metal);
+    assert_eq!(e.report.changed, [(0, Why::NewPin)]);
+    assert_eq!(vertical_at(&e.result.routes[0], 30500), Vec::new());
+    assert!(covers(&e.result.routes[0], 0, 500, 5500, 44500));
+}
+
+#[test]
+fn a_net_next_to_its_driver_with_a_new_pin_loses_the_old_long_wire() {
+    let (i, metal) = long_net();
+    let mut j = i.clone();
+    // The sink at the far end is gone; a new pin sits a few GCells from the driver, off the wire.
+    j.nets[0].terminals = vec![term(500, 500, 0), term(2500, 1100, 0)];
+    j.nets[0].wires.push((1, 1, 0, 0));
+    let fixed = vec![pin_shape(0, 2500, 1100)];
+    let e = eco(&j, fixed.clone(), &metal);
+    assert_eq!(e.result.opens, Vec::<u32>::new());
+    let far = e.result.routes[0]
+        .wires
+        .iter()
+        .map(|w| w.a.x.max(w.b.x))
+        .max()
+        .unwrap();
+    assert!(far < 10000, "the old wire is left up to x = {far}");
+    assert_eq!(violations(&j, &e.result, fixed), 0);
+}
+
+#[test]
+fn a_net_the_eco_does_not_change_keeps_its_dead_end_shape_by_shape() {
+    let branch = wire(0, (30500, 500), (30500, 900));
+    let (i, metal) = with_branch(&[branch]);
+    let e = eco(&i, Vec::new(), &metal);
+    assert_eq!(e.report.changed, []);
+    assert_eq!(e.report.rerouted, Vec::<u32>::new());
+    assert_eq!(vertical_at(&e.result.routes[0], 30500), [branch]);
+    assert!(covers(&e.result.routes[0], 0, 500, 500, 44500));
+}
+
+#[test]
+fn a_held_branch_of_a_changed_net_stays() {
+    let branch = wire(0, (30500, 500), (30500, 900));
+    let (i, metal) = with_branch(&[branch]);
+    let mut j = new_pin(&i);
+    j.held = sc_route::detailed::held::Held::new(vec![sc_route::detailed::held::HeldNet {
+        net: 0,
+        route: RoutedNet {
+            wires: vec![branch],
+            vias: Vec::new(),
+        },
+        shapes: Vec::new(),
+    }]);
+    let fixed = vec![pin_shape(0, 5500, 1100)];
+    let e = eco(&j, fixed, &metal);
+    assert!(
+        !vertical_at(&e.result.routes[0], 30500).is_empty(),
+        "{:?}",
+        e.result.routes[0]
+    );
+}
+
+#[test]
+fn a_far_pin_that_moved_a_little_keeps_the_trunk_that_leads_to_it() {
+    let (i, metal) = long_net();
+    let mut j = i.clone();
+    // The sink at the far end moved up by a track pitch; the metal still ends at the old point.
+    j.nets[0].terminals[1] = term(44500, 1100, 0);
+    j.nets[0].wires.push((1, 22, 0, 0));
+    let fixed = vec![pin_shape(0, 44500, 1100)];
+    let e = eco(&j, fixed.clone(), &metal);
+    assert_eq!(e.report.changed, [(0, Why::NewPin)]);
+    assert_eq!(e.report.fell_back, Vec::<u32>::new());
+    assert_eq!(e.result.opens, Vec::<u32>::new());
+    // The trunk is the metal it was, up to the clips that join the pin.
+    assert!(
+        covers(&e.result.routes[0], 0, 500, 500, 40000),
+        "{:?}",
+        e.result.routes[0]
+    );
+    assert_eq!(violations(&j, &e.result, fixed), 0);
+}

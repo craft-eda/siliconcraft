@@ -187,6 +187,29 @@ fn pruned(
     super::prune_unjoined(kit, input, terminals, &r)
 }
 
+/// `pruned` of net `k` without the branches that end in no pin (`loops::trim_dead_ends`; held
+/// metal stays), keeping the metal up to the point nearest to each pin of `reach`. A net the ECO
+/// does not change never comes here.
+fn trimmed(
+    kit: &Kit<'_>,
+    input: &DetailedInput,
+    k: usize,
+    terminals: &[Terminal],
+    reach: &[Terminal],
+    metal: &RoutedNet,
+) -> RoutedNet {
+    let p = pruned(kit, input, k, terminals, metal);
+    super::loops::trim_dead_ends(
+        kit,
+        input,
+        terminals,
+        reach,
+        &p,
+        input.held.of(input.nets[k].id),
+    )
+    .unwrap_or(p)
+}
+
 /// True when the metal of net `k` holds an access via, a via that starts below the routing
 /// layers, at no point of a pin of the net: the pin it served is gone from the net.
 fn orphan_access(kit: &Kit<'_>, input: &DetailedInput, k: usize, metal: &RoutedNet) -> bool {
@@ -391,7 +414,11 @@ fn judge(
         // stays and the pin is joined to it; else the net starts again.
         let known: Vec<Terminal> = pins.iter().flatten().copied().collect();
         if real && !bare && !known.is_empty() {
-            let p = pruned(kit, input, k, &known, m);
+            let missing: Vec<Terminal> = (0..pins.len())
+                .filter(|&q| pins[q].is_none())
+                .map(|q| net.terminals[q])
+                .collect();
+            let p = trimmed(kit, input, k, &known, &missing, m);
             if !(p.wires.is_empty() && p.vias.is_empty()) && connected(kit, input, &known, &p) {
                 let open = (0..pins.len() as u32)
                     .filter(|&q| pins[q as usize].is_none())
@@ -422,7 +449,7 @@ fn judge(
     }
     if has_dangling(kit, input, &t, m) || orphan_access(kit, input, k, m) {
         // The metal that joins the pins stays, the rest goes.
-        let p = pruned(kit, input, k, &t, m);
+        let p = trimmed(kit, input, k, &t, &[], m);
         if connected(kit, input, &t, &p) {
             return (Some(Why::Dangling), t, Some(p), Vec::new());
         }
@@ -449,10 +476,18 @@ pub(super) fn plan(
         Ok((s..e)
             .map(|k| {
                 let (why, terms, keep, open) = judge(kit, input, k, &metal[k]);
+                // The guide of a changed net follows the metal it keeps, none when it starts
+                // again: the track assignment would lay wires on the guide of metal that is gone.
+                let bare = RoutedNet::default();
+                let guide_metal = match (&keep, why) {
+                    (Some(kept), _) => kept,
+                    (None, Some(_)) => &bare,
+                    (None, None) => &metal[k],
+                };
                 One {
                     why,
                     terms,
-                    guide: guide_of_metal(kit, input, k, &metal[k]),
+                    guide: guide_of_metal(kit, input, k, guide_metal),
                     keep,
                     open,
                 }
