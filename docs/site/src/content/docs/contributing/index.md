@@ -308,7 +308,7 @@ The provider name for the variable below is `projects/<NUM>/locations/global/wor
 | `GCP_ZONE` | `us-east1-b` |
 | `GCP_WIF_PROVIDER` | the provider name above |
 
-The secret `BOT_APP_KEY` is required. Three more secrets enable the buckets of Cloudflare R2 (the result files, the run folders and the rows; `bench results push`, `bench upload` and `bench rows`); while any is empty the steps print a notice and skip:
+The secret `BOT_APP_KEY` is required. Three more secrets enable the buckets of Cloudflare R2 (the result files, the run folders and the rows; `bench results push`, `bench upload` and `bench rows`); while any is empty the steps print a notice and skip. When all are set, the step `Check the storage` (`bench probe`) writes a small object to each bucket, reads it back, compares it and deletes it before the sweep starts, with the commands of the commit that is measured, and fails the job when that does not work:
 
 - `R2_ACCOUNT_ID`: the account that owns the buckets `siliconcraft-public` and `siliconcraft-ci`.
 - `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`: an object read and write key for these two buckets.
@@ -322,7 +322,7 @@ In the Actions tab, run `bench-nightly` with `workflow_dispatch`. The inputs:
 - `force`: run every target, whether or not its inputs changed. The first run, which fills the cache disk, uses it.
 - `provisioning`: `spot` (default) or `standard`.
 - `attempt`: the attempt number, `1` by default. The retry step sets it.
-- `commit`: the commit to measure, the head of `main` by default. The retry step sets it to the commit of the first attempt.
+- `commit`: the commit to measure, the head of `main` by default. The retry step sets it to the commit of the first attempt. The VM runs the commands of that commit, so the plan job keeps it only when `bench/nightly-api` there holds the same number as in the workflow; else it measures the head of `main` and prints a warning (`bot pick-commit`).
 
 Without `force`, a run with no changed input reports that and creates no VM.
 

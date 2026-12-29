@@ -94,8 +94,9 @@ pub(crate) fn append_row(dir: &Path, row: &Row) -> Result<()> {
 }
 
 /// Runs `command` with `sh -c` in `cwd` after a row; `SC_ROWS_DIR` is the run folder. A command
-/// that fails or cannot start is a note, never an error: the sweep goes on.
-pub(crate) fn after_row(command: &str, cwd: &Path, dir: &Path) {
+/// that fails or cannot start is a note, never an error: the sweep goes on. Returns whether it
+/// succeeded, so the sweep can count the failures and show them at the end.
+pub(crate) fn after_row(command: &str, cwd: &Path, dir: &Path) -> bool {
     match Command::new("sh")
         .arg("-c")
         .arg(command)
@@ -103,9 +104,39 @@ pub(crate) fn after_row(command: &str, cwd: &Path, dir: &Path) {
         .env("SC_ROWS_DIR", dir)
         .status()
     {
-        Ok(s) if s.success() => {}
-        Ok(s) => println!("note: --after-row ended with {s}"),
-        Err(e) => println!("note: --after-row did not start: {e}"),
+        Ok(s) if s.success() => true,
+        Ok(s) => {
+            println!("note: --after-row ended with {s}");
+            false
+        }
+        Err(e) => {
+            println!("note: --after-row did not start: {e}");
+            false
+        }
+    }
+}
+
+/// The note of the summary when `failed` of `total` hooks failed: the rows that did not reach the
+/// bucket are lost with the machine. `None` when none failed.
+pub(crate) fn hook_note(failed: usize, total: usize) -> Option<String> {
+    (failed > 0).then(|| {
+        format!(
+            "--after-row failed for {failed} of {total} rows: those rows were not copied out of the machine"
+        )
+    })
+}
+
+/// Shows `note` where the job shows it: a `::warning::` line in the log and, when the runner has a
+/// job summary file (`GITHUB_STEP_SUMMARY`), a line in it.
+pub(crate) fn show_hook_note(note: &str) {
+    println!("::warning::{note}");
+    if let Some(path) = std::env::var_os("GITHUB_STEP_SUMMARY")
+        && let Ok(mut f) = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(path)
+    {
+        let _ = writeln!(f, "{note}");
     }
 }
 
@@ -295,16 +326,27 @@ mod tests {
     #[test]
     fn the_hook_runs_in_the_folder_with_the_run_folder_in_its_environment_and_may_fail() {
         let t = tempfile::tempdir().unwrap();
-        after_row(
+        assert!(after_row(
             "echo \"$SC_ROWS_DIR\" >> hook.txt",
             t.path(),
             Path::new("/run/x"),
-        );
-        after_row("exit 3", t.path(), Path::new("/run/x"));
-        after_row("no-such-program-here", t.path(), Path::new("/run/x"));
+        ));
+        assert!(!after_row("exit 3", t.path(), Path::new("/run/x")));
+        assert!(!after_row(
+            "no-such-program-here",
+            t.path(),
+            Path::new("/run/x")
+        ));
         assert_eq!(
             std::fs::read_to_string(t.path().join("hook.txt")).unwrap(),
             "/run/x\n"
         );
+    }
+
+    #[test]
+    fn failed_hooks_are_counted_in_a_note_and_none_is_no_note() {
+        assert_eq!(hook_note(0, 5), None);
+        let n = hook_note(2, 5).unwrap();
+        assert!(n.contains("failed for 2 of 5 rows"), "{n}");
     }
 }

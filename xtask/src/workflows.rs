@@ -151,15 +151,31 @@ mod tests {
         let path = crate::workspace_root().join(".github/workflows/bench-nightly.yml");
         let text = std::fs::read_to_string(path).unwrap();
         assert!(text.contains("\n  COMMIT: ${{ inputs.commit }}\n"));
-        assert!(
-            job(&text, "plan")
-                .contains("corpus stale ${FORCE:+--force} ${COMMIT:+--main \"$COMMIT\"}\n")
-        );
+        // A commit without the contract of the workflow is not kept (`bot pick-commit`).
+        let plan = job(&text, "plan");
+        assert!(plan.contains("bot pick-commit ${COMMIT:+--commit \"$COMMIT\"}"));
+        assert!(plan.contains("corpus stale ${FORCE:+--force} ${PICKED:+--main \"$PICKED\"}\n"));
         let cleanup = job(&text, "cleanup");
         let retry = &cleanup[cleanup.find("name: Next attempt").unwrap()..];
         let retry = &retry[..retry.find("--run-url").unwrap()];
         assert!(retry.contains("SHA: ${{ needs.plan.outputs.sha }}\n"));
         assert!(retry.contains("${SHA:+--commit \"$SHA\"}"));
+    }
+
+    /// A store that does not work fails the job before the sweep, with the commands of the
+    /// commit that is measured.
+    #[test]
+    fn the_nightly_probes_the_storage_before_it_runs() {
+        let path = crate::workspace_root().join(".github/workflows/bench-nightly.yml");
+        let text = std::fs::read_to_string(path).unwrap();
+        let bench = job(&text, "bench");
+        let probe = bench.find("cargo xtask bench probe").unwrap();
+        assert!(probe < bench.find("name: Place and route").unwrap());
+        assert!(probe < bench.find("cargo xtask cache --gcroots").unwrap());
+        assert!(bench[probe..].starts_with("cargo xtask bench probe\n          --bucket siliconcraft-ci --bucket siliconcraft-public --optional"));
+        // The probe is not allowed to ignore its own failure.
+        let step = &bench[bench[..probe].rfind("- name:").unwrap()..probe];
+        assert!(!step.contains("continue-on-error"));
     }
 
     /// The default dev shell downloads the kits and the test inputs. A download that fails must not

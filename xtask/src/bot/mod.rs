@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 use clap::{Subcommand, ValueEnum};
 
+mod commit;
 mod merge;
 mod pr;
 mod retry;
@@ -83,6 +84,13 @@ pub enum Action {
         #[arg(long)]
         run_url: String,
     },
+    /// Print the commit the nightly measures: the one asked for when it has the nightly contract
+    /// (`bench/nightly-api`) of this checkout, else nothing (the head of `main`) and a warning.
+    PickCommit {
+        /// The commit of the first attempt; empty or missing for the head of `main`.
+        #[arg(long)]
+        commit: Option<String>,
+    },
     /// Wait until the runner of the benchmark VM is registered and online; fail after the
     /// timeout, so a VM that never came up does not leave the job queued.
     WaitRunner {
@@ -122,6 +130,7 @@ pub fn run(action: &Action) -> Result<()> {
             commit,
             run_url,
         } => retry::run(*attempt, *cause, *force, commit.as_deref(), run_url),
+        Action::PickCommit { commit } => commit::run(commit.as_deref()),
         Action::WaitRunner { name, timeout_min } => wait::run(name, *timeout_min),
     }
 }

@@ -232,6 +232,10 @@ pub enum Suite {
     /// `nightly/rows/<sha>/`. Needs `rclone` (`nix develop .#nightly`) and the variables of
     /// `upload`.
     Rows(crate::bench_upload::RowsOptions),
+    /// Write a small object to each bucket, read it back, compare and delete it, with the
+    /// credentials of the environment (`R2_*`); the nightly runs it before the sweep. Without the
+    /// credentials `--optional` prints a notice, otherwise it fails. Needs `rclone`.
+    Probe(crate::bench_upload::ProbeOptions),
     /// Result files outside the repository: `push` puts files in the store and writes their
     /// entries, `fetch` puts the objects of the entries in the cache (page
     /// `design/platform/scheduled-benchmarks`).
@@ -1620,6 +1624,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
         Suite::SynthArea { designs } => return crate::synth_area::run(root, designs),
         Suite::Upload(o) => return crate::bench_upload::run(root, o),
         Suite::Rows(o) => return crate::bench_upload::rows(o),
+        Suite::Probe(o) => return crate::bench_upload::probe(o),
         Suite::Results { cmd } => return crate::result_store::command::run(root, cmd),
         Suite::SpefRoundtrip => return crate::spef_roundtrip::run(),
         Suite::PlaceEval {

@@ -5302,6 +5302,8 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     }
     // One row at a time goes to the file and to the hook, so two jobs never mix their lines.
     let sink = std::sync::Mutex::new(());
+    let hooks = std::sync::atomic::AtomicUsize::new(0);
+    let hooks_failed = std::sync::atomic::AtomicUsize::new(0);
     let done = run_parallel(
         todo.len(),
         o.jobs,
@@ -5313,11 +5315,21 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
                     println!("note: the row of {} is not written: {e:#}", row.design_id);
                 }
                 if let Some(cmd) = &o.after_row {
-                    rows::after_row(cmd, root, &logs);
+                    hooks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if !rows::after_row(cmd, root, &logs) {
+                        hooks_failed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
                 }
             }
         },
     );
+    let hook_note = rows::hook_note(
+        hooks_failed.load(std::sync::atomic::Ordering::SeqCst),
+        hooks.load(std::sync::atomic::Ordering::SeqCst),
+    );
+    if let Some(n) = &hook_note {
+        rows::show_hook_note(n);
+    }
     let (new_rows, searches) = front_run::split(done);
     let rows = if resumed.is_empty() {
         new_rows
@@ -5345,7 +5357,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
                 &sweep.target_id,
                 &path,
                 &pairs(&sweep),
-                &sweep.notes(),
+                &[sweep.notes(), hook_note.into_iter().collect()].concat(),
                 |t| Ok(pairs(&Sweep::parse(t)?)),
             )?;
         }

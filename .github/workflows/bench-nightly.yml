@@ -95,8 +95,17 @@ jobs:
             target
           key: xtask-stack-hosted-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'xtask/**', 'xtask-stack/**') }}
           restore-keys: xtask-stack-hosted-${{ runner.os }}-
+      # The VM runs the commands of the commit it measures, so a retry keeps the commit of the first
+      # attempt only when that commit has the contract of this workflow (`bench/nightly-api`);
+      # else it measures the head of `main`.
+      - id: commit
+        run: |
+          picked=$(nix develop -c cargo xtask bot pick-commit ${COMMIT:+--commit "$COMMIT"} | tail -n 1)
+          echo "commit=$picked" >> "$GITHUB_OUTPUT"
       - id: stale
-        run: nix develop -c cargo xtask bench corpus stale ${FORCE:+--force} ${COMMIT:+--main "$COMMIT"}
+        env:
+          PICKED: ${{ steps.commit.outputs.commit }}
+        run: nix develop -c cargo xtask bench corpus stale ${FORCE:+--force} ${PICKED:+--main "$PICKED"}
       - id: app
         if: steps.stale.outputs.pnr == 'true'
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
@@ -161,6 +170,13 @@ jobs:
           # The run lasts longer than an App token (one hour), so the checkout keeps no
           # credentials; the last step sets them with a fresh token.
           persist-credentials: false
+      # The storage is checked with the commands of this commit before anything runs: a bucket that
+      # cannot take, give back and delete an object fails the job here, in minutes, not after the
+      # sweep. Without the secrets (a fork) it prints a notice.
+      - name: Check the storage
+        run: >
+          nix develop .#nightly -c cargo xtask bench probe
+          --bucket siliconcraft-ci --bucket siliconcraft-public --optional
       - run: nix develop -c cargo xtask cache --gcroots --synth
       # The run folder is named by the commit alone, so the next attempt of the run finds the
       # rows of this one under the same name.
@@ -176,8 +192,9 @@ jobs:
           --optional
       # No limit but the one of the step (the emergency stop less two hours, so the steps after it
       # still run) and the CPU budget of each stage. `--after-row` sends the rows out of the VM
-      # when each design ends; a failing hook is a note. `--mem-cap` leaves 8 GB of the 64 GB to the
-      # runner, so a design that needs more fails alone and not the machine.
+      # when each design ends; a failing hook is a note in the sweep and a count in the job summary.
+      # `--mem-cap` leaves 8 GB of the 64 GB to the runner, so a design that needs more fails alone
+      # and not the machine.
       - name: Place and route
         timeout-minutes: 1080
         run: |

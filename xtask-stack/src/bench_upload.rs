@@ -446,6 +446,84 @@ pub fn rows(o: &RowsOptions) -> Result<()> {
     }
 }
 
+/// The options of `bench probe`.
+#[derive(Args)]
+pub struct ProbeOptions {
+    /// A bucket to probe; repeatable. The private bucket when none is given.
+    #[arg(long = "bucket", value_name = "NAME")]
+    pub buckets: Vec<String>,
+    /// As `bench upload --optional`: without the secrets print a notice and succeed. With them
+    /// a failed probe is still an error.
+    #[arg(long)]
+    pub optional: bool,
+}
+
+/// The remote of the probe object of `bucket`.
+fn probe_remote(bucket: &str, name: &str) -> String {
+    format!(":s3:{bucket}/{ROOT_PREFIX}probe/{name}")
+}
+
+/// What one probe of a bucket does, in the arguments of `rclone`: write the object, read it
+/// back to another file, delete it.
+fn probe_steps(bucket: &str, name: &str, src: &Path, back: &Path) -> [Vec<String>; 3] {
+    let remote = probe_remote(bucket, name);
+    let to = |a: &Path| a.to_string_lossy().into_owned();
+    [
+        vec!["copyto".to_owned(), to(src), remote.clone()],
+        vec!["copyto".to_owned(), remote.clone(), to(back)],
+        vec!["deletefile".to_owned(), remote],
+    ]
+}
+
+/// Writes a small object to `bucket`, reads it back, compares and deletes it. `rclone` runs the
+/// arguments; a failure names the step and the bucket, never a credential.
+fn probe_bucket(bucket: &str, rclone: &dyn Fn(&[String]) -> Result<()>) -> Result<()> {
+    let tmp = tempfile::tempdir().context("cannot make a temporary folder")?;
+    // The name of the temporary folder is unique and random.
+    let unique = tmp
+        .path()
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let name = format!("{}-{unique}", std::process::id());
+    let text = format!("siliconcraft storage probe {name}\n");
+    let src = tmp.path().join("probe-out");
+    let back = tmp.path().join("probe-back");
+    std::fs::write(&src, &text).context("cannot write the probe file")?;
+    let [put, get, del] = probe_steps(bucket, &name, &src, &back);
+    rclone(&put).with_context(|| format!("probe of {bucket}: the write failed"))?;
+    // The delete runs even when the read failed, so a probe leaves no object behind.
+    let got = rclone(&get).with_context(|| format!("probe of {bucket}: the read failed"));
+    let gone = rclone(&del).with_context(|| format!("probe of {bucket}: the delete failed"));
+    got?;
+    let read = std::fs::read_to_string(&back).context("cannot read the probe file back")?;
+    if read != text {
+        bail!("probe of {bucket}: the object read back is not the object written");
+    }
+    gone
+}
+
+/// `bench probe`: checks that the buckets take, give back and delete an object, with the
+/// credentials of the environment. The nightly runs it with the commands of the commit it
+/// measures, before the sweep, so a store that cannot work fails the job in minutes.
+///
+/// # Errors
+/// A missing credential and no `optional`, or a failed probe.
+pub fn probe(o: &ProbeOptions) -> Result<()> {
+    let Some(r2) = R2::or_notice("bench probe", o.optional, &|n| std::env::var(n).ok())? else {
+        return Ok(());
+    };
+    let buckets: Vec<String> = if o.buckets.is_empty() {
+        vec![BUCKET.to_owned()]
+    } else {
+        o.buckets.clone()
+    };
+    for b in &buckets {
+        probe_bucket(b, &|a| r2.rclone(a))?;
+        println!("probe: {b} takes, gives back and deletes an object");
+    }
+    Ok(())
+}
+
 /// Runs the command.
 ///
 /// # Errors
@@ -818,5 +896,92 @@ mod tests {
         );
         let b = rclone_args("/x/out", "p", Some("/t/list"));
         assert_eq!(b[b.len() - 2..], ["--files-from", "/t/list"]);
+    }
+
+    /// A store in memory behind the arguments of `rclone` (`copyto` and `deletefile`). `fail_on`
+    /// is the step that fails: `put`, `get` or `delete`.
+    struct Fake {
+        objects: std::cell::RefCell<std::collections::BTreeMap<String, Vec<u8>>>,
+        fail_on: Option<&'static str>,
+        corrupt: bool,
+    }
+
+    impl Fake {
+        fn new(fail_on: Option<&'static str>, corrupt: bool) -> Fake {
+            Fake {
+                objects: std::cell::RefCell::default(),
+                fail_on,
+                corrupt,
+            }
+        }
+        fn run(&self, a: &[String]) -> Result<()> {
+            let step = match a[0].as_str() {
+                "copyto" if a[2].starts_with(":s3:") => "put",
+                "copyto" => "get",
+                _ => "delete",
+            };
+            if self.fail_on == Some(step) {
+                bail!("rclone failed: exit status: 1");
+            }
+            let mut o = self.objects.borrow_mut();
+            match step {
+                "put" => {
+                    o.insert(a[2].clone(), std::fs::read(&a[1])?);
+                }
+                "get" => {
+                    let mut b = o.get(&a[1]).cloned().context("no such object")?;
+                    if self.corrupt {
+                        b.push(b'x');
+                    }
+                    std::fs::write(&a[2], b)?;
+                }
+                _ => {
+                    o.remove(&a[1]).context("no such object")?;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_working_store_passes_the_probe_and_keeps_no_object() {
+        let f = Fake::new(None, false);
+        probe_bucket("bk", &|a| f.run(a)).unwrap();
+        assert!(f.objects.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_store_that_cannot_write_read_or_delete_fails_the_probe_with_the_step() {
+        for (step, what) in [
+            ("put", "the write failed"),
+            ("get", "the read failed"),
+            ("delete", "the delete failed"),
+        ] {
+            let f = Fake::new(Some(step), false);
+            let e = format!("{:#}", probe_bucket("bk", &|a| f.run(a)).unwrap_err());
+            assert!(e.contains("probe of bk") && e.contains(what), "{e}");
+        }
+    }
+
+    #[test]
+    fn an_object_that_comes_back_different_fails_the_probe_and_is_still_deleted() {
+        let f = Fake::new(None, true);
+        let e = format!("{:#}", probe_bucket("bk", &|a| f.run(a)).unwrap_err());
+        assert!(e.contains("is not the object written"), "{e}");
+        assert!(f.objects.borrow().is_empty());
+    }
+
+    #[test]
+    fn the_probe_without_the_secrets_is_a_notice_only_with_optional() {
+        // The test environment has no R2 variables.
+        if std::env::var_os("R2_ACCESS_KEY_ID").is_some() {
+            return;
+        }
+        let opt = |optional| ProbeOptions {
+            buckets: vec![],
+            optional,
+        };
+        assert!(probe(&opt(true)).is_ok());
+        assert!(probe(&opt(false)).is_err());
     }
 }
