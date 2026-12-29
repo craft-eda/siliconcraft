@@ -52,6 +52,14 @@
 //! `first` excuse). A gold input bit that is x is not compared; its cover target is then
 //! unreachable and the run is vacuous there instead of passing.
 //!
+//! # Clocks at pins and ports
+//!
+//! A clock pin of a cell and an output port show the wave of a clock: a port, a phase and the edge that opens the
+//! gates on the way (`Wave` of [`crate::seq`]), which have to be equal in both designs, and the enable of
+//! these gates. The enable is compared as a bit of the pin or of the port. It counts at the opening
+//! edge, so here it is compared in the steps with it. In the graph of one step the claim is about every
+//! step, which is stricter.
+//!
 //! The kind of a bad comes from [`BadKind`], never from its label: an escaped identifier can be
 //! named `inst:b`.
 //!
@@ -76,6 +84,7 @@ use crate::blast::{Encoding, XLit};
 use crate::codes::{
     EQV0320, EQV0323, EQV0324, EQV0325, EQV0326, EQV0327, EQV0328, EQV0329, EQV0330, EQV0331,
     EQV0335, EQV0339, EQV0340, EQV0355, EQV0356, EQV0357, EQV0358, EQV0359, EQV0360, EQV0365,
+    EQV0366, EQV0367,
 };
 use sc_core::hier_name::HierPath;
 
@@ -83,7 +92,7 @@ use crate::ir::{Dir, Edge, Level, Model, ModuleId, Port};
 use crate::left_out::{LeftOut, LeftOutCells};
 use crate::rules::Rules;
 use crate::seq::{
-    CellPin, CellPinInfo, ClockEvent, ClockNets, ClockSpec, Encoded, Shared, bit_name,
+    CellPin, CellPinInfo, ClockEvent, ClockNets, ClockSpec, Encoded, Shared, Wave, bit_name,
     clock_nets_of, one_clock_shared,
 };
 use sc_equiv_aig::{NameTable, RailMap, Side};
@@ -840,8 +849,17 @@ pub(crate) struct Sides<'a> {
     left_out: Vec<LeftOutCells>,
 }
 
-/// A bit of an output port: the port, the label, gold and impl, and their drives when a side has one.
-type OutputRow = (String, String, XLit, XLit, Option<(XLit, XLit)>);
+/// A bit of an output port.
+struct OutputRow {
+    port: String,
+    label: String,
+    gold: XLit,
+    imp: XLit,
+    /// The drives of the two sides when one has one.
+    drives: Option<(XLit, XLit)>,
+    /// For the enable of a clock the event that reads it, by position ([`Encoded::port_edges`]).
+    edge: Option<u32>,
+}
 
 /// The two values of a compared bit: gold and impl, each with its x literal.
 pub(crate) struct Compared {
@@ -851,6 +869,8 @@ pub(crate) struct Compared {
     /// Gold; its x is 1 where the bit is not compared.
     pub(crate) gold: XLit,
     pub(crate) imp: Lit,
+    /// For the enable of a clock the event that reads it, by position in those of the run.
+    pub(crate) edge: Option<u32>,
 }
 
 impl Sides<'_> {
@@ -973,7 +993,17 @@ impl Sides<'_> {
                         id.and_then(|d| d.get(i)).copied().unwrap_or(driven),
                     )
                 });
-                out.push((name.clone(), label, *gx, *ix, drives));
+                let bit = u32::try_from(i).unwrap_or(u32::MAX);
+                let edges = [(&self.ge, gp.sig), (&self.ie, ip.sig)];
+                let edge = edges.iter().find_map(|(e, s)| e.port_edges.get(&(*s, bit)));
+                out.push(OutputRow {
+                    port: name.clone(),
+                    label,
+                    gold: *gx,
+                    imp: *ix,
+                    drives,
+                    edge: edge.copied(),
+                });
             }
         }
         Ok(out)
@@ -987,7 +1017,8 @@ impl Sides<'_> {
         imp: &Model,
     ) -> Result<Vec<Compared>, Vec<Diagnostic>> {
         let mut out = Vec::new();
-        for (port, bit, gx, ix, drives) in self.outputs(gold, imp)? {
+        for row in self.outputs(gold, imp)? {
+            let (port, bit, gx, ix, drives) = (row.port, row.label, row.gold, row.imp, row.drives);
             let mut value = gx;
             if let Some((gd, id)) = drives {
                 out.push(Compared {
@@ -996,6 +1027,7 @@ impl Sides<'_> {
                     bit: format!("{bit}.en"),
                     gold: gd,
                     imp: id.v,
+                    edge: None,
                 });
                 // Gold drives a defined value: `gd.v` implies `!gd.x`.
                 let compared = self.b.and(gd.v, !gx.x);
@@ -1007,15 +1039,17 @@ impl Sides<'_> {
                 bit,
                 gold: value,
                 imp: ix.v,
+                edge: row.edge,
             });
         }
-        for (base, bit, gx, ix) in cell_input_bits(&self.ge.cells, &self.ie.cells)? {
+        for (base, bit, gx, ix, edge) in cell_input_bits(&self.ge.cells, &self.ie.cells)? {
             out.push(Compared {
                 kind: BadKind::CellInput,
                 port: base,
                 bit,
                 gold: gx,
                 imp: ix.v,
+                edge,
             });
         }
         Ok(out)
@@ -1109,22 +1143,53 @@ impl Inputs<'_, '_> {
     }
 }
 
-/// `EQV0365` for each clock pin of a cell that is not modelled and is on two ports in the two
-/// designs. Its outputs are one value for both sides, so the cell has to see the same edges in both. A pin
-/// that one side does not have is a matter of [`pair_cells`].
+/// Compares the clock pins of the cells that are not modelled. The outputs of a cell are one value for both
+/// sides, so the cell has to see the same wave in both: the same port (`EQV0365`), and the same phase and
+/// gate edge (`EQV0366`). What is left is the enable of a gated clock, which is a compared bit
+/// ([`CellPin::edge`]). A pin that one side does not have is a matter of [`pair_cells`].
 fn check_cell_clocks(gold: &ClockNets, imp: &ClockNets, diags: &mut Vec<Diagnostic>) {
     let theirs = imp.cell_clocks();
-    for ((inst, pin), port) in gold.cell_clocks() {
-        if let Some(other) = theirs
-            .get(&(inst.clone(), pin.clone()))
-            .filter(|o| **o != port)
-        {
+    for (key, wave) in gold.cell_clocks() {
+        let Some(other) = theirs.get(&key).filter(|o| !wave.fits(o)) else {
+            continue;
+        };
+        let (inst, pin) = key;
+        let code = if wave.port == other.port {
+            EQV0366
+        } else {
+            EQV0365
+        };
+        diags.push(Diagnostic::new(
+            code,
+            format!(
+                "the clock pin `{pin}` of the cell instance `{}` is on {wave} in gold and on {other} \
+                 in impl",
+                inst.display()
+            ),
+        ));
+    }
+}
+
+/// `EQV0367` for each bit of an output port of both designs that is a clock in one of them and not the same
+/// one in the other. The enable of a gated clock is the value that is compared.
+fn check_port_clocks(gold: &ClockNets, imp: &ClockNets, diags: &mut Vec<Diagnostic>) {
+    let (ours, theirs) = (gold.port_clocks(), imp.port_clocks());
+    let text = |w: Option<&Wave>| w.map_or_else(|| "no clock".to_owned(), ToString::to_string);
+    let bits: BTreeSet<&(String, u32)> = ours.keys().chain(theirs.keys()).collect();
+    for at in bits
+        .into_iter()
+        .filter(|at| gold.has_output(&at.0) && imp.has_output(&at.0))
+    {
+        let (a, b) = (ours.get(at), theirs.get(at));
+        if !matches!((a, b), (Some(a), Some(b)) if a.fits(b)) {
             diags.push(Diagnostic::new(
-                EQV0365,
+                EQV0367,
                 format!(
-                    "the clock pin `{pin}` of the cell instance `{}` is on `{port}` in gold and on \
-                     `{other}` in impl",
-                    inst.display()
+                    "bit {} of the output port `{}` is {} in gold and {} in impl",
+                    at.1,
+                    at.0,
+                    text(a),
+                    text(b)
                 ),
             ));
         }
@@ -1226,6 +1291,7 @@ fn pair_all(
     let pins = nets.map(ClockNets::cell_pins);
     pair_cells(pins, [&insts[0], &insts[1]], &mut cells);
     check_cell_clocks(nets[0], nets[1], &mut cells);
+    check_port_clocks(nets[0], nets[1], &mut ports);
     let mut resets = Vec::new();
     check_resets(
         spec,
@@ -1591,6 +1657,14 @@ pub(crate) fn internal_msg(message: String) -> Vec<Diagnostic> {
     vec![Diagnostic::new(EQV0320, message)]
 }
 
+/// The value `gold` where the event `on` happens, and x, so not compared, in the other steps. Without an event it
+/// is `gold`.
+fn read_at(g: &mut G<'_>, gold: XLit, on: Option<Lit>) -> XLit {
+    let Some(on) = on else { return gold };
+    let known = g.and(on, !gold.x);
+    XLit { x: !known, ..gold }
+}
+
 /// The properties of the miter: for each output bit and each cell input bit a bad of
 /// `model.aig` and a target of `cover.aig`, and what each stands for.
 #[derive(Default)]
@@ -1609,16 +1683,26 @@ impl Props {
         outputs: Vec<OutputRow>,
     ) -> Result<(), Vec<Diagnostic>> {
         let (first, phase) = (sides.first, sides.phase);
+        // The enable of a clock is read at one event, so it is compared in the steps with it.
+        let on = |edge: Option<u32>| Some(sides.ticks.get(edge? as usize)?.on);
         let mut g = G::new(b);
-        for (name, label, gx, ix, drives) in outputs {
-            match drives {
+        for row in outputs {
+            let (name, label, ix) = (row.port, row.label, row.imp);
+            let gx = read_at(&mut g, row.gold, on(row.edge));
+            match row.drives {
                 None => self.add(&mut g, first, phase, BadKind::Output, gx, ix, &name, label),
                 Some((gd, id)) => {
                     self.add_tristate(&mut g, first, phase, (gx, gd), (ix, id), &name, label);
                 }
             }
         }
-        cell_input_props(&sides.ge.cells, &sides.ie.cells, &mut g, first, self)
+        for (base, bit, a, c, edge) in cell_input_bits(&sides.ge.cells, &sides.ie.cells)? {
+            // No reset phase mask: the shared cell outputs are sound only while the cell inputs agree
+            // in every step (see the module description).
+            let a = read_at(&mut g, a, on(edge));
+            self.add(&mut g, first, None, BadKind::CellInput, a, c, &base, bit);
+        }
+        Ok(())
     }
 
     /// Adds the two properties of an output bit that either side can leave undriven. The enable
@@ -1707,8 +1791,9 @@ impl Props {
     }
 }
 
-/// A bit of a cell input pin: the name of the pin, the name of the bit, gold and impl.
-type PinBit = (String, String, XLit, XLit);
+/// A bit of a cell input pin: the name of the pin, the name of the bit, gold and impl, and the event of
+/// [`CellPin::edge`].
+type PinBit = (String, String, XLit, XLit, Option<u32>);
 
 /// Every bit of every cell input pin, in the order of the pins of gold: the name of the pin, the
 /// name of the bit, gold and impl. The
@@ -1743,7 +1828,7 @@ fn cell_input_bits(gold: &[CellPin], imp: &[CellPin]) -> Result<Vec<PinBit>, Vec
         let w = u32::try_from(p.bits.len()).unwrap_or(u32::MAX);
         for (i, (a, c)) in p.bits.iter().zip(&q.bits).enumerate() {
             let bit = bit_name(&base, w, u32::try_from(i).unwrap_or(u32::MAX));
-            out.push((base.clone(), bit, *a, *c));
+            out.push((base.clone(), bit, *a, *c, p.edge.or(q.edge)));
         }
     }
     if used != theirs.len() {
@@ -1753,22 +1838,6 @@ fn cell_input_bits(gold: &[CellPin], imp: &[CellPin]) -> Result<Vec<PinBit>, Vec
         )));
     }
     Ok(out)
-}
-
-/// The properties of every bit of every cell input pin ([`cell_input_bits`]).
-fn cell_input_props(
-    gold: &[CellPin],
-    imp: &[CellPin],
-    g: &mut G<'_>,
-    first: Option<Lit>,
-    props: &mut Props,
-) -> Result<(), Vec<Diagnostic>> {
-    for (base, bit, a, c) in cell_input_bits(gold, imp)? {
-        // No reset phase mask: the shared cell outputs are sound only while the cell inputs agree
-        // in every step (see the module description).
-        props.add(g, first, None, BadKind::CellInput, a, c, &base, bit);
-    }
-    Ok(())
 }
 
 /// The x literal of every non-constant gold value literal that can be x. When two bits share a
@@ -1819,15 +1888,12 @@ mod tests {
             port: port.to_owned(),
             dir,
             bits,
+            edge: None,
         }
     }
 
     fn run(gold: &[CellPin], imp: &[CellPin]) -> Result<usize, Vec<Diagnostic>> {
-        let mut b = AigBuilder::new();
-        let mut g = G::new(&mut b);
-        let mut props = Props::default();
-        cell_input_props(gold, imp, &mut g, None, &mut props)?;
-        Ok(props.outputs.len())
+        Ok(cell_input_bits(gold, imp)?.len())
     }
 
     fn lits(n: usize) -> Vec<XLit> {
@@ -1925,6 +1991,7 @@ mod tests {
             sigs: BTreeMap::new(),
             ports: BTreeMap::new(),
             cells: Vec::new(),
+            port_edges: BTreeMap::new(),
             regs: Vec::new(),
             all: vec![XLit { v, x: p }, XLit { v: !v, x: q }],
         };

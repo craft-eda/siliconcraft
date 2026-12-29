@@ -1,4 +1,4 @@
-//! Rule checks of clocks that go through wiring and inverters.
+//! Rule checks of clocks that go through wiring and inverters, to a pin of a cell and to an output port.
 //!
 //! The waves come from a simulation of half cycles that is written here: a net has its value while the
 //! clock is low and while it is high, a latch is transparent while its enable is active, and a process on
@@ -13,10 +13,17 @@
 )]
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
-use sc_equiv_model::ir::{Bit4, Bits4, ClockGate, Edge, Latch, Level, Model, Op, RegName, SigId};
+use sc_equiv_model::aig::{Lit, Trace, eval};
+use sc_equiv_model::ir::{
+    Bit4, Bits4, CellTarget, ClockGate, Conn, Dir, Edge, Inst, InstTarget, Latch, Level, Model, Op,
+    RegName, SigId, net_inst_name,
+};
+use sc_equiv_model::miter::MiterSpec;
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::seq::{ClockPort, ClockSpec, clock_nets_with};
+use sc_equiv_model::step::{Step, one_step};
 
 use super::seq::{B, BOTH, Res, codes, expect_nums, model, run};
 
@@ -283,6 +290,98 @@ pub fn check_inverters_and_gates_follow_the_waves(rules: &Rules) -> Res {
             "{} ways, {accepted} accepted, refused with {refused:?}",
             ways.len()
         ));
+    }
+    Ok(())
+}
+
+/// A cell `u0` with a clock pin and an output port `c`, both on one clock: behind a gate with the enable `en`
+/// or not, and inverted or not.
+pub fn shown(gated: Option<Level>, inverted: bool) -> Model {
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let en = b.input("en", 1);
+    let mut on = clk;
+    if let Some(level) = gated {
+        // A gate that opens when the clock falls sits between two inverters.
+        if level == Level::Low {
+            on = b.node(Op::Not, &[on], 1);
+        }
+        on = gate(&mut b, on, en);
+        if level == Level::Low {
+            on = b.node(Op::Not, &[on], 1);
+        }
+    }
+    if inverted {
+        on = b.node(Op::Not, &[on], 1);
+    }
+    let o = b.sig(1);
+    let mut target = CellTarget::new("MEM").with_dep("o", &[]);
+    target.clock_pins = Arc::from(["ck".to_owned()]);
+    let conn = |port: &str, dir, sig| Conn {
+        port: port.to_owned(),
+        dir,
+        sig,
+    };
+    b.0.insts.push(Inst {
+        name: net_inst_name("u0").unwrap(),
+        target: InstTarget::Cell(target),
+        conns: vec![conn("ck", Dir::In, on), conn("o", Dir::Out, o)],
+    });
+    b.output("y", o);
+    let two = b.node(Op::Concat, &[on, en], 2);
+    b.output("c", two);
+    model(vec![b.0])
+}
+
+/// One step of two models of [`shown`].
+pub fn step_of(g: &Model, i: &Model, rules: &Rules) -> Result<Step, Vec<(String, String)>> {
+    let spec = MiterSpec {
+        clock: both_edges(),
+        resets: vec![],
+        reset_steps: 1,
+        start_pairs: vec![],
+        constants: vec![],
+        ignored_outputs: vec![],
+    };
+    one_step(g, i, &spec, rules, &BTreeSet::new()).map_err(|d| {
+        let of = |d: sc_api::diag::Diagnostic| (d.code().as_str().to_owned(), d.message);
+        d.into_iter().map(of).collect()
+    })
+}
+
+/// A gated clock at a pin and at a port against the clock itself: both are compared bits with the enable on the
+/// side of the gate and 1 on the other one, and the cell rests on the one of its pin.
+pub fn check_a_gated_pin_and_port_have_a_claim(rules: &Rules) -> Res {
+    let (free, gated) = (shown(None, false), shown(Some(Level::High), false));
+    for (g, i) in [(&gated, &free), (&free, &gated), (&gated, &gated)] {
+        let s = step_of(g, i, rules).map_err(|d| format!("{d:?}"))?;
+        let names: Vec<&str> = s.compares.iter().map(|c| c.bit.as_str()).collect();
+        if names != ["y", "c[0]", "c[1]", "inst:u0.ck"] || s.expected.cell_input_bits != 1 {
+            return Err(format!("compared: {names:?}, {:?}", s.expected));
+        }
+        if s.boxes[0].inputs != [3] {
+            return Err(format!("the cell rests on {:?}", s.boxes[0].inputs));
+        }
+        for en in [false, true] {
+            let inputs = s.aig.inputs().map(|(n, _)| en && n == "en");
+            let trace = Trace {
+                init: vec![],
+                steps: vec![inputs.collect()],
+            };
+            let ev = eval(&s.aig, &trace);
+            let is = |l: Lit| ev.value(0, l);
+            for c in &s.compares[2..] {
+                let want = [g, i].map(|m| en || m.modules[0].clock_gates.is_empty());
+                let got = [is(c.gold), is(c.imp)];
+                if got != want || is(c.undefined) {
+                    return Err(format!("{} with en = {en}: {got:?}, not {want:?}", c.bit));
+                }
+            }
+        }
+    }
+    let s = step_of(&free, &free, rules).map_err(|d| format!("{d:?}"))?;
+    if s.compares.len() != 3 || s.expected.cell_input_bits != 0 {
+        return Err("a pin on the clock itself is no compared bit".to_owned());
     }
     Ok(())
 }

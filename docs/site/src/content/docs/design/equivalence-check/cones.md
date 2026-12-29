@@ -88,7 +88,7 @@ where $F$ is its next value in a run with one clock: data, enable, synchronous r
 | Constants, bits without an entry, paired starts | They need no clock. A gold bit has one entry, so it has one start. |
 | Chosen values | A value reads the state and the inputs of the design, never an event (the checker refuses one that does). |
 | Outputs | They read no event and are compared for every state and input, so between two edges too. |
-| Cells that are not modelled | Their inputs are compared in every step, with or without an event. Their outputs depend on the edges at their clock pins too, so each clock pin has to be on the same port in both designs (`EQV0365`). |
+| Cells that are not modelled | Their inputs are compared in every step, with or without an event. Their outputs depend on the edges at their clock pins too, so each clock pin has to have the same clock in both designs ([Clocks at pins and ports](#clocks-at-pins-and-ports)). |
 
 A rule that compares the clock and the edge of a register with those of its flop, and keeps the claims of a run with one clock, is not enough. The second row shows why: with `q <= rst ? 0 : d` once with an asynchronous and once with a synchronous reset, and all readers of `q` masked by the reset, no such claim fails, and a pulse of the reset between two edges makes the two designs differ.
 
@@ -126,6 +126,23 @@ Before each edge the check adds the states that steps without an edge lead to (`
 A flop that fails 1 gets more values, by a variable $f$ of its own. When such a step can only clear the flop, as an asynchronous reset to 0 does, its value $q$ becomes $q \wedge f$; when it can only set it, $q \vee f$; else it becomes $f$, any value. A step without an edge leads from one of these values to one of them, because after it the flop is still at most (at least) $q$. The first two forms keep what $q$ has to do with other flops, which a right netlist can need. A member that fails 2 leaves $H$ and has any value. Then the test is made again, until nothing changes. This is sound: the states only become more, so what is proved about them holds for those that a run can reach, and at the end no step without an edge leaves them, so by induction they are all states before the edge. It asks the solver nothing. After the first edge a register with an asynchronous reset has its reset value in most designs, and nothing is added any more. A netlist that is right only by a relation of several flops that such a step changes can need an edge more than with an edge in every step.
 
 **A run that shows a difference** is one of clocks that can be: the edges of one port alternate. The miter holds the level of each port with both events and drops an edge that does not fit, and its reset phase ends when each event came often enough, in the order of the run. The search takes the events of a run all together, at random, one at a time or each at a rate of its own. `equiv/cex/b<i>.clocks` lists the edges of each step of a trace, and the waveform has a signal for each.
+
+### Clocks at pins and ports
+
+A clock pin of a cell that is not modelled and an output port show the whole wave of a clock. A wave has four parts:
+
+1. the port that it comes from,
+2. its phase: whether it falls when the port rises,
+3. for a clock behind gates, the edge of the port that opens them,
+4. the enable $E$, the and of the enables on the way, 1 without a gate.
+
+The first three are structure. They have to be the same in both designs, or the run is refused (`EQV0365` and `EQV0366` for a pin, `EQV0367` for a port). A clock without a gate fits each gate edge. The fourth is a claim, $u_E \lor v_E(s,i) = E(n,i)$, for each pin and port that is behind a gate in one of the designs.
+
+With all four the waves are equal. The latch of a gate holds the value that $E$ has right before an opening edge until the clock goes back, and the claim is about every state and every input, so about those before each opening edge. So the net rises at the same edges in both designs, and it goes back after each of them. The claim about a pin is one of the inputs of the cell: it is compared in every step of the reset phase too, and what reads an output of the cell rests on it. So both cells see equal edges and equal data from the start, which is what the shared outputs need. The claim about a port is one of an output: it holds for each opening edge after the reset phase, with the edge back that follows. Where gold leaves the enable undefined, the netlist may have the edge or not, like for a data bit.
+
+The claim asks more than the wave needs, because the enable counts at the opening edge only. A run that shows a difference has to have this edge in its last step: the miter compares the enable of a clock in the steps with the edge that reads it.
+
+One assumption is left. A gate whose clock is high at the very start holds a value from before the run. Its first edge back can come in one design alone. The checks take the start of a cell as equal in both designs, so this edge counts as a part of that start.
 
 ## Chosen values
 
@@ -233,8 +250,8 @@ Seen from the side of gold: gold has a run with equal outputs when it may choose
 | Every register bit that a cone reads has its point, and every flop with an entry and every fact | the checker collects the points itself |
 | The points use the encoder of the miter | `step::one_step` and `miter::build` share `miter::sides` |
 | Free values of the netlist stand for each value | the two-valued encoding makes them inputs |
-| Cells that are not modelled pair one to one, with the same clock edges | `pair_cells`, `EQV0344`, `EQV0348`, `EQV0365` |
-| A clock is read as a value nowhere | the trace (`clock_gate.rs`) refuses each reader but wiring, inverters, gates, registers and clock pins. The bits of a clock in a vector that is encoded are free inputs of one design alone, so a claim that did read one would fail |
+| Cells that are not modelled pair one to one, with the same clock edges | `pair_cells`, `EQV0344`, `EQV0365`, `EQV0366`, and a claim about the enable of a gated clock pin |
+| A clock is read as a value nowhere | the trace (`clock_gate.rs`) refuses each reader but wiring, inverters, gates, registers, clock pins and output ports. The bits of a clock in a vector that is encoded are free inputs of one design alone, so a claim that did read one would fail |
 | With several clocks the next value of each register reads the event of its own clock only, and no compared bit reads one | `step.claims` lists the events and the event of each latch, and the checker looks at the graph (`check_clocks`) |
 | The resets are active in the phase, and nothing else is held | the base puts their level in at the input itself, not by its name: a free value can have the name of a port |
 

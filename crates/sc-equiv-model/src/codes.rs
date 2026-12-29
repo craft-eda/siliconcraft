@@ -119,8 +119,6 @@ pub const EQV0345: Code = Code::error("EQV0345");
 pub const EQV0346: Code = Code::error("EQV0346");
 /// A bus of a library cell that is not modelled does not run down to bit 0.
 pub const EQV0347: Code = Code::error("EQV0347");
-/// A clock pin of a library cell that is not modelled is on a gated or inverted clock.
-pub const EQV0348: Code = Code::error("EQV0348");
 /// The `type` group of a bus of a library cell that is not modelled does not number its members.
 pub const EQV0349: Code = Code::error("EQV0349");
 /// The wires of the two designs differ.
@@ -149,6 +147,10 @@ pub const EQV0360: Code = Code::error("EQV0360");
 pub const EQV0365: Code = Code::error("EQV0365");
 /// A register is on the falling edge of a gated clock.
 pub const EQV0364: Code = Code::error("EQV0364");
+/// A clock pin of a paired library cell instance is on two waves of one clock port in the two designs.
+pub const EQV0366: Code = Code::error("EQV0366");
+/// A bit of an output port is not the same clock in the two designs.
+pub const EQV0367: Code = Code::error("EQV0367");
 /// A clock gate is on a clock that rises when a gated clock falls.
 pub const EQV0368: Code = Code::error("EQV0368");
 
@@ -329,15 +331,15 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EQV0316,
         summary: "clock or gated clock is read as data",
-        explanation: "A clock has no value inside a step. A clock, a gated \
-                      clock or an identity copy of them may only clock a register, enter a \
-                      clock gate, form a gated clock in the standard form, or pass through \
-                      an instance port. Any other use is refused: an operand of a node, the \
-                      data, enable or reset of a register, the data of a latch, the enable of \
-                      a clock gate, a tri-state driver, an input of a library cell instance, \
-                      or an output port of the top module. \
-                      The message names the module path, the reader and the clock. Severity: \
-                      error.",
+        explanation: "A clock has no value inside a step. A clock, a gated clock or the inverse of \
+                      one may clock a register, enter a clock gate, form a gated clock in the \
+                      standard form, drive a clock pin of a library cell or an output port of the \
+                      top module, and pass through an instance port, an inverter or wiring with \
+                      constant bounds (a concatenation, a replication, a part-select, an extension). \
+                      Any other use is refused: an operand of another node, the data, enable or \
+                      reset of a register, the data of a latch, the enable of a clock gate, a \
+                      tri-state driver or a data input of a library cell instance. The message names \
+                      the module path, the reader and the clock. Severity: error.",
     },
     CodeInfo {
         code: EQV0317,
@@ -605,13 +607,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EQV0344,
         summary: "clock pin of a library cell is not on a clock of the run",
-        explanation: "A clock pin (`clock : true`) of a library cell that is not modelled, \
-                      such as a memory view, is not driven by a clock of the run or an \
-                      identity copy of one. Such a pin takes no value in a step and is not a \
-                      property; it stands for the edges of the clock, so both sides must give \
-                      the cell those edges. A pin on a gated clock is `EQV0348`. The message \
-                      names the instance and the pin. Connect the pin to a clock of the run, \
-                      or name its clock. Severity: error.",
+        explanation: "A clock pin (`clock : true`) of a library cell that is not modelled, such as a \
+                      memory view, is not one bit that is a clock of the run, a clock gated from it \
+                      or the inverse of one. Such a pin takes no value in a step; it stands for the \
+                      edges of the clock, so both sides must give the cell those edges. The message \
+                      names the instance and the pin. Connect the pin to a clock of the run, or name \
+                      its clock. Severity: error.",
     },
     CodeInfo {
         code: EQV0345,
@@ -639,17 +640,6 @@ pub const CODES: &[CodeInfo] = &[
                       R-2020.09, p. 91). \
                       Bit `k` of the value is the member `k`, so only such a bus is read. The \
                       message names the cell and the bus. Severity: error.",
-    },
-    CodeInfo {
-        code: EQV0348,
-        summary: "clock pin of a library cell is on a gated clock",
-        explanation: "A clock pin (`clock : true`) of a library cell that is not modelled, \
-                      such as a memory view, is driven by a gated clock. Such a pin takes no \
-                      value in a step and is not a property: it stands for the edges of the \
-                      run itself, and a gated clock gives the cell fewer edges than the run, \
-                      which the check would not see. The message names the instance and the \
-                      pin. Connect the pin to the clock of the run and use the enable of the \
-                      cell. Severity: error.",
     },
     CodeInfo {
         code: EQV0350,
@@ -766,6 +756,31 @@ pub const CODES: &[CodeInfo] = &[
                       reads the enable of the step itself, which an input or a register can have \
                       changed since. The message names the register. Gate the clock of such a \
                       register with a gate of its own on the other edge, or use an enable. Severity: \
+                      error.",
+    },
+    CodeInfo {
+        code: EQV0366,
+        summary: "clock pin of a library cell has another phase or gate in the two designs",
+        explanation: "A clock pin (`clock : true`) of a library cell that is not modelled comes from \
+                      one clock port in both designs, but not with the same wave: one design inverts \
+                      the clock and the other one does not, or the clock gates on the way open at \
+                      different edges of the port. The check reads the outputs of the cell as one \
+                      value for both designs, which is right only when the cell sees the same edges \
+                      in both. Whether the enables of the gates are equal is no part of this code: \
+                      that is a compared bit with the name of the pin. The message names the \
+                      instance, the pin and the two clocks. Give the pin the clock that gold gives \
+                      it. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0367,
+        summary: "output port carries another clock in the two designs",
+        explanation: "A bit of an output port of the top module is a clock in one design, and in the \
+                      other one it is another clock or no clock: it comes from another clock port, \
+                      one design inverts it, the clock gates on the way open at different edges, or \
+                      logic drives it. A clock has no value inside a step, so only two outputs with \
+                      the same clock can be compared; the bit then stands for the enable of the \
+                      gates on the way. The message names the port, the bit and what drives it in \
+                      each design. Drive the port with the clock that gold gives it. Severity: \
                       error.",
     },
     CodeInfo {

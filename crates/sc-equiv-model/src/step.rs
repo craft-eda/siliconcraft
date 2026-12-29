@@ -45,6 +45,9 @@ pub struct Compare {
     pub undefined: Lit,
     /// The value of the implementation.
     pub imp: Lit,
+    /// For the enable of a gated clock at a pin or an output port the event that reads it, by position in
+    /// [`Step::ticks`]. The claim is about every step; a run shows a difference in a step with the event.
+    pub edge: Option<u32>,
 }
 
 /// One bit of a gold register.
@@ -389,6 +392,7 @@ pub fn one_step(
             gold: c.gold.v,
             undefined: c.gold.x,
             imp: c.imp,
+            edge: c.edge,
         })
         .collect();
 

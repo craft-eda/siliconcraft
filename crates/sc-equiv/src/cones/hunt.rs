@@ -1236,15 +1236,27 @@ impl<'a> Search<'a> {
     }
 
     /// The run `path`, whose last step shows the points `shows` among the compared bits.
+    ///
+    /// The enable of a gated clock is read at one edge, and the miter compares it only there. No compared bit
+    /// reads an edge, so the last step can have the edges of the bits that it shows. An edge that does not fit
+    /// the level of its port is dropped by the miter, and the run then shows nothing.
     fn trail(&self, path: &Path, shows: &[usize]) -> Trail {
         let step = self.this.step;
         let position = |p: &usize| match self.points[*p].what {
             What::Compare(k) => Some(k),
             What::Register(_) | What::Flop(_) | What::Fact(_) => None,
         };
+        let shows: Vec<usize> = shows.iter().filter_map(position).collect();
+        let mut steps = path.steps.clone();
+        if let Some(last) = steps.last_mut() {
+            let edges = shows.iter().filter_map(|k| step.compares[*k].edge);
+            for at in edges.filter_map(|e| self.edges.ticks.get(e as usize)) {
+                last[*at] = true;
+            }
+        }
         Trail {
             sure: false,
-            shows: shows.iter().filter_map(position).collect(),
+            shows,
             imp: step
                 .imp_bits
                 .iter()
@@ -1264,7 +1276,7 @@ impl<'a> Search<'a> {
                 .collect(),
             inputs: self.inputs.clone(),
             free: self.free.clone(),
-            steps: path.steps.clone(),
+            steps,
         }
     }
 }

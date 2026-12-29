@@ -22,6 +22,7 @@ macro_rules! rule_tests {
 rule_tests! {
     a_vector_carries_its_clocks => clock_nets::check_a_vector_carries_its_clocks,
     inverters_and_gates_follow_the_waves => clock_nets::check_inverters_and_gates_follow_the_waves,
+    a_gated_pin_and_port_have_a_claim => clock_nets::check_a_gated_pin_and_port_have_a_claim,
     a_bit_that_every_arm_keeps_is_no_loop => loops::check_a_bit_that_every_arm_keeps_is_no_loop,
     a_bit_that_an_arm_changes_is_a_loop => loops::check_a_bit_that_an_arm_changes_is_a_loop,
     a_ring_of_choices_of_one_value_is_a_loop => loops::check_a_ring_of_choices_of_one_value_is_a_loop,

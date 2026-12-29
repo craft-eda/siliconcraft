@@ -500,8 +500,8 @@ pub struct CellTarget {
     /// cell clones the `Arc`, so an instance costs two reference counts, not a copy of the table.
     pub deps: Option<Arc<BTreeMap<String, Vec<String>>>>,
     /// The input ports that are clock pins of a cell that is not modelled (a memory view). Such a
-    /// pin takes no value in a step: on the clock of the run it is no property, anywhere else it
-    /// is refused (`EQV0348` on a gated clock, `EQV0344` elsewhere). Shared as `deps` is.
+    /// pin takes no value in a step: it is a clock, or refused (`EQV0344`). The enable of a gated clock is
+    /// compared like an input pin. Shared as `deps` is.
     pub clock_pins: Arc<[String]>,
     /// Why the cell cannot change a logic value, when the library says so. `None` keeps every
     /// instance in the check. [`crate::left_out`] has the rule that uses it.

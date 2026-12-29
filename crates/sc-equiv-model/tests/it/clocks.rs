@@ -341,6 +341,95 @@ fn the_miter_has_clocks_that_can_be() {
     assert_eq!(bads, [false, false, false, false, false, false, true, true]);
 }
 
+/// The clock of a pin or a port has to have the wave that gold gives it. A netlist that has another one is refused,
+/// also when the enable of a gate would make a claim that fails.
+#[test]
+fn a_pin_and_a_port_have_one_wave_in_both_designs() {
+    use crate::rules::clock_nets::{shown, step_of};
+    let rules = Rules::exact();
+    let (rise, fall) = (Some(Level::High), Some(Level::Low));
+    let on = "`clk`";
+    let gated = "`clk` behind a gate that opens when it rises";
+    let late = "`clk` behind a gate that opens when it falls";
+    let not = "the inverse of `clk`";
+    for (g, i, ours, theirs) in [
+        ((None, false), (None, true), on, not.to_owned()),
+        ((None, true), (None, false), not, on.to_owned()),
+        ((rise, false), (fall, false), gated, late.to_owned()),
+        ((rise, false), (None, true), gated, not.to_owned()),
+        (
+            (rise, false),
+            (rise, true),
+            gated,
+            format!("the inverse of {gated}"),
+        ),
+    ] {
+        let d = step_of(&shown(g.0, g.1), &shown(i.0, i.1), &rules).unwrap_err();
+        let want = [
+            (
+                "EQV0367".to_owned(),
+                format!("bit 1 of the output port `c` is {ours} in gold and {theirs} in impl"),
+            ),
+            (
+                "EQV0366".to_owned(),
+                format!(
+                    "the clock pin `ck` of the cell instance `u0` is on {ours} in gold and on \
+                     {theirs} in impl"
+                ),
+            ),
+        ];
+        assert_eq!(d, want);
+    }
+    for k in [
+        (None, false),
+        (None, true),
+        (rise, true),
+        (fall, false),
+        (fall, true),
+    ] {
+        let m = shown(k.0, k.1);
+        step_of(&m, &m, &rules).unwrap_or_else(|d| panic!("{d:?}"));
+    }
+}
+
+/// A port that is a clock in gold and data in the netlist, and the other way round.
+#[test]
+fn a_port_that_is_a_clock_in_one_design_only_is_refused() {
+    let side = |port: &str| {
+        let mut b = B::new("top");
+        let (a, _, d) = (b.input("a", 1), b.input("b", 1), b.input("d", 1));
+        let (_, q) = b.reg(a, d, 1);
+        b.output("q", q);
+        let y =
+            b.0.ports
+                .iter()
+                .find(|p| p.name.key() == *port)
+                .unwrap()
+                .sig;
+        b.output("y", y);
+        model(vec![b.0])
+    };
+    let mut spec = list(&BOTH);
+    spec.resets.clear();
+    for (g, i, ours, theirs) in [
+        ("a", "d", "`a`", "no clock"),
+        ("d", "a", "no clock", "`a`"),
+        ("a", "b", "`a`", "`b`"),
+    ] {
+        let d = step(&side(g), &side(i), &spec).unwrap_err();
+        let text = format!("bit 0 of the output port `y` is {ours} in gold and {theirs} in impl");
+        assert_eq!(d, [("EQV0367".to_owned(), text)]);
+    }
+    let s = step(&side("a"), &side("a"), &spec).unwrap();
+    assert_eq!(s.compares.len(), 2);
+    assert_eq!(s.compares[1].gold, s.compares[1].imp);
+    // A port that only the netlist has is left out, as any other one.
+    let mut gold = side("a");
+    gold.modules[0].ports.pop();
+    spec.ignored_outputs = vec!["y".to_owned()];
+    assert_eq!(step(&gold, &side("b"), &spec).unwrap().compares.len(), 1);
+}
+
 /// What takes one bit of a clock gets one, and a vector of clocks as a word is no clock: a clock pin of two bits, an
 /// `and` of a vector with the latches of its gates, and a part-select of the data beside a clock.
 #[test]

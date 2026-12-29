@@ -1119,48 +1119,107 @@ fn a_black_box_with_another_input_is_a_difference() {
     assert_ne!(status("inst:wide.d[0]"), BitStatus::Different);
 }
 
-/// The error of a netlist whose first memory cell has its clock pin on another net.
-fn clock_pin_refusal(wide_clock: &str, extra: &str) -> (String, String) {
+/// The netlist of `net_bbgate`: a memory on a gated clock whose enable comes from a register.
+const BBGATE: &str = "module net_bbgate (clk_i, on_i, en_i, d_i, q_o);
+  input clk_i, on_i, en_i;
+  input [3:0] d_i;
+  output [3:0] q_o;
+  wire on, go, gclk, c0, c1, c2;
+  sky130_fd_sc_hd__dfxtp_1 on_q_reg (.CLK(clk_i), .D(on_i), .Q(on));
+  sky130_fd_sc_hd__or2_1 g0 (.A(on), .B(en_i), .X(go));
+  sky130_fd_sc_hd__dlclkp_1 icg (.CLK(clk_i), .GATE(go), .GCLK(gclk));
+  sky130_fd_sc_hd__clkinv_1 i0 (.A(gclk), .Y(c0));
+  sky130_fd_sc_hd__clkbuf_1 i1 (.A(c0), .X(c1));
+  sky130_fd_sc_hd__clkinv_1 i2 (.A(c1), .Y(c2));
+  MEM4 mem (.clk(c2), .en(en_i), .d(d_i), .q(q_o));
+endmodule
+";
+
+fn bbgate_job(d: &Path, text: &str) -> NetlistJob {
+    let lib = d.join("mem.lib");
+    std::fs::write(&lib, MEM_LIB).unwrap();
+    let mut j = netlist_job(d, "net_bbgate", text);
+    j.clock = ClockSpec::One {
+        port: "clk_i".to_owned(),
+        edge: Edge::Pos,
+    };
+    j.liberty.push(lib);
+    j.black_boxes = vec![BlackBoxEntry {
+        module: "net_bbgate_ram".to_owned(),
+        parameters: vec![],
+        ignore: vec![],
+        cell: "MEM4".to_owned(),
+    }];
+    j
+}
+
+/// The enable of the clock of a memory is a compared bit with the name of the pin, and the outputs of the
+/// memory rest on it.
+#[test]
+fn a_memory_on_a_gated_clock_is_proved_with_its_enable() {
     let d = tempfile::tempdir().unwrap();
-    let text = BBMEM
-        .replace("wide (.clk(clk_i)", &format!("wide (.clk({wide_clock})"))
-        .replace("  MEM8 wide", &format!("{extra}  MEM8 wide"));
-    let r = run_netlist(&bbmem_job(d.path(), &text), &no_runner(), &meter());
+    let r = run_netlist(&bbgate_job(d.path(), BBGATE), &checker(), &meter());
+    let status = r.verdict.status();
+    assert_eq!(status, RunStatus::Equivalent, "{:?}", r.diagnostics);
+    let bits: Vec<&str> = r.verdict.bits().iter().map(|b| b.bit.as_str()).collect();
+    assert!(bits.contains(&"inst:mem.clk"), "{bits:?}");
+}
+
+/// A gate with another enable, and no gate at all: a run shows the edge that one side has alone.
+#[test]
+fn a_memory_with_another_clock_enable_is_different() {
+    let other = BBGATE.replace(".GATE(go)", ".GATE(on)");
+    let none = BBGATE.replace(".A(gclk)", ".A(clk_i)");
+    for text in [other, none] {
+        let d = tempfile::tempdir().unwrap();
+        let r = run_netlist(&bbgate_job(d.path(), &text), &no_runner(), &meter());
+        let status = r.verdict.status();
+        assert_eq!(status, RunStatus::Different, "{:?}", r.diagnostics);
+        let of = |bit: &str| {
+            r.verdict
+                .bits()
+                .iter()
+                .find(|b| b.bit == bit)
+                .unwrap()
+                .status
+        };
+        assert_eq!(of("inst:mem.clk"), BitStatus::Different);
+        assert_ne!(of("q_o[0]"), BitStatus::Proved);
+    }
+}
+
+/// One inverter too many.
+#[test]
+fn a_memory_on_the_inverse_of_its_clock_is_eqv0366() {
+    let text = BBGATE.replace(".clk(c2)", ".clk(c1)");
+    let d = tempfile::tempdir().unwrap();
+    let r = run_netlist(&bbgate_job(d.path(), &text), &no_runner(), &meter());
+    assert_eq!(r.verdict.status(), RunStatus::Refused);
+    let d = { r.diagnostics.iter() }.find(|d| d.code().as_str() == "EQV0366");
+    let d = d.unwrap_or_else(|| panic!("{:?}", r.diagnostics));
     assert_eq!(
-        r.verdict.status(),
-        RunStatus::Refused,
-        "{:?}",
-        r.diagnostics
+        d.message,
+        "the clock pin `clk` of the cell instance `mem` is on `clk_i` behind a gate that opens when it \
+         rises in gold and on the inverse of `clk_i` behind a gate that opens when it rises in impl"
     );
-    let d = r
-        .diagnostics
-        .iter()
-        .find(|d| {
-            matches!(
-                d.code().as_str(),
-                "EQV0316" | "EQV0317" | "EQV0344" | "EQV0348"
-            )
-        })
-        .unwrap_or_else(|| panic!("{:?}", r.diagnostics));
+}
+
+/// The error of a netlist whose first memory cell has its clock pin on another net.
+fn clock_pin_refusal(wide_clock: &str) -> (String, String) {
+    let d = tempfile::tempdir().unwrap();
+    let text = BBMEM.replace("wide (.clk(clk_i)", &format!("wide (.clk({wide_clock})"));
+    let r = run_netlist(&bbmem_job(d.path(), &text), &no_runner(), &meter());
+    let status = r.verdict.status();
+    assert_eq!(status, RunStatus::Refused, "{:?}", r.diagnostics);
+    let is = |c: &str| matches!(c, "EQV0316" | "EQV0317" | "EQV0344");
+    let d = r.diagnostics.iter().find(|d| is(d.code().as_str()));
+    let d = d.unwrap_or_else(|| panic!("{:?}", r.diagnostics));
     (d.code().as_str().to_owned(), d.message.clone())
 }
 
 #[test]
-fn a_clock_pin_on_a_gated_clock_is_eqv0348() {
-    let (code, msg) = clock_pin_refusal(
-        "gclk",
-        "  wire gclk;\n  sky130_fd_sc_hd__dlclkp_1 g0 (.CLK(clk_i), .GATE(en_i), .GCLK(gclk));\n",
-    );
-    assert_eq!(code, "EQV0348");
-    assert!(
-        msg.contains("the clock pin `clk` of library cell instance `wide` is on a gated clock"),
-        "{msg}"
-    );
-}
-
-#[test]
 fn a_clock_pin_off_the_clock_is_eqv0344() {
-    let (code, msg) = clock_pin_refusal("en_i", "");
+    let (code, msg) = clock_pin_refusal("en_i");
     assert_eq!(code, "EQV0344");
     assert!(
         msg.contains(

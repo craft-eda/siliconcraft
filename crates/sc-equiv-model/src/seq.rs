@@ -38,11 +38,11 @@
 //! recognised when its clock rises at an edge of the run.
 //!
 //! A clock net has no value inside a step. It may clock a register, enter a gate, pass an
-//! instance port, wiring or an inverter, and nothing else: an input of a library cell is a read as
-//! data and is refused like any other (`EQV0316`). A clock pin of a cell that is not modelled
-//! (`CellTarget::clock_pins`, a memory view) is the exception: on the clock of the run or a
-//! copy of it, it reads no value and is no property; both sides then give the cell the
-//! same edges. On a gated or inverted clock it is `EQV0348`, on any other net `EQV0344`.
+//! instance port, wiring or an inverter, and drive a clock pin of a cell that is not modelled
+//! (`CellTarget::clock_pins`, a memory view) or an output port. Anything else reads it as data
+//! and is refused (`EQV0316`), a data input of a library cell among them. A clock pin on any other net
+//! is `EQV0344`. At a pin and at a port both sides have to have the same wave: the same clock
+//! ([`Wave`], compared by `crate::miter`) and equal enables, which are a compared bit.
 //!
 //! # Latches
 //!
@@ -761,6 +761,47 @@ pub struct ClockNets {
     /// The events that the registers wait for. Empty for a run with one: then each step has it.
     /// `None` until the events of both designs are known ([`ClockNets::settle`]).
     events: Option<Vec<ClockEvent>>,
+    /// The clock pins of cells that are behind a clock gate in one of the two designs. The enable of such a
+    /// pin is compared like an input pin of the cell.
+    gated_pins: BTreeSet<(HierPath, String)>,
+}
+
+/// The wave of a clock net, but for the enable of its gates.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Wave {
+    /// The clock port that it comes from.
+    pub port: String,
+    /// Whether it falls when the port rises.
+    pub falls: bool,
+    /// The edge of the port at which the gates on the way read their enables; `None` without a gate.
+    pub gate: Option<Edge>,
+}
+
+impl Wave {
+    /// Whether it is the wave `other` when the enables are equal. A clock without a gate has the enable 1, and
+    /// is the wave of a gated one whose enable is always 1.
+    pub(crate) fn fits(&self, other: &Wave) -> bool {
+        let edges = self.gate.is_none() || other.gate.is_none() || self.gate == other.gate;
+        self.port == other.port && self.falls == other.falls && edges
+    }
+
+    /// The event at which the enable is read; `None` without a gate.
+    fn event(&self) -> Option<ClockEvent> {
+        let (port, edge) = (self.port.clone(), self.gate?);
+        Some(ClockEvent { port, edge })
+    }
+}
+
+impl std::fmt::Display for Wave {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let inverse = if self.falls { "the inverse of " } else { "" };
+        write!(f, "{inverse}`{}`", self.port)?;
+        match self.gate {
+            None => Ok(()),
+            Some(Edge::Pos) => f.write_str(" behind a gate that opens when it rises"),
+            Some(Edge::Neg) => f.write_str(" behind a gate that opens when it falls"),
+        }
+    }
 }
 
 impl ClockNets {
@@ -780,22 +821,59 @@ impl ClockNets {
         })
     }
 
-    /// The clock port of each clock pin of the cells that are not modelled, by instance and pin.
-    pub(crate) fn cell_clocks(&self) -> BTreeMap<(HierPath, String), String> {
+    /// The wave of bit `b` of signal `s`, when it is a clock.
+    fn wave(&self, s: SigId, b: u32, ports: &[ClockPort]) -> Option<Wave> {
+        let net = self.gates.as_ref()?.nets.get(&(s, b))?;
+        Some(Wave {
+            port: ports.get(net.root)?.port.clone(),
+            falls: net.falls,
+            gate: net.gate,
+        })
+    }
+
+    /// The wave of each clock pin of the cells that are not modelled, by instance and pin.
+    pub(crate) fn cell_clocks(&self) -> BTreeMap<(HierPath, String), Wave> {
         let ports = self.spec.ports();
         let f = &self.flat;
         { f.cell_clock.iter() }
             .filter_map(|(path, inst, pin, sig)| {
-                let net = self.gates.as_ref()?.net(*sig)?;
-                let port = ports.get(net.root)?.port.clone();
-                Some(((f.inst_key(*path, inst), pin.clone()), port))
+                let key = (f.inst_key(*path, inst), pin.clone());
+                Some((key, self.wave(*sig, 0, &ports)?))
             })
             .collect()
     }
 
+    /// The wave of each bit of the output ports of the top that is a clock.
+    pub(crate) fn port_clocks(&self) -> BTreeMap<(String, u32), Wave> {
+        let ports = self.spec.ports();
+        let mut out = BTreeMap::new();
+        let none = self.gates.is_none();
+        for (name, sig) in self.flat.outputs.iter().filter(|_| !none) {
+            for b in 0..self.flat.width(*sig) {
+                if let Some(w) = self.wave(*sig, b, &ports) {
+                    out.insert((name.clone(), b), w);
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether the top has the output port `name`.
+    pub(crate) fn has_output(&self, name: &str) -> bool {
+        self.flat.outputs.iter().any(|o| o.0 == name)
+    }
+
+    /// The position in the events of the run of the one at which the gates of a wave read their enables.
+    fn opens(&self, of: &Wave) -> Option<u32> {
+        let e = of.event()?;
+        let events = self.events.as_deref().unwrap_or(&[]);
+        u32::try_from(events.iter().position(|x| *x == e)?).ok()
+    }
+
     /// Decides the events of a run on `gold` and `imp`, in the order of the clock ports with the
     /// rising edge first. An event is an edge that a register of one side is on, or for a port with
-    /// clock pins of cells and no register the rising edge, which stands for both.
+    /// clock pins of cells or clocks of output ports and no register the rising edge, which stands for
+    /// both.
     ///
     /// Says whether a step can have any of them or none. That is so with several events, and with one
     /// when a register of one side has an asynchronous reset, which acts between two edges too. Without
@@ -807,7 +885,8 @@ impl ClockNets {
         for n in [&*gold, &*imp] {
             let regs = (0..n.flat.module.regs.len()).filter_map(|i| n.event_of(i, &ports));
             used.extend(regs.map(|e| (e.port, e.edge == Edge::Neg)));
-            pins.extend(n.cell_clocks().into_values());
+            pins.extend(n.cell_clocks().into_values().map(|w| w.port));
+            pins.extend(n.port_clocks().into_values().map(|w| w.port));
         }
         for p in pins {
             if !used.contains(&(p.clone(), false)) && !used.contains(&(p.clone(), true)) {
@@ -828,6 +907,13 @@ impl ClockNets {
         let free = if is_free { events.clone() } else { Vec::new() };
         gold.events = Some(free.clone());
         imp.events = Some(free);
+        let gated = [&*gold, &*imp]
+            .map(ClockNets::cell_clocks)
+            .into_iter()
+            .flatten();
+        let gated: BTreeSet<_> = gated.filter(|w| w.1.gate.is_some()).map(|w| w.0).collect();
+        gold.gated_pins.clone_from(&gated);
+        imp.gated_pins = gated;
         (events, is_free)
     }
 
@@ -854,12 +940,13 @@ impl ClockNets {
             .collect()
     }
 
-    /// The bits of the input pins of the library cells that are not modelled (without their clock
-    /// pins, which are no value), and of every register in order its width and whether it has an
-    /// initial value.
+    /// The bits of the input pins of the library cells that are not modelled, with the enables of their
+    /// gated clock pins (any other clock pin is no value), and of every register in order its width and
+    /// whether it has an initial value.
     pub(crate) fn census(&self) -> (u64, Vec<(u32, bool)>) {
         let f = &self.flat;
-        let pins = f.cell_in.iter().map(|c| u64::from(f.width(c.3))).sum();
+        let pins: u64 = f.cell_in.iter().map(|c| u64::from(f.width(c.3))).sum();
+        let pins = pins + self.gated_pins.len() as u64;
         let regs = f
             .module
             .regs
@@ -959,6 +1046,7 @@ pub(crate) fn clock_nets_of(
                     roots: Vec::new(),
                     gates: None,
                     events: Some(Vec::new()),
+                    gated_pins: BTreeSet::new(),
                 })
             } else {
                 Err(diags)
@@ -1000,6 +1088,7 @@ pub(crate) fn clock_nets_of(
                 roots: roots.iter().map(|r| r.sig).collect(),
                 gates: Some(gates),
                 events: (!several).then(Vec::new),
+                gated_pins: BTreeSet::new(),
             })
         }
     }
@@ -1195,6 +1284,17 @@ fn active(s: XLit, level: Level) -> XLit {
         Level::High => s,
         Level::Low => XLit { v: !s.v, x: s.x },
     }
+}
+
+/// Whether the seeded fault that reads the enable of a clock at a pin or a port as 1 is on.
+#[cfg(feature = "mutation-controls")]
+fn drops_enable(rules: &Rules) -> bool {
+    rules.mutation() == Some(crate::rules::Mutation::ClockEnableDropped)
+}
+
+#[cfg(not(feature = "mutation-controls"))]
+fn drops_enable(_rules: &Rules) -> bool {
+    false
 }
 
 #[cfg(feature = "mutation-controls")]
@@ -1510,8 +1610,12 @@ pub struct CellPin {
     pub port: String,
     /// The direction of the pin on the cell.
     pub dir: Dir,
-    /// The bits, bit 0 first. An output pin holds the shared input of each bit.
+    /// The bits, bit 0 first. An output pin holds the shared input of each bit, a clock pin behind a clock
+    /// gate the enable of its clock.
     pub bits: Vec<XLit>,
+    /// For such a clock pin the event at which the gate reads the enable, by position in those of the run; none
+    /// when every step is one event, or no register waits for this one.
+    pub edge: Option<u32>,
 }
 
 /// One bit of a register: its declared name and its latches.
@@ -1576,6 +1680,9 @@ pub struct Encoded {
     /// The pins of the library cell instances, inputs first, in the order of the flattened
     /// design. Empty for [`one_clock`].
     pub cells: Vec<CellPin>,
+    /// For each bit of an output port that is a clock behind a gate the event at which the gate reads the enable,
+    /// as in [`CellPin::edge`]. The bit has the enable of the clock in [`Encoded::sigs`].
+    pub port_edges: BTreeMap<(SigId, u32), u32>,
     /// The bits of the ports of the modules below the top, by the instance path and the port. They are made
     /// for the graph of one step only and say which signals of the two sides can be one; nothing rests
     /// on them. A port has bits here that mean nothing when nothing reads them.
@@ -2089,11 +2196,66 @@ fn encode(
             drives: top_drives,
             ports: BTreeMap::new(),
             cells: Vec::new(),
+            port_edges: BTreeMap::new(),
             regs: Vec::new(),
             all: Vec::new(),
         });
     }
+    // A bit of an output port that is a clock has the enable of the clock as its value: that is what is left to
+    // compare, because both designs have the same wave there but for it (`crate::miter`).
+    let shown = |en: XLit| {
+        if drops_enable(rules) {
+            XLit::defined(Lit::TRUE)
+        } else {
+            en
+        }
+    };
+    let clocks = nets.port_clocks();
+    let mut port_edges = BTreeMap::new();
+    for p in m.modules[m.top.index()]
+        .ports
+        .iter()
+        .filter(|p| p.dir == Dir::Out)
+    {
+        let (name, s) = (p.name.key(), flat.top_map[p.sig.index()]);
+        let own: Vec<_> = clocks.range((name.clone(), 0)..=(name, u32::MAX)).collect();
+        if own.is_empty() {
+            continue;
+        }
+        let w = flat.width(s) as usize;
+        let none = vec![XLit::defined(Lit::FALSE); w];
+        // Without a value of its own every bit of the port has to be a clock.
+        let bits = sigs.get(&p.sig).cloned();
+        let mut bits = bits.or((own.len() == w).then_some(none)).ok_or_else(|| {
+            let text = format!("the output port `{}` has bits without a value", p.name);
+            one(Diagnostic::new(EQV0320, text))
+        })?;
+        for ((_, b), wave) in own {
+            if let (Some(bit), Some(en)) = (bits.get_mut(*b as usize), enable_of(s, *b)) {
+                *bit = shown(en);
+            }
+            if let Some(e) = nets.opens(wave) {
+                port_edges.insert((p.sig, *b), e);
+            }
+        }
+        sigs.insert(p.sig, bits);
+    }
+    let waves = nets.cell_clocks();
     let mut cells = Vec::new();
+    for (path, inst, pin, sig) in &flat.cell_clock {
+        let key = (flat.inst_key(*path, inst), pin.clone());
+        let Some(en) = enable_of(*sig, 0).filter(|_| nets.gated_pins.contains(&key)) else {
+            continue;
+        };
+        cells.push(CellPin {
+            edge: waves.get(&key).and_then(|w| nets.opens(w)),
+            key: key.0,
+            inst: format!("{}{}", flat.paths[*path as usize], inst.as_flat()),
+            port: pin.clone(),
+            dir: Dir::In,
+            bits: vec![shown(en)],
+        });
+    }
     for (list, dir) in [(&flat.cell_in, Dir::In), (&flat.cell_out, Dir::Out)] {
         for (path, inst_name, port, sig) in list {
             let inst = format!("{}{}", flat.paths[*path as usize], inst_name.as_flat());
@@ -2109,6 +2271,7 @@ fn encode(
                 port: port.clone(),
                 dir,
                 bits,
+                edge: None,
             });
         }
     }
@@ -2172,6 +2335,7 @@ fn encode(
         sigs,
         drives: top_drives,
         cells,
+        port_edges,
         ports,
         regs,
         all,

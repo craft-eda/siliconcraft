@@ -14,8 +14,8 @@
 //! A run can have several clocks, each a root net with the edges that the run has. Every clock net
 //! comes from one of them.
 //!
-//! A clock net has no value inside a step: it may clock a register, enter a gate or pass through an
-//! instance port, and nothing else.
+//! A clock net has no value inside a step: it may clock a register, enter a gate, pass through an
+//! instance port, drive a clock pin of a library cell or an output port, and nothing else.
 //!
 //! # Inverters
 //!
@@ -36,6 +36,11 @@
 //! other edge is refused, also in a run with one clock and behind an inverter: a register (`EQV0364`)
 //! and a further gate (`EQV0368`).
 //!
+//! A clock pin of a cell and an output port show the whole wave of the net, both edges of it. Two waves of
+//! one root, one phase and one gate edge are equal when the enables are equal at each edge that opens the
+//! gate, because the latch holds that value until the next one. `crate::miter` compares the first three
+//! and makes a claim about the enables.
+//!
 //! Cost: linear in the flattened design, plus one pass per level of gates that clock gates.
 
 #![allow(
@@ -50,7 +55,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use sc_api::diag::Diagnostic;
 
-use crate::codes::{EQV0314, EQV0316, EQV0317, EQV0318, EQV0344, EQV0348, EQV0364, EQV0368};
+use crate::codes::{EQV0314, EQV0316, EQV0317, EQV0318, EQV0344, EQV0364, EQV0368};
 use crate::ir::{Edge, Level, Model, Op, SigId};
 use crate::rules::Rules;
 use crate::seq::{Flat, NodeKind, wire_source};
@@ -752,28 +757,9 @@ pub(crate) fn trace(
                         [usize::from(k.min(3))];
                     format!("the {role} of {}", flat.reg_label(i as usize))
                 }
-                // A latch that is not a gate latch is reported as EQV0314.
-                Read::LatchEn(_) | Read::GateClk(_) => continue,
-                Read::Out(i) => format!("output port `{}`", flat.outputs[i as usize].0),
-                Read::CellClock(i) => {
-                    let what = match t.gates.net(n) {
-                        Some(net) if net.gate.is_some() => "a gated clock",
-                        Some(net) if net.falls => "an inverted clock",
-                        _ => continue,
-                    };
-                    let (path, inst, port, _) = &flat.cell_clock[i as usize];
-                    diags.push(Diagnostic::new(
-                        EQV0348,
-                        format!(
-                            "the clock pin `{port}` of library cell instance `{}{}` is on \
-                             {what} (sig {}); it needs the clock of the run itself",
-                            flat.paths[*path as usize],
-                            inst.as_flat(),
-                            n.0
-                        ),
-                    ));
-                    continue;
-                }
+                // A latch that is not a gate latch is reported as EQV0314. `crate::miter` compares a pin and
+                // a port with the other design.
+                Read::LatchEn(_) | Read::GateClk(_) | Read::CellClock(_) | Read::Out(_) => continue,
                 Read::LatchD(i) => format!("the data of {}", flat.latch_label(i as usize)),
                 Read::Cell(i) => {
                     let (path, inst, port, _) = &flat.cell_in[i as usize];

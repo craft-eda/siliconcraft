@@ -449,6 +449,11 @@ const VECTOR: Gold = Gold {
     clocks: &["clk_i", "clk_b"],
     resets: &[],
 };
+const OUT: Gold = Gold {
+    name: "net_clk_out",
+    clocks: &["clk_i"],
+    resets: &["rst_ni"],
+};
 
 /// The clocks through buffers and inverters of the library. Bit 3 has the falling edge from an inverter in front of the
 /// gate, bit 2 from a flop that waits for it.
@@ -529,6 +534,51 @@ fn refused(gold: &Gold, text: &str) -> (String, String) {
     let mut errors = { r.diagnostics.iter() }.filter(|d| d.severity() == Severity::Error);
     let d = errors.next().unwrap();
     (d.code().as_str().to_owned(), d.message.clone())
+}
+
+const OUT_NET: &str = "module net_clk_out (clk_i, rst_ni, en_i, d_i, clk_o, q_o);
+  input clk_i, rst_ni, en_i, d_i;
+  output [3:0] clk_o;
+  output q_o;
+  wire en, on, g;
+  sky130_fd_sc_hd__dfrtp_1 en_q_reg (.CLK(clk_i), .D(en_i), .RESET_B(rst_ni), .Q(en));
+  sky130_fd_sc_hd__buf_1 b0 (.A(en), .X(on));
+  sky130_fd_sc_hd__dlclkp_1 icg (.CLK(clk_i), .GATE(on), .GCLK(g));
+  sky130_fd_sc_hd__clkbuf_1 b1 (.A(clk_i), .X(clk_o[0]));
+  sky130_fd_sc_hd__clkinv_1 i0 (.A(clk_i), .Y(clk_o[1]));
+  sky130_fd_sc_hd__clkbuf_1 b2 (.A(g), .X(clk_o[2]));
+  sky130_fd_sc_hd__buf_1 b3 (.A(d_i), .X(clk_o[3]));
+  sky130_fd_sc_hd__dfxtp_1 r_q_reg (.CLK(g), .D(d_i), .Q(q_o));
+endmodule
+";
+
+/// A clock at an output port: the clock is compared by its wave and the enable of its gate by a claim.
+#[test]
+fn a_clock_at_an_output_port_has_the_clock_and_the_enable_of_gold() {
+    let (_, r) = proved(&OUT, OUT_NET);
+    let bits: Vec<&str> = r.verdict.bits().iter().map(|b| b.bit.as_str()).collect();
+    assert_eq!(
+        bits,
+        ["clk_o[0]", "clk_o[1]", "clk_o[2]", "clk_o[3]", "q_o"]
+    );
+    // The enable before the register, and no gate.
+    for (from, to) in [(".GATE(on)", ".GATE(en_i)"), ("b2 (.A(g)", "b2 (.A(clk_i)")] {
+        let (edges, _) = different(&OUT, &OUT_NET.replace(from, to));
+        // The last step has the edge that reads the enable.
+        assert!(edges.trim_end().ends_with("posedge clk_i"), "{edges}");
+    }
+    let swap = OUT_NET
+        .replace("(clk_o[0])", "(clk_x)")
+        .replace("(clk_o[1])", "(clk_o[0])");
+    for (text, what) in [
+        (swap.replace("(clk_x)", "(clk_o[1])"), "bit 0"),
+        (OUT_NET.replace("b1 (.A(clk_i)", "b1 (.A(d_i)"), "bit 0"),
+        (OUT_NET.replace("b3 (.A(d_i)", "b3 (.A(clk_i)"), "bit 3"),
+    ] {
+        let (code, why) = refused(&OUT, &text);
+        assert_eq!(code, "EQV0367", "{why}");
+        assert!(why.starts_with(what), "{why}");
+    }
 }
 
 const PULSE: Gold = Gold {
