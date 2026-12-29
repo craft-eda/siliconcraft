@@ -540,6 +540,14 @@ On `cva6.default` the check takes more than half of the CPU time of the run. Nea
   | `cvfpu.full` | 7,152 | 73 of 73 | 12,560,038 | 1,886,366 | 2,868 s | 2,359 MiB |
 
   No claim rests on a fact. `ibex.full` needs the narrow sums. Gold computes the sum of the single-cycle multiplier in 35 bits, with the product behind an extension and a `case` that gives it its default again, and the Word IR in 34 bits. With one circuit on both sides the pairs of bits that depended on each other, and kept one thread busy, are gone.
+- **Large designs against the Word IR** (6 threads, load 6 to 20). `vortex.default` is proved. `caliptra.core` is undecided after `equiv.time_s` of 1,740 s: 206 claims have no answer, no claim fails, and the others hold for a step. The claims without an answer are 197 bits of the products and their reduction modulo a prime in its cryptographic units, one parity bit in each of four memory banks, and 5 bits of the load unit and of a memory. Nearly all of the effort after the first 10 minutes goes to them. Memory is not the limit there: the engine needs less than the encoder, whose peak is the cover model with two rails for each register.
+
+  | Design | Register bits | Gates of the step | Claims | Result | Wall | CPU | Peak memory |
+  |---|---|---|---|---|---|---|---|
+  | `vortex.default` | 106,951 | 3.9 million | 99,967 | 4,897 of 4,897 outputs proved | 32 s | 62 s | 1,966 MiB |
+  | `caliptra.core` | 569,716 | 26.2 million | 431,177 | 206 claims open | 1,810 s | 8,542 s | 12,108 MiB |
+
+  Its registers show why the declared names come first in [the register map](#the-register-map). Without them 368 bits have no entry and some have a wrong one, because the flops of one core are modules of their own. The samples then take 500 to 1,300 s, and 43,879 claims fail behind the entries that are wrong.
 - **`cvfpu.full` against the Word IR** has a number format in 4 bits, of which 9 values exist. In the other states gold reads its tables outside their rows and computes with undefined words. 6,459 claims hold for free values, and 693 rest on chosen ones: outputs, bits of the four dividers and operand bits of the multiply-adds. Gold takes signals of the Word IR there, so its side holds a copy of the logic of the Word IR, and what has to be proved are [equal nodes of one side](/design/frontend-and-synthesis/equivalence/#the-self-check). What the values need, on the question of 855 claims that has all claims which read an undefined bit (6 threads, the same effort for each):
 
   | Without | Open claims |
