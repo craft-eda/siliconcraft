@@ -702,6 +702,11 @@ mod tests {
                 txn.spill(dir).unwrap();
             }
         }
+        if let Some(dir) = spill {
+            // Again with no new rows: the last chunk on disk is not full.
+            txn.spill(dir).unwrap();
+            txn.spill(dir).unwrap();
+        }
         let _ = txn.commit("x");
         db
     }

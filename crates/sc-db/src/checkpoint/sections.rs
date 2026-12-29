@@ -2111,7 +2111,12 @@ macro_rules! splice {
 /// The leading chunks of a table that an earlier spill put on disk: the least of its columns.
 macro_rules! lead {
     ($t:expr, [$($f:ident),*]) => {
-        [$( $t.$f.lazy_lead() ),*].into_iter().min().unwrap_or(0)
+        // A spilled last chunk that is not full is written again with the rows after it.
+        [$( $t.$f.lazy_lead() ),*]
+            .into_iter()
+            .min()
+            .unwrap_or(0)
+            .min(($t.len() / CHUNK_ROWS) as usize)
     };
 }
 
