@@ -326,6 +326,33 @@ fn cuts(md: &Module) -> Vec<BTreeSet<u64>> {
     cuts
 }
 
+/// Per signal, whether every bit of it comes from a register or from an input: none of its bits
+/// depends on another one of them through logic of the module.
+fn held(md: &Module) -> Vec<bool> {
+    let mut held = vec![true; md.signals.len()];
+    for node in &md.nodes {
+        if matches!(node.kind, NodeKind::Assign(_) | NodeKind::Latch { .. }) {
+            for part in &node.uses.writes {
+                held[part.signal.index()] = false;
+            }
+        }
+    }
+    let connections = md.instances.iter().flat_map(|i| &i.connections);
+    for connection in connections {
+        if let Link::Out(parts) = &connection.link {
+            for part in parts {
+                held[part.signal.index()] = false;
+            }
+        }
+    }
+    for port in &md.ports {
+        if matches!(port.direction, Direction::Inout | Direction::Ref) {
+            held[port.signal.index()] = false;
+        }
+    }
+    held
+}
+
 /// Per node, whether it is a latch whose bits something reads. A variable that a combinational
 /// process reads only after it writes it holds a value that nothing sees, so it is no latch: the
 /// same reading as that of the lowering of the exchange. Each value is visited once.
@@ -639,8 +666,12 @@ impl Body<'_, '_> {
     }
 
     /// The placeholders of the nodes: an assignment is cut where the reads of its signal begin
-    /// and end, from the lowest bit up; a register or a latch is one piece.
+    /// and end, from the lowest bit up; a register or a latch is one piece. An assignment of a
+    /// signal that is `held` closes no cycle, so it is one piece too: another name of a register
+    /// is then its output, not its parts side by side, and a register that keeps its value by
+    /// that name shows it.
     fn hold_nodes(&mut self, cuts: &[BTreeSet<u64>], read_latches: &[bool]) -> Made<Vec<Holes>> {
+        let held = held(self.md);
         let mut out = Vec::with_capacity(self.md.nodes.len());
         for (at, (node, is_read)) in self.md.nodes.iter().zip(read_latches).enumerate() {
             let mut holes = Vec::new();
@@ -665,7 +696,10 @@ impl Body<'_, '_> {
                 let (low, count) = self.part(part);
                 let mut at = low;
                 let inner = match node.kind {
-                    NodeKind::Assign(_) => Some(&cuts[part.signal.index()]),
+                    NodeKind::Assign(value) => match self.md[value].op {
+                        Op::Read { signal, .. } if held[signal.index()] => None,
+                        _ => Some(&cuts[part.signal.index()]),
+                    },
                     _ => None,
                 };
                 let inner = inner

@@ -545,6 +545,51 @@ endmodule
     assert!(report.diags.is_empty(), "{:?}", report.diags);
 }
 
+/// `w` is another name of `v`, whose upper bit is made of the lower one of `w`.
+#[test]
+fn another_name_of_logic_closes_no_cycle() {
+    let done = one("module t (input logic a, output logic [1:0] y);
+  logic [1:0] v, w;
+  assign w = v;
+  assign v = {~w[0], a};
+  assign y = {w[1], v[0]};
+endmodule
+")
+    .unwrap();
+    let report = sc_word::verify(
+        &done.ir,
+        &sc_db::DpRegionTable::default(),
+        &sc_word::VerifyOptions::structural(100),
+    );
+    assert!(report.diags.is_empty(), "{:?}", report.diags);
+}
+
+/// The register keeps its value by the name `now`, which is also read in parts. The value it
+/// keeps is its output, so that `ff_extract` finds the enable.
+#[test]
+fn another_name_of_a_register_is_its_output() {
+    let done = one(
+        "module t (input logic clk, up, input logic [3:0] a, output logic [3:0] y);
+  logic [3:0] q, now, next;
+  assign now = q;
+  always_comb begin
+    next = now;
+    if (up) next = {now[1:0], a[1:0]};
+  end
+  always_ff @(posedge clk) q <= next;
+  assign y = {now[3:2], a[3:2]};
+endmodule
+",
+    )
+    .unwrap();
+    let ir = &done.ir;
+    let ops = ir.ops_of(done.tops[0]);
+    let of = |kind| ops.iter().copied().find(|op| ir.op_kind(*op) == kind);
+    let output = sc_word::ValueId::new(ir.op_results(of(OpKind::Reg).unwrap()).start);
+    let kept = ir.op_args(of(OpKind::Mux).unwrap())[2];
+    assert_eq!(kept, output, "{}", print(ir));
+}
+
 #[test]
 fn the_result_is_the_same_on_one_thread_and_on_many() {
     let modules: Vec<String> = (0..40)
