@@ -41,7 +41,7 @@ pub fn join_pin(inst_flat: &str, pin: &str) -> String {
 }
 
 /// A table of names with the rows under each name, sorted by name: a [`BTreeMap`] of vectors, or
-/// the [`name_index::NameIndex`] of a netlist source. [`names_matching`] is the one scan of it.
+/// the `NameIndex` of a netlist source. [`names_matching`] is the one scan of it.
 pub trait NameTable {
     /// The row under a name.
     type Row;
