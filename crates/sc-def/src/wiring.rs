@@ -7,7 +7,6 @@ use sc_core::mask::{Mask, ViaMask};
 
 use super::{Bad, Class, Cur, Flow, Halt, Reader, bad, dup, group_span, short, split, unescape};
 use crate::codes::{DEF0013, DEF0015, DEF0016};
-use crate::constructs;
 use crate::model::{
     DefTrackDir, DefVia, DefViaRule, GcellLine, Name, NetUse, PathItems, Pt, SpecialNet,
     SpecialSupply, Wire, WireItem, WireStatus,
@@ -652,7 +651,10 @@ impl Reader<'_> {
                 if self.classify("SPECIALNETS SHAPE", &s, t.span()) != Class::Supported {
                     return Err(bad(format!("`{s}` is not a shape"), t.span()));
                 }
-                let shape = constructs::find("SPECIALNETS SHAPE", &s).map(|row| row.name);
+                let shape = self
+                    .classes
+                    .row("SPECIALNETS SHAPE", &s)
+                    .map(|row| row.name);
                 let continues = st.open
                     && matches!(st.wires.last(), Some(Wire::Path { items, shape: None, .. }) if items.is_empty());
                 if continues {
