@@ -681,7 +681,9 @@ mod tests {
 
     #[test]
     fn the_files_of_the_tests_read_the_same_with_two_readers() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../sc-io/testdata/def");
+        let dir =
+            std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_default())
+                .join("../sc-io/testdata/def");
         let mut files: Vec<_> = std::fs::read_dir(&dir)
             .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
             .filter_map(Result::ok)
