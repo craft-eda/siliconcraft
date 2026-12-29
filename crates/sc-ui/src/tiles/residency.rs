@@ -7,12 +7,13 @@
 //! itself first, so a lost clear can never leave tiles of an old pyramid on screen.
 //!
 //! An upload carries the decoded blob with its rasters. It is the only decoded copy of the
-//! rasters on the CPU: the core drops the operation once the GPU has acknowledged it, and the
-//! rasters with it.
+//! rasters on the CPU, and the GPU takes them out of it as it writes them to its textures, so a
+//! frame that uploads many tiles never holds the rasters and their textures together. A GPU that
+//! loses its textures later gets a new upload decoded again from the cached bytes.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use sc_tiles::{Layer, Raster};
 
@@ -23,8 +24,8 @@ use super::{Key, Loaded};
 pub struct Upload {
     /// What the window reads of the blob (the core keeps it while the blob is kept).
     pub loaded: Arc<Loaded>,
-    /// The rasters of the blob, held only until the upload is acknowledged.
-    pub rasters: Vec<(Layer, Raster)>,
+    /// The rasters of the blob, held until the GPU takes them ([`Upload::take_rasters`]).
+    pub rasters: Mutex<Vec<(Layer, Raster)>>,
     /// What a route map tile is drawn as (the instances are made from it at the upload).
     pub heat: crate::kit::overlay::heat::HeatView,
 }
@@ -34,6 +35,21 @@ impl Upload {
     #[must_use]
     pub fn key(&self) -> Key {
         (self.loaded.group, self.loaded.id)
+    }
+
+    /// Takes the rasters out: the GPU writes them to its textures once.
+    pub fn take_rasters(&self) -> Vec<(Layer, Raster)> {
+        std::mem::take(&mut *self.rasters.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// The bytes of the rasters still held.
+    #[must_use]
+    pub fn raster_bytes(&self) -> usize {
+        self.rasters
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+            * sc_tiles::RASTER_BYTES
     }
 }
 

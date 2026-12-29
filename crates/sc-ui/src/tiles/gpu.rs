@@ -1152,11 +1152,13 @@ impl GpuState {
                 bytes,
             };
         }
+        // The only decoded copy: it goes once its textures are written.
+        let rasters = up.take_rasters();
         let mut layers = Vec::new();
         let mut bytes = 0u64;
         for slot in PAINT {
             let kind = &ORDER[slot];
-            let (feats, raster) = of_kind(&l.tile, &up.rasters, *kind);
+            let (feats, raster) = of_kind(&l.tile, &rasters, *kind);
             let feats = Some(&feats);
             let raster = raster.as_ref();
             if feats.is_none_or(Vec::is_empty) && raster.is_none() {

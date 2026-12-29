@@ -677,7 +677,7 @@ impl Pyramid {
                 } else {
                     self.pending.push(GpuOp::Upload(Arc::new(Upload {
                         loaded: pick,
-                        rasters: f.rasters,
+                        rasters: f.rasters.into(),
                         heat: self.heat,
                     })));
                 }
@@ -706,7 +706,7 @@ impl Pyramid {
                 self.decoded.insert(id);
                 self.pending.push(GpuOp::Upload(Arc::new(Upload {
                     loaded: pick,
-                    rasters: f.rasters,
+                    rasters: f.rasters.into(),
                     heat: self.heat,
                 })));
                 // The pick data counts too: back under the cap, the kept blobs aside.
@@ -783,7 +783,7 @@ impl Pyramid {
         self.pending.push(GpuOp::Evict(k));
         self.pending.push(GpuOp::Upload(Arc::new(Upload {
             loaded: pick,
-            rasters: Vec::new(),
+            rasters: Vec::new().into(),
             heat: self.heat,
         })));
     }
@@ -1469,14 +1469,14 @@ impl Core {
                 decoded_cpu_bytes += pick.as_deref().map_or(0, pick_bytes);
             }
         }
-        // The rasters of the uploads that the GPU has not acknowledged yet.
+        // The rasters of the uploads that the GPU has not taken yet.
         decoded_cpu_bytes += self
             .outbox
             .iter()
             .map(|(op, _)| op)
             .chain(&self.active.pending)
             .filter_map(|op| match op {
-                GpuOp::Upload(u) => Some(u.rasters.len() * sc_tiles::RASTER_BYTES),
+                GpuOp::Upload(u) => Some(u.raster_bytes()),
                 _ => None,
             })
             .sum::<usize>();
