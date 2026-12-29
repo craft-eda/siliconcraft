@@ -84,7 +84,7 @@ guide = "timing/corners-and-modes#library-sets"
 name = "Library sets with several corners"
 need = "Several characterisation corners loaded together"
 reference = "OpenSTA corners"
-status = "in-progress"
+status = "done"
 issues = [33, 41]
 note = "`lib.load` takes more corners after the first; cells are matched by name, pins and arcs must agree; the timer builds one library per corner"
 
