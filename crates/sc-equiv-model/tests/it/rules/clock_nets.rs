@@ -1,0 +1,288 @@
+//! Rule checks of clocks that go through wiring and inverters.
+//!
+//! The waves come from a simulation of half cycles that is written here: a net has its value while the
+//! clock is low and while it is high, a latch is transparent while its enable is active, and a process on
+//! an edge runs when the value of its net changes (IEEE 1800-2023 9.4.2, Table 9-2). It knows nothing of phases
+//! and gate edges, which are the rules under test.
+
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::trivially_copy_pass_by_ref,
+    clippy::unwrap_used,
+    reason = "test code: the checks take the one-byte rule set by reference like the other rule files"
+)]
+
+use std::collections::BTreeSet;
+
+use sc_equiv_model::ir::{Bit4, Bits4, ClockGate, Edge, Latch, Level, Model, Op, RegName, SigId};
+use sc_equiv_model::rules::Rules;
+use sc_equiv_model::seq::{ClockPort, ClockSpec, clock_nets_with};
+
+use super::seq::{B, BOTH, Res, codes, expect_nums, model, run};
+
+fn one(edge: Edge) -> ClockSpec {
+    ClockSpec::One {
+        port: "clk".to_owned(),
+        edge,
+    }
+}
+
+fn both_edges() -> ClockSpec {
+    ClockSpec::Several(vec![ClockPort {
+        port: "clk".to_owned(),
+        pos: true,
+        neg: true,
+    }])
+}
+
+/// A clock gate as a node, with `en` as its enable.
+fn gate(b: &mut B, clk: SigId, en: SigId) -> SigId {
+    let te = b.konst(Bits4::repeat(Bit4::Zero, 1));
+    let gclk = b.sig(1);
+    b.0.clock_gates.push(ClockGate { clk, en, te, gclk });
+    gclk
+}
+
+/// A clock gate as a latch and an `and`.
+fn latch_gate(b: &mut B, clk: SigId, en: SigId) -> SigId {
+    let q = b.sig(1);
+    b.0.latches.push(Latch {
+        name: RegName(vec![]),
+        en: clk,
+        en_level: Level::Low,
+        d: en,
+        q,
+    });
+    b.node(Op::And, &[clk, q], 1)
+}
+
+/// A register that starts at 0 and changes at each edge of `clk`.
+fn toggle(b: &mut B, clk: SigId, edge: Edge) -> SigId {
+    let q = b.sig(1);
+    let d = b.node(Op::Not, &[q], 1);
+    let (r, _) = b.reg(clk, d, 1);
+    let reg = &mut b.0.regs[r];
+    (reg.q, reg.edge) = (q, edge);
+    reg.init = Some(Bits4::from_u64(1, 0));
+    q
+}
+
+/// Two gated clocks, the clock and two bits of data in one vector, which goes through a second vector, an
+/// extension, a replication and part-selects of one and of two bits. Each register is on the clock at its
+/// own place (IEEE 1800-2023 11.4.12, 11.4.12.1, 11.5.1), and the data comes out as it went in.
+pub fn check_a_vector_carries_its_clocks(rules: &Rules) -> Res {
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let en = b.input("en", 2);
+    let d = b.input("d", 2);
+    let [e0, e1] = [0, 1].map(|lo| b.node(Op::Slice { lo, width: 1 }, &[en], 1));
+    let (g0, g1) = (gate(&mut b, clk, e0), latch_gate(&mut b, clk, e1));
+    // Bits 0 to 4: g0, g1, d[0], d[1], clk.
+    let first = b.node(Op::Concat, &[clk, d, g1, g0], 5);
+    let mut at = |of: SigId, lo: u32, width: u32| b.node(Op::Slice { lo, width }, &[of], width);
+    let pair = at(first, 0, 2);
+    let data = at(first, 2, 2);
+    let last = at(first, 4, 1);
+    // Bits 0 to 3: g1, g0, g1, g0, then zeros up to 6.
+    let [lo, hi] = [0, 1].map(|lo| b.node(Op::Slice { lo, width: 1 }, &[pair], 1));
+    let turned = b.node(Op::Concat, &[lo, hi], 2);
+    let twice = b.node(Op::Repl(2), &[turned], 4);
+    let wide = Op::Ext {
+        signed: false,
+        width: 6,
+    };
+    let wide = b.node(wide, &[twice], 6);
+    let mut outs = Vec::new();
+    for lo in 0..4 {
+        let c = b.node(Op::Slice { lo, width: 1 }, &[wide], 1);
+        outs.push(toggle(&mut b, c, Edge::Pos));
+    }
+    outs.push(toggle(&mut b, last, Edge::Pos));
+    outs.push(data);
+    for (k, q) in outs.iter().enumerate() {
+        b.output(&format!("y{k}"), *q);
+    }
+    let m = model(vec![b.0]);
+    // (en, d) in each step.
+    let steps = [(1, 2), (1, 1), (2, 3), (3, 0), (0, 2), (0, 1)];
+    let row = |&(e, d): &(u32, u32)| vec![e & 1 == 1, e & 2 == 2, d & 1 == 1, d & 2 == 2];
+    let rows: Vec<Vec<bool>> = steps.iter().map(row).collect();
+    let count = |mask: u32| {
+        let mut q = 0;
+        let mut out = Vec::new();
+        for (e, _) in steps {
+            out.push(Some(q));
+            q ^= u64::from(e & mask != 0 || mask == 0);
+        }
+        out
+    };
+    for enc in BOTH {
+        let got = run(&m, &one(Edge::Pos), enc, rules, &rows, &[], &outs)?;
+        for (k, mask) in [2, 1, 2, 1, 0].into_iter().enumerate() {
+            expect_nums(&format!("register {k}, {enc:?}"), &got, k, &count(mask))?;
+        }
+        let data: Vec<Option<u64>> = steps.iter().map(|s| Some(u64::from(s.1))).collect();
+        expect_nums(&format!("the data, {enc:?}"), &got, 5, &data)?;
+    }
+    Ok(())
+}
+
+/// What a clock goes through.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum On {
+    /// `~` of a vector with the clock in it.
+    Not,
+    /// `!`.
+    LogNot,
+    Latch,
+    Node,
+}
+
+impl On {
+    fn is_gate(self) -> bool {
+        matches!(self, On::Latch | On::Node)
+    }
+}
+
+/// A register on `edge` behind `way`. Gate `k` of the way has bit `k` of `en` as its enable.
+fn behind(way: &[On], edge: Edge) -> (Model, SigId) {
+    let mut b = B::new("top");
+    let mut clk = b.input("clk", 1);
+    let en = b.input("en", 3);
+    for (k, on) in (0..).zip(way) {
+        let e = b.node(Op::Slice { lo: k, width: 1 }, &[en], 1);
+        clk = match on {
+            On::Not => {
+                let v = b.node(Op::Concat, &[e, clk, e], 3);
+                let n = b.node(Op::Not, &[v], 3);
+                b.node(Op::Slice { lo: 1, width: 1 }, &[n], 1)
+            }
+            On::LogNot => b.node(Op::LogNot, &[clk], 1),
+            On::Latch => latch_gate(&mut b, clk, e),
+            On::Node => gate(&mut b, clk, e),
+        };
+    }
+    let q = toggle(&mut b, clk, edge);
+    b.output("q", q);
+    (model(vec![b.0]), q)
+}
+
+/// The nets of a way: what its latches hold and the value at its end.
+struct Waves {
+    way: Vec<On>,
+    latches: [bool; 3],
+    net: bool,
+}
+
+impl Waves {
+    /// Lets the nets settle for a level of the clock and the enables. Whether the end changes.
+    fn settle(&mut self, clk: bool, en: u32) -> bool {
+        let mut x = clk;
+        for (k, on) in self.way.iter().enumerate() {
+            if on.is_gate() {
+                if !x {
+                    self.latches[k] = en >> k & 1 == 1;
+                }
+                x &= self.latches[k];
+            } else {
+                x = !x;
+            }
+        }
+        let before = std::mem::replace(&mut self.net, x);
+        before != x
+    }
+}
+
+/// Every way of at most three inverters and gates, with a register on each edge at its end: what is accepted
+/// has the values of the simulation, and what is refused has no reading as an enable of its own step.
+pub fn check_inverters_and_gates_follow_the_waves(rules: &Rules) -> Res {
+    let mut ways: Vec<Vec<On>> = vec![Vec::new()];
+    for k in 0..ways.len() + 84 {
+        let Some(way) = ways.get(k).filter(|w| w.len() < 3).cloned() else {
+            continue;
+        };
+        for on in [On::Not, On::LogNot, On::Latch, On::Node] {
+            ways.push([way.clone(), vec![on]].concat());
+        }
+    }
+    let mut accepted = 0;
+    let mut refused = BTreeSet::new();
+    let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut draw = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for (way, edge) in ways.iter().flat_map(|w| [(w, Edge::Pos), (w, Edge::Neg)]) {
+        let what = format!("{way:?} {edge:?}");
+        let (m, q) = behind(way, edge);
+        let gates: u32 = (0..)
+            .zip(way)
+            .map(|(k, on)| u32::from(on.is_gate()) << k)
+            .sum();
+        let found = codes(clock_nets_with(&m, &both_edges(), rules));
+        let of =
+            [Edge::Pos, Edge::Neg].map(|e| codes(clock_nets_with(&m, &one(e), rules)).is_empty());
+        let falls = match of {
+            _ if !found.is_empty() => {
+                refused.extend(found.iter().map(|c| c.0.clone()));
+                way.iter().filter(|on| !on.is_gate()).count() % 2 == usize::from(edge == Edge::Pos)
+            }
+            [true, false] => false,
+            [false, true] => true,
+            _ => {
+                return Err(format!(
+                    "{what}: one edge of the clock is right, not {of:?}"
+                ));
+            }
+        };
+        let mut differs = false;
+        for _ in 0..24 {
+            let r = draw();
+            let mut w = Waves {
+                way: way.clone(),
+                latches: [0, 1, 2].map(|k| r >> k & 1 == 1),
+                net: false,
+            };
+            let (mut clk, mut en) = (r >> 3 & 1 == 1, draw() as u32 & 7);
+            w.settle(clk, en);
+            let (mut reg, mut naive) = (false, false);
+            let (mut steps, mut want) = (Vec::new(), Vec::new());
+            let fires = |w: &Waves| w.net == (edge == Edge::Pos);
+            for _ in 0..14 {
+                en = draw() as u32 & 7;
+                reg ^= w.settle(clk, en) && fires(&w);
+                if clk == falls {
+                    steps.push((0..3).map(|k| en >> k & 1 == 1).collect::<Vec<bool>>());
+                    want.push(Some(u64::from(reg)));
+                    differs |= reg != naive;
+                    naive ^= en & gates == gates;
+                }
+                clk = !clk;
+                reg ^= w.settle(clk, en) && fires(&w);
+            }
+            if found.is_empty() {
+                let spec = one(if falls { Edge::Neg } else { Edge::Pos });
+                for enc in BOTH {
+                    let got = run(&m, &spec, enc, rules, &steps, &[], &[q])?;
+                    expect_nums(&format!("{what}, {enc:?}"), &got, 0, &want)?;
+                }
+            }
+        }
+        if !found.is_empty() && !differs {
+            return Err(format!("{what} is refused without a reason: {found:?}"));
+        }
+        accepted += u32::from(found.is_empty());
+    }
+    let refused: Vec<String> = refused.into_iter().collect();
+    // The 15 ways without a gate have two right edges. Of the 70 with one, the 8 with an inverter between two
+    // gates have none, and the others one.
+    if (ways.len(), accepted) != (85, 92) || refused != ["EQV0364", "EQV0368"] {
+        return Err(format!(
+            "{} ways, {accepted} accepted, refused with {refused:?}",
+            ways.len()
+        ));
+    }
+    Ok(())
+}

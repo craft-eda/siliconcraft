@@ -174,7 +174,7 @@ fn encode(
 }
 
 /// The values of `outs` in every step: per step, per output, per bit (`None` is x).
-fn run(
+pub fn run(
     m: &Model,
     clock: &ClockSpec,
     enc: Encoding,
@@ -194,9 +194,16 @@ fn run(
             Init::Free => init.get(i).copied().unwrap_or(false),
         })
         .collect();
+    // The bits of a clock beside data are inputs that nothing reads: any value will do.
+    let unread = aig.inputs().filter(|i| i.0.starts_with("unread_")).count();
+    let row = |(t, row): (usize, &Vec<bool>)| {
+        let missing = aig.num_inputs().saturating_sub(row.len()).min(unread);
+        let more = (0..missing).map(|k| (t + k) % 2 == 0);
+        row.iter().copied().chain(more).collect()
+    };
     let trace = Trace {
         init,
-        steps: steps.to_vec(),
+        steps: steps.iter().enumerate().map(row).collect(),
     };
     trace.check_shape(&aig).map_err(|e| e.to_string())?;
     let ev = eval(&aig, &trace);
@@ -213,7 +220,7 @@ fn run(
         .collect())
 }
 
-fn expect_nums(what: &str, got: &[Vec<Bx>], out: usize, want: &[Option<u64>]) -> Res {
+pub fn expect_nums(what: &str, got: &[Vec<Bx>], out: usize, want: &[Option<u64>]) -> Res {
     let g: Vec<Option<u64>> = got.iter().map(|s| num(&s[out])).collect();
     if g == want {
         Ok(())
@@ -235,7 +242,7 @@ fn expect_bits(what: &str, got: &[Vec<Bx>], out: usize, want: &[Bx]) -> Res {
     }
 }
 
-fn codes(r: Result<impl Sized, Vec<Diagnostic>>) -> Vec<(String, String)> {
+pub fn codes(r: Result<impl Sized, Vec<Diagnostic>>) -> Vec<(String, String)> {
     match r {
         Ok(_) => vec![],
         Err(d) => msgs(&d),
@@ -250,7 +257,7 @@ fn has(found: &[(String, String)], code: &str, needle: &str) -> Res {
     }
 }
 
-const BOTH: [Encoding; 2] = [Encoding::Dual, Encoding::Two];
+pub const BOTH: [Encoding; 2] = [Encoding::Dual, Encoding::Two];
 
 // ---- registers and resets -------------------------------------------------------------------
 
@@ -696,7 +703,7 @@ pub fn check_clock_traced_through_instance_ports(rules: &Rules) -> Res {
     // The clock into a callee that reads it as data is refused in the callee.
     let mut sub = B::new("sub");
     let sc = sub.input("clk", 1);
-    let y = sub.node(Op::Not, &[sc], 1);
+    let y = sub.node(Op::RedXor, &[sc], 1);
     sub.output("y", y);
     let mut top = B::new("top");
     let c = top.input("clk", 1);
@@ -723,7 +730,7 @@ pub fn check_clock_traced_through_instance_ports(rules: &Rules) -> Res {
         &pos("clk"),
         rules,
     ));
-    has(&found, "EQV0316", "node 0 (Not) in instance `u`")
+    has(&found, "EQV0316", "node 0 (RedXor) in instance `u`")
 }
 
 pub fn check_clock_traced_through_identity_assign(rules: &Rules) -> Res {
@@ -763,12 +770,6 @@ pub fn check_clock_read_as_data(rules: &Rules) -> Res {
     b.output("q", q);
     let found = codes(clock_nets_with(&model(vec![b.0]), &pos("clk"), rules));
     has(&found, "EQV0316", "the data of register 0")?;
-    // The clock on an output port.
-    let mut b = B::new("top");
-    let clk = b.input("clk", 1);
-    b.output("c", clk);
-    let found = codes(clock_nets_with(&model(vec![b.0]), &pos("clk"), rules));
-    has(&found, "EQV0316", "output port `c`")?;
     // Logic on the clock that clocks a register is a different refusal.
     let mut b = B::new("top");
     let clk = b.input("clk", 1);
@@ -782,16 +783,6 @@ pub fn check_clock_read_as_data(rules: &Rules) -> Res {
     if found.iter().any(|(c, _)| c == "EQV0316" || c == "EQV0317") {
         return Err(format!("only EQV0318 expected, found {found:#?}"));
     }
-    // An inverted clock that is also read as data is not an edge: logic.
-    let mut b = B::new("top");
-    let clk = b.input("clk", 1);
-    let d = b.input("d", 1);
-    let n = b.node(Op::Not, &[clk], 1);
-    let (_, q) = b.reg(n, d, 1);
-    b.output("q", q);
-    b.output("n", n);
-    let found = codes(clock_nets_with(&model(vec![b.0]), &pos("clk"), rules));
-    has(&found, "EQV0318", "node 0 (Not)")?;
     // A clock on the input of a library cell is read as data.
     let mut b = B::new("top");
     let clk = b.input("clk", 1);
@@ -822,33 +813,30 @@ pub fn check_clock_read_as_data(rules: &Rules) -> Res {
 }
 
 pub fn check_gated_clock_read_as_data(rules: &Rules) -> Res {
-    let (m, _) = gate_design(true);
-    let mut m = m;
-    let top = &mut m.modules[0];
-    let g = top.clock_gates[0].gclk;
-    top.ports.push(Port {
-        name: DeclName::parse("g").unwrap(),
-        dir: Dir::Out,
-        sig: g,
-    });
-    let found = codes(clock_nets_with(&m, &pos("clk"), rules));
-    has(&found, "EQV0316", "output port `g`")?;
-    // The `and` output of a latch gate read as data.
-    let (mut m, _) = gate_design(false);
-    let top = &mut m.modules[0];
-    let g = top
-        .nodes
-        .iter()
-        .find(|n| matches!(n.op, Op::And))
-        .unwrap()
-        .out;
-    top.ports.push(Port {
-        name: DeclName::parse("g").unwrap(),
-        dir: Dir::Out,
-        sig: g,
-    });
-    let found = codes(clock_nets_with(&m, &pos("clk"), rules));
-    has(&found, "EQV0316", "output port `g`")
+    for node in [true, false] {
+        let (mut m, _) = gate_design(node);
+        let top = &mut m.modules[0];
+        let and = top.nodes.iter().find(|n| matches!(n.op, Op::And));
+        let g = and.map_or_else(|| top.clock_gates[0].gclk, |n| n.out);
+        let y = SigId(u32::try_from(top.sigs.len()).unwrap());
+        top.sigs.push(Sig {
+            width: 1,
+            name: None,
+        });
+        top.nodes.push(Node {
+            op: Op::RedOr,
+            args: vec![g],
+            out: y,
+        });
+        top.ports.push(Port {
+            name: DeclName::parse("g").unwrap(),
+            dir: Dir::Out,
+            sig: y,
+        });
+        let found = codes(clock_nets_with(&m, &pos("clk"), rules));
+        has(&found, "EQV0316", "(RedOr)")?;
+    }
+    Ok(())
 }
 
 // ---- clock gates ----------------------------------------------------------------------------

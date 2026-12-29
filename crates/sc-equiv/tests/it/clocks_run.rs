@@ -63,9 +63,8 @@ fn message(r: &Report, code: &str) -> String {
         .clone()
 }
 
-/// Runs a right netlist, which has to be equivalent, and gives the notes about the clocks and the reset
-/// phase and the verdict file.
-fn equivalent(gold: &Gold, text: &str) -> (String, String, String) {
+/// Runs a right netlist, which has to be equivalent.
+fn proved(gold: &Gold, text: &str) -> (tempfile::TempDir, Report) {
     let d = tempfile::tempdir().unwrap();
     let meter = FakeMeter::open();
     let r = run_netlist(&job(d.path(), gold, text), &checker(), &meter);
@@ -74,6 +73,13 @@ fn equivalent(gold: &Gold, text: &str) -> (String, String, String) {
     let notes = r.diagnostics.iter().all(|d| d.severity() == Severity::Note);
     assert!(notes, "{:?}", r.diagnostics);
     assert!(accepted(d.path()));
+    (d, r)
+}
+
+/// Runs a right netlist, which has to be equivalent, and gives the notes about the clocks and the reset
+/// phase and the verdict file.
+fn equivalent(gold: &Gold, text: &str) -> (String, String, String) {
+    let (d, r) = proved(gold, text);
     let verdict = std::fs::read_to_string(d.path().join("equiv/verdict.json")).unwrap();
     (message(&r, "EQV0040"), message(&r, "EQV0041"), verdict)
 }
@@ -436,6 +442,93 @@ fn the_list_of_the_clocks_is_complete() {
         text.contains("1 more registers and clock gates are on this net"),
         "{text}"
     );
+}
+
+const VECTOR: Gold = Gold {
+    name: "net_clk_vector",
+    clocks: &["clk_i", "clk_b"],
+    resets: &[],
+};
+
+/// The clocks through buffers and inverters of the library. Bit 3 has the falling edge from an inverter in front of the
+/// gate, bit 2 from a flop that waits for it.
+const VECTOR_NET: &str = "module net_clk_vector (clk_i, clk_b, en_i, d_i, q_o);
+  input clk_i, clk_b;
+  input [2:0] en_i;
+  input [4:0] d_i;
+  output [4:0] q_o;
+  wire n0, n1, a0, a1, c0, c1, m0, c3, b0;
+  sky130_fd_sc_hd__clkinv_1 i0 (.A(clk_i), .Y(n0));
+  sky130_fd_sc_hd__clkinv_1 i1 (.A(n0), .Y(n1));
+  sky130_fd_sc_hd__dlclkp_1 icg0 (.CLK(n1), .GATE(en_i[0]), .GCLK(a0));
+  sky130_fd_sc_hd__dlclkp_1 icg1 (.CLK(clk_i), .GATE(en_i[1]), .GCLK(a1));
+  sky130_fd_sc_hd__dlclkp_1 icg3 (.CLK(n0), .GATE(en_i[2]), .GCLK(c3));
+  sky130_fd_sc_hd__clkbuf_1 b1 (.A(a0), .X(c0));
+  sky130_fd_sc_hd__clkinv_1 i2 (.A(a1), .Y(m0));
+  sky130_fd_sc_hd__clkinv_1 i3 (.A(m0), .Y(c1));
+  sky130_fd_sc_hd__clkbuf_1 b2 (.A(clk_b), .X(b0));
+  sky130_fd_sc_hd__dfxtp_1 \\gen_reg[0].bit_q_reg (.CLK(c0), .D(d_i[0]), .Q(q_o[0]));
+  sky130_fd_sc_hd__dfxtp_1 \\gen_reg[1].bit_q_reg (.CLK(c1), .D(d_i[1]), .Q(q_o[1]));
+  sky130_fd_sc_hd__dfxtp_1 \\gen_reg[2].bit_q_reg (.CLK(n0), .D(d_i[2]), .Q(q_o[2]));
+  sky130_fd_sc_hd__dfxtp_1 \\gen_reg[3].bit_q_reg (.CLK(c3), .D(d_i[3]), .Q(q_o[3]));
+  sky130_fd_sc_hd__dfxtp_1 \\gen_reg[4].bit_q_reg (.CLK(b0), .D(d_i[4]), .Q(q_o[4]));
+endmodule
+";
+
+#[test]
+fn a_vector_of_clocks_is_proved_bit_by_bit() {
+    let (clocks, ..) = equivalent(&VECTOR, VECTOR_NET);
+    assert_eq!(
+        clocks,
+        "a step is any set of these clock edges, in every order: posedge clk_i, negedge clk_i, \
+         posedge clk_b"
+    );
+}
+
+/// Two bits of the vector swapped, one inverter less or more, the enable of another gate, and the other clock.
+#[test]
+fn a_wrong_clock_of_a_vector_is_different() {
+    for (from, to) in [
+        ("[0].bit_q_reg (.CLK(c0)", "[0].bit_q_reg (.CLK(c1)"),
+        ("[2].bit_q_reg (.CLK(n0)", "[2].bit_q_reg (.CLK(n1)"),
+        ("[3].bit_q_reg (.CLK(c3)", "[3].bit_q_reg (.CLK(n0)"),
+        ("[4].bit_q_reg (.CLK(b0)", "[4].bit_q_reg (.CLK(n0)"),
+        ("icg3 (.CLK(n0)", "icg3 (.CLK(n1)"),
+        (
+            "icg0 (.CLK(n1), .GATE(en_i[0])",
+            "icg0 (.CLK(n1), .GATE(en_i[2])",
+        ),
+    ] {
+        let wrong = VECTOR_NET.replace(from, to);
+        assert_ne!(wrong, VECTOR_NET, "{from}");
+        different(&VECTOR, &wrong);
+    }
+    // The inverse of a gated clock rises when the gated clock falls.
+    let late = VECTOR_NET.replace("[1].bit_q_reg (.CLK(c1)", "[1].bit_q_reg (.CLK(m0)");
+    let (code, why) = refused(&VECTOR, &late);
+    assert_eq!(code, "EQV0364");
+    assert!(
+        why.contains("rising edge of the inverse of a gated clock"),
+        "{why}"
+    );
+    let late = VECTOR_NET.replace("icg0 (.CLK(n1)", "icg0 (.CLK(m0)");
+    let (code, why) = refused(&VECTOR, &late);
+    assert_eq!(code, "EQV0368");
+    assert!(
+        why.contains("rises when another gated clock falls"),
+        "{why}"
+    );
+}
+
+/// Runs a netlist that is refused and gives the first error.
+fn refused(gold: &Gold, text: &str) -> (String, String) {
+    let d = tempfile::tempdir().unwrap();
+    let r = run_netlist(&job(d.path(), gold, text), &no_runner(), &FakeMeter::open());
+    let status = r.verdict.status();
+    assert_eq!(status, RunStatus::Refused, "{:?}", r.diagnostics);
+    let mut errors = { r.diagnostics.iter() }.filter(|d| d.severity() == Severity::Error);
+    let d = errors.next().unwrap();
+    (d.code().as_str().to_owned(), d.message.clone())
 }
 
 const PULSE: Gold = Gold {

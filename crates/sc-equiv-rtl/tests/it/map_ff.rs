@@ -142,6 +142,9 @@ pub(crate) fn run_with(
                 assert_eq!(text.len(), w, "{name}");
                 v.extend(text.chars().rev().map(|c| c == '1'));
             }
+            // The bits of a clock beside data are inputs that nothing reads.
+            let names = aig.inputs().map(|i| i.0).skip(v.len());
+            v.extend(names.filter(|n| n.starts_with("unread_")).map(|_| true));
             v
         })
         .collect();
@@ -757,6 +760,15 @@ fn prim_clock_gating_latch_is_accepted() {
     );
     // The enable of a step gates the edge of that step: step 1 and 3 are closed.
     assert_eq!(col(&got, "q"), ["1111", "0101", "0101", "0011"]);
+}
+
+/// Clocks in an array, in a vector beside data and behind inverters, against the values of a simulator.
+#[test]
+fn a_vector_of_clocks_matches_the_simulator() {
+    assert_eq!(
+        crate::map_stream::table("ff_clock_vector", &Rules::exact()),
+        Ok(48)
+    );
 }
 
 #[test]

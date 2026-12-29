@@ -51,6 +51,10 @@ pub enum Mutation {
     ClockGateLatchIgnored,
     /// The logical or of a clock and the latch of a gate is taken for the and of them.
     ClockGateTakesOr,
+    /// The bits of a clock that passes a concatenation are counted from the wrong end.
+    ClockVectorSwapsBits,
+    /// The inverse of a clock is taken for the clock itself.
+    ClockInverterDropped,
     /// An x on a register control (reset, enable or gate enable) makes every bit of the stored
     /// next value x instead of the merge, which keeps the bits where the two values agree. The
     /// visible output of an asynchronous reset is a conditional and is not changed.

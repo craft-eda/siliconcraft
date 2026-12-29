@@ -1,6 +1,7 @@
 //! Runs with a list of clocks: which edges the run has, what is refused, and the clocks of the miter.
 
 #![allow(
+    clippy::many_single_char_names,
     clippy::unwrap_used,
     reason = "test code: a failed unwrap is the failure"
 )]
@@ -338,4 +339,73 @@ fn the_miter_has_clocks_that_can_be() {
     );
     let bads: Vec<bool> = late.iter().map(|x| x.1).collect();
     assert_eq!(bads, [false, false, false, false, false, false, true, true]);
+}
+
+/// What takes one bit of a clock gets one, and a vector of clocks as a word is no clock: a clock pin of two bits, an
+/// `and` of a vector with the latches of its gates, and a part-select of the data beside a clock.
+#[test]
+fn a_vector_of_clocks_is_no_clock() {
+    let code = |m: Model| step(&m, &m, &list(&BOTH)).unwrap_err();
+    let mut m = top(&[On::A(Edge::Pos)], Some('a'));
+    let t = &mut m.modules[0];
+    let two = SigId(u32::try_from(t.sigs.len()).unwrap());
+    t.sigs.push(sc_equiv_model::ir::Sig {
+        width: 2,
+        name: None,
+    });
+    let clk = t.regs[0].clk;
+    t.nodes.push(sc_equiv_model::ir::Node {
+        op: Op::Repl(2),
+        args: vec![clk],
+        out: two,
+    });
+    let pin = t.insts[0]
+        .conns
+        .iter_mut()
+        .find(|c| c.port == "ck")
+        .unwrap();
+    pin.sig = two;
+    let d = code(m);
+    assert_eq!((d.len(), d[0].0.as_str()), (2, "EQV0344"), "{d:?}");
+
+    let mut b = B::new("top");
+    let clk = b.input("a", 1);
+    let (_, _, en, d) = (
+        b.input("b", 1),
+        b.input("rst", 1),
+        b.input("en", 2),
+        b.input("d", 1),
+    );
+    let q = b.sig(2);
+    b.0.latches.push(Latch {
+        name: RegName::parse("en_q[1:0]").unwrap(),
+        en: clk,
+        en_level: Level::Low,
+        d: en,
+        q,
+    });
+    let clks = b.node(Op::Repl(2), &[clk], 2);
+    let gated = b.node(Op::And, &[clks, q], 2);
+    let one = b.node(Op::Slice { lo: 1, width: 1 }, &[gated], 1);
+    let (_, r) = b.reg(one, d, 1);
+    b.output("r", r);
+    let d = code(model(vec![b.0]));
+    assert!(d.iter().any(|d| d.0 == "EQV0314"), "{d:?}");
+
+    // Bit 0 is the clock and the others are data.
+    let mut b = B::new("top");
+    let clk = b.input("a", 1);
+    let (_, _, d) = (b.input("b", 1), b.input("rst", 1), b.input("d", 1));
+    let two = b.node(Op::Concat, &[d, d, clk], 3);
+    let data = b.node(Op::Slice { lo: 1, width: 2 }, &[two], 2);
+    b.output("data", data);
+    let right = model(vec![b.0]);
+    step(&right, &right, &list(&BOTH)).unwrap();
+    let mut b = B(right.modules.into_iter().next().unwrap());
+    let one = b.node(Op::Slice { lo: 1, width: 1 }, &[two], 1);
+    let (_, r) = b.reg(one, d, 1);
+    b.output("r", r);
+    let found = code(model(vec![b.0]));
+    assert_eq!(found[0].0, "EQV0317", "{found:?}");
+    assert!(found[0].1.contains("does not name the input port `d`"));
 }

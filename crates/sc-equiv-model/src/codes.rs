@@ -119,7 +119,7 @@ pub const EQV0345: Code = Code::error("EQV0345");
 pub const EQV0346: Code = Code::error("EQV0346");
 /// A bus of a library cell that is not modelled does not run down to bit 0.
 pub const EQV0347: Code = Code::error("EQV0347");
-/// A clock pin of a library cell that is not modelled is on a gated clock.
+/// A clock pin of a library cell that is not modelled is on a gated or inverted clock.
 pub const EQV0348: Code = Code::error("EQV0348");
 /// The `type` group of a bus of a library cell that is not modelled does not number its members.
 pub const EQV0349: Code = Code::error("EQV0349");
@@ -149,6 +149,8 @@ pub const EQV0360: Code = Code::error("EQV0360");
 pub const EQV0365: Code = Code::error("EQV0365");
 /// A register is on the falling edge of a gated clock.
 pub const EQV0364: Code = Code::error("EQV0364");
+/// A clock gate is on a clock that rises when a gated clock falls.
+pub const EQV0368: Code = Code::error("EQV0368");
 
 /// Two occurrences of one netlist content have Gold modules of different content.
 pub const EQV0361: Code = Code::error("EQV0361");
@@ -304,16 +306,16 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EQV0314,
         summary: "latch is not in the standard clock gate form",
-        explanation: "The check accepts a latch only as the latch of a clock gate: it \
-                      is transparent while the clock is low and the run has the rising edge, its data \
-                      is the gate enable, and its output is read only by `and` nodes whose \
-                      other operand is that same clock; each such `and` output is a gated \
-                      clock. Any other latch is refused, including a latch that is \
-                      transparent while the clock is high, a latch whose output is read as \
-                      data, and a data latch. The message names the latch, its module (for \
-                      a latch of a library cell, the cell) and the module path (for a library \
-                      cell, the instance). Write the gate in the standard form or use a clock \
-                      gate cell. Severity: error.",
+        explanation: "The check accepts a latch only as the latch of a clock gate: it is transparent \
+                      while its clock is low, its data is the gate enable, and its output is read \
+                      only by `and` nodes whose other operand is that same clock; each such `and` \
+                      output is a gated clock. The clock can be a clock of the run, a gated clock or \
+                      the inverse of one, and it has to rise at an edge that the run has. Any other \
+                      latch is refused, including a latch that is transparent while its clock is \
+                      high, a latch whose output is read as data, and a data latch. The message \
+                      names the latch, its module (for a latch of a library cell, the cell) and the \
+                      module path (for a library cell, the instance). Write the gate in the standard \
+                      form or use a clock gate cell. Severity: error.",
     },
     CodeInfo {
         code: EQV0315,
@@ -350,14 +352,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EQV0318,
         summary: "clock reaches a clock input through logic other than a clock gate",
-        explanation: "A node other than an identity copy or the `and` of a standard clock \
-                      gate reads the clock or a gated clock, and its result clocks a \
-                      register, a clock gate or a latch. An inverter whose result only clocks \
-                      registers or enables latches is not logic: it is the other edge of the \
-                      clock or the other level of the latch, and is accepted. Any other \
-                      inversion, and a clock that is divided or combined by logic, has a \
-                      value inside a step, which the check does not model. The message names the module path and the node. \
-                      Severity: error.",
+        explanation: "A node other than wiring, an inverter or the `and` of a standard clock gate \
+                      reads the clock or a gated clock, and its result clocks a register, a clock \
+                      gate or a latch. A clock that is divided, multiplexed or combined by logic, \
+                      and a bit of a vector of clocks that a signal selects, have a value inside a \
+                      step, which the check does not model. The message names the module path and \
+                      the node. Severity: error.",
     },
     CodeInfo {
         code: EQV0319,
@@ -760,11 +760,22 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EQV0364,
         summary: "register on the falling edge of a gated clock",
-        explanation: "A register is clocked on the falling edge \
-                      of a clock behind a clock gate. That edge comes when the enable of the gate \
-                      was 1 at the rising edge before it. The check reads the enable of the step \
-                      itself, which an input or a register can have changed since. The \
-                      message names the register. Gate the clock of such a register with a \
-                      gate of its own on the other edge, or use an enable. Severity: error.",
+        explanation: "A register is clocked on the edge at which a clock behind a clock gate goes \
+                      back: its falling edge, or the rising edge of its inverse. That edge comes \
+                      when the enable of the gate was 1 at the rising edge before it. The check \
+                      reads the enable of the step itself, which an input or a register can have \
+                      changed since. The message names the register. Gate the clock of such a \
+                      register with a gate of its own on the other edge, or use an enable. Severity: \
+                      error.",
+    },
+    CodeInfo {
+        code: EQV0368,
+        summary: "clock gate on a clock that rises when a gated clock falls",
+        explanation: "A clock gate is on the inverse of a gated clock, so its clock rises when that \
+                      gated clock goes back. This edge comes when the enable of the gate before was \
+                      1 at the edge before it. The check reads the enable of the step itself, which \
+                      an input or a register can have changed since. The message names the gate or \
+                      its latch. Gate the inverse of the clock before the gate instead. Severity: \
+                      error.",
     },
 ];

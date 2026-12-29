@@ -96,6 +96,8 @@ Both edges of one port in one step are more than a clock can do. The proof cover
 
 **Falling edges behind a clock gate.** A gated clock falls with its clock when the enable was 1 at the rising edge before. A step reads the enable of now, which an input or another register can have changed since. So a register on the falling edge of a gated clock is refused (`EQV0364`), with one clock too.
 
+**Inverters.** The inverse of a clock has the edges of the clock with their directions swapped, so each clock net has a phase. A register on it waits for the edge that the phase gives. A gate on the inverse of a clock is a gate like any other: its latch is transparent while the inverse is low and holds the enable from before the inverse rises, so the enable of the step with the falling edge of the port. Behind a gate only the edge that opens it is there exactly when the enable of its step is 1. So an inverter behind a gate is right for a register that waits for that edge, and refused for one that waits for the other edge (`EQV0364`) and for a further gate, whose clock would rise there (`EQV0368`). `rules/clock_nets.rs` of `sc-equiv-model` compares every way of at most three inverters and gates with a simulation of half cycles: each one that is accepted has the values of the simulation, and for each one that is refused some run differs from the reading with the enable of the step.
+
 **The reset phase.** It assumes one thing: each event comes at least `equiv.reset_steps` times while the resets are active. Nothing is known about the order, so the phase cannot be taken step by step. The register bits and flops with an entry and the facts are its *members*. The set $H$ grows by a rule that needs the counts only (`sc_equiv_cert::cones::order`). All questions are about one step from any state in which the members of a set hold, every other one has any value of its own, and the resets are active:
 
 1. $S$ is the largest set of members that hold at the start and that every step keeps. They hold all along. The cell inputs are compared in every step, so they have to hold with $S$ alone.
@@ -232,6 +234,7 @@ Seen from the side of gold: gold has a run with equal outputs when it may choose
 | The points use the encoder of the miter | `step::one_step` and `miter::build` share `miter::sides` |
 | Free values of the netlist stand for each value | the two-valued encoding makes them inputs |
 | Cells that are not modelled pair one to one, with the same clock edges | `pair_cells`, `EQV0344`, `EQV0348`, `EQV0365` |
+| A clock is read as a value nowhere | the trace (`clock_gate.rs`) refuses each reader but wiring, inverters, gates, registers and clock pins. The bits of a clock in a vector that is encoded are free inputs of one design alone, so a claim that did read one would fail |
 | With several clocks the next value of each register reads the event of its own clock only, and no compared bit reads one | `step.claims` lists the events and the event of each latch, and the checker looks at the graph (`check_clocks`) |
 | The resets are active in the phase, and nothing else is held | the base puts their level in at the input itself, not by its name: a free value can have the name of a port |
 

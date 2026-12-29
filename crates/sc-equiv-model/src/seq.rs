@@ -29,25 +29,25 @@
 //!
 //! # Clocks and gates
 //!
-//! The clock of the run is one top input port and one edge. A register on the inverse of a clock
+//! The clock of the run is one top input port and one edge, or a list of ports with their edges. A clock is
+//! followed bit by bit through instance ports, wiring and inverters. A register on the inverse of a clock
 //! net (`not clk`, as the Word IR writes a falling edge) is the register on the other edge of
 //! that net, and the latch of a clock gate on `not clk` with a high enable is the latch with a
-//! low enable on `clk`. Tracing makes this change in the model before it recognises gates. A
-//! [`crate::ir::ClockGate`] node, whose gated clock is enabled by `en | te`, is accepted for
-//! either edge: the enable decides whether the edge of the run happens, and the recognition of
-//! the latch form is for the positive edge only.
+//! low enable on `clk`. A [`crate::ir::ClockGate`] node, whose gated clock is enabled by `en | te`, is
+//! accepted for either edge: the enable decides whether the edge of the run happens. The latch form is
+//! recognised when its clock rises at an edge of the run.
 //!
 //! A clock net has no value inside a step. It may clock a register, enter a gate, pass an
-//! instance port or an identity copy, and nothing else: an input of a library cell is a read as
+//! instance port, wiring or an inverter, and nothing else: an input of a library cell is a read as
 //! data and is refused like any other (`EQV0316`). A clock pin of a cell that is not modelled
-//! (`CellTarget::clock_pins`, a memory view) is the exception: on the clock of the run or an
-//! identity copy of it, it reads no value and is no property; both sides then give the cell the
-//! same edges. On a gated clock it is `EQV0348`, on any other net `EQV0344`.
+//! (`CellTarget::clock_pins`, a memory view) is the exception: on the clock of the run or a
+//! copy of it, it reads no value and is no property; both sides then give the cell the
+//! same edges. On a gated or inverted clock it is `EQV0348`, on any other net `EQV0344`.
 //!
 //! # Latches
 //!
 //! A latch has no per-step encoding of its own. The only latch that one-clock mode accepts is
-//! the latch of a standard clock gate (transparent while the clock is low, read only by the
+//! the latch of a standard clock gate (transparent while its clock is low, read only by the
 //! `and` that forms the gated clock). It holds no state across steps: at the edge of a step it
 //! holds the enable of that step, so the gate enable is that signal. Every other latch is
 //! refused (`EQV0314`), so a loop through a transparent latch never reaches the encoder.
@@ -773,10 +773,10 @@ impl ClockNets {
     /// The event of register `i` of the flattened design.
     fn event_of(&self, i: usize, ports: &[ClockPort]) -> Option<ClockEvent> {
         let r = &self.flat.module.regs[i];
-        let (root, _) = *self.gates.as_ref()?.from.get(&r.clk)?;
+        let net = self.gates.as_ref()?.net(r.clk)?;
         Some(ClockEvent {
-            port: ports.get(root)?.port.clone(),
-            edge: r.edge,
+            port: ports.get(net.root)?.port.clone(),
+            edge: net.edge(r.edge),
         })
     }
 
@@ -786,8 +786,8 @@ impl ClockNets {
         let f = &self.flat;
         { f.cell_clock.iter() }
             .filter_map(|(path, inst, pin, sig)| {
-                let (root, _) = *self.gates.as_ref()?.from.get(sig)?;
-                let port = ports.get(root)?.port.clone();
+                let net = self.gates.as_ref()?.net(*sig)?;
+                let port = ports.get(net.root)?.port.clone();
                 Some(((f.inst_key(*path, inst), pin.clone()), port))
             })
             .collect()
@@ -907,7 +907,7 @@ pub(crate) fn clock_nets_of(
     left: &LeftOut,
 ) -> Result<ClockNets, Vec<Diagnostic>> {
     verify_under(m, rules)?;
-    let mut flat = flatten(m, side, left)?;
+    let flat = flatten(m, side, left)?;
     match clock {
         ClockSpec::None => {
             let fm = &flat.module;
@@ -993,7 +993,7 @@ pub(crate) fn clock_nets_of(
                 return Err(diags);
             }
             let several = matches!(clock, ClockSpec::Several(_));
-            let gates = clock_gate::trace(&mut flat, m, &roots, rules)?;
+            let gates = clock_gate::trace(&flat, m, &roots, rules)?;
             Ok(ClockNets {
                 spec: clock.clone(),
                 flat,
@@ -1859,6 +1859,13 @@ fn encode(
         stored.insert(r.q);
     }
 
+    // Wiring can have other bits beside a clock. A clock has no value, and the trace has checked that nothing
+    // reads its bits there, so they are free inputs of this side alone: a claim that did read one would fail.
+    for s in &gates.beside {
+        let bit = |b| XLit::defined(aig.input(format!("unread_clock_{}_{b}", s.0)));
+        values.insert(*s, (0..flat.width(*s)).map(bit).collect());
+    }
+
     // Combinational nodes in one topological pass. The output of a register with an
     // asynchronous reset is the merge node of `lower_async`, so the nodes that read it and the
     // z and x-label analysis of the blaster see it like any other node.
@@ -1956,10 +1963,9 @@ fn encode(
     {
         let mut g = G::new(aig);
         let t = XLit::defined(Lit::TRUE);
-        for &n in &gates.order {
-            let en = match gates.nets[&n] {
+        for &(n, src) in &gates.order {
+            let en = match src {
                 NetSrc::Root => t,
-                NetSrc::Alias(s) => net_en[&s],
                 NetSrc::Latch { src, latch } => {
                     let d = bit0(&values, fm.latches[latch].d)?;
                     g.and_x(net_en[&src], d)
@@ -1978,6 +1984,7 @@ fn encode(
             net_en.insert(n, en);
         }
     }
+    let enable_of = |s: SigId, b: u32| gates.nets.get(&(s, b)).map(|n| net_en[&n.base]);
 
     // Next states.
     let mut nexts: Vec<(LatchId, Lit)> = Vec::new();
@@ -2014,7 +2021,10 @@ fn encode(
             )),
             _ => None,
         };
-        let edge_en = net_en.get(&r.clk).copied();
+        let edge_en = enable_of(r.clk, 0).ok_or_else(|| {
+            let text = format!("{} is on no clock of the run", flat.reg_label(ri));
+            one(Diagnostic::new(EQV0320, text))
+        })?;
         let mut g = G::new(aig);
         let mut next = d;
         if let Some(en) = en {
@@ -2023,8 +2033,8 @@ fn encode(
         if let Some((s, v)) = &srst {
             next = mux_x(&mut g, rules, *s, v, &next);
         }
-        if let Some(e) = edge_en.filter(|e| *e != XLit::defined(Lit::TRUE)) {
-            next = mux_x(&mut g, rules, e, &next, &st.stored);
+        if edge_en != XLit::defined(Lit::TRUE) {
+            next = mux_x(&mut g, rules, edge_en, &next, &st.stored);
         }
         // A step without an edge of the clock keeps the stored value. The asynchronous reset below
         // needs no edge.
@@ -2374,6 +2384,35 @@ impl Runs {
     }
 }
 
+/// The bit that wiring or an inverter hands on to bit `b` of the output of node `i`, inverted or not.
+/// `None` for another node and for a bit that comes from no operand.
+pub(crate) fn wire_source(m: &Module, i: usize, b: u32) -> Option<(SigId, u32)> {
+    let n = &m.nodes[i];
+    let width = |s: &SigId| m.sigs[s.index()].width;
+    let first = *n.args.first()?;
+    match n.op {
+        Op::Slice { lo, .. } => Some((first, lo + b)),
+        Op::Not => Some((first, b)),
+        Op::LogNot => (width(&first) == 1).then_some((first, 0)),
+        Op::Repl(_) => Some((first, b % width(&first).max(1))),
+        Op::Ext { signed, .. } => {
+            let last = width(&first).checked_sub(1)?;
+            (b <= last || signed).then_some((first, b.min(last)))
+        }
+        Op::Concat => {
+            let mut at = b;
+            for a in n.args.iter().rev() {
+                if at < width(a) {
+                    return Some((*a, at));
+                }
+                at -= width(a);
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
 /// The source of each bit of a signal that wiring (`Concat`, `Slice`) drives: the bit of a
 /// signal that no wiring node drives. Resolved one bit at a time and remembered, so each bit
 /// is followed once; a bit that wiring makes from itself has none.
@@ -2397,8 +2436,8 @@ impl BitSources<'_> {
     /// The bit that wiring node `i` copies to bit `b` of its output.
     fn step(&mut self, i: usize, b: u32) -> Option<(SigId, u32)> {
         let n = &self.m.nodes[i];
-        if let Op::Slice { lo, .. } = n.op {
-            return Some((n.args[0], lo + b));
+        if !matches!(n.op, Op::Concat) {
+            return wire_source(self.m, i, b);
         }
         let m = self.m;
         let off = self.offsets.entry(i).or_insert_with(|| {

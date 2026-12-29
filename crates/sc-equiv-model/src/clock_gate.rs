@@ -1,26 +1,40 @@
 //! Recognition of the standard clock gate and the tracing of the clock nets.
 //!
-//! The clock of a run is the root net. A clock net is the root, an identity copy of a clock net
-//! (a one-operand concatenation, a replication by 1, an extension or slice to the same single
-//! bit), or the gated clock of a gate. Two gates are recognised:
+//! The clock of a run is the root net. A clock is followed bit by bit: a bit of a signal is a clock
+//! net when it is the root, the gated clock of a gate, or the bit of a clock net that wiring or an
+//! inverter hands on ([`Tracer::carried`]): a concatenation, a replication, a part-select with
+//! constant bounds, an extension, `~`, or `!` of one bit. The other bits of the same signal
+//! are no clocks. Two gates are recognised:
 //!
-//! - the standard latch form: a latch transparent while the clock is low (positive edge only)
-//!   whose data is the enable and whose output is read only by `and` nodes with that same clock (`&`,
-//!   or `&&` of two single bits);
+//! - the standard latch form: a latch transparent while the clock net is low, whose data is the enable
+//!   and whose output is read only by `and` nodes with that same clock (`&`, or `&&` of two single bits);
 //!   each such `and` output is a gated clock whose enable is the latch data;
 //! - a [`crate::ir::ClockGate`] node, whose gated clock is enabled by `en | te`.
 //!
 //! A run can have several clocks, each a root net with the edges that the run has. Every clock net
 //! comes from one of them.
 //!
-//! A clock net has no value inside a step: it may clock a register, enter a
-//! gate or pass through an instance port, and nothing else. A gated clock edge is present in a
-//! step exactly when the enable of the gate is 1 in that step (the latch holds the enable that
-//! it saw while the clock was low, which is the enable of the step). The enable of a net is the
-//! and of the enables on the way from the root. The gated clock falls with the clock when the
-//! enable was 1 at the rising edge before. A step has the enable of now, and between the two edges
-//! an input or another register can change it. So a register on the falling edge of a gated clock is refused
-//! (`EQV0364`), also in a run with one clock.
+//! A clock net has no value inside a step: it may clock a register, enter a gate or pass through an
+//! instance port, and nothing else.
+//!
+//! # Inverters
+//!
+//! The inverse of a clock net rises when the net falls (IEEE 1800-2023 9.4.2, Table 9-2), and the inverse
+//! of the inverse is the net again. So a net has a phase, whether it falls when its root rises
+//! ([`Net::falls`]), and nothing else changes. A register on it is on the edge of the root that the phase
+//! gives. A gate on an inverted clock is the gate of a clock that happens to be the inverse: its latch
+//! is transparent while the inverse is low, so while the root is high, and it holds the enable from
+//! before the falling edge of the root.
+//!
+//! # The enable of a gated clock
+//!
+//! The latch holds the enable that it saw while its clock was low, so a rising edge of the gated clock is
+//! there exactly when the enable of the step with that edge is 1. The enable of a net is the and of
+//! the enables on the way from the root. [`Net::gate`] is the edge of the root at which they are read.
+//! The gated clock goes back with its clock when the enable was 1 at that edge. A step has the
+//! enable of now, and between the two edges an input or another register can change it. So what waits for the
+//! other edge is refused, also in a run with one clock and behind an inverter: a register (`EQV0364`)
+//! and a further gate (`EQV0368`).
 //!
 //! Cost: linear in the flattened design, plus one pass per level of gates that clock gates.
 
@@ -32,22 +46,23 @@
     reason = "bits a, b, d, e, g, s are the names of the rules; Rules is passed by reference like in the blasters"
 )]
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use sc_api::diag::Diagnostic;
 
-use crate::codes::{EQV0314, EQV0316, EQV0317, EQV0318, EQV0344, EQV0348, EQV0364};
+use crate::codes::{EQV0314, EQV0316, EQV0317, EQV0318, EQV0344, EQV0348, EQV0364, EQV0368};
 use crate::ir::{Edge, Level, Model, Op, SigId};
 use crate::rules::Rules;
-use crate::seq::{Flat, NodeKind};
+use crate::seq::{Flat, NodeKind, wire_source};
 
-/// How a clock net comes about.
+/// A bit of a signal of the flattened design.
+pub(crate) type At = (SigId, u32);
+
+/// How a root or a gated clock comes about. The clock of a gate is given by its [`Net::base`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum NetSrc {
     Root,
-    /// An identity copy.
-    Alias(SigId),
-    /// The `and` of a standard latch gate: the clock net and the latch.
+    /// The `and` of a standard latch gate: the clock and the latch.
     Latch {
         src: SigId,
         latch: usize,
@@ -64,16 +79,52 @@ pub(crate) enum NetSrc {
     },
 }
 
+/// A bit that is a clock.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Net {
+    /// The root or the gated clock that it is a copy or the inverse of. Its enable is the enable of the net.
+    pub base: SigId,
+    /// Whether it is the inverse of `base`.
+    inverted: bool,
+    /// The clock of the run, by position.
+    pub root: usize,
+    /// Whether it falls when the root rises.
+    pub falls: bool,
+    /// The edge of the root at which the enables of the gates on the way are read; `None` without a gate.
+    pub gate: Option<Edge>,
+}
+
+impl Net {
+    /// The edge of the root that gives the edge `e` of this net.
+    pub(crate) fn edge(self, e: Edge) -> Edge {
+        if self.falls { flip(e) } else { e }
+    }
+
+    /// Whether the edge `e` of this net comes when the enable of the step with it is 1.
+    fn reads_enable_at(self, e: Edge) -> bool {
+        self.gate.is_none_or(|g| g == self.edge(e))
+    }
+}
+
 /// The traced nets.
 #[derive(Debug, Default)]
 pub(crate) struct Gates {
-    pub nets: BTreeMap<SigId, NetSrc>,
-    /// The nets, each after the net it comes from.
-    pub order: Vec<SigId>,
-    /// The nodes that are not blasted: identity copies of nets and the gates' `and` nodes.
+    pub nets: BTreeMap<At, Net>,
+    /// The roots and the gated clocks, each after the one it comes from.
+    pub order: Vec<(SigId, NetSrc)>,
+    /// The nodes that are not blasted: wiring and inverters whose bits are all clocks, and the `and` nodes
+    /// of the gates.
     pub skip_node: Vec<bool>,
-    /// For each net the root that it comes from, by position, and whether a gate is between.
-    pub from: BTreeMap<SigId, (usize, bool)>,
+    /// The signals of clocks that a node which is blasted reads: wiring with other bits beside a clock.
+    /// Nothing reads the bits of the clock there, and a clock has no value.
+    pub beside: Vec<SigId>,
+}
+
+impl Gates {
+    /// The clock on the one-bit signal `s`.
+    pub(crate) fn net(&self, s: SigId) -> Option<Net> {
+        self.nets.get(&(s, 0)).copied()
+    }
 }
 
 /// A clock of the run: its net and the edges that a register may use.
@@ -136,51 +187,102 @@ fn or_is_a_gate(_rules: &Rules) -> bool {
     false
 }
 
+/// Whether the seeded fault that takes the bits of a concatenation from the wrong end is on.
+#[cfg(feature = "mutation-controls")]
+fn swaps_bits(rules: &Rules) -> bool {
+    rules.mutation() == Some(crate::rules::Mutation::ClockVectorSwapsBits)
+}
+
+#[cfg(not(feature = "mutation-controls"))]
+fn swaps_bits(_rules: &Rules) -> bool {
+    false
+}
+
+/// Whether the seeded fault that takes the inverse of a clock for the clock is on.
+#[cfg(feature = "mutation-controls")]
+fn drops_inversion(rules: &Rules) -> bool {
+    rules.mutation() == Some(crate::rules::Mutation::ClockInverterDropped)
+}
+
+#[cfg(not(feature = "mutation-controls"))]
+fn drops_inversion(_rules: &Rules) -> bool {
+    false
+}
+
+/// The table of reads: every use of a signal, sorted by signal, the bit and the reader. A part-select of
+/// one bit is a read of that bit; every other use is one of the whole signal ([`WHOLE`]).
+type Reads = Vec<(SigId, u32, Read)>;
+const WHOLE: u32 = u32::MAX;
+
+/// The uses of signal `s` that are entered for `bit`.
+fn entered(reads: &Reads, s: SigId, bit: u32) -> &[(SigId, u32, Read)] {
+    let lo = reads.partition_point(|r| (r.0, r.1) < (s, bit));
+    let hi = reads.partition_point(|r| (r.0, r.1) <= (s, bit));
+    &reads[lo..hi]
+}
+
+/// The uses that read bit `b` of signal `s`, in the order of the readers.
+fn reads_of(reads: &Reads, (s, b): At) -> Vec<Read> {
+    let all = entered(reads, s, b).iter().chain(entered(reads, s, WHOLE));
+    let mut all: Vec<Read> = all.map(|r| r.2).collect();
+    all.sort_unstable();
+    all
+}
+
 struct Tracer<'a> {
-    flat: &'a mut Flat,
-    reads: Vec<(SigId, Read)>,
+    flat: &'a Flat,
+    roots: &'a [Root],
+    rules: &'a Rules,
+    reads: Reads,
     latch_of_q: HashMap<SigId, usize>,
     gates: Gates,
-    canon: HashMap<SigId, SigId>,
-    queue: VecDeque<SigId>,
+    /// For each concatenation that was looked at the lowest bits of each operand.
+    offsets: BTreeMap<usize, BTreeMap<SigId, Vec<u32>>>,
+    /// Whether a node hands a clock on.
+    carries: Vec<bool>,
+    /// The gates whose clock rises at the edge that a gate before them does not decide.
+    late: Vec<(SigId, NetSrc)>,
+    queue: VecDeque<At>,
 }
 
 impl Tracer<'_> {
-    fn reads_of(&self, s: SigId) -> &[(SigId, Read)] {
-        let lo = self.reads.partition_point(|(k, _)| *k < s);
-        let hi = self.reads.partition_point(|(k, _)| *k <= s);
-        &self.reads[lo..hi]
+    fn add_root(&mut self, sig: SigId, root: usize) {
+        let net = Net {
+            base: sig,
+            inverted: false,
+            root,
+            falls: false,
+            gate: None,
+        };
+        if !self.gates.nets.contains_key(&(sig, 0)) {
+            self.gates.order.push((sig, NetSrc::Root));
+        }
+        self.add((sig, 0), net);
     }
 
-    fn add_root(&mut self, sig: SigId, root: usize) {
-        if !self.gates.nets.contains_key(&sig) {
-            self.gates.from.insert(sig, (root, false));
-            self.add(sig, NetSrc::Root);
+    fn add(&mut self, at: At, net: Net) {
+        if let std::collections::btree_map::Entry::Vacant(e) = self.gates.nets.entry(at) {
+            e.insert(net);
+            self.queue.push_back(at);
         }
     }
 
-    fn add(&mut self, sig: SigId, src: NetSrc) {
-        if self.gates.nets.contains_key(&sig) {
+    /// Adds the output `out` of a gate on `net`.
+    fn add_gate(&mut self, out: SigId, net: Net, src: NetSrc) {
+        if self.gates.nets.contains_key(&(out, 0)) {
             return;
         }
-        let from = match src {
-            NetSrc::Root => None,
-            NetSrc::Alias(s) => Some(self.gates.from[&s]),
-            NetSrc::Latch { src, .. } | NetSrc::Gate { src, .. } | NetSrc::Bare { src, .. } => {
-                Some((self.gates.from[&src].0, true))
-            }
-        };
-        if let Some(from) = from {
-            self.gates.from.insert(sig, from);
+        if !net.reads_enable_at(Edge::Pos) {
+            self.late.push((out, src));
         }
-        let canon = match src {
-            NetSrc::Alias(s) => self.canon[&s],
-            _ => sig,
+        self.gates.order.push((out, src));
+        let gated = Net {
+            base: out,
+            inverted: false,
+            gate: Some(net.edge(Edge::Pos)),
+            ..net
         };
-        self.canon.insert(sig, canon);
-        self.gates.nets.insert(sig, src);
-        self.gates.order.push(sig);
-        self.queue.push_back(sig);
+        self.add((out, 0), gated);
     }
 
     fn is_identity(&self, i: usize) -> bool {
@@ -195,46 +297,64 @@ impl Tracer<'_> {
             )
     }
 
-    fn drain(&mut self, rules: &Rules) {
-        while let Some(n) = self.queue.pop_front() {
-            let reads: Vec<(SigId, Read)> = self.reads_of(n).to_vec();
-            for (_, r) in reads {
-                match r {
-                    Read::Node(i) => {
-                        let i = i as usize;
-                        let node = &self.flat.module.nodes[i];
-                        if self.is_identity(i) {
-                            let out = node.out;
-                            self.gates.skip_node[i] = true;
-                            self.add(out, NetSrc::Alias(n));
-                        } else if latch_ignored(rules)
-                            && matches!(node.op, Op::And)
-                            && node.args.len() == 2
-                            && self.flat.width(node.out) == 1
-                        {
-                            let other = if node.args[0] == n {
-                                node.args[1]
-                            } else {
-                                node.args[0]
-                            };
-                            if !self.latch_of_q.contains_key(&other)
-                                && !self.gates.nets.contains_key(&other)
-                            {
-                                let out = node.out;
-                                self.gates.skip_node[i] = true;
-                                self.add(out, NetSrc::Bare { src: n, other });
-                            }
-                        }
+    /// The bits of the output of node `i` that are bit `b` of its operand `s`, or the inverse of it (`true`).
+    /// `None` for a node that is neither wiring nor an inverter.
+    ///
+    /// IEEE 1800-2023: the first operand of a concatenation is the leftmost part (11.4.12), a replication
+    /// repeats its operand (11.4.12.1), a part-select with constant bounds takes the bits between them
+    /// (11.5.1), an extension keeps the bits and repeats the sign bit or zeros above them (10.7), `~` inverts
+    /// each bit (11.4.8) and `!` of one bit is its inverse (11.4.7).
+    fn carried(&mut self, i: usize, (s, b): At) -> Option<Vec<(u32, bool)>> {
+        let flat = self.flat;
+        let n = &flat.module.nodes[i];
+        let w = flat.width(s);
+        let swaps = swaps_bits(self.rules);
+        let not = !drops_inversion(self.rules);
+        Some(match n.op {
+            Op::Concat => {
+                let offsets = self.offsets.entry(i).or_insert_with(|| {
+                    let mut of: BTreeMap<SigId, Vec<u32>> = BTreeMap::new();
+                    let mut lo = 0;
+                    let mut put = |a: &SigId| {
+                        of.entry(*a).or_default().push(lo);
+                        lo += flat.width(*a);
+                    };
+                    if swaps {
+                        n.args.iter().for_each(&mut put);
+                    } else {
+                        n.args.iter().rev().for_each(&mut put);
                     }
+                    of
+                });
+                let of = offsets.get(&s).map_or(&[][..], Vec::as_slice);
+                of.iter().map(|lo| (lo + b, false)).collect()
+            }
+            Op::Repl(times) => (0..times).map(|k| (k * w + b, false)).collect(),
+            Op::Slice { lo, width } => {
+                let at = b.checked_sub(lo).filter(|at| *at < width);
+                at.map(|at| (at, false)).into_iter().collect()
+            }
+            Op::Ext { signed, width } => {
+                let sign = if signed && b + 1 == w { w..width } else { 0..0 };
+                std::iter::once(b).chain(sign).map(|b| (b, false)).collect()
+            }
+            Op::Not => vec![(b, not)],
+            Op::LogNot if w == 1 => vec![(0, not)],
+            _ => return None,
+        })
+    }
+
+    fn drain(&mut self) {
+        while let Some(at) = self.queue.pop_front() {
+            let net = self.gates.nets[&at];
+            for r in reads_of(&self.reads, at) {
+                match r {
+                    Read::Node(i) => self.pass(i as usize, at, net),
                     Read::GateClk(g) => {
-                        let gclk = self.flat.module.clock_gates[g as usize].gclk;
-                        self.add(
-                            gclk,
-                            NetSrc::Gate {
-                                src: n,
-                                gate: g as usize,
-                            },
-                        );
+                        let gate = g as usize;
+                        let src = net.base;
+                        let gclk = self.flat.module.clock_gates[gate].gclk;
+                        self.add_gate(gclk, net, NetSrc::Gate { src, gate });
                     }
                     _ => {}
                 }
@@ -242,76 +362,76 @@ impl Tracer<'_> {
         }
     }
 
-    /// The inverse of a clock net that only clocks registers and enables latches is the net
-    /// itself on the other edge or level: a register on `not c` is the register on the other
-    /// edge of `c`, and a latch enabled by `not c` at a high level is the latch enabled by `c`
-    /// at a low level. The word IR writes a falling edge and a clock gate latch this way. The
-    /// `not` node is dropped. Returns whether anything changed.
-    fn normalise(&mut self) -> bool {
-        let mut work: Vec<(usize, SigId, Vec<Read>)> = Vec::new();
-        for &n in self.gates.nets.keys() {
-            for (_, r) in self.reads_of(n) {
-                let Read::Node(i) = *r else { continue };
-                let i = i as usize;
-                let node = &self.flat.module.nodes[i];
-                if self.gates.skip_node[i]
-                    || !matches!(node.op, Op::Not)
-                    || self.flat.width(node.out) != 1
-                {
-                    continue;
-                }
-                let users: Vec<Read> = self.reads_of(node.out).iter().map(|(_, r)| *r).collect();
-                if !users.is_empty()
-                    && users
-                        .iter()
-                        .all(|r| matches!(r, Read::RegClk(_) | Read::LatchEn(_)))
-                {
-                    work.push((i, n, users));
-                }
+    /// Takes the clock `net` at `at` through node `i`.
+    fn pass(&mut self, i: usize, at: At, net: Net) {
+        let n = &self.flat.module.nodes[i];
+        if let Some(bits) = self.carried(i, at) {
+            self.carries[i] = true;
+            for (b, inverse) in bits {
+                let net = Net {
+                    inverted: net.inverted != inverse,
+                    falls: net.falls != inverse,
+                    ..net
+                };
+                self.add((n.out, b), net);
+            }
+        } else if latch_ignored(self.rules)
+            && matches!(n.op, Op::And)
+            && n.args.len() == 2
+            && self.flat.width(n.out) == 1
+        {
+            let other = n.args[usize::from(n.args[0] == at.0)];
+            if !self.latch_of_q.contains_key(&other) && !self.gates.nets.contains_key(&(other, 0)) {
+                self.gates.skip_node[i] = true;
+                let src = net.base;
+                self.add_gate(n.out, net, NetSrc::Bare { src, other });
             }
         }
-        if work.is_empty() {
-            return false;
-        }
-        for (i, n, users) in work {
-            self.gates.skip_node[i] = true;
-            for r in users {
-                match r {
-                    Read::RegClk(k) => {
-                        let reg = &mut self.flat.module.regs[k as usize];
-                        reg.clk = n;
-                        reg.edge = flip(reg.edge);
-                    }
-                    Read::LatchEn(k) => {
-                        let l = &mut self.flat.module.latches[k as usize];
-                        l.en = n;
-                        l.en_level = match l.en_level {
-                            Level::High => Level::Low,
-                            Level::Low => Level::High,
-                        };
-                    }
-                    _ => {}
-                }
+    }
+
+    /// Finds the nodes that only hand clocks on, and the clocks that the other nodes read.
+    fn finish(&mut self) {
+        let nodes = &self.flat.module.nodes;
+        for (i, n) in nodes.iter().enumerate().filter(|(i, _)| self.carries[*i]) {
+            let is_clock = |b: u32| self.gates.nets.contains_key(&(n.out, b));
+            if (0..self.flat.width(n.out)).all(is_clock) {
+                self.gates.skip_node[i] = true;
             }
         }
-        self.reads = build_reads(self.flat);
-        true
+        let own = self.gates.order.iter().map(|o| o.0);
+        let skipped = nodes.iter().zip(&self.gates.skip_node).filter(|n| *n.1);
+        let without: BTreeSet<SigId> = own.chain(skipped.map(|(n, _)| n.out)).collect();
+        let mut beside: BTreeSet<SigId> = BTreeSet::new();
+        for (i, n) in nodes.iter().enumerate() {
+            if self.carries[i] && !self.gates.skip_node[i] {
+                beside.extend(n.args.iter().filter(|a| without.contains(a)));
+            }
+        }
+        self.gates.beside = beside.into_iter().collect();
     }
 
     /// Tries to recognise latch `l` as the latch of a standard gate. The output of the latch may
     /// pass identity copies (a one-bit concatenation, as the mapping of a variable writes) before
     /// the `and`; the copies are dropped with the gate.
-    fn try_latch(&mut self, l: usize, rules: &Rules) -> bool {
+    ///
+    /// The latch has to be transparent while the clock operand of the `and` is low, and the edge at which that
+    /// operand rises has to be one of the run.
+    fn try_latch(&mut self, l: usize) -> bool {
         let lt = &self.flat.module.latches[l];
-        let (q, en) = (lt.q, lt.en);
-        let Some(&c) = self.canon.get(&en) else {
+        let q = lt.q;
+        let Some(en) = self.gates.net(lt.en) else {
             return false;
+        };
+        // The clock operand is the enable of the latch or its inverse, and opens the latch while it is low.
+        let opens = |clk: Net| {
+            let inverse = clk.inverted != en.inverted;
+            clk.base == en.base && inverse == (lt.en_level == Level::High)
         };
         let mut readers: Vec<(SigId, Read)> = Vec::new();
         let mut copies: Vec<usize> = Vec::new();
         let mut work = vec![q];
         while let Some(s) = work.pop() {
-            for &(_, r) in self.reads_of(s) {
+            for r in reads_of(&self.reads, (s, 0)) {
                 match r {
                     Read::Node(i) if self.is_identity(i as usize) => {
                         copies.push(i as usize);
@@ -332,8 +452,8 @@ impl Tracer<'_> {
             let node = &self.flat.module.nodes[i as usize];
             // `&&` of two single bits is `&` of them, x included (IEEE 1800-2023 11.4.7, 11.4.8).
             let and = match node.op {
-                Op::And => true,
-                Op::LogOr if or_is_a_gate(rules) => true,
+                Op::And => self.flat.width(node.out) == 1,
+                Op::LogOr if or_is_a_gate(self.rules) => true,
                 Op::LogAnd => node.args.iter().all(|a| self.flat.width(*a) == 1),
                 _ => false,
             };
@@ -348,23 +468,21 @@ impl Tracer<'_> {
             } else {
                 return false;
             };
-            if other == from || self.canon.get(&other) != Some(&c) {
+            let Some(clk) = self.gates.net(other).filter(|c| other != from && opens(*c)) else {
+                return false;
+            };
+            if !self.roots[clk.root].has(clk.edge(Edge::Pos)) {
                 return false;
             }
-            ands.push((i as usize, other, node.out));
+            ands.push((i as usize, clk, node.out));
         }
         for i in copies {
             self.gates.skip_node[i] = true;
         }
-        for (i, other, out) in ands {
+        for (i, clk, out) in ands {
             self.gates.skip_node[i] = true;
-            self.add(
-                out,
-                NetSrc::Latch {
-                    src: other,
-                    latch: l,
-                },
-            );
+            let src = clk.base;
+            self.add_gate(out, clk, NetSrc::Latch { src, latch: l });
         }
         true
     }
@@ -372,51 +490,55 @@ impl Tracer<'_> {
 
 /// The table of reads: every use of a signal, sorted by signal. The operands of the merge nodes
 /// that stand for an asynchronous reset are not reads: the register reads its reset.
-fn build_reads(flat: &Flat) -> Vec<(SigId, Read)> {
+fn build_reads(flat: &Flat) -> Reads {
     let fm = &flat.module;
-    let mut reads: Vec<(SigId, Read)> = Vec::new();
+    let mut reads: Reads = Vec::new();
     for (i, n) in fm.nodes.iter().enumerate() {
         if flat.node_kind[i] != NodeKind::Plain {
             continue;
         }
+        let bit = match n.op {
+            Op::Slice { lo, width: 1 } => lo,
+            _ => WHOLE,
+        };
         for a in &n.args {
-            reads.push((*a, Read::Node(u(i))));
+            reads.push((*a, bit, Read::Node(u(i))));
         }
         if let Op::Tristate { en, d } = n.op {
-            reads.push((en, Read::Tri(u(i))));
-            reads.push((d, Read::Tri(u(i))));
+            reads.push((en, WHOLE, Read::Tri(u(i))));
+            reads.push((d, WHOLE, Read::Tri(u(i))));
         }
     }
     for (i, r) in fm.regs.iter().enumerate() {
-        reads.push((r.clk, Read::RegClk(u(i))));
-        reads.push((r.d, Read::RegData(u(i), 0)));
+        reads.push((r.clk, WHOLE, Read::RegClk(u(i))));
+        reads.push((r.d, WHOLE, Read::RegData(u(i), 0)));
         if let Some(e) = r.en {
-            reads.push((e, Read::RegData(u(i), 1)));
+            reads.push((e, WHOLE, Read::RegData(u(i), 1)));
         }
         if let Some((s, _)) = &r.sync_rst {
-            reads.push((*s, Read::RegData(u(i), 2)));
+            reads.push((*s, WHOLE, Read::RegData(u(i), 2)));
         }
         if let Some((s, _, _)) = &r.async_rst {
-            reads.push((*s, Read::RegData(u(i), 3)));
+            reads.push((*s, WHOLE, Read::RegData(u(i), 3)));
         }
     }
     for (i, l) in fm.latches.iter().enumerate() {
-        reads.push((l.en, Read::LatchEn(u(i))));
-        reads.push((l.d, Read::LatchD(u(i))));
+        reads.push((l.en, WHOLE, Read::LatchEn(u(i))));
+        reads.push((l.d, WHOLE, Read::LatchD(u(i))));
     }
     for (i, g) in fm.clock_gates.iter().enumerate() {
-        reads.push((g.clk, Read::GateClk(u(i))));
-        reads.push((g.en, Read::GateData(u(i), 0)));
-        reads.push((g.te, Read::GateData(u(i), 1)));
+        reads.push((g.clk, WHOLE, Read::GateClk(u(i))));
+        reads.push((g.en, WHOLE, Read::GateData(u(i), 0)));
+        reads.push((g.te, WHOLE, Read::GateData(u(i), 1)));
     }
     for (i, c) in flat.cell_in.iter().enumerate() {
-        reads.push((c.3, Read::Cell(u(i))));
+        reads.push((c.3, WHOLE, Read::Cell(u(i))));
     }
     for (i, c) in flat.cell_clock.iter().enumerate() {
-        reads.push((c.3, Read::CellClock(u(i))));
+        reads.push((c.3, WHOLE, Read::CellClock(u(i))));
     }
     for (i, o) in flat.outputs.iter().enumerate() {
-        reads.push((o.1, Read::Out(u(i))));
+        reads.push((o.1, WHOLE, Read::Out(u(i))));
     }
     reads.sort_unstable();
     reads.dedup();
@@ -430,31 +552,23 @@ fn flip(e: Edge) -> Edge {
     }
 }
 
-/// The input port of the top that `s` comes from through identity copies and clock gates.
+/// The input port of the top that the one-bit signal `s` comes from through wiring, inverters and clock gates.
 fn port_behind<'a>(
     flat: &'a Flat,
     driver: &HashMap<SigId, usize>,
     mut s: SigId,
 ) -> Option<&'a str> {
     let fm = &flat.module;
+    let mut b = 0;
     // A chain is no longer than the design, and a cycle ends here too.
     for _ in 0..=fm.sigs.len() {
         if let Some((name, _)) = flat.inputs.iter().find(|i| i.1 == s) {
             return Some(name);
         }
-        s = if let Some(g) = fm.clock_gates.iter().find(|g| g.gclk == s) {
-            g.clk
+        (s, b) = if let Some(g) = fm.clock_gates.iter().find(|g| g.gclk == s) {
+            (g.clk, 0)
         } else {
-            let n = &fm.nodes[*driver.get(&s)?];
-            let copies = match n.op {
-                Op::Concat | Op::Repl(1) | Op::Ext { width: 1, .. } | Op::Not => n.args.len() == 1,
-                Op::Slice { lo: 0, width: 1 } => flat.width(n.args[0]) == 1,
-                _ => false,
-            };
-            if !copies {
-                return None;
-            }
-            n.args[0]
+            wire_source(fm, *driver.get(&s)?, b)?
         };
     }
     None
@@ -462,63 +576,47 @@ fn port_behind<'a>(
 
 /// Traces the clock nets from `roots` and reports every violation of the clock rules.
 pub(crate) fn trace(
-    flat: &mut Flat,
+    flat: &Flat,
     model: &Model,
     roots: &[Root],
     rules: &Rules,
 ) -> Result<Gates, Vec<Diagnostic>> {
-    let reads = build_reads(flat);
-
-    let latch_of_q: HashMap<SigId, usize> = flat
-        .module
-        .latches
-        .iter()
-        .enumerate()
-        .map(|(i, l)| (l.q, i))
-        .collect();
-    let node_count = flat.module.nodes.len();
+    let fm = &flat.module;
+    let node_count = fm.nodes.len();
     let mut t = Tracer {
         flat,
-        reads,
-        latch_of_q,
+        roots,
+        rules,
+        reads: build_reads(flat),
+        latch_of_q: fm.latches.iter().zip(0..).map(|(l, i)| (l.q, i)).collect(),
         gates: Gates {
-            nets: BTreeMap::new(),
-            order: Vec::new(),
             skip_node: vec![false; node_count],
-            from: BTreeMap::new(),
+            ..Gates::default()
         },
-        canon: HashMap::new(),
+        offsets: BTreeMap::new(),
+        carries: vec![false; node_count],
+        late: Vec::new(),
         queue: VecDeque::new(),
     };
     for (r, k) in roots.iter().zip(0..) {
         t.add_root(r.sig, k);
     }
-    t.drain(rules);
+    t.drain();
     let mut recognised: HashSet<usize> = HashSet::new();
     loop {
-        let mut progress = t.normalise();
-        t.drain(rules);
-        let latches = t.flat.module.latches.clone();
-        for (l, lt) in latches.iter().enumerate() {
-            let rises = |f: &(usize, bool)| roots[f.0].pos;
-            if recognised.contains(&l)
-                || lt.en_level != Level::Low
-                || !t.gates.from.get(&lt.en).is_some_and(rises)
-            {
-                continue;
-            }
-            if t.try_latch(l, rules) {
+        let mut progress = false;
+        for l in 0..fm.latches.len() {
+            if !recognised.contains(&l) && t.try_latch(l) {
                 recognised.insert(l);
                 progress = true;
             }
         }
-        t.drain(rules);
+        t.drain();
         if !progress {
             break;
         }
     }
-    let flat: &Flat = t.flat;
-    let fm = &flat.module;
+    t.finish();
 
     let mut diags = Vec::new();
     // Latches that are not the latch of a standard gate.
@@ -527,14 +625,28 @@ pub(crate) fn trace(
             diags.push(Diagnostic::new(
                 EQV0314,
                 format!(
-                    "{} is not in the standard clock gate form (transparent while the clock \
-                     is low, positive edge, output read only by an `and` with that clock); it \
-                     is a latch of module `{}`",
+                    "{} is not in the standard clock gate form (transparent while its clock \
+                     is low, which rises at an edge of the run, output read only by an `and` with \
+                     that clock); it is a latch of module `{}`",
                     flat.latch_label(l),
                     model.modules[flat.path_mod[flat.latch_org[l].path as usize].index()].name
                 ),
             ));
         }
+    }
+    for (out, src) in &t.late {
+        let what = match *src {
+            NetSrc::Latch { latch, .. } => flat.latch_label(latch),
+            NetSrc::Gate { gate, .. } => flat.gate_label(gate),
+            NetSrc::Root | NetSrc::Bare { .. } => "a gate".to_owned(),
+        };
+        diags.push(Diagnostic::new(
+            EQV0368,
+            format!(
+                "{what} gates a clock (sig {}) that rises when another gated clock falls",
+                out.0
+            ),
+        ));
     }
 
     // The signals that feed a clock input, and the signals derived from a clock net by logic.
@@ -564,26 +676,34 @@ pub(crate) fn trace(
             work.extend(fm.nodes[i].args.iter().copied());
         }
     }
+    // Wiring hands the bits of a clock on as clocks, and its other bits come from none.
+    let clocks: BTreeSet<SigId> = t.gates.nets.keys().map(|at| at.0).collect();
+    // A part-select that hands no clock on takes other bits.
+    let hands_on = |i: usize| {
+        let is_select = matches!(fm.nodes[i].op, Op::Slice { .. });
+        is_select || t.gates.skip_node[i] || t.carries[i]
+    };
     let mut derived: HashSet<SigId> = HashSet::new();
-    let mut work: Vec<SigId> = t.gates.nets.keys().copied().collect();
+    let mut work: Vec<SigId> = clocks.iter().copied().collect();
     while let Some(s) = work.pop() {
-        for (_, r) in t.reads_of(s).to_vec() {
-            if let Read::Node(i) = r {
+        let lo = t.reads.partition_point(|r| r.0 < s);
+        for r in t.reads[lo..].iter().take_while(|r| r.0 == s) {
+            if let Read::Node(i) = r.2 {
                 let n = &fm.nodes[i as usize];
-                if !t.gates.skip_node[i as usize] && derived.insert(n.out) {
+                if !(clocks.contains(&s) && hands_on(i as usize)) && derived.insert(n.out) {
                     work.push(n.out);
                 }
             }
         }
     }
 
-    let nets: Vec<SigId> = t.gates.nets.keys().copied().collect();
-    for n in nets {
-        for (_, r) in t.reads_of(n).to_vec() {
-            let what = match r {
+    // A part-select of one bit is wiring, so what is left reads the whole signal.
+    for n in clocks {
+        for r in entered(&t.reads, n, WHOLE) {
+            let what = match r.2 {
                 Read::Node(i) => {
                     let i = i as usize;
-                    if t.gates.skip_node[i] {
+                    if hands_on(i) {
                         continue;
                     }
                     if feeds.contains(&fm.nodes[i].out) {
@@ -591,7 +711,7 @@ pub(crate) fn trace(
                             EQV0318,
                             format!(
                                 "{} reads the clock net (sig {}) and its result reaches a \
-                                 clock input; only identity copies and standard clock gates \
+                                 clock input; only wiring, inverters and standard clock gates \
                                  may carry a clock",
                                 flat.node_label(i),
                                 n.0
@@ -604,26 +724,26 @@ pub(crate) fn trace(
                 Read::Tri(i) => flat.node_label(i as usize),
                 Read::RegClk(i) => {
                     let r = &fm.regs[i as usize];
-                    let (root, gated) = t.gates.from[&n];
-                    if !roots[root].has(r.edge) {
+                    // A signal that clocks a register has one bit.
+                    let Some(net) = t.gates.net(n) else { continue };
+                    let edge = net.edge(r.edge);
+                    if !roots[net.root].has(edge) {
                         diags.push(Diagnostic::new(
                             EQV0317,
                             format!(
-                                "{} is clocked on the {:?} edge, but the run uses the {:?} edge",
+                                "{} is clocked on the {edge:?} edge, but the run uses the {:?} edge",
                                 flat.reg_label(i as usize),
-                                r.edge,
-                                flip(r.edge)
+                                flip(edge)
                             ),
                         ));
-                    } else if gated && r.edge == Edge::Neg {
-                        diags.push(Diagnostic::new(
-                            EQV0364,
-                            format!(
-                                "{} is clocked on the falling edge of a gated clock (sig {})",
-                                flat.reg_label(i as usize),
-                                n.0
-                            ),
-                        ));
+                    } else if !net.reads_enable_at(r.edge) {
+                        let edge = match r.edge {
+                            Edge::Neg => "falling edge of a gated clock",
+                            Edge::Pos => "rising edge of the inverse of a gated clock",
+                        };
+                        let label = flat.reg_label(i as usize);
+                        let text = format!("{label} is clocked on the {edge} (sig {})", net.base.0);
+                        diags.push(Diagnostic::new(EQV0364, text));
                     }
                     continue;
                 }
@@ -634,6 +754,26 @@ pub(crate) fn trace(
                 }
                 // A latch that is not a gate latch is reported as EQV0314.
                 Read::LatchEn(_) | Read::GateClk(_) => continue,
+                Read::Out(i) => format!("output port `{}`", flat.outputs[i as usize].0),
+                Read::CellClock(i) => {
+                    let what = match t.gates.net(n) {
+                        Some(net) if net.gate.is_some() => "a gated clock",
+                        Some(net) if net.falls => "an inverted clock",
+                        _ => continue,
+                    };
+                    let (path, inst, port, _) = &flat.cell_clock[i as usize];
+                    diags.push(Diagnostic::new(
+                        EQV0348,
+                        format!(
+                            "the clock pin `{port}` of library cell instance `{}{}` is on \
+                             {what} (sig {}); it needs the clock of the run itself",
+                            flat.paths[*path as usize],
+                            inst.as_flat(),
+                            n.0
+                        ),
+                    ));
+                    continue;
+                }
                 Read::LatchD(i) => format!("the data of {}", flat.latch_label(i as usize)),
                 Read::Cell(i) => {
                     let (path, inst, port, _) = &flat.cell_in[i as usize];
@@ -643,33 +783,11 @@ pub(crate) fn trace(
                         inst.as_flat()
                     )
                 }
-                Read::CellClock(i) => {
-                    let mut at = n;
-                    while let Some(NetSrc::Alias(src)) = t.gates.nets.get(&at) {
-                        at = *src;
-                    }
-                    if matches!(t.gates.nets.get(&at), Some(NetSrc::Root)) {
-                        continue;
-                    }
-                    let (path, inst, port, _) = &flat.cell_clock[i as usize];
-                    diags.push(Diagnostic::new(
-                        EQV0348,
-                        format!(
-                            "the clock pin `{port}` of library cell instance `{}{}` is on \
-                             a gated clock (sig {}); it needs the clock of the run itself",
-                            flat.paths[*path as usize],
-                            inst.as_flat(),
-                            n.0
-                        ),
-                    ));
-                    continue;
-                }
                 Read::GateData(i, k) => format!(
                     "the {} of {}",
                     if k == 0 { "enable" } else { "test enable" },
                     flat.gate_label(i as usize)
                 ),
-                Read::Out(i) => format!("output port `{}`", flat.outputs[i as usize].0),
             };
             diags.push(Diagnostic::new(
                 EQV0316,
@@ -678,7 +796,7 @@ pub(crate) fn trace(
         }
     }
     // Registers and gates on something that is not a clock net of this run.
-    let unknown = |s: &SigId| !t.gates.nets.contains_key(s) && !derived.contains(s);
+    let unknown = |s: &SigId| t.gates.net(*s).is_none() && !derived.contains(s);
     let regs = fm.regs.iter().enumerate().map(|(i, r)| (r.clk, i, true));
     let gates = fm.clock_gates.iter().enumerate();
     let gates = gates.map(|(i, g)| (g.clk, i, false));
@@ -711,8 +829,9 @@ pub(crate) fn trace(
         }
         diags.push(Diagnostic::new(EQV0317, text));
     }
+    let is_clock = |s: SigId| t.gates.net(s).is_some() && flat.width(s) == 1;
     for (path, inst, port, sig) in &flat.cell_clock {
-        if !t.gates.nets.contains_key(sig) && !derived.contains(sig) {
+        if !is_clock(*sig) && !derived.contains(sig) {
             diags.push(Diagnostic::new(
                 EQV0344,
                 format!(
@@ -722,6 +841,16 @@ pub(crate) fn trace(
                 ),
             ));
         }
+    }
+    // Whatever the messages say, nothing on a net that is no clock is lost.
+    let on = { fm.regs.iter().map(|r| r.clk) }.chain(fm.clock_gates.iter().map(|g| g.clk));
+    let mut on = on.chain(flat.cell_clock.iter().map(|c| c.3));
+    if let Some(s) = on.find(|s| diags.is_empty() && !is_clock(*s)) {
+        let text = format!(
+            "a clock input is on sig {}, which is no clock of the run",
+            s.0
+        );
+        diags.push(Diagnostic::new(EQV0318, text));
     }
     if diags.is_empty() {
         Ok(t.gates)

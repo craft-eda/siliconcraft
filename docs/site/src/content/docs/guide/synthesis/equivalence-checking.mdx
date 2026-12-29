@@ -126,7 +126,7 @@ The result holds for every order of the clock edges. The check uses no frequency
 
 For a difference, `equiv/cex/b<i>.clocks` in `-out_dir` lists the clock edges of each step, and the waveform `b<i>.vcd` beside it shows them.
 
-A clock that logic makes, such as a divider or a clock multiplexer, is refused with `EQV0318`. How the proof works is on [Several clocks](/design/equivalence-check/cones/#several-clocks).
+Clocks can go through buffers, inverters, clock gates and vectors. A clock that logic makes, such as a divider or a clock multiplexer, is refused with `EQV0318`. How the proof works is on [Several clocks](/design/equivalence-check/cones/#several-clocks).
 </GuideSection>
 
 ## Proofs and certificates

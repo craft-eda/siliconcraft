@@ -2,7 +2,7 @@
 //!
 //! Every `Mutation` variant is in exactly one of two lists. A model-level mutation is a seeded
 //! fault of the blasters or the sequential encoder: this file runs every `check_*` function of
-//! the shared rule files (`rules/{logic,arith,seq,fuse,rails}.rs`, the same functions that the named tests
+//! the shared rule files (`rules/{logic,arith,seq,fuse,rails,clock_nets}.rs`, the same functions that the named tests
 //! call with `Rules::exact()`) with `Rules::mutated(m)` and requires that at least one fails,
 //! and that the check named in the table is among the ones that fail. A mapping-level mutation
 //! is a fault of the RTL mapping; this crate has no test that catches it, and `MAPPING_LEVEL`
@@ -23,7 +23,7 @@ compile_error!("tests/it/mutations.rs needs the feature mutation-controls");
 
 use crate::rules;
 
-use rules::{arith, fuse, logic, loops, rails, seq, step};
+use rules::{arith, clock_nets, fuse, logic, loops, rails, seq, step};
 use sc_equiv_model::rules::{Mutation, Rules};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -462,7 +462,17 @@ fn all_checks() -> Vec<Check> {
             loops::check_a_model_without_a_loop_has_one_value,
         ),
     ];
-    [logic, seq, arith, fuse, rails, loops].concat()
+    let clocks: &[Check] = &[
+        (
+            "clock_nets::check_a_vector_carries_its_clocks",
+            clock_nets::check_a_vector_carries_its_clocks,
+        ),
+        (
+            "clock_nets::check_inverters_and_gates_follow_the_waves",
+            clock_nets::check_inverters_and_gates_follow_the_waves,
+        ),
+    ];
+    [logic, seq, arith, fuse, rails, loops, clocks].concat()
 }
 
 /// Where a mutation is checked.
@@ -491,6 +501,8 @@ fn place(m: Mutation) -> Place {
         | Mutation::UnresetGoldStartsX
         | Mutation::ClockGateLatchIgnored
         | Mutation::ClockGateTakesOr
+        | Mutation::ClockVectorSwapsBits
+        | Mutation::ClockInverterDropped
         | Mutation::ResetXMakesAllX
         | Mutation::TwoStateKeepsX
         | Mutation::TwoStateReadsValueRail
@@ -547,6 +559,14 @@ fn place(m: Mutation) -> Place {
 /// Model-level mutations, each with the check that must fail under it (one of possibly several
 /// that fail).
 const MODEL_LEVEL: &[(Mutation, &str)] = &[
+    (
+        Mutation::ClockVectorSwapsBits,
+        "clock_nets::check_a_vector_carries_its_clocks",
+    ),
+    (
+        Mutation::ClockInverterDropped,
+        "clock_nets::check_inverters_and_gates_follow_the_waves",
+    ),
     (Mutation::ClockGateTakesOr, "seq::check_gate_by_logical_and"),
     (
         Mutation::LoopIgnoresControl,
@@ -823,6 +843,8 @@ model_mutation_tests! {
     model_mutation_async_reset_on_x_ignored_is_caught => Mutation::AsyncResetOnXIgnored,
     model_mutation_unreset_gold_starts_zero_is_caught => Mutation::UnresetGoldStartsZero,
     model_mutation_unreset_gold_starts_x_is_caught => Mutation::UnresetGoldStartsX,
+    model_mutation_clock_vector_swaps_bits_is_caught => Mutation::ClockVectorSwapsBits,
+    model_mutation_clock_inverter_dropped_is_caught => Mutation::ClockInverterDropped,
     model_mutation_clock_gate_takes_or_is_caught => Mutation::ClockGateTakesOr,
     model_mutation_clock_gate_latch_ignored_is_caught => Mutation::ClockGateLatchIgnored,
     model_mutation_reset_x_makes_all_x_is_caught => Mutation::ResetXMakesAllX,
@@ -923,7 +945,7 @@ fn every_mutation_is_in_exactly_one_list() {
         .map(|(m, _)| format!("{m:?}"))
         .collect();
     let declared = declared_variants();
-    assert_eq!(declared.len(), 65, "the variants read: {declared:?}");
+    assert_eq!(declared.len(), 67, "the variants read: {declared:?}");
     for v in &declared {
         let n = model.iter().chain(&mapping).filter(|x| *x == v).count();
         assert_eq!(n, 1, "{v} is in {n} lists");
@@ -963,6 +985,7 @@ fn every_rule_check_is_run() {
         ("arith", include_str!("rules/arith.rs")),
         ("fuse", include_str!("rules/fuse.rs")),
         ("rails", include_str!("rules/rails.rs")),
+        ("clock_nets", include_str!("rules/clock_nets.rs")),
     ] {
         for line in src.lines() {
             let t = line.trim_start();
