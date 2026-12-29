@@ -309,7 +309,7 @@ module cva6_noprobe (
       .clic_irq_valid_i,
       .clic_irq_id_i,
       .clic_irq_level_i,
-      .clic_irq_priv_i,
+      .clic_irq_priv_i (riscv::priv_lvl_t'(clic_irq_priv_i)),
       .clic_irq_v_i,
       .clic_irq_vsid_i,
       .clic_irq_shv_i,
