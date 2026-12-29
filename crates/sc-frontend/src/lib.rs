@@ -43,6 +43,7 @@ pub mod ghdl;
 pub mod knobs;
 pub mod lower;
 pub mod mixed;
+pub mod pads;
 pub mod rtl;
 pub mod sandbox;
 pub mod slang;

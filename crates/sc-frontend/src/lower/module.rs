@@ -26,11 +26,12 @@ use super::{Cx, LowerOptions, file_path, location};
 use super::{array, tristate};
 use crate::cells::{BlackBox, BlackBoxes, CellModule, CellPort, Cells, Dir, Standing, no_body};
 use crate::codes::{
-    INDEX_FORWARD, RTL0216, RTL0227, RTL0229, RTL0231, RTL0232, RTL0253, RTL0254, RTL0259, RTL0274,
-    RTL0279, WIDTH_RULE,
+    INDEX_FORWARD, RTL0216, RTL0227, RTL0229, RTL0231, RTL0232, RTL0253, RTL0254, RTL0259,
+    WIDTH_RULE,
 };
 use crate::exchange::model::{Exchange, Inst, Module, PortDir, Span, Type};
 use crate::fold::Fold;
+use crate::pads;
 
 /// One port of a callee, as an instance sees it.
 #[derive(Clone, Debug)]
@@ -443,14 +444,8 @@ impl Run<'_, '_> {
         for p in &md.ports {
             if let Some(dir) = pads.ports.get(&p.var) {
                 self.diags.push(
-                    Diagnostic::new(
-                        RTL0279,
-                        format!(
-                            "port `{}` of module `{}` is declared {dir} and is on a pad wire (an `inout` pin); it is lowered as an `inout` port",
-                            p.name, md.def
-                        ),
-                    )
-                    .at(location(ex, &md.vars[p.var as usize].span)),
+                    pads::lowered_as_inout(&p.name, &md.def, dir)
+                        .at(location(ex, &md.vars[p.var as usize].span)),
                 );
             }
         }
@@ -459,20 +454,9 @@ impl Run<'_, '_> {
         for (p, l) in md.ports.iter().zip(&leaves) {
             let v = &md.vars[p.var as usize];
             if p.dir == PortDir::InOut && l.len() != 1 {
-                let declared_dir = pads
-                    .ports
-                    .get(&p.var)
-                    .map_or(String::new(), |d| format!(" (declared {d}, on a pad wire)"));
+                let declared = pads.ports.get(&p.var).copied();
                 errs.push(
-                    Diagnostic::new(
-                        RTL0274,
-                        format!(
-                            "the inout port `{}`{declared_dir} has {} leaves; an inout port is one packed vector",
-                            p.name,
-                            l.len()
-                        ),
-                    )
-                    .at(location(ex, &v.span)),
+                    pads::unpacked_port(&p.name, declared, l.len()).at(location(ex, &v.span)),
                 );
             }
             callee_ports.push(CPort {
