@@ -302,6 +302,23 @@ impl Reader {
         Ok(bytes)
     }
 
+    /// Lets the resident pages of `section` go, once its values are copied out. Reading it
+    /// again still works and gives the same bytes; its chunks stay verified, since the file
+    /// cannot change under the reader. A section that does not exist is ignored.
+    pub(super) fn release(&self, section: &str) {
+        let Ok((_, s)) = self.find(section) else {
+            return;
+        };
+        let end = s
+            .rows
+            .checked_mul(s.kind.size() as u64)
+            .and_then(|n| n.checked_add(s.offset));
+        if let (Ok(start), Some(Ok(end))) = (index(s.offset), end.map(index)) {
+            // The pages only stay resident when the kernel refuses: nothing else changes.
+            let _ = self.map.release(start..end);
+        }
+    }
+
     /// Chunk `i` of `section` as values of type `T`, verified.
     pub(super) fn chunk_as<T: Pod>(&self, section: &str, i: u32) -> Result<&[T], CheckpointError> {
         let (_, s) = self.find(section)?;
@@ -576,6 +593,30 @@ mod tests {
         assert_eq!(
             read(&path, tmp.path(), &SectionRegistry::core()).err(),
             Some(want)
+        );
+    }
+
+    #[test]
+    fn a_released_section_reads_the_same_and_stays_verified() {
+        let db = big_db(70_000, &["top"]);
+        let tmp = dir();
+        let path = tmp.path().join("a.sccp");
+        let _ = write(&db, hash(), "t", FactSet::new(), &path).unwrap();
+        let r = Reader::open_copy(&path, tmp.path()).unwrap();
+        let before: Vec<Vec<u8>> = (0..2)
+            .map(|i| r.chunk("insts.x", i).unwrap().to_vec())
+            .collect();
+        assert_eq!(r.verified_chunks(), 2);
+        r.release("insts.x");
+        r.release("no.such.section");
+        for (i, want) in (0..2).zip(&before) {
+            assert_eq!(r.chunk("insts.x", i).unwrap(), want.as_slice());
+        }
+        assert_eq!(r.verified_chunks(), 2);
+        let loaded = Db::from_checkpoint(&r, &SectionRegistry::core()).unwrap();
+        assert_eq!(
+            loaded.snapshot().design.insts.len(),
+            db.snapshot().design.insts.len()
         );
     }
 

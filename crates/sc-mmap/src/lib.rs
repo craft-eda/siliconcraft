@@ -240,6 +240,42 @@ impl Mapped {
     pub fn is_empty(&self) -> bool {
         self.map.is_none()
     }
+
+    /// Lets the kernel take back the resident pages of the bytes `range` (clamped to the
+    /// file), for a reader that has copied out what it needs from them. The bytes stay
+    /// readable: the next read loads them from the file again, and they are the same, since
+    /// nothing can change the file under the mapping (see the crate docs). The pages at the
+    /// edges of `range` may be taken back with it.
+    ///
+    /// # Errors
+    /// The failure of `madvise`; the mapping is as it was then.
+    pub fn release(&self, range: std::ops::Range<usize>) -> io::Result<()> {
+        let Some(map) = &self.map else {
+            return Ok(());
+        };
+        let end = range.end.min(map.len());
+        if range.start >= end {
+            return Ok(());
+        }
+        release(map, range.start, end - range.start)
+    }
+}
+
+/// Drops the resident pages of `len` bytes at `offset` of `map`.
+#[cfg(unix)]
+#[expect(unsafe_code, reason = "the one audited memory map; see the crate docs")]
+fn release(map: &Mmap, offset: usize, len: usize) -> io::Result<()> {
+    // SAFETY: `map` is a shared, read-only mapping of a file that nothing can change while it
+    // is mapped (the same argument as in `map`). Its pages are clean copies of the file, so
+    // `MADV_DONTNEED` discards no data: a later access reads the same bytes from the file
+    // again, and slices that borrow the mapping keep their contents.
+    unsafe { map.unchecked_advise_range(memmap2::UncheckedAdvice::DontNeed, offset, len) }
+}
+
+/// Keeps the pages: no such advice here.
+#[cfg(not(unix))]
+fn release(_map: &Mmap, _offset: usize, _len: usize) -> io::Result<()> {
+    Ok(())
 }
 
 /// What to map.
@@ -315,6 +351,28 @@ mod tests {
         std::fs::rename(&other, owned.path()).unwrap();
         let m = Mapped::owned(&owned).unwrap();
         assert_eq!(m.bytes(), b"original");
+    }
+
+    #[test]
+    fn released_bytes_read_the_same() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        std::fs::write(&src, pattern()).unwrap();
+        let m = Mapped::copy_of(&src, dir.path()).unwrap();
+        let held = m.bytes();
+        assert_eq!(held, pattern().as_slice());
+        // Inside, from an offset that is not on a page boundary, past the end and empty.
+        m.release(5000..300_000).unwrap();
+        m.release(0..usize::MAX).unwrap();
+        m.release(9..9).unwrap();
+        m.release(usize::MAX - 1..usize::MAX).unwrap();
+        assert_eq!(held, pattern().as_slice());
+        let owned = write_owned(&dir.path().join("a.ck"), &pattern());
+        let o = Mapped::owned(&owned).unwrap();
+        o.release(0..o.len()).unwrap();
+        assert_eq!(o.bytes(), pattern().as_slice());
+        let empty = write_owned(&dir.path().join("e.ck"), b"");
+        Mapped::owned(&empty).unwrap().release(0..10).unwrap();
     }
 
     #[test]

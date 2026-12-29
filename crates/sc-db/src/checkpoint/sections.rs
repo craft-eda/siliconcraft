@@ -2044,6 +2044,7 @@ pub(crate) fn load<P: Pod, T: Clone>(
         }
         chunks.push(out);
     }
+    r.release(section);
     Column::from_chunks(chunks).map_err(|_| bad(section, "has chunks of the wrong length"))
 }
 
@@ -2094,6 +2095,8 @@ pub(crate) fn load_strings(
     for i in 0..count {
         text.extend_from_slice(r.chunk(bytes_name, i)?);
     }
+    r.release(offsets_name);
+    r.release(bytes_name);
     if offsets.first() != Some(&0) {
         return Err(bad(offsets_name, "does not start at 0"));
     }
