@@ -30,6 +30,7 @@ use crate::exchange::model::{
     Timing, UnaryOp, VarKind,
 };
 
+mod case_cover;
 mod case_merge;
 mod loop_writes;
 mod reset;

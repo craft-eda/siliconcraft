@@ -705,12 +705,36 @@ pub(crate) fn static_range_hit(
     )))
 }
 
+/// The operand of selector `sel` below its extensions, and the extensions from the operand
+/// outwards, each as the type of its operand and the type of its result. An item that is wider
+/// than the selector extends it (IEEE 1800-2023 12.5, 11.6.1), so the selector has no more
+/// values than that operand. A conversion that narrows ends the walk.
+///
+/// # Errors
+/// A diagnostic when the exchange is malformed.
+fn extended_from(cx: &Cx<'_>, sel: u32) -> R<(u32, Vec<(Ty, Ty)>)> {
+    let mut cur = sel;
+    let mut steps = Vec::new();
+    while let Expr::Conv { a, .. } = node(cx, cur)? {
+        let (from, to) = (ty_of(cx, *a)?, ty_of(cx, cur)?);
+        if from.width > to.width {
+            break;
+        }
+        steps.push((from, to));
+        cur = *a;
+    }
+    steps.reverse();
+    Ok((cur, steps))
+}
+
 /// Whether the items `matches` and the ranges `ranges` match every two-state value of the
 /// selector `sel`, so that the selector, which the lowering keeps two-state, always matches an
-/// item (IEEE 1800-2023 12.5).
-/// `false` when an item is not a constant, or when the selector is wider than 16 bits or the
-/// values times the items are above 2^22, which bounds the work. A range with a bound that has
-/// x or z bits matches nothing.
+/// item (IEEE 1800-2023 12.5). The values are those of the operand that `sel` extends
+/// ([`extended_from`]), each extended as `sel` does.
+///
+/// `false` when an item is not a constant, when that operand is wider than 16 bits or is
+/// extended to more than 128 bits, or when the values times the items are above 2^22, which
+/// bounds the work. A range with a bound that has x or z bits matches nothing.
 ///
 /// # Errors
 /// A diagnostic when the exchange is malformed.
@@ -720,9 +744,10 @@ pub(crate) fn covers_all(
     sel: u32,
     (matches, ranges): (&[u32], &[InsideItem]),
 ) -> R<bool> {
-    let t = ty_of(cx, sel)?;
+    let (base, steps) = extended_from(cx, sel)?;
+    let t = ty_of(cx, base)?;
     let count = matches.len() + ranges.len();
-    if t.width > COVER_WIDTH || count == 0 {
+    if t.width > COVER_WIDTH || steps.iter().any(|(_, to)| to.width > WIDE) || count == 0 {
         return Ok(false);
     }
     let values = 1u64 << t.width;
@@ -753,18 +778,15 @@ pub(crate) fn covers_all(
         spans.push((b[0], b[1]));
     }
     for v in 0..values {
-        let s = CVal {
-            width: t.width,
-            signed: t.signed,
-            v: vec![u32::try_from(v).unwrap_or(0)],
-            x: vec![0],
-            z: vec![0],
-        };
-        let k = KConst {
+        let base = KConst {
             width: t.width,
             signed: t.signed,
             bits: u128::from(v),
         };
+        let k = steps.iter().fold(base, |k, (from, to)| {
+            resized(&k, to.width, from.signed, to.signed)
+        });
+        let s = cval_of(&k);
         let hit = items.iter().any(|c| match_const(kind, &s, c))
             || spans
                 .iter()
