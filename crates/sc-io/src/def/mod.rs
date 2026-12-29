@@ -15,7 +15,7 @@ pub mod write;
 pub(crate) use sc_def::read;
 pub(crate) use sc_def::{Version, constructs, model};
 
-pub use load::{DefSummary, LoadOptions, Mode, load};
+pub use load::{DefSummary, LoadOptions, Mode, NetSource, load, load_streamed};
 pub use use_record::{DEF_USE, DefUse, UseClass};
 pub use write::{
     RingNet, SpecialViaForm, SupplyNet, SupplyUse, WRITTEN, WriteOptions, Written, write,
