@@ -487,8 +487,13 @@ impl Reader<'_> {
             toks.clear();
             let piece = match end {
                 End::Semi => break,
-                End::Plus(_) => Piece::Group,
+                End::Plus(t) => {
+                    // The pieces before are read: the wiring of one net can be most of a file.
+                    self.give_back(t.start);
+                    Piece::Group
+                }
                 End::New(t) => {
+                    self.give_back(t.start);
                     toks.push(t);
                     Piece::Path
                 }
