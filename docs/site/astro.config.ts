@@ -68,6 +68,7 @@ export default defineConfig({
             "benchmarks/corpus-placement",
             "benchmarks/corpus-cts",
             "benchmarks/corpus-routing",
+            "benchmarks/corpus-goals",
             "benchmarks/run-time",
             "benchmarks/ispd2005-placement",
             "benchmarks/ispd2005-bookshelf",

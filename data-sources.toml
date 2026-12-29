@@ -1018,3 +1018,13 @@ origin = "generated"
 licence = "Apache-2.0 AND SHL-0.51"
 source = "CUDD 3.0.0 (BSD-3-Clause) through cudd-sys 1.1.2-alpha.2, run on the fixtures next to it"
 how = "the harness bddcmp-ref on the branch research/bdd-compare (aa3efd1852), with the sequences of crates/sc-bdd/tests/it/parity.rs; command in the header line of the file"
+
+# ---------------------------------------------------------------------------------------------
+# PPA goals of the corpus designs on sky130, shown on the benchmark pages.
+
+[[data]]
+path = "bench/reference/ppa-goals.toml"
+origin = "written"
+licence = "Apache-2.0"
+source = "goals set by the maintainer of the project; no external source, not measured"
+how = "by hand"

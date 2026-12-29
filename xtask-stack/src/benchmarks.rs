@@ -28,6 +28,7 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
 use crate::bench_metrics::{Better, Limit, Metric, Registered, Registry, StepCost};
+use crate::ppa_goals::Goals;
 use crate::pulp::{pnr, results, synth};
 use crate::result_store::{self, Loader};
 use crate::synth_compare;
@@ -84,6 +85,10 @@ pub(crate) struct Output {
     /// entries; a row's `metrics` are keyed by the keys of its entries, with `*` expanded. An
     /// entry `cost.*.<measure>` is listed once for every step of the rows, with its stage.
     metrics: Vec<Metric>,
+    /// The goals set by the project (`bench/reference/ppa-goals.toml`); not measured results.
+    /// Absent where the generator was not given the file (the unit tests of `build`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ppa_goals: Option<Goals>,
     suites: BTreeMap<String, Suite>,
 }
 
@@ -1049,6 +1054,7 @@ pub(crate) fn build(
         },
         flow_changes: Vec::new(),
         metrics,
+        ppa_goals: None,
         suites,
     })
 }
@@ -1392,6 +1398,7 @@ pub(crate) fn generate_from(root: &Path, results: &Path, loader: &Loader) -> Res
             && git_code(root, &["merge-base", "--is-ancestor", change, run]) == Some(0)
     };
     add_flow_changes(&mut out, changes, &contains);
+    out.ppa_goals = Some(Goals::load(root)?);
     Ok(serde_json::to_string_pretty(&out)? + "\n")
 }
 

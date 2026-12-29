@@ -1,0 +1,12 @@
+---
+title: PPA goals
+description: The sky130 goals of the project for power, performance and area of the corpus designs, next to the latest routed result of our flow.
+sidebar:
+  order: 6
+---
+
+import BenchGoals from "../../../components/BenchGoals.astro";
+
+The goals are set by the project for the fully routed design; they are not measured results. Each design has a goal for area (a relaxed clock period) and a goal for timing (a short one), with the area and power at that period. Our result is the latest routed run of the sky130 place and route target. A gap in percent is given only where our run is at the period of the goal and meets setup; elsewhere our numbers stand alone. The power goals assume an input activity of 0.1 and no power from memories. [Method](/benchmarks/corpus-pnr-method/#ppa-goals).
+
+<BenchGoals />

@@ -4,6 +4,7 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import type { PpaGoals } from "./bench-goals.ts";
 
 /** One phase of a flow step (`phases.json` of the step; `design/platform/phase-recording`). */
 export interface StepPhase {
@@ -144,6 +145,8 @@ export interface Benchmarks {
   flow_changes: FlowChange[];
   /** The registry in file order, `cost.*` expanded once per step. */
   metrics?: RegistryEntry[];
+  /** The goals set by the project (`bench/reference/ppa-goals.toml`); not measured results. */
+  ppa_goals?: PpaGoals;
   suites: Record<string, { targets: Record<string, Target> }>;
 }
 
