@@ -52,7 +52,7 @@ pub(super) fn operands(op: &Op, mut f: impl FnMut(ValueId)) {
         Op::Binary { lhs: a, rhs: b, .. } | Op::Pick { of: a, at: b, .. } => {
             [*a, *b].into_iter().for_each(f);
         }
-        Op::Mux { arms, other } => {
+        Op::Mux { arms, other, .. } => {
             for arm in arms {
                 f(arm.select);
                 f(arm.then);
@@ -117,7 +117,7 @@ impl Needed {
                         need(*lhs, run);
                         need(*rhs, run);
                     }
-                    Op::Mux { arms, other } => {
+                    Op::Mux { arms, other, .. } => {
                         for arm in arms {
                             need(arm.select, all(arm.select));
                             need(arm.then, run);

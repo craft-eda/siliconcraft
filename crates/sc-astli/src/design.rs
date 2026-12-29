@@ -349,6 +349,10 @@ impl Read {
         }
         let of_built = astli_sema::check_built(&self.elaboration, &tops.built);
         let of_hardware = astli_ir::check(&self.elaboration, &tops.built, &tops.bodies);
+        // `astli` refuses a variable that only its initial value sets. Here that value drives it.
+        let of_hardware = of_hardware
+            .into_iter()
+            .filter(|(_, d)| d.code != astli_ir::INITIAL_VALUE_ONLY);
         for (file, diagnostic) in of_built.into_iter().chain(of_hardware) {
             let is_behind = self
                 .module_at(file, diagnostic.at)
