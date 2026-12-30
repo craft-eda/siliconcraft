@@ -195,9 +195,9 @@ fn from_def(
     };
     let mut out = Vec::new();
     let mut skipped = 0;
-    for c in &model.components {
-        let name = &*c.name.value;
-        if !is_block(name) && !block_master(&c.master.value) {
+    for c in model.components.iter() {
+        let name = c.name.value;
+        if !is_block(name) && !block_master(c.master.value) {
             skipped += 1;
             continue;
         }

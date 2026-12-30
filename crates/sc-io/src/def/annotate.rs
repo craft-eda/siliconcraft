@@ -185,23 +185,18 @@ impl Loader<'_> {
     }
 
     /// Matches the components with the instances of the netlist.
-    pub(super) fn annotate_components(
-        &mut self,
-        nl: &Design,
-        ann: &mut Annotation,
-        comp_ix: &super::load::CompIx<'_>,
-    ) -> Step<()> {
+    pub(super) fn annotate_components(&mut self, nl: &Design, ann: &mut Annotation) -> Step<()> {
         let def = self.def;
         let mut bad = false;
         let mut inst_comp: HashMap<InstId, usize> = HashMap::new();
         let mut added = Vec::new();
         for (i, c) in def.components.iter().enumerate() {
             ann.comp_inst.push(None);
-            let first = comp_ix.get(&*c.name.value) == Some(&i);
-            let Some(cell) = self.libs.cell(&c.master.value).filter(|_| first) else {
+            let first = def.components.find(c.name.value) == Some(i);
+            let Some(cell) = self.libs.cell(c.master.value).filter(|_| first) else {
                 continue;
             };
-            match ann.insts.get(&self.nl_name(&c.name.value)) {
+            match ann.insts.get(&self.nl_name(c.name.value)) {
                 Some(&(inst, have)) if have == cell => {
                     ann.comp_inst[i] = Some(inst);
                     inst_comp.insert(inst, i);
@@ -264,7 +259,9 @@ impl Loader<'_> {
                     }
                 }
                 Some(&ci) => {
-                    let c = &def.components[ci];
+                    let Some(c) = def.components.get(ci) else {
+                        continue;
+                    };
                     if matches!(c.place, Placement::Unplaced) {
                         if status != PlaceStatus::Unplaced {
                             self.note(
@@ -280,8 +277,7 @@ impl Loader<'_> {
                 }
             }
         }
-        for i in added {
-            let c = &def.components[i];
+        for c in added.into_iter().filter_map(|i| def.components.get(i)) {
             if matches!(c.place, Placement::Unplaced) {
                 ann.unplaced.push((c.name.value.to_string(), c.name.span));
             }
@@ -393,25 +389,18 @@ impl Loader<'_> {
     }
 
     /// Resolves a connection of the file; `None` for a skipped pin.
-    fn resolve(
-        &self,
-        nl: &Design,
-        ann: &Annotation,
-        comp_ix: &super::load::CompIx<'_>,
-        c: &NetConn,
-    ) -> Option<Conn> {
+    fn resolve(&self, nl: &Design, ann: &Annotation, c: &NetConn) -> Option<Conn> {
         match c {
             NetConn::Comp { comp, pin } => {
-                let found = comp_ix
-                    .get(&*comp.value)
-                    .and_then(|&ci| ann.comp_inst[ci])
+                let found = super::load::comp_of(self.def, &comp.value)
+                    .and_then(|ci| ann.comp_inst[ci])
                     .and_then(|inst| {
                         nl.pins_of(inst)
                             .into_iter()
                             .find(|p| name(nl, *nl.pins.port.get(p.raw())) == &*pin.value)
                     });
                 Some(found.map_or_else(
-                    || Conn::Other(format!("{} {}", comp.value, pin.value)),
+                    || Conn::Other(format!("{} {}", self.def.comp_name(&comp.value), pin.value)),
                     Conn::Pin,
                 ))
             }
@@ -438,7 +427,6 @@ impl Loader<'_> {
         &mut self,
         nl: &Design,
         ann: &Annotation,
-        comp_ix: &super::load::CompIx<'_>,
         all_conns: &[NetConn],
     ) -> Step<()> {
         let def = self.def;
@@ -494,7 +482,7 @@ impl Loader<'_> {
             for (i, n) in nets.iter().enumerate() {
                 let resolved: Vec<Conn> = conns_of(n)
                     .iter()
-                    .filter_map(|c| self.resolve(nl, ann, comp_ix, c))
+                    .filter_map(|c| self.resolve(nl, ann, c))
                     .collect();
                 for c in resolved {
                     if matches!(c, Conn::Other(_)) {
@@ -527,7 +515,7 @@ impl Loader<'_> {
         for n in nets {
             let conns: Vec<Option<Conn>> = conns_of(n)
                 .iter()
-                .map(|c| self.resolve(nl, ann, comp_ix, c))
+                .map(|c| self.resolve(nl, ann, c))
                 .collect();
             for c in conns_of(n) {
                 if let NetConn::Pin(p) = c {
@@ -827,7 +815,7 @@ impl Loader<'_> {
                 let (cell, _) = plan.comps[i];
                 let r = txn.add_inst(
                     sc_db::ROOT_SCOPE,
-                    &self.nl_name(&c.name.value),
+                    &self.nl_name(c.name.value),
                     ann.top,
                     MasterRef::LibCell(cell),
                 );

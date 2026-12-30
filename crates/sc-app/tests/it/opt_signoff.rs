@@ -163,10 +163,10 @@ fn the_trial_placement_file_holds_every_cell_at_its_trial_place() {
     }
     // Every leaf cell, by its path name, and nothing else.
     let after = paths(&with.c);
-    let comps: BTreeMap<&str, &Placement> = f
+    let comps: BTreeMap<&str, Placement> = f
         .components
         .iter()
-        .map(|c| (&*c.name.value, &c.place))
+        .map(|c| (c.name.value, c.place))
         .collect();
     assert_eq!(
         comps.keys().copied().collect::<BTreeSet<_>>(),
@@ -206,7 +206,7 @@ fn the_trial_placement_file_holds_every_cell_at_its_trial_place() {
             .iter()
             .find(|n| {
                 f.conns_of(n).iter().any(|c| {
-                    matches!(c, NetConn::Comp { comp, pin } if *comp.value == **name && &*pin.value == "X")
+                    matches!(c, NetConn::Comp { comp, pin } if f.comp_name(&comp.value) == name.as_str() && &*pin.value == "X")
                 })
             })
             .unwrap_or_else(|| panic!("no output net of {name}"));
@@ -214,7 +214,9 @@ fn the_trial_placement_file_holds_every_cell_at_its_trial_place() {
             .conns_of(net)
             .iter()
             .filter_map(|c| match c {
-                NetConn::Comp { comp, pin } if &*pin.value != "X" => Some(at(&comp.value)),
+                NetConn::Comp { comp, pin } if &*pin.value != "X" => {
+                    Some(at(f.comp_name(&comp.value)))
+                }
                 _ => None,
             })
             .collect();

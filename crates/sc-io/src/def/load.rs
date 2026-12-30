@@ -37,8 +37,8 @@ use crate::def::model::{
 use crate::def::use_record::{DEF_USE, DefUse, UseClass};
 use crate::folds::Folds;
 use crate::glob::Pattern;
-use sc_def::NetBatch;
 use sc_def::codes::{DEF0002, DEF0005, DEF0006, DEF0010};
+use sc_def::{CompName, NetBatch};
 
 /// The most glob steps the wildcard group members of one file may take in all. A step is one
 /// pass of the matching loop, a backtrack included, and one is a few nanoseconds, so the limit is
@@ -178,9 +178,13 @@ fn port_order(pins: &[Pin]) -> Vec<usize> {
 /// declared a second time: the read fails, and nothing builds it.
 const NO_CELL: LibCellId = LibCellId::new(u32::MAX);
 
-/// The components by name, the first of each name. A large file has many millions, and each
-/// connection of the nets looks its component up: the hash is a fast one.
-pub(super) type CompIx<'d> = hashbrown::HashMap<&'d str, usize>;
+/// The component of a connection: the first of its name in the file.
+pub(super) fn comp_of(def: &Def, c: &CompName) -> Option<usize> {
+    match c {
+        CompName::Declared(i) => Some(*i as usize),
+        CompName::Other(n) => def.components.find(n),
+    }
+}
 
 /// What the checks found out about the file, for the database calls.
 #[derive(Default)]
@@ -210,7 +214,6 @@ pub(super) struct Checks<'a> {
     /// A check failed.
     pub(super) bad: bool,
     ann: Option<Annotation>,
-    comp_ix: CompIx<'a>,
     /// Per net of the plan, true once `NETS` declares it.
     declared: Vec<bool>,
 }
@@ -593,12 +596,11 @@ impl<'a> Loader<'a> {
             }
         }
         // Components.
-        let mut comp_ix = CompIx::default();
-        // The cell of each master, by its text: the components of a master share it.
-        let mut cells: hashbrown::HashMap<*const u8, Option<LibCellId>> = hashbrown::HashMap::new();
+        // The cell of each master, by its number: the components of a master share it.
+        let mut cells: Vec<Option<Option<LibCellId>>> = vec![None; def.components.masters().len()];
         let mut npins = 0usize;
         for (i, c) in def.components.iter().enumerate() {
-            if comp_ix.contains_key(&*c.name.value) {
+            if def.components.find(c.name.value) != Some(i) {
                 self.err(
                     DEF0114,
                     c.name.span,
@@ -609,15 +611,16 @@ impl<'a> Loader<'a> {
                 plan.comps.push((NO_CELL, npins));
                 continue;
             }
-            comp_ix.insert(&c.name.value, i);
             keep!(self.at(c.place, "COMPONENTS", c.name.span, false));
             if matches!(c.place, Placement::Unplaced) {
                 plan.unplaced.push(i);
             }
-            let master = &c.master.value;
-            let cell = *cells
-                .entry(master.as_ptr())
-                .or_insert_with(|| self.libs.cell(master));
+            let master = c.master.value;
+            let cell = match cells.get_mut(c.master_id as usize) {
+                Some(Some(cell)) => *cell,
+                Some(slot) => *slot.insert(self.libs.cell(master)),
+                None => self.libs.cell(master),
+            };
             if let Some(cell) = cell {
                 plan.comps.push((cell, npins));
                 npins += self.libs.master(cell).pins.len();
@@ -636,7 +639,7 @@ impl<'a> Loader<'a> {
         }
         plan.pin_net = vec![NO_NET; npins];
         if let (Some(nl), Some(a)) = (netlist, ann.as_mut()) {
-            keep!(self.annotate_components(nl, a, &comp_ix));
+            keep!(self.annotate_components(nl, a));
         }
         // Pins and nets.
         for (i, p) in def.pins.iter().enumerate() {
@@ -685,7 +688,6 @@ impl<'a> Loader<'a> {
             plan,
             bad,
             ann,
-            comp_ix,
             declared: Vec::new(),
         })
     }
@@ -711,7 +713,7 @@ impl<'a> Loader<'a> {
         }
         for conn in conns {
             if self
-                .check_conn(&mut c.plan, &c.comp_ix, ni, span, conn, design)
+                .check_conn(&mut c.plan, ni, span, conn, design)
                 .is_err()
             {
                 c.bad = true;
@@ -733,7 +735,6 @@ impl<'a> Loader<'a> {
             mut plan,
             mut bad,
             ann,
-            comp_ix,
             declared: _,
         } = c;
         macro_rules! keep {
@@ -759,16 +760,17 @@ impl<'a> Loader<'a> {
                 keep!(self.rect(*a, *c, r.name.span));
             }
         }
-        keep!(self.check_groups(&mut plan, &comp_ix, &region_names));
+        keep!(self.check_groups(&mut plan, &region_names));
         if let (Some(nl), Some(a)) = (netlist, ann.as_ref()) {
-            keep!(self.annotate_nets(nl, a, &comp_ix, conns));
+            keep!(self.annotate_nets(nl, a, conns));
         }
         let unplaced: Vec<(&str, Span)> = match &ann {
             Some(a) => a.unplaced.iter().map(|(n, s)| (n.as_str(), *s)).collect(),
             None => plan
                 .unplaced
                 .iter()
-                .map(|&i| (&*def.components[i].name.value, def.components[i].name.span))
+                .filter_map(|&i| def.components.get(i))
+                .map(|c| (c.name.value, c.name.span))
                 .collect(),
         };
         if opts.require_placed && !unplaced.is_empty() {
@@ -886,7 +888,6 @@ impl<'a> Loader<'a> {
     fn check_conn(
         &mut self,
         plan: &mut Plan<'_>,
-        comp_ix: &CompIx<'_>,
         net: usize,
         net_span: Span,
         conn: &NetConn,
@@ -894,11 +895,12 @@ impl<'a> Loader<'a> {
     ) -> Step<()> {
         match conn {
             NetConn::Comp { comp, pin } => {
-                let Some(&ci) = comp_ix.get(&*comp.value) else {
+                let Some(ci) = comp_of(self.def, &comp.value) else {
+                    let name = self.def.comp_name(&comp.value);
                     return self.fail(
                         DEF0125,
                         comp.span,
-                        format!("net connection names component `{}`, which COMPONENTS does not declare", comp.value),
+                        format!("net connection names component `{name}`, which COMPONENTS does not declare"),
                     );
                 };
                 let (cell, base) = plan.comps[ci];
@@ -913,7 +915,9 @@ impl<'a> Loader<'a> {
                 else {
                     let msg = format!(
                         "component `{}`: master `{}` has no pin `{}`",
-                        comp.value, master.name, pin.value
+                        self.def.comp_name(&comp.value),
+                        master.name,
+                        pin.value
                     );
                     return self.fail(DEF0105, pin.span, msg);
                 };
@@ -923,7 +927,7 @@ impl<'a> Loader<'a> {
                         let msg = format!(
                             "pin `{}` of `{}` is on two nets, `{}` and `{}`",
                             pin.value,
-                            comp.value,
+                            self.def.comp_name(&comp.value),
                             plan.nets.name(prev as usize, design),
                             plan.nets.name(net, design)
                         );
@@ -990,12 +994,7 @@ impl<'a> Loader<'a> {
         Ok(hits)
     }
 
-    fn check_groups(
-        &mut self,
-        plan: &mut Plan<'_>,
-        comp_ix: &CompIx<'_>,
-        regions: &HashMap<&str, Span>,
-    ) -> Step<()> {
+    fn check_groups(&mut self, plan: &mut Plan<'_>, regions: &HashMap<&str, Span>) -> Step<()> {
         let def = self.def;
         // The component names as characters, built when the first wildcard needs them.
         let mut names: Option<Vec<Vec<char>>> = None;
@@ -1029,7 +1028,7 @@ impl<'a> Loader<'a> {
                 let lit = pat.literal();
                 let literal = lit.is_some();
                 let hits: Vec<usize> = if let Some(lit) = lit {
-                    comp_ix.get(lit.as_str()).copied().into_iter().collect()
+                    def.components.find(lit.as_str()).into_iter().collect()
                 } else {
                     let names = names.get_or_insert_with(|| {
                         def.components
@@ -1066,7 +1065,7 @@ impl<'a> Loader<'a> {
                         Some(other) if other != gi => {
                             let msg = format!(
                                 "component `{}` is in groups `{}` and `{}`",
-                                def.components[i].name.value,
+                                def.components.name(i).unwrap_or_default(),
                                 def.groups[other].name.value,
                                 g.name.value
                             );
@@ -1437,7 +1436,7 @@ impl Loader<'_> {
         for (c, &(cell, base)) in def.components.iter().zip(&plan.comps) {
             let r = txn.add_inst(
                 sc_db::ROOT_SCOPE,
-                &c.name.value,
+                c.name.value,
                 top,
                 MasterRef::LibCell(cell),
             );

@@ -1,0 +1,323 @@
+//! The components of `COMPONENTS`, packed. A large file declares many million components,
+//! so each is a few numbers and its name a range of shared text, not a record that holds
+//! texts of its own.
+
+use std::hash::BuildHasher as _;
+
+use crate::model::{Name, Placement};
+use crate::{Span, Spanned};
+
+/// The bytes of one block of name text: a name is never split between two blocks, and a
+/// block, once full, is not moved again.
+const BLOCK: usize = if cfg!(test) { 64 } else { 1 << 26 };
+
+/// The components of a file, in file order.
+#[derive(Clone, Default)]
+pub struct Components {
+    /// The names, one after another, in blocks of [`BLOCK`] bytes.
+    blocks: Vec<String>,
+    /// Where the name of each starts: the block in the high 32 bits, the byte in the low ones.
+    at: Vec<u64>,
+    /// The length of the name of each in bytes.
+    len: Vec<u32>,
+    /// Where the name of each is in the file: its start, and its length as written there,
+    /// which escapes make longer than the name.
+    name_start: Vec<u64>,
+    name_raw: Vec<u32>,
+    /// The master of each, a number of `masters`, and where it is in the file: its distance
+    /// from the end of the name and its length.
+    master: Vec<u32>,
+    master_gap: Vec<u32>,
+    master_raw: Vec<u32>,
+    /// The masters by number, each once.
+    masters: Vec<Name>,
+    /// The number of each master by its text.
+    master_ix: hashbrown::HashMap<Name, u32>,
+    /// Where each is.
+    place: Vec<Placement>,
+    /// The components by name, the first of each name.
+    index: Index,
+}
+
+/// One component of [`Components`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Component<'a> {
+    /// The instance name.
+    pub name: Spanned<&'a str>,
+    /// The LEF macro.
+    pub master: Spanned<&'a str>,
+    /// The number of the master in [`Components::masters`]: the components of one master
+    /// have the same.
+    pub master_id: u32,
+    /// Where it is.
+    pub place: Placement,
+}
+
+/// The components by name: the number of each, hashed by its name, which the table reads
+/// from the components. One number per component and no second copy of the name.
+#[derive(Clone, Default)]
+struct Index {
+    table: hashbrown::HashTable<u32>,
+    /// Seeded keys of a fast hash, so a file cannot choose names that collide; no output
+    /// depends on them.
+    hasher: hashbrown::DefaultHashBuilder,
+}
+
+impl Components {
+    /// The number of components.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.at.len()
+    }
+
+    /// True when there are none.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.at.is_empty()
+    }
+
+    /// Component `i`.
+    #[must_use]
+    pub fn get(&self, i: usize) -> Option<Component<'_>> {
+        let name = self.name(i)?;
+        let start = *self.name_start.get(i)?;
+        let end = start + u64::from(*self.name_raw.get(i)?);
+        let master_start = end + u64::from(*self.master_gap.get(i)?);
+        let master_id = *self.master.get(i)?;
+        let master = self.masters.get(master_id as usize)?;
+        Some(Component {
+            name: Spanned {
+                value: name,
+                span: Span { start, end },
+            },
+            master: Spanned {
+                value: master,
+                span: Span {
+                    start: master_start,
+                    end: master_start + u64::from(*self.master_raw.get(i)?),
+                },
+            },
+            master_id,
+            place: *self.place.get(i)?,
+        })
+    }
+
+    /// The components in file order.
+    pub fn iter(&self) -> impl Iterator<Item = Component<'_>> + '_ {
+        (0..self.len()).filter_map(|i| self.get(i))
+    }
+
+    /// The name of component `i`.
+    #[must_use]
+    pub fn name(&self, i: usize) -> Option<&str> {
+        name_in(&self.blocks, &self.at, &self.len, i)
+    }
+
+    /// The masters by number ([`Component::master_id`]).
+    #[must_use]
+    pub fn masters(&self) -> &[Name] {
+        &self.masters
+    }
+
+    /// The first component named `name`.
+    #[must_use]
+    pub fn find(&self, name: &str) -> Option<usize> {
+        let h = self.index.hasher.hash_one(name);
+        self.index
+            .table
+            .find(h, |&i| self.name(i as usize) == Some(name))
+            .map(|&i| i as usize)
+    }
+
+    /// Room for `n` more components.
+    pub(crate) fn reserve(&mut self, n: usize) {
+        self.at.reserve_exact(n);
+        self.len.reserve_exact(n);
+        self.name_start.reserve_exact(n);
+        self.name_raw.reserve_exact(n);
+        self.master.reserve_exact(n);
+        self.master_gap.reserve_exact(n);
+        self.master_raw.reserve_exact(n);
+        self.place.reserve_exact(n);
+    }
+
+    /// Adds a component named `name`, of master `master`, at `place`.
+    pub(crate) fn push(&mut self, name: &Spanned<&str>, master: &Spanned<Name>, place: Placement) {
+        let id = if let Some(&id) = self.master_ix.get(&master.value) {
+            id
+        } else {
+            let id = u32::try_from(self.masters.len()).unwrap_or(u32::MAX);
+            self.masters.push(Name::clone(&master.value));
+            self.master_ix.insert(Name::clone(&master.value), id);
+            id
+        };
+        let text = name.value;
+        let fits = self
+            .blocks
+            .last()
+            .is_some_and(|b| b.len() + text.len() <= b.capacity());
+        if !fits {
+            self.blocks
+                .push(String::with_capacity(BLOCK.max(text.len())));
+        }
+        let b = self.blocks.len() - 1;
+        let block = &mut self.blocks[b];
+        let at = ((b as u64) << 32) | block.len() as u64;
+        block.push_str(text);
+        let narrow = |n: u64| u32::try_from(n).unwrap_or(u32::MAX);
+        self.at.push(at);
+        self.len.push(narrow(text.len() as u64));
+        self.name_start.push(name.span.start);
+        self.name_raw.push(narrow(name.span.end - name.span.start));
+        self.master.push(id);
+        self.master_gap
+            .push(narrow(master.span.start.saturating_sub(name.span.end)));
+        self.master_raw
+            .push(narrow(master.span.end - master.span.start));
+        self.place.push(place);
+        let i = self.len() - 1;
+        if self.find(text).is_none() {
+            self.index_last(i);
+        }
+    }
+
+    /// Adds component `i`, the last, to the index by name.
+    fn index_last(&mut self, i: usize) {
+        let Ok(k) = u32::try_from(i) else {
+            return;
+        };
+        let Some(name) = self.name(i) else {
+            return;
+        };
+        let h = self.index.hasher.hash_one(name);
+        let (blocks, at, len) = (&self.blocks, &self.at, &self.len);
+        let hasher = &self.index.hasher;
+        let name_of =
+            |&x: &u32| name_in(blocks, at, len, x as usize).map_or(0, |n| hasher.hash_one(n));
+        self.index.table.insert_unique(h, k, name_of);
+    }
+
+    /// The components there is room for without growing.
+    #[cfg(test)]
+    pub(crate) fn capacity(&self) -> usize {
+        self.at.capacity()
+    }
+
+    /// Lets the room that `reserve` gave and no component took go.
+    pub(crate) fn shrink(&mut self) {
+        self.at.shrink_to_fit();
+        self.len.shrink_to_fit();
+        self.name_start.shrink_to_fit();
+        self.name_raw.shrink_to_fit();
+        self.master.shrink_to_fit();
+        self.master_gap.shrink_to_fit();
+        self.master_raw.shrink_to_fit();
+        self.place.shrink_to_fit();
+        if let Some(b) = self.blocks.last_mut() {
+            b.shrink_to_fit();
+        }
+    }
+}
+
+/// The name of component `i` of the columns `at` and `len` of [`Components`].
+fn name_in<'a>(blocks: &'a [String], at: &[u64], len: &[u32], i: usize) -> Option<&'a str> {
+    let at = *at.get(i)?;
+    let block = blocks.get(usize::try_from(at >> 32).ok()?)?;
+    let start = usize::try_from(at & u64::from(u32::MAX)).ok()?;
+    block.get(start..start + *len.get(i)? as usize)
+}
+
+impl PartialEq for Components {
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len() && (0..self.len()).all(|i| self.get(i) == other.get(i))
+    }
+}
+
+impl std::fmt::Debug for Components {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list()
+            .entries((0..self.len()).filter_map(|i| self.get(i)))
+            .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{DefOrient, Pt};
+
+    fn spanned<T>(value: T, start: u64, end: u64) -> Spanned<T> {
+        Spanned {
+            value,
+            span: Span { start, end },
+        }
+    }
+
+    #[test]
+    fn a_component_reads_back_as_it_was_added_and_the_first_of_a_name_is_found() {
+        let mut c = Components::default();
+        let buf: Name = Name::from("BUF");
+        let at = Placement::Placed(Pt { x: 1, y: 2 }, DefOrient::Fs);
+        c.push(
+            &spanned("u\\[1\\]", 2, 9),
+            &spanned(Name::clone(&buf), 10, 13),
+            at,
+        );
+        c.push(
+            &spanned("v", 20, 21),
+            &spanned(Name::from("INV"), 25, 28),
+            Placement::Unplaced,
+        );
+        c.push(
+            &spanned("u[1]", 30, 34),
+            &spanned(Name::clone(&buf), 35, 38),
+            Placement::Unplaced,
+        );
+        assert_eq!(c.len(), 3);
+        let first = c.get(0).unwrap();
+        assert_eq!(first.name, spanned("u\\[1\\]", 2, 9));
+        assert_eq!(first.master, spanned("BUF", 10, 13));
+        assert_eq!(first.place, at);
+        assert_eq!(c.get(1).unwrap().master, spanned("INV", 25, 28));
+        assert_eq!(c.get(2).unwrap().master_id, first.master_id);
+        assert_eq!(c.masters().len(), 2);
+        assert_eq!(c.find("v"), Some(1));
+        assert_eq!(c.find("w"), None);
+        assert!(c.get(3).is_none());
+        assert_eq!(c.iter().count(), 3);
+    }
+
+    #[test]
+    fn the_first_component_of_a_name_declared_twice_is_found() {
+        let mut c = Components::default();
+        for (i, n) in ["a", "b", "a"].into_iter().enumerate() {
+            let s = i as u64 * 10;
+            c.push(
+                &spanned(n, s, s + 1),
+                &spanned(Name::from("M"), s + 2, s + 3),
+                Placement::Unplaced,
+            );
+        }
+        assert_eq!(c.find("a"), Some(0));
+        assert_eq!(c.find("b"), Some(1));
+    }
+
+    #[test]
+    fn names_fill_blocks_without_being_split() {
+        let mut c = Components::default();
+        let long = "x".repeat(BLOCK - 3);
+        c.push(
+            &spanned(&long, 0, long.len() as u64),
+            &spanned(Name::from("M"), 0, 0),
+            Placement::Unplaced,
+        );
+        c.push(
+            &spanned("abcd", 0, 4),
+            &spanned(Name::from("M"), 0, 0),
+            Placement::Unplaced,
+        );
+        assert_eq!(c.blocks.len(), 2);
+        assert_eq!(c.name(1), Some("abcd"));
+        assert_eq!(c.find("abcd"), Some(1));
+    }
+}

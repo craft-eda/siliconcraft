@@ -4,6 +4,7 @@
 //! No database: the loader, annotator, route loader and writer live in `sc-io`.
 
 pub mod codes;
+mod components;
 pub mod constructs;
 #[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
@@ -23,10 +24,11 @@ pub use codes::{
 };
 pub use constructs::{CONSTRUCTS, INTRODUCED, Version, introduced};
 pub use model::{
-    Blockage, Component, DEFAULT_BUSBITCHARS, DEFAULT_DIVIDERCHAR, Def, DefBlockageKind, DefDir,
-    DefOrient, DefRegionKind, DefScanChain, DefTrackDir, DefVia, DefViaRule, GcellLine, Group,
-    NameBit, Net, NetConn, NetUse, NonDefaultRule, PathItems, Pin, PinPort, Placement, Pt, Region,
-    Row, ScanChains, ScanItem, SpecialNet, SpecialSupply, Tracks, Wire, WireItem, WireStatus,
+    Blockage, CompName, Component, Components, DEFAULT_BUSBITCHARS, DEFAULT_DIVIDERCHAR, Def,
+    DefBlockageKind, DefDir, DefOrient, DefRegionKind, DefScanChain, DefTrackDir, DefVia,
+    DefViaRule, GcellLine, Group, NameBit, Net, NetConn, NetUse, NonDefaultRule, PathItems, Pin,
+    PinPort, Placement, Pt, Region, Row, ScanChains, ScanItem, SpecialNet, SpecialSupply, Tracks,
+    Wire, WireItem, WireStatus,
 };
 pub use read::{NetBatch, Streamed, read, read_released, read_streamed};
 pub use wires::{WireIter, WireNames, Wires, WiresBuilder};
