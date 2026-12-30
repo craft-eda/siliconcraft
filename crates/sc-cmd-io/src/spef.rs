@@ -478,16 +478,23 @@ io.read_spef -file out/help/extracted.spef -label read
         reason = "read, map in parallel, report, store: one sequence"
     )]
     fn run(&self, ctx: &mut Ctx, p: ReadSpefParams) -> Result<SpefRead, Diagnostic> {
-        // The file is mapped from a copy, and its pages go as its nets are read: neither the text
-        // nor the nets of a large file are all in memory, only the networks made of them.
-        let scratch = ctx.env.scratch.clone().unwrap_or_else(std::env::temp_dir);
-        let text = sc_mmap::Mapped::copy_of(std::path::Path::new(&p.file), &scratch)
+        // The file is read by position a window at a time, neither copied nor mapped: neither
+        // the text nor the nets of a large file are all in memory, only the networks made of
+        // them.
+        let text = std::fs::File::open(&p.file)
+            .and_then(|f| {
+                if f.metadata()?.is_file() {
+                    Ok(f)
+                } else {
+                    Err(std::io::Error::other("not a regular file"))
+                }
+            })
             .map_err(|e| Diagnostic::new(IO0002, format!("cannot read {}: {e}", p.file)))?;
         let snap = ctx.db.snapshot();
         let d = &snap.design;
         let dbu_per_um = f64::from(d.libs.as_ref().map_or(1000, |l| l.dbu_per_micron()));
         let read = sc_spef::read_each(
-            text.bytes(),
+            sc_spef::SpefText::File(&text),
             &p.file,
             |bus| {
                 let names = Names::new(d, bus);
@@ -504,9 +511,7 @@ io.read_spef -file out/help/extracted.spef -label read
                     (s.name, made)
                 }
             },
-            |r| {
-                let _ = text.release(r);
-            },
+            |_| {},
         );
         let (spef, notes) = match read {
             Ok(r) => r,

@@ -23,7 +23,9 @@
 //!   that way, or that has an error, is read by [`read`]: the result and the messages are
 //!   always those of [`read`].
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Range;
 use std::sync::Arc;
 
 use rayon::prelude::*;
@@ -433,45 +435,84 @@ pub struct ReadEach<T> {
 /// together.
 const STEP_BYTES: usize = 64 << 20;
 
+/// The text of a SPEF file for [`read_each`]: bytes in memory (a mapping), or an open file that
+/// is read a range at a time with positioned reads, so that it is neither copied nor mapped.
+#[derive(Clone, Copy, Debug)]
+pub enum SpefText<'a> {
+    /// The bytes of the file.
+    Bytes(&'a [u8]),
+    /// The file. It is read by position; a file that shrinks while it is read is an error.
+    File(&'a std::fs::File),
+}
+
+impl SpefText<'_> {
+    /// The number of bytes.
+    fn len(&self) -> std::io::Result<usize> {
+        match self {
+            SpefText::Bytes(b) => Ok(b.len()),
+            SpefText::File(f) => {
+                usize::try_from(f.metadata()?.len()).map_err(std::io::Error::other)
+            }
+        }
+    }
+
+    /// The bytes `range`, which must be in the text.
+    fn get(&self, range: Range<usize>) -> std::io::Result<Cow<'_, [u8]>> {
+        match self {
+            SpefText::Bytes(b) => b
+                .get(range)
+                .map(Cow::Borrowed)
+                .ok_or_else(|| std::io::ErrorKind::UnexpectedEof.into()),
+            SpefText::File(f) => {
+                let mut buf = vec![0; range.len()];
+                std::os::unix::fs::FileExt::read_exact_at(*f, &mut buf, range.start as u64)?;
+                Ok(Cow::Owned(buf))
+            }
+        }
+    }
+}
+
 /// Reads SPEF text as [`read`] does and gives each net to `each` as soon as it is resolved, on
 /// the threads of the current rayon pool; `each` is made by `each_for` from the bus delimiter
-/// pair of the header, as [`Spef::bus_delimiter`]. `done(range)` is told when the bytes
-/// `range` of `data` are not needed for a while, so that their pages can go: the text of the
-/// nets is read three times, to find the nets, to name them and to read them, and each byte
-/// of it is let go after each time.
+/// pair of the header, as [`Spef::bus_delimiter`]. The text of the nets is read three times, to
+/// find the nets, to name them and to read them, a range at a time. `done(range)` is told after
+/// each time a range of the text is read, so that the pages of a mapping can go; no byte of
+/// the header is passed to it.
 ///
 /// The result and the notes are those of [`read`] with `each` applied to its nets, and so are
 /// the errors: a file with an error, or one whose nets cannot be read apart, is read by
-/// [`read`] (whose nets are all in memory at once).
+/// [`read`] (whose text and nets are all in memory at once).
 ///
 /// # Errors
 ///
-/// The errors of [`read`].
+/// The errors of [`read`], or `IO0002` when the file cannot be read.
 pub fn read_each<T: Send, F: Fn(SpefNet) -> T + Sync + Send>(
-    data: &[u8],
+    text: SpefText<'_>,
     file: &str,
     each_for: impl Fn(Option<(char, char)>) -> F,
-    done: impl Fn(std::ops::Range<usize>) + Sync,
+    done: impl Fn(Range<usize>) + Sync,
 ) -> Result<(ReadEach<T>, Vec<Diagnostic>), Vec<Diagnostic>> {
-    let whole = || {
-        read(data, file).map(|(spef, notes)| {
-            let each = each_for(spef.bus_delimiter);
-            let nets = spef.nets.into_par_iter().map(&each).collect();
-            let r = ReadEach {
-                header: spef.header,
-                nets,
-                bus_delimiter: spef.bus_delimiter,
-            };
-            (r, notes)
-        })
+    let unread = |e: std::io::Error| {
+        vec![Diagnostic::new(
+            sc_format::IO0002,
+            format!("cannot read {file}: {e}"),
+        )]
     };
-    let Ok(text) = std::str::from_utf8(data) else {
-        return whole();
-    };
-    match in_parts(text, file, &each_for, &done) {
-        Some(r) => Ok(r),
-        None => whole(),
+    let len = text.len().map_err(unread)?;
+    if let Some(r) = in_parts(text, len, file, &each_for, &done) {
+        return Ok(r);
     }
+    let data = text.get(0..len).map_err(unread)?;
+    read(&data, file).map(|(spef, notes)| {
+        let each = each_for(spef.bus_delimiter);
+        let nets = spef.nets.into_par_iter().map(&each).collect();
+        let r = ReadEach {
+            header: spef.header,
+            nets,
+            bus_delimiter: spef.bus_delimiter,
+        };
+        (r, notes)
+    })
 }
 
 /// The notes of a part of the text.
@@ -482,11 +523,16 @@ type PartNotes = BTreeMap<(&'static str, &'static str), Skipped>;
 /// part has an error or more than nets.
 fn part_names(
     top: &Parser<'_>,
+    (text, base): (&str, usize),
     part: (usize, usize, usize),
 ) -> Option<(Vec<(NetKey, bool)>, PartNotes)> {
-    let mut q = top.part(part);
+    let mut q = top.part(text, base, part);
     if q.sections(None).is_err() || !q.errors.is_empty() || !q.ports.is_empty() {
         return None;
+    }
+    for v in q.skipped.values_mut() {
+        v.first.start += base;
+        v.first.end += base;
     }
     let mut keys = Vec::with_capacity(q.nets.len());
     for n in std::mem::take(&mut q.nets) {
@@ -498,7 +544,7 @@ fn part_names(
 }
 
 /// The steps of about [`STEP_BYTES`] of text the parts are read in: ranges of parts.
-fn steps_of(parts: &[(usize, usize, usize)]) -> Vec<std::ops::Range<usize>> {
+fn steps_of(parts: &[(usize, usize, usize)]) -> Vec<Range<usize>> {
     let mut steps = Vec::new();
     let mut from = 0;
     while from < parts.len() {
@@ -512,37 +558,78 @@ fn steps_of(parts: &[(usize, usize, usize)]) -> Vec<std::ops::Range<usize>> {
     steps
 }
 
-/// [`read_each`] of text that is UTF-8 and not too long, a part at a time; `None` when the file
-/// is to be read whole.
+/// The bytes looked through at a time for the start of the nets and the parts.
+const WINDOW: usize = 1 << 20;
+
+/// Is `rest`, the text after a newline, the start of a net: `*D_NET` and a blank?
+fn starts_net(rest: &[u8]) -> bool {
+    rest.starts_with(b"*D_NET") && rest.get(6).is_some_and(u8::is_ascii_whitespace)
+}
+
+/// The first line that starts with `*D_NET` and a blank: its offset and its line. The header
+/// is looked through a window at a time on one thread.
+fn first_net(text: SpefText<'_>, len: usize) -> Option<(usize, usize)> {
+    let mut line = 1;
+    let mut w = 0;
+    while w < len {
+        let end = (w + WINDOW).min(len);
+        let b = text.get(w..(end + 7).min(len)).ok()?;
+        for i in 0..end - w {
+            if b[i] == b'\n' {
+                line += 1;
+                if starts_net(&b[i + 1..]) {
+                    return Some((w + i + 1, line));
+                }
+            }
+        }
+        w = end;
+    }
+    None
+}
+
+/// [`read_each`] of text that is UTF-8, a part at a time; `None` when the file is to be read
+/// whole.
 #[allow(
     clippy::too_many_lines,
     reason = "header, parts, names, then the nets a step at a time: one sequence"
 )]
 fn in_parts<T: Send, F: Fn(SpefNet) -> T + Sync>(
-    text: &str,
+    text: SpefText<'_>,
+    len: usize,
     file: &str,
     each_for: &impl Fn(Option<(char, char)>) -> F,
-    done: &(impl Fn(std::ops::Range<usize>) + Sync),
+    done: &(impl Fn(Range<usize>) + Sync),
 ) -> Option<(ReadEach<T>, Vec<Diagnostic>)> {
-    let mut p = Parser::new(file, text);
-    if p.prologue().is_err() || !p.errors.is_empty() {
+    // The header is all the text before the first net, read whole and kept: the name map
+    // holds names in it.
+    let (first, line) = first_net(text, len)?;
+    let head = text.get(0..first).ok()?;
+    let head = std::str::from_utf8(&head).ok()?;
+    let mut p = Parser::new(file, head);
+    if p.prologue().is_err() || !p.errors.is_empty() || !matches!(p.peek(), Ok(None)) {
         return None;
     }
-    // The first net: the parts start there and at each line that starts with `*D_NET`.
-    let first = match p.peek() {
-        Ok(Some(t)) => t.pos,
-        _ => return None,
-    };
-    let parts = parts_of(text, first.start, first.line, done);
+    let parts = parts_of(text, len, first, line, done)?;
     let steps = steps_of(&parts);
-    let bytes = |r: &std::ops::Range<usize>| parts[r.start].0..parts[r.end - 1].1;
+    let bytes = |r: &Range<usize>| parts[r.start].0..parts[r.end - 1].1;
+    // The text of a step, and where it starts.
+    let step_text = |r: &Range<usize>| {
+        let b = bytes(r);
+        let t = text.get(b.clone()).ok()?;
+        let t = match t {
+            Cow::Borrowed(t) => Cow::Borrowed(std::str::from_utf8(t).ok()?),
+            Cow::Owned(t) => Cow::Owned(String::from_utf8(t).ok()?),
+        };
+        Some((t, b.start))
+    };
     // The names of all nets first: a node `<net>:<digits>` is an internal node only when
     // `<net>` is a net of the file.
     let mut named: Vec<(Vec<(NetKey, bool)>, PartNotes)> = Vec::with_capacity(parts.len());
     for step in &steps {
+        let (t, base) = step_text(step)?;
         let part: Vec<_> = parts[step.clone()]
             .par_iter()
-            .map(|&part| part_names(&p, part))
+            .map(|&part| part_names(&p, (&t, base), part))
             .collect::<Option<_>>()?;
         named.extend(part);
         done(bytes(step));
@@ -582,11 +669,12 @@ fn in_parts<T: Send, F: Fn(SpefNet) -> T + Sync>(
     let each = each_for(p.h.bus);
     let mut nets: Vec<T> = Vec::with_capacity(keys.len());
     for step in steps {
+        let (t, base) = step_text(&step)?;
         let made: Vec<Vec<T>> = step
             .clone()
             .into_par_iter()
             .map(|i| {
-                let mut q = p.part(parts[i]);
+                let mut q = p.part(&t, base, parts[i]);
                 if q.sections(None).is_err() || !q.errors.is_empty() {
                     return None;
                 }
@@ -617,42 +705,40 @@ fn in_parts<T: Send, F: Fn(SpefNet) -> T + Sync>(
     ))
 }
 
-/// The parts of `text` from `start`, where the first net is on line `line`: each from a line
-/// that starts with `*D_NET` and a blank up to the next one, with the line it starts on.
+/// The parts of the text from `start`, the first net, which is on line `line`: each from a
+/// line that starts with `*D_NET` and a blank up to the next one, with the line it starts on.
+/// `None` when the text cannot be read.
 fn parts_of(
-    text: &str,
+    text: SpefText<'_>,
+    len: usize,
     start: usize,
     line: usize,
-    done: &(impl Fn(std::ops::Range<usize>) + Sync),
-) -> Vec<(usize, usize, usize)> {
-    /// The bytes one thread looks through for the parts at a time.
-    const WINDOW: usize = 1 << 20;
-    let b = text.as_bytes();
-    let windows: Vec<usize> = (start..b.len()).step_by(WINDOW).collect();
+    done: &(impl Fn(Range<usize>) + Sync),
+) -> Option<Vec<(usize, usize, usize)>> {
+    let windows: Vec<usize> = (start..len).step_by(WINDOW).collect();
     // The starts of the parts after the first, and the lines before each window.
     let found: Vec<(Vec<usize>, Vec<usize>)> = windows
         .par_iter()
         .map(|&w| {
-            let end = (w + WINDOW).min(b.len());
+            let end = (w + WINDOW).min(len);
+            // Past the window: the `*D_NET` after a newline at its end.
+            let b = text.get(w..(end + 7).min(len)).ok()?;
             let (mut starts, mut lines) = (Vec::new(), Vec::new());
             let mut newlines = 0;
-            for i in w..end {
+            for i in 0..end - w {
                 if b[i] == b'\n' {
                     newlines += 1;
-                    let rest = &b[i + 1..];
-                    if rest.starts_with(b"*D_NET")
-                        && rest.get(6).is_some_and(u8::is_ascii_whitespace)
-                    {
-                        starts.push(i + 1);
+                    if starts_net(&b[i + 1..]) {
+                        starts.push(w + i + 1);
                         lines.push(newlines);
                     }
                 }
             }
             lines.push(newlines);
             done(w..end);
-            (starts, lines)
+            Some((starts, lines))
         })
-        .collect();
+        .collect::<Option<_>>()?;
     let mut parts = Vec::new();
     let (mut from, mut from_line, mut base) = (start, line, line);
     for (starts, lines) in found {
@@ -662,8 +748,8 @@ fn parts_of(
         }
         base += lines.last().copied().unwrap_or(0);
     }
-    parts.push((from, b.len(), from_line));
-    parts
+    parts.push((from, len, from_line));
+    Some(parts)
 }
 
 /// `data` as text, or the error of [`read`].
@@ -717,15 +803,25 @@ impl<'a> Parser<'a> {
     }
 
     /// A parser of the part `(start, end, line)` of the text after the header, with the
-    /// header and the name map of this one.
-    fn part(&self, (start, end, line): (usize, usize, usize)) -> Parser<'a> {
-        let text = &self.text[..end];
+    /// header and the name map of this one. `text` is the text from the byte `base` of the
+    /// file on, which holds the part; the positions of the parser count from `base`.
+    fn part<'b>(
+        &self,
+        text: &'b str,
+        base: usize,
+        (start, end, line): (usize, usize, usize),
+    ) -> Parser<'b>
+    where
+        'a: 'b,
+    {
+        let text = &text[..end - base];
+        let names: Arc<HashMap<u64, &'b str>> = Arc::clone(&self.names);
         Parser {
             file: self.file,
             text,
             lx: Lexer {
                 s: text,
-                pos: start,
+                pos: start - base,
                 line,
             },
             peeked: None,
@@ -734,7 +830,7 @@ impl<'a> Parser<'a> {
             skipped: BTreeMap::new(),
             h: self.h.clone(),
             name_map: self.name_map,
-            names: Arc::clone(&self.names),
+            names,
             ports: Vec::new(),
             nets: Vec::new(),
         }
