@@ -441,6 +441,37 @@ pub fn larger_members(libs: &LibSet, sizes: &Sizes, vt: &VtMap, cell: LibCellId)
         .collect()
 }
 
+/// The members of the size family of `cell` that may stand for it: every drive and every
+/// variant of its function, of any area, under the rules of [`next_smaller`] (its own Vt class,
+/// and a repeater in its footprint), in (area, ID) order. The cell itself is among them when it
+/// may be used.
+#[must_use]
+pub fn family_members(libs: &LibSet, sizes: &Sizes, vt: &VtMap, cell: LibCellId) -> Vec<LibCellId> {
+    let m = libs.master(cell);
+    let own = Member {
+        cell,
+        class: vt.class(cell),
+        family: m.liberty_footprint.as_deref(),
+    };
+    let repeater = crate::edit::buffer_pins(m).is_some();
+    sizes
+        .group(cell)
+        .iter()
+        .map(|&(_, c)| c)
+        .filter(|&c| {
+            fits(
+                &own,
+                repeater,
+                &Member {
+                    cell: c,
+                    class: vt.class(c),
+                    family: libs.master(c).liberty_footprint.as_deref(),
+                },
+            )
+        })
+        .collect()
+}
+
 /// Whether the member `c` of the size family of `own` may stand for it in a sizing step: its
 /// Vt class, and for a repeater with a footprint its footprint too.
 fn fits(own: &Member<'_>, repeater: bool, c: &Member<'_>) -> bool {

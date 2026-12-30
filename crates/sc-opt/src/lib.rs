@@ -30,6 +30,7 @@ pub mod hold;
 pub mod hooks;
 pub mod host;
 mod isolate;
+pub mod joint;
 pub mod knobs;
 pub mod late_cofactor;
 pub mod names;

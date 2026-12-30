@@ -1589,7 +1589,7 @@ impl Estimate<'_, '_> {
 /// violations by key, so a net that is over its limit before and more so after is not new
 /// there. A pin with no capacitance on either cell, or a net with no driver the timer times,
 /// has no load to compare and is not held here. Work: the pins of the nets in front.
-fn front_holds(
+pub(crate) fn front_holds(
     rc: &RuleCx<'_>,
     (inst, from, to): (InstId, LibCellId, LibCellId),
     with: Option<InstId>,
@@ -1677,7 +1677,7 @@ fn refused(
 type CellRead = (Vec<Offer>, u64, u64, u64);
 
 /// The library cell of instance `i`; `None` for an instance of a module.
-fn lib_cell(d: &sc_db::Design, i: InstId) -> Option<LibCellId> {
+pub(crate) fn lib_cell(d: &sc_db::Design, i: InstId) -> Option<LibCellId> {
     match *d.insts.master.get(i.raw()) {
         MasterRef::LibCell(c) => Some(c),
         MasterRef::Module(_) => None,
@@ -2843,7 +2843,7 @@ fn place_kept(
 
 /// The number of design-rule violations of the whole design (`PlacedRegions::
 /// all_rule_violations`): one pass over the design, asked twice per run, around the placement.
-fn all_rules(cx: &mut Cx<'_>, run: &mut Run<'_>) -> Result<u64, Diagnostic> {
+pub(crate) fn all_rules(cx: &mut Cx<'_>, run: &mut Run<'_>) -> Result<u64, Diagnostic> {
     let (mut view, _) = PlacedRegions::new(&mut *run.timing, cx.db, run.rules, &cx.env.job)?;
     view.all_rule_violations()
 }

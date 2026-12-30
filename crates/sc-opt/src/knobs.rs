@@ -360,6 +360,34 @@ sc_api::knobs! {
         /// of slack. The bound is the target slew of the buffers of the library (each buffer
         /// at ten times its input capacitance), the one the setup search sizes to.
         band_slew: bool = true, any, proposed, experimental, semantic;
+        /// Whether the phase `setup` of `optimize` at the stage `placed` runs the pass
+        /// `size_joint` after its search, and the band sizing and the search once more when
+        /// the pass changed a cell: the cells of the critical zone are sized together by
+        /// Lagrangian relaxation, many in an iteration, and the best state the placed timer
+        /// saw is kept. A step that places its cells does not run it (`OPT0296`).
+        joint: bool = false, any, proposed, experimental, semantic;
+        /// The most iterations of `size_joint`: a cost cap, not a target. The iterations end
+        /// earlier when the best state has not changed for twelve of them.
+        joint_passes: i64 = 40, range(1, 1000), proposed, experimental, semantic;
+        /// The zone that the pass `size_joint` works on, in percent of the shortest clock
+        /// period: the cells on a path to an endpoint at most this far above the worst setup
+        /// slack. With 0, or with no clock of a finite period, there is no zone and the pass
+        /// sizes no cell.
+        joint_zone_pct: f64 = 10.0, range(0.0, 100.0), proposed, experimental, semantic;
+        /// The weight of the area in the cost of a member in `size_joint`: the share of the
+        /// delay of the worst path that the whole area of the cells of the zone counts as.
+        /// 0 sizes for delay alone.
+        joint_area_weight: f64 = 0.1, range(0.0, 1000.0), proposed, experimental, semantic;
+        /// The exponent of the multiplier update of `size_joint`: the multiplier of a timing
+        /// arc is multiplied by one minus its slack above the worst slack over the delay of
+        /// the worst path, to this power, in the first iteration; the power falls by a fifth
+        /// with each iteration, not below 8. A higher value puts the weight on the arcs next
+        /// to the worst slack.
+        joint_sharpness: f64 = 256.0, range(0.0, 100_000.0), proposed, experimental, semantic;
+        /// The share of its slack above the worst setup slack that one resize of `size_joint`
+        /// may take from a pin it makes later. With 0 a resize makes no timed pin later; a
+        /// pin at the worst slack is never made later.
+        joint_margin_share: f64 = 0.1, range(0.0, 1.0), proposed, experimental, semantic;
     }
 }
 

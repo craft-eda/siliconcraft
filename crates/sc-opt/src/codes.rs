@@ -368,6 +368,14 @@ pub const BAND_NO_SPLIT_BUFFER: Code = Code::note("OPT0279");
 pub const BAND_SIZING_PASS: Code = Code::note("OPT0270");
 /// The summary of the band sizing.
 pub const BAND_SIZING_SUMMARY: Code = Code::note("OPT0271");
+/// One iteration of the joint sizing.
+pub const JOINT_SIZING_PASS: Code = Code::note("OPT0293");
+/// The summary of the joint sizing.
+pub const JOINT_SIZING_SUMMARY: Code = Code::note("OPT0294");
+/// The joint sizing could not go back to its best state.
+pub const JOINT_UNDO_FAILED: Code = Code::error("OPT0295");
+/// The joint sizing does not run in a step that places its cells.
+pub const JOINT_SIZING_PLACED: Code = Code::note("OPT0296");
 /// `optimize` was given no phase.
 pub const PHASES_EMPTY: Code = Code::error("OPT0132");
 /// `optimize` was given the parameter of a phase that does not run.
@@ -1245,6 +1253,26 @@ pub const CODES: &[CodeInfo] = &[
         code: BAND_SIZING_SUMMARY,
         summary: "band sizing summary",
         explanation: "The summary of the pass `size_band`: the passes, the resizes kept, the area added, the worst and the total negative setup slack before and after, and why the passes ended (a pass kept no resize, a pass found no move, no endpoint is below the setup margin, `opt.sizing.band_passes` passes ran, a pass raised the worst slack by less than `opt.sizing.band_min_gain_pct` percent of the shortest clock period, the band has no width, or every resize was taken back after the placement of the resized cells). With a slew bound it also gives the bound and the slew above it at the pins of the worst paths. Nothing needs to be done. Severity: note.",
+    },
+    CodeInfo {
+        code: JOINT_SIZING_PASS,
+        summary: "joint sizing iteration",
+        explanation: "One iteration of the pass `size_joint`, which the phase `setup` of `optimize` runs after its search at the stage `placed` with `opt.sizing.joint`: the vertices of the critical zone (on a path to an endpoint within `opt.sizing.joint_zone_pct` percent of the shortest clock period of the worst setup slack), its cells that may be resized, the cells that took another member of their size family in the sweep, the members with a lower cost that a design rule refused, the area added, and what the placed timer says after the one commit of the iteration: the worst and the total negative setup slack, the design-rule violations of the design and the hold endpoints harmed, and whether that state is the best one so far. An iteration may end worse than the one before it: the pass ends on its best state. Nothing needs to be done. Severity: note.",
+    },
+    CodeInfo {
+        code: JOINT_SIZING_SUMMARY,
+        summary: "joint sizing summary",
+        explanation: "The summary of the pass `size_joint`: the iteration whose state the design ends on (0 is the state at the start, so nothing changed), the number of iterations, the cells that have another member of their size family than at the start, the area added, the worst and the total negative setup slack before and after, and why the iterations ended (the best state stopped changing, a sweep changed no cell, `opt.sizing.joint_passes` iterations ran, no endpoint is below the setup margin, or the zone holds no cell to size). Nothing needs to be done. Severity: note.",
+    },
+    CodeInfo {
+        code: JOINT_UNDO_FAILED,
+        summary: "joint sizing could not go back to its best state",
+        explanation: "The pass `size_joint` commits one set of resizes per iteration and goes back through the journal to the best state it saw. That step back failed. The pass fails and the command takes back its earlier commits. The message gives the error of the database. Severity: error.",
+    },
+    CodeInfo {
+        code: JOINT_SIZING_PLACED,
+        summary: "joint sizing does not run in a step that places its cells",
+        explanation: "The pass `size_joint` changes many cells in an iteration and reads the timer with each cell at the place of the cell it replaces. With `legalize_changed` the step places every changed cell on a free site, which the pass does not do, so it did not run and the design is as the search left it. Run `optimize` without `legalize_changed` and legalise afterwards, or turn `opt.sizing.joint` off. Severity: note.",
     },
     CodeInfo {
         code: RECOVERY_UNTIMED,
