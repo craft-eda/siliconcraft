@@ -20,6 +20,7 @@
     reason = "gate builders use the names and the index loops of the page: a, b, c, d, g, p, x"
 )]
 
+use super::logic::folded;
 use crate::aig::{AigBuilder, Lit};
 
 /// The architecture a `*` is built in.
@@ -184,7 +185,7 @@ pub(super) fn sum_matrix(aig: &mut AigBuilder, mat: Matrix) -> Vec<Lit> {
 
 /// The partial product of two literals, folded.
 pub(super) fn pp(aig: &mut AigBuilder, a: Lit, b: Lit) -> Lit {
-    Gates { aig }.pp(a, b)
+    Gates { aig }.and(a, b)
 }
 
 /// The canonical signed digits of a constant, `(position, negative)`.
@@ -203,31 +204,20 @@ pub(super) fn sign_w(a: &[Lit]) -> Option<usize> {
 }
 
 impl Gates<'_> {
+    /// The gate, folded where its value is a constant or one of its operands. For a bit of a row this is
+    /// "Folding of a partial product".
     fn and(&mut self, a: Lit, b: Lit) -> Lit {
-        self.aig.and(a, b)
+        folded(a, b).unwrap_or_else(|| self.aig.and(a, b))
     }
 
     fn or(&mut self, a: Lit, b: Lit) -> Lit {
-        !self.aig.and(!a, !b)
+        !self.and(!a, !b)
     }
 
     fn xor(&mut self, a: Lit, b: Lit) -> Lit {
-        let p = self.aig.and(a, !b);
-        let q = self.aig.and(!a, b);
+        let p = self.and(a, !b);
+        let q = self.and(!a, b);
         self.or(p, q)
-    }
-
-    /// "Folding of a partial product".
-    fn pp(&mut self, a: Lit, b: Lit) -> Lit {
-        if a == Lit::FALSE || b == Lit::FALSE || a == !b {
-            Lit::FALSE
-        } else if a == Lit::TRUE || a == b {
-            b
-        } else if b == Lit::TRUE {
-            a
-        } else {
-            self.and(a, b)
-        }
     }
 
     /// "The operator": the form chosen from the literals of the operands.
@@ -247,7 +237,7 @@ impl Gates<'_> {
         let mut mat = Matrix::new(w);
         for i in 0..w {
             for j in 0..w - i {
-                let p = self.pp(a[i], b[j]);
+                let p = self.and(a[i], b[j]);
                 mat.place(i + j, p);
             }
         }
@@ -264,7 +254,7 @@ impl Gates<'_> {
                 if i + j >= m {
                     continue;
                 }
-                let p = self.pp(a[i], b[j]);
+                let p = self.and(a[i], b[j]);
                 let complement = (i == n - 1) != (j == k - 1);
                 mat.place(i + j, if complement { !p } else { p });
             }

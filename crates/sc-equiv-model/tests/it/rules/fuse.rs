@@ -860,10 +860,10 @@ pub fn fingerprint(b: &Built) -> u64 {
 /// are the ones synthesis builds (`tests/it/drift` of `sc-app` compares the shapes; this pins
 /// the gates). A change that is meant updates the numbers with the rules page.
 pub const PINNED: &[(&str, u64)] = &[
-    ("a+b+c", 0x2e39_ab52_d801_6c41),
-    ("a*b+c", 0xe8f5_9417_6b24_aa56),
-    ("(a<<2)+b-c", 0x245c_e5e1_6e55_1dca),
-    ("sext*sext n+k<w", 0xeb2a_f113_6ddd_df9c),
+    ("a+b+c", 0x16ca_a7d7_e331_1945),
+    ("a*b+c", 0x378f_8d54_8045_82b6),
+    ("(a<<2)+b-c", 0x187f_4902_1cc6_4919),
+    ("sext*sext n+k<w", 0xb3cf_9457_7b9e_dc5b),
 ];
 
 /// Every pinned sum has the pinned structure.

@@ -608,7 +608,7 @@ pub fn check_gate_counts(rules: &Rules) -> Vec<(String, Vec<(usize, usize)>)> {
     let sq = |w: usize| w * w;
     let rows: Vec<(&str, Op, Box<dyn Fn(usize) -> usize>)> = vec![
         ("add", Op::Add, Box::new(|w| 9 * w - 8)),
-        ("sub", Op::Sub, Box::new(|w| 9 * w - 3)),
+        ("sub", Op::Sub, Box::new(|w| 9 * w - 7)),
         ("neg", Op::Neg, Box::new(|w| 4 * w - 5)),
         ("mul", Op::Mul, Box::new(move |w| 5 * sq(w) + 10 - 12 * w)),
         ("lt", Op::Lt { signed: false }, Box::new(|w| 4 * w - 3)),
@@ -618,22 +618,22 @@ pub fn check_gate_counts(rules: &Rules) -> Vec<(String, Vec<(usize, usize)>)> {
         (
             "div",
             Op::Div { signed: false },
-            Box::new(move |w| 12 * sq(w) + 10 * w),
+            Box::new(move |w| 12 * sq(w) + 1 - 5 * w),
         ),
         (
             "mod",
             Op::Mod { signed: false },
-            Box::new(move |w| 12 * sq(w) + 10 * w),
+            Box::new(move |w| 12 * sq(w) + 1 - 5 * w),
         ),
         (
             "div_signed",
             Op::Div { signed: true },
-            Box::new(move |w| 12 * sq(w) + 31 * w - 12),
+            Box::new(move |w| 12 * sq(w) + 16 * w - 24),
         ),
         (
             "mod_signed",
             Op::Mod { signed: true },
-            Box::new(move |w| 12 * sq(w) + 31 * w - 15),
+            Box::new(move |w| 12 * sq(w) + 16 * w - 27),
         ),
     ];
     let mut table = Vec::new();
@@ -678,7 +678,7 @@ pub fn check_gate_counts(rules: &Rules) -> Vec<(String, Vec<(usize, usize)>)> {
 /// The two-valued cost of a division or modulus by an unknown divisor: 3 gates and 1 free
 /// input per result bit on top of the dual circuit (the x literal is shared, the mux is per
 /// bit). Also the shared divider: `a / b` and `a % b` on the same operands cost one divider,
-/// `12w^2 + 11w` unsigned and `12w^2 + 39w - 17` signed in one builder.
+/// `12w^2 - 4w` unsigned and `12w^2 + 24w - 33` signed in one builder.
 pub fn check_division_costs(rules: &Rules) {
     let build = |ops: &[Op], w: usize, enc: Encoding| -> (usize, usize) {
         let mut b = AigBuilder::new();
@@ -713,8 +713,8 @@ pub fn check_division_costs(rules: &Rules) {
     for w in [2usize, 3, 8, 16] {
         let sq = w * w;
         for (signed, single, pair) in [
-            (false, 12 * sq + 10 * w, 12 * sq + 11 * w),
-            (true, 12 * sq + 31 * w - 12, 12 * sq + 39 * w - 17),
+            (false, 12 * sq + 1 - 5 * w, 12 * sq - 4 * w),
+            (true, 12 * sq + 16 * w - 24, 12 * sq + 24 * w - 33),
         ] {
             let div = Op::Div { signed };
             let md = Op::Mod { signed };

@@ -53,6 +53,17 @@ pub(crate) struct G<'a> {
     ands: HashMap<(u32, u32), Lit>,
 }
 
+/// The value of `a & b` where it needs no gate: `0 & b = 0`, `1 & b = b`, `a & a = a` and `a & !a = 0`.
+pub(super) fn folded(a: Lit, b: Lit) -> Option<Lit> {
+    if a == Lit::FALSE || b == Lit::FALSE || a == !b {
+        Some(Lit::FALSE)
+    } else if a == Lit::TRUE || a == b {
+        Some(b)
+    } else {
+        (b == Lit::TRUE).then_some(a)
+    }
+}
+
 impl<'a> G<'a> {
     pub(crate) fn new(aig: &'a mut AigBuilder) -> G<'a> {
         G {
@@ -62,14 +73,8 @@ impl<'a> G<'a> {
     }
 
     pub(crate) fn and(&mut self, a: Lit, b: Lit) -> Lit {
-        if a == Lit::FALSE || b == Lit::FALSE || a == !b {
-            return Lit::FALSE;
-        }
-        if a == Lit::TRUE || a == b {
-            return b;
-        }
-        if b == Lit::TRUE {
-            return a;
+        if let Some(l) = folded(a, b) {
+            return l;
         }
         let key = (a.raw().min(b.raw()), a.raw().max(b.raw()));
         if let Some(&l) = self.ands.get(&key) {

@@ -13,12 +13,12 @@
 //! [`Encoding::Two`] the same rule runs on the operands and every result bit that is x becomes
 //! a fresh free input (a division or modulus by zero is the only source with x-free operands).
 //!
-//! The circuits are plain gate-by-gate: ripple-carry adders (`9w - 8` gates for `+`, `9w - 3`
-//! for `-`), `*` in the architecture of [`Rules::mul`] (`super::mul`: by default the Dadda tree
-//! with Brent-Kung adder of synthesis; the array keeps the low `w` bits in `5w^2 - 12w + 10`
-//! gates), a ripple
-//! carry-chain comparator (`4w - 3`) and a restoring divider (`12w^2 + 10w` unsigned including
-//! the zero test, `12w^2 + 31w - 12` signed `/`). Signed division works on magnitudes and
+//! The circuits are gate by gate, and a gate is folded only where it is a constant or one of its
+//! operands: ripple-carry adders (`9w - 8` gates for `+`, `9w - 7` for `-`), `*` in the
+//! architecture of [`Rules::mul`] (`super::mul`: by default the Dadda tree with Brent-Kung adder
+//! of synthesis; the array keeps the low `w` bits in `5w^2 - 12w + 10` gates), a ripple
+//! carry-chain comparator (`4w - 3`) and a restoring divider (`12w^2 - 5w + 1` unsigned including
+//! the zero test, `12w^2 + 16w - 24` signed `/`). Signed division works on magnitudes and
 //! negates the result as 1800-2023 11.4.3 asks (truncation toward zero, the remainder takes
 //! the sign of the first operand). `w` is the operand width.
 //!
@@ -33,6 +33,7 @@
 
 use std::collections::BTreeMap;
 
+use super::logic::folded;
 use super::mul::MulArch;
 use super::{Encoding, Refusal, XLit};
 use crate::aig::{AigBuilder, Lit};
@@ -52,32 +53,37 @@ pub struct DivCache {
 type DivKey = (Vec<Lit>, Vec<Lit>, bool);
 type QuotRem = (Vec<Lit>, Vec<Lit>);
 
-/// Gate helpers over a builder. Every helper adds plain gates, no folding.
+/// Gate helpers over a builder. A gate is folded where its value is a constant or one of its operands, so
+/// the bits of a sum or of a quotient that are 0 by the width of the operands are the constant: a product
+/// that reads them has no rows for them, as in a netlist whose words are narrower.
 struct Gates<'a> {
     aig: &'a mut AigBuilder,
 }
 
 impl Gates<'_> {
     fn and(&mut self, a: Lit, b: Lit) -> Lit {
-        self.aig.and(a, b)
+        folded(a, b).unwrap_or_else(|| self.aig.and(a, b))
     }
 
     /// 1 gate.
     fn or(&mut self, a: Lit, b: Lit) -> Lit {
-        !self.aig.and(!a, !b)
+        !self.and(!a, !b)
     }
 
     /// 3 gates.
     fn xor(&mut self, a: Lit, b: Lit) -> Lit {
-        let p = self.aig.and(a, !b);
-        let q = self.aig.and(!a, b);
+        let p = self.and(a, !b);
+        let q = self.and(!a, b);
         self.or(p, q)
     }
 
     /// `s ? t : e`, 3 gates.
     fn mux(&mut self, s: Lit, t: Lit, e: Lit) -> Lit {
-        let p = self.aig.and(s, t);
-        let q = self.aig.and(!s, e);
+        if t == e {
+            return t;
+        }
+        let p = self.and(s, t);
+        let q = self.and(!s, e);
         self.or(p, q)
     }
 
@@ -171,7 +177,7 @@ impl Gates<'_> {
         acc
     }
 
-    /// Restoring division of unsigned values: quotient and remainder, `12w^2 + 9w` gates. With
+    /// Restoring division of unsigned values: quotient and remainder, `12w^2 - 6w + 2` gates. With
     /// a zero divisor the result is all ones and `a`; the caller overrides it.
     fn udivmod(&mut self, a: &[Lit], b: &[Lit]) -> (Vec<Lit>, Vec<Lit>) {
         let w = a.len();
@@ -385,4 +391,42 @@ pub fn blast_shared(
         });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The value bits of `op` on `a` and `b`, 32 bits wide.
+    fn value(aig: &mut AigBuilder, op: &Op, a: &[Lit], b: &[Lit]) -> Vec<Lit> {
+        let [a, b] = [a, b].map(|v| {
+            let mut v: Vec<XLit> = v.iter().copied().map(XLit::defined).collect();
+            v.resize(32, XLit::defined(Lit::FALSE));
+            v
+        });
+        let r = blast(op, &[&a, &b], 32, Encoding::Dual, &Rules::exact(), aig);
+        r.unwrap().iter().map(|x| x.v).collect()
+    }
+
+    /// The bits that are 0 by the width of the operands are the constant, so a product that reads them has the
+    /// rows of the narrow one.
+    #[test]
+    fn the_top_bits_of_narrow_operands_are_the_constant() {
+        let mut aig = AigBuilder::new();
+        let a: Vec<Lit> = (0..16).map(|i| aig.input(format!("a{i}"))).collect();
+        let b: Vec<Lit> = (0..8).map(|i| aig.input(format!("b{i}"))).collect();
+        let power: Vec<Lit> = (0..8).map(|i| Lit::from_raw(u32::from(i == 7))).collect();
+        let q = value(&mut aig, &Op::Div { signed: false }, &a, &power);
+        assert_eq!(q[..9], a[7..]);
+        assert!(q[9..].iter().all(|l| *l == Lit::FALSE));
+        let r = value(&mut aig, &Op::Mod { signed: false }, &a, &power);
+        assert_eq!(r[..7], a[..7]);
+        assert!(r[7..].iter().all(|l| *l == Lit::FALSE));
+        for op in [Op::Add, Op::Mul] {
+            let s = value(&mut aig, &op, &q, &b);
+            let bits = if op == Op::Add { 10 } else { 17 };
+            assert!(!s[..bits].contains(&Lit::FALSE), "{op:?}");
+            assert!(s[bits..].iter().all(|l| *l == Lit::FALSE), "{op:?}");
+        }
+    }
 }
