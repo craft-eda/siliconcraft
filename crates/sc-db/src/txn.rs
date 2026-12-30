@@ -647,19 +647,97 @@ impl<'a> Txn<'a> {
         parent: ModuleId,
         master: MasterRef,
     ) -> Result<InstId, DbError> {
-        self.check_module(parent)?;
-        match master {
-            MasterRef::Module(m) => self.check_module(m)?,
-            MasterRef::LibCell(c) => self.check_lib_cell(c)?,
-        }
-        self.check_scope(scope, parent)?;
-        self.check_flat_name(scope, parent, name)?;
-        self.guard_module(parent)?;
+        self.check_new_inst(scope, parent, name, master, true)?;
         let n = self.intern(name);
         while self.design.insts.len() < self.db.hwm.insts {
             self.design.insts.push_tombstone();
         }
         let id = self.design.insts.push(scope, n, parent, master);
+        self.made_inst(scope, parent, name, n, master, id);
+        Ok(id)
+    }
+
+    /// Adds the instances `insts`, each a name and a master, to the scope `scope` of the
+    /// module `parent`, as [`Txn::add_inst`] adds them one at a time, and pushes their IDs to
+    /// `ids`. The names are interned together, their hashes made on threads.
+    ///
+    /// # Errors
+    /// Those of [`Txn::add_inst`], with the index in `insts` of the first instance that has
+    /// one; the instances before it are made.
+    pub fn add_insts(
+        &mut self,
+        scope: ScopeId,
+        parent: ModuleId,
+        insts: &[(&str, MasterRef)],
+        ids: &mut Vec<InstId>,
+    ) -> Result<(), (usize, DbError)> {
+        let mut ok = insts.len();
+        let mut failed = None;
+        for (i, &(name, master)) in insts.iter().enumerate() {
+            if let Err(e) = self.check_new_inst(scope, parent, name, master, i == 0) {
+                (ok, failed) = (i, Some(e));
+                break;
+            }
+        }
+        let made = &insts[..ok];
+        let texts: Vec<&str> = made.iter().map(|n| n.0).collect();
+        let mut names = Vec::new();
+        self.design.names = Column::default();
+        self.db.intern_all(&texts, &mut names);
+        self.design.names = self.db.names_column().clone();
+        while self.design.insts.len() < self.db.hwm.insts {
+            self.design.insts.push_tombstone();
+        }
+        let rows: Vec<(NameId, MasterRef)> =
+            names.iter().zip(made).map(|(&n, r)| (n, r.1)).collect();
+        let first = self.design.insts.extend(scope, parent, &rows);
+        ids.reserve(made.len());
+        for ((&(name, master), n), raw) in made.iter().zip(names).zip(first.raw()..) {
+            let id = InstId::new(raw);
+            self.made_inst(scope, parent, name, n, master, id);
+            ids.push(id);
+        }
+        failed.map_or(Ok(()), |e| Err((ok, e)))
+    }
+
+    /// The checks of [`Txn::add_inst`] for the instance `name` of `master`. Those of the module
+    /// and the scope alone run when `first`: they hold for every instance of a call when they
+    /// hold for one.
+    fn check_new_inst(
+        &self,
+        scope: ScopeId,
+        parent: ModuleId,
+        name: &str,
+        master: MasterRef,
+        first: bool,
+    ) -> Result<(), DbError> {
+        if first {
+            self.check_module(parent)?;
+        }
+        match master {
+            MasterRef::Module(m) => self.check_module(m)?,
+            MasterRef::LibCell(c) => self.check_lib_cell(c)?,
+        }
+        if first {
+            self.check_scope(scope, parent)?;
+        }
+        self.check_flat_name(scope, parent, name)?;
+        if first {
+            self.guard_module(parent)?;
+        }
+        Ok(())
+    }
+
+    /// What [`Txn::add_inst`] records of the instance `id` it pushed, named `name` (`n`).
+    fn made_inst(
+        &mut self,
+        scope: ScopeId,
+        parent: ModuleId,
+        name: &str,
+        n: NameId,
+        master: MasterRef,
+        id: InstId,
+    ) {
         self.note_local(scope, parent, name);
         self.db.hwm.insts = id.raw() + 1;
         self.log_netlist(
@@ -672,7 +750,6 @@ impl<'a> Txn<'a> {
                 id,
             },
         );
-        Ok(id)
     }
 
     /// Changes the master of an instance.
@@ -767,9 +844,12 @@ impl<'a> Txn<'a> {
         while self.design.nets.len() < self.db.hwm.nets {
             self.design.nets.push_tombstone();
         }
+        let rows: Vec<(NameId, Option<i32>)> =
+            names.iter().zip(made).map(|(&n, r)| (n, r.1)).collect();
+        let first = self.design.nets.extend(scope, parent, &rows);
         ids.reserve(made.len());
-        for (&(name, bit), n) in made.iter().zip(names) {
-            let id = self.design.nets.push_bit(scope, n, bit, parent);
+        for ((&(name, bit), n), raw) in made.iter().zip(names).zip(first.raw()..) {
+            let id = NetId::new(raw);
             self.made_net(scope, parent, name, n, bit, id);
             ids.push(id);
         }
