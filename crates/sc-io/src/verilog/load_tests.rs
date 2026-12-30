@@ -10,7 +10,7 @@ use sc_db::library::{
 };
 use sc_db::{BusKind, Db, Design, LibSet, LoadedLib, MasterRef, PortDir};
 
-use super::{Budget, LoadSummary, MAX_NET_BITS, Plan, load, load_with};
+use super::{LoadSummary, Text, TextModules, load, load_from, load_texts, load_with};
 use crate::verilog::Netlist;
 use crate::verilog::read;
 
@@ -152,7 +152,13 @@ pub(crate) fn netlists<'a>(files: &[&'a str]) -> Vec<crate::verilog::Netlist<'a>
         .collect()
 }
 
+/// The load of the parse models of `files`, checked to be what [`load_texts`] gives.
 fn run(files: &[&str], top: Option<&str>) -> (Db, Loaded) {
+    let _ = from_text(files, top);
+    run_models(files, top)
+}
+
+fn run_models(files: &[&str], top: Option<&str>) -> (Db, Loaded) {
     let mut db = db_with_libs();
     let nl = netlists(files);
     let mut t = db.begin();
@@ -623,26 +629,91 @@ fn net_bit_bound() {
     load_with(&nl, None, &mut t, 200).unwrap();
 }
 
-#[test]
-fn modules_checked_apart_find_the_errors_of_the_serial_check() {
-    let src = "module a (input x, output x); INV u (.A(x), .Q(x)); endmodule\n\
-               module b (input p); NOPE n (.A(p)); a i (.z(p)); wire [1:0] q = 3'b0; endmodule\n\
-               module c (input [3:0] w); INV u (.A(w), .Y()); INV u (.A(w[0])); endmodule\n";
-    let nl = netlists(&[src]);
-    let libs = libset();
-    let mods: Vec<_> = nl.iter().flat_map(|n| &n.modules).collect();
-    let mut bud = Budget {
-        used: 0,
-        max: MAX_NET_BITS,
+/// The notes of the reads of `files` and the result of [`load_texts`], with each module read
+/// alone (a batch is one module in tests) and the tables spilled every few rows, checked to be
+/// what the reads and [`load`] of the parse models give.
+fn from_text(files: &[&str], top: Option<&str>) -> (Db, Loaded) {
+    let names: Vec<String> = (0..files.len()).map(|i| format!("f{i}.v")).collect();
+    let texts: Vec<Text<'_>> = files
+        .iter()
+        .zip(&names)
+        .map(|(s, f)| Text {
+            file: f,
+            bytes: s.as_bytes(),
+            release: None,
+        })
+        .collect();
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = db_with_libs();
+    let mut t = db.begin();
+    let got = load_texts(&texts, top, &mut t, Some(dir.path()));
+    let _ = t.commit("load");
+    let mut notes: Vec<Diagnostic> = files
+        .iter()
+        .zip(&names)
+        .flat_map(|(s, f)| read(s.as_bytes(), f).unwrap().1)
+        .collect();
+    let (want_db, want) = run_models(files, top);
+    let want = match want {
+        Ok((s, d)) => {
+            notes.extend(d);
+            Ok((s, notes))
+        }
+        Err(e) => {
+            notes.extend(e);
+            Err(notes)
+        }
     };
-    let mut serial = Vec::new();
-    Plan::check_serial(&mods, &libs, &mut bud, &mut serial).unwrap();
-    let (_, _, used, apart) = Plan::check_apart(&mods, &libs, MAX_NET_BITS).unwrap();
-    assert_eq!(format!("{apart:?}"), format!("{serial:?}"));
-    assert_eq!(used, bud.used);
-    assert!(serial.len() >= 5, "{}", codes(&serial).join(" "));
-    // Past the budget the serial check runs and stops at the first row past it.
-    assert!(Plan::check_apart(&mods, &libs, used - 1).is_none());
+    assert_eq!(format!("{got:?}"), format!("{want:?}"));
+    let (a, b) = (db.snapshot().design, want_db.snapshot().design);
+    assert!(a.content_eq(&b));
+    assert_eq!(module_names(&a), module_names(&b));
+    assert_eq!(net_names(&a), net_names(&b));
+    (db, got)
+}
+
+#[test]
+fn a_load_of_texts_a_module_at_a_time_is_the_load_of_the_parse_models() {
+    from_text(&[HIER], None).1.unwrap();
+    let notes = "module leaf (input a, output y); wire [1:0] w; INV u (.A(a), .Y(w[0])); \
+                 assign y = w[0]; assign w[1] = 1'bx; endmodule\n\
+                 (* keep *) module top (input i, output o); leaf l (.a(i), .y(n)); \
+                 INV b (.A(n), .Y(o)); INV z (.A(1'b0), .Y()); endmodule\n\
+                 module INV (input A, output Y); endmodule\n";
+    from_text(&[notes, "module spare (input s); INV q (.A(s)); endmodule"], Some("top"))
+        .1
+        .unwrap();
+    let errors = "module a (input x, output x); INV u (.A(x), .Q(x)); endmodule\n\
+                  module b (input p); NOPE n (.A(p)); a i (.z(p)); wire [1:0] q = 3'b0; endmodule\n\
+                  module c (input [3:0] w); INV u (.A(w), .Y()); INV u (.A(w[0])); endmodule\n\
+                  module a; endmodule\nmodule INV (input A, output Y); BUF b (); endmodule\n";
+    assert!(from_text(&[errors], None).1.unwrap_err().len() >= 6);
+    let cycle = "module p; q u (); endmodule\nmodule q; p v (); endmodule\n";
+    assert_eq!(codes(&from_text(&[cycle], None).1.unwrap_err()), ["VLG0108"]);
+    from_text(&[HIER], Some("nope")).1.unwrap_err();
+}
+
+#[test]
+fn a_load_of_texts_past_the_budget_stops_where_one_module_after_another_stops() {
+    let src = "module a (input x, output y); wire [9:0] w; INV u (.A(x), .Q(y)); endmodule\n\
+               module b (input [9:0] p); a i (.x(p[0])); wire [99:0] big; endmodule\n";
+    let texts = [Text {
+        file: "f0.v",
+        bytes: src.as_bytes(),
+        release: None,
+    }];
+    let nl = netlists(&[src]);
+    for max in [10, 30, 40, 200] {
+        let libs = libset();
+        let (text, _, heads) = TextModules::new(&texts, &libs).unwrap();
+        let mut db = db_with_libs();
+        let mut t = db.begin();
+        let got = load_from(&text, Some(heads), None, &mut t, max, None);
+        let mut db = db_with_libs();
+        let mut t = db.begin();
+        let want = load_with(&nl, None, &mut t, max);
+        assert_eq!(format!("{got:?}"), format!("{want:?}"), "{max}");
+    }
 }
 
 #[test]

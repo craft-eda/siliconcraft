@@ -5468,7 +5468,6 @@ name = "sc-cmd-io"
 version = "0.0.0"
 dependencies = [
  "flate2",
- "rayon",
  "sc-api",
  "sc-bit",
  "sc-bookshelf",
@@ -5493,7 +5492,6 @@ dependencies = [
  "sc-synth",
  "sc-timing",
  "sc-upf",
- "sc-verilog",
  "sc-wave",
  "sc-word",
  "sc-word-lean",
@@ -5970,6 +5968,7 @@ dependencies = [
  "sc-text",
  "sc-verilog",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
