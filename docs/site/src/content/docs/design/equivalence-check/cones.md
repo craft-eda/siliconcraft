@@ -67,7 +67,7 @@ With chosen values the phase follows the run of gold that takes them: in every s
 
 ## Several clocks
 
-A run can have several clocks and both edges of each. Decision: a netlist is proved for **every order** of the clock edges, also for several at once. No frequency, phase or relation between the clocks is given or used. A netlist that needs one, such as a divided clock of exactly half the rate, is undecided.
+A run can have several clocks and both edges of each. Decision: a netlist is proved for **every order** of the clock edges, also for several at once. No frequency, phase or relation between the clocks is given or used. A netlist that needs one is undecided.
 
 **The claim.** A *clock event*, in this section an event, is an edge of a clock port that a register of gold or of the netlist is on. A step is any set of events, also the empty one. The graph of the step has a free input $t_e$ for each event $e$, and a register on $e$ has the next value
 
@@ -168,6 +168,45 @@ $$
 with $H'$ the next value of $H$ at this edge, the same signal that $H$ loads, and with one more free input $w_e$ for each edge $e$ of a port at which gates open. All latches of this edge and both designs share it. A pair of $\ell$ and $w$ that no edge gives, such as $\ell = 0$ with $w = 1$, is a claim about more than there is. It can cost a proof, and it never gives a wrong one. With $H$ alone this netlist is `equivalent`, and wrong: a flop that takes the enable at the rising edge, and `clk & flop` in place of the gate. At the edge gold can read the enable of now, and the netlist reads the one before. It is undecided. Where only an output or another clock reads such a netlist it is right, and it is undecided too.
 
 **A run that shows a difference.** The miter has the level of the port and no free one. A reader at an edge of the port gets the level from before or after the edge, by an input of the miter for each side, and a latch follows its enable only for a reader that gets the level after the edge that closes it. A bit is compared in the steps without an edge of such a port, where the level is one value. The check of a run ([Verdict](#verdict)) leaves these inputs free, for each side alone and in each step. So a bit is `different` only when it differs for every reading that the standard allows. A netlist that reads the inverse of the clock at an edge of this clock is undecided for this reason: each side can get a 1.
+
+### Made clocks
+
+A *made clock* is a net that clocks something and is no clock of the run: the output of a register (a divider), of logic (a choice between clocks whose selector is not known, a gate without a latch) or of a cell that is not modelled. Its *root* is the bit behind the wiring and the inverters. From there on it is a clock like another one, with phases, gates and their registers $H$. Its value is its logic, a function $c(s,i,\ell)$ of the state, the inputs and the levels of the ports. What reads it as data reads this value.
+
+**The claims.** A made clock $k$ has two events, $t_k^+$ and $t_k^-$, free inputs of the step. Both designs share them when gold has a clock $c_g$ and the netlist a clock $c_n$ that may be one. For each such pair:
+
+| Claim | |
+|---|---|
+| value | $u(s,i,\ell) \lor c_g(s,i,\ell) = c_n(n,i,\ell)$ |
+| defined | $u(s,i,\ell) = 0$, with $u$ the rail of $c_g$ |
+| ports | both read the levels of the same ports, or of none (structure, no question) |
+
+Decision: the pair is written as a cell that is not modelled. Its input pins are the first two claims and its outputs the events. What a cell needs is what a shared event needs, so the checker has no rule for made clocks: the pins are compared in every step of the reset phase, with $S$ alone when the edges have no order, and what reads an output rests on them. A cell that is not modelled and that is on a made clock has the two claims among its own pins, because its outputs rest on its clock. A register on $k$ reads no event of a port. So with one clock port a step without its edge can change it ([the reset phase](#several-clocks)), and with several it is a member of rule 2. A register that needs an edge of a made clock in the reset phase stays open: a divider that its reset holds has none.
+
+**Why it is sound.** Take a run of moments. The two states before a moment are related by $M$, so by the claims every made clock has one level in both designs, for the levels of the ports before the moment and for those after it. Let some set of events happen in both. The points hold for every set, so the states after it are related again, and so are the levels of the made clocks. An edge of a made clock is a change of its level. So the two designs have the same edges at the same moments, whatever gives a change: an input, the level of a port, a register, or another made clock. The sets of events are the same in both, which was to be shown. This needs no relation between a made clock and the clock that it comes from, so nothing is used of it: a proof is about a divided clock with edges at any time, which is more than there is. It can cost a proof and never gives a wrong one.
+
+**The order.** A divider and a data register can change at one edge. The process on the divided clock then runs before or after the data register has its new value (IEEE 1800-2023 4.7 [@ieee1800-2023]). In the step the first is the set with both events, and the second is the event of the made clock in the next step. Both are there, for each made clock on its own.
+
+**A clock that gold leaves undefined.** In a simulator a change from 0 to x is a rising edge (9.4.2, Table 9-2), and in a chip it is an edge or none. The claim about the value alone would let gold choose x so that the clock is that of the netlist. So a clock that gold can leave undefined is undecided, and the open claim has its name. A register holds a 0 or a 1 in the step, so this is about an x in the logic of the clock. A divider without a reset has its [paired start](#the-base).
+
+**Which clocks are a pair** is a guess (`cones/made.rs`): two roots with a name in common, of a register, a port or a net, and for the others the same value, or the opposite one, in 256 random states that the names of the registers relate. Several clocks of one design can be one of the other. A made clock without a partner (`EQV0045`) has events that only its own design reads. The claims about its registers then fail, unless the edge makes no difference. A netlist with an enable on the first clock in place of a divided one is such a case. It is undecided.
+
+**The third claim** follows from the first one for settled values: a clock that depends on a level depends on it in both designs. It refuses a netlist in which a level is read and cancels.
+
+**The enable of a gate** on a made clock must not read this clock or the levels that make it (`EQV0369`), for the reason given for [the level of a port](#clocks-that-are-read-as-data).
+
+**A run that shows a difference.** With free events a run could have edges that no divider makes. So the runs are those of the miter, and each side makes the edges from its own clock (`miter/made.rs` of `sc-equiv-model`). $\mathit{seen}$ is the level after the last edge, and $\ell'$ are the levels after the edges of the ports in this step:
+
+1. When $c(s,i,\ell') \ne \mathit{seen}$ the edge comes in this step. So a change that the level of a port gives comes with the port, before any register changes. One that a register gives comes in the next step.
+2. The change that a register makes in this very step may give its edge in this step already. That is the other order. An input for each edge asks for it. The next step tells whether the change did come, and a run in which it did not is none.
+3. While a clock waits for its edge no port has one, and no bit is compared.
+4. In the first step a clock may have the edge from x to its value or not, by an input too.
+
+The cover model has the first order only, and it runs gold alone: one run is enough to show that gold defines a bit.
+
+The check of a trace leaves the inputs of 2 and 4 free, for each side. So a bit is `different` only when it differs for every order. For this the trace gives each step with an edge of a port steps without one before and after it, with the same inputs, as many as there are made clocks and one more, so that every order comes to an end before the next edge or input. An order that does not come to an end counts as one without a difference. Two cases have orders that the rules above leave out, and no difference is shown there: a clock that depends on registers of a made clock and of another one, or on itself, and a run after an asynchronous reset has begun again at a register that a made clock depends on.
+
+These runs are random. The directed search on the step ([The search for a difference](#the-search-for-a-difference)) has no edges of made clocks, and is not used for a design that has them.
 
 ### Clocks at pins and ports
 
@@ -527,7 +566,16 @@ On `cva6.default` the check takes more than half of the CPU time of the run. Nea
 
 - **One clock with an asynchronous reset, random modules**: 818 decided modules of the random test, 245 of them with an asynchronous reset, against a check in which every step has the edge. The answer is the same for all 573 others. In the 245, 13 bits that the other check proves have a reachable difference by a pulse of the reset between two edges. 25 more bits, in 13 modules, stay open without a reachable difference at an output. The reachable states of a miter with each register as an output show why: in 8 of these modules a register of the netlist has a wrong value that no output shows, and 5 netlists are right. 4 of these keep a register at its reset value in a flop without the reset (see [Limits](#limits)), and the fifth is proved when free values of the undefined bits count too, which the test forbids there. The same comparison on 1,640 modules with facts, 708 of them with an asynchronous reset: 139 lose a proof, 59 of them with a reachable difference at an output and 66 with a register of a wrong value that no output shows. In 14 the netlist is right: 13 are the case in Limits, and one is again proved when free values count.
 - **Gated clocks and clocks that are read as data, random modules** (`tests/it/cones_micro.rs`): modules with two clock ports, up to two gates in a chain with inverters between them, registers on both edges of each clock and logic that reads clocks, against netlists with seeded errors. The reference is a simulation of the nets at each edge, written apart from the encoder. It goes through every state, input and set of ports that change at one moment, with both levels for a reader at the edge. In 3,063 decided modules no logic reads a gated clock, and in 6,836 some may. No proved bit has a run that differs, and each bit that a run shows to be different has a run that no run of gold agrees with. Of the first kind 2,114 modules have no difference, and 1,738 of them are proved in all bits. The simulation finds a wrong proof with the enable of now at the closing edge, with a latch that shows what it holds only, and with one that shows its next value only. It finds a wrong difference with one reading of a clock at its edge in place of both.
-- **What stops the other designs with several clocks**: a clock that logic or a register makes (`serial_link.default`, `taxi.kc705_gmii`, `nvdla.top`, `bsg-manycore.pod_1x1_4x2y`).
+- **Made clocks, random modules** (the same test): modules with two clock ports and one or two made clocks, which are dividers, choices between two clocks with a register or an input as the selector, gates without a latch and random logic, some with a gate or an inverter behind them. The netlists have the choices swapped or the other phase, the registers of a made clock on another one, an enable on the first clock in its place, a copy or the inverse of it, and a register in place of its logic. The simulation gives a made clock its edges when its logic settles, and runs the processes on it before and after the other registers of the moment have their values. In 2,784 decided modules of 3,000 no proved bit has a run that differs, and each bit that a run shows to be different has a run that no run of gold agrees with, in any order. 1,451 of them have made clocks in both designs that are one. 2,204 have no difference, and 2,033 of these are proved in all bits. The refused ones have a data input as a clock or an enable that reads the clock of its gate. The simulation and the designs in `tests/it/made_clocks.rs` find a wrong answer without each rule of [Made clocks](#made-clocks): without the claim about the value, without the one that gold defines the clock, without the comparison of the ports, with shared events and no pair, with events in the replay that no clock gives, and with one order of them.
+- **Designs with made clocks** (6 threads). `serial_link.default` sends its data on a clock that a register divides by a number that the registers of the design hold. `cheshire.default` has the same block, and its test port `test_mode_i` is held at 0. All outputs are proved. The machine had other jobs, with a load of 47 to 48.
+
+  | Design | Against | Register bits | Claims | Outputs proved | Wall | CPU | Peak memory |
+  |---|---|---|---|---|---|---|---|
+  | `serial_link.default` | the Word IR | 2,490 | 2,623 | 350 of 350 | 2 s | 3 s | 197 MiB |
+  | `serial_link.default` | a Sky130 netlist | 2,490 | 2,623 | 350 of 350 | 3 s | 4 s | 203 MiB |
+  | `cheshire.default` | the Word IR | 129,998 | 121,338 | 816 of 816 | 831 s | 2,896 s | 4,418 MiB |
+
+  Two wrong netlists of `serial_link.default` are not proved. With the 16 flops of the divided clock on the clock before the divider 8 outputs are undecided, and with the inputs of the multiplexer that the divided clock selects swapped, one is. The random runs find neither difference: the link sends nothing before its registers are set.
 - **Aggregates.** None of the four designs has a `?:` over an unpacked array with a condition that may be x (`TwoState`), so the plain merge changes nothing for them.
 - **The Word IR** (`equiv.frontend`), 6 threads, the Word IR that `elaborate` makes of each design, with its black boxes. CPU is that of the whole run with the elaboration, and the machine had other jobs:
 
@@ -564,6 +612,9 @@ On `cva6.default` the check takes more than half of the CPU time of the run. Nea
 
 - **All registers of one moment change together.** The check has no run in which a register has its new value and another one, which took its value at the same moment, still has the old one for a third register. A simulator can have it: the updates of one time step have no order, and a clock that one of them makes can start a process in between. With a multiplexer that hands `clk` on, or two ports that change together, the registers of one moment can be on several edges. A chip has it when a hold check fails. The proof needs this for every register that is wider than a bit: its bits are one update in the RTL and a flop each in the netlist.
 - **A clock has one level for all readers at one moment**, in both designs. That is a part of the same hold check.
+- **Settled values of clocks.** The check compares the values that the logic of a made clock settles at. It does not see a glitch of this logic.
+- **A made clock in the reset phase.** Nothing is known about how often it ticks there. A register that is right only after an edge of a made clock stays open.
+- **Differences of designs with made clocks.** The runs are random, so a difference that needs a rare input stays undecided.
 - **One value for a stored x.** Gold reads a register as one value. A netlist that resolves one stored x in two ways, for example the register as 0 and its copy as 1, is right by the [semantics](/design/equivalence-check/semantics/), and the bits that read it are undecided (`tests/it/dont_care_cert.rs`).
 - **Copies of flops.** A netlist with a copy of a flop that the record does not relate to it is not proved.
 - **States out of reach.** A state that no run reaches can fail a claim. Only the facts that the RTL states rule such states out.

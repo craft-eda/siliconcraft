@@ -126,7 +126,7 @@ The result holds for every order of the clock edges. The check uses no frequency
 
 For a difference, `equiv/cex/b<i>.clocks` in `-out_dir` lists the clock edges of each step, and the waveform `b<i>.vcd` beside it shows them.
 
-Clocks can go through buffers, inverters, clock gates and vectors, and to the clock pins of memories and to output ports. A clock that logic makes, such as a divider or a clock multiplexer, is refused with `EQV0318`. How the proof works is on [Several clocks](/design/equivalence-check/cones/#several-clocks).
+Clocks can go through buffers, inverters, clock gates and vectors, and to the clock pins of memories and to output ports. A clock that the design makes, such as that of a divider or a clock multiplexer, has to be in both designs with the same function. The note `EQV0044` names those that are. The warning `EQV0045` names a clock that only one design has, for example when the netlist uses an enable in place of a divided clock: what its registers drive stays undecided. To prove the functional mode of a design with a test multiplexer on a clock, hold the test port in `equiv.constants`. How the proof works is on [Several clocks](/design/equivalence-check/cones/#several-clocks).
 </GuideSection>
 
 ## Proofs and certificates
