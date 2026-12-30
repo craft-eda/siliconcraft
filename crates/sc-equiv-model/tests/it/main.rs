@@ -6,6 +6,7 @@
 
 mod blast_mul;
 mod cells;
+mod cells_bind;
 mod cells_function;
 mod clocks;
 mod constants;

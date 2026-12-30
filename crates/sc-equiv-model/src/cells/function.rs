@@ -59,9 +59,8 @@
 //! implementation side (`Two`) read the same module.
 //!
 //! Cost: a module has one signal and one node per node of the function trees plus a constant
-//! number for the ports and the register; building it reads each expression once. A
-//! [`ModuleCache`] builds a cell once for the whole run, so an instance costs one lookup and
-//! the module is shared, never rebuilt per instance.
+//! number for the ports and the register; building it reads each expression once. A reader builds a
+//! cell once for a design ([`super::Binder`]), never per instance.
 
 use std::collections::BTreeMap;
 
@@ -132,51 +131,6 @@ pub fn functional_module(lib: &CellLib, cell: &str) -> Result<Option<Module>, Ve
             format!("the cell `{cell}`: {}", f.why),
         )]
     })
-}
-
-/// The modules of the cells of one library, each built once.
-///
-/// `get` builds the module of a cell the first time it is asked for and returns the same one
-/// afterwards, also when the build failed; a run with millions of instances of a few hundred
-/// cells builds a few hundred modules.
-#[derive(Debug)]
-pub struct ModuleCache<'a> {
-    lib: &'a CellLib,
-    built: BTreeMap<String, Result<Option<Module>, Vec<Diagnostic>>>,
-}
-
-impl<'a> ModuleCache<'a> {
-    /// An empty cache over `lib`.
-    #[must_use]
-    pub fn new(lib: &'a CellLib) -> ModuleCache<'a> {
-        ModuleCache {
-            lib,
-            built: BTreeMap::new(),
-        }
-    }
-
-    /// The module of `cell` as [`functional_module`] gives it. Cost: `O(log cells)` after the
-    /// first call for a cell.
-    ///
-    /// # Errors
-    ///
-    /// As [`functional_module`].
-    pub fn get(&mut self, cell: &str) -> Result<Option<&Module>, &[Diagnostic]> {
-        if !self.built.contains_key(cell) {
-            self.built
-                .insert(cell.to_owned(), functional_module(self.lib, cell));
-        }
-        match &self.built[cell] {
-            Ok(m) => Ok(m.as_ref()),
-            Err(d) => Err(d),
-        }
-    }
-
-    /// The number of cells built so far (errors included).
-    #[must_use]
-    pub fn built(&self) -> usize {
-        self.built.len()
-    }
 }
 
 #[derive(Clone, Copy)]

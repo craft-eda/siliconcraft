@@ -5,7 +5,8 @@
 //! integrated clock gates (so a gate clocks its registers like a [`crate::ir::ClockGate`] node
 //! and the registers behind it are compared) and what the other cells compute
 //! ([`functional_module`], in `function.rs`: the `function`, `three_state` and `ff` data of the
-//! cell, blasted into a model module by this crate, never through the synthesis flow).
+//! cell, blasted into a model module by this crate, never through the synthesis flow). What an
+//! instance of a cell means for every reader is one rule, [`CellLib::model`] in `bind.rs`.
 //!
 //! A cell is a clock gate when it has the cell attribute `clock_gating_integrated_cell` with a
 //! latch based, rising edge style (`latch_posedge` or `latch_posedge_precontrol`, each with an
@@ -20,9 +21,11 @@
 //! Cost: [`from_liberty`] reads every pin of every cell once and parses each function string
 //! once, `O(size of the library text)`; a lookup is `O(log cells)`.
 
+mod bind;
 mod function;
 
-pub use function::{ModuleCache, functional_module};
+pub use bind::{Binder, CellModel};
+pub use function::functional_module;
 
 use std::collections::BTreeMap;
 

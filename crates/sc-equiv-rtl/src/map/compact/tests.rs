@@ -226,6 +226,7 @@ impl Build {
                 deps: None,
                 clock_pins: Vec::new().into(),
                 inert: None,
+                unmodelled: None,
             }),
             conns: [("a", pin), ("b", one[8])]
                 .map(|(port, sig)| Conn {

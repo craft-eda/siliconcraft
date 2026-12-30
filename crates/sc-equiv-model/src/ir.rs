@@ -13,6 +13,7 @@ use std::fmt;
 use std::sync::Arc;
 
 pub use crate::name::{DeclName, NameError, NamePiece, RegName, Selector};
+use sc_api::diag::Code;
 use sc_core::hier_name::{Form, HierPath, SegError, seg};
 
 /// A module of a model, by position in [`Model::modules`].
@@ -506,6 +507,18 @@ pub struct CellTarget {
     /// Why the cell cannot change a logic value, when the library says so. `None` keeps every
     /// instance in the check. [`crate::left_out`] has the rule that uses it.
     pub inert: Option<Inert>,
+    /// Why a cell with a function is a black box all the same (`cells::CellLib::model`). It is a
+    /// text for the message about an instance without a partner; no decision reads it.
+    pub unmodelled: Option<Arc<Unmodelled>>,
+}
+
+/// Why the model has no form for the function of a library cell.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Unmodelled {
+    /// The code of the reason (`EQV0336` to `EQV0338`, `EQV0342`, `EQV0343`).
+    pub code: Code,
+    /// The reason, with the name of the cell.
+    pub why: String,
 }
 
 /// Why a cell cannot change a logic value. It comes from the pins of the library cell, never
@@ -538,6 +551,7 @@ impl CellTarget {
             deps: None,
             clock_pins: Arc::from([]),
             inert: None,
+            unmodelled: None,
         }
     }
 

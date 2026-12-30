@@ -94,7 +94,7 @@ use crate::codes::{
 };
 use sc_core::hier_name::HierPath;
 
-use crate::ir::{Dir, Edge, Level, Model, ModuleId, Port};
+use crate::ir::{Dir, Edge, InstTarget, Level, Model, ModuleId, Port};
 use crate::left_out::{LeftOut, LeftOutCells};
 use crate::rules::Rules;
 use crate::seq::{
@@ -669,12 +669,14 @@ fn instances<'a>(
 
 /// Pairs the library cell instances by name: both sides must have the instance, with the same
 /// cell, the same pins and the same pin widths. An instance without a connected pin needs its
-/// partner too. A key that two instances of a side share is not paired.
+/// partner too. A key that two instances of a side share is not paired. Returns the cells of the
+/// instances without a partner or with another cell as the partner.
 fn pair_cells(
     [g, i]: [Vec<CellPinInfo>; 2],
     [gi, ii]: [&CellInsts; 2],
     diags: &mut Vec<Diagnostic>,
-) {
+) -> BTreeSet<Arc<str>> {
+    let mut alone = BTreeSet::new();
     let (mut gm, mut im) = (pin_map("gold", g, diags), pin_map("impl", i, diags));
     let mut twice = BTreeSet::new();
     let mut gi = instances("gold", gi, &mut twice, diags);
@@ -687,19 +689,28 @@ fn pair_cells(
     }
     for (k, (gc, n)) in &gi {
         match ii.get(k) {
-            None => diags.push(Diagnostic::new(
-                EQV0325,
-                format!("the cell instance `{n}` is in gold, impl has no instance of that name"),
-            )),
-            Some((ic, _)) if ic != gc => diags.push(Diagnostic::new(
-                EQV0327,
-                format!("the cell instance `{n}` is a `{gc}` in gold and a `{ic}` in impl"),
-            )),
+            None => {
+                alone.insert(Arc::clone(gc));
+                diags.push(Diagnostic::new(
+                    EQV0325,
+                    format!(
+                        "the cell instance `{n}` is in gold, impl has no instance of that name"
+                    ),
+                ));
+            }
+            Some((ic, _)) if ic != gc => {
+                alone.extend([Arc::clone(gc), Arc::clone(ic)]);
+                diags.push(Diagnostic::new(
+                    EQV0327,
+                    format!("the cell instance `{n}` is a `{gc}` in gold and a `{ic}` in impl"),
+                ));
+            }
             Some(_) => {}
         }
     }
-    for (k, (_, n)) in &ii {
+    for (k, (ic, n)) in &ii {
         if !gi.contains_key(k) {
+            alone.insert(Arc::clone(ic));
             diags.push(Diagnostic::new(
                 EQV0325,
                 format!("the cell instance `{n}` is in impl, gold has no instance of that name"),
@@ -752,6 +763,29 @@ fn pair_cells(
             ));
         }
     }
+    alone
+}
+
+/// Why the cells `alone`, which have an instance without a partner, are black boxes although
+/// they have a function: one diagnostic for each cell, by name.
+fn unmodelled(models: [&Model; 2], alone: &BTreeSet<Arc<str>>) -> Vec<Diagnostic> {
+    let mut found = BTreeMap::new();
+    let insts = models
+        .iter()
+        .flat_map(|m| &m.modules)
+        .flat_map(|m| &m.insts);
+    for i in insts.filter(|_| !alone.is_empty()) {
+        if let InstTarget::Cell(c) = &i.target
+            && let Some(u) = &c.unmodelled
+            && alone.contains(&c.name)
+        {
+            found.entry(&c.name).or_insert(u);
+        }
+    }
+    found
+        .into_values()
+        .map(|u| Diagnostic::new(u.code.clone(), u.why.clone()))
+        .collect()
 }
 
 fn flip(d: Dir) -> Dir {
@@ -1384,7 +1418,7 @@ fn pair_all(
     let mut cells = Vec::new();
     let insts = nets.map(ClockNets::cell_instances);
     let pins = nets.map(ClockNets::cell_pins);
-    pair_cells(pins, [&insts[0], &insts[1]], &mut cells);
+    let alone = pair_cells(pins, [&insts[0], &insts[1]], &mut cells);
     check_cell_clocks(nets[0], nets[1], &mut cells);
     check_port_clocks(nets[0], nets[1], &mut ports);
     let mut resets = Vec::new();
@@ -1396,6 +1430,7 @@ fn pair_all(
     );
     let mut diags = diags_cap(ports, "ports");
     diags.extend(diags_cap(cells, "cell pins"));
+    diags.extend(diags_cap(unmodelled([gold, imp], &alone), "cells"));
     diags.extend(diags_cap(resets, "resets"));
     if !diags.is_empty() {
         return Err(diags);

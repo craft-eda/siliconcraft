@@ -152,6 +152,10 @@ pub const EQV0367: Code = Code::error("EQV0367");
 pub const EQV0369: Code = Code::error("EQV0369");
 /// A clock pin of a cell or an output port is on a clock behind a gate that is on the closing edge of a gated clock.
 pub const EQV0370: Code = Code::error("EQV0370");
+/// A pin of a library cell instance is not a pin of the function of the cell.
+pub const EQV0371: Code = Code::error("EQV0371");
+/// A library cell with a function is on a wire of `inout` ports.
+pub const EQV0372: Code = Code::error("EQV0372");
 // `EQV0364` (a register on the falling edge of a gated clock) and `EQV0368` (a clock gate on a clock that rises
 // when a gated clock falls) are retired and never reused: both are encoded.
 
@@ -406,7 +410,9 @@ pub const CODES: &[CodeInfo] = &[
                       name on the other side, so the shared cell outputs would not mean one \
                       cell. The message names the instance and the side that has it. Give \
                       both sides the same cell instances. A cell that cannot change a logic \
-                      value (`EQV0042`) needs no partner. Severity: error.",
+                      value (`EQV0042`) needs no partner. A cell whose function the check \
+                      cannot model needs one, and the reason follows as an error of its own \
+                      (`EQV0336` to `EQV0338`, `EQV0342`, `EQV0343`). Severity: error.",
     },
     CodeInfo {
         code: EQV0326,
@@ -512,9 +518,11 @@ pub const CODES: &[CodeInfo] = &[
                       statetable group (a cell without any function, bus or not, is a black \
                       box and needs no module), a function names something that is not an \
                       input pin or a state variable it may read, or an output pin has no \
-                      function next to outputs that have one. The message names the \
-                      cell and the reason. Fix the library or leave the cell out of the \
-                      netlist. Severity: error.",
+                      function next to outputs that have one. An instance of such a cell is \
+                      a black box that is paired by its name, and it has no partner in the \
+                      other design (`EQV0325`) or another cell as its partner (`EQV0327`). The \
+                      message names the cell and the reason. Fix the library, or keep the \
+                      instance in both designs. Severity: error.",
     },
     CodeInfo {
         code: EQV0337,
@@ -781,5 +789,24 @@ pub const CODES: &[CodeInfo] = &[
                       compares one enable for the clock of a pin or a port, so it cannot say that the clocks \
                       of the two designs are the same there. The message names the instance and the pin, \
                       or the port and the bit. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0371,
+        summary: "library cell instance has a pin that the function of the cell lacks",
+        explanation: "The RTL or the Word IR has an instance of a library cell, and the check models \
+                      the cell by the function in the Liberty library. The instance binds a pin that \
+                      the cell does not have, binds it twice, or binds an input as an output or an \
+                      output as an input. This happens when the module that stands for the cell \
+                      (`black_boxes`) has other ports than the cell. The message names the instance, \
+                      the cell and the pin. Give the module the ports of the cell. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0372,
+        summary: "library cell with a function is on a pad wire",
+        explanation: "The RTL or the Word IR has an instance of a library cell that the check models by \
+                      its function, such as a buffer or a clock gate, and a pin of it is on a wire of \
+                      `inout` ports. Such a wire has no value in the check: only the pins of black boxes, \
+                      such as pads, can be on it. The message names the instance and the cell. Connect \
+                      the cell to the core side of the pad. Severity: error.",
     },
 ];

@@ -22,7 +22,7 @@ use std::sync::OnceLock;
 use sc_api::diag::Diagnostic;
 use sc_equiv_model::aig::{AigBuilder, Init, Trace, eval};
 use sc_equiv_model::blast::{Encoding, XLit};
-use sc_equiv_model::cells::{CellLib, ModuleCache, from_liberty, functional_module};
+use sc_equiv_model::cells::{CellLib, from_liberty, functional_module};
 use sc_equiv_model::ir::{Dir, Edge, Model, Module, ModuleId, Op};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::seq::{ClockSpec, clock_nets_with, one_clock};
@@ -1247,23 +1247,6 @@ fn a_library_without_liberty_data_has_no_function() {
         clock_gate: None,
     }]);
     assert!(functional_module(&lib, "X").unwrap().is_none());
-}
-
-// ---- the cache ----------------------------------------------------------------------------------
-
-#[test]
-fn the_cache_builds_each_cell_once() {
-    let (lib, _) = sky();
-    let mut cache = ModuleCache::new(lib);
-    let a = std::ptr::from_ref(cache.get("sky130_fd_sc_hd__nand2_1").unwrap().unwrap());
-    for _ in 0..1000 {
-        let b = std::ptr::from_ref(cache.get("sky130_fd_sc_hd__nand2_1").unwrap().unwrap());
-        assert_eq!(a, b);
-    }
-    assert_eq!(cache.built(), 1);
-    assert!(cache.get("sky130_fd_sc_hd__no_such_cell").is_err());
-    assert!(cache.get("sky130_fd_sc_hd__no_such_cell").is_err());
-    assert_eq!(cache.built(), 2);
 }
 
 /// Every operator of Table 19 (p. 248), including the ones sky130 does not use (`^`, the
