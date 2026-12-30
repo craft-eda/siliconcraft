@@ -186,6 +186,30 @@ impl Level {
 /// A rectangle with its object.
 type Whole = (u64, [i32; 4]);
 
+/// What a raster is drawn from: a whole rectangle, or a piece of one in a region.
+trait Drawn: Copy + Ord + Send {
+    /// The rectangle in database units; `origin` is the lower-left corner of the region.
+    fn rect(&self, origin: [i64; 2]) -> [i32; 4];
+}
+
+impl Drawn for Whole {
+    fn rect(&self, _: [i64; 2]) -> [i32; 4] {
+        self.1
+    }
+}
+
+impl Drawn for [u16; 4] {
+    fn rect(&self, origin: [i64; 2]) -> [i32; 4] {
+        let at = |v: u16, axis: usize| (origin[axis] + i64::from(v)) as i32;
+        [
+            at(self[0], 0),
+            at(self[1], 1),
+            at(self[2], 0) + 1,
+            at(self[3], 1) + 1,
+        ]
+    }
+}
+
 /// Where a build keeps the rectangles of its rasters: in memory up to `budget` bytes, past it in
 /// an unlinked file of `dir`. Without a folder everything stays in memory.
 #[derive(Clone, Debug)]
@@ -456,19 +480,23 @@ impl Pile {
         self.pieces.is_empty() && self.whole.is_empty()
     }
 
-    /// The rectangles in database units.
-    fn rects(self, b: [i64; 4], store: &Store<'_>) -> Vec<Whole> {
-        let at = |v: u16, axis: usize| (b[axis] + i64::from(v)) as i32;
-        let piece = |p: [u16; 4]| [at(p[0], 0), at(p[1], 1), at(p[2], 0) + 1, at(p[3], 1) + 1];
+    /// The pieces, as they are kept: a raster is drawn from them as they are.
+    fn pieces(&mut self, store: &Store<'_>) -> Vec<[u16; 4]> {
         let mut out = Vec::new();
-        for o in self.pieces_out {
+        for o in std::mem::take(&mut self.pieces_out) {
             let bytes = store.get(o.at, o.len as usize * 8);
             for c in bytes.as_chunks::<8>().0 {
                 let v = |k: usize| u16::from_le_bytes([c[2 * k], c[2 * k + 1]]);
-                out.push((0, piece([v(0), v(1), v(2), v(3)])));
+                out.push([v(0), v(1), v(2), v(3)]);
             }
         }
-        out.extend(self.pieces.into_iter().flatten().map(|p| (0, piece(p))));
+        out.extend(std::mem::take(&mut self.pieces).into_iter().flatten());
+        out
+    }
+
+    /// The whole rectangles.
+    fn wholes(self, store: &Store<'_>) -> Vec<Whole> {
+        let mut out = Vec::new();
         for o in self.whole_out {
             let bytes = store.get(o.at, o.len as usize * 24);
             for c in bytes.as_chunks::<24>().0 {
@@ -573,13 +601,20 @@ impl<'a> Drawing<'a> {
 
     /// The raster of the tile `id` over `rects`, with those of the asked tiles in it stored on the
     /// way. A part that no asked tile needs is left out.
-    fn draw(&self, open: &[Open], world: &World, id: TileId, mut rects: Vec<Whole>) -> Raster {
+    fn draw<R: Drawn>(
+        &self,
+        open: &[Open],
+        world: &World,
+        id: TileId,
+        origin: [i64; 2],
+        mut rects: Vec<R>,
+    ) -> Raster {
         if id.z == self.from {
             if self.once {
                 rects.sort_unstable();
                 rects.dedup();
             }
-            let rects = rects.iter().map(|r| r.1);
+            let rects = rects.iter().map(|r| r.rect(origin));
             return rasterize(rects, id.bounds(world), world.tile_side(id.z));
         }
         let whole = self.whole(id);
@@ -594,17 +629,18 @@ impl<'a> Drawing<'a> {
                 continue;
             }
             let b = child.bounds(world);
-            let over = |(_, r): &&Whole| {
+            let over = |r: &&R| {
+                let r = r.rect(origin);
                 i64::from(r[0]) < b[2]
                     && i64::from(r[2]) > b[0]
                     && i64::from(r[1]) < b[3]
                     && i64::from(r[3]) > b[1]
             };
-            let part: Vec<Whole> = rects.iter().filter(over).copied().collect();
+            let part: Vec<R> = rects.iter().filter(over).copied().collect();
             if part.is_empty() {
                 continue;
             }
-            let raster = self.draw(open, world, child, part);
+            let raster = self.draw(open, world, child, origin, part);
             let at = quarter(cx as usize, cy as usize);
             halve(&raster[..], RASTER, &mut out[..], at, RASTER);
         }
@@ -616,7 +652,7 @@ impl<'a> Drawing<'a> {
     }
 
     /// Draws the region `at` of the pile and gives each asked tile above it its part.
-    fn region(&self, open: &[Open], world: &World, at: usize, pile: Pile, store: &Store<'_>) {
+    fn region(&self, open: &[Open], world: &World, at: usize, mut pile: Pile, store: &Store<'_>) {
         if pile.is_empty() {
             return;
         }
@@ -626,7 +662,13 @@ impl<'a> Drawing<'a> {
             x: (at % side) as u32,
             y: (at / side) as u32,
         };
-        let raster = self.draw(open, world, id, pile.rects(id.bounds(world), store));
+        let b = id.bounds(world);
+        // A region is kept in pieces or in whole rectangles, never in both.
+        let raster = if self.cut {
+            self.draw(open, world, id, [b[0], b[1]], pile.pieces(store))
+        } else {
+            self.draw(open, world, id, [b[0], b[1]], pile.wholes(store))
+        };
         let (mut part, mut width) = (raster.to_vec(), RASTER);
         for z in (0..self.region).rev() {
             let half = width / 2;
