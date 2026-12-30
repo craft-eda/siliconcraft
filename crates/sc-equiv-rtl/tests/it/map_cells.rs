@@ -288,6 +288,124 @@ fn a_black_box_instance_needs_exactly_one_entry() {
     );
 }
 
+/// As [`map`], from the file as it is.
+fn map_as_recorded(name: &str, lib: &CellLib) -> Result<Model, Vec<Diagnostic>> {
+    let p = PathBuf::from(crate::manifest_dir()).join(format!("tests/ast/{name}.json"));
+    let (ast, _) = read(&std::fs::read(p).unwrap()).unwrap();
+    sc_equiv_rtl::map::map(&ast, name, Some(lib), &Rules::exact())
+}
+
+/// The parameters of the modules `net_bbtype_ram` as `elaborate` lists them in its error (`RTL0266`) for this file,
+/// with the instances that have them.
+const TYPES: [(&str, &str); 10] = [
+    ("logic", "plain"),
+    ("net_bbtype_pkg::cfg_t", "pkg twice"),
+    ("net_bbtype.pair_t", "local_struct"),
+    ("net_bbtype.own_t", "local_alias"),
+    ("logic signed[0:3]", "up"),
+    ("bit[0:0][3:0]", "two"),
+    ("net_bbtype_pkg::cfg_t[0:0]", "of_struct"),
+    ("byte unsigned", "builtin"),
+    ("net_bbtype_pkg::e_t", "enumerated"),
+    ("net_bbtype_pass.own_t", "u"),
+];
+
+fn type_entry(cfg: &str, cell: String) -> BlackBoxEntry {
+    let of = |n: &str, v: &str| (n.to_owned(), v.to_owned());
+    BlackBoxEntry {
+        module: "net_bbtype_ram".to_owned(),
+        parameters: vec![
+            of("N", "32'd4"),
+            of("cfg_t", cfg),
+            of("data_t", "logic[3:0]"),
+        ],
+        ignore: Vec::new(),
+        cell,
+    }
+}
+
+fn type_lib(cells: usize, entries: Vec<BlackBoxEntry>) -> CellLib {
+    let cell = |k: usize| CellInfo {
+        name: format!("T{k}"),
+        pins: vec![pin("cfg", Dir::In), pin("d", Dir::In), pin("q", Dir::Out)],
+        inouts: Vec::new(),
+        clock_gate: None,
+    };
+    CellLib::from_cells((0..cells).map(cell).collect()).with_black_boxes(entries)
+}
+
+/// A type parameter is a parameter that an entry lists, with the type as slang prints it.
+#[test]
+fn an_entry_lists_the_types_of_the_type_parameters() {
+    let entries = || -> Vec<BlackBoxEntry> {
+        let with = TYPES.iter().enumerate();
+        with.map(|(k, (t, _))| type_entry(t, format!("T{k}")))
+            .collect()
+    };
+    let m = map_as_recorded("net_bbtype", &type_lib(TYPES.len(), entries()))
+        .unwrap_or_else(|d| panic!("{d:?}"));
+    let mut got: Vec<(String, String)> = m
+        .modules
+        .iter()
+        .flat_map(|t| &t.insts)
+        .filter_map(|i| match &i.target {
+            sc_equiv_model::ir::InstTarget::Cell(c) => {
+                Some((i.name.as_flat().to_owned(), c.name.to_string()))
+            }
+            _ => None,
+        })
+        .collect();
+    got.sort();
+    let mut want: Vec<(String, String)> = (TYPES.iter().enumerate())
+        .flat_map(|(k, (_, insts))| {
+            insts
+                .split(' ')
+                .map(move |i| (i.to_owned(), format!("T{k}")))
+        })
+        .collect();
+    want.sort();
+    assert_eq!(got, want);
+    // Another type, and an entry that leaves the type parameters out, match nothing.
+    for change in [0, 1] {
+        let mut wrong = entries();
+        if change == 0 {
+            wrong[0].parameters[1].1 = "bit".to_owned();
+        } else {
+            wrong[0].parameters.truncate(1);
+        }
+        let d = only(map_as_recorded("net_bbtype", &type_lib(TYPES.len(), wrong)).unwrap_err());
+        assert_eq!(*d.code(), EQV0195);
+        assert!(
+            d.message.contains(
+                "instance `plain` of `net_bbtype_ram`: black-box entries name the module, but none \
+                 matches its parameters: N=32'd4, cfg_t=logic, data_t=logic[3:0]"
+            ),
+            "{}",
+            d.message
+        );
+    }
+}
+
+/// The mapping does not write the text of a type without a name, so no entry can list it.
+#[test]
+fn a_type_without_a_name_matches_only_an_entry_that_ignores_it() {
+    let entry = |parameters: Vec<(String, String)>, ignore: &[&str]| BlackBoxEntry {
+        module: "net_bbtype_anon_ram".to_owned(),
+        parameters,
+        ignore: ignore.iter().map(|s| (*s).to_owned()).collect(),
+        cell: "T0".to_owned(),
+    };
+    let run = |e: BlackBoxEntry| map_as_recorded("net_bbtype_anon", &type_lib(1, vec![e]));
+    assert!(run(entry(Vec::new(), &["cfg_t"])).is_ok());
+    let text = "struct packed{logic a;logic b;}".to_owned();
+    for parameters in [Vec::new(), vec![("cfg_t".to_owned(), text)]] {
+        let d = only(run(entry(parameters, &[])).unwrap_err());
+        assert_eq!(*d.code(), EQV0195);
+        let want = "cfg_t: a type without a name, which only `ignore` can take";
+        assert!(d.message.contains(want), "{}", d.message);
+    }
+}
+
 /// The cell target of `MEM8` with its clock pin, as the run reads it from the Liberty file.
 fn mem8_with_clock() -> sc_equiv_model::ir::CellTarget {
     let mut t = sc_equiv_model::ir::CellTarget::new("MEM8");

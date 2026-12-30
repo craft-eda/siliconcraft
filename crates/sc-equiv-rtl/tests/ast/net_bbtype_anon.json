@@ -1,0 +1,354 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "net_bbtype_anon",
+"kind": "Instance",
+"source_file": "net_bbtype_anon.sv",
+"source_line": 13,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "net_bbtype_anon",
+"kind": "InstanceBody",
+"source_file": "net_bbtype_anon.sv",
+"source_line": 13,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "d_i",
+"kind": "Port",
+"source_file": "net_bbtype_anon.sv",
+"source_line": 14,
+"source_column": 22,
+"addr": 5,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7,
+"isSigned": false
+},
+"range": "[1:0]"
+},
+"direction": "In",
+"internalSymbol": "8 d_i"
+},
+{
+"name": "d_i",
+"kind": "Net",
+"source_file": "net_bbtype_anon.sv",
+"source_line": 14,
+"source_column": 22,
+"addr": 8,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 9,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+}
+}
+},
+{
+"name": "q_o",
+"kind": "Port",
+"source_file": "net_bbtype_anon.sv",
+"source_line": 15,
+"source_column": 22,
+"addr": 10,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+},
+"direction": "Out",
+"internalSymbol": "11 q_o"
+},
+{
+"name": "q_o",
+"kind": "Variable",
+"source_file": "net_bbtype_anon.sv",
+"source_line": 15,
+"source_column": 22,
+"addr": 11,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+},
+"lifetime": "Static"
+},
+{
+"name": "u",
+"kind": "Instance",
+"source_file": "net_bbtype_anon.sv",
+"source_line": 17,
+"source_column": 23,
+"addr": 12,
+"body": {
+"name": "net_bbtype_anon_ram",
+"kind": "InstanceBody",
+"source_file": "net_bbtype_anon.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 13,
+"members": [
+{
+"name": "cfg_t",
+"kind": "TypeParameter",
+"source_file": "net_bbtype_anon.sv",
+"source_line": 3,
+"source_column": 18,
+"addr": 14,
+"type": {
+"name": "",
+"kind": "PackedStructType",
+"source_file": "net_bbtype_anon.sv",
+"source_line": 3,
+"source_column": 26,
+"addr": 15,
+"isSigned": false,
+"members": [
+{
+"name": "a",
+"kind": "Field",
+"source_file": "net_bbtype_anon.sv",
+"source_line": 4,
+"source_column": 11,
+"addr": 16,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+},
+"lifetime": "Automatic",
+"bitOffset": 1,
+"fieldIndex": 0
+},
+{
+"name": "b",
+"kind": "Field",
+"source_file": "net_bbtype_anon.sv",
+"source_line": 5,
+"source_column": 11,
+"addr": 17,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+},
+"lifetime": "Automatic",
+"bitOffset": 0,
+"fieldIndex": 1
+}
+]
+},
+"isLocal": false,
+"isPort": true,
+"isBody": false
+},
+{
+"name": "cfg",
+"kind": "Port",
+"source_file": "net_bbtype_anon.sv",
+"source_line": 8,
+"source_column": 16,
+"addr": 18,
+"type": "19 net_bbtype_anon_ram.cfg_t",
+"direction": "In",
+"internalSymbol": "20 cfg"
+},
+{
+"name": "cfg",
+"kind": "Net",
+"source_file": "net_bbtype_anon.sv",
+"source_line": 8,
+"source_column": 16,
+"addr": 20,
+"type": "19 net_bbtype_anon_ram.cfg_t",
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 9
+}
+},
+{
+"name": "q",
+"kind": "Port",
+"source_file": "net_bbtype_anon.sv",
+"source_line": 9,
+"source_column": 16,
+"addr": 21,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+},
+"direction": "Out",
+"internalSymbol": "22 q"
+},
+{
+"name": "q",
+"kind": "Variable",
+"source_file": "net_bbtype_anon.sv",
+"source_line": 9,
+"source_column": 16,
+"addr": 22,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+},
+"lifetime": "Static"
+}
+],
+"definition": "23 net_bbtype_anon_ram"
+},
+"connections": [
+{
+"port": {
+"name": "cfg",
+"kind": "Port",
+"source_file": "net_bbtype_anon.sv",
+"source_line": 8,
+"source_column": 16,
+"addr": 18,
+"type": "19 net_bbtype_anon_ram.cfg_t",
+"direction": "In",
+"internalSymbol": "20 cfg"
+},
+"expr": {
+"source_file_start": "net_bbtype_anon.sv",
+"source_line_start": 18,
+"source_line_end": 18,
+"source_column_start": 10,
+"source_column_end": 13,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "8 d_i"
+}
+},
+{
+"port": {
+"name": "q",
+"kind": "Port",
+"source_file": "net_bbtype_anon.sv",
+"source_line": 9,
+"source_column": 16,
+"addr": 21,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+},
+"direction": "Out",
+"internalSymbol": "22 q"
+},
+"expr": {
+"source_file_start": "net_bbtype_anon.sv",
+"source_line_start": 19,
+"source_line_end": 19,
+"source_column_start": 8,
+"source_column_end": 11,
+"kind": "Assignment",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+},
+"left": {
+"source_file_start": "net_bbtype_anon.sv",
+"source_line_start": 19,
+"source_line_end": 19,
+"source_column_start": 8,
+"source_column_end": 11,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+},
+"symbol": "11 q_o"
+},
+"right": {
+"source_file_start": "net_bbtype_anon.sv",
+"source_line_start": 19,
+"source_line_end": 19,
+"source_column_start": 8,
+"source_column_end": 11,
+"kind": "EmptyArgument",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+}
+},
+"isNonBlocking": false
+}
+}
+]
+}
+],
+"definition": "24 net_bbtype_anon"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "net_bbtype_anon",
+"kind": "Definition",
+"source_file": "net_bbtype_anon.sv",
+"source_line": 13,
+"source_column": 8,
+"addr": 24,
+"defaultNetType": "9 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
+},
+{
+"name": "net_bbtype_anon_ram",
+"kind": "Definition",
+"source_file": "net_bbtype_anon.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 23,
+"defaultNetType": "9 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
+}
+]
+}

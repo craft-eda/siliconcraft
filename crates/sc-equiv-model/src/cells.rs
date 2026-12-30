@@ -173,7 +173,8 @@ impl PinShape {
 pub struct BlackBoxEntry {
     /// The name of the module definition.
     pub module: String,
-    /// Parameter names and values, as the text that slang gives for the value.
+    /// Parameter names and values, as the text that slang gives for the value or for the type of a
+    /// type parameter.
     pub parameters: Vec<(String, String)>,
     /// The parameters a module may have with any value.
     pub ignore: Vec<String>,

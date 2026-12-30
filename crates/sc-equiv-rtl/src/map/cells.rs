@@ -279,8 +279,54 @@ fn check_width(lib: &CellLib, cell: &str, pin: &str, inst: &str, got: u32) -> R<
     Ok(())
 }
 
+/// The text that slang gives for the type of `holder` (a type parameter, or an array type with the key
+/// of its elements), as `elaborate` compares it with the entries and lists it: the path of a named
+/// type (`pkg::cfg_t`, `module.cfg_t`), which is the name of the link to it, a scalar or a
+/// predefined integer with its sign where that is not the default (`logic signed`, `byte
+/// unsigned`), and these with their packed ranges, the outermost first (`logic[7:0][1:0]`). `None` for a type
+/// without a name (a `struct` or an `enum` written in place) and for an unpacked one: the text of those has
+/// more in it than the file gives.
+fn type_text(ast: &crate::ast::Ast, holder: &Node) -> R<Option<String>> {
+    let (mut holder, mut key) = (holder, "type");
+    let mut ranges = String::new();
+    loop {
+        let t = match holder.get(key) {
+            Some(Value::Link(l)) => return Ok(Some(format!("{}{ranges}", l.name))),
+            Some(Value::Node(id)) => ast.node(*id).map_err(one)?,
+            _ => return Err(malformed(holder, key)),
+        };
+        // `logic`, `bit`, `reg` and `time` are unsigned and the other integers signed (6.11.3).
+        let is_signed = matches!(
+            t.name.as_str(),
+            "byte" | "shortint" | "int" | "longint" | "integer"
+        );
+        match t.kind.as_str() {
+            "ScalarType" | "PredefinedIntegerType" => {
+                let Some(Value::Bool(signed)) = t.get("isSigned") else {
+                    return Err(malformed(t, "isSigned"));
+                };
+                let sign = match (*signed, is_signed) {
+                    (true, false) => " signed",
+                    (false, true) => " unsigned",
+                    _ => "",
+                };
+                return Ok(Some(format!("{}{sign}{ranges}", t.name)));
+            }
+            "PackedArrayType" => {
+                let Some(Value::Str(range)) = t.get("range") else {
+                    return Err(malformed(t, "range"));
+                };
+                ranges.push_str(range);
+                (holder, key) = (t, "elementType");
+            }
+            _ => return Ok(None),
+        }
+    }
+}
+
 /// The position of the black-box entry of the instance `inst`: `None` when no entry names its
-/// definition.
+/// definition. The parameters of a module are its value parameters and its type parameters, as for
+/// `elaborate`.
 ///
 /// # Errors
 /// `EQV0195` when entries name the definition but none matches the parameters or several match.
@@ -306,6 +352,8 @@ pub(crate) fn black_box_entry(
         return Ok(None);
     }
     let mut params = Vec::new();
+    // The type parameters without a text that an entry could give.
+    let mut unnamed: Vec<&str> = Vec::new();
     if let Some(Value::List(members)) = body.get("members") {
         for m in members {
             let Value::Node(id) = m else {
@@ -318,6 +366,12 @@ pub(crate) fn black_box_entry(
                 };
                 params.push((n.name.clone(), v.clone()));
             }
+            if n.kind == "TypeParameter" && matches!(n.get("isLocal"), Some(Value::Bool(false))) {
+                match type_text(ast, n)? {
+                    Some(t) => params.push((n.name.clone(), t)),
+                    None => unnamed.push(&n.name),
+                }
+            }
         }
     }
     let found: Vec<usize> = lib
@@ -325,12 +379,17 @@ pub(crate) fn black_box_entry(
         .iter()
         .enumerate()
         .filter(|(_, b)| b.module == def.name && b.matches(&params))
+        .filter(|(_, b)| unnamed.iter().all(|n| b.ignore.iter().any(|i| i == n)))
         .map(|(k, _)| k)
         .collect();
     let text = || {
         params
             .iter()
             .map(|(n, v)| format!("{n}={v}"))
+            .chain(
+                (unnamed.iter())
+                    .map(|n| format!("{n}: a type without a name, which only `ignore` can take")),
+            )
             .collect::<Vec<_>>()
             .join(", ")
     };
