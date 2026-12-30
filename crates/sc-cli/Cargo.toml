@@ -59,7 +59,8 @@ sc-app = { path = "../sc-app" }
 sc-cmd-base = { path = "../sc-cmd-base" }
 sc-core = { path = "../sc-core" }
 sc-db = { path = "../sc-db" }
-sc-mmap = { path = "../sc-mmap" }
+# Free memory goes back to the system at the end of each step.
+sc-mmap = { path = "../sc-mmap", features = ["mimalloc"] }
 sc-server = { path = "../sc-server" }
 sc-tcl = { path = "../sc-tcl" }
 sc-tiles = { path = "../sc-tiles" }

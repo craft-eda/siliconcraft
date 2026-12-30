@@ -1,4 +1,4 @@
-//! Read-only memory-mapped file access, with the only `unsafe` in the workspace.
+//! Read-only memory-mapped file access, and the return of free memory to the system.
 //!
 //! # Audit
 //!
@@ -28,6 +28,13 @@
 //! [`OwnedFile`] comes only from [`OwnedWriter::finish`] or
 //! [`OwnedWriter::finish_noclobber`], including its post-publication error owner, so
 //! `Mapped::owned` cannot be pointed at a file we did not write.
+//!
+//! # Free memory
+//!
+//! [`give_back_free_memory`] asks the allocator to return the pages it holds free to the
+//! system. With the `mimalloc` feature it calls `mi_collect` with `force` set, a C function with no
+//! arguments that reads no caller memory and is safe to call from any thread at any time.
+//! Without the feature it does nothing.
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -387,6 +394,25 @@ fn release(_map: &Mmap, _offset: usize, _len: usize) -> io::Result<()> {
     Ok(())
 }
 
+/// Returns the memory that the allocator holds free to the system, as at the end of a step
+/// that dropped a large structure. Returns at once when the allocator is not mimalloc.
+pub fn give_back_free_memory() {
+    #[cfg(feature = "mimalloc")]
+    collect();
+}
+
+/// Frees the free pages of mimalloc.
+#[cfg(feature = "mimalloc")]
+#[expect(unsafe_code, reason = "a call of the allocator; see the crate docs")]
+fn collect() {
+    // SAFETY: `mi_collect` takes a flag by value, touches only the allocator's own state and
+    // may be called from any thread. It frees only pages with no live block, with `force` as
+    // well: that flag makes it also go over the pages that the worker threads freed and the
+    // pages it would otherwise give back later, which is where most of the free memory of a
+    // step is.
+    unsafe { libmimalloc_sys::mi_collect(true) }
+}
+
 /// What to map.
 #[derive(Clone, Copy)]
 enum Source<'a> {
@@ -668,5 +694,13 @@ mod tests {
         assert_eq!(m.bytes().as_ptr() as usize % 64, 0);
         let c = Mapped::copy_of(&path, scratch.path()).unwrap();
         assert_eq!(c.bytes().as_ptr() as usize % 64, 0);
+    }
+
+    #[test]
+    fn giving_back_free_memory_keeps_the_memory_in_use() {
+        let kept: Vec<u64> = (0..1 << 16).collect();
+        drop((0..1 << 20).map(|i: u64| vec![i; 4]).collect::<Vec<_>>());
+        give_back_free_memory();
+        assert!(kept.iter().copied().eq(0..1 << 16));
     }
 }
