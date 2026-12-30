@@ -1626,7 +1626,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
         refuse_macros(&cfg, &designs)?;
     }
     let manifest = Manifest::parse(&read(&root.join(MANIFEST))?)?;
-    let sc = crate::ref_designs::sc_binary(root)?;
+    let sc = crate::sc_tools::sc_binary(root)?;
     let kit = crate::pulp::kit::prepare(root, Kit::SKY130, &sc)?;
     let yosys = crate::reference::binary("Yosys", "SC_YOSYS", "bin/yosys")?;
     let opensta = crate::reference::binary("OpenSTA", "SC_OPENSTA", "bin/sta")?;

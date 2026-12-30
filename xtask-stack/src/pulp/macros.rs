@@ -373,7 +373,7 @@ impl MacroData {
                 sclib.display().to_string(),
             ];
             args.extend(rc.iter().cloned());
-            crate::ref_designs::sc(sc, &args)?;
+            crate::sc_tools::sc(sc, &args)?;
             summaries.push(views.summary);
             summaries.extend(views.warnings);
             sclibs.push(sclib);

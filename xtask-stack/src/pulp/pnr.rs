@@ -5351,7 +5351,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let (commit, dirty) = source_state(|args| git(root, args));
     let plain_sc = match &o.arm.sc {
         Some(p) => std::fs::canonicalize(p).with_context(|| format!("--sc {}", p.display()))?,
-        None => crate::ref_designs::sc_binary(root)?,
+        None => crate::sc_tools::sc_binary(root)?,
     };
     let kit = super::kit::prepare(root, o.kit, &plain_sc)?;
     let front_ctx = if o.front.measures() {

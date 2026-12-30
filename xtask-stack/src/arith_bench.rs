@@ -214,7 +214,7 @@ pub(crate) fn library(root: &Path) -> Result<(sc_db::LibSet, Vec<String>)> {
     let hd = std::env::var_os("SC_SKY130_HD")
         .map(PathBuf::from)
         .ok_or_else(|| anyhow!("SC_SKY130_HD is not set; run inside `nix develop .#synth`"))?;
-    let (tech, cells) = crate::ref_designs::sky130_lefs()?;
+    let (tech, cells) = crate::sc_tools::sky130_lefs()?;
     let dir = tempfile::tempdir()?;
     let out = dir.path().join("sky130_fd_sc_hd.sclib");
     sc_libbuild::build_files(

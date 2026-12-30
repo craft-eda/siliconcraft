@@ -2488,7 +2488,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     for s in &skipped {
         println!("skip {}: {}", s.design_id, s.reason);
     }
-    let plain_sc = crate::ref_designs::sc_binary(root)?;
+    let plain_sc = crate::sc_tools::sc_binary(root)?;
     let kit = super::kit::prepare(root, o.kit, &plain_sc)?;
     let sc = o.profile.as_ref().map_or(plain_sc, |p| p.sc.clone());
     let areas = liberty_files_cells(&kit.libertys)?;

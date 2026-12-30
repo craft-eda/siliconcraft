@@ -529,7 +529,7 @@ fn flow_checkpoint(root: &Path, sc: &Path, design: &str, work: &Path) -> Result<
         root.join(crate::pulp::kit_table::CONFIG),
     )?)
     .context("bad synth.toml")?;
-    let listed = crate::ref_designs::pinned_designs(root)?;
+    let listed = crate::pinned::pinned_designs(root)?;
     let pinned = listed
         .iter()
         .find(|p| p.name == design)
@@ -538,7 +538,7 @@ fn flow_checkpoint(root: &Path, sc: &Path, design: &str, work: &Path) -> Result<
     let hd = std::env::var_os("SC_SKY130_HD")
         .map(PathBuf::from)
         .context("SC_SKY130_HD is not set (run inside `nix develop .#synth`)")?;
-    let sclib = crate::ref_designs::build_sclib(root, &hd, sc)?;
+    let sclib = crate::sc_tools::build_sclib(root, &hd, sc)?;
     let steps = std::fs::read_to_string(root.join(crate::synth_area::FLOW))?;
     let flow = crate::synth_area::flow_text(&plan.job, std::slice::from_ref(&sclib), &steps)?;
     if work.exists() {
@@ -834,7 +834,7 @@ fn gates(root: &Path, o: &Options) -> Result<()> {
     }
     let sc = match &o.sc {
         Some(p) => p.canonicalize()?,
-        None => crate::ref_designs::sc_binary(root)?,
+        None => crate::sc_tools::sc_binary(root)?,
     };
     let route_bin = tile_route(root, o.route_bin.as_deref())?;
     let out_dir = o

@@ -265,8 +265,8 @@ pub(crate) struct Setup {
 
 /// The setup `(total) all` row of `summary.txt` (ps in the file).
 fn parse_report(summary: &str) -> Result<Setup> {
-    let t = crate::ref_designs::parse_summary(summary)
-        .context("summary.txt has no `(total) all` rows")?;
+    let t =
+        crate::sta_text::parse_summary(summary).context("summary.txt has no `(total) all` rows")?;
     Ok(Setup {
         wns_ns: t.setup_worst,
         tns_ns: t.setup_tns,
@@ -752,7 +752,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let wire = kit_wire(&config_text, o.kit)?;
     let route = route_grid(o.kit);
 
-    let sc = crate::ref_designs::sc_binary(root)?;
+    let sc = crate::sc_tools::sc_binary(root)?;
     let mut kit = crate::pulp::kit::prepare(root, o.kit, &sc)?;
     // The views of the macros join the kit: their libraries for `siliconcraft`, their Liberty
     // files for the counts.
@@ -838,7 +838,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
                     let rows = route::run::kept_rows(
                         &s,
                         &p.name,
-                        &crate::ref_designs::repo_commit(root),
+                        &crate::sc_tools::repo_commit(root),
                         o.kit.id(),
                         &format!("bench place-eval --route 3 --iterations {}", ro.iterations),
                     )?;
@@ -868,7 +868,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         kit: kit_name.to_owned(),
         sdc: sdc.display().to_string(),
         sdc_sha256: sha256_hex(&sdc_bytes),
-        siliconcraft_commit: crate::ref_designs::repo_commit(root),
+        siliconcraft_commit: crate::sc_tools::repo_commit(root),
         threads,
         wire,
         load_average_start: load_start,

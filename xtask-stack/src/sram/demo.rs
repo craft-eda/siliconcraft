@@ -25,7 +25,8 @@ use anyhow::{Context, Result, bail};
 
 use super::Profile;
 use super::views::{MacroSpec, Ports, Tech, generate};
-use crate::ref_designs::{build_sclib, parse_summary, run_sta, sc, sc_binary};
+use crate::sc_tools::{build_sclib, sc, sc_binary};
+use crate::sta_text::{parse_summary, run_sta};
 
 const WORDS: u32 = 128;
 const BITS: u32 = 32;
@@ -349,8 +350,7 @@ pub fn run(root: &Path, out: &Path, opensta: bool) -> Result<()> {
         ),
     )?;
     let sta_text = run_sta(&sta, &script, &out.join("sta.log"))?;
-    let theirs =
-        crate::ref_designs::parse_sta(&sta_text).context("no numbers in OpenSTA output")?;
+    let theirs = crate::sta_text::parse_sta(&sta_text).context("no numbers in OpenSTA output")?;
     println!(
         "OpenSTA: setup worst {:.4} ns, hold worst {:.4} ns, {} endpoints",
         theirs.setup_worst, theirs.hold_worst, theirs.counts.endpoints

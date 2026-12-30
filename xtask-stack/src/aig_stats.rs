@@ -637,7 +637,7 @@ pub fn run(root: &Path, o: &Opts) -> Result<()> {
     let manifest = crate::pulp::rtl_bench::Manifest::parse(&crate::pulp::host::read(
         &root.join(crate::pulp::set::MANIFEST),
     )?)?;
-    let sc = crate::ref_designs::sc_binary(root)?;
+    let sc = crate::sc_tools::sc_binary(root)?;
     let kit = crate::pulp::kit::prepare(root, o.kit, &sc)?;
     let mut lines = Vec::new();
     let mut volumes = Vec::new();

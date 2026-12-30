@@ -1585,7 +1585,7 @@ fn prepare_library(root: &Path, kit: Kit, sc: &Path, text: &str, name: &str) -> 
         .library
         .get(name)
         .with_context(|| format!("{CONFIG}: no library `{name}`"))?;
-    let sclib = crate::ref_designs::build_sclib(root, &hd, sc)?;
+    let sclib = crate::sc_tools::build_sclib(root, &hd, sc)?;
     let liberty = hd.join(&lib.liberty);
     let d = data(text, kit)?;
     let bytes = std::fs::read(&liberty).with_context(|| liberty.display().to_string())?;
@@ -1877,7 +1877,7 @@ fn build_kit(
         args.extend(["--via-rc".into(), serde_json::to_string(via_rc)?]);
     }
     args.extend(["--out".into(), out.display().to_string()]);
-    crate::ref_designs::sc(sc, &args)?;
+    crate::sc_tools::sc(sc, &args)?;
     Ok(out)
 }
 
@@ -1891,7 +1891,7 @@ mod tests {
     fn a_macro_view_gets_the_via_rc_of_the_kit_library() {
         let text = std::fs::read_to_string(crate::workspace_root().join(CONFIG)).unwrap();
         let args = rc_args(&text, Kit::SKY130).unwrap();
-        assert_eq!(args, crate::ref_designs::via_rc_args(&text).unwrap());
+        assert_eq!(args, crate::sc_tools::via_rc_args(&text).unwrap());
         assert_eq!(args.first().map(String::as_str), Some("--via-rc"));
     }
 

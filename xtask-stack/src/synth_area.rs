@@ -17,10 +17,12 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 
 use crate::corpus::{Job, Manifest, manifest_jobs, root_name, step_text};
+use crate::pinned::{Pinned, pinned_designs};
 use crate::pulp::kit::BufferingKit;
 use crate::pulp::kit_table::{CONFIG, Config};
-use crate::ref_designs::{Pinned, Timing, parse_summary, pinned_designs, sc_binary, timing_notes};
+use crate::sc_tools::sc_binary;
 use crate::sec::SecRow;
+use crate::sta_text::{Timing, parse_summary, timing_notes};
 
 /// The flow after the front steps, relative to the workspace root.
 pub const FLOW: &str = "bench/flows/synth-area.toml";
@@ -463,7 +465,7 @@ impl Ours {
             .map(PathBuf::from)
             .context("SC_SKY130_HD is not set (run inside `nix develop .#synth`)")?;
         let sc = sc_binary(root)?;
-        let sclib = crate::ref_designs::build_sclib(root, &hd, &sc)?;
+        let sclib = crate::sc_tools::build_sclib(root, &hd, &sc)?;
         let lib = cfg
             .library
             .get(library)
@@ -747,7 +749,7 @@ fn design(root: &Path, sc: &Path, sclib: &Path, areas: &LibCells, name: &str) ->
     }
     println!("  sign-off, rIC3 sequential equivalence of the RTL and our netlist:");
     let report =
-        crate::ref_designs::signoff_report(root, name, &dir.join("netlist.v"), &dir.join("sec"))?;
+        crate::sec_cmd::signoff_report(root, name, &dir.join("netlist.v"), &dir.join("sec"))?;
     report.print();
     if let Err(e) = require_proved(&report.row) {
         failures.push(format!("{name}: {e}"));
@@ -772,7 +774,7 @@ pub fn run(root: &Path, names: &[String]) -> Result<()> {
         .map(PathBuf::from)
         .context("SC_SKY130_HD is not set (run inside `nix develop .#synth`)")?;
     let sc = sc_binary(root)?;
-    let sclib = crate::ref_designs::build_sclib(root, &hd, &sc)?;
+    let sclib = crate::sc_tools::build_sclib(root, &hd, &sc)?;
     let areas = liberty_files_cells(&[hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib")])?;
     let mut failures = Vec::new();
     for name in names {
@@ -788,10 +790,43 @@ pub fn run(root: &Path, names: &[String]) -> Result<()> {
     }
 }
 
+/// Cell counts of a netlist: all cells, flip-flops, latches and clock gates.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Cells {
+    pub total: u64,
+    pub flops: u64,
+    pub latches: u64,
+    pub clock_gates: u64,
+}
+
+/// The cells of a Yosys netlist: one instance per line that starts with a sky130 cell name.
+pub fn count_cells(netlist: &str) -> Cells {
+    let mut c = Cells {
+        total: 0,
+        flops: 0,
+        latches: 0,
+        clock_gates: 0,
+    };
+    for l in netlist.lines() {
+        let Some(kind) = l.trim_start().strip_prefix("sky130_fd_sc_hd__") else {
+            continue;
+        };
+        let kind = kind.split_whitespace().next().unwrap_or("");
+        c.total += 1;
+        if kind.starts_with("dlclkp") || kind.starts_with("sdlclkp") {
+            c.clock_gates += 1;
+        } else if kind.starts_with("dlx") {
+            c.latches += 1;
+        } else if kind.starts_with("df") || kind.starts_with("edf") || kind.starts_with("sdf") {
+            c.flops += 1;
+        }
+    }
+    c
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ref_designs::count_cells;
     use crate::sec::Outcome;
 
     fn root() -> PathBuf {
@@ -1033,5 +1068,23 @@ mod tests {
         assert_eq!(t.classes["buffer"].0, 1);
         let sum: f64 = t.classes.values().map(|c| c.1).sum();
         assert!((sum - t.area).abs() < 1e-9, "{sum} {}", t.area);
+    }
+
+    #[test]
+    fn cells_are_counted_by_kind() {
+        let n = "module m();\n  sky130_fd_sc_hd__dfrtp_1 _1_ (.D(a));\n  \
+                 sky130_fd_sc_hd__edfxtp_1 _2_ ();\n  sky130_fd_sc_hd__dlxtn_1 _3_ ();\n  \
+                 sky130_fd_sc_hd__dlclkp_1 _4_ ();\n  sky130_fd_sc_hd__nand2_1 _5_ ();\n  \
+                 sky130_fd_sc_hd__sdlclkp_2 _6_ ();\n  sky130_fd_sc_hd__sdfxtp_1 _7_ ();\n\
+                 endmodule\n";
+        assert_eq!(
+            count_cells(n),
+            Cells {
+                total: 7,
+                flops: 3,
+                latches: 1,
+                clock_gates: 2
+            }
+        );
     }
 }

@@ -921,7 +921,7 @@ pub(crate) fn parse_mode(summary: &str, paths: &str) -> Result<ModeTiming> {
 /// # Errors
 /// No such row.
 pub(crate) fn parse_design_period(summary: &str, period_ns: f64) -> Result<DesignPeriod> {
-    let t = crate::ref_designs::parse_summary(summary)
+    let t = crate::sta_text::parse_summary(summary)
         .context("no `(total) all` rows in the design period summary")?;
     Ok(DesignPeriod {
         period_ns,
@@ -986,7 +986,7 @@ pub(crate) fn sta_script(
         let _ = writeln!(s, "read_liberty {}", l.display());
     }
     let first = libs.first().map_or(Path::new(""), PathBuf::as_path);
-    s += &crate::ref_designs::sta_script(first, netlist, top, sdc);
+    s += &crate::sta_text::sta_script(first, netlist, top, sdc);
     s.push_str(
         "puts \"CRITICAL_BEGIN\"\n\
          report_checks -path_delay max -group_path_count 1 -digits 6 -format full\n\
@@ -1140,7 +1140,7 @@ fn setup_endpoints(text: &str) -> u64 {
 /// No slack line, no critical path block, or no setup path in it.
 pub(crate) fn parse_sta(text: &str, unit_ns: f64) -> Result<ModeTiming> {
     // The numbers are those of the script of `bench ref-synth`: it has to be there.
-    crate::ref_designs::parse_sta(text).context("no slack in the OpenSTA output")?;
+    crate::sta_text::parse_sta(text).context("no slack in the OpenSTA output")?;
     let block =
         between(text, "CRITICAL_BEGIN", "CRITICAL_END").context("no critical path block")?;
     let paths = sta_paths(block);

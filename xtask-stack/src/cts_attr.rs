@@ -682,7 +682,7 @@ pub fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         .with_context(|| crate::pulp::kit_table::CONFIG.to_owned())?;
     let cts = crate::pulp::kit::cts_kit(&config_text, o.kit)?
         .context("the kit has no clock tree data (`cts_cells`)")?;
-    let sc = crate::ref_designs::sc_binary(root)?;
+    let sc = crate::sc_tools::sc_binary(root)?;
     let exe = std::env::current_exe().context("the xtask binary")?;
     let args = knob_args(&cts, &o.set, threads);
     let work = root

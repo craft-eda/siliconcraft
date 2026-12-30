@@ -82,7 +82,7 @@ use serde::Deserialize;
 use self::correlate::{Script, ToolOut, parse_tool, sc_endpoints, script};
 use self::extract::{Net, max_elmore, nets_of, read_spef};
 use self::stats::{Matched, match_by_name, median, quantile, spearman};
-use crate::ref_designs::{Pinned, pinned_designs};
+use crate::pinned::{Pinned, pinned_designs};
 
 /// `bench timing-correlate --rtl-trace`: the RTL simulation of `ibex.minimal` and the mapping of
 /// its trace (see `rtl_trace`). It is a run of its own: no other mode, no knobs and no corners.
@@ -1199,7 +1199,7 @@ fn build_corners(root: &Path, hd: &Path, sc: &Path, names: &[String]) -> Result<
     corner_files(lib, names)?
         .into_iter()
         .map(|(name, file)| {
-            let sclib = crate::ref_designs::build_sclib_of(
+            let sclib = crate::sc_tools::build_sclib_of(
                 root,
                 hd,
                 sc,
@@ -1224,8 +1224,8 @@ fn make_tools(root: &Path, set: &[String], corner_names: &[String]) -> Result<To
     let hd = std::env::var_os("SC_SKY130_HD")
         .map(PathBuf::from)
         .context("SC_SKY130_HD is not set (run inside `nix develop .#ref`)")?;
-    let sc = crate::ref_designs::sc_binary(root)?;
-    let sclib = crate::ref_designs::build_sclib(root, &hd, &sc)?;
+    let sc = crate::sc_tools::sc_binary(root)?;
+    let sclib = crate::sc_tools::build_sclib(root, &hd, &sc)?;
     let corners = build_corners(root, &hd, &sc, corner_names)?;
     Ok(Tools {
         corners,
@@ -1290,7 +1290,7 @@ pub fn run(
     let rev = |nix: &str| -> String {
         std::fs::read_to_string(root.join(nix))
             .ok()
-            .and_then(|s| crate::ref_designs::nix_rev(&s).map(str::to_owned))
+            .and_then(|s| crate::sc_tools::nix_rev(&s).map(str::to_owned))
             .unwrap_or_else(|| "unknown".to_owned())
     };
     // The OpenROAD commit is the only string of its own file.
@@ -1301,7 +1301,7 @@ pub fn run(
     println!(
         "tools: sc {} (release build), OpenSTA {} (nix/opensta.nix), OpenROAD {openroad_rev} \
          (nix/openroad-rev.nix)",
-        crate::ref_designs::repo_commit(root),
+        crate::sc_tools::repo_commit(root),
         rev("nix/opensta.nix"),
     );
     let selected: Vec<&Pinned> = if names.is_empty() {

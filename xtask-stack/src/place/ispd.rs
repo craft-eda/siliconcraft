@@ -198,7 +198,7 @@ fn steps(root: &Path) -> Result<Vec<String>> {
 
 /// The release `siliconcraft` binary, built now.
 fn sc_binary(root: &Path) -> Result<PathBuf> {
-    crate::ref_designs::sc_binary(root)
+    crate::sc_tools::sc_binary(root)
 }
 
 /// The high-water resident set of process `pid` in KiB, from `/proc`, where available.

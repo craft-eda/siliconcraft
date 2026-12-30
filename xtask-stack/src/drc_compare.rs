@@ -126,7 +126,7 @@ pub(crate) fn kit_files_of(
     let (tech, mut cells, lib) = match kit {
         Kit::Sky130 => {
             let d = env_dir("SC_SKY130_HD")?;
-            let (tech, cells) = crate::ref_designs::sky130_lefs()?;
+            let (tech, cells) = crate::sc_tools::sky130_lefs()?;
             (
                 tech,
                 vec![cells],

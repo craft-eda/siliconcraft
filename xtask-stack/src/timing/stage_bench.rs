@@ -976,7 +976,7 @@ pub(crate) fn run(root: &Path, mode: &Mode) -> Result<()> {
     let orfs = std::env::var_os("SC_ORFS")
         .map(PathBuf::from)
         .context("SC_ORFS is not set (run inside `nix develop .#ref`)")?;
-    let (tech_lef, cells_lef) = crate::ref_designs::sky130_lefs()?;
+    let (tech_lef, cells_lef) = crate::sc_tools::sky130_lefs()?;
     let t = Tools {
         openroad: crate::reference::binary("OpenROAD", "SC_OPENROAD", "bin/openroad")?,
         hd,

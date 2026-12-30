@@ -19,6 +19,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::pulp::kit_table::{CONFIG, Config, SCRIPT, prepare_script, run_script};
 use crate::pulp::proc::yosys;
+use crate::sec_cmd::{perturb, sec_reset_args};
 
 /// The script of the golden form of the RTL, relative to the workspace root.
 pub(crate) const GOLDEN: &str = "bench/reference/golden.ys";
@@ -324,23 +325,6 @@ fn kepler_sec(
     Ok(text)
 }
 
-/// The `--sec-reset-port` options of the reset ports `port=level`.
-pub(crate) fn sec_reset_args(reset: &[String]) -> Vec<String> {
-    reset
-        .iter()
-        .flat_map(|r| ["--sec-reset-port".to_owned(), r.clone()])
-        .collect()
-}
-
-/// The netlist with its first `xor2_1` cell replaced by an `or2_1`, which has the same pins.
-pub fn perturb(netlist: &str) -> Result<String> {
-    const XOR: &str = "sky130_fd_sc_hd__xor2_1 ";
-    if !netlist.contains(XOR) {
-        bail!("the netlist has no {XOR}cell to swap");
-    }
-    Ok(netlist.replacen(XOR, "sky130_fd_sc_hd__or2_1 ", 1))
-}
-
 /// Runs the reference script twice on the smoke design, prints area and cell count, and
 /// checks that both netlists are identical and match the expected result.
 pub fn run(root: &Path, designs: &[String], sec_limit: u64) -> Result<()> {
@@ -629,16 +613,6 @@ mod tests {
         ] {
             assert!(map.contains(&format!("module \\$_{g}_ ")), "{g}");
         }
-    }
-
-    #[test]
-    fn perturbation_swaps_only_the_first_xor() {
-        let n = "a sky130_fd_sc_hd__xor2_1 u1 (); sky130_fd_sc_hd__xor2_1 u2 ();";
-        assert_eq!(
-            perturb(n).unwrap(),
-            "a sky130_fd_sc_hd__or2_1 u1 (); sky130_fd_sc_hd__xor2_1 u2 ();"
-        );
-        assert!(perturb("none").is_err());
     }
 
     #[test]

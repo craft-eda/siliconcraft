@@ -892,7 +892,7 @@ pub(super) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     }
     crate::reference::binary("Yosys", "SC_YOSYS", "bin/yosys")?;
     let (commit, dirty) = source_state(|args| git(root, args));
-    let sc = crate::ref_designs::sc_binary(root)?;
+    let sc = crate::sc_tools::sc_binary(root)?;
     let kit = crate::pulp::kit::prepare(root, o.kit, &sc)?;
     let areas = crate::synth_area::liberty_files_cells(&kit.libertys)?;
     // A plain run is judged too: its stage DEF and its point at the period of the manifest.

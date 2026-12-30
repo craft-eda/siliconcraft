@@ -1334,14 +1334,14 @@ fn sec(root: &Path, suite: &Suite) -> Result<()> {
     match suite {
         Suite::Sec {
             model_check: true, ..
-        } => crate::ref_designs::model_check(root),
+        } => crate::sec_cmd::model_check(root),
         Suite::Sec {
             design: Some(design),
             netlist,
             timeout,
             negative_control,
             ..
-        } => crate::ref_designs::sec_command(
+        } => crate::sec_cmd::sec_command(
             root,
             design,
             netlist.as_deref(),

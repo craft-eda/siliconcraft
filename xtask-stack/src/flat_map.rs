@@ -449,7 +449,7 @@ pub fn run(root: &Path, o: &Opts) -> Result<()> {
         .unwrap_or_else(|| root.join("target/bench/flat-map"));
     std::fs::create_dir_all(&out_dir)?;
     let runner = Runner::new(abc)?;
-    let sc = crate::ref_designs::sc_binary(root)?;
+    let sc = crate::sc_tools::sc_binary(root)?;
     let kit = crate::pulp::kit::prepare(root, o.kit, &sc)?;
     if kit.libertys.is_empty() {
         bail!("the kit has no Liberty file");

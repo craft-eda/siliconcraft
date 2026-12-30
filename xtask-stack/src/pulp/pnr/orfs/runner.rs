@@ -1017,7 +1017,7 @@ fn stage_header() -> String {
 pub(crate) fn orfs_rev(root: &Path) -> String {
     std::fs::read_to_string(root.join("nix/orfs.nix"))
         .ok()
-        .and_then(|s| crate::ref_designs::nix_rev(&s).map(str::to_owned))
+        .and_then(|s| crate::sc_tools::nix_rev(&s).map(str::to_owned))
         .unwrap_or_else(|| "unknown".to_owned())
 }
 

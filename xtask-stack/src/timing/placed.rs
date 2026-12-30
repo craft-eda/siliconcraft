@@ -264,7 +264,7 @@ pub(crate) fn run(root: &Path, dir: &Path, bound: bool) -> Result<()> {
             report.display()
         ),
     )?;
-    let sc = crate::ref_designs::sc_binary(root)?;
+    let sc = crate::sc_tools::sc_binary(root)?;
     let mut cmd = Command::new(sc);
     cmd.arg("run")
         .arg(&flow)

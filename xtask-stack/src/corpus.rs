@@ -506,7 +506,7 @@ impl Runner {
             return Ok(p);
         }
         let hd = input_dir("SC_SKY130_HD")?;
-        let (tech, cells) = crate::ref_designs::sky130_lefs()?;
+        let (tech, cells) = crate::sc_tools::sky130_lefs()?;
         let out = self.dir.path().join("sky130_fd_sc_hd.sclib");
         sc_libbuild::build_files(
             &hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
@@ -2153,8 +2153,8 @@ mod tests {
 #[cfg(test)]
 mod pinned_tests {
     use super::*;
+    use crate::pinned::pinned_designs;
     use crate::pulp::kit_table::{CONFIG, Config};
-    use crate::ref_designs::pinned_designs;
 
     fn workspace() -> PathBuf {
         crate::xtask_dir().join("..")
