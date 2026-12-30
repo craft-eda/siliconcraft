@@ -21,6 +21,7 @@
 //! only the ports of a module have bit rows.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use hashbrown::{HashMap, HashSet};
 use rayon::prelude::*;
@@ -40,8 +41,37 @@ use crate::codes::{
 
 /// The most net bits, port rows, pin rows and assign bits one load accepts. A larger design is
 /// `VLG0006`. The rows of each table are numbered by `u32` IDs and the budget is their sum, so
-/// every table of a load that fits it fits its IDs.
+/// every table of a load that fits it fits its IDs. A small text may have fewer
+/// ([`row_bound`]).
 pub const MAX_NET_BITS: u64 = u32::MAX as u64;
+
+/// The rows a load accepts whatever the size of its text.
+const FREE_ROWS: u64 = 1 << 26;
+
+/// The rows a load accepts for each byte of its text, above [`FREE_ROWS`].
+const ROWS_PER_BYTE: u64 = 8;
+
+/// The most rows a load of `bytes` bytes of text accepts. A range such as `[1048575:0]` names
+/// many bits in few bytes, so without a bound that follows the text a small file could ask for
+/// all the rows the IDs can number.
+fn row_bound(bytes: u64) -> u64 {
+    bytes
+        .saturating_mul(ROWS_PER_BYTE)
+        .saturating_add(FREE_ROWS)
+        .min(MAX_NET_BITS)
+}
+
+/// The bytes of the texts that `netlists` were read from.
+fn text_bytes(netlists: &[Netlist<'_>]) -> u64 {
+    let mut texts: Vec<(*const u8, usize)> = netlists
+        .iter()
+        .flat_map(|n| &n.modules)
+        .map(|m| (m.src.as_ptr(), m.src.len()))
+        .collect();
+    texts.sort_unstable();
+    texts.dedup();
+    texts.iter().fold(0, |a, t| a.saturating_add(t.1 as u64))
+}
 
 /// What a load made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,16 +88,22 @@ pub struct LoadSummary {
 
 type Diags = Vec<Diagnostic>;
 
-/// Counts the rows of a load against [`MAX_NET_BITS`].
-struct Budget {
+/// Counts the rows of a load against its bound ([`row_bound`]).
+struct Budget<'r> {
     used: u64,
     max: u64,
+    /// The rows of all modules, when several are checked at a time: each stops when they pass
+    /// `max` together.
+    all: Option<&'r AtomicU64>,
 }
 
-impl Budget {
+impl Budget<'_> {
     fn charge(&mut self, n: u64, file: &str, span: Span) -> Result<(), Diagnostic> {
         self.used = self.used.saturating_add(n);
-        if self.used > self.max {
+        let used = self.all.map_or(self.used, |all| {
+            all.fetch_add(n, Ordering::Relaxed).saturating_add(n)
+        });
+        if used > self.max {
             return Err(Diagnostic::new(
                 VLG0006,
                 format!(
@@ -1072,8 +1108,9 @@ impl ModPlan<'_> {
 /// # Errors
 ///
 /// The diagnostics of every error found: `VLG0005`, `VLG0101` to `VLG0111`, `VLG0115`,
-/// `VLG0117` to `VLG0120`, and `VLG0006` when the design has more than [`MAX_NET_BITS`] net
-/// bits, port rows, pin rows and assign bits. The cycle check (`VLG0108`) and the choice of
+/// `VLG0117` to `VLG0120`, and `VLG0006` when the design has more net bits, port rows, pin rows
+/// and assign bits than a load of its text accepts: 2^26 and 8 for each byte, at most
+/// [`MAX_NET_BITS`]. The cycle check (`VLG0108`) and the choice of
 /// the top module (`VLG0106`) run only when no other error exists. A failed `Txn` call, which
 /// the checks should prevent, is `VLG0121`.
 pub fn load(
@@ -1081,7 +1118,7 @@ pub fn load(
     top: Option<&str>,
     txn: &mut Txn,
 ) -> Result<(LoadSummary, Diags), Diags> {
-    load_with(netlists, top, txn, MAX_NET_BITS)
+    load_with(netlists, top, txn, row_bound(text_bytes(netlists)))
 }
 
 fn load_with(
@@ -1125,11 +1162,12 @@ pub fn load_texts(
     txn: &mut Txn,
     scratch: Option<&std::path::Path>,
 ) -> Result<(LoadSummary, Diags), Diags> {
+    let max = row_bound(texts.iter().map(|t| t.bytes.len() as u64).sum());
     let libs = txn.design().libs.clone();
     if let Some(libs) = libs
-        && let Some((src, mut diags, heads)) = TextModules::new(texts, &libs)
+        && let Some((src, mut diags, heads)) = TextModules::new(texts, &libs, max)
     {
-        return match load_from(&src, Some(heads), top, txn, MAX_NET_BITS, scratch) {
+        return match load_from(&src, Some(heads), top, txn, max, scratch) {
             Ok((s, d)) => {
                 diags.extend(d);
                 Ok((s, diags))
@@ -1160,7 +1198,7 @@ pub fn load_texts(
     if failed {
         return Err(diags);
     }
-    match load_with(&netlists, top, txn, MAX_NET_BITS) {
+    match load_with(&netlists, top, txn, max) {
         Ok((s, d)) => {
             diags.extend(d);
             Ok((s, diags))
@@ -1213,9 +1251,9 @@ struct TextModules<'t> {
 }
 
 impl<'t> TextModules<'t> {
-    /// The modules of `texts`, the notes of their reads and the heads of the modules; `None`
-    /// when a text must be read whole.
-    fn new(texts: &'t [Text<'t>], libs: &LibSet) -> Option<(Self, Diags, Vec<Head>)> {
+    /// The modules of `texts`, the notes of their reads and the heads of the modules, checked
+    /// against `max` rows; `None` when a text must be read whole.
+    fn new(texts: &'t [Text<'t>], libs: &LibSet, max: u64) -> Option<(Self, Diags, Vec<Head>)> {
         let mut outlines = Vec::new();
         let mut parts = Vec::new();
         for (t, text) in texts.iter().enumerate() {
@@ -1234,10 +1272,15 @@ impl<'t> TextModules<'t> {
         // A first read of every part, for the notes and the errors of the reader, and the
         // heads of the modules.
         let all: Vec<usize> = (0..src.count()).collect();
+        let rows = AtomicU64::new(0);
+        let consts: Vec<sc_verilog::ConstBits> = texts
+            .iter()
+            .map(|_| sc_verilog::ConstBits::default())
+            .collect();
         let read = each_bounded(&|i| src.weight(i), &all, &|i| {
-            let (m, n) = src.read(i)?;
+            let (m, n) = src.read(i, &consts[src.parts[i].0])?;
             let head = match &m[..] {
-                [m] => Some((n, Head::of(m, libs))),
+                [m] => Some((n, Head::of(m, libs, (&rows, max)))),
                 _ => None,
             };
             drop(m);
@@ -1257,10 +1300,10 @@ impl<'t> TextModules<'t> {
         Some((src, diags, heads))
     }
 
-    fn read(&self, i: usize) -> Option<sc_verilog::Part<'t>> {
+    fn read(&self, i: usize, consts: &sc_verilog::ConstBits) -> Option<sc_verilog::Part<'t>> {
         let (t, k) = self.parts[i];
         let text = &self.texts[t];
-        sc_verilog::read_part(text.bytes, text.file, &self.outlines[t], k)
+        sc_verilog::read_part(text.bytes, text.file, &self.outlines[t], k, consts)
     }
 
     fn range(&self, i: usize) -> std::ops::Range<usize> {
@@ -1277,7 +1320,8 @@ impl<'t> TextModules<'t> {
 
     /// Module `i` alone.
     fn one(&self, i: usize) -> Option<Module<'t>> {
-        let [m] = <[Module<'t>; 1]>::try_from(self.read(i)?.0).ok()?;
+        let [m] =
+            <[Module<'t>; 1]>::try_from(self.read(i, &sc_verilog::ConstBits::default())?.0).ok()?;
         Some(m)
     }
 }
@@ -1375,11 +1419,12 @@ fn each_module<'s, T: Send>(
     })
 }
 
-/// A budget no load reaches, for a module checked alone.
-fn unbounded() -> Budget {
+/// A budget no load reaches, for rows that another budget counted before.
+fn unbounded() -> Budget<'static> {
     Budget {
         used: 0,
         max: u64::MAX,
+        all: None,
     }
 }
 
@@ -1391,13 +1436,16 @@ struct Head {
     /// For a module named like a library cell: the note of a stub, or the error of a module
     /// with a body.
     cell: Option<Result<Diagnostic, Diagnostic>>,
-    /// For any other module: its signature (none when the declarations stop), the rows they
-    /// charge and their errors.
-    declared: Option<(Option<Arc<ModSig>>, u64, Diags)>,
+    /// For any other module.
+    declared: Option<Declared>,
 }
 
+/// The signature of a module (none when the declarations stop), the rows they charge and their
+/// errors.
+type Declared = (Option<Arc<ModSig>>, u64, Diags);
+
 impl Head {
-    fn of(m: &Module<'_>, libs: &LibSet) -> Self {
+    fn of(m: &Module<'_>, libs: &LibSet, rows: Counted<'_>) -> Self {
         let name = m.text(m.name);
         let twice = error(
             VLG0107,
@@ -1432,7 +1480,7 @@ impl Head {
                 declared: None,
             };
         }
-        let (mut bud, mut errs) = (unbounded(), Diags::new());
+        let (mut bud, mut errs) = (shared(rows), Diags::new());
         let sig = ModPlan::declare(ModRef::Borrowed(m), &mut bud, &mut errs)
             .ok()
             .map(|p| p.sig);
@@ -1456,8 +1504,8 @@ struct Body {
 }
 
 impl Body {
-    fn of(m: &Module<'_>, ctx: &Ctx<'_>) -> Self {
-        let (mut bud, mut errs) = (unbounded(), Diags::new());
+    fn of(m: &Module<'_>, ctx: &Ctx<'_>, rows: Counted<'_>) -> Self {
+        let (mut bud, mut errs) = (shared(rows), Diags::new());
         let Ok(mut p) = ModPlan::declare(ModRef::Borrowed(m), &mut unbounded(), &mut Diags::new())
         else {
             return Body {
@@ -1568,17 +1616,35 @@ fn load_from<'s>(
         )]);
     }
     let all: Vec<usize> = (0..src.count()).collect();
-    let heads = match heads {
-        Some(h) => h,
-        None => each_module(src, &all, &|m| Head::of(m, &libs)).ok_or_else(unreadable)?,
+    let heads = if let Some(h) = heads {
+        h
+    } else {
+        let rows = AtomicU64::new(0);
+        each_module(src, &all, &|m| Head::of(m, &libs, (&rows, max))).ok_or_else(unreadable)?
     };
     let mut c = Choice::of(heads)?;
+    if !c.apart && c.dropped {
+        // The rows of a module that was dropped for its name counted too, and may have stopped
+        // a module that is kept: the kept ones are counted again, alone.
+        let rows = AtomicU64::new(0);
+        let heads = each_module(src, &c.selected, &|m| Head::of(m, &libs, (&rows, max)))
+            .ok_or_else(unreadable)?;
+        c.recount(heads);
+    }
     let ctx = Ctx {
         mod_index: c.names.iter().cloned().zip(0..).collect(),
         sigs: std::mem::take(&mut c.sigs),
         libs: &libs,
     };
-    let bodies = each_module(src, &c.selected, &|m| Body::of(m, &ctx)).ok_or_else(unreadable)?;
+    let mut errs = std::mem::take(&mut c.errs);
+    if !c.apart || c.used > max {
+        // The declarations alone are past the bound, so no body is looked at.
+        errs.extend(check_serial(src, &c.selected, &ctx, max));
+        return Err(errs);
+    }
+    let rows = AtomicU64::new(c.used);
+    let bodies = each_module(src, &c.selected, &|m| Body::of(m, &ctx, (&rows, max)))
+        .ok_or_else(unreadable)?;
     let mut body_errs = Diags::new();
     let mut edges = Vec::with_capacity(c.selected.len());
     let mut folds = Diags::new();
@@ -1589,7 +1655,6 @@ fn load_from<'s>(
         edges.push(b.edges);
         folds.extend(b.notes);
     }
-    let mut errs = c.errs;
     if !c.apart || c.used > max {
         errs.extend(check_serial(src, &c.selected, &ctx, max));
         return Err(errs);
@@ -1630,9 +1695,29 @@ struct Choice {
     used: u64,
     /// Every declaration was checked to the end.
     apart: bool,
+    /// A second module of a name was left out.
+    dropped: bool,
 }
 
 impl Choice {
+    /// Takes the declarations of the chosen modules from `heads`, which are theirs in order.
+    fn recount(&mut self, heads: Vec<Head>) {
+        (self.used, self.apart) = (0, true);
+        self.sigs.clear();
+        self.decl_errs.clear();
+        for h in heads {
+            self.declared(h.declared.unwrap_or_default());
+        }
+    }
+
+    /// Adds the declarations of the next chosen module.
+    fn declared(&mut self, (sig, n, e): Declared) {
+        self.apart &= sig.is_some();
+        self.sigs.push(sig.unwrap_or_default());
+        self.used = self.used.saturating_add(n);
+        self.decl_errs.extend(e);
+    }
+
     fn of(heads: Vec<Head>) -> Result<Self, Diags> {
         let mut c = Choice {
             selected: vec![],
@@ -1643,23 +1728,22 @@ impl Choice {
             decl_errs: vec![],
             used: 0,
             apart: true,
+            dropped: false,
         };
         let mut seen: HashSet<Box<str>> = HashSet::new();
         for (i, h) in heads.into_iter().enumerate() {
             if !seen.insert(h.name.clone()) {
                 c.errs.push(h.twice);
+                c.dropped = true;
                 continue;
             }
             match (h.cell, h.declared) {
                 (Some(Ok(note)), _) => c.notes.push(note),
                 (Some(Err(e)), _) => c.errs.push(e),
-                (None, Some((sig, n, e))) => {
+                (None, Some(d)) => {
                     c.selected.push(i);
                     c.names.push(h.name);
-                    c.apart &= sig.is_some();
-                    c.sigs.push(sig.unwrap_or_default());
-                    c.used = c.used.saturating_add(n);
-                    c.decl_errs.extend(e);
+                    c.declared(d);
                 }
                 (None, None) => return Err(internal("a module has no declarations")),
             }
@@ -1762,11 +1846,28 @@ fn make_rows<'s>(
     Ok((mk.made, mk.sum))
 }
 
+/// The rows of all modules that are checked at a time, and their bound.
+type Counted<'r> = (&'r AtomicU64, u64);
+
+/// The budget of one of the modules that `rows` counts. The sum does not depend on the order of
+/// the modules, so whether the modules counted together pass the bound does not either.
+fn shared((all, max): Counted<'_>) -> Budget<'_> {
+    Budget {
+        used: 0,
+        max,
+        all: Some(all),
+    }
+}
+
 /// The errors of the check of the modules `selected` one after another, which stops at its
 /// first row past `max`: the errors of the declarations of every module, then those of the
 /// bodies, and the error that stopped it.
 fn check_serial<'s>(src: &impl Modules<'s>, selected: &[usize], ctx: &Ctx<'_>, max: u64) -> Diags {
-    let mut bud = Budget { used: 0, max };
+    let mut bud = Budget {
+        used: 0,
+        max,
+        all: None,
+    };
     let mut errs = Diags::new();
     let mut stop: Option<Diagnostic> = None;
     let chunks = batches(&|i| src.weight(i), selected);

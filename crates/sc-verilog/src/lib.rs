@@ -14,7 +14,7 @@ pub use codes::{CODES, VLG0001, VLG0002, VLG0003, VLG0004, VLG0005, VLG0006, VLG
 pub use constructs::CONSTRUCTS;
 pub use model::{Assign, Bit, Conns, Decl, DeclKind, Expr, Instance, Module, Name, Netlist, Sel};
 pub use read::{
-    ForEach, Outline, Part, PartNotes, finish_parts, outline, read, read_in, read_part,
+    ConstBits, ForEach, Outline, Part, PartNotes, finish_parts, outline, read, read_in, read_part,
 };
 
 /// The inventory of IEEE Std 1800-2023: one line per construct (see the file header).

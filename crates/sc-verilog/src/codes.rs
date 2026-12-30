@@ -68,7 +68,8 @@ pub const CODES: &[CodeInfo] = &[
                       expression or one replication, has constants that add up to more \
                       bits than the file can describe, or the design has more net bits, \
                       port rows, pin rows and assign bits than the loader accepts \
-                      (`MAX_NET_BITS`). Severity: error.",
+                      for its text: 2^26 and 8 for each byte, at most what the 32-bit IDs \
+                      can number. Severity: error.",
     },
     CodeInfo {
         code: VLG0007,

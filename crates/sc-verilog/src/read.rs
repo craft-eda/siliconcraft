@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use sc_api::diag::Diagnostic;
 
@@ -68,8 +69,9 @@ fn read_with<'a>(
         let n = outline.parts();
         let done: Vec<std::sync::Mutex<Option<Part<'a>>>> =
             (0..n).map(|_| std::sync::Mutex::new(None)).collect();
+        let consts = ConstBits::default();
         for_each(n, &|i| {
-            if let Some(part) = read_part(src, file, &outline, i)
+            if let Some(part) = read_part(src, file, &outline, i, &consts)
                 && let Ok(mut slot) = done[i].lock()
             {
                 *slot = Some(part);
@@ -175,12 +177,25 @@ pub struct PartNotes {
 /// The modules of one part and its notes.
 pub type Part<'a> = (Vec<Module<'a>>, PartNotes);
 
-/// Reads part `i` of `outline` (the outline of `src`) alone. `None` when the part has an
-/// error: [`read`] then gives the error of the text.
+/// The bits of the constants of the parts of one text that were read so far. The parts that are
+/// held at the same time share one, so together they hold no more than one read of the text may.
+#[derive(Debug, Default)]
+pub struct ConstBits(AtomicU64);
+
+/// Reads part `i` of `outline` (the outline of `src`) alone and adds its constants to `consts`.
+/// `None` when the part has an error, or when the constants of `consts` are past the budget of
+/// the text: [`read`] then gives the error of the text.
 #[must_use]
-pub fn read_part<'a>(src: &'a [u8], file: &str, outline: &Outline, i: usize) -> Option<Part<'a>> {
+pub fn read_part<'a>(
+    src: &'a [u8],
+    file: &str,
+    outline: &Outline,
+    i: usize,
+    consts: &ConstBits,
+) -> Option<Part<'a>> {
     let r = outline.range(i);
     let mut p = Parser::new(src, file, r.start, r.end);
+    p.shared = Some(consts);
     p.refill();
     let read = p.netlist();
     if p.scan_err.is_some() {
@@ -261,6 +276,7 @@ where
             widths: HashMap::new(),
             const_bits: 0,
             const_budget: const_budget(src),
+            shared: None,
         }
     }
 }
@@ -430,6 +446,8 @@ struct Parser<'a, 'f> {
     /// The bits of all constants so far and the most the read may hold.
     const_bits: u64,
     const_budget: u64,
+    /// The count that the parts of the text share, for a parser of one part.
+    shared: Option<&'f ConstBits>,
 }
 
 fn row(ctx: &str, name: &str) -> Option<Support> {
@@ -1358,7 +1376,10 @@ impl<'a> Parser<'a, '_> {
             ));
         }
         self.const_bits = self.const_bits.saturating_add(size);
-        if self.const_bits > self.const_budget {
+        let held = self.shared.map_or(self.const_bits, |c| {
+            c.0.fetch_add(size, Ordering::Relaxed).saturating_add(size)
+        });
+        if held > self.const_budget {
             return Err(self.limit(
                 size_tok.span(),
                 "the constants of this file are larger than the file can describe",
@@ -2152,6 +2173,25 @@ mod tests {
         ok(one);
         let conns: Vec<String> = (0..300).map(|i| format!(".P{i}(1048576'd0)")).collect();
         let src = format!("module m; c u ({}); endmodule", conns.join(", "));
+        assert_eq!(fail_code(&src), VLG0006);
+    }
+
+    #[test]
+    fn the_parts_of_a_text_share_the_budget_of_its_constants() {
+        let src = (0..40)
+            .map(|i| format!("module m{i}; c u (.A(1048576'd0)); endmodule\n"))
+            .collect::<Vec<_>>()
+            .concat();
+        let outline = outline(src.as_bytes(), "t.v").unwrap();
+        assert_eq!(outline.parts(), 40);
+        // The budget is one constant of this size and some bits: the parts after the first are
+        // not read, and nothing holds their constants.
+        let consts = ConstBits::default();
+        let read: Vec<bool> = (0..40)
+            .map(|i| read_part(src.as_bytes(), "t.v", &outline, i, &consts).is_some())
+            .collect();
+        assert_eq!(read.iter().filter(|r| **r).count(), 1);
+        assert!(read[0]);
         assert_eq!(fail_code(&src), VLG0006);
     }
 

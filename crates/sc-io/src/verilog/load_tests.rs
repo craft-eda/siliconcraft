@@ -1,5 +1,7 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
+use hashbrown::HashMap;
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
 use sc_core::id::{FootprintId, LibCellId, ModuleId, NetId, PortId, SiteId};
@@ -10,7 +12,10 @@ use sc_db::library::{
 };
 use sc_db::{BusKind, Db, Design, LibSet, LoadedLib, MasterRef, PortDir};
 
-use super::{LoadSummary, Text, TextModules, load, load_from, load_texts, load_with};
+use super::{
+    Body, Ctx, Head, LoadSummary, MAX_NET_BITS, Text, TextModules, load, load_from, load_texts, load_with,
+    row_bound, text_bytes,
+};
 use crate::verilog::Netlist;
 use crate::verilog::read;
 
@@ -705,7 +710,7 @@ fn a_load_of_texts_past_the_budget_stops_where_one_module_after_another_stops() 
     let nl = netlists(&[src]);
     for max in [10, 30, 40, 200] {
         let libs = libset();
-        let (text, _, heads) = TextModules::new(&texts, &libs).unwrap();
+        let (text, _, heads) = TextModules::new(&texts, &libs, max).unwrap();
         let mut db = db_with_libs();
         let mut t = db.begin();
         let got = load_from(&text, Some(heads), None, &mut t, max, None);
@@ -714,6 +719,97 @@ fn a_load_of_texts_past_the_budget_stops_where_one_module_after_another_stops() 
         let want = load_with(&nl, None, &mut t, max);
         assert_eq!(format!("{got:?}"), format!("{want:?}"), "{max}");
     }
+}
+
+#[test]
+fn the_check_of_one_module_stops_at_the_first_net_past_the_bound() {
+    let nl = netlists(&["module m; wire [99:0] a, b, c, d, e, f; endmodule"]);
+    let rows = AtomicU64::new(0);
+    let head = Head::of(&nl[0].modules[0], &libset(), (&rows, 150));
+    // `a` fits, `b` does not, and the nets after it are not looked at.
+    assert_eq!(rows.load(Ordering::Relaxed), 200);
+    assert!(head.declared.unwrap().0.is_none());
+}
+
+#[test]
+fn modules_checked_at_a_time_share_the_bound() {
+    let src = (0..20)
+        .map(|i| format!("module m{i}; wire [99:0] a; endmodule\n"))
+        .collect::<Vec<_>>()
+        .concat();
+    let texts = [Text {
+        file: "f0.v",
+        bytes: src.as_bytes(),
+        release: None,
+    }];
+    let libs = libset();
+    for (max, fit) in [(250, 2), (1_000, 10), (2_000, 20)] {
+        let (_, _, heads) = TextModules::new(&texts, &libs, max).unwrap();
+        let made = heads
+            .iter()
+            .filter(|h| h.declared.as_ref().unwrap().0.is_some())
+            .count();
+        assert_eq!(made, fit, "{max}");
+    }
+}
+
+#[test]
+fn a_second_module_of_a_name_takes_no_rows_from_the_first() {
+    // The second `m` is past the bound alone and is the heavier text, so it is checked first.
+    let nets = |n: usize| (0..n).map(|i| format!("b{i}")).collect::<Vec<_>>().join(", ");
+    let light = "module m (input a); wire [99:0] w; endmodule\n";
+    let heavy = format!("module m (input a); wire [99:0] {}; endmodule\n", nets(40));
+    // Two copies of which each fits and both together do not.
+    let half = format!("module m (input a); wire [99:0] {}; endmodule\n", nets(6));
+    for src in [format!("{light}{heavy}"), format!("{half}{half}")] {
+        let texts = [Text {
+            file: "f0.v",
+            bytes: src.as_bytes(),
+            release: None,
+        }];
+        let (text, _, heads) = TextModules::new(&texts, &libset(), 1_000).unwrap();
+        let mut db = db_with_libs();
+        let mut t = db.begin();
+        let got = load_from(&text, Some(heads), None, &mut t, 1_000, None);
+        assert_eq!(codes(&got.unwrap_err()), ["VLG0107"]);
+    }
+    // The kept module alone is past the bound: its error stays.
+    let src = format!("{heavy}{light}");
+    let e = load_with(&netlists(&[&src]), None, &mut db_with_libs().begin(), 1_000).unwrap_err();
+    assert_eq!(codes(&e), ["VLG0107", "VLG0006"]);
+}
+
+#[test]
+fn the_check_of_one_body_stops_at_the_first_assign_past_the_bound() {
+    let nl = netlists(&["module m; wire [99:0] a, b, c, d; \
+                         assign a = b; assign b = c; assign c = d; endmodule"]);
+    let libs = libset();
+    let ctx = Ctx {
+        mod_index: HashMap::new(),
+        sigs: vec![],
+        libs: &libs,
+    };
+    let count = |max| {
+        let rows = AtomicU64::new(0);
+        let body = Body::of(&nl[0].modules[0], &ctx, (&rows, max));
+        (body.ok, rows.load(Ordering::Relaxed))
+    };
+    let (ok, all) = count(1_000);
+    assert!(ok);
+    // Half of the rows of the body stop it at the second of the three assigns.
+    assert_eq!(count(all / 2), (false, all / 3 * 2));
+}
+
+#[test]
+fn the_row_bound_follows_the_size_of_the_text() {
+    assert_eq!(row_bound(0), 1 << 26);
+    assert_eq!(row_bound(1_000), (1 << 26) + 8_000);
+    // About 530 MB of text reach the bound of the IDs.
+    assert_eq!(row_bound(1 << 29), MAX_NET_BITS);
+    assert_eq!(row_bound(u64::MAX), MAX_NET_BITS);
+    // The text of a file counts once, whatever the number of its modules.
+    let (a, b) = ("module a; endmodule module b; endmodule", "module c; endmodule");
+    assert_eq!(text_bytes(&netlists(&[a, b])), (a.len() + b.len()) as u64);
 }
 
 #[test]
