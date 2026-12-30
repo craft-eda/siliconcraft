@@ -536,6 +536,33 @@ impl Signals {
         self.tmap.insert(s, t.driver);
     }
 
+    /// What [`Taints::new`] gives for a slice, from the bits that it takes: `None` for any other node.
+    /// The registers of a memory are a slice of its next value for each row, and the readers of a row a
+    /// slice of its value, so a copy of the operand for each slice would cost rows times bits. A slice is wiring: it
+    /// may read a z, an x and a drive, so there is nothing to check.
+    fn taints_of_slice(&self, n: &crate::ir::Node, rules: Rules) -> Option<Taints> {
+        let (Op::Slice { lo, width }, [from]) = (&n.op, &n.args[..]) else {
+            return None;
+        };
+        let of = |map: &BTreeMap<SigId, Vec<bool>>| -> Vec<bool> {
+            let bits = map.get(from).and_then(|b| b.get(*lo as usize..));
+            let mut bits: Vec<bool> = { bits.unwrap_or_default().iter().copied() }
+                .take(*width as usize)
+                .collect();
+            bits.resize(*width as usize, false);
+            bits
+        };
+        Some(Taints {
+            z: of(&self.zmap),
+            unknown: if drops_label_taint(rules) {
+                Vec::new()
+            } else {
+                of(&self.umap)
+            },
+            driver: of(&self.tmap),
+        })
+    }
+
     /// Frees the result `s` of a node. An input stays.
     fn free(&mut self, s: SigId, def: &BTreeMap<SigId, usize>) {
         if !def.contains_key(&s) {
@@ -742,12 +769,17 @@ fn comb_inner(
             args.push(bits);
         }
         let width = m.sigs.get(n.out.index()).map_or(0, |s| s.width);
-        let arg_z: Vec<Vec<bool>> = n.args.iter().map(|a| bits_of(m, &sigs.zmap, *a)).collect();
-        let arg_u: Vec<Vec<bool>> = n.args.iter().map(|a| bits_of(m, &sigs.umap, *a)).collect();
-        check_x_z_use(i, n, &arg_z, &arg_u)?;
-        let arg_t: Vec<Vec<bool>> = n.args.iter().map(|a| bits_of(m, &sigs.tmap, *a)).collect();
-        check_drive_use(i, n, &arg_t)?;
-        let taints = Taints::new(n, [&arg_z, &arg_u, &arg_t], width, rules);
+        let taints = if let Some(taints) = sigs.taints_of_slice(n, rules) {
+            taints
+        } else {
+            let of = |map: &BTreeMap<SigId, Vec<bool>>| -> Vec<Vec<bool>> {
+                n.args.iter().map(|a| bits_of(m, map, *a)).collect()
+            };
+            let (arg_z, arg_u, arg_t) = (of(&sigs.zmap), of(&sigs.umap), of(&sigs.tmap));
+            check_x_z_use(i, n, &arg_z, &arg_u)?;
+            check_drive_use(i, n, &arg_t)?;
+            Taints::new(n, [&arg_z, &arg_u, &arg_t], width, rules)
+        };
         let mut bits = match OpClass::of(&n.op) {
             _ if fuse_plan.roots.contains_key(&i) => fuse::blast(
                 &fuse_plan.roots[&i],
@@ -1151,4 +1183,77 @@ fn blast_tristate(
 
 fn width_of(m: &Module, n: &crate::ir::Node) -> usize {
     m.sigs.get(n.out.index()).map_or(0, |s| s.width as usize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::{Node, Sig};
+
+    /// The taints of a slice are those that the rule for all nodes gives from a copy of the operand.
+    #[test]
+    fn the_taints_of_a_slice_are_those_of_the_rule() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut below = |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 33) % n
+        };
+        let mut set = 0;
+        for round in 0..2000 {
+            let from = 1 + below(12);
+            let lo = below(from);
+            let width = u32::try_from(1 + below(from - lo)).expect("small");
+            let sig = |width: u64| Sig {
+                width: u32::try_from(width).expect("small"),
+                name: None,
+            };
+            let m = Module {
+                name: "m".to_owned(),
+                ports: Vec::new(),
+                sigs: vec![sig(from), sig(u64::from(width))],
+                nodes: Vec::new(),
+                regs: Vec::new(),
+                latches: Vec::new(),
+                clock_gates: Vec::new(),
+                insts: Vec::new(),
+            };
+            let n = Node {
+                op: Op::Slice {
+                    lo: u32::try_from(lo).expect("small"),
+                    width,
+                },
+                args: vec![SigId(0)],
+                out: SigId(1),
+            };
+            // No entry, one of the whole signal and a shorter one, as `bits_of` reads them.
+            let mut map = || -> BTreeMap<SigId, Vec<bool>> {
+                let len = match below(3) {
+                    0 => return BTreeMap::new(),
+                    1 => from,
+                    _ => below(from + 1),
+                };
+                BTreeMap::from([(SigId(0), (0..len).map(|_| below(2) == 0).collect())])
+            };
+            let sigs = Signals {
+                zmap: map(),
+                umap: map(),
+                tmap: map(),
+                ..Signals::default()
+            };
+            let of = |map| vec![bits_of(&m, map, SigId(0))];
+            let args = [of(&sigs.zmap), of(&sigs.umap), of(&sigs.tmap)];
+            assert_eq!(check_x_z_use(0, &n, &args[0], &args[1]), Ok(()));
+            assert_eq!(check_drive_use(0, &n, &args[2]), Ok(()));
+            let rules = Rules::exact();
+            let want = Taints::new(&n, [&args[0], &args[1], &args[2]], width, rules);
+            let got = sigs.taints_of_slice(&n, rules).expect("a slice");
+            assert_eq!(got.z, want.z, "{round}");
+            assert_eq!(got.unknown, want.unknown, "{round}");
+            assert_eq!(got.driver, want.driver, "{round}");
+            set += got.z.iter().filter(|b| **b).count();
+        }
+        assert!(set > 500, "{set}");
+    }
 }
