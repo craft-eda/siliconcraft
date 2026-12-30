@@ -224,8 +224,9 @@ walk is explicit and linear.
   sent as `<name>$redefined<k>`, with the smallest `k` that is free, so no two variables
   share a name and the exchange still reads.
 - A select written against the declared direction (`x[0:3]` on `logic [3:0] x`) is slang's
-  error `RangeSelectReversed`, whatever severity slang gives it. slang does not raise it in
-  a branch that is never evaluated.
+  error `RangeSelectReversed`, whatever severity slang gives it. In a branch that is never
+  evaluated (`W > 0 ? x[W-1:0] : a` with `W = 0`) it is no error: the `range` node is sent with
+  its bounds in the declared direction, and nothing reads it.
 - A subroutine is sent when a call reaches it. A declaration that nothing calls is not sent and
   has no record. A DPI import or export is the exception: it has a construct record whether
   or not anything calls it.
@@ -245,7 +246,9 @@ logic that is not ignored; a path inside the module is a local name; the message
 through an interface port or instance to a signal of the interface is that signal's variable, and one to anything else is the construct record `hierarchical name`),
 `InterfacePortNoModport` (an interface port that names no modport, in its declaration or in the connection, so its signals have no direction), `GenericInterfacePort` (a port declared with the keyword `interface`),
 `InterfacePortAlias` (one interface port that reaches the same signal of an interface instance twice), `InterfaceOfInterface` (an interface that has an interface port), `InterfaceInInterface` (an interface instance inside an interface)
-and `UnsupportedByWorker` (a node that has no form in the exchange and no row). When slang stops at its error limit, or because the
+`UnsupportedByWorker` (a node that has no form in the exchange and no row)
+and `InvalidWithoutError` (a statement or expression that slang marks invalid while the exchange holds no other error; the span is the
+innermost invalid statement or expression). When slang stops at its error limit, or because the
 hierarchy cannot be elaborated, the last diagnostic is `ErrorLimitReached` or
 `ElaborationStopped`, with no span: the list is incomplete.
 

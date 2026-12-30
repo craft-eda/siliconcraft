@@ -707,6 +707,18 @@ fn parameter_value_used() {
     expect(&h, "o_foldp", &[("a", 1), ("b", 2)], 1);
 }
 
+/// slang types a select against the declared direction in a branch that is never evaluated, so
+/// the conditional is no `Invalid` node and the live arm has the width of its context.
+#[test]
+fn a_reversed_select_in_a_dead_arm_leaves_the_live_arm() {
+    let h = run("expr_dead_select");
+    let ins = [("x", 0xd), ("a", 0x9), ("r", 0x6)];
+    expect(&h, "zero", &ins, 0);
+    expect(&h, "live", &ins, 0x9);
+    expect(&h, "sum", &ins, 0x16);
+    expect(&h, "ascending", &ins, 0x9);
+}
+
 #[test]
 fn part_select_descending_and_ascending() {
     let h = run("expr_misc");

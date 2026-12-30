@@ -14,7 +14,7 @@ use sc_frontend::exchange::read;
 use sc_frontend::lookup;
 
 /// The cases, one per group of the schema.
-const CASES: [&str; 229] = [
+const CASES: [&str; 232] = [
     "array_names_2d",
     "array_names_asc",
     "array_names_desc",
@@ -125,6 +125,8 @@ const CASES: [&str; 229] = [
     "inside_tolerance",
     "instance_array",
     "invalid_node",
+    "invalid_not_sent",
+    "invalid_without_error",
     "keep_attribute",
     "latch",
     "latch_unread",
@@ -158,6 +160,7 @@ const CASES: [&str; 229] = [
     "reversed_select_assign",
     "reversed_select_comb",
     "reversed_select_dead",
+    "reversed_select_dead_nested",
     "reversed_select_unpacked",
     "reversed_select_vcs",
     "rom_param",
@@ -247,7 +250,7 @@ const CASES: [&str; 229] = [
 ];
 
 /// The cases whose exchange holds an error diagnostic.
-const ERROR_CASES: [&str; 37] = [
+const ERROR_CASES: [&str; 38] = [
     "enum_default_pattern",
     "hier_ref_down",
     "hier_ref_up",
@@ -270,6 +273,7 @@ const ERROR_CASES: [&str; 37] = [
     "include_macro_abs",
     "include_missing",
     "invalid_node",
+    "invalid_without_error",
     "library_params",
     "opt_enum_conv",
     "opt_use_before_decl",
@@ -533,15 +537,74 @@ fn a_reversed_select_is_an_error() {
 }
 
 /// slang does not raise `RangeSelectReversed` in a branch that is never evaluated, so a design
-/// that guards such a select with a parameter has no error. slang still marks the expression
-/// invalid and the worker sends no assignment for it; this test pins the diagnostics only.
+/// that guards such a select with a parameter has no error. Every statement is in the exchange:
+/// slang does not mark the `?:`, the `if` or the block around the select invalid.
 #[test]
 fn a_reversed_select_in_a_dead_branch_is_legal() {
-    let bytes =
-        fs::read(crate_dir().join("tests/exchange/reversed_select_dead.json")).expect("fixture");
-    let ex = read(&bytes).expect("the exchange reads");
-    let found: Vec<&str> = own_diags(&ex).iter().map(|d| d.name.as_str()).collect();
-    assert_eq!(found, Vec::<&str>::new());
+    use sc_frontend::exchange::model::DiagSeverity;
+    for (case, assigns, procs) in [
+        ("reversed_select_dead", 2, 1),
+        ("reversed_select_dead_nested", 8, 4),
+    ] {
+        let bytes =
+            fs::read(crate_dir().join(format!("tests/exchange/{case}.json"))).expect("fixture");
+        let ex = read(&bytes).expect("the exchange reads");
+        let errors: Vec<&str> = own_diags(&ex)
+            .iter()
+            .filter(|d| d.severity == DiagSeverity::Error)
+            .map(|d| d.name.as_str())
+            .collect();
+        assert_eq!(errors, Vec::<&str>::new(), "{case}");
+        assert_eq!(ex.modules[0].assigns.len(), assigns, "{case}");
+        assert_eq!(ex.modules[0].procs.len(), procs, "{case}");
+    }
+}
+
+/// A part of the design that slang marks invalid with no error is the error
+/// `InvalidWithoutError` at the innermost invalid statement. The same statements where they hold
+/// no logic of the design (a generate branch that is not taken, a task that nothing calls, a
+/// module that nothing instantiates, an `initial` procedure, the action of an assertion) are none.
+#[test]
+fn an_invalid_node_without_an_error_is_an_error() {
+    use sc_frontend::exchange::model::DiagSeverity;
+    let load = |case: &str| {
+        let bytes =
+            fs::read(crate_dir().join(format!("tests/exchange/{case}.json"))).expect("fixture");
+        read(&bytes).expect("the exchange reads")
+    };
+    let source =
+        fs::read_to_string(crate_dir().join("tests/rtl/invalid_without_error.sv")).expect("source");
+    let errors: Vec<(String, String)> = load("invalid_without_error")
+        .diags
+        .iter()
+        .filter(|d| d.severity == DiagSeverity::Error)
+        .map(|d| {
+            let at = d.span.expect("a place");
+            let (start, end) = (at.start as usize, at.end as usize);
+            (d.name.clone(), source[start..end].to_owned())
+        })
+        .collect();
+    let error = |text: &str| ("InvalidWithoutError".to_owned(), text.to_owned());
+    assert_eq!(
+        errors,
+        [error("force {>>{y}} = 4'd0;"), error("force {<<{z}} = a;")]
+    );
+
+    let legal = load("invalid_not_sent");
+    let names: Vec<&str> = legal
+        .diags
+        .iter()
+        .filter(|d| d.severity != DiagSeverity::Note)
+        .map(|d| d.name.as_str())
+        .collect();
+    assert!(
+        names.iter().all(|n| *n == "BadProceduralForce"),
+        "{names:?}"
+    );
+    assert!(
+        !names.is_empty(),
+        "the statements are not the ones slang marks"
+    );
 }
 
 /// Placeholders stand for invalid nodes only when slang reports an error, so a consumer

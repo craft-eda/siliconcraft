@@ -292,6 +292,7 @@ fn each_worker_diagnostic_has_its_own_code() {
         ("PositionalConnectionToUndefinedModule", "RTL0406"),
         ("ParameterOnLibraryCell", "RTL0407"),
         ("UnsupportedByWorker", "RTL0408"),
+        ("InvalidWithoutError", "RTL0447"),
         ("HierarchicalReference", "RTL0416"),
         ("InterfacePortNoModport", "RTL0417"),
         ("GenericInterfacePort", "RTL0418"),

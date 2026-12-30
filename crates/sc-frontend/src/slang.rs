@@ -7,9 +7,10 @@ use serde_json::json;
 
 use crate::codes::{
     CELL_NO_PINS, CELL_PARAMS, COMPAT_APPLIED, COND_UNKNOWN, HIER_REF, IFACE_ALIAS, IFACE_GENERIC,
-    IFACE_IN_IFACE, IFACE_NO_MODPORT, IFACE_OF_IFACE, INCLUDE_CHAIN, INCLUDE_OUTSIDE, NO_SANDBOX,
-    SLANG_CUT, SLANG_ERROR, SLANG_FAILED, SLANG_NOTE, SLANG_WARNING, SYNTHESIS_DEFINE_APPLIED,
-    TRANSLATE_OFF_APPLIED, UNKNOWN_CASE, UNKNOWN_TWO_STATE, USE_BEFORE_DECLARE, WORKER_CANNOT,
+    IFACE_IN_IFACE, IFACE_NO_MODPORT, IFACE_OF_IFACE, INCLUDE_CHAIN, INCLUDE_OUTSIDE,
+    INVALID_NO_ERROR, NO_SANDBOX, SLANG_CUT, SLANG_ERROR, SLANG_FAILED, SLANG_NOTE, SLANG_WARNING,
+    SYNTHESIS_DEFINE_APPLIED, TRANSLATE_OFF_APPLIED, UNKNOWN_CASE, UNKNOWN_TWO_STATE,
+    USE_BEFORE_DECLARE, WORKER_CANNOT,
 };
 use crate::exchange::MAX_EXCHANGE_BYTES;
 use crate::exchange::bundle::SlangOptions;
@@ -229,6 +230,7 @@ fn error_code(name: &str) -> sc_api::diag::Code {
         "WildcardToUndefinedModule" | "PositionalConnectionToUndefinedModule" => CELL_NO_PINS,
         "ParameterOnLibraryCell" => CELL_PARAMS,
         "UnsupportedByWorker" => WORKER_CANNOT,
+        "InvalidWithoutError" => INVALID_NO_ERROR,
         "HierarchicalReference" => HIER_REF,
         "InterfacePortNoModport" => IFACE_NO_MODPORT,
         "GenericInterfacePort" => IFACE_GENERIC,
@@ -305,8 +307,8 @@ pub fn request(
 ///
 /// Every diagnostic of the job when one is an error: the codes of the runner, `RTL0110` and
 /// the `RTL01xx` codes of the exchange as one diagnostic, `RTL0437` when the worker cannot
-/// deny itself file access, or the diagnostics of the exchange (`RTL0401` to `RTL0408` and
-/// `RTL0410`) when it holds an error. A run under seccomp adds the note `RTL0436` first.
+/// deny itself file access, or the diagnostics of the exchange (`RTL0401` to `RTL0408`,
+/// `RTL0410` and `RTL0447`) when it holds an error. A run under seccomp adds the note `RTL0436` first.
 pub fn elaborate(
     env: &WorkerEnv<'_>,
     rtl: &Rtl,

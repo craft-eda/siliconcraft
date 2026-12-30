@@ -1,0 +1,8 @@
+sc.word 1
+module "invalid_not_sent" {
+  %0 = input "clk" : i1 loc "invalid_not_sent.sv" 368..371
+  %1 = input "a" : i4 loc "invalid_not_sent.sv" 396..397
+  %2 = not %1 : i4 loc "invalid_not_sent.sv" 648..650
+  output "y" %2 loc "invalid_not_sent.sv" 422..423
+  output "z" %1 loc "invalid_not_sent.sv" 448..449
+}

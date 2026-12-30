@@ -368,6 +368,8 @@ pub const EXTERN_NO_CELL: Code = Code::error("RTL0444");
 pub const EXTERN_PARAMETERS: Code = Code::error("RTL0445");
 /// A setting of slang that is on and has no effect on the reader `astli`.
 pub const ASTLI_NO_EFFECT: Code = Code::note("RTL0446");
+/// slang marks a part of the design invalid and gives no error for it.
+pub const INVALID_NO_ERROR: Code = Code::error("RTL0447");
 
 /// Every code of this crate, each with a summary and an explanation that ends with its
 /// severity.
@@ -1166,6 +1168,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The worker met a node that has no form in the exchange and no row in the construct table, and writes this error instead of a node that it cannot fill. Each node that the worker checks this way (a void value as an operand, a replication count that is not a constant, a part select whose bounds are not constants, and the like) is one that slang reports as an error of its own first, so a design that slang accepts is not known to reach it. The message names the node. Report the case, since the table should then have a row for it. Severity: error.",
     },
     CodeInfo {
+        code: INVALID_NO_ERROR,
+        summary: "part of the design is invalid without an error of slang",
+        explanation: "slang marks a statement or an expression invalid and gives no error for it, only a warning or nothing, and no other error refuses the design. The mark spreads to the statement or assignment around it, and a block that holds one invalid statement is invalid as a whole, so the worker has no logic to send for it and the design would be missing that logic. An example is a `force` of a streaming concatenation, for which slang only warns. The location is the innermost statement or expression that is invalid; a warning of slang (`RTL0402`) at the same place names the cause. Code that holds no logic of the design (a generate branch that is not taken, a module that is not instantiated, a subroutine that nothing calls, an `initial` procedure) is not checked. Write the statement in a form that slang accepts, or remove it. Severity: error.",
+    },
+    CodeInfo {
         code: INCLUDE_CHAIN,
         summary: "chain of includes is longer than the worker follows",
         explanation: "An `include` has a spelling that slang does not hold (such as `../inc/x.svh` from `inc/y.svh`), though it names a file of the request once normalised. The worker registers the file under that spelling and parses again, at most 8 times, one level of nested includes per parse. This include is on a level beyond that, so it is not followed and its text is missing from the design. The message names the path. Include the file by a spelling that needs no normalising (a name found through the include directories), or flatten the chain. Severity: error.",
@@ -1543,6 +1550,7 @@ mod tests {
             (CELL_NO_PINS, "error"),
             (CELL_PARAMS, "error"),
             (WORKER_CANNOT, "error"),
+            (INVALID_NO_ERROR, "error"),
             (INCLUDE_CHAIN, "error"),
             (COMPAT_APPLIED, "note"),
             (USE_BEFORE_DECLARE, "note"),

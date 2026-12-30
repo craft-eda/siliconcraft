@@ -1,0 +1,35 @@
+sc.word 1
+module "reversed_select_dead_nested" {
+  %0 = input "clk" : i1 loc "reversed_select_dead_nested.sv" 288..291
+  %1 = input "x" : i4 loc "reversed_select_dead_nested.sv" 316..317
+  %2 = input "a" : i4 loc "reversed_select_dead_nested.sv" 342..343
+  %3 = input "b" : i4 loc "reversed_select_dead_nested.sv" 368..369
+  %4 = input "r" : i4 loc "reversed_select_dead_nested.sv" 394..395
+  %5 = input "m[0]" : i4 loc "reversed_select_dead_nested.sv" 420..426
+  %6 = input "m[1]" : i4 loc "reversed_select_dead_nested.sv" 420..426
+  %7 = input "m[2]" : i4 loc "reversed_select_dead_nested.sv" 420..426
+  %8 = input "m[3]" : i4 loc "reversed_select_dead_nested.sv" 420..426
+  %9 = zext %2 : i5 loc "reversed_select_dead_nested.sv" 1080..1081
+  %10 = zext %3 : i5 loc "reversed_select_dead_nested.sv" 1104..1105
+  %11 = add %9, %10 : i5 loc "reversed_select_dead_nested.sv" 1080..1106
+  %12 = const 0x0 : i1 loc "reversed_select_dead_nested.sv" 1260..1287
+  %13 = const 0x1 : i1 loc "reversed_select_dead_nested.sv" 1309..1337
+  %14 = not %2 : i4 loc "reversed_select_dead_nested.sv" 1443..1445
+  %15 = concat %8, %7 : i8 loc "reversed_select_dead_nested.sv" 1819..1825
+  %16 = extract %15, 0 : i4 loc "reversed_select_dead_nested.sv" 1757..1826
+  %17 = extract %15, 4 : i4 loc "reversed_select_dead_nested.sv" 1757..1826
+  %18 = reg "q[3:0]" %0, %2 : i4 loc "reversed_select_dead_nested.sv" 1920..1991
+  output "both_ways" %3 loc "reversed_select_dead_nested.sv" 451..460
+  output "sum" %11 loc "reversed_select_dead_nested.sv" 485..488
+  output "right_arm" %2 loc "reversed_select_dead_nested.sv" 513..522
+  output "ascending" %2 loc "reversed_select_dead_nested.sv" 547..556
+  output "table_part" %2 loc "reversed_select_dead_nested.sv" 581..591
+  output "short_and" %12 loc "reversed_select_dead_nested.sv" 616..625
+  output "short_or" %13 loc "reversed_select_dead_nested.sv" 650..658
+  output "slice[0]" %16 loc "reversed_select_dead_nested.sv" 683..693
+  output "slice[1]" %17 loc "reversed_select_dead_nested.sv" 683..693
+  output "in_call" %14 loc "reversed_select_dead_nested.sv" 718..725
+  output "else_arm" %3 loc "reversed_select_dead_nested.sv" 750..758
+  output "part_write" %2 loc "reversed_select_dead_nested.sv" 783..793
+  output "q" %18 loc "reversed_select_dead_nested.sv" 818..819
+}

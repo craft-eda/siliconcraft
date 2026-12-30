@@ -455,6 +455,22 @@ void putRanges(JsonWriter& w, const std::vector<RangeItem>& items) {
     w.endArray();
 }
 
+// Sets the place of the member or statement that is being sent, for the length of a scope. A
+// range without a place (that of an invalid node) keeps the one around it.
+class PlaceGuard {
+public:
+    PlaceGuard(SourceRange& place, SourceRange r) : place_(place), saved_(place) {
+        if (r.start().valid()) place_ = r;
+    }
+    ~PlaceGuard() { place_ = saved_; }
+    PlaceGuard(const PlaceGuard&) = delete;
+    PlaceGuard& operator=(const PlaceGuard&) = delete;
+
+private:
+    SourceRange& place_;
+    SourceRange saved_;
+};
+
 class Emitter {
 public:
     Emitter(Compilation& c, SourceManager& sm, const FileTable& files, std::string_view version,
@@ -601,6 +617,12 @@ private:
     std::set<std::string> nestedReported_;
     void addError(const char* name, std::string msg, const Sp& sp);
     void addWarning(const char* name, std::string msg, const Sp& sp);
+    // A part of the design that is left out, or replaced by a placeholder, because slang marks
+    // it invalid. `reportLeftOut` makes each one an error when nothing else is.
+    void leaveOut(const Expression& e);
+    void leaveOut(const Statement& s);
+    void leaveOut(SourceRange r);
+    void reportLeftOut();
     // The warning `UnknownCondition` for a condition of an `if` that is x or z (IEEE 1800-2023
     // 12.4, 27.5), once for each place and text.
     void warnUnknownConditions(const std::vector<const Expression*>& conds, const char* what,
@@ -628,6 +650,10 @@ private:
     // The last diagnostic, when slang stopped before it visited the whole design.
     std::optional<D> cut_;
     std::set<std::tuple<uint32_t, uint32_t, uint32_t, std::string>> warned_;
+    // The places of `leaveOut` (file, start, end), each once.
+    std::set<std::tuple<uint32_t, uint32_t, uint32_t>> leftOut_;
+    // The member or statement that is being sent: the place of an invalid node that has none.
+    SourceRange place_;
 
     std::vector<std::string> constructs_;
     std::vector<std::string> types_;
@@ -876,6 +902,7 @@ std::optional<uint32_t> Emitter::useTypeAttr(const Type& t, const Sp& sp) {
 
 // The stand-in of a node whose type slang reported as an error: constant 0.
 uint32_t Emitter::errorPlaceholder(const Expression& e) {
+    leaveOut(e);
     return pushConst(SVInt(1, 0, false), bitsType(1, false, false), spanOf(e.sourceRange));
 }
 
@@ -1213,7 +1240,8 @@ uint32_t Emitter::exprInner(const Expression& e) {
     }
     switch (e.kind) {
     case ExpressionKind::Invalid: {
-        // A node that slang marks invalid: slang has reported the error. Constant 0 stands in.
+        // A node that slang marks invalid. Constant 0 stands in.
+        leaveOut(e);
         return pushConst(SVInt(1, 0, false), bitsType(1, false, false), sp);
     }
     case ExpressionKind::IntegerLiteral:
@@ -1469,7 +1497,9 @@ uint32_t Emitter::exprInner(const Expression& e) {
             // differs) cannot be sized alone: the whole pattern stands in as a zero of the width
             // of its type, which no width check can fault.
             for (size_t k = 0; k < base.elements().size(); k++) {
-                if (base.elements()[k]->bad() && (k >= widths.size() || widths[k] == 0))
+                if (!base.elements()[k]->bad()) continue;
+                leaveOut(*base.elements()[k]);
+                if (k >= widths.size() || widths[k] == 0)
                     return pushConst(SVInt(static_cast<bitwidth_t>(e.type->getBitWidth()), 0, false),
                                      *ty, sp);
             }
@@ -2195,12 +2225,19 @@ uint32_t Emitter::emitSelect(const Expression& e) {
                      *ty});
     }
     auto& s = e.as<RangeSelectExpression>();
+    // slang leaves a select against the declared direction in the tree only in a branch that is
+    // never evaluated, with a type in the declared direction; its bounds go the same way.
+    auto inDirection = [&](auto& msb, auto& lsb) {
+        if (range.width() > 1 && msb != lsb && (*msb > *lsb) != range.isDescending())
+            std::swap(msb, lsb);
+    };
     // A slice `a[i:j]` of an unpacked array is a `range` node with constant bounds; its type is
     // the unpacked array type of the slice (IEEE 1800-2023 7.4.5, page 156).
     if (unpackedArray && s.getSelectionKind() == RangeSelectionKind::Simple) {
         auto msb = evalInt(s.left());
         auto lsb = evalInt(s.right());
         if (!msb || !lsb) return bail(e, "UnsupportedByWorker", "the bounds of a slice are not constants");
+        inDirection(msb, lsb);
         uint32_t base = expr(s.value());
         return push({Node::Plain,
                      simpleExpr("range", [&](JsonWriter& w) {
@@ -2226,6 +2263,7 @@ uint32_t Emitter::emitSelect(const Expression& e) {
         auto msb = evalInt(s.left());
         auto lsb = evalInt(s.right());
         if (!msb || !lsb) return bail(e, "UnsupportedByWorker", "the bounds of a part select are not constants");
+        inDirection(msb, lsb);
         uint32_t base = expr(s.value());
         return push({Node::Plain,
                      simpleExpr("range", [&](JsonWriter& w) {
@@ -2460,8 +2498,9 @@ uint32_t Emitter::emitTimed(const TimedStatement& t) {
     case TimingControlKind::SignalEvent:
     case TimingControlKind::EventList:
     case TimingControlKind::ImplicitEvent: return unsupStmt(useAttr("event:inside body", ts), sp);
-    // slang has reported the invalid control.
-    case TimingControlKind::Invalid: return pushStmt(mkStmt("empty", sp, nullptr, putSpan));
+    case TimingControlKind::Invalid:
+        leaveOut(t.sourceRange);
+        return pushStmt(mkStmt("empty", sp, nullptr, putSpan));
     default: return unsupStmt(useKind("TimingControlKind", toString(t.timing.kind), ts), sp);
     }
 }
@@ -2541,9 +2580,10 @@ uint32_t Emitter::emitCaseStmt(const CaseStatement& c) {
 
 uint32_t Emitter::stmt(const Statement& s) {
     Sp sp = spanOf(s.sourceRange);
+    PlaceGuard at(place_, s.sourceRange);
     switch (s.kind) {
     case StatementKind::Invalid:
-        // Invalid by slang's own account; the diagnostics carry the error.
+        leaveOut(s);
         return pushStmt(mkStmt("empty", sp, nullptr, putSpan));
     case StatementKind::Empty: return pushStmt(mkStmt("empty", sp, nullptr, putSpan));
     case StatementKind::List: return stmtList(s, sp);
@@ -3436,10 +3476,13 @@ void Emitter::emitProc(const ProceduralBlockSymbol& p) {
     }
     const Statement& body = p.getBody();
     if (p.isFromAssertion) {
-        // The assertion statement records itself; no procedure is sent.
+        // The assertion statement records itself; no procedure is sent. It holds no logic, so
+        // an invalid one leaves none out.
         size_t before = m_.stmts.size();
+        auto leftOut = leftOut_;
         stmt(body);
         m_.stmts.resize(before);
+        leftOut_ = std::move(leftOut);
         return;
     }
     const char* kind = "always";
@@ -3720,8 +3763,13 @@ void Emitter::emitLibraryCell(const UninstantiatedDefSymbol& u, const std::strin
         const Expression* e = nullptr;
         if (a->kind == AssertionExprKind::Simple && !a->as<SimpleAssertionExpr>().repetition)
             e = &a->as<SimpleAssertionExpr>().expr;
-        if (e && e->kind != ExpressionKind::EmptyArgument && !e->bad()) conns.push_back(exprRoot(*e));
-        else conns.push_back(std::nullopt);
+        if (e && e->kind != ExpressionKind::EmptyArgument && !e->bad()) {
+            conns.push_back(exprRoot(*e));
+            continue;
+        }
+        if (e && e->bad()) leaveOut(*e);
+        else if (a->bad()) leaveOut(place_);
+        conns.push_back(std::nullopt);
     }
     JsonWriter w;
     w.beginObject();
@@ -3749,6 +3797,8 @@ void Emitter::emitLibraryCell(const UninstantiatedDefSymbol& u, const std::strin
 
 void Emitter::emitMember(const Symbol& s, const std::string& prefix) {
     Sp sp = spanOfSym(s);
+    auto* syntax = s.getSyntax();
+    PlaceGuard at(place_, syntax ? syntax->sourceRange() : SourceRange(s.location, s.location));
     switch (s.kind) {
     case SymbolKind::UninstantiatedDef: emitLibraryCell(s.as<UninstantiatedDefSymbol>(), prefix); return;
     case SymbolKind::Variable:
@@ -3773,7 +3823,10 @@ void Emitter::emitMember(const Symbol& s, const std::string& prefix) {
         };
         strength("drive0", s0);
         strength("drive1", s1);
-        if (a.kind != ExpressionKind::Assignment) return;
+        if (a.kind != ExpressionKind::Assignment) {
+            leaveOut(a);
+            return;
+        }
         auto& as = a.as<AssignmentExpression>();
         warnTwoStateAssign(as);
         poison_ = -1;
@@ -4088,6 +4141,70 @@ void Emitter::addError(const char* name, std::string msg, const Sp& sp) {
     x.start = sp.start;
     x.end = sp.end;
     diags_.push_back(std::move(x));
+}
+
+namespace {
+// The innermost invalid nodes of a tree. An invalid node has no place of its own; its place is
+// the one of the node that it wraps, or of the nearest one around it.
+struct InvalidNodes
+    : ASTVisitor<InvalidNodes, VisitFlags::Statements | VisitFlags::Expressions | VisitFlags::Bad> {
+    std::vector<SourceRange> found;
+    SourceRange around;
+
+    void handle(const InvalidExpression& e) { inside(e.child); }
+    void handle(const InvalidStatement& s) { inside(s.child); }
+
+private:
+    template <typename T>
+    void inside(const T* child) {
+        SourceRange saved = around;
+        size_t before = found.size();
+        if (child) {
+            if (child->sourceRange.start().valid()) around = child->sourceRange;
+            child->visit(*this);
+        }
+        if (found.size() == before) found.push_back(around);
+        around = saved;
+    }
+};
+} // namespace
+
+void Emitter::leaveOut(SourceRange r) {
+    Sp sp = spanOf(r.start().valid() ? r : place_);
+    leftOut_.emplace(sp.file, sp.start, sp.end);
+}
+
+void Emitter::leaveOut(const Expression& e) {
+    InvalidNodes n;
+    n.around = e.sourceRange;
+    e.visit(n);
+    // The type of the node is the error, not a node of it.
+    if (n.found.empty()) n.found.push_back(e.sourceRange);
+    for (auto& r : n.found) leaveOut(r);
+}
+
+void Emitter::leaveOut(const Statement& s) {
+    InvalidNodes n;
+    n.around = s.sourceRange;
+    s.visit(n);
+    for (auto& r : n.found) leaveOut(r);
+}
+
+// slang marks a node invalid after an error, which the exchange then holds and which refuses the
+// design. Where it gives no error (a warning, or nothing), the logic would be missing without a
+// word, so each place is an error of the worker.
+void Emitter::reportLeftOut() {
+    if (cut_ || anyError()) return;
+    for (auto& [file, start, end] : leftOut_) {
+        Sp sp;
+        sp.file = file;
+        sp.start = start;
+        sp.end = end;
+        addError("InvalidWithoutError",
+                 "slang marks this part of the design invalid and gives no error for it, so its "
+                 "logic would be missing",
+                 sp);
+    }
 }
 
 void Emitter::addWarning(const char* name, std::string msg, const Sp& sp) {
@@ -4447,6 +4564,7 @@ std::string Emitter::run() {
     // An export is foreign code too, whatever calls it.
     for (auto& x : comp_.getDPIExports())
         if (x.subroutine) dpiRecord(*x.subroutine, x.syntax ? spanOf(x.syntax->sourceRange()) : Sp{}, true);
+    reportLeftOut();
     std::string diags = diagsJson();
 
     JsonWriter w;

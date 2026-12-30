@@ -22,7 +22,7 @@ use sc_frontend::lower::{LowerOptions, lower};
 use sc_word::{VerifyOptions, print, verify};
 
 /// The recorded cases: the files of `tests/exchange`, which `cargo xtask frontend record` writes.
-const RECORDED: [&str; 229] = [
+const RECORDED: [&str; 232] = [
     "array_names_2d",
     "array_names_asc",
     "array_names_desc",
@@ -133,6 +133,8 @@ const RECORDED: [&str; 229] = [
     "inside_tolerance",
     "instance_array",
     "invalid_node",
+    "invalid_not_sent",
+    "invalid_without_error",
     "keep_attribute",
     "latch",
     "latch_unread",
@@ -166,6 +168,7 @@ const RECORDED: [&str; 229] = [
     "reversed_select_assign",
     "reversed_select_comb",
     "reversed_select_dead",
+    "reversed_select_dead_nested",
     "reversed_select_unpacked",
     "reversed_select_vcs",
     "rom_param",
@@ -257,7 +260,7 @@ const RECORDED: [&str; 229] = [
 /// The recorded cases without a golden, with the first error code of their lowering, or
 /// `exchange:<name>` for a case whose exchange holds an error diagnostic, which the commands
 /// refuse before lowering; `<name>` is the slang name of the first one.
-const NO_GOLDEN: [(&str, &str); 77] = [
+const NO_GOLDEN: [(&str, &str); 78] = [
     ("clog2_runtime", "RTL0302"),
     ("const_xz", "RTL0201"),
     ("dpi", "RTL0302"),
@@ -293,6 +296,7 @@ const NO_GOLDEN: [(&str, &str); 77] = [
     ("increment_value", "RTL0302"),
     ("inside_tolerance", "RTL0302"),
     ("invalid_node", "exchange:UndeclaredIdentifier"),
+    ("invalid_without_error", "exchange:InvalidWithoutError"),
     ("library_cell", "RTL0226"),
     ("library_params", "exchange:ParameterOnLibraryCell"),
     ("opt_enum_conv", "exchange:NoImplicitConversion"),

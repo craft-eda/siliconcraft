@@ -272,6 +272,15 @@ public:
         visitDefault(expr);
     }
 
+    // The serializer writes the node that an invalid node wraps; the visitor stops before it. A
+    // design without an error can hold one, such as an invalid statement in an `initial`.
+    void handle(const slang::ast::InvalidExpression& expr) {
+        if (expr.child) expr.child->visit(*this);
+    }
+    void handle(const slang::ast::InvalidStatement& stmt) {
+        if (stmt.child) stmt.child->visit(*this);
+    }
+
     // Every other symbol: descend. Needed: with only the overloads below, the walk reaches no
     // conversion (measured; the cause was not traced).
     template<typename T>

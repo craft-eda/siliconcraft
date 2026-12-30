@@ -10,6 +10,12 @@ Without them an element of an array of interface instances is a link to a symbol
 does not hold. For an interface port of a top module write the interface instance that slang makes
 for it (`ifaceMade`), which no scope holds.
 
+Give a part select or slice against the declared direction a type when its branch is never
+evaluated (`W > 0 ? x[W-1:0] : a` with `W = 0`), so that it does not make the expression or the
+statement around it invalid. slang raises no diagnostic there. Based on the slang commit
+fb8c91b07acc ("Don't create invalid nodes when encountering Wrange-select-reversed"), which does
+the same in a branch that is evaluated; there the select stays invalid here, with its diagnostic.
+
 --- a/source/ast/builtins/QueryFuncs.cpp
 +++ b/source/ast/builtins/QueryFuncs.cpp
 @@ -165,8 +165,12 @@ public:
@@ -226,3 +232,61 @@ for it (`ifaceMade`), which no scope holds.
      }
      else {
          if (auto e = getExpression())
+--- a/source/ast/expressions/SelectExpressions.cpp
++++ b/source/ast/expressions/SelectExpressions.cpp
+@@ -530,12 +530,18 @@ Expression& RangeSelectExpression::fromSyntax(Compilation& comp, Expression& val
+                     auto& diag = context.addDiag(diag::RangeSelectReversed, errorRange);
+                     diag << selectionRange.left << selectionRange.right;
+                     diag << valueType;
++                    return badExpr(comp, result);
+                 }
+-                return badExpr(comp, result);
+-            }
+ 
+-            if (!context.inUnevaluatedBranch())
++                // The select is never evaluated, so it must not make the expression
++                // around it invalid. Its width is well defined; the type goes in the
++                // direction of the value's range.
++                selectionRange = selectionRange.reverse();
++                result->warnedAboutRange = true;
++            }
++            else if (!context.inUnevaluatedBranch()) {
+                 validateRange(selectionRange);
++            }
+         }
+         else {
+             if (!context.requireGtZero(rv, right.sourceRange))
+@@ -612,8 +618,12 @@ Expression& RangeSelectExpression::fromSyntax(Compilation& comp, Expression& val
+                     auto& diag = context.addDiag(diag::RangeSelectReversed, errorRange);
+                     diag << selectionRange.left << selectionRange.right;
+                     diag << valueType;
++                    return badExpr(comp, result);
+                 }
+-                return badExpr(comp, result);
++
++                // As above, never evaluated and with a well defined type.
++                selectionRange = selectionRange.reverse();
++                result->warnedAboutRange = true;
+             }
+         }
+         else {
+@@ -749,6 +759,19 @@ std::optional<ConstantRange> RangeSelectExpression::evalRange(EvalContext& conte
+         result = {*li, *ri};
+         if (checkRangeOverflow(result, context, sourceRange))
+             return std::nullopt;
++
++        // A select against the direction of the value's range is only bound in a
++        // branch that is never evaluated; it has no value.
++        if (result.width() > 1 && !valueType.isQueue()) {
++            bool reversed = result.isDescending();
++            if (valueType.hasFixedRange()) {
++                auto valueRange = valueType.getFixedRange();
++                reversed = valueRange.width() > 1 &&
++                           result.isDescending() != valueRange.isDescending();
++            }
++            if (reversed)
++                return std::nullopt;
++        }
+     }
+     else {
+         bool isDescending = false;
