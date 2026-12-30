@@ -125,7 +125,7 @@ fn bit_section_bytes(ir: &BitIr) -> Result<u64> {
 
 /// Row counts of a Bit IR.
 fn bit_counts(ir: &BitIr) -> Value {
-    let mut kinds = [0u64; 9];
+    let mut kinds = [0u64; NodeKind::ALL.len()];
     let (mut nodes, mut cells, mut insts, mut ports, mut seqs) = (0u64, 0u64, 0u64, 0u64, 0u64);
     let mods = ir.modules();
     for &m in &mods {
@@ -137,12 +137,13 @@ fn bit_counts(ir: &BitIr) -> Value {
         insts += ir.insts_of(m).len() as u64;
         ports += ir.ports_of(m).len() as u64;
     }
+    let of = |k: NodeKind| kinds[k.code() as usize];
     for k in [NodeKind::Dff, NodeKind::Latch, NodeKind::ClockGate] {
-        seqs += kinds[k.code() as usize];
+        seqs += of(k);
     }
     json!({
-        "modules": mods.len(), "nodes": nodes, "node_rows": ir.node_count(), "and": kinds[2], "xor": kinds[3], "seq": seqs,
-        "input": kinds[1], "cell_out": kinds[7], "inst_out": kinds[8], "cells": cells,
+        "modules": mods.len(), "nodes": nodes, "node_rows": ir.node_count(), "and": of(NodeKind::And), "xor": of(NodeKind::Xor), "seq": seqs,
+        "input": of(NodeKind::Input), "cell_out": of(NodeKind::CellOut), "inst_out": of(NodeKind::InstOut), "cells": cells,
         "insts": insts, "ports": ports, "strings": ir.str_count(),
     })
 }
