@@ -275,7 +275,9 @@ impl Counters {
         self.refused_same_busy_ns += o.refused_same_busy_ns;
     }
 
-    /// The counters without the times: what two runs at any thread counts have in common.
+    /// The counters without the times and without `record_bytes`: what two runs at any thread
+    /// counts have in common. The records are those a thread holds, so their bytes depend on
+    /// the windows it had before.
     #[must_use]
     pub fn without_times(&self) -> Counters {
         Counters {
@@ -285,6 +287,7 @@ impl Counters {
             search_ns: 0,
             marks_ns: 0,
             check_ns: 0,
+            record_bytes: Stat::default(),
             ..self.clone()
         }
     }

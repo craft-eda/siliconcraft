@@ -2632,18 +2632,12 @@ fn a_cancel_after_an_iteration_keeps_the_state_of_the_run_that_ends_there_by_its
                 assert_eq!(stopped.repair.stop, RepairStop::Cancelled, "row {k}");
                 assert_eq!(stopped.repair.stop.name(), "cancelled");
                 assert_eq!(kept(&stopped), kept(&limit), "row {k} at {threads} threads");
-                // The iteration the cancel stopped leaves nothing in the counters (the times
-                // come from a clock).
-                let untimed = |r: &DetailedResult| sc_route::detailed::counters::Counters {
-                    busy_ns: 0,
-                    search_ns: 0,
-                    marks_ns: 0,
-                    check_ns: 0,
-                    refused_busy_ns: 0,
-                    refused_same_busy_ns: 0,
-                    ..r.repair.search.clone()
-                };
-                assert_eq!(untimed(&stopped), untimed(&limit), "row {k}");
+                // The iteration the cancel stopped leaves nothing in the counters.
+                assert_eq!(
+                    stopped.repair.search.without_times(),
+                    limit.repair.search.without_times(),
+                    "row {k}"
+                );
                 assert_eq!(moved_pins(&stopped), moved_pins(&limit), "row {k}");
             }
         }
