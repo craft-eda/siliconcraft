@@ -59,6 +59,8 @@ pub const SPF0119: Code = Code::error("SPF0119");
 pub const SPF0120: Code = Code::note("SPF0120");
 /// A keyword that is in no construct table row.
 pub const SPF0121: Code = Code::error("SPF0121");
+/// A gzip-compressed SPEF file whose stream is damaged.
+pub const SPF0122: Code = Code::error("SPF0122");
 
 /// The codes of this crate, with their explanations.
 pub const CODES: &[CodeInfo] = &[
@@ -269,6 +271,17 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A word that starts with `*` and is not a keyword of the SPEF reference \
                       the reader follows. Severity: error.",
     },
+    CodeInfo {
+        code: SPF0122,
+        summary: "a gzip-compressed SPEF file does not decompress",
+        explanation: "The SPEF file starts with the gzip magic bytes (1f 8b), so it is read as \
+                      gzip, and the stream is damaged: a bad header, a failed checksum or \
+                      length check, bad compressed data, or a file that ends before the end of \
+                      the stream. The message names the file and what the decoder found. A file \
+                      is taken as gzip by its first two bytes, never by its name, and all its \
+                      members are read one after the other. Nothing is stored. Compress the \
+                      file again from its source. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -295,7 +308,7 @@ mod tests {
             SPF0001, SPF0002, SPF0003, SPF0004, SPF0005, SPF0006, SPF0007, SPF0008, SPF0101,
             SPF0102, SPF0103, SPF0104, SPF0105, SPF0106, SPF0107, SPF0108, SPF0109, SPF0110,
             SPF0111, SPF0112, SPF0113, SPF0114, SPF0115, SPF0117, SPF0118, SPF0119, SPF0120,
-            SPF0121,
+            SPF0121, SPF0122,
         ];
         for d in &declared {
             assert_eq!(

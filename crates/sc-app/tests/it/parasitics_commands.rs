@@ -250,6 +250,53 @@ fn read_spef_then_write_spef_round_trips() {
     assert!(same >= stored, "{same} of {stored} nets are the same");
 }
 
+fn gz(bytes: &[u8]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    e.write_all(bytes).unwrap();
+    e.finish().unwrap()
+}
+
+/// A gzip SPEF file, found by its first bytes and not its name, stores the networks of its
+/// text; a damaged one is `SPF0122` and stores nothing.
+#[test]
+fn a_gzip_spef_is_read_as_its_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = routed(dir.path());
+    extract(&mut ctx);
+    let text = dir.path().join("first.spef");
+    write(&mut ctx, &text);
+    let bytes = std::fs::read(&text).unwrap();
+    let packed = dir.path().join("packed.spef");
+    std::fs::write(&packed, gz(&bytes)).unwrap();
+    let stored = |ctx: &Ctx| ctx.db.snapshot().design.parasitics.clone();
+
+    let other = tempfile::tempdir().unwrap();
+    let mut plain = placed(other.path());
+    let a = read_spef(&mut plain, &text);
+    let mut unpacked = placed(other.path());
+    let b = read_spef(&mut unpacked, &packed);
+    assert_eq!(a, b);
+    assert!(a["stored"].as_u64().unwrap() > 10, "{a}");
+    assert_eq!(stored(&plain), stored(&unpacked));
+
+    let mut cut = gz(&bytes);
+    cut.truncate(cut.len() - 6);
+    let damaged = dir.path().join("damaged.spef");
+    std::fs::write(&damaged, cut).unwrap();
+    let mut none = placed(other.path());
+    let e = run(
+        &standard(),
+        "io.read_spef",
+        &mut none,
+        json!({"file": damaged.display().to_string()}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "SPF0122");
+    assert!(e.message.contains("damaged.spef"), "{}", e.message);
+    assert_eq!(stored(&none).len(), 0);
+}
+
 const HEAD: &str = "*SPEF \"IEEE 1481-1998\"\n*DESIGN \"top\"\n*DATE \"x\"\n*VENDOR \"x\"\n*PROGRAM \"x\"\n*VERSION \"1\"\n*DESIGN_FLOW \"NAME_SCOPE LOCAL\"\n*DIVIDER /\n*DELIMITER :\n*BUS_DELIMITER [ ]\n*T_UNIT 1 NS\n*C_UNIT 1 FF\n*R_UNIT 1 KOHM\n*L_UNIT 1 HENRY\n\n";
 
 /// The codes of the events taken from `ctx`, with their messages, in order.
