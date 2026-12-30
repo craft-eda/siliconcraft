@@ -210,6 +210,9 @@ fn configs(r: &mut Rng) -> (ProveOpts, SharedOpts) {
         carries: r.flip(),
         refuted: [0, 50, u64::MAX][r.below(3)],
         copied: r.flip(),
+        // From the seed and not a draw: a call has 1024 times the first budget at most, so with a budget of
+        // 1 other draws have a goal that no allowance decides.
+        small: [0, 2, 20, 256][(opts.seed % 4) as usize],
     };
     (opts, shared)
 }

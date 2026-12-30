@@ -24,6 +24,7 @@ const SMALL: SharedOpts = SharedOpts {
     carries: false,
     refuted: u64::MAX,
     copied: false,
+    small: 0,
 };
 
 fn opts(local: bool) -> ProveOpts {
@@ -58,6 +59,124 @@ fn right(cone: &Cone, goals: &[Goal], out: &Outcome) {
     for (g, d) in goals.iter().zip(&out.verdicts) {
         assert!(!d.is_open(), "{g:?}");
         assert_eq!(matches!(d, Verdict::Refuted(_)), fails(&v, *g).is_some());
+    }
+}
+
+/// The words of a memory that keep their value or take the input: `hit ? d : q` against `hit & (d ^ q) ^ q`,
+/// with an address of `bits` bits. `wrong` words take the complement of the input. After the goals of the words
+/// come `large` goals that read all of them: a sum of products modulo 2.
+fn memory(bits: u32, wrong: &[usize], large: usize) -> (Cone, Vec<Goal>) {
+    let words = 1usize << bits;
+    let mut c = Cone::new(bits + 1 + u32::try_from(words).unwrap(), 0);
+    let l: Vec<Lit> = (0..c.leaves()).map(|k| c.leaf(k).unwrap()).collect();
+    let (address, rest) = l.split_at(bits as usize);
+    let (d, q) = (rest[0], &rest[1..]);
+    let hit = |c: &mut Cone, k: usize| {
+        let bits = { address.iter().enumerate() }.map(|(i, a)| a.flip(k >> i & 1 == 0));
+        bits.fold(Lit::TRUE, |all, a| c.and(all, a).unwrap())
+    };
+    let mut first: Vec<Lit> = { q.iter().enumerate() }
+        .map(|(k, q)| {
+            let hit = hit(&mut c, k);
+            let (new, old) = (c.and(hit, d).unwrap(), c.and(!hit, *q).unwrap());
+            !c.and(!new, !old).unwrap()
+        })
+        .collect();
+    let products = |c: &mut Cone, j: usize, and: fn(&mut Cone, Lit, Lit) -> Lit| {
+        let with = q.iter().cycle().skip(j + 1);
+        q.iter().zip(with).fold(Lit::FALSE, |sum, (a, b)| {
+            let both = and(c, *a, *b);
+            c.xor(sum, both).unwrap()
+        })
+    };
+    first.extend((0..large).map(|j| products(&mut c, j, |c, a, b| c.and(a, b).unwrap())));
+    c.second_side();
+    let mut second: Vec<Lit> = { q.iter().enumerate() }
+        .map(|(k, q)| {
+            let hit = hit(&mut c, k);
+            let new = c.xor(d.flip(wrong.contains(&k)), *q).unwrap();
+            let new = c.and(hit, new).unwrap();
+            c.xor(new, *q).unwrap()
+        })
+        .collect();
+    // `a b` as `b ^ (b & !a)`.
+    let other = |c: &mut Cone, a: Lit, b: Lit| {
+        let rest = c.and(b, !a).unwrap();
+        c.xor(b, rest).unwrap()
+    };
+    second.extend((0..large).map(|j| products(&mut c, j, other)));
+    let goals = first
+        .iter()
+        .zip(&second)
+        .map(|(a, b)| Goal::Equal(*a, *b))
+        .collect();
+    (c, goals)
+}
+
+/// The goals of a memory are small, so each is asked by itself and no pair of its gates is.
+#[test]
+fn small_goals_are_asked_before_any_pair() {
+    let small = SharedOpts {
+        small: 64,
+        ..SharedOpts::default()
+    };
+    let (cone, goals) = memory(9, &[], 0);
+    let opts = opts(true);
+    let task = task(&cone, &goals, &opts);
+    let [none, all] = [SharedOpts::default(), small].map(|s| run(&task, &s));
+    for out in [&none, &all] {
+        assert!(
+            out.verdicts
+                .iter()
+                .all(|v| matches!(v, Verdict::Proved { .. }))
+        );
+    }
+    assert!(none.stats.rounds > 0);
+    assert_eq!(all.stats.rounds, 0);
+    // One word more than the limit is not asked first.
+    let less = SharedOpts { small: 4, ..small };
+    assert!(run(&task, &less).stats.rounds > 0);
+}
+
+/// Small goals that are the lesser part of the logic change nothing: the pairs, the patterns and the merges
+/// are those of a run without the option. A hard goal beside them can hang on that.
+#[test]
+fn a_few_small_goals_leave_the_sweep_as_it_is() {
+    let small = SharedOpts {
+        small: 64,
+        ..SharedOpts::default()
+    };
+    let (cone, goals) = memory(5, &[], 12);
+    let opts = opts(true);
+    let task = task(&cone, &goals, &opts);
+    let [without, with] = [SharedOpts::default(), small].map(|s| run(&task, &s));
+    assert!(without.stats.rounds > 0);
+    assert_eq!(with.stats, without.stats);
+    assert_eq!(with.proof.steps, without.proof.steps);
+    assert_eq!(with.verdicts, without.verdicts);
+}
+
+/// A small goal that fails is refuted, and the others are proved, at any thread count.
+#[test]
+fn a_small_goal_that_fails_is_refuted() {
+    let small = SharedOpts {
+        small: 64,
+        ..SharedOpts::default()
+    };
+    let (cone, goals) = memory(3, &[2, 7], 0);
+    let opts = opts(true);
+    let task = task(&cone, &goals, &opts);
+    let out = run(&task, &small);
+    right(&cone, &goals, &out);
+    let refuted = |v: &Verdict| matches!(v, Verdict::Refuted(_));
+    let which: Vec<usize> = (0..8).filter(|k| refuted(&out.verdicts[*k])).collect();
+    assert_eq!(which, [2, 7]);
+    for threads in [1, 2, 8] {
+        let again = run_at(threads, || run(&task, &small)).unwrap();
+        assert_eq!(
+            (&again.verdicts, &again.proof.steps),
+            (&out.verdicts, &out.proof.steps)
+        );
     }
 }
 
@@ -171,6 +290,7 @@ fn the_outcome_is_the_same_at_any_thread_count() {
         carries: false,
         refuted: u64::MAX,
         copied: false,
+        small: 0,
     };
     let at = |threads: usize| {
         let job = Job::default();
@@ -403,6 +523,7 @@ fn a_task_without_conflicts_still_asks_one_pair() {
         carries: false,
         refuted: u64::MAX,
         copied: false,
+        small: 0,
     };
     for hints in [&[][..], &hints] {
         let t = Task {

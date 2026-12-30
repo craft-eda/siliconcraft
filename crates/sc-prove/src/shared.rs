@@ -51,7 +51,7 @@
 //! (`Packed`); those of `WAITING` tasks for each thread wait to be put into them.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::sync::{Mutex, PoisonError};
 
 use hashbrown::HashTable;
@@ -94,6 +94,12 @@ pub struct SharedOpts {
     /// first. So a class of the first side is reduced also when the nodes of the second side in it are merged
     /// already. Without such a copy these calls mostly cost work that no goal needs.
     pub copied: bool,
+    /// The gates of a small goal at most, on both sides together and without what is merged; 0 for none. When
+    /// most gates of the first side are read by small goals only, these are asked by themselves before
+    /// any pair. A design with a memory of many words has as many small goals, and on nearly
+    /// every pattern no word is written: the gates of the words look alike then, and the reduction
+    /// tells them apart pair by pair.
+    pub small: u32,
 }
 
 impl Default for SharedOpts {
@@ -104,6 +110,7 @@ impl Default for SharedOpts {
             carries: false,
             refuted: u64::MAX,
             copied: false,
+            small: 0,
         }
     }
 }
@@ -191,6 +198,13 @@ const WORD_TURNS: usize = 4;
 
 /// The tasks that a wave of goals makes at least, when it has as many goals.
 const TASKS: usize = 32;
+
+/// The small goals that are asked on one solver ([`SharedOpts::small`]), and those that are asked at once. A
+/// refuted goal has a value for each leaf of the cone, and one wrong gate can be in all words of a memory. After
+/// each wave the patterns that showed its failures refute the goals that fail with them, and these
+/// share the values.
+const SMALL_GOALS: usize = 64;
+const SMALL_WAVE: usize = 1 << 13;
 
 /// The goals of a wave with the first budget.
 const WAVE_GOALS: usize = 1024;
@@ -707,6 +721,7 @@ impl<'a> Run<'a> {
                 self.hints(task.hints, &mut live)?;
             }
         }
+        self.small_goals()?;
         if self.any_open() {
             if self.opts.local {
                 let mut first = self.order(true);
@@ -736,7 +751,7 @@ impl<'a> Run<'a> {
                 // Most pairs need a few conflicts. A small budget first merges them all before a
                 // call is made that another merge would have made easy.
                 let low = Effort {
-                    budget: Budget::conflicts((first_rung(self.opts) / LOW).max(1)),
+                    budget: self.low(),
                     ..base
                 };
                 self.stats.rounds += self.rounds(Kind::Sweep, &mut live, low, None)?;
@@ -1635,6 +1650,74 @@ impl<'a> Run<'a> {
         let r = self.escalate(&mut ladder);
         *left -= allowance - ladder.left();
         r
+    }
+
+    /// Asks the open goals of at most [`SharedOpts::small`] gates, each with a part of the budget of a call,
+    /// when most gates of the first side are read by them only. Their logic is not swept then, unless a larger
+    /// goal reads it.
+    ///
+    /// Otherwise nothing is done, and the run is the one without the option. What is asked decides the
+    /// counterexamples, and these the patterns that the classes and the search for words see. A product at
+    /// the end of its budget is proved with some patterns and not with others, so a run is not changed for
+    /// less than half of the reduction.
+    fn small_goals(&mut self) -> Result<(), ProveError> {
+        if self.shared.small == 0 {
+            return Ok(());
+        }
+        let open = self.open_goals();
+        let is_small = map_range(open.len(), |i| self.is_small(self.goals[open[i]]));
+        let small = { open.iter().zip(is_small) }.filter(|(_, is)| *is);
+        let small: Vec<usize> = small.map(|(k, _)| *k).collect();
+        let large = { open.iter().copied() }.filter(|k| small.binary_search(k).is_err());
+        if small.is_empty() || 2 * self.first_gates(large) >= self.first_gates(open.iter().copied())
+        {
+            return Ok(());
+        }
+        for wave in small.chunks(SMALL_WAVE) {
+            let open = wave.iter().copied().filter(|&k| self.verdicts[k].is_open());
+            let open: Vec<usize> = open.collect();
+            let groups: Vec<Vec<usize>> = open.chunks(SMALL_GOALS).map(<[usize]>::to_vec).collect();
+            self.goal_wave(&groups, self.low())?;
+        }
+        Ok(())
+    }
+
+    /// The gates of the first side that are not merged and that a goal of `goals` reads through the merges: what
+    /// the reduction of that side looks at.
+    fn first_gates(&self, goals: impl Iterator<Item = usize>) -> usize {
+        let mut seen = vec![false; self.cone.len()];
+        let mut stack: Vec<u32> = goals
+            .flat_map(|k| self.goals[k].lits())
+            .map(|l| self.canon(l).node())
+            .collect();
+        let mut count = 0;
+        while let Some(n) = stack.pop() {
+            if self.cone.is_gate(n) && !std::mem::replace(&mut seen[n as usize], true) {
+                count += usize::from(n < self.cone.split());
+                stack.extend(self.cone.fanins(n).map(|f| self.canon(f).node()));
+            }
+        }
+        count
+    }
+
+    /// Whether the logic of `g`, read through the merges, has at most [`SharedOpts::small`] gates.
+    fn is_small(&self, g: Goal) -> bool {
+        let mut seen: BTreeSet<u32> = BTreeSet::new();
+        let mut stack: Vec<u32> = g.lits().map(|l| self.canon(l).node()).to_vec();
+        while let Some(n) = stack.pop() {
+            if self.cone.is_gate(n) && seen.insert(n) {
+                if seen.len() > self.shared.small as usize {
+                    return false;
+                }
+                stack.extend(self.cone.fanins(n).map(|f| self.canon(f).node()));
+            }
+        }
+        true
+    }
+
+    /// A part of the budget of a call, for the questions of which most are easy.
+    fn low(&self) -> Budget {
+        Budget::conflicts((first_rung(self.opts) / LOW).max(1))
     }
 
     fn open_goals(&self) -> Vec<usize> {

@@ -346,6 +346,10 @@ pub(super) struct Effort {
 /// few claims can be as hard as one of many.
 pub(super) const FEW: usize = 4096;
 
+/// The gates of a claim that is asked before any search ([`SharedOpts::small`]): the claim about a bit of a
+/// memory with 16,384 words has some 200.
+const SMALL: u32 = 256;
+
 impl Effort {
     /// The conflicts that all repeated calls of a question of `claims` claims may use together: those
     /// of `again` first calls for each claim. So the work is bounded by the size of the question, and a few hard
@@ -448,6 +452,7 @@ pub(super) fn ask(
         carries: effort.carries,
         refuted: effort.refuted.saturating_mul(effort.conflicts),
         copied: effort.copied,
+        small: SMALL,
         ..SharedOpts::default()
     };
     let before = job.progress().done;
