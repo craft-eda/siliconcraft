@@ -6,6 +6,8 @@
 use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::fs::File;
+use std::io::{Read as _, Seek as _, SeekFrom};
 use std::ops::Range;
 
 use annotate_snippets::{AnnotationKind, Level, Renderer, Snippet};
@@ -16,6 +18,14 @@ use crate::highlight::{self, Class, Classes};
 
 /// The bytes between two entries of a [`LineIndex`].
 const INDEX_STEP: usize = 1 << 16;
+
+/// The largest file that is read whole and kept. A larger one (a netlist, a DEF or a SPEF
+/// file of a large design) is read only where a location needs it: the lines before it are
+/// counted a block at a time, and only the line of the location is kept for drawing.
+const WHOLE_MAX: u64 = 16 << 20;
+
+/// The longest line of a large file that is drawn; a longer one is given as `file:line:col`.
+const LINE_MAX: usize = 64 << 10;
 
 /// The number of lines that end before each multiple of [`INDEX_STEP`], so the line number of a
 /// place costs one step of the text, not all the text before it.
@@ -62,8 +72,99 @@ enum Cached {
     Text(String, LineIndex, OnceCell<Option<Classes>>),
     /// Readable but not UTF-8.
     Bytes(Vec<u8>, LineIndex),
+    /// Larger than [`WHOLE_MAX`]: read where a location needs it.
+    Large(Large),
     /// Could not be read.
     Missing,
+}
+
+/// A large file, read a block at a time. It keeps the number of lines that end before each
+/// block as far as a location has needed them, and no text.
+struct Large {
+    file: File,
+    len: usize,
+    /// The lines that end before block `k` (of [`INDEX_STEP`] bytes), for the blocks counted.
+    ended: Vec<usize>,
+    /// The bytes read so far, for the tests.
+    read: u64,
+}
+
+impl Large {
+    /// The bytes `range` of the file, clipped to its end.
+    fn bytes(&mut self, range: Range<usize>) -> std::io::Result<Vec<u8>> {
+        let end = range.end.min(self.len);
+        let start = range.start.min(end);
+        let mut buf = vec![0; end - start];
+        self.file.seek(SeekFrom::Start(start as u64))?;
+        self.file.read_exact(&mut buf)?;
+        self.read += buf.len() as u64;
+        Ok(buf)
+    }
+
+    /// The 1-based line of `offset` and the offset where that line starts.
+    fn line_of(&mut self, offset: usize) -> std::io::Result<(usize, usize)> {
+        let offset = offset.min(self.len);
+        let block = offset / INDEX_STEP;
+        if self.ended.is_empty() {
+            self.ended.push(0);
+        }
+        while self.ended.len() <= block {
+            let k = self.ended.len() - 1;
+            let b = self.bytes(k * INDEX_STEP..(k + 1) * INDEX_STEP)?;
+            let last = self.ended[k];
+            self.ended.push(last + newlines(&b));
+        }
+        let head = self.bytes(block * INDEX_STEP..offset)?;
+        let line = self.ended[block] + newlines(&head) + 1;
+        let mut from = head
+            .iter()
+            .rposition(|b| *b == b'\n')
+            .map(|i| block * INDEX_STEP + i + 1);
+        let mut k = block;
+        while from.is_none() && k > 0 {
+            k -= 1;
+            let b = self.bytes(k * INDEX_STEP..(k + 1) * INDEX_STEP)?;
+            from = b
+                .iter()
+                .rposition(|b| *b == b'\n')
+                .map(|i| k * INDEX_STEP + i + 1);
+        }
+        Ok((line, from.unwrap_or(0)))
+    }
+
+    /// The text of one location: the line it starts on drawn as [`draw`] draws it from the
+    /// whole text, or `file:line:col` when the line is longer than [`LINE_MAX`], is not UTF-8
+    /// or the span does not fit it. `None` when the file cannot be read.
+    fn location(
+        &mut self,
+        file: &str,
+        (start, end): (usize, usize),
+        severity: Severity,
+        color: bool,
+    ) -> Option<String> {
+        let (line, from) = self.line_of(start).ok()?;
+        let col = start.min(self.len) - from + 1;
+        let fallback = format!("  --> {file}:{line}:{col}\n");
+        if start > end || end > self.len {
+            return Some(fallback);
+        }
+        let mut text = self.bytes(from..from + LINE_MAX + 1).ok()?;
+        match text.iter().position(|b| *b == b'\n') {
+            Some(i) => text.truncate(i + 1),
+            None if from + text.len() < self.len => return Some(fallback),
+            None => {}
+        }
+        let Ok(text) = String::from_utf8(text) else {
+            return Some(fallback);
+        };
+        let (s, e) = (start - from, (end - from).min(text.len()));
+        if !text.is_char_boundary(s) || !text.is_char_boundary(e) {
+            return Some(fallback);
+        }
+        let drawn = widen(&text, s, e)
+            .and_then(|range| draw(color, severity, file, range, &text, |_| line));
+        Some(drawn.unwrap_or(fallback))
+    }
 }
 
 /// Draws the locations of diagnostics.
@@ -72,10 +173,21 @@ enum Cached {
 /// span does not fit it, the text is `file:line:col` counted in bytes. If the file cannot be
 /// read, it is the byte range. Every file is read once. A path that the RTL of the design
 /// holds (a logical path, see [`Snippets::set_rtl`]) takes its text from there, never from disk.
-#[derive(Default)]
 pub struct Snippets {
     sources: HashMap<String, Cached>,
     rtl: Option<RtlText>,
+    /// The largest file read whole: [`WHOLE_MAX`], smaller in the tests.
+    whole_max: u64,
+}
+
+impl Default for Snippets {
+    fn default() -> Self {
+        Snippets {
+            sources: HashMap::new(),
+            rtl: None,
+            whole_max: WHOLE_MAX,
+        }
+    }
 }
 
 impl std::fmt::Debug for Snippets {
@@ -101,12 +213,26 @@ impl Snippets {
         self.rtl = Some(rtl.clone());
     }
 
-    fn source(&mut self, file: &str) -> &Cached {
+    fn source(&mut self, file: &str) -> &mut Cached {
         let rtl = &self.rtl;
+        let whole_max = self.whole_max;
         self.sources.entry(file.to_owned()).or_insert_with(|| {
             if let Some(text) = rtl.as_ref().and_then(|r| r.text(file)) {
                 let lines = LineIndex::new(text.as_bytes());
                 return Cached::Text(text.to_owned(), lines, OnceCell::new());
+            }
+            if let Ok(f) = File::open(file)
+                && let Ok(meta) = f.metadata()
+                && meta.is_file()
+                && meta.len() > whole_max
+                && let Ok(len) = usize::try_from(meta.len())
+            {
+                return Cached::Large(Large {
+                    file: f,
+                    len,
+                    ended: Vec::new(),
+                    read: 0,
+                });
             }
             match std::fs::read(file) {
                 Err(_) => Cached::Missing,
@@ -146,15 +272,27 @@ impl Snippets {
                         let (l, c) = lines.line_col(bytes, start);
                         let _ = writeln!(buf, "  --> {file}:{l}:{c}");
                     }
+                    Cached::Large(large) => {
+                        match large.location(file, (start, end), severity, color) {
+                            Some(text) => buf.push_str(&text),
+                            None => {
+                                let _ = writeln!(buf, "  --> {file} bytes {start}..{end}");
+                            }
+                        }
+                    }
                     Cached::Text(text, lines, classes) => {
                         let fits = start <= end
                             && end <= text.len()
                             && text.is_char_boundary(start)
                             && text.is_char_boundary(end);
-                        let drawn = fits
-                            .then(|| widen(text, start, end))
-                            .flatten()
-                            .and_then(|range| draw(color, severity, file, range, (text, lines)));
+                        let drawn =
+                            fits.then(|| widen(text, start, end))
+                                .flatten()
+                                .and_then(|range| {
+                                    draw(color, severity, file, range, text, |from| {
+                                        lines.line(text.as_bytes(), from)
+                                    })
+                                });
                         if let Some(d) = drawn {
                             let painted = (color && highlight::is_rtl(file))
                                 .then(|| {
@@ -298,7 +436,8 @@ fn draw(
     severity: Severity,
     file: &str,
     range: Range<usize>,
-    (text, lines): (&str, &LineIndex),
+    text: &str,
+    line_of: impl Fn(usize) -> usize,
 ) -> Option<String> {
     let from = text[..range.start].rfind('\n').map_or(0, |i| i + 1);
     let to = text[range.end..]
@@ -316,7 +455,7 @@ fn draw(
     };
     let report = [level.primary_title("").element(
         Snippet::source(&text[from..to])
-            .line_start(lines.line(text.as_bytes(), from))
+            .line_start(line_of(from))
             .path(file)
             .annotation(AnnotationKind::Primary.span(range.start - from..range.end - from)),
     )];
@@ -371,7 +510,10 @@ mod tests {
                     .annotation(AnnotationKind::Primary.span(range.clone())),
             )];
             let whole = Renderer::plain().render(&whole);
-            let got = draw(false, Severity::Error, "f.def", range, (&text, &lines)).unwrap();
+            let got = draw(false, Severity::Error, "f.def", range, &text, |from| {
+                lines.line(text.as_bytes(), from)
+            })
+            .unwrap();
             assert_eq!(
                 got.trim_end(),
                 whole.split_once('\n').unwrap().1.trim_end(),
@@ -624,6 +766,72 @@ mod tests {
         let mut s = Snippets::new();
         s.set_rtl(&RtlText::from_files(vec![("C/g.txt".into(), src.into())]).unwrap());
         s.locations(&d, color)
+    }
+
+    /// A file above the size that is read whole gives the snippets of the whole text, reads
+    /// only the blocks before a location and its line, and keeps no text.
+    #[test]
+    fn a_large_file_is_read_only_where_a_location_needs_it() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("big.spef");
+        let mut text = String::new();
+        let mut n = 0;
+        while text.len() < 40 * INDEX_STEP {
+            writeln!(text, "*{n} net_{n}\tµ {}", "x".repeat(n % 97)).unwrap();
+            n += 1;
+        }
+        text.push_str("no end µ");
+        std::fs::write(&path, &text).unwrap();
+        let file = path.to_str().unwrap();
+        let len = text.len() as u64;
+        let mut places: Vec<(u64, u64)> = vec![(0, 1), (0, 0), (3, 9)];
+        for k in [1, 2, 7, 20, 39] {
+            let from = k * INDEX_STEP;
+            let at = text.as_bytes()[from..]
+                .iter()
+                .position(|b| *b == b'\n')
+                .unwrap()
+                + from;
+            places.extend([(at as u64, at as u64), (at as u64 + 1, at as u64 + 4)]);
+            places.push((at as u64 - 2, at as u64 + 30));
+        }
+        let mu = text.find('µ').unwrap() as u64;
+        places.extend([
+            (mu + 1, mu + 2),
+            (len - 3, len),
+            (len, len),
+            (len + 5, len + 6),
+        ]);
+        for color in [false, true] {
+            let mut whole = Snippets::new();
+            let mut large = Snippets::new();
+            large.whole_max = 1024;
+            for &(start, end) in &places {
+                for severity in [Severity::Error, Severity::Note] {
+                    let d = span(file, start, end).with_severity(severity);
+                    assert_eq!(
+                        large.locations(&d, color),
+                        whole.locations(&d, color),
+                        "{start}..{end}"
+                    );
+                }
+            }
+            let Some(Cached::Large(l)) = large.sources.get(file) else {
+                panic!("the file is not read as a large file");
+            };
+            assert_eq!(l.ended.len(), 41, "every block is counted once");
+        }
+        let mut early = Snippets::new();
+        early.whole_max = 1024;
+        early.locations(&span(file, 10, 12), false);
+        let Some(Cached::Large(l)) = early.sources.get(file) else {
+            panic!("the file is not read as a large file");
+        };
+        assert!(
+            l.read <= (2 * INDEX_STEP + LINE_MAX + 1) as u64,
+            "a location near the start read {} of {len} bytes",
+            l.read
+        );
     }
 
     #[test]
