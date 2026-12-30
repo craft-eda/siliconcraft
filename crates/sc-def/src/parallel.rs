@@ -9,10 +9,12 @@
 //! anything does not fit (the section is not where the scan put it, a header statement
 //! comes after the first section, a syntax error), one reader reads the file again.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 
+use super::wiring::WiringPart;
 use super::{Folds, Met, Reader, Tally, Tok};
 use crate::model::{Components, Def};
 use crate::{ReadResult, Spanned, Version};
@@ -128,8 +130,11 @@ pub(super) fn start<'a>(
         return (r, halted, Split::One);
     }
     let unwanted = AtomicBool::new(false);
+    // The end of the section, once the scan has found it.
+    let end = AtomicUsize::new(usize::MAX);
     let read = std::thread::scope(|s| {
         let unwanted = &unwanted;
+        let found = &end;
         let (to_main, cuts) = mpsc::channel();
         let (to_part, starts) = mpsc::channel();
         s.spawn(move || {
@@ -138,11 +143,21 @@ pub(super) fn start<'a>(
             let end = b"END SPECIALNETS";
             let cut = at.and_then(|at| {
                 let to = line_with(src, at, end, release, unwanted)? + end.len();
+                found.store(to, Ordering::Relaxed);
                 Some(Cut { at, to })
             });
             let _ = to_main.send(cut);
         });
-        let part = s.spawn(move || section(src, file, (step, scratch), release, &starts, unwanted));
+        let part = s.spawn(move || {
+            section(
+                src,
+                file,
+                (step, scratch),
+                release,
+                &starts,
+                (unwanted, found),
+            )
+        });
         let mut r = Reader::new(src, file);
         r.scratch = scratch;
         r.release = release;
@@ -210,14 +225,18 @@ pub(super) fn line_with(
 }
 
 /// The second reader: the header statements, then the section at the start that the scan
-/// sends.
+/// sends, with the wiring of its nets read ahead on threads of their own ([`Ahead`]).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the parts are taken in, in the order of the text"
+)]
 fn section<'a>(
     src: &'a [u8],
     file: &'a str,
     (step, scratch): (usize, Option<&'a std::path::Path>),
     release: Option<Release<'a>>,
     starts: &mpsc::Receiver<Option<usize>>,
-    unwanted: &'a AtomicBool,
+    (unwanted, end): (&'a AtomicBool, &'a AtomicUsize),
 ) -> Option<Part<'a>> {
     let mut r = Reader::new(src, file);
     let first = loop {
@@ -252,9 +271,252 @@ fn section<'a>(
     if k.start != at || !r.word_is(k, "SPECIALNETS") {
         return None;
     }
-    r.top(k).ok()?;
+    let ahead = Arc::new(Ahead::new(&r, at, end));
+    let read = std::thread::scope(|s| {
+        // The threads end when the reader is done, or fails.
+        let _done = Done(&ahead);
+        for _ in 0..AHEAD_THREADS {
+            let ahead = Arc::clone(&ahead);
+            s.spawn(move || ahead.work());
+        }
+        r.ahead = Some(Taker {
+            pool: Arc::clone(&ahead),
+            next: 0,
+        });
+        let read = r.top(k);
+        r.ahead = None;
+        read
+    });
+    read.ok()?;
     let end = r.sc.rest();
     Some(Part { reader: r, end })
+}
+
+/// The text of the wiring of special nets that a thread of [`Ahead`] reads at a time.
+const AHEAD_TEXT: usize = if cfg!(test) { 40 } else { 16 << 20 };
+
+/// The threads of [`Ahead`].
+const AHEAD_THREADS: usize = if cfg!(test) { 3 } else { 16 };
+
+/// How many parts after the one the reader comes to next [`Ahead`] reads at most.
+const AHEAD_PARTS: usize = 4 * AHEAD_THREADS;
+
+/// Threads that read the wiring of the special nets of the section in parts, ahead of the
+/// reader of the section: the wiring of one supply net can be most of a file. A part goes
+/// from the start of a line with `NEW` to the next part. The reader takes a part in when it
+/// comes to its `NEW` in the state the part was read from; otherwise it reads that text
+/// itself. So the result is that of one reader.
+pub(super) struct Ahead<'a> {
+    src: &'a [u8],
+    file: &'a str,
+    /// The start of the section.
+    from: usize,
+    /// The end of the section, once known: the parts after are not read.
+    end: &'a AtomicUsize,
+    header: Header,
+    /// The names of the wiring as the reader has numbered them so far: a part that numbers
+    /// them as those do is taken in as it is.
+    names: Mutex<crate::WireNames>,
+    parts: Mutex<Parts<'a>>,
+    changed: Condvar,
+}
+
+/// The parts of [`Ahead`].
+struct Parts<'a> {
+    /// The next part a thread reads.
+    next: usize,
+    /// The part the reader comes to next: those before are not wanted.
+    wanted: usize,
+    /// The parts read and still wanted: the start of each, `None` without a line with `NEW`,
+    /// and what was read, `None` when it cannot be taken in.
+    read: BTreeMap<usize, (Option<usize>, Option<WiringPart<'a>>)>,
+    /// Set once no part is wanted any more.
+    done: bool,
+}
+
+/// Where the reader of the section is in the parts of [`Ahead`].
+pub(super) struct Taker<'a> {
+    pool: Arc<Ahead<'a>>,
+    /// The part the reader comes to next.
+    next: usize,
+}
+
+/// Ends the threads of [`Ahead`] when dropped.
+struct Done<'p, 'a>(&'p Ahead<'a>);
+
+impl Drop for Done<'_, '_> {
+    fn drop(&mut self) {
+        lock(&self.0.parts).done = true;
+        self.0.changed.notify_all();
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl<'a> Ahead<'a> {
+    fn new(r: &Reader<'a>, from: usize, end: &'a AtomicUsize) -> Self {
+        Self {
+            src: r.src,
+            file: r.file,
+            from,
+            end,
+            header: r.header(),
+            names: Mutex::new(r.wire_names.clone()),
+            parts: Mutex::new(Parts {
+                next: 0,
+                wanted: 0,
+                read: BTreeMap::new(),
+                done: false,
+            }),
+            changed: Condvar::new(),
+        }
+    }
+
+    /// Where the text of part `i` begins; `None` past the end of the text.
+    fn base(&self, i: usize) -> Option<usize> {
+        let at = self.from.checked_add(i.checked_mul(AHEAD_TEXT)?)?;
+        (at < self.src.len()).then_some(at)
+    }
+
+    /// Reads part `i`: from the first line with `NEW` in its text, if one is, up to the first
+    /// `NEW` in the text of the next part or after.
+    fn read(&self, i: usize) -> (Option<usize>, Option<WiringPart<'a>>) {
+        let Some(base) = self.base(i) else {
+            return (None, None);
+        };
+        if base >= self.end.load(Ordering::Relaxed) {
+            return (None, None);
+        }
+        let start = line_starting(self.src, base, AHEAD_TEXT, b"NEW");
+        let part = start.and_then(|start| {
+            let status = super::wiring::status_before(self.src, start);
+            let limit = base.saturating_add(AHEAD_TEXT);
+            super::wiring::read_wiring(self.reader(), start, limit, status)
+        });
+        (start, part)
+    }
+
+    /// The start of part `i` once it is read; `None` without a line with `NEW`, or when no
+    /// part is read any more.
+    fn start(&self, i: usize) -> Option<usize> {
+        let mut p = lock(&self.parts);
+        loop {
+            if let Some((start, _)) = p.read.get(&i) {
+                return *start;
+            }
+            if p.done {
+                return None;
+            }
+            p = self.changed.wait(p).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// A reader with the header of the section and the names numbered so far.
+    fn reader(&self) -> Reader<'a> {
+        let mut r = Reader::new(self.src, self.file);
+        let (checked, version_seen, divider, busbits, dbu) = self.header.clone();
+        r.checked = checked;
+        r.version_seen = version_seen;
+        r.divider = divider;
+        r.busbits = busbits;
+        r.dbu = dbu;
+        r.wire_names = lock(&self.names).clone();
+        r
+    }
+
+    /// Reads the parts in turn, as far ahead of the reader as it may, until none is wanted.
+    fn work(&self) {
+        // A thread that fails ends the others: the reader reads the rest itself.
+        let _done = Done(self);
+        loop {
+            let i = {
+                let mut p = lock(&self.parts);
+                loop {
+                    if p.done {
+                        return;
+                    }
+                    p.next = p.next.max(p.wanted);
+                    if p.next < p.wanted + AHEAD_PARTS {
+                        break;
+                    }
+                    p = self.changed.wait(p).unwrap_or_else(PoisonError::into_inner);
+                }
+                p.next += 1;
+                p.next - 1
+            };
+            let part = self.read(i);
+            let mut p = lock(&self.parts);
+            if i >= p.wanted {
+                p.read.insert(i, part);
+            }
+            drop(p);
+            self.changed.notify_all();
+        }
+    }
+
+    /// Part `i` when `want`, once read; the parts up to it are not wanted after.
+    fn take(&self, i: usize, want: bool) -> Option<WiringPart<'a>> {
+        let mut p = lock(&self.parts);
+        let part = if want {
+            loop {
+                if let Some((_, part)) = p.read.remove(&i) {
+                    break part;
+                }
+                if p.done {
+                    break None;
+                }
+                p = self.changed.wait(p).unwrap_or_else(PoisonError::into_inner);
+            }
+        } else {
+            p.read.remove(&i);
+            None
+        };
+        p.wanted = i + 1;
+        drop(p);
+        self.changed.notify_all();
+        part
+    }
+}
+
+impl<'a> Reader<'a> {
+    /// The part of [`Ahead`] that starts at `at`, if one does and it could be read.
+    pub(super) fn ahead_part(&mut self, at: usize) -> Option<WiringPart<'a>> {
+        let tk = self.ahead.as_mut()?;
+        loop {
+            let i = tk.next;
+            // A part whose text begins after `at` starts after it too.
+            if tk.pool.base(i)? > at {
+                return None;
+            }
+            // One whose text ends before is not waited for: its text was given back.
+            if tk.pool.base(i + 1).is_some_and(|b| b <= at) {
+                tk.next += 1;
+                tk.pool.take(i, false);
+                continue;
+            }
+            let start = tk.pool.start(i);
+            if start.is_some_and(|s| s > at) {
+                return None;
+            }
+            tk.next += 1;
+            if let Some(part) = tk.pool.take(i, start == Some(at)) {
+                return Some(part);
+            }
+        }
+    }
+
+    /// Lets the parts of [`Ahead`] read after this number the names of the wiring as this
+    /// reader has.
+    pub(super) fn ahead_names(&self) {
+        if let Some(tk) = &self.ahead {
+            let mut n = lock(&tk.pool.names);
+            if n.list().len() < self.wire_names.list().len() {
+                n.clone_from(&self.wire_names);
+            }
+        }
+    }
 }
 
 impl Reader<'_> {
@@ -398,6 +660,11 @@ impl Reader<'_> {
     }
 }
 
+/// How many parts of [`Ahead`] the reader took in, for the tests.
+#[cfg(test)]
+pub(super) static WIRING_TAKEN: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 /// How many batches of `NETS` were read in parts, for the tests.
 #[cfg(test)]
 pub(super) static PARTS_TAKEN: std::sync::atomic::AtomicUsize =
@@ -428,16 +695,22 @@ pub(super) enum PartEnd {
 /// The start of the first line from `from` that is an item (`-` and a blank, after blanks),
 /// within [`PART_LOOK`] bytes.
 pub(super) fn item_line(src: &[u8], from: usize) -> Option<usize> {
-    let end = from.saturating_add(PART_LOOK).min(src.len());
+    line_starting(src, from, PART_LOOK, b"-")
+}
+
+/// The start of `word` on the first line from `from` that starts with it and a blank (after
+/// blanks), within `look` bytes.
+fn line_starting(src: &[u8], from: usize, look: usize, word: &[u8]) -> Option<usize> {
+    let end = from.saturating_add(look).min(src.len());
     let window = src.get(from..end)?;
     memchr::memchr_iter(b'\n', window).find_map(|nl| {
         let mut i = from + nl + 1;
         while src.get(i).is_some_and(|b| *b == b' ' || *b == b'\t') {
             i += 1;
         }
-        let dash = src.get(i) == Some(&b'-');
-        let blank = src.get(i + 1).is_some_and(u8::is_ascii_whitespace);
-        (dash && blank).then_some(i)
+        let at = src.get(i..i + word.len()) == Some(word);
+        let blank = src.get(i + word.len()).is_some_and(u8::is_ascii_whitespace);
+        (at && blank).then_some(i)
     })
 }
 
@@ -713,5 +986,78 @@ mod tests {
             line_with(at_end, 0, b"END SPECIALNETS", None, &stop),
             Some(2)
         );
+    }
+
+    /// A file whose two special nets have many paths on several layers: `NEW` paths with and
+    /// without a shape, `*` points, statuses and a rectangle between them, and names that
+    /// first come late. `bad` goes in the middle of the first net.
+    fn wired(bad: &str) -> String {
+        use std::fmt::Write as _;
+        let mut w = String::new();
+        for k in 0..60 {
+            let (layer, via) = (k % 5, k % 7);
+            let _ = match k % 6 {
+                0 => writeln!(
+                    w,
+                    "  NEW M{layer} 200 + SHAPE STRIPE ( {k} 0 ) ( {k} 900 ) V{via}"
+                ),
+                1 => writeln!(w, "  NEW M{layer} 100 ( 0 {k} ) ( 800 {k} )"),
+                2 => writeln!(w, "  NEW M{layer} 100 ( 0 {k} ) ( * 70 ) X{k}"),
+                3 => writeln!(w, "  + FIXED M{layer} 100 ( 1 {k} ) ( 1 999 )"),
+                4 => writeln!(
+                    w,
+                    "  NEW M{layer} 300 + SHAPE FOLLOWPIN ( 2 {k} ) ( 600 {k} )"
+                ),
+                _ => writeln!(
+                    w,
+                    "  + RECT M1 ( 0 0 ) ( 4 4 )\n  + ROUTED M{layer} 100 ( 3 {k} ) ( 3 500 )"
+                ),
+            };
+            if k == 30 {
+                w.push_str(bad);
+            }
+        }
+        format!(
+            "VERSION 5.8 ;\nDESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\n\
+             DIEAREA ( 0 0 ) ( 100000 100000 ) ;\nCOMPONENTS 1 ;\n\
+             - u0 BUF + PLACED ( 0 0 ) N ;\nEND COMPONENTS\nSPECIALNETS 2 ;\n\
+             - VDD ( * VDD ) + USE POWER\n  + ROUTED M1 200 ( 0 0 ) ( 1000 0 )\n{w}  ;\n\
+             - VSS ( * VSS ) + USE GROUND\n  + FIXED M2 200 ( 0 0 ) ( 0 1000 )\n{}  ;\n\
+             END SPECIALNETS\nEND DESIGN\n",
+            w.replace(bad, "")
+        )
+    }
+
+    #[test]
+    fn the_wiring_read_ahead_is_what_one_reader_reads() {
+        let src = wired("");
+        let before = WIRING_TAKEN.load(Ordering::Relaxed);
+        let (r2, m2, split) = two(&src);
+        assert_eq!(split, Split::Two);
+        assert!(WIRING_TAKEN.load(Ordering::Relaxed) > before + 10);
+        let (result, met) = one(&src);
+        assert!(result.is_ok(), "{result:#?}");
+        assert_eq!((r2, m2), (result, met));
+        for bad in [
+            // A path of one point before a part.
+            "  NEW M1 100 ( 5 5 )\n",
+            // A mask, a shape and a status that the next `NEW` leaves for a later shape.
+            "  + MASK 2\n",
+            "  + SHAPE RING\n",
+            "  + COVER\n",
+            // A second use, a construct this reader does not know, a bad point.
+            "  + USE GROUND\n",
+            "  + FOO 3\n",
+            "  NEW M1 100 ( 5 5 ) ( 6 6 )\n",
+            // A `NEW` after a rectangle, and one that stops the read.
+            "  + RECT M2 ( 0 0 ) ( 1 1 )\n  NEW M1 100 ( 0 0 ) ( 0 9 )\n",
+            "  NEW M1 - 100\n",
+        ] {
+            let src = wired(bad);
+            let (r2, m2, _) = two(&src);
+            let (result, met) = one(&src);
+            assert!(result.is_err() || bad.contains("FOO"), "{bad}: {result:#?}");
+            assert_eq!((r2, m2), (result, met), "{bad}");
+        }
     }
 }

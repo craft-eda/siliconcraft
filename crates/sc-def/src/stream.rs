@@ -155,16 +155,16 @@ pub fn read_streamed<'a>(
 
 /// The result of the reader `r`, which stopped at a syntax error if `halted`, with the items
 /// it left for later read and taken in.
-pub(super) fn collect(r: Reader<'_>, halted: bool, file: &str) -> (ReadResult<Def>, Met) {
+pub(super) fn collect<'a>(r: Reader<'a>, halted: bool, file: &'a str) -> (ReadResult<Def>, Met) {
     let (result, met, _) = collect_in(r, halted, file, BATCH);
     (result, met)
 }
 
 /// [`collect`] in batches of `batch` bytes of text, and the number of batches.
-fn collect_in(
-    r: Reader<'_>,
+fn collect_in<'a>(
+    r: Reader<'a>,
     halted: bool,
-    file: &str,
+    file: &'a str,
     batch: usize,
 ) -> (ReadResult<Def>, Met, usize) {
     let (def, mut s) = Streamed::new(r, halted, file);

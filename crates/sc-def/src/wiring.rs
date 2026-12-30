@@ -81,6 +81,103 @@ struct Special {
     open: bool,
 }
 
+impl Special {
+    fn new(path_status: WireStatus, open: bool) -> Self {
+        Self {
+            use_: None,
+            wires: Vec::new(),
+            path_status,
+            once: None,
+            shape: None,
+            mask: None,
+            open,
+        }
+    }
+}
+
+/// The reading of the wiring of one special net, between its pieces.
+pub(super) struct Wiring {
+    st: Special,
+    /// The wires that no later piece changes, encoded.
+    wires: crate::SpillingWires,
+    /// The first failure to write the wiring out.
+    spill: Option<std::io::Error>,
+    failed: bool,
+    /// True after an error in a group: its further paths are not read.
+    skip: bool,
+    /// False when the net has no name: its pieces are only gone past.
+    named: bool,
+}
+
+/// The pieces of the wiring of a special net that a reader of its own read, from a `NEW` at
+/// the start of a line on ([`super::parallel::Ahead`]).
+pub(super) struct WiringPart<'p> {
+    pub(super) reader: Reader<'p>,
+    /// The status of the paths the part took the `NEW` at its start to continue.
+    status: WireStatus,
+    w: Wiring,
+    /// The token that ended the last piece read.
+    end: End,
+    /// Where the text goes on after that token.
+    resume: usize,
+}
+
+/// Reads the pieces of special wiring from the `NEW` at `start` up to the first `NEW` at
+/// `limit` or after, or to the `;` of the net, as if the paths before had the status `status`
+/// and left nothing else for the pieces after. `None` when there is no `NEW` at `start` or
+/// the reader stops at a syntax error.
+pub(super) fn read_wiring(
+    mut r: Reader<'_>,
+    start: usize,
+    limit: usize,
+    status: WireStatus,
+) -> Option<WiringPart<'_>> {
+    r.sc.seek(start);
+    let t = r.next().ok()??;
+    if t.start != start || !r.word_is(t, "NEW") {
+        return None;
+    }
+    let mut w = Wiring {
+        st: Special::new(status, true),
+        wires: crate::SpillingWires::new(None),
+        spill: None,
+        failed: false,
+        skip: false,
+        named: true,
+    };
+    let end = r.wiring_pieces(t, End::New(t), &mut w, limit).ok()?;
+    let resume = r.sc.rest()?;
+    if w.spill.is_some() {
+        return None;
+    }
+    Some(WiringPart {
+        reader: r,
+        status,
+        w,
+        end,
+        resume,
+    })
+}
+
+/// The status of the last path statement before `at`, as far as a look back finds one:
+/// `+ ROUTED`, `+ FIXED` or `+ COVER`. `ROUTED` when none is found.
+pub(super) fn status_before(src: &[u8], at: usize) -> WireStatus {
+    let from = at.saturating_sub(STATUS_LOOK);
+    let hay = src.get(from..at).unwrap_or_default();
+    [
+        (b"+ ROUTED ".as_slice(), WireStatus::Routed),
+        (b"+ FIXED ", WireStatus::Fixed),
+        (b"+ COVER ", WireStatus::Cover),
+    ]
+    .into_iter()
+    .filter_map(|(needle, s)| memchr::memmem::rfind(hay, needle).map(|p| (p, s)))
+    .max_by_key(|(p, _)| *p)
+    .map_or(WireStatus::Routed, |(_, s)| s)
+}
+
+/// How far back [`status_before`] looks.
+const STATUS_LOOK: usize = 1 << 20;
+
 /// The text of the tokens of a piece.
 fn piece_span(toks: &[Tok], k: Tok) -> Span {
     let (a, b) = (toks.first().unwrap_or(&k), toks.last().unwrap_or(&k));
@@ -457,65 +554,23 @@ impl Reader<'_> {
     /// An entry of `SPECIALNETS`: the name is recorded; the wiring is read.
     pub(super) fn special_net(&mut self, dash: Tok) -> Flow {
         let mut toks = Vec::new();
-        let (name, supply_pins, mut failed, mut end) = self.special_head(dash, &mut toks)?;
-        let mut st = Special {
-            use_: None,
-            wires: Vec::new(),
-            path_status: WireStatus::Routed,
-            once: None,
-            shape: None,
-            mask: None,
-            open: false,
+        let (name, supply_pins, failed, end) = self.special_head(dash, &mut toks)?;
+        let mut w = Wiring {
+            st: Special::new(WireStatus::Routed, false),
+            wires: crate::SpillingWires::new(self.scratch),
+            spill: None,
+            failed,
+            skip: false,
+            named: name.is_some(),
         };
-        // The wires that no later piece changes, encoded.
-        let mut wires = crate::SpillingWires::new(self.scratch);
-        // The first failure to write the wiring out.
-        let mut spill: Option<std::io::Error> = None;
-        // True after an error in a group: its further paths are not read.
-        let mut skip = false;
-        loop {
-            toks.clear();
-            let piece = match end {
-                // A head is read whole by `special_head`.
-                End::Semi | End::Part(_) => break,
-                End::Plus(t) => {
-                    // The pieces before are read: the wiring of one net can be most of a file.
-                    self.give_back(t.start);
-                    Piece::Group
-                }
-                End::New(t) => {
-                    self.give_back(t.start);
-                    toks.push(t);
-                    Piece::Path
-                }
-            };
-            let start = end;
-            end = self.piece(dash, &mut toks, piece)?;
-            if name.is_none() || (skip && piece == Piece::Path) {
-                continue;
-            }
-            let ok = match start {
-                End::Plus(plus) if toks.is_empty() => {
-                    self.report(bad("`+` needs a keyword", plus.span()));
-                    false
-                }
-                End::New(new) if !st.open => {
-                    self.report(bad("`NEW` needs a path before it", new.span()));
-                    false
-                }
-                End::New(new) => {
-                    let mut c = Cur::new(self.src, &toks, piece_span(&toks, new));
-                    let r = self.paths(&mut c, SPECIAL, st.path_status, None, &mut st.wires, true);
-                    self.taken(r)
-                }
-                _ => self.special_option(&toks, &mut st),
-            };
-            failed |= !ok;
-            skip = !ok;
-            // Only an open path may still change.
-            let done = st.wires.len() - usize::from(st.open && !st.wires.is_empty());
-            self.push_wires(&mut wires, st.wires.drain(..done), &mut spill);
-        }
+        self.wiring_pieces(dash, end, &mut w, usize::MAX)?;
+        let Wiring {
+            mut st,
+            mut wires,
+            mut spill,
+            mut failed,
+            ..
+        } = w;
         self.push_wires(&mut wires, st.wires.drain(..), &mut spill);
         if let Some(m) = st.mask.filter(|_| !failed) {
             self.report(stray_mask(m));
@@ -535,6 +590,134 @@ impl Reader<'_> {
             self.keep_wiring(name, wires, spill);
         }
         Ok(())
+    }
+
+    /// Reads the pieces of the special net `dash` from `end` on, up to its `;` or the first
+    /// `NEW` at `limit` or after, and gives the token that ended the last piece read. The
+    /// pieces another thread read ahead are taken in as they are ([`super::parallel::Ahead`]).
+    fn wiring_pieces(
+        &mut self,
+        dash: Tok,
+        mut end: End,
+        w: &mut Wiring,
+        limit: usize,
+    ) -> Result<End, Halt> {
+        let mut toks = Vec::new();
+        loop {
+            toks.clear();
+            let piece = match end {
+                // A head is read whole by `special_head`.
+                End::Semi | End::Part(_) => return Ok(end),
+                End::Plus(t) => {
+                    // The pieces before are read: the wiring of one net can be most of a file.
+                    self.give_back(t.start);
+                    Piece::Group
+                }
+                End::New(t) if t.start >= limit => return Ok(end),
+                End::New(t) => {
+                    if let Some(e) = self.take_ahead(t, w) {
+                        end = e;
+                        continue;
+                    }
+                    self.give_back(t.start);
+                    toks.push(t);
+                    Piece::Path
+                }
+            };
+            let start = end;
+            end = self.piece(dash, &mut toks, piece)?;
+            if !w.named || (w.skip && piece == Piece::Path) {
+                continue;
+            }
+            let st = &mut w.st;
+            let ok = match start {
+                End::Plus(plus) if toks.is_empty() => {
+                    self.report(bad("`+` needs a keyword", plus.span()));
+                    false
+                }
+                End::New(new) if !st.open => {
+                    self.report(bad("`NEW` needs a path before it", new.span()));
+                    false
+                }
+                End::New(new) => {
+                    let mut c = Cur::new(self.src, &toks, piece_span(&toks, new));
+                    let r = self.paths(&mut c, SPECIAL, st.path_status, None, &mut st.wires, true);
+                    self.taken(r)
+                }
+                _ => self.special_option(&toks, st),
+            };
+            w.failed |= !ok;
+            w.skip = !ok;
+            // Only an open path may still change.
+            let st = &mut w.st;
+            let done = st.wires.len() - usize::from(st.open && !st.wires.is_empty());
+            self.push_wires(&mut w.wires, st.wires.drain(..done), &mut w.spill);
+        }
+    }
+
+    /// Takes in the pieces from the `NEW` at `t` on that another thread read, when it read
+    /// them from the state the wiring `w` has there. Gives the token that ended them.
+    fn take_ahead(&mut self, t: Tok, w: &mut Wiring) -> Option<End> {
+        self.ahead.as_ref()?;
+        let p = self.ahead_part(t.start)?;
+        let st = &w.st;
+        // The `NEW` checks the path before it as well: one of one point fails there.
+        let one_point = matches!(
+            st.wires.as_slice(),
+            [Wire::Path { items, .. }] if matches!(items.as_slice(), [WireItem::Point { .. }])
+        );
+        let fits = w.named
+            && !w.skip
+            && st.open
+            && st.wires.len() == 1
+            && !one_point
+            && st.path_status == p.status
+            && st.once.is_none()
+            && st.shape.is_none()
+            && st.mask.is_none()
+            && (st.use_.is_none() || p.w.st.use_.is_none())
+            && self.tally.fits(&[&p.reader.tally]);
+        if !fits {
+            return None;
+        }
+        let WiringPart {
+            reader: r,
+            w: pw,
+            end,
+            resume,
+            ..
+        } = p;
+        let st = &mut w.st;
+        self.push_wires(&mut w.wires, st.wires.drain(..), &mut w.spill);
+        if let Some(b) = pw.wires.into_builder() {
+            let names = r.wire_names.list();
+            if let Err(e) = w.wires.append(&b, names, &mut self.wire_names) {
+                w.spill.get_or_insert(e);
+            }
+        }
+        let st = &mut w.st;
+        st.wires = pw.st.wires;
+        st.path_status = pw.st.path_status;
+        st.once = pw.st.once;
+        st.shape = pw.st.shape;
+        st.mask = pw.st.mask;
+        st.open = pw.st.open;
+        if pw.st.use_.is_some() {
+            st.use_ = pw.st.use_;
+        }
+        w.failed |= pw.failed;
+        w.skip = pw.skip;
+        self.diags.extend(r.diags);
+        let _ = self.tally.absorb(r.tally);
+        self.folds.absorb(r.folds);
+        self.met.extend(r.met);
+        self.names.extend(r.names);
+        self.sc.seek(resume);
+        self.give_back(resume);
+        self.ahead_names();
+        #[cfg(test)]
+        super::parallel::WIRING_TAKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Some(end)
     }
 
     /// Adds `ws` to `wires`; the first failure to write them out goes to `spill`.
