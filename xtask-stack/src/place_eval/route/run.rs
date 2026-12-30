@@ -540,12 +540,12 @@ fn run_sc(
         argv.push(format!("route.detailed.iterations={n}"));
     }
     let load = crate::pulp::host::load_average();
-    let (m, log) = crate::ref_pnr::measure(exe, dir, dir, name, limits.0, limits.1, &argv)?;
+    let (m, log) = crate::pulp::proc::measure(exe, dir, dir, name, limits.0, limits.1, &argv)?;
     if m.exit_code != Some(0) {
         bail!(
             "sc failed in {name} ({m:?}); log {}:\n{}",
             log.display(),
-            crate::ref_pnr::tail(&log, 40)
+            crate::pulp::proc::tail(&log, 40)
         );
     }
     // The checkpoints are as large as the design.

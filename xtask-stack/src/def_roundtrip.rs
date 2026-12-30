@@ -616,13 +616,13 @@ fn flow(out: &Path) -> Result<String> {
 }
 
 /// Runs `OpenROAD` on the Tcl `tcl` as `<out>/<name>.tcl` under the memory cap and time limit
-/// of `bench ref-pnr` (`ref_pnr::measure`), and returns its log (`<out>/<name>.log`).
+/// of `bench ref-pnr` (`pulp::proc::measure`), and returns its log (`<out>/<name>.log`).
 pub(crate) fn run_openroad(out: &Path, name: &str, tcl: &str) -> Result<String> {
     let bin = crate::reference::binary("OpenROAD", "SC_OPENROAD", "bin/openroad")?;
     let exe = std::env::current_exe().context("the xtask binary")?;
-    crate::ref_pnr::check_mem_cap(
-        crate::ref_pnr::DEFAULT_MEM_CAP_GIB,
-        crate::ref_pnr::mem_available_kib()?,
+    crate::pulp::proc::check_mem_cap(
+        crate::pulp::proc::DEFAULT_MEM_CAP_GIB,
+        crate::pulp::proc::mem_available_kib()?,
     )?;
     let script = out.join(format!("{name}.tcl"));
     std::fs::write(&script, tcl)?;
@@ -633,20 +633,20 @@ pub(crate) fn run_openroad(out: &Path, name: &str, tcl: &str) -> Result<String> 
         "-exit".to_owned(),
         script.display().to_string(),
     ];
-    let (m, log) = crate::ref_pnr::measure(
+    let (m, log) = crate::pulp::proc::measure(
         &exe,
         out,
         out,
         name,
-        crate::ref_pnr::DEFAULT_TIMEOUT_S,
-        crate::ref_pnr::DEFAULT_MEM_CAP_GIB,
+        crate::pulp::proc::DEFAULT_TIMEOUT_S,
+        crate::pulp::proc::DEFAULT_MEM_CAP_GIB,
         &argv,
     )?;
     if m.exit_code != Some(0) {
         bail!(
             "OpenROAD {name} failed ({m:?}); log {}:\n{}",
             log.display(),
-            crate::ref_pnr::tail(&log, 40)
+            crate::pulp::proc::tail(&log, 40)
         );
     }
     std::fs::read_to_string(&log).with_context(|| format!("no {}", log.display()))

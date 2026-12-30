@@ -16,7 +16,7 @@
 //! read_lib <usable.lib>; read_aiger <cut>; &get; <mapper>; &put; write_verilog <out>
 //! ```
 //!
-//! with the mapper of each arm below. Every process runs under `ref_pnr::measure` with a time limit
+//! with the mapper of each arm below. Every process runs under `pulp::proc::measure` with a time limit
 //! and a memory cap. The counts are over every module once (the modules of the netlist, not their
 //! instances), on both sides, so ours and ABC's cover the same logic. Classes come from the
 //! Liberty function (`cell_class`). Ours counts the combinational cells only in the table; the

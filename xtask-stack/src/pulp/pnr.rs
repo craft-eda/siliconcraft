@@ -5298,8 +5298,8 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     };
     let kit = super::kit::prepare(root, o.kit, &plain_sc)?;
     let front_ctx = if o.front.measures() {
-        let config = std::fs::read_to_string(root.join(crate::ref_synth::CONFIG))
-            .with_context(|| crate::ref_synth::CONFIG.to_owned())?;
+        let config = std::fs::read_to_string(root.join(crate::pulp::kit_table::CONFIG))
+            .with_context(|| crate::pulp::kit_table::CONFIG.to_owned())?;
         if super::kit::route_kit(&config, o.kit)?.is_none() {
             bail!(
                 "--front and --min-search route the measuring point: the kit has no routing data"
@@ -5312,12 +5312,12 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let tracks = super::kit::track_rules(root, o.kit)?;
     let sc = plain_sc;
     let tap = super::kit::tap_kit(
-        &std::fs::read_to_string(root.join(crate::ref_synth::CONFIG))
-            .with_context(|| crate::ref_synth::CONFIG.to_owned())?,
+        &std::fs::read_to_string(root.join(crate::pulp::kit_table::CONFIG))
+            .with_context(|| crate::pulp::kit_table::CONFIG.to_owned())?,
         o.kit,
     )?;
-    let config = std::fs::read_to_string(root.join(crate::ref_synth::CONFIG))
-        .with_context(|| crate::ref_synth::CONFIG.to_owned())?;
+    let config = std::fs::read_to_string(root.join(crate::pulp::kit_table::CONFIG))
+        .with_context(|| crate::pulp::kit_table::CONFIG.to_owned())?;
     let (cts, flow_wire) = flow_cts_and_wire(&config, o.kit)?;
     let timer_knobs = crate::place_eval::step_knobs_of(flow_wire.as_ref())?;
     if cts.is_none() {
@@ -6494,7 +6494,7 @@ mod tests {
         let text = std::fs::read_to_string(
             PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
                 .join("..")
-                .join(crate::ref_synth::CONFIG),
+                .join(crate::pulp::kit_table::CONFIG),
         )
         .unwrap();
         for kit in [Kit::SKY130, Kit::ASAP7] {
@@ -6548,9 +6548,12 @@ mod tests {
     /// synthesis steps (the clock gating among them) and to no later step, as step knobs.
     #[test]
     fn only_the_synthesis_steps_take_the_dont_use_of_the_vt_classes() {
-        let text =
-            std::fs::read_to_string(crate::xtask_dir().join("..").join(crate::ref_synth::CONFIG))
-                .unwrap();
+        let text = std::fs::read_to_string(
+            crate::xtask_dir()
+                .join("..")
+                .join(crate::pulp::kit_table::CONFIG),
+        )
+        .unwrap();
         let e = crate::pulp::kit::entry(&text, Kit::ASAP7_MVT.entry_name()).unwrap();
         let synth_list = crate::pulp::kit::synth_dont_use(&e).unwrap();
         let fp = FloorplanRecord::new(

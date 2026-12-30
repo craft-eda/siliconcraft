@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 
-use crate::ref_synth;
+use crate::pulp::kit_table;
 
 /// The flow under test.
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -427,7 +427,7 @@ struct Env {
     yosys: PathBuf,
     ric3: PathBuf,
     hd: PathBuf,
-    cfg: ref_synth::Config,
+    cfg: kit_table::Config,
     sec: crate::sec::Config,
     /// The folder of the work files.
     work: PathBuf,
@@ -449,13 +449,13 @@ impl Env {
             std::env::var_os("SC_SKY130_HD")
                 .context("SC_SKY130_HD is not set (run inside `nix develop .#ref`)")?,
         );
-        let text = std::fs::read_to_string(root.join(ref_synth::CONFIG))
-            .with_context(|| format!("cannot read {}", ref_synth::CONFIG))?;
-        let mut cfg: ref_synth::Config = toml::from_str(&text)?;
+        let text = std::fs::read_to_string(root.join(kit_table::CONFIG))
+            .with_context(|| format!("cannot read {}", kit_table::CONFIG))?;
+        let mut cfg: kit_table::Config = toml::from_str(&text)?;
         let work = root.join("out/fuzz-synth/work");
         std::fs::create_dir_all(&work)?;
         let rtl = work.join("rtl.sv");
-        let design: ref_synth::Design = toml::from_str(&format!(
+        let design: kit_table::Design = toml::from_str(&format!(
             "library = \"sky130_hd\"\ntop = \"fz\"\ntarget_ps = 2000\nsources = [\"{}\"]\n",
             rtl.display()
         ))?;
@@ -492,12 +492,12 @@ impl Env {
         // `synthesise` is not used.
         let synthesised = match &self.ours {
             Some(o) => o.synthesise(dir, "fz"),
-            None => ref_synth::run_script(
+            None => kit_table::run_script(
                 &self.root,
                 &self.yosys,
                 &self.cfg,
                 "fz",
-                ref_synth::SCRIPT,
+                kit_table::SCRIPT,
                 &self.hd,
                 dir,
                 &netlist,

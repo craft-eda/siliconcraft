@@ -322,7 +322,7 @@ impl MacroData {
         );
         let tlef = kit_dir.join(&k.tech_lef);
         let config =
-            std::fs::read_to_string(crate::workspace_root().join(crate::ref_synth::CONFIG))?;
+            std::fs::read_to_string(crate::workspace_root().join(crate::pulp::kit_table::CONFIG))?;
         let rc = super::kit::rc_args(&config, kit)?;
         let tech = Tech::from_lef(&tlef, &profile)?;
         if sc.is_some() {

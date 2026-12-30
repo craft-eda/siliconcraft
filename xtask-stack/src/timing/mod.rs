@@ -233,7 +233,7 @@ struct CornerLib {
 /// A name the library does not have (the message names it and lists the known ones) or a name
 /// given twice.
 fn corner_files(
-    lib: &crate::ref_synth::Library,
+    lib: &crate::pulp::kit_table::Library,
     names: &[String],
 ) -> Result<Vec<(String, String)>> {
     let mut out: Vec<(String, String)> = Vec::new();
@@ -1188,11 +1188,11 @@ fn build_corners(root: &Path, hd: &Path, sc: &Path, names: &[String]) -> Result<
     if names.is_empty() {
         return Ok(Vec::new());
     }
-    let cfg: crate::ref_synth::Config = toml::from_str(
-        &std::fs::read_to_string(root.join(crate::ref_synth::CONFIG))
-            .with_context(|| format!("cannot read {}", crate::ref_synth::CONFIG))?,
+    let cfg: crate::pulp::kit_table::Config = toml::from_str(
+        &std::fs::read_to_string(root.join(crate::pulp::kit_table::CONFIG))
+            .with_context(|| format!("cannot read {}", crate::pulp::kit_table::CONFIG))?,
     )
-    .with_context(|| format!("bad {}", crate::ref_synth::CONFIG))?;
+    .with_context(|| format!("bad {}", crate::pulp::kit_table::CONFIG))?;
     let lib = cfg
         .library
         .get("sky130_hd")
@@ -1519,8 +1519,8 @@ mod tests {
         );
     }
 
-    fn synth_library() -> crate::ref_synth::Library {
-        let cfg: crate::ref_synth::Config =
+    fn synth_library() -> crate::pulp::kit_table::Library {
+        let cfg: crate::pulp::kit_table::Config =
             toml::from_str(include_str!("../../../bench/reference/synth.toml")).unwrap();
         cfg.library["sky130_hd"].clone()
     }

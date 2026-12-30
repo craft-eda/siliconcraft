@@ -29,13 +29,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::pulp::host::{git, load_average, machine, read};
 use crate::pulp::kit::Kit;
+use crate::pulp::kit_table::{CONFIG, Config, SCRIPT};
 use crate::pulp::pnr;
 use crate::pulp::results::{Machine, utc_stamp, write_new};
 use crate::pulp::rtl_bench::{Manifest, Variant};
 use crate::pulp::set::MANIFEST;
 use crate::pulp::synth::{self, Buffering, EquivRow, Row as OursRow, STEPS};
 use crate::pulp::timing::{self, PathTiming, Reference, SdcUnits};
-use crate::ref_synth::{CONFIG, Config, SCRIPT};
 use crate::synth_area::{self, LibCells, design_totals, liberty_files_cells};
 
 pub(crate) mod cache;
@@ -927,7 +927,7 @@ fn cached_reference(
 }
 
 /// The files the filled script reads: sources, headers and the golden map.
-fn read_files(p: &crate::ref_synth::Prepared) -> Vec<PathBuf> {
+fn read_files(p: &crate::pulp::kit_table::Prepared) -> Vec<PathBuf> {
     let mut files = p.sources.clone();
     files.extend(p.headers.iter().cloned());
     files.push(p.golden_map.clone());
@@ -953,7 +953,8 @@ fn reference_key(
 ) -> Result<cache::Key> {
     let cfg = cfg_at(env, &v.id, target_ps)?;
     let raw = dir.join("netlist-yosys.v");
-    let p = crate::ref_synth::prepare_script(env.root, &cfg, &v.id, SCRIPT, &env.hd, dir, &raw)?;
+    let p =
+        crate::pulp::kit_table::prepare_script(env.root, &cfg, &v.id, SCRIPT, &env.hd, dir, &raw)?;
     let mut libs = judge.libertys.clone();
     libs.push(p.lib_file.clone());
     let abc = env.yosys.with_file_name("yosys-abc");
@@ -1033,7 +1034,7 @@ fn reference_side(
             &speed_script(target_ps)?,
         )?;
     } else {
-        crate::ref_synth::run_script(
+        crate::pulp::kit_table::run_script(
             env.root, &env.yosys, &cfg, &v.id, SCRIPT, &env.hd, dir, &raw,
         )?;
     }
@@ -1623,7 +1624,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
     let kit = crate::pulp::kit::prepare(root, Kit::SKY130, &sc)?;
     let yosys = crate::reference::binary("Yosys", "SC_YOSYS", "bin/yosys")?;
     let opensta = crate::reference::binary("OpenSTA", "SC_OPENSTA", "bin/sta")?;
-    let hd = crate::ref_synth::env_dir("SC_SKY130_HD")?;
+    let hd = crate::pulp::kit_table::env_dir("SC_SKY130_HD")?;
     let env = Env {
         root,
         o,
@@ -2321,7 +2322,8 @@ SC_PATHS_END\n";
         let cfg: Config =
             toml::from_str(&std::fs::read_to_string(root.join(CONFIG)).unwrap()).unwrap();
         let d = &cfg.design["cvfpu.full"];
-        let i = crate::ref_synth::inputs(&root, d, &crate::ref_synth::env_dir, &root).unwrap();
+        let i = crate::pulp::kit_table::inputs(&root, d, &crate::pulp::kit_table::env_dir, &root)
+            .unwrap();
         assert!(i.sources.len() > 10, "{}", i.sources.len());
         assert!(
             i.options.iter().any(|o| o == "--compat-mode"),
@@ -2349,11 +2351,11 @@ SC_PATHS_END\n";
         let d = &cfg.design["cvfpu.full"];
         let s = &cfg.design["snitch_cluster.minimal"];
         let lib = &cfg.library[&s.library];
-        let text = crate::ref_synth::fill(
+        let text = crate::pulp::kit_table::fill(
             &std::fs::read_to_string(root.join(SCRIPT)).unwrap(),
             s,
             lib,
-            &crate::ref_synth::Paths {
+            &crate::pulp::kit_table::Paths {
                 sources: &[],
                 options: &[],
                 lib: Path::new("l.lib"),
@@ -2368,11 +2370,11 @@ SC_PATHS_END\n";
         let hier = text.find("hierarchy -check").unwrap();
         assert!(read < bb && bb < hier, "{text}");
         // A design without macros has no such line.
-        let plain = crate::ref_synth::fill(
+        let plain = crate::pulp::kit_table::fill(
             &std::fs::read_to_string(root.join(SCRIPT)).unwrap(),
             d,
             lib,
-            &crate::ref_synth::Paths {
+            &crate::pulp::kit_table::Paths {
                 sources: &[],
                 options: &[],
                 lib: Path::new("l.lib"),

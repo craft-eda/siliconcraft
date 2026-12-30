@@ -14,7 +14,7 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
 use super::timing::{LoadRule, Reference, SdcUnits};
-use crate::ref_synth::{CONFIG, Config};
+use crate::pulp::kit_table::{CONFIG, Config};
 
 /// The text of `bench/reference/synth.toml` of the workspace, read once: the kit table and the
 /// data of the flows come from the same text. A kit that no command asks for reads no Liberty
@@ -1611,7 +1611,7 @@ fn check_named_cells(
 fn reference(
     liberty: &Path,
     l: &sc_liberty::Library,
-    lib: &crate::ref_synth::Library,
+    lib: &crate::pulp::kit_table::Library,
     kit_cap_pf: f64,
 ) -> Result<Reference> {
     let r = lib

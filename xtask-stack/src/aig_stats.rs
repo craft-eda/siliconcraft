@@ -119,7 +119,7 @@ impl Runner {
         what: &str,
         argv: &[String],
     ) -> Result<()> {
-        let (m, log) = crate::ref_pnr::measure(
+        let (m, log) = crate::pulp::proc::measure(
             &self.exe,
             work,
             work,
@@ -149,7 +149,7 @@ impl Runner {
                 m.exit_code,
                 m.signal,
                 log.display(),
-                crate::ref_pnr::tail(&log, 20)
+                crate::pulp::proc::tail(&log, 20)
             );
         }
         Ok(())
@@ -558,12 +558,12 @@ fn reference(
     dir: &Path,
 ) -> Result<(Aig, Aig, PathBuf)> {
     let yosys = crate::reference::binary("Yosys", "SC_YOSYS", "bin/yosys")?;
-    let hd = crate::ref_synth::env_dir("SC_SKY130_HD")?;
-    let cfg: crate::ref_synth::Config = toml::from_str(
-        &std::fs::read_to_string(root.join(crate::ref_synth::CONFIG))
-            .with_context(|| format!("cannot read {}", crate::ref_synth::CONFIG))?,
+    let hd = crate::pulp::kit_table::env_dir("SC_SKY130_HD")?;
+    let cfg: crate::pulp::kit_table::Config = toml::from_str(
+        &std::fs::read_to_string(root.join(crate::pulp::kit_table::CONFIG))
+            .with_context(|| format!("cannot read {}", crate::pulp::kit_table::CONFIG))?,
     )
-    .with_context(|| format!("bad {}", crate::ref_synth::CONFIG))?;
+    .with_context(|| format!("bad {}", crate::pulp::kit_table::CONFIG))?;
     if cfg
         .design
         .get(design)
@@ -581,7 +581,7 @@ fn reference(
     let filled = dir.join("aig.template.ys");
     std::fs::write(&filled, template)?;
     let netlist = dir.join("netlist-yosys.v");
-    let prepared = crate::ref_synth::prepare_script(
+    let prepared = crate::pulp::kit_table::prepare_script(
         root,
         &cfg,
         design,
@@ -924,7 +924,7 @@ mod tests {
 
     #[test]
     fn the_reference_script_is_synth_ys_with_only_the_abc_call_changed() {
-        use crate::ref_synth::{Config, Paths, fill};
+        use crate::pulp::kit_table::{Config, Paths, fill};
         let cfg: Config = toml::from_str(include_str!("../../bench/reference/synth.toml")).unwrap();
         let d = &cfg.design["mac4"];
         let l = &cfg.library[&d.library];

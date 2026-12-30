@@ -2153,8 +2153,8 @@ mod tests {
 #[cfg(test)]
 mod pinned_tests {
     use super::*;
+    use crate::pulp::kit_table::{CONFIG, Config};
     use crate::ref_designs::pinned_designs;
-    use crate::ref_synth::{CONFIG, Config};
 
     fn workspace() -> PathBuf {
         crate::xtask_dir().join("..")

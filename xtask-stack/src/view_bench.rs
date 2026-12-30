@@ -525,8 +525,8 @@ fn text(out: &std::process::Output) -> String {
 
 /// Makes the placed checkpoint of a pinned design with our own flow and returns its path.
 fn flow_checkpoint(root: &Path, sc: &Path, design: &str, work: &Path) -> Result<PathBuf> {
-    let cfg: crate::ref_synth::Config = toml::from_str(&std::fs::read_to_string(
-        root.join(crate::ref_synth::CONFIG),
+    let cfg: crate::pulp::kit_table::Config = toml::from_str(&std::fs::read_to_string(
+        root.join(crate::pulp::kit_table::CONFIG),
     )?)
     .context("bad synth.toml")?;
     let listed = crate::ref_designs::pinned_designs(root)?;

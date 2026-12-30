@@ -360,13 +360,13 @@ pub(crate) fn run_sc(
     if print {
         argv.push("--print-output".to_owned());
     }
-    let (m, log) = crate::ref_pnr::measure(exe, work, work, name, limits.0, limits.1, &argv)?;
+    let (m, log) = crate::pulp::proc::measure(exe, work, work, name, limits.0, limits.1, &argv)?;
     let text = std::fs::read_to_string(&log).unwrap_or_default();
     if m.exit_code != Some(0) {
         bail!(
             "siliconcraft run {name} failed ({m:?}); log {}:\n{}",
             log.display(),
-            crate::ref_pnr::tail(&log, 40)
+            crate::pulp::proc::tail(&log, 40)
         );
     }
     std::fs::remove_dir_all(work.join(format!("run-{name}"))).ok();
@@ -623,13 +623,13 @@ fn run_or(
         "-exit".to_owned(),
         tcl.display().to_string(),
     ];
-    let (m, log) = crate::ref_pnr::measure(exe, work, work, name, limits.0, limits.1, &argv)?;
+    let (m, log) = crate::pulp::proc::measure(exe, work, work, name, limits.0, limits.1, &argv)?;
     let text = std::fs::read_to_string(&log).unwrap_or_default();
     if m.exit_code != Some(0) {
         bail!(
             "OpenROAD {name} failed ({m:?}); log {}:\n{}",
             log.display(),
-            crate::ref_pnr::tail(&log, 40)
+            crate::pulp::proc::tail(&log, 40)
         );
     }
     Ok((m, text))
@@ -825,11 +825,11 @@ pub fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     }
     let timeout_s = o.timeout_s.unwrap_or(1800);
     let mem_cap_gib = o.mem_cap_gib.unwrap_or(8);
-    crate::ref_pnr::check_mem_cap(mem_cap_gib, crate::ref_pnr::mem_available_kib()?)?;
+    crate::pulp::proc::check_mem_cap(mem_cap_gib, crate::pulp::proc::mem_available_kib()?)?;
     let threads = o.threads.unwrap_or_else(crate::pulp::host::physical_cores);
     let limits = (timeout_s, mem_cap_gib);
-    let config_text = std::fs::read_to_string(root.join(crate::ref_synth::CONFIG))
-        .with_context(|| crate::ref_synth::CONFIG.to_owned())?;
+    let config_text = std::fs::read_to_string(root.join(crate::pulp::kit_table::CONFIG))
+        .with_context(|| crate::pulp::kit_table::CONFIG.to_owned())?;
     let kit_name = o.kit.technology();
     let cts = crate::pulp::kit::cts_kit(&config_text, o.kit)?
         .with_context(|| format!("kit `{kit_name}` has no clock tree data (`cts_cells`)"))?;
@@ -856,7 +856,7 @@ pub fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             .context("SC_ORFS is not set (run inside `nix develop .#ref`)")?;
         let (platform, lefs) = o.kit.platform_files()?;
         let dir = orfs.join("flow/platforms").join(platform);
-        let version = crate::ref_pnr::tool_version(&bin, "-version")?;
+        let version = crate::pulp::proc::tool_version(&bin, "-version")?;
         (
             Some(bin),
             Some(OrFiles {

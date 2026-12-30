@@ -657,13 +657,13 @@ fn run_script(
         format!("run-{name}"),
     ];
     cmdline.extend(args.iter().cloned());
-    let (m, log) = crate::ref_pnr::measure(exe, work, work, name, limits.0, limits.1, &cmdline)?;
+    let (m, log) = crate::pulp::proc::measure(exe, work, work, name, limits.0, limits.1, &cmdline)?;
     let log_text = std::fs::read_to_string(&log).unwrap_or_default();
     if m.exit_code != Some(0) {
         bail!(
             "siliconcraft run {name} failed ({m:?}); log {}:\n{}",
             log.display(),
-            crate::ref_pnr::tail(&log, 40)
+            crate::pulp::proc::tail(&log, 40)
         );
     }
     std::fs::remove_dir_all(work.join(format!("run-{name}"))).ok();
@@ -676,10 +676,10 @@ pub fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         std::fs::canonicalize(&o.checkpoint).with_context(|| o.checkpoint.display().to_string())?;
     let timeout_s = o.timeout_s.unwrap_or(3600);
     let mem_cap_gib = o.mem_cap_gib.unwrap_or(16);
-    crate::ref_pnr::check_mem_cap(mem_cap_gib, crate::ref_pnr::mem_available_kib()?)?;
+    crate::pulp::proc::check_mem_cap(mem_cap_gib, crate::pulp::proc::mem_available_kib()?)?;
     let threads = o.threads.unwrap_or_else(crate::pulp::host::physical_cores);
-    let config_text = std::fs::read_to_string(root.join(crate::ref_synth::CONFIG))
-        .with_context(|| crate::ref_synth::CONFIG.to_owned())?;
+    let config_text = std::fs::read_to_string(root.join(crate::pulp::kit_table::CONFIG))
+        .with_context(|| crate::pulp::kit_table::CONFIG.to_owned())?;
     let cts = crate::pulp::kit::cts_kit(&config_text, o.kit)?
         .context("the kit has no clock tree data (`cts_cells`)")?;
     let sc = crate::ref_designs::sc_binary(root)?;

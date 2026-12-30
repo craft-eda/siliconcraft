@@ -524,7 +524,7 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
             tcl.display().to_string(),
         ];
         let exe = std::env::current_exe()?;
-        let (m, log) = crate::ref_pnr::measure(
+        let (m, log) = crate::pulp::proc::measure(
             &exe,
             &work,
             &work,
@@ -537,7 +537,7 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
             bail!(
                 "OpenROAD failed ({m:?}); log {}:\n{}",
                 log.display(),
-                crate::ref_pnr::tail(&log, 30)
+                crate::pulp::proc::tail(&log, 30)
             );
         }
         println!(

@@ -286,7 +286,8 @@ impl RtlMacroData {
 /// The wire RC of the kit library (`kit::tech_rc`): a library that joins it has its layers, or
 /// `lib.load` refuses the set (`DB0203`).
 fn kit_tech_rc(kit: Kit) -> Result<sc_libbuild::TechRc> {
-    let config = std::fs::read_to_string(crate::workspace_root().join(crate::ref_synth::CONFIG))?;
+    let config =
+        std::fs::read_to_string(crate::workspace_root().join(crate::pulp::kit_table::CONFIG))?;
     super::kit::tech_rc(&config, kit)
 }
 

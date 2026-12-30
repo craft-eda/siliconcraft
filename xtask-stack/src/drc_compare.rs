@@ -699,7 +699,7 @@ fn openroad(
         "-exit".to_owned(),
         path.display().to_string(),
     ];
-    let (m, log) = crate::ref_pnr::measure(
+    let (m, log) = crate::pulp::proc::measure(
         &exe,
         work,
         work,
@@ -712,7 +712,7 @@ fn openroad(
         bail!(
             "OpenROAD failed ({m:?}); log {}:\n{}",
             log.display(),
-            crate::ref_pnr::tail(&log, 30)
+            crate::pulp::proc::tail(&log, 30)
         );
     }
     Ok(m)

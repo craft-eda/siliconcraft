@@ -315,12 +315,12 @@ fn run_sc(
     let file = work.join(format!("{name}.toml"));
     std::fs::write(&file, flow)?;
     let argv = sc_argv(sc, &file, name, threads, sets);
-    let (m, log) = crate::ref_pnr::measure(exe, work, work, name, limits.0, limits.1, &argv)?;
+    let (m, log) = crate::pulp::proc::measure(exe, work, work, name, limits.0, limits.1, &argv)?;
     if m.exit_code != Some(0) {
         bail!(
             "sc failed ({m:?}); log {}:\n{}",
             log.display(),
-            crate::ref_pnr::tail(&log, 40)
+            crate::pulp::proc::tail(&log, 40)
         );
     }
     Ok(m)
@@ -344,13 +344,13 @@ fn run_openroad(
         "-exit".to_owned(),
         file.display().to_string(),
     ];
-    let (m, log) = crate::ref_pnr::measure(exe, work, work, name, limits.0, limits.1, &argv)?;
+    let (m, log) = crate::pulp::proc::measure(exe, work, work, name, limits.0, limits.1, &argv)?;
     let text = std::fs::read_to_string(&log).unwrap_or_default();
     if m.exit_code != Some(0) {
         bail!(
             "OpenROAD failed ({m:?}); log {}:\n{}",
             log.display(),
-            crate::ref_pnr::tail(&log, 40)
+            crate::pulp::proc::tail(&log, 40)
         );
     }
     Ok((m, text))
@@ -462,7 +462,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     }
     let sdc = std::path::absolute(&o.sdc)?;
     let limits = (o.timeout_s.unwrap_or(1800), o.mem_cap_gib.unwrap_or(16));
-    crate::ref_pnr::check_mem_cap(limits.1, crate::ref_pnr::mem_available_kib()?)?;
+    crate::pulp::proc::check_mem_cap(limits.1, crate::pulp::proc::mem_available_kib()?)?;
     let threads = o.threads.unwrap_or_else(crate::pulp::host::physical_cores);
     let sc = crate::ref_designs::sc_binary(root)?;
     let mut kit = crate::pulp::kit::prepare(root, o.kit, &sc)?;
@@ -500,7 +500,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             // The clock layers of the platform may start above the new top.
             layers.min_clock.clone_from(&layers.min);
         }
-        let version = crate::ref_pnr::tool_version(&bin, "-version")?;
+        let version = crate::pulp::proc::tool_version(&bin, "-version")?;
         Some((bin, dir.clone(), lefs.map(|l| dir.join(l)), layers, version))
     };
     let stamp = crate::place_eval::now_stamp();

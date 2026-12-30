@@ -19,10 +19,9 @@ use anyhow::{Context, Result, bail};
 
 use serde::Deserialize;
 
-use crate::ref_synth::{
-    CONFIG, Config, Design, GOLDEN, ManifestRef, perturb, run_script, sec_reset_args, synthesise,
-    yosys,
-};
+use crate::pulp::kit_table::{CONFIG, Config, Design, ManifestRef, run_script};
+use crate::pulp::proc::yosys;
+use crate::ref_synth::{GOLDEN, perturb, sec_reset_args, synthesise};
 
 /// The list of the pinned designs, relative to the workspace root.
 const PINNED: &str = "bench/designs.toml";
@@ -917,9 +916,9 @@ fn sec_job(c: &SecCtx, name: &str, netlist: &Path, work: &Path) -> Result<crate:
     let (resets, clocks) = sec_ports(c.cfg, c.listed, name)?;
     let scratch = work.join("rtl");
     std::fs::create_dir_all(&scratch)?;
-    let crate::ref_synth::Inputs {
+    let crate::pulp::kit_table::Inputs {
         sources, options, ..
-    } = crate::ref_synth::inputs(c.root, design, &crate::ref_synth::env_dir, &scratch)?;
+    } = crate::pulp::kit_table::inputs(c.root, design, &crate::pulp::kit_table::env_dir, &scratch)?;
     let files: Vec<String> = sources.iter().map(|p| p.display().to_string()).collect();
     let gold_read = format!(
         "read_slang {} --top {} {}",

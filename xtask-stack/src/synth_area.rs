@@ -18,8 +18,8 @@ use anyhow::{Context, Result, bail};
 
 use crate::corpus::{Job, Manifest, manifest_jobs, root_name, step_text};
 use crate::pulp::kit::BufferingKit;
+use crate::pulp::kit_table::{CONFIG, Config};
 use crate::ref_designs::{Pinned, Timing, parse_summary, pinned_designs, sc_binary, timing_notes};
-use crate::ref_synth::{CONFIG, Config};
 use crate::sec::SecRow;
 
 /// The flow after the front steps, relative to the workspace root.

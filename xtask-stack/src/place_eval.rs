@@ -16,7 +16,7 @@
 //! `--check-openroad` makes `OpenROAD` (`SC_OPENROAD`) score the same DEF: the LEF and Liberty
 //! files of the kit, the SDC, the `setRC.tcl` of the pinned ORFS platform (`SC_ORFS`) and
 //! `estimate_parasitics -placement`, then the wirelength procedure of `bench ref-pnr`
-//! ([`crate::ref_pnr::HPWL_PROC`]) and the same timing numbers. Every number of both sides is
+//! ([`crate::pulp::proc::HPWL_PROC`]) and the same timing numbers. Every number of both sides is
 //! compared with its tolerance ([`TOLERANCES`]); one beyond it fails the command after the
 //! result file is written. On a kit with a routing grid `OpenROAD` then runs `global_route` with
 //! the platform's own global routing setup (`fastroute.tcl` with the routing layers of the
@@ -37,7 +37,7 @@ use sha2::{Digest as _, Sha256};
 pub(crate) mod route;
 
 use crate::pulp::kit::{Kit, WireRcRow};
-use crate::ref_synth::CONFIG;
+use crate::pulp::kit_table::CONFIG;
 use crate::synth_area::{LibCells, liberty_files_cells};
 
 /// The version of the result file.
@@ -677,7 +677,7 @@ fn openroad_script(
     let _ = writeln!(t, "source {}", files.set_rc.display());
     t.push_str("set sta_recovery_removal_checks_enabled 0\n");
     t.push_str("estimate_parasitics -placement\n");
-    t.push_str(crate::ref_pnr::HPWL_PROC);
+    t.push_str(crate::pulp::proc::HPWL_PROC);
     let _ = writeln!(t, "sc_report {OR_TAG}");
     t.push_str(
         "puts \"SETUP wns [sta::time_sta_ui [sta::worst_slack_cmd max]] \
@@ -1268,7 +1268,7 @@ pub(crate) fn openroad_routing(or: &[OrGcell]) -> OpenroadRouting {
 /// The wirelength, cell count and timing lines of the `OpenROAD` log; times are scaled by
 /// `time_unit_ns`. The measurement fields are left 0 for the caller.
 fn parse_openroad(log: &str, time_unit_ns: f64) -> Result<OpenroadScore> {
-    let (cells, hpwl_dbu) = crate::ref_pnr::parse_metric(log, OR_TAG)
+    let (cells, hpwl_dbu) = crate::pulp::proc::parse_metric(log, OR_TAG)
         .context("the OpenROAD log has no wirelength line")?;
     let words = |tag: &str| -> Option<Vec<&str>> {
         log.lines()
@@ -2001,13 +2001,13 @@ fn score_sc(
     let flow_file = work.join("flow.toml");
     std::fs::write(&flow_file, flow)?;
     let argv = sc_argv(sc, &flow_file, threads);
-    let (m, log) = crate::ref_pnr::measure(exe, work, work, "sc", limits.0, limits.1, &argv)?;
+    let (m, log) = crate::pulp::proc::measure(exe, work, work, "sc", limits.0, limits.1, &argv)?;
     let text = std::fs::read_to_string(&log).unwrap_or_default();
     if m.exit_code != Some(0) {
         bail!(
             "sc did not score the placement ({m:?}); log {}:\n{}",
             log.display(),
-            crate::ref_pnr::tail(&log, 40)
+            crate::pulp::proc::tail(&log, 40)
         );
     }
     let metrics = crate::place::ispd::metrics(&work.join(RUN_DIR))?;
@@ -2070,14 +2070,15 @@ fn score_openroad(
         "-exit".to_owned(),
         tcl.display().to_string(),
     ];
-    let (m, log) = crate::ref_pnr::measure(exe, work, work, "openroad", limits.0, limits.1, &argv)?;
+    let (m, log) =
+        crate::pulp::proc::measure(exe, work, work, "openroad", limits.0, limits.1, &argv)?;
     let text = std::fs::read_to_string(&log).unwrap_or_default();
     if m.exit_code != Some(0) {
         bail!(
             "OpenROAD did not score {} ({m:?}); log {}:\n{}",
             def.display(),
             log.display(),
-            crate::ref_pnr::tail(&log, 40)
+            crate::pulp::proc::tail(&log, 40)
         );
     }
     let mut s = parse_openroad(&text, kit.time_unit_ns()?)?;
@@ -2142,7 +2143,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         std::fs::read(&sdc).with_context(|| format!("cannot read {}", sdc.display()))?;
     let timeout_s = o.timeout_s.unwrap_or(DEFAULT_TIMEOUT_S);
     let mem_cap_gib = o.mem_cap_gib.unwrap_or(DEFAULT_MEM_CAP_GIB);
-    crate::ref_pnr::check_mem_cap(mem_cap_gib, crate::ref_pnr::mem_available_kib()?)?;
+    crate::pulp::proc::check_mem_cap(mem_cap_gib, crate::pulp::proc::mem_available_kib()?)?;
     let threads = o.threads.unwrap_or_else(crate::pulp::host::physical_cores);
     let config_text =
         std::fs::read_to_string(root.join(CONFIG)).with_context(|| CONFIG.to_owned())?;
@@ -2161,7 +2162,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             .with_context(|| format!("cannot read {}", set_rc.display()))?;
         check_wire(&wire, &platform_wire_rc(&text, o.kit.cap_unit_pf()?)?)
             .with_context(|| set_rc.display().to_string())?;
-        let version = crate::ref_pnr::tool_version(&bin, "-version")?;
+        let version = crate::pulp::proc::tool_version(&bin, "-version")?;
         let route = match &route {
             Some(r) => {
                 let mk = dir.join("config.mk");

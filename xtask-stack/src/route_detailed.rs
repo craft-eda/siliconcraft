@@ -231,9 +231,12 @@ pub(crate) fn run_tool_within(
     timeout_s: u64,
 ) -> Result<(crate::pulp::proctree::Measured, String)> {
     let exe = std::env::current_exe().context("the xtask binary")?;
-    let (m, log) = crate::ref_pnr::measure(&exe, work, work, name, timeout_s, 64, argv)?;
+    let (m, log) = crate::pulp::proc::measure(&exe, work, work, name, timeout_s, 64, argv)?;
     if m.exit_code != Some(0) {
-        bail!("{name} failed ({m:?}):\n{}", crate::ref_pnr::tail(&log, 40));
+        bail!(
+            "{name} failed ({m:?}):\n{}",
+            crate::pulp::proc::tail(&log, 40)
+        );
     }
     let text = std::fs::read_to_string(&log).unwrap_or_default();
     Ok((m, text))
