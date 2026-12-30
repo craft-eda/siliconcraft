@@ -187,7 +187,7 @@ siliconcraft run out/floorplan/grid-check.tcl --run-dir out/fp-grid-check --prin
 }
 ```
 
-Read the counts: `floating_shapes`, `missing_vias` and `unconnected_vias` are 0, so the grid is one piece with a via at every crossing. A small core can fail the check. The same flow on a core at a utilisation of 0.5 is about 25 um wide, and the straps of the default plan (pitch 27 um) do not reach every rail. The check reports what it finds:
+Read the counts: `floating_shapes`, `missing_vias` and `unconnected_vias` are 0, so the grid is one piece with a via at every crossing. A small core needs more than the straps of the plan. The same flow on a core at a utilisation of 0.5 is about 25 um wide, and the straps of the default plan (pitch 27 um) do not reach every rail. `floorplan.pdn` then adds repair straps for the rails that no strap reaches:
 
 ```tcl write title="out/floorplan/grid-small.tcl"
 checkpoint.load out/fp-synth/checkpoints/counter_synth.sckpt
@@ -211,20 +211,14 @@ siliconcraft run out/floorplan/grid-small.tcl --run-dir out/fp-grid-small --prin
   "pins": 0,
   "unreached_pins": 0,
   "disjoint_pins": 0,
-  "crossings": 6,
+  "crossings": 12,
   "missing_vias": 0,
   "blocked_crossings": 0,
   "left_out_stacks": 0,
-  "floating_shapes": 5,
-  "vias": 16,
+  "floating_shapes": 0,
+  "vias": 34,
   "unconnected_vias": 0,
-  "floating": [
-    "VGND met1 (5060, 10640)",
-    "VGND met1 (5060, 16080)",
-    "VGND met1 (5060, 21520)",
-    "VGND met1 (5060, 26960)",
-    "VGND met1 (5060, 32400)"
-  ],
+  "floating": [],
   "missing": [],
   "unconnected": [],
   "pads": 0,
@@ -244,5 +238,5 @@ siliconcraft run out/floorplan/grid-small.tcl --run-dir out/fp-grid-small --prin
 }
 ```
 
-`floating_shapes` is 5, and `floating` lists the shapes that no strap reaches, each with its net, layer and position: the ground rails. Fix this with a smaller pitch, as in the dense example, or with a larger core.
+`floating_shapes` is 0: every rail has a strap. When no repair strap fits, the log of `floorplan.pdn` has the warning `FLP0169`. The check then counts the rails without a strap in `floating_shapes`, and `floating` lists them with their net, layer and position. Fix this with a smaller pitch, as in the dense example, or with a larger core.
 </GuideSection>
