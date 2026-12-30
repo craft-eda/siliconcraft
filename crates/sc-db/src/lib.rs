@@ -50,7 +50,7 @@ pub mod union_find;
 pub mod uniquify;
 pub mod view;
 
-pub use column::{Column, ColumnError, unit, unit_parts};
+pub use column::{Cold, Column, ColumnError, unit, unit_parts};
 pub use command_checkpoint::{CommandCheckpoint, CommandRollbackError, RollbackIdentity};
 pub use compact::Remap;
 pub use constraints::Constraints;

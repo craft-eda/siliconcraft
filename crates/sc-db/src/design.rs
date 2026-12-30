@@ -197,6 +197,14 @@ impl Design {
         *self.insts.name.get(i.row())
     }
 
+    /// The stored names of the instances through a reader that holds at most `keep` chunks
+    /// ([`Column::cold`](crate::Column::cold)), for a pass over the table that keeps none of
+    /// them.
+    #[must_use]
+    pub fn inst_local_ids(&self, keep: usize) -> crate::Cold<'_, NameId> {
+        self.insts.name.cold(keep)
+    }
+
     /// The stored name of net `n`, for a key or a comparison of two rows of one database.
     ///
     /// # Panics

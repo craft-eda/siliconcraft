@@ -8,12 +8,13 @@
 //! Data a projection cannot place is counted in [`Notes`], never dropped silently.
 
 use rayon::prelude::*;
-use sc_core::geom::{Point, Rect, place_rect, sideways, turn_rect};
-use sc_core::id::LayerId;
+use sc_core::geom::{Dbu, Orient, Point, Rect, place_rect, sideways, turn_rect};
+use sc_core::id::{InstId, LayerId, NameId, NetId};
 use sc_db::library::Master;
 use sc_db::library::{IoRole, MasterClass, Role};
 use sc_db::route_tables::{RouteKind, Seg, SegForm, ViaRef, seg_rect};
-use sc_db::{Design, LibSet, MasterRef, PlaceStatus};
+use sc_db::route_tables::{RouteShape, RouteStatus};
+use sc_db::{Cold, Design, LibSet, MasterRef, PlaceStatus};
 
 use crate::{Kind, Layer, TechDirection, TechKind, TechLayer, kind};
 
@@ -161,10 +162,84 @@ impl<'a> Ctx<'a> {
         u16::try_from(i).unwrap_or(u16::MAX - 1).min(u16::MAX - 1)
     }
 
-    fn master(&self, inst: u32) -> Option<&'a Master> {
-        match *self.d.insts.master.get(inst) {
+    fn master_of(&self, master: MasterRef) -> Option<&'a Master> {
+        match master {
             MasterRef::LibCell(id) => self.masters.get(id.raw() as usize).copied(),
             MasterRef::Module(_) => None,
+        }
+    }
+}
+
+/// The chunks of the instance columns a reader holds: the pins of an instance are near it, so a
+/// pass over the pins finds its instances in the last few chunks.
+const INST_CHUNKS: usize = 2;
+
+/// The columns a job reads, each through the chunks it read last ([`Column::cold`]): a pass over
+/// a design opened lazily keeps none of its rows.
+///
+/// [`Column::cold`]: sc_db::Column::cold
+struct Readers<'a> {
+    inst_alive: Cold<'a, bool>,
+    inst_master: Cold<'a, MasterRef>,
+    inst_status: Cold<'a, PlaceStatus>,
+    inst_orient: Cold<'a, Orient>,
+    inst_x: Cold<'a, Dbu>,
+    inst_y: Cold<'a, Dbu>,
+    inst_name: Cold<'a, NameId>,
+    pin_alive: Cold<'a, bool>,
+    pin_inst: Cold<'a, InstId>,
+    pin_port: Cold<'a, NameId>,
+    seg_alive: Cold<'a, bool>,
+    seg_form: Cold<'a, SegForm>,
+    seg_kind: Cold<'a, RouteKind>,
+    seg_width: Cold<'a, Dbu>,
+    seg_net: Cold<'a, NetId>,
+    seg_layer: Cold<'a, LayerId>,
+    seg_a: Cold<'a, Point>,
+    seg_b: Cold<'a, Point>,
+    seg_ext_a: Cold<'a, Option<Dbu>>,
+    seg_ext_b: Cold<'a, Option<Dbu>>,
+    seg_status: Cold<'a, RouteStatus>,
+    seg_shape: Cold<'a, RouteShape>,
+    via_alive: Cold<'a, bool>,
+    via_via: Cold<'a, ViaRef>,
+    via_at: Cold<'a, Point>,
+    via_orient: Cold<'a, Orient>,
+    via_kind: Cold<'a, RouteKind>,
+    via_net: Cold<'a, NetId>,
+}
+
+impl<'a> Readers<'a> {
+    fn of(d: &'a Design) -> Self {
+        Self {
+            inst_alive: d.insts.alive.cold(INST_CHUNKS),
+            inst_master: d.insts.master.cold(INST_CHUNKS),
+            inst_status: d.insts.status.cold(INST_CHUNKS),
+            inst_orient: d.insts.orient.cold(INST_CHUNKS),
+            inst_x: d.insts.x.cold(INST_CHUNKS),
+            inst_y: d.insts.y.cold(INST_CHUNKS),
+            inst_name: d.inst_local_ids(INST_CHUNKS),
+            pin_alive: d.pins.alive.cold(1),
+            pin_inst: d.pins.inst.cold(1),
+            pin_port: d.pins.port.cold(1),
+            seg_alive: d.segs.alive.cold(1),
+            seg_form: d.segs.form.cold(1),
+            seg_kind: d.segs.kind.cold(1),
+            seg_width: d.segs.width.cold(1),
+            seg_net: d.segs.net.cold(1),
+            seg_layer: d.segs.layer.cold(1),
+            seg_a: d.segs.a.cold(1),
+            seg_b: d.segs.b.cold(1),
+            seg_ext_a: d.segs.ext_a.cold(1),
+            seg_ext_b: d.segs.ext_b.cold(1),
+            seg_status: d.segs.status.cold(1),
+            seg_shape: d.segs.shape.cold(1),
+            via_alive: d.vias.alive.cold(1),
+            via_via: d.vias.via.cold(1),
+            via_at: d.vias.at.cold(1),
+            via_orient: d.vias.orient.cold(1),
+            via_kind: d.vias.kind.cold(1),
+            via_net: d.vias.net.cold(1),
         }
     }
 }
@@ -273,15 +348,16 @@ impl<'a> Shapes<'a> {
     /// rectangles it has not taken yet.
     fn rows(&self, job: Job, out: &mut Vec<Leaf>, mut row: impl FnMut(&mut Vec<Leaf>)) -> Notes {
         let (c, mut notes) = (&self.ctx, Notes::default());
+        let mut r = Readers::of(c.d);
         for i in job.from..job.to {
             match job.table {
                 0 => self::row(c, i, out, &mut notes),
-                1 => instance(c, i, out, &mut notes),
-                2 => pin(c, i, out, &mut notes),
+                1 => instance(c, &mut r, i, out, &mut notes),
+                2 => pin(c, &mut r, i, out, &mut notes),
                 3 => io_pin(c, i, out, &mut notes),
                 4 => blockage(c.d, i, out, &mut notes),
-                5 => segment(c, i, out, &mut notes),
-                _ => via(c, i, out, &mut notes),
+                5 => segment(c, &mut r, i, out, &mut notes),
+                _ => via(c, &mut r, i, out, &mut notes),
             }
             row(out);
         }
@@ -390,24 +466,23 @@ fn row(c: &Ctx<'_>, row: u32, out: &mut Vec<Leaf>, notes: &mut Notes) {
     );
 }
 
-fn instance(c: &Ctx<'_>, id: u32, out: &mut Vec<Leaf>, notes: &mut Notes) {
-    let d = c.d;
-    if !*d.insts.alive.get(id) {
+fn instance(c: &Ctx<'_>, r: &mut Readers<'_>, id: u32, out: &mut Vec<Leaf>, notes: &mut Notes) {
+    if !*r.inst_alive.get(id) {
         return;
     }
-    if matches!(*d.insts.master.get(id), MasterRef::Module(_)) {
+    if matches!(*r.inst_master.get(id), MasterRef::Module(_)) {
         notes.module_instances += 1;
         return;
     }
-    if *d.insts.status.get(id) == PlaceStatus::Unplaced {
+    if *r.inst_status.get(id) == PlaceStatus::Unplaced {
         notes.unplaced_instances += 1;
         return;
     }
-    let Some(master) = c.master(id) else {
+    let Some(master) = c.master_of(*r.inst_master.get(id)) else {
         notes.missing_master += 1;
         return;
     };
-    let size = if sideways(*d.insts.orient.get(id)) {
+    let size = if sideways(*r.inst_orient.get(id)) {
         Point {
             x: master.size.y,
             y: master.size.x,
@@ -415,7 +490,7 @@ fn instance(c: &Ctx<'_>, id: u32, out: &mut Vec<Leaf>, notes: &mut Notes) {
     } else {
         master.size
     };
-    let (x, y) = (i64::from(*d.insts.x.get(id)), i64::from(*d.insts.y.get(id)));
+    let (x, y) = (i64::from(*r.inst_x.get(id)), i64::from(*r.inst_y.get(id)));
     let rect = rect64([x, y, x + i64::from(size.x), y + i64::from(size.y)]);
     // A block master (LEF CLASS BLOCK with any subclass) is a macro. An I/O cell is an instance of
     // a pad master (LEF CLASS PAD with any subclass: input, output, inout, power, spacer, area
@@ -451,13 +526,13 @@ fn instance(c: &Ctx<'_>, id: u32, out: &mut Vec<Leaf>, notes: &mut Notes) {
         layer,
         kind::object(kind::INSTANCE, id),
         rect,
-        d.inst_local_id(id).raw(),
+        r.inst_name.get(id).raw(),
     );
     let at = Point {
-        x: *d.insts.x.get(id),
-        y: *d.insts.y.get(id),
+        x: *r.inst_x.get(id),
+        y: *r.inst_y.get(id),
     };
-    let orient = *d.insts.orient.get(id);
+    let orient = *r.inst_orient.get(id);
     for shape in &master.obstructions {
         let rect = place_rect(shape.rect, master.size, orient, at).map(rect_of);
         let layer = Layer::on(Kind::Obstructions, c.tech(shape.layer, notes));
@@ -472,26 +547,26 @@ fn instance(c: &Ctx<'_>, id: u32, out: &mut Vec<Leaf>, notes: &mut Notes) {
     }
 }
 
-fn pin(c: &Ctx<'_>, pin: u32, out: &mut Vec<Leaf>, notes: &mut Notes) {
-    let d = c.d;
-    if !*d.pins.alive.get(pin) {
+fn pin(c: &Ctx<'_>, r: &mut Readers<'_>, pin: u32, out: &mut Vec<Leaf>, notes: &mut Notes) {
+    if !*r.pin_alive.get(pin) {
         return;
     }
-    let inst = d.pins.inst.get(pin).raw();
-    if inst >= d.insts.len() || !*d.insts.alive.get(inst) {
+    let inst = r.pin_inst.get(pin).raw();
+    if inst >= c.d.insts.len() || !*r.inst_alive.get(inst) {
         return;
     }
-    if *d.insts.status.get(inst) == PlaceStatus::Unplaced {
+    if *r.inst_status.get(inst) == PlaceStatus::Unplaced {
         notes.unplaced_pins += 1;
         return;
     }
-    let Some(master) = c.master(inst) else {
-        if !matches!(*d.insts.master.get(inst), MasterRef::Module(_)) {
+    let master_ref = *r.inst_master.get(inst);
+    let Some(master) = c.master_of(master_ref) else {
+        if !matches!(master_ref, MasterRef::Module(_)) {
             notes.missing_master += 1;
         }
         return;
     };
-    let name: &str = d.names.get(d.pins.port.get(pin).raw());
+    let name: &str = c.d.names.get(r.pin_port.get(pin).raw());
     let Some(port) = master
         .pins
         .iter()
@@ -501,10 +576,10 @@ fn pin(c: &Ctx<'_>, pin: u32, out: &mut Vec<Leaf>, notes: &mut Notes) {
         return;
     };
     let origin = Point {
-        x: *d.insts.x.get(inst),
-        y: *d.insts.y.get(inst),
+        x: *r.inst_x.get(inst),
+        y: *r.inst_y.get(inst),
     };
-    let orient = *d.insts.orient.get(inst);
+    let orient = *r.inst_orient.get(inst);
     for shape in &port.shapes {
         let rect = place_rect(shape.rect, master.size, orient, origin).map(rect_of);
         let layer = Layer::on(Kind::Pins, c.tech(shape.layer, notes));
@@ -570,18 +645,17 @@ fn rect_of(r: Rect) -> [i32; 4] {
 }
 
 /// A route segment as the metal of a wire: its rectangle on its layer, the net as its object.
-fn segment(c: &Ctx<'_>, row: u32, out: &mut Vec<Leaf>, notes: &mut Notes) {
-    let g = &c.d.segs;
-    if !*g.alive.get(row) {
+fn segment(c: &Ctx<'_>, r: &mut Readers<'_>, row: u32, out: &mut Vec<Leaf>, notes: &mut Notes) {
+    if !*r.seg_alive.get(row) {
         return;
     }
-    let form = *g.form.get(row);
+    let form = *r.seg_form.get(row);
     if form == SegForm::Virtual {
         notes.virtual_segments += 1;
         return;
     }
-    let kind_of = *g.kind.get(row);
-    let width = *g.width.get(row);
+    let kind_of = *r.seg_kind.get(row);
+    let width = *r.seg_width.get(row);
     // The DEF default extension: half the width of regular wiring, none of special wiring.
     let half = if kind_of == RouteKind::Regular {
         width / 2
@@ -590,16 +664,16 @@ fn segment(c: &Ctx<'_>, row: u32, out: &mut Vec<Leaf>, notes: &mut Notes) {
     };
     let seg = Seg {
         mask: None,
-        net: *g.net.get(row),
-        layer: *g.layer.get(row),
-        a: *g.a.get(row),
-        b: *g.b.get(row),
+        net: *r.seg_net.get(row),
+        layer: *r.seg_layer.get(row),
+        a: *r.seg_a.get(row),
+        b: *r.seg_b.get(row),
         width,
-        ext_a: Some(g.ext_a.get(row).unwrap_or(half)),
-        ext_b: Some(g.ext_b.get(row).unwrap_or(half)),
+        ext_a: Some(r.seg_ext_a.get(row).unwrap_or(half)),
+        ext_b: Some(r.seg_ext_b.get(row).unwrap_or(half)),
         kind: kind_of,
-        status: *g.status.get(row),
-        shape: *g.shape.get(row),
+        status: *r.seg_status.get(row),
+        shape: *r.seg_shape.get(row),
         form,
     };
     let object = if kind_of == RouteKind::Special {
@@ -626,12 +700,11 @@ fn segment(c: &Ctx<'_>, row: u32, out: &mut Vec<Leaf>, notes: &mut Notes) {
 }
 
 /// A via as its rectangles on the layers of its definition, turned about its origin.
-fn via(c: &Ctx<'_>, row: u32, out: &mut Vec<Leaf>, notes: &mut Notes) {
-    let w = &c.d.vias;
-    if !*w.alive.get(row) {
+fn via(c: &Ctx<'_>, r: &mut Readers<'_>, row: u32, out: &mut Vec<Leaf>, notes: &mut Notes) {
+    if !*r.via_alive.get(row) {
         return;
     }
-    let found = match *w.via.get(row) {
+    let found = match *r.via_via.get(row) {
         ViaRef::Lib(i) => c.lib_vias.get(i as usize),
         ViaRef::Design(id) => c.design_vias.get(id.raw() as usize),
     };
@@ -648,8 +721,8 @@ fn via(c: &Ctx<'_>, row: u32, out: &mut Vec<Leaf>, notes: &mut Notes) {
         }
         Some(Some(shapes)) => shapes,
     };
-    let (at, orient) = (*w.at.get(row), *w.orient.get(row));
-    let special = *w.kind.get(row) == RouteKind::Special;
+    let (at, orient) = (*r.via_at.get(row), *r.via_orient.get(row));
+    let special = *r.via_kind.get(row) == RouteKind::Special;
     let object = if special {
         kind::SPECIAL_VIA
     } else {
@@ -686,7 +759,7 @@ fn via(c: &Ctx<'_>, row: u32, out: &mut Vec<Leaf>, notes: &mut Notes) {
             out,
             notes,
             layer,
-            kind::object(object, w.net.get(row).raw()),
+            kind::object(object, r.via_net.get(row).raw()),
             turn_rect(rect, orient, at).map(rect_of),
             u32::MAX,
         );
@@ -847,11 +920,12 @@ pub fn net_shapes_rows(
         }
         false
     };
+    let mut r = Readers::of(d);
     for &row in segs {
         if window.is_some_and(|win| !seg_may_hit(d, row, win)) {
             continue;
         }
-        segment(&ctx, row, &mut leaves, &mut notes);
+        segment(&ctx, &mut r, row, &mut leaves, &mut notes);
         if take(&mut leaves, &mut out) {
             return (out, true);
         }
@@ -860,7 +934,7 @@ pub fn net_shapes_rows(
         if window.is_some_and(|win| !via_may_hit(&ctx, row, win)) {
             continue;
         }
-        via(&ctx, row, &mut leaves, &mut notes);
+        via(&ctx, &mut r, row, &mut leaves, &mut notes);
         if take(&mut leaves, &mut out) {
             return (out, true);
         }

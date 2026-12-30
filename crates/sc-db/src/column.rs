@@ -493,6 +493,17 @@ impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Column<T, CHUNK, FANOUT>
         self.top[i / FANOUT][i % FANOUT].cold()
     }
 
+    /// A reader of the rows that holds at most `keep` chunks it read: a pass over a column read
+    /// lazily keeps none of it, as with [`Column::cold_chunk`].
+    #[must_use]
+    pub fn cold(&self, keep: usize) -> Cold<'_, T, CHUNK, FANOUT> {
+        Cold {
+            column: self,
+            held: Vec::with_capacity(keep.max(1)),
+            keep: keep.max(1),
+        }
+    }
+
     /// The row of element `j` of chunk `k`.
     #[must_use]
     pub fn row_of(k: usize, j: usize) -> u32 {
@@ -848,10 +859,91 @@ impl<T: Clone + PartialEq, const CHUNK: usize, const FANOUT: usize> Column<T, CH
     }
 }
 
+/// Reads the rows of a column through the last few chunks it used ([`Column::cold`]). A chunk
+/// that is not in memory is read for the reader only and let go when it is the least recently
+/// used of more than `keep`; a chunk in memory is borrowed.
+pub struct Cold<'a, T: Clone, const CHUNK: usize = 65_536, const FANOUT: usize = 1_024> {
+    column: &'a Column<T, CHUNK, FANOUT>,
+    /// The chunks and their rows, the one used last at the end.
+    held: Vec<(usize, Cow<'a, [T]>)>,
+    keep: usize,
+}
+
+impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Cold<'_, T, CHUNK, FANOUT> {
+    /// Returns the value at `row`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `row` is past the end.
+    pub fn get(&mut self, row: u32) -> &T {
+        let column = self.column;
+        assert!(
+            row < column.len,
+            "row {row} out of range (len {})",
+            column.len
+        );
+        let r = row as usize;
+        let c = r / CHUNK;
+        if self.held.last().is_none_or(|h| h.0 != c) {
+            if let Some(at) = self.held.iter().position(|h| h.0 == c) {
+                let h = self.held.remove(at);
+                self.held.push(h);
+            } else {
+                if self.held.len() == self.keep {
+                    self.held.remove(0);
+                }
+                self.held.push((c, column.cold_chunk(c)));
+            }
+        }
+        let rows = &self.held[self.held.len() - 1].1;
+        &rows[r % CHUNK]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    /// Chunks of the rows `0..`, counting how often a chunk is read.
+    struct Counted(std::sync::atomic::AtomicUsize);
+
+    impl ChunkSource<u32> for Counted {
+        fn rows(&self, i: usize) -> Vec<u32> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let from = u32::try_from(i * 4).unwrap();
+            (from..from + 4).collect()
+        }
+
+        fn bytes(&self, _: usize, _: &str) -> Option<Vec<u8>> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_cold_reader_reads_the_rows_and_keeps_none_of_a_lazy_column() {
+        let counted = Arc::new(Counted(std::sync::atomic::AtomicUsize::new(0)));
+        let source: Arc<dyn ChunkSource<u32>> = counted.clone();
+        let a: Column<u32, 4, 2> = Column::lazy(20, &source);
+        let mut cold = a.cold(2);
+        let rows: Vec<u32> = (0..20).map(|r| *cold.get(r)).collect();
+        assert_eq!(rows, (0..20).collect::<Vec<_>>());
+        drop(cold);
+        assert_eq!(a.chunks_in_memory(), 0);
+        let reads = |c: &Counted| c.0.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(reads(&counted), 5);
+        // Two chunks are held: going back to the one before costs no read, the third does.
+        let mut cold = a.cold(2);
+        for r in [0, 5, 1, 6, 9, 0] {
+            assert_eq!(*cold.get(r), r);
+        }
+        assert_eq!(reads(&counted), 5 + 4);
+        // A chunk in memory is borrowed, not read again.
+        assert_eq!(*a.get(13), 13);
+        let before = reads(&counted);
+        assert_eq!(*a.cold(1).get(14), 14);
+        assert_eq!(reads(&counted), before);
+    }
 
     #[test]
     fn chunks_mut_makes_only_the_named_chunks_unique() {
