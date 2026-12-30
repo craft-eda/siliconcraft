@@ -119,11 +119,11 @@ struct Rows {
     width: u32,
 }
 
-/// The rows of `row` bits that `of` is made of. `None` where it is no whole number of them, or
-/// one alone.
+/// The rows of `row` bits that `of` is made of. `None` where it is no whole number of them. One
+/// row alone is an array too, so that nothing depends on the index of a FIFO of one entry.
 fn rows(md: &Module, of: Value, row: u64) -> Option<Rows> {
     let all = md[of].width;
-    if row == 0 || !all.is_multiple_of(row) || all == row {
+    if row == 0 || !all.is_multiple_of(row) {
         return None;
     }
     Some(Rows {
