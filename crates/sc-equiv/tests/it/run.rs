@@ -935,3 +935,79 @@ fn the_runs_that_define_the_outputs_are_the_same_at_one_and_eight_threads() {
     named.sort_unstable();
     assert_eq!(named, (0..16).collect::<Vec<u32>>());
 }
+
+/// Products whose operands and results are narrower than the expressions of the source. The arithmetic of gold
+/// has the bits above their width as constants, and a difference has the low bits of a wider product as its rows, so
+/// each product is one graph with that of the Word IR: no solver merges a point and no word is proved.
+#[test]
+fn products_of_narrow_words_are_one_graph() {
+    let run = |text: &str| {
+        let d = tempfile::tempdir().unwrap();
+        let r = run_frontend(&job(d.path(), "run_products", text), &checker(), &meter());
+        let stats = std::fs::read_to_string(d.path().join("equiv/stats.json")).unwrap();
+        let stats: serde_json::Value = serde_json::from_str(&stats).unwrap();
+        let counts = stats["counts"].as_array().unwrap().iter();
+        let counts: std::collections::BTreeMap<String, u64> = counts
+            .map(|c| (c["name"].as_str().unwrap().into(), c["n"].as_u64().unwrap()))
+            .collect();
+        (r, counts)
+    };
+    let (r, counts) = run(PRODUCTS);
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Equivalent,
+        "{:?}",
+        r.diagnostics
+    );
+    assert_eq!(counts["prove-merged"], 0);
+    assert_eq!(counts.get("cert-words").copied().unwrap_or(0), 0);
+    // Another multiple of the modulus is subtracted.
+    let (r, _) = run(&PRODUCTS.replace("%20 = const 0xfb", "%20 = const 0xfd"));
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Different,
+        "{:?}",
+        r.diagnostics
+    );
+}
+
+/// The Word IR that `elaborate` makes of `run_products.sv`.
+const PRODUCTS: &str = r#"sc.word 1
+module "run_products" {
+  %0 = input "k" : i12
+  %1 = input "x" : i16
+  output "q" %31
+  output "r" %32
+  %2 = extract %0, 4 : i8
+  %3 = zext %2 : i32
+  %4 = const 0x10 : i12
+  %5 = zext %2 : i12
+  %6 = mul %5, %4 : i12
+  %7 = zext %2 : i9
+  %8 = const 0x1 : i9
+  %9 = add %7, %8 : i9
+  %10 = zext %9 : i32
+  %11 = icmp eq %0, %6 : i1
+  %12 = mux %11, %3, %10 : i32
+  %13 = extract %12, 0 : i12
+  %14 = zext %1 : i25
+  %15 = const 0x105 : i25
+  %16 = mul %14, %15 : i25
+  %17 = const 0x0 : i1
+  %18 = extract %16, 16 : i9
+  %19 = zext %18 : i17
+  %20 = const 0xfb : i17
+  %21 = mul %19, %20 : i17
+  %22 = concat %17, %1 : i17
+  %23 = sub %22, %21 : i17
+  %24 = extract %23, 0 : i8
+  %25 = const 0xfb : i8
+  %26 = sub %24, %25 : i8
+  %27 = icmp ult %23, %20 : i1
+  %28 = zext %13 : i24
+  %29 = zext %1 : i24
+  %30 = mul %28, %29 : i24
+  %31 = zext %30 : i28
+  %32 = mux %27, %24, %26 : i8
+}
+"#;

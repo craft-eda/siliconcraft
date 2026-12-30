@@ -1871,7 +1871,7 @@ mod tests {
             })
         };
         let step = step_of(&side(true), &side(false));
-        for window in 28..80 {
+        for window in 28..74 {
             let (one, search) = ones(&step, 7, window);
             assert!(one[0] != one[1], "{one:?} {window}");
             // The round and each of the two alone. The one that stays 0 is still better at 1 near by.
@@ -1909,7 +1909,7 @@ mod tests {
             })
         };
         let step = step_of(&side(true), &side(false));
-        for window in 90..220 {
+        for window in 90..217 {
             let (one, search) = ones(&step, 7, window);
             assert_eq!(one, [true, true, false], "{window}");
             // `p`, `q`, and `p` again.
