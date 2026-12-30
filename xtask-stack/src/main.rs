@@ -54,6 +54,7 @@ mod sta_text;
 mod timing;
 mod view_bench;
 mod view_client;
+mod wire_model;
 mod wire_nets;
 mod wire_rc_fit;
 mod wire_sinks;
@@ -159,6 +160,9 @@ enum Command {
     /// Steiner length, routed length, extracted capacitance), from its checkpoint or from its
     /// SPEF and DEF files.
     WireNets(wire_nets::Options),
+    /// Judge the expected wire capacitance of a global route against the extraction of the
+    /// routed design, per net class, and write the per-net table.
+    WireModel(wire_model::Options),
 }
 
 #[allow(
@@ -194,6 +198,7 @@ fn main() -> Result<()> {
         Command::WireRcFit(options) => wire_rc_fit::run(&options),
         Command::WireSinks(options) => wire_sinks::run(&options),
         Command::WireNets(options) => wire_nets::run(&options),
+        Command::WireModel(options) => wire_model::run(&options),
     }
 }
 

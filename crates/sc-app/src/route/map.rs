@@ -439,6 +439,68 @@ pub fn capacity_of(
     Ok((edges, notes))
 }
 
+/// The tracks of every tile and layer of a route's grid, before any reserve, on the tile grid of
+/// the route (not the edge view).
+pub struct TrackMaps {
+    /// The free tracks: every blocker out, the pins charged.
+    pub free: CapacityMap,
+    /// The tracks of the open layers.
+    pub nominal: CapacityMap,
+    /// The free tracks with only the special wiring, the blockages and the pads of special
+    /// vias out: the metal the extraction sees as neighbours.
+    pub supply: CapacityMap,
+}
+
+/// The tracks of every tile and layer of the grid of the route of `g` (see [`TrackMaps`]).
+///
+/// # Errors
+/// The errors of the capacity and the placement model, and `APP1466` when the grid or the
+/// layers are not those of the stored route.
+pub fn physical_tracks_of(
+    snap: &Snapshot,
+    g: &Groute,
+    inputs: &GrouteCapacity,
+    job: &Job,
+) -> Result<TrackMaps, Diagnostic> {
+    let opened = ModelSource::open(snap, job)?;
+    let model = opened.extra;
+    let mut env = sc_kernel::Env::default();
+    env.job = job.clone();
+    env.knobs = knobs_of(inputs);
+    for name in ["reserve_max", "reserve_min"] {
+        env.knobs
+            .insert(format!("route.estimate.{name}"), KnobValue::Float(1.0));
+    }
+    let mut notes = Vec::new();
+    let base = sc_route::host::usable_base(
+        &mut env,
+        &snap.design,
+        model.dbu_per_um,
+        (inputs.tile_um(), &inputs.min_layer, &inputs.max_layer),
+        false,
+        &mut notes,
+    )?;
+    let view = super::estimate::model_view(&model);
+    let free = sc_route::host::usable_at(&base, &view, &mut notes)?.cap;
+    let nominal = base.nominal_map()?;
+    let supply = base.supply_map()?;
+    let [ax, ay] = free.grid().axis();
+    if ax.edges() != g.grid.xs.as_slice()
+        || ay.edges() != g.grid.ys.as_slice()
+        || free.layers().len() != g.grid.layers.len()
+    {
+        return Err(Diagnostic::new(
+            SERVED_ROUTE_STALE,
+            "the capacity of the design is not on the grid of its stored route",
+        ));
+    }
+    Ok(TrackMaps {
+        free,
+        nominal,
+        supply,
+    })
+}
+
 /// Makes the route map of `snap`; `step` is told each phase.
 ///
 /// # Errors

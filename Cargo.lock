@@ -5948,6 +5948,7 @@ dependencies = [
  "sc-core",
  "sc-db",
  "sc-kernel",
+ "sc-rcx-rules",
 ]
 
 [[package]]
@@ -6270,6 +6271,7 @@ dependencies = [
  "sc-gpu",
  "sc-grid",
  "sc-kernel",
+ "sc-rcx-rules",
  "sc-sat",
  "sc-steiner",
  "serde",
@@ -8932,6 +8934,7 @@ dependencies = [
  "sc-def",
  "sc-drc",
  "sc-equiv-rtl",
+ "sc-extract",
  "sc-format",
  "sc-frontend",
  "sc-gds",

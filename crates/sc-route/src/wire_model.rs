@@ -44,8 +44,10 @@ pub struct NetRc {
 }
 
 /// The occupancy of every layer of `groute` in every tile: the signal tracks from `demand`,
-/// the tracks that blockers and supply wiring take from the difference of `nominal` and `free`
-/// (both over the grid and layers of the route, see `sc_grid::usable::UsableBase`).
+/// the tracks that supply wiring and blockages take from the difference of `nominal` and
+/// `supply` (the free tracks with only that metal out; the obstructions and pin shapes of cells
+/// are not neighbours of a wire in the extraction), all over the grid and layers of the route
+/// (see `sc_grid::usable::UsableBase`). `free` gives the length along the tracks of a tile.
 ///
 /// # Errors
 /// `GRD0007` when a map does not have the grid or the layers of the route.
@@ -54,10 +56,12 @@ pub fn occupancy(
     demand: &DemandMap,
     free: &CapacityMap,
     nominal: &CapacityMap,
+    supply: &CapacityMap,
 ) -> Result<Vec<LayerOcc>, Diagnostic> {
     let layers = groute.grid.layers.len();
     let tiles = free.grid().len();
-    if free.layers().len() != layers || nominal.layers().len() != layers || tiles != nominal.grid().len()
+    if free.layers().len() != layers || nominal.layers().len() != layers || supply.layers().len() != layers
+        || tiles != nominal.grid().len()
     {
         return Err(Diagnostic::new(
             sc_grid::codes::LAYER_SIZE,
@@ -75,7 +79,7 @@ pub fn occupancy(
                 #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
                 let tile = t as u32;
                 let n = f64::from(nominal.tracks(l, tile)) / scale;
-                let f = f64::from(free.tracks(l, tile)) / scale;
+                let f = f64::from(supply.tracks(l, tile)) / scale;
                 let along = free.along(l, tile).max(1);
                 #[allow(clippy::cast_precision_loss, reason = "a length in DBU")]
                 let s = f64::from(demand.get(l, t)) / along as f64;

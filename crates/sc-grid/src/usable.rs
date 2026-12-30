@@ -220,6 +220,32 @@ impl UsableBase {
         Ok(open)
     }
 
+    /// The capacity of every layer with only the metal that the extraction sees as neighbours
+    /// and context taken out: the special wiring, the blockages and the pads of special vias
+    /// (no obstruction or pin shape of a cell), merged like the capacity.
+    ///
+    /// # Errors
+    /// The errors of the capacity build.
+    pub fn supply_map(&self) -> Result<CapacityMap, Diagnostic> {
+        let inputs: Vec<LayerInput<'_>> = self
+            .layers
+            .iter()
+            .zip(self.fixed.iter().zip(&self.pads))
+            .map(|(l, (s, p))| LayerInput {
+                id: l.id,
+                tracks: &l.tracks,
+                shapes: s,
+                pads: p,
+            })
+            .collect();
+        let mut map = CapacityMap::build(self.fine.grid(), &inputs)?;
+        let factor = usize::try_from(self.coarsen).unwrap_or(1);
+        if factor > 1 {
+            map = map.coarsen(factor, factor);
+        }
+        Ok(map)
+    }
+
     /// The tile grid of the capacities it gives (the fine grid merged by the coarsening factor).
     #[must_use]
     pub fn grid(&self) -> TileGrid {
