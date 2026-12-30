@@ -779,8 +779,8 @@ fn build(
                 }
                 (Some(dn), None) if lo == 0 && hi == width => bm.ctx.reg_name(node, &dn.pieces)?,
                 // A run of part of the variable: its bits by name. A variable whose bits have
-                // no names (an unpacked struct) leaves the run without one, as before.
-                (Some(dn), None) => bm.ctx.reg_name(node, &dn.pieces).map_or_else(
+                // no names leaves the run without one.
+                (Some(dn), None) => bm.ctx.part_names(node, &dn.pieces).map_or_else(
                     |_| RegName(Vec::new()),
                     |full| full.part(lo as u64, hi as u64),
                 ),

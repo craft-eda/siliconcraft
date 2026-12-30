@@ -134,6 +134,9 @@ pub const MAX_EXPR_DEPTH: u32 = 512;
 /// The deepest chain of type references (alias, enum base, element type) followed.
 const MAX_TYPE_DEPTH: u32 = 64;
 
+/// The most elements of an array of structs whose members get names of their own.
+const MAX_ELEMENT_NAMES: u64 = 1 << 16;
+
 /// The extra index bits for the offset arithmetic of a select of elements wider than one bit:
 /// the element width is below 2^21.
 const ELEM_SLACK: u32 = 21;
@@ -3316,7 +3319,20 @@ impl ExprCtx<'_> {
     pub fn reg_name(&mut self, holder: &Node, path: &[NamePiece]) -> R<RegName> {
         let mut out = Vec::new();
         let mut pieces = path.to_vec();
-        self.collect_names(holder, &mut pieces, &mut out, 0)?;
+        self.collect_names(holder, &mut pieces, &mut out, (0, false))?;
+        Ok(RegName(out))
+    }
+
+    /// As [`ExprCtx::reg_name`] for a variable that several registers hold parts of. The members of an
+    /// unpacked struct have names here too; the first one holds the least significant bits.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`ExprCtx::declared_selectors`].
+    pub(crate) fn part_names(&mut self, holder: &Node, path: &[NamePiece]) -> R<RegName> {
+        let mut out = Vec::new();
+        let mut pieces = path.to_vec();
+        self.collect_names(holder, &mut pieces, &mut out, (0, true))?;
         Ok(RegName(out))
     }
 
@@ -3325,35 +3341,100 @@ impl ExprCtx<'_> {
         holder: &Node,
         pieces: &mut Vec<NamePiece>,
         out: &mut Vec<DeclName>,
-        depth: u32,
+        (depth, unpacked): (u32, bool),
     ) -> R<()> {
         if depth > MAX_TYPE_DEPTH {
             return Err(too_deep("a type"));
         }
         let ast = self.ast;
-        let id = self.resolved_type(holder, "type")?;
-        let t = ast.node(id).map_err(one)?;
-        if t.kind == "UnpackedStructType" {
-            // No rule names the bits of an unpacked struct held in a register.
-            return Err(not_representable("a register of an unpacked struct type"));
+        let mut id = self.resolved_type(holder, "type")?;
+        let mut t = ast.node(id).map_err(one)?;
+        // An unpacked array of structs: the first element holds the most significant bits.
+        let mut ranges = Vec::new();
+        while unpacked && t.kind == "FixedSizeUnpackedArrayType" {
+            let Some(Value::Str(s)) = t.get("range") else {
+                return Err(malformed(t, "range"));
+            };
+            ranges.push(parse_range(s).ok_or_else(|| malformed(t, "range"))?);
+            id = self.resolved_type(t, "elementType")?;
+            t = ast.node(id).map_err(one)?;
         }
-        if t.kind == "PackedStructType" {
+        if !ranges.is_empty()
+            && matches!(t.kind.as_str(), "PackedStructType" | "UnpackedStructType")
+        {
+            let mut elements: Vec<Vec<Selector>> = vec![Vec::new()];
+            for (left, right) in ranges {
+                let n = left.abs_diff(right) + 1;
+                if elements.len() as u64 * n > MAX_ELEMENT_NAMES {
+                    return Err(not_representable("the names of a large array of structs"));
+                }
+                let step = if left <= right { 1 } else { -1 };
+                let more = |of: &Vec<Selector>| {
+                    let of = of.clone();
+                    let at = std::iter::successors(Some(left), move |i| Some(i + step));
+                    let at = at.take(usize::try_from(n).unwrap_or(0));
+                    at.map(move |i| [of.as_slice(), &[Selector::Index(i)]].concat())
+                };
+                elements = elements.iter().flat_map(more).collect();
+            }
             let Some(Value::List(items)) = t.get("members") else {
                 return Err(malformed(t, "members"));
             };
-            for it in items {
-                let Value::Node(fid) = it else { continue };
-                let f = ast.node(*fid).map_err(one)?;
-                if f.kind != "Field" {
-                    continue;
+            for of in elements {
+                if let Some(last) = pieces.last_mut() {
+                    last.selectors = of;
                 }
-                pieces.push(name_piece(&f.name, Vec::new()));
-                self.collect_names(f, pieces, out, depth + 1)?;
-                pieces.pop();
+                let is_unpacked = t.kind == "UnpackedStructType";
+                self.collect_members((items, is_unpacked), pieces, out, (depth, unpacked))?;
+            }
+            if let Some(last) = pieces.last_mut() {
+                last.selectors.clear();
             }
             return Ok(());
         }
+        if t.kind == "UnpackedStructType" && !unpacked {
+            // No rule names the bits of an unpacked struct held in a register.
+            return Err(not_representable("a register of an unpacked struct type"));
+        }
+        if t.kind == "PackedStructType" || t.kind == "UnpackedStructType" {
+            let Some(Value::List(items)) = t.get("members") else {
+                return Err(malformed(t, "members"));
+            };
+            // An unpacked struct is no vector, so its variable has no range.
+            let is_unpacked = t.kind == "UnpackedStructType";
+            if let Some(last) = pieces.last_mut().filter(|_| is_unpacked) {
+                last.selectors.clear();
+            }
+            return self.collect_members((items, is_unpacked), pieces, out, (depth, unpacked));
+        }
         out.push(self.decl_name(holder, pieces)?);
+        Ok(())
+    }
+
+    /// The names of the bits of the members `items` of a struct, those of the most significant bits first: the first
+    /// member of a packed struct, and the last one of an unpacked one (its `bitOffset` is the highest).
+    fn collect_members(
+        &mut self,
+        (items, last_first): (&[Value], bool),
+        pieces: &mut Vec<NamePiece>,
+        out: &mut Vec<DeclName>,
+        (depth, unpacked): (u32, bool),
+    ) -> R<()> {
+        let ast = self.ast;
+        let mut items: Vec<&Value> = items.iter().collect();
+        if last_first {
+            items.reverse();
+        }
+        for it in items {
+            let Value::Node(fid) = it else { continue };
+            let f = ast.node(*fid).map_err(one)?;
+            if f.kind != "Field" {
+                continue;
+            }
+            pieces.push(name_piece(&f.name, Vec::new()));
+            self.collect_names(f, pieces, out, (depth + 1, unpacked))?;
+            pieces.pop();
+        }
         Ok(())
     }
 

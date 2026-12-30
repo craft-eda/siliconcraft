@@ -434,6 +434,21 @@ fn registers_of_some_members_of_a_struct_variable_have_names() {
     assert_eq!(names, want.map(|(a, b)| (a.to_owned(), b.to_owned())));
 }
 
+/// The same for an unpacked struct, with an array of structs in it.
+#[test]
+fn registers_of_some_members_of_an_unpacked_struct_have_names() {
+    let m = model("ff_unpacked_part");
+    let regs = &m.modules[m.top.index()].regs;
+    let mut names: Vec<String> = regs.iter().map(|r| r.name.to_string()).collect();
+    names.sort();
+    let want = [
+        "s.on.value",
+        "s.regs[0].part.value[2:0]",
+        "s.regs[1].part.value[2:0]",
+    ];
+    assert_eq!(names, want);
+}
+
 // ---- interface ports on the top module ----
 
 #[test]
