@@ -14,6 +14,7 @@ use sc_db::{RouteKind, RouteStatus, Via, ViaRef};
 use sc_floorplan::codes::{CHECK_REPORT, DEFAULT_PLAN};
 use sc_floorplan::pdn::build::{DefRef, build_replace};
 use sc_floorplan::pdn::check::check_with;
+use sc_floorplan::pdn::geom::has_macro_pins;
 use sc_floorplan::pdn::data::{Axis, Supply, SupplyUse};
 use sc_floorplan::pdn::plan::{
     ConnectParams, PatternParams, PatternSpec, StrategyParams, ViaArrayParams, ViaRuleParams, plan,
@@ -497,8 +498,12 @@ fn pattern_params(p: PatternParam) -> Result<PatternParams, Diagnostic> {
 }
 
 /// The default plan of the knobs: patterns `rails`, `straps_v` and `straps_h`, one strategy of
-/// each name over all supply nets.
-fn default_plan(k: &PdnKnobs) -> Result<(Vec<PatternParams>, Vec<StrategyParams>), Diagnostic> {
+/// each name over all supply nets, and with `macro_pins` the pattern of the same name last, so
+/// the supply pins of the placed macros get the straps.
+fn default_plan(
+    k: &PdnKnobs,
+    macro_pins: bool,
+) -> Result<(Vec<PatternParams>, Vec<StrategyParams>), Diagnostic> {
     let [rail, v_layer, h_layer] = k.layers.as_slice() else {
         return Err(Diagnostic::new(
             sc_floorplan::codes::PLAN,
@@ -508,7 +513,7 @@ fn default_plan(k: &PdnKnobs) -> Result<(Vec<PatternParams>, Vec<StrategyParams>
             ),
         ));
     };
-    let patterns = vec![
+    let mut patterns = vec![
         PatternParams {
             name: "rails".into(),
             spec: PatternSpec::Rails {
@@ -539,6 +544,12 @@ fn default_plan(k: &PdnKnobs) -> Result<(Vec<PatternParams>, Vec<StrategyParams>
             },
         },
     ];
+    if macro_pins {
+        patterns.push(PatternParams {
+            name: "macro_pins".into(),
+            spec: PatternSpec::MacroPins,
+        });
+    }
     let strategies = patterns
         .iter()
         .map(|p| StrategyParams {
@@ -648,7 +659,7 @@ floorplan.pdn_plan -label plan
         let arrays = array_params(p.via_arrays);
         let (patterns, strategies) = if default_plan_used {
             let k = PdnKnobs::from_values(&ctx.env.knobs)?;
-            default_plan(&k)?
+            default_plan(&k, has_macro_pins(&snap.design))?
         } else {
             let patterns = p
                 .patterns

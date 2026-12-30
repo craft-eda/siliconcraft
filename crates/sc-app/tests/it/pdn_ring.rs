@@ -2555,3 +2555,78 @@ fn a_stack_the_build_left_out_at_a_macro_pin_is_counted_and_nothing_else_is_exem
     let c = check_clean_codes(&mut ctx, &reg);
     assert!(c.contains(&"FLP0029".to_owned()), "{c:?}");
 }
+
+// ------------------------------------------------------------------------------------------
+// The default plan and the supply pins of macros.
+
+/// Places the two macros of `Lib::PinMacros` in the core, away from the pads.
+fn place_pin_macros(ctx: &mut Ctx) {
+    for (name, x, y) in [("m0", 300_000, 300_000), ("m1", 600_000, 500_000)] {
+        place_inst_as(
+            ctx,
+            name,
+            x,
+            y,
+            sc_core::geom::Orient::N,
+            sc_db::PlaceStatus::Fixed,
+        );
+    }
+}
+
+fn default_plan_names(ctx: &mut Ctx, reg: &sc_app::Registry) -> Vec<String> {
+    for d in <sc_app::PdnKnobs as sc_api::knob::Knobs>::defs() {
+        ctx.env.knobs.insert(d.name, d.default);
+    }
+    step(
+        ctx,
+        reg,
+        "floorplan.supply_nets",
+        supplies("power", "ground", false),
+    )
+    .unwrap();
+    let out = step(ctx, reg, "floorplan.pdn_plan", json!({})).unwrap();
+    assert_eq!(out["default_plan"], true, "{out}");
+    out["patterns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn the_default_plan_connects_the_supply_pins_of_placed_macros() {
+    let (mut ctx, reg, _dir) = world_variant(Some(&chip_rules_for_pins()), Lib::PinMacros);
+    place_pin_macros(&mut ctx);
+    step(
+        &mut ctx,
+        &reg,
+        "floorplan.place_pads",
+        json!({"require": "clean"}),
+    )
+    .unwrap();
+    step(&mut ctx, &reg, "floorplan.finish_io", json!({})).unwrap();
+    let names = default_plan_names(&mut ctx, &reg);
+    assert_eq!(names, ["rails", "straps_v", "straps_h", "macro_pins"]);
+    built(&mut ctx, &reg);
+    let check = step(
+        &mut ctx,
+        &reg,
+        "floorplan.pdn_check",
+        json!({"require": "report"}),
+    )
+    .unwrap();
+    assert_eq!(check["pins"], 4, "{check}");
+    assert_eq!(check["unreached_pins"], 0, "{check}");
+}
+
+#[test]
+fn the_default_plan_of_a_design_without_placed_macros_has_no_macro_pins() {
+    // Macros that are not placed give no pin shape.
+    let (mut ctx, reg, _dir) = world_variant(Some(&chip_rules_for_pins()), Lib::PinMacros);
+    let names = default_plan_names(&mut ctx, &reg);
+    assert_eq!(names, ["rails", "straps_v", "straps_h"]);
+    let (mut ctx, reg, _dir) = world(RULES);
+    let names = default_plan_names(&mut ctx, &reg);
+    assert_eq!(names, ["rails", "straps_v", "straps_h"]);
+}

@@ -107,7 +107,7 @@ One checkpoint section `pdn.record`: a format byte (1), then the canonical postc
 
 ## The sky130 default plan
 
-With no patterns and no strategies, `floorplan.pdn_plan` stores three strategies over all supply nets: `rails`, `straps_v` (vertical) and `straps_h` (horizontal) on the three layers of `pdn.layers`, and gives the note `FLP0035` with the values. The knob defaults are the plan of the open sky130 high-density reference flow [@orfs-sky130hd-pdn]:
+With no patterns and no strategies, `floorplan.pdn_plan` stores three strategies over all supply nets: `rails`, `straps_v` (vertical) and `straps_h` (horizontal) on the three layers of `pdn.layers`, and a fourth, `macro_pins`, when the design has a placed macro with a pin shape on a routing layer (a design without one gets the three, as before), and gives the note `FLP0035` with the values. The knob defaults are the plan of the open sky130 high-density reference flow [@orfs-sky130hd-pdn]:
 
 | Knob | Default | Source |
 |---|---|---|
@@ -123,7 +123,7 @@ The offset places the centre of the first strap from the lower left corner of th
 
 ## The ASAP7 plan of the corpus
 
-The kit data (`[kit.asap7.pdn]` of `bench/reference/synth.toml`) states the plan of the reference platform [@orfs-asap7-pdn]; nothing of it is built in:
+The kit data (`[kit.asap7.pdn]` of `bench/reference/synth.toml`) states the plan of the reference platform [@orfs-asap7-pdn]; nothing of it is built in. A plan given to `floorplan.pdn_plan` is stored as it is: the `macro_pins` pattern of the default plan is not added to it, so this plan keeps the behaviour of its reference:
 
 | Statement of the reference | In the plan |
 |---|---|

@@ -134,6 +134,14 @@ pub fn macro_pins(d: &Design, libs: &LibSet) -> Vec<MacroPin> {
     out
 }
 
+/// Whether the design has a placed macro with a pin shape on a routing layer.
+#[must_use]
+pub fn has_macro_pins(d: &Design) -> bool {
+    d.libs
+        .as_deref()
+        .is_some_and(|libs| !macro_pins(d, libs).is_empty())
+}
+
 /// `r` grown by `by` on every side.
 #[must_use]
 pub fn grow(r: Rect, by: Dbu) -> Rect {
