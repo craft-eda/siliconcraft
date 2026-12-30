@@ -66,7 +66,7 @@ pub struct LoadOptions {
 }
 
 /// The rows a read adds to the large tables before it moves them to disk.
-pub(super) const SPILL_ROWS: u64 = if cfg!(test) { 4 } else { 1 << 24 };
+pub(super) const SPILL_ROWS: u64 = if cfg!(test) { 4 } else { 1 << 22 };
 
 /// The rows of the large tables of `d`, which [`Txn::spill`] moves.
 fn spilled_rows(d: &sc_db::Design) -> u64 {
