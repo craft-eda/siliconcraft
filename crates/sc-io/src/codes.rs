@@ -279,6 +279,8 @@ pub const VLG0119: Code = Code::error("VLG0119");
 pub const VLG0120: Code = Code::error("VLG0120");
 /// An internal error of the Verilog loader (a bug).
 pub const VLG0121: Code = Code::error("VLG0121");
+/// A gzip-compressed Verilog file whose stream is damaged.
+pub const VLG0122: Code = Code::error("VLG0122");
 /// A design with no top module, which the Verilog writer needs.
 pub const VLG0201: Code = Code::error("VLG0201");
 /// A name that cannot be written as a Verilog identifier.
@@ -1085,6 +1087,17 @@ pub const CODES: &[CodeInfo] = &[
                       Severity: error.",
     },
     CodeInfo {
+        code: VLG0122,
+        summary: "a gzip-compressed Verilog file does not decompress",
+        explanation: "The Verilog file starts with the gzip magic bytes (1f 8b), so it is read \
+                      as gzip, and the stream is damaged: a bad header, a failed checksum or \
+                      length check, bad compressed data, or a file that ends before the end of \
+                      the stream. The message names the file and what the decoder found. A \
+                      file is taken as gzip by its first two bytes, never by its name, and all \
+                      its members are read one after the other. Nothing is loaded. Compress \
+                      the file again from its source. Severity: error.",
+    },
+    CodeInfo {
         code: VLG0201,
         summary: "design has no top module",
         explanation: "The Verilog writer writes the modules the top module reaches first, so it \
@@ -1340,6 +1353,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 155);
+        assert_eq!(CODES.len(), 156);
     }
 }
