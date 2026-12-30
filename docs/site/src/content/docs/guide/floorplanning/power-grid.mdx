@@ -19,7 +19,7 @@ The grid takes three steps, each a command:
 2. `floorplan.pdn_plan` stores the plan: patterns (the geometry of rails, straps, rings) and strategies (a pattern bound to nets, a region and via rules).
 3. `floorplan.pdn` builds the strategies as special wiring, with a stack of vias at every crossing of two shapes of one net.
 
-With no patterns and no strategies, the plan is the default plan of the `pdn` knobs: rails along every row on the lowest layer of the cell rail pins, vertical straps and horizontal straps on the layers of `pdn.layers`. This flow builds it for the counter at a utilisation of 0.3:
+With no patterns and no strategies, the plan is the default plan of the `pdn` knobs: rails along every row on the lowest layer of the cell rail pins, vertical straps and horizontal straps on the layers of `pdn.layers`. When a placed macro has supply pins of these nets, the plan connects them too. This flow builds it for the counter at a utilisation of 0.3:
 
 ```tcl write title="out/floorplan/grid.tcl"
 checkpoint.load out/fp-synth/checkpoints/counter_synth.sckpt
@@ -142,7 +142,7 @@ The generate rules of the library are enough for the sky130 examples of this cha
 ## Checking the grid
 
 <GuideSection id="checking-the-grid" written>
-`floorplan.pdn_check` checks the special wiring of the supply nets: every pin of a placed cell reaches a shape of its net, every crossing has its vias, and the wires of each net form one piece. It changes nothing. `-require clean` fails the step on a finding; `-require report` gives a note with the counts and the first findings and the step succeeds.
+`floorplan.pdn_check` checks the special wiring of the supply nets: every pin of a placed cell reaches the grid of its net, every crossing has its vias, and the wires of each net form one piece. It changes nothing. `-require clean` fails the step on a finding; `-require report` gives a note with the counts and the first findings and the step succeeds.
 
 This flow checks the grid built above:
 
@@ -159,6 +159,7 @@ siliconcraft run out/floorplan/grid-check.tcl --run-dir out/fp-grid-check --prin
 {
   "pins": 0,
   "unreached_pins": 0,
+  "disjoint_pins": 0,
   "crossings": 15,
   "missing_vias": 0,
   "blocked_crossings": 0,
@@ -209,6 +210,7 @@ siliconcraft run out/floorplan/grid-small.tcl --run-dir out/fp-grid-small --prin
 {
   "pins": 0,
   "unreached_pins": 0,
+  "disjoint_pins": 0,
   "crossings": 6,
   "missing_vias": 0,
   "blocked_crossings": 0,
