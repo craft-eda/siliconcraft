@@ -314,6 +314,19 @@ impl ViaTable {
         id
     }
 
+    /// Appends vias, as [`ViaTable::push`] does one at a time.
+    pub(crate) fn extend(&mut self, vias: &[Via]) {
+        self.net.extend(vias.iter().map(|v| v.net));
+        self.via.extend(vias.iter().map(|v| v.via));
+        self.at.extend(vias.iter().map(|v| v.at));
+        self.orient.extend(vias.iter().map(|v| v.orient));
+        self.kind.extend(vias.iter().map(|v| v.kind));
+        self.status.extend(vias.iter().map(|v| v.status));
+        self.shape.extend(vias.iter().map(|v| v.shape));
+        self.mask.extend(vias.iter().map(|v| v.mask));
+        self.alive.extend(std::iter::repeat_n(true, vias.len()));
+    }
+
     pub(crate) fn push_tombstone(&mut self) -> ViaId {
         let id = self.push(&Via {
             net: NetId::new(0),
