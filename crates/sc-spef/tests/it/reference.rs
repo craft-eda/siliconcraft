@@ -21,4 +21,20 @@ fn reads_openrcx_reference() {
     };
     assert!(d_nets > 10_000, "the file has {d_nets} nets");
     assert_eq!(spef.nets.len(), d_nets);
+    // Read in parts on many threads, the nets are the same, and the text of the nets is let go
+    // after each of the three times it is read.
+    let released = std::sync::atomic::AtomicUsize::new(0);
+    let (parts, _) = sc_spef::read_each(
+        &text,
+        "routed-openrcx.spef",
+        |_| |n| n,
+        |r| {
+            released.fetch_add(r.len(), std::sync::atomic::Ordering::Relaxed);
+        },
+    )
+    .unwrap_or_else(|e| panic!("{} errors", e.len()));
+    assert_eq!(parts.header, spef.header);
+    assert_eq!(parts.nets, spef.nets);
+    let first = text.windows(7).position(|w| w == b"*D_NET ").unwrap();
+    assert_eq!(released.into_inner(), 3 * (text.len() - first));
 }

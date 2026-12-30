@@ -27,7 +27,7 @@ use sc_core::names::bus_bit_readings;
 use sc_db::library::model::PinDirection;
 use sc_db::{Design, MasterRef, PortDir, RcNet, RcNode};
 use sc_format::IO0002;
-use sc_kernel::{Ctx, try_map_costed};
+use sc_kernel::Ctx;
 use sc_spef::{SpefCap, SpefConn, SpefDir, SpefNet, SpefNode, SpefPartner};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -478,17 +478,44 @@ io.read_spef -file out/help/extracted.spef -label read
         reason = "read, map in parallel, report, store: one sequence"
     )]
     fn run(&self, ctx: &mut Ctx, p: ReadSpefParams) -> Result<SpefRead, Diagnostic> {
-        let bytes = std::fs::read(&p.file)
+        // The file is mapped from a copy, and its pages go as its nets are read: neither the text
+        // nor the nets of a large file are all in memory, only the networks made of them.
+        let scratch = ctx.env.scratch.clone().unwrap_or_else(std::env::temp_dir);
+        let text = sc_mmap::Mapped::copy_of(std::path::Path::new(&p.file), &scratch)
             .map_err(|e| Diagnostic::new(IO0002, format!("cannot read {}: {e}", p.file)))?;
-        let (spef, notes) = match sc_spef::read(&bytes, &p.file) {
+        let snap = ctx.db.snapshot();
+        let d = &snap.design;
+        let dbu_per_um = f64::from(d.libs.as_ref().map_or(1000, |l| l.dbu_per_micron()));
+        let read = sc_spef::read_each(
+            text.bytes(),
+            &p.file,
+            |bus| {
+                let names = Names::new(d, bus);
+                move |s: SpefNet| {
+                    let made = match names.net_of(&s) {
+                        Some((net, other)) => {
+                            network(&names, net, &s, dbu_per_um).map(|(rc, f)| (net, rc, f, other))
+                        }
+                        None => Err(Left::Unknown(s.bit.map_or_else(
+                            || s.name.clone(),
+                            |b| sc_core::names::bus_bit_name(&s.name, b),
+                        ))),
+                    };
+                    (s.name, made)
+                }
+            },
+            |r| {
+                let _ = text.release(r);
+            },
+        );
+        let (spef, notes) = match read {
             Ok(r) => r,
             Err(d) => return Err(fail(ctx, d, "reading SPEF")),
         };
+        drop(text);
         for n in notes {
             ctx.env.emit(n);
         }
-        let snap = ctx.db.snapshot();
-        let d = &snap.design;
         let rc_corner = match p.rc_corner {
             Some(c) => c,
             None => d.corners.first().map(|c| c.rc.clone()).ok_or_else(|| {
@@ -498,23 +525,6 @@ io.read_spef -file out/help/extracted.spef -label read
                 )
             })?,
         };
-        let dbu_per_um = f64::from(d.libs.as_ref().map_or(1000, |l| l.dbu_per_micron()));
-        let names = Names::new(d, spef.bus_delimiter);
-        // One task per net, the costliest first; the results come back in the order of the file.
-        let made = try_map_costed(
-            &spef.nets,
-            |s| (s.caps.len() + s.res.len() + s.conns.len()) as u64,
-            |_, s| {
-                let Some((net, other)) = names.net_of(s) else {
-                    let shown = s.bit.map_or_else(
-                        || s.name.clone(),
-                        |b| sc_core::names::bus_bit_name(&s.name, b),
-                    );
-                    return Ok(Err(Left::Unknown(shown)));
-                };
-                Ok(network(&names, net, s, dbu_per_um).map(|(rc, f)| (net, rc, f, other)))
-            },
-        )?;
         let (mut unknown, mut node, mut value, mut refused, mut twice, mut other_reading) = (
             Fold::default(),
             Fold::default(),
@@ -526,18 +536,16 @@ io.read_spef -file out/help/extracted.spef -label read
         let mut folded = 0_u64;
         let mut stored: Vec<(NetId, RcNet)> = Vec::new();
         // The first net of the file that reaches a net of the design has it.
-        let mut owner: HashMap<NetId, &str> = HashMap::new();
-        for (r, s) in made.into_iter().zip(&spef.nets) {
+        let mut owner: HashMap<NetId, String> = HashMap::new();
+        let nets = spef.nets.len() as u64;
+        for (name, r) in spef.nets {
             match r {
                 Ok((net, rc, f, other)) => {
                     if let Some(first) = owner.get(&net) {
-                        twice.add(format!(
-                            "`{}` and `{first}` are one net of the design",
-                            s.name
-                        ));
+                        twice.add(format!("`{name}` and `{first}` are one net of the design"));
                         continue;
                     }
-                    owner.insert(net, &s.name);
+                    owner.insert(net, name);
                     if let Some(m) = other {
                         other_reading.add(m);
                     }
@@ -611,7 +619,7 @@ io.read_spef -file out/help/extracted.spef -label read
             });
         let out = SpefRead {
             rc_corner: rc_corner.clone(),
-            nets: spef.nets.len() as u64,
+            nets,
             stored: stored.len() as u64,
             skipped,
             kept,

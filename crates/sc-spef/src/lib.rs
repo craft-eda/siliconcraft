@@ -13,5 +13,5 @@ pub mod write;
 
 pub use constructs::{CONSTRUCTS, INVENTORY, VERSIONS, WRITES};
 pub use model::{Spef, SpefCap, SpefConn, SpefDir, SpefHeader, SpefNet, SpefNode, SpefPartner};
-pub use read::{MAX_ERRORS, read};
+pub use read::{MAX_ERRORS, ReadEach, read, read_each};
 pub use write::{WRITTEN, write_spef, write_spef_string};
