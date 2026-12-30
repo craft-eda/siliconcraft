@@ -339,7 +339,8 @@ impl<'a> Txn<'a> {
         module: ModuleId,
         local: &str,
     ) -> Result<(), DbError> {
-        if !sc_core::hier_name::has_sep(local) {
+        // Without a scope no name reads through one.
+        if self.design.scopes.is_empty() || !sc_core::hier_name::has_sep(local) {
             return Ok(());
         }
         let text = self.scope_text(scope);
