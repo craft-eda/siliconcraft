@@ -7,10 +7,12 @@
 pub mod codes;
 mod constructs;
 pub mod fuzz;
+mod expect;
 mod lookup;
 pub mod model;
 mod read;
 
 pub use constructs::{CONSTRUCTS, INVENTORY, VERSIONS, find};
+pub use expect::{Expect, Fill, MetalGeom, WINDOW_TRACKS};
 pub use model::{Context, Row, Rules, SectionCounts, Table};
 pub use read::{MAX_ERRORS, read};

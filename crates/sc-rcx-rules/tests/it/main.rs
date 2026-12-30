@@ -2,5 +2,6 @@
     unreachable_pub,
     reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
 )]
+mod expect;
 mod lookup;
 mod reader;
