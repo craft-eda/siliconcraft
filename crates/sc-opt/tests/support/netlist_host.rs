@@ -86,6 +86,8 @@ fn remap_fault_of(name: &str) -> Option<RemapFault> {
         "remap.relax_to_latest" => Some(RemapFault::RelaxToLatest),
         "remap.cells_at_target_gain" => Some(RemapFault::CellsAtTargetGain),
         "remap.identity_incumbent" => Some(RemapFault::IdentityIncumbent),
+        "remap.groups_in_range" => Some(RemapFault::GroupsInRange),
+        "remap.range_no_width" => Some(RemapFault::RangeNoWidth),
         _ => None,
     }
 }

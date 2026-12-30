@@ -135,6 +135,7 @@ pub(crate) fn run(
         // Only a critical remap chooses between cells with two outputs and single-output cells;
         // the area recovery never takes one.
         groups: crit && opts.multi_output,
+        group_margin: None,
     };
     // The epsilon of `wns_range` is the measured error of the timer of the model of this step;
     // no step measures one yet, so `map.critical_range` applies (notes `SYN0461`, `SYN0465`).
@@ -154,7 +155,14 @@ pub(crate) fn run(
         reason = "the knob registry keeps map.scope_halo in 0..=8 and map.region_cost above 0"
     )]
     let (halo, bound) = (map.scope_halo as u32, map.region_cost as u64);
-    let critical = RemapGenerator::critical(run, select.clone(), halo);
+    let on = crit && opts.multi_output && map.multi_output_critical;
+    let guard = sc_synth::rewrite::Hooks::current().group_range(on.then_some(
+        sc_synth::rewrite::GroupRange {
+            share: map.critical_range,
+            narrow: map.critical_narrow,
+        },
+    ));
+    let critical = RemapGenerator::critical(run, select.clone(), halo).guarding_groups(guard);
     let area = RemapGenerator::area(run, select, None, false, false);
     let rw: &RemapGenerator<'_> = if crit { &critical } else { &area };
     let mut rounds = Rounds {

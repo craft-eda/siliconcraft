@@ -942,7 +942,12 @@ impl<'a, O: Objective> State<'a, O> {
                     }
                 }
             }
+            // Whether a cell, a wire or an inverter on one of them implements the node.
+            let alone = !direct.iter().any(|d| self.obj.is_some(&d.0));
             for (gi, p, v) in self.group_flows(n).into_iter().flatten() {
+                if !self.obj.admits_group(self.site(n, p as u8, &[]), &v, alone) {
+                    continue;
+                }
                 if self.obj.better(&v, &direct[p].0) {
                     direct[p] = (v, Imp::Group(gi));
                 }
@@ -1791,6 +1796,29 @@ impl<O: Objective> State<'_, O> {
             .iter()
             .all(|l| self.ok[self.loc(l.node().raw())][usize::from(l.is_compl())]);
         let mut log = Vec::new();
+        // The group as the cover has it now: whether its roots may stay on it.
+        let on_group = used
+            .iter()
+            .any(|&(n, p)| l.imp(n, p) == Imp::Group(gi as u32));
+        // A root with no other implementation takes the group whatever the objective says of
+        // the group there. Only an objective with marks is asked.
+        let guarded = t.is_some() && self.obj.guards_groups();
+        let mut lone = [false; 2];
+        if guarded {
+            for (slot, root) in lone.iter_mut().zip(&g.roots) {
+                let (node, phase) = (root.node as usize, usize::from(root.phase));
+                if !l.le(node, phase, 0) {
+                    *slot = self.drop_root(l, node, phase, &mut log).is_none();
+                    self.undo(l, &mut log, 0);
+                }
+            }
+        }
+        // The group goes only for the objective's rule of groups: a state that does not fit
+        // for another reason is judged by the prices, as without the rule.
+        let stays = !guarded
+            || !on_group
+            || !self.fits(l, &g, t.as_deref_mut())
+            || self.fits_on(l, &g, t.as_deref_mut(), Some(lone));
         let drop = self
             .price_drop(l, &used, &mut log)
             .filter(|_| self.fits(l, &g, t.as_deref_mut()));
@@ -1800,7 +1828,7 @@ impl<O: Objective> State<'_, O> {
         let take = leaves_ok
             .then(|| {
                 let a = self.take_all(l, gi, &used, &latent, &mut log);
-                let fits = self.fits(l, &g, t.as_deref_mut());
+                let fits = self.fits_on(l, &g, t.as_deref_mut(), Some(lone));
                 self.undo(l, &mut log, 0);
                 for &(n, p, old) in &stale {
                     l.put_imp(n, p, old);
@@ -1823,6 +1851,11 @@ impl<O: Objective> State<'_, O> {
             && t < best.0 - self.obj.tie()
         {
             best = (t, 2);
+        }
+        // A group that the objective no longer admits at a root goes when its roots have
+        // another implementation that fits, whatever that costs.
+        if !stays && drop.is_some() {
+            best.1 = 1;
         }
         match best.1 {
             1 => {
@@ -1848,6 +1881,20 @@ impl<O: Objective> State<'_, O> {
     /// leaves as they are now; the marks of the two roots are left as they were. Without marks
     /// every state fits.
     fn fits(&self, l: &mut impl Ledger, g: &GInfo, t: Option<Marks<'_, O>>) -> bool {
+        self.fits_on(l, g, t, None)
+    }
+
+    /// [`State::fits`] for a state whose used roots are on the group when `group` is given:
+    /// the objective must then also admit the group at the phase each root carries
+    /// (`Objective::admits_group_mark`); `group` says of each root whether it has no other
+    /// implementation.
+    fn fits_on(
+        &self,
+        l: &mut impl Ledger,
+        g: &GInfo,
+        t: Option<Marks<'_, O>>,
+        group: Option<[bool; 2]>,
+    ) -> bool {
         let Some(t) = t else {
             return true;
         };
@@ -1866,6 +1913,14 @@ impl<O: Objective> State<'_, O> {
                 let a = t[n][p];
                 let inv = Self::inverter_user(l, n, p);
                 if !self.admits_at(n, p, a, inv) || (i == early && a > old) {
+                    ok = false;
+                }
+                if let Some(lone) = group
+                    && usize::from(g.roots[i].phase) == p
+                    && !self
+                        .obj
+                        .admits_group_mark(self.site(n, p as u8, &[]), a, lone[i])
+                {
                     ok = false;
                 }
             }

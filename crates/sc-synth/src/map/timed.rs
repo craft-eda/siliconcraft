@@ -60,7 +60,22 @@ pub struct DelayInputs<'a> {
     pub sink_caps: Option<&'a [f64]>,
     /// How the outputs that pass D cannot meet are relaxed.
     pub relax: Relax,
+    /// The slack in fs that a cell with several outputs must leave at each of its roots
+    /// (`GroupGuard`); `None` takes such a cell wherever it fits.
+    pub group_margin: Option<Fs>,
 }
+
+/// The rule of a delay cover for the cells with several outputs when a margin is given
+/// (`DelayInputs::group_margin`): pass D takes none, and a pass under required times takes
+/// one only where its output arrives at least the margin before the required time that the
+/// pass holds for the root. A root that no single-output cell and no inverter implements
+/// takes the cell whatever the times (the cover would have no implementation otherwise).
+///
+/// The margin is the width of the critical range of the step that asks for the cover, so no
+/// root inside that range is the output of such a cell: a family of one drive cannot be sized
+/// by the steps that follow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::map) struct GroupGuard(pub Fs);
 
 /// The value of a phase in a delay cover: when the signal is there and the area flow that
 /// implementing it costs.
@@ -775,10 +790,18 @@ pub(in crate::map) trait Side: Sync {
     -> bool;
     /// See `Objective::admits_swap`: `p` is the phase that becomes the inverter on `q`.
     fn admits_swap<T: Arrivals>(&self, tm: &T, n: usize, q: usize, mark: Fs, p: usize) -> bool;
+    /// Whether a cell with several outputs may drive phase `p` of node `n` with the arrival
+    /// `at` ([`GroupGuard`]); `alone` says that nothing else implements the phase.
+    fn group_ok(&self, n: usize, p: usize, at: Fs, alone: bool) -> bool;
+    /// Whether the side has a [`GroupGuard`].
+    fn guards(&self) -> bool;
 }
 
 /// Pass D: the earlier arrival wins, ties by area flow.
-pub(in crate::map) struct First;
+pub(in crate::map) struct First {
+    /// Whether the cover has a [`GroupGuard`].
+    guarded: bool,
+}
 
 impl Side for First {
     fn required(&self, _: usize, _: usize) -> Fs {
@@ -799,6 +822,14 @@ impl Side for First {
 
     fn admits_swap<T: Arrivals>(&self, _: &T, _: usize, _: usize, mark: Fs, _: usize) -> bool {
         mark != NO_MARK
+    }
+
+    fn group_ok(&self, _: usize, _: usize, _: Fs, alone: bool) -> bool {
+        alone || !self.guarded
+    }
+
+    fn guards(&self) -> bool {
+        self.guarded
     }
 }
 
@@ -833,7 +864,7 @@ fn fits_swap(mark: Fs, own: Fs, d: Fs, other: Fs) -> bool {
 }
 
 /// The passes under required times: the least area flow among the arrivals that fit.
-pub(in crate::map) struct Under<'r>(&'r Required);
+pub(in crate::map) struct Under<'r>(&'r Required, Option<GroupGuard>);
 
 impl Side for Under<'_> {
     fn required(&self, n: usize, p: usize) -> Fs {
@@ -865,6 +896,18 @@ impl Side for Under<'_> {
             return false;
         };
         fits_swap(mark, self.0.own(n, p), d, self.0.req(n, q))
+    }
+
+    fn group_ok(&self, n: usize, p: usize, at: Fs, alone: bool) -> bool {
+        let Some(GroupGuard(margin)) = self.1 else {
+            return true;
+        };
+        // No required time is no critical range.
+        alone || at <= sub(self.0.req(n, p), margin)
+    }
+
+    fn guards(&self) -> bool {
+        self.1.is_some()
     }
 }
 
@@ -1099,6 +1142,20 @@ impl<T: Arrivals, C: CostModel + ?Sized, S: Side> Objective for Delay<'_, T, C, 
         )
     }
 
+    fn admits_group(&self, at: Site<'_>, v: &Arrival, alone: bool) -> bool {
+        self.side
+            .group_ok(self.idx(&at), usize::from(at.phase), v.at, alone)
+    }
+
+    fn guards_groups(&self) -> bool {
+        self.side.guards()
+    }
+
+    fn admits_group_mark(&self, at: Site<'_>, mark: Fs, alone: bool) -> bool {
+        self.side
+            .group_ok(self.idx(&at), usize::from(at.phase), shown(mark), alone)
+    }
+
     fn admits_swap(&self, at: Site<'_>, mark: Fs, inv: Site<'_>) -> bool {
         self.side.admits_swap(
             self.timing(),
@@ -1281,6 +1338,7 @@ pub(in crate::map) fn delay_cover<C: CostModel + ?Sized>(
         |shape| Timing::new(shape, input.lib, input.demands, d),
         |x| d.times.required(x),
         d.relax,
+        d.group_margin.map(GroupGuard),
         Timing::no_delay,
     )?;
     let mut cover = c.cover;
@@ -1297,7 +1355,7 @@ pub(in crate::map) fn delay_cover<C: CostModel + ?Sized>(
 
 /// The passes of the delay cover over any set of cells and any arrival model `T` (made from the
 /// shape of the cover by `timing`). `required_of` is the required time of a demand, `mode` how
-/// the demands that pass D cannot meet are relaxed, `no_delay` the error for a demand that the
+/// the demands that pass D cannot meet are relaxed, `guard` the rule for the cells with several outputs, `no_delay` the error for a demand that the
 /// area cover implements and the arrival model cannot.
 ///
 /// # Errors
@@ -1312,6 +1370,7 @@ pub(in crate::map) fn delay_passes<L, T, C>(
     timing: impl FnOnce(&Shape) -> T,
     required_of: impl Fn(Lit) -> Fs,
     mode: Relax,
+    guard: Option<GroupGuard>,
     no_delay: impl FnOnce(&T, &BitIr, BModuleId, Lit) -> Diagnostic,
 ) -> Result<Covered, Diagnostic>
 where
@@ -1336,7 +1395,9 @@ where
     let first: DelayFirst<'_, T, C> = Delay {
         area,
         tm: &cell,
-        side: First,
+        side: First {
+            guarded: guard.is_some(),
+        },
     };
     let (mut st, mut led) = State::new(
         ir,
@@ -1377,7 +1438,7 @@ where
     let under: UnderRequired<'_, '_, T, C> = Delay {
         area,
         tm: &cell,
-        side: Under(&req),
+        side: Under(&req, guard),
     };
     let mut st = st.rebind(&under);
     st.flow(&mut led);

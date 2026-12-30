@@ -983,6 +983,7 @@ fn remap_with(
         rank: CutRank::Arrival { area_slot: true },
         relax: Relax::PerOutput,
         groups: false,
+        group_margin: None,
     };
     let mut cover = cover_region(
         &r.ir,
@@ -1130,6 +1131,7 @@ fn the_remap_is_the_same_at_any_thread_count() {
                 rank: CutRank::Arrival { area_slot: true },
                 relax: Relax::PerOutput,
                 groups: false,
+                group_margin: None,
             };
             sc_kernel::try_map(&rs, |_, r| {
                 cover_region(

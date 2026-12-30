@@ -267,6 +267,10 @@ pub struct RegionRun<'a> {
     /// holds that of its largest region per thread, so the peak is the wave size times the
     /// largest region, which `map.region_cost` bounds.
     pub groups: bool,
+    /// The slack in fs that a cell with two outputs must leave at each of its roots: the width
+    /// of the critical range of the step (`DelayInputs::group_margin`). `None` takes such a
+    /// cell wherever it fits.
+    pub group_margin: Option<Fs>,
 }
 
 /// The cover of a region, in the literals of its module.
@@ -429,6 +433,7 @@ pub fn cover_region(
         times: &st,
         sink_caps: Some(&caps),
         relax: run.relax,
+        group_margin: run.group_margin,
     };
     let input = CoverInput {
         role_nodes: &[],

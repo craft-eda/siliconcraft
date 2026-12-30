@@ -190,6 +190,7 @@ fn model(
         rank: CutRank::Arrival { area_slot: true },
         relax: Relax::PerOutput,
         groups: opts.multi_output,
+        group_margin: None,
     };
     let step = serial_step((lib, opts, &run))?;
     let unit = step / u64::from(LO_STEP);

@@ -133,4 +133,21 @@ pub(in crate::map) trait Objective: Sync {
     /// inverter meets the required time that the users of its phase other than an inverter on
     /// it ask.
     fn admits_swap(&self, at: Site<'_>, mark: Self::Mark, inv: Site<'_>) -> bool;
+    /// Whether the phase `at` may be an output of a cell with several outputs with the value
+    /// `v` that the cell gives it in a flow pass; `alone` says that no cell with one output,
+    /// wire or inverter implements the node in this pass. Everything by default; a delay
+    /// objective with a margin for such cells refuses a root inside the critical range.
+    fn admits_group(&self, _at: Site<'_>, _v: &Self::Value, _alone: bool) -> bool {
+        true
+    }
+    /// Whether the objective may refuse a cell with several outputs at a root
+    /// ([`Objective::admits_group_mark`]); an exact pass asks the roots only then.
+    fn guards_groups(&self) -> bool {
+        false
+    }
+    /// The same question in an exact pass, for the mark the cell gives the phase; `alone` says
+    /// that the root has no other implementation.
+    fn admits_group_mark(&self, _at: Site<'_>, _mark: Self::Mark, _alone: bool) -> bool {
+        true
+    }
 }

@@ -430,6 +430,12 @@ pub enum RemapFault {
     /// Every pass of the delay cover takes the identity wiring of a full or half adder as the
     /// incumbent, not the wiring the required times were made over (`remap.identity_incumbent`).
     IdentityIncumbent,
+    /// The rounds leave a cell with two outputs wherever its cover takes it, whatever
+    /// `map.multi_output_critical` says (`remap.groups_in_range`).
+    GroupsInRange,
+    /// The range of `map.multi_output_critical` has no width: a cell with two outputs only has
+    /// to meet the required times of its roots (`remap.range_no_width`).
+    RangeNoWidth,
 }
 
 /// A fault of the units of the stage `remap` (pass `remap_timing`, a design with a block that
@@ -1160,6 +1166,8 @@ pub fn arm_remap(f: RemapFault) -> sc_synth::rewrite::Armed {
         RemapFault::RelaxToLatest => sc_synth::rewrite::Hooks::relax_to_latest(),
         RemapFault::CellsAtTargetGain => sc_synth::rewrite::Hooks::cells_at_target_gain(),
         RemapFault::IdentityIncumbent => sc_synth::rewrite::Hooks::incumbent_is_identity(),
+        RemapFault::GroupsInRange => sc_synth::rewrite::Hooks::groups_in_range(),
+        RemapFault::RangeNoWidth => sc_synth::rewrite::Hooks::range_no_width(),
     }
 }
 
@@ -1236,6 +1244,8 @@ pub const MUTATION_NAMES: &[&str] = &[
     "remap.relax_to_latest",
     "remap.cells_at_target_gain",
     "remap.identity_incumbent",
+    "remap.groups_in_range",
+    "remap.range_no_width",
     "restructure.corrupt_splices",
     "restructure.keep_without_gain",
     "restructure.start_when_met",

@@ -355,6 +355,7 @@ pub fn lut_cover(
             LutTiming::new,
             |_| 0,
             Relax::Slack,
+            None,
             |_, _, _, miss| {
                 Diagnostic::new(
                     SYN0413,

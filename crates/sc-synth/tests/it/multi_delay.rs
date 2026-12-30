@@ -134,6 +134,19 @@ fn timed_arriving(
     inputs: Vec<(Lit, Fs)>,
     req: Vec<(Lit, Fs)>,
 ) -> Cover {
+    timed_guarded(ir, m, lib, model, inputs, req, None)
+}
+
+/// As [`timed_arriving`], with the slack `margin` that a group must leave at its roots.
+fn timed_guarded(
+    ir: &BitIr,
+    m: BModuleId,
+    lib: &MatchLib,
+    model: &dyn MatchDelay,
+    inputs: Vec<(Lit, Fs)>,
+    req: Vec<(Lit, Fs)>,
+    margin: Option<Fs>,
+) -> Cover {
     let times = ModuleTimes {
         inputs,
         outputs: req,
@@ -166,6 +179,7 @@ fn timed_arriving(
         times: &times,
         sink_caps: None,
         relax: Relax::PerOutput,
+        group_margin: margin,
     };
     cover_timed_groups(ir, m, &cuts, lib, 2, &demands, &t, &groups).unwrap()
 }
@@ -565,4 +579,108 @@ fn the_late_input_of_a_half_adder_is_on_a_fastest_pin_under_binding_required_tim
         let got = arrivals(&c);
         assert!(got[0] <= req[0].1 && got[1] <= req[1].1, "{got:?} {req:?}");
     }
+}
+
+/// The worst arrival of a demand after pass D.
+fn pass_d_worst(c: &Cover) -> Fs {
+    c.timing.as_ref().unwrap().worst[0]
+}
+
+#[test]
+fn with_a_margin_pass_d_takes_no_group_and_a_later_pass_takes_one_that_leaves_the_margin() {
+    let (ir, m, s, co) = adder();
+    // The group is the faster cover (1,000 and 2,000 fs against 690,816 and 470,527 fs).
+    let model = Arcs {
+        inner: real(),
+        sum: 1_000,
+        carry: 2_000,
+    };
+    let req = vec![(s, 0), (co, 0)];
+    // Pass D takes cells of one output, so the outputs are held to 690,816 and 470,527 fs. The
+    // group leaves 689,816 and 468,527 fs there, more than the margin.
+    let c = timed_guarded(&ir, m, &lib(), &model, Vec::new(), req, Some(400_000));
+    assert_eq!(pass_d_worst(&c), 690_816);
+    assert_eq!(names(&c), ["fa_1"], "{:?}", c.gates);
+    assert_eq!(arrivals(&c), [1_000, 2_000]);
+}
+
+#[test]
+fn a_group_that_leaves_less_than_the_margin_at_one_root_is_refused() {
+    let (ir, m, s, co) = adder();
+    let model = Arcs {
+        inner: real(),
+        sum: 1_000,
+        carry: 2_000,
+    };
+    let req = vec![(s, 0), (co, 0)];
+    // The carry is held to 470,527 fs, and the group leaves 468,527 fs there: less than the
+    // margin. The sum keeps 689,816 fs and takes the cell for its output alone.
+    let c = timed_guarded(
+        &ir,
+        m,
+        &lib(),
+        &model,
+        Vec::new(),
+        req.clone(),
+        Some(469_000),
+    );
+    let fa: Vec<_> = c.gates.iter().filter(|g| name(g.cell) == "fa_1").collect();
+    assert_eq!(fa.len(), 1, "{:?}", names(&c));
+    assert!(
+        fa[0].partners.is_empty(),
+        "the carry is not an output of the cell"
+    );
+    assert_eq!(arrivals(&c), [1_000, 470_527]);
+    // With a margin that the sum does not keep either, no root takes the cell.
+    let c = timed_guarded(
+        &ir,
+        m,
+        &lib(),
+        &model,
+        Vec::new(),
+        req.clone(),
+        Some(690_000),
+    );
+    assert!(!names(&c).contains(&"fa_1".to_owned()), "{:?}", names(&c));
+    assert_eq!(arrivals(&c), [690_816, 470_527]);
+    // One fs less of margin and the group is taken.
+    let c = timed_guarded(&ir, m, &lib(), &model, Vec::new(), req, Some(468_527));
+    assert_eq!(names(&c), ["fa_1"], "{:?}", c.gates);
+}
+
+#[test]
+fn an_output_with_no_required_time_takes_the_group_whatever_the_margin() {
+    let (ir, m, _, _) = adder();
+    // No output is constrained: no root is inside a critical range.
+    let c = timed_guarded(
+        &ir,
+        m,
+        &lib(),
+        &real(),
+        Vec::new(),
+        Vec::new(),
+        Some(10_000_000),
+    );
+    assert_eq!(names(&c), ["fa_1"], "{:?}", c.gates);
+}
+
+#[test]
+fn a_root_that_no_other_cell_implements_takes_the_group_inside_the_margin() {
+    let (ir, m, s, co) = adder();
+    // No cell of one output computes the sum: the library has no XOR cell.
+    let lib = only(&["fa_1", "inv_1", "nand2_1", "nor2_1"]);
+    let model = CellLine::new(libs(), &lib, 4.0, false);
+    let c = timed_guarded(
+        &ir,
+        m,
+        &lib,
+        &model,
+        Vec::new(),
+        vec![(s, 0), (co, 0)],
+        Some(10_000_000),
+    );
+    let fa: Vec<_> = c.gates.iter().filter(|g| name(g.cell) == "fa_1").collect();
+    assert_eq!(fa.len(), 1, "{:?}", c.gates);
+    // The carry has cells of its own and is inside the margin: it stays off the group.
+    assert!(fa[0].partners.is_empty(), "{:?}", c.gates);
 }

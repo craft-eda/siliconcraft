@@ -1106,7 +1106,10 @@ fn body(
         rank: CutRank::Arrival { area_slot: true },
         relax: sc_synth::rewrite::Hooks::current().relax(Relax::of_knob(&map.relax)),
         groups,
+        group_margin: None,
     };
+    // The range in which a round leaves no cell with two outputs.
+    let guard = group_range(&map);
     let measured: Option<TimerError> = measured_error();
     let select = Selector {
         mode: map.critical.clone(),
@@ -1132,10 +1135,12 @@ fn body(
     let decompose = forms(ctx.env, &rk.decompose, &line, libs0, &lib);
     // The same rounds with no arrival-driven form: a round that takes a form is run this way
     // too and the timer of the step picks the one that stays (`OPT0233`).
-    let plain = decompose
-        .is_some()
-        .then(|| RemapGenerator::critical(run(opts.multi_output), select.clone(), halo));
+    let plain = decompose.is_some().then(|| {
+        RemapGenerator::critical(run(opts.multi_output), select.clone(), halo)
+            .guarding_groups(guard)
+    });
     let critical = RemapGenerator::critical(run(opts.multi_output), select.clone(), halo)
+        .guarding_groups(guard)
         .decomposing(decompose);
     let mut st = an.lease::<EngineState>(ctx.db, ctx.env, fixed, ())?;
     // The marked cells and nets are no gates of a region and are not sized.
@@ -1241,7 +1246,8 @@ fn body(
             Some(&alive),
             opts.multi_output,
             true,
-        );
+        )
+        .guarding_groups(guard);
         let mut area_rounds = Rounds {
             limit: 1,
             generator: &area,
@@ -1690,6 +1696,17 @@ pub(crate) fn cover_opts(map: &MapKnobs) -> MapOpts {
         exact_passes: 2,
         exact_stop: false,
     }
+}
+
+/// The critical range in which a round leaves no cell with two outputs
+/// (`map.multi_output_critical`, with `map.multi_output` on): the band of
+/// `map.critical_range`, or none.
+pub(crate) fn group_range(map: &MapKnobs) -> Option<sc_synth::rewrite::GroupRange> {
+    let on = map.multi_output == "on" && map.multi_output_critical;
+    sc_synth::rewrite::Hooks::current().group_range(on.then_some(sc_synth::rewrite::GroupRange {
+        share: map.critical_range,
+        narrow: map.critical_narrow,
+    }))
 }
 
 /// Why a round of the remap made no edit, for its note.

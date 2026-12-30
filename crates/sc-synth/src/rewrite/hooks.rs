@@ -47,6 +47,11 @@ struct Settings {
     target_gain: bool,
     /// The delay cover takes the identity as the incumbent wiring whatever it costs.
     identity_incumbent: bool,
+    /// The covers take a cell with two outputs wherever it fits, whatever
+    /// `map.multi_output_critical` says.
+    groups_in_range: bool,
+    /// A cell with two outputs must leave no slack at its roots: the range has no width.
+    range_no_width: bool,
 }
 
 #[cfg(feature = "testing")]
@@ -64,6 +69,8 @@ const OFF: Settings = Settings {
     relax_latest: false,
     target_gain: false,
     identity_incumbent: false,
+    groups_in_range: false,
+    range_no_width: false,
 };
 
 #[cfg(feature = "testing")]
@@ -243,6 +250,24 @@ impl Hooks {
     }
 }
 
+impl Hooks {
+    /// The critical range in which the covers of a command take no cell with two outputs:
+    /// `range`, from `map.multi_output_critical`, unless a test set a fault of the range.
+    #[must_use]
+    pub fn group_range(&self, range: Option<super::GroupRange>) -> Option<super::GroupRange> {
+        #[cfg(feature = "testing")]
+        if let Some(s) = &self.set {
+            if s.groups_in_range {
+                return None;
+            }
+            if s.range_no_width {
+                return range.map(|r| super::GroupRange { share: 0.0, ..r });
+            }
+        }
+        range
+    }
+}
+
 #[cfg(feature = "testing")]
 fn update(f: impl FnOnce(&mut Settings)) {
     SETTINGS.with(|s| {
@@ -332,6 +357,18 @@ impl Hooks {
     /// the region, not by its worst slack.
     pub fn relax_to_latest() -> Armed {
         arm(|s| s.relax_latest = true)
+    }
+
+    /// The covers take a cell with two outputs wherever it fits, whatever
+    /// `map.multi_output_critical` says.
+    pub fn groups_in_range() -> Armed {
+        arm(|s| s.groups_in_range = true)
+    }
+
+    /// The critical range of `map.multi_output_critical` has no width: a cell with two outputs
+    /// only has to meet the required times of its roots in a pass under required times.
+    pub fn range_no_width() -> Armed {
+        arm(|s| s.range_no_width = true)
     }
 
     /// The covers price every cell at the target gain, whatever `map.cell_gain` says.

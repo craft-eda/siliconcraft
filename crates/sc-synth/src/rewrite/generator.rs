@@ -18,7 +18,7 @@ use crate::map::decompose::{Decompose, Decomposed, decompose, worst_slack};
 use crate::net_region::{GateInst, NetRegion};
 use crate::{
     BandIn, Critical, Fs, MapOpts, MatchLib, ModuleTimes, RegionCover, RegionRun, TimerError,
-    cover_region, critical_epsilon,
+    cover_region, critical_band_ps, critical_epsilon,
 };
 
 /// What the generator made of one region.
@@ -138,6 +138,17 @@ fn flat_ids(gates: &[(ModuleId, Vec<GateInst>)]) -> Vec<u32> {
         .collect()
 }
 
+/// The seeds of a round ([`RemapGenerator::seeds`]).
+pub(super) struct Seeds {
+    /// The seeds per module, in the order of the gates.
+    pub(super) modules: Vec<Vec<InstId>>,
+    /// The notes of choosing them.
+    pub(super) notes: Vec<Diagnostic>,
+    /// The slack in fs that a cell with two outputs must leave in the covers of the round:
+    /// the width of the range of [`RemapGenerator::guarding_groups`], `None` without the rule.
+    pub(super) group_margin: Option<Fs>,
+}
+
 /// Which gates a remap starts from.
 enum Scope<'a> {
     /// The gates `select` picks grown by `halo`; the delay cover and then the area cover under
@@ -169,6 +180,43 @@ pub struct RemapGenerator<'a> {
     /// The fault of the tests: an arrival-driven form is taken when the worst output slack of
     /// its cover is lower, not higher. Off in a normal build.
     worse_form: bool,
+    /// The critical range that takes no cell with two outputs; off unless asked for.
+    guard: Option<GroupRange>,
+}
+
+/// The critical range of a round in which no cell with two outputs is left
+/// (`map.multi_output_critical`): the band of [`critical_band_ps`] for the shares
+/// `map.critical_range` and `map.critical_narrow` of the delay of the worst path, the rule of
+/// the critical band of the remap.
+///
+/// In a round with a worst slack below zero the range is `width` ps wide
+/// ([`GroupRange::width_ps`]). A cell with two outputs whose slack is below zero and within
+/// the width of the worst slack is a seed of the round beside the gates the selector picks.
+/// The covers of the round take such a cell only at a root that keeps the width as slack
+/// (`RegionRun::group_margin`), never in the delay pass.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GroupRange {
+    /// The share of the delay of the worst path.
+    pub share: f64,
+    /// The share of that delay below which a worst slack halves the range
+    /// (`map.critical_narrow`).
+    pub narrow: f64,
+}
+
+impl GroupRange {
+    /// The width of the range in ps for the worst slack `worst` of a round and the delay
+    /// `path_ps` of its worst path; 0 for a worst slack that is met.
+    #[must_use]
+    pub fn width_ps(&self, worst: Option<f64>, path_ps: Option<f64>) -> f64 {
+        match (worst, path_ps) {
+            (Some(wns), Some(path)) if wns < 0.0 => {
+                critical_band_ps(self.share, self.narrow, path, wns)
+                    .0
+                    .max(0.0)
+            }
+            _ => 0.0,
+        }
+    }
 }
 
 impl<'a> RemapGenerator<'a> {
@@ -194,6 +242,14 @@ impl<'a> RemapGenerator<'a> {
         self
     }
 
+    /// The same generator with the critical range `range` for the cells with two outputs
+    /// ([`GroupRange`]); `None` is the generator without the rule.
+    #[must_use]
+    pub fn guarding_groups(mut self, range: Option<GroupRange>) -> Self {
+        self.guard = range;
+        self
+    }
+
     /// The same generator with the fault of the tests: an arrival-driven form is taken when
     /// the worst output slack of its cover is lower than that of the covers before it.
     #[cfg(feature = "testing")]
@@ -213,6 +269,7 @@ impl<'a> RemapGenerator<'a> {
             decompose: None,
             leave_uncovered: false,
             worse_form: false,
+            guard: None,
         }
     }
 
@@ -236,6 +293,7 @@ impl<'a> RemapGenerator<'a> {
             decompose: None,
             leave_uncovered: false,
             worse_form: false,
+            guard: None,
         }
     }
 }
@@ -252,8 +310,14 @@ impl RemapGenerator<'_> {
         slack_ps: &[f64],
         (worst, path_ps): (Option<f64>, Option<f64>),
         widened: u32,
-    ) -> (Vec<Vec<InstId>>, Vec<Diagnostic>) {
+    ) -> Seeds {
         let (critical, note) = self.select.critical(worst, path_ps, widened);
+        let width_ps = self.guard.map(|g| g.width_ps(worst, path_ps));
+        // A round with no range (a worst slack that is met) has no rule.
+        let margin = width_ps.filter(|w| *w > 0.0).and_then(crate::fs_of_ps);
+        // A cell with two outputs inside the range: below zero and within the width of the
+        // worst slack.
+        let in_range = |s: f64| matches!((width_ps, worst), (Some(w), Some(wns)) if s.is_finite() && s < 0.0 && s <= wns + w);
         let picked = critical.pick(slack_ps, &flat_ids(gates));
         let mut at = 0;
         let mut out = Vec::with_capacity(gates.len());
@@ -262,7 +326,10 @@ impl RemapGenerator<'_> {
                 Scope::Critical { .. } => g
                     .iter()
                     .enumerate()
-                    .filter(|(k, _)| picked[at + k])
+                    .filter(|(k, x)| {
+                        picked[at + k]
+                            || (in_range(slack_ps[at + k]) && self::two_outputs(d, x.inst))
+                    })
                     .map(|(_, x)| x.inst)
                     .collect(),
                 Scope::Area {
@@ -280,7 +347,11 @@ impl RemapGenerator<'_> {
             });
             at += g.len();
         }
-        (out, note.into_iter().collect())
+        Seeds {
+            modules: out,
+            notes: note.into_iter().collect(),
+            group_margin: margin,
+        }
     }
 
     /// The levels of fan-in gates the regions grow by.
@@ -328,9 +399,14 @@ impl RemapGenerator<'_> {
         times: &ModuleTimes,
         lib: &MatchLib,
         opts: &MapOpts,
+        group_margin: Option<Fs>,
     ) -> Result<Rewritten, Diagnostic> {
+        let run = RegionRun {
+            group_margin,
+            ..self.run
+        };
         let cover = match cover_region(
-            &r.ir, r.module, &r.nets, &r.region, &r.outputs, times, lib, opts, &self.run,
+            &r.ir, r.module, &r.nets, &r.region, &r.outputs, times, lib, opts, &run,
         ) {
             Ok(c) => c,
             Err(d) if self.leave_uncovered && no_usable_cell(&d) => {
@@ -338,18 +414,13 @@ impl RemapGenerator<'_> {
             }
             Err(d) => return Err(d),
         };
-        self.decomposed(
-            r,
-            times,
-            lib,
-            opts,
-            Covered {
-                cover,
-                form: None,
-                form_uncovered: false,
-            },
-        )
-        .map(Rewritten::Covered)
+        let plain = Covered {
+            cover,
+            form: None,
+            form_uncovered: false,
+        };
+        self.decomposed(r, times, lib, opts, &run, plain)
+            .map(Rewritten::Covered)
     }
 
     /// The cover `plain` of the region, or the cover of one of its arrival-driven forms when
@@ -360,6 +431,7 @@ impl RemapGenerator<'_> {
         times: &ModuleTimes,
         lib: &MatchLib,
         opts: &MapOpts,
+        run: &RegionRun<'_>,
         plain: Covered,
     ) -> Result<Covered, Diagnostic> {
         let Some(how) = self.decompose else {
@@ -382,7 +454,7 @@ impl RemapGenerator<'_> {
                 &form.times,
                 lib,
                 opts,
-                &self.run,
+                run,
             ) {
                 Ok(c) => c,
                 // The form of the netlist has a cover and this form has none: it is left out.

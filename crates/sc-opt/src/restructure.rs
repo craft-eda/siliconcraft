@@ -1776,6 +1776,25 @@ fn new_cell_sizes(
         .then(|| sc_buffer::Sizes::new(libs, |name| dont_use.matches(name)))
 }
 
+/// What the covers of a round read besides the region and the library: the cover model
+/// `line`, the cuts ranked by arrival, the relaxation of `map.relax` and the cells with two
+/// outputs when `groups`.
+fn cover_run<'a>(
+    line: &'a CellLine,
+    wire: &'a NoWire,
+    map: &MapKnobs,
+    groups: bool,
+) -> RegionRun<'a> {
+    RegionRun {
+        model: line,
+        wire,
+        rank: CutRank::Arrival { area_slot: true },
+        relax: sc_synth::rewrite::Hooks::current().relax(Relax::of_knob(&map.relax)),
+        groups,
+        group_margin: None,
+    }
+}
+
 /// The covers of round `round` on the timer `timing` of the phase.
 fn covers_on(
     cx: &mut Cx<'_>,
@@ -1802,13 +1821,7 @@ fn covers_on(
     let line = cover_line(&s, &lib);
     let wire = NoWire;
     let opts = crate::remap::cover_opts(&s.map);
-    let run = RegionRun {
-        model: &line,
-        wire: &wire,
-        rank: CutRank::Arrival { area_slot: true },
-        relax: sc_synth::rewrite::Hooks::current().relax(Relax::of_knob(&s.map.relax)),
-        groups: opts.multi_output,
-    };
+    let run = cover_run(&line, &wire, &s.map, opts.multi_output);
     let decompose = decomposition(cx.env, &line, &s, &lib, round);
     let halo = u32::try_from(s.map.scope_halo).unwrap_or(0);
     let check = CheckKnobs::from_values(&cx.env.knobs)?;
@@ -1835,6 +1848,8 @@ fn covers_on(
     // A region with a cell whose logic no usable cell covers stays as it is: the netlist is
     // legal with it.
     let critical = RemapGenerator::critical(run, selector(wns_ps, band_ps, s.goal.0), halo)
+        // The range in which the round leaves no cell with two outputs.
+        .guarding_groups(crate::remap::group_range(&s.map))
         .decomposing(decompose)
         .leaving_uncovered(!armed(RestructureFault::UncoveredFails));
     #[cfg(feature = "testing")]

@@ -235,6 +235,7 @@ fn timed_caps(
         times,
         sink_caps,
         relax: Relax::PerOutput,
+        group_margin: None,
     };
     cover_timed(ir, m, &cuts, &lib, 2, &demands, &t)
 }
@@ -425,6 +426,7 @@ fn relaxed_cover_of(
         times: &times,
         sink_caps: None,
         relax,
+        group_margin: None,
     };
     (
         cover_timed(ir, m, &cuts, &lib, 2, &demands, &t).unwrap(),
@@ -848,6 +850,7 @@ fn timed_on(
         times,
         sink_caps: None,
         relax: Relax::PerOutput,
+        group_margin: None,
     };
     cover_timed(ir, m, cuts, &lib, 2, &demands, &t).unwrap()
 }
@@ -1336,6 +1339,7 @@ fn and2_cover(libs: &LibSet, how: CellGain, r: Fs) -> Vec<String> {
         times: &times,
         sink_caps: None,
         relax: Relax::PerOutput,
+        group_margin: None,
     };
     let c = cover_timed(&ir, m, &cuts, &lib, 2, &[o], &t).unwrap();
     names(libs, &c)

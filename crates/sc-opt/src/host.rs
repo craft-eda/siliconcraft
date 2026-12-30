@@ -84,7 +84,7 @@ const REPAIR_SETUP_OPTIONS: &[(&str, &str)] = &[
 
 /// The options of `restructure_timing` and the knobs they set: `rounds`, `band_pct` and
 /// `region_cost` (`opt.restructure.*`), `halo` and `multi_output` (`map.scope_halo`,
-/// `map.multi_output`), `wns_band_pct` (`opt.repair_timing.wns_band_pct`, the band of the
+/// `map.multi_output`), `multi_output_critical` (`map.multi_output_critical`), `wns_band_pct` (`opt.repair_timing.wns_band_pct`, the band of the
 /// judge), `wire` and `delay_calc` (`timing.wire`, `timing.delay_calc`), `dont_use` (a list of
 /// name patterns, `synth.dont_use`), `sop` (`opt.restructure.sop`), `cell_gain`
 /// (`map.cell_gain`, the gain a cover prices a cell at), `size_new`
@@ -102,6 +102,7 @@ const RESTRUCTURE_OPTIONS: &[(&str, &str)] = &[
     ("region_cost", "opt.restructure.region_cost"),
     ("halo", "map.scope_halo"),
     ("multi_output", "map.multi_output"),
+    ("multi_output_critical", "map.multi_output_critical"),
     ("wns_band_pct", "opt.repair_timing.wns_band_pct"),
     ("wire", "timing.wire"),
     ("delay_calc", "timing.delay_calc"),
@@ -126,8 +127,10 @@ const RESTRUCTURE_OPTIONS: &[(&str, &str)] = &[
 /// (`opt.remap_timing.decompose`), `widen` (`opt.remap_timing.widen`) and `wns_band_pct` (`opt.repair_timing.wns_band_pct`, the tie
 /// band of the two ways of a round), `critical` and `critical_percent` (`map.critical`,
 /// `map.critical_percent`: the seeds of a round, for the cases of the units) and `cell_gain`
-/// (`map.cell_gain`, the gain a cover prices a cell at). Its other knobs
-/// (`opt.remap_timing.*`, `map.*`) are at their defaults.
+/// (`map.cell_gain`, the gain a cover prices a cell at), `multi_output_critical`
+/// (`map.multi_output_critical`, no cell with two outputs inside the critical range) and
+/// `rounds` (`opt.remap_timing.rounds`). Its other knobs (`opt.remap_timing.*`, `map.*`) are
+/// at their defaults.
 const REMAP_OPTIONS: &[(&str, &str)] = &[
     ("decompose", "opt.remap_timing.decompose"),
     ("widen", "opt.remap_timing.widen"),
@@ -135,6 +138,8 @@ const REMAP_OPTIONS: &[(&str, &str)] = &[
     ("critical", "map.critical"),
     ("critical_percent", "map.critical_percent"),
     ("cell_gain", "map.cell_gain"),
+    ("multi_output_critical", "map.multi_output_critical"),
+    ("rounds", "opt.remap_timing.rounds"),
 ];
 
 /// The options of `size_setup` and the knobs they set: `max_passes` (`opt.sizing.max_passes`),

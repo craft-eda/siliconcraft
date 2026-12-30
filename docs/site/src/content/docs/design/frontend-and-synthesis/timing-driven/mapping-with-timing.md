@@ -249,6 +249,46 @@ The runs are in the order of the periods, shortest first. `synth.check` proves e
 
 **What would change it.** A point of the measurement where the median with the rule is worse than the range of main, or a met design that grows: the default goes back to 0. A judge of a round that reads more than the worst slack (the total negative slack inside the band) may keep rounds that end the loop today and take the place of the wider round.
 
+### Cells with two outputs inside the critical range
+
+**Decision.** A cell with two outputs (a full or half adder [@tempia23]) saves area and is slow for a late signal: both outputs come from one cell, a kit often has one drive of it, and the sum arc is slower than an XOR cell. With `map.multi_output_critical` a round leaves no such cell inside its critical range. The switch is off by default.
+
+The range is the band of the round: `map.critical_range` times the delay of the worst path above the worst slack, halved near the target by `map.critical_narrow` (see "The band and the clock period"). It is computed from the timer of the round, so it has no value per kit. Three rules use it:
+
+- A cell with two outputs whose slack is below zero and within the range of the worst slack is a seed of the round, beside the gates the selector picks.
+- The delay pass of a cover takes no cell with two outputs.
+- A pass under required times takes one only at a root whose output arrives at least the width of the range before the required time the pass holds for it. A root with no required time has no range. A root that no cell with one output implements takes the cell in any case.
+
+The stage `remap`, the scoped `map` and the placed restructuring read the same rule. A round with a worst slack at or above zero has no range, so a design that meets its timing keeps its adder cells. `map.multi_output = off` takes every such cell out of the design; this rule takes out those near the worst paths of some round.
+
+**Why the seed rule.** Without it the two cover rules change little: on the fixed cut of `ibex.minimal` at 700 ps (ASAP7) the placed result is 1199 ps against 1186 ps. An adder cell made by an earlier round or by the area cover stays where no later round covers its region again. With the seed rule the same cut ends at 1152 ps.
+
+**Evidence.** ASAP7, flow from RTL to legalisation, the rule on against off from one binary, five periods per point (the target, plus and minus 0.5 % and 1 %). Achieved period in ps; a pair is on minus off at one period.
+
+| Point | Off, median | On, median | Pairs | Median pair | Cell area | Two-output cells after `remap`, off / on |
+|---|---|---|---|---|---|---|
+| `ibex.minimal`, 700 ps | 1165.8 | 1130.0 | -0.1, -50.6, -37.2, -55.2, +4.5 | -37.2 | +2.2 % | 212 / 245 |
+| `ibex.minimal`, 1000 ps | 1212.4 | 1150.8 | +152.0, -81.8, -48.6, -137.6, +6.8 | -48.6 | +1.7 % | 277 / 183 |
+| `cv32e40p.default`, 1000 ps | 1061.5 | 1039.4 | -33.6, -77.8, -47.1, -3.2, -22.1 | -33.6 | +3.7 % | 720 / 698 |
+| `ibex.minimal`, 1400 ps | met at 5 of 5 | met at 5 of 5 | 0 | 0 | -2.3 % | 230 / 201 |
+
+Every run is proved equivalent by `synth.check` with no output left open. The wall time of the flow moves with the result of the rounds: the median is 388 s against 499 s at `ibex.minimal` 700 ps and 795 s against 555 s at 1000 ps.
+
+On the fixed cut of `ibex.minimal` through the placed steps (one run per point, a noise of 30 to 50 ps), achieved ps and cell area in um2:
+
+| Target | Off | On | `map.multi_output = off` |
+|---|---|---|---|
+| 700 ps | 1186 (1044) | 1152 (1045) | 1073 (1077) |
+| 707 ps | 1252 (1026) | 1050 (1094) | 1083 (1067) |
+| 1000 ps | 1117 (989) | 1057 (1086) | 1102 (1076) |
+| 1010 ps | 1097 (1030) | 1105 (1054) | 1096 (1065) |
+
+The rule gains what turning the cells off gains, and its area is not lower than that on this cut: most adder cells of this design come within the range of some round. The placed restructuring ends with 31 to 91 of 287 adder cells.
+
+Two variants lose. A wider range (0.1 to 1 times the delay of the worst path) costs 5 to 12 % of the cell area on the cut for no further gain. Covering a region that grew from adder cells alone with cells of one output, held to the arrivals it has, ends at 1084 to 1159 ps on the 700 ps cut with more area.
+
+**What would change it.** The switch goes on when the points above and the met points of `cv32e40p.default` and of sky130 hold (faster in the median pair where the target is missed, no met point lost, no output that differs). A kit whose adder cells have several drives and a fast sum arc has less to gain. An area recovery that puts an adder cell back where the slack is spare after the last round would lower the area cost.
+
 ### Shared modules
 
 The stage `uniquify` runs before the remap, so each instance of a block has a module and a region of its own there.
@@ -373,6 +413,7 @@ The cap `opt.remap_timing.rounds` of 4 stops rounds that M1 still counts as gain
 | `map.weights` | measured | [@kudva02] |
 | `map.tie_tolerance` | 0 fs | |
 | `map.relax` | `slack` | measured; "Relaxing the outputs a cover cannot meet" |
+| `map.multi_output_critical` | off | measured; "Cells with two outputs inside the critical range" |
 | `opt.remap_timing.decompose` | `sop` | [@mishchenko11]; measured |
 | `opt.remap_timing.widen` | 1 | measured (see "A round that changes nothing"); the band as the error of the timer [@singh88] |
 

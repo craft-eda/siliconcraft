@@ -52,7 +52,7 @@ pub use driver::{
     Contest, Ended, Flow, Next, RoundEdit, RoundError, RoundHooks, RoundScore, Rounds, Verdict,
     area_delta, run_rounds,
 };
-pub use generator::{RemapGenerator, Selector};
+pub use generator::{GroupRange, RemapGenerator, Selector};
 #[cfg(feature = "testing")]
 pub use hooks::Armed;
 pub use hooks::Hooks;

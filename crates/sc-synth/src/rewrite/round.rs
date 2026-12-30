@@ -122,6 +122,9 @@ pub(super) struct NetTarget<'a, 'b> {
     region_cost: u64,
     slack_len: usize,
     regions: Vec<(ModuleId, Vec<InstId>)>,
+    /// The slack a cell with two outputs must leave in the covers of this round
+    /// (`Seeds::group_margin`), set by the plan.
+    group_margin: Option<crate::Fs>,
 }
 
 impl NetTarget<'_, '_> {
@@ -160,8 +163,12 @@ impl NetTarget<'_, '_> {
         } else {
             None
         };
-        let (seeds, selector_notes) =
-            rw.seeds(design, &st.gates, &slack, (worst, path), self.w.widened);
+        let super::generator::Seeds {
+            modules: seeds,
+            notes: selector_notes,
+            group_margin,
+        } = rw.seeds(design, &st.gates, &slack, (worst, path), self.w.widened);
+        self.group_margin = group_margin;
         drop(bounds_phase);
         // The regions, in module order: the components of the grown seeds, cut by cost.
         let grow_phase = env.live.phase("grow");
@@ -449,11 +456,11 @@ impl<'a, 'b> Generator<NetTarget<'a, 'b>> for NetGen<'_> {
 
     fn rewrite(
         &self,
-        _t: &NetTarget<'a, 'b>,
+        t: &NetTarget<'a, 'b>,
         p: &Prepared,
     ) -> Result<Option<(Rewritten, Gain)>, Diagnostic> {
         let w = &self.w;
-        w.rw.rewrite(&p.region, &p.times, w.lib, w.opts)
+        w.rw.rewrite(&p.region, &p.times, w.lib, w.opts, t.group_margin)
             .map(|c| Some((c, Gain(0))))
     }
 
@@ -528,6 +535,7 @@ pub(super) fn rewrite_round(
             report: ScopeReport::default(),
             region_cost,
             slack_len: 0,
+            group_margin: None,
             regions: Vec::new(),
         };
         run_round(
