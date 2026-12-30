@@ -67,7 +67,7 @@ pub(crate) mod orfs;
 mod rows;
 mod schedule;
 mod snapshot;
-pub(crate) use orfs::{rtl_files, synth_job};
+pub(crate) use orfs::{rtl_files, synth_job, synth_netlist};
 
 use front_run::FrontCtx;
 

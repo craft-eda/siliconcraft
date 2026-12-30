@@ -152,7 +152,7 @@ pub(crate) fn signoff_report(
 pub fn sec_command(
     root: &Path,
     name: &str,
-    netlist: Option<&Path>,
+    given: &Path,
     timeout: Option<u64>,
     negative_control: bool,
 ) -> Result<()> {
@@ -174,21 +174,17 @@ pub fn sec_command(
     if let Some(s) = timeout {
         sec_cfg.timeout_s = s;
     }
-    let dir = root.join("out/designs").join(name);
-    let given = netlist.map_or_else(|| dir.join("netlist.v"), Path::to_path_buf);
+    let dir = root.join("out/sec").join(name);
     if !given.is_file() {
-        bail!(
-            "{} does not exist (run `cargo xtask bench ref-synth --design {name}` first)",
-            given.display()
-        );
+        bail!("{} does not exist", given.display());
     }
     let netlist = if negative_control {
         let bad = dir.join("perturbed.v");
         std::fs::create_dir_all(&dir)?;
-        std::fs::write(&bad, perturb(&std::fs::read_to_string(&given)?)?)?;
+        std::fs::write(&bad, perturb(&std::fs::read_to_string(given)?)?)?;
         bad
     } else {
-        given
+        given.to_path_buf()
     };
     println!("{}", yosys(&st.yosys, &["-V"])?.trim());
     println!("rIC3 {}", ric3_version(&st.ric3));

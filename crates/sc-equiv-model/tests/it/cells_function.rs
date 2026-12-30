@@ -281,7 +281,7 @@ fn step<'a>(kv: &[(&'a str, bool)]) -> BTreeMap<&'a str, bool> {
 
 // ---- every sky130 cell ----------------------------------------------------------------------
 
-/// The ibex-small netlist (`out/designs/ibex-small/netlist.v`) is a build product and is not in
+/// The netlist of ibex (`SC_IBEX_NETLIST`) is a build product and is not in
 /// the repository, so the test covers every cell of the library, a superset of the cells that
 /// the netlist uses (`bench/reference/synth.toml` lists the library and its `dont_use` cells).
 #[test]

@@ -188,8 +188,13 @@ pub enum Suite {
         /// A pinned design of `bench/reference/synth.toml`.
         #[arg(long, value_name = "NAME", required_unless_present = "model_check")]
         design: Option<String>,
-        /// The netlist; `out/designs/<name>/netlist.v` (from `ref-synth --design`) by default.
-        #[arg(long, value_name = "FILE", requires = "design")]
+        /// The netlist to check.
+        #[arg(
+            long,
+            value_name = "FILE",
+            requires = "design",
+            required_unless_present = "model_check"
+        )]
         netlist: Option<std::path::PathBuf>,
         /// The time limit of the whole check in seconds; `[sec] timeout_s` of
         /// `bench/reference/synth.toml` by default.
@@ -895,14 +900,14 @@ pub enum Suite {
         #[arg(long, value_name = "DIR")]
         out: Option<PathBuf>,
     },
-    /// The speed of the timer through its Rust API on the largest pinned design and a generated
-    /// netlist of a million cells: the full updates, an edit trace through the incremental
+    /// The speed of the timer through its Rust API on the corpus variant `ibex.minimal` and a
+    /// generated netlist of a million cells: the full updates, an edit trace through the incremental
     /// update, `Timer::evaluate` and the memory per pin, against the targets and the numbers
-    /// pinned in `bench/reference/timing-speed.toml`. Needs the netlist of `bench ref-synth
-    /// --design ibex-small` for that design (`nix develop .#ref`); run in a release build.
+    /// pinned in `bench/reference/timing-speed.toml`. The netlist is the synthesis stage of
+    /// ORFS (`.#ref`), run or restored from its cache; run in a release build.
     Timing {
-        /// A design: `ibex-small`, `synth-1m` or `synth-<n>k`; repeatable. The pinned designs
-        /// when none is given.
+        /// A design: `ibex.minimal`, `synth-1m` or `synth-<n>k`; repeatable. The designs of
+        /// `timing-speed.toml` when none is given.
         #[arg(long = "design", value_name = "NAME")]
         designs: Vec<String>,
         /// `gen` generates a trace from `--seed`; otherwise the path of a trace file.
@@ -942,10 +947,10 @@ pub enum Suite {
     },
     /// The trade-off of `timing.pd_degree` and `timing.pd_alpha` on a placed design: wirelength
     /// and Elmore delay of Prim-Dijkstra trees against FLUTE trees, and the time to build them.
-    /// Needs the netlist of `bench ref-synth --design ibex-small` for that design; run in a
-    /// release build.
+    /// The netlist is the synthesis stage of ORFS (`.#ref`), run or
+    /// restored from its cache; run in a release build.
     SteinerPd {
-        /// A design: `ibex-small` or `synth-<n>k`; repeatable. `ibex-small` when none is given.
+        /// A design: `ibex.minimal` or `synth-<n>k`; repeatable. `ibex.minimal` when none is given.
         #[arg(long = "design", value_name = "NAME")]
         designs: Vec<String>,
         /// Runs of each time measurement; the best counts.
@@ -1344,7 +1349,7 @@ fn sec(root: &Path, suite: &Suite) -> Result<()> {
         } => crate::sec_cmd::sec_command(
             root,
             design,
-            netlist.as_deref(),
+            netlist.as_deref().context("`bench sec` needs --netlist")?,
             *timeout,
             *negative_control,
         ),

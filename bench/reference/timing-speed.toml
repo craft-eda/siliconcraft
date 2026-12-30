@@ -26,7 +26,8 @@ bytes_factor = 1.02
 # shared.
 
 [[design]]
-name = "ibex-small"
+# The numbers of this entry are those of the former pinned netlist; `bench timing --pin` replaces them.
+name = "ibex.minimal"
 cells = 14019
 pins = 109746
 steps = 1000

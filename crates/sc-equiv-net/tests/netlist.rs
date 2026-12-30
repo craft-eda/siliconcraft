@@ -1,6 +1,6 @@
 //! Tests of the netlist mapping: hand-written netlists of sky130 cells, the bit rules checked
 //! by evaluating the combinational nodes of the mapped model, every refusal, and (when the
-//! file exists) the ibex-small netlist (needs `SC_SKY130_HD`, set by `nix develop`).
+//! file exists) the ibex netlist of `SC_IBEX_NETLIST` (needs `SC_SKY130_HD`, set by `nix develop`).
 
 #![allow(
     clippy::unwrap_used,
@@ -751,18 +751,14 @@ fn flop_names_carry_the_instance_path() {
     assert_eq!(got, vec!["u0.r[1]", "u1.r[1]"]);
 }
 
-// ---- the ibex-small netlist ----
+// ---- the ibex netlist ----
 
+/// The netlist named by `SC_IBEX_NETLIST`: the synthesis stage of ORFS for `ibex.minimal`
+/// (`out/orfs-synth/ibex.minimal/netlist.v`, written by `cargo xtask bench timing`).
 fn ibex_netlist() -> Option<String> {
-    let mut candidates = Vec::new();
-    if let Ok(p) = std::env::var("SC_IBEX_NETLIST") {
-        candidates.push(std::path::PathBuf::from(p));
-    }
-    let root = std::path::Path::new(manifest_dir()).join("../..");
-    candidates.push(root.join("out/designs/ibex-small/netlist.v"));
-    candidates
-        .into_iter()
-        .find(|p| p.is_file())
+    std::env::var_os("SC_IBEX_NETLIST")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_file())
         .map(|p| p.display().to_string())
 }
 
@@ -923,14 +919,14 @@ fn expand(
 }
 
 #[test]
-fn ibex_small_reads_to_a_verified_model_with_the_counts_of_the_netlist() {
+fn ibex_reads_to_a_verified_model_with_the_counts_of_the_netlist() {
     let Some(path) = ibex_netlist() else {
         assert!(
             std::env::var_os("SC_REQUIRE_IBEX_NETLIST").is_none(),
-            "SC_REQUIRE_IBEX_NETLIST is set but there is no ibex-small netlist \
-             (out/designs/ibex-small/netlist.v or SC_IBEX_NETLIST)"
+            "SC_REQUIRE_IBEX_NETLIST is set but SC_IBEX_NETLIST names no file \
+             (out/orfs-synth/ibex.minimal/netlist.v)"
         );
-        eprintln!("skipped: no ibex-small netlist (out/designs/ibex-small/netlist.v)");
+        eprintln!("skipped: SC_IBEX_NETLIST names no file (out/orfs-synth/ibex.minimal/netlist.v)");
         return;
     };
     let bytes = std::fs::read(&path).unwrap();
@@ -1219,13 +1215,13 @@ fn every_x_literal_is_its_own_free_value() {
 }
 
 #[test]
-fn ibex_small_flops_are_named_after_their_nets() {
+fn ibex_flops_are_named_after_their_nets() {
     use sc_equiv_model::aig::AigBuilder;
     use sc_equiv_model::blast::Encoding;
     use sc_equiv_model::ir::Edge;
     use sc_equiv_model::seq::{ClockSpec, Shared, clock_nets_with, one_clock_shared};
     let Some(path) = ibex_netlist() else {
-        eprintln!("skipped: no ibex-small netlist");
+        eprintln!("skipped: SC_IBEX_NETLIST names no file");
         return;
     };
     let bytes = std::fs::read(&path).unwrap();
@@ -1412,17 +1408,6 @@ fn a_flop_instance_named_after_its_register_names_the_flop() {
             (Some("u0.rd_o[0]"), false),
         ]
     );
-}
-
-/// The folder of this crate, read at run time: `env!` keeps the path of the worktree whose build
-/// was cloned for a new worktree (`cargo xtask ci` checks that tests do not use it).
-fn manifest_dir() -> &'static str {
-    static DIR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    DIR.get_or_init(|| {
-        std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| {
-            panic!("CARGO_MANIFEST_DIR is not set: run the tests with cargo test or nextest")
-        })
-    })
 }
 
 // ---- buses of cells without a function (memory views) ----------------------------------------

@@ -16,7 +16,7 @@
 //!
 //! The Elmore delay is that of the RC tree of the timer (`RcTree`) with the unit RC of the
 //! timer, a pin capacitance of [`SINK_CAP_FF`] at every sink and none at the driver.
-//! Everything but the time is deterministic. Designs: `ibex-small` (placed in process, see
+//! Everything but the time is deterministic. Designs: `ibex.minimal` (placed in process, see
 //! `design.rs`) and the generated `synth-<n>k`. Not part of CI.
 
 use std::fmt::Write as _;
@@ -407,13 +407,13 @@ pub fn report(name: &str, p: &Placed, repeat: usize) -> Result<String> {
 pub fn run(root: &Path, designs: &[String], repeat: usize) -> Result<()> {
     let libs = sky130()?;
     let names: Vec<String> = if designs.is_empty() {
-        vec!["ibex-small".to_owned()]
+        vec!["ibex.minimal".to_owned()]
     } else {
         designs.to_vec()
     };
     for name in &names {
         println!("{name}: building the design");
-        let db = if name == "ibex-small" {
+        let db = if name == "ibex.minimal" {
             ibex(root, &libs)?
         } else if let Some(n) = name
             .strip_prefix("synth-")
@@ -422,7 +422,7 @@ pub fn run(root: &Path, designs: &[String], repeat: usize) -> Result<()> {
         {
             synthetic(&libs, n * 1000, super::bench::SEED)?
         } else {
-            bail!("unknown design `{name}` (ibex-small, synth-<n>k)");
+            bail!("unknown design `{name}` (ibex.minimal, synth-<n>k)");
         };
         let p = placed(&db)?;
         print!("{}", report(name, &p, repeat.max(1))?);

@@ -232,6 +232,55 @@ pub(crate) fn synth_job(
     )
 }
 
+/// The netlist of the stage `1_synth` of ORFS for the corpus variant `variant` on `kit`
+/// (`1_2_yosys.v`), copied to `out/orfs-synth/<variant>/netlist.v`. The stage runs through the
+/// runner and its cache (`out/orfs-cache`), so a second call restores it. The constraint file is
+/// that of the corpus run of ORFS (`kept_sdc_text`, written next to the netlist as `flow.sdc`).
+///
+/// # Errors
+/// An unknown variant, a missing tool, or a failed stage.
+pub(crate) fn synth_netlist(root: &Path, kit: Kit, variant: &str) -> Result<PathBuf> {
+    let pkg = crate::pulp::set::package()?;
+    let manifest = rtl_bench::checked_manifest(root, &pkg)?;
+    let v = manifest
+        .variant
+        .iter()
+        .find(|v| v.id == variant)
+        .with_context(|| format!("no corpus variant `{variant}`"))?;
+    let sc = crate::sc_tools::sc_binary(root)?;
+    let files = crate::pulp::kit::prepare(root, kit, &sc)?;
+    let text = kept_sdc_text(root, &pkg, v, kit, &files.buffering, None, true)?;
+    let dir = std::path::absolute(root.join("out/orfs-synth").join(variant))?;
+    let work = dir.join("orfs");
+    std::fs::create_dir_all(&work)?;
+    let sdc = dir.join("flow.sdc");
+    std::fs::write(&sdc, text)?;
+    let mut job = job_for(
+        root,
+        &pkg,
+        kit,
+        SYNTH_THREADS,
+        STAGE_TIMEOUT_S,
+        STAGE_CAP_GIB,
+        v,
+        &sdc,
+        ("synth", "synth"),
+    )?;
+    job.out = work;
+    job.cache = Some(root.join(CACHE_DIR));
+    let run = job.run(root)?;
+    if let Some((stage, why)) = &run.failed {
+        bail!("ORFS stage {stage} failed: {why}");
+    }
+    let made = run.results.join("1_2_yosys.v");
+    let netlist = dir.join("netlist.v");
+    std::fs::copy(&made, &netlist).with_context(|| format!("ORFS wrote no {}", made.display()))?;
+    Ok(netlist)
+}
+
+/// The threads of the synthesis stage of [`synth_netlist`].
+const SYNTH_THREADS: u32 = 8;
+
 /// The RTL files that the job of ORFS for `v` reads: the sources of the file list and the headers
 /// they include (what a cache key hashes).
 pub(crate) fn rtl_files(root: &Path, pkg: &Path, v: &Variant) -> Result<Vec<PathBuf>> {

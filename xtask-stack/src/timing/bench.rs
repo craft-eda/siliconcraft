@@ -1,6 +1,6 @@
 //! `cargo xtask bench timing`: the speed of the timer through its Rust API.
 //!
-//! For each design (`ibex-small`, the largest pinned design, and a generated layered netlist
+//! For each design (`ibex.minimal` and a generated layered netlist
 //! of up to a million cells, see `design.rs`) it measures, at 16 threads in the `correlate`
 //! delay mode with Steiner wires unless `--set` says otherwise:
 //!
@@ -1016,7 +1016,7 @@ fn synth_cells(name: &str) -> Option<usize> {
 
 /// The options of `bench timing`.
 pub struct Opts {
-    /// The designs: `ibex-small`, `synth-1m`, `synth-<n>k`.
+    /// The designs: `ibex.minimal`, `synth-1m`, `synth-<n>k`.
     pub designs: Vec<String>,
     /// `gen`, or the path of a trace file.
     pub trace: String,
@@ -1102,12 +1102,12 @@ pub fn run(root: &Path, o: &Opts, alloc: &'static sc_alloc_probe::Live) -> Resul
     let mut pins = String::new();
     for name in &names {
         println!("{name}: building the design");
-        let mut db = if name == "ibex-small" {
+        let mut db = if name == "ibex.minimal" {
             ibex(root, &libs)?
         } else if let Some(n) = synth_cells(name) {
             synthetic(&libs, n, SEED)?
         } else {
-            bail!("unknown design `{name}` (ibex-small, synth-1m, synth-<n>k)");
+            bail!("unknown design `{name}` (ibex.minimal, synth-1m, synth-<n>k)");
         };
         let steps = o
             .steps
@@ -1363,7 +1363,7 @@ mod tests {
         // The designs of the reference are designs the command builds.
         for p in &r.design {
             assert!(
-                p.name == "ibex-small" || synth_cells(&p.name).is_some(),
+                p.name == "ibex.minimal" || synth_cells(&p.name).is_some(),
                 "unknown design {}",
                 p.name
             );
@@ -1569,7 +1569,7 @@ mod tests {
         assert_eq!(synth_cells("synth-1m"), Some(1_000_000));
         assert_eq!(synth_cells("synth-20k"), Some(20_000));
         assert_eq!(synth_cells("synth-"), None);
-        assert_eq!(synth_cells("ibex-small"), None);
+        assert_eq!(synth_cells("ibex.minimal"), None);
     }
 
     #[test]
