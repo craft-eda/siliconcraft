@@ -44,7 +44,6 @@ use sc_equiv_aig::{Init, Lit};
 use sc_equiv_cert::cones::file::Section;
 use sc_equiv_cert::cones::logic::Name;
 use sc_equiv_cert::cones::order::{self, Claim, Edges, Role};
-use sc_equiv_model::miter::BadKind;
 use sc_equiv_model::step::Step;
 use sc_kernel::Job;
 use sc_prove::{Cone, Goal, Verdict};
@@ -442,7 +441,7 @@ impl Phase<'_> {
             .filter(|p| {
                 let asked = match self.points[*p].what {
                     What::Register(_) | What::Flop(_) | What::Fact(_) => true,
-                    What::Compare(k) => self.step.compares[k].kind == BadKind::CellInput,
+                    What::Compare(k) => self.step.compares[k].kind.is_pin(),
                 };
                 asked && (reads_wrong[*p] || !proved[*p] || on_facts[*p] && unsure[*p])
             })
@@ -520,9 +519,7 @@ impl AnyOrder<'_> {
         };
         let of = |(p, proved): (&Point, &bool)| {
             let (role, holds) = match p.what {
-                What::Compare(k) if step.compares[k].kind == BadKind::CellInput => {
-                    (Role::Pin, false)
-                }
+                What::Compare(k) if step.compares[k].kind.is_pin() => (Role::Pin, false),
                 What::Compare(_) => (Role::Other, false),
                 What::Register(k) => (Role::Member, starts_right(step, map, k)),
                 What::Flop(v) => {

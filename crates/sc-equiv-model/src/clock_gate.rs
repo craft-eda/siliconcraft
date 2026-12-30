@@ -65,6 +65,7 @@ use crate::seq::{Flat, NodeKind, wire_source};
 
 mod known;
 pub(crate) mod levels;
+mod made;
 use known::{Known, Left};
 
 /// A bit of a signal of the flattened design.
@@ -114,6 +115,11 @@ impl Net {
         if self.falls { flip(e) } else { e }
     }
 
+    /// Whether it is its root, as wiring hands it on.
+    pub(crate) fn is_copy(self) -> bool {
+        self.gate.is_none() && !self.falls
+    }
+
     /// Whether the edge `e` of this net comes when the enable of the step with it is 1.
     fn reads_enable_at(self, e: Edge) -> bool {
         self.gate.is_none_or(|g| g == self.edge(e))
@@ -143,6 +149,8 @@ pub(crate) struct Gates {
     pub late: BTreeMap<SigId, SigId>,
     /// Those gated clocks and what is gated from them. Their two edges do not depend on one enable.
     pub uneven: BTreeSet<SigId>,
+    /// For each made clock, by position, the clocks of the run whose level its logic reads.
+    pub made_from: BTreeMap<usize, BTreeSet<usize>>,
 }
 
 impl Gates {
@@ -155,12 +163,32 @@ impl Gates {
 /// A clock of the run: its net and the edges that a register may use.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Root {
+    /// The signal that stands for the clock.
     pub sig: SigId,
+    /// The bit that is the clock: `sig` itself for a port, and for a made clock the bit that `sig` copies.
+    pub at: At,
     pub pos: bool,
     pub neg: bool,
 }
 
 impl Root {
+    /// The clock on the port `sig`.
+    pub(crate) fn port(sig: SigId, (pos, neg): (bool, bool)) -> Root {
+        let at = (sig, 0);
+        Root { sig, at, pos, neg }
+    }
+
+    /// The clock that something in the design makes, with the signal `sig` of its own.
+    pub(crate) fn made(at: At, sig: SigId) -> Root {
+        let (pos, neg) = (true, true);
+        Root { sig, at, pos, neg }
+    }
+
+    /// Whether something in the design makes it.
+    pub(crate) fn is_made(&self) -> bool {
+        self.sig != self.at.0
+    }
+
     fn has(self, edge: Edge) -> bool {
         match edge {
             Edge::Pos => self.pos,
@@ -271,6 +299,7 @@ struct Tracer<'a> {
     rules: &'a Rules,
     reads: Reads,
     latch_of_q: HashMap<SigId, usize>,
+    gate_of_gclk: HashMap<SigId, usize>,
     gates: Gates,
     /// For each concatenation that was looked at the lowest bits of each operand.
     offsets: BTreeMap<usize, BTreeMap<SigId, Vec<u32>>>,
@@ -283,7 +312,8 @@ struct Tracer<'a> {
 }
 
 impl Tracer<'_> {
-    fn add_root(&mut self, sig: SigId, root: usize) {
+    fn add_root(&mut self, r: &Root, root: usize) {
+        let sig = r.sig;
         let net = Net {
             base: sig,
             inverted: false,
@@ -295,6 +325,7 @@ impl Tracer<'_> {
             self.gates.order.push((sig, NetSrc::Root));
         }
         self.add((sig, 0), net);
+        self.add(r.at, net);
     }
 
     fn add(&mut self, at: At, net: Net) {
@@ -444,8 +475,12 @@ impl Tracer<'_> {
             self.carries[*i] = false;
         }
         for (i, n) in nodes.iter().enumerate().filter(|(i, _)| self.carries[*i]) {
-            let is_clock = |b: u32| self.gates.nets.contains_key(&(n.out, b));
-            if (0..self.flat.width(n.out)).all(is_clock) {
+            // The value of a made clock is its logic, so what hands it on is logic too.
+            let has_none = |b: u32| {
+                let net = self.gates.nets.get(&(n.out, b));
+                net.is_some_and(|n| !self.has_value(*n))
+            };
+            if (0..self.flat.width(n.out)).all(has_none) {
                 self.gates.skip_node[i] = true;
             }
         }
@@ -459,6 +494,11 @@ impl Tracer<'_> {
             }
         }
         self.gates.beside = beside.into_iter().collect();
+    }
+
+    /// Whether a net has a value like any signal: a made clock that no gate is on the way of.
+    fn has_value(&self, n: Net) -> bool {
+        n.gate.is_none() && self.roots[n.root].is_made()
     }
 
     /// Tries to recognise latch `l` as the latch of a standard gate. The output of the latch may
@@ -625,15 +665,13 @@ fn port_behind<'a>(
     None
 }
 
-/// Traces the clock nets from `roots` and reports every violation of the clock rules. `held` has the input ports
-/// that the run holds, with their values. Gives the clocks too that something reads as data.
-pub(crate) fn trace(
-    flat: &Flat,
-    model: &Model,
-    roots: &[Root],
+/// Traces the clock nets from `roots`. Gives the latches of the gates too.
+fn follow<'a>(
+    flat: &'a Flat,
+    roots: &'a [Root],
     held: &[(String, bool)],
-    rules: &Rules,
-) -> Result<(Gates, Vec<SigId>), Vec<Diagnostic>> {
+    rules: &'a Rules,
+) -> (Tracer<'a>, BTreeSet<usize>) {
     let fm = &flat.module;
     let node_count = fm.nodes.len();
     let mut t = Tracer {
@@ -642,6 +680,9 @@ pub(crate) fn trace(
         rules,
         reads: build_reads(flat),
         latch_of_q: fm.latches.iter().zip(0..).map(|(l, i)| (l.q, i)).collect(),
+        gate_of_gclk: { fm.clock_gates.iter().zip(0..) }
+            .map(|(g, i)| (g.gclk, i))
+            .collect(),
         gates: Gates {
             skip_node: vec![false; node_count],
             ..Gates::default()
@@ -653,10 +694,10 @@ pub(crate) fn trace(
         queue: VecDeque::new(),
     };
     for (r, k) in roots.iter().zip(0..) {
-        t.add_root(r.sig, k);
+        t.add_root(r, k);
     }
     t.drain();
-    let mut recognised: HashSet<usize> = HashSet::new();
+    let mut recognised: BTreeSet<usize> = BTreeSet::new();
     loop {
         let mut progress = false;
         for l in 0..fm.latches.len() {
@@ -670,7 +711,26 @@ pub(crate) fn trace(
             break;
         }
     }
+    (t, recognised)
+}
+
+/// Traces the clock nets from `roots` and reports every violation of the clock rules. `held` has the input ports
+/// that the run holds, with their values. Gives the clocks too that something reads as data. With `may_make` the
+/// clocks that the design makes are among the roots ([`made_roots`]), so logic that a clock goes into is no error.
+pub(crate) fn trace(
+    flat: &Flat,
+    model: &Model,
+    (roots, may_make): (&[Root], bool),
+    held: &[(String, bool)],
+    rules: &Rules,
+) -> Result<(Gates, Vec<SigId>), Vec<Diagnostic>> {
+    let fm = &flat.module;
+    let (mut t, recognised) = follow(flat, roots, held, rules);
     t.finish();
+    for (r, k) in roots.iter().zip(0..).filter(|r| r.0.is_made()) {
+        let from = t.ports_of(r.at);
+        t.gates.made_from.insert(k, from);
+    }
 
     let mut diags = Vec::new();
     // Latches that are not the latch of a standard gate.
@@ -738,6 +798,10 @@ pub(crate) fn trace(
     }
 
     // A part-select of one bit is wiring, so what is left reads the whole signal.
+    let is_made = |s: SigId| {
+        let mut nets = t.gates.nets.range((s, 0)..=(s, u32::MAX));
+        nets.any(|(_, n)| roots[n.root].is_made())
+    };
     let mut read: Vec<SigId> = Vec::new();
     for n in clocks {
         for r in entered(&t.reads, n, WHOLE) {
@@ -747,7 +811,7 @@ pub(crate) fn trace(
                     if hands_on(i) {
                         continue;
                     }
-                    if feeds.contains(&fm.nodes[i].out) {
+                    if !may_make && feeds.contains(&fm.nodes[i].out) {
                         diags.push(Diagnostic::new(
                             EQV0318,
                             format!(
@@ -778,6 +842,8 @@ pub(crate) fn trace(
                         ));
                     }
                 }
+                // The value of a made clock, and what a gate leaves of it, is a value like others.
+                Read::Out(_) if is_made(n) => read.push(n),
                 // A latch that is not a gate latch is reported as EQV0314. `crate::miter` compares a pin and
                 // a port with the other design.
                 Read::LatchEn(_) | Read::GateClk(_) | Read::CellClock(_) | Read::Out(_) => {}
@@ -848,4 +914,20 @@ pub(crate) fn trace(
     } else {
         Err(diags)
     }
+}
+
+/// Finds the clocks that the design makes and gives each a one-bit signal of its own, a copy of the bit that it comes
+/// from. `ports` are the clocks of the run.
+pub(crate) fn made_roots(
+    flat: &mut Flat,
+    ports: &[Root],
+    held: &[(String, bool)],
+    rules: &Rules,
+) -> Vec<Root> {
+    let mut out = Vec::new();
+    for at in made::find(flat, ports, held, rules) {
+        let sig = levels::copy_of(flat, at);
+        out.push(Root::made(at, sig));
+    }
+    out
 }

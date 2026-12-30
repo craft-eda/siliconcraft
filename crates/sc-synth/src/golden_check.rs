@@ -403,6 +403,7 @@ fn prove_item(it: &CheckItem, budget: Budget, job: &Job) -> Result<bool, Diagnos
         start_pairs: Vec::new(),
         constants: Vec::new(),
         ignored_outputs: Vec::new(),
+        clock_pairs: None,
     };
     let miter = build(gold.model(), imp.model(), &mspec, &Rules::exact()).map_err(|ds| {
         Diagnostic::new(

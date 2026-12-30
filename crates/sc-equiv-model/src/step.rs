@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
 use sc_core::hier_name::HierPath;
-use sc_equiv_aig::NameTable;
+use sc_equiv_aig::{NameTable, Side};
 
 use crate::aig::aig::{Latch, LatchId};
 use crate::aig::{Aig, AigBuilder, Init, Lit};
@@ -24,7 +24,8 @@ use crate::blast::XLit;
 use crate::blast::fill::Fills;
 use crate::ir::{Dir, Model, ModuleId, Op};
 use crate::miter::{
-    BadKind, Clocks, Held, MiterSpec, RegBitRef, Sides, Tick, internal, internal_msg, sides,
+    BadKind, ClockPair, Clocks, Held, MiterSpec, RegBitRef, Sides, Tick, internal, internal_msg,
+    sides,
 };
 use crate::rules::Rules;
 use crate::seq::CellPin;
@@ -34,7 +35,7 @@ use crate::seq::CellPin;
 pub struct Compare {
     /// What the bit is.
     pub kind: BadKind,
-    /// The port, or `inst:<instance>.<pin>` for a cell input.
+    /// The port, `inst:<instance>.<pin>` for a cell input, or `clock:<clock>.<what>` for a made clock.
     pub port: String,
     /// The bit, named by the declared index of gold; with `.en` for the enable of a three-state
     /// bit.
@@ -73,7 +74,28 @@ pub struct GoldBit {
     pub has_init: bool,
 }
 
-/// A library cell that is not modelled. Both sides read the same free outputs.
+/// A clock that one of the designs makes. What the two designs share of it is a [`BlackBox`], with the edges as its
+/// outputs.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct MadeClock {
+    /// The design that makes it.
+    pub side: Side,
+    /// Its position among those of its design, for [`crate::miter::ClockPair`].
+    pub index: u32,
+    /// The names of its net.
+    pub names: Vec<String>,
+    /// The clocks with one label have one pair of edges.
+    pub label: String,
+    /// The clock ports whose level its logic reads.
+    pub ports: Vec<String>,
+    /// Its value.
+    pub value: Lit,
+    /// Whether it shares its edges with a clock of the other design.
+    pub is_paired: bool,
+}
+
+/// A library cell that is not modelled, or a made clock with the input pins that its edges rest on. Both sides read the
+/// same free outputs.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct BlackBox {
     /// The instance.
@@ -112,8 +134,12 @@ pub struct Step {
     pub imp: Vec<Lit>,
     /// The bits behind `imp`, in the flattened design of the implementation.
     pub imp_bits: Vec<RegBitRef>,
-    /// The library cells that are not modelled.
+    /// The library cells that are not modelled, then the made clocks.
     pub boxes: Vec<BlackBox>,
+    /// The clocks that the designs make, gold first.
+    pub made: Vec<MadeClock>,
+    /// The pairs of them that the step was made with: [`MiterSpec::clock_pairs`], or those of the names.
+    pub clock_pairs: Vec<ClockPair>,
     /// The free inputs that stand for the undefined bits of gold ([`crate::blast::fill`]).
     pub undefined: Vec<Lit>,
     /// Where these bits come from. It says which values are worth a try; nothing rests on it.
@@ -137,7 +163,8 @@ pub struct Step {
     /// them. Empty for a run in which every step is the edge of the one clock: no register has an
     /// asynchronous reset.
     pub ticks: Vec<Tick>,
-    /// For each bit in `gold` and in `imp` the position of its event in `ticks`; none without them.
+    /// For each bit in `gold` and in `imp` the position of its event in `ticks`; none without them. A register on a
+    /// made clock reads none of them and has the first one here.
     pub gold_ticks: Vec<u32>,
     /// See `gold_ticks`.
     pub imp_ticks: Vec<u32>,
@@ -210,7 +237,7 @@ fn black_boxes(cells: &[CellPin], compares: &[Compare]) -> Result<Vec<BlackBox>,
     let mut at: BTreeMap<&HierPath, usize> = BTreeMap::new();
     let mut next = compares
         .iter()
-        .position(|c| c.kind == BadKind::CellInput)
+        .position(|c| c.kind.is_pin())
         .unwrap_or(compares.len());
     for p in cells {
         let k = *at.entry(&p.key).or_insert_with(|| {
@@ -244,8 +271,9 @@ fn bit_events(s: &Sides<'_>) -> Result<[Vec<u32>; 2], Vec<Diagnostic>> {
         return Ok(out);
     }
     let sides = [&s.ge.regs, &s.ie.regs].into_iter().zip(&s.reg_events);
-    for (to, (regs, of)) in out.iter_mut().zip(sides) {
-        for (bits, e) in regs.iter().zip(of) {
+    for ((to, (regs, of)), on_made) in out.iter_mut().zip(sides).zip(&s.on_made) {
+        for ((bits, e), on_made) in regs.iter().zip(of).zip(on_made) {
+            let e = on_made.then_some(0).or(*e);
             let e = e.ok_or_else(|| internal_msg("a register has no event".to_owned()))?;
             to.extend(bits.iter().map(|_| e));
         }
@@ -292,6 +320,35 @@ fn split(
     }
     s.ticks = vec![tick];
     Ok(out)
+}
+
+/// The made clocks of both designs.
+fn made_clocks(s: &Sides<'_>) -> Vec<MadeClock> {
+    let mut out = Vec::new();
+    let values = [&s.ge.made, &s.ie.made];
+    for ((side, made), values) in [Side::Gold, Side::Impl]
+        .into_iter()
+        .zip(&s.made)
+        .zip(values)
+    {
+        for ((m, value), index) in made.iter().zip(values).zip(0..) {
+            let at = index as usize;
+            let of = |c: &crate::miter::made::Class| {
+                let of = if side == Side::Gold { &c.gold } else { &c.imp };
+                of.iter().any(|x| x.0 == at)
+            };
+            out.push(MadeClock {
+                side,
+                index,
+                names: m.names.clone(),
+                label: m.label.clone(),
+                ports: m.ports.iter().cloned().collect(),
+                value: value.v,
+                is_paired: s.classes.iter().any(of),
+            });
+        }
+    }
+    out
 }
 
 fn latch_of(aig: &Aig, id: LatchId) -> Result<&Latch, Vec<Diagnostic>> {
@@ -403,6 +460,7 @@ pub fn one_step(
 
     let boxes = black_boxes(&s.ge.cells, &compares)?;
     let names = s.names();
+    let made = made_clocks(&s);
     let fills = s.shared.take_fills();
     let mut b = std::mem::take(&mut s.b);
     let halves = split(&mut s, &mut b, *rules)?;
@@ -427,6 +485,8 @@ pub fn one_step(
         imp: imps,
         imp_bits,
         boxes,
+        made,
+        clock_pairs: std::mem::take(&mut s.clock_pairs),
         undefined: fills.bits.iter().map(|b| b.var).collect(),
         fills,
         free: { aig.inputs().skip(free.start).take(free.len()) }

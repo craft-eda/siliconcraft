@@ -445,6 +445,7 @@ pub fn check_logic_with_known_operands_is_a_wire(rules: &Rules) -> Res {
             start_pairs: vec![],
             constants: vec![("h".to_owned(), held)],
             ignored_outputs: vec![],
+            clock_pairs: None,
         };
         let want = [
             ("posedge a", 0b1010_1010),
@@ -455,6 +456,15 @@ pub fn check_logic_with_known_operands_is_a_wire(rules: &Rules) -> Res {
         let want = want.iter().find(|w| w.1 == table).map(|w| w.0);
         wires += u32::from(want.is_some());
         match one_step(&m, &m, &spec, rules, &BTreeSet::new()) {
+            // What the rule does not follow is a clock that logic makes, with edges of its own.
+            Ok(s) if !s.made.is_empty() => {
+                if !s.clocks.events.is_empty() {
+                    return Err(format!(
+                        "case {case}: a made clock has edges of a port: {m:?}"
+                    ));
+                }
+                left += 1;
+            }
             Ok(s) => {
                 let events: Vec<String> = s.clocks.events.iter().map(ToString::to_string).collect();
                 if events.len() != 1 || want != Some(events[0].as_str()) {
@@ -473,7 +483,7 @@ pub fn check_logic_with_known_operands_is_a_wire(rules: &Rules) -> Res {
     }
     // What is a clock by its table only, `a & a` or `d ? a : a`, need not be followed.
     if taken < 500 || left < 1000 || taken * 3 < wires {
-        return Err(format!("{taken} taken, {left} refused, {wires} are wires"));
+        return Err(format!("{taken} taken, {left} left, {wires} are wires"));
     }
     Ok(())
 }
@@ -526,6 +536,7 @@ pub fn step_of(g: &Model, i: &Model, rules: &Rules) -> Result<Step, Vec<(String,
         start_pairs: vec![],
         constants: vec![],
         ignored_outputs: vec![],
+        clock_pairs: None,
     };
     one_step(g, i, &spec, rules, &BTreeSet::new()).map_err(|d| {
         let of = |d: sc_api::diag::Diagnostic| (d.code().as_str().to_owned(), d.message);

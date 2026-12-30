@@ -2147,6 +2147,7 @@ mod tests {
             start_pairs: vec![],
             constants: vec![],
             ignored_outputs: vec![],
+            clock_pairs: None,
         };
         one_step(gold, imp, &spec, &Rules::exact(), &BTreeSet::new()).unwrap()
     }

@@ -79,7 +79,7 @@ use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 
-use sc_core::hier_name::HierPath;
+use sc_core::hier_name::{Form, HierPath};
 
 use crate::aig::{AigBuilder, Init, LatchId, Lit};
 use crate::blast::fill::Fills;
@@ -765,6 +765,24 @@ pub struct ClockNets {
     /// The clock pins of cells that are behind a clock gate in one of the two designs. The enable of such a
     /// pin is compared like an input pin of the cell.
     gated_pins: BTreeSet<(HierPath, String)>,
+    /// The clocks that the design makes. Their roots come after those of the clocks of the run.
+    pub(crate) made: Vec<MadeRoot>,
+}
+
+/// A clock that logic, a register or a cell of the design makes.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct MadeRoot {
+    /// The names of its net: of the register that is the clock, of ports and of nets.
+    pub names: Vec<String>,
+    /// The clock ports whose level its logic reads.
+    pub ports: BTreeSet<String>,
+    /// What stands for the port in a [`ClockEvent`]: one text for the clocks that share their edges, with a blank in it,
+    /// which no name of a port has.
+    pub label: String,
+    /// Whether it is the inverse of the clock that `label` stands for.
+    pub inverted: bool,
+    /// Its signal.
+    sig: SigId,
 }
 
 /// The wave of a clock net, but for the enable of its gates.
@@ -776,6 +794,18 @@ pub(crate) struct Wave {
     pub falls: bool,
     /// The edge of the port at which the gates on the way read their enables; `None` without a gate.
     pub gate: Option<Edge>,
+    /// Whether the design makes the clock; then `port` is [`MadeRoot::label`].
+    pub made: bool,
+}
+
+impl MadeRoot {
+    /// What a message calls it.
+    pub(crate) fn shown(&self) -> String {
+        match self.names.first() {
+            Some(n) => format!("the made clock `{n}`"),
+            None => format!("the {}", self.label),
+        }
+    }
 }
 
 impl Wave {
@@ -796,7 +826,11 @@ impl Wave {
 impl std::fmt::Display for Wave {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let inverse = if self.falls { "the inverse of " } else { "" };
-        write!(f, "{inverse}`{}`", self.port)?;
+        if self.made {
+            write!(f, "{inverse}the {}", self.port)?;
+        } else {
+            write!(f, "{inverse}`{}`", self.port)?;
+        }
         match self.gate {
             None => Ok(()),
             Some(Edge::Pos) => f.write_str(" behind a gate that opens when it rises"),
@@ -812,23 +846,35 @@ impl ClockNets {
         &self.spec
     }
 
-    /// The event of register `i` of the flattened design.
-    fn event_of(&self, i: usize, ports: &[ClockPort]) -> Option<ClockEvent> {
+    /// What stands for the clock `root` in an event, whether the design makes it, and whether it is the inverse of that.
+    fn place(&self, root: usize, ports: &[ClockPort]) -> Option<(String, bool, bool)> {
+        match root.checked_sub(ports.len()) {
+            None => Some((ports[root].port.clone(), false, false)),
+            Some(k) => {
+                let m = self.made.get(k)?;
+                Some((m.label.clone(), true, m.inverted))
+            }
+        }
+    }
+
+    /// The event of register `i` of the flattened design, and whether the design makes its clock.
+    fn event_of(&self, i: usize, ports: &[ClockPort]) -> Option<(ClockEvent, bool)> {
         let r = &self.flat.module.regs[i];
         let net = self.gates.as_ref()?.net(r.clk)?;
-        Some(ClockEvent {
-            port: ports.get(net.root)?.port.clone(),
-            edge: net.edge(r.edge),
-        })
+        let (port, made, inverted) = self.place(net.root, ports)?;
+        let edge = turned(net.edge(r.edge), inverted);
+        Some((ClockEvent { port, edge }, made))
     }
 
     /// The wave of bit `b` of signal `s`, when it is a clock.
     fn wave(&self, s: SigId, b: u32, ports: &[ClockPort]) -> Option<Wave> {
         let net = self.gates.as_ref()?.nets.get(&(s, b))?;
+        let (port, made, inverted) = self.place(net.root, ports)?;
         Some(Wave {
-            port: ports.get(net.root)?.port.clone(),
-            falls: net.falls,
-            gate: net.gate,
+            port,
+            falls: net.falls != inverted,
+            gate: net.gate.map(|e| turned(e, inverted)),
+            made,
         })
     }
 
@@ -844,14 +890,26 @@ impl ClockNets {
             .collect()
     }
 
-    /// The wave of each bit of the output ports of the top that is a clock.
+    /// For each clock pin of the cells that is on a made clock its position among those.
+    pub(crate) fn made_of_pins(&self) -> BTreeMap<(HierPath, String), usize> {
+        let (f, ports) = (&self.flat, self.spec.ports().len());
+        { f.cell_clock.iter() }
+            .filter_map(|(path, inst, pin, sig)| {
+                let net = self.gates.as_ref()?.net(*sig)?;
+                let key = (f.inst_key(*path, inst), pin.clone());
+                Some((key, net.root.checked_sub(ports)?))
+            })
+            .collect()
+    }
+
+    /// The wave of each bit of the output ports of the top that is a clock of the run. A made clock is a value there.
     pub(crate) fn port_clocks(&self) -> BTreeMap<(String, u32), Wave> {
         let ports = self.spec.ports();
         let mut out = BTreeMap::new();
         let none = self.gates.is_none();
         for (name, sig) in self.flat.outputs.iter().filter(|_| !none) {
             for b in 0..self.flat.width(*sig) {
-                if let Some(w) = self.wave(*sig, b, &ports) {
+                if let Some(w) = self.wave(*sig, b, &ports).filter(|w| !w.made) {
                     out.insert((name.clone(), b), w);
                 }
             }
@@ -874,11 +932,15 @@ impl ClockNets {
     }
 
     /// The clock edges at which a gate opens whose clock something reads: the port, and `true` for the falling one.
-    pub(crate) fn open_edges(&self) -> BTreeSet<(String, bool)> {
+    /// With `made` those of the made clocks.
+    pub(crate) fn open_edges(&self, made: bool) -> BTreeSet<(String, bool)> {
         let ports = self.spec.ports();
         let opens = self.gates.iter().flat_map(|g| g.opens.keys());
         opens
-            .filter_map(|(k, falls)| Some((ports.get(*k)?.port.clone(), *falls)))
+            .filter_map(|(k, falls)| {
+                let (port, is_made, inverted) = self.place(*k, &ports)?;
+                (is_made == made).then_some((port, *falls != inverted))
+            })
             .collect()
     }
 
@@ -886,7 +948,8 @@ impl ClockNets {
     fn opens(&self, of: &Wave) -> Option<u32> {
         let e = of.event()?;
         let events = self.events.as_deref().unwrap_or(&[]);
-        u32::try_from(events.iter().position(|x| *x == e)?).ok()
+        let events = events.iter().filter(|_| !of.made);
+        u32::try_from({ events }.position(|x| *x == e)?).ok()
     }
 
     /// Decides the events of a run on `gold` and `imp`, in the order of the clock ports with the
@@ -895,9 +958,9 @@ impl ClockNets {
     /// both.
     ///
     /// Gives the events that a step can have any of, or none, too. There are some with several events, and with one
-    /// when a register of one side has an asynchronous reset, which acts between two edges, or when something reads
-    /// the level of a clock, which changes between two edges. Without either nothing changes between them, and every
-    /// step is the edge. In a graph from reset (`from_reset`) a port whose level is read has both edges
+    /// when a register of one side has an asynchronous reset, which acts between two edges, when something reads
+    /// the level of a clock, which changes between two edges, or when a design makes a clock, whose edge can come then.
+    /// Without any of them nothing changes between them, and every step is the edge. In a graph from reset (`from_reset`) a port whose level is read has both edges
     /// here, because they are what changes the level.
     pub(crate) fn settle(
         gold: &mut ClockNets,
@@ -909,8 +972,10 @@ impl ClockNets {
         let mut pins: BTreeSet<String> = BTreeSet::new();
         for n in [&*gold, &*imp] {
             let regs = (0..n.flat.module.regs.len()).filter_map(|i| n.event_of(i, &ports));
+            let regs = regs.filter(|e| !e.1).map(|e| e.0);
             used.extend(regs.map(|e| (e.port, e.edge == Edge::Neg)));
-            pins.extend(n.cell_clocks().into_values().map(|w| w.port));
+            let waves = n.cell_clocks().into_values().filter(|w| !w.made);
+            pins.extend(waves.map(|w| w.port));
             pins.extend(n.port_clocks().into_values().map(|w| w.port));
         }
         for p in pins {
@@ -939,7 +1004,8 @@ impl ClockNets {
             }
         }
         let is_async = |n: &ClockNets| n.flat.module.regs.iter().any(|r| r.async_rst.is_some());
-        let is_late = is_async(gold) || is_async(imp) || !levels.is_empty();
+        let makes = !gold.made.is_empty() || !imp.made.is_empty();
+        let is_late = is_async(gold) || is_async(imp) || !levels.is_empty() || makes;
         if free.len() == 1 && !is_late {
             free.clear();
         }
@@ -956,14 +1022,31 @@ impl ClockNets {
     }
 
     /// For each register the position of its event in those of the run; none when every step is the one
-    /// event.
+    /// event, and for a register on a made clock.
     pub(crate) fn reg_events(&self) -> Vec<Option<u32>> {
         let events = self.events.as_deref().unwrap_or(&[]);
         let ports = self.spec.ports();
         let of = |i: usize| {
-            let e = self.event_of(i, &ports).filter(|_| !events.is_empty())?;
+            let (e, made) = self.event_of(i, &ports).filter(|_| !events.is_empty())?;
+            if made {
+                return None;
+            }
             u32::try_from(events.iter().position(|x| *x == e)?).ok()
         };
+        (0..self.flat.module.regs.len()).map(of).collect()
+    }
+
+    /// For each register the made clock that it is on, by position in those.
+    pub(crate) fn made_of_regs(&self) -> Vec<Option<usize>> {
+        let ports = self.spec.ports().len();
+        let net = |r: &crate::ir::Reg| self.gates.as_ref()?.net(r.clk)?.root.checked_sub(ports);
+        self.flat.module.regs.iter().map(net).collect()
+    }
+
+    /// For each register whether it is on a made clock.
+    pub(crate) fn on_made(&self) -> Vec<bool> {
+        let ports = self.spec.ports();
+        let of = |i: usize| self.event_of(i, &ports).is_some_and(|e| e.1);
         (0..self.flat.module.regs.len()).map(of).collect()
     }
 
@@ -993,6 +1076,83 @@ impl ClockNets {
             .collect();
         (pins, regs)
     }
+}
+
+fn turned(e: Edge, inverted: bool) -> Edge {
+    match (e, inverted) {
+        (e, false) => e,
+        (Edge::Pos, true) => Edge::Neg,
+        (Edge::Neg, true) => Edge::Pos,
+    }
+}
+
+/// The made clocks among `roots`, which come after the first `ports`, with the names of the nets that wiring joins to
+/// each. The names say which clocks of the two designs are worth a comparison, and what a message calls them.
+fn made_clocks(
+    m: &Model,
+    flat: &Flat,
+    gates: &Gates,
+    (roots, ports): (&[Root], usize),
+    names: &[ClockPort],
+) -> Vec<MadeRoot> {
+    if roots.len() == ports {
+        return Vec::new();
+    }
+    let mut out: Vec<MadeRoot> = Vec::new();
+    for (r, k) in roots.iter().zip(0..).skip(ports) {
+        let from = gates.made_from.get(&k).into_iter().flatten();
+        out.push(MadeRoot {
+            names: Vec::new(),
+            ports: from.map(|p| names[*p].port.clone()).collect(),
+            label: format!("made clock {k}"),
+            inverted: false,
+            sig: r.sig,
+        });
+    }
+    let of = |s: SigId, b: u32| {
+        let n = gates.nets.get(&(s, b)).filter(|n| n.is_copy())?;
+        n.root.checked_sub(ports)
+    };
+    let nets = flop_net_names(m, flat);
+    let fm = &flat.module;
+    for (i, r) in fm.regs.iter().enumerate() {
+        let q = flat.reg_mux[i].map_or(r.q, |(n, _)| fm.nodes[n].out);
+        for b in 0..flat.width(q) {
+            let Some(k) = of(q, b) else { continue };
+            let path = flat.dotted(flat.reg_org[i].path);
+            out[k].names.extend(match &nets[i] {
+                Some((n, inverted)) => (!inverted).then(|| n.clone()),
+                None => r.name.try_bit(u64::from(b)).map(|b| format!("{path}{b}")),
+            });
+        }
+    }
+    let inner = flat.inner_ports(m).into_iter();
+    for (name, s) in inner.chain(flat.outputs.iter().cloned()) {
+        let w = flat.width(s);
+        for b in 0..w {
+            let Some(k) = of(s, b) else { continue };
+            // As the names of registers and nets have it.
+            let path = HierPath::parse(Form::Flat, &name);
+            let shown = path.map_or_else(|_| name.clone(), |p| p.display());
+            out[k].names.push(bit_name(&shown, w, b));
+        }
+    }
+    for (s, path, src) in &flat.net_bits {
+        let module = &m.modules[flat.path_mod[*path as usize].index()];
+        let (NameSrc::Sig(own), Some(k)) = (src, of(*s, 0)) else {
+            continue;
+        };
+        let name = module.sigs[*own as usize].name.as_ref();
+        let name = name.and_then(|n| n.try_bit(0));
+        out[k]
+            .names
+            .extend(name.map(|n| format!("{}{n}", flat.dotted(*path))));
+    }
+    for m in &mut out {
+        m.names.sort_by(|a, b| (a.len(), a).cmp(&(b.len(), b)));
+        m.names.dedup();
+    }
+    out
 }
 
 /// Traces the top clock port through instance ports, identity copies and recognised clock
@@ -1033,16 +1193,23 @@ pub fn clock_nets_held(
     held: &[(String, bool)],
     rules: &Rules,
 ) -> Result<ClockNets, Vec<Diagnostic>> {
-    clock_nets_of(m, (clock, held), rules, Side::Gold, &LeftOut::default())
+    clock_nets_of(
+        m,
+        (clock, held),
+        rules,
+        (Side::Gold, false),
+        &LeftOut::default(),
+    )
 }
 
 /// As [`clock_nets_held`] for one side of a pair of designs, without the library cells that
-/// `left` leaves out.
+/// `left` leaves out. With `may_make` the design can make clocks of its own (`crate::clock_gate`), which only the two
+/// encodings of a pair have edges for.
 pub(crate) fn clock_nets_of(
     m: &Model,
     (clock, held): (&ClockSpec, &[(String, bool)]),
     rules: &Rules,
-    side: Side,
+    (side, may_make): (Side, bool),
     left: &LeftOut,
 ) -> Result<ClockNets, Vec<Diagnostic>> {
     verify_under(m, rules)?;
@@ -1099,6 +1266,7 @@ pub(crate) fn clock_nets_of(
                     gates: None,
                     events: Some(Vec::new()),
                     gated_pins: BTreeSet::new(),
+                    made: Vec::new(),
                 })
             } else {
                 Err(diags)
@@ -1123,17 +1291,20 @@ pub(crate) fn clock_nets_of(
                         format!("the clock port `{port}` has width {w}, but a clock is one bit"),
                     ));
                 }
-                roots.push(Root {
-                    sig: flat.top_map[p.sig.index()],
-                    pos: c.pos,
-                    neg: c.neg,
-                });
+                let sig = flat.top_map[p.sig.index()];
+                roots.push(Root::port(sig, (c.pos, c.neg)));
             }
             if !diags.is_empty() {
                 return Err(diags);
             }
             let several = matches!(clock, ClockSpec::Several(_));
-            let (mut gates, read) = clock_gate::trace(&flat, m, &roots, held, rules)?;
+            let ports = roots.len();
+            if may_make {
+                let made = clock_gate::made_roots(&mut flat, &roots, held, rules);
+                roots.extend(made);
+            }
+            let (mut gates, read) = clock_gate::trace(&flat, m, (&roots, may_make), held, rules)?;
+            let made = made_clocks(m, &flat, &gates, (&roots, ports), &clock.ports());
             clock_gate::levels::lower(&mut flat, &mut gates, &roots, read, rules)?;
             Ok(ClockNets {
                 spec: clock.clone(),
@@ -1142,6 +1313,7 @@ pub(crate) fn clock_nets_of(
                 gates: Some(gates),
                 events: (!several).then(Vec::new),
                 gated_pins: BTreeSet::new(),
+                made,
             })
         }
     }
@@ -1164,6 +1336,7 @@ fn refusal_diag(r: &Refusal) -> Diagnostic {
 /// message gives the number of items that were left out.
 fn z_on_inputs(
     flat: &Flat,
+    made: &[MadeRoot],
     zmap: &BTreeMap<SigId, Vec<bool>>,
     pads: &BTreeMap<SigId, Vec<XLit>>,
 ) -> Vec<Diagnostic> {
@@ -1208,6 +1381,9 @@ fn z_on_inputs(
     }
     for (i, l) in fm.latches.iter().enumerate() {
         report(sig_z(l.d), "data may be z", &|| flat.latch_label(i));
+    }
+    for m in made {
+        report(sig_z(m.sig), "clock may be z", &|| m.shown());
     }
     for (path, inst, port, sig) in &flat.cell_in {
         if pads.contains_key(sig) {
@@ -1557,6 +1733,8 @@ pub struct Shared {
     levels: BTreeMap<String, Lit>,
     /// For each edge of [`ClockNets::open_edges`] the literal that is 1 when a latch still follows its enable.
     opens: BTreeMap<(String, bool), Lit>,
+    /// For each edge of a made clock, rising with `false`, the literal that is 1 when it comes.
+    made: BTreeMap<(String, bool), Lit>,
     /// Whether the encoding keeps the bits of what the caller compares only ([`Shared::ports_only`]).
     ports_only: bool,
 }
@@ -1619,6 +1797,11 @@ impl Shared {
     ) {
         self.levels = levels;
         self.opens = opens;
+    }
+
+    /// Sets the literals of the edges of the made clocks that the side encoded next has.
+    pub(crate) fn set_made(&mut self, made: BTreeMap<(String, bool), Lit>) {
+        self.made = made;
     }
 
     /// The undefined bits of the gold side encoded with [`Shared::one_step`].
@@ -1706,6 +1889,10 @@ pub struct CellPin {
     /// For such a clock pin the event at which the gate reads the enable, by position in those of the run; none
     /// when every step is one event, or no register waits for this one.
     pub edge: Option<u32>,
+    /// The same for a clock pin on a made clock: the literal of the edge.
+    pub made_edge: Option<Lit>,
+    /// Whether the bits are no pin of the instance but a comparison of made clocks (`crate::miter`).
+    pub is_made: bool,
 }
 
 /// One bit of a register: its declared name and its latches.
@@ -1728,6 +1915,8 @@ pub struct RegBit {
     /// The x of the next value of a gold bit without an x latch ([`Shared::one_step`]); 0 for
     /// every other bit.
     pub undefined: Lit,
+    /// 1 where the asynchronous reset is active, or may be; 0 without one.
+    pub(crate) reset: Lit,
     /// In the graph of one step, with one clock that a step can be without: what a step with the edge makes,
     /// and what one without it needs. The latch has the first as its next value.
     pub(crate) rest: Option<RestBit>,
@@ -1741,12 +1930,17 @@ pub(crate) struct RestBit {
     /// The asynchronous reset and its value, when there is one.
     arst: Option<(XLit, XLit)>,
     stored: XLit,
+    /// Whether the register is on a made clock. Then a step without the edge of the one clock is like one with it.
+    on_made: bool,
 }
 
 impl RestBit {
     /// The next value in a step without the edge, which only an asynchronous reset changes, and the one in any
     /// step, with the edge when `tick` is 1.
     pub(crate) fn split(&self, b: &mut AigBuilder, rules: &Rules, tick: Lit) -> [XLit; 2] {
+        if self.on_made {
+            return [self.edge; 2];
+        }
         let mut g = G::new(b);
         let mut mux = |s: XLit, t: XLit, e: XLit| mux_x(&mut g, rules, s, &[t], &[e])[0];
         let rest = match self.arst {
@@ -1782,6 +1976,8 @@ pub struct Encoded {
     /// The bits of every signal of the flattened design that has bits, in signal order; a
     /// signal inside a fused sum (`blast::fuse`) has none.
     pub all: Vec<XLit>,
+    /// The value of each made clock, in the order of the clock nets.
+    pub made: Vec<XLit>,
 }
 
 /// One pin of a library cell instance of the flattened design, before encoding.
@@ -1951,15 +2147,28 @@ fn reg_ticks(nets: &ClockNets, shared: Option<&Shared>) -> Result<Vec<Lit>, Vec<
     let bad = |why: &str| one(Diagnostic::new(EQV0320, why.to_owned()));
     let events = nets.events.as_ref();
     let events = events.ok_or_else(|| bad("the events of the clocks are not decided"))?;
+    let ports = nets.spec.ports();
+    let made = |i: usize| -> Option<Result<Lit, Vec<Diagnostic>>> {
+        let (e, _) = nets.event_of(i, &ports).filter(|e| e.1)?;
+        let l = shared.and_then(|s| s.made.get(&(e.port, e.edge == Edge::Neg)));
+        Some(
+            l.copied()
+                .ok_or_else(|| bad("the edge of a made clock has no literal")),
+        )
+    };
     if events.is_empty() || is_apart(nets, shared) {
-        return Ok(vec![Lit::TRUE; nets.flat.module.regs.len()]);
+        let regs = 0..nets.flat.module.regs.len();
+        return regs.map(|i| made(i).unwrap_or(Ok(Lit::TRUE))).collect();
     }
     let lits = shared.map_or(&[][..], |s| &s.ticks);
     if lits.len() != events.len() {
         return Err(bad("the edges of the clocks have no literals"));
     }
-    { nets.reg_events().into_iter() }
-        .map(|e| {
+    { nets.reg_events().into_iter().enumerate() }
+        .map(|(i, e)| {
+            if let Some(l) = made(i) {
+                return l;
+            }
             let l = e.and_then(|e| lits.get(e as usize)).copied();
             l.ok_or_else(|| bad("the clock of a register is no clock of the run"))
         })
@@ -2023,7 +2232,10 @@ fn encode(
         levels.insert(nets.roots[*k]);
     }
     for ((k, falls), s) in &gates.opens {
-        let at = (ports[*k].port.clone(), *falls);
+        let Some((port, _, inverted)) = nets.place(*k, &ports) else {
+            continue;
+        };
+        let at = (port, *falls != inverted);
         let given = shared.as_ref().map(|s| s.opens.get(&at).copied());
         let open = match given {
             None => aig.input(open_name(&at)),
@@ -2119,6 +2331,7 @@ fn encode(
         .collect();
     let mut external = external_reads(flat, fm, &live);
     external.extend(gates.late_regs.values().chain(gates.late.values()));
+    external.extend(nets.made.iter().map(|m| m.sig));
     external.sort_unstable();
     external.dedup();
     let is_small = shared.as_deref().is_some_and(|s| s.ports_only);
@@ -2188,11 +2401,14 @@ fn encode(
         if enc == Encoding::Two && !m.has_z_constant_source() {
             pads = pad_inputs(flat, &values, &drives, &zmap, aig);
         }
-        let bad = z_on_inputs(flat, &zmap, &pads);
+        let bad = z_on_inputs(flat, &nets.made, &zmap, &pads);
         if !bad.is_empty() {
             return Err(bad);
         }
     }
+
+    let made_values = nets.made.iter().map(|m| bit0(&values, m.sig));
+    let made_values: Vec<XLit> = made_values.collect::<Result<_, _>>()?;
 
     // Clock enables of the nets.
     let mut net_en: HashMap<SigId, XLit> = HashMap::new();
@@ -2230,9 +2446,11 @@ fn encode(
     // Next states.
     let mut nexts: Vec<(LatchId, Lit)> = Vec::new();
     let mut undefined: Vec<Vec<Lit>> = Vec::with_capacity(fm.regs.len());
+    let mut resets: Vec<Lit> = Vec::with_capacity(fm.regs.len());
     // In the graph of one step the logic of a step with the edge of the one clock stays apart from what
     // happens without it ([`RegBit::rest`]).
     let apart = is_apart(nets, shared.as_deref());
+    let on_made = nets.on_made();
     let mut rests: Vec<Vec<Option<RestBit>>> = Vec::with_capacity(fm.regs.len());
     for (ri, r) in fm.regs.iter().enumerate() {
         let st = &states[ri];
@@ -2293,11 +2511,13 @@ fn encode(
             next = mux_x(&mut g, rules, sel, v, &next);
             reset = Some((sel, v));
         }
+        resets.push(reset.map_or(Lit::FALSE, |(sel, _)| g.or(sel.v, sel.x)));
         let rest = next.iter().enumerate().map(|(k, edge)| {
             apart.then(|| RestBit {
                 edge: *edge,
                 arst: reset.map(|(sel, v)| (sel, v[k])),
                 stored: st.stored[k],
+                on_made: on_made[ri],
             })
         });
         rests.push(rest.collect());
@@ -2343,6 +2563,7 @@ fn encode(
             port_edges: BTreeMap::new(),
             regs: Vec::new(),
             all: Vec::new(),
+            made: Vec::new(),
         });
     }
     // A bit of an output port that is a clock has the enable of the clock as its value: that is what is left to
@@ -2391,8 +2612,14 @@ fn encode(
         let Some(en) = enable_of(*sig, 0).filter(|_| nets.gated_pins.contains(&key)) else {
             continue;
         };
+        let wave = waves.get(&key);
+        let opens = wave.filter(|w| w.made).and_then(Wave::event);
+        let opens = opens.map(|e| (e.port, e.edge == Edge::Neg));
+        let made = shared.as_ref().map(|s| &s.made);
         cells.push(CellPin {
-            edge: waves.get(&key).and_then(|w| nets.opens(w)),
+            edge: wave.and_then(|w| nets.opens(w)),
+            made_edge: opens.and_then(|e| made?.get(&e).copied()),
+            is_made: false,
             key: key.0,
             inst: format!("{}{}", flat.paths[*path as usize], inst.as_flat()),
             port: pin.clone(),
@@ -2416,6 +2643,8 @@ fn encode(
                 dir,
                 bits,
                 edge: None,
+                made_edge: None,
+                is_made: false,
             });
         }
     }
@@ -2441,6 +2670,7 @@ fn encode(
                             value: *v,
                             x: *x,
                             undefined: undefined[ri][k],
+                            reset: resets[ri],
                             rest,
                         };
                     }
@@ -2459,6 +2689,7 @@ fn encode(
                         value: *v,
                         x: *x,
                         undefined: undefined[ri][k],
+                        reset: resets[ri],
                         rest,
                     }
                 })
@@ -2483,6 +2714,7 @@ fn encode(
         ports,
         regs,
         all,
+        made: { made_values.into_iter() }.collect(),
     })
 }
 

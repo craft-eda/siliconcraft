@@ -191,6 +191,7 @@ fn proved_equal(a: &str, b: &str) -> bool {
         start_pairs: Vec::new(),
         constants: Vec::new(),
         ignored_outputs: Vec::new(),
+        clock_pairs: None,
     };
     let miter = build(ga.model(), gb.model(), &spec, &Rules::exact()).unwrap();
     let aig: Aig = miter.model;

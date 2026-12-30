@@ -46,7 +46,7 @@ pub const EQV0315: Code = Code::error("EQV0315");
 /// A register or a clock gate is on another clock or another edge.
 pub const EQV0317: Code = Code::error("EQV0317");
 
-/// A clock reaches a clock input through logic other than a recognised clock gate.
+/// In a design that is encoded alone a clock reaches a clock input through logic other than a recognised clock gate.
 pub const EQV0318: Code = Code::error("EQV0318");
 
 /// The clock port is not a one-bit input port of the top module.
@@ -348,12 +348,9 @@ pub const CODES: &[CodeInfo] = &[
         summary: "clock reaches a clock input through logic other than a clock gate",
         explanation: "A node other than wiring, an inverter or the `and` of a standard clock gate \
                       reads the clock or a gated clock, and its result clocks a register, a clock \
-                      gate or a latch. A clock that is divided, multiplexed or combined by logic, \
-                      and a bit of a vector of clocks that a signal selects, have a value inside a \
-                      step, which the check does not model. The message names the module path and \
-                      the node. A choice between clocks is followed when its selector is a constant \
-                      of the design or comes from input ports that `equiv.constants` holds: hold the \
-                      test mode of a design to prove its functional mode. Severity: error.",
+                      gate or a latch. One design encoded alone has no edges for a clock that its \
+                      logic makes. The check of two designs has them. The message names the module \
+                      path and the node. Severity: error.",
     },
     CodeInfo {
         code: EQV0319,
@@ -774,7 +771,8 @@ pub const CODES: &[CodeInfo] = &[
         code: EQV0369,
         summary: "enable of a clock gate reads the clock of the gate",
         explanation: "Logic reads the level of a clock, and the enable of a clock gate on the same clock \
-                      depends on it. The latch of the gate stops to follow its enable at the edge of the \
+                      depends on it, or the enable depends on a clock that the design makes and that the gate \
+                      is on. The latch of the gate stops to follow its enable at the edge of the \
                       clock, so it holds the enable for the level before the edge, while other readers of \
                       the clock can have the level after it. The check gives all readers of a clock one \
                       level in a step. The message names the gate or its latch. Make the enable from a \

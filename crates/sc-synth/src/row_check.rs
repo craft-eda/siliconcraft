@@ -2821,6 +2821,7 @@ fn miter_units<'a>(
         start_pairs: Vec::new(),
         constants: Vec::new(),
         ignored_outputs: Vec::new(),
+        clock_pairs: None,
     };
     let miter = build(gold.model(), imp.model(), &spec, &Rules::exact()).map_err(|ds| {
         b.refuse(&format!(

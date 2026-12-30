@@ -55,8 +55,14 @@ impl<'a> Known<'a> {
         }
     }
 
+    /// The node that drives a signal.
+    pub(super) fn driver_of(&self, s: SigId) -> Option<usize> {
+        let i = self.driver[s.index()];
+        (i != u32::MAX).then_some(i as usize)
+    }
+
     /// The value of a bit.
-    fn value(&mut self, at: At) -> Option<bool> {
+    pub(super) fn value(&mut self, at: At) -> Option<bool> {
         let mut stack = if self.seen.contains_key(&at) {
             Vec::new()
         } else {

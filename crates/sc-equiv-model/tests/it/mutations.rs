@@ -488,6 +488,8 @@ fn all_checks() -> Vec<Check> {
 enum Place {
     Model,
     Mapping,
+    /// In a proof or in the replay of a run, by a test of `crates/sc-equiv/tests/`.
+    Proof,
 }
 
 /// The place of every variant. The match has no wildcard: a new variant does not compile until
@@ -566,6 +568,12 @@ fn place(m: Mutation) -> Place {
         | Mutation::ParameterXReadsZero
         | Mutation::CallDropsWrites
         | Mutation::MergesAnyConstant => Place::Mapping,
+        Mutation::MadeClockValueUnchecked
+        | Mutation::MadeClockMayBeX
+        | Mutation::MadeClockPortsIgnored
+        | Mutation::MadeClockSharedUnpaired
+        | Mutation::MadeClockEdgesFree
+        | Mutation::MadeClockOneOrder => Place::Proof,
     }
 }
 
@@ -714,6 +722,34 @@ const MODEL_LEVEL: &[(Mutation, &str)] = &[
     (
         Mutation::FillOnDefinedArith,
         "step::check_fills_against_none",
+    ),
+];
+
+/// Proof-level mutations, each with the test of `crates/sc-equiv/tests/` that catches it.
+const PROOF_LEVEL: &[(Mutation, &str)] = &[
+    (
+        Mutation::MadeClockValueUnchecked,
+        "mutation_made_clock_value_unchecked_is_caught",
+    ),
+    (
+        Mutation::MadeClockMayBeX,
+        "mutation_made_clock_may_be_x_is_caught",
+    ),
+    (
+        Mutation::MadeClockPortsIgnored,
+        "mutation_made_clock_ports_ignored_is_caught",
+    ),
+    (
+        Mutation::MadeClockSharedUnpaired,
+        "mutation_made_clock_shared_unpaired_is_caught",
+    ),
+    (
+        Mutation::MadeClockEdgesFree,
+        "mutation_made_clock_edges_free_is_caught",
+    ),
+    (
+        Mutation::MadeClockOneOrder,
+        "mutation_made_clock_one_order_is_caught",
     ),
 ];
 
@@ -982,14 +1018,16 @@ fn every_mutation_is_in_exactly_one_list() {
         .iter()
         .map(|(m, _)| format!("{m:?}"))
         .collect();
+    let proof: Vec<String> = PROOF_LEVEL.iter().map(|(m, _)| format!("{m:?}")).collect();
     let declared = declared_variants();
-    assert_eq!(declared.len(), 72, "the variants read: {declared:?}");
+    assert_eq!(declared.len(), 78, "the variants read: {declared:?}");
     for v in &declared {
-        let n = model.iter().chain(&mapping).filter(|x| *x == v).count();
+        let all = model.iter().chain(&mapping).chain(&proof);
+        let n = all.filter(|x| *x == v).count();
         assert_eq!(n, 1, "{v} is in {n} lists");
     }
     assert_eq!(
-        model.len() + mapping.len(),
+        model.len() + mapping.len() + proof.len(),
         declared.len(),
         "a list names a non-variant"
     );
@@ -998,6 +1036,9 @@ fn every_mutation_is_in_exactly_one_list() {
     }
     for (m, _) in MAPPING_LEVEL {
         assert_eq!(place(*m), Place::Mapping, "{m:?}");
+    }
+    for (m, _) in PROOF_LEVEL {
+        assert_eq!(place(*m), Place::Proof, "{m:?}");
     }
 }
 
@@ -1048,24 +1089,26 @@ fn every_rule_check_is_run() {
     }
 }
 
-/// Every mapping-level mutation has its test in `crates/sc-equiv-rtl/tests/it/`, and the rule set
-/// of the mutation carries it to the mapping.
+/// Every mapping-level mutation has its test in `crates/sc-equiv-rtl/tests/it/` and every proof-level one in
+/// `crates/sc-equiv/tests/it/`, and the rule set of the mutation carries it there.
 #[test]
-fn every_mapping_mutation_has_its_test() {
-    let dir = std::path::Path::new(crate::manifest_dir()).join("../sc-equiv-rtl/tests/it");
-    let mut sources = String::new();
-    for entry in std::fs::read_dir(&dir).expect("the tests of sc-equiv-rtl") {
-        let path = entry.expect("entry").path();
-        if path.extension().is_some_and(|e| e == "rs") {
-            sources.push_str(&std::fs::read_to_string(&path).expect("test source"));
+fn every_other_mutation_has_its_test() {
+    for (of, level) in [("sc-equiv-rtl", MAPPING_LEVEL)] {
+        let dir = std::path::Path::new(crate::manifest_dir()).join(format!("../{of}/tests/it"));
+        let mut sources = String::new();
+        for entry in std::fs::read_dir(&dir).expect("the tests of the crate") {
+            let path = entry.expect("entry").path();
+            if path.extension().is_some_and(|e| e == "rs") {
+                sources.push_str(&std::fs::read_to_string(&path).expect("test source"));
+            }
         }
-    }
-    for (m, test) in MAPPING_LEVEL {
-        assert!(
-            sources.contains(&format!("fn {test}()")),
-            "{m:?} names the test {test}, which crates/sc-equiv-rtl/tests/it/ does not define"
-        );
-        assert_eq!(Rules::mutated(*m).mutation(), Some(*m));
+        for (m, test) in level {
+            assert!(
+                sources.contains(&format!("fn {test}()")),
+                "{m:?} names the test {test}, which crates/{of}/tests/it/ does not define"
+            );
+            assert_eq!(Rules::mutated(*m).mutation(), Some(*m));
+        }
     }
 }
 

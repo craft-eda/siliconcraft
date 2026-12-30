@@ -38,6 +38,7 @@ fn spec(constants: &[(&str, bool)], ignored: &[&str]) -> MiterSpec {
             .map(|(n, v)| ((*n).to_owned(), *v))
             .collect(),
         ignored_outputs: ignored.iter().map(|n| (*n).to_owned()).collect(),
+        clock_pairs: None,
     }
 }
 

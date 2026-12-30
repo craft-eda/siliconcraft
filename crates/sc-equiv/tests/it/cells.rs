@@ -83,6 +83,7 @@ fn reached(g: &Model, i: &Model) -> Vec<String> {
         start_pairs: vec![],
         constants: vec![],
         ignored_outputs: vec![],
+        clock_pairs: None,
     };
     let m = build(g, i, &spec, &Rules::exact()).unwrap_or_else(|d| panic!("{d:?}"));
     let budget = SearchBudget {

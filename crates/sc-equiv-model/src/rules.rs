@@ -65,6 +65,18 @@ pub enum Mutation {
     GatedLevelReadsNext,
     /// The enable of a gated clock at the pin of a cell or at an output port is read as 1.
     ClockEnableDropped,
+    /// Nothing asks whether two made clocks that share their edges have one value.
+    MadeClockValueUnchecked,
+    /// Nothing asks whether gold defines a made clock.
+    MadeClockMayBeX,
+    /// A made clock that reads the level of a port is paired with one that does not.
+    MadeClockPortsIgnored,
+    /// Made clocks without a pair share their edges with one of the other design.
+    MadeClockSharedUnpaired,
+    /// The edges of the made clocks come at any time in a graph from reset.
+    MadeClockEdgesFree,
+    /// The check of a trace knows only the order of the edges that the trace has.
+    MadeClockOneOrder,
     /// An x on a register control (reset, enable or gate enable) makes every bit of the stored
     /// next value x instead of the merge, which keeps the bits where the two values agree. The
     /// visible output of an asynchronous reset is a conditional and is not changed.

@@ -97,6 +97,22 @@ fn fixed_latch(_rules: &Rules) -> Option<usize> {
     None
 }
 
+/// Adds a signal that is a copy of the bit `at`.
+pub(super) fn copy_of(flat: &mut Flat, (s, lo): At) -> SigId {
+    let out = SigId(u(flat.module.sigs.len()));
+    flat.module.sigs.push(Sig {
+        width: 1,
+        name: None,
+    });
+    let op = Op::Slice { lo, width: 1 };
+    let args = vec![s];
+    flat.module.nodes.push(Node { op, args, out });
+    let (path, index) = (0, HELD);
+    flat.node_org.push(Origin { path, index });
+    flat.node_kind.push(NodeKind::Plain);
+    out
+}
+
 impl Lower<'_> {
     fn node(&mut self, op: Op, args: Vec<SigId>, path: u32) -> SigId {
         let out = SigId(u(self.flat.module.sigs.len()));
@@ -310,8 +326,13 @@ impl Lower<'_> {
             if !seen.insert(s) {
                 continue;
             }
-            if let Some(k) = self.roots.iter().position(|r| r.sig == s) {
+            if let Some(k) = self.roots.iter().position(|r| r.sig == s && !r.is_made()) {
                 self.gates.levels.insert(k);
+                continue;
+            }
+            // A made clock has its logic as its value.
+            let made = self.gates.net(s).filter(|n| n.gate.is_none());
+            if made.is_some_and(|n| self.roots[n.root].is_made()) {
                 continue;
             }
             match self.gate_of(s) {
@@ -388,7 +409,7 @@ impl Lower<'_> {
     /// register or a cell.
     fn own_levels(&mut self) {
         let fm = &self.flat.module;
-        if self.gates.levels.is_empty() || self.src.len() == self.roots.len() {
+        if self.src.len() == self.roots.len() {
             return;
         }
         let mut readers: Vec<Vec<u32>> = vec![Vec::new(); fm.sigs.len()];
@@ -413,9 +434,24 @@ impl Lower<'_> {
         for (path, inst, _, s) in &self.flat.cell_in {
             cells.entry(*s).or_default().push((*path, inst));
         }
-        for &k in &self.gates.levels {
+        // A made clock is there in its own bit, and in the levels of the clocks that make it.
+        let is_made = |k: usize| self.roots[k].is_made();
+        let gated = self.gates.order.iter().filter(|o| o.1 != NetSrc::Root);
+        let gated = gated.filter_map(|o| Some(self.gates.net(o.0)?.root));
+        let made: BTreeSet<usize> = gated.filter(|k| is_made(*k)).collect();
+        for k in self.gates.levels.iter().copied().chain(made) {
             let mut seen = vec![false; fm.sigs.len()];
-            let mut work = vec![self.roots[k].sig];
+            let (from, bit) = self.roots[k].at;
+            let of_bit = |i: &&u32| match fm.nodes[**i as usize].op {
+                Op::Slice { lo, width } => (lo..lo + width).contains(&bit),
+                _ => true,
+            };
+            let first = readers[from.index()].iter().filter(of_bit);
+            let mut work: Vec<SigId> = first.map(|i| fm.nodes[*i as usize].out).collect();
+            for cell in cells.get(&from).into_iter().flatten() {
+                work.extend(outs.get(cell).into_iter().flatten());
+            }
+            seen[from.index()] = self.flat.width(from) == 1;
             while let Some(s) = work.pop() {
                 if std::mem::replace(&mut seen[s.index()], true) {
                     continue;
@@ -426,7 +462,14 @@ impl Lower<'_> {
                 }
             }
             for (base, src) in &self.gates.order {
-                let on = self.gates.net(*base).is_some_and(|n| n.root == k);
+                let on = self.gates.net(*base).is_some_and(|n| {
+                    n.root == k
+                        || self
+                            .gates
+                            .made_from
+                            .get(&n.root)
+                            .is_some_and(|p| p.contains(&k))
+                });
                 let (enables, label) = match *src {
                     NetSrc::Latch { latch, .. } => {
                         (vec![fm.latches[latch].d], self.flat.latch_label(latch))

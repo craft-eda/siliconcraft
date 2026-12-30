@@ -1422,6 +1422,7 @@ fn build_miters(
         start_pairs: vec![],
         constants: job.constants.to_vec(),
         ignored_outputs: job.ignored_outputs.to_vec(),
+        clock_pairs: None,
     };
     let mut m = match build(gold, imp, &spec, &cx.rules) {
         Ok(m) => m,
@@ -1545,6 +1546,7 @@ fn run_cones(cx: &Ctx<'_>, st: &mut State, gold: Model, imp: Model) {
         start_pairs: vec![],
         constants: job.constants.to_vec(),
         ignored_outputs: job.ignored_outputs.to_vec(),
+        clock_pairs: None,
     };
     let models = cone_models(cx, (&gold, &imp), &spec);
     // The models are read again in the rare cases that need them: they are as large as the step.
@@ -2297,7 +2299,7 @@ const START_GATES: usize = 1 << 25;
 ///
 /// Where a clock is read as data, a register on an edge of that clock can read the level before the edge or the
 /// one after it. The check leaves this choice free in every step, for each side. So the bit counts only when it
-/// differs for every choice.
+/// differs for every choice. The same is so for the orders in which made clocks have their edges.
 ///
 /// The bits `targets` of one trace share the unrolling and the solver, with one answer for each.
 fn claims_refuted(
@@ -2555,7 +2557,8 @@ fn gold_start_query(m: &Miter, m0: &Miter, trace: &Trace, targets: &[u32]) -> Op
 /// `m`), with the inputs and the impl starts of the trace as constants and a value that gold
 /// chooses for each free gold start and, in each step, for each gold free value
 /// (`Miter::gold_frees`), and for what each side reads where a clock is read at its own edge
-/// (`Miter::races`). Gives for each of `targets` whether that bad of `m0` holds in some step.
+/// (`Miter::races`). Gives for each of `targets` whether that bad of `m0` holds in some step, or the choices give no
+/// run (`Miter::wrong`).
 /// `None` when the inputs or the latches of the two miters do not line up.
 #[allow(
     clippy::many_single_char_names,
@@ -2615,6 +2618,8 @@ fn unroll_starts<G: StartGates>(
         .map(|l| l.var())
         .collect();
     let mut all_equal = vec![g.constant(true); targets.len()];
+    // Whether the choices give no run at all: an edge of a made clock without a change.
+    let mut is_run = g.constant(true);
     for step in &trace.steps {
         if g.is_full() {
             return None;
@@ -2644,6 +2649,10 @@ fn unroll_starts<G: StartGates>(
             let bad = get(&map, *bad);
             *all = g.and(*all, G::not(bad));
         }
+        if let Some(wrong) = m0.wrong {
+            let wrong = get(&map, wrong);
+            is_run = g.and(is_run, G::not(wrong));
+        }
         state = m0
             .model
             .latches()
@@ -2651,7 +2660,8 @@ fn unroll_starts<G: StartGates>(
             .map(|l| get(&map, l.next))
             .collect();
     }
-    Some(all_equal.into_iter().map(G::not).collect())
+    let equal = all_equal.into_iter().map(|all| g.and(all, is_run));
+    Some(equal.map(G::not).collect())
 }
 
 #[cfg(test)]
@@ -2808,6 +2818,9 @@ mod tests {
         reg_bits.insert(il, (sc_equiv_aig::Side::Impl, bit));
         Miter {
             ticks: Vec::new(),
+            wrong: None,
+            made_edges: vec![],
+            idle: 0,
             model,
             cover,
             first: None,

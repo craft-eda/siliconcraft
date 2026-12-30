@@ -266,6 +266,7 @@ fn describe(run: &Run<'_>, what: What) -> (&'static str, String, String) {
                 BadKind::Output => "output",
                 BadKind::TristateEnable => "enable",
                 BadKind::CellInput => "pin",
+                BadKind::MadeClock => "clock",
             };
             (kind, c.bit.clone(), String::new())
         }

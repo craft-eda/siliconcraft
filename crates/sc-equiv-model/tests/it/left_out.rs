@@ -168,6 +168,7 @@ fn built(gold: &Model, imp: &Model) -> Vec<String> {
         start_pairs: vec![],
         constants: vec![],
         ignored_outputs: vec![],
+        clock_pairs: None,
     };
     match build(gold, imp, &spec, &Rules::exact()) {
         Ok(m) => {

@@ -53,7 +53,7 @@ pub(crate) fn claims(step: &Step, reset_steps: u32) -> Result<cert::Claims, Stri
                 cert::Compared::Output(*port.ok_or_else(|| format!("gold has no `{}`", c.port))?)
             }
             BadKind::TristateEnable => cert::Compared::Enable,
-            BadKind::CellInput => cert::Compared::Pin,
+            BadKind::CellInput | BadKind::MadeClock => cert::Compared::Pin,
         };
         out.compares.push(cert::Compare {
             kind,

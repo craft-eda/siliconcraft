@@ -128,6 +128,7 @@ fn miter(g: &Model, i: &Model) -> Aig {
         start_pairs: vec![],
         constants: vec![],
         ignored_outputs: vec![],
+        clock_pairs: None,
     };
     build(g, i, &spec, &Rules::exact())
         .unwrap_or_else(|d| panic!("{d:?}"))

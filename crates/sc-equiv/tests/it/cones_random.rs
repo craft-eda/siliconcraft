@@ -537,6 +537,7 @@ fn spec(steps: u32) -> MiterSpec {
         start_pairs: vec![],
         constants: vec![],
         ignored_outputs: vec![],
+        clock_pairs: None,
     }
 }
 

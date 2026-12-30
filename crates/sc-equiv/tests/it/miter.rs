@@ -136,6 +136,7 @@ fn miter_n(g: &Model, i: &Model, clock: ClockSpec, resets: &[(&str, Level)], ste
         start_pairs: vec![],
         constants: vec![],
         ignored_outputs: vec![],
+        clock_pairs: None,
     };
     build(g, i, &spec, &Rules::exact()).unwrap_or_else(|d| panic!("{d:?}"))
 }
@@ -443,6 +444,7 @@ fn gold_x_cell_input_is_vacuous_in_the_cover() {
         start_pairs: vec![],
         constants: vec![],
         ignored_outputs: vec![],
+        clock_pairs: None,
     };
     let mit = build(&g, &i, &spec, &Rules::exact()).unwrap_or_else(|d| panic!("{d:?}"));
     assert_eq!(find_trace(&mit.model), None);
@@ -572,6 +574,7 @@ fn miter_pairs(
             .collect(),
         constants: vec![],
         ignored_outputs: vec![],
+        clock_pairs: None,
     };
     build(g, i, &spec, &Rules::exact())
 }

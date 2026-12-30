@@ -419,6 +419,7 @@ mod tests {
             start_pairs: vec![],
             constants: vec![],
             ignored_outputs: vec![],
+            clock_pairs: None,
         };
         let none = BTreeSet::new();
         let step = sc_equiv_model::step::one_step(&gold, &gold, &spec, &rules, &none).unwrap();

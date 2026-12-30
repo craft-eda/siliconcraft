@@ -753,6 +753,7 @@ fn a_value_of_an_undefined_bit_reads_no_edge() {
         start_pairs: vec![],
         constants: vec![],
         ignored_outputs: vec![],
+        clock_pairs: None,
     };
     let faults = [Fault::OpenForFree];
     let f = check_models(
@@ -810,6 +811,7 @@ fn an_undefined_bit_has_a_value_with_an_asynchronous_reset() {
         start_pairs: vec![],
         constants: vec![],
         ignored_outputs: vec![],
+        clock_pairs: None,
     };
     let (gold, imp, rules) = (side(true), side(false), Rules::exact());
     let step = one_step(&gold, &imp, &spec, &rules, &BTreeSet::new()).unwrap();
