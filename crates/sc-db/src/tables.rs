@@ -249,6 +249,34 @@ impl InstTable {
         self.name.is_empty()
     }
 
+    /// Appends live, unplaced instances at the origin with north orientation, each a name and a
+    /// master, as [`InstTable::push`] appends them one by one; the ID of the first.
+    pub(crate) fn extend(
+        &mut self,
+        scope: ScopeId,
+        parent: ModuleId,
+        rows: &[(NameId, MasterRef)],
+    ) -> InstId {
+        let n = rows.len();
+        let first = InstId::new(self.name.extend(rows.iter().map(|r| r.0)));
+        self.scope.extend(std::iter::repeat_n(scope, n));
+        self.parent.extend(std::iter::repeat_n(parent, n));
+        self.master.extend(rows.iter().map(|r| r.1));
+        self.alive.extend(std::iter::repeat_n(true, n));
+        self.x.extend(std::iter::repeat_n(0, n));
+        self.y.extend(std::iter::repeat_n(0, n));
+        self.orient.extend(std::iter::repeat_n(Orient::N, n));
+        self.status
+            .extend(std::iter::repeat_n(PlaceStatus::Unplaced, n));
+        self.last_pin.extend(std::iter::repeat_n(NO_PIN, n));
+        self.group.extend(std::iter::repeat_n(NO_GROUP, n));
+        self.dp_region.extend(std::iter::repeat_n(None, n));
+        self.origin
+            .extend(std::iter::repeat_n(InstOrigin::Netlist, n));
+        self.keep.extend(std::iter::repeat_n(false, n));
+        first
+    }
+
     /// Appends a live, unplaced instance at the origin with north orientation.
     pub(crate) fn push(
         &mut self,
@@ -587,6 +615,24 @@ impl NetTable {
     /// Appends a live scalar net that is not tied to a value.
     pub(crate) fn push(&mut self, scope: ScopeId, name: NameId, parent: ModuleId) -> NetId {
         self.push_bit(scope, name, None, parent)
+    }
+
+    /// Appends live nets, each a name and an optional bit index, not tied to a value, as
+    /// [`NetTable::push_bit`] appends them one by one; the ID of the first.
+    pub(crate) fn extend(
+        &mut self,
+        scope: ScopeId,
+        parent: ModuleId,
+        rows: &[(NameId, Option<i32>)],
+    ) -> NetId {
+        let n = rows.len();
+        let first = NetId::new(self.name.extend(rows.iter().map(|r| r.0)));
+        self.scope.extend(std::iter::repeat_n(scope, n));
+        self.parent.extend(std::iter::repeat_n(parent, n));
+        self.alive.extend(std::iter::repeat_n(true, n));
+        self.bit.extend(rows.iter().map(|r| r.1.unwrap_or(NO_BIT)));
+        self.constant.extend(std::iter::repeat_n(None, n));
+        first
     }
 
     /// Appends a live net with an optional bit index, not tied to a value.

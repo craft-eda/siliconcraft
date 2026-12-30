@@ -112,3 +112,66 @@ fn nets_made_at_once_are_those_made_one_at_a_time() {
     let _ = t.commit("bad");
     assert_eq!(&*db.snapshot().design.net_name(ids[1]), "b");
 }
+
+/// The instances made at once are those made one at a time; and an instance the design refuses
+/// stops the call there, with the instances before it made.
+#[test]
+fn instances_made_at_once_are_those_made_one_at_a_time() {
+    let names: Vec<String> = (0..5000).map(|i| format!("u{}", i % 1700)).collect();
+    let made = |all: bool| {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let top = t.add_module("top");
+        let leaf = t.add_module("leaf");
+        let insts: Vec<(&str, MasterRef)> = names
+            .iter()
+            .map(|n| (n.as_str(), MasterRef::Module(leaf)))
+            .chain([("leaf", MasterRef::Module(leaf))])
+            .collect();
+        let ids: Vec<InstId> = if all {
+            let mut ids = Vec::new();
+            t.add_insts(sc_db::ROOT_SCOPE, top, &insts, &mut ids)
+                .unwrap();
+            ids
+        } else {
+            insts
+                .iter()
+                .map(|&(n, m)| t.add_inst(sc_db::ROOT_SCOPE, n, top, m).unwrap())
+                .collect()
+        };
+        let _ = t.commit("insts");
+        (db.snapshot().design, ids)
+    };
+    let (one, all) = (made(false), made(true));
+    assert_eq!(one.1, all.1);
+    for &i in &one.1 {
+        assert_eq!(one.0.inst_name(i), all.0.inst_name(i));
+        assert_eq!(one.0.inst_local_id(i), all.0.inst_local_id(i));
+        assert_eq!(
+            one.0.insts.master.get(i.raw()),
+            all.0.insts.master.get(i.raw())
+        );
+    }
+
+    let mut db = Db::new();
+    let mut t = db.begin();
+    let top = t.add_module("top");
+    let leaf = t.add_module("leaf");
+    let gone = sc_core::id::ModuleId::new(9);
+    let bad = [
+        ("a", MasterRef::Module(leaf)),
+        ("b", MasterRef::Module(leaf)),
+        ("c", MasterRef::Module(gone)),
+        ("d", MasterRef::Module(leaf)),
+    ];
+    let mut ids = Vec::new();
+    let e = t
+        .add_insts(sc_db::ROOT_SCOPE, top, &bad, &mut ids)
+        .unwrap_err();
+    assert_eq!(e.0, 2);
+    assert_eq!(ids.len(), 2);
+    let next = t
+        .add_inst(sc_db::ROOT_SCOPE, "d", top, MasterRef::Module(leaf))
+        .unwrap();
+    assert_eq!(next.raw(), ids[1].raw() + 1);
+}
