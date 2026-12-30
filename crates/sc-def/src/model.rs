@@ -5,6 +5,7 @@
 use sc_core::mask::{Mask, ViaMask};
 
 use crate::Version;
+pub use crate::components::{Component, Components};
 use crate::{Span, Spanned};
 
 /// The `DIVIDERCHAR` when the statement is absent (LEF/DEF 5.8 p535).
@@ -161,17 +162,6 @@ pub struct Tracks {
     pub layers: Vec<Spanned<String>>,
 }
 
-/// A component in `COMPONENTS`.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Component {
-    /// The instance name. The connections of the nets share its text.
-    pub name: Spanned<Name>,
-    /// The LEF macro. Components of one master share its text.
-    pub master: Spanned<Name>,
-    /// Where it is.
-    pub place: Placement,
-}
-
 /// A pin in `PINS`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pin {
@@ -204,14 +194,23 @@ pub struct PinPort {
     pub span: Span,
 }
 
+/// The component of a connection of a net.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CompName {
+    /// The first component of the name in [`Def::components`], by its number: a large
+    /// netlist names each component in several connections.
+    Declared(u32),
+    /// A name that `COMPONENTS` does not declare when the connection is read.
+    Other(Name),
+}
+
 /// A connection of a net.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NetConn {
     /// `( comp pin )`.
     Comp {
-        /// The component name, the text of the component of that name when `COMPONENTS`
-        /// declares it before: a large netlist names each component in several connections.
-        comp: Spanned<Name>,
+        /// The component.
+        comp: Spanned<CompName>,
         /// The pin name of the component's master. Equal names share one text: a large netlist
         /// names the same few pins many million times.
         pin: Spanned<Name>,
@@ -620,7 +619,7 @@ pub struct Def {
     /// `TRACKS` statements.
     pub tracks: Vec<Tracks>,
     /// `COMPONENTS`.
-    pub components: Vec<Component>,
+    pub components: Components,
     /// `PINS`.
     pub pins: Vec<Pin>,
     /// The connections of the nets of `NETS`, net after net ([`Def::conns_of`]): one list for
@@ -655,6 +654,15 @@ pub struct Def {
 }
 
 impl Def {
+    /// The name of the component `c` of a connection.
+    #[must_use]
+    pub fn comp_name<'a>(&'a self, c: &'a CompName) -> &'a str {
+        match c {
+            CompName::Declared(i) => self.components.name(*i as usize).unwrap_or_default(),
+            CompName::Other(n) => n,
+        }
+    }
+
     /// The connections of `net`, a net of [`Def::nets`]; none once a load has taken them.
     #[must_use]
     pub fn conns_of(&self, net: &Net) -> &[NetConn] {
@@ -672,7 +680,7 @@ impl Def {
             die: None,
             rows: Vec::new(),
             tracks: Vec::new(),
-            components: Vec::new(),
+            components: Components::default(),
             pins: Vec::new(),
             conns: Vec::new(),
             nets: None,

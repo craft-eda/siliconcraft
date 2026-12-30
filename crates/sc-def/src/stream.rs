@@ -13,8 +13,8 @@ use std::sync::atomic::AtomicBool;
 use sc_api::diag::{Diagnostic, Severity};
 
 use super::parallel::{self, NetPart, PartEnd};
-use super::{CompIndex, Met, Reader, Tok};
-use crate::model::{Component, Def, Net, NetConn};
+use super::{Met, Reader, Tok};
+use crate::model::{Components, Def, Net, NetConn};
 use crate::{ReadResult, Span};
 
 /// The text of `NETS` one batch reads, at least: the parts of a batch are read at once, and
@@ -268,20 +268,11 @@ impl<'a> Streamed<'a> {
 
     /// Reads the next batch of `NETS` for `def`, the model [`read_streamed`] gave; `None` once
     /// all are read, or after an error that stops the read.
-    pub fn next(&mut self, def: &Def) -> Option<NetBatch> {
-        // The parts borrow the index while the read takes them in.
-        let index = std::mem::take(&mut self.r.comp_index);
-        let batch = self.next_with(def, &index);
-        self.r.comp_index = index;
-        batch
-    }
-
-    /// [`Streamed::next`] with the components of the model by name.
     #[expect(
         clippy::disallowed_methods,
         reason = "the parts are joined and taken in, in a fixed order"
     )]
-    fn next_with(&mut self, def: &Def, index: &CompIndex) -> Option<NetBatch> {
+    pub fn next(&mut self, def: &Def) -> Option<NetBatch> {
         let later = self.later?;
         if self.done {
             return None;
@@ -289,12 +280,12 @@ impl<'a> Streamed<'a> {
         let src = self.r.src;
         let from = self.pos;
         let (to, bounds) = self.bounds(from, later.end);
-        let components: &[Component] = &def.components;
+        let components: &Components = &def.components;
         let parts: Vec<(NetPart<'_>, PartEnd)> = std::thread::scope(|s| {
             let handles: Vec<_> = bounds
                 .windows(2)
                 .map(|w| {
-                    let r = self.r.part_reader(components, index);
+                    let r = self.r.part_reader(components);
                     let (a, b) = (w[0], w[1]);
                     s.spawn(move || parallel::read_span(r, a, b))
                 })
@@ -309,7 +300,7 @@ impl<'a> Streamed<'a> {
             parts
         } else {
             // An item line that is not the start of an item: one reader reads the rest.
-            let r = self.r.part_reader(components, index);
+            let r = self.r.part_reader(components);
             vec![parallel::read_span(r, from, later.end)]
         };
         let mut batch = NetBatch::default();

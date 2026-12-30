@@ -4,7 +4,7 @@
 //! entries and `END NAME`. An entry is collected up to its `;` and split at its `+` markers
 //! into option groups; each group is classified by the construct table. An entry of
 //! `SPECIALNETS` is read in pieces instead, because the wiring of one supply net can be most of
-//! a file. The reader never allocates from a declared count.
+//! a file. A declared count reserves no more than the rest of the file can hold.
 
 use std::collections::BTreeSet;
 use std::hash::BuildHasher;
@@ -20,9 +20,9 @@ use crate::constructs::{self, Version, introduced};
 use crate::coverage::{Support, Tally};
 pub(crate) use crate::folds::Folds;
 use crate::model::{
-    Blockage, Component, Def, DefBlockageKind, DefDir, DefOrient, DefRegionKind, DefScanChain,
-    DefTrackDir, Group, NameBit, Net, NetConn, NetUse, Pin, PinPort, Placement, Pt, Region, Row,
-    ScanChains, Tracks,
+    Blockage, CompName, Components, Def, DefBlockageKind, DefDir, DefOrient, DefRegionKind,
+    DefScanChain, DefTrackDir, Group, NameBit, Net, NetConn, NetUse, Pin, PinPort, Placement, Pt,
+    Region, Row, ScanChains, Tracks,
 };
 use crate::scan::{Kind, Scanner, Tok};
 use crate::{ReadResult, Span, Spanned, num};
@@ -391,51 +391,6 @@ impl Grp {
     }
 }
 
-/// The components of a file by name: the index of each in the components read, hashed by its
-/// name, which the table reads from the components. One number per component and no second
-/// copy of the name.
-#[derive(Default)]
-struct CompIndex {
-    table: hashbrown::HashTable<u32>,
-    /// Seeded keys of a fast hash, so a file cannot choose names that collide; no output
-    /// depends on them.
-    hasher: hashbrown::DefaultHashBuilder,
-}
-
-impl CompIndex {
-    /// The index of the first component named `name`.
-    fn find(&self, components: &[Component], name: &str) -> Option<usize> {
-        let h = self.hasher.hash_one(name);
-        let at = |i: u32| usize::try_from(i).ok().and_then(|i| components.get(i));
-        self.table
-            .find(h, |&i| at(i).is_some_and(|c| &*c.name.value == name))
-            .and_then(|&i| usize::try_from(i).ok())
-    }
-
-    /// Adds the last of `components` unless a component of its name is there already.
-    fn add_last(&mut self, components: &[Component]) {
-        let Some(last) = components.last() else {
-            return;
-        };
-        let Ok(i) = u32::try_from(components.len() - 1) else {
-            return;
-        };
-        if self.find(components, &last.name.value).is_some() {
-            return;
-        }
-        let hasher = &self.hasher;
-        let h = hasher.hash_one(&*last.name.value);
-        let name_of = |&x: &u32| {
-            usize::try_from(x)
-                .ok()
-                .and_then(|x| components.get(x))
-                .map(|c| hasher.hash_one(&*c.name.value))
-                .unwrap_or_default()
-        };
-        self.table.insert_unique(h, i, name_of);
-    }
-}
-
 /// The rows of the construct tables that a reader looked up, by (context, keyword): a large
 /// file looks the same few keywords up many million times.
 #[derive(Default)]
@@ -521,7 +476,7 @@ struct Reader<'a> {
     die: Option<Spanned<(Pt, Pt)>>,
     rows: Vec<Row>,
     tracks: Vec<Tracks>,
-    components: Vec<Component>,
+    components: Components,
     pins: Vec<Pin>,
     conns: Vec<NetConn>,
     nets: Option<Vec<Net>>,
@@ -535,8 +490,6 @@ struct Reader<'a> {
     special_wiring: Vec<crate::model::SpecialNet>,
     /// The numbers of the names of the encoded wiring.
     wire_names: crate::WireNames,
-    /// The components read so far by name ([`Reader::comp_name`]).
-    comp_index: CompIndex,
     /// The names of the wiring, each once.
     names: BTreeSet<crate::model::Name>,
     special_supplies: Vec<crate::model::SpecialSupply>,
@@ -558,7 +511,7 @@ struct Reader<'a> {
     /// The items of `NETS` left for later, once the reader went past them.
     later: Option<stream::Later>,
     /// The components of the reader that a reader of a part of `NETS` reads for.
-    outer: Option<(&'a [Component], &'a CompIndex)>,
+    outer: Option<&'a Components>,
 }
 
 /// The parts of a pin while its option groups are read.
@@ -629,7 +582,7 @@ impl<'a> Reader<'a> {
             die: None,
             rows: Vec::new(),
             tracks: Vec::new(),
-            components: Vec::new(),
+            components: Components::default(),
             pins: Vec::new(),
             conns: Vec::new(),
             nets: None,
@@ -641,7 +594,6 @@ impl<'a> Reader<'a> {
             special: BTreeSet::new(),
             special_wiring: Vec::new(),
             wire_names: crate::WireNames::default(),
-            comp_index: CompIndex::default(),
             names: BTreeSet::new(),
             special_supplies: Vec::new(),
             vias: Vec::new(),
@@ -1377,6 +1329,16 @@ impl<'a> Reader<'a> {
         if name == "SCANCHAINS" {
             self.scan.get_or_insert_with(Vec::new);
         }
+        if name == "COMPONENTS"
+            && let Some(n) = declared
+        {
+            // As many as the count says, but no more than the rest of the file can hold: an
+            // item takes at least `- a b ;` and a line end.
+            let end = usize::try_from(header.end).unwrap_or(usize::MAX);
+            let fit = self.sc.len().saturating_sub(end) / 8;
+            self.components
+                .reserve(usize::try_from(n).unwrap_or(usize::MAX).min(fit));
+        }
         let mut items = 0_u64;
         let mut deferred = false;
         loop {
@@ -1512,15 +1474,12 @@ impl<'a> Reader<'a> {
                 value: self.intern(&master.value),
                 span: master.span,
             };
-            self.components.push(Component {
-                name: Spanned {
-                    value: name.value.into(),
-                    span: name.span,
-                },
-                master,
-                place: place.unwrap_or(Placement::Unplaced),
-            });
-            self.comp_index.add_last(&self.components);
+            let name = Spanned {
+                value: name.value.as_str(),
+                span: name.span,
+            };
+            self.components
+                .push(&name, &master, place.unwrap_or(Placement::Unplaced));
         }
         Ok(())
     }
@@ -1968,7 +1927,7 @@ impl<'a> Reader<'a> {
         }
         Ok(Some(NetConn::Comp {
             comp: Spanned {
-                value: self.comp_name(&unescape(c.text(first))),
+                value: self.comp_of(&unescape(c.text(first))),
                 span: first.span(),
             },
             pin: Spanned {
@@ -1978,12 +1937,12 @@ impl<'a> Reader<'a> {
         }))
     }
 
-    /// The text of the component named `name`, shared when `COMPONENTS` has declared it.
-    fn comp_name(&self, name: &str) -> crate::model::Name {
-        let (components, index) = self.outer.unwrap_or((&self.components, &self.comp_index));
-        match index.find(components, name) {
-            Some(i) => std::sync::Arc::clone(&components[i].name.value),
-            None => std::sync::Arc::from(name),
+    /// The component named `name`: its number when `COMPONENTS` has declared it.
+    fn comp_of(&self, name: &str) -> CompName {
+        let components = self.outer.unwrap_or(&self.components);
+        match components.find(name).and_then(|i| u32::try_from(i).ok()) {
+            Some(i) => CompName::Declared(i),
+            None => CompName::Other(std::sync::Arc::from(name)),
         }
     }
 
@@ -2483,6 +2442,7 @@ impl Reader<'_> {
         def.die = self.die.take();
         def.rows = std::mem::take(&mut self.rows);
         def.tracks = std::mem::take(&mut self.tracks);
+        self.components.shrink();
         def.components = std::mem::take(&mut self.components);
         def.pins = std::mem::take(&mut self.pins);
         def.nets = self.nets.take();
@@ -2676,7 +2636,7 @@ END GROUPS
                 Placement::Unplaced,
             ]
         );
-        assert_eq!(&*d.components[0].master.value, "BUF");
+        assert_eq!(d.components.get(0).unwrap().master.value, "BUF");
         assert_eq!(d.pins.len(), 2);
         let pin_a = &d.pins[0];
         assert_eq!(pin_a.name.value.name, "a");
@@ -2763,12 +2723,12 @@ END GROUPS
     #[test]
     fn reads_nets_blockages_regions_and_groups() {
         let (d, _) = ok(&def(FULL));
-        let nets = d.nets.unwrap();
+        let nets = d.nets.clone().unwrap();
         assert_eq!(nets.len(), 2);
         assert_eq!(nets[0].conns.len(), 2);
         assert!(matches!(&d.conns[nets[0].conns.start], NetConn::Pin(p) if p.value.name == "a"));
         assert!(
-            matches!(&d.conns[nets[0].conns.start + 1], NetConn::Comp { comp, pin } if &*comp.value == "u1" && &*pin.value == "A")
+            matches!(&d.conns[nets[0].conns.start + 1], NetConn::Comp { comp, pin } if d.comp_name(&comp.value) == "u1" && &*pin.value == "A")
         );
         assert_eq!(nets[1].use_, Some(NetUse::Clock));
         let blocks: Vec<_> = d
@@ -2913,7 +2873,7 @@ END GROUPS
             "COMPONENTS 1 ;\n - u[1] BUF ;\nEND COMPONENTS\nPINS 1 ;\n - p[2] + NET n ;\nEND PINS\n",
         );
         let (d, _) = ok(&src);
-        assert_eq!(&*d.components[0].name.value, "u[1]");
+        assert_eq!(d.components.get(0).unwrap().name.value, "u[1]");
         assert_eq!(
             (d.pins[0].name.value.name.as_str(), d.pins[0].name.value.bit),
             ("p", Some(2))
@@ -3904,7 +3864,7 @@ END NETS
         let (d, diags) = ok(src);
         assert_eq!(d.components.len(), 2);
         assert_eq!(
-            d.components[0].place,
+            d.components.get(0).unwrap().place,
             Placement::Fixed(Pt { x: 5, y: 6 }, DefOrient::Fn)
         );
         assert_eq!(folded(&diags, &DEF0003, "HALO"), 2);

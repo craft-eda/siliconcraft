@@ -13,8 +13,8 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 
-use super::{CompIndex, Folds, Met, Reader, Tally, Tok};
-use crate::model::{Component, Def};
+use super::{Folds, Met, Reader, Tally, Tok};
+use crate::model::{Components, Def};
 use crate::{ReadResult, Spanned, Version};
 
 /// The threads that number the names of the wiring of the nets again.
@@ -473,11 +473,7 @@ pub(super) fn read_span(mut r: Reader<'_>, from: usize, limit: usize) -> (NetPar
 
 impl<'a> Reader<'a> {
     /// A reader of a part of `NETS`, with the header of this one and `components`.
-    pub(super) fn part_reader<'p>(
-        &self,
-        components: &'p [Component],
-        index: &'p CompIndex,
-    ) -> Reader<'p>
+    pub(super) fn part_reader<'p>(&self, components: &'p Components) -> Reader<'p>
     where
         'a: 'p,
     {
@@ -491,7 +487,7 @@ impl<'a> Reader<'a> {
         r.nets = Some(Vec::new());
         // The batch gives the text of its parts back once it has read them all.
         r.step = self.step;
-        r.outer = Some((components, index));
+        r.outer = Some(components);
         r
     }
 }

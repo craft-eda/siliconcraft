@@ -371,7 +371,7 @@ fn glued_parentheses_read_as_spaced_ones() {
         let src = file(&format!(
             "COMPONENTS 1 ;\n - u1 INV + PLACED {p} N ;\nEND COMPONENTS\n"
         ));
-        format!("{:?}", read_ok(&src).0.components[0].place)
+        format!("{:?}", read_ok(&src).0.components.get(0).unwrap().place)
     };
     assert_eq!(place("(10 20)"), place("( 10 20 )"));
     assert_eq!(place("(10 20 )"), place("( 10 20 )"));

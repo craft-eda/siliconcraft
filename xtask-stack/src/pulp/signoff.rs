@@ -48,7 +48,7 @@ fn def_components(text: &[u8]) -> Result<BTreeMap<String, Option<Place>>> {
     })?;
     Ok(def
         .components
-        .into_iter()
+        .iter()
         .map(|c| {
             let at = match c.place {
                 Placement::Placed(p, o) | Placement::Fixed(p, o) | Placement::Cover(p, o) => {
