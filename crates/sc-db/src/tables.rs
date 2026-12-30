@@ -691,6 +691,28 @@ impl PinTable {
         id
     }
 
+    /// Appends live pins of `inst` on the ports `ports`, each with its net of `nets`: the
+    /// first linked after `head`, the pin of the instance before them, each other after the
+    /// one before it. The rows are those of [`PinTable::push`] and the links `Txn::add_pin`
+    /// sets.
+    pub(crate) fn extend_inst(
+        &mut self,
+        inst: InstId,
+        ports: &[NameId],
+        nets: &[Option<NetId>],
+        head: u32,
+    ) {
+        let first = self.len();
+        let n = ports.len();
+        self.inst.extend(std::iter::repeat_n(inst, n));
+        self.port.extend(ports.iter().copied());
+        self.net.extend(nets.iter().copied());
+        self.alive.extend(std::iter::repeat_n(true, n));
+        self.prev_in_inst
+            .extend(std::iter::once(head).chain(first..).take(n));
+        self.bit.extend(std::iter::repeat_n(NO_BIT, n));
+    }
+
     /// The bit of the vector port the pin is on, or `None`.
     #[must_use]
     pub fn bit_of(&self, id: PinId) -> Option<i32> {
@@ -1500,6 +1522,23 @@ impl SegTable {
         self.mask.push(s.mask);
         self.alive.push(true);
         id
+    }
+
+    /// Appends live segments, as [`SegTable::push`] does one at a time.
+    pub(crate) fn extend(&mut self, segs: &[Seg]) {
+        self.net.extend(segs.iter().map(|s| s.net));
+        self.layer.extend(segs.iter().map(|s| s.layer));
+        self.a.extend(segs.iter().map(|s| s.a));
+        self.b.extend(segs.iter().map(|s| s.b));
+        self.width.extend(segs.iter().map(|s| s.width));
+        self.ext_a.extend(segs.iter().map(|s| s.ext_a));
+        self.ext_b.extend(segs.iter().map(|s| s.ext_b));
+        self.kind.extend(segs.iter().map(|s| s.kind));
+        self.status.extend(segs.iter().map(|s| s.status));
+        self.shape.extend(segs.iter().map(|s| s.shape));
+        self.form.extend(segs.iter().map(|s| s.form));
+        self.mask.extend(segs.iter().map(|s| s.mask));
+        self.alive.extend(std::iter::repeat_n(true, segs.len()));
     }
 
     /// Appends a dead padding row.

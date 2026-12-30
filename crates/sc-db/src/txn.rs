@@ -873,6 +873,75 @@ impl<'a> Txn<'a> {
         Ok(id)
     }
 
+    /// The number of the name `s`, for [`Txn::add_pins`]. A name is numbered when it is first
+    /// used, as by [`Txn::add_pin`].
+    pub fn name_id(&mut self, s: &str) -> NameId {
+        self.intern(s)
+    }
+
+    /// Adds pins to `inst` on the ports named `ports` ([`Txn::name_id`]), in order, each
+    /// connected to its net of `nets`: what [`Txn::add_pin`] for each port, then
+    /// [`Txn::connect`] for one with a net, does. The first pin it adds is returned.
+    ///
+    /// # Errors
+    /// [`DbError::LengthMismatch`] when `nets` has not one net per port; [`DbError::Dead`] or
+    /// [`DbError::OutOfRange`] when `inst`, or a net, is not live. Nothing is added then.
+    pub fn add_pins(
+        &mut self,
+        inst: InstId,
+        ports: &[NameId],
+        nets: &[Option<NetId>],
+    ) -> Result<PinId, DbError> {
+        self.check_inst(inst)?;
+        self.guard_inst(inst)?;
+        if ports.len() != nets.len() {
+            let len = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+            return Err(DbError::LengthMismatch {
+                expected: len(ports.len()),
+                got: len(nets.len()),
+            });
+        }
+        for &n in nets.iter().flatten() {
+            self.check_net(n)?;
+        }
+        while self.design.pins.len() < self.db.hwm.pins {
+            self.design.pins.push_tombstone();
+        }
+        let first = self.design.pins.len();
+        let head = *self.design.insts.last_pin.get(inst.raw());
+        self.design.pins.extend_inst(inst, ports, nets, head);
+        let len = self.design.pins.len();
+        if len > first {
+            self.design.insts.last_pin.set(inst.raw(), len - 1);
+        }
+        self.db.hwm.pins = len;
+        for (raw, (&port, &net)) in (first..).zip(ports.iter().zip(nets)) {
+            let id = PinId::new(raw);
+            self.log_netlist(
+                |b| b.pins += 1,
+                || Op::AddPin {
+                    inst,
+                    port,
+                    bit: None,
+                    id,
+                },
+            );
+            if net.is_some() {
+                self.log_netlist(
+                    |b| b.connects += 1,
+                    || Op::Connect {
+                        pin: id,
+                        inst,
+                        net,
+                        prev: None,
+                    },
+                );
+                self.drop_parasitics(net);
+            }
+        }
+        Ok(PinId::new(first))
+    }
+
     /// Connects a pin to a net, or disconnects it with `None`.
     ///
     /// # Errors
@@ -2085,6 +2154,44 @@ impl<'a> Txn<'a> {
         Ok(id)
     }
 
+    /// Adds the route segments `segs` in order, as [`Txn::add_seg`] does one at a time.
+    ///
+    /// # Errors
+    /// The error of [`Txn::add_seg`] for the first segment it refuses, with its index; the
+    /// segments before it are added.
+    pub fn add_segs(&mut self, segs: &[Seg]) -> Result<(), (usize, DbError)> {
+        let mut net = None;
+        let mut bad = None;
+        for (i, s) in segs.iter().enumerate() {
+            let checked = if net == Some(s.net) {
+                Ok(())
+            } else {
+                self.check_net(s.net)
+            };
+            let checked = checked
+                .and_then(|()| crate::route_tables::check_seg(s))
+                .and_then(|()| self.check_layer(s.layer));
+            if let Err(e) = checked {
+                bad = Some((i, e));
+                break;
+            }
+            net = Some(s.net);
+        }
+        let good = &segs[..bad.as_ref().map_or(segs.len(), |b| b.0)];
+        if !good.is_empty() {
+            while self.design.segs.len() < self.db.hwm.segs {
+                self.design.segs.push_tombstone();
+            }
+            self.design.segs.extend(good);
+            self.db.hwm.segs = self.design.segs.len();
+            for run in good.chunk_by(|a, b| a.net == b.net) {
+                self.log_routes(run[0].net, true, run.len());
+                self.drop_parasitics(Some(run[0].net));
+            }
+        }
+        bad.map_or(Ok(()), Err)
+    }
+
     /// Deletes a route segment.
     ///
     /// # Errors
@@ -2134,6 +2241,43 @@ impl<'a> Txn<'a> {
         self.log_route(net, false);
         self.drop_parasitics(Some(net));
         Ok(id)
+    }
+
+    /// Adds the vias `vias` in order, as [`Txn::add_via`] does one at a time.
+    ///
+    /// # Errors
+    /// The error of [`Txn::add_via`] for the first via it refuses, with its index; the vias
+    /// before it are added.
+    pub fn add_vias(&mut self, vias: &[Via]) -> Result<(), (usize, DbError)> {
+        let mut last: Option<(NetId, ViaRef)> = None;
+        let mut bad = None;
+        for (i, v) in vias.iter().enumerate() {
+            let checked = match last {
+                Some((n, r)) if n == v.net && r == v.via => Ok(()),
+                Some((n, _)) if n == v.net => self.check_via_ref(v.via),
+                _ => self
+                    .check_net(v.net)
+                    .and_then(|()| self.check_via_ref(v.via)),
+            };
+            if let Err(e) = checked.and_then(|()| crate::route_tables::check_via(v)) {
+                bad = Some((i, e));
+                break;
+            }
+            last = Some((v.net, v.via));
+        }
+        let good = &vias[..bad.as_ref().map_or(vias.len(), |b| b.0)];
+        if !good.is_empty() {
+            while self.design.vias.len() < self.db.hwm.vias {
+                self.design.vias.push_tombstone();
+            }
+            self.design.vias.extend(good);
+            self.db.hwm.vias = self.design.vias.len();
+            for run in good.chunk_by(|a, b| a.net == b.net) {
+                self.log_routes(run[0].net, false, run.len());
+                self.drop_parasitics(Some(run[0].net));
+            }
+        }
+        bad.map_or(Ok(()), Err)
     }
 
     /// Deletes a via instance.
@@ -2740,6 +2884,18 @@ impl<'a> Txn<'a> {
 
     /// Counts an added segment (`seg`) or via of `net` into the run of route rows at the end of
     /// the log, or starts one.
+    fn log_routes(&mut self, net: NetId, seg: bool, n: usize) {
+        if let Some(Op::AddRoutes(r)) = self.ops.last_mut() {
+            r.add_n(net, seg, n);
+        } else {
+            let mut r = Routes::default();
+            r.add_n(net, seg, n);
+            self.ops.push(Op::AddRoutes(Box::new(r)));
+        }
+    }
+
+    /// Counts an added segment (`seg`) or via of `net` into the run of route rows at the end of
+    /// the log, or starts one.
     fn log_route(&mut self, net: NetId, seg: bool) {
         if let Some(Op::AddRoutes(r)) = self.ops.last_mut() {
             r.add(net, seg);
@@ -2840,6 +2996,115 @@ mod tests {
     use crate::test_ops::{Op as TestOp, arb_ops_cheap, run};
 
     const M: fn(ModuleId) -> MasterRef = MasterRef::Module;
+
+    /// The bulk calls make the rows and the journal that one call per row makes.
+    #[test]
+    #[allow(clippy::many_single_char_names, reason = "short names of a test")]
+    fn bulk_pins_segments_and_vias_are_those_of_one_call_each() {
+        use crate::route_tables::{RouteKind, RouteShape, RouteStatus, Via, ViaRef};
+        use sc_core::geom::{Orient, Point, Rect};
+        use sc_core::id::LayerId;
+        let pt = |x, y| Point { x, y };
+        let l = LayerId::new;
+        let build = |bulk: bool| {
+            let mut db = Db::new();
+            let mut t = db.begin();
+            let top = t.add_module("top");
+            let cell = t.add_module("cell");
+            let a = t.add_net(crate::ROOT_SCOPE, "a", top).unwrap();
+            let b = t.add_net(crate::ROOT_SCOPE, "b", top).unwrap();
+            let def = t
+                .add_via_def(
+                    "v",
+                    l(0),
+                    l(1),
+                    l(2),
+                    vec![crate::library::Shape::unmasked(
+                        l(1),
+                        Rect::new(pt(-1, -1), pt(1, 1)),
+                    )],
+                    None,
+                )
+                .unwrap();
+            let ports = ["A", "B", "Y", "A"];
+            let nets = [Some(a), None, Some(b), Some(a)];
+            for name in ["u0", "u1"] {
+                let u = t.add_inst(crate::ROOT_SCOPE, name, top, M(cell)).unwrap();
+                if bulk {
+                    let ids: Vec<_> = ports.iter().map(|p| t.name_id(p)).collect();
+                    t.add_pins(u, &ids, &nets).unwrap();
+                } else {
+                    for (p, n) in ports.iter().zip(nets) {
+                        let pin = t.add_pin(u, p).unwrap();
+                        if n.is_some() {
+                            t.connect(pin, n).unwrap();
+                        }
+                    }
+                }
+            }
+            let segs: Vec<_> = [(a, 0), (a, 1), (b, 2), (a, 3)]
+                .into_iter()
+                .map(|(n, x)| crate::Seg::wire(n, l(1), pt(x, 0), pt(x, 8), 2))
+                .collect();
+            let via = |net, x| Via {
+                mask: sc_core::mask::ViaMask::NONE,
+                net,
+                via: ViaRef::Design(def),
+                at: pt(x, 0),
+                orient: Orient::N,
+                kind: RouteKind::Regular,
+                status: RouteStatus::Routed,
+                shape: RouteShape::None,
+            };
+            let vias = [via(a, 0), via(b, 1), via(b, 2)];
+            if bulk {
+                t.add_segs(&segs).unwrap();
+                t.add_vias(&vias).unwrap();
+            } else {
+                for s in segs {
+                    t.add_seg(s).unwrap();
+                }
+                for v in vias {
+                    t.add_via(v).unwrap();
+                }
+            }
+            let ops = format!("{:?}", t.ops);
+            (t.design().clone(), ops)
+        };
+        let (one, one_ops) = build(false);
+        let (bulk, bulk_ops) = build(true);
+        assert!(one.content_eq(&bulk));
+        assert_eq!(one_ops, bulk_ops);
+        assert_eq!(bulk.pins.len(), 8);
+        assert_eq!(bulk.pins_of(InstId::new(1)).len(), 4);
+    }
+
+    #[test]
+    #[allow(clippy::many_single_char_names, reason = "short names of a test")]
+    fn a_bulk_call_adds_the_rows_before_the_first_it_refuses() {
+        use sc_core::geom::Point;
+        use sc_core::id::LayerId;
+        let pt = |x, y| Point { x, y };
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let top = t.add_module("top");
+        let a = t.add_net(crate::ROOT_SCOPE, "a", top).unwrap();
+        let wire = |n, x| crate::Seg::wire(n, LayerId::new(1), pt(x, 0), pt(x, 8), 2);
+        let segs = [wire(a, 0), wire(a, 1), wire(NetId::new(9), 2), wire(a, 3)];
+        let (i, e) = t.add_segs(&segs).unwrap_err();
+        assert_eq!(i, 2);
+        assert_eq!(e, t.add_seg(segs[2]).unwrap_err());
+        assert_eq!(t.design().segs.len(), 2);
+        // Pins: one net per port, and live nets only; nothing is added on an error.
+        let u = t.add_inst(crate::ROOT_SCOPE, "u", top, M(top)).unwrap();
+        let p = t.name_id("A");
+        assert!(matches!(
+            t.add_pins(u, &[p], &[]),
+            Err(DbError::LengthMismatch { .. })
+        ));
+        assert!(t.add_pins(u, &[p], &[Some(NetId::new(9))]).is_err());
+        assert_eq!(t.design().pins.len(), 0);
+    }
 
     /// #147: an unplaced instance or I/O pin has one stored position, (0, 0) with `N`, and a
     /// one-site row has the step (0, 0), so `content_eq` and the checkpoint bytes do not see

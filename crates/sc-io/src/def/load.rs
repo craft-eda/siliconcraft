@@ -16,7 +16,7 @@ use std::sync::Arc;
 use sc_api::diag::{Code, Diagnostic};
 use sc_core::geom::{Orient, Point, Rect};
 use sc_core::hier_name;
-use sc_core::id::{InstId, LayerId, LibCellId, ModuleId, NetId, PortId, RegionId};
+use sc_core::id::{InstId, LayerId, LibCellId, ModuleId, NameId, NetId, PortId, RegionId};
 use sc_db::{
     BlockageKind, DbError, Design, LibSet, MasterRef, PlaceStatus, PortDir, RegionKind, TrackDir,
     Txn,
@@ -1441,6 +1441,10 @@ impl Loader<'_> {
         }
         // Instances.
         let mut insts: Vec<InstId> = Vec::with_capacity(def.components.len());
+        // The names of the pins of each cell, numbered at its first instance; and the nets of
+        // the pins of one instance.
+        let mut cell_ports: Vec<Option<Vec<NameId>>> = vec![None; libs.cell_count() as usize];
+        let mut pin_nets: Vec<Option<NetId>> = Vec::new();
         for (c, &(cell, base)) in def.components.iter().zip(&plan.comps) {
             let r = txn.add_inst(
                 sc_db::ROOT_SCOPE,
@@ -1449,15 +1453,22 @@ impl Loader<'_> {
                 MasterRef::LibCell(cell),
             );
             let inst = self.db(r, c.name.span)?;
-            for (k, mp) in libs.master(cell).pins.iter().enumerate() {
-                let r = txn.add_pin(inst, &mp.name);
-                let pin = self.db(r, c.name.span)?;
-                let n = plan.pin_net[base + k];
-                if n != NO_NET {
-                    let r = txn.connect(pin, Some(nets[n as usize]));
-                    self.db(r, c.name.span)?;
-                }
-            }
+            // The checks found each master a cell of the library set.
+            let Some(slot) = cell_ports.get_mut(cell.index()) else {
+                return Err(Bail);
+            };
+            let ports = slot.get_or_insert_with(|| {
+                let pins = &libs.master(cell).pins;
+                pins.iter().map(|mp| txn.name_id(&mp.name)).collect()
+            });
+            pin_nets.clear();
+            pin_nets.extend(
+                plan.pin_net[base..base + ports.len()]
+                    .iter()
+                    .map(|&n| (n != NO_NET).then(|| nets[n as usize])),
+            );
+            let r = txn.add_pins(inst, ports, &pin_nets);
+            self.db(r, c.name.span)?;
             let at = self.at(c.place, "COMPONENTS", c.name.span, true)?;
             if at.status != PlaceStatus::Unplaced {
                 let r = txn.place(inst, at.point, at.orient, at.status);

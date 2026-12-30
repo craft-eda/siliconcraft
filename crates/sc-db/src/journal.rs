@@ -540,6 +540,22 @@ pub struct Routes {
 }
 
 impl Routes {
+    /// Counts `n` rows of `net`, as `n` calls of [`Routes::add`] do.
+    pub(crate) fn add_n(&mut self, net: NetId, seg: bool, n: usize) {
+        if n == 0 {
+            return;
+        }
+        let n = n as u64;
+        if seg {
+            self.segs += n;
+        } else {
+            self.vias += n;
+        }
+        if self.nets.last() != Some(&net) {
+            self.nets.push(net);
+        }
+    }
+
     /// Counts a row of `net`.
     pub(crate) fn add(&mut self, net: NetId, seg: bool) {
         if seg {
