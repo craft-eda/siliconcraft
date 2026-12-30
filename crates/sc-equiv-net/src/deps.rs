@@ -78,7 +78,8 @@ fn target_of(lib: &Library, cell: &Cell) -> CellTarget {
     } else {
         BTreeMap::new()
     };
-    if cell.seq.is_none() && cell.clock_gating_integrated_cell.is_none() {
+    // A cell with a model never uses the target, so a flip-flop here is one without a model.
+    if cell.clock_gating_integrated_cell.is_none() {
         let clocks: Vec<String> = cell
             .pins
             .iter()

@@ -281,7 +281,7 @@ fn a_ring_through_a_flop_is_no_loop_but_a_ring_of_gates_is() {
 }
 
 #[test]
-fn a_cell_that_cannot_be_built_stops_the_run_once_for_the_cell() {
+fn a_cell_that_cannot_be_built_is_a_black_box_with_the_reason() {
     // Every sky130 hd cell builds, so the two cells that cannot be built come from a small
     // library: clear and preset both active hold the register (`N`, EQV0338), and a read
     // second state variable that must hold its own `L` (EQV0343). Each is used twice.
@@ -314,22 +314,19 @@ fn a_cell_that_cannot_be_built_stops_the_run_once_for_the_cell() {
         FFN u2 (.CLK(clk), .D(d), .RB(r), .SB(s), .Q(q2));
         FFLL u3 (.CLK(clk), .D(d), .RB(r), .SB(s), .Q(q3));
         FFLL u4 (.CLK(clk), .D(d), .RB(r), .SB(s), .Q(q4)); endmodule";
-    let d = map_netlist_with(&parse(src), "t", &cells, &deps).unwrap_err();
-    let got: Vec<(&str, bool, bool)> = d
-        .iter()
-        .map(|d| {
-            (
-                d.code().as_str(),
-                d.message.contains("`FFN`"),
-                d.message.contains("`FFLL`"),
-            )
+    let m = map_netlist_with(&parse(src), "t", &cells, &deps).unwrap();
+    let got: Vec<(&str, bool, bool)> = { m.modules[0].insts.iter() }
+        .map(|i| {
+            let InstTarget::Cell(c) = &i.target else {
+                panic!("{:?}", i.target)
+            };
+            let u = c.unmodelled.as_ref().expect("a reason");
+            let names = |cell: &str| u.why.contains(cell);
+            (u.code.as_str(), names("`FFN`"), names("`FFLL`"))
         })
         .collect();
-    assert_eq!(
-        got,
-        [("EQV0338", true, false), ("EQV0343", false, true)],
-        "{d:?}"
-    );
+    let (ffn, ffll) = (("EQV0338", true, false), ("EQV0343", false, true));
+    assert_eq!(got, [ffn, ffn, ffll, ffll]);
 }
 
 #[test]
@@ -1685,6 +1682,35 @@ fn logic_on_a_wire_is_eqv0416() {
             "{e:?}\n{src}"
         );
     }
+}
+
+#[test]
+fn a_clock_gate_with_a_pin_on_a_wire_is_eqv0416() {
+    // Without the refusal the test enable would read as 0.
+    let mut cells = pad_lib().cells().to_vec();
+    let pin = |n: &str, d: Dir| (n.to_owned(), d);
+    cells.push(sc_equiv_model::cells::CellInfo {
+        name: "ICG".into(),
+        pins: vec![
+            pin("CK", Dir::In),
+            pin("EN", Dir::In),
+            pin("TE", Dir::In),
+            pin("G", Dir::Out),
+        ],
+        inouts: Vec::new(),
+        clock_gate: Some(sc_equiv_model::cells::GatePins {
+            clock: "CK".into(),
+            enable: "EN".into(),
+            test: Some("TE".into()),
+            out: "G".into(),
+        }),
+    });
+    let src = "module top (p, c, e, y); inout p; input c, e; output y; PAD pad (.PAD(p));
+        ICG g (.CK(c), .EN(e), .TE(p), .G(y)); endmodule";
+    let e = map_netlist(&parse(src), "top", &CellLib::from_cells(cells)).unwrap_err();
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert_eq!(e[0].code().as_str(), "EQV0416");
+    assert!(e[0].message.contains("instance `g` of `ICG`"), "{e:?}");
 }
 
 #[test]

@@ -28,9 +28,9 @@
 //! - An instance of a library cell with a function is an instance of the functional module of
 //!   the cell (`sc_equiv_model::cells::functional_module`), built once for each distinct
 //!   cell and appended to the model after the netlist modules; a pin the netlist leaves open
-//!   reads an undriven net or drives a signal that nothing reads. A cell that cannot be built
-//!   (`EQV0336` to `EQV0338` and `EQV0343`) stops the run, reported once for the cell. A cell without a
-//!   function is an `InstTarget::Cell` black box with the pin directions of the Liberty
+//!   reads an undriven net or drives a signal that nothing reads. A cell without a function, or
+//!   with one that the model has no form for ([`CellLib::model`], the rule of the other
+//!   readers too), is an `InstTarget::Cell` black box with the pin directions of the Liberty
 //!   library; pins the netlist leaves unconnected are not bound. A connection of such a cell
 //!   has the width of its pin or bus in the library (`EQV0413`), a bus runs down to bit 0
 //!   (`EQV0347`) and its type numbers its members (`EQV0349`). A bus, and only a bus, may be
@@ -54,7 +54,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use sc_api::diag::{Code, Diagnostic};
-use sc_equiv_model::cells::{CellLib, PinShape};
+use sc_equiv_model::cells::{CellLib, CellModel, PinShape};
 use sc_equiv_model::codes::{EQV0347, EQV0349};
 use sc_equiv_model::ir::{
     Bit4, Bits4, ClockGate, Conn, DeclName, Dir, Inst, InstTarget, Model, Module, ModuleId,
@@ -185,7 +185,6 @@ pub fn map_netlist_with(
             &mut errs,
         ));
     }
-    errs.0.append(&mut cache.errs);
     if !errs.0.is_empty() {
         return Err(errs.0);
     }
@@ -331,7 +330,6 @@ struct CellEntry<'a> {
 struct Cache<'a> {
     cells: HashMap<&'a str, Option<Rc<CellEntry<'a>>>>,
     extra: Vec<Module>,
-    errs: Vec<Diagnostic>,
 }
 
 impl<'a> Cache<'a> {
@@ -347,29 +345,20 @@ impl<'a> Cache<'a> {
     fn build(&mut self, w: &World<'_, 'a>, master: &'a str) -> Option<CellEntry<'a>> {
         let info = w.cells.get(master)?;
         let dirs: HashMap<&'a str, Dir> = info.pins.iter().map(|(n, d)| (n.as_str(), *d)).collect();
-        let gate = info.clock_gate.is_some();
-        let plain = || {
+        let cell = |unmodelled| {
             let mut t = w.deps.target(master);
             t.inert = w.cells.inert(master);
+            t.unmodelled = unmodelled;
             InstTarget::Cell(t)
         };
-        let target = if gate {
-            plain()
-        } else {
-            match sc_equiv_model::cells::functional_module(w.cells, master) {
-                Ok(Some(m)) => {
-                    let id = ModuleId(
-                        w.first_extra + u32::try_from(self.extra.len()).unwrap_or(u32::MAX),
-                    );
-                    self.extra.push(m);
-                    InstTarget::Module(id)
-                }
-                Ok(None) => plain(),
-                Err(mut e) => {
-                    self.errs.append(&mut e);
-                    plain()
-                }
+        let (gate, target) = match w.cells.model(master) {
+            CellModel::Gate => (true, cell(None)),
+            CellModel::Function(m) => {
+                let id = w.first_extra + u32::try_from(self.extra.len()).unwrap_or(u32::MAX);
+                self.extra.push(*m);
+                (false, InstTarget::Module(ModuleId(id)))
             }
+            CellModel::BlackBox(why) => (false, cell(why)),
         };
         let inouts: HashSet<&'a str> = info.inouts.iter().map(String::as_str).collect();
         Some(CellEntry {
@@ -1844,6 +1833,11 @@ impl<'a> Cx<'_, 'a, '_> {
             return;
         };
         if entry.gate {
+            // A gate has no value for a wire bit: its pins are read by the node of the gate.
+            if let Some(p) = pend.first() {
+                self.wire_in_logic(what, p);
+                return;
+            }
             match w.cells.split_gate(master, &conns) {
                 Ok(g) => {
                     let te = match g.te {
