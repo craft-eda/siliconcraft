@@ -211,7 +211,7 @@ pub fn seeds_of(rec: &Record, aig: &Aig, names: &NameTable) -> RecordSeeds {
         if side != Side::Gold {
             continue;
         }
-        for k in gold_keys(names, id, name) {
+        for k in gold_keys(aig, names, id, name) {
             gold.entry(k).or_insert((0, id)).0 += 1;
         }
     }

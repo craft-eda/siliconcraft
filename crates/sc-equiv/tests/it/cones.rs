@@ -829,6 +829,64 @@ fn a_flop_of_the_source_pairs_by_its_declared_name() {
     assert!(row.is_some_and(|l| l.contains("(name)")), "{}", f.table);
 }
 
+/// The RTL has a flop as a module of its own, which the name table calls by the net that it drives. The netlist
+/// has a flop of a library with the instance name that synthesis gives the declared name, so the two pair by it,
+/// and so does the line of the record that merges a second flop of this kind into the first.
+#[test]
+fn a_flop_of_the_source_pairs_with_the_flop_of_a_netlist() {
+    let conn = |port: &str, dir, sig| Conn {
+        port: port.to_owned(),
+        dir,
+        sig,
+    };
+    let inst = |name: &str, [clk, d, q]: [SigId; 3]| Inst {
+        name: net_inst_name(name).unwrap(),
+        target: InstTarget::Module(ModuleId(1)),
+        conns: vec![
+            conn("clk", Dir::In, clk),
+            conn("d", Dir::In, d),
+            conn("q", Dir::Out, q),
+        ],
+    };
+    let flop = |state: &str| {
+        let mut flop = B::new("dff");
+        let (clk, d, q) = (flop.input("clk", 1), flop.input("d", 1), flop.sig(1));
+        flop.reg(state, clk, d, q);
+        flop.output("q", q);
+        flop.0
+    };
+    let named = |b: &mut B, name: &str| {
+        let s = b.sig(1);
+        b.0.sigs[s.index()].name = Some(DeclName::parse(name).unwrap());
+        s
+    };
+    let (mut gold, clk, a) = top();
+    let (one, two) = (named(&mut gold, "one"), named(&mut gold, "two"));
+    gold.0.insts.push(inst("u_one", [clk, a, one]));
+    gold.0.insts.push(inst("u_two", [clk, a, two]));
+    gold.output("y", one);
+    gold.output("z", two);
+    let (mut imp, clk, a) = top();
+    let q = named(&mut imp, "y");
+    imp.0.insts.push(inst("u_one/dout_reg[0]", [clk, a, q]));
+    imp.output("y", q);
+    imp.output("z", q);
+    let spec = spec_after(1, ("rst", Level::High));
+    let g = model(vec![gold.0, flop("dout[0:0]")]);
+    let i = model(vec![imp.0, flop("IQ")]);
+    let r = sc_equiv::search::record::parse(
+        b"equiv-record 1\nmerge u_two/dout[0] u_one/dout[0] same\n",
+    );
+    let seeded = (&[][..], Some(&r), &Facts::default());
+    let f = check_with((&g, &i), &spec, &Rules::exact(), 1, seeded).unwrap();
+    assert_eq!(f.proved, [true, true], "{}", f.table);
+    for (reg, source) in [("one", "(name)"), ("two", "(record)")] {
+        let entry = format!("register\tgold.{reg}\tholds\t");
+        let row = f.table.lines().find(|l| l.starts_with(&entry));
+        assert!(row.is_some_and(|l| l.contains(source)), "{}", f.table);
+    }
+}
+
 /// `r` starts at 0 and keeps its value, and the netlist reads it wrongly when it is 1: the claim
 /// fails, no run gets there, and the message says what the state is.
 #[test]

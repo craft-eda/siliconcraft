@@ -29,17 +29,24 @@ use sc_core::reg_name::{Key, keys as flop_keys, split};
 use sc_equiv_aig::{Aig, LatchId, NameTable, Side};
 
 use crate::candidate::Candidate;
+use crate::names::label_name;
 
-/// The keys of a gold bit: its declared name, then the name of the bit in the packed vector
-/// of its register when it has one (`NameTable::flat`, a register of a packed struct type or of two
+/// The keys of a gold bit: its declared name, then its name in the table, then the name of the bit in the
+/// packed vector of its register when it has one.
+///
+/// The declared name is the label of the latch. It is not the name in the table for a register of one bit
+/// in a module of its own, which the table calls by the net that it drives, as a flop of a library: in the
+/// RTL such a module is a flop of the source, and synthesis names its flop by the declared name. The label of
+/// a bit of a wider register ends in the range and the position, which is no key.
+///
+/// The bit in the packed vector is `NameTable::flat` (a register of a packed struct type or of two
 /// or more packed ranges (`mem_q[1][381]` is `mem_q[822]`),
 /// whose flops synthesis names by vector bit: `s_q_reg[6]` for `s_q[31:0].cause[6]`).
-pub(crate) fn gold_keys(names: &NameTable, id: LatchId, name: &str) -> Vec<Key> {
-    let mut keys: Vec<Key> = split(name).into_iter().collect();
-    if let Some(k) = names.flat(id).and_then(split)
-        && !keys.contains(&k)
-    {
-        keys.push(k);
+pub(crate) fn gold_keys(aig: &Aig, names: &NameTable, id: LatchId, name: &str) -> Vec<Key> {
+    let label = aig.latch(id).and_then(|l| split(&label_name(&l.name)));
+    let mut keys: Vec<Key> = Vec::new();
+    for k in [label, split(name), names.flat(id).and_then(split)] {
+        keys.extend(k.filter(|k| !keys.contains(k)));
     }
     keys
 }
@@ -61,7 +68,7 @@ pub fn register_pairs(
         if side != Side::Gold {
             continue;
         }
-        let keys = gold_keys(names, id, name);
+        let keys = gold_keys(aig, names, id, name);
         for k in keys {
             gold.entry(k).or_insert((0, id)).0 += 1;
         }
@@ -100,10 +107,7 @@ pub fn register_pairs(
         if side != Side::Gold {
             continue;
         }
-        let keys = gold_keys(names, id, name);
-        if keys.is_empty() {
-            continue;
-        }
+        let keys = gold_keys(aig, names, id, name);
         let Some((key, &(inn, impl_id))) = keys.iter().find_map(|k| flops.get(k).map(|f| (k, f)))
         else {
             continue;
@@ -199,6 +203,44 @@ mod tests {
         );
         let r = register_pairs(&d.aig, &t, &plain);
         assert_eq!(r, vec![eq(&d, 0, 1), eq(&d, 2, 4)]);
+    }
+
+    /// A flop of the source that is a module of its own is in the table under the name of the net that it
+    /// drives. Its declared name, the name of the latch, comes first: a flop of that name is its partner, also
+    /// when another one has the name of the net.
+    #[test]
+    fn a_register_pairs_by_the_declared_name_of_its_latch() {
+        let labels = [
+            "imm/StallReg/q[0:0]",
+            "imm/StallReg/q_reg[0]/IQ",
+            "imm/StallQ_reg/IQ",
+            "u/s_q[7:0][3]",
+            "u/s_q_reg[3]/IQ",
+        ];
+        let mut b = Aig::builder();
+        let ids: Vec<_> = labels.iter().map(|l| b.latch(*l, Init::Zero)).collect();
+        for &id in &ids {
+            let l = b.latch_lit(id);
+            b.set_next(id, l);
+        }
+        let d = D {
+            aig: b.finish().unwrap_or_else(|e| panic!("{e}")),
+            ids,
+        };
+        let names = [
+            (0, G, "imm.StallQ"),
+            (2, I, "imm.StallQ_reg"),
+            (3, G, "u.s_q[7:0].f"),
+            (4, I, "u.s_q_reg[3]"),
+        ];
+        let mut t = table(&d, &names);
+        // Without a flop of the declared name the name of the net pairs. A label with the range of a wider
+        // register is no name of a bit.
+        let r = register_pairs(&d.aig, &t, &plain);
+        assert_eq!(r, vec![eq(&d, 0, 2)]);
+        t.insert(d.ids[1], I, "imm.StallReg.q_reg[0]");
+        let r = register_pairs(&d.aig, &t, &plain);
+        assert_eq!(r, vec![eq(&d, 0, 1)]);
     }
 
     #[test]

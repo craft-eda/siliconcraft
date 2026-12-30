@@ -13,14 +13,13 @@
 //!
 //! Cost: linear in the names and the entries of the record.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use sc_equiv_aig::Lit;
 use sc_equiv_aig::aig::Latch;
 use sc_equiv_model::step::Step;
 use sc_equiv_search::candidate::Candidate;
-use sc_equiv_search::names::{dotted, name_pairs};
+use sc_equiv_search::names::{label_name, name_pairs};
 use sc_equiv_search::record::{Record, seeds_of};
 use sc_equiv_search::regpair::register_pairs;
 
@@ -423,23 +422,13 @@ impl RegisterMap {
     }
 }
 
-/// The name of a register of one bit without its range: `q[3:3]` is `q[3]`.
-fn one_bit(name: &str) -> Cow<'_, str> {
-    let range = name.strip_suffix(']').and_then(|n| n.rsplit_once('['));
-    let range = range.and_then(|(stem, r)| Some((stem, r.split_once(':')?)));
-    match range {
-        Some((stem, (high, low))) if high == low => Cow::Owned(format!("{stem}[{low}]")),
-        _ => Cow::Borrowed(name),
-    }
-}
-
 /// The bits of gold and of the implementation whose latches have one name in the graph, a name that no
 /// other bit of either side has. One side can have the instances of the path as modules and the other as a
 /// part of the name, so `/` and `.` read the same. One lookup for each latch.
 fn same_label(step: &Step) -> Vec<(Lit, Lit)> {
     let mut of_imp: BTreeMap<String, Option<Lit>> = BTreeMap::new();
     let mut of_gold: BTreeMap<String, u32> = BTreeMap::new();
-    let name = |l: &Latch| dotted(&one_bit(&l.name));
+    let name = |l: &Latch| label_name(&l.name);
     for l in step.aig.latches() {
         if l.var > step.gold_end {
             let one = Lit::new(l.var, false);

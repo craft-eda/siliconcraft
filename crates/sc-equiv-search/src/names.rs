@@ -6,6 +6,7 @@
 //! ambiguous and gives no pair. One hash lookup per entry: linear in the table, never a
 //! comparison of all names.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use sc_core::hier_name;
@@ -18,6 +19,19 @@ use crate::candidate::Candidate;
 #[must_use]
 pub fn dotted(name: &str) -> String {
     name.replace(hier_name::SEP, ".")
+}
+
+/// The label `label` of a latch as the name of its bit, with `.` between the instances of its path. The
+/// label of a register of one bit is its declared name with the range: `q[3:3]` is `q[3]`.
+#[must_use]
+pub fn label_name(label: &str) -> String {
+    let range = label.strip_suffix(']').and_then(|n| n.rsplit_once('['));
+    let range = range.and_then(|(stem, r)| Some((stem, r.split_once(':')?)));
+    let bit = match range {
+        Some((stem, (high, low))) if high == low => Cow::Owned(format!("{stem}[{low}]")),
+        _ => Cow::Borrowed(label),
+    };
+    dotted(&bit)
 }
 
 /// The candidate `Equal(gold, impl)` for each name that has exactly one latch on each side.
