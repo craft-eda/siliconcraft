@@ -2271,14 +2271,8 @@ pub(crate) fn spill(
                 })
             })
             .collect();
-        super::writer::write_sections(
-            &tails,
-            super::CheckpointHash::root(b"spill"),
-            "",
-            sc_api::fact::FactSet::new(),
-            hwm,
-            &path,
-        )?
+        // The file is gone when the process ends: it need not reach the disk.
+        super::writer::write_scratch_sections(&tails, hwm, &path)?
     };
     let r = Reader::open_owned(&written.file);
     // The mapping keeps the file; nothing else needs its name.
