@@ -158,9 +158,16 @@ pub fn map_cell_inst(
                 format!("instance `{name}` of `{def}` connects the pin `{pin}` more than once"),
             )));
         }
+        // `.pin()` connects nothing (IEEE 1800-2023 23.3.2.2), as a pin that is not listed.
+        let open = match field("expr") {
+            Some(Value::Node(e)) => ast.node(*e).map_err(one)?.kind == "EmptyArgument",
+            _ => false,
+        };
         if info.inouts.iter().any(|n| n == pin) {
             // A wire pin: members of the wire, no connection.
-            if let Some(Value::Node(e)) = field("expr") {
+            if let Some(Value::Node(e)) = field("expr")
+                && !open
+            {
                 let en = ast.node(*e).map_err(one)?;
                 let what = format!("instance `{name}` of `{def}`, pin `{pin}`");
                 let parts = wires::parts(&mut bm.ctx, en, &what, true)?;
@@ -178,6 +185,7 @@ pub fn map_cell_inst(
             )));
         };
         let expr = match field("expr") {
+            _ if open => None,
             Some(Value::Node(e)) => Some(*e),
             None | Some(Value::Null) => None,
             Some(_) => return Err(malformed(inst, "ports")),
