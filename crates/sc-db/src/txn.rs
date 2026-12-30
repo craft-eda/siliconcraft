@@ -726,21 +726,96 @@ impl<'a> Txn<'a> {
         bit: Option<i32>,
         parent: ModuleId,
     ) -> Result<NetId, DbError> {
-        self.check_module(parent)?;
+        self.check_net_bit(scope, parent, name, bit, true)?;
+        let n = self.intern(name);
+        while self.design.nets.len() < self.db.hwm.nets {
+            self.design.nets.push_tombstone();
+        }
+        let id = self.design.nets.push_bit(scope, n, bit, parent);
+        self.made_net(scope, parent, name, n, bit, id);
+        Ok(id)
+    }
+
+    /// Adds the nets `nets`, each a name and a bit, to the scope `scope` of the module
+    /// `parent`, as [`Txn::add_net_bit`] adds them one at a time, and pushes their IDs to
+    /// `ids`. The names are interned together, their hashes made on threads.
+    ///
+    /// # Errors
+    /// Those of [`Txn::add_net_bit`], with the index in `nets` of the first net that has one;
+    /// the nets before it are made.
+    pub fn add_net_bits(
+        &mut self,
+        scope: ScopeId,
+        parent: ModuleId,
+        nets: &[(&str, Option<i32>)],
+        ids: &mut Vec<NetId>,
+    ) -> Result<(), (usize, DbError)> {
+        let mut ok = nets.len();
+        let mut failed = None;
+        for (i, &(name, bit)) in nets.iter().enumerate() {
+            if let Err(e) = self.check_net_bit(scope, parent, name, bit, i == 0) {
+                (ok, failed) = (i, Some(e));
+                break;
+            }
+        }
+        let made = &nets[..ok];
+        let texts: Vec<&str> = made.iter().map(|n| n.0).collect();
+        let mut names = Vec::new();
+        self.design.names = Column::default();
+        self.db.intern_all(&texts, &mut names);
+        self.design.names = self.db.names_column().clone();
+        while self.design.nets.len() < self.db.hwm.nets {
+            self.design.nets.push_tombstone();
+        }
+        ids.reserve(made.len());
+        for (&(name, bit), n) in made.iter().zip(names) {
+            let id = self.design.nets.push_bit(scope, n, bit, parent);
+            self.made_net(scope, parent, name, n, bit, id);
+            ids.push(id);
+        }
+        failed.map_or(Ok(()), |e| Err((ok, e)))
+    }
+
+    /// The checks of [`Txn::add_net_bit`] for the net `name` and `bit`. Those of the module and
+    /// the scope alone run when `first`: they hold for every net of a call when they hold for
+    /// one.
+    fn check_net_bit(
+        &self,
+        scope: ScopeId,
+        parent: ModuleId,
+        name: &str,
+        bit: Option<i32>,
+        first: bool,
+    ) -> Result<(), DbError> {
+        if first {
+            self.check_module(parent)?;
+        }
         check_bit(bit)?;
-        self.check_scope(scope, parent)?;
+        if first {
+            self.check_scope(scope, parent)?;
+        }
         if !scope.is_root() && (name == "<const0>" || name == "<const1>") {
             return Err(DbError::ConstNotRoot {
                 name: name.to_owned(),
             });
         }
         self.check_flat_name(scope, parent, name)?;
-        self.guard_module(parent)?;
-        let n = self.intern(name);
-        while self.design.nets.len() < self.db.hwm.nets {
-            self.design.nets.push_tombstone();
+        if first {
+            self.guard_module(parent)?;
         }
-        let id = self.design.nets.push_bit(scope, n, bit, parent);
+        Ok(())
+    }
+
+    /// What [`Txn::add_net_bit`] records of the net `id` it pushed, named `name` (`n`).
+    fn made_net(
+        &mut self,
+        scope: ScopeId,
+        parent: ModuleId,
+        name: &str,
+        n: NameId,
+        bit: Option<i32>,
+        id: NetId,
+    ) {
         self.note_local(scope, parent, name);
         self.db.hwm.nets = id.raw() + 1;
         if self.const_indexed && (name == "<const0>" || name == "<const1>") {
@@ -758,7 +833,6 @@ impl<'a> Txn<'a> {
                 id,
             },
         );
-        Ok(id)
     }
 
     /// Returns the net of `parent` named `<const0>` or `<const1>` for `value`, making it
