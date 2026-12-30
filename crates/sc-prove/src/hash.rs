@@ -84,3 +84,80 @@ impl Strash {
         (found.0.positive() != me).then_some(found)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The value of a literal over the nodes 1 (bit 0) and 2 (bit 1) of `v`; node 0 is 0.
+    fn value(l: Lit, v: u32) -> bool {
+        let node = match l.node() {
+            0 => false,
+            n => v >> (n - 1) & 1 == 1,
+        };
+        node != l.is_compl()
+    }
+
+    /// The literal of an identity, or `None` for a gate that stays one.
+    fn same(xor: bool, x: Lit, y: Lit) -> Option<Lit> {
+        match shape(xor, x, y) {
+            Shape::Same(l) => Some(l),
+            Shape::Key(..) => None,
+        }
+    }
+
+    #[test]
+    fn a_gate_of_equal_opposite_or_constant_fanins_is_a_literal() {
+        let q = Lit::new(1, false);
+        for x in [q, !q] {
+            assert_eq!(same(false, x, x), Some(x), "x & x");
+            assert_eq!(same(false, x, !x), Some(Lit::FALSE), "x & !x");
+            assert_eq!(same(true, x, x), Some(Lit::FALSE), "x ^ x");
+            assert_eq!(same(true, x, !x), Some(Lit::TRUE), "x ^ !x");
+            // The constant is taken on either side.
+            for (a, b) in [(Lit::TRUE, x), (x, Lit::TRUE)] {
+                assert_eq!(same(false, a, b), Some(x), "1 & x");
+                assert_eq!(same(true, a, b), Some(!x), "1 ^ x");
+            }
+            for (a, b) in [(Lit::FALSE, x), (x, Lit::FALSE)] {
+                assert_eq!(same(false, a, b), Some(Lit::FALSE), "0 & x");
+                assert_eq!(same(true, a, b), Some(x), "0 ^ x");
+            }
+        }
+    }
+
+    #[test]
+    fn a_shape_has_the_function_of_its_gate_and_one_key_for_each_order() {
+        let lits: Vec<Lit> = (0..3)
+            .flat_map(|n| [Lit::new(n, false), Lit::new(n, true)])
+            .collect();
+        for xor in [false, true] {
+            for &x in &lits {
+                for &y in &lits {
+                    let gate = |a: bool, b: bool| if xor { a != b } else { a && b };
+                    for v in 0..4 {
+                        let want = gate(value(x, v), value(y, v));
+                        let got = match shape(xor, x, y) {
+                            Shape::Same(l) => value(l, v),
+                            Shape::Key((k, a, b), c) => {
+                                assert_eq!(k, xor);
+                                gate(value(a, v), value(b, v)) != c
+                            }
+                        };
+                        assert_eq!(got, want, "xor {xor}, {x:?}, {y:?}, values {v:02b}");
+                    }
+                    if let (Shape::Key(k, c), Shape::Key(l, d)) =
+                        (shape(xor, x, y), shape(xor, y, x))
+                    {
+                        assert_eq!((k, c), (l, d), "xor {xor}, {x:?}, {y:?}");
+                    }
+                }
+            }
+        }
+        // The complements of the fanins of an XOR are in its output, so all four are one key.
+        let (p, q) = (Lit::new(1, false), Lit::new(2, false));
+        for (x, y, c) in [(p, q, false), (!p, q, true), (p, !q, true), (!p, !q, false)] {
+            assert!(matches!(shape(true, x, y), Shape::Key(k, d) if k == (true, p, q) && d == c));
+        }
+    }
+}
