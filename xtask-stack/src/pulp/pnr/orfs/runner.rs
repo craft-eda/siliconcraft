@@ -15,7 +15,7 @@
 //!
 //! Our stage names (`synth`, `placement`, `cts`, `routing`) select the ORFS stages ([`select`]).
 //! The key of each stage is the key of the stage before it plus the settings that stage reads
-//! ([`keys`]), so the stage database of an earlier run is reused ([`cache`]) and the minimum
+//! ([`stage_keys`]), so the stage database of an earlier run is reused ([`cache`]) and the minimum
 //! period search, whose constraint file the synthesis does not read, runs synthesis once.
 //!
 //! With `no_repair` the run also leaves the detailed placement without repair: `GPL_KEEP_OVERFLOW

@@ -42,7 +42,7 @@ use crate::codes::{
 /// The most net bits, port rows, pin rows and assign bits one load accepts. A larger design is
 /// `VLG0006`. The rows of each table are numbered by `u32` IDs and the budget is their sum, so
 /// every table of a load that fits it fits its IDs. A small text may have fewer
-/// ([`row_bound`]).
+/// (`row_bound`).
 pub const MAX_NET_BITS: u64 = u32::MAX as u64;
 
 /// The rows a load accepts whatever the size of its text.
@@ -1141,7 +1141,7 @@ pub struct Text<'t> {
     pub release: Option<&'t (dyn Fn(std::ops::Range<usize>) + Sync)>,
 }
 
-/// Reads the Verilog files `texts` and loads them, as [`sc_verilog::read`] for each file and
+/// Reads the Verilog files `texts` and loads them, as [`sc_verilog::read()`] for each file and
 /// then [`load`] do, with the same design and the same diagnostics: the notes of the reads in
 /// file order, then those of the load.
 ///
@@ -1149,7 +1149,7 @@ pub struct Text<'t> {
 /// was used, so the parse trees of the whole netlist are never in memory at once. With
 /// `scratch` the large tables of the design are moved to a file there as they grow
 /// ([`Txn::spill`]). A text with a directive, or one that does not read in parts (an error,
-/// notes or constants past the bounds of the reader), is read whole, as [`sc_verilog::read`]
+/// notes or constants past the bounds of the reader), is read whole, as [`sc_verilog::read()`]
 /// reads it.
 ///
 /// # Errors

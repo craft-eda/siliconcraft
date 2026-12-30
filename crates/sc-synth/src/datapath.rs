@@ -8,7 +8,7 @@
 //! the chosen architecture of a set of sites in one batch: the new adders are built in the same
 //! module with the region tag, each is checked against the adder it replaces (simulation on the
 //! operand roles as shared free inputs; a difference is settled over the logic that drives the
-//! operands, see [`check_with_operands`]), then one `UseIndex` of the old output nodes, one
+//! operands, see `check_with_operands`), then one `UseIndex` of the old output nodes, one
 //! `replace_uses_many_indexed` for the readers of all of them and one `kill_nodes` of all old
 //! gates replace the regions, and the role literals follow their replacements.
 //!
