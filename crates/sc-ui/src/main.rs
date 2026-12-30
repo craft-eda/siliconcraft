@@ -8,6 +8,11 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 
+/// The allocator of the desktop binary.
+#[cfg(not(target_arch = "wasm32"))]
+#[global_allocator]
+static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     native::main()

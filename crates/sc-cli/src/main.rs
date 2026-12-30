@@ -26,6 +26,11 @@ fn build_id() -> BuildId {
 #[global_allocator]
 static ALLOC: sc_app::trace::tracy::ProfiledSystem = sc_app::trace::tracy::profiled_system();
 
+/// The allocator of the process, unless the Tracy memory profile replaces it.
+#[cfg(not(feature = "tracy-alloc"))]
+#[global_allocator]
+static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() -> ExitCode {
     #[cfg(feature = "tracy")]
     sc_app::trace::init_tracy();

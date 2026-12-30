@@ -1001,6 +1001,20 @@ fn binary_prints_version() {
     assert!(text.starts_with(&head), "{text}");
 }
 
+/// The binary allocates with mimalloc: asked to be verbose, it says so at start.
+#[cfg(not(feature = "tracy-alloc"))]
+#[test]
+fn binary_allocates_with_mimalloc() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_siliconcraft"))
+        .arg("--version")
+        .env("MIMALLOC_VERBOSE", "1")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(text.contains("mimalloc: "), "{text}");
+}
+
 #[test]
 fn help_shows_value_names_and_file_hints() {
     let (code, out, _) = go(&["db", "migrate", "-h"]);

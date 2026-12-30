@@ -16,7 +16,7 @@ build = ["dep:blake3", "dep:rayon", "dep:sc-core", "dep:sc-db", "dep:sc-kernel"]
 # The replies of the tile routes (hyper types).
 serve = ["dep:blake3", "dep:http-body-util", "dep:hyper"]
 # The route bench client (`tile-route`); without `build` it needs only the format code.
-client = []
+client = ["dep:mimalloc"]
 
 [dependencies]
 blake3 = { version = "1.8.7", optional = true }
@@ -30,6 +30,10 @@ sc-kernel = { path = "../sc-kernel", optional = true }
 sc-mmap = { path = "../sc-mmap" }
 thiserror = "2.0.21"
 zstd = { version = "0.13.3", default-features = false }
+
+# The allocator of `tile-route`; the browser build of the client has none.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+mimalloc = { workspace = true, optional = true }
 
 [dev-dependencies]
 png = "0.18.1"
