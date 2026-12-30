@@ -184,6 +184,22 @@ pub(crate) fn write_sections(
     })
 }
 
+/// [`write_sections`] for a file of the scratch folder that only this process reads: it is
+/// not synced to the disk.
+pub(crate) fn write_scratch_sections(
+    sections: &[RawSection<'_>],
+    hwm: HighWater,
+    path: &Path,
+) -> Result<Written, CheckpointError> {
+    let hash = CheckpointHash::root(b"spill");
+    let (writer, manifest_hash) = encode_sections(sections, hash, "", FactSet::new(), hwm, path)?;
+    let file = writer.finish_unsynced().map_err(|e| io_error(path, &e))?;
+    Ok(Written {
+        manifest_hash,
+        file: OwnedCheckpoint { file },
+    })
+}
+
 fn io_error(path: &Path, e: &std::io::Error) -> CheckpointError {
     CheckpointError::Io {
         path: path.to_string_lossy().into_owned(),

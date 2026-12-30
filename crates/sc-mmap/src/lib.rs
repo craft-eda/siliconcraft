@@ -92,6 +92,20 @@ impl OwnedWriter {
         })
     }
 
+    /// Moves the file to its path like [`OwnedWriter::finish`], without waiting for the disk:
+    /// for a scratch file that nothing reads after the process ends. A crash may leave it
+    /// short or empty.
+    ///
+    /// # Errors
+    /// Fails when the rename fails.
+    pub fn finish_unsynced(self) -> io::Result<OwnedFile> {
+        let file = self.temp.persist(&self.path).map_err(|e| e.error)?;
+        Ok(OwnedFile {
+            file,
+            path: self.path,
+        })
+    }
+
     /// Publishes a new destination without replacing an existing file.
     ///
     /// # Errors
@@ -436,6 +450,17 @@ mod tests {
         let got = std::fs::read(dst.path()).unwrap();
         let want = [b"head".as_slice(), &pattern()[5..70_005], b"tail"].concat();
         assert_eq!(got, want);
+    }
+
+    #[test]
+    fn an_unsynced_file_is_published_and_maps_its_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("spill");
+        let mut w = OwnedWriter::create(&path).unwrap();
+        w.write_all(&pattern()).unwrap();
+        let owned = w.finish_unsynced().unwrap();
+        assert_eq!(owned.path(), path);
+        assert_eq!(Mapped::owned(&owned).unwrap().bytes(), pattern());
     }
 
     #[test]
