@@ -698,6 +698,12 @@ fn cond_mux(
             if takes_else || sel.iter().all(|s| s.x == Lit::FALSE) {
                 return g.mux_bit(st, *a, *b);
             }
+            // Two arms with one bit give it for every selector: `diff` is 0, and the x is
+            // `sf ? a.x : a.x | (.. & a.x)`. A write of one element of an array is such a choice for every
+            // other element.
+            if a == b {
+                return *a;
+            }
             let diff = if mutated(rules, Hook::CondOnXIgnoresArms) {
                 Lit::FALSE
             } else {
