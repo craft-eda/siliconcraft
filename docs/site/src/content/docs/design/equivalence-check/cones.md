@@ -515,6 +515,15 @@ On `cva6.default` the check takes more than half of the CPU time of the run. Nea
   | `cvfpu.full` | frontend | 66,946 | 7,540 | 3,131,516 | 1.0 % | 12,560,038 | open |
 
   `cvfpu.full` has claims on chosen values, and so has `ibex.full` against the Word IR, for claims that the [first question](#the-effort) leaves open. For the others the search for values does not run. The CPU time of the whole frontend check of `cva6.default` is 10 % to 11 % more in two pairs of runs, one after the other (1,411 s against 1,558 s, and 1,969 s against 2,193 s). All of it is time of CaDiCaL in the checker, for 0.3 % fewer calls. That time moves both ways: it is 9 % less for `ibex.full` and 28 % less for `cvfpu.full` against the netlist (runs at different loads).
+- **Memories and decoders.** Three frontend checks, 6 threads, at loads of 18 to 320, so the times are upper bounds:
+
+  | Design | Claims | On chosen values | Outputs proved | Wall | CPU | Peak memory |
+  |---|---|---|---|---|---|---|
+  | `taxi.kc705_gmii` | 875,378 | 0 | 53 of 53 | 2,169 s | 7,048 s | 10,315 MiB |
+  | `snitch_cluster.minimal` | 226,756 | 9,880 | 6,096 of 6,096 | 2,087 s | 7,279 s | 4,225 MiB |
+  | `blackparrot.unicore` | 23,592 | 655 | 10,272 of 10,272 | 955 s | 3,037 s | 1,482 MiB |
+
+  Each needs one thing of its own. `taxi.kc705_gmii` has buffers of 16,384 words in flops: [a read is a tree](/design/equivalence-check/rtl-arrays/#cost) on both sides, and the claims about the words are [asked by themselves](/design/frontend-and-synthesis/equivalence/#the-self-check). `blackparrot.unicore` has [undefined bits beside a memory](#free-values-of-the-word-ir): without the cut signals 650 claims stay open, 95 of them, about one port, after 4.4 million units of work, and with them these 95 take 18,010. `snitch_cluster.minimal` has a decoder behind a cache: on random patterns alone 1,094 claims stay open. Most of the CPU time of the last two goes to the first question, which asks these claims for free values.
 - **Without the record** the first three designs are proved too, with entries from the samples (44, 284 and 5,600 bits), and `cvfpu.full` too: 73 of 73 outputs in 1,255 s and 5,720 s of CPU. It has 1,890 open bits, and in the samples 1,777 agree with the flop that the record names and 113 need no entry. When gold runs on its own registers in the samples, some 700 of them find no flop.
 - **Seeded errors.** Netlists with one error each. None is `equivalent`, and every `different` has a replayed trace from reset (12 threads). The steps are those of the shortest trace:
 
