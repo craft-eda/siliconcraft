@@ -27,7 +27,7 @@
 )]
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
 
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, Lit};
@@ -118,10 +118,20 @@ struct OutTimes {
 /// lower and the slack of one differs, so a tight output is never traded for a loose one. The
 /// slack of an output is its required time less its arrival; an output with no required time
 /// ([`FS_INF`]) has a large constant in its place, so its slack orders by arrival.
+///
+/// `kept` is the wiring the required times of the leaves were made over (the identity before
+/// the first required times): it meets the required time of each output the group drives
+/// while the leaves arrive within their own. A wiring is safe when no output that `kept` meets
+/// misses with it and no output that `kept` misses is later with it. The identity is the
+/// incumbent only when it is safe; else `kept` is, and since a wiring that is no worse on both
+/// outputs than a safe one is safe, the choice is always safe. With the identity as the
+/// incumbent whatever it costs, a pass whose leaves moved inside their required times could
+/// fall back to it and miss an output by the difference of two arcs.
 fn pick_wiring(
     perms: &[[u8; MAX_LEAVES]],
     outs: &[OutTimes; 2],
     leaves: &[Fs],
+    kept: [u8; MAX_LEAVES],
 ) -> [u8; MAX_LEAVES] {
     let slacks = |perm: &[u8; MAX_LEAVES]| -> [Fs; 2] {
         outs.map(|o| {
@@ -139,8 +149,16 @@ fn pick_wiring(
             required.saturating_sub(add(t, o.fanout))
         })
     };
-    let mut best = (slacks(&IDENTITY), IDENTITY);
-    for perm in perms.iter().filter(|p| **p != IDENTITY) {
+    let of_kept = slacks(&kept);
+    let floor = of_kept.map(|s| s.min(0));
+    let identity = slacks(&IDENTITY);
+    let mut best = if identity[0] >= floor[0] && identity[1] >= floor[1] {
+        (identity, IDENTITY)
+    } else {
+        (of_kept, kept)
+    };
+    let first = best.1;
+    for perm in perms.iter().filter(|p| **p != first) {
         let s = slacks(perm);
         if s[0] >= best.0[0] && s[1] >= best.0[1] && s != best.0 {
             best = (s, *perm);
@@ -245,6 +263,10 @@ pub(in crate::map) struct Timing<'a> {
     wirings: Vec<Wiring>,
     /// The roots of the group of each (node, phase) that is a root, ascending by that pair.
     roots: Vec<((u32, u8), GroupRoots)>,
+    /// Per entry of `roots`: the wiring the required times of the leaves of its group were
+    /// last made over, an index in the wirings of its cell; 0, the identity, before the first.
+    /// Set between two passes ([`Arrivals::keep_wirings`]); no pass runs while it is set.
+    kept: Vec<AtomicU32>,
 }
 
 /// Whether the table `bits` of `k` variables depends on variable `i`.
@@ -335,6 +357,7 @@ impl<'a> Timing<'a> {
             .flat_map(|g| g.roots.map(|r| ((r.0, r.1), g.roots)))
             .collect();
         roots.sort_unstable_by_key(|r| r.0);
+        let kept = roots.iter().map(|_| AtomicU32::new(0)).collect();
         Timing {
             model: d.model,
             ids: shape.ids.clone(),
@@ -348,6 +371,31 @@ impl<'a> Timing<'a> {
             arcs,
             wirings,
             roots,
+            kept,
+        }
+    }
+
+    /// Makes `perm` the wiring the required times of the leaves of the group that (`n`, `p`)
+    /// is a root of were made over. Nothing for a wiring the cell does not have or a (node,
+    /// phase) that is no root.
+    fn keep_wiring(&self, cell: LibCellId, n: usize, p: usize, perm: [u8; MAX_LEAVES]) {
+        let Ok(i) = self.wirings.binary_search_by_key(&cell, |w| w.cell) else {
+            return;
+        };
+        let Some(at) = self.wirings[i].perms.iter().position(|x| *x == perm) else {
+            return;
+        };
+        let Ok(r) = self
+            .roots
+            .binary_search_by_key(&(n as u32, p as u8), |r| r.0)
+        else {
+            return;
+        };
+        // Both roots of the group read the same entry.
+        for (rn, rp, _) in self.roots[r].1 {
+            if let Ok(x) = self.roots.binary_search_by_key(&(rn, rp), |r| r.0) {
+                self.kept[x].store(u32::try_from(at).unwrap_or(0), Ordering::Relaxed);
+            }
         }
     }
 
@@ -356,9 +404,10 @@ impl<'a> Timing<'a> {
     /// phase): `perm[slot]` is the index in `leaves` of the signal on that input slot.
     ///
     /// Among the permutations that keep every output function, the incumbent is the identity
-    /// (the order of the group); another permutation replaces the best so far only when it is no
-    /// worse on the slack of every output of the group and better on one, in the order of
-    /// [`Wiring::perms`]. The slack of an output is its required time less its arrival over the
+    /// (the order of the group) while it is safe against the wiring the required times of the
+    /// leaves were last made over ([`Arrivals::keep_wirings`], [`pick_wiring`]), else that
+    /// wiring; another permutation replaces the best so far only when it is no worse on the
+    /// slack of every output of the group and better on one, in the order of [`Wiring::perms`]. The slack of an output is its required time less its arrival over the
     /// loaded arcs of [`Timing::group_at`] (the required time of an output with none is a large
     /// constant, so that its slack orders by arrival). It never trades a tight output for a
     /// loose one. The identity for a cell without symmetric inputs, an unknown cell, a (node,
@@ -409,7 +458,12 @@ impl<'a> Timing<'a> {
             o.fanout = self.fo(rn, rp, cell);
             o.required = req(rn, rp);
         }
-        pick_wiring(&w.perms, &outs, leaves)
+        let kept = w
+            .perms
+            .get(self.kept[r].load(Ordering::Relaxed) as usize)
+            .copied()
+            .unwrap_or(IDENTITY);
+        pick_wiring(&w.perms, &outs, leaves, kept)
     }
 
     /// The local index of the node with raw ID `raw`.
@@ -556,6 +610,10 @@ pub(in crate::map) trait Arrivals: Send + Sync {
     ) -> [u8; MAX_LEAVES] {
         IDENTITY
     }
+    /// Makes each `perm` the wiring that [`Arrivals::wiring`] holds its choice against for the
+    /// group that (`n`, `p`) is a root of: the required-time walk calls it once, after it sent
+    /// the required times of the roots to the leaves over these wirings. Nothing by default.
+    fn keep_wirings(&self, _kept: &[(LibCellId, usize, usize, [u8; MAX_LEAVES])]) {}
     /// The delay through the inverter that drives phase `p` of node `n`.
     fn inv_delay(&self, n: usize, p: usize) -> Option<Fs>;
     /// The delay that a cell adds at its output, whatever input the signal comes from.
@@ -612,6 +670,12 @@ impl Arrivals for Timing<'_> {
         req: &dyn Fn(usize, usize) -> Fs,
     ) -> [u8; MAX_LEAVES] {
         Timing::wiring(self, cell, n, p, leaves, req)
+    }
+
+    fn keep_wirings(&self, kept: &[(LibCellId, usize, usize, [u8; MAX_LEAVES])]) {
+        for &(cell, n, p, perm) in kept {
+            self.keep_wiring(cell, n, p, perm);
+        }
     }
 
     fn inv_delay(&self, n: usize, p: usize) -> Option<Fs> {
@@ -1050,7 +1114,8 @@ impl<T: Arrivals, C: CostModel + ?Sized, S: Side> Objective for Delay<'_, T, C, 
 /// A group sends the required time of each root to its leaves through the arcs of the pins the
 /// wiring puts them on: the wiring of `Objective::wiring`, from the marks `marks` of the leaves
 /// and the required times `held` that the forward pass held (`Required`, the one the marks and the
-/// netlist read).
+/// netlist read). At its end the walk keeps these wirings ([`Arrivals::keep_wirings`]): the next
+/// pass takes no wiring that misses an output the kept one meets ([`pick_wiring`]).
 fn required_times<O: Objective, T: Arrivals>(
     view: &CoverView<'_, '_, O>,
     tm: &T,
@@ -1060,6 +1125,8 @@ fn required_times<O: Objective, T: Arrivals>(
 ) -> (Vec<[Fs; 2]>, Vec<[Fs; 2]>) {
     let mut req = vec![[FS_INF; 2]; view.len()];
     let mut own = req.clone();
+    // The wirings the walk reads, kept at its end: both roots of a group read the same one.
+    let mut wirings = Vec::new();
     for (d, r) in required {
         let x = view.local(*d);
         let p = usize::from(d.is_compl());
@@ -1097,6 +1164,7 @@ fn required_times<O: Objective, T: Arrivals>(
                         *m = marks[x][q];
                     }
                     let perm = tm.wiring(cell, n, p, &leaf_marks[..ins.len()], held);
+                    wirings.push((cell, n, p, perm));
                     for (slot, &leaf) in perm[..ins.len()].iter().enumerate() {
                         let (x, q) = ins[usize::from(leaf)];
                         let Some((fo, d)) = tm.group_back(cell, out, n, p, slot) else {
@@ -1110,6 +1178,7 @@ fn required_times<O: Objective, T: Arrivals>(
             }
         }
     }
+    tm.keep_wirings(&wirings);
     (req, own)
 }
 
@@ -1411,12 +1480,43 @@ mod tests {
         let perms = [IDENTITY, SWAP];
         // The carry is held to 90 and meets it with the identity (slack 0); the swap makes it
         // 95 (slack -5). The later output is earlier with the swap: only the slack decides.
-        assert_eq!(pick_wiring(&perms, &trade(100, 90), &[0, 50]), IDENTITY);
-        // Neither output has a required time: nothing dominates, the incumbent stays.
         assert_eq!(
-            pick_wiring(&perms, &trade(FS_INF, FS_INF), &[0, 50]),
+            pick_wiring(&perms, &trade(100, 90), &[0, 50], IDENTITY),
             IDENTITY
         );
+        // Neither output has a required time: nothing dominates, the incumbent stays.
+        assert_eq!(
+            pick_wiring(&perms, &trade(FS_INF, FS_INF), &[0, 50], IDENTITY),
+            IDENTITY
+        );
+    }
+
+    #[test]
+    fn a_pass_takes_no_wiring_that_misses_an_output_the_kept_wiring_meets() {
+        let perms = [IDENTITY, SWAP];
+        // Both outputs are held to 95 and the leaves were given their required times over the
+        // swap, which gives both outputs at 95 (slack 0). The identity gives the sum at 100
+        // (slack -5) and the carry at 90 (slack 5): the swap is not better on both outputs, so
+        // with the identity as the incumbent the sum would miss by 5.
+        assert_eq!(pick_wiring(&perms, &trade(95, 95), &[0, 50], SWAP), SWAP);
+        // Before the first required times the kept wiring is the identity, which stays.
+        assert_eq!(
+            pick_wiring(&perms, &trade(95, 95), &[0, 50], IDENTITY),
+            IDENTITY
+        );
+        // The identity meets what the kept wiring meets (both held to 100: identity 0 and 10,
+        // swap 5 and 5): it is the incumbent, and the swap is not better on both.
+        assert_eq!(
+            pick_wiring(&perms, &trade(100, 100), &[0, 50], SWAP),
+            IDENTITY
+        );
+        // An output the kept wiring misses may not get later: the sum is held to 90, the swap
+        // has it at 95 and the identity at 100.
+        assert_eq!(pick_wiring(&perms, &trade(90, 95), &[0, 50], SWAP), SWAP);
+        // A wiring that is no worse on both outputs replaces the kept one: arcs 50 and 45 to
+        // both outputs, leaves at 0 and 10, the swap arrives at 60 and the identity at 55.
+        let outs = two_outputs([50, 45], [50, 45], 100, 100);
+        assert_eq!(pick_wiring(&perms, &outs, &[0, 10], SWAP), IDENTITY);
     }
 
     #[test]
@@ -1425,12 +1525,12 @@ mod tests {
         // Arcs 50 and 45 to both outputs, leaves at 10 and 0: the identity arrives at 60, the
         // swap at 55, on both outputs.
         let outs = two_outputs([50, 45], [50, 45], 100, 100);
-        assert_eq!(pick_wiring(&perms, &outs, &[10, 0]), SWAP);
+        assert_eq!(pick_wiring(&perms, &outs, &[10, 0], IDENTITY), SWAP);
         // The same with no required time on one output (its slack orders by arrival).
         let outs = two_outputs([50, 45], [50, 45], FS_INF, 100);
-        assert_eq!(pick_wiring(&perms, &outs, &[10, 0]), SWAP);
+        assert_eq!(pick_wiring(&perms, &outs, &[10, 0], IDENTITY), SWAP);
         // The leaves the other way round: the identity is the earlier and stays.
-        assert_eq!(pick_wiring(&perms, &outs, &[0, 10]), IDENTITY);
+        assert_eq!(pick_wiring(&perms, &outs, &[0, 10], IDENTITY), IDENTITY);
     }
 
     #[test]
