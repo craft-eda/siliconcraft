@@ -177,6 +177,14 @@ impl<'a> TimingReady<'a> {
         self.t.slack_of(v, el)
     }
 
+    /// The latest late arrival and the earliest late required time of vertex `v` by edge, over
+    /// its tags: `-inf` and `+inf` for an edge with none. A caller that needs the slack of one
+    /// arc into a pin reads the required time there and the arrival at the source of the arc.
+    #[must_use]
+    pub fn late_times(&self, v: VertexId) -> ([f64; 2], [f64; 2]) {
+        self.t.late_times_of(v)
+    }
+
     /// The hold slack of vertex `v` by edge ([`TimingReady::slack`] for early).
     #[must_use]
     pub fn hold_slack(&self, v: VertexId) -> Option<[f64; 2]> {

@@ -2689,6 +2689,27 @@ impl Timer {
         self.sv[s].vals.slots(v.0 as usize)
     }
 
+    /// The latest late arrival and the earliest late required time of vertex `v` by edge, over
+    /// its tags: `-inf` and `+inf` for an edge with none. With one tag at the vertex their
+    /// difference is its slack; with several it is a lower bound of it.
+    pub(crate) fn late_times_of(&self, v: VertexId) -> ([f64; 2], [f64; 2]) {
+        let mut arr = [f64::NEG_INFINITY; 2];
+        let mut req = [f64::INFINITY; 2];
+        for s in self.slots(v) {
+            for rf in Rf::ALL {
+                let a = self.sv[self.cur].vals.arrival[Values::time_ix(s, El::Late, rf)];
+                let r = self.sv[self.cur].vals.required[Values::time_ix(s, El::Late, rf)];
+                if a.is_finite() {
+                    arr[rf.idx()] = arr[rf.idx()].max(a);
+                }
+                if r.is_finite() {
+                    req[rf.idx()] = req[rf.idx()].min(r);
+                }
+            }
+        }
+        (arr, req)
+    }
+
     pub(crate) fn slack_of(&self, v: VertexId, el: El) -> Option<[f64; 2]> {
         let mut best = [f64::INFINITY; 2];
         for s in self.slots(v) {
