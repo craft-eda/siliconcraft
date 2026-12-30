@@ -3162,6 +3162,28 @@ END NETS
     }
 
     #[test]
+    fn the_connections_of_a_special_net_are_read_a_part_at_a_time() {
+        // Far more connections than the reader holds at a time.
+        let many = "( u VDD ) ".repeat(50);
+        let body = format!(
+            "SPECIALNETS 1 ;\n - vdd ( * VPWR ) {many}( * VPB ) {many}( * VNB ) + USE POWER\n  + ROUTED met1 10 ( 0 0 ) ( 5 0 ) ;\nEND SPECIALNETS\n"
+        );
+        let (d, diags) = ok(&def(&body));
+        assert_eq!(folded(&diags, &DEF0003, "(compName pinName)"), 100);
+        let pins: Vec<_> = d.special_supplies[0]
+            .pins
+            .iter()
+            .map(|p| p.value.as_str())
+            .collect();
+        assert_eq!(pins, ["VPWR", "VPB", "VNB"]);
+        assert_eq!(d.special_supplies[0].use_, Some(NetUse::Power));
+        assert_eq!(d.special_wiring[0].wiring.len(), 1);
+        // A bad connection late in the list fails the net.
+        let e = err(&def(&body.replace("( * VNB )", "( * VNB extra )")));
+        assert_eq!(with_code(&e, &DEF0005).len(), 1);
+    }
+
+    #[test]
     fn count_mismatch_warns() {
         let src = def(
             "COMPONENTS 5 ;\n - u BUF ;\nEND COMPONENTS\nSPECIALNETS 3 ;\n - v ;\nEND SPECIALNETS\n",
