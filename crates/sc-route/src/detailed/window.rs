@@ -35,7 +35,7 @@ use super::graph::{
     pin_mark, supply_mark,
 };
 use super::{DetailedInput, DetailedOptions, RoutedVia, RoutedWire, Terminal};
-use crate::search::{SearchGraph, SearchWork, ring_for};
+use crate::search::{MAX_BACK, SearchGraph, SearchWork, ring_for};
 
 /// The tree nodes that start a search are those whose heuristic is within this many track
 /// pitches of the least one.
@@ -273,8 +273,22 @@ struct NetView<'a> {
     price: &'a [u32],
     /// The marker prices of the window.
     extra: &'a Extra,
+    /// The cuts the net has already.
+    own: OwnCuts<'a>,
     nodes: usize,
     ring: usize,
+}
+
+/// The cuts a net has before a search, as the via sites too close to one of them. The marks of a
+/// net are free to it, so they do not hold this.
+#[derive(Clone, Copy, Default)]
+struct OwnCuts<'a> {
+    /// A layer of the range has a rule between the cuts of one net.
+    ruled: bool,
+    /// Per via site (the node of its lower layer) the epoch at which it is too close; may be
+    /// empty.
+    near: &'a [u32],
+    epoch: u32,
 }
 
 /// The marker prices of a window, per node: the wire step to the next coordinate and the via
@@ -521,6 +535,49 @@ impl NetView<'_> {
         base * mult + block
     }
 
+    /// The price of a via of the pair `pair` at the node `v`, `site` its via site, when its cut is
+    /// too close to a cut of the net itself: one the net had before this search, or the cut of a
+    /// via among the last nodes `back` of the path to `v`. It is that of a conflict with the metal
+    /// of a net.
+    #[inline]
+    fn own_cut(&self, pair: usize, site: usize, v: u32, back: &[u32], via: u64) -> u64 {
+        if !self.own.ruled
+            || !(self.own.near.get(site) == Some(&self.own.epoch) || self.hop(pair, v, back))
+        {
+            return 0;
+        }
+        if self.prices.per_length {
+            via * self.prices.drc
+        } else {
+            self.prices.space
+        }
+    }
+
+    /// True when the path `back` to the node `v` came by a via of the pair `pair` whose cut is too
+    /// close to that of a via of the pair at `v`: a hop over a neighbouring layer.
+    fn hop(&self, pair: usize, v: u32, back: &[u32]) -> bool {
+        let p = &self.kit.pairs[pair];
+        let mut last = v;
+        for &b in back {
+            if self.pin_of(b).is_some() {
+                break;
+            }
+            let (l0, l1) = (self.g.layer_of(last), self.g.layer_of(b));
+            if l0 != l1 && l0.min(l1) == pair {
+                let cut = |n: u32| moved(p.cut, self.g.point_of(self.kit, n).1);
+                if self
+                    .kit
+                    .tech
+                    .own_cuts_clash(usize::from(p.cut_lib), cut(v), cut(b))
+                {
+                    return true;
+                }
+            }
+            last = b;
+        }
+        false
+    }
+
     /// The price of a via site that is forbidden (a planar access point off the tracks): a short,
     /// at the routed price, as it is no conflict with a shape.
     #[inline]
@@ -549,10 +606,17 @@ impl SearchGraph for NetView<'_> {
     }
 
     /// One ancestor: the node the best path came from, which an edge never goes back to
-    /// (`isExpandable` of the reference refuses the reverse of the last direction).
+    /// (`isExpandable` of the reference refuses the reverse of the last direction). With a rule
+    /// between the cuts of one net as many as the search hands out, for the vias among them.
     #[inline]
     fn lookback(&self, v: u32) -> usize {
-        usize::from(self.pin_of(v).is_none())
+        if self.pin_of(v).is_some() {
+            0
+        } else if self.own.ruled {
+            MAX_BACK
+        } else {
+            1
+        }
     }
 
     #[inline]
@@ -700,7 +764,7 @@ impl SearchGraph for NetView<'_> {
                         marks.via_short[node],
                         marks.via_space[node],
                         self.extra.via(node),
-                    );
+                    ) + self.own_cut(l, node, v, back, via);
                     // A via where either line is no track pays the grid multiple of the row
                     // (`setGridCostU` of the grid graph).
                     if g.off_track[i as usize] || up.off_track[j as usize] {
@@ -733,7 +797,7 @@ impl SearchGraph for NetView<'_> {
                         marks.via_short[site],
                         marks.via_space[site],
                         self.extra.via(site),
-                    );
+                    ) + self.own_cut(l - 1, site, v, back, via);
                     if g.off_track[i as usize] || below.off_track[j as usize] {
                         cost += via * self.prices.off_track.saturating_sub(1);
                     }
@@ -1174,6 +1238,9 @@ pub(super) struct Search {
     price: Vec<u32>,
     guide: Vec<bool>,
     in_tree: Vec<u32>,
+    /// Per via site the tree epoch at which it is too close to a cut of the net ([`OwnCuts`]);
+    /// empty until a net needs it.
+    near_cut: Vec<u32>,
     epoch: u32,
     region: Vec<(u32, u32, u32, u32)>,
     tree: Vec<u32>,
@@ -1195,6 +1262,7 @@ impl Search {
         (self.target.capacity() * 4
             + self.price.capacity() * 4
             + self.in_tree.capacity() * 4
+            + self.near_cut.capacity() * 4
             + self.guide.capacity()) as u64
     }
 
@@ -1206,6 +1274,7 @@ impl Search {
             price: vec![0; nodes],
             guide: vec![false; layers * size.0 * size.1],
             in_tree: vec![0; nodes],
+            near_cut: Vec::new(),
             epoch: 0,
             region: vec![(0, 0, 0, 0); layers],
             tree: Vec::new(),
@@ -1234,9 +1303,49 @@ pub(super) fn mark_route(router: &mut Router<'_>, r: &PieceRoute, me: u32) {
     }
 }
 
+/// Stamps in `near` with `epoch` the via sites of the pair `l` whose cut is too close to the cut
+/// `cut` of the same net.
+fn stamp_own_cut(
+    kit: &Kit<'_>,
+    g: &WindowGraph,
+    l: usize,
+    cut: Rect,
+    near: &mut [u32],
+    epoch: u32,
+) {
+    let p = &kit.pairs[l];
+    let lib = usize::from(p.cut_lib);
+    let s = kit.tech.own_cut_reach(lib);
+    if s <= 0 {
+        return;
+    }
+    let x = (cut.lo.x - s - p.cut.hi.x, cut.hi.x + s - p.cut.lo.x);
+    let y = (cut.lo.y - s - p.cut.hi.y, cut.hi.y + s - p.cut.lo.y);
+    let horizontal = kit.layers[l].horizontal;
+    let (across, along) = if horizontal { (y, x) } else { (x, y) };
+    let grid = &g.grids[l];
+    let span = |v: &[i32], (lo, hi): (i32, i32)| {
+        v.partition_point(|&t| t < lo)..v.partition_point(|&t| t <= hi)
+    };
+    for i in span(&grid.lines, across) {
+        for c in span(&grid.coords, along) {
+            let (t, v) = (grid.lines[i], grid.coords[c]);
+            let at = if horizontal {
+                Point { x: v, y: t }
+            } else {
+                Point { x: t, y: v }
+            };
+            if kit.tech.own_cuts_clash(lib, cut, moved(p.cut, at)) {
+                near[grid.node(i as u32, c as u32) as usize] = epoch;
+            }
+        }
+    }
+}
+
 /// Grows the tree of net `net` over its terminals `t` inside the box `bx`, with the guide
-/// `cells` (layer, column, row; those outside the window `lo`, size of `s`, are left out) and the
-/// marker prices `extra`, and marks it.
+/// `cells` (layer, column, row; those outside the window `lo`, size of `s`, are left out), the
+/// marker prices `extra` and the vias `has` the net has in the window besides this tree, and
+/// marks it.
 #[allow(
     clippy::too_many_lines,
     clippy::too_many_arguments,
@@ -1250,6 +1359,7 @@ pub(super) fn grow_tree(
     bx: Rect,
     t: &[Term],
     extra: &Extra,
+    has: &[RoutedVia],
     s: &mut Search,
 ) -> PieceRoute {
     let kit = router.kit;
@@ -1287,6 +1397,20 @@ pub(super) fn grow_tree(
     } else if t.len() >= 2 {
         s.epoch += 1;
         let tree_epoch = s.epoch;
+        let ruled = kit
+            .pairs
+            .iter()
+            .any(|p| kit.tech.own_cut_reach(usize::from(p.cut_lib)) > 0);
+        if ruled {
+            s.near_cut.resize(s.nodes, 0);
+            for v in has {
+                for (l, p) in kit.pairs.iter().enumerate() {
+                    if let Some(cut) = via_pad(router.input, v.via, p.cut_lib, v.at) {
+                        stamp_own_cut(kit, &router.graph, l, cut, &mut s.near_cut, tree_epoch);
+                    }
+                }
+            }
+        }
         let mut done = vec![false; t.len()];
         // The root: a terminal with one point if the piece has one. A terminal with several
         // nodes is a set of points joined already: all of them are the tree. A pin with several
@@ -1404,6 +1528,11 @@ pub(super) fn grow_tree(
                 epoch,
                 price: &s.price,
                 extra,
+                own: OwnCuts {
+                    ruled,
+                    near: &s.near_cut,
+                    epoch: tree_epoch,
+                },
                 nodes: s.nodes,
                 ring,
             };
@@ -1485,6 +1614,12 @@ pub(super) fn grow_tree(
                 .flatten()
             {
                 router.graph.mark_pin_via(kit, n - n_grid, me);
+                if ruled
+                    && let Some(cut) = router.graph.pins.nodes[(n - n_grid) as usize].cut
+                    && let Some(l) = kit.pairs.iter().position(|p| p.cut_lib == cut.lib)
+                {
+                    stamp_own_cut(kit, &router.graph, l, cut.rect, &mut s.near_cut, tree_epoch);
+                }
             }
             for k in 0..s.path.len() {
                 let n = s.path[k];
@@ -1518,6 +1653,17 @@ pub(super) fn grow_tree(
                 .map(|&n| router.graph.point_of(kit, n))
                 .collect();
             let (new_wires, new_vias) = segments(kit, &pts);
+            if ruled {
+                for (a, b) in pts
+                    .iter()
+                    .zip(pts.iter().skip(1))
+                    .filter(|(a, b)| a.0 != b.0)
+                {
+                    let l = usize::from(a.0.min(b.0));
+                    let cut = moved(kit.pairs[l].cut, b.1);
+                    stamp_own_cut(kit, &router.graph, l, cut, &mut s.near_cut, tree_epoch);
+                }
+            }
             let part = PieceRoute {
                 wires: new_wires,
                 vias: new_vias,
@@ -2424,6 +2570,13 @@ mod tests {
             epoch: 1,
             price: &price,
             extra,
+            own: super::OwnCuts {
+                ruled: kit
+                    .pairs
+                    .iter()
+                    .any(|p| kit.tech.own_cut_reach(usize::from(p.cut_lib)) > 0),
+                ..super::OwnCuts::default()
+            },
             nodes: g.total_nodes(),
             ring: 64,
         };

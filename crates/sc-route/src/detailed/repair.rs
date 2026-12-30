@@ -3307,7 +3307,14 @@ pub(super) fn run_queue(
                 moved_terms = t;
                 &moved_terms
             };
-            let r = grow_tree(router, w.lo, p.net, p.cells, bx, terms, &extra, search);
+            // The metal the net has in the clip outside this sub-net.
+            let has: Vec<RoutedVia> = (0..members.len())
+                .filter(|&j| j != i && ids[j] == me && placed[j])
+                .flat_map(|j| current[j].1.iter().copied())
+                .collect();
+            let r = grow_tree(
+                router, w.lo, p.net, p.cells, bx, terms, &extra, &has, search,
+            );
             searches += r.searches;
             search.ctr.searches_per_route.add(r.searches);
             if r.failed {
@@ -8030,7 +8037,7 @@ mod queue_tests {
             &live,
             ctx,
             &base,
-            false,
+            first,
             true,
             first,
             row.maze_end_iter,
@@ -8053,6 +8060,153 @@ mod queue_tests {
             before,
             now,
         }
+    }
+
+    /// [`tech`] with a spacing of `min` between the cuts of `v1`. The cuts of the kit are 60 wide
+    /// on tracks of 200, so two vias one track apart have a gap of 140 and two tracks apart 340.
+    fn tech_cut(min: i32) -> Tech {
+        let l = |name: &str, kind, direction| Layer {
+            masks: None,
+            name: name.to_owned(),
+            kind,
+            direction,
+            pitch: at(200, 200),
+            offset: at(0, 0),
+            width: 100,
+            r_kohm_per_um: None,
+            c_ff_per_um: None,
+            via_r_kohm: None,
+        };
+        let layers = [
+            l("m1", LayerKind::Routing, Some(Direction::Horizontal)),
+            l("v1", LayerKind::Cut, None),
+            l("m2", LayerKind::Routing, Some(Direction::Vertical)),
+        ];
+        let mut rules = vec![LayerRules::default(); 3];
+        rules[1].spacing.push(sc_db::library::Spacing {
+            min,
+            rule: sc_db::library::SpacingRule::Cut {
+                center_to_center: false,
+                same_net: false,
+                kind: sc_db::library::CutSpacing::Plain,
+            },
+        });
+        Tech::new(&layers, &rules, 1000, 1).0
+    }
+
+    /// The metal of `specs` after each was routed once from nothing, as in the first iteration,
+    /// and the violations left.
+    /// One try per net, so no marker of an earlier try helps the search.
+    fn routed_once(min: i32, specs: &[Spec], fixed: &[Shape]) -> (Vec<Metal>, usize) {
+        let row = Row {
+            maze_end_iter: 1,
+            ..row_of(RipUp::All)
+        };
+        let area = rect(0, 0, 4000, 1200);
+        let c = row0(
+            tech_cut(min),
+            specs,
+            fixed,
+            &row,
+            area,
+            area,
+            &[],
+            (1024, 1),
+            true,
+        );
+        (c.after, c.now)
+    }
+
+    fn unrouted(net: u32, terms: Vec<Terminal>) -> Spec {
+        Spec {
+            net,
+            terms,
+            wires: Vec::new(),
+            vias: Vec::new(),
+            blind: false,
+        }
+    }
+
+    /// The least distance along y of two vias of `vias` on one column.
+    fn least_hop(vias: &[RoutedVia]) -> Option<i32> {
+        let mut out = None;
+        for (k, a) in vias.iter().enumerate() {
+            for b in &vias[k + 1..] {
+                if a.at.x == b.at.x {
+                    let d = (a.at.y - b.at.y).abs();
+                    out = Some(out.map_or(d, |o: i32| o.min(d)));
+                }
+            }
+        }
+        out
+    }
+
+    /// A blockage of one track crossing on the library layer `layer`.
+    fn spot(layer: u16, x: i32, y: i32) -> Shape {
+        Shape {
+            layer,
+            owner: Owner::Blockage(1),
+            rect: rect(x - 50, y - 50, x + 50, y + 50),
+            class: Class::Fixed,
+        }
+    }
+
+    // The search keeps the least-cost way to a node, and the price of a clash falls on the second
+    // via of a hop. So the walls below leave a way round whose nodes no shorter hop reaches first.
+
+    #[test]
+    fn a_path_goes_round_a_wall_by_a_hop_as_long_as_the_cuts_of_one_net_ask() {
+        let a = [unrouted(1, vec![t(500, 500, 0), t(3500, 500, 0)])];
+        let walls = [spot(0, 1900, 500)];
+        let (after, left) = routed_once(140, &a, &walls);
+        assert_eq!(least_hop(&after[0].1), Some(200), "a gap of 140 is legal");
+        assert_eq!(left, 0);
+        let (after, left) = routed_once(141, &a, &walls);
+        assert_eq!(least_hop(&after[0].1), Some(400), "{:?}", after[0].1);
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn a_branch_keeps_the_cut_spacing_to_a_via_the_tree_has() {
+        // The first path has a via at (500, 500) and runs up on m2 to 1100. The branch to the
+        // track 700 leaves m2 one track above that via, or at 1100 and comes back down.
+        let a = [unrouted(
+            1,
+            vec![t(500, 500, 0), t(500, 1100, 1), t(2500, 700, 0)],
+        )];
+        let walls = [spot(0, 700, 500), spot(0, 700, 900)];
+        let (after, left) = routed_once(140, &a, &walls);
+        assert_eq!(least_hop(&after[0].1), Some(200), "a gap of 140 is legal");
+        assert_eq!(left, 0);
+        let (after, left) = routed_once(141, &a, &walls);
+        assert_eq!(least_hop(&after[0].1), Some(400), "{:?}", after[0].1);
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn a_part_of_a_net_keeps_the_cut_spacing_to_the_vias_of_its_other_parts() {
+        // Two parts of net 1, each with a via on the column 500, one track apart when both go
+        // straight.
+        let parts = [
+            unrouted(1, vec![t(500, 500, 0), t(500, 100, 1)]),
+            unrouted(1, vec![t(500, 700, 0), t(500, 1100, 1)]),
+        ];
+        let walls = [
+            spot(2, 700, 900),
+            spot(2, 300, 900),
+            spot(2, 700, 300),
+            spot(2, 300, 300),
+        ];
+        let least = |after: &[Metal]| {
+            let all: Vec<RoutedVia> = after.iter().flat_map(|m| m.1.clone()).collect();
+            least_hop(&all)
+        };
+        let (after, left) = routed_once(140, &parts, &walls);
+        assert_eq!(least(&after), Some(200), "a gap of 140 is legal");
+        assert_eq!(left, 0);
+        let (after, left) = routed_once(141, &parts, &walls);
+        assert!(least(&after) >= Some(400), "{after:?}");
+        assert_eq!(left, 0);
     }
 
     /// The victim `A` runs straight through the fixed `Z` (a short it owns), the only clean ways

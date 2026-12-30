@@ -33,6 +33,7 @@ use sc_db::library::{
     SpacingTable, area_dbu2,
 };
 
+use crate::check::axis;
 use crate::codes::RULE_NOT_CHECKED;
 pub use crate::tables::Tables;
 
@@ -222,6 +223,26 @@ pub struct CutRule {
     pub center_to_center: bool,
     /// `SAMENET`: the rule is for cuts of one owner.
     pub same_net: bool,
+}
+
+impl CutRule {
+    /// True when the cuts `a` and `b`, which do not touch, are closer than the rule allows. The
+    /// checker and the router share this test.
+    #[must_use]
+    pub fn broken_by(&self, a: Rect, b: Rect) -> bool {
+        let s = i64::from(self.min);
+        if self.center_to_center {
+            // In half units, so that a centre between two units is exact.
+            let mid = |lo: Dbu, hi: Dbu| i64::from(lo) + i64::from(hi);
+            let x = mid(a.lo.x, a.hi.x) - mid(b.lo.x, b.hi.x);
+            let y = mid(a.lo.y, a.hi.y) - mid(b.lo.y, b.hi.y);
+            x * x + y * y < 4 * s * s
+        } else {
+            let (x, _) = axis(a.lo.x, a.hi.x, b.lo.x, b.hi.x);
+            let (y, _) = axis(a.lo.y, a.hi.y, b.lo.y, b.hi.y);
+            x * x + y * y < s * s
+        }
+    }
 }
 
 /// The side of an enclosure rule.

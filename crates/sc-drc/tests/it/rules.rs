@@ -782,3 +782,27 @@ fn the_reach_of_an_edit_covers_the_shapes_that_make_an_end_of_line_violation() {
         "a shape of the violation is {worst} from its owner, the reach is {reach}"
     );
 }
+
+#[test]
+fn the_classic_rules_between_two_cuts_of_one_net_are_those_of_the_checker() {
+    let a = rect(0, 0, 100, 100);
+    // Edge to edge from 180, centre to centre from 250: a gap of 150 between cuts of 100.
+    for (t, from) in [
+        (tech(0, cut_rule(180, false)), 180),
+        (tech(0, cut_rule(250, true)), 150),
+    ] {
+        for gap in [from - 1, from] {
+            let b = rect(100 + gap, 0, 200 + gap, 100);
+            let found = check(
+                &t,
+                &[
+                    wire(V1, 1, 0, 0, 100, 100),
+                    wire(V1, 1, b.lo.x, 0, b.hi.x, 100),
+                ],
+            );
+            assert_eq!(found.is_empty(), gap == from, "gap {gap}");
+            assert_eq!(t.own_cuts_clash(1, a, b), gap < from, "gap {gap}");
+        }
+    }
+    assert_eq!(tech(0, |_| {}).own_cut_reach(1), 0);
+}

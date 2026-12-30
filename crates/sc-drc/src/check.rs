@@ -84,7 +84,7 @@ pub(crate) fn owns(region: Rect, p: Point) -> bool {
 }
 
 /// The gap of two intervals (0 when they meet) and their overlap (negative gap when apart).
-fn axis(a0: i32, a1: i32, b0: i32, b1: i32) -> (i64, i64) {
+pub(crate) fn axis(a0: i32, a1: i32, b0: i32, b1: i32) -> (i64, i64) {
     let lo = i64::from(a0.max(b0));
     let hi = i64::from(a1.min(b1));
     ((lo - hi).max(0), hi - lo)
@@ -809,18 +809,7 @@ impl Engine {
             }
             for r in self.tech.cut_spacing(l, same) {
                 let s = i64::from(r.min);
-                let short = if r.center_to_center {
-                    let cx = i64::from(ra.lo.x) + i64::from(ra.hi.x)
-                        - i64::from(rb.lo.x)
-                        - i64::from(rb.hi.x);
-                    let cy = i64::from(ra.lo.y) + i64::from(ra.hi.y)
-                        - i64::from(rb.lo.y)
-                        - i64::from(rb.hi.y);
-                    cx * cx + cy * cy < 4 * s * s
-                } else {
-                    dx * dx + dy * dy < s * s
-                };
-                if short {
+                if r.broken_by(ra, rb) {
                     out.push(Violation {
                         layer,
                         rect: marker,

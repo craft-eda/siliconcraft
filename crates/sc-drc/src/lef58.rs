@@ -13,7 +13,7 @@ use sc_db::library::{
     CutSpacingTable, EnclosureSide, EolKeepOut,
 };
 
-use crate::check::{between, clip, grow, overlaps, owns, pair};
+use crate::check::{axis, between, clip, grow, overlaps, owns, pair};
 use crate::engine::{Engine, Poly};
 use crate::poly::{self, Dir, Edge};
 use crate::rules::{Eol, Tech};
@@ -124,13 +124,6 @@ fn bloat_along(r: Rect, horizontal: bool, d: i32) -> Rect {
             },
         }
     }
-}
-
-/// The gap of two intervals (0 when they meet) and their overlap (negative gap when apart).
-fn axis(a0: i32, a1: i32, b0: i32, b1: i32) -> (i64, i64) {
-    let lo = i64::from(a0.max(b0));
-    let hi = i64::from(a1.min(b1));
-    ((lo - hi).max(0), hi - lo)
 }
 
 impl Engine {
@@ -1097,6 +1090,29 @@ impl Tech {
     #[doc(hidden)]
     pub fn cut_pair_violates(&self, l: usize, a: Rect, b: Rect) -> bool {
         self.cut_tables_hit(l, a, b, true, || true)
+    }
+
+    /// True when two cuts `a` and `b` of one net on cut layer `l`, joined by one metal shape,
+    /// break a rule between them: they touch and are not equal, or are closer than a classic
+    /// spacing or a spacing table of cut classes allows. Equal cuts are one cut.
+    #[must_use]
+    pub fn own_cuts_clash(&self, l: usize, a: Rect, b: Rect) -> bool {
+        if a == b {
+            return false;
+        }
+        let (dx, _) = axis(a.lo.x, a.hi.x, b.lo.x, b.hi.x);
+        let (dy, _) = axis(a.lo.y, a.hi.y, b.lo.y, b.hi.y);
+        (dx == 0 && dy == 0)
+            || self.cut_spacing(l, true).any(|r| r.broken_by(a, b))
+            || self.cut_pair_violates(l, a, b)
+    }
+
+    /// The largest distance at which [`Tech::own_cuts_clash`] can hold on cut layer `l`: 0
+    /// without a rule between the cuts of one net.
+    #[must_use]
+    pub fn own_cut_reach(&self, l: usize) -> Dbu {
+        let classic = self.cut_spacing(l, true).map(|c| c.min).max().unwrap_or(0);
+        classic.max(self.cut_table_reach(l))
     }
 
     /// The largest spacing in the cut spacing tables of cut layer `l`: 0 without a table.

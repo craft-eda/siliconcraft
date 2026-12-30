@@ -889,3 +889,29 @@ fn the_tech_tests_two_cuts_of_one_owner_with_the_checkers_table() {
     assert_eq!(t.cut_table_reach(1), 150);
     assert_eq!(t.cut_reach(1), 150);
 }
+
+#[test]
+fn two_cuts_of_one_net_clash_as_the_checker_says() {
+    let tabled = with_cuts(
+        vec![class("a", 100, None)],
+        vec![table(Some(0), (Some(150), Some(150)))],
+    );
+    let a = rect(0, 0, 100, 100);
+    for gap in [50, 149, 150, 151] {
+        let b = rect(100 + gap, 0, 200 + gap, 100);
+        let found = check(
+            &tabled,
+            &[cut(1, 0, 0, 100, 100), cut(1, b.lo.x, 0, b.hi.x, 100)],
+        );
+        assert_eq!(
+            tabled.own_cuts_clash(1, a, b),
+            !found.is_empty(),
+            "gap {gap}"
+        );
+        assert_eq!(found.is_empty(), gap >= 150, "gap {gap}");
+    }
+    assert_eq!(tabled.own_cut_reach(1), 150);
+    // A cut on the other in part is a short, an equal one is the same cut.
+    assert!(tabled.own_cuts_clash(1, a, rect(50, 0, 150, 100)));
+    assert!(!tabled.own_cuts_clash(1, a, a));
+}
