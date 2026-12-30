@@ -1,11 +1,17 @@
 //! The check on random small modules whose clocks do more than clock registers, against a simulation of what happens at
-//! each edge: registers on both edges of gated clocks, gates on inverses of gated clocks, and logic that reads clocks.
+//! each edge: registers on both edges of gated clocks, gates on inverses of gated clocks, logic that reads clocks, and
+//! clocks that logic or a register makes.
 //!
 //! The simulation ([`Sim`]) is written here and knows nothing of steps, events, enables of edges or what a latch
 //! holds for one. It has nets with levels, latches that follow while they are open (IEEE 1800-2023
 //! 9.2.2.3), and registers that run when the level of their clock net changes (9.4.2). It goes through every state that
 //! the netlist reaches, with every input, every set of ports that change at one moment, and at each such
 //! moment both levels that a reader of a clock can get: that from before and that from after it (4.8).
+//!
+//! A made clock has its edges when its logic settles at another level. When the levels of the ports give the change, the
+//! registers on it read what those on the port read. When registers give it, the processes on the clock
+//! run before or after the other registers of that moment have their new values (4.7): both are taken. The registers of
+//! one moment change together for each reader, as the page assumes.
 //!
 //! - A proved bit has for each run of the netlist a run of gold with the same readings and the same values.
 //! - A bit that a run shows to be different has a run of the netlist that no run of gold agrees with, whatever
@@ -55,6 +61,8 @@ enum From {
     Port(usize),
     /// The clock of a position before it, its inverse with `true`, behind a gate with an enable or not.
     Clock(usize, bool, Option<Ex>),
+    /// Logic that reads clocks before it, registers and inputs.
+    Made(Ex),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -80,17 +88,24 @@ struct Design {
 struct Shape {
     /// Whether logic reads clocks behind gates.
     gated_data: bool,
+    /// Whether logic and registers make clocks.
+    made: bool,
     /// A seeded fault: a run counts as different for the one reading that it has.
     one_reading: bool,
 }
 
 const PLAIN: Shape = Shape {
     gated_data: false,
+    made: false,
     one_reading: false,
 };
 const GATED: Shape = Shape {
     gated_data: true,
-    one_reading: false,
+    ..PLAIN
+};
+const MADE: Shape = Shape {
+    made: true,
+    ..PLAIN
 };
 
 fn leaf(r: &mut R, regs: usize, clocks: &[usize]) -> Ex {
@@ -122,7 +137,7 @@ fn readable(d: &Design, shape: Shape) -> Vec<usize> {
     let is_gated = |mut k: usize| {
         loop {
             match &d.clocks[k] {
-                From::Port(_) => return false,
+                From::Port(_) | From::Made(_) => return false,
                 From::Clock(_, _, Some(_)) => return true,
                 From::Clock(j, _, None) => k = *j,
             }
@@ -131,6 +146,33 @@ fn readable(d: &Design, shape: Shape) -> Vec<usize> {
     (0..d.clocks.len())
         .filter(|k| shape.gated_data || !is_gated(*k))
         .collect()
+}
+
+fn reads_reg(e: &Ex, k: usize) -> bool {
+    match e {
+        Ex::In(_) | Ex::Clock(_) => false,
+        Ex::Reg(j) => *j == k,
+        Ex::Not(a) => reads_reg(a, k),
+        Ex::Two(_, a, b) => reads_reg(a, k) || reads_reg(b, k),
+        Ex::Mux(of) => of.iter().any(|e| reads_reg(e, k)),
+    }
+}
+
+/// The logic of a made clock: a divider, a choice between two clocks, a gate without a latch, or anything.
+fn made_clock(r: &mut R, regs: usize, clocks: &[usize]) -> Ex {
+    let clock = |r: &mut R| Box::new(Ex::Clock(clocks[r.below(clocks.len())]));
+    let reg = |r: &mut R| Ex::Reg(r.below(regs));
+    match r.below(8) {
+        0..=2 => reg(r),
+        3..=4 => {
+            let sel = if r.pct(70) { reg(r) } else { Ex::In(0) };
+            let other = if r.pct(60) { *clock(r) } else { reg(r) };
+            Ex::Mux(Box::new([sel, *clock(r), other]))
+        }
+        5 => Ex::Two(Op::And, clock(r), Box::new(reg(r))),
+        6 => Ex::Two(Op::Or, clock(r), Box::new(reg(r))),
+        _ => ex(r, 1, regs, clocks),
+    }
 }
 
 fn gold(r: &mut R, shape: Shape) -> Design {
@@ -157,10 +199,49 @@ fn gold(r: &mut R, shape: Shape) -> Design {
         });
         d.clocks.push(From::Clock(on, r.pct(40), gate));
     }
+    let first_made = d.clocks.len();
+    if shape.made {
+        for _ in 0..=r.below(2) {
+            let logic = made_clock(r, regs, &readable(&d, shape));
+            d.clocks.push(From::Made(logic));
+        }
+        // A gate or an inverter on one of them.
+        if r.pct(30) {
+            let on = first_made + r.below(d.clocks.len() - first_made);
+            let gate = r.pct(60).then(|| ex(r, 1, regs, &[]));
+            d.clocks.push(From::Clock(on, r.pct(50), gate));
+        }
+    }
     let read = readable(&d, shape);
-    for _ in 0..regs {
+    for k in 0..regs {
+        // The registers that a made clock comes from are on ports for the most part, and divide.
+        let makes = d.clocks[first_made..]
+            .iter()
+            .any(|c| matches!(c, From::Made(e) if reads_reg(e, k)));
+        if makes && r.pct(80) {
+            let own = Ex::Reg(k);
+            let d_of = match r.below(4) {
+                0 => Ex::In(0),
+                1 => ex(r, 1, regs, &[]),
+                _ => Ex::Not(Box::new(own)),
+            };
+            d.flops.push(Flop {
+                clock: r.below(2),
+                falls: r.pct(30),
+                d: d_of,
+                init: r.pct(30),
+                reset: r.pct(20),
+            });
+            continue;
+        }
+        let made = d.clocks.len() - first_made;
+        let clock = if made > 0 && r.pct(65) {
+            first_made + r.below(made)
+        } else {
+            r.below(d.clocks.len())
+        };
         d.flops.push(Flop {
-            clock: r.below(d.clocks.len()),
+            clock,
             falls: r.pct(40),
             d: ex(r, 2, regs, &read),
             init: r.pct(30),
@@ -254,6 +335,86 @@ fn gate_error(r: &mut R, mut d: Design, kind: usize, shape: Shape) -> (Design, &
     (d, what)
 }
 
+/// Puts an error at a made clock into `d`, or another way to write it.
+fn made_error(r: &mut R, mut d: Design, kind: usize) -> (Design, &'static str) {
+    let is_made = |k: &usize| matches!(d.clocks[*k], From::Made(_));
+    let all: Vec<usize> = (0..d.clocks.len()).filter(is_made).collect();
+    let k = all[r.below(all.len())];
+    let From::Made(logic) = d.clocks[k].clone() else {
+        return (d, "none");
+    };
+    let regs = d.flops.len();
+    let what = match kind {
+        0 => {
+            // The clocks of a choice change places, or the clock its phase.
+            d.clocks[k] = From::Made(match logic {
+                Ex::Mux(of) => {
+                    let [s, a, b] = *of;
+                    Ex::Mux(Box::new([s, b, a]))
+                }
+                e => Ex::Not(Box::new(e)),
+            });
+            "select or phase"
+        }
+        1 => {
+            // The registers on it move to another clock.
+            let to = r.below(d.clocks.len());
+            for f in d.flops.iter_mut().filter(|f| f.clock == k) {
+                f.clock = to;
+            }
+            "merged"
+        }
+        2 | 3 => {
+            // An enable on the clock of the divider in place of its output.
+            let Ex::Reg(q) = logic else {
+                return (d, "none");
+            };
+            let by = d.flops[q].clone();
+            let next = by.d.clone();
+            for (j, f) in d.flops.iter_mut().enumerate().filter(|(_, f)| f.clock == k) {
+                let is = |falls: bool| {
+                    let (now, then) = (Box::new(Ex::Reg(q)), Box::new(next.clone()));
+                    let (low, high) = if falls { (then, now) } else { (now, then) };
+                    Ex::Two(Op::And, high, Box::new(Ex::Not(low)))
+                };
+                f.d = Ex::Mux(Box::new([is(f.falls), f.d.clone(), Ex::Reg(j)]));
+                (f.clock, f.falls) = (by.clock, by.falls);
+            }
+            "enable for a clock"
+        }
+        4 => {
+            // A copy of the clock for one register, or its inverse.
+            let inverse = r.pct(50);
+            let e = if inverse {
+                Ex::Not(Box::new(logic))
+            } else {
+                logic
+            };
+            d.clocks.push(From::Made(e));
+            let last = d.clocks.len() - 1;
+            if let Some(f) = d.flops.iter_mut().find(|f| f.clock == k) {
+                f.clock = last;
+                f.falls ^= inverse;
+            }
+            "copy"
+        }
+        5 => {
+            // A register that has the level of the clock in place of its logic.
+            d.flops.push(Flop {
+                clock: r.below(2),
+                falls: false,
+                d: logic,
+                init: false,
+                reset: false,
+            });
+            d.clocks[k] = From::Made(Ex::Reg(regs));
+            "register for logic"
+        }
+        _ => "none",
+    };
+    (d, what)
+}
+
 /// Another way to write the same design, and with some chance an error.
 fn implement(r: &mut R, gold: &Design, shape: Shape) -> (Design, &'static str) {
     let mut d = gold.clone();
@@ -266,6 +427,10 @@ fn implement(r: &mut R, gold: &Design, shape: Shape) -> (Design, &'static str) {
             let f = &mut d.flops[k];
             (f.clock, f.falls) = (d.clocks.len() - 1, !f.falls);
         }
+    }
+    if shape.made && r.pct(60) {
+        let kind = r.below(9);
+        return made_error(r, d, kind);
     }
     let k = r.below(regs);
     let what = match r.below(12) {
@@ -333,7 +498,7 @@ impl Writer {
         w.clocks = { d.clocks.iter() }
             .map(|c| match c {
                 From::Port(p) => ports[*p],
-                From::Clock(..) => w.sig(),
+                From::Clock(..) | From::Made(_) => w.sig(),
             })
             .collect();
         w
@@ -373,6 +538,11 @@ impl Writer {
 
     /// Clock `k`: a gate is a node, or a latch with the name `latch` and an `and`.
     fn clock(&mut self, k: usize, from: &From, latch: Option<&str>) {
+        if let From::Made(e) = from {
+            let args = vec![self.put(e)];
+            let (op, out) = (Op::Concat, self.clocks[k]);
+            return self.m.nodes.push(Node { op, args, out });
+        }
         let From::Clock(on, inverted, gate) = from else {
             return;
         };
@@ -429,6 +599,10 @@ fn write(d: &Design, r: &mut R, named: bool) -> Model {
         let is_gate = matches!(c, From::Clock(_, _, Some(_)));
         let latch = (is_gate && r.pct(50)).then_some(if named { own.as_str() } else { "IQ" });
         w.clock(k, c, latch);
+        if named && matches!(c, From::Made(_)) {
+            let s = w.clocks[k];
+            w.m.sigs[s.index()].name = Some(DeclName::parse(&format!("k{k}")).unwrap());
+        }
     }
     for (k, f) in d.flops.iter().enumerate() {
         w.flop(k, f);
@@ -442,11 +616,15 @@ fn write(d: &Design, r: &mut R, named: bool) -> Model {
     model(vec![w.m])
 }
 
-/// The state of a design at rest: the registers and what the latch of each clock holds, a bit each.
+/// The state of a design at rest: the registers, what the latch of each clock holds and the level that each made clock had
+/// at its last edge, a bit each.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 struct Rest {
     regs: u32,
     held: u32,
+    made: u32,
+    /// Nothing happened yet: the made clocks have no level.
+    fresh: bool,
 }
 
 /// What a moment looks like for the readers.
@@ -455,6 +633,17 @@ struct View {
     levels: u32,
     inputs: u32,
     at: Rest,
+}
+
+/// When the processes on a made clock run whose edge the registers of a moment give.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Order {
+    /// All before the other registers have their new values.
+    Old,
+    /// All after it.
+    New,
+    /// Each way that there is, for each clock on its own.
+    Any,
 }
 
 struct Sim<'a>(&'a Design);
@@ -467,12 +656,15 @@ fn set(v: &mut u32, k: usize, to: bool) {
     *v = *v & !(1 << k) | u32::from(to) << k;
 }
 
+/// The rounds of a moment at most. A design that goes on changes for ever.
+const ROUNDS: u32 = 10;
+
 impl Sim<'_> {
     fn ex(&self, e: &Ex, v: View) -> bool {
         match e {
             Ex::In(k) => has(v.inputs, *k),
             Ex::Reg(k) => has(v.at.regs, *k),
-            Ex::Clock(k) => self.net(*k, v),
+            Ex::Clock(k) => self.level(*k, v),
             Ex::Not(a) => !self.ex(a, v),
             Ex::Two(op, a, b) => {
                 let (a, b) = (self.ex(a, v), self.ex(b, v));
@@ -486,10 +678,23 @@ impl Sim<'_> {
         }
     }
 
-    /// The level of a clock net.
+    /// The level that logic reads of a clock net.
+    fn level(&self, k: usize, v: View) -> bool {
+        match &self.0.clocks[k] {
+            From::Port(p) => has(v.levels, *p),
+            From::Made(e) => self.ex(e, v),
+            From::Clock(on, inverted, gate) => {
+                let clk = self.level(*on, v) != *inverted;
+                clk && (gate.is_none() || has(v.at.held, k))
+            }
+        }
+    }
+
+    /// The level of a clock net for what it clocks: a made clock has the one of its last edge.
     fn net(&self, k: usize, v: View) -> bool {
         match &self.0.clocks[k] {
             From::Port(p) => has(v.levels, *p),
+            From::Made(_) => has(v.at.made, k),
             From::Clock(on, inverted, gate) => {
                 let clk = self.net(*on, v) != *inverted;
                 clk && (gate.is_none() || has(v.at.held, k))
@@ -509,12 +714,27 @@ impl Sim<'_> {
     fn gate_clock(&self, k: usize, v: View) -> bool {
         match &self.0.clocks[k] {
             From::Clock(on, inverted, _) => self.net(*on, v) != *inverted,
-            From::Port(_) => false,
+            From::Port(_) | From::Made(_) => false,
         }
     }
 
+    /// The levels that the logic of the made clocks gives.
+    fn made(&self, v: View) -> u32 {
+        let mut out = 0;
+        for (k, c) in self.0.clocks.iter().enumerate() {
+            if let From::Made(e) = c {
+                set(&mut out, k, self.ex(e, v));
+            }
+        }
+        out
+    }
+
+    fn has_made(&self) -> bool {
+        self.0.clocks.iter().any(|c| matches!(c, From::Made(_)))
+    }
+
     /// Lets the open latches follow and the resets act until nothing changes.
-    fn settle(&self, mut v: View) -> Rest {
+    fn follow(&self, mut v: View) -> Rest {
         for _ in 0..16 {
             let before = v.at;
             for (k, e) in self.gates() {
@@ -540,15 +760,102 @@ impl Sim<'_> {
         outs.map(|(o, k)| u32::from(self.ex(o, v)) << k).sum()
     }
 
-    /// The ports `toggles` change at one moment. A reader gets the level from after it for the ports in `late`.
-    fn edge(&self, v: View, (toggles, late): (u32, u32)) -> Rest {
+    /// The clock nets go from `before` to `now`, and all that they clock reads `read`. A latch whose clock rises stops with
+    /// the enable that its readers see at this moment, and what is behind it rises with it. Gives the state
+    /// after it: that of `now` with what the clocked registers take.
+    fn clocked(&self, before: View, mut now: View, mut read: View) -> Rest {
+        for (k, e) in self.gates() {
+            if !self.gate_clock(k, before) && self.gate_clock(k, now) {
+                let e = self.ex(e, read);
+                set(&mut now.at.held, k, e);
+                set(&mut read.at.held, k, e);
+            }
+        }
+        let mut regs = now.at.regs;
+        for (k, f) in self.0.flops.iter().enumerate() {
+            let (a, b) = (self.net(f.clock, before), self.net(f.clock, now));
+            if a != b && b != f.falls {
+                // The process looks at its reset first, so an active one keeps the register clear.
+                let is_clear = f.reset && has(now.inputs, 2);
+                set(&mut regs, k, !is_clear && self.ex(&f.d, read));
+            }
+        }
+        now.at.regs = regs;
+        now.at
+    }
+
+    /// The states after the edges of the made clocks that the state `now` gives. `old` is what the registers of the
+    /// moment before it read.
+    fn react(&self, old: Option<View>, now: View, order: Order, rounds: u32) -> Option<Vec<Rest>> {
+        if rounds == 0 {
+            return None;
+        }
+        let (mut now, mut old) = (now, old);
+        let regs = now.at.regs;
+        let before_reset = now;
+        now.at = self.follow(now);
+        if now.at.regs != regs {
+            // A reset is the cause: a process can run before the others are clear.
+            old = Some(before_reset);
+        }
+        let ready = self.made(now);
+        let changes = ready ^ now.at.made;
+        if changes == 0 {
+            return Some(vec![now.at]);
+        }
+        let with = |v: View, of: u32| {
+            let made = v.at.made ^ of;
+            let at = Rest { made, ..v.at };
+            View { at, ..v }
+        };
+        let mut out = Vec::new();
+        if let Some(read) = old.filter(|_| order != Order::New) {
+            let mut of = changes;
+            while of != 0 {
+                let at = self.clocked(now, with(now, of), read);
+                out.extend(self.react(old, View { at, ..now }, order, rounds - 1)?);
+                if order == Order::Old {
+                    return Some(out);
+                }
+                of = (of - 1) & changes;
+            }
+        }
+        let at = self.clocked(now, with(now, changes), now);
+        out.extend(self.react(Some(now), View { at, ..now }, order, rounds - 1)?);
+        Some(out)
+    }
+
+    /// The states after the inputs became those of `v`. The first time a made clock may have an edge from x: with `begins`.
+    fn inputs(&self, mut v: View, order: Order, begins: bool) -> Option<Vec<Rest>> {
+        if !v.at.fresh {
+            return self.react(None, v, order, ROUNDS);
+        }
+        v.at.fresh = false;
+        for _ in 0..4 {
+            v.at.made = self.made(v);
+            v.at = self.follow(v);
+        }
+        let mut out = Vec::new();
+        let made = self.made(v);
+        for (k, _) in { self.0.clocks.iter() }
+            .enumerate()
+            .filter(|c| matches!(c.1, From::Made(_)))
+        {
+            set(&mut v.at.made, k, has(made, k) != begins);
+        }
+        out.extend(self.react(None, v, order, ROUNDS)?);
+        Some(out)
+    }
+
+    /// The states after the ports `toggles` change at one moment. A reader gets the level from after it for the ports in
+    /// `late`.
+    fn edge(&self, v: View, (toggles, late): (u32, u32), order: Order) -> Option<Vec<Rest>> {
         let after = v.levels ^ toggles;
         let read = View {
             levels: v.levels ^ (toggles & late),
             ..v
         };
-        // A latch whose clock rises stops with the enable that its readers see at this moment. What is behind it
-        // rises with it.
+        // The latches of the gates on the ports, then the made clocks that read the levels.
         let mut now = View { levels: after, ..v };
         let mut seen = read;
         for (k, e) in self.gates() {
@@ -558,15 +865,9 @@ impl Sim<'_> {
                 set(&mut seen.at.held, k, e);
             }
         }
-        let mut regs = v.at.regs;
-        for (k, f) in self.0.flops.iter().enumerate() {
-            let (a, b) = (self.net(f.clock, v), self.net(f.clock, now));
-            if a != b && b != f.falls {
-                set(&mut regs, k, self.ex(&f.d, seen));
-            }
-        }
-        now.at.regs = regs;
-        self.settle(now)
+        now.at.made = self.made(now);
+        let at = self.clocked(v, now, seen);
+        self.react(Some(seen), View { at, ..now }, order, ROUNDS)
     }
 
     /// The states at the start: a latch that is closed holds anything.
@@ -574,24 +875,41 @@ impl Sim<'_> {
         let flops = self.0.flops.iter().zip(0..);
         let regs = flops.map(|(f, k)| u32::from(f.init) << k).sum();
         let n = self.0.clocks.len();
+        let gates = self.gates().fold(0u32, |m, (k, _)| m | 1 << k);
         (0..1 << n)
-            .map(|held| Rest { regs, held })
-            .map(|at| {
-                let gates = self.gates().fold(0u32, |m, (k, _)| m | 1 << k);
-                Rest {
-                    held: at.held & gates,
-                    ..at
-                }
+            .map(|held: u32| Rest {
+                regs,
+                held: held & gates,
+                made: 0,
+                fresh: true,
             })
             .collect()
     }
 }
 
 /// For each output whether some run of the netlist has no run of gold with the same values of it. With `same` gold
-/// reads the clocks as the netlist does, else as it likes. `None` when there are too many states.
+/// reads the clocks as the netlist does and runs the processes on made clocks in the same order, else as it likes. `None`
+/// when there are too many states, or a design that never settles.
 fn differs(gold: &Design, imp: &Design, same: bool) -> Option<Vec<bool>> {
     let (g, i) = (Sim(gold), Sim(imp));
     let all_inputs = 1u32 << INPUTS.len();
+    let one = [(Order::New, false)];
+    let four = [Order::New, Order::Old].map(|o| [false, true].map(|b| (o, b)));
+    let orders = |is_start: bool| -> Vec<(Order, bool)> {
+        if g.has_made() || i.has_made() {
+            let all = four.into_iter().flatten();
+            all.filter(|(_, b)| is_start || !b).collect()
+        } else {
+            one.to_vec()
+        }
+    };
+    let of_gold = |own: (Order, bool)| -> Vec<(Order, bool)> {
+        if same {
+            vec![own]
+        } else {
+            vec![(Order::Any, false), (Order::Any, true)]
+        }
+    };
     let mut out = Vec::new();
     for k in 0..gold.outs.len() {
         // The levels, the state of the netlist and the states of gold that agree so far.
@@ -613,36 +931,60 @@ fn differs(gold: &Design, imp: &Design, same: bool) -> Option<Vec<bool>> {
             let (levels, at, of) = place;
             for inputs in 0..all_inputs {
                 let view = |at: Rest| View { levels, inputs, at };
-                let at = i.settle(view(at));
-                let agree = |levels: u32, at: Rest, of: &mut dyn Iterator<Item = Rest>| {
+                let agree = |levels: u32, at: Rest, of: Vec<Rest>| {
                     let view = |at: Rest| View { levels, inputs, at };
                     let y = has(i.outs(view(at)), k);
-                    let of = of.filter(|s| has(g.outs(view(*s)), k) == y);
+                    let of = of.into_iter().filter(|s| has(g.outs(view(*s)), k) == y);
                     of.collect::<BTreeSet<Rest>>()
                         .into_iter()
                         .collect::<Vec<Rest>>()
                 };
-                let of = agree(levels, at, &mut of.iter().map(|s| g.settle(view(*s))));
-                if of.is_empty() {
-                    wrong = true;
-                    break 'run;
-                }
-                work.push((levels, at, of.clone()));
-                for toggles in 1..1u32 << PORTS.len() {
-                    for late in (0..1u32 << PORTS.len()).filter(|l| l & !toggles == 0) {
-                        let after = levels ^ toggles;
-                        let at = i.edge(view(at), (toggles, late));
-                        let lates = (0..1u32 << PORTS.len())
-                            .filter(|l| if same { *l == late } else { l & !toggles == 0 });
-                        let mut next = lates
-                            .flat_map(|l| of.iter().map(move |s| (l, *s)))
-                            .map(|(l, s)| g.edge(view(s), (toggles, l)));
-                        let of = agree(after, at, &mut next);
-                        if of.is_empty() {
-                            wrong = true;
-                            break 'run;
+                // The states of the netlist and those of gold after a change of the inputs.
+                let mut settled: Vec<(Rest, Vec<Rest>)> = Vec::new();
+                for own in orders(at.fresh) {
+                    let theirs = of_gold(own);
+                    let mut next = Vec::new();
+                    for s in &of {
+                        for (order, begins) in &theirs {
+                            next.extend(g.inputs(view(*s), *order, *begins)?);
                         }
-                        work.push((after, at, of));
+                    }
+                    for at in i.inputs(view(at), own.0, own.1)? {
+                        settled.push((at, agree(levels, at, next.clone())));
+                    }
+                }
+                settled.sort();
+                settled.dedup();
+                for (at, of) in settled {
+                    if of.is_empty() {
+                        wrong = true;
+                        break 'run;
+                    }
+                    work.push((levels, at, of.clone()));
+                    for toggles in 1..1u32 << PORTS.len() {
+                        for late in (0..1u32 << PORTS.len()).filter(|l| l & !toggles == 0) {
+                            let after = levels ^ toggles;
+                            let lates: Vec<u32> = (0..1u32 << PORTS.len())
+                                .filter(|l| if same { *l == late } else { l & !toggles == 0 })
+                                .collect();
+                            for own in orders(false) {
+                                let order = if same { own.0 } else { Order::Any };
+                                let mut next = Vec::new();
+                                for l in &lates {
+                                    for s in &of {
+                                        next.extend(g.edge(view(*s), (toggles, *l), order)?);
+                                    }
+                                }
+                                for at in i.edge(view(at), (toggles, late), own.0)? {
+                                    let of = agree(after, at, next.clone());
+                                    if of.is_empty() {
+                                        wrong = true;
+                                        break 'run;
+                                    }
+                                    work.push((after, at, of));
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -685,6 +1027,8 @@ struct Seen {
     hidden: u32,
     levels: u32,
     held: u32,
+    /// The cases with made clocks of the two designs that are one.
+    made: u32,
 }
 
 /// One case with the rules `rules`. An error says what the check says and the simulation does not.
@@ -736,12 +1080,18 @@ fn case(seed: u64, shape: Shape, rules: Rules, n: &mut Seen) -> Result<(), Strin
     if let Err(why) = accepted {
         return bad(0, &format!("has a certificate that is refused: {why}"));
     }
+    n.made += u32::from(step.made.iter().any(|m| m.is_paired));
+    let sp = MiterSpec {
+        clock_pairs: found.clock_pairs.clone(),
+        ..sp
+    };
     let mut m = build(&gm, &im, &sp, &rules).unwrap();
     if shape.one_reading {
         m.races.clear();
     }
     let mut shown = vec![false; same.len()];
-    for k in found.confirmed(&m).into_iter().flatten() {
+    let on_miter = found.shown_on(&m, 0);
+    for k in { found.confirmed(&m).into_iter().flatten() }.chain(on_miter) {
         if !any[k] {
             return bad(k, "is shown to differ, and gold can agree");
         }
@@ -770,6 +1120,7 @@ fn cases(shape: Shape) -> Seen {
         ("proved in all bits", n.whole[0] / 10),
         ("shown to differ", n.shown / 4),
     ] {
+        let least = if shape.made { least / 3 } else { least };
         assert!(k >= least, "too few cases {what}: {n:?}");
     }
     n
@@ -787,6 +1138,13 @@ fn is_seen(fault: Mutation, shape: Shape) -> bool {
 fn a_wrong_rule_for_the_closing_edge_is_seen() {
     let shape = PLAIN;
     assert!(is_seen(Mutation::HeldEnableOfNow, shape));
+}
+
+/// As [`a_bit_proved_with_levels_and_held_enables_has_no_difference_at_any_edge`], with clocks that logic and registers make.
+#[test]
+fn a_bit_proved_with_made_clocks_has_no_difference_at_any_edge() {
+    let n = cases(MADE);
+    assert!(n.made > 0, "{n:?}");
 }
 
 /// The same for a gated clock that logic reads. The latch of its gate follows its enable until the edge.

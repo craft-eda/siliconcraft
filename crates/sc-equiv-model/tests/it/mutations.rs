@@ -1093,7 +1093,7 @@ fn every_rule_check_is_run() {
 /// `crates/sc-equiv/tests/it/`, and the rule set of the mutation carries it there.
 #[test]
 fn every_other_mutation_has_its_test() {
-    for (of, level) in [("sc-equiv-rtl", MAPPING_LEVEL)] {
+    for (of, level) in [("sc-equiv-rtl", MAPPING_LEVEL), ("sc-equiv", PROOF_LEVEL)] {
         let dir = std::path::Path::new(crate::manifest_dir()).join(format!("../{of}/tests/it"));
         let mut sources = String::new();
         for entry in std::fs::read_dir(&dir).expect("the tests of the crate") {

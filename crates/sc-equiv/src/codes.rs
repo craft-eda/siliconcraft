@@ -87,6 +87,10 @@ pub const EQV0041: Code = Code::note("EQV0041");
 pub const EQV0042: Code = Code::note("EQV0042");
 /// The run directory holds a file of another owner under a name that the run writes.
 pub const EQV0043: Code = Code::error("EQV0043");
+/// The clocks that both designs make.
+pub const EQV0044: Code = Code::note("EQV0044");
+/// A made clock without a partner in the other design.
+pub const EQV0045: Code = Code::warning("EQV0045");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -402,6 +406,25 @@ pub const CODES: &[CodeInfo] = &[
                       file. The run deletes nothing and writes nothing. Choose another run \
                       directory, or move or remove the file. Severity: error.",
     },
+    CodeInfo {
+        code: EQV0044,
+        summary: "clocks that both designs make",
+        explanation: "Logic, a register or a cell of the design makes a clock: a divider, a choice \
+                      between clocks, an unusual gate. The message names those that both designs have. \
+                      The check compares the value of each pair in every state and gives the two clocks \
+                      the same edges. It is about settled values. A glitch of the logic of a clock is not \
+                      seen. Severity: note.",
+    },
+    CodeInfo {
+        code: EQV0045,
+        summary: "made clock of one design only",
+        explanation: "Logic, a register or a cell of one design makes a clock, and no made clock of the \
+                      other design has a name in common with it or the same value in random states. A clock \
+                      that reads the level of a clock port has no partner that reads other ones. The \
+                      registers on such a clock have edges that no register of the other design has, so \
+                      what reads them is undecided. A netlist that uses an enable in place of a \
+                      divided clock is one case. The message names the clocks. Severity: warning.",
+    },
 ];
 
 #[cfg(test)]
@@ -430,7 +453,7 @@ mod tests {
             );
             assert!(!c.explanation.contains('\u{2014}'), "{id}");
         }
-        assert_eq!(seen.len(), 36);
+        assert_eq!(seen.len(), 38);
         let expected = [
             (EQV0001, Severity::Note),
             (EQV0002, Severity::Error),
@@ -468,6 +491,8 @@ mod tests {
             (EQV0041, Severity::Note),
             (EQV0042, Severity::Note),
             (EQV0043, Severity::Error),
+            (EQV0044, Severity::Note),
+            (EQV0045, Severity::Warning),
         ];
         assert_eq!(expected.len(), CODES.len());
         for (code, sev) in expected {

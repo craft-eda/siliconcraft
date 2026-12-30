@@ -18,6 +18,7 @@ mod dont_care_cert;
 mod hier_e2e;
 mod hold_run;
 mod left_out;
+mod made_clocks;
 mod miter;
 mod mutation_run;
 mod net_run;

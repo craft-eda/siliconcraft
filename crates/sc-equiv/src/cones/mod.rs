@@ -48,6 +48,7 @@ mod fill;
 pub(crate) mod graph;
 mod guess;
 pub(crate) mod hunt;
+pub(crate) mod made;
 mod map;
 mod points;
 mod program;
@@ -65,7 +66,7 @@ use sc_api::live::Live;
 use sc_equiv_aig::Lit;
 use sc_equiv_cert::cones::file::{Certificate, Section};
 use sc_equiv_model::facts::Facts;
-use sc_equiv_model::miter::{BadKind, Cover, RegBitRef};
+use sc_equiv_model::miter::{Cover, RegBitRef};
 use sc_equiv_model::step::Step;
 use sc_equiv_search::record::Record;
 use sc_kernel::Job;
@@ -1353,8 +1354,7 @@ fn defined(
         }
         // With several clocks the phase can be longer than its number.
         let least = if step.ticks.is_empty() { 2 } else { 1 };
-        let is_early =
-            |k: &usize| step.compares[*k].kind == BadKind::CellInput && cfg.reset_steps >= least;
+        let is_early = |k: &usize| step.compares[*k].kind.is_pin() && cfg.reset_steps >= least;
         let (early, after): (Vec<usize>, Vec<usize>) = left.iter().copied().partition(is_early);
         let ask = vacuous::Asked {
             after: &after,
@@ -1614,10 +1614,14 @@ pub(crate) fn check(
         let phase = live.phase("hunt");
         let open = |p: &&Point| matches!(p.what, What::Compare(k) if !out.proved[k]);
         let list: Vec<Point> = end.points.list.iter().filter(open).copied().collect();
-        out.hunt = match hunt::search(&run, &list) {
-            Ok(h) => h,
-            Err(why) => return Err(out.stopped(why)),
-        };
+        // The step does not say when a made clock has its edges. The runs of the miter do ([`made`]).
+        out.on_miter = !step.made.is_empty();
+        if !out.on_miter {
+            out.hunt = match hunt::search(&run, &list) {
+                Ok(h) => h,
+                Err(why) => return Err(out.stopped(why)),
+            };
+        }
         out.look = report::look(&run, &end, &out);
         drop(phase);
     }
@@ -1703,6 +1707,10 @@ pub mod testing {
         pub facts_dropped: u64,
         /// The entries of the record and the names that the register map leaves out.
         pub left_out: Vec<String>,
+        /// The pairs of made clocks, for the miter.
+        pub clock_pairs: Option<Vec<sc_equiv_model::miter::ClockPair>>,
+        /// Whether some claim is not proved.
+        may_differ: bool,
     }
 
     impl Found {
@@ -1718,6 +1726,27 @@ pub mod testing {
                 bads.filter(|k| values.bad_at(*k, last)).collect()
             };
             self.trails.iter().map(of).collect()
+        }
+
+        /// For designs that make clocks the bits that runs of the miter show to be different, as a job finds them. `m` is
+        /// made with [`Found::clock_pairs`].
+        ///
+        /// # Panics
+        /// Never: nothing cancels the job.
+        #[must_use]
+        pub fn shown_on(&self, m: &sc_equiv_model::miter::Miter, reset_steps: u32) -> Vec<usize> {
+            let open = |k: &usize| !self.proved[*k] && super::made::can_show(m, *k);
+            let open: Vec<usize> = (0..self.proved.len()).filter(open).collect();
+            if !self.may_differ || open.is_empty() {
+                return Vec::new();
+            }
+            let runs = super::made::search(m, &open, (reset_steps, 1), &Job::new(None));
+            let mut out = BTreeSet::new();
+            for r in runs.unwrap_or_else(|e| panic!("{e:?}")) {
+                let sure = crate::run::is_sure(m, &r.trace, &r.bits);
+                out.extend({ r.bits.iter().zip(sure) }.filter_map(|(k, sure)| sure.then_some(*k)));
+            }
+            out.into_iter().collect()
         }
 
         /// Those of [`Found::replay`] that differ for every start of gold and every reading of a clock at its own
@@ -1816,7 +1845,13 @@ pub mod testing {
         (faults, record, facts): (&[Fault], Option<&Record>, &Facts),
     ) -> Result<Found, Vec<Diagnostic>> {
         let none = BTreeSet::new();
-        let step = one_step(gold, imp, spec, rules, &none)?;
+        let mut step = one_step(gold, imp, spec, rules, &none)?;
+        let mut spec = spec.clone();
+        if let Some(pairs) = super::made::pairs(&step, record, seed) {
+            spec.clock_pairs = Some(pairs);
+            step = one_step(gold, imp, &spec, rules, &none)?;
+        }
+        let spec = &spec;
         let cover = sc_equiv_model::miter::cover(gold, imp, spec, rules)?;
         let cover = super::cover::gold_only(cover).map_err(|d| vec![d])?;
         let cfg = Config {
@@ -1875,6 +1910,8 @@ pub mod testing {
             base: (count("base-asked"), count("base-folded")),
             table,
             left_out: out.left_out,
+            clock_pairs: spec.clock_pairs.clone(),
+            may_differ: out.on_miter,
             held: out.held,
             flops_held: super::certify::latches(&step, &out.flops_held),
             facts_held: out.facts_held,

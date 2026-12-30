@@ -129,6 +129,8 @@ pub(crate) struct Outcome {
     pub(crate) never: u64,
     /// What the search from reset found, when a claim fails.
     pub(crate) hunt: Hunt,
+    /// Whether that search is one on the miter ([`super::made::search`]), which the caller has.
+    pub(crate) on_miter: bool,
     /// The mismatch to look at first, in words.
     pub(crate) look: Option<String>,
 }

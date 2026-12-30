@@ -57,7 +57,7 @@ use crate::budget::{Budget, Meter};
 use crate::codes::{
     EQV0005, EQV0007, EQV0008, EQV0010, EQV0013, EQV0015, EQV0016, EQV0020, EQV0021, EQV0022,
     EQV0023, EQV0026, EQV0027, EQV0033, EQV0034, EQV0035, EQV0037, EQV0038, EQV0039, EQV0040,
-    EQV0041, EQV0043,
+    EQV0041, EQV0043, EQV0044, EQV0045,
 };
 use crate::cones;
 use crate::cones::cover::Shows;
@@ -584,6 +584,8 @@ struct State {
     held: sc_equiv_model::miter::Held,
     /// The clock edges of a run with several and what the reset phase needs of each, for the verdict.
     clocks: Vec<(String, u32)>,
+    /// The pairs of made clocks that the check used; `None` for those of the names.
+    clock_pairs: Option<Vec<sc_equiv_model::miter::ClockPair>>,
 }
 
 /// What the gold start checks of one search cost.
@@ -1386,7 +1388,9 @@ fn clock_edges(m: &Miter, trace: &Trace) -> String {
     let mut out = String::new();
     for step in 0..trace.steps.len() {
         let on = m.ticks.iter().filter(|t| ev.value(step, t.on));
-        let on: Vec<String> = on.map(|t| t.event.to_string()).collect();
+        let made = m.made_edges.iter().filter(|e| ev.value(step, e.1));
+        let on = on.map(|t| t.event.to_string());
+        let on: Vec<String> = on.chain(made.map(|e| e.0.clone())).collect();
         let on = if on.is_empty() {
             "none".to_owned()
         } else {
@@ -1422,7 +1426,7 @@ fn build_miters(
         start_pairs: vec![],
         constants: job.constants.to_vec(),
         ignored_outputs: job.ignored_outputs.to_vec(),
-        clock_pairs: None,
+        clock_pairs: st.clock_pairs.clone(),
     };
     let mut m = match build(gold, imp, &spec, &cx.rules) {
         Ok(m) => m,
@@ -1534,12 +1538,28 @@ fn cone_models(
     Ok((step, cover))
 }
 
+/// [`cone_models`] with the pairs of made clocks that no name gives, which go into `spec`.
+fn paired_models(
+    cx: &Ctx<'_>,
+    of: (&Model, &Model),
+    spec: &mut MiterSpec,
+    record: Option<&sc_equiv_search::record::Record>,
+) -> Result<(Step, Cover), Vec<Diagnostic>> {
+    let models = cone_models(cx, of, spec)?;
+    let Some(pairs) = cones::made::pairs(&models.0, record, cx.p.seed) else {
+        return Ok(models);
+    };
+    spec.clock_pairs = Some(pairs);
+    drop(models);
+    cone_models(cx, of, spec)
+}
+
 /// The check: the claims of one step, the base, and the search for a difference when a
 /// claim fails.
 fn run_cones(cx: &Ctx<'_>, st: &mut State, gold: Model, imp: Model) {
     let job = cx.p;
     cx.begin("cones");
-    let spec = MiterSpec {
+    let mut spec = MiterSpec {
         clock: job.clock.clone(),
         resets: job.resets.to_vec(),
         reset_steps: job.reset_steps,
@@ -1548,7 +1568,8 @@ fn run_cones(cx: &Ctx<'_>, st: &mut State, gold: Model, imp: Model) {
         ignored_outputs: job.ignored_outputs.to_vec(),
         clock_pairs: None,
     };
-    let models = cone_models(cx, (&gold, &imp), &spec);
+    let models = paired_models(cx, (&gold, &imp), &mut spec, st.record.as_ref());
+    st.clock_pairs.clone_from(&spec.clock_pairs);
     // The models are read again in the rare cases that need them: they are as large as the step.
     drop((gold, imp));
     let (step, cover) = match models {
@@ -1557,6 +1578,7 @@ fn run_cones(cx: &Ctx<'_>, st: &mut State, gold: Model, imp: Model) {
     };
     st.held = step.held.clone();
     st.diags.extend(clock_note(job.clock, &step));
+    st.diags.extend(made_note(&step));
     for (name, n) in [
         ("inputs", step.aig.num_inputs()),
         ("gold-register-bits", step.gold.len()),
@@ -1666,6 +1688,38 @@ fn clock_note(clock: &ClockSpec, step: &Step) -> Option<Diagnostic> {
     Some(Diagnostic::new(EQV0040, text))
 }
 
+/// The clocks that the designs make, and those of them that only one design has.
+fn made_note(step: &Step) -> Vec<Diagnostic> {
+    let name = |m: &sc_equiv_model::step::MadeClock| {
+        let name = m.names.first().map_or("one without a name", String::as_str);
+        match m.side {
+            Side::Gold => name.to_owned(),
+            Side::Impl => format!("{name} (implementation)"),
+        }
+    };
+    let of = |is_paired: bool| {
+        let of = step.made.iter().filter(|m| m.is_paired == is_paired);
+        let of = of.filter(|m| m.side == Side::Gold || !is_paired);
+        of.map(name).collect::<Vec<String>>()
+    };
+    let (both, one) = (of(true), of(false));
+    let mut out = Vec::new();
+    let names = |v: &[String]| first_names(v.iter().map(String::as_str));
+    if !both.is_empty() {
+        let text = format!("both designs make {} clocks: {}", both.len(), names(&both));
+        out.push(Diagnostic::new(EQV0044, text));
+    }
+    if !one.is_empty() {
+        let text = format!(
+            "{} made clocks have no clock of the other design that has the same value: {}",
+            one.len(),
+            names(&one)
+        );
+        out.push(Diagnostic::new(EQV0045, text));
+    }
+    out
+}
+
 /// Says how often each clock edge has to come in the reset phase of a run with several.
 fn reset_edges(st: &mut State, step: &Step, (needs, never): (&[u32], u64), steps: u32) {
     if needs.is_empty() {
@@ -1721,8 +1775,8 @@ fn check_stopped(cx: &Ctx<'_>, st: &mut State, guard: &Guard, stopped: cones::St
 /// Replays the runs that the search for a difference found. Without a difference the message about
 /// the mismatch to look at first.
 fn show_difference(cx: &Ctx<'_>, st: &mut State, proved: &[bool], found: Outcome) {
-    if !found.hunt.trails.is_empty() {
-        cone_difference(cx, st, proved, &found.hunt.trails);
+    if !found.hunt.trails.is_empty() || found.on_miter {
+        cone_difference(cx, st, proved, (&found.hunt.trails, found.on_miter));
     }
     let different = |b: &OutputBit| b.status == BitStatus::Different;
     if let Some(look) = found.look.filter(|_| !st.bits.iter().any(different)) {
@@ -1976,7 +2030,14 @@ fn cone_diagnostics(st: &mut State, found: &Outcome) {
 /// The miter has the x rail in the registers of gold and the rule of the unpacked aggregates, as
 /// the page of the semantics says. The step that the runs come from is stricter: it reads a stored x
 /// as one value and merges aggregates bit by bit.
-fn cone_difference(cx: &Ctx<'_>, st: &mut State, proved: &[bool], trails: &[Trail]) {
+///
+/// With `on_miter` the designs make clocks, and the runs are looked for here.
+fn cone_difference(
+    cx: &Ctx<'_>,
+    st: &mut State,
+    proved: &[bool],
+    (trails, on_miter): (&[Trail], bool),
+) {
     let (gold, imp) = match load_again(cx, &st.input_hashes, cx.rules) {
         Ok(models) => models,
         Err(d) => return refuse(st, vec![d]),
@@ -2007,19 +2068,23 @@ fn cone_difference(cx: &Ctx<'_>, st: &mut State, proved: &[bool], trails: &[Trai
     let mut evaluated = 0u64;
     // The bits that a run showed, but not for every start of gold.
     let mut excused: BTreeSet<usize> = BTreeSet::new();
-    for t in trails {
+    let mut runs: Vec<Shown<'_>> = trails.iter().map(Shown::Trail).collect();
+    if on_miter {
+        runs.extend(runs_on_miter(cx, st, &m, proved));
+    }
+    for t in &runs {
         // A run is evaluated for the bits that it was found for.
         let is_open = |k: &usize| st.bits[*k].status != BitStatus::Different;
-        if found >= DIFFERENT_BITS || !t.shows.iter().any(is_open) {
+        if found >= DIFFERENT_BITS || !t.bits().iter().any(is_open) {
             continue;
         }
         // With a difference in hand the others are worth less than the time of long runs.
-        let cost = t.steps.len() as u64 * u64::from(m.model.num_vars());
+        let cost = t.steps() as u64 * u64::from(m.model.num_vars());
         evaluated += cost;
         if found > 0 && evaluated > MORE_BITS {
             break;
         }
-        let mut trace = miter_trace(&m, t);
+        let mut trace = t.trace(&m);
         let values = sc_equiv_aig::eval(&m.model, &trace);
         // The run was found for its last step.
         let Some(last) = trace.steps.len().checked_sub(1) else {
@@ -2094,6 +2159,55 @@ const MORE_BITS: u64 = 1 << 30;
 /// the run is left.
 const FEW_BITS: usize = 4;
 const MISSES: u32 = 2;
+
+/// Looks for runs of the miter that show a difference at a bit that is not proved.
+fn runs_on_miter<'a>(cx: &Ctx<'_>, st: &mut State, m: &Miter, proved: &[bool]) -> Vec<Shown<'a>> {
+    let open = |k: &usize| !proved[*k] && cones::made::can_show(m, *k);
+    let open: Vec<usize> = (0..proved.len()).filter(open).collect();
+    let how = (cx.p.reset_steps, cx.p.seed);
+    match cones::made::search(m, &open, how, &sc_kernel::Job::new(None)) {
+        Ok(of) => {
+            let n = of.len() as u64;
+            st.counts.push(("hunt-on-miter".to_owned(), n));
+            of.into_iter().map(Shown::Run).collect()
+        }
+        Err(d) => {
+            st.diags.push(d);
+            Vec::new()
+        }
+    }
+}
+
+/// A run that may show a difference.
+enum Shown<'a> {
+    /// One of the step.
+    Trail(&'a Trail),
+    /// One of the miter.
+    Run(cones::made::Shown),
+}
+
+impl Shown<'_> {
+    fn bits(&self) -> &[usize] {
+        match self {
+            Shown::Trail(t) => &t.shows,
+            Shown::Run(r) => &r.bits,
+        }
+    }
+
+    fn steps(&self) -> usize {
+        match self {
+            Shown::Trail(t) => t.steps.len(),
+            Shown::Run(r) => r.trace.steps.len(),
+        }
+    }
+
+    fn trace(&self, m: &Miter) -> Trace {
+        match self {
+            Shown::Trail(t) => miter_trace(m, t),
+            Shown::Run(r) => r.trace.clone(),
+        }
+    }
+}
 
 /// The trace of a run of the step on the miter `m`: the inputs by name and place among those of one
 /// name, the free values of the implementation by their order, the registers by their bits. What the
