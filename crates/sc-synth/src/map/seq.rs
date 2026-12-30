@@ -1339,7 +1339,7 @@ pub fn map_seq_cuts(
 /// for many modules at once, as the module is not edited after this).
 ///
 /// This is [`map_seq_build`], [`SeqPending::price`] and [`SeqPending::finish`] in a row; a caller
-/// that maps many modules runs the middle step for all of them at once.
+/// that maps many modules runs the middle step for a window of them at once.
 ///
 /// # Errors
 /// As [`map_seq_within`].
