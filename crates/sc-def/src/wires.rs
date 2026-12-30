@@ -86,20 +86,33 @@ impl WireNames {
 #[derive(Clone, Debug, Default)]
 pub struct Wires(Body);
 
-/// The bytes of [`Wires`].
+/// The bytes of [`Wires`], and their marks.
 #[derive(Clone, Debug)]
 enum Body {
     /// The number of wires, then the wires.
-    Mem(Box<[u8]>),
+    Mem(Box<[u8]>, Box<[Mark]>),
     /// The number of wires, and the wires in the file [`SpillingWires`] wrote.
-    File(u64, Arc<sc_mmap::Mapped>),
+    File(u64, Arc<sc_mmap::Mapped>, Box<[Mark]>),
 }
 
 impl Default for Body {
     fn default() -> Self {
-        Body::Mem(Box::default())
+        Body::Mem(Box::default(), Box::default())
     }
 }
+
+/// A wire the wires can be read from, without the wires before it: its number, where its bytes
+/// start among those of the wires, and the start of the span before it, from which its spans
+/// are written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Mark {
+    wire: u64,
+    at: u64,
+    cursor: u64,
+}
+
+/// The bytes of wires from one mark to the next, about.
+const MARK_BYTES: u64 = if cfg!(test) { 40 } else { 1 << 20 };
 
 impl PartialEq for Wires {
     fn eq(&self, other: &Self) -> bool {
@@ -119,6 +132,10 @@ const RELEASE_STEP: usize = if cfg!(test) { 64 } else { 1 << 26 };
 #[derive(Debug, Default)]
 pub struct WiresBuilder {
     body: Vec<u8>,
+    /// The bytes of the wires before `body`, written out ([`SpillingWires`]).
+    written: u64,
+    /// A wire every [`MARK_BYTES`] or so after the first.
+    marks: Vec<Mark>,
     count: u64,
     /// The start of the last span.
     cursor: u64,
@@ -277,8 +294,21 @@ impl WiresBuilder {
         *last = p;
     }
 
+    /// Where the next wire starts among the bytes of the wires.
+    fn end(&self) -> u64 {
+        self.written + len64(self.body.len())
+    }
+
     /// Adds `w` after the wires before.
     pub fn push(&mut self, w: &Wire, names: &mut WireNames) {
+        let at = self.end();
+        if self.count > 0 && at - self.marks.last().map_or(0, |m| m.at) >= MARK_BYTES {
+            self.marks.push(Mark {
+                wire: self.count,
+                at,
+                cursor: self.cursor,
+            });
+        }
         self.count += 1;
         if let Some(unset) = &mut self.unset
             && matches!(w, Wire::Path { status: UNSET, .. })
@@ -415,7 +445,10 @@ impl WiresBuilder {
         head.unsigned(self.count);
         let mut bytes = head.body;
         bytes.extend_from_slice(&self.body);
-        Wires(Body::Mem(bytes.into_boxed_slice()))
+        Wires(Body::Mem(
+            bytes.into_boxed_slice(),
+            self.marks.into_boxed_slice(),
+        ))
     }
 }
 
@@ -500,6 +533,17 @@ impl SpillingWires {
                 let mut w = d.wire().ok_or_else(broken)?;
                 set_status(&mut w, status);
                 self.push(&w, names)?;
+                // The marks of `part` after its first wire keep their spans: they move with
+                // the bytes.
+                let (wire, start) = (self.b.count, self.b.end());
+                let first = len64(d.at);
+                self.b
+                    .marks
+                    .extend(part.marks.iter().filter(|m| m.wire > 0).map(|m| Mark {
+                        wire: wire + m.wire - 1,
+                        at: start + m.at - first,
+                        cursor: m.cursor,
+                    }));
                 let at = self.b.body.len();
                 let rest = part.body.get(d.at..).unwrap_or_default();
                 self.b.body.extend_from_slice(rest);
@@ -539,6 +583,7 @@ impl SpillingWires {
             None => self.out.insert(sc_mmap::Spill::new(dir)?),
         };
         out.write_all(&self.b.body)?;
+        self.b.written += len64(self.b.body.len());
         self.b.body.clear();
         Ok(())
     }
@@ -553,7 +598,11 @@ impl SpillingWires {
         };
         out.write_all(&self.b.body)?;
         let map = out.map()?;
-        Ok(Wires(Body::File(self.b.count, Arc::new(map))))
+        Ok(Wires(Body::File(
+            self.b.count,
+            Arc::new(map),
+            self.b.marks.into_boxed_slice(),
+        )))
     }
 }
 
@@ -583,12 +632,12 @@ impl Wires {
     /// The number of wires and their bytes.
     fn parts(&self) -> (u64, &[u8]) {
         match &self.0 {
-            Body::Mem(b) => {
+            Body::Mem(b, _) => {
                 let mut d = Decoder::new(b, &[]);
                 let n = d.unsigned().unwrap_or(0);
                 (n, b.get(d.at..).unwrap_or_default())
             }
-            Body::File(n, m) => (*n, m.bytes()),
+            Body::File(n, m, _) => (*n, m.bytes()),
         }
     }
 
@@ -602,7 +651,7 @@ impl Wires {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         match &self.0 {
-            Body::Mem(b) => b.is_empty(),
+            Body::Mem(b, _) => b.is_empty(),
             Body::File(..) => false,
         }
     }
@@ -611,8 +660,8 @@ impl Wires {
     #[must_use]
     pub fn bytes(&self) -> usize {
         match &self.0 {
-            Body::Mem(b) => b.len(),
-            Body::File(_, m) => m.len(),
+            Body::Mem(b, _) => b.len(),
+            Body::File(_, m, _) => m.len(),
         }
     }
 
@@ -627,15 +676,55 @@ impl Wires {
     #[must_use]
     pub fn iter<'w>(&'w self, names: &'w [Name]) -> WireIter<'w> {
         let (left, rest) = self.parts();
-        let map = match &self.0 {
-            Body::File(_, m) => Some(&**m),
-            Body::Mem(_) => None,
-        };
         WireIter {
             d: Decoder::new(rest, names),
             left,
-            map,
+            map: self.map(),
             released: 0,
+            end: rest.len(),
+        }
+    }
+
+    /// The wires in order as [`Wires::iter`] gives them, in pieces that each start at a mark of
+    /// the wires and that can be read apart: each piece of a large net is about a megabyte.
+    #[must_use]
+    pub fn pieces<'w>(&'w self, names: &'w [Name]) -> Vec<WireIter<'w>> {
+        let (count, rest) = self.parts();
+        let marks = match &self.0 {
+            Body::Mem(_, m) | Body::File(_, _, m) => &**m,
+        };
+        let start = Mark {
+            wire: 0,
+            at: 0,
+            cursor: 0,
+        };
+        let starts: Vec<Mark> = std::iter::once(start)
+            .chain(marks.iter().copied())
+            .filter(|m| m.wire < count && usize::try_from(m.at).is_ok_and(|a| a <= rest.len()))
+            .collect();
+        let mut pieces = Vec::with_capacity(starts.len());
+        for (i, m) in starts.iter().enumerate() {
+            let next = starts.get(i + 1);
+            let at = usize::try_from(m.at).unwrap_or(rest.len());
+            let end = next.map_or(rest.len(), |n| usize::try_from(n.at).unwrap_or(rest.len()));
+            let mut d = Decoder::new(rest, names);
+            (d.at, d.cursor) = (at, m.cursor);
+            pieces.push(WireIter {
+                d,
+                left: next.map_or(count, |n| n.wire) - m.wire,
+                map: self.map(),
+                released: at,
+                end,
+            });
+        }
+        pieces
+    }
+
+    /// The file of the wires, if they are in one.
+    fn map(&self) -> Option<&sc_mmap::Mapped> {
+        match &self.0 {
+            Body::File(_, m, _) => Some(m),
+            Body::Mem(..) => None,
         }
     }
 
@@ -654,6 +743,44 @@ pub struct WireIter<'w> {
     /// The file of the wires, whose pages the iteration lets go as it passes them.
     map: Option<&'w sc_mmap::Mapped>,
     released: usize,
+    /// The end of the bytes of the wires of the iteration.
+    end: usize,
+}
+
+impl<'w> WireIter<'w> {
+    /// The bytes of the wires left.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        self.end.saturating_sub(self.d.at)
+    }
+
+    /// The same wires with the names `names`, a list equal to the one before: a thread that
+    /// reads wires with its own copy of the names does not share their counts with others.
+    #[must_use]
+    pub fn with_names<'n>(self, names: &'n [Name]) -> WireIter<'n>
+    where
+        'w: 'n,
+    {
+        let WireIter {
+            d,
+            left,
+            map,
+            released,
+            end,
+        } = self;
+        WireIter {
+            d: Decoder {
+                names,
+                bytes: d.bytes,
+                at: d.at,
+                cursor: d.cursor,
+            },
+            left,
+            map,
+            released,
+            end,
+        }
+    }
 }
 
 impl Iterator for WireIter<'_> {
@@ -669,7 +796,7 @@ impl Iterator for WireIter<'_> {
             self.left = 0;
         }
         if let Some(map) = self.map {
-            let at = if self.left == 0 { map.len() } else { self.d.at };
+            let at = if self.left == 0 { self.end } else { self.d.at };
             if at - self.released >= RELEASE_STEP || (self.left == 0 && at > self.released) {
                 // Only the pages go: the bytes can be read again.
                 let _ = map.release(self.released..at);
@@ -1078,6 +1205,39 @@ mod tests {
         let (many, names, wires) = spilled(40, None).unwrap_or_else(|e| panic!("{e}"));
         assert!(!many.in_file());
         assert_eq!(many.to_vec(&names), wires);
+    }
+
+    /// The wires read a piece at a time, each piece from its mark, are those read in one go:
+    /// for wires in memory, in a file, and appended from parts.
+    #[test]
+    fn the_pieces_of_the_wires_are_the_wires() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let check = |enc: &Wires, names: &[Name], wires: &[Wire]| {
+            let pieces = enc.pieces(names);
+            assert!(pieces.len() > 3, "{} pieces", pieces.len());
+            let read: Vec<Wire> = pieces.into_iter().flatten().collect();
+            assert_eq!(read, wires);
+        };
+        for dir in [None, Some(dir.path())] {
+            let (enc, names, wires) = spilled(40, dir).unwrap_or_else(|e| panic!("{e}"));
+            check(&enc, &names, &wires);
+        }
+        // Parts of the wires, each numbered on its own from the names before it.
+        let wires: Vec<Wire> = (0..30).flat_map(|_| sample()).collect();
+        let mut names = WireNames::default();
+        let mut s = SpillingWires::new(Some(dir.path()));
+        for part in wires.chunks(7) {
+            let mut own = names.clone();
+            let mut b = WiresBuilder::new();
+            for w in part {
+                b.push(w, &mut own);
+            }
+            s.append(&b, own.list(), &mut names, UNSET)
+                .unwrap_or_else(|e| panic!("{e}"));
+        }
+        let enc = s.finish().unwrap_or_else(|e| panic!("{e}"));
+        assert!(enc.in_file());
+        check(&enc, &names.into_list(), &wires);
     }
 
     #[test]
