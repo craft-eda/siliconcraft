@@ -1318,16 +1318,29 @@ fn mode_sections(d: &Design) -> Result<Vec<RawSection<'static>>, CheckpointError
         .collect())
 }
 
-/// The `para.record` section: none for a design that stores no RC network.
-fn parasitics_sections(d: &Design) -> Result<Vec<RawSection<'static>>, CheckpointError> {
+/// The `para.record` section: none for a design that stores no RC network. Its chunks are
+/// encoded as the writer asks for them ([`crate::parasitics::Encoder`]).
+fn parasitics_sections(d: &Design) -> Result<Vec<RawSection<'_>>, CheckpointError> {
     if d.parasitics.is_empty() {
         return Ok(Vec::new());
     }
-    let bytes =
-        crate::parasitics::to_bytes(&d.parasitics).map_err(|e| CheckpointError::Malformed {
-            what: format!("RC networks do not encode: {e}"),
-        })?;
-    Ok(vec![owned("para.record", ElemKind::U8, bytes)])
+    let bad = |e: postcard::Error| CheckpointError::Malformed {
+        what: format!("RC networks do not encode: {e}"),
+    };
+    let enc = crate::parasitics::Encoder::new(&d.parasitics).map_err(bad)?;
+    let per = CHUNK as u64;
+    Ok(vec![RawSection {
+        stored: None,
+        name: "para.record",
+        kind: ElemKind::U8,
+        rows: enc.len(),
+        // An encoding error cannot happen for these types; an empty chunk fails the write
+        // with the wrong length.
+        chunk: Box::new(move |i| {
+            let lo = (i as u64).saturating_mul(per);
+            enc.bytes(lo..lo.saturating_add(per)).unwrap_or_default()
+        }),
+    }])
 }
 
 /// The `scenario.*` sections: none for a design that declares no scenario. The names must be
