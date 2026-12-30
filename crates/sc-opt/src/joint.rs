@@ -9,12 +9,12 @@
 //!
 //! 1. The zone: the vertices on a path to an endpoint within `opt.sizing.joint_zone_pct`
 //!    percent of the shortest clock period of the worst slack, found by a walk back from those
-//!    endpoints over the arcs whose source has a slack in the zone ([`zone`]).
+//!    endpoints over the arcs whose source has a slack in the zone (`zone`).
 //! 2. The multipliers: one for each timing arc of the zone and each edge. A net arc has the
 //!    multiplier of its sink pin, a cell arc that of its input pin and output edge. An endpoint
-//!    takes its last multiplier times `(1 - (slack - worst) / T) ^ K` ([`factor`]; `T` is the
+//!    takes its last multiplier times `(1 - (slack - worst) / T) ^ K` (`factor`; `T` is the
 //!    shortest clock period less the worst slack, `K` the exponent of the iteration,
-//!    [`sharpness_at`]), and the
+//!    `sharpness_at`), and the
 //!    endpoints are scaled to the sum 1. From the last level to the first, the sum over the
 //!    sinks of the net of an output pin is shared among the arcs into that pin in proportion
 //!    to their last multipliers times the same factor of the slack of the arc, so the sum
@@ -31,7 +31,7 @@
 //!    timer at the slews the timer has ([`sc_timing::stage::StageCalc::with_inputs`]) with the
 //!    cells the sweep has chosen so far. A member must hold the design-rule trial of the area
 //!    recovery and the capacitance limit of the nets in front
-//!    ([`crate::recover::rules_hold`], [`crate::size::front_holds`]).
+//!    (`crate::recover::rules_hold`, `crate::size::front_holds`).
 //! 4. One transaction, one timer sync, and the figures: the state is the best one when its
 //!    worst slack, then its total negative slack, is higher than that of the best state so
 //!    far, the design has no more design-rule violations than at the start and no hold
