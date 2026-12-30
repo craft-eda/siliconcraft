@@ -13,7 +13,8 @@
 //! 2. The multipliers: one for each timing arc of the zone and each edge. A net arc has the
 //!    multiplier of its sink pin, a cell arc that of its input pin and output edge. An endpoint
 //!    takes its last multiplier times `(1 - (slack - worst) / T) ^ K` ([`factor`]; `T` is the
-//!    delay of the worst path, `K` the exponent of the iteration, [`sharpness_at`]), and the
+//!    shortest clock period less the worst slack, `K` the exponent of the iteration,
+//!    [`sharpness_at`]), and the
 //!    endpoints are scaled to the sum 1. From the last level to the first, the sum over the
 //!    sinks of the net of an output pin is shared among the arcs into that pin in proportion
 //!    to their last multipliers times the same factor of the slack of the arc, so the sum
@@ -44,7 +45,9 @@
 //! read the multipliers and the cells of the levels before them only, so the result is the
 //! same at any thread count. Serial: the merge of each level and the one commit and sync of an
 //! iteration. Memory: the vertices and cells of the zone, and per thread the stages of the
-//! nets of one cell; nothing is sized by the design.
+//! nets of one cell; no array is sized by the design. An iteration reads the design twice:
+//! the marks of `set_dont_touch` over the instances and the count of the design-rule
+//! violations of `size::all_rules`.
 
 use std::collections::BTreeMap;
 
@@ -570,8 +573,9 @@ fn metrics(cx: &mut Cx<'_>, out: &JointOut) {
 }
 
 /// The factor of the multiplier update for the slack `slack` against the worst slack `worst`
-/// and the delay `t` of the worst path: `(1 - (slack - worst) / t) ^ k`, 1 at the worst slack
-/// and 0 for a slack a path delay above it or for no slack.
+/// and the scale `t` (the shortest clock period less the worst slack):
+/// `(1 - (slack - worst) / t) ^ k`, 1 at the worst slack and 0 for a slack `t` above it or for
+/// no slack.
 fn factor(slack: f64, worst: f64, t: f64, k: f64) -> f64 {
     if !slack.is_finite() || t <= 0.0 {
         return 0.0;
@@ -1083,8 +1087,8 @@ fn sweep(
     }))
 }
 
-/// The slack scale of the multiplier update: the worst slack, the delay of the worst path and
-/// the exponent.
+/// The slack scale of the multiplier update: the worst slack, the shortest clock period less
+/// the worst slack, and the exponent.
 #[derive(Clone, Copy, Debug)]
 struct Update {
     worst: f64,

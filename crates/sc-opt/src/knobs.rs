@@ -364,8 +364,8 @@ sc_api::knobs! {
         /// after the last of its phases `setup` and `restructure`: the cells of the critical
         /// zone are sized together by Lagrangian relaxation, many in an iteration, and the
         /// best state the placed timer saw is kept. When the pass changed a cell the band
-        /// sizing and the setup search run once more, and a round that then ends below its
-        /// start is taken back. A step that places its cells does not run it (`OPT0296`).
+        /// sizing (with `opt.sizing.band`) and the setup search run once more, and a round
+        /// that then ends below its start is taken back. A step that places its cells does not run it (`OPT0296`).
         joint: bool = false, any, proposed, experimental, semantic;
         /// The most iterations of `size_joint`: a cost cap, not a target. The iterations end
         /// earlier when the best state has not changed for twelve of them.
@@ -376,12 +376,13 @@ sc_api::knobs! {
         /// sizes no cell.
         joint_zone_pct: f64 = 10.0, range(0.0, 100.0), proposed, experimental, semantic;
         /// The weight of the area in the cost of a member in `size_joint`: the share of the
-        /// delay of the worst path that the whole area of the cells of the zone counts as.
+        /// shortest clock period less the worst slack that the whole area of the cells of the
+        /// zone counts as.
         /// 0 sizes for delay alone.
         joint_area_weight: f64 = 0.1, range(0.0, 1000.0), proposed, experimental, semantic;
         /// The exponent of the multiplier update of `size_joint`: the multiplier of a timing
-        /// arc is multiplied by one minus its slack above the worst slack over the delay of
-        /// the worst path, to this power, in the first iteration; the power falls by a fifth
+        /// arc is multiplied by one minus its slack above the worst slack over the shortest
+        /// clock period less the worst slack, to this power, in the first iteration; the power falls by a fifth
         /// with each iteration, not below 8. A higher value puts the weight on the arcs next
         /// to the worst slack.
         joint_sharpness: f64 = 256.0, range(0.0, 100_000.0), proposed, experimental, semantic;
