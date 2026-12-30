@@ -1,8 +1,9 @@
 //! Why this file is Rust: the tests here are about the rebuild function (`sc_synth::datapath::rebuild`
 //! and `adder_sites`), not the results of the pass; they read the gates, the roles and the
 //! counts of the Bit IR (the boundary reasons, the roles that follow the new outputs, the gate and
-//! kill counts, the self-check on and off) and inject a wrong site, which no IR text can
-//! express; every architecture of the catalogue as a replacement is checked here against the
+//! kill counts, the self-check on and off), inject a wrong site, and make a region that an
+//! earlier step simplified for its operands, which no Word IR text can express (the lowering
+//! makes whole adders); every architecture of the catalogue as a replacement is checked here against the
 //! sweep of `sc-check`. The results of the pass are cases: `sc-cmd-synth` `tests/passes/datapath/`
 //! (several regions in one batch, two adders in series, a tight and a loose period).
 #![allow(
@@ -20,8 +21,8 @@ use sc_core::id::DpRegionId;
 use sc_db::{Db, DpRegionTable, Role};
 use sc_kernel::Job;
 use sc_sat::{BatSolver, Budget};
-use sc_synth::codes::{SYN0435, SYN1401, SYN1413};
-use sc_synth::datapath::{Pick, Skip, adder_sites, rebuild};
+use sc_synth::codes::{SYN0435, SYN1401, SYN1413, SYN1414};
+use sc_synth::datapath::{Pick, RebuildFaults, Skip, adder_sites, rebuild, rebuild_with};
 use sc_synth::prefix::{AdderArch, PrefixGraph};
 use sc_synth::{LowerOpts, lower};
 use sc_word::{OpId, OpKind, OpSpec, ValueId, WModuleId, WordIr};
@@ -353,6 +354,172 @@ fn a_site_whose_outputs_are_assigned_to_the_wrong_bits_is_refused_by_the_check()
     )
     .unwrap_err();
     assert_eq!(e.code(), SYN1401);
+}
+
+/// A two-bit adder region whose carry into bit 1 was removed, as a step that knows the operands
+/// does: the operand bits 0 are the literals that `low` makes from the inputs `p`, `q` and `t`.
+/// The region is `a + b` only when these two are never both 1.
+fn without_carry(low: impl Fn(&mut BitIr, BModuleId, [Lit; 3]) -> (Lit, Lit)) -> BitIr {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let mut bit = |n: &str| ir.add_input(m, n, 0).unwrap();
+    let ins = [bit("p"), bit("q"), bit("t")];
+    let (a1, b1) = (bit("a1"), bit("b1"));
+    let (a0, b0) = low(&mut ir, m, ins);
+    let r = DpRegionId::new(0);
+    let s0 = ir.xor(m, a0, b0, Some(r)).unwrap();
+    let s1 = ir.xor(m, a1, b1, Some(r)).unwrap();
+    ir.add_output(m, "y", 0, s0).unwrap();
+    ir.add_output(m, "y", 1, s1).unwrap();
+    let roles = vec![
+        (Role::A(0), a0),
+        (Role::A(1), a1),
+        (Role::B(0), b0),
+        (Role::B(1), b1),
+        (Role::Cin, Lit::FALSE),
+        (Role::Sum(0), s0),
+        (Role::Sum(1), s1),
+    ];
+    ir.set_arith_ports(m, r, roles);
+    assert_eq!(sc_bit::verify(&ir, &regions(1)).diags.len(), 0);
+    ir
+}
+
+/// `a0 = p & q` and `b0 = p & !q`: never both 1.
+fn exclusive(ir: &mut BitIr, m: BModuleId, [p, q, _]: [Lit; 3]) -> (Lit, Lit) {
+    let a = ir.and(m, p, q, None).unwrap();
+    (a, ir.and(m, p, q.not(), None).unwrap())
+}
+
+const SERIAL: [Pick; 1] = [Pick {
+    site: 0,
+    arch: AdderArch::Ripple,
+    graph: None,
+}];
+
+#[test]
+fn a_region_simplified_for_operand_values_that_never_occur_passes_the_check() {
+    let bit = without_carry(exclusive);
+    let (sites, _) = adder_sites(&bit, &is_add);
+    let mut ir = bit.clone();
+    let r = rebuild(&mut ir, &sites, &SERIAL, 1, true).unwrap();
+    assert_eq!(r.open, vec![]);
+    assert!(r.open_warning(&sites).is_none());
+    // The rebuilt adder has the carry gate again, and the module is the same function.
+    assert!(r.made > r.killed, "{r:?}");
+    assert!(same(&bit, &ir));
+}
+
+#[test]
+fn a_check_that_reads_the_operands_as_free_inputs_refuses_such_a_region() {
+    let bit = without_carry(exclusive);
+    let (sites, _) = adder_sites(&bit, &is_add);
+    let blind = RebuildFaults {
+        blind_check: true,
+        ..RebuildFaults::default()
+    };
+    let (opts, job) = (effort(1000), Job::default());
+    let e = rebuild_with(
+        &mut bit.clone(),
+        &sites,
+        &SERIAL,
+        1,
+        Some((&opts, &job)),
+        blind,
+    )
+    .unwrap_err();
+    assert_eq!(e.code(), SYN1401);
+}
+
+#[test]
+fn a_region_that_differs_for_an_operand_value_that_occurs_is_refused() {
+    // `a0 = p & q` and `b0 = p & t` are both 1 for `p = q = t = 1`.
+    let bit = without_carry(|ir, m, [p, q, t]| {
+        let a = ir.and(m, p, q, None).unwrap();
+        (a, ir.and(m, p, t, None).unwrap())
+    });
+    let (sites, _) = adder_sites(&bit, &is_add);
+    let e = rebuild(&mut bit.clone(), &sites, &SERIAL, 1, true).unwrap_err();
+    assert_eq!(e.code(), SYN1401);
+    assert_eq!(
+        e.message,
+        "the adder ripple of region 0 differs from the region it replaces at output 1"
+    );
+}
+
+#[test]
+fn the_error_names_the_output_that_differs_among_many_that_need_the_operands() {
+    // Fifteen bits without any carry. The operand bits are never both 1 except at bit 12, so
+    // every output from 1 up differs on free operands and 13 is the first that really does.
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let r = DpRegionId::new(0);
+    let mut roles = vec![(Role::Cin, Lit::FALSE)];
+    for i in 0..15 {
+        let [p, q, t] = ["p", "q", "t"].map(|n| ir.add_input(m, n, i).unwrap());
+        let a = ir.and(m, p, q, None).unwrap();
+        let other = if i == 12 { t } else { q.not() };
+        let b = ir.and(m, p, other, None).unwrap();
+        let s = ir.xor(m, a, b, Some(r)).unwrap();
+        ir.add_output(m, "y", i, s).unwrap();
+        roles.extend([(Role::A(i), a), (Role::B(i), b), (Role::Sum(i), s)]);
+    }
+    ir.set_arith_ports(m, r, roles);
+    let (sites, _) = adder_sites(&ir, &is_add);
+    let e = rebuild(&mut ir, &sites, &SERIAL, 1, true).unwrap_err();
+    assert_eq!(e.code(), SYN1401);
+    assert_eq!(
+        e.message,
+        "the adder ripple of region 0 differs from the region it replaces at output 13"
+    );
+}
+
+/// The effort of a check of `conflicts` conflicts for each solver call, with the solver as the
+/// only method.
+fn effort(conflicts: u64) -> CheckOpts {
+    CheckOpts {
+        sim_words: 4,
+        budget: Budget::conflicts(conflicts),
+        escalation: 0,
+        members: 1,
+        local: false,
+        seed: 1,
+    }
+}
+
+#[test]
+fn a_region_that_the_solver_does_not_decide_stays_with_a_warning() {
+    // `a0` needs `p != q` and `q != t`, `b0` needs `p != t`: never both 1, which takes a
+    // decision of the solver to see.
+    let bit = without_carry(|ir, m, [p, q, t]| {
+        let x = ir.xor(m, p, q, None).unwrap();
+        let y = ir.xor(m, q, t, None).unwrap();
+        (
+            ir.and(m, x, y, None).unwrap(),
+            ir.xor(m, p, t, None).unwrap(),
+        )
+    });
+    let (sites, _) = adder_sites(&bit, &is_add);
+    let job = Job::default();
+    let run = |conflicts| {
+        let mut ir = bit.clone();
+        let opts = effort(conflicts);
+        let none = RebuildFaults::default();
+        let r = rebuild_with(&mut ir, &sites, &SERIAL, 1, Some((&opts, &job)), none).unwrap();
+        assert!(same(&bit, &ir));
+        r
+    };
+    let r = run(0);
+    assert_eq!(r.open, vec![(0, 1)]);
+    let d = r.open_warning(&sites).unwrap();
+    assert_eq!(d.code(), SYN1414);
+    assert!(
+        d.message.starts_with("1 outputs of rebuilt adder regions")
+            && d.message.ends_with("the first is output 1 of region 0"),
+        "{}",
+        d.message
+    );
+    assert_eq!(run(1000).open, vec![]);
 }
 
 #[test]

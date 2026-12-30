@@ -411,6 +411,8 @@ pub const SYN1411: Code = Code::error("SYN1411");
 pub const SYN1412: Code = Code::error("SYN1412");
 /// An adder was to be built as the architecture `profile` without its graph.
 pub const SYN1413: Code = Code::error("SYN1413");
+/// The check of a rebuilt adder region was not decided.
+pub const SYN1414: Code = Code::warning("SYN1414");
 
 // `SYN1001` (the design has no Bit IR to inline) is retired and never reused: the stage `lower`
 // makes the Bit IR it inlines.
@@ -1574,7 +1576,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1401,
         summary: "a rebuilt adder region differs from the region it replaces",
-        explanation: "The stage `datapath` builds the chosen architecture of an adder region into the Bit IR and compares it with the region it replaces: the sum and carry-out literals of both are simulated on patterns over the operand role nodes (all zeros, all ones, full propagate with and without the carry-in, a carry generated or killed at each bit, and random patterns). A difference is a fault of the builder or of the splice. The message names the architecture, the region and the first output that differs. The design is as it was. Severity: error.",
+        explanation: "The stage `datapath` builds the chosen architecture of an adder region into the Bit IR and compares it with the region it replaces: the sum and carry-out literals of both are simulated on patterns over the operand role nodes (all zeros, all ones, full propagate with and without the carry-in, a carry generated or killed at each bit, and random patterns). An output that differs there is compared again with the logic that drives the operands, down to the inputs and registers of the module, because the region may have been simplified for operand values that never occur; the error is a difference that this comparison proves and replays. It is a fault of the builder or of the splice. The message names the architecture, the region and the first output that differs. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1402,
@@ -1635,6 +1637,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1413,
         summary: "the architecture `profile` without its graph",
         explanation: "The architecture `profile` of an adder is a prefix graph built for the arrival times of its operands, which the width alone does not give. An adder was to be built as `profile` and no graph came with it. This is a fault of the caller, not of the design: nothing is built in its place. Report it with the design and the step knobs. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1414,
+        summary: "the check of a rebuilt adder region was not decided",
+        explanation: "The stage `datapath` compares each rebuilt adder region with the region it replaces (`SYN1401`). The two differ for some value of the operands, and the solver did not decide within `sat.inproc_conflicts` whether the logic that drives the operands can give such a value. The result stays, and `synth.check` compares the netlist with the design. The message gives the number of outputs that are not decided and the first one. The limit is a count of conflicts, never time. Severity: warning.",
     },
     CodeInfo {
         code: SYN1002,

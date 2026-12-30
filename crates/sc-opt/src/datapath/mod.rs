@@ -10,7 +10,8 @@
 //! commits (the Bit IR, the architecture codes) it reads from the pass.
 //!
 //! The check is exempt: [`sc_synth::datapath::rebuild`] compares each new adder with the region
-//! it replaces by simulation when `run.self_check` is on, and the runner verifies the Bit IR.
+//! it replaces by simulation and, where that differs, by proof when `run.self_check` is on, and
+//! the runner verifies the Bit IR.
 //!
 //! Parallel: the candidates of all regions are one list of tasks by cost (`try_map_costed`);
 //! the trial map and the timer build are parallel as they are in the stage `map`; the reads of the
@@ -32,12 +33,13 @@ use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs;
 use sc_bit::{BIT, BitIr, Lit};
-use sc_check::CheckKnobs;
+use sc_check::{CheckKnobs, CheckOpts};
 use sc_core::id::DpRegionId;
 use sc_core::names::NameLookup as _;
 use sc_db::{ArithKind, Db};
 use sc_kernel::{Env, TaskKey, fail_in};
 use sc_pass::{CheckKind, IrKind, NoCheck, Pass, PassMeta, run_pass};
+use sc_sat::SatKnobs;
 use sc_synth::adders::pick;
 use sc_synth::codes::{
     SYN1402, SYN1403, SYN1404, SYN1406, SYN1407, SYN1408, SYN1409, SYN1410, SYN1411, SYN1412,
@@ -90,6 +92,10 @@ pub struct DatapathOut {
     pub gates_made: u64,
     /// The gates of the old adders that were removed.
     pub gates_killed: u64,
+    /// The outputs of rebuilt regions that the self-check did not decide (`SYN1414`; the metric
+    /// `synth.datapath.check_open`).
+    #[serde(skip)]
+    pub check_open: u64,
     /// The trial maps made: 1 (the estimate), 0 without a site.
     pub trials: u64,
     /// The regions that took a candidate built for the arrival profile of their operands into
@@ -873,7 +879,7 @@ impl<'a> Datapath<'a> {
     ])
     .with_codes(&[
         "SYN0001", "SYN1401", "SYN1402", "SYN1403", "SYN1404", "SYN1405", "SYN1406", "SYN1407",
-        "SYN1408", "SYN1409", "SYN1410", "SYN1411", "SYN1412", "SYN1413", "APP1450", "OPT0154",
+        "SYN1408", "SYN1409", "SYN1410", "SYN1411", "SYN1412", "SYN1413", "SYN1414", "APP1450", "OPT0154",
         "OPT0155", "OPT0235", "OPT0236", "OPT0237", "OPT0289", "OPT0290", "TIM0828",
     ])
     .with_phases(&["estimate", "rank", "profile", "judge", "rebuild"])
@@ -883,7 +889,7 @@ impl<'a> Datapath<'a> {
         &[Fact::Netlist],
     )
     .with_check(CheckKind::Exempt {
-        reason: "the rebuild compares each new adder with the region it replaces by simulation, and the runner verifies the Bit IR",
+        reason: "the rebuild compares each new adder with the region it replaces by simulation and proof, and the runner verifies the Bit IR",
     });
 }
 
@@ -928,7 +934,8 @@ impl Datapath<'_> {
         };
         let map = MapKnobs::from_values(&env.knobs)?;
         SynthKnobs::from_values(&env.knobs)?;
-        CheckKnobs::from_values(&env.knobs)?;
+        let check = CheckKnobs::from_values(&env.knobs)?;
+        let sat = SatKnobs::from_values(&env.knobs)?;
         let dont_use = match DontUse::from_knobs(&env.knobs) {
             Ok(d) => d,
             Err(diags) => return Err(fail_in(env, diags, "reading synth.dont_use")),
@@ -1368,7 +1375,17 @@ impl Datapath<'_> {
                 kill_lent: faults.shared_killed,
                 blind_check: faults.shared_check_blind,
             };
-            rebuilt = rebuild_with(&mut ir, &sites, &picks, seed, self_check, rf)?;
+            // The budget of one call per question: an output it leaves open is a warning.
+            let effort = CheckOpts {
+                escalation: 0,
+                ..sc_synth::check_opts(env, &check, &sat)
+            };
+            let effort = self_check.then_some((&effort, &env.job));
+            rebuilt = rebuild_with(&mut ir, &sites, &picks, seed, effort, rf)?;
+            out.check_open = rebuilt.open.len() as u64;
+            if let Some(d) = rebuilt.open_warning(&sites) {
+                env.emit(d);
+            }
             result = Some(ir);
         }
         out.chosen = picks.len() as u64;

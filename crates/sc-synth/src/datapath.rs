@@ -7,7 +7,8 @@
 //! nothing; a region that fails it is left as lowered and counted by reason). [`rebuild`] builds
 //! the chosen architecture of a set of sites in one batch: the new adders are built in the same
 //! module with the region tag, each is checked against the adder it replaces (simulation on the
-//! operand roles as shared free inputs), then one `UseIndex` of the old output nodes, one
+//! operand roles as shared free inputs; a difference is settled over the logic that drives the
+//! operands, see [`check_with_operands`]), then one `UseIndex` of the old output nodes, one
 //! `replace_uses_many_indexed` for the readers of all of them and one `kill_nodes` of all old
 //! gates replace the regions, and the role literals follow their replacements.
 //!
@@ -16,20 +17,25 @@
 //! design (serial scans, linear in the design and run once, never per region); the build and the
 //! splice follow the rebuilt gates and their readers (one scan of the design for the index, in
 //! parts that run in parallel); the simulation check is parallel by region, each cone sized by
-//! its region. Nothing loops over regions times design nodes. The serial parts are the builds
+//! its region. Only a region that differs there costs the fan-in cone of its operands and a
+//! proof within the conflict budget; peak memory is the threads times the largest such cone. Nothing loops over regions times design nodes. The serial parts are the builds
 //! into the shared Bit IR (edit-sized: the new gates) and the three batched edits.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind, UseIndex};
-use sc_check::{ConeSim, keyed};
+use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind, UseIndex, name_key};
+use sc_check::{
+    CheckKnobs, CheckOpts, ConeSim, CutPoint, OutStatus, check_comb, comb_cut, keyed, pair,
+};
 use sc_core::id::DpRegionId;
 use sc_db::Role;
+use sc_kernel::Job;
+use sc_sat::{BatSolver, Budget, SatKnobs};
 
 use crate::adders::{BitSink, build_adder_as, live_positions};
-use crate::codes::{SYN1401, SYN1405};
+use crate::codes::{SYN1401, SYN1405, SYN1414};
 use crate::prefix::{AdderArch, PrefixGraph};
 
 /// One adder region with an intact boundary, as the selection reads it.
@@ -610,12 +616,32 @@ pub struct Pick {
 }
 
 /// What a rebuild did.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Rebuilt {
     /// The gates the new adders hold.
     pub made: u64,
     /// The gates of the old adders that were removed (not the new gates that nothing reads).
     pub killed: u64,
+    /// The outputs that the check did not settle, as (index of the site, index of the output),
+    /// in the order of the picks: they differ for some value of the operands, and the proof over
+    /// the logic of the operands used its budget.
+    pub open: Vec<(usize, usize)>,
+}
+
+impl Rebuilt {
+    /// The warning of the outputs left open ([`Rebuilt::open`]); `None` when there is none.
+    #[must_use]
+    pub fn open_warning(&self, sites: &[AdderSite]) -> Option<Diagnostic> {
+        let &(site, out) = self.open.first()?;
+        Some(Diagnostic::new(
+            SYN1414,
+            format!(
+                "{} outputs of rebuilt adder regions were not proved equal to those of the regions they replace (the solver did not decide within `sat.inproc_conflicts`), the first is output {out} of region {}",
+                self.open.len(),
+                sites[site].region.raw()
+            ),
+        ))
+    }
 }
 
 /// The cone of the region before and after, copied into a scratch Bit IR whose inputs are the
@@ -842,8 +868,8 @@ fn check_patterns(
 }
 
 /// The simulation check of one region: the new output literals equal the old ones on the
-/// patterns of [`check_patterns`], over a scratch copy of the two cones. `Err` names the first
-/// output that differs.
+/// patterns of [`check_patterns`], over a scratch copy of the two cones. Gives the outputs that
+/// differ, ascending.
 fn check_region(
     ir: &BitIr,
     site: &AdderSite,
@@ -851,37 +877,143 @@ fn check_region(
     made: &HashSet<u32>,
     seed: u64,
     blind: bool,
-) -> Result<Result<(), usize>, Diagnostic> {
+) -> Result<Vec<usize>, Diagnostic> {
     let sc = scratch(ir, site, new, made, blind)?;
     let lits: Vec<Lit> = sc.old.iter().chain(&sc.new).copied().collect();
     let sim = ConeSim::new(&sc.ir, sc.m, &lits)?;
     let pats = check_patterns(site, &sc, sim.leaves(), seed);
     let vals = sim.run(&pats)?;
-    for k in 0..sc.old.len() {
-        for w in 0..pats.words() {
-            if vals.word(sc.old[k], w) != vals.word(sc.new[k], w) {
-                return Ok(Err(k));
+    Ok((0..sc.old.len())
+        .filter(|&k| (0..pats.words()).any(|w| vals.word(sc.old[k], w) != vals.word(sc.new[k], w)))
+        .collect())
+}
+
+/// What the check of a rebuilt region says about the outputs that differ with free operands.
+#[derive(Debug, PartialEq, Eq)]
+enum Settled {
+    /// This output differs for some value of the inputs of the operand logic.
+    Differs(usize),
+    /// These outputs are not decided within the budget; the others are equal.
+    Open(Vec<usize>),
+}
+
+/// Compares the outputs `outs` of a region again, with the logic that drives its operands: the
+/// old and the new cone down to the inputs, the registers and the cell and instance outputs of
+/// the module. An earlier step may have simplified the gates of the region for operand values
+/// that never occur (the two rows of a counter tree are not independent), so the old adder is
+/// then the sum only for the values that do occur, and a difference with free operands is no
+/// difference of the design. The proof is [`check_comb`], which replays each counterexample.
+fn check_with_operands(
+    ir: &BitIr,
+    site: &AdderSite,
+    new: &[Lit],
+    outs: &[usize],
+    effort: &CheckOpts,
+    job: &Job,
+) -> Result<Settled, Diagnostic> {
+    let old: Vec<Lit> = outs.iter().map(|&k| site.outs[k]).collect();
+    let new: Vec<Lit> = outs.iter().map(|&k| new[k]).collect();
+    // The gates and the leaves of the union of both cones: both circuits get the same inputs.
+    let mut inside: HashSet<u32> = HashSet::new();
+    let mut leaves: BTreeSet<u32> = BTreeSet::new();
+    let mut stack: Vec<NodeId> = old.iter().chain(&new).map(|l| l.node()).collect();
+    while let Some(n) = stack.pop() {
+        match ir.node_kind(n) {
+            NodeKind::Const0 => {}
+            NodeKind::And | NodeKind::Xor => {
+                if inside.insert(n.raw()) {
+                    stack.extend(ir.fanins(n).iter().map(|f| f.node()));
+                }
+            }
+            _ => {
+                leaves.insert(n.raw());
             }
         }
     }
-    Ok(Ok(()))
+    let circuit = |lits: &[Lit]| -> Result<(BitIr, BModuleId), Diagnostic> {
+        let mut s = BitIr::new();
+        let m = s.add_module("cone");
+        let mut memo = BTreeMap::new();
+        let mut inputs = BTreeMap::new();
+        for (k, &n) in (0u32..).zip(&leaves) {
+            memo.insert(n, s.add_input(m, "x", k)?);
+        }
+        for (k, &l) in (0u32..).zip(lits) {
+            let l = copy_cone(ir, &mut s, m, &inside, &mut memo, &mut inputs, l)?;
+            s.add_output(m, "y", k, l)?;
+        }
+        Ok((s, m))
+    };
+    let ((a, ma), (b, mb)) = (circuit(&old)?, circuit(&new)?);
+    let pairs = pair(
+        &comb_cut(&a, ma),
+        &comb_cut(&b, mb),
+        &name_key(&a, ma),
+        &name_key(&b, mb),
+    )?;
+    let report = check_comb(
+        (&a, ma),
+        (&b, mb),
+        &pairs,
+        effort,
+        &mut BatSolver::new(),
+        job,
+    )?;
+    let mut open = Vec::new();
+    let mut differs = Vec::new();
+    for (point, status) in &report.outputs {
+        // The outputs come in the order of their keys; the port bit is the place in `outs`.
+        let CutPoint::Port { bit, .. } = *point else {
+            continue;
+        };
+        match status {
+            OutStatus::Equal => {}
+            OutStatus::Differs(_) => differs.push(outs[bit as usize]),
+            OutStatus::Undecided => open.push(outs[bit as usize]),
+        }
+    }
+    open.sort_unstable();
+    Ok(differs
+        .into_iter()
+        .min()
+        .map_or(Settled::Open(open), Settled::Differs))
 }
 
-/// The self-check of each rebuilt region against the one it replaces, in parallel by region.
+/// The self-check of each rebuilt region against the one it replaces, in parallel by region
+/// (one region after the other when `job` has a work budget). Gives the outputs left open, as
+/// [`Rebuilt::open`].
 fn check_rebuilt(
     ir: &BitIr,
     sites: &[AdderSite],
     picks: &[Pick],
-    news: &[Vec<Lit>],
-    kept_new: &[HashSet<u32>],
-    seed: u64,
-    blind: bool,
-) -> Result<(), Diagnostic> {
-    let checks = sc_kernel::try_map(picks, |k, p| {
-        check_region(ir, &sites[p.site], &news[k], &kept_new[k], seed, blind)
-    })?;
+    (news, kept_new): (&[Vec<Lit>], &[HashSet<u32>]),
+    (effort, job): (&CheckOpts, &Job),
+    (seed, blind): (u64, bool),
+) -> Result<Vec<(usize, usize)>, Diagnostic> {
+    let one = |k: usize, p: &Pick| {
+        let site = &sites[p.site];
+        let outs = check_region(ir, site, &news[k], &kept_new[k], seed, blind)?;
+        match outs.first() {
+            None => Ok(Settled::Open(Vec::new())),
+            Some(&first) if blind => Ok(Settled::Differs(first)),
+            Some(_) => check_with_operands(ir, site, &news[k], &outs, effort, job),
+        }
+    };
+    let checks = if job.remaining().is_some() {
+        picks
+            .iter()
+            .enumerate()
+            .map(|(k, p)| one(k, p))
+            .collect::<Result<Vec<_>, Diagnostic>>()?
+    } else {
+        sc_kernel::try_map(picks, one)?
+    };
+    let mut open = Vec::new();
     for (k, c) in checks.iter().enumerate() {
-        if let Err(out) = c {
+        if let Settled::Open(outs) = c {
+            open.extend(outs.iter().map(|&o| (picks[k].site, o)));
+        }
+        if let Settled::Differs(out) = c {
             let site = &sites[picks[k].site];
             return Err(Diagnostic::new(
                 SYN1401,
@@ -893,7 +1025,7 @@ fn check_rebuilt(
             ));
         }
     }
-    Ok(())
+    Ok(open)
 }
 
 /// Takes out of `old_gates` (the gates of the regions of `picks`) the gates that a region lends
@@ -933,12 +1065,12 @@ const SCAN_PARTS: u32 = 32;
 
 /// Rebuilds the sites of `picks` as their architectures, in one batch. With `check` on (the
 /// session knob `run.self_check`, read by the caller) each rebuilt region is compared with the
-/// one it replaces by simulation; with it off no region is read for the check and the edit is
-/// the same.
+/// one it replaces, with the default budgets of the knobs `check` and `sat`; with it off no
+/// region is read for the check and the edit is the same.
 ///
 /// # Errors
-/// `SYN1401` when `check` is on and a rebuilt region differs from the one it replaces on the
-/// check patterns (the Bit IR is then left with the new gates unread: the caller drops its copy), and the errors of
+/// `SYN1401` when `check` is on and a rebuilt region differs from the one it replaces for some
+/// value of the logic of its operands (the Bit IR is then left with the new gates unread: the caller drops its copy), and the errors of
 /// the Bit IR edits.
 pub fn rebuild(
     ir: &mut BitIr,
@@ -947,6 +1079,17 @@ pub fn rebuild(
     seed: u64,
     check: bool,
 ) -> Result<Rebuilt, Diagnostic> {
+    let (sim, sat) = (CheckKnobs::default(), SatKnobs::default());
+    let opts = CheckOpts {
+        sim_words: u32::try_from(sim.sim_words).unwrap_or(u32::MAX),
+        budget: Budget::conflicts(u64::try_from(sat.inproc_conflicts).unwrap_or(1)),
+        escalation: 0,
+        members: sc_check::MEMBER_TRIES,
+        local: sim.local_match,
+        seed,
+    };
+    let job = Job::default();
+    let check = check.then_some((&opts, &job));
     rebuild_with(ir, sites, picks, seed, check, RebuildFaults::default())
 }
 
@@ -956,12 +1099,13 @@ pub struct RebuildFaults {
     /// The gates a region lends are removed with it although a gate of another region reads
     /// them (`datapath.shared_gates_killed`).
     pub kill_lent: bool,
-    /// The check reads the foreign gates of a region as free inputs
-    /// (`datapath.shared_check_blind`).
+    /// The check reads everything outside a region as free inputs: its foreign gates, and its
+    /// operands when a difference is settled (`datapath.shared_check_blind`).
     pub blind_check: bool,
 }
 
-/// [`rebuild`] with the faults `faults`.
+/// [`rebuild`] with the effort and the job of the check (`None`: no check) and the faults
+/// `faults`.
 ///
 /// # Errors
 /// As [`rebuild`].
@@ -970,7 +1114,7 @@ pub fn rebuild_with(
     sites: &[AdderSite],
     picks: &[Pick],
     seed: u64,
-    check: bool,
+    check: Option<(&CheckOpts, &Job)>,
     faults: RebuildFaults,
 ) -> Result<Rebuilt, Diagnostic> {
     // The builds into the shared Bit IR, serial and edit-sized.
@@ -1030,9 +1174,17 @@ pub fn rebuild_with(
         news.push(new);
         kept_new.push(keep);
     }
-    if check {
-        check_rebuilt(ir, sites, picks, &news, &kept_new, seed, faults.blind_check)?;
-    }
+    let open = match check {
+        Some(effort) => check_rebuilt(
+            ir,
+            sites,
+            picks,
+            (&news, &kept_new),
+            effort,
+            (seed, faults.blind_check),
+        )?,
+        None => Vec::new(),
+    };
     // The batched splice: one index, one replacement, one removal.
     let mut pairs: Vec<(Lit, Lit)> = Vec::new();
     let mut old_gates: Vec<NodeId> = Vec::new();
@@ -1063,5 +1215,6 @@ pub fn rebuild_with(
     Ok(Rebuilt {
         made: made_total,
         killed,
+        open,
     })
 }
