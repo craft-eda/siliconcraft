@@ -395,7 +395,7 @@ impl Judge {
     /// clocks, the placement parasitics, the clock-network cells, the hold buffers and the setup
     /// paths. Recovery and removal checks are off: they are not endpoints.
     pub(crate) fn script(&self, def: &Path, sdc: &Path, generated: &[String]) -> String {
-        let mut t = crate::pulp::openroad::or_read_io(&self.files, def, sdc, false);
+        let mut t = crate::pulp::openroad::or_read(&self.files, def, sdc);
         // The calculator is pinned, so a new default of OpenSTA cannot move the judge: `bench
         // timing-correlate --stages` checks that the default is this one.
         let _ = writeln!(
@@ -464,7 +464,7 @@ impl Judge {
     /// a property or a report that fails fails the judge. `report_clock_skew` follows, between
     /// its own markers.
     pub(crate) fn clock_script(&self, def: &Path, sdc: &Path) -> String {
-        let mut t = crate::pulp::openroad::or_read_io(&self.files, def, sdc, false);
+        let mut t = crate::pulp::openroad::or_read(&self.files, def, sdc);
         let _ = writeln!(
             t,
             "set_delay_calculator {}",
@@ -598,13 +598,14 @@ pub(crate) fn check_generated(log: &str, expected: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// The judge's output: the markers and the path text between them.
+/// [`parse_judge_output_with`] that refuses unclocked pins.
 #[cfg(test)]
 pub(crate) fn parse_judge_output(log: &str, libs: &LibCells) -> Result<Judged> {
     parse_judge_output_with(log, libs, true)
 }
 
-/// [`parse_judge_output`]; without `gate_unclocked` the unclocked pins are counted, not an error.
+/// The judge's output: the markers and the path text between them. Without `gate_unclocked` the
+/// unclocked pins are counted, not an error.
 pub(crate) fn parse_judge_output_with(
     log: &str,
     libs: &LibCells,

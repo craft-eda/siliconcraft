@@ -64,39 +64,8 @@ pub(crate) struct OrFiles {
     pub(crate) set_rc: PathBuf,
 }
 
-/// The Tcl that records the I/O delays while the SDC is read: `set_input_delay` and
-/// `set_output_delay` are wrapped and store their arguments instead of acting, so that
-/// [`IO_LATENCY_TCL`] can issue them again with the latency of the clock folded in. Every other
-/// command of the file, the clocks, clock groups, uncertainty and false paths, is read as it is.
-pub(crate) const IO_RECORD_TCL: &str = r#"set sc_io_calls {}
-proc sc_io_record {cmd list} {
-  global sc_io_calls
-  lappend sc_io_calls [list $cmd $list]
-}
-foreach cmd {set_input_delay set_output_delay} {
-  rename $cmd sc_orig_$cmd
-  proc $cmd {args} "sc_io_record sc_orig_$cmd \$args"
-}
-"#;
-
-/// The Tcl that puts the original commands back after the file is read.
-const IO_RESTORE_TCL: &str = r"foreach cmd {set_input_delay set_output_delay} {
-  rename $cmd {}
-  rename sc_orig_$cmd $cmd
-}
-";
-
-/// Reads `sdc` with the I/O delays recorded ([`IO_RECORD_TCL`]); [`IO_LATENCY_TCL`] issues them.
-pub(crate) fn io_read_sdc(sdc: &Path) -> String {
-    format!(
-        "{IO_RECORD_TCL}read_sdc {}\n{IO_RESTORE_TCL}",
-        sdc.display()
-    )
-}
-
-/// The reading part of a reference script; with `io` the I/O delays are recorded
-/// ([`io_read_sdc`]).
-pub(crate) fn or_read_io(files: &OrFiles, def: &Path, sdc: &Path, io: bool) -> String {
+/// The reading part of a reference script.
+pub(crate) fn or_read(files: &OrFiles, def: &Path, sdc: &Path) -> String {
     let mut t = String::new();
     for l in &files.lefs {
         let _ = writeln!(t, "read_lef {}", l.display());
@@ -105,11 +74,7 @@ pub(crate) fn or_read_io(files: &OrFiles, def: &Path, sdc: &Path, io: bool) -> S
         let _ = writeln!(t, "read_liberty {}", l.display());
     }
     let _ = writeln!(t, "read_def {}", def.display());
-    if io {
-        t.push_str(&io_read_sdc(sdc));
-    } else {
-        let _ = writeln!(t, "read_sdc {}", sdc.display());
-    }
+    let _ = writeln!(t, "read_sdc {}", sdc.display());
     let _ = writeln!(t, "source {}", files.set_rc.display());
     t
 }
