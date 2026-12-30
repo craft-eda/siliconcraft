@@ -85,7 +85,6 @@ hash-collections = [
   "crates/sc-io/src/def/load.rs",
   "crates/sc-io/src/def/load_route.rs",
   "crates/sc-io/src/def/write.rs",
-  "crates/sc-io/src/verilog/load.rs",
   "crates/sc-io/src/verilog/write.rs",
   "crates/sc-libbuild/src/bus.rs",
   "crates/sc-libbuild/src/electrical.rs",
