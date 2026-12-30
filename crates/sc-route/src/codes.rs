@@ -1,7 +1,7 @@
 //! The diagnostic codes of this crate. Range: `RTE0001` to `RTE0008` the routing estimate
 //! (`RTE0006` is retired and never reused), `RTE0009` to `RTE0011` rip-up and reroute,
 //! `RTE0012` to `RTE0018` pin access (`RTE0019` is retired and never reused), `RTE0020` to
-//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0038` wrong-way wiring, `RTE0037` and `RTE0039` are retired and never reused, `RTE0040` a clip too large, `RTE0041` the stop of the repair, `RTE0042` the layers of the row detail, `RTE0043` saved rows of the repair, `RTE0045` and `RTE0046` the wire and demand against the usable capacity, `RTE0047` to `RTE0049` the congestion estimator providers, `RTE0050` the reserve asked for on the layer of the pin accesses, `RTE0051` a repair stopped by a cancel, `RTE0052` a guide that does not join the pins of its net, `RTE0055` to `RTE0059`, `RTE0079` and `RTE0080` the antenna repair, `RTE0081` to `RTE0083` the setup repair on the routed design, `RTE0060` to `RTE0062` ECO routing, `RTE0063` to `RTE0073` the antenna diodes. `RTE0030` is retired and never reused.
+//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0038` wrong-way wiring, `RTE0037` and `RTE0039` are retired and never reused, `RTE0040` a clip too large, `RTE0041` the stop of the repair, `RTE0042` the layers of the row detail, `RTE0043` saved rows of the repair, `RTE0045` and `RTE0046` the wire and demand against the usable capacity, `RTE0047` to `RTE0049` the congestion estimator providers, `RTE0050` the reserve asked for on the layer of the pin accesses, `RTE0051` a repair stopped by a cancel, `RTE0052` a guide that does not join the pins of its net, `RTE0055` to `RTE0059`, `RTE0079` and `RTE0080` the antenna repair, `RTE0081` to `RTE0083` the setup repair on the routed design, `RTE0084` supply nets left to the power grid, `RTE0060` to `RTE0062` ECO routing, `RTE0063` to `RTE0073` the antenna diodes. `RTE0030` is retired and never reused.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -139,6 +139,8 @@ pub const SETUP_ROUNDS: Code = Code::note("RTE0081");
 pub const SETUP_ROUND_BACK: Code = Code::warning("RTE0082");
 /// A bad parameter of `route.repair_setup`.
 pub const SETUP_ROUNDS_PARAM: Code = Code::error("RTE0083");
+/// Supply nets with I/O pins are left to the power grid and get no route.
+pub const SUPPLY_NOT_ROUTED: Code = Code::note("RTE0084");
 /// `route.eco` on a design with no regular wiring.
 pub const ECO_NO_WIRING: Code = Code::error("RTE0060");
 /// `route.eco` on wiring it cannot read as the metal of a net.
@@ -379,6 +381,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SETUP_ROUNDS_PARAM,
         summary: "bad parameter of the setup repair on the routed design",
         explanation: "`max_rounds` of `route.repair_setup` is below 1. Severity: error.",
+    },
+    CodeInfo {
+        code: SUPPLY_NOT_ROUTED,
+        summary: "supply nets with I/O pins are not routed",
+        explanation: "A net the design records as power or ground (a supply net of the power grid, or a net with a `USE POWER` or `USE GROUND` of the DEF file on the net or on one of its I/O pins) belongs to the power grid, not to the signal router. `route.detailed` gives the net no route, and its metal stays an obstacle for the other nets. Its I/O pins are connected by the special wiring of the power grid; a design without special wiring leaves them unconnected, and they are not counted as open. A signal pin of a cell on such a net cannot be connected: the net counts as open (`RTE0023`). The message gives the count of such nets with an I/O pin. Severity: note.",
     },
     CodeInfo {
         code: LOOPS_LEFT,

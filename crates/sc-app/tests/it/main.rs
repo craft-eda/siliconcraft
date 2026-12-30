@@ -108,6 +108,7 @@ mod route_read_guides;
 mod route_repair_antennas;
 mod route_repair_setup;
 mod route_rows;
+mod route_supply;
 mod rtl_library_cell;
 mod runner;
 mod scoped_round_digest;

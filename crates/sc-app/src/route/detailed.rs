@@ -8,7 +8,7 @@
     reason = "one pass per table of the design; track patterns inside the die"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::API0003;
@@ -19,7 +19,9 @@ use sc_core::id::{InstId, LayerId, NetId};
 use sc_db::library::PinUse;
 use sc_db::{Design, LibSet, RouteKind, RouteShape, RouteStatus, Seg, TrackDir, Via, ViaRef};
 use sc_drc::{Class, Owner, Scope, Shape, Store, Tech};
+use sc_floorplan::pdn::supply::SupplyPins;
 use sc_format::IO0002;
+use sc_io::def::{DEF_USE, DefUse, UseClass};
 use sc_kernel::Ctx;
 use sc_route::access::{AccessOptions, AccessResult, NO_VIA, Selection, analyse};
 use sc_route::codes::{LOOPS_LEFT, NO_GUIDES, NO_TRACKS, OPEN_NETS, WIRED_ALREADY};
@@ -247,14 +249,64 @@ pub struct RouteDetailedOut {
     pub stop: StopOut,
 }
 
+/// The rows of the nets that belong to the power grid: the supply nets of the design
+/// (`supplies`, from `floorplan.supply_nets` or the special nets of a DEF file) and the nets a
+/// DEF file gave `USE POWER` or `USE GROUND`, on the net or on one of its I/O pins. Such a net
+/// gets no route; its metal stays an obstacle. A net tied to a constant by a tie cell is a signal
+/// net and is not here.
+pub(super) fn supply_rows(d: &Design, supplies: &[SupplyPins]) -> BTreeSet<u32> {
+    let mut rows: BTreeSet<u32> = supplies.iter().map(|s| s.net.raw()).collect();
+    let Some(uses) = d.ext::<DefUse>(&DEF_USE) else {
+        return rows;
+    };
+    let is_supply = |u: Option<UseClass>| matches!(u, Some(UseClass::Power | UseClass::Ground));
+    for n in 0..d.nets.len() {
+        if *d.nets.alive.get(n) && is_supply(uses.net(NetId::new(n))) {
+            rows.insert(n);
+        }
+    }
+    for p in 0..d.ports.len() {
+        let port = sc_core::id::PortId::new(p);
+        if *d.ports.alive.get(p)
+            && is_supply(uses.port(port))
+            && let Some(n) = d.ports.net_of(port)
+        {
+            rows.insert(n.raw());
+        }
+    }
+    rows
+}
+
+/// The pins of `pins` that are signal pins of a library cell (the master pin is not power or
+/// ground).
+fn signal_pins_of(d: &Design, libs: &LibSet, pins: &[sc_core::id::PinId]) -> usize {
+    pins.iter()
+        .filter(|p| {
+            let q = p.raw();
+            let i: InstId = *d.pins.inst.get(q);
+            let sc_db::MasterRef::LibCell(c) = *d.insts.master.get(i.raw()) else {
+                return false;
+            };
+            let name = d.names.get(d.pins.port.get(q).raw());
+            libs.master(c)
+                .pins
+                .iter()
+                .find(|mp| mp.name.as_str() == name.as_ref())
+                .is_some_and(|mp| !matches!(mp.use_, PinUse::Power | PinUse::Ground))
+        })
+        .count()
+}
+
 /// The input of the pass, the pins with a net that have no access, and the nets with two pins or
 /// more of which fewer than two have access (net rows): they are not routed and count as open.
+/// The nets of `supply` are left out whole: they belong to the power grid.
 fn input_of(
     d: &Design,
     libs: &LibSet,
     g: &Groute,
     built: &Built,
     access: &AccessResult,
+    supply: &BTreeSet<u32>,
 ) -> Result<(DetailedInput, u64, Vec<u32>), Diagnostic> {
     let mut layers = Vec::with_capacity(g.grid.layers.len());
     let mut route_of: BTreeMap<u16, u8> = BTreeMap::new();
@@ -402,11 +454,21 @@ fn input_of(
         .filter(|&p| {
             *d.ports.alive.get(p)
                 && !placed_ports.contains(&p)
-                && d.ports.net_of(sc_core::id::PortId::new(p)).is_some()
+                && d.ports
+                    .net_of(sc_core::id::PortId::new(p))
+                    .is_some_and(|n| !supply.contains(&n.raw()))
         })
         .count() as u64;
     let mut unaccessed: Vec<u32> = Vec::new();
     for row in 0..d.nets.len() {
+        if supply.contains(&row) {
+            // The net is left to the power grid; a signal pin of a cell on it has no way to
+            // connect, so the net is open.
+            if signal_pins_of(d, libs, net_pins.row(row as usize)) > 0 {
+                unaccessed.push(row);
+            }
+            continue;
+        }
         let mut terminals: Vec<(Terminal, Vec<Terminal>)> = Vec::new();
         // The pins of the net that need access: the signal pins and the I/O pins.
         let mut real = 0usize;
@@ -502,6 +564,18 @@ fn input_of(
         missing,
         unaccessed,
     ))
+}
+
+/// The supply nets that have a placed I/O pin.
+fn supply_with_io_pins(built: &Built, d: &Design, supply: &BTreeSet<u32>) -> u64 {
+    built
+        .io_port
+        .values()
+        .filter_map(|&p| d.ports.net_of(sc_core::id::PortId::new(p)))
+        .map(sc_core::id::NetId::raw)
+        .filter(|n| supply.contains(n))
+        .collect::<BTreeSet<u32>>()
+        .len() as u64
 }
 
 /// Fills the pin metal of each net: the fixed shapes of its pins on the routing layers.
@@ -956,7 +1030,21 @@ pub(super) fn prepare(
     for x in access.conflict_diagnostics(&built.input, &|i| inst_name(d, &built, i)) {
         ctx.env.emit(x);
     }
-    let (mut input, missing, unaccessed) = input_of(d, libs, g, &built, &access)?;
+    let supplies = sc_floorplan::pdn::supply::supply_pins(d)?;
+    let supply_nets = supply_rows(d, &supplies);
+    let (mut input, missing, unaccessed) = input_of(d, libs, g, &built, &access, &supply_nets)?;
+    let with_pins = supply_with_io_pins(&built, d, &supply_nets);
+    if with_pins > 0 {
+        ctx.env.emit(
+            Diagnostic::new(
+                sc_route::codes::SUPPLY_NOT_ROUTED,
+                format!(
+                    "{with_pins} supply nets with I/O pins are left to the power grid and get no route"
+                ),
+            )
+            .with_payload(serde_json::json!({ "nets": with_pins })),
+        );
+    }
     let (tech, notes) = Tech::new(
         libs.layers(),
         libs.layer_rules(),
@@ -966,7 +1054,6 @@ pub(super) fn prepare(
     for n in notes {
         ctx.env.emit(n);
     }
-    let supplies = sc_floorplan::pdn::supply::supply_pins(d)?;
     let supply = |_: u32, pin: &str| {
         supplies
             .iter()
@@ -1044,7 +1131,7 @@ impl Command<Ctx> for RouteDetailedCmd {
         .with_optional_phases(OPTIONAL_PHASES)
         .with_description(
             "Routes every net with a pin between its access points (from the analysis of `route.pin_access`, run here) along its stored global route, and stores the wires and vias as regular wiring. The layers and the grid are those of `route.global`. Row 0 of the table makes the first routes: the design is cut into clips of GCells, and each clip routes every net inside it from nothing, one at a time, on one graph of all its tracks, with a price for what would short or come too close to another owner, for wire outside the guide and for a segment below the minimum area. The clips of one colour run in parallel, one colour after the other, and the output is the same at any thread count. The repair runs the rows of the table, one per iteration, up to the last row set by `route.detailed.iterations`: each row gives the side and the offset of the clips of a grid, the nets a clip rips up first (the owners of a violation, the nets near one, or every net), the most times a net is routed in a clip and the costs of the search; a clip with a violation near it routes its nets one at a time among the others, keeps every reroute and its final state when it holds no more violations than at its start, else its old metal. The state with the fewest violations is stored. `sc-drc` counts what is left. The knob `run.effort` (`low`, `normal` or `high`; `normal` by default) sets the last row: `low` ends after row 16, the others run all rows; `route.detailed.iterations`, when given a value (a flow table, a step table or `--set`), wins over the level. The note `RTE0041` names the rule that stopped the repair and the output field `stop` carries it. A cancel (SIGINT or SIGTERM of `siliconcraft run`) after the first iteration ended stops the repair at its next check and ends it as at its last row: the state with the fewest violations of the iterations that ended is stored, checked and reported, the warning `RTE0051` says so, `stop` is `cancelled`, and the run ends after this step as cancelled.\n\n\
-            With no stored global route the step fails with `RTE0022`. A design with regular wiring is `RTE0025`; a pair of layers without a via `RTE0020`, layers in one direction `RTE0021`, a layer without tracks `RTE0024`. Nets left open give the warning `RTE0023`; a net with two pins or more of which fewer than two have access is not routed and counts as open. The metrics, each under `route.detailed.`, are the fields of the output.",
+            With no stored global route the step fails with `RTE0022`. A design with regular wiring is `RTE0025`; a pair of layers without a via `RTE0020`, layers in one direction `RTE0021`, a layer without tracks `RTE0024`. Nets left open give the warning `RTE0023`; a net with two pins or more of which fewer than two have access is not routed and counts as open. A supply net (power or ground, from the power grid or the `USE` of the DEF file) belongs to the power grid: it gets no detailed route, its I/O pins are not open, and its metal stays an obstacle; a signal pin of a cell on it makes it open. The note `RTE0084` gives the count of such nets with an I/O pin. The metrics, each under `route.detailed.`, are the fields of the output.",
         )
         .with_examples(const { &[Example::script(
             "Global and detailed routing of a placed DEF",
