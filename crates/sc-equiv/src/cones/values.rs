@@ -53,6 +53,20 @@ const TRIES: u64 = 4;
 const EXPANDED: u64 = 128;
 const BACK: u32 = 8;
 
+/// The same for [`Way::Exact`], which asks for more.
+const EXACT_CONDITIONS: usize = 1 << 13;
+const EXACT_EXPANDED: u64 = 512;
+
+/// How far a condition is followed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Way {
+    /// The value of a select is taken for granted. For runs of many steps, in which other values make it so.
+    Granted,
+    /// What makes a select so is asked too, and one operand of each choice that is left. So the values
+    /// make the condition 1 in this very step. For one step in which every register bit is an input.
+    Exact,
+}
+
 /// Values of some inputs, by position.
 pub(super) type Values = Vec<(usize, bool)>;
 
@@ -243,17 +257,36 @@ fn gates(step: &Step, list: &[u32]) -> Vec<Vec<Lit>> {
 
 /// Follows the condition `from` back to the inputs, [`TRIES`] times: each try takes another value of the
 /// selects first, and ends with the first path that arrives.
-fn back(step: &Step, from: &[Lit], input: &[u32]) -> Vec<Values> {
+fn back(step: &Step, from: &[Lit], input: &[u32], way: Way) -> Vec<Values> {
     let mut first = Needs::default();
     if !first.need(step, from.to_vec()) {
         return Vec::new();
     }
     let salt = from.iter().fold(0, |x, l| mix(x ^ u64::from(l.var())));
-    let tries = (0..TRIES).flat_map(|k| back_once(step, &first, input, mix(salt ^ k)));
+    let tries = match way {
+        Way::Granted => TRIES,
+        Way::Exact => 1,
+    };
+    let tries = (0..tries).flat_map(|k| back_once(step, &first, input, (mix(salt ^ k), way)));
     tries.collect()
 }
 
-fn back_once(step: &Step, first: &Needs, input: &[u32], salt: u64) -> Vec<Values> {
+/// The values that make each of `list`, literals that have to be 1 together, as [`of_gold`] finds them for the
+/// conditions of gold.
+///
+/// # Errors
+/// A diagnostic of the parallel map (a cancel).
+pub(super) fn of_conditions(
+    step: &Step,
+    list: &[Vec<Lit>],
+    input: &[u32],
+) -> Result<Vec<Values>, Diagnostic> {
+    let found = try_map(list, |_, l| Ok(back(step, l, input, Way::Exact)))?;
+    let all: BTreeSet<Values> = found.into_iter().flatten().collect();
+    Ok(all.into_iter().collect())
+}
+
+fn back_once(step: &Step, first: &Needs, input: &[u32], (salt, way): (u64, Way)) -> Vec<Values> {
     let is_reset = |v: u32| step.resets.iter().any(|r| r.2.var() == v);
     let mut out = Vec::new();
     let mut seen: BTreeSet<Vec<(u32, bool)>> = BTreeSet::new();
@@ -267,7 +300,11 @@ fn back_once(step: &Step, first: &Needs, input: &[u32], salt: u64) -> Vec<Values
         (BACK - steps, lost, made)
     };
     let mut todo = BTreeMap::from([(place(first, 0), (first.clone(), 0))]);
-    for expanded in 0..EXPANDED {
+    let most = match way {
+        Way::Granted => EXPANDED,
+        Way::Exact => EXACT_EXPANDED,
+    };
+    for expanded in 0..most {
         let Some((_, (now, steps))) = todo.pop_first() else {
             break;
         };
@@ -275,8 +312,23 @@ fn back_once(step: &Step, first: &Needs, input: &[u32], salt: u64) -> Vec<Values
             let last = mix(salt ^ expanded) & 1 == 1;
             for value in [!last, last] {
                 let mut next = now.clone();
-                next.value.insert(s, value);
-                if next.need(step, Vec::new()) {
+                let ask = match way {
+                    Way::Granted => {
+                        next.value.insert(s, value);
+                        Vec::new()
+                    }
+                    Way::Exact => vec![Lit::new(s, !value)],
+                };
+                if next.need(step, ask) {
+                    todo.insert(place(&next, steps), (next, steps));
+                }
+            }
+            continue;
+        }
+        if let (Way::Exact, Some(&(a, b))) = (way, now.either.first()) {
+            for l in [a, b] {
+                let mut next = now.clone();
+                if next.need(step, vec![l]) {
                     todo.insert(place(&next, steps), (next, steps));
                 }
             }
@@ -295,6 +347,9 @@ fn back_once(step: &Step, first: &Needs, input: &[u32], salt: u64) -> Vec<Values
             values.sort_unstable();
             out.push(values);
         }
+        if way == Way::Exact {
+            break;
+        }
         before.sort_by_key(|l| (l.var(), l.is_negated()));
         let key = before.iter().map(|l| (l.var(), l.is_negated())).collect();
         if before.len() >= LEAST && steps < BACK && seen.insert(key) {
@@ -307,12 +362,12 @@ fn back_once(step: &Step, first: &Needs, input: &[u32], salt: u64) -> Vec<Values
     out
 }
 
-/// The values that the conditions of gold ask for. `input` has the position of each input plus one, by
-/// variable. The longest sets come first.
+/// The values that the conditions of gold ask for, followed back the given way. `input` has the position of
+/// each input plus one, by variable. The longest sets come first.
 ///
 /// # Errors
 /// A diagnostic of the parallel map (a cancel).
-pub(super) fn of_gold(step: &Step, input: &[u32]) -> Result<Vec<Values>, Diagnostic> {
+pub(super) fn of_gold(step: &Step, input: &[u32], way: Way) -> Result<Vec<Values>, Diagnostic> {
     let is_word = |v: u32| tree(step, v).is_some_and(|t| t.len() >= LEAST);
     let all = conditions(step);
     let chunks: Vec<&[(u32, u32)]> = all.chunks(CHUNK).collect();
@@ -322,7 +377,10 @@ pub(super) fn of_gold(step: &Step, input: &[u32]) -> Result<Vec<Values>, Diagnos
     })?;
     let mut list: Vec<(u32, u32)> = words.into_iter().flatten().collect();
     list.sort_unstable_by_key(|(readers, v)| (std::cmp::Reverse(*readers), *v));
-    list.truncate(CONDITIONS);
+    list.truncate(match way {
+        Way::Granted => CONDITIONS,
+        Way::Exact => EXACT_CONDITIONS,
+    });
     let mut list: Vec<u32> = list.into_iter().map(|c| c.1).collect();
     list.sort_unstable();
     let gates = gates(step, &list);
@@ -349,7 +407,7 @@ pub(super) fn of_gold(step: &Step, input: &[u32]) -> Result<Vec<Values>, Diagnos
     let trees: Vec<Vec<Lit>> = { trees.into_iter() }
         .map(|t| t.into_iter().map(|(v, n)| Lit::new(v, n)).collect())
         .collect();
-    let found = try_map(&trees, |_, t| Ok(back(step, t, input)))?;
+    let found = try_map(&trees, |_, t| Ok(back(step, t, input, way)))?;
     let all: BTreeSet<Values> = found.into_iter().flatten().collect();
     longest(all.into_iter().collect())
 }

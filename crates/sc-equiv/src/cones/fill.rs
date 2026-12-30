@@ -22,6 +22,9 @@
 //! one of the word that fits the other bits comes first ([`Choice::in_words`]). A signal can read what no
 //! value may, such as the output of a memory. The value then has 0 in place of that ([`Nets::cut`]).
 //!
+//! The patterns are random, and in three of four words some variables have values that gold compares with
+//! ([`Asked`]): without them all outputs of a wide decoder are alike.
+//!
 //! The result of an arithmetic op with an undefined operand ([`Kind::Arith`]) has an input that flips the
 //! bit. It keeps what the circuit gives (the input is 0) as long as no signal of the implementation makes
 //! more signals match. To find these signals the bits are set to 0 and to 1 as a whole, in a second pair of
@@ -38,7 +41,8 @@
 //! place has the value that is best for it or one whose change was tried and does not pay.
 //!
 //! Cost: up to 7 simulations, 3 more when the implementation has free values and 2 more for arithmetic on
-//! undefined words then, and for each level of places that read each other one for each round or change that is tried ([`TRIALS`] at most), of
+//! undefined words then, one more of the logic below the signals that are cut, the values that the conditions of
+//! gold ask for ([`values::of_gold`], a bounded number of them), and for each level of places that read each other one for each round or change that is tried ([`TRIALS`] at most), of
 //! [`WORDS`] words of the logic that the points read, each word a task. For each round each place and form
 //! has at most [`WINDOW`] gates (each bit and signal of a place of at most [`EACH_BIT`] bits that takes
 //! signals of the netlist). Rounds grow with the places that meet, not with the design. Memory: the words of
@@ -65,6 +69,7 @@ use super::certify;
 use super::graph::{Edge, Graph, Readers, gate_reads, mix};
 use super::map::RegisterMap;
 use super::points::Point;
+use super::values::{self, Way};
 use super::view::{self, Logic, Word, get};
 
 /// A function for the undefined bits of a place.
@@ -115,6 +120,9 @@ const KEEP: u8 = u8::MAX;
 /// The gates above an undefined bit in which the search for its signal looks, at most.
 const CLIMB: usize = 512;
 
+/// The gates above an undefined bit that the patterns open for it ([`Choice::gates`]), at most.
+const GATES: usize = 64;
+
 /// The words of 64 patterns of the simulation.
 const WORDS: usize = 16;
 
@@ -162,6 +170,9 @@ impl Nets {
         self.of.get(bit as usize)?.get(usize::from(n)).copied()
     }
 }
+
+/// The value of a signal of [`Nets::cut`], by variable; `None` for any other one.
+type CutValue<'a, V> = &'a dyn Fn(u32) -> Option<V>;
 
 /// The form of every place, and the undefined bit of each variable.
 #[derive(Clone, Debug)]
@@ -280,7 +291,7 @@ impl Forms {
         step: &Step,
         v: u32,
         logic: &mut L,
-        (vals, cut): (&[L::V], &dyn Fn(u32) -> Option<L::V>),
+        (vals, cut): (&[L::V], CutValue<'_, L::V>),
     ) -> Option<L::V> {
         let (p, place, bit) = self.place(step, v)?;
         Some(match self.form[p]? {
@@ -478,9 +489,109 @@ impl Seen {
     }
 }
 
+/// The patterns in which some variables have values that gold compares with, and the values there. A part of them
+/// is for the undefined bits: in random patterns some are hidden, such as one for a word that two labels
+/// match.
+///
+/// Random values seldom match the label of a `case` over a word of 32 bits. Then the outputs of a decoder are
+/// what its default gives in nearly every pattern, all signals above it look alike, and a bit that is
+/// undefined where two labels match has no signal of its own to take.
+#[derive(Default)]
+struct Asked {
+    /// By variable the position in `rows` plus one, 0 for none.
+    at: Vec<u32>,
+    /// The patterns, and the values.
+    rows: Vec<[Row; 2]>,
+}
+
+impl Asked {
+    /// Word `k` of the values `x` of variable `v`, with the ones that gold compares with in their patterns.
+    fn put(&self, v: u32, k: usize, x: u64) -> u64 {
+        let at = self.at.get(v as usize).copied().unwrap_or(0);
+        let at = (at as usize).checked_sub(1);
+        at.map_or(x, |at| {
+            let [of, values] = &self.rows[at];
+            x & !of[k] | values[k] & of[k]
+        })
+    }
+}
+
+/// The words of four that have such values, and the patterns that each set is put in, at most: in some
+/// of them the rest of the design hides what it does.
+const ASKED: usize = 3;
+const COPIES: usize = 4;
+
+/// The values that `ways`, lists of literals that have to be 1 together, ask for, and then those of the conditions of
+/// gold ([`values::of_gold`]), with every register bit as an input. Each set of values is in the first patterns that
+/// have no other value for one of its variables, and what does not fit is left out. Serial, because each set
+/// depends on the patterns that are taken: a few steps for each word of a variable of a set.
+fn asked(
+    step: &Step,
+    entry: &dyn Fn(u32) -> Option<Lit>,
+    ways: &[Vec<Lit>],
+) -> Result<Asked, Diagnostic> {
+    // The variables that a set can name, and the place of each plus one.
+    let mut names: Vec<u32> = Vec::new();
+    let mut place = vec![0u32; step.aig.num_vars() as usize + 1];
+    let hidden: BTreeSet<u32> = { step.undefined.iter().map(|l| l.var()) }
+        .chain(not_read(step))
+        .collect();
+    let inputs = { step.aig.inputs().map(|i| i.1) }.filter(|v| !hidden.contains(v));
+    for v in inputs.chain(step.gold.iter().map(|g| g.latch.var())) {
+        names.push(v);
+        place[v as usize] = number(names.len());
+    }
+    let mut out = Asked {
+        at: vec![0; place.len()],
+        rows: Vec::new(),
+    };
+    // What stands for a register bit has the value, and a constant has its own.
+    let mut of = |(k, one): (usize, bool)| {
+        let l = entry(names[k]).unwrap_or(Lit::new(names[k], false));
+        let at = &mut out.at[l.var() as usize];
+        if *at == 0 && !l.is_const() {
+            out.rows.push([[0; WORDS]; 2]);
+            *at = number(out.rows.len());
+        }
+        Some(((*at as usize).checked_sub(1)?, one != l.is_negated()))
+    };
+    let first = values::of_conditions(step, ways, &place)?;
+    let sets = first
+        .into_iter()
+        .chain(values::of_gold(step, &place, Way::Exact)?);
+    let sets = sets.map(|s| s.into_iter().filter_map(&mut of).collect());
+    let sets: Vec<Vec<(usize, bool)>> = sets.collect();
+    for set in (0..COPIES).flat_map(|_| &sets) {
+        // The patterns with another value for one of the variables, and those that have the set already.
+        let mut taken = [[0; WORDS], [u64::MAX; WORDS]];
+        for (at, one) in set {
+            let [of, values] = &out.rows[*at];
+            let [other, has] = &mut taken;
+            let not = 0u64.wrapping_sub(u64::from(!*one));
+            for k in 0..WORDS {
+                other[k] |= of[k] & (values[k] ^ !not);
+                has[k] &= of[k] & (values[k] ^ not);
+            }
+        }
+        let [other, has] = taken;
+        let free = |k: &usize| k % 4 < ASKED && other[*k] | has[*k] != u64::MAX;
+        if let Some(k) = (0..WORDS).find(free) {
+            let bit = 1u64 << (other[k] | has[k]).trailing_ones();
+            for (at, one) in set {
+                let [of, values] = &mut out.rows[*at];
+                of[k] |= bit;
+                values[k] |= if *one { bit } else { 0 };
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// What the choice works on.
 struct Choice<'a> {
     step: &'a Step,
+    /// See [`Asked`].
+    asked: Asked,
     /// What stands for a gold register bit: a literal of the netlist or a constant.
     entry: &'a (dyn Fn(u32) -> Option<Lit> + Sync),
     seed: u64,
@@ -539,24 +650,28 @@ fn not_read(step: &Step) -> impl Iterator<Item = u32> + '_ {
 const CHUNK: usize = 1 << 14;
 
 impl Choice<'_> {
-    /// Word `k` of the patterns of variable `v`, which is no gate. An input for which `fixed` gives a value
+    /// Word `word` of the patterns of variable `v`, which is no gate. An input for which `fixed` gives a value
     /// has it.
-    fn pattern(&self, v: u32, k: usize, fixed: &dyn Fn(u32) -> Option<bool>) -> u64 {
-        let l = (self.entry)(v).unwrap_or(Lit::new(v, false));
-        let x = if l.is_const() {
+    fn pattern(&self, v: u32, word: usize, fixed: &dyn Fn(u32) -> Option<bool>) -> u64 {
+        let to = (self.entry)(v).unwrap_or(Lit::new(v, false));
+        let x = if to.is_const() {
             0
-        } else if let Some(one) = fixed(l.var()) {
+        } else if let Some(one) = fixed(to.var()) {
             0u64.wrapping_sub(u64::from(one))
         } else {
-            let s = |j: u64| mix(self.seed ^ mix(u64::from(l.var()) << 8 ^ (k as u64 + j)));
+            let any = |j: u64| {
+                let key = u64::from(to.var()) << 8 ^ (word as u64 + j);
+                mix(self.seed ^ mix(key))
+            };
             // One word of eight has few ones and one few zeros.
-            match k % 8 {
-                6 => s(0) & s(64) & s(128),
-                7 => s(0) | s(64) | s(128),
-                _ => s(0),
-            }
+            let x = match word % 8 {
+                6 => any(0) & any(64) & any(128),
+                7 => any(0) | any(64) | any(128),
+                _ => any(0),
+            };
+            self.asked.put(to.var(), word, x)
         };
-        if l.is_negated() { !x } else { x }
+        if to.is_negated() { !x } else { x }
     }
 
     /// The values with the undefined bits by their forms. An input for which `fixed` gives a value has it.
@@ -785,16 +900,14 @@ impl Choice<'_> {
             if let Some(l) = named.get(&at) {
                 name = Some(if inverted { !*l } else { *l });
             }
-            let is_gold = |u: &&u32| self.live[**u as usize] && **u <= self.step.gold_end;
-            let mut readers = self.readers.of(at).iter().filter(is_gold);
-            let (Some(up), None) = (readers.next(), readers.next()) else {
+            let Some(up) = self.reader(at) else {
                 break;
             };
-            let Some(Node::And(a, b)) = self.step.aig.node(*up) else {
+            let Some(Node::And(a, b)) = self.step.aig.node(up) else {
                 break;
             };
             inverted ^= if a.var() == at { a } else { b }.is_negated();
-            at = *up;
+            at = up;
             if let Some((key, phase)) = both[at as usize]
                 && let Some(of) = table.get(&key).filter(|of| of.len() <= FOUND)
             {
@@ -813,6 +926,42 @@ impl Choice<'_> {
             }
         }
         out
+    }
+
+    /// What has to be 1 for the undefined bit of variable `v` to be seen: the other operand of each gate on the
+    /// way of [`Choice::climb`], the nearest [`GATES`], in order. A label of a `case` that two items share is
+    /// one of them.
+    fn gates(&self, v: u32) -> Vec<(u32, bool)> {
+        let mut out = Vec::new();
+        let mut at = v;
+        while out.len() < GATES
+            && let Some(up) = self.reader(at)
+            && let Some(Node::And(a, b)) = self.step.aig.node(up)
+        {
+            let other = if a.var() == at { b } else { a };
+            out.push((other.var(), other.is_negated()));
+            at = up;
+        }
+        out.sort_unstable();
+        out
+    }
+
+    /// [`Choice::gates`] for the first bit of each place that gold reads, each once. `bits` are the undefined bits
+    /// of each place.
+    fn ways(&self, bits: &[Vec<u32>]) -> Vec<Vec<Lit>> {
+        let first = bits.iter().filter_map(|b| b.first());
+        let gates = |b: &u32| self.gates(self.step.fills.bits[*b as usize].var.var());
+        let all: BTreeSet<Vec<(u32, bool)>> = first.map(gates).collect();
+        let lits = |g: Vec<(u32, bool)>| g.into_iter().map(|(v, not)| Lit::new(v, not)).collect();
+        all.into_iter().map(lits).collect()
+    }
+
+    /// The gate of gold that reads variable `v` when there is one only.
+    fn reader(&self, v: u32) -> Option<u32> {
+        let is_gold = |u: &&u32| self.live[**u as usize] && **u <= self.step.gold_end;
+        let mut readers = self.readers.of(v).iter().filter(is_gold);
+        let up = readers.next()?;
+        readers.next().is_none().then_some(*up)
     }
 
     /// Whether a signal of the netlist has the values of `key`.
@@ -1183,6 +1332,7 @@ fn prepare<'a>(
     drop(level);
     let mut c = Choice {
         step,
+        asked: Asked::default(),
         entry,
         seed,
         live: gold.iter().zip(&net).map(|(a, b)| *a || *b).collect(),
@@ -1193,6 +1343,7 @@ fn prepare<'a>(
         counts: Vec::new(),
         window,
     };
+    c.asked = asked(step, entry, &c.ways(&of))?;
     c.nets = Arc::new(c.find_nets(&of, net)?);
     now.nets = c.nets.clone();
     // Where an undefined bit takes a signal, the gates that see it alone say little: `outside and v` has a
@@ -2258,6 +2409,119 @@ mod tests {
         let step = step_of(&side(true), &side(false));
         assert_eq!(step.boxes.len(), 4);
         equal_everywhere(&step, &RegisterMap::empty(&step));
+    }
+
+    /// The outputs of a decoder that are 0 but for one opcode of 24 bits each, and undefined where `i` is 7.
+    /// The implementation has a free value for each. On random opcodes all of them are alike, and they are
+    /// more than one bit looks at. With `cached` the opcode comes from the one of two lines whose tag is the
+    /// address, which random values are not either.
+    fn decoder(cached: bool) {
+        const OUTPUTS: usize = FOUND + 8;
+        let side = |gold: bool| {
+            design(|b, i, d| {
+                let input = |b: &mut B, name: &str| {
+                    let s = b.sig(24);
+                    b.port(name, Dir::In, s);
+                    s
+                };
+                let op = if cached {
+                    let (address, none) = (input(b, "address"), b.number(24, 0));
+                    [["t0", "l0"], ["t1", "l1"]]
+                        .iter()
+                        .fold(none, |op, [tag, line]| {
+                            let (tag, line) = (input(b, tag), input(b, line));
+                            let hit = b.node(Op::Eq, &[tag, address], 1);
+                            b.node(COND, &[hit, line, op], 24)
+                        })
+                } else {
+                    input(b, "op")
+                };
+                let seven = b.number(3, 7);
+                let bad = b.node(Op::Eq, &[i, seven], 1);
+                let mut out = vec![op; OUTPUTS];
+                for n in 0..OUTPUTS {
+                    let k = if gold { n } else { (7 * n + 3) % OUTPUTS };
+                    let code = b.number(24, mix(k as u64) >> 40);
+                    let hit = b.node(Op::Eq, &[op, code], 1);
+                    let last = if gold {
+                        x(b, 1)
+                    } else {
+                        b.node(Op::Free, &[], 1)
+                    };
+                    let bit = b.node(COND, &[bad, last, hit], 1);
+                    let sum = plus(b, d[k % 5], bit, d[k / 5 % 5]);
+                    out[k] = b.node(Op::Mul, &[sum, d[k / 10]], 4);
+                }
+                b.node(Op::Concat, &out, number(4 * OUTPUTS))
+            })
+        };
+        let step = step_of(&side(true), &side(false));
+        equal_everywhere(&step, &RegisterMap::empty(&step));
+    }
+
+    #[test]
+    fn an_undefined_output_of_a_decoder_takes_its_own_free_value() {
+        decoder(false);
+    }
+
+    #[test]
+    fn a_decoder_behind_a_cache_gets_its_opcodes() {
+        decoder(true);
+    }
+
+    /// A bit that is seen only when each of 24 choices takes it. No choice compares a word, so the conditions of gold
+    /// do not ask for that. Some pattern opens all of them, and one has a value for which only the caller asks.
+    #[test]
+    fn an_undefined_bit_behind_many_choices_is_seen() {
+        let side = |gold: bool| {
+            design(|b, i, d| {
+                let taken = b.sig(24);
+                b.port("taken", Dir::In, taken);
+                let mut word = if gold {
+                    x(b, 4)
+                } else {
+                    b.node(Op::Free, &[], 4)
+                };
+                for lo in 0..24 {
+                    let one = b.node(Op::Slice { lo, width: 1 }, &[taken], 1);
+                    word = b.node(COND, &[one, word, d[lo as usize % 5]], 4);
+                }
+                let low = b.node(Op::Slice { lo: 0, width: 1 }, &[i], 1);
+                plus(b, word, low, d[2])
+            })
+        };
+        let step = step_of(&side(true), &side(false));
+        let (c, places, ..) = prepare(&step, &|_| None, 7, WINDOW).unwrap();
+        let sim = c.simulate(&Forms::zero(&step), &|_| None).unwrap();
+        let arms = { places.bits.iter().enumerate() }
+            .filter(|(p, _)| step.fills.places[*p].kind == Kind::Arm)
+            .flat_map(|(_, bits)| bits);
+        let mut ways = 0;
+        for b in arms {
+            let gates = c.gates(step.fills.bits[*b as usize].var.var());
+            assert!(gates.len() >= 24);
+            let open = gates.iter().fold([u64::MAX; WORDS], |all, (v, not)| {
+                let r = sim.get(Lit::new(*v, *not));
+                std::array::from_fn(|w| all[w] & r[w])
+            });
+            assert_ne!(open, [0; WORDS]);
+            ways += 1;
+        }
+        assert_eq!(ways, 4);
+        // `taken` with a value that nothing in gold looks for.
+        let one = |k: usize| 0x5a_f00d >> k & 1 == 1;
+        let taken = step.aig.inputs().filter(|i| i.0.starts_with("taken["));
+        let taken: Vec<Lit> = { taken.zip(0..) }
+            .map(|((_, v), k)| Lit::new(v, !one(k)))
+            .collect();
+        assert_eq!(taken.len(), 24);
+        let has = |seen: &[Vec<Lit>]| {
+            let a = asked(&step, &|_| None, seen).unwrap();
+            let of =
+                |l: &Lit, w| a.put(l.var(), w, 0) ^ 0u64.wrapping_sub(u64::from(l.is_negated()));
+            (0..WORDS).any(|w| taken.iter().fold(u64::MAX, |all, l| all & of(l, w)) != 0)
+        };
+        assert_eq!([has(&[]), has(std::slice::from_ref(&taken))], [false, true]);
     }
 
     fn step_of(gold: &Model, imp: &Model) -> Step {

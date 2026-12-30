@@ -50,7 +50,7 @@ use super::Run;
 use super::graph::{Edge, Graph, mix};
 use super::points::{Point, What};
 use super::program::{Places, Program, State, Taken};
-use super::values::{self, Check, Values};
+use super::values::{self, Check, Values, Way};
 use super::view::{Known, Logic, WIDE, Word, Words, next_of};
 
 /// The words of 64 runs of a generation, and the steps of one: of the first after the reset phase, and of
@@ -424,7 +424,7 @@ impl<'a> Search<'a> {
         let data = without_edges(step, &input);
         let mut sets = vec![0usize; inputs.len()];
         let mut in_word = vec![false; inputs.len()];
-        let all = values::of_gold(step, &data)?;
+        let all = values::of_gold(step, &data, Way::Granted)?;
         for v in &all {
             for (k, _) in v {
                 sets[*k] += 1;
