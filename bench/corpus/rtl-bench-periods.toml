@@ -65,8 +65,9 @@ source = "v0, 2026-11-08, main 39304e75d: 0.9 x 65.490 ns, the achieved period (
 variant = "cv32e40p.default"
 cells = 20000
 pnr = true
-period_ps = { sky130 = 14000 }
+period_ps = { sky130 = 14000, ics55 = 5900 }
 source = "v0, 2026-11-07, main 361458f47: 0.9 x 15.674 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 24 ns, a second at the target 14 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
+kit_period_source = { ics55 = "v0, 2026-12-30, commit 7684226b28: 0.9 x 6.549 ns, the achieved period (period minus the setup WNS at the end of `remap`, our timer, no wires) of `bench corpus pnr --kit ics55 --to synth` at a loose target of 20000 ps; one run at the chosen period of 5900 ps met it (WNS +1272 ps) and passed `synth.check`; rounded to 2 significant digits; not from the package" }
 
 [[period]]
 variant = "cva6.default"
@@ -86,8 +87,9 @@ source = "v0, 2026-11-10, main d153d0b62: 0.9 x 25.500 ns, the achieved period (
 variant = "cvfpu.fp32_fma"
 cells = 10000
 pnr = true
-period_ps = { sky130 = 28000 }
+period_ps = { sky130 = 28000, ics55 = 13000 }
 source = "v0, 2026-11-07, main 361458f47: 0.9 x 30.798 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 48 ns, a second at the target 28 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
+kit_period_source = { ics55 = "v0, 2026-12-30, commit 7684226b28: 0.9 x 14.792 ns, the achieved period (period minus the setup WNS at the end of `remap`, our timer, no wires) of `bench corpus pnr --kit ics55 --to synth` at a loose target of 20000 ps; one run at the chosen period of 13000 ps met it (WNS +400 ps) and passed `synth.check`; rounded to 2 significant digits; not from the package" }
 orfs_min_ps = 22254
 orfs_min_source = "20261118T033816Z, 6c44f874d6d6263384993ed9b89c5a579c585ab7: smallest met target of the ORFS search from 28000 ps (runs 28000+ 25200+ 22680+ 20412- 21546- 22113- 22396+ 22254+; + met, - missed), the judge reads our SDC at each target with ideal clocks"
 pnr_relaxed_ps = 42678
@@ -108,16 +110,17 @@ source = "v0, 2026-11-07, main 361458f47: 0.9 x 53.294 ns, the achieved period (
 variant = "ibex.full"
 cells = 500000
 pnr = true
-period_ps = { sky130 = 20000 }
+period_ps = { sky130 = 20000, ics55 = 15000 }
 source = "v0, 2026-11-07, main 361458f47: 0.9 x 22.402 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 38 ns, a second at the target 20 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
+kit_period_source = { ics55 = "v0, 2026-12-30, commit 7684226b28: 0.9 x 16.795 ns, the achieved period (period minus the setup WNS at the end of `remap`, our timer, no wires) of `bench corpus pnr --kit ics55 --to synth` at a loose target of 20000 ps; one run at the chosen period of 15000 ps met it (WNS +3519 ps) and passed `synth.check`; rounded to 2 significant digits; not from the package" }
 
 [[period]]
 variant = "ibex.minimal"
 cells = 20000
 pnr = true
-period_ps = { sky130 = 13000, asap7-mvt = 890 }
+period_ps = { sky130 = 13000, asap7-mvt = 890, ics55 = 7200 }
 source = "v0, 2026-11-07, main 361458f47: 0.9 x 14.216 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 22 ns, a second at the target 13 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
-kit_period_source = { asap7-mvt = "v0, 2026-12-04, commit 945b64e93: 0.9 x 0.990 ns, the achieved period (period minus the setup WNS of +10 ps at the end of `timing_legal`, our timer on the placed design with Steiner wires and ideal clocks) of `bench corpus pnr --kit asap7-mvt` at the target 1000 ps; the repair met 1000 ps with no violating endpoint, so the achieved period is at most 990 ps; rounded to 2 significant digits; not from the package" }
+kit_period_source = { ics55 = "v0, 2026-12-30, commit 7684226b28: 0.9 x 7.990 ns, the achieved period (period minus the setup WNS at the end of `remap`, our timer, no wires) of `bench corpus pnr --kit ics55 --to synth` at a loose target of 20000 ps; one run at the chosen period of 7200 ps met it (WNS +580 ps) and passed `synth.check`; rounded to 2 significant digits; not from the package", asap7-mvt = "v0, 2026-12-04, commit 945b64e93: 0.9 x 0.990 ns, the achieved period (period minus the setup WNS of +10 ps at the end of `timing_legal`, our timer on the placed design with Steiner wires and ideal clocks) of `bench corpus pnr --kit asap7-mvt` at the target 1000 ps; the repair met 1000 ps with no violating endpoint, so the achieved period is at most 990 ps; rounded to 2 significant digits; not from the package" }
 orfs_min_ps = 9062
 orfs_min_source = "20261118T031552Z, 6c44f874d6d6263384993ed9b89c5a579c585ab7: smallest met target of the ORFS search from 13000 ps (runs 13000+ 11700+ 10530+ 9477+ 8529- 9003- 9240+ 9121+ 9062+; + met, - missed), the judge reads our SDC at each target with ideal clocks"
 pnr_relaxed_ps = 13000
@@ -182,8 +185,9 @@ source = "v0, 2026-11-10, main d153d0b62: derived from ara.default (floating-poi
 variant = "serial_link.default"
 cells = 10000
 pnr = true
-period_ps = { sky130 = 4800 }
+period_ps = { sky130 = 4800, ics55 = 2600 }
 source = "v0, 2026-11-07, main 361458f47: 0.9 x 5.369 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 8 ns, a second at the target 4.8 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
+kit_period_source = { ics55 = "v0, 2026-12-30, commit 7684226b28: 0.9 x 2.841 ns, the achieved period (period minus the setup WNS at the end of `remap`, our timer, no wires) of `bench corpus pnr --kit ics55 --to synth` at a loose target of 20000 ps; one run at the chosen period of 2600 ps met it (WNS +498 ps) and passed `synth.check`; rounded to 2 significant digits; not from the package" }
 pnr_relaxed_ps = 5927
 pnr_relaxed_source = "20261118, 6c44f874d6d6263384993ed9b89c5a579c585ab7: the largest met target of the our-flow search from 4800 ps (5927+, see min_source); the ORFS search met 5927 ps, so 5927 is at or above both minima"
 orfs_min_ps = 3916
@@ -228,8 +232,9 @@ source = "v0, 2026-11-10, main d153d0b62: 0.9 x 51.052 ns, the achieved period (
 variant = "spi_host.default"
 cells = 20000
 pnr = true
-period_ps = { sky130 = 11000 }
+period_ps = { sky130 = 11000, ics55 = 3500 }
 source = "v0, 2026-11-07, main 361458f47: 0.9 x 12.278 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 19 ns, a second at the target 11 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
+kit_period_source = { ics55 = "v0, 2026-12-30, commit 7684226b28: 0.9 x 3.914 ns, the achieved period (period minus the setup WNS at the end of `remap`, our timer, no wires) of `bench corpus pnr --kit ics55 --to synth` at a loose target of 20000 ps; one run at the chosen period of 3500 ps met it (WNS +131 ps) and passed `synth.check`; rounded to 2 significant digits; not from the package" }
 
 [[period]]
 variant = "mempool.minpool_blocks"

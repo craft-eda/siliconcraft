@@ -656,6 +656,7 @@ asap7 = 1000.0
 
 [variant.period_ps]
 asap7 = 1000
+ics55 = 5900
 sky130 = 14000
 
 [[variant.replace]]
@@ -675,6 +676,9 @@ upstream_sha256 = "6ae2e47b98f8129b67a05494826002d3db71f80a89e9caf038c197df1d548
 adapter = "adapters/asap7/cv32e40p_sim_clock_gate.sv"
 cells = ["ICGx1_ASAP7_75t_R"]
 reason = "the clock gate of CV32E40P as a library cell"
+
+[variant.kit_period_source]
+ics55 = "v0, 2026-12-30, commit 7684226b28: 0.9 x 6.549 ns, the achieved period (period minus the setup WNS at the end of `remap`, our timer, no wires) of `bench corpus pnr --kit ics55 --to synth` at a loose target of 20000 ps; one run at the chosen period of 5900 ps met it (WNS +1272 ps) and passed `synth.check`; rounded to 2 significant digits; not from the package"
 
 [[variant]]
 id = "cva6.default"
@@ -771,7 +775,11 @@ asap7 = 1500.0
 
 [variant.period_ps]
 asap7 = 1500
+ics55 = 13000
 sky130 = 28000
+
+[variant.kit_period_source]
+ics55 = "v0, 2026-12-30, commit 7684226b28: 0.9 x 14.792 ns, the achieved period (period minus the setup WNS at the end of `remap`, our timer, no wires) of `bench corpus pnr --kit ics55 --to synth` at a loose target of 20000 ps; one run at the chosen period of 13000 ps met it (WNS +400 ps) and passed `synth.check`; rounded to 2 significant digits; not from the package"
 
 [[variant]]
 id = "cvfpu.full"
@@ -965,6 +973,7 @@ asap7 = 1000.0
 [variant.period_ps]
 asap7 = 1000
 asap7-mvt = 890
+ics55 = 7200
 sky130 = 13000
 
 [[variant.replace]]
@@ -1005,6 +1014,7 @@ reason = "the clock multiplexer of the generic primitives of Ibex as a library c
 
 [variant.kit_period_source]
 asap7-mvt = "v0, 2026-12-04, commit 945b64e93: 0.9 x 0.990 ns, the achieved period (period minus the setup WNS of +10 ps at the end of `timing_legal`, our timer on the placed design with Steiner wires and ideal clocks) of `bench corpus pnr --kit asap7-mvt` at the target 1000 ps; the repair met 1000 ps with no violating endpoint, so the achieved period is at most 990 ps; rounded to 2 significant digits; not from the package"
+ics55 = "v0, 2026-12-30, commit 7684226b28: 0.9 x 7.990 ns, the achieved period (period minus the setup WNS at the end of `remap`, our timer, no wires) of `bench corpus pnr --kit ics55 --to synth` at a loose target of 20000 ps; one run at the chosen period of 7200 ps met it (WNS +580 ps) and passed `synth.check`; rounded to 2 significant digits; not from the package"
 
 [[variant]]
 id = "ibex.full"
@@ -1044,6 +1054,7 @@ asap7 = 1000.0
 
 [variant.period_ps]
 asap7 = 1000
+ics55 = 15000
 sky130 = 20000
 
 [[variant.replace]]
@@ -1081,6 +1092,9 @@ upstream_sha256 = "d0010a7d97322a118a3675fec879bdf59179ea6a1036ab6d0001feeada732
 adapter = "adapters/asap7/ibex_prim_clock_mux2.sv"
 cells = ["AO22x1_ASAP7_75t_R", "INVx1_ASAP7_75t_R"]
 reason = "the clock multiplexer of the generic primitives of Ibex as a library cell"
+
+[variant.kit_period_source]
+ics55 = "v0, 2026-12-30, commit 7684226b28: 0.9 x 16.795 ns, the achieved period (period minus the setup WNS at the end of `remap`, our timer, no wires) of `bench corpus pnr --kit ics55 --to synth` at a loose target of 20000 ps; one run at the chosen period of 15000 ps met it (WNS +3519 ps) and passed `synth.check`; rounded to 2 significant digits; not from the package"
 
 [[variant]]
 id = "ita.default"
@@ -2561,6 +2575,7 @@ asap7 = 8000.0
 
 [variant.period_ps]
 asap7 = 500
+ics55 = 2600
 sky130 = 4800
 
 [[variant.sdc_defects]]
@@ -2584,6 +2599,9 @@ upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293
 adapter = "adapters/asap7/tc_clk.sv"
 cells = ["AND2x2_ASAP7_75t_R", "AO22x1_ASAP7_75t_R", "BUFx2_ASAP7_75t_R", "ICGx1_ASAP7_75t_R", "INVx1_ASAP7_75t_R", "INVx2_ASAP7_75t_R", "OR2x2_ASAP7_75t_R", "XOR2x1_ASAP7_75t_R"]
 reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[variant.kit_period_source]
+ics55 = "v0, 2026-12-30, commit 7684226b28: 0.9 x 2.841 ns, the achieved period (period minus the setup WNS at the end of `remap`, our timer, no wires) of `bench corpus pnr --kit ics55 --to synth` at a loose target of 20000 ps; one run at the chosen period of 2600 ps met it (WNS +498 ps) and passed `synth.check`; rounded to 2 significant digits; not from the package"
 
 [[variant]]
 id = "snitch_cluster.minimal"
@@ -2986,6 +3004,7 @@ asap7 = 500.0
 
 [variant.period_ps]
 asap7 = 500
+ics55 = 3500
 sky130 = 11000
 
 [[variant.replace]]
@@ -3005,6 +3024,9 @@ upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293
 adapter = "adapters/asap7/tc_clk.sv"
 cells = ["AND2x2_ASAP7_75t_R", "AO22x1_ASAP7_75t_R", "BUFx2_ASAP7_75t_R", "ICGx1_ASAP7_75t_R", "INVx1_ASAP7_75t_R", "INVx2_ASAP7_75t_R", "OR2x2_ASAP7_75t_R", "XOR2x1_ASAP7_75t_R"]
 reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[variant.kit_period_source]
+ics55 = "v0, 2026-12-30, commit 7684226b28: 0.9 x 3.914 ns, the achieved period (period minus the setup WNS at the end of `remap`, our timer, no wires) of `bench corpus pnr --kit ics55 --to synth` at a loose target of 20000 ps; one run at the chosen period of 3500 ps met it (WNS +131 ps) and passed `synth.check`; rounded to 2 significant digits; not from the package"
 
 [[variant]]
 id = "taxi.eth_phy_10g"
