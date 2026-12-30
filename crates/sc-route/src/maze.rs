@@ -520,6 +520,8 @@ struct TreeIndex {
     nbx: usize,
     /// The lower bound of the heuristic of each used block, and the block.
     order: Vec<(u64, u32)>,
+    /// The heuristic and the position of each node looked at for the least one.
+    seen: Vec<(u64, u32)>,
     /// The positions picked for a search.
     hit: Vec<u32>,
 }
@@ -560,6 +562,7 @@ impl TreeIndex {
         xy: impl Fn(u32) -> (usize, usize),
     ) {
         self.hit.clear();
+        self.seen.clear();
         self.order.clear();
         let nbx = self.nbx;
         for &b in &self.used {
@@ -582,17 +585,24 @@ impl TreeIndex {
         self.order.sort_unstable();
         // The least heuristic of any node: blocks by their bound, until a bound passes it.
         let mut hmin = u64::MAX;
+        let mut looked = 0;
         for &(lb, b) in &self.order {
             if lb > hmin {
                 break;
             }
+            looked += 1;
             for &p in &self.blocks[b as usize] {
                 let (x, y) = xy(p);
-                hmin = hmin.min(h(x, y));
+                let v = h(x, y);
+                hmin = hmin.min(v);
+                self.seen.push((v, p));
             }
         }
         let limit = hmin.saturating_add(reach);
-        for &(lb, b) in &self.order {
+        // The blocks looked at have their values; the others within the limit follow.
+        let picked = self.seen.iter().filter(|&&(v, _)| v <= limit);
+        self.hit.extend(picked.map(|&(_, p)| p));
+        for &(lb, b) in &self.order[looked..] {
             if lb > limit {
                 break;
             }
