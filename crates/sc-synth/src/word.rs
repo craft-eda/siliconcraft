@@ -386,7 +386,14 @@ impl Check<WordSubject> for WordRefinement {
         env: &Env,
         patterns: u32,
     ) -> Result<Vec<Mismatch>, Diagnostic> {
-        refine(before, after, &BTreeMap::new(), env, patterns)
+        refine(
+            before,
+            after,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            env,
+            patterns,
+        )
     }
 }
 
@@ -394,6 +401,90 @@ impl Check<WordSubject> for WordRefinement {
 /// before the pass and its name after it. The register of the module before is paired under its
 /// new name.
 pub type Renames = BTreeMap<String, BTreeMap<String, String>>;
+
+/// The registers that a pass split into runs of bits: for each module (by name), the name of a
+/// register before the pass and, for each register of its runs after it, the name, the first bit
+/// of the run and its width. The register before is paired with its runs: its free value is
+/// their values joined, and its next state is theirs joined.
+pub type Splits = BTreeMap<String, BTreeMap<String, Vec<(String, u32, u32)>>>;
+
+/// The `w` bits of `v` from bit `lo`.
+fn slice_val(v: &Val, lo: u32, w: u32) -> Result<Val, Diagnostic> {
+    Ok(Val {
+        bits: crate::sroa::slice(&v.bits, lo, w)?,
+        care: crate::sroa::slice(&v.care, lo, w)?,
+    })
+}
+
+/// A value or register of a run with the first bit of the run and its width.
+type Run<T> = (T, u32, u32);
+
+/// What the registers of a module that a pass split say about its two sides.
+#[derive(Default)]
+struct SplitSide {
+    /// A free value before and the values of its runs after, with the first bit of each.
+    free: Vec<(ValueId, u32, Vec<Run<ValueId>>)>,
+    /// A value of a register before and of a run after, with the bits of the run.
+    cuts: Vec<(ValueId, ValueId, u32, u32, String)>,
+    /// A register before and its runs after.
+    regs: Vec<(OpId, Vec<Run<OpId>>, String)>,
+}
+
+/// Takes the registers that were split out of the pairing of the two sides and into `SplitSide`.
+fn take_splits(
+    module: &str,
+    sb: &mut Side,
+    sa: &mut Side,
+    splits: &BTreeMap<String, Vec<(String, u32, u32)>>,
+) -> Result<SplitSide, Diagnostic> {
+    let mut out = SplitSide::default();
+    let reg = OpKind::Reg.name();
+    for (old, parts) in splits {
+        let missing =
+            |what: &str| unpaired(module, &format!("{what} of word.reg {old:?} is missing"));
+        let ob = sb
+            .regs
+            .remove(&Key::RegNext(old.clone()))
+            .ok_or_else(|| missing("the next state"))?;
+        let (vb, wb) = sb
+            .free
+            .remove(&Key::Result(reg, old.clone(), 0))
+            .ok_or_else(|| missing("the output"))?;
+        let mut run_regs = Vec::new();
+        let mut run_free = Vec::new();
+        for (new, lo, w) in parts {
+            let oa = sa
+                .regs
+                .remove(&Key::RegNext(new.clone()))
+                .ok_or_else(|| missing("the run"))?;
+            run_regs.push((oa, *lo, *w));
+            let (va, _) = sa
+                .free
+                .remove(&Key::Result(reg, new.clone(), 0))
+                .ok_or_else(|| missing("the output of a run"))?;
+            run_free.push((va, *lo, *w));
+            for part in ["clock", "asynchronous reset"] {
+                if let Some(v) = sb.cuts.get(&Key::RegPart(old.clone(), part)).copied() {
+                    sb.cuts.insert(Key::RegPart(new.clone(), part), v);
+                }
+            }
+            let value = "asynchronous reset value";
+            if let (Some(x), Some(y)) = (
+                sb.cuts.get(&Key::RegPart(old.clone(), value)).copied(),
+                sa.cuts.remove(&Key::RegPart(new.clone(), value)),
+            ) {
+                out.cuts
+                    .push((x, y, *lo, *w, format!("{value} of word.reg {new:?}")));
+            }
+        }
+        for part in ["clock", "asynchronous reset", "asynchronous reset value"] {
+            sb.cuts.remove(&Key::RegPart(old.clone(), part));
+        }
+        out.free.push((vb, wb, run_free));
+        out.regs.push((ob, run_regs, old.clone()));
+    }
+    Ok(out)
+}
 
 /// [`WordRefinement`] for a pass that renames registers (`renames`).
 #[allow(
@@ -404,6 +495,7 @@ pub(crate) fn refine(
     before: &WordSubject,
     after: &WordSubject,
     renames: &Renames,
+    splits: &Splits,
     env: &Env,
     patterns: u32,
 ) -> Result<Vec<Mismatch>, Diagnostic> {
@@ -429,10 +521,14 @@ pub(crate) fn refine(
             let Some(ma) = after_modules.iter().find(|m| a.module_name(**m) == name) else {
                 return Err(unpaired(name, "the module is missing"));
             };
-            let (sb, sa) = (
+            let (mut sb, mut sa) = (
                 side(b, mb, renames.get(name).unwrap_or(&none)),
                 side(a, *ma, &none),
             );
+            let split = match splits.get(name) {
+                Some(s) => take_splits(name, &mut sb, &mut sa, s)?,
+                None => SplitSide::default(),
+            };
             for (k, (_, wb)) in &sb.free {
                 match sa.free.get(k) {
                     None => return Err(unpaired(name, &format!("{} is missing", k.describe()))),
@@ -490,6 +586,17 @@ pub(crate) fn refine(
                         fa.push((*va, bits));
                     }
                 }
+                for (vb, w, runs) in &split.free {
+                    let bits = match p {
+                        0 => Bits::zero(*w),
+                        1 => ones(*w),
+                        _ => random_bits(&mut rng, *w),
+                    };
+                    fb.push((*vb, bits.clone()));
+                    for (va, lo, rw) in runs {
+                        fa.push((*va, crate::sroa::slice(&bits, *lo, *rw)?));
+                    }
+                }
                 // The evaluator wants no particular order, but a fixed one is cheap.
                 let rb = eb
                     .eval(&fb)
@@ -519,6 +626,39 @@ pub(crate) fn refine(
                             before: text(x),
                             after: text(y),
                         });
+                    }
+                }
+                for (x, y, lo, w, what) in &split.cuts {
+                    let (Some(vx), Some(vy)) = (lookup(&rb, *x), lookup(&ra, *y)) else {
+                        continue;
+                    };
+                    let vx = slice_val(vx, *lo, *w)?;
+                    if !refines(&vx, vy) {
+                        found.push(Mismatch {
+                            unit: name.to_owned(),
+                            what: what.clone(),
+                            pattern: p,
+                            before: text(&vx),
+                            after: text(vy),
+                        });
+                    }
+                }
+                for (ob, runs, old) in &split.regs {
+                    let x =
+                        reg_next(b, *ob, &rb).map_err(|e| cannot_evaluate(name, "before", &e))?;
+                    for (oa, lo, w) in runs {
+                        let y = reg_next(a, *oa, &ra)
+                            .map_err(|e| cannot_evaluate(name, "after", &e))?;
+                        let xs = slice_val(&x, *lo, *w)?;
+                        if !refines(&xs, &y) {
+                            found.push(Mismatch {
+                                unit: name.to_owned(),
+                                what: format!("next state of word.reg {old:?} from bit {lo}"),
+                                pattern: p,
+                                before: text(&xs),
+                                after: text(&y),
+                            });
+                        }
                     }
                 }
                 for (k, (mem_b, ports_b)) in &sb.mems {

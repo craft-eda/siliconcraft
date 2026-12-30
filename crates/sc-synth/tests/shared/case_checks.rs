@@ -150,6 +150,15 @@ fn retyped_grids(before: &WordIr, after: &WordIr) -> std::collections::BTreeMap<
             {
                 out.insert(name.clone(), *elem);
             }
+            // A register that `split_hold_runs` cut into runs of one width: the runs are the
+            // elements of the grid of that width.
+            if let sc_word::Ty::Int(w) = t
+                && *w > 0
+                && sc_word::element_name(&name, 0, *w).as_deref() == Some(new.as_str())
+                && matches!(ty, sc_word::Ty::Int(total) if total.is_multiple_of(*w))
+            {
+                out.insert(name.clone(), *w);
+            }
         }
     }
     out

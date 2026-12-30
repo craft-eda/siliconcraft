@@ -793,7 +793,14 @@ impl sc_pass::Check<WordSubject> for RetypeRefinement {
             }
         }
         let mut found = names_wrong(before, after, renames);
-        found.extend(refine(before, after, renames, env, patterns)?);
+        found.extend(refine(
+            before,
+            after,
+            renames,
+            &BTreeMap::new(),
+            env,
+            patterns,
+        )?);
         Ok(found)
     }
 }

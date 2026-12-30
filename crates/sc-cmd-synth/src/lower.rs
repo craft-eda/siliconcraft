@@ -19,8 +19,9 @@ use sc_synth::{
     ExpandMul, ExpandRefinement, ExpandShiftx, FfExtract, FlattenArrayReg, Inline,
     InlineRefinement, Lower, LowerOpts, LowerRefinement, MatchLib, MemoryMap, MemoryMapRefinement,
     MemoryShare, PortConstants, Predecode, PropagationRefinement, RefineUndef, RetypeArrayReg,
-    RetypeRefinement, Sroa, SroaRefinement, TOPS, Tops, WordPassKnobs, WordRefinement, WordSubject,
-    applied_in, blocks_in, has_unknown, pin_rows, registers_of, tops_in, word_ids_of,
+    RetypeRefinement, SplitHoldRuns, SplitRefinement, Sroa, SroaRefinement, TOPS, Tops,
+    WordPassKnobs, WordRefinement, WordSubject, applied_in, blocks_in, has_unknown, pin_rows,
+    registers_of, tops_in, word_ids_of,
 };
 use sc_word::{UNDEF_RECORDS, UndefRecord, UndefRecords, WORD, WordIr};
 use schemars::JsonSchema;
@@ -324,7 +325,7 @@ impl Command<Ctx> for LowerCmd {
         .with_undoable(true)
         .with_cancellable(true)
         .with_phases(&["lower", "commit"])
-        .with_optional_phases(&["memory_share", "memory_map", "retype_array_reg", "flatten_array_reg", "sroa", "ff_extract", "expand_array_get", "r4", "expand_shiftx", "predecode", "refine_undef", "csa_merge", "expand_mul", "verify_input", "verify_result", "self_check", "merge", "propagation_check", "pins", "inline_plan", "inline_build", "inline_check_sides", "inline_check_hash", "inline_check_cones", "scans", "scan", "plan", "apply", "structure", "specs", "pieces"])
+        .with_optional_phases(&["memory_share", "memory_map", "retype_array_reg", "flatten_array_reg", "sroa", "split_hold_runs", "ff_extract", "expand_array_get", "r4", "expand_shiftx", "predecode", "refine_undef", "csa_merge", "expand_mul", "verify_input", "verify_result", "self_check", "merge", "propagation_check", "pins", "inline_plan", "inline_build", "inline_check_sides", "inline_check_hash", "inline_check_cones", "scans", "scan", "plan", "apply", "structure", "specs", "pieces"])
         .with_progress(&[("lower", "modules"), ("self_check", "modules")])
         .with_summary(&["synth.lower.flops", "synth.lower.and_nodes"])
         .with_facts(
@@ -477,6 +478,26 @@ impl Command<Ctx> for LowerCmd {
         } else {
             sc_synth::Known::new()
         });
+        // A register of a row whose parts hold under different conditions is cut into one
+        // register for each part first, so each part gets its own enable.
+        if plan.has(SplitHoldRuns::META.name)
+            && plan.has(FfExtract::META.name)
+            && has_unknown(expanded.as_ref().unwrap_or(word), &known)
+        {
+            let mut split = SplitHoldRuns {
+                known: Some(known.clone()),
+                ..SplitHoldRuns::default()
+            };
+            let mut subject = WordSubject {
+                ir: expanded.as_ref().unwrap_or(word).clone(),
+                regions: design.dp_regions.clone(),
+                onehot_conflicts: 0,
+            };
+            let ran = run_pass(&mut ctx.env, &mut split, &mut subject, &SplitRefinement)?;
+            if !ran.skipped {
+                expanded = Some(subject.ir);
+            }
+        }
         for i in 0..plan.passes.len() {
             if plan.passes[i].name != FfExtract::META.name {
                 continue;

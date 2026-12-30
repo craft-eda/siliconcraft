@@ -161,7 +161,7 @@ pub(super) fn resolve(ir: &WordIr, idx: &Concats, mut s: Slot) -> Res {
 
 /// The multiplexer that makes `s`, if it has a one-bit select: (select, true arm, false arm),
 /// the arms taken at the bits of `s`.
-fn mux_of(ir: &WordIr, s: Slot) -> Option<(ValueId, Slot, Slot)> {
+pub(super) fn mux_of(ir: &WordIr, s: Slot) -> Option<(ValueId, Slot, Slot)> {
     let op = ir.value_op(s.v);
     if ir.op_kind(op) != OpKind::Mux {
         return None;

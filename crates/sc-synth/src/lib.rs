@@ -129,6 +129,7 @@ pub use ff_extract::{
     ProofBudget, Taken, Unproven, ff_extract, has_unknown, holds::verify_holds, registers_of,
     take_controls_among, take_controls_faulted, take_controls_with, verify_controls,
 };
+pub use ff_extract::{SplitCounts, SplitFault, SplitHoldRuns, SplitRefinement};
 pub use flatten::flatten_design;
 pub use flatten_array_reg::{FlattenArrayReg, FlattenCounts, FlattenFault};
 pub use gvn::{Gvn, NumberingCounts, gvn};

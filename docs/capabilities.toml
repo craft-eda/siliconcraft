@@ -614,6 +614,15 @@ note = "The pass `flatten_array_reg` (stage `lower`, before `sroa`, and on the g
 
 [[capability]]
 guide = "synthesis/elaboration#decoders-and-array-reads"
+name = "Register split at the runs that hold differently"
+need = "Cut a register whose parts hold under different conditions into one register for each part, so each part gets its own enable and clock gate"
+reference = "Yosys opt_dff"
+status = "done"
+issues = [1527]
+note = "The pass `split_hold_runs` (stage `lower`, after `sroa`) cuts a register that `sroa` made at the runs of its data that hold under different conditions, when a run of at least 4 bits holds; any other register stays one register."
+
+[[capability]]
+guide = "synthesis/elaboration#decoders-and-array-reads"
 name = "Shift with free fill at a computed start"
 need = "Read a range of bits of a value at a start that is a signal (a part select), as a tree of selects over the bits below an affine start or as a shift, by the smaller one, with the free bits of a start past the value named by records"
 reference = "none"

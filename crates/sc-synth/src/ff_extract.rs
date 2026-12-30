@@ -62,8 +62,10 @@ use crate::codes::{SYN0114, SYN0115, SYN0116};
 mod arms;
 pub mod holds;
 mod onehot;
+mod split;
 #[cfg(test)]
 pub(crate) use onehot::HOLD_MIN_BITS;
+pub use split::{SplitCounts, SplitFault, SplitHoldRuns, SplitRefinement};
 mod split_check;
 use crate::word::WordSubject;
 use sc_api::fact::Fact;

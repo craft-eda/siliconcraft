@@ -379,6 +379,13 @@ const FAULT_ENUMS: &[FaultEnum] = &[
         pass: "retype_array_reg",
     },
     FaultEnum {
+        name: "SplitFault",
+        file: "crates/sc-synth/src/ff_extract/split.rs",
+        group: "split_hold_runs",
+        prefix: "",
+        pass: "split_hold_runs",
+    },
+    FaultEnum {
         name: "FlattenFault",
         file: "crates/sc-synth/src/flatten_array_reg.rs",
         group: "flatten_array_reg",

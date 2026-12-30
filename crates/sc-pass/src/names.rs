@@ -23,6 +23,7 @@ pub const PASS_NAMES: &[&str] = &[
     "retype_array_reg",
     "flatten_array_reg",
     "sroa",
+    "split_hold_runs",
     "expand_array_get",
     "expand_shiftx",
     "predecode",

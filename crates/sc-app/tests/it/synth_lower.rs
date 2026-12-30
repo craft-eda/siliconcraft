@@ -327,21 +327,26 @@ fn self_check_off_is_syn0005() {
         .iter()
         .filter(|d| d.code().as_str() == "SYN0005")
         .collect();
-    // One note for each pass that ran: `retype_array_reg` (the design has a register), `refine_undef` (the design has a free value), `lower`,
+    // One note for each pass that ran: `retype_array_reg` and `flatten_array_reg` (the design has a register), `refine_undef` (the design has a free value), `lower`,
     // `port_constants` and `inline`. The second `ff_extract` takes only the registers that
     // `sroa` made, and the design has none.
-    assert_eq!(off.len(), 5, "{notes:?}");
+    assert_eq!(off.len(), 6, "{notes:?}");
     assert!(
         off[0].message.contains("pass retype_array_reg "),
         "{}",
         off[0].message
     );
     assert!(
-        off[1].message.contains("pass refine_undef "),
+        off[1].message.contains("pass flatten_array_reg "),
         "{}",
         off[1].message
     );
-    assert!(off[2].message.contains("pass lower "), "{}", off[2].message);
+    assert!(
+        off[2].message.contains("pass refine_undef "),
+        "{}",
+        off[2].message
+    );
+    assert!(off[3].message.contains("pass lower "), "{}", off[3].message);
 }
 
 #[test]
