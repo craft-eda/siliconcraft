@@ -572,3 +572,25 @@ fn a_placement_that_cannot_be_legalised_is_cts0037() {
     assert_eq!(before.epoch, ctx.db.snapshot().epoch);
     assert_eq!(table(&ctx), Vec::<Entry>::new());
 }
+
+/// A gate whose output drives no clock pin has no tree below it that reaches a sink: the build
+/// takes it as an input with no latency below, the other gates keep their values, and the gate
+/// itself gets no entry.
+#[test]
+fn a_gate_that_drives_nothing_gets_no_entry_and_leaves_the_others() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let base = netlist(false, true);
+    let v = base.replace(
+        "endmodule",
+        "wire gc_g4;\nsky130_fd_sc_hd__dlclkp_1 g4 (.CLK(clk), .GATE(en), .GCLK(gc_g4));\nendmodule",
+    );
+    let mut ctx = placed(&reg, dir.path(), &v, &sdc("", false));
+    let out = annotate(&reg, &mut ctx);
+    let t = table(&ctx);
+    assert!(t.iter().all(|e| &*e.key.inst != "g4"), "{out}");
+    assert_eq!(out["clocks"][0]["gates"].as_u64(), Some(3), "{out}");
+    for g in ["g0", "g1", "g2"] {
+        assert!(value_of(&t, g, "clk").is_finite(), "{g}");
+    }
+}

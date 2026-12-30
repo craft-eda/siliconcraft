@@ -40,8 +40,24 @@ pub struct Split {
     pub eb: i64,
 }
 
+/// The longest wire a detour makes, in database units: the largest length whose square an `f64`
+/// still holds exactly. A delay that needs more is out of reach of any wire the builders make.
+const MAX_DETOUR_DBU: i64 = 1 << 52;
+
+/// The steps of one database unit that make up the round-off of the root of [`detour`]; after
+/// them the step doubles, so the search ends for every input.
+const FINE_STEPS: u32 = 16;
+
 /// The shortest length `l >= min` with `r l (c l / 2 + cap) >= target`.
+///
+/// A target that is not a finite number (a side with no sink delay, `-inf`, gives `+inf`; `NaN`)
+/// or a load or wire that is not finite has no length that reaches it: the caller gets `min`,
+/// the plain wire. A target that needs more than [`MAX_DETOUR_DBU`] gets that length. The
+/// closed form is exact up to round-off; the correction is bounded.
 fn detour(w: WireRc, cap: f64, target: f64, min: i64) -> i64 {
+    if !(target.is_finite() && cap.is_finite() && w.r.is_finite() && w.c.is_finite()) {
+        return min;
+    }
     if target <= w.elmore(min, cap) {
         return min;
     }
@@ -54,14 +70,27 @@ fn detour(w: WireRc, cap: f64, target: f64, min: i64) -> i64 {
         // No resistance: wire adds no delay, no detour helps.
         return min;
     };
+    #[allow(clippy::cast_precision_loss, reason = "a power of two")]
+    let most = MAX_DETOUR_DBU as f64;
+    if !(l < most) {
+        // Too long, or the root is not a number: the longest wire there is.
+        return MAX_DETOUR_DBU.max(min);
+    }
     #[allow(
         clippy::cast_possible_truncation,
-        reason = "a finite length in DBU, far below 2^63"
+        reason = "a finite length below 2^52 DBU"
     )]
-    let mut n = l.ceil() as i64;
-    // Round-off of the root: step up until the delay is reached.
-    while w.elmore(n, cap) < target {
-        n += 1;
+    let mut n = (l.ceil() as i64).max(min);
+    // Round-off of the root: step up until the delay is reached, in a bounded number of steps.
+    let mut step = 1i64;
+    for k in 0..FINE_STEPS + 62 {
+        if w.elmore(n, cap) >= target || n >= MAX_DETOUR_DBU {
+            break;
+        }
+        n = n.saturating_add(step).min(MAX_DETOUR_DBU);
+        if k >= FINE_STEPS {
+            step = step.saturating_mul(2);
+        }
     }
     n.max(min)
 }
@@ -195,5 +224,150 @@ mod tests {
         // A bound above the whole difference needs no detour.
         let n = split(side(0.0, 10.0), side(1000.0, 10.0), 100, W, 2000.0);
         assert_eq!(n, Split { ea: 100, eb: 0 });
+    }
+
+    /// Runs `f` on its own thread and fails when it does not end in ten seconds, so a loop that
+    /// does not end fails the test and does not hang the suite.
+    fn bounded<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the merge does not end")
+    }
+
+    /// A target that is not finite has no wire that reaches it: the plain wire.
+    #[test]
+    fn a_target_that_is_not_finite_gets_the_plain_wire() {
+        for t in [f64::INFINITY, f64::NAN, f64::NEG_INFINITY] {
+            assert_eq!(bounded(move || detour(W, 10.0, t, 123)), 123, "{t}");
+        }
+    }
+
+    /// A load or a wire that is not finite gives the plain wire too.
+    #[test]
+    fn a_load_that_is_not_finite_gets_the_plain_wire() {
+        for c in [f64::INFINITY, f64::NAN] {
+            assert_eq!(bounded(move || detour(W, c, 1000.0, 7)), 7, "{c}");
+        }
+        let bad = WireRc {
+            r: f64::INFINITY,
+            c: 0.2,
+        };
+        assert_eq!(bounded(move || detour(bad, 10.0, 1000.0, 7)), 7);
+    }
+
+    /// A target no wire reaches gets the longest wire, and the delay of one wire as the target
+    /// grows never ends the search.
+    #[test]
+    fn a_huge_target_gets_the_longest_wire() {
+        for t in [1e30, 1e300, f64::MAX] {
+            assert_eq!(
+                bounded(move || detour(W, 10.0, t, 5)),
+                MAX_DETOUR_DBU,
+                "{t}"
+            );
+        }
+        // Only the load adds delay: the root is a division.
+        let linear = WireRc { r: 0.1, c: 0.0 };
+        assert_eq!(
+            bounded(move || detour(linear, 10.0, 1e300, 5)),
+            MAX_DETOUR_DBU
+        );
+        // The minimum above the longest wire stays.
+        assert_eq!(
+            bounded(move || detour(W, 10.0, 1e300, MAX_DETOUR_DBU + 9)),
+            MAX_DETOUR_DBU + 9
+        );
+    }
+
+    /// A target the longest wire reaches is met to the unit even where the round-off of the
+    /// root is many units.
+    #[test]
+    fn a_large_target_is_met_to_the_unit() {
+        for t in [1e9, 1e15, 1e20, 1e23] {
+            let n = bounded(move || detour(W, 10.0, t, 0));
+            assert!(W.elmore(n, 10.0) >= t, "{t} {n}");
+            assert!(W.elmore(n - 1, 10.0) < t, "{t} {n}");
+        }
+    }
+
+    /// A side without a sink delay (`-inf`, the figure of a tree that reaches no sink) ends the
+    /// split with the plain wire to it, with a bound or without.
+    #[test]
+    fn a_side_with_no_delay_gets_the_plain_wire() {
+        let none = Side {
+            tmax: f64::NEG_INFINITY,
+            tmin: f64::NEG_INFINITY,
+            cap: 2.0,
+        };
+        for bound in [0.0, 30.0] {
+            let s = bounded(move || split(side(0.0, 1.0), none, 500, W, bound));
+            assert_eq!(s, Split { ea: 0, eb: 500 }, "{bound}");
+            let s = bounded(move || split(none, side(0.0, 1.0), 500, W, bound));
+            assert_eq!(s, Split { ea: 500, eb: 0 }, "{bound}");
+        }
+        let nan = Side {
+            tmax: f64::NAN,
+            tmin: f64::NAN,
+            cap: f64::NAN,
+        };
+        let s = bounded(move || split(side(0.0, 1.0), nan, 500, W, 0.0));
+        assert_eq!(s.ea + s.eb, 500);
+    }
+
+    /// A very long wire against a short one: the detour is large and still ends.
+    #[test]
+    fn a_large_difference_ends() {
+        let s = bounded(|| split(side(0.0, 1.0), side(1e12, 1.0), 10, W, 0.0));
+        assert!(s.ea > 10 && s.eb == 0, "{s:?}");
+        assert!(W.elmore(s.ea, 1.0) >= 1e12);
+    }
+
+    /// The detour of the one-step loop that the bounded search replaced, for inputs it ends on.
+    #[allow(clippy::cast_possible_truncation, reason = "test inputs")]
+    fn detour_by_steps(w: WireRc, cap: f64, target: f64, min: i64) -> i64 {
+        if target <= w.elmore(min, cap) {
+            return min;
+        }
+        let (a, b) = (w.r * w.c / 2.0, w.r * cap);
+        let l = (-b + (b * b + 4.0 * a * target).sqrt()) / (2.0 * a);
+        let mut n = l.ceil() as i64;
+        while w.elmore(n, cap) < target {
+            n += 1;
+        }
+        n.max(min)
+    }
+
+    /// For finite inputs of every size a design has, the result is that of the old loop.
+    #[test]
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        reason = "test inputs"
+    )]
+    fn finite_inputs_give_the_result_of_the_old_loop() {
+        let mut x = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 11) as f64 / (1u64 << 53) as f64
+        };
+        for _ in 0..20000 {
+            let w = WireRc {
+                r: 1e-7 + next() * 1e-3,
+                c: 1e-5 + next() * 1e-3,
+            };
+            let cap = next() * 500.0;
+            let target = next() * 10f64.powi((next() * 6.0) as i32);
+            let min = (next() * 1e6) as i64;
+            assert_eq!(
+                detour(w, cap, target, min),
+                detour_by_steps(w, cap, target, min),
+                "{w:?} {cap} {target} {min}"
+            );
+        }
     }
 }

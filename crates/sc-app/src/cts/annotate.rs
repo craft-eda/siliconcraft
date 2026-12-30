@@ -96,13 +96,25 @@ fn median(v: &mut [f64]) -> f64 {
 /// clock source, at the planned places.
 fn arrivals(t: &Trial<'_>) -> Vec<TreeArrivals> {
     let none = vec![0.0; t.made.len()];
+    // The gate inputs whose tree below reaches no sink: the gate drives nothing, no value.
+    let empty: BTreeSet<(usize, usize)> = t
+        .parent
+        .iter()
+        .enumerate()
+        .filter(|&(k, _)| !t.made[k].ev.max_ps.is_finite())
+        .filter_map(|(_, p)| *p)
+        .collect();
     let start = super::close::starts(&t.made, &t.parent, &t.planned, &none);
     sc_kernel::map_range(t.made.len(), |k| {
         let m = &t.made[k];
         let mut out = TreeArrivals::default();
         for (s, (obj, role)) in m.objs.iter().enumerate() {
             let at = start[k] + t.planned[k][s];
-            let gate_at = at - m.sinks[s].offset_ps;
+            let gate_at = if empty.contains(&(k, s)) {
+                f64::NAN
+            } else {
+                at - m.sinks[s].offset_ps
+            };
             match (role, obj) {
                 (Role::Gate, Obj::Pin(p)) if gate_at.is_finite() => out.gates.push((*p, gate_at)),
                 (Role::Sink, Obj::Pin(_)) if at.is_finite() => out.registers.push(at),

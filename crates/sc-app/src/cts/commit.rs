@@ -383,8 +383,15 @@ pub(super) fn build_all(
             b.root_slew_ps = in_slew;
             b.root_fall_slew_ps = in_slew;
             let ev = evaluate(&b, &m.sinks, model, lim.max_slew_ps);
-            let o = ev.max_ps;
-            let curve: Vec<f64> = curve.into_iter().map(|x| x - o).collect();
+            // A tree below that reaches no sink (a gate that drives nothing) has no latency:
+            // the gate input needs no offset and its curve is flat, so no infinite delay
+            // reaches the merges above. `cts.annotate` stores no value for such a gate.
+            let (o, curve) = if ev.max_ps.is_finite() {
+                let o = ev.max_ps;
+                (o, curve.into_iter().map(|x| x - o).collect())
+            } else {
+                (0.0, vec![0.0; curve.len()])
+            };
             Ok((b, ev, cell, pin_cap, o, curve))
         })?;
         for (&(i, k, c, _), (b, ev, cell, pin_cap, o, curve)) in inputs.iter().zip(read) {
