@@ -759,8 +759,8 @@ impl RegName {
     /// in two or more packed ranges has the flat index of its trailing ranges (`mem_q[822]` for
     /// `mem_q[1][381]` of `mem_q[7:0][440:0]`), and a single item that ends in indexes and one
     /// range has the range index alone (`q[63]` for `q[1][63:0]`), after the struct form. `None` unless every
-    /// item has more than one piece and the same first piece, and the last selector of that
-    /// piece is a range of [`RegName::width`] indexes; bit `i` takes its index at position `i`
+    /// item has the same pieces up to the first one with a range at its end, more after it, and that
+    /// range has [`RegName::width`] indexes; bit `i` takes its index at position `i`
     /// from the least significant end of the range. The other selectors of the piece stay.
     #[must_use]
     pub fn flat_bit(&self, i: u64) -> Option<String> {
@@ -796,22 +796,33 @@ impl RegName {
         }
     }
 
-    /// The struct member form of [`RegName::flat_bit`].
+    /// The struct member form of [`RegName::flat_bit`]. The variable is the first piece with a range that all items
+    /// share: before it are the generate blocks that it is in.
     fn struct_flat_bit(&self, i: u64, width: u64) -> Option<String> {
-        let head = self.0.first()?.pieces.first()?;
+        let first = self.0.first()?;
+        let is_var = |p: &NamePiece| matches!(p.selectors.last(), Some(Selector::Range { .. }));
+        let at = first.pieces.iter().position(is_var)?;
+        let head = &first.pieces[..=at];
         let same = |d: &DeclName| {
-            d.pieces.len() > 1
-                && d.pieces[0].prefix == head.prefix
-                && d.pieces[0].selectors == head.selectors
+            d.pieces.len() > head.len() && { d.pieces.iter().zip(head) }
+                .all(|(p, h)| p.prefix == h.prefix && p.selectors == h.selectors)
         };
         if !self.0.iter().all(same) {
             return None;
         }
-        let (range, outer) = head.selectors.split_last()?;
-        if !matches!(range, Selector::Range { .. }) || range.len()? != width {
+        let (range, outer) = head[at].selectors.split_last()?;
+        if range.len()? != width {
             return None;
         }
-        let mut out = head.prefix.clone();
+        let mut out = String::new();
+        for p in &head[..at] {
+            out.push_str(&p.prefix);
+            for s in &p.selectors {
+                let _ = write!(out, "{s}");
+            }
+            out.push('.');
+        }
+        out.push_str(&head[at].prefix);
         for s in outer {
             let _ = write!(out, "{s}");
         }
