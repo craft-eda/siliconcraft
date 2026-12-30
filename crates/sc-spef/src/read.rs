@@ -17,8 +17,16 @@
 //!   hold. Errors that leave the stream readable (a bad name, a net kind it does not
 //!   support) are collected, at most [`MAX_ERRORS`]; the others stop the read. No loop recurses.
 //! - The result does not depend on the machine: no hash order is used for output.
+//! - [`read_each`] reads a large file on many threads and hands each net over as it is
+//!   resolved, so the nets are never all in memory; the header comes first on one thread, then
+//!   the text from each line that starts with `*D_NET` is read in parts. A file it cannot read
+//!   that way, or that has an error, is read by [`read`]: the result and the messages are
+//!   always those of [`read`].
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+
+use rayon::prelude::*;
 
 use sc_api::diag::{Code, Diagnostic, Location};
 
@@ -327,7 +335,7 @@ enum Kind {
 }
 
 /// The header as it is read.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Header {
     seen: Vec<&'static str>,
     design: String,
@@ -374,7 +382,7 @@ struct Parser<'a> {
     skipped: BTreeMap<(&'static str, &'static str), Skipped>,
     h: Header,
     name_map: bool,
-    names: HashMap<u64, &'a str>,
+    names: Arc<HashMap<u64, &'a str>>,
     ports: Vec<RawPort<'a>>,
     nets: Vec<RawNet<'a>>,
 }
@@ -397,49 +405,8 @@ fn diag(file: &str, code: Code, pos: Pos, msg: &str) -> Diagnostic {
 /// The errors found, at most [`MAX_ERRORS`], in input order (`SPF0101` to `SPF0119`,
 /// `SPF0121`). Each has a span; the message starts with the line.
 pub fn read(data: &[u8], file: &str) -> Result<(Spef, Vec<Diagnostic>), Vec<Diagnostic>> {
-    sc_format::check_len(data, file).map_err(|d| vec![d])?;
-    let text = match std::str::from_utf8(data) {
-        Ok(t) => t,
-        Err(e) => {
-            let at = e.valid_up_to();
-            let line = data[..at].split(|&b| b == b'\n').count();
-            let pos = Pos {
-                start: at,
-                end: at + e.error_len().unwrap_or(1),
-                line,
-            };
-            return Err(vec![diag(
-                file,
-                SPF0101,
-                pos,
-                "the text is not valid UTF-8 here",
-            )]);
-        }
-    };
-    let mut p = Parser {
-        file,
-        text,
-        lx: Lexer {
-            s: text,
-            pos: 0,
-            line: 1,
-        },
-        peeked: None,
-        errors: Vec::new(),
-        full: false,
-        skipped: BTreeMap::new(),
-        h: Header {
-            divider: '/',
-            delimiter: ':',
-            cap_mul: 1.0,
-            res_mul: 1.0,
-            ..Header::default()
-        },
-        name_map: false,
-        names: HashMap::new(),
-        ports: Vec::new(),
-        nets: Vec::new(),
-    };
+    let text = text_of(data, file)?;
+    let mut p = Parser::new(file, text);
     let parsed = p.parse();
     if parsed.is_err() || !p.errors.is_empty() {
         return Err(p.finish_errors());
@@ -451,7 +418,332 @@ pub fn read(data: &[u8], file: &str) -> Result<(Spef, Vec<Diagnostic>), Vec<Diag
     Ok((spef, p.notes()))
 }
 
+/// What [`read_each`] read: the header, and what `each` made of each net, in file order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReadEach<T> {
+    /// The header.
+    pub header: SpefHeader,
+    /// What `each` made of the nets, in file order.
+    pub nets: Vec<T>,
+    /// The bus delimiter pair of the header, as [`Spef::bus_delimiter`].
+    pub bus_delimiter: Option<(char, char)>,
+}
+
+/// The bytes of the text read in one step of [`read_each`]: the nets of a step are in memory
+/// together.
+const STEP_BYTES: usize = 64 << 20;
+
+/// Reads SPEF text as [`read`] does and gives each net to `each` as soon as it is resolved, on
+/// the threads of the current rayon pool; `each` is made by `each_for` from the bus delimiter
+/// pair of the header, as [`Spef::bus_delimiter`]. `done(range)` is told when the bytes
+/// `range` of `data` are not needed for a while, so that their pages can go: the text of the
+/// nets is read three times, to find the nets, to name them and to read them, and each byte
+/// of it is let go after each time.
+///
+/// The result and the notes are those of [`read`] with `each` applied to its nets, and so are
+/// the errors: a file with an error, or one whose nets cannot be read apart, is read by
+/// [`read`] (whose nets are all in memory at once).
+///
+/// # Errors
+///
+/// The errors of [`read`].
+pub fn read_each<T: Send, F: Fn(SpefNet) -> T + Sync + Send>(
+    data: &[u8],
+    file: &str,
+    each_for: impl Fn(Option<(char, char)>) -> F,
+    done: impl Fn(std::ops::Range<usize>) + Sync,
+) -> Result<(ReadEach<T>, Vec<Diagnostic>), Vec<Diagnostic>> {
+    let whole = || {
+        read(data, file).map(|(spef, notes)| {
+            let each = each_for(spef.bus_delimiter);
+            let nets = spef.nets.into_par_iter().map(&each).collect();
+            let r = ReadEach {
+                header: spef.header,
+                nets,
+                bus_delimiter: spef.bus_delimiter,
+            };
+            (r, notes)
+        })
+    };
+    let Ok(text) = std::str::from_utf8(data) else {
+        return whole();
+    };
+    if sc_format::check_len(data, file).is_err() {
+        return whole();
+    }
+    match in_parts(text, file, &each_for, &done) {
+        Some(r) => Ok(r),
+        None => whole(),
+    }
+}
+
+/// The notes of a part of the text.
+type PartNotes = BTreeMap<(&'static str, &'static str), Skipped>;
+
+/// The nets of a part of the text, as a part reads them alone: the name of each and whether
+/// it ends in an escaped closing bus delimiter, and the notes of the part; `None` when the
+/// part has an error or more than nets.
+fn part_names(
+    top: &Parser<'_>,
+    part: (usize, usize, usize),
+) -> Option<(Vec<(NetKey, bool)>, PartNotes)> {
+    let mut q = top.part(part);
+    if q.sections(None).is_err() || !q.errors.is_empty() || !q.ports.is_empty() {
+        return None;
+    }
+    let mut keys = Vec::with_capacity(q.nets.len());
+    for n in std::mem::take(&mut q.nets) {
+        let mapped = q.mapped(n.name, n.pos)?;
+        let escaped = q.ends_escaped(mapped);
+        keys.push((q.net_key(mapped, n.pos)?, escaped));
+    }
+    q.errors.is_empty().then_some((keys, q.skipped))
+}
+
+/// The steps of about [`STEP_BYTES`] of text the parts are read in: ranges of parts.
+fn steps_of(parts: &[(usize, usize, usize)]) -> Vec<std::ops::Range<usize>> {
+    let mut steps = Vec::new();
+    let mut from = 0;
+    while from < parts.len() {
+        let mut to = from + 1;
+        while to < parts.len() && parts[to].1 - parts[from].0 < STEP_BYTES {
+            to += 1;
+        }
+        steps.push(from..to);
+        from = to;
+    }
+    steps
+}
+
+/// [`read_each`] of text that is UTF-8 and not too long, a part at a time; `None` when the file
+/// is to be read whole.
+#[allow(
+    clippy::too_many_lines,
+    reason = "header, parts, names, then the nets a step at a time: one sequence"
+)]
+fn in_parts<T: Send, F: Fn(SpefNet) -> T + Sync>(
+    text: &str,
+    file: &str,
+    each_for: &impl Fn(Option<(char, char)>) -> F,
+    done: &(impl Fn(std::ops::Range<usize>) + Sync),
+) -> Option<(ReadEach<T>, Vec<Diagnostic>)> {
+    let mut p = Parser::new(file, text);
+    if p.prologue().is_err() || !p.errors.is_empty() {
+        return None;
+    }
+    // The first net: the parts start there and at each line that starts with `*D_NET`.
+    let first = match p.peek() {
+        Ok(Some(t)) => t.pos,
+        _ => return None,
+    };
+    let parts = parts_of(text, first.start, first.line, done);
+    let steps = steps_of(&parts);
+    let bytes = |r: &std::ops::Range<usize>| parts[r.start].0..parts[r.end - 1].1;
+    // The names of all nets first: a node `<net>:<digits>` is an internal node only when
+    // `<net>` is a net of the file.
+    let mut named: Vec<(Vec<(NetKey, bool)>, PartNotes)> = Vec::with_capacity(parts.len());
+    for step in &steps {
+        let part: Vec<_> = parts[step.clone()]
+            .par_iter()
+            .map(|&part| part_names(&p, part))
+            .collect::<Option<_>>()?;
+        named.extend(part);
+        done(bytes(step));
+    }
+    let mut set: HashMap<NetKey, usize> = HashMap::new();
+    let mut keys: Vec<(NetKey, bool)> = Vec::new();
+    for (names, skipped) in &named {
+        for (key, escaped) in names {
+            if set.insert(key.clone(), keys.len()).is_some() {
+                return None;
+            }
+            keys.push((key.clone(), *escaped));
+        }
+        for (k, v) in skipped {
+            p.skipped
+                .entry(*k)
+                .and_modify(|s| s.count += v.count)
+                .or_insert(Skipped {
+                    count: v.count,
+                    first: v.first,
+                    note: v.note,
+                });
+        }
+    }
+    let header = p.header()?;
+    if !p.errors.is_empty() {
+        return None;
+    }
+    // The first net of each part.
+    let mut at = Vec::with_capacity(named.len());
+    let mut n = 0;
+    for (names, _) in &named {
+        at.push(n);
+        n += names.len();
+    }
+    drop(named);
+    let each = each_for(p.h.bus);
+    let mut nets: Vec<T> = Vec::with_capacity(keys.len());
+    for step in steps {
+        let made: Vec<Vec<T>> = step
+            .clone()
+            .into_par_iter()
+            .map(|i| {
+                let mut q = p.part(parts[i]);
+                if q.sections(None).is_err() || !q.errors.is_empty() {
+                    return None;
+                }
+                let raw = std::mem::take(&mut q.nets);
+                let mut out = Vec::with_capacity(raw.len());
+                for (k, n) in raw.iter().enumerate() {
+                    let (key, escaped) = keys.get(at[i] + k)?.clone();
+                    let net = q.resolve_net(n, key, escaped, &set);
+                    if !q.errors.is_empty() {
+                        return None;
+                    }
+                    out.push(each(net));
+                }
+                Some(out)
+            })
+            .collect::<Option<_>>()?;
+        nets.extend(made.into_iter().flatten());
+        done(bytes(&step));
+    }
+    let notes = p.notes();
+    Some((
+        ReadEach {
+            header,
+            nets,
+            bus_delimiter: p.h.bus,
+        },
+        notes,
+    ))
+}
+
+/// The parts of `text` from `start`, where the first net is on line `line`: each from a line
+/// that starts with `*D_NET` and a blank up to the next one, with the line it starts on.
+fn parts_of(
+    text: &str,
+    start: usize,
+    line: usize,
+    done: &(impl Fn(std::ops::Range<usize>) + Sync),
+) -> Vec<(usize, usize, usize)> {
+    /// The bytes one thread looks through for the parts at a time.
+    const WINDOW: usize = 1 << 20;
+    let b = text.as_bytes();
+    let windows: Vec<usize> = (start..b.len()).step_by(WINDOW).collect();
+    // The starts of the parts after the first, and the lines before each window.
+    let found: Vec<(Vec<usize>, Vec<usize>)> = windows
+        .par_iter()
+        .map(|&w| {
+            let end = (w + WINDOW).min(b.len());
+            let (mut starts, mut lines) = (Vec::new(), Vec::new());
+            let mut newlines = 0;
+            for i in w..end {
+                if b[i] == b'\n' {
+                    newlines += 1;
+                    let rest = &b[i + 1..];
+                    if rest.starts_with(b"*D_NET")
+                        && rest.get(6).is_some_and(u8::is_ascii_whitespace)
+                    {
+                        starts.push(i + 1);
+                        lines.push(newlines);
+                    }
+                }
+            }
+            lines.push(newlines);
+            done(w..end);
+            (starts, lines)
+        })
+        .collect();
+    let mut parts = Vec::new();
+    let (mut from, mut from_line, mut base) = (start, line, line);
+    for (starts, lines) in found {
+        for (&s, &l) in starts.iter().zip(&lines) {
+            parts.push((from, s, from_line));
+            (from, from_line) = (s, base + l);
+        }
+        base += lines.last().copied().unwrap_or(0);
+    }
+    parts.push((from, b.len(), from_line));
+    parts
+}
+
+/// `data` as text, or the error of [`read`].
+fn text_of<'a>(data: &'a [u8], file: &str) -> Result<&'a str, Vec<Diagnostic>> {
+    sc_format::check_len(data, file).map_err(|d| vec![d])?;
+    match std::str::from_utf8(data) {
+        Ok(t) => Ok(t),
+        Err(e) => {
+            let at = e.valid_up_to();
+            let line = data[..at].split(|&b| b == b'\n').count();
+            let pos = Pos {
+                start: at,
+                end: at + e.error_len().unwrap_or(1),
+                line,
+            };
+            Err(vec![diag(
+                file,
+                SPF0101,
+                pos,
+                "the text is not valid UTF-8 here",
+            )])
+        }
+    }
+}
+
 impl<'a> Parser<'a> {
+    fn new(file: &'a str, text: &'a str) -> Parser<'a> {
+        Parser {
+            file,
+            text,
+            lx: Lexer {
+                s: text,
+                pos: 0,
+                line: 1,
+            },
+            peeked: None,
+            errors: Vec::new(),
+            full: false,
+            skipped: BTreeMap::new(),
+            h: Header {
+                divider: '/',
+                delimiter: ':',
+                cap_mul: 1.0,
+                res_mul: 1.0,
+                ..Header::default()
+            },
+            name_map: false,
+            names: Arc::default(),
+            ports: Vec::new(),
+            nets: Vec::new(),
+        }
+    }
+
+    /// A parser of the part `(start, end, line)` of the text after the header, with the
+    /// header and the name map of this one.
+    fn part(&self, (start, end, line): (usize, usize, usize)) -> Parser<'a> {
+        let text = &self.text[..end];
+        Parser {
+            file: self.file,
+            text,
+            lx: Lexer {
+                s: text,
+                pos: start,
+                line,
+            },
+            peeked: None,
+            errors: Vec::new(),
+            full: false,
+            skipped: BTreeMap::new(),
+            h: self.h.clone(),
+            name_map: self.name_map,
+            names: Arc::clone(&self.names),
+            ports: Vec::new(),
+            nets: Vec::new(),
+        }
+    }
+
     fn error(&mut self, code: Code, pos: Pos, msg: &str) {
         if self.full {
             return;
@@ -699,6 +991,12 @@ impl<'a> Parser<'a> {
     // ----- header -----
 
     fn parse(&mut self) -> R<()> {
+        self.prologue()?;
+        self.sections(None)
+    }
+
+    /// The header and the sections before the first `*D_NET`, which is the next token after.
+    fn prologue(&mut self) -> R<()> {
         loop {
             let Some(t) = self.peek()? else {
                 let pos = self.eof_pos();
@@ -712,7 +1010,15 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
+        self.sections(Some("*D_NET"))
+    }
+
+    /// The sections after the header, up to the end or up to the first keyword `before`.
+    fn sections(&mut self, before: Option<&str>) -> R<()> {
         while let Some(t) = self.peek()? {
+            if before.is_some_and(|b| is_kw(&t) && t.text == b) {
+                break;
+            }
             if !is_kw(&t) {
                 return self.fail(
                     SPF0103,
@@ -947,7 +1253,7 @@ impl<'a> Parser<'a> {
             }
             match idx {
                 Index::Of(i) => {
-                    if self.names.insert(i, v.text).is_some() {
+                    if Arc::make_mut(&mut self.names).insert(i, v.text).is_some() {
                         self.error(
                             SPF0109,
                             t.pos,
@@ -1425,13 +1731,9 @@ impl<'a> Parser<'a> {
         }
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one pass over the nets: connections, capacitors in both node orders, resistors"
-    )]
-    fn resolve(&mut self) -> Spef {
+    /// The ports of `*PORTS`, resolved.
+    fn header_ports(&mut self) -> Vec<(String, SpefDir)> {
         let ports = std::mem::take(&mut self.ports);
-        let raw_nets = std::mem::take(&mut self.nets);
         let mut header_ports = Vec::new();
         for p in &ports {
             let name = self
@@ -1441,6 +1743,138 @@ impl<'a> Parser<'a> {
                 header_ports.push((name, p.dir));
             }
         }
+        header_ports
+    }
+
+    /// The header of the model; `None` when a port has an error.
+    fn header(&mut self) -> Option<SpefHeader> {
+        let ports = self.header_ports();
+        self.errors.is_empty().then(|| SpefHeader {
+            design: std::mem::take(&mut self.h.design),
+            name_map: self.name_map,
+            ports,
+        })
+    }
+
+    /// The net `n` of the file, whose name is `key`; `escaped` when its name ends in an escaped
+    /// closing bus delimiter. `set` holds the names of the nets of the file.
+    fn resolve_net(
+        &mut self,
+        n: &RawNet<'a>,
+        key: NetKey,
+        escaped: bool,
+        set: &HashMap<NetKey, usize>,
+    ) -> SpefNet {
+        // A bit of the file is never escaped text, and the flag is about a name that also
+        // reads as a bus bit (`a\[03\]` is no bit in either spelling).
+        let escaped = escaped
+            && key.1.is_none()
+            && self
+                .h
+                .bus
+                .is_some_and(|b| sc_core::names::split_bus_bit(&key.0, b).is_some());
+        let mut conns = Vec::with_capacity(n.conns.len());
+        for c in &n.conns {
+            conns.extend(self.dir_conn(c));
+        }
+        // The pins and ports of this net: a coupling capacitor names one of them, and its
+        // other node may belong to another net.
+        let own_pins: HashSet<(&str, &str)> = conns
+            .iter()
+            .filter_map(|c| match c {
+                SpefConn::Pin { inst, pin, .. } => Some((inst.as_str(), pin.as_str())),
+                SpefConn::Port { .. } => None,
+            })
+            .collect();
+        let own_ports: HashSet<&str> = conns
+            .iter()
+            .filter_map(|c| match c {
+                SpefConn::Port { name, .. } => Some(name.as_str()),
+                SpefConn::Pin { .. } => None,
+            })
+            .collect();
+        let is_own = |x: &Node| match x {
+            Node::Internal(_) => true,
+            Node::Pin { inst, pin } => own_pins.contains(&(inst.as_str(), pin.as_str())),
+            Node::Port(p) => own_ports.contains(p.as_str()),
+            Node::Other { .. } => false,
+        };
+        let mut caps = Vec::with_capacity(n.caps.len());
+        for c in &n.caps {
+            let (a, b) = match c.b {
+                None => (self.own(c.a, c.pos, set, &key), Some(None)),
+                Some(raw) => {
+                    let na = self.node(c.a, c.pos, set, &key);
+                    let nb = self.node(raw, c.pos, set, &key);
+                    match (na, nb) {
+                        // A coupling capacitor is symmetric: it is written in the section of
+                        // both nets in the same node order, so a node of another net (an
+                        // internal node, or a pin or port that is not on this net) may come
+                        // first and the node of this net second. Both orders are the same
+                        // capacitor.
+                        (Some(first), Some(second))
+                            if !is_own(&first)
+                                && (is_own(&second)
+                                    || (matches!(first, Node::Other { .. })
+                                        && !matches!(second, Node::Other { .. }))) =>
+                        {
+                            let partner = match first {
+                                Node::Port(p) => SpefPartner::Port(p),
+                                Node::Pin { inst, pin } => SpefPartner::Pin { inst, pin },
+                                Node::Internal(n) => SpefPartner::Node {
+                                    net: key.0.clone(),
+                                    bit: key.1,
+                                    n,
+                                },
+                                Node::Other { net, bit, n } => SpefPartner::Node { net, bit, n },
+                            };
+                            (self.own_node(second, raw, c.pos), Some(Some(partner)))
+                        }
+                        (na, nb) => (
+                            na.and_then(|x| self.own_node(x, c.a, c.pos)),
+                            nb.map(|x| {
+                                Some(match x {
+                                    Node::Port(p) => SpefPartner::Port(p),
+                                    Node::Pin { inst, pin } => SpefPartner::Pin { inst, pin },
+                                    Node::Internal(i) => SpefPartner::Node {
+                                        net: key.0.clone(),
+                                        bit: key.1,
+                                        n: i,
+                                    },
+                                    Node::Other { net, bit, n } => {
+                                        SpefPartner::Node { net, bit, n }
+                                    }
+                                })
+                            }),
+                        ),
+                    }
+                }
+            };
+            if let (Some(a), Some(b)) = (a, b) {
+                caps.push(SpefCap { a, b, ff: c.ff });
+            }
+        }
+        let mut res = Vec::with_capacity(n.res.len());
+        for r in &n.res {
+            let a = self.own(r.a, r.pos, set, &key);
+            let b = self.own(r.b, r.pos, set, &key);
+            if let (Some(a), Some(b)) = (a, b) {
+                res.push((a, b, r.kohm));
+            }
+        }
+        SpefNet {
+            name: key.0,
+            bit: key.1,
+            escaped,
+            conns,
+            caps,
+            res,
+        }
+    }
+
+    fn resolve(&mut self) -> Spef {
+        let header_ports = self.header_ports();
+        let raw_nets = std::mem::take(&mut self.nets);
         // The names of the nets, with the position of the net in the file.
         let mut keys: Vec<Option<NetKey>> = Vec::with_capacity(raw_nets.len());
         let mut escaped: Vec<bool> = Vec::with_capacity(raw_nets.len());
@@ -1463,113 +1897,7 @@ impl<'a> Parser<'a> {
         let mut nets = Vec::with_capacity(raw_nets.len());
         for ((n, key), escaped) in raw_nets.iter().zip(keys).zip(escaped) {
             let Some(key) = key else { continue };
-            // A bit of the file is never escaped text, and the flag is about a name that also
-            // reads as a bus bit (`a\[03\]` is no bit in either spelling).
-            let escaped = escaped
-                && key.1.is_none()
-                && self
-                    .h
-                    .bus
-                    .is_some_and(|b| sc_core::names::split_bus_bit(&key.0, b).is_some());
-            let mut conns = Vec::with_capacity(n.conns.len());
-            for c in &n.conns {
-                conns.extend(self.dir_conn(c));
-            }
-            // The pins and ports of this net: a coupling capacitor names one of them, and its
-            // other node may belong to another net.
-            let own_pins: HashSet<(&str, &str)> = conns
-                .iter()
-                .filter_map(|c| match c {
-                    SpefConn::Pin { inst, pin, .. } => Some((inst.as_str(), pin.as_str())),
-                    SpefConn::Port { .. } => None,
-                })
-                .collect();
-            let own_ports: HashSet<&str> = conns
-                .iter()
-                .filter_map(|c| match c {
-                    SpefConn::Port { name, .. } => Some(name.as_str()),
-                    SpefConn::Pin { .. } => None,
-                })
-                .collect();
-            let is_own = |x: &Node| match x {
-                Node::Internal(_) => true,
-                Node::Pin { inst, pin } => own_pins.contains(&(inst.as_str(), pin.as_str())),
-                Node::Port(p) => own_ports.contains(p.as_str()),
-                Node::Other { .. } => false,
-            };
-            let mut caps = Vec::with_capacity(n.caps.len());
-            for c in &n.caps {
-                let (a, b) = match c.b {
-                    None => (self.own(c.a, c.pos, &set, &key), Some(None)),
-                    Some(raw) => {
-                        let na = self.node(c.a, c.pos, &set, &key);
-                        let nb = self.node(raw, c.pos, &set, &key);
-                        match (na, nb) {
-                            // A coupling capacitor is symmetric: it is written in the section of
-                            // both nets in the same node order, so a node of another net (an
-                            // internal node, or a pin or port that is not on this net) may come
-                            // first and the node of this net second. Both orders are the same
-                            // capacitor.
-                            (Some(first), Some(second))
-                                if !is_own(&first)
-                                    && (is_own(&second)
-                                        || (matches!(first, Node::Other { .. })
-                                            && !matches!(second, Node::Other { .. }))) =>
-                            {
-                                let partner = match first {
-                                    Node::Port(p) => SpefPartner::Port(p),
-                                    Node::Pin { inst, pin } => SpefPartner::Pin { inst, pin },
-                                    Node::Internal(n) => SpefPartner::Node {
-                                        net: key.0.clone(),
-                                        bit: key.1,
-                                        n,
-                                    },
-                                    Node::Other { net, bit, n } => {
-                                        SpefPartner::Node { net, bit, n }
-                                    }
-                                };
-                                (self.own_node(second, raw, c.pos), Some(Some(partner)))
-                            }
-                            (na, nb) => (
-                                na.and_then(|x| self.own_node(x, c.a, c.pos)),
-                                nb.map(|x| {
-                                    Some(match x {
-                                        Node::Port(p) => SpefPartner::Port(p),
-                                        Node::Pin { inst, pin } => SpefPartner::Pin { inst, pin },
-                                        Node::Internal(i) => SpefPartner::Node {
-                                            net: key.0.clone(),
-                                            bit: key.1,
-                                            n: i,
-                                        },
-                                        Node::Other { net, bit, n } => {
-                                            SpefPartner::Node { net, bit, n }
-                                        }
-                                    })
-                                }),
-                            ),
-                        }
-                    }
-                };
-                if let (Some(a), Some(b)) = (a, b) {
-                    caps.push(SpefCap { a, b, ff: c.ff });
-                }
-            }
-            let mut res = Vec::with_capacity(n.res.len());
-            for r in &n.res {
-                let a = self.own(r.a, r.pos, &set, &key);
-                let b = self.own(r.b, r.pos, &set, &key);
-                if let (Some(a), Some(b)) = (a, b) {
-                    res.push((a, b, r.kohm));
-                }
-            }
-            nets.push(SpefNet {
-                name: key.0,
-                bit: key.1,
-                escaped,
-                conns,
-                caps,
-                res,
-            });
+            nets.push(self.resolve_net(n, key, escaped, &set));
         }
         Spef {
             header: SpefHeader {

@@ -6385,6 +6385,7 @@ name = "sc-spef"
 version = "0.0.0"
 dependencies = [
  "proptest",
+ "rayon",
  "sc-api",
  "sc-core",
  "sc-format",

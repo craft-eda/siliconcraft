@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 use sc_api::diag::{Diagnostic, Location, Severity};
 use sc_spef::{
     CONSTRUCTS, INVENTORY, Spef, SpefCap, SpefConn, SpefDir, SpefHeader, SpefNet, SpefNode,
-    SpefPartner, WRITES, read, write_spef_string,
+    SpefPartner, WRITES, read, read_each, write_spef_string,
 };
 
 const HEAD: &str = "*SPEF \"ieee 1481-1999\"\n*DESIGN \"top\"\n*DATE \"d\"\n*VENDOR \"v\"\n\
@@ -19,11 +19,55 @@ const HEAD: &str = "*SPEF \"ieee 1481-1999\"\n*DESIGN \"top\"\n*DATE \"d\"\n*VEN
     *L_UNIT 1 HENRY\n";
 
 fn ok(text: &str) -> (Spef, Vec<Diagnostic>) {
-    read(text.as_bytes(), "t.spef").unwrap_or_else(|d| panic!("{d:#?}\n{text}"))
+    let r = read(text.as_bytes(), "t.spef").unwrap_or_else(|d| panic!("{d:#?}\n{text}"));
+    assert_eq!(
+        by_parts(text.as_bytes()),
+        format!("{:?}", Ok::<_, ()>(&r)),
+        "{text}"
+    );
+    r
 }
 
 fn errs(text: &str) -> Vec<Diagnostic> {
-    read(text.as_bytes(), "t.spef").unwrap_err()
+    let e = read(text.as_bytes(), "t.spef").unwrap_err();
+    assert_eq!(
+        by_parts(text.as_bytes()),
+        format!("{:?}", Err::<(), _>(&e)),
+        "{text}"
+    );
+    e
+}
+
+/// [`read_each`] of `text` as the model and notes or the errors, shown as [`read`] gives
+/// them, with the bytes it let go checked.
+pub(crate) fn by_parts(text: &[u8]) -> String {
+    let done = std::sync::Mutex::new(Vec::new());
+    let r = read_each(text, "t.spef", |_| |n| n, |r| done.lock().unwrap().push(r));
+    // No byte of the header is let go, and a byte of the nets at most three times: once for each
+    // time it is read, unless the file is read whole after an error.
+    let mut done = done.into_inner().unwrap();
+    if let Some(first) = done.iter().map(|r| r.start).min() {
+        assert!(text[first..].starts_with(b"*D_NET"), "{done:?}");
+        let mut times = vec![0u8; text.len() - first];
+        for r in done.drain(..) {
+            for t in &mut times[r.start - first..r.end - first] {
+                *t += 1;
+            }
+        }
+        assert!(times.iter().all(|&t| t <= 3), "{times:?}");
+    }
+    let r = r.map(|(r, notes)| {
+        let spef = Spef {
+            header: r.header,
+            nets: r.nets,
+            bus_delimiter: r.bus_delimiter,
+        };
+        (spef, notes)
+    });
+    match &r {
+        Ok(r) => format!("{:?}", Ok::<_, ()>(r)),
+        Err(e) => format!("{:?}", Err::<(), _>(e)),
+    }
 }
 
 /// The line of the first byte of the first location of `d` (counted from 1).
@@ -858,7 +902,13 @@ mod props {
                     for e in &edits {
                         d = apply(d, e);
                     }
-                    match read(&d, "p.spef") {
+                    let whole = read(&d, "p.spef");
+                    let shown_whole = match &whole {
+                        Ok(r) => format!("{:?}", Ok::<_, ()>(r)),
+                        Err(e) => format!("{:?}", Err::<(), _>(e)),
+                    };
+                    prop_assert_eq!(by_parts(&d).replace("t.spef", "p.spef"), shown_whole);
+                    match whole {
                         Ok(_) => {}
                         Err(diags) => {
                             prop_assert!(!diags.is_empty());
