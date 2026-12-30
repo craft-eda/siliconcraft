@@ -441,6 +441,56 @@ impl SpillingWires {
     /// Fails when the wires cannot be written to the file.
     pub fn push(&mut self, w: &Wire, names: &mut WireNames) -> io::Result<()> {
         self.b.push(w, names);
+        self.spill_full()
+    }
+
+    /// Adds the wires of `part`, which numbered their names in `old` and had no wires before
+    /// them, after the wires before: the result is that of pushing each of them here.
+    ///
+    /// # Errors
+    /// Fails when the wires cannot be written to the file, or `part` holds bytes that are not
+    /// wires.
+    pub(crate) fn append(
+        &mut self,
+        part: &WiresBuilder,
+        old: &[Name],
+        names: &mut WireNames,
+    ) -> io::Result<()> {
+        let broken = || io::Error::new(io::ErrorKind::InvalidData, "bytes that are not wires");
+        let mut d = Decoder::new(&part.body, old);
+        // The names of `part` keep their numbers when those here come first in them: the
+        // names new here are then numbered in the order `part` met them, as pushes would.
+        if old.starts_with(names.list()) {
+            for n in old {
+                names.number(n);
+            }
+            // The span of the first wire is from the start of the text, not from the last
+            // span here: it is encoded again. The spans after are from that one on both sides.
+            if part.count > 0 {
+                let w = d.wire().ok_or_else(broken)?;
+                self.push(&w, names)?;
+                self.b
+                    .body
+                    .extend_from_slice(part.body.get(d.at..).unwrap_or_default());
+                self.b.count += part.count - 1;
+                self.b.cursor = part.cursor;
+            }
+            return self.spill_full();
+        }
+        for _ in 0..part.count {
+            let w = d.wire().ok_or_else(broken)?;
+            self.push(&w, names)?;
+        }
+        Ok(())
+    }
+
+    /// The bytes held so far, unless they were written out to a file.
+    pub(crate) fn into_builder(self) -> Option<WiresBuilder> {
+        self.out.is_none().then_some(self.b)
+    }
+
+    /// Writes the wires held out to the file once they are many.
+    fn spill_full(&mut self) -> io::Result<()> {
         if self.b.body.len() < SPILL_AT {
             return Ok(());
         }

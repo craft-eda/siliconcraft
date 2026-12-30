@@ -514,6 +514,8 @@ struct Reader<'a> {
     outer: Option<&'a Components>,
     /// The folder for the special wiring of a large net ([`crate::SpillingWires`]).
     scratch: Option<&'a std::path::Path>,
+    /// The threads that read the wiring of special nets ahead ([`parallel::Ahead`]).
+    ahead: Option<parallel::Taker<'a>>,
 }
 
 /// The parts of a pin while its option groups are read.
@@ -611,6 +613,7 @@ impl<'a> Reader<'a> {
             later: None,
             outer: None,
             scratch: None,
+            ahead: None,
         }
     }
 
@@ -2360,7 +2363,7 @@ pub fn read_with(src: &[u8], file: &str) -> (ReadResult<Def>, Met) {
 
 /// Reads `src` with one reader that leaves nothing for later.
 #[cfg(test)]
-fn read_from(mut r: Reader<'_>, file: &str) -> (ReadResult<Def>, Met) {
+fn read_from<'a>(mut r: Reader<'a>, file: &'a str) -> (ReadResult<Def>, Met) {
     let halted = r.run().is_err();
     stream::collect(r, halted, file)
 }
