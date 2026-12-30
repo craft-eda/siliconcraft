@@ -1454,6 +1454,7 @@ impl Loader<'_> {
                 self.db(r, c.name.span)?;
             }
             insts.push(inst);
+            self.spill(txn);
         }
         for &span in supply {
             self.note(
