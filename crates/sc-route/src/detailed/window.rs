@@ -1869,11 +1869,16 @@ fn polygons_of(rects: &[(Rect, Option<usize>)]) -> Vec<Vec<usize>> {
             }
         }
     }
-    // The root of a set is its least member, so the first member met opens the group.
+    group_by_root(n, |i| parent.find(i))
+}
+
+/// The members `0..n` grouped by `root_of`, ascending, the groups in the order of their first
+/// member (the root of a `Dsu` is its least member). `root_of` is asked once per member.
+fn group_by_root(n: usize, mut root_of: impl FnMut(usize) -> usize) -> Vec<Vec<usize>> {
     let mut group_of: Vec<usize> = vec![usize::MAX; n];
     let mut groups: Vec<Vec<usize>> = Vec::new();
     for i in 0..n {
-        let root = parent.find(i);
+        let root = root_of(i);
         if group_of[root] == usize::MAX {
             group_of[root] = groups.len();
             groups.push(Vec::new());
@@ -3691,6 +3696,22 @@ mod tests {
             out.push(group);
         }
         out
+    }
+
+    /// A net with many polygons, such as one with thousands of separate pin shapes: the grouping
+    /// asks for each member once, not once per polygon.
+    #[test]
+    fn the_grouping_work_does_not_grow_with_the_number_of_polygons() {
+        let n = 2_000;
+        for polygons in [1, 50, n] {
+            let mut asked = 0usize;
+            let groups = super::group_by_root(n, |i| {
+                asked += 1;
+                i % polygons
+            });
+            assert_eq!(groups.len(), polygons);
+            assert_eq!(asked, n, "{polygons} polygons");
+        }
     }
 
     #[test]
