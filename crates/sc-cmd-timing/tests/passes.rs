@@ -19,7 +19,7 @@
 //!    by a `CHECK` line or by the function check.
 //!
 //! Faults: `repair_design.skip_last_move`, `engine.wns_only`, `engine.skip_restore`,
-//! `engine.reverse_moves`, `engine.gasp_wns_only` and `optimize.reverse_phases` (`sc_opt::hooks`) and `remap.corrupt_splices`
+//! `engine.reverse_moves`, `engine.gasp_wns_only`, `optimize.reverse_phases` and `optimize.joint_after_first` (`sc_opt::hooks`) and `remap.corrupt_splices`
 //! (`sc_synth::rewrite::Hooks`). `SC_BLESS=1` writes the `CHECK` lines of the current output.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
@@ -198,6 +198,9 @@ fn execute(
             Some("optimize.reverse_phases") => {
                 Some(sc_opt::hooks::arm(sc_opt::hooks::PhaseFault::ReversePhases))
             }
+            Some("optimize.joint_after_first") => Some(sc_opt::hooks::arm(
+                sc_opt::hooks::PhaseFault::JointAfterFirst,
+            )),
             _ => None,
         };
         let _synth = (fault.as_deref() == Some("remap.corrupt_splices"))
@@ -284,11 +287,12 @@ fn netlist_run(path: &Utf8Path, case: &Case, fault: Option<&str>) -> Result<Outc
                 | "engine.reverse_moves"
                 | "engine.gasp_wns_only"
                 | "optimize.reverse_phases"
+                | "optimize.joint_after_first"
                 | "hold.round_limit_late"
         )
     {
         return Err(bad_request(format!(
-            "no fault `{f}`; the faults are repair_design.skip_last_move, remap.corrupt_splices, engine.wns_only, engine.skip_restore, engine.reverse_moves, engine.gasp_wns_only, optimize.reverse_phases and hold.round_limit_late"
+            "no fault `{f}`; the faults are repair_design.skip_last_move, remap.corrupt_splices, engine.wns_only, engine.skip_restore, engine.reverse_moves, engine.gasp_wns_only, optimize.reverse_phases, optimize.joint_after_first and hold.round_limit_late"
         )));
     }
     let base = path.parent().map_or_else(

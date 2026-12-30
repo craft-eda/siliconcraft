@@ -18,9 +18,9 @@ use sc_opt::codes::{PHASE_PARAM_UNUSED, PHASES_EMPTY};
 use sc_opt::engine::drv::{Counts, DrvOutcome};
 use sc_opt::hold::{HoldParams, RepairHold};
 use sc_opt::hooks::{PhaseFault, armed};
+use sc_opt::joint::{JointOut, SizeJoint};
 use sc_opt::recover::{RecoverArea, RecoverOut};
 use sc_opt::restructure::{RestructureOut, RestructureTiming};
-use sc_opt::joint::{JointOut, SizeJoint};
 use sc_opt::size::{SizeBand, SizeOut, SizeSetup};
 use sc_pass::{NoCheck, run_pass};
 use schemars::JsonSchema;
@@ -679,6 +679,14 @@ fn search_and_size(
     Ok(())
 }
 
+/// Whether the round of the joint sizing stays: the worst setup slack and the total negative
+/// slack `after` its greedy steps against those `before` the pass, each as (worst, total) in
+/// ps. A lower worst slack, or an equal one with a lower total, takes the round back; no
+/// worst slack is a design with no endpoint below it.
+fn joint_round_keeps(after: (Option<f64>, f64), before: (Option<f64>, f64)) -> bool {
+    (after.0.unwrap_or(f64::INFINITY), after.1) >= (before.0.unwrap_or(f64::INFINITY), before.1)
+}
+
 /// The joint sizing, as one round inside a mark of the journal, after the last of the phases
 /// `setup` and `restructure` of the command: the pass `size_joint` and, when it changed a
 /// cell, the greedy steps that recover what a joint state leaves (the band sizing with
@@ -711,12 +719,9 @@ fn joint_round(
             o.band_after_joint = Some(band.out);
         }
         let after = crate::timing_repair::setup(ctx, sp, "optimize", &mut again)?;
-        keep = (
-            after.end.setup_wns_ps.unwrap_or(f64::INFINITY),
-            after.end.setup_tns_ps,
-        ) >= (
-            pass.out.wns_before_ps.unwrap_or(f64::INFINITY),
-            pass.out.tns_before_ps,
+        keep = joint_round_keeps(
+            (after.end.setup_wns_ps, after.end.setup_tns_ps),
+            (pass.out.wns_before_ps, pass.out.tns_before_ps),
         );
         if keep {
             o.setup_after_joint = Some(after);
@@ -751,25 +756,21 @@ fn hold_phase(ctx: &mut Ctx, p: &OptimizeParams) -> Result<RepairTimingOut, Diag
     Ok(pass.out)
 }
 
-/// The phases in order. A phase that fails leaves its own edits undone (the pass restores the
-/// netlist); the caller takes back the commits of the phases before it.
-fn run_phases(
-    ctx: &mut Ctx,
-    p: &OptimizeParams,
-    phases: &[Phase],
-) -> Result<OptimizeOut, Diagnostic> {
-    let mut out = OptimizeOut {
-        stage: p.stage,
-        phases: Vec::new(),
-    };
-    // The joint sizing follows the last phase that repairs the setup timing.
-    let joint_after = phases
-        .iter()
-        .rev()
-        .copied()
-        .find(|ph| matches!(ph, Phase::Setup | Phase::Restructure));
-    for &phase in phases {
-        let mut o = PhaseOut {
+/// The phase that the round of the joint sizing follows: the last one of `phases` that repairs
+/// the setup timing (`setup` or `restructure`), `None` when neither runs.
+fn joint_follows(phases: &[Phase]) -> Option<Phase> {
+    let repairs = |ph: &Phase| matches!(ph, Phase::Setup | Phase::Restructure);
+    if armed(PhaseFault::JointAfterFirst) {
+        phases.iter().copied().find(repairs)
+    } else {
+        phases.iter().rev().copied().find(repairs)
+    }
+}
+
+impl PhaseOut {
+    /// The output of the phase `phase` that ran, with nothing in it yet.
+    fn ran(phase: Phase) -> PhaseOut {
+        PhaseOut {
             phase,
             ran: true,
             unbuffer: None,
@@ -786,7 +787,24 @@ fn run_phases(
             band_after_joint: None,
             hold: None,
             recovery: None,
-        };
+        }
+    }
+}
+
+/// The phases in order. A phase that fails leaves its own edits undone (the pass restores the
+/// netlist); the caller takes back the commits of the phases before it.
+fn run_phases(
+    ctx: &mut Ctx,
+    p: &OptimizeParams,
+    phases: &[Phase],
+) -> Result<OptimizeOut, Diagnostic> {
+    let mut out = OptimizeOut {
+        stage: p.stage,
+        phases: Vec::new(),
+    };
+    let joint_after = joint_follows(phases);
+    for &phase in phases {
+        let mut o = PhaseOut::ran(phase);
         match phase {
             Phase::Unbuffer => {
                 let _p = ctx.env.live.phase("unbuffer");
@@ -870,6 +888,31 @@ fn run_phases(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_joint_round_follows_the_last_phase_that_repairs_the_setup_timing() {
+        use Phase::{DesignRules, Recovery, Restructure, Setup};
+        assert_eq!(
+            joint_follows(&[DesignRules, Setup, Restructure, Recovery]),
+            Some(Restructure)
+        );
+        assert_eq!(joint_follows(&[DesignRules, Setup, Recovery]), Some(Setup));
+        assert_eq!(joint_follows(&[DesignRules, Recovery]), None);
+    }
+
+    #[test]
+    fn a_joint_round_that_ends_below_its_start_is_taken_back() {
+        let before = (Some(-100.0), -500.0);
+        // A higher worst slack stays whatever the total; an equal one needs a total no lower.
+        assert!(joint_round_keeps((Some(-90.0), -900.0), before));
+        assert!(joint_round_keeps((Some(-100.0), -500.0), before));
+        assert!(joint_round_keeps((Some(-100.0), -400.0), before));
+        assert!(!joint_round_keeps((Some(-100.0), -500.1), before));
+        assert!(!joint_round_keeps((Some(-100.1), -100.0), before));
+        // A design with no worst slack at the end has no endpoint below it.
+        assert!(joint_round_keeps((None, 0.0), before));
+        assert!(!joint_round_keeps((Some(5.0), 0.0), (None, 0.0)));
+    }
 
     fn names(p: &OptimizeParams) -> Vec<&'static str> {
         plan(p, Preset::default())

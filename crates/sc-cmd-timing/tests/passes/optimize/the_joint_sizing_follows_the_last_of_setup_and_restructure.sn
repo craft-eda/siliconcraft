@@ -1,0 +1,63 @@
+# RUN: optimize opt.sizing.joint=true {"phases": ["setup", "restructure", "recovery"]}
+# MUTATE: optimize.joint_after_first
+sc.netlist 1
+liberty ../../libs/timing.lib
+tech_lef ../../libs/timing.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__and2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+wire_rc 0.001 0.1
+sdc create_clock -name clk -period 0.03
+sdc set_input_delay 0 -clock clk [get_ports a]
+sdc set_output_delay 0 -clock clk [get_ports {y0 y1 y2 y3 y4 y5 y6 y7}]
+die 0 0 40000 40000
+pin a 0 20000
+pin y0 40000 2500
+pin y1 40000 7500
+pin y2 40000 12500
+pin y3 40000 17500
+pin y4 40000 22500
+pin y5 40000 27500
+pin y6 40000 32500
+pin y7 40000 37500
+place d 2000 20000
+place s0 20000 1000
+place s1 26000 5500
+place s2 32000 10000
+place s3 38000 14500
+place s4 20000 19000
+place s5 26000 23500
+place s6 32000 28000
+place s7 38000 32500
+module top (a, y0, y1, y2, y3, y4, y5, y6, y7);
+  input a;
+  output y0, y1, y2, y3, y4, y5, y6, y7;
+  wire w;
+  sky130_fd_sc_hd__buf_1 d (.A(a), .X(w));
+  sky130_fd_sc_hd__inv_1 s0 (.A(w), .Y(y0));
+  sky130_fd_sc_hd__inv_1 s1 (.A(w), .Y(y1));
+  sky130_fd_sc_hd__inv_1 s2 (.A(w), .Y(y2));
+  sky130_fd_sc_hd__inv_1 s3 (.A(w), .Y(y3));
+  sky130_fd_sc_hd__inv_1 s4 (.A(w), .Y(y4));
+  sky130_fd_sc_hd__inv_1 s5 (.A(w), .Y(y5));
+  sky130_fd_sc_hd__inv_1 s6 (.A(w), .Y(y6));
+  sky130_fd_sc_hd__inv_1 s7 (.A(w), .Y(y7));
+endmodule
+# CHECK: // phase setup ran=true
+# CHECK: // phase restructure ran=true
+# CHECK: // phase recovery ran=true
+# CHECK: // diag OPT0270: pass 1 of the band sizing: 1 endpoints below the top of the band, 1 moves offered, 1 refused by a design rule, 0 with no estimate, 0 with an estimated gain, 0 cones, 0 picked (0 of two cells, 0 splits of a net, 0 left out for a cone that found no gain before, 0 left out next to a pick), 0 resizes and 0 splits kept in 0 parts, 0 parts taken back, 0 timer syncs, 0.000 um2 added; worst setup slack -305.958 ps after -305.958 ps, total negative slack -2350.312 ps after -2350.312 ps
+# CHECK: // diag OPT0271: the band sizing kept 0 resizes and 0 splits of a net in 1 passes and added 0.000 um2: worst setup slack -305.958 ps after -305.958 ps, total negative slack -2350.312 ps after -2350.312 ps; slew bound 147.461 ps, 194.235 ps of slew above it at the pins of the last pass, 194.235 ps at those of the first pass before it; it ended when a pass found no resize
+# CHECK: // diag OPT0153: the main phase left 7 endpoints below the margin as they are: their slack is more than the window of 0.300 ps above the worst slack, -159.9095802307129 ps at the end of the phase
+# CHECK: // diag OPT0126: 1 endpoints have no move at any driver of their worst path, the first is endpoint 1
+# CHECK: // diag OPT0153: the last gasp left 7 endpoints below the margin as they are: their slack is more than the window of 0.300 ps above the worst slack, -159.9095802307129 ps at the end of the phase
+# CHECK: // diag OPT0160: round 1 of the restructuring covered 1 regions again (2 cells replaced by 2) and repaired the design rules and the setup timing of the result: worst slack -159.910 -> -282.673 ps after the covers -> -336.009 ps after the repair, total negative slack -1234.497 -> -2071.879 ps, area 37.536 -> 33.782 um2 after the covers -> 50.048 um2; not better: the round is taken back and the rounds end
+# CHECK: // diag OPT0257: repair round 1 after the restructuring ran the design-rule repair and the setup repair again: worst slack -159.910 -> -364.200 ps, total negative slack -1234.497 -> -2255.001 ps, area 37.536 -> 47.546 um2; not better: the round is taken back and the repair rounds end
+# CHECK: // diag OPT0293: joint sizing iteration 1: 9 vertices and 3 cells in the zone, 0 cells took another member (0 members refused by a design rule, 1 by the bound on the margin of a pin), 0.000 um2 added, worst setup slack -159.910 ps, total negative slack -1234.497 ps, 0 design-rule violations, 0 hold endpoints harmed
+# CHECK: // diag OPT0294: the joint sizing ended on the state of iteration 0 of 1: 0 cells have another member and 0.000 um2 are added, worst setup slack -159.910 ps after -159.910 ps, total negative slack -1234.497 ps after -1234.497 ps; it ended when a sweep changed no cell
+# CHECK: // diag OPT0174: the area recovery took 0 cells down by 0 size steps in 1 passes: cell area 37.536 um2 after 37.536 um2, worst setup slack -159.910 ps after -159.910 ps; of 1 cells above the least area of their family the guards held 0 (fixed 0, hold repair 0, clock network 0, dont_touch 0); steps refused: 1 by a design rule, 0 by the slack of an endpoint, 0 by the timer after their commit; it ended when a pass took no cell
