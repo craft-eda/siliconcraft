@@ -1277,7 +1277,7 @@ mod tests {
     /// generated ramp; the lowest value found is 0.043 (6 metals, light theme, protanopia).
     #[test]
     fn adjacent_metals_stay_distinguishable_with_colour_vision_deficiency() {
-        for count in [6, 10, 16] {
+        for count in 3..=16 {
             for dark in [true, false] {
                 let style = resolve(&catalog(count), dark, LayerScheme::Generated);
                 assert_eq!(style.technologies.len(), count as usize);
