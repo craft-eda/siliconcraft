@@ -96,7 +96,7 @@ The same variants run back to back with the rows of the clock cells (after) and 
 | Scan rule check, `dft.check` (cheshire, cv32e40p, Ibex, before the scan insertion) | The same codes and counts of classes; the flops with an uncontrollable clock grow with the gated bits (87448 and 87966 on cheshire, which has no scan enable). The RTL gate of cv32e40p and Ibex is counted as open in shift, with its test pin, as before |
 | Timing, constraint resolution | The constraint files of cheshire, Ibex, cv32e40p, serial_link and spi_host name ports only, so no name inside an old module is lost. The two differences in the timing notes of cheshire are the next two rows |
 | `TIM0514` | The select of a clock multiplexer is a gating pin of a cell that is not a clock gate, so its gating check is not done; it is listed, as for any plain gate |
-| `TIM0274` on cheshire (sky130) | The clock `jtag_tck` stops at the pin `A1` of `i_dft_tck_mux`: the timer times the test mode path as data from there. The network behind the other input and the counts of endpoints are as before. A reduced design of an inverter, a multiplexer and a flop does not give it |
+| `TIM0274` on cheshire (sky130) | The clock `jtag_tck` stops at the pin `A1` of `i_dft_tck_mux`, the input for the test mode. The constraints hold `test_mode_i` at 0 (`set_case_analysis`), so the arc from this pin is disabled and leads nowhere. The registers get the clock through the other input, and the counts of endpoints are as before |
 | `RTL0268` | One warning for each cell of an adapter that the elaborated design does not instantiate (cheshire: `and2_1`, `clkbuf_2`, `or2_1`) |
 
 ## Not covered
