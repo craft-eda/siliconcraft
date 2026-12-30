@@ -328,6 +328,9 @@ pub(crate) struct Judged {
     pub power_w: Option<f64>,
     /// The messages of the Tcl `catch` around the counts and the power report, in print order.
     pub notes: Vec<String>,
+    /// The register and latch pins no clock reaches (`check_setup -no_clock`); 0 when the judge
+    /// printed no such line or no clock is defined.
+    pub unclocked_pins: u64,
 }
 
 /// What the power of the judge assumes: it is a stated setting, not a measured activity.
@@ -514,6 +517,9 @@ puts "{MARK_SKEW_END}"
 
     /// Judges `def` under `sdc` in `work`.
     ///
+    /// With `gate_unclocked`, unclocked register pins fail the judge; without it they are counted
+    /// in `Judged::unclocked_pins` (a run of both flows from one netlist and one constraint file).
+    ///
     /// # Errors
     /// The tool fails, or its report cannot be read.
     pub(crate) fn run(
@@ -522,6 +528,7 @@ puts "{MARK_SKEW_END}"
         def: &Path,
         sdc: &Path,
         libs: &LibCells,
+        gate_unclocked: bool,
     ) -> Result<Judged> {
         let text = std::fs::read_to_string(sdc)
             .with_context(|| format!("cannot read {}", sdc.display()))?;
@@ -533,7 +540,7 @@ puts "{MARK_SKEW_END}"
             &self.script(def, sdc, &generated),
         )?;
         check_generated(&log, &generated)?;
-        parse_judge_output(&log, libs)
+        parse_judge_output_with(&log, libs, gate_unclocked)
     }
 }
 
@@ -592,7 +599,17 @@ pub(crate) fn check_generated(log: &str, expected: &[String]) -> Result<()> {
 }
 
 /// The judge's output: the markers and the path text between them.
+#[cfg(test)]
 pub(crate) fn parse_judge_output(log: &str, libs: &LibCells) -> Result<Judged> {
+    parse_judge_output_with(log, libs, true)
+}
+
+/// [`parse_judge_output`]; without `gate_unclocked` the unclocked pins are counted, not an error.
+pub(crate) fn parse_judge_output_with(
+    log: &str,
+    libs: &LibCells,
+    gate_unclocked: bool,
+) -> Result<Judged> {
     let mut j = Judged::default();
     let mut inside = false;
     let mut paths = String::new();
@@ -665,9 +682,12 @@ pub(crate) fn parse_judge_output(log: &str, libs: &LibCells) -> Result<Judged> {
         && c > 0
         && unclocked > 0
     {
-        bail!(
-            "the judge found {unclocked} unclocked register/latch pins while the constraints define {c} clock(s): the paths of those registers are not timed (a constant on a clock gate enable, a clock not reaching the pins)"
-        );
+        j.unclocked_pins = unclocked;
+        if gate_unclocked {
+            bail!(
+                "the judge found {unclocked} unclocked register/latch pins while the constraints define {c} clock(s): the paths of those registers are not timed (a constant on a clock gate enable, a clock not reaching the pins)"
+            );
+        }
     }
     j.paths = parse_paths(&paths)?;
     Ok(j)
@@ -1535,6 +1555,15 @@ Path Type: max
         // No clock defined: nothing to be unclocked from.
         let none = bad.replace("CLOCKS 1", "CLOCKS 0");
         assert!(parse_judge_output(&none, &libs).is_ok());
+        // A run from our folder counts them: no error, the count in the result.
+        let j = parse_judge_output_with(&bad, &libs, false).unwrap();
+        assert_eq!(j.unclocked_pins, 37);
+        assert_eq!(
+            parse_judge_output_with(&none, &libs, false)
+                .unwrap()
+                .unclocked_pins,
+            0
+        );
         // Clocked everywhere: no warning line.
         let good = format!("SC_FRONT_CLOCKS 1\n{body}");
         assert!(parse_judge_output(&good, &libs).is_ok());
@@ -1950,6 +1979,15 @@ Path Type: max
         assert!(section.contains("[$clk waveform]"), "{section}");
         assert!(section.contains("$r - $rise"), "{section}");
         assert!(section.contains("$r - $fall"), "{section}");
+        // The edge follows the polarity: the same direction of both transitions with the source
+        // edges (non-inverted) counts from the rise, the opposite from the fall. Swapping the
+        // condition or the branches fails here.
+        assert!(
+            section.contains(
+                "if {($f - $r) * ($fall - $rise) >= 0} {\n      lappend arr [expr {$r - $rise}]\n    } else {\n      lappend arr [expr {$r - $fall}]\n    }"
+            ),
+            "{section}"
+        );
         // A clock with no register clock pin prints its count and nothing else.
         assert!(
             section.contains("SC_CLOCK_LAT [get_name $clk] 0\""),

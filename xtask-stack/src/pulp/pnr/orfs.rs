@@ -142,9 +142,20 @@ fn orfs_variants(all: Vec<Variant>, kit: Kit) -> Result<(Vec<Variant>, Vec<Skipp
     Ok((run, skipped))
 }
 
-/// The last of our stages a run of variant `id` ends with (`--to`; the stage `cts` by default).
-fn to_of(o: &Options, id: &str) -> Result<&'static str> {
-    runner::our_stage(o.stage_of(id).unwrap_or("cts"))
+/// The last of our stages a run of variant `id` ends with (`--to`; by default the later of `cts`
+/// and the first stage `from`, so `--from routing` alone runs to `routing`).
+fn to_of(o: &Options, id: &str, from: &str) -> Result<&'static str> {
+    runner::our_stage(o.stage_of(id).unwrap_or_else(|| default_to(from)))
+}
+
+/// The default of `--to`: `cts`, or `from` when that is later.
+fn default_to(from: &str) -> &str {
+    let rank = |n: &str| runner::OURS.iter().position(|o| *o == n);
+    if rank(from) > rank("cts") {
+        from
+    } else {
+        "cts"
+    }
 }
 
 /// The job of ORFS for variant `v`: its RTL (or our netlist in the input folder `input` for a run
@@ -168,7 +179,7 @@ fn job_of(
             .map_or(STAGE_CAP_GIB, |m| m.div_ceil(1024)),
         v,
         sdc,
-        (env.from, to_of(env.o, &v.id)?),
+        (env.from, to_of(env.o, &v.id, env.from)?),
     )?;
     if env.from == "placement" {
         let input = input.context("--from placement needs the folder of --from-dir")?;
@@ -307,6 +318,11 @@ struct StageJudged {
     ours_clock: Option<serde_json::Value>,
 }
 
+/// What one run gives: the stages, the judge's result and the DEF whose units the routed lengths
+/// take. A failed judge is the failure of the row, but the stages and the routing metrics that ran
+/// stay in it.
+type Ran = (Option<FullRun>, Option<Result<StageJudged>>, PathBuf);
+
 /// The DEF of the stage `4_1_cts` of `run` in the run folder `work`, and, when the sweep has a
 /// judge and a period, the point the judge finds in it. A run from the files of our flow
 /// (`ours_tree`: our DEF right after `cts_refine`) judges our tree too, in the same process, by
@@ -325,7 +341,17 @@ fn judge_stage(
         .export(&run.openroad, &run.results.join(CTS_ODB), &def, "stage_cts")?;
     let point = match (env.ctx, period) {
         (Some(ctx), Some(p)) => {
-            let mut o = front_run::judge_value(ctx, env.areas, work, &def, sdc, p.ps, None)?;
+            let mut o = front_run::judge_value(
+                ctx,
+                env.areas,
+                work,
+                (&def, sdc),
+                p.ps,
+                None,
+                // Both sides of a run from our folder read one netlist and one `flow.sdc`: the
+                // unclocked pins are the design's own and are counted, not fatal.
+                ours_tree.is_none(),
+            )?;
             // What its own logs say, beside what the judge found in the DEF.
             // A log that cannot be read leaves the two figures out; it never counts as zero.
             if let Ok(log) = std::fs::read_to_string(run.orfs_logs.join("4_1_cts.log")) {
@@ -377,15 +403,14 @@ type Metric = (&'static str, &'static str, Unit);
 /// The metrics of the stage `5_1_grt` of ORFS (`<logs>/5_1_grt.json`) and the key of our `groute`
 /// output each one gives. The length of `OpenROAD` adds one `GCell` side per straight run, which is
 /// what `run_wirelength_um` counts; `wirelength_um` and the overflow have no counterpart (ORFS
-/// counts overflow in tracks, ours is um of demand over capacity), so they stay absent.
-const GRT_METRICS: [Metric; 2] = [
-    (
-        "run_wirelength_um",
-        "globalroute__global_route__wirelength",
-        Unit::Same,
-    ),
-    ("vias", "globalroute__global_route__vias", Unit::Same),
-];
+/// counts overflow in tracks, ours is um of demand over capacity), so they stay absent. The via
+/// count of `5_1_grt` is not the number of vias of our global route (it was 355 and 9 on runs
+/// where ours was 56507), so `groute.vias` stays absent on a row of ORFS.
+const GRT_METRICS: [Metric; 1] = [(
+    "run_wirelength_um",
+    "globalroute__global_route__wirelength",
+    Unit::Same,
+)];
 
 /// The metrics of the stage `5_2_route` (`<logs>/5_2_route.json`) and the key of our `droute`
 /// output each one gives; the wirelength is in um in the file.
@@ -607,7 +632,7 @@ fn run_one(env: &OrfsEnv, v: &Variant, period: Option<&Period>, tag: Option<&str
         .unwrap_or(&work)
         .to_string_lossy()
         .into_owned();
-    let res = (|| -> Result<(Option<FullRun>, Option<StageJudged>, PathBuf)> {
+    let res = (|| -> Result<Ran> {
         std::fs::create_dir_all(&work)?;
         let sdc = work.join(super::KEPT_SDC);
         if env.from == "synth" {
@@ -646,7 +671,7 @@ fn run_one(env: &OrfsEnv, v: &Variant, period: Option<&Period>, tag: Option<&str
         if run.failed.is_some() || !run.stages.iter().any(|s| s.name == CTS_STAGE) {
             return Ok((Some(run), None, units_def));
         }
-        let judged = judge_stage(env, &work, &sdc, period, &run, ours_tree.as_deref())?;
+        let judged = judge_stage(env, &work, &sdc, period, &run, ours_tree.as_deref());
         Ok((Some(run), Some(judged), units_def))
     })();
     match res {
@@ -661,16 +686,24 @@ fn run_one(env: &OrfsEnv, v: &Variant, period: Option<&Period>, tag: Option<&str
                     println!("{}: note: {n}", v.id);
                 }
             }
-            if let Some(j) = judged {
-                for (key, value) in [
-                    ("front", j.point),
-                    (front_run::CLOCK_OUTPUT, j.clock),
-                    (front_run::OURS_CLOCK_OUTPUT, j.ours_clock),
-                ] {
-                    if let Some(value) = value {
-                        row.outputs.insert(key.to_owned(), value);
+            match judged {
+                Some(Ok(j)) => {
+                    for (key, value) in [
+                        ("front", j.point),
+                        (front_run::CLOCK_OUTPUT, j.clock),
+                        (front_run::OURS_CLOCK_OUTPUT, j.ours_clock),
+                    ] {
+                        if let Some(value) = value {
+                            row.outputs.insert(key.to_owned(), value);
+                        }
                     }
                 }
+                Some(Err(e)) => {
+                    row.status = Status::Error;
+                    row.failed_step = Some("front_judge".to_owned());
+                    row.first_error = Some(format!("{e:#}"));
+                }
+                None => {}
             }
         }
         Err(e) => {
@@ -838,9 +871,9 @@ pub(super) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     }
     let from = runner::our_stage(o.from.as_deref().unwrap_or("synth"))?;
     for v in &variants {
-        runner::select(from, to_of(o, &v.id)?)?;
+        runner::select(from, to_of(o, &v.id, from)?)?;
         if o.orfs_no_repair {
-            check_no_repair(from, to_of(o, &v.id)?, &v.id)?;
+            check_no_repair(from, to_of(o, &v.id, from)?, &v.id)?;
         }
     }
     crate::reference::binary("Yosys", "SC_YOSYS", "bin/yosys")?;
@@ -935,6 +968,16 @@ pub(super) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn to_defaults_to_the_later_of_cts_and_from() {
+        assert_eq!(super::default_to("synth"), "cts");
+        assert_eq!(super::default_to("placement"), "cts");
+        assert_eq!(super::default_to("cts"), "cts");
+        assert_eq!(super::default_to("routing"), "routing");
+        // An unknown name is left to `our_stage`, which refuses it.
+        assert_eq!(super::default_to("elaborate"), "cts");
+    }
 
     #[test]
     fn a_kit_without_a_reference_flow_has_no_job_of_orfs() {
@@ -1479,7 +1522,8 @@ mod tests {
         });
         let (o, notes) = route_outputs_of(Some(&grt), Some(&route), Some(1000.0));
         assert_eq!(o["groute"]["run_wirelength_um"], 405_009);
-        assert_eq!(o["groute"]["vias"], 9);
+        // The via count of the global route is not our count: the key stays absent.
+        assert!(o["groute"].get("vias").is_none(), "{o:?}");
         assert_eq!(o["droute"]["vias"], 80);
         assert_eq!(o["droute"]["violations"], 0);
         assert_eq!(o["droute"]["wire_dbu"], 281_235_000.0);
@@ -1492,7 +1536,6 @@ mod tests {
         let flat = reg.flatten(&o, &[], 1).unwrap();
         for k in [
             "groute.run_wirelength_um",
-            "groute.vias",
             "droute.vias",
             "droute.violations",
             "droute.wire_dbu",

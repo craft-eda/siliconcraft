@@ -225,14 +225,14 @@ pub(super) fn judge_value(
     ctx: &FrontCtx,
     areas: &crate::synth_area::LibCells,
     work: &std::path::Path,
-    def: &std::path::Path,
-    sdc: &std::path::Path,
+    (def, sdc): (&std::path::Path, &std::path::Path),
     period_ps: u64,
     overflow: Option<f64>,
+    gate_unclocked: bool,
 ) -> Result<serde_json::Value> {
     let work = std::path::absolute(work)?;
     let (def, sdc) = (std::path::absolute(def)?, std::path::absolute(sdc)?);
-    let judged = ctx.judge.run(&work, &def, &sdc, areas)?;
+    let judged = ctx.judge.run(&work, &def, &sdc, areas, gate_unclocked)?;
     let insts = front::def_instances(&read(&def)?, areas, &ctx.outputs)?;
     let excluded: BTreeSet<String> = judged
         .clock_cells
@@ -281,6 +281,17 @@ pub(super) fn judge_value(
         o["power_activity"] = serde_json::json!(front::POWER_ACTIVITY);
     } else if !notes.iter().any(|n| n.starts_with("report_power")) {
         notes.push("the power report has no Total line".to_owned());
+    }
+    if !gate_unclocked {
+        o["unclocked_pins"] = serde_json::json!(judged.unclocked_pins);
+        if judged.unclocked_pins > 0 {
+            let n = format!(
+                "{} unclocked register/latch pins under the constraint file as it is: both flows read the same netlist clocking, so the paths of those registers are untimed on both sides",
+                judged.unclocked_pins
+            );
+            println!("note: {n}");
+            notes.push(n);
+        }
     }
     if !notes.is_empty() {
         o["notes"] = serde_json::json!(notes);
@@ -385,10 +396,10 @@ pub(super) fn judge_row(env: &Env, v: &Variant, row: &mut Row, period_ps: u64) {
         ctx,
         env.areas,
         &work,
-        &work.join(KEPT_FRONT_DEF),
-        &work.join(KEPT_SDC),
+        (&work.join(KEPT_FRONT_DEF), &work.join(KEPT_SDC)),
         period_ps,
         row.route.as_ref().map(|r| r.overflow_um),
+        true,
     );
     match res {
         Ok(o) => {

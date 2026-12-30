@@ -1936,8 +1936,6 @@ mod tests {
         }
     }
 
-    /// sky130hd has one Liberty file and no corner; a mutation that always writes `CORNER`
-    /// fails.
     /// Only a run that starts at the clock tree from our placement leaves the repair out: a
     /// mutation of the rule to `false` fails.
     #[test]
@@ -2004,6 +2002,8 @@ mod tests {
         );
     }
 
+    /// sky130hd has one Liberty file and no corner; a mutation that always writes `CORNER`
+    /// fails.
     #[test]
     fn sky130_sets_no_corner() {
         let t = config(Kit::SKY130).text();

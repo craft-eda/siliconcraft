@@ -13764,6 +13764,14 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "front.unclocked_pins"
+stage = "placement"
+label = "front: register pins no clock reaches (run from our folder)"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "front.paths"
 stage = "placement"
 label = "front: setup paths judged"

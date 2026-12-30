@@ -277,7 +277,7 @@ pub enum Action {
         /// of `bench/corpus/pnr-budgets.toml`): the flow ends with the last step of the stage and
         /// the row says so. With `--nightly` it replaces the stage of each variant in
         /// `bench/corpus/nightly.toml`. Default: the stage of the list for `--nightly`, else the
-        /// whole flow.
+        /// whole flow; with `--flow orfs` the later of `cts` and `--from`.
         #[arg(long, value_name = "STAGE", conflicts_with_all = ["front", "min_search", "front_summary", "front_at"])]
         to: Option<String>,
         /// The first stage of the run, `--flow orfs` only: `synth` (default), `placement` (the
