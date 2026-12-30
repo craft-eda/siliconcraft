@@ -343,11 +343,14 @@ impl<'a> Prover<'a> {
         self.parents.len()
     }
 
-    /// The structural rules of the hypotheses.
+    /// The structural rules of the hypotheses. The ports of a module are read once for each
+    /// direction, whatever the number of its hypotheses.
     fn base_hyps(&self, set: &ProofSet) -> Result<(), Diagnostic> {
+        let live: BTreeSet<BModuleId> = self.modules.iter().copied().collect();
+        let mut widths: BTreeMap<(BModuleId, bool), usize> = BTreeMap::new();
         for (i, c) in set.claims.iter().enumerate() {
             let m = BModuleId::new(u32::try_from(i).unwrap_or(u32::MAX));
-            if !c.is_empty() && !self.modules.contains(&m) {
+            if !c.is_empty() && !live.contains(&m) {
                 return Err(Diagnostic::new(
                     SYN0912,
                     format!("a claim on {m}, which is not a live module of the Bit IR"),
@@ -355,7 +358,7 @@ impl<'a> Prover<'a> {
             }
         }
         for h in &set.hyps {
-            if !self.modules.contains(&h.module) {
+            if !live.contains(&h.module) {
                 return Err(Diagnostic::new(
                     SYN0912,
                     format!(
@@ -370,7 +373,9 @@ impl<'a> Prover<'a> {
             } else {
                 BitPortDir::In
             };
-            let width = port_lits(self.ir, h.module, dir).len();
+            let width = *widths
+                .entry((h.module, h.output))
+                .or_insert_with(|| port_lits(self.ir, h.module, dir).len());
             let what = format!(
                 "the {} bit {} of module {name}",
                 if h.output { "output" } else { "input" },

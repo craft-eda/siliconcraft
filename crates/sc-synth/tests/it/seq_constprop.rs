@@ -1605,6 +1605,50 @@ fn the_prover_copies_a_cone_whose_gate_reads_a_later_node() {
     assert!(e.message.contains("register q"), "{}", e.message);
 }
 
+/// The child has three input bits and one output bit. The input bits are read first, so their
+/// count must not stand for the outputs.
+#[test]
+fn a_hypothesis_on_a_bit_past_the_ports_of_its_direction_is_refused() {
+    use sc_synth::seq_constprop::prove::{ProofSet, Prover};
+    let mut ir = BitIr::new();
+    let (t, _, _, x) = top(&mut ir);
+    let c = ir.add_module("child");
+    let bits: Vec<Lit> = ["a", "b", "c"]
+        .iter()
+        .map(|n| ir.add_input(c, n, 0).unwrap())
+        .collect();
+    let ab = ir.and(c, bits[0], bits[1], None).unwrap();
+    let abc = ir.and(c, ab, bits[2], None).unwrap();
+    ir.add_output(c, "o", 0, abc).unwrap();
+    let o = ir.inst(t, c, "u", &[Lit::FALSE, Lit::FALSE, x]).unwrap().1[0];
+    ir.add_output(t, "o", 0, o).unwrap();
+    let opts = check_opts(10_000, true);
+    let prover = Prover::new(&ir, &want(), (&[], &[]), &opts);
+    let hyp = |output, index| Hyp {
+        module: c,
+        output,
+        index,
+        value: false,
+    };
+    let prove = |hyps: &[Hyp]| {
+        prover.prove(
+            ProofSet::new(&[], hyps),
+            &sc_kernel::Job::default(),
+            &mut |s, _| Ok(s.clone()),
+        )
+    };
+    prove(&[hyp(false, 0), hyp(false, 1), hyp(true, 0)]).unwrap();
+    for (bad, what) in [
+        (hyp(true, 1), "output bit 1 of module child"),
+        (hyp(false, 3), "input bit 3 of module child"),
+    ] {
+        let e = prove(&[hyp(false, 0), hyp(false, 1), bad]).unwrap_err();
+        assert_eq!(*e.code(), SYN0912, "{e:?}");
+        assert!(e.message.contains(what), "{}", e.message);
+        assert!(e.message.contains("no such port bit"), "{}", e.message);
+    }
+}
+
 #[test]
 fn a_claim_or_hypothesis_on_a_module_that_does_not_exist_is_refused() {
     use sc_synth::seq_constprop::prove::{ProofSet, Prover};
