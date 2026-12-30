@@ -57,6 +57,11 @@ pub(crate) struct VariantStubs {
 pub(crate) struct ModuleStub {
     /// The module definition.
     pub module: String,
+    /// The parameters that do not change what the cell is, left out of the parameter sets and of
+    /// the match. A type parameter whose type follows from the others or has no effect on the
+    /// ports belongs here: the readers print types differently.
+    #[serde(default)]
+    pub ignore_parameters: Vec<String>,
     /// The spec.
     pub stub: StubSpec,
 }
@@ -74,6 +79,41 @@ pub(crate) struct VariantViews {
 
 /// The ports of each parameter set of each definition that a macro row matches.
 type ParameterSets = BTreeMap<(String, Vec<(String, String)>), Vec<StubPort>>;
+
+impl ModuleStub {
+    /// Adds to `sets` the elaboration of the module `def` with `params` and `ports`, without the
+    /// ignored parameters.
+    ///
+    /// # Errors
+    /// The module lacks an ignored parameter, or two elaborations that differ only in ignored
+    /// parameters have different ports, so they are not one cell.
+    fn add_set(
+        &self,
+        sets: &mut ParameterSets,
+        def: &str,
+        mut params: Vec<(String, String)>,
+        ports: Vec<StubPort>,
+    ) -> Result<()> {
+        for name in &self.ignore_parameters {
+            if !params.iter().any(|(n, _)| n == name) {
+                bail!("{MACROS}: {def} has no parameter `{name}` to ignore");
+            }
+        }
+        params.retain(|(n, _)| !self.ignore_parameters.contains(n));
+        let key = (def.to_owned(), params);
+        match sets.get(&key) {
+            Some(first) if *first != ports => bail!(
+                "{MACROS}: two instances of {def} differ only in ignored parameters, but their \
+                 ports differ"
+            ),
+            Some(_) => {}
+            None => {
+                sets.insert(key, ports);
+            }
+        }
+        Ok(())
+    }
+}
 
 impl RtlMacroData {
     /// The data of the repository.
@@ -217,11 +257,7 @@ impl RtlMacroData {
                     .iter()
                     .map(|p| (p.name.clone(), p.value.clone()))
                     .collect();
-                let key = (m.def.clone(), params);
-                if sets.contains_key(&key) {
-                    continue;
-                }
-                sets.insert(key, ports_of(&ex, m)?);
+                row.add_set(&mut sets, &m.def, params, ports_of(&ex, m)?)?;
             }
             if sets.is_empty() {
                 out.summaries.push(format!(
@@ -274,7 +310,7 @@ impl RtlMacroData {
                 out.black_boxes.push(serde_json::json!({
                     "module": def,
                     "parameters": params.iter().map(|(n, x)| format!("{n}={x}")).collect::<Vec<_>>(),
-                    "ignore": Vec::<String>::new(),
+                    "ignore": row.ignore_parameters,
                     "cell": cell,
                 }));
             }
@@ -540,6 +576,50 @@ leakage_mw = 0.0
             cell_name("ram", &[("N".to_owned(), "32'd8".to_owned())])
         );
         assert!(cell_name("ram", &p).starts_with("ram_"));
+    }
+
+    #[test]
+    fn an_ignored_parameter_makes_no_cell_of_its_own() {
+        let text = format!("{KIT}{ROW}").replace(
+            "module = \"ram\"\n",
+            "module = \"ram\"\nignore_parameters = [\"data_t\"]\n",
+        );
+        let data = RtlMacroData::parse(&text).unwrap();
+        let row = &data.variant[0].module[0];
+        let params = |n: &str, t: &str| {
+            vec![
+                ("N".to_owned(), n.to_owned()),
+                ("data_t".to_owned(), t.to_owned()),
+            ]
+        };
+        let ports = |width| {
+            vec![StubPort {
+                name: "d_i".to_owned(),
+                dir: PortDir::In,
+                width,
+            }]
+        };
+        let mut sets = ParameterSets::new();
+        for (n, t, width) in [("4", "logic[7:0]", 8), ("4", "byte_t", 8), ("8", "x_t", 16)] {
+            row.add_set(&mut sets, "ram", params(n, t), ports(width))
+                .unwrap();
+        }
+        let kept: Vec<_> = sets.keys().map(|(_, p)| p.clone()).collect();
+        let n = |v: &str| vec![("N".to_owned(), v.to_owned())];
+        assert_eq!(kept, [n("4"), n("8")]);
+        let e = row
+            .add_set(&mut sets, "ram", params("4", "word_t"), ports(32))
+            .unwrap_err()
+            .to_string();
+        assert!(e.ends_with("but their ports differ"), "{e}");
+        let e = row
+            .add_set(&mut sets, "ram", n("4"), ports(8))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            e,
+            format!("{MACROS}: ram has no parameter `data_t` to ignore")
+        );
     }
 
     fn earl_grey_row() -> rtl_bench::Replace {

@@ -11,6 +11,12 @@
 # the product of the `bits` factors), the clock and the fixed setup, hold and clock-to-output
 # values (a module without a clock has no timing arc), and the leakage.
 #
+# `ignore_parameters` of a module names parameters that do not change what the cell is; they make
+# no cell of their own and the `black_boxes` entry matches any value of them. The type parameters
+# of `tc_sram` and `tc_sram_impl` are there: the types of the address, the data and the byte enable
+# follow from the numbers, the types of the implementation ports have one width in a variant (an
+# error otherwise), and the readers of SystemVerilog print a type differently.
+#
 # Every module is a stub and none uses `cargo xtask sram gen`. Its views are 1rw or 1rw1r
 # memories with the pin names of one port convention; these modules have the port sets of their
 # own generators (`bsg_mem_2r1w_sync`, `RW0_*` and `R0_*`/`W0_*` of the chipyard memories, two
@@ -870,6 +876,7 @@ id = "occamy.full"
 
 [[variant.module]]
 module = "tc_sram"
+ignore_parameters = ["addr_t", "data_t", "be_t"]
 [variant.module.stub]
 reason = "tech_cells_generic SRAM wrapper: NumWords words of DataWidth bits"
 fixed_um2 = 1500.0
@@ -883,6 +890,7 @@ clk_to_out_ns = 0.5
 
 [[variant.module]]
 module = "tc_sram_impl"
+ignore_parameters = ["impl_in_t", "impl_out_t", "addr_t", "data_t", "be_t"]
 [variant.module.stub]
 reason = "tech_cells_generic SRAM wrapper with implementation IO: NumWords words of DataWidth bits"
 fixed_um2 = 1500.0
@@ -899,6 +907,7 @@ id = "occamy.q2c2"
 
 [[variant.module]]
 module = "tc_sram"
+ignore_parameters = ["addr_t", "data_t", "be_t"]
 [variant.module.stub]
 reason = "tech_cells_generic SRAM wrapper: NumWords words of DataWidth bits"
 fixed_um2 = 1500.0
@@ -912,6 +921,7 @@ clk_to_out_ns = 0.5
 
 [[variant.module]]
 module = "tc_sram_impl"
+ignore_parameters = ["impl_in_t", "impl_out_t", "addr_t", "data_t", "be_t"]
 [variant.module.stub]
 reason = "tech_cells_generic SRAM wrapper with implementation IO: NumWords words of DataWidth bits"
 fixed_um2 = 1500.0
