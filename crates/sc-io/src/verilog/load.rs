@@ -137,8 +137,8 @@ impl Fold {
 
 /// One port of a module.
 #[derive(Clone)]
-struct PortSig<'a> {
-    name: &'a str,
+struct PortSig {
+    name: Box<str>,
     range: Option<(i32, i32)>,
     dir: PortDir,
     width: u32,
@@ -147,9 +147,10 @@ struct PortSig<'a> {
 }
 
 /// What a parent needs to know about a module.
-struct ModSig<'a> {
-    ports: Vec<PortSig<'a>>,
-    port_ix: HashMap<&'a str, usize>,
+#[derive(Default)]
+struct ModSig {
+    ports: Vec<PortSig>,
+    port_ix: HashMap<Box<str>, usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -187,7 +188,7 @@ struct InstPlan<'a> {
 /// The nets and instances of one module, checked.
 struct ModPlan<'a> {
     m: &'a Module<'a>,
-    sig: Arc<ModSig<'a>>,
+    sig: Arc<ModSig>,
     names: HashMap<&'a str, NetDecl>,
     bit_name: Vec<&'a str>,
     bit_idx: Vec<Option<i32>>,
@@ -348,17 +349,17 @@ fn port_slots<'a>(m: &'a Module<'a>, errs: &mut Diags) -> (HashMap<&'a str, usiz
 }
 
 /// Everything a module needs from the other modules and the library set.
-struct Ctx<'a> {
-    mod_index: HashMap<&'a str, usize>,
-    sigs: Vec<Arc<ModSig<'a>>>,
-    libs: &'a LibSet,
+struct Ctx<'l> {
+    mod_index: HashMap<Box<str>, usize>,
+    sigs: Vec<Arc<ModSig>>,
+    libs: &'l LibSet,
 }
 
 /// The pin indices by name of the library cells a module has looked up.
-type LibPins<'a> = HashMap<u32, HashMap<&'a str, usize>>;
+type LibPins<'l> = HashMap<u32, HashMap<&'l str, usize>>;
 
-impl<'a> Ctx<'a> {
-    fn lib_pin(&self, pins: &mut LibPins<'a>, cell: LibCellId, name: &str) -> Option<usize> {
+impl<'l> Ctx<'l> {
+    fn lib_pin(&self, pins: &mut LibPins<'l>, cell: LibCellId, name: &str) -> Option<usize> {
         let libs = self.libs;
         pins.entry(cell.raw())
             .or_insert_with(|| {
@@ -474,7 +475,7 @@ impl<'a> ModPlan<'a> {
             bud.charge(2 * u64::from(width), &m.file, port.span)?;
             let d = p.alloc(m.text(*port), range, true);
             ports.push(PortSig {
-                name: m.text(*port),
+                name: m.text(*port).into(),
                 range,
                 dir,
                 width,
@@ -484,7 +485,7 @@ impl<'a> ModPlan<'a> {
         p.n_port_bits = u32::try_from(p.bit_name.len()).unwrap_or(u32::MAX);
         let mut port_ix = HashMap::new();
         for (i, s) in ports.iter().enumerate() {
-            port_ix.insert(s.name, i);
+            port_ix.insert(s.name.clone(), i);
         }
         p.sig = Arc::new(ModSig { ports, port_ix });
         p.declare_nets(bud, errs)?;
@@ -771,10 +772,10 @@ impl<'a> ModPlan<'a> {
         Ok(())
     }
 
-    fn plan_body(
+    fn plan_body<'l>(
         &mut self,
-        ctx: &Ctx<'a>,
-        pins: &mut LibPins<'a>,
+        ctx: &Ctx<'l>,
+        pins: &mut LibPins<'l>,
         bud: &mut Budget,
         errs: &mut Diags,
     ) -> Result<(), Diagnostic> {
@@ -856,13 +857,13 @@ impl<'a> ModPlan<'a> {
 
     /// The connections of an instance as (pin index, expression, span), unsorted. `None`
     /// when a connection kind is wrong for the master.
-    fn conn_pairs(
+    fn conn_pairs<'l>(
         &self,
         inst: &'a Instance,
         master: Master,
-        sig: Option<&ModSig<'a>>,
-        ctx: &Ctx<'a>,
-        pins: &mut LibPins<'a>,
+        sig: Option<&ModSig>,
+        ctx: &Ctx<'l>,
+        pins: &mut LibPins<'l>,
         errs: &mut Diags,
     ) -> Option<Vec<ConnPair<'a>>> {
         let m = self.m;
@@ -936,11 +937,11 @@ impl<'a> ModPlan<'a> {
         Some(pairs)
     }
 
-    fn plan_inst(
+    fn plan_inst<'l>(
         &mut self,
         inst: &'a Instance,
-        ctx: &Ctx<'a>,
-        pins: &mut LibPins<'a>,
+        ctx: &Ctx<'l>,
+        pins: &mut LibPins<'l>,
         bud: &mut Budget,
         errs: &mut Diags,
     ) -> Result<Option<InstPlan<'a>>, Diagnostic> {
@@ -1050,6 +1051,479 @@ fn load_with(
     txn: &mut Txn,
     max_bits: u64,
 ) -> Result<(LoadSummary, Diags), Diags> {
+    let mods = InMemory(netlists.iter().flat_map(|n| &n.modules).collect());
+    load_from(&mods, None, top, txn, max_bits, None)
+}
+
+/// One Verilog file for [`load_texts`].
+pub struct Text<'t> {
+    /// The name of the file in diagnostics and in the modules.
+    pub file: &'t str,
+    /// The text.
+    pub bytes: &'t [u8],
+    /// Gives back the pages of a range of `bytes` the load has gone past, for a mapped text.
+    pub release: Option<&'t (dyn Fn(std::ops::Range<usize>) + Sync)>,
+}
+
+/// Reads the Verilog files `texts` and loads them, as [`sc_verilog::read`] for each file and
+/// then [`load`] do, with the same design and the same diagnostics: the notes of the reads in
+/// file order, then those of the load.
+///
+/// The modules are read a batch at a time, a few times over, and each batch is freed once it
+/// was used, so the parse trees of the whole netlist are never in memory at once. With
+/// `scratch` the large tables of the design are moved to a file there as they grow
+/// ([`Txn::spill`]). A text with a directive, or one that does not read in parts (an error,
+/// notes or constants past the bounds of the reader), is read whole, as [`sc_verilog::read`]
+/// reads it.
+///
+/// # Errors
+///
+/// The errors of the reads, with the notes of the files that read, or the notes of the reads
+/// and the errors of [`load`].
+pub fn load_texts(
+    texts: &[Text<'_>],
+    top: Option<&str>,
+    txn: &mut Txn,
+    scratch: Option<&std::path::Path>,
+) -> Result<(LoadSummary, Diags), Diags> {
+    let libs = txn.design().libs.clone();
+    if let Some(libs) = libs
+        && let Some((src, mut diags, heads)) = TextModules::new(texts, &libs)
+    {
+        return match load_from(&src, Some(heads), top, txn, MAX_NET_BITS, scratch) {
+            Ok((s, d)) => {
+                diags.extend(d);
+                Ok((s, diags))
+            }
+            Err(e) => {
+                diags.extend(e);
+                Err(diags)
+            }
+        };
+    }
+    let mut diags = Diags::new();
+    let mut netlists = Vec::new();
+    let mut failed = false;
+    for t in texts {
+        match sc_verilog::read_in(t.bytes, t.file, &|n, each| {
+            (0..n).into_par_iter().for_each(each);
+        }) {
+            Ok((nl, d)) => {
+                diags.extend(d);
+                netlists.push(nl);
+            }
+            Err(d) => {
+                failed = true;
+                diags.extend(d);
+            }
+        }
+    }
+    if failed {
+        return Err(diags);
+    }
+    match load_with(&netlists, top, txn, MAX_NET_BITS) {
+        Ok((s, d)) => {
+            diags.extend(d);
+            Ok((s, diags))
+        }
+        Err(e) => {
+            diags.extend(e);
+            Err(diags)
+        }
+    }
+}
+
+/// The modules a load reads, numbered in file order over all files; `'s` is the life of their
+/// text.
+trait Modules<'s>: Sync {
+    /// The number of modules.
+    fn count(&self) -> usize;
+    /// The bytes of text of module `i`, which bound the modules held at a time; 0 for a module
+    /// that is in memory anyway.
+    fn weight(&self, i: usize) -> u64;
+    /// The modules `ids`, in that order; `None` when they cannot be read. A text source reads
+    /// them on the thread pool when there is more than one.
+    fn take(&self, ids: &[usize]) -> Option<Held<'s>>;
+    /// Gives back what holds the text of the modules `ids`, which the load is done with.
+    fn release(&self, _ids: &[usize]) {}
+}
+
+/// Modules a load holds: borrowed from the parse models, or read for the load and freed with
+/// it.
+enum Held<'s> {
+    Borrowed(Vec<&'s Module<'s>>),
+    Owned(Vec<Module<'s>>),
+}
+
+impl<'s> Held<'s> {
+    fn modules(&self) -> Vec<&Module<'s>> {
+        match self {
+            Held::Borrowed(v) => v.clone(),
+            Held::Owned(v) => v.iter().collect(),
+        }
+    }
+}
+
+/// Modules read before the load.
+struct InMemory<'n>(Vec<&'n Module<'n>>);
+
+impl<'n> Modules<'n> for InMemory<'n> {
+    fn count(&self) -> usize {
+        self.0.len()
+    }
+
+    fn weight(&self, _: usize) -> u64 {
+        0
+    }
+
+    fn take(&self, ids: &[usize]) -> Option<Held<'n>> {
+        Some(Held::Borrowed(ids.iter().map(|&i| self.0[i]).collect()))
+    }
+}
+
+/// Modules read from their text when they are used, one module per part of each text.
+struct TextModules<'t> {
+    texts: &'t [Text<'t>],
+    outlines: Vec<sc_verilog::Outline>,
+    /// The text and the part of each module.
+    parts: Vec<(usize, usize)>,
+}
+
+impl<'t> TextModules<'t> {
+    /// The modules of `texts`, the notes of their reads and the heads of the modules; `None`
+    /// when a text must be read whole.
+    fn new(texts: &'t [Text<'t>], libs: &LibSet) -> Option<(Self, Diags, Vec<Head>)> {
+        let mut outlines = Vec::new();
+        let mut parts = Vec::new();
+        for (t, text) in texts.iter().enumerate() {
+            let o = sc_verilog::outline(text.bytes, text.file).ok()?;
+            if o.parts() == 0 {
+                return None;
+            }
+            parts.extend((0..o.parts()).map(|k| (t, k)));
+            outlines.push(o);
+        }
+        let src = TextModules {
+            texts,
+            outlines,
+            parts,
+        };
+        // A first read of every part, for the notes and the errors of the reader, and the
+        // heads of the modules.
+        let all: Vec<usize> = (0..src.count()).collect();
+        let read = each_bounded(&|i| src.weight(i), &all, &|i| {
+            let (m, n) = src.read(i)?;
+            let head = match &m[..] {
+                [m] => Some((n, Head::of(m, libs))),
+                _ => None,
+            };
+            drop(m);
+            src.release_one(i);
+            head
+        })?;
+        let mut notes: Vec<Vec<sc_verilog::PartNotes>> = texts.iter().map(|_| Vec::new()).collect();
+        let mut heads = Vec::with_capacity(read.len());
+        for (&(t, _), (n, h)) in src.parts.iter().zip(read) {
+            notes[t].push(n);
+            heads.push(h);
+        }
+        let mut diags = Diags::new();
+        for ((text, o), n) in texts.iter().zip(&src.outlines).zip(notes) {
+            diags.extend(sc_verilog::finish_parts(text.bytes, text.file, o, n)?);
+        }
+        Some((src, diags, heads))
+    }
+
+    fn read(&self, i: usize) -> Option<sc_verilog::Part<'t>> {
+        let (t, k) = self.parts[i];
+        let text = &self.texts[t];
+        sc_verilog::read_part(text.bytes, text.file, &self.outlines[t], k)
+    }
+
+    fn range(&self, i: usize) -> std::ops::Range<usize> {
+        let (t, k) = self.parts[i];
+        self.outlines[t].range(k)
+    }
+
+    /// Gives back the pages of the text of module `i`.
+    fn release_one(&self, i: usize) {
+        if let Some(release) = self.texts[self.parts[i].0].release {
+            release(self.range(i));
+        }
+    }
+
+    /// Module `i` alone.
+    fn one(&self, i: usize) -> Option<Module<'t>> {
+        let [m] = <[Module<'t>; 1]>::try_from(self.read(i)?.0).ok()?;
+        Some(m)
+    }
+}
+
+impl<'t> Modules<'t> for TextModules<'t> {
+    fn count(&self) -> usize {
+        self.parts.len()
+    }
+
+    fn weight(&self, i: usize) -> u64 {
+        self.range(i).len() as u64
+    }
+
+    fn take(&self, ids: &[usize]) -> Option<Held<'t>> {
+        let mods: Option<Vec<Module<'t>>> = if let [i] = ids {
+            self.one(*i).map(|m| vec![m])
+        } else {
+            ids.par_iter().map(|&i| self.one(i)).collect()
+        };
+        mods.map(Held::Owned)
+    }
+
+    fn release(&self, ids: &[usize]) {
+        for &i in ids {
+            self.release_one(i);
+        }
+    }
+}
+
+/// The text a batch of modules holds at most, unless one module has more.
+const BATCH_BYTES: u64 = if cfg!(test) { 1 } else { 256 << 20 };
+
+/// `ids` cut into runs of at most [`BATCH_BYTES`] of text each, or of one module.
+fn batches<'i>(weight: &dyn Fn(usize) -> u64, ids: &'i [usize]) -> Vec<&'i [usize]> {
+    let mut out = Vec::new();
+    let (mut from, mut w) = (0, 0u64);
+    for (k, &i) in ids.iter().enumerate() {
+        let wi = weight(i);
+        if k > from && w.saturating_add(wi) > BATCH_BYTES {
+            out.push(&ids[from..k]);
+            (from, w) = (k, 0);
+        }
+        w = w.saturating_add(wi);
+    }
+    if from < ids.len() {
+        out.push(&ids[from..]);
+    }
+    out
+}
+
+/// `run` of each of `ids`, in that order, run on the thread pool, the heaviest first, with at
+/// most [`BATCH_BYTES`] of weight in flight (or one item); `None` when one gives `None`.
+/// `run` must not use the thread pool: a task that waits for room holds its thread.
+fn each_bounded<T: Send>(
+    weight: &(dyn Fn(usize) -> u64 + Sync),
+    ids: &[usize],
+    run: &(dyn Fn(usize) -> Option<T> + Sync),
+) -> Option<Vec<T>> {
+    use std::sync::{Condvar, Mutex, PoisonError};
+    let mut by: Vec<usize> = (0..ids.len()).collect();
+    by.sort_by_key(|&k| std::cmp::Reverse(weight(ids[k])));
+    let flight = Mutex::new(0u64);
+    let room = Condvar::new();
+    let out: Vec<Mutex<Option<T>>> = ids.iter().map(|_| Mutex::new(None)).collect();
+    by.par_iter().for_each(|&k| {
+        let w = weight(ids[k]);
+        let mut held = flight.lock().unwrap_or_else(PoisonError::into_inner);
+        while *held > 0 && held.saturating_add(w) > BATCH_BYTES {
+            held = room.wait(held).unwrap_or_else(PoisonError::into_inner);
+        }
+        *held += w;
+        drop(held);
+        let r = run(ids[k]);
+        *out[k].lock().unwrap_or_else(PoisonError::into_inner) = r;
+        *flight.lock().unwrap_or_else(PoisonError::into_inner) -= w;
+        room.notify_all();
+    });
+    out.into_iter()
+        .map(|m| m.into_inner().unwrap_or_else(PoisonError::into_inner))
+        .collect()
+}
+
+/// `f` of each module of `ids` of `src`, as [`each_bounded`] runs it.
+fn each_module<'s, T: Send>(
+    src: &impl Modules<'s>,
+    ids: &[usize],
+    f: &(dyn Fn(&Module<'_>) -> T + Sync),
+) -> Option<Vec<T>> {
+    each_bounded(&|i| src.weight(i), ids, &|i| {
+        let held = src.take(&[i])?;
+        let r = held.modules().first().map(|m| f(m));
+        drop(held);
+        src.release(&[i]);
+        r
+    })
+}
+
+/// A budget no load reaches, for a module checked alone.
+fn unbounded() -> Budget {
+    Budget {
+        used: 0,
+        max: u64::MAX,
+    }
+}
+
+/// What the choice of the modules needs of one module, and its declarations.
+struct Head {
+    name: Box<str>,
+    /// The error of a second module of the name.
+    twice: Diagnostic,
+    /// For a module named like a library cell: the note of a stub, or the error of a module
+    /// with a body.
+    cell: Option<Result<Diagnostic, Diagnostic>>,
+    /// For any other module: its signature (none when the declarations stop), the rows they
+    /// charge and their errors.
+    declared: Option<(Option<Arc<ModSig>>, u64, Diags)>,
+}
+
+impl Head {
+    fn of(m: &Module<'_>, libs: &LibSet) -> Self {
+        let name = m.text(m.name);
+        let twice = error(
+            VLG0107,
+            m,
+            m.name.span,
+            format!("module `{name}` is defined twice"),
+        );
+        if libs.cell(name).is_some() {
+            let stub = m.insts.is_empty()
+                && m.assigns.is_empty()
+                && m.decls.iter().all(|d| {
+                    matches!(d.kind, DeclKind::Input | DeclKind::Output | DeclKind::Inout)
+                });
+            let cell = if stub {
+                Ok(Diagnostic::new(
+                    VLG0116,
+                    format!("module `{name}` has no body; the library cell of that name is used"),
+                )
+                .at(m.name.span.loc(&m.file)))
+            } else {
+                Err(error(
+                    VLG0117,
+                    m,
+                    m.name.span,
+                    format!("module `{name}` has the name of a library cell but is not a stub"),
+                ))
+            };
+            return Head {
+                name: name.into(),
+                twice,
+                cell: Some(cell),
+                declared: None,
+            };
+        }
+        let (mut bud, mut errs) = (unbounded(), Diags::new());
+        let sig = ModPlan::declare(m, &mut bud, &mut errs).ok().map(|p| p.sig);
+        Head {
+            name: name.into(),
+            twice,
+            cell: None,
+            declared: Some((sig, bud.used, errs)),
+        }
+    }
+}
+
+/// The check of the body of one module.
+struct Body {
+    ok: bool,
+    used: u64,
+    errs: Diags,
+    /// The modules it instantiates, each with the error of a cycle through that instance.
+    edges: Vec<(usize, Diagnostic)>,
+    notes: Diags,
+}
+
+impl Body {
+    fn of(m: &Module<'_>, ctx: &Ctx<'_>) -> Self {
+        let (mut bud, mut errs) = (unbounded(), Diags::new());
+        let Ok(mut p) = ModPlan::declare(m, &mut unbounded(), &mut Diags::new()) else {
+            return Body {
+                ok: false,
+                used: 0,
+                errs,
+                edges: vec![],
+                notes: vec![],
+            };
+        };
+        let ok = p
+            .plan_body(ctx, &mut LibPins::new(), &mut bud, &mut errs)
+            .is_ok();
+        let edges = p
+            .insts
+            .iter()
+            .filter_map(|ip| match ip.master {
+                Master::Module(j) => Some((
+                    j,
+                    error(
+                        VLG0108,
+                        m,
+                        ip.inst.master.span,
+                        format!(
+                            "module `{}` instantiates `{}`, which instantiates it",
+                            m.text(m.name),
+                            m.text(ip.inst.master)
+                        ),
+                    ),
+                )),
+                Master::Lib(_) => None,
+            })
+            .collect();
+        Body {
+            ok,
+            used: bud.used,
+            errs,
+            edges,
+            notes: p.notes(),
+        }
+    }
+}
+
+impl ModPlan<'_> {
+    /// The notes folded per module.
+    fn notes(&self) -> Diags {
+        let m = self.m;
+        [
+            self.implicit.note(VLG0112, m, "implicit nets made"),
+            self.joined
+                .note(VLG0113, m, "net bits lost their name to an `assign`"),
+            self.xz.note(VLG0114, m, "`x` or `z` bits left unconnected"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// The plan of `m` with its rows, checked before.
+    fn planned<'m>(m: &'m Module<'m>, ctx: &Ctx<'_>) -> Option<ModPlan<'m>> {
+        let mut p = ModPlan::declare(m, &mut unbounded(), &mut Diags::new()).ok()?;
+        p.plan_body(
+            ctx,
+            &mut LibPins::new(),
+            &mut unbounded(),
+            &mut Diags::new(),
+        )
+        .ok()?;
+        Some(p)
+    }
+}
+
+fn internal(msg: &str) -> Diags {
+    vec![Diagnostic::from(Internal(msg.to_owned()))]
+}
+
+/// Loads the modules of `src`: [`load`] for modules that are read a batch at a time. `heads`
+/// are those of all modules when the source has them already.
+///
+/// The modules are gone over three times: their heads and declarations, then their bodies,
+/// each module checked alone on the thread pool and only small results kept, and last in the
+/// order of creation, each batch planned on the thread pool while the rows of the batch before
+/// it are made. The errors are those of a check of one module after another, which a load past
+/// the budget runs, as it stops at the first row past it.
+fn load_from<'s>(
+    src: &impl Modules<'s>,
+    heads: Option<Vec<Head>>,
+    top: Option<&str>,
+    txn: &mut Txn,
+    max: u64,
+    scratch: Option<&std::path::Path>,
+) -> Result<(LoadSummary, Diags), Diags> {
     let design = txn.design();
     let Some(libs) = design.libs.clone() else {
         return Err(vec![Diagnostic::new(
@@ -1063,350 +1537,351 @@ fn load_with(
             "the design has a netlist already",
         )]);
     }
-    let plan = Plan::new(netlists, &libs, top, max_bits)?;
-    plan.create(txn)
+    let all: Vec<usize> = (0..src.count()).collect();
+    let heads = match heads {
+        Some(h) => h,
+        None => each_module(src, &all, &|m| Head::of(m, &libs)).ok_or_else(unreadable)?,
+    };
+    let mut c = Choice::of(heads)?;
+    let ctx = Ctx {
+        mod_index: c.names.iter().cloned().zip(0..).collect(),
+        sigs: std::mem::take(&mut c.sigs),
+        libs: &libs,
+    };
+    let bodies = each_module(src, &c.selected, &|m| Body::of(m, &ctx)).ok_or_else(unreadable)?;
+    let mut body_errs = Diags::new();
+    let mut edges = Vec::with_capacity(c.selected.len());
+    let mut folds = Diags::new();
+    for b in bodies {
+        c.apart &= b.ok;
+        c.used = c.used.saturating_add(b.used);
+        body_errs.extend(b.errs);
+        edges.push(b.edges);
+        folds.extend(b.notes);
+    }
+    let mut errs = c.errs;
+    if !c.apart || c.used > max {
+        errs.extend(check_serial(src, &c.selected, &ctx, max));
+        return Err(errs);
+    }
+    errs.extend(c.decl_errs);
+    errs.extend(body_errs);
+    if !errs.is_empty() {
+        return Err(errs);
+    }
+    let (top, order) = order(&c.names, &ctx, &edges, top)?;
+    drop(edges);
+    let (made, mut sum) = make_rows(src, &c.selected, &order, &ctx, txn, scratch)?;
+    let mut notes = c.notes;
+    notes.extend(folds);
+    let top = made[top]
+        .ok_or_else(|| Internal("the top module was not made".to_owned()))
+        .map_err(|e| vec![Diagnostic::from(e)])?;
+    txn.set_top(Some(top))
+        .map_err(|e| vec![Diagnostic::from(Internal::from(e))])?;
+    sum.top = top;
+    Ok((sum, notes))
 }
 
-/// A checked load, ready to make rows.
-struct Plan<'a> {
-    plans: Vec<ModPlan<'a>>,
-    order: Vec<usize>,
-    top: usize,
-    ctx: Ctx<'a>,
+fn unreadable() -> Diags {
+    internal("a module could not be read again")
+}
+
+/// The modules to load, in file order, without the stubs of library cells and the second
+/// module of a name, and what their heads found.
+struct Choice {
+    /// The modules, by number in the source.
+    selected: Vec<usize>,
+    names: Vec<Box<str>>,
+    sigs: Vec<Arc<ModSig>>,
+    errs: Diags,
     notes: Diags,
+    decl_errs: Diags,
+    used: u64,
+    /// Every declaration was checked to the end.
+    apart: bool,
 }
 
-impl<'a> Plan<'a> {
-    fn new(
-        netlists: &'a [Netlist<'a>],
-        libs: &'a Arc<LibSet>,
-        top: Option<&str>,
-        max_bits: u64,
-    ) -> Result<Self, Diags> {
-        let mut errs = Diags::new();
-        let mut notes = Diags::new();
-        let mods = select_modules(netlists, libs, &mut errs, &mut notes);
-        let mut bud = Budget {
+impl Choice {
+    fn of(heads: Vec<Head>) -> Result<Self, Diags> {
+        let mut c = Choice {
+            selected: vec![],
+            names: vec![],
+            sigs: vec![],
+            errs: vec![],
+            notes: vec![],
+            decl_errs: vec![],
             used: 0,
-            max: max_bits,
+            apart: true,
         };
-        match Self::check(&mods, libs, &mut bud, &mut errs) {
-            Ok((plans, ctx)) => {
-                let mut p = Plan {
-                    plans,
-                    order: vec![],
-                    top: 0,
-                    ctx,
-                    notes,
-                };
-                if errs.is_empty() {
-                    match p.finish(top) {
-                        Ok(()) => return Ok(p),
-                        Err(e) => errs.extend(e),
-                    }
-                }
-            }
-            Err(d) => errs.push(d),
-        }
-        Err(errs)
-    }
-
-    /// Checks every module: the modules apart on the thread pool, or one after another when
-    /// that finds an error that stops the check, such as a design past the budget, so the
-    /// diagnostics are those of the serial check.
-    fn check(
-        mods: &[&'a Module<'a>],
-        libs: &'a LibSet,
-        bud: &mut Budget,
-        errs: &mut Diags,
-    ) -> Result<(Vec<ModPlan<'a>>, Ctx<'a>), Diagnostic> {
-        if let Some((plans, ctx, used, found)) = Self::check_apart(mods, libs, bud.max) {
-            bud.used = used;
-            errs.extend(found);
-            return Ok((plans, ctx));
-        }
-        Self::check_serial(mods, libs, bud, errs)
-    }
-
-    /// [`Plan::check`] one module after another.
-    fn check_serial(
-        mods: &[&'a Module<'a>],
-        libs: &'a LibSet,
-        bud: &mut Budget,
-        errs: &mut Diags,
-    ) -> Result<(Vec<ModPlan<'a>>, Ctx<'a>), Diagnostic> {
-        let mut plans = Vec::new();
-        for m in mods {
-            plans.push(ModPlan::declare(m, bud, errs)?);
-        }
-        let ctx = Self::ctx(mods, &plans, libs);
-        let mut pins = LibPins::new();
-        for p in &mut plans {
-            p.plan_body(&ctx, &mut pins, bud, errs)?;
-        }
-        Ok((plans, ctx))
-    }
-
-    fn ctx(mods: &[&'a Module<'a>], plans: &[ModPlan<'a>], libs: &'a LibSet) -> Ctx<'a> {
-        Ctx {
-            mod_index: mods
-                .iter()
-                .enumerate()
-                .map(|(i, m)| (m.text(m.name), i))
-                .collect(),
-            sigs: plans.iter().map(|p| Arc::clone(&p.sig)).collect(),
-            libs,
-        }
-    }
-
-    /// [`Plan::check`] with each module checked apart, each against its own budget: the plans,
-    /// the context, the rows charged and the errors in the order of the serial check (those of
-    /// the declarations of every module, then those of the bodies). `None` when a check stops
-    /// or the rows of all modules are past `max`.
-    #[allow(clippy::type_complexity)]
-    fn check_apart(
-        mods: &[&'a Module<'a>],
-        libs: &'a LibSet,
-        max: u64,
-    ) -> Option<(Vec<ModPlan<'a>>, Ctx<'a>, u64, Diags)> {
-        let unbounded = || Budget {
-            used: 0,
-            max: u64::MAX,
-        };
-        let declared: Vec<_> = mods
-            .par_iter()
-            .map(|m| {
-                let (mut bud, mut errs) = (unbounded(), Diags::new());
-                let plan = ModPlan::declare(m, &mut bud, &mut errs).ok();
-                (plan, bud.used, errs)
-            })
-            .collect();
-        let mut used = 0u64;
-        let mut errs = Diags::new();
-        let mut plans = Vec::with_capacity(mods.len());
-        for (plan, n, e) in declared {
-            plans.push(plan?);
-            used = used.saturating_add(n);
-            errs.extend(e);
-        }
-        let ctx = Self::ctx(mods, &plans, libs);
-        let bodies: Vec<_> = plans
-            .par_iter_mut()
-            .map(|p| {
-                let (mut bud, mut errs) = (unbounded(), Diags::new());
-                let ok = p
-                    .plan_body(&ctx, &mut LibPins::new(), &mut bud, &mut errs)
-                    .is_ok();
-                (ok, bud.used, errs)
-            })
-            .collect();
-        for (ok, n, e) in bodies {
-            if !ok {
-                return None;
-            }
-            used = used.saturating_add(n);
-            errs.extend(e);
-        }
-        (used <= max).then_some((plans, ctx, used, errs))
-    }
-
-    /// Finds cycles, the top module and the creation order.
-    fn finish(&mut self, top: Option<&str>) -> Result<(), Diags> {
-        let n = self.plans.len();
-        let mut edges: Vec<Vec<(usize, &Instance)>> = vec![vec![]; n];
-        for (i, p) in self.plans.iter().enumerate() {
-            for ip in &p.insts {
-                if let Master::Module(j) = ip.master {
-                    edges[i].push((j, ip.inst));
-                }
-            }
-        }
-        let mut errs = Diags::new();
-        // Colors: 0 new, 1 on the stack, 2 done.
-        let mut color = vec![0u8; n];
-        for root in 0..n {
-            if color[root] != 0 {
+        let mut seen: HashSet<Box<str>> = HashSet::new();
+        for (i, h) in heads.into_iter().enumerate() {
+            if !seen.insert(h.name.clone()) {
+                c.errs.push(h.twice);
                 continue;
             }
-            color[root] = 1;
-            let mut stack = vec![(root, 0usize)];
-            while let Some(&mut (v, ref mut k)) = stack.last_mut() {
-                if let Some(&(w, inst)) = edges[v].get(*k) {
-                    *k += 1;
-                    match color[w] {
-                        0 => {
-                            color[w] = 1;
-                            stack.push((w, 0));
-                        }
-                        1 => errs.push(error(
-                            VLG0108,
-                            self.plans[v].m,
-                            inst.master.span,
-                            format!(
-                                "module `{}` instantiates `{}`, which instantiates it",
-                                self.plans[v].m.text(self.plans[v].m.name),
-                                self.plans[v].m.text(inst.master)
-                            ),
-                        )),
-                        _ => {}
-                    }
-                } else {
-                    color[v] = 2;
-                    stack.pop();
+            match (h.cell, h.declared) {
+                (Some(Ok(note)), _) => c.notes.push(note),
+                (Some(Err(e)), _) => c.errs.push(e),
+                (None, Some((sig, n, e))) => {
+                    c.selected.push(i);
+                    c.names.push(h.name);
+                    c.apart &= sig.is_some();
+                    c.sigs.push(sig.unwrap_or_default());
+                    c.used = c.used.saturating_add(n);
+                    c.decl_errs.extend(e);
                 }
+                (None, None) => return Err(internal("a module has no declarations")),
             }
         }
-        if !errs.is_empty() {
-            return Err(errs);
-        }
-        let mut instantiated = vec![false; n];
-        for e in edges.iter().flatten() {
-            instantiated[e.0] = true;
-        }
-        self.top = self.pick_top(top, &instantiated)?;
-        // Post-order from the top, then from the modules left over, in file order.
-        let mut seen = vec![false; n];
-        let roots = std::iter::once(self.top).chain(0..n);
-        for root in roots {
-            if seen[root] {
-                continue;
-            }
-            seen[root] = true;
-            let mut stack = vec![(root, 0usize)];
-            while let Some(&mut (v, ref mut k)) = stack.last_mut() {
-                if let Some(&(w, _)) = edges[v].get(*k) {
-                    *k += 1;
-                    if !seen[w] {
-                        seen[w] = true;
-                        stack.push((w, 0));
-                    }
-                } else {
-                    self.order.push(v);
-                    stack.pop();
+        Ok(c)
+    }
+}
+
+/// What making the rows needs as it goes.
+struct Making<'x, 'y, 'p> {
+    txn: &'x mut Txn<'y>,
+    made: Vec<Option<ModuleId>>,
+    cells: CellPorts,
+    sum: LoadSummary,
+    spilled: Option<(&'p std::path::Path, u64)>,
+}
+
+impl Making<'_, '_, '_> {
+    /// Makes the rows of the modules `chunk` (by number among the chosen) from their plans.
+    fn create(
+        &mut self,
+        chunk: &[usize],
+        plans: Vec<Option<ModPlan<'_>>>,
+        ctx: &Ctx<'_>,
+    ) -> Result<(), Diags> {
+        for (&i, p) in chunk.iter().zip(plans) {
+            let Some(mut p) = p else {
+                return Err(internal("a checked module failed its plan"));
+            };
+            let id = p
+                .create(self.txn, &self.made, ctx, &mut self.cells, &mut self.sum)
+                .map_err(|e| vec![Diagnostic::from(e)])?;
+            self.made[i] = Some(id);
+            if let Some((dir, last)) = &mut self.spilled {
+                let rows = crate::def::load::spilled_rows(self.txn.design());
+                if rows.saturating_sub(*last) >= crate::def::load::SPILL_ROWS
+                    && self.txn.spill(dir).is_ok()
+                {
+                    *last = rows;
                 }
             }
         }
         Ok(())
     }
+}
 
-    fn pick_top(&self, top: Option<&str>, instantiated: &[bool]) -> Result<usize, Diags> {
-        let fail = |msg: String| vec![Diagnostic::new(VLG0106, msg)];
-        if let Some(name) = top {
-            return self
-                .ctx
-                .mod_index
-                .get(name)
-                .copied()
-                .ok_or_else(|| fail(format!("the top module `{name}` is not in the netlist")));
-        }
-        let cands: Vec<usize> = (0..self.plans.len())
-            .filter(|&i| !instantiated[i])
-            .collect();
-        if let [one] = cands[..] {
-            return Ok(one);
-        }
-        let names: Vec<String> = cands
-            .iter()
-            .map(|&i| format!("`{}`", self.plans[i].m.text(self.plans[i].m.name)))
-            .collect();
-        Err(fail(if names.is_empty() {
-            "the netlist has no module that no other module instantiates; name the top module"
-                .to_owned()
-        } else {
-            format!(
-                "the netlist has {} modules that no other module instantiates: {}; name the top module",
-                names.len(),
-                names.join(", ")
-            )
-        }))
-    }
+/// The plans of `mods`, on the thread pool.
+fn plan_all<'m>(mods: &[&'m Module<'m>], ctx: &Ctx<'_>) -> Vec<Option<ModPlan<'m>>> {
+    mods.par_iter().map(|m| ModPlan::planned(m, ctx)).collect()
+}
 
-    /// Makes the rows.
-    fn create(mut self, txn: &mut Txn) -> Result<(LoadSummary, Diags), Diags> {
-        let mut ids: Vec<Option<ModuleId>> = vec![None; self.plans.len()];
-        let mut cells = CellPorts::new();
-        let mut sum = LoadSummary {
+/// Makes the rows of the modules `selected` (checked) in `order`, a batch at a time: the
+/// module of each and the counts. The plans of a batch are made on the thread pool while the
+/// rows of the batch before it are made, and a batch is freed once its rows are made.
+fn make_rows<'s>(
+    src: &impl Modules<'s>,
+    selected: &[usize],
+    order: &[usize],
+    ctx: &Ctx<'_>,
+    txn: &mut Txn,
+    scratch: Option<&std::path::Path>,
+) -> Result<(Vec<Option<ModuleId>>, LoadSummary), Diags> {
+    let spilled = scratch.map(|d| (d, crate::def::load::spilled_rows(txn.design())));
+    let mut mk = Making {
+        txn,
+        made: vec![None; selected.len()],
+        cells: CellPorts::new(),
+        sum: LoadSummary {
             top: ModuleId::new(0),
             modules: 0,
             insts: 0,
             nets: 0,
-        };
-        for &i in &self.order {
-            let id = self.plans[i]
-                .create(txn, &ids, &self.ctx, &mut cells, &mut sum)
-                .map_err(|e| vec![Diagnostic::from(e)])?;
-            ids[i] = Some(id);
-        }
-        for p in &self.plans {
-            let m = p.m;
-            self.notes.extend(
-                [
-                    p.implicit.note(VLG0112, m, "implicit nets made"),
-                    p.joined
-                        .note(VLG0113, m, "net bits lost their name to an `assign`"),
-                    p.xz.note(VLG0114, m, "`x` or `z` bits left unconnected"),
-                ]
-                .into_iter()
-                .flatten(),
-            );
-        }
-        let top = ids[self.top]
-            .ok_or_else(|| Internal("the top module was not made".to_owned()))
-            .map_err(|e| vec![Diagnostic::from(e)])?;
-        txn.set_top(Some(top))
-            .map_err(|e| vec![Diagnostic::from(Internal::from(e))])?;
-        sum.top = top;
-        Ok((sum, self.notes))
+        },
+        spilled,
+    };
+    let chunks = batches(&|i| src.weight(selected[i]), order);
+    let ids = |chunk: &[usize]| -> Vec<usize> { chunk.iter().map(|&i| selected[i]).collect() };
+    let take = |chunk: &[usize]| src.take(&ids(chunk)).ok_or_else(unreadable);
+    let Some((&first, rest)) = chunks.split_first() else {
+        return Ok((mk.made, mk.sum));
+    };
+    // The next batch is read on the thread pool while the rows of this one are made.
+    let mut held = take(first)?;
+    let mut chunk = first;
+    for &next in rest {
+        let mods = held.modules();
+        let plans = plan_all(&mods, ctx);
+        let mut read = None;
+        rayon::in_place_scope(|s| {
+            s.spawn(|_| read = Some(take(next)));
+            mk.create(chunk, plans, ctx)
+        })?;
+        drop(mods);
+        drop(held);
+        src.release(&ids(chunk));
+        held = read.ok_or_else(unreadable)??;
+        chunk = next;
     }
+    let mods = held.modules();
+    mk.create(chunk, plan_all(&mods, ctx), ctx)?;
+    src.release(&ids(chunk));
+    Ok((mk.made, mk.sum))
 }
 
-/// The modules to load, in file order, without the stubs of library cells. Checks the names.
-fn select_modules<'a>(
-    netlists: &'a [Netlist<'a>],
-    libs: &LibSet,
-    errs: &mut Diags,
-    notes: &mut Diags,
-) -> Vec<&'a Module<'a>> {
-    let mut seen: HashSet<&str> = HashSet::new();
-    let mut mods = Vec::new();
-    for m in netlists.iter().flat_map(|n| &n.modules) {
-        let name = m.text(m.name);
-        if !seen.insert(name) {
-            errs.push(error(
-                VLG0107,
-                m,
-                m.name.span,
-                format!("module `{name}` is defined twice"),
-            ));
-            continue;
+/// The errors of the check of the modules `selected` one after another, which stops at its
+/// first row past `max`: the errors of the declarations of every module, then those of the
+/// bodies, and the error that stopped it.
+fn check_serial<'s>(src: &impl Modules<'s>, selected: &[usize], ctx: &Ctx<'_>, max: u64) -> Diags {
+    let mut bud = Budget { used: 0, max };
+    let mut errs = Diags::new();
+    let mut stop: Option<Diagnostic> = None;
+    let chunks = batches(&|i| src.weight(i), selected);
+    for chunk in &chunks {
+        let Some(held) = src.take(chunk) else {
+            return unreadable();
+        };
+        for m in held.modules() {
+            if let Err(d) = ModPlan::declare(m, &mut bud, &mut errs) {
+                stop = Some(d);
+                break;
+            }
         }
-        if libs.cell(name).is_none() {
-            mods.push(m);
-            continue;
-        }
-        let stub = m.insts.is_empty()
-            && m.assigns.is_empty()
-            && m.decls
-                .iter()
-                .all(|d| matches!(d.kind, DeclKind::Input | DeclKind::Output | DeclKind::Inout));
-        if stub {
-            notes.push(
-                Diagnostic::new(
-                    VLG0116,
-                    format!("module `{name}` has no body; the library cell of that name is used"),
-                )
-                .at(m.name.span.loc(&m.file)),
-            );
-        } else {
-            errs.push(error(
-                VLG0117,
-                m,
-                m.name.span,
-                format!("module `{name}` has the name of a library cell but is not a stub"),
-            ));
+        drop(held);
+        src.release(chunk);
+        if stop.is_some() {
+            break;
         }
     }
-    mods
+    if stop.is_none() {
+        for chunk in &chunks {
+            let Some(held) = src.take(chunk) else {
+                return unreadable();
+            };
+            let mut pins = LibPins::new();
+            for m in held.modules() {
+                let r = ModPlan::declare(m, &mut unbounded(), &mut Diags::new())
+                    .and_then(|mut p| p.plan_body(ctx, &mut pins, &mut bud, &mut errs));
+                if let Err(d) = r {
+                    stop = Some(d);
+                    break;
+                }
+            }
+            drop(held);
+            src.release(chunk);
+            if stop.is_some() {
+                break;
+            }
+        }
+    }
+    match stop {
+        Some(d) => errs.push(d),
+        None => errs.extend(internal("the checks of the modules disagree")),
+    }
+    errs
+}
+
+/// Finds cycles, the top module and the order of creation: post-order from the top, then from
+/// the modules left over, in file order.
+fn order(
+    names: &[Box<str>],
+    ctx: &Ctx<'_>,
+    edges: &[Vec<(usize, Diagnostic)>],
+    top: Option<&str>,
+) -> Result<(usize, Vec<usize>), Diags> {
+    let n = names.len();
+    let mut errs = Diags::new();
+    // Colors: 0 new, 1 on the stack, 2 done.
+    let mut color = vec![0u8; n];
+    for root in 0..n {
+        if color[root] != 0 {
+            continue;
+        }
+        color[root] = 1;
+        let mut stack = vec![(root, 0usize)];
+        while let Some(&mut (v, ref mut k)) = stack.last_mut() {
+            if let Some((w, cycle)) = edges[v].get(*k) {
+                *k += 1;
+                match color[*w] {
+                    0 => {
+                        color[*w] = 1;
+                        stack.push((*w, 0));
+                    }
+                    1 => errs.push(cycle.clone()),
+                    _ => {}
+                }
+            } else {
+                color[v] = 2;
+                stack.pop();
+            }
+        }
+    }
+    if !errs.is_empty() {
+        return Err(errs);
+    }
+    let mut instantiated = vec![false; n];
+    for e in edges.iter().flatten() {
+        instantiated[e.0] = true;
+    }
+    let top = pick_top(names, ctx, top, &instantiated)?;
+    let mut order = Vec::with_capacity(n);
+    let mut seen = vec![false; n];
+    for root in std::iter::once(top).chain(0..n) {
+        if seen[root] {
+            continue;
+        }
+        seen[root] = true;
+        let mut stack = vec![(root, 0usize)];
+        while let Some(&mut (v, ref mut k)) = stack.last_mut() {
+            if let Some(&(w, _)) = edges[v].get(*k) {
+                *k += 1;
+                if !seen[w] {
+                    seen[w] = true;
+                    stack.push((w, 0));
+                }
+            } else {
+                order.push(v);
+                stack.pop();
+            }
+        }
+    }
+    Ok((top, order))
+}
+
+fn pick_top(
+    names: &[Box<str>],
+    ctx: &Ctx<'_>,
+    top: Option<&str>,
+    instantiated: &[bool],
+) -> Result<usize, Diags> {
+    let fail = |msg: String| vec![Diagnostic::new(VLG0106, msg)];
+    if let Some(name) = top {
+        return ctx
+            .mod_index
+            .get(name)
+            .copied()
+            .ok_or_else(|| fail(format!("the top module `{name}` is not in the netlist")));
+    }
+    let cands: Vec<usize> = (0..names.len()).filter(|&i| !instantiated[i]).collect();
+    if let [one] = cands[..] {
+        return Ok(one);
+    }
+    let names: Vec<String> = cands.iter().map(|&i| format!("`{}`", names[i])).collect();
+    Err(fail(if names.is_empty() {
+        "the netlist has no module that no other module instantiates; name the top module"
+            .to_owned()
+    } else {
+        format!(
+            "the netlist has {} modules that no other module instantiates: {}; name the top module",
+            names.len(),
+            names.join(", ")
+        )
+    }))
 }
 
 /// The nets of a module that exist already, and the constant nets made so far.
@@ -1512,12 +1987,12 @@ impl ModPlan<'_> {
         for p in &sig.ports {
             for k in 0..p.width {
                 let bit = p.range.map(|r| bit_at(r, k));
-                port_rows.push((txn.add_port(mid, p.name, bit, p.dir)?, p.first + k));
+                port_rows.push((txn.add_port(mid, &p.name, bit, p.dir)?, p.first + k));
             }
         }
         for p in &sig.ports {
             if let Some((msb, lsb)) = p.range {
-                txn.add_bus(mid, p.name, msb, lsb, BusKind::Port)?;
+                txn.add_bus(mid, &p.name, msb, lsb, BusKind::Port)?;
             }
         }
         // One net row per class, at the bit that gives the class its name.
@@ -1566,7 +2041,7 @@ impl ModPlan<'_> {
                         }
                         for k in 0..port.width {
                             let bit = port.range.map(|r| bit_at(r, k));
-                            let pin = txn.add_pin_bit(inst, port.name, bit)?;
+                            let pin = txn.add_pin_bit(inst, &port.name, bit)?;
                             if let Some(&a) = atoms.get(k as usize) {
                                 self.connect_atom(txn, &mut rows, sum, pin, a)?;
                             }

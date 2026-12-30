@@ -6,7 +6,6 @@ use sc_api::fact::Fact;
 use sc_format::IO0002;
 use sc_io::verilog;
 use sc_kernel::Ctx;
-use sc_verilog::Netlist;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -78,7 +77,6 @@ io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlis
 
     fn run(&self, ctx: &mut Ctx, p: ReadVerilogParams) -> Result<VerilogRead, Diagnostic> {
         let mut diags: Vec<Diagnostic> = Vec::new();
-        let mut netlists: Vec<Netlist> = Vec::new();
         let mut unreadable = false;
         let mut sources = Vec::new();
         let scratch = ctx.env.scratch.clone();
@@ -94,31 +92,32 @@ io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlis
         if unreadable {
             return Err(fail(ctx, diags, "reading Verilog"));
         }
-        let mut failed = false;
-        for (f, text) in &sources {
-            match sc_verilog::read_in(text.bytes(), f, &|n, each| {
-                use rayon::prelude::*;
-                (0..n).into_par_iter().for_each(each);
-            }) {
-                Ok((nl, d)) => {
-                    diags.extend(d);
-                    netlists.push(nl);
-                }
-                Err(d) => {
-                    failed = true;
-                    diags.extend(d);
-                }
-            }
-        }
-        if failed {
-            return Err(fail(ctx, diags, "reading Verilog"));
-        }
+        // The load reads the modules from the mapped texts a batch at a time and gives back the
+        // pages it has gone past, and moves the tables it makes to the scratch folder, so
+        // neither the parse trees nor the design need be in memory at once.
+        let releases: Vec<Box<dyn Fn(std::ops::Range<usize>) + Sync + '_>> = sources
+            .iter()
+            .map(|(_, text)| {
+                Box::new(move |r| {
+                    let _ = text.release(r);
+                }) as Box<dyn Fn(std::ops::Range<usize>) + Sync>
+            })
+            .collect();
+        let texts: Vec<verilog::Text<'_>> = sources
+            .iter()
+            .zip(&releases)
+            .map(|((f, text), release)| verilog::Text {
+                file: f.as_str(),
+                bytes: text.bytes(),
+                release: Some(&**release),
+            })
+            .collect();
+        let spill = scratch.unwrap_or_else(std::env::temp_dir);
         let mut t = ctx.db.begin();
         t.bulk();
-        let loaded = verilog::load(&netlists, p.top.as_deref(), &mut t);
-        // The trees and the file bytes are not needed past the load: free them before the
-        // commit.
-        drop(netlists);
+        let loaded = verilog::load_texts(&texts, p.top.as_deref(), &mut t, Some(&spill));
+        drop(texts);
+        drop(releases);
         drop(sources);
         match loaded {
             Ok((s, d)) => {
