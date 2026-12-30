@@ -77,6 +77,42 @@ fn a_case_over_constants_is_one_onehot_mux() {
     gives(&ir, [8, 1, 2, 8, 8, 4, 1, 8]);
 }
 
+/// The last item of a `case` that names every value keeps the value it stands for, so that a test
+/// for the same value in what it computes is the same op.
+#[test]
+fn the_last_value_of_a_full_case_is_tested() {
+    for qualifier in ["", "unique "] {
+        let (ir, [mux, onehot, _]) = selection(&format!(
+            "{qualifier}case (s[1:0])
+      2'd0: y = a;
+      2'd2, 2'd3: y = b;
+      2'd1: y = s[1:0] == 2'd1 ? c : a;
+      default: y = 4'd8;
+    endcase"
+        ));
+        let text = print(&ir);
+        assert_eq!((mux, onehot), (1, 1), "{text}");
+        let count = |op: &str| text.matches(op).count();
+        assert_eq!((count("= icmp eq"), count("= not")), (5, 0), "{text}");
+        gives(&ir, [1, 4, 2, 2, 1, 4, 2, 2]);
+    }
+}
+
+/// Two items name 1, so the first counts and the select with the value that is left goes.
+#[test]
+fn a_full_case_that_names_a_value_twice_is_a_chain() {
+    let (ir, counts) = selection(
+        "case (s[1:0])
+      2'd0: y = a;
+      2'd1: y = b;
+      2'd1, 2'd2: y = c;
+      2'd3: y = 4'd8;
+    endcase",
+    );
+    assert_eq!(counts, [3, 0, 0], "{}", print(&ir));
+    gives(&ir, [1, 2, 4, 8, 1, 2, 4, 8]);
+}
+
 /// Bits that other arms write are other values, and all of them have one select.
 #[test]
 fn the_variables_of_a_case_share_its_select() {

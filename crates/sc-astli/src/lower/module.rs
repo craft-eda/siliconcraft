@@ -11,7 +11,7 @@ use sc_api::diag::{Diagnostic, Location};
 use sc_frontend::cells::{CellPort, Cells, Dir, Standing};
 use sc_word::fold::{Decided, Operand, decide};
 use sc_word::{
-    Bits, OpId, OpKind, OpSpec, Pred, Reset, ResetKind, SrcSpan, Ty, ValueId, WModuleId,
+    Bits, OpId, OpKind, OpSpec, Pred, Reset, ResetKind, SrcSpan, Ty, ValueId, WModuleId, WordIr,
     select_decode_under,
 };
 
@@ -322,6 +322,44 @@ pub(super) fn cell(
     })
 }
 
+/// The one value that none of `hits` tests for, and the value they all test: `None` unless each
+/// of them is an `==` with a constant, or an `or` of such, on the same value, and one is left.
+/// `astli` gives the last item of a `case` that names every value no condition, and its own one
+/// says more than that no other holds: what the item computes may test for the same value.
+fn left(ir: &WordIr, hits: &[ValueId]) -> Option<(ValueId, Bits)> {
+    let (mut of, mut tested, mut seen) = (None, BTreeSet::new(), BTreeSet::new());
+    let mut todo = hits.to_vec();
+    while let Some(hit) = todo.pop() {
+        if !seen.insert(hit) {
+            continue;
+        }
+        let op = ir.value_op(hit);
+        let args = ir.op_args(op);
+        match (ir.op_kind(op), &args[..]) {
+            (OpKind::Or, _) => todo.extend(args),
+            (OpKind::Icmp, &[a, b]) if ir.icmp_pred(op) == Some(Pred::Eq) => {
+                let by = ir.value_op(b);
+                if ir.op_kind(by) != OpKind::Const || *of.get_or_insert(a) != a {
+                    return None;
+                }
+                let &[word] = ir.const_bits(by).words() else {
+                    return None;
+                };
+                tested.insert(word);
+            }
+            _ => return None,
+        }
+    }
+    let of = of?;
+    let width = ir.value_width(of);
+    let count = 1u32.checked_shl(width)?;
+    if usize::try_from(count - 1).ok()? != tested.len() {
+        return None;
+    }
+    let value = (0..count).find(|value| !tested.contains(value))?;
+    Some((of, Bits::from_u64(width, u64::from(value)).ok()?))
+}
+
 /// Per signal, the bits where a read begins or ends.
 fn cuts(md: &Module) -> Vec<BTreeSet<u64>> {
     let mut cuts = vec![BTreeSet::new(); md.signals.len()];
@@ -517,8 +555,15 @@ impl Body<'_, '_> {
         if let Some(made) = self.selects.get(&key) {
             return Ok(*made);
         }
-        let any = self.nary(OpKind::Or, hits, source)?;
-        let none = self.nary(OpKind::Not, &[any], source)?;
+        let (none, mut made) = if let Some((of, value)) = left(&self.build.ir, hits) {
+            let value = self.constant(value.width(), |at| value.bit(at), source)?;
+            let none = self.binary(Binary::Eq, [of, value], source)?;
+            (none, vec![value, none])
+        } else {
+            let any = self.nary(OpKind::Or, hits, source)?;
+            let none = self.nary(OpKind::Not, &[any], source)?;
+            (none, vec![any, none])
+        };
         let mut parts = vec![none];
         parts.extend(hits.iter().rev());
         let sel = self.concat(&parts, source)?;
@@ -529,8 +574,9 @@ impl Body<'_, '_> {
         let sel = if unique || proved() {
             Some(sel)
         } else {
-            let made = [any, none, sel].into_iter().filter(|v| !hits.contains(v));
-            let made: Vec<OpId> = made.map(|v| self.build.ir.value_op(v)).collect();
+            made.push(sel);
+            made.retain(|v| !hits.contains(v));
+            let made = made.into_iter().map(|v| self.build.ir.value_op(v));
             self.build.unread.extend(made);
             None
         };
