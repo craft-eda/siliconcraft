@@ -14,7 +14,7 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 
-use super::wiring::WiringPart;
+use super::wiring::PartRead;
 use super::{Folds, Met, Reader, Tally, Tok};
 use crate::model::{Components, Def};
 use crate::{ReadResult, Spanned, Version};
@@ -329,7 +329,7 @@ struct Parts<'a> {
     wanted: usize,
     /// The parts read and still wanted: the start of each, `None` without a line with `NEW`,
     /// and what was read, `None` when it cannot be taken in.
-    read: BTreeMap<usize, (Option<usize>, Option<WiringPart<'a>>)>,
+    read: BTreeMap<usize, (Option<usize>, Option<PartRead<'a>>)>,
     /// Set once no part is wanted any more.
     done: bool,
 }
@@ -380,22 +380,34 @@ impl<'a> Ahead<'a> {
         (at < self.src.len()).then_some(at)
     }
 
-    /// Reads part `i`: from the first line with `NEW` in its text, if one is, up to the first
-    /// `NEW` in the text of the next part or after.
-    fn read(&self, i: usize) -> (Option<usize>, Option<WiringPart<'a>>) {
+    /// The start of part `i`: the first line in its text with `NEW`, else the first with `(`.
+    fn line(&self, i: usize) -> Option<usize> {
+        let base = self.base(i)?;
+        line_starting(self.src, base, AHEAD_TEXT, b"NEW")
+            .or_else(|| line_starting(self.src, base, AHEAD_TEXT, b"("))
+    }
+
+    /// Reads part `i` from its start: wiring from a `NEW` up to the first `NEW` in the text of
+    /// the next part or after, connections from a `(` up to the start of the next part.
+    fn read(&self, i: usize) -> (Option<usize>, Option<PartRead<'a>>) {
         let Some(base) = self.base(i) else {
             return (None, None);
         };
         if base >= self.end.load(Ordering::Relaxed) {
             return (None, None);
         }
-        let start = line_starting(self.src, base, AHEAD_TEXT, b"NEW");
-        let part = start.and_then(|start| {
-            let status = super::wiring::status_before(self.src, start);
+        let Some(start) = self.line(i) else {
+            return (None, None);
+        };
+        let part = if self.src.get(start) == Some(&b'N') {
             let limit = base.saturating_add(AHEAD_TEXT);
-            super::wiring::read_wiring(self.reader(), start, limit, status)
-        });
-        (start, part)
+            super::wiring::read_wiring(self.reader(), start, limit).map(PartRead::Wiring)
+        } else {
+            self.line(i + 1)
+                .and_then(|next| super::wiring::read_head(self.reader(), start, next))
+                .map(PartRead::Head)
+        };
+        (Some(start), part)
     }
 
     /// The start of part `i` once it is read; `None` without a line with `NEW`, or when no
@@ -457,7 +469,7 @@ impl<'a> Ahead<'a> {
     }
 
     /// Part `i` when `want`, once read; the parts up to it are not wanted after.
-    fn take(&self, i: usize, want: bool) -> Option<WiringPart<'a>> {
+    fn take(&self, i: usize, want: bool) -> Option<PartRead<'a>> {
         let mut p = lock(&self.parts);
         let part = if want {
             loop {
@@ -481,30 +493,33 @@ impl<'a> Ahead<'a> {
 }
 
 impl<'a> Reader<'a> {
-    /// The part of [`Ahead`] that starts at `at`, if one does and it could be read.
-    pub(super) fn ahead_part(&mut self, at: usize) -> Option<WiringPart<'a>> {
+    /// The start of the first part of [`Ahead`] that starts at `at` or after; the parts
+    /// before are passed. Without `wait`, `None` for a part whose text begins after `at`.
+    pub(super) fn ahead_start(&mut self, at: usize, wait: bool) -> Option<usize> {
         let tk = self.ahead.as_mut()?;
         loop {
             let i = tk.next;
+            let base = tk.pool.base(i)?;
             // A part whose text begins after `at` starts after it too.
-            if tk.pool.base(i)? > at {
+            if (base > at && !wait) || base >= tk.pool.end.load(Ordering::Relaxed) {
                 return None;
             }
             // One whose text ends before is not waited for: its text was given back.
-            if tk.pool.base(i + 1).is_some_and(|b| b <= at) {
-                tk.next += 1;
-                tk.pool.take(i, false);
-                continue;
-            }
-            let start = tk.pool.start(i);
-            if start.is_some_and(|s| s > at) {
-                return None;
+            if tk.pool.base(i + 1).is_none_or(|b| b > at)
+                && let Some(s) = tk.pool.start(i).filter(|&s| s >= at)
+            {
+                return Some(s);
             }
             tk.next += 1;
-            if let Some(part) = tk.pool.take(i, start == Some(at)) {
-                return Some(part);
-            }
+            tk.pool.take(i, false);
         }
+    }
+
+    /// The part that [`Reader::ahead_start`] gave the start of, if it could be read.
+    pub(super) fn ahead_take(&mut self) -> Option<PartRead<'a>> {
+        let tk = self.ahead.as_mut()?;
+        tk.next += 1;
+        tk.pool.take(tk.next - 1, true)
     }
 
     /// Lets the parts of [`Ahead`] read after this number the names of the wiring as this
@@ -659,6 +674,11 @@ impl Reader<'_> {
         !failed.into_inner()
     }
 }
+
+/// How many parts of [`Ahead`] with connections the reader took in, for the tests.
+#[cfg(test)]
+pub(super) static HEADS_TAKEN: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 
 /// How many parts of [`Ahead`] the reader took in, for the tests.
 #[cfg(test)]
@@ -1057,6 +1077,60 @@ mod tests {
             let (r2, m2, _) = two(&src);
             let (result, met) = one(&src);
             assert!(result.is_err() || bad.contains("FOO"), "{bad}: {result:#?}");
+            assert_eq!((r2, m2), (result, met), "{bad}");
+        }
+    }
+
+    /// A file whose two special nets have many connections, some to supply pins, then
+    /// wiring. `bad` goes among the connections of the first net.
+    fn headed(bad: &str) -> String {
+        use std::fmt::Write as _;
+        let mut h = String::new();
+        for k in 0..80 {
+            let _ = if k % 9 == 0 {
+                writeln!(h, "   ( * VDD{} )", k % 2)
+            } else {
+                writeln!(h, "   ( u{k} A )")
+            };
+            if k == 40 {
+                h.push_str(bad);
+            }
+        }
+        format!(
+            "VERSION 5.8 ;\nDESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\n\
+             DIEAREA ( 0 0 ) ( 100000 100000 ) ;\nCOMPONENTS 1 ;\n\
+             - u0 BUF + PLACED ( 0 0 ) N ;\nEND COMPONENTS\nSPECIALNETS 2 ;\n\
+             - VDD\n{h}  + USE POWER\n  + ROUTED M1 200 ( 0 0 ) ( 1000 0 )\n\
+             \x20 NEW M2 100 ( 0 0 ) ( 0 50 ) ;\n- VSS\n{}  + USE GROUND ;\n\
+             END SPECIALNETS\nEND DESIGN\n",
+            h.replace(bad, "")
+        )
+    }
+
+    #[test]
+    fn the_connections_read_ahead_are_what_one_reader_reads() {
+        let src = headed("");
+        let before = HEADS_TAKEN.load(Ordering::Relaxed);
+        let (r2, m2, split) = two(&src);
+        assert_eq!(split, Split::Two);
+        assert!(HEADS_TAKEN.load(Ordering::Relaxed) > before + 10);
+        let (result, met) = one(&src);
+        assert!(result.is_ok(), "{result:#?}");
+        assert_eq!((r2, m2), (result, met));
+        for bad in [
+            "   ( u1 A B )\n",
+            "   ( u1 )\n",
+            "   ( PIN a ) ( * VSS ) ( u2 Z )\n",
+            "   - u1\n",
+            "  + FOO 1\n",
+        ] {
+            let src = headed(bad);
+            let (r2, m2, _) = two(&src);
+            let (result, met) = one(&src);
+            if bad.contains("u1 )") {
+                let diags = result.as_ref().err().map(|d| format!("{d:?}"));
+                assert!(diags.is_some_and(|d| d.contains("needs a component name and a pin")));
+            }
             assert_eq!((r2, m2), (result, met), "{bad}");
         }
     }
