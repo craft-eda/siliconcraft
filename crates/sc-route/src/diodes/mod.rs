@@ -68,11 +68,20 @@ pub enum Reason {
     TooMany,
     /// No free place for the diode (set by the caller that places the diodes).
     NoPlace,
+    /// The cells around the place of the diode could not make room for it within the window
+    /// of the legaliser, so the diode would have gone far from its gate (set by the caller
+    /// that places the diodes).
+    NoRoom,
 }
 
 impl Reason {
     /// Every reason, in report order.
-    pub const ALL: [Reason; 3] = [Reason::NoEffect, Reason::TooMany, Reason::NoPlace];
+    pub const ALL: [Reason; 4] = [
+        Reason::NoEffect,
+        Reason::TooMany,
+        Reason::NoPlace,
+        Reason::NoRoom,
+    ];
 
     /// The name of the reason in files and messages.
     #[must_use]
@@ -81,6 +90,7 @@ impl Reason {
             Reason::NoEffect => "no_effect",
             Reason::TooMany => "too_many",
             Reason::NoPlace => "no_place",
+            Reason::NoRoom => "no_room",
         }
     }
 }

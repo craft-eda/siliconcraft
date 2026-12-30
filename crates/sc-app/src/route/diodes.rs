@@ -128,6 +128,9 @@ pub struct DiodesOut {
     pub nets_of_moved: Vec<String>,
 }
 
+/// The name of a diode instance without its serial.
+const DIODE_PREFIX: &str = "antenna_diode_";
+
 pub(super) struct DiodesCmd;
 
 /// The antenna cell the library gives: the cell, its diode pin and the diffusion area.
@@ -343,8 +346,8 @@ impl Command<Ctx> for DiodesCmd {
         .with_phases(&["gather", "check", "plan", "model", "place", "legalize", "commit"])
         .with_description(
             "Adds an antenna diode to every partial net whose gates are over their antenna limit (as `route.antenna_check` finds them), and connects it to the net of the gate. A diode adds its diffusion area to the partial net, which raises the limit of the ratios. For each net the fewest diodes are added that bring every violating gate to 98 percent of its limit or less, found with the ratio model of the check itself with the diffusion of the diodes added; gates in the same partial net share a diode. The diode joins the net on the layer of the violation or below, so the wiring that connects it must stay at or below that layer.\n\n\
-            The diode goes to the free row site nearest to the gate. A site within `reach_um` of the pad of the gate (Manhattan distance of the centre of the diode) is taken as it is and no cell moves. Where there is none, the diode goes to the nearest row site, and the cells around it move to make room by the window scope of `place.legalize` (Abacus in a window, the diode held near its place); fixed cells and the cells of a live clock tree never move. A gate with no row space for its diode keeps its violation as `no_place`. The diode cell is the one cell of class `CORE ANTENNACELL` of the library with an input pin that has `ANTENNADIFFAREA` and no gate area; `cell` names it when there are several. Filler cells (class `CORE SPACER`, no connected pin) take every free site: `fillers` is `refuse` (an error, `RTE0067`) or `remove` (they are deleted in the same transaction, and `finish.fillers` fills the free sites again afterwards).\n\n\
-            No wire is changed. The wiring of the nets named in `nets` does not reach the new pins, and the wiring of the nets named in `nets_of_moved` does not reach the pins of cells that moved: route them with `route.eco`. A gate that no diode fixes is reported with its reason (`RTE0068`: `no_place`, `no_effect`, `too_many`). `require` is `clean` (a gate left is an error, `RTE0069`, and the design is unchanged) or `report`. `left_out` writes the gates left. The step invalidates the parasitics.",
+            The diode goes to the free row site nearest to the gate. A site within `reach_um` of the pad of the gate (Manhattan distance of the centre of the diode) is taken as it is and no cell moves. Where there is none, the diode goes to the nearest row site, and the cells around it move to make room by the window scope of `place.legalize` (Abacus in a window, the diode held near its place); fixed cells and the cells of a live clock tree never move, and no cell leaves the extent of its window. A diode that the window cannot keep within its limit of that site is taken back with the cells that moved for it and goes to the nearest free site within `reach_um` plus that limit of its gate; with none, its gate keeps the violation as `no_room`. A gate with no row space for its diode keeps its violation as `no_place`. The diode cell is the one cell of class `CORE ANTENNACELL` of the library with an input pin that has `ANTENNADIFFAREA` and no gate area; `cell` names it when there are several. Filler cells (class `CORE SPACER`, no connected pin) take every free site: `fillers` is `refuse` (an error, `RTE0067`) or `remove` (they are deleted in the same transaction, and `finish.fillers` fills the free sites again afterwards).\n\n\
+            No wire is changed. The wiring of the nets named in `nets` does not reach the new pins, and the wiring of the nets named in `nets_of_moved` does not reach the pins of cells that moved: route them with `route.eco`. A gate that no diode fixes is reported with its reason (`RTE0068`: `no_place`, `no_room`, `no_effect`, `too_many`). `require` is `clean` (a gate left is an error, `RTE0069`, and the design is unchanged) or `report`. `left_out` writes the gates left. The step invalidates the parasitics.",
         )
         .with_examples(const { &[Example::script(
             "Place antenna diodes in a routed DEF after the jumper repair",
@@ -420,32 +423,32 @@ route.diodes -require report -reach_um 10 -fillers refuse -label diodes
             let _p = ctx.env.live.phase("place");
             pick_places(&plans, &mut free, &mut rows_only, (w, h), reach)
         };
+        // The commit: instances, connections, places, and the neighbours that move.
+        let mut placed = placed;
+        let mut left = left;
+        let window_limit = i64::from(Window::proposed(model.dbu_per_um.max(1)).limit);
+        let mut room = Room {
+            d,
+            diode: &diode,
+            free: &mut free,
+            bound: reach + window_limit,
+            serial: 0,
+        };
+        let (fin, density_after) = add_and_legalize(
+            &mut ctx.env,
+            &mut t,
+            snap.epoch,
+            &mut room,
+            &mut placed,
+            &mut left,
+        )?;
         // The rows of a gate whose diode found no place stay as they were.
-        let left_rows = left_rows_of(d, libs, &left, &mut out.gates_left);
-        if !left_rows.is_empty() {
-            let msg = left_message(&out, &left_rows);
-            ctx.env.emit(Diagnostic::new(DIODE_LEFT, msg.clone()));
-            if p.require == RequireParam::Clean {
-                write_left(p.left_out.as_deref(), libs, &left_rows)?;
-                return Err(Diagnostic::new(DIODE_REMAINS, msg));
-            }
-        }
+        let left_rows = report_left(&mut ctx.env, &p, libs, d, &left, &mut out)?;
         if placed.is_empty() {
             out.fillers_removed = 0;
             write_left(p.left_out.as_deref(), libs, &left_rows)?;
             return Ok(out);
         }
-        // The commit: instances, connections, places, and the neighbours that move.
-        let insts = add_diode_cells(&mut t, d, &placed, &diode)?;
-        let mut fin = Finals {
-            at: placed.iter().map(|pl| (pl.origin, pl.orient)).collect(),
-            moved: Vec::new(),
-        };
-        let density_after = if placed.iter().any(|pl| pl.moved) {
-            legalize_moved(&mut ctx.env, &mut t, snap.epoch, &placed, &insts, &mut fin)?
-        } else {
-            0.0
-        };
         let dists = tally_placed(&mut out, t.design(), &placed, &fin, (w, h));
         out.diodes = placed.len() as u64;
         let cell_area = w as f64 * h as f64 / (dbu * dbu);
@@ -616,6 +619,9 @@ impl DiodesOut {
 /// A gate that keeps its violation: net, layer, oxide model, instance, pin and reason.
 type LeftGate = (u32, u16, u8, u32, u16, Reason);
 
+/// A row of the file of the gates left: net name, layer, oxide model, gate name and reason.
+type LeftRow = (String, u16, u8, String, Reason);
+
 /// The final places of the diodes and the cells that moved for them.
 struct Finals {
     /// The origin and orientation of each diode, in the order of the places.
@@ -740,9 +746,9 @@ fn add_diode_cells(
     d: &Design,
     placed: &[Placed],
     diode: &Chosen,
+    first_serial: u64,
 ) -> Result<Vec<InstId>, Diagnostic> {
-    let prefix = "antenna_diode_";
-    let first_serial = next_serial(d, prefix);
+    let prefix = DIODE_PREFIX;
     let mut insts: Vec<InstId> = Vec::with_capacity(placed.len());
     for (serial, pl) in (first_serial..).zip(placed) {
         let scope = *d.insts.scope.get(pl.d.inst);
@@ -761,80 +767,268 @@ fn add_diode_cells(
     Ok(insts)
 }
 
+/// The gates left: their rows, the note `RTE0068` and, with `require = clean`, the error
+/// `RTE0069` (after the file of `left_out`).
+fn report_left(
+    env: &mut sc_kernel::Env,
+    p: &DiodesParams,
+    libs: &LibSet,
+    d: &Design,
+    left: &[LeftGate],
+    out: &mut DiodesOut,
+) -> Result<Vec<LeftRow>, Diagnostic> {
+    let left_rows = left_rows_of(d, libs, left, &mut out.gates_left);
+    if !left_rows.is_empty() {
+        let msg = left_message(out, &left_rows);
+        env.emit(Diagnostic::new(DIODE_LEFT, msg.clone()));
+        if p.require == RequireParam::Clean {
+            write_left(p.left_out.as_deref(), libs, &left_rows)?;
+            return Err(Diagnostic::new(DIODE_REMAINS, msg));
+        }
+    }
+    Ok(left_rows)
+}
+
+/// Adds the diodes at their places and legalises the cells around those that need it. A diode
+/// the window could not keep within its limit of its place is taken back and tried once on a
+/// free site within `bound` of its gate (nothing moves for it); with none it goes to `left` as
+/// `no_room` and its gate keeps the violation. Gives the final places and the density after (0
+/// when no window ran).
+fn add_and_legalize(
+    env: &mut sc_kernel::Env,
+    t: &mut sc_db::Txn<'_>,
+    epoch: sc_db::Epoch,
+    room: &mut Room<'_>,
+    placed: &mut Vec<Placed>,
+    left: &mut Vec<LeftGate>,
+) -> Result<(Finals, f64), Diagnostic> {
+    let first = next_serial(room.d, DIODE_PREFIX);
+    let mut insts = add_diode_cells(t, room.d, placed, room.diode, first)?;
+    let mut fin = Finals {
+        at: placed.iter().map(|pl| (pl.origin, pl.orient)).collect(),
+        moved: Vec::new(),
+    };
+    if !placed.iter().any(|pl| pl.moved) {
+        return Ok((fin, 0.0));
+    }
+    room.serial = first + placed.len() as u64;
+    let (density, dropped, extra) = legalize_moved(env, t, epoch, room, placed, &insts, &mut fin)?;
+    for &k in dropped.iter().rev() {
+        let pl = placed.remove(k);
+        insts.remove(k);
+        fin.at.remove(k);
+        if !extra.iter().any(|e| e.0 == k) {
+            left.push((
+                pl.d.net,
+                pl.d.layer,
+                pl.d.oxide,
+                pl.d.inst,
+                pl.d.pin,
+                Reason::NoRoom,
+            ));
+        }
+    }
+    for (_, pl, inst) in extra {
+        fin.at.push((pl.origin, pl.orient));
+        placed.push(pl);
+        insts.push(inst);
+    }
+    Ok((fin, density))
+}
+
+/// A diode that got a free site after the window took it back: the index of the diode taken
+/// back, its new place and its instance.
+type Retried = (usize, Placed, InstId);
+
+/// What a diode the window took back may try: the free sites, the bound on its distance from its
+/// gate and the next serial of a diode name.
+struct Room<'a> {
+    d: &'a Design,
+    diode: &'a Chosen,
+    free: &'a mut FreeSites,
+    bound: i64,
+    serial: u64,
+}
+
+impl Room<'_> {
+    /// A free site for the diode `pl` within the bound of its gate, taken and added as a held
+    /// diode: its place and instance, or `None`.
+    fn retry(
+        &mut self,
+        t: &mut sc_db::Txn<'_>,
+        pl: &Placed,
+    ) -> Result<Option<(Placed, InstId)>, Diagnostic> {
+        let (w, h) = (i64::from(self.diode.size.x), i64::from(self.diode.size.y));
+        let want = Point {
+            x: pl.d.at.x.saturating_sub(i32::try_from(w / 2).unwrap_or(0)),
+            y: pl.d.at.y.saturating_sub(i32::try_from(h / 2).unwrap_or(0)),
+        };
+        let Some((o, orient)) = self.free.nearest(want, w) else {
+            return Ok(None);
+        };
+        let dist = (i64::from(o.x) + w / 2 - i64::from(pl.d.at.x)).abs()
+            + (i64::from(o.y) + h / 2 - i64::from(pl.d.at.y)).abs();
+        if dist > self.bound || !self.free.take(o, w) {
+            return Ok(None);
+        }
+        let np = Placed {
+            d: pl.d,
+            origin: o,
+            orient,
+            moved: false,
+        };
+        let inst = add_diode_cells(
+            t,
+            self.d,
+            std::slice::from_ref(&np),
+            self.diode,
+            self.serial,
+        )?[0];
+        self.serial += 1;
+        Ok(Some((np, inst)))
+    }
+}
+
 /// Legalises the cells around the diodes that found no free site: the window scope, the diodes
 /// that moved the cells free to move and the other diodes and the clock tree held. Places the
-/// cells that moved in `t`, records the final places in `fin` and gives the density after.
+/// cells that moved in `t`, records the final places in `fin` and gives the density after, the
+/// diodes taken back (indices into `placed`, ascending) and the diodes that got a free site
+/// instead (the index of the diode taken back, its new place and instance).
+///
+/// A diode the window could not keep within the limit of the window of its chosen place (it
+/// went to the nearest free site of the whole row space, `PLC0608`) is no neighbour of its gate
+/// any more: it is deleted from `t` and the cells are legalised again without it, so no cell
+/// moves for a diode that is not kept. The limit is the one of the window, the distance a
+/// changed cell may move before its window grows. The diode is tried once on a free site within
+/// the bound of its gate (`Room::retry`), where it is held like the diodes that found one at
+/// the start.
 fn legalize_moved(
     env: &mut sc_kernel::Env,
     t: &mut sc_db::Txn<'_>,
     epoch: sc_db::Epoch,
+    room: &mut Room<'_>,
     placed: &[Placed],
     insts: &[InstId],
     fin: &mut Finals,
-) -> Result<f64, Diagnostic> {
+) -> Result<(f64, Vec<usize>, Vec<Retried>), Diagnostic> {
     let job = env.job.clone();
     let _p = env.live.phase("legalize");
-    let lsnap = Snapshot {
-        design: t.design().clone(),
-        epoch,
-    };
-    let (m2, notes) = PlaceModel::build(&lsnap, &job)?;
-    for n in notes {
-        env.emit(n);
-    }
-    let tree: BTreeSet<InstId> = sc_ctree::tree_cells(&lsnap.design).into_iter().collect();
-    let moving: BTreeSet<InstId> = placed
-        .iter()
-        .zip(insts)
-        .filter(|(pl, _)| pl.moved)
-        .map(|(_, &i)| i)
-        .collect();
-    let new: BTreeSet<InstId> = insts.iter().copied().collect();
-    let flag = |f: &dyn Fn(InstId) -> bool| -> Vec<bool> {
-        m2.objs
-            .src
+    let mut gone: Vec<usize> = Vec::new();
+    let mut extra: Vec<Retried> = Vec::new();
+    loop {
+        let lsnap = Snapshot {
+            design: t.design().clone(),
+            epoch,
+        };
+        let (m2, notes) = PlaceModel::build(&lsnap, &job)?;
+        for n in notes {
+            env.emit(n);
+        }
+        let tree: BTreeSet<InstId> = sc_ctree::tree_cells(&lsnap.design).into_iter().collect();
+        let alive = |k: usize| !gone.contains(&k);
+        let moving: BTreeSet<InstId> = placed
             .iter()
-            .map(|s| matches!(s, ObjSrc::Inst(i) if f(*i)))
-            .collect()
-    };
-    let changed = flag(&|i| moving.contains(&i));
-    let held = flag(&|i| tree.contains(&i) || (new.contains(&i) && !moving.contains(&i)));
-    let (pos, orient, stats) = legalize_weighted(
-        &m2,
-        &m2.objs.at,
-        Scope::Window {
-            changed: &changed,
-            held: &held,
-            window: Window::proposed(m2.dbu_per_um.max(1)),
-        },
-        None,
-        &job,
-    )?;
-    let report = sc_place::check(&m2, &pos, &orient);
-    if !report.is_legal() {
-        return Err(Diagnostic::new(DIODE_NOT_LEGAL, report.summary()));
-    }
-    for n in stats.notes() {
-        env.emit(n);
-    }
-    for (i, src) in m2.objs.src.iter().enumerate() {
-        let ObjSrc::Inst(inst) = *src else { continue };
-        if !m2.objs.movable[i] {
+            .zip(insts)
+            .enumerate()
+            .filter(|(k, (pl, _))| pl.moved && alive(*k))
+            .map(|(_, (_, &i))| i)
+            .collect();
+        let new: BTreeSet<InstId> = insts
+            .iter()
+            .enumerate()
+            .filter(|(k, _)| alive(*k))
+            .map(|(_, &i)| i)
+            .chain(extra.iter().map(|e| e.2))
+            .collect();
+        let flag = |f: &dyn Fn(InstId) -> bool| -> Vec<bool> {
+            m2.objs
+                .src
+                .iter()
+                .map(|s| matches!(s, ObjSrc::Inst(i) if f(*i)))
+                .collect()
+        };
+        let changed = flag(&|i| moving.contains(&i));
+        let held = flag(&|i| tree.contains(&i) || (new.contains(&i) && !moving.contains(&i)));
+        let window = Window::proposed(m2.dbu_per_um.max(1));
+        let (pos, orient, stats) = legalize_weighted(
+            &m2,
+            &m2.objs.at,
+            Scope::Window {
+                changed: &changed,
+                held: &held,
+                window,
+            },
+            None,
+            &job,
+        )?;
+        let report = sc_place::check(&m2, &pos, &orient);
+        if !report.is_legal() {
+            return Err(Diagnostic::new(DIODE_NOT_LEGAL, report.summary()));
+        }
+        let at: Vec<Option<Point>> = placed
+            .iter()
+            .zip(insts)
+            .enumerate()
+            .map(|(k, (pl, inst))| {
+                (pl.moved && alive(k))
+                    .then(|| m2.obj_of(*inst).map(|o| pos[o]))
+                    .flatten()
+            })
+            .collect();
+        let origins: Vec<Point> = placed.iter().map(|pl| pl.origin).collect();
+        let far = fallen_back(&origins, &at, i64::from(window.limit));
+        if !far.is_empty() {
+            for &k in &far {
+                t.delete_inst(insts[k]).map_err(Diagnostic::from)?;
+                if let Some((np, inst)) = room.retry(t, &placed[k])? {
+                    extra.push((k, np, inst));
+                }
+            }
+            gone.extend(far);
             continue;
         }
-        let same = pos[i] == m2.objs.at[i] && orient[i] == m2.objs.orient[i];
-        if same {
-            continue;
+        for n in stats.notes() {
+            env.emit(n);
         }
-        t.place(inst, pos[i], orient[i], PlaceStatus::Placed)
-            .map_err(Diagnostic::from)?;
-        if let Some(k) = insts.iter().position(|&x| x == inst) {
-            fin.at[k] = (pos[i], orient[i]);
-        } else {
-            fin.moved.push(inst);
+        fin.moved.clear();
+        for (i, src) in m2.objs.src.iter().enumerate() {
+            let ObjSrc::Inst(inst) = *src else { continue };
+            if !m2.objs.movable[i] {
+                continue;
+            }
+            let same = pos[i] == m2.objs.at[i] && orient[i] == m2.objs.orient[i];
+            if same {
+                continue;
+            }
+            t.place(inst, pos[i], orient[i], PlaceStatus::Placed)
+                .map_err(Diagnostic::from)?;
+            if let Some(k) = insts.iter().position(|&x| x == inst) {
+                fin.at[k] = (pos[i], orient[i]);
+            } else {
+                fin.moved.push(inst);
+            }
         }
+        gone.sort_unstable();
+        return Ok((density(&m2), gone, extra));
     }
-    Ok(density(&m2))
+}
+
+/// The diodes the window left farther than `limit` (Manhattan, DBU) from the place chosen for
+/// them (`origins`), by index: `at` has the final place of each diode the window placed and
+/// `None` for the others. The limit is the one of the window, so such a diode went to the
+/// nearest free site of the whole row space instead of staying beside its gate.
+fn fallen_back(origins: &[Point], at: &[Option<Point>], limit: i64) -> Vec<usize> {
+    origins
+        .iter()
+        .zip(at)
+        .enumerate()
+        .filter_map(|(k, (o, a))| {
+            let a = (*a)?;
+            let d =
+                (i64::from(a.x) - i64::from(o.x)).abs() + (i64::from(a.y) - i64::from(o.y)).abs();
+            (d > limit).then_some(k)
+        })
+        .collect()
 }
 
 /// Sets the nets, the gates served and the counts of the places in `out` and gives the distance
@@ -909,4 +1103,28 @@ fn record_metrics(ev: &mut sc_api::event::EventBuf, out: &DiodesOut) {
     ev.metric(None, "route.diodes.nets", out.nets_changed as f64);
     ev.metric(None, "route.diodes.cells_moved", out.cells_moved as f64);
     ev.metric(None, "route.diodes.distance_max_um", out.distance_um.max);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pt(x: i32, y: i32) -> Point {
+        Point { x, y }
+    }
+
+    #[test]
+    fn a_diode_over_the_window_limit_from_its_place_fell_back() {
+        let origins = [pt(0, 0), pt(100, 0), pt(200, 0), pt(300, 0)];
+        let at = [
+            Some(pt(10, 0)),
+            Some(pt(100, 11)),
+            None,
+            Some(pt(300 - 7, 3)),
+        ];
+        // The limit is on the Manhattan distance: 10 stays, 11 and a distance over it go; a
+        // diode the window did not place (a free-site diode) is never taken back.
+        assert_eq!(fallen_back(&origins, &at, 10), vec![1]);
+        assert_eq!(fallen_back(&origins, &at, 9), vec![0, 1, 3]);
+    }
 }

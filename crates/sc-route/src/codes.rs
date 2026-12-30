@@ -210,7 +210,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DIODE_LEFT,
         summary: "gates keep an antenna violation after the diodes",
-        explanation: "No diode fixes these gates. The message gives the count per reason and the first gate of each with its net: `no_place` (no free row space for the diode, or none within reach and no row for the fallback), `no_effect` (a diode does not lower the ratio of the gate) and `too_many` (the gate is over its limit with the most diodes one gate or net may get). Severity: warning.",
+        explanation: "No diode fixes these gates. The message gives the count per reason and the first gate of each with its net: `no_place` (no free row space for the diode, or none within reach and no row for the fallback), `no_room` (the cells around the nearest row site could not make room for the diode within the window of the legaliser, so it would have gone far from its gate), `no_effect` (a diode does not lower the ratio of the gate) and `too_many` (the gate is over its limit with the most diodes one gate or net may get). Severity: warning.",
     },
     CodeInfo {
         code: DIODE_REMAINS,

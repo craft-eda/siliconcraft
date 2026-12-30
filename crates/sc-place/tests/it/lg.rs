@@ -1061,6 +1061,48 @@ fn window_scope_grows_once_then_falls_back_to_the_nearest_free_site() {
 }
 
 #[test]
+fn window_scope_a_neighbour_never_leaves_its_window_for_the_room_of_another_window() {
+    // Row 0 holds legal cells of width 4 at 0 to 32 and the changed d (width 4) lands on the
+    // one at 4. Even the grown window around d (width 16, widest cell 4) ends at 30, too short
+    // for its seven cells and d. A second changed cell g sits 270 sites away with free room
+    // around it. Without a bound on the neighbours, a cell of the first window goes to the free
+    // room of the second window, because it is the only place left in the tile; with it the
+    // neighbour stays inside the extent of its window, d gives up its place and takes the
+    // nearest free site (`Only`).
+    let names = ["a", "b", "c", "e", "f", "h", "i", "j"];
+    let mut cells: Vec<(&str, i32, i32, i32)> = names
+        .iter()
+        .enumerate()
+        .map(|(k, n)| (*n, 4, 4 * k as i32, 0))
+        .collect();
+    cells.push(("d", 4, 4, 0));
+    cells.push(("g", 4, 300, 0));
+    let p = parts(&cells, &[], &[(0, 400)]);
+    let (m, _) = model(&design(&p));
+    let only = flags(&m, &["d", "g"]);
+    let (pos, orient, stats) = run(
+        &m,
+        Scope::Window {
+            changed: &only,
+            held: &none(&m),
+            window: win(8, 0, 4, 8),
+        },
+    );
+    assert_legal(&m, &pos, &orient);
+    for n in names {
+        let (x, y) = at(&m, &pos, n);
+        let (x0, y0) = at(&m, &m.objs.at, n);
+        // Twice the grown width plus the widest cell, and no row.
+        assert!(
+            (x - x0).abs() + (y - y0).abs() <= 2 * (16 + 4),
+            "{n} moved from {x0} to {x}"
+        );
+    }
+    assert_eq!(stats.fallbacks, 1);
+    assert_eq!(at(&m, &pos, "g"), (300, 0));
+}
+
+#[test]
 fn window_scope_more_window_cells_without_room_than_changed_cells_runs_again() {
     // Row 0 is full of four cells of width 4 and the one changed cell d, of width 8, lands on
     // two of them. With d in the row two window cells have no room. d gives up its place, the

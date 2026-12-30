@@ -14,6 +14,9 @@
 //!   below. The window cells and the changed cells are placed; every other cell is an obstacle:
 //!   the cells of `held`, a cell that is not on a row (at its real place), and the cells outside
 //!   the windows.
+//! - A window cell never leaves the extent of the windows: one placed farther than twice the
+//!   widened radius plus two reaches of rows from its place is a window cell that fits nowhere, so
+//!   the nearest changed cell gives up its place and the tile runs again.
 //! - A changed cell whose move is over the limit, or that fits no segment of its window, grows
 //!   its window to twice the width once. If it is still over the limit it goes to the nearest
 //!   free site (`Scope::Only`) and is counted.
@@ -424,6 +427,12 @@ impl Pass<'_> {
         i64::from(self.win.width) * if self.grown.is_empty() { 1 } else { 2 }
     }
 
+    /// The most a cell of a window may move (|dx| + |dy|, in DBU): the extent of the windows it
+    /// can be in, the widened width of the largest window in x and two reaches of rows in y.
+    fn neighbour_reach(&self) -> i64 {
+        2 * (self.radius_max() + self.wmax) + 2 * i64::from(self.win.rows) * self.row_h
+    }
+
     fn rows_reach(&self) -> usize {
         self.win.rows as usize
     }
@@ -558,12 +567,24 @@ impl Pass<'_> {
                 Err(PlaceErr::Job(d)) => return Err(*d),
                 Err(PlaceErr::NoFit(_)) => unreachable!("failures are collected"),
             };
-            let (own_failed, win_failed): (Vec<usize>, Vec<usize>) =
+            let (own_failed, mut win_failed): (Vec<usize>, Vec<usize>) =
                 failed.iter().partition(|&&i| own.binary_search(&i).is_ok());
             let mut gave_up = !own_failed.is_empty();
             bad.extend(own_failed);
             if win_failed.is_empty() {
-                break placed;
+                // A window cell never leaves its window: a cell placed farther than the
+                // extent of the windows is in the room of another window of the tile. The
+                // first such cell (object order) is a failure, and the changed cell nearest
+                // to it gives up, as for a cell that fits nowhere.
+                let far = placed.iter().filter(|p| !self.is_changed(p.obj)).find(|p| {
+                    (p.x - i64::from(cur[p.obj].x)).abs()
+                        + (i64::from(p.y) - i64::from(cur[p.obj].y)).abs()
+                        > self.neighbour_reach()
+                });
+                match far {
+                    Some(p) => win_failed.push(p.obj),
+                    None => break placed,
+                }
             }
             // A window cell that fits nowhere: the changed cell nearest to it gives up its
             // place in this pass, and the tile runs again with more room. It also runs again
