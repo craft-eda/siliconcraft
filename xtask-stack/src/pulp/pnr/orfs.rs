@@ -21,6 +21,20 @@
 pub(crate) mod cache;
 pub(crate) mod runner;
 
+/// The paths whose change makes a recorded result of ORFS out of date (`bench corpus stale`): the
+/// pins and builds of the tools and the corpus (`nix/`, `flake.nix`, `flake.lock`), the corpus
+/// tables, and all the code that runs the flow and judges its result. The periods file and the
+/// kit table of `bench/reference/synth.toml` are not here: they are compared for each kit. Our
+/// crates are no input of a result of ORFS, but the code of this folder is wide: no narrowing.
+pub(crate) const ORFS_INPUTS: &[&str] = &[
+    "nix/",
+    "flake.nix",
+    "flake.lock",
+    "bench/corpus/",
+    ":(exclude)bench/corpus/rtl-bench-periods.toml",
+    "xtask-stack/src/pulp/",
+];
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 

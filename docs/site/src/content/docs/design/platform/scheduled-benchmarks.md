@@ -46,7 +46,11 @@ flowchart TD
 - a path of the inputs changed since that commit: `crates/`, `workers/`, `Cargo.lock`, `flake.lock`, `flake.nix`, `nix/`, `bench/corpus/`, `bench/flows/`, `xtask-stack/src/pulp/`;
 - `--force` is given.
 
-With `GITHUB_OUTPUT` set it writes `run`, one `<subcommand>=true|false` per target and `sha`, the `origin/main` commit of the planning step. The `bench` job checks out exactly that commit, which `--record` needs.
+The recorded ORFS targets (`orfs-pnr-<kit>`, `orfs-front-<kit>`, `orfs-frontat-<kit>` of each kit with a reference flow) are checked by the same steps, with their own list of paths (`ORFS_INPUTS` in `pulp/pnr/orfs.rs`): `nix/` (the pins and builds of ORFS, OpenROAD and the corpus), `flake.nix`, `flake.lock` (the locked Yosys), `bench/corpus/` and `xtask-stack/src/pulp/`, the code that runs and judges the flow. Our crates are no input of a result of ORFS. Two inputs are narrowed to the kit and compared by content: its table in `bench/reference/synth.toml` (with the table it extends and its library table) and its values in the period rows of `bench/corpus/rtl-bench-periods.toml` (its periods, clocks, clock groups, and the keys the ORFS job reads: `cells`, `pnr`, `orfs_min_ps`, `orfs_best_ps`, `pnr_relaxed_ps`). A change of the table of one kit or of its periods leaves the targets of the other kits current. An error in the check of one ORFS target is the reason of that target and does not stop the check of the others or of the place-and-route target.
+
+The ORFS targets only plan: `plan` prints them and writes `orfs=<targets that are stale>`, and the job `bench` follows `pnr` alone. It runs the shell of the synthesis flow, which has no `SC_ORFS` or `SC_OPENROAD`, and it runs our flow over the nightly list; a stale ORFS target is recorded by hand in the shell `.#ref` (`--flow orfs`, with `--front` or `--front-at` for the other two).
+
+With `GITHUB_OUTPUT` set it writes `pnr` (true when the place-and-route target is stale), `orfs` (the stale ORFS targets) and `sha`, the `origin/main` commit of the planning step. The `bench` job checks out exactly that commit, which `--record` needs.
 
 ### Runners
 

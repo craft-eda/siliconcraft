@@ -12,6 +12,8 @@ use anyhow::{Context, Result, bail};
 
 use super::kit::Kit;
 use super::pnr;
+
+mod orfs;
 use crate::result_store::{self, Run};
 
 /// The paths whose change makes a recorded result out of date.
@@ -43,6 +45,8 @@ pub(crate) enum Reason {
     Unknown(String),
     /// These inputs changed since the commit of the newest result.
     Changed(Vec<String>),
+    /// The state could not be decided; holds the error.
+    Error(String),
 }
 
 impl fmt::Display for Reason {
@@ -53,6 +57,7 @@ impl fmt::Display for Reason {
             Reason::Dirty => f.write_str("result from a dirty tree"),
             Reason::NotOnMain => f.write_str("result commit is not on main"),
             Reason::Unknown(e) => write!(f, "cannot look for the result commit on main: {e}"),
+            Reason::Error(e) => write!(f, "cannot decide: {e}"),
             Reason::Changed(files) => write!(f, "changed: {}", files.join(", ")),
         }
     }
@@ -151,11 +156,14 @@ fn main_sha(root: &Path, main: &str) -> Result<String> {
     }
 }
 
+/// Why the target with this recorded commit and dirty flag is stale. `changed` gives the inputs
+/// that changed from the commit of the result to `main` (empty: none).
 fn reason_for(
     root: &Path,
     main: &str,
     recorded: Option<Recorded>,
     force: bool,
+    changed: impl FnOnce(&str) -> Result<Vec<String>>,
 ) -> Result<Option<Reason>> {
     if force {
         return Ok(Some(Reason::Forced));
@@ -176,14 +184,19 @@ fn reason_for(
             return Ok(Some(Reason::Unknown(e)));
         }
     }
+    let files = changed(&commit)?;
+    Ok((!files.is_empty()).then_some(Reason::Changed(files)))
+}
+
+/// The files of `paths` (git pathspecs) that differ between `commit` and `main`.
+fn changed_files(root: &Path, main: &str, commit: &str, paths: &[&str]) -> Result<Vec<String>> {
     // With `-z` git writes each path as it is, without quotes, and ends it with a zero byte.
-    let mut args = vec!["diff", "--name-only", "-z", &commit, main, "--"];
-    args.extend(INPUTS);
+    let mut args = vec!["diff", "--name-only", "-z", commit, main, "--"];
+    args.extend(paths);
     let Some(diff) = git(root, &args)? else {
         bail!("cannot compare {commit} with {main}");
     };
-    let files: Vec<String> = diff.split_terminator('\0').map(str::to_owned).collect();
-    Ok((!files.is_empty()).then_some(Reason::Changed(files)))
+    Ok(diff.split_terminator('\0').map(str::to_owned).collect())
 }
 
 /// The state of the place-and-route target. `main` is the branch the results are compared with.
@@ -193,25 +206,67 @@ pub(crate) fn stale(root: &Path, main: &str, force: bool) -> Result<Stale> {
     let recorded = newest(root, target_id)?;
     Ok(Stale {
         target_id,
-        reason: reason_for(root, main, recorded, force)?,
+        reason: reason_for(root, main, recorded, force, |c| {
+            changed_files(root, main, c, INPUTS)
+        })?,
     })
 }
 
-/// The text appended to `GITHUB_OUTPUT`: `pnr` is true when the target is stale.
-fn github_output(state: &Stale, sha: &str) -> String {
-    format!("pnr={}\nsha={sha}\n", state.reason.is_some())
+/// The state of every ORFS target (`orfs-pnr-<kit>`, `orfs-front-<kit>`, `orfs-frontat-<kit>`):
+/// out of date when a path of `ORFS_INPUTS` or the table or the periods of its kit changed since
+/// its newest result (see `orfs`). An error is the reason of its target and stops no other.
+pub(crate) fn stale_orfs(root: &Path, main: &str, force: bool) -> Vec<Stale> {
+    orfs::targets()
+        .into_iter()
+        .map(|(kit, target_id)| {
+            let state = newest(root, target_id).and_then(|recorded| {
+                reason_for(root, main, recorded, force, |c| {
+                    orfs::changed(root, c, main, kit)
+                })
+            });
+            Stale {
+                target_id,
+                reason: state.unwrap_or_else(|e| Some(Reason::Error(format!("{e:#}")))),
+            }
+        })
+        .collect()
+}
+
+/// The state of the place-and-route target and of the ORFS targets. An error of the first is the
+/// error of the command; the ORFS targets never fail it.
+fn plan(root: &Path, main: &str, force: bool) -> Result<(Stale, Vec<Stale>)> {
+    let state = stale(root, main, force)?;
+    Ok((state, stale_orfs(root, main, force)))
+}
+
+/// The text appended to `GITHUB_OUTPUT`: `pnr` is true when the target is stale, `orfs` lists the
+/// ORFS targets that are (comma separated, empty when none). The job `bench` follows `pnr` only:
+/// it runs on the shell of the synthesis flow, which has no ORFS (`SC_ORFS`, `SC_OPENROAD`), so
+/// a stale ORFS target is recorded by `bench corpus pnr --flow orfs` in the shell `.#ref`.
+fn github_output(state: &Stale, orfs: &[Stale], sha: &str) -> String {
+    let due: Vec<&str> = orfs
+        .iter()
+        .filter(|s| s.reason.is_some())
+        .map(|s| s.target_id)
+        .collect();
+    format!(
+        "pnr={}\nsha={sha}\norfs={}\n",
+        state.reason.is_some(),
+        due.join(",")
+    )
 }
 
 /// The command: prints the state of the target and writes `GITHUB_OUTPUT` when it is set.
 pub(crate) fn run(root: &Path, main: &str, force: bool) -> Result<()> {
-    let state = stale(root, main, force)?;
-    let label = state.target_id;
-    match &state.reason {
-        Some(r) => println!("{label}: stale ({r})"),
-        None => println!("{label}: current"),
+    let (state, orfs) = plan(root, main, force)?;
+    for s in std::iter::once(&state).chain(&orfs) {
+        match &s.reason {
+            Some(r) => println!("{}: stale ({r})", s.target_id),
+            None => println!("{}: current", s.target_id),
+        }
     }
     if let Some(path) = std::env::var_os("GITHUB_OUTPUT") {
-        let text = github_output(&state, &main_sha(root, main)?);
+        let text = github_output(&state, &orfs, &main_sha(root, main)?);
         let mut f = std::fs::OpenOptions::new()
             .append(true)
             .create(true)
@@ -263,11 +318,16 @@ mod tests {
 
     /// The text of a pnr result for `commit`.
     fn pnr_text(stamp: &str, commit: &str, dirty: bool) -> String {
+        pnr_text_of("sc-pnr-sky130", stamp, commit, dirty)
+    }
+
+    /// The text of a result of `target`.
+    fn pnr_text_of(target: &str, stamp: &str, commit: &str, dirty: bool) -> String {
         pnr::Sweep {
             missing: Vec::new(),
             schema_version: pnr::SCHEMA_VERSION,
-            id: format!("{stamp}-sc-pnr-sky130"),
-            target_id: pnr::target(Kit::SKY130).into(),
+            id: format!("{stamp}-{target}"),
+            target_id: target.into(),
             corpus_version: "v".into(),
             corpus_commit: "c".into(),
             corpus_path: "/p".into(),
@@ -524,14 +584,274 @@ mod tests {
             target_id: "sc-pnr-sky130",
             reason,
         };
-        assert_eq!(github_output(&state(None), "abc"), "pnr=false\nsha=abc\n");
+        let orfs = |reason| Stale {
+            target_id: "orfs-pnr-sky130",
+            reason,
+        };
         assert_eq!(
-            github_output(&state(Some(Reason::NoResult)), "abc"),
-            "pnr=true\nsha=abc\n"
+            github_output(&state(None), &[orfs(None)], "abc"),
+            "pnr=false\nsha=abc\norfs=\n"
+        );
+        assert_eq!(
+            github_output(
+                &state(Some(Reason::NoResult)),
+                &[orfs(Some(Reason::Dirty)), orfs(None)],
+                "abc"
+            ),
+            "pnr=true\nsha=abc\norfs=orfs-pnr-sky130\n"
         );
         assert_eq!(
             Reason::Changed(vec!["a".into(), "b".into()]).to_string(),
             "changed: a, b"
         );
+    }
+
+    /// The files the ORFS inputs are read from, as in the repository.
+    const ORFS_FILES: &[&str] = &[
+        "bench/reference/synth.toml",
+        "bench/corpus/rtl-bench-periods.toml",
+        "nix/orfs.nix",
+        "nix/openroad-rev.nix",
+        "flake.lock",
+    ];
+
+    /// A repository with those files, a clean result for every ORFS target at its first commit
+    /// and one commit more with the results.
+    fn orfs_repo() -> Repo {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        git_ok(&root, &["init", "-q", "-b", "main"]);
+        let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        for f in ORFS_FILES {
+            let to = root.join(f);
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::copy(top.join(f), to).unwrap();
+        }
+        git_ok(&root, &["add", "-A"]);
+        git_ok(&root, &["commit", "-q", "-m", "inputs"]);
+        let base = git_ok(&root, &["rev-parse", "HEAD"]);
+        for (_, t) in orfs::targets() {
+            let d = root.join(crate::pulp::set::RESULTS_DIR).join(t);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(
+                d.join(format!("20261101T000000Z-{t}.json")),
+                pnr_text_of(t, "20261101T000000Z", &base, false),
+            )
+            .unwrap();
+        }
+        git_ok(&root, &["add", "-A"]);
+        git_ok(&root, &["commit", "-q", "-m", "results"]);
+        Repo {
+            _tmp: tmp,
+            root,
+            base,
+        }
+    }
+
+    /// The ORFS targets that are out of date, each with its changed inputs.
+    fn orfs_stale(r: &Repo) -> BTreeMap<&'static str, Vec<String>> {
+        stale_orfs(&r.root, "main", false)
+            .into_iter()
+            .filter_map(|s| match s.reason {
+                None => None,
+                Some(Reason::Changed(c)) => Some((s.target_id, c)),
+                Some(other) => panic!("{}: {other}", s.target_id),
+            })
+            .collect()
+    }
+
+    /// Changes `file` of the repository by `from` -> `to` and commits it.
+    fn edit(r: &Repo, file: &str, from: &str, to: &str) {
+        let text = std::fs::read_to_string(r.root.join(file)).unwrap();
+        assert!(text.contains(from), "{file} has no `{from}`");
+        commit_file(&r.root, file, &text.replacen(from, to, 1));
+    }
+
+    fn of_kit(kit: Kit) -> Vec<&'static str> {
+        orfs::targets()
+            .into_iter()
+            .filter(|(k, _)| *k == kit)
+            .map(|(_, t)| t)
+            .collect()
+    }
+
+    #[test]
+    fn the_orfs_targets_are_the_three_of_each_kit_with_a_flow() {
+        let t = of_kit(Kit::SKY130);
+        assert_eq!(
+            t,
+            [
+                "orfs-pnr-sky130",
+                "orfs-front-sky130",
+                "orfs-frontat-sky130"
+            ]
+        );
+        assert!(of_kit(Kit::ASAP7).contains(&"orfs-frontat-asap7"));
+    }
+
+    #[test]
+    fn unchanged_orfs_inputs_are_current() {
+        let r = orfs_repo();
+        assert!(orfs_stale(&r).is_empty());
+        // Our crates and the docs are no input of a result of ORFS.
+        commit_file(&r.root, "crates/sc-db/src/lib.rs", "y\n");
+        commit_file(&r.root, "docs/x.md", "y\n");
+        assert!(orfs_stale(&r).is_empty());
+    }
+
+    /// Every ORFS target is stale, with exactly `files` as the reason.
+    fn assert_all_changed(r: &Repo, files: &[&str]) {
+        let got = orfs_stale(r);
+        assert_eq!(got.len(), orfs::targets().len(), "{got:?}");
+        assert!(got.values().all(|c| c == files), "{got:?}");
+    }
+
+    /// Exactly the targets of `kit` are stale, for the reason `why`.
+    fn assert_kit_only(r: &Repo, kit: Kit, why: &str) {
+        let got = orfs_stale(r);
+        let want = of_kit(kit);
+        assert_eq!(got.len(), want.len(), "{got:?}");
+        for t in want {
+            assert_eq!(got[t], [why], "{t}");
+        }
+    }
+
+    #[test]
+    fn a_pin_or_a_nix_file_marks_every_orfs_target() {
+        let r = orfs_repo();
+        edit(&r, "nix/orfs.nix", "rev = \"", "rev = \"0");
+        assert_all_changed(&r, &["nix/orfs.nix"]);
+        let r = orfs_repo();
+        commit_file(&r.root, "nix/openroad-rev.nix", "\"0000\"\n");
+        assert_all_changed(&r, &["nix/openroad-rev.nix"]);
+        let r = orfs_repo();
+        commit_file(&r.root, "nix/sky130.nix", "{ }\n");
+        assert_all_changed(&r, &["nix/sky130.nix"]);
+        let r = orfs_repo();
+        edit(&r, "flake.lock", "\"rev\": \"", "\"rev\": \"0");
+        assert_all_changed(&r, &["flake.lock"]);
+    }
+
+    #[test]
+    fn a_change_of_the_code_of_the_orfs_job_marks_every_orfs_target() {
+        let r = orfs_repo();
+        commit_file(&r.root, "xtask-stack/src/pulp/pnr/orfs/runner.rs", "y\n");
+        assert_all_changed(&r, &["xtask-stack/src/pulp/pnr/orfs/runner.rs"]);
+    }
+
+    #[test]
+    fn a_corpus_table_marks_every_orfs_target() {
+        let r = orfs_repo();
+        commit_file(&r.root, "bench/corpus/macros.toml", "x = 1\n");
+        assert_all_changed(&r, &["bench/corpus/macros.toml"]);
+    }
+
+    #[test]
+    fn a_kit_table_marks_the_targets_of_that_kit_only() {
+        let r = orfs_repo();
+        edit(
+            &r,
+            "bench/reference/synth.toml",
+            "[kit.sky130]\n",
+            "[kit.sky130]\nsetting = 1\n",
+        );
+        assert_kit_only(&r, Kit::SKY130, "bench/reference/synth.toml (sky130)");
+    }
+
+    #[test]
+    fn a_library_table_marks_the_kit_that_uses_it_only() {
+        let r = orfs_repo();
+        edit(
+            &r,
+            "bench/reference/synth.toml",
+            "[library.sky130_hd]\n",
+            "[library.sky130_hd]\nsetting = 1\n",
+        );
+        assert_kit_only(&r, Kit::SKY130, "bench/reference/synth.toml (sky130)");
+    }
+
+    const EARL: &str = "period_ps = { sky130 = 10000, asap7 = 10000 }";
+
+    #[test]
+    fn a_period_marks_the_targets_of_its_kit_only() {
+        let periods = "bench/corpus/rtl-bench-periods.toml";
+        let r = orfs_repo();
+        edit(
+            &r,
+            periods,
+            EARL,
+            "period_ps = { sky130 = 10000, asap7 = 10001 }",
+        );
+        assert_kit_only(
+            &r,
+            Kit::ASAP7,
+            "bench/corpus/rtl-bench-periods.toml (asap7)",
+        );
+        let r = orfs_repo();
+        edit(
+            &r,
+            periods,
+            EARL,
+            "period_ps = { sky130 = 10001, asap7 = 10000 }",
+        );
+        assert_kit_only(
+            &r,
+            Kit::SKY130,
+            "bench/corpus/rtl-bench-periods.toml (sky130)",
+        );
+    }
+
+    #[test]
+    fn the_keys_of_our_flow_in_a_period_row_leave_the_orfs_targets_current() {
+        let periods = "bench/corpus/rtl-bench-periods.toml";
+        let r = orfs_repo();
+        edit(
+            &r,
+            periods,
+            EARL,
+            &format!("{EARL}\nsky130_min_ps = 1\nsky130_best_ps = 2\nmin_source = \"x\""),
+        );
+        assert!(orfs_stale(&r).is_empty());
+    }
+
+    #[test]
+    fn an_orfs_target_without_result_is_stale() {
+        let r = orfs_repo();
+        std::fs::remove_dir_all(
+            r.root
+                .join(crate::pulp::set::RESULTS_DIR)
+                .join("orfs-front-sky130"),
+        )
+        .unwrap();
+        let s = stale_orfs(&r.root, "main", false);
+        let s = s
+            .iter()
+            .find(|s| s.target_id == "orfs-front-sky130")
+            .unwrap();
+        assert_eq!(s.reason, Some(Reason::NoResult));
+    }
+
+    #[test]
+    fn an_orfs_error_is_the_reason_of_its_target_and_the_output_is_written() {
+        let r = repo(false, true);
+        let d = r
+            .root
+            .join(crate::pulp::set::RESULTS_DIR)
+            .join("orfs-pnr-sky130");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("20271231T000000Z-orfs-pnr-sky130.json"), "{}").unwrap();
+        let (state, orfs) = plan(&r.root, "main", false).unwrap();
+        assert_eq!(state.reason, None);
+        let bad = orfs
+            .iter()
+            .find(|s| s.target_id == "orfs-pnr-sky130")
+            .unwrap();
+        let Some(Reason::Error(e)) = &bad.reason else {
+            panic!("{bad:?}");
+        };
+        assert!(e.contains("20271231T000000Z-orfs-pnr-sky130.json"), "{e}");
+        let text = github_output(&state, &orfs, "abc");
+        assert!(text.starts_with("pnr=false\nsha=abc\norfs="), "{text}");
+        assert!(text.contains("orfs-pnr-sky130"), "{text}");
     }
 }
