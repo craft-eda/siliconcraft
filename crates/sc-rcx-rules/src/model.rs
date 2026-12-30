@@ -33,6 +33,41 @@ pub enum Context {
     },
 }
 
+impl std::fmt::Display for Context {
+    /// The text of a context, as the rules file writes it.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Context::ResOver => f.write_str("RESOVER"),
+            Context::Over { below } => write!(f, "OVER {below}"),
+            Context::Under { above } => write!(f, "UNDER {above}"),
+            Context::DiagUnder { above } => write!(f, "DIAGUNDER {above}"),
+            Context::OverUnder { below, above } => write!(f, "OVER {below} UNDER {above}"),
+        }
+    }
+}
+
+impl Context {
+    /// The contexts to try for a piece of wire with the metal `below` it (0 for the substrate)
+    /// and the metal `above` it, the exact one first and the simpler ones after it: the tables
+    /// of a file do not have every pair of metals.
+    #[must_use]
+    pub fn candidates(below: u8, above: Option<u8>) -> Vec<Context> {
+        let mut v = Vec::new();
+        match above {
+            Some(a) if below > 0 => {
+                v.push(Context::OverUnder { below, above: a });
+                v.push(Context::Over { below });
+                v.push(Context::Under { above: a });
+            }
+            Some(a) => v.push(Context::Under { above: a }),
+            None => v.push(Context::Over { below }),
+        }
+        v.push(Context::Over { below: 0 });
+        v.dedup();
+        v
+    }
+}
+
 /// One row of a table, in internal units.
 ///
 /// The file gives lengths in um and the other values per database unit of 1 nm (`OpenRCX`
@@ -110,6 +145,17 @@ pub struct Rules {
 }
 
 impl Rules {
+    /// The largest spacing of the tables in um, the row that a wire with no neighbour in
+    /// reach takes. The rows of a `RESOVER` table hold widths, not spacings.
+    #[must_use]
+    pub fn far_um(&self) -> f64 {
+        self.tables
+            .iter()
+            .filter(|t| t.context != Context::ResOver)
+            .flat_map(|t| t.rows.iter().map(|r| r.dist_um))
+            .fold(0.0_f64, f64::max)
+    }
+
     /// Rules with the index of the lookup built from `tables`.
     #[must_use]
     pub fn from_tables(

@@ -255,13 +255,7 @@ fn tech_of(d: &Design, rules: &Rules, metal_of: &dyn Fn(LayerId) -> Option<u8>) 
         .filter_map(|(i, l)| Some((l.metal?, i)))
         .collect();
     metals.sort_unstable();
-    // The rows of a `RESOVER` table hold widths, not spacings.
-    let far_um = rules
-        .tables
-        .iter()
-        .filter(|t| t.context != Context::ResOver)
-        .flat_map(|t| t.rows.iter().map(|r| r.dist_um))
-        .fold(0.0_f64, f64::max);
+    let far_um = rules.far_um();
     let mut narrowest: BTreeMap<(u8, Context), f64> = BTreeMap::new();
     for t in rules
         .tables

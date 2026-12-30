@@ -88,41 +88,12 @@ fn window(horiz: bool, along: (i64, i64), across: (i64, i64)) -> AABB<[i64; 2]> 
     }
 }
 
-/// The text of a context, as the rules file writes it.
-pub(crate) fn context_text(c: Context) -> String {
-    match c {
-        Context::ResOver => "RESOVER".to_owned(),
-        Context::Over { below } => format!("OVER {below}"),
-        Context::Under { above } => format!("UNDER {above}"),
-        Context::DiagUnder { above } => format!("DIAGUNDER {above}"),
-        Context::OverUnder { below, above } => format!("OVER {below} UNDER {above}"),
-    }
-}
-
-/// The contexts to try for a piece with `below` (0 for the substrate) and `above`, the exact
-/// one first and the simpler ones after it.
-fn candidates(below: u8, above: Option<u8>) -> Vec<Context> {
-    let mut v = Vec::new();
-    match above {
-        Some(a) if below > 0 => {
-            v.push(Context::OverUnder { below, above: a });
-            v.push(Context::Over { below });
-            v.push(Context::Under { above: a });
-        }
-        Some(a) => v.push(Context::Under { above: a }),
-        None => v.push(Context::Over { below }),
-    }
-    v.push(Context::Over { below: 0 });
-    v.dedup();
-    v
-}
-
 /// The context and the width in um of the row of a neighbour that is the source of a pair: its
 /// own neighbourhood, or the simpler one that the tables have.
 fn low_row(rules: &Rules, metal: u8, far_um: f64, low: Option<LowCtx>) -> Option<(Context, f64)> {
     let lc = low?;
     let w = f64::from(lc.width) / 1000.0;
-    candidates(lc.below, lc.above)
+    Context::candidates(lc.below, lc.above)
         .into_iter()
         .find(|x| rules.lookup(metal, *x, w, far_um).is_some())
         .map(|x| (x, w))
@@ -187,7 +158,7 @@ pub(crate) fn node_caps(
             while pi + 1 < pieces.len() && pieces[pi].c1 <= c.t0 {
                 pi += 1;
             }
-            let ctx_list = candidates(c.below, c.above);
+            let ctx_list = Context::candidates(c.below, c.above);
             let far_um = tech.far_um;
             let Some((k, ctx)) = ctx_list
                 .iter()
@@ -198,7 +169,7 @@ pub(crate) fn node_caps(
                 if reported.insert((0, metal, ctx_list[0], 0)) {
                     issues.push(Issue::new(
                         IssueKind::NoTable,
-                        format!("metal {metal}, {}", context_text(ctx_list[0])),
+                        format!("metal {metal}, {}", ctx_list[0]),
                     ));
                 }
                 continue;
@@ -207,9 +178,8 @@ pub(crate) fn node_caps(
                 issues.push(Issue::new(
                     IssueKind::Fallback,
                     format!(
-                        "metal {metal}, {} replaced by {}",
-                        context_text(ctx_list[0]),
-                        context_text(ctx)
+                        "metal {metal}, {} replaced by {ctx}",
+                        ctx_list[0]
                     ),
                 ));
             }
@@ -220,8 +190,7 @@ pub(crate) fn node_caps(
                 issues.push(Issue::new(
                     IssueKind::Clamped,
                     format!(
-                        "metal {metal}, {}: a wire of {width_um} um is narrower than the narrowest table ({nw} um)",
-                        context_text(ctx)
+                        "metal {metal}, {ctx}: a wire of {width_um} um is narrower than the narrowest table ({nw} um)"
                     ),
                 ));
             }
