@@ -171,6 +171,26 @@ endmodule
     }
 }
 
+/// The copies of the top bit in `{{4{a[3]}}, a}` are one part, and the extension stays one op, so
+/// that the multiplier is as narrow as the factors. Copies of another bit are no extension.
+#[test]
+fn an_extension_written_by_hand_is_one_op() {
+    let done = one("module t (input logic [3:0] a, b, output logic [7:0] y, z);
+  assign y = {{4{a[3]}}, a} * {{4{b[3]}}, b};
+  assign z = {{4{a[2]}}, a};
+endmodule
+")
+    .unwrap();
+    let text = print(&done.ir);
+    let extended: Vec<&str> = text.lines().filter(|l| l.contains("= sext")).collect();
+    assert_eq!(extended.len(), 2, "{text}");
+    assert!(extended[0].ends_with("sext %0 : i8"), "{text}");
+    assert!(extended[1].ends_with("sext %1 : i8"), "{text}");
+    for (a, b, y) in [(3, 7, 21), (15, 7, 256 - 7), (8, 9, 56)] {
+        assert_eq!(run(&done.ir, done.tops[0], &[("a", a), ("b", b)]), y);
+    }
+}
+
 /// The signed extension of `{1'b0, b}` is no `zext`: a product with a `sext` and a `zext` has no
 /// term with narrow factors (`macc`), so its multiplier is as wide as the result.
 #[test]
