@@ -170,20 +170,6 @@ pub(crate) fn get_or_run(
     Ok((side, netlist, outcome))
 }
 
-/// Hash of the file contents, in order.
-///
-/// # Errors
-/// A file that cannot be read.
-pub(crate) fn files_hash(files: &[PathBuf]) -> Result<String> {
-    let mut all = String::new();
-    for f in files {
-        let bytes = std::fs::read(f).with_context(|| format!("cannot read {}", f.display()))?;
-        all.push_str(&sha256_hex(&bytes));
-        all.push('\n');
-    }
-    Ok(sha256_hex(all.as_bytes()))
-}
-
 /// Hash of the filled script text, the constraint text and the contents of every file the script
 /// reads. The run folder and the root are replaced in the script text, so the hash does not
 /// depend on where the run is.
@@ -205,13 +191,7 @@ pub(crate) fn script_hash(
     ))
 }
 
-/// The pin of a tool: its resolved path (the nix store path holds the version).
-pub(crate) fn pin(bin: &Path) -> String {
-    std::fs::canonicalize(bin)
-        .unwrap_or_else(|_| bin.to_path_buf())
-        .display()
-        .to_string()
-}
+pub(crate) use crate::pulp::pnr::orfs::cache::{files_hash, pin};
 
 #[cfg(test)]
 mod tests {

@@ -71,7 +71,7 @@ load_ff = 10.0
 # (`opt.buffers`: the plain buffer cells `buf_<n>`; no clock buffers, no delay cells), the row
 # site and the I/O pin layers of its trial placement (`synth.wire.site`,
 # `synth.wire.io_layers_horizontal`, `synth.wire.io_layers_vertical`), also the pin layers of
-# `floorplan.init` in `bench corpus pnr` and `bench ref-pnr`.
+# `floorplan.init` in `bench corpus pnr` and its ORFS flow.
 #
 # The pin layers are our choice for the corpus; the tools take them as given. The reference
 # platform puts the pins on one layer per direction (flow/platforms/sky130hd/config.mk of
@@ -266,7 +266,6 @@ platform_tech_lef = "lef/asap7_tech_1x_201209.lef"
 platform_cell_lef = "lef/asap7sc7p5t_28_R_1x_220121a.lef"
 # `CORNER` of the platform: it defaults to `BC`, the Liberty files are TT.
 platform_corner = "TC"
-platform_blocks_pdn = "openRoad/pdn/BLOCKS_grid_strategy.tcl"
 # The name of the compiled library (`out/designs/<sclib>.sclib`).
 sclib = "asap7sc7p5t_rvt_tt"
 # The `asap7sc7p5t` site, 0.054 by 0.27 um.

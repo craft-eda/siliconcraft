@@ -116,7 +116,7 @@ pub struct PnrMore {
     /// each row records its period and says it came from here.
     #[arg(long, value_name = "PS")]
     period_ps: Option<u64>,
-    /// A placed DEF (for example the macro placement of `bench ref-pnr`) whose block
+    /// A placed DEF (for example the placement of another flow) whose block
     /// components give the positions and orientations of the memory macros:
     /// `floorplan.place_macro` fixes them right after the floorplan, the halos follow, and
     /// the cells are placed around them without the mixed-size placement. For
@@ -262,7 +262,7 @@ pub enum Action {
     /// `--threads N`; the row holds cells, HPWL, overflow, wall time, CPU time and peak memory,
     /// and the checkpoint of the last step, the post-synthesis Verilog and its SDC stay
     /// (`netlist.v` and `flow.sdc` in the variant folder of `out/corpus/<sweep>/`) for the
-    /// user interface and `bench ref-pnr --variant`. Needs `nix develop .#synth`.
+    /// user interface and `--flow orfs --from placement`. Needs `nix develop .#synth`.
     Pnr {
         /// A variant (`design.variant`); repeatable. All of the manifest when none is given.
         #[arg(long = "variant", value_name = "ID")]
@@ -278,6 +278,20 @@ pub enum Action {
         /// whole flow.
         #[arg(long, value_name = "STAGE", conflicts_with_all = ["front", "min_search", "front_summary", "front_at"])]
         to: Option<String>,
+        /// The first stage of the run, `--flow orfs` only: `synth` (default), `placement` (the
+        /// netlist and constraint file of the run folder `--from-dir`), `cts` or `routing` (the
+        /// databases of that folder, from `--to placement` or later of an earlier run). Needs
+        /// `--from-dir` for any stage but `synth`.
+        #[arg(long, value_name = "STAGE", conflicts_with_all = ["front", "min_search", "front_summary", "front_at"])]
+        from: Option<String>,
+        /// The run folder of an earlier run that `--from` starts from (read only, the variant
+        /// folders below it); the new run writes to `--run-dir`.
+        #[arg(long, value_name = "DIR", requires = "from")]
+        from_dir: Option<std::path::PathBuf>,
+        /// The ORFS flow also leaves the detailed placement without repair
+        /// (`orfs-no-repair.def`), `--flow orfs` only.
+        #[arg(long)]
+        no_repair: bool,
         /// A shell command that runs in the repository after each finished design is written to
         /// `rows.jsonl` of the run folder (`SC_ROWS_DIR` names the folder); the nightly sends the
         /// rows out of the machine with it. A failing command is a note.
@@ -574,6 +588,9 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             variants,
             nightly,
             to,
+            from,
+            from_dir,
+            no_repair,
             after_row,
             snapshots,
             snapshot_every,
@@ -641,6 +658,9 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 compare: false,
                 extra_sets: set.clone(),
                 stop_after: stop_after.clone(),
+                from: from.clone(),
+                from_dir: from_dir.as_ref().map(std::path::absolute).transpose()?,
+                orfs_no_repair: *no_repair,
                 front: if *front {
                     pnr::FrontMode::Front
                 } else if *min_search {
@@ -761,6 +781,9 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 compare: true,
                 extra_sets: set.clone(),
                 stop_after: None,
+                from: None,
+                orfs_no_repair: false,
+                from_dir: None,
                 to: std::collections::BTreeMap::new(),
                 after_row: None,
                 snapshots: None,

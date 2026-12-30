@@ -1434,7 +1434,7 @@ need = "Place a netlist and SDC with the open reference flow, with and without r
 reference = "OpenROAD-flow-scripts with OpenROAD, floorplan through detailed placement"
 status = "done"
 issues = [877, 971, 972, 992]
-note = "`bench ref-pnr` runs the pinned OpenROAD reference flow on a netlist and SDC, and `bench place-eval` scores any placed DEF and compares it with OpenROAD."
+note = "`bench corpus pnr --flow orfs` runs the pinned OpenROAD reference flow stage by stage from synthesis through routing, and `bench place-eval` scores any placed DEF and compares it with OpenROAD."
 
 [[capability]]
 guide = "timing/timing-analysis#gpu-propagation"

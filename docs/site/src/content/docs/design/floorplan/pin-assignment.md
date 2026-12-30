@@ -36,7 +36,7 @@ All HPWL in millions of DBU (sky130, 1000 DBU per micron). Unless a table says o
 
 Setups:
 
-- **S1, serial_link, the reference's design.** The netlist, die (496.8 um square), rows and tap cells of the reference flow after its pin placement (`3_2_place_iop` of `bench ref-pnr`), with every pin removed. With the reference's pins kept, our placer gives 219.1 (the target of this work); the reference flow itself gives 201.2.
+- **S1, serial_link, the reference's design.** The netlist, die (496.8 um square), rows and tap cells of the reference flow after its pin placement (`3_2_place_iop` of the reference flow), with every pin removed. With the reference's pins kept, our placer gives 219.1 (the target of this work); the reference flow itself gives 201.2.
 - **S2, serial_link, our floorplan.** The same netlist with our `floorplan.init` (utilisation 0.5, margin 5 um, no taps); the even spread gives 290.3.
 - **S3, serial_link, the reference's first placement.** The cells as the reference's first placement without pins left them (`3_1_place_gp_skip_io`); only the pins are ours, so it compares the assignments alone.
 - **I1, I2, I3, ibex.minimal**: I1 the reference's design (as S1), I2 our corpus netlist with our floorplan (as S2, even spread 414.9), I3 the reference's first placement (as S3).

@@ -16,17 +16,21 @@ results, kept for the checks of corners, parasitics and power.
   `9cb2d7cb8ed4619094263614039a61b6b2d22a88` (`nix/sky130.nix`).
 - Inputs: the netlist and SDC that `bench corpus pnr --variant ibex.minimal --kit sky130` kept, with the floorplan of that
   run (utilisation 0.5).
-- Command: `bench ref-pnr --variant ibex.minimal --route`. After detailed placement it runs clock tree synthesis, global
-  routing, detailed routing and filler cells, then one OpenROAD process writes `routed.def` and `netlist.v` and runs
+- Command: `bench corpus pnr --flow orfs --variant ibex.minimal --kit sky130 --from placement --from-dir DIR --to routing --cpu-limit 10800`
+  (`DIR` is the run folder of the corpus run that kept the inputs).
+  After detailed placement it runs clock tree synthesis, global routing, detailed routing and filler cells, then one
+  OpenROAD process writes `routed.def` and `netlist.v` and runs
   `extract_parasitics -ext_model_file <platform>/rcx_patterns.rules` and `write_spef routed-openrcx.spef`.
 - Run time on the 28-thread build host (20 OpenROAD threads, load average 41 at the start): about 1 h 56 min wall
   and 8.3 CPU hours, almost all of it detailed routing (1 h 53 min); peak memory 4.9 GiB (detailed routing).
 - Generated: 2026-11-18.
 - Regenerate: first `nix develop .#ref -c cargo xtask bench corpus pnr --variant ibex.minimal --kit sky130`, which keeps
-  the netlist, SDC and floorplan, then `nix develop .#ref -c cargo xtask bench ref-pnr --variant ibex.minimal --route
-  --timeout 10800 --run-dir <run dir of that corpus run>`. The command writes `routed.def.zst`, `netlist.v.zst` and
-  `routed-openrcx.spef.zst` under `out/ref-pnr/ibex.minimal-sky130/route/`; copy the `.zst` files and `flow.sdc` here.
-  The default stage limit of 1800 s is too short for detailed routing. The files do not regenerate byte for byte,
+  the netlist, SDC and floorplan, then `nix develop .#ref -c cargo xtask bench corpus pnr --flow orfs --variant ibex.minimal --kit sky130
+  --from placement --from-dir <run dir of that corpus run> --to routing --cpu-limit 10800`. The command writes
+  `routed.def.zst`, `netlist.v.zst` and `routed-openrcx.spef.zst` under `<sweep folder>/ibex.minimal/orfs/route/` (the
+  sweep folder is named at the end of the run); copy the `.zst` files and `flow.sdc` here. Detailed routing took
+  6780 s, so the stage limit stays at 10800 s, and a second run with the same inputs restores every stage that the
+  cache holds from `out/orfs-cache`. The files do not regenerate byte for byte,
   because multi-threaded detailed routing may differ between runs.
 - Unrouted nets: the 289 nets of the DEF that are not routed have at most one connection, so there is nothing to route.
 - Check: `ibex_routed_reference_reads` (`xtask-stack/src/pulp/routed_reference.rs`) reads the netlist and the DEF with

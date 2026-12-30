@@ -616,7 +616,7 @@ fn flow(out: &Path) -> Result<String> {
 }
 
 /// Runs `OpenROAD` on the Tcl `tcl` as `<out>/<name>.tcl` under the memory cap and time limit
-/// of `bench ref-pnr` (`pulp::proc::measure`), and returns its log (`<out>/<name>.log`).
+/// of the ORFS runner (`pulp::proc::measure`), and returns its log (`<out>/<name>.log`).
 pub(crate) fn run_openroad(out: &Path, name: &str, tcl: &str) -> Result<String> {
     let bin = crate::reference::binary("OpenROAD", "SC_OPENROAD", "bin/openroad")?;
     let exe = std::env::current_exe().context("the xtask binary")?;

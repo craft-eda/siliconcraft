@@ -8,7 +8,7 @@
 //! via), all on the manufacturing grid; the changed file is written next to the reports and
 //! both tools read it. Our checker runs in this process at `--threads` (also at one thread,
 //! which must give the same list, and with uniform windows, which must too), the reference
-//! checker as a process under the memory cap and time limit of `ref-pnr`, once reading only
+//! checker as a process under the memory cap and time limit of the ORFS runner, once reading only
 //! and once reading and checking, so its check time is the difference.
 //!
 //! A reference marker that ours does not report is checked once more by the reference with the

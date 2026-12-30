@@ -1,31 +1,31 @@
-//! `cargo xtask bench ref-pnr`: the reference placement of a netlist and SDC by
-//! OpenROAD-flow-scripts (ORFS, `SC_ORFS`, `nix/orfs.nix`) with the `OpenROAD` of
-//! `nix develop .#ref` (`SC_OPENROAD`), from floorplan through detailed placement.
+//! The one runner of the pinned OpenROAD-flow-scripts (ORFS, `SC_ORFS`, `nix/orfs.nix`) with the
+//! `OpenROAD` of `nix develop .#ref` (`SC_OPENROAD`): `bench corpus pnr --flow orfs` runs it for
+//! every stage from synthesis through the final report of the flow.
 //!
-//! The command writes the design configuration (`config.mk`) from our inputs and runs the ORFS
+//! The runner writes the design configuration (`config.mk`) from our inputs and runs the ORFS
 //! Makefile (`make --file=<SC_ORFS>/flow/Makefile DESIGN_CONFIG=config.mk`), one `make` per
 //! stage, each under the hidden `bench corpus measure` (`crate::pulp::proctree`), so every stage
 //! has its own wall time, CPU time and peak memory. ORFS runs each stage as its own `OpenROAD`
 //! process that reads and writes a database, so one `make` per stage measures exactly one stage.
-//! Synthesis is skipped with the ORFS variable `SYNTH_NETLIST_FILES`: the `synth` target copies
-//! our netlist and reads it into the first database. Everything that is not our input comes
-//! from the platform `config.mk` or the defaults of ORFS (`scripts/variables.yaml`); the
-//! command prints every setting the stages read with its source. The ORFS files are read
-//! unmodified.
+//! The flow starts from the RTL ([`Start::Rtl`]) or from a netlist of ours ([`Start::Netlist`]):
+//! the `synth` target then copies the netlist and reads it into the first database, as the ORFS
+//! variable `SYNTH_NETLIST_FILES` says. Everything that is not our input comes from the platform
+//! `config.mk` or the defaults of ORFS (`scripts/variables.yaml`); the runner prints every
+//! setting the stages read with its source. The ORFS files are read unmodified.
 //!
-//! Two placed DEFs come out: the ORFS result (`3_5_place_dp`, after `repair_design`) and the
-//! detailed placement without repair, which is the ORFS stage `3_5_place_dp` run in a second
-//! flow variant whose input is the global placement `3_3_place_gp`. `GPL_KEEP_OVERFLOW = 0`
-//! keeps timing-driven global placement from keeping the changes of its own `repair_design`
-//! calls, so `3_3_place_gp` has no repair in it. The half-perimeter wirelength of both, and of
-//! the placement of the corpus run for a corpus variant, comes from one Tcl procedure
-//! ([`HPWL_PROC`]).
+//! Our stage names (`synth`, `placement`, `cts`, `routing`) select the ORFS stages ([`select`]).
+//! The key of each stage is the key of the stage before it plus the settings that stage reads
+//! ([`keys`]), so the stage database of an earlier run is reused ([`cache`]) and the minimum
+//! period search, whose constraint file the synthesis does not read, runs synthesis once.
 //!
-//! `--route` continues the flow of the placement with `repair_design` through clock tree
-//! synthesis, global routing, detailed routing and filler cells (the ORFS stages `4_1_cts`,
-//! `5_1_grt`, `5_2_route`, `5_3_fillcell`), then one `OpenROAD` process reads the routed
-//! database, writes `routed.def` and `netlist.v`, and runs the extraction of the platform
-//! (`extract_parasitics` with `rcx_patterns.rules`) to write `routed-openrcx.spef`. The SDC is the one the routed stage
+//! With `no_repair` the run also leaves the detailed placement without repair: `GPL_KEEP_OVERFLOW
+//! = 0` keeps timing-driven global placement from keeping the changes of its own `repair_design`
+//! calls, so `3_3_place_gp` has no repair in it, and the ORFS stage `3_5_place_dp` is run again in
+//! a second flow variant whose input is that global placement.
+//!
+//! The routing stages end with one `OpenROAD` process that reads the routed database, writes
+//! `routed.def` and `netlist.v`, and runs the extraction of the platform (`extract_parasitics`
+//! with `rcx_patterns.rules`) to write `routed-openrcx.spef`. The SDC is the one the routed stage
 //! wrote (`5_route.sdc`), copied as `flow.sdc`. The four files are written as they are and
 //! compressed (`.zst`) in `<out>/route/`.
 //!
@@ -38,54 +38,19 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
+use super::cache;
 use crate::pulp::kit::Kit;
 use crate::pulp::kit_table::{CONFIG, Config};
-use crate::pulp::pnr::FloorplanRecord;
-use crate::pulp::proc::{
-    DEFAULT_MEM_CAP_GIB, DEFAULT_TIMEOUT_S, HPWL_PROC, check_mem_cap, measure, mem_available_kib,
-    parse_metric, tail, tool_version,
-};
-
-/// The command line of `bench ref-pnr`.
-pub struct Options {
-    pub design: Option<String>,
-    pub netlist: Option<PathBuf>,
-    pub sdc: Option<PathBuf>,
-    pub top: Option<String>,
-    /// A corpus variant (`ibex.minimal`) that `bench corpus pnr` ran for `kit`.
-    pub variant: Option<String>,
-    /// The variant folder of that run; the newest run of the kit when omitted.
-    pub run_dir: Option<PathBuf>,
-    pub kit: Kit,
-    /// Fraction of the core area the cells fill, 0 to 1 (`CORE_UTILIZATION` in percent).
-    pub utilisation: Option<f64>,
-    /// Wall time limit of each stage, in seconds.
-    pub timeout_s: Option<u64>,
-    /// Memory cap of each stage, in GiB.
-    pub mem_cap_gib: Option<u64>,
-    /// Threads of every `OpenROAD` process (`NUM_CORES`).
-    pub threads: Option<u32>,
-    /// Continue through routing and write the routed DEF, netlist, SDC and `OpenRCX` SPEF.
-    pub route: bool,
-}
-
-/// The utilisation when `--utilisation` is omitted: the value `bench corpus pnr` gives `floorplan.init`.
-const DEFAULT_UTILISATION: f64 = crate::pulp::pnr::FLOORPLAN_UTILISATION;
+use crate::pulp::proc::{HPWL_PROC, measure, parse_metric, tail};
 
 /// The `FLOW_VARIANT` of the ORFS flow.
 const BASE: &str = "base";
 /// The `FLOW_VARIANT` of the detailed placement without repair.
 const NO_REPAIR: &str = "no_repair";
-/// The DEF of the ORFS result, in the output folder.
-const DEF_REPAIR: &str = "orfs-repair.def";
 /// The DEF of the detailed placement without repair, in the output folder.
 const DEF_NO_REPAIR: &str = "orfs-no-repair.def";
-
-/// A value together with whether it came from its default or was given.
-struct Setting<T> {
-    value: T,
-    given: bool,
-}
+/// The DEF of the ORFS result with repair, in the output folder.
+const DEF_REPAIR: &str = "orfs-repair.def";
 
 impl Kit {
     /// `CORNER` of the ORFS platform, the corner of the kit's Liberty files (TT), for the
@@ -96,43 +61,6 @@ impl Kit {
     }
 }
 
-impl<T: std::fmt::Display> std::fmt::Display for Setting<T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.given {
-            write!(f, "{}", self.value)
-        } else {
-            write!(f, "{} (default)", self.value)
-        }
-    }
-}
-
-fn setting<T>(given: Option<T>, default: T) -> Setting<T> {
-    match given {
-        Some(value) => Setting { value, given: true },
-        None => Setting {
-            value: default,
-            given: false,
-        },
-    }
-}
-
-/// What the flow places: the netlist, the SDC and the top module, resolved from `--design`,
-/// `--variant` or the explicit trio.
-struct Job {
-    netlist: PathBuf,
-    sdc: PathBuf,
-    top: String,
-    /// `--design NAME`, or `None` for an explicit netlist.
-    design: Option<String>,
-    /// The name of the output folder.
-    slug: String,
-    floorplan: Floorplan,
-    /// The settings the corpus run used (a corpus variant only).
-    record: Option<FloorplanRecord>,
-    /// The placed DEF the corpus run wrote (a corpus variant only).
-    sc_def: Option<PathBuf>,
-}
-
 /// The floorplan shape: aspect ratio and the space between die and core, in um.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Floorplan {
@@ -140,138 +68,13 @@ struct Floorplan {
     core_space_um: f64,
 }
 
-/// The shape of the pinned designs.
-const PINNED_FLOORPLAN: Floorplan = Floorplan {
-    aspect_ratio: 1.0,
-    core_space_um: 2.0,
-};
-
-/// The newest variant folder of a `bench corpus pnr` sweep for `target` (`sc-pnr-<kit>`) under
-/// `pulp_out` (`out/corpus`) that kept a netlist. Sweep folders start with a UTC stamp, so
-/// the name order is the time order.
-fn latest_variant_dir(pulp_out: &Path, target: &str, variant: &str) -> Result<PathBuf> {
-    let suffix = format!("-{target}");
-    let mut sweeps: Vec<PathBuf> = std::fs::read_dir(pulp_out)
-        .with_context(|| format!("cannot read {}", pulp_out.display()))?
-        .flatten()
-        .filter(|e| e.file_name().to_string_lossy().ends_with(&suffix))
-        .map(|e| e.path().join(variant))
-        .filter(|d| d.join(crate::pulp::pnr::KEPT_NETLIST).is_file())
-        .collect();
-    sweeps.sort();
-    sweeps.pop().with_context(|| {
-        format!(
-            "no `{}` folder with a {} under {}: run `cargo xtask bench corpus pnr --variant \
-             {variant}` first",
-            variant,
-            crate::pulp::pnr::KEPT_NETLIST,
-            pulp_out.display()
-        )
-    })
-}
-
-/// The floorplan settings the corpus run wrote into its variant folder. Missing, or a knob of
-/// `floorplan.*` among its `--set` arguments (which this command cannot apply), is an error.
-fn read_record(dir: &Path) -> Result<FloorplanRecord> {
-    let file = dir.join(crate::pulp::pnr::KEPT_FLOORPLAN);
-    let text = std::fs::read_to_string(&file).with_context(|| {
-        format!(
-            "cannot read {}: run `cargo xtask bench corpus pnr` again",
-            file.display()
-        )
-    })?;
-    let r: FloorplanRecord =
-        serde_json::from_str(&text).with_context(|| format!("bad {}", file.display()))?;
-    if let Some(s) = r.extra_sets.iter().find(|s| s.starts_with("floorplan.")) {
-        bail!("the corpus run set `{s}`, which `bench ref-pnr` does not apply");
-    }
-    Ok(r)
-}
-
-/// The job of a corpus variant: the netlist and SDC `bench corpus pnr` kept, and the top of
-/// the manifest.
-fn variant_job(root: &Path, id: &str, kit: Kit, run_dir: Option<&Path>) -> Result<Job> {
-    let m = crate::pulp::rtl_bench::Manifest::parse(
-        &std::fs::read_to_string(root.join(crate::pulp::set::MANIFEST))
-            .with_context(|| crate::pulp::set::MANIFEST.to_owned())?,
-    )?;
-    let v = m
-        .variant
-        .iter()
-        .find(|v| v.id == id)
-        .with_context(|| format!("unknown corpus variant `{id}`"))?;
-    let kit_name = kit.id();
-    let dir = match run_dir {
-        Some(d) => d.to_path_buf(),
-        None => latest_variant_dir(&root.join("out/corpus"), &format!("sc-pnr-{kit_name}"), id)?,
-    };
-    let dir =
-        std::path::absolute(&dir).with_context(|| format!("cannot resolve {}", dir.display()))?;
-    let kept = |name: &str| dir.join(name);
-    let (netlist, sdc, def) = (
-        kept(crate::pulp::pnr::KEPT_NETLIST),
-        kept(crate::pulp::pnr::KEPT_SDC),
-        kept(crate::pulp::pnr::KEPT_DEF),
-    );
-    for f in [&netlist, &sdc, &def] {
-        if !f.is_file() {
-            bail!(
-                "{} does not exist: run `cargo xtask bench corpus pnr --variant {id} --kit {kit_name}` first",
-                f.display()
-            );
-        }
-    }
-    let record = read_record(&dir)?;
-    Ok(Job {
-        netlist,
-        sdc,
-        top: v.top.clone(),
-        design: None,
-        slug: format!("{id}-{kit_name}"),
-        floorplan: Floorplan {
-            aspect_ratio: record.aspect_ratio,
-            core_space_um: record.core_margin_um,
-        },
-        record: Some(record),
-        sc_def: Some(def),
-    })
-}
-
 /// The files and floorplan data of one technology kit: the tech LEF, the cell LEFs, the
 /// Liberty files, the row site and the I/O pin layers.
 struct KitFiles {
     /// `(horizontal, vertical)` pin layers of `place_pins`, from the kit data.
     pin_layers: (Vec<String>, Vec<String>),
-    tech_lef: PathBuf,
-    cell_lefs: Vec<PathBuf>,
     libertys: Vec<PathBuf>,
     site: String,
-}
-
-/// The job of a pinned design: the netlist of `bench ref-synth --design NAME`, its SDC and top.
-fn pinned_job(root: &Path, name: &str) -> Result<Job> {
-    let designs = crate::ref_designs::pinned_designs(root)?;
-    let d = designs
-        .iter()
-        .find(|d| d.name == name)
-        .with_context(|| format!("unknown pinned design `{name}`"))?;
-    let netlist = root.join("out/designs").join(name).join("netlist.v");
-    if !netlist.is_file() {
-        bail!(
-            "{} does not exist: run `cargo xtask bench ref-synth --design {name}` first",
-            netlist.display()
-        );
-    }
-    Ok(Job {
-        netlist,
-        sdc: root.join(&d.sdc),
-        top: d.top.clone(),
-        design: Some(name.to_owned()),
-        slug: name.to_owned(),
-        floorplan: PINNED_FLOORPLAN,
-        record: None,
-        sc_def: None,
-    })
 }
 
 /// The files and layers of `kit` for the reference flow, from its entry in
@@ -295,32 +98,20 @@ fn kit_files(root: &Path, kit: Kit) -> Result<KitFiles> {
     };
     let libs = dir(&f.liberty_env)?;
     if let Some(name) = &f.library {
-        // The placed DEF of `bench corpus pnr` has the tap cells of the kit, which the netlist
-        // does not name, and the single-cell LEF of a tap cell is version 5.5 with a `WELLTAP`
-        // class (5.6 syntax), which the LEF reader refuses. So the platform's LEF files, the
-        // ones ORFS reads, serve: the technology LEF and the merged cell LEF.
         let cfg: Config = toml::from_str(&text).with_context(|| format!("bad {CONFIG}"))?;
         let lib = cfg
             .library
             .get(name)
             .with_context(|| format!("{CONFIG}: no library `{name}`"))?;
-        let orfs = dir("SC_ORFS")?;
-        let (platform, [tech_lef, cell_lef]) = kit.platform_files()?;
-        let platform = orfs.join("flow/platforms").join(platform);
         return Ok(KitFiles {
             pin_layers,
-            tech_lef: platform.join(tech_lef),
-            cell_lefs: vec![platform.join(cell_lef)],
             libertys: vec![libs.join(&lib.liberty)],
             site,
         });
     }
-    let lefs = dir(&f.lef_env)?;
     let e = crate::pulp::kit::entry(&text, kit.entry_name())?;
     Ok(KitFiles {
         pin_layers,
-        tech_lef: lefs.join(&e.tech_lef),
-        cell_lefs: e.cell_lefs.iter().map(|c| lefs.join(c)).collect(),
         libertys: crate::pulp::kit::reference_libertys(&libs, &e),
         site,
     })
@@ -331,20 +122,6 @@ fn pct(utilisation: f64) -> String {
     let s = format!("{:.6}", utilisation * 100.0);
     let s = s.trim_end_matches('0');
     s.trim_end_matches('.').to_owned()
-}
-
-/// The Tcl script that reads the placed DEF of the corpus run and prints [`HPWL_PROC`]'s line for
-/// it; `macro_lefs` are the views of the memory macros of the run.
-fn def_script(files: &KitFiles, macro_lefs: &[PathBuf], def: &Path) -> String {
-    let mut t = String::new();
-    let _ = writeln!(t, "read_lef {}", files.tech_lef.display());
-    for c in files.cell_lefs.iter().chain(macro_lefs) {
-        let _ = writeln!(t, "read_lef {}", c.display());
-    }
-    let _ = writeln!(t, "read_def {}", def.display());
-    t.push_str(HPWL_PROC);
-    t.push_str("sc_report sc\n");
-    t
 }
 
 /// The Tcl script that reads an ORFS database, writes it as a DEF and prints [`HPWL_PROC`]'s
@@ -370,6 +147,8 @@ struct Tools {
 pub(crate) struct RtlSources {
     /// The source files, in the order of the file list.
     pub files: Vec<PathBuf>,
+    /// The headers the sources reach: not in `config.mk`, but what the key of the run hashes.
+    pub headers: Vec<PathBuf>,
     pub include_dirs: Vec<PathBuf>,
     /// The defines of the file list: `NAME` or `NAME=VALUE`.
     pub defines: Vec<String>,
@@ -378,7 +157,8 @@ pub(crate) struct RtlSources {
 }
 
 /// What the ORFS flow starts from.
-enum Start {
+#[derive(Clone)]
+pub(crate) enum Start {
     /// Our netlist; ORFS skips synthesis.
     Netlist(PathBuf),
     /// The RTL; ORFS synthesises it with its own script.
@@ -390,7 +170,7 @@ struct DesignConfig {
     platform: &'static str,
     top: String,
     source: Start,
-    /// `GPL_KEEP_OVERFLOW = 0`, the placement without repair of `bench ref-pnr`. A run of the
+    /// `GPL_KEEP_OVERFLOW = 0`, the placement without repair (`--no-repair`). A run of the
     /// whole flow leaves the variable to ORFS.
     no_gpl_repair: bool,
     sdc: PathBuf,
@@ -401,14 +181,6 @@ struct DesignConfig {
     threads: u32,
     work_home: PathBuf,
     tools: Tools,
-    /// The LEF and Liberty files of the memory macros of a corpus variant (the views
-    /// `bench corpus pnr` generated), so both flows place and time the same macros.
-    macro_lefs: Vec<PathBuf>,
-    macro_libs: Vec<PathBuf>,
-    /// The power grid strategy of the platform for a design with macros, on a platform that
-    /// selects it only for a design with `BLOCKS` (ASAP7): the flow gets the views, it builds no
-    /// block.
-    pdn_tcl: Option<PathBuf>,
 }
 
 impl DesignConfig {
@@ -501,27 +273,6 @@ impl DesignConfig {
                 "the vertical pin layers of our floorplan",
             ),
         ]);
-        if !self.macro_lefs.is_empty() {
-            e.push((
-                "ADDITIONAL_LEFS",
-                words(&self.macro_lefs),
-                "the generated LEF views of the memory macros of our run",
-            ));
-        }
-        if !self.macro_libs.is_empty() {
-            e.push((
-                "ADDITIONAL_LIBS",
-                words(&self.macro_libs),
-                "the generated Liberty views of the memory macros of our run",
-            ));
-        }
-        if let Some(p) = &self.pdn_tcl {
-            e.push((
-                "PDN_TCL",
-                p.display().to_string(),
-                "the grid strategy of the platform for a design with macros",
-            ));
-        }
         if let Some(c) = self.corner {
             e.push((
                 "CORNER",
@@ -569,7 +320,7 @@ impl DesignConfig {
     /// The text of `config.mk`.
     fn text(&self) -> String {
         let mut t = String::from(
-            "# The design configuration of `cargo xtask bench ref-pnr`: our inputs only. Every\n\
+            "# The design configuration of `bench corpus pnr --flow orfs`: our inputs only. Every\n\
              # other setting comes from the platform config.mk or the ORFS defaults.\n",
         );
         for (name, value, why) in self.entries() {
@@ -582,17 +333,40 @@ impl DesignConfig {
 /// One stage as this command runs it: the `make` targets of one `make` call in a flow variant.
 /// The `do-` targets of ORFS run a stage without checking its dependencies; the copy targets
 /// (`do-2_floorplan`, `do-3_place`) run with the stage before them.
+#[derive(Debug)]
 pub(crate) struct Stage {
     pub(crate) name: &'static str,
     targets: &'static [&'static str],
     variant: &'static str,
 }
 
+impl Stage {
+    /// Whether the cache holds the files of the stage. The stage `1_synth` writes the constraint
+    /// file of the run in canonical form, so what it leaves is that of the run that made it.
+    pub(crate) fn cacheable(&self) -> bool {
+        self.name != SYNTH_STAGE
+    }
+}
+
+/// The stage of the Yosys half of the synthesis (canonicalize and synthesize); the only stage of
+/// the synthesis that the cache holds.
+const YOSYS_STAGE: &str = "1_yosys";
+
+/// The stage that loads the Yosys netlist with the constraint file of the run into the database
+/// (`synth_odb`). It writes `1_synth.sdc` in canonical form, so its files carry the period of the
+/// run that made them: it always runs, and the cache does not hold it.
+const SYNTH_STAGE: &str = "1_synth";
+
 /// The stages of the ORFS flow up to detailed placement, in order.
-const STAGES: [Stage; 10] = [
+const STAGES: [Stage; 11] = [
     Stage {
-        name: "1_synth",
-        targets: &["synth"],
+        name: YOSYS_STAGE,
+        targets: &["do-yosys-canonicalize", "do-yosys"],
+        variant: BASE,
+    },
+    Stage {
+        name: SYNTH_STAGE,
+        targets: &["do-1_synth"],
         variant: BASE,
     },
     Stage {
@@ -671,32 +445,6 @@ const LATE_STAGES: [Stage; 5] = [
     Stage {
         name: "6_finish",
         targets: &["do-6_1_fill", "do-6_1_fill.sdc", "do-6_report"],
-        variant: BASE,
-    },
-];
-
-/// The stages `--route` adds after detailed placement: clock tree synthesis, global routing,
-/// detailed routing and filler cells. The last one also makes `5_route.odb` and `5_route.sdc`
-/// (ORFS copies the database with the fillers and the SDC of global routing).
-const ROUTE_STAGES: [Stage; 4] = [
-    Stage {
-        name: "4_1_cts",
-        targets: &["do-4_1_cts", "do-4_cts"],
-        variant: BASE,
-    },
-    Stage {
-        name: "5_1_grt",
-        targets: &["do-5_1_grt"],
-        variant: BASE,
-    },
-    Stage {
-        name: "5_2_route",
-        targets: &["do-5_2_route"],
-        variant: BASE,
-    },
-    Stage {
-        name: "5_3_fillcell",
-        targets: &["do-5_3_fillcell", "do-5_route", "do-5_route.sdc"],
         variant: BASE,
     },
 ];
@@ -951,26 +699,16 @@ fn liberty_names<'a>(paths: impl IntoIterator<Item = &'a str>) -> BTreeSet<Strin
 }
 
 /// Refuses a flow whose Liberty files (`LIB_FILES`) are not, by file name, the Liberty files
-/// of the kit and the generated views of the macros (`extra`), or whose row site
+/// of the kit, or whose row site
 /// (`PLACE_SITE`) is not the kit's: both flows time and place with the same library.
-fn check_library(
-    vars: &BTreeMap<String, String>,
-    files: &KitFiles,
-    extra: &[PathBuf],
-) -> Result<()> {
+fn check_library(vars: &BTreeMap<String, String>, files: &KitFiles) -> Result<()> {
     let orfs = liberty_names(
         vars.get("LIB_FILES")
             .map(String::as_str)
             .unwrap_or_default()
             .split_whitespace(),
     );
-    let ours = liberty_names(
-        files
-            .libertys
-            .iter()
-            .chain(extra)
-            .filter_map(|p| p.to_str()),
-    );
+    let ours = liberty_names(files.libertys.iter().filter_map(|p| p.to_str()));
     if orfs != ours {
         bail!(
             "the ORFS platform reads the Liberty files {orfs:?}, the kit {ours:?}: the flows would not time the same library"
@@ -1058,17 +796,8 @@ fn stage_header() -> String {
     )
 }
 
-/// The commit of `nix/openroad-rev.nix`: a bare quoted string, not a nix `rev = "..."`
-/// attribute, so `ref_designs::nix_rev` does not read it.
-fn openroad_rev(root: &Path) -> String {
-    std::fs::read_to_string(root.join("nix/openroad-rev.nix"))
-        .ok()
-        .and_then(|s| s.split('"').nth(1).map(str::to_owned))
-        .unwrap_or_else(|| "unknown".to_owned())
-}
-
-/// The commit of `nix/orfs.nix`.
-fn orfs_rev(root: &Path) -> String {
+/// The commit of `nix/orfs.nix`, as the sweep records the version of the ORFS pin.
+pub(crate) fn orfs_rev(root: &Path) -> String {
     std::fs::read_to_string(root.join("nix/orfs.nix"))
         .ok()
         .and_then(|s| crate::ref_designs::nix_rev(&s).map(str::to_owned))
@@ -1086,7 +815,7 @@ fn on_path(program: &str) -> Result<PathBuf> {
 
 /// Removes what an earlier run left in the output folder `out`.
 fn clean_outputs(out: &Path) -> Result<()> {
-    for d in ["results", "logs", "objects", "reports", "stages"] {
+    for d in ["results", "logs", "objects", "reports", "stages", "route"] {
         let p = out.join(d);
         if p.exists() {
             std::fs::remove_dir_all(&p)
@@ -1160,7 +889,7 @@ impl OrfsRun {
         );
         let entries = cfg.entries();
         check_ours(&vars, &entries)?;
-        check_library(&vars, files, &cfg.macro_libs)?;
+        check_library(&vars, files)?;
         let mut ours: BTreeSet<String> = entries.iter().map(|(n, ..)| (*n).to_owned()).collect();
         ours.extend(["FLOW_VARIANT".to_owned(), "DESIGN_CONFIG".to_owned()]);
         let env_names: Vec<String> = std::env::vars_os()
@@ -1218,13 +947,14 @@ impl OrfsRun {
             .join(format!("{}.load", s.name.replace([' ', '(', ')'], "_")))
     }
 
-    /// The measurement of a stage that finished in an earlier run in this folder.
-    fn finished(&self, s: &Stage) -> Option<StageRun> {
+    /// The measurement of a stage whose files were restored from the cache.
+    fn restored(&self, s: &Stage) -> Option<StageRun> {
         let file = s.name.replace([' ', '(', ')'], "_");
         let text = std::fs::read_to_string(self.logs.join(format!("{file}.measure.json"))).ok()?;
         let measured: crate::pulp::proctree::Measured = serde_json::from_str(&text).ok()?;
         (measured.exit_code == Some(0)).then(|| StageRun {
             name: s.name,
+            cached: true,
             measured,
             load: std::fs::read_to_string(self.load_file(s)).unwrap_or_default(),
         })
@@ -1245,6 +975,33 @@ impl OrfsRun {
         )
     }
 
+    /// Runs the Tcl `script` in an `OpenROAD` process under `measure`, as the step `name`.
+    fn openroad(
+        &self,
+        openroad: &Path,
+        name: &str,
+        script: &str,
+    ) -> Result<(crate::pulp::proctree::Measured, PathBuf)> {
+        let tcl = self.logs.join(format!("{name}.tcl"));
+        std::fs::write(&tcl, script)?;
+        let argv = [
+            openroad.display().to_string(),
+            "-no_init".to_owned(),
+            "-no_splash".to_owned(),
+            "-exit".to_owned(),
+            tcl.display().to_string(),
+        ];
+        measure(
+            &self.exe,
+            &self.out,
+            &self.logs,
+            name,
+            self.timeout_s,
+            self.mem_cap_gib,
+            &argv,
+        )
+    }
+
     /// Writes the DEF of a database and measures it with [`HPWL_PROC`]: cells and wirelength.
     pub(crate) fn export(
         &self,
@@ -1256,23 +1013,10 @@ impl OrfsRun {
         if !odb.is_file() {
             bail!("the flow stopped before {}", odb.display());
         }
-        let tcl = self.logs.join(format!("export_{tag}.tcl"));
-        std::fs::write(&tcl, export_script(odb, def, tag))?;
-        let argv = [
-            openroad.display().to_string(),
-            "-no_init".to_owned(),
-            "-no_splash".to_owned(),
-            "-exit".to_owned(),
-            tcl.display().to_string(),
-        ];
-        let (m, log) = measure(
-            &self.exe,
-            &self.out,
-            &self.logs,
+        let (m, log) = self.openroad(
+            openroad,
             &format!("export_{tag}"),
-            self.timeout_s,
-            self.mem_cap_gib,
-            &argv,
+            &export_script(odb, def, tag),
         )?;
         let text = std::fs::read_to_string(&log).unwrap_or_default();
         parse_metric(&text, tag)
@@ -1287,42 +1031,167 @@ impl OrfsRun {
     }
 }
 
-/// One stage of a run of the whole ORFS flow.
+/// One stage of a run of the ORFS flow.
 #[derive(Debug, Clone)]
 pub(crate) struct StageRun {
     pub name: &'static str,
     pub measured: crate::pulp::proctree::Measured,
     /// The load average before the stage.
     pub load: String,
+    /// Restored from the stage cache: the measurement is that of the run that made it.
+    pub cached: bool,
 }
 
-/// The inputs of a run of the whole ORFS flow from RTL.
+/// Our stage names, in flow order: the names of `--from` and `--to`.
+pub(crate) const OURS: [&str; 4] = ["synth", "placement", "cts", "routing"];
+
+/// The place of `name` in [`OURS`]; a stage ORFS has no counterpart for (`elaborate`) is refused.
+fn rank(name: &str) -> Result<usize> {
+    OURS.iter().position(|o| *o == name).with_context(|| {
+        format!(
+            "the stage `{name}` has no counterpart in ORFS; ORFS runs {}",
+            OURS.join(", ")
+        )
+    })
+}
+
+/// The name in [`OURS`] of `name`, or the refusal of [`rank`].
+pub(crate) fn our_stage(name: &str) -> Result<&'static str> {
+    Ok(OURS[rank(name)?])
+}
+
+/// The ORFS stages that run from our stage `from` through our stage `to`: `synth` is `1_synth`,
+/// `placement` the floorplan and placement stages (`2_*`, `3_*`), `cts` `4_1_cts`, `routing`
+/// global and detailed routing, the filler cells and the final report (`5_*`, `6_*`). A run from
+/// `placement` starts with our netlist, which `1_synth` imports, so it runs that stage too; a run
+/// from `cts` or `routing` starts from the databases of the folder.
+///
+/// # Errors
+/// A stage that ORFS has no counterpart for, or `from` after `to`.
+pub(crate) fn select(from: &str, to: &str) -> Result<Vec<&'static Stage>> {
+    let (f, t) = (rank(from)?, rank(to)?);
+    if f > t {
+        bail!("--from {from} is after --to {to}");
+    }
+    let first = if f == 1 { 0 } else { f };
+    Ok(STAGES
+        .iter()
+        .chain(&LATE_STAGES)
+        .filter(|s| {
+            let r = crate::pulp::pnr::stage_of(s.name).and_then(|n| rank(n).ok());
+            r.is_some_and(|r| (first..=t).contains(&r))
+        })
+        .collect())
+}
+
+/// The part of the flow that reads a setting: the key of a stage holds the settings of its own
+/// part and the key of the stage before it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Phase {
+    /// Read by every stage: the tools, the platform and the threads. Every stage's own key holds
+    /// them, so a run that starts past synthesis (`--from cts`) still names the tools it ran.
+    Run,
+    Synth,
+    Floorplan,
+    Place,
+    Later,
+}
+
+fn phase_of(stage: &str) -> Phase {
+    match stage.as_bytes().first() {
+        Some(b'1') => Phase::Synth,
+        Some(b'2') => Phase::Floorplan,
+        Some(b'3') => Phase::Place,
+        _ => Phase::Later,
+    }
+}
+
+/// The part that reads the `config.mk` variable `name`; none for the folders and the constraint
+/// file of the run, which the key leaves out (the constraint text is added by the stages that read it).
+fn read_by(name: &str) -> Option<Phase> {
+    match name {
+        "WORK_HOME" | "SDC_FILE" => None,
+        "CORE_UTILIZATION" | "CORE_ASPECT_RATIO" | "CORE_MARGIN" | "IO_PLACER_H"
+        | "IO_PLACER_V" | "ADDITIONAL_LEFS" | "PDN_TCL" => Some(Phase::Floorplan),
+        "GPL_KEEP_OVERFLOW" => Some(Phase::Place),
+        "OPENROAD_EXE" | "YOSYS_EXE" | "PYTHON_EXE" | "NUM_CORES" | "PLATFORM" | "CORNER" => {
+            Some(Phase::Run)
+        }
+        _ => Some(Phase::Synth),
+    }
+}
+
+/// The key of each stage of `stages`: [`orfs_key`] of the stage name, the settings its part reads
+/// and the key of the stage before it (`base` for the first one: what the run starts from).
+/// ORFS synthesis does not read the constraint file, so the key of `1_synth` leaves the text
+/// out and a search over the period runs it once.
+pub(crate) fn stage_keys(
+    orfs: &Path,
+    entries: &[(&'static str, String, &'static str)],
+    sdc_text: &str,
+    base: &str,
+    stages: &[&Stage],
+) -> Vec<String> {
+    let mut prev = base.to_owned();
+    stages
+        .iter()
+        .map(|s| {
+            let p = phase_of(s.name);
+            let mut own = format!("{prev}\n{}\n", s.name);
+            for (name, value, _) in entries {
+                if read_by(name).is_some_and(|r| r == p || r == Phase::Run) {
+                    let _ = writeln!(own, "export {name} = {value}");
+                }
+            }
+            prev = orfs_key(orfs, &own, if p == Phase::Synth { "" } else { sdc_text });
+            prev.clone()
+        })
+        .collect()
+}
+
+/// The inputs of a run of the ORFS flow.
 pub(crate) struct FullJob {
     pub kit: Kit,
     pub top: String,
-    pub rtl: RtlSources,
+    /// The RTL, or a netlist of ours.
+    pub source: Start,
     pub sdc: PathBuf,
     pub utilisation: f64,
     pub aspect_ratio: f64,
     pub core_margin_um: f64,
     pub threads: u32,
-    /// The output folder; a run removes what an earlier run left in it.
+    /// The output folder (`WORK_HOME`).
     pub out: PathBuf,
     pub timeout_s: u64,
     pub mem_cap_gib: u64,
-    /// The last stage to run (`4_1_cts` for the corpus: the stage that carries the setup repair
-    /// before the clock tree is final); none: every stage.
-    pub stop_after: Option<&'static str>,
+    /// Our first and last stage of the run ([`OURS`]). From `cts` or `routing` the folder `out`
+    /// holds the databases of an earlier run to continue from; nothing is removed.
+    pub from: &'static str,
+    pub to: &'static str,
+    /// Also leave the detailed placement without repair ([`DEF_NO_REPAIR`]).
+    pub no_repair: bool,
+    /// The folder of the stage cache; none: every stage runs.
+    pub cache: Option<PathBuf>,
 }
 
-/// The stage of ORFS that carries its clock tree and its setup repair; the corpus flow stops
-/// here.
+/// Writes the constraint file that `synth_odb` loads (`1_2_yosys.sdc`): a copy of the text of
+/// the run, as the Makefile of ORFS makes it from `SDC_FILE`.
+fn write_yosys_sdc(results: &Path, sdc_text: &str) -> Result<()> {
+    std::fs::create_dir_all(results)?;
+    let file = results.join("1_2_yosys.sdc");
+    std::fs::write(&file, sdc_text).with_context(|| format!("cannot write {}", file.display()))
+}
+
+/// The stage of ORFS that carries its clock tree and its setup repair.
 pub(crate) const CTS_STAGE: &str = "4_1_cts";
 
 /// The database the stage `4_1_cts` writes, in the results folder.
 pub(crate) const CTS_ODB: &str = "4_1_cts.odb";
 
-/// A run of the whole ORFS flow, up to the stage that failed.
+/// The stage that writes the files of the routed export.
+const ROUTE_EXPORT: &str = "6_2_route_export";
+
+/// A run of the ORFS flow, up to the stage that failed.
 pub(crate) struct FullRun {
     pub run: OrfsRun,
     pub openroad: PathBuf,
@@ -1335,26 +1204,19 @@ pub(crate) struct FullRun {
 }
 
 impl FullJob {
-    /// The stages of the run in order, up to [`FullJob::stop_after`].
-    pub(crate) fn stages(&self) -> Vec<&'static Stage> {
-        let mut v = Vec::new();
-        for s in STAGES.iter().chain(&LATE_STAGES) {
-            v.push(s);
-            if self.stop_after == Some(s.name) {
-                break;
-            }
-        }
-        v
+    /// The stages of the run in order.
+    pub(crate) fn stages(&self) -> Result<Vec<&'static Stage>> {
+        select(self.from, self.to)
     }
 
     /// The folder of the databases of the stages of the run (`results/<platform>/<top>/base`).
     pub(crate) fn results_dir(&self) -> Result<PathBuf> {
-        Ok(self
-            .out
-            .join("results")
-            .join(self.kit.platform()?)
-            .join(&self.top)
-            .join(BASE))
+        Ok(results_dir(
+            &self.out,
+            self.kit.platform()?,
+            &self.top,
+            BASE,
+        ))
     }
 
     /// The text of `config.mk`: what a cache key of the run reads.
@@ -1367,8 +1229,8 @@ impl FullJob {
         let cfg = DesignConfig {
             platform: self.kit.platform()?,
             top: self.top.clone(),
-            source: Start::Rtl(self.rtl.clone()),
-            no_gpl_repair: false,
+            source: self.source.clone(),
+            no_gpl_repair: self.no_repair,
             sdc: self.sdc.clone(),
             utilisation: self.utilisation,
             floorplan: Floorplan {
@@ -1384,29 +1246,54 @@ impl FullJob {
                 yosys: crate::reference::binary("Yosys", "SC_YOSYS", "bin/yosys")?,
                 python: on_path("python3")?,
             },
-            macro_lefs: Vec::new(),
-            macro_libs: Vec::new(),
-            pdn_tcl: None,
         };
         Ok((cfg, files))
     }
 
-    /// Runs every stage of the flow, each under `measure`, up to the first that fails. A stage
-    /// with a finished measurement in the output folder is not run again, unless `fresh`: the
-    /// folder belongs to one configuration.
+    /// What the first stage of the run starts from: the sources or our netlist, or the
+    /// database of the folder.
+    pub(super) fn base_key(&self, stages: &[&Stage]) -> Result<String> {
+        let files = match (&self.source, stages.first()) {
+            (_, Some(s)) if s.name != YOSYS_STAGE => {
+                vec![self.results_dir()?.join(if s.name == CTS_STAGE {
+                    "3_place.odb"
+                } else {
+                    "4_cts.odb"
+                })]
+            }
+            (Start::Rtl(r), _) => r.files.iter().chain(&r.headers).cloned().collect(),
+            (Start::Netlist(n), _) => vec![n.clone()],
+        };
+        cache::files_hash(&files)
+    }
+
+    /// Runs every stage of the run, each under `measure`, up to the first that fails. A stage
+    /// whose key has an entry in the cache is restored, not run.
     ///
     /// # Errors
     /// A missing tool or input, or settings that are not ours. A stage that fails is not an
     /// error: it is in [`FullRun::failed`].
-    pub(crate) fn run(&self, root: &Path, fresh: bool) -> Result<FullRun> {
+    pub(crate) fn run(&self, root: &Path) -> Result<FullRun> {
         let orfs = std::env::var_os("SC_ORFS")
             .map(PathBuf::from)
             .context("SC_ORFS is not set (run inside `nix develop .#ref`)")?;
-        if fresh {
+        let stages = self.stages()?;
+        let continued = self.from == "cts" || self.from == "routing";
+        if !continued {
             clean_outputs(&self.out)?;
         }
         std::fs::create_dir_all(&self.out)?;
         let (cfg, files) = self.config(root)?;
+        let entries = cfg.entries();
+        let sdc_text = std::fs::read_to_string(&self.sdc)
+            .with_context(|| format!("cannot read {}", self.sdc.display()))?;
+        let keys = stage_keys(
+            &orfs,
+            &entries,
+            &sdc_text,
+            &self.base_key(&stages)?,
+            &stages,
+        );
         let openroad = cfg.tools.openroad.clone();
         let run = OrfsRun::prepare(
             &cfg,
@@ -1426,31 +1313,133 @@ impl FullJob {
             stages: Vec::new(),
             failed: None,
         };
-        for s in self.stages() {
-            if let Some(done) = out.run.finished(s) {
-                println!("orfs: {} [kept]", stage_row(s.name, &done.measured));
-                out.stages.push(StageRun {
-                    name: s.name,
-                    ..done
-                });
+        println!("{}", stage_header());
+        for (s, key) in stages.iter().zip(&keys) {
+            if s.name == SYNTH_STAGE {
+                write_yosys_sdc(&out.results, &sdc_text)?;
+            }
+            let entry = self
+                .cache
+                .as_deref()
+                .filter(|_| s.cacheable())
+                .map(|c| cache::entry(c, s.name, key));
+            if let Some(dir) = &entry
+                && cache::restore(dir, &self.out)?
+                && let Some(done) = out.run.restored(s)
+            {
+                println!("{} [cached]", stage_row(s.name, &done.measured));
+                out.stages.push(done);
                 continue;
             }
+            let before = cache::snapshot(&self.out)?;
             let load = crate::pulp::host::load_average();
             std::fs::write(out.run.load_file(s), &load)?;
             let (m, log) = out.run.stage(s)?;
-            println!("orfs: {} [load {load}]", stage_row(s.name, &m));
+            println!("{} [load {load}]", stage_row(s.name, &m));
             let ok = m.exit_code == Some(0);
+            if ok && let Some(dir) = &entry {
+                // A cache that cannot be written never fails the run.
+                if let Err(e) = cache::store(dir, &self.out, &before) {
+                    println!("note: stage cache not written: {e:#}");
+                }
+            }
             out.stages.push(StageRun {
                 name: s.name,
                 measured: m,
                 load,
+                cached: false,
             });
             if !ok {
                 out.failed = Some((s.name, tail(&log, 5)));
-                break;
+                return Ok(out);
             }
         }
+        if self.no_repair {
+            self.leave_no_repair(&mut out)?;
+        }
+        if stages.iter().any(|s| s.name == "6_finish") {
+            self.export_routed(&mut out, &cfg)?;
+        }
         Ok(out)
+    }
+
+    /// Runs the detailed placement on the global placement without repair, and writes the DEFs
+    /// of both placements ([`DEF_REPAIR`] and [`DEF_NO_REPAIR`]).
+    fn leave_no_repair(&self, out: &mut FullRun) -> Result<()> {
+        let platform = self.kit.platform()?;
+        let base = results_dir(&self.out, platform, &self.top, BASE);
+        let no_repair = results_dir(&self.out, platform, &self.top, NO_REPAIR);
+        std::fs::create_dir_all(&no_repair)?;
+        for (from, to) in no_repair_inputs(&base, &no_repair) {
+            std::fs::copy(&from, &to)
+                .with_context(|| format!("cannot copy {} to {}", from.display(), to.display()))?;
+        }
+        let (m, log) = out.run.stage(&NO_REPAIR_STAGE)?;
+        println!("{}", stage_row(NO_REPAIR_STAGE.name, &m));
+        if m.exit_code != Some(0) {
+            bail!(
+                "stage {} did not finish ({m:?}); log {}:\n{}",
+                NO_REPAIR_STAGE.name,
+                log.display(),
+                tail(&log, 40)
+            );
+        }
+        for (tag, odb, def) in [
+            (
+                "no_repair",
+                no_repair.join("3_5_place_dp.odb"),
+                DEF_NO_REPAIR,
+            ),
+            ("repair", base.join("3_5_place_dp.odb"), DEF_REPAIR),
+        ] {
+            let (cells, hpwl) = out
+                .run
+                .export(&out.openroad, &odb, &self.out.join(def), tag)?;
+            println!("{tag}: cells {cells}, HPWL {hpwl:.0} dbu, DEF {def}");
+        }
+        Ok(())
+    }
+
+    /// The routed export: the DEF, netlist, SDC and `OpenRCX` SPEF of the routed database, in
+    /// `route/` of the output folder, as they are and compressed (`.zst`).
+    fn export_routed(&self, out: &mut FullRun, cfg: &DesignConfig) -> Result<()> {
+        let dir = self.out.join("route");
+        std::fs::create_dir_all(&dir)?;
+        let rules = out
+            .run
+            .flow
+            .join("platforms")
+            .join(cfg.platform)
+            .join("rcx_patterns.rules");
+        if !rules.is_file() {
+            bail!("the platform has no {}", rules.display());
+        }
+        let odb = out.results.join("5_route.odb");
+        let load = crate::pulp::host::load_average();
+        let (m, log) = out.run.openroad(
+            &out.openroad,
+            ROUTE_EXPORT,
+            &route_script(&odb, &rules, &dir),
+        )?;
+        println!("{} [load {load}]", stage_row(ROUTE_EXPORT, &m));
+        let ok = m.exit_code == Some(0);
+        out.stages.push(StageRun {
+            name: ROUTE_EXPORT,
+            measured: m,
+            load,
+            cached: false,
+        });
+        if !ok {
+            out.failed = Some((ROUTE_EXPORT, tail(&log, 5)));
+            return Ok(());
+        }
+        let sdc = out.results.join("5_route.sdc");
+        std::fs::copy(&sdc, dir.join(ROUTED_SDC))
+            .with_context(|| format!("cannot copy {}", sdc.display()))?;
+        for f in [ROUTED_DEF, ROUTED_NETLIST, ROUTED_SPEF] {
+            compress(&dir.join(f))?;
+        }
+        Ok(())
     }
 }
 
@@ -1485,287 +1474,12 @@ pub(crate) fn orfs_key(orfs: &Path, config_text: &str, sdc_text: &str) -> String
     crate::place_eval::sha256_hex(t.as_bytes())[..16].to_owned()
 }
 
-/// The version of the ORFS pin, as `bench ref-pnr` prints it.
-pub(crate) fn orfs_version(root: &Path) -> String {
-    orfs_rev(root)
-}
-
-/// Runs the flow and prints the tools, the settings, a row per stage and the wirelength of
-/// both placements.
-///
-/// # Errors
-/// A missing tool or environment variable, a bad configuration entry, a setting that is not
-/// ours or not the kit's, or a failing stage.
-#[allow(
-    clippy::too_many_lines,
-    reason = "the inputs, the settings, the stages and the exports of one run in one place"
-)]
-pub fn run(root: &Path, o: &Options) -> Result<()> {
-    o.kit.require_orfs_flow()?;
-    let job = match (&o.variant, &o.design, &o.netlist, &o.sdc, &o.top) {
-        (Some(id), ..) => variant_job(root, id, o.kit, o.run_dir.as_deref())?,
-        (None, Some(name), ..) => pinned_job(root, name)?,
-        (None, None, Some(netlist), Some(sdc), Some(top)) => Job {
-            netlist: std::path::absolute(netlist)?,
-            sdc: std::path::absolute(sdc)?,
-            top: top.clone(),
-            design: None,
-            slug: top.clone(),
-            floorplan: PINNED_FLOORPLAN,
-            record: None,
-            sc_def: None,
-        },
-        _ => bail!("`bench ref-pnr` needs --design, --variant, or --netlist, --sdc and --top"),
-    };
-    let openroad = crate::reference::binary("OpenROAD", "SC_OPENROAD", "bin/openroad")?;
-    let yosys = crate::reference::binary("Yosys", "SC_YOSYS", "bin/yosys")?;
-    let orfs = std::env::var_os("SC_ORFS")
-        .map(PathBuf::from)
-        .context("SC_ORFS is not set (run inside `nix develop .#ref`)")?;
-    let flow = orfs.join("flow");
-    let make = on_path("make")?;
-    let python = on_path("python3")?;
-    std::fs::metadata(&job.netlist)
-        .with_context(|| format!("cannot read {}", job.netlist.display()))?;
-    let mut files = kit_files(root, o.kit)?;
-    let utilisation = if let Some(r) = &job.record {
-        if o.utilisation.is_some() {
-            bail!(
-                "--utilisation is refused with --variant: the corpus run used {}",
-                r.utilisation
-            );
-        }
-        files.site.clone_from(&r.site);
-        files.pin_layers = (r.io_layers_horizontal.clone(), r.io_layers_vertical.clone());
-        Setting {
-            value: r.utilisation,
-            given: true,
-        }
-    } else {
-        setting(o.utilisation, DEFAULT_UTILISATION)
-    };
-    let timeout_s = setting(o.timeout_s, DEFAULT_TIMEOUT_S);
-    let mem_cap_gib = setting(o.mem_cap_gib, DEFAULT_MEM_CAP_GIB);
-    let threads = setting(o.threads, crate::pulp::host::physical_cores());
-    check_mem_cap(mem_cap_gib.value, mem_available_kib()?)?;
-
-    let out = root.join("out/ref-pnr").join(&job.slug);
-    clean_outputs(&out)?;
-    let platform_name = o.kit.platform()?;
-    let cfg = DesignConfig {
-        platform: platform_name,
-        top: job.top.clone(),
-        source: Start::Netlist(job.netlist.clone()),
-        no_gpl_repair: true,
-        sdc: job.sdc.clone(),
-        utilisation: utilisation.value,
-        floorplan: job.floorplan,
-        pin_layers: files.pin_layers.clone(),
-        corner: o.kit.corner(),
-        threads: threads.value,
-        work_home: out.clone(),
-        tools: Tools {
-            openroad: openroad.clone(),
-            yosys: yosys.clone(),
-            python,
-        },
-        pdn_tcl: o
-            .kit
-            .facts()
-            .platform_blocks_pdn
-            .as_ref()
-            .filter(|_| job.record.as_ref().is_some_and(|r| r.macros.is_some()))
-            .map(|t| flow.join("platforms").join(platform_name).join(t)),
-        macro_lefs: job
-            .record
-            .as_ref()
-            .and_then(|r| r.macros.as_ref())
-            .map(|m| m.lefs.clone())
-            .unwrap_or_default(),
-        macro_libs: job
-            .record
-            .as_ref()
-            .and_then(|r| r.macros.as_ref())
-            .map(|m| m.libertys.clone())
-            .unwrap_or_default(),
-    };
-    println!(
-        "tools: sc {} (this repository), OpenROAD {} (pinned commit {} of nix/openroad-rev.nix), \
-         ORFS {} (nix/orfs.nix, {}), {}, {}",
-        crate::ref_designs::repo_commit(root),
-        tool_version(&openroad, "-version")?,
-        openroad_rev(root),
-        orfs_rev(root),
-        orfs.display(),
-        tool_version(&yosys, "-V")?,
-        tool_version(&make, "--version")?,
-    );
-    println!(
-        "inputs: {}; kit {}; utilisation {utilisation}; threads {threads}; timeout {timeout_s} s \
-         and memory cap {mem_cap_gib} GiB per stage; load average {}",
-        job.design.as_deref().map_or_else(
-            || format!(
-                "netlist {}, sdc {}, top {}",
-                job.netlist.display(),
-                job.sdc.display(),
-                job.top
-            ),
-            |name| format!("design {name}")
-        ),
-        o.kit.id(),
-        crate::pulp::host::load_average(),
-    );
-
-    let run = OrfsRun::prepare(
-        &cfg,
-        &files,
-        flow,
-        make,
-        out.clone(),
-        (timeout_s.value, mem_cap_gib.value),
-    )?;
-    let base = results_dir(&out, cfg.platform, &job.top, BASE);
-    let no_repair = results_dir(&out, cfg.platform, &job.top, NO_REPAIR);
-    println!("{}", stage_header());
-    let run_stage = |s: &Stage| -> Result<()> {
-        let (m, log) = run.stage(s)?;
-        println!("{}", stage_row(s.name, &m));
-        if m.exit_code != Some(0) {
-            bail!(
-                "stage {} did not finish ({m:?}); log {}:\n{}",
-                s.name,
-                log.display(),
-                tail(&log, 40)
-            );
-        }
-        Ok(())
-    };
-    for s in &STAGES {
-        run_stage(s)?;
-    }
-    std::fs::create_dir_all(&no_repair)?;
-    for (from, to) in no_repair_inputs(&base, &no_repair) {
-        std::fs::copy(&from, &to)
-            .with_context(|| format!("cannot copy {} to {}", from.display(), to.display()))?;
-    }
-    run_stage(&NO_REPAIR_STAGE)?;
-
-    let exports = [
-        (
-            "no_repair",
-            no_repair.join("3_5_place_dp.odb"),
-            out.join(DEF_NO_REPAIR),
-            "ORFS, detailed placement without repair_design (3_3_place_gp then 3_5_place_dp)",
-        ),
-        (
-            "repair",
-            base.join("3_5_place_dp.odb"),
-            out.join(DEF_REPAIR),
-            "ORFS, detailed placement after repair_design (3_5_place_dp)",
-        ),
-    ];
-    for (tag, odb, def, what) in &exports {
-        let (cells, hpwl) = run.export(&openroad, odb, def, tag)?;
-        println!(
-            "{what}: cells {cells}, HPWL {hpwl:.0} dbu, DEF {}",
-            def.display()
-        );
-    }
-    if let Some(def) = &job.sc_def {
-        let exe = &run.exe;
-        let logs = &run.logs;
-        let tcl = logs.join("sc_def.tcl");
-        std::fs::write(&tcl, def_script(&files, &cfg.macro_lefs, def))?;
-        let argv = [
-            openroad.display().to_string(),
-            "-no_init".to_owned(),
-            "-no_splash".to_owned(),
-            "-exit".to_owned(),
-            tcl.display().to_string(),
-        ];
-        let (m, log) = measure(
-            exe,
-            &out,
-            logs,
-            "sc_def",
-            timeout_s.value,
-            mem_cap_gib.value,
-            &argv,
-        )?;
-        let text = std::fs::read_to_string(&log).unwrap_or_default();
-        let Some((cells, hpwl)) = parse_metric(&text, "sc").filter(|_| m.exit_code == Some(0))
-        else {
-            bail!(
-                "OpenROAD did not read {} ({m:?}):\n{}",
-                def.display(),
-                tail(&log, 40)
-            );
-        };
-        println!(
-            "sc placement (placed.def of the corpus run), same measure: cells {cells}, HPWL {hpwl:.0} dbu"
-        );
-    }
-    if o.route {
-        let dir = out.join("route");
-        std::fs::create_dir_all(&dir)?;
-        for s in &ROUTE_STAGES {
-            run_stage(s)?;
-        }
-        let odb = base.join("5_route.odb");
-        let rules = run
-            .flow
-            .join("platforms")
-            .join(cfg.platform)
-            .join("rcx_patterns.rules");
-        if !rules.is_file() {
-            bail!("the platform has no {}", rules.display());
-        }
-        let tcl = run.logs.join("route_export.tcl");
-        std::fs::write(&tcl, route_script(&odb, &rules, &dir))?;
-        let argv = [
-            openroad.display().to_string(),
-            "-no_init".to_owned(),
-            "-no_splash".to_owned(),
-            "-exit".to_owned(),
-            tcl.display().to_string(),
-        ];
-        let (m, log) = measure(
-            &run.exe,
-            &out,
-            &run.logs,
-            "route_export",
-            timeout_s.value,
-            mem_cap_gib.value,
-            &argv,
-        )?;
-        println!("{}", stage_row("route_export", &m));
-        if m.exit_code != Some(0) {
-            bail!(
-                "route_export did not finish ({m:?}); log {}:\n{}",
-                log.display(),
-                tail(&log, 40)
-            );
-        }
-        let sdc = base.join("5_route.sdc");
-        std::fs::copy(&sdc, dir.join(ROUTED_SDC))
-            .with_context(|| format!("cannot copy {}", sdc.display()))?;
-        for f in [ROUTED_DEF, ROUTED_NETLIST, ROUTED_SPEF] {
-            compress(&dir.join(f))?;
-        }
-        println!("routed files in {}", dir.display());
-    }
-    println!("load average {}", crate::pulp::host::load_average());
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn files() -> KitFiles {
         KitFiles {
-            tech_lef: PathBuf::from("tech.tlef"),
-            cell_lefs: vec![PathBuf::from("a.lef"), PathBuf::from("b.lef")],
             libertys: vec![PathBuf::from("/k/hd.lib")],
             site: "unithd".to_owned(),
             pin_layers: (vec!["met3".to_owned()], vec!["met2".to_owned()]),
@@ -1796,9 +1510,6 @@ mod tests {
                 yosys: PathBuf::from("/t/yosys"),
                 python: PathBuf::from("/t/python3"),
             },
-            macro_lefs: Vec::new(),
-            macro_libs: Vec::new(),
-            pdn_tcl: None,
         }
     }
 
@@ -1810,6 +1521,7 @@ mod tests {
         c.no_gpl_repair = false;
         c.source = Start::Rtl(RtlSources {
             files: vec![PathBuf::from("/p/a.sv"), PathBuf::from("/p/b.sv")],
+            headers: Vec::new(),
             include_dirs: vec![PathBuf::from("/p/inc")],
             defines: vec!["SYNTHESIS".to_owned(), "W=3".to_owned()],
             slang_args: vec!["--allow-use-before-declare".to_owned()],
@@ -1828,7 +1540,6 @@ mod tests {
         assert!(!t.contains("GPL_KEEP_OVERFLOW"), "{t}");
     }
 
-    /// The stages of the whole flow go on from detailed placement to the final report.
     #[test]
     fn the_route_script_extracts_from_the_routed_database_with_the_platform_rules() {
         let t = route_script(
@@ -1849,13 +1560,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_route_stages_are_the_orfs_stages_through_detailed_routing() {
-        let names: Vec<&str> = ROUTE_STAGES.iter().map(|s| s.name).collect();
-        assert_eq!(names, ["4_1_cts", "5_1_grt", "5_2_route", "5_3_fillcell"]);
-        assert!(ROUTE_STAGES[3].targets.contains(&"do-5_route.sdc"));
-    }
-
+    /// The stages of the whole flow go on from detailed placement to the final report.
     #[test]
     fn the_late_stages_run_in_orfs_order_from_the_clock_tree_to_the_final_report() {
         let names: Vec<&str> = LATE_STAGES.iter().map(|s| s.name).collect();
@@ -1873,35 +1578,6 @@ mod tests {
         assert!(LATE_STAGES[4].targets.contains(&"do-6_report"));
     }
 
-    /// The views of the macros go to ORFS, and its Liberty list must then hold them.
-    #[test]
-    fn macro_views_are_additional_files() {
-        let mut c = config(Kit::SKY130);
-        c.macro_lefs = vec![PathBuf::from("/v/m.lef"), PathBuf::from("/v/n.lef")];
-        c.macro_libs = vec![PathBuf::from("/v/m.lib"), PathBuf::from("/v/n.lib")];
-        let t = c.text();
-        assert!(
-            t.contains("export ADDITIONAL_LEFS = /v/m.lef /v/n.lef\n"),
-            "{t}"
-        );
-        assert!(
-            t.contains("export ADDITIONAL_LIBS = /v/m.lib /v/n.lib\n"),
-            "{t}"
-        );
-        let mut vars = BTreeMap::new();
-        vars.insert(
-            "LIB_FILES".to_owned(),
-            "/p/hd.lib /v/m.lib /v/n.lib".to_owned(),
-        );
-        vars.insert("PLACE_SITE".to_owned(), "unithd".to_owned());
-        check_library(&vars, &files(), &c.macro_libs).unwrap();
-        let e = check_library(&vars, &files(), &[]).unwrap_err().to_string();
-        assert!(e.contains("would not time the same library"), "{e}");
-        assert!(!config(Kit::SKY130).text().contains("ADDITIONAL_"));
-    }
-
-    /// Every input lands on its ORFS variable; a mutation that writes the utilisation as a
-    /// fraction (`0.3`) or drops the no-repair setting fails.
     #[test]
     fn config_mk_has_our_inputs_and_nothing_else() {
         let t = config(Kit::ASAP7).text();
@@ -1951,6 +1627,7 @@ mod tests {
         assert_eq!(
             names,
             [
+                "1_yosys",
                 "1_synth",
                 "2_1_floorplan",
                 "2_2_floorplan_macro",
@@ -1966,16 +1643,55 @@ mod tests {
         assert!(STAGES.iter().all(|s| s.variant == BASE));
         // The copies that the next stage loads run with the stage that writes their source.
         assert_eq!(
-            STAGES[4].targets,
+            STAGES[5].targets,
             [
                 "do-2_4_floorplan_pdn",
                 "do-2_floorplan",
                 "do-2_floorplan.sdc"
             ]
         );
-        assert_eq!(STAGES[9].targets, ["do-3_5_place_dp", "do-3_place"]);
+        assert_eq!(STAGES[10].targets, ["do-3_5_place_dp", "do-3_place"]);
         assert_eq!(NO_REPAIR_STAGE.targets, ["do-3_5_place_dp"]);
         assert_eq!(NO_REPAIR_STAGE.variant, NO_REPAIR);
+    }
+
+    /// The Yosys half of the synthesis is the only synthesis stage the cache holds: `1_synth`
+    /// writes `1_synth.sdc` from the constraint file of its run, so a restored copy of it would
+    /// carry the period of the run that stored it.
+    #[test]
+    fn only_the_yosys_half_of_the_synthesis_is_cached_and_the_synth_step_gets_the_period_of_the_run()
+     {
+        let cached: Vec<&str> = STAGES
+            .iter()
+            .chain(&LATE_STAGES)
+            .filter(|s| s.cacheable())
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(cached[0], "1_yosys");
+        assert!(!cached.contains(&"1_synth"), "{cached:?}");
+        assert_eq!(cached.len(), STAGES.len() + LATE_STAGES.len() - 1);
+        assert_eq!(STAGES[1].targets, ["do-1_synth"]);
+        // A run stores the Yosys stage, then `1_synth` leaves its canonical constraint file.
+        let (home, cache, other) = (
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+        );
+        let results = |h: &Path| h.join("results/p/t/base");
+        std::fs::create_dir_all(results(home.path())).unwrap();
+        let before = cache::snapshot(home.path()).unwrap();
+        std::fs::write(results(home.path()).join("1_2_yosys.v"), "netlist").unwrap();
+        let dir = cache::entry(cache.path(), YOSYS_STAGE, "k");
+        cache::store(&dir, home.path(), &before).unwrap();
+        write_yosys_sdc(&results(home.path()), "period 10").unwrap();
+        std::fs::write(results(home.path()).join("1_synth.sdc"), "period 10").unwrap();
+        // A later run with another period restores the netlist, and the step gets its own text.
+        assert!(cache::restore(&dir, other.path()).unwrap());
+        write_yosys_sdc(&results(other.path()), "period 20").unwrap();
+        let read = |f: &str| std::fs::read_to_string(results(other.path()).join(f)).unwrap();
+        assert_eq!(read("1_2_yosys.v"), "netlist");
+        assert_eq!(read("1_2_yosys.sdc"), "period 20");
+        assert!(!results(other.path()).join("1_synth.sdc").exists());
     }
 
     #[test]
@@ -2168,32 +1884,18 @@ mod tests {
     #[test]
     fn the_platform_library_must_be_the_kits() {
         let vars = parse_vars(VARS);
-        check_library(&vars, &files(), &[]).unwrap();
+        check_library(&vars, &files()).unwrap();
         let mut other = files();
         other.libertys = vec![PathBuf::from("/k/ff.lib")];
-        let e = check_library(&vars, &other, &[]).unwrap_err().to_string();
+        let e = check_library(&vars, &other).unwrap_err().to_string();
         assert!(
             e.contains("Liberty files {\"hd.lib\"}, the kit {\"ff.lib\"}"),
             "{e}"
         );
         let mut other = files();
         other.site = "core".to_owned();
-        let e = check_library(&vars, &other, &[]).unwrap_err().to_string();
+        let e = check_library(&vars, &other).unwrap_err().to_string();
         assert!(e.contains("site `unithd`, the kit on `core`"), "{e}");
-    }
-
-    /// The default utilisation (0.5) is `50`, not a rounding artefact; proved by a mutation
-    /// that scales to the wrong percentage (`* 10.0` instead of `* 100.0`) giving `5`.
-    #[test]
-    fn default_utilisation_is_50_percent() {
-        assert_eq!(pct(DEFAULT_UTILISATION), "50");
-        assert_eq!(pct(0.125), "12.5");
-    }
-
-    #[test]
-    fn setting_prints_default_or_given() {
-        assert_eq!(setting(None::<f64>, 0.5).to_string(), "0.5 (default)");
-        assert_eq!(setting(Some(0.6), 0.5).to_string(), "0.6");
     }
 
     /// The sky130 library entry of the real configuration has the site and I/O layer this
@@ -2236,125 +1938,5 @@ mod tests {
                 &["M5".to_owned(), "M7".to_owned()][..]
             )
         );
-        assert_eq!(e.cell_lefs.len(), 1);
-    }
-
-    #[test]
-    fn the_newest_sweep_with_a_kept_netlist_is_used() {
-        let tmp = tempfile::tempdir().unwrap();
-        let mk = |sweep: &str, keep: bool| {
-            let d = tmp.path().join(sweep).join("ibex.minimal");
-            std::fs::create_dir_all(&d).unwrap();
-            if keep {
-                std::fs::write(d.join(crate::pulp::pnr::KEPT_NETLIST), "x").unwrap();
-            }
-            d
-        };
-        let old = mk("20261101T000000Z-sc-pnr-sky130", true);
-        mk("20261102T000000Z-sc-pnr-sky130", false);
-        mk("20261103T000000Z-sc-pnr-asap7", true);
-        assert_eq!(
-            latest_variant_dir(tmp.path(), "sc-pnr-sky130", "ibex.minimal").unwrap(),
-            old
-        );
-        let new = mk("20261104T000000Z-sc-pnr-sky130", true);
-        assert_eq!(
-            latest_variant_dir(tmp.path(), "sc-pnr-sky130", "ibex.minimal").unwrap(),
-            new
-        );
-        let e = latest_variant_dir(tmp.path(), "sc-pnr-sky130", "other").unwrap_err();
-        assert!(
-            e.to_string().contains("bench corpus pnr --variant other"),
-            "{e}"
-        );
-    }
-
-    #[test]
-    fn the_def_script_reads_the_def_and_measures_it() {
-        let t = def_script(&files(), &[], Path::new("/x/placed.def"));
-        assert!(
-            t.starts_with(
-                "read_lef tech.tlef\nread_lef a.lef\nread_lef b.lef\nread_def /x/placed.def\n"
-            ),
-            "{t}"
-        );
-        assert!(t.ends_with("sc_report sc\n"), "{t}");
-        // The views of the macros come after the cells, before the DEF.
-        let t = def_script(
-            &files(),
-            &[PathBuf::from("m.lef")],
-            Path::new("/x/placed.def"),
-        );
-        assert!(
-            t.starts_with(
-                "read_lef tech.tlef\nread_lef a.lef\nread_lef b.lef\nread_lef m.lef\nread_def /x/placed.def\n"
-            ),
-            "{t}"
-        );
-    }
-
-    fn record_dir(json: Option<&str>) -> tempfile::TempDir {
-        let tmp = tempfile::tempdir().unwrap();
-        if let Some(j) = json {
-            std::fs::write(tmp.path().join(crate::pulp::pnr::KEPT_FLOORPLAN), j).unwrap();
-        }
-        tmp
-    }
-
-    const RECORD: &str = r#"{"utilisation":0.5,"aspect_ratio":1.0,"core_margin_um":5.0,"site":"unithd","place_density":0.6,"io_layers_horizontal":["met3"],"io_layers_vertical":["met2"],"extra_sets":[]}"#;
-
-    /// The shape comes from the corpus run's record; no record, or a floorplan knob among its
-    /// sets, is refused.
-    #[test]
-    fn the_floorplan_record_is_read_and_missing_or_unapplicable_ones_are_refused() {
-        let r = read_record(record_dir(Some(RECORD)).path()).unwrap();
-        assert_eq!(
-            (r.utilisation, r.core_margin_um, r.site.as_str()),
-            (0.5, 5.0, "unithd")
-        );
-        let e = read_record(record_dir(None).path())
-            .unwrap_err()
-            .to_string();
-        assert!(
-            e.contains("floorplan.json") && e.contains("corpus pnr"),
-            "{e}"
-        );
-        let set = RECORD.replace("\"extra_sets\":[]", "\"extra_sets\":[\"floorplan.x=1\"]");
-        let e = read_record(record_dir(Some(&set)).path())
-            .unwrap_err()
-            .to_string();
-        assert!(e.contains("floorplan.x=1"), "{e}");
-    }
-
-    /// `make` runs in another folder, so every path of the design configuration is absolute; a
-    /// relative `--run-dir` is resolved first. A mutation that drops `std::path::absolute`
-    /// fails this.
-    #[test]
-    fn a_relative_run_dir_gives_absolute_paths_in_the_job() {
-        let root = crate::xtask_dir().join("..");
-        let tmp = tempfile::tempdir_in(".").unwrap();
-        let dir = tmp.path();
-        for n in [
-            crate::pulp::pnr::KEPT_NETLIST,
-            crate::pulp::pnr::KEPT_SDC,
-            crate::pulp::pnr::KEPT_DEF,
-        ] {
-            std::fs::write(dir.join(n), "x").unwrap();
-        }
-        std::fs::write(dir.join(crate::pulp::pnr::KEPT_FLOORPLAN), RECORD).unwrap();
-        let rel = dir
-            .strip_prefix(std::env::current_dir().unwrap())
-            .unwrap_or(dir);
-        assert!(rel.is_relative(), "{}", rel.display());
-        let manifest = std::fs::read_to_string(root.join(crate::pulp::set::MANIFEST)).unwrap();
-        let id = crate::pulp::rtl_bench::Manifest::parse(&manifest)
-            .unwrap()
-            .variant[0]
-            .id
-            .clone();
-        let job = variant_job(&root, &id, Kit::SKY130, Some(rel)).unwrap();
-        for p in [&job.netlist, &job.sdc, job.sc_def.as_ref().unwrap()] {
-            assert!(p.is_absolute(), "{}", p.display());
-        }
     }
 }

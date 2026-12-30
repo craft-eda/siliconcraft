@@ -53,7 +53,6 @@ mod profile_bench;
 mod prose;
 mod pulp;
 mod ref_designs;
-mod ref_pnr;
 mod ref_synth;
 mod reference;
 mod result_store;

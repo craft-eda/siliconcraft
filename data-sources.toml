@@ -337,7 +337,7 @@ path = "bench/reference/ibex-routed/netlist.v.zst"
 origin = "generated"
 licence = "Apache-2.0"
 source = "OpenROAD (nix/openroad-rev.nix) on ibex.minimal (lowRISC Ibex, Apache-2.0, nix/ibex-src.nix) with sky130_fd_sc_hd (Apache-2.0) and ORFS (BSD-3-Clause); README.md in the folder"
-how = "`cargo xtask bench ref-pnr --variant ibex.minimal --route`, as the README says"
+how = "`cargo xtask bench corpus pnr --flow orfs --variant ibex.minimal --kit sky130 --from placement --from-dir DIR --to routing --cpu-limit 10800`, as the README says"
 
 [[data]]
 path = "bench/reference/ibex-routed/routed.def.zst"

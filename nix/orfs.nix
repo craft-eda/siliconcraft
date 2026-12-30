@@ -1,4 +1,4 @@
-# OpenROAD-flow-scripts (ORFS), the open reference flow that `cargo xtask bench ref-pnr` runs
+# OpenROAD-flow-scripts (ORFS), the open reference flow that `cargo xtask bench corpus pnr --flow orfs` runs
 # with the OpenROAD of `nix/openroad.nix`. Commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c of
 # The-OpenROAD-Project/OpenROAD-flow-scripts (master on 2026-10-28): the first master commit
 # whose `tools/OpenROAD` submodule (98c6045c) is not older than the OpenROAD pin; the 61

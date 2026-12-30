@@ -423,7 +423,7 @@ The clock-to-output delay of a flop reads the clock slew of its pin: the transit
 
 ### Measurement: design-rule agreement with OpenSTA after placement
 
-`serial_link.default` on sky130, our corpus placement (12645 cells, `bench corpus pnr`) and the ORFS placement with `repair_design` (`bench ref-pnr`), each timed by `siliconcraft` (`timing.wire = steiner`, `timing.delay_calc = correlate`, the RC of the platform `setRC.tcl`) and by OpenSTA in OpenROAD, once on its own wires (`estimate_parasitics -placement`) and once on our SPEF (`io.write_spef`), so that the delay calculation and the wires are compared apart. Violators pin by pin (`report_check_types -max_slew -max_capacitance -violators -digits 5` against `timing.drc`): matched, missed (OpenSTA only) and extra (`siliconcraft` only), with the largest ratio to the limit:
+`serial_link.default` on sky130, our corpus placement (12645 cells, `bench corpus pnr`) and the ORFS placement with `repair_design` (`bench corpus pnr --flow orfs --from placement --from-dir DIR`), each timed by `siliconcraft` (`timing.wire = steiner`, `timing.delay_calc = correlate`, the RC of the platform `setRC.tcl`) and by OpenSTA in OpenROAD, once on its own wires (`estimate_parasitics -placement`) and once on our SPEF (`io.write_spef`), so that the delay calculation and the wires are compared apart. Violators pin by pin (`report_check_types -max_slew -max_capacitance -violators -digits 5` against `timing.drc`): matched, missed (OpenSTA only) and extra (`siliconcraft` only), with the largest ratio to the limit:
 
 | Placement, wires | Slew, table at `Ceff` | Slew, adopted rule | Capacitance |
 |---|---|---|---|

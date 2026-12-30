@@ -4,7 +4,7 @@
 //! Both read the same technology and cell LEF files and the same DEF. Ours runs in this process
 //! as the registered command, at one thread and at `--threads` (the two `ratios_out` and
 //! `violations_out` files must be byte-identical). The reference runs as a process under the
-//! memory cap and time limit of `ref-pnr` and writes its report with `-report_file`; `--report`
+//! memory cap and time limit of the ORFS runner and writes its report with `-report_file`; `--report`
 //! reads a report that was written earlier (the pinned case of the unit tests), so no tool is
 //! needed.
 //!

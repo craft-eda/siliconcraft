@@ -1,8 +1,9 @@
 //! The corpus flow of ORFS from the RTL (`bench corpus pnr --flow orfs`): the pinned
-//! OpenROAD-flow-scripts (`ref_pnr::FullJob`) from the same RTL and the same constraint text as
-//! our flow, through floorplan, global placement, `repair_design`, detailed placement and the
-//! stage `4_1_cts`, which carries its setup repair. The stage database is exported as a DEF and
-//! judged by the judge of `front.rs`, so both flows are timed by one tool on one text.
+//! OpenROAD-flow-scripts (`runner::FullJob`) from the same RTL and the same constraint text as
+//! our flow, from synthesis through the stage `--to` names (default `cts`: the stage `4_1_cts`,
+//! which carries its setup repair). `--from` starts at one of our stages from the files of an
+//! earlier run folder (`--from-dir`, read only). The database of `4_1_cts` is exported as a DEF and judged by the
+//! judge of `front.rs`, so both flows are timed by one tool on one text.
 //!
 //! The pinned scripts give ABC no clock period: `synth_preamble.tcl` calls `abc` with `-script`
 //! `abc_speed.script` and the constraint file of the driving cell and load, and that script has
@@ -10,9 +11,15 @@
 //! reaches ORFS through the constraint file, which every later stage reads. The scripts are read
 //! unmodified.
 //!
+//! Every stage leaves its files in `<run folder>/orfs/` (`results`, `logs`, `reports`), and a stage
+//! whose key (`runner::stage_keys`) has an entry in `out/orfs-cache` is restored, not run.
+//!
 //! The DEF of the stage is kept at `<run folder>/4_1_cts.def` (the run folder is
 //! `out/corpus/<sweep>/<variant>`, with `front<index>` or `search<target>` below it for a
 //! front or a search run), for both kits.
+
+pub(crate) mod cache;
+pub(crate) mod runner;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -29,7 +36,7 @@ use crate::pulp::results::Skipped;
 use crate::pulp::rtl_bench;
 use crate::pulp::rtl_bench::Period;
 use crate::pulp::synth::StepRow;
-use crate::ref_pnr::{CTS_ODB, CTS_STAGE, FullJob, FullRun, RtlSources};
+use runner::{CTS_ODB, CTS_STAGE, FullJob, FullRun, RtlSources, Start};
 
 /// The name of the DEF of the stage `4_1_cts` in the run folder.
 pub(crate) const STAGE_DEF: &str = "4_1_cts.def";
@@ -55,10 +62,11 @@ struct OrfsEnv<'a> {
     o: &'a Options,
     pkg: &'a Path,
     logs: &'a Path,
-    orfs: &'a Path,
     buffering: &'a BufferingKit,
     areas: &'a crate::synth_area::LibCells,
     ctx: Option<&'a FrontCtx>,
+    /// Our first stage of the runs (`--from`).
+    from: &'static str,
 }
 
 /// The folder of a run of variant `id`: the variant's folder, with the tag of the run below it.
@@ -71,7 +79,7 @@ fn run_folder(logs: &Path, id: &str, tag: Option<&str>) -> PathBuf {
 }
 
 /// The step row of a finished stage of ORFS.
-fn step_row(s: &crate::ref_pnr::StageRun) -> StepRow {
+fn step_row(s: &runner::StageRun) -> StepRow {
     use crate::pulp::proctree::Killed;
     let m = &s.measured;
     let status = match (m.killed, m.signal, m.exit_code) {
@@ -98,11 +106,13 @@ fn step_row(s: &crate::ref_pnr::StageRun) -> StepRow {
 }
 
 /// The variants of `all` that ORFS runs, and the others skipped with the reason: a chip floorplan
-/// has no ORFS flow, and a variant that is its own sources (a `[[derived]]` row with copies of
+/// has no ORFS flow, a variant with memory macros needs the macro views and the macro placement
+/// of our flow (the job has neither), and a variant that is its own sources (a `[[derived]]` row with copies of
 /// sources, as `cva6.narrow`) would run the sources of its base under its name, because the job
 /// reads the sources of the package.
 fn orfs_variants(all: Vec<Variant>, kit: Kit) -> Result<(Vec<Variant>, Vec<Skipped>)> {
     let chips = super::chip::ChipData::builtin()?;
+    let macros = crate::pulp::macros::MacroData::builtin()?;
     let mut run = Vec::new();
     let mut skipped = Vec::new();
     for v in all {
@@ -112,6 +122,11 @@ fn orfs_variants(all: Vec<Variant>, kit: Kit) -> Result<(Vec<Variant>, Vec<Skipp
             Some(format!(
                 "its design is made of source copies of its base {}, which the ORFS job does not read",
                 v.base.as_deref().unwrap_or_default()
+            ))
+        } else if macros.has_views(&v.id) {
+            Some(format!(
+                "{} has memory macros: the ORFS job has no views or macro placement for them",
+                v.id
             ))
         } else {
             None
@@ -127,10 +142,22 @@ fn orfs_variants(all: Vec<Variant>, kit: Kit) -> Result<(Vec<Variant>, Vec<Skipp
     Ok((run, skipped))
 }
 
-/// The job of ORFS for variant `v`: its RTL and the constraint file `sdc`, stopped at the stage
-/// `4_1_cts`.
-fn job_of(env: &OrfsEnv, v: &Variant, sdc: &Path) -> Result<FullJob> {
-    job_for(
+/// The last of our stages a run of variant `id` ends with (`--to`; the stage `cts` by default).
+fn to_of(o: &Options, id: &str) -> Result<&'static str> {
+    runner::our_stage(o.stage_of(id).unwrap_or("cts"))
+}
+
+/// The job of ORFS for variant `v`: its RTL (or our netlist in the input folder `input` for a run
+/// from `placement`) and the constraint file `sdc`, from our stage `--from` to `--to`; its
+/// results go to the run folder `work`.
+fn job_of(
+    env: &OrfsEnv,
+    v: &Variant,
+    sdc: &Path,
+    input: Option<&Path>,
+    work: &Path,
+) -> Result<FullJob> {
+    let mut job = job_for(
         env.root,
         env.pkg,
         env.o.kit,
@@ -141,12 +168,21 @@ fn job_of(env: &OrfsEnv, v: &Variant, sdc: &Path) -> Result<FullJob> {
             .map_or(STAGE_CAP_GIB, |m| m.div_ceil(1024)),
         v,
         sdc,
-        CTS_STAGE,
-    )
+        (env.from, to_of(env.o, &v.id)?),
+    )?;
+    if env.from == "placement" {
+        let input = input.context("--from placement needs the folder of --from-dir")?;
+        job.source = Start::Netlist(input.join(super::KEPT_NETLIST));
+    }
+    job.no_repair = env.o.orfs_no_repair;
+    // A recorded row says what ran: the time of a restored stage is that of the run that stored it.
+    job.cache = (!env.o.record).then(|| env.root.join(CACHE_DIR));
+    job.out = work.join("orfs");
+    Ok(job)
 }
 
-/// The stage of ORFS that writes the synthesised netlist.
-const SYNTH_STAGE: &str = "1_synth";
+/// The folder of the stage cache, below the repository.
+const CACHE_DIR: &str = "out/orfs-cache";
 
 /// The job of ORFS for variant `v` on sky130, stopped after its synthesis stage
 /// (`bench synth-compare --reference orfs`). The inputs are those of the corpus run.
@@ -167,7 +203,7 @@ pub(crate) fn synth_job(
         STAGE_CAP_GIB,
         v,
         sdc,
-        SYNTH_STAGE,
+        ("synth", "synth"),
     )
 }
 
@@ -180,6 +216,11 @@ pub(crate) fn rtl_files(root: &Path, pkg: &Path, v: &Variant) -> Result<Vec<Path
     Ok(files)
 }
 
+/// The utilisation of the floorplan of `v`: the table of the corpus, as our flow reads it.
+fn utilisation_of(v: &Variant) -> Result<f64> {
+    Ok(crate::pulp::utilisation::Utilisations::builtin()?.of(&v.id, super::FLOORPLAN_UTILISATION))
+}
+
 #[allow(clippy::too_many_arguments, reason = "the inputs of one job of ORFS")]
 fn job_for(
     root: &Path,
@@ -190,7 +231,7 @@ fn job_for(
     mem_cap_gib: u64,
     v: &Variant,
     sdc: &Path,
-    stop_after: &'static str,
+    (from, to): (&'static str, &'static str),
 ) -> Result<FullJob> {
     kit.require_orfs_flow()?;
     let rv = rtl_bench::variant_of(root, &v.id)?;
@@ -205,21 +246,25 @@ fn job_for(
         // The top of the package: the wrapper top of a source copy (`pnr_top`) exists in the copy
         // only, and the job reads the sources of the package.
         top: rv.top.clone(),
-        rtl: RtlSources {
+        source: Start::Rtl(RtlSources {
             files: list.sources.clone(),
+            headers: crate::pulp::filelist::headers(&list)?,
             include_dirs: list.include_dirs.clone(),
             defines: list.defines.clone(),
             slang_args,
-        },
+        }),
         sdc: sdc.to_path_buf(),
-        utilisation: super::FLOORPLAN_UTILISATION,
+        utilisation: utilisation_of(v)?,
         aspect_ratio: super::FLOORPLAN_ASPECT_RATIO,
         core_margin_um: super::FLOORPLAN_CORE_MARGIN_UM,
         threads,
         out: PathBuf::new(),
         timeout_s,
         mem_cap_gib,
-        stop_after: Some(stop_after),
+        from,
+        to,
+        no_repair: false,
+        cache: None,
     })
 }
 
@@ -251,6 +296,116 @@ fn kept_sdc_text(
     )
 }
 
+/// The DEF of the stage `4_1_cts` of `run` in the run folder `work`, and, when the sweep has a
+/// judge and a period, the point the judge finds in it.
+fn judge_stage(
+    env: &OrfsEnv,
+    work: &Path,
+    sdc: &Path,
+    period: Option<&Period>,
+    run: &FullRun,
+) -> Result<Option<serde_json::Value>> {
+    let def = stage_def_path(work);
+    let _ = std::fs::remove_file(&def);
+    run.run
+        .export(&run.openroad, &run.results.join(CTS_ODB), &def, "stage_cts")?;
+    let point = match (env.ctx, period) {
+        (Some(ctx), Some(p)) => {
+            let mut o = front_run::judge_value(ctx, env.areas, work, &def, sdc, p.ps, None)?;
+            // What its own logs say, beside what the judge found in the DEF.
+            // A log that cannot be read leaves the two figures out; it never counts as zero.
+            if let Ok(log) = std::fs::read_to_string(run.orfs_logs.join("4_1_cts.log")) {
+                o["hold_buffers_logged"] =
+                    serde_json::json!(runner::sum_counts(&log, "Inserted", "hold buffers"));
+                o["clock_buffers_logged"] =
+                    serde_json::json!(runner::sum_counts(&log, "Created", "clock buffers"));
+            }
+            Some(o)
+        }
+        _ => None,
+    };
+    Ok(point)
+}
+
+/// Refuses `--no-repair` for a run that does not end at the placement: the placement without
+/// repair is a variant of the detailed placement, and the rows of a later stage would not say
+/// which placement they continue.
+fn check_no_repair(from: &str, to: &str, id: &str) -> Result<()> {
+    if from == "cts" || from == "routing" || to != "placement" {
+        bail!(
+            "{id}: --no-repair leaves the detailed placement and runs the stage placement: use --to placement and no --from cts or routing"
+        );
+    }
+    Ok(())
+}
+
+/// Refuses a floorplan record that is not the one the job of ORFS builds: the utilisation of the
+/// variant. Our flow writes the record (`floorplan.json`); the folder of a run of ORFS has none.
+fn check_floorplan(input: &Path, v: &Variant, from: &str) -> Result<()> {
+    let file = input.join(super::KEPT_FLOORPLAN);
+    let text = match std::fs::read_to_string(&file) {
+        Ok(t) => t,
+        Err(_) if from != "placement" => return Ok(()),
+        Err(e) => bail!("--from placement reads {}: {e}", file.display()),
+    };
+    let fp: super::FloorplanRecord =
+        serde_json::from_str(&text).with_context(|| format!("cannot read {}", file.display()))?;
+    let want = utilisation_of(v)?;
+    if (fp.utilisation - want).abs() > 1e-9 {
+        bail!(
+            "{} was run at utilisation {}, the ORFS job of {} takes {want}: the placements would not compare",
+            input.display(),
+            fp.utilisation,
+            v.id
+        );
+    }
+    Ok(())
+}
+
+/// Takes the files of the earlier run folder `input` (read only) that `--from` starts from: the
+/// constraint file into `sdc` of the run folder `work`, and for `cts` and `routing` the
+/// databases of `<input>/orfs/results` into `<work>/orfs/results`.
+fn take_input(input: &Path, work: &Path, sdc: &Path, v: &Variant, from: &str) -> Result<()> {
+    let kept = input.join(super::KEPT_SDC);
+    if !kept.is_file() {
+        bail!(
+            "--from {from} needs the files of an earlier run in {}: {} is missing",
+            input.display(),
+            kept.display()
+        );
+    }
+    check_floorplan(input, v, from)?;
+    std::fs::copy(&kept, sdc).with_context(|| format!("cannot copy {}", kept.display()))?;
+    if from == "cts" || from == "routing" {
+        let (from_results, to) = (input.join("orfs/results"), work.join("orfs"));
+        if !from_results.is_dir() {
+            bail!(
+                "--from {from} needs the databases of an earlier run: {} is missing",
+                from_results.display()
+            );
+        }
+        let _ = std::fs::remove_dir_all(&to);
+        copy_tree(&from_results, &to.join("results"))?;
+    }
+    Ok(())
+}
+
+/// Copies the folder `from` to `to`, with its files and folders.
+fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let target = to.join(e.file_name());
+        if e.file_type()?.is_dir() {
+            copy_tree(&e.path(), &target)?;
+        } else {
+            std::fs::copy(e.path(), &target)
+                .with_context(|| format!("cannot copy {}", e.path().display()))?;
+        }
+    }
+    Ok(())
+}
+
 /// One run of ORFS for `v` at `period` (none: the period of the constraint file of the
 /// package), judged when the sweep has a judge. The row says why when a stage fails.
 fn run_one(env: &OrfsEnv, v: &Variant, period: Option<&Period>, tag: Option<&str>) -> Row {
@@ -268,66 +423,53 @@ fn run_one(env: &OrfsEnv, v: &Variant, period: Option<&Period>, tag: Option<&str
         .into_owned();
     let res = (|| -> Result<(Option<FullRun>, Option<serde_json::Value>)> {
         std::fs::create_dir_all(&work)?;
-        let text = kept_sdc_text(
-            env.root,
-            env.pkg,
-            v,
-            env.o.kit,
-            env.buffering,
-            period,
-            env.o.front.measures(),
-        )?;
         let sdc = work.join(super::KEPT_SDC);
-        std::fs::write(&sdc, &text)?;
-        let mut job = job_of(env, v, &sdc)?;
-        let key = crate::ref_pnr::orfs_key(env.orfs, &job.config_text(env.root)?, &text);
-        job.out = std::path::absolute(
-            env.root
-                .join("out/orfs")
-                .join(&v.id)
-                .join(env.o.kit.id())
-                .join(&key),
-        )?;
+        if env.from == "synth" {
+            let text = kept_sdc_text(
+                env.root,
+                env.pkg,
+                v,
+                env.o.kit,
+                env.buffering,
+                period,
+                env.o.front.measures(),
+            )?;
+            std::fs::write(&sdc, &text)?;
+        }
+        let input = if env.from == "synth" {
+            None
+        } else {
+            let from_dir = env.o.from_dir.as_deref().with_context(|| {
+                format!("--from {} needs the run folder of --from-dir", env.from)
+            })?;
+            let input = run_folder(from_dir, &v.id, tag);
+            take_input(&input, &work, &sdc, v, env.from)?;
+            Some(input)
+        };
+        let job = job_of(env, v, &sdc, input.as_deref(), &work)?;
         std::fs::create_dir_all(&job.out)?;
-        // The constraint text of the key is the one ORFS reads.
-        let kept_sdc = job.out.join("flow.sdc");
-        std::fs::write(&kept_sdc, &text)?;
-        job.sdc = kept_sdc;
-        let run = job.run(env.root, false)?;
+        let run = job.run(env.root)?;
         if run.failed.is_some() {
             return Ok((Some(run), None));
         }
-        let def = stage_def_path(&work);
-        let _ = std::fs::remove_file(&def);
-        run.run
-            .export(&run.openroad, &run.results.join(CTS_ODB), &def, "stage_cts")?;
-        let point = match (env.ctx, period) {
-            (Some(ctx), Some(p)) => {
-                let mut o = front_run::judge_value(ctx, env.areas, &work, &def, &sdc, p.ps, None)?;
-                // What its own logs say, beside what the judge found in the DEF.
-                // A log that cannot be read leaves the two figures out; it never counts as zero.
-                if let Ok(log) = std::fs::read_to_string(run.orfs_logs.join("4_1_cts.log")) {
-                    o["hold_buffers_logged"] = serde_json::json!(crate::ref_pnr::sum_counts(
-                        &log,
-                        "Inserted",
-                        "hold buffers"
-                    ));
-                    o["clock_buffers_logged"] = serde_json::json!(crate::ref_pnr::sum_counts(
-                        &log,
-                        "Created",
-                        "clock buffers"
-                    ));
-                }
-                Some(o)
-            }
-            _ => None,
-        };
+        if !run.stages.iter().any(|s| s.name == CTS_STAGE) {
+            return Ok((Some(run), None));
+        }
+        let point = judge_stage(env, &work, &sdc, period, &run)?;
         Ok((Some(run), point))
     })();
     match res {
         Ok((run, point)) => {
             if let Some(run) = &run {
                 let steps: Vec<StepRow> = run.stages.iter().map(step_row).collect();
+                let restored = run.stages.iter().filter(|s| s.cached).count();
+                if restored > 0 {
+                    println!(
+                        "{}: {restored} of {} stages restored from the cache",
+                        v.id,
+                        run.stages.len()
+                    );
+                }
                 row.runs = vec![ThreadRun {
                     threads: env.o.threads,
                     wall_s: super::round1(steps.iter().map(|s| s.wall_s).sum()),
@@ -450,9 +592,13 @@ pub(super) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     for s in &skipped {
         println!("skip {}: {}", s.design_id, s.reason);
     }
-    let orfs = std::env::var_os("SC_ORFS")
-        .map(PathBuf::from)
-        .context("SC_ORFS is not set (run inside `nix develop .#ref`)")?;
+    let from = runner::our_stage(o.from.as_deref().unwrap_or("synth"))?;
+    for v in &variants {
+        runner::select(from, to_of(o, &v.id)?)?;
+        if o.orfs_no_repair {
+            check_no_repair(from, to_of(o, &v.id)?, &v.id)?;
+        }
+    }
     crate::reference::binary("Yosys", "SC_YOSYS", "bin/yosys")?;
     let (commit, dirty) = source_state(|args| git(root, args));
     let sc = crate::ref_designs::sc_binary(root)?;
@@ -472,10 +618,10 @@ pub(super) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         o,
         pkg: &pkg,
         logs: &logs,
-        orfs: &orfs,
         buffering: &kit.buffering,
         areas: &areas,
         ctx: Some(&ctx),
+        from,
     };
     let items = front_run::items(&variants, o)?;
     let partial = logs.join("rows.jsonl");
@@ -510,7 +656,7 @@ pub(super) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         siliconcraft_commit: commit.clone(),
         siliconcraft_dirty: dirty,
         flake_lock_sha256: sha256_hex(&std::fs::read(root.join("flake.lock")).unwrap_or_default()),
-        tool_version: format!("ORFS {}", crate::ref_pnr::orfs_version(root)),
+        tool_version: format!("ORFS {}", runner::orfs_rev(root)),
         library: kit.library.clone(),
         dont_use: kit.dont_use.clone(),
         cpu_limit_s: o.cpu_limit_s,
@@ -557,7 +703,7 @@ mod tests {
             STAGE_CAP_GIB,
             &v,
             &sdc,
-            SYNTH_STAGE,
+            ("synth", "synth"),
         )
         .map(|_| ())
         .unwrap_err()
@@ -618,8 +764,7 @@ mod tests {
         assert_eq!(all.len(), 4);
         let (run, skipped) = orfs_variants(all, Kit::SKY130).unwrap();
         let run: Vec<&str> = run.iter().map(|v| v.id.as_str()).collect();
-        // `cva6.default` keeps the top of its manifest with the sources of the package.
-        assert_eq!(run, ["cva6.default", "ibex.minimal"]);
+        assert_eq!(run, ["ibex.minimal"]);
         let why = |id: &str| {
             skipped
                 .iter()
@@ -632,18 +777,32 @@ mod tests {
             "a chip floorplan has no ORFS flow"
         );
         assert!(why("cva6.narrow").contains("source copies of its base cva6.default"));
+        // A variant with memory macros is refused by name, not left to fail inside ORFS.
+        assert!(
+            why("cva6.default").contains("cva6.default has memory macros"),
+            "{}",
+            why("cva6.default")
+        );
+        let e = crate::pulp::select::refuse_named(&["cva6.default".to_owned()], &skipped)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("cva6.default") && e.contains("memory macros"),
+            "{e}"
+        );
     }
 
-    fn job(kit: crate::pulp::kit::Kit, stop: Option<&'static str>) -> FullJob {
+    fn job(kit: crate::pulp::kit::Kit) -> FullJob {
         FullJob {
             kit,
             top: "ibex_top".into(),
-            rtl: RtlSources {
+            source: Start::Rtl(RtlSources {
                 files: vec![],
+                headers: vec![],
                 include_dirs: vec![],
                 defines: vec![],
                 slang_args: vec![],
-            },
+            }),
             sdc: PathBuf::from("/x/flow.sdc"),
             utilisation: 0.5,
             aspect_ratio: 1.0,
@@ -652,21 +811,259 @@ mod tests {
             out: PathBuf::from("/o"),
             timeout_s: 1,
             mem_cap_gib: 1,
-            stop_after: stop,
+            from: "synth",
+            to: "cts",
+            no_repair: false,
+            cache: None,
+        }
+    }
+
+    /// The key of the first stage holds the headers the sources include, not only the sources.
+    #[test]
+    fn a_header_change_changes_the_key_of_the_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, hdr) = (tmp.path().join("a.sv"), tmp.path().join("h.svh"));
+        std::fs::write(&src, "module a; endmodule").unwrap();
+        std::fs::write(&hdr, "`define W 3").unwrap();
+        let mut j = job(Kit::SKY130);
+        j.source = Start::Rtl(RtlSources {
+            files: vec![src],
+            headers: vec![hdr.clone()],
+            include_dirs: vec![],
+            defines: vec![],
+            slang_args: vec![],
+        });
+        let stages = j.stages().unwrap();
+        let before = j.base_key(&stages).unwrap();
+        assert_eq!(before, j.base_key(&stages).unwrap());
+        std::fs::write(&hdr, "`define W 4").unwrap();
+        assert_ne!(before, j.base_key(&stages).unwrap());
+    }
+
+    #[test]
+    fn the_floorplan_of_the_input_run_must_have_the_utilisation_of_the_orfs_job() {
+        // The table of the corpus, as our flow reads it: not the constant of the harness.
+        let v = |id: &str| super::super::front_run::tests::variant(id, 1000, None);
+        assert!((utilisation_of(&v("cvfpu.full")).unwrap() - 0.35).abs() < 1e-12);
+        assert!((utilisation_of(&v("ibex.minimal")).unwrap() - 0.5).abs() < 1e-12);
+        let dir = tempfile::tempdir().unwrap();
+        let record = |utilisation: f64| {
+            let mut fp = crate::pulp::pnr::FloorplanRecord::new(
+                "site",
+                0.6,
+                &crate::pulp::kit::IoLayers::default(),
+                &[],
+                &[],
+            );
+            fp.utilisation = utilisation;
+            std::fs::write(
+                dir.path().join(crate::pulp::pnr::KEPT_FLOORPLAN),
+                serde_json::to_string(&fp).unwrap(),
+            )
+            .unwrap();
+        };
+        record(0.5);
+        check_floorplan(dir.path(), &v("ibex.minimal"), "placement").unwrap();
+        let e = check_floorplan(dir.path(), &v("cvfpu.full"), "placement")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("utilisation 0.5") && e.contains("takes 0.35"),
+            "{e}"
+        );
+        // A placement run needs the record; a run of ORFS (continued) has none.
+        let empty = tempfile::tempdir().unwrap();
+        let e = check_floorplan(empty.path(), &v("ibex.minimal"), "placement")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("floorplan.json"), "{e}");
+        check_floorplan(empty.path(), &v("ibex.minimal"), "cts").unwrap();
+    }
+
+    #[test]
+    fn no_repair_needs_a_run_that_ends_at_the_placement() {
+        check_no_repair("synth", "placement", "a.x").unwrap();
+        check_no_repair("placement", "placement", "a.x").unwrap();
+        for (from, to) in [
+            ("synth", "cts"),
+            ("placement", "routing"),
+            ("cts", "placement"),
+        ] {
+            let e = check_no_repair(from, to, "a.x").unwrap_err().to_string();
+            assert!(
+                e.contains("a.x") && e.contains("--to placement"),
+                "{from} {to}: {e}"
+            );
+        }
+    }
+
+    /// A recorded row says what ran, so a recorded run restores nothing from the cache.
+    #[test]
+    fn a_recorded_run_does_not_use_the_stage_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = crate::pulp::testpkg::write(tmp.path());
+        let v = super::super::front_run::tests::variant("serial_link.default", 1000, None);
+        let (ctx_kit, areas) = (
+            BufferingKit {
+                buffers: vec![],
+                site: String::new(),
+                io_layers: crate::pulp::kit::IoLayers::default(),
+                wire: None,
+                tap: None,
+                reference: None,
+                tie_cells: std::collections::BTreeMap::new(),
+                place_density: 0.6,
+            },
+            crate::synth_area::LibCells::default(),
+        );
+        let mut o = super::super::front_run::tests::options(crate::pulp::pnr::FrontMode::Off);
+        let logs = tmp.path().join("logs");
+        let sdc = tmp.path().join("flow.sdc");
+        let cache = |o: &Options| {
+            let env = OrfsEnv {
+                root: tmp.path(),
+                o,
+                pkg: &pkg,
+                logs: &logs,
+                buffering: &ctx_kit,
+                areas: &areas,
+                ctx: None,
+                from: "synth",
+            };
+            job_of(&env, &v, &sdc, None, tmp.path())
+                .map(|j| j.cache)
+                .map_err(|e| e.to_string())
+        };
+        // The job needs the tools of `nix develop .#ref` only when it runs, not to be built.
+        o.record = false;
+        assert_eq!(
+            cache(&o),
+            Ok(Some(tmp.path().join(CACHE_DIR))),
+            "a measurement uses the cache"
+        );
+        o.record = true;
+        assert_eq!(cache(&o), Ok(None));
+    }
+
+    fn names(from: &str, to: &str) -> Vec<&'static str> {
+        runner::select(from, to)
+            .unwrap()
+            .iter()
+            .map(|s| s.name)
+            .collect()
+    }
+
+    /// Each of our stages selects the ORFS stages of its prefix; a run from `placement` starts
+    /// with the import of our netlist by `1_synth`, one from `cts` or `routing` does not.
+    #[test]
+    fn our_stage_names_select_the_orfs_stages() {
+        let n = names("synth", "cts");
+        assert_eq!(n.first().copied(), Some("1_yosys"));
+        assert_eq!(n.last().copied(), Some("4_1_cts"));
+        assert_eq!(n.len(), 12);
+        assert_eq!(names("synth", "synth"), ["1_yosys", "1_synth"]);
+        let r = names("synth", "routing");
+        assert_eq!(
+            r[12..],
+            ["5_1_grt", "5_2_route", "5_3_fillcell", "6_finish"]
+        );
+        assert_eq!(names("placement", "placement"), names("synth", "placement"));
+        assert_eq!(names("cts", "cts"), ["4_1_cts"]);
+        assert_eq!(names("routing", "routing"), r[12..]);
+    }
+
+    /// The key of a stage is the key of the stage before it plus its own settings: a setting of
+    /// the placement changes the keys from `3_*` on and not those of `1_yosys`, `1_synth` and `2_*`, the
+    /// constraint text (the period) leaves the key of `1_synth`, and a second run with the same
+    /// inputs has the same keys.
+    #[test]
+    fn the_key_of_a_stage_chains_the_key_of_the_stage_before() {
+        let stages = runner::select("synth", "routing").unwrap();
+        let entries = |gpl: &str, util: &str| {
+            vec![
+                ("DESIGN_NAME", "ibex_top".to_owned(), ""),
+                ("CORE_UTILIZATION", util.to_owned(), ""),
+                ("GPL_KEEP_OVERFLOW", gpl.to_owned(), ""),
+                ("WORK_HOME", "/somewhere".to_owned(), ""),
+            ]
+        };
+        let keys = |e: &[(&'static str, String, &'static str)], sdc: &str| {
+            runner::stage_keys(Path::new("/orfs"), e, sdc, "base", &stages)
+        };
+        let k = keys(&entries("0", "50"), "period 10");
+        assert_eq!(k, keys(&entries("0", "50"), "period 10"));
+        assert_eq!(k.len(), stages.len());
+        let distinct: std::collections::BTreeSet<_> = k.iter().collect();
+        assert_eq!(distinct.len(), k.len());
+        let first_of = |prefix: &str| {
+            stages
+                .iter()
+                .position(|s| s.name.starts_with(prefix))
+                .unwrap()
+        };
+        // A setting of stage 3 changes the keys of stage 3 and later only.
+        let changed = keys(&entries("1", "50"), "period 10");
+        let at = first_of("3_");
+        assert_eq!(k[..at], changed[..at]);
+        assert!(k[at..].iter().zip(&changed[at..]).all(|(a, b)| a != b));
+        // A setting of the floorplan changes everything from `2_1_floorplan` on.
+        let changed = keys(&entries("0", "60"), "period 10");
+        assert_eq!(k[..2], changed[..2]);
+        assert!(k[2..].iter().zip(&changed[2..]).all(|(a, b)| a != b));
+        // The period leaves the key of synthesis alone.
+        let changed = keys(&entries("0", "50"), "period 20");
+        assert_eq!(k[..2], changed[..2]);
+        assert!(k[2..].iter().zip(&changed[2..]).all(|(a, b)| a != b));
+        // What the run starts from is in every key.
+        let other = runner::stage_keys(
+            Path::new("/orfs"),
+            &entries("0", "50"),
+            "period 10",
+            "b2",
+            &stages,
+        );
+        assert!(k.iter().zip(&other).all(|(a, b)| a != b));
+    }
+
+    /// The tools and the platform are in the key of every stage, so a run that starts past
+    /// synthesis, whose chain starts from a database, still changes every key with the tool.
+    #[test]
+    fn the_tools_are_in_the_key_of_every_stage_of_a_run_that_starts_late() {
+        for (from, to) in [
+            ("cts", "routing"),
+            ("routing", "routing"),
+            ("synth", "routing"),
+        ] {
+            let stages = runner::select(from, to).unwrap();
+            let keys = |exe: &str, platform: &str| {
+                let e = vec![
+                    ("OPENROAD_EXE", exe.to_owned(), ""),
+                    ("PLATFORM", platform.to_owned(), ""),
+                    ("NUM_CORES", "8".to_owned(), ""),
+                ];
+                runner::stage_keys(Path::new("/orfs"), &e, "period 10", "db", &stages)
+            };
+            let k = keys("/nix/store/a-openroad/bin/openroad", "sky130hd");
+            let tool = keys("/nix/store/b-openroad/bin/openroad", "sky130hd");
+            let platform = keys("/nix/store/a-openroad/bin/openroad", "asap7");
+            for (i, s) in stages.iter().enumerate() {
+                assert_ne!(k[i], tool[i], "{from}..{to}: {} keeps the old tool", s.name);
+                assert_ne!(k[i], platform[i], "{from}..{to}: {}", s.name);
+            }
         }
     }
 
     #[test]
-    fn stop_after_cts_ends_the_stage_list_at_4_1_cts() {
-        let j = job(crate::pulp::kit::Kit::SKY130, Some(CTS_STAGE));
-        let names: Vec<&str> = j.stages().iter().map(|s| s.name).collect();
-        assert_eq!(names.last().copied(), Some("4_1_cts"));
-        assert!(names.contains(&"3_5_place_dp"));
-        assert!(!names.contains(&"5_1_grt"));
-        assert_eq!(names.len(), 11);
-        // Without a stop every stage runs.
-        let all = job(crate::pulp::kit::Kit::SKY130, None);
-        assert_eq!(all.stages().last().map(|s| s.name), Some("6_finish"));
+    fn a_stage_without_an_orfs_counterpart_is_refused_by_name_and_so_is_a_backward_range() {
+        let e = runner::select("elaborate", "cts").unwrap_err().to_string();
+        assert!(
+            e.contains("`elaborate`") && e.contains("no counterpart"),
+            "{e}"
+        );
+        let e = runner::our_stage("elaborate").unwrap_err().to_string();
+        assert!(e.contains("synth, placement, cts, routing"), "{e}");
+        let e = runner::select("routing", "cts").unwrap_err().to_string();
+        assert!(e.contains("--from routing is after --to cts"), "{e}");
     }
 
     #[test]
@@ -713,7 +1110,7 @@ mod tests {
             (crate::pulp::kit::Kit::SKY130, "sky130hd"),
             (crate::pulp::kit::Kit::ASAP7, "asap7"),
         ] {
-            let j = job(kit, Some(CTS_STAGE));
+            let j = job(kit);
             assert_eq!(
                 j.results_dir().unwrap().join(CTS_ODB),
                 PathBuf::from(format!("/o/results/{platform}/ibex_top/base/4_1_cts.odb"))

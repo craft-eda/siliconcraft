@@ -42,7 +42,7 @@
 //! kept run's copy is made: `<variant folder>/netlist.v` (`KEPT_NETLIST`, the Verilog the
 //! placement steps read) beside
 //! `<variant folder>/flow.sdc` (`KEPT_SDC`, the SDC the flow read), where the variant folder
-//! is `out/corpus/<sweep>/<variant>/`. `bench ref-pnr --variant` reads both.
+//! is `out/corpus/<sweep>/<variant>/`. `bench corpus pnr --flow orfs --from placement --from-dir <that folder>` reads both.
 //!
 //! `xtask-stack/src/pulp/synth.rs` runs the same synthesis steps and owns the shared
 //! `knob_sets` conversion; the synthesis step list, the knob derivation (`set_args_with`),
@@ -63,7 +63,7 @@ use serde::{Deserialize, Serialize};
 
 mod chip;
 mod front_run;
-mod orfs;
+pub(crate) mod orfs;
 mod rows;
 mod schedule;
 mod snapshot;
@@ -1355,7 +1355,7 @@ pub(crate) fn all_step_commands() -> Vec<(&'static str, &'static str)> {
 }
 
 /// The file of the post-synthesis Verilog in the variant's run folder, kept from the kept run
-/// for other commands (`bench ref-pnr --variant`): the netlist the placement steps read.
+/// for other commands (`--flow orfs --from placement --from-dir`): the netlist the placement steps read.
 pub(crate) const KEPT_NETLIST: &str = "netlist.v";
 /// The netlist `trees_verilog` wrote after the trees and the coarse design-rule pass (the
 /// order `placed` only), kept beside the netlist of synthesis.
@@ -1365,7 +1365,7 @@ pub(crate) const KEPT_TREES_NETLIST: &str = "trees.v";
 /// kit that lacks their cell).
 pub(crate) const KEPT_SDC: &str = "flow.sdc";
 /// The placed design the flow wrote (`io.write_def` after `place.check`), kept beside the netlist:
-/// the placement `bench ref-pnr --variant` measures with its own wirelength code.
+/// the placement that the ORFS flow is compared with.
 pub(crate) const KEPT_DEF: &str = "placed.def";
 /// The route guides the flow wrote (`io.write_guides`), kept beside the netlist.
 pub(crate) const KEPT_GUIDES: &str = "design.guide";
@@ -1572,6 +1572,15 @@ pub(crate) struct Options {
     /// the run ends with the last step of the stage and the row says so. A variant without an
     /// entry runs the whole flow.
     pub to: BTreeMap<String, String>,
+    /// The first of our stages of a run of ORFS (`--from`): `synth` (the default), `placement`
+    /// (our netlist and constraint file of the run folder `--from-dir`), `cts` or `routing` (the
+    /// databases of that folder).
+    pub from: Option<String>,
+    /// The run folder of an earlier run to start from (`--from-dir`, read only): `--from` reads
+    /// the files of `<dir>/<variant>/` there and writes its own to `--run-dir`.
+    pub from_dir: Option<PathBuf>,
+    /// The ORFS flow also leaves the detailed placement without repair (`--no-repair`).
+    pub orfs_no_repair: bool,
     /// A shell command that runs after each row is written to `rows.jsonl` of the run folder
     /// (`--after-row`): it takes the rows out of the machine. Its failure is a note.
     pub after_row: Option<String>,
@@ -2434,8 +2443,7 @@ impl Sweep {
     }
 }
 
-/// The floorplan settings of a run, written as `floorplan.json` in the variant folder. `bench ref-pnr
-/// --variant` reads them, so the reference floorplan has the same shape by construction.
+/// The floorplan settings of a run, written as `floorplan.json` in the variant folder. The flow of ORFS takes the same utilisation (the table of the corpus), aspect ratio and core margin (`FLOORPLAN_*`); a run of it from this folder (`--from-dir`) checks them against this record.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct FloorplanRecord {
@@ -3201,7 +3209,9 @@ fn arm_files_dir(env: &Env, id: &str) -> Option<PathBuf> {
 ///
 /// # Errors
 /// `--freeze-search` with `--search-from`, either without `--front-at`, with `--record`, with the
-/// flow of ORFS or with `--stop-after`.
+/// flow of ORFS or with `--stop-after`; `--from`, `--from-dir` and `--no-repair` with our flow;
+/// `--from` past `synth` without `--from-dir`, `--from-dir` without it; `--record` with `--from`
+/// or `--no-repair`.
 pub(crate) fn check_arm(o: &Options) -> Result<()> {
     let a = &o.arm;
     if (a.freeze.is_some() || a.from.is_some()) && o.front != FrontMode::FrontAt {
@@ -3221,6 +3231,21 @@ pub(crate) fn check_arm(o: &Options) -> Result<()> {
     }
     if (a.sc.is_some() || o.logs.is_some()) && o.flow != Flow::Ours {
         bail!("--sc and --run-dir are options of our flow: the flow of ORFS has no such option");
+    }
+    if (o.from.is_some() || o.from_dir.is_some() || o.orfs_no_repair) && o.flow != Flow::Orfs {
+        bail!("--from, --from-dir and --no-repair are options of the flow of ORFS (--flow orfs)");
+    }
+    let continued = o.from.as_deref().is_some_and(|f| f != "synth");
+    if continued && o.from_dir.is_none() {
+        bail!("--from continues the files of an earlier run: it needs --from-dir");
+    }
+    if o.from_dir.is_some() && !continued {
+        bail!("--from-dir needs --from placement, cts or routing");
+    }
+    if (o.from.is_some() || o.orfs_no_repair) && o.record {
+        bail!(
+            "--from and --no-repair are measurements of one part of the flow: --record is refused"
+        );
     }
     Ok(())
 }
@@ -5763,6 +5788,47 @@ mod tests {
     }
 
     #[test]
+    fn from_reads_a_folder_of_its_own_and_only_the_flow_of_orfs_takes_it() {
+        let msg = |o: &Options| check_arm(o).unwrap_err().to_string();
+        let mut o = options_for_arm();
+        // Our flow takes none of the three.
+        o.from = Some("placement".into());
+        assert!(
+            msg(&o).contains("options of the flow of ORFS"),
+            "{}",
+            msg(&o)
+        );
+        o.from = None;
+        o.orfs_no_repair = true;
+        assert!(msg(&o).contains("options of the flow of ORFS"));
+        o.orfs_no_repair = false;
+        o.from_dir = Some("d".into());
+        assert!(msg(&o).contains("options of the flow of ORFS"));
+        // ORFS: the run folder is its own, the input folder is `--from-dir`.
+        o.flow = Flow::Orfs;
+        o.from = Some("placement".into());
+        check_arm(&o).unwrap();
+        o.from_dir = None;
+        assert!(msg(&o).contains("needs --from-dir"), "{}", msg(&o));
+        o.from = Some("synth".into());
+        check_arm(&o).unwrap();
+        o.from = None;
+        o.from_dir = Some("d".into());
+        assert!(msg(&o).contains("--from-dir needs --from"), "{}", msg(&o));
+        o.from = Some("cts".into());
+        o.logs = Some("l".into());
+        assert!(msg(&o).contains("--run-dir"));
+        o.logs = None;
+        // A recorded row would say what the whole flow ran.
+        o.record = true;
+        assert!(msg(&o).contains("--record is refused"));
+        o.from = None;
+        o.from_dir = None;
+        o.orfs_no_repair = true;
+        assert!(msg(&o).contains("--record is refused"));
+    }
+
+    #[test]
     fn a_freeze_folder_without_a_stamp_is_removed_and_one_with_a_stamp_stays() {
         let t = tempfile::tempdir().unwrap();
         let open = t.path().join("front-at-8000");
@@ -5916,6 +5982,9 @@ mod tests {
             compare: false,
             extra_sets: Vec::new(),
             stop_after: None,
+            from: None,
+            orfs_no_repair: false,
+            from_dir: None,
             to: BTreeMap::new(),
             after_row: None,
             snapshots: None,
@@ -7653,6 +7722,9 @@ mod tests {
             compare: false,
             extra_sets: Vec::new(),
             stop_after: None,
+            from: None,
+            orfs_no_repair: false,
+            from_dir: None,
             to: BTreeMap::new(),
             after_row: None,
             snapshots: None,
@@ -8989,6 +9061,9 @@ mod tests {
             compare: false,
             extra_sets: Vec::new(),
             stop_after: None,
+            from: None,
+            orfs_no_repair: false,
+            from_dir: None,
             to: BTreeMap::new(),
             after_row: None,
             snapshots: None,
@@ -9060,6 +9135,9 @@ mod tests {
             compare: false,
             extra_sets: Vec::new(),
             stop_after: None,
+            from: None,
+            orfs_no_repair: false,
+            from_dir: None,
             to: BTreeMap::new(),
             after_row: None,
             snapshots: None,
@@ -9367,6 +9445,9 @@ mod tests {
             compare: false,
             extra_sets: Vec::new(),
             stop_after: None,
+            from: None,
+            orfs_no_repair: false,
+            from_dir: None,
             to: BTreeMap::new(),
             after_row: None,
             snapshots: None,
@@ -9535,6 +9616,9 @@ mod tests {
             compare: false,
             extra_sets: Vec::new(),
             stop_after: None,
+            from: None,
+            orfs_no_repair: false,
+            from_dir: None,
             to: BTreeMap::new(),
             after_row: None,
             snapshots: None,
@@ -10442,6 +10526,9 @@ mod tests {
             compare: true,
             extra_sets: Vec::new(),
             stop_after: None,
+            from: None,
+            orfs_no_repair: false,
+            from_dir: None,
             to: BTreeMap::new(),
             after_row: None,
             snapshots: None,
@@ -10467,7 +10554,7 @@ mod tests {
         assert!(e.to_string().contains("--threads must be 2 or more"), "{e}");
     }
 
-    /// The flow text takes the floorplan from the record, which is what `ref-pnr` reads.
+    /// The flow text takes the floorplan from the record.
     #[test]
     fn the_floorplan_record_is_what_floorplan_init_gets() {
         let mut fp = FloorplanRecord::new(
@@ -10995,6 +11082,9 @@ mod tests {
             compare: false,
             extra_sets: Vec::new(),
             stop_after: None,
+            from: None,
+            orfs_no_repair: false,
+            from_dir: None,
             to: BTreeMap::new(),
             after_row: None,
             snapshots: None,
@@ -11204,6 +11294,9 @@ mod tests {
             compare: false,
             extra_sets: Vec::new(),
             stop_after: None,
+            from: None,
+            orfs_no_repair: false,
+            from_dir: None,
             to: BTreeMap::new(),
             after_row: None,
             snapshots: None,
@@ -11306,6 +11399,9 @@ mod tests {
             compare: false,
             extra_sets: Vec::new(),
             stop_after: None,
+            from: None,
+            orfs_no_repair: false,
+            from_dir: None,
             to: BTreeMap::new(),
             after_row: None,
             snapshots: None,

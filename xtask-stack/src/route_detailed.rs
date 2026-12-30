@@ -5,7 +5,7 @@
 //! `io.write_def`, `OpenROAD` with the platform setup of `fastroute.tcl`, `global_route` and
 //! `detailed_route` (only its first iteration, `-droute_end_iter 0`, unless `--reference-full`),
 //! back to back at `--threads`, under the measurement of
-//! `ref-pnr` (wall time, CPU time, peak memory). Then `drt::check_drc` reads each routed DEF, tile
+//! the ORFS runner (wall time, CPU time, peak memory). Then `drt::check_drc` reads each routed DEF, tile
 //! by tile (`drc_tiles`), because its report holds at most 10000 markers per type: a tile at the cap
 //! is cut into four, a marker counts in the tile of its lower-left corner. `--thread-counts` routes ours again at each
 //! count and compares the digests of the DEF. Per design `<name>/iterations.tsv` holds our

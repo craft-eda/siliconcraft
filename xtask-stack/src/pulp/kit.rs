@@ -85,9 +85,6 @@ pub(crate) struct KitFacts {
     /// `CORNER` of the platform, for the platforms that select one.
     #[serde(default)]
     pub platform_corner: Option<String>,
-    /// The power grid script of the platform for a design with macros, relative to its folder.
-    #[serde(default)]
-    pub platform_blocks_pdn: Option<String>,
     /// The name of the compiled library of an entry kit (`out/designs/<name>.sclib`).
     #[serde(default)]
     pub sclib: Option<String>,
@@ -112,7 +109,7 @@ pub(crate) struct KitFacts {
 }
 
 /// The keys of an entry that are [`KitFacts`] and not [`KitEntry`].
-const FACT_KEYS: [&str; 19] = [
+const FACT_KEYS: [&str; 18] = [
     "id",
     "technology",
     "library",
@@ -124,7 +121,6 @@ const FACT_KEYS: [&str; 19] = [
     "platform_tech_lef",
     "platform_cell_lef",
     "platform_corner",
-    "platform_blocks_pdn",
     "sclib",
     "site_um",
     "no_orfs_flow",
@@ -2118,24 +2114,6 @@ mod tests {
             e.contains("asap7-mvt") && e.contains("the reference flow reads one Vt class"),
             "{e}"
         );
-        // Both entry points of the reference placement refuse it before any other work.
-        let root = crate::workspace_root();
-        let o = crate::ref_pnr::Options {
-            design: None,
-            variant: Some("ibex.minimal".into()),
-            netlist: None,
-            sdc: None,
-            top: None,
-            kit: Kit::ASAP7_MVT,
-            run_dir: None,
-            utilisation: None,
-            timeout_s: None,
-            mem_cap_gib: None,
-            threads: None,
-            route: false,
-        };
-        let e = format!("{:#}", crate::ref_pnr::run(&root, &o).unwrap_err());
-        assert!(e.contains("has no flow of ORFS"), "{e}");
     }
 
     #[test]

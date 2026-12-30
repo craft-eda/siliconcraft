@@ -3,7 +3,7 @@ title: Comparison with the reference flow
 description: How our placement is compared with OpenROAD-flow-scripts, like for like, and why the reference is pinned where it is.
 ---
 
-Our placement is compared with the open reference flow, OpenROAD-flow-scripts (ORFS) with OpenROAD, on the same netlist. The reference runs ORFS itself, its stage scripts and platform settings unmodified, not our own script with OpenROAD commands. `cargo xtask bench ref-pnr` runs it; its inputs, stages and settings are on [Reference placement, method](/benchmarks/ref-pnr-method/).
+Our placement is compared with the open reference flow, OpenROAD-flow-scripts (ORFS) with OpenROAD, on the same netlist. The reference runs ORFS itself, its stage scripts and platform settings unmodified, not our own script with OpenROAD commands. `cargo xtask bench corpus pnr --flow orfs` runs it; its inputs, stages and settings are on [ORFS reference flow, method](/benchmarks/orfs-method/).
 
 ## Decision
 
@@ -57,7 +57,7 @@ With taps our ibex.minimal placement is 0.05 % away from ORFS without repair (44
 
 ## Evidence
 
-Half-perimeter wirelength in database units (1000 per um on both kits), one measure for all three placements, on the netlists and floorplans of `bench corpus pnr` (`--threads 4`) and `bench ref-pnr` (20 threads). This table puts each instance pin at the mean of the centres of its shapes (OpenROAD `getAvgXY`), which on serial_link.default sky130 without repair gives 0.12 % more than the centre of their bounding box that `bench place-eval` uses:
+Half-perimeter wirelength in database units (1000 per um on both kits), one measure for all three placements, on the netlists and floorplans of `bench corpus pnr` (`--threads 4`) and `bench corpus pnr --flow orfs --from placement --from-dir DIR --to placement --no-repair` (20 threads). This table puts each instance pin at the mean of the centres of its shapes (OpenROAD `getAvgXY`), which on serial_link.default sky130 without repair gives 0.12 % more than the centre of their bounding box that `bench place-eval` uses:
 
 | Variant, kit | Ours | ORFS without repair | ORFS with repair |
 | --- | --- | --- | --- |
@@ -95,7 +95,7 @@ The cause is where the free space is, not a rule. At target density 1.0 [@eplace
 
 ### Stage times of the reference flow
 
-Corpus variants in `nix develop .#synth`: `cargo xtask bench corpus pnr --variant ID --kit KIT --jobs 1 --threads 4`, then in `nix develop .#ref`: `cargo xtask bench ref-pnr --variant ID --kit KIT` (20 threads, the physical cores of the host; load average below 2.5 at the start of each run), measured on 2026-11-06 with the same tree. Wall time in seconds and peak resident set (`ru_maxrss`) in MiB per stage:
+Corpus variants in `nix develop .#synth`: `cargo xtask bench corpus pnr --variant ID --kit KIT --jobs 1 --threads 4`, then in `nix develop .#ref`: `cargo xtask bench corpus pnr --flow orfs --variant ID --kit KIT --from placement --from-dir RUN --to placement --no-repair` (`RUN` the run folder of the first command; 20 threads, the physical cores of the host; load average below 2.5 at the start of each run), measured on 2026-11-06 with the same tree. Wall time in seconds and peak resident set (`ru_maxrss`) in MiB per stage:
 
 | Stage | ibex.minimal sky130 | ibex.minimal ASAP7 | serial_link.default sky130 | serial_link.default ASAP7 |
 | --- | --- | --- | --- | --- |
@@ -115,7 +115,7 @@ CPU time of `3_3_place_gp`: 56.8 s, 59.6 s, 32.8 s and 38.1 s. Most of the time 
 
 ### Scoring the four placements
 
-serial_link.default on sky130, the four placements of the comparison: our flow (`bench corpus pnr`, `placed.def`), ORFS without and with `repair_design` (`bench ref-pnr`, `orfs-no-repair.def`, `orfs-repair.def`), and our placer (`place.global`, `place.legalize`, `place.detailed`) on the ORFS design of `3_2_place_iop` (its netlist, taps and pins). All four were made on 2026-11-06 with the same tree from the netlist and `flow.sdc` of one `bench corpus pnr` run, and scored with that SDC at 8 threads (load average 25 to 22 during the run, other jobs on the host).
+serial_link.default on sky130, the four placements of the comparison: our flow (`bench corpus pnr`, `placed.def`), ORFS without and with `repair_design` (`bench corpus pnr --flow orfs --no-repair`, `orfs-no-repair.def`, `orfs-repair.def`), and our placer (`place.global`, `place.legalize`, `place.detailed`) on the ORFS design of `3_2_place_iop` (its netlist, taps and pins). All four were made on 2026-11-06 with the same tree from the netlist and `flow.sdc` of one `bench corpus pnr` run, and scored with that SDC at 8 threads (load average 25 to 22 during the run, other jobs on the host).
 
 | Placement | HPWL (dbu) | Cells | Buffers | Taps | Area (um^2) | WNS (ns) | TNS (ns) | Violating endpoints | Transition | Capacitance |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |

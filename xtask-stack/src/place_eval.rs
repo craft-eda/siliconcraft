@@ -15,7 +15,7 @@
 //!
 //! `--check-openroad` makes `OpenROAD` (`SC_OPENROAD`) score the same DEF: the LEF and Liberty
 //! files of the kit, the SDC, the `setRC.tcl` of the pinned ORFS platform (`SC_ORFS`) and
-//! `estimate_parasitics -placement`, then the wirelength procedure of `bench ref-pnr`
+//! `estimate_parasitics -placement`, then the wirelength procedure of the ORFS runner
 //! ([`crate::pulp::proc::HPWL_PROC`]) and the same timing numbers. Every number of both sides is
 //! compared with its tolerance ([`TOLERANCES`]); one beyond it fails the command after the
 //! result file is written. On a kit with a routing grid `OpenROAD` then runs `global_route` with

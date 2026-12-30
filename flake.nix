@@ -65,7 +65,7 @@
         # `ref` shell uses them, as processes run by `cargo xtask bench`.
         opensta = pkgs.callPackage ./nix/opensta.nix { };
         openroad = pkgs.callPackage ./nix/openroad.nix { };
-        # OpenROAD-flow-scripts, the reference flow `cargo xtask bench ref-pnr` runs with that
+        # OpenROAD-flow-scripts, the reference flow `cargo xtask bench corpus pnr --flow orfs` runs with that
         # OpenROAD. Only the `ref` shell uses it.
         orfs = pkgs.callPackage ./nix/orfs.nix { };
         # The reference synthesis tools (ISC Yosys, Apache-2.0 kepler-formal), also only

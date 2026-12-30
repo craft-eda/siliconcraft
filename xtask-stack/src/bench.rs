@@ -262,57 +262,6 @@ pub enum Suite {
         #[arg(long)]
         update_fixture: bool,
     },
-    /// The reference placement: OpenROAD-flow-scripts (`SC_ORFS`) with `OpenROAD`
-    /// (`SC_OPENROAD`) from a netlist and SDC through floorplan, global placement,
-    /// `repair_design` and detailed placement, one measured `make` per stage. Prints the tool
-    /// versions, every setting with its source, a row per stage and the wirelength of the two
-    /// placed DEFs (with and without `repair_design`). Needs `nix develop .#ref`.
-    RefPnr {
-        /// A pinned design of `bench/designs.toml` (sky130 only); its netlist comes from
-        /// `bench ref-synth --design NAME`.
-        #[arg(long, value_name = "NAME", conflicts_with_all = ["netlist", "sdc", "top", "kit", "variant", "run_dir"])]
-        design: Option<String>,
-        /// A corpus variant (`ibex.minimal`) of `bench corpus pnr --variant ID --kit KIT`: the
-        /// netlist and SDC that run kept and the top of the manifest, with the floorplan
-        /// constants of that command. Use `--kit` for the kit that run used.
-        #[arg(long, value_name = "ID", conflicts_with_all = ["netlist", "sdc", "top"])]
-        variant: Option<String>,
-        /// The variant folder of that run (`out/corpus/<sweep>/<variant>`); the newest run
-        /// of the kit when omitted.
-        #[arg(long, value_name = "DIR", requires = "variant")]
-        run_dir: Option<PathBuf>,
-        /// The netlist; required with `--sdc` and `--top` unless `--design` is given.
-        #[arg(long, value_name = "FILE", required_unless_present_any = ["design", "variant"], requires_all = ["sdc", "top"])]
-        netlist: Option<PathBuf>,
-        /// The SDC of the netlist.
-        #[arg(long, value_name = "FILE", requires = "netlist")]
-        sdc: Option<PathBuf>,
-        /// The top module of the netlist.
-        #[arg(long, value_name = "NAME", requires = "netlist")]
-        top: Option<String>,
-        /// The technology kit of an explicit netlist; every pinned design is sky130.
-        #[arg(long, default_value = "sky130")]
-        kit: crate::pulp::kit::Kit,
-        /// Fraction of the core area the cells fill (`CORE_UTILIZATION`), 0 to 1. Default
-        /// 0.5, printed as such when not given (no silent default).
-        #[arg(long, value_name = "FRACTION")]
-        utilisation: Option<f64>,
-        /// Wall time limit of each stage, in seconds. Default 1800.
-        #[arg(long, value_name = "SECONDS")]
-        timeout: Option<u64>,
-        /// Memory cap of each stage, in GiB. Default 8.
-        #[arg(long, value_name = "GIB")]
-        mem_cap_gib: Option<u64>,
-        /// Threads of every `OpenROAD` process (`NUM_CORES`). Default: the physical cores of
-        /// the host.
-        #[arg(long, value_name = "N")]
-        threads: Option<u32>,
-        /// Continue through clock tree synthesis, global and detailed routing, then write
-        /// `routed.def`, `netlist.v`, `flow.sdc` and the `OpenRCX` `routed-openrcx.spef` (also
-        /// compressed) to `out/ref-pnr/<design>/route/`.
-        #[arg(long)]
-        route: bool,
-    },
     /// Score placed DEFs with `siliconcraft`: wirelength, setup timing and design rule violations with
     /// ideal clocks and the placement wire estimate of the timer, cells, buffers and area, and
     /// the time and peak memory of the scoring. Writes one result row per placement.
@@ -2025,38 +1974,6 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
         Suite::DefRoundtrip { update_fixture } => {
             return crate::def_roundtrip::run(root, *update_fixture);
         }
-        Suite::RefPnr {
-            design,
-            variant,
-            run_dir,
-            netlist,
-            sdc,
-            top,
-            kit,
-            utilisation,
-            timeout,
-            mem_cap_gib,
-            threads,
-            route,
-        } => {
-            return crate::ref_pnr::run(
-                root,
-                &crate::ref_pnr::Options {
-                    design: design.clone(),
-                    variant: variant.clone(),
-                    run_dir: run_dir.clone(),
-                    netlist: netlist.clone(),
-                    sdc: sdc.clone(),
-                    top: top.clone(),
-                    kit: *kit,
-                    utilisation: *utilisation,
-                    timeout_s: *timeout,
-                    mem_cap_gib: *mem_cap_gib,
-                    threads: *threads,
-                    route: *route,
-                },
-            );
-        }
         Suite::Corpus { action } => return crate::pulp::run(root, action),
         Suite::Timing {
             designs,
@@ -2339,27 +2256,27 @@ mod tests {
     /// A standalone parser for `Suite`, so its `clap` option groups (`conflicts_with_all`,
     /// `requires_all`, `required_unless_present`) are tested without the full `Cli`.
     #[derive(clap::Parser)]
-    struct RefPnrCli {
+    struct SuiteCli {
         #[command(subcommand)]
         suite: Suite,
     }
 
-    fn parse_ref_pnr(args: &[&str]) -> std::result::Result<(), clap::Error> {
-        RefPnrCli::try_parse_from(std::iter::once("bench").chain(args.iter().copied())).map(|_| ())
+    fn parse_suite(args: &[&str]) -> std::result::Result<(), clap::Error> {
+        SuiteCli::try_parse_from(std::iter::once("bench").chain(args.iter().copied())).map(|_| ())
     }
 
     /// `place-eval` needs a DEF, the SDC and the kit, and takes several DEFs; a mutation that
     /// drops `required` from `--def` makes the first case parse.
     #[test]
     fn place_eval_needs_a_def_the_sdc_and_the_kit() {
-        let e = parse_ref_pnr(&["place-eval", "--sdc", "c.sdc", "--kit", "sky130"]).unwrap_err();
+        let e = parse_suite(&["place-eval", "--sdc", "c.sdc", "--kit", "sky130"]).unwrap_err();
         assert_eq!(e.kind(), clap::error::ErrorKind::MissingRequiredArgument);
-        let e = parse_ref_pnr(&["place-eval", "--def", "a.def", "--kit", "sky130"]).unwrap_err();
+        let e = parse_suite(&["place-eval", "--def", "a.def", "--kit", "sky130"]).unwrap_err();
         assert_eq!(e.kind(), clap::error::ErrorKind::MissingRequiredArgument);
-        let e = parse_ref_pnr(&["place-eval", "--def", "a.def", "--sdc", "c.sdc"]).unwrap_err();
+        let e = parse_suite(&["place-eval", "--def", "a.def", "--sdc", "c.sdc"]).unwrap_err();
         assert_eq!(e.kind(), clap::error::ErrorKind::MissingRequiredArgument);
         assert!(
-            parse_ref_pnr(&[
+            parse_suite(&[
                 "place-eval",
                 "--def",
                 "ours=a.def",
@@ -2375,100 +2292,55 @@ mod tests {
         );
     }
 
-    /// Exactly one of `--design` or the `--netlist`/`--sdc`/`--top` trio is required; proved by
-    /// a mutation that drops `required_unless_present` from `netlist`, which would make the
-    /// first case (no argument at all) parse.
+    /// The commands of the documentation that start ORFS from an earlier run name its folder with
+    /// `--from-dir`; `--run-dir` is not the input, and `--from-dir` needs `--from`.
     #[test]
-    fn ref_pnr_needs_design_or_the_netlist_trio() {
-        let e = parse_ref_pnr(&["ref-pnr"]).unwrap_err();
-        assert_eq!(e.kind(), clap::error::ErrorKind::MissingRequiredArgument);
-        assert!(parse_ref_pnr(&["ref-pnr", "--design", "ibex-small"]).is_ok());
-        let e = parse_ref_pnr(&["ref-pnr", "--netlist", "n.v"]).unwrap_err();
-        assert_eq!(e.kind(), clap::error::ErrorKind::MissingRequiredArgument);
-        assert!(
-            parse_ref_pnr(&[
-                "ref-pnr",
-                "--netlist",
-                "n.v",
-                "--sdc",
-                "c.sdc",
-                "--top",
-                "t"
-            ])
-            .is_ok()
-        );
-    }
-
-    /// `--design` names a pinned design, always sky130: it conflicts with an explicit netlist
-    /// and with `--kit`; proved by a mutation that removes `kit` from `conflicts_with_all`.
-    #[test]
-    fn ref_pnr_design_conflicts_with_an_explicit_netlist_and_kit() {
-        let e = parse_ref_pnr(&[
-            "ref-pnr",
-            "--design",
-            "ibex-small",
-            "--netlist",
-            "n.v",
-            "--sdc",
-            "c.sdc",
-            "--top",
-            "t",
-        ])
-        .unwrap_err();
-        assert_eq!(e.kind(), clap::error::ErrorKind::ArgumentConflict);
-        let e =
-            parse_ref_pnr(&["ref-pnr", "--design", "ibex-small", "--kit", "asap7"]).unwrap_err();
-        assert_eq!(e.kind(), clap::error::ErrorKind::ArgumentConflict);
-    }
-
-    /// `--variant` takes the kit, conflicts with `--design` and an explicit netlist, and
-    /// `--run-dir` needs it; each line is a clap error a mutation of the attribute removes.
-    #[test]
-    fn ref_pnr_route_is_a_flag_that_takes_no_value() {
-        assert!(parse_ref_pnr(&["ref-pnr", "--variant", "ibex.minimal", "--route"]).is_ok());
-        let e =
-            parse_ref_pnr(&["ref-pnr", "--variant", "ibex.minimal", "--route", "yes"]).unwrap_err();
-        assert_eq!(e.kind(), clap::error::ErrorKind::UnknownArgument);
-    }
-
-    #[test]
-    fn ref_pnr_variant_takes_a_kit_and_refuses_the_other_inputs() {
-        assert!(parse_ref_pnr(&["ref-pnr", "--variant", "ibex.minimal", "--kit", "asap7"]).is_ok());
-        assert!(parse_ref_pnr(&["ref-pnr", "--variant", "ibex.minimal", "--run-dir", "d"]).is_ok());
-        let e =
-            parse_ref_pnr(&["ref-pnr", "--variant", "v", "--design", "ibex-small"]).unwrap_err();
-        assert_eq!(e.kind(), clap::error::ErrorKind::ArgumentConflict);
-        let e = parse_ref_pnr(&[
-            "ref-pnr",
+    fn the_documented_orfs_commands_parse_and_from_dir_needs_from() {
+        let ibex = [
+            "corpus",
+            "pnr",
+            "--flow",
+            "orfs",
             "--variant",
-            "v",
-            "--netlist",
-            "n.v",
-            "--sdc",
-            "c.sdc",
-            "--top",
-            "t",
+            "ibex.minimal",
+            "--kit",
+            "sky130",
+        ];
+        let with = |extra: &[&str]| parse_suite(&[&ibex[..], extra].concat());
+        with(&[
+            "--from",
+            "placement",
+            "--from-dir",
+            "DIR",
+            "--to",
+            "routing",
+            "--cpu-limit",
+            "10800",
         ])
-        .unwrap_err();
-        assert_eq!(e.kind(), clap::error::ErrorKind::ArgumentConflict);
-        let e = parse_ref_pnr(&["ref-pnr", "--run-dir", "d", "--design", "x"]).unwrap_err();
-        assert!(
-            matches!(
-                e.kind(),
-                clap::error::ErrorKind::ArgumentConflict
-                    | clap::error::ErrorKind::MissingRequiredArgument
-            ),
-            "{e}"
-        );
+        .unwrap();
+        with(&[
+            "--from",
+            "placement",
+            "--from-dir",
+            "DIR",
+            "--to",
+            "placement",
+            "--no-repair",
+        ])
+        .unwrap();
+        with(&["--from", "cts", "--from-dir", "DIR"]).unwrap();
+        let e = with(&["--from-dir", "DIR"]).unwrap_err();
+        assert_eq!(e.kind(), clap::error::ErrorKind::MissingRequiredArgument);
     }
+
     /// The thread-count check is its own command and needs a variant; `pnr` has no option that
     /// skips a pass (the owner's rule: reproducibility is a check, not a benchmark flag).
     #[test]
     fn corpus_pnr_determinism_needs_a_variant_and_pnr_has_no_skip_option() {
-        let e = parse_ref_pnr(&["corpus", "pnr-determinism"]).unwrap_err();
+        let e = parse_suite(&["corpus", "pnr-determinism"]).unwrap_err();
         assert_eq!(e.kind(), clap::error::ErrorKind::MissingRequiredArgument);
         assert!(
-            parse_ref_pnr(&[
+            parse_suite(&[
                 "corpus",
                 "pnr-determinism",
                 "--variant",
@@ -2478,17 +2350,9 @@ mod tests {
             ])
             .is_ok()
         );
-        assert!(parse_ref_pnr(&["corpus", "pnr", "--variant", "ibex.minimal"]).is_ok());
-        let e = parse_ref_pnr(&["corpus", "pnr", "--parallel-only"]).unwrap_err();
+        assert!(parse_suite(&["corpus", "pnr", "--variant", "ibex.minimal"]).is_ok());
+        let e = parse_suite(&["corpus", "pnr", "--parallel-only"]).unwrap_err();
         assert_eq!(e.kind(), clap::error::ErrorKind::UnknownArgument);
-    }
-
-    /// `--sdc` and `--top` alone (no `--netlist`) are refused, with the missing argument named.
-    #[test]
-    fn ref_pnr_sdc_and_top_need_netlist() {
-        let e = parse_ref_pnr(&["ref-pnr", "--sdc", "c.sdc", "--top", "t"]).unwrap_err();
-        assert_eq!(e.kind(), clap::error::ErrorKind::MissingRequiredArgument);
-        assert!(e.to_string().contains("--netlist"), "{e}");
     }
 
     fn sample() -> String {

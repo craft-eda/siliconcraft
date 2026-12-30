@@ -1112,7 +1112,7 @@ fn orfs_job(
     v: &Variant,
     dir: &Path,
     target_ps: u64,
-) -> Result<(crate::ref_pnr::FullJob, String)> {
+) -> Result<(crate::pulp::pnr::orfs::runner::FullJob, String)> {
     let text = orfs_sdc(env, v, target_ps)?;
     let out = std::path::absolute(dir.join("orfs"))?;
     std::fs::create_dir_all(&out)?;
@@ -1178,14 +1178,14 @@ fn cached_orfs_reference(
 }
 
 /// The key of the ORFS reference of `v` at `target_ps`: the pinned flow scripts (the store path
-/// of `SC_ORFS`), the configuration and the constraint text of the run (`ref_pnr::orfs_key`,
+/// of `SC_ORFS`), the configuration and the constraint text of the run (`runner::orfs_key`,
 /// which holds the paths of the pinned tools and the sources), the Liberty files and the judge.
 /// The text `orfs` in the tool field keeps it apart from the keys of the Yosys script.
 fn orfs_key(
     env: &Env,
     v: &Variant,
     judge: &Judge,
-    job: &crate::ref_pnr::FullJob,
+    job: &crate::pulp::pnr::orfs::runner::FullJob,
     sdc_text: &str,
     target_ps: u64,
 ) -> Result<cache::Key> {
@@ -1222,10 +1222,10 @@ struct OrfsKeyInputs<'a> {
     judged: &'a str,
 }
 
-/// The key of an ORFS reference: the run key of `ref_pnr::orfs_key` (flow scripts, configuration
+/// The key of an ORFS reference: the run key of `runner::orfs_key` (flow scripts, configuration
 /// and constraint text) with the contents of the RTL, the Liberty hash and the judge.
 fn orfs_key_of(i: &OrfsKeyInputs) -> cache::Key {
-    let run_key = crate::ref_pnr::orfs_key(i.orfs, i.config_text, i.sdc_text);
+    let run_key = crate::pulp::pnr::orfs::runner::orfs_key(i.orfs, i.config_text, i.sdc_text);
     cache::Key {
         design: i.design.to_owned(),
         target_ps: i.target_ps,
@@ -1278,8 +1278,12 @@ fn orfs_dir() -> Result<PathBuf> {
 
 /// The ORFS side: the stage `1_synth` of the pinned flow, and the netlist it writes
 /// (`1_2_yosys.v`; the wall time is the stage, which also writes its database).
-fn orfs_side(env: &Env, job: &crate::ref_pnr::FullJob, dir: &Path) -> Result<(Side, PathBuf)> {
-    let run = job.run(env.root, true)?;
+fn orfs_side(
+    env: &Env,
+    job: &crate::pulp::pnr::orfs::runner::FullJob,
+    dir: &Path,
+) -> Result<(Side, PathBuf)> {
+    let run = job.run(env.root)?;
     if let Some((stage, why)) = &run.failed {
         bail!("ORFS stage {stage} failed: {why}");
     }
