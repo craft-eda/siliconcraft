@@ -364,6 +364,7 @@ note[OPT0271]: the band sizing kept 118 resizes and 0 splits of a net in 11 pass
 note[PLC0605]: 1 changed cells needed a window of twice the width
 note[PLC0605]: 1 changed cells needed a window of twice the width
 note[OPT0044]: 66 of 80 cells the repair inserted or resized moved to the nearest free sites: median 1.8 um, largest 17.0 um (`ra_reg[4]`)
+note[OPT0296]: the joint sizing does not run in a step that places its cells (`legalize_changed`): it changes many cells in an iteration and reads the timer with each cell at the place of the cell it replaces
 note: 8 more OPT0270 in the run record
 ✓ wns.after
 note[APP1316]: after: WNS 1 ps, TNS 0 ps, 0 failing
@@ -442,6 +443,7 @@ note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does no
 note[PLC0605]: 1 changed cells needed a window of twice the width
 note[PLC0605]: 1 changed cells needed a window of twice the width
 note[OPT0044]: 66 of 80 cells the repair inserted or resized moved to the nearest free sites: median 1.8 um, largest 17.0 um (`ra_reg[4]`)
+note[OPT0296]: the joint sizing does not run in a step that places its cells (`legalize_changed`): it changes many cells in an iteration and reads the timer with each cell at the place of the cell it replaces
 note: 3 more TIM0304 in the run record
 note: 8 more OPT0270 in the run record
 note[APP1316]: round 1: size_up, better, WNS -261 -> -259 ps
@@ -804,6 +806,7 @@ note[OPT0153]: the main phase left 11 endpoints below the margin as they are: th
 note[OPT0126]: 1 endpoints have no move at any driver of their worst path, the first is endpoint 8
 note[OPT0153]: the last gasp left 6 endpoints below the margin as they are: their slack is more than the window of 40.000 ps above the worst slack, -128.98065376281738 ps at the end of the phase
 note[OPT0044]: 163 of 206 cells the repair inserted or resized moved to the nearest free sites: median 1.8 um, largest 11.0 um (`g1555`)
+note[OPT0296]: the joint sizing does not run in a step that places its cells (`legalize_changed`): it changes many cells in an iteration and reads the timer with each cell at the place of the cell it replaces
 note: 11 more OPT0270 in the run record
 note: 2 more PLC0605 in the run record
 note[APP1316]: sized up 104, loads split 1, pins swapped 52

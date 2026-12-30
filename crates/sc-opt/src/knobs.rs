@@ -366,7 +366,7 @@ sc_api::knobs! {
         /// best state the placed timer saw is kept. When the pass changed a cell the band
         /// sizing (with `opt.sizing.band`) and the setup search run once more, and a round
         /// that then ends below its start is taken back. A step that places its cells does not run it (`OPT0296`).
-        joint: bool = false, any, proposed, experimental, semantic;
+        joint: bool = true, any, measured("ibex.minimal and cv32e40p.default, ASAP7 and sky130: the median achieved period is lower at the three missed points and the met points are the same, see the design page of the optimisation engine"), experimental, semantic;
         /// The most iterations of `size_joint`: a cost cap, not a target. The iterations end
         /// earlier when the best state has not changed for twelve of them.
         joint_passes: i64 = 40, range(1, 1000), proposed, experimental, semantic;

@@ -423,7 +423,8 @@ fn design(run: &Path, step: &str) -> Db {
 }
 
 /// The two repair steps of the query test, with the query `probe` between them or none. The
-/// first one stops after a few passes, so both have work.
+/// first one stops after a few passes and runs no round of the joint sizing (which ends with a
+/// search of its own), so both have work.
 fn probed(dir: &Path, probe: Option<&(&'static str, serde_json::Value)>) -> String {
     let mut text = placed(dir, false);
     text.push_str(&step(
@@ -431,7 +432,9 @@ fn probed(dir: &Path, probe: Option<&(&'static str, serde_json::Value)>) -> Stri
         "optimize",
         &serde_json::json!({"phases": ["setup"]}),
     ));
-    text.push_str("knobs = { \"opt.repair_timing.max_passes\" = 3 }\n");
+    text.push_str(
+        "knobs = { \"opt.repair_timing.max_passes\" = 3, \"opt.sizing.joint\" = false }\n",
+    );
     if let Some((command, params)) = probe {
         text.push_str(&step("probe", command, params));
     }
@@ -491,20 +494,25 @@ fn a_query_step_between_two_repair_steps_changes_nothing_after_it() {
         from_repair,
     );
     // Both steps have work, and the second one reads the timer of the first. The work of a step
-    // is a kept pass of its search or a kept resize of the band sizing before it.
+    // is a kept pass of its search, a kept resize of the band sizing before it or a cell that
+    // the joint sizing after it gave another member.
     let works = |v: &serde_json::Value| {
         let phase = &v["phases"][0];
         phase["setup"]["kept_rounds"].as_u64().unwrap() > 0
             || phase["band_sizing"]["kept"].as_u64().is_some_and(|k| k > 0)
+            || phase["joint_sizing"]["kept"]
+                .as_u64()
+                .is_some_and(|k| k > 0)
     };
     let first = serde_json::from_str::<serde_json::Value>(&output(&pr, "repair")).unwrap();
     assert!(works(&first), "{first}");
     let second = serde_json::from_str::<serde_json::Value>(&output(&pr, "setup")).unwrap();
     assert!(works(&second), "{second}");
     assert_eq!(ps.metric("setup", "analysis.timing.builds"), Some(0.0));
-    // The step never builds the timer and takes the one that was handed over twice: the band
-    // sizing before the search (`opt.sizing.band`, on by default) and the search.
-    assert_eq!(ps.metric("setup", "analysis.timing.reused"), Some(2.0));
+    // The step never builds the timer and takes the one that was handed over three times: the
+    // band sizing before the search (`opt.sizing.band`, on by default), the search and the
+    // joint sizing after it (`opt.sizing.joint`, on by default), which changes no cell here.
+    assert_eq!(ps.metric("setup", "analysis.timing.reused"), Some(3.0));
     let want = design(&plain, "setup");
     let want_metrics = ps.metrics(&["setup"]);
     assert_ne!(want_metrics.len(), 0);

@@ -106,15 +106,18 @@ fn start_u(
     util: f64,
 ) -> (std::sync::Arc<sc_app::Registry>, Ctx) {
     let (reg, mut c) = start_default(dir, v, s, legal, util);
-    // The cases are about the search alone: the band sizing that runs before it by default
-    // and the setup sizing that can follow it are off.
+    // The cases are about the search alone: the band sizing that runs before it by default,
+    // the round of the joint sizing that follows it by default and the setup sizing that can
+    // follow it are off.
     knob(&mut c, "opt.sizing.band", KnobValue::Bool(false));
+    knob(&mut c, "opt.sizing.joint", KnobValue::Bool(false));
     knob(&mut c, "opt.sizing.enabled", KnobValue::Bool(false));
     (reg, c)
 }
 
 /// `start_u` with the setup sizing after the search on (`opt.sizing.enabled`) and the band
-/// sizing before it off: the cases of the setup sizing.
+/// sizing before it and the round of the joint sizing after it off: the cases of the setup
+/// sizing.
 fn start_sized(
     dir: &Path,
     v: &str,
@@ -124,6 +127,7 @@ fn start_sized(
 ) -> (std::sync::Arc<sc_app::Registry>, Ctx) {
     let (reg, mut c) = start_default(dir, v, s, legal, util);
     knob(&mut c, "opt.sizing.band", KnobValue::Bool(false));
+    knob(&mut c, "opt.sizing.joint", KnobValue::Bool(false));
     knob(&mut c, "opt.sizing.enabled", KnobValue::Bool(true));
     (reg, c)
 }
@@ -647,6 +651,44 @@ fn the_band_sizing_runs_before_the_search_by_default_and_not_with_its_knob_off()
     assert!(out["band_sizing"].is_null(), "{out}");
     assert!(
         !cs.iter().any(|c| c == "OPT0270" || c == "OPT0271"),
+        "{cs:?}"
+    );
+}
+
+/// `optimize` at the stage `placed` runs the round of the joint sizing after its phase `setup`
+/// by default (`opt.sizing.joint`): the output of the phase has `joint_sizing` with its
+/// iterations and the summary `OPT0294` is raised. With the knob off the output has no
+/// `joint_sizing` and no note of the joint sizing is raised.
+#[test]
+fn the_joint_sizing_runs_after_the_search_by_default_and_not_with_its_knob_off() {
+    let sized = |on: bool| {
+        let dir = tempfile::tempdir().unwrap();
+        let (v, s) = (stuck(120, 0), sdc(0.5, ""));
+        let (reg, mut c) = start_default(dir.path(), &v, &s, true, 0.5);
+        if !on {
+            knob(&mut c, "opt.sizing.joint", KnobValue::Bool(false));
+        }
+        let out = sc_kernel::run_at(1, || {
+            call(&reg, &mut c, "optimize", json!({"phases": ["setup"]}))
+        })
+        .unwrap()
+        .unwrap();
+        (out["phases"][0].clone(), codes(&mut c))
+    };
+    let (out, cs) = sized(true);
+    assert!(out["joint_sizing"].is_object(), "{out}");
+    assert!(
+        !out["joint_sizing"]["passes"].as_array().unwrap().is_empty(),
+        "{out}"
+    );
+    assert_eq!(cs.iter().filter(|c| *c == "OPT0294").count(), 1, "{cs:?}");
+    assert!(cs.contains(&"OPT0293".to_owned()), "{cs:?}");
+    let (out, cs) = sized(false);
+    assert!(out["setup"].is_object(), "{out}");
+    assert!(out["band_sizing"].is_object(), "{out}");
+    assert!(out["joint_sizing"].is_null(), "{out}");
+    assert!(
+        !cs.iter().any(|c| c == "OPT0293" || c == "OPT0294"),
         "{cs:?}"
     );
 }
