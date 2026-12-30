@@ -656,10 +656,10 @@ pub struct Def {
 impl Def {
     /// The name of the component `c` of a connection.
     #[must_use]
-    pub fn comp_name<'a>(&'a self, c: &'a CompName) -> &'a str {
+    pub fn comp_name<'a>(&'a self, c: &'a CompName) -> std::borrow::Cow<'a, str> {
         match c {
             CompName::Declared(i) => self.components.name(*i as usize).unwrap_or_default(),
-            CompName::Other(n) => n,
+            CompName::Other(n) => std::borrow::Cow::Borrowed(n),
         }
     }
 

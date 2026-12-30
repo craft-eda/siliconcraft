@@ -135,6 +135,12 @@ count = 2
 reason = "JSON pointer paths (RFC 6901) of a layout document"
 
 [[allow]]
+path = "crates/sc-def/src/components.rs"
+kind = "not a path"
+count = 1
+reason = "splits the stored text of a name to share its start; the parts join back to the name, whatever the hierarchy"
+
+[[allow]]
 path = "crates/sc-def/src/model.rs"
 kind = "text syntax"
 count = 1

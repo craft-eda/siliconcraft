@@ -1,8 +1,10 @@
 //! The components of `COMPONENTS`, packed. A large file declares many million components,
 //! so each is a few numbers and its name a range of shared text, not a record that holds
-//! texts of its own.
+//! texts of its own. The names of a hierarchy share their path: each name is kept as the
+//! number of its text up to the last `/` and the rest.
 
-use std::hash::BuildHasher as _;
+use std::borrow::Cow;
+use std::hash::{BuildHasher as _, Hasher as _};
 
 use crate::model::{Name, Placement};
 use crate::{Span, Spanned};
@@ -14,12 +16,18 @@ const BLOCK: usize = if cfg!(test) { 64 } else { 1 << 26 };
 /// The components of a file, in file order.
 #[derive(Clone, Default)]
 pub struct Components {
-    /// The names, one after another, in blocks of [`BLOCK`] bytes.
+    /// The names after their path ([`split`]), one after another, in blocks of [`BLOCK`] bytes.
     blocks: Vec<String>,
     /// Where the name of each starts: the block in the high 32 bits, the byte in the low ones.
     at: Vec<u64>,
-    /// The length of the name of each in bytes.
+    /// The length of the name of each after its path, in bytes.
     len: Vec<u32>,
+    /// The path of the name of each, a number of `paths`.
+    path: Vec<u32>,
+    /// The paths by number, each once.
+    paths: Vec<Name>,
+    /// The number of each path by its text.
+    path_ix: hashbrown::HashMap<Name, u32>,
     /// Where the name of each is in the file: its start, and its length as written there,
     /// which escapes make longer than the name.
     name_start: Vec<u64>,
@@ -43,7 +51,7 @@ pub struct Components {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Component<'a> {
     /// The instance name.
-    pub name: Spanned<&'a str>,
+    pub name: Spanned<Cow<'a, str>>,
     /// The LEF macro.
     pub master: Spanned<&'a str>,
     /// The number of the master in [`Components::masters`]: the components of one master
@@ -109,8 +117,24 @@ impl Components {
 
     /// The name of component `i`.
     #[must_use]
-    pub fn name(&self, i: usize) -> Option<&str> {
-        name_in(&self.blocks, &self.at, &self.len, i)
+    pub fn name(&self, i: usize) -> Option<Cow<'_, str>> {
+        let (path, rest) = self.parts(i)?;
+        Some(if path.is_empty() {
+            Cow::Borrowed(rest)
+        } else {
+            Cow::Owned([path, rest].concat())
+        })
+    }
+
+    /// The name of component `i` as its path and the rest ([`split`]).
+    fn parts(&self, i: usize) -> Option<(&str, &str)> {
+        parts_in(
+            &self.blocks,
+            &self.at,
+            &self.len,
+            (&self.path[..], &self.paths[..]),
+            i,
+        )
     }
 
     /// The masters by number ([`Component::master_id`]).
@@ -122,10 +146,11 @@ impl Components {
     /// The first component named `name`.
     #[must_use]
     pub fn find(&self, name: &str) -> Option<usize> {
-        let h = self.index.hasher.hash_one(name);
+        let parts = split(name);
+        let h = hash_parts(&self.index.hasher, parts);
         self.index
             .table
-            .find(h, |&i| self.name(i as usize) == Some(name))
+            .find(h, |&i| self.parts(i as usize) == Some(parts))
             .map(|&i| i as usize)
     }
 
@@ -133,6 +158,7 @@ impl Components {
     pub(crate) fn reserve(&mut self, n: usize) {
         self.at.reserve_exact(n);
         self.len.reserve_exact(n);
+        self.path.reserve_exact(n);
         self.name_start.reserve_exact(n);
         self.name_raw.reserve_exact(n);
         self.master.reserve_exact(n);
@@ -151,7 +177,18 @@ impl Components {
             self.master_ix.insert(Name::clone(&master.value), id);
             id
         };
-        let text = name.value;
+        let (path, text) = split(name.value);
+        // The components of a module mostly come one after another.
+        let last = self.path.last().copied();
+        let same = last.filter(|&p| self.paths.get(p as usize).is_some_and(|q| &**q == path));
+        let path_id = same.or_else(|| self.path_ix.get(path).copied());
+        let path_id = path_id.unwrap_or_else(|| {
+            let p = u32::try_from(self.paths.len()).unwrap_or(u32::MAX);
+            let path = Name::from(path);
+            self.paths.push(Name::clone(&path));
+            self.path_ix.insert(path, p);
+            p
+        });
         let fits = self
             .blocks
             .last()
@@ -167,6 +204,7 @@ impl Components {
         let narrow = |n: u64| u32::try_from(n).unwrap_or(u32::MAX);
         self.at.push(at);
         self.len.push(narrow(text.len() as u64));
+        self.path.push(path_id);
         self.name_start.push(name.span.start);
         self.name_raw.push(narrow(name.span.end - name.span.start));
         self.master.push(id);
@@ -176,7 +214,7 @@ impl Components {
             .push(narrow(master.span.end - master.span.start));
         self.place.push(place);
         let i = self.len() - 1;
-        if self.find(text).is_none() {
+        if self.find(name.value).is_none() {
             self.index_last(i);
         }
     }
@@ -186,14 +224,16 @@ impl Components {
         let Ok(k) = u32::try_from(i) else {
             return;
         };
-        let Some(name) = self.name(i) else {
+        let Some(parts) = self.parts(i) else {
             return;
         };
-        let h = self.index.hasher.hash_one(name);
-        let (blocks, at, len) = (&self.blocks, &self.at, &self.len);
         let hasher = &self.index.hasher;
-        let name_of =
-            |&x: &u32| name_in(blocks, at, len, x as usize).map_or(0, |n| hasher.hash_one(n));
+        let h = hash_parts(hasher, parts);
+        let (blocks, at, len) = (&self.blocks, &self.at, &self.len);
+        let path: (&[u32], &[Name]) = (&self.path, &self.paths);
+        let name_of = |&x: &u32| {
+            parts_in(blocks, at, len, path, x as usize).map_or(0, |p| hash_parts(hasher, p))
+        };
         self.index.table.insert_unique(h, k, name_of);
     }
 
@@ -207,6 +247,7 @@ impl Components {
     pub(crate) fn shrink(&mut self) {
         self.at.shrink_to_fit();
         self.len.shrink_to_fit();
+        self.path.shrink_to_fit();
         self.name_start.shrink_to_fit();
         self.name_raw.shrink_to_fit();
         self.master.shrink_to_fit();
@@ -219,12 +260,36 @@ impl Components {
     }
 }
 
-/// The name of component `i` of the columns `at` and `len` of [`Components`].
-fn name_in<'a>(blocks: &'a [String], at: &[u64], len: &[u32], i: usize) -> Option<&'a str> {
+/// A name as its path, up to and with the last `/`, and the rest. The path is empty when the
+/// name has no `/`.
+fn split(name: &str) -> (&str, &str) {
+    let at = name.rfind('/').map_or(0, |k| k + 1);
+    name.split_at(at)
+}
+
+/// The hash of the name of `parts` ([`split`]).
+fn hash_parts(hasher: &hashbrown::DefaultHashBuilder, (path, rest): (&str, &str)) -> u64 {
+    let mut h = hasher.build_hasher();
+    h.write(path.as_bytes());
+    h.write_u8(0xff);
+    h.write(rest.as_bytes());
+    h.finish()
+}
+
+/// The name of component `i` of the columns `at`, `len` and `path` of [`Components`], as
+/// its path and the rest.
+fn parts_in<'a>(
+    blocks: &'a [String],
+    at: &[u64],
+    len: &[u32],
+    (path, paths): (&[u32], &'a [Name]),
+    i: usize,
+) -> Option<(&'a str, &'a str)> {
     let at = *at.get(i)?;
     let block = blocks.get(usize::try_from(at >> 32).ok()?)?;
     let start = usize::try_from(at & u64::from(u32::MAX)).ok()?;
-    block.get(start..start + *len.get(i)? as usize)
+    let rest = block.get(start..start + *len.get(i)? as usize)?;
+    Some((paths.get(*path.get(i)? as usize)?, rest))
 }
 
 impl PartialEq for Components {
@@ -275,7 +340,7 @@ mod tests {
         );
         assert_eq!(c.len(), 3);
         let first = c.get(0).unwrap();
-        assert_eq!(first.name, spanned("u\\[1\\]", 2, 9));
+        assert_eq!(first.name, spanned(Cow::Borrowed("u\\[1\\]"), 2, 9));
         assert_eq!(first.master, spanned("BUF", 10, 13));
         assert_eq!(first.place, at);
         assert_eq!(c.get(1).unwrap().master, spanned("INV", 25, 28));
@@ -317,7 +382,38 @@ mod tests {
             Placement::Unplaced,
         );
         assert_eq!(c.blocks.len(), 2);
-        assert_eq!(c.name(1), Some("abcd"));
+        assert_eq!(c.name(1).as_deref(), Some("abcd"));
         assert_eq!(c.find("abcd"), Some(1));
+    }
+
+    #[test]
+    fn names_of_a_hierarchy_share_their_path() {
+        let mut c = Components::default();
+        let names = [
+            "top/a/u1", "top/a/u2", "top/b/u1", "u1", "top/a/u1", "/x", "y/",
+        ];
+        for (i, n) in names.into_iter().enumerate() {
+            let s = i as u64 * 20;
+            c.push(
+                &spanned(n, s, s + n.len() as u64),
+                &spanned(Name::from("M"), s + 15, s + 16),
+                Placement::Unplaced,
+            );
+        }
+        assert_eq!(c.paths.len(), 5, "{:?}", c.paths);
+        for (i, n) in names.into_iter().enumerate() {
+            assert_eq!(c.name(i).as_deref(), Some(n));
+            assert_eq!(
+                c.get(i).map(|x| x.name.value.into_owned()).as_deref(),
+                Some(n)
+            );
+        }
+        assert_eq!(c.find("top/a/u1"), Some(0));
+        assert_eq!(c.find("top/b/u1"), Some(2));
+        assert_eq!(c.find("u1"), Some(3));
+        assert_eq!(c.find("y/"), Some(6));
+        assert_eq!(c.find("top/a/u3"), None);
+        assert_eq!(c.find("top/u1"), None);
+        assert_eq!(c.find("top/a"), None);
     }
 }
