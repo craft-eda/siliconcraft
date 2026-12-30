@@ -382,6 +382,57 @@ pub fn cases(w: u32) -> Vec<Case> {
             Box::new(move |i| (i[0].wrapping_mul(i[1]) << 1).wrapping_add(i[2]) & m),
         ));
     }
+    // The low bits of a wider sum, product or shift: they carry the x of the whole sum or product, and of a
+    // shift the bits that it leaves in them.
+    let wide = w + 3;
+    for (name, op, shift) in [
+        ("c-low(a*b)", Op::Mul, 0),
+        ("c-low(a+b)", Op::Add, 0),
+        ("c-low((a-b)<<2)", Op::Sub, 2),
+    ] {
+        let mut x = B::new();
+        let (a, b, c, d) = (x.sig(w), x.sig(w), x.sig(w), x.sig(n));
+        let (za, zb) = (x.ext(a, wide, true), x.ext(b, wide, false));
+        let mut p = x.node(op.clone(), &[za, zb], wide);
+        if shift > 0 {
+            p = x.shl(p, shift, wide);
+        }
+        let low = x.node(Op::Slice { lo: 0, width: w }, &[p], w);
+        let s = x.sub(c, low, w);
+        let zd = x.ext(d, w, false);
+        let y = x.add(s, zd, w);
+        let value = move |a: u64, b: u64| match op {
+            Op::Mul => a.wrapping_mul(b),
+            Op::Add => a.wrapping_add(b),
+            _ => a.wrapping_sub(b),
+        };
+        v.push(x.finish(
+            name,
+            y,
+            &[a, b, c, d],
+            Box::new(move |i| {
+                i[2].wrapping_sub(value(i[0], i[1]) << shift)
+                    .wrapping_add(i[3] & mask(n))
+                    & m
+            }),
+        ));
+    }
+    {
+        // The x of a bit that the shift moves above the slice is in no bit.
+        let mut x = B::new();
+        let (a, b, c) = (x.sig(w), x.sig(w), x.sig(w));
+        let za = x.ext(a, wide, false);
+        let sh = x.shl(za, 2, wide);
+        let low = x.node(Op::Slice { lo: 0, width: w }, &[sh], w);
+        let s = x.add(low, b, w);
+        let y = x.add(s, c, w);
+        v.push(x.finish(
+            "low(a<<2)+b+c",
+            y,
+            &[a, b, c],
+            Box::new(move |i| (i[0] << 2).wrapping_add(i[1]).wrapping_add(i[2]) & m),
+        ));
+    }
     // Constant factors: the shifted rows of the signed digits.
     for (name, kk) in [
         ("a*K+b+c", k),
@@ -1212,9 +1263,24 @@ pub fn check_low_bits_have_the_narrow_circuit(rules: &Rules) -> Result<(), Strin
         };
         x.finish("low bits of a*b", y, &[a, b], Box::new(|_| 0))
     };
+    // A product of which a sum reads the low bits: a row of the tree with either rule.
+    let inner = |wide: bool| {
+        let mut x = B::new();
+        let (a, b, c) = (x.sig(n), x.sig(n), x.sig(n));
+        let p = if wide {
+            let (a, b) = (x.ext(a, w, false), x.ext(b, w, false));
+            let p = x.mul(a, b, w);
+            x.node(Op::Slice { lo: 0, width: n }, &[p], n)
+        } else {
+            x.mul(a, b, n)
+        };
+        let y = x.sub(c, p, n);
+        x.finish("c - low bits of a*b", y, &[a, b, c], Box::new(|_| 0))
+    };
     for (name, of) in [
         ("sum", &sum as &dyn Fn(bool) -> Case),
         ("product", &product),
+        ("inner product", &inner),
     ] {
         let gates = |wide: bool| {
             let b = build(&of(wide), rules, Encoding::Two, false);
@@ -1230,7 +1296,8 @@ pub fn check_low_bits_have_the_narrow_circuit(rules: &Rules) -> Result<(), Strin
             Encoding::Two,
             false,
         );
-        if full.aig.num_ands() <= aw {
+        let is_root = name != "inner product";
+        if is_root && full.aig.num_ands() <= aw || !is_root && full.aig.num_ands() != aw {
             return Err(format!(
                 "{name}: {} gates in full width, {aw} for the low bits",
                 full.aig.num_ands()

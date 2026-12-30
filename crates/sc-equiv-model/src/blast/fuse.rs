@@ -7,7 +7,8 @@
 //!   under one) reads. Inside it a value with exactly one reader of the root width is a node:
 //!   `Add` (all operands), `Sub` (first, then second negated), `Neg`, `Mul` (a product), constant
 //!   `Shl` (an offset; a shift of the width or more drops the addend), `Ext` of a narrower
-//!   value (one addend with the extension). Anything else is a plain addend.
+//!   value (one addend with the extension), and a `Slice` of the low bits of one of the arithmetic ops,
+//!   whose low bits depend on the low bits of its operands only. Anything else is a plain addend.
 //! - A tree with three addends or a product is built; else its ops stay plain.
 //! - Rows in term order: a plain addend bit `i` at column `i + shift` (negated: the complement
 //!   and a borrow in the constant); the sign bit of a sign extension counts negated. A product
@@ -261,6 +262,19 @@ impl Ctx<'_> {
         Some(v)
     }
 
+    /// Whether slice `n` cuts a sum, a product or a constant shift that nothing else reads.
+    fn is_cut_arithmetic(&self, n: &Node) -> bool {
+        let of = match n.args[..] {
+            [v] if self.count[v.index()] == 1 => self.def.get(&v),
+            _ => None,
+        };
+        of.is_some_and(|&j| match self.m.nodes[j].op {
+            Op::Add | Op::Sub | Op::Neg | Op::Mul => true,
+            Op::Shl => self.const_shift(j).is_some(),
+            _ => false,
+        })
+    }
+
     /// Collects the addends under the roots `start` (value, subtracted, shift, low bits that carry x)
     /// into `out`, in operand order, and the nodes inside the tree of `low` columns into `skip`. A
     /// value is inside when this is its only reader and it has all the columns. An explicit stack, so the depth of the sum takes no stack: a
@@ -357,6 +371,11 @@ impl Ctx<'_> {
                     }
                     None => plain(v, Ext::None),
                 },
+                // The low bits of a wider sum or product depend on the low bits of its operands only.
+                Op::Slice { lo: 0, width: sw } if self.is_cut_arithmetic(n) => {
+                    skip.push(node);
+                    stack.push((n.args[0], neg, shift, xbits.min(*sw as usize)));
+                }
                 Op::Ext { signed, .. } if n.args.len() == 1 => {
                     let x = n.args[0];
                     if width(self.m, x) < low {
