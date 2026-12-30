@@ -61,9 +61,84 @@ fn read_with<'a>(
     file: &str,
     for_each: Option<ForEach<'_>>,
 ) -> ReadResult<Netlist<'a>> {
-    // A first pass checks the whole file and finds the attributes, so a scan error anywhere
-    // comes before any parse error and the tally sees the attributes first; the parser then
-    // holds the tokens of one module at a time. The pass also finds where each module starts.
+    let outline = outline(src, file)?;
+    if let Some(for_each) = for_each
+        && outline.parts() > 0
+    {
+        let n = outline.parts();
+        let done: Vec<std::sync::Mutex<Option<Part<'a>>>> =
+            (0..n).map(|_| std::sync::Mutex::new(None)).collect();
+        for_each(n, &|i| {
+            if let Some(part) = read_part(src, file, &outline, i)
+                && let Ok(mut slot) = done[i].lock()
+            {
+                *slot = Some(part);
+            }
+        });
+        let parts: Option<Vec<Part<'a>>> = done
+            .into_iter()
+            .map(|slot| slot.into_inner().ok().flatten())
+            .collect();
+        if let Some(parts) = parts {
+            let mut modules = Vec::new();
+            let mut notes = Vec::with_capacity(n);
+            for (m, t) in parts {
+                modules.extend(m);
+                notes.push(t);
+            }
+            if let Some(diags) = finish_parts(src, file, &outline, notes) {
+                return Ok((Netlist { modules }, diags));
+            }
+        }
+    }
+    let mut p = Parser::new(src, file, 0, src.len());
+    p.tally = attribute_tally(&outline.attributes);
+    p.refill();
+    let netlist = p.netlist();
+    // The first pass found no scan error, so the second finds none either.
+    if let Some(d) = p.scan_err {
+        return Err(vec![d]);
+    }
+    let netlist = netlist.map_err(|d| vec![d])?;
+    Ok((netlist, p.tally.finish(file)))
+}
+
+/// Where the modules of a text start, found by the first pass of a read: the pass checks the
+/// whole text and finds the attributes, so a scan error anywhere comes before any parse error
+/// and the tally sees the attributes first.
+#[derive(Clone, Debug)]
+pub struct Outline {
+    /// The byte of each `module` keyword.
+    starts: Vec<usize>,
+    /// The text has a directive, which can change how the modules after it read, or no
+    /// module: one parser reads it.
+    whole: bool,
+    attributes: Vec<Span>,
+    len: usize,
+}
+
+impl Outline {
+    /// The parts of the text, one per module; none when one parser must read it.
+    #[must_use]
+    pub fn parts(&self) -> usize {
+        if self.whole { 0 } else { self.starts.len() }
+    }
+
+    /// The bytes of part `i`: from its `module` keyword (the start of the text for the first)
+    /// to the next.
+    #[must_use]
+    pub fn range(&self, i: usize) -> std::ops::Range<usize> {
+        let from = if i == 0 { 0 } else { self.starts[i] };
+        from..self.starts.get(i + 1).copied().unwrap_or(self.len)
+    }
+}
+
+/// The first pass of a read of `src`: where its modules start.
+///
+/// # Errors
+///
+/// The scan error of [`read`], or `VLG0007` for an attribute whose name starts with `UPF_`.
+pub fn outline(src: &[u8], file: &str) -> Result<Outline, Vec<Diagnostic>> {
     let mut attributes = Vec::new();
     let mut s = Scanner::new(src, file);
     let mut starts = Vec::new();
@@ -82,73 +157,79 @@ fn read_with<'a>(
             return Err(vec![d]);
         }
     }
-    let mut p = Parser::new(src, file, 0, src.len());
-    for span in attributes {
-        p.ignore("syntax", "attribute_instance", span);
-    }
-    if !directives
-        && starts.len() > 1
-        && let Some(for_each) = for_each
-        && let Some(r) = in_parts(src, file, &starts, for_each, &mut p.tally)
-    {
-        return Ok((r, p.tally.finish(file)));
-    }
-    p.refill();
-    let netlist = p.netlist();
-    // The first pass found no scan error, so the second finds none either.
-    if let Some(d) = p.scan_err {
-        return Err(vec![d]);
-    }
-    let netlist = netlist.map_err(|d| vec![d])?;
-    Ok((netlist, p.tally.finish(file)))
+    Ok(Outline {
+        whole: directives || starts.is_empty(),
+        starts,
+        attributes,
+        len: src.len(),
+    })
 }
 
-/// The modules of `src` read in parts, one from each start in `starts` (the first part from
-/// the start of the text), with the notes of the parts added to `tally`. `None` when a part has
-/// an error or the parts do not add up as one read: the text is then read by one parser.
-fn in_parts<'a>(
-    src: &'a [u8],
-    file: &str,
-    starts: &[usize],
-    for_each: ForEach<'_>,
-    tally: &mut Tally,
-) -> Option<Netlist<'a>> {
-    type Part<'a> = Option<(Vec<Module<'a>>, Tally, u64)>;
-    let n = starts.len();
-    let done: Vec<std::sync::Mutex<Part<'a>>> =
-        (0..n).map(|_| std::sync::Mutex::new(None)).collect();
-    for_each(n, &|i| {
-        let from = if i == 0 { 0 } else { starts[i] };
-        let to = starts.get(i + 1).copied().unwrap_or(src.len());
-        let mut p = Parser::new(src, file, from, to);
-        p.refill();
-        let read = p.netlist();
-        if p.scan_err.is_some() {
-            return;
-        }
-        if let Ok(nl) = read
-            && let Ok(mut slot) = done[i].lock()
-        {
-            *slot = Some((nl.modules, p.tally, p.const_bits));
-        }
-    });
-    let mut modules = Vec::new();
-    let mut tallies = Vec::with_capacity(n);
-    let mut bits = 0u64;
-    for slot in done {
-        let (m, t, b) = slot.into_inner().ok()??;
-        modules.extend(m);
-        tallies.push(t);
-        bits = bits.saturating_add(b);
-    }
-    if bits > const_budget(src) || !tally.fits(&tallies.iter().collect::<Vec<_>>()) {
+/// The notes and the constant bits of one part, for [`finish_parts`].
+#[derive(Default)]
+pub struct PartNotes {
+    tally: Tally,
+    const_bits: u64,
+}
+
+/// The modules of one part and its notes.
+pub type Part<'a> = (Vec<Module<'a>>, PartNotes);
+
+/// Reads part `i` of `outline` (the outline of `src`) alone. `None` when the part has an
+/// error: [`read`] then gives the error of the text.
+#[must_use]
+pub fn read_part<'a>(src: &'a [u8], file: &str, outline: &Outline, i: usize) -> Option<Part<'a>> {
+    let r = outline.range(i);
+    let mut p = Parser::new(src, file, r.start, r.end);
+    p.refill();
+    let read = p.netlist();
+    if p.scan_err.is_some() {
         return None;
     }
-    for t in tallies {
-        // `fits` holds, so each is taken in whole.
-        let _ = tally.absorb(t);
+    let nl = read.ok()?;
+    Some((
+        nl.modules,
+        PartNotes {
+            tally: p.tally,
+            const_bits: p.const_bits,
+        },
+    ))
+}
+
+/// The notes of a read of `src` from the notes of all parts of `outline`, in order, as
+/// [`read`] gives them. `None` when the parts do not add up as one read would count them (more
+/// distinct notes than the tally holds, or constants past the budget of the text): [`read`]
+/// then reads the text with one parser.
+#[must_use]
+pub fn finish_parts(
+    src: &[u8],
+    file: &str,
+    outline: &Outline,
+    parts: Vec<PartNotes>,
+) -> Option<Vec<Diagnostic>> {
+    let mut tally = attribute_tally(&outline.attributes);
+    let bits = parts
+        .iter()
+        .fold(0u64, |a, p| a.saturating_add(p.const_bits));
+    if bits > const_budget(src) || !tally.fits(&parts.iter().map(|p| &p.tally).collect::<Vec<_>>())
+    {
+        return None;
     }
-    Some(Netlist { modules })
+    for p in parts {
+        // `fits` holds, so each is taken in whole.
+        let _ = tally.absorb(p.tally);
+    }
+    Some(tally.finish(file))
+}
+
+/// A tally with the folded note of the attributes, which the parser skips.
+fn attribute_tally(attributes: &[Span]) -> Tally {
+    let mut tally = Tally::new();
+    let note = lookup(CONSTRUCTS, "syntax", "attribute_instance").map_or("", |c| c.note);
+    for &span in attributes {
+        tally.ignored(VLG0003, "syntax", "attribute_instance", span, note);
+    }
+    tally
 }
 
 /// The most bits all constants of `src` may hold.
