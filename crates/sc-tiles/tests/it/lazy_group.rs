@@ -3,7 +3,7 @@
 
 use hyper::StatusCode;
 use hyper::header::{CACHE_CONTROL, ETAG};
-use sc_tiles::serve::{Lazy, tile_reply, tile_reply_with};
+use sc_tiles::serve::{Lazy, batch_reply, tile_reply, tile_reply_with};
 use sc_tiles::{Archive, TileId, hex};
 
 fn archive() -> Archive {
@@ -95,4 +95,31 @@ fn a_lazy_group_has_the_headers_of_a_layout_tile() {
         tile_reply(&a, &cid, &["ctree-7", "0", "0", "0"], None).status(),
         StatusCode::NOT_FOUND
     );
+}
+
+#[test]
+fn a_layout_tile_outside_the_pyramid_is_a_bad_address() {
+    let a = archive();
+    let cid = hex(&a.meta().content_id);
+    let past = (a.meta().world.zmax + 1).to_string();
+    let last = (1_u32 << a.meta().world.zmax).to_string();
+    let deepest = a.meta().world.zmax.to_string();
+    let single = |z: &str, x: &str, y: &str| tile_reply(&a, &cid, &["p", z, x, y], None).status();
+    // The design is empty, so no group is known: a good address gets as far as the group list.
+    let batch =
+        |z: &str, x: &str, y: &str| batch_reply(&a, &cid, &[z, x, y], Some("p"), None).status();
+    // The one tile of level 0 is an address; a level, a column or a row past the grid is none.
+    assert_ne!(single("0", "0", "0"), StatusCode::NOT_FOUND);
+    assert_eq!(batch("0", "0", "0"), StatusCode::BAD_REQUEST);
+    for [z, x, y] in [
+        [past.as_str(), "0", "0"],
+        ["0", "1", "0"],
+        ["0", "0", "1"],
+        [deepest.as_str(), last.as_str(), "0"],
+        [deepest.as_str(), "0", last.as_str()],
+        ["255", "0", "0"],
+    ] {
+        assert_eq!(single(z, x, y), StatusCode::NOT_FOUND, "{z}/{x}/{y}");
+        assert_eq!(batch(z, x, y), StatusCode::NOT_FOUND, "{z}/{x}/{y}");
+    }
 }

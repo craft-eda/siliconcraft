@@ -124,8 +124,9 @@ pub enum Lazy {
 }
 
 /// The reply to `GET /v1/t/{cid}/{group}/{z}/{x}/{y}`: 200 with the blob, 304 for a fresh `ETag`,
-/// 204 for a blob the pyramid does not have (empty), 404 for another content id or a bad address.
-/// `cid` is the content id of the request and `rest` the four address parts (group, z, x, y). `if_none_match` is the request header, if any.
+/// 204 for a blob the pyramid does not have (empty), 404 for another content id or a bad address
+/// (one that is no tile of the pyramid). `cid` is the content id of the request and `rest` the
+/// four address parts (group, z, x, y). `if_none_match` is the request header, if any.
 #[must_use]
 pub fn tile_reply(
     tiles: &impl Blobs,
@@ -155,24 +156,11 @@ pub fn tile_reply_with(
     if let [g, z, x, y] = rest
         && crate::parse_group(g).is_none()
     {
-        let id = (|| {
-            Some(TileId {
-                z: z.parse().ok()?,
-                x: x.parse().ok()?,
-                y: y.parse().ok()?,
-            })
-        })();
-        let Some(id) = id else {
+        // An address outside the pyramid is refused before a group that is made on request
+        // computes the bounds of a tile that is not there.
+        let Some(id) = tile_xyz(&[z, x, y]).filter(|id| tiles.meta().world.has(*id)) else {
             return reply(StatusCode::NOT_FOUND, "bad tile address\n");
         };
-        // An address outside the pyramid is refused as the archive path does, before a group
-        // that is made on request computes the bounds of a tile that is not there.
-        if id.z > tiles.meta().world.zmax
-            || id.x >= 1u32 << id.z.min(31)
-            || id.y >= 1u32 << id.z.min(31)
-        {
-            return reply(StatusCode::NOT_FOUND, "bad tile address\n");
-        }
         return match lazy(g, id) {
             Lazy::Unknown => reply(StatusCode::NOT_FOUND, "bad tile address\n"),
             Lazy::Empty => empty_reply(),
@@ -188,7 +176,7 @@ pub fn tile_reply_with(
             }
         };
     }
-    let Some((group, id)) = tile_id(rest) else {
+    let Some((group, id)) = tile_id(rest).filter(|t| tiles.meta().world.has(t.1)) else {
         return reply(StatusCode::NOT_FOUND, "bad tile address\n");
     };
     let Some((bytes, hash)) = tiles.blob(id, group) else {
@@ -270,7 +258,7 @@ pub fn batch_reply(
     if !cid.eq_ignore_ascii_case(&hex(&tiles.meta().content_id)) {
         return reply(StatusCode::NOT_FOUND, "unknown content id\n");
     }
-    let Some(id) = tile_xyz(rest) else {
+    let Some(id) = tile_xyz(rest).filter(|id| tiles.meta().world.has(*id)) else {
         return reply(StatusCode::NOT_FOUND, "bad tile address\n");
     };
     let Some(list) = groups else {
