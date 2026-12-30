@@ -25,6 +25,7 @@ sc-drc = { path = "../sc-drc" }
 sc-gpu = { path = "../sc-gpu" }
 sc-grid = { path = "../sc-grid" }
 sc-kernel = { path = "../sc-kernel" }
+sc-rcx-rules = { path = "../sc-rcx-rules" }
 sc-sat = { path = "../sc-sat" }
 sc-steiner = { path = "../sc-steiner" }
 serde = { version = "1.0.229", features = ["derive"] }

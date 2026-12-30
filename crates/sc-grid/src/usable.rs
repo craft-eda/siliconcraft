@@ -193,6 +193,15 @@ impl UsableBase {
     /// # Errors
     /// The errors of the capacity build.
     pub fn nominal(&self) -> Result<Vec<i64>, Diagnostic> {
+        Ok(self.nominal_map()?.lengths())
+    }
+
+    /// The capacity of every layer before any blockage, merged like the capacity: the tracks of
+    /// each tile.
+    ///
+    /// # Errors
+    /// The errors of the capacity build.
+    pub fn nominal_map(&self) -> Result<CapacityMap, Diagnostic> {
         let open: Vec<LayerInput<'_>> = self
             .layers
             .iter()
@@ -208,7 +217,7 @@ impl UsableBase {
         if factor > 1 {
             open = open.coarsen(factor, factor);
         }
-        Ok(open.lengths())
+        Ok(open)
     }
 
     /// The tile grid of the capacities it gives (the fine grid merged by the coarsening factor).

@@ -24,6 +24,7 @@ pub mod congestion;
 pub mod items;
 pub mod layers;
 pub mod rank;
+pub mod rates;
 pub mod reserve;
 pub mod resource;
 pub mod rudy;
