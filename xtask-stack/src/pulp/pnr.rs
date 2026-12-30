@@ -2754,8 +2754,9 @@ fn back_steps_with(
                 .pdn
                 .as_ref()
                 .map_or_else(|| serde_json::json!({}), |k| k.plan.clone()),
-            // A gap between two macros can be too narrow for a strap: its rail pieces float and
-            // are reported, not refused.
+            // A gap between two macros can be too narrow for a strap: the cells there have no
+            // power, and the check reports their rails as floating and their pins as joined to
+            // no grid. The report stays a report until the floorplans leave no such gap.
             "floorplan.pdn_check" => serde_json::json!({
                 "require": if fp.macros.is_some() { "report" } else { "clean" }
             }),

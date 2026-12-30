@@ -4256,6 +4256,15 @@ better = "lower"
 change = { pct = 5 }
 
 [[metric]]
+key = "pdn_check.disjoint_pins"
+stage = "placement"
+label = "pdn_check: pins with no path to the grid"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
 key = "pdn_check.crossings"
 stage = "placement"
 label = "pdn_check: crossings"

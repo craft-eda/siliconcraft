@@ -145,12 +145,22 @@ pub fn macro_pins(d: &Design, libs: &LibSet) -> Vec<MacroPin> {
     out
 }
 
-/// Whether the design has a placed macro with a pin shape on a routing layer.
+/// Whether a placed macro of the design has a pin shape on a routing layer whose pin maps to a
+/// supply net of the plan (`PinSupplies`, the rule of the build): the `macro_pins` pattern has
+/// something to make.
 #[must_use]
-pub fn has_macro_pins(d: &Design) -> bool {
-    d.libs
-        .as_deref()
-        .is_some_and(|libs| !macro_pins(d, libs).is_empty())
+pub fn has_supply_macro_pins(d: &Design) -> bool {
+    let (Some(libs), Some(data)) = (d.libs.as_deref(), super::data_of(d)) else {
+        return false;
+    };
+    let mut rule = super::supply::PinSupplies::new(data);
+    macro_pins(d, libs).iter().any(|p| {
+        rule.of(libs, p.cell)
+            .get(p.pin)
+            .copied()
+            .flatten()
+            .is_some()
+    })
 }
 
 /// `r` grown by `by` on every side.

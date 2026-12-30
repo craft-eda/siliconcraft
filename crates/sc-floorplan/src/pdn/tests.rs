@@ -721,6 +721,50 @@ fn blockages_cut_shapes_and_skip_vias() {
 }
 
 #[test]
+fn macro_pins_are_made_only_for_pins_that_match_a_supply_net() {
+    use super::geom::has_supply_macro_pins;
+    let place_macro = |db: &mut Db, status: PlaceStatus| {
+        let libs = db.snapshot().design.libs.clone().unwrap();
+        let blk = libs.cell("blk").unwrap();
+        let top = db.snapshot().design.top.unwrap();
+        let mut t = db.begin();
+        let m = t
+            .add_inst(sc_db::ROOT_SCOPE, "m0", top, MasterRef::LibCell(blk))
+            .unwrap();
+        t.place(m, p(3000, 0), Orient::N, status).unwrap();
+        let _ = t.commit("macro");
+    };
+    // The pins of the block are `VDD` and `VSS`: the supplies match them.
+    let mut db = design(0);
+    apply_supply(&mut db, &supplies());
+    assert!(!has_supply_macro_pins(&db.snapshot().design), "no macro");
+    place_macro(&mut db, PlaceStatus::Fixed);
+    assert!(has_supply_macro_pins(&db.snapshot().design));
+    // Supplies that name other pins match no pin of the block.
+    let mut db = design(0);
+    let other = vec![
+        Supply {
+            net: "VDD".into(),
+            use_: SupplyUse::Power,
+            pins: vec!["VCCD1".into()],
+        },
+        Supply {
+            net: "VSS".into(),
+            use_: SupplyUse::Ground,
+            pins: vec!["VSSD1".into()],
+        },
+    ];
+    apply_supply(&mut db, &other);
+    place_macro(&mut db, PlaceStatus::Fixed);
+    assert!(!has_supply_macro_pins(&db.snapshot().design));
+    // An unplaced macro has no pin shape.
+    let mut db = design(0);
+    apply_supply(&mut db, &supplies());
+    place_macro(&mut db, PlaceStatus::Unplaced);
+    assert!(!has_supply_macro_pins(&db.snapshot().design));
+}
+
+#[test]
 fn a_strategy_blockage_and_a_macro_cut_the_rails() {
     let mut db = design(0);
     let libs = db.snapshot().design.libs.clone().unwrap();
@@ -761,10 +805,9 @@ fn a_strategy_blockage_and_a_macro_cut_the_rails() {
     assert_eq!(pieces(2000), [(0, 5000)]);
 }
 
-#[test]
-fn a_rail_piece_shorter_than_a_site_is_not_made() {
-    // The site is 100 wide. The blockage at y 4000 leaves 50 DBU at each end of the rail and the
-    // one at y 3000 leaves 150 DBU at the left end.
+/// A design with hard placement blockages `covers` (x0, y0, x1, y1) and the grid built: the
+/// rails, and with `straps` vertical straps on `m2` too.
+fn grid_with_placement_covers(covers: &[[i32; 4]], straps: bool) -> Db {
     let mut db = design(0);
     let libs = db.snapshot().design.libs.clone().unwrap();
     let c = libs.cell("c").unwrap();
@@ -774,77 +817,89 @@ fn a_rail_piece_shorter_than_a_site_is_not_made() {
         .add_inst(sc_db::ROOT_SCOPE, "u0", top, MasterRef::LibCell(c))
         .unwrap();
     t.place(u, p(0, 0), Orient::N, PlaceStatus::Placed).unwrap();
-    let _ = t.commit("cell");
+    for cover in covers {
+        t.add_blockage(
+            BlockageKind::Placement,
+            Rect {
+                lo: p(cover[0], cover[1]),
+                hi: p(cover[2], cover[3]),
+            },
+            0.0,
+            None,
+        )
+        .unwrap();
+    }
+    let _ = t.commit("covers");
     apply_supply(&mut db, &supplies());
-    let mut s = strategy("rails", "rails");
-    s.blockages_um = vec![[0.05, 3.9, 4.95, 4.1], [0.15, 2.9, 4.95, 3.1]];
-    apply_plan(&mut db, &[rails_pattern()], &[s]);
+    if straps {
+        apply_plan(
+            &mut db,
+            &[rails_pattern(), straps_pattern("v", "m2", Axis::Vertical)],
+            &[strategy("rails", "rails"), strategy("straps", "v")],
+        );
+    } else {
+        apply_plan(&mut db, &[rails_pattern()], &[strategy("rails", "rails")]);
+    }
     let b = build(&db.snapshot(), &[]).unwrap();
     apply_build(&mut db, &b);
-    let pieces = |y: i32| {
-        let mut v: Vec<_> = segs(&db)
-            .into_iter()
-            .filter(|s| s.2.y == y)
-            .map(|s| (s.2.x, s.3.x))
-            .collect();
-        v.sort_unstable();
-        v
-    };
-    assert_eq!(pieces(4000), []);
-    assert_eq!(pieces(3000), [(0, 150)]);
-    assert_eq!(pieces(2000), [(0, 5000)]);
+    db
 }
 
-/// The rail pieces at the heights `ys` of the rails strategy on a design with one hard placement
-/// blockage `cover` (x0, y0, x1, y1).
-fn rails_with_placement_cover(cover: [i32; 4], ys: &[i32]) -> Vec<Vec<(i32, i32)>> {
-    let mut db = design(0);
-    let libs = db.snapshot().design.libs.clone().unwrap();
-    let c = libs.cell("c").unwrap();
-    let top = db.snapshot().design.top.unwrap();
-    let mut t = db.begin();
-    let u = t
-        .add_inst(sc_db::ROOT_SCOPE, "u0", top, MasterRef::LibCell(c))
-        .unwrap();
-    t.place(u, p(0, 0), Orient::N, PlaceStatus::Placed).unwrap();
-    t.add_blockage(
-        BlockageKind::Placement,
-        Rect {
-            lo: p(cover[0], cover[1]),
-            hi: p(cover[2], cover[3]),
-        },
-        0.0,
-        None,
-    )
-    .unwrap();
-    let _ = t.commit("cover");
-    apply_supply(&mut db, &supplies());
-    apply_plan(&mut db, &[rails_pattern()], &[strategy("rails", "rails")]);
-    let b = build(&db.snapshot(), &[]).unwrap();
-    apply_build(&mut db, &b);
-    ys.iter()
-        .map(|&y| {
-            let mut v: Vec<_> = segs(&db)
-                .into_iter()
-                .filter(|s| s.2.y == y)
-                .map(|s| (s.2.x, s.3.x))
-                .collect();
-            v.sort_unstable();
-            v
-        })
-        .collect()
+/// The rail pieces of `m1` at height `y`, by x.
+fn rail_pieces_at(db: &Db, y: i32) -> Vec<(i32, i32)> {
+    let mut v: Vec<_> = segs(db)
+        .into_iter()
+        .filter(|s| s.1 == 0 && s.2.y == y)
+        .map(|s| (s.2.x, s.3.x))
+        .collect();
+    v.sort_unstable();
+    v
 }
 
 #[test]
-fn a_rail_stops_where_a_placement_blockage_takes_the_rows_on_both_sides() {
-    // The blockage holds the rails at y 2000 and 3000 inside it. The rail at y 1000 is the top
-    // of the row below it, whose sites are free; the blockage ends at 3500, so the rail at 4000
-    // is outside it.
-    let got = rails_with_placement_cover([1500, 1500, 3500, 3500], &[1000, 2000, 3000, 4000]);
-    assert_eq!(got[0], [(0, 5000)]);
-    assert_eq!(got[1], [(0, 1500), (3500, 5000)]);
-    assert_eq!(got[2], [(0, 1500), (3500, 5000)]);
-    assert_eq!(got[3], [(0, 5000)]);
+fn a_rail_over_a_placement_blockage_stays_whole() {
+    // The blockage holds the rows from 1500 to 3500. The rails at y 2000 and 3000 in it stay
+    // whole, since a strap can stand over the blockage and meet them there; so do the rails at
+    // its edges.
+    let db = grid_with_placement_covers(&[[1500, 1500, 3500, 3500]], false);
+    for y in [1000, 2000, 3000, 4000] {
+        assert_eq!(rail_pieces_at(&db, y), [(0, 5000)], "y {y}");
+    }
+}
+
+#[test]
+fn a_rail_with_less_than_a_site_outside_the_blockages_is_not_made() {
+    // The site is 100 wide. The blockage leaves 30 DBU at the left and 20 at the right of the
+    // rails inside it: 50 DBU that cells can take, so they are not made. A rail at the edge of
+    // the blockage serves the free row beside it and stays.
+    let db = grid_with_placement_covers(&[[30, 1500, 4980, 3500]], false);
+    assert_eq!(rail_pieces_at(&db, 1000), [(0, 5000)]);
+    assert!(rail_pieces_at(&db, 2000).is_empty());
+    assert!(rail_pieces_at(&db, 3000).is_empty());
+    assert_eq!(rail_pieces_at(&db, 4000), [(0, 5000)]);
+}
+
+#[test]
+fn user_blockages_without_macros_leave_no_floating_rail() {
+    let db = grid_with_placement_covers(&[[300, 1500, 2500, 3500], [2600, 500, 4700, 2500]], true);
+    let rep = check(&db.snapshot()).unwrap();
+    assert_eq!(rep.floating.values().sum::<u64>(), 0, "{rep:?}");
+    assert_eq!(rep.missing, 0, "{rep:?}");
+}
+
+#[test]
+fn a_strap_over_a_placement_blockage_meets_the_rail_there() {
+    // The strap at x 500 stands over the blockage from 300 to 4700, and the rails in the
+    // blockage reach it: a stack of vias is made inside the blockage and nothing floats.
+    let db = grid_with_placement_covers(&[[300, 1500, 4700, 3500]], true);
+    let rep = check(&db.snapshot()).unwrap();
+    assert_eq!(rep.floating.values().sum::<u64>(), 0, "{rep:?}");
+    assert_eq!(rep.missing, 0, "{rep:?}");
+    let inside = vias(&db)
+        .into_iter()
+        .filter(|v| (300..=4700).contains(&v.1.x) && (1500..=3500).contains(&v.1.y))
+        .count();
+    assert!(inside > 0);
 }
 
 /// The rails of the macro test with the spacing the layer `m1` asks for, as a table of the width
@@ -1164,6 +1219,101 @@ fn check_finds_unreached_pins_missing_vias_and_floating_shapes() {
     assert_eq!(rep.floating.get("VDD"), Some(&0));
     let codes: Vec<_> = rep.errors().iter().map(|e| code(e).to_owned()).collect();
     assert_eq!(codes, ["FLP0028", "FLP0029", "FLP0030"]);
+}
+
+#[test]
+fn a_pin_on_a_rail_that_is_not_joined_to_the_grid_is_disjoint_not_unreached() {
+    let mut db = built(2);
+    assert!(check(&db.snapshot()).unwrap().clean());
+    let snap = db.snapshot();
+    let libs = snap.design.libs.clone().unwrap();
+    let top = snap.design.top.unwrap();
+    let mut t = db.begin();
+    // A cell half a row up, with its own rail pieces on `m1` that touch nothing else: its pins
+    // touch wires of their nets, but not wires of the grid.
+    let u = t
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "off",
+            top,
+            MasterRef::LibCell(libs.cell("c").unwrap()),
+        )
+        .unwrap();
+    t.place(u, p(1200, 500), Orient::N, PlaceStatus::Placed)
+        .unwrap();
+    for (net, y) in [("VDD", 1500), ("VSS", 500)] {
+        let net = super::supply::top_net(&snap.design, top, net).unwrap();
+        t.add_seg(sc_db::Seg {
+            mask: None,
+            net,
+            layer: LayerId::new(0),
+            a: p(1200, y),
+            b: p(1400, y),
+            width: 200,
+            ext_a: None,
+            ext_b: None,
+            kind: RouteKind::Special,
+            status: RouteStatus::Fixed,
+            shape: RouteShape::FollowPin,
+            form: sc_db::SegForm::Path,
+        })
+        .unwrap();
+    }
+    let _ = t.commit("island");
+    let rep = check(&db.snapshot()).unwrap();
+    assert_eq!(rep.unreached, 0);
+    assert_eq!((rep.disjoint, rep.pins), (2, 6));
+    assert_eq!(rep.disjoint_list, ["off/VDD", "off/VSS"]);
+    assert_eq!(rep.floating.get("VDD"), Some(&1));
+    assert_eq!(rep.floating.get("VSS"), Some(&1));
+    let errors = rep.errors();
+    let found = errors.iter().find(|e| code(e) == "FLP0167").unwrap();
+    assert_eq!(
+        found.message,
+        "2 of 6 PG pins touch only wires that are not joined to the main power grid of their net, for example off/VDD, off/VSS"
+    );
+    assert!(errors.iter().all(|e| code(e) != "FLP0028"));
+}
+
+#[test]
+fn the_pins_of_a_macro_with_no_strap_over_it_are_disjoint() {
+    let mut db = design(1);
+    let libs = db.snapshot().design.libs.clone().unwrap();
+    let blk = libs.cell("blk").unwrap();
+    let top = db.snapshot().design.top.unwrap();
+    let mut t = db.begin();
+    let m = t
+        .add_inst(sc_db::ROOT_SCOPE, "m0", top, MasterRef::LibCell(blk))
+        .unwrap();
+    t.place(m, p(3000, 10_000), Orient::N, PlaceStatus::Fixed)
+        .unwrap();
+    let _ = t.commit("macro");
+    apply_supply(&mut db, &supplies());
+    // The macro stands above the rows, where no strap runs.
+    let straps = strategy("straps", "v");
+    let pins = PatternParams {
+        name: "mp".into(),
+        spec: PatternSpec::MacroPins,
+    };
+    let mut mp = strategy("mp", "mp");
+    mp.region_um = Some([0.0, 0.0, 6.0, 12.0]);
+    apply_plan(
+        &mut db,
+        &[
+            rails_pattern(),
+            straps_pattern("v", "m2", Axis::Vertical),
+            pins,
+        ],
+        &[strategy("rails", "rails"), straps, mp],
+    );
+    let b = build(&db.snapshot(), &[]).unwrap();
+    apply_build(&mut db, &b);
+    let rep = check(&db.snapshot()).unwrap();
+    // The pin shapes of the macro are wires of its nets, so the pins touch a wire, but those
+    // wires are in no piece of the grid.
+    assert_eq!(rep.unreached, 0, "{rep:?}");
+    assert_eq!(rep.disjoint_list, ["m0/VDD", "m0/VSS"], "{rep:?}");
+    assert!(rep.errors().iter().any(|e| code(e) == "FLP0167"));
 }
 
 #[test]

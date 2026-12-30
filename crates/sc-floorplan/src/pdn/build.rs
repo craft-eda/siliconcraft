@@ -853,23 +853,28 @@ fn rails(
                     y: yc - width / 2 + width,
                 },
             };
-            let mut cuts: Vec<_> = blockers
+            let cuts: Vec<_> = blockers
                 .iter()
                 .filter(|b| touch(b, &rect))
                 .map(|b| (b.lo.x, b.hi.x))
                 .collect();
-            // A rail has no sites to serve where a hard placement blockage covers the rows on
-            // both sides of it (the blockage reaches past the rail on both sides).
-            cuts.extend(
-                covers
-                    .iter()
-                    .filter(|c| c.lo.y < rect.lo.y && c.hi.y > rect.hi.y)
-                    .map(|c| (c.lo.x, c.hi.x)),
-            );
+            // The hard placement blockages (the halos of macros among them) that cover the rows
+            // on both sides of the rail: there are no sites there.
+            let covered: Vec<_> = covers
+                .iter()
+                .filter(|c| c.lo.y < rect.lo.y && c.hi.y > rect.hi.y)
+                .map(|c| (c.lo.x, c.hi.x))
+                .collect();
             for (a, b) in cut_interval(x0, x1, cuts) {
-                // A piece shorter than a site serves no cell, and no strap fits to connect it:
-                // the strip between the edge of a macro and the start of its obstruction.
-                if b - a < site_w {
+                // A piece whose part outside the blockages is shorter than a site serves no
+                // cell, and no strap fits to connect it: the strip between the edge of a macro
+                // and the start of its obstruction is one. A longer piece stays whole: a strap
+                // can stand over a halo and meet the rail there.
+                let free: Dbu = cut_interval(a, b, covered.clone())
+                    .iter()
+                    .map(|(l, h)| h - l)
+                    .sum();
+                if free < site_w {
                     continue;
                 }
                 out.push((

@@ -14,8 +14,8 @@ use sc_db::{RouteKind, RouteStatus, Via, ViaRef};
 use sc_floorplan::codes::{CHECK_REPORT, DEFAULT_PLAN};
 use sc_floorplan::pdn::build::{DefRef, build_replace};
 use sc_floorplan::pdn::check::check_with;
-use sc_floorplan::pdn::geom::has_macro_pins;
 use sc_floorplan::pdn::data::{Axis, Supply, SupplyUse};
+use sc_floorplan::pdn::geom::has_supply_macro_pins;
 use sc_floorplan::pdn::plan::{
     ConnectParams, PatternParams, PatternSpec, StrategyParams, ViaArrayParams, ViaRuleParams, plan,
 };
@@ -610,7 +610,7 @@ impl Command<Ctx> for PdnPlanCmd {
             "Stores the plan of the power grid: patterns (geometry only) and strategies (a pattern bound to supply nets, a region, via rules and blockages). `floorplan.pdn` builds it.\n\n\
             A `rails` pattern runs one rail per row and supply pin along the rows, as wide as the cells' rail pins, on `layer` (not given: the lowest routing layer of the cells' rail pins); `pin_layer` takes the position and width from the pins on another layer, for follow pins on a layer the cells have no pins on. A `straps` pattern has a layer, a direction, a width, the gap between the straps of one group, a pitch between groups and the offset from the region edge to the centre of the first strap. A `ring` pattern is one core ring: `layers` and `widths_um` each give the horizontal sides (bottom and top) and the vertical sides (left and right), and one band per net goes round the region (not given: the core), the first net of the strategy innermost, `offset_um` from the region edge to the inner edge of the first band and `spacing_um` between the bands of two nets; every value is required. One strategy builds the four sides and the vias of the corners, and each side runs to the outer edge of the crossing bands, so the corners close. A `macro_pins` pattern has no value: each supply pin shape of a placed macro on a routing layer, whose pin matches a net of the strategy, is made as special wiring of that net, so the straps of the net on the other layers meet it and get a via stack where they overlap, as the macro grid of the reference generator connects the pins of a block to the grid [@openroad-pdn]; build it after the straps. A `pad_straps` pattern has a layer and a width: it straps each core supply pad (the supply pads of the role core power or core ground of the I/O rules) from a shape of its pin on that layer, on the side that faces the core, to the far edge of the band of its net on that side. Build the ring strategy before the strategies of straps, so the straps run to the ring, and before the pad straps. No value of a ring or of pad straps has a default. A strategy names its nets (not given: every supply net), a region (not given: the core), the via rule of a layer pair (not given: the first generate rule of the library for the pair) and blockages.\n\n\
             `connects` lists the pairs of layers to connect. Not given, every crossing of two shapes of one net on different layers gets a stack of vias. Given, only the listed pairs do, and two parallel shapes of a listed pair that overlap get one via along the overlap. `via_arrays` gives vias by their numbers (cut size, cut pitch, rows, columns, enclosures) for a layer pair that has no generate rule that fits; such a via replaces the rule in every stack.\n\n\
-            With no patterns and no strategies, the plan is the default plan of the `pdn` knobs: rails, vertical and horizontal straps on the layers of `pdn.layers` (note `FLP0035`). The knob defaults are the sky130 high-density plan of the open reference flow. A strategy of two nets or more whose straps or ring have a spacing of 0 is `FLP0151`. A plan that breaks a rule is `FLP0022`; changing the plan while strategies are built is `FLP0024`.",
+            With no patterns and no strategies, the plan is the default plan of the `pdn` knobs: rails, vertical and horizontal straps on the layers of `pdn.layers`, and, when a placed macro has a supply pin that matches a supply net, the `macro_pins` pattern, so the straps reach those pins (note `FLP0035`). The knob defaults are the sky130 high-density plan of the open reference flow. A strategy of two nets or more whose straps or ring have a spacing of 0 is `FLP0151`. A plan that breaks a rule is `FLP0022`; changing the plan while strategies are built is `FLP0024`.",
         )
         .with_examples(const { &[
             Example::script("Store the default plan", 
@@ -659,7 +659,7 @@ floorplan.pdn_plan -label plan
         let arrays = array_params(p.via_arrays);
         let (patterns, strategies) = if default_plan_used {
             let k = PdnKnobs::from_values(&ctx.env.knobs)?;
-            default_plan(&k, has_macro_pins(&snap.design))?
+            default_plan(&k, has_supply_macro_pins(&snap.design))?
         } else {
             let patterns = p
                 .patterns
@@ -976,8 +976,10 @@ pub struct PdnCheckParams {
 pub struct PdnCheckOut {
     /// PG pins with a shape on a routing layer, checked.
     pub pins: u64,
-    /// Of them, those that do not reach the grid.
+    /// Of them, those that touch no wire of their net.
     pub unreached_pins: u64,
+    /// Of them, those that touch only wires that are not in the main piece of their net.
+    pub disjoint_pins: u64,
     /// Crossings checked.
     pub crossings: u64,
     /// Of them, those without a via.
@@ -1051,7 +1053,7 @@ impl Command<Ctx> for PdnCheckCmd {
         )
         .with_description(
             "Checks the special wiring of the supply nets.\n\n\
-            A PG pin of a placed instance with a shape on a routing layer must touch a shape of its supply net on that layer (`FLP0028`); pins without such a shape (well and substrate pins) are not checked. A horizontal and a vertical shape of one net on different layers that overlap must have a via of the net inside the overlap between each pair of adjacent routing layers between them, unless a blockage or a macro shape covers a layer of the stack (`FLP0029`). The wires of each net must be one piece: wires that touch on a layer and vias whose metal touches them join, and every piece but the largest is floating (`FLP0030`). Every special via must touch a wire or another via of the net on both its layers and reach a wire (`FLP0053`). With a core ring and I/O rules: the net of the role core power must be a power net and that of core ground a ground net (`FLP0143`), each core ring (one net and one region) must have four sides, each one band over the whole ring (`FLP0142`), and be one piece over its own bands and the vias at their overlaps (`FLP0149`), each pad strap must touch a pin shape of a core supply pad of its net (`FLP0141`) and be in one piece with a ring band of its net (`FLP0148`), and the pin of each core supply pad must touch a shape in the largest piece of its net, the core grid (`FLP0140`). The nets of the I/O ring (`io_ring_nets` that are no supply net of the grid) are not counted: their rails are the pad cells themselves, checked by `floorplan.pin_check`. A plan with `connects` requires vias only at the crossings of those pairs. The special shapes and the metal of the special vias that overlap or touch, on a layer, a special shape, a pin or an obstruction of another net, of unconnected power or ground pins or of a cell obstruction are a short (`FLP0146`), found by the short rule of the design rule engine over the shapes in the design. The pins of pad cells are left out of the PG pin check when the design has I/O rules, because `floorplan.pin_check` and the pad check cover them. The design rules of the shapes are the work of `route.check`.\n\n\
+            A PG pin of a placed instance with a shape on a routing layer must touch a shape of its supply net on that layer (`FLP0028`), and a shape in the main piece of the net, the largest piece of wires joined on a layer or through vias (`FLP0167` for a pin that touches only other pieces); pins without such a shape (well and substrate pins) are not checked. A horizontal and a vertical shape of one net on different layers that overlap must have a via of the net inside the overlap between each pair of adjacent routing layers between them, unless a blockage or a macro shape covers a layer of the stack (`FLP0029`). The wires of each net must be one piece: wires that touch on a layer and vias whose metal touches them join, and every piece but the largest is floating (`FLP0030`). Every special via must touch a wire or another via of the net on both its layers and reach a wire (`FLP0053`). With a core ring and I/O rules: the net of the role core power must be a power net and that of core ground a ground net (`FLP0143`), each core ring (one net and one region) must have four sides, each one band over the whole ring (`FLP0142`), and be one piece over its own bands and the vias at their overlaps (`FLP0149`), each pad strap must touch a pin shape of a core supply pad of its net (`FLP0141`) and be in one piece with a ring band of its net (`FLP0148`), and the pin of each core supply pad must touch a shape in the largest piece of its net, the core grid (`FLP0140`). The nets of the I/O ring (`io_ring_nets` that are no supply net of the grid) are not counted: their rails are the pad cells themselves, checked by `floorplan.pin_check`. A plan with `connects` requires vias only at the crossings of those pairs. The special shapes and the metal of the special vias that overlap or touch, on a layer, a special shape, a pin or an obstruction of another net, of unconnected power or ground pins or of a cell obstruction are a short (`FLP0146`), found by the short rule of the design rule engine over the shapes in the design. The pins of pad cells are left out of the PG pin check when the design has I/O rules, because `floorplan.pin_check` and the pad check cover them. The design rules of the shapes are the work of `route.check`.\n\n\
             `require` is `clean` or `report`. With `clean`, each kind of finding is one error with its count and the first ones. With `report`, one note `FLP0038` gives the counts, one note `FLP0054` lists the first floating shapes, crossings without a via and unconnected vias, and the step succeeds. The output has the same counts and lists. It changes nothing.",
         )
         .with_examples(const { &[Example::script("Check the default sky130 grid", 
@@ -1071,7 +1073,7 @@ floorplan.pdn -label pdn
 floorplan.pdn_check -require report -label check
 ")]})
         .with_see_also(&["floorplan.pdn"])
-        .with_diagnostics(&["FLP0023", "FLP0028", "FLP0029", "FLP0030", "FLP0038", "FLP0053", "FLP0054", "FLP0140", "FLP0141", "FLP0142", "FLP0143", "FLP0146", "FLP0148", "FLP0149"])
+        .with_diagnostics(&["FLP0023", "FLP0028", "FLP0167", "FLP0029", "FLP0030", "FLP0038", "FLP0053", "FLP0054", "FLP0140", "FLP0141", "FLP0142", "FLP0143", "FLP0146", "FLP0148", "FLP0149"])
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Floorplan], &[], &[])
     }
 
@@ -1084,6 +1086,7 @@ floorplan.pdn_check -require report -label check
         let floating: u64 = rep.floating.values().sum();
         let mut metric = |name: &str, v: f64| ctx.env.events.metric(None, name, v);
         metric("floorplan.pdn_check.unreached_pins", f(rep.unreached));
+        metric("floorplan.pdn_check.disjoint_pins", f(rep.disjoint));
         metric("floorplan.pdn_check.missing_vias", f(rep.missing));
         metric("floorplan.pdn_check.floating_shapes", f(floating));
         metric(
@@ -1101,9 +1104,10 @@ floorplan.pdn_check -require report -label check
                     ctx.env.emit(Diagnostic::new(
                         CHECK_REPORT,
                         format!(
-                            "power grid: {} of {} pins do not reach it, {} of {} crossings have no via, {floating} shapes are floating, {} of {} core supply pads do not reach it, {} of {} pad straps touch no pin, {} are off the ring, {} of {} core rings have a side missing, {} are in pieces, {} shorts, {} supply roles have the wrong polarity",
+                            "power grid: {} of {} pins do not reach it, {} have no path to it, {} of {} crossings have no via, {floating} shapes are floating, {} of {} core supply pads do not reach it, {} of {} pad straps touch no pin, {} are off the ring, {} of {} core rings have a side missing, {} are in pieces, {} shorts, {} supply roles have the wrong polarity",
                             rep.unreached,
                             rep.pins,
+                            rep.disjoint,
                             rep.missing,
                             rep.crossings,
                             rep.unreached_pads,
@@ -1127,6 +1131,7 @@ floorplan.pdn_check -require report -label check
         Ok(PdnCheckOut {
             pins: rep.pins,
             unreached_pins: rep.unreached,
+            disjoint_pins: rep.disjoint,
             crossings: rep.crossings,
             missing_vias: rep.missing,
             blocked_crossings: rep.blocked,

@@ -329,6 +329,8 @@ pub const BLOCKAGE_DBU: Code = Code::error("FLP0164");
 pub const BLOCKAGE_NO_DIE: Code = Code::error("FLP0165");
 /// The top module has an instance of a block with no frame in the trial.
 pub const BLOCK_NO_FRAME: Code = Code::error("FLP0166");
+/// A PG pin touches only wires that are not joined to the main power grid of its net.
+pub const PIN_DISJOINT: Code = Code::error("FLP0167");
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -624,7 +626,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DEFAULT_PLAN,
         summary: "the power grid plan is the default plan from the knobs",
-        explanation: "`floorplan.pdn_plan` was given no patterns and no strategies, so it stores the default plan that the `pdn` knobs describe: rails and two strap layers over all supply nets. The message lists the values. Severity: note.",
+        explanation: "`floorplan.pdn_plan` was given no patterns and no strategies, so it stores the default plan that the `pdn` knobs describe: rails and two strap layers over all supply nets, and the macro pins pattern when a placed macro has a supply pin that matches a supply net. The message lists the values. Severity: note.",
     },
     CodeInfo {
         code: NO_ROWS,
@@ -1115,5 +1117,10 @@ pub const CODES: &[CodeInfo] = &[
         code: BLOCK_NO_FRAME,
         summary: "an instance of a block has no frame",
         explanation: "A trial floorplan that keeps each instance of a block (`design.block`) as one movable macro takes its footprint from the frame of the block, and the frames given have none for the module of this instance. The message names the instance and the module. Give the trial a frame for the block. Severity: error.",
+    },
+    CodeInfo {
+        code: PIN_DISJOINT,
+        summary: "PG pins touch only wires that are not joined to the power grid",
+        explanation: "A power or ground pin of a placed instance, with a shape on a routing layer, touches wires of its supply net, but none of them is in the main piece of the net: the wires that touch each other on a layer or through the metal of vias form pieces, and the largest piece of a net is its grid. The pin has no path to the grid, so the cell is not powered. The message gives the number of such pins and the first ones as `instance/pin`. A pin that touches no wire at all is `FLP0028`. Severity: error.",
     },
 ];

@@ -65,6 +65,11 @@ pub struct CheckReport {
     pub unreached: u64,
     /// The first unreached pins as `instance/pin`.
     pub unreached_list: Vec<String>,
+    /// Of the pins that touch a wire of their net, those whose wires are all in pieces other than
+    /// the main piece of the net: they are joined to the grid by no path.
+    pub disjoint: u64,
+    /// The first of them as `instance/pin`.
+    pub disjoint_list: Vec<String>,
     /// Crossings checked.
     pub crossings: u64,
     /// Of them, those that lack a via of some layer pair.
@@ -123,6 +128,7 @@ impl CheckReport {
     #[must_use]
     pub fn clean(&self) -> bool {
         self.unreached == 0
+            && self.disjoint == 0
             && self.missing == 0
             && self.unconnected_vias == 0
             && self.unreached_pads == 0
@@ -149,6 +155,17 @@ impl CheckReport {
                     self.unreached,
                     self.pins,
                     self.unreached_list.join(", ")
+                ),
+            ));
+        }
+        if self.disjoint > 0 {
+            out.push(Diagnostic::new(
+                codes::PIN_DISJOINT,
+                format!(
+                    "{} of {} PG pins touch only wires that are not joined to the main power grid of their net, for example {}",
+                    self.disjoint,
+                    self.pins,
+                    self.disjoint_list.join(", ")
                 ),
             ));
         }
@@ -281,6 +298,8 @@ impl CheckReport {
     pub fn listing(&self) -> Option<Diagnostic> {
         let mut parts = Vec::new();
         for (what, list) in [
+            ("pins that touch no wire", &self.unreached_list),
+            ("pins with no path to the grid", &self.disjoint_list),
             ("floating shapes", &self.floating_list),
             ("crossings without a via", &self.missing_list),
             ("unconnected vias", &self.unconnected_via_list),
@@ -375,6 +394,8 @@ struct PinCounts {
     pins: u64,
     unreached: u64,
     first: Vec<String>,
+    disjoint: u64,
+    first_disjoint: Vec<String>,
 }
 
 /// The counts of the crossing check of one shape.
@@ -400,7 +421,11 @@ pub fn check(snap: &Snapshot) -> Result<CheckReport, Diagnostic> {
 ///
 /// # Errors
 /// As [`check`], and `KRN0003` when `job` is cancelled or its budget is spent.
-#[allow(clippy::too_many_lines, reason = "four checks over one set of shapes")]
+#[allow(
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    reason = "the checks over one set of shapes; coordinates and indices"
+)]
 pub fn check_with(snap: &Snapshot, job: &sc_kernel::Job) -> Result<CheckReport, Diagnostic> {
     let (d, libs, top) = super::context(snap)?;
     let data = super::data_of(d)
@@ -499,81 +524,6 @@ pub fn check_with(snap: &Snapshot, job: &sc_kernel::Job) -> Result<CheckReport, 
 
     let mut rep = CheckReport::default();
     let mut grids: BTreeMap<u32, usize> = BTreeMap::new();
-
-    // 1. PG pins, by chunks of instances. The supplies of each master first, once per master.
-    let mut rule = PinSupplies::new(data);
-    let cells = top_cells(d, top);
-    let mut supplies: BTreeMap<sc_core::id::LibCellId, Vec<Option<usize>>> = BTreeMap::new();
-    for &(_, c) in &cells {
-        supplies
-            .entry(c)
-            .or_insert_with(|| rule.of(libs, c).to_vec());
-    }
-    // With I/O rules the pad ring is checked by `floorplan.pin_check` and the pad check below;
-    // without them the pad cells are cells like any other.
-    let io_rules = sc_pins::record_of(d).is_some_and(|r| r.io.is_some());
-    let pin_counts: Vec<PinCounts> = cells
-        .par_chunks(PIN_CHUNK)
-        .map(|chunk| {
-            let mut o = PinCounts::default();
-            for &(inst, c) in chunk {
-                let st = *d.insts.status.get(inst.raw());
-                if st == PlaceStatus::Unplaced {
-                    continue;
-                }
-                let m = libs.master(c);
-                if io_rules && (m.class == MasterClass::Pad || m.io.is_some()) {
-                    continue;
-                }
-                let at = Point {
-                    x: *d.insts.x.get(inst.raw()),
-                    y: *d.insts.y.get(inst.raw()),
-                };
-                let or = *d.insts.orient.get(inst.raw());
-                for (p, &sup) in m.pins.iter().zip(&supplies[&c]) {
-                    if !matches!(p.use_, PinUse::Power | PinUse::Ground) {
-                        continue;
-                    }
-                    let on_routing = |s: &&sc_db::library::Shape| {
-                        libs.layers().get(s.layer.index()).map(|l| l.kind)
-                            == Some(LayerKind::Routing)
-                    };
-                    if !p.shapes.iter().any(|s| on_routing(&s)) {
-                        continue;
-                    }
-                    o.pins += 1;
-                    let net = sup.and_then(|k| {
-                        let s = &data.supplies[k];
-                        nets.iter().find(|(n, _)| *n == s.net).map(|(_, x)| *x)
-                    });
-                    let reached = net.is_some_and(|net| {
-                        p.shapes.iter().filter(on_routing).any(|s| {
-                            let Some(r) = place_rect(s.rect, m.size, or, at) else {
-                                return false;
-                            };
-                            index
-                                .get(&(net.raw(), s.layer.raw()))
-                                .is_some_and(|ix| !ix.query(&r, touch).is_empty())
-                        })
-                    });
-                    if !reached {
-                        o.unreached += 1;
-                        if o.first.len() < LISTED {
-                            o.first
-                                .push(sc_core::hier_name::object(&d.inst_name(inst), &p.name));
-                        }
-                    }
-                }
-            }
-            o
-        })
-        .collect();
-    for o in pin_counts {
-        rep.pins += o.pins;
-        rep.unreached += o.unreached;
-        let room = LISTED - rep.unreached_list.len();
-        rep.unreached_list.extend(o.first.into_iter().take(room));
-    }
 
     // 2. Crossings: from each wide shape, the tall shapes of its net on other layers, for the
     // pairs of layers the plan connects.
@@ -777,7 +727,103 @@ pub fn check_with(snap: &Snapshot, job: &sc_kernel::Job) -> Result<CheckReport, 
         }
         rep.floating.insert(name.clone(), floating);
     }
-    // 4. Shorts: the design rule engine finds the shorts of the shapes that are in the design,
+    // 4. PG pins, by chunks of instances, once the pieces are known: a pin is reached when it
+    // touches a wire of the main piece of its net, and joined to nothing when it touches only
+    // wires of other pieces. The supplies of each master first, once per master.
+    let mut rule = PinSupplies::new(data);
+    let cells = top_cells(d, top);
+    let mut supplies: BTreeMap<sc_core::id::LibCellId, Vec<Option<usize>>> = BTreeMap::new();
+    for &(_, c) in &cells {
+        supplies
+            .entry(c)
+            .or_insert_with(|| rule.of(libs, c).to_vec());
+    }
+    // With I/O rules the pad ring is checked by `floorplan.pin_check` and the pad check below;
+    // without them the pad cells are cells like any other.
+    let io_rules = sc_pins::record_of(d).is_some_and(|r| r.io.is_some());
+    let pin_counts: Vec<PinCounts> = cells
+        .par_chunks(PIN_CHUNK)
+        .map(|chunk| {
+            let mut o = PinCounts::default();
+            for &(inst, c) in chunk {
+                let st = *d.insts.status.get(inst.raw());
+                if st == PlaceStatus::Unplaced {
+                    continue;
+                }
+                let m = libs.master(c);
+                if io_rules && (m.class == MasterClass::Pad || m.io.is_some()) {
+                    continue;
+                }
+                let at = Point {
+                    x: *d.insts.x.get(inst.raw()),
+                    y: *d.insts.y.get(inst.raw()),
+                };
+                let or = *d.insts.orient.get(inst.raw());
+                for (p, &sup) in m.pins.iter().zip(&supplies[&c]) {
+                    if !matches!(p.use_, PinUse::Power | PinUse::Ground) {
+                        continue;
+                    }
+                    let on_routing = |s: &&sc_db::library::Shape| {
+                        libs.layers().get(s.layer.index()).map(|l| l.kind)
+                            == Some(LayerKind::Routing)
+                    };
+                    if !p.shapes.iter().any(|s| on_routing(&s)) {
+                        continue;
+                    }
+                    o.pins += 1;
+                    let net = sup.and_then(|k| {
+                        let s = &data.supplies[k];
+                        nets.iter().find(|(n, _)| *n == s.net).map(|(_, x)| *x)
+                    });
+                    // (touches a wire, touches a wire of the main piece)
+                    let (touches, in_main) = net.map_or((false, false), |net| {
+                        let main = grids.get(&net.raw()).copied();
+                        let mut touches = false;
+                        for s in p.shapes.iter().filter(on_routing) {
+                            let Some(r) = place_rect(s.rect, m.size, or, at) else {
+                                continue;
+                            };
+                            let Some(ix) = index.get(&(net.raw(), s.layer.raw())) else {
+                                continue;
+                            };
+                            for j in ix.query(&r, touch) {
+                                touches = true;
+                                if Some(roots[j]) == main {
+                                    return (true, true);
+                                }
+                            }
+                        }
+                        (touches, false)
+                    });
+                    let name = || sc_core::hier_name::object(&d.inst_name(inst), &p.name);
+                    if !touches {
+                        o.unreached += 1;
+                        if o.first.len() < LISTED {
+                            o.first.push(name());
+                        }
+                    } else if !in_main {
+                        o.disjoint += 1;
+                        if o.first_disjoint.len() < LISTED {
+                            o.first_disjoint.push(name());
+                        }
+                    }
+                }
+            }
+            o
+        })
+        .collect();
+    for o in pin_counts {
+        rep.pins += o.pins;
+        rep.unreached += o.unreached;
+        let room = LISTED - rep.unreached_list.len();
+        rep.unreached_list.extend(o.first.into_iter().take(room));
+        rep.disjoint += o.disjoint;
+        let room = LISTED - rep.disjoint_list.len();
+        rep.disjoint_list
+            .extend(o.first_disjoint.into_iter().take(room));
+    }
+
+    // 5. Shorts: the design rule engine finds the shorts of the shapes that are in the design,
     // whatever the build meant: special shapes and via metal of the supply nets, and the pins
     // and obstructions of cells on routing layers that belong to a supply net, to unconnected
     // power or ground pins or to an obstruction. The pins of an I/O cell are on the net the I/O
