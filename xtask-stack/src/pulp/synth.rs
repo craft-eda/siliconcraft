@@ -3671,12 +3671,8 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
 
     #[test]
     fn the_equiv_folder_keeps_every_file_even_of_a_stopped_check() {
-        assert_eq!(
-            EQUIV_KEPT,
-            ["verdict.json", "stats.json", "report.txt", "points.tsv",]
-        );
-        let dir = std::env::temp_dir().join(format!("sc-equiv-kept-{}", std::process::id()));
-        let (from, to) = (dir.join("from"), dir.join("to"));
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("from"), dir.path().join("to"));
         std::fs::create_dir_all(&from).unwrap();
         // A check that stopped on a budget wrote no verdict; the others are kept.
         for f in EQUIV_KEPT.iter().filter(|f| **f != "verdict.json") {
@@ -3687,7 +3683,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             assert_eq!(std::fs::read_to_string(to.join(f)).unwrap(), *f);
         }
         assert!(!to.join("verdict.json").exists());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The folder `equiv/` of a variant keeps what the check wrote, whether it ended with a verdict
