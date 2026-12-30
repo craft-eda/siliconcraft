@@ -72,6 +72,14 @@
 //!    repair may not confirm them. That second run is kept or ends the rounds like any round.
 //!    It costs one more repair, so it never runs beside the first: only after a take-back, at
 //!    most once per round number, and it is not counted against `opt.restructure.rounds`.
+//!    With `opt.restructure.region_judge` (the default) a block that is taken back and has
+//!    regions that ended faster and regions that did not runs once more on the cells of the
+//!    faster ones instead (`OPT0292`, `regions_again`, `Setup::only`): the delay through each
+//!    spliced region is read before the covers and after the repair (`region_delay`). A
+//!    block that is not kept has about as many regions of each kind, because the repair
+//!    sizes a path as a whole and gives its gain to some of the regions on it; the run
+//!    without the slower ones changes fewer cells and is kept in most cases. A block whose
+//!    regions are all of one kind has the second run with no form.
 //!
 //! The phase does nothing on a design that meets its timing (`OPT0161`), and stops when a
 //! round reaches it. A design meets its timing when its worst slack is at or above the margin
@@ -1835,7 +1843,10 @@ fn covers_on(
     let sizes = new_cell_sizes(&s.rk, s.libs, s.dont_use);
     let mut hooks = CoverRound::new(&ports, &mut view, &mut st);
     hooks.sizing = sizes.as_ref().map(|z| (z, s.gain_target));
-    hooks.region_job = region_job(&s.rk, cx.env);
+    // A second run of a round is never followed by another, so its regions are not read.
+    if !s.again && s.only.is_none() {
+        hooks.region_job = region_job(&s.rk, cx.env);
+    }
     let driven = sc_synth::rewrite::run_rounds(cx, an, &mut one, &mut hooks);
     let read = hooks.finish();
     view.hold_required(0.0);

@@ -277,8 +277,11 @@ sc_api::knobs! {
         /// critical root, is read on the placed timer before the covers and after the repair,
         /// the round is taken back, and its second run covers only the cells of the regions
         /// whose delay did not rise (`OPT0292`). The second run is judged as a round is. It
-        /// replaces the second run without the arrival-driven forms.
-        region_judge: bool = false, any, proposed, experimental, semantic;
+        /// replaces the second run without the arrival-driven forms. On by default: a round
+        /// that is not kept has about as many regions that ended faster as slower, its second
+        /// run on the faster ones is kept in most cases, and without it one such round ends
+        /// the rounds while later rounds still gain (design page).
+        region_judge: bool = true, any, measured("ibex.minimal and cv32e40p.default, ASAP7 and sky130, see the design page of the placed restructuring"), experimental, semantic;
         /// Whether the judge of a round and of a repair round also keeps it for its total
         /// negative slack: a round whose worst slack ends at most
         /// `opt.repair_timing.wns_band_pct` of the shortest clock period below the highest

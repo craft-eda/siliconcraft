@@ -1,4 +1,4 @@
-# RUN: netlist(restructure_timing{wire="steiner",delay_calc="correlate",repair_rounds=0,halo=3,band_pct=5,region_judge=true})
+# RUN: netlist(restructure_timing{wire="steiner",delay_calc="correlate",repair_rounds=0,halo=3,band_pct=5})
 # MUTATE: restructure.no_region_judge
 sc.netlist 1
 liberty ../../../../sc-cmd-timing/tests/libs/timing.lib
