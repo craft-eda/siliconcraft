@@ -20,6 +20,7 @@ use sc_opt::hold::{HoldParams, RepairHold};
 use sc_opt::hooks::{PhaseFault, armed};
 use sc_opt::recover::{RecoverArea, RecoverOut};
 use sc_opt::restructure::{RestructureOut, RestructureTiming};
+use sc_opt::joint::{JointOut, SizeJoint};
 use sc_opt::size::{SizeBand, SizeOut, SizeSetup};
 use sc_pass::{NoCheck, run_pass};
 use schemars::JsonSchema;
@@ -281,6 +282,18 @@ pub(crate) struct PhaseOut {
     /// sizing that ran before the search.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub band_sizing: Option<SizeOut>,
+    /// At the stage `placed` with `opt.sizing.joint`, in the last of the phases `setup` and
+    /// `restructure`: the iterations of the joint sizing that ran after it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub joint_sizing: Option<JointOut>,
+    /// When the joint sizing changed a cell and its round was kept: the setup search that
+    /// ran after it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub setup_after_joint: Option<RepairTimingOut>,
+    /// When the joint sizing changed a cell, with `opt.sizing.band`: the passes of the band
+    /// sizing that ran after it, before its search.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub band_after_joint: Option<SizeOut>,
     /// The hold phase: the figures, the rounds, the counts of the delay buffers and the buffers
     /// inserted.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -468,6 +481,10 @@ pub const OPTIONAL_PHASES: &[&str] = &[
     "recover",
     "size_setup",
     "size_band",
+    "joint",
+    "size_joint",
+    "joint_zone",
+    "joint_sweep",
     "size_read",
     "size_cones",
     "candidates",
@@ -619,6 +636,12 @@ fn sizes_band(ctx: &Ctx, stage: Stage) -> Result<bool, Diagnostic> {
     Ok(stage == Stage::Placed && sc_opt::OptSizingKnobs::from_values(&ctx.env.knobs)?.band)
 }
 
+/// Whether the command runs the joint sizing: the stage `placed` with `opt.sizing.joint`.
+fn sizes_joint(ctx: &Ctx, stage: Stage) -> Result<bool, Diagnostic> {
+    use sc_api::knob::Knobs as _;
+    Ok(stage == Stage::Placed && sc_opt::OptSizingKnobs::from_values(&ctx.env.knobs)?.joint)
+}
+
 /// The phase `setup`: with [`sizes_band`] the band sizing first, then the search and, with
 /// [`sizes`], the setup sizing. The pass `size_setup`
 /// runs on what the search left and, when it kept a resize, the search runs once more, never on
@@ -641,19 +664,75 @@ fn search_and_size(
     o.setup = Some(crate::timing_repair::setup(
         ctx, sp, "optimize", &mut again,
     )?);
-    if !sizes(ctx, stage)? {
-        return Ok(());
+    if sizes(ctx, stage)? {
+        let mut pass = SizeSetup::placing(sp.legalize_changed);
+        let env = &mut ctx.env;
+        sc_synth::with_subject(&mut ctx.db, |s| run_pass(env, &mut pass, s, &NoCheck))?;
+        if pass.out.kept > 0 {
+            o.setup_before_sizing = o.setup.take();
+            o.setup = Some(crate::timing_repair::setup(
+                ctx, sp, "optimize", &mut again,
+            )?);
+        }
+        o.sizing = Some(pass.out);
     }
-    let mut pass = SizeSetup::placing(sp.legalize_changed);
+    Ok(())
+}
+
+/// The joint sizing, as one round inside a mark of the journal, after the last of the phases
+/// `setup` and `restructure` of the command: the pass `size_joint` and, when it changed a
+/// cell, the greedy steps that recover what a joint state leaves (the band sizing with
+/// [`sizes_band`], then the setup search). The round is judged after them against the state
+/// before the pass: a worst slack that is lower, or an equal one with a lower total negative
+/// slack, takes the whole round back (`JointOut::taken_back`). It runs after the rounds of
+/// `restructure` and not before them: a round of covers is judged against the state before
+/// it, and its own repair does not reach a jointly sized state again, so the rounds would
+/// end at once.
+fn joint_round(
+    ctx: &mut Ctx,
+    stage: Stage,
+    sp: &RepairTimingParams,
+    o: &mut PhaseOut,
+) -> Result<(), Diagnostic> {
+    let _p = ctx.env.live.phase("joint");
+    let mut again = crate::timing_repair::SearchAgain::default();
+    let mut an = sc_kernel::take(&mut ctx.env);
+    let mark = an.mark(&mut ctx.db, &mut []);
+    sc_kernel::put_back(&mut ctx.env, an, Ok(()))?;
+    let mut pass = SizeJoint::placing(sp.legalize_changed);
     let env = &mut ctx.env;
     sc_synth::with_subject(&mut ctx.db, |s| run_pass(env, &mut pass, s, &NoCheck))?;
+    let mut keep = true;
     if pass.out.kept > 0 {
-        o.setup_before_sizing = o.setup.take();
-        o.setup = Some(crate::timing_repair::setup(
-            ctx, sp, "optimize", &mut again,
-        )?);
+        if sizes_band(ctx, stage)? {
+            let mut band = SizeBand::placing(sp.legalize_changed);
+            let env = &mut ctx.env;
+            sc_synth::with_subject(&mut ctx.db, |s| run_pass(env, &mut band, s, &NoCheck))?;
+            o.band_after_joint = Some(band.out);
+        }
+        let after = crate::timing_repair::setup(ctx, sp, "optimize", &mut again)?;
+        keep = (
+            after.end.setup_wns_ps.unwrap_or(f64::INFINITY),
+            after.end.setup_tns_ps,
+        ) >= (
+            pass.out.wns_before_ps.unwrap_or(f64::INFINITY),
+            pass.out.tns_before_ps,
+        );
+        if keep {
+            o.setup_after_joint = Some(after);
+        } else {
+            o.band_after_joint = None;
+        }
     }
-    o.sizing = Some(pass.out);
+    let mut an = sc_kernel::take(&mut ctx.env);
+    let r = if keep {
+        an.release(&mut ctx.db, mark, &mut [])
+    } else {
+        pass.out.taken_back = true;
+        an.back_to(&mut ctx.db, mark, &mut []).map(|_| ())
+    };
+    sc_kernel::put_back(&mut ctx.env, an, r)?;
+    o.joint_sizing = Some(pass.out);
     Ok(())
 }
 
@@ -683,6 +762,12 @@ fn run_phases(
         stage: p.stage,
         phases: Vec::new(),
     };
+    // The joint sizing follows the last phase that repairs the setup timing.
+    let joint_after = phases
+        .iter()
+        .rev()
+        .copied()
+        .find(|ph| matches!(ph, Phase::Setup | Phase::Restructure));
     for &phase in phases {
         let mut o = PhaseOut {
             phase,
@@ -696,6 +781,9 @@ fn run_phases(
             sizing: None,
             setup_before_sizing: None,
             band_sizing: None,
+            joint_sizing: None,
+            setup_after_joint: None,
+            band_after_joint: None,
             hold: None,
             recovery: None,
         };
@@ -767,6 +855,12 @@ fn run_phases(
                 sc_synth::with_subject(&mut ctx.db, |s| run_pass(env, &mut pass, s, &NoCheck))?;
                 o.recovery = Some(pass.out);
             }
+        }
+        if joint_after == Some(phase) && sizes_joint(ctx, p.stage)? {
+            let sp = RepairTimingParams {
+                legalize_changed: p.legalize_changed,
+            };
+            joint_round(ctx, p.stage, &sp, &mut o)?;
         }
         out.phases.push(o);
     }
