@@ -63,7 +63,12 @@ impl Reader<'_> {
             return None;
         }
         let unwanted = AtomicBool::new(false);
-        let end = parallel::line_with(self.src, first.start, b"END NETS", None, &unwanted)?;
+        // The scan gives back the text it has gone past, so the pages of the items do not stay
+        // until a batch reads them; the batch loads them from the file again.
+        let release = self
+            .release
+            .filter(|_| self.src.len() - first.start >= self.step);
+        let end = parallel::line_with(self.src, first.start, b"END NETS", release, &unwanted)?;
         // The text before the items is read; the batches give back that of the items.
         if let Some(release) = self.release
             && first.start >= self.released + self.step

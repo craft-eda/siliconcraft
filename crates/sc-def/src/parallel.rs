@@ -194,7 +194,8 @@ pub(super) fn line_with(
                     .is_none_or(u8::is_ascii_whitespace)
         });
         if let Some(release) = release {
-            release(at..end);
+            // Up to the line found: the text after it is not read yet.
+            release(at..found.map_or(end, |p| p + 1));
         }
         if let Some(p) = found {
             return Some(p + 1);
