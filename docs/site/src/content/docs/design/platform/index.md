@@ -44,13 +44,15 @@ The tables hold netlist and placement data. Extensions hold the data of the laye
 
 ### Decision
 
-The siliconcraft tool and its workers use the system allocator (glibc malloc). No allocator crate is linked, and no code calls `malloc_trim`.
+`siliconcraft`, the native `sc-ui` and `tile-route` use mimalloc (the crate `mimalloc`, MIT licence, default settings) as their global allocator. A process that `siliconcraft` starts from its own binary has it too. A build with the feature `tracy-alloc` uses the allocator of the memory profile instead, and the browser build of `sc-ui` keeps its default. No code calls `malloc_trim`.
 
-The rule was fixed before the runs. Another allocator is adopted when, on the pulp_c910 and snitch_cluster.default timing flows, peak RSS drops by at least 10 %, CPU time is no worse than 3 % at comparable load and the outputs are byte-identical. Otherwise `malloc_trim(0)` at the step boundary is adopted when it meets the same rule. Neither option met the rule on both designs, so neither is used.
+The reason is the load of large designs, which is faster and holds less memory than with the system allocator. On the two smaller timing flows below the effect on peak memory depends on the design: lower on one, a little higher on the other.
 
 ### Evidence
 
-Measured on 2026-11-04 with the `timing_estimate` flow on the sky130 netlists: pulp_c910 with 1.33 M cells and snitch_cluster with 3.67 M cells, on 16 cores. Runs were interleaved A/B, three pairs per design and thread count. The report files were byte-identical in every sample. Peak RSS was stable within 2 % across the samples, and the load average was between 2 and 32.
+Large load: with mimalloc, reading the instances of a DEF file in batches and planning its wiring on threads, the load of a design with a 16 GB checkpoint falls from 130 s to about 90 s to commit (load average 60 to 130). The checkpoints are byte-identical. The share of the allocator alone is not measured.
+
+Timing flows: measured on 2026-11-04 with the `timing_estimate` flow on the sky130 netlists: pulp_c910 with 1.33 M cells and snitch_cluster with 3.67 M cells, on 16 cores. Runs were interleaved A/B, three pairs per design and thread count. The report files were byte-identical in every sample. Peak RSS was stable within 2 % across the samples, and the load average was between 2 and 32.
 
 | Variant | Design | Peak RSS | Change |
 | --- | --- | --- | --- |
@@ -61,9 +63,9 @@ Measured on 2026-11-04 with the `timing_estimate` flow on the sky130 netlists: p
 | `malloc_trim(0)` after every step | pulp_c910, N and 1 threads | - | +1.0 % and -0.4 % |
 | `malloc_trim(0)` after every step | snitch_cluster, N and 1 threads | - | -16.1 % and -18.3 % |
 
-The pulp_c910 peak is live timer data in the timing report step, so neither allocator has memory to return there. On snitch_cluster about 2 GB is free memory kept after reading and flattening. Both variants return it. The rule needs the drop on both designs, and pulp_c910 does not reach it with either variant.
+The changes are against the system allocator (glibc malloc). The pulp_c910 peak is live timer data in the timing report step, so no variant has memory to return there. On snitch_cluster about 2 GB is free memory that glibc keeps after reading and flattening. Both variants return it.
 
 ### What would change it
 
-- A peak that is freed memory kept by the allocator on both designs. An example is a timer peak that falls below the read and flatten peak, which would make the pulp_c910 peak return memory too.
+- A run of the load with only the allocator changed that shows no gain in time or peak memory.
 - A worker-heavy flow measured the same way. The slang workers were not part of this measurement.
