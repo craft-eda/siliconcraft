@@ -1187,26 +1187,54 @@ impl<'a> Loader<'a> {
         net: NetId,
         txn: &mut Txn<'_>,
     ) -> Result<(), Option<(Span, DbError)>> {
-        for (seg, span) in plan.segs.drain(..) {
-            txn.add_seg(Seg { net, ..seg })
-                .map_err(|e| Some((span, e)))?;
+        // The rows go in together: the database makes its tables its own once per chunk.
+        let segs: Vec<Seg> = plan.segs.iter().map(|(s, _)| Seg { net, ..*s }).collect();
+        let added = txn.add_segs(&segs);
+        drop(segs);
+        let failed = added
+            .err()
+            .map(|(i, e)| plan.segs.get(i).map(|&(_, span)| (span, e)));
+        plan.segs.clear();
+        if let Some(failed) = failed {
+            return Err(failed);
         }
-        for v in plan.vias.drain(..) {
+        let mut vias: Vec<Via> = Vec::new();
+        let mut spans: Vec<(usize, Span)> = Vec::new();
+        // A via whose definition or array point is out of range ends the rows; those before it
+        // go in.
+        let mut cut = false;
+        'vias: for v in plan.vias.drain(..) {
             let via = match v.via {
-                PlanVia::Lib(i) => ViaRef::Lib(i),
-                PlanVia::Def(i) => ViaRef::Design(*def_ids.get(i).ok_or(None)?),
+                PlanVia::Lib(i) => Some(ViaRef::Lib(i)),
+                PlanVia::Def(i) => def_ids.get(i).map(|&d| ViaRef::Design(d)),
             };
+            let Some(via) = via else {
+                cut = true;
+                break;
+            };
+            spans.push((vias.len(), v.span));
             let (nx, ny, sx, sy) = v.array;
             for (iy, ix) in (0..ny).flat_map(|iy| (0..nx).map(move |ix| (iy, ix))) {
-                let at = array_at(v.row.at, (sx, sy), (ix, iy)).ok_or(None)?;
-                txn.add_via(Via {
+                let Some(at) = array_at(v.row.at, (sx, sy), (ix, iy)) else {
+                    cut = true;
+                    break 'vias;
+                };
+                vias.push(Via {
                     net,
                     via,
                     at,
                     ..v.row
-                })
-                .map_err(|e| Some((v.span, e)))?;
+                });
             }
+        }
+        plan.vias.clear();
+        if let Err((i, e)) = txn.add_vias(&vias) {
+            // The span of the via statement the row came from.
+            let k = spans.partition_point(|&(first, _)| first <= i);
+            return Err(spans.get(k.wrapping_sub(1)).map(|&(_, span)| (span, e)));
+        }
+        if cut {
+            return Err(None);
         }
         Ok(())
     }
