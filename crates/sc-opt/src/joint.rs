@@ -120,6 +120,9 @@ pub struct JointPass {
     pub changed: u64,
     /// The members with a lower cost that a design rule refused.
     pub refused: u64,
+    /// The members with a lower cost that would make a pin later by more than its share of
+    /// the margin (`opt.sizing.joint_margin_share`).
+    pub bounded: u64,
     /// The area the iteration added in um^2.
     pub area_added_um2: f64,
     /// The worst setup slack after the iteration in ps.
@@ -374,6 +377,7 @@ fn iterations(
             cells: sw.cells,
             changed: sw.steps.len() as u64,
             refused: sw.refused,
+            bounded: sw.bounded,
             area_added_um2: sw.area,
             ..JointPass::default()
         };
@@ -464,11 +468,12 @@ fn note_pass(cx: &mut Cx<'_>, pass_no: u32, row: &JointPass) {
     cx.env.emit(Diagnostic::new(
         JOINT_SIZING_PASS,
         format!(
-            "joint sizing iteration {pass_no}: {} vertices and {} cells in the zone, {} cells took another member ({} members refused by a design rule), {:.3} um2 added, worst setup slack {} ps, total negative slack {:.3} ps, {} design-rule violations, {} hold endpoints harmed{}",
+            "joint sizing iteration {pass_no}: {} vertices and {} cells in the zone, {} cells took another member ({} members refused by a design rule, {} by the bound on the margin of a pin), {:.3} um2 added, worst setup slack {} ps, total negative slack {:.3} ps, {} design-rule violations, {} hold endpoints harmed{}",
             row.vertices,
             row.cells,
             row.changed,
             row.refused,
+            row.bounded,
             row.area_added_um2 + 0.0,
             show_ps(row.wns_ps),
             row.tns_ps,
@@ -693,6 +698,7 @@ struct Swept {
     vertices: u64,
     cells: u64,
     refused: u64,
+    bounded: u64,
     area: f64,
 }
 
@@ -1006,7 +1012,8 @@ fn sweep(
         multipliers,
         vertices: mu.z.len() as u64,
         cells: n_free as u64,
-        refused: refused + bounded,
+        refused,
+        bounded,
         area,
     }))
 }
