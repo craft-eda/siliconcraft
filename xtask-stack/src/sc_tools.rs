@@ -117,7 +117,7 @@ pub fn sky130_lefs() -> Result<(PathBuf, PathBuf)> {
     let orfs = std::env::var_os("SC_ORFS")
         .map(PathBuf::from)
         .context("SC_ORFS is not set (run inside `nix develop .#synth`)")?;
-    // Stays code: `build_sclib` is the sky130 library of the pinned designs.
+    // Stays code: `build_sclib` is the sky130 library of the benches.
     let (platform, [tech, cells]) = crate::pulp::kit::Kit::SKY130.platform_files()?;
     let dir = orfs.join("flow/platforms").join(platform);
     let (tech, cells) = (dir.join(tech), dir.join(cells));
@@ -155,11 +155,12 @@ pub fn repo_commit(root: &Path) -> String {
 }
 
 /// The whole flow text: the front steps of `job` (the library at `sclib`) and then `steps`.
+#[cfg(test)]
 pub(crate) fn flow_text(job: &Job, sclibs: &[PathBuf], steps: &str) -> Result<String> {
     flow_text_with(job, sclibs, steps, None)
 }
 
-/// [`flow_text`] with the `black_boxes` param of `elaborate`, when given.
+/// The flow text with the `black_boxes` param of `elaborate`, when given.
 pub(crate) fn flow_text_with(
     job: &Job,
     sclibs: &[PathBuf],

@@ -45,7 +45,7 @@ g6_p99_tile_bytes = 262144
 g5_zoom_rounds = 4
 
 # Ibex runs in `cargo xtask ci` when the tile crates or the server change. Its checkpoint is made
-# by our own flow from the corpus variant (`nix develop .#synth`): `bench corpus pnr --to place`,
+# by our own flow from the corpus variant (`nix develop .#synth`): `bench corpus pnr --to placement`,
 # synthesis, floorplan, global and detailed placement; nothing is stored in the repository.
 [[design]]
 id = "ibex.minimal"
@@ -54,16 +54,16 @@ source = { kind = "flow", variant = "ibex.minimal" }
 [design.gates]
 g1_build_wall_s = 30.0
 g1_peak_rss_gib = 4.0
-# The flat netlist of the flow makes a small checkpoint (7,743,695 bytes) and the archive holds
-# placement geometry (3,182,100 bytes): 0.411 measured, limit 10 percent above.
+# The archive holds the placement geometry of the flat netlist of the flow: 0.384 of the
+# checkpoint measured on ibex.minimal (2026-12-31), limit 10 percent above.
 g2_size_ratio = 0.45
-# The bytes and requests of the whole route with the placement group on: about 0.19 MB in 111
-# requests measured. The route with every group on has its own limits (`--all-groups`).
+# The bytes and requests of the whole route with the placement group on: 0.22 MB in 68 requests
+# measured on ibex.minimal (2026-12-31). The route with every group on has its own limits (`--all-groups`).
 route_bytes = 900000
 route_requests = 150
 # The route with every group on (`--all-groups`, a manual measurement): the groups of a tile come
-# in one message, so the requests and rounds are those of the placement route; 2.86 MB measured
-# (the pin rasters grew with the sample per tile pixel).
+# in one message, so the requests and rounds are those of the placement route; 2.82 MB in 70
+# requests measured on ibex.minimal (2026-12-31).
 route_bytes_all = 3150000
 route_requests_all = 150
 g5_zoom_rounds_all = 4

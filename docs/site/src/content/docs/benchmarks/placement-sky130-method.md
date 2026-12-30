@@ -7,7 +7,7 @@ sidebar:
 
 ## Inputs
 
-- **Pinned designs.** `ibex-small` (14 019 cells, one clock of 17.5 ns) and `cdc-fifo-gray` (306 cells, two clocks of 2.4 and 3.0 ns in separate clock groups), see [pinned designs](/design/frontend-and-synthesis/pinned-designs/). The netlists are the Yosys netlists of the pinned designs at commit `9c5bd9ee44` (`sky130_fd_sc_hd`, 1000 DBU per micron, `SC_SKY130_HD`) and the SDC files of `bench/designs/` as they are.
+- **Designs.** `ibex-small` (14 019 cells, one clock of 17.5 ns; the `small` configuration of Ibex, `bench/frontend/ibex.toml`) and `cdc-fifo-gray` (306 cells, two clocks of 2.4 and 3.0 ns in separate clock groups; `bench/frontend/common-cells.toml`). The netlists are the Yosys netlists of the two designs at commit `9c5bd9ee44` (`sky130_fd_sc_hd`, 1000 DBU per micron, `SC_SKY130_HD`) with their SDC files of that commit.
 - **Generated design.** A random sky130 netlist of N cells (seed 20261027) made by `crates/sc-app/tests/it/timing_driven.rs`: one in ten `dfxtp_1`, the rest `inv_1`, `buf_1`, `nand2_1`, `nor2_1`, `and2_1`, `xor2_1` and `a21oi_1` in 20 levels between the flops, with 200 input ports, 50 output ports and one clock. It stresses the code and says nothing about real designs.
 - **Floorplan.** `floorplan.init` with utilisation 0.5, aspect ratio 1, margin 2 um, site `unithd`, layer `met2`.
 - **Flow.** `place.global` (`init = center`, no timing weights unless the run says so), `place.legalize` (`scope = all`), `place.detailed` (defaults).

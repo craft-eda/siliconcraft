@@ -1368,7 +1368,7 @@ impl BufferingKit {
 
     /// The `--set` arguments of the knobs without the density. A `--set` of the density also
     /// reaches the global placements of a flow that has them, so a flow whose own placement is
-    /// a pinned input (`bench synth-area`, `view-bench`) takes this form.
+    /// a pinned input takes this form.
     pub(crate) fn sets_without_density(&self) -> Result<Vec<String>> {
         let one = |name: &str, v: String| ["--set".to_owned(), format!("{name}={v}")];
         let mut out = Vec::new();

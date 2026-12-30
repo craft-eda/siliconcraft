@@ -65,9 +65,9 @@ const CHAPTERS: [u32; 11] = [5, 6, 7, 9, 10, 11, 12, 13, 22, 23, 26];
 pub enum Design {
     /// The `small` configuration of Ibex, both entries of `ibex.toml`.
     Ibex,
-    /// The `small` configuration of Ibex with the library clock gate (the pinned design).
+    /// The `small` configuration of Ibex with the library clock gate (a design of the frontend corpus).
     IbexSmallIcg,
-    /// The gray-coded clock domain crossing FIFO of `common_cells` (the pinned design).
+    /// The gray-coded clock domain crossing FIFO of `common_cells` (a design of the frontend corpus).
     CdcFifoGray,
     /// The 20 Verilog circuits of the EPFL suite.
     Epfl,
@@ -2146,135 +2146,6 @@ mod tests {
         assert_eq!(
             r,
             "sv-tests: 3 tests\n  RTL0302: 2\n  ok: 1\nconstructs behind RTL0302 (tests that use each):\n  statement/wait: 2\n  class/class: 1\n"
-        );
-    }
-}
-
-#[cfg(test)]
-mod pinned_tests {
-    use super::*;
-    use crate::pinned::pinned_designs;
-    use crate::pulp::kit_table::{CONFIG, Config};
-
-    fn workspace() -> PathBuf {
-        crate::xtask_dir().join("..")
-    }
-
-    fn manifest(root: &Path, file: &str) -> Manifest {
-        Manifest::parse(&std::fs::read_to_string(root.join(file)).unwrap()).unwrap()
-    }
-
-    /// The sources of an entry in order (shared ones first), with the `REF/` prefix written as
-    /// the repository path it stands for.
-    fn entry_sources(m: &Manifest, id: &str) -> Vec<String> {
-        let d = m.design.iter().find(|d| d.id == id).unwrap();
-        m.rtl
-            .sources
-            .iter()
-            .chain(&d.sources)
-            .map(|s| match s.strip_prefix("REF/") {
-                Some(rest) => format!("bench/reference/{rest}"),
-                None => s.clone(),
-            })
-            .collect()
-    }
-
-    /// The `NAME=VALUE` overrides, sorted: their order carries no meaning.
-    fn params(m: &Manifest) -> Vec<String> {
-        sorted(
-            m.rtl
-                .parameters
-                .iter()
-                .map(|(k, v)| format!("{k}={v}"))
-                .collect(),
-        )
-    }
-
-    fn sorted(mut v: Vec<String>) -> Vec<String> {
-        v.sort();
-        v
-    }
-
-    #[test]
-    fn pinned_entries_match_designs() {
-        let root = workspace();
-        let cfg: Config =
-            toml::from_str(&std::fs::read_to_string(root.join(CONFIG)).unwrap()).unwrap();
-        let pinned = pinned_designs(&root).unwrap();
-        assert_eq!(pinned.len(), 2);
-        for d in &pinned {
-            let name = &d.name;
-            let r = d
-                .frontend
-                .as_ref()
-                .unwrap_or_else(|| panic!("{name}: no `frontend` entry in bench/designs.toml"));
-            let m = manifest(&root, &r.file);
-            let e = m
-                .design
-                .iter()
-                .find(|e| e.id == r.id)
-                .unwrap_or_else(|| panic!("{name}: {} has no design `{}`", r.file, r.id));
-            let s = &cfg.design[name];
-            assert_eq!(m.root, d.source.env, "{name}: the nix input");
-            assert_eq!(
-                e.top.clone().unwrap_or_else(|| m.rtl.top.clone()),
-                std::slice::from_ref(&d.top),
-                "{name}: top"
-            );
-            // The inputs of the reference synthesis: the entry of its own manifest with the
-            // replacements applied, else the sources listed in synth.toml.
-            let (want_sources, want_params, want_defines, want_includes) = match &s.manifest {
-                Some(sm) => {
-                    let sm_file = manifest(&root, &sm.file);
-                    let mut src = entry_sources(&sm_file, &sm.id);
-                    for rep in &s.replace {
-                        let from = rep.from.replace("BENCH/", "bench/frontend/");
-                        let at = src
-                            .iter()
-                            .position(|x| x.replace("BENCH/", "bench/frontend/") == from)
-                            .unwrap_or_else(|| panic!("{name}: replace of {}", rep.from));
-                        src[at].clone_from(&rep.to);
-                    }
-                    (
-                        src,
-                        params(&sm_file),
-                        sm_file.rtl.defines.clone(),
-                        sm_file.rtl.include_dirs.clone(),
-                    )
-                }
-                None => (
-                    s.sources.clone(),
-                    sorted(s.parameters.clone()),
-                    s.defines.clone(),
-                    s.include_dirs.clone(),
-                ),
-            };
-            assert_eq!(entry_sources(&m, &r.id), want_sources, "{name}: sources");
-            assert_eq!(params(&m), want_params, "{name}: parameters of synth.toml");
-            assert_eq!(m.rtl.defines, want_defines, "{name}: defines");
-            assert_eq!(
-                m.rtl.include_dirs, want_includes,
-                "{name}: include directories"
-            );
-            if d.manifest.is_none() {
-                assert_eq!(
-                    params(&m),
-                    sorted(d.parameters.clone()),
-                    "{name}: parameters of designs.toml"
-                );
-            }
-        }
-        // The Ibex entry reads the library clock gate and needs the library.
-        let ibex = manifest(&root, "bench/frontend/ibex.toml");
-        let icg = ibex
-            .design
-            .iter()
-            .find(|d| d.id == "ibex-small-icg")
-            .unwrap();
-        assert_eq!(icg.library.as_deref(), Some("sky130_hd"));
-        assert!(
-            icg.sources
-                .contains(&"REF/ibex/prim_clock_gating.sv".to_owned())
         );
     }
 }

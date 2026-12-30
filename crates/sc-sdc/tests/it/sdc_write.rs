@@ -151,8 +151,6 @@ fn repository_files_read_back() {
     let root = format!("{}/../..", super::manifest_dir());
     let mut read_ok = 0;
     for f in [
-        "bench/designs/ibex-small/ibex-small.sdc",
-        "bench/designs/cdc-fifo-gray/cdc-fifo-gray.sdc",
         "crates/sc-timing/testdata/small.sdc",
         "crates/sc-app/help/data/flat.sdc",
         "crates/sc-app/help/data/sel_reg.sdc",

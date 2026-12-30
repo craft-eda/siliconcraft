@@ -905,7 +905,7 @@ sc_api::knobs! {
         /// once. 1 starts at `start_iter` whatever the overflow. A value the run never
         /// reaches (at or below `place.global.overflow_stop`) is `PLC0805`. A mixed-size run
         /// looks for the start in each phase.
-        start_overflow: f64 = 0.5, range(0.0, 1.0), measured("ibex-small and cdc-fifo-gray, design page timing-driven-placement"), experimental, semantic;
+        start_overflow: f64 = 0.5, range(0.0, 1.0), measured("Yosys netlists of ibex-small and cdc-fifo-gray at commit 9c5bd9ee44, design page timing-driven-placement"), experimental, semantic;
         /// Timing is evaluated and the weights updated every this many iterations after the
         /// first update (DP4-22 section IV-B, p. 943).
         /// A descent that is a routability inflation pass updates at its first iteration and
@@ -922,7 +922,7 @@ sc_api::knobs! {
         /// +2.87 % against +5.46 %) and 8.1 points WNS and 10.9 TNS on `cdc-fifo-gray` (HPWL
         /// +3.29 % against +11.00 %). Two designs, one seed: neighbouring values are within
         /// the spread. 1 keeps every weight at 1.
-        weight_max: f64 = 3.0, range(1.0, 1.0e30), measured("ibex-small and cdc-fifo-gray, design page timing-driven-placement"), experimental, semantic;
+        weight_max: f64 = 3.0, range(1.0, 1.0e30), measured("Yosys netlists of ibex-small and cdc-fifo-gray at commit 9c5bd9ee44, design page timing-driven-placement"), experimental, semantic;
         /// The share of the constrained nets (those with a finite slack) that an update may
         /// give a criticality: the worst ones by slack. The criticality of a net is measured
         /// from the slack of the best net outside the share (at most 0) to the worst slack, so

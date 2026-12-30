@@ -87,7 +87,7 @@ The routed Ibex of the corpus (sky130; 442 MB checkpoint) has 411,022 instances,
 | route, every group | 50,053,380 bytes, 379 requests | 87,392,282 bytes, 379 requests |
 | pans (95th percentile), every group | 588 ms | 432 ms |
 
-The rasters hold the growth: a blob of the coarse levels is 2.3 to 2.5 times larger. The compression level of the tiles was compared on the routed archive (240.4 MB at level 3, 222.0 MB at 9, 212.7 MB at 15, 202.7 MB at 19; the builds with checkpoint load take 6.6 s, 7.3 s, 11.1 s and 31.7 s): level 9 is stored. Vectors from 2 pixels instead of 4 (both at level 3) changed the placement route by -2.9 percent and the route with every group by +3.2 percent (3,612,957 and 93,155,415 bytes against 3,720,333 and 90,254,492), and lowered the worst zoom step from 1.295 to 1.101 of its floor. On `ibex-small` the archive is 0.273 of the checkpoint (0.188) and the placement route 190,995 bytes (202,434).
+The rasters hold the growth: a blob of the coarse levels is 2.3 to 2.5 times larger. The compression level of the tiles was compared on the routed archive (240.4 MB at level 3, 222.0 MB at 9, 212.7 MB at 15, 202.7 MB at 19; the builds with checkpoint load take 6.6 s, 7.3 s, 11.1 s and 31.7 s): level 9 is stored. Vectors from 2 pixels instead of 4 (both at level 3) changed the placement route by -2.9 percent and the route with every group by +3.2 percent (3,612,957 and 93,155,415 bytes against 3,720,333 and 90,254,492), and lowered the worst zoom step from 1.295 to 1.101 of its floor. On `ibex.minimal` (2026-12-31) the archive is 0.384 of the checkpoint and the placement route 220,442 bytes in 68 requests.
 
 ## What would change it
 

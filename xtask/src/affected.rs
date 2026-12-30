@@ -1207,7 +1207,7 @@ mod tests {
         );
         assert!(s.docs && !s.guide && !s.help && !s.is_full());
         // Other files of `bench/` do not.
-        assert!(!sel(&ws, &["bench/designs.toml"]).docs);
+        assert!(!sel(&ws, &["bench/reference/ispd2005.toml"]).docs);
     }
 
     #[test]
@@ -1244,9 +1244,9 @@ mod tests {
     fn an_unknown_path_selects_the_full_run() {
         let ws = small();
         assert!(sel(&ws, &["mystery/file.bin"]).is_full());
-        assert!(!sel(&ws, &["bench/designs.toml"]).is_full());
+        assert!(!sel(&ws, &["bench/reference/ispd2005.toml"]).is_full());
         assert!(
-            sel(&ws, &["bench/designs.toml"])
+            sel(&ws, &["bench/reference/ispd2005.toml"])
                 .crates
                 .contains("xtask-stack")
         );

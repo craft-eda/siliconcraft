@@ -56,7 +56,7 @@
         # The RTL frontend corpus: Ibex, the EPFL suite and sv-tests (`bench/frontend`).
         ibex-src = pkgs.callPackage ./nix/ibex-src.nix { };
         epfl = pkgs.callPackage ./nix/epfl.nix { };
-        # The clock domain crossing FIFO of the pinned gate-level designs (`bench/designs`).
+        # The clock domain crossing FIFO of the RTL frontend corpus (`bench/frontend/common-cells.toml`).
         common-cells-src = pkgs.callPackage ./nix/common-cells-src.nix { };
         sv-tests = pkgs.callPackage ./nix/sv-tests.nix { };
         # The rtl-bench suite, release package (`bench/corpus/rtl-bench.toml`).
@@ -318,7 +318,7 @@
           SC_RTL_BENCH = self.packages.${pkgs.stdenv.hostPlatform.system}.rtl-bench;
           # The sky130hd platform files (tech LEF, merged cell LEF) the kit library is built from.
           SC_ORFS = self.packages.${pkgs.stdenv.hostPlatform.system}.orfs;
-          # The tools of the sign-off of our own netlists (`bench synth-area`).
+          # The tools of the sign-off of our own netlists (`bench sec`).
           SC_YOSYS = self.packages.${pkgs.stdenv.hostPlatform.system}.yosys;
           SC_RIC3 = self.packages.${pkgs.stdenv.hostPlatform.system}.ric3;
           SC_WORKERS = "${self.packages.${pkgs.stdenv.hostPlatform.system}.sc-workers}/workers.json";

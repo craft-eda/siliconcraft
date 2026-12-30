@@ -1,5 +1,5 @@
-# The gray-coded clock domain crossing FIFO of pulp-platform/common_cells v1.40.0 (the pinned
-# design `cdc-fifo-gray`, `bench/designs.toml`), elaborated from `cdc_fifo_gray` with the data
+# The gray-coded clock domain crossing FIFO of pulp-platform/common_cells v1.40.0 (the
+# design `cdc-fifo-gray`), elaborated from `cdc_fifo_gray` with the data
 # width and depth of the reference synthesis. The files come from `$SC_COMMON_CELLS`
 # (`nix/common-cells-src.nix`).
 root = "SC_COMMON_CELLS"

@@ -344,8 +344,7 @@ const DRC_NO_WIRE_KNOBS: &str =
 
 /// The flatten, floorplan and placement steps, after the netlist is written. `floorplan.init`
 /// refuses a design with a module instance (`FLP0006`); the synthesis steps keep the
-/// hierarchy (`io.write_verilog`, `hierarchy = "stored"`), so the flow flattens first, as
-/// `bench/flows/synth-area.toml` does. The last step is named `place_check`, not `check`,
+/// hierarchy (`io.write_verilog`, `hierarchy = "stored"`), so the flow flattens first. The last step is named `place_check`, not `check`,
 /// because the synthesis steps already use `check` for `synth.check` and a run directory name
 /// must be unique within a variant. The I/O pins are placed by the cells of a first global
 /// placement without pins, stopped early ([`FIRST_PLACEMENT_KNOBS`]), then the cells are placed
@@ -1425,8 +1424,7 @@ pub(crate) const KEPT_OUTPUTS: [&str; 13] = [
 
 /// The utilisation of `floorplan.init`. There is no published default for utilisation, aspect
 /// ratio or core margin (`crates/sc-app/src/floorplan.rs`); this is the value already used for
-/// a full placement leg of the corpus (`bench/flows/synth-area.toml`,
-/// `bench/flows/timing-correlate.toml`).
+/// a full placement leg of the corpus (`bench/flows/timing-correlate.toml`).
 pub(crate) const FLOORPLAN_UTILISATION: f64 = 0.5;
 /// See [`FLOORPLAN_UTILISATION`].
 pub(crate) const FLOORPLAN_ASPECT_RATIO: f64 = 1.0;

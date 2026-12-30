@@ -132,14 +132,14 @@ pub struct Job {
     pub models: PathBuf,
     /// Reset ports of `bench/reference/synth.toml`, `port=level`.
     pub resets: Vec<String>,
-    /// Clock ports of `bench/designs.toml`. Never empty: a design without a clock is refused.
+    /// Clock ports of the variant (`bench/corpus/equiv.toml`). Never empty: a design without a clock is refused.
     pub clocks: Vec<String>,
     /// The folder of this run; emptied first.
     pub work: PathBuf,
     pub yosys: PathBuf,
     pub ric3: PathBuf,
     pub config: Config,
-    /// More than one clock (`bench/designs.toml`): the clocks are free inputs and tick in any
+    /// More than one clock: the clocks are free inputs and tick in any
     /// order. Otherwise one step is one cycle of the one clock, and the design must have that one
     /// clock at its rising edge only (`clockcheck.rs`).
     pub multiclock: bool,
@@ -1230,7 +1230,7 @@ pub fn run(job: &Job) -> Result<Report> {
         return Ok(refused(
             job,
             format!(
-                "design `{}` has no clock entry in bench/designs.toml; the check does not assume one",
+                "design `{}` has no clock; the check does not assume one",
                 job.name
             ),
             start,
@@ -2009,7 +2009,7 @@ mod tests {
         };
         let r = run(&job(&[], false)).unwrap();
         assert_eq!(r.row.verdict, Verdict::Refused);
-        assert!(r.reason.as_deref().unwrap().contains("no clock entry"));
+        assert!(r.reason.as_deref().unwrap().contains("has no clock"));
         assert!(!r.row.passes());
         let r = run(&job(&["a", "b"], false)).unwrap();
         assert!(r.reason.as_deref().unwrap().contains("2 clocks"));

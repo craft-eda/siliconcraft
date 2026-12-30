@@ -1,4 +1,4 @@
-# The clocking block of a design with one clock (`bench/designs.toml`), used by sec-gold.ys and
+# The clocking block of a design with one clock (`bench/corpus/equiv.toml`), used by sec-gold.ys and
 # sec-gate.ys: every step is one cycle of that clock, as in a synchronous model. The latch and AND
 # of a clock gate become a flop on the rising edge (`peepopt -formalclk`, the rewrite that
 # `bench sec --model-check` proves), and `formalff -declockgate` moves the flops of the gated

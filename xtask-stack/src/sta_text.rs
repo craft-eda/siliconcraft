@@ -89,18 +89,6 @@ pub(crate) fn summary_counts(text: &str) -> Option<Counts> {
     })
 }
 
-/// The first line of each `note[TIM...]` and `warning[TIM...]` diagnostic of an `siliconcraft` run, once.
-pub fn timing_notes(output: &str) -> Vec<String> {
-    let mut v: Vec<String> = Vec::new();
-    for l in output.lines() {
-        if (l.starts_with("note[TIM") || l.starts_with("warning[TIM")) && !v.iter().any(|x| x == l)
-        {
-            v.push(l.to_owned());
-        }
-    }
-    v
-}
-
 /// The `(total)` rows of `summary.txt` of `timing.report` (ps) as ns.
 pub fn parse_summary(text: &str) -> Option<Timing> {
     let mut rows: Vec<(f64, f64, u64)> = Vec::new();
@@ -246,15 +234,6 @@ mod tests {
         assert_eq!(
             unexpected_warnings("worst slack max 1\n"),
             Vec::<String>::new()
-        );
-    }
-
-    #[test]
-    fn sc_notes_are_kept_once() {
-        let o = "step x\nnote[TIM0501]: 5 endpoints\nsrc\nwarning[TIM0502]: latch\nnote[TIM0501]: 5 endpoints\nerror[X]: no\n";
-        assert_eq!(
-            timing_notes(o),
-            ["note[TIM0501]: 5 endpoints", "warning[TIM0502]: latch"]
         );
     }
 

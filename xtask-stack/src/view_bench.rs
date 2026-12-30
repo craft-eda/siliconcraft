@@ -523,13 +523,10 @@ fn text(out: &std::process::Output) -> String {
     )
 }
 
-/// The step whose checkpoint the viewer opens: the last step of the place stage of
-/// `bench corpus pnr --to place`, the one run folder that run keeps.
-const PLACED_STEP: &str = "place_check";
-
 /// Makes the placed checkpoint of the corpus variant `variant` and returns its path: `bench
-/// corpus pnr --variant V --to place` (synthesis, floorplan, global and detailed placement and
-/// the check) into `work`, then the checkpoint of its last step.
+/// corpus pnr --variant V --to placement` (synthesis, floorplan, global and detailed placement)
+/// into `work`, then the checkpoint of the one run folder that run keeps
+/// (`work/<variant>/t<threads>/run-<last step>`).
 fn flow_checkpoint(variant: &str, work: &Path) -> Result<PathBuf> {
     if work.exists() {
         std::fs::remove_dir_all(work)?;
@@ -547,16 +544,47 @@ fn flow_checkpoint(variant: &str, work: &Path) -> Result<PathBuf> {
             "--variant",
             variant,
             "--to",
-            "place",
+            "placement",
             "--dry",
             "--run-dir",
             &work_arg,
         ],
     )
     .with_context(|| format!("the placed flow of {variant} failed"))?;
-    let step = StepPath::parse(PLACED_STEP).map_err(|d| anyhow::anyhow!("{d:?}"))?;
-    sc_app::store::resolve_step(&work.join(variant), &step)
-        .map_err(|d| anyhow::anyhow!("the checkpoint of `{PLACED_STEP}`: {d:?}"))
+    let (run, step) = kept_run(&work.join(variant))?;
+    let path = StepPath::parse(&step).map_err(|d| anyhow::anyhow!("{d:?}"))?;
+    sc_app::store::resolve_step(&run, &path)
+        .map_err(|d| anyhow::anyhow!("the checkpoint of `{step}`: {d:?}"))
+}
+
+/// The run folder that a pnr run keeps in `variant_dir` (`t<threads>/run-<step>`) and its step.
+///
+/// # Errors
+/// There is not exactly one such folder.
+fn kept_run(variant_dir: &Path) -> Result<(PathBuf, String)> {
+    let mut found = Vec::new();
+    for t in std::fs::read_dir(variant_dir)
+        .with_context(|| format!("cannot read {}", variant_dir.display()))?
+    {
+        let t = t?.path();
+        if !t.is_dir() {
+            continue;
+        }
+        for r in std::fs::read_dir(&t)? {
+            let r = r?.path();
+            let name = r.file_name().map(|n| n.to_string_lossy().into_owned());
+            if let Some(step) = name.as_deref().and_then(|n| n.strip_prefix("run-")) {
+                found.push((r.clone(), step.to_owned()));
+            }
+        }
+    }
+    match found.len() {
+        1 => Ok(found.remove(0)),
+        n => bail!(
+            "{} holds {n} kept run folders (`t<threads>/run-<step>`), not one",
+            variant_dir.display()
+        ),
+    }
 }
 
 fn tile_route(root: &Path, given: Option<&Path>) -> Result<PathBuf> {
@@ -907,6 +935,26 @@ fn gates(root: &Path, o: &Options) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_kept_run_is_the_one_run_folder_of_the_pnr_run() {
+        let t = tempfile::tempdir().unwrap();
+        let v = t.path().join("v");
+        std::fs::create_dir_all(v.join("t8/run-pre_cts_def")).unwrap();
+        std::fs::write(v.join("t8/flow.sdc"), "").unwrap();
+        let (run, step) = super::kept_run(&v).unwrap();
+        assert_eq!(
+            (run, step),
+            (v.join("t8/run-pre_cts_def"), "pre_cts_def".to_owned())
+        );
+        std::fs::create_dir_all(v.join("t8/run-other")).unwrap();
+        let err = super::kept_run(&v).unwrap_err().to_string();
+        assert!(err.contains("2 kept run folders"), "{err}");
+        let err = super::kept_run(&t.path().join("none"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("cannot read"), "{err}");
+    }
+
     use super::*;
 
     fn route() -> Route {

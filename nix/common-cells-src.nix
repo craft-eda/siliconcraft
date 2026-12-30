@@ -1,6 +1,6 @@
 # pulp-platform/common_cells at release v1.40.0, commit 1281545696eb3fcba50ec5b4275993476a3c710e
-# (Solderpad Hardware License 0.51, `LICENSE`), for the pinned gate-level design
-# `cdc-fifo-gray` (`bench/designs/cdc-fifo-gray`). Only the clock domain crossing FIFO, the
+# (Solderpad Hardware License 0.51, `LICENSE`), for the RTL frontend corpus
+# design `cdc-fifo-gray` (`bench/frontend/common-cells.toml`). Only the clock domain crossing FIFO, the
 # cells it instantiates and the two headers it includes are fetched. The output keeps the
 # repository layout. `SC_COMMON_CELLS` points at it.
 { fetchFromGitHub }:

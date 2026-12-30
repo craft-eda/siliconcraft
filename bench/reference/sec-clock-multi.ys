@@ -1,4 +1,4 @@
-# The clocking block of a design with more than one clock (`bench/designs.toml`), used by
+# The clocking block of a design with more than one clock (`bench/corpus/equiv.toml`), used by
 # sec-gold.ys and sec-gate.ys. `clk2fflogic` turns every flop and latch into logic on one global
 # step, so each clock is a free input and the clocks tick in any order (`help clk2fflogic`)
 # [@yosys-docs]. Its `peepopt -formalclk` step rewrites the latch and AND of a clock gate into a

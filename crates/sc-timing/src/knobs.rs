@@ -6,7 +6,7 @@ sc_api::knobs! {
         /// The number of items one parallel chunk covers. The cut depends on this value and
         /// never on the thread count. Measured on `ibex-small`, dev build, on the timing
         /// updates of timing-driven placement net weights, see the design page.
-        grain: i64 = 4, range(1, i64::MAX), measured("ibex-small, dev build, placement weight updates, docs/design/placement/timing-driven-placement"), experimental, non_semantic;
+        grain: i64 = 4, range(1, i64::MAX), measured("Yosys netlist of ibex-small at commit 9c5bd9ee44, dev build, placement weight updates, docs/design/placement/timing-driven-placement"), experimental, non_semantic;
         /// How cell delays are computed: `correlate` reads the NLDM tables, with linear
         /// extrapolation outside them; `gain` uses the fitted plane at the actual gain without a
         /// clamp, and an ideal tree of the smallest buffer on each net that sizing cannot bring to
@@ -135,7 +135,7 @@ sc_api::knobs! {
         /// (0.4 to 0 percent on the generated netlist), the median time of `evaluate` does not
         /// grow with the limit, and the cones agree with the commits on every endpoint they
         /// reached, see the design page.
-        cone_limit: i64 = 10000, range(1, i64::MAX), measured("ibex-small and a generated 200k-cell netlist, release build, resizes evaluated then committed, docs/design/timing/timing-speed"), experimental, non_semantic;
+        cone_limit: i64 = 10000, range(1, i64::MAX), measured("Yosys netlist of ibex-small at commit 9c5bd9ee44 and a generated 200k-cell netlist, release build, resizes evaluated then committed, docs/design/timing/timing-speed"), experimental, non_semantic;
     }
 }
 

@@ -424,13 +424,6 @@ source = "testbench of ibex.minimal for Verilator"
 how = "hand-written"
 
 [[data]]
-path = "bench/designs/*/*.sdc"
-origin = "written"
-licence = "Apache-2.0"
-source = "constraints of the pinned gate-level designs ibex-small and cdc-fifo-gray (header of each file)"
-how = "hand-written, values chosen for the sky130 reference flow"
-
-[[data]]
 path = "bench/corpus/adapters/sky130/prim_pad_wrapper.sv"
 origin = "written"
 licence = "Apache-2.0"
