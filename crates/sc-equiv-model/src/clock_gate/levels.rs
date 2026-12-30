@@ -40,6 +40,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
+use sc_core::hier_name::HierPath;
 
 use super::{At, Gates, Net, NetSrc, Root, flip, u};
 use crate::codes::{EQV0317, EQV0369, EQV0370};
@@ -383,7 +384,8 @@ impl Lower<'_> {
         }
     }
 
-    /// Refuses a gate whose enable reads the level of the clock that the gate is on.
+    /// Refuses a gate whose enable reads the level of the clock that the gate is on, through logic, the reset of a
+    /// register or a cell.
     fn own_levels(&mut self) {
         let fm = &self.flat.module;
         if self.gates.levels.is_empty() || self.src.len() == self.roots.len() {
@@ -402,6 +404,15 @@ impl Lower<'_> {
                 readers[d.index()].push(i);
             }
         }
+        // The output of a cell that is not modelled is one value for all readers of a step, and it can follow each input.
+        let mut outs: BTreeMap<(u32, &HierPath), Vec<SigId>> = BTreeMap::new();
+        for (path, inst, _, s) in &self.flat.cell_out {
+            outs.entry((*path, inst)).or_default().push(*s);
+        }
+        let mut cells: BTreeMap<SigId, Vec<(u32, &HierPath)>> = BTreeMap::new();
+        for (path, inst, _, s) in &self.flat.cell_in {
+            cells.entry(*s).or_default().push((*path, inst));
+        }
         for &k in &self.gates.levels {
             let mut seen = vec![false; fm.sigs.len()];
             let mut work = vec![self.roots[k].sig];
@@ -410,6 +421,9 @@ impl Lower<'_> {
                     continue;
                 }
                 work.extend(readers[s.index()].iter().map(|i| fm.nodes[*i as usize].out));
+                for cell in cells.get(&s).into_iter().flatten() {
+                    work.extend(outs.get(cell).into_iter().flatten());
+                }
             }
             for (base, src) in &self.gates.order {
                 let on = self.gates.net(*base).is_some_and(|n| n.root == k);

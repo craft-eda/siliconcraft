@@ -485,6 +485,47 @@ fn an_enable_that_reads_the_clock_of_its_gate_is_refused() {
     }
 }
 
+/// The same through a cell that is not modelled: its output is one value for all readers of a step, and the latch
+/// has the one for the level before the edge.
+#[test]
+fn an_enable_that_reads_the_clock_of_its_gate_through_a_cell_is_refused() {
+    let of = |own: bool| {
+        let mut b = B::new("top");
+        let (ck_a, ck_b) = (b.input("a", 1), b.input("b", 1));
+        let (d, _) = (b.input("d", 1), b.input("rst", 1));
+        let en = b.sig(1);
+        let conn = |port: &str, dir, sig: SigId| Conn {
+            port: port.to_owned(),
+            dir,
+            sig,
+        };
+        b.0.insts.push(Inst {
+            name: net_inst_name("u0").unwrap(),
+            target: InstTarget::Cell(CellTarget::new("BOX").with_dep("o", &["i"])),
+            conns: vec![
+                conn("i", Dir::In, if own { ck_a } else { ck_b }),
+                conn("o", Dir::Out, en),
+            ],
+        });
+        let gclk = b.sig(1);
+        b.0.clock_gates.push(ClockGate {
+            clk: ck_a,
+            en,
+            te: d,
+            gclk,
+        });
+        let (_, q) = b.reg(gclk, d, 1);
+        b.output("y", q);
+        let m = model(vec![b.0]);
+        step(&m, &m, &list(&BOTH))
+    };
+    of(false).unwrap();
+    let d = of(true).unwrap_err();
+    assert_eq!(d.len(), 2, "{d:?}");
+    assert_eq!(d[0].0, "EQV0369");
+    assert!(d[0].1.contains("clock gate 0"), "{}", d[0].1);
+}
+
 #[test]
 fn a_cell_has_one_clock_in_both_designs() {
     let of = |p| top(&[On::A(Edge::Pos), On::B(Edge::Pos)], Some(p));

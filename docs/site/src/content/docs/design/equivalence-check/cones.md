@@ -151,7 +151,7 @@ All readers of $p$ get one level at one moment, in both designs. This is an assu
 
 A step with one clock can be without the edge when something reads the level, as with an asynchronous reset.
 
-The enable of a gate must not read the level of the clock that the gate is on (`EQV0369`). The latch follows its enable until the edge, so it holds the enable for the level before it, while another reader can have the level after it.
+The enable of a gate must not read the level of the clock that the gate is on (`EQV0369`), through logic, the asynchronous reset of a register or a cell that is not modelled. The latch follows its enable until the edge, so it holds the enable for the level before it, while another reader can have the level after it.
 
 **A gated clock** is the level of its clock and what the latch of the gate shows, $\ell_c \wedge q$. The latch follows the enable $E$ while its clock is low and holds it from the rising edge on (IEEE 1800-2023 9.2.2.3 [@ieee1800-2023]). So between two edges $q$ is the state $H$ of [the closing edge](#several-clocks). At the opening edge itself it is not. Take a register on `clk` that reads `gclk`, with `gclk = clk & q`:
 
