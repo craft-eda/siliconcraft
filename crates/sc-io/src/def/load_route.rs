@@ -277,13 +277,20 @@ impl<'a> Loader<'a> {
         mask: ViaMask,
         name: &Spanned<Name>,
     ) -> Step<ViaMask> {
-        if !mask.is_none() {
+        let masks = [
+            (info.top, mask.top()),
+            (info.cut, mask.cut()),
+            (info.bottom, mask.bottom()),
+        ];
+        let layers = self.libs.layers();
+        let over = |(l, m): &(LayerId, Mask)| {
+            m.is_some_and(|m| u32::from(m.get()) > layers[l.index()].mask_count())
+        };
+        // A via of the wiring of a large net is one of millions: the message is made only
+        // for a mask that is wrong.
+        if masks.iter().any(over) {
             let what = format!("via `{}` with MASK {mask}: ", name.value);
-            for (layer, m) in [
-                (info.top, mask.top()),
-                (info.cut, mask.cut()),
-                (info.bottom, mask.bottom()),
-            ] {
+            for (layer, m) in masks {
                 self.route_mask(layer, m, &what, name.span)?;
             }
         }
