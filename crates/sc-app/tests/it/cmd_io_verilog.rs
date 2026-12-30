@@ -157,6 +157,40 @@ fn read_verilog_sky130() {
     assert!(d.top.is_some());
 }
 
+fn gz(bytes: &[u8]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    e.write_all(bytes).unwrap();
+    e.finish().unwrap()
+}
+
+/// A gzip netlist, found by its first bytes and not its name, loads the design of its text; a
+/// damaged one is `VLG0122` and loads nothing.
+#[test]
+fn a_gzip_netlist_is_read_as_its_text() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let plain = netlist_path(dir.path());
+    let text = std::fs::read(&plain).unwrap();
+    let packed = dir.path().join("packed.v");
+    std::fs::write(&packed, gz(&text)).unwrap();
+    let mut a = session(&reg, dir.path());
+    let mut b = session(&reg, dir.path());
+    let ra = run(&reg, "io.read_verilog", &mut a, json!({"files": [plain]})).unwrap();
+    let rb = run(&reg, "io.read_verilog", &mut b, json!({"files": [packed]})).unwrap();
+    assert_eq!(ra, rb);
+    assert!(a.db.snapshot().design.content_eq(&b.db.snapshot().design));
+
+    let mut cut = gz(&text);
+    cut.truncate(cut.len() - 6);
+    let damaged = dir.path().join("damaged.v");
+    std::fs::write(&damaged, cut).unwrap();
+    let mut c = session(&reg, dir.path());
+    let e = run(&reg, "io.read_verilog", &mut c, json!({"files": [damaged]})).unwrap_err();
+    assert_eq!(e.code().as_str(), "VLG0122", "{e:?}");
+    assert!(c.db.snapshot().design.top.is_none());
+}
+
 #[test]
 fn write_verilog_round_trip_sky130() {
     let reg = standard();

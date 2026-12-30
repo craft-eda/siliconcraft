@@ -57,7 +57,7 @@ impl Command<Ctx> for ReadVerilogCmd {
             &["files"],
         )
         .with_description(
-            "Reads structural Verilog files into the design and uses the loaded libraries for the cells. The modules of all files make one netlist.\n\n\
+            "Reads structural Verilog files into the design and uses the loaded libraries for the cells. The modules of all files make one netlist. A file that is gzip-compressed (found by its first bytes, not its name) is read as the text it holds (`VLG0122` for a damaged stream).\n\n\
             The top module is `top` if given. Otherwise it is the one module that no other module instantiates. An instance whose master is neither a module nor a library cell is an error.\n\n\
             The design takes one netlist, so a second read is an error. A failed read leaves the design as it was. Constructs the reader ignores are reported as notes, one per kind.",
         )
@@ -70,7 +70,7 @@ io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlis
             ),
         ]})
         .with_see_also(&["io.write_verilog", "lib.load", "io.read_def"])
-        .with_diagnostics(&["IO0002", "VLG0001", "VLG0101", "VLG0102", "VLG0103", "VLG0104", "VLG0106", "VLG0109", "VLG0111", "VLG0003", "VLG0112", "VLG0113"])
+        .with_diagnostics(&["IO0002", "VLG0122", "VLG0001", "VLG0101", "VLG0102", "VLG0103", "VLG0104", "VLG0106", "VLG0109", "VLG0111", "VLG0003", "VLG0112", "VLG0113"])
         .with_undoable(true)
         .with_facts(&[Fact::Library], &[Fact::Netlist], &[])
         .with_plain_strings(&["top"])
@@ -81,12 +81,13 @@ io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlis
         let mut netlists: Vec<Netlist> = Vec::new();
         let mut unreadable = false;
         let mut sources = Vec::new();
+        let scratch = ctx.env.scratch.clone();
         for f in &p.files {
-            match std::fs::read(f) {
-                Ok(bytes) => sources.push((f, bytes)),
-                Err(e) => {
+            match text_of(f, scratch.as_deref()) {
+                Ok(text) => sources.push((f, text)),
+                Err(d) => {
                     unreadable = true;
-                    diags.push(Diagnostic::new(IO0002, format!("cannot read {f}: {e}")));
+                    diags.push(d);
                 }
             }
         }
@@ -94,8 +95,8 @@ io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlis
             return Err(fail(ctx, diags, "reading Verilog"));
         }
         let mut failed = false;
-        for (f, bytes) in &sources {
-            match sc_verilog::read(bytes, f) {
+        for (f, text) in &sources {
+            match sc_verilog::read(text.bytes(), f) {
                 Ok((nl, d)) => {
                     diags.extend(d);
                     netlists.push(nl);
@@ -250,5 +251,45 @@ io.write_verilog -out out/help/flat.v -hierarchy stored -label write
                 stats: sc_synth::stats::design_stats(design),
             },
         })
+    }
+}
+
+/// The text of the Verilog file at `path`, mapped: a copy of the file, or, when it starts with
+/// the gzip magic bytes, its text decompressed, in an unlinked file in `scratch` (the system's
+/// temporary directory without one). The model borrows names from the text until the load
+/// ends, and a mapped copy keeps that text in pages the kernel can drop rather than in memory
+/// of the process; a copy, because a mapping of a file that another process can shorten is
+/// unsound.
+fn text_of(path: &str, scratch: Option<&std::path::Path>) -> Result<sc_mmap::Mapped, Diagnostic> {
+    use std::io::Read as _;
+    let cannot_read =
+        |e: std::io::Error| Diagnostic::new(IO0002, format!("cannot read {path}: {e}"));
+    let scratch = scratch.map_or_else(std::env::temp_dir, std::path::Path::to_path_buf);
+    let mut head = Vec::with_capacity(2);
+    std::fs::File::open(path)
+        .and_then(|f| f.take(2).read_to_end(&mut head))
+        .map_err(cannot_read)?;
+    if head != [0x1f, 0x8b] {
+        return sc_mmap::Mapped::copy_of(std::path::Path::new(path), &scratch).map_err(cannot_read);
+    }
+    let file = std::fs::File::open(path).map_err(cannot_read)?;
+    let mut damaged = None;
+    let text = sc_mmap::Mapped::written(&scratch, |w| {
+        sc_io::gzip::stream(file, w).map_err(|e| match e {
+            sc_io::gzip::StreamError::Io(e) => e,
+            sc_io::gzip::StreamError::Damaged(e) => {
+                let io = std::io::Error::new(e.kind(), e.to_string());
+                damaged = Some(e);
+                io
+            }
+        })
+    });
+    match (text, damaged) {
+        (Ok(t), _) => Ok(t),
+        (Err(_), Some(e)) => Err(Diagnostic::new(
+            sc_io::codes::VLG0122,
+            format!("cannot decompress {path}: {e}"),
+        )),
+        (Err(e), None) => Err(cannot_read(e)),
     }
 }

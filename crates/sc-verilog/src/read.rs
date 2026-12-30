@@ -16,7 +16,7 @@ use crate::model::{
 };
 use crate::scan::{Kind, Scanner, Tok};
 use sc_format::coverage::{Support, Tally, lookup};
-use sc_format::{MAX_DEPTH, ReadResult, Span, Spanned, check_len};
+use sc_format::{MAX_DEPTH, ReadResult, Span, Spanned};
 
 /// The most bits one declaration, one expression or one replication may have.
 pub const MAX_BITS: u64 = 1 << 20;
@@ -36,7 +36,6 @@ const OPERATORS: &[u8] = b"~!-+*/%&|^<>?@";
 /// range that is not valid, `VLG0006` when a limit is exceeded and `VLG0007` for an attribute
 /// whose name starts with `UPF_`.
 pub fn read<'a>(src: &'a [u8], file: &str) -> ReadResult<Netlist<'a>> {
-    check_len(src, file).map_err(|d| vec![d])?;
     // A first pass checks the whole file and finds the attributes, so a scan error anywhere
     // comes before any parse error and the tally sees the attributes first; the parser then
     // holds the tokens of one module at a time.
@@ -1845,8 +1844,8 @@ mod tests {
     }
 
     #[test]
-    fn a_token_is_twelve_bytes() {
-        assert_eq!(std::mem::size_of::<Tok>(), 12);
+    fn a_token_is_twenty_four_bytes() {
+        assert_eq!(std::mem::size_of::<Tok>(), 24);
     }
 
     #[test]

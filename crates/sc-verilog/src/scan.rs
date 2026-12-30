@@ -36,39 +36,37 @@ pub enum Kind {
     Punct(u8),
 }
 
-/// A token and where it is: 12 bytes. Offsets fit in `u32` because readers reject longer
-/// inputs first with [`sc_format::check_len`].
+/// A token and where it is: 24 bytes, with 64-bit offsets, so an input may be longer than
+/// 4 GiB.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tok {
     /// The token kind.
     pub kind: Kind,
     /// Start offset in bytes.
-    start: u32,
-    /// Length in bytes.
-    len: u32,
+    start: usize,
+    /// End offset in bytes (exclusive).
+    end: usize,
 }
 
 impl Tok {
     fn new(kind: Kind, start: usize, end: usize) -> Self {
-        let start32 = u32::try_from(start).unwrap_or(u32::MAX);
-        let len = u32::try_from(end.saturating_sub(start)).unwrap_or(u32::MAX);
         Self {
             kind,
-            start: start32,
-            len,
+            start,
+            end: end.max(start),
         }
     }
 
     /// Start offset in bytes.
     #[must_use]
     pub fn start(self) -> usize {
-        self.start as usize
+        self.start
     }
 
     /// End offset in bytes (exclusive).
     #[must_use]
     pub fn end(self) -> usize {
-        self.start as usize + self.len as usize
+        self.end
     }
 
     /// The span of the token.
@@ -110,10 +108,8 @@ fn is_ident(b: u8) -> bool {
 /// # Errors
 ///
 /// `VLG0001` for an unclosed comment, string or attribute, an escaped identifier that is
-/// empty or not UTF-8, a based number without digits, or a byte that starts no token; `IO0001`
-/// for an input longer than `u32::MAX` bytes.
+/// empty or not UTF-8, a based number without digits, or a byte that starts no token.
 pub fn scan(src: &[u8], file: &str) -> Result<Scanned, Diagnostic> {
-    sc_format::check_len(src, file)?;
     let mut out = Scanned::default();
     let mut s = Scanner::new(src, file);
     while let Some(t) = s.next_tok(&mut out.attributes)? {
