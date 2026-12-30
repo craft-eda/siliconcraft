@@ -2549,6 +2549,104 @@ fn kill_unread_among_kills_a_cycle_that_only_candidates_read() {
     assert_eq!(ir.ops_of(md), rescan.ops_of(md));
 }
 
+/// One op of a random module: its kind, two operands and whether it is a candidate.
+type KillOp = (u8, usize, usize, bool);
+
+/// A module of 1 bit ops in the order of `ops`: a `not`, an `add`, a register or an instance
+/// with two results. Returns the module and the ops.
+fn kill_module(ir: &mut WordIr, ops: &[KillOp]) -> (WModuleId, Vec<OpId>) {
+    let callee = ir.add_module("callee").unwrap();
+    let i = input(ir, callee, "i", 1);
+    for name in ["o0", "o1"] {
+        ir.add_op(callee, OpSpec::Output { name, value: i }, None, None)
+            .unwrap();
+    }
+    let md = ir.add_module("m").unwrap();
+    let clk = input(ir, md, "clk", 1);
+    let mut values = vec![input(ir, md, "a", 1)];
+    let mut made = Vec::new();
+    for (k, &(kind, a, b, _)) in ops.iter().enumerate() {
+        let (a, b) = (values[a % values.len()], values[b % values.len()]);
+        let name = format!("n{k}");
+        let op = match kind {
+            0 => nary(ir, md, OpKind::Not, &[a]),
+            1 => nary(ir, md, OpKind::Add, &[a, b]),
+            2 => ir.add_op(
+                md,
+                OpSpec::Reg {
+                    name: &name,
+                    clk,
+                    d: a,
+                    en: None,
+                    reset: None,
+                },
+                None,
+                None,
+            ),
+            _ => ir.add_op(
+                md,
+                OpSpec::Inst {
+                    callee,
+                    name: &name,
+                    args: &[a],
+                },
+                None,
+                None,
+            ),
+        }
+        .unwrap();
+        values.extend(ir.op_results(op).map(ValueId::new));
+        made.push(op);
+    }
+    (md, made)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// The worklist kills the ops that the rescan kills, on ops with several results, loops,
+    /// registers that read themselves, dead readers and repeated candidates.
+    #[test]
+    fn kill_unread_among_agrees_with_the_rescan_on_random_modules(
+        ops in proptest::collection::vec((0u8..4, 0usize..64, 0usize..64, any::<bool>()), 1..40),
+        back in proptest::collection::vec((0usize..64, 0usize..64), 0..12),
+        own in proptest::collection::vec(0usize..64, 0..4),
+        kill in proptest::collection::vec(0usize..64, 0..6),
+    ) {
+        let mut ir = WordIr::new();
+        let (md, made) = kill_module(&mut ir, &ops);
+        let n = made.len();
+        // An operand from anywhere in the module, so that ops form loops, and one of the op itself.
+        let edges = back.iter().copied().chain(own.iter().map(|&o| (o, o)));
+        for (reader, driver) in edges {
+            let (reader, driver) = (made[reader % n], made[driver % n]);
+            // The last operand: the data of a register, not its clock.
+            let slot = u32::try_from(ir.op_args(reader).len() - 1).unwrap();
+            let v = ValueId::new(ir.op_results(driver).end - 1);
+            ir.set_arg(reader, slot, v).unwrap();
+        }
+        // An op that is no candidate and that nothing reads may be dead before the call: what it
+        // read is not read by it any more.
+        for k in kill {
+            if !ops[k % n].3 && ir.is_alive(made[k % n]) {
+                let _ = ir.kill_op(made[k % n]);
+            }
+        }
+        let mut cands: Vec<OpId> = made
+            .iter()
+            .zip(&ops)
+            .filter(|(_, o)| o.3)
+            .map(|(op, _)| *op)
+            .collect();
+        cands.reverse();
+        cands.extend_from_within(..cands.len() / 2);
+        let mut rescan = ir.clone();
+        kill_unread_rescan(&mut rescan, md, &cands);
+        ir.kill_unread_among(md, cands).unwrap();
+        prop_assert_eq!(ir.ops_of(md), rescan.ops_of(md));
+    }
+}
+
 #[test]
 fn clear_dp_regions_batch_matches_single_clear_and_skips_golden() {
     let mut ir = WordIr::new();
