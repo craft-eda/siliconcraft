@@ -682,9 +682,19 @@ fn search_and_size(
 /// Whether the round of the joint sizing stays: the worst setup slack and the total negative
 /// slack `after` its greedy steps against those `before` the pass, each as (worst, total) in
 /// ps. A lower worst slack, or an equal one with a lower total, takes the round back; no
-/// worst slack is a design with no endpoint below it.
+/// worst slack is a design with no endpoint below it. Both sides are compared in the fixed
+/// point of the figures of the timer (`TNS_SCALE`): the search reports its figures rounded to
+/// it and the pass reports the slack as the timer has it, so an unchanged worst slack is a
+/// tie that the total decides.
 fn joint_round_keeps(after: (Option<f64>, f64), before: (Option<f64>, f64)) -> bool {
-    (after.0.unwrap_or(f64::INFINITY), after.1) >= (before.0.unwrap_or(f64::INFINITY), before.1)
+    let scale = sc_timing::path::TNS_SCALE;
+    let fixed = |(worst, total): (Option<f64>, f64)| {
+        (
+            worst.and_then(|w| scale.to_fixed(w)).unwrap_or(i64::MAX),
+            scale.to_fixed(total).unwrap_or(0),
+        )
+    };
+    fixed(after) >= fixed(before)
 }
 
 /// The joint sizing, as one round inside a mark of the journal, after the last of the phases
@@ -909,6 +919,26 @@ mod tests {
         assert!(joint_round_keeps((Some(-100.0), -400.0), before));
         assert!(!joint_round_keeps((Some(-100.0), -500.1), before));
         assert!(!joint_round_keeps((Some(-100.1), -100.0), before));
+        // The search gives its worst slack rounded to the fixed point of the figures and the
+        // pass gives it as the timer has it: a worst slack that did not change is a tie,
+        // whichever way it rounds, and the total decides.
+        let scale = sc_timing::path::TNS_SCALE;
+        for raw in [-100.000_000_1, -99.999_999_9] {
+            let rounded = scale.to_f64(scale.to_fixed(raw).unwrap());
+            assert_ne!(rounded.to_bits(), raw.to_bits());
+            assert!(joint_round_keeps(
+                (Some(rounded), -400.0),
+                (Some(raw), -500.0)
+            ));
+            assert!(joint_round_keeps(
+                (Some(rounded), -500.0),
+                (Some(raw), -500.0)
+            ));
+            assert!(!joint_round_keeps(
+                (Some(rounded), -500.5),
+                (Some(raw), -500.0)
+            ));
+        }
         // A design with no worst slack at the end has no endpoint below it.
         assert!(joint_round_keeps((None, 0.0), before));
         assert!(!joint_round_keeps((Some(5.0), 0.0), (None, 0.0)));
