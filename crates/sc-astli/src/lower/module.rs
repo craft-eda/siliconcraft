@@ -134,12 +134,15 @@ fn rows(md: &Module, of: Value, row: u64) -> Option<Rows> {
 
 /// Whether a concatenation is an extension, which `astli` has no op for: the op, and how many
 /// parts are above the value that is extended. They are copies of the top bit of the part below
-/// them, or one constant 0. Copies of a constant 0, as from `$signed({1'b0, x})`, are both and
-/// stay signed: a product takes one kind of extension for both factors, and the other one is
-/// signed there.
+/// them, each alone or several as one part (`{{8{a[7]}}, a}`), or one constant 0. Copies of a
+/// constant 0, as from `$signed({1'b0, x})`, are both and stay signed: a product takes one kind of
+/// extension for both factors, and the other one is signed there.
 fn extension(md: &Module, parts: &[Value]) -> Option<(OpKind, usize)> {
-    let first = *parts.first()?;
-    let copies = parts.iter().take_while(|part| **part == first).count();
+    let first = repeated(md, *parts.first()?);
+    let copies = parts
+        .iter()
+        .take_while(|part| repeated(md, **part) == first)
+        .count();
     let zero = is_zero(md, first);
     if parts.len() > 1 && zero && copies == 1 {
         return Some((OpKind::Zext, 1));
@@ -149,6 +152,16 @@ fn extension(md: &Module, parts: &[Value]) -> Option<(OpKind, usize)> {
         return Some((OpKind::Sext, copies));
     }
     zero.then_some((OpKind::Zext, 1))
+}
+
+/// What `part` is copies of: the part itself where it is no concatenation of one value alone.
+fn repeated(md: &Module, part: Value) -> Value {
+    match &md[part].op {
+        Op::Concat(parts) if parts.windows(2).all(|two| two[0] == two[1]) => {
+            parts.first().copied().unwrap_or(part)
+        }
+        _ => part,
+    }
 }
 
 fn is_zero(md: &Module, value: Value) -> bool {
