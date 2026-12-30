@@ -100,8 +100,8 @@ pub struct FrontendJob {
     /// Liberty files, optional. Their cells go to both mappings.
     pub liberty: Vec<PathBuf>,
     /// The modules of the gold RTL that stand for library cells (`black_boxes` of
-    /// `elaborate`). The cells are not modelled: their inputs are properties and their
-    /// outputs are shared by both sides.
+    /// `elaborate`). What a cell is, its function or a black box, says the Liberty library
+    /// (`sc_equiv_model::cells::CellLib::model`).
     pub black_boxes: Vec<BlackBoxEntry>,
     /// The directory the files of the run are written below (`equiv/`).
     pub run_dir: PathBuf,
@@ -192,8 +192,8 @@ pub struct NetlistJob {
     /// cap with supply pins only is left out of the check.
     pub cell_lefs: Vec<PathBuf>,
     /// The modules of the gold RTL that stand for library cells (`black_boxes` of
-    /// `elaborate`). The cells are not modelled: their inputs are properties and their
-    /// outputs are shared by both sides.
+    /// `elaborate`). What a cell is, its function or a black box, says the Liberty library
+    /// (`sc_equiv_model::cells::CellLib::model`).
     pub black_boxes: Vec<BlackBoxEntry>,
     /// The directory the files of the run are written below (`equiv/`).
     pub run_dir: PathBuf,

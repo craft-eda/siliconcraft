@@ -97,7 +97,7 @@ endmodule
 
 A cell has no parameters. A design that needs memories of several sizes declares one `extern module` for each macro and chooses between them in a wrapper, with a `generate if` on the parameters of the wrapper. slang does not take an instance of an `extern module`, so `equiv.frontend` cannot check such a design. An instance of a library cell needs no declaration with either reader.
 
-The equivalence check needs the same entries to compare the RTL with the netlist: give them to `equiv.netlist` and `equiv.frontend` as well. The [elaborate](/reference/commands/elaborate/) page has the full form of an entry.
+The equivalence check needs the same entries to compare the RTL with the netlist: give them to `equiv.netlist` and `equiv.frontend` as well. For a cell with a function in the Liberty file, such as a clock gate or a multiplexer, the check uses that function in place of the module, so bind a module with a body only when the body is a model of the cell ([Liberty cells](/design/equivalence-check/liberty-cells/#what-an-instance-of-a-cell-is)). The [elaborate](/reference/commands/elaborate/) page has the full form of an entry.
 </GuideSection>
 
 ## Macros in the flow

@@ -15,19 +15,48 @@ A cell is an integrated clock gate when it has `clock_gating_integrated_cell` [@
 
 An instance of a gate cell becomes the clock gate node. The node models the clock, the enable, the test enable and the gated clock. A cell instance of the same name with the other pins stays when one of them is neither the enable nor the test enable (`GateSplit::keeps_instance`), so the miter pairs it with the other side and compares that pin; the existing pairing then applies to it (structured path, `EQV0327`, `EQV0323`, inputs as bads with cover targets, the enable and the test enable among them). A gate cell with only those pins, which is every gate of sky130, leaves no instance on any side, so a library gate pairs with the same cell and with an RTL gate (a latch transparent while the clock is low and an `and`) alike. The enable and the test enable are then checked through the registers behind the gate, which are compared with the gated clock as their enable, not assumed.
 
-On the Word IR side the instance of a library module whose name is a gate cell of the library is mapped this way. If the ports of the module do not include the clock and enable inputs and the gated clock output of the library, with those directions, the instance is `EQV0214`. Without a library, or for a cell the library does not list, an instance is a plain cell.
+A clock gate whose instance does not have the clock and enable inputs and the gated clock output of the library, with those directions, is `EQV0149` in the RTL, `EQV0214` in the Word IR and `EQV0412` in a netlist.
+
+## What an instance of a cell is
+
+One rule, `CellLib::model`, says what an instance of a library cell is in the model. It reads the Liberty data of the cell and nothing else:
+
+| The library gives | An instance is |
+|---|---|
+| an integrated clock gate of the form above | a clock gate |
+| the whole function (`function`, `three_state`, `ff`, `latch`) in a form that the model holds | its function, see [Cell functions](#cell-functions) |
+| no output function: a memory view, a supply pad | a black box |
+| a function that the model has no form for: a pad that drives an `inout` pin, a flip-flop that is refused below | a black box |
+
+A black box is paired by the path of its instance: both designs read the same free outputs, and each input bit is a compared bit.
+
+**The rule is the same on every side.** Gold, the Word IR and a netlist read one `CellLib`, and the rule does not see the design or the side, so a cell cannot be logic in one design and a black box in the other. `Binder` applies it to the RTL and the Word IR when a module is mapped; the netlist mapping asks for it once per cell. An instance of a black box that only one of the designs has is `EQV0325`, and one whose partner is another cell is `EQV0327`: an error, never `equivalent`. When such a cell has a function that the model cannot hold, the reason follows with its own code (`EQV0336` to `EQV0338`, `EQV0342`, `EQV0343`).
+
+**Why it is right.** The statement of the check is that the netlist does what the RTL says. The RTL says "this cell", and the Liberty file is the only description of the cell that the run has. A cell with a known function is therefore no different from the same logic written in the RTL: synthesis may resize it, merge it, move it over a hierarchy border or remove it, and the proof follows, while a swapped pin is a difference. Its flip-flops and latches are register bits of gold, and its clocks are followed as those of a netlist ([Clock nets](/design/equivalence-check/)): through buffers, inverters and gates, and through a multiplexer whose select is known. As a black box it would hide more than it shows: a clock out of it is no clock, and a netlist without the instance is refused.
+
+**x.** Gold reads the function with two rails, so the operator tables apply, as for RTL logic. A multiplexer cell is `(A0 & !S) | (A1 & S)`, so an x select gives x also when both data inputs are 1, and an open input pin is a net without a driver, which reads as x. Where gold is x the netlist may have any value. The outputs of a black box have no x.
+
+**Pins.** An instance that binds a pin that the function does not have, or has in the other direction, is `EQV0371`. A cell with a function, or a clock gate, on a wire of `inout` ports is `EQV0372` (`EQV0416` in a netlist), because such a [wire](/design/equivalence-check/wires/) has no value that logic could read. A clock pin (`clock : true`) of a flip-flop that stays a black box is compared as a clock, like the one of a memory.
+
+**`black_boxes` is a binding.** An entry says that a module of the RTL stands for a library cell. It does not say that the cell is opaque: the rule above decides that by the cell. The body of the module, if it has one, is not read, and the Liberty function takes its place. So an entry is a statement of the user that the check trusts: it does not compare the body with the cell. An entry that binds a wrong cell gives a proof against the function of that cell. A module with a body should be bound only when the body is a simulation model of the cell; without an entry the body is read and proved like all other RTL.
+
+**A module without a body and without an entry** is an empty module for the RTL reading: its outputs are nets without a driver. `elaborate` refuses it as unbound (`RTL0278`), and gold reads the outputs as x. A clock from it is refused (`EQV0317`).
+
+**Measured.** `ibex.minimal` and `cv32e40p.default` with a clock gate wrapper that is an instance of `sky130_fd_sc_hd__sdlclkp_1`, declared as a module without a body and bound by `black_boxes` (release build, 6 threads): `equiv.netlist` and `equiv.frontend` prove both. With the enable of the gate tied to 1 in the netlist, and with the data pins of one `mux2_1` swapped, both netlists are `different`. The pad `sky130_ef_io__gpiov2_pad_wrapped` of the sky130 I/O library has a function on an `inout` pin and a bus; it stays a black box, and a netlist with its `OUT` and `OE_N` swapped is `different`.
+
+What would change the rule: a library whose function is known to be wrong for a cell, which would need a way to say that one cell is opaque.
 
 ## Gold instances
 
 An instance of a module that no source defines is an `UninstantiatedDef` in the slang AST (with `--ignore-unknown-modules`). The gold mapping (`map::cells`) takes the direction of each pin from `CellLib`:
 
 - No library, or a library without cells: `EQV0115`. A library that does not hold the module: `EQV0116`.
-- The instance becomes a cell instance of the module name with the generate scopes in front of the instance name. A connected input pin reads its expression; a connected output pin is driven by a fresh signal, and the lvalue is driven from slices of it. A pin that the instance leaves open is not a connection. A connected pin that the library does not list as input or output is `EQV0148`. A pin connected twice is `EQV0150`. Positional connections and parameter overrides are refused (`EQV0101`).
-- A gate cell is split by `CellLib::split_gate`, the function the Word IR side calls, into a `ClockGate` and, when one of the other pins is neither the enable nor the test enable, a cell instance of the same name with the other pins; a cell without a test pin gets the constant 0 as test enable. A gate instance that does not bind the clock, enable or gated clock pin is `EQV0149`. A gated clock pin left open still gets a signal, so the gate clocks the registers behind it.
+- The instance is what [the rule](#what-an-instance-of-a-cell-is) says of the cell, named with the generate scopes in front of the instance name. A connected input pin reads its expression; a connected output pin is driven by a fresh signal, and the lvalue is driven from slices of it. A pin that the instance leaves open is not a connection. A connected pin that the library does not list as input or output is `EQV0148`. A pin connected twice is `EQV0150`. Positional connections and parameter overrides are refused (`EQV0101`).
+- A gate cell is split by `CellLib::split_gate` into a `ClockGate` and, when one of the other pins is neither the enable nor the test enable, a cell instance of the same name with the other pins; a cell without a test pin gets the constant 0 as test enable, and a test pin that the instance leaves open is a net without a driver. A gated clock pin left open still gets a signal, so the gate clocks the registers behind it.
 
 ## Cell functions
 
-`functional_module(lib, cell)` builds one model module for a cell from its Liberty `function`, `three_state` and `ff` data. The checker blasts the expressions itself (`sc_liberty::expr` parses them); the synthesis library build is not used. `from_liberty` parses every expression once; a function that does not parse, a bus or a statetable only marks the cell, and the error (`EQV0336`) is raised when that cell is asked for.
+`functional_module(lib, cell)` builds one model module for a cell from its Liberty `function`, `three_state` and `ff` data. The checker blasts the expressions itself (`sc_liberty::expr` parses them); the synthesis library build is not used. `from_liberty` parses every expression once; a function that does not parse, a bus next to a function or a statetable only marks the cell, which stays a black box with the reason `EQV0336`. The codes in this section name what the model has no form for; a run reports one only when an instance of the cell has no partner or another cell as its partner.
 
 - `function` [@liberty-rm, p. 248]: `'` and `!` are not, `^` xor, `*`, `&` and a space and, `+` and `|` or, `0` and `1` constants; inversion binds first, then xor, then and, then or. Each operator is the bitwise op of the model on one bit, so x propagates by the operator rules and gold (`Dual`) and impl (`Two`) read the same module. A name must be an input pin, or in an output function a state variable of the `ff` group; any other name is `EQV0336`.
 - `three_state` [@liberty-rm, p. 280] is the condition that gives high impedance, so the output is `Op::Tristate` with the enable `!condition` and the data `function`.
@@ -41,7 +70,7 @@ An instance of a module that no source defines is an `UninstantiatedDef` in the 
 
 The held Liberty Reference Manual has the pages cited above. Edge reading: the active edge is the rising edge of the `clocked_on` expression, so `"!CLK_N"` is the falling edge of `CLK_N`.
 
-`ModuleCache` builds each cell once for a run and returns the same module for every instance.
+Each mapping of a design builds a cell once and uses the module for every instance.
 
 ## Pads on the impl side
 
@@ -49,4 +78,4 @@ A three-state net that drives the input of a library cell on the impl side (a pa
 
 ## Cost
 
-`from_liberty` reads each pin of each cell and parses each expression once. A module has one signal and node per node of the function trees plus a constant for ports and the register. `ModuleCache` builds a cell on its first use, so a design of millions of instances of a few hundred cells builds a few hundred modules. A lookup is $O(\log \mathrm{cells})$. Mapping an instance costs one lookup. A pad costs one AIG input and one multiplexer per undriven-capable bit.
+`from_liberty` reads each pin of each cell and parses each expression once. A module has one signal and node per node of the function trees plus a constant for ports and the register. A cell is built on its first use, so a design of millions of instances of a few hundred cells builds a few hundred modules. A lookup is $O(\log \mathrm{cells})$. Mapping an instance costs one lookup. A pad costs one AIG input and one multiplexer per undriven-capable bit.

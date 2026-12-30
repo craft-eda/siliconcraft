@@ -22,6 +22,7 @@ mod miter;
 mod mutation_run;
 mod net_run;
 mod net_wires;
+mod rtl_cells;
 mod run;
 mod scan_signoff;
 mod spoil;
