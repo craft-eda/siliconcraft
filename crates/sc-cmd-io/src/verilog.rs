@@ -96,7 +96,10 @@ io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlis
         }
         let mut failed = false;
         for (f, text) in &sources {
-            match sc_verilog::read(text.bytes(), f) {
+            match sc_verilog::read_in(text.bytes(), f, &|n, each| {
+                use rayon::prelude::*;
+                (0..n).into_par_iter().for_each(each);
+            }) {
                 Ok((nl, d)) => {
                     diags.extend(d);
                     netlists.push(nl);

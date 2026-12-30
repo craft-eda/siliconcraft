@@ -5468,6 +5468,7 @@ name = "sc-cmd-io"
 version = "0.0.0"
 dependencies = [
  "flate2",
+ "rayon",
  "sc-api",
  "sc-bit",
  "sc-bookshelf",
