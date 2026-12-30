@@ -2456,9 +2456,11 @@ where
 impl<P, F> SectionRows<P, F> {
     /// Lets the pages of the section go after its last chunk is read: a pass reads the chunks
     /// in order, and one release per section is cheaper than one per chunk, since each one
-    /// interrupts every thread of the process.
+    /// interrupts every thread of the process. The chunk before the last lets them go too: a
+    /// spill writes a last chunk that is not full again with the rows after it, so a pass over
+    /// the column never reads that chunk of the earlier file.
     fn let_go(&self, i: usize) {
-        if self.r.chunk_count(&self.section).is_ok_and(|n| i + 1 == n) {
+        if self.r.chunk_count(&self.section).is_ok_and(|n| i + 2 >= n) {
             self.r.release(&self.section);
         }
     }
