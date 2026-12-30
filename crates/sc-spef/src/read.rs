@@ -468,9 +468,6 @@ pub fn read_each<T: Send, F: Fn(SpefNet) -> T + Sync + Send>(
     let Ok(text) = std::str::from_utf8(data) else {
         return whole();
     };
-    if sc_format::check_len(data, file).is_err() {
-        return whole();
-    }
     match in_parts(text, file, &each_for, &done) {
         Some(r) => Ok(r),
         None => whole(),
@@ -671,7 +668,6 @@ fn parts_of(
 
 /// `data` as text, or the error of [`read`].
 fn text_of<'a>(data: &'a [u8], file: &str) -> Result<&'a str, Vec<Diagnostic>> {
-    sc_format::check_len(data, file).map_err(|d| vec![d])?;
     match std::str::from_utf8(data) {
         Ok(t) => Ok(t),
         Err(e) => {
