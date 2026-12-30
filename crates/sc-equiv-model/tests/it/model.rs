@@ -191,6 +191,49 @@ fn flat_bit_of_a_packed_struct_register() {
     assert_eq!(rn("ents[0].valid,ents[0].tag[3:0]").flat_bit(0), None);
 }
 
+/// The names of all bits at once are those of one bit at a time, for each form of a name.
+#[test]
+fn the_names_of_all_bits_are_the_names_of_each_bit() {
+    let rows = |n: u32| -> String {
+        let item = |k: u32| format!("mem[{k}][2:0]");
+        (0..n).rev().map(item).collect::<Vec<_>>().join(",")
+    };
+    let member = |n: i64| -> RegName {
+        let fields = [("a", None), ("b", Some((1, 0))), ("c", None)];
+        struct_reg("s", (3 + n, n), &fields)
+    };
+    let mut names = vec![member(0), member(1), rn(&rows(5))];
+    let texts = [
+        "q",
+        "q[3:0]",
+        "q[0:3]",
+        "q[1][3:0]",
+        "mem_q[2:0][3:0]",
+        "a,b[1:0],c[3]",
+        "u.q[1:0],u.p[2]",
+    ];
+    names.extend(texts.into_iter().map(rn));
+    let whole = names.clone();
+    // Runs of a variable, which keep the names of their bits in the vector.
+    for n in &whole {
+        let w = n.width().unwrap();
+        for lo in 0..w {
+            names.extend((lo + 1..=w).map(|hi| n.part(lo, hi)));
+        }
+    }
+    let (mut flat, mut open) = (0, 0);
+    for n in &names {
+        let w = n.width().unwrap();
+        let bits: Vec<String> = (0..w).map(|i| n.bit(i)).collect();
+        assert_eq!(n.bit_names(), Some(bits), "{n}");
+        let vector: Vec<Option<String>> = (0..w).map(|i| n.flat_bit(i)).collect();
+        flat += vector.iter().flatten().count();
+        open += vector.iter().filter(|v| v.is_none()).count();
+        assert_eq!(n.flat_names(), vector, "{n}");
+    }
+    assert!(flat > 100 && open > 100, "{flat} {open}");
+}
+
 /// A register of two or more packed ranges: synthesis names its flops by the one flat bit of
 /// the vector (`mem_q_reg[822]`), the golden model by one index per range (`mem_q[1][381]`).
 #[test]

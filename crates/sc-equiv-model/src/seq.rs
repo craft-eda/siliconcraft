@@ -1609,11 +1609,51 @@ struct State {
     ids: Vec<(LatchId, Option<LatchId>)>,
 }
 
+/// The names of the latches of a register: `<name>[<bit>]` with the text of the whole name, `<name>`
+/// for one bit. A name with several items has the declared name of each bit instead: a memory of
+/// the Word IR has an item for each row, and its whole name for each bit would take rows times bits.
+enum Labels {
+    Whole(String, u32),
+    Bits(String, Vec<String>),
+}
+
+impl Labels {
+    /// The labels of register `r` of `width` bits under the path `prefix`; `index` is its place
+    /// in its module, for a register without a name.
+    fn new(r: &crate::ir::Reg, prefix: &str, index: u32, width: u32) -> Labels {
+        if r.name.0.is_empty() {
+            return Labels::Whole(format!("{prefix}reg{index}"), width);
+        }
+        if r.name.0.len() > 1
+            && let Some(bits) = r.name.bit_names().filter(|b| b.len() == width as usize)
+        {
+            return Labels::Bits(prefix.to_owned(), bits);
+        }
+        Labels::Whole(format!("{prefix}{}", r.name), width)
+    }
+
+    fn bit(&self, i: usize) -> String {
+        match self {
+            Labels::Whole(name, 1) => name.clone(),
+            Labels::Whole(name, _) => format!("{name}[{i}]"),
+            Labels::Bits(prefix, bits) => format!("{prefix}{}", bits[i]),
+        }
+    }
+
+    /// The name of the shared start of bit `i`, with the number of the bit also for one bit.
+    fn start(&self, i: usize) -> String {
+        match self {
+            Labels::Whole(name, _) => format!("start.{name}[{i}]"),
+            Labels::Bits(..) => format!("start.{}", self.bit(i)),
+        }
+    }
+}
+
 fn reg_state(
     aig: &mut AigBuilder,
     enc: Encoding,
     rules: &Rules,
-    label: &str,
+    label: &Labels,
     width: u32,
     init: Option<&Bits4>,
     one_step: bool,
@@ -1622,11 +1662,7 @@ fn reg_state(
     let mut ids = Vec::new();
     for i in 0..width as usize {
         let bit = init.and_then(|b| b.bits().get(i).copied());
-        let name = if width == 1 {
-            label.to_owned()
-        } else {
-            format!("{label}[{i}]")
-        };
+        let name = label.bit(i);
         let (vi, xi) = match (enc, bit) {
             (Encoding::Dual, Some(Bit4::Zero)) if one_step => (Init::Zero, None),
             (Encoding::Dual, Some(Bit4::One)) if one_step => (Init::One, None),
@@ -2061,7 +2097,7 @@ fn pair_starts(
     flat: &Flat,
     ri: usize,
     r: &crate::ir::Reg,
-    label: &str,
+    label: &Labels,
     st: &mut State,
 ) -> Result<(), Vec<Diagnostic>> {
     let Some(first) = sh.starts.first else {
@@ -2087,7 +2123,7 @@ fn pair_starts(
             .starts
             .inputs
             .entry(key)
-            .or_insert_with(|| aig.input(format!("start.{label}[{k}]")));
+            .or_insert_with(|| aig.input(label.start(k)));
         let start = if inverted { !start } else { start };
         let a = aig.and(first, start);
         let b = aig.and(!first, bit.v);
@@ -2271,11 +2307,7 @@ fn encode(
     for (i, r) in fm.regs.iter().enumerate() {
         let o = flat.reg_org[i];
         let prefix = &flat.paths[o.path as usize];
-        let label = if r.name.0.is_empty() {
-            format!("{prefix}reg{}", o.index)
-        } else {
-            format!("{prefix}{}", r.name)
-        };
+        let label = Labels::new(r, prefix, o.index, flat.width(r.q));
         states.push(reg_state(
             aig,
             enc,
@@ -2656,6 +2688,11 @@ fn encode(
         .map(|(ri, r)| {
             let prefix = flat.dotted(flat.reg_org[ri].path);
             let named = r.name.width() == Some(u64::from(flat.width(r.q)));
+            let (declared, vector) = if named {
+                (r.name.bit_names().unwrap_or_default(), r.name.flat_names())
+            } else {
+                (Vec::new(), Vec::new())
+            };
             states[ri]
                 .ids
                 .iter()
@@ -2675,15 +2712,10 @@ fn encode(
                         };
                     }
                     RegBit {
-                        name: r
-                            .name
-                            .try_bit(k as u64)
-                            .filter(|_| named)
-                            .map(|b| format!("{prefix}{b}")),
-                        flat: r
-                            .name
-                            .flat_bit(k as u64)
-                            .filter(|_| named)
+                        name: declared.get(k).map(|b| format!("{prefix}{b}")),
+                        flat: vector
+                            .get(k)
+                            .and_then(Option::as_ref)
                             .map(|b| format!("{prefix}{b}")),
                         inverted: false,
                         value: *v,

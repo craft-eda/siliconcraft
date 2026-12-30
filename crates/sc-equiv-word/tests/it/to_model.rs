@@ -1732,6 +1732,61 @@ fn a_memory_maps_to_one_register_for_each_row_with_the_meaning_of_the_page() {
     assert!(priority > 20, "both ports write one row: {priority}");
 }
 
+/// The latches of an array register are named by their bits. The name of the whole register has an item for
+/// each element, and one copy of it for each bit would take elements times bits.
+#[test]
+fn the_names_of_the_latches_grow_with_the_bits() {
+    use sc_equiv_model::aig::AigBuilder;
+    use sc_equiv_model::blast::Encoding;
+    use sc_equiv_model::ir::Edge;
+    use sc_equiv_model::rules::Rules;
+    use sc_equiv_model::seq::{ClockSpec, clock_nets, one_clock};
+    let latches = |rows: u32| -> Vec<String> {
+        let text = format!(
+            "sc.word 1\nmodule \"top\" {{\n  %0 = input \"clk\" : i1\n  \
+             %1 = input \"d\" : i{bits}\n  \
+             %2 = bitcast %1 : !array<{rows} x i4>\n  \
+             %3 = reg \"mem[0:{last}][3:0]\" %0, %2 : !array<{rows} x i4>\n  \
+             %4 = bitcast %3 : i{bits}\n  output \"q\" %4\n}}\n",
+            bits = rows * 4,
+            last = rows - 1
+        );
+        let ir = read_text(&text, "t.wir")
+            .unwrap_or_else(|d| panic!("{d:?}"))
+            .0;
+        let m = to_model(&ir, "top").unwrap_or_else(|d| panic!("{d:?}"));
+        let spec = ClockSpec::One {
+            port: "clk".to_owned(),
+            edge: Edge::Pos,
+        };
+        let nets = clock_nets(m.model(), &spec).unwrap_or_else(|d| panic!("{d:?}"));
+        let mut b = AigBuilder::new();
+        one_clock(m.model(), &nets, Encoding::Two, &Rules::exact(), &mut b)
+            .unwrap_or_else(|d| panic!("{d:?}"));
+        let aig = b.finish().unwrap();
+        aig.latches().iter().map(|l| l.name.clone()).collect()
+    };
+    assert_eq!(
+        latches(2),
+        [
+            "mem[0][0]",
+            "mem[0][1]",
+            "mem[0][2]",
+            "mem[0][3]",
+            "mem[1][0]",
+            "mem[1][1]",
+            "mem[1][2]",
+            "mem[1][3]",
+        ]
+    );
+    let names = latches(1000);
+    assert_eq!(names.len(), 4000);
+    assert_eq!(
+        names.iter().map(String::len).max(),
+        Some("mem[999][3]".len())
+    );
+}
+
 /// The name of an array register lists element 0 first, and element 0 is in the lowest bits of the value
 /// (page "Word IR text form", arrays). So bit `k * W + b` has the name of bit `b` of element `k`, as
 /// the row `k` of a memory does.

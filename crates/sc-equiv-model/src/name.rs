@@ -796,6 +796,42 @@ impl RegName {
         }
     }
 
+    /// [`RegName::try_bit`] of every value bit, bit 0 first, or `None` for a list without a width. The
+    /// cost is linear in the bits, where one call for each bit walks the items each time: a memory
+    /// of the Word IR has an item for each row.
+    #[must_use]
+    pub fn bit_names(&self) -> Option<Vec<String>> {
+        self.width()?;
+        let mut out = Vec::new();
+        for item in self.0.iter().rev() {
+            for i in 0..item.width()? {
+                out.push(item.try_bit(i)?);
+            }
+        }
+        Some(out)
+    }
+
+    /// [`RegName::flat_bit`] of every value bit, bit 0 first (empty for a list without a width), in
+    /// time linear in the bits and the items, except for the members of a packed struct: there
+    /// each bit looks at every member.
+    #[must_use]
+    pub fn flat_names(&self) -> Vec<Option<String>> {
+        let Some(width) = self.width() else {
+            return Vec::new();
+        };
+        if self.0.iter().any(|d| d.flat != Flat::Shape) {
+            // Position 0 of an item is its most significant bit.
+            let bits = self.0.iter().rev();
+            let bits = bits.flat_map(|d| (0..d.width().unwrap_or(0)).rev().map(move |p| (d, p)));
+            return bits.map(|(d, p)| d.run_flat(p)).collect();
+        }
+        // Whether the items are the members of one struct does not depend on the bit.
+        if self.0.len() > 1 && self.struct_flat_bit(0, width).is_none() {
+            return (0..width).map(|_| None).collect();
+        }
+        (0..width).map(|i| self.flat_bit(i)).collect()
+    }
+
     /// The struct member form of [`RegName::flat_bit`]. The variable is the first piece with a range that all items
     /// share: before it are the generate blocks that it is in.
     fn struct_flat_bit(&self, i: u64, width: u64) -> Option<String> {
