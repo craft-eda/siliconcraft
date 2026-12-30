@@ -621,7 +621,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         git_ok(&root, &["init", "-q", "-b", "main"]);
-        let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let top = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("..");
         for f in ORFS_FILES {
             let to = root.join(f);
             std::fs::create_dir_all(to.parent().unwrap()).unwrap();
