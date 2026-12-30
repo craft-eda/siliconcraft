@@ -174,7 +174,10 @@ pub fn parse_tool(text: &str) -> Result<ToolOut> {
                 let scale = t.context("EP before UNITS")?;
                 if *s != "INF" && *s != "-INF" {
                     let v: f64 = s.parse().with_context(|| format!("bad slack {s}"))?;
-                    out.slack.insert(plain(name), v * scale);
+                    out.slack
+                        .entry(plain(name))
+                        .and_modify(|o| *o = o.min(v * scale))
+                        .or_insert(v * scale);
                 }
             }
             ["PINCAP", name, v] => {
@@ -218,9 +221,10 @@ pub struct Script<'a> {
     pub sdc: &'a Path,
     /// The SPEF to read (`OpenSTA`).
     pub spef: Option<&'a Path>,
-    /// The unit RC to estimate with and the SPEF to write (`OpenROAD`): kOhm and fF per
-    /// micron, horizontal then vertical.
-    pub estimate: Option<([f64; 4], &'a Path)>,
+    /// The unit RC of signal and clock nets to estimate with and the SPEF to write
+    /// (`OpenROAD`): kOhm and fF per micron, resistance then capacitance, horizontal then
+    /// vertical.
+    pub estimate: Option<([f64; 4], [f64; 4], &'a Path)>,
     /// Print the input capacitance of every cell input pin.
     pub pin_caps: bool,
     /// Write the worst late path of every endpoint as JSON (`OpenSTA`).
@@ -271,11 +275,12 @@ pub(crate) fn registers_tcl(time_unit_ns: f64) -> String {
 }
 
 /// `UNITS <time scale> <capacitance scale> <power scale>`, then an `EP <pin> <slack>` line per endpoint
-/// (`sta::endpoints`, the late slack, worst of rise and fall): the print loop that
+/// (the late slack of the path end of every endpoint with a timing check or an output delay, `sta::find_timing_paths`; `sta::endpoints` also lists internal pins that a generated clock makes endpoints): the print loop that
 /// `parse_tool` reads, at the end of [`script`].
 const ENDPOINT_TAIL: &str = "puts \"UNITS [sta::unit_scale time] [sta::unit_scale capacitance]\"\n\
-     foreach p [sta::endpoints] {\n  \
-     puts \"EP [get_full_name $p] [get_property $p slack_max]\"\n}\n";
+     foreach pe [sta::find_timing_paths -path_delay max -group_path_count 1000000 \
+     -endpoint_path_count 1 -unique_paths_to_endpoint] {\n  \
+     puts \"EP [get_full_name [$pe pin]] [expr {[$pe slack] / [sta::unit_scale time]}]\"\n}\n";
 
 /// The file where [`script`] writes the paths of `corner` for `side` (`setup` or `hold`).
 pub fn corner_json(dir: &Path, corner: &str, side: &str) -> std::path::PathBuf {
@@ -344,17 +349,24 @@ pub fn script(s: &Script<'_>) -> String {
             spef.display()
         );
     }
-    if let Some(([hr, hc, vr, vc], out)) = s.estimate {
+    if let Some((signal, clock, out)) = s.estimate {
         // kOhm and fF per micron to library units per micron.
         let _ = writeln!(
             t,
             "set rs [expr {{1000.0 / [sta::unit_scale resistance]}}]\n\
-             set cs [expr {{1e-15 / [sta::unit_scale capacitance]}}]\n\
-             foreach kind {{-signal -clock}} {{\n  \
-             set_wire_rc $kind -h_resistance [expr {{{hr:e} * $rs}}] \
-             -h_capacitance [expr {{{hc:e} * $cs}}] -v_resistance [expr {{{vr:e} * $rs}}] \
-             -v_capacitance [expr {{{vc:e} * $cs}}]\n}}\n\
-             estimate_parasitics -placement -spef_file {}",
+             set cs [expr {{1e-15 / [sta::unit_scale capacitance]}}]"
+        );
+        for (kind, [hr, hc, vr, vc]) in [("-signal", signal), ("-clock", clock)] {
+            let _ = writeln!(
+                t,
+                "set_wire_rc {kind} -h_resistance [expr {{{hr:e} * $rs}}] \
+                 -h_capacitance [expr {{{hc:e} * $cs}}] -v_resistance [expr {{{vr:e} * $rs}}] \
+                 -v_capacitance [expr {{{vc:e} * $cs}}]"
+            );
+        }
+        let _ = writeln!(
+            t,
+            "estimate_parasitics -placement -spef_file {}",
             out.display()
         );
     }
@@ -404,6 +416,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn endpoints_are_path_ends_not_every_endpoint_of_the_search() {
+        // The tail prints one `EP` line per path end; the internal pin `_06658_/A` that
+        // `sta::endpoints` adds under a generated clock has no path end, so it has no line.
+        assert!(
+            ENDPOINT_TAIL.contains("sta::find_timing_paths"),
+            "{ENDPOINT_TAIL}"
+        );
+        assert!(!ENDPOINT_TAIL.contains("sta::endpoints"), "{ENDPOINT_TAIL}");
+        // A captured run: seconds scaled to the library unit by the tail, two path ends of one
+        // pin in two groups keep the worse slack.
+        let out = parse_tool("UNITS 1e-09 1e-15\nEP r/D -2.16\nEP r/D -0.5\nEP y 1.21\nEP z INF\n")
+            .unwrap();
+        assert_eq!(out.slack.len(), 2);
+        assert!((out.slack["r/D"] + 2160.0).abs() < 1e-6, "{:?}", out.slack);
+        assert!((out.slack["y"] - 1210.0).abs() < 1e-9);
+    }
+
+    #[test]
     fn sc_paths_give_flop_and_output_endpoints() {
         let text = r#"{"setup": [
             {"endpoint": "r/D", "slack": -1.5, "capture": {"kind": "flop"}, "points": [
@@ -449,8 +479,10 @@ mod tests {
         assert!(
             tail.contains("puts \"UNITS [sta::unit_scale time] [sta::unit_scale capacitance]\"\n")
         );
-        assert!(tail.contains("foreach p [sta::endpoints] {\n"));
-        assert!(tail.contains("puts \"EP [get_full_name $p] [get_property $p slack_max]\"\n"));
+        assert!(tail.contains("foreach pe [sta::find_timing_paths -path_delay max "));
+        assert!(tail.contains(
+            "puts \"EP [get_full_name [$pe pin]] [expr {[$pe slack] / [sta::unit_scale time]}]\"\n"
+        ));
         let base = Script {
             lefs: &[],
             liberty: Path::new("hd.lib"),
@@ -501,7 +533,7 @@ mod tests {
             lefs: &lefs,
             design: p("d.def"),
             spef: None,
-            estimate: Some(([0.1, 0.2, 0.3, 0.4], p("or.spef"))),
+            estimate: Some(([0.1, 0.2, 0.3, 0.4], [0.5, 0.6, 0.7, 0.8], p("or.spef"))),
             pin_caps: false,
             paths_json: None,
             ..base
@@ -517,6 +549,14 @@ mod tests {
             "{or}"
         );
         assert!(!or.contains("PINCAP") && !or.contains("read_spef"));
+        assert!(
+            or.contains("set_wire_rc -clock -h_resistance [expr {5e-1 * $rs}]"),
+            "{or}"
+        );
+        assert!(
+            or.contains("set_wire_rc -signal -h_resistance [expr {1e-1 * $rs}]"),
+            "{or}"
+        );
     }
 
     /// Two corners give `define_corners`, one `read_liberty -corner` per corner instead of the

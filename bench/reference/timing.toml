@@ -9,18 +9,35 @@
 # 10 percent above the value a run measured, which is next to it. Errors are in ps; `net_*` and
 # `elmore_*` are relative errors of our wires against the trees of OpenROAD, per net.
 #
+# `known_divergence` lists endpoints on which the timer reads the constraints differently from
+# `OpenSTA` by a known cause (`kind`, `generated_clock_launch`; `side`, `setup` or `hold`): they are
+# printed, left out of the maximum, and the setup ones must be exactly the endpoints beyond 1 ps in a
+# plain run. A `reference_only` endpoint of the kind `no_check` is one that the timer does not check.
+#
 # A run with corners (`--corner ss --corner ff`) checks the endpoints and, per corner, the largest
 # difference of the setup and the hold slack before placement (`setup_max_abs_ps`,
 # `hold_max_abs_ps`; the values of `pre_max_abs_ps`). The other numbers are printed only.
 
 [[design]]
 name = "ibex.minimal"
-# No numbers: they are measured on the netlist of the synthesis stage of ORFS by a run, and `to_measure` makes the gate fail until then.
-to_measure = true
+endpoints = 2506
+pre_max_abs_ps = 1.0
+spef_median_abs_ps = 7.39  # proposed; measured 6.71
+openroad_median_abs_ps = 129.77  # proposed; measured 117.97
+net_c_median_rel = 0.0108  # proposed; measured 0.0098
+net_c_p99_rel = 0.2098  # proposed; measured 0.1907
+elmore_median_rel = 0.0185  # proposed; measured 0.0168
+elmore_p99_rel = 1.0447  # proposed; measured 0.9497
 
 [[design.reference_only]]
-endpoint = "core_clock_gate_i.u_clock_gate/GATE"
-kind = "clock_gate"
+endpoint = "i_ibex.i_ibex_top.core_clock_gate_i.en_latch$_DLATCH_N_/D"
+kind = "latch"
+
+[[design.reference_only]]
+# The and2 of the clock gate: OpenSTA checks its enable pin against the gated clock; the timer makes no
+# gating check on a plain gate (TIM0514).
+endpoint = "_17360_/A"
+kind = "no_check"
 
 [design.corners.ss]
 setup_max_abs_ps = 1.0
@@ -32,8 +49,58 @@ hold_max_abs_ps = 1.0
 
 [[design]]
 name = "serial_link.default"
-# No numbers: they are measured on the netlist of the synthesis stage of ORFS by a run, and `to_measure` makes the gate fail until then.
-to_measure = true
+endpoints = 2490
+pre_max_abs_ps = 1.0
+spef_median_abs_ps = 2.24  # proposed; measured 2.03
+openroad_median_abs_ps = 6.38  # proposed; measured 5.8
+net_c_median_rel = 0.0114  # proposed; measured 0.0103
+net_c_p99_rel = 0.2237  # proposed; measured 0.2033
+elmore_median_rel = 0.0179  # proposed; measured 0.0162
+elmore_p99_rel = 0.6406  # proposed; measured 0.5823
+
+# Known divergence of the timer, not of the setup: the generated clock `clk_slow` sits on a
+# register output (the divider flop) that also drives the select of the output multiplexers.
+# `OpenSTA` times the path from the clock source only; the timer also launches the data of the
+# register with its master clock `clk_sl` through the same pins and captures it at the tightest
+# edge of `slink_tx_clk`, so these outputs differ by more than 1 ps. They are left out of
+# `pre_max_abs_ps` and must stay the endpoints beyond 1 ps. The divergence is #2170.
+[[design.known_divergence]]
+endpoint = "slink_o[0]"
+kind = "generated_clock_launch"
+
+[[design.known_divergence]]
+endpoint = "slink_o[1]"
+kind = "generated_clock_launch"
+
+[[design.known_divergence]]
+endpoint = "slink_o[2]"
+kind = "generated_clock_launch"
+
+[[design.known_divergence]]
+endpoint = "slink_o[3]"
+kind = "generated_clock_launch"
+
+[[design.known_divergence]]
+endpoint = "slink_o[4]"
+kind = "generated_clock_launch"
+
+[[design.known_divergence]]
+endpoint = "slink_o[5]"
+kind = "generated_clock_launch"
+
+[[design.known_divergence]]
+endpoint = "slink_o[6]"
+kind = "generated_clock_launch"
+
+[[design.known_divergence]]
+endpoint = "slink_o[7]"
+kind = "generated_clock_launch"
+
+[[design.known_divergence]]
+endpoint = "i_slink.gen_phy_channels[0].i_slink_phys_layer.i_serial_link_physical_tx.clk_slow$_DFFE_PN0P_/D"
+kind = "generated_clock_launch"
+side = "hold"  # the divider flop itself; only the hold check of a run with corners differs
+
 
 [design.corners.ss]
 setup_max_abs_ps = 1.0

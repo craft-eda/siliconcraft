@@ -164,6 +164,10 @@ pub struct Limits {
     /// The endpoints that the references time and `siliconcraft` does not correlate, with the kind `siliconcraft`
     /// gives them.
     pub reference_only: Vec<RefOnly>,
+    /// The endpoints both timers time and read differently before placement, a known
+    /// divergence of the timer with its kind. They are left out of `pre_max_abs_ps` and must be
+    /// the endpoints beyond 1 ps in a plain run, exactly.
+    pub known_divergence: Vec<Divergence>,
     pub pre_max_abs_ps: f64,
     pub spef_median_abs_ps: f64,
     pub openroad_median_abs_ps: f64,
@@ -186,6 +190,8 @@ struct RawLimits {
     endpoints: Option<usize>,
     #[serde(default)]
     reference_only: Vec<RefOnly>,
+    #[serde(default)]
+    known_divergence: Vec<Divergence>,
     pre_max_abs_ps: Option<f64>,
     spef_median_abs_ps: Option<f64>,
     openroad_median_abs_ps: Option<f64>,
@@ -223,11 +229,24 @@ impl TryFrom<RawLimits> for Limits {
                 "{name}: missing `{key}` (only `to_measure` leaves out the numbers)"
             ));
         }
+        if let Some(d) = r
+            .known_divergence
+            .iter()
+            .find(|d| !DIVERGENCE_KINDS.contains(&d.kind.as_str()))
+        {
+            return Err(format!(
+                "{name}: known divergence of `{}` has the kind `{}`, one of {}",
+                d.endpoint,
+                d.kind,
+                DIVERGENCE_KINDS.join(", ")
+            ));
+        }
         Ok(Self {
             name: r.name,
             to_measure: r.to_measure,
             endpoints: r.endpoints.unwrap_or(0),
             reference_only: r.reference_only,
+            known_divergence: r.known_divergence,
             pre_max_abs_ps: r.pre_max_abs_ps.unwrap_or(0.0),
             spef_median_abs_ps: r.spef_median_abs_ps.unwrap_or(0.0),
             openroad_median_abs_ps: r.openroad_median_abs_ps.unwrap_or(0.0),
@@ -239,6 +258,64 @@ impl TryFrom<RawLimits> for Limits {
         })
     }
 }
+
+/// An endpoint on which the timer and `OpenSTA` differ by more than 1 ps before placement, by a
+/// known cause.
+#[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Divergence {
+    pub endpoint: String,
+    /// One of [`DIVERGENCE_KINDS`].
+    pub kind: String,
+    /// The check that differs: `setup` (also in a plain run) or `hold` (runs with corners).
+    #[serde(default = "setup_side")]
+    pub side: String,
+}
+
+fn setup_side() -> String {
+    "setup".to_owned()
+}
+
+/// The endpoints of the known divergences of a design, by check.
+#[derive(Debug, Default, Clone)]
+struct Known {
+    setup: BTreeSet<String>,
+    hold: BTreeSet<String>,
+}
+
+impl Known {
+    /// The known divergences of design `name` in the limits file.
+    fn in_file(f: &LimitsFile, name: &str) -> Self {
+        Self::of(
+            f.design
+                .iter()
+                .find(|l| l.name == name)
+                .map_or(&[][..], |l| &l.known_divergence),
+        )
+    }
+
+    fn of(l: &[Divergence]) -> Self {
+        let mut k = Self::default();
+        for d in l {
+            if d.side == "hold" {
+                k.hold.insert(d.endpoint.clone());
+            } else {
+                k.setup.insert(d.endpoint.clone());
+            }
+        }
+        k
+    }
+}
+
+/// The kind of a reference-only endpoint that `siliconcraft` does not check at all.
+const NO_CHECK: &str = "no_check";
+
+/// The kinds of a known divergence: a construct on which the timer reads the constraints
+/// differently from `OpenSTA`, and the endpoints it changes.
+/// `generated_clock_launch`: a generated clock on a register output also carries the data that
+/// the register launches with its master clock, so a path through it is timed from the master
+/// edge as well as from the generated clock (`cons/clocks.rs`, `keep_clock_paths`).
+const DIVERGENCE_KINDS: [&str; 1] = ["generated_clock_launch"];
 
 /// The refusal of a design whose limits are not measured, `None` when they are.
 fn not_measured(l: &Limits) -> Option<String> {
@@ -261,7 +338,8 @@ pub struct CornerLimits {
 #[serde(deny_unknown_fields)]
 pub struct RefOnly {
     pub endpoint: String,
-    /// The capture kind `siliconcraft` gives it (`clock_gate`, `latch`).
+    /// The capture kind `siliconcraft` gives it (`clock_gate`, `latch`), or `no_check` when it
+    /// makes no check there (the clock gating check of a plain gate).
     pub kind: String,
 }
 
@@ -520,6 +598,9 @@ pub struct Results {
     pub reference_only: Vec<(String, Vec<String>)>,
     pub pre_max_abs_ps: f64,
     pub pre_median_abs_ps: f64,
+    /// The listed known divergences that are beyond 1 ps before placement, with the delta in
+    /// ps (a plain run).
+    pub known_beyond: Vec<(String, f64)>,
     /// With corners: the pre-placement comparison of each corner, in the order of `--corner`.
     pub corners: Vec<CornerResult>,
     pub spef_rho: f64,
@@ -543,6 +624,20 @@ pub fn check_endpoints(r: &Results, l: &Limits) -> Vec<String> {
             r.endpoints, l.endpoints
         ));
     }
+    if r.corners.is_empty() {
+        let seen: BTreeSet<&str> = r.known_beyond.iter().map(|(n, _)| n.as_str()).collect();
+        let want: BTreeSet<&str> = l
+            .known_divergence
+            .iter()
+            .filter(|d| d.side != "hold")
+            .map(|d| d.endpoint.as_str())
+            .collect();
+        for n in want.difference(&seen) {
+            bad.push(format!(
+                "`{n}` is listed as a known divergence and agrees with OpenSTA within 1 ps now"
+            ));
+        }
+    }
     let listed: BTreeMap<&str, &str> = l
         .reference_only
         .iter()
@@ -552,6 +647,9 @@ pub fn check_endpoints(r: &Results, l: &Limits) -> Vec<String> {
         for n in only {
             match (listed.get(n.as_str()), r.other.get(n)) {
                 (Some(want), Some(kind)) if want == kind => {}
+                // `siliconcraft` makes no check there at all (the clock gating check of a plain
+                // gate, `TIM0514`).
+                (Some(&NO_CHECK), None) => {}
                 (Some(want), got) => bad.push(format!(
                     "{run} times `{n}`, listed as {want}, and sc gives it {}",
                     got.map_or("no path", String::as_str)
@@ -847,6 +945,59 @@ fn nets(ours: &[Net], theirs: &[Net], pin_cap: &BTreeMap<String, f64>, r: &mut R
     }
 }
 
+/// The platform wire RC of the sky130 kit (`wire_signal`, `wire_clock` of
+/// `bench/reference/synth.toml`): the rows the reference tools read, and so the unit RC that
+/// `OpenROAD` estimates with and that `siliconcraft` must time with.
+fn gate_wire() -> Result<crate::pulp::kit_wire::WireRc> {
+    crate::pulp::kit_wire::kit_wire(
+        include_str!("../../../bench/reference/synth.toml"),
+        crate::pulp::kit::Kit::SKY130,
+    )
+}
+
+/// The flow text with the wire knobs of `w` on the steps that write the SPEF and time after
+/// placement: the knobs of `kit_wire::step_knobs` that start with `wire.` (the unit RC of the
+/// kit as an explicit rate, the detour factor of the Steiner length) and
+/// `wire.signal_c_table = "none"`, so no table of the kit and no via stack is in the wire.
+fn with_wire_knobs(text: &str, w: &crate::pulp::kit_wire::WireRc) -> Result<String> {
+    let line = crate::pulp::kit_wire::step_knobs(w)?;
+    let parsed: toml::Table = toml::from_str(&line)?;
+    let mut wire: toml::Table = parsed["knobs"]
+        .as_table()
+        .context("the step knobs are a table")?
+        .iter()
+        .filter(|(k, _)| k.starts_with("wire."))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    wire.insert("wire.signal_c_table".into(), "none".into());
+    let mut doc: toml::Table = toml::from_str(text)?;
+    let steps = doc
+        .get_mut("step")
+        .and_then(toml::Value::as_array_mut)
+        .context("the flow has no steps")?;
+    let mut done = 0;
+    for s in steps {
+        let Some(s) = s.as_table_mut() else { continue };
+        if !matches!(
+            s.get("path").and_then(toml::Value::as_str),
+            Some("spef" | "correlate")
+        ) {
+            continue;
+        }
+        let knobs = s
+            .entry("knobs")
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+            .as_table_mut()
+            .context("knobs is a table")?;
+        knobs.extend(wire.clone());
+        done += 1;
+    }
+    if done != 2 {
+        bail!("the flow has {done} of the steps spef and correlate, 2 expected");
+    }
+    Ok(toml::to_string(&doc)?)
+}
+
 /// Makes the folder of a design (`out/timing/<name>/`), links its inputs, runs the flow of `siliconcraft`
 /// there and returns the folder and the SDC file. A run with corners runs the flow of
 /// [`corner_flow`].
@@ -863,13 +1014,14 @@ fn prepare(t: &Tools, d: &GateDesign) -> Result<(PathBuf, PathBuf)> {
     std::os::unix::fs::symlink(&netlist, work.join("in/netlist.v"))?;
     std::os::unix::fs::symlink(&sdc, work.join("in/design.sdc"))?;
     println!("{}: SDC {}", d.name, d.sdc.display());
-    let mut flow = t.root.join(FLOW);
+    let text = std::fs::read_to_string(t.root.join(FLOW))?;
+    let flow = work.join("flow.toml");
+    std::fs::write(&flow, with_wire_knobs(&text, &gate_wire()?)?)?;
     if !t.corners.is_empty() {
         for c in &t.corners {
             std::os::unix::fs::symlink(&c.sclib, work.join(format!("in/{}.sclib", c.name)))?;
         }
         let text = std::fs::read_to_string(&flow)?;
-        flow = work.join("flow.toml");
         let (corner_text, skipped) = corner_flow(&text, &t.corners)?;
         let ignored = knobs_of_skipped_steps(&text, &skipped, &t.set)?;
         if !ignored.is_empty() {
@@ -928,9 +1080,35 @@ fn no_diagnostics(d: &GateDesign, sta: &ToolOut) -> Result<()> {
     )
 }
 
-/// The differences of one side of one corner, with the endpoints only one tool times.
-fn side_of(sc: &BTreeMap<String, f64>, sta: &BTreeMap<String, f64>) -> (Side, Matched) {
-    let m = match_by_name(sc, sta);
+/// `m` without the pairs of the known divergences, and the known ones that differ by more than
+/// 1 ps with their delta.
+fn split_known(m: Matched, known: &BTreeSet<String>) -> (Matched, Vec<(String, f64)>) {
+    let beyond = m
+        .pairs
+        .iter()
+        .filter(|(n, a, b)| known.contains(n) && (a - b).abs() > 1.0)
+        .map(|(n, a, b)| (n.clone(), a - b))
+        .collect();
+    let rest = Matched {
+        pairs: m
+            .pairs
+            .into_iter()
+            .filter(|(n, _, _)| !known.contains(n))
+            .collect(),
+        only_a: m.only_a,
+        only_b: m.only_b,
+    };
+    (rest, beyond)
+}
+
+/// The differences of one side of one corner, with the endpoints only one tool times; the
+/// known divergences are left out.
+fn side_of(
+    sc: &BTreeMap<String, f64>,
+    sta: &BTreeMap<String, f64>,
+    known: &BTreeSet<String>,
+) -> (Side, Matched) {
+    let (m, _) = split_known(match_by_name(sc, sta), known);
     let err = m.abs_errors();
     let side = Side {
         max_abs_ps: err.iter().copied().fold(0.0, f64::max),
@@ -946,7 +1124,7 @@ fn side_of(sc: &BTreeMap<String, f64>, sta: &BTreeMap<String, f64>) -> (Side, Ma
 /// `OpenSTA` with every corner library read, setup and hold of each corner by name (the
 /// scenario of `siliconcraft` and `report_checks -corner` of `OpenSTA`). The placed flow is not run: the
 /// Steiner wire model does not work with a scenario in a corner other than the first (`TIM0805`).
-fn design_corners(t: &Tools, d: &GateDesign) -> Result<Results> {
+fn design_corners(t: &Tools, d: &GateDesign, known: &Known) -> Result<Results> {
     let (work, _) = prepare(t, d)?;
     let out = work.join("out");
     let ours_v = out.join("netlist.v");
@@ -990,7 +1168,7 @@ fn design_corners(t: &Tools, d: &GateDesign) -> Result<Results> {
                     .with_context(|| format!("cannot read {}", f.display()))?,
             )
         };
-        let (setup, m) = side_of(&pre.slack, &read("setup")?);
+        let (setup, m) = side_of(&pre.slack, &read("setup")?, &known.setup);
         if !m.only_a.is_empty() {
             bail!(
                 "{}: {} correlation endpoints of sc have no setup slack in OpenSTA at corner \
@@ -1021,7 +1199,7 @@ fn design_corners(t: &Tools, d: &GateDesign) -> Result<Results> {
             setup.max_abs_ps, setup.median_abs_ps, setup.endpoints, setup.only_sc, setup.only_sta
         );
         print_beyond_1ps(&m);
-        let (hold, m) = side_of(&pre.hold, &read("hold")?);
+        let (hold, m) = side_of(&pre.hold, &read("hold")?, &known.hold);
         println!(
             "  corner {name}: hold: max |delta| {:.4} ps, median {:.4} ps over {} endpoints; {} \
              only in sc, {} only in OpenSTA",
@@ -1037,13 +1215,34 @@ fn design_corners(t: &Tools, d: &GateDesign) -> Result<Results> {
     Ok(r)
 }
 
+/// Prints the failures of `r` against the limits of design `d`; true when it passes.
+fn within_limits(limits: &LimitsFile, d: &GateDesign, r: &Results, corners: bool) -> bool {
+    let Some(l) = limits.design.iter().find(|l| l.name == d.name) else {
+        println!("  FAIL no limits for {} in {LIMITS}", d.name);
+        return false;
+    };
+    if let Some(m) = not_measured(l) {
+        println!("  FAIL {m}");
+        return false;
+    }
+    let bad = if corners {
+        check_corners(r, l)
+    } else {
+        check(r, l)
+    };
+    for b in &bad {
+        println!("  FAIL {b}");
+    }
+    bad.is_empty()
+}
+
 /// Correlates one design and returns its numbers.
 #[allow(
     clippy::too_many_lines,
     clippy::many_single_char_names,
     reason = "one block per comparison, in the order of the report; m is each match"
 )]
-fn design(t: &Tools, d: &GateDesign) -> Result<Results> {
+fn design(t: &Tools, d: &GateDesign, known: &Known) -> Result<Results> {
     let (work, sdc) = prepare(t, d)?;
     let out = work.join("out");
     let pre = sc_endpoints(&out.join("pre/paths.json"))?;
@@ -1082,11 +1281,33 @@ fn design(t: &Tools, d: &GateDesign) -> Result<Results> {
             ..base
         }),
     )?)?;
-    let unit = [
-        metric(&work, "io.spef.r_kohm_per_um.horizontal")?,
-        metric(&work, "io.spef.c_ff_per_um.horizontal")?,
-        metric(&work, "io.spef.r_kohm_per_um.vertical")?,
-        metric(&work, "io.spef.c_ff_per_um.vertical")?,
+    let wire = gate_wire()?;
+    // The judge takes the platform rows; what `io.write_spef` reports as its unit RC must be
+    // the same numbers, or the flow did not apply the knobs.
+    let signal = [
+        wire.signal.resistance_kohm_per_um,
+        wire.signal.capacitance_ff_per_um,
+        wire.signal.resistance_kohm_per_um,
+        wire.signal.capacitance_ff_per_um,
+    ];
+    for (name, want) in [
+        ("io.spef.r_kohm_per_um.horizontal", signal[0]),
+        ("io.spef.c_ff_per_um.horizontal", signal[1]),
+        ("io.spef.r_kohm_per_um.vertical", signal[2]),
+        ("io.spef.c_ff_per_um.vertical", signal[3]),
+    ] {
+        let got = metric(&work, name)?;
+        if (got - want).abs() > want.abs() * 1e-5 {
+            bail!(
+                "{name} is {got}, the platform row is {want}: the wire knobs did not reach the SPEF step"
+            );
+        }
+    }
+    let clock = [
+        wire.clock.resistance_kohm_per_um,
+        wire.clock.capacitance_ff_per_um,
+        wire.clock.resistance_kohm_per_um,
+        wire.clock.capacitance_ff_per_um,
     ];
     let or_spef = out.join("openroad.spef");
     let lef = lefs(&t.hd, &std::fs::read_to_string(&ours_v)?);
@@ -1099,7 +1320,7 @@ fn design(t: &Tools, d: &GateDesign) -> Result<Results> {
             lefs: &lef,
             design: &def,
             spef: None,
-            estimate: Some((unit, &or_spef)),
+            estimate: Some((signal, clock, &or_spef)),
             pin_caps: false,
             ..base
         }),
@@ -1150,10 +1371,10 @@ fn design(t: &Tools, d: &GateDesign) -> Result<Results> {
         } else {
             format!(", not compared: {}", others.join(", "))
         },
-        unit[0],
-        unit[1],
-        unit[2],
-        unit[3]
+        signal[0],
+        signal[1],
+        signal[2],
+        signal[3]
     );
     println!(
         "  OpenSTA with our SPEF: drivers without parasitics: {} ({})",
@@ -1185,10 +1406,14 @@ fn design(t: &Tools, d: &GateDesign) -> Result<Results> {
     };
 
     // 1. Before placement.
-    let m = match_by_name(&pre.slack, &sta_pre.slack);
+    let (m, known_beyond) = split_known(match_by_name(&pre.slack, &sta_pre.slack), &known.setup);
     need(&m, "OpenSTA without parasitics")?;
     r.reference_only
         .push(("OpenSTA without parasitics".to_owned(), m.only_b.clone()));
+    for (n, delta) in &known_beyond {
+        println!("    known divergence {n}: sc - OpenSTA {delta:.4} ps");
+    }
+    r.known_beyond = known_beyond;
     let err = m.abs_errors();
     r.pre_max_abs_ps = err.iter().copied().fold(0.0, f64::max);
     r.pre_median_abs_ps = median(&err).unwrap_or(f64::NAN);
@@ -1216,7 +1441,7 @@ fn design(t: &Tools, d: &GateDesign) -> Result<Results> {
         .push(("OpenSTA with our SPEF".to_owned(), m.only_b.clone()));
     (r.spef_rho, r.spef_median_abs_ps) = compare("SPEF, sc correlate vs OpenSTA", &m);
     let ours = nets_of(&read_spef(&std::fs::read_to_string(&spef)?, "our SPEF")?)?;
-    let unit_c = f64::midpoint(unit[1], unit[3]);
+    let unit_c = f64::midpoint(signal[1], signal[3]);
     let len_um: BTreeMap<String, f64> = ours
         .iter()
         .map(|n| (n.name.clone(), n.total_c() / unit_c))
@@ -1411,34 +1636,17 @@ pub fn run(
         .collect::<Result<_>>()?;
     let mut failed = Vec::new();
     for d in &selected {
+        let known = Known::in_file(&limits, &d.name);
         let r = if t.corners.is_empty() {
-            design(&t, d)?
+            design(&t, d, &known)?
         } else {
-            design_corners(&t, d)?
+            design_corners(&t, d, &known)?
         };
         if !set.is_empty() {
             println!("  limits not checked: knobs set ({})", set.join(", "));
             continue;
         }
-        if let Some(l) = limits.design.iter().find(|l| l.name == d.name) {
-            if let Some(m) = not_measured(l) {
-                println!("  FAIL {m}");
-                failed.push(d.name.clone());
-                continue;
-            }
-            let bad = if corner_names.is_empty() {
-                check(&r, l)
-            } else {
-                check_corners(&r, l)
-            };
-            for b in &bad {
-                println!("  FAIL {b}");
-            }
-            if !bad.is_empty() {
-                failed.push(d.name.clone());
-            }
-        } else {
-            println!("  FAIL no limits for {} in {LIMITS}", d.name);
+        if !within_limits(&limits, d, &r, !corner_names.is_empty()) {
             failed.push(d.name.clone());
         }
     }
@@ -1489,6 +1697,18 @@ mod tests {
                 endpoint: "g/GATE".to_owned(),
                 kind: "clock_gate".to_owned(),
             }],
+            known_divergence: vec![
+                Divergence {
+                    endpoint: "o[0]".to_owned(),
+                    kind: "generated_clock_launch".to_owned(),
+                    side: "setup".to_owned(),
+                },
+                Divergence {
+                    endpoint: "d/D".to_owned(),
+                    kind: "generated_clock_launch".to_owned(),
+                    side: "hold".to_owned(),
+                },
+            ],
             pre_max_abs_ps: 1.0,
             spef_median_abs_ps: 2.0,
             openroad_median_abs_ps: 10.0,
@@ -1509,6 +1729,7 @@ mod tests {
             reference_only: vec![("OpenSTA".to_owned(), vec!["g/GATE".to_owned()])],
             pre_max_abs_ps: 0.5,
             pre_median_abs_ps: 0.1,
+            known_beyond: vec![("o[0]".to_owned(), -2000.0)],
             corners: Vec::new(),
             spef_rho: 0.99,
             spef_median_abs_ps: 1.0,
@@ -1564,6 +1785,114 @@ mod tests {
         for d in &f.design {
             assert!(d.to_measure || d.endpoints > 0, "{}", d.name);
         }
+    }
+
+    /// The wire knobs of the steps after placement come from `kit_wire` (the rows the judge
+    /// reads), not from literals in the flow file, and the table of the kit is off.
+    #[test]
+    fn the_flow_wires_come_from_kit_wire() {
+        let text = include_str!("../../../bench/flows/timing-correlate.toml");
+        assert!(
+            !text.contains("wire."),
+            "a wire knob is a literal in the flow file"
+        );
+        let w = gate_wire().unwrap();
+        let out = with_wire_knobs(text, &w).unwrap();
+        let doc: toml::Table = toml::from_str(&out).unwrap();
+        let steps = doc["step"].as_array().unwrap();
+        for path in ["spef", "correlate"] {
+            let k = steps
+                .iter()
+                .find(|s| s["path"].as_str() == Some(path))
+                .unwrap()["knobs"]
+                .as_table()
+                .unwrap();
+            let f = |n: &str| k[n].as_float().unwrap();
+            assert_eq!(
+                f("wire.signal_r_kohm_per_um"),
+                w.signal.resistance_kohm_per_um
+            );
+            assert_eq!(f("wire.signal_c_ff_per_um"), w.signal.capacitance_ff_per_um);
+            assert_eq!(
+                f("wire.clock_r_kohm_per_um"),
+                w.clock.resistance_kohm_per_um
+            );
+            assert_eq!(f("wire.clock_c_ff_per_um"), w.clock.capacitance_ff_per_um);
+            assert_eq!(k["wire.signal_c_table"].as_str(), Some("none"));
+            assert_eq!(
+                k[crate::pulp::kit_wire::DETOUR_KNOB].as_array().unwrap()[0].as_str(),
+                Some(crate::pulp::kit_wire::STEINER_LENGTH)
+            );
+        }
+        // The other steps are untouched.
+        let pre = steps
+            .iter()
+            .find(|s| s["path"].as_str() == Some("pre"))
+            .unwrap();
+        assert!(
+            pre["knobs"]
+                .as_table()
+                .unwrap()
+                .keys()
+                .all(|k| !k.starts_with("wire."))
+        );
+    }
+
+    #[test]
+    fn a_reference_only_endpoint_sc_does_not_check_is_listed_as_no_check() {
+        let mut l = limits();
+        l.reference_only.push(RefOnly {
+            endpoint: "u/A".to_owned(),
+            kind: "no_check".to_owned(),
+        });
+        let mut r = good();
+        r.reference_only = vec![(
+            "OpenSTA".to_owned(),
+            vec!["g/GATE".to_owned(), "u/A".to_owned()],
+        )];
+        assert_eq!(check_endpoints(&r, &l), Vec::<String>::new());
+        // sc now gives it a kind: the listing is stale.
+        r.other.insert("u/A".to_owned(), "clock_gate".to_owned());
+        let bad = check_endpoints(&r, &l);
+        assert_eq!(bad.len(), 1, "{bad:?}");
+        assert!(bad[0].contains("listed as no_check"), "{bad:?}");
+    }
+
+    /// A known divergence is reported and left out of the maximum, and the gate still fails on
+    /// a divergence that is not listed, a listed one that is gone and an unknown kind.
+    #[test]
+    fn known_divergences_are_exact() {
+        let known: BTreeSet<String> = ["o[0]".to_owned()].into_iter().collect();
+        let sc: BTreeMap<String, f64> = [("o[0]", -900.0), ("o[1]", 5.0), ("r/D", 1.0)]
+            .into_iter()
+            .map(|(n, v)| (n.to_owned(), v))
+            .collect();
+        let sta: BTreeMap<String, f64> = [("o[0]", 1200.0), ("o[1]", 5.0), ("r/D", 3.0)]
+            .into_iter()
+            .map(|(n, v)| (n.to_owned(), v))
+            .collect();
+        let (rest, beyond) = split_known(match_by_name(&sc, &sta), &known);
+        assert_eq!(beyond, [("o[0]".to_owned(), -2100.0)]);
+        assert_eq!(rest.abs_errors(), [0.0, 2.0]);
+        let l = limits();
+        assert_eq!(check_endpoints(&good(), &l), Vec::<String>::new());
+        let gone = Results {
+            known_beyond: Vec::new(),
+            ..good()
+        };
+        let bad = check_endpoints(&gone, &l);
+        assert_eq!(bad.len(), 1, "{bad:?}");
+        assert!(
+            bad[0].contains("`o[0]` is listed as a known divergence"),
+            "{bad:?}"
+        );
+        let e = toml::from_str::<LimitsFile>(
+            "[[design]]\nname = \"d\"\nto_measure = true\n[[design.known_divergence]]\n\
+             endpoint = \"o\"\nkind = \"whatever\"\n",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("one of generated_clock_launch"), "{e}");
     }
 
     /// `siliconcraft` must keep timing every endpoint it timed: one fewer correlation endpoint, an

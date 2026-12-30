@@ -70,14 +70,18 @@ The graph is not copied. A second scenario adds 2.2 MB (about 20 percent of the 
 
 The update with two scenarios costs about 2.5 times that of one at 1 and at 8 threads, and 8 threads gain about 1.5 times on the update. Peak memory grows by 29 MiB (22 percent). The share of wall time with one thread busy was not sampled. A design of millions of gates is needed for numbers about parallel efficiency.
 
-**Correlation per corner** ([timing correlation](/design/timing/timing-correlation/)): `cargo xtask bench timing-correlate --design serial_link.default --corner ss --corner ff` (the numbers below were measured at that commit on the former pinned design `cdc-fifo-gray`, until a run on `serial_link.default` replaces them), `siliconcraft` at `728c934fd68db30e48a2845ad55e226078314f18`, OpenSTA at `b3e1b3989809e1c70f265a9e7be33438c3ebf8bf`, before placement, with `report_checks -corner` per corner on the OpenSTA side. Each corner is compared by name against its own limit of 1 ps. 108 endpoints per corner, none only in one timer. Differences in ps:
+**Correlation per corner** ([timing correlation](/design/timing/timing-correlation/)): `cargo xtask bench timing-correlate --design serial_link.default --corner ss --corner ff` (the numbers below are for `ibex.minimal` and `serial_link.default`), OpenSTA at `b3e1b3989809e1c70f265a9e7be33438c3ebf8bf`, before placement, with `report_checks -corner` per corner on the OpenSTA side. Each corner is compared by name against its own limit of 1 ps. Two endpoints of `ibex.minimal` are only in OpenSTA (the latch enable and the enable pin of the clock gate), 2482 setup and 2489 hold endpoints per corner are compared on `serial_link.default`; the 8 outputs `slink_o[*]` of the setup check and the hold check at the divider flop are the known divergence of the generated clock launch (listed in `bench/reference/timing.toml`, left out of the maximum). Differences in ps:
 
-| corner | check | max | median |
-|---|---|---|---|
-| ss | setup | 0.0006 | 0.0002 |
-| ss | hold | 0.0005 | 0.0000 |
-| ff | setup | 0.0006 | 0.0001 |
-| ff | hold | 0.0001 | 0.0000 |
+| design | corner | check | max | median |
+|---|---|---|---|---|
+| `ibex.minimal` | ss | setup | 0.0104 | 0.0013 |
+| `ibex.minimal` | ss | hold | 0.0165 | 0.0001 |
+| `ibex.minimal` | ff | setup | 0.0154 | 0.0003 |
+| `ibex.minimal` | ff | hold | 0.4120 | 0.0000 |
+| `serial_link.default` | ss | setup | 0.0019 | 0.0003 |
+| `serial_link.default` | ss | hold | 0.0006 | 0.0001 |
+| `serial_link.default` | ff | setup | 0.0009 | 0.0001 |
+| `serial_link.default` | ff | hold | 0.0004 | 0.0000 |
 
 The checks of the timer are tests: each scenario equals a timer of its corner alone (values, arc delays, latch rounds, notes), a sync equals a fresh timer in every scenario, the full run and the incremental run are identical at 1 and 8 threads.
 
