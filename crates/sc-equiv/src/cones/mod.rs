@@ -551,7 +551,13 @@ impl Run<'_> {
         }
         let step = self.step;
         let how = (None, facts);
-        let r = points::prove(step, &self.map, ask, how, &self.effort, self.job);
+        // What stays open is asked again (`passes`), with the values that decide it where gold is undefined. A
+        // long search before that is for a question that can be the wrong one.
+        let effort = Effort {
+            most: points::FEW,
+            ..self.effort
+        };
+        let r = points::prove(step, &self.map, ask, how, &effort, self.job);
         let mut r = r.map_err(|c| self.keep(ask, !facts, c))?;
         if open {
             let undefined: BTreeSet<u32> = step.undefined.iter().map(|l| l.var()).collect();
@@ -1473,6 +1479,7 @@ fn attempt<'a>(
     let effort = Effort {
         conflicts: cfg.conflicts,
         again: 1,
+        most: usize::MAX,
         seed: cfg.seed,
         carries: false,
         refuted: points::REFUTED,
@@ -1933,6 +1940,7 @@ mod tests {
         let effort = Effort {
             conflicts: 1000,
             again: 1,
+            most: usize::MAX,
             seed: 1,
             carries: false,
             refuted: points::REFUTED,

@@ -330,6 +330,8 @@ pub(super) struct Effort {
     pub(super) conflicts: u64,
     /// The first calls for each claim that the repeated calls may cost.
     pub(super) again: u64,
+    /// The claims that the allowance of the repeated calls grows with, at most.
+    pub(super) most: usize,
     pub(super) seed: u64,
     /// Whether the carries inside a word are asked ([`SharedOpts::carries`]).
     pub(super) carries: bool,
@@ -342,7 +344,7 @@ pub(super) struct Effort {
 
 /// The claims that a question has at least for the allowance of its repeated calls. A question of a
 /// few claims can be as hard as one of many.
-const FEW: usize = 4096;
+pub(super) const FEW: usize = 4096;
 
 impl Effort {
     /// The conflicts that all repeated calls of a question of `claims` claims may use together: those
@@ -350,7 +352,7 @@ impl Effort {
     /// claims of a large design get what the many easy ones leave.
     fn escalation(&self, claims: usize) -> u64 {
         let each = self.conflicts.saturating_mul(self.again);
-        each.saturating_mul(claims.max(FEW) as u64)
+        each.saturating_mul(claims.min(self.most).max(FEW) as u64)
     }
 }
 
@@ -838,6 +840,7 @@ mod tests {
         let effort = Effort {
             conflicts: 1000,
             again: 1,
+            most: usize::MAX,
             seed: 1,
             carries: false,
             refuted: REFUTED,
@@ -847,6 +850,11 @@ mod tests {
         assert_eq!(of, [4_096_000, 4_096_000, 8_192_000, 64_000_000]);
         let more = Effort { again: 4, ..effort };
         assert_eq!(more.escalation(FEW), 16_384_000);
+        let first = Effort {
+            most: FEW,
+            ..effort
+        };
+        assert_eq!([1, 64_000].map(|n| first.escalation(n)), [4_096_000; 2]);
     }
 
     /// A claim that needs a long search beside one that fails: the bound leaves it open, and without a
@@ -883,6 +891,7 @@ mod tests {
             let effort = Effort {
                 conflicts: 1,
                 again: 1000,
+                most: usize::MAX,
                 seed: 1,
                 carries: false,
                 refuted,
