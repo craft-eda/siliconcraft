@@ -8,7 +8,7 @@ use sc_core::mask::{Mask, ViaMask};
 use super::{Bad, Class, Cur, Flow, Halt, Reader, bad, dup, group_span, short, split, unescape};
 use crate::codes::{DEF0013, DEF0015, DEF0016, DEF0019};
 use crate::model::{
-    DefTrackDir, DefVia, DefViaRule, GcellLine, Name, NetUse, PathItems, Pt, SpecialNet,
+    DefTrackDir, DefVia, DefViaRule, GcellLine, Name, NameBit, NetUse, PathItems, Pt, SpecialNet,
     SpecialSupply, Wire, WireItem, WireStatus,
 };
 use crate::scan::{Kind, Tok};
@@ -59,7 +59,12 @@ enum End {
     Plus(Tok),
     /// The `NEW` of the next path of the group.
     New(Tok),
+    /// The head goes on after this `)`: the connections of a net can be most of a file.
+    Part(Tok),
 }
+
+/// The tokens of the connections of a special net that are read at a time.
+const HEAD_TOKS: usize = if cfg!(test) { 8 } else { 1 << 16 };
 
 /// What the option groups of a special net have given so far.
 struct Special {
@@ -430,7 +435,13 @@ impl Reader<'_> {
                 Kind::Str => {}
                 Kind::Word => match self.sc.bytes(t) {
                     b"(" => depth += 1,
-                    b")" => depth = depth.saturating_sub(1),
+                    b")" => {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 && piece == Piece::Head && toks.len() >= HEAD_TOKS {
+                            toks.push(t);
+                            return Ok(End::Part(t));
+                        }
+                    }
                     b"+" if depth == 0 => return Ok(End::Plus(t)),
                     b"NEW" if depth == 0 && paths => return Ok(End::New(t)),
                     w if piece == Piece::Group && toks.is_empty() => {
@@ -446,29 +457,7 @@ impl Reader<'_> {
     /// An entry of `SPECIALNETS`: the name is recorded; the wiring is read.
     pub(super) fn special_net(&mut self, dash: Tok) -> Flow {
         let mut toks = Vec::new();
-        let mut end = self.piece(dash, &mut toks, Piece::Head)?;
-        let mut c = Cur::new(self.src, &toks, piece_span(&toks, dash));
-        let name = match c.word("a net name") {
-            Ok(t) => self.name_bit_of(t.span(), c.text(t)),
-            Err(b) => Err(b),
-        };
-        let name = self.entry(name);
-        // The `( * pin )` connections bind the supply pins of the cells; the others are noted.
-        let mut supply_pins: Vec<Spanned<String>> = Vec::new();
-        let mut failed = name.is_none();
-        if let Some(n) = &name {
-            self.special.insert((n.value.name.clone(), n.value.bit));
-        }
-        while !failed && c.peek().is_some() {
-            match self.special_conn(&mut c) {
-                Ok(Some(p)) => supply_pins.push(p),
-                Ok(None) => {}
-                Err(b) => {
-                    self.report(b);
-                    failed = true;
-                }
-            }
-        }
+        let (name, supply_pins, mut failed, mut end) = self.special_head(dash, &mut toks)?;
         let mut st = Special {
             use_: None,
             wires: Vec::new(),
@@ -487,7 +476,8 @@ impl Reader<'_> {
         loop {
             toks.clear();
             let piece = match end {
-                End::Semi => break,
+                // A head is read whole by `special_head`.
+                End::Semi | End::Part(_) => break,
                 End::Plus(t) => {
                     // The pieces before are read: the wiring of one net can be most of a file.
                     self.give_back(t.start);
@@ -583,6 +573,50 @@ impl Reader<'_> {
                 span: name.span,
             }),
         }
+    }
+
+    /// The name and the connections of the special net `dash`, a part at a time, and the end of
+    /// the head. The `( * pin )` connections bind the supply pins of the cells; the others are
+    /// noted. True after an error.
+    #[expect(clippy::type_complexity, reason = "the parts of one head")]
+    fn special_head(
+        &mut self,
+        dash: Tok,
+        toks: &mut Vec<Tok>,
+    ) -> Result<(Option<Spanned<NameBit>>, Vec<Spanned<String>>, bool, End), Halt> {
+        let mut end = self.piece(dash, toks, Piece::Head)?;
+        let mut c = Cur::new(self.src, toks, piece_span(toks, dash));
+        let name = match c.word("a net name") {
+            Ok(t) => self.name_bit_of(t.span(), c.text(t)),
+            Err(b) => Err(b),
+        };
+        let name = self.entry(name);
+        let mut supply_pins: Vec<Spanned<String>> = Vec::new();
+        let mut failed = name.is_none();
+        if let Some(n) = &name {
+            self.special.insert((n.value.name.clone(), n.value.bit));
+        }
+        loop {
+            while !failed && c.peek().is_some() {
+                match self.special_conn(&mut c) {
+                    Ok(Some(p)) => supply_pins.push(p),
+                    Ok(None) => {}
+                    Err(b) => {
+                        self.report(b);
+                        failed = true;
+                    }
+                }
+            }
+            let End::Part(last) = end else {
+                break;
+            };
+            // The connections before are read.
+            self.give_back(last.end);
+            toks.clear();
+            end = self.piece(dash, toks, Piece::Head)?;
+            c = Cur::new(self.src, toks, piece_span(toks, dash));
+        }
+        Ok((name, supply_pins, failed, end))
     }
 
     /// One option group of a special net, from its keyword. False after an error.
