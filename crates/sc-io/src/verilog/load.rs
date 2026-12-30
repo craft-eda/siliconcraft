@@ -20,14 +20,14 @@
 //! An instance pin of a library cell keeps the flattened name of the library, such as `A[0]`;
 //! only the ports of a module have bit rows.
 
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use hashbrown::{HashMap, HashSet};
 use rayon::prelude::*;
 
 use sc_api::diag::Diagnostic;
 use sc_core::dsu::Dsu;
-use sc_core::id::{LibCellId, ModuleId, NetId, PortId};
+use sc_core::id::{LibCellId, ModuleId, NameId, NetId, PortId};
 use sc_db::{BusKind, LibSet, MasterRef, PortDir, Txn};
 
 use super::model::{Assign, Bit, Conns, DeclKind, Expr, Instance, Module, Name, Netlist, Sel};
@@ -1324,6 +1324,7 @@ impl<'a> Plan<'a> {
     /// Makes the rows.
     fn create(mut self, txn: &mut Txn) -> Result<(LoadSummary, Diags), Diags> {
         let mut ids: Vec<Option<ModuleId>> = vec![None; self.plans.len()];
+        let mut cells = CellPorts::new();
         let mut sum = LoadSummary {
             top: ModuleId::new(0),
             modules: 0,
@@ -1332,7 +1333,7 @@ impl<'a> Plan<'a> {
         };
         for &i in &self.order {
             let id = self.plans[i]
-                .create(txn, &ids, &self.ctx, &mut sum)
+                .create(txn, &ids, &self.ctx, &mut cells, &mut sum)
                 .map_err(|e| vec![Diagnostic::from(e)])?;
             ids[i] = Some(id);
         }
@@ -1415,6 +1416,9 @@ struct Rows {
     consts: [Option<NetId>; 2],
 }
 
+/// The names of the pins of the library cells used so far, by cell, in pin order.
+pub(super) type CellPorts = HashMap<u32, Vec<NameId>>;
+
 impl ModPlan<'_> {
     /// Connects `pin` to the net of `atom`. A constant that is `x` or `z` leaves it open.
     fn connect_atom(
@@ -1425,8 +1429,22 @@ impl ModPlan<'_> {
         pin: sc_core::id::PinId,
         atom: Atom,
     ) -> Result<(), Internal> {
+        if let Some(net) = self.net_of_atom(txn, rows, sum, atom)? {
+            txn.connect(pin, Some(net))?;
+        }
+        Ok(())
+    }
+
+    /// The net of `atom`, the constant net made at its first use; `None` for `x` and `z`.
+    fn net_of_atom(
+        &mut self,
+        txn: &mut Txn,
+        rows: &mut Rows,
+        sum: &mut LoadSummary,
+        atom: Atom,
+    ) -> Result<Option<NetId>, Internal> {
         let net = match atom {
-            Atom::Const(None) => return Ok(()),
+            Atom::Const(None) => return Ok(None),
             Atom::Bit(b) => {
                 let r = self.parent.find(b) as usize;
                 rows.net_of[r]
@@ -1444,7 +1462,36 @@ impl ModPlan<'_> {
                 }
             }
         };
-        txn.connect(pin, net)?;
+        Ok(net)
+    }
+
+    /// One net row per class, at the bit that gives the class its name, in one call.
+    fn make_nets(
+        &mut self,
+        txn: &mut Txn,
+        rows: &mut Rows,
+        sum: &mut LoadSummary,
+    ) -> Result<(), Internal> {
+        let n = self.bit_name.len();
+        let mut leads = Vec::new();
+        let mut made = Vec::new();
+        for i in 0..n {
+            let r = self.parent.find(u32::try_from(i).unwrap_or(0)) as usize;
+            if self.lead[r] as usize == i {
+                leads.push(r);
+                made.push((self.bit_name[i], self.bit_idx[i]));
+            }
+        }
+        let mut net_ids = Vec::with_capacity(made.len());
+        txn.add_net_bits(sc_db::ROOT_SCOPE, rows.module, &made, &mut net_ids)
+            .map_err(|(_, e)| e)?;
+        sum.nets += u32::try_from(net_ids.len()).unwrap_or(u32::MAX);
+        for (r, id) in leads.into_iter().zip(net_ids) {
+            rows.net_of[r] = Some(id);
+            if let Some(v) = self.constant[r] {
+                txn.set_net_constant(id, Some(v))?;
+            }
+        }
         Ok(())
     }
 
@@ -1454,6 +1501,7 @@ impl ModPlan<'_> {
         txn: &mut Txn,
         ids: &[Option<ModuleId>],
         ctx: &Ctx<'_>,
+        cells: &mut CellPorts,
         sum: &mut LoadSummary,
     ) -> Result<ModuleId, Internal> {
         let m = self.m;
@@ -1479,18 +1527,7 @@ impl ModPlan<'_> {
             net_of: vec![None; n],
             consts: [None, None],
         };
-        for i in 0..n {
-            let r = self.parent.find(u32::try_from(i).unwrap_or(0)) as usize;
-            if self.lead[r] as usize != i {
-                continue;
-            }
-            let id = txn.add_net_bit(sc_db::ROOT_SCOPE, self.bit_name[i], self.bit_idx[i], mid)?;
-            sum.nets += 1;
-            rows.net_of[r] = Some(id);
-            if let Some(v) = self.constant[r] {
-                txn.set_net_constant(id, Some(v))?;
-            }
-        }
+        self.make_nets(txn, &mut rows, sum)?;
         // A bus row only when every bit of the wire is still a net of its own.
         for (name, msb, lsb, first) in std::mem::take(&mut self.wire_buses) {
             let width = range_width(Some((msb, lsb)));
@@ -1507,6 +1544,7 @@ impl ModPlan<'_> {
             txn.connect_port(port, rows.net_of[r])?;
         }
         let mut atoms = Vec::new();
+        let (mut ports, mut nets) = (Vec::new(), Vec::new());
         let insts = std::mem::take(&mut self.insts);
         for ip in &insts {
             let master =
@@ -1536,16 +1574,31 @@ impl ModPlan<'_> {
                     }
                 }
                 Master::Lib(c) => {
+                    // The pins in one call. The names of the pins of a cell are numbered at
+                    // its first instance, each before the net of its pin, as one call per pin
+                    // numbers them.
+                    let known = cells.get(&c.raw());
+                    ports.clear();
+                    nets.clear();
                     for (pi, mp) in ctx.libs.master(c).pins.iter().enumerate() {
-                        let pin = txn.add_pin(inst, &mp.name)?;
+                        ports.push(match known {
+                            Some(v) => v[pi],
+                            None => txn.name_id(&mp.name),
+                        });
+                        let mut net = None;
                         if let Some(&(_, e, bit)) = conns.next_if(|c| c.0 == pi) {
                             atoms.clear();
                             self.atoms(e, &mut atoms)?;
                             if let Some(&a) = atoms.get(bit) {
-                                self.connect_atom(txn, &mut rows, sum, pin, a)?;
+                                net = self.net_of_atom(txn, &mut rows, sum, a)?;
                             }
                         }
+                        nets.push(net);
                     }
+                    if known.is_none() {
+                        cells.insert(c.raw(), ports.clone());
+                    }
+                    txn.add_pins(inst, &ports, &nets)?;
                 }
             }
         }
