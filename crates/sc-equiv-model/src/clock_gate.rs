@@ -327,7 +327,11 @@ impl Tracer<'_> {
             && one_bit(n.out)
             && matches!(
                 n.op,
-                Op::Concat | Op::Repl(1) | Op::Ext { width: 1, .. } | Op::Slice { lo: 0, width: 1 }
+                Op::Concat
+                    | Op::Repl(1)
+                    | Op::Ext { width: 1, .. }
+                    | Op::Slice { lo: 0, width: 1 }
+                    | Op::RedOr
             )
     }
 
@@ -337,7 +341,7 @@ impl Tracer<'_> {
     /// IEEE 1800-2023: the first operand of a concatenation is the leftmost part (11.4.12), a replication
     /// repeats its operand (11.4.12.1), a part-select with constant bounds takes the bits between them
     /// (11.5.1), an extension keeps the bits and repeats the sign bit or zeros above them (10.7), `~` inverts
-    /// each bit (11.4.8) and `!` of one bit is its inverse (11.4.7).
+    /// each bit (11.4.8), `!` of one bit is its inverse (11.4.7) and `|` of one bit is the bit (11.4.9).
     fn carried(&mut self, i: usize, (s, b): At) -> Option<Vec<(u32, bool)>> {
         let flat = self.flat;
         let n = &flat.module.nodes[i];
@@ -374,6 +378,7 @@ impl Tracer<'_> {
             }
             Op::Not => vec![(b, not)],
             Op::LogNot if w == 1 => vec![(0, not)],
+            Op::RedOr if w == 1 => vec![(0, false)],
             _ => {
                 return match self.known.left(i, (s, b))? {
                     Left::Nothing => Some(Vec::new()),

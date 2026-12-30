@@ -838,7 +838,8 @@ pub fn check_gated_clock_read_as_data(rules: &Rules) -> Res {
             name: None,
         });
         top.nodes.push(Node {
-            op: Op::RedOr,
+            // No wiring for the clock trace, so it reads the level.
+            op: Op::RedAnd,
             args: vec![g],
             out: y,
         });

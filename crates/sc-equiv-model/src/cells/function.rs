@@ -10,6 +10,9 @@
 //!   first, then xor, then and, then or. `sc_liberty::expr::parse` reads the string, so
 //!   the precedence is the reader's. The expression names input pins and, in an output
 //!   function, the two state variables of the `ff` group.
+//!   A `function` that is one input pin (a buffer) is the reduction or of that bit, which is the bit
+//!   itself (IEEE 1800-2023 11.4.9). It is an operator, so a z at the pin is refused and a net
+//!   without a driver reads as x, as at every other cell; wiring would hand the missing drive on.
 //! - `three_state` \[@liberty-rm, p. 280\]: the condition that puts the pin in the high
 //!   impedance state, so the driver is enabled while it is false: `Op::Tristate { en: !cond,
 //!   d: function }`.
@@ -344,9 +347,13 @@ impl Build {
             let what = format!("the function of pin `{pin}`");
             let value = b.expr(f, &scope, &what)?;
             // A function that is only a name reads a signal that something else drives (an
-            // input port or a state variable): copy it, so each port has a signal of its own.
-            let value = if shared.contains(&value) || b.env.values().any(|s| *s == value) {
+            // input port or a state variable): copy it, so each port has a signal of its own. The
+            // copy of an input is an operator and no wiring: the cell drives its output whatever
+            // drives the input, so neither a z nor a missing drive passes it.
+            let value = if shared.contains(&value) {
                 b.node(Op::Slice { lo: 0, width: 1 }, &[value])
+            } else if b.env.values().any(|s| *s == value) {
+                b.node(Op::RedOr, &[value])
             } else {
                 value
             };

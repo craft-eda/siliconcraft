@@ -2702,7 +2702,7 @@ pub(crate) fn wire_source(m: &Module, i: usize, b: u32) -> Option<(SigId, u32)> 
     match n.op {
         Op::Slice { lo, .. } => Some((first, lo + b)),
         Op::Not => Some((first, b)),
-        Op::LogNot => (width(&first) == 1).then_some((first, 0)),
+        Op::LogNot | Op::RedOr => (width(&first) == 1).then_some((first, 0)),
         Op::Repl(_) => Some((first, b % width(&first).max(1))),
         Op::Ext { signed, .. } => {
             let last = width(&first).checked_sub(1)?;
