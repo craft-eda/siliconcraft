@@ -609,15 +609,6 @@ io.read_spef -file out/help/extracted.spef -label read
                     .filter(|(n, _)| stored.binary_search_by_key(n, |(m, _)| *m).is_err())
                     .count() as u64
             });
-        if kept > 0 {
-            ctx.env.emit(Diagnostic::new(
-                SPEF_KEPT,
-                format!(
-                    "{kept} nets of the RC corner `{rc_corner}` keep the network stored before, \
-                     because the file does not cover them"
-                ),
-            ));
-        }
         let out = SpefRead {
             rc_corner: rc_corner.clone(),
             nets: spef.nets.len() as u64,
@@ -629,6 +620,15 @@ io.read_spef -file out/help/extracted.spef -label read
         match t.set_parasitics(&rc_corner, stored) {
             Ok(()) => {
                 let _ = t.commit("io.read_spef");
+                if kept > 0 {
+                    ctx.env.emit(Diagnostic::new(
+                        SPEF_KEPT,
+                        format!(
+                            "{kept} nets of the RC corner `{rc_corner}` keep the network stored before, \
+                             because the file does not cover them"
+                        ),
+                    ));
+                }
                 Ok(out)
             }
             Err(e) => {
