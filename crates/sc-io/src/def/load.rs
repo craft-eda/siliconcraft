@@ -600,7 +600,7 @@ impl<'a> Loader<'a> {
         let mut cells: Vec<Option<Option<LibCellId>>> = vec![None; def.components.masters().len()];
         let mut npins = 0usize;
         for (i, c) in def.components.iter().enumerate() {
-            if def.components.find(c.name.value) != Some(i) {
+            if def.components.find(&c.name.value) != Some(i) {
                 self.err(
                     DEF0114,
                     c.name.span,
@@ -764,26 +764,34 @@ impl<'a> Loader<'a> {
         if let (Some(nl), Some(a)) = (netlist, ann.as_ref()) {
             keep!(self.annotate_nets(nl, a, conns));
         }
-        let unplaced: Vec<(&str, Span)> = match &ann {
-            Some(a) => a.unplaced.iter().map(|(n, s)| (n.as_str(), *s)).collect(),
-            None => plan
-                .unplaced
-                .iter()
-                .filter_map(|&i| def.components.get(i))
-                .map(|c| (c.name.value, c.name.span))
-                .collect(),
+        // The number of unplaced instances and the first of them.
+        let (unplaced, first): (usize, Option<(std::borrow::Cow<'_, str>, Span)>) = match &ann {
+            Some(a) => (
+                a.unplaced.len(),
+                a.unplaced
+                    .first()
+                    .map(|(n, s)| (std::borrow::Cow::Borrowed(n.as_str()), *s)),
+            ),
+            None => (
+                plan.unplaced.len(),
+                plan.unplaced
+                    .first()
+                    .and_then(|&i| def.components.get(i))
+                    .map(|c| (c.name.value, c.name.span)),
+            ),
         };
-        if opts.require_placed && !unplaced.is_empty() {
-            let (name, span) = unplaced[0];
+        if opts.require_placed
+            && let Some((name, span)) = first
+        {
             self.err(
                 DEF0111,
                 span,
                 format!(
                     "{} not placed, the first is `{name}`",
-                    if unplaced.len() == 1 {
+                    if unplaced == 1 {
                         "1 instance is".to_owned()
                     } else {
-                        format!("{} instances are", unplaced.len())
+                        format!("{unplaced} instances are")
                     }
                 ),
             );
@@ -1436,7 +1444,7 @@ impl Loader<'_> {
         for (c, &(cell, base)) in def.components.iter().zip(&plan.comps) {
             let r = txn.add_inst(
                 sc_db::ROOT_SCOPE,
-                c.name.value,
+                &c.name.value,
                 top,
                 MasterRef::LibCell(cell),
             );

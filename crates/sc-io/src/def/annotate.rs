@@ -192,11 +192,11 @@ impl Loader<'_> {
         let mut added = Vec::new();
         for (i, c) in def.components.iter().enumerate() {
             ann.comp_inst.push(None);
-            let first = def.components.find(c.name.value) == Some(i);
+            let first = def.components.find(&c.name.value) == Some(i);
             let Some(cell) = self.libs.cell(c.master.value).filter(|_| first) else {
                 continue;
             };
-            match ann.insts.get(&self.nl_name(c.name.value)) {
+            match ann.insts.get(&self.nl_name(&c.name.value)) {
                 Some(&(inst, have)) if have == cell => {
                     ann.comp_inst[i] = Some(inst);
                     inst_comp.insert(inst, i);
@@ -815,7 +815,7 @@ impl Loader<'_> {
                 let (cell, _) = plan.comps[i];
                 let r = txn.add_inst(
                     sc_db::ROOT_SCOPE,
-                    &self.nl_name(c.name.value),
+                    &self.nl_name(&c.name.value),
                     ann.top,
                     MasterRef::LibCell(cell),
                 );
