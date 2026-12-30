@@ -15,7 +15,7 @@ use std::fmt::Write as _;
 
 use sc_pass::Pass as _;
 use sc_synth::expand_array_get::fold_opts;
-use sc_synth::expand_shiftx::{MechShape, mech};
+use sc_synth::expand_shiftx::{MAX_CHAIN, MechShape, mech};
 use sc_synth::host::{Mutation, WordText, host_env, run_word};
 use sc_synth::{ExpandShiftx, ShiftxFault, WordSubject};
 use sc_word::select_form::tree_is_smaller;
@@ -304,6 +304,41 @@ fn a_wide_start_is_checked_and_a_flipped_form_is_still_proved() {
     run_word(&mut t, "word(expand_shiftx)", Some(flip)).unwrap();
     let mut t = WordText::read(&text(8, 5, 3), "case").unwrap();
     run_word(&mut t, "word(expand_shiftx)", Some(flip)).unwrap();
+}
+
+/// The extract of 2 bits at the start `x + 2`, where the sum has `consts` constant operands, all
+/// but the first of them 0. The chain below the start has `consts + 2` ops.
+fn long_sum(consts: usize) -> String {
+    let mut t = String::from(
+        "sc.word 1\nmodule \"top\" {\n  %0 = input \"a\" : i16\n  %1 = input \"x\" : i2\n  %2 = zext %1 : i6\n",
+    );
+    let mut args = String::from("%2");
+    for k in 0..consts {
+        let at = k + 3;
+        let _ = writeln!(t, "  %{at} = const 0x{} : i6", if k == 0 { 2 } else { 0 });
+        let _ = write!(args, ", %{at}");
+    }
+    let sum = consts + 3;
+    let _ = writeln!(t, "  %{sum} = add {args} : i6");
+    let _ = writeln!(t, "  %{} = shiftx %0, %{sum} : i2 anchor 0", sum + 1);
+    let _ = writeln!(t, "  output \"o\" %{}\n}}", sum + 1);
+    t
+}
+
+#[test]
+fn a_start_over_a_chain_longer_than_the_limit_is_the_shift_and_is_proved() {
+    // `run` checks the output against the mechanical form (R4), so both forms are proved.
+    let shifts = |consts: usize| {
+        let t = run(&long_sum(consts), "word(expand_shiftx)");
+        let m = t.ir.modules()[0];
+        t.ir.ops_of(m)
+            .into_iter()
+            .filter(|o| t.ir.op_kind(*o) == OpKind::ShrU)
+            .count()
+    };
+    // The longest chain that is kept gives the tree, one op more the shift.
+    assert_eq!(shifts(MAX_CHAIN - 2), 0);
+    assert_eq!(shifts(MAX_CHAIN - 1), 1);
 }
 
 // ---- I4: identical at any thread count ----------------------------------------------------------
