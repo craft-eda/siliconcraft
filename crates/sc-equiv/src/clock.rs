@@ -78,8 +78,26 @@ fn shape(words: &[String], bad: Code) -> Diagnostic {
     Diagnostic::new(
         bad,
         format!(
-            "`equiv.clock` has {} entries: give [\"none\"] or a port and an edge for each clock",
-            words.len()
+            "`equiv.clock` has {} {}: give [\"none\"] or a port and an edge for each clock",
+            words.len(),
+            if words.len() == 1 { "entry" } else { "entries" }
         ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse;
+    use sc_api::diag::Code;
+
+    #[test]
+    fn a_wrong_shape_counts_its_entries() {
+        const BAD: Code = Code::error("EQV0000");
+        let text = |words: &[&str]| {
+            let words: Vec<String> = words.iter().map(|w| (*w).to_owned()).collect();
+            parse(&words, BAD, BAD).unwrap_err().message
+        };
+        assert!(text(&["clk_i"]).starts_with("`equiv.clock` has 1 entry: "));
+        assert!(text(&["a", "posedge", "b"]).starts_with("`equiv.clock` has 3 entries: "));
+    }
 }
