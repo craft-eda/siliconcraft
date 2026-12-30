@@ -761,6 +761,92 @@ fn a_strategy_blockage_and_a_macro_cut_the_rails() {
     assert_eq!(pieces(2000), [(0, 5000)]);
 }
 
+#[test]
+fn a_rail_piece_shorter_than_a_site_is_not_made() {
+    // The site is 100 wide. The blockage at y 4000 leaves 50 DBU at each end of the rail and the
+    // one at y 3000 leaves 150 DBU at the left end.
+    let mut db = design(0);
+    let libs = db.snapshot().design.libs.clone().unwrap();
+    let c = libs.cell("c").unwrap();
+    let top = db.snapshot().design.top.unwrap();
+    let mut t = db.begin();
+    let u = t
+        .add_inst(sc_db::ROOT_SCOPE, "u0", top, MasterRef::LibCell(c))
+        .unwrap();
+    t.place(u, p(0, 0), Orient::N, PlaceStatus::Placed).unwrap();
+    let _ = t.commit("cell");
+    apply_supply(&mut db, &supplies());
+    let mut s = strategy("rails", "rails");
+    s.blockages_um = vec![[0.05, 3.9, 4.95, 4.1], [0.15, 2.9, 4.95, 3.1]];
+    apply_plan(&mut db, &[rails_pattern()], &[s]);
+    let b = build(&db.snapshot(), &[]).unwrap();
+    apply_build(&mut db, &b);
+    let pieces = |y: i32| {
+        let mut v: Vec<_> = segs(&db)
+            .into_iter()
+            .filter(|s| s.2.y == y)
+            .map(|s| (s.2.x, s.3.x))
+            .collect();
+        v.sort_unstable();
+        v
+    };
+    assert_eq!(pieces(4000), []);
+    assert_eq!(pieces(3000), [(0, 150)]);
+    assert_eq!(pieces(2000), [(0, 5000)]);
+}
+
+/// The rail pieces at the heights `ys` of the rails strategy on a design with one hard placement
+/// blockage `cover` (x0, y0, x1, y1).
+fn rails_with_placement_cover(cover: [i32; 4], ys: &[i32]) -> Vec<Vec<(i32, i32)>> {
+    let mut db = design(0);
+    let libs = db.snapshot().design.libs.clone().unwrap();
+    let c = libs.cell("c").unwrap();
+    let top = db.snapshot().design.top.unwrap();
+    let mut t = db.begin();
+    let u = t
+        .add_inst(sc_db::ROOT_SCOPE, "u0", top, MasterRef::LibCell(c))
+        .unwrap();
+    t.place(u, p(0, 0), Orient::N, PlaceStatus::Placed).unwrap();
+    t.add_blockage(
+        BlockageKind::Placement,
+        Rect {
+            lo: p(cover[0], cover[1]),
+            hi: p(cover[2], cover[3]),
+        },
+        0.0,
+        None,
+    )
+    .unwrap();
+    let _ = t.commit("cover");
+    apply_supply(&mut db, &supplies());
+    apply_plan(&mut db, &[rails_pattern()], &[strategy("rails", "rails")]);
+    let b = build(&db.snapshot(), &[]).unwrap();
+    apply_build(&mut db, &b);
+    ys.iter()
+        .map(|&y| {
+            let mut v: Vec<_> = segs(&db)
+                .into_iter()
+                .filter(|s| s.2.y == y)
+                .map(|s| (s.2.x, s.3.x))
+                .collect();
+            v.sort_unstable();
+            v
+        })
+        .collect()
+}
+
+#[test]
+fn a_rail_stops_where_a_placement_blockage_takes_the_rows_on_both_sides() {
+    // The blockage holds the rails at y 2000 and 3000 inside it. The rail at y 1000 is the top
+    // of the row below it, whose sites are free; the blockage ends at 3500, so the rail at 4000
+    // is outside it.
+    let got = rails_with_placement_cover([1500, 1500, 3500, 3500], &[1000, 2000, 3000, 4000]);
+    assert_eq!(got[0], [(0, 5000)]);
+    assert_eq!(got[1], [(0, 1500), (3500, 5000)]);
+    assert_eq!(got[2], [(0, 1500), (3500, 5000)]);
+    assert_eq!(got[3], [(0, 5000)]);
+}
+
 /// The rails of the macro test with the spacing the layer `m1` asks for, as a table of the width
 /// of the wire: 100 DBU for narrow wires and `wide` for wires of 150 DBU and more.
 fn rails_around_the_macro_with(wide: i32, tables: bool) -> Vec<(i32, i32)> {

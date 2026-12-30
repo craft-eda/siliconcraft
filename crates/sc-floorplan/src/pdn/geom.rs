@@ -77,6 +77,17 @@ pub fn layer_blockers(d: &Design, libs: &LibSet) -> Vec<Vec<Rect>> {
     out
 }
 
+/// The hard placement blockages of the design (the halos of the macros among them): no cell is
+/// placed on them, so no row has sites there.
+#[must_use]
+pub fn placement_covers(d: &Design) -> Vec<Rect> {
+    let b = &d.blockages;
+    (0..b.len())
+        .filter(|&i| *b.alive.get(i) && *b.kind.get(i) == BlockageKind::Placement)
+        .map(|i| *b.rect.get(i))
+        .collect()
+}
+
 /// A pin shape of a placed macro on a routing layer.
 #[derive(Clone, Copy, Debug)]
 pub struct MacroPin {

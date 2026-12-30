@@ -805,6 +805,7 @@ fn rails(
     region: Rect,
     nets: &[NetId],
     blockers: &[Rect],
+    covers: &[Rect],
 ) -> Result<Vec<(usize, Seg)>, Diagnostic> {
     let pins = rail_pins(d, libs, data, s, pin_layer)?;
     if pins.values().all(BTreeMap::is_empty) {
@@ -825,6 +826,7 @@ fn rails(
             continue;
         };
         let h = row.hi.y - row.lo.y;
+        let site_w = libs.sites()[site].size.x;
         for (&net, &(lo, hi, _)) in by_net {
             let (lo, hi) = match o {
                 Orient::N | Orient::FN => (lo, hi),
@@ -851,12 +853,25 @@ fn rails(
                     y: yc - width / 2 + width,
                 },
             };
-            let cuts: Vec<_> = blockers
+            let mut cuts: Vec<_> = blockers
                 .iter()
                 .filter(|b| touch(b, &rect))
                 .map(|b| (b.lo.x, b.hi.x))
                 .collect();
+            // A rail has no sites to serve where a hard placement blockage covers the rows on
+            // both sides of it (the blockage reaches past the rail on both sides).
+            cuts.extend(
+                covers
+                    .iter()
+                    .filter(|c| c.lo.y < rect.lo.y && c.hi.y > rect.hi.y)
+                    .map(|c| (c.lo.x, c.hi.x)),
+            );
             for (a, b) in cut_interval(x0, x1, cuts) {
+                // A piece shorter than a site serves no cell, and no strap fits to connect it:
+                // the strip between the edge of a macro and the start of its obstruction.
+                if b - a < site_w {
+                    continue;
+                }
                 out.push((
                     net,
                     path(
@@ -1308,6 +1323,7 @@ pub fn build_replace(
         )
     })?;
     let base_blockers = layer_blockers(d, libs);
+    let covers = super::geom::placement_covers(d);
 
     let skip_segs: HashSet<SegId> = removed
         .as_ref()
@@ -1549,6 +1565,7 @@ pub fn build_replace(
                 region,
                 &nets,
                 cuts_of(layer as usize),
+                &covers,
             )?,
             PatternKind::Straps {
                 layer,

@@ -2754,8 +2754,8 @@ fn back_steps_with(
                 .pdn
                 .as_ref()
                 .map_or_else(|| serde_json::json!({}), |k| k.plan.clone()),
-            // A grid among macros has rail pieces with no strap: the macro connections are not
-            // expressed yet, so those are reported, not refused.
+            // A gap between two macros can be too narrow for a strap: its rail pieces float and
+            // are reported, not refused.
             "floorplan.pdn_check" => serde_json::json!({
                 "require": if fp.macros.is_some() { "report" } else { "clean" }
             }),
