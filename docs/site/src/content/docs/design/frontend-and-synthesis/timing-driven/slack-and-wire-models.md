@@ -61,7 +61,7 @@ Nothing is committed. Die, rows, I/O pins and the position of every instance liv
 | `synth.wire.io_layers_horizontal` | none: `PIN0005` | the layers of the left and right edges, each horizontal (`PIN0002`) |
 | `synth.wire.io_layers_vertical` | none: `PIN0005` | the layers of the bottom and top edges, each vertical (`PIN0002`) |
 | `synth.wire.overflow_stop` | 0.3 | proposed: X-TRIAL below |
-| `synth.wire.work_per_cell` | 6000 solver work units per cell | measured: [Work budget](#work-budget) below, 2.0 times the largest need; reaching the budget above the stop is the note `PLC0408` |
+| `synth.wire.work_per_cell` | 6000 solver work units per cell; the budget is this times the number of cells | measured: [Work budget](#work-budget) below, 2.0 times the largest need; reaching the budget above the stop is the note `PLC0408` |
 
 ### The trial placement as a file
 
@@ -135,7 +135,7 @@ The default wire model stays `none` on both technologies: the best correlation i
 
 ### Work budget
 
-The solver charges one work unit per net, per object (movable object and filler) and per bin (the square of the bin count per side) for each iteration (`work_per_iter` in `sc-place`, the charge of `place.global`). The trial stops when the overflow reaches `synth.wire.overflow_stop`, or after the last whole iteration that fits its budget, which is `synth.wire.work_per_cell` units times the number of cells it places; in the second case it gives the note `PLC0408` with the budget, the units per cell, the iteration count and the overflow reached. A budget below one iteration runs none and gives the note. The budget is a count of work, so the result is the same at any thread count. The iterations of a net weigher are not in it (the trial has none). The solver's own `place.global.max_iters` (3000) stays as the last bound.
+The solver charges one work unit per net, per object (movable object and filler) and per bin (the square of the bin count per side) for each iteration (`work_per_iter` in `sc-place`, the charge of `place.global`). The trial stops when the overflow reaches `synth.wire.overflow_stop`, or after the last whole iteration that fits its budget, which is `synth.wire.work_per_cell` units times the number of cells it places (a movable macro counts as one cell); in the second case it gives the note `PLC0408` with the budget, the units per cell, the iteration count and the overflow reached. A budget below one iteration runs none and gives the note. The budget is a count of work, so the result is the same at any thread count. The iterations of a net weigher are not in it (the trial has none). The solver's own `place.global.max_iters` (3000) stays as the last bound.
 
 The budget is per cell because a fixed number stops large designs early: the work to reach the stop grows with the design. A budget of 200 million units ended `cva6` (322 thousand cells) at an overflow of 0.83.
 
@@ -162,7 +162,7 @@ Measured: the units that the trial needs to reach the stop 0.3 (no budget: `synt
 | asap7 | pulp_c910 | 1336135 | 312 | 2 881 665 072 | 2157 | 0.299 | 75.1 |
 | asap7 | snitch_cluster.minimal | 1471567 | 299 | 2 930 950 191 | 1992 | 0.299 | 103.2 |
 
-Every design reaches the stop, in 156 to 379 iterations. The units per cell lie between 1265 and 2981 over cell counts from 6 thousand to 1.5 million, with no trend in the size: the iterations grow with the design but the cost per cell of an iteration falls, so the work is close to linear in the cells and a per-cell budget is the right form (no logarithmic factor). The default is 6000 units per cell, 2.0 times the largest need (`cv32e40p` on ASAP7, 2981): every design above reaches the stop under it, and a design that needs twice the work of the worst corpus design ends at the budget with the note and its overflow. The factor is ours, a margin over the measurement; it is not a literature value. The budget bounds the trial at about twice the work of the worst measured design per cell, so its time is linear in the cells.
+Every design reaches the stop, in 156 to 379 iterations. The units per cell lie between 1265 and 2981 over cell counts from 6 thousand to 1.5 million, with no trend in the size: the iterations grow with the design but the cost per cell of an iteration does not grow, so the work is close to linear in the cells and a per-cell budget is the right form (no logarithmic factor). The default is 6000 units per cell, 2.0 times the largest need (`cv32e40p` on ASAP7, 2981): every design above reaches the stop under it, and a design that needs twice the work of the worst corpus design ends at the budget with the note and its overflow. The factor is ours, a margin over the measurement; it is not a literature value. The budget bounds the trial at about twice the work of the worst measured design per cell, so its time is linear in the cells.
 
 ## Evidence
 
