@@ -113,8 +113,6 @@ pub(super) struct Wiring {
 /// the start of a line on ([`super::parallel::Ahead`]).
 pub(super) struct WiringPart<'p> {
     pub(super) reader: Reader<'p>,
-    /// The status of the paths the part took the `NEW` at its start to continue.
-    status: WireStatus,
     w: Wiring,
     /// The token that ended the last piece read.
     end: End,
@@ -122,24 +120,93 @@ pub(super) struct WiringPart<'p> {
     resume: usize,
 }
 
+/// The connections of the head of a special net that a reader of its own read, from a `(` at
+/// the start of a line on ([`super::parallel::Ahead`]).
+pub(super) struct HeadPart<'p> {
+    pub(super) reader: Reader<'p>,
+    /// The `( * pin )` connections.
+    pins: Vec<Spanned<String>>,
+    failed: bool,
+    /// The token that ended the last piece read.
+    end: End,
+    /// Where the text goes on after that token.
+    resume: usize,
+}
+
+/// A part that a reader of its own read ([`super::parallel::Ahead`]).
+pub(super) enum PartRead<'p> {
+    Wiring(WiringPart<'p>),
+    Head(HeadPart<'p>),
+}
+
+/// Whether the text from `end` to `at` is blanks: a piece that ends at `end` goes on at `at`.
+fn aligned(src: &[u8], end: usize, at: usize) -> bool {
+    end <= at
+        && at - end <= ALIGN_GAP
+        && src
+            .get(end..at)
+            .is_some_and(|gap| gap.iter().all(u8::is_ascii_whitespace))
+}
+
+/// The most blanks between two connections that [`aligned`] looks at.
+const ALIGN_GAP: usize = 4096;
+
+/// Reads the connections of the head of a special net from the `(` at `start` up to the
+/// connection after which `next` starts, or to the end of the head. `None` when there is no
+/// `(` at `start` or the reader stops at a syntax error.
+pub(super) fn read_head(mut r: Reader<'_>, start: usize, next: usize) -> Option<HeadPart<'_>> {
+    r.sc.seek(start);
+    let k = r.peek().ok()??;
+    if k.start != start || !r.word_is(k, "(") {
+        return None;
+    }
+    let mut toks = Vec::new();
+    let mut pins = Vec::new();
+    let mut failed = false;
+    loop {
+        toks.clear();
+        let end = r.piece(k, &mut toks, Piece::Head, Some(next)).ok()?;
+        let mut c = Cur::new(r.src, &toks, piece_span(&toks, k));
+        while !failed && c.peek().is_some() {
+            match r.special_conn(&mut c) {
+                Ok(Some(p)) => pins.push(p),
+                Ok(None) => {}
+                Err(b) => {
+                    r.report(b);
+                    failed = true;
+                }
+            }
+        }
+        if let End::Part(t) = end
+            && !aligned(r.src, t.end, next)
+        {
+            continue;
+        }
+        let resume = r.sc.rest()?;
+        return Some(HeadPart {
+            reader: r,
+            pins,
+            failed,
+            end,
+            resume,
+        });
+    }
+}
+
 /// Reads the pieces of special wiring from the `NEW` at `start` up to the first `NEW` at
-/// `limit` or after, or to the `;` of the net, as if the paths before had the status `status`
-/// and left nothing else for the pieces after. `None` when there is no `NEW` at `start` or
-/// the reader stops at a syntax error.
-pub(super) fn read_wiring(
-    mut r: Reader<'_>,
-    start: usize,
-    limit: usize,
-    status: WireStatus,
-) -> Option<WiringPart<'_>> {
+/// `limit` or after, or to the `;` of the net, as if the pieces before left one path open and
+/// nothing else. The paths of the status of that one have the status [`crate::wires::UNSET`]
+/// until a status is given. `None` when there is no `NEW` at `start` or the reader stops at a
+/// syntax error.
+pub(super) fn read_wiring(mut r: Reader<'_>, start: usize, limit: usize) -> Option<WiringPart<'_>> {
     r.sc.seek(start);
     let t = r.next().ok()??;
     if t.start != start || !r.word_is(t, "NEW") {
         return None;
     }
     let mut w = Wiring {
-        st: Special::new(status, true),
-        wires: crate::SpillingWires::new(None),
+        st: Special::new(crate::wires::UNSET, true),
+        wires: crate::SpillingWires::noting_unset(),
         spill: None,
         failed: false,
         skip: false,
@@ -152,31 +219,11 @@ pub(super) fn read_wiring(
     }
     Some(WiringPart {
         reader: r,
-        status,
         w,
         end,
         resume,
     })
 }
-
-/// The status of the last path statement before `at`, as far as a look back finds one:
-/// `+ ROUTED`, `+ FIXED` or `+ COVER`. `ROUTED` when none is found.
-pub(super) fn status_before(src: &[u8], at: usize) -> WireStatus {
-    let from = at.saturating_sub(STATUS_LOOK);
-    let hay = src.get(from..at).unwrap_or_default();
-    [
-        (b"+ ROUTED ".as_slice(), WireStatus::Routed),
-        (b"+ FIXED ", WireStatus::Fixed),
-        (b"+ COVER ", WireStatus::Cover),
-    ]
-    .into_iter()
-    .filter_map(|(needle, s)| memchr::memmem::rfind(hay, needle).map(|p| (p, s)))
-    .max_by_key(|(p, _)| *p)
-    .map_or(WireStatus::Routed, |(_, s)| s)
-}
-
-/// How far back [`status_before`] looks.
-const STATUS_LOOK: usize = 1 << 20;
 
 /// The text of the tokens of a piece.
 fn piece_span(toks: &[Tok], k: Tok) -> Span {
@@ -521,8 +568,15 @@ impl Reader<'_> {
 
     /// Reads the next piece of the special net `k` into `toks`: up to a `+` outside
     /// parentheses, to the `;`, or, in a group of paths, to the `NEW` of the next path. So the
-    /// tokens in memory are those of one path, however long the wiring of the net is.
-    fn piece(&mut self, k: Tok, toks: &mut Vec<Tok>, piece: Piece) -> Result<End, Halt> {
+    /// tokens in memory are those of one path, however long the wiring of the net is. A
+    /// piece of a head also ends at the connection that `align` follows ([`aligned`]).
+    fn piece(
+        &mut self,
+        k: Tok,
+        toks: &mut Vec<Tok>,
+        piece: Piece,
+        align: Option<usize>,
+    ) -> Result<End, Halt> {
         let mut depth = 0_usize;
         let mut paths = piece == Piece::Path;
         loop {
@@ -534,7 +588,11 @@ impl Reader<'_> {
                     b"(" => depth += 1,
                     b")" => {
                         depth = depth.saturating_sub(1);
-                        if depth == 0 && piece == Piece::Head && toks.len() >= HEAD_TOKS {
+                        if depth == 0
+                            && piece == Piece::Head
+                            && (toks.len() >= HEAD_TOKS
+                                || align.is_some_and(|a| aligned(self.src, t.end, a)))
+                        {
                             toks.push(t);
                             return Ok(End::Part(t));
                         }
@@ -625,7 +683,7 @@ impl Reader<'_> {
                 }
             };
             let start = end;
-            end = self.piece(dash, &mut toks, piece)?;
+            end = self.piece(dash, &mut toks, piece, None)?;
             if !w.named || (w.skip && piece == Piece::Path) {
                 continue;
             }
@@ -659,7 +717,12 @@ impl Reader<'_> {
     /// them from the state the wiring `w` has there. Gives the token that ended them.
     fn take_ahead(&mut self, t: Tok, w: &mut Wiring) -> Option<End> {
         self.ahead.as_ref()?;
-        let p = self.ahead_part(t.start)?;
+        if self.ahead_start(t.start, false) != Some(t.start) {
+            return None;
+        }
+        let PartRead::Wiring(p) = self.ahead_take()? else {
+            return None;
+        };
         let st = &w.st;
         // The `NEW` checks the path before it as well: one of one point fails there.
         let one_point = matches!(
@@ -671,7 +734,6 @@ impl Reader<'_> {
             && st.open
             && st.wires.len() == 1
             && !one_point
-            && st.path_status == p.status
             && st.once.is_none()
             && st.shape.is_none()
             && st.mask.is_none()
@@ -688,16 +750,22 @@ impl Reader<'_> {
             ..
         } = p;
         let st = &mut w.st;
+        let status = st.path_status;
         self.push_wires(&mut w.wires, st.wires.drain(..), &mut w.spill);
         if let Some(b) = pw.wires.into_builder() {
             let names = r.wire_names.list();
-            if let Err(e) = w.wires.append(&b, names, &mut self.wire_names) {
+            if let Err(e) = w.wires.append(&b, names, &mut self.wire_names, status) {
                 w.spill.get_or_insert(e);
             }
         }
         let st = &mut w.st;
         st.wires = pw.st.wires;
-        st.path_status = pw.st.path_status;
+        for wire in &mut st.wires {
+            crate::wires::set_status(wire, status);
+        }
+        if pw.st.path_status != crate::wires::UNSET {
+            st.path_status = pw.st.path_status;
+        }
         st.once = pw.st.once;
         st.shape = pw.st.shape;
         st.mask = pw.st.mask;
@@ -707,6 +775,46 @@ impl Reader<'_> {
         }
         w.failed |= pw.failed;
         w.skip = pw.skip;
+        self.absorb_part(r, resume);
+        self.ahead_names();
+        #[cfg(test)]
+        super::parallel::WIRING_TAKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Some(end)
+    }
+
+    /// Takes in the connections from the start of the next part on that another thread read,
+    /// when that part starts after the connection that ends at `at`. Gives the token that
+    /// ended them.
+    fn take_head(
+        &mut self,
+        at: usize,
+        pins: &mut Vec<Spanned<String>>,
+        failed: &mut bool,
+    ) -> Option<End> {
+        // After an error the connections are not read.
+        if *failed || self.ahead.is_none() {
+            return None;
+        }
+        let s = self.ahead_start(at, true)?;
+        if !aligned(self.src, at, s) {
+            return None;
+        }
+        let PartRead::Head(p) = self.ahead_take()? else {
+            return None;
+        };
+        if !self.tally.fits(&[&p.reader.tally]) {
+            return None;
+        }
+        pins.extend(p.pins);
+        *failed = p.failed;
+        self.absorb_part(p.reader, p.resume);
+        #[cfg(test)]
+        super::parallel::HEADS_TAKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Some(p.end)
+    }
+
+    /// Takes in what the reader of a part read besides the model, and goes on at `resume`.
+    fn absorb_part(&mut self, r: Reader<'_>, resume: usize) {
         self.diags.extend(r.diags);
         let _ = self.tally.absorb(r.tally);
         self.folds.absorb(r.folds);
@@ -714,10 +822,6 @@ impl Reader<'_> {
         self.names.extend(r.names);
         self.sc.seek(resume);
         self.give_back(resume);
-        self.ahead_names();
-        #[cfg(test)]
-        super::parallel::WIRING_TAKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Some(end)
     }
 
     /// Adds `ws` to `wires`; the first failure to write them out goes to `spill`.
@@ -767,7 +871,8 @@ impl Reader<'_> {
         dash: Tok,
         toks: &mut Vec<Tok>,
     ) -> Result<(Option<Spanned<NameBit>>, Vec<Spanned<String>>, bool, End), Halt> {
-        let mut end = self.piece(dash, toks, Piece::Head)?;
+        let align = self.ahead_start(dash.end, true);
+        let mut end = self.piece(dash, toks, Piece::Head, align)?;
         let mut c = Cur::new(self.src, toks, piece_span(toks, dash));
         let name = match c.word("a net name") {
             Ok(t) => self.name_bit_of(t.span(), c.text(t)),
@@ -796,7 +901,17 @@ impl Reader<'_> {
             // The connections before are read.
             self.give_back(last.end);
             toks.clear();
-            end = self.piece(dash, toks, Piece::Head)?;
+            if let Some(e) = self.take_head(last.end, &mut supply_pins, &mut failed) {
+                end = e;
+                c = Cur::new(self.src, toks, piece_span(toks, dash));
+                continue;
+            }
+            let align = if failed {
+                None
+            } else {
+                self.ahead_start(last.end, true)
+            };
+            end = self.piece(dash, toks, Piece::Head, align)?;
             c = Cur::new(self.src, toks, piece_span(toks, dash));
         }
         Ok((name, supply_pins, failed, end))
@@ -842,8 +957,22 @@ impl Reader<'_> {
     /// `None`.
     fn special_conn(&mut self, c: &mut Cur<'_>) -> Result<Option<Spanned<String>>, Bad> {
         let open = c.expect("(")?;
+        // A `)` ends the connection: what follows is not read for it, so the connections are
+        // read the same however the head is read in pieces.
+        let short_conn = |t: Tok| {
+            bad(
+                "a connection needs a component name and a pin name",
+                Span::from_range(open.start, t.end),
+            )
+        };
         let first = c.word("a component name")?;
+        if c.is(first, ")") {
+            return Err(short_conn(first));
+        }
         let second = c.word("a pin name")?;
+        if c.is(second, ")") {
+            return Err(short_conn(second));
+        }
         let close = match c.next() {
             Some(t) if c.is(t, ")") => t,
             Some(t) => {

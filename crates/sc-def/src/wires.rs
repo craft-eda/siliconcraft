@@ -122,7 +122,13 @@ pub struct WiresBuilder {
     count: u64,
     /// The start of the last span.
     cursor: u64,
+    /// Where the paths of status [`UNSET`] start, when they are noted.
+    unset: Option<Vec<usize>>,
 }
+
+/// The status of the paths whose status a part of special wiring does not know: special
+/// wiring has no `NOSHIELD`. [`SpillingWires::append`] gives them theirs.
+pub(crate) const UNSET: WireStatus = WireStatus::NoShield;
 
 const PATH: u8 = 0;
 const RECT: u8 = 1;
@@ -274,6 +280,11 @@ impl WiresBuilder {
     /// Adds `w` after the wires before.
     pub fn push(&mut self, w: &Wire, names: &mut WireNames) {
         self.count += 1;
+        if let Some(unset) = &mut self.unset
+            && matches!(w, Wire::Path { status: UNSET, .. })
+        {
+            unset.push(self.body.len());
+        }
         let mut last = Pt::default();
         match w {
             Wire::Path {
@@ -408,6 +419,15 @@ impl WiresBuilder {
     }
 }
 
+/// Gives a path of status [`UNSET`] the status `status`.
+pub(crate) fn set_status(w: &mut Wire, status: WireStatus) {
+    if let Wire::Path { status: s, .. } = w
+        && *s == UNSET
+    {
+        *s = status;
+    }
+}
+
 /// Collects the wires of one net as [`WiresBuilder`] does, and writes them to a file in a
 /// scratch folder once they are many: the wiring of one supply net can be most of a file.
 #[derive(Debug)]
@@ -429,6 +449,13 @@ impl SpillingWires {
         }
     }
 
+    /// No wires, in memory, noting where the paths of status [`UNSET`] are.
+    pub(crate) fn noting_unset() -> Self {
+        let mut w = Self::new(None);
+        w.b.unset = Some(Vec::new());
+        w
+    }
+
     /// True before the first wire.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -445,7 +472,8 @@ impl SpillingWires {
     }
 
     /// Adds the wires of `part`, which numbered their names in `old` and had no wires before
-    /// them, after the wires before: the result is that of pushing each of them here.
+    /// them, after the wires before, its paths of status [`UNSET`] with `status`: the result
+    /// is that of pushing each of them here.
     ///
     /// # Errors
     /// Fails when the wires cannot be written to the file, or `part` holds bytes that are not
@@ -455,8 +483,10 @@ impl SpillingWires {
         part: &WiresBuilder,
         old: &[Name],
         names: &mut WireNames,
+        status: WireStatus,
     ) -> io::Result<()> {
         let broken = || io::Error::new(io::ErrorKind::InvalidData, "bytes that are not wires");
+        let unset = part.unset.as_deref().unwrap_or_default();
         let mut d = Decoder::new(&part.body, old);
         // The names of `part` keep their numbers when those here come first in them: the
         // names new here are then numbered in the order `part` met them, as pushes would.
@@ -467,18 +497,25 @@ impl SpillingWires {
             // The span of the first wire is from the start of the text, not from the last
             // span here: it is encoded again. The spans after are from that one on both sides.
             if part.count > 0 {
-                let w = d.wire().ok_or_else(broken)?;
+                let mut w = d.wire().ok_or_else(broken)?;
+                set_status(&mut w, status);
                 self.push(&w, names)?;
-                self.b
-                    .body
-                    .extend_from_slice(part.body.get(d.at..).unwrap_or_default());
+                let at = self.b.body.len();
+                let rest = part.body.get(d.at..).unwrap_or_default();
+                self.b.body.extend_from_slice(rest);
+                for &u in unset.iter().filter(|&&u| u >= d.at) {
+                    if let Some(tag) = self.b.body.get_mut(at + u - d.at) {
+                        *tag = *tag & !(3 << 2) | status_code(status) << 2;
+                    }
+                }
                 self.b.count += part.count - 1;
                 self.b.cursor = part.cursor;
             }
             return self.spill_full();
         }
         for _ in 0..part.count {
-            let w = d.wire().ok_or_else(broken)?;
+            let mut w = d.wire().ok_or_else(broken)?;
+            set_status(&mut w, status);
             self.push(&w, names)?;
         }
         Ok(())
