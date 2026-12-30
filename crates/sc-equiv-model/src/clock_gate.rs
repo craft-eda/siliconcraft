@@ -7,7 +7,7 @@
 //! are no clocks. Logic with an operand that is known hands a clock on too, when what is left of it is wiring or
 //! an inverter: a conditional or a `case` whose selector is known, an `and` with a 1, an `or` with a 0, an
 //! exclusive or with either. Known are the constants of the design and the inputs that the run holds, and what
-//! follows from them through logic ([`Known`]). Two gates are recognised:
+//! follows from them through logic (`Known`). Two gates are recognised:
 //!
 //! - the standard latch form: a latch transparent while the clock net is low, whose data is the enable
 //!   and whose output is read only by `and` nodes with that same clock (`&`, or `&&` of two single bits);
@@ -19,7 +19,7 @@
 //!
 //! A clock net clocks a register, enters a gate, passes through an instance port, and drives a clock pin of a
 //! library cell or an output port. Where anything else reads one, it reads its level, which a free value of the port
-//! gives in each step ([`levels`]).
+//! gives in each step (`levels`).
 //!
 //! # Inverters
 //!
@@ -37,7 +37,7 @@
 //! the enables on the way from the root. `Net::gate` is the edge of the root at which they are read.
 //! The gated clock goes back with its clock when the enable was 1 at that edge. A step has the
 //! enable of now, and between the two edges an input or another register can change it. So what waits for the
-//! other edge, a register or a further gate, reads the enable that the latch holds ([`levels`]).
+//! other edge, a register or a further gate, reads the enable that the latch holds (`levels`).
 //!
 //! A clock pin of a cell and an output port show the whole wave of the net, both edges of it. Two waves of
 //! one root, one phase and one gate edge are equal when the enables are equal at each edge that opens the

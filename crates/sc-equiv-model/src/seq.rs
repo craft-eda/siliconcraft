@@ -51,7 +51,7 @@
 //! holds the enable of that step, so the gate enable is that signal. Every other latch is
 //! refused (`EQV0314`), so a loop through a transparent latch never reaches the encoder.
 //! What is on the closing edge of a gated clock reads the enable that the latch holds: that is a register of the flat
-//! design, made by [`crate::clock_gate::levels`].
+//! design, made by `crate::clock_gate::levels`.
 //!
 //! # Cost
 //!
