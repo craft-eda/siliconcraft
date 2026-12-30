@@ -22,10 +22,13 @@
 //! is too small for a load runs above it. So a pin is priced at `p + g*h` with
 //! `h = C / C_in` held between 1 and `h_t` while the largest cell of the sizing family of the
 //! cell ([`sc_buffer::Sizes`], the family of the timer's gain mode) reaches `h_t` at `C`. Above
-//! that the largest cell drives the load itself, which adds its effort above `h_t`, or, with the
-//! fanout term, it is the root of the ideal buffer tree at `h_t`, whichever is earlier; the fanout
-//! term itself is then 0, because the pin delay carries it. The lower bound of 1 says that a
-//! stage on a late path drives at least its own input capacitance: its sinks are sized with it.
+//! that the price is the one of the timer that judges the cover. Without the fanout term (a
+//! placed design, whose nets have their buffers) the largest cell drives the load itself, which
+//! adds its effort above `h_t`. With the fanout term the judge is the timer's gain mode, which
+//! has no driver above the reach of its family: the largest cell is the root of the ideal buffer
+//! tree at `h_t`, and the stages of the tree are added; the fanout term itself is then 0,
+//! because the pin delay carries it. The lower bound of 1 says that a stage on a late path
+//! drives at least its own input capacitance: its sinks are sized with it.
 
 use std::collections::BTreeMap;
 
@@ -232,16 +235,19 @@ impl LoadLines {
             let h = (load_ff / own.cin_ff).max(1.0).min(gain);
             return fs_of_ps(own.p_ps + own.g_ps * h);
         }
-        // The family cannot reach the target gain: its largest cell drives the load itself,
-        // which costs its effort above the target gain, or the root of an ideal tree at the
+        // The family cannot reach the target gain. With the fanout term the judge is the
+        // timer's gain mode, which puts the root of an ideal tree at the target gain there and
+        // never a driver alone: a price below the tree is a price the judge does not confirm.
+        // Without it the largest cell drives the load itself, which costs its effort above the
         // target gain. The price never falls as the load rises.
-        let alone = fs_of_ps(at_target + big.g_ps * (load_ff / unit - gain))?;
-        let Some(stage) = tree else {
-            return Some(alone);
-        };
-        let n = ideal_tree_stages(load_ff / unit, gain);
-        let rooted = add(fs_of_ps(at_target)?, stage.saturating_mul(i64::from(n)));
-        Some(alone.min(rooted))
+        if let Some(stage) = tree {
+            let n = ideal_tree_stages(load_ff / unit, gain);
+            return Some(add(
+                fs_of_ps(at_target)?,
+                stage.saturating_mul(i64::from(n)),
+            ));
+        }
+        fs_of_ps(at_target + big.g_ps * (load_ff / unit - gain))
     }
 }
 
@@ -371,8 +377,8 @@ impl MatchDelay for CellLine {
     }
 
     fn pin_delay(&self, cell: LibCellId, pin: u16, load_ff: f64) -> Option<Fs> {
-        // A caller with no load (0) asks for the line at the target gain.
-        if load_ff > 0.0
+        // A load of 0 is a load: an output with no sink is held at gain 1.
+        if load_ff >= 0.0
             && load_ff.is_finite()
             && let Some((own, big)) = self.lines(cell, |l, c| {
                 l.pins.get(&c)?.get(usize::from(pin)).copied().flatten()
@@ -388,7 +394,7 @@ impl MatchDelay for CellLine {
 
     fn arc_delay(&self, cell: LibCellId, from: u16, to: u16, load_ff: f64) -> Option<Fs> {
         // Only a cell with several outputs has arcs.
-        if load_ff > 0.0
+        if load_ff >= 0.0
             && load_ff.is_finite()
             && let Some((own, big)) = self.lines(cell, |l, c| l.arcs.get(&(c, from, to)).copied())
         {

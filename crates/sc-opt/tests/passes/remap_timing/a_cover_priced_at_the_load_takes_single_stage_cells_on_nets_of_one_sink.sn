@@ -51,28 +51,33 @@ endmodule
 # CHECK-NEXT:   wire n2;
 # CHECK-NEXT:   wire n3;
 # CHECK-NEXT:   wire n4;
-# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g5 (
+# CHECK-NEXT:   wire n5;
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g6 (
 # CHECK-NEXT:     .A(n2),
 # CHECK-NEXT:     .Y(n1)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__nand2_1 g6 (
+# CHECK-NEXT:   sky130_fd_sc_hd__nand2_1 g7 (
 # CHECK-NEXT:     .A(a),
 # CHECK-NEXT:     .B(b),
 # CHECK-NEXT:     .Y(n2)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g7 (
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g8 (
 # CHECK-NEXT:     .A(n4),
 # CHECK-NEXT:     .Y(n3)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__nand2_1 g8 (
+# CHECK-NEXT:   sky130_fd_sc_hd__nand2_1 g9 (
 # CHECK-NEXT:     .A(c),
 # CHECK-NEXT:     .B(d),
 # CHECK-NEXT:     .Y(n4)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__and2_1 g9 (
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g10 (
+# CHECK-NEXT:     .A(n5),
+# CHECK-NEXT:     .Y(y)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__nand2_1 g11 (
 # CHECK-NEXT:     .A(n1),
 # CHECK-NEXT:     .B(n3),
-# CHECK-NEXT:     .X(y)
+# CHECK-NEXT:     .Y(n5)
 # CHECK-NEXT:   );
 # CHECK-NEXT: endmodule
 # CHECK-NEXT: // diag TIM0304: 1 arcs of kind MinPulseWidth are not timed
@@ -82,6 +87,6 @@ endmodule
 # CHECK-NEXT: // diag TIM0209: 5 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk, a, b, c, d)
 # CHECK-NEXT: // diag TIM0210: 1 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y)
 # CHECK-NEXT: // diag SYN0465: no measured timer error for the model `m1`: the epsilon of `map.critical = wns_range` is 10.639591227838867 ps, the registered `map.critical_range` of 0.03 times the delay of the worst path
-# CHECK-NEXT: // diag OPT0233: round 1 of the remap took an arrival-driven form in 1 regions and was run without the forms too: worst slack -137.668 ps and area 21.270 um2 with the forms, worst slack -200.237 ps and area 21.270 um2 without them; the round with the forms stays
-# CHECK-NEXT: // diag OPT0241: round 2 of the remap made no edit: every one of 1 regions has the cells its cover gives and no cell needs another size; the worst slack is -137.668 ps and the next round reads 2 times the critical band
+# CHECK-NEXT: // diag OPT0233: round 1 of the remap took an arrival-driven form in 1 regions and was run without the forms too: worst slack -71.623 ps and area 22.522 um2 with the forms, worst slack -134.203 ps and area 22.522 um2 without them; the round with the forms stays
+# CHECK-NEXT: // diag OPT0241: round 2 of the remap made no edit: every one of 1 regions has the cells its cover gives and no cell needs another size; the worst slack is -71.623 ps and the next round reads 2 times the critical band
 # CHECK-NEXT: // diag OPT0085: round 3 of the remap made no edit: every one of 1 regions has the cells its cover gives and no cell needs another size; the rounds end

@@ -1288,8 +1288,9 @@ fn a_cell_is_priced_at_the_gain_of_its_load_between_one_and_the_target() {
     assert_eq!(load.pin_delay(nand, 0, 2.0), Some(ps(20)));
     assert_eq!(load.pin_delay(nand, 0, 0.5), Some(ps(15)));
     assert_eq!(load.pin_delay(nand, 0, 4.0), Some(ps(30)));
-    // A caller with no load asks for the line at the target gain.
-    assert_eq!(load.pin_delay(nand, 0, 0.0), Some(ps(30)));
+    // No load is a load too: an output with no sink is held at gain 1, not priced at the
+    // target gain.
+    assert_eq!(load.pin_delay(nand, 0, 0.0), Some(ps(15)));
     // The model as built does not read the load.
     let target = line_at(&libs, CellGain::Target, false);
     for c in [0.5, 2.0, 4.0, 64.0] {
@@ -1324,19 +1325,36 @@ fn a_load_above_the_largest_cell_of_the_family_is_priced_on_the_line_of_that_cel
 }
 
 #[test]
-fn with_the_fanout_term_the_earlier_of_the_largest_cell_alone_and_the_tree_is_taken() {
+fn with_the_fanout_term_a_load_above_the_reach_is_the_tree_of_the_gain_timer() {
     let libs = lib_sizes();
     let nand = cell_named(&libs, "NAND2");
     let tree = line_at(&libs, CellGain::Load, true);
     assert_eq!(tree.stage(), ps(25));
-    // Gain 8 of the largest cell: alone 50 ps, the root at gain 4 plus one stage 55 ps.
-    assert_eq!(tree.pin_delay(nand, 0, 32.0), Some(ps(50)));
-    // Gain 16: alone 90 ps, the root plus one stage 55 ps.
+    // The timer's gain mode has a tree above the target times the unit of the family (16 fF)
+    // and never the largest cell alone: the root at gain 4 (30 ps) plus the stages of
+    // `ideal_tree_stages`. Gain 8 of the largest cell: one stage, 55 ps; the cell alone would
+    // be 50 ps, a price the timer that judges the cover does not confirm.
+    assert_eq!(tree.pin_delay(nand, 0, 32.0), Some(ps(55)));
+    // Just above the reach the step is one whole stage, as in the timer.
+    assert_eq!(tree.pin_delay(nand, 0, 16.0), Some(ps(30)));
+    assert_eq!(tree.pin_delay(nand, 0, 17.0), Some(ps(55)));
+    // Gain 16: still one stage. Gain 32: two.
     assert_eq!(tree.pin_delay(nand, 0, 64.0), Some(ps(55)));
+    assert_eq!(tree.pin_delay(nand, 0, 128.0), Some(ps(80)));
+    // A cell that is its own family (AND2, 1 fF) above its reach has the price of the model
+    // as built: its line at the target gain and the stages counted from the cell itself.
+    let and2 = cell_named(&libs, "AND2");
+    let target = line_at(&libs, CellGain::Target, true);
+    for c in [5.0, 8.0, 16.0, 17.0, 64.0] {
+        assert_eq!(
+            tree.pin_delay(and2, 0, c),
+            Some(target.pin_delay(and2, 0, c).unwrap() + target.fanout_delay(c, and2)),
+            "{c}"
+        );
+    }
     // The pin delay carries the tree, so the fanout term adds nothing.
     assert_eq!(tree.fanout_delay(64.0, nand), 0);
     // The model as built counts the stages from the cell itself: gain 64, two stages.
-    let target = line_at(&libs, CellGain::Target, true);
     assert_eq!(target.fanout_delay(64.0, nand), ps(50));
 }
 
