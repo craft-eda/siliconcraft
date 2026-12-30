@@ -19,7 +19,8 @@
 //! [`Choice::find_nets`]). A claim holds for each of the free values, so the value of gold can read them:
 //! they are inputs like those of the design. A place with such a signal has no other form. The bits of a
 //! place are a word, and so are the free values of an array read, so of several signals that agree the
-//! one of the word that fits the other bits comes first ([`Choice::in_words`]).
+//! one of the word that fits the other bits comes first ([`Choice::in_words`]). A signal can read what no
+//! value may, such as the output of a memory. The value then has 0 in place of that ([`Nets::cut`]).
 //!
 //! The result of an arithmetic op with an undefined operand ([`Kind::Arith`]) has an input that flips the
 //! bit. It keeps what the circuit gives (the input is 0) as long as no signal of the implementation makes
@@ -149,6 +150,11 @@ struct Nets {
     of: Vec<Vec<Lit>>,
     /// For each place whether one of its bits has a signal.
     has: Vec<bool>,
+    /// The signals in `of` that read what a value may not read ([`not_read`]), by variable, with their
+    /// values in the patterns when all of that is 0. This function is the value then. What it has to be right
+    /// for is the undefined bit alone, and there an implementation mostly has a free value and no output of a
+    /// memory.
+    cut: BTreeMap<u32, Row>,
 }
 
 impl Nets {
@@ -210,6 +216,13 @@ impl Forms {
         self.nets.get(bit, n).unwrap_or(Lit::FALSE)
     }
 
+    /// The signal of [`Nets::cut`] that stands for variable `v`, an undefined bit.
+    fn cut(&self, step: &Step, v: u32) -> Option<u32> {
+        let (p, ..) = self.place(step, v)?;
+        let net = self.net(self.at[v as usize]).var();
+        (self.form[p] == Some(Form::Net) && self.nets.cut.contains_key(&net)).then_some(net)
+    }
+
     /// The place and the bit of variable `v` when it is an undefined bit.
     fn place<'a>(&self, step: &'a Step, v: u32) -> Option<(usize, &'a Place, u32)> {
         let k = self.at[v as usize];
@@ -221,7 +234,7 @@ impl Forms {
         Some((p, &step.fills.places[p], b.bit))
     }
 
-    /// The literals that variable `v` reads when it is an undefined bit.
+    /// The literals that variable `v` reads when it is an undefined bit, but for a signal of [`Nets::cut`].
     fn reads(&self, step: &Step, v: u32, f: &mut dyn FnMut(Lit)) {
         let Some((p, place, bit)) = self.place(step, v) else {
             return;
@@ -232,7 +245,10 @@ impl Forms {
             Some(Form::Net) => {
                 let k = self.at[v as usize];
                 let has = self.nets.get(k, self.pick[k as usize]).is_some();
-                f(self.net(k));
+                let net = self.net(k);
+                if !self.nets.cut.contains_key(&net.var()) {
+                    f(net);
+                }
                 if place.kind == Kind::Arith && has {
                     rows(f);
                 }
@@ -258,13 +274,24 @@ impl Forms {
         }
     }
 
-    /// The value of variable `v` when it is an undefined bit.
-    fn value<L: Logic>(&self, step: &Step, v: u32, logic: &mut L, vals: &[L::V]) -> Option<L::V> {
+    /// The value of variable `v` when it is an undefined bit. `cut` has those of [`Nets::cut`].
+    fn value<L: Logic>(
+        &self,
+        step: &Step,
+        v: u32,
+        logic: &mut L,
+        (vals, cut): (&[L::V], &dyn Fn(u32) -> Option<L::V>),
+    ) -> Option<L::V> {
         let (p, place, bit) = self.place(step, v)?;
         Some(match self.form[p]? {
             Form::Net => {
                 let k = self.at[v as usize];
-                let net = get(logic, vals, self.net(k));
+                let net = self.net(k);
+                let net = match cut(net.var()) {
+                    Some(x) if net.is_negated() => logic.not(&x),
+                    Some(x) => x,
+                    None => get(logic, vals, net),
+                };
                 let has = self.nets.get(k, self.pick[k as usize]).is_some();
                 if place.kind != Kind::Arith || !has {
                     return Some(net);
@@ -302,17 +329,20 @@ fn reached(step: &Step, forms: &Forms, roots: impl Iterator<Item = Lit>) -> Vec<
     seen
 }
 
-/// The values of the variables marked in `live`; an undefined bit has the one of its form.
-fn run<L: Logic>(
+/// The values of the variables marked in `live` in word `k` of the patterns; an undefined bit has the one of
+/// its form.
+fn run(
     step: &Step,
     forms: &Forms,
     live: &[bool],
-    g: &mut L,
-    leaf: &mut dyn FnMut(&mut L, u32) -> L::V,
-) -> Vec<L::V> {
+    k: usize,
+    leaf: &mut dyn FnMut(u32) -> u64,
+) -> Vec<u64> {
     let order = forms.order(live);
-    view::run_in(step, live.len(), order, g, &mut |g, v, vals| {
-        forms.value(step, v, g, vals).unwrap_or_else(|| leaf(g, v))
+    let cut = |v: u32| forms.nets.cut.get(&v).map(|r| r[k]);
+    view::run_in(step, live.len(), order, &mut Word, &mut |g, v, vals| {
+        let value = forms.value(step, v, g, (vals, &cut));
+        value.unwrap_or_else(|| leaf(v))
     })
 }
 
@@ -509,32 +539,54 @@ fn not_read(step: &Step) -> impl Iterator<Item = u32> + '_ {
 const CHUNK: usize = 1 << 14;
 
 impl Choice<'_> {
+    /// Word `k` of the patterns of variable `v`, which is no gate. An input for which `fixed` gives a value
+    /// has it.
+    fn pattern(&self, v: u32, k: usize, fixed: &dyn Fn(u32) -> Option<bool>) -> u64 {
+        let l = (self.entry)(v).unwrap_or(Lit::new(v, false));
+        let x = if l.is_const() {
+            0
+        } else if let Some(one) = fixed(l.var()) {
+            0u64.wrapping_sub(u64::from(one))
+        } else {
+            let s = |j: u64| mix(self.seed ^ mix(u64::from(l.var()) << 8 ^ (k as u64 + j)));
+            // One word of eight has few ones and one few zeros.
+            match k % 8 {
+                6 => s(0) & s(64) & s(128),
+                7 => s(0) | s(64) | s(128),
+                _ => s(0),
+            }
+        };
+        if l.is_negated() { !x } else { x }
+    }
+
     /// The values with the undefined bits by their forms. An input for which `fixed` gives a value has it.
     fn simulate(
         &self,
         forms: &Forms,
         fixed: &(dyn Fn(u32) -> Option<bool> + Sync),
     ) -> Result<Sim, Diagnostic> {
-        let words: Vec<u64> = (0..WORDS as u64).collect();
+        let words: Vec<usize> = (0..WORDS).collect();
         Ok(Sim(try_map(&words, |_, k| {
-            Ok(run(self.step, forms, &self.live, &mut Word, &mut |_, v| {
-                let l = (self.entry)(v).unwrap_or(Lit::new(v, false));
-                let x = if l.is_const() {
-                    0
-                } else if let Some(one) = fixed(l.var()) {
-                    0u64.wrapping_sub(u64::from(one))
-                } else {
-                    let s = |j: u64| mix(self.seed ^ mix(u64::from(l.var()) << 8 ^ (k + j)));
-                    // One word of eight has few ones and one few zeros.
-                    match k % 8 {
-                        6 => s(0) & s(64) & s(128),
-                        7 => s(0) | s(64) | s(128),
-                        _ => s(0),
-                    }
-                };
-                if l.is_negated() { !x } else { x }
-            }))
+            let mut leaf = |v| self.pattern(v, *k, fixed);
+            Ok(run(self.step, forms, &self.live, *k, &mut leaf))
         })?))
+    }
+
+    /// [`Nets::cut`] for the signals `list`: `barred` says what a value may not read.
+    fn cut(&self, list: &[u32], barred: &[bool]) -> Result<BTreeMap<u32, Row>, Diagnostic> {
+        if list.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let live = view::reached(self.step, list.iter().map(|v| Lit::new(*v, false)));
+        let words: Vec<usize> = (0..WORDS).collect();
+        let words = try_map(&words, |_, k| {
+            let fixed = |v: u32| barred[v as usize].then_some(false);
+            let mut leaf = |_: &mut Word, v| self.pattern(v, *k, &fixed);
+            let vals = view::run(self.step, &live, &mut Word, &mut leaf);
+            Ok(list.iter().map(|v| vals[*v as usize]).collect::<Vec<u64>>())
+        })?;
+        let row = |i: usize| std::array::from_fn(|w| words[w][i]);
+        Ok(list.iter().zip(0..).map(|(v, i)| (*v, row(i))).collect())
     }
 
     /// The signals of the netlist that can stand for the undefined bits: those that read one of its own
@@ -556,17 +608,18 @@ impl Choice<'_> {
             first: net,
             of: vec![Vec::new(); step.fills.bits.len()],
             has: vec![false; bits.len()],
+            cut: BTreeMap::new(),
         };
         if !own.contains(&true) {
             return Ok(out);
         }
-        // What a value may not read.
-        let mut barred = vec![false; own.len()];
-        not_read(step).for_each(|v| barred[v as usize] = true);
+        // What a value may not read, and the signals that read some of it.
+        let mut banned = vec![false; own.len()];
+        not_read(step).for_each(|v| banned[v as usize] = true);
         let reads =
             |of: &[bool]| view::run(step, &out.first, &mut view::Any, &mut |_, v| of[v as usize]);
-        let (barred, free) = (reads(&barred), reads(&own));
-        let may = (1..free.len()).filter(|v| free[*v] && !barred[*v]);
+        let (barred, free) = (reads(&banned), reads(&own));
+        let may = (1..free.len()).filter(|v| free[*v]);
         let may: Vec<u32> = may.map(number).collect();
         let all = |one: bool, arith: bool| {
             let fixed = |v: u32| own[v as usize].then_some(one);
@@ -614,7 +667,7 @@ impl Choice<'_> {
         let mut named: BTreeMap<u32, Lit> = BTreeMap::new();
         for (gold, imp) in registers.chain(compares).chain(ports) {
             let v = imp.var() as usize;
-            if !gold.is_const() && (imp.is_const() || out.first[v] && !barred[v]) {
+            if !gold.is_const() && (imp.is_const() || out.first[v]) {
                 let same = if gold.is_negated() { !imp } else { imp };
                 named.entry(gold.var()).or_insert(same);
             }
@@ -627,6 +680,10 @@ impl Choice<'_> {
                 self.climb(both, (&table, &named), out)
             };
             let mut found: Vec<Vec<Lit>> = bits.iter().map(of).collect();
+            // The value of such a bit reads what the circuit gives too, so to cut the signal alone is no help.
+            for (_, nets) in { bits.iter().zip(&mut found) }.filter(|(b, _)| is_arith(**b)) {
+                nets.retain(|l| !barred[l.var() as usize]);
+            }
             self.in_words(bits, &words, &mut found);
             Ok(found)
         })?;
@@ -639,6 +696,10 @@ impl Choice<'_> {
                 }
             }
         }
+        let cut = out.of.iter().flatten().map(|l| l.var());
+        let cut: BTreeSet<u32> = cut.filter(|v| barred[*v as usize]).collect();
+        let cut: Vec<u32> = cut.into_iter().collect();
+        out.cut = self.cut(&cut, &banned)?;
         Ok(out)
     }
 
@@ -874,7 +935,11 @@ impl Choice<'_> {
         let Some(net) = self.nets.get(bit, n) else {
             return [0; WORDS];
         };
-        let net = sim.get(net);
+        let net = match self.nets.cut.get(&net.var()) {
+            Some(r) if net.is_negated() => r.map(|x| !x),
+            Some(r) => *r,
+            None => sim.get(net),
+        };
         let own = self.arith(bit).map_or([0; WORDS], |l| sim.get(l));
         std::array::from_fn(|w| net[w] ^ own[w])
     }
@@ -1507,14 +1572,7 @@ pub(super) fn choices(
             forms.reads(step, var, &mut |l| zero[v] |= taint[l.var() as usize]);
         }
     }
-    let order = forms.order(&reads);
-    let vals = view::run_in(step, reads.len(), order, &mut graph, &mut |g, v, vals| {
-        if zero[v as usize] || taint[v as usize] {
-            return Edge::FALSE;
-        }
-        if let Some(x) = forms.value(step, v, g, vals) {
-            return x;
-        }
+    let mut leaf = |g: &mut Graph, v: u32| {
         let l = map.stands_for(v).unwrap_or(Lit::new(v, false));
         if l.is_const() {
             return Edge::FALSE.flip(l == Lit::TRUE);
@@ -1531,6 +1589,31 @@ pub(super) fn choices(
             None => own(g, l.var()),
         };
         e.flip(l.is_negated())
+    };
+    // The signals that are read with 0 for what a value may not read.
+    let cut: BTreeSet<u32> = { bits() }.filter_map(|v| forms.cut(step, v)).collect();
+    let below = if cut.is_empty() {
+        Vec::new()
+    } else {
+        view::reached(step, cut.iter().map(|v| Lit::new(*v, false)))
+    };
+    let mut banned = vec![false; below.len()];
+    { not_read(step).filter(|_| !cut.is_empty()) }.for_each(|v| banned[v as usize] = true);
+    let vals = view::run(step, &below, &mut graph, &mut |g, v| {
+        if banned[v as usize] {
+            return Edge::FALSE;
+        }
+        leaf(g, v)
+    });
+    let cut: BTreeMap<u32, Edge> = cut.iter().map(|v| (*v, vals[*v as usize])).collect();
+    drop((vals, below, banned));
+    let order = forms.order(&reads);
+    let vals = view::run_in(step, reads.len(), order, &mut graph, &mut |g, v, vals| {
+        if zero[v as usize] || taint[v as usize] {
+            return Edge::FALSE;
+        }
+        let value = forms.value(step, v, g, (vals, &|v| cut.get(&v).copied()));
+        value.unwrap_or_else(|| leaf(g, v))
     });
     let roots: Vec<(u32, Edge)> = bits().map(|v| (v, vals[v as usize])).collect();
     drop(vals);
@@ -1615,8 +1698,8 @@ mod tests {
 
     use sc_equiv_model::blast::fill::Bit;
     use sc_equiv_model::ir::{
-        Bit4, Bits4, Conn, DeclName, Dir, Edge as ClockEdge, Inst, InstTarget, Level, Model,
-        Module, ModuleId, Node as Op1, Op, Port, Reg, RegName, SelectForm, Sig, SigId,
+        Bit4, Bits4, CellTarget, Conn, DeclName, Dir, Edge as ClockEdge, Inst, InstTarget, Level,
+        Model, Module, ModuleId, Node as Op1, Op, Port, Reg, RegName, SelectForm, Sig, SigId,
         gold_inst_name,
     };
     use sc_equiv_model::miter::MiterSpec;
@@ -2132,6 +2215,48 @@ mod tests {
             let taken = arith.filter(|(_, k)| is_signal(*k)).count();
             assert!(taken >= 4, "{taken} {seed}");
         }
+        equal_everywhere(&step, &RegisterMap::empty(&step));
+    }
+
+    /// A read of a memory that is not modelled, with an index that can be past its end. No value may
+    /// read the output of the memory, and the implementation has a free value past the end. The rows are read
+    /// through two selects, so the free value is far from the bit of gold.
+    #[test]
+    fn an_undefined_bit_beside_the_output_of_a_cell_takes_the_free_value() {
+        let side = |gold: bool| {
+            design(|b, i, d| {
+                let row = |b: &mut B, k: usize| {
+                    let q = b.sig(4);
+                    let conn = |port: &str, dir, sig| Conn {
+                        port: port.to_owned(),
+                        dir,
+                        sig,
+                    };
+                    b.0.insts.push(Inst {
+                        name: gold_inst_name(&format!("mem{k}")).unwrap(),
+                        target: InstTarget::Cell(CellTarget::new("ram")),
+                        conns: vec![conn("a", Dir::In, d[k]), conn("q", Dir::Out, q)],
+                    });
+                    q
+                };
+                let rows: Vec<SigId> = (0..4).map(|k| row(b, k)).collect();
+                let mut last = || {
+                    if gold {
+                        x(b, 4)
+                    } else {
+                        b.node(Op::Free, &[], 4)
+                    }
+                };
+                let ends = [last(), last()];
+                let order = if gold { [0, 1, 2, 3] } else { [2, 0, 3, 1] };
+                let p = read(b, i, &rows, &order, ends[0]);
+                let q = read(b, i, &rows, &[3, 2, 1, 0], ends[1]);
+                let sum = b.node(Op::Add, &[p, d[4]], 4);
+                b.node(Op::Mul, &[sum, q], 4)
+            })
+        };
+        let step = step_of(&side(true), &side(false));
+        assert_eq!(step.boxes.len(), 4);
         equal_everywhere(&step, &RegisterMap::empty(&step));
     }
 
