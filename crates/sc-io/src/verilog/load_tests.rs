@@ -813,6 +813,18 @@ fn the_row_bound_follows_the_size_of_the_text() {
 }
 
 #[test]
+fn each_repeated_connection_of_a_bus_pin_is_one_error() {
+    let conns = ".D(d), ".repeat(4);
+    let src = format!("module m (input [1:0] d, output q); BUS2 u ({conns}.Q(q)); endmodule");
+    let d = fail(&[&src], None);
+    assert_eq!(codes(&d), ["VLG0120"; 3]);
+    assert!(d.iter().all(|e| e.message == "a pin of instance `u` is connected twice"));
+    // The same pin by the name of its bus and by the name of one bit.
+    let src = "module m (input [1:0] d, output q); BUS2 u (.D(d), .\\D[1] (d[0]), .Q(q)); endmodule";
+    assert_eq!(codes(&fail(&[src], None)), ["VLG0120"]);
+}
+
+#[test]
 fn many_assign_bits_count_against_the_bound() {
     let mut db = db_with_libs();
     let nl = netlists(&["module m; wire [99:0] a; wire [99:0] b; assign a = b; assign b = a; endmodule"]);

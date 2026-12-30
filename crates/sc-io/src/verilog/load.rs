@@ -948,6 +948,8 @@ impl ModPlan<'_> {
         let mut pairs: Vec<ConnPair<'e>> = Vec::new();
         match &inst.conns {
             Conns::Named(v) => {
+                // The first pin of each bus that is connected already.
+                let mut buses: HashMap<&str, usize> = HashMap::new();
                 for ((pin, e), k) in v.iter().zip(0u32..) {
                     let ix = match (sig, master) {
                         (Some(s), _) => s.port_ix.get(m.text(*pin)).copied(),
@@ -955,9 +957,18 @@ impl ModPlan<'_> {
                         (None, Master::Module(_)) => None,
                     };
                     let Some(ix) = ix else {
+                        // A second connection is one error, with one pin of the bus, so its
+                        // bits are not listed again.
+                        if let Some(&ix) = buses.get(m.text(*pin)) {
+                            pairs.push((ix, e.as_ref(), pin.span, 0, None, k));
+                            continue;
+                        }
                         if let (None, Master::Lib(c)) = (sig, master)
                             && let Some(bus) = ctx.lib_bus(c, m.text(*pin))
                         {
+                            if let Some(&first) = bus.first() {
+                                buses.insert(m.text(*pin), first);
+                            }
                             let width = bus.len() as u64;
                             for (b, ix) in bus.into_iter().enumerate() {
                                 pairs.push((ix, e.as_ref(), pin.span, b, Some(width), k));
