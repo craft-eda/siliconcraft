@@ -183,7 +183,7 @@ mod tests {
         for rest in occurrences(emit, "d.code == diag::") {
             let code = ident_at(rest);
             match code.as_str() {
-                "Redefinition" | "RedefinitionDifferentType" => {
+                "Redefinition" | "RedefinitionDifferentType" | "RangeSelectReversed" => {
                     need(&code, "a diagnostic that the worker makes an error")?;
                 }
                 "CouldNotOpenIncludeFile" => need("leaves the bundle", "the include errors")?,
@@ -204,9 +204,9 @@ mod tests {
     /// The driver options of the diagnostics that the driver makes errors in the default
     /// compat mode and the worker leaves as warnings. The table was copied by hand from
     /// `CompatSettings.cpp` and `scripts/diagnostics.txt` of slang 12.1 (`TABLE_COMMIT`).
-    /// `Redefinition` and `RedefinitionDifferentType` are errors in the worker too and are
-    /// not listed.
-    const WNO_ERROR: [&str; 39] = [
+    /// `Redefinition`, `RedefinitionDifferentType` and `RangeSelectReversed` are errors in the
+    /// worker too and are not listed.
+    const WNO_ERROR: [&str; 38] = [
         "bad-procedural-force",
         "nonstandard-bare-assoc-pattern",
         "cannot-index-scalar",
@@ -236,7 +236,6 @@ mod tests {
         "undefined-param-override",
         "qualifiers-on-out-of-block",
         "range-oob",
-        "range-select-reversed",
         "range-width-oob",
         "ref-arg-automatic",
         "ref-arg-in-fork-join",

@@ -223,6 +223,9 @@ walk is explicit and linear.
   `RedefinitionDifferentType`), whatever severity slang gives it. The second declaration is
   sent as `<name>$redefined<k>`, with the smallest `k` that is free, so no two variables
   share a name and the exchange still reads.
+- A select written against the declared direction (`x[0:3]` on `logic [3:0] x`) is slang's
+  error `RangeSelectReversed`, whatever severity slang gives it. slang does not raise it in
+  a branch that is never evaluated.
 - A subroutine is sent when a call reaches it. A declaration that nothing calls is not sent and
   has no record. A DPI import or export is the exception: it has a construct record whether
   or not anything calls it.

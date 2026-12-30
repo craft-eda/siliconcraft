@@ -22,7 +22,7 @@ use sc_frontend::lower::{LowerOptions, lower};
 use sc_word::{VerifyOptions, print, verify};
 
 /// The recorded cases: the files of `tests/exchange`, which `cargo xtask frontend record` writes.
-const RECORDED: [&str; 224] = [
+const RECORDED: [&str; 229] = [
     "array_names_2d",
     "array_names_asc",
     "array_names_desc",
@@ -163,6 +163,11 @@ const RECORDED: [&str; 224] = [
     "pow_loop",
     "recursive_instance",
     "redefinition",
+    "reversed_select_assign",
+    "reversed_select_comb",
+    "reversed_select_dead",
+    "reversed_select_unpacked",
+    "reversed_select_vcs",
     "rom_param",
     "rom_param_big",
     "rom_param_shapes",
@@ -252,7 +257,7 @@ const RECORDED: [&str; 224] = [
 /// The recorded cases without a golden, with the first error code of their lowering, or
 /// `exchange:<name>` for a case whose exchange holds an error diagnostic, which the commands
 /// refuse before lowering; `<name>` is the slang name of the first one.
-const NO_GOLDEN: [(&str, &str); 73] = [
+const NO_GOLDEN: [(&str, &str); 77] = [
     ("clog2_runtime", "RTL0302"),
     ("const_xz", "RTL0201"),
     ("dpi", "RTL0302"),
@@ -300,6 +305,10 @@ const NO_GOLDEN: [(&str, &str); 73] = [
     ),
     ("recursive_instance", "exchange:MaxInstanceDepthExceeded"),
     ("redefinition", "exchange:Redefinition"),
+    ("reversed_select_assign", "exchange:RangeSelectReversed"),
+    ("reversed_select_comb", "exchange:RangeSelectReversed"),
+    ("reversed_select_unpacked", "exchange:RangeSelectReversed"),
+    ("reversed_select_vcs", "exchange:RangeSelectReversed"),
     ("rom_param_big", "exchange:ConstEvalExceededMaxSize"),
     ("static_init", "RTL0302"),
     ("static_output_path", "RTL0258"),

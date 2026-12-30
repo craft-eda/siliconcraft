@@ -21,6 +21,7 @@
 #include "slang/ast/symbols/CompilationUnitSymbols.h"
 #include "slang/diagnostics/DiagnosticEngine.h"
 #include "slang/diagnostics/Diagnostics.h"
+#include "slang/diagnostics/ExpressionsDiags.h"
 #include "slang/diagnostics/LookupDiags.h"
 #include "slang/diagnostics/PreprocessorDiags.h"
 #include "slang/driver/CompatSettings.h"
@@ -886,7 +887,8 @@ size_t reportAstErrors(slang::ast::Compilation& compilation, slang::SourceManage
             std::find(suppressed.begin(), suppressed.end(), d.location) != suppressed.end())
             continue;
         bool isError = sev == DiagnosticSeverity::Error || sev == DiagnosticSeverity::Fatal ||
-                       d.code == diag::Redefinition || d.code == diag::RedefinitionDifferentType;
+                       d.code == diag::Redefinition || d.code == diag::RedefinitionDifferentType ||
+                       d.code == diag::RangeSelectReversed;
         if (!isError) continue;
         errors++;
         err << "error: " << toString(d.code) << ": " << engine.formatMessage(d);

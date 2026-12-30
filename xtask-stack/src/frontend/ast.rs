@@ -374,6 +374,15 @@ pub(super) fn check_case(worker: &Worker, case: &Case, fixture: &[u8]) -> Result
     if first.exit != again.exit || first.stderr != again.stderr {
         failures.push(format!("{name}: two --ast-json runs end differently"));
     }
+    // A diagnostic that the worker makes an error in the exchange is one in this mode too.
+    let reversed = "\"severity\":\"error\",\"name\":\"RangeSelectReversed\"";
+    if String::from_utf8_lossy(fixture).contains(reversed)
+        && !first.stderr.contains("error: RangeSelectReversed: ")
+    {
+        failures.push(format!(
+            "{name}: --ast-json has no error `RangeSelectReversed`, the exchange fixture has one"
+        ));
+    }
     if let Err(why) = shape(&first.json) {
         failures.push(format!("{name}: --ast-json output: {why}"));
     }

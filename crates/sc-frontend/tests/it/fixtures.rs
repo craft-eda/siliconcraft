@@ -14,7 +14,7 @@ use sc_frontend::exchange::read;
 use sc_frontend::lookup;
 
 /// The cases, one per group of the schema.
-const CASES: [&str; 224] = [
+const CASES: [&str; 229] = [
     "array_names_2d",
     "array_names_asc",
     "array_names_desc",
@@ -155,6 +155,11 @@ const CASES: [&str; 224] = [
     "pow_loop",
     "recursive_instance",
     "redefinition",
+    "reversed_select_assign",
+    "reversed_select_comb",
+    "reversed_select_dead",
+    "reversed_select_unpacked",
+    "reversed_select_vcs",
     "rom_param",
     "rom_param_big",
     "rom_param_shapes",
@@ -242,7 +247,7 @@ const CASES: [&str; 224] = [
 ];
 
 /// The cases whose exchange holds an error diagnostic.
-const ERROR_CASES: [&str; 33] = [
+const ERROR_CASES: [&str; 37] = [
     "enum_default_pattern",
     "hier_ref_down",
     "hier_ref_up",
@@ -271,6 +276,10 @@ const ERROR_CASES: [&str; 33] = [
     "positional_cell",
     "recursive_instance",
     "redefinition",
+    "reversed_select_assign",
+    "reversed_select_comb",
+    "reversed_select_unpacked",
+    "reversed_select_vcs",
     "rom_param_big",
     "struct_init_unsupported",
     "too_many_errors",
@@ -488,6 +497,51 @@ fn redefinition_is_an_error_and_names_stay_unique() {
     assert_eq!(d, [(DiagSeverity::Error, "Redefinition")]);
     let names: Vec<&str> = ex.modules[0].vars.iter().map(|v| v.name.as_str()).collect();
     assert_eq!(names, ["a", "y", "v", "v$redefined1"]);
+}
+
+/// A select written against the declared direction is slang's `RangeSelectReversed`, which the
+/// worker sends as an error in every compat mode: by itself slang only warns and the statement
+/// with the select is missing from the exchange.
+#[test]
+fn a_reversed_select_is_an_error() {
+    use sc_frontend::exchange::model::DiagSeverity;
+    let found = |case: &str| {
+        let bytes =
+            fs::read(crate_dir().join(format!("tests/exchange/{case}.json"))).expect("fixture");
+        let ex = read(&bytes).expect("the exchange reads");
+        own_diags(&ex)
+            .into_iter()
+            .filter(|d| d.name != "CompatModeApplied")
+            .map(|d| (d.severity, d.name.clone(), d.msg.clone()))
+            .collect::<Vec<_>>()
+    };
+    let error = |msg: &str| {
+        vec![(
+            DiagSeverity::Error,
+            "RangeSelectReversed".to_owned(),
+            msg.to_owned(),
+        )]
+    };
+    let packed = error("range of selection [0:3] from 'logic[3:0]' is reversed");
+    assert_eq!(found("reversed_select_assign"), packed);
+    assert_eq!(found("reversed_select_comb"), packed);
+    assert_eq!(found("reversed_select_vcs"), packed);
+    assert_eq!(
+        found("reversed_select_unpacked"),
+        error("range of selection [2:1] from 'logic[7:0]$[4]' is reversed")
+    );
+}
+
+/// slang does not raise `RangeSelectReversed` in a branch that is never evaluated, so a design
+/// that guards such a select with a parameter has no error. slang still marks the expression
+/// invalid and the worker sends no assignment for it; this test pins the diagnostics only.
+#[test]
+fn a_reversed_select_in_a_dead_branch_is_legal() {
+    let bytes =
+        fs::read(crate_dir().join("tests/exchange/reversed_select_dead.json")).expect("fixture");
+    let ex = read(&bytes).expect("the exchange reads");
+    let found: Vec<&str> = own_diags(&ex).iter().map(|d| d.name.as_str()).collect();
+    assert_eq!(found, Vec::<&str>::new());
 }
 
 /// Placeholders stand for invalid nodes only when slang reports an error, so a consumer

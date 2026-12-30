@@ -59,6 +59,7 @@
 #include "slang/diagnostics/DiagnosticEngine.h"
 #include "slang/driver/CompatSettings.h"
 #include "slang/diagnostics/Diagnostics.h"
+#include "slang/diagnostics/ExpressionsDiags.h"
 #include "slang/diagnostics/LookupDiags.h"
 #include "slang/diagnostics/PreprocessorDiags.h"
 #include "slang/parsing/KnownSystemName.h"
@@ -4022,6 +4023,10 @@ void Emitter::collectDiags() {
         // name, so it is an error here whatever slang's severity is.
         if (d.code == diag::Redefinition || d.code == diag::RedefinitionDifferentType)
             x.sev = "error";
+        // slang makes a select against the declared direction an invalid expression and only
+        // warns, so the statement that holds it would be dropped. slang raises nothing in a
+        // branch that is never evaluated.
+        if (d.code == diag::RangeSelectReversed) x.sev = "error";
         x.name = std::string(toString(d.code));
         x.msg = engine.formatMessage(d);
         if (d.location.valid()) {

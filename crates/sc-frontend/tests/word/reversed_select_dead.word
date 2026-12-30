@@ -1,0 +1,11 @@
+sc.word 1
+module "reversed_select_dead" {
+  %0 = input "x" : i4 loc "reversed_select_dead.sv" 223..224
+  %1 = input "a" : i4 loc "reversed_select_dead.sv" 249..250
+  %2 = undef : i4 loc "reversed_select_dead.sv" 275..276
+  output "y" %2 loc "reversed_select_dead.sv" 275..276
+  %3 = undef : i4 loc "reversed_select_dead.sv" 301..302
+  output "z" %3 loc "reversed_select_dead.sv" 301..302
+  %4 = undef : i4 loc "reversed_select_dead.sv" 327..328
+  output "p" %4 loc "reversed_select_dead.sv" 327..328
+}
