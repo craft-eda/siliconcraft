@@ -135,6 +135,51 @@ fn export_script(odb: &Path, def: &Path, tag: &str) -> String {
     t
 }
 
+/// The files of our flow a run from `cts` or `routing` starts from: the placed design as a DEF
+/// (before the clock tree for `cts`, with it for `routing`) and the constraint file.
+#[derive(Debug, Clone)]
+pub(crate) struct Plant {
+    pub def: PathBuf,
+    pub sdc: PathBuf,
+}
+
+/// The names of the database and the constraint file the stage `stage` loads.
+fn planted_names(stage: &str) -> Result<(&'static str, &'static str)> {
+    match stage {
+        CTS_STAGE => Ok(("3_place.odb", "3_place.sdc")),
+        "5_1_grt" => Ok(("4_cts.odb", "4_cts.sdc")),
+        other => {
+            bail!("a run from the files of our flow starts at 4_1_cts or 5_1_grt, not {other}")
+        }
+    }
+}
+
+/// The LEF files the platform and the design read, in the order the ORFS scripts read them:
+/// technology, cells, the additional ones.
+fn lef_files(vars: &BTreeMap<String, String>) -> Result<Vec<PathBuf>> {
+    let one = |name: &str| {
+        vars.get(name)
+            .map(PathBuf::from)
+            .with_context(|| format!("`make vars` has no {name}"))
+    };
+    let mut v = vec![one("TECH_LEF")?, one("SC_LEF")?];
+    if let Some(more) = vars.get("ADDITIONAL_LEFS") {
+        v.extend(more.split_whitespace().map(PathBuf::from));
+    }
+    Ok(v)
+}
+
+/// The Tcl that reads the LEF files and the DEF `def` and writes the database `odb`.
+fn plant_script(lefs: &[PathBuf], def: &Path, odb: &Path) -> String {
+    let mut t = String::new();
+    for l in lefs {
+        let _ = writeln!(t, "read_lef {}", l.display());
+    }
+    let _ = writeln!(t, "read_def {}", def.display());
+    let _ = writeln!(t, "write_db {}", odb.display());
+    t
+}
+
 /// The tools the Makefile runs, as `config.mk` names them.
 struct Tools {
     openroad: PathBuf,
@@ -173,6 +218,9 @@ struct DesignConfig {
     /// `GPL_KEEP_OVERFLOW = 0`, the placement without repair (`--no-repair`). A run of the
     /// whole flow leaves the variable to ORFS.
     no_gpl_repair: bool,
+    /// `SKIP_CTS_REPAIR_TIMING = 1`: the stage `4_1_cts` builds the clock tree and legalises, and
+    /// leaves the setup repair out (a run that starts from our placement compares the trees).
+    skip_cts_repair: bool,
     sdc: PathBuf,
     utilisation: f64,
     floorplan: Floorplan,
@@ -285,6 +333,13 @@ impl DesignConfig {
                 "GPL_KEEP_OVERFLOW",
                 "0".to_owned(),
                 "global placement keeps no repair_design change, so 3_3_place_gp is a placement without repair",
+            ));
+        }
+        if self.skip_cts_repair {
+            e.push((
+                "SKIP_CTS_REPAIR_TIMING",
+                "1".to_owned(),
+                "4_1_cts builds the clock tree and leaves the setup repair out, as our clock tree step does",
             ));
         }
         e.extend([
@@ -842,6 +897,8 @@ pub(crate) struct OrfsRun {
     make: PathBuf,
     timeout_s: u64,
     mem_cap_gib: u64,
+    /// Every variable `make vars` resolved.
+    vars: BTreeMap<String, String>,
 }
 
 impl OrfsRun {
@@ -938,7 +995,36 @@ impl OrfsRun {
             make,
             timeout_s,
             mem_cap_gib,
+            vars,
         })
+    }
+
+    /// Makes the input database of the first stage of the run from the files of our flow, under
+    /// the names the stage loads (`3_place.odb` and `3_place.sdc` for the clock tree,
+    /// `4_cts.odb` and `4_cts.sdc` for the routing).
+    fn plant(
+        &self,
+        openroad: &Path,
+        results: &Path,
+        first: Option<&&Stage>,
+        files: &Plant,
+    ) -> Result<()> {
+        let stage = first.map_or("", |s| s.name);
+        let (odb, sdc) = planted_names(stage)?;
+        std::fs::create_dir_all(results)?;
+        let lefs = lef_files(&self.vars)?;
+        let script = plant_script(&lefs, &files.def, &results.join(odb));
+        let (m, log) = self.openroad(openroad, "plant", &script)?;
+        if m.exit_code != Some(0) || !results.join(odb).is_file() {
+            bail!(
+                "the import of {} failed ({m:?}):\n{}",
+                files.def.display(),
+                tail(&log, 40)
+            );
+        }
+        std::fs::copy(&files.sdc, results.join(sdc))
+            .with_context(|| format!("cannot copy {}", files.sdc.display()))?;
+        Ok(())
     }
 
     /// The file with the load average before a stage.
@@ -1114,6 +1200,7 @@ fn read_by(name: &str) -> Option<Phase> {
         "CORE_UTILIZATION" | "CORE_ASPECT_RATIO" | "CORE_MARGIN" | "IO_PLACER_H"
         | "IO_PLACER_V" | "ADDITIONAL_LEFS" | "PDN_TCL" => Some(Phase::Floorplan),
         "GPL_KEEP_OVERFLOW" => Some(Phase::Place),
+        "SKIP_CTS_REPAIR_TIMING" => Some(Phase::Later),
         "OPENROAD_EXE" | "YOSYS_EXE" | "PYTHON_EXE" | "NUM_CORES" | "PLATFORM" | "CORNER" => {
             Some(Phase::Run)
         }
@@ -1170,6 +1257,9 @@ pub(crate) struct FullJob {
     pub to: &'static str,
     /// Also leave the detailed placement without repair ([`DEF_NO_REPAIR`]).
     pub no_repair: bool,
+    /// The files of our flow the first stage of a run from `cts` or `routing` starts from; none:
+    /// the folder `out` holds the databases of an earlier run of ORFS.
+    pub plant: Option<Plant>,
     /// The folder of the stage cache; none: every stage runs.
     pub cache: Option<PathBuf>,
 }
@@ -1231,6 +1321,7 @@ impl FullJob {
             top: self.top.clone(),
             source: self.source.clone(),
             no_gpl_repair: self.no_repair,
+            skip_cts_repair: self.plant.is_some() && self.from == "cts",
             sdc: self.sdc.clone(),
             utilisation: self.utilisation,
             floorplan: Floorplan {
@@ -1254,6 +1345,11 @@ impl FullJob {
     /// database of the folder.
     pub(super) fn base_key(&self, stages: &[&Stage]) -> Result<String> {
         let files = match (&self.source, stages.first()) {
+            (_, Some(s)) if s.name != YOSYS_STAGE && self.plant.is_some() => self
+                .plant
+                .iter()
+                .flat_map(|p| [p.def.clone(), p.sdc.clone()])
+                .collect(),
             (_, Some(s)) if s.name != YOSYS_STAGE => {
                 vec![self.results_dir()?.join(if s.name == CTS_STAGE {
                     "3_place.odb"
@@ -1304,6 +1400,9 @@ impl FullJob {
             (self.timeout_s, self.mem_cap_gib),
         )?;
         let platform = cfg.platform;
+        if let Some(p) = &self.plant {
+            run.plant(&openroad, &self.results_dir()?, stages.first(), p)?;
+        }
         let sub = |d: &str| self.out.join(d).join(platform).join(&self.top).join(BASE);
         let mut out = FullRun {
             openroad,
@@ -1492,6 +1591,7 @@ mod tests {
             top: "ibex_top".to_owned(),
             source: Start::Netlist(PathBuf::from("/r/netlist.v")),
             no_gpl_repair: true,
+            skip_cts_repair: false,
             sdc: PathBuf::from("/r/flow.sdc"),
             utilisation: 0.3,
             floorplan: Floorplan {
@@ -1614,6 +1714,67 @@ mod tests {
 
     /// sky130hd has one Liberty file and no corner; a mutation that always writes `CORNER`
     /// fails.
+    /// The import of our DEF reads the LEF files before the DEF and writes the database the stage
+    /// loads; the stage names its input, and no other stage can be planted.
+    #[test]
+    fn the_planting_script_reads_the_lefs_then_the_def_and_writes_the_database() {
+        let lefs = [PathBuf::from("/p/tech.lef"), PathBuf::from("/p/cells.lef")];
+        let t = plant_script(
+            &lefs,
+            Path::new("/i/pre-cts.def"),
+            Path::new("/o/3_place.odb"),
+        );
+        assert_eq!(
+            t,
+            "read_lef /p/tech.lef\nread_lef /p/cells.lef\nread_def /i/pre-cts.def\nwrite_db /o/3_place.odb\n"
+        );
+        assert_eq!(
+            planted_names(CTS_STAGE).unwrap(),
+            ("3_place.odb", "3_place.sdc")
+        );
+        assert_eq!(
+            planted_names("5_1_grt").unwrap(),
+            ("4_cts.odb", "4_cts.sdc")
+        );
+        let e = planted_names("5_2_route").unwrap_err().to_string();
+        assert!(e.contains("4_1_cts or 5_1_grt, not 5_2_route"), "{e}");
+    }
+
+    /// The technology and cell LEF files come first, the additional ones follow in order; a
+    /// missing technology file is named.
+    #[test]
+    fn the_lef_files_come_from_the_resolved_variables() {
+        let vars = parse_vars(
+            "export TECH_LEF=\"/p/t.lef\"\nexport SC_LEF=\"/p/c.lef\"\nexport ADDITIONAL_LEFS=\"/m/a.lef /m/b.lef\"\n",
+        );
+        let l = lef_files(&vars).unwrap();
+        let l: Vec<_> = l.iter().map(|p| p.display().to_string()).collect();
+        assert_eq!(l, ["/p/t.lef", "/p/c.lef", "/m/a.lef", "/m/b.lef"]);
+        let e = lef_files(&parse_vars("export SC_LEF=\"/p/c.lef\"\n"))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("no TECH_LEF"), "{e}");
+    }
+
+    /// A run that starts from our placement leaves the setup repair of `4_1_cts` out; the setting
+    /// is in the key of the clock tree stage and not in those before it.
+    #[test]
+    fn a_run_from_our_placement_skips_the_cts_repair_and_keys_it() {
+        let mut c = config(Kit::SKY130);
+        assert!(!c.text().contains("SKIP_CTS_REPAIR_TIMING"));
+        let before = c.entries();
+        c.skip_cts_repair = true;
+        let t = c.text();
+        assert!(t.contains("export SKIP_CTS_REPAIR_TIMING = 1\n"), "{t}");
+        let stages: Vec<&Stage> = STAGES.iter().chain(&LATE_STAGES).collect();
+        let orfs = Path::new("/orfs");
+        let a = stage_keys(orfs, &before, "sdc", "b", &stages);
+        let b = stage_keys(orfs, &c.entries(), "sdc", "b", &stages);
+        for (i, s) in stages.iter().enumerate() {
+            assert_eq!(a[i] != b[i], i >= 11, "{}", s.name);
+        }
+    }
+
     #[test]
     fn sky130_sets_no_corner() {
         let t = config(Kit::SKY130).text();

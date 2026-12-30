@@ -264,6 +264,7 @@ fn job_for(
         from,
         to,
         no_repair: false,
+        plant: None,
         cache: None,
     })
 }
@@ -362,10 +363,28 @@ fn check_floorplan(input: &Path, v: &Variant, from: &str) -> Result<()> {
     Ok(())
 }
 
+/// The DEF of our flow that a run from `cts` or `routing` starts from, in its run folder: the
+/// placed design before the clock tree for `cts`, with the clock tree for `routing`.
+fn boundary_def(from: &str) -> &'static str {
+    if from == "cts" {
+        super::KEPT_PRE_CTS_DEF
+    } else {
+        super::KEPT_DEF
+    }
+}
+
 /// Takes the files of the earlier run folder `input` (read only) that `--from` starts from: the
-/// constraint file into `sdc` of the run folder `work`, and for `cts` and `routing` the
-/// databases of `<input>/orfs/results` into `<work>/orfs/results`.
-fn take_input(input: &Path, work: &Path, sdc: &Path, v: &Variant, from: &str) -> Result<()> {
+/// constraint file into `sdc` of the run folder `work`, and for `cts` and `routing` either the
+/// databases of `<input>/orfs/results` into `<work>/orfs/results` (a folder of a run of ORFS) or,
+/// for a folder of our flow (no `orfs/results`), the DEF at the boundary of the stage, which the
+/// run imports.
+fn take_input(
+    input: &Path,
+    work: &Path,
+    sdc: &Path,
+    v: &Variant,
+    from: &str,
+) -> Result<Option<runner::Plant>> {
     let kept = input.join(super::KEPT_SDC);
     if !kept.is_file() {
         bail!(
@@ -379,15 +398,24 @@ fn take_input(input: &Path, work: &Path, sdc: &Path, v: &Variant, from: &str) ->
     if from == "cts" || from == "routing" {
         let (from_results, to) = (input.join("orfs/results"), work.join("orfs"));
         if !from_results.is_dir() {
-            bail!(
-                "--from {from} needs the databases of an earlier run: {} is missing",
-                from_results.display()
-            );
+            let def = input.join(boundary_def(from));
+            if !def.is_file() {
+                bail!(
+                    "--from {from} needs the databases of a run of ORFS ({} is missing) or the DEF of a run of our flow ({} is missing)",
+                    from_results.display(),
+                    def.display()
+                );
+            }
+            let _ = std::fs::remove_dir_all(&to);
+            return Ok(Some(runner::Plant {
+                def,
+                sdc: sdc.to_path_buf(),
+            }));
         }
         let _ = std::fs::remove_dir_all(&to);
         copy_tree(&from_results, &to.join("results"))?;
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Copies the folder `from` to `to`, with its files and folders.
@@ -436,6 +464,7 @@ fn run_one(env: &OrfsEnv, v: &Variant, period: Option<&Period>, tag: Option<&str
             )?;
             std::fs::write(&sdc, &text)?;
         }
+        let mut plant = None;
         let input = if env.from == "synth" {
             None
         } else {
@@ -443,10 +472,11 @@ fn run_one(env: &OrfsEnv, v: &Variant, period: Option<&Period>, tag: Option<&str
                 format!("--from {} needs the run folder of --from-dir", env.from)
             })?;
             let input = run_folder(from_dir, &v.id, tag);
-            take_input(&input, &work, &sdc, v, env.from)?;
+            plant = take_input(&input, &work, &sdc, v, env.from)?;
             Some(input)
         };
-        let job = job_of(env, v, &sdc, input.as_deref(), &work)?;
+        let mut job = job_of(env, v, &sdc, input.as_deref(), &work)?;
+        job.plant = plant;
         std::fs::create_dir_all(&job.out)?;
         let run = job.run(env.root)?;
         if run.failed.is_some() {
@@ -560,6 +590,32 @@ fn search(env: &OrfsEnv, v: &Variant, start: &Period) -> front_run::Search {
     })
 }
 
+/// Whether a run from `cts` or `routing` starts from folders of our flow (no `orfs/results`
+/// below the variant folder) and not from those of a run of ORFS.
+///
+/// # Errors
+/// Some variant folders are ours and some are of ORFS: the rows would have two origins.
+fn from_ours(o: &Options, variants: &[Variant], from: &str) -> Result<bool> {
+    let Some(dir) = o
+        .from_dir
+        .as_deref()
+        .filter(|_| from == "cts" || from == "routing")
+    else {
+        return Ok(false);
+    };
+    let ours: Vec<bool> = variants
+        .iter()
+        .map(|v| !run_folder(dir, &v.id, None).join("orfs/results").is_dir())
+        .collect();
+    if ours.iter().any(|b| *b) && !ours.iter().all(|b| *b) {
+        bail!(
+            "{} holds folders of our flow and folders of ORFS: a run starts from one kind",
+            dir.display()
+        );
+    }
+    Ok(ours.first().copied().unwrap_or(false))
+}
+
 /// Runs the sweep of ORFS and returns the folder of its logs. The same options as the sweep of our
 /// flow, but no `--set`, macro option, thread-count check or timing steps.
 ///
@@ -609,7 +665,11 @@ pub(super) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let target_id = super::target_for(Flow::Orfs, o.kit, o.front);
+    let target_id = if from_ours(o, &variants, from)? {
+        super::target_from_ours(o.kit)
+    } else {
+        super::target_for(Flow::Orfs, o.kit, o.front)
+    };
     let sweep_id = format!("{}-{target_id}", utc_stamp(secs));
     let logs = root.join(crate::pulp::set::LOGS_DIR).join(&sweep_id);
     std::fs::create_dir_all(&logs)?;
@@ -814,6 +874,7 @@ mod tests {
             from: "synth",
             to: "cts",
             no_repair: false,
+            plant: None,
             cache: None,
         }
     }
@@ -838,6 +899,72 @@ mod tests {
         assert_eq!(before, j.base_key(&stages).unwrap());
         std::fs::write(&hdr, "`define W 4").unwrap();
         assert_ne!(before, j.base_key(&stages).unwrap());
+    }
+
+    /// A folder of our flow gives the DEF at the boundary of the stage (before the clock tree for
+    /// `cts`, with it for `routing`) and the constraint file; a folder of a run of ORFS gives its
+    /// databases and no plant. A folder with neither is refused with both names.
+    #[test]
+    fn a_run_from_our_folder_plants_the_def_at_the_stage_boundary() {
+        let v = super::super::front_run::tests::variant("ibex.minimal", 1000, None);
+        let tmp = tempfile::tempdir().unwrap();
+        let (input, work) = (tmp.path().join("in"), tmp.path().join("work"));
+        std::fs::create_dir_all(&input).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(input.join(crate::pulp::pnr::KEPT_SDC), "create_clock").unwrap();
+        let sdc = work.join(crate::pulp::pnr::KEPT_SDC);
+        let e = take_input(&input, &work, &sdc, &v, "cts")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("orfs/results") && e.contains("pre-cts.def"),
+            "{e}"
+        );
+        std::fs::write(input.join("pre-cts.def"), "a").unwrap();
+        std::fs::write(input.join("placed.def"), "b").unwrap();
+        let p = take_input(&input, &work, &sdc, &v, "cts").unwrap().unwrap();
+        assert_eq!(p.def, input.join("pre-cts.def"));
+        assert_eq!(p.sdc, sdc);
+        assert_eq!(std::fs::read_to_string(&sdc).unwrap(), "create_clock");
+        let p = take_input(&input, &work, &sdc, &v, "routing")
+            .unwrap()
+            .unwrap();
+        assert_eq!(p.def, input.join("placed.def"));
+        // A folder of ORFS: its databases are copied, nothing is planted.
+        std::fs::create_dir_all(input.join("orfs/results")).unwrap();
+        std::fs::write(input.join("orfs/results/3_place.odb"), "o").unwrap();
+        assert!(
+            take_input(&input, &work, &sdc, &v, "cts")
+                .unwrap()
+                .is_none()
+        );
+        assert!(work.join("orfs/results/3_place.odb").is_file());
+    }
+
+    /// A run from our files has its own target; a run from the databases of ORFS keeps the target
+    /// of ORFS. A folder that is both is refused.
+    #[test]
+    fn a_run_from_our_folder_has_its_own_target() {
+        assert_eq!(
+            crate::pulp::pnr::target_from_ours(Kit::SKY130),
+            format!("orfs-from-sc-{}", Kit::SKY130.id())
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        let v = |id: &str| super::super::front_run::tests::variant(id, 1000, None);
+        let variants = [v("ibex.minimal"), v("ibex.full")];
+        let mut o = super::super::front_run::tests::options(crate::pulp::pnr::FrontMode::Off);
+        o.from_dir = Some(tmp.path().to_path_buf());
+        for from in ["synth", "placement"] {
+            assert!(!from_ours(&o, &variants, from).unwrap(), "{from}");
+        }
+        for from in ["cts", "routing"] {
+            assert!(from_ours(&o, &variants, from).unwrap(), "{from}");
+        }
+        std::fs::create_dir_all(tmp.path().join("ibex.full/orfs/results")).unwrap();
+        let e = from_ours(&o, &variants, "cts").unwrap_err().to_string();
+        assert!(e.contains("folders of our flow and folders of ORFS"), "{e}");
+        std::fs::create_dir_all(tmp.path().join("ibex.minimal/orfs/results")).unwrap();
+        assert!(!from_ours(&o, &variants, "cts").unwrap());
     }
 
     #[test]

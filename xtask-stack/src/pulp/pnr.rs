@@ -197,6 +197,9 @@ impl FrontMode {
 /// The step that writes the DEF of the measuring point: after the last setup repair before the
 /// clock tree.
 const FRONT_DEF: (&str, &str) = ("front_def", "io.write_def");
+/// The step that writes the placed design before the clock tree steps of a whole flow, for the
+/// stage `cts` of the ORFS flow ([`KEPT_PRE_CTS_DEF`]).
+const PRE_CTS_DEF: (&str, &str) = ("pre_cts_def", "io.write_def");
 /// The step that routes that DEF globally, for the overflow guard.
 const FRONT_GRT: (&str, &str) = ("front_grt", "route.global");
 /// The last step of the placement part of a front run before the DEF: the legalisation that
@@ -979,6 +982,7 @@ fn place_steps(
     }
     if cts {
         let (build, report) = CTS_STEPS.split_at(CTS_STEPS.len() - 1);
+        v.push(PRE_CTS_DEF);
         v.extend(build);
         v.push(IO_LATENCY);
         v.extend(LAST_REPAIR_STEPS);
@@ -1094,6 +1098,7 @@ pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
         || named(&AUTO_MACRO_STEPS)
         || chip::is_step(step)
         || step == FRONT_DEF.0
+        || step == PRE_CTS_DEF.0
         || step == FRONT_GRT.0
         || step == "timing_gp"
         || step == "timing_legal"
@@ -1347,7 +1352,7 @@ pub(crate) fn all_step_commands() -> Vec<(&'static str, &'static str)> {
             }
         }
     }
-    v.extend([FRONT_DEF, FRONT_GRT]);
+    v.extend([FRONT_DEF, PRE_CTS_DEF, FRONT_GRT]);
     v.extend(chip::all_steps());
     v.sort_unstable();
     v.dedup();
@@ -1367,6 +1372,9 @@ pub(crate) const KEPT_SDC: &str = "flow.sdc";
 /// The placed design the flow wrote (`io.write_def` after `place.check`), kept beside the netlist:
 /// the placement that the ORFS flow is compared with.
 pub(crate) const KEPT_DEF: &str = "placed.def";
+/// The placed design before the clock tree (`io.write_def` before `cts.check`), kept beside the
+/// netlist: the input of the stage `cts` of the ORFS flow (`--flow orfs --from cts`).
+pub(crate) const KEPT_PRE_CTS_DEF: &str = "pre-cts.def";
 /// The route guides the flow wrote (`io.write_guides`), kept beside the netlist.
 pub(crate) const KEPT_GUIDES: &str = "design.guide";
 /// The map of `route.global` (`map_out`): demand and free track length per `GCell` and layer.
@@ -1387,13 +1395,14 @@ pub(crate) const KEPT_SCAN_STIL: &str = "scan.stil";
 /// The DEF with its scan chains at the end of the scan variant (`scan_def`).
 pub(crate) const KEPT_SCAN_DEF: &str = "scan.def";
 /// The files of `<kept run>/out/` copied to the variant folder before `clean_kept` deletes `out/`.
-pub(crate) const KEPT_OUTPUTS: [&str; 11] = [
+pub(crate) const KEPT_OUTPUTS: [&str; 12] = [
     KEPT_NETLIST,
     KEPT_NETLIST_STIL,
     KEPT_SCAN_STIL,
     KEPT_SCAN_DEF,
     KEPT_TREES_NETLIST,
     KEPT_DEF,
+    KEPT_PRE_CTS_DEF,
     KEPT_FRONT_DEF,
     KEPT_GUIDES,
     KEPT_ROUTE_MAP,
@@ -1487,6 +1496,13 @@ pub(crate) fn target_for(flow: Flow, kit: Kit, front: FrontMode) -> &'static str
         (Flow::Orfs, true, false) => "orfs-front",
     };
     kit.target_of(prefix)
+}
+
+/// The target of a sweep of ORFS that starts at `cts` or `routing` from the files of our flow
+/// (`--flow orfs --from cts|routing` over a folder of our flow): `orfs-from-sc-<kit>`. Its rows
+/// continue our placement, so they never mix with the rows of ORFS from the RTL.
+pub(crate) fn target_from_ours(kit: Kit) -> &'static str {
+    kit.target_of("orfs-from-sc")
 }
 
 /// The target of the all-out points (`--front-at` with `--all-out`, our flow, sky130): their rows
@@ -2889,6 +2905,8 @@ fn back_steps_with(
             "io.write_def" => {
                 let out = if path == "routed_def" {
                     "out/routed.def"
+                } else if path == PRE_CTS_DEF.0 {
+                    "out/pre-cts.def"
                 } else if path == FRONT_DEF.0 {
                     "out/front.def"
                 } else {
@@ -6530,7 +6548,8 @@ mod tests {
         let with = steps(true, true);
         assert_eq!(with.len(), steps(true, false).len() + 12);
         let at = |n: &str| with.iter().position(|s| *s == n).unwrap();
-        assert_eq!(at("cts_check"), at("legalize_new") + 1);
+        assert_eq!(at("pre_cts_def"), at("legalize_new") + 1);
+        assert_eq!(at("cts_check"), at("pre_cts_def") + 1);
         assert_eq!(at("cts"), at("cts_check") + 1);
         assert_eq!(at("cts_refine"), at("cts") + 1);
         assert_eq!(at("io_latency"), at("cts_refine") + 1);
@@ -6554,8 +6573,8 @@ mod tests {
         );
         let without = steps(false, false);
         assert!(!without.iter().any(|s| s.starts_with("cts")), "{without:?}");
-        // The seven steps of the clock tree and the trial tree of the gates.
-        assert_eq!(without.len() + 8, steps(true, false).len());
+        // The seven steps of the clock tree, the trial tree of the gates and the DEF before them.
+        assert_eq!(without.len() + 9, steps(true, false).len());
     }
 
     #[test]
@@ -8188,6 +8207,7 @@ mod tests {
                 "repair_legal",
                 "timing_legal",
                 "legalize_new",
+                "pre_cts_def",
                 "cts_check",
                 "cts",
                 "cts_refine",
@@ -10019,7 +10039,7 @@ mod tests {
         let last = |stage: &str| b.last_step(stage, &all).unwrap();
         assert_eq!(last("elaborate"), "constraints");
         assert_eq!(last("synth"), "flatten");
-        assert_eq!(last("placement"), "legalize_new");
+        assert_eq!(last("placement"), "pre_cts_def");
         assert_eq!(last("cts"), "def");
         assert_eq!(Some(last("routing")), all.last().copied());
         // The step after the last step of a stage is the first of the next.
