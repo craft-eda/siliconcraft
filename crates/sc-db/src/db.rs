@@ -178,7 +178,11 @@ impl NameIndex {
 
     /// The ID of `s` in `names`, if it is there.
     fn find(&self, names: &Column<Arc<str>>, s: &str) -> Option<NameId> {
-        let tag = self.tag(s);
+        self.find_tagged(names, s, self.tag(s))
+    }
+
+    /// The ID of `s`, whose tag is `tag`, in `names`, if it is there.
+    fn find_tagged(&self, names: &Column<Arc<str>>, s: &str, tag: u32) -> Option<NameId> {
         self.table
             .find(spread(tag), |e| {
                 e.tag == tag && name_at(names, e.id.raw()) == s
@@ -186,9 +190,8 @@ impl NameIndex {
             .map(|e| e.id)
     }
 
-    /// Adds `id`, which `names` holds and the table does not.
-    fn insert(&mut self, names: &Column<Arc<str>>, id: NameId) {
-        let tag = self.tag(name_at(names, id.raw()));
+    /// Adds `id`, whose text has the tag `tag` and which the table does not hold.
+    fn insert_tagged(&mut self, id: NameId, tag: u32) {
         self.table
             .insert_unique(spread(tag), Tagged { id, tag }, |e| spread(e.tag));
     }
@@ -983,7 +986,13 @@ impl Db {
     /// # Panics
     /// Panics when more than `u32::MAX` names are interned.
     pub(crate) fn intern(&mut self, s: &str) -> NameId {
-        if let Some(id) = self.index.find(&self.names, s) {
+        let tag = self.index.tag(s);
+        self.intern_tagged(s, tag)
+    }
+
+    /// [`Db::intern`] of `s`, whose tag in the index is `tag`.
+    fn intern_tagged(&mut self, s: &str, tag: u32) -> NameId {
+        if let Some(id) = self.index.find_tagged(&self.names, s, tag) {
             return id;
         }
         let Some(next) = self.names.len().checked_add(1) else {
@@ -992,8 +1001,28 @@ impl Db {
         let id = NameId::new(next - 1);
         let text: Arc<str> = Arc::from(s);
         self.names.push(text);
-        self.index.insert(&self.names, id);
+        self.index.insert_tagged(id, tag);
         id
+    }
+
+    /// The IDs of `names`, as [`Db::intern`] gives them one by one, pushed to `out`. Many names
+    /// are hashed on threads.
+    ///
+    /// # Panics
+    /// Panics when more than `u32::MAX` names are interned.
+    pub(crate) fn intern_all(&mut self, texts: &[&str], out: &mut Vec<NameId>) {
+        use rayon::prelude::*;
+        let index = &self.index;
+        // Few names are hashed here: a parallel pass would start the thread pool for nothing.
+        let tags: Vec<u32> = if texts.len() < 1 << 12 {
+            texts.iter().map(|s| index.tag(s)).collect()
+        } else {
+            texts.par_iter().map(|s| index.tag(s)).collect()
+        };
+        out.reserve(texts.len());
+        for (s, tag) in texts.iter().zip(tags) {
+            out.push(self.intern_tagged(s, tag));
+        }
     }
 
     /// Publishes `design` with the current names at a new epoch.
