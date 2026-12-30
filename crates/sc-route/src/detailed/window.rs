@@ -1723,26 +1723,7 @@ pub(super) fn fix_min_area(
             }
         }
         // Touching rectangles form a polygon.
-        let n = rects.len();
-        let mut parent: Dsu<usize> = Dsu::new(n);
-        let mut order: Vec<usize> = (0..n).collect();
-        order.sort_unstable_by_key(|&i| (rects[i].0.lo.x, i));
-        for (s, &i) in order.iter().enumerate() {
-            for &j in &order[s + 1..] {
-                if rects[j].0.lo.x > rects[i].0.hi.x {
-                    break;
-                }
-                if touches(rects[i].0, rects[j].0) {
-                    parent.union(i, j);
-                }
-            }
-        }
-        let roots: Vec<usize> = (0..n).map(|i| parent.find(i)).collect();
-        let mut seen: Vec<usize> = roots.clone();
-        seen.sort_unstable();
-        seen.dedup();
-        for root in seen {
-            let members: Vec<usize> = (0..n).filter(|&i| roots[i] == root).collect();
+        for members in polygons_of(&rects) {
             if members.iter().all(|&m| m >= own) {
                 continue;
             }
@@ -1868,6 +1849,38 @@ pub(super) fn fix_min_area(
         }
     }
     count
+}
+
+/// The polygons of `rects`: the members of each group of touching rectangles, ascending, the
+/// groups in the order of their least member. One pass over the rectangles after the sweep, so
+/// the cost does not grow with the number of polygons.
+fn polygons_of(rects: &[(Rect, Option<usize>)]) -> Vec<Vec<usize>> {
+    let n = rects.len();
+    let mut parent: Dsu<usize> = Dsu::new(n);
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_unstable_by_key(|&i| (rects[i].0.lo.x, i));
+    for (s, &i) in order.iter().enumerate() {
+        for &j in &order[s + 1..] {
+            if rects[j].0.lo.x > rects[i].0.hi.x {
+                break;
+            }
+            if touches(rects[i].0, rects[j].0) {
+                parent.union(i, j);
+            }
+        }
+    }
+    // The root of a set is its least member, so the first member met opens the group.
+    let mut group_of: Vec<usize> = vec![usize::MAX; n];
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for i in 0..n {
+        let root = parent.find(i);
+        if group_of[root] == usize::MAX {
+            group_of[root] = groups.len();
+            groups.push(Vec::new());
+        }
+        groups[group_of[root]].push(i);
+    }
+    groups
 }
 
 /// True when the track at `across` has no mark of another owner on `from..to`.
@@ -3650,5 +3663,66 @@ mod tests {
     fn the_wrong_way_step_at_the_point_of_a_terminal_is_for_its_own_net_only() {
         assert!(private_step(ME).is_some(), "the owner has no step");
         assert_eq!(private_step(OTHER), None);
+    }
+
+    /// The polygons of rectangles by the plain method: a flood fill over every pair, the groups
+    /// in the order of their least member.
+    fn polygons_by_flood_fill(rects: &[(sc_core::geom::Rect, Option<usize>)]) -> Vec<Vec<usize>> {
+        let mut seen = vec![false; rects.len()];
+        let mut out = Vec::new();
+        for first in 0..rects.len() {
+            if seen[first] {
+                continue;
+            }
+            seen[first] = true;
+            let mut group = vec![first];
+            let mut at = 0;
+            while at < group.len() {
+                let a = group[at];
+                at += 1;
+                for b in 0..rects.len() {
+                    if !seen[b] && super::touches(rects[a].0, rects[b].0) {
+                        seen[b] = true;
+                        group.push(b);
+                    }
+                }
+            }
+            group.sort_unstable();
+            out.push(group);
+        }
+        out
+    }
+
+    #[test]
+    fn many_polygons_group_as_a_flood_fill_over_every_pair_does() {
+        use sc_core::geom::{Point, Rect};
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = |m: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % m
+        };
+        for case in 0..60 {
+            // A sparse field gives many polygons, a dense one a few large ones.
+            let (count, span) = [(300, 20_000), (300, 3_000), (40, 600), (1, 10)][case % 4];
+            let rects: Vec<(Rect, Option<usize>)> = (0..count)
+                .map(|k| {
+                    let (x, y) = (next(span) as i32, next(span) as i32);
+                    let (w, h) = (1 + next(60) as i32, 1 + next(60) as i32);
+                    let r = Rect {
+                        lo: Point { x, y },
+                        hi: Point { x: x + w, y: y + h },
+                    };
+                    (r, (k % 3 == 0).then_some(k))
+                })
+                .collect();
+            let got = super::polygons_of(&rects);
+            assert_eq!(got, polygons_by_flood_fill(&rects), "case {case}");
+            assert_eq!(got.iter().map(Vec::len).sum::<usize>(), rects.len());
+            if case % 4 == 0 {
+                assert!(got.len() > 50, "case {case}: {} polygons", got.len());
+            }
+        }
     }
 }
