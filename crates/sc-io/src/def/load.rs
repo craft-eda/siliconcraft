@@ -247,9 +247,12 @@ impl<'d> PlanNets<'d> {
         self.hasher.hash_one(n)
     }
 
+    /// The net of hash `h` for which `same` holds. `same` sees only nets of that hash: in
+    /// build mode it reads the net from the design, whose tables may be on disk.
     fn find_by(&self, h: u64, same: impl Fn(usize) -> bool) -> Option<usize> {
+        let hashes = &self.hashes;
         self.table
-            .find(h, |&i| same(i as usize))
+            .find(h, |&i| hashes[i as usize] == h && same(i as usize))
             .map(|&i| i as usize)
     }
 
