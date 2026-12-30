@@ -176,18 +176,46 @@ enum Master {
     Lib(LibCellId),
 }
 
-struct InstPlan<'a> {
-    inst: &'a Instance,
+struct InstPlan {
+    /// The instance, by index in its module.
+    inst: u32,
     master: Master,
-    /// The connected pins by index in the master, ascending, each with the expression and
-    /// the position of the bit of the expression that it takes: 0 except for a pin of a bus
-    /// port of a library cell.
-    conns: Vec<(usize, &'a Expr, usize)>,
+    /// The connected pins by index in the master, ascending, each with the connection (its
+    /// index in the instance, see [`conn_expr`]) and the position of the bit of the expression
+    /// that it takes: 0 except for a pin of a bus port of a library cell.
+    conns: Vec<(usize, u32, usize)>,
+}
+
+/// The expression of connection `k` of `inst`.
+fn conn_expr(inst: &Instance, k: u32) -> Option<&Expr> {
+    match &inst.conns {
+        Conns::Named(v) => v.get(k as usize).and_then(|(_, e)| e.as_ref()),
+        Conns::Ordered(v) => v.get(k as usize).and_then(Option::as_ref),
+    }
+}
+
+/// A module that a plan holds: borrowed from the parse models, or read for the load and
+/// shared with the plan, so that a plan can be made on one thread and used on another.
+#[derive(Clone)]
+enum ModRef<'a> {
+    Borrowed(&'a Module<'a>),
+    Shared(Arc<Module<'a>>),
+}
+
+impl<'a> std::ops::Deref for ModRef<'a> {
+    type Target = Module<'a>;
+
+    fn deref(&self) -> &Module<'a> {
+        match self {
+            ModRef::Borrowed(m) => m,
+            ModRef::Shared(m) => m,
+        }
+    }
 }
 
 /// The nets and instances of one module, checked.
 struct ModPlan<'a> {
-    m: &'a Module<'a>,
+    m: ModRef<'a>,
     sig: Arc<ModSig>,
     names: HashMap<&'a str, NetDecl>,
     bit_name: Vec<&'a str>,
@@ -199,7 +227,7 @@ struct ModPlan<'a> {
     lead: Vec<u32>,
     constant: Vec<Option<bool>>,
     n_port_bits: u32,
-    insts: Vec<InstPlan<'a>>,
+    insts: Vec<InstPlan>,
     implicit: Fold,
     joined: Fold,
     xz: Fold,
@@ -301,8 +329,9 @@ fn sum_xz(v: &[Expr], times: u64) -> (u64, Option<Span>) {
 }
 
 /// A connection of an instance: the pin index, the expression if any, the span, the position of
-/// the bit of the expression that the pin takes and the width the expression must have.
-type ConnPair<'a> = (usize, Option<&'a Expr>, Span, usize, Option<u64>);
+/// the bit of the expression that the pin takes, the width the expression must have and the
+/// index of the connection in the instance.
+type ConnPair<'e> = (usize, Option<&'e Expr>, Span, usize, Option<u64>, u32);
 
 type PortSlot = Option<(DeclKind, Option<(i32, i32)>)>;
 
@@ -422,9 +451,11 @@ impl<'a> ModPlan<'a> {
     }
 
     /// The ports and declared nets of a module.
-    fn declare(m: &'a Module<'a>, bud: &mut Budget, errs: &mut Diags) -> Result<Self, Diagnostic> {
+    fn declare(mr: ModRef<'a>, bud: &mut Budget, errs: &mut Diags) -> Result<Self, Diagnostic> {
+        let held = mr.clone();
+        let m = &*held;
         let mut p = ModPlan {
-            m,
+            m: mr,
             sig: Arc::new(ModSig {
                 ports: vec![],
                 port_ix: HashMap::new(),
@@ -496,7 +527,8 @@ impl<'a> ModPlan<'a> {
 impl ModPlan<'_> {
     /// The wires and supply nets of a module.
     fn declare_nets(&mut self, bud: &mut Budget, errs: &mut Diags) -> Result<(), Diagnostic> {
-        let m = self.m;
+        let mr = self.m.clone();
+        let m = &*mr;
         let mut redeclared: HashSet<&str> = HashSet::new();
         for d in &m.decls {
             let value = match d.kind {
@@ -545,20 +577,21 @@ impl ModPlan<'_> {
     }
 }
 
-impl<'a> ModPlan<'a> {
+impl ModPlan<'_> {
     /// The bits a reference names: the ID of the first and the count.
     fn resolve(&self, name: Name, sel: Option<Sel>) -> Result<(u32, u32), Diagnostic> {
-        let m = self.m;
+        let mr = self.m.clone();
+        let m = &*mr;
         let bad = |msg: String| error(VLG0115, m, name.span, msg);
         let Some(d) = self.names.get(m.text(name)) else {
-            let why = if self.m.nettype_none {
+            let why = if m.nettype_none {
                 " and `default_nettype none` is in effect"
             } else {
                 ""
             };
             return Err(error(
                 VLG0103,
-                self.m,
+                &self.m,
                 name.span,
                 format!("`{}` is not declared{why}", m.text(name)),
             ));
@@ -661,13 +694,13 @@ impl<'a> ModPlan<'a> {
             Expr::Concat(v) => v.iter().try_for_each(|x| self.lhs_bits(x, out)),
             Expr::Const(c) => Err(error(
                 VLG0110,
-                self.m,
+                &self.m,
                 c.span,
                 "the left side of an `assign` must be a net, not a constant",
             )),
             Expr::Repl(..) => Err(error(
                 VLG0110,
-                self.m,
+                &self.m,
                 expr_span(e).unwrap_or(self.m.name.span),
                 "the left side of an `assign` must be nets, not a replication",
             )),
@@ -677,7 +710,7 @@ impl<'a> ModPlan<'a> {
     fn conflict(&self, bit: u32, span: Span) -> Diagnostic {
         error(
             VLG0119,
-            self.m,
+            &self.m,
             span,
             format!(
                 "net `{}` is tied to both 0 and 1",
@@ -724,7 +757,8 @@ impl<'a> ModPlan<'a> {
     /// Makes one-bit nets for the undeclared names of connections and of the left sides of
     /// `assign`, in order of first use.
     fn implicit_nets(&mut self, bud: &mut Budget, errs: &mut Diags) -> Result<(), Diagnostic> {
-        let m = self.m;
+        let mr = self.m.clone();
+        let m = &*mr;
         let mut refs = Vec::new();
         for i in &m.insts {
             match &i.conns {
@@ -779,7 +813,8 @@ impl<'a> ModPlan<'a> {
         bud: &mut Budget,
         errs: &mut Diags,
     ) -> Result<(), Diagnostic> {
-        let m = self.m;
+        let mr = self.m.clone();
+        let m = &*mr;
         self.implicit_nets(bud, errs)?;
         let n = self.bit_name.len();
         let count = u32::try_from(n).unwrap_or(u32::MAX);
@@ -794,7 +829,7 @@ impl<'a> ModPlan<'a> {
             }
         }
         let mut names: HashSet<&str> = HashSet::new();
-        for inst in &m.insts {
+        for (inst, at) in m.insts.iter().zip(0u32..) {
             if self.names.contains_key(m.text(inst.name)) {
                 errs.push(error(
                     VLG0107,
@@ -811,7 +846,7 @@ impl<'a> ModPlan<'a> {
                     format!("instance `{}` is declared twice", m.text(inst.name)),
                 ));
             }
-            if let Some(plan) = self.plan_inst(inst, ctx, pins, bud, errs)? {
+            if let Some(plan) = self.plan_inst(inst, at, ctx, pins, bud, errs)? {
                 self.insts.push(plan);
             }
         }
@@ -827,7 +862,8 @@ impl<'a> ModPlan<'a> {
     }
 
     fn plan_assign(&mut self, a: &Assign, bud: &mut Budget) -> Result<(), Diagnostic> {
-        let m = self.m;
+        let mr = self.m.clone();
+        let m = &*mr;
         let span = expr_span(&a.lhs).unwrap_or(m.name.span);
         let (wl, wr) = (self.width(&a.lhs)?, self.width(&a.rhs)?);
         if wl != wr {
@@ -857,25 +893,26 @@ impl<'a> ModPlan<'a> {
 
     /// The connections of an instance as (pin index, expression, span), unsorted. `None`
     /// when a connection kind is wrong for the master.
-    fn conn_pairs<'l>(
+    fn conn_pairs<'e, 'l>(
         &self,
-        inst: &'a Instance,
+        inst: &'e Instance,
         master: Master,
         sig: Option<&ModSig>,
         ctx: &Ctx<'l>,
         pins: &mut LibPins<'l>,
         errs: &mut Diags,
-    ) -> Option<Vec<ConnPair<'a>>> {
-        let m = self.m;
+    ) -> Option<Vec<ConnPair<'e>>> {
+        let mr = self.m.clone();
+        let m = &*mr;
         let mname = m.text(inst.master);
         let pin_count = match master {
             Master::Module(i) => ctx.sigs[i].ports.len(),
             Master::Lib(c) => ctx.libs.master(c).pins.len(),
         };
-        let mut pairs: Vec<ConnPair<'a>> = Vec::new();
+        let mut pairs: Vec<ConnPair<'e>> = Vec::new();
         match &inst.conns {
             Conns::Named(v) => {
-                for (pin, e) in v {
+                for ((pin, e), k) in v.iter().zip(0u32..) {
                     let ix = match (sig, master) {
                         (Some(s), _) => s.port_ix.get(m.text(*pin)).copied(),
                         (None, Master::Lib(c)) => ctx.lib_pin(pins, c, m.text(*pin)),
@@ -886,8 +923,8 @@ impl<'a> ModPlan<'a> {
                             && let Some(bus) = ctx.lib_bus(c, m.text(*pin))
                         {
                             let width = bus.len() as u64;
-                            for (k, ix) in bus.into_iter().enumerate() {
-                                pairs.push((ix, e.as_ref(), pin.span, k, Some(width)));
+                            for (b, ix) in bus.into_iter().enumerate() {
+                                pairs.push((ix, e.as_ref(), pin.span, b, Some(width), k));
                             }
                             continue;
                         }
@@ -899,7 +936,7 @@ impl<'a> ModPlan<'a> {
                         ));
                         continue;
                     };
-                    pairs.push((ix, e.as_ref(), pin.span, 0, None));
+                    pairs.push((ix, e.as_ref(), pin.span, 0, None, k));
                 }
             }
             Conns::Ordered(v) => {
@@ -929,8 +966,8 @@ impl<'a> ModPlan<'a> {
                     ));
                     return None;
                 }
-                for (i, e) in v.iter().enumerate() {
-                    pairs.push((i, e.as_ref(), inst.name.span, 0, None));
+                for ((i, e), k) in v.iter().enumerate().zip(0u32..) {
+                    pairs.push((i, e.as_ref(), inst.name.span, 0, None, k));
                 }
             }
         }
@@ -939,13 +976,15 @@ impl<'a> ModPlan<'a> {
 
     fn plan_inst<'l>(
         &mut self,
-        inst: &'a Instance,
+        inst: &Instance,
+        at: u32,
         ctx: &Ctx<'l>,
         pins: &mut LibPins<'l>,
         bud: &mut Budget,
         errs: &mut Diags,
-    ) -> Result<Option<InstPlan<'a>>, Diagnostic> {
-        let m = self.m;
+    ) -> Result<Option<InstPlan>, Diagnostic> {
+        let mr = self.m.clone();
+        let m = &*mr;
         let mname = m.text(inst.master);
         let master = if let Some(&i) = ctx.mod_index.get(mname) {
             Master::Module(i)
@@ -977,7 +1016,7 @@ impl<'a> ModPlan<'a> {
         pairs.sort_by_key(|p| p.0);
         let mut conns = Vec::new();
         let mut last = None;
-        for (ix, e, span, bit, bus_width) in pairs {
+        for (ix, e, span, bit, bus_width, k) in pairs {
             if last == Some(ix) {
                 errs.push(error(
                     VLG0120,
@@ -1012,12 +1051,12 @@ impl<'a> ModPlan<'a> {
                             self.xz.add(n, s);
                         }
                     }
-                    conns.push((ix, e, bit));
+                    conns.push((ix, k, bit));
                 }
             }
         }
         Ok(Some(InstPlan {
-            inst,
+            inst: at,
             master,
             conns,
         }))
@@ -1143,25 +1182,9 @@ trait Modules<'s>: Sync {
     fn weight(&self, i: usize) -> u64;
     /// The modules `ids`, in that order; `None` when they cannot be read. A text source reads
     /// them on the thread pool when there is more than one.
-    fn take(&self, ids: &[usize]) -> Option<Held<'s>>;
+    fn take(&self, ids: &[usize]) -> Option<Vec<ModRef<'s>>>;
     /// Gives back what holds the text of the modules `ids`, which the load is done with.
     fn release(&self, _ids: &[usize]) {}
-}
-
-/// Modules a load holds: borrowed from the parse models, or read for the load and freed with
-/// it.
-enum Held<'s> {
-    Borrowed(Vec<&'s Module<'s>>),
-    Owned(Vec<Module<'s>>),
-}
-
-impl<'s> Held<'s> {
-    fn modules(&self) -> Vec<&Module<'s>> {
-        match self {
-            Held::Borrowed(v) => v.clone(),
-            Held::Owned(v) => v.iter().collect(),
-        }
-    }
 }
 
 /// Modules read before the load.
@@ -1176,8 +1199,8 @@ impl<'n> Modules<'n> for InMemory<'n> {
         0
     }
 
-    fn take(&self, ids: &[usize]) -> Option<Held<'n>> {
-        Some(Held::Borrowed(ids.iter().map(|&i| self.0[i]).collect()))
+    fn take(&self, ids: &[usize]) -> Option<Vec<ModRef<'n>>> {
+        Some(ids.iter().map(|&i| ModRef::Borrowed(self.0[i])).collect())
     }
 }
 
@@ -1268,13 +1291,13 @@ impl<'t> Modules<'t> for TextModules<'t> {
         self.range(i).len() as u64
     }
 
-    fn take(&self, ids: &[usize]) -> Option<Held<'t>> {
-        let mods: Option<Vec<Module<'t>>> = if let [i] = ids {
-            self.one(*i).map(|m| vec![m])
+    fn take(&self, ids: &[usize]) -> Option<Vec<ModRef<'t>>> {
+        let one = |i: usize| self.one(i).map(|m| ModRef::Shared(Arc::new(m)));
+        if let [i] = ids {
+            one(*i).map(|m| vec![m])
         } else {
-            ids.par_iter().map(|&i| self.one(i)).collect()
-        };
-        mods.map(Held::Owned)
+            ids.par_iter().map(|&i| one(i)).collect()
+        }
     }
 
     fn release(&self, ids: &[usize]) {
@@ -1345,7 +1368,7 @@ fn each_module<'s, T: Send>(
 ) -> Option<Vec<T>> {
     each_bounded(&|i| src.weight(i), ids, &|i| {
         let held = src.take(&[i])?;
-        let r = held.modules().first().map(|m| f(m));
+        let r = held.first().map(|m| f(m));
         drop(held);
         src.release(&[i]);
         r
@@ -1410,7 +1433,9 @@ impl Head {
             };
         }
         let (mut bud, mut errs) = (unbounded(), Diags::new());
-        let sig = ModPlan::declare(m, &mut bud, &mut errs).ok().map(|p| p.sig);
+        let sig = ModPlan::declare(ModRef::Borrowed(m), &mut bud, &mut errs)
+            .ok()
+            .map(|p| p.sig);
         Head {
             name: name.into(),
             twice,
@@ -1433,7 +1458,8 @@ struct Body {
 impl Body {
     fn of(m: &Module<'_>, ctx: &Ctx<'_>) -> Self {
         let (mut bud, mut errs) = (unbounded(), Diags::new());
-        let Ok(mut p) = ModPlan::declare(m, &mut unbounded(), &mut Diags::new()) else {
+        let Ok(mut p) = ModPlan::declare(ModRef::Borrowed(m), &mut unbounded(), &mut Diags::new())
+        else {
             return Body {
                 ok: false,
                 used: 0,
@@ -1449,19 +1475,22 @@ impl Body {
             .insts
             .iter()
             .filter_map(|ip| match ip.master {
-                Master::Module(j) => Some((
-                    j,
-                    error(
-                        VLG0108,
-                        m,
-                        ip.inst.master.span,
-                        format!(
-                            "module `{}` instantiates `{}`, which instantiates it",
-                            m.text(m.name),
-                            m.text(ip.inst.master)
+                Master::Module(j) => {
+                    let inst = &m.insts[ip.inst as usize];
+                    Some((
+                        j,
+                        error(
+                            VLG0108,
+                            m,
+                            inst.master.span,
+                            format!(
+                                "module `{}` instantiates `{}`, which instantiates it",
+                                m.text(m.name),
+                                m.text(inst.master)
+                            ),
                         ),
-                    ),
-                )),
+                    ))
+                }
                 Master::Lib(_) => None,
             })
             .collect();
@@ -1478,7 +1507,8 @@ impl Body {
 impl ModPlan<'_> {
     /// The notes folded per module.
     fn notes(&self) -> Diags {
-        let m = self.m;
+        let mr = self.m.clone();
+        let m = &*mr;
         [
             self.implicit.note(VLG0112, m, "implicit nets made"),
             self.joined
@@ -1491,7 +1521,7 @@ impl ModPlan<'_> {
     }
 
     /// The plan of `m` with its rows, checked before.
-    fn planned<'m>(m: &'m Module<'m>, ctx: &Ctx<'_>) -> Option<ModPlan<'m>> {
+    fn planned<'m>(m: ModRef<'m>, ctx: &Ctx<'_>) -> Option<ModPlan<'m>> {
         let mut p = ModPlan::declare(m, &mut unbounded(), &mut Diags::new()).ok()?;
         p.plan_body(
             ctx,
@@ -1677,8 +1707,10 @@ impl Making<'_, '_, '_> {
 }
 
 /// The plans of `mods`, on the thread pool.
-fn plan_all<'m>(mods: &[&'m Module<'m>], ctx: &Ctx<'_>) -> Vec<Option<ModPlan<'m>>> {
-    mods.par_iter().map(|m| ModPlan::planned(m, ctx)).collect()
+fn plan_all<'m>(mods: Vec<ModRef<'m>>, ctx: &Ctx<'_>) -> Vec<Option<ModPlan<'m>>> {
+    mods.into_par_iter()
+        .map(|m| ModPlan::planned(m, ctx))
+        .collect()
 }
 
 /// Makes the rows of the modules `selected` (checked) in `order`, a batch at a time: the
@@ -1711,25 +1743,21 @@ fn make_rows<'s>(
     let Some((&first, rest)) = chunks.split_first() else {
         return Ok((mk.made, mk.sum));
     };
-    // The next batch is read on the thread pool while the rows of this one are made.
-    let mut held = take(first)?;
+    // The next batch is read and planned on the thread pool while the rows of this one are
+    // made.
+    let mut plans = plan_all(take(first)?, ctx);
     let mut chunk = first;
     for &next in rest {
-        let mods = held.modules();
-        let plans = plan_all(&mods, ctx);
-        let mut read = None;
+        let mut ahead = None;
         rayon::in_place_scope(|s| {
-            s.spawn(|_| read = Some(take(next)));
+            s.spawn(|_| ahead = Some(take(next).map(|mods| plan_all(mods, ctx))));
             mk.create(chunk, plans, ctx)
         })?;
-        drop(mods);
-        drop(held);
         src.release(&ids(chunk));
-        held = read.ok_or_else(unreadable)??;
+        plans = ahead.ok_or_else(unreadable)??;
         chunk = next;
     }
-    let mods = held.modules();
-    mk.create(chunk, plan_all(&mods, ctx), ctx)?;
+    mk.create(chunk, plans, ctx)?;
     src.release(&ids(chunk));
     Ok((mk.made, mk.sum))
 }
@@ -1746,8 +1774,8 @@ fn check_serial<'s>(src: &impl Modules<'s>, selected: &[usize], ctx: &Ctx<'_>, m
         let Some(held) = src.take(chunk) else {
             return unreadable();
         };
-        for m in held.modules() {
-            if let Err(d) = ModPlan::declare(m, &mut bud, &mut errs) {
+        for m in &held {
+            if let Err(d) = ModPlan::declare(m.clone(), &mut bud, &mut errs) {
                 stop = Some(d);
                 break;
             }
@@ -1764,8 +1792,8 @@ fn check_serial<'s>(src: &impl Modules<'s>, selected: &[usize], ctx: &Ctx<'_>, m
                 return unreadable();
             };
             let mut pins = LibPins::new();
-            for m in held.modules() {
-                let r = ModPlan::declare(m, &mut unbounded(), &mut Diags::new())
+            for m in &held {
+                let r = ModPlan::declare(m.clone(), &mut unbounded(), &mut Diags::new())
                     .and_then(|mut p| p.plan_body(ctx, &mut pins, &mut bud, &mut errs));
                 if let Err(d) = r {
                     stop = Some(d);
@@ -1973,7 +2001,7 @@ impl ModPlan<'_> {
     /// Makes the instances `insts` of `m` in the module `mid`.
     fn make_insts(
         m: &Module<'_>,
-        insts: &[InstPlan<'_>],
+        insts: &[InstPlan],
         txn: &mut Txn,
         ids: &[Option<ModuleId>],
         mid: ModuleId,
@@ -1988,7 +2016,7 @@ impl ModPlan<'_> {
                     })?),
                     Master::Lib(c) => MasterRef::LibCell(c),
                 };
-            made.push((m.text(ip.inst.name), master));
+            made.push((m.text(m.insts[ip.inst as usize].name), master));
         }
         let mut inst_ids = Vec::with_capacity(made.len());
         txn.add_insts(sc_db::ROOT_SCOPE, mid, &made, &mut inst_ids)
@@ -2006,7 +2034,8 @@ impl ModPlan<'_> {
         cells: &mut CellPorts,
         sum: &mut LoadSummary,
     ) -> Result<ModuleId, Internal> {
-        let m = self.m;
+        let mr = self.m.clone();
+        let m = &*mr;
         let mid = txn.add_module(m.text(m.name));
         sum.modules += 1;
         let sig = Arc::clone(&self.sig);
@@ -2051,12 +2080,15 @@ impl ModPlan<'_> {
         // The instances in one call, then their pins.
         let inst_ids = Self::make_insts(m, &insts, txn, ids, mid, sum)?;
         for (ip, &inst) in insts.iter().zip(&inst_ids) {
+            let at = &m.insts[ip.inst as usize];
             let mut conns = ip.conns.iter().peekable();
             match ip.master {
                 Master::Module(j) => {
                     for (pi, port) in ctx.sigs[j].ports.iter().enumerate() {
                         atoms.clear();
-                        if let Some(&(_, e, _)) = conns.next_if(|c| c.0 == pi) {
+                        if let Some(&(_, k, _)) = conns.next_if(|c| c.0 == pi)
+                            && let Some(e) = conn_expr(at, k)
+                        {
                             self.atoms(e, &mut atoms)?;
                         }
                         for k in 0..port.width {
@@ -2079,7 +2111,9 @@ impl ModPlan<'_> {
                             None => txn.name_id(&mp.name),
                         });
                         let mut net = None;
-                        if let Some(&(_, e, bit)) = conns.next_if(|c| c.0 == pi) {
+                        if let Some(&(_, k, bit)) = conns.next_if(|c| c.0 == pi)
+                            && let Some(e) = conn_expr(at, k)
+                        {
                             atoms.clear();
                             self.atoms(e, &mut atoms)?;
                             if let Some(&a) = atoms.get(bit) {
