@@ -1,0 +1,12 @@
+target = "sc-pnr-sky130"
+date = "2026-12-30T08:05:40Z"
+commit = "f5abb31fdbc80e63e17be2a0d960b84c49fb270a"
+dirty = false
+host = "c1a3f7b5cb90ffd1"
+sha256 = "42b57d6afcfa6263f00b8d6dc8c0ad4a515eb1aa757757a8ea4e83bd68ea0a2e"
+size = 6105155
+passed = 39
+failed = 2
+
+[issues]
+"droute/timeout" = 1329
