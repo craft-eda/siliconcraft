@@ -2715,8 +2715,8 @@ impl<'a> Txn<'a> {
     /// unchanged: they install the design before or after the group. For steps that
     /// rebuild most of a design: a netlist read, `flatten`, `uniquify`, the stage `map` (the
     /// pass `techmap`) and the trial map of the stage `datapath`.
-    /// Moves the large tables of the design to a file in `scratch`; their rows are read back
-    /// when they are used. A long read calls it between its stages so that the tables it made
+    /// Moves the large tables of the design and the names to a file in `scratch`; their rows
+    /// are read back when they are used. A long read calls it between its stages so that the tables it made
     /// need not stay in memory. Nothing changes otherwise.
     ///
     /// # Errors
@@ -2726,7 +2726,12 @@ impl<'a> Txn<'a> {
         scratch: &std::path::Path,
     ) -> Result<(), crate::checkpoint::CheckpointError> {
         let hwm = self.db.high_water();
-        crate::checkpoint::sections::spill(&mut self.design, self.db.names_column(), hwm, scratch)
+        crate::checkpoint::sections::spill(
+            &mut self.design,
+            self.db.names_column_mut(),
+            hwm,
+            scratch,
+        )
     }
 
     pub fn bulk(&mut self) {

@@ -83,6 +83,12 @@ pub trait ChunkSource<T>: Send + Sync {
         let _ = (i, row);
         None
     }
+
+    /// Lets the pages that hold chunk `i` go: a pass over the column is done with it. The
+    /// rows stay readable.
+    fn let_go(&self, i: usize) {
+        let _ = i;
+    }
 }
 
 /// The rows of one chunk: in memory, or read from a [`ChunkSource`] the first time they are
@@ -137,6 +143,15 @@ impl<T> Rows<T> {
         }
         let (s, i) = self.source.as_ref()?;
         s.peek(*i, row)
+    }
+
+    /// Lets the stored pages of the chunk go, when it was never read.
+    fn let_go(&self) {
+        if self.rows.get().is_none()
+            && let Some((s, i)) = &self.source
+        {
+            s.let_go(*i);
+        }
     }
 
     /// The stored bytes of the chunk for `section`, when it was never read.
@@ -398,6 +413,35 @@ impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Column<T, CHUNK, FANOUT>
             source.stored(section, self.len)
         } else {
             source.stored_chunks(section).map(|s| s.prefix(lead))
+        }
+    }
+
+    /// Lets the stored pages of chunk `i` go when it was never read: a pass over the column
+    /// in order is done with it ([`ChunkSource::let_go`]).
+    pub fn let_go(&self, i: usize) {
+        if i < self.chunk_count() {
+            self.top[i / FANOUT][i % FANOUT].let_go();
+        }
+    }
+
+    /// The column of the chunks of `self` from chunk `k` on.
+    #[must_use]
+    pub fn from_chunk(&self, k: usize) -> Self {
+        let mut top: Vec<Node<T>> = Vec::new();
+        let mut node: Vec<Chunk<T>> = Vec::new();
+        for c in self.top.iter().flat_map(|n| n.iter()).skip(k) {
+            if node.len() == FANOUT {
+                top.push(Arc::new(std::mem::take(&mut node)));
+            }
+            node.push(Arc::clone(c));
+        }
+        if !node.is_empty() {
+            top.push(Arc::new(node));
+        }
+        let skipped = u32::try_from(k.saturating_mul(CHUNK)).unwrap_or(u32::MAX);
+        Self {
+            top: Arc::new(top),
+            len: self.len.saturating_sub(skipped),
         }
     }
 
