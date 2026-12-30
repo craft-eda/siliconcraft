@@ -1,39 +1,50 @@
-//! `cargo xtask bench sec`: the sign-off check of a gate netlist against the RTL of a pinned
-//! design, and the check of the clock gate model.
+//! `cargo xtask bench sec`: the sign-off check of a gate netlist against the RTL of a corpus
+//! variant, and the check of the clock gate model.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
-use crate::pinned::{PINNED, Pinned, pinned_designs};
+use std::collections::BTreeMap;
+
 use crate::pulp::kit_table::{CONFIG, Config};
 use crate::pulp::proc::yosys;
+use crate::pulp::synth::{EQUIV_TABLE, EquivEntry, equiv_table};
 
-/// The reset ports `port=level` of `name` (from `bench/reference/synth.toml`) and its clock
-/// ports: from `bench/designs.toml` for a pinned design, from the `clocks` of its `synth.toml`
-/// entry for another one. A design with neither has no clock list, and the check refuses it.
+/// The library of the sign-off: the corpus variants run on sky130.
+const LIBRARY: &str = "sky130_hd";
+
+/// The reset ports `port=level` and the clock ports of the corpus variant `variant`, from its
+/// entry of `bench/corpus/equiv.toml` (the table `bench corpus pnr --equiv` reads). A variant
+/// without an entry, without a clock (`clock = ["none"]`) or with a clock edge other than
+/// `posedge` is refused, naming it.
 pub(crate) fn sec_ports(
-    cfg: &Config,
-    listed: &[Pinned],
-    name: &str,
+    table: &BTreeMap<String, EquivEntry>,
+    variant: &str,
 ) -> Result<(Vec<String>, Vec<String>)> {
-    let design = cfg
-        .design
-        .get(name)
-        .with_context(|| format!("{CONFIG}: no design `{name}`"))?;
-    let pinned: Option<Vec<String>> = listed
-        .iter()
-        .find(|p| p.name == name)
-        .map(|p| p.clocks.iter().map(|c| c.port.clone()).collect());
-    let clocks = match pinned {
-        Some(_) if !design.clocks.is_empty() => {
-            bail!("{name}: clocks are listed in {PINNED} and in {CONFIG}")
+    let e = table
+        .get(variant)
+        .with_context(|| format!("{EQUIV_TABLE}: no entry for variant `{variant}`"))?;
+    let clocks = match e.clock.as_slice() {
+        [port, edge] if edge == "posedge" => vec![port.clone()],
+        [none] if none == "none" => {
+            bail!("{variant}: {EQUIV_TABLE} says it has no clock, so there is nothing to check")
         }
-        Some(c) => c,
-        None => design.clocks.clone(),
+        other => bail!(
+            "{variant}: {EQUIV_TABLE}: clock {other:?} is not `[port, \"posedge\"]`, the form the sign-off takes"
+        ),
     };
-    Ok((design.reset.clone(), clocks))
+    let mut resets = Vec::new();
+    for (port, level) in &e.resets {
+        let v = match level.as_str() {
+            "low" => 0,
+            "high" => 1,
+            other => bail!("{variant}: {EQUIV_TABLE}: reset {port} is `{other}`, not low or high"),
+        };
+        resets.push(format!("{port}={v}"));
+    }
+    Ok((resets, clocks))
 }
 
 /// The paths of the tools of the sign-off.
@@ -47,48 +58,42 @@ pub(crate) struct SecTools {
 pub(crate) struct SecCtx<'a> {
     pub(crate) root: &'a Path,
     pub(crate) cfg: &'a Config,
-    pub(crate) listed: &'a [Pinned],
+    pub(crate) table: &'a BTreeMap<String, EquivEntry>,
     pub(crate) sec: &'a crate::sec::Config,
     pub(crate) tools: &'a SecTools,
 }
 
-/// The sign-off job of the design `name` against `netlist`, in the folder `work`.
+/// The sign-off job of the corpus variant `variant` against `netlist`, in the folder `work`: the
+/// top and the sources of the variant as the corpus reads them
+/// ([`crate::pulp::kit_table::pulp_inputs`]), its clocks and resets from `equiv.toml`.
 pub(crate) fn sec_job(
     c: &SecCtx,
-    name: &str,
+    variant: &str,
     netlist: &Path,
     work: &Path,
 ) -> Result<crate::sec::Job> {
-    let design = c
-        .cfg
-        .design
-        .get(name)
-        .with_context(|| format!("{CONFIG}: no design `{name}`"))?;
     let lib = c
         .cfg
         .library
-        .get(&design.library)
-        .with_context(|| format!("{CONFIG}: no library `{}`", design.library))?;
+        .get(LIBRARY)
+        .with_context(|| format!("{CONFIG}: no library `{LIBRARY}`"))?;
     let liberty = c.tools.hd.join(&lib.liberty);
     if !liberty.is_file() {
         bail!("{} does not exist", liberty.display());
     }
-    let (resets, clocks) = sec_ports(c.cfg, c.listed, name)?;
-    let scratch = work.join("rtl");
-    std::fs::create_dir_all(&scratch)?;
-    let crate::pulp::kit_table::Inputs {
-        sources, options, ..
-    } = crate::pulp::kit_table::inputs(c.root, design, &crate::pulp::kit_table::env_dir, &scratch)?;
+    let (resets, clocks) = sec_ports(c.table, variant)?;
+    let top = crate::pulp::rtl_bench::variant_of(c.root, variant)?.top;
+    let crate::pulp::kit_table::Inputs { sources, options } =
+        crate::pulp::kit_table::pulp_inputs(c.root, variant)?;
     let files: Vec<String> = sources.iter().map(|p| p.display().to_string()).collect();
     let gold_read = format!(
-        "read_slang {} --top {} {}",
+        "read_slang {} --top {top} {}",
         files.join(" "),
-        design.top,
         options.join(" ")
     );
     Ok(crate::sec::Job {
-        name: name.to_owned(),
-        top: design.top.clone(),
+        name: variant.to_owned(),
+        top,
         gold_read,
         netlist: netlist.to_path_buf(),
         liberty,
@@ -105,13 +110,21 @@ pub(crate) fn sec_job(
     })
 }
 
+/// [`EQUIV_TABLE`] of the repository.
+pub(crate) fn load_equiv_table(root: &Path) -> Result<BTreeMap<String, EquivEntry>> {
+    equiv_table(
+        &std::fs::read_to_string(root.join(EQUIV_TABLE))
+            .with_context(|| format!("cannot read {EQUIV_TABLE}"))?,
+    )
+}
+
 pub(crate) fn load_sec_config(root: &Path) -> Result<crate::sec::Config> {
     let text = std::fs::read_to_string(root.join(CONFIG))
         .with_context(|| format!("cannot read {CONFIG}"))?;
     crate::sec::load_config(&text)
 }
 
-/// The sign-off of the netlist `netlist` of the pinned design `name`, run in the folder `work`:
+/// The sign-off of the netlist `netlist` of the corpus variant `name`, run in the folder `work`:
 /// rIC3 on the RTL of the design against the netlist.
 ///
 /// # Errors
@@ -135,12 +148,12 @@ pub(crate) fn signoff_report(
             .with_context(|| format!("cannot read {CONFIG}"))?,
     )
     .with_context(|| format!("bad {CONFIG}"))?;
-    let listed = pinned_designs(root)?;
+    let table = load_equiv_table(root)?;
     let sec_cfg = load_sec_config(root)?;
     let ctx = SecCtx {
         root,
         cfg: &cfg,
-        listed: &listed,
+        table: &table,
         sec: &sec_cfg,
         tools: &st,
     };
@@ -148,7 +161,7 @@ pub(crate) fn signoff_report(
     crate::sec::run(&job)
 }
 
-/// `cargo xtask bench sec --design NAME`.
+/// `cargo xtask bench sec --variant ID`.
 pub fn sec_command(
     root: &Path,
     name: &str,
@@ -169,7 +182,7 @@ pub fn sec_command(
             .with_context(|| format!("cannot read {CONFIG}"))?,
     )
     .with_context(|| format!("bad {CONFIG}"))?;
-    let listed = pinned_designs(root)?;
+    let table = load_equiv_table(root)?;
     let mut sec_cfg = load_sec_config(root)?;
     if let Some(s) = timeout {
         sec_cfg.timeout_s = s;
@@ -191,7 +204,7 @@ pub fn sec_command(
     let ctx = SecCtx {
         root,
         cfg: &cfg,
-        listed: &listed,
+        table: &table,
         sec: &sec_cfg,
         tools: &st,
     };
@@ -267,40 +280,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn resets_and_clocks_come_from_existing_files() {
+    fn resets_and_clocks_come_from_the_equiv_table() {
         let root = crate::xtask_dir().join("..");
-        let read = |rel: &str| std::fs::read_to_string(root.join(rel)).unwrap();
-        let cfg: Config = toml::from_str(&read(CONFIG)).unwrap();
-        let listed = pinned_designs(&root).unwrap();
-        let ports = |name: &str| sec_ports(&cfg, &listed, name).unwrap();
-        // The resets are the `reset` lists of synth.toml, the clocks the ports of designs.toml.
+        let table = load_equiv_table(&root).unwrap();
         assert_eq!(
-            ports("ibex-small"),
+            sec_ports(&table, "ibex.minimal").unwrap(),
             (vec!["rst_ni=0".to_owned()], vec!["clk_i".to_owned()])
         );
-        assert_eq!(
-            ports("cdc-fifo-gray"),
-            (
-                vec!["src_rst_ni=0".to_owned(), "dst_rst_ni=0".to_owned()],
-                vec!["src_clk_i".to_owned(), "dst_clk_i".to_owned()]
-            )
+        // A variant without a clock is refused, naming it and the table.
+        let err = sec_ports(&table, "cvfpu.fp32_fma").unwrap_err().to_string();
+        assert!(
+            err.contains("cvfpu.fp32_fma") && err.contains("no clock") && err.contains(EQUIV_TABLE),
+            "{err}"
         );
-        // A design that is not pinned takes its clocks from its entry of synth.toml; one with
-        // none has no clock list (the check refuses it).
-        assert_eq!(
-            ports("mac4"),
-            (vec!["rst_n=0".to_owned()], vec!["clk".to_owned()])
+        // A variant without an entry is refused, naming it.
+        let err = sec_ports(&table, "nope.variant").unwrap_err().to_string();
+        assert!(
+            err.contains("nope.variant") && err.contains(EQUIV_TABLE),
+            "{err}"
         );
-        let mut both = toml::from_str::<Config>(&read(CONFIG)).unwrap();
-        both.design.get_mut("ibex-small").unwrap().clocks = vec!["x".to_owned()];
-        let err = sec_ports(&both, &listed, "ibex-small")
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("listed in"), "{err}");
-        let err = sec_ports(&cfg, &listed, "nope").unwrap_err().to_string();
-        assert!(err.contains(CONFIG) && err.contains("nope"), "{err}");
+        // A clock edge or a reset level the check does not take is refused.
+        let text = "[[variant]]\nid = \"a\"\nclock = [\"c\", \"negedge\"]\n\
+                    [[variant]]\nid = \"b\"\nclock = [\"c\", \"posedge\"]\nresets = { r = \"up\" }\n\
+                    [[variant]]\nid = \"c\"\nclock = [\"c\", \"posedge\"]\nresets = { r = \"high\", s = \"low\" }\n";
+        let t = equiv_table(text).unwrap();
+        assert!(
+            sec_ports(&t, "a")
+                .unwrap_err()
+                .to_string()
+                .contains("negedge")
+        );
+        assert!(sec_ports(&t, "b").unwrap_err().to_string().contains("`up`"));
+        assert_eq!(
+            sec_ports(&t, "c").unwrap().0,
+            vec!["r=1".to_owned(), "s=0".to_owned()]
+        );
         // The checker options are the only addition to synth.toml, and they parse.
-        let opts = crate::sec::load_config(&read(CONFIG)).unwrap();
+        let opts =
+            crate::sec::load_config(&std::fs::read_to_string(root.join(CONFIG)).unwrap()).unwrap();
         assert!(opts.timeout_s >= opts.per_output_s && opts.jobs >= 1);
     }
 

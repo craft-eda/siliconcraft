@@ -197,8 +197,8 @@ struct Design {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Source {
-    /// A checkpoint made here by our flow from a pinned design of `bench/designs.toml`.
-    Flow { design: String },
+    /// A checkpoint made here by our placed flow from a corpus variant.
+    Flow { variant: String },
     /// A checkpoint file whose path is in the environment variable `env`.
     Checkpoint { env: String },
 }
@@ -523,46 +523,40 @@ fn text(out: &std::process::Output) -> String {
     )
 }
 
-/// Makes the placed checkpoint of a pinned design with our own flow and returns its path.
-fn flow_checkpoint(root: &Path, sc: &Path, design: &str, work: &Path) -> Result<PathBuf> {
-    let cfg: crate::pulp::kit_table::Config = toml::from_str(&std::fs::read_to_string(
-        root.join(crate::pulp::kit_table::CONFIG),
-    )?)
-    .context("bad synth.toml")?;
-    let listed = crate::pinned::pinned_designs(root)?;
-    let pinned = listed
-        .iter()
-        .find(|p| p.name == design)
-        .with_context(|| format!("bench/designs.toml: no design `{design}`"))?;
-    let plan = crate::synth_area::plan(root, pinned, &cfg)?;
-    let hd = std::env::var_os("SC_SKY130_HD")
-        .map(PathBuf::from)
-        .context("SC_SKY130_HD is not set (run inside `nix develop .#synth`)")?;
-    let sclib = crate::sc_tools::build_sclib(root, &hd, sc)?;
-    let steps = std::fs::read_to_string(root.join(crate::synth_area::FLOW))?;
-    let flow = crate::sc_tools::flow_text(&plan.job, std::slice::from_ref(&sclib), &steps)?;
+/// The step whose checkpoint the viewer opens: the last step of the place stage of
+/// `bench corpus pnr --to place`, the one run folder that run keeps.
+const PLACED_STEP: &str = "place_check";
+
+/// Makes the placed checkpoint of the corpus variant `variant` and returns its path: `bench
+/// corpus pnr --variant V --to place` (synthesis, floorplan, global and detailed placement and
+/// the check) into `work`, then the checkpoint of its last step.
+fn flow_checkpoint(variant: &str, work: &Path) -> Result<PathBuf> {
     if work.exists() {
         std::fs::remove_dir_all(work)?;
     }
-    std::fs::create_dir_all(work.join("in"))?;
-    std::fs::create_dir_all(work.join("out"))?;
-    std::fs::copy(&plan.sdc, work.join("in/design.sdc"))?;
-    std::fs::write(work.join("flow.toml"), flow)?;
-    eprintln!("view-bench: {design}: our flow (synthesis and placement), this takes minutes");
-    let (log, ok) = crate::sc_tools::sc_leg(
-        sc,
-        &plan.dont_use,
-        &plan.buffering,
-        work,
-        &["--run-dir", "run"],
-    )?;
-    std::fs::write(work.join("sc.log"), &log)?;
-    if !ok {
-        bail!("our flow failed:\n{}", crate::sc_tools::tail(&log));
-    }
-    let step = StepPath::parse("detailed").map_err(|d| anyhow::anyhow!("{d:?}"))?;
-    sc_app::store::resolve_step(&work.join("run"), &step)
-        .map_err(|d| anyhow::anyhow!("the checkpoint of `detailed`: {d:?}"))
+    std::fs::create_dir_all(work)?;
+    eprintln!("view-bench: {variant}: our flow (synthesis and placement), this takes minutes");
+    let work_arg = work.to_string_lossy().into_owned();
+    xtask::cmd::run(
+        "cargo",
+        &[
+            "xtask",
+            "bench",
+            "corpus",
+            "pnr",
+            "--variant",
+            variant,
+            "--to",
+            "place",
+            "--dry",
+            "--run-dir",
+            &work_arg,
+        ],
+    )
+    .with_context(|| format!("the placed flow of {variant} failed"))?;
+    let step = StepPath::parse(PLACED_STEP).map_err(|d| anyhow::anyhow!("{d:?}"))?;
+    sc_app::store::resolve_step(&work.join(variant), &step)
+        .map_err(|d| anyhow::anyhow!("the checkpoint of `{PLACED_STEP}`: {d:?}"))
 }
 
 fn tile_route(root: &Path, given: Option<&Path>) -> Result<PathBuf> {
@@ -601,7 +595,6 @@ fn measure(
     cfg: &Config,
     sc: &Path,
     route_bin: &Path,
-    root: &Path,
     out_dir: &Path,
     threads: usize,
     runs: usize,
@@ -613,7 +606,7 @@ fn measure(
     }
     std::fs::create_dir_all(&work)?;
     let checkpoint = match &d.source {
-        Source::Flow { design } => flow_checkpoint(root, sc, design, &work.join("flow"))?,
+        Source::Flow { variant } => flow_checkpoint(variant, &work.join("flow"))?,
         Source::Checkpoint { env } => {
             let path = std::env::var_os(env).map(PathBuf::from).with_context(|| {
                 format!("{}: set {env} to a checkpoint of the current schema", d.id)
@@ -867,7 +860,6 @@ fn gates(root: &Path, o: &Options) -> Result<()> {
             &cfg,
             &sc,
             &route_bin,
-            root,
             &out_dir,
             o.threads,
             runs,
@@ -1090,7 +1082,7 @@ mod tests {
             .filter(|d| d.ci)
             .map(|d| d.id.as_str())
             .collect();
-        assert_eq!(ci, ["ibex-small"]);
+        assert_eq!(ci, ["ibex.minimal"]);
         assert!(
             !std::fs::read_to_string(root.join(CONFIG))
                 .unwrap()

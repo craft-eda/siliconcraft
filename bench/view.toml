@@ -45,12 +45,12 @@ g6_p99_tile_bytes = 262144
 g5_zoom_rounds = 4
 
 # Ibex runs in `cargo xtask ci` when the tile crates or the server change. Its checkpoint is made
-# by our own flow from the pinned RTL (`nix develop .#synth`): synthesis, floorplan, global and
-# detailed placement of `bench/flows/synth-area.toml`; nothing is stored in the repository.
+# by our own flow from the corpus variant (`nix develop .#synth`): `bench corpus pnr --to place`,
+# synthesis, floorplan, global and detailed placement; nothing is stored in the repository.
 [[design]]
-id = "ibex-small"
+id = "ibex.minimal"
 ci = true
-source = { kind = "flow", design = "ibex-small" }
+source = { kind = "flow", variant = "ibex.minimal" }
 [design.gates]
 g1_build_wall_s = 30.0
 g1_peak_rss_gib = 4.0

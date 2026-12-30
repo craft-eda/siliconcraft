@@ -157,9 +157,6 @@ mod tests {
                 d.top
             );
         }
-        if s.reset.is_empty() {
-            bail!("{name}: no reset port for the sequential check");
-        }
         if s.manifest.as_ref().map(|m| (&m.file, &m.id))
             != d.manifest.as_ref().map(|m| (&m.file, &m.id))
         {

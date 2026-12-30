@@ -214,14 +214,6 @@ pub struct Design {
     /// Further `read_slang` options, verbatim.
     #[serde(default)]
     pub slang_options: Vec<String>,
-    /// The reset ports of the sequential equivalence check, `port=level`.
-    #[serde(default)]
-    pub reset: Vec<String>,
-    /// The clock ports of the sequential equivalence check of a design that `bench/designs.toml`
-    /// does not list (the smoke design). A listed design takes its clocks from there, and a
-    /// design with both is an error.
-    #[serde(default)]
-    pub clocks: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -363,7 +355,7 @@ pub fn inputs(
 /// reads from a copy, a `[[source]]` row of `bench/corpus/rtl-bench-overlay.toml`, is the copy),
 /// then the options that `read_slang` gets for every variant (`rtl_bench::Variant::read_slang_args`)
 /// and `-I` and `-D` of the list.
-fn pulp_inputs(root: &Path, id: &str) -> Result<Inputs> {
+pub(crate) fn pulp_inputs(root: &Path, id: &str) -> Result<Inputs> {
     use crate::pulp::{filelist, rtl_bench};
     let pkg = crate::pulp::set::package()?;
     let v = rtl_bench::variant_of(root, id)?;

@@ -162,36 +162,37 @@ pub enum Suite {
         trees: String,
     },
     /// The sign-off equivalence check: sequential equivalence from reset of a gate netlist
-    /// against the RTL of a pinned design, decided by rIC3 (design page
+    /// against the RTL of a corpus variant, decided by rIC3 (design page
     /// `design/frontend-and-synthesis/equivalence`). Exits non-zero unless every output bit is
     /// proved; a time limit, a refusal and an output without a result fail it. Prints the
     /// counts and, for each output that is not proved, the reason. Needs `nix develop .#ref`.
     Sec {
-        /// A pinned design of `bench/reference/synth.toml`.
-        #[arg(long, value_name = "NAME", required_unless_present = "model_check")]
-        design: Option<String>,
+        /// A corpus variant (`design.variant`) with an entry in `bench/corpus/equiv.toml`, which
+        /// gives its clock and resets; the RTL is read as the corpus reads it.
+        #[arg(long, value_name = "ID", required_unless_present = "model_check")]
+        variant: Option<String>,
         /// The netlist to check.
         #[arg(
             long,
             value_name = "FILE",
-            requires = "design",
+            requires = "variant",
             required_unless_present = "model_check"
         )]
         netlist: Option<std::path::PathBuf>,
         /// The time limit of the whole check in seconds; `[sec] timeout_s` of
         /// `bench/reference/synth.toml` by default.
-        #[arg(long, value_name = "SECONDS", requires = "design")]
+        #[arg(long, value_name = "SECONDS", requires = "variant")]
         timeout: Option<u64>,
         /// Check the netlist with its first `xor2_1` swapped for an `or2_1` (the negative
         /// control). The command then exits non-zero because the netlist is not equivalent;
         /// the output shows the outputs that differ.
-        #[arg(long, requires = "design")]
+        #[arg(long, requires = "variant")]
         negative_control: bool,
         /// Check the hand-written clock gate model instead: against the PDK functional model
         /// in simulation, and the flow form of the cell against the exact latch with rIC3.
         /// Controls (mutants of the model) must be found. Needs `SC_IVERILOG` and
         /// `SC_SKY130_MODELS`.
-        #[arg(long, conflicts_with_all = ["design", "netlist", "timeout", "negative_control"])]
+        #[arg(long, conflicts_with_all = ["variant", "netlist", "timeout", "negative_control"])]
         model_check: bool,
     },
     /// Our synthesis flow on the pinned designs (`bench/flows/synth-area.toml`): lowering, logic
@@ -1258,13 +1259,13 @@ fn sec(root: &Path, suite: &Suite) -> Result<()> {
             model_check: true, ..
         } => crate::sec_cmd::model_check(root),
         Suite::Sec {
-            design: Some(design),
+            variant: Some(variant),
             netlist: Some(netlist),
             timeout,
             negative_control,
             ..
-        } => crate::sec_cmd::sec_command(root, design, netlist, *timeout, *negative_control),
-        _ => bail!("`bench sec` needs --design with --netlist, or --model-check"),
+        } => crate::sec_cmd::sec_command(root, variant, netlist, *timeout, *negative_control),
+        _ => bail!("`bench sec` needs --variant with --netlist, or --model-check"),
     }
 }
 
