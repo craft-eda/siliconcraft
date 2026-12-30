@@ -82,7 +82,6 @@ export default defineConfig({
                 "benchmarks/placement-sky130-method",
                 "benchmarks/routing-method",
                 "benchmarks/ispd2008-method",
-                "benchmarks/cts-method",
                 "benchmarks/orfs-method",
                 "benchmarks/place-eval-method",
                 "benchmarks/buffered-model-method",

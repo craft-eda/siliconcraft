@@ -114,21 +114,6 @@ pub(crate) fn tail(path: &Path, n: usize) -> String {
     lines[lines.len().saturating_sub(n)..].join("\n")
 }
 
-/// The first line of `bin <arg>`, as `bench ref-tools` and `bench ref-synth` print the tools
-/// they run: the version the pinned build reports, not a string read out of a nix file.
-pub(crate) fn tool_version(bin: &Path, arg: &str) -> Result<String> {
-    let out = Command::new(bin)
-        .arg(arg)
-        .output()
-        .with_context(|| format!("cannot run {}", bin.display()))?;
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .to_owned())
-}
-
 /// The `METRIC <tag> cells <n> hpwl_dbu <v>` line of [`HPWL_PROC`] in a log, as `(cells, hpwl)`.
 pub(crate) fn parse_metric(log: &str, tag: &str) -> Option<(u64, f64)> {
     log.lines().find_map(|l| {

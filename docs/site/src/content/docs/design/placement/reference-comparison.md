@@ -18,7 +18,7 @@ ORFS's timing-driven global placement calls `repair_design` itself and, by defau
 
 **Same inputs.** Both flows read the netlist our synthesis wrote and the SDC our flow read (`bench corpus pnr` keeps both), with the same utilisation, aspect ratio, core margin and pin layers. ORFS skips synthesis with its own mechanism for a given netlist, `SYNTH_NETLIST_FILES` [@orfs-synth-preamble]. The command refuses a platform whose Liberty files or row site are not the kit's. On `asap7` it selects the corner of the kit's Liberty files (`CORNER = TC`, TT); the platform default is the fast corner `BC` [@orfs-asap7-config]. Every other setting is the platform's or the ORFS default, and the command prints each with its source.
 
-**One measure.** Every placement is written as DEF and scored by one command, `cargo xtask bench place-eval` ([Placement scoring, method](/benchmarks/place-eval-method/)): `siliconcraft` reads the DEF and reports the wirelength, the setup timing and design rule violations with ideal clocks and the placement wire estimate, and the cells, buffers and area. OpenROAD scores the same files as an agreement check, with the wire RC of the ORFS platform on both sides.
+**One measure.** Every placement is written as DEF and scored by the same code: `siliconcraft` reads the DEF and reports the wirelength, the setup timing and design rule violations with ideal clocks and the placement wire estimate, and the cells, buffers and area. `cargo xtask bench place-eval` scores a placed DEF ([Placement scoring, method](/benchmarks/place-eval-method/)); the ORFS row of `bench corpus pnr --flow orfs` is measured by the one judge of `bench corpus pnr` on the DEF the reference flow writes, with the wire RC of the ORFS platform.
 
 **The ORFS pin.** ORFS commit `d4559fcdd0b460bada482e3f91d36c3bbcf0587c` (master, 2026-10-28) with OpenROAD `6556255d82c707820dd400e9b8cf331b378b735e` (2026-10-27), the OpenROAD that `nix develop .#ref` already builds. It is the first ORFS master commit whose OpenROAD submodule (`98c6045c`, 2026-10-27) is not older than our OpenROAD pin; the master commit before it points at an OpenROAD 731 commits older. The 61 OpenROAD commits between our pin and that submodule change global routing, IR drop analysis, multi-bit flop clustering and the timer update, and none of the floorplan, pin placement, global placement, `repair_design` or detailed placement commands that the stages run. ORFS is a separate fixed-output fetch (`nix/orfs.nix`, sparse: the flow scripts and the two platforms), so changing it rebuilds nothing else.
 
@@ -57,7 +57,7 @@ With taps our ibex.minimal placement is 0.05 % away from ORFS without repair (44
 
 ## Evidence
 
-Half-perimeter wirelength in database units (1000 per um on both kits), one measure for all three placements, on the netlists and floorplans of `bench corpus pnr` (`--threads 4`) and `bench corpus pnr --flow orfs --from placement --from-dir DIR --to placement --no-repair` (20 threads). This table puts each instance pin at the mean of the centres of its shapes (OpenROAD `getAvgXY`), which on serial_link.default sky130 without repair gives 0.12 % more than the centre of their bounding box that `bench place-eval` uses:
+Half-perimeter wirelength in database units (1000 per um on both kits), one measure for all three placements, on the netlists and floorplans of `bench corpus pnr` (`--threads 4`) and `bench corpus pnr --flow orfs --from placement --from-dir DIR --to placement --no-repair` (20 threads). This table puts each instance pin at the mean of the centres of its shapes (OpenROAD `getAvgXY`), which on serial_link.default sky130 without repair gives 0.12 % more than the centre of their bounding box that the scoring uses:
 
 | Variant, kit | Ours | ORFS without repair | ORFS with repair |
 | --- | --- | --- | --- |
@@ -68,7 +68,7 @@ Half-perimeter wirelength in database units (1000 per um on both kits), one meas
 
 The numbers compare placements of different netlists (the table above): ORFS places port buffers and drops dead cells and the buffers of our synthesis. On serial_link.default the dead cells are 7 to 8 % of our cells. The ORFS stages through detailed placement took 49 s (serial_link.default, sky130) to 117 s (ibex.minimal, ASAP7) of wall time, global placement 16 s to 29 s of it.
 
-Scored with `bench place-eval` (sky130, serial_link.default, from one `bench corpus pnr` run with the SDC copy in the units of the library; OpenROAD agrees on the wirelength, the cells and the violating endpoints, and within 2.2 % on WNS):
+Scored by `siliconcraft` (sky130, serial_link.default, from one `bench corpus pnr` run with the SDC copy in the units of the library; at commit `e01fd17a5f` OpenROAD, through a check command that has since been removed, agreed on the wirelength, the cells and the violating endpoints, and within 2.2 % on WNS):
 
 | Placement | HPWL (dbu) | Cells | WNS (ns) | TNS (ns) | Violating endpoints |
 | --- | --- | --- | --- | --- | --- |
@@ -124,7 +124,7 @@ serial_link.default on sky130, the four placements of the comparison: our flow (
 | ORFS with repair | 215521057.5 | 15229 | 880 | 3150 | 111810 | -5.863 | -6620.0 | 2038 | 103 | 7 |
 | Our placer on the ORFS design | 212226280 | 14795 | 446 | 3150 | 119204 | -5.564 | -6396.8 | 2036 | 1036 | 39 |
 
-No placement has a fanout violation (no fanout limit applies). Scoring took 0.6 s to 1.4 s of wall time and 1.5 s to 1.9 s of CPU time per placement, with a peak resident set of 108 to 130 MiB; OpenROAD took 1.2 s to 1.8 s and about 300 MiB.
+No placement has a fanout violation (no fanout limit applies). The OpenROAD tables below were measured at commit `3602d017f4` with a check command that has since been removed. Scoring took 0.6 s to 1.4 s of wall time and 1.5 s to 1.9 s of CPU time per placement, with a peak resident set of 108 to 130 MiB; OpenROAD took 1.2 s to 1.8 s and about 300 MiB.
 
 OpenROAD on the same files:
 
@@ -144,7 +144,7 @@ Routing, on tiles of 6.9 um over `met1` to `met5` (lengths in um; utilisation is
 | ORFS with repair | 3.51 | 215 521.1 | 1 616 477.3 | 0 (0) | 0.527 | 0.396 | 5184 | 0 | 0.836 | 0.647 |
 | Our placer on the ORFS design | 4.12 | 212 226.3 | 1 616 517.1 | 0 (0) | 0.640 | 0.523 | 5184 | 0 | 0.907 | 0.873 |
 
-The routing numbers are from a second run of the command on the same files with this change (8 threads, load average 46 to 39); the DEF of our placer on the ORFS design was written again by `io.write_def` with `special_via_form = "path"` (same placement, same wirelength). Why the correlation is lower on the ORFS placements is under Evidence. The four placements measure 0.62 to 0.87, so the threshold of 0.5 of `bench place-eval` keeps a margin below the lowest.
+The routing numbers are from a second run on the same files with this change (8 threads, load average 46 to 39); the DEF of our placer on the ORFS design was written again by `io.write_def` with `special_via_form = "path"` (same placement, same wirelength). The four placements measure 0.62 to 0.87.
 
 The wirelength, the cells and the violating endpoints are equal on all four; WNS differs by 1.0 % to 2.2 % and TNS by 0.01 % to 0.7 %, from the two delay calculators and the two Steiner tree builders on the same unit RC.
 

@@ -62,8 +62,6 @@ pub(crate) struct OrFiles {
     pub(crate) lefs: Vec<PathBuf>,
     pub(crate) libertys: Vec<PathBuf>,
     pub(crate) set_rc: PathBuf,
-    /// The time unit of the reports of the tool, in ns (the unit of the Liberty files).
-    pub(crate) time_unit_ns: f64,
 }
 
 /// The Tcl that records the I/O delays while the SDC is read: `set_input_delay` and

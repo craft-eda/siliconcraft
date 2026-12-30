@@ -34,7 +34,7 @@ Memory: the map is 4 bytes per tile and layer. A layer is built at a time and ta
 
 ## Evidence
 
-The four serial_link sky130 placements of [placement scoring](/benchmarks/place-eval-method/), scored by `bench place-eval --check-openroad` on tiles of 6.9 um over `met1` to `met5`. Lengths are in um, utilisation is demand over free track length; OpenROAD's numbers are its `global_route` usage and capacity per GCell with the platform setup [@orfs-sky130hd-fastroute], summed over the same layers, and the rank correlation is over the GCells, our tiles summed onto them.
+The four serial_link sky130 placements of [placement scoring](/benchmarks/place-eval-method/), scored on tiles of 6.9 um over `met1` to `met5`, and by OpenROAD through a check command that has since been removed (measured at commit `2b81782e25`). Lengths are in um, utilisation is demand over free track length; OpenROAD's numbers are its `global_route` usage and capacity per GCell with the platform setup [@orfs-sky130hd-fastroute], summed over the same layers, and the rank correlation is over the GCells, our tiles summed onto them.
 
 | Placement | Demand | Capacity | Overflow (tiles) | Peak utilisation | Top 1 % | OpenROAD overflow | OpenROAD peak | Rank correlation |
 |---|---|---|---|---|---|---|---|---|

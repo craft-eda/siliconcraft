@@ -5,7 +5,7 @@ description: External verdicts, benchmarks, gates per stage and the tests of clo
 
 ## Decision
 
-Our skew numbers and checks are self-checks. The verdict for a gate comes from external tools, as for equivalence and routing. The comparison of a built tree with the reference tree on the same placement is built (`bench cts-compare`, below); the gates are the design the code follows.
+Our skew numbers and checks are self-checks. The verdict for a gate comes from external tools, as for equivalence and routing. The comparison of a built tree with the reference tree on the same placement is two rows of the same metrics (below); the gates are the design the code follows.
 
 ```mermaid
 flowchart TD
@@ -38,9 +38,9 @@ flowchart TD
 
 Tools run through `cargo xtask` only, never linked. Command names and options of each tool are verified at the pinned version and recorded here.
 
-**`bench cts-compare`** (`xtask-stack/src/cts_compare.rs`, `nix develop .#ref`). For each pre-CTS placed DEF: `siliconcraft` reads it with the SDC (the cost of reading), then reads it again and runs `place.legalize scope = illegal`, `cts.check`, `cts.build`, `cts.refine` (left out with `--no-refine`) and `io.write_def`; OpenROAD reads the same files, then runs `clock_tree_synthesis -buf_list {...} -sink_clustering_enable -repair_clock_nets` with the same buffers (the arguments of the CTS stage of the pinned flow scripts; on ASAP7, whose platform has no buffer list, no `-buf_list`, after `repair_clock_inverters` and `set_dont_use`, as those scripts do), `detailed_placement` and `write_def`. Both trees are then timed by OpenSTA inside OpenROAD on the platform's LEF, Liberty and `setRC.tcl`: `set_propagated_clock [all_clocks]`, `estimate_parasitics -placement`, `get_property <pin> arrival_max_rise`, `arrival_max_fall`, `slew_max_rise` and `slew_max_fall` of every pin of `all_registers -edge_triggered -clock_pins` (latency and global skew), `report_clock_skew -setup` and `-hold` (the worst skew of a timed pair), `sta::worst_slack_cmd max` and `min`, `check_placement -verbose`; `siliconcraft` adopts both (`cts.adopt`, `cts.report`: buffers, inverters, their area, the clock wire as Steiner trees over each net), checks the placement (`place.check require = report`) and times both with our timer (`timing.clock_latency` with propagated clocks on the Steiner wire model: latency, skew and slew at the register clock pins). Every run is measured (wall time, CPU time, peak memory); the cost of a tree is its run less the reading run. The commands and options above were checked with `help` at the pinned OpenROAD (0-unstable-2026-10-27-6556255); `report_clock_latency` exists there too. `--ours-only` skips the reference and the external timing (for the thread measurements); `--set` passes knobs to our flows; `--macros DIR` adds the generated macro views of a placement with memory macros (their libraries for `siliconcraft`, their LEF and Liberty files for OpenROAD).
+**Tree against the reference tree.** `cargo xtask bench corpus pnr --flow orfs --from cts --from-dir <our run folder>` starts ORFS from the placed DEF of our run and runs its clock tree synthesis (target `orfs-from-sc-<kit>`). Both rows are measured by the one judge on the written DEF, so the same code times both trees. The judged output `clock_tree` (keys `clock_tree.*` in `bench/metrics.toml`) has the latency per clock (minimum, median, maximum), the setup skew, the worst slew, and the number and area of the clock buffers.
 
-The placement of the comparison is one the reference legaliser accepts: its `detailed_placement` (the default negotiation legaliser, and with `-incremental` or `-use_diamond_legalizer`) moves about 9 000 cells of our own legal placement of the corpus Ibex (wirelength +30 % to +63 %), against 0.6 % moves on the flow scripts' placement of the same design, so the sky130 numbers on [Tree building](/design/cts/tree-building/) use the flow scripts' placement.
+The reference legaliser moves many cells of a placement of ours, so the sky130 numbers on [Tree building](/design/cts/tree-building/) use the placement of the flow scripts.
 
 **Decision: external verdicts.** Evidence: an independent timer and extractor catch errors that our own skew numbers would hide. Revisit when: packaging blocks a tool.
 
@@ -48,11 +48,16 @@ The placement of the comparison is one the reference legaliser accepts: its `det
 
 ## Benchmarks
 
-The sets and their use are on [Clock tree suites](/benchmarks/cts-method/).
+| Set | Use |
+|---|---|
+| sky130 `ibex-small`, the PULP corpus designs and the largest pinned design, placed and legalised by us | All stages on a real PDK |
+| The same designs with OpenROAD's tree | Timer correlation in propagated mode; the baseline of the build and refine gates |
+| ISPD 2009 and 2010 CTS contests [@ispd09cts; @ispd10cts] | Build and refine against published results [@contango10; @lkm10; @shih10]; the DME against level-clustering builder experiment |
+| Synthetic designs with 0.5 and 2 million sinks | Run time and memory targets; no quality gate |
 
 ## Gates per stage
 
-- **Timer readiness and schedule.** On `ibex-small` and two corpus designs with OpenROAD's tree (`bench cts-correlate`), at the OpenSTA CPPR setting that experiment X5 fixes:
+- **Timer readiness and schedule.** On `ibex-small` and two corpus designs with OpenROAD's tree (the rows of `bench corpus pnr --flow orfs --from cts`), at the OpenSTA CPPR setting that experiment X5 fixes:
   - per-sink propagated latency within 1 ps of OpenSTA on our SPEF, and Spearman's rho of at least 0.9 on setup and hold endpoint slacks; the same with OpenROAD's own extraction within the existing wire-model limits. The 1 ps limit needs driver slew parity with OpenSTA; until the timer has it, the latency gate is Spearman's rho of at least 0.9 on per-sink latencies with the median error recorded;
   - design-rule check counts equal to OpenSTA's on the same SPEF;
   - every incremental clock edit kind gives bit-identical values to a full update (`timing.check_full`), and `rebuilds_clock_network` stays 0 on a refine-like edit trace;

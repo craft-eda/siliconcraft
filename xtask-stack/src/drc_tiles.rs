@@ -4,7 +4,7 @@
 //! them. The die is cut into tiles; a tile whose report reaches the cap is cut into four and
 //! checked again, until no tile is at the cap. A marker belongs to the tile that holds its
 //! lower-left corner (tiles are half-open, so they partition the die), so a marker on the edge of
-//! two tiles is counted once. Used by `bench route-detailed` and `bench drc-compare`.
+//! two tiles is counted once. Used by `bench drc-compare`.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -371,15 +371,6 @@ pub(crate) fn confirm(
     Ok(out)
 }
 
-/// The markers per kind.
-pub(crate) fn per_kind(markers: &[Marker]) -> BTreeMap<String, u64> {
-    let mut out = BTreeMap::new();
-    for m in markers {
-        *out.entry(m.0.clone()).or_default() += 1;
-    }
-    out
-}
-
 #[cfg(test)]
 #[allow(
     clippy::cast_precision_loss,
@@ -556,7 +547,6 @@ mod tests {
         let c = check(&[], &def, 1, &dir, "t", &mut run).unwrap();
         assert_eq!(c.markers.len(), 12_000);
         assert!(c.rounds >= 2, "rounds {}", c.rounds);
-        assert_eq!(per_kind(&c.markers)["Short"], 12_000);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

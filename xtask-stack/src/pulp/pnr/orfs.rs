@@ -305,7 +305,7 @@ fn judge_stage(
     sdc: &Path,
     period: Option<&Period>,
     run: &FullRun,
-) -> Result<Option<serde_json::Value>> {
+) -> Result<(Option<serde_json::Value>, Option<serde_json::Value>)> {
     let def = stage_def_path(work);
     let _ = std::fs::remove_file(&def);
     run.run
@@ -325,7 +325,74 @@ fn judge_stage(
         }
         _ => None,
     };
-    Ok(point)
+    // The clock section needs no period: the tree is judged in the DEF of the stage.
+    let clock = match env.ctx {
+        Some(ctx) => Some(front_run::judge_clock(ctx, env.areas, work, &def, sdc)?),
+        None => None,
+    };
+    Ok((point, clock))
+}
+
+/// The metric names of the stage `5_1_grt` of ORFS (`<logs>/5_1_grt.json`) and the key of our
+/// `groute` output each one gives, in the unit of that key. A key with no counterpart (our
+/// overflow is in um of demand over capacity, the reference counts tracks) stays absent.
+const GRT_METRICS: [(&str, &[&str]); 2] = [
+    (
+        "wirelength_um",
+        &[
+            "globalroute__route__wirelength__estimate",
+            "globalroute__route__wirelength",
+        ],
+    ),
+    ("vias", &["globalroute__route__vias"]),
+];
+
+/// The metric names of the stage `5_2_route` (`<logs>/5_2_route.json`) and the key of our
+/// `droute` output each one gives.
+const DRT_METRICS: [(&str, &[&str]); 2] = [
+    ("vias", &["detailedroute__route__vias"]),
+    ("violations", &["detailedroute__route__drc_errors"]),
+];
+
+/// The `groute` and `droute` outputs of a row of ORFS from the metrics files of its routing
+/// stages: the first metric of each list that the file has, a number; none: the key is absent
+/// and so is an output with no key.
+fn route_outputs_of(
+    grt: Option<&serde_json::Value>,
+    route: Option<&serde_json::Value>,
+) -> BTreeMap<String, serde_json::Value> {
+    let pick = |file: Option<&serde_json::Value>, table: &[(&str, &[&str])]| {
+        let mut o = serde_json::Map::new();
+        for (key, names) in table {
+            let found = names
+                .iter()
+                .find_map(|n| file?.get(n).filter(|v| v.is_number()).cloned());
+            if let Some(v) = found {
+                o.insert((*key).to_owned(), v);
+            }
+        }
+        o
+    };
+    let mut out = BTreeMap::new();
+    for (name, o) in [
+        ("groute", pick(grt, &GRT_METRICS)),
+        ("droute", pick(route, &DRT_METRICS)),
+    ] {
+        if !o.is_empty() {
+            out.insert(name.to_owned(), serde_json::Value::Object(o));
+        }
+    }
+    out
+}
+
+/// The routing outputs of the run: the metrics files of the stages that ran, none for a stage
+/// that did not run or whose file does not read.
+fn route_outputs(logs: &Path) -> BTreeMap<String, serde_json::Value> {
+    let read = |stage: &str| -> Option<serde_json::Value> {
+        serde_json::from_str(&std::fs::read_to_string(logs.join(format!("{stage}.json"))).ok()?)
+            .ok()
+    };
+    route_outputs_of(read("5_1_grt").as_ref(), read("5_2_route").as_ref())
 }
 
 /// Refuses `--no-repair` for a run that does not end at the placement: the placement without
@@ -449,7 +516,7 @@ fn run_one(env: &OrfsEnv, v: &Variant, period: Option<&Period>, tag: Option<&str
         .unwrap_or(&work)
         .to_string_lossy()
         .into_owned();
-    let res = (|| -> Result<(Option<FullRun>, Option<serde_json::Value>)> {
+    let res = (|| -> Result<(Option<FullRun>, Option<serde_json::Value>, Option<serde_json::Value>)> {
         std::fs::create_dir_all(&work)?;
         let sdc = work.join(super::KEPT_SDC);
         if env.from == "synth" {
@@ -480,16 +547,16 @@ fn run_one(env: &OrfsEnv, v: &Variant, period: Option<&Period>, tag: Option<&str
         std::fs::create_dir_all(&job.out)?;
         let run = job.run(env.root)?;
         if run.failed.is_some() {
-            return Ok((Some(run), None));
+            return Ok((Some(run), None, None));
         }
         if !run.stages.iter().any(|s| s.name == CTS_STAGE) {
-            return Ok((Some(run), None));
+            return Ok((Some(run), None, None));
         }
-        let point = judge_stage(env, &work, &sdc, period, &run)?;
-        Ok((Some(run), point))
+        let (point, clock) = judge_stage(env, &work, &sdc, period, &run)?;
+        Ok((Some(run), point, clock))
     })();
     match res {
-        Ok((run, point)) => {
+        Ok((run, point, clock)) => {
             if let Some(run) = &run {
                 let steps: Vec<StepRow> = run.stages.iter().map(step_row).collect();
                 let restored = run.stages.iter().filter(|s| s.cached).count();
@@ -517,6 +584,12 @@ fn run_one(env: &OrfsEnv, v: &Variant, period: Option<&Period>, tag: Option<&str
             }
             if let Some(p) = point {
                 row.outputs.insert("front".to_owned(), p);
+            }
+            if let Some(run) = &run {
+                row.outputs.extend(route_outputs(&run.orfs_logs));
+            }
+            if let Some(c) = clock {
+                row.outputs.insert(front_run::CLOCK_OUTPUT.to_owned(), c);
             }
         }
         Err(e) => {
@@ -1254,5 +1327,26 @@ mod tests {
             logs.join("ibex.minimal/front2/4_1_cts.def")
         );
         assert_eq!(STAGE_DEF, "4_1_cts.def");
+    }
+
+    /// The routing outputs come from the metrics files of the stages under the keys of our own
+    /// `groute` and `droute` outputs; a metric the file lacks, or that is not a number, is absent.
+    #[test]
+    fn the_routing_metrics_map_to_the_keys_of_our_row() {
+        let grt = serde_json::json!({
+            "globalroute__route__wirelength__estimate": 1234.5,
+            "globalroute__route__vias": 77,
+        });
+        let route = serde_json::json!({
+            "detailedroute__route__vias": 80,
+            "detailedroute__route__drc_errors": "none",
+        });
+        let o = route_outputs_of(Some(&grt), Some(&route));
+        assert_eq!(o["groute"]["wirelength_um"], 1234.5);
+        assert_eq!(o["groute"]["vias"], 77);
+        assert_eq!(o["droute"]["vias"], 80);
+        assert!(o["droute"].get("violations").is_none(), "{o:?}");
+        assert!(o["groute"].get("overflow_um").is_none(), "{o:?}");
+        assert!(route_outputs_of(None, None).is_empty());
     }
 }

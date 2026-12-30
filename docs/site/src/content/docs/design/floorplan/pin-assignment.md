@@ -32,7 +32,7 @@ flowchart LR
 
 ## Measurements
 
-All HPWL in millions of DBU (sky130, 1000 DBU per micron). Unless a table says otherwise, the numbers are our measure (`place.check`, `place.detailed`), which is within 0.04 % of the OpenROAD HPWL procedure of `bench place-eval` on every DEF scored in experiment 6. Each run is one `siliconcraft run` of the release build at 28 threads; the results are identical at 1 thread.
+All HPWL in millions of DBU (sky130, 1000 DBU per micron). Unless a table says otherwise, the numbers are our measure (`place.check`, `place.detailed`), which was within 0.04 % of the OpenROAD HPWL procedure on every DEF scored in experiment 6 (measured at commit `3a361bfbe9`, with a check command that has since been removed). Each run is one `siliconcraft run` of the release build at 28 threads; the results are identical at 1 thread.
 
 Setups:
 
@@ -121,7 +121,7 @@ The pins follow the cells of the second placement, which are much closer to thei
 
 ### 6. Port nets and internal nets
 
-OpenROAD HPWL procedure of `bench place-eval`, split into the nets with a port (`getBTerms`) and the others.
+HPWL by the OpenROAD procedure (measured at commit `3a361bfbe9`, with a check command that has since been removed), split into the nets with a port (`getBTerms`) and the others.
 
 | Placement | Total | Port nets | Internal nets |
 |---|---|---|---|

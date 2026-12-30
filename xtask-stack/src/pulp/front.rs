@@ -344,6 +344,11 @@ pub(crate) struct Judge {
 
 const MARK_CLK: &str = "SC_FRONT_CLK ";
 const MARK_HOLD: &str = "SC_FRONT_HOLD ";
+/// The line of the clock section per clock: name, register clock pins, smallest, median and
+/// largest latency and the worst slew, in ps.
+const MARK_CLK_LAT: &str = "SC_CLOCK_LAT ";
+const MARK_SKEW_BEGIN: &str = "SC_CLOCK_SKEW_BEGIN";
+const MARK_SKEW_END: &str = "SC_CLOCK_SKEW_END";
 const MARK_CLOCKS: &str = "SC_FRONT_CLOCKS ";
 /// The line the judge prints for each generated clock of the constraints: its name and the
 /// number of pins it is defined on.
@@ -360,6 +365,26 @@ const MARK_POWER_BEGIN: &str = "SC_FRONT_POWER_BEGIN";
 const MARK_POWER_END: &str = "SC_FRONT_POWER_END";
 const MARK_BEGIN: &str = "SC_FRONT_PATHS_BEGIN";
 const MARK_END: &str = "SC_FRONT_PATHS_END";
+
+/// The Tcl that prints the clock-network cells and the hold buffers of the design: for each
+/// instance with an output on a net of the clock network, `SC_FRONT_CLK <name> <master>`, and
+/// for each `hold<N>` instance, `SC_FRONT_HOLD <name>`.
+const CLOCK_CELLS_TCL: &str = r#"proc sc_key {n} { return [string map [list "\\" ""] $n] }
+set clknets [dict create]
+foreach n [sta::find_all_clk_nets] { dict set clknets [sc_key [$n getName]] 1 }
+foreach inst [[ord::get_db_block] getInsts] {
+  set name [$inst getName]
+  if {[regexp {^hold[0-9]+$} $name]} { puts "SC_FRONT_HOLD $name" }
+  foreach it [$inst getITerms] {
+    if {![$it isOutputSignal]} { continue }
+    set n [$it getNet]
+    if {$n ne "NULL" && [dict exists $clknets [sc_key [$n getName]]]} {
+      puts "SC_FRONT_CLK $name [[$inst getMaster] getName]"
+      break
+    }
+  }
+}
+"#;
 
 impl Judge {
     /// The Tcl of the judge: the files, the constraint text `sdc` at its own period, ideal
@@ -379,20 +404,9 @@ impl Judge {
              set_cmd_units -time ps\n\
              estimate_parasitics -placement\n\
              puts \"SC_FRONT_CLOCKS [llength [all_clocks]]\"\n\
-             if {[llength [all_clocks]] > 0} { check_setup -no_clock }\n\
-             proc sc_key {n} { return [string map [list \"\\\\\" \"\"] $n] }\n\
-             set clknets [dict create]\n\
-             foreach n [sta::find_all_clk_nets] { dict set clknets [sc_key [$n getName]] 1 }\n\
-             foreach inst [[ord::get_db_block] getInsts] {\n  \
-               set name [$inst getName]\n  \
-               if {[regexp {^hold[0-9]+$} $name]} { puts \"SC_FRONT_HOLD $name\" }\n  \
-               foreach it [$inst getITerms] {\n    \
-                 if {![$it isOutputSignal]} { continue }\n    \
-                 set n [$it getNet]\n    \
-                 if {$n ne \"NULL\" && [dict exists $clknets [sc_key [$n getName]]]} {\n      \
-                   puts \"SC_FRONT_CLK $name [[$inst getMaster] getName]\"\n      \
-                   break\n    }\n  }\n}\n",
+             if {[llength [all_clocks]] > 0} { check_setup -no_clock }\n",
         );
+        t.push_str(CLOCK_CELLS_TCL);
         // The source pins of each generated clock of the constraints: a clock that sits on no pin
         // or on several is not the clock the constraint file means.
         for c in generated {
@@ -433,6 +447,53 @@ impl Judge {
 ",
         );
         let _ = writeln!(t, "puts \"{MARK_END}\"");
+        t
+    }
+
+    /// The Tcl of the clock section of the judge, for a DEF that has a clock tree: the files, the
+    /// constraint text, every clock that has a source propagated, the placement parasitics, the
+    /// clock-network cells, and per clock the latency (`arrival_max_rise` at the register clock
+    /// pins: smallest, median, largest) and the worst slew at those pins. `report_clock_skew`
+    /// follows, between its own markers.
+    pub(crate) fn clock_script(&self, def: &Path, sdc: &Path) -> String {
+        let mut t = crate::pulp::openroad::or_read_io(&self.files, def, sdc, false);
+        let _ = writeln!(
+            t,
+            "set_delay_calculator {}",
+            crate::timing::stage_bench::JUDGE_CALCULATOR
+        );
+        t.push_str(
+            "set sta_recovery_removal_checks_enabled 0\n\
+             set_cmd_units -time ps\n\
+             foreach clk [all_clocks] {\n  \
+               if {[llength [get_property $clk sources]] > 0} { set_propagated_clock $clk }\n}\n\
+             estimate_parasitics -placement\n",
+        );
+        t.push_str(CLOCK_CELLS_TCL);
+        let _ = write!(
+            t,
+            r#"foreach clk [all_clocks] {{
+  if {{[llength [get_property $clk sources]] == 0}} {{ continue }}
+  set arr {{}}
+  set slew 0.0
+  foreach pin [all_registers -clock $clk -edge_triggered -clock_pins] {{
+    set a [get_property $pin arrival_max_rise]
+    if {{$a ne ""}} {{ lappend arr $a }}
+    catch {{
+      set s [get_property $pin slew_max]
+      if {{$s ne "" && $s > $slew}} {{ set slew $s }}
+    }}
+  }}
+  if {{[llength $arr] == 0}} {{ puts "{MARK_CLK_LAT}[get_name $clk] 0 0 0 0 0"; continue }}
+  set arr [lsort -real $arr]
+  set n [llength $arr]
+  puts "{MARK_CLK_LAT}[get_name $clk] $n [lindex $arr 0] [lindex $arr [expr {{($n - 1) / 2}}]] [lindex $arr end] $slew"
+}}
+puts "{MARK_SKEW_BEGIN}"
+catch {{ report_clock_skew -setup }} msg
+puts "{MARK_SKEW_END}"
+"#
+        );
         t
     }
 
@@ -594,6 +655,102 @@ pub(crate) fn parse_judge_output(log: &str, libs: &LibCells) -> Result<Judged> {
         );
     }
     j.paths = parse_paths(&paths)?;
+    Ok(j)
+}
+
+/// The figures of one clock of a DEF with a clock tree, in ps.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ClockLatency {
+    pub name: String,
+    /// Register clock pins.
+    pub sinks: u64,
+    pub min_ps: f64,
+    pub median_ps: f64,
+    pub max_ps: f64,
+    pub worst_slew_ps: f64,
+    /// The setup skew of `report_clock_skew`; absent when the report has no line for the clock.
+    pub skew_ps: Option<f64>,
+}
+
+/// What the clock section of the judge read.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct ClockJudged {
+    pub clocks: Vec<ClockLatency>,
+    /// The instances that drive a net of the clock network and are combinational cells.
+    pub clock_cells: BTreeSet<String>,
+}
+
+/// The skew lines of `report_clock_skew`: `Clock <name>` opens a clock, `<value> setup skew`
+/// gives its skew.
+fn parse_skews(text: &str) -> BTreeMap<String, f64> {
+    let mut out = BTreeMap::new();
+    let mut clock: Option<String> = None;
+    for l in text.lines() {
+        let l = l.trim();
+        if let Some(n) = l.strip_prefix("Clock ") {
+            clock = Some(n.trim().to_owned());
+        } else if let Some(v) = l.strip_suffix("setup skew")
+            && let (Some(c), Ok(v)) = (&clock, v.trim().parse::<f64>())
+        {
+            out.insert(c.clone(), v);
+        }
+    }
+    out
+}
+
+/// Reads the output of [`Judge::clock_script`].
+///
+/// # Errors
+/// A line of the section that does not read.
+pub(crate) fn parse_clock_output(log: &str, libs: &LibCells) -> Result<ClockJudged> {
+    let mut j = ClockJudged::default();
+    let mut report = String::new();
+    let mut inside = false;
+    for l in log.lines() {
+        if l == MARK_SKEW_BEGIN {
+            inside = true;
+        } else if l == MARK_SKEW_END {
+            inside = false;
+        } else if inside {
+            report += l;
+            report.push('\n');
+        } else if let Some(r) = l.strip_prefix(MARK_CLK_LAT) {
+            let w: Vec<&str> = r.split_whitespace().collect();
+            let [name, sinks, lo, mid, top, slew] = w[..] else {
+                bail!("the judge printed `{l}`");
+            };
+            let num = |t: &str| -> Result<f64> {
+                t.parse()
+                    .with_context(|| format!("the judge printed `{l}`"))
+            };
+            j.clocks.push(ClockLatency {
+                name: name.to_owned(),
+                sinks: sinks
+                    .parse()
+                    .with_context(|| format!("the judge printed `{l}`"))?,
+                min_ps: num(lo)?,
+                median_ps: num(mid)?,
+                max_ps: num(top)?,
+                worst_slew_ps: num(slew)?,
+                skew_ps: None,
+            });
+        } else if let Some(r) = l.strip_prefix(MARK_CLK) {
+            let mut w = r.split_whitespace();
+            let (Some(name), Some(master)) = (w.next(), w.next()) else {
+                bail!("the judge printed `{l}`");
+            };
+            if libs
+                .get(master)
+                .is_some_and(|c| c.kind == crate::synth_area::CellKind::Other)
+            {
+                j.clock_cells.insert(name.to_owned());
+            }
+        }
+    }
+    let skews = parse_skews(&report);
+    for c in &mut j.clocks {
+        c.skew_ps = skews.get(&c.name).copied();
+    }
     Ok(j)
 }
 
@@ -1411,7 +1568,6 @@ Path Type: max
                 lefs: vec![],
                 libertys: vec![],
                 set_rc: PathBuf::from("/x/setRC.tcl"),
-                time_unit_ns: 1.0,
             },
         };
         let s = j.script(Path::new("/x/a.def"), Path::new("/x/a.sdc"), &[]);
@@ -1436,7 +1592,6 @@ Path Type: max
                 lefs: vec![],
                 libertys: vec![],
                 set_rc: PathBuf::from("/x/setRC.tcl"),
-                time_unit_ns: 1.0,
             },
         };
         let s = j.script(Path::new("/x/a.def"), Path::new("/x/a.sdc"), &[]);
@@ -1466,7 +1621,6 @@ Path Type: max
                 lefs: vec![],
                 libertys: vec![],
                 set_rc: PathBuf::from("/x/setRC.tcl"),
-                time_unit_ns: 1.0,
             },
         };
         let s = j.script(Path::new("/x/a.def"), Path::new("/x/a.sdc"), &names);
@@ -1729,5 +1883,62 @@ Path Type: max
         // A front with a missing point is refused.
         let bad = vec![fp(13000, None, 90.0)];
         assert!(StoredFront::new("a.x", "sky130", "abc", 13000, bad, s.orfs.clone()).is_err());
+    }
+
+    fn clock_judge() -> Judge {
+        Judge {
+            openroad: PathBuf::from("/x/openroad"),
+            files: crate::pulp::openroad::OrFiles {
+                lefs: vec![],
+                libertys: vec![],
+                set_rc: PathBuf::from("/x/setRC.tcl"),
+            },
+        }
+    }
+
+    /// The clock section propagates every clock with a source before the parasitics are
+    /// estimated, reads the latency at the register clock pins and asks for the skew report; the
+    /// path report of the plain script is not in it.
+    #[test]
+    fn the_clock_script_propagates_and_reports_latency_slew_and_skew() {
+        let s = clock_judge().clock_script(Path::new("/x/a.def"), Path::new("/x/a.sdc"));
+        let prop = s.find("set_propagated_clock $clk").expect(&s);
+        let est = s.find("estimate_parasitics -placement").expect(&s);
+        let lat = s.find("arrival_max_rise").expect(&s);
+        let skew = s.find("report_clock_skew -setup").expect(&s);
+        assert!(prop < est && est < lat && lat < skew, "{s}");
+        assert!(s.contains("get_property $pin slew_max"), "{s}");
+        assert!(s.contains("proc sc_key"), "{s}");
+        assert!(!s.contains("report_checks"), "{s}");
+    }
+
+    #[test]
+    fn the_clock_section_is_read_per_clock() {
+        let mut libs = LibCells::new();
+        libs.insert("clkbuf".into(), lib_cell(10.0));
+        let log = "SC_FRONT_CLK b1 clkbuf\nSC_FRONT_CLK b2 clkbuf\n\
+                   SC_CLOCK_LAT clk 120 41.5 55 70.25 33.5\n\
+                   SC_CLOCK_LAT other 0 0 0 0 0\n\
+                   SC_CLOCK_SKEW_BEGIN\nClock clk\n   0.10 source latency a/CLK ^\n\
+                   -0.02 target latency b/CLK ^\n   0.00 CRPR\n--------\n   28.75 setup skew\n\
+                   SC_CLOCK_SKEW_END\n";
+        let j = parse_clock_output(log, &libs).unwrap();
+        assert_eq!(j.clock_cells.len(), 2);
+        assert_eq!(j.clocks.len(), 2);
+        let c = &j.clocks[0];
+        assert_eq!(
+            (
+                c.name.as_str(),
+                c.sinks,
+                c.min_ps,
+                c.median_ps,
+                c.max_ps,
+                c.worst_slew_ps
+            ),
+            ("clk", 120, 41.5, 55.0, 70.25, 33.5)
+        );
+        assert_eq!(c.skew_ps, Some(28.75));
+        assert_eq!(j.clocks[1].skew_ps, None);
+        assert!(parse_clock_output("SC_CLOCK_LAT clk 1 2\n", &libs).is_err());
     }
 }

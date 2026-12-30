@@ -57,7 +57,7 @@ Global routing, our `route.global` (tiles of 6.9 um, `met1` to `met5`) on each w
 | Our flow, macros of ORFS | 5 851 607 | 437 355 | 38 115 197 | 3 338 628 | 1.17, 1.16 |
 | ORFS `orfs-repair` | 4 995 892 | 241 146 | 32 967 535 | 2 071 811 | 1, 1 |
 
-Our two runs route in the flow (`groute`), `orfs-repair` with `bench route-eval`; the router stops after 5, 7 and 6 iterations. Part of the wire and the vias of our runs is the clock tree, which `orfs-repair` does not have. The router of the reference flow on `orfs-repair` (`bench route-eval`, its platform layer adjustment, 5 congestion iterations) ends with 850 265 tracks of overflow in 147 054 GCells, 39 469 898 um between GCell centres and 2 556 520 vias; it was not run on our two placements.
+Our two runs route in the flow (`groute`), `orfs-repair` with a route command that has since been removed (this table was measured at commit `1b0163b566`); the router stops after 5, 7 and 6 iterations. Part of the wire and the vias of our runs is the clock tree, which `orfs-repair` does not have. The router of the reference flow on `orfs-repair` (its platform layer adjustment, 5 congestion iterations) ends with 850 265 tracks of overflow in 147 054 GCells, 39 469 898 um between GCell centres and 2 556 520 vias; it was not run on our two placements.
 
 The route estimate of `bench place-eval` gives the same order: overflow 42.3e6 um on our macros, 6.78e6 um on the macros of ORFS and 5.51e6 um on `orfs-repair`. With ideal clocks and the wire estimate of the timer, worst slack is -93.8 ns, -45.3 ns and -32.8 ns.
 

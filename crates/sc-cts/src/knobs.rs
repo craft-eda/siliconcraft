@@ -26,7 +26,7 @@ sc_api::knobs! {
         max_buffer_move_um: f64 = -1.0, range(-1.0, 1.0e9), proposed, experimental, semantic;
         /// The tree builder: `greedy_dme` merges clusters pair by pair with buffers per merge,
         /// `level_cluster` clusters the buffers of each level again up to the root.
-        builder: String = "level_cluster", one_of("greedy_dme", "level_cluster"), measured("bench cts-compare, corpus Ibex"), experimental, semantic;
+        builder: String = "level_cluster", one_of("greedy_dme", "level_cluster"), measured("corpus Ibex clock tree rows"), experimental, semantic;
     }
 }
 
@@ -51,7 +51,7 @@ sc_api::knobs! {
         /// The most rounds of the passes (sizing for latency, relocation, repeaters, sizing
         /// for area); refinement also stops after a round that keeps no pass or does not lower
         /// the tracking error.
-        iterations: i64 = 3, range(0, 1000), measured("bench cts-compare, corpus Ibex"), experimental, semantic;
+        iterations: i64 = 3, range(0, 1000), measured("corpus Ibex clock tree rows"), experimental, semantic;
         /// The places tried for each buffer on the way to the centroid of its loads; 0 turns
         /// relocation off.
         relocate_points: i64 = 4, range(0, 64), proposed, experimental, semantic;

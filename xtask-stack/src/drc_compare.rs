@@ -755,24 +755,6 @@ impl Compared {
         self.artifacts.iter().map(|a| a.1).sum()
     }
 
-    /// Distinct markers both sides report.
-    pub fn matched(&self) -> usize {
-        self.ours_keys
-            .keys()
-            .filter(|k| self.theirs_keys.contains_key(*k))
-            .count()
-    }
-
-    /// Distinct markers only ours reports.
-    pub fn ours_only(&self) -> usize {
-        self.ours_keys.len() - self.matched()
-    }
-
-    /// Distinct confirmed markers only the reference reports.
-    pub fn theirs_only(&self) -> usize {
-        self.theirs_keys.len() - self.matched()
-    }
-
     /// The rows of `artifacts.tsv`.
     pub fn artifacts_tsv(&self) -> String {
         let mut t = String::from("rule\tlayer\txlo\tylo\txhi\tyhi\tcount\n");
@@ -784,19 +766,6 @@ impl Compared {
             );
         }
         t
-    }
-
-    /// The counts for a report, as JSON.
-    pub fn detail(&self) -> serde_json::Value {
-        serde_json::json!({
-            "ours": self.ours_keys.values().sum::<usize>(),
-            "theirs_reported": self.reported,
-            "theirs_confirmed": self.confirmed.len(),
-            "theirs_artifacts": self.artifact_count(),
-            "matched": self.matched(),
-            "ours_only": self.ours_only(),
-            "theirs_only": self.theirs_only(),
-        })
     }
 }
 
@@ -847,55 +816,6 @@ pub(crate) fn compare(
         ours_keys,
         theirs_keys,
     })
-}
-
-/// The comparison on a routed DEF for the routing benches: our checker (`sc-drc`, regular
-/// wiring) and the reference checker (`drt::check_drc`, tile by tile), the reference-only
-/// markers re-checked. `lefs` are the technology LEF and then the cell LEF files; `liberty` is
-/// the Liberty file of the kit. Writes `<name>-artifacts.tsv` to `work`.
-///
-/// # Errors
-/// A missing input, a failed run of either checker.
-pub(crate) fn compare_def(
-    bin: &Path,
-    lefs: &[PathBuf],
-    liberty: &Path,
-    def: &Path,
-    threads: u32,
-    work: &Path,
-    name: &str,
-) -> Result<Compared> {
-    let (tech, cells) = lefs.split_first().context("no technology LEF")?;
-    let libs = libset(tech, cells, liberty)?;
-    let text = with_gcell_grid(
-        std::fs::read_to_string(def).with_context(|| format!("cannot read {}", def.display()))?,
-    )?;
-    let db = load(&libs, &text)?;
-    let supply = supplies(&db.snapshot().design, &text);
-    let ours = run_ours(
-        &db,
-        &supply,
-        threads.max(1) as usize,
-        Partition::Adaptive,
-        Scope::Routed,
-    )?;
-    let mut run = |n: &str, tcl: &str| -> Result<f64> {
-        Ok(crate::pulp::openroad::openroad(bin, work, n, tcl)?.0.wall_s)
-    };
-    let theirs = crate::drc_tiles::check(lefs, def, threads.max(1), work, name, &mut run)?;
-    let confirm_name = format!("{name}-confirm");
-    let cmp = compare(
-        &markers_of(&libs, &ours.violations),
-        &theirs.markers,
-        &mut |c| {
-            crate::drc_tiles::confirm(lefs, def, threads.max(1), work, &confirm_name, c, &mut run)
-        },
-    )?;
-    std::fs::write(
-        work.join(format!("{name}-artifacts.tsv")),
-        cmp.artifacts_tsv(),
-    )?;
-    Ok(cmp)
 }
 
 /// Runs the comparison.
@@ -1345,13 +1265,7 @@ mod compare_tests {
         assert_eq!(c.confirmed, vec![m("Short", 0), m("Cut Spacing", 300)]);
         assert_eq!(c.artifacts, vec![(m("Metal Spacing", 200), 2)]);
         assert_eq!(c.artifact_count(), 2);
-        assert_eq!((c.matched(), c.ours_only(), c.theirs_only()), (1, 1, 1));
         assert_eq!(c.rechecked, 2);
-        let d = c.detail();
-        assert_eq!(d["ours"], 3);
-        assert_eq!(d["theirs_reported"], 4);
-        assert_eq!(d["theirs_confirmed"], 2);
-        assert_eq!(d["theirs_artifacts"], 2);
         assert_eq!(
             c.artifacts_tsv(),
             "rule\tlayer\txlo\tylo\txhi\tyhi\tcount\nMetal Spacing\tmet1\t200\t0\t210\t10\t2\n"

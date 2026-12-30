@@ -265,8 +265,6 @@ pub enum Suite {
     /// Score placed DEFs with `siliconcraft`: wirelength, setup timing and design rule violations with
     /// ideal clocks and the placement wire estimate of the timer, cells, buffers and area, and
     /// the time and peak memory of the scoring. Writes one result row per placement.
-    /// `--check-openroad` makes `OpenROAD` score the same DEFs and fails beyond the tolerance
-    /// of a number (needs `nix develop .#ref`).
     PlaceEval {
         /// A placed DEF, `NAME=FILE` or `FILE` (named by its file stem); repeatable.
         #[arg(long = "def", value_name = "[NAME=]FILE", required = true)]
@@ -277,9 +275,6 @@ pub enum Suite {
         /// The technology kit of the placements.
         #[arg(long)]
         kit: crate::pulp::kit::Kit,
-        /// Score the same DEFs with `OpenROAD` and compare.
-        #[arg(long)]
-        check_openroad: bool,
         /// The result file. Default: `target/bench/place-eval/<UTC time>-place-eval-<kit>.json`.
         #[arg(long, value_name = "FILE")]
         out: Option<PathBuf>,
@@ -316,101 +311,6 @@ pub enum Suite {
         /// whether the routability passes ran. Repeatable. With `--route` only.
         #[arg(long = "place-log", value_name = "NAME=FILE", requires = "route")]
         place_logs: Vec<String>,
-    },
-    /// Our global router (`route.global`) against `OpenROAD`'s `global_route` on the same placed
-    /// DEFs: overflow, wirelength between `GCell` centres and in `OpenROAD`'s reported form, vias,
-    /// per-net length rank correlation, the congestion map, run time and peak memory, each side
-    /// also measured reading its inputs only. Writes one row per placement (needs
-    /// `nix develop .#ref` unless `--ours-only`).
-    RouteEval {
-        /// A placed DEF, `NAME=FILE` or `FILE` (named by its file stem); repeatable.
-        #[arg(long = "def", value_name = "[NAME=]FILE", required = true)]
-        defs: Vec<String>,
-        /// The SDC of the placements (read by `OpenROAD`).
-        #[arg(long, value_name = "FILE")]
-        sdc: PathBuf,
-        /// The technology kit of the placements.
-        #[arg(long)]
-        kit: crate::pulp::kit::Kit,
-        /// The result file. Default: `target/bench/route-eval/<UTC time>-route-eval-<kit>.json`.
-        #[arg(long, value_name = "FILE")]
-        out: Option<PathBuf>,
-        /// `run.threads` of `siliconcraft`. Default: the physical cores of the host.
-        #[arg(long, value_name = "N")]
-        threads: Option<u32>,
-        /// Wall time limit of each run, in seconds. Default 1800.
-        #[arg(long, value_name = "SECONDS")]
-        timeout: Option<u64>,
-        /// Memory cap of each run, in GiB. Default 16.
-        #[arg(long, value_name = "GIB")]
-        mem_cap_gib: Option<u64>,
-        /// A knob for `siliconcraft`, `NAME=VALUE`; repeatable.
-        #[arg(long, value_name = "NAME=VALUE")]
-        set: Vec<String>,
-        /// Run our router only.
-        #[arg(long)]
-        ours_only: bool,
-        /// The highest routing layer of both routers, instead of the kit's (fewer layers make
-        /// a congested case of the same placement).
-        #[arg(long, value_name = "LAYER")]
-        max_layer: Option<String>,
-        /// `OpenROAD`'s capacity adjustment of every routing layer (0 to 1) instead of the
-        /// platform's.
-        #[arg(long, value_name = "F")]
-        layer_adjustment: Option<f64>,
-        /// A folder of generated macro views (`<name>.sclib`, `.lef` and `.lib`), for placements
-        /// with memory macros.
-        #[arg(long, value_name = "DIR")]
-        macros: Option<PathBuf>,
-        /// `OpenROAD`'s `-congestion_iterations`, for a placement it cannot clear within its
-        /// default in the time limit.
-        #[arg(long, value_name = "N")]
-        openroad_iterations: Option<u32>,
-    },
-    /// Our `route.detailed` against the first iteration of `OpenROAD`'s `detailed_route` on the
-    /// same placed DEF, back to back, both counted by `OpenROAD`'s checker, with the time, peak
-    /// memory and load of each side. Needs `nix develop .#ref` unless `--ours-only`.
-    RouteDetailed {
-        /// A placed DEF, `NAME=FILE` or `FILE` (named by its file stem); repeatable.
-        #[arg(long = "def", value_name = "[NAME=]FILE", required = true)]
-        defs: Vec<String>,
-        /// The technology kit of the placements.
-        #[arg(long)]
-        kit: crate::pulp::kit::Kit,
-        /// `run.threads` of `siliconcraft` and the thread count of `OpenROAD`.
-        #[arg(long, value_name = "N")]
-        threads: u32,
-        /// Further thread counts of `siliconcraft`, whose DEF must be the same; repeatable.
-        #[arg(long = "thread-count", value_name = "N")]
-        thread_counts: Vec<u32>,
-        /// A knob for `siliconcraft`, `NAME=VALUE`; repeatable.
-        #[arg(long, value_name = "NAME=VALUE")]
-        set: Vec<String>,
-        /// Run our router only.
-        #[arg(long)]
-        ours_only: bool,
-        /// Run the reference's detailed routing to its end, not only its first iteration.
-        #[arg(long)]
-        reference_full: bool,
-        /// Skip the reference's routing; its checker still reads our DEF.
-        #[arg(long)]
-        no_reference_route: bool,
-        /// Skip our router; only the reference routes, and its DEF is checked by the shared
-        /// comparison. Our router is deterministic, so this gives a reference row for a DEF
-        /// whose result of ours is known. Excludes `--no-reference-route`, `--ours-only`,
-        /// `--our-guides`, `--thread-count` and `--set`.
-        #[arg(long)]
-        no_our_route: bool,
-        /// The reference routes on the guides of our `route.global` (`read_guides`) instead of
-        /// its own `global_route`, so both detailed routers see the same guides.
-        #[arg(long)]
-        our_guides: bool,
-        /// The wall time in seconds that one run of our router may take before it is stopped.
-        #[arg(long, value_name = "SECONDS", default_value_t = 7200)]
-        timeout_s: u64,
-        /// The folder of the files. Default: `out/route-detailed/<UTC time>`.
-        #[arg(long, value_name = "DIR")]
-        out: Option<PathBuf>,
     },
     /// Stages (a driver cell, its input ramp and an RC load: one capacitor, a pi or a net of a
     /// SPEF file) in ngspice with the PDK transistor models, against our wire model and
@@ -696,48 +596,6 @@ pub enum Suite {
         /// Flops of the generated netlist (default 48).
         #[arg(long, default_value_t = 48)]
         flops: usize,
-    },
-    /// Our clock tree against the reference tool's on the same pre-CTS placed DEFs: `siliconcraft` runs
-    /// `cts.check` and `cts.build`, `OpenROAD` runs its clock tree synthesis with the same
-    /// buffers (sky130) or the buffers it infers (ASAP7, as the pinned flow scripts); `OpenSTA` inside `OpenROAD` times both trees in propagated mode (latency, global
-    /// and pair skew, worst slacks), `siliconcraft` adopts both (buffers, area, clock wire), both check
-    /// the placement, and each run is measured (wall, CPU, peak memory). Writes one row per
-    /// placement (needs `nix develop .#ref`).
-    CtsCompare {
-        /// A pre-CTS placed DEF, `NAME=FILE` or `FILE`; repeatable.
-        #[arg(long = "def", value_name = "[NAME=]FILE", required = true)]
-        defs: Vec<String>,
-        /// The SDC of the placements.
-        #[arg(long, value_name = "FILE")]
-        sdc: PathBuf,
-        /// The technology kit (with `cts_cells`).
-        #[arg(long)]
-        kit: crate::pulp::kit::Kit,
-        /// The result file. Default: `target/bench/cts-compare/<UTC time>-cts-compare-<kit>.json`.
-        #[arg(long, value_name = "FILE")]
-        out: Option<PathBuf>,
-        /// `run.threads` of `siliconcraft` and the threads of `OpenROAD`. Default: the physical cores.
-        #[arg(long, value_name = "N")]
-        threads: Option<u32>,
-        /// Wall time limit of each run, in seconds. Default 1800.
-        #[arg(long, value_name = "SECONDS")]
-        timeout: Option<u64>,
-        /// Memory cap of each run, in GiB. Default 8.
-        #[arg(long, value_name = "GIB")]
-        mem_cap_gib: Option<u64>,
-        /// A knob of our flows (`NAME=VALUE`), after the harness knobs; repeatable.
-        #[arg(long = "set", value_name = "NAME=VALUE")]
-        set: Vec<String>,
-        /// Build and measure our tree only: no reference tree and no external timing.
-        #[arg(long)]
-        ours_only: bool,
-        /// Leave out `cts.refine`: our tree as `cts.build` leaves it.
-        #[arg(long)]
-        no_refine: bool,
-        /// A folder of generated macro views (`<name>.sclib`, `.lef` and `.lib`), for placements
-        /// with memory macros.
-        #[arg(long, value_name = "DIR")]
-        macros: Option<PathBuf>,
     },
     /// The clock tree of a checkpoint (a design placed and legal, before the clock trees), built and
     /// measured in one table: skew, tracking error, latency (smallest, median, largest), buffers
@@ -1588,7 +1446,6 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             defs,
             sdc,
             kit,
-            check_openroad,
             out,
             threads,
             timeout,
@@ -1620,48 +1477,12 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     defs: defs.clone(),
                     sdc: sdc.clone(),
                     kit: *kit,
-                    check_openroad: *check_openroad,
                     out: out.clone(),
                     threads: *threads,
                     timeout_s: *timeout,
                     mem_cap_gib: *mem_cap_gib,
                     macros: macros.clone(),
                     route,
-                },
-            )
-            .map(|_| ());
-        }
-        Suite::RouteEval {
-            defs,
-            sdc,
-            kit,
-            out,
-            threads,
-            timeout,
-            mem_cap_gib,
-            set,
-            ours_only,
-            max_layer,
-            layer_adjustment,
-            macros,
-            openroad_iterations,
-        } => {
-            return crate::route_eval::run(
-                root,
-                &crate::route_eval::Options {
-                    defs: defs.clone(),
-                    sdc: sdc.clone(),
-                    kit: *kit,
-                    out: out.clone(),
-                    threads: *threads,
-                    timeout_s: *timeout,
-                    mem_cap_gib: *mem_cap_gib,
-                    sets: set.clone(),
-                    ours_only: *ours_only,
-                    max_layer: max_layer.clone(),
-                    layer_adjustment: *layer_adjustment,
-                    macros: macros.clone(),
-                    openroad_iterations: *openroad_iterations,
                 },
             )
             .map(|_| ());
@@ -1698,38 +1519,6 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     reference: *reference,
                     orfs_timeout_s: *orfs_timeout,
                     buffering: *buffering,
-                },
-            );
-        }
-        Suite::RouteDetailed {
-            defs,
-            kit,
-            threads,
-            thread_counts,
-            set,
-            ours_only,
-            reference_full,
-            no_reference_route,
-            no_our_route,
-            our_guides,
-            timeout_s,
-            out,
-        } => {
-            return crate::route_detailed::run(
-                root,
-                &crate::route_detailed::Options {
-                    defs: defs.clone(),
-                    kit: *kit,
-                    threads: *threads,
-                    thread_counts: thread_counts.clone(),
-                    sets: set.clone(),
-                    ours_only: *ours_only,
-                    reference_full: *reference_full,
-                    no_reference_route: *no_reference_route,
-                    no_our_route: *no_our_route,
-                    our_guides: *our_guides,
-                    timeout_s: *timeout_s,
-                    out: out.clone(),
                 },
             );
         }
@@ -1912,37 +1701,6 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     opensta: *opensta,
                 },
             );
-        }
-        Suite::CtsCompare {
-            defs,
-            sdc,
-            kit,
-            out,
-            threads,
-            timeout,
-            mem_cap_gib,
-            set,
-            ours_only,
-            no_refine,
-            macros,
-        } => {
-            return crate::cts_compare::run(
-                root,
-                &crate::cts_compare::Options {
-                    defs: defs.clone(),
-                    sdc: sdc.clone(),
-                    kit: *kit,
-                    out: out.clone(),
-                    threads: *threads,
-                    timeout_s: *timeout,
-                    mem_cap_gib: *mem_cap_gib,
-                    set: set.clone(),
-                    ours_only: *ours_only,
-                    refine: !*no_refine,
-                    macros: macros.clone(),
-                },
-            )
-            .map(|_| ());
         }
         Suite::CtsAttr {
             checkpoint,
@@ -2286,9 +2044,22 @@ mod tests {
                 "c.sdc",
                 "--kit",
                 "asap7",
-                "--check-openroad"
             ])
             .is_ok()
+        );
+        // The comparison with `OpenROAD` is the run of `corpus pnr --flow orfs`.
+        assert!(
+            parse_suite(&[
+                "place-eval",
+                "--def",
+                "a.def",
+                "--sdc",
+                "c.sdc",
+                "--kit",
+                "asap7",
+                "--check-openroad",
+            ])
+            .is_err()
         );
     }
 

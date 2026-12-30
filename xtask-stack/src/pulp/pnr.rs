@@ -1083,6 +1083,7 @@ pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
         || named(&FINAL_STEPS)
         || step == IO_LATENCY.0
         || step == "timing_cts"
+        || step == front_run::CLOCK_OUTPUT
         || step == "timing_hold"
         // The repairs of the files recorded before the last repair ran once.
         || matches!(step, "repair_again" | "repair_third" | "repair_fourth")
@@ -3586,6 +3587,8 @@ struct Env<'a> {
     shared: bool,
     /// What the judge of a front run needs; none: the run is not a front run.
     front: Option<&'a FrontCtx>,
+    /// The judge of the clock tree of a whole run of our flow; none: the run has no judge.
+    clock_judge: Option<&'a FrontCtx>,
     /// The rtl-bench package (`SC_RTL_BENCH`).
     pkg: &'a Path,
     /// A folder below the variant's folder for this run (`front<index>`); none: the variant's
@@ -4956,7 +4959,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
             }
             (None, None) => (Status::Ok, None, None, None),
         };
-    Row {
+    let mut row = Row {
         design_id: v.id.clone(),
         cells_estimate: v.cells,
         status,
@@ -4999,7 +5002,9 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         beside: 0,
         resumed,
         equiv,
-    }
+    };
+    front_run::judge_clock_row(env, v, &mut row);
+    row
 }
 
 /// The commit and whether the tree has changes, from `git` run with the given arguments.
@@ -5352,6 +5357,22 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     } else {
         None
     };
+    // A whole run of our flow gets the clock section of the judge when the judge is there; a
+    // shell without it says so once and the rows have no `clock_tree` output.
+    let clock_ctx = if o.flow == Flow::Ours && o.front == FrontMode::Off {
+        match front_run::context(o.kit, &kit.libertys) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                println!(
+                    "no clock-tree judge, rows get no `{}`: {e:#}",
+                    front_run::CLOCK_OUTPUT
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
     let tracks = super::kit::track_rules(root, o.kit)?;
     let sc = plain_sc;
     let tap = super::kit::tap_kit(
@@ -5449,6 +5470,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         tag: None,
         pkg: &pkg,
         front: front_ctx.as_ref(),
+        clock_judge: clock_ctx.as_ref(),
         mem_cap_mib,
         equiv: &equiv,
         root,
@@ -9352,6 +9374,7 @@ mod tests {
                     shared: false,
                     tag: None,
                     front: None,
+                    clock_judge: None,
                     pkg: &pkg,
                     root: tmp.path(),
                     exe: Path::new("/nonexistent/xtask"),
@@ -9496,6 +9519,7 @@ mod tests {
             shared: false,
             tag: None,
             front: None,
+            clock_judge: None,
             pkg: &pkg,
             root: tmp.path(),
             exe: Path::new("/nonexistent/xtask"),
@@ -9667,6 +9691,7 @@ mod tests {
             shared: false,
             tag: None,
             front: None,
+            clock_judge: None,
             pkg: &pkg,
             root: tmp.path(),
             exe: Path::new("/nonexistent/xtask"),
