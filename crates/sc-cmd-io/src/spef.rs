@@ -437,7 +437,7 @@ impl Command<Ctx> for ReadSpefCmd {
         )
         .with_keeps_power_intent()
         .with_description(
-            "Reads a SPEF file and stores one RC network for each of its nets, for an RC corner. The timer reads a stored network before its estimate, whatever `timing.wire` says, and `io.write_spef` writes it.\n\n\
+            "Reads a SPEF file and stores one RC network for each of its nets, for an RC corner. The timer reads a stored network before its estimate, whatever `timing.wire` says, and `io.write_spef` writes it. A file that is gzip-compressed (found by its first bytes, not its name) is read as the text it holds (`SPF0122` for a damaged stream).\n\n\
             Names are the names of the design: a net is its name and bit, an instance its name, a pin the name of its cell pin and a port the name of a port of the top module. A net or port name of the file is looked up as a bus bit first and then as a scalar whose name is the whole text, each with the bus delimiter of the header and then with `[ ]`, the brackets of the design: `a[3]` and `a\\[3\\]` are both bit 3 of the bus `a` of the design, or else the scalar `a[3]` (an escaped Verilog identifier). When the design has both, the spelling of the file decides: `a[3]` is the bus bit and `a\\[3\\]`, whose delimiters the file escaped, the scalar; a port name is the port on the net. A net stored in the other reading than the file gives is counted by the note `APP1469`. Instance and pin names are compared without escapes, so `u\\[3\\]:A` and `u[3]:A` are one pin. The units of the file are converted to fF and kOhm. Pin capacitances are not in the networks (the timer takes them from the library). Coupling capacitors are added to the capacitance to ground of their node on the net that lists them, because the database stores no coupling (`APP1432` says so).\n\n\
             A net of the file that the design does not have by name or by the ports of its `*CONN` (`APP1429`; a net that the design names after its port is found by the port, if all its ports are on one net), a second net of the file that reaches the same net of the design (`APP1438`), a net with a pin or port that is not on that net of the design (`APP1430`), a value the database cannot store (`APP1431`) or a network the database refuses, an empty `*D_NET` or a resistor from a node to itself (`APP1435`), is left out with a warning that names the net and the reason, and the others are stored. A failed read stores nothing.\n\n\
             A read replaces the network of each net it stores and leaves the other nets of the RC corner as they are: the nets the file does not cover keep the network of `route.extract` or of an earlier read, and the timer uses it. The output gives their number as `kept`, and `APP1436` says so when it is not 0. Only the top module is looked up by name.\n\n\
@@ -478,23 +478,16 @@ io.read_spef -file out/help/extracted.spef -label read
         reason = "read, map in parallel, report, store: one sequence"
     )]
     fn run(&self, ctx: &mut Ctx, p: ReadSpefParams) -> Result<SpefRead, Diagnostic> {
-        // The file is read by position a window at a time, neither copied nor mapped: neither
-        // the text nor the nets of a large file are all in memory, only the networks made of
-        // them.
-        let text = std::fs::File::open(&p.file)
-            .and_then(|f| {
-                if f.metadata()?.is_file() {
-                    Ok(f)
-                } else {
-                    Err(std::io::Error::other("not a regular file"))
-                }
-            })
-            .map_err(|e| Diagnostic::new(IO0002, format!("cannot read {}: {e}", p.file)))?;
+        // A plain file is read by position a window at a time, neither copied nor mapped; a
+        // gzip file is decompressed into an unlinked scratch file that is mapped, whose pages go
+        // as its nets are read. Neither the text nor the nets of a large file are all in memory,
+        // only the networks made of them.
+        let text = text_of(&p.file, ctx.env.scratch.as_deref())?;
         let snap = ctx.db.snapshot();
         let d = &snap.design;
         let dbu_per_um = f64::from(d.libs.as_ref().map_or(1000, |l| l.dbu_per_micron()));
         let read = sc_spef::read_each(
-            sc_spef::SpefText::File(&text),
+            text.text(),
             &p.file,
             |bus| {
                 let names = Names::new(d, bus);
@@ -511,7 +504,7 @@ io.read_spef -file out/help/extracted.spef -label read
                     (s.name, made)
                 }
             },
-            |_| {},
+            |r| text.release(r),
         );
         let (spef, notes) = match read {
             Ok(r) => r,
@@ -815,5 +808,70 @@ pub(crate) fn spef_net(
         },
         ports: header,
         ports_without_node: without,
+    }
+}
+
+/// The text of a SPEF file: the file, read by position, or the text of a gzip file in a mapped
+/// scratch file.
+enum SpefInput {
+    File(std::fs::File),
+    Gzip(sc_mmap::Mapped),
+}
+
+impl SpefInput {
+    fn text(&self) -> sc_spef::SpefText<'_> {
+        match self {
+            SpefInput::File(f) => sc_spef::SpefText::File(f),
+            SpefInput::Gzip(m) => sc_spef::SpefText::Bytes(m.bytes()),
+        }
+    }
+
+    /// Lets the pages of `range` of a mapped text go.
+    fn release(&self, range: std::ops::Range<usize>) {
+        if let SpefInput::Gzip(m) = self {
+            let _ = m.release(range);
+        }
+    }
+}
+
+/// The text of the SPEF file at `path`: the file itself, or, when it starts with the gzip magic
+/// bytes, its text decompressed into an unlinked file in `scratch` (the system's temporary
+/// directory without one).
+fn text_of(path: &str, scratch: Option<&std::path::Path>) -> Result<SpefInput, Diagnostic> {
+    use std::io::Read as _;
+    let cannot_read =
+        |e: std::io::Error| Diagnostic::new(IO0002, format!("cannot read {path}: {e}"));
+    let mut file = std::fs::File::open(path).map_err(cannot_read)?;
+    if !file.metadata().map_err(cannot_read)?.is_file() {
+        return Err(cannot_read(std::io::Error::other("not a regular file")));
+    }
+    let mut head = Vec::with_capacity(2);
+    (&mut file)
+        .take(2)
+        .read_to_end(&mut head)
+        .map_err(cannot_read)?;
+    if head != [0x1f, 0x8b] {
+        return Ok(SpefInput::File(file));
+    }
+    let file = std::fs::File::open(path).map_err(cannot_read)?;
+    let scratch = scratch.map_or_else(std::env::temp_dir, std::path::Path::to_path_buf);
+    let mut damaged = None;
+    let text = sc_mmap::Mapped::written(&scratch, |w| {
+        sc_io::gzip::stream(file, w).map_err(|e| match e {
+            sc_io::gzip::StreamError::Io(e) => e,
+            sc_io::gzip::StreamError::Damaged(e) => {
+                let io = std::io::Error::new(e.kind(), e.to_string());
+                damaged = Some(e);
+                io
+            }
+        })
+    });
+    match (text, damaged) {
+        (Ok(t), _) => Ok(SpefInput::Gzip(t)),
+        (Err(_), Some(e)) => Err(Diagnostic::new(
+            sc_spef::codes::SPF0122,
+            format!("cannot decompress {path}: {e}"),
+        )),
+        (Err(e), None) => Err(cannot_read(e)),
     }
 }
