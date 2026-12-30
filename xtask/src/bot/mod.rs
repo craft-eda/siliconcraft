@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 use clap::{Subcommand, ValueEnum};
 
+pub mod base;
 mod commit;
 mod merge;
 mod pr;
@@ -91,6 +92,9 @@ pub enum Action {
         #[arg(long)]
         commit: Option<String>,
     },
+    /// Print the commit a push run on `main` compares with: the head of the newest run whose check
+    /// passed, or the zero hash (a full run) when there is none.
+    PushBase,
     /// Wait until the runner of the benchmark VM is registered and online; fail after the
     /// timeout, so a VM that never came up does not leave the job queued.
     WaitRunner {
@@ -131,6 +135,10 @@ pub fn run(action: &Action) -> Result<()> {
             run_url,
         } => retry::run(*attempt, *cause, *force, commit.as_deref(), run_url),
         Action::PickCommit { commit } => commit::run(commit.as_deref()),
+        Action::PushBase => {
+            base::run();
+            Ok(())
+        }
         Action::WaitRunner { name, timeout_min } => wait::run(name, *timeout_min),
     }
 }

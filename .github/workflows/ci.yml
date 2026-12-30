@@ -100,6 +100,8 @@ jobs:
     timeout-minutes: 85
     permissions:
       contents: read
+      # `push-base` reads the earlier runs.
+      actions: read
     outputs:
       docs: ${{ steps.docs.outputs.built }}
     env:
@@ -119,13 +121,23 @@ jobs:
       - id: local
         if: github.event_name == 'push'
         run: if nix develop -c cargo xtask local-ci; then echo checked=true >> "$GITHUB_OUTPUT"; else echo checked=false >> "$GITHUB_OUTPUT"; fi
-      # The base is the previous main commit (push) or the base of the queue group. Without one
-      # (a manual run, a new branch with an all-zero `before`), the base is the merge base with
-      # origin/main, and a missing base gives the full run.
-      - if: steps.local.outputs.checked != 'true'
-        run: nix develop -c cargo xtask ci --affected ${BASE:+--base "$BASE"}
+      # The base of a push is the head of the newest run whose check passed, so the commits of a
+      # run that failed, was cancelled while it waited or had a `Local-CI` trailer are checked by
+      # the next one (`cargo xtask bot push-base`). Without such a run, the run is full. A queue
+      # group has its own base. A manual run has none: its base is the merge base with origin/main.
+      # `push-base` looks for the name of this step.
+      - name: Check since the last checked commit
+        if: steps.local.outputs.checked != 'true'
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            # Not a pipe: a failure must stop the step. An empty base would check nothing.
+            out=$(nix develop -c cargo xtask bot push-base)
+            BASE=${out##*$'\n'}
+          fi
+          nix develop -c cargo xtask ci --affected ${BASE:+--base "$BASE"}
         env:
-          BASE: ${{ github.event.before || github.event.merge_group.base_sha }}
+          BASE: ${{ github.event.merge_group.base_sha }}
+          GH_TOKEN: ${{ github.token }}
       # The merge command leaves `[skip ci]` out only for a batch that changes docs inputs, so
       # the checked head still needs the docs build that the skipped run would have made.
       - if: steps.local.outputs.checked == 'true'

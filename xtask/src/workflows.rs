@@ -144,6 +144,35 @@ mod tests {
         }
     }
 
+    /// `push-base` finds a checked run by the name of its step, so the names in the workflows and
+    /// in the command must be the same, and the step of a push run must take its base from there.
+    #[test]
+    fn the_check_steps_have_the_names_that_push_base_looks_for() {
+        use crate::bot::base::{NIGHTLY_STEP, PUSH_STEP};
+        for (file, name, step, needs) in [
+            (
+                "ci.yml",
+                "ci",
+                PUSH_STEP,
+                "$(nix develop -c cargo xtask bot push-base)",
+            ),
+            (
+                "nightly.yml",
+                "full-ci",
+                NIGHTLY_STEP,
+                "cargo xtask ci --full",
+            ),
+        ] {
+            let path = crate::workspace_root().join(".github/workflows").join(file);
+            let text = std::fs::read_to_string(path).unwrap();
+            let job = job(&text, name);
+            let from = job.find(&format!("\n      - name: {step}\n"));
+            let body = &job[from.unwrap_or_else(|| panic!("{file}: no step `{step}`")) + 1..];
+            let body = &body[..body.find("\n      - ").unwrap_or(body.len())];
+            assert!(body.contains(needs), "{file}: `{step}` has no `{needs}`");
+        }
+    }
+
     /// The rows of the finished designs are stored under the commit, so an attempt on another commit
     /// measures all of them again.
     #[test]
