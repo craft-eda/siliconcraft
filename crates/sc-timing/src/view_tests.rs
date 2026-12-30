@@ -859,6 +859,77 @@ fn the_placed_view_gives_the_region_reads_of_the_placed_timer() {
     assert!(!p.on_clock_network(u3).unwrap());
 }
 
+/// The late times of a vertex by hand, on the placed timer of the fixture: `u2/A` arrives at
+/// 112 and `u2/B` at 100, and both are required at 995 less the 12 of `u2`. Over the whole
+/// graph the two times agree with the slack: an edge with both has `required - arrival` at or
+/// below its slack (equal at a vertex with one tag), and a vertex with no slack has an edge
+/// with no arrival (`-inf`) or no required time (`+inf`).
+#[test]
+fn the_late_times_of_a_vertex_are_its_latest_arrival_and_its_earliest_required_time() {
+    use crate::types::{El, Scenario, VertexId};
+    let f = fixture();
+    let env = env();
+    let mut t = Timing::new(&f.db, &env).unwrap();
+    let snap = f.db.snapshot();
+    let at = sc_db::DesignPlacement::of(f.db.id(), &snap);
+    let (view, _) = t.placed(&f.db, &at, rules(), &env.job).unwrap();
+    let guard = view.timer().timing_ready(Scenario(0)).unwrap();
+    let tr = guard.ready();
+    let tm = tr.timer();
+    let pins = snap.design.pins_of(f.insts[1]);
+    let pin_named = |name: &str| {
+        let m = snap.design.libs.as_ref().unwrap().master(
+            match *snap.design.insts.master.get(f.insts[1].raw()) {
+                MasterRef::LibCell(c) => c,
+                MasterRef::Module(_) => unreachable!(),
+            },
+        );
+        let k = m.pins.iter().position(|p| p.name == name).unwrap();
+        pins.iter()
+            .copied()
+            .find(|&q| {
+                tm.pin_vertex(q)
+                    .is_some_and(|v| usize::from(tm.vertex_info(v).pin) == k)
+            })
+            .and_then(|q| tm.pin_vertex(q))
+            .unwrap()
+    };
+    let (arr_a, req_a) = tr.late_times(pin_named("A"));
+    let (arr_b, req_b) = tr.late_times(pin_named("B"));
+    let (arr_y, req_y) = tr.late_times(pin_named("Y"));
+    assert_eq!(bits(&arr_a), bits(&[112.0, 112.0]));
+    assert_eq!(bits(&arr_b), bits(&[100.0, 100.0]));
+    assert_eq!(bits(&req_a), bits(&[983.0, 983.0]));
+    assert_eq!(bits(&req_b), bits(&[983.0, 983.0]));
+    assert_eq!(bits(&arr_y), bits(&[124.0, 124.0]));
+    assert_eq!(bits(&req_y), bits(&[995.0, 995.0]));
+    let mut with_slack = 0;
+    let mut without = 0;
+    for x in 0..tm.graph().vertices() {
+        let v = VertexId(u32::try_from(x).unwrap());
+        let (arr, req) = tr.late_times(v);
+        if let Some(s) = tr.slack(v, El::Late) {
+            with_slack += 1;
+            for rf in 0..2 {
+                if s[rf].is_finite() {
+                    assert!(arr[rf].is_finite() && req[rf].is_finite(), "vertex {x}");
+                    assert!(req[rf] - arr[rf] <= s[rf], "vertex {x}");
+                }
+            }
+        } else {
+            without += 1;
+            for rf in 0..2 {
+                assert!(
+                    arr[rf] == f64::NEG_INFINITY || req[rf] == f64::INFINITY,
+                    "vertex {x}: {arr:?} {req:?}"
+                );
+            }
+        }
+    }
+    // The clock pin and the clock port have no late slack; the data pins have one.
+    assert!(with_slack >= 8 && without >= 1, "{with_slack} {without}");
+}
+
 /// The timer of the repair steps as a value of the analysis manager, on the small sky130 design
 /// of `incr::tests` (needs `SC_SKY130_HD`).
 mod placed_reads {
