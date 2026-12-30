@@ -516,6 +516,9 @@ struct Reader<'a> {
     scratch: Option<&'a std::path::Path>,
     /// The threads that read the wiring of special nets ahead ([`parallel::Ahead`]).
     ahead: Option<parallel::Taker<'a>>,
+    /// The text below which the items of `COMPONENTS` are read by this reader alone, not in
+    /// parts on threads ([`parallel`]).
+    parts_min: usize,
 }
 
 /// The parts of a pin while its option groups are read.
@@ -614,6 +617,7 @@ impl<'a> Reader<'a> {
             outer: None,
             scratch: None,
             ahead: None,
+            parts_min: usize::MAX,
         }
     }
 
@@ -1347,6 +1351,8 @@ impl<'a> Reader<'a> {
         }
         let mut items = 0_u64;
         let mut deferred = false;
+        // Whether the items were read in parts ([`parallel`]).
+        let mut parted = false;
         loop {
             let Some(t) = self.next()? else {
                 return Err(self.syntax(
@@ -1368,6 +1374,14 @@ impl<'a> Reader<'a> {
                 {
                     deferred = true;
                     self.sc.seek(end);
+                    continue;
+                }
+                if items == 0 && !parted && name == "COMPONENTS" && self.src.len() >= self.parts_min
+                {
+                    let (n, at) = self.components_in_parts(t.start);
+                    parted = true;
+                    items = n;
+                    self.sc.seek(at);
                     continue;
                 }
                 items += 1;

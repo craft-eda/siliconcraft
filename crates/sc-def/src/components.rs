@@ -45,6 +45,8 @@ pub struct Components {
     place: Vec<Placement>,
     /// The components by name, the first of each name.
     index: Index,
+    /// Set when the components are not indexed by name: they are added to others later.
+    unindexed: bool,
 }
 
 /// One component of [`Components`].
@@ -146,12 +148,77 @@ impl Components {
     /// The first component named `name`.
     #[must_use]
     pub fn find(&self, name: &str) -> Option<usize> {
-        let parts = split(name);
+        self.find_parts(split(name))
+    }
+
+    /// The first component of the name of `parts` ([`split`]).
+    fn find_parts(&self, parts: (&str, &str)) -> Option<usize> {
         let h = hash_parts(&self.index.hasher, parts);
         self.index
             .table
             .find(h, |&i| self.parts(i as usize) == Some(parts))
             .map(|&i| i as usize)
+    }
+
+    /// No components, and none indexed by name as they are added: these are added to others
+    /// later ([`Components::append`]).
+    pub(crate) fn unindexed() -> Self {
+        Self {
+            unindexed: true,
+            ..Self::default()
+        }
+    }
+
+    /// Adds the components of `other` after these, as if each was pushed here.
+    pub(crate) fn append(&mut self, other: &Components) {
+        let masters: Vec<u32> = other.masters.iter().map(|m| self.master_id(m)).collect();
+        let paths: Vec<u32> = other.paths.iter().map(|p| self.path_id(p)).collect();
+        for i in 0..other.len() {
+            let Some((_, text)) = other.parts(i) else {
+                continue;
+            };
+            let path = paths
+                .get(other.path[i] as usize)
+                .copied()
+                .unwrap_or(u32::MAX);
+            let master = masters
+                .get(other.master[i] as usize)
+                .copied()
+                .unwrap_or(u32::MAX);
+            self.push_row(
+                path,
+                text,
+                (other.name_start[i], other.name_raw[i]),
+                (master, other.master_gap[i], other.master_raw[i]),
+                other.place[i],
+            );
+        }
+    }
+
+    /// The number of master `master`, given one the first time.
+    fn master_id(&mut self, master: &Name) -> u32 {
+        if let Some(&id) = self.master_ix.get(master) {
+            return id;
+        }
+        let id = u32::try_from(self.masters.len()).unwrap_or(u32::MAX);
+        self.masters.push(Name::clone(master));
+        self.master_ix.insert(Name::clone(master), id);
+        id
+    }
+
+    /// The number of path `path`, given one the first time.
+    fn path_id(&mut self, path: &str) -> u32 {
+        // The components of a module mostly come one after another.
+        let last = self.path.last().copied();
+        let same = last.filter(|&p| self.paths.get(p as usize).is_some_and(|q| &**q == path));
+        if let Some(p) = same.or_else(|| self.path_ix.get(path).copied()) {
+            return p;
+        }
+        let p = u32::try_from(self.paths.len()).unwrap_or(u32::MAX);
+        let path = Name::from(path);
+        self.paths.push(Name::clone(&path));
+        self.path_ix.insert(path, p);
+        p
     }
 
     /// Room for `n` more components.
@@ -169,26 +236,34 @@ impl Components {
 
     /// Adds a component named `name`, of master `master`, at `place`.
     pub(crate) fn push(&mut self, name: &Spanned<&str>, master: &Spanned<Name>, place: Placement) {
-        let id = if let Some(&id) = self.master_ix.get(&master.value) {
-            id
-        } else {
-            let id = u32::try_from(self.masters.len()).unwrap_or(u32::MAX);
-            self.masters.push(Name::clone(&master.value));
-            self.master_ix.insert(Name::clone(&master.value), id);
-            id
-        };
+        let id = self.master_id(&master.value);
         let (path, text) = split(name.value);
-        // The components of a module mostly come one after another.
-        let last = self.path.last().copied();
-        let same = last.filter(|&p| self.paths.get(p as usize).is_some_and(|q| &**q == path));
-        let path_id = same.or_else(|| self.path_ix.get(path).copied());
-        let path_id = path_id.unwrap_or_else(|| {
-            let p = u32::try_from(self.paths.len()).unwrap_or(u32::MAX);
-            let path = Name::from(path);
-            self.paths.push(Name::clone(&path));
-            self.path_ix.insert(path, p);
-            p
-        });
+        let path_id = self.path_id(path);
+        let narrow = |n: u64| u32::try_from(n).unwrap_or(u32::MAX);
+        self.push_row(
+            path_id,
+            text,
+            (name.span.start, narrow(name.span.end - name.span.start)),
+            (
+                id,
+                narrow(master.span.start.saturating_sub(name.span.end)),
+                narrow(master.span.end - master.span.start),
+            ),
+            place,
+        );
+    }
+
+    /// Adds a component of path `path` and name `text` after it, whose name is at `name`
+    /// (start and length) in the file and whose master is `master` (number, distance from
+    /// the name and length).
+    fn push_row(
+        &mut self,
+        path: u32,
+        text: &str,
+        name: (u64, u32),
+        master: (u32, u32, u32),
+        place: Placement,
+    ) {
         let fits = self
             .blocks
             .last()
@@ -201,20 +276,21 @@ impl Components {
         let block = &mut self.blocks[b];
         let at = ((b as u64) << 32) | block.len() as u64;
         block.push_str(text);
-        let narrow = |n: u64| u32::try_from(n).unwrap_or(u32::MAX);
         self.at.push(at);
-        self.len.push(narrow(text.len() as u64));
-        self.path.push(path_id);
-        self.name_start.push(name.span.start);
-        self.name_raw.push(narrow(name.span.end - name.span.start));
-        self.master.push(id);
-        self.master_gap
-            .push(narrow(master.span.start.saturating_sub(name.span.end)));
-        self.master_raw
-            .push(narrow(master.span.end - master.span.start));
+        self.len.push(u32::try_from(text.len()).unwrap_or(u32::MAX));
+        self.path.push(path);
+        self.name_start.push(name.0);
+        self.name_raw.push(name.1);
+        self.master.push(master.0);
+        self.master_gap.push(master.1);
+        self.master_raw.push(master.2);
         self.place.push(place);
+        if self.unindexed {
+            return;
+        }
         let i = self.len() - 1;
-        if self.find(name.value).is_none() {
+        let parts = (self.paths.get(path as usize).map_or("", |p| &**p), text);
+        if self.find_parts(parts).is_none() {
             self.index_last(i);
         }
     }

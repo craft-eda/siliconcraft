@@ -122,6 +122,7 @@ pub(super) fn start<'a>(
         r.release = release;
         r.step = step;
         r.defer_nets = true;
+        r.parts_min = min;
         let halted = r.run().is_err();
         (r, halted)
     };
@@ -163,6 +164,7 @@ pub(super) fn start<'a>(
         r.release = release;
         r.step = step;
         r.defer_nets = true;
+        r.parts_min = min;
         r.jump = Some(Jump {
             cuts,
             cut: None,
@@ -675,6 +677,11 @@ impl Reader<'_> {
     }
 }
 
+/// How many parts of `COMPONENTS` the reader took in, for the tests.
+#[cfg(test)]
+pub(super) static COMPONENT_PARTS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 /// How many parts of [`Ahead`] with connections the reader took in, for the tests.
 #[cfg(test)]
 pub(super) static HEADS_TAKEN: std::sync::atomic::AtomicUsize =
@@ -736,7 +743,18 @@ fn line_starting(src: &[u8], from: usize, look: usize, word: &[u8]) -> Option<us
 
 /// Reads the items of `NETS` from `from` until the first token at `limit` or after, and where
 /// the reader stopped.
-pub(super) fn read_span(mut r: Reader<'_>, from: usize, limit: usize) -> (NetPart<'_>, PartEnd) {
+pub(super) fn read_span(r: Reader<'_>, from: usize, limit: usize) -> (NetPart<'_>, PartEnd) {
+    read_items(r, from, limit, Reader::net)
+}
+
+/// Reads the items of a section with `item` from `from` until the first token at `limit` or
+/// after, and where the reader stopped.
+fn read_items<'p>(
+    mut r: Reader<'p>,
+    from: usize,
+    limit: usize,
+    item: fn(&mut Reader<'p>, Tok) -> super::Flow,
+) -> (NetPart<'p>, PartEnd) {
     r.sc.seek(from);
     r.released = from;
     let mut items = 0_u64;
@@ -759,7 +777,7 @@ pub(super) fn read_span(mut r: Reader<'_>, from: usize, limit: usize) -> (NetPar
         match r.next() {
             Ok(Some(t)) => {
                 items += 1;
-                if r.net(t).is_err() {
+                if item(&mut r, t).is_err() {
                     break PartEnd::Halt;
                 }
             }
@@ -769,7 +787,100 @@ pub(super) fn read_span(mut r: Reader<'_>, from: usize, limit: usize) -> (NetPar
     (NetPart { reader: r, items }, end)
 }
 
+/// The text of the items of `COMPONENTS` read on threads at a time.
+const COMPONENTS_BATCH: usize = if cfg!(test) { 200 } else { 256 << 20 };
+
+/// The parts of a batch of the items of `COMPONENTS`, each read on a thread.
+const COMPONENTS_PARTS: usize = if cfg!(test) { 3 } else { 16 };
+
 impl<'a> Reader<'a> {
+    /// Reads the items of `COMPONENTS` from the item at `from` on in parts, each on a thread,
+    /// and takes them in in order. Gives the number of items read and where the reader goes
+    /// on: at the first token after them that is not an item, or at the start of the first
+    /// part that does not fit, which the reader reads itself.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the parts are joined and taken in, in a fixed order"
+    )]
+    pub(super) fn components_in_parts(&mut self, from: usize) -> (u64, usize) {
+        let src = self.src;
+        let end_line = memchr::memmem::Finder::new(b"\nEND COMPONENTS");
+        let mut items = 0_u64;
+        let mut pos = from;
+        while pos < src.len() {
+            let to = item_line(src, pos.saturating_add(COMPONENTS_BATCH)).unwrap_or(src.len());
+            // The batch ends at the end of the section if that comes first.
+            let end = src.get(pos..to).and_then(|t| end_line.find(t));
+            let to = end.map_or(to, |p| pos + p + 1);
+            let size = (to - pos).div_ceil(COMPONENTS_PARTS).max(1);
+            let mut bounds = vec![pos];
+            for k in 1..COMPONENTS_PARTS {
+                if let Some(b) = item_line(src, pos.saturating_add(k * size))
+                    && b < to
+                    && bounds.last().is_some_and(|&l| b > l)
+                {
+                    bounds.push(b);
+                }
+            }
+            bounds.push(to);
+            let parts: Vec<(NetPart<'_>, PartEnd)> = std::thread::scope(|s| {
+                let handles: Vec<_> = bounds
+                    .windows(2)
+                    .map(|w| {
+                        let r = self.items_reader();
+                        let (a, b) = (w[0], w[1]);
+                        s.spawn(move || read_items(r, a, b, Reader::component))
+                    })
+                    .collect();
+                handles.into_iter().filter_map(|h| h.join().ok()).collect()
+            });
+            if parts.len() + 1 != bounds.len() {
+                return (items, pos);
+            }
+            for (k, (p, e)) in parts.into_iter().enumerate() {
+                // A part that stops before its end, or within an item, is read again by the
+                // reader itself.
+                if matches!(e, PartEnd::Misfit | PartEnd::Halt)
+                    || !self.tally.fits(&[&p.reader.tally])
+                {
+                    return (items, bounds[k]);
+                }
+                items += p.items;
+                #[cfg(test)]
+                COMPONENT_PARTS.fetch_add(1, Ordering::Relaxed);
+                let r = p.reader;
+                self.diags.extend(r.diags);
+                let _ = self.tally.absorb(r.tally);
+                self.folds.absorb(r.folds);
+                self.met.extend(r.met);
+                self.names.extend(r.names);
+                self.components.append(&r.components);
+                // At a token that is not an item: the reader goes on there.
+                if let PartEnd::Section(at) = e {
+                    return (items, at);
+                }
+            }
+            pos = to;
+            self.give_back(pos);
+            if end.is_some() {
+                break;
+            }
+        }
+        (items, pos)
+    }
+
+    /// A reader of a part of the items of a section, with the header of this one.
+    fn items_reader(&self) -> Reader<'a> {
+        let mut r = Reader::new(self.src, self.file);
+        r.checked.clone_from(&self.checked);
+        r.version_seen = self.version_seen;
+        r.divider = self.divider;
+        r.busbits = self.busbits;
+        r.dbu.clone_from(&self.dbu);
+        r.components = Components::unindexed();
+        r
+    }
+
     /// A reader of a part of `NETS`, with the header of this one and `components`.
     pub(super) fn part_reader<'p>(&self, components: &'p Components) -> Reader<'p>
     where
@@ -1131,6 +1242,60 @@ mod tests {
                 let diags = result.as_ref().err().map(|d| format!("{d:?}"));
                 assert!(diags.is_some_and(|d| d.contains("needs a component name and a pin")));
             }
+            assert_eq!((r2, m2), (result, met), "{bad}");
+        }
+    }
+
+    /// A file with many components of a few hierarchies and masters, one name twice, and
+    /// `bad` among them.
+    fn placed(bad: &str) -> String {
+        use std::fmt::Write as _;
+        let mut c = String::new();
+        for k in 0..90 {
+            let _ = writeln!(
+                c,
+                "- top/m{}/u{k} {} + PLACED ( {k} 0 ) N ;",
+                k % 4,
+                ["BUF", "INV", "AND2"][k % 3]
+            );
+            if k == 45 {
+                c.push_str(bad);
+            }
+        }
+        c.push_str("- top/m1/u7 BUF + FIXED ( 1 1 ) S ;\n- loose INV + UNPLACED ;\n");
+        format!(
+            "VERSION 5.8 ;\nDESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\n\
+             DIEAREA ( 0 0 ) ( 100000 100000 ) ;\nCOMPONENTS 92 ;\n{c}END COMPONENTS\n\
+             END DESIGN\n"
+        )
+    }
+
+    #[test]
+    fn the_components_read_in_parts_are_what_one_reader_reads() {
+        let src = placed("");
+        let before = COMPONENT_PARTS.load(Ordering::Relaxed);
+        let (r2, m2, _) = two(&src);
+        assert!(COMPONENT_PARTS.load(Ordering::Relaxed) > before + 5);
+        let (result, met) = one(&src);
+        let find = |r: &ReadResult<Def>| {
+            r.as_ref().ok().map(|(d, _)| {
+                ["top/m1/u7", "top/m3/u87", "loose", "top/m0/u44"].map(|n| d.components.find(n))
+            })
+        };
+        assert!(find(&result).is_some_and(|f| f.iter().all(Option::is_some)));
+        assert_eq!(find(&r2), find(&result));
+        assert_eq!((r2, m2), (result, met));
+        for bad in [
+            "- top/m0/x BUF + PLACED ( 1 ) N ;\n",
+            "- top/m0/y BUF + PLACED ( 1 1 ) N + PLACED ( 2 2 ) N ;\n",
+            "- top/m0/z BUF + FOO 1 ;\n",
+            "- top/m0/w BUF + PLACED ( 1 1 ) N\n",
+            "top/m0/v BUF ;\n",
+        ] {
+            let src = placed(bad);
+            let (r2, m2, _) = two(&src);
+            let (result, met) = one(&src);
+            assert_eq!(find(&r2), find(&result), "{bad}");
             assert_eq!((r2, m2), (result, met), "{bad}");
         }
     }
