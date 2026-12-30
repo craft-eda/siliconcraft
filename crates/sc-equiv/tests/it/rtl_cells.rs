@@ -136,6 +136,24 @@ fn clock_cells_of_the_rtl_are_followed_to_the_register() {
 }
 
 #[test]
+fn a_buffer_cell_carries_a_clock_an_enable_and_a_constant() {
+    // On the clock, between the latch of a gate and its `and`, and in front of a known select.
+    let buffer =
+        ICG.replace("GCLK(ck)", "GCLK(g)") + "\n  sky130_fd_sc_hd__clkbuf_1 b (.A(g), .X(ck));";
+    assert_equivalent(&clock_run(&buffer, 0));
+    let latch = "  sky130_fd_sc_hd__dlxtn_1 l (.GATE_N(clk_i), .D(en_i), .Q(g));
+  sky130_fd_sc_hd__buf_1 b (.A(g), .X(gb));
+  sky130_fd_sc_hd__and2_1 a (.A(clk_i), .B(gb), .X(ck));";
+    assert_equivalent(&clock_run(latch, 0));
+    let select = ICG.replace("GCLK(ck)", "GCLK(g)")
+        + "
+  sky130_fd_sc_hd__conb_1 t (.LO(gn), .HI());
+  sky130_fd_sc_hd__buf_1 b (.A(gn), .X(gb));
+  sky130_fd_sc_hd__mux2_1 m (.A0(g), .A1(clk_i), .S(gb), .X(ck));";
+    assert_equivalent(&clock_run(&select, 0));
+}
+
+#[test]
 fn a_wrong_enable_of_a_clock_gate_of_the_rtl_is_found() {
     for (from, to) in [("GATE(en_i)", "GATE(1'b1)"), ("GATE(en_i)", "GATE(d_i)")] {
         let r = clock_run(&ICG.replace(from, to), 0);
