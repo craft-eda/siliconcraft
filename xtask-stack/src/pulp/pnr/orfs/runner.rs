@@ -39,7 +39,7 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 
 use super::cache;
-use crate::pulp::kit::Kit;
+use crate::pulp::kit::{Kit, OrfsSetting, orfs_settings};
 use crate::pulp::kit_table::{CONFIG, Config};
 use crate::pulp::proc::{HPWL_PROC, measure, parse_metric, tail};
 
@@ -352,6 +352,8 @@ struct DesignConfig {
     supplies: Option<Supplies>,
     sdc: PathBuf,
     utilisation: f64,
+    /// The ORFS settings of the kit table (`orfs` of `bench/reference/synth.toml`).
+    kit_settings: Vec<OrfsSetting>,
     floorplan: Floorplan,
     pin_layers: (Vec<String>, Vec<String>),
     corner: Option<&'static str>,
@@ -485,6 +487,11 @@ impl DesignConfig {
                 ),
             ]);
         }
+        e.extend(
+            self.kit_settings
+                .iter()
+                .map(|k| (k.name, k.value.clone(), k.source)),
+        );
         e.extend([
             (
                 "NUM_CORES",
@@ -731,6 +738,8 @@ fn no_repair_inputs(base: &Path, no_repair: &Path) -> [(PathBuf, PathBuf); 2] {
 enum Source {
     /// Our `config.mk` or the `make` command line of this command.
     Ours,
+    /// The `orfs` table of the kit (`bench/reference/synth.toml`), with its stated source.
+    Kit(&'static str),
     /// `flow/platforms/<platform>/config.mk`.
     Platform,
     /// The default of `flow/scripts/variables.yaml`.
@@ -743,9 +752,19 @@ impl Source {
     fn label(self, platform: &str) -> String {
         match self {
             Source::Ours => "our input (config.mk)".to_owned(),
+            Source::Kit(s) => format!("our input from the kit table: {s}"),
             Source::Platform => format!("platform (flow/platforms/{platform}/config.mk)"),
             Source::OrfsDefault => "ORFS default (flow/scripts/variables.yaml)".to_owned(),
             Source::OrfsMakefile => "ORFS Makefile".to_owned(),
+        }
+    }
+}
+
+/// Gives each setting of the kit table the source that table states.
+fn with_kit_sources(shown: &mut [(String, String, Source)], kit: &[OrfsSetting]) {
+    for (name, _, source) in shown {
+        if let Some(k) = kit.iter().find(|k| k.name == name) {
+            *source = Source::Kit(k.source);
         }
     }
 }
@@ -1119,6 +1138,7 @@ impl OrfsRun {
                 shown.push(((*name).to_owned(), value.clone(), Source::Ours));
             }
         }
+        with_kit_sources(&mut shown, &cfg.kit_settings);
         shown.sort_by(|a, b| a.0.cmp(&b.0));
         println!("settings (FLOW_HOME = {}):", flow.display());
         let mut tsv = String::from("name\tvalue\tsource\n");
@@ -1349,10 +1369,26 @@ fn phase_of(stage: &str) -> Phase {
 fn read_by(name: &str) -> Option<Phase> {
     match name {
         "WORK_HOME" | "SDC_FILE" => None,
-        "CORE_UTILIZATION" | "CORE_ASPECT_RATIO" | "CORE_MARGIN" | "IO_PLACER_H"
-        | "IO_PLACER_V" | "ADDITIONAL_LEFS" | "PDN_TCL" => Some(Phase::Floorplan),
-        "GPL_KEEP_OVERFLOW" => Some(Phase::Place),
-        "SKIP_CTS_REPAIR_TIMING" | "PWR_NETS_VOLTAGES" | "GND_NETS_VOLTAGES" => Some(Phase::Later),
+        // The floorplan stage already reads the density with its lower bound and the repair
+        // variables (`variables.yaml`, `stages`).
+        "CORE_UTILIZATION"
+        | "CORE_ASPECT_RATIO"
+        | "CORE_MARGIN"
+        | "IO_PLACER_H"
+        | "IO_PLACER_V"
+        | "ADDITIONAL_LEFS"
+        | "PDN_TCL"
+        | "PLACE_DENSITY"
+        | "PLACE_DENSITY_LB_ADDON"
+        | "TNS_END_PERCENT"
+        | "SETUP_SLACK_MARGIN"
+        | "HOLD_SLACK_MARGIN"
+        | "SKIP_LAST_GASP" => Some(Phase::Floorplan),
+        "GPL_KEEP_OVERFLOW" | "GPL_TIMING_DRIVEN" | "GPL_ROUTABILITY_DRIVEN" => Some(Phase::Place),
+        "CTS_BUF_DISTANCE"
+        | "SKIP_CTS_REPAIR_TIMING"
+        | "PWR_NETS_VOLTAGES"
+        | "GND_NETS_VOLTAGES" => Some(Phase::Later),
         "OPENROAD_EXE" | "YOSYS_EXE" | "PYTHON_EXE" | "NUM_CORES" | "PLATFORM" | "CORNER" => {
             Some(Phase::Run)
         }
@@ -1486,6 +1522,7 @@ impl FullJob {
                 .transpose()?,
             sdc: self.sdc.clone(),
             utilisation: self.utilisation,
+            kit_settings: orfs_settings(root, self.kit)?,
             floorplan: Floorplan {
                 aspect_ratio: self.aspect_ratio,
                 core_space_um: self.core_margin_um,
@@ -1738,6 +1775,7 @@ pub(crate) fn orfs_key(orfs: &Path, config_text: &str, sdc_text: &str) -> String
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pulp::kit::ORFS_KEYS;
 
     fn files() -> KitFiles {
         KitFiles {
@@ -1757,6 +1795,7 @@ mod tests {
             supplies: None,
             sdc: PathBuf::from("/r/flow.sdc"),
             utilisation: 0.3,
+            kit_settings: Vec::new(),
             floorplan: Floorplan {
                 aspect_ratio: 1.0,
                 core_space_um: 5.0,
@@ -1933,6 +1972,102 @@ mod tests {
         let b = stage_keys(orfs, &c.entries(), "sdc", "b", &stages);
         for (i, s) in stages.iter().enumerate() {
             assert_eq!(a[i] != b[i], i >= 11, "{}", s.name);
+        }
+    }
+
+    fn kit_setting(name: &'static str, value: &str, source: &'static str) -> OrfsSetting {
+        OrfsSetting {
+            name,
+            value: value.to_owned(),
+            source,
+        }
+    }
+
+    /// An empty `orfs` table of the kit leaves `config.mk` as it was: the file is exactly our
+    /// inputs, in order, with a reason above each line.
+    #[test]
+    fn an_empty_kit_table_leaves_config_mk_as_it_was() {
+        let c = config(Kit::ASAP7);
+        assert_eq!(c.kit_settings, Vec::new());
+        let expected = "# The design configuration of `bench corpus pnr --flow orfs`: our inputs only. Every\n\
+            # other setting comes from the platform config.mk or the ORFS defaults.\n\
+            # the platform of the kit\nexport PLATFORM = asap7\n\
+            # the top module\nexport DESIGN_NAME = ibex_top\n\
+            # our netlist; ORFS skips synthesis\nexport SYNTH_NETLIST_FILES = /r/netlist.v\n\
+            # the SDC of the design\nexport SDC_FILE = /r/flow.sdc\n\
+            # the utilisation of our floorplan, in percent\nexport CORE_UTILIZATION = 30\n\
+            # the aspect ratio of our floorplan\nexport CORE_ASPECT_RATIO = 1\n\
+            # the core margin of our floorplan, in um\nexport CORE_MARGIN = 5\n\
+            # the horizontal pin layers of our floorplan\nexport IO_PLACER_H = M4\n\
+            # the vertical pin layers of our floorplan\nexport IO_PLACER_V = M5 M7\n\
+            # the corner of the kit's Liberty files (TT)\nexport CORNER = TC\n\
+            # global placement keeps no repair_design change, so 3_3_place_gp is a placement without repair\nexport GPL_KEEP_OVERFLOW = 0\n\
+            # the threads of every OpenROAD process (--threads)\nexport NUM_CORES = 7\n\
+            # the folder of the results, logs and reports\nexport WORK_HOME = /o\n\
+            # the OpenROAD of nix develop .#ref\nexport OPENROAD_EXE = /t/openroad\n\
+            # the Yosys of nix develop .#ref\nexport YOSYS_EXE = /t/yosys\n\
+            # the Python of nix develop .#ref\nexport PYTHON_EXE = /t/python3\n";
+        assert_eq!(c.text(), expected);
+    }
+
+    /// A setting of the kit table is a line of `config.mk` with its source above it, and is
+    /// printed with that source.
+    #[test]
+    fn a_kit_setting_is_in_config_mk_and_printed_with_its_source() {
+        let mut c = config(Kit::ASAP7);
+        c.kit_settings = vec![kit_setting(
+            "PLACE_DENSITY",
+            "0.55",
+            "sweep 2026-12-30, design page",
+        )];
+        let t = c.text();
+        assert!(
+            t.contains("# sweep 2026-12-30, design page\nexport PLACE_DENSITY = 0.55\n"),
+            "{t}"
+        );
+        let mut shown = vec![
+            ("PLACE_DENSITY".to_owned(), "0.55".to_owned(), Source::Ours),
+            ("CORE_UTILIZATION".to_owned(), "30".to_owned(), Source::Ours),
+        ];
+        with_kit_sources(&mut shown, &c.kit_settings);
+        assert_eq!(
+            shown[0].2.label("asap7"),
+            "our input from the kit table: sweep 2026-12-30, design page"
+        );
+        assert_eq!(shown[1].2.label("asap7"), "our input (config.mk)");
+    }
+
+    /// A setting of the kit table changes the keys of the stages from the part that reads it on,
+    /// and not before: a mutation of `read_by` for any of the variables fails.
+    #[test]
+    fn a_kit_setting_changes_the_stage_keys_from_its_phase_on() {
+        let stages: Vec<&Stage> = STAGES.iter().chain(&LATE_STAGES).collect();
+        let orfs = Path::new("/orfs");
+        let base = config(Kit::SKY130);
+        let a = stage_keys(orfs, &base.entries(), "sdc", "b", &stages);
+        for (name, phase) in [
+            ("ABC_AREA", Phase::Synth),
+            ("PLACE_DENSITY", Phase::Floorplan),
+            ("PLACE_DENSITY_LB_ADDON", Phase::Floorplan),
+            ("TNS_END_PERCENT", Phase::Floorplan),
+            ("SETUP_SLACK_MARGIN", Phase::Floorplan),
+            ("HOLD_SLACK_MARGIN", Phase::Floorplan),
+            ("SKIP_LAST_GASP", Phase::Floorplan),
+            ("GPL_TIMING_DRIVEN", Phase::Place),
+            ("GPL_ROUTABILITY_DRIVEN", Phase::Place),
+            ("CTS_BUF_DISTANCE", Phase::Later),
+        ] {
+            let known = ORFS_KEYS.iter().find(|k| **k == name).unwrap();
+            let mut c = config(Kit::SKY130);
+            c.kit_settings = vec![kit_setting(known, "1", "test")];
+            let b = stage_keys(orfs, &c.entries(), "sdc", "b", &stages);
+            let first = stages
+                .iter()
+                .position(|s| phase_of(s.name) == phase)
+                .unwrap();
+            for (i, s) in stages.iter().enumerate() {
+                assert_eq!(a[i] != b[i], i >= first, "{name} at {}", s.name);
+            }
         }
     }
 

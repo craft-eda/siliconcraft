@@ -121,6 +121,9 @@ pub struct Library {
     /// without `RESISTANCE` on its cut layers (the sky130 one).
     #[serde(default)]
     pub via_rc: Vec<crate::pulp::kit::ViaRcRow>,
+    /// The ORFS settings of the reference flow for this kit (`[library.<name>.orfs.<VARIABLE>]`).
+    #[serde(default)]
+    pub orfs: BTreeMap<String, crate::pulp::kit::OrfsRow>,
 }
 
 /// The reference inverter of a library: the driving cell of the input ports and, with

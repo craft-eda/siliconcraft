@@ -150,6 +150,10 @@ impl Registry {
     /// An entry misses a fact or has an unknown one, or two entries have one id.
     pub(crate) fn parse(text: &str) -> Result<Registry> {
         let t: KitTable = toml::from_str(text).with_context(|| format!("bad {CONFIG}"))?;
+        let libs: LibraryOrfs = toml::from_str(text).with_context(|| format!("bad {CONFIG}"))?;
+        for (name, l) in &libs.library {
+            orfs_settings_of(&format!("library `{name}`"), &l.orfs)?;
+        }
         let mut kits = BTreeMap::new();
         let mut sclibs: BTreeMap<String, String> = BTreeMap::new();
         for name in t.kit.keys() {
@@ -174,8 +178,10 @@ impl Registry {
                     );
                 }
             } else {
-                rest.try_into::<KitEntry>()
+                let e: KitEntry = rest
+                    .try_into()
                     .with_context(|| format!("{CONFIG}: kit `{name}`"))?;
+                orfs_settings_of(&format!("kit `{name}`"), &e.orfs)?;
             }
             let platform = [
                 facts.platform.is_some(),
@@ -661,6 +667,108 @@ pub(crate) struct KitEntry {
     /// the knob `tie.cell`. A kit whose Liberty file flags its tie cells `dont_use` names them.
     #[serde(default)]
     pub tie_cells: BTreeMap<String, String>,
+    /// The ORFS settings of the reference flow for this kit (`[kit.<name>.orfs.<VARIABLE>]`).
+    #[serde(default)]
+    pub orfs: BTreeMap<String, OrfsRow>,
+}
+
+/// The variables of the reference flow (ORFS) that a kit table may set, each in the earliest
+/// stage that reads it (`flow/scripts/variables.yaml`, `stages`). `CORE_UTILIZATION` is not
+/// one: the utilisation of a variant has one source, the variant table of the corpus.
+pub(crate) const ORFS_KEYS: [&str; 10] = [
+    "ABC_AREA",
+    "CTS_BUF_DISTANCE",
+    "GPL_ROUTABILITY_DRIVEN",
+    "GPL_TIMING_DRIVEN",
+    "HOLD_SLACK_MARGIN",
+    "PLACE_DENSITY",
+    "PLACE_DENSITY_LB_ADDON",
+    "SETUP_SLACK_MARGIN",
+    "SKIP_LAST_GASP",
+    "TNS_END_PERCENT",
+];
+
+/// One entry of an `orfs` table of `bench/reference/synth.toml`: the value of the variable and
+/// where it comes from (a published source or a measurement).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OrfsRow {
+    /// A number or a string; written to `config.mk` as it is.
+    pub value: toml::Value,
+    /// Where the value comes from: the platform default, a shipped design configuration at a
+    /// revision, or a measurement with its date and page.
+    pub source: String,
+}
+
+/// A validated ORFS setting of a kit table: the variable, its value and its source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OrfsSetting {
+    pub name: &'static str,
+    pub value: String,
+    pub source: &'static str,
+}
+
+/// The validated settings of an `orfs` table, in the order of [`ORFS_KEYS`].
+///
+/// # Errors
+/// A variable that is not in [`ORFS_KEYS`], a value that is not a number or a string, or an
+/// empty value or source.
+fn orfs_settings_of(label: &str, rows: &BTreeMap<String, OrfsRow>) -> Result<Vec<OrfsSetting>> {
+    let mut out = Vec::new();
+    for (name, row) in rows {
+        let Some(known) = ORFS_KEYS.iter().find(|k| **k == name) else {
+            bail!(
+                "{CONFIG}: {label}: unknown ORFS variable `{name}` in `orfs`; the known ones are {}",
+                ORFS_KEYS.join(", ")
+            );
+        };
+        let value = match &row.value {
+            toml::Value::String(v) => v.clone(),
+            toml::Value::Integer(v) => v.to_string(),
+            toml::Value::Float(v) if v.is_finite() => v.to_string(),
+            toml::Value::Float(v) => {
+                bail!("{CONFIG}: {label}: `orfs.{name}.value` is {v}, not a finite number")
+            }
+            other => bail!(
+                "{CONFIG}: {label}: `orfs.{name}.value` is {}, not a number or a string",
+                other.type_str()
+            ),
+        };
+        if value.is_empty() || row.source.trim().is_empty() {
+            bail!("{CONFIG}: {label}: `orfs.{name}` needs a non-empty `value` and `source`");
+        }
+        // Both texts go into `config.mk`: the source as a comment, the value after `=`.
+        let source = row.source.trim();
+        if source.chars().any(char::is_control) || source.ends_with('\\') {
+            bail!(
+                "{CONFIG}: {label}: `orfs.{name}.source` has a control character or ends in a backslash"
+            );
+        }
+        if matches!(row.value, toml::Value::String(_))
+            && value.chars().any(|c| c.is_control() || "#$\\".contains(c))
+        {
+            bail!(
+                "{CONFIG}: {label}: `orfs.{name}.value` has a control character, `#`, `$` or `\\`"
+            );
+        }
+        out.push(OrfsSetting {
+            name: known,
+            value,
+            source: intern(row.source.trim().to_owned()),
+        });
+    }
+    Ok(out)
+}
+
+/// The ORFS settings of the table of `kit` in the configuration of the workspace `root`: none
+/// when it has no `orfs` table.
+///
+/// # Errors
+/// The configuration cannot be read, or an `orfs` table has an unknown variable, a value that
+/// is not a number or a string, or no source.
+pub(crate) fn orfs_settings(root: &Path, kit: Kit) -> Result<Vec<OrfsSetting>> {
+    let text = std::fs::read_to_string(root.join(CONFIG)).with_context(|| CONFIG.to_owned())?;
+    Ok(data(&text, kit)?.orfs)
 }
 
 /// A driving cell and a fixed load for the constraint files of a kit (`set_driving_cell`,
@@ -739,6 +847,19 @@ pub struct ViaRcRow {
     pub resistance_kohm: f64,
 }
 
+/// The `orfs` tables of the library tables, to check them with the kits.
+#[derive(Debug, Deserialize)]
+struct LibraryOrfs {
+    #[serde(default)]
+    library: BTreeMap<String, LibraryOrfsTable>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LibraryOrfsTable {
+    #[serde(default)]
+    orfs: BTreeMap<String, OrfsRow>,
+}
+
 #[derive(Debug, Deserialize)]
 struct KitTable {
     #[serde(default)]
@@ -780,6 +901,7 @@ pub(crate) struct KitData {
     pub layer_rc: Vec<LayerRcRow>,
     pub via_rc: Vec<ViaRcRow>,
     pub tracks: Vec<TrackRow>,
+    pub orfs: Vec<OrfsSetting>,
 }
 
 impl KitData {
@@ -833,6 +955,7 @@ pub(crate) fn data(text: &str, kit: Kit) -> Result<KitData> {
             layer_rc: Vec::new(),
             via_rc: l.via_rc.clone(),
             tracks: Vec::new(),
+            orfs: orfs_settings_of(&format!("library `{name}`"), &l.orfs)?,
         });
     }
     let e = entry(text, kit.entry_name())?;
@@ -867,6 +990,7 @@ pub(crate) fn data(text: &str, kit: Kit) -> Result<KitData> {
         layer_rc: e.layer_rc,
         via_rc: e.via_rc,
         tracks: e.tracks,
+        orfs: orfs_settings_of(&format!("kit `{}`", kit.entry_name()), &e.orfs)?,
     })
 }
 
@@ -2107,6 +2231,118 @@ mod tests {
         let c = Capture(std::cell::RefCell::new(Vec::new()));
         let _ = T::deserialize(&c);
         c.0.into_inner()
+    }
+
+    fn table_text() -> String {
+        std::fs::read_to_string(crate::xtask_dir().join("..").join(CONFIG)).unwrap()
+    }
+
+    /// The `orfs` table of a library kit and of an entry kit: a known variable with a value and
+    /// a source is read; an unknown variable, a missing source and a value of another type are
+    /// errors that name the table and the variable.
+    #[test]
+    fn the_orfs_table_takes_known_variables_with_a_source_and_refuses_the_rest() {
+        let text = table_text();
+        assert_eq!(data(&text, Kit::SKY130).unwrap().orfs, Vec::new());
+        assert_eq!(data(&text, Kit::ASAP7).unwrap().orfs, Vec::new());
+        for (table, kit, label) in [
+            ("library.sky130_hd", Kit::SKY130, "library `sky130_hd`"),
+            ("kit.asap7", Kit::ASAP7, "kit `asap7`"),
+        ] {
+            let ok = format!(
+                "{text}\n[{table}.orfs.PLACE_DENSITY]\nvalue = 0.55\nsource = \"sweep, design page\"\n\
+                 [{table}.orfs.ABC_AREA]\nvalue = 1\nsource = \"ORFS default\"\n"
+            );
+            let got = data(&ok, kit).unwrap().orfs;
+            assert_eq!(
+                got,
+                [
+                    OrfsSetting {
+                        name: "ABC_AREA",
+                        value: "1".to_owned(),
+                        source: "ORFS default"
+                    },
+                    OrfsSetting {
+                        name: "PLACE_DENSITY",
+                        value: "0.55".to_owned(),
+                        source: "sweep, design page"
+                    },
+                ]
+            );
+            let unknown =
+                format!("{text}\n[{table}.orfs.CORE_UTILIZATION]\nvalue = 30\nsource = \"x\"\n");
+            let e = format!("{:#}", data(&unknown, kit).unwrap_err());
+            assert!(
+                e.contains(label) && e.contains("unknown ORFS variable `CORE_UTILIZATION`"),
+                "{e}"
+            );
+            let nosource = format!("{text}\n[{table}.orfs.ABC_AREA]\nvalue = 1\n");
+            let e = format!("{:#}", data(&nosource, kit).unwrap_err());
+            assert!(e.contains("source"), "{e}");
+            let blank = format!("{text}\n[{table}.orfs.ABC_AREA]\nvalue = 1\nsource = \" \"\n");
+            let e = format!("{:#}", data(&blank, kit).unwrap_err());
+            assert!(
+                e.contains("`orfs.ABC_AREA`") && e.contains("non-empty"),
+                "{e}"
+            );
+            let flag = format!("{text}\n[{table}.orfs.ABC_AREA]\nvalue = true\nsource = \"x\"\n");
+            let e = format!("{:#}", data(&flag, kit).unwrap_err());
+            assert!(e.contains("boolean"), "{e}");
+        }
+    }
+
+    /// The text of `source` and `value` goes into `config.mk`: each class that could break the
+    /// line or the comment is refused.
+    #[test]
+    fn an_orfs_text_that_could_break_config_mk_is_refused() {
+        let text = table_text();
+        for (value, source, what) in [
+            ("1", "\"a\\nexport X = 1\"", "source"),
+            ("1", "\"a\\tb\"", "source"),
+            ("1", "\"a\\\\\"", "source"),
+            ("\"a#b\"", "\"x\"", "value"),
+            ("\"$(X)\"", "\"x\"", "value"),
+            ("\"a\\\\b\"", "\"x\"", "value"),
+            ("\"a\\nb\"", "\"x\"", "value"),
+            ("nan", "\"x\"", "finite"),
+            ("inf", "\"x\"", "finite"),
+        ] {
+            let bad =
+                format!("{text}\n[kit.asap7.orfs.ABC_AREA]\nvalue = {value}\nsource = {source}\n");
+            let e = format!("{:#}", data(&bad, Kit::ASAP7).unwrap_err());
+            assert!(
+                e.contains("`orfs.ABC_AREA") && e.contains(what),
+                "{value} {source}: {e}"
+            );
+        }
+    }
+
+    /// A misspelt variable of a library table is refused when the table is parsed.
+    #[test]
+    fn an_unknown_orfs_variable_of_a_library_is_an_error_at_parse_time() {
+        let bad = format!(
+            "{}\n[library.sky130_hd.orfs.PLACE_DENSTY]\nvalue = 1\nsource = \"x\"\n",
+            table_text()
+        );
+        let e = format!("{:#}", Registry::parse(&bad).unwrap_err());
+        assert!(
+            e.contains("PLACE_DENSTY") && e.contains("library `sky130_hd`"),
+            "{e}"
+        );
+    }
+
+    /// The table of an entry kit is refused at parse time, with the rest of the entry.
+    #[test]
+    fn an_unknown_orfs_variable_of_an_entry_kit_is_an_error_at_parse_time() {
+        let bad = format!(
+            "{}\n[kit.asap7.orfs.NOT_A_SETTING]\nvalue = 1\nsource = \"x\"\n",
+            table_text()
+        );
+        let e = format!("{:#}", Registry::parse(&bad).unwrap_err());
+        assert!(
+            e.contains("NOT_A_SETTING") && e.contains("kit `asap7`"),
+            "{e}"
+        );
     }
 
     #[test]
