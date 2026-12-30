@@ -582,7 +582,7 @@ fn the_recorded_runs_as_entries_build_the_same_benchmarks_json() {
         }
         bytes
     }
-    fn files(dir: &Path, out: &mut Vec<PathBuf>) {
+    fn files(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
         let mut v: Vec<_> = std::fs::read_dir(dir)
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -590,8 +590,8 @@ fn the_recorded_runs_as_entries_build_the_same_benchmarks_json() {
         v.sort();
         for p in v {
             if p.is_dir() {
-                files(&p, out);
-            } else if p.extension().is_some_and(|x| x == "json") {
+                files(&p, ext, out);
+            } else if p.extension().is_some_and(|x| x == ext) {
                 out.push(p);
             }
         }
@@ -602,8 +602,17 @@ fn the_recorded_runs_as_entries_build_the_same_benchmarks_json() {
         let fx = Fx::new();
         let results = fx.p("results");
         let before = copy(&root.join(RESULTS_ROOT), &results);
+        // A run that is recorded as an entry is a file of the copy first, as the store of this
+        // test is empty.
+        let mut recorded = Vec::new();
+        files(&results, "toml", &mut recorded);
+        for t in recorded {
+            let text = super::read_any(&t).unwrap();
+            std::fs::write(t.with_extension("json"), text).unwrap();
+            std::fs::remove_file(&t).unwrap();
+        }
         let mut all = Vec::new();
-        files(&results, &mut all);
+        files(&results, "json", &mut all);
         assert!(all.len() >= 21, "{}", all.len());
         let moved: Vec<PathBuf> = all.into_iter().step_by(every).collect();
         super::command::push_files(&moved, &fx.dest(), true, &read_back).unwrap();
@@ -611,7 +620,7 @@ fn the_recorded_runs_as_entries_build_the_same_benchmarks_json() {
         let got = generate_from(&root, &results, &loader).unwrap();
         assert!(got == want, "benchmarks.json differs (every {every})");
         let mut left = Vec::new();
-        files(&results, &mut left);
+        files(&results, "json", &mut left);
         let mut entries = 0;
         let mut entry_bytes = 0;
         for m in &moved {
