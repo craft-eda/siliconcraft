@@ -223,11 +223,6 @@ word = "vcs"
 reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
 
 [[allow]]
-path = "bench/equiv/f0.toml"
-word = "vcs"
-reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
-
-[[allow]]
 path = "crates/sc-api/AGENTS.md"
 word = "cadence"
 reason = "The English word, as the update rate of a progress display (`Cadence`)"
