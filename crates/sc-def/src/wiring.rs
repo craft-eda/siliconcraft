@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use sc_core::mask::{Mask, ViaMask};
 
 use super::{Bad, Class, Cur, Flow, Halt, Reader, bad, dup, group_span, short, split, unescape};
-use crate::codes::{DEF0013, DEF0015, DEF0016};
+use crate::codes::{DEF0013, DEF0015, DEF0016, DEF0019};
 use crate::model::{
     DefTrackDir, DefVia, DefViaRule, GcellLine, Name, NetUse, PathItems, Pt, SpecialNet,
     SpecialSupply, Wire, WireItem, WireStatus,
@@ -479,7 +479,9 @@ impl Reader<'_> {
             open: false,
         };
         // The wires that no later piece changes, encoded.
-        let mut wires = crate::WiresBuilder::new();
+        let mut wires = crate::SpillingWires::new(self.scratch);
+        // The first failure to write the wiring out.
+        let mut spill: Option<std::io::Error> = None;
         // True after an error in a group: its further paths are not read.
         let mut skip = false;
         loop {
@@ -522,13 +524,9 @@ impl Reader<'_> {
             skip = !ok;
             // Only an open path may still change.
             let done = st.wires.len() - usize::from(st.open && !st.wires.is_empty());
-            for w in st.wires.drain(..done) {
-                wires.push(&w, &mut self.wire_names);
-            }
+            self.push_wires(&mut wires, st.wires.drain(..done), &mut spill);
         }
-        for w in st.wires.drain(..) {
-            wires.push(&w, &mut self.wire_names);
-        }
+        self.push_wires(&mut wires, st.wires.drain(..), &mut spill);
         if let Some(m) = st.mask.filter(|_| !failed) {
             self.report(stray_mask(m));
             failed = true;
@@ -544,12 +542,47 @@ impl Reader<'_> {
             });
         }
         if !wires.is_empty() {
-            self.special_wiring.push(SpecialNet {
-                name,
-                wiring: wires.finish(),
-            });
+            self.keep_wiring(name, wires, spill);
         }
         Ok(())
+    }
+
+    /// Adds `ws` to `wires`; the first failure to write them out goes to `spill`.
+    fn push_wires(
+        &mut self,
+        wires: &mut crate::SpillingWires,
+        ws: impl Iterator<Item = Wire>,
+        spill: &mut Option<std::io::Error>,
+    ) {
+        for w in ws {
+            if let Err(e) = wires.push(&w, &mut self.wire_names) {
+                spill.get_or_insert(e);
+            }
+        }
+    }
+
+    /// Keeps the wiring of the special net `name`, unless it could not be written out.
+    fn keep_wiring(
+        &mut self,
+        name: Spanned<crate::model::NameBit>,
+        wires: crate::SpillingWires,
+        spill: Option<std::io::Error>,
+    ) {
+        let wiring = match spill {
+            Some(e) => Err(e),
+            None => wires.finish(),
+        };
+        match wiring {
+            Ok(wiring) => self.special_wiring.push(SpecialNet { name, wiring }),
+            Err(e) => self.report(Bad {
+                code: DEF0019,
+                why: format!(
+                    "cannot write the wiring of net `{}` to the scratch folder: {e}",
+                    short(name.value.name.as_bytes())
+                ),
+                span: name.span,
+            }),
+        }
     }
 
     /// One option group of a special net, from its keyword. False after an error.

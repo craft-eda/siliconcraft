@@ -1,4 +1,4 @@
-//! Diagnostic codes of the DEF reader (`DEF0001` to `DEF0018`).
+//! Diagnostic codes of the DEF reader (`DEF0001` to `DEF0019`).
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -38,6 +38,8 @@ pub const DEF0016: Code = Code::error("DEF0016");
 pub const DEF0017: Code = Code::error("DEF0017");
 /// A `SCANCHAINS` entry repeats the name of an earlier chain (error).
 pub const DEF0018: Code = Code::error("DEF0018");
+/// The special wiring of a net cannot be written to the scratch folder (error).
+pub const DEF0019: Code = Code::error("DEF0019");
 
 /// Every code of this crate, in code order.
 pub const CODES: &[CodeInfo] = &[
@@ -166,6 +168,11 @@ pub const CODES: &[CodeInfo] = &[
         summary: "DEF scan chain name used twice",
         explanation: "Two entries of `SCANCHAINS` have the same chain name. The reader keeps the first and drops the second. The message names the chain. Severity: error.",
     },
+    CodeInfo {
+        code: DEF0019,
+        summary: "DEF wiring that the reader cannot write to the scratch folder",
+        explanation: "The reader writes the special wiring of a large net to a file in the scratch folder, so that it is not all in memory, and the file cannot be written or mapped (a full disk, a folder that cannot be written). The net is dropped and the read fails. The message names the net and the cause. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -183,6 +190,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 18);
+        assert_eq!(CODES.len(), 19);
     }
 }

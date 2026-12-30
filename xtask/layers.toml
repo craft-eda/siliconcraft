@@ -106,6 +106,7 @@
 "sc-text" = ["sc-core"]
 "sc-format" = ["sc-api"]
 "sc-db" = ["sc-mmap"]
+"sc-def" = ["sc-mmap"]
 "sc-word" = ["sc-db", "sc-irtext"]
 "sc-bit" = ["sc-aiger", "sc-db", "sc-irtext"]
 "sc-blif" = ["sc-aiger"]

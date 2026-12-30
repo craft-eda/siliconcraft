@@ -94,13 +94,14 @@ pub(super) fn read<'a>(
     release: Option<Release<'a>>,
     min: usize,
 ) -> (ReadResult<Def>, Met, Split) {
-    let (r, halted, split) = start(src, file, step, release, min);
+    let (r, halted, split) = start(src, file, step, release, min, None);
     let (result, met) = super::stream::collect(r, halted, file);
     (result, met, split)
 }
 
 /// The reader of `src` after it has read the file but the items of `NETS`, whether it stopped
-/// at a syntax error, and how the file was read.
+/// at a syntax error, and how the file was read. The special wiring of a large net goes to a
+/// file in `scratch`.
 #[expect(
     clippy::disallowed_methods,
     reason = "the results are joined and taken in, in a fixed order"
@@ -111,9 +112,11 @@ pub(super) fn start<'a>(
     step: usize,
     release: Option<Release<'a>>,
     min: usize,
+    scratch: Option<&'a std::path::Path>,
 ) -> (Reader<'a>, bool, Split) {
     let one = || {
         let mut r = Reader::new(src, file);
+        r.scratch = scratch;
         r.release = release;
         r.step = step;
         r.defer_nets = true;
@@ -139,8 +142,9 @@ pub(super) fn start<'a>(
             });
             let _ = to_main.send(cut);
         });
-        let part = s.spawn(move || section(src, file, step, release, &starts, unwanted));
+        let part = s.spawn(move || section(src, file, (step, scratch), release, &starts, unwanted));
         let mut r = Reader::new(src, file);
+        r.scratch = scratch;
         r.release = release;
         r.step = step;
         r.defer_nets = true;
@@ -210,7 +214,7 @@ pub(super) fn line_with(
 fn section<'a>(
     src: &'a [u8],
     file: &'a str,
-    step: usize,
+    (step, scratch): (usize, Option<&'a std::path::Path>),
     release: Option<Release<'a>>,
     starts: &mpsc::Receiver<Option<usize>>,
     unwanted: &'a AtomicBool,
@@ -242,6 +246,7 @@ fn section<'a>(
     r.release = release;
     r.released = at;
     r.step = step;
+    r.scratch = scratch;
     r.stop = Some(unwanted);
     let k: Tok = r.next().ok()??;
     if k.start != at || !r.word_is(k, "SPECIALNETS") {

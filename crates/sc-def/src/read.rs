@@ -512,6 +512,8 @@ struct Reader<'a> {
     later: Option<stream::Later>,
     /// The components of the reader that a reader of a part of `NETS` reads for.
     outer: Option<&'a Components>,
+    /// The folder for the special wiring of a large net ([`crate::SpillingWires`]).
+    scratch: Option<&'a std::path::Path>,
 }
 
 /// The parts of a pin while its option groups are read.
@@ -608,6 +610,7 @@ impl<'a> Reader<'a> {
             defer_nets: false,
             later: None,
             outer: None,
+            scratch: None,
         }
     }
 

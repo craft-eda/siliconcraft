@@ -133,15 +133,23 @@ pub struct Streamed<'a> {
 /// Reads `src` as DEF up to the items of `NETS`: the model without its nets, and the read
 /// that gives them ([`Streamed::next`]) and the diagnostics ([`Streamed::finish`]). The model
 /// is `None` when the read has failed already; its diagnostics come from `finish`.
-/// `release` is as for [`super::read_released`].
+/// `release` is as for [`super::read_released`]. The special wiring of a large net goes to a
+/// file in `scratch` ([`crate::SpillingWires`]); without a folder it stays in memory.
 #[must_use]
 pub fn read_streamed<'a>(
     src: &'a [u8],
     file: &'a str,
     release: Option<&'a (dyn Fn(std::ops::Range<usize>) + Sync)>,
+    scratch: Option<&'a std::path::Path>,
 ) -> (Option<Def>, Streamed<'a>) {
-    let (r, halted, _) =
-        parallel::start(src, file, super::RELEASE_STEP, release, parallel::MIN_LEN);
+    let (r, halted, _) = parallel::start(
+        src,
+        file,
+        super::RELEASE_STEP,
+        release,
+        parallel::MIN_LEN,
+        scratch,
+    );
     Streamed::new(r, halted, file)
 }
 
@@ -590,10 +598,49 @@ mod tests {
         );
     }
 
+    /// `text` with a supply net of `n` more wires.
+    fn with_supply(n: usize) -> String {
+        let mut wires = String::new();
+        for i in 0..n {
+            let _ = write!(wires, "\n  NEW M3 200 ( {i} 0 ) ( {i} 50 )");
+        }
+        text(30, true, "").replace("( 0 0 ) ( 0 50 ) ;", &format!("( 0 0 ) ( 0 50 ){wires} ;"))
+    }
+
+    #[test]
+    fn the_wiring_of_a_large_net_goes_to_the_scratch_folder() {
+        let src = with_supply(50);
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let (kept, _) = read_streamed(src.as_bytes(), "t.def", None, None);
+        let (spilled, s) = read_streamed(src.as_bytes(), "t.def", None, Some(dir.path()));
+        let (kept, spilled) = kept.zip(spilled).unwrap_or_else(|| panic!("no model"));
+        assert!(!s.failed());
+        assert_eq!(spilled.special_wiring.len(), 2);
+        assert!(spilled.special_wiring[0].wiring.in_file());
+        assert!(!kept.special_wiring[0].wiring.in_file());
+        assert_eq!(spilled, kept);
+    }
+
+    #[test]
+    fn wiring_that_cannot_be_written_out_fails_the_read() {
+        let src = with_supply(50);
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let gone = dir.path().join("gone");
+        let (def, s) = read_streamed(src.as_bytes(), "t.def", None, Some(&gone));
+        assert!(s.failed());
+        let diags = s.finish(def).0.err().unwrap_or_default();
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.message.contains("net `VDD` to the scratch folder")),
+            "{diags:#?}"
+        );
+    }
+
     #[test]
     fn a_batch_holds_the_nets_of_its_text() {
         let src = text(120, true, "");
-        let (def, mut s) = read_streamed(src.as_bytes(), "t.def", None);
+        let (def, mut s) = read_streamed(src.as_bytes(), "t.def", None, None);
         let def = def.unwrap_or_else(|| panic!("no model"));
         assert_eq!(def.nets.as_deref().map(<[Net]>::len), Some(0));
         s.batch = 500;

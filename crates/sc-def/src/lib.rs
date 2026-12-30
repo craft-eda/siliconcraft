@@ -1,5 +1,5 @@
 //! DEF reader: scanner, parse model, wiring and scan-chain readers, construct table, inventory
-//! and reader codes (`DEF0001` to `DEF0018`).
+//! and reader codes (`DEF0001` to `DEF0019`).
 //!
 //! No database: the loader, annotator, route loader and writer live in `sc-io`.
 
@@ -20,7 +20,7 @@ pub(crate) use sc_text::num;
 
 pub use codes::{
     CODES, DEF0001, DEF0002, DEF0003, DEF0004, DEF0005, DEF0006, DEF0007, DEF0008, DEF0009,
-    DEF0010, DEF0011, DEF0012, DEF0013, DEF0014, DEF0015, DEF0016, DEF0017, DEF0018,
+    DEF0010, DEF0011, DEF0012, DEF0013, DEF0014, DEF0015, DEF0016, DEF0017, DEF0018, DEF0019,
 };
 pub use constructs::{CONSTRUCTS, INTRODUCED, Version, introduced};
 pub use model::{
@@ -31,7 +31,7 @@ pub use model::{
     Wire, WireItem, WireStatus,
 };
 pub use read::{NetBatch, Streamed, read, read_released, read_streamed};
-pub use wires::{WireIter, WireNames, Wires, WiresBuilder};
+pub use wires::{SpillingWires, WireIter, WireNames, Wires, WiresBuilder};
 
 /// The inventory of the DEF references: one line per construct (see the file header).
 pub const INVENTORY: &str = include_str!("../data/def-inventory.tsv");

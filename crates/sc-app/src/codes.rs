@@ -1686,7 +1686,7 @@ pub fn registered() -> Vec<CrateCodes> {
         },
         CrateCodes {
             krate: "sc-def",
-            about: "The DEF reader (`DEF0001` to `DEF0018`).",
+            about: "The DEF reader (`DEF0001` to `DEF0019`).",
             codes: &[sc_def::CODES],
         },
         CrateCodes {
