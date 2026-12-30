@@ -649,7 +649,7 @@ pub(crate) fn first_error_of(log: &str) -> (Option<String>, Option<String>) {
 /// The longest message kept as `first_error`.
 const MESSAGE_CHARS: usize = 400;
 
-fn short(s: &str) -> String {
+pub(crate) fn short(s: &str) -> String {
     match s.char_indices().nth(MESSAGE_CHARS) {
         Some((i, _)) => format!("{}...", &s[..i]),
         None => s.to_owned(),

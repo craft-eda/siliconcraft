@@ -1732,6 +1732,18 @@ fn cts_knobs(k: &CtsKit, step: &str) -> serde_json::Value {
     v
 }
 
+/// The error of a clock tree row that cannot be read, with the note of `cts.report` that says why
+/// there is no latency (`CTR0303`: no constraints, `CTR0305`: no timer), if `log` has one.
+fn cts_error(error: &str, log: &str) -> String {
+    let note = log
+        .lines()
+        .find(|l| l.contains("CTR0303") || l.contains("CTR0305"));
+    match note {
+        Some(n) => format!("{error}: {}", super::synth::short(n.trim())),
+        None => error.to_owned(),
+    }
+}
+
 /// The clock tree figures of the JSON output of `cts.report`. An empty list of trees is a design
 /// with no clock tree to build, and its row says none. A tree list without a latency, or a clock
 /// that is not propagated at the sinks it has, is an error: the figures would not be the
@@ -4226,7 +4238,7 @@ fn run_thread(
                 Ok(r) => cts = Some(r),
                 Err(e) => {
                     status = Status::Error;
-                    read_err = Some(format!("{e:#}"));
+                    read_err = Some(cts_error(&format!("{e:#}"), &log));
                 }
             }
         }
@@ -7057,6 +7069,17 @@ mod tests {
     fn a_report_where_no_tree_has_a_sink_is_refused() {
         let e = cts_row(&format!(r#"{{"trees": [{GATES_ONLY}]}}"#)).unwrap_err();
         assert_eq!(format!("{e}"), "cts.report has no latency");
+    }
+
+    #[test]
+    fn a_row_with_no_latency_names_the_note_that_says_why() {
+        let e = "cts.report has no latency";
+        let timer = "note[CTR0305]: the timer cannot be built: TIM0404";
+        let log = format!("info: a tree\n  {timer}\n{{\"trees\": []}}\n");
+        assert_eq!(cts_error(e, &log), format!("{e}: {timer}"));
+        let none = "note[CTR0303]: the design has no constraints";
+        assert_eq!(cts_error(e, none), format!("{e}: {none}"));
+        assert_eq!(cts_error(e, "note[CTR0304]: another note"), e);
     }
 
     #[test]
