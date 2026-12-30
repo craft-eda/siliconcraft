@@ -13,7 +13,7 @@ use crate::rules;
 
 use rules::seq::{B, model};
 use sc_api::diag::Diagnostic;
-use sc_equiv_model::cells::{CellLib, from_liberty};
+use sc_equiv_model::cells::{CellLib, TestPin, from_liberty};
 use sc_equiv_model::ir::net_inst_name;
 use sc_equiv_model::ir::{
     Bits4, CellTarget, ClockGate, Conn, Dir, Edge, Inst, InstTarget, Model, Op, SigId,
@@ -207,7 +207,10 @@ fn gated(en_inv: bool, te: Option<bool>, te_dir: Dir) -> Model {
         None => {}
     }
     let split = lib().split_gate("ICG", &conns).unwrap();
-    let te_sig = split.te.unwrap_or_else(|| b.konst(Bits4::from_u64(1, 0)));
+    let te_sig = match split.te {
+        TestPin::Bound(te) => te,
+        _ => b.konst(Bits4::from_u64(1, 0)),
+    };
     b.0.clock_gates.push(ClockGate {
         clk: split.clk,
         en: split.en,
@@ -259,7 +262,7 @@ fn split_gate_takes_clock_and_output_out_of_the_instance() {
     let s = l.split_gate("ICG", &conns).unwrap();
     assert_eq!(
         (s.clk, s.en, s.te, s.gclk),
-        (SigId(0), SigId(1), Some(SigId(2)), SigId(3))
+        (SigId(0), SigId(1), TestPin::Bound(SigId(2)), SigId(3))
     );
     // The enable and the test enable stay on the cell instance.
     assert_eq!(

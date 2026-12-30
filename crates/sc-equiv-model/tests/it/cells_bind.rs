@@ -5,8 +5,8 @@
 use sc_equiv_model::cells::{Binder, CellLib, CellModel, from_liberty};
 use sc_equiv_model::codes::EQV0334;
 use sc_equiv_model::ir::{
-    CellTarget, Conn, Dir, Inst, InstTarget, Module, ModuleId, Op, Sig, SigId, Wire, WireMember,
-    gold_inst_name,
+    Bit4, Bits4, CellTarget, Conn, Dir, Inst, InstTarget, Module, ModuleId, Op, Sig, SigId, Wire,
+    WireMember, gold_inst_name,
 };
 
 const LIB: &str = r#"library (t) {
@@ -15,6 +15,11 @@ const LIB: &str = r#"library (t) {
   cell (ICG) { clock_gating_integrated_cell : latch_posedge;
     pin (CK) { direction : input; clock_gate_clock_pin : true; }
     pin (E) { direction : input; clock_gate_enable_pin : true; }
+    pin (G) { direction : output; clock_gate_out_pin : true; } }
+  cell (ICGT) { clock_gating_integrated_cell : latch_posedge_precontrol;
+    pin (CK) { direction : input; clock_gate_clock_pin : true; }
+    pin (E) { direction : input; clock_gate_enable_pin : true; }
+    pin (TE) { direction : input; clock_gate_test_pin : true; }
     pin (G) { direction : output; clock_gate_out_pin : true; } }
   cell (MEM) { pin (D) { direction : input; } pin (Q) { direction : output; } }
   cell (PAD) { pin (I) { direction : input; }
@@ -134,6 +139,22 @@ fn a_gate_leaves_no_instance_and_the_wires_follow() {
     assert_eq!((g.clk, g.en), (SigId(0), SigId(1)));
     // The open gated clock is a signal of its own.
     assert!(g.gclk.index() > 2 && g.gclk != g.te, "{g:?}");
+}
+
+#[test]
+fn an_open_test_pin_floats_and_a_missing_one_is_0() {
+    let l = lib();
+    let pins: &[(&str, Dir)] = &[("CK", IN), ("E", IN)];
+    for (cell, op) in [
+        ("ICGT", Op::Undriven),
+        ("ICG", Op::Const(Bits4::repeat(Bit4::Zero, 1))),
+    ] {
+        let mut m = module(&[(cell, pins)]);
+        Binder::new(&l, 1, EQV0334).bind(&mut m, &mut []).unwrap();
+        let te = m.clock_gates[0].te;
+        let node = m.nodes.iter().find(|n| n.out == te).unwrap();
+        assert_eq!(node.op, op, "{cell}");
+    }
 }
 
 #[test]

@@ -330,7 +330,7 @@ impl CellLib {
 
     /// Splits the connections of an instance of the clock gate cell `cell` into the gate and
     /// the rest. `conns` are the pins that the instance binds. The gate holds the signals of
-    /// the clock, enable, test enable (`None` when the cell has no test pin) and gated clock
+    /// the clock, enable, test enable and gated clock
     /// pins; `rest` holds every other connection (the enable and the test enable among them).
     /// The clock and the gated clock are not kept: the gate node carries them. The cell
     /// instance stays when `rest` holds any pin besides the enable and the test enable
@@ -342,7 +342,7 @@ impl CellLib {
     ///
     /// The reason, as text, when `cell` is not a clock gate of this library or the instance
     /// does not bind the clock, enable or gated clock pin of the gate with the direction of
-    /// the library. A test pin that the instance does not bind counts as `None`.
+    /// the library.
     pub fn split_gate(&self, cell: &str, conns: &[Conn]) -> Result<GateSplit, String> {
         let Some(info) = self.get(cell) else {
             return Err(format!("the library has no cell `{cell}`"));
@@ -364,7 +364,10 @@ impl CellLib {
         let clk = need("clock", &g.clock, Dir::In)?;
         let en = need("enable", &g.enable, Dir::In)?;
         let gclk = need("gated clock", &g.out, Dir::Out)?;
-        let te = g.test.as_deref().and_then(|t| find(t, Dir::In));
+        let te = match g.test.as_deref() {
+            None => TestPin::None,
+            Some(t) => find(t, Dir::In).map_or(TestPin::Open, TestPin::Bound),
+        };
         let gone = [(g.clock.as_str(), Dir::In), (g.out.as_str(), Dir::Out)];
         let rest: Vec<Conn> = conns
             .iter()
@@ -385,6 +388,17 @@ impl CellLib {
     }
 }
 
+/// The test enable of an instance of a clock gate cell.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TestPin {
+    /// The cell has no test pin: the test enable is 0.
+    None,
+    /// The instance leaves the test pin open: it reads a net without a driver, not 0.
+    Open,
+    /// The signal on the pin.
+    Bound(SigId),
+}
+
 /// An instance of a clock gate cell, taken apart by [`CellLib::split_gate`].
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct GateSplit {
@@ -392,9 +406,8 @@ pub struct GateSplit {
     pub clk: SigId,
     /// The signal on the enable pin.
     pub en: SigId,
-    /// The signal on the test enable pin; `None` when the cell has no test pin or the instance
-    /// leaves it unbound, which is a test enable of 0.
-    pub te: Option<SigId>,
+    /// The test enable.
+    pub te: TestPin,
     /// The signal that the gated clock pin drives.
     pub gclk: SigId,
     /// The other connections, which stay on the cell instance if it is kept.

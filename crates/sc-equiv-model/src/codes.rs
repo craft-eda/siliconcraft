@@ -544,7 +544,7 @@ pub const CODES: &[CodeInfo] = &[
                       `N` or `T`, which needs the register's own current value from inside its \
                       own asynchronous override; or `clear_preset_var2` is missing while an \
                       output reads the second state variable. The message names the cell and \
-                      the attribute. Fix the Liberty cell, or leave it out of the netlist. \
+                      the attribute. Fix the Liberty cell, or keep the instance in both designs. \
                       Severity: error.",
     },
     CodeInfo {
@@ -599,8 +599,8 @@ pub const CODES: &[CodeInfo] = &[
                       next event (Liberty Reference Manual, Tables 10 and 11). The model \
                       stores only the first variable and reads the second as its complement, \
                       which is the held value only for (H, L) and (L, H). The message names \
-                      the cell and the pair. Fix the Liberty cell, or leave it out of the \
-                      netlist. Severity: error.",
+                      the cell and the pair. Fix the Liberty cell, or keep the instance in \
+                      both designs. Severity: error.",
     },
     CodeInfo {
         code: EQV0344,

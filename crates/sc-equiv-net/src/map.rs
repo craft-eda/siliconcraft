@@ -54,7 +54,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use sc_api::diag::{Code, Diagnostic};
-use sc_equiv_model::cells::{CellLib, CellModel, PinShape};
+use sc_equiv_model::cells::{CellLib, CellModel, PinShape, TestPin};
 use sc_equiv_model::codes::{EQV0347, EQV0349};
 use sc_equiv_model::ir::{
     Bit4, Bits4, ClockGate, Conn, DeclName, Dir, Inst, InstTarget, Model, Module, ModuleId,
@@ -1841,8 +1841,9 @@ impl<'a> Cx<'_, 'a, '_> {
             match w.cells.split_gate(master, &conns) {
                 Ok(g) => {
                     let te = match g.te {
-                        Some(te) => te,
-                        None => self.const_sig(vec![Bit4::Zero]),
+                        TestPin::Bound(te) => te,
+                        TestPin::None => self.const_sig(vec![Bit4::Zero]),
+                        TestPin::Open => self.undriven(1),
                     };
                     self.clock_gates.push(ClockGate {
                         clk: g.clk,

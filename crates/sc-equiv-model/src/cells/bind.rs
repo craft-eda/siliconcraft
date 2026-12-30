@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 use sc_api::diag::{Code, Diagnostic};
 
-use super::{CellLib, functional_module};
+use super::{CellLib, TestPin, functional_module};
 use crate::codes::{EQV0371, EQV0372};
 use crate::ir::{
     Bit4, Bits4, CellTarget, ClockGate, Conn, Dir, Inst, InstTarget, Module, ModuleId, Node, Op,
@@ -84,6 +84,8 @@ pub struct Binder<'a> {
     first: usize,
     cells: BTreeMap<Arc<str>, Bound>,
     modules: Vec<Module>,
+    /// The pins of each module.
+    pins: Vec<Vec<(String, Dir)>>,
 }
 
 impl<'a> Binder<'a> {
@@ -98,6 +100,7 @@ impl<'a> Binder<'a> {
             first,
             cells: BTreeMap::new(),
             modules: Vec::new(),
+            pins: Vec::new(),
         }
     }
 
@@ -185,6 +188,8 @@ impl<'a> Binder<'a> {
                 CellModel::Gate => Bound::Gate,
                 CellModel::Function(module) => {
                     let id = self.first + self.modules.len();
+                    let pins = module.ports.iter().map(|p| (p.name.to_string(), p.dir));
+                    self.pins.push(pins.collect());
                     self.modules.push(*module);
                     Bound::Function(ModuleId(u32::try_from(id).unwrap_or(u32::MAX)))
                 }
@@ -194,32 +199,39 @@ impl<'a> Binder<'a> {
 
     /// The instance `inst` of a cell with a function as an instance of its module `id`.
     fn function(&self, m: &mut Module, mut inst: Inst, id: ModuleId) -> Result<Inst, Diagnostic> {
-        let place = what(m, &inst);
-        let ports = &self.modules[id.index() - self.first].ports;
-        let mut open: BTreeMap<String, Dir> =
-            ports.iter().map(|p| (p.name.to_string(), p.dir)).collect();
+        let pins = &self.pins[id.index() - self.first];
+        // A cell has a few pins, so the search is cheaper than a table for each instance.
+        let binds = |inst: &Inst, (port, dir): &(String, Dir)| {
+            let conns = inst.conns.iter();
+            conns.filter(|c| c.port == *port && c.dir == *dir).count()
+        };
         for c in &inst.conns {
-            if open.remove(&c.port) != Some(c.dir) {
+            let pin = pins.iter().find(|p| p.0 == c.port && p.1 == c.dir);
+            if pin.is_none_or(|p| binds(&inst, p) != 1) {
                 return Err(Diagnostic::new(
                     EQV0371,
                     format!(
-                        "{place}: the Liberty library gives the cell no {} pin `{}`, or the \
+                        "{}: the Liberty library gives the cell no {} pin `{}`, or the \
                          instance binds it twice",
-                        c.dir, c.port
+                        what(m, &inst),
+                        c.dir,
+                        c.port
                     ),
                 ));
             }
         }
-        for (port, dir) in open {
-            let sig = signal(m);
-            if dir == Dir::In {
-                m.nodes.push(Node {
-                    op: Op::Undriven,
-                    args: Vec::new(),
-                    out: sig,
+        for pin in pins {
+            if binds(&inst, pin) == 0 {
+                let sig = match pin.1 {
+                    Dir::In => source(m, Op::Undriven),
+                    Dir::Out => signal(m),
+                };
+                inst.conns.push(Conn {
+                    port: pin.0.clone(),
+                    dir: pin.1,
+                    sig,
                 });
             }
-            inst.conns.push(Conn { port, dir, sig });
         }
         inst.target = InstTarget::Module(id);
         Ok(inst)
@@ -244,15 +256,11 @@ impl<'a> Binder<'a> {
         let g = self.lib.split_gate(&cell, &inst.conns).map_err(|why| {
             Diagnostic::new(self.gate.clone(), format!("{}: {why}", what(m, &inst)))
         })?;
-        let te = g.te.unwrap_or_else(|| {
-            let out = signal(m);
-            m.nodes.push(Node {
-                op: Op::Const(Bits4::repeat(Bit4::Zero, 1)),
-                args: Vec::new(),
-                out,
-            });
-            out
-        });
+        let te = match g.te {
+            TestPin::Bound(te) => te,
+            TestPin::None => source(m, Op::Const(Bits4::repeat(Bit4::Zero, 1))),
+            TestPin::Open => source(m, Op::Undriven),
+        };
         m.clock_gates.push(ClockGate {
             clk: g.clk,
             en: g.en,
@@ -275,6 +283,17 @@ fn what(m: &Module, inst: &Inst) -> String {
         inst.name.as_flat(),
         m.name
     )
+}
+
+/// A new signal of one bit that `op`, an operator without operands, drives.
+fn source(m: &mut Module, op: Op) -> SigId {
+    let out = signal(m);
+    m.nodes.push(Node {
+        op,
+        args: Vec::new(),
+        out,
+    });
+    out
 }
 
 /// A new signal of one bit.

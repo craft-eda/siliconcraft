@@ -78,7 +78,7 @@ fn target_of(lib: &Library, cell: &Cell) -> CellTarget {
     } else {
         BTreeMap::new()
     };
-    // A cell with a model never uses the target, so a flip-flop here is one without a model.
+    // A flip-flop with a model is no black box and never uses the target.
     if cell.clock_gating_integrated_cell.is_none() {
         let clocks: Vec<String> = cell
             .pins
