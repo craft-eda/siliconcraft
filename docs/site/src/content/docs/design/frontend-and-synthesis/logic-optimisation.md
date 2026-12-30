@@ -173,6 +173,32 @@ The two rows of ABC are its loop swapped into the same flow after the first `dc2
 
 So the step is an area gain where the period is met and no gain in period where it is missed: of the five missed points one is worse beyond the range of its period runs, one is at the edge and worse in the count of met runs, and the variants of the other three are worse in the median. It is off by default.
 
+**Evidence, the ceiling of the method.** What a don't-care step can give on this logic was measured with ABC on the logic before the map: the combinational cuts of `ibex.minimal` and `cv32e40p.default` on ASAP7 at 1000 ps (17,874 and 31,091 ANDs, the don't-care step off). Each result is mapped by the area cover of the stage `map`; the area is the combinational area in um2.
+
+| Arm | `ibex.minimal` ANDs | Area | `cv32e40p.default` ANDs | Area |
+|---|---|---|---|---|
+| `resyn2rs`: the script with `resub` in place, no don't cares | 16,865 | 827.4 | 27,991 | 1413.7 |
+| The same with `resub -F 3`: observability don't cares over three levels of readers | 16,794 | 823.5 | 27,945 | 1411.5 |
+| `&if -a -K 4; &st; &dc2`: a cover of four inputs and back | 17,191 | 828.6 | 29,046 | 1462.5 |
+| `&if -a -K 4; &mfs -e -W 20 -L 20; &st; &dc2`: the same with don't cares on the cover | 17,082 | 822.9 | 28,685 | 1440.6 |
+| The script of the stage once more, no don't cares | | 819.3 | | 1371.0 |
+
+- Don't cares in place on the AND gates give 0.2 to 0.4 % of the ANDs and 0.2 to 0.5 % of the area. On the nodes of a cover they give 0.6 and 1.2 % of the ANDs and 0.7 and 1.5 % of the area, which is what the step of `fx` gives in the flow (0.6 to 0.9 % of the ANDs in the table below).
+- No arm with don't cares is smaller than the script of the stage run once more on the same cut. So the method has about 1 % to give on this logic, and the step of `fx` already takes it.
+
+The same step in the flow of `bench corpus pnr` to the legal placement, at two points that meet their period with room, splits the default into its parts. `relax_area` passes its gate at both. The area is that of the cells at the end.
+
+| Pipeline | sky130 `ibex.minimal` 20000 ps, ANDs | Area at the end | ASAP7 `cv32e40p.default` 2000 ps, ANDs | Area at the end |
+|---|---|---|---|---|
+| `relax_area` off, don't-care step off | 17,854 | 102,244 | 30,484 | 2379.5 |
+| `relax_area` off, don't-care step on | 17,690 | 101,805 | 30,257 | 2366.2 |
+| `relax_area` on, the don't-care step with a budget of 0 conflicts (it keeps only what needs no search) | 17,262 | 99,793 | 29,664 | 2272.7 |
+| The default: `relax_area` on, the don't-care step in its second run | 17,160 | 99,699 | 29,496 | 2258.8 |
+| The default with `logic_opt.fx_dc=true` | 17,168 | 99,610 | 29,476 | 2256.2 |
+
+- The don't-care step is worth 0.6 to 0.9 % of the ANDs and 0.1 to 0.6 % of the area at the end. The area forms of `relax_area` are worth 2.4 to 4.5 %.
+- Where `relax_area` passes its gate the default already has the gain of the step: the knob adds about 0.1 %. The knob changes the result only where the trial slack is below the margin of `relax_area`.
+
 **Cost.** The step `opt` of the corpus flow of `bench corpus synth` on ASAP7 at 2000 ps, and of `cva6.default` on sky130 (567,544 ANDs before the stage, 368,971 after it without the don't-care step and 367,921 with it), without the don't-care step ("no DC", the default) and with it ("DC") at 1 and 8 threads back to back, two runs each (the second is shown), load average of the hosts 6 to 27. Efficiency is CPU time over wall time times threads.
 
 | Design | Pipeline | Threads | Passes, wall (s) | Passes, CPU (s) | Efficiency | One thread busy | `fx`, wall (s) | `fx`, CPU (s) | `fx`, efficiency | `fx`, one thread busy | Peak RSS (MiB) |
