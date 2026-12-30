@@ -12,6 +12,8 @@ pub const EQV0214: Code = Code::error("EQV0214");
 pub const EQV0215: Code = Code::error("EQV0215");
 /// An op of the Word IR does not have the shape its verifier guarantees.
 pub const EQV0216: Code = Code::error("EQV0216");
+/// The check for combinational cycles is over its bound.
+pub const EQV0217: Code = Code::error("EQV0217");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -56,5 +58,16 @@ pub const CODES: &[CodeInfo] = &[
                       that the verifier of the Word IR refuses, so the IR did not come through \
                       the verifier. The message names the module and the op. Run the verifier \
                       on the IR, or build it with the checked builders. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0217,
+        summary: "check for combinational cycles over its bound",
+        explanation: "The check of the Word IR for combinational cycles builds a graph with a \
+                      node for each bit of the values that a cycle through instances could take, \
+                      and stops at 2^27 nodes or edges. It says nothing about a cycle then: the \
+                      module may have none. The message names the module and what there is too \
+                      much of. The design is too large for the check: check a module below the \
+                      top. \
+                      Severity: error.",
     },
 ];

@@ -18,7 +18,7 @@ Layer 3, see `xtask/layers.toml`. Maps the Word IR (read with sc-word's text rea
 - A Word `tristate` is a model `Op::Tristate` (an internal three-state net is allowed).
 - Selects are emitted as `Mux` with the condition form.
 - Register flags and the predicate of an `icmp` are read with `WordIr::reg_shape` and `WordIr::icmp_pred` of `sc-word`, not from the attribute words. A shape the verifier of the Word IR would refuse is `EQV0216`.
-- `cycles.rs` follows the bounds of the format page; `Bounds` is a parameter so tests can use small ones.
+- `cycles.rs` takes an instance as the paths from the inputs to the outputs of its callee (`Summary`), never as a table of input bits for each output bit. A bit graph over a bound is `EQV0217`, never `WRD0104`; `Bounds` is a parameter so tests can use small ones.
 - `read_text` calls `text::parse_with` with `text::Detached`, a region sink that stores nothing. The group never opens a `Db` or a `Txn` (`sc-db` has no `Db` or `Txn` on its path list in `xtask/layers.toml`).
 
 ## Tests

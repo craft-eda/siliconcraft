@@ -66,7 +66,7 @@ struct Mapped {
 /// `EQV0212` when `top` is not a module of the IR, `EQV0215` for an asynchronous reset value
 /// that is not constant, `EQV0216` for an op that does not have the shape the verifier of the
 /// Word IR guarantees, `WRD0104` for a combinational cycle by the bit rules of the format
-/// page, `WRD0121` for a register name that does not name the bits of its op, `WRD0114` for
+/// page, `EQV0217` when that check is over its bound, `WRD0121` for a register name that does not name the bits of its op, `WRD0114` for
 /// a recursive hierarchy, and every error of the verifier of the model.
 pub fn to_model(ir: &WordIr, top: &str) -> Result<Verified, Vec<Diagnostic>> {
     to_model_with(ir, top, &CellLib::default())
