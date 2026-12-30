@@ -36,38 +36,62 @@ const OPERATORS: &[u8] = b"~!-+*/%&|^<>?@";
 /// range that is not valid, `VLG0006` when a limit is exceeded and `VLG0007` for an attribute
 /// whose name starts with `UPF_`.
 pub fn read<'a>(src: &'a [u8], file: &str) -> ReadResult<Netlist<'a>> {
+    read_in(src, file, &|n, f| (0..n).for_each(f))
+}
+
+/// Runs `f(i)` for each `i` in `0..n`, in any order and on any threads.
+pub type ForEach<'s> = &'s (dyn Fn(usize, &(dyn Fn(usize) + Sync)) + Sync);
+
+/// [`read`], with the modules parsed apart through `for_each` (a caller with a thread pool
+/// passes a parallel loop). The text is cut before each `module` keyword into parts that are
+/// parsed alone. The result and the diagnostics are those of [`read`]: a file with a
+/// directive, an error in a part, or notes or constants that do not add up as one read would
+/// count them is read by one parser, as [`read`] does.
+///
+/// # Errors
+///
+/// As [`read`].
+pub fn read_in<'a>(src: &'a [u8], file: &str, for_each: ForEach<'_>) -> ReadResult<Netlist<'a>> {
+    read_with(src, file, Some(for_each))
+}
+
+/// [`read_in`], or with `None` the text read by one parser.
+fn read_with<'a>(
+    src: &'a [u8],
+    file: &str,
+    for_each: Option<ForEach<'_>>,
+) -> ReadResult<Netlist<'a>> {
     // A first pass checks the whole file and finds the attributes, so a scan error anywhere
     // comes before any parse error and the tally sees the attributes first; the parser then
-    // holds the tokens of one module at a time.
+    // holds the tokens of one module at a time. The pass also finds where each module starts.
     let mut attributes = Vec::new();
     let mut s = Scanner::new(src, file);
-    while s.next_tok(&mut attributes).map_err(|d| vec![d])?.is_some() {}
+    let mut starts = Vec::new();
+    let mut directives = false;
+    while let Some(t) = s.next_tok(&mut attributes).map_err(|d| vec![d])? {
+        match t.kind {
+            Kind::Directive => directives = true,
+            Kind::Ident if matches!(&src[t.start()..t.end()], b"module" | b"macromodule") => {
+                starts.push(t.start());
+            }
+            _ => {}
+        }
+    }
     for &span in &attributes {
         if let Some(d) = upf_attribute(src, file, span) {
             return Err(vec![d]);
         }
     }
-    let mut p = Parser {
-        src,
-        file,
-        scanner: Scanner::new(src, file),
-        done: false,
-        scan_err: None,
-        skipped: Vec::new(),
-        toks: Vec::new(),
-        pos: 0,
-        tally: Tally::new(),
-        depth: 0,
-        nettype_none: false,
-        params: HashMap::new(),
-        widths: HashMap::new(),
-        const_bits: 0,
-        const_budget: (src.len() as u64)
-            .saturating_mul(8)
-            .saturating_add(MAX_BITS),
-    };
+    let mut p = Parser::new(src, file, 0, src.len());
     for span in attributes {
         p.ignore("syntax", "attribute_instance", span);
+    }
+    if !directives
+        && starts.len() > 1
+        && let Some(for_each) = for_each
+        && let Some(r) = in_parts(src, file, &starts, for_each, &mut p.tally)
+    {
+        return Ok((r, p.tally.finish(file)));
     }
     p.refill();
     let netlist = p.netlist();
@@ -77,6 +101,87 @@ pub fn read<'a>(src: &'a [u8], file: &str) -> ReadResult<Netlist<'a>> {
     }
     let netlist = netlist.map_err(|d| vec![d])?;
     Ok((netlist, p.tally.finish(file)))
+}
+
+/// The modules of `src` read in parts, one from each start in `starts` (the first part from
+/// the start of the text), with the notes of the parts added to `tally`. `None` when a part has
+/// an error or the parts do not add up as one read: the text is then read by one parser.
+fn in_parts<'a>(
+    src: &'a [u8],
+    file: &str,
+    starts: &[usize],
+    for_each: ForEach<'_>,
+    tally: &mut Tally,
+) -> Option<Netlist<'a>> {
+    type Part<'a> = Option<(Vec<Module<'a>>, Tally, u64)>;
+    let n = starts.len();
+    let done: Vec<std::sync::Mutex<Part<'a>>> =
+        (0..n).map(|_| std::sync::Mutex::new(None)).collect();
+    for_each(n, &|i| {
+        let from = if i == 0 { 0 } else { starts[i] };
+        let to = starts.get(i + 1).copied().unwrap_or(src.len());
+        let mut p = Parser::new(src, file, from, to);
+        p.refill();
+        let read = p.netlist();
+        if p.scan_err.is_some() {
+            return;
+        }
+        if let Ok(nl) = read
+            && let Ok(mut slot) = done[i].lock()
+        {
+            *slot = Some((nl.modules, p.tally, p.const_bits));
+        }
+    });
+    let mut modules = Vec::new();
+    let mut tallies = Vec::with_capacity(n);
+    let mut bits = 0u64;
+    for slot in done {
+        let (m, t, b) = slot.into_inner().ok()??;
+        modules.extend(m);
+        tallies.push(t);
+        bits = bits.saturating_add(b);
+    }
+    if bits > const_budget(src) || !tally.fits(&tallies.iter().collect::<Vec<_>>()) {
+        return None;
+    }
+    for t in tallies {
+        // `fits` holds, so each is taken in whole.
+        let _ = tally.absorb(t);
+    }
+    Some(Netlist { modules })
+}
+
+/// The most bits all constants of `src` may hold.
+fn const_budget(src: &[u8]) -> u64 {
+    (src.len() as u64)
+        .saturating_mul(8)
+        .saturating_add(MAX_BITS)
+}
+
+impl<'a, 'f> Parser<'a, 'f>
+where
+    'a: 'f,
+{
+    /// A parser of the text of `src` from byte `from`, where a token starts, to byte `to`.
+    fn new(src: &'a [u8], file: &'f str, from: usize, to: usize) -> Self {
+        Parser {
+            src,
+            file,
+            scanner: Scanner::at(&src[..to], file, from),
+            done: false,
+            scan_err: None,
+            skipped: Vec::new(),
+            toks: Vec::new(),
+            pos: 0,
+            tally: Tally::new(),
+            depth: 0,
+            nettype_none: false,
+            params: HashMap::new(),
+            widths: HashMap::new(),
+            const_bits: 0,
+            const_budget: const_budget(src),
+        }
+    }
 }
 
 /// `VLG0007` when the attribute instance at `span` has an attribute whose name starts with
@@ -1446,6 +1551,14 @@ mod tests {
     use crate::model::{Bit, Conns, DeclKind, Expr, Module, Sel};
     use Bit::{One, X, Z, Zero};
 
+    /// [`read`], checked to give what one parser gives, with the parts parsed last first.
+    fn read<'a>(src: &'a [u8], file: &str) -> ReadResult<Netlist<'a>> {
+        let parts = read_in(src, file, &|n, f| (0..n).rev().for_each(f));
+        let whole = read_with(src, file, None);
+        assert_eq!(format!("{parts:?}"), format!("{whole:?}"));
+        parts
+    }
+
     fn ok(src: &str) -> (Netlist<'_>, Vec<Diagnostic>) {
         read(src.as_bytes(), "t.v").unwrap_or_else(|d| panic!("{d:?}"))
     }
@@ -1922,6 +2035,34 @@ mod tests {
         let (n, diags) = read(src, "t.v").expect("reads");
         assert_eq!(n.modules.len(), 1);
         assert_eq!(diags.len(), 1);
+    }
+
+    #[test]
+    fn modules_read_in_parts_are_those_of_one_read() {
+        let one = "(* keep *) module a (x); input x; wire signed w; specify endspecify \
+                   endmodule\n";
+        let two = "module b; c u (.A(4'd1)); assign #1 n = 1'b0; endmodule\n(* keep *)\n";
+        let src = format!("{one}{two}module c; b u (); a v (.x(1'b1)); endmodule\n");
+        let (nl, diags) = ok(&src);
+        let names: Vec<&str> = nl.modules.iter().map(|m| m.text(m.name)).collect();
+        assert_eq!(names, ["a", "b", "c"]);
+        let keep = diags
+            .iter()
+            .find(|d| d.payload["construct"] == "attribute_instance")
+            .unwrap();
+        assert_eq!(keep.payload["count"], 2);
+        let delay = diags
+            .iter()
+            .find(|d| d.payload["construct"] == "delay_control")
+            .unwrap();
+        assert_eq!(text(&src, delay), "#1");
+        // An error in a later part is the error of one read.
+        let bad = format!("{one}module b; c u (.A(4'q1)); endmodule\nmodule c; endmodule");
+        fail(&bad);
+        // Constants that fit each part but not the whole read.
+        let big: Vec<String> = (0..150).map(|i| format!(".P{i}(1048576'd0)")).collect();
+        let m = |n: &str| format!("module {n}; c u ({}); endmodule\n", big.join(", "));
+        assert_eq!(fail_code(&format!("{}{}", m("a"), m("b"))), VLG0006);
     }
 
     #[test]

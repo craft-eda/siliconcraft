@@ -131,6 +131,15 @@ impl<'a> Scanner<'a> {
     /// A scanner at the start of `src`, after a byte order mark. `file` names the input in
     /// diagnostics.
     #[must_use]
+    /// A scanner of `src` from byte `i`, where a token starts. `file` names the input in
+    /// diagnostics.
+    pub(crate) fn at(src: &'a [u8], file: &'a str, i: usize) -> Self {
+        if i == 0 {
+            return Self::new(src, file);
+        }
+        Self { src, file, i }
+    }
+
     pub(crate) fn new(src: &'a [u8], file: &'a str) -> Self {
         let i = if src.starts_with(b"\xEF\xBB\xBF") {
             3
