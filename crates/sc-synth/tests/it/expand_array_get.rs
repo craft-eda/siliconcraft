@@ -493,6 +493,36 @@ fn a_wrong_element_at_one_index_is_caught() {
     assert_eq!(d.code().as_str(), "SYN1704");
 }
 
+/// One anchor is one free value of both forms: an output that has it with another width is
+/// refused by name, not read as the fill.
+#[test]
+fn a_free_value_of_two_widths_is_refused() {
+    let text = read_text(3, 2, 2).replace("%4 = input \"i\" : i2", "%4 = const 0x3 : i2");
+    let t = WordText::read(&text, "case").unwrap();
+    let mut env = host_env("test");
+    let mut pass = ExpandArrayGet::from_knobs(&env.knobs).unwrap();
+    let before = subject(&t);
+    let mut after = subject(&t);
+    let mut ev = pass.run(&mut after, &mut env).unwrap();
+    let item = &mut ev.items[0];
+    // The mechanical form is its padding, a free value of 2 bits. The output is 0 for the fill
+    // of the lowering, from a free value of 1 bit with the same anchor.
+    let mut b = TermBuilder::new(fold_opts());
+    let narrow = b.undef(1, Some(item.anchor.with_leaf(Leaf::Pad(0))));
+    let out = b.ext(OpKind::Zext, narrow, 2);
+    item.out = b.finish(&[out]);
+    let d = ExpandRefinement::default()
+        .check(&before, &after, &ev, &env, 0)
+        .unwrap_err();
+    assert_eq!(d.code().as_str(), "SYN1730", "{d:?}");
+    assert!(
+        d.message
+            .contains("the free value `0 pad 0` has 2 bits and 1 bits"),
+        "{}",
+        d.message
+    );
+}
+
 fn subject(text: &WordText) -> WordSubject {
     WordSubject {
         ir: text.ir.clone(),

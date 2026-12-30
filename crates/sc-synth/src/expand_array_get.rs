@@ -69,7 +69,7 @@ use sc_word::{
     TermBuilder, UndefRecord, UndefValue, ValueId, WModuleId, WordIr, check_stage,
 };
 
-use crate::codes::{SYN1704, SYN1706};
+use crate::codes::{SYN1704, SYN1706, SYN1730};
 use crate::lower::{LowerOpts, Lowered, lower};
 use crate::map::units::{Plan, UNIT_COST, merge, plan, run_plans};
 use crate::matchlib::MatchLib;
@@ -706,7 +706,7 @@ impl ExpandArrayGet {
     .with_parts(&[Fact::Word], &[Fact::Word])
     .with_knobs(&["synth", "run.self_check", "frontend"])
     .with_codes(&[
-        "SYN1704", "SYN1706", "SYN1707", "SYN1708", "SYN1709", "WRD0140",
+        "SYN1704", "SYN1706", "SYN1707", "SYN1708", "SYN1709", "SYN1730", "WRD0140",
     ])
     .with_phases(&["expand_array_get"])
     .with_facts(&[Fact::Word], &[], &[])
@@ -957,7 +957,6 @@ fn r4_side(
         if let Some(a) = ir.op_anchor(op)
             && !map.contains_key(&u)
             && let Some(input) = free_in.get(&a.words())
-            && ir.value_width(*input) == ir.value_width(u)
         {
             map.insert(u, *input);
         }
@@ -990,6 +989,9 @@ fn r4_side(
 const R4_BATCH_OPS: u64 = 1 << 15;
 
 /// Lowers one `CheckItem` into the two modules (`mech`, `out`) of its scratch `BitIr`.
+///
+/// # Errors
+/// `SYN1730` when one anchor names free values of two widths, and the errors of the lowering.
 fn lower_r4(it: &CheckItem) -> Result<Lowered, Diagnostic> {
     let mut inputs: BTreeMap<u32, (u32, u32)> = BTreeMap::new();
     for (v, width) in it.mech.leaves().iter().chain(it.out.leaves()) {
@@ -1000,8 +1002,16 @@ fn lower_r4(it: &CheckItem) -> Result<Lowered, Diagnostic> {
     for op in it.mech.ops().iter().chain(it.out.ops()) {
         if op.kind == OpKind::Undef
             && let Some(a) = op.anchor
+            && let Some(w) = free.insert(a.words(), op.width)
+            && w != op.width
         {
-            free.insert(a.words(), op.width);
+            return Err(Diagnostic::new(
+                SYN1730,
+                format!(
+                    "module {} anchor {}: the free value `{a}` has {w} bits and {} bits",
+                    it.module, it.anchor, op.width
+                ),
+            ));
         }
     }
     let mut ir = WordIr::new();

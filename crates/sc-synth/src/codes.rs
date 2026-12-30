@@ -697,6 +697,8 @@ pub const SYN1727: Code = Code::error("SYN1727");
 pub const SYN1728: Code = Code::error("SYN1728");
 /// `expand_mul` could not apply an edit.
 pub const SYN1729: Code = Code::error("SYN1729");
+/// One anchor names free values of two widths in the check of an expand pass.
+pub const SYN1730: Code = Code::error("SYN1730");
 
 /// The library has no tie cell for a constant that the design uses.
 pub const TIE_NO_CELL: Code = Code::error("APP0901");
@@ -2303,6 +2305,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1729,
         summary: "expand_mul could not apply an edit",
         explanation: "The pass `expand_mul` takes each product by a constant out of the counter tree where a shift, a `neg` or one `add` or `sub` has fewer gates. The Word IR refused one of its edits (a width that differs, a killed op that another op still reads, an operand that is no operand). The pass finds each edit from the IR it was given, so this is an internal fault. The design is left as it was. The message names the module and the refusal. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1730,
+        summary: "one anchor names free values of two widths",
+        explanation: "The self-check of an expand pass such as `expand_array_get` compares the mechanical form of an op with the output of the pass. A free value that no record refines is one input of both, named by its anchor, so both must have it with the same width. Here one anchor names two free values of different widths, so they cannot be one input and the comparison has no meaning. This is a fault of the pass, not of the design. The message names the module, the anchor of the op, the free value and both widths. The result of the pass is dropped. Severity: error.",
     },
     CodeInfo {
         code: TIE_NO_CELL,

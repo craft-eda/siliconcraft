@@ -770,7 +770,9 @@ impl ExpandShiftx {
     )
     .with_parts(&[Fact::Word], &[Fact::Word])
     .with_knobs(&["synth", "run.self_check"])
-    .with_codes(&["SYN1704", "SYN1706", "SYN1707", "SYN1709", "WRD0140"])
+    .with_codes(&[
+        "SYN1704", "SYN1706", "SYN1707", "SYN1709", "SYN1730", "WRD0140",
+    ])
     .with_metrics(&["free_search_over_budget"])
     .with_phases(&["expand_shiftx"])
     .with_facts(&[Fact::Word], &[], &[])
