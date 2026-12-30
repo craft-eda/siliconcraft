@@ -89,6 +89,15 @@ pub trait ChunkSource<T>: Send + Sync {
     fn let_go(&self, i: usize) {
         let _ = i;
     }
+
+    /// Lets the pages that hold the chunks `run` go, as [`ChunkSource::let_go`] does for each
+    /// of them, in as few steps as the source can: each one interrupts every thread of the
+    /// process.
+    fn let_go_run(&self, run: std::ops::Range<usize>) {
+        for i in run {
+            self.let_go(i);
+        }
+    }
 }
 
 /// The rows of one chunk: in memory, or read from a [`ChunkSource`] the first time they are
@@ -421,6 +430,32 @@ impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Column<T, CHUNK, FANOUT>
     pub fn let_go(&self, i: usize) {
         if i < self.chunk_count() {
             self.top[i / FANOUT][i % FANOUT].let_go();
+        }
+    }
+
+    /// Lets the stored pages of the chunks `run` that were never read go: each run of
+    /// consecutive chunks of one source in one step ([`ChunkSource::let_go_run`]).
+    pub fn let_go_run(&self, run: std::ops::Range<usize>) {
+        let end = run.end.min(self.chunk_count());
+        let unread = |i: usize| {
+            let c = &self.top[i / FANOUT][i % FANOUT];
+            match (&c.source, c.rows.get()) {
+                (Some((s, k)), None) => Some((s, *k)),
+                _ => None,
+            }
+        };
+        let mut i = run.start;
+        while i < end {
+            let Some((s, k)) = unread(i) else {
+                i += 1;
+                continue;
+            };
+            let mut j = i + 1;
+            while j < end && unread(j).is_some_and(|(t, m)| Arc::ptr_eq(s, t) && m == k + (j - i)) {
+                j += 1;
+            }
+            s.let_go_run(k..k + (j - i));
+            i = j;
         }
     }
 
@@ -943,6 +978,44 @@ mod tests {
         let before = reads(&counted);
         assert_eq!(*a.cold(1).get(14), 14);
         assert_eq!(reads(&counted), before);
+    }
+
+    /// Chunks of the rows `0..`, keeping the runs of chunks it is told to let go.
+    #[derive(Default)]
+    struct Runs(std::sync::Mutex<Vec<std::ops::Range<usize>>>);
+
+    impl ChunkSource<u32> for Runs {
+        fn rows(&self, i: usize) -> Vec<u32> {
+            let from = u32::try_from(i * 4).unwrap();
+            (from..from + 4).collect()
+        }
+
+        fn bytes(&self, _: usize, _: &str) -> Option<Vec<u8>> {
+            None
+        }
+
+        fn let_go_run(&self, run: std::ops::Range<usize>) {
+            self.0.lock().unwrap().push(run);
+        }
+    }
+
+    #[test]
+    fn the_unread_chunks_of_a_source_are_let_go_a_run_at_a_time() {
+        let runs = Arc::new(Runs::default());
+        let source: Arc<dyn ChunkSource<u32>> = runs.clone();
+        let a: Column<u32, 4, 2> = Column::lazy(30, &source);
+        // A chunk that was read holds its rows and splits the run.
+        assert_eq!(*a.get(13), 13);
+        a.let_go_run(1..7);
+        // The column ends at chunk 8: the run stops there.
+        a.let_go_run(6..20);
+        assert_eq!(*runs.0.lock().unwrap(), vec![1..3, 4..7, 6..8]);
+        // So does a chunk that was written.
+        let mut b = a.clone();
+        b.set(9, 0);
+        runs.0.lock().unwrap().clear();
+        b.let_go_run(0..8);
+        assert_eq!(*runs.0.lock().unwrap(), vec![0..2, 4..8]);
     }
 
     #[test]

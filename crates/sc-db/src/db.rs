@@ -202,6 +202,8 @@ impl NameIndex {
         use rayon::prelude::*;
         /// Names hashed at once: the hashes of a batch are in memory together.
         const BATCH: u32 = 1 << 20;
+        /// Names per chunk of the column.
+        const ROWS: usize = crate::checkpoint::CHUNK_ROWS as usize;
         let (table, hasher) = (&mut self.table, &self.hasher);
         let rehash = |e: &Tagged| spread(e.tag);
         table.reserve(names.len() as usize, rehash);
@@ -231,6 +233,15 @@ impl NameIndex {
                     }
                 }
             }
+            // The text of the names so far is not needed again: the few earlier names read
+            // to tell two of one tag apart are read from the file once more. One release
+            // for the batch, since each one interrupts every thread of the process.
+            let to = if end == names.len() {
+                names.chunk_count()
+            } else {
+                end as usize / ROWS
+            };
+            names.let_go_run(0..to);
             start = end;
         }
         Ok(())
