@@ -2121,6 +2121,7 @@ where
         section: section.to_owned(),
         f,
         p: PhantomData,
+        read: std::sync::atomic::AtomicUsize::new(0),
     });
     Ok(Column::lazy(len, &source))
 }
@@ -2370,12 +2371,14 @@ where
             section: first.to_owned(),
             f: Some::<P>,
             p: PhantomData,
+            read: std::sync::atomic::AtomicUsize::new(0),
         },
         b: SectionRows {
             r: r.clone(),
             section: second.to_owned(),
             f: Some::<Q>,
             p: PhantomData,
+            read: std::sync::atomic::AtomicUsize::new(0),
         },
         f,
     });
@@ -2433,6 +2436,8 @@ struct SectionRows<P, F> {
     section: String,
     f: F,
     p: PhantomData<fn() -> P>,
+    /// The chunks read so far.
+    read: std::sync::atomic::AtomicUsize,
 }
 
 impl<P: Pod, T, F> ChunkSource<T> for SectionRows<P, F>
@@ -2485,16 +2490,26 @@ where
 }
 
 impl<P, F> SectionRows<P, F> {
-    /// Lets the pages of the section go after its last chunk is read: a pass reads the chunks
-    /// in order, and one release per section is cheaper than one per chunk, since each one
-    /// interrupts every thread of the process. The chunk before the last lets them go too: a
-    /// spill writes a last chunk that is not full again with the rows after it, so a pass over
-    /// the column never reads that chunk of the earlier file.
+    /// Lets the pages of the section go after its last chunk is read, and after every
+    /// [`SectionRows::RUN`] chunks read: one release per chunk would interrupt every thread of
+    /// the process each time, and one per section would let a pass on many threads hold all
+    /// of it. The chunk before the last lets them go too: a spill writes a last chunk that is
+    /// not full again with the rows after it, so a pass over the column never reads that chunk
+    /// of the earlier file.
     fn let_go(&self, i: usize) {
-        if self.r.chunk_count(&self.section).is_ok_and(|n| i + 2 >= n) {
+        let read = self
+            .read
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            .wrapping_add(1);
+        if read.is_multiple_of(Self::RUN)
+            || self.r.chunk_count(&self.section).is_ok_and(|n| i + 2 >= n)
+        {
             self.r.release(&self.section);
         }
     }
+
+    /// The chunks read between two releases of the section.
+    const RUN: usize = 64;
 }
 
 fn flag(v: u8) -> Option<bool> {
@@ -2561,36 +2576,23 @@ impl Pool {
         let count = u32::try_from(r.chunk_count(offsets_name)?)
             .map_err(|_| bad(offsets_name, "is too long"))?;
         let total = r.rows(bytes_name)?;
-        r.verify(offsets_name)?;
-        r.verify(bytes_name)?;
+        // The pool of a large design is gigabytes: the pages of each part are let go once it
+        // is checked, so the check never holds the whole of it.
+        r.verify_and_release(offsets_name)?;
+        r.verify_and_release(bytes_name)?;
         let text = r.span(bytes_name, 0, total)?;
-        let (mut first, mut last, mut decreases) = (None, None, false);
-        for i in 0..count {
-            for &o in r.chunk_as::<u64>(offsets_name, i)? {
-                decreases |= last.is_some_and(|l| o < l);
-                first.get_or_insert(o);
-                last = Some(o);
-            }
-        }
-        if first != Some(0) {
-            return Err(bad(offsets_name, "does not start at 0"));
-        }
-        if last != Some(total) {
-            return Err(bad(offsets_name, "does not end at the byte count"));
-        }
-        if decreases {
-            return Err(bad(offsets_name, "decreases"));
-        }
-        // Every string is text when the whole is and each offset is at a character boundary.
-        let text = std::str::from_utf8(text).map_err(|_| bad(bytes_name, "is not UTF-8"))?;
-        for i in 0..count {
-            for &o in r.chunk_as::<u64>(offsets_name, i)? {
-                let at = usize::try_from(o).map_err(|_| bad(offsets_name, "is too large"))?;
-                if !text.is_char_boundary(at) {
-                    return Err(bad(bytes_name, "is not UTF-8"));
-                }
-            }
-        }
+        let per_chunk = u64::from(CHUNK_ROWS) * size_of::<u64>() as u64;
+        check_pool(
+            count,
+            text,
+            |i| r.chunk_as::<u64>(offsets_name, i),
+            |i, strings| {
+                let at = u64::from(i) * per_chunk;
+                r.release_bytes(offsets_name, at, at + per_chunk);
+                r.release_bytes(bytes_name, strings.start, strings.end);
+            },
+        )
+        .map_err(|(offsets, what)| bad(if offsets { offsets_name } else { bytes_name }, what))?;
         r.release(offsets_name);
         r.release(bytes_name);
         let rows = r.rows(offsets_name)?.saturating_sub(1);
@@ -2660,8 +2662,12 @@ impl ChunkSource<Arc<str>> for Pool {
     }
 
     fn let_go(&self, i: usize) {
-        let first = u32::try_from(i * CHUNK).unwrap_or(u32::MAX).min(self.len);
-        let last = first.saturating_add(CHUNK_ROWS).min(self.len);
+        self.let_go_run(i..i + 1);
+    }
+
+    fn let_go_run(&self, run: std::ops::Range<usize>) {
+        let at = |i: usize| u32::try_from(i * CHUNK).unwrap_or(u32::MAX).min(self.len);
+        let (first, last) = (at(run.start), at(run.end));
         if first < last {
             self.r
                 .release_bytes(&self.bytes, self.offset(first), self.offset(last));
@@ -2673,6 +2679,55 @@ impl ChunkSource<Arc<str>> for Pool {
             );
         }
     }
+}
+
+/// Checks the `count` chunks of offsets of a string pool, `chunk(i)` each, against its bytes
+/// `text`: they start at 0, end at the byte count, never decrease, and every string is text.
+/// The offsets are read twice in order; `done(i, strings)` is told when chunk `i` and the
+/// bytes `strings` of the strings that end in it are checked for the last time. The error
+/// says whether the offsets (`true`) or the bytes are at fault, and what is wrong.
+fn check_pool<'a>(
+    count: u32,
+    text: &[u8],
+    mut chunk: impl FnMut(u32) -> Result<&'a [u64], CheckpointError>,
+    mut done: impl FnMut(u32, std::ops::Range<u64>),
+) -> Result<(), (bool, &'static str)> {
+    let fault = |_| (true, "cannot be read");
+    let (mut first, mut last, mut decreases) = (None, None, false);
+    for i in 0..count {
+        for &o in chunk(i).map_err(fault)? {
+            decreases |= last.is_some_and(|l| o < l);
+            first.get_or_insert(o);
+            last = Some(o);
+        }
+    }
+    if first != Some(0) {
+        return Err((true, "does not start at 0"));
+    }
+    if last != Some(text.len() as u64) {
+        return Err((true, "does not end at the byte count"));
+    }
+    if decreases {
+        return Err((true, "decreases"));
+    }
+    // The whole is text and each offset is at a character boundary exactly when every run
+    // of strings between two offsets is text and each offset in it is at a boundary of it.
+    let mut from = 0u64;
+    for i in 0..count {
+        let offsets = chunk(i).map_err(fault)?;
+        let to = offsets.last().copied().unwrap_or(from);
+        let at = |o: u64| usize::try_from(o).map_err(|_| (true, "is too large"));
+        let run = text.get(at(from)?..at(to)?).ok_or((true, "is too large"))?;
+        let run = std::str::from_utf8(run).map_err(|_| (false, "is not UTF-8"))?;
+        for &o in offsets {
+            if !run.is_char_boundary(at(o - from)?) {
+                return Err((false, "is not UTF-8"));
+            }
+        }
+        done(i, from..to);
+        from = to;
+    }
+    Ok(())
 }
 
 /// Each high-water mark must reach the row count of its table.
@@ -3970,6 +4025,81 @@ mod tests {
     use super::*;
 
     use crate::design::Design;
+
+    /// The pool check of [`check_pool`] over chunks of `size` offsets, and the bytes it let go.
+    fn pool(offsets: &[u64], text: &[u8], size: usize) -> (Result<(), (bool, &'static str)>, u64) {
+        let chunks: Vec<&[u64]> = offsets.chunks(size).collect();
+        let mut released = 0;
+        let r = check_pool(
+            u32::try_from(chunks.len()).unwrap(),
+            text,
+            |i| Ok(chunks[i as usize]),
+            |_, s| released += s.end - s.start,
+        );
+        (r, released)
+    }
+
+    /// The check of the whole pool at once, as it was made before the pages were let go.
+    fn whole(offsets: &[u64], text: &[u8]) -> Result<(), (bool, &'static str)> {
+        if offsets.first() != Some(&0) {
+            return Err((true, "does not start at 0"));
+        }
+        if offsets.last() != Some(&(text.len() as u64)) {
+            return Err((true, "does not end at the byte count"));
+        }
+        if offsets.windows(2).any(|w| w[1] < w[0]) {
+            return Err((true, "decreases"));
+        }
+        let text = std::str::from_utf8(text).map_err(|_| (false, "is not UTF-8"))?;
+        if offsets
+            .iter()
+            .any(|&o| !text.is_char_boundary(usize::try_from(o).unwrap_or(usize::MAX)))
+        {
+            return Err((false, "is not UTF-8"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_pool_checked_a_chunk_at_a_time_lets_every_byte_go_once() {
+        let names = ["", "u0", "\u{e9}t\u{e9}", "a/b", "\u{1f600}", "z"];
+        let mut text = Vec::new();
+        let mut offsets = vec![0u64];
+        for n in names {
+            text.extend_from_slice(n.as_bytes());
+            offsets.push(text.len() as u64);
+        }
+        for size in 1..=offsets.len() {
+            assert_eq!(
+                pool(&offsets, &text, size),
+                (Ok(()), text.len() as u64),
+                "{size}"
+            );
+        }
+    }
+
+    proptest::proptest! {
+        /// Read a chunk at a time, a pool passes and fails exactly as it does read whole.
+        #[test]
+        fn a_pool_checked_a_chunk_at_a_time_is_judged_as_one_checked_whole(
+            text in proptest::collection::vec(proptest::prop_oneof![
+                proptest::strategy::Just(b'a'), proptest::strategy::Just(0xc3u8),
+                proptest::strategy::Just(0xa9u8), proptest::strategy::Just(0xffu8),
+            ], 0..12),
+            cuts in proptest::collection::vec(0u64..14, 0..8),
+            size in 1usize..5,
+        ) {
+            let mut offsets = vec![0];
+            let mut cuts = cuts;
+            cuts.sort_unstable();
+            offsets.extend(cuts);
+            offsets.push(text.len() as u64);
+            proptest::prop_assert_eq!(pool(&offsets, &text, size).0, whole(&offsets, &text));
+            let last = offsets.len() - 1;
+            offsets.swap(0, last);
+            proptest::prop_assert_eq!(pool(&offsets, &text, size).0, whole(&offsets, &text));
+        }
+    }
     use crate::tables::{MasterRef, PlaceStatus};
     use sc_core::geom::{Orient, Point};
     use sc_core::id::{ModuleId, NameId, NetId};

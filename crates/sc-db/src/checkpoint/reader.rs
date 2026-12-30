@@ -311,6 +311,33 @@ impl Reader {
         Ok((at, &self.manifest.sections[at]))
     }
 
+    /// Verifies every chunk of `section` as [`Reader::verify`] does, and lets the pages of
+    /// each run of chunks go once they are hashed, so a large section is never resident all
+    /// at once.
+    pub(super) fn verify_and_release(&self, section: &str) -> Result<(), CheckpointError> {
+        use rayon::prelude::*;
+        /// The bytes hashed before their pages are let go: each release interrupts every
+        /// thread of the process.
+        const RUN_BYTES: u64 = 2 << 20;
+        let n =
+            u32::try_from(self.chunk_count(section)?).map_err(|_| malformed("too many chunks"))?;
+        let bytes = u64::from(CHUNK_ROWS) * self.find(section)?.1.kind.size() as u64;
+        let per_run = u32::try_from((RUN_BYTES / bytes.max(1)).max(1)).unwrap_or(u32::MAX);
+        let done: Vec<Result<(), CheckpointError>> = (0..n.div_ceil(per_run))
+            .into_par_iter()
+            .map(|run| {
+                let first = run * per_run;
+                let last = first.saturating_add(per_run).min(n);
+                for i in first..last {
+                    self.chunk(section, i)?;
+                }
+                self.release_bytes(section, u64::from(first) * bytes, u64::from(last) * bytes);
+                Ok(())
+            })
+            .collect();
+        done.into_iter().collect()
+    }
+
     /// Verifies every chunk of `section`, in parallel; the error is the one of the first bad
     /// chunk.
     pub(super) fn verify(&self, section: &str) -> Result<(), CheckpointError> {
