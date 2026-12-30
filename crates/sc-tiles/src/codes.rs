@@ -10,6 +10,8 @@ pub const TIL0002: Code = Code::error("TIL0002");
 pub const TIL0003: Code = Code::error("TIL0003");
 /// The archive cannot be written.
 pub const TIL0004: Code = Code::error("TIL0004");
+/// The scratch file of a build of tiles on request cannot be written or read.
+pub const TIL0005: Code = Code::error("TIL0005");
 /// The design has no die.
 pub const TIL0101: Code = Code::note("TIL0101");
 /// Unplaced instances have no geometry.
@@ -83,6 +85,15 @@ pub const CODES: &[CodeInfo] = &[
         summary: "archive cannot be written",
         explanation: "The output file cannot be created or written. The message names the file \
                       and the operating system error. Severity: error.",
+    },
+    CodeInfo {
+        code: TIL0005,
+        summary: "scratch file of a tile build cannot be written",
+        explanation: "A build of tiles on request keeps the rectangles of its rasters in memory up \
+                      to a budget and the rest in a scratch file of the run directory of the \
+                      server. The file cannot be made, written or read again. The message names \
+                      the folder and the operating system error. Free disk space or make the run \
+                      directory writable. The tiles of that build are not made. Severity: error.",
     },
     CodeInfo {
         code: TIL0101,

@@ -9,11 +9,13 @@
 //! level up. So the rectangles of the raster layers are kept, cut at the edges of a region of the
 //! grid ([`Pile`]), and the regions are then drawn one by one from that level up ([`Drawing`]).
 //!
-//! Memory: 8 bytes for each piece of a rectangle of a raster layer in the asked tiles, less than
-//! the design itself holds for it (24 bytes for a layer of large shapes, which has few); one raster
-//! for each raster layer of an asked tile; and for each thread one raster per level between a
-//! region and the first level that is a list. What a tile
-//! holds is the same whatever tiles are built with it and at any thread count.
+//! Memory: 8 bytes for each piece of a rectangle of a raster layer in the asked tiles (24 bytes for
+//! a layer of large shapes, which has few), up to the budget of a [`Spill`]; past it the full
+//! blocks of pieces go to a scratch file and are read back when their region is drawn, so a pile
+//! holds one block at most. Then one raster for each raster layer of an asked tile, and for each
+//! thread one raster per level between a region and the first level that is a list. What a tile
+//! holds is the same whatever tiles are built with it, at any thread count and whether its pieces
+//! went to the scratch file or not.
 //!
 //! The pyramid differs only where a tile of the finest level holds more than the cap of a layer:
 //! it adds levels there, and this builder makes that layer of that tile a raster. The levels that
@@ -26,8 +28,10 @@
 )]
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use rayon::prelude::*;
 use sc_db::Design;
@@ -40,8 +44,15 @@ use crate::{Feature, Layer, RASTER, RASTER_LEN, TileId, World, encode, zeroed_ra
 /// The level of the regions: 4096 of them at most, and few enough levels above it that a region
 /// has a sample in the raster of the root.
 const REGION_LEVEL: u8 = 6;
-/// Pieces in a block of a pile.
-const BLOCK: usize = 4096;
+/// Pieces in a block of a pile: 4 KiB.
+const BLOCK: usize = 512;
+/// Whole rectangles in a block of a pile: about 4 KiB.
+const WHOLE_BLOCK: usize = 170;
+/// The buffers that gather full blocks for the scratch file, so that it is written a stripe at a
+/// time and the writes of the threads seldom meet.
+const STRIPES: usize = 64;
+/// The bytes of a stripe: its blocks go to the file together.
+const STRIPE_BYTES: usize = 1 << 20;
 
 /// The blobs of one tile: one for each group that has something in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -175,20 +186,240 @@ impl Level {
 /// A rectangle with its object.
 type Whole = (u64, [i32; 4]);
 
+/// Where a build keeps the rectangles of its rasters: in memory up to `budget` bytes, past it in
+/// an unlinked file of `dir`. Without a folder everything stays in memory.
+#[derive(Clone, Debug)]
+pub struct Spill {
+    /// The folder of the scratch file.
+    pub dir: Option<PathBuf>,
+    /// The bytes of the blocks of pieces that stay in memory.
+    pub budget: usize,
+}
+
+impl Spill {
+    /// Everything in memory.
+    #[must_use]
+    pub const fn none() -> Self {
+        Self {
+            dir: None,
+            budget: usize::MAX,
+        }
+    }
+}
+
+/// The scratch file of a build could not be written or read again (`TIL0005`).
+#[derive(Debug, thiserror::Error)]
+#[error("the scratch file of a tile build in {dir} cannot be {what}: {error}")]
+pub struct SpillError {
+    /// The folder of the scratch file.
+    pub dir: String,
+    /// `written` or `read`.
+    pub what: &'static str,
+    /// The error of the operating system.
+    pub error: std::io::Error,
+}
+
+/// The tiles of a build and the bytes it wrote to its scratch file.
+#[derive(Debug)]
+pub struct Built {
+    /// One entry for each different address asked for, in order.
+    pub tiles: Vec<TileBlobs>,
+    /// The bytes written to the scratch file; 0 when everything stayed in memory.
+    pub spilled: u64,
+}
+
+/// The blocks of a build: those in memory against the budget, and the scratch file.
+struct Store<'a> {
+    spill: &'a Spill,
+    /// The bytes of the full blocks in memory.
+    held: AtomicUsize,
+    file: OnceLock<std::io::Result<File>>,
+    /// The end of the scratch file: the stripes take their room there before they are written.
+    end: AtomicU64,
+    stripes: Vec<Mutex<Stripe>>,
+    failed: Mutex<Option<SpillError>>,
+}
+
+/// Blocks on their way to the scratch file, and where they go.
+#[derive(Default)]
+struct Stripe {
+    bytes: Vec<u8>,
+    at: u64,
+}
+
+impl<'a> Store<'a> {
+    fn new(spill: &'a Spill) -> Self {
+        Self {
+            spill,
+            held: AtomicUsize::new(0),
+            file: OnceLock::new(),
+            end: AtomicU64::new(0),
+            stripes: (0..STRIPES).map(|_| Mutex::default()).collect(),
+            failed: Mutex::new(None),
+        }
+    }
+
+    fn file(&self) -> Option<&File> {
+        let dir = self.spill.dir.as_deref()?;
+        match self.file.get_or_init(|| tempfile::tempfile_in(dir)) {
+            Ok(f) => Some(f),
+            Err(e) => {
+                self.fail("written", std::io::Error::new(e.kind(), e.to_string()));
+                None
+            }
+        }
+    }
+
+    /// Writes the blocks of `stripe` and empties it.
+    fn flush(&self, stripe: &mut Stripe) {
+        if stripe.bytes.is_empty() {
+            return;
+        }
+        if let Some(file) = self.file()
+            && let Err(e) = write_at(file, &stripe.bytes, stripe.at)
+        {
+            self.fail("written", e);
+        }
+        stripe.bytes.clear();
+    }
+
+    /// Writes the blocks that wait in the stripes: before a block is read again.
+    fn flush_all(&self) {
+        for s in &self.stripes {
+            self.flush(&mut lock(s));
+        }
+    }
+
+    fn fail(&self, what: &'static str, error: std::io::Error) {
+        let dir = self
+            .spill
+            .dir
+            .as_deref()
+            .unwrap_or(Path::new(""))
+            .display()
+            .to_string();
+        lock(&self.failed).get_or_insert(SpillError { dir, what, error });
+    }
+
+    /// Puts `bytes` on their way to the scratch file when the blocks in memory are over the
+    /// budget, and gives where they go; `None` keeps the block in memory. `key` picks the stripe.
+    fn put(&self, bytes: &[u8], key: usize) -> Option<u64> {
+        self.spill.dir.as_ref()?;
+        if self.held.fetch_add(bytes.len(), Ordering::Relaxed) + bytes.len() <= self.spill.budget {
+            return None;
+        }
+        self.held.fetch_sub(bytes.len(), Ordering::Relaxed);
+        let mut stripe = lock(&self.stripes[key % STRIPES]);
+        if stripe.bytes.len() + bytes.len() > STRIPE_BYTES {
+            self.flush(&mut stripe);
+        }
+        if stripe.bytes.is_empty() {
+            stripe.at = self.end.fetch_add(STRIPE_BYTES as u64, Ordering::Relaxed);
+        }
+        let at = stripe.at + stripe.bytes.len() as u64;
+        stripe.bytes.extend_from_slice(bytes);
+        Some(at)
+    }
+
+    /// The `len` bytes at `at` of the scratch file.
+    fn get(&self, at: u64, len: usize) -> Vec<u8> {
+        let mut out = vec![0; len];
+        if let Some(Ok(file)) = self.file.get()
+            && let Err(e) = read_at(file, &mut out, at)
+        {
+            self.fail("read", e);
+        }
+        out
+    }
+}
+
+#[cfg(unix)]
+fn write_at(file: &File, bytes: &[u8], at: u64) -> std::io::Result<()> {
+    std::os::unix::fs::FileExt::write_all_at(file, bytes, at)
+}
+
+#[cfg(unix)]
+fn read_at(file: &File, out: &mut [u8], at: u64) -> std::io::Result<()> {
+    std::os::unix::fs::FileExt::read_exact_at(file, out, at)
+}
+
+#[cfg(not(unix))]
+fn write_at(_: &File, _: &[u8], _: u64) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(not(unix))]
+fn read_at(_: &File, _: &mut [u8], _: u64) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+/// A block of a pile in the scratch file: where, and how many entries.
+#[derive(Clone, Copy)]
+struct Out {
+    at: u64,
+    len: u32,
+}
+
 /// The rectangles over one region.
 #[derive(Default)]
 struct Pile {
     /// The pieces of rectangles in a region of at most 2^16 units: the lower-left corner and the
     /// last unit, as offsets in the region. In blocks, so that a long list is not copied when it
-    /// grows.
+    /// grows; the last block takes the next pieces.
     pieces: Vec<Vec<[u16; 4]>>,
-    /// The rectangles of a larger region, and those of which each object counts once.
-    whole: Vec<Whole>,
+    /// The rectangles of a larger region, and those of which each object counts once, in blocks.
+    whole: Vec<Vec<Whole>>,
+    /// The blocks of pieces in the scratch file, in order before those in memory.
+    pieces_out: Vec<Out>,
+    /// The blocks of whole rectangles in the scratch file, in order before those in memory.
+    whole_out: Vec<Out>,
+}
+
+/// Adds `v` to the last block of `blocks`. A full block goes to the scratch file when the store
+/// takes it, else a new block starts.
+fn add<T>(
+    blocks: &mut Vec<Vec<T>>,
+    out: &mut Vec<Out>,
+    v: T,
+    cap: usize,
+    (store, key): (&Store<'_>, usize),
+    encode: impl Fn(&[T]) -> Vec<u8>,
+) {
+    if blocks.last().is_some_and(|b| b.len() == cap)
+        && let Some(full) = blocks.last_mut()
+        && let Some(at) = store.put(&encode(full), key)
+    {
+        out.push(Out {
+            at,
+            len: u32::try_from(full.len()).unwrap_or(u32::MAX),
+        });
+        full.clear();
+    } else if blocks.last().is_none_or(|b| b.len() == cap) {
+        blocks.push(Vec::with_capacity(cap));
+    }
+    if let Some(block) = blocks.last_mut() {
+        block.push(v);
+    }
+}
+
+fn piece_bytes(p: &[[u16; 4]]) -> Vec<u8> {
+    p.iter().flatten().flat_map(|v| v.to_le_bytes()).collect()
+}
+
+fn whole_bytes(w: &[Whole]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(w.len() * 24);
+    for (object, r) in w {
+        out.extend(object.to_le_bytes());
+        for v in r {
+            out.extend(v.to_le_bytes());
+        }
+    }
+    out
 }
 
 impl Pile {
     /// Adds the part of `rect` in the region `b`.
-    fn push(&mut self, rect: [i32; 4], b: [i64; 4]) {
+    fn push(&mut self, rect: [i32; 4], b: [i64; 4], store: (&Store<'_>, usize)) {
         let r = rect.map(i64::from);
         let cut = [
             r[0].max(b[0]) - b[0],
@@ -199,12 +430,26 @@ impl Pile {
         if cut[2] < cut[0] || cut[3] < cut[1] {
             return;
         }
-        if self.pieces.last().is_none_or(|b| b.len() == BLOCK) {
-            self.pieces.push(Vec::new());
-        }
-        if let Some(block) = self.pieces.last_mut() {
-            block.push(cut.map(|v| v as u16));
-        }
+        let piece = cut.map(|v| v as u16);
+        add(
+            &mut self.pieces,
+            &mut self.pieces_out,
+            piece,
+            BLOCK,
+            store,
+            piece_bytes,
+        );
+    }
+
+    fn push_whole(&mut self, w: Whole, store: (&Store<'_>, usize)) {
+        add(
+            &mut self.whole,
+            &mut self.whole_out,
+            w,
+            WHOLE_BLOCK,
+            store,
+            whole_bytes,
+        );
     }
 
     fn is_empty(&self) -> bool {
@@ -212,11 +457,35 @@ impl Pile {
     }
 
     /// The rectangles in database units.
-    fn rects(self, b: [i64; 4]) -> Vec<Whole> {
+    fn rects(self, b: [i64; 4], store: &Store<'_>) -> Vec<Whole> {
         let at = |v: u16, axis: usize| (b[axis] + i64::from(v)) as i32;
         let piece = |p: [u16; 4]| [at(p[0], 0), at(p[1], 1), at(p[2], 0) + 1, at(p[3], 1) + 1];
-        let pieces = self.pieces.into_iter().flatten().map(|p| (0, piece(p)));
-        pieces.chain(self.whole).collect()
+        let mut out = Vec::new();
+        for o in self.pieces_out {
+            let bytes = store.get(o.at, o.len as usize * 8);
+            for c in bytes.as_chunks::<8>().0 {
+                let v = |k: usize| u16::from_le_bytes([c[2 * k], c[2 * k + 1]]);
+                out.push((0, piece([v(0), v(1), v(2), v(3)])));
+            }
+        }
+        out.extend(self.pieces.into_iter().flatten().map(|p| (0, piece(p))));
+        for o in self.whole_out {
+            let bytes = store.get(o.at, o.len as usize * 24);
+            for c in bytes.as_chunks::<24>().0 {
+                let (object, rect) = c.split_at(8);
+                let object = object
+                    .iter()
+                    .rev()
+                    .fold(0u64, |o, b| (o << 8) | u64::from(*b));
+                let v = |k: usize| {
+                    let x = &rect[4 * k..4 * k + 4];
+                    i32::from_le_bytes([x[0], x[1], x[2], x[3]])
+                };
+                out.push((object, [v(0), v(1), v(2), v(3)]));
+            }
+        }
+        out.extend(self.whole.into_iter().flatten());
+        out
     }
 }
 
@@ -283,16 +552,19 @@ impl<'a> Drawing<'a> {
         })
     }
 
-    fn add(&self, world: &World, object: u64, rect: [i32; 4]) {
+    fn add(&self, world: &World, object: u64, rect: [i32; 4], store: &Store<'_>) {
         let [x0, y0, x1, y1] = span(world, self.region, rect);
         for y in y0..=y1 {
             for x in x0..=x1 {
-                if let Some(pile) = &self.piles[((y << self.region) + x) as usize] {
+                let at = ((y << self.region) + x) as usize;
+                if let Some(pile) = &self.piles[at] {
                     let z = self.region;
+                    // The stripe of the blocks of the region and the layer.
+                    let store = (store, at * 31 + self.slot);
                     if self.cut {
-                        lock(pile).push(rect, TileId { z, x, y }.bounds(world));
+                        lock(pile).push(rect, TileId { z, x, y }.bounds(world), store);
                     } else {
-                        lock(pile).whole.push((object, rect));
+                        lock(pile).push_whole((object, rect), store);
                     }
                 }
             }
@@ -344,7 +616,7 @@ impl<'a> Drawing<'a> {
     }
 
     /// Draws the region `at` of the pile and gives each asked tile above it its part.
-    fn region(&self, open: &[Open], world: &World, at: usize, pile: Pile) {
+    fn region(&self, open: &[Open], world: &World, at: usize, pile: Pile, store: &Store<'_>) {
         if pile.is_empty() {
             return;
         }
@@ -354,7 +626,7 @@ impl<'a> Drawing<'a> {
             x: (at % side) as u32,
             y: (at / side) as u32,
         };
-        let raster = self.draw(open, world, id, pile.rects(id.bounds(world)));
+        let raster = self.draw(open, world, id, pile.rects(id.bounds(world), store));
         let (mut part, mut width) = (raster.to_vec(), RASTER);
         for z in (0..self.region).rev() {
             let half = width / 2;
@@ -387,10 +659,26 @@ struct Grid<'a> {
     finest: u8,
 }
 
-/// Builds the tiles `ids` of `design`, of which `survey` is the survey: one entry for each
-/// different address, in order. A tile outside the grid is empty. Runs on the current rayon pool.
+/// Builds the tiles `ids` of `design`, of which `survey` is the survey, in memory: one entry for
+/// each different address, in order. A tile outside the grid is empty. Runs on the current rayon
+/// pool.
 #[must_use]
 pub fn build_tiles(design: &Design, survey: &Survey, ids: &[TileId]) -> Vec<TileBlobs> {
+    // Without a scratch folder nothing is written, so the build cannot fail.
+    build_tiles_with(design, survey, ids, &Spill::none()).map_or_else(|_| Vec::new(), |b| b.tiles)
+}
+
+/// [`build_tiles`] that keeps the rectangles of its rasters as `spill` says.
+///
+/// # Errors
+/// [`SpillError`] when the scratch file cannot be made, written or read.
+pub fn build_tiles_with(
+    design: &Design,
+    survey: &Survey,
+    ids: &[TileId],
+    spill: &Spill,
+) -> Result<Built, SpillError> {
+    let store = Store::new(spill);
     let world = survey.meta.world;
     let layers = survey.meta.layers.as_slice();
     let mut ids = ids.to_vec();
@@ -427,8 +715,12 @@ pub fn build_tiles(design: &Design, survey: &Survey, ids: &[TileId]) -> Vec<Tile
         let shapes = Shapes::of(design);
         shapes.jobs.par_iter().for_each(|job| {
             // The survey has the notes.
-            let _ = shapes.each(*job, |leaves| scatter(&grid, &open, leaves));
+            let _ = shapes.each(*job, |leaves| scatter(&grid, &open, leaves, &store));
         });
+    }
+    store.flush_all();
+    if let Some(e) = lock(&store.failed).take() {
+        return Err(e);
     }
     // A region is let go when it is drawn.
     grid.drawings.par_iter_mut().flatten().for_each(|d| {
@@ -437,7 +729,7 @@ pub fn build_tiles(design: &Design, survey: &Survey, ids: &[TileId]) -> Vec<Tile
         piles.into_par_iter().enumerate().for_each(|(at, pile)| {
             if let Some(pile) = pile {
                 let pile = pile.into_inner().unwrap_or_else(PoisonError::into_inner);
-                d.region(&open, &world, at, pile);
+                d.region(&open, &world, at, pile, &store);
             }
         });
     });
@@ -447,13 +739,21 @@ pub fn build_tiles(design: &Design, survey: &Survey, ids: &[TileId]) -> Vec<Tile
         .collect::<Vec<_>>()
         .into_iter()
         .collect();
-    ids.into_iter()
+    if let Some(e) = lock(&store.failed).take() {
+        return Err(e);
+    }
+    let tiles = ids
+        .into_iter()
         .map(|id| built.remove(&id).unwrap_or_else(|| TileBlobs::empty(id)))
-        .collect()
+        .collect();
+    Ok(Built {
+        tiles,
+        spilled: store.end.load(Ordering::Relaxed),
+    })
 }
 
 /// Gives each of `leaves` to the open tiles it overlaps and to the drawing of its layer.
-fn scatter(grid: &Grid<'_>, open: &[Open], leaves: &[Leaf]) {
+fn scatter(grid: &Grid<'_>, open: &[Open], leaves: &[Leaf], store: &Store<'_>) {
     let world = &grid.world;
     for run in leaves.chunk_by(|a, b| a.layer == b.layer) {
         let layer = run[0].layer;
@@ -492,7 +792,7 @@ fn scatter(grid: &Grid<'_>, open: &[Open], leaves: &[Leaf]) {
                 }
             }
             if let Some(drawing) = &grid.drawings[slot] {
-                drawing.add(world, leaf.object, leaf.rect);
+                drawing.add(world, leaf.object, leaf.rect, store);
             }
         }
     }

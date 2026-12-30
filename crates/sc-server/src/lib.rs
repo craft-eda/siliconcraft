@@ -404,6 +404,7 @@ fn tiles_on_demand(
         survey,
         pool,
         opts.config.on_demand,
+        Some(opts.run.clone()),
     ))
 }
 

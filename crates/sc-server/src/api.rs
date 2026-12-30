@@ -698,10 +698,11 @@ async fn tile_route(
                 }))),
             };
             let Some(tile) = tile else {
-                return reply(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "the tile could not be made\n",
-                );
+                let why = tiles.failure().map_or(String::new(), |w| format!(": {w}"));
+                let body = format!("the tile could not be made{why}\n");
+                let mut r = Response::new(Full::new(Bytes::from(body)));
+                *r.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
+                return r;
             };
             let one = OneTile { meta, tile: &tile };
             if batch {

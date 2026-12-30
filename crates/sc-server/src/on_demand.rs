@@ -6,6 +6,7 @@
 //! stay in memory up to a limit. One build runs at a time.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -26,6 +27,9 @@ pub struct Limits {
     pub batch: usize,
     /// The bytes of the built tiles that stay in memory.
     pub kept_bytes: usize,
+    /// The bytes of the rectangles of the rasters a build keeps in memory; the rest go to a
+    /// scratch file of the run directory ([`sc_tiles::Spill`]).
+    pub spill_bytes: usize,
     /// About the most bytes the tiles of one build take while they are built
     /// ([`sc_tiles::Survey::build_bytes_per_tile`]). A design of many layers gets fewer asked
     /// tiles in a build than `batch`, at least one; the tiles above them still come on top.
@@ -38,6 +42,7 @@ impl Default for Limits {
             gather: Duration::from_millis(20),
             batch: 64,
             kept_bytes: 256 << 20,
+            spill_bytes: 1 << 30,
             build_bytes: 1 << 30,
         }
     }
@@ -137,7 +142,11 @@ pub(crate) struct OnDemand {
     survey: Survey,
     pool: ThreadPool,
     limits: Limits,
+    /// The folder of the scratch files of the builds; `None` keeps everything in memory.
+    scratch: Option<PathBuf>,
     desk: Mutex<Desk>,
+    /// Why the last build failed (`TIL0005`), for the reply of its requests.
+    failed: Mutex<Option<String>>,
 }
 
 impl OnDemand {
@@ -146,14 +155,22 @@ impl OnDemand {
         survey: Survey,
         pool: ThreadPool,
         limits: Limits,
+        scratch: Option<PathBuf>,
     ) -> Self {
         Self {
             snapshot,
             survey,
             pool,
             limits,
+            scratch,
             desk: Mutex::default(),
+            failed: Mutex::default(),
         }
+    }
+
+    /// Why the last build failed, when it did.
+    pub(crate) fn failure(&self) -> Option<String> {
+        lock(&self.failed).clone()
     }
 
     pub(crate) fn meta(&self) -> &Meta {
@@ -211,12 +228,26 @@ impl OnDemand {
             };
             let me = Arc::clone(&self);
             let built = tokio::task::spawn_blocking(move || {
-                me.pool
-                    .install(|| sc_tiles::build_tiles(&me.snapshot.design, &me.survey, &ids))
+                let spill = sc_tiles::Spill {
+                    dir: me.scratch.clone(),
+                    budget: me.limits.spill_bytes,
+                };
+                me.pool.install(|| {
+                    sc_tiles::build_tiles_with(&me.snapshot.design, &me.survey, &ids, &spill)
+                })
             })
             .await;
-            // A build that panicked drops the senders, so its requests fail and the next go on.
-            let Ok(built) = built else { continue };
+            // A build that panicked or failed drops the senders, so its requests fail and the next
+            // go on.
+            let built = match built {
+                Ok(Ok(built)) => built.tiles,
+                Ok(Err(e)) => {
+                    let why = format!("error[{}]: {e}", sc_tiles::codes::TIL0005.as_str());
+                    *lock(&self.failed) = Some(why);
+                    continue;
+                }
+                Err(_) => continue,
+            };
             let built: Vec<Arc<TileBlobs>> = built.into_iter().map(Arc::new).collect();
             lock(&self.desk).keep(&built, self.limits.kept_bytes);
             let mut asked = asked;
@@ -243,7 +274,7 @@ mod tests {
         let snapshot = Arc::new(crate::testing::wired_db(dir.path()).snapshot());
         let survey = Survey::of(&snapshot.design, b"t", &sc_tiles::BuildOptions::default());
         let pool = sc_kernel::pool::pool(1).unwrap();
-        let tiles = OnDemand::new(snapshot, survey, pool, limits);
+        let tiles = OnDemand::new(snapshot, survey, pool, limits, None);
         assert!(tiles.meta().world.zmax >= 2, "{:?}", tiles.meta().world);
         (dir, Arc::new(tiles))
     }
