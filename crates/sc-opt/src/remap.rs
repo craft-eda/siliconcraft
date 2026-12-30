@@ -1092,11 +1092,14 @@ fn body(
     // The epsilon of `wns_range` is the measured error of the timer of the model, or the
     // registered range with `SYN0465`, noted once per command.
     let wire = NoWire;
-    let line = CellLine::gain(libs0, &lib, &tk).priced_at(
-        sc_synth::rewrite::Hooks::current().cell_gain(sc_synth::CellGain::of_knob(&map.cell_gain)),
-        libs0,
-        &lib,
-    );
+    let line = CellLine::gain(libs0, &lib, &tk)
+        .priced_at(
+            sc_synth::rewrite::Hooks::current()
+                .cell_gain(sc_synth::CellGain::of_knob(&map.cell_gain)),
+            libs0,
+            &lib,
+        )
+        .with_identity_incumbent(sc_synth::rewrite::Hooks::current().identity_incumbent());
     let run = |groups: bool| RegionRun {
         model: &line,
         wire: &wire,

@@ -45,6 +45,8 @@ struct Settings {
     /// A region with a miss relaxes every output to its latest delay-optimal arrival.
     relax_latest: bool,
     target_gain: bool,
+    /// The delay cover takes the identity as the incumbent wiring whatever it costs.
+    identity_incumbent: bool,
 }
 
 #[cfg(feature = "testing")]
@@ -61,6 +63,7 @@ const OFF: Settings = Settings {
     no_widen: false,
     relax_latest: false,
     target_gain: false,
+    identity_incumbent: false,
 };
 
 #[cfg(feature = "testing")]
@@ -227,6 +230,17 @@ impl Hooks {
         }
         how
     }
+
+    /// Whether the delay cover keeps no wiring of a cell with several outputs from one pass to
+    /// the next, so that the identity is always the incumbent.
+    #[must_use]
+    pub fn identity_incumbent(&self) -> bool {
+        #[cfg(feature = "testing")]
+        if let Some(s) = &self.set {
+            return s.identity_incumbent;
+        }
+        false
+    }
 }
 
 #[cfg(feature = "testing")]
@@ -323,6 +337,12 @@ impl Hooks {
     /// The covers price every cell at the target gain, whatever `map.cell_gain` says.
     pub fn cells_at_target_gain() -> Armed {
         arm(|s| s.target_gain = true)
+    }
+
+    /// Every pass of the delay cover takes the identity wiring of a cell with several outputs as
+    /// the incumbent, whatever wiring the required times were made over.
+    pub fn incumbent_is_identity() -> Armed {
+        arm(|s| s.identity_incumbent = true)
     }
 
     /// The cover of every region of more than `gates` gates reads a constant (a cover that

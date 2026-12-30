@@ -1,0 +1,31 @@
+# RUN: netlist(remap_timing{critical="percent_cells",critical_percent=100,cell_gain="load"})
+# MUTATE: remap.identity_incumbent
+sc.netlist 1
+liberty ../../libs/sky130_fa.lib
+tech_lef ../../libs/sky130.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__fa_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nor2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__xor2_1.lef
+wire_rc 0.001 0.1
+sdc create_clock -name clk -period 1
+sdc set_input_delay 0 -clock clk [get_ports {a b c}]
+sdc set_input_delay 0.53 -clock clk [get_ports d]
+sdc set_output_delay 1 -clock clk [get_ports {y z}]
+module top (a, b, c, d, y, z);
+  input a, b, c, d;
+  output y, z;
+  wire n1, n2, n3, n4;
+  sky130_fd_sc_hd__fa_1 g0 (.A(a), .B(b), .CIN(c), .COUT(n1));
+  sky130_fd_sc_hd__fa_1 g1 (.A(b), .B(d), .CIN(n1), .SUM(n2));
+  sky130_fd_sc_hd__fa_1 g2 (.A(d), .B(b), .CIN(n2), .COUT(n3));
+  sky130_fd_sc_hd__fa_1 g3 (.A(n3), .B(c), .CIN(n2), .SUM(n4));
+  sky130_fd_sc_hd__fa_1 g4 (.A(a), .B(n4), .CIN(n2), .SUM(y), .COUT(z));
+endmodule
+# CHECK: module top (a, b, c, d, y, z);
+# CHECK-NOT: fa_1
+# CHECK: endmodule
+# CHECK: // diag OPT0233: round 1 of the remap took an arrival-driven form in 1 regions
+# CHECK: // diag OPT0080: round 3 of the remap was undone

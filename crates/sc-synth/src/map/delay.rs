@@ -111,6 +111,13 @@ pub trait MatchDelay: Send + Sync {
 
     /// The reference input capacitance `C_ref` in fF: the load of one logic sink.
     fn c_ref_ff(&self) -> f64;
+
+    /// A test fault of the delay cover: the wiring the required times were made over is not
+    /// kept, so the identity is always the incumbent wiring of a cell with several outputs.
+    /// `false` in every flow.
+    fn identity_incumbent(&self) -> bool {
+        false
+    }
 }
 
 /// The default [`MatchDelay`]: the own-cell line at the target gain. See the module
@@ -129,6 +136,8 @@ pub struct CellLine {
     stage: Fs,
     /// The lines that read the load ([`CellGain::Load`]), `None` for [`CellGain::Target`].
     load: Option<LoadLines>,
+    /// The test fault of [`MatchDelay::identity_incumbent`].
+    identity_incumbent: bool,
 }
 
 /// The gain a [`CellLine`] prices a cell at (knob `map.cell_gain`).
@@ -332,6 +341,7 @@ impl CellLine {
             None => add(slowest(inv), slowest(inv)),
         };
         CellLine {
+            identity_incumbent: false,
             gain,
             fanout_term,
             c_ref,
@@ -349,6 +359,14 @@ impl CellLine {
     #[must_use]
     pub fn priced_at(mut self, how: CellGain, libs: &LibSet, lib: &MatchLib) -> CellLine {
         self.load = (how == CellGain::Load).then(|| LoadLines::new(libs, lib, self.gain));
+        self
+    }
+
+    /// The model that answers `on` to [`MatchDelay::identity_incumbent`], for the test fault of
+    /// the delay cover.
+    #[must_use]
+    pub fn with_identity_incumbent(mut self, on: bool) -> CellLine {
+        self.identity_incumbent = on;
         self
     }
 
@@ -372,6 +390,10 @@ impl CellLine {
 }
 
 impl MatchDelay for CellLine {
+    fn identity_incumbent(&self) -> bool {
+        self.identity_incumbent
+    }
+
     fn name(&self) -> &'static str {
         "cell_line"
     }

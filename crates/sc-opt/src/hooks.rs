@@ -416,6 +416,9 @@ pub enum RemapFault {
     /// The covers price every cell at the target gain, whatever `map.cell_gain` says
     /// (`remap.cells_at_target_gain`).
     CellsAtTargetGain,
+    /// Every pass of the delay cover takes the identity wiring of a full or half adder as the
+    /// incumbent, not the wiring the required times were made over (`remap.identity_incumbent`).
+    IdentityIncumbent,
 }
 
 /// A fault of the units of the stage `remap` (pass `remap_timing`, a design with a block that
@@ -1142,6 +1145,7 @@ pub fn arm_remap(f: RemapFault) -> sc_synth::rewrite::Armed {
         RemapFault::NoWiden => sc_synth::rewrite::Hooks::never_widens(),
         RemapFault::RelaxToLatest => sc_synth::rewrite::Hooks::relax_to_latest(),
         RemapFault::CellsAtTargetGain => sc_synth::rewrite::Hooks::cells_at_target_gain(),
+        RemapFault::IdentityIncumbent => sc_synth::rewrite::Hooks::incumbent_is_identity(),
     }
 }
 
@@ -1217,6 +1221,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "remap.no_widen",
     "remap.relax_to_latest",
     "remap.cells_at_target_gain",
+    "remap.identity_incumbent",
     "restructure.corrupt_splices",
     "restructure.keep_without_gain",
     "restructure.start_when_met",

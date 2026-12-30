@@ -379,6 +379,10 @@ impl<'a> Timing<'a> {
     /// is a root of were made over. Nothing for a wiring the cell does not have or a (node,
     /// phase) that is no root.
     fn keep_wiring(&self, cell: LibCellId, n: usize, p: usize, perm: [u8; MAX_LEAVES]) {
+        // The test fault: with nothing kept, the identity is always the incumbent.
+        if self.model.identity_incumbent() {
+            return;
+        }
         let Ok(i) = self.wirings.binary_search_by_key(&cell, |w| w.cell) else {
             return;
         };
