@@ -695,7 +695,12 @@ fn instances<'a>(
 }
 
 /// Pairs the library cell instances by name: both sides must have the instance, with the same
-/// cell, the same pins and the same pin widths. An instance without a connected pin needs its
+/// cell, the same input pins and the same pin widths. An output pin may be on one side only: a
+/// pin that an instance leaves open drives nothing, so that side has no value to compare. The
+/// output is then a free input that the other side alone reads, as an output of a paired cell
+/// is: any value it can have is among the values that the check asks about, and a compared bit
+/// that depends on it is a difference. An open input is another matter, the cell of the other
+/// side reads a value there. An instance without a connected pin needs its
 /// partner too. A key that two instances of a side share is not paired. Returns the cells of the
 /// instances without a partner or with another cell as the partner.
 fn pair_cells(
@@ -760,6 +765,7 @@ fn pair_cells(
                     ),
                 ));
             }
+            None if *dir == Dir::Out => {}
             None => diags.push(Diagnostic::new(
                 EQV0323,
                 format!(
@@ -780,7 +786,8 @@ fn pair_cells(
     }
     for ((key, port, dir), id) in &im {
         let other = gm.contains_key(&(key.clone(), port.clone(), flip(*dir)));
-        if gi.contains_key(key) && !gm.contains_key(&(key.clone(), port.clone(), *dir)) && !other {
+        let is_open = *dir == Dir::In && !gm.contains_key(&(key.clone(), port.clone(), *dir));
+        if gi.contains_key(key) && is_open && !other {
             diags.push(Diagnostic::new(
                 EQV0323,
                 format!(

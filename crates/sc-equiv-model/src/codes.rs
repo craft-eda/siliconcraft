@@ -383,10 +383,11 @@ pub const CODES: &[CodeInfo] = &[
         code: EQV0323,
         summary: "port or pin on one side only",
         explanation: "The miter pairs the ports of the two top modules by the text of the \
-                      port name and its direction, and the pins of a library cell instance \
-                      that both sides have by the text of the pin name and its direction. A \
-                      port or a pin of one side has no partner on the other. The clock port \
-                      is not paired. The message names the port or the pin, the instance for \
+                      port name and its direction, and the input pins of a library cell \
+                      instance that both sides have by the text of the pin name. A \
+                      port or an input pin of one side has no partner on the other. The clock \
+                      port is not paired, and an output pin of a cell may be open on one \
+                      side. The message names the port or the pin, the instance for \
                       a pin, and the side that has it. Make both sides declare the same \
                       ports. Severity: error.",
     },

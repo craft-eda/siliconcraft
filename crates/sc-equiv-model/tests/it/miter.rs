@@ -863,6 +863,48 @@ fn cell_pin_on_one_side_only_is_eqv0323() {
 }
 
 #[test]
+fn cell_output_on_one_side_only_is_free_for_its_readers() {
+    // `one` leaves the output `Q` of the cell open, `two` drives a net with it that nothing
+    // reads or that decides the output `y`.
+    let one = cell_top("u0", "BUF", &[("I", 1)], &[("Z", 1)], false);
+    let with_q = |is_read: bool| {
+        let mut m = cell_top("u0", "BUF", &[("I", 1)], &[("Z", 1)], false);
+        let mut b = B(m.modules.remove(0));
+        let q = b.sig(1);
+        b.0.insts[0].conns.push(Conn {
+            port: "Q".to_owned(),
+            dir: Dir::Out,
+            sig: q,
+        });
+        if is_read {
+            // `o0 = Z ^ Q` in place of `o0 = Z`.
+            let z = b.0.insts[0].conns[1].sig;
+            let y = b.node(Op::Xor, &[z, q], 1);
+            let k = b.0.ports.iter().position(|p| p.dir == Dir::Out).unwrap();
+            b.0.ports[k].sig = y;
+        }
+        model(vec![b.0])
+    };
+    // Whether some values of the two cell outputs show a difference at `o0`.
+    let can_differ = |g: &Model, i: &Model| {
+        let m = mk(g, i, &nospec());
+        let bad = (m.model.bads().iter())
+            .position(|b| b.0 == "o0")
+            .expect("the output is compared");
+        [(false, false), (false, true), (true, false), (true, true)]
+            .into_iter()
+            .any(|(z, q)| bads_at(&m.model, &[&[("u0.Z", z), ("u0.Q", q)]])[0][bad])
+    };
+    // An output that nothing reads changes nothing.
+    assert!(!can_differ(&one, &with_q(false)));
+    assert!(!can_differ(&with_q(false), &one));
+    // One that a side reads is a free value there, never one that agrees by itself.
+    assert!(can_differ(&one, &with_q(true)));
+    assert!(can_differ(&with_q(true), &one));
+    assert!(!can_differ(&with_q(true), &with_q(true)));
+}
+
+#[test]
 fn cell_pin_width_differs_is_eqv0324() {
     let g = cell_top("u0", "BUF", &[("I", 2)], &[("Z", 1)], false);
     let i = cell_top("u0", "BUF", &[("I", 3)], &[("Z", 1)], false);
