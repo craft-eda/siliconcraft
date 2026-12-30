@@ -47,6 +47,8 @@ pub struct Components {
     index: Index,
     /// Set when the components are not indexed by name: they are added to others later.
     unindexed: bool,
+    /// The components whose name an earlier one has, in order.
+    again: Vec<u32>,
 }
 
 /// One component of [`Components`].
@@ -292,7 +294,37 @@ impl Components {
         let parts = (self.paths.get(path as usize).map_or("", |p| &**p), text);
         if self.find_parts(parts).is_none() {
             self.index_last(i);
+        } else {
+            self.again.push(u32::try_from(i).unwrap_or(u32::MAX));
         }
+    }
+
+    /// True when component `i` is the first of its name.
+    #[must_use]
+    pub fn first_of_name(&self, i: usize) -> bool {
+        u32::try_from(i).is_ok_and(|i| self.again.binary_search(&i).is_err())
+    }
+
+    /// The number of the master of component `i` ([`Component::master_id`]).
+    #[must_use]
+    pub fn master_of(&self, i: usize) -> Option<u32> {
+        self.master.get(i).copied()
+    }
+
+    /// Where component `i` is.
+    #[must_use]
+    pub fn place_of(&self, i: usize) -> Option<Placement> {
+        self.place.get(i).copied()
+    }
+
+    /// Where the name of component `i` is in the file.
+    #[must_use]
+    pub fn name_span(&self, i: usize) -> Option<Span> {
+        let start = *self.name_start.get(i)?;
+        Some(Span {
+            start,
+            end: start + u64::from(*self.name_raw.get(i)?),
+        })
     }
 
     /// Adds component `i`, the last, to the index by name.
@@ -441,6 +473,8 @@ mod tests {
         }
         assert_eq!(c.find("a"), Some(0));
         assert_eq!(c.find("b"), Some(1));
+        let first: Vec<bool> = (0..3).map(|i| c.first_of_name(i)).collect();
+        assert_eq!(first, [true, true, false]);
     }
 
     #[test]

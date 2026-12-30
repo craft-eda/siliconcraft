@@ -599,24 +599,33 @@ impl<'a> Loader<'a> {
         // The cell of each master, by its number: the components of a master share it.
         let mut cells: Vec<Option<Option<LibCellId>>> = vec![None; def.components.masters().len()];
         let mut npins = 0usize;
-        for (i, c) in def.components.iter().enumerate() {
-            if def.components.find(&c.name.value) != Some(i) {
+        // The parts of each component are read one at a time: its name is made only for a
+        // message.
+        let comps = &def.components;
+        for i in 0..comps.len() {
+            let (Some(span), Some(place), Some(master_id)) =
+                (comps.name_span(i), comps.place_of(i), comps.master_of(i))
+            else {
+                return Err(Bail);
+            };
+            if !comps.first_of_name(i) {
+                let name = comps.name(i).unwrap_or_default();
                 self.err(
                     DEF0114,
-                    c.name.span,
-                    format!("component `{}` is declared twice", c.name.value),
+                    span,
+                    format!("component `{name}` is declared twice"),
                 );
                 bad = true;
                 // Keep `comps` in step with the components; the first of the name is used.
                 plan.comps.push((NO_CELL, npins));
                 continue;
             }
-            keep!(self.at(c.place, "COMPONENTS", c.name.span, false));
-            if matches!(c.place, Placement::Unplaced) {
+            keep!(self.at(place, "COMPONENTS", span, false));
+            if matches!(place, Placement::Unplaced) {
                 plan.unplaced.push(i);
             }
-            let master = c.master.value;
-            let cell = match cells.get_mut(c.master_id as usize) {
+            let master = comps.masters().get(master_id as usize).map_or("", |m| &**m);
+            let cell = match cells.get_mut(master_id as usize) {
                 Some(Some(cell)) => *cell,
                 Some(slot) => *slot.insert(self.libs.cell(master)),
                 None => self.libs.cell(master),
@@ -624,7 +633,7 @@ impl<'a> Loader<'a> {
             if let Some(cell) = cell {
                 plan.comps.push((cell, npins));
                 npins += self.libs.master(cell).pins.len();
-            } else {
+            } else if let Some(c) = comps.get(i) {
                 self.err(
                     DEF0101,
                     c.master.span,
