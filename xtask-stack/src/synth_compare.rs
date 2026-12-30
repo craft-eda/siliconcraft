@@ -457,8 +457,7 @@ pub(crate) fn eval_sdc(sdc: &str, driving_cell: &str, load_ff: f64, kit: Kit) ->
     let reference = Reference {
         driving_cell: driving_cell.to_owned(),
         driving_pin: DRIVING_PIN.to_owned(),
-        input_pin: String::new(),
-        fanout: 0,
+        load_rule: timing::LoadRule::Fixed,
         load: load_ff * 0.001 / kit.cap_unit_pf()?,
     };
     let units = SdcUnits {
@@ -1712,9 +1711,10 @@ mod tests {
             buffers: vec![],
             site: String::new(),
             io_layers: crate::pulp::kit::IoLayers::default(),
-            wire: crate::place_eval::WireRc::default(),
+            wire: Some(crate::place_eval::WireRc::default()),
             tap: None,
             reference: None,
+            tie_cells: std::collections::BTreeMap::new(),
             place_density: 0.6,
         };
         let text = orfs_sdc_of(tmp.path(), &pkg, &kit, &v, 6000).unwrap();
@@ -2305,7 +2305,7 @@ SC_PATHS_END\n";
             let v = m.variant.iter().find(|v| v.id == id).unwrap();
             assert_eq!(d.pulp.as_deref(), Some(id), "{id}");
             assert_eq!(d.top, v.top, "{id}");
-            assert_eq!(Some(d.target_ps), v.sky130_period_ps, "{id}");
+            assert_eq!(Some(d.target_ps), v.period_of(Kit::SKY130), "{id}");
             assert_eq!(d.library, "sky130_hd", "{id}");
             let macros: Vec<String> = v.macros.iter().map(|m| m.module.clone()).collect();
             assert_eq!(d.blackbox, macros, "{id}");

@@ -394,3 +394,113 @@ fn the_fill_and_the_checks_are_the_same_at_one_and_eight_threads() {
     assert_eq!(a, b);
     assert!(a.4.len() > 10, "{}", a.4.len());
 }
+
+/// The sky130 library with two extra `CLASS CORE` masters of the site `unithd`: `ttap`, whose
+/// pins are power and ground only, and `tsig`, which also has a signal pin.
+fn sclib_with_core_taps(reg: &sc_app::Registry, dir: &std::path::Path) -> String {
+    let hd = sc_testdata::sky130_hd();
+    let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "lef"))
+        .map(|p| p.display().to_string())
+        .collect();
+    cells.sort();
+    for (name, signal) in [("ttap", false), ("tsig", true)] {
+        let lef = dir.join(format!("{name}.lef"));
+        let a = if signal {
+            "  PIN A\n    DIRECTION INPUT ;\n    USE SIGNAL ;\n    PORT\n      LAYER met1 ;\n        RECT 0.1 1 0.2 1.1 ;\n    END\n  END A\n"
+        } else {
+            ""
+        };
+        std::fs::write(
+            &lef,
+            format!(
+                "VERSION 5.8 ;\nMACRO {name}\n  CLASS CORE ;\n  ORIGIN 0 0 ;\n  SIZE 0.46 BY 2.72 ;\n  \
+                 SYMMETRY X Y ;\n  SITE unithd ;\n  PIN VGND\n    DIRECTION INOUT ;\n    USE GROUND ;\n    \
+                 PORT\n      LAYER met1 ;\n        RECT 0 -0.24 0.46 0.24 ;\n    END\n  END VGND\n  \
+                 PIN VPWR\n    DIRECTION INOUT ;\n    USE POWER ;\n    PORT\n      LAYER met1 ;\n        \
+                 RECT 0 2.48 0.46 2.96 ;\n    END\n  END VPWR\n{a}END {name}\nEND LIBRARY\n"
+            ),
+        )
+        .unwrap();
+        cells.push(lef.display().to_string());
+    }
+    let out = dir.join("core_taps.sclib").display().to_string();
+    run(
+        reg,
+        "lib.build",
+        &mut new_ctx(),
+        json!({
+            "liberty": hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
+            "tech_lef": hd.join("sky130_fd_sc_hd__nom.tlef"),
+            "cell_lefs": cells,
+            "out": out,
+        }),
+    )
+    .unwrap();
+    out
+}
+
+#[test]
+fn a_core_class_tap_master_is_a_tap_to_place_check_and_one_with_a_signal_pin_is_refused() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let lib = sclib_with_core_taps(&reg, dir.path());
+    let mut ctx = new_ctx();
+    run(
+        &reg,
+        "lib.load",
+        &mut ctx,
+        json!({"corner": "tt", "sclib": [lib]}),
+    )
+    .unwrap();
+    let def = dir.path().join("t.def");
+    std::fs::write(
+        &def,
+        def_text(
+            ["row0", "row1"],
+            &["i0 sky130_fd_sc_hd__inv_1 + PLACED ( 11960 0 ) N"],
+            &[],
+        ),
+    )
+    .unwrap();
+    run(
+        &reg,
+        "io.read_placed_def",
+        &mut ctx,
+        json!({"def": def.display().to_string()}),
+    )
+    .unwrap();
+    let _ = ctx.env.events.take_sorted();
+    // A CORE master with a signal pin is no tap.
+    let e = run(
+        &reg,
+        "floorplan.tapcells",
+        &mut ctx,
+        json!({"tap_master": "tsig", "distance_um": 25.0}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "FLP0032");
+    assert!(
+        e.message.contains("`tsig`") && e.message.contains("signal pin"),
+        "{}",
+        e.message
+    );
+    // One with power and ground pins is, with the note, and `place.check` counts it.
+    let out = run(
+        &reg,
+        "floorplan.tapcells",
+        &mut ctx,
+        json!({"tap_master": "ttap", "distance_um": 25.0}),
+    )
+    .unwrap();
+    assert!(out["taps"].as_u64().unwrap() > 0);
+    let d = diags(&mut ctx);
+    let (_, msg) = d.iter().find(|(c, _)| c == "FLP0168").unwrap();
+    assert!(msg.contains("`ttap` is of class CORE"), "{msg}");
+    let out = run(&reg, "place.check", &mut ctx, json!({"require": "legal"})).unwrap();
+    assert_eq!(out["tap_far"].as_u64(), Some(0));
+    let d = diags(&mut ctx);
+    assert!(d.iter().all(|(c, _)| c != "PLC0110"), "{d:?}");
+}

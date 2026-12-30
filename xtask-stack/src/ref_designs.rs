@@ -458,8 +458,7 @@ pub fn sky130_lefs() -> Result<(PathBuf, PathBuf)> {
         .map(PathBuf::from)
         .context("SC_ORFS is not set (run inside `nix develop .#synth`)")?;
     // Stays code: `build_sclib` is the sky130 library of the pinned designs.
-    let (platform, [tech, cells]) =
-        crate::place_eval::platform_files(crate::pulp::kit::Kit::SKY130);
+    let (platform, [tech, cells]) = crate::pulp::kit::Kit::SKY130.platform_files()?;
     let dir = orfs.join("flow/platforms").join(platform);
     let (tech, cells) = (dir.join(tech), dir.join(cells));
     for f in [&tech, &cells] {

@@ -17,7 +17,7 @@ pub(crate) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TapCellsParams {
-    /// The well tap master, a cell of class `CORE WELLTAP` on the row site.
+    /// The well tap master on the row site: of class `CORE WELLTAP`, or `CORE` with only power and ground pins.
     pub tap_master: String,
     /// The tap distance in microns: taps of a row are twice this apart (once on the bottom
     /// and top rows), rounded down to whole tap widths, and adjacent rows are offset.
@@ -72,7 +72,7 @@ impl Command<Ctx> for TapCellsCmd {
             "Adds fixed well tap cells along every row in a checkerboard, and end caps at both ends of every row when `endcap_master` is given.\n\n\
             The pitch of a row is the tap width times the whole number of tap widths in twice `distance_um` (once `distance_um` on the bottom and top rows). A row in orientation `N` starts at half its pitch from the left end, the bottom and top rows and the other rows at their whole pitch, so the taps of adjacent rows alternate. A position is snapped up to the site grid; when a placed instance (only a fixed one with `cover = \"fixed\"`, for taps put in after the macros are placed, the movable cells under them then legalised away), a placement blockage or an end cap covers it, the first free site within one pitch is taken, and a position without one is counted in the note `FLP0034`. Where a fixed macro or a hard placement blockage cuts a row, taps are added so that every free site has a tap in reach (the note `FLP0154` counts sites that stay unserved). The cells take the orientation of their row and are named `TAP_<row>_<k>`, `ENDCAP_<row>_L` and `ENDCAP_<row>_R`.\n\n\
             The distance used is stored in the design (the extension `tap`), so `place.check` judges the taps by it.\n\n\
-            A master that is not a well tap cell, not of the row site or not allowed in the orientation of a row, or a distance below the tap width, is `FLP0032`; a name that is taken is `FLP0033`.",
+            A tap master of class `CORE` with only power and ground pins is used as a tap cell with the note `FLP0168`. A master of another class that is not `CORE WELLTAP`, a `CORE` master with a signal pin, a master not of the row site or not allowed in the orientation of a row, or a distance below the tap width, is `FLP0032`; a name that is taken is `FLP0033`.",
         )
         .with_examples(const { &[Example::script(
             "Insert sky130 tap cells every 14 um",
@@ -89,7 +89,7 @@ floorplan.tapcells -tap_master sky130_fd_sc_hd__tapvpwrvgnd_1 -distance_um 14.0 
 ",
         )]})
         .with_see_also(&["floorplan.init", "floorplan.pdn"])
-        .with_diagnostics(&["FLP0009", "FLP0010", "FLP0032", "FLP0033", "FLP0034", "FLP0036", "FLP0154"])
+        .with_diagnostics(&["FLP0009", "FLP0010", "FLP0032", "FLP0033", "FLP0034", "FLP0036", "FLP0154", "FLP0168"])
         .with_undoable(true)
         .with_plain_strings(&["tap_master", "endcap_master"])
         .with_facts(
@@ -123,7 +123,7 @@ floorplan.tapcells -tap_master sky130_fd_sc_hd__tapvpwrvgnd_1 -distance_um 14.0 
                 t.place(id, i.at, i.orient, PlaceStatus::Fixed)?;
             }
             if plan.taps > 0
-                && let Some(rec) = sc_floorplan::TapRecord::new(plan.distance)
+                && let Some(rec) = sc_floorplan::TapRecord::new(plan.distance, &plan.tap_master)
             {
                 t.set_extension(std::sync::Arc::new(rec))?;
             }

@@ -654,6 +654,158 @@ cell_lefs = [
   "asap7sc7p5t_28_SL_1x_220121a.lef",
 ]
 
+# The ICsprout55 55 nm kit in the three Vt classes of one 9-track site (`cargo xtask bench corpus
+# synth --kit ics55`): the TT 1.20 V 25 C NLDM Liberty files and the cell LEF files of HVT, SVT
+# and LVT, with the technology LEF `N551P6M_ecos.lef`, all from openecos-projects/icsprout55-pdk
+# at commit c8af27462417697b366abfd0d438295e0a8517e6 (Apache-2.0; `nix/icsprout55.nix`,
+# `SC_ICS55`). The three cell libraries have the same 719 cells (four BENC cells of each are left
+# out of the library by the build, LB0174), so a Vt class is told by the cell name suffix
+# (`_9TSVT`), and `vt_classes` labels each Liberty file. The kit lists the standard cell files
+# only; the I/O cell files that `nix/icsprout55.nix` also fetches (`io/`) are not listed. The facts below that name a flow setting come from the configuration of the PDK owners'
+# LibreLane flow, `community/pr-58/tech/librelane/` of openecos-projects/icsprout55-pdk at commit
+# e4d0cd1b0e5a6687aa71e79e8b6762c3fc3931c5 (`ICsprout55_SC9T_common.tcl`, shared by the three
+# libraries, and `ICsprout55_9TSVT_basic/{synth_exclude,pnr_exclude}.cells`), or from the
+# configuration of the `ics55-v2` PDK of openecos-projects/ecc at commit
+# 038888bb4acc71fe6b0f125daaabc27919fa4466 (`chipcompiler/tools/ecc/configs/pdk/ics55-v2/`).
+# Synthesis maps to the SVT cells only (the pattern of `kit.asap7_mvt`): the timing repair steps
+# keep every class and may swap cells between them.
+[kit.ics55]
+id = "ics55"
+technology = "ics55"
+liberty_env = "SC_ICS55"
+lef_env = "SC_ICS55"
+# The name of the compiled library (`out/designs/<sclib>.sclib`).
+sclib = "icsprout55_9t_tt_1p2v_25c"
+# The PDK has no platform in the reference flow scripts (ORFS) and the reference flow has no
+# clock tree rule for it.
+no_orfs_flow = "no platform of this kit in the reference flow scripts"
+# Our corpus flow runs this kit to the stage `synth` only: after the placement, the step `fill`
+# fails, because the LEF of `FILL2_9TSVT` and `FILL1_9TSVT` has `CLASS CORE` and `finish.fillers`
+# takes only class `CORE SPACER` (`PLC1001`). The kit also has no clock tree cells and no routing
+# grid, so the flow would stop after the placement as it does on ASAP7.
+synth_only = "the filler cells of the kit have the LEF class CORE, which finish.fillers refuses (PLC1001), so the flow fails at the step fill"
+# The site of the cell LEF (`SITE SC9T_site`, 0.2 by 1.8 um): `PLACE_SITE` of
+# `ICsprout55_SC9T_common.tcl` and `die_builder.site_name` of `floorplan_ecc.json`.
+site_um = [0.2, 1.8]
+# The track grid: two sources of the PDK differ in the offset. The technology LEF has `OFFSET 0.1
+# 0.1` on every routing layer with `PITCH 0.2` (`MET1` to `MET5`; `T4M2` 0.8, `RDL` 5), and
+# `tracks.info` of the library folder (`ICsprout55_9TSVT_basic/`) has offset 0.0 with the same
+# pitches. The LEF wins: on the 4984 vertical `MET1` signal pin strips of the SVT cell LEF the
+# centres lie at 0.1 um modulo the 0.2 pitch (1340 of them within 0.005 um of it, against 367
+# within 0.005 um of 0.0), and 19 of the 38 `MET2` signal pin shapes are centred there too (5
+# at 0.0); with the site 0.2 um wide this puts a vertical track at the centre of each site, and in
+# a row of 1.8 um (nine pitches) the horizontal tracks at 0.1 um from both rails. The pins are
+# drawn for the LEF grid, so `floorplan.init` takes the tracks from the LEF without rules.
+track_source = "lef"
+# No wire rows: the owners publish no RC per um for this kit, so the timer takes the mean of the
+# resistance and capacitance of the routing layers in the technology LEF.
+wire_layers = true
+# The target density of the global placements: 0.6, the value `kit.sky130` uses, which is also the
+# default of the knob (the rule of `PLC0418`). No source of the PDK owners gives one for this
+# kit: `target_density` 0.4 of `chipcompiler/tools/ecc_dreamplace/configs/defaults/dreamplace_ecc.json`
+# of openecos-projects/ecc is below the utilisation 0.5 of the trial placement (`PLC0311`).
+# It is no measurement on this kit.
+place_density = 0.6
+# The Liberty files, one label per file in `vt_classes`, and the cell LEF files.
+vt_classes = ["HVT", "SVT", "LVT"]
+synth_vt_classes = ["SVT"]
+vt_cell_pattern = "*_9T{}"
+liberty = [
+  "HVT/ICsprout55_9THVT_tt_v1p2_25c_basic_nldm.lib",
+  "SVT/ICsprout55_9TSVT_tt_v1p2_25c_basic_nldm.lib",
+  "LVT/ICsprout55_9TLVT_tt_v1p2_25c_basic_nldm.lib",
+]
+tech_lef = "tech/N551P6M_ecos.lef"
+cell_lefs = [
+  "HVT/ICsprout55_9THVT_basic.lef",
+  "SVT/ICsprout55_9TSVT_basic.lef",
+  "LVT/ICsprout55_9TLVT_basic.lef",
+]
+# The cells that no step may use, as patterns for the three classes: `XNOR4X2` (no access point
+# for pin D of the detailed router, `pnr_exclude.cells`) and the density filler cells `FILLDENS*`
+# (physical only, not in the Liberty file; `pnr_exclude.cells`). The Liberty file marks the gate
+# array, filler, tie, tap and bus holder cells `dont_use` itself (`ICsprout55_SC9T_common.tcl`).
+# The patterns are those names without the class suffix.
+dont_use = ["XNOR4X2_*", "FILLDENS*"]
+# The cells left out of logic synthesis only (`synth_exclude.cells`: "not for logic synthesis,
+# the place and route steps may still use them"), so the timing repair steps may use them: the
+# delay cells (`DEL2X*`, `DEL4X*`: unbalanced edges, slow slew), the clock buffers and inverters
+# (`CLKBUF*`, `CLKINV*`: kept for the clock tree) and the scan flip-flops (`SDFF*`: placed by scan
+# insertion). The repair steps choose buffers from `buffers` below, which has no clock buffer.
+synth_only_dont_use = ["DEL2X*", "DEL4X*", "CLKBUF*", "CLKINV*", "SDFF*"]
+# The buffers the stage `buffer` and the repair steps may insert: the `BUFX*` cells of the three
+# Liberty files (`SYNTH_BUFFER_CELL` of `ICsprout55_SC9T_common.tcl` is `BUFX4`, the one buffer
+# of that flow's synthesis; its place and route steps take the library's own choice).
+buffers = [
+  "BUFX0P5_9TSVT",
+  "BUFX1_9TSVT",
+  "BUFX2_9TSVT",
+  "BUFX3_9TSVT",
+  "BUFX4_9TSVT",
+  "BUFX5_9TSVT",
+  "BUFX6_9TSVT",
+  "BUFX8_9TSVT",
+  "BUFX10_9TSVT",
+  "BUFX12_9TSVT",
+  "BUFX16_9TSVT",
+  "BUFX24_9TSVT",
+  "BUFX0P5_9THVT",
+  "BUFX1_9THVT",
+  "BUFX2_9THVT",
+  "BUFX3_9THVT",
+  "BUFX4_9THVT",
+  "BUFX5_9THVT",
+  "BUFX6_9THVT",
+  "BUFX8_9THVT",
+  "BUFX10_9THVT",
+  "BUFX12_9THVT",
+  "BUFX16_9THVT",
+  "BUFX24_9THVT",
+  "BUFX0P5_9TLVT",
+  "BUFX1_9TLVT",
+  "BUFX2_9TLVT",
+  "BUFX3_9TLVT",
+  "BUFX4_9TLVT",
+  "BUFX5_9TLVT",
+  "BUFX6_9TLVT",
+  "BUFX8_9TLVT",
+  "BUFX10_9TLVT",
+  "BUFX12_9TLVT",
+  "BUFX16_9TLVT",
+  "BUFX24_9TLVT",
+]
+# The driving cell and the load of the constraint files: `SYNTH_DRIVING_CELL` `INVX8_9TSVT/Y` and
+# `OUTPUT_CAP_LOAD` 33.5 of `ICsprout55_SC9T_common.tcl`. The unit is fF: LibreLane declares the
+# variable with `units="fF"` (librelane/librelane, `librelane/config/flow.py`, commit
+# cacba4a2c0b0c5a4319753752f88ea6276c0a79f) and `librelane/scripts/base.sdc` divides it by 1000
+# for `set_load`. The corpus files name an ASAP7 cell, which this library does not have.
+reference = { driving_cell = "INVX8_9TSVT", driving_pin = "Y", load_ff = 33.5 }
+# The tie cells: `SYNTH_TIEHI_CELL` `TIEHIX1` and `SYNTH_TIELO_CELL` `TIELOX1` of
+# `ICsprout55_SC9T_common.tcl`, class SVT. The Liberty file flags both `dont_use`, so the stage
+# `ties` takes them by name (`tie.cell`).
+tie_cells = { TIEHIX1_9TSVT = "high", TIELOX1_9TSVT = "low" }
+# The row site and the pin layers: `io_placer.io_layer_list` of `floorplan_ecc.json` is
+# `MET3`, `MET4`; MET3 runs horizontal and MET4 vertical in the technology LEF.
+site = "SC9T_site"
+io_layers_horizontal = ["MET3"]
+io_layers_vertical = ["MET4"]
+# The tap cell: `WELLTAP_CELL` `TAPX1` of the class and `FP_TAPCELL_DIST` 15 um of
+# `ICsprout55_SC9T_common.tcl`. The end cap is the tap cell, as `phy_placer.side_endcap` of
+# `floorplan_ecc.json` (`TAPX1_9TSVT` left and right); the LibreLane configuration sets none
+# (`ENDCAP_CELL` is intentionally unset: the libraries have no end cap cells).
+tap_master = "TAPX1_9TSVT"
+tap_distance_um = 15.0
+tap_endcap_master = "TAPX1_9TSVT"
+# The cell LEF has `CLASS CORE` for `TAPX1_9TSVT`, not `CORE WELLTAP`; `floorplan.tapcells`
+# takes a named master of that class with the note `FLP0168`.
+# The fill cells of `FILL_CELLS` of `ICsprout55_SC9T_common.tcl`: `FILL2` and `FILL1`. The
+# `FILLDENS*` cells of that list have their own LEF in `IP/STD_cell/<lib>/filldens`, which
+# `nix/icsprout55.nix` does not fetch, so they are not named here. No decap cells: the file keeps
+# `DECAP_CELLS` empty, because the `FILLCAP*` cells have internal nodes on MET1 that short with
+# the routing when they are placed after routing (its comment on LVS); the owners place them by
+# a routing aware step of their own (`ICS55_DECAP_CELLS`), which `finish.fillers` is not.
+fill_masters = ["FILL2_9TSVT", "FILL1_9TSVT"]
+
 [sec]
 timeout_s = 600
 per_output_s = 120
@@ -716,7 +868,7 @@ reset = ["src_rst_ni=0", "dst_rst_ni=0"]
 
 # The designs of `cargo xtask bench synth-compare` (issue 1205): variants of the corpus
 # (`bench/corpus/rtl-bench.toml`), read with the file list, the Slang options of the package and those
-# of the variant (`pulp`). `top` and `target_ps` are those of the variant (`sky130_period_ps` of
+# of the variant (`pulp`). `top` and `target_ps` are those of the variant (`period_ps.sky130` of
 # `bench/corpus/rtl-bench-periods.toml`); a test checks both. A design with memory macros lists the
 # modules the script keeps as black boxes (`blackbox`, the `macros` of the variant).
 [design."ibex.minimal"]

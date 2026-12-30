@@ -11,6 +11,7 @@ use anyhow::{Context, Result, bail};
 
 use super::budget::{Budgets, PLACEMENT};
 use super::host::read;
+use super::kit::Kit;
 use super::rtl_bench::Manifest;
 use super::set::MANIFEST;
 
@@ -52,7 +53,7 @@ fn checked(list: &str, manifest: &Manifest, budgets: &Budgets) -> Result<Vec<(St
             if !budgets.before(&st.name, PLACEMENT)? && !v.pnr {
                 bail!("{NIGHTLY}: {id} does not run place and route in {MANIFEST}");
             }
-            if v.sky130_period_ps.is_none() {
+            if v.period_of(Kit::SKY130).is_none() {
                 bail!(
                     "{NIGHTLY}: {id} has no sky130 period in {MANIFEST}, so it cannot run to `{}`",
                     st.name
@@ -193,7 +194,8 @@ mod tests {
             .iter_mut()
             .find(|v| v.id == "ibex.full")
             .unwrap()
-            .sky130_period_ps = None;
+            .period_ps
+            .clear();
         for stage in ["elaborate", "synth"] {
             let e = checked(&format!("{stage} = [\"ibex.full\"]"), &m, &budgets()).unwrap_err();
             assert_eq!(

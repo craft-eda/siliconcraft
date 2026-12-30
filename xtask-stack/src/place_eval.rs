@@ -331,6 +331,30 @@ pub(crate) fn flow_wire(config_text: &str, kit: Kit) -> Result<WireRc> {
     })
 }
 
+/// The wire estimate of the corpus flow on `kit`, or none for a kit that says `wire_layers =
+/// true`: the timer then takes the mean over the routing layers of the library
+/// (`wire.signal_layer_range` unset). A kit with `wire_layers` and a wire row, or with neither,
+/// is an error; otherwise the kit is held to [`flow_wire`].
+pub(crate) fn flow_wire_or_layers(config_text: &str, kit: Kit) -> Result<Option<WireRc>> {
+    let d = crate::pulp::kit::data(config_text, kit)?;
+    let rows = d.wire_signal.is_some()
+        || d.wire_clock.is_some()
+        || d.flow_wire_signal.is_some()
+        || d.flow_wire_clock.is_some();
+    match (d.wire_layers, rows) {
+        (true, false) => Ok(None),
+        (true, true) => bail!(
+            "{}: has `wire_layers = true` and wire rows; a kit takes the RC of the library layers or the rows, not both",
+            d.what()
+        ),
+        (false, false) => bail!(
+            "{}: has no wire rows (`wire_signal`, `wire_clock`) and no `wire_layers = true`; say which RC the timer takes",
+            d.what()
+        ),
+        (false, true) => flow_wire(config_text, kit).map(Some),
+    }
+}
+
 /// The knob of the detour factor of signal nets by sink count.
 pub(crate) const DETOUR_KNOB: &str = "wire.signal_detour_by_sinks";
 
@@ -341,15 +365,18 @@ pub(crate) const STEINER_LENGTH: &str = "1:1";
 
 /// The knobs of the timing steps: the placement wire estimate with the unit RC of the kit and
 /// the delay calculation from the Liberty tables.
-fn timer_knobs(w: &WireRc) -> serde_json::Value {
+fn timer_knobs(w: Option<&WireRc>) -> serde_json::Value {
     let mut m = serde_json::Map::new();
     m.insert("timing.delay_calc".into(), "correlate".into());
     m.insert("timing.wire".into(), "steiner".into());
-    for (k, v) in w.knobs() {
-        m.insert(k.into(), v.into());
-    }
-    if !w.signal_c_by_table {
-        m.insert(DETOUR_KNOB.into(), vec![STEINER_LENGTH].into());
+    // A kit without wire rows leaves the unit RC to the timer (the mean over the routing layers).
+    if let Some(w) = w {
+        for (k, v) in w.knobs() {
+            m.insert(k.into(), v.into());
+        }
+        if !w.signal_c_by_table {
+            m.insert(DETOUR_KNOB.into(), vec![STEINER_LENGTH].into());
+        }
     }
     serde_json::Value::Object(m)
 }
@@ -357,6 +384,11 @@ fn timer_knobs(w: &WireRc) -> serde_json::Value {
 /// The `knobs = ...` line of a timed step: [`timer_knobs`] as TOML, ended by a newline. The
 /// pnr flow of the corpus puts it on its repair and design-rule steps.
 pub(crate) fn step_knobs(w: &WireRc) -> Result<String> {
+    step_knobs_of(Some(w))
+}
+
+/// [`step_knobs`] for a kit that may have no wire rows ([`flow_wire_or_layers`]).
+pub(crate) fn step_knobs_of(w: Option<&WireRc>) -> Result<String> {
     Ok(format!(
         "knobs = {}\n",
         toml::Value::try_from(timer_knobs(w)).context("timing knobs")?
@@ -1921,15 +1953,6 @@ struct OpenroadFiles {
     set_rc: PathBuf,
 }
 
-/// The platform folder and its `TECH_LEF` and `SC_LEF`, relative to it.
-pub(crate) fn platform_files(kit: Kit) -> (&'static str, [&'static str; 2]) {
-    let f = kit.facts();
-    (
-        &f.platform,
-        [&f.platform_tech_lef, &f.platform_cell_lef].map(String::as_str),
-    )
-}
-
 /// What the `OpenROAD` check needs: with a routing grid, the platform folder and its routing
 /// layers too.
 struct OpenroadEnv {
@@ -2131,7 +2154,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         let orfs = std::env::var_os("SC_ORFS")
             .map(PathBuf::from)
             .context("SC_ORFS is not set (run inside `nix develop .#ref`)")?;
-        let (platform, lefs) = platform_files(o.kit);
+        let (platform, lefs) = o.kit.platform_files()?;
         let dir = orfs.join("flow/platforms").join(platform);
         let set_rc = dir.join("setRC.tcl");
         let text = std::fs::read_to_string(&set_rc)
@@ -3465,5 +3488,17 @@ dont_use = []
         );
         r.rows[0].congestion.as_mut().unwrap().agrees = true;
         assert_eq!(disagreements(&r), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_kit_without_wire_rows_leaves_the_unit_rc_to_the_timer() {
+        let k = timer_knobs(None);
+        let m = k.as_object().unwrap();
+        assert_eq!(m["timing.wire"], "steiner");
+        assert!(
+            m.keys()
+                .all(|n| !n.starts_with("wire.") && n != DETOUR_KNOB)
+        );
+        assert!(step_knobs_of(None).unwrap().starts_with("knobs = {"));
     }
 }

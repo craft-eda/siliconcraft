@@ -32,22 +32,21 @@ const EARLGREY_SDC: &str = "create_clock -name main -period 10 [get_ports clk_i]
 const PERIODS: &str = "\
 [[period]]
 variant = \"serial_link.default\"
-sky130_period_ps = 8000
+period_ps = { sky130 = 8000 }
 source = \"fixture\"
 cells = 10000
 pnr = true
 
 [[period]]
 variant = \"ibex.minimal\"
-sky130_period_ps = 13000
+period_ps = { sky130 = 13000 }
 source = \"fixture\"
 cells = 20000
 pnr = true
 
 [[period]]
 variant = \"opentitan.earlgrey\"
-sky130_period_ps = 10000
-asap7_period_ps = 10000
+period_ps = { sky130 = 10000, asap7 = 10000 }
 source = \"fixture\"
 cells = 1160000
 pnr = true
@@ -154,19 +153,20 @@ pub(crate) fn write(root: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pulp::kit::Kit;
 
     #[test]
     fn the_fixture_is_a_manifest_the_flow_reads() {
         let t = tempfile::tempdir().unwrap();
         let pkg = write(t.path());
         let v = super::super::rtl_bench::variant_of(t.path(), "serial_link.default").unwrap();
-        assert_eq!(v.asap7_period_ps, Some(500));
-        assert_eq!(v.sky130_period_ps, Some(8000));
+        assert_eq!(v.period_of(Kit::ASAP7), Some(500));
+        assert_eq!(v.period_of(Kit::SKY130), Some(8000));
         assert!(v.kit_sdc(&pkg).is_some());
         let e = super::super::rtl_bench::variant_of(t.path(), "opentitan.earlgrey").unwrap();
         assert!(!e.sdc.is_empty() && e.kit_sdc(&pkg).is_none());
         assert_eq!(e.cells, 1_160_000);
         let c = super::super::rtl_bench::variant_of(t.path(), "caliptra.core").unwrap();
-        assert!(c.sdc.is_empty() && c.sky130_period_ps.is_none());
+        assert!(c.sdc.is_empty() && c.period_of(Kit::SKY130).is_none());
     }
 }

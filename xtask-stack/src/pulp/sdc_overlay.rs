@@ -146,7 +146,7 @@ pub(crate) fn has(id: &str, kit: Kit) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pulp::timing::{Reference, SdcUnits, kit_sdc};
+    use crate::pulp::timing::{LoadRule, Reference, SdcUnits, kit_sdc};
 
     /// The shape of the package file of `serial_link.default`.
     const PKG: &str = "set clk_name clk\nset clk_period 500\n\
@@ -191,8 +191,10 @@ mod tests {
         let reference = Reference {
             driving_cell: "sky130_fd_sc_hd__inv_1".into(),
             driving_pin: "Y".into(),
-            input_pin: "A".into(),
-            fanout: 4,
+            load_rule: LoadRule::FanoutOf {
+                input_pin: "A".into(),
+                fanout: 4,
+            },
             load: 0.0071,
         };
         let cases = [

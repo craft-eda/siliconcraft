@@ -1815,13 +1815,44 @@ fn with_fixed_covers_a_tap_lands_on_a_movable_cell() {
 }
 
 #[test]
+fn a_named_core_class_tap_master_is_taken_with_a_note() {
+    let db = design(0);
+    let snap = db.snapshot();
+    let plan = tapcells(
+        &snap,
+        &TapParams {
+            tap_master: "c".into(),
+            distance_um: 1.0,
+            endcap_master: None,
+            cover: TapCover::Placed,
+        },
+    )
+    .unwrap();
+    assert!(plan.taps > 0);
+    let n: Vec<_> = plan
+        .notes
+        .iter()
+        .filter(|n| n.code().as_str() == "FLP0168")
+        .collect();
+    assert_eq!(n.len(), 1);
+    assert!(
+        n[0].message.contains("`c` is of class CORE") && n[0].message.contains("CORE WELLTAP"),
+        "{}",
+        n[0].message
+    );
+    // A well tap master gives no such note.
+    let plan = taps(&db, &tap_params(1.0, false));
+    assert!(plan.notes.iter().all(|n| n.code().as_str() != "FLP0168"));
+}
+
+#[test]
 fn tap_parameters_and_names_are_checked() {
     let db = design(0);
     let snap = db.snapshot();
     let e = tapcells(
         &snap,
         &TapParams {
-            tap_master: "c".into(),
+            tap_master: "blk".into(),
             ..tap_params(1.0, false)
         },
     )

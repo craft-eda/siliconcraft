@@ -574,9 +574,10 @@ mod tests {
             buffers: vec![],
             site: String::new(),
             io_layers: crate::pulp::kit::IoLayers::default(),
-            wire: crate::place_eval::WireRc::default(),
+            wire: Some(crate::place_eval::WireRc::default()),
             tap: None,
             reference: None,
+            tie_cells: std::collections::BTreeMap::new(),
             place_density: 0.6,
         };
         let text = kept_sdc_text(tmp.path(), &pkg, &v, Kit::SKY130, &kit, None, true).unwrap();
@@ -672,7 +673,7 @@ mod tests {
     fn a_variant_without_a_period_is_a_setup_error_row_not_a_run_without_period() {
         let o = super::super::front_run::tests::options(crate::pulp::pnr::FrontMode::Off);
         let mut v = super::super::front_run::tests::variant("a.x", 13000, None);
-        v.sky130_period_ps = None;
+        v.period_ps.clear();
         v.period_source = None;
         let e = v.period_ps(o.kit, None).unwrap_err();
         let row = setup_error_row(&v, &e);
@@ -682,7 +683,7 @@ mod tests {
             row.first_error
                 .as_deref()
                 .unwrap_or("")
-                .contains("a.x has no sky130_period_ps"),
+                .contains("a.x has no period_ps for kit sky130"),
             "{:?}",
             row.first_error
         );
@@ -714,7 +715,7 @@ mod tests {
         ] {
             let j = job(kit, Some(CTS_STAGE));
             assert_eq!(
-                j.results_dir().join(CTS_ODB),
+                j.results_dir().unwrap().join(CTS_ODB),
                 PathBuf::from(format!("/o/results/{platform}/ibex_top/base/4_1_cts.odb"))
             );
         }

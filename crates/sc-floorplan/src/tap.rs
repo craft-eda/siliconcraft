@@ -25,7 +25,7 @@ use crate::pdn::geom::overlap;
 /// The parameters of [`tapcells`]. None has a default.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TapParams {
-    /// The well tap master, of class `CORE WELLTAP`.
+    /// The well tap master, of class `CORE WELLTAP` (or `CORE`, with a note).
     pub tap_master: String,
     /// The tap distance in microns: taps of one row are about twice this apart, and adjacent
     /// rows are offset by about this much.
@@ -62,6 +62,8 @@ pub struct TapInst {
 /// What [`tapcells`] adds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TapPlan {
+    /// The name of the tap master, as the plan was made with.
+    pub tap_master: String,
     /// The tap distance in DBU, as the plan was made with.
     pub distance: Dbu,
     /// The cells to add and fix, end caps first, row by row.
@@ -80,6 +82,14 @@ pub struct TapPlan {
 thread_local! {
     /// The pairs of a cover and a row that [`tapcells`] compares, in the test build.
     pub(crate) static COVER_ROW_PAIRS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether a pin use is a supply (power or ground) use.
+fn is_supply(u: sc_db::library::PinUse) -> bool {
+    matches!(
+        u,
+        sc_db::library::PinUse::Power | sc_db::library::PinUse::Ground
+    )
 }
 
 fn bad(msg: String) -> Diagnostic {
@@ -313,11 +323,28 @@ fn plan_rows(
     p: &TapParams,
 ) -> Result<TapPlan, Diagnostic> {
     let (tap, tm) = master(libs, &p.tap_master, "tap master")?;
-    if tm.class != MasterClass::CoreWelltap {
-        return Err(bad(format!(
-            "the tap master `{}` is not a well tap cell (class CORE WELLTAP)",
-            tm.name
-        )));
+    let mut notes = Vec::new();
+    match tm.class {
+        MasterClass::CoreWelltap => {}
+        MasterClass::Core if tm.pins.iter().any(|p| !is_supply(p.use_)) => {
+            return Err(bad(format!(
+                "the tap master `{}` is of class CORE and has a signal pin; a CORE master is a tap only when its pins are power, ground or well pins",
+                tm.name
+            )));
+        }
+        MasterClass::Core => notes.push(Diagnostic::new(
+            codes::TAP_CORE_CLASS,
+            format!(
+                "the tap master `{}` is of class CORE, not CORE WELLTAP; it is named, so it is used as a tap cell",
+                tm.name
+            ),
+        )),
+        _ => {
+            return Err(bad(format!(
+                "the tap master `{}` is not a well tap cell (class CORE WELLTAP, or CORE when named)",
+                tm.name
+            )));
+        }
     }
     let endcap = match &p.endcap_master {
         Some(n) => Some(master(libs, n, "end cap master")?),
@@ -369,12 +396,13 @@ fn plan_rows(
     }
 
     let mut plan = TapPlan {
+        tap_master: tm.name.clone(),
         distance: dist,
         insts: Vec::new(),
         taps: 0,
         endcaps: 0,
         endcaps_skipped: 0,
-        notes: Vec::new(),
+        notes,
     };
     // Each cover goes to the rows it meets: the rows are sorted by their lower edge, so the
     // rows whose lower edge lies within one row height below the cover's top are found by a

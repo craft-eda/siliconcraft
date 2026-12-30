@@ -30,7 +30,7 @@ use anyhow::{Context, Result, bail};
 use serde_json::json;
 
 use crate::corpus::step_text;
-use crate::place_eval::{platform_files, route_grid, sha256_hex};
+use crate::place_eval::{route_grid, sha256_hex};
 use crate::pulp::kit::Kit;
 
 /// The command line of `bench route-detailed`.
@@ -448,7 +448,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
         let orfs = std::env::var_os("SC_ORFS")
             .map(PathBuf::from)
             .context("SC_ORFS is not set (run inside `nix develop .#ref`)")?;
-        let (platform, lefs) = platform_files(o.kit);
+        let (platform, lefs) = o.kit.platform_files()?;
         let pdir = orfs.join("flow/platforms").join(platform);
         let lefs: Vec<PathBuf> = lefs.iter().map(|l| pdir.join(l)).collect();
         // `fastroute.tcl` of a platform that reads it: the value of its `config.mk`.

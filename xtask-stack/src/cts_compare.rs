@@ -854,7 +854,7 @@ pub fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         let orfs = std::env::var_os("SC_ORFS")
             .map(PathBuf::from)
             .context("SC_ORFS is not set (run inside `nix develop .#ref`)")?;
-        let (platform, lefs) = crate::place_eval::platform_files(o.kit);
+        let (platform, lefs) = o.kit.platform_files()?;
         let dir = orfs.join("flow/platforms").join(platform);
         let version = crate::ref_pnr::tool_version(&bin, "-version")?;
         (
@@ -874,8 +874,17 @@ pub fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     };
     let knobs = knobs_text(&cts, &o.set)?;
     let or_tree = match o.kit.facts().cts_reference {
-        CtsReference::SameCells => OrTree::SameCells(&cts.cells),
-        CtsReference::Inferred => OrTree::Inferred {
+        None => bail!(
+            "kit {} has no clock tree of the reference flow: {}",
+            o.kit.id(),
+            o.kit
+                .facts()
+                .no_orfs_flow
+                .as_deref()
+                .unwrap_or("none is named")
+        ),
+        Some(CtsReference::SameCells) => OrTree::SameCells(&cts.cells),
+        Some(CtsReference::Inferred) => OrTree::Inferred {
             dont_use: &kit.dont_use,
         },
     };

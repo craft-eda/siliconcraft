@@ -773,17 +773,23 @@ impl Overlay {
                 .collect();
             // A derived variant without a row of its own takes the periods of its base and says so.
             v.take_row(&PeriodEntry::none());
-            v.sky130_clock_ps.clone_from(&base.sky130_clock_ps);
+            v.clock_ps.clone_from(&base.clock_ps);
             v.sky130_clock_groups.clone_from(&base.sky130_clock_groups);
+            // The kits of the row source (`sky130`, `asap7`) go with the base; the others have
+            // a row of their own or no period.
+            v.period_ps
+                .retain(|k, _| SHARED_PERIOD_KITS.contains(&k.as_str()));
             if let Some(p) = periods.period.iter().find(|e| e.variant == d.id) {
-                v.sky130_period_ps = p.sky130_period_ps;
-                if p.asap7_period_ps.is_some() {
-                    v.asap7_period_ps = p.asap7_period_ps;
+                let asap7_row = p.period_ps.contains_key(Kit::ASAP7.id());
+                v.period_ps
+                    .retain(|k, _| k == Kit::ASAP7.id() && !asap7_row);
+                v.period_ps.extend(p.period_ps.clone());
+                if asap7_row {
                     v.asap7_period_clock = None;
                 }
                 v.period_source = Some(p.source.clone());
                 v.take_row(p);
-            } else if v.sky130_period_ps.is_some() || v.asap7_period_ps.is_some() {
+            } else if !v.period_ps.is_empty() {
                 v.period_source = Some(format!("the period of its base {}", d.base));
             }
             variants.push(v);
@@ -806,8 +812,9 @@ pub(crate) struct Periods {
 #[serde(deny_unknown_fields)]
 pub(crate) struct PeriodEntry {
     pub variant: String,
-    pub sky130_period_ps: Option<u64>,
-    pub asap7_period_ps: Option<u64>,
+    /// The clock period in ps by kit id.
+    #[serde(default)]
+    pub period_ps: BTreeMap<String, u64>,
     pub source: String,
     /// The cell count estimate of the variant.
     #[serde(default)]
@@ -815,7 +822,7 @@ pub(crate) struct PeriodEntry {
     /// The variant runs place and route.
     #[serde(default)]
     pub pnr: bool,
-    /// The smallest period the flow of `sky130_period_ps` meets (the search of
+    /// The smallest period the flow of the sky130 period meets (the search of
     /// `bench corpus pnr --min-search`), and where it comes from.
     #[serde(default)]
     pub sky130_min_ps: Option<u64>,
@@ -842,17 +849,16 @@ pub(crate) struct PeriodEntry {
     pub pnr_relaxed_ps: Option<u64>,
     #[serde(default)]
     pub pnr_relaxed_source: Option<String>,
-    /// The clock period of the flow on `--kit asap7-mvt` and its source: the package constraint
-    /// file is for the RVT kit, so the multi-Vt kit has a period of its own.
+    /// The source of the period of a kit that has one of its own, by kit id: every kit but
+    /// `sky130` and `asap7`, whose periods `source` covers (the package constraint file is for
+    /// the RVT kit, so `asap7-mvt` has a period and a source of its own).
     #[serde(default)]
-    pub asap7_mvt_period_ps: Option<u64>,
-    #[serde(default)]
-    pub asap7_mvt_period_source: Option<String>,
-    /// The period in ps of each clock of the variant on sky130, by clock name, for a variant
+    pub kit_period_source: BTreeMap<String, String>,
+    /// The period in ps of each clock of the variant by kit id and clock name, for a variant
     /// whose clocks are not scaled from the first one by published frequencies. The first clock
-    /// takes `sky130_period_ps`, so its entry is the same value.
+    /// takes the period of the kit, so its entry is the same value.
     #[serde(default)]
-    pub sky130_clock_ps: BTreeMap<String, u64>,
+    pub clock_ps: BTreeMap<String, BTreeMap<String, u64>>,
     /// The groups of clocks that are asynchronous to each other on sky130, each a list of clock
     /// names (the generated constraint file has one `set_clock_groups -asynchronous` with a
     /// `-group` for each).
@@ -865,8 +871,7 @@ impl PeriodEntry {
     fn none() -> PeriodEntry {
         PeriodEntry {
             variant: String::new(),
-            sky130_period_ps: None,
-            asap7_period_ps: None,
+            period_ps: BTreeMap::new(),
             source: String::new(),
             cells: None,
             pnr: false,
@@ -880,9 +885,8 @@ impl PeriodEntry {
             orfs_best_source: None,
             pnr_relaxed_ps: None,
             pnr_relaxed_source: None,
-            asap7_mvt_period_ps: None,
-            asap7_mvt_period_source: None,
-            sky130_clock_ps: BTreeMap::new(),
+            kit_period_source: BTreeMap::new(),
+            clock_ps: BTreeMap::new(),
             sky130_clock_groups: Vec::new(),
         }
     }
@@ -906,12 +910,23 @@ impl Periods {
             if !seen.insert(id.as_str()) {
                 bail!("rtl-bench-periods.toml: variant {id} is listed twice");
             }
-            if e.sky130_period_ps == Some(0) || e.asap7_period_ps == Some(0) {
-                bail!("rtl-bench-periods.toml: variant {id} has period 0");
-            }
-            if e.sky130_period_ps.is_none() && e.asap7_period_ps.is_none() {
+            if e.period_ps.is_empty() {
                 bail!("rtl-bench-periods.toml: variant {id} has no period");
             }
+            for (kit, ps) in &e.period_ps {
+                Kit::named(kit).with_context(|| format!("rtl-bench-periods.toml: {id}"))?;
+                if *ps == 0 {
+                    bail!("rtl-bench-periods.toml: variant {id} has period 0 on {kit}");
+                }
+            }
+            for kit in e.clock_ps.keys() {
+                if !e.period_ps.contains_key(kit) {
+                    bail!(
+                        "rtl-bench-periods.toml: variant {id}: clock_ps of {kit}, which has no period_ps"
+                    );
+                }
+            }
+            check_kit_sources(id, &e.period_ps, &e.kit_period_source)?;
             if e.source.trim().is_empty() {
                 bail!("rtl-bench-periods.toml: variant {id} has no source");
             }
@@ -921,11 +936,6 @@ impl Periods {
                 ("sky130_best_ps", e.sky130_best_ps, &e.best_source),
                 ("orfs_best_ps", e.orfs_best_ps, &e.orfs_best_source),
                 ("pnr_relaxed_ps", e.pnr_relaxed_ps, &e.pnr_relaxed_source),
-                (
-                    "asap7_mvt_period_ps",
-                    e.asap7_mvt_period_ps,
-                    &e.asap7_mvt_period_source,
-                ),
             ] {
                 match (ps, src) {
                     (Some(0), _) => bail!("rtl-bench-periods.toml: variant {id}: {field} is 0"),
@@ -1115,13 +1125,13 @@ pub(crate) struct Variant {
     pub macros: Vec<Macro>,
     pub clocks: Vec<Clock>,
     pub resets: Vec<String>,
-    /// The sky130 clock period in ps (`bench/corpus/rtl-bench-periods.toml`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sky130_period_ps: Option<u64>,
-    /// The ASAP7 clock period in ps: the `period_ps` of the first clock in the package, or the
-    /// row of `bench/corpus/rtl-bench-periods.toml`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub asap7_period_ps: Option<u64>,
+    /// The clock period in ps of the variant by kit id (`sky130`, `asap7`, `asap7-mvt`, ...):
+    /// the `period_ps` row of `bench/corpus/rtl-bench-periods.toml`; for `asap7` the
+    /// `period_ps` of the first clock in the package where it gives one. The map is keyed by kit
+    /// id and not by technology because `asap7-mvt` has its own period (the package constraint
+    /// file is for the RVT kit).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub period_ps: BTreeMap<String, u64>,
     /// Where the periods of the periods file come from; present exactly when the file gives one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub period_source: Option<String>,
@@ -1186,14 +1196,13 @@ pub(crate) struct Variant {
     pub pnr_relaxed_ps: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pnr_relaxed_source: Option<String>,
-    /// The period of the multi-Vt ASAP7 kit, in ps, and its source.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub asap7_mvt_period_ps: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub asap7_mvt_period_source: Option<String>,
-    /// The sky130 period in ps of each clock, by clock name (`sky130_clock_ps` of the row).
+    /// The source of the period of a kit that has one of its own, by kit id (every kit but
+    /// `sky130` and `asap7`, which `period_source` covers).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub sky130_clock_ps: BTreeMap<String, u64>,
+    pub kit_period_source: BTreeMap<String, String>,
+    /// The period in ps of each clock, by kit id and clock name (`clock_ps` of the row).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub clock_ps: BTreeMap<String, BTreeMap<String, u64>>,
     /// The groups of clocks that are asynchronous to each other on sky130.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sky130_clock_groups: Vec<Vec<String>>,
@@ -1210,6 +1219,35 @@ pub(crate) struct Variant {
     pub blocks: Vec<String>,
 }
 
+/// The kits whose period the `source` of a row of the periods file covers, and whose period a
+/// derived variant takes from its base. Every other kit has a source of its own
+/// (`kit_period_source`) and no inheritance: its period is for that variant alone.
+const SHARED_PERIOD_KITS: [&str; 2] = ["sky130", "asap7"];
+
+/// Checks that each kit outside [`SHARED_PERIOD_KITS`] has a period and a source together, and
+/// that no source names a kit without a period or a source that is empty.
+fn check_kit_sources(
+    id: &str,
+    periods: &BTreeMap<String, u64>,
+    sources: &BTreeMap<String, String>,
+) -> Result<()> {
+    for kit in periods.keys() {
+        if !SHARED_PERIOD_KITS.contains(&kit.as_str()) && !sources.contains_key(kit) {
+            bail!(
+                "rtl-bench-periods.toml: variant {id}: period_ps of {kit} and its kit_period_source go together"
+            );
+        }
+    }
+    for (kit, src) in sources {
+        if !periods.contains_key(kit) || src.trim().is_empty() {
+            bail!(
+                "rtl-bench-periods.toml: variant {id}: kit_period_source of {kit} has no period or no text"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Whether `n` is 0, for the fields that are left out of the manifest then.
 #[allow(
     clippy::trivially_copy_pass_by_ref,
@@ -1223,9 +1261,13 @@ impl Variant {
     /// Sets what the periods file gives a variant of the package to its row `p`, or to nothing
     /// without one. An ASAP7 period of the package (it names its clock) stays.
     fn set_periods(&mut self, p: Option<&PeriodEntry>) {
-        self.sky130_period_ps = p.and_then(|e| e.sky130_period_ps);
-        if self.asap7_period_clock.is_none() {
-            self.asap7_period_ps = p.and_then(|e| e.asap7_period_ps);
+        let package = match &self.asap7_period_clock {
+            Some(_) => self.period_ps.get(Kit::ASAP7.id()).copied(),
+            None => None,
+        };
+        self.period_ps = p.map(|e| e.period_ps.clone()).unwrap_or_default();
+        if let Some(ps) = package {
+            self.period_ps.insert(Kit::ASAP7.id().to_string(), ps);
         }
         self.period_source = p.map(|e| e.source.clone());
         match p {
@@ -1245,10 +1287,8 @@ impl Variant {
         self.orfs_min_source.clone_from(&e.orfs_min_source);
         self.pnr_relaxed_ps = e.pnr_relaxed_ps;
         self.pnr_relaxed_source.clone_from(&e.pnr_relaxed_source);
-        self.asap7_mvt_period_ps = e.asap7_mvt_period_ps;
-        self.asap7_mvt_period_source
-            .clone_from(&e.asap7_mvt_period_source);
-        self.sky130_clock_ps.clone_from(&e.sky130_clock_ps);
+        self.kit_period_source.clone_from(&e.kit_period_source);
+        self.clock_ps.clone_from(&e.clock_ps);
         self.sky130_clock_groups.clone_from(&e.sky130_clock_groups);
     }
 
@@ -1397,8 +1437,7 @@ impl Variant {
 
     /// The constraint file of a variant whose package lists none: one `create_clock` for each
     /// clock port (times in ns, the unit of an SDC file). The first clock has `period_ps`. A
-    /// further clock has the period its row gives (`sky130_clock_ps`, on sky130 when `sky130`
-    /// is set), else keeps the ratio of the frequencies the package states (the period of the
+    /// further clock has the period its row gives (`clock_ps` of the kit, when `kit` is set), else keeps the ratio of the frequencies the package states (the period of the
     /// first times its frequency over the frequency of the clock), rounded to a whole ps. On
     /// sky130 the groups of the row (`sky130_clock_groups`) become one
     /// `set_clock_groups -asynchronous`.
@@ -1406,7 +1445,9 @@ impl Variant {
     /// # Errors
     /// The variant has no clock, or a clock after the first has neither a period in its row nor
     /// a stated frequency.
-    pub(crate) fn period_sdc(&self, period_ps: u64, sky130: bool) -> Result<String> {
+    pub(crate) fn period_sdc(&self, period_ps: u64, kit: Option<Kit>) -> Result<String> {
+        let sky130 = kit == Some(Kit::SKY130);
+        let clocks_of = kit.and_then(|k| self.clock_ps.get(k.id()));
         let main = self
             .clocks
             .first()
@@ -1416,7 +1457,7 @@ impl Variant {
             self.id, period_ps, main.name
         );
         for (i, c) in self.clocks.iter().enumerate() {
-            let own = sky130.then(|| self.sky130_clock_ps.get(&c.name)).flatten();
+            let own = clocks_of.and_then(|m| m.get(&c.name));
             let ps = if i == 0 {
                 period_ps
             } else if let Some(ps) = own {
@@ -1497,12 +1538,14 @@ impl Variant {
 /// a clock is in one group at most.
 fn check_clock_rows(v: &Variant) -> Result<()> {
     let known = |n: &str| v.clocks.iter().any(|c| c.name == n);
-    for (n, ps) in &v.sky130_clock_ps {
-        if !known(n) {
-            bail!("variant {}: sky130_clock_ps names no clock `{n}`", v.id);
-        }
-        if *ps == 0 {
-            bail!("variant {}: the period of clock `{n}` is 0", v.id);
+    for (kit, clocks) in &v.clock_ps {
+        for (n, ps) in clocks {
+            if !known(n) {
+                bail!("variant {}: clock_ps of {kit} names no clock `{n}`", v.id);
+            }
+            if *ps == 0 {
+                bail!("variant {}: the period of clock `{n}` on {kit} is 0", v.id);
+            }
         }
     }
     let mut seen = BTreeSet::new();
@@ -1533,17 +1576,16 @@ impl Manifest {
                     v.design
                 );
             }
-            if v.sky130_period_ps.is_some() && v.period_source.is_none() {
-                bail!("variant {}: periods and period_source go together", v.id);
-            }
-            if v.asap7_period_ps.is_some()
-                && v.period_source.is_none()
-                && v.asap7_period_clock.is_none()
-            {
-                bail!("variant {}: periods and period_source go together", v.id);
-            }
-            if v.sky130_period_ps == Some(0) || v.asap7_period_ps == Some(0) {
-                bail!("variant {}: a period is 0", v.id);
+            for (kit, ps) in &v.period_ps {
+                Kit::named(kit).with_context(|| format!("variant {}", v.id))?;
+                if *ps == 0 {
+                    bail!("variant {}: a period is 0 on {kit}", v.id);
+                }
+                let own = v.kit_period_source.contains_key(kit);
+                let from_package = kit == Kit::ASAP7.id() && v.asap7_period_clock.is_some();
+                if v.period_source.is_none() && !own && !from_package {
+                    bail!("variant {}: periods and period_source go together", v.id);
+                }
             }
             check_clock_rows(v)?;
             if (!v.sdc_variables.is_empty() || !v.sdc_kit_variables.is_empty()) && v.sdc.is_empty()
@@ -1734,7 +1776,7 @@ fn variant_of_package(v: PackageVariant, periods: &Periods) -> Result<Variant> {
         Some((c, ps)) => Some((c.name.clone(), whole_ps(&v.id, &c.name, *ps)?)),
         None => None,
     };
-    if package_period.is_some() && p.is_some_and(|e| e.asap7_period_ps.is_some()) {
+    if package_period.is_some() && p.is_some_and(|e| e.period_ps.contains_key(Kit::ASAP7.id())) {
         bail!(
             "rtl-bench-periods.toml: {} has an ASAP7 period, which the package gives too",
             v.id
@@ -1785,7 +1827,11 @@ fn variant_of_package(v: PackageVariant, periods: &Periods) -> Result<Variant> {
         kits: v.kits,
         clocks,
         resets: v.resets,
-        asap7_period_ps: package_period.as_ref().map(|(_, ps)| *ps),
+        period_ps: package_period
+            .as_ref()
+            .map(|(_, ps)| (Kit::ASAP7.id().to_string(), *ps))
+            .into_iter()
+            .collect(),
         asap7_period_clock: package_period.map(|(c, _)| c),
         sdc: v.constraints,
         sdc_variables,
@@ -1957,11 +2003,21 @@ impl Variant {
         Ok(super::synth::BLOCK_STEPS[..self.blocks.len()].to_vec())
     }
 
+    /// The period of `kit` in `period_ps`, if the variant has one.
+    pub(crate) fn period_of(&self, kit: Kit) -> Option<u64> {
+        self.period_ps.get(kit.id()).copied()
+    }
+
     /// The clock period in ps the flow of `kit` runs at, and where it comes from. `over` is the
     /// period of `--period-ps` (a measurement, say so where it is used).
     ///
-    /// ASAP7: `over`, else `asap7_period_ps` (`None` when the package and the periods file have none); multi-Vt ASAP7: `over`, else `asap7_mvt_period_ps` of the periods file, an error without one. sky130: `over`,
-    /// else `sky130_period_ps`; a variant without one is an error, never a default.
+    /// Else the entry of `kit` in `period_ps`. A kit with no entry is an error naming the
+    /// variant and the kit, never another kit's period (the package constraint file is for the
+    /// RVT kit, so `asap7-mvt` never takes the `asap7` period), with one exception: ASAP7 is
+    /// `None`, because its constraint file carries the clock period and the package gives
+    /// a period only where a source publishes one. The source is that of the kit
+    /// (`kit_period_source`), else the row source (`period_source`), else for ASAP7 the clock
+    /// of the package.
     pub(crate) fn period_ps(&self, kit: Kit, over: Option<u64>) -> Result<Option<Period>> {
         if over == Some(0) {
             bail!("--period-ps 0: a clock period is above 0");
@@ -1973,58 +2029,45 @@ impl Variant {
                 in_sdc: true,
             }));
         }
-        // Stays code: the period columns are fields of `Variant` and of the manifest files, one
-        // set per kit, not a table keyed by the kit id.
-        match kit {
-            Kit::ASAP7_MVT => {
-                match self
-                    .asap7_mvt_period_ps
-                    .zip(self.asap7_mvt_period_source.clone())
-                {
-                    Some((ps, source)) => Ok(Some(Period {
-                        ps,
-                        source,
-                        in_sdc: true,
-                    })),
-                    None => bail!(
-                        "{} has no asap7_mvt_period_ps in bench/corpus/rtl-bench-periods.toml; the multi-Vt period is never taken from the RVT constraint file (measure with --period-ps)",
-                        self.id
-                    ),
-                }
+        let Some(&ps) = self.period_ps.get(kit.id()) else {
+            if kit == Kit::ASAP7 {
+                return Ok(None);
             }
-            Kit::ASAP7 => Ok(self.asap7_period_ps.map(|ps| Period {
-                ps,
-                source: match &self.asap7_period_clock {
-                    Some(c) => {
-                        format!("MANIFEST.toml of the package, period_ps.asap7 of clock {c}")
-                    }
-                    None => self.period_source.clone().unwrap_or_default(),
-                },
-                in_sdc: false,
-            })),
-            Kit::SKY130 => match (self.sky130_period_ps, &self.period_source) {
-                (Some(ps), Some(source)) => Ok(Some(Period {
-                    ps,
-                    source: source.clone(),
-                    in_sdc: true,
-                })),
-                _ => bail!(
-                    "{} has no sky130_period_ps in bench/corpus/rtl-bench-periods.toml; the sky130 period is never taken from the ASAP7 file (measure with --period-ps)",
-                    self.id
-                ),
-            },
-            other => bail!(
-                "{}: no period column is defined for kit {} (`Variant::period_ps`)",
+            bail!(
+                "{} has no period_ps for kit {} in bench/corpus/rtl-bench-periods.toml (a period is never taken from another kit; measure with --period-ps)",
                 self.id,
-                other.id()
-            ),
+                kit.id()
+            );
+        };
+        if kit == Kit::ASAP7 {
+            let source = match &self.asap7_period_clock {
+                Some(c) => format!("MANIFEST.toml of the package, period_ps.asap7 of clock {c}"),
+                None => self.period_source.clone().unwrap_or_default(),
+            };
+            return Ok(Some(Period {
+                ps,
+                source,
+                in_sdc: false,
+            }));
         }
+        let source = self
+            .kit_period_source
+            .get(kit.id())
+            .or(self.period_source.as_ref())
+            .with_context(|| {
+                format!("{}: the period of kit {} has no source", self.id, kit.id())
+            })?;
+        Ok(Some(Period {
+            ps,
+            source: source.clone(),
+            in_sdc: true,
+        }))
     }
 }
 
 impl Variant {
     /// The relaxed period of the placed fronts and the start of `--min-search`, with its source.
-    /// Never `sky130_period_ps`, which is the relaxed period of the synthesis benches.
+    /// Never the sky130 period, which is the relaxed period of the synthesis benches.
     ///
     /// # Errors
     /// The variant has no `pnr_relaxed_ps`, or another kit than sky130.
@@ -2236,7 +2279,7 @@ mod tests {
         let (ps, source) = (p.ps, p.source);
         assert_eq!(ps, 43000);
         assert!(source.contains("snitch_cluster.occamy"), "{source}");
-        let sdc = v.period_sdc(ps, false).unwrap();
+        let sdc = v.period_sdc(ps, None).unwrap();
         println!("{sdc}");
         assert!(sdc.contains("create_clock -name clk_i -period 43.000 [get_ports {clk_i}]"));
         assert!(
@@ -2268,7 +2311,7 @@ mod tests {
             clock("clk_i", Some(1000.0)),
             clock("clk_periph_i", Some(300.0)),
         ];
-        let text = v.period_sdc(43000, false).unwrap();
+        let text = v.period_sdc(43000, None).unwrap();
         assert!(
             text.contains("create_clock -name clk_i -period 43.000 [get_ports {clk_i_p}]\n"),
             "{text}"
@@ -2280,19 +2323,19 @@ mod tests {
             "{text}"
         );
         v.clocks[1].reference.clear();
-        let e = format!("{:#}", v.period_sdc(43000, false).unwrap_err());
+        let e = format!("{:#}", v.period_sdc(43000, None).unwrap_err());
         assert!(
             e.contains("a.v: clock clk_periph_i has no frequency in the package"),
             "{e}"
         );
         v.clocks.clear();
-        assert!(v.period_sdc(1, false).is_err());
+        assert!(v.period_sdc(1, None).is_err());
     }
 
     fn variant(id: &str) -> Variant {
         let (design, _) = id.split_once('.').unwrap();
         Variant {
-            sky130_clock_ps: BTreeMap::new(),
+            clock_ps: BTreeMap::new(),
             sky130_clock_groups: Vec::new(),
             id: id.into(),
             design: design.into(),
@@ -2324,8 +2367,7 @@ mod tests {
                 period_ps: BTreeMap::new(),
             }],
             resets: vec!["rst_ni".into()],
-            sky130_period_ps: None,
-            asap7_period_ps: None,
+            period_ps: BTreeMap::new(),
             period_source: None,
             asap7_period_clock: None,
             sdc: Vec::new(),
@@ -2345,8 +2387,7 @@ mod tests {
             orfs_min_source: None,
             pnr_relaxed_ps: None,
             pnr_relaxed_source: None,
-            asap7_mvt_period_ps: None,
-            asap7_mvt_period_source: None,
+            kit_period_source: BTreeMap::new(),
             source_copies: Vec::new(),
             base: None,
             blocks: Vec::new(),
@@ -2371,7 +2412,7 @@ mod tests {
         let e = Manifest::parse(&Manifest { variant: vec![bad] }.text().unwrap()).unwrap_err();
         assert_eq!(e.to_string(), "variant id a.v is not `design.variant` of b");
         let mut bad = variant("a.v");
-        bad.sky130_period_ps = Some(1000);
+        bad.period_ps.insert("sky130".into(), 1000);
         let e = Manifest::parse(
             &Manifest {
                 variant: vec![bad.clone()],
@@ -2385,9 +2426,9 @@ mod tests {
             "variant a.v: periods and period_source go together"
         );
         bad.period_source = Some("s".into());
-        bad.sky130_period_ps = Some(0);
+        bad.period_ps.insert("sky130".into(), 0);
         let e = Manifest::parse(&Manifest { variant: vec![bad] }.text().unwrap()).unwrap_err();
-        assert_eq!(e.to_string(), "variant a.v: a period is 0");
+        assert_eq!(e.to_string(), "variant a.v: a period is 0 on sky130");
         let e = Manifest::parse("[[variant]]\nid = \"a.v\"\nextra = 1\n").unwrap_err();
         assert!(format!("{e:#}").contains("unknown field `extra`"), "{e:#}");
     }
@@ -2503,7 +2544,7 @@ mod tests {
     fn a_clock_with_a_pin_is_defined_on_the_pin_and_the_port_gets_no_clock() {
         let mut v = variant("a.v");
         v.clocks[0].pin = Some("iocell_clk/i".into());
-        let text = v.period_sdc(10000, true).unwrap();
+        let text = v.period_sdc(10000, Some(Kit::SKY130)).unwrap();
         assert!(
             text.contains("create_clock -name clk_i -period 10.000 [get_pins {iocell_clk/i}]\n")
                 || text
@@ -2564,7 +2605,7 @@ mod tests {
 
     #[test]
     fn the_periods_table_is_checked() {
-        let t = "[[period]]\nvariant = \"a.v\"\nsky130_period_ps = 8000\nsource = \"s\"\n";
+        let t = "[[period]]\nvariant = \"a.v\"\nperiod_ps = { sky130 = 8000 }\nsource = \"s\"\n";
         assert_eq!(Periods::parse(t).unwrap().period.len(), 1);
         assert_eq!(Periods::parse("# empty\n").unwrap().period.len(), 0);
         let msg = |t: &str| Periods::parse(t).unwrap_err().to_string();
@@ -2574,10 +2615,10 @@ mod tests {
         );
         assert_eq!(
             msg(&t.replace("8000", "0")),
-            "rtl-bench-periods.toml: variant a.v has period 0"
+            "rtl-bench-periods.toml: variant a.v has period 0 on sky130"
         );
         assert_eq!(
-            msg(&t.replace("sky130_period_ps = 8000\n", "")),
+            msg(&t.replace("period_ps = { sky130 = 8000 }\n", "")),
             "rtl-bench-periods.toml: variant a.v has no period"
         );
         assert_eq!(
@@ -2790,8 +2831,8 @@ mod tests {
         assert_eq!(narrow.base.as_deref(), Some("cva6.default"));
         assert_eq!(narrow.blocks, Vec::<String>::new());
         assert_eq!(narrow.source_copies[0].with, "cva6-narrow-tc_sram_stubs.sv");
-        assert_eq!(narrow.sky130_period_ps, Some(23_000));
-        assert_eq!(narrow.asap7_period_ps, Some(1000));
+        assert_eq!(narrow.period_of(Kit::SKY130), Some(23_000));
+        assert_eq!(narrow.period_of(Kit::ASAP7), Some(1000));
         assert!(narrow.pnr && narrow.cells > 0);
         let blk = m
             .variant
@@ -2999,17 +3040,20 @@ mod tests {
             limit("a.v", 50),
             limit("a.v_blocks", 100)
         );
-        let own = "[[period]]\nvariant = \"a.v_blocks\"\nsky130_period_ps = 9000\nsource = \"s\"\n";
-        let base_only = "[[period]]\nvariant = \"a.v\"\nsky130_period_ps = 8000\nsource = \"s\"\n";
+        let own =
+            "[[period]]\nvariant = \"a.v_blocks\"\nperiod_ps = { sky130 = 9000 }\nsource = \"s\"\n";
+        let base_only =
+            "[[period]]\nvariant = \"a.v\"\nperiod_ps = { sky130 = 8000 }\nsource = \"s\"\n";
         let o = Overlay::parse(&t).unwrap();
         let run = |periods: &str| {
             let mut vs = vec![variant("a.v")];
             let p = Periods::parse(periods).unwrap();
-            vs[0].sky130_period_ps = p
+            vs[0].period_ps = p
                 .period
                 .iter()
                 .find(|e| e.variant == "a.v")
-                .and_then(|e| e.sky130_period_ps);
+                .map(|e| e.period_ps.clone())
+                .unwrap_or_default();
             o.apply(&mut vs).unwrap();
             o.derive(&mut vs, &p).unwrap();
             vs
@@ -3029,15 +3073,15 @@ mod tests {
         assert_eq!(d.cpu_limits.len(), 1);
         assert!(vs[0].blocks.is_empty() && vs[0].base.is_none());
         // A base with a period and a derived variant without a row: the period of the base.
-        assert_eq!(vs[0].sky130_period_ps, Some(8000));
-        assert_eq!(d.sky130_period_ps, Some(8000));
+        assert_eq!(vs[0].period_of(Kit::SKY130), Some(8000));
+        assert_eq!(d.period_of(Kit::SKY130), Some(8000));
         assert_eq!(
             d.period_source.as_deref(),
             Some("the period of its base a.v")
         );
         // A derived variant with its own row has it.
         let vs = run(own);
-        assert_eq!(vs[1].sky130_period_ps, Some(9000));
+        assert_eq!(vs[1].period_of(Kit::SKY130), Some(9000));
         assert_eq!(vs[1].period_source.as_deref(), Some("s"));
         let msg = |t: &str| {
             let mut vs = vec![variant("a.v")];
@@ -3626,7 +3670,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            (ot.sky130_period_ps, ot.asap7_period_ps),
+            (ot.period_of(Kit::SKY130), ot.period_of(Kit::ASAP7)),
             (Some(10000), Some(10000))
         );
         let names = |kit| -> Vec<String> {
@@ -3804,7 +3848,7 @@ reason = "whole file"
         assert_eq!(v.frontend_flags, ["--unroll-limit=77"]);
         assert_eq!(v.parameters["W"], "8");
         // The first clock gives the ASAP7 period; a virtual clock has no port.
-        assert_eq!(v.asap7_period_ps, Some(1000));
+        assert_eq!(v.period_of(Kit::ASAP7), Some(1000));
         assert_eq!(v.asap7_period_clock.as_deref(), Some("clk"));
         assert_eq!(v.clocks[1].port, None);
         assert_eq!(v.clocks[0].reference[0].frequency_mhz, 920.0);
@@ -3814,7 +3858,10 @@ reason = "whole file"
         assert_eq!(ps, 1000);
         assert!(source.contains("period_ps.asap7 of clock clk"), "{source}");
         let e = v.period_ps(Kit::SKY130, None).unwrap_err();
-        assert!(e.to_string().contains("no sky130_period_ps"), "{e}");
+        assert!(
+            e.to_string().contains("has no period_ps for kit sky130"),
+            "{e}"
+        );
         // A variable with a value is set for every kit; one without is the kit's.
         assert_eq!(v.sdc_variables.len(), 1);
         assert_eq!(v.sdc_variables[0].source.as_deref(), Some("c.sdc:1"));
@@ -3826,7 +3873,7 @@ reason = "whole file"
             (7, "stale")
         );
         assert_eq!(v.sdc_defects.len(), 2);
-        let sdc = v.period_sdc(1000, false).unwrap_err().to_string();
+        let sdc = v.period_sdc(1000, None).unwrap_err().to_string();
         assert!(sdc.contains("no frequency"), "{sdc}");
         // The manifest of the variant survives its text.
         assert_eq!(Manifest::parse(&m.text().unwrap()).unwrap(), m);
@@ -3854,7 +3901,7 @@ reason = "whole file"
         // The periods file and the package must not both give the period.
         let e = mini_with(
             MINI,
-            "[[period]]\nvariant = \"d.v\"\nasap7_period_ps = 5\nsource = \"s\"\n",
+            "[[period]]\nvariant = \"d.v\"\nperiod_ps = { asap7 = 5 }\nsource = \"s\"\n",
         )
         .unwrap_err()
         .to_string();
@@ -3874,7 +3921,7 @@ reason = "whole file"
             period_ps: BTreeMap::new(),
             reference: Vec::new(),
         }];
-        let text = v.period_sdc(1500, false).unwrap();
+        let text = v.period_sdc(1500, None).unwrap();
         assert!(
             text.contains("create_clock -name virt -period 1.500\n"),
             "{text}"
@@ -3884,7 +3931,7 @@ reason = "whole file"
     /// A variant with the period of an ASAP7 constraint file.
     fn pvariant(id: &str) -> Variant {
         let mut v = variant(id);
-        v.asap7_period_ps = Some(1000);
+        v.period_ps.insert("asap7".into(), 1000);
         v
     }
 
@@ -3896,14 +3943,14 @@ reason = "whole file"
         assert_eq!((p.ps, p.in_sdc), (1000, false));
         // sky130 without a value is an error that names the variant and the file.
         let e = v.period_ps(Kit::SKY130, None).unwrap_err().to_string();
-        assert!(e.starts_with("a.x has no sky130_period_ps"), "{e}");
+        assert!(e.starts_with("a.x has no period_ps for kit sky130"), "{e}");
         assert!(e.contains("rtl-bench-periods.toml"), "{e}");
         assert!(v.period_ps(Kit::SKY130, Some(0)).is_err());
         // The override is a measurement and says so.
         let p = v.period_ps(Kit::SKY130, Some(9000)).unwrap().unwrap();
         assert_eq!((p.ps, p.in_sdc), (9000, true));
         assert!(p.source.contains("measurement"), "{}", p.source);
-        v.sky130_period_ps = Some(8000);
+        v.period_ps.insert("sky130".into(), 8000);
         v.period_source = Some("v0: test".into());
         let p = v.period_ps(Kit::SKY130, None).unwrap().unwrap();
         assert_eq!(
@@ -3911,7 +3958,7 @@ reason = "whole file"
             (8000, true, "v0: test")
         );
         // No period in the ASAP7 file: none, not a default.
-        v.asap7_period_ps = None;
+        v.period_ps.remove("asap7");
         assert_eq!(v.period_ps(Kit::ASAP7, None).unwrap(), None);
     }
 
@@ -3919,7 +3966,7 @@ reason = "whole file"
     fn front_targets_are_relaxed_two_spaced_min_and_one_over_constrained() {
         let mut v = pvariant("a.x");
         // The synthesis period is not the start of the placed front.
-        v.sky130_period_ps = Some(8000);
+        v.period_ps.insert("sky130".into(), 8000);
         v.period_source = Some("v0: synthesis".into());
         v.pnr_relaxed_ps = Some(13000);
         v.pnr_relaxed_source = Some("v0: relaxed".into());
@@ -3969,7 +4016,7 @@ reason = "whole file"
     #[test]
     fn a_missing_pnr_relaxed_period_is_an_error_naming_the_field_never_the_synthesis_period() {
         let mut v = pvariant("a.x");
-        v.sky130_period_ps = Some(13000);
+        v.period_ps.insert("sky130".into(), 13000);
         v.period_source = Some("v0".into());
         v.sky130_min_ps = Some(10000);
         v.sky130_min_source = Some("search".into());
@@ -3989,7 +4036,7 @@ reason = "whole file"
 
     fn with_mins(relaxed: u64, ours: Option<u64>, orfs: Option<u64>) -> Variant {
         let mut v = pvariant("a.x");
-        v.sky130_period_ps = Some(relaxed);
+        v.period_ps.insert("sky130".into(), relaxed);
         v.period_source = Some("v0: relaxed".into());
         v.sky130_min_ps = ours;
         v.sky130_min_source = ours.map(|_| "our search".into());
@@ -4060,6 +4107,58 @@ reason = "whole file"
     }
 
     #[test]
+    fn the_periods_of_a_row_are_one_map_by_kit_id_and_a_kit_beyond_the_two_has_its_own_source() {
+        let row = |body: &str| format!("[[period]]\nvariant = \"a.x\"\nsource = \"s\"\n{body}");
+        // A kit that is not in the table is refused, naming it.
+        let e = format!(
+            "{:#}",
+            Periods::parse(&row("period_ps = { gt2n = 5 }\n")).unwrap_err()
+        );
+        assert!(e.contains("unknown kit `gt2n`"), "{e}");
+        // A kit beyond sky130 and asap7 has a period only with a source of its own.
+        let e = Periods::parse(&row("period_ps = { ics55 = 5000 }\n"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("period_ps of ics55 and its kit_period_source go together"),
+            "{e}"
+        );
+        let ok = row(
+            "period_ps = { sky130 = 8000, ics55 = 5000 }\nkit_period_source = { ics55 = \"t\" }\n",
+        );
+        let p = Periods::parse(&ok).unwrap();
+        let mut v = variant("a.x");
+        v.set_periods(p.period.first());
+        let ics = Kit::named("ics55").unwrap();
+        let got = v.period_ps(ics, None).unwrap().unwrap();
+        assert_eq!((got.ps, got.source.as_str(), got.in_sdc), (5000, "t", true));
+        // The row source covers sky130; a kit with no entry is an error naming both.
+        assert_eq!(v.period_ps(Kit::SKY130, None).unwrap().unwrap().source, "s");
+        v.period_ps.remove("ics55");
+        let e = v.period_ps(ics, None).unwrap_err().to_string();
+        assert!(e.starts_with("a.x has no period_ps for kit ics55"), "{e}");
+        // A source of a kit without a period is refused, and so is a clock table of one.
+        let e = Periods::parse(&row(
+            "period_ps = { sky130 = 1 }\nkit_period_source = { ics55 = \"t\" }\n",
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            e.contains("kit_period_source of ics55 has no period"),
+            "{e}"
+        );
+        let e = Periods::parse(&row(
+            "period_ps = { sky130 = 1 }\nclock_ps = { asap7 = { clk = 2 } }\n",
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            e.contains("clock_ps of asap7, which has no period_ps"),
+            "{e}"
+        );
+    }
+
+    #[test]
     fn the_multi_vt_kit_has_a_period_of_its_own_and_never_the_package_one() {
         // A row of the periods file gives it, with its source; the package period is not used.
         let m = Manifest::parse(
@@ -4083,7 +4182,7 @@ reason = "whole file"
             .period_ps(Kit::ASAP7_MVT, None)
             .unwrap_err()
             .to_string();
-        assert!(e.contains("a.x has no asap7_mvt_period_ps"), "{e}");
+        assert!(e.contains("a.x has no period_ps for kit asap7-mvt"), "{e}");
         let o = pvariant("a.x")
             .period_ps(Kit::ASAP7_MVT, Some(700))
             .unwrap()

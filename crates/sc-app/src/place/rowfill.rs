@@ -37,6 +37,9 @@ pub(crate) struct Placed {
     pub rect: Rect,
     /// The class of the master.
     pub class: MasterClass,
+    /// Whether the master is a well tap cell: of class `CORE WELLTAP`, or the tap master that
+    /// `floorplan.tapcells` recorded in the design.
+    pub tap: bool,
     /// The instance table index.
     pub inst: u32,
     /// Whether the instance is fixed.
@@ -138,6 +141,7 @@ impl<'a> Layout<'a> {
         let top = d.top;
         let it = &d.insts;
         let total = it.len() as usize;
+        let tap_master = recorded_tap_master(snap);
         let chunks = sc_kernel::map_range(total.div_ceil(BLOCK), |k| {
             let mut out = Chunk {
                 boxes: Vec::new(),
@@ -175,6 +179,7 @@ impl<'a> Layout<'a> {
                             hi: Point { x: x1, y: y1 },
                         },
                         class: m.class,
+                        tap: m.class == MasterClass::CoreWelltap || tap_master == Some(c),
                         inst: i,
                         fixed: status == PlaceStatus::Fixed,
                     });
@@ -425,15 +430,25 @@ pub(crate) struct TapReach {
     pub first: Vec<String>,
 }
 
-fn is_standard(c: MasterClass) -> bool {
-    matches!(
-        c,
-        MasterClass::Core
-            | MasterClass::CoreAntenna
-            | MasterClass::CoreTieHigh
-            | MasterClass::CoreTieLow
-            | MasterClass::CoreFeedthru
-    )
+/// The master that `floorplan.tapcells` recorded in the design, if the library set has it.
+fn recorded_tap_master(snap: &Snapshot) -> Option<LibCellId> {
+    let rec = snap
+        .design
+        .ext::<sc_floorplan::TapRecord>(&sc_floorplan::TAP)?;
+    snap.design.libs.as_deref()?.cell(rec.master())
+}
+
+/// Whether a placed cell is a standard cell that needs a tap: a logic class and no tap master.
+fn is_standard(b: &Placed) -> bool {
+    !b.tap
+        && matches!(
+            b.class,
+            MasterClass::Core
+                | MasterClass::CoreAntenna
+                | MasterClass::CoreTieHigh
+                | MasterClass::CoreTieLow
+                | MasterClass::CoreFeedthru
+        )
 }
 
 /// Whether some span of `spans` (sorted, merged, doubled coordinates) overlaps `(a2, b2)`.
@@ -478,11 +493,7 @@ pub(crate) fn check_taps(lay: &Layout<'_>, dist: Dbu) -> TapReach {
     }
     let ys: Vec<Dbu> = levels.iter().map(|l| l.lo.y).collect();
     let mut taps: Vec<Vec<i64>> = vec![Vec::new(); levels.len()];
-    for b in lay
-        .boxes
-        .iter()
-        .filter(|b| b.class == MasterClass::CoreWelltap)
-    {
+    for b in lay.boxes.iter().filter(|b| b.tap) {
         if let Ok(l) = ys.binary_search(&b.rect.lo.y) {
             taps[l].push(i64::from(b.rect.lo.x) + i64::from(b.rect.hi.x));
         }
@@ -521,7 +532,7 @@ pub(crate) fn check_taps(lay: &Layout<'_>, dist: Dbu) -> TapReach {
         let mut r = TapReach::default();
         for b in lay.boxes[k * BLOCK..((k + 1) * BLOCK).min(lay.boxes.len())]
             .iter()
-            .filter(|b| is_standard(b.class))
+            .filter(|b| is_standard(b))
         {
             let Ok(l) = ys.binary_search(&b.rect.lo.y) else {
                 continue;
@@ -558,12 +569,14 @@ pub(crate) fn has_taps(snap: &Snapshot) -> bool {
     };
     let it = &d.insts;
     let total = it.len() as usize;
+    let tap_master = recorded_tap_master(snap);
     sc_kernel::map_range(total.div_ceil(BLOCK), |k| {
         (k * BLOCK..((k + 1) * BLOCK).min(total)).any(|i| {
             u32::try_from(i).is_ok_and(|i| {
                 *it.alive.get(i)
                     && matches!(*it.master.get(i), MasterRef::LibCell(c)
-                        if libs.master(c).class == MasterClass::CoreWelltap)
+                        if libs.master(c).class == MasterClass::CoreWelltap
+                            || tap_master == Some(c))
             })
         })
     })
@@ -633,6 +646,7 @@ mod tests {
                 hi: Point { x: x1, y: 100 },
             },
             class,
+            tap: class == MasterClass::CoreWelltap,
             inst: 0,
             fixed,
         }

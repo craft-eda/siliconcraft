@@ -56,7 +56,7 @@ use clap::Subcommand;
 #[derive(clap::Args)]
 pub struct ArmArgs {
     /// With `--front-at`: also run each variant at the targets of these sets, one period per
-    /// variant from its `sky130_period_ps`: `period` (the period itself) and `tight` (0.9
+    /// variant from its sky130 `period_ps`: `period` (the period itself) and `tight` (0.9
     /// times it, rounded up to whole ps). Alone it replaces the list of `--front-at`.
     #[arg(
         long,

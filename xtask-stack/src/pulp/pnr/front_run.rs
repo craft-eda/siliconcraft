@@ -198,7 +198,7 @@ pub(crate) fn front_runs(variants: &[Variant], kit: Kit, o: &Options) -> Result<
 /// `v` with the sky130 period of `period` (the clock period every later function reads).
 pub(super) fn at_period(v: &Variant, period: &Period) -> Variant {
     let mut v = v.clone();
-    v.sky130_period_ps = Some(period.ps);
+    v.period_ps.insert(Kit::SKY130.id().to_string(), period.ps);
     v.period_source = Some(period.source.clone());
     v
 }
@@ -702,7 +702,7 @@ pub(super) fn context(kit: Kit, libertys: &[PathBuf]) -> Result<FrontCtx> {
     let orfs = std::env::var_os("SC_ORFS")
         .map(PathBuf::from)
         .context("SC_ORFS is not set (run inside `nix develop .#ref`)")?;
-    let (platform, lefs) = crate::place_eval::platform_files(kit);
+    let (platform, lefs) = kit.platform_files()?;
     let pdir = orfs.join("flow/platforms").join(platform);
     Ok(FrontCtx {
         judge: front::Judge {
@@ -1544,8 +1544,7 @@ pub(super) mod tests {
             id: id.into(),
             top: "t".into(),
             cells: 20_000,
-            asap7_period_ps: Some(1000),
-            sky130_period_ps: Some(relaxed),
+            period_ps: [("asap7".to_string(), 1000), ("sky130".to_string(), relaxed)].into(),
             period_source: Some("v0: test".into()),
             sky130_min_ps: min,
             sky130_min_source: min.map(|_| "search".to_owned()),
@@ -1937,7 +1936,7 @@ pub(super) mod tests {
         std::fs::create_dir_all(tmp.path().join("bench/corpus")).unwrap();
         std::fs::write(
             tmp.path().join(PERIODS),
-            "[[period]]\nvariant = \"a.x\"\nsky130_period_ps = 13000\nsource = \"s\"\n\n",
+            "[[period]]\nvariant = \"a.x\"\nperiod_ps = { sky130 = 13000 }\nsource = \"s\"\n\n",
         )
         .unwrap();
         let mut opts = options(FrontMode::MinSearch);
@@ -2090,7 +2089,7 @@ pub(super) mod tests {
         std::fs::create_dir_all(tmp.path().join("bench/corpus")).unwrap();
         let entry = |v: &str, ps: u64| {
             format!(
-                "[[period]]\nvariant = \"{v}\"\nsky130_period_ps = {ps}\nsource = \"s\"\npnr_relaxed_ps = {ps}\npnr_relaxed_source = \"p\"\n\n"
+                "[[period]]\nvariant = \"{v}\"\nperiod_ps = {{ sky130 = {ps} }}\nsource = \"s\"\npnr_relaxed_ps = {ps}\npnr_relaxed_source = \"p\"\n\n"
             )
         };
         let table = format!(

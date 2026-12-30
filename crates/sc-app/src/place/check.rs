@@ -46,7 +46,7 @@ pub struct PlaceCheckParams {
     #[serde(default)]
     pub require_filled: Option<bool>,
     /// The tap distance in microns, for tap cells that did not come from `floorplan.tapcells`
-    /// (a read DEF): every standard cell must have a well tap cell (class CORE WELLTAP) in its
+    /// (a read DEF): every standard cell must have a well tap cell (class CORE WELLTAP, or the tap master recorded by `floorplan.tapcells`) in its
     /// row or an adjacent row at most this far away horizontally between the cell centres, else
     /// `PLC0110`. Not given: the distance `floorplan.tapcells` recorded; with none recorded,
     /// no tap check, and the note `PLC0112` when the design has tap cells.

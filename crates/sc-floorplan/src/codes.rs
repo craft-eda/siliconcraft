@@ -331,6 +331,8 @@ pub const BLOCKAGE_NO_DIE: Code = Code::error("FLP0165");
 pub const BLOCK_NO_FRAME: Code = Code::error("FLP0166");
 /// A PG pin touches only wires that are not joined to the main power grid of its net.
 pub const PIN_DISJOINT: Code = Code::error("FLP0167");
+/// The named tap master is of class `CORE`.
+pub const TAP_CORE_CLASS: Code = Code::note("FLP0168");
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -611,12 +613,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: TAP_PARAM,
         summary: "the tap or end cap parameters are not valid",
-        explanation: "The tap master must be a well tap cell (class `CORE WELLTAP`) of the row site, the end cap master a cell of the row site, both must allow the orientation of every row, and `distance_um` must be above 0 and at least the tap width. The message names the master or the parameter. Severity: error.",
+        explanation: "The tap master must be a cell of class `CORE WELLTAP` or `CORE` (a `CORE` master with only power and ground pins is taken when it is named, see `FLP0168`; one with a signal pin is refused; a pad, a block, a filler and the other classes are refused) of the row site, the end cap master a cell of the row site, both must allow the orientation of every row, and `distance_um` must be above 0 and at least the tap width. The message names the master or the parameter. Severity: error.",
     },
     CodeInfo {
         code: NAME_TAKEN,
         summary: "an instance name of a tap or end cap is taken",
         explanation: "Tap cells are named `TAP_<row>_<k>` and end caps `ENDCAP_<row>_L` and `ENDCAP_<row>_R`. An instance of the top module has one of these names, for example from an earlier run. Severity: error.",
+    },
+    CodeInfo {
+        code: TAP_CORE_CLASS,
+        summary: "the named tap master is of class CORE",
+        explanation: "The tap master given to `floorplan.tapcells` has the LEF class `CORE`, not `CORE WELLTAP`. A kit's LEF can class its tap cell this way. The master is named explicitly, so it is used as a tap cell. The message names the master and its class. Severity: note.",
     },
     CodeInfo {
         code: TAP_SKIPPED,

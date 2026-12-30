@@ -329,11 +329,12 @@ fn kit_files(root: &Path, kit: Kit) -> Result<KitFiles> {
             .get(name)
             .with_context(|| format!("{CONFIG}: no library `{name}`"))?;
         let orfs = dir("SC_ORFS")?;
-        let platform = orfs.join("flow/platforms").join(&f.platform);
+        let (platform, [tech_lef, cell_lef]) = kit.platform_files()?;
+        let platform = orfs.join("flow/platforms").join(platform);
         return Ok(KitFiles {
             pin_layers,
-            tech_lef: platform.join(&f.platform_tech_lef),
-            cell_lefs: vec![platform.join(&f.platform_cell_lef)],
+            tech_lef: platform.join(tech_lef),
+            cell_lefs: vec![platform.join(cell_lef)],
             libertys: vec![libs.join(&lib.liberty)],
             site,
         });
@@ -1478,12 +1479,13 @@ impl FullJob {
     }
 
     /// The folder of the databases of the stages of the run (`results/<platform>/<top>/base`).
-    pub(crate) fn results_dir(&self) -> PathBuf {
-        self.out
+    pub(crate) fn results_dir(&self) -> Result<PathBuf> {
+        Ok(self
+            .out
             .join("results")
-            .join(self.kit.facts().platform.as_str())
+            .join(self.kit.platform()?)
             .join(&self.top)
-            .join(BASE)
+            .join(BASE))
     }
 
     /// The text of `config.mk`: what a cache key of the run reads.
@@ -1494,7 +1496,7 @@ impl FullJob {
     fn config(&self, root: &Path) -> Result<(DesignConfig, KitFiles)> {
         let files = kit_files(root, self.kit)?;
         let cfg = DesignConfig {
-            platform: self.kit.facts().platform.as_str(),
+            platform: self.kit.platform()?,
             top: self.top.clone(),
             source: Start::Rtl(self.rtl.clone()),
             no_gpl_repair: false,
@@ -1549,7 +1551,7 @@ impl FullJob {
         let sub = |d: &str| self.out.join(d).join(platform).join(&self.top).join(BASE);
         let mut out = FullRun {
             openroad,
-            results: self.results_dir(),
+            results: self.results_dir()?,
             orfs_logs: sub("logs"),
             run,
             stages: Vec::new(),
@@ -1680,8 +1682,9 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
 
     let out = root.join("out/ref-pnr").join(&job.slug);
     clean_outputs(&out)?;
+    let platform_name = o.kit.platform()?;
     let cfg = DesignConfig {
-        platform: o.kit.facts().platform.as_str(),
+        platform: platform_name,
         top: job.top.clone(),
         source: Start::Netlist(job.netlist.clone()),
         no_gpl_repair: true,
@@ -1703,11 +1706,7 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
             .platform_blocks_pdn
             .as_ref()
             .filter(|_| job.record.as_ref().is_some_and(|r| r.macros.is_some()))
-            .map(|t| {
-                flow.join("platforms")
-                    .join(o.kit.facts().platform.as_str())
-                    .join(t)
-            }),
+            .map(|t| flow.join("platforms").join(platform_name).join(t)),
         macro_lefs: job
             .record
             .as_ref()
@@ -1917,7 +1916,7 @@ mod tests {
 
     fn config(kit: Kit) -> DesignConfig {
         DesignConfig {
-            platform: kit.facts().platform.as_str(),
+            platform: kit.platform().unwrap(),
             top: "ibex_top".to_owned(),
             source: Start::Netlist(PathBuf::from("/r/netlist.v")),
             no_gpl_repair: true,

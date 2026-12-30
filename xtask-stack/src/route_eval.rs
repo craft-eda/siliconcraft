@@ -33,7 +33,7 @@ use crate::place_eval::{
     CongestionAgreement, LengthAgreement, OpenroadRoute, RUN_DIR, compare_congestion,
     compare_lengths, openroad_routing, parse_grt_layers, parse_grt_ms, parse_grt_wirelength,
     parse_openroad_map, parse_openroad_nets, parse_our_map, parse_our_nets, placements,
-    platform_files, platform_layers, route_grid, route_script, sha256_hex, step_times,
+    platform_layers, route_grid, route_script, sha256_hex, step_times,
 };
 use crate::pulp::kit::Kit;
 
@@ -486,7 +486,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         let orfs = std::env::var_os("SC_ORFS")
             .map(PathBuf::from)
             .context("SC_ORFS is not set (run inside `nix develop .#ref`)")?;
-        let (platform, lefs) = platform_files(o.kit);
+        let (platform, lefs) = o.kit.platform_files()?;
         let dir = orfs.join("flow/platforms").join(platform);
         let mk = dir.join("config.mk");
         let text = std::fs::read_to_string(&mk)

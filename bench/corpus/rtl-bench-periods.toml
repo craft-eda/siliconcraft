@@ -1,4 +1,4 @@
-# The clock periods of the rtl-bench variants for sky130 and ASAP7, by hand, read by
+# The clock periods of the rtl-bench variants by kit, by hand, read by
 # `cargo xtask bench corpus manifest`. The package gives the ASAP7 period of
 # a clock where a source publishes one for an open PDK (`period_ps` of its `clocks`); the first
 # clock of a variant gives the period of the variant, and no row may repeat it. A row is for a
@@ -6,7 +6,7 @@
 #
 #   [[period]]
 #   variant = "design.variant"
-#   sky130_period_ps = 10000      # and/or asap7_period_ps
+#   period_ps = { sky130 = 10000, asap7 = 500 }   # by kit id, one or more
 #   source = "where the value comes from"
 #
 # A variant without a period has none and the flows that need one stop with that reason. A
@@ -24,10 +24,13 @@
 #   orfs_best_ps, orfs_best_source
 #   pnr_relaxed_ps, pnr_relaxed_source  # the relaxed period of the placed fronts, at or above
 #                                 # both minima
-#   asap7_mvt_period_ps, asap7_mvt_period_source  # the period of the multi-Vt ASAP7 kit
+#   kit_period_source = { asap7-mvt = "..." }  # the source of the period of a kit other than
+#                                 # sky130 and asap7 (the row `source` covers those two); each
+#                                 # such kit in `period_ps` has one
 # A minimum, a best period and a relaxed period each go with their source.
-#   sky130_clock_ps = { clk = 50000, tck = 100000 }   # the period of each clock by name (the
-#                                 # first clock is `sky130_period_ps`), for a variant whose clocks
+#   clock_ps = { sky130 = { clk = 50000, tck = 100000 } }   # by kit id, the period of each
+#                                 # clock by name (the first clock is the `period_ps` of the
+#                                 # kit), for a variant whose clocks
 #                                 # are not scaled from the first one by published frequencies
 #   sky130_clock_groups = [["clk"], ["tck"]]  # the clocks that are asynchronous to each other:
 #                                 # one `set_clock_groups -asynchronous` with a `-group` for each
@@ -35,57 +38,55 @@
 [[period]]
 variant = "opentitan.earlgrey"
 pnr = true
-sky130_period_ps = 10000
-asap7_period_ps = 10000
+period_ps = { sky130 = 10000, asap7 = 10000 }
 cells = 1160000                                                                                                                              # the synthesis of 1.16M cells, bench/corpus/pnr-budgets.toml
 source = "upstream MAIN_TCK_TARGET_PERIOD (chip_earlgrey_asic.sdc:40), 100 MHz chosen for these PDKs; other clocks keep the upstream ratios"
 
 [[period]]
 variant = "occamy.q2c2_blocks"
-sky130_period_ps = 43000
-sky130_clock_ps = { clk_i = 43000, clk_periph_i = 143333 }
+period_ps = { sky130 = 43000, asap7 = 2000 }
+clock_ps = { sky130 = { clk_i = 43000, clk_periph_i = 143333 } }
 sky130_clock_groups = [["clk_i"], ["clk_periph_i"]]
-asap7_period_ps = 2000
 source = "occamy designs/occamy/design.toml (rtl-bench 0.2.0): clk_i 1000 MHz and clk_periph_i 300 MHz for GF12LP+, not a period for these PDKs; chosen for these PDKs: the periods of snitch_cluster.occamy (same cluster tile; 43 ns sky130 as the row of snitch_cluster.occamy above, 2 ns ASAP7 from the constraint file of its package), not measured; clk_periph_i keeps the upstream ratio of 1000 to 300; since 2026-12-26 the two clocks are in groups of their own (`set_clock_groups -asynchronous`), so the results and the CPU limit recorded before are for another constraint and not comparable"
 
 [[period]]
 variant = "ara.default"
 cells = 1000000
-sky130_period_ps = 25000
+period_ps = { sky130 = 25000 }
 source = "v0, 2026-11-07, main 361458f47: 0.9 x 28.006 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 44 ns, a second at the target 25 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
 
 [[period]]
 variant = "cheshire.default"
 cells = 500000
-sky130_period_ps = 59000
+period_ps = { sky130 = 59000 }
 source = "v0, 2026-11-08, main 39304e75d: 0.9 x 65.490 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 60 ns (WNS -5.490 ns, 91 violating register to register endpoints of the main clock); our flow does not read the period, so the achieved period does not depend on it; the pnr target does not apply (memory macros without views) and ORFS not run; rounded to 2 significant digits; not from the package"
 
 [[period]]
 variant = "cv32e40p.default"
 cells = 20000
 pnr = true
-sky130_period_ps = 14000
+period_ps = { sky130 = 14000 }
 source = "v0, 2026-11-07, main 361458f47: 0.9 x 15.674 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 24 ns, a second at the target 14 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
 
 [[period]]
 variant = "cva6.default"
 cells = 200000
 pnr = true
-sky130_period_ps = 31000
+period_ps = { sky130 = 31000 }
 source = "v0, 2026-11-09, main dc700957a: 0.9 x 34.511 ns, the achieved period (period minus WNS, our correlate timer on the placed and clock-tree design with Steiner wires, propagated clocks) of the sky130 pnr flow, from the checkpoint after the drc step; one run at 50 ns (WNS +9.763 ns, a half-cycle path from a memory macro view, whose timing is a model estimate; the worst path from a rising edge has slack +15.488 ns, so the achieved period of the full-cycle paths, 34.511 ns, is the one below 38.7 ns, where it decides over the half-cycle paths); the timing repair steps of the flow read the period and the target 31 ns was not run on the pnr flow; ORFS not run (200k cells with memory macros); rounded to 2 significant digits; not from the package"
 
 [[period]]
 variant = "cva6.narrow"
 cells = 200000
 pnr = true
-sky130_period_ps = 23000
+period_ps = { sky130 = 23000 }
 source = "v0, 2026-11-10, main d153d0b62: 0.9 x 25.500 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 30 ns (a run at 23 ns gave 26.523 ns with 22 violating endpoints; a run at 70 ns is decided by a half-cycle path from a memory macro view, whose timing is a model estimate); rounded to 2 significant digits; not from the package"
 
 [[period]]
 variant = "cvfpu.fp32_fma"
 cells = 10000
 pnr = true
-sky130_period_ps = 28000
+period_ps = { sky130 = 28000 }
 source = "v0, 2026-11-07, main 361458f47: 0.9 x 30.798 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 48 ns, a second at the target 28 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
 orfs_min_ps = 22254
 orfs_min_source = "20261118T033816Z, 6c44f874d6d6263384993ed9b89c5a579c585ab7: smallest met target of the ORFS search from 28000 ps (runs 28000+ 25200+ 22680+ 20412- 21546- 22113- 22396+ 22254+; + met, - missed), the judge reads our SDC at each target with ideal clocks"
@@ -100,24 +101,23 @@ best_source = "20261126T042114Z, 6f37d853d051fae8d1f0ba0e8318314759ae3d9e: small
 variant = "cvfpu.full"
 cells = 200000
 pnr = true
-sky130_period_ps = 48000
+period_ps = { sky130 = 48000 }
 source = "v0, 2026-11-07, main 361458f47: 0.9 x 53.294 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 84 ns, a second at the target 48 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
 
 [[period]]
 variant = "ibex.full"
 cells = 500000
 pnr = true
-sky130_period_ps = 20000
+period_ps = { sky130 = 20000 }
 source = "v0, 2026-11-07, main 361458f47: 0.9 x 22.402 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 38 ns, a second at the target 20 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
 
 [[period]]
 variant = "ibex.minimal"
 cells = 20000
 pnr = true
-sky130_period_ps = 13000
+period_ps = { sky130 = 13000, asap7-mvt = 890 }
 source = "v0, 2026-11-07, main 361458f47: 0.9 x 14.216 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 22 ns, a second at the target 13 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
-asap7_mvt_period_ps = 890
-asap7_mvt_period_source = "v0, 2026-12-04, commit 945b64e93: 0.9 x 0.990 ns, the achieved period (period minus the setup WNS of +10 ps at the end of `timing_legal`, our timer on the placed design with Steiner wires and ideal clocks) of `bench corpus pnr --kit asap7-mvt` at the target 1000 ps; the repair met 1000 ps with no violating endpoint, so the achieved period is at most 990 ps; rounded to 2 significant digits; not from the package"
+kit_period_source = { asap7-mvt = "v0, 2026-12-04, commit 945b64e93: 0.9 x 0.990 ns, the achieved period (period minus the setup WNS of +10 ps at the end of `timing_legal`, our timer on the placed design with Steiner wires and ideal clocks) of `bench corpus pnr --kit asap7-mvt` at the target 1000 ps; the repair met 1000 ps with no violating endpoint, so the achieved period is at most 990 ps; rounded to 2 significant digits; not from the package" }
 orfs_min_ps = 9062
 orfs_min_source = "20261118T031552Z, 6c44f874d6d6263384993ed9b89c5a579c585ab7: smallest met target of the ORFS search from 13000 ps (runs 13000+ 11700+ 10530+ 9477+ 8529- 9003- 9240+ 9121+ 9062+; + met, - missed), the judge reads our SDC at each target with ideal clocks"
 pnr_relaxed_ps = 13000
@@ -130,59 +130,59 @@ best_source = "20261126T083121Z, 7aaad18ed2acd6f1641bcf137f39a83c5f30a8d1: small
 [[period]]
 variant = "ita.default"
 cells = 500000
-sky130_period_ps = 41000
+period_ps = { sky130 = 41000 }
 source = "v0, 2026-11-08, main 39304e75d: 0.9 x 46.044 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 60 ns (WNS +13.957 ns); our flow does not read the period, so the achieved period does not depend on it; the pnr target does not apply (memory macros without views) and ORFS not run; rounded to 2 significant digits; not from the package"
 
 [[period]]
 variant = "mempool.minpool"
 cells = 1000000
-sky130_period_ps = 41000
+period_ps = { sky130 = 41000 }
 source = "v0, 2026-11-07, main 361458f47: 0.9 x 46.021 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; two runs, at 37 ns and at 46 ns, the second at the fixed point of its half-cycle path (achieved 41.521 ns at 37 ns, 46.021 ns at 46 ns); rounded to 2 significant digits; not from the package"
 
 [[period]]
 variant = "mempool.mempool"
 cells = 10000000
-sky130_period_ps = 41000
+period_ps = { sky130 = 41000 }
 source = "v0, 2026-11-10, main d153d0b62: derived from mempool.minpool (same tile, its period of 41 ns), not measured; to be measured; not from the package"
 
 [[period]]
 variant = "mempool.terapool"
 cells = 50000000
-sky130_period_ps = 41000
+period_ps = { sky130 = 41000 }
 source = "v0, 2026-11-10, main d153d0b62: derived from mempool.minpool (same tile, its period of 41 ns), not measured; to be measured; not from the package"
 
 [[period]]
 variant = "nvdla.top"
 cells = 1000000
-sky130_period_ps = 21000
+period_ps = { sky130 = 21000 }
 source = "v0, 2026-11-07, main 361458f47: 0.9 x 22.781 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 35 ns, a second at the target 21 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
 
 [[period]]
 variant = "opope.default"
 cells = 500000
 pnr = true
-sky130_period_ps = 20000
+period_ps = { sky130 = 20000 }
 source = "v0, 2026-11-07, main 361458f47: 0.9 x 22.476 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 34 ns, a second at the target 20 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
 
 [[period]]
 variant = "pulp_c910.default"
 cells = 1000000
 pnr = true
-sky130_period_ps = 99000
+period_ps = { sky130 = 99000 }
 source = "v0, 2026-11-07, main 361458f47: 0.9 x 109.907 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 212 ns, a second at the target 99 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
 
 [[period]]
 variant = "redmule.default"
 cells = 5000000
 pnr = true
-sky130_period_ps = 25000
+period_ps = { sky130 = 25000 }
 source = "v0, 2026-11-10, main d153d0b62: derived from ara.default (floating-point datapath, its period of 25 ns), not measured; to be measured (the sky130 synth flow stops in the buffer step at 8000 CPU s, and the flow without that step gives no usable timing); not from the package"
 
 [[period]]
 variant = "serial_link.default"
 cells = 10000
 pnr = true
-sky130_period_ps = 4800
+period_ps = { sky130 = 4800 }
 source = "v0, 2026-11-07, main 361458f47: 0.9 x 5.369 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 8 ns, a second at the target 4.8 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
 pnr_relaxed_ps = 5927
 pnr_relaxed_source = "20261118, 6c44f874d6d6263384993ed9b89c5a579c585ab7: the largest met target of the our-flow search from 4800 ps (5927+, see min_source); the ORFS search met 5927 ps, so 5927 is at or above both minima"
@@ -196,138 +196,138 @@ best_source = "20261126T043516Z, 6f37d853d051fae8d1f0ba0e8318314759ae3d9e: small
 [[period]]
 variant = "snitch_cluster.default"
 cells = 2000000
-sky130_period_ps = 47000
+period_ps = { sky130 = 47000 }
 source = "v0, 2026-11-10, main d153d0b62: 0.9 x 52.504 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 60 ns (WNS +7.496 ns); rounded to 2 significant digits; not from the package"
 
 [[period]]
 variant = "snitch_cluster.default_latch"
 cells = 2000000
-sky130_period_ps = 47000
+period_ps = { sky130 = 47000 }
 source = "v0, 2026-11-10, main d153d0b62: 0.9 x 52.522 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 60 ns (WNS +7.478 ns); rounded to 2 significant digits; not from the package"
 
 [[period]]
 variant = "snitch_cluster.minimal"
 cells = 1000000
 pnr = true
-sky130_period_ps = 43000
+period_ps = { sky130 = 43000 }
 source = "v0, 2026-11-08, main 39304e75d: 0.9 x 48.269 ns, the achieved period (period minus WNS, our correlate timer on the placed and clock-tree design with Steiner wires, propagated clocks) of the sky130 pnr flow, from the checkpoint after the drc step; one run at 60 ns (WNS +11.731 ns, a half-cycle path from a memory macro view, whose timing is a model estimate); our flow does not read the period, so the achieved period does not depend on it; ORFS not run (memory macros); rounded to 2 significant digits; not from the package"
 
 [[period]]
 variant = "snitch_cluster.occamy"
 cells = 100000000
-sky130_period_ps = 43000
+period_ps = { sky130 = 43000 }
 source = "v0, 2026-11-10, main d153d0b62: derived from snitch_cluster.minimal (same cluster tile, its period of 43 ns), not measured; to be measured; not from the package"
 
 [[period]]
 variant = "spatz.default"
 cells = 2000000
-sky130_period_ps = 46000
+period_ps = { sky130 = 46000 }
 source = "v0, 2026-11-10, main d153d0b62: 0.9 x 51.052 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 60 ns (WNS +8.948 ns); rounded to 2 significant digits; not from the package"
 
 [[period]]
 variant = "spi_host.default"
 cells = 20000
 pnr = true
-sky130_period_ps = 11000
+period_ps = { sky130 = 11000 }
 source = "v0, 2026-11-07, main 361458f47: 0.9 x 12.278 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 19 ns, a second at the target 11 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
 
 [[period]]
 variant = "mempool.minpool_blocks"
 cells = 1000000
-sky130_period_ps = 41000
+period_ps = { sky130 = 41000 }
 source = "v0, 2026-12-20, main 4fb3dbb19e: derived from mempool.minpool (same design, the tile a block), its period of 41 ns, not measured; not from the package"
 
 [[period]]
 variant = "snitch_cluster.default_blocks"
 cells = 2000000
-sky130_period_ps = 47000
+period_ps = { sky130 = 47000 }
 source = "v0, 2026-12-20, main 4fb3dbb19e: derived from snitch_cluster.default (same design, the core complex a block), its period of 47 ns, not measured; not from the package"
 
 [[period]]
 variant = "blackparrot.unicore"
-sky130_period_ps = 50000
+period_ps = { sky130 = 50000 }
 source = "chosen and relaxed, not published, 2026-12-26: 50 ns on the clock; no tool measured it, it only gives the flows a clock to synthesise against"
 
 [[period]]
 variant = "bsg-manycore.pod_1x1_4x2y"
-sky130_period_ps = 50000
+period_ps = { sky130 = 50000 }
 source = "chosen and relaxed, not published, 2026-12-26: 50 ns on the clock; no tool measured it, it only gives the flows a clock to synthesise against"
 
 [[period]]
 variant = "bsg-manycore.pod_1x1"
-sky130_period_ps = 50000
+period_ps = { sky130 = 50000 }
 source = "chosen and relaxed, not published, 2026-12-26: 50 ns on the clock; no tool measured it, it only gives the flows a clock to synthesise against"
 
 [[period]]
 variant = "caliptra.core"
-sky130_period_ps = 50000
+period_ps = { sky130 = 50000 }
 source = "chosen and relaxed, not published, 2026-12-26: 50 ns on the clock; no tool measured it, it only gives the flows a clock to synthesise against"
 
 [[period]]
 variant = "microwatt.core"
-sky130_period_ps = 50000
+period_ps = { sky130 = 50000 }
 source = "chosen and relaxed, not published, 2026-12-26: 50 ns on the clock; no tool measured it, it only gives the flows a clock to synthesise against"
 
 [[period]]
 variant = "neorv32.default"
 cells = 250000                                                                                                                                           # the synthesis of 249,540 cells at sky130, rtl-bench 0.2.1
-sky130_period_ps = 50000
+period_ps = { sky130 = 50000 }
 source = "chosen and relaxed, not published, 2026-12-26: 50 ns on the clock; no tool measured it, it only gives the flows a clock to synthesise against"
 
 [[period]]
 variant = "vortex.default"
-sky130_period_ps = 50000
+period_ps = { sky130 = 50000 }
 source = "chosen and relaxed, not published, 2026-12-26: 50 ns on the clock; no tool measured it, it only gives the flows a clock to synthesise against"
 
 [[period]]
 variant = "wally.rv64gc"
-sky130_period_ps = 50000
+period_ps = { sky130 = 50000 }
 source = "chosen and relaxed, not published, 2026-12-26: 50 ns on the clock; no tool measured it, it only gives the flows a clock to synthesise against"
 
 [[period]]
 variant = "naxriscv.rv64"
-sky130_period_ps = 100000
+period_ps = { sky130 = 100000 }
 source = "chosen and relaxed, not published, 2026-12-26: 100 ns on the clock; no tool measured it, it only gives the flows a clock to synthesise against"
 
 [[period]]
 variant = "boom.smallv3"
-sky130_period_ps = 100000
-sky130_clock_ps = { uncore_clk = 100000, jtag_tck = 100000, serial_tl_clk = 100000 }
+period_ps = { sky130 = 100000 }
+clock_ps = { sky130 = { uncore_clk = 100000, jtag_tck = 100000, serial_tl_clk = 100000 } }
 sky130_clock_groups = [["uncore_clk"], ["jtag_tck"], ["serial_tl_clk"]]
 source = "chosen and relaxed, not published, 2026-12-26: 100 ns on every clock, the three clocks in groups of their own; no tool measured it, it only gives the flows a clock to synthesise against"
 
 [[period]]
 variant = "gemmini.rocket16x16"
-sky130_period_ps = 100000
-sky130_clock_ps = { uncore_clk = 100000, jtag_tck = 100000, serial_tl_clk = 100000 }
+period_ps = { sky130 = 100000 }
+clock_ps = { sky130 = { uncore_clk = 100000, jtag_tck = 100000, serial_tl_clk = 100000 } }
 sky130_clock_groups = [["uncore_clk"], ["jtag_tck"], ["serial_tl_clk"]]
 source = "chosen and relaxed, not published, 2026-12-26: 100 ns on every clock, the three clocks in groups of their own; no tool measured it, it only gives the flows a clock to synthesise against"
 
 [[period]]
 variant = "saturn.rocketv256d128"
-sky130_period_ps = 100000
-sky130_clock_ps = { uncore_clk = 100000, jtag_tck = 100000, serial_tl_clk = 100000 }
+period_ps = { sky130 = 100000 }
+clock_ps = { sky130 = { uncore_clk = 100000, jtag_tck = 100000, serial_tl_clk = 100000 } }
 sky130_clock_groups = [["uncore_clk"], ["jtag_tck"], ["serial_tl_clk"]]
 source = "chosen and relaxed, not published, 2026-12-26: 100 ns on every clock, the three clocks in groups of their own; no tool measured it, it only gives the flows a clock to synthesise against"
 
 [[period]]
 variant = "xiangshan.minimal"
-sky130_period_ps = 100000
-sky130_clock_ps = { clk = 100000, rtc_clk = 100000, jtag_tck = 100000 }
+period_ps = { sky130 = 100000 }
+clock_ps = { sky130 = { clk = 100000, rtc_clk = 100000, jtag_tck = 100000 } }
 sky130_clock_groups = [["clk"], ["rtc_clk"], ["jtag_tck"]]
 source = "chosen and relaxed, not published, 2026-12-26: 100 ns on every clock, the three clocks in groups of their own; no tool measured it, it only gives the flows a clock to synthesise against"
 
 [[period]]
 variant = "taxi.eth_phy_10g"
-sky130_period_ps = 50000
-sky130_clock_ps = { tx_clk = 50000, rx_clk = 50000 }
+period_ps = { sky130 = 50000 }
+clock_ps = { sky130 = { tx_clk = 50000, rx_clk = 50000 } }
 sky130_clock_groups = [["tx_clk"], ["rx_clk"]]
 source = "chosen and relaxed, not published, 2026-12-26: 50 ns on every clock, the two clocks in groups of their own; no tool measured it, it only gives the flows a clock to synthesise against"
 
 [[period]]
 variant = "taxi.kc705_gmii"
-sky130_period_ps = 50000
-sky130_clock_ps = { clk = 50000, clk90 = 50000, sfp_gmii_clk = 50000, phy_sgmii_clk = 50000, phy_rgmii_rx_clk = 50000, phy_gmii_rx_clk = 50000, phy_gmii_tx_clk = 50000 }
+period_ps = { sky130 = 50000 }
+clock_ps = { sky130 = { clk = 50000, clk90 = 50000, sfp_gmii_clk = 50000, phy_sgmii_clk = 50000, phy_rgmii_rx_clk = 50000, phy_gmii_rx_clk = 50000, phy_gmii_tx_clk = 50000 } }
 sky130_clock_groups = [
   [
     "clk",
@@ -353,14 +353,14 @@ source = "chosen and relaxed, not published, 2026-12-26: 50 ns on every clock; c
 
 [[period]]
 variant = "occamy.q2c2"
-sky130_period_ps = 43000
-sky130_clock_ps = { clk_i = 43000, clk_periph_i = 143333 }
+period_ps = { sky130 = 43000 }
+clock_ps = { sky130 = { clk_i = 43000, clk_periph_i = 143333 } }
 sky130_clock_groups = [["clk_i"], ["clk_periph_i"]]
 source = "chosen and relaxed, not published, 2026-12-26: clk_i 43 ns as the row of occamy.q2c2_blocks and clk_periph_i at the upstream ratio of 1000 to 300 (143.333 ns), the two clocks in groups of their own; a search of occamy_top.sv of both configurations finds the four crossings in `axi_cdc` (from_soc, to_soc, periph) and `reg_cdc` (hbm_xbar_cfg) and no other instance with both clocks; the single signals between instances of the two domains (interrupts, debug request) were not traced; no tool measured it, it only gives the flows a clock to synthesise against"
 
 [[period]]
 variant = "occamy.full"
-sky130_period_ps = 43000
-sky130_clock_ps = { clk_i = 43000, clk_periph_i = 143333 }
+period_ps = { sky130 = 43000 }
+clock_ps = { sky130 = { clk_i = 43000, clk_periph_i = 143333 } }
 sky130_clock_groups = [["clk_i"], ["clk_periph_i"]]
 source = "chosen and relaxed, not published, 2026-12-26: clk_i 43 ns as the row of occamy.q2c2_blocks and clk_periph_i at the upstream ratio of 1000 to 300 (143.333 ns), the two clocks in groups of their own; a search of occamy_top.sv of both configurations finds the four crossings in `axi_cdc` (from_soc, to_soc, periph) and `reg_cdc` (hbm_xbar_cfg) and no other instance with both clocks; the single signals between instances of the two domains (interrupts, debug request) were not traced; no tool measured it, it only gives the flows a clock to synthesise against"

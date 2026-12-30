@@ -53,7 +53,7 @@ Area and cost of the step against the detailed routing (CPU in s, wall in s, pea
 | cv32e40p.default 8000 | 170214.50, 170440.97 (+0.13 %) | 178.5 / 53.0 / 1288 | 564.4 / 159.0 / 1416 |
 | cv32e40p.default 8040 | 167284.19, 167364.27 (+0.05 %) | 107.5 / 32.3 / 1167 | 521.9 / 137.0 / 1005 |
 
-At the corpus period of each design (`sky130_period_ps`):
+At the corpus period of each design (`period_ps.sky130`):
 
 | design, period (ps) | routing-free WNS | before WNS / TNS / fail | rounds | after WNS | `setup_repair` CPU / wall / memory | `droute` CPU / wall / memory |
 | --- | --- | --- | --- | --- | --- | --- |

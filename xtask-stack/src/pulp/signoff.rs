@@ -217,7 +217,7 @@ pub(crate) fn run(dir: &Path, top: &str, lefs: &[std::path::PathBuf]) -> Result<
     let orfs = std::path::PathBuf::from(
         std::env::var_os("SC_ORFS").context("SC_ORFS is not set (nix develop .#ref)")?,
     );
-    let (platform, files) = crate::place_eval::platform_files(crate::pulp::kit::Kit::SKY130);
+    let (platform, files) = crate::pulp::kit::Kit::SKY130.platform_files()?;
     let platform = orfs.join("flow/platforms").join(platform);
     let platform: Vec<std::path::PathBuf> = files.iter().map(|f| platform.join(f)).collect();
     let dump = dir.join("openroad-insts.tsv");

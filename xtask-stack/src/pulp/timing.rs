@@ -41,13 +41,22 @@ const _: () = assert!(CLOCK_PERIOD / 2.0 > 3300.0);
 /// What the delay of the critical path includes, recorded in every row of a sweep on a kit with
 /// a reference cell (sky130).
 pub(crate) fn constraints(r: &Reference) -> String {
-    format!(
-        "clock periods set to the recorded period, io delays 0, set_driving_cell uses {} pin {} \
+    match &r.load_rule {
+        LoadRule::Fixed => format!(
+            "clock periods set to the recorded period, io delays 0, set_driving_cell uses {} pin {} \
+(the ASAP7 cell is not in the library), set_load is {} in the capacitance unit of the library, \
+the other times and capacitances converted from the ps and fF of the file to the units of the \
+library",
+            r.driving_cell, r.driving_pin, r.load
+        ),
+        LoadRule::FanoutOf { input_pin, fanout } => format!(
+            "clock periods set to the recorded period, io delays 0, set_driving_cell uses {} pin {} \
 (the ASAP7 cell is not in the library), set_load is {} times the input capacitance of {} pin {} \
 ({} in the capacitance unit of the library), the other times and capacitances converted from \
 the ps and fF of the file to the units of the library",
-        r.driving_cell, r.driving_pin, r.fanout, r.driving_cell, r.input_pin, r.load
-    )
+            r.driving_cell, r.driving_pin, fanout, r.driving_cell, input_pin, r.load
+        ),
+    }
 }
 
 /// What the delay of the critical path includes, recorded in every row of an ASAP7 sweep.
@@ -432,12 +441,19 @@ pub(crate) struct Reference {
     pub driving_cell: String,
     /// The output pin of the driving cell (`set_driving_cell -pin`).
     pub driving_pin: String,
-    /// The input pin whose capacitance the load is a multiple of.
-    pub input_pin: String,
-    pub fanout: u32,
-    /// `set_load`, in the capacitance unit of the kit: `fanout` times the capacitance of the
-    /// input pin.
+    /// What the load is.
+    pub load_rule: LoadRule,
+    /// `set_load`, in the capacitance unit of the kit.
     pub load: f64,
+}
+
+/// Where the load of a [`Reference`] comes from.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum LoadRule {
+    /// `fanout` times the capacitance of the input pin `input_pin` of the driving cell.
+    FanoutOf { input_pin: String, fanout: u32 },
+    /// A fixed capacitance the owners of the kit give.
+    Fixed,
 }
 
 /// The units of the constraint file as the flow of a kit reads it.
@@ -1335,8 +1351,10 @@ mod tests {
         let r = Reference {
             driving_cell: "inv_1".into(),
             driving_pin: "Y".into(),
-            input_pin: "A".into(),
-            fanout: 4,
+            load_rule: LoadRule::FanoutOf {
+                input_pin: "A".into(),
+                fanout: 4,
+            },
             load: 0.0071,
         };
         let hd_units = SdcUnits {
@@ -1509,8 +1527,10 @@ create_clock -name m -period $clk_period a
         let r = Reference {
             driving_cell: "c".into(),
             driving_pin: "Y".into(),
-            input_pin: "A".into(),
-            fanout: 4,
+            load_rule: LoadRule::FanoutOf {
+                input_pin: "A".into(),
+                fanout: 4,
+            },
             load: 0.1,
         };
         let with_ref = SdcUnits {

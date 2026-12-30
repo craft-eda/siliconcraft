@@ -142,14 +142,14 @@ impl BufferOrder {
 /// A set of target periods of the judged runs of `--front-at`, one period per variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub(crate) enum TargetSet {
-    /// The `sky130_period_ps` of the variant.
+    /// The sky130 `period_ps` of the variant.
     Period,
-    /// 0.9 times `sky130_period_ps`, rounded up to whole ps.
+    /// 0.9 times the sky130 `period_ps`, rounded up to whole ps.
     Tight,
 }
 
 impl TargetSet {
-    /// The target of `period_ps` (the `sky130_period_ps` of a variant) in this set, in ps.
+    /// The target of `period_ps` (the sky130 `period_ps` of a variant) in this set, in ps.
     pub(crate) fn target_ps(self, period_ps: u64) -> u64 {
         match self {
             TargetSet::Period => period_ps,
@@ -1424,6 +1424,8 @@ pub(crate) fn run_flow(root: &Path, o: &Options) -> Result<PathBuf> {
     check_arm(o)?;
     if o.flow == Flow::Orfs {
         o.kit.require_orfs_flow()?;
+    } else {
+        o.kit.require_flow_to(&o.to, o.front != FrontMode::Off)?;
     }
     match o.flow {
         Flow::Ours => run(root, o),
@@ -3361,7 +3363,7 @@ fn freeze_checkpoint(env: &Env, v: &Variant, run_dir: &Path, step: &str) -> Resu
         "buffer_order": format!("{:?}", env.o.buffer_order),
         "target_sets": env.o.arm.targets.iter().map(|t| format!("{t:?}")).collect::<Vec<_>>(),
         "front_at": env.o.front_at,
-        "period_ps": v.sky130_period_ps,
+        "period_ps": v.period_of(Kit::SKY130),
     });
     std::fs::write(
         files.join(FREEZE_STAMP),
@@ -4033,7 +4035,7 @@ fn run_thread(
     std::fs::create_dir_all(run_dir.join("out")).ok();
     let mut sets = p.sets.clone();
     sets.extend(["--set".to_owned(), format!("run.threads={threads}")]);
-    sets.extend(run_set_args(env.o, v.sky130_period_ps, &p.arm.moved));
+    sets.extend(run_set_args(env.o, v.period_of(Kit::SKY130), &p.arm.moved));
     let all = flow_steps_of(env, v, p.macros, p.chip)
         .unwrap_or_else(|_| flow_steps(env, p.macros, p.chip));
     let cap_kib = env.mem_cap_mib * 1024;
@@ -5116,12 +5118,17 @@ fn select_from(
 fn flow_cts_and_wire(
     config: &str,
     kit: Kit,
-) -> Result<(Option<CtsKit>, crate::place_eval::WireRc)> {
-    let wire = crate::place_eval::flow_wire(config, kit)?;
-    let cts = super::kit::cts_kit(config, kit)?.map(|mut c| {
-        c.wire = wire;
-        c
-    });
+) -> Result<(Option<CtsKit>, Option<crate::place_eval::WireRc>)> {
+    let wire = crate::place_eval::flow_wire_or_layers(config, kit)?;
+    // The clock tree steps need the rows; a kit with clock tree data and none is an error.
+    let cts = match (super::kit::cts_kit(config, kit)?, wire) {
+        (Some(mut c), Some(w)) => {
+            c.wire = w;
+            Some(c)
+        }
+        (Some(_), None) => bail!("kit {} has clock tree data but no wire rows", kit.id()),
+        (None, _) => None,
+    };
     Ok((cts, wire))
 }
 
@@ -5294,7 +5301,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let config = std::fs::read_to_string(root.join(crate::ref_synth::CONFIG))
         .with_context(|| crate::ref_synth::CONFIG.to_owned())?;
     let (cts, flow_wire) = flow_cts_and_wire(&config, o.kit)?;
-    let timer_knobs = crate::place_eval::step_knobs(&flow_wire)?;
+    let timer_knobs = crate::place_eval::step_knobs_of(flow_wire.as_ref())?;
     if cts.is_none() {
         println!("note: kit has no clock tree data (`cts_cells`): the flow stops after placement");
     }
@@ -6074,6 +6081,7 @@ mod tests {
     #[test]
     fn the_flow_takes_the_calibrated_estimate_for_the_clock_tree_and_the_timers() {
         let (cts, wire) = flow_cts_and_wire(&config_text(), Kit::SKY130).unwrap();
+        let wire = wire.unwrap();
         assert!(wire.signal_c_by_table);
         assert_eq!(cts.unwrap().wire, wire);
         assert_eq!(
@@ -6621,7 +6629,7 @@ mod tests {
                 horizontal: vec!["met3".into()],
                 vertical: vec!["met2".into()],
             },
-            crate::place_eval::flow_wire(&config_text(), Kit::SKY130).unwrap(),
+            Some(crate::place_eval::flow_wire(&config_text(), Kit::SKY130).unwrap()),
             Some(0.6),
         )
         .unwrap();
@@ -6677,7 +6685,7 @@ mod tests {
                 horizontal: vec!["met3".into()],
                 vertical: vec!["met2".into()],
             },
-            crate::place_eval::flow_wire(&config_text(), Kit::SKY130).unwrap(),
+            Some(crate::place_eval::flow_wire(&config_text(), Kit::SKY130).unwrap()),
             Some(0.6),
         )
         .unwrap();
@@ -9082,7 +9090,7 @@ mod tests {
         o.variants = vec!["caliptra.core".to_owned()];
         let e = select_from(&m, &pkg, &o).unwrap_err().to_string();
         assert!(e.starts_with("caliptra.core cannot run: "), "{e}");
-        assert!(e.contains("sky130_period_ps"), "{e}");
+        assert!(e.contains("period_ps for kit sky130"), "{e}");
         // A named variant that can run is selected.
         o.variants = vec!["ibex.minimal".to_owned()];
         let (run, skipped) = select_from(&m, &pkg, &o).unwrap();
@@ -9165,7 +9173,7 @@ mod tests {
         o.to.insert("caliptra.core".to_owned(), "elaborate".to_owned());
         let e = select_from(&m, &pkg, &o).unwrap_err().to_string();
         assert!(
-            e.starts_with("caliptra.core cannot run: ") && e.contains("sky130_period_ps"),
+            e.starts_with("caliptra.core cannot run: ") && e.contains("period_ps for kit sky130"),
             "{e}"
         );
         // The same variant to the placement has the chip rule again.
@@ -9188,9 +9196,10 @@ mod tests {
             buffers: vec![],
             site: String::new(),
             io_layers: crate::pulp::kit::IoLayers::default(),
-            wire: crate::place_eval::WireRc::default(),
+            wire: Some(crate::place_eval::WireRc::default()),
             tap: None,
             reference: None,
+            tie_cells: std::collections::BTreeMap::new(),
             place_density: 0.6,
         };
         let tap = TapKit {
@@ -9297,9 +9306,10 @@ mod tests {
             buffers: vec![],
             site: String::new(),
             io_layers: crate::pulp::kit::IoLayers::default(),
-            wire: crate::place_eval::WireRc::default(),
+            wire: Some(crate::place_eval::WireRc::default()),
             tap: None,
             reference: None,
+            tie_cells: std::collections::BTreeMap::new(),
             place_density: 0.6,
         };
         let tap = TapKit {
@@ -9441,9 +9451,12 @@ mod tests {
             "{text}"
         );
         // A variant without a period never reaches the copy.
-        v.sky130_period_ps = None;
+        v.period_ps.clear();
         let e = v.period_ps(Kit::SKY130, None).unwrap_err();
-        assert!(e.to_string().contains("no sky130_period_ps"), "{e}");
+        assert!(
+            e.to_string().contains("has no period_ps for kit sky130"),
+            "{e}"
+        );
     }
 
     #[test]
@@ -9461,9 +9474,10 @@ mod tests {
             buffers: vec![],
             site: String::new(),
             io_layers: crate::pulp::kit::IoLayers::default(),
-            wire: crate::place_eval::WireRc::default(),
+            wire: Some(crate::place_eval::WireRc::default()),
             tap: None,
             reference: None,
+            tie_cells: std::collections::BTreeMap::new(),
             place_density: 0.6,
         };
         let tap = TapKit {

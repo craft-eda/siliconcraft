@@ -1912,8 +1912,8 @@ fn constraints_of(
         }
     } else if let Some(ps) = period.map(|p| p.ps) {
         // The package lists no constraint file: the clocks get the period of the run.
-        // Stays code: `sky130_clock_ps` is a column of the variant row for sky130 only.
-        let path = place(&rv.period_sdc(ps, c.kit == Kit::SKY130)?)?;
+        // Stays code: the per-clock periods are `clock_ps` of the kit.
+        let path = place(&rv.period_sdc(ps, Some(c.kit))?)?;
         Constraints {
             timed: true,
             ..Constraints::one(&path)
@@ -2597,9 +2597,10 @@ mod tests {
                 buffers: vec![],
                 site: String::new(),
                 io_layers: crate::pulp::kit::IoLayers::default(),
-                wire: crate::place_eval::WireRc::default(),
+                wire: Some(crate::place_eval::WireRc::default()),
                 tap: None,
                 reference: None,
+                tie_cells: std::collections::BTreeMap::new(),
                 place_density: 0.6,
             },
             areas: &areas,
@@ -2833,7 +2834,7 @@ mod tests {
             id: id.into(),
             top: "t".into(),
             cells: 20_000,
-            sky130_period_ps: Some(8000),
+            period_ps: [("sky130".to_string(), 8000)].into(),
             period_source: Some("v0: test".into()),
             ..Variant::default()
         }
@@ -2882,9 +2883,10 @@ mod tests {
                 buffers: vec![],
                 site: String::new(),
                 io_layers: crate::pulp::kit::IoLayers::default(),
-                wire: crate::place_eval::WireRc::default(),
+                wire: Some(crate::place_eval::WireRc::default()),
                 tap: None,
                 reference: None,
+                tie_cells: std::collections::BTreeMap::new(),
                 place_density: 0.6,
             },
             areas: &areas,
@@ -2954,9 +2956,10 @@ mod tests {
             buffers: vec![],
             site: String::new(),
             io_layers: crate::pulp::kit::IoLayers::default(),
-            wire: crate::place_eval::WireRc::default(),
+            wire: Some(crate::place_eval::WireRc::default()),
             tap: None,
             reference: None,
+            tie_cells: std::collections::BTreeMap::new(),
             place_density: 0.6,
         };
         let mke = |o| Env {
@@ -2977,12 +2980,15 @@ mod tests {
             opensta: None,
         };
         let v = shaped(tmp.path(), "caliptra.core");
-        assert_eq!(v.sky130_period_ps, None);
+        assert_eq!(v.period_of(Kit::SKY130), None);
         let row = run_variant(&mke(&o), &v);
         assert_eq!(row.status, Status::Error);
         assert_eq!(row.failed_step.as_deref(), Some("setup"));
         let e = row.first_error.unwrap();
-        assert!(e.contains("caliptra.core has no sky130_period_ps"), "{e}");
+        assert!(
+            e.contains("caliptra.core has no period_ps for kit sky130"),
+            "{e}"
+        );
         assert_eq!(row.clock_period_ps, None);
         // The override is a measurement: the flow goes on to the next failure (no `siliconcraft`), and
         // the row records the period and that it came from the option.
@@ -3046,9 +3052,10 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
                 buffers: vec![],
                 site: String::new(),
                 io_layers: crate::pulp::kit::IoLayers::default(),
-                wire: crate::place_eval::WireRc::default(),
+                wire: Some(crate::place_eval::WireRc::default()),
                 tap: None,
                 reference: None,
+                tie_cells: std::collections::BTreeMap::new(),
                 place_density: 0.6,
             },
             areas: &areas,
@@ -3058,7 +3065,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         };
         let mut v = shaped(tmp.path(), "ibex.minimal");
         // No period, so no run at the design period.
-        v.asap7_period_ps = None;
+        v.period_ps.remove("asap7");
         let r = run_variant(&env, &v);
         assert_eq!(
             (r.status, r.failed_step.as_deref()),
@@ -3153,7 +3160,10 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             (p.id.as_str(), p.top.as_str()),
             ("opentitan.earlgrey", "chip_earlgrey_asic")
         );
-        assert_eq!((p.cells, p.sky130_period_ps), (1_160_000, Some(10_000)));
+        assert_eq!(
+            (p.cells, p.period_of(Kit::SKY130)),
+            (1_160_000, Some(10_000))
+        );
         assert!(p.pnr);
     }
 
@@ -3446,9 +3456,10 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
                 horizontal: vec!["h".into()],
                 vertical: vec!["v".into()],
             },
-            wire: crate::place_eval::WireRc::default(),
+            wire: Some(crate::place_eval::WireRc::default()),
             tap: None,
             reference: None,
+            tie_cells: std::collections::BTreeMap::new(),
             place_density: 0.6,
         };
         let sets = set_args(
@@ -3997,9 +4008,10 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
                 buffers: vec![],
                 site: String::new(),
                 io_layers: crate::pulp::kit::IoLayers::default(),
-                wire: crate::place_eval::WireRc::default(),
+                wire: Some(crate::place_eval::WireRc::default()),
                 tap: None,
                 reference: None,
+                tie_cells: std::collections::BTreeMap::new(),
                 place_density: 0.6,
             },
             areas: &areas,
@@ -4092,9 +4104,10 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
                 buffers: vec![],
                 site: String::new(),
                 io_layers: crate::pulp::kit::IoLayers::default(),
-                wire: crate::place_eval::WireRc::default(),
+                wire: Some(crate::place_eval::WireRc::default()),
                 tap: None,
                 reference: None,
+                tie_cells: std::collections::BTreeMap::new(),
                 place_density: 0.6,
             },
             areas: &areas,
@@ -4490,9 +4503,10 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
                 buffers: vec![],
                 site: String::new(),
                 io_layers: crate::pulp::kit::IoLayers::default(),
-                wire: crate::place_eval::WireRc::default(),
+                wire: Some(crate::place_eval::WireRc::default()),
                 tap: None,
                 reference: None,
+                tie_cells: std::collections::BTreeMap::new(),
                 place_density: 0.6,
             },
             areas: &areas,

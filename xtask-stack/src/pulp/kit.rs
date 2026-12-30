@@ -13,7 +13,7 @@ use std::sync::{Mutex, OnceLock};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
-use super::timing::{Reference, SdcUnits};
+use super::timing::{LoadRule, Reference, SdcUnits};
 use crate::ref_synth::{CONFIG, Config};
 
 /// The text of `bench/reference/synth.toml` of the workspace, read once: the kit table and the
@@ -72,11 +72,16 @@ pub(crate) struct KitFacts {
     /// The environment variable of the I/O cell package; none: the kit has no I/O cells.
     #[serde(default)]
     pub io_package_env: Option<String>,
-    /// The platform folder of the reference flow scripts (`flow/platforms/<name>`).
-    pub platform: String,
-    /// `TECH_LEF` and `SC_LEF` of the platform, relative to its folder.
-    pub platform_tech_lef: String,
-    pub platform_cell_lef: String,
+    /// The platform folder of the reference flow scripts (`flow/platforms/<name>`); none: the
+    /// reference flow has no platform for this kit (`no_orfs_flow` says why).
+    #[serde(default)]
+    pub platform: Option<String>,
+    /// `TECH_LEF` and `SC_LEF` of the platform, relative to its folder; both or none, as the
+    /// platform.
+    #[serde(default)]
+    pub platform_tech_lef: Option<String>,
+    #[serde(default)]
+    pub platform_cell_lef: Option<String>,
     /// `CORNER` of the platform, for the platforms that select one.
     #[serde(default)]
     pub platform_corner: Option<String>,
@@ -91,7 +96,14 @@ pub(crate) struct KitFacts {
     /// Why the reference flow does not run this kit; none: it runs it.
     #[serde(default)]
     pub no_orfs_flow: Option<String>,
-    pub cts_reference: CtsReference,
+    /// Why our corpus flow (`bench corpus pnr`) runs this kit to the stage `synth` only; none:
+    /// it runs the whole flow. Any other `--to` and every front mode is refused with the reason.
+    #[serde(default)]
+    pub synth_only: Option<String>,
+    /// How the reference flow builds the clock tree; none: the kit has no reference flow
+    /// (`no_orfs_flow`).
+    #[serde(default)]
+    pub cts_reference: Option<CtsReference>,
     pub track_source: TrackSource,
     /// The extraction rules file of the kit, relative to the workspace root; none: the kit has
     /// no extraction.
@@ -100,7 +112,7 @@ pub(crate) struct KitFacts {
 }
 
 /// The keys of an entry that are [`KitFacts`] and not [`KitEntry`].
-const FACT_KEYS: [&str; 18] = [
+const FACT_KEYS: [&str; 19] = [
     "id",
     "technology",
     "library",
@@ -116,6 +128,7 @@ const FACT_KEYS: [&str; 18] = [
     "sclib",
     "site_um",
     "no_orfs_flow",
+    "synth_only",
     "cts_reference",
     "track_source",
     "rcx_rules",
@@ -167,6 +180,26 @@ impl Registry {
             } else {
                 rest.try_into::<KitEntry>()
                     .with_context(|| format!("{CONFIG}: kit `{name}`"))?;
+            }
+            let platform = [
+                facts.platform.is_some(),
+                facts.platform_tech_lef.is_some(),
+                facts.platform_cell_lef.is_some(),
+            ];
+            if platform.iter().any(|p| *p) != platform.iter().all(|p| *p) {
+                bail!(
+                    "{CONFIG}: kit `{name}` has some of `platform`, `platform_tech_lef` and `platform_cell_lef`, not all"
+                );
+            }
+            if !platform[0] && facts.no_orfs_flow.is_none() {
+                bail!(
+                    "{CONFIG}: kit `{name}` has no `platform`, so it needs `no_orfs_flow` with the reason"
+                );
+            }
+            if facts.cts_reference.is_none() && facts.no_orfs_flow.is_none() {
+                bail!(
+                    "{CONFIG}: kit `{name}` has no `cts_reference`, so it needs `no_orfs_flow` with the reason"
+                );
             }
             if let Some(sclib) = &facts.sclib
                 && let Some(other) = sclibs.insert(sclib.clone(), name.clone())
@@ -228,6 +261,7 @@ impl Kit {
     pub(crate) const ASAP7: Kit = Kit("asap7");
     /// asap7sc7p5t in the three Vt classes R, L and SL on one site, TT CCS.
     /// `[kit.asap7_mvt]` of `bench/reference/synth.toml` lists what differs from `[kit.asap7]`.
+    #[cfg(test)]
     pub(crate) const ASAP7_MVT: Kit = Kit("asap7-mvt");
 
     /// The kit with the id `name`.
@@ -268,6 +302,32 @@ impl Kit {
         self.0
     }
 
+    /// The platform folder of the reference flow scripts and its `TECH_LEF` and `SC_LEF`,
+    /// relative to it.
+    ///
+    /// # Errors
+    /// The kit has no platform (`no_orfs_flow` gives the reason).
+    pub(crate) fn platform_files(self) -> Result<(&'static str, [&'static str; 2])> {
+        let f = self.facts();
+        match (&f.platform, &f.platform_tech_lef, &f.platform_cell_lef) {
+            (Some(p), Some(t), Some(c)) => Ok((p.as_str(), [t.as_str(), c.as_str()])),
+            // A kit with no platform has `no_orfs_flow` (checked when the table is read).
+            _ => bail!(
+                "kit {} has no platform of the reference flow: {}",
+                self.0,
+                f.no_orfs_flow.as_deref().unwrap_or_default()
+            ),
+        }
+    }
+
+    /// The platform folder name of the reference flow scripts.
+    ///
+    /// # Errors
+    /// The kit has no platform.
+    pub(crate) fn platform(self) -> Result<&'static str> {
+        Ok(self.platform_files()?.0)
+    }
+
     /// Refuses a kit that the reference flow does not run (`no_orfs_flow`), with the reason.
     ///
     /// # Errors
@@ -276,6 +336,28 @@ impl Kit {
         match &self.facts().no_orfs_flow {
             Some(why) => bail!("--kit {} has no flow of ORFS: {why}", self.0),
             None => Ok(()),
+        }
+    }
+
+    /// Refuses a run of our corpus flow past the stage `synth` on a kit that has `synth_only`,
+    /// with the reason. `to` is the stage each variant runs to (`--to`; empty: the whole flow);
+    /// `front` says that the run is a front mode, which runs through the placement.
+    ///
+    /// # Errors
+    /// The entry of the kit gives a reason and the run goes past the stage `synth`.
+    pub(crate) fn require_flow_to(
+        self,
+        to: &std::collections::BTreeMap<String, String>,
+        front: bool,
+    ) -> Result<()> {
+        match &self.facts().synth_only {
+            Some(why) if front || to.is_empty() || to.values().any(|s| s != "synth") => {
+                bail!(
+                    "--kit {} runs to the stage synth only (`--to synth`): {why}",
+                    self.0
+                )
+            }
+            _ => Ok(()),
         }
     }
 
@@ -483,6 +565,10 @@ pub(crate) struct KitEntry {
     pub tech_lef: String,
     pub cell_lefs: Vec<String>,
     pub dont_use: Vec<String>,
+    /// Patterns added to `synth.dont_use` of the synthesis steps only: cells that logic
+    /// synthesis may not map to but the timing repair steps may still use.
+    #[serde(default)]
+    pub synth_only_dont_use: Vec<String>,
     /// The buffers of the stage `buffer` (`opt.buffers`).
     #[serde(default)]
     pub buffers: Vec<String>,
@@ -564,9 +650,32 @@ pub(crate) struct KitEntry {
     /// The clock estimate of a timing flow on the kit (`wire.clock_*` knobs).
     #[serde(default)]
     pub wire_clock: Option<WireRcRow>,
+    /// The kit has no wire rows and the timer takes the mean RC of the routing layers of the
+    /// library (`wire.signal_layer_range` unset). A kit without wire rows must say so.
+    #[serde(default)]
+    pub wire_layers: bool,
     /// The routing track rules of `floorplan.init` (`tracks`), those of the reference platform.
     #[serde(default)]
     pub tracks: Vec<TrackRow>,
+    /// The driving cell and the load of the constraint files of the flow when the kit has not
+    /// the cells of the corpus files; none: the files are read as written.
+    #[serde(default)]
+    pub reference: Option<FixedReference>,
+    /// The tie cells by name, each with the constants it is used for (`low`, `high` or `both`):
+    /// the knob `tie.cell`. A kit whose Liberty file flags its tie cells `dont_use` names them.
+    #[serde(default)]
+    pub tie_cells: BTreeMap<String, String>,
+}
+
+/// A driving cell and a fixed load for the constraint files of a kit (`set_driving_cell`,
+/// `set_load`), with the source of the values in the comment of the entry.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FixedReference {
+    pub driving_cell: String,
+    pub driving_pin: String,
+    /// `set_load` in fF; written in the capacitance unit of the Liberty files of the kit.
+    pub load_ff: f64,
 }
 
 /// A track rule of `bench/reference/synth.toml`: the `tracks` parameter of `floorplan.init`.
@@ -671,6 +780,7 @@ pub(crate) struct KitData {
     pub wire_clock: Option<WireRcRow>,
     pub flow_wire_signal: Option<FlowSignalRow>,
     pub flow_wire_clock: Option<WireRcRow>,
+    pub wire_layers: bool,
     pub layer_rc: Vec<LayerRcRow>,
     pub via_rc: Vec<ViaRcRow>,
     pub tracks: Vec<TrackRow>,
@@ -723,6 +833,7 @@ pub(crate) fn data(text: &str, kit: Kit) -> Result<KitData> {
             wire_clock: l.wire_clock,
             flow_wire_signal: l.flow_wire_signal,
             flow_wire_clock: l.flow_wire_clock,
+            wire_layers: false,
             layer_rc: Vec::new(),
             via_rc: l.via_rc.clone(),
             tracks: Vec::new(),
@@ -756,6 +867,7 @@ pub(crate) fn data(text: &str, kit: Kit) -> Result<KitData> {
         wire_clock: e.wire_clock,
         flow_wire_signal: e.flow_wire_signal,
         flow_wire_clock: None,
+        wire_layers: e.wire_layers,
         layer_rc: e.layer_rc,
         via_rc: e.via_rc,
         tracks: e.tracks,
@@ -1066,8 +1178,9 @@ pub(crate) struct BufferingKit {
     pub buffers: Vec<String>,
     pub site: String,
     pub io_layers: IoLayers,
-    /// The unit RC of the signal and clock wires, the knobs `wire.*`.
-    pub wire: crate::place_eval::WireRc,
+    /// The unit RC of the signal and clock wires, the knobs `wire.*`; none: the kit has no rows
+    /// and the timer takes the mean over the routing layers of the library.
+    pub wire: Option<crate::place_eval::WireRc>,
     /// The target density of the trial placement (`place.global.target_density`): that of the
     /// global placements of the corpus flow (`place_density`), so the trial models the
     /// placement it predicts.
@@ -1078,6 +1191,8 @@ pub(crate) struct BufferingKit {
     /// The driving cell and the load that replace those of the corpus constraint files; none:
     /// the files are read as written (ASAP7).
     pub reference: Option<Reference>,
+    /// The tie cells of the kit (`tie.cell`); empty: the stage `ties` chooses by function.
+    pub tie_cells: BTreeMap<String, String>,
 }
 
 impl BufferingKit {
@@ -1087,7 +1202,7 @@ impl BufferingKit {
         buffers: &[String],
         site: Option<&str>,
         io_layers: IoLayers,
-        wire: crate::place_eval::WireRc,
+        wire: Option<crate::place_eval::WireRc>,
         place_density: Option<f64>,
     ) -> Result<BufferingKit> {
         let miss = |what: &str| {
@@ -1108,6 +1223,7 @@ impl BufferingKit {
             place_density,
             tap: None,
             reference: None,
+            tie_cells: BTreeMap::new(),
         })
     }
 
@@ -1149,7 +1265,7 @@ impl BufferingKit {
             "synth.wire.io_layers_vertical",
             serde_json::to_string(&self.io_layers.vertical)?,
         ));
-        for (k, v) in self.wire.knobs() {
+        for (k, v) in self.wire.iter().flat_map(crate::place_eval::WireRc::knobs) {
             out.extend(one(k, format!("{v:?}")));
         }
         if let Some(t) = &self.tap {
@@ -1167,6 +1283,21 @@ impl BufferingKit {
                     serde_json::to_string(&[e])?,
                 ));
             }
+        }
+        if !self.tie_cells.is_empty() {
+            // A TOML inline table, as the knob reads its value.
+            let rows: Vec<String> = self
+                .tie_cells
+                .iter()
+                .map(|(k, v)| {
+                    format!(
+                        "{} = {}",
+                        serde_json::to_string(k).unwrap_or_default(),
+                        serde_json::to_string(v).unwrap_or_default()
+                    )
+                })
+                .collect();
+            out.extend(one("tie.cell", format!("{{ {} }}", rows.join(", "))));
         }
         Ok(out)
     }
@@ -1197,11 +1328,17 @@ pub(crate) struct KitFiles {
     pub buffering: BufferingKit,
 }
 
-/// The `dont_use` list of the synthesis steps of a kit: its base list, then one pattern for
+/// The `dont_use` list of the synthesis steps of a kit: its base list, its `synth_only_dont_use`
+/// patterns, then one pattern for
 /// each declared Vt class that is not in `synth_vt_classes` (in order of first appearance in
 /// `vt_classes`). A kit without `synth_vt_classes` has the base list.
 pub(crate) fn synth_dont_use(e: &KitEntry) -> Result<Vec<String>> {
     let mut out = e.dont_use.clone();
+    for p in &e.synth_only_dont_use {
+        if !out.contains(p) {
+            out.push(p.clone());
+        }
+    }
     if e.synth_vt_classes.is_empty() {
         return Ok(out);
     }
@@ -1304,47 +1441,58 @@ fn check_buildable_library(kit: &str, library: &str) -> Result<()> {
 /// Builds the compiled libraries of `kit` with `siliconcraft` and returns its files.
 pub(crate) fn prepare(root: &Path, kit: Kit, sc: &Path) -> Result<KitFiles> {
     let text = std::fs::read_to_string(root.join(CONFIG)).with_context(|| CONFIG.to_owned())?;
-    let f = kit.facts();
-    if let Some(name) = &f.library {
-        // A kit whose data is a library table is built from the platform LEF files of the
-        // reference flow (`build_sclib`): its tech LEF has the layer RC, the via resistance is
-        // a parameter. `build_sclib` is the sky130 library (its Liberty file, LEF files and via
-        // RC are those of `sky130_hd`), so another library is refused instead of built wrong.
-        check_buildable_library(kit.entry_name(), name)?;
-        let hd = env_dir(&f.liberty_env)?;
-        let cfg: Config = toml::from_str(&text).with_context(|| format!("bad {CONFIG}"))?;
-        let lib = cfg
-            .library
-            .get(name)
-            .with_context(|| format!("{CONFIG}: no library `{name}`"))?;
-        let sclib = crate::ref_designs::build_sclib(root, &hd, sc)?;
-        let liberty = hd.join(&lib.liberty);
-        let d = data(&text, kit)?;
-        let bytes = std::fs::read(&liberty).with_context(|| liberty.display().to_string())?;
-        let (parsed, _) = sc_liberty::read(&bytes, &liberty.display().to_string())
-            .map_err(|d| anyhow::anyhow!("{}: {d:?}", liberty.display()))?;
-        let cap_pf = cap_unit_pf(&parsed).with_context(|| liberty.display().to_string())?;
-        return Ok(KitFiles {
-            library: stem(&liberty),
-            libertys: vec![liberty.clone()],
-            sclibs: vec![sclib],
-            dont_use: lib.dont_use.clone(),
-            synth_dont_use: lib.dont_use.clone(),
-            buffering: BufferingKit {
-                reference: Some(reference(&liberty, &parsed, lib, cap_pf)?),
-                tap: Some(tap_kit(&text, kit)?),
-                ..BufferingKit::new(
-                    name,
-                    &d.buffers,
-                    d.site.as_deref(),
-                    IoLayers::of(name, &d.io_layers_horizontal, &d.io_layers_vertical)?,
-                    crate::place_eval::flow_wire(&text, kit)?,
-                    d.place_density,
-                )?
-            },
-        });
+    match &kit.facts().library {
+        Some(name) => prepare_library(root, kit, sc, &text, name),
+        None => prepare_entry(root, kit, sc, &text),
     }
-    let e = entry(&text, kit.entry_name())?;
+}
+
+/// The files of a kit whose data is a library table of `bench/reference/synth.toml`.
+fn prepare_library(root: &Path, kit: Kit, sc: &Path, text: &str, name: &str) -> Result<KitFiles> {
+    let f = kit.facts();
+    // A kit whose data is a library table is built from the platform LEF files of the
+    // reference flow (`build_sclib`): its tech LEF has the layer RC, the via resistance is
+    // a parameter. `build_sclib` is the sky130 library (its Liberty file, LEF files and via
+    // RC are those of `sky130_hd`), so another library is refused instead of built wrong.
+    check_buildable_library(kit.entry_name(), name)?;
+    let hd = env_dir(&f.liberty_env)?;
+    let cfg: Config = toml::from_str(text).with_context(|| format!("bad {CONFIG}"))?;
+    let lib = cfg
+        .library
+        .get(name)
+        .with_context(|| format!("{CONFIG}: no library `{name}`"))?;
+    let sclib = crate::ref_designs::build_sclib(root, &hd, sc)?;
+    let liberty = hd.join(&lib.liberty);
+    let d = data(text, kit)?;
+    let bytes = std::fs::read(&liberty).with_context(|| liberty.display().to_string())?;
+    let (parsed, _) = sc_liberty::read(&bytes, &liberty.display().to_string())
+        .map_err(|d| anyhow::anyhow!("{}: {d:?}", liberty.display()))?;
+    let cap_pf = cap_unit_pf(&parsed).with_context(|| liberty.display().to_string())?;
+    Ok(KitFiles {
+        library: stem(&liberty),
+        libertys: vec![liberty.clone()],
+        sclibs: vec![sclib],
+        dont_use: lib.dont_use.clone(),
+        synth_dont_use: lib.dont_use.clone(),
+        buffering: BufferingKit {
+            reference: Some(reference(&liberty, &parsed, lib, cap_pf)?),
+            tap: Some(tap_kit(text, kit)?),
+            ..BufferingKit::new(
+                name,
+                &d.buffers,
+                d.site.as_deref(),
+                IoLayers::of(name, &d.io_layers_horizontal, &d.io_layers_vertical)?,
+                crate::place_eval::flow_wire_or_layers(text, kit)?,
+                d.place_density,
+            )?
+        },
+    })
+}
+
+/// The files of a kit whose data is its own entry of `bench/reference/synth.toml`.
+fn prepare_entry(root: &Path, kit: Kit, sc: &Path, text: &str) -> Result<KitFiles> {
+    let f = kit.facts();
+    let e = entry(text, kit.entry_name())?;
     let dir = env_dir(&f.lef_env)?;
     let lib_dir = match &f.ccs_liberty_env {
         Some(v) => env_dir(v)?,
@@ -1373,6 +1521,8 @@ pub(crate) fn prepare(root: &Path, kit: Kit, sc: &Path) -> Result<KitFiles> {
         sc,
     )?];
     let name = kit.entry_name();
+    let e_reference = e.reference.clone();
+    let e_ties = e.tie_cells.clone();
     Ok(KitFiles {
         library: libertys
             .iter()
@@ -1382,19 +1532,77 @@ pub(crate) fn prepare(root: &Path, kit: Kit, sc: &Path) -> Result<KitFiles> {
         libertys,
         sclibs,
         buffering: BufferingKit {
-            tap: Some(tap_kit(&text, kit)?),
+            tap: Some(tap_kit(text, kit)?),
             ..BufferingKit::new(
                 name,
                 &e.buffers,
                 e.site.as_deref(),
                 IoLayers::of(name, &e.io_layers_horizontal, &e.io_layers_vertical)?,
-                crate::place_eval::flow_wire(&text, kit)?,
+                crate::place_eval::flow_wire_or_layers(text, kit)?,
                 e.place_density,
             )?
         },
         synth_dont_use: synth_dont_use(&e)?,
         dont_use: e.dont_use,
     })
+    .and_then(|mut files| {
+        files.buffering.tie_cells.clone_from(&e_ties);
+        check_named_cells(&files.libertys, e_reference.as_ref(), &e_ties)?;
+        if let Some(r) = &e_reference {
+            files.buffering.reference = Some(Reference {
+                driving_cell: r.driving_cell.clone(),
+                driving_pin: r.driving_pin.clone(),
+                load_rule: LoadRule::Fixed,
+                load: r.load_ff * 0.001 / kit.cap_unit_pf()?,
+            });
+        }
+        Ok(files)
+    })
+}
+
+/// Checks the cells that the entry names against the Liberty files of the kit: the driving cell
+/// of `reference` with its output pin, and each tie cell. An unknown cell or pin is an error
+/// before any run.
+fn check_named_cells(
+    libertys: &[PathBuf],
+    reference: Option<&FixedReference>,
+    ties: &BTreeMap<String, String>,
+) -> Result<()> {
+    if reference.is_none() && ties.is_empty() {
+        return Ok(());
+    }
+    let mut cells: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for l in libertys {
+        let bytes = std::fs::read(l).with_context(|| l.display().to_string())?;
+        let (parsed, _) = sc_liberty::read(&bytes, &l.display().to_string())
+            .map_err(|d| anyhow::anyhow!("{}: {d:?}", l.display()))?;
+        for c in parsed.cells {
+            cells.insert(c.name, c.pins.into_iter().map(|p| p.name).collect());
+        }
+    }
+    if let Some(r) = reference {
+        let pins = cells.get(&r.driving_cell).with_context(|| {
+            format!(
+                "{CONFIG}: the `reference` driving cell `{}` is not a cell of the Liberty files of the kit",
+                r.driving_cell
+            )
+        })?;
+        if !pins.contains(&r.driving_pin) {
+            bail!(
+                "{CONFIG}: the `reference` driving cell `{}` has no pin `{}`",
+                r.driving_cell,
+                r.driving_pin
+            );
+        }
+    }
+    for (cell, what) in ties {
+        if !cells.contains_key(cell) {
+            bail!(
+                "{CONFIG}: the `tie_cells` cell `{cell}` ({what}) is not a cell of the Liberty files of the kit"
+            );
+        }
+    }
+    Ok(())
 }
 
 /// The reference cells of a library entry, with the load read from its Liberty file: `fanout`
@@ -1433,8 +1641,10 @@ fn reference(
     Ok(Reference {
         driving_cell: r.cell.clone(),
         driving_pin: r.output_pin.clone(),
-        input_pin: r.input_pin.clone(),
-        fanout: r.fanout,
+        load_rule: LoadRule::FanoutOf {
+            input_pin: r.input_pin.clone(),
+            fanout: r.fanout,
+        },
         load: f64::from(r.fanout) * cap * per_unit_pf / kit_cap_pf,
     })
 }
@@ -1581,9 +1791,9 @@ mod tests {
     }
 
     #[test]
-    fn the_kit_table_has_the_three_corpus_kits_and_names_them_by_id() {
+    fn the_kit_table_has_the_corpus_kits_and_names_them_by_id() {
         let ids: Vec<&str> = Kit::all().iter().map(|k| k.id()).collect();
-        assert_eq!(ids, ["asap7", "asap7-mvt", "sky130"]);
+        assert_eq!(ids, ["asap7", "asap7-mvt", "ics55", "sky130"]);
         assert_eq!(Kit::named("asap7-mvt").unwrap(), Kit::ASAP7_MVT);
         assert_eq!("sky130".parse::<Kit>().unwrap(), Kit::SKY130);
         // The id and the entry name differ for the multi-Vt kit; the technology is shared.
@@ -1600,6 +1810,131 @@ mod tests {
         assert_eq!(rvt.sclib.as_deref(), Some("asap7sc7p5t_rvt_tt"));
         assert_eq!(mvt.sclib.as_deref(), Some("asap7sc7p5t_mvt_tt"));
         assert!(rvt.no_orfs_flow.is_none() && mvt.no_orfs_flow.is_some());
+    }
+
+    /// The kit without a platform of the reference flow: its facts and the errors that name why.
+    #[test]
+    fn the_named_reference_and_tie_cells_are_checked_against_the_liberty_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = dir.path().join("x.lib");
+        std::fs::write(
+            &lib,
+            "library (x) {\n  capacitive_load_unit (1, pf);\n  cell (INV) {\n    pin (A) { direction : input; capacitance : 0.001; }\n    pin (Y) { direction : output; function : \"!A\"; }\n  }\n  cell (TIE) {\n    pin (Y) { direction : output; function : \"1\"; }\n  }\n}\n",
+        )
+        .unwrap();
+        let libs = [lib];
+        let r = |cell: &str, pin: &str| FixedReference {
+            driving_cell: cell.into(),
+            driving_pin: pin.into(),
+            load_ff: 1.0,
+        };
+        let ties = |c: &str| BTreeMap::from([(c.to_owned(), "high".to_owned())]);
+        check_named_cells(&libs, Some(&r("INV", "Y")), &ties("TIE")).unwrap();
+        let e = check_named_cells(&libs, Some(&r("NOPE", "Y")), &ties("TIE"))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("driving cell `NOPE` is not a cell"), "{e}");
+        let e = check_named_cells(&libs, Some(&r("INV", "Z")), &ties("TIE"))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("driving cell `INV` has no pin `Z`"), "{e}");
+        let e = check_named_cells(&libs, Some(&r("INV", "Y")), &ties("TIEX"))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("`tie_cells` cell `TIEX`"), "{e}");
+    }
+
+    #[test]
+    fn a_kit_without_wire_rows_must_say_it_takes_the_layers() {
+        let k = Kit::named("ics55").unwrap();
+        let text = std::fs::read_to_string(crate::xtask_dir().join("..").join(CONFIG)).unwrap();
+        assert!(
+            crate::place_eval::flow_wire_or_layers(&text, k)
+                .unwrap()
+                .is_none()
+        );
+        let without = text.replace("wire_layers = true\n", "");
+        assert_ne!(without, text);
+        let e = crate::place_eval::flow_wire_or_layers(&without, k)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("no `wire_layers = true`"), "{e}");
+    }
+
+    #[test]
+    fn a_synth_only_kit_refuses_a_run_past_the_stage_synth_with_the_reason() {
+        let ics = Kit::named("ics55").unwrap();
+        let to = |s: &str| std::collections::BTreeMap::from([("a.x".to_owned(), s.to_owned())]);
+        ics.require_flow_to(&to("synth"), false).unwrap();
+        for (t, front) in [
+            (to("placement"), false),
+            (std::collections::BTreeMap::new(), false),
+            (to("synth"), true),
+        ] {
+            let e = ics.require_flow_to(&t, front).unwrap_err().to_string();
+            assert!(
+                e.contains("--kit ics55 runs to the stage synth only")
+                    && e.contains("finish.fillers refuses (PLC1001)"),
+                "{e}"
+            );
+        }
+        // A kit without the fact runs the whole flow.
+        Kit::named("sky130")
+            .unwrap()
+            .require_flow_to(&std::collections::BTreeMap::new(), true)
+            .unwrap();
+    }
+
+    #[test]
+    fn the_ics55_kit_has_three_vt_classes_synthesis_maps_to_one_and_no_reference_flow() {
+        let k = Kit::named("ics55").unwrap();
+        assert_eq!((k.technology(), k.entry_name()), ("ics55", "ics55"));
+        assert_eq!(k.target(), "sc-synth-ics55");
+        assert!((k.site_um2() - 0.2 * 1.8).abs() < 1e-15);
+        let e = k.require_orfs_flow().unwrap_err().to_string();
+        assert!(e.contains("--kit ics55 has no flow of ORFS"), "{e}");
+        let e = k.platform_files().unwrap_err().to_string();
+        assert!(
+            e.contains("kit ics55 has no platform of the reference flow: no platform"),
+            "{e}"
+        );
+        let text = std::fs::read_to_string(crate::xtask_dir().join("..").join(CONFIG)).unwrap();
+        let e = entry(&text, "ics55").unwrap();
+        assert_eq!(e.vt_classes, ["HVT", "SVT", "LVT"]);
+        assert_eq!(e.liberty.len(), 3);
+        assert_eq!(e.cell_lefs.len(), 3);
+        // Synthesis takes the SVT cells: the other two classes are out of its list, the base
+        // list stays in both.
+        let synth = synth_dont_use(&e).unwrap();
+        assert_eq!(&synth[..e.dont_use.len()], &e.dont_use[..]);
+        // Then the cells the PDK owners leave out of logic synthesis only.
+        let both = e.dont_use.len() + e.synth_only_dont_use.len();
+        assert_eq!(&synth[e.dont_use.len()..both], &e.synth_only_dont_use[..]);
+        assert!(e.synth_only_dont_use.iter().any(|p| p == "SDFF*"));
+        assert!(!e.dont_use.iter().any(|p| p == "SDFF*" || p == "DEL2X*"));
+        assert_eq!(&synth[both..], ["*_9THVT", "*_9TLVT"]);
+        // The buffers are the BUFX cells of the three classes.
+        assert_eq!(e.buffers.len(), 36);
+        assert!(e.buffers.iter().all(|b| b.starts_with("BUFX")));
+        // The published driving cell and load, and the tie cells the Liberty file flags dont_use.
+        let r = e.reference.as_ref().unwrap();
+        assert_eq!(
+            (r.driving_cell.as_str(), r.driving_pin.as_str()),
+            ("INVX8_9TSVT", "Y")
+        );
+        assert!((r.load_ff - 33.5).abs() < 1e-12);
+        assert_eq!(e.tie_cells["TIEHIX1_9TSVT"], "high");
+        assert_eq!(e.tie_cells["TIELOX1_9TSVT"], "low");
+        // No wire rows: the timer takes the mean over the routing layers of the library.
+        assert!(
+            crate::place_eval::flow_wire_or_layers(&text, k)
+                .unwrap()
+                .is_none()
+        );
+        let d = data(&text, k).unwrap();
+        assert_eq!(d.tap_master.as_deref(), Some("TAPX1_9TSVT"));
+        assert_eq!(d.io_layers_horizontal, ["MET3"]);
+        assert_eq!(d.io_layers_vertical, ["MET4"]);
     }
 
     /// The facts that were `match` arms of the closed enum: the table gives the same values.
@@ -1646,12 +1981,7 @@ mod tests {
             assert_eq!(k.technology(), tech);
             assert_eq!(k.entry_name(), entry);
             assert_eq!((k.target(), k.equiv_target()), (t, eq));
-            assert_eq!(
-                crate::place_eval::platform_files(k),
-                (platform, lefs),
-                "{}",
-                k.id()
-            );
+            assert_eq!(k.platform_files().unwrap(), (platform, lefs), "{}", k.id());
             assert_eq!(target(k), format!("sc-pnr-{}", k.id()));
         }
         // `target_for` for every flow and mode, as the match of `pnr.rs` named them.
@@ -1694,8 +2024,14 @@ mod tests {
         assert_eq!(Kit::SKY130.facts().platform_corner, None);
         assert_eq!(Kit::ASAP7.facts().platform_corner.as_deref(), Some("TC"));
         assert!(Kit::SKY130.facts().rcx_rules.is_some() && Kit::ASAP7.facts().rcx_rules.is_none());
-        assert_eq!(Kit::SKY130.facts().cts_reference, CtsReference::SameCells);
-        assert_eq!(Kit::ASAP7_MVT.facts().cts_reference, CtsReference::Inferred);
+        assert_eq!(
+            Kit::SKY130.facts().cts_reference,
+            Some(CtsReference::SameCells)
+        );
+        assert_eq!(
+            Kit::ASAP7_MVT.facts().cts_reference,
+            Some(CtsReference::Inferred)
+        );
         assert_eq!(Kit::SKY130.facts().track_source, TrackSource::Lef);
         assert_eq!(Kit::ASAP7_MVT.facts().track_source, TrackSource::Table);
         assert!(Kit::SKY130.facts().io_package_env.is_some());
@@ -1706,7 +2042,7 @@ mod tests {
     fn an_unknown_kit_name_is_an_error_that_lists_the_known_kits() {
         let e = Kit::named("gt2n").unwrap_err().to_string();
         assert!(e.contains("unknown kit `gt2n`"), "{e}");
-        assert!(e.contains("asap7, asap7-mvt, sky130"), "{e}");
+        assert!(e.contains("asap7, asap7-mvt, ics55, sky130"), "{e}");
         let e = "SKY130".parse::<Kit>().unwrap_err();
         assert!(e.contains("unknown kit `SKY130`"), "{e}");
     }
@@ -1724,10 +2060,11 @@ mod tests {
             Cli::parse_from(["x", "--kit", "asap7-mvt"]).kit,
             Kit::ASAP7_MVT
         );
-        let e = Cli::try_parse_from(["x", "--kit", "ics55"])
+        assert_eq!(Cli::parse_from(["x", "--kit", "ics55"]).kit.id(), "ics55");
+        let e = Cli::try_parse_from(["x", "--kit", "gt2n"])
             .unwrap_err()
             .to_string();
-        assert!(e.contains("ics55") && e.contains("asap7-mvt"), "{e}");
+        assert!(e.contains("gt2n") && e.contains("asap7-mvt"), "{e}");
     }
 
     #[test]
@@ -1891,8 +2228,14 @@ mod tests {
         let (parsed, _) = sc_liberty::read(&bytes, "sky130").unwrap();
         let r = reference(&file, &parsed, lib, Kit::SKY130.cap_unit_pf().unwrap()).unwrap();
         assert_eq!(r.driving_cell, "sky130_fd_sc_hd__inv_1");
-        assert_eq!((r.driving_pin.as_str(), r.input_pin.as_str()), ("Y", "A"));
-        assert_eq!(r.fanout, 4);
+        assert_eq!(r.driving_pin, "Y");
+        assert_eq!(
+            r.load_rule,
+            LoadRule::FanoutOf {
+                input_pin: "A".into(),
+                fanout: 4
+            }
+        );
         // inv_1 pin A is 0.002302 pF in the Liberty file.
         assert!((r.load - 4.0 * 0.002_302).abs() < 1e-12, "{}", r.load);
         // The same load in fF is 1000 times the number.
@@ -1915,7 +2258,7 @@ mod tests {
                 &lib.io_layers_vertical,
             )
             .unwrap(),
-            crate::place_eval::flow_wire(&text, Kit::SKY130).unwrap(),
+            Some(crate::place_eval::flow_wire(&text, Kit::SKY130).unwrap()),
             lib.place_density,
         )
         .unwrap();
@@ -2009,14 +2352,16 @@ mod tests {
             capacitance_ff_per_um: 0.2,
         };
         let w = || crate::place_eval::WireRc::of("kit `k`", Some(row), Some(row)).unwrap();
-        let err = BufferingKit::new("k", &[], Some("s"), l(), w(), Some(0.5)).unwrap_err();
+        let err = BufferingKit::new("k", &[], Some("s"), l(), Some(w()), Some(0.5)).unwrap_err();
         assert!(format!("{err}").contains("no `buffers`"), "{err}");
-        let err = BufferingKit::new("k", &["b".into()], None, l(), w(), Some(0.5)).unwrap_err();
-        assert!(format!("{err}").contains("no `site`"), "{err}");
-        let err = BufferingKit::new("k", &["b".into()], Some("s"), l(), w(), None).unwrap_err();
-        assert!(format!("{err}").contains("no `place_density`"), "{err}");
         let err =
-            BufferingKit::new("k", &["b".into()], Some("s"), l(), w(), Some(1.5)).unwrap_err();
+            BufferingKit::new("k", &["b".into()], None, l(), Some(w()), Some(0.5)).unwrap_err();
+        assert!(format!("{err}").contains("no `site`"), "{err}");
+        let err =
+            BufferingKit::new("k", &["b".into()], Some("s"), l(), Some(w()), None).unwrap_err();
+        assert!(format!("{err}").contains("no `place_density`"), "{err}");
+        let err = BufferingKit::new("k", &["b".into()], Some("s"), l(), Some(w()), Some(1.5))
+            .unwrap_err();
         assert!(
             format!("{err}").contains("`place_density` outside (0, 1]"),
             "{err}"
@@ -2106,7 +2451,7 @@ mod tests {
             &e.buffers,
             e.site.as_deref(),
             IoLayers::of("asap7", &e.io_layers_horizontal, &e.io_layers_vertical).unwrap(),
-            crate::place_eval::flow_wire(&text, Kit::ASAP7).unwrap(),
+            Some(crate::place_eval::flow_wire(&text, Kit::ASAP7).unwrap()),
             e.place_density,
         )
         .unwrap();

@@ -1623,8 +1623,8 @@ Path Type: max
 
     #[test]
     fn the_min_period_is_written_into_the_periods_table() {
-        let t = "[[period]]\nvariant = \"a.x\"\nsky130_period_ps = 8000\nsource = \"v0\"\n\n\
-                 [[period]]\nvariant = \"b.y\"\nsky130_period_ps = 9000\nsource = \"v1\"\n";
+        let t = "[[period]]\nvariant = \"a.x\"\nperiod_ps = { sky130 = 8000 }\nsource = \"v0\"\n\n\
+                 [[period]]\nvariant = \"b.y\"\nperiod_ps = { sky130 = 9000 }\nsource = \"v1\"\n";
         let n = set_min_period(t, "a.x", "sky130_min_ps", 7000, "run 1").unwrap();
         assert!(
             n.contains("source = \"v0\"\nsky130_min_ps = 7000\nmin_source = \"run 1\"\n\n"),

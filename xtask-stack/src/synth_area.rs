@@ -83,11 +83,11 @@ pub(crate) fn plan(root: &Path, listed: &Pinned, cfg: &Config) -> Result<Plan> {
                     &lib.io_layers_horizontal,
                     &lib.io_layers_vertical,
                 )?,
-                crate::place_eval::WireRc::of(
+                Some(crate::place_eval::WireRc::of(
                     &format!("library `{}`", design.library),
                     lib.wire_signal,
                     lib.wire_clock,
-                )?,
+                )?),
                 lib.place_density,
             )?
         }
