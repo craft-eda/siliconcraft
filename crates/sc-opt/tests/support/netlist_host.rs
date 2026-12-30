@@ -21,9 +21,9 @@ use sc_libbuild::netlist_text::NetlistText;
 use sc_lit::{Case, Failure, Outcome};
 use sc_opt::RepairDesign;
 use sc_opt::hooks::{
-    BandFault, DrvFault, EditFault, EngineFault, Fault, HoldFault, LogicalFault, RebufferFault,
-    RecoverFault, RemapFault, RemapUnitFault, RemoveFault, RestructureFault, SizeFault, TreesFault,
-    TrialFault, arm, arm_remap,
+    BandFault, DrvFault, EditFault, EngineFault, Fault, HoldFault, JointFault, LogicalFault,
+    RebufferFault, RecoverFault, RemapFault, RemapUnitFault, RemoveFault, RestructureFault,
+    SizeFault, TreesFault, TrialFault, arm, arm_remap,
 };
 use sc_pass::{NoCheck, run_pass};
 
@@ -204,6 +204,20 @@ fn sizing_fault_of(name: &str) -> Option<Fault> {
         .map(Fault::from)
         .or_else(|| size_fault_of(name).map(Fault::from))
         .or_else(|| band_fault_of(name).map(Fault::from))
+        .or_else(|| joint_fault_of(name).map(Fault::from))
+}
+
+fn joint_fault_of(name: &str) -> Option<JointFault> {
+    Some(match name {
+        "joint.earliest_arc" => JointFault::EarliestArc,
+        "joint.no_carry" => JointFault::NoCarry,
+        "joint.no_bound" => JointFault::NoBound,
+        "joint.no_anneal" => JointFault::NoAnneal,
+        "joint.no_area_weight" => JointFault::NoAreaWeight,
+        "joint.end_on_last" => JointFault::EndOnLast,
+        "joint.runs_when_placed" => JointFault::RunsWhenPlaced,
+        _ => return None,
+    })
 }
 
 fn band_fault_of(name: &str) -> Option<BandFault> {

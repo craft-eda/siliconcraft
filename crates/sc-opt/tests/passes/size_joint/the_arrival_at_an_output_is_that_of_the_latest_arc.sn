@@ -1,0 +1,47 @@
+# RUN: netlist(size_joint{joint_passes=1,joint_area_weight=0.0})
+# MUTATE: joint.earliest_arc
+sc.netlist 1
+liberty ../../libs/sky130.lib
+tech_lef ../../libs/sky130.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_4.lef
+wire_rc 0.001 1.0
+sdc create_clock -name clk -period 1 [get_ports clk]
+sdc set_input_transition 0.02 [get_ports {a b}]
+sdc set_input_delay 0.1 -clock clk [get_ports {a b}]
+sdc set_output_delay 0.7 -clock clk [get_ports y]
+sdc set_load 0.005 [get_ports y]
+sdc set_dont_touch [get_cells d]
+die 0 0 100000 100000
+pin clk 0 10000
+pin a 0 30000
+pin b 0 35000
+pin y 100000 30000
+place d 80000 35000
+place g 90000 30000
+module top (clk, a, b, y);
+  input clk, a, b;
+  output y;
+  wire m;
+  sky130_fd_sc_hd__inv_1 d (.A(b), .Y(m));
+  sky130_fd_sc_hd__nand2_1 g (.A(a), .B(m), .Y(y));
+endmodule
+# CHECK: sky130_fd_sc_hd__inv_1 d (
+# CHECK: sky130_fd_sc_hd__nand2_2 g (
+# CHECK: // diag OPT0293: joint sizing iteration 1: 6 vertices and 1 cells in the zone, 1 cells took another member (0 members refused by a design rule, 0 by the bound on the margin of a pin), 2.502 um2 added, worst setup slack -45.601 ps, total negative slack -45.601 ps, 0 design-rule violations, 0 hold endpoints harmed; the best state so far
+# CHECK: // diag OPT0294: the joint sizing ended on the state of iteration 1 of 1: 1 cells have another member and 2.502 um2 are added, worst setup slack -45.601 ps after -65.523 ps, total negative slack -45.601 ps after -65.523 ps; it ended at the iteration limit

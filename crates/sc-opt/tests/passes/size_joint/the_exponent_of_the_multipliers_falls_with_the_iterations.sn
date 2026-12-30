@@ -1,0 +1,50 @@
+# RUN: netlist(size_joint{joint_passes=8,joint_sharpness=64.0,joint_area_weight=0.3})
+# MUTATE: joint.no_anneal
+sc.netlist 1
+liberty ../../libs/sky130.lib
+tech_lef ../../libs/sky130.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_4.lef
+wire_rc 0.001 1.0
+sdc create_clock -name clk -period 1 [get_ports clk]
+sdc set_input_transition 0.02 [get_ports {a b}]
+sdc set_input_delay 0.1 -clock clk [get_ports {a b}]
+sdc set_output_delay 0.7 -clock clk [get_ports y]
+sdc set_output_delay 0.62 -clock clk [get_ports z]
+sdc set_load 0.2 [get_ports y]
+sdc set_load 0.2 [get_ports z]
+die 0 0 100000 100000
+pin clk 0 10000
+pin a 0 30000
+pin b 0 70000
+pin y 100000 30000
+pin z 100000 70000
+place w1 50000 30000
+place s1 50000 70000
+module top (clk, a, b, y, z);
+  input clk, a, b;
+  output y, z;
+  sky130_fd_sc_hd__buf_1 w1 (.A(a), .X(y));
+  sky130_fd_sc_hd__buf_1 s1 (.A(b), .X(z));
+endmodule
+# CHECK: sky130_fd_sc_hd__buf_4 w1 (
+# CHECK: sky130_fd_sc_hd__buf_4 s1 (
+# CHECK: // diag OPT0293: joint sizing iteration 1: 8 vertices and 2 cells in the zone, 2 cells took another member (0 members refused by a design rule, 0 by the bound on the margin of a pin), 5.005 um2 added, worst setup slack -619.693 ps, total negative slack -971.000 ps, 0 design-rule violations, 0 hold endpoints harmed; the best state so far
+# CHECK: // diag OPT0293: joint sizing iteration 2: 4 vertices and 1 cells in the zone, 1 cells took another member (0 members refused by a design rule, 0 by the bound on the margin of a pin), 2.502 um2 added, worst setup slack -351.307 ps, total negative slack -622.614 ps, 0 design-rule violations, 0 hold endpoints harmed; the best state so far
+# CHECK: // diag OPT0293: joint sizing iteration 3: 8 vertices and 2 cells in the zone, 0 cells took another member (0 members refused by a design rule, 1 by the bound on the margin of a pin), 0.000 um2 added, worst setup slack -351.307 ps, total negative slack -622.614 ps, 0 design-rule violations, 0 hold endpoints harmed
+# CHECK: // diag OPT0294: the joint sizing ended on the state of iteration 2 of 3: 2 cells have another member and 7.507 um2 are added, worst setup slack -351.307 ps after -1826.597 ps, total negative slack -622.614 ps after -3573.193 ps; it ended when a sweep changed no cell

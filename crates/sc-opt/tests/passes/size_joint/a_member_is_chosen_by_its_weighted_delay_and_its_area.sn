@@ -1,0 +1,41 @@
+# RUN: netlist(size_joint{joint_passes=1})
+# MUTATE: joint.no_area_weight
+sc.netlist 1
+liberty ../../libs/sky130.lib
+tech_lef ../../libs/sky130.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_4.lef
+wire_rc 0.001 1.0
+sdc create_clock -name clk -period 1 [get_ports clk]
+sdc set_input_transition 0.02 [get_ports a]
+sdc set_input_delay 0.1 -clock clk [get_ports a]
+sdc set_output_delay 0.7 -clock clk [get_ports y]
+sdc set_load 0.05 [get_ports y]
+die 0 0 100000 100000
+pin clk 0 10000
+pin a 0 30000
+pin y 100000 30000
+place n1 50000 30000
+module top (clk, a, y);
+  input clk, a;
+  output y;
+  sky130_fd_sc_hd__buf_1 n1 (.A(a), .X(y));
+endmodule
+# CHECK: sky130_fd_sc_hd__buf_4 n1 (
+# CHECK: // diag OPT0293: joint sizing iteration 1: 4 vertices and 1 cells in the zone, 1 cells took another member (0 members refused by a design rule, 0 by the bound on the margin of a pin), 3.754 um2 added, worst setup slack -71.443 ps, total negative slack -71.443 ps, 0 design-rule violations, 0 hold endpoints harmed; the best state so far
+# CHECK: // diag OPT0294: the joint sizing ended on the state of iteration 1 of 1: 1 cells have another member and 3.754 um2 are added, worst setup slack -71.443 ps after -639.677 ps, total negative slack -71.443 ps after -639.677 ps; it ended at the iteration limit

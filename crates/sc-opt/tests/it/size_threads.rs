@@ -1,12 +1,12 @@
-//! The output of `size_setup` and of `size_band` is the same at any thread count: a design of
-//! many drivers, each with its own load and its own required time, is sized at one and at eight
-//! threads and prints the same netlist and notes.
+//! The output of `size_setup`, of `size_band` and of `size_joint` is the same at any thread
+//! count: a design of many drivers, each with its own load and its own required time, is sized
+//! at one and at eight threads and prints the same netlist and notes.
 #![allow(clippy::unwrap_used, reason = "tests")]
 
 use std::fmt::Write as _;
 use std::path::Path;
 
-use crate::netlist_host::print_at;
+use crate::netlist_host::{print_at, print_with};
 
 /// `n` drivers `d<k>` of the smallest buffer, each from its own input port to its own output
 /// port. The loads and the output delays differ from driver to driver, so some endpoints fail
@@ -272,4 +272,45 @@ fn the_band_splits_nets_the_same_at_one_and_eight_threads() {
     );
     assert!(!one.contains(" and 0 splits of a net in "), "{one}");
     assert_eq!(one, eight);
+}
+
+#[test]
+fn the_zone_is_sized_the_same_at_one_and_eight_threads() {
+    let root = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+    let dir = Path::new(&root).join("tests/passes/size_joint");
+    let input = chains_sn(24);
+    // A zone as wide as the period holds every chain, so every level has many cells.
+    let run = "netlist(size_joint{joint_zone_pct=100.0,joint_passes=6})";
+    let one = print_at(&format!("{run} threads=1"), &input, "chains.sn", &dir);
+    let eight = print_at(&format!("{run} threads=8"), &input, "chains.sn", &dir);
+    assert!(!one.starts_with("error"), "{one}");
+    assert!(
+        one.contains("// diag OPT0294: the joint sizing ended on the state of iteration "),
+        "{one}"
+    );
+    // Cells of both levels took another member, and the pass ended on an iteration, so the
+    // runs have something to differ in.
+    assert!(!one.contains("ended on the state of iteration 0 "), "{one}");
+    assert!(!one.contains("sky130_fd_sc_hd__nand2_1 p3 ("), "{one}");
+    assert!(!one.contains("sky130_fd_sc_hd__nand2_1 q3 ("), "{one}");
+    assert_eq!(one, eight);
+    // A fault that the sweep reads on the pool threads is taken once on the caller: at eight
+    // threads it changes the result as it does at one.
+    let fault = Some("joint.no_area_weight");
+    let f1 = print_with(
+        &format!("{run} threads=1"),
+        &input,
+        "chains.sn",
+        &dir,
+        fault,
+    );
+    let f8 = print_with(
+        &format!("{run} threads=8"),
+        &input,
+        "chains.sn",
+        &dir,
+        fault,
+    );
+    assert_ne!(f1, one);
+    assert_eq!(f1, f8);
 }

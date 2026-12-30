@@ -13,11 +13,12 @@
 //! 2. The multipliers: one for each timing arc of the zone and each edge. A net arc has the
 //!    multiplier of its sink pin, a cell arc that of its input pin and output edge. An endpoint
 //!    takes its last multiplier times `(1 - (slack - worst) / T) ^ K` ([`factor`]; `T` is the
-//!    delay of the worst path, `K` is `opt.sizing.joint_sharpness`), and the endpoints sum to
-//!    1. From the last level to the first, the sum over the sinks of the net of an output pin
-//!    is shared among the arcs into that pin in proportion to their last multipliers times
-//!    the same factor of the slack at their input pin, so the sum into a pin is the sum out of
-//!    it (the flow condition of the relaxation; the projection of Flach and others).
+//!    delay of the worst path, `K` the exponent of the iteration, [`sharpness_at`]), and the
+//!    endpoints are scaled to the sum 1. From the last level to the first, the sum over the
+//!    sinks of the net of an output pin is shared among the arcs into that pin in proportion
+//!    to their last multipliers times the same factor of the slack of the arc, so the sum
+//!    into a pin is the sum out of it (the flow condition of the relaxation; the projection
+//!    of Flach and others).
 //! 3. The sweep, from the first level to the last: each cell of the zone that may be resized
 //!    takes the member of its size family, any drive and any variant in its Vt class
 //!    ([`crate::recover::family_members`]), that has the least cost. The cost of a member is
@@ -72,9 +73,8 @@ use crate::engine::legacy::shortest_period;
 use crate::engine::moves::SIZING_AREA_LIMIT;
 use crate::engine::vt::VtMap;
 use crate::hold::guard::hold_harm;
-use crate::recover::{
-    RuleCx, Run, commit_resizes, family_members, rules_hold, show_ps, timer_key,
-};
+use crate::hooks::{JointFault, armed};
+use crate::recover::{RuleCx, Run, commit_resizes, family_members, rules_hold, show_ps, timer_key};
 use crate::size::{all_rules, front_holds, lib_cell};
 use crate::{HierState, OptRepairTimingKnobs, OptSizingKnobs, ResizePlan};
 
@@ -251,6 +251,36 @@ impl Pass<NetlistSubject> for SizeJoint {
     }
 }
 
+/// The test faults of a run, read once on the caller: the sweep runs on pool threads.
+#[derive(Clone, Copy, Debug, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one flag for each test fault"
+)]
+struct Faults {
+    earliest_arc: bool,
+    no_carry: bool,
+    no_bound: bool,
+    no_anneal: bool,
+    no_area_weight: bool,
+    end_on_last: bool,
+    runs_when_placed: bool,
+}
+
+impl Faults {
+    fn current() -> Faults {
+        Faults {
+            earliest_arc: armed(JointFault::EarliestArc),
+            no_carry: armed(JointFault::NoCarry),
+            no_bound: armed(JointFault::NoBound),
+            no_anneal: armed(JointFault::NoAnneal),
+            no_area_weight: armed(JointFault::NoAreaWeight),
+            end_on_last: armed(JointFault::EndOnLast),
+            runs_when_placed: armed(JointFault::RunsWhenPlaced),
+        }
+    }
+}
+
 /// The knobs of a run.
 #[derive(Clone, Copy, Debug)]
 struct Cfg {
@@ -258,11 +288,21 @@ struct Cfg {
     area_weight: f64,
     sharpness: f64,
     share: f64,
+    faults: Faults,
+}
+
+/// The exponent of the multiplier update in iteration `turn` (from 1): `sharpness` in the
+/// first one, then lower by [`SHARPNESS_DECAY`] with each iteration, not below
+/// [`SHARPNESS_FLOOR`] (or `sharpness`, when that is lower).
+fn sharpness_at(sharpness: f64, turn: u32) -> f64 {
+    (sharpness * SHARPNESS_DECAY.powi(i32::try_from(turn).unwrap_or(i32::MAX) - 1))
+        .max(SHARPNESS_FLOOR.min(sharpness))
 }
 
 fn body(cx: &mut Cx<'_>, an: &mut Analyses, legalize: bool) -> Result<JointOut, Diagnostic> {
     let _phase = cx.env.live.phase("size_joint");
-    if legalize {
+    let faults = Faults::current();
+    if legalize && !faults.runs_when_placed {
         cx.env.emit(Diagnostic::new(
             JOINT_SIZING_PLACED,
             "the joint sizing does not run in a step that places its cells (`legalize_changed`): it changes many cells in an iteration and reads the timer with each cell at the place of the cell it replaces",
@@ -310,6 +350,7 @@ fn body(cx: &mut Cx<'_>, an: &mut Analyses, legalize: bool) -> Result<JointOut, 
         area_weight: sk.joint_area_weight,
         sharpness: sk.joint_sharpness,
         share: sk.joint_margin_share,
+        faults,
     };
     let r = iterations(cx, an, &mut run, hs.as_deref_mut(), &libs0, cfg);
     drop(run);
@@ -331,6 +372,10 @@ fn better(now: &Figures, best: &Figures) -> bool {
     }
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "the steps of the iterations in order"
+)]
 fn iterations(
     cx: &mut Cx<'_>,
     an: &mut Analyses,
@@ -436,15 +481,20 @@ fn iterations(
             break;
         }
     }
-    an.back_to(cx.db, best_mark, &mut []).map_err(|e| {
-        Diagnostic::new(
-            JOINT_UNDO_FAILED,
-            format!(
-                "the joint sizing could not go back to its best state: {}",
-                e.message
-            ),
-        )
-    })?;
+    if cfg.faults.end_on_last {
+        an.release(cx.db, best_mark, &mut [])?;
+        best_cells.clone_from(&now_cells);
+    } else {
+        an.back_to(cx.db, best_mark, &mut []).map_err(|e| {
+            Diagnostic::new(
+                JOINT_UNDO_FAILED,
+                format!(
+                    "the joint sizing could not go back to its best state: {}",
+                    e.message
+                ),
+            )
+        })?;
+    }
     if let Some(h) = hs {
         h.reset();
     }
@@ -603,17 +653,25 @@ struct ZCell {
 fn out_edges(sense: Sense, rf_in: usize) -> &'static [usize] {
     match (sense, rf_in) {
         (Sense::Positive, 0) | (Sense::Negative, 1) => &[0],
-        (Sense::Positive, _) | (Sense::Negative, _) => &[1],
+        (Sense::Positive | Sense::Negative, _) => &[1],
         (Sense::Non, _) => &[0, 1],
     }
 }
 
 /// For each input pin of `cell` in `ins` order and each input edge, whether a combinational
 /// arc to the output pin `out` gives each output edge.
+#[allow(
+    clippy::needless_range_loop,
+    reason = "the edge is an index and an argument"
+)]
 fn reach(libs: &LibSet, cell: LibCellId, ins: &[(u32, u16)], out: u16) -> Vec<[[bool; 2]; 2]> {
     let m = libs.master(cell);
     let mut r = vec![[[false; 2]; 2]; ins.len()];
-    for a in m.arcs.iter().filter(|a| a.to == out && a.kind == ArcKind::Combinational) {
+    for a in m
+        .arcs
+        .iter()
+        .filter(|a| a.to == out && a.kind == ArcKind::Combinational)
+    {
         if let Some(k) = ins.iter().position(|i| i.1 == a.from) {
             for rf_in in 0..2 {
                 for &rf_out in out_edges(a.sense, rf_in) {
@@ -672,6 +730,7 @@ struct SweepCx<'a, 'b> {
     bound: Bound,
     /// The multiplier of a sink outside the zone by edge: that of an endpoint with its slack.
     side: &'a (dyn Fn(u32) -> [f64; 2] + Sync),
+    faults: Faults,
 }
 
 impl SweepCx<'_, '_> {
@@ -705,7 +764,11 @@ struct Swept {
 /// One iteration up to its commit: the zone, the multipliers and the sweep. `last` are the
 /// multipliers of the last iteration by vertex key, ascending. `None` when the zone has no
 /// cell to size.
-#[allow(clippy::too_many_lines, reason = "the steps of one iteration in order")]
+#[allow(
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    reason = "the steps of one iteration in order, with the short names of its sums"
+)]
 fn sweep(
     cx: &mut Cx<'_>,
     run: &mut Run<'_>,
@@ -757,8 +820,7 @@ fn sweep(
         let v = VertexId(z[k]);
         let info = tm.vertex_info(v);
         let cell = info.cell?;
-        if libs.master(cell).seq.is_some() || dir_of(cell, info.pin) != Some(PinDirection::Output)
-        {
+        if libs.master(cell).seq.is_some() || dir_of(cell, info.pin) != Some(PinDirection::Output) {
             return None;
         }
         tm.vertex_pin(v).map(|q| *d.pins.inst.get(q.raw()))
@@ -824,10 +886,15 @@ fn sweep(
             .map(|k| last[k].1)
     };
     // The exponent starts sharp, on the latest arcs, and falls with the iterations.
-    let k_now = (cfg.sharpness * SHARPNESS_DECAY.powi(i32::try_from(turn).unwrap_or(i32::MAX) - 1))
-        .max(SHARPNESS_FLOOR.min(cfg.sharpness));
+    let k_now = if cfg.faults.no_anneal {
+        cfg.sharpness
+    } else {
+        sharpness_at(cfg.sharpness, turn)
+    };
     let fac = |v: u32| -> [f64; 2] {
-        let s = tr.slack(VertexId(v), El::Late).unwrap_or([f64::INFINITY; 2]);
+        let s = tr
+            .slack(VertexId(v), El::Late)
+            .unwrap_or([f64::INFINITY; 2]);
         [0, 1].map(|rf| factor(s[rf], worst, t, k_now))
     };
     // The endpoints: the sinks of the zone that are no pin of a combinational cell.
@@ -849,14 +916,13 @@ fn sweep(
     // What an endpoint with the mean last multiplier and the factor 1 has: the unit of a sink
     // outside the zone.
     let unit = {
-        let (sum, n) = ends
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| e.is_some())
-            .fold((0.0, 0_u32), |(s, n), (k, _)| {
+        let (sum, n) = ends.iter().enumerate().filter(|(_, e)| e.is_some()).fold(
+            (0.0, 0_u32),
+            |(s, n), (k, _)| {
                 let l = last_of(z[k]).unwrap_or([1.0; 2]);
                 (s + l[0] + l[1], n + 2)
-            });
+            },
+        );
         if n > 0 && total > 0.0 {
             sum / f64::from(n) / total
         } else {
@@ -888,11 +954,7 @@ fn sweep(
         at: &at,
         fallback: run.rules.fanout_fallback,
     };
-    let up = Update {
-        worst,
-        t,
-        k: k_now,
-    };
+    let up = Update { worst, t, k: k_now };
     let mut arcs: Vec<Vec<[f64; 2]>> = vec![Vec::new(); cells.len()];
     for lv in levels.iter().rev() {
         let done: Vec<Result<Projected, Diagnostic>> = map_range(lv.len(), |k| {
@@ -947,7 +1009,7 @@ fn sweep(
         vt: &run.vt,
         cells: &cells,
         mu: &mu,
-        alpha: if zone_area > 0.0 {
+        alpha: if zone_area > 0.0 && !cfg.faults.no_area_weight {
             cfg.area_weight * t / zone_area
         } else {
             0.0
@@ -957,7 +1019,9 @@ fn sweep(
         bound: Bound {
             worst,
             share: cfg.share,
+            free: cfg.faults.no_bound,
         },
+        faults: cfg.faults,
     };
     // 3. The sweep: the cells of a level in parallel, on the cells chosen in the levels before.
     let mut cur: Vec<LibCellId> = cells.iter().map(|c| c.cell).collect();
@@ -991,7 +1055,9 @@ fn sweep(
     let mut area = 0.0;
     for (k, c) in cells.iter().enumerate() {
         if cur[k] != c.cell {
-            area += area_of(cur[k]).zip(area_of(c.cell)).map_or(0.0, |(a, b)| a - b);
+            area += area_of(cur[k])
+                .zip(area_of(c.cell))
+                .map_or(0.0, |(a, b)| a - b);
             steps.push(ResizePlan {
                 inst: c.inst,
                 from: c.cell,
@@ -999,13 +1065,12 @@ fn sweep(
             });
         }
     }
-    let mut multipliers: Vec<(u32, [f64; 2])> = mu
-        .z
-        .iter()
-        .zip(&mu.nu)
-        .filter(|(_, n)| n[0] > 0.0 || n[1] > 0.0)
-        .filter_map(|(&v, &n)| tm.vertex_key(VertexId(v)).map(|key| (key, n)))
-        .collect();
+    let mut multipliers: Vec<(u32, [f64; 2])> =
+        mu.z.iter()
+            .zip(&mu.nu)
+            .filter(|(_, n)| n[0] > 0.0 || n[1] > 0.0)
+            .filter_map(|(&v, &n)| tm.vertex_key(VertexId(v)).map(|key| (key, n)))
+            .collect();
     multipliers.sort_unstable_by_key(|e| e.0);
     Ok(Some(Swept {
         steps,
@@ -1034,6 +1099,10 @@ struct Update {
 /// the output pin less the arrival at the input pin and the delay of the cell through that
 /// pin, read from the stage model. An output whose stage cannot be read takes the slack of
 /// the input pin. Work: the pins of the nets of the outputs of the cell.
+#[allow(
+    clippy::needless_range_loop,
+    reason = "the edges are indices of several arrays"
+)]
 fn project(
     tr: &TimingReady<'_>,
     rc: &RuleCx<'_>,
@@ -1085,14 +1154,9 @@ fn project(
         let reach = reach(libs, c.cell, &c.ins, opin);
         let (_, req) = tr.late_times(VertexId(ov));
         let delays = match stage_of(rc, ov) {
-            Some(st) => Some(calc.driver_pin_delays(
-                c.cell,
-                opin,
-                st.driver,
-                st.at,
-                &st.ns.sinks,
-                None,
-            )?),
+            Some(st) => {
+                Some(calc.driver_pin_delays(c.cell, opin, st.driver, st.at, &st.ns.sinks, None)?)
+            }
             None => None,
         };
         // The weight of the arc from the input `k` and edge `rf_in` to the edge `rf_out`.
@@ -1334,12 +1398,17 @@ struct Choice {
 struct Bound {
     worst: f64,
     share: f64,
+    /// A test fault: every pin may get later by any amount.
+    free: bool,
 }
 
 impl Bound {
     /// Whether a pin with the slack `slack` may get later by `by`.
     fn allows(self, slack: f64, by: f64) -> bool {
-        by <= 1e-6 || !slack.is_finite() || by <= self.share * (slack - self.worst).max(0.0)
+        self.free
+            || by <= 1e-6
+            || !slack.is_finite()
+            || by <= self.share * (slack - self.worst).max(0.0)
     }
 }
 
@@ -1351,7 +1420,11 @@ impl Bound {
 /// input pin (the timer's, later by what the levels before changed and by what the new pin
 /// capacitance does to the net in front) plus the delay of the member through that pin at the
 /// slew the net in front gives. So only the latest arc of each edge counts, as in the timer.
-#[allow(clippy::too_many_lines, reason = "the reads of one cell in order")]
+#[allow(
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    reason = "the reads of one cell in order, with the short names of its sums"
+)]
 fn choose(
     sx: &SweepCx<'_, '_>,
     k: usize,
@@ -1370,7 +1443,21 @@ fn choose(
         later: Vec::new(),
         side: Vec::new(),
     };
-    let later_of = |v: u32| sx.mu.index(v).map_or([0.0; 2], |zi| later[zi]);
+    let later_of = |v: u32| {
+        if sx.faults.no_carry {
+            return [0.0; 2];
+        }
+        sx.mu.index(v).map_or([0.0; 2], |zi| later[zi])
+    };
+    // The arrival at an output over the arcs seen so far and one more: the later one.
+    let earliest = sx.faults.earliest_arc;
+    let latest = |so_far: f64, a: f64| {
+        if earliest && so_far.is_finite() {
+            so_far.min(a)
+        } else {
+            so_far.max(a)
+        }
+    };
     let slack_of = |v: u32| {
         sx.tr
             .slack(VertexId(v), El::Late)
@@ -1412,9 +1499,9 @@ fn choose(
             let Some((sinks, changed)) = sinks_now(sx, &st.ns, cur) else {
                 return Ok(None);
             };
-            let base = sx
-                .calc
-                .driver_stage_detail(driver_cell, out_pin, st.driver, st.at, &sinks)?;
+            let base =
+                sx.calc
+                    .driver_stage_detail(driver_cell, out_pin, st.driver, st.at, &sinks)?;
             Ok(Some(Front {
                 st,
                 sinks,
@@ -1495,9 +1582,9 @@ fn choose(
             e.side.push(side);
         }
         for (st, tree, opin, d0, det0) in &outs {
-            let plain = sx
-                .calc
-                .driver_pin_delays(m, *opin, st.driver, st.at, &st.ns.sinks, None)?;
+            let plain =
+                sx.calc
+                    .driver_pin_delays(m, *opin, st.driver, st.at, &st.ns.sinks, None)?;
             let det =
                 sx.calc
                     .driver_stage_detail_on(tree, m, *opin, st.driver, st.at, &st.ns.sinks)?;
@@ -1521,7 +1608,10 @@ fn choose(
                         )?
                         .delay_ps
                 };
-                let old = d0.iter().find(|x| x.0 == ipin).map_or([f64::NAN; 2], |x| x.1);
+                let old = d0
+                    .iter()
+                    .find(|x| x.0 == ipin)
+                    .map_or([f64::NAN; 2], |x| x.1);
                 for rf_in in 0..2 {
                     if !in_arr[j][rf_in].is_finite() {
                         continue;
@@ -1534,8 +1624,9 @@ fn choose(
                             return Ok(None);
                         }
                         if old[rf_out].is_finite() {
-                            a_old[rf_out] = a_old[rf_out].max(in_arr[j][rf_in] + old[rf_out]);
-                            a_new[rf_out] = a_new[rf_out].max(
+                            a_old[rf_out] = latest(a_old[rf_out], in_arr[j][rf_in] + old[rf_out]);
+                            a_new[rf_out] = latest(
+                                a_new[rf_out],
                                 in_arr[j][rf_in]
                                     + in_later[j][rf_in]
                                     + pin_later[j][rf_in]
@@ -1661,14 +1752,12 @@ fn choose(
         if rules_hold(rc, c.inst, m)? && front_holds(rc, (c.inst, c.cell, m), None)? {
             choice.to = Some(m);
             choice.later = stay_later(&e);
-            let mut fi = 0;
-            for f in fronts.iter().flatten() {
+            for (fi, f) in fronts.iter().flatten().enumerate() {
                 for (i, &sv) in f.st.ns.sink_vertex.iter().enumerate() {
                     if i != f.at && sx.mu.index(sv).is_some() {
                         choice.side.push((sv, e.side[fi][i].0));
                     }
                 }
-                fi += 1;
             }
             return Ok(choice);
         }
@@ -1691,6 +1780,43 @@ mod tests {
         assert_eq!(factor(f64::INFINITY, -100.0, 500.0, 8.0), 0.0);
         assert_eq!(factor(500.0, -100.0, 500.0, 8.0), 0.0);
         assert_eq!(factor(-100.0, -100.0, 0.0, 8.0), 0.0);
+    }
+
+    #[test]
+    fn the_exponent_falls_by_a_fifth_with_each_iteration_down_to_its_floor() {
+        assert_eq!(sharpness_at(256.0, 1), 256.0);
+        assert!((sharpness_at(256.0, 2) - 204.8).abs() < 1e-9);
+        assert!((sharpness_at(256.0, 3) - 163.84).abs() < 1e-9);
+        assert_eq!(sharpness_at(256.0, 40), SHARPNESS_FLOOR);
+        // A knob below the floor stays where it is.
+        assert_eq!(sharpness_at(4.0, 1), 4.0);
+        assert_eq!(sharpness_at(4.0, 9), 4.0);
+        assert_eq!(sharpness_at(0.0, 3), 0.0);
+    }
+
+    #[test]
+    fn a_pin_gets_later_by_at_most_its_share_of_its_slack_above_the_worst() {
+        let b = Bound {
+            worst: -100.0,
+            share: 0.1,
+            free: false,
+        };
+        // A pin 50 ps above the worst slack may get later by 5 ps.
+        assert!(b.allows(-50.0, 5.0));
+        assert!(!b.allows(-50.0, 5.1));
+        // A pin at the worst slack, or below it, gets no later; earlier is always allowed.
+        assert!(!b.allows(-100.0, 0.1));
+        assert!(!b.allows(-120.0, 0.1));
+        assert!(b.allows(-100.0, -3.0));
+        assert!(b.allows(-100.0, 0.0));
+        // A pin with no slack is not timed and is not held.
+        assert!(b.allows(f64::INFINITY, 1000.0));
+        // With the share 0 no timed pin gets later.
+        let none = Bound { share: 0.0, ..b };
+        assert!(!none.allows(500.0, 0.1));
+        // The test fault lets every member through.
+        let free = Bound { free: true, ..b };
+        assert!(free.allows(-100.0, 1000.0));
     }
 
     #[test]

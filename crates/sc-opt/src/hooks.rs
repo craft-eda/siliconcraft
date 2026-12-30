@@ -384,6 +384,9 @@ pub enum TrialFault {
 pub enum PhaseFault {
     /// `optimize` runs its phases in the reverse order (`optimize.reverse_phases`).
     ReversePhases,
+    /// The round of the joint sizing follows the first phase that repairs the setup timing,
+    /// not the last one (`optimize.joint_after_first`).
+    JointAfterFirst,
 }
 
 /// A fault of the critical remap (pass `remap_timing`).
@@ -812,6 +815,30 @@ pub enum BandFault {
     SettledStays,
 }
 
+/// A fault of the joint sizing (pass `size_joint`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JointFault {
+    /// The arrival at an output of a member is the earliest over the arcs of the cell, not
+    /// the latest (`joint.earliest_arc`).
+    EarliestArc,
+    /// A cell reads the arrivals at its input pins as the timer has them: what the levels
+    /// before it changed is not carried (`joint.no_carry`).
+    NoCarry,
+    /// A member may make a pin later by any amount: the bound on the margin of a pin is not
+    /// asked (`joint.no_bound`).
+    NoBound,
+    /// The exponent of the multiplier update stays at `opt.sizing.joint_sharpness` in every
+    /// iteration (`joint.no_anneal`).
+    NoAnneal,
+    /// The area of a member has no weight in its cost (`joint.no_area_weight`).
+    NoAreaWeight,
+    /// The pass ends on the state of its last iteration, not on the best one, so an
+    /// iteration that ends below the start is not taken back (`joint.end_on_last`).
+    EndOnLast,
+    /// The pass runs in a step that places its cells (`joint.runs_when_placed`).
+    RunsWhenPlaced,
+}
+
 /// A fault of the edit or of the engine, whichever pass it belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
@@ -846,6 +873,8 @@ pub enum Fault {
     Size(SizeFault),
     /// A fault of the pass `size_band`.
     Band(BandFault),
+    /// A fault of the pass `size_joint`.
+    Joint(JointFault),
     /// A fault of the units of the stage `remap`.
     RemapUnit(RemapUnitFault),
     /// A fault of the pass `late_cofactor`.
@@ -934,6 +963,11 @@ impl From<BandFault> for Fault {
         Fault::Band(f)
     }
 }
+impl From<JointFault> for Fault {
+    fn from(f: JointFault) -> Fault {
+        Fault::Joint(f)
+    }
+}
 impl From<RecoverFault> for Fault {
     fn from(f: RecoverFault) -> Fault {
         Fault::Recover(f)
@@ -952,9 +986,9 @@ impl From<PhaseFault> for Fault {
 #[cfg(feature = "testing")]
 mod bits {
     use super::{
-        BandFault, DatapathFault, DrvFault, EditFault, EngineFault, HoldFault, LateCofactorFault,
-        LogicalFault, PhaseFault, RebufferFault, RecoverFault, RelaxFault, RemapUnitFault,
-        RemoveFault, RestructureFault, SizeFault, TreesFault, TrialFault,
+        BandFault, DatapathFault, DrvFault, EditFault, EngineFault, HoldFault, JointFault,
+        LateCofactorFault, LogicalFault, PhaseFault, RebufferFault, RecoverFault, RelaxFault,
+        RemapUnitFault, RemoveFault, RestructureFault, SizeFault, TreesFault, TrialFault,
     };
 
     pub(super) const EDIT: u16 = 0;
@@ -978,7 +1012,8 @@ mod bits {
     pub(super) const RELAX: u16 = LATE_COFACTOR + LateCofactorFault::COUNT as u16;
     pub(super) const SIZE: u16 = RELAX + RelaxFault::COUNT as u16;
     pub(super) const BAND: u16 = SIZE + SizeFault::COUNT as u16;
-    pub(super) const END: u16 = BAND + BandFault::COUNT as u16;
+    pub(super) const JOINT: u16 = BAND + BandFault::COUNT as u16;
+    pub(super) const END: u16 = JOINT + JointFault::COUNT as u16;
 
     // A base is a `u16`, so the table has room past the bits of the armed set and this is the
     // one bound.
@@ -1008,6 +1043,7 @@ impl Fault {
             Fault::Relax(f) => bits::RELAX + f as u16,
             Fault::Size(f) => bits::SIZE + f as u16,
             Fault::Band(f) => bits::BAND + f as u16,
+            Fault::Joint(f) => bits::JOINT + f as u16,
         };
         ((b / 128) as usize, 1_u128 << (b % 128))
     }
@@ -1254,6 +1290,13 @@ pub const MUTATION_NAMES: &[&str] = &[
     "band.gain_of_one_pass",
     "band.cone_again",
     "band.settled_stays",
+    "joint.earliest_arc",
+    "joint.no_carry",
+    "joint.no_bound",
+    "joint.no_anneal",
+    "joint.no_area_weight",
+    "joint.end_on_last",
+    "joint.runs_when_placed",
     "trees.threshold_exclusive",
     "trees.corner_placed",
     "remove.fixed_goes",
@@ -1380,6 +1423,7 @@ mod bit_tests {
     fn the_bits_of_the_fault_enums_do_not_overlap() {
         let edit = Fault::Edit(EditFault::SkipLastMove);
         let phase = Fault::Phase(PhaseFault::ReversePhases);
+        let phase_last = Fault::Phase(PhaseFault::JointAfterFirst);
         let groups = [
             (edit, Fault::Edit(EditFault::BlockResize)),
             (
@@ -1398,7 +1442,7 @@ mod bit_tests {
                 Fault::Remove(RemoveFault::FixedGoes),
                 Fault::Remove(RemoveFault::NotPlainGoes),
             ),
-            (phase, phase),
+            (phase, phase_last),
             (
                 Fault::Rebuffer(RebufferFault::FailAfterSecondLevel),
                 Fault::Rebuffer(RebufferFault::FlatWire),
@@ -1442,6 +1486,10 @@ mod bit_tests {
             (
                 Fault::Band(BandFault::Total),
                 Fault::Band(BandFault::SettledStays),
+            ),
+            (
+                Fault::Joint(JointFault::EarliestArc),
+                Fault::Joint(JointFault::RunsWhenPlaced),
             ),
         ];
         for w in groups.windows(2) {
@@ -1530,9 +1578,9 @@ impl RemoveFault {
 
 #[cfg(feature = "testing")]
 impl PhaseFault {
-    /// The number of variants: the last one plus one. A variant added after `ReversePhases` changes
-    /// this line.
-    const COUNT: u8 = PhaseFault::ReversePhases as u8 + 1;
+    /// The number of variants: the last one plus one. A variant added after `JointAfterFirst`
+    /// changes this line.
+    const COUNT: u8 = PhaseFault::JointAfterFirst as u8 + 1;
 }
 
 #[cfg(feature = "testing")]
@@ -1575,6 +1623,13 @@ impl BandFault {
     /// The number of variants: the last one plus one. A variant added after `SettledStays`
     /// changes this line.
     const COUNT: u8 = BandFault::SettledStays as u8 + 1;
+}
+
+#[cfg(feature = "testing")]
+impl JointFault {
+    /// The number of variants: the last one plus one. A variant added after
+    /// `RunsWhenPlaced` changes this line.
+    const COUNT: u8 = JointFault::RunsWhenPlaced as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

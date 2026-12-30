@@ -1,0 +1,40 @@
+# RUN: netlist(size_joint{legalize=true,joint_passes=1})
+# MUTATE: joint.runs_when_placed
+sc.netlist 1
+liberty ../../libs/sky130.lib
+tech_lef ../../libs/sky130.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_4.lef
+wire_rc 0.001 1.0
+sdc create_clock -name clk -period 1 [get_ports clk]
+sdc set_input_transition 0.02 [get_ports a]
+sdc set_input_delay 0.1 -clock clk [get_ports a]
+sdc set_output_delay 0.7 -clock clk [get_ports y]
+sdc set_load 0.05 [get_ports y]
+die 0 0 100000 100000
+pin clk 0 10000
+pin a 0 30000
+pin y 100000 30000
+place n1 50000 30000
+module top (clk, a, y);
+  input clk, a;
+  output y;
+  sky130_fd_sc_hd__buf_1 n1 (.A(a), .X(y));
+endmodule
+# CHECK: sky130_fd_sc_hd__buf_1 n1 (
+# CHECK: // diag OPT0296: the joint sizing does not run in a step that places its cells (`legalize_changed`): it changes many cells in an iteration and reads the timer with each cell at the place of the cell it replaces

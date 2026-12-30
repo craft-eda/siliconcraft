@@ -21,6 +21,7 @@ use crate::buffering::{
 };
 use crate::engine::RepairSetup;
 use crate::hold::{HoldParams, RepairHold};
+use crate::joint::SizeJoint;
 use crate::recover::RecoverArea;
 use crate::remap::RemapTiming;
 use crate::restructure::{RestructureOut, RestructureTiming};
@@ -41,6 +42,7 @@ pub const NETLIST_PASSES: &[PassMeta] = &[
     RecoverArea::META,
     SizeSetup::META,
     SizeBand::META,
+    SizeJoint::META,
 ];
 
 /// The options of `repair_design` and the knobs they set: `legalize` (a boolean, the pass places
@@ -148,6 +150,26 @@ const SIZE_OPTIONS: &[(&str, &str)] = &[
     ("band_isolate", "opt.sizing.band_isolate"),
     ("band_min_gain_pct", "opt.sizing.band_min_gain_pct"),
     ("band_gain_passes", "opt.sizing.band_gain_passes"),
+    ("setup_margin", "opt.repair_timing.setup_margin"),
+    ("ripple_ps", "opt.repair_timing.ripple_ps"),
+    ("max_fanout", "opt.max_fanout"),
+    ("slew_margin", "opt.buffer.slew_margin"),
+    ("cap_margin", "opt.buffer.cap_margin"),
+    ("wire", "timing.wire"),
+    ("delay_calc", "timing.delay_calc"),
+];
+
+/// The options of `size_joint` and the knobs they set: `joint_passes`, `joint_zone_pct`,
+/// `joint_area_weight`, `joint_sharpness` and `joint_margin_share` (`opt.sizing.*`),
+/// `setup_margin` and `ripple_ps` (`opt.repair_timing.*`), `max_fanout` (`opt.max_fanout`),
+/// `slew_margin` and `cap_margin` (`opt.buffer.*`), `wire` and `delay_calc` (`timing.wire`,
+/// `timing.delay_calc`).
+const JOINT_OPTIONS: &[(&str, &str)] = &[
+    ("joint_passes", "opt.sizing.joint_passes"),
+    ("joint_zone_pct", "opt.sizing.joint_zone_pct"),
+    ("joint_area_weight", "opt.sizing.joint_area_weight"),
+    ("joint_sharpness", "opt.sizing.joint_sharpness"),
+    ("joint_margin_share", "opt.sizing.joint_margin_share"),
     ("setup_margin", "opt.repair_timing.setup_margin"),
     ("ripple_ps", "opt.repair_timing.ripple_ps"),
     ("max_fanout", "opt.max_fanout"),
@@ -331,7 +353,7 @@ fn parse_netlist_pipeline(pipeline: &str) -> Result<Pipeline, Diagnostic> {
         return Err(Diagnostic::new(
             SYN1503,
             format!(
-                "pipeline `{pipeline}` names no pass; the passes are repair_design, repair_setup, restructure_timing, repair_hold, recover_area, size_setup, size_band, remap_timing, logical_trees, buffer_trial, buffer_trees, remove_buffers and rebuffer"
+                "pipeline `{pipeline}` names no pass; the passes are repair_design, repair_setup, restructure_timing, repair_hold, recover_area, size_setup, size_band, size_joint, remap_timing, logical_trees, buffer_trial, buffer_trees, remove_buffers and rebuffer"
             ),
         ));
     }
@@ -439,7 +461,23 @@ fn run_call(
         }
         Call::SizeSetup(legalize, knobs) => size_pass(env, subject, (*legalize, false), knobs)?,
         Call::SizeBand(legalize, knobs) => size_pass(env, subject, (*legalize, true), knobs)?,
+        Call::SizeJoint(legalize, knobs) => joint_pass(env, subject, *legalize, knobs)?,
     }
+    Ok(())
+}
+
+/// The pass `size_joint` with the knobs of its options; `legalize` says that the step places
+/// its cells, and the pass then does not run.
+fn joint_pass(
+    env: &mut sc_kernel::Env,
+    subject: &mut sc_synth::NetlistSubject,
+    legalize: bool,
+    knobs: &[(String, KnobValue)],
+) -> Result<(), Diagnostic> {
+    for (k, v) in knobs {
+        env.knobs.insert(k.clone(), v.clone());
+    }
+    run_pass(env, &mut SizeJoint::placing(legalize), subject, &NoCheck)?;
     Ok(())
 }
 
@@ -477,6 +515,9 @@ enum Call {
     SizeSetup(bool, Vec<(String, KnobValue)>),
     /// `size_band`: whether it places its cells and the knobs of its options.
     SizeBand(bool, Vec<(String, KnobValue)>),
+    /// `size_joint`: whether the step places its cells (the pass then does not run) and the
+    /// knobs of its options.
+    SizeJoint(bool, Vec<(String, KnobValue)>),
     /// `logical_trees`: the rule that chooses the nets (none given: the default of the pass) and the knobs of its options.
     LogicalTrees(Option<Select>, Vec<(String, KnobValue)>),
     /// `buffer_trial`: the knobs of its options.
@@ -691,6 +732,10 @@ fn calls_of(parsed: &Pipeline, pipeline: &str, defs: &[KnobDef]) -> Result<Vec<C
             }
             Item::Pass(p) if p.name == SizeSetup::META.name => calls.push(size_call(p, defs)?),
             Item::Pass(p) if p.name == SizeBand::META.name => calls.push(band_call(p, defs)?),
+            Item::Pass(p) if p.name == SizeJoint::META.name => {
+                let (legalize, knobs) = read_options(p, "size_joint", JOINT_OPTIONS, defs)?;
+                calls.push(Call::SizeJoint(legalize, knobs));
+            }
             Item::Pass(p) if p.name == RemapTiming::META.name => {
                 let (legalize, knobs) = read_options(p, "remap_timing", REMAP_OPTIONS, defs)?;
                 if legalize {
@@ -708,7 +753,7 @@ fn calls_of(parsed: &Pipeline, pipeline: &str, defs: &[KnobDef]) -> Result<Vec<C
                 return Err(Diagnostic::new(
                     SYN1503,
                     format!(
-                        "pipeline `{pipeline}`, column {}: `{}` is no pass that runs here; the passes are repair_design, repair_setup, restructure_timing, repair_hold, recover_area, size_setup, size_band, remap_timing, logical_trees, buffer_trial, buffer_trees, remove_buffers and rebuffer",
+                        "pipeline `{pipeline}`, column {}: `{}` is no pass that runs here; the passes are repair_design, repair_setup, restructure_timing, repair_hold, recover_area, size_setup, size_band, size_joint, remap_timing, logical_trees, buffer_trial, buffer_trees, remove_buffers and rebuffer",
                         p.column, p.name
                     ),
                 ));

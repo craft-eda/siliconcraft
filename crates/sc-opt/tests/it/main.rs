@@ -22,6 +22,7 @@ mod datapath_units;
 mod edit;
 mod expose;
 mod hier_patch;
+mod joint_family;
 #[path = "../support/late_cofactor_host.rs"]
 #[allow(dead_code, reason = "the thread test uses the printed result only")]
 mod late_cofactor_host;
