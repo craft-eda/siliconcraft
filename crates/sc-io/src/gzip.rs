@@ -42,27 +42,84 @@ pub enum StreamError {
     Damaged(std::io::Error),
 }
 
+/// The bytes [`stream`] moves at a time.
+const BLOCK: usize = 1 << 20;
+
 /// Writes the text of the input `src` to `out` as [`decoded`] gives it with no limit, a block at
 /// a time, so neither the file nor its text is held in memory: the input itself, or, when it
-/// starts with the gzip magic, all members of the stream decompressed.
+/// starts with the gzip magic, all members of the stream decompressed. A thread of its own
+/// decompresses while `out` writes.
 ///
 /// # Errors
 ///
 /// See [`StreamError`].
-pub fn stream(mut src: impl Read, out: &mut dyn Write) -> Result<(), StreamError> {
+#[expect(
+    clippy::disallowed_methods,
+    reason = "one thread decompresses and one writes, in order through a channel"
+)]
+pub fn stream(mut src: impl Read + Send, out: &mut dyn Write) -> Result<(), StreamError> {
     let mut head = Vec::with_capacity(MAGIC.len());
     (&mut src)
         .take(MAGIC.len() as u64)
         .read_to_end(&mut head)
         .map_err(StreamError::Io)?;
     let gz = head == MAGIC;
-    let src = std::io::BufReader::with_capacity(1 << 20, head.as_slice().chain(src));
-    let (mut input, damaged): (Box<dyn Read>, fn(std::io::Error) -> StreamError) = if gz {
-        (Box::new(MultiGzDecoder::new(src)), StreamError::Damaged)
-    } else {
-        (Box::new(src), StreamError::Io)
-    };
-    let mut buf = vec![0_u8; 1 << 20];
+    let src = std::io::BufReader::with_capacity(BLOCK, head.as_slice().chain(src));
+    if !gz {
+        return copy(src, out, StreamError::Io);
+    }
+    let (to_out, blocks) = std::sync::mpsc::sync_channel::<std::io::Result<Vec<u8>>>(4);
+    let (to_decoder, used) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            let mut input = MultiGzDecoder::new(src);
+            loop {
+                let mut buf = used.try_recv().unwrap_or_default();
+                buf.resize(BLOCK, 0);
+                let block = fill(&mut input, &mut buf).map(|n| {
+                    buf.truncate(n);
+                    buf
+                });
+                let last = !matches!(&block, Ok(b) if !b.is_empty());
+                // The writer has given up when the channel is closed.
+                if to_out.send(block).is_err() || last {
+                    return;
+                }
+            }
+        });
+        for block in blocks {
+            let block = block.map_err(StreamError::Damaged)?;
+            if block.is_empty() {
+                return Ok(());
+            }
+            out.write_all(&block).map_err(StreamError::Io)?;
+            let _ = to_decoder.send(block);
+        }
+        Ok(())
+    })
+}
+
+/// Reads `input` into `buf` until it is full or the input ends; the bytes read.
+fn fill(input: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut n = 0;
+    while n < buf.len() {
+        match input.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(n)
+}
+
+/// Writes `input` to `out`; a failure to read is `damaged`.
+fn copy(
+    mut input: impl Read,
+    out: &mut dyn Write,
+    damaged: fn(std::io::Error) -> StreamError,
+) -> Result<(), StreamError> {
+    let mut buf = vec![0_u8; BLOCK];
     loop {
         let n = match input.read(&mut buf) {
             Ok(0) => return Ok(()),
@@ -113,7 +170,8 @@ mod tests {
 
     #[test]
     fn a_stream_gives_what_the_whole_decode_gives() {
-        let text: Vec<u8> = (0..300_000_u32).flat_map(u32::to_le_bytes).collect();
+        // Some blocks of text, so the blocks are used again.
+        let text: Vec<u8> = (0..900_000_u32).flat_map(u32::to_le_bytes).collect();
         let mut two = gz(&text);
         two.extend(gz(b"tail"));
         for input in [two, text.clone(), vec![0x1f], Vec::new()] {
