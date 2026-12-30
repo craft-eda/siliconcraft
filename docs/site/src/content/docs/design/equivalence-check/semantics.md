@@ -125,6 +125,18 @@ The rules follow the frontend this check compares against; where they differ fro
 - Delays are ignored with the note `EQV0130`: on a continuous assignment, on a net declaration, in front of a statement and inside an assignment (`q <= #1 d`). IEEE 1364.1-2002 ignores delays but not event controls, so an event control inside an assignment (`q = @(posedge c) d`) is `EQV0174`.
 - A system task call as a statement of mapped code is ignored with the note `EQV0136` when the task is one the frontend ignores: display, write, strobe and monitor with their base variants, the file output forms, finish, stop, exit, info, warning, error, fatal, assertion control, waveform dumping and the simulator control tasks. Its arguments are not mapped, so an argument that holds an assignment, an increment or decrement, or a call of a user subroutine is `EQV0171`. Any other system task (`$cast`, `$sscanf`, `$readmemh`, `$swrite`) is `EQV0170`. A system function whose value is used is no task: it is mapped as an expression or refused.
 
+## Two blocks on one variable
+
+Two plain `always` blocks may write the same bits of a variable with nonblocking assignments, such as the two write ports of a memory (`always_ff` forbids it, 9.2.2.4 [@ieee1800-2023, p. 224]). When both blocks wait for the same edge of the same clock, both updates belong to one time slot. IEEE 1800-2023 does not order them: processes run in any order and may interleave between two statements (4.7, p. 69), and the standard says for this case that "the final value of that variable is indeterminate" (10.4.2, p. 255). Only the statements of one block keep their order (4.6, p. 68).
+
+The mapping computes the next value for both orders of the two blocks and merges them bit by bit, as a conditional on x does. A bit that one block writes in the step has its value, a bit that both write has their common value if the values are equal, and x if they differ.
+
+- **What is safe.** For each bit the value of any order and any interleaving is the value of one of the two blocks, so a bit that is defined in gold is the bit of every simulator. No order is missing.
+- **What it permits beyond the two orders.** Each x is a choice of its own. The implementation may take some bits of a word from one block and the rest from the other, and an x that a register stores is not tied to the choice that was made in the step before or by another reader. `equivalent` therefore does not say that the netlist gives one of the two words where both blocks write one element with different values. It says that the netlist is right wherever the order does not matter.
+- **What stays refused.** Blocks on other edges or clocks, a block with a reset in its event list, a blocking assignment and a third block on the same bit are a second driver (`EQV0112`).
+
+What would change it: a design for which the mix of two words matters. An exact rule needs one free choice for each pair of writes, shared by all bits of the word, and a proof that finds the choice of the netlist.
+
 ## Deviations from IEEE 1800 simulation
 
 | Construct | IEEE 1800 simulation | The model | Reason |
@@ -147,6 +159,7 @@ The rules follow the frontend this check compares against; where they differ fro
 | Implementation x | A four-state value. | A free value. | The implementation side is two-valued. |
 | x in an asynchronous reset | The output follows the simulated if. | The output is a conditional on the reset; the stored value merges the reset value with the next value. | The if rule above. |
 | Several continuous assignments of one constant to a variable | Not legal: a variable may have only one continuous assignment (6.5 [@ieee1800-2023, p. 90]). | When every continuous assignment writes the same range of the variable with the same defined constant, they are one driver of that constant, with the warning `EQV0193` naming every driver. Any other second driver is `EQV0112`. | Every driver gives the same value, so any one of them is the value. Synthesis merges them by the same rule (`RTL0265`); a generate loop that ties a vector in every iteration (`assign v = '{default: 'b0};`) is the common case. |
+| Nonblocking assignments of two `always` blocks to one variable on the same clock edge | One of the two updates comes last and gives the value; which one is not defined (4.7 [@ieee1800-2023, p. 69]; 10.4.2, example 5, p. 255). | A bit that both write has their common value, and is x where the values differ (warning `EQV0199`). See [Two blocks on one variable](#two-blocks-on-one-variable). | An order that the standard leaves open is a choice of the implementation. |
 
 ## Mutation controls
 
@@ -226,3 +239,4 @@ Every mutation is in exactly one of two lists. A model-level mutation is a fault
 | `ParameterXReadsZero` (mapping) | An x or z bit of a select of a parameter is a 0 in a pattern, not a wildcard. | mapping-level: `mutation_parameter_x_reads_zero_is_caught` in `sc-equiv-rtl` |
 | `CallDropsWrites` (mapping) | A call that is a statement leaves the variables of the module as they were. | mapping-level: `mutation_call_drops_writes_is_caught` in `sc-equiv-rtl` |
 | `MergesAnyConstant` (mapping) | Continuous assignments of two constants to the same bits are one driver, also when the constants differ. | mapping-level: `mutation_merges_any_constant_is_caught` in `sc-equiv-rtl` |
+| `LastBlockWins` (mapping) | The update of the later of two `always` blocks on one clock edge comes last, so a bit that both write has its value. | mapping-level: `mutation_last_block_wins_is_caught` in `sc-equiv-rtl` |

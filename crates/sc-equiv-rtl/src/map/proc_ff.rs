@@ -33,6 +33,20 @@
 //!   (6.21). An automatic variable is no register.
 //! - A synchronous reset is the same `if` without the reset in the event list; nothing is
 //!   special about it, it is logic in front of the register.
+//! - Two blocks on one variable. A variable may have the nonblocking assignments of two plain
+//!   `always` blocks in the bits it is written (`settle_shared`), when both have the same clock edge as
+//!   their whole event list. `always_ff` forbids it (9.2.2.4). Both assignments are updates of
+//!   one time slot, and their order is not defined: processes run in any order and their statements
+//!   may interleave (4.7), and "the final value of that variable is indeterminate" (10.4.2,
+//!   example 5). Only the statements of one block keep their order (4.6). So
+//!   a bit that both blocks write ends with the value of the one or of the other, and every
+//!   simulator gives one of the two. The next value of the bit is their
+//!   common value where they agree and x where they differ. That has more values than the two orders:
+//!   each bit is free on its own, so a word may mix the bits of both, and an x that is stored is not
+//!   tied to one choice. It never has fewer, so a bit that is defined is the value of every
+//!   simulator, and `equivalent` means that the netlist has the defined bits.
+//!   A blocking write, another clock edge, a reset in the event list and a third block on the same
+//!   bit stay `EQV0112`.
 //! - The model state: a register is created for each run of consecutive written bits of a
 //!   variable that share the reset class (reset to a constant, or held during reset). The output
 //!   of a register is never marked defined: a register without a reset starts at a free value
@@ -51,22 +65,25 @@
 //! branch once and each of its signal bits once (`O(nodes * width)` with an explicit stack, no
 //! recursion), and the registers cost `O(w)` (one slice per run). Nothing is quadratic.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use sc_api::coverage::Construct;
 use sc_api::diag::Diagnostic;
 use sc_equiv_model::aig::{AigBuilder, Trace, eval};
 use sc_equiv_model::blast::{self, Encoding};
 use sc_equiv_model::ir::{
-    Bit4, Bits4, Edge, Latch, Level, Module, Node as ModelNode, Op, Reg, RegName, Sig, SigId,
+    Bit4, Bits4, Edge, Latch, Level, Module, Node as ModelNode, Op, Reg, RegName, SelectForm, Sig,
+    SigId,
 };
 use sc_equiv_model::rules::Rules;
 
 use crate::ast::{Ast, Node, NodeId, Value};
-use crate::codes::{EQV0101, EQV0104, EQV0121, EQV0126, EQV0139, EQV0154, EQV0155};
+use crate::codes::{
+    EQV0101, EQV0104, EQV0112, EQV0121, EQV0126, EQV0139, EQV0154, EQV0155, EQV0199,
+};
 use crate::map::expr::{ExprCtx, LvPart};
 use crate::map::hier::BodyMap;
-use crate::map::proc_comb::{Assign, Lowered, lower_stmts, lower_stmts_held};
+use crate::map::proc_comb::{Assign, Lowered, lower_stmts, lower_stmts_after, lower_stmts_held};
 
 /// The slang kinds this module maps, as `Supported` rows (context: the enum, name: the value).
 pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
@@ -453,7 +470,7 @@ struct Reset<'a> {
 /// `EQV0121` for an event list that is not a clock edge or a clock edge and one reset edge,
 /// `EQV0154` for a reset `if` that is missing or does not match its edge; `EQV0126` for a reset branch that assigns a bit on
 /// some paths only or a value that is not a constant; `EQV0101` for a statement the lowering
-/// does not read `EQV0112` for a bit with another driver,
+/// does not read, `EQV0112` for a bit with another driver,
 /// and the errors of [`crate::map::proc_comb::lower_stmts`].
 pub fn map_block(bm: &mut BodyMap<'_>, block: &Node) -> Result<(), Vec<Diagnostic>> {
     let ast = bm.ctx.ast;
@@ -463,6 +480,9 @@ pub fn map_block(bm: &mut BodyMap<'_>, block: &Node) -> Result<(), Vec<Diagnosti
     }
     let timing = child(ast, body, "timing")?;
     let stmt = child(ast, body, "stmt")?;
+    let Some(Value::Node(stmt_id)) = body.get("stmt") else {
+        return Err(malformed(body, "stmt"));
+    };
     let evs = events(ast, block, timing)?;
     let mode = assign_mode(ast, stmt);
     match evs.as_slice() {
@@ -470,19 +490,35 @@ pub fn map_block(bm: &mut BodyMap<'_>, block: &Node) -> Result<(), Vec<Diagnosti
             let clk = clock_signal(&mut bm.ctx, block, clock.expr)?;
             let mut lowered = lower_stmts_held(&mut bm.ctx, &[stmt], mode)?;
             drop_automatic(ast, &mut lowered)?;
-            let plans: Vec<Plan> = lowered
-                .syms
-                .iter()
-                .map(|(sym, st)| Plan {
+            let is_plain =
+                matches!(block.get("procedureKind"), Some(Value::Str(k)) if k == "Always");
+            let place = place_of(&mut bm.ctx, clock.expr)?;
+            let mut plans: Vec<Plan> = Vec::new();
+            for (sym, st) in &lowered.syms {
+                let cls = st.written.iter();
+                let plan = Plan {
                     sym: *sym,
                     cur: st.cur,
-                    classes: st
-                        .written
-                        .iter()
+                    classes: cls
                         .map(|w| if *w { Class::Plain } else { Class::None })
                         .collect(),
-                })
-                .collect();
+                };
+                // The registers of a variable with another such block are made with those of that one.
+                match bm.shared.get_mut(sym) {
+                    Some(writers) if is_plain && !lowered.blocking.contains(sym) => {
+                        writers.push(Writer {
+                            at: crate::ast::place(&ast.files, block),
+                            stmt: *stmt_id,
+                            mode,
+                            clk,
+                            place,
+                            edge: clock.edge,
+                            plan,
+                        });
+                    }
+                    _ => plans.push(plan),
+                }
+            }
             build(bm, &plans, None, clk, clock.edge)
         }
         [a, b] => {
@@ -680,6 +716,250 @@ struct Plan {
     sym: NodeId,
     cur: SigId,
     classes: Vec<Class>,
+}
+
+/// A plain `always` block on one clock edge whose nonblocking assignments write a variable that
+/// another block writes too.
+pub(super) struct Writer {
+    /// `file:line:column` of the block.
+    at: String,
+    /// The statements of the block.
+    stmt: NodeId,
+    mode: Assign,
+    clk: SigId,
+    /// The bits of a variable that the clock is; `None` for a clock that is an expression.
+    place: Option<LvPart>,
+    edge: Edge,
+    /// The next value of the variable when only this block writes it.
+    plan: Plan,
+}
+
+/// The variables that several plain `always` blocks of `blocks` on one clock edge write, from what each
+/// block writes: those whose registers [`settle_shared`] makes.
+pub(super) fn shared_variables<'b>(
+    ast: &Ast,
+    blocks: impl Iterator<Item = (NodeId, &'b BTreeSet<NodeId>)>,
+) -> BTreeSet<NodeId> {
+    let is_one_edge = |id: NodeId| {
+        let timing = ast
+            .node(id)
+            .ok()
+            .filter(|b| matches!(b.get("procedureKind"), Some(Value::Str(k)) if k == "Always"))
+            .and_then(|b| ast.child(b, "body").ok().flatten())
+            .filter(|b| b.kind == "Timed")
+            .and_then(|b| ast.child(b, "timing").ok().flatten());
+        timing.is_some_and(|t| {
+            t.kind == "SignalEvent"
+                && matches!(t.get("edge"), Some(Value::Str(e)) if e == "PosEdge" || e == "NegEdge")
+        })
+    };
+    let (mut one_block, mut several) = (BTreeSet::new(), BTreeSet::new());
+    for (id, writes) in blocks {
+        if is_one_edge(id) {
+            several.extend(writes.iter().copied().filter(|w| !one_block.insert(*w)));
+        }
+    }
+    several
+}
+
+/// Makes the registers of the variable `sym` that `writers` write, in the order of the source. A
+/// bit that one block writes is its register. A bit that two write has the value of the one or of
+/// the other, whichever update comes last: the module documentation says why the order is
+/// open and what x stands for. The two values come from the two orders of the whole
+/// blocks. With "first, then second" the bit is what the second leaves on top of the first, a bit
+/// that it does not write keeps the value of the first, and the other way round. So where one
+/// block writes alone both orders give its value, also when a condition or an index decides at run
+/// time which bits it writes, and the merge is that value.
+///
+/// Cost: the statements of two blocks once more, and one merge of the bits that both can write.
+///
+/// # Errors
+///
+/// `EQV0112` for a bit of three blocks and for blocks on different clock edges.
+pub(super) fn settle_shared(bm: &mut BodyMap<'_>, sym: NodeId, writers: &[Writer]) -> R<()> {
+    let ast = bm.ctx.ast;
+    let clash = |bm: &BodyMap<'_>, bits: (usize, usize), of: &[&Writer], why: &str| {
+        let name = ast.node(sym).map(|n| n.name.clone()).unwrap_or_default();
+        let places: Vec<&str> = of.iter().map(|w| w.at.as_str()).collect();
+        one(Diagnostic::new(
+            EQV0112,
+            format!(
+                "module `{}`: bits {}..{} of `{name}` has more than one driver: {why}: {}",
+                bm.ctx.module.name,
+                bits.1 - 1,
+                bits.0,
+                places.join(", ")
+            ),
+        ))
+    };
+    let has_bit = |w: &Writer, b: usize| w.plan.classes.get(b) == Some(&Class::Plain);
+    // The partner of each block: the other block that writes one of its bits.
+    let mut partner: Vec<Option<usize>> = vec![None; writers.len()];
+    let width = writers.first().map_or(0, |w| w.plan.classes.len());
+    for b in 0..width {
+        let mut of = (0..writers.len()).filter(|k| has_bit(&writers[*k], b));
+        let (Some(i), Some(j)) = (of.next(), of.next()) else {
+            continue;
+        };
+        let known = (partner[i], partner[j]) == (Some(j), Some(i));
+        let is_new = partner[i].is_none() && partner[j].is_none();
+        if of.next().is_some() || !(known || is_new) {
+            let all: Vec<&Writer> = writers.iter().collect();
+            let why = "more than two `always` blocks write bits of it together";
+            return Err(clash(bm, (b, b + 1), &all, why));
+        }
+        (partner[i], partner[j]) = (Some(j), Some(i));
+    }
+    for (i, first) in writers.iter().enumerate() {
+        let Some(j) = partner[i] else {
+            build(
+                bm,
+                std::slice::from_ref(&first.plan),
+                None,
+                first.clk,
+                first.edge,
+            )?;
+            continue;
+        };
+        if j < i {
+            continue;
+        }
+        let second = &writers[j];
+        let both: Vec<bool> = (0..width)
+            .map(|b| has_bit(first, b) && has_bit(second, b))
+            .collect();
+        let runs = runs_of(&both);
+        let is_one_event =
+            first.place.is_some() && first.place == second.place && first.edge == second.edge;
+        if !is_one_event {
+            let why = "two `always` blocks write it, and not on the same edge of the same clock";
+            let bits = runs.first().copied().unwrap_or_default();
+            return Err(clash(bm, bits, &[first, second], why));
+        }
+        let cur = either_order(bm, sym, [first, second], &runs)?;
+        let classes = (0..width)
+            .map(|b| {
+                if has_bit(first, b) || has_bit(second, b) {
+                    Class::Plain
+                } else {
+                    Class::None
+                }
+            })
+            .collect();
+        let name = ast.node(sym).map_err(one)?.name.clone();
+        let bits: Vec<String> = runs
+            .iter()
+            .map(|(lo, hi)| format!("{}..{lo}", hi - 1))
+            .collect();
+        bm.ctx.notes.push(Diagnostic::new(
+            EQV0199,
+            format!(
+                "module `{}`: the `always` blocks at {} and {} write bits {} of `{name}` on the \
+                 same clock edge; a bit that both write is x where the values differ",
+                bm.ctx.module.name,
+                first.at,
+                second.at,
+                bits.join(", ")
+            ),
+        ));
+        build(
+            bm,
+            &[Plan { sym, cur, classes }],
+            None,
+            first.clk,
+            first.edge,
+        )?;
+    }
+    Ok(())
+}
+
+/// The next value of the variable `sym` that two blocks write in the bits `runs`: the merge of the value
+/// when the update of the second comes last with that when the update of the first does.
+fn either_order(
+    bm: &mut BodyMap<'_>,
+    sym: NodeId,
+    [first, second]: [&Writer; 2],
+    runs: &[(usize, usize)],
+) -> R<SigId> {
+    // What a block leaves in the variable when it runs after the other.
+    let after = |bm: &mut BodyMap<'_>, w: &Writer, base: SigId| -> R<SigId> {
+        let stmt = bm.ctx.ast.node(w.stmt).map_err(one)?;
+        // The first pass over the statements has said what there is to say.
+        let notes = bm.ctx.notes.len();
+        let lowered = lower_stmts_after(&mut bm.ctx, &[stmt], w.mode, sym, base)?;
+        bm.ctx.notes.truncate(notes);
+        Ok(lowered.syms.get(&sym).map_or(base, |st| st.cur))
+    };
+    let in_order = after(bm, second, first.plan.cur)?;
+    if last_block_wins(bm.ctx.rules) {
+        return Ok(in_order);
+    }
+    let reversed = after(bm, first, second.plan.cur)?;
+    merge_runs(&mut bm.ctx, in_order, reversed, runs)
+}
+
+/// The seeded fault `LastBlockWins`: the update of the later block of the source comes last.
+#[cfg(feature = "mutation-controls")]
+fn last_block_wins(rules: Rules) -> bool {
+    rules.mutation() == Some(sc_equiv_model::rules::Mutation::LastBlockWins)
+}
+
+#[cfg(not(feature = "mutation-controls"))]
+fn last_block_wins(_rules: Rules) -> bool {
+    false
+}
+
+/// The runs `[lo, hi)` of the bits of `mask` that are set.
+fn runs_of(mask: &[bool]) -> Vec<(usize, usize)> {
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for b in (0..mask.len()).filter(|b| mask[*b]) {
+        match runs.last_mut() {
+            Some((_, hi)) if *hi == b => *hi = b + 1,
+            _ => runs.push((b, b + 1)),
+        }
+    }
+    runs
+}
+
+/// `value` with the bits of `runs` merged with those of `other`: a bit where the two agree keeps its value
+/// and any other is x, as a conditional on x gives it (11.4.11, Table 11-20). Under the x the value rail is
+/// that of `value`.
+fn merge_runs(
+    ctx: &mut ExprCtx<'_>,
+    value: SigId,
+    other: SigId,
+    runs: &[(usize, usize)],
+) -> R<SigId> {
+    let width = ctx.width(value) as usize;
+    let unknown = ctx.constant(Bits4::repeat(Bit4::X, 1))?;
+    let slice = |ctx: &mut ExprCtx<'_>, s: SigId, lo: usize, hi: usize| -> R<SigId> {
+        if (lo, hi) == (0, width) {
+            return Ok(s);
+        }
+        let op = Op::Slice {
+            lo: as_u32(lo),
+            width: as_u32(hi - lo),
+        };
+        ctx.emit(op, &[s], as_u32(hi - lo))
+    };
+    let mut parts = Vec::new();
+    let mut next = 0;
+    for (lo, hi) in runs.iter().copied().chain([(width, width)]) {
+        if next < lo {
+            parts.push(slice(ctx, value, next, lo)?);
+        }
+        if lo < hi {
+            let (v, o) = (slice(ctx, value, lo, hi)?, slice(ctx, other, lo, hi)?);
+            let form = SelectForm::Cond;
+            parts.push(ctx.emit(Op::Mux { form }, &[unknown, o, v], as_u32(hi - lo))?);
+        }
+        next = hi;
+    }
+    if let [whole] = parts[..] {
+        return Ok(whole);
+    }
+    parts.reverse();
+    ctx.emit(Op::Concat, &parts, as_u32(width))
 }
 
 #[allow(

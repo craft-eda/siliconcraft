@@ -436,6 +436,9 @@ pub struct BodyMap<'a> {
     /// The symbols of the output ports, for a body that is not the top module: a parent can
     /// drive their nets too.
     outer: BTreeSet<NodeId>,
+    /// The variables that several plain `always` blocks on a clock edge write, with those that are
+    /// mapped so far. Their registers are made when the variable is joined.
+    pub(super) shared: BTreeMap<NodeId, Vec<proc_ff::Writer>>,
 }
 
 /// A continuous assignment that drives a piece: the `Assignment` node and the path of its
@@ -506,6 +509,7 @@ impl<'a> BodyMap<'a> {
             with_strength: BTreeMap::new(),
             strengths: BTreeMap::new(),
             outer: BTreeSet::new(),
+            shared: BTreeMap::new(),
         }
     }
 
@@ -983,9 +987,13 @@ impl<'a> BodyMap<'a> {
         Ok(out)
     }
 
-    /// Joins the pieces of `symbol` into its signal. A bit without a driver is x (a variable) or
+    /// Joins the pieces of `symbol` into its signal, after the registers that several blocks write
+    /// ([`proc_ff::settle_shared`]). A bit without a driver is x (a variable) or
     /// `Op::Undriven` (a net).
     fn join(&mut self, symbol: NodeId) -> R<()> {
+        if let Some(writers) = self.shared.remove(&symbol) {
+            proc_ff::settle_shared(self, symbol, &writers)?;
+        }
         let Some(sym) = self.syms.get_mut(&symbol) else {
             return Ok(());
         };
@@ -2799,6 +2807,12 @@ fn map_body(
             items.push(item);
         }
     }
+    let written = items.iter().filter_map(|i| match i.work {
+        Work::Proc(id) => Some((id, &i.writes)),
+        _ => None,
+    });
+    let shared = proc_ff::shared_variables(ast, written).into_iter();
+    bm.shared = shared.map(|s| (s, Vec::new())).collect();
     // Writers of each symbol, and for each item the symbols it waits for.
     let mut writers: BTreeMap<NodeId, u32> = BTreeMap::new();
     for it in &items {

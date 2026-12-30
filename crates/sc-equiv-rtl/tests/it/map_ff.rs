@@ -21,7 +21,7 @@ use sc_equiv_model::ir::{Bit4, Bits4, Dir, Edge, Level, Model, Module, Op, SigId
 use sc_equiv_model::rules::{Mutation, Rules};
 use sc_equiv_model::seq::{ClockSpec, clock_nets_with, one_clock};
 use sc_equiv_model::verify::verify;
-use sc_equiv_rtl::codes::{EQV0101, EQV0121, EQV0126, EQV0154, EQV0155, EQV0156};
+use sc_equiv_rtl::codes::{EQV0101, EQV0112, EQV0121, EQV0126, EQV0154, EQV0155, EQV0156};
 use sc_equiv_rtl::json::read;
 use sc_equiv_rtl::map::proc_ff::SUPPORTED;
 
@@ -913,5 +913,149 @@ fn a_register_of_part_of_a_variable_is_named_by_its_bits() {
     assert_eq!(names, ["h[1:0]", "q[0][3:0]", "q[1][3:0]",]);
     for r in &t.regs {
         assert_eq!(r.name.width(), Some(u64::from(t.sigs[r.q.index()].width)));
+    }
+}
+
+// ---- two blocks on one variable ----
+
+/// The next value of a bit that two blocks can write: `None` for a block that does not write it.
+fn either(old: char, a: Option<char>, b: Option<char>) -> char {
+    match (a, b) {
+        (None, None) => old,
+        (Some(v), None) | (None, Some(v)) => v,
+        (Some(a), Some(b)) if a == b => a,
+        _ => 'x',
+    }
+}
+
+/// Runs `ff_two_writers` on random writes and compares it with the rule of either order. `Err` is
+/// the first difference; `Ok` counts the bits that were x and those that both blocks wrote alike.
+fn two_writers(rules: &Rules) -> Result<(usize, usize), String> {
+    const STEPS: usize = 400;
+    let m = map_name_with("ff_two_writers", rules).unwrap_or_else(|d| panic!("{}", msgs(&d)));
+    verify(&m).unwrap_or_else(|d| panic!("{d:?}"));
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut below = |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 33) % n
+    };
+    // The first writes give each bit a value: block `a` writes the memory, `b` the high bits.
+    let mut inputs: Vec<[u64; 6]> = (0..4).map(|k| [1, 1, k, k, 0, 0]).collect();
+    for _ in inputs.len()..STEPS {
+        inputs.push([below(2), below(2), below(4), below(4), below(4), below(4)]);
+    }
+    let names = ["we_a", "we_b", "at_a", "at_b", "d_a", "d_b"];
+    let width = [1, 1, 2, 2, 2, 2];
+    let text: Vec<Vec<String>> = (inputs.iter())
+        .map(|s| (0..6).map(|k| word(width[k], s[k])).collect())
+        .collect();
+    let steps: Vec<Vec<(&str, &str)>> = (text.iter())
+        .map(|s| names.iter().zip(s).map(|(n, v)| (*n, &**v)).collect())
+        .collect();
+    let steps: Vec<&[(&str, &str)]> = steps.iter().map(|s| &s[..]).collect();
+    let got = run_with(&m, "clk", &steps, rules);
+    let at = |v: u64, b: u64| if v >> b & 1 == 1 { '1' } else { '0' };
+    // Bit 0 first.
+    let (mut mem, mut vec) = (['?'; 8], ['?'; 6]);
+    let (mut unknown, mut equal) = (0, 0);
+    for (t, [we_a, we_b, at_a, at_b, d_a, d_b]) in inputs.iter().copied().enumerate() {
+        let row = &got[t];
+        let text = |bits: &[char]| bits.iter().rev().collect::<String>();
+        if t >= 4 && (row["m"] != text(&mem) || row["v"] != text(&vec)) {
+            let want = (text(&mem), text(&vec));
+            return Err(format!("step {t}: {row:?}, want {want:?}"));
+        }
+        unknown += row["m"].matches('x').count() + row["v"].matches('x').count();
+        for b in 0..8u64 {
+            let a = (we_a == 1 && at_a == b / 2).then(|| at(d_a, b % 2));
+            let other = (we_b == 1 && at_b == b / 2).then(|| at(d_b, b % 2));
+            equal += usize::from(a.is_some() && a == other);
+            mem[b as usize] = either(mem[b as usize], a, other);
+        }
+        for b in 0..6u64 {
+            let a = (we_a == 1 && b < 4).then(|| at(d_a, b % 2));
+            let other = (we_b == 1 && b >= 2).then(|| at(d_b, b % 2));
+            vec[b as usize] = either(vec[b as usize], a, other);
+        }
+    }
+    Ok((unknown, equal))
+}
+
+fn map_name_with(name: &str, rules: &Rules) -> Result<Model, Vec<Diagnostic>> {
+    let (ast, _) = read(&bytes(name)).unwrap();
+    sc_equiv_rtl::map::map(&ast, name, None, rules)
+}
+
+/// IEEE 1800-2023 does not say which of two updates of one time slot from two blocks comes last
+/// (4.7, 10.4.2 example 5): a bit that both write is defined only where the values agree. A bit that
+/// one block writes in the step has its value, also of a variable that both can write, and
+/// the later of two assignments of one block wins (4.6).
+#[test]
+fn a_bit_that_two_blocks_write_has_the_value_of_either_order() {
+    let (unknown, equal) = two_writers(&Rules::exact()).unwrap();
+    assert!(unknown > 100 && equal > 10, "{unknown} {equal}");
+    let (ast, _) = read(&bytes("ff_two_writers")).unwrap();
+    let (m, notes) = sc_equiv_rtl::map::map_noted(
+        &ast,
+        "ff_two_writers",
+        None,
+        &Rules::exact(),
+        &sc_equiv_rtl::map::MapOptions::default(),
+    )
+    .unwrap_or_else(|d| panic!("{}", msgs(&d)));
+    let mut names: Vec<String> = top(&m).regs.iter().map(|r| r.name.to_string()).collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "last[1:0]",
+            "mem[0][1:0]",
+            "mem[1][1:0]",
+            "mem[2][1:0]",
+            "mem[3][1:0]",
+            "own[1:0]",
+            "own[3:2]",
+            "vec[5:0]",
+        ]
+    );
+    // `own` has no bit of both blocks, so the order says nothing about it.
+    let notes: Vec<&str> = (notes.iter())
+        .filter(|d| d.code().as_str() == "EQV0199")
+        .map(|d| d.message.as_str())
+        .collect();
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(notes.iter().any(|n| n.contains("write bits 7..0 of `mem`")));
+    assert!(notes.iter().any(|n| n.contains("write bits 3..2 of `vec`")));
+}
+
+#[test]
+fn mutation_last_block_wins_is_caught() {
+    let e = two_writers(&Rules::mutated(Mutation::LastBlockWins)).unwrap_err();
+    assert!(e.contains("want"), "{e}");
+}
+
+/// The order of the two updates is open only when they belong to one clock edge. Anything else stays a
+/// second driver.
+#[test]
+fn two_blocks_on_other_events_are_refused() {
+    let edge = "two `always` blocks write it, and not on the same edge of the same clock";
+    for (name, why) in [
+        ("ff_two_writers_edges", edge),
+        ("ff_two_writers_clocks", edge),
+        ("ff_two_writers_blocking", ""),
+        ("ff_two_writers_reset", ""),
+        (
+            "ff_three_writers",
+            "more than two `always` blocks write bits of it together",
+        ),
+    ] {
+        let d = err(name);
+        assert_eq!(d.len(), 1, "{name}: {}", msgs(&d));
+        assert_eq!(d[0].code(), EQV0112, "{name}: {}", msgs(&d));
+        let want = format!("module `{name}`: bits 0..0 of `q` has more than one driver");
+        assert!(d[0].message.starts_with(&want), "{}", d[0].message);
+        assert!(d[0].message.contains(why), "{name}: {}", d[0].message);
     }
 }

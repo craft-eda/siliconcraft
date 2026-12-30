@@ -571,7 +571,8 @@ fn place(m: Mutation) -> Place {
         | Mutation::CoverIgnoresExtension
         | Mutation::ParameterXReadsZero
         | Mutation::CallDropsWrites
-        | Mutation::MergesAnyConstant => Place::Mapping,
+        | Mutation::MergesAnyConstant
+        | Mutation::LastBlockWins => Place::Mapping,
         Mutation::MadeClockValueUnchecked
         | Mutation::MadeClockMayBeX
         | Mutation::MadeClockPortsIgnored
@@ -862,6 +863,10 @@ const MAPPING_LEVEL: &[(Mutation, &str)] = &[
         Mutation::MergesAnyConstant,
         "mutation_merges_any_constant_is_caught",
     ),
+    (
+        Mutation::LastBlockWins,
+        "mutation_last_block_wins_is_caught",
+    ),
 ];
 
 /// Requires that the check of the table fails under one mutation.
@@ -1024,7 +1029,7 @@ fn every_mutation_is_in_exactly_one_list() {
         .collect();
     let proof: Vec<String> = PROOF_LEVEL.iter().map(|(m, _)| format!("{m:?}")).collect();
     let declared = declared_variants();
-    assert_eq!(declared.len(), 78, "the variants read: {declared:?}");
+    assert_eq!(declared.len(), 79, "the variants read: {declared:?}");
     for v in &declared {
         let all = model.iter().chain(&mapping).chain(&proof);
         let n = all.filter(|x| *x == v).count();

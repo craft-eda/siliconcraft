@@ -180,6 +180,9 @@ pub enum Mutation {
     CallDropsWrites,
     /// Continuous assignments of two constants to the same bits are one driver, also when the constants differ. Mapping level.
     MergesAnyConstant,
+    /// The update of the later of two `always` blocks on one clock edge comes last, so a bit that both
+    /// write has its value. Mapping level.
+    LastBlockWins,
     /// A choice whose arms are one constant with an x is that constant also where it reaches a label.
     FoldIgnoresLabelX,
     /// The loop check and the plan of the copies leave the control of a choice out, also where its arms

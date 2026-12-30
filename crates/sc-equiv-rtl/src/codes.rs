@@ -169,6 +169,8 @@ pub const EQV0196: Code = Code::error("EQV0196");
 pub const EQV0197: Code = Code::error("EQV0197");
 /// A connection of an `inout` port or pin is not made of bits of `inout` ports.
 pub const EQV0198: Code = Code::error("EQV0198");
+/// Two `always` blocks write the same bits of a variable on one clock edge.
+pub const EQV0199: Code = Code::warning("EQV0199");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -891,5 +893,18 @@ pub const CODES: &[CodeInfo] = &[
                       EQV0112. A net may have several drivers (6.6.1), so it has no warning. The message names the module, the variable, the bits, the \
                       constant and every driver with its position and generate scope. \
                       Drive the bits from one assignment. Severity: warning.",
+    },
+    CodeInfo {
+        code: EQV0199,
+        summary: "two always blocks write the same bits of a variable on one clock edge",
+        explanation: "Two plain `always` blocks with the same clock edge as their event \
+                      control have nonblocking assignments to the same bits of a variable, such \
+                      as two write ports of a memory. IEEE 1800-2023 does not say which update \
+                      comes last (4.7, 10.4.2 example 5). In the check a bit that both blocks \
+                      write has their common value, and is x where the values differ, so the \
+                      implementation may have either value there. A bit that one of them writes \
+                      has its value. The message names the module, the two blocks, the bits and the \
+                      variable. Write the variable from one block, which fixes the order. Severity: \
+                      warning.",
     },
 ];

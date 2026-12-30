@@ -478,6 +478,8 @@ pub struct Lowered {
     /// The reads of bits that no path had assigned yet: variable, lowest bit, bits (0: all). For the
     /// body of a subroutine, those of its static variables and of the variables of the caller.
     pub early: Vec<(NodeId, u32, u32)>,
+    /// The variables that a blocking assignment writes.
+    pub blocking: BTreeSet<NodeId>,
 }
 
 /// Lowers the statements `stmts` in order: blocking (`mode` [`Assign::Blocking`]) or nonblocking
@@ -523,6 +525,35 @@ pub fn lower_stmts_held(ctx: &mut ExprCtx<'_>, stmts: &[&Node], mode: Assign) ->
     lower_with(ctx, stmts, mode, true)
 }
 
+/// As [`lower_stmts_held`], but the bits of `sym` that no path assigns keep the value `base`, as if
+/// the statements ran after others that left `base` in it. A read of `sym` in the statements still
+/// sees the value before the block, so all writes of `sym` have to be nonblocking (10.4.2).
+///
+/// # Errors
+///
+/// As [`lower_stmts`], and `EQV0139` when a blocking assignment writes `sym`.
+pub(super) fn lower_stmts_after(
+    ctx: &mut ExprCtx<'_>,
+    stmts: &[&Node],
+    mode: Assign,
+    sym: NodeId,
+    base: SigId,
+) -> R<Lowered> {
+    let mut l = lower_state(ctx, mode, true);
+    l.base = Some((sym, base));
+    for s in stmts {
+        l.stmt(s)?;
+    }
+    let lowered = l.finish()?;
+    if lowered.blocking.contains(&sym) {
+        return Err(one(Diagnostic::new(
+            EQV0139,
+            "a blocking assignment writes a variable that the block takes over",
+        )));
+    }
+    Ok(lowered)
+}
+
 fn lower_with(ctx: &mut ExprCtx<'_>, stmts: &[&Node], mode: Assign, hold: bool) -> R<Lowered> {
     let mut l = lower_state(ctx, mode, hold);
     for s in stmts {
@@ -537,6 +568,7 @@ fn lower_state<'c, 'a>(ctx: &'c mut ExprCtx<'a>, mode: Assign, hold: bool) -> Lo
         ctx,
         mode,
         hold,
+        base: None,
         blocking: BTreeSet::new(),
         nonblocking: BTreeSet::new(),
         env: BTreeMap::new(),
@@ -587,6 +619,7 @@ pub(super) fn lower_body(
         ctx,
         mode: Assign::Blocking,
         hold: false,
+        base: None,
         blocking: BTreeSet::new(),
         nonblocking: BTreeSet::new(),
         env: BTreeMap::new(),
@@ -1037,6 +1070,8 @@ pub(super) struct Lower<'c, 'a> {
     pub(super) mode: Assign,
     /// Whether an unassigned variable holds the value of its signal (a clocked block).
     pub(super) hold: bool,
+    /// A variable that holds another value than that of its signal ([`lower_stmts_after`]).
+    base: Option<(NodeId, SigId)>,
     /// The variables a blocking assignment has written (for [`Assign::Mixed`]).
     pub(super) blocking: BTreeSet<NodeId>,
     /// The variables a nonblocking assignment has written (for [`Assign::Mixed`]).
@@ -1153,10 +1188,16 @@ impl Lower<'_, '_> {
                 )));
             }
         }
+        let blocking = match self.mode {
+            Assign::Blocking => self.env.keys().copied().collect(),
+            Assign::NonBlocking => BTreeSet::new(),
+            Assign::Mixed => self.blocking,
+        };
         Ok(Lowered {
             syms: self.env,
             violation: self.violation,
             early: self.early,
+            blocking,
         })
     }
 
@@ -1946,7 +1987,11 @@ impl Lower<'_, '_> {
             ));
         };
         let w = self.ctx.width(orig);
-        let cur = if self.hold { orig } else { self.fill(sym, w)? };
+        let cur = match self.base {
+            Some((of, base)) if of == sym => base,
+            _ if self.hold => orig,
+            _ => self.fill(sym, w)?,
+        };
         let n = w as usize;
         Ok(SymState {
             cur,
