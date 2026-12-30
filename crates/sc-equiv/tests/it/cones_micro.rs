@@ -16,8 +16,6 @@
     clippy::cast_possible_truncation,
     clippy::many_single_char_names,
     clippy::type_complexity,
-    clippy::items_after_statements,
-    clippy::too_many_lines,
     reason = "small test designs"
 )]
 
@@ -187,38 +185,11 @@ fn swap(e: &mut Ex, k: usize, to: &Ex) {
     }
 }
 
-/// Another way to write the same design, and with some chance an error.
-fn implement(r: &mut R, gold: &Design, shape: Shape) -> (Design, &'static str) {
-    let mut d = gold.clone();
-    let read = readable(&d, shape);
+/// Puts an error at a gate into `d`, or another way to write it that is right in some places.
+fn gate_error(r: &mut R, mut d: Design, kind: usize, shape: Shape) -> (Design, &'static str) {
     let regs = d.flops.len();
-    // A register on the inverse of a clock, at the other edge.
-    for k in 0..d.flops.len() {
-        if r.pct(20) {
-            d.clocks.push(From::Clock(d.flops[k].clock, true, None));
-            let f = &mut d.flops[k];
-            (f.clock, f.falls) = (d.clocks.len() - 1, !f.falls);
-        }
-    }
     let k = r.below(regs);
-    let what = match r.below(12) {
-        0 => {
-            d.flops[k].falls ^= true;
-            "edge"
-        }
-        1 => {
-            d.flops[k].clock = r.below(d.clocks.len());
-            "clock"
-        }
-        2 => {
-            d.flops[k].d = ex(r, 2, regs, &read);
-            "data"
-        }
-        3 => {
-            let o = r.below(d.outs.len());
-            d.outs[o] = ex(r, 2, regs, &read);
-            "output"
-        }
+    let what = match kind {
         4 | 5 => {
             let is_gate = |k: &usize| matches!(d.clocks[*k], From::Clock(_, _, Some(_)));
             let gates: Vec<usize> = (0..d.clocks.len()).filter(is_gate).collect();
@@ -283,149 +254,192 @@ fn implement(r: &mut R, gold: &Design, shape: Shape) -> (Design, &'static str) {
     (d, what)
 }
 
-/// Writes a design as a model. The seed decides how a gate is written.
-fn write(d: &Design, r: &mut R, named: bool) -> Model {
-    let mut m = Module {
-        name: "top".to_owned(),
-        ports: vec![],
-        sigs: vec![],
-        nodes: vec![],
-        regs: vec![],
-        latches: vec![],
-        clock_gates: vec![],
-        insts: vec![],
+/// Another way to write the same design, and with some chance an error.
+fn implement(r: &mut R, gold: &Design, shape: Shape) -> (Design, &'static str) {
+    let mut d = gold.clone();
+    let read = readable(&d, shape);
+    let regs = d.flops.len();
+    // A register on the inverse of a clock, at the other edge.
+    for k in 0..d.flops.len() {
+        if r.pct(20) {
+            d.clocks.push(From::Clock(d.flops[k].clock, true, None));
+            let f = &mut d.flops[k];
+            (f.clock, f.falls) = (d.clocks.len() - 1, !f.falls);
+        }
+    }
+    let k = r.below(regs);
+    let what = match r.below(12) {
+        0 => {
+            d.flops[k].falls ^= true;
+            "edge"
+        }
+        1 => {
+            d.flops[k].clock = r.below(d.clocks.len());
+            "clock"
+        }
+        2 => {
+            d.flops[k].d = ex(r, 2, regs, &read);
+            "data"
+        }
+        3 => {
+            let o = r.below(d.outs.len());
+            d.outs[o] = ex(r, 2, regs, &read);
+            "output"
+        }
+        kind @ 4..=9 => return gate_error(r, d, kind, shape),
+        _ => "none",
     };
-    let sig = |m: &mut Module| {
-        m.sigs.push(Sig {
+    (d, what)
+}
+
+/// A model as it is written, with the signals of the inputs after the ports, the registers and the clocks.
+struct Writer {
+    m: Module,
+    inputs: Vec<SigId>,
+    regs: Vec<SigId>,
+    clocks: Vec<SigId>,
+}
+
+fn bit(v: bool) -> Bits4 {
+    Bits4::repeat(if v { Bit4::One } else { Bit4::Zero }, 1)
+}
+
+impl Writer {
+    fn new(d: &Design) -> Writer {
+        let mut w = Writer {
+            m: Module {
+                name: "top".to_owned(),
+                ports: vec![],
+                sigs: vec![],
+                nodes: vec![],
+                regs: vec![],
+                latches: vec![],
+                clock_gates: vec![],
+                insts: vec![],
+            },
+            inputs: vec![],
+            regs: vec![],
+            clocks: vec![],
+        };
+        let mut all = PORTS.iter().chain(&INPUTS).map(|n| {
+            let s = w.sig();
+            w.port(n, Dir::In, s);
+            s
+        });
+        let ports: Vec<SigId> = all.by_ref().take(PORTS.len()).collect();
+        let inputs = all.collect();
+        w.inputs = inputs;
+        w.regs = d.flops.iter().map(|_| w.sig()).collect();
+        w.clocks = { d.clocks.iter() }
+            .map(|c| match c {
+                From::Port(p) => ports[*p],
+                From::Clock(..) => w.sig(),
+            })
+            .collect();
+        w
+    }
+
+    fn sig(&mut self) -> SigId {
+        self.m.sigs.push(Sig {
             width: 1,
             name: None,
         });
-        SigId(m.sigs.len() as u32 - 1)
-    };
-    let port = |m: &mut Module, name: &str, dir: Dir, sig: SigId| {
+        SigId(self.m.sigs.len() as u32 - 1)
+    }
+
+    fn port(&mut self, name: &str, dir: Dir, sig: SigId) {
         let name = DeclName::parse(name).unwrap();
-        m.ports.push(Port { name, dir, sig });
-    };
-    let mut inputs = Vec::new();
-    for n in PORTS.iter().chain(&INPUTS) {
-        let s = sig(&mut m);
-        port(&mut m, n, Dir::In, s);
-        inputs.push(s);
+        self.m.ports.push(Port { name, dir, sig });
     }
-    let (ports, inputs) = inputs.split_at(PORTS.len());
-    let regs: Vec<SigId> = d.flops.iter().map(|_| sig(&mut m)).collect();
-    let clocks: Vec<SigId> = { d.clocks.iter() }
-        .map(|c| match c {
-            From::Port(p) => ports[*p],
-            From::Clock(..) => sig(&mut m),
-        })
-        .collect();
-    let node = |m: &mut Module, op: Op, args: Vec<SigId>| {
-        let out = sig(m);
-        m.nodes.push(Node { op, args, out });
+
+    fn node(&mut self, op: Op, args: Vec<SigId>) -> SigId {
+        let out = self.sig();
+        self.m.nodes.push(Node { op, args, out });
         out
-    };
-    struct At<'a> {
-        inputs: &'a [SigId],
-        regs: &'a [SigId],
-        clocks: &'a [SigId],
     }
-    fn put(m: &mut Module, e: &Ex, at: &At<'_>) -> SigId {
+
+    fn put(&mut self, e: &Ex) -> SigId {
+        let form = SelectForm::Cond;
         let (op, args) = match e {
-            Ex::In(k) => return at.inputs[*k],
-            Ex::Reg(k) => return at.regs[*k],
-            Ex::Clock(k) => return at.clocks[*k],
-            Ex::Not(a) => (Op::Not, vec![put(m, a, at)]),
-            Ex::Two(op, a, b) => (op.clone(), vec![put(m, a, at), put(m, b, at)]),
-            Ex::Mux(of) => (
-                Op::Mux {
-                    form: SelectForm::Cond,
-                },
-                of.iter().map(|a| put(m, a, at)).collect(),
-            ),
+            Ex::In(k) => return self.inputs[*k],
+            Ex::Reg(k) => return self.regs[*k],
+            Ex::Clock(k) => return self.clocks[*k],
+            Ex::Not(a) => (Op::Not, vec![self.put(a)]),
+            Ex::Two(op, a, b) => (op.clone(), vec![self.put(a), self.put(b)]),
+            Ex::Mux(of) => (Op::Mux { form }, of.iter().map(|a| self.put(a)).collect()),
         };
-        m.sigs.push(Sig {
-            width: 1,
-            name: None,
-        });
-        let out = SigId(m.sigs.len() as u32 - 1);
-        m.nodes.push(Node { op, args, out });
-        out
+        self.node(op, args)
     }
-    let at = At {
-        inputs,
-        regs: &regs,
-        clocks: &clocks,
-    };
-    let bit = |v: bool| Bits4::repeat(if v { Bit4::One } else { Bit4::Zero }, 1);
-    for (k, c) in d.clocks.iter().enumerate() {
-        let From::Clock(on, inverted, gate) = c else {
-            continue;
+
+    /// Clock `k`: a gate is a node, or a latch with the name `latch` and an `and`.
+    fn clock(&mut self, k: usize, from: &From, latch: Option<&str>) {
+        let From::Clock(on, inverted, gate) = from else {
+            return;
         };
-        let mut clk = clocks[*on];
+        let (mut clk, out) = (self.clocks[*on], self.clocks[k]);
         if *inverted {
-            clk = node(&mut m, Op::Not, vec![clk]);
+            clk = self.node(Op::Not, vec![clk]);
         }
         let Some(e) = gate else {
-            m.nodes.push(Node {
-                op: Op::Concat,
-                args: vec![clk],
-                out: clocks[k],
-            });
-            continue;
+            let args = vec![clk];
+            let op = Op::Concat;
+            return self.m.nodes.push(Node { op, args, out });
         };
-        let en = put(&mut m, e, &at);
-        if r.pct(50) {
-            let te = node(&mut m, Op::Const(bit(false)), vec![]);
-            m.clock_gates.push(ClockGate {
-                clk,
-                en,
-                te,
-                gclk: clocks[k],
-            });
-        } else {
-            let q = sig(&mut m);
-            let name = if named {
-                format!("l{k}")
-            } else {
-                "IQ".to_owned()
-            };
-            m.latches.push(Latch {
-                name: RegName::parse(&name).unwrap(),
-                en: clk,
-                en_level: Level::Low,
-                d: en,
-                q,
-            });
-            m.nodes.push(Node {
-                op: Op::And,
-                args: vec![clk, q],
-                out: clocks[k],
-            });
-        }
+        let en = self.put(e);
+        let Some(latch) = latch else {
+            let te = self.node(Op::Const(bit(false)), vec![]);
+            let gclk = out;
+            return self.m.clock_gates.push(ClockGate { clk, en, te, gclk });
+        };
+        let q = self.sig();
+        self.m.latches.push(Latch {
+            name: RegName::parse(latch).unwrap(),
+            en: clk,
+            en_level: Level::Low,
+            d: en,
+            q,
+        });
+        let (op, args) = (Op::And, vec![clk, q]);
+        self.m.nodes.push(Node { op, args, out });
     }
-    for (k, f) in d.flops.iter().enumerate() {
-        let data = put(&mut m, &f.d, &at);
-        let zero = node(&mut m, Op::Const(bit(false)), vec![]);
-        m.regs.push(Reg {
+
+    fn flop(&mut self, k: usize, f: &Flop) {
+        let d = self.put(&f.d);
+        let zero = self.node(Op::Const(bit(false)), vec![]);
+        self.m.regs.push(Reg {
             name: RegName::parse(&format!("r{k}")).unwrap(),
-            clk: clocks[f.clock],
+            clk: self.clocks[f.clock],
             edge: if f.falls { Edge::Neg } else { Edge::Pos },
-            d: data,
+            d,
             en: None,
             sync_rst: None,
-            async_rst: f.reset.then_some((inputs[2], Level::High, zero)),
+            async_rst: f.reset.then_some((self.inputs[2], Level::High, zero)),
             init: Some(bit(f.init)),
-            q: regs[k],
+            q: self.regs[k],
         });
     }
-    for (k, o) in d.outs.iter().enumerate() {
-        let s = put(&mut m, o, &at);
-        // A port on a clock net compares waves, so the bit is made from it.
-        let s = node(&mut m, Op::RedOr, vec![s]);
-        port(&mut m, &format!("y{k}"), Dir::Out, s);
+}
+
+/// Writes a design as a model. The seed decides how a gate is written, and without `named` no latch has a name
+/// of its own.
+fn write(d: &Design, r: &mut R, named: bool) -> Model {
+    let mut w = Writer::new(d);
+    for (k, c) in d.clocks.iter().enumerate() {
+        let own = format!("l{k}");
+        let is_gate = matches!(c, From::Clock(_, _, Some(_)));
+        let latch = (is_gate && r.pct(50)).then_some(if named { own.as_str() } else { "IQ" });
+        w.clock(k, c, latch);
     }
-    model(vec![m])
+    for (k, f) in d.flops.iter().enumerate() {
+        w.flop(k, f);
+    }
+    for (k, o) in d.outs.iter().enumerate() {
+        let s = w.put(o);
+        // A port on a clock net compares waves, so the bit is made from it.
+        let s = w.node(Op::RedOr, vec![s]);
+        w.port(&format!("y{k}"), Dir::Out, s);
+    }
+    model(vec![w.m])
 }
 
 /// The state of a design at rest: the registers and what the latch of each clock holds, a bit each.
