@@ -25,8 +25,8 @@ use crate::def::load::{Bail, Loader, NetKey, Plan, Step, key};
 use crate::def::model::{
     Def, DefOrient, DefTrackDir, Name, NameBit, Pt, Wire, WireItem, WireStatus,
 };
-use sc_def::Wires;
 use sc_def::codes::DEF0013;
+use sc_def::{WireIter, Wires};
 use sc_format::Spanned;
 
 /// The vias the wiring of a file may make in all, arrays expanded, per byte of the file.
@@ -40,6 +40,52 @@ const MIN_VIA_BUDGET: u64 = 1 << 16;
 ///
 /// The tests add a few at a time, so they add the wiring of most nets in parts.
 const ROWS_AT_ONCE: usize = if cfg!(test) { 2 } else { 1 << 16 };
+
+/// The bytes of wiring planned on threads at once, about: a piece of a large net is about a
+/// megabyte ([`Wires::pieces`]).
+const AHEAD_BYTES: usize = if cfg!(test) { 200 } else { 16 << 20 };
+
+/// The pieces of wiring planned on threads at once, at most.
+const AHEAD_PIECES: usize = if cfg!(test) { 5 } else { 1 << 14 };
+
+/// The threads that plan the wiring.
+const AHEAD_THREADS: usize = if cfg!(test) { 3 } else { 16 };
+
+#[cfg(test)]
+thread_local! {
+    /// The tests set it to plan the wiring of each entry in one piece.
+    static WHOLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The pieces of wiring planned.
+    static PIECES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The pieces of `wires`, which a thread each can plan.
+fn pieces_of<'w>(wires: &'w Wires, names: &'w [Name]) -> Vec<WireIter<'w>> {
+    #[cfg(test)]
+    if WHOLE.with(std::cell::Cell::get) {
+        return vec![wires.iter(names)];
+    }
+    wires.pieces(names)
+}
+
+/// The rows of a piece of the wiring of an entry, planned on a thread: the segments and the
+/// vias, the number of each of every wire, and the vias they make, arrays expanded.
+#[derive(Default)]
+struct Piece {
+    segs: Vec<(Seg, Span)>,
+    vias: Vec<PlanRow>,
+    wires: Vec<(usize, usize)>,
+    via_count: u64,
+}
+
+/// The pieces planned ahead of the reader, in the order of the entries and of their pieces,
+/// each `None` when a check of its wiring fails; and the entry of `order` and the piece of it
+/// to plan next.
+#[derive(Default)]
+struct Ahead {
+    planned: std::collections::VecDeque<Option<Piece>>,
+    next: (usize, usize),
+}
 
 /// The via definition a via names, before the design definitions have IDs.
 #[derive(Clone, Copy, Debug)]
@@ -641,7 +687,7 @@ impl<'a> Loader<'a> {
         let mut ok = true;
         let names = Arc::clone(&self.wire_names);
         for w in wires.iter(&names) {
-            ok &= self.plan_one(name, &w, special, ndr, defs);
+            ok &= self.plan_one(name, &w, special, ndr, &defs.vias, &mut defs.plan);
         }
         ok
     }
@@ -654,7 +700,8 @@ impl<'a> Loader<'a> {
         w: &Wire,
         special: bool,
         ndr: Option<&Spanned<String>>,
-        defs: &mut RouteDefs,
+        vias: &HashMap<String, ViaInfo>,
+        plan: &mut RoutePlan,
     ) -> bool {
         let kind = if special {
             RouteKind::Special
@@ -662,13 +709,7 @@ impl<'a> Loader<'a> {
             RouteKind::Regular
         };
         let before = self.diags.len();
-        let r = self.plan_wire(
-            kind,
-            w,
-            ndr.map(|r| r.value.as_str()),
-            &defs.vias,
-            &mut defs.plan,
-        );
+        let r = self.plan_wire(kind, w, ndr.map(|r| r.value.as_str()), vias, plan);
         if r.is_err() {
             // The messages of the wiring name its net.
             for d in &mut self.diags[before..] {
@@ -967,11 +1008,7 @@ impl<'a> Loader<'a> {
                             };
                             let (nx, ny, sx, sy) =
                                 array.as_deref().copied().unwrap_or((1, 1, 0, 0));
-                            let budget = self
-                                .def
-                                .bytes
-                                .saturating_mul(VIAS_PER_BYTE)
-                                .max(MIN_VIA_BUDGET);
+                            let budget = self.via_budget();
                             let total = plan
                                 .via_count
                                 .saturating_add(u64::from(nx).saturating_mul(u64::from(ny)));
@@ -1079,21 +1116,7 @@ impl<'a> Loader<'a> {
         mut defs: RouteDefs,
         txn: &mut Txn<'_>,
     ) -> Step<()> {
-        let mut def_ids = Vec::with_capacity(defs.plan.defs.len());
-        for d in &defs.plan.defs {
-            let [b, c, t] = d.layers;
-            let r = txn.add_via_def(&d.name, b, c, t, d.rects.clone(), d.params.as_ref());
-            match r {
-                Ok(id) => def_ids.push(id),
-                Err(e) => {
-                    return self.fail(
-                        DEF0139,
-                        self.def.design.span,
-                        format!("via `{}`: {e}", d.name),
-                    );
-                }
-            }
-        }
+        let def_ids = self.add_via_defs(&defs.plan, txn)?;
         let start = self.diags.len();
         // Only annotate mode looks the nets up by name.
         let ids = if annotating {
@@ -1132,26 +1155,30 @@ impl<'a> Loader<'a> {
         order.sort_by_key(|&(net, _)| net);
         let def = self.def;
         let specials = def.special_wiring.len();
-        for (net, i) in order {
-            let Some((name, wires, special, ndr, _)) = self.entry(wiring, i, specials) else {
+        let budget = self.via_budget();
+        let mut ahead = Ahead::default();
+        let names = Arc::clone(&self.wire_names);
+        for &(net, i) in &order {
+            let Some((name, wires, ..)) = self.entry(wiring, i, specials) else {
                 return Err(Bail);
             };
-            let mut ok = true;
+            // The rows go in as the pieces come, a part at a time.
             let mut added = Ok(());
-            let names = Arc::clone(&self.wire_names);
-            for w in wires.iter(&names) {
-                ok &= self.plan_one(name, &w, special, ndr, &mut defs);
-                // The wiring of a supply can be many million rows: it goes in a part at a time.
-                if ok && defs.plan.segs.len() + defs.plan.vias.len() >= ROWS_AT_ONCE {
-                    added = Self::add_rows(&mut defs.plan, &def_ids, net, txn);
-                    if added.is_err() {
-                        break;
-                    }
-                    self.spill(txn);
+            for _ in 0..pieces_of(wires, &names).len() {
+                if ahead.planned.is_empty() {
+                    self.plan_ahead(wiring, &order, &defs.vias, &mut ahead);
                 }
-            }
-            if !ok {
-                return self.wiring_failed(start, wiring, has_net, annotating, &defs);
+                let Some(Some(piece)) = ahead.planned.pop_front() else {
+                    return self.wiring_failed(start, wiring, has_net, annotating, &defs);
+                };
+                defs.plan.via_count = defs.plan.via_count.saturating_add(piece.via_count);
+                if defs.plan.via_count > budget {
+                    return self.wiring_failed(start, wiring, has_net, annotating, &defs);
+                }
+                added = self.add_piece(piece, &mut defs.plan, &def_ids, net, txn);
+                if added.is_err() {
+                    break;
+                }
             }
             if added.is_ok() {
                 added = Self::add_rows(&mut defs.plan, &def_ids, net, txn);
@@ -1183,6 +1210,195 @@ impl<'a> Loader<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Adds the via definitions of `plan` to the design; their IDs.
+    fn add_via_defs(&mut self, plan: &RoutePlan, txn: &mut Txn<'_>) -> Step<Vec<ViaDefId>> {
+        let mut def_ids = Vec::with_capacity(plan.defs.len());
+        for d in &plan.defs {
+            let [bottom, cut, top] = d.layers;
+            let r = txn.add_via_def(
+                &d.name,
+                bottom,
+                cut,
+                top,
+                d.rects.clone(),
+                d.params.as_ref(),
+            );
+            match r {
+                Ok(id) => def_ids.push(id),
+                Err(e) => {
+                    return self.fail(
+                        DEF0139,
+                        self.def.design.span,
+                        format!("via `{}`: {e}", d.name),
+                    );
+                }
+            }
+        }
+        Ok(def_ids)
+    }
+
+    /// Adds the rows of `piece` to those planned for `net`, and to the design a part at a time,
+    /// as the wires of the piece reach [`ROWS_AT_ONCE`] rows: as when each wire was planned
+    /// in turn. The outcome of [`Loader::add_rows`].
+    fn add_piece(
+        &mut self,
+        piece: Piece,
+        plan: &mut RoutePlan,
+        def_ids: &[ViaDefId],
+        net: NetId,
+        txn: &mut Txn<'_>,
+    ) -> Result<(), Option<(Span, DbError)>> {
+        let (mut segs, mut vias) = (piece.segs.into_iter(), piece.vias.into_iter());
+        for (ns, nv) in piece.wires {
+            plan.segs.extend(segs.by_ref().take(ns));
+            plan.vias.extend(vias.by_ref().take(nv));
+            // The wiring of a supply can be many million rows: it goes in a part at a time.
+            if plan.segs.len() + plan.vias.len() >= ROWS_AT_ONCE {
+                Self::add_rows(plan, def_ids, net, txn)?;
+                self.spill(txn);
+            }
+        }
+        Ok(())
+    }
+
+    /// The vias the wiring of the file may make in all, arrays expanded.
+    fn via_budget(&self) -> u64 {
+        self.def
+            .bytes
+            .saturating_mul(VIAS_PER_BYTE)
+            .max(MIN_VIA_BUDGET)
+    }
+
+    /// A loader for a thread that plans wiring: that of the file, without the state of the
+    /// read.
+    fn planner(&self) -> Loader<'a> {
+        Loader {
+            def: self.def,
+            libs: Arc::clone(&self.libs),
+            factor: self.factor,
+            file: self.file,
+            diags: Vec::new(),
+            folds: crate::folds::Folds::default(),
+            group_steps: 0,
+            net_alias: HashMap::new(),
+            file_nets_win: self.file_nets_win,
+            skip_unknown_site_rows: self.skip_unknown_site_rows,
+            moves: Vec::new(),
+            disconnects: Vec::new(),
+            net_uses: Vec::new(),
+            port_uses: Vec::new(),
+            conns: Vec::new(),
+            spill: None,
+            wire_names: Arc::clone(&self.wire_names),
+        }
+    }
+
+    /// Plans on threads the pieces of the wiring of the entries of `order` from `ahead.next`
+    /// on, as many as [`AHEAD_BYTES`] or [`AHEAD_PIECES`] allow, into `ahead`.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "each piece is planned on its own and taken in, in the order of the pieces"
+    )]
+    fn plan_ahead(
+        &self,
+        wiring: &Wiring,
+        order: &[(NetId, usize)],
+        vias: &HashMap<String, ViaInfo>,
+        ahead: &mut Ahead,
+    ) {
+        let specials = self.def.special_wiring.len();
+        let names = Arc::clone(&self.wire_names);
+        let (mut k, mut from) = ahead.next;
+        let mut bytes = 0;
+        // The entry of each piece, and the piece.
+        let mut jobs: Vec<(usize, WireIter<'_>)> = Vec::new();
+        'entries: while let Some(&(_, i)) = order.get(k) {
+            let Some((_, wires, ..)) = self.entry(wiring, i, specials) else {
+                break;
+            };
+            for (p, piece) in pieces_of(wires, &names).into_iter().enumerate().skip(from) {
+                if !jobs.is_empty() && (bytes >= AHEAD_BYTES || jobs.len() >= AHEAD_PIECES) {
+                    from = p;
+                    break 'entries;
+                }
+                bytes += piece.bytes();
+                jobs.push((i, piece));
+            }
+            (k, from) = (k + 1, 0);
+        }
+        ahead.next = (k, from);
+        #[cfg(test)]
+        PIECES.with(|c| c.set(c.get() + jobs.len()));
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let jobs: Vec<std::sync::Mutex<Option<(usize, WireIter<'_>)>>> = jobs
+            .into_iter()
+            .map(|j| std::sync::Mutex::new(Some(j)))
+            .collect();
+        let threads = AHEAD_THREADS.min(jobs.len());
+        let done: Vec<Vec<(usize, Option<Piece>)>> = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..threads)
+                .map(|_| {
+                    let mut l = self.planner();
+                    let (next, jobs, names) = (&next, &jobs, &*names);
+                    s.spawn(move || {
+                        // Names of its own: the threads would share the counts of the names
+                        // of each wire they read.
+                        let own: Vec<Name> = names.iter().map(|n| Name::from(&**n)).collect();
+                        let mut done = Vec::new();
+                        loop {
+                            let j = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let Some(job) = jobs.get(j) else { break };
+                            let taken = job.lock().ok().and_then(|mut g| g.take());
+                            let Some((i, piece)) = taken else { break };
+                            let piece = piece.with_names(&own);
+                            done.push((j, l.plan_piece(wiring, i, specials, vias, piece)));
+                        }
+                        done
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+                .collect()
+        });
+        let mut planned: Vec<Option<Piece>> = Vec::new();
+        planned.resize_with(jobs.len(), || None);
+        for (j, piece) in done.into_iter().flatten() {
+            if let Some(slot) = planned.get_mut(j) {
+                *slot = piece;
+            }
+        }
+        ahead.planned.extend(planned);
+    }
+
+    /// Plans the wires `piece` of entry `i`; `None` when a check of one fails.
+    fn plan_piece(
+        &mut self,
+        wiring: &Wiring,
+        i: usize,
+        specials: usize,
+        vias: &HashMap<String, ViaInfo>,
+        piece: WireIter<'_>,
+    ) -> Option<Piece> {
+        let (name, _, special, ndr, _) = self.entry(wiring, i, specials)?;
+        let mut plan = RoutePlan::default();
+        let mut wires = Vec::new();
+        for w in piece {
+            let (s, v) = (plan.segs.len(), plan.vias.len());
+            if !self.plan_one(name, &w, special, ndr, vias, &mut plan) {
+                return None;
+            }
+            wires.push((plan.segs.len() - s, plan.vias.len() - v));
+        }
+        Some(Piece {
+            segs: plan.segs,
+            vias: plan.vias,
+            wires,
+            via_count: plan.via_count,
+        })
     }
 
     /// Adds the planned rows of an entry, or of a part of it, to `net` and empties the plan: `Err` with the span of
@@ -1263,6 +1479,109 @@ mod tests {
     use crate::codes::DEF0151;
     use crate::def::load::tests::{body, db_with_libs, opts, parse};
     use crate::def::{load, read};
+
+    /// The wiring planned in pieces on threads is that planned a net at a time: the same rows
+    /// in the same order, and for wiring that fails, the same messages, a via budget passed
+    /// over several nets among them.
+    #[test]
+    fn the_wiring_planned_in_pieces_is_that_planned_whole() {
+        use std::fmt::Write as _;
+        // A supply with wiring of a few megabytes, in several pieces, and regular nets.
+        let mut good = String::from("SPECIALNETS 1 ;\n - n3 + ROUTED M1 20 ( 0 0 ) ( 100 0 )");
+        for i in 1..150_000 {
+            let _ = write!(good, " NEW M2 30 ( {i} 0 ) ( {i} 90 ) VIA12");
+        }
+        good.push_str(" ;\nEND SPECIALNETS\nNETS 9 ;\n");
+        for i in 0..9 {
+            let x = i * 100;
+            let _ = writeln!(
+                good,
+                " - n{i} + ROUTED M1 ( {x} 0 ) ( {} 0 ) VIA12 ( * 60 ) NEW M2 ( {x} 0 ) ( {x} 70 ) ;",
+                x + 50
+            );
+        }
+        good.push_str("END NETS\n");
+        let layer = good.replace(" - n5 + ROUTED M1", " - n5 + ROUTED MX");
+        // The special wiring of the first net makes all but a few hundred of the vias the file
+        // may have, 16 per byte; the regular wiring of the nets after it makes more than that.
+        let budget_of = |ny: usize| {
+            let mut b = format!(
+                "SPECIALNETS 1 ;\n - n0 + ROUTED M1 0 ( 0 0 ) VIA12 DO 256 BY {ny} STEP 1 1 ;\nEND SPECIALNETS\nNETS 9 ;\n"
+            );
+            for i in 0..9 {
+                let _ = write!(b, " - n{i} + ROUTED M1 ( 0 0 ) VIA12");
+                for _ in 0..80 {
+                    b.push_str(" NEW M1 ( 0 0 ) VIA12");
+                }
+                b.push_str(" ;\n");
+            }
+            b.push_str("END NETS\n");
+            b
+        };
+        let mut ny = 1;
+        while (ny + 1) * 256 + 300 <= body(&budget_of(ny + 1)).len() * 16 {
+            ny += 1;
+        }
+        let budget = budget_of(ny);
+        let tmp = std::env::temp_dir().join(format!("sc-io-def-ahead-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let run = |rest: &str, serial: bool| {
+            super::WHOLE.with(|s| s.set(serial));
+            super::PIECES.with(|t| t.set(0));
+            let src = body(rest);
+            let mut db = db_with_libs();
+            let mut txn = db.begin();
+            let r = load(&mut parse(&src), opts(), &mut txn);
+            let taken = super::PIECES.with(std::cell::Cell::get);
+            super::WHOLE.with(|s| s.set(false));
+            let out = match r {
+                Ok(_) => {
+                    let _ = txn.commit("def");
+                    let path = tmp.join(if serial { "a" } else { "b" });
+                    let hash = sc_db::checkpoint::CheckpointHash::root(b"t");
+                    sc_db::checkpoint::writer::write(
+                        &db,
+                        hash,
+                        "t",
+                        sc_api::fact::FactSet::new(),
+                        &path,
+                    )
+                    .unwrap();
+                    Ok(std::fs::read(&path).unwrap())
+                }
+                Err(d) => Err(d
+                    .iter()
+                    .map(|d| (d.code().as_str().to_owned(), d.message.clone()))
+                    .collect::<Vec<_>>()),
+            };
+            (out, taken)
+        };
+        for (rest, code) in [
+            (&good, None),
+            (&layer, Some("DEF0134")),
+            (&budget, Some("DEF0137")),
+        ] {
+            let (one, whole) = run(rest, true);
+            let (all, pieces) = run(rest, false);
+            assert!(
+                pieces > whole || code.is_some(),
+                "{pieces} pieces, {whole} whole"
+            );
+            // Every via past the budget has its message.
+            let mut codes: Vec<&str> = one
+                .as_ref()
+                .err()
+                .into_iter()
+                .flatten()
+                .map(|c| c.0.as_str())
+                .collect();
+            codes.dedup();
+            assert_eq!(codes.first().copied(), code, "{one:?}");
+            assert!(codes.len() <= 1, "{one:?}");
+            assert!(one == all, "{one:?} {all:?}");
+        }
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
 
     /// The codes and messages of a failed load of `rest` after the floorplan.
     fn load_codes(rest: &str) -> Vec<(String, String)> {
