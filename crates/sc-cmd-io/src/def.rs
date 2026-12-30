@@ -172,7 +172,9 @@ io.read_def -def crates/sc-io/testdata/def/sky130_flat.def -label def
         let release = |r| {
             let _ = text.release(r);
         };
-        let (model, mut nets) = def::read_streamed(text.bytes(), &p.def, Some(&release));
+        let scratch = ctx.env.scratch.clone().unwrap_or_else(std::env::temp_dir);
+        let (model, mut nets) =
+            def::read_streamed(text.bytes(), &p.def, Some(&release), Some(&scratch));
         let Some(mut model) = model.filter(|_| !nets.failed()) else {
             let diags = nets.finish(None).0.err().unwrap_or_default();
             return Err(fail(ctx, diags, "reading DEF"));

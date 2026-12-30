@@ -4,7 +4,9 @@
 //! differences to the ones before, and each number takes as few bytes as it needs.
 
 use std::collections::BTreeMap;
+use std::io::{self, Write as _};
 use std::num::NonZeroU8;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use sc_core::mask::{Mask, ViaMask};
@@ -80,9 +82,38 @@ impl WireNames {
 }
 
 /// The wiring of one net, in file order. [`Wires::iter`] gives the wires with the names of
-/// the file.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Wires(Box<[u8]>);
+/// the file. The wiring of a large net may be in a file ([`SpillingWires`]).
+#[derive(Clone, Debug, Default)]
+pub struct Wires(Body);
+
+/// The bytes of [`Wires`].
+#[derive(Clone, Debug)]
+enum Body {
+    /// The number of wires, then the wires.
+    Mem(Box<[u8]>),
+    /// The number of wires, and the wires in the file [`SpillingWires`] wrote.
+    File(u64, Arc<sc_mmap::Mapped>),
+}
+
+impl Default for Body {
+    fn default() -> Self {
+        Body::Mem(Box::default())
+    }
+}
+
+impl PartialEq for Wires {
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+    }
+}
+
+impl Eq for Wires {}
+
+/// The bytes of wires that [`SpillingWires`] holds before it writes them out.
+const SPILL_AT: usize = if cfg!(test) { 64 } else { 1 << 26 };
+
+/// The bytes of a file of wires that [`WireIter`] passes before it lets their pages go.
+const RELEASE_STEP: usize = if cfg!(test) { 64 } else { 1 << 26 };
 
 /// Collects the wires of one net.
 #[derive(Debug, Default)]
@@ -373,7 +404,69 @@ impl WiresBuilder {
         head.unsigned(self.count);
         let mut bytes = head.body;
         bytes.extend_from_slice(&self.body);
-        Wires(bytes.into_boxed_slice())
+        Wires(Body::Mem(bytes.into_boxed_slice()))
+    }
+}
+
+/// Collects the wires of one net as [`WiresBuilder`] does, and writes them to a file in a
+/// scratch folder once they are many: the wiring of one supply net can be most of a file.
+#[derive(Debug)]
+pub struct SpillingWires {
+    b: WiresBuilder,
+    scratch: Option<PathBuf>,
+    out: Option<sc_mmap::Spill>,
+}
+
+impl SpillingWires {
+    /// No wires. They go to a file in `scratch` once they are many; without a folder they stay
+    /// in memory.
+    #[must_use]
+    pub fn new(scratch: Option<&Path>) -> Self {
+        Self {
+            b: WiresBuilder::new(),
+            scratch: scratch.map(Path::to_path_buf),
+            out: None,
+        }
+    }
+
+    /// True before the first wire.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.b.is_empty()
+    }
+
+    /// Adds `w` after the wires before.
+    ///
+    /// # Errors
+    /// Fails when the wires cannot be written to the file.
+    pub fn push(&mut self, w: &Wire, names: &mut WireNames) -> io::Result<()> {
+        self.b.push(w, names);
+        if self.b.body.len() < SPILL_AT {
+            return Ok(());
+        }
+        let Some(dir) = &self.scratch else {
+            return Ok(());
+        };
+        let out = match &mut self.out {
+            Some(out) => out,
+            None => self.out.insert(sc_mmap::Spill::new(dir)?),
+        };
+        out.write_all(&self.b.body)?;
+        self.b.body.clear();
+        Ok(())
+    }
+
+    /// The wires added so far.
+    ///
+    /// # Errors
+    /// Fails when the wires cannot be written to the file or mapped.
+    pub fn finish(self) -> io::Result<Wires> {
+        let Some(mut out) = self.out else {
+            return Ok(self.b.finish());
+        };
+        out.write_all(&self.b.body)?;
+        let map = out.map()?;
+        Ok(Wires(Body::File(self.b.count, Arc::new(map))))
     }
 }
 
@@ -400,33 +493,63 @@ impl Wires {
         (n == self.len()).then(|| b.finish())
     }
 
+    /// The number of wires and their bytes.
+    fn parts(&self) -> (u64, &[u8]) {
+        match &self.0 {
+            Body::Mem(b) => {
+                let mut d = Decoder::new(b, &[]);
+                let n = d.unsigned().unwrap_or(0);
+                (n, b.get(d.at..).unwrap_or_default())
+            }
+            Body::File(n, m) => (*n, m.bytes()),
+        }
+    }
+
     /// The number of wires.
     #[must_use]
     pub fn len(&self) -> usize {
-        let mut r = Decoder::new(&self.0, &[]);
-        r.unsigned()
-            .and_then(|n| usize::try_from(n).ok())
-            .unwrap_or(0)
+        usize::try_from(self.parts().0).unwrap_or(0)
     }
 
     /// True without wires.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        match &self.0 {
+            Body::Mem(b) => b.is_empty(),
+            Body::File(..) => false,
+        }
     }
 
     /// The bytes the wires take.
     #[must_use]
     pub fn bytes(&self) -> usize {
-        self.0.len()
+        match &self.0 {
+            Body::Mem(b) => b.len(),
+            Body::File(_, m) => m.len(),
+        }
     }
 
-    /// The wires in order, with the names of `names` ([`crate::Def::wire_names`]).
+    /// True when the wires are in a file ([`SpillingWires`]).
+    #[must_use]
+    pub fn in_file(&self) -> bool {
+        matches!(self.0, Body::File(..))
+    }
+
+    /// The wires in order, with the names of `names` ([`crate::Def::wire_names`]). The pages
+    /// of wires in a file are let go once passed.
     #[must_use]
     pub fn iter<'w>(&'w self, names: &'w [Name]) -> WireIter<'w> {
-        let mut d = Decoder::new(&self.0, names);
-        let left = d.unsigned().unwrap_or(0);
-        WireIter { d, left }
+        let (left, rest) = self.parts();
+        let map = match &self.0 {
+            Body::File(_, m) => Some(&**m),
+            Body::Mem(_) => None,
+        };
+        WireIter {
+            d: Decoder::new(rest, names),
+            left,
+            map,
+            released: 0,
+        }
     }
 
     /// The wires, as [`Wires::iter`] gives them.
@@ -441,6 +564,9 @@ impl Wires {
 pub struct WireIter<'w> {
     d: Decoder<'w>,
     left: u64,
+    /// The file of the wires, whose pages the iteration lets go as it passes them.
+    map: Option<&'w sc_mmap::Mapped>,
+    released: usize,
 }
 
 impl Iterator for WireIter<'_> {
@@ -454,6 +580,14 @@ impl Iterator for WireIter<'_> {
         let w = self.d.wire();
         if w.is_none() {
             self.left = 0;
+        }
+        if let Some(map) = self.map {
+            let at = if self.left == 0 { map.len() } else { self.d.at };
+            if at - self.released >= RELEASE_STEP || (self.left == 0 && at > self.released) {
+                // Only the pages go: the bytes can be read again.
+                let _ = map.release(self.released..at);
+                self.released = at;
+            }
         }
         w
     }
@@ -810,6 +944,60 @@ mod tests {
         let mut names = WireNames::default();
         let enc = Wires::of(&wires[..1], &mut names);
         assert!(enc.bytes() <= 32, "{} bytes", enc.bytes());
+    }
+
+    /// The wires of `sample` `n` times over, through a [`SpillingWires`] in `dir`.
+    fn spilled(n: usize, dir: Option<&Path>) -> io::Result<(Wires, Vec<Name>, Vec<Wire>)> {
+        let wires: Vec<Wire> = (0..n).flat_map(|_| sample()).collect();
+        let mut names = WireNames::default();
+        let mut s = SpillingWires::new(dir);
+        assert!(s.is_empty());
+        for w in &wires {
+            s.push(w, &mut names)?;
+        }
+        Ok((s.finish()?, names.into_list(), wires))
+    }
+
+    #[test]
+    fn spilled_wires_are_the_wires_kept_in_memory() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let (enc, names, wires) = spilled(40, Some(dir.path())).unwrap_or_else(|e| panic!("{e}"));
+        assert!(enc.in_file());
+        let mut b = WiresBuilder::new();
+        let mut kept = WireNames::default();
+        for w in &wires {
+            b.push(w, &mut kept);
+        }
+        let kept = b.finish();
+        assert!(!kept.in_file());
+        assert_eq!(enc, kept);
+        assert_eq!(enc.len(), wires.len());
+        // The pages let go on the way are read again.
+        assert_eq!(enc.to_vec(&names), wires);
+        assert_eq!(enc.to_vec(&names), wires);
+        assert_eq!(enc.bytes() + 2, kept.bytes());
+    }
+
+    #[test]
+    fn few_wires_and_no_folder_stay_in_memory() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let mut few = SpillingWires::new(Some(dir.path()));
+        let mut names = WireNames::default();
+        few.push(&sample()[0], &mut names)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let few = few.finish().unwrap_or_else(|e| panic!("{e}"));
+        assert!(!few.in_file());
+        assert_eq!(few.len(), 1);
+        let (many, names, wires) = spilled(40, None).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!many.in_file());
+        assert_eq!(many.to_vec(&names), wires);
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_written_fails_the_wires() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let gone = dir.path().join("gone");
+        assert!(spilled(40, Some(&gone)).is_err());
     }
 
     #[test]

@@ -2,10 +2,10 @@
 
 ## Purpose
 
-Layer 1, see `xtask/layers.toml`. The DEF reader: scanner (`scan.rs`), parse model (`model.rs`), wiring reader (`wiring.rs`), scan-chain reader (`scanchains.rs`), reader (`read.rs`), construct table (`constructs.rs`), inventory of the LEF/DEF 5.8 and 6.0 references (`data/def-inventory.tsv`), and reader codes `DEF0001` to `DEF0018` (`codes.rs`). It has no database: the loader, annotator, route loader and writer are in `sc-io` (`def/`), which maps this parse model.
+Layer 1, see `xtask/layers.toml`. The DEF reader: scanner (`scan.rs`), parse model (`model.rs`), wiring reader (`wiring.rs`), scan-chain reader (`scanchains.rs`), reader (`read.rs`), construct table (`constructs.rs`), inventory of the LEF/DEF 5.8 and 6.0 references (`data/def-inventory.tsv`), and reader codes `DEF0001` to `DEF0019` (`codes.rs`). It has no database: the loader, annotator, route loader and writer are in `sc-io` (`def/`), which maps this parse model.
 
 - Depends on `sc-api`, `sc-format` (spans, `ReadResult`, `Folds`, `lefdef`, construct table helpers) and `sc-text` (`num`). No other workspace crate, and no external crate.
-- Codes use the prefix `DEF`, in `CODES`; numbers `DEF0001` to `DEF0018` are here and the others (`DEF0101` and up) are `sc-io`'s (a range rule in `xtask-stack/src/codes.rs` checks it). `DEF0002`, `DEF0005`, `DEF0006`, `DEF0010` and `DEF0013` are also raised by the loader in `sc-io`, which imports them from here.
+- Codes use the prefix `DEF`, in `CODES`; numbers `DEF0001` to `DEF0019` are here and the others (`DEF0101` and up) are `sc-io`'s (a range rule in `xtask-stack/src/codes.rs` checks it). `DEF0002`, `DEF0005`, `DEF0006`, `DEF0010` and `DEF0013` are also raised by the loader in `sc-io`, which imports them from here.
 - The `testing` feature exposes `fuzz` (the entry point and the seeds, for the `fuzz/` crate).
 - Listed under `[readers] crates` in `xtask/layers.toml`. Design page: `design/platform/crate-layering.md`, `design/formats-and-io/def-import.mdx`.
 - Test: `./dev cargo nextest run -p sc-def`.

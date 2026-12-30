@@ -5681,8 +5681,10 @@ dependencies = [
  "sc-api",
  "sc-core",
  "sc-format",
+ "sc-mmap",
  "sc-testdata",
  "sc-text",
+ "tempfile",
 ]
 
 [[package]]

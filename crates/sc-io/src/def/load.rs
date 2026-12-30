@@ -2638,7 +2638,7 @@ pub(in crate::def) mod tests {
             let mut txn = db.begin();
             let o = LoadOptions { scratch, ..opts() };
             if let Some(batch) = batch {
-                let (def, mut nets) = sc_def::read_streamed(src.as_bytes(), "t.def", None);
+                let (def, mut nets) = sc_def::read_streamed(src.as_bytes(), "t.def", None, None);
                 let mut def = def.unwrap_or_else(|| panic!("no model"));
                 nets.set_batch(batch);
                 load_streamed(&mut def, &mut nets, o, &mut txn)

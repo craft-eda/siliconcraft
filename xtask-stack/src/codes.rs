@@ -307,10 +307,10 @@ mod tests {
         assert!(bks_out_of_range("sc-io", "BKS0212").is_none());
     }
 
-    /// The `DEF` numbers of `sc-def`: the reader codes 0001 to 0018. `sc-io` has every other
+    /// The `DEF` numbers of `sc-def`: the reader codes 0001 to 0019. `sc-io` has every other
     /// `DEF` number (the loader and the writer).
     fn is_def_reader(n: u32) -> bool {
-        (1..=18).contains(&n)
+        (1..=19).contains(&n)
     }
 
     /// Why `code`, registered by `krate`, is not allowed in the `DEF` split, or `None`.
@@ -318,7 +318,7 @@ mod tests {
         let number = code.strip_prefix("DEF")?.parse::<u32>().ok()?;
         match krate {
             "sc-def" if !is_def_reader(number) => {
-                Some(format!("{code} in sc-def is not one of DEF0001 to DEF0018"))
+                Some(format!("{code} in sc-def is not one of DEF0001 to DEF0019"))
             }
             "sc-io" if is_def_reader(number) => Some(format!("{code} in sc-io belongs to sc-def")),
             _ => None,
@@ -344,11 +344,11 @@ mod tests {
 
         // The check can fail.
         assert!(def_out_of_range("sc-def", "DEF0001").is_none());
-        assert!(def_out_of_range("sc-def", "DEF0018").is_none());
-        assert!(def_out_of_range("sc-def", "DEF0019").is_some());
+        assert!(def_out_of_range("sc-def", "DEF0019").is_none());
+        assert!(def_out_of_range("sc-def", "DEF0020").is_some());
         assert!(def_out_of_range("sc-def", "DEF0101").is_some());
         assert!(def_out_of_range("sc-io", "DEF0003").is_some());
-        assert!(def_out_of_range("sc-io", "DEF0018").is_some());
+        assert!(def_out_of_range("sc-io", "DEF0019").is_some());
         assert!(def_out_of_range("sc-io", "DEF0101").is_none());
         assert!(def_out_of_range("sc-io", "DEF0224").is_none());
     }
