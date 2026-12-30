@@ -4428,6 +4428,15 @@ year = 2016
 summary = "A thesis on gate sizing and threshold-voltage choice: the delay and slew models, the convex continuous relaxation, the power-delay trade-off with its discrete algorithms, and three solution methods compared with one another (Lagrangian relaxation, multiplicative weights and min-max resource sharing). It also covers placement-density, slew and capacitance constraints. It is relevant to the sizing passes as the reference on how the formulations relate and when each converges."
 uncited = true
 
+[sharma15]
+authors = ["Ankur Sharma", "David Chinnery", "Sarvesh Bhardwaj", "Chris Chu"]
+title = "Fast Lagrangian Relaxation Based Gate Sizing using Multi-Threading"
+venue = "2015 IEEE/ACM International Conference on Computer-Aided Design (ICCAD)"
+pages = "426-433"
+year = 2015
+doi = "10.1109/ICCAD.2015.7372601"
+summary = "Runs the local sizing problems of a Lagrangian relaxation sizer on several threads and keeps gates that affect each other out of one parallel batch, with a fast timing recovery after the relaxation. The pass `size_joint` takes the parallel solve of the cells of one level of the zone from it. The rule that keeps neighbouring gates apart is not taken: two cells of a level may load one net, and the judgement by the placed timer after each iteration stands in for it."
+
 [sharma18]
 authors = ["Ankur Sharma"]
 title = "Lagrangian relaxation-based multi-threaded discrete gate sizer"

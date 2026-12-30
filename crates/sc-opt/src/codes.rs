@@ -1257,7 +1257,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: JOINT_SIZING_PASS,
         summary: "joint sizing iteration",
-        explanation: "One iteration of the pass `size_joint`, which the phase `setup` of `optimize` runs after its search at the stage `placed` with `opt.sizing.joint`: the vertices of the critical zone (on a path to an endpoint within `opt.sizing.joint_zone_pct` percent of the shortest clock period of the worst setup slack), its cells that may be resized, the cells that took another member of their size family in the sweep, the members with a lower cost that a design rule refused and those that would make a pin later by more than its share of its margin (`opt.sizing.joint_margin_share`), the area added, and what the placed timer says after the one commit of the iteration: the worst and the total negative setup slack, the design-rule violations of the design and the hold endpoints harmed, and whether that state is the best one so far. An iteration may end worse than the one before it: the pass ends on its best state. Nothing needs to be done. Severity: note.",
+        explanation: "One iteration of the pass `size_joint`, which `optimize` runs at the stage `placed` with `opt.sizing.joint` after the last of its phases `setup` and `restructure`: the vertices of the critical zone (on a path to an endpoint within `opt.sizing.joint_zone_pct` percent of the shortest clock period of the worst setup slack), its cells that may be resized, the cells that took another member of their size family in the sweep, the members with a lower cost that a design rule refused and those that would make a pin later by more than its share of its margin (`opt.sizing.joint_margin_share`), the area added, and what the placed timer says after the one commit of the iteration: the worst and the total negative setup slack, the design-rule violations of the design and the hold endpoints harmed, and whether that state is the best one so far. An iteration may end worse than the one before it: the pass ends on its best state. Nothing needs to be done. Severity: note.",
     },
     CodeInfo {
         code: JOINT_SIZING_SUMMARY,
@@ -1272,7 +1272,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: JOINT_SIZING_PLACED,
         summary: "joint sizing does not run in a step that places its cells",
-        explanation: "The pass `size_joint` changes many cells in an iteration and reads the timer with each cell at the place of the cell it replaces. With `legalize_changed` the step places every changed cell on a free site, which the pass does not do, so it did not run and the design is as the search left it. Run `optimize` without `legalize_changed` and legalise afterwards, or turn `opt.sizing.joint` off. Severity: note.",
+        explanation: "The pass `size_joint` changes many cells in an iteration and reads the timer with each cell at the place of the cell it replaces. With `legalize_changed` the step places every changed cell on a free site, which the pass does not do, so it did not run and the design is as the phases before it left it. Run `optimize` without `legalize_changed` and legalise afterwards, or turn `opt.sizing.joint` off. Severity: note.",
     },
     CodeInfo {
         code: RECOVERY_UNTIMED,

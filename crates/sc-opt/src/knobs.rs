@@ -360,11 +360,12 @@ sc_api::knobs! {
         /// of slack. The bound is the target slew of the buffers of the library (each buffer
         /// at ten times its input capacitance), the one the setup search sizes to.
         band_slew: bool = true, any, proposed, experimental, semantic;
-        /// Whether the phase `setup` of `optimize` at the stage `placed` runs the pass
-        /// `size_joint` after its search, and the band sizing and the search once more when
-        /// the pass changed a cell: the cells of the critical zone are sized together by
-        /// Lagrangian relaxation, many in an iteration, and the best state the placed timer
-        /// saw is kept. A step that places its cells does not run it (`OPT0296`).
+        /// Whether `optimize` at the stage `placed` runs the pass `size_joint` as one round
+        /// after the last of its phases `setup` and `restructure`: the cells of the critical
+        /// zone are sized together by Lagrangian relaxation, many in an iteration, and the
+        /// best state the placed timer saw is kept. When the pass changed a cell the band
+        /// sizing and the setup search run once more, and a round that then ends below its
+        /// start is taken back. A step that places its cells does not run it (`OPT0296`).
         joint: bool = false, any, proposed, experimental, semantic;
         /// The most iterations of `size_joint`: a cost cap, not a target. The iterations end
         /// earlier when the best state has not changed for twelve of them.
