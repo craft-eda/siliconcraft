@@ -1240,7 +1240,7 @@ fn a_clock_pin_off_the_clock_is_eqv0344() {
 }
 
 #[test]
-fn a_black_box_without_its_entries_has_no_partner_in_gold() {
+fn a_black_box_without_its_entries_is_a_module_without_a_body() {
     let d = tempfile::tempdir().unwrap();
     let mut j = bbmem_job(d.path(), BBMEM);
     j.black_boxes.clear();
@@ -1254,14 +1254,9 @@ fn a_black_box_without_its_entries_has_no_partner_in_gold() {
     let d = r
         .diagnostics
         .iter()
-        .find(|d| d.code().as_str() == "EQV0325")
+        .find(|d| d.code().as_str() == "EQV0184")
         .unwrap_or_else(|| panic!("{:?}", r.diagnostics));
-    assert!(
-        d.message
-            .contains("impl, gold has no instance of that name"),
-        "{}",
-        d.message
-    );
+    assert!(d.message.contains("`net_bbmem_ram`"), "{}", d.message);
 }
 
 /// The netlist of `net_bbloop`: `mem` reads its own output, `arr` is the instance array.

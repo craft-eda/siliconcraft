@@ -11,6 +11,7 @@
 use std::path::PathBuf;
 
 use sc_api::diag::Diagnostic;
+use sc_equiv_model::cells::{BlackBoxEntry, CellInfo, CellLib};
 use sc_equiv_model::ir::{Bits4, Dir, InstTarget, Model, Module, Op, RegName};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::verify::verify;
@@ -1018,4 +1019,39 @@ fn two_drivers_name_the_place_of_the_second() {
 fn mutation_merges_any_constant_is_caught() {
     let rules = Rules::mutated(sc_equiv_model::rules::Mutation::MergesAnyConstant);
     assert!(crate::map_stream::map_with("hier_same_const_net_diff", &rules).is_ok());
+}
+
+/// An instantiated module with an output and no body stands for a cell that nothing binds. A module without an
+/// output, one whose output starts from a value, one with an instance and the top are none.
+#[test]
+fn an_instantiated_module_with_an_output_and_no_body_is_refused() {
+    let d = map("hier_no_body").unwrap_err();
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert_eq!(d[0].code().as_str(), "EQV0184");
+    assert!(d[0].message.contains("module `hier_no_body_cell`"), "{d:?}");
+    // Bound to a cell, the other modules are read.
+    let pin = |n: &str, d: Dir| (n.to_owned(), d);
+    let lib = CellLib::from_cells(vec![CellInfo {
+        name: "CELL".to_owned(),
+        pins: vec![pin("a", Dir::In), pin("y", Dir::Out)],
+        inouts: Vec::new(),
+        clock_gate: None,
+    }])
+    .with_black_boxes(vec![BlackBoxEntry {
+        module: "hier_no_body_cell".to_owned(),
+        parameters: Vec::new(),
+        ignore: vec!["N".to_owned()],
+        cell: "CELL".to_owned(),
+    }]);
+    let (ast, _) = read(&bytes("hier_no_body")).unwrap();
+    let m = sc_equiv_rtl::map::map(&ast, "hier_no_body", Some(&lib), &Rules::exact());
+    let m = m.unwrap_or_else(|d| panic!("{d:?}"));
+    let names: Vec<&str> = m.modules.iter().map(|m| m.name.as_str()).collect();
+    for want in [
+        "hier_no_body_probe",
+        "hier_no_body_tie",
+        "hier_no_body_wrap",
+    ] {
+        assert!(names.contains(&want), "{want} in {names:?}");
+    }
 }

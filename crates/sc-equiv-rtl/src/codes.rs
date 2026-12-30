@@ -148,6 +148,8 @@ pub const EQV0181: Code = Code::error("EQV0181");
 pub const EQV0182: Code = Code::error("EQV0182");
 /// A call inlines more subroutine bodies than the budget of one call.
 pub const EQV0183: Code = Code::error("EQV0183");
+/// An instantiated module has an output and no body.
+pub const EQV0184: Code = Code::error("EQV0184");
 
 /// An unread variable with a non-constant initial value is dropped.
 pub const EQV0190: Code = Code::note("EQV0190");
@@ -837,6 +839,18 @@ pub const CODES: &[CodeInfo] = &[
                       cells read it (the attach model of FIRRTL). Anything else makes the \
                       port a tri-state bus, which the mapping does not read. The message \
                       names the port. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0184,
+        summary: "instantiated module has no body",
+        explanation: "A module of the golden design that is instantiated declares an `output` port \
+                      and has nothing that could drive it: no assignment, procedure, instance or \
+                      subroutine, and no variable or net with a value of its own. It stands for a \
+                      library cell or a macro that nothing binds. Its outputs would be nets without \
+                      a driver, which read as x, so the check would accept any value for the \
+                      logic behind them. The message names the module. Bind it to a cell of the \
+                      Liberty library with an entry of `black_boxes`, or give it a body. A module \
+                      without an output is no error. Severity: error.",
     },
     CodeInfo {
         code: EQV0198,

@@ -63,8 +63,8 @@ use sc_equiv_model::rules::Rules;
 use crate::ast::{Ast, Node, NodeId, Value};
 use crate::codes::{
     EQV0101, EQV0104, EQV0112, EQV0133, EQV0139, EQV0141, EQV0142, EQV0143, EQV0144, EQV0145,
-    EQV0146, EQV0149, EQV0160, EQV0161, EQV0162, EQV0163, EQV0165, EQV0190, EQV0191, EQV0192,
-    EQV0193,
+    EQV0146, EQV0149, EQV0160, EQV0161, EQV0162, EQV0163, EQV0165, EQV0184, EQV0190, EQV0191,
+    EQV0192, EQV0193,
 };
 use crate::iface_refs::is_interface;
 use crate::map::expr::{ExprCtx, LvPart, map_expr, name_piece};
@@ -1253,6 +1253,7 @@ fn discover(
     bm.iface_conns = ifaces;
     let mut path = Vec::new();
     declare_scope(d, &mut bm, i, body, &mut path, depth, 0)?;
+    refuse_no_body(&bm, body, depth)?;
     // The ports: the internal symbols are declared now.
     let mut recs = std::mem::take(&mut bm.ports);
     let mut seen_symbols = BTreeSet::new();
@@ -1333,6 +1334,36 @@ fn discover(
     info.ports = recs;
     d.bms[i] = Some(bm);
     Ok(i)
+}
+
+/// Refuses the instantiated module `body` when it declares an output and has nothing that could drive
+/// it (`EQV0184`): no item to map and no symbol with a value of its own.
+fn refuse_no_body(bm: &BodyMap<'_>, body: &Node, depth: u32) -> R<()> {
+    // Nothing instantiates the top.
+    if depth == 0 || !bm.raw.is_empty() {
+        return Ok(());
+    }
+    let mut output = false;
+    for (_, m) in members(bm.ctx.ast, body)? {
+        output |=
+            m.kind == "Port" && matches!(m.get("direction"), Some(Value::Str(d)) if d == "Out");
+        let is_object = matches!(m.kind.as_str(), "Port" | "Net" | "Variable");
+        if is_object && matches!(m.get("initializer"), Some(Value::Node(_))) {
+            return Ok(());
+        }
+    }
+    if !output {
+        return Ok(());
+    }
+    Err(one(Diagnostic::new(
+        EQV0184,
+        format!(
+            "module `{}` is instantiated and has an output, but no body, so nothing drives the \
+             output; bind it to a library cell with an entry of `black_boxes`",
+            body.name
+        ),
+    )
+    .with_payload(crate::ast::at_payload(body))))
 }
 
 /// Walks the members of `scope`: declares the signals and ports and records what must be mapped

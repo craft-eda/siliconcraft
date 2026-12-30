@@ -475,8 +475,8 @@ pub(super) mod tests {
         // The wrong half of the data goes into the small memory.
         let wrong = RAMS.replace("extract %2, 0 : i4", "extract %2, 4 : i4");
         assert_eq!(run(entries(), &wrong), Err("EQV0002".to_owned()));
-        // No partner in the RTL for the cells of the Word IR.
-        assert_eq!(run(vec![], RAMS), Err("EQV0325".to_owned()));
+        // Without the entries the memory of the RTL is a module without a body.
+        assert_eq!(run(vec![], RAMS), Err("EQV0184".to_owned()));
         let mut bad = entries();
         bad[0].parameters = vec!["N".into()];
         assert_eq!(run(bad, RAMS), Err("RTL0011".to_owned()));
