@@ -96,11 +96,14 @@ fn z(x: f64) -> f64 {
     if x == 0.0 { 0.0 } else { x }
 }
 
+/// A ratio and its limit; `-` for a ratio the layer does not have and for no limit (0 in the
+/// rules).
 fn ratio_text(r: Option<Ratio>) -> String {
-    r.map_or_else(
-        || "-\t-".to_owned(),
-        |r| format!("{}\t{}", z(r.actual), z(r.limit)),
-    )
+    match r {
+        None => "-\t-".to_owned(),
+        Some(r) if r.limit == 0.0 => format!("{}\t-", z(r.actual)),
+        Some(r) => format!("{}\t{}", z(r.actual), z(r.limit)),
+    }
 }
 
 /// The file of `violations_out`, sorted by net name, layer, model, gate and kind.
@@ -339,5 +342,19 @@ route.antenna_check -require report -label antenna
             kinds,
             layers,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Ratio, ratio_text};
+
+    #[test]
+    fn no_limit_and_no_ratio_are_dashes() {
+        let ratio = |actual, limit| Some(Ratio { actual, limit });
+        assert_eq!(ratio_text(ratio(1.5, 400.0)), "1.5\t400");
+        assert_eq!(ratio_text(ratio(1.5, 0.0)), "1.5\t-");
+        assert_eq!(ratio_text(ratio(-0.0, 0.0)), "0\t-");
+        assert_eq!(ratio_text(None), "-\t-");
     }
 }

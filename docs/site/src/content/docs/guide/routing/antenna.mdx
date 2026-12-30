@@ -144,7 +144,7 @@ code	kind	net	layer	oxide	gate	ratio	limit	over_limit
 net	layer	oxide	gate	gate_um2	diff_um2	par	par_limit	psr	psr_limit	car	car_limit	csr	csr_limit
 ```
 
-`gate_um2` and `diff_um2` are the gate area and the diffusion area of the partial net. `par` and `psr` are its partial area and side area ratios and `car` and `csr` the cumulative ones, each followed by its limit. A limit of 0 means the layer has no rule for that ratio, and a `-` a ratio that does not exist for the layer (a cut layer has no side area). Sort by `par` over `par_limit` to find the nets closest to a limit.
+`gate_um2` and `diff_um2` are the gate area and the diffusion area of the partial net. `par` and `psr` are its partial area and side area ratios and `car` and `csr` the cumulative ones, each followed by its limit. A `-` as the limit means the layer has no rule for that ratio, and a `-` as the ratio one that does not exist for the layer (a cut layer has no side area). Sort by `par` over `par_limit` to find the nets closest to a limit.
 
 The output of the step gives the counts of the same violations; the files give the detail. The [workstation](/guide/working/gui/) shows the layout of a net.
 </GuideSection>

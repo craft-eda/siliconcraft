@@ -219,7 +219,9 @@ pub(crate) fn parse_ratios(text: &str) -> Result<(Entries, usize)> {
             if c[a] == "-" {
                 continue;
             }
-            let (actual, limit) = (num(c[a])?, num(c[l])?);
+            // A `-` is no limit, which is 0 in the report of the other tool.
+            let limit = if c[l] == "-" { 0.0 } else { num(c[l])? };
+            let actual = num(c[a])?;
             out.insert(
                 (unescape(c[0]), c[1].to_owned(), unescape(c[3]), class),
                 Entry {
@@ -631,15 +633,17 @@ mod tests {
     #[test]
     fn our_rows_of_the_lowest_model_are_the_entries() {
         let t = "net\tlayer\toxide\tgate\tgate_um2\tdiff_um2\tpar\tpar_limit\tpsr\tpsr_limit\tcar\tcar_limit\tcsr\tcsr_limit\n\
-                 n1\tmet1\t1\tu1/A\t1\t0\t1.5\t0\t10\t400\t3\t2\t12\t0\n\
-                 b\\[1\\]\tmet1\t1\tr[1]/D\t1\t0\t1.5\t0\t10\t400\t3\t2\t12\t0\n\
-                 n1\tmet1\t2\tu1/A\t1\t0\t1.5\t0\t10\t400\t3\t2\t12\t0\n";
+                 n1\tmet1\t1\tu1/A\t1\t0\t1.5\t-\t10\t400\t3\t2\t12\t-\n\
+                 b\\[1\\]\tmet1\t1\tr[1]/D\t1\t0\t1.5\t-\t10\t400\t3\t2\t12\t-\n\
+                 n1\tmet1\t2\tu1/A\t1\t0\t1.5\t-\t10\t400\t3\t2\t12\t-\n";
         let (e, other) = parse_ratios(t).unwrap();
         assert_eq!(other, 1);
         assert_eq!(e.len(), 8);
         assert!(e.contains_key(&("b[1]".into(), "met1".into(), "r[1]/D".into(), Class::Par)));
         assert!(e[&key("met1", Class::Car)].violated);
         assert!(!e[&key("met1", Class::Psr)].violated);
+        let par = &e[&key("met1", Class::Par)];
+        assert!(par.limit == 0.0 && !par.violated, "a dash is no limit");
         assert!(parse_ratios("h\nn1\tmet1\n").is_err());
     }
 
