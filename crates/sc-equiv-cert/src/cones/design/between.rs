@@ -1,6 +1,7 @@
 //! What happens between two edges in the reset phase of a run with one clock.
 //!
-//! In such a run a step can have the edge or none, because an asynchronous reset needs no edge. The phase
+//! In such a run a step can have the edge or none, because an asynchronous reset needs no edge, and a register on
+//! a clock that the design makes has edges of its own, which are free inputs here. The phase
 //! lasts for a number of edges, with any number of steps without one before each of them. [`Phase`] takes the
 //! edges one by one. Before each it makes its states so many that a step without an edge leads to none
 //! outside them ([`Phase::rest`]). Then they are the states of every such run, by induction over the steps.
@@ -9,7 +10,7 @@
 //! each member of `H` agrees with its entry. A step without an edge leads to one of them again when
 //!
 //! - every flop with a value of its own keeps it: the next value folds to the value. That is so for a flop
-//!   without an asynchronous reset, and for one that has its reset value while the reset is active;
+//!   on the clock without an asynchronous reset, and for one that has its reset value while the reset is active;
 //! - every member of `H` stays one: its claim about one step, which is proved for a step without an edge
 //!   too, reads members of `H` only, or its two sides are one literal. What a claim reads is what is left
 //!   when the edge does not come and the resets are active.
