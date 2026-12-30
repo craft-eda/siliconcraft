@@ -262,6 +262,104 @@ pub fn to_bytes(list: &[Arc<Parasitics>]) -> Result<Vec<u8>, postcard::Error> {
     Ok(out)
 }
 
+/// The bytes of [`to_bytes`], made a range at a time, so the encoding of all networks is
+/// never in memory at once.
+///
+/// The postcard encoding of the list is the concatenation of independent pieces: the format
+/// byte with the length of the list, then for each RC corner its name with the number of its
+/// networks, then each network with its net. One pass in parallel measures the encoding of each
+/// network; a range is made by encoding again the pieces that overlap it.
+pub struct Encoder<'a> {
+    pieces: Vec<Piece<'a>>,
+    /// The offset of each piece in the bytes, and the length of the bytes last.
+    starts: Vec<u64>,
+}
+
+/// A piece of the bytes of [`Encoder`].
+enum Piece<'a> {
+    /// Bytes encoded once: the head of the list or of an RC corner.
+    Head(Vec<u8>),
+    /// One network with its net.
+    Net(NetId, &'a RcNet),
+}
+
+impl Piece<'_> {
+    fn bytes(&self) -> Result<std::borrow::Cow<'_, [u8]>, postcard::Error> {
+        Ok(match self {
+            Piece::Head(b) => std::borrow::Cow::Borrowed(b.as_slice()),
+            Piece::Net(n, rc) => std::borrow::Cow::Owned(postcard::to_stdvec(&(*n, *rc))?),
+        })
+    }
+}
+
+impl<'a> Encoder<'a> {
+    /// The encoder of the bytes of `list`.
+    ///
+    /// # Errors
+    /// The postcard error, which cannot happen for these types.
+    pub fn new(list: &'a [Arc<Parasitics>]) -> Result<Self, postcard::Error> {
+        use rayon::prelude::*;
+        let mut pieces = Vec::new();
+        let mut head = vec![FORMAT];
+        head.extend(postcard::to_stdvec(&list.len())?);
+        pieces.push(Piece::Head(head));
+        for p in list {
+            let nets: Vec<(NetId, &RcNet)> = p.iter().map(|(n, r)| (n, &**r)).collect();
+            pieces.push(Piece::Head(postcard::to_stdvec(&(
+                &p.rc_corner,
+                nets.len(),
+            ))?));
+            pieces.extend(nets.into_iter().map(|(n, r)| Piece::Net(n, r)));
+        }
+        let lens = pieces
+            .par_iter()
+            .map(|p| p.bytes().map(|b| b.len() as u64))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut starts = Vec::with_capacity(lens.len() + 1);
+        let mut at = 0;
+        for l in lens {
+            starts.push(at);
+            at += l;
+        }
+        starts.push(at);
+        Ok(Encoder { pieces, starts })
+    }
+
+    /// The number of bytes.
+    #[must_use]
+    pub fn len(&self) -> u64 {
+        self.starts.last().copied().unwrap_or(0)
+    }
+
+    /// True when there are no bytes (never: the format byte is always there).
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The bytes in `range`, clipped to [`Encoder::len`].
+    ///
+    /// # Errors
+    /// The postcard error, which cannot happen for these types.
+    pub fn bytes(&self, range: std::ops::Range<u64>) -> Result<Vec<u8>, postcard::Error> {
+        let hi = range.end.min(self.len());
+        let lo = range.start.min(hi);
+        let mut out = Vec::with_capacity(usize::try_from(hi - lo).unwrap_or(0));
+        let mut i = self.starts.partition_point(|&s| s <= lo).saturating_sub(1);
+        while i < self.pieces.len() && self.starts[i] < hi {
+            let b = self.pieces[i].bytes()?;
+            let s = self.starts[i];
+            let from = usize::try_from(lo.saturating_sub(s))
+                .unwrap_or(usize::MAX)
+                .min(b.len());
+            let to = usize::try_from(hi - s).unwrap_or(usize::MAX).min(b.len());
+            out.extend_from_slice(&b[from..to]);
+            i += 1;
+        }
+        Ok(out)
+    }
+}
+
 /// Decodes the bytes of `para.record` and checks them against `d`. The bytes must be the
 /// canonical encoding of a list of RC corners in ascending name order, each an RC corner of
 /// `d` with at least one valid network, nets ascending. No count read from the bytes sizes an
@@ -948,6 +1046,63 @@ mod tests {
         }
         assert!(got[1].0 > got[0].0, "{got:?}");
         assert_eq!(got.iter().map(|g| g.1).collect::<Vec<_>>(), [1, 1]);
+    }
+
+    /// RC corners `a` and `b` of 300 and 7 networks of 0 to 40 nodes.
+    fn corners() -> Vec<Arc<Parasitics>> {
+        let net = |k: u32| {
+            let n = k % 41;
+            Arc::new(RcNet {
+                nodes: (0..n)
+                    .map(|i| RcNode {
+                        pin: (i % 3 == 0).then(|| PinId::new(i + k)),
+                        at: pt(i32::try_from(i * k).unwrap(), -1),
+                        layer: (i % 2 == 0).then(|| LayerId::new(i % 5)),
+                    })
+                    .collect(),
+                res: (1..n).map(|i| (i - 1, i, f64::from(i) * 0.25)).collect(),
+                gnd: (0..n).map(|i| f64::from(i + k) * 1e-3).collect(),
+                couple: Vec::new(),
+            })
+        };
+        vec![
+            Arc::new(Parasitics::from_nets(
+                "a",
+                (0..300).map(|k| (NetId::new(k * 3 + 1), net(k))),
+            )),
+            Arc::new(Parasitics::from_nets(
+                "b",
+                (0..7).map(|k| (NetId::new(k), net(k * 11))),
+            )),
+        ]
+    }
+
+    #[test]
+    fn the_encoder_makes_the_bytes_of_to_bytes_a_range_at_a_time() {
+        let list = corners();
+        let whole = to_bytes(&list).unwrap();
+        let enc = Encoder::new(&list).unwrap();
+        assert_eq!(enc.len(), whole.len() as u64);
+        assert_eq!(enc.bytes(0..u64::MAX).unwrap(), whole);
+        for per in [1, 7, 64, 1000, 65_536] {
+            let mut joined = Vec::new();
+            let mut lo = 0;
+            while lo < enc.len() {
+                let b = enc.bytes(lo..lo + per).unwrap();
+                assert_eq!(b, whole[usize::try_from(lo).unwrap()..][..b.len()]);
+                joined.extend(b);
+                lo += per;
+            }
+            assert_eq!(joined, whole, "ranges of {per} bytes");
+        }
+        assert_eq!(
+            enc.bytes(enc.len()..enc.len() + 9).unwrap(),
+            Vec::<u8>::new()
+        );
+        assert_eq!(
+            Encoder::new(&[]).unwrap().bytes(0..9).unwrap(),
+            to_bytes(&[]).unwrap()
+        );
     }
 
     fn encoded(db: &Db) -> (Vec<u8>, Design) {
