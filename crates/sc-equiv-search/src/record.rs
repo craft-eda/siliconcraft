@@ -41,6 +41,41 @@ pub struct RecordNotes {
     pub comments: usize,
     /// Whether the first line is not the version header: the whole file is then ignored.
     pub bad_header: bool,
+    /// The first line that is ignored, counted from 1 with the header, and why.
+    pub first_ignored: Option<(usize, Ignored)>,
+}
+
+/// Why a line of the file is ignored.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ignored {
+    /// Counted in [`RecordNotes::unknown_kind`].
+    UnknownKind,
+    /// Counted in [`RecordNotes::bad_name`].
+    BadName,
+    /// Counted in [`RecordNotes::bad_value`].
+    BadValue,
+}
+
+impl std::fmt::Display for Ignored {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::UnknownKind => "an unknown kind",
+            Self::BadName => "a bad name",
+            Self::BadValue => "a bad value",
+        })
+    }
+}
+
+impl RecordNotes {
+    /// Counts line `line` as ignored.
+    fn ignore(&mut self, line: usize, why: Ignored) {
+        match why {
+            Ignored::UnknownKind => self.unknown_kind += 1,
+            Ignored::BadName => self.bad_name += 1,
+            Ignored::BadValue => self.bad_value += 1,
+        }
+        self.first_ignored.get_or_insert((line, why));
+    }
 }
 
 /// One entry of the file.
@@ -93,7 +128,7 @@ pub fn parse(bytes: &[u8]) -> Record {
         rec.notes.bad_header = true;
         return rec;
     }
-    for line in lines {
+    for (at, line) in (2..).zip(lines) {
         let line = line.trim();
         if line.is_empty() {
             continue;
@@ -106,22 +141,22 @@ pub fn parse(bytes: &[u8]) -> Record {
         match w.first().copied() {
             Some("const") => {
                 if w.len() != 3 {
-                    rec.notes.bad_value += 1;
+                    rec.notes.ignore(at, Ignored::BadValue);
                 } else if !name_ok(w[1]) {
-                    rec.notes.bad_name += 1;
+                    rec.notes.ignore(at, Ignored::BadName);
                 } else {
                     match w[2] {
                         "0" => rec.entries.push(Entry::Const(w[1].to_owned(), false)),
                         "1" => rec.entries.push(Entry::Const(w[1].to_owned(), true)),
-                        _ => rec.notes.bad_value += 1,
+                        _ => rec.notes.ignore(at, Ignored::BadValue),
                     }
                 }
             }
             Some("merge") => {
                 if w.len() != 4 {
-                    rec.notes.bad_value += 1;
+                    rec.notes.ignore(at, Ignored::BadValue);
                 } else if !name_ok(w[1]) || !name_ok(w[2]) {
-                    rec.notes.bad_name += 1;
+                    rec.notes.ignore(at, Ignored::BadName);
                 } else {
                     match w[3] {
                         "same" => {
@@ -132,11 +167,11 @@ pub fn parse(bytes: &[u8]) -> Record {
                             rec.entries
                                 .push(Entry::Merge(w[1].to_owned(), w[2].to_owned(), false));
                         }
-                        _ => rec.notes.bad_value += 1,
+                        _ => rec.notes.ignore(at, Ignored::BadValue),
                     }
                 }
             }
-            _ => rec.notes.unknown_kind += 1,
+            _ => rec.notes.ignore(at, Ignored::UnknownKind),
         }
     }
     rec.notes.entries = rec.entries.len();
@@ -258,6 +293,24 @@ mod tests {
         // `const [3] 1` and `merge a//b c same`.
         assert_eq!(r.notes.bad_name, 2);
         assert_eq!(r.entries, vec![Entry::Const("ok".into(), false)]);
+    }
+
+    #[test]
+    fn the_first_ignored_line_has_its_number_and_reason() {
+        for (body, want) in [
+            (
+                "# c\n\nconst q 1\nfrob\nconst q 2\n",
+                (5, Ignored::UnknownKind),
+            ),
+            ("const [3] 1\nfrob\n", (2, Ignored::BadName)),
+            (
+                "merge a b same\nmerge a b maybe\nconst [3] 1\n",
+                (3, Ignored::BadValue),
+            ),
+        ] {
+            assert_eq!(rec(body).notes.first_ignored, Some(want), "{body:?}");
+        }
+        assert_eq!(rec("# c\nconst q 1\n").notes.first_ignored, None);
     }
 
     #[test]

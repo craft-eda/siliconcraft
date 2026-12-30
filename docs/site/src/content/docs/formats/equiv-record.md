@@ -25,7 +25,7 @@ A name is the flat name of a register bit of the golden side, the register that 
 | Bad name | a name that is empty, has an empty path segment or is a range selector | None. | Counted in `record-bad-name`. |
 | Bad value | a value other than `0`, `1`, `same` or `inverted`, or a wrong number of words | None. | Counted in `record-bad-value`. |
 
-Lines that are ignored for any of these three reasons are reported once as `EQV0027`, with the count of each. A merged register can still have a flop in the netlist, when something reads it. The check then takes the merge as an entry of that flop ([One check for each cone](/design/equivalence-check/cones/#the-register-map)).
+Lines that are ignored for any of these three reasons are reported once as `EQV0027`, with the count of each and the number of the first such line. A merged register can still have a flop in the netlist, when something reads it. The check then takes the merge as an entry of that flop ([One check for each cone](/design/equivalence-check/cones/#the-register-map)).
 
 The counts of a run with a record are in `stats.json`: `record-entries` (entries read), the three counts above, `record-bad-header` and `map-left-out` (the wrong entries and names that the register map leaves out). The entries that the register map took are the rows of `points.tsv` that name `record`.
 

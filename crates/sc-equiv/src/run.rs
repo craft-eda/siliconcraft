@@ -1105,11 +1105,11 @@ fn read_record(st: &mut State, rp: &Path) -> Option<()> {
                 sc_equiv_search::record::HEADER
             ),
         ));
-    } else if n.unknown_kind + n.bad_name + n.bad_value > 0 {
+    } else if let Some((line, why)) = n.first_ignored {
         st.diags.push(Diagnostic::new(
             EQV0027,
             format!(
-                "the record {} has lines that are ignored: {} with an unknown kind, {} with a bad name, {} with a bad value",
+                "the record {} has lines that are ignored: {} with an unknown kind, {} with a bad name, {} with a bad value; the first is line {line}, with {why}",
                 rp.display(),
                 n.unknown_kind,
                 n.bad_name,

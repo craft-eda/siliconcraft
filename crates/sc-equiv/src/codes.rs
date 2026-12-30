@@ -261,7 +261,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EQV0027,
         summary: "lines of the record file are ignored",
-        explanation: "Lines of the file named by `record` were not used: a first word that is no kind (`const` or `merge`), a name that is no register bit name, or a value or word count that does not fit the kind. The other lines are read. The message gives the count of each reason. An ignored line only costs a candidate, because every entry is proved like any other. Severity: note.",
+        explanation: "Lines of the file named by `record` were not used: a first word that is no kind (`const` or `merge`), a name that is no register bit name, or a value or word count that does not fit the kind. The other lines are read. The message gives the count of each reason, and the number of the first ignored line with its reason. An ignored line only costs a candidate, because every entry is proved like any other. Severity: note.",
     },
     CodeInfo {
         code: EQV0028,

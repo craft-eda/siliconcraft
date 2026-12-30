@@ -219,8 +219,9 @@ fn a_false_record_entry_is_left_out() {
     }
 }
 
-/// The codes of the run of `hold_async` with the record file `text`, header included.
-fn record_codes(text: &str) -> Vec<String> {
+/// The code and message of each diagnostic of the run of `hold_async` with the record file
+/// `text`, header included.
+fn record_diags(text: &str) -> Vec<(String, String)> {
     let d = tempfile::tempdir().unwrap();
     let rec = d.path().join("equiv-record");
     std::fs::write(&rec, text).unwrap();
@@ -231,20 +232,22 @@ fn record_codes(text: &str) -> Vec<String> {
     assert_eq!(r.verdict.status(), RunStatus::Equivalent);
     r.diagnostics
         .iter()
-        .map(|x| x.code().as_str().to_owned())
+        .map(|x| (x.code().as_str().to_owned(), x.message.clone()))
         .collect()
 }
 
 #[test]
 fn a_record_with_a_bad_header_or_ignored_lines_is_reported() {
-    let has = |codes: &[String], c: &str| codes.iter().any(|x| x == c);
-    let header = record_codes("const q 0\n");
+    let has = |diags: &[(String, String)], c: &str| diags.iter().any(|x| x.0 == c);
+    let header = record_diags("const q 0\n");
     assert!(has(&header, "EQV0026"), "{header:?}");
     assert!(!has(&header, "EQV0027"), "{header:?}");
-    let lines = record_codes("equiv-record 1\nconst q 0\nfrob\nconst [1] 1\nconst q 2\n");
-    assert!(has(&lines, "EQV0027"), "{lines:?}");
+    let lines = record_diags("equiv-record 1\nconst q 0\nfrob\nconst [1] 1\nconst q 2\n");
+    let note = lines.iter().find(|x| x.0 == "EQV0027").map(|x| &*x.1);
+    let want = "has lines that are ignored: 1 with an unknown kind, 1 with a bad name, 1 with a bad value; the first is line 3, with an unknown kind";
+    assert!(note.is_some_and(|m| m.ends_with(want)), "{lines:?}");
     assert!(!has(&lines, "EQV0026"), "{lines:?}");
-    let good = record_codes("equiv-record 1\nconst q 0\n");
+    let good = record_diags("equiv-record 1\nconst q 0\n");
     assert!(!has(&good, "EQV0026") && !has(&good, "EQV0027"), "{good:?}");
 }
 
