@@ -17,7 +17,7 @@ The memory budget is 320 bytes. `timing.f32` is not registered: it would be regi
 
 ### Designs
 
-- `ibex-small`, the largest pinned design (14 019 cells, 109 746 pins and ports), netlist from `bench ref-synth --design ibex-small`, placed in process by the commands of `bench/flows/timing-correlate.toml`.
+- `ibex.minimal`, a corpus variant: the netlist of the ORFS Yosys synthesis stage (`pnr::synth_run`), placed in process by the commands of `bench/flows/timing-correlate.toml`. The tables below were measured at commit `9c5bd9ee44` on the former pinned design `ibex-small` (14 019 cells, 109 746 pins and ports) and stay until the run on `ibex.minimal` replaces them.
 - `synth-1m`, a generated netlist of 1 000 000 cells (2 870 683 pins and ports). The platform has no 1M-instance design in a performance set: the largest generator the repository has is the one of this command (`xtask-stack/src/timing/design.rs`), so the trace is built on it. It makes a layered random netlist of sky130 cells: one cell in ten a flop on one clock, the others gates in 20 levels, each gate reading nets of the level before it at indices near its own (a few from lower levels), cells placed on a raster that covers the die at each level, 200 input ports and 100 output ports, a clock period of 2400 ps. `synth-<n>k` makes a smaller one. The seed is 20261025.
 
 ### Method

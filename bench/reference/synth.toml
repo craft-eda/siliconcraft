@@ -835,7 +835,7 @@ clocks = ["clk"]
 # The pinned gate-level designs of the M1a gates (read by `bench sec` and `bench synth-area`,
 # listed in `bench/designs.toml`).
 # Ibex: the `ibex-small` entry of the frontend corpus, with its files, defines and parameters.
-# The abc delay target is the shortest clock period of the SDC (a test checks it).
+# The abc delay target is the shortest clock period of the SDC (`check_listed` in `xtask-stack/src/pinned.rs`, run by its test).
 [design.ibex-small]
 library = "sky130_hd"
 manifest = { file = "bench/frontend/ibex.toml", id = "ibex-small" }

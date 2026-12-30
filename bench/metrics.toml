@@ -13782,7 +13782,7 @@ better = "none"
 [[metric]]
 key = "front.hold_buffers_logged"
 stage = "placement"
-label = "front: hold buffers its log reports"
+label = "front: hold buffers its metrics report"
 unit = ""
 digits = 0
 better = "none"
@@ -13790,7 +13790,7 @@ better = "none"
 [[metric]]
 key = "front.clock_buffers_logged"
 stage = "placement"
-label = "front: clock buffers its log reports"
+label = "front: clock buffers its log reports (no metric at the pin: not recorded)"
 unit = ""
 digits = 0
 better = "none"

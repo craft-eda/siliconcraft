@@ -209,25 +209,20 @@ fn job_of(
 /// The folder of the stage cache, below the repository.
 const CACHE_DIR: &str = "out/orfs-cache";
 
-/// The netlist of the stage `1_synth` of ORFS for the corpus variant `variant` on `kit`
-/// (`1_2_yosys.v`), copied to `out/orfs-synth/<variant>/netlist.v`. The stage runs through the
-/// runner and its cache (`out/orfs-cache`), so a second call restores it. The constraint file is
-/// that of the corpus run of ORFS (`kept_sdc_text`, written next to the netlist as `flow.sdc`).
-///
-/// # Errors
-/// An unknown variant, a missing tool, or a failed stage.
-pub(crate) fn synth_netlist(root: &Path, kit: Kit, variant: &str) -> Result<PathBuf> {
-    Ok(synth_run(root, kit, variant)?.netlist)
-}
-
-/// The result of [`synth_netlist`]: the netlist, the constraint file of the run and the top.
+/// The result of [`synth_run`]: the netlist, the constraint file of the run and the top.
 pub(crate) struct SynthRun {
     pub netlist: PathBuf,
     pub sdc: PathBuf,
     pub top: String,
 }
 
-/// [`synth_netlist`] with the constraint file and the top module of the variant.
+/// The synthesis stage of ORFS for the corpus variant `variant` on `kit`: its netlist
+/// (`1_2_yosys.v`, copied to `out/orfs-synth/<variant>/netlist.v`), the constraint file and the
+/// top module of the variant. The stage runs through the runner and its cache
+/// (`out/orfs-cache`), so a second call restores it. The constraint file `flow.sdc` next to the
+/// netlist is the front-mode constraint file of the package with the overlay of
+/// `bench/corpus/sdc.toml` (generated clocks) at the period of the package
+/// (`kept_sdc_text(.., None, true)`), the one the timing correlation gate reads.
 ///
 /// # Errors
 /// An unknown variant, a missing tool, or a failed stage.
@@ -274,7 +269,7 @@ pub(crate) fn synth_run(root: &Path, kit: Kit, variant: &str) -> Result<SynthRun
     })
 }
 
-/// The threads of the synthesis stage of [`synth_netlist`].
+/// The threads of the synthesis stage of [`synth_run`].
 const SYNTH_THREADS: u32 = 8;
 
 /// The utilisation of the floorplan of `v`: the table of the corpus, as our flow reads it.
@@ -402,13 +397,15 @@ fn judge_stage(
                 // unclocked pins are the design's own and are counted, not fatal.
                 ours_tree.is_none(),
             )?;
-            // What its own logs say, beside what the judge found in the DEF.
-            // A log that cannot be read leaves the two figures out; it never counts as zero.
-            if let Ok(log) = std::fs::read_to_string(run.orfs_logs.join("4_1_cts.log")) {
-                o["hold_buffers_logged"] =
-                    serde_json::json!(runner::sum_counts(&log, "Inserted", "hold buffers"));
-                o["clock_buffers_logged"] =
-                    serde_json::json!(runner::sum_counts(&log, "Created", "clock buffers"));
+            // What its own metrics say, beside what the judge found in the DEF. A file that
+            // cannot be read, or has no such number, leaves the figure out; it never counts as
+            // zero. The pin has no metric of the clock buffers of CTS: the key stays absent.
+            if let Some(n) = std::fs::read_to_string(run.orfs_logs.join("4_1_cts.json"))
+                .ok()
+                .as_deref()
+                .and_then(runner::cts_hold_buffers)
+            {
+                o["hold_buffers_logged"] = serde_json::json!(n);
             }
             Some(o)
         }

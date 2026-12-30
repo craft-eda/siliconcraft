@@ -5,7 +5,8 @@
 # `source` pins the RTL: the repository, the commit (the same text as in the nix file), the nix
 # file that fetches it and the environment variable of the `ref` shell that points at it.
 # `sdc` is relative to the workspace root. `clocks` are the clocks the SDC creates; a test
-# reads the SDC and requires the same names, ports and periods.
+# (`pinned.rs`, `check_listed`) reads the SDC and requires the same names, ports and periods, and
+# requires the `abc` delay target of `synth.toml` to equal the shortest period.
 
 [[design]]
 name = "ibex-small"

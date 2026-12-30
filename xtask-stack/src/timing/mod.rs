@@ -88,14 +88,14 @@ use self::stats::{Matched, match_by_name, median, quantile, spearman};
 const DESIGNS: [&str; 2] = ["ibex.minimal", "serial_link.default"];
 
 /// One design of the gate: its name, top, constraint file and netlist.
-struct Pinned {
+struct GateDesign {
     name: String,
     top: String,
     sdc: PathBuf,
     netlist: PathBuf,
 }
 
-impl Pinned {
+impl GateDesign {
     /// Runs or restores the synthesis stage of ORFS for the corpus variant `name`.
     fn of(root: &Path, name: &str) -> Result<Self> {
         let r = crate::pulp::pnr::synth_run(root, crate::pulp::kit::Kit::SKY130, name)?;
@@ -151,19 +151,18 @@ const RHO_MIN: f64 = 0.9;
 const WORST_NETS: usize = 20;
 
 /// The limits of one design: the endpoints, then values that must not be exceeded. The rank
-/// correlations are not stored: they are [`RHO_MIN`].
+/// correlations are not stored: they are [`RHO_MIN`]. An entry with `to_measure = true` holds
+/// no numbers (they read as 0) and the gate refuses it; an entry without it holds them all.
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "RawLimits")]
 pub struct Limits {
     pub name: String,
     /// The numbers below are not measured for this design: the gate refuses to pass.
-    #[serde(default)]
     pub to_measure: bool,
     /// The number of correlation endpoints of `siliconcraft`.
     pub endpoints: usize,
     /// The endpoints that the references time and `siliconcraft` does not correlate, with the kind `siliconcraft`
     /// gives them.
-    #[serde(default)]
     pub reference_only: Vec<RefOnly>,
     pub pre_max_abs_ps: f64,
     pub spef_median_abs_ps: f64,
@@ -174,8 +173,77 @@ pub struct Limits {
     pub elmore_p99_rel: f64,
     /// The limits of a run with corners (`--corner`), by corner name. The corner names of a run
     /// must all be listed.
-    #[serde(default)]
     pub corners: BTreeMap<String, CornerLimits>,
+}
+
+/// The entry as written: the numbers are optional so that `to_measure` can leave them out.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLimits {
+    name: String,
+    #[serde(default)]
+    to_measure: bool,
+    endpoints: Option<usize>,
+    #[serde(default)]
+    reference_only: Vec<RefOnly>,
+    pre_max_abs_ps: Option<f64>,
+    spef_median_abs_ps: Option<f64>,
+    openroad_median_abs_ps: Option<f64>,
+    net_c_median_rel: Option<f64>,
+    net_c_p99_rel: Option<f64>,
+    elmore_median_rel: Option<f64>,
+    elmore_p99_rel: Option<f64>,
+    #[serde(default)]
+    corners: BTreeMap<String, CornerLimits>,
+}
+
+impl TryFrom<RawLimits> for Limits {
+    type Error = String;
+
+    fn try_from(r: RawLimits) -> Result<Self, String> {
+        let numbers = [
+            ("endpoints", r.endpoints.map(|_| 0.0)),
+            ("pre_max_abs_ps", r.pre_max_abs_ps),
+            ("spef_median_abs_ps", r.spef_median_abs_ps),
+            ("openroad_median_abs_ps", r.openroad_median_abs_ps),
+            ("net_c_median_rel", r.net_c_median_rel),
+            ("net_c_p99_rel", r.net_c_p99_rel),
+            ("elmore_median_rel", r.elmore_median_rel),
+            ("elmore_p99_rel", r.elmore_p99_rel),
+        ];
+        let name = &r.name;
+        if r.to_measure {
+            if let Some((key, _)) = numbers.iter().find(|(_, v)| v.is_some()) {
+                return Err(format!(
+                    "{name}: `{key}` is set with `to_measure`; a design to measure holds no numbers"
+                ));
+            }
+        } else if let Some((key, _)) = numbers.iter().find(|(_, v)| v.is_none()) {
+            return Err(format!(
+                "{name}: missing `{key}` (only `to_measure` leaves out the numbers)"
+            ));
+        }
+        Ok(Self {
+            name: r.name,
+            to_measure: r.to_measure,
+            endpoints: r.endpoints.unwrap_or(0),
+            reference_only: r.reference_only,
+            pre_max_abs_ps: r.pre_max_abs_ps.unwrap_or(0.0),
+            spef_median_abs_ps: r.spef_median_abs_ps.unwrap_or(0.0),
+            openroad_median_abs_ps: r.openroad_median_abs_ps.unwrap_or(0.0),
+            net_c_median_rel: r.net_c_median_rel.unwrap_or(0.0),
+            net_c_p99_rel: r.net_c_p99_rel.unwrap_or(0.0),
+            elmore_median_rel: r.elmore_median_rel.unwrap_or(0.0),
+            elmore_p99_rel: r.elmore_p99_rel.unwrap_or(0.0),
+            corners: r.corners,
+        })
+    }
+}
+
+/// The refusal of a design whose limits are not measured, `None` when they are.
+fn not_measured(l: &Limits) -> Option<String> {
+    l.to_measure
+        .then(|| format!("limits not measured for {}: see {LIMITS}", l.name))
 }
 
 /// The limits of one corner of a run with corners: the largest endpoint difference in ps of
@@ -782,7 +850,7 @@ fn nets(ours: &[Net], theirs: &[Net], pin_cap: &BTreeMap<String, f64>, r: &mut R
 /// Makes the folder of a design (`out/timing/<name>/`), links its inputs, runs the flow of `siliconcraft`
 /// there and returns the folder and the SDC file. A run with corners runs the flow of
 /// [`corner_flow`].
-fn prepare(t: &Tools, d: &Pinned) -> Result<(PathBuf, PathBuf)> {
+fn prepare(t: &Tools, d: &GateDesign) -> Result<(PathBuf, PathBuf)> {
     let netlist = d.netlist.clone();
     let work = t.root.join("out/timing").join(&d.name);
     if work.exists() {
@@ -843,7 +911,7 @@ fn print_beyond_1ps(m: &Matched) {
 }
 
 /// Fails when the run of `OpenSTA` printed warnings or errors.
-fn no_diagnostics(d: &Pinned, sta: &ToolOut) -> Result<()> {
+fn no_diagnostics(d: &GateDesign, sta: &ToolOut) -> Result<()> {
     if sta.diagnostics.is_empty() {
         return Ok(());
     }
@@ -878,7 +946,7 @@ fn side_of(sc: &BTreeMap<String, f64>, sta: &BTreeMap<String, f64>) -> (Side, Ma
 /// `OpenSTA` with every corner library read, setup and hold of each corner by name (the
 /// scenario of `siliconcraft` and `report_checks -corner` of `OpenSTA`). The placed flow is not run: the
 /// Steiner wire model does not work with a scenario in a corner other than the first (`TIM0805`).
-fn design_corners(t: &Tools, d: &Pinned) -> Result<Results> {
+fn design_corners(t: &Tools, d: &GateDesign) -> Result<Results> {
     let (work, _) = prepare(t, d)?;
     let out = work.join("out");
     let ours_v = out.join("netlist.v");
@@ -975,7 +1043,7 @@ fn design_corners(t: &Tools, d: &Pinned) -> Result<Results> {
     clippy::many_single_char_names,
     reason = "one block per comparison, in the order of the report; m is each match"
 )]
-fn design(t: &Tools, d: &Pinned) -> Result<Results> {
+fn design(t: &Tools, d: &GateDesign) -> Result<Results> {
     let (work, sdc) = prepare(t, d)?;
     let out = work.join("out");
     let pre = sc_endpoints(&out.join("pre/paths.json"))?;
@@ -1337,9 +1405,9 @@ pub fn run(
             })
             .collect::<Result<_>>()?
     };
-    let selected: Vec<Pinned> = wanted
+    let selected: Vec<GateDesign> = wanted
         .iter()
-        .map(|n| Pinned::of(root, n))
+        .map(|n| GateDesign::of(root, n))
         .collect::<Result<_>>()?;
     let mut failed = Vec::new();
     for d in &selected {
@@ -1353,8 +1421,8 @@ pub fn run(
             continue;
         }
         if let Some(l) = limits.design.iter().find(|l| l.name == d.name) {
-            if l.to_measure {
-                println!("  FAIL limits not measured for {}: see {LIMITS}", d.name);
+            if let Some(m) = not_measured(l) {
+                println!("  FAIL {m}");
                 failed.push(d.name.clone());
                 continue;
             }
@@ -1383,6 +1451,34 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_design_to_measure_holds_no_numbers_and_is_refused() {
+        let f: LimitsFile =
+            toml::from_str("[[design]]\nname = \"d\"\nto_measure = true\n").unwrap();
+        let l = &f.design[0];
+        assert!(l.to_measure);
+        let m = not_measured(l).unwrap();
+        assert!(
+            m.contains("limits not measured for d") && m.contains(LIMITS),
+            "{m}"
+        );
+        let e = toml::from_str::<LimitsFile>(
+            "[[design]]\nname = \"d\"\nto_measure = true\nendpoints = 3\n",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("`endpoints` is set with `to_measure`"), "{e}");
+        let e = toml::from_str::<LimitsFile>("[[design]]\nname = \"d\"\nendpoints = 3\n")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("missing `pre_max_abs_ps`"), "{e}");
+    }
+
+    #[test]
+    fn measured_limits_are_not_refused() {
+        assert_eq!(not_measured(&limits()), None);
+    }
 
     fn limits() -> Limits {
         Limits {
@@ -1466,7 +1562,7 @@ mod tests {
             assert!(names.contains(&p), "{p} has no limits");
         }
         for d in &f.design {
-            assert!(d.endpoints > 0, "{}", d.name);
+            assert!(d.to_measure || d.endpoints > 0, "{}", d.name);
         }
     }
 

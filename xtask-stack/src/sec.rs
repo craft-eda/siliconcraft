@@ -23,7 +23,7 @@
 //! The module and its submodules are the verdict modules. They never use `sc_check`, `sc_synth`
 //! or `sc_db::library`, directly or through another module of this crate (a test computes the
 //! `use` closure from the sources), so the verdict cannot share logic with our synthesis. The
-//! caller (`ref_designs`) turns the design entries into a [`Job`].
+//! caller (`sec_cmd`) turns the design entries into a [`Job`].
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

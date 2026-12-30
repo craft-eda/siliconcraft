@@ -55,7 +55,7 @@ Both cross columns agree on every row, and each timer chose the same endpoint. T
 
 ### Results
 
-The pinned netlists of Yosys 0.70, OpenSTA and OpenROAD at the commits above, `siliconcraft` at the commit that adds these numbers (the run prints it). Unit RC of all routing layers of `sky130_fd_sc_hd__nom.tlef` (`wire.signal_layer_range` unset): horizontal 0.000356 kOhm and 0.0861 fF per um, vertical 0.0254 kOhm and 0.0805 fF per um. Slacks and errors in ps. The rows `correlate` take the driver by the effective capacitance of the pi (`ceff`, the rule the waveform model falls back to); the row `lumped` is an arm that loads the driver with the total capacitance, as evidence for the rule and not a mode. The waveform model is checked against SPICE on [Delay calculation](/design/library-and-delay/delay-calculation/).
+The table was measured at commit `9c5bd9ee44` on the former pinned designs `ibex-small` and `cdc-fifo-gray` (netlists of Yosys 0.70) and stays until a run on `ibex.minimal` and `serial_link.default` replaces it; OpenSTA and OpenROAD at the commits above. Unit RC of all routing layers of `sky130_fd_sc_hd__nom.tlef` (`wire.signal_layer_range` unset): horizontal 0.000356 kOhm and 0.0861 fF per um, vertical 0.0254 kOhm and 0.0805 fF per um. Slacks and errors in ps. The rows `correlate` take the driver by the effective capacitance of the pi (`ceff`, the rule the waveform model falls back to); the row `lumped` is an arm that loads the driver with the total capacitance, as evidence for the rule and not a mode. The waveform model is checked against SPICE on [Delay calculation](/design/library-and-delay/delay-calculation/).
 
 | | `ibex-small` | `cdc-fifo-gray` |
 |---|---|---|

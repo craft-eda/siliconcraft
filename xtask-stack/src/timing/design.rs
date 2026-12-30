@@ -297,15 +297,14 @@ pub fn read_sdc(text: &str, name: &str) -> Result<Vec<sc_db::constraints::Constr
 pub const IBEX_VARIANT: &str = "ibex.minimal";
 
 /// The corpus variant `ibex.minimal` on sky130, read from the netlist of the synthesis stage of
-/// ORFS (`pnr::synth_netlist`) with the constraint file of that run, then floorplanned, placed and
+/// ORFS (`pnr::synth_run`) with the constraint file of that run, then floorplanned, placed and
 /// legalised in process by the commands of the flow `bench/flows/timing-correlate.toml`.
 ///
 /// # Errors
 /// A failed synthesis stage, or a command that fails.
 pub fn ibex(root: &Path, libs: &LibSet) -> Result<Db> {
-    let netlist =
-        crate::pulp::pnr::synth_netlist(root, crate::pulp::kit::Kit::SKY130, IBEX_VARIANT)?;
-    let sdc = netlist.with_file_name("flow.sdc");
+    let run = crate::pulp::pnr::synth_run(root, crate::pulp::kit::Kit::SKY130, IBEX_VARIANT)?;
+    let (netlist, sdc) = (run.netlist, run.sdc);
     let reg = sc_app::Registry::standard(&sc_cmd_base::BuildId::from_parts("0.0.0", None, false))
         .map_err(|d| anyhow::anyhow!("registry: {}", d.message))?;
     let mut db = Db::new();

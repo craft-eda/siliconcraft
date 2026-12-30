@@ -1,6 +1,7 @@
 //! Tests of the netlist mapping: hand-written netlists of sky130 cells, the bit rules checked
 //! by evaluating the combinational nodes of the mapped model, every refusal, and (when the
-//! file exists) the ibex netlist of `SC_IBEX_NETLIST` (needs `SC_SKY130_HD`, set by `nix develop`).
+//! file exists) the ibex netlist of `SC_IBEX_NETLIST`, with its top `SC_IBEX_TOP` and clock port
+//! `SC_IBEX_CLOCK` (needs `SC_SKY130_HD`, set by `nix develop`).
 
 #![allow(
     clippy::unwrap_used,
@@ -762,6 +763,18 @@ fn ibex_netlist() -> Option<String> {
         .map(|p| p.display().to_string())
 }
 
+/// The top module and the clock port of the netlist of `SC_IBEX_NETLIST`, from `SC_IBEX_TOP`
+/// and `SC_IBEX_CLOCK` (`ibex_minimal_synth` and `clk_i` for `ibex.minimal`). No default: a
+/// netlist without them fails, so a netlist of another design is never read as ibex.
+fn ibex_top_and_clock() -> (String, String) {
+    let get = |name: &str| {
+        std::env::var(name).unwrap_or_else(|_| {
+            panic!("SC_IBEX_NETLIST is set, so {name} must name the top module or the clock port")
+        })
+    };
+    (get("SC_IBEX_TOP"), get("SC_IBEX_CLOCK"))
+}
+
 // Check each source clock gate against the model, including any retained extra-pin instance.
 // Return the numbers represented solely by gate nodes and by gate nodes plus instances.
 fn gate_instances(
@@ -932,7 +945,8 @@ fn ibex_reads_to_a_verified_model_with_the_counts_of_the_netlist() {
     let bytes = std::fs::read(&path).unwrap();
     let (nl, _) = sc_verilog::read(&bytes, &path).unwrap();
     let l = lib();
-    let top = "ibex_top";
+    let (top, clock) = ibex_top_and_clock();
+    let top = top.as_str();
     assert!(
         nl.modules.iter().any(|m| m.text(m.name) == top),
         "no {top} in {path}"
@@ -1121,10 +1135,10 @@ fn ibex_reads_to_a_verified_model_with_the_counts_of_the_netlist() {
         model.modules.len()
     );
     assert!(cells > 1000 && ff > 100);
-    // The one-clock encoding accepts the model: every flop is one register on `clk_i`.
+    // The one-clock encoding accepts the model: every flop is one register on the clock of `SC_IBEX_CLOCK`.
     let rules = Rules::exact();
     let spec = sc_equiv_model::seq::ClockSpec::One {
-        port: "clk_i".into(),
+        port: clock,
         edge: sc_equiv_model::ir::Edge::Pos,
     };
     let nets = sc_equiv_model::seq::clock_nets_with(&model, &spec, &rules).unwrap();
@@ -1228,9 +1242,10 @@ fn ibex_flops_are_named_after_their_nets() {
     let (nl, _) = sc_verilog::read(&bytes, &path).unwrap();
     let l = lib();
     let rules = Rules::exact();
-    let m = map_netlist_with(&nl, "ibex_top", &l.cells, &l.deps).unwrap();
+    let (top, clock) = ibex_top_and_clock();
+    let m = map_netlist_with(&nl, &top, &l.cells, &l.deps).unwrap();
     let spec = ClockSpec::One {
-        port: "clk_i".to_owned(),
+        port: clock,
         edge: Edge::Pos,
     };
     let nets = clock_nets_with(&m, &spec, &rules).unwrap();

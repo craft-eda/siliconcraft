@@ -1259,18 +1259,12 @@ fn sec(root: &Path, suite: &Suite) -> Result<()> {
         } => crate::sec_cmd::model_check(root),
         Suite::Sec {
             design: Some(design),
-            netlist,
+            netlist: Some(netlist),
             timeout,
             negative_control,
             ..
-        } => crate::sec_cmd::sec_command(
-            root,
-            design,
-            netlist.as_deref().context("`bench sec` needs --netlist")?,
-            *timeout,
-            *negative_control,
-        ),
-        _ => bail!("`bench sec` needs --design or --model-check"),
+        } => crate::sec_cmd::sec_command(root, design, netlist, *timeout, *negative_control),
+        _ => bail!("`bench sec` needs --design with --netlist, or --model-check"),
     }
 }
 

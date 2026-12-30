@@ -15,16 +15,8 @@
 
 [[design]]
 name = "ibex.minimal"
-# The numbers of this entry are those of the former pinned netlist; `to_measure` makes the gate fail until a run replaces them.
+# No numbers: they are measured on the netlist of the synthesis stage of ORFS by a run, and `to_measure` makes the gate fail until then.
 to_measure = true
-endpoints = 2481
-pre_max_abs_ps = 1.0            # proposed; measured 0.0042
-spef_median_abs_ps = 161.08     # proposed; measured 146.44
-openroad_median_abs_ps = 269.60 # proposed; measured 245.09
-net_c_median_rel = 0.0063       # proposed; measured 0.0057
-net_c_p99_rel = 0.1418          # proposed; measured 0.1289
-elmore_median_rel = 0.0205      # proposed; measured 0.0186
-elmore_p99_rel = 2.2783         # proposed; measured 2.0712
 
 [[design.reference_only]]
 endpoint = "core_clock_gate_i.u_clock_gate/GATE"
@@ -40,16 +32,8 @@ hold_max_abs_ps = 1.0
 
 [[design]]
 name = "serial_link.default"
-# The numbers of this entry are those of the former pinned netlist; `to_measure` makes the gate fail until a run replaces them.
+# No numbers: they are measured on the netlist of the synthesis stage of ORFS by a run, and `to_measure` makes the gate fail until then.
 to_measure = true
-endpoints = 108
-pre_max_abs_ps = 1.0          # proposed; measured 0.0008
-spef_median_abs_ps = 1.02     # proposed; measured 0.93
-openroad_median_abs_ps = 5.59 # proposed; measured 5.08
-net_c_median_rel = 0.0120     # proposed; measured 0.0109
-net_c_p99_rel = 0.1220        # proposed; measured 0.1109
-elmore_median_rel = 0.0321    # proposed; measured 0.0292
-elmore_p99_rel = 0.7477       # proposed; measured 0.6797
 
 [design.corners.ss]
 setup_max_abs_ps = 1.0

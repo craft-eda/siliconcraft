@@ -1736,19 +1736,15 @@ impl FullJob {
     }
 }
 
-/// The sum of the numbers before `tail` on the lines of `log` that hold `tail` (`Inserted 5 hold
-/// buffers`: `before` is `Inserted`, `tail` is `hold buffers`).
-pub(crate) fn sum_counts(log: &str, before: &str, tail: &str) -> f64 {
-    log.lines()
-        .filter_map(|l| {
-            let at = l.find(tail)?;
-            let w: Vec<&str> = l[..at].split_whitespace().collect();
-            match w.as_slice() {
-                [.., b, n] if *b == before => n.parse::<f64>().ok(),
-                _ => None,
-            }
-        })
-        .sum()
+/// The number of hold buffers that the timing repair of the CTS stage inserted: the metric
+/// `cts__design__instance__count__hold_buffer` of the stage's `4_1_cts.json`. `None` when the
+/// file is no JSON object or has no such number; it never reads as zero. The pinned ORFS has no
+/// metric of the clock buffers that CTS creates, so there is none to read.
+pub(crate) fn cts_hold_buffers(metrics_json: &str) -> Option<f64> {
+    serde_json::from_str::<serde_json::Value>(metrics_json)
+        .ok()?
+        .get("cts__design__instance__count__hold_buffer")?
+        .as_f64()
 }
 
 /// The key of a run of ORFS: the pinned flow scripts (`SC_ORFS`, whose path holds their hash),
@@ -1771,6 +1767,23 @@ pub(crate) fn orfs_key(orfs: &Path, config_text: &str, sdc_text: &str) -> String
 mod tests {
     use super::*;
     use crate::pulp::kit::ORFS_KEYS;
+
+    #[test]
+    fn the_hold_buffers_come_from_the_metrics_of_the_stage() {
+        let json = r#"{"cts__design__instance__count__setup_buffer": 32,
+            "cts__design__instance__count__hold_buffer": 140, "cts__design__instance__area": 163587}"#;
+        assert_eq!(cts_hold_buffers(json), Some(140.0));
+        // A missing key, a text that is no JSON and a number of another kind are no zero.
+        assert_eq!(
+            cts_hold_buffers(r#"{"cts__design__instance__count": 5}"#),
+            None
+        );
+        assert_eq!(cts_hold_buffers("Inserted 5 hold buffers"), None);
+        assert_eq!(
+            cts_hold_buffers(r#"{"cts__design__instance__count__hold_buffer": "x"}"#),
+            None
+        );
+    }
 
     fn files() -> KitFiles {
         KitFiles {

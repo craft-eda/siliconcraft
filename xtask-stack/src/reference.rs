@@ -16,3 +16,16 @@ pub(crate) fn binary(name: &str, var: &str, rel: &str) -> Result<PathBuf> {
     }
     Ok(bin)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_variable_is_named() {
+        let e = binary("OpenSTA", "SC_NO_SUCH_TOOL_VARIABLE", "bin/sta")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("SC_NO_SUCH_TOOL_VARIABLE is not set"), "{e}");
+    }
+}
