@@ -199,6 +199,21 @@ fn flat_rows(ir: &WordIr, r: OpId) -> Option<(Vec<String>, u32)> {
     let name = ir.str(StrId::new(ir.op_attr(r)[1])).to_owned();
     let w = GRIDS.with(|g| g.borrow().get(&name).copied())?;
     let total = ir.value_width(value(ir, r));
+    if let sc_word::Ty::Array { elem, .. } = ir.value_ty(value(ir, r)) {
+        // An array register that a pass regrouped (`flatten_array_reg`): modelled by the
+        // elements of the grid, named as the array register of that grid names them.
+        if elem == w || !total.is_multiple_of(w) {
+            return None;
+        }
+        let names = (0..total / w)
+            .map(|k| {
+                sc_word::array_element_name(&name, total / w, w, k)
+                    .map(|n| sanitise(&n))
+                    .unwrap_or_default()
+            })
+            .collect();
+        return Some((names, w));
+    }
     let names = (0..total / w)
         .map(|k| {
             sc_word::element_name(&name, k * w, w)
@@ -253,8 +268,14 @@ fn reg_inputs(
         );
         match ir.value_ty(value(ir, *r)) {
             sc_word::Ty::Array { len, elem } => {
-                for (k, n) in row_names(ir, *r, len, elem).into_iter().enumerate() {
-                    inputs.push((format!("reg_{n}"), elem, i, k as u32));
+                if let Some((names, w)) = flat_rows(ir, *r) {
+                    for (k, n) in names.into_iter().enumerate() {
+                        inputs.push((format!("reg_{n}"), w, i, k as u32));
+                    }
+                } else {
+                    for (k, n) in row_names(ir, *r, len, elem).into_iter().enumerate() {
+                        inputs.push((format!("reg_{n}"), elem, i, k as u32));
+                    }
                 }
             }
             sc_word::Ty::Int(w) => {
@@ -280,7 +301,13 @@ fn reg_inputs(
         if ir.value_ty(value(ir, *r)).is_array() {
             v.sort_by_key(|(k, _)| *k);
             let elems: Vec<ValueId> = v.into_iter().map(|(_, q)| q).collect();
-            let arr = b.op(OpSpec::ArrayCreate { args: &elems });
+            let mut arr = b.op(OpSpec::ArrayCreate { args: &elems });
+            if flat_rows(ir, *r).is_some() {
+                arr = b.op(OpSpec::Bitcast {
+                    a: arr,
+                    to: ir.value_ty(value(ir, *r)),
+                });
+            }
             map.insert(value(ir, *r).raw(), arr);
         } else if flat_rows(ir, *r).is_some() {
             v.sort_by_key(|(k, _)| *k);
@@ -353,7 +380,9 @@ fn reg_outputs(
             }
         };
         let rows: Vec<String> = match ir.value_ty(value(ir, *r)) {
-            sc_word::Ty::Array { len, elem } => row_names(ir, *r, len, elem),
+            sc_word::Ty::Array { len, elem } => {
+                flat_rows(ir, *r).map_or_else(|| row_names(ir, *r, len, elem), |(n, _)| n)
+            }
             sc_word::Ty::Int(_) => flat_rows(ir, *r).map(|(n, _)| n).unwrap_or_default(),
         };
         let flat_elem = flat_rows(ir, *r).map(|(_, w)| w);
@@ -362,6 +391,14 @@ fn reg_outputs(
             let n = rows.len() as u32;
             let iw = (32 - n.saturating_sub(1).leading_zeros()).max(1);
             if let Some(w) = flat_elem {
+                let v = if ir.value_ty(value(ir, *r)).is_array() {
+                    b.op(OpSpec::Bitcast {
+                        a: v,
+                        to: sc_word::Ty::Int(ir.value_width(value(ir, *r))),
+                    })
+                } else {
+                    v
+                };
                 return b.op(OpSpec::Extract {
                     a: v,
                     low: k as u32 * w,

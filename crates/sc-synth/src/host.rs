@@ -94,10 +94,11 @@ use crate::uniquify::UniquifyFault;
 use crate::word::{WordRefinement, WordSubject};
 use crate::{
     Canonicalize, CsaFault, CsaMerge, CsaRefinement, ExpandArrayGet, ExpandFault, ExpandMul,
-    ExpandRefinement, ExpandShiftx, Gvn, MarkArrayReads, MarkFault, MemoryMap, MemoryMapFault,
-    MemoryMapRefinement, MemoryShare, MemoryShareFault, MulFault, Predecode, PredecodeFault,
-    RefineFault, RefineUndef, ResourceShare, RetypeArrayReg, RetypeFault, RetypeRefinement,
-    ShareFault, ShiftxFault, Sroa, SroaFault, SroaRefinement, WidthReduce,
+    ExpandRefinement, ExpandShiftx, FlattenArrayReg, FlattenFault, Gvn, MarkArrayReads, MarkFault,
+    MemoryMap, MemoryMapFault, MemoryMapRefinement, MemoryShare, MemoryShareFault, MulFault,
+    Predecode, PredecodeFault, RefineFault, RefineUndef, ResourceShare, RetypeArrayReg,
+    RetypeFault, RetypeRefinement, ShareFault, ShiftxFault, Sroa, SroaFault, SroaRefinement,
+    WidthReduce,
 };
 use sc_db::constraints::Constraints;
 
@@ -151,6 +152,8 @@ pub enum Mutation {
     Sroa(SroaFault),
     /// A fault of `retype_array_reg`.
     RetypeArrayReg(RetypeFault),
+    /// A fault of `flatten_array_reg`.
+    FlattenArrayReg(FlattenFault),
     /// A fault of `memory_share`.
     MemoryShare(MemoryShareFault),
     /// A fault of `memory_map`.
@@ -280,6 +283,7 @@ impl Mutation {
             "csa_merge" => CsaFault::parse(rest).map(Mutation::CsaMerge),
             "sroa" => SroaFault::parse(rest).map(Mutation::Sroa),
             "retype_array_reg" => RetypeFault::parse(rest).map(Mutation::RetypeArrayReg),
+            "flatten_array_reg" => FlattenFault::parse(rest).map(Mutation::FlattenArrayReg),
             "memory_share" => MemoryShareFault::parse(rest).map(Mutation::MemoryShare),
             "memory_map" => MemoryMapFault::parse(rest).map(Mutation::MemoryMap),
             "legalize_dff" => DffFault::parse(rest).map(Mutation::LegalizeDff),
@@ -361,6 +365,7 @@ impl Mutation {
             Mutation::CsaMerge(f) => format!("csa_merge.{}", f.name()),
             Mutation::Sroa(f) => format!("sroa.{}", f.name()),
             Mutation::RetypeArrayReg(f) => format!("retype_array_reg.{}", f.name()),
+            Mutation::FlattenArrayReg(f) => format!("flatten_array_reg.{}", f.name()),
             Mutation::MemoryShare(f) => format!("memory_share.{}", f.name()),
             Mutation::MemoryMap(f) => format!("memory_map.{}", f.name()),
             Mutation::LegalizeDff(f) => format!("legalize_dff.{}", f.name()),
@@ -407,6 +412,11 @@ impl Mutation {
             RetypeFault::ALL
                 .iter()
                 .map(|f| Mutation::RetypeArrayReg(*f)),
+        );
+        v.extend(
+            FlattenFault::ALL
+                .iter()
+                .map(|f| Mutation::FlattenArrayReg(*f)),
         );
         v.extend(
             MemoryShareFault::ALL
@@ -710,6 +720,7 @@ enum WordPass {
     MemoryMap(MemoryMap),
     Sroa(Sroa),
     RetypeArrayReg(RetypeArrayReg),
+    FlattenArrayReg(FlattenArrayReg),
     ExpandArrayGet(ExpandArrayGet),
     ExpandShiftx(ExpandShiftx),
     Predecode(Predecode),
@@ -731,6 +742,7 @@ pub const WORD_PASSES: &[PassMeta] = &[
     MemoryShare::META,
     MemoryMap::META,
     RetypeArrayReg::META,
+    FlattenArrayReg::META,
     Sroa::META,
     ExpandArrayGet::META,
     ExpandShiftx::META,
@@ -876,6 +888,16 @@ fn retype_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, 
     Ok(WordPass::RetypeArrayReg(p))
 }
 
+/// The pass `flatten_array_reg` of a pipeline text.
+fn flatten_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Diagnostic> {
+    let mut p = FlattenArrayReg::default();
+    no_options(spec)?;
+    if let Some(Mutation::FlattenArrayReg(f)) = mutation {
+        p.fault = Some(f);
+    }
+    Ok(WordPass::FlattenArrayReg(p))
+}
+
 /// The pass `sroa` of a pipeline text.
 fn sroa_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Diagnostic> {
     let mut p = Sroa::from_knobs(&host_env("sroa").knobs)?;
@@ -970,6 +992,7 @@ fn word_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Di
         n if n == MemoryMap::META.name => memory_map_pass(spec, mutation),
         n if n == Sroa::META.name => sroa_pass(spec, mutation),
         n if n == RetypeArrayReg::META.name => retype_pass(spec, mutation),
+        n if n == FlattenArrayReg::META.name => flatten_pass(spec, mutation),
         n if n == ExpandArrayGet::META.name => expand_pass(spec, mutation),
         n if n == ExpandShiftx::META.name => extract_pass(spec, mutation),
         n if n == Predecode::META.name => predecode_pass(spec, mutation),
@@ -1114,6 +1137,7 @@ fn word_segment(
                 ran?
             }
             WordPass::RetypeArrayReg(p) => run_pass(env, p, subject, &RetypeRefinement)?,
+            WordPass::FlattenArrayReg(p) => run_pass(env, p, subject, &WordRefinement)?,
             WordPass::Sroa(p) => {
                 p.cfg.evidence = true;
                 let check = SroaRefinement::default();

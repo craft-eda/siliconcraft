@@ -71,6 +71,7 @@ pub mod dce;
 pub mod dissolve_adders;
 pub mod expand_xor;
 pub mod flatten;
+pub mod flatten_array_reg;
 pub mod gvn;
 pub mod legalize_dff;
 pub mod pins;
@@ -129,6 +130,7 @@ pub use ff_extract::{
     take_controls_among, take_controls_faulted, take_controls_with, verify_controls,
 };
 pub use flatten::flatten_design;
+pub use flatten_array_reg::{FlattenArrayReg, FlattenCounts, FlattenFault};
 pub use gvn::{Gvn, NumberingCounts, gvn};
 pub use inline::PinFault;
 pub use inline_check::InlineRefinement;

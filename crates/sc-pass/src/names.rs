@@ -21,6 +21,7 @@ pub const PASS_NAMES: &[&str] = &[
     "memory_share",
     "memory_map",
     "retype_array_reg",
+    "flatten_array_reg",
     "sroa",
     "expand_array_get",
     "expand_shiftx",

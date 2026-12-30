@@ -16,11 +16,11 @@ use sc_synth::codes::{SYN0001, SYN0109, SYN0110};
 use sc_synth::pins::{meet_notes, port_meet_bits};
 use sc_synth::{
     BoundaryPins, CsaMerge, CsaRecord, CsaRefinement, DatapathKnobs, DontUse, ExpandArrayGet,
-    ExpandMul, ExpandRefinement, ExpandShiftx, FfExtract, Inline, InlineRefinement, Lower,
-    LowerOpts, LowerRefinement, MatchLib, MemoryMap, MemoryMapRefinement, MemoryShare,
-    PortConstants, Predecode, PropagationRefinement, RefineUndef, RetypeArrayReg, RetypeRefinement,
-    Sroa, SroaRefinement, TOPS, Tops, WordPassKnobs, WordRefinement, WordSubject, applied_in,
-    blocks_in, has_unknown, pin_rows, registers_of, tops_in, word_ids_of,
+    ExpandMul, ExpandRefinement, ExpandShiftx, FfExtract, FlattenArrayReg, Inline,
+    InlineRefinement, Lower, LowerOpts, LowerRefinement, MatchLib, MemoryMap, MemoryMapRefinement,
+    MemoryShare, PortConstants, Predecode, PropagationRefinement, RefineUndef, RetypeArrayReg,
+    RetypeRefinement, Sroa, SroaRefinement, TOPS, Tops, WordPassKnobs, WordRefinement, WordSubject,
+    applied_in, blocks_in, has_unknown, pin_rows, registers_of, tops_in, word_ids_of,
 };
 use sc_word::{UNDEF_RECORDS, UndefRecord, UndefRecords, WORD, WordIr};
 use schemars::JsonSchema;
@@ -324,7 +324,7 @@ impl Command<Ctx> for LowerCmd {
         .with_undoable(true)
         .with_cancellable(true)
         .with_phases(&["lower", "commit"])
-        .with_optional_phases(&["memory_share", "memory_map", "retype_array_reg", "sroa", "ff_extract", "expand_array_get", "r4", "expand_shiftx", "predecode", "refine_undef", "csa_merge", "expand_mul", "verify_input", "verify_result", "self_check", "merge", "propagation_check", "pins", "inline_plan", "inline_build", "inline_check_sides", "inline_check_hash", "inline_check_cones", "scans", "scan", "plan", "apply", "structure", "specs", "pieces"])
+        .with_optional_phases(&["memory_share", "memory_map", "retype_array_reg", "flatten_array_reg", "sroa", "ff_extract", "expand_array_get", "r4", "expand_shiftx", "predecode", "refine_undef", "csa_merge", "expand_mul", "verify_input", "verify_result", "self_check", "merge", "propagation_check", "pins", "inline_plan", "inline_build", "inline_check_sides", "inline_check_hash", "inline_check_cones", "scans", "scan", "plan", "apply", "structure", "specs", "pieces"])
         .with_progress(&[("lower", "modules"), ("self_check", "modules")])
         .with_summary(&["synth.lower.flops", "synth.lower.and_nodes"])
         .with_facts(
@@ -426,6 +426,18 @@ impl Command<Ctx> for LowerCmd {
                 onehot_conflicts: 0,
             };
             let ran = run_pass(&mut ctx.env, &mut retype, &mut subject, &RetypeRefinement)?;
+            if !ran.skipped {
+                expanded = Some(subject.ir);
+            }
+        }
+        if plan.has(FlattenArrayReg::META.name) {
+            let mut flatten = FlattenArrayReg::default();
+            let mut subject = WordSubject {
+                ir: expanded.as_ref().unwrap_or(word).clone(),
+                regions: design.dp_regions.clone(),
+                onehot_conflicts: 0,
+            };
+            let ran = run_pass(&mut ctx.env, &mut flatten, &mut subject, &WordRefinement)?;
             if !ran.skipped {
                 expanded = Some(subject.ir);
             }

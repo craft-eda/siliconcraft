@@ -504,7 +504,7 @@ fn cone_size(ir: &WordIr, root: ValueId) -> u64 {
 }
 
 /// A new op like `like`: its region tag and source place.
-fn add_like(
+pub(crate) fn add_like(
     ir: &mut WordIr,
     m: WModuleId,
     like: OpId,
@@ -523,7 +523,7 @@ fn add_like(
 }
 
 /// The value of the first result of `op`.
-fn result(ir: &WordIr, op: OpId) -> ValueId {
+pub(crate) fn result(ir: &WordIr, op: OpId) -> ValueId {
     ValueId::new(ir.op_results(op).start)
 }
 

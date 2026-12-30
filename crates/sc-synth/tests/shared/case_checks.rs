@@ -119,6 +119,28 @@ fn retyped_grids(before: &WordIr, after: &WordIr) -> std::collections::BTreeMap<
     let after_regs = regs(after);
     let mut out = std::collections::BTreeMap::new();
     for (name, ty) in regs(before) {
+        // An array register that keeps its name with another element width (`flatten_array_reg`).
+        if let sc_word::Ty::Array { elem, .. } = ty {
+            let total = ir_width(&ty);
+            for (n, t) in &after_regs {
+                let w = match t {
+                    sc_word::Ty::Array { elem: e2, .. } => *e2,
+                    sc_word::Ty::Int(w) => *w,
+                };
+                if w == elem || w == 0 || !total.is_multiple_of(w) {
+                    continue;
+                }
+                // The same name with another grid, or the name of an element of the grid
+                // (`flatten_array_reg` and `sroa` after it).
+                let first = sc_word::array_element_name(&name, total / w, w, 0);
+                if (*n == name && matches!(t, sc_word::Ty::Array { .. }))
+                    || first.as_deref() == Some(n.as_str())
+                {
+                    out.insert(name.clone(), w);
+                }
+            }
+            continue;
+        }
         if !matches!(ty, sc_word::Ty::Int(_)) || after_regs.iter().any(|(n, _)| *n == name) {
             continue;
         }
@@ -131,6 +153,13 @@ fn retyped_grids(before: &WordIr, after: &WordIr) -> std::collections::BTreeMap<
         }
     }
     out
+}
+
+fn ir_width(t: &sc_word::Ty) -> u32 {
+    match t {
+        sc_word::Ty::Array { len, elem } => len * elem,
+        sc_word::Ty::Int(w) => *w,
+    }
 }
 
 fn word_same_function_paired(before: &WordIr, after: &WordIr) -> Res<()> {

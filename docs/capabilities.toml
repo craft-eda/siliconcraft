@@ -605,6 +605,15 @@ note = "The pass `retype_array_reg` (stage `lower`, before `sroa`) makes a flat 
 
 [[capability]]
 guide = "synthesis/elaboration#decoders-and-array-reads"
+name = "Table of rows of slots as one array register"
+need = "Give each slot of a table written as mem[row][slot] its own register, so a write of a slot reads no row and each slot gets its own enable"
+reference = "LLVM SROA"
+status = "done"
+issues = [1527]
+note = "The pass `flatten_array_reg` (stage `lower`, before `sroa`, and on the golden side of the check) makes the register of rows of slots one array register of slots, exact and only where every index is proved in range by its width and has no `undef` bit; any other table stays as it is."
+
+[[capability]]
+guide = "synthesis/elaboration#decoders-and-array-reads"
 name = "Shift with free fill at a computed start"
 need = "Read a range of bits of a value at a start that is a signal (a part select), as a tree of selects over the bits below an affine start or as a shift, by the smaller one, with the free bits of a start past the value named by records"
 reference = "none"

@@ -54,9 +54,11 @@ use sc_word::{
 use crate::codes::{SYN1715, SYN1716, SYN1717, SYN1720};
 use crate::expand_array_get::{ExpandArrayGet, ExpandCfg, ExpandFault};
 use crate::expand_shiftx::{ExpandShiftx, ShiftxCfg};
+use crate::flatten_array_reg::FlattenArrayReg;
 use crate::golden_check::GoldenExpandRefinement;
 use crate::host::host_env;
 use crate::memory_map::{MemoryMap, MemoryMapCfg, MemoryMapFault};
+use crate::retype_array_reg::{RetypeArrayReg, RetypeRefinement};
 use crate::row_check::{MemoryMapRefinement, SroaRefinement};
 use crate::sroa::{Sroa, SroaCfg};
 use crate::word::WordSubject;
@@ -281,6 +283,19 @@ fn expand(
     *open += u64::from(check.take_undecided());
     notes.extend(row_open(check.take_rest()));
     ran.map_err(one)?;
+    // The array registers that the stage `lower` makes of flat registers and of tables of rows
+    // (`retype_array_reg`, `flatten_array_reg`): their reads that the netlist side no longer has
+    // are gone on this side too, so no free value of such a read is left without a record.
+    let mut pass = RetypeArrayReg::default();
+    run_pass(&mut env, &mut pass, &mut subject, &RetypeRefinement).map_err(one)?;
+    let mut pass = FlattenArrayReg::default();
+    run_pass(
+        &mut env,
+        &mut pass,
+        &mut subject,
+        &crate::word::WordRefinement,
+    )
+    .map_err(one)?;
     let check = SroaRefinement::default();
     let mut pass = Sroa::with(SroaCfg {
         fault: None,
