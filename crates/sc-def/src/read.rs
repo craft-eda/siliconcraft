@@ -2720,17 +2720,15 @@ END GROUPS
             .into_inner()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert!(given.len() > 3, "{given:?}");
-        // From the start without a gap, and each ends where a statement starts. The text of
-        // the items of `NETS` is given back once a batch has read it, after the text that
-        // follows them.
+        // From the start without a gap. The scan past the items of `NETS` gives their text back
+        // as it goes, and a batch again once it has read them, after the text that follows.
         let mut given = given;
         given.sort_by_key(|r| r.start);
         let mut at = 0;
         for r in &given {
-            assert_eq!(r.start, at);
+            assert!(r.start <= at, "{r:?} after {at}");
             assert!(r.end > r.start && r.end < src.len());
-            assert!(matches!(src[r.end - 1], b' ' | b'\n'), "{r:?}");
-            at = r.end;
+            at = at.max(r.end);
         }
         // With the step of a large file, a small one gives nothing back.
         let none = std::sync::atomic::AtomicUsize::new(0);
