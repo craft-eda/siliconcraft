@@ -370,9 +370,9 @@ pub enum Action {
         /// Check the post-synthesis netlist (`out/netlist.v` of the step `verilog`, before any
         /// placement) against its RTL with `equiv.netlist`, as the steps `equiv_record` and
         /// `equiv` after `verilog`, with the clock and resets of `bench/corpus/equiv.toml`
-        /// (a variant without an entry fails at `setup`). The verdict, statistics and report of
-        /// each check stay in `equiv/` of its log folder, also when the check fails. The flow
-        /// of ours only; not with the front modes.
+        /// (a variant without an entry fails at `setup`). The files `verdict.json`,
+        /// `stats.json`, `report.txt` and `points.tsv` of each check stay in `equiv/` of its log
+        /// folder, also when the check fails. The flow of ours only; not with the front modes.
         #[arg(long, conflicts_with_all = ["front", "front_at", "min_search", "front_summary"])]
         equiv: bool,
         #[command(flatten)]
