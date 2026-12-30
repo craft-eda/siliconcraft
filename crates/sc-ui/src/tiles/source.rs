@@ -263,17 +263,13 @@ impl DiskCache {
         if make_private_dirs(folder).is_err() {
             return;
         }
-        // A reader never sees half a tile: write beside it and rename.
-        let temp = folder.join(format!(
-            ".{}.tmp",
-            path.file_name()
-                .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
-        ));
-        let ok = fs::File::create(&temp)
-            .and_then(|mut f| f.write_all(tile.unwrap_or(&[])))
-            .is_ok();
-        if !ok || fs::rename(&temp, &path).is_err() {
-            let _ = fs::remove_file(&temp);
+        // A reader never sees half a tile: write beside it and rename. The name of the temporary
+        // file is unique, so two writers of one tile never share it; it is removed on a failure.
+        let Ok(mut temp) = tempfile::NamedTempFile::new_in(folder) else {
+            return;
+        };
+        if temp.write_all(tile.unwrap_or(&[])).is_ok() {
+            let _ = temp.persist(&path);
         }
     }
 

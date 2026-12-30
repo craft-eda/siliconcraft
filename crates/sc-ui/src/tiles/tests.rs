@@ -784,6 +784,32 @@ fn the_disk_cache_never_leaves_its_folder() {
 }
 
 #[test]
+fn a_write_to_the_disk_cache_leaves_the_file_of_another_writer_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let disk = DiskCache::new(dir.path().to_owned());
+    let (cid, t) = (hex(9), id(2, 1, 1));
+    disk.write(&cid, P, t, Some(b"first"));
+    let folder = dir.path().join(&cid);
+    let names = || -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        v.sort();
+        v
+    };
+    let stored = names();
+    assert_eq!(stored.len(), 1, "no temporary file is left: {stored:?}");
+    // Another process is in the middle of a write of the same tile.
+    let other = format!(".{}.tmp", stored[0]);
+    std::fs::write(folder.join(&other), b"half").unwrap();
+    disk.write(&cid, P, t, Some(b"second"));
+    assert_eq!(disk.read(&cid, P, t).unwrap().unwrap(), b"second");
+    assert_eq!(std::fs::read(folder.join(&other)).unwrap(), b"half");
+    assert_eq!(names(), [other, stored[0].clone()]);
+}
+
+#[test]
 fn a_cached_tile_that_does_not_decode_is_deleted_and_fetched_again() {
     let dir = tempfile::tempdir().unwrap();
     let cid = hex(7);
