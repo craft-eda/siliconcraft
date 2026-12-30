@@ -510,7 +510,7 @@ On `cva6.default` the check takes more than half of the CPU time of the run. Nea
   | `cvfpu.full` | netlist | 59,510 | 9,740 | 2,609,948 | 1.5 % | 29,601,585 | 31,366,513 |
   | `cvfpu.full` | frontend | 66,946 | 7,540 | 3,131,516 | 1.0 % | 12,560,038 | open |
 
-  Only `cvfpu.full` has claims on chosen values. The others have none, and the search for values does not run. The CPU time of the whole frontend check of `cva6.default` is 10 % to 11 % more in two pairs of runs, one after the other (1,411 s against 1,558 s, and 1,969 s against 2,193 s). All of it is time of CaDiCaL in the checker, for 0.3 % fewer calls. That time moves both ways: it is 9 % less for `ibex.full` and 28 % less for `cvfpu.full` against the netlist (runs at different loads).
+  `cvfpu.full` has claims on chosen values, and so has `ibex.full` against the Word IR, for claims that the [first question](#the-effort) leaves open. For the others the search for values does not run. The CPU time of the whole frontend check of `cva6.default` is 10 % to 11 % more in two pairs of runs, one after the other (1,411 s against 1,558 s, and 1,969 s against 2,193 s). All of it is time of CaDiCaL in the checker, for 0.3 % fewer calls. That time moves both ways: it is 9 % less for `ibex.full` and 28 % less for `cvfpu.full` against the netlist (runs at different loads).
 - **Without the record** the first three designs are proved too, with entries from the samples (44, 284 and 5,600 bits), and `cvfpu.full` too: 73 of 73 outputs in 1,255 s and 5,720 s of CPU. It has 1,890 open bits, and in the samples 1,777 agree with the flop that the record names and 113 need no entry. When gold runs on its own registers in the samples, some 700 of them find no flop.
 - **Seeded errors.** Netlists with one error each. None is `equivalent`, and every `different` has a replayed trace from reset (12 threads). The steps are those of the shortest trace:
 
@@ -583,22 +583,33 @@ On `cva6.default` the check takes more than half of the CPU time of the run. Nea
 
   | Design | Claims | Outputs proved | Work of the proof engine | Steps of the certificate | CPU | Peak memory |
   |---|---|---|---|---|---|---|
-  | `ibex.minimal` | 2,401 | 394 of 394 | 104,548 | 98,771 | 19 s | 407 MiB |
-  | `cv32e40p.default` | 2,648 | 232 of 232 | 157,487 | 113,911 | 29 s | 440 MiB |
-  | `cva6.default` | 39,440 | 10,499 of 10,499 | 2,946,336 | 1,580,903 | 1,558 s | 2,285 MiB |
-  | `ibex.full` | 63,936 | 394 of 394 | 40,375,297 | 1,926,006 | 2,319 s | 2,227 MiB |
-  | `cvfpu.full` | 7,152 | 73 of 73 | 12,560,038 | 1,886,366 | 2,868 s | 2,359 MiB |
+  | `ibex.minimal` | 2,401 | 394 of 394 | 105,947 | 98,719 | 23 s | 472 MiB |
+  | `cv32e40p.default` | 2,648 | 232 of 232 | 158,003 | 114,461 | 38 s | 648 MiB |
+  | `cva6.default` | 39,440 | 10,499 of 10,499 | 3,047,399 | 1,581,925 | 1,761 s | 2,955 MiB |
+  | `ibex.full` | 63,936 | 394 of 394 | 44,060,871 | 2,822,926 | 3,019 s | 2,434 MiB |
+  | `cvfpu.full` | 7,152 | 73 of 73 | 9,256,764 | 1,925,838 | 2,619 s | 2,770 MiB |
 
   No claim rests on a fact. `ibex.full` needs the narrow sums. Gold computes the sum of the single-cycle multiplier in 35 bits, with the product behind an extension and a `case` that gives it its default again, and the Word IR in 34 bits. With one circuit on both sides the pairs of bits that depended on each other, and kept one thread busy, are gone.
-- **Large designs against the Word IR** (6 threads, load 6 to 20). `vortex.default` is proved. `caliptra.core` is undecided after `equiv.time_s` of 1,740 s: 206 claims have no answer, no claim fails, and the others hold for a step. The claims without an answer are 197 bits of the products and their reduction modulo a prime in its cryptographic units, one parity bit in each of four memory banks, and 5 bits of the load unit and of a memory. Nearly all of the effort after the first 10 minutes goes to them. Memory is not the limit there: the engine needs less than the encoder, whose peak is the cover model with two rails for each register.
+- **Large designs against the Word IR** (6 threads on a host with 28, with a mean load of 74 to 88 from other jobs, so the wall times are upper bounds). All outputs of each are proved.
 
-  | Design | Register bits | Gates of the step | Claims | Result | Wall | CPU | Peak memory |
-  |---|---|---|---|---|---|---|---|
-  | `vortex.default` | 106,951 | 3.9 million | 99,967 | 4,897 of 4,897 outputs proved | 32 s | 62 s | 1,966 MiB |
-  | `caliptra.core` | 569,716 | 26.2 million | 431,177 | 206 claims open | 1,810 s | 8,542 s | 12,108 MiB |
+  | Design | Register bits | Gates of the step | Claims | On chosen values | Outputs proved | Wall | CPU | Peak memory |
+  |---|---|---|---|---|---|---|---|---|
+  | `vortex.default` | 106,951 | 2.7 million | 99,926 | 0 | 4,897 of 4,897 | 85 s | 99 s | 1,904 MiB |
+  | `caliptra.core` | 569,716 | 23.6 million | 431,177 | 306 | 3,818 of 3,818 | 1,441 s | 2,870 s | 14,593 MiB |
+  | `redmule.default` | 759,005 | 61.9 million | 686,380 | 0 | 7,007 of 7,007 | 2,055 s | 7,266 s | 13,829 MiB |
 
-  Its registers show why the declared names come first in [the register map](#the-register-map). Without them 368 bits have no entry and some have a wrong one, because the flops of one core are modules of their own. The samples then take 500 to 1,300 s, and 43,879 claims fail behind the entries that are wrong.
-- **`cvfpu.full` against the Word IR** has a number format in 4 bits, of which 9 values exist. In the other states gold reads its tables outside their rows and computes with undefined words. 6,459 claims hold for free values, and 693 rest on chosen ones: outputs, bits of the four dividers and operand bits of the multiply-adds. Gold takes signals of the Word IR there, so its side holds a copy of the logic of the Word IR, and what has to be proved are [equal nodes of one side](/design/frontend-and-synthesis/equivalence/#the-self-check). What the values need, on the question of 855 claims that has all claims which read an undefined bit (6 threads, the same effort for each):
+  Products decide these runs, and no search proves them: the two sides have to be one graph. Structural hashing [@kuehlmann02] merges two multipliers only when they add the same rows, and a counter tree with one row more has no inner point in common with the other one. Three things make the rows the same:
+
+  | What | Example | Without it | With it |
+  |---|---|---|---|
+  | the arithmetic of the encoder folds gates that are a constant or one of their operands (`blast/arith.rs`, `blast/mul.rs`) | a quotient by 128 plus 1, times 32 bits: 16 rows in gold, 10 in the Word IR | 27 of 48 bits open after 4.2 million units of work | 37 units, no solver call |
+  | a sum takes the low bits of a wider product as its rows ([Sums](/design/frontend-and-synthesis/multiplier-architecture/#sums)) | a reduction modulo 3,329 (`x - q * 3329` with `q` from a product) | 12 bits proved with 2.9 million units | 0 units |
+  | chosen values are asked before a long search ([The effort](#the-effort)) | a 32 by 32 multiply-add whose operands are array reads that can be out of range, 93 claims | no answer in the first question | 8,434 units |
+
+  With free values the last one is a product under a condition. The claims of `caliptra.core` that are no products, four parity bits of memory banks and five bits of a load unit and a memory, are of this kind too.
+
+  The registers of `caliptra.core` show why the declared names come first in [the register map](#the-register-map). Without them 368 bits have no entry and some have a wrong one, because the flops of one core are modules of their own. The samples then take 500 to 1,300 s, and 43,879 claims fail behind the entries that are wrong.
+- **`cvfpu.full` against the Word IR** has a number format in 4 bits, of which 9 values exist. In the other states gold reads its tables outside their rows and computes with undefined words. 6,238 claims hold for free values, and 914 rest on chosen ones: outputs, bits of the four dividers and operand bits of the multiply-adds. Gold takes signals of the Word IR there, so its side holds a copy of the logic of the Word IR, and what has to be proved are [equal nodes of one side](/design/frontend-and-synthesis/equivalence/#the-self-check). What the values need, on the question of 855 claims that has all claims which read an undefined bit (6 threads, the same effort for each):
 
   | Without | Open claims |
   |---|---|
@@ -633,5 +644,5 @@ On `cva6.default` the check takes more than half of the CPU time of the run. Nea
 - A design with more undefined bits in its arithmetic than the values here find: then a better search for them, or a claim that carries its condition through the logic, which has no need of a choice. On `cvfpu.full` 3,617 claims have a condition of their own, with up to 740,000 gates, so it would take 22 million gates.
 - A core whose errors the runs do not reach: then longer runs with the gates that change only, runs that a claim that fails steers by the registers that it reads, or a program that the user gives.
 - Netlists of another tool, or a flow that copies registers and does not record it: then the entries of flops have to come from samples, as those of the gold bits do. Retimed registers need more than that.
-- A multiplier whose top bits stay open: then a rule of the proof engine for the range of a product, with its check, or a record of the range that synthesis used.
+- Two products that have different rows on the two sides, or a multiplier whose top bits stay open: then a rule of the proof engine for the range of a product, with its check, or a record of the range that synthesis used.
 - A netlist that relies on facts that the RTL does not state, such as a range of a counter or a relation between registers of two modules: then facts from the samples or from the record of synthesis. The rule of the checker takes any list of values of a group of flops, but a long list is dear, so a range of a wide counter needs another form.
