@@ -403,11 +403,12 @@ impl<'a> Ahead<'a> {
         };
         let part = if self.src.get(start) == Some(&b'N') {
             let limit = base.saturating_add(AHEAD_TEXT);
-            super::wiring::read_wiring(self.reader(), start, limit).map(PartRead::Wiring)
+            super::wiring::read_wiring(self.reader(), start, limit)
+                .map(|p| PartRead::Wiring(Box::new(p)))
         } else {
             self.line(i + 1)
                 .and_then(|next| super::wiring::read_head(self.reader(), start, next))
-                .map(PartRead::Head)
+                .map(|p| PartRead::Head(Box::new(p)))
         };
         (Some(start), part)
     }

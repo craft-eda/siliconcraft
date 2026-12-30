@@ -135,8 +135,8 @@ pub(super) struct HeadPart<'p> {
 
 /// A part that a reader of its own read ([`super::parallel::Ahead`]).
 pub(super) enum PartRead<'p> {
-    Wiring(WiringPart<'p>),
-    Head(HeadPart<'p>),
+    Wiring(Box<WiringPart<'p>>),
+    Head(Box<HeadPart<'p>>),
 }
 
 /// Whether the text from `end` to `at` is blanks: a piece that ends at `end` goes on at `at`.
@@ -748,7 +748,7 @@ impl Reader<'_> {
             end,
             resume,
             ..
-        } = p;
+        } = *p;
         let st = &mut w.st;
         let status = st.path_status;
         self.push_wires(&mut w.wires, st.wires.drain(..), &mut w.spill);
@@ -802,6 +802,7 @@ impl Reader<'_> {
         let PartRead::Head(p) = self.ahead_take()? else {
             return None;
         };
+        let p = *p;
         if !self.tally.fits(&[&p.reader.tally]) {
             return None;
         }
