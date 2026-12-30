@@ -5,7 +5,7 @@
 //! finds such places by growing the unconnected rails across their direction by the strap pitch
 //! and merging them, adds the straps of the nets of a channel as one group in the middle of
 //! it (the width halved down to the minimum width of the layer when the group does not fit,
-//! spacing from the layer), and reports a channel that stays unrepaired [@openroad-pdn].
+//! spacing from the layer), and reports a channel that stays unrepaired \[@openroad-pdn\].
 //!
 //! Here a rail piece is served when a strap of its net has a stack of vias to it. The pieces
 //! that no strap serves are channels: pieces of any net that overlap along the rails and lie

@@ -17,7 +17,7 @@
 //!
 //! # From reset
 //!
-//! In a graph from reset nothing is shared: each side makes the edges from the value of its own clock ([`derive`]).
+//! In a graph from reset nothing is shared: each side makes the edges from the value of its own clock ([`derive()`]).
 //! `seen` is the level after the last edge that came. With the state `s` and the inputs before the step and the
 //! levels `L'` after its port edges the value is `c(s, L')`:
 //!
@@ -34,7 +34,7 @@
 //! moment. The two orders above do not have that, so no difference is shown then ([`Run::quiet`]). The same holds from the
 //! moment on at which the asynchronous reset of a register begins that a made clock depends on.
 //!
-//! Cost: the pairing visits each made clock and pair once. [`derive`] copies the graph once, with the logic of each made
+//! Cost: the pairing visits each made clock and pair once. [`derive()`] copies the graph once, with the logic of each made
 //! clock three more times.
 
 #![allow(
@@ -575,7 +575,7 @@ impl Moved {
     }
 }
 
-/// What [`derive`] needs to know about the graph.
+/// What [`derive()`] needs to know about the graph.
 pub(crate) struct Plan<'a> {
     pub stubs: &'a [Vec<Stub>; 2],
     /// The names of the made clocks of each side.
@@ -596,7 +596,7 @@ pub(crate) struct Plan<'a> {
     pub rules: &'a Rules,
 }
 
-/// Whether the two orders of [`derive`] are all that there are: each clock depends on registers of ports only, or on those
+/// Whether the two orders of [`derive()`] are all that there are: each clock depends on registers of ports only, or on those
 /// of one other made clock only. Gives the resets of these registers too.
 fn has_all_orders(aig: &Aig, plan: &Plan<'_>) -> (bool, BTreeSet<Lit>) {
     let mut resets: BTreeSet<Lit> = BTreeSet::new();
