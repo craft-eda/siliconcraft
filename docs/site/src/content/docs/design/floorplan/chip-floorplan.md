@@ -26,7 +26,7 @@ The constraints are read and resolved by the synthesis steps as in the corpus sy
 
 ## Data
 
-The row of Earl Grey on sky130 and the pad rule file `bench/corpus/floorplan/earlgrey-sky130-pads.toml` are corpus data with the reason of each number in the file. The values are our choices; no published source gives them for this benchmark.
+The row of Earl Grey on sky130 and the pad rule file `bench/corpus/floorplans/earlgrey-sky130-pads.toml` are corpus data with the reason of each number in the file. The values are our choices; no published source gives them for this benchmark.
 
 **Pads.** 70 signal pads on the four guides in the order of the ports of the top module (18 bottom, 18 right, 17 top, 17 left), spread evenly (`spacing = "even"`); two of them, `FLASH_TEST_VOLT` and `OTP_EXT_VOLT`, are the analog pad `sky130_ef_io__analog_pad`, which its files give no role (`io_pad_cell` of the rule file names its outer pin `P_PAD` and its supply pins, [pin rules](/formats/pin-rules/)). 32 supply pads: two core pairs (`VCCD`, `VSSD`) and two I/O pairs (`VDDIO`, `VSSIO`) on each side, so every side of the core ring is fed by two pairs, and an I/O pair serves about nine signal pads. A pair follows a pad (`after`): four signal pads, a core pair, four signal pads, an I/O pair, four signal pads, a core pair, four signal pads, an I/O pair and the rest of the pads. The ring nets `VCCD`, `VSSD`, `VDDIO` and `VSSIO` are on the chip nets `VPWR`, `VGND`, `VDDIO` and `VSSIO`.
 

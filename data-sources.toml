@@ -490,8 +490,8 @@ how = "one change: ICacheL1DataScm is 0 (file header); bench/corpus/rtl-bench-ov
 path = "bench/corpus/floorplans/*.{def,toml}"
 origin = "written"
 licence = "Apache-2.0"
-source = "hand placement of the memory macros of a corpus variant on a kit, our own work (the header of macros.toml says which variant uses which file)"
-how = "hand-placed, written as a DEF with the macro positions and orientations only, and as pin rule files for floorplan.pin_rules"
+source = "hand floorplans of corpus variants on a kit, our own work: the memory macro placement and pin rules of a variant (the header of macros.toml says which variant uses which file) and the pad rule file of a chip floorplan (rtl-bench-floorplan.toml names it)"
+how = "hand-placed, written as a DEF with the macro positions and orientations only, and as pin and pad rule files for floorplan.pin_rules"
 
 [[data]]
 path = "bench/corpus/identity-*.json"
