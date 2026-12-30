@@ -18,7 +18,7 @@ use sc_equiv_model::ir::{Bit4, Dir, InstTarget, Model, Module, Op, SigId};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_net::{CellDeps, map_netlist, map_netlist_with};
 use sc_liberty::{Library, SeqKind};
-use sc_verilog::model::{Conns, Netlist};
+use sc_verilog::model::{Conns, Expr, Netlist};
 
 struct Lib {
     liberty: Library,
@@ -59,11 +59,12 @@ fn codes(r: Result<Model, Vec<Diagnostic>>) -> Vec<String> {
         .collect()
 }
 
+/// `src` is refused with `code` and with no other code.
 fn refused(src: &str, top: &str, code: &str) {
     let c = codes(map(src, top));
     assert!(
-        c.iter().any(|x| x == code),
-        "{code} not in {c:?} for:\n{src}"
+        !c.is_empty() && c.iter().all(|x| x == code),
+        "{c:?} is not {code} alone for:\n{src}"
     );
 }
 
@@ -604,7 +605,7 @@ fn every_refusal() {
     refused(
         "module t (a, y); input a; output y; sky130_fd_sc_hd__inv_1 u (a, y); endmodule",
         "t",
-        "EQV0409",
+        "EQV0420",
     );
     refused(
         "module t (a, y); input a; output y; sky130_fd_sc_hd__inv_1 u (.A(a), .A(a), .Y(y)); endmodule",
@@ -627,7 +628,7 @@ fn every_refusal() {
         "EQV0411",
     );
     refused(
-        "module t (g, c); input g, c; sky130_fd_sc_hd__dlclkp_1 u (.CLK(c), .GCLK(g)); endmodule",
+        "module t (g, c); output g; input c; sky130_fd_sc_hd__dlclkp_1 u (.CLK(c), .GCLK(g)); endmodule",
         "t",
         "EQV0412",
     );
@@ -1519,6 +1520,52 @@ endmodule
     let msg = mem_refusal(&lib, src, "EQV0409");
     assert!(
         msg.contains("pin `en`: the pin is no bus of the cell, so it has no bits to bind"),
+        "{msg}"
+    );
+}
+
+/// The one refusal of the module `src` after `edit` changed its parse model.
+fn refusal_after(src: &str, edit: impl FnOnce(&mut Netlist<'_>)) -> (String, String) {
+    let mut nl = parse(src);
+    edit(&mut nl);
+    let d = map_netlist(&nl, "top", &CellLib::from_cells(Vec::new())).expect_err("a refusal");
+    assert_eq!(d.len(), 1, "{d:?}");
+    (d[0].code().as_str().to_owned(), d[0].message.clone())
+}
+
+#[test]
+fn a_net_or_an_expression_over_the_width_limit_is_eqv0419() {
+    // The reader takes at most 2^20 bits for a range or a replication, so the test widens them
+    // in the parse model.
+    let (code, msg) = refusal_after("module top (); wire [1:0] w; endmodule", |nl| {
+        nl.modules[0].decls[0].range = Some((16_777_216, 0));
+    });
+    assert_eq!(code, "EQV0419");
+    assert_eq!(
+        msg,
+        "module `top`: net `w` has 16777217 bits, more than 16777216"
+    );
+    let src = "module top (a, y); input a; output y; assign y = {2{a}}; endmodule";
+    let (code, msg) = refusal_after(src, |nl| {
+        let Expr::Repl(n, _) = &mut nl.modules[0].assigns[0].rhs else {
+            panic!("{:?}", nl.modules[0].assigns[0].rhs)
+        };
+        *n = 16_777_217;
+    });
+    assert_eq!(code, "EQV0419");
+    assert!(
+        msg.contains("`top`") && msg.contains("the expression is wider than 16777216 bits"),
+        "{msg}"
+    );
+}
+
+#[test]
+fn a_library_cell_bound_by_position_is_eqv0420() {
+    let lib = mem_lib("bit_width : 2; bit_from : 1; bit_to : 0;");
+    let src = "module top (clk, a); input clk, a; MEM m (clk, a); endmodule";
+    let msg = mem_refusal(&lib, src, "EQV0420");
+    assert!(
+        msg.contains("`m`") && msg.contains("a library cell is bound by pin name, not by position"),
         "{msg}"
     );
 }

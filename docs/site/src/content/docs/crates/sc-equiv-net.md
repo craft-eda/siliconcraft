@@ -9,7 +9,7 @@ Layer 3, in the isolated group of the equivalence crates. It uses `sc-equiv-mode
 
 - `map_netlist(netlist, top, cells)` and `map_netlist_with`, which also takes the `CellDeps` of the library.
 - `CellDeps`: the combinational input dependencies of library cell outputs, from the Liberty `function` attributes, for the cells that stay black boxes (clock gate cell instances and cells without a function).
-- The codes use EQV 0400 to EQV 0499: `EQV0401` to `EQV0412`.
+- The codes use EQV 0400 to EQV 0499: `EQV0401` to `EQV0420`.
 
 It depends on `sc-equiv-model`, `sc-liberty`, `sc-verilog` and `sc-api`.
 

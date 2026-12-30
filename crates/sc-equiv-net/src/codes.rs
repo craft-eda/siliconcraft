@@ -18,8 +18,7 @@ pub const EQV0406: Code = Code::error("EQV0406");
 pub const EQV0407: Code = Code::error("EQV0407");
 /// An instance names a master that is neither a module of the netlist nor a library cell.
 pub const EQV0408: Code = Code::error("EQV0408");
-/// An instance binds a pin that its master does not have, binds a pin twice, or binds pins by
-/// position on a library cell.
+/// An instance binds a pin that its master does not have, or binds a pin twice.
 pub const EQV0409: Code = Code::error("EQV0409");
 /// A net bit has two drivers.
 pub const EQV0410: Code = Code::error("EQV0410");
@@ -39,6 +38,10 @@ pub const EQV0416: Code = Code::error("EQV0416");
 pub const EQV0417: Code = Code::error("EQV0417");
 /// An `inout` pin or port is connected to a constant.
 pub const EQV0418: Code = Code::error("EQV0418");
+/// A net or an expression is wider than the mapping accepts.
+pub const EQV0419: Code = Code::error("EQV0419");
+/// An instance of a library cell binds its pins by position.
+pub const EQV0420: Code = Code::error("EQV0420");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -85,10 +88,9 @@ pub const CODES: &[CodeInfo] = &[
         code: EQV0407,
         summary: "operand widths differ",
         explanation: "The two sides of an assignment, or the expression of a connection and \
-                      the port of the module it binds, have different widths, or an \
-                      expression is wider than 2^24 bits. The mapping does not extend or \
-                      truncate: the netlist must state the width it means. The message names \
-                      the module and both widths. Severity: error.",
+                      the port of the module it binds, have different widths. The mapping \
+                      does not extend or truncate: the netlist must state the width it \
+                      means. The message names the module and both widths. Severity: error.",
     },
     CodeInfo {
         code: EQV0408,
@@ -106,9 +108,9 @@ pub const CODES: &[CodeInfo] = &[
         summary: "instance pin not matched by its master",
         explanation: "An instance binds a port that its module does not have, or a pin that \
                       its cell does not list as an input or output (a pin with another \
-                      direction is not listed), binds one pin twice, binds more pins by \
-                      position than the module has ports, or binds the pins of a library cell \
-                      by position (a Liberty cell has no pin order). The message names the module, the instance and the pin. \
+                      direction is not listed), binds one pin twice, or binds more pins by \
+                      position than the module has ports. The message names the module, the \
+                      instance and the pin, or the two counts. \
                       Severity: error.",
     },
     CodeInfo {
@@ -187,5 +189,22 @@ pub const CODES: &[CodeInfo] = &[
         code: EQV0418,
         summary: "constant on an inout pin",
         explanation: "An `inout` pin of a library cell, or an `inout` port of an instance of a module, is connected to a constant or to a concatenation with a constant bit. A wire joins `inout` ports and pins only: a constant has no wire, so the bit would be left out of the comparison of the wires. The message names the module, the instance and the pin. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0419,
+        summary: "net or expression too wide",
+        explanation: "A net is declared with more than 2^24 bits, or an expression (a \
+                      select, a constant, a concatenation or a replication) has more. The \
+                      mapping keeps one entry for each bit, so it refuses the width before \
+                      it allocates by it. The message names the module, the net or the \
+                      place of the expression, and the limit. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0420,
+        summary: "library cell bound by position",
+        explanation: "An instance of a library cell connects its pins by position. A \
+                      Liberty cell has no pin order, so a position names no pin. The \
+                      message names the module and the instance. Bind the pins by name \
+                      (`.A(a)`). Severity: error.",
     },
 ];

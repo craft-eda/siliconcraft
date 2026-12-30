@@ -15,7 +15,7 @@
 //!   A second driver of a bit is refused (`EQV0410`). A bit with no driver is
 //!   `Op::Tristate{en: 0, d: x}`, which is z, as on the gold side.
 //! - Undeclared names are refused, not made implicit (`EQV0403`). Widths must agree exactly
-//!   (`EQV0407`).
+//!   (`EQV0407`), and no net or expression has more than `MAX_BITS` bits (`EQV0419`).
 //! - Constants: `0` and `1` as written. An `x` is a constant x: the gold side reads it as
 //!   x and the implementation side as a free value (the model's rule for an x primary). A `z`
 //!   read by an instance input or the right side of an `assign` is a constant z, which the
@@ -31,7 +31,8 @@
 //!   reads an undriven net or drives a signal that nothing reads. A cell without a function, or
 //!   with one that the model has no form for ([`CellLib::model`], the rule of the other
 //!   readers too), is an `InstTarget::Cell` black box with the pin directions of the Liberty
-//!   library; pins the netlist leaves unconnected are not bound. A connection of such a cell
+//!   library; pins the netlist leaves unconnected are not bound. Pins of a library cell bind
+//!   by name only (`EQV0420`). A connection of such a cell
 //!   has the width of its pin or bus in the library (`EQV0413`), a bus runs down to bit 0
 //!   (`EQV0347`) and its type numbers its members (`EQV0349`). A bus, and only a bus, may be
 //!   bound bit by bit (`.\d[3] (x)`): each bit once (`EQV0409`, also for a scalar pin) and
@@ -68,7 +69,7 @@ use sc_verilog::model::{
 
 use crate::codes::{
     EQV0401, EQV0402, EQV0403, EQV0404, EQV0406, EQV0407, EQV0408, EQV0409, EQV0410, EQV0411,
-    EQV0412, EQV0413, EQV0414, EQV0415, EQV0416, EQV0417, EQV0418,
+    EQV0412, EQV0413, EQV0414, EQV0415, EQV0416, EQV0417, EQV0418, EQV0419, EQV0420,
 };
 use crate::deps::CellDeps;
 
@@ -88,7 +89,7 @@ const MAX_ERRS: usize = 200;
 ///
 /// # Errors
 ///
-/// `EQV0401` to `EQV0412`, and every error of the verifier of the model.
+/// `EQV0401` to `EQV0420`, and every error of the verifier of the model.
 pub fn map_netlist(nl: &Netlist<'_>, top: &str, cells: &CellLib) -> Result<Model, Vec<Diagnostic>> {
     map_netlist_with(nl, top, cells, &CellDeps::default())
 }
@@ -431,7 +432,7 @@ fn declare<'a>(m: &'a VModule<'a>, errs: &mut Errs) -> (Local<'a>, Summary<'a>) 
             let name = m.text(*n);
             if width > MAX_BITS {
                 errs.add(
-                    EQV0407,
+                    EQV0419,
                     format!(
                         "module `{mname}`: net `{name}` has {width} bits, more than {MAX_BITS}"
                     ),
@@ -864,7 +865,7 @@ impl<'a> Cx<'_, 'a, '_> {
                 };
                 if out.len() as u64 + u64::from(hi - lo) + 1 > MAX_BITS {
                     self.err(
-                        EQV0407,
+                        EQV0419,
                         format!("{what}: the expression is wider than {MAX_BITS} bits"),
                     );
                     return false;
@@ -874,7 +875,7 @@ impl<'a> Cx<'_, 'a, '_> {
             Expr::Const(c) => {
                 if out.len() as u64 + c.value.len() as u64 > MAX_BITS {
                     self.err(
-                        EQV0407,
+                        EQV0419,
                         format!("{what}: the expression is wider than {MAX_BITS} bits"),
                     );
                     return false;
@@ -897,7 +898,7 @@ impl<'a> Cx<'_, 'a, '_> {
                 }
                 if out.len() as u64 + one.len() as u64 * u64::from(*n) > MAX_BITS {
                     self.err(
-                        EQV0407,
+                        EQV0419,
                         format!("{what}: the expression is wider than {MAX_BITS} bits"),
                     );
                     return false;
@@ -1639,7 +1640,7 @@ impl<'a> Cx<'_, 'a, '_> {
         };
         let Conns::Named(list) = &inst.conns else {
             self.err(
-                EQV0409,
+                EQV0420,
                 format!("{what}: a library cell is bound by pin name, not by position"),
             );
             return;
