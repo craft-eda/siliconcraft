@@ -60,6 +60,30 @@ endmodule
     }
 }
 
+/// An array of one element, as in a FIFO of one entry: the place is a row too, and the index
+/// decides only whether it is inside.
+#[test]
+fn the_only_element_is_a_row() {
+    let done = one(
+        "module t (input logic [0:0][3:0] a, input logic i, j, output logic [0:0][3:0] y);
+  always_comb begin
+    y = ~a;
+    y[j] = a[i];
+  end
+endmodule
+",
+    )
+    .unwrap();
+    let text = print(&done.ir);
+    assert!(text.contains("array_get"), "{text}");
+    assert!(text.contains("array_inject"), "{text}");
+    assert!(!text.contains("shl") && !text.contains("shiftx"), "{text}");
+    for (i, j, y) in [(0, 0, Some(0x5)), (0, 1, Some(0xa)), (1, 0, None)] {
+        let inputs = [("a", 0x5), ("i", i), ("j", j)];
+        assert_eq!(known(&done.ir, done.tops[0], &inputs), y, "a[{i}] to {j}");
+    }
+}
+
 /// `i * 2'd2` has two bits, so the place of `i == 2` is 0 and not 4: no row.
 #[test]
 fn a_place_that_loses_its_top_bits_is_no_row() {
