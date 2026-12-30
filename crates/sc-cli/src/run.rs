@@ -350,6 +350,7 @@ impl Front {
 }
 
 /// How a run shows its progress.
+#[cfg(any(feature = "tui", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Output {
     /// The live view on the terminal.
@@ -360,7 +361,8 @@ pub(crate) enum Output {
 
 /// The one choice of output for every front end: drawn when the host is a terminal (standard
 /// input and output) and the scroll region probe passes (`regions`, run only then); plain
-/// otherwise.
+/// otherwise. The build without the terminal UI is always plain and asks nothing.
+#[cfg(any(feature = "tui", test))]
 pub(crate) fn output_mode(host: &Host, regions: impl FnOnce() -> bool) -> Output {
     if host.interactive && regions() {
         Output::Drawn
@@ -557,7 +559,6 @@ fn start(
     host: &Host,
     io: &mut Io,
 ) -> i32 {
-    let _ = output_mode(host, || false);
     match front {
         Front::Flow(inv) => run_plain(reg, inv, trace.as_deref(), PrintOutput::Flag(print), io),
         Front::Script(inv) => run_script_plain(reg, inv, trace.as_deref(), print, host, io),
