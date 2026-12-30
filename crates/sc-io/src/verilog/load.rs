@@ -1970,6 +1970,33 @@ impl ModPlan<'_> {
         Ok(())
     }
 
+    /// Makes the instances `insts` of `m` in the module `mid`.
+    fn make_insts(
+        m: &Module<'_>,
+        insts: &[InstPlan<'_>],
+        txn: &mut Txn,
+        ids: &[Option<ModuleId>],
+        mid: ModuleId,
+        sum: &mut LoadSummary,
+    ) -> Result<Vec<sc_core::id::InstId>, Internal> {
+        let mut made = Vec::with_capacity(insts.len());
+        for ip in insts {
+            let master =
+                match ip.master {
+                    Master::Module(j) => MasterRef::Module(ids[j].ok_or_else(|| {
+                        Internal("a module was made before its children".to_owned())
+                    })?),
+                    Master::Lib(c) => MasterRef::LibCell(c),
+                };
+            made.push((m.text(ip.inst.name), master));
+        }
+        let mut inst_ids = Vec::with_capacity(made.len());
+        txn.add_insts(sc_db::ROOT_SCOPE, mid, &made, &mut inst_ids)
+            .map_err(|(_, e)| e)?;
+        sum.insts += u32::try_from(inst_ids.len()).unwrap_or(u32::MAX);
+        Ok(inst_ids)
+    }
+
     /// Makes the module and its rows.
     fn create(
         &mut self,
@@ -2021,16 +2048,9 @@ impl ModPlan<'_> {
         let mut atoms = Vec::new();
         let (mut ports, mut nets) = (Vec::new(), Vec::new());
         let insts = std::mem::take(&mut self.insts);
-        for ip in &insts {
-            let master =
-                match ip.master {
-                    Master::Module(j) => MasterRef::Module(ids[j].ok_or_else(|| {
-                        Internal("a module was made before its children".to_owned())
-                    })?),
-                    Master::Lib(c) => MasterRef::LibCell(c),
-                };
-            let inst = txn.add_inst(sc_db::ROOT_SCOPE, m.text(ip.inst.name), mid, master)?;
-            sum.insts += 1;
+        // The instances in one call, then their pins.
+        let inst_ids = Self::make_insts(m, &insts, txn, ids, mid, sum)?;
+        for (ip, &inst) in insts.iter().zip(&inst_ids) {
             let mut conns = ip.conns.iter().peekable();
             match ip.master {
                 Master::Module(j) => {
@@ -2049,9 +2069,7 @@ impl ModPlan<'_> {
                     }
                 }
                 Master::Lib(c) => {
-                    // The pins in one call. The names of the pins of a cell are numbered at
-                    // its first instance, each before the net of its pin, as one call per pin
-                    // numbers them.
+                    // The pins in one call, with the pin names of each cell numbered once.
                     let known = cells.get(&c.raw());
                     ports.clear();
                     nets.clear();
