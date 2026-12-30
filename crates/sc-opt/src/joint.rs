@@ -59,7 +59,7 @@ use sc_core::geom::Point;
 use sc_core::id::{InstId, LibCellId};
 use sc_db::library::{ArcKind, PinDirection, Sense};
 use sc_db::{DesignPlacement, InstOrigin, LibSet, PlaceStatus, Snapshot};
-use sc_kernel::{Analyses, Cx, Env, fail_in, map_range};
+use sc_kernel::{Analyses, Cx, Env, Mark, fail_in, map_range};
 use sc_pass::{CheckKind, IrKind, Pass, PassMeta};
 use sc_synth::{DontUse, NetlistSubject};
 use sc_timing::path::TNS_SCALE;
@@ -77,7 +77,9 @@ use crate::engine::moves::SIZING_AREA_LIMIT;
 use crate::engine::vt::VtMap;
 use crate::hold::guard::hold_harm;
 use crate::hooks::{JointFault, armed};
-use crate::recover::{RuleCx, Run, commit_resizes, family_members, rules_hold, show_ps, timer_key};
+use crate::recover::{
+    Judged, RuleCx, Run, commit_resizes, family_members, rules_hold, show_ps, timer_key,
+};
 use crate::size::{all_rules, front_holds, lib_cell};
 use crate::{HierState, OptRepairTimingKnobs, OptSizingKnobs, ResizePlan};
 
@@ -375,10 +377,15 @@ fn better(now: &Figures, best: &Figures) -> bool {
     }
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "the steps of the iterations in order"
-)]
+/// The cells the iterations changed: the cell each instance had at the start, what it has now
+/// and what it had at the best state.
+#[derive(Default)]
+struct Track {
+    first: BTreeMap<InstId, LibCellId>,
+    now: BTreeMap<InstId, LibCellId>,
+    best: BTreeMap<InstId, LibCellId>,
+}
+
 fn iterations(
     cx: &mut Cx<'_>,
     an: &mut Analyses,
@@ -399,10 +406,7 @@ fn iterations(
     let mut best = base.f;
     // The mark of the best state: the journal goes back to it at the end.
     let mut best_mark = an.mark(cx.db, &mut []);
-    // The cell each changed instance had at the start, and what it has now and at the best.
-    let mut first: BTreeMap<InstId, LibCellId> = BTreeMap::new();
-    let mut now_cells: BTreeMap<InstId, LibCellId> = BTreeMap::new();
-    let mut best_cells: BTreeMap<InstId, LibCellId> = BTreeMap::new();
+    let mut track = Track::default();
     let mut last: Vec<(u32, [f64; 2])> = Vec::new();
     let mut since_best = 0_u32;
     let mut pass_no = 0_u32;
@@ -437,26 +441,14 @@ fn iterations(
             out.stop = JointStop::NoChange;
             break;
         }
-        for s in &sw.steps {
-            first.entry(s.inst).or_insert(s.from);
-            now_cells.insert(s.inst, s.to);
-        }
-        {
-            let _p = cx.env.live.phase("edit");
-            commit_resizes(
-                cx,
-                hs.as_deref_mut(),
-                &snap,
-                libs,
-                sw.steps,
-                run.check,
-                "size_joint",
-            )?;
-        }
-        let now = {
-            let _p = cx.env.live.phase("sync");
-            run.judge(cx, &[])?
-        };
+        let now = commit_steps(
+            cx,
+            run,
+            hs.as_deref_mut(),
+            (&snap, libs),
+            sw.steps,
+            &mut track,
+        )?;
         row.wns_ps = now.f.wns_ps;
         row.tns_ps = now.f.tns_ps;
         row.rules = all_rules(cx, run)?;
@@ -466,7 +458,7 @@ fn iterations(
             an.release(cx.db, best_mark, &mut [])?;
             best_mark = an.mark(cx.db, &mut []);
             best = now.f;
-            best_cells.clone_from(&now_cells);
+            track.best.clone_from(&track.now);
             out.best_pass = u64::from(pass_no);
             row.best = true;
             since_best = 0;
@@ -484,9 +476,44 @@ fn iterations(
             break;
         }
     }
+    end_on_best(cx, an, run, hs, (libs, cfg), (best_mark, track), out)
+}
+
+/// The commit of the resizes of one iteration and what the timer says after its one sync.
+fn commit_steps(
+    cx: &mut Cx<'_>,
+    run: &mut Run<'_>,
+    hs: Option<&mut HierState>,
+    (snap, libs): (&Snapshot, &LibSet),
+    steps: Vec<ResizePlan>,
+    track: &mut Track,
+) -> Result<Judged, Diagnostic> {
+    for s in &steps {
+        track.first.entry(s.inst).or_insert(s.from);
+        track.now.insert(s.inst, s.to);
+    }
+    {
+        let _p = cx.env.live.phase("edit");
+        commit_resizes(cx, hs, snap, libs, steps, run.check, "size_joint")?;
+    }
+    let _p = cx.env.live.phase("sync");
+    run.judge(cx, &[])
+}
+
+/// The end of the iterations: the journal goes back to the best state, and the output gets the
+/// figures there and the cells that are not the ones of the start.
+fn end_on_best(
+    cx: &mut Cx<'_>,
+    an: &mut Analyses,
+    run: &mut Run<'_>,
+    hs: Option<&mut HierState>,
+    (libs, cfg): (&LibSet, Cfg),
+    (best_mark, mut track): (Mark, Track),
+    mut out: JointOut,
+) -> Result<JointOut, Diagnostic> {
     if cfg.faults.end_on_last {
         an.release(cx.db, best_mark, &mut [])?;
-        best_cells.clone_from(&now_cells);
+        track.best.clone_from(&track.now);
     } else {
         an.back_to(cx.db, best_mark, &mut []).map_err(|e| {
             Diagnostic::new(
@@ -505,8 +532,8 @@ fn iterations(
     out.wns_after_ps = end.f.wns_ps;
     out.tns_after_ps = end.f.tns_ps;
     let area = |c: LibCellId| libs.master(c).area_um2.filter(|a| a.is_finite());
-    for (i, &to) in &best_cells {
-        let from = first.get(i).copied().unwrap_or(to);
+    for (i, &to) in &track.best {
+        let from = track.first.get(i).copied().unwrap_or(to);
         if from != to {
             out.kept += 1;
             out.area_added_um2 += area(to).zip(area(from)).map_or(0.0, |(a, b)| a - b);
@@ -603,7 +630,7 @@ fn zone(tr: &TimingReady<'_>, limit: f64) -> Vec<u32> {
         .collect();
     wave.sort_unstable();
     wave.dedup();
-    let mut seen: std::collections::HashSet<u32> = wave.iter().copied().collect();
+    let mut seen: std::collections::BTreeSet<u32> = wave.iter().copied().collect();
     let mut all = wave.clone();
     while !wave.is_empty() {
         let found: Vec<Vec<u32>> = map_range(wave.len(), |k| {
@@ -768,11 +795,6 @@ struct Swept {
 /// One iteration up to its commit: the zone, the multipliers and the sweep. `last` are the
 /// multipliers of the last iteration by vertex key, ascending. `None` when the zone has no
 /// cell to size.
-#[allow(
-    clippy::too_many_lines,
-    clippy::many_single_char_names,
-    reason = "the steps of one iteration in order, with the short names of its sums"
-)]
 fn sweep(
     cx: &mut Cx<'_>,
     run: &mut Run<'_>,
@@ -782,7 +804,6 @@ fn sweep(
     cfg: Cfg,
     turn: u32,
 ) -> Result<Option<Swept>, Diagnostic> {
-    let d = &snap.design;
     let at = DesignPlacement::of(cx.db.id(), snap);
     let (view, _) = run.timing.placed(cx.db, &at, run.rules, &cx.env.job)?;
     let timer = view.timer();
@@ -791,7 +812,6 @@ fn sweep(
     let guard = timer.timing_ready(Scenario(0))?;
     let tr = guard.ready();
     let tm = tr.timer();
-    let graph = tm.graph();
     let (Some(worst), Some(period)) = (tr.wns_tns(El::Late).0, period) else {
         return Ok(None);
     };
@@ -800,10 +820,148 @@ fn sweep(
         return Ok(None);
     }
     // 1. The zone.
-    let z = {
+    let zone_vertices = {
         let _p = cx.env.live.phase("joint_zone");
         zone(&tr, worst + width)
     };
+    let cells = zone_cells(&tr, &snap.design, libs, &marks, &zone_vertices);
+    let n_free = cells.iter().filter(|c| c.free).count();
+    if n_free == 0 {
+        return Ok(None);
+    }
+    let (order, levels) = by_level(&cells);
+    // 2. The multipliers.
+    let scale = period - worst;
+    let last_of = |v: u32| -> Option<[f64; 2]> {
+        let key = tm.vertex_key(VertexId(v))?;
+        last.binary_search_by_key(&key, |e| e.0)
+            .ok()
+            .map(|k| last[k].1)
+    };
+    let k_now = exponent(cfg, turn);
+    let fac = |v: u32| -> [f64; 2] {
+        let s = tr
+            .slack(VertexId(v), El::Late)
+            .unwrap_or([f64::INFINITY; 2]);
+        [0, 1].map(|rf| factor(s[rf], worst, scale, k_now))
+    };
+    let (mut mu, unit) = endpoints(&tr, libs, zone_vertices, &fac, &last_of);
+    let drc = tr.drc()?;
+    let ix = drc.drc_index();
+    let trial = drc.stage()?;
+    let inputs = drc.driver_inputs();
+    let at_slews = drc.stage()?.with_inputs(&inputs);
+    let rc = RuleCx {
+        drc,
+        ix: &ix,
+        calc: &trial,
+        snap,
+        libs,
+        at: &at,
+        fallback: run.rules.fanout_fallback,
+    };
+    let up = Update {
+        worst,
+        t: scale,
+        k: k_now,
+    };
+    let by = (&cells[..], &order[..], &levels[..]);
+    let arcs = project_levels(&tr, &rc, &at_slews, by, &mut mu, &last_of, up)?;
+    let _p = cx.env.live.phase("joint_sweep");
+    slews_of(&rc, &at_slews, &cells, &arcs, &mut mu)?;
+    let zone_area = free_area(libs, &cells);
+    let side = |v: u32| -> [f64; 2] {
+        let f = fac(v);
+        [f[0] * unit, f[1] * unit]
+    };
+    let sx = SweepCx {
+        rc: &rc,
+        calc: &at_slews,
+        sizes: &run.sizes,
+        vt: &run.vt,
+        cells: &cells,
+        mu: &mu,
+        alpha: if zone_area > 0.0 && !cfg.faults.no_area_weight {
+            cfg.area_weight * scale / zone_area
+        } else {
+            0.0
+        },
+        side: &side,
+        tr: &tr,
+        bound: Bound {
+            worst,
+            share: cfg.share,
+            free: cfg.faults.no_bound,
+        },
+        faults: cfg.faults,
+    };
+    // 3. The sweep: the cells of a level in parallel, on the cells chosen in the levels before.
+    let (cur, refused, bounded) = choose_levels(&sx, &order, &levels)?;
+    let (steps, area) = steps_of(libs, &cells, &cur);
+    Ok(Some(Swept {
+        steps,
+        multipliers: carried(&tr, &mu),
+        vertices: mu.z.len() as u64,
+        cells: n_free as u64,
+        refused,
+        bounded,
+        area,
+    }))
+}
+
+/// The exponent of the multiplier update in iteration `turn`: it starts sharp, on the latest
+/// arcs, and falls with the iterations ([`sharpness_at`]).
+fn exponent(cfg: Cfg, turn: u32) -> f64 {
+    if cfg.faults.no_anneal {
+        cfg.sharpness
+    } else {
+        sharpness_at(cfg.sharpness, turn)
+    }
+}
+
+/// The area of the cells of the zone that may be resized, in um^2.
+fn free_area(libs: &LibSet, cells: &[ZCell]) -> f64 {
+    cells
+        .iter()
+        .filter(|c| c.free)
+        .filter_map(|c| libs.master(c.cell).area_um2.filter(|a| a.is_finite()))
+        .sum()
+}
+
+/// The multipliers above 0 by vertex key, ascending: what the next iteration starts from.
+fn carried(tr: &TimingReady<'_>, mu: &Multipliers) -> Vec<(u32, [f64; 2])> {
+    let tm = tr.timer();
+    let mut multipliers: Vec<(u32, [f64; 2])> =
+        mu.z.iter()
+            .zip(&mu.nu)
+            .filter(|(_, n)| n[0] > 0.0 || n[1] > 0.0)
+            .filter_map(|(&v, &n)| tm.vertex_key(VertexId(v)).map(|key| (key, n)))
+            .collect();
+    multipliers.sort_unstable_by_key(|e| e.0);
+    multipliers
+}
+
+/// The direction of pin `pin` of the library cell `cell`.
+fn dir_of(libs: &LibSet, cell: LibCellId, pin: u16) -> Option<PinDirection> {
+    libs.master(cell)
+        .pins
+        .get(usize::from(pin))
+        .map(|p| p.direction)
+}
+
+/// The combinational cells with an output pin among the vertices `z` of the zone, by instance,
+/// each with its pins and whether the pass may resize it: not a fixed cell, a cell of the hold
+/// repair, a marked cell or a cell with a pin on the clock network. One task per vertex, then
+/// one per cell.
+fn zone_cells(
+    tr: &TimingReady<'_>,
+    d: &sc_db::Design,
+    libs: &LibSet,
+    marks: &sc_db::dont_touch::DontTouch,
+    z: &[u32],
+) -> Vec<ZCell> {
+    let tm = tr.timer();
+    let graph = tm.graph();
     let free = |i: InstId| {
         *d.insts.status.get(i.raw()) != PlaceStatus::Fixed
             && d.insts.origin_of(i) != InstOrigin::Hold
@@ -813,18 +971,13 @@ fn sweep(
                     .is_some_and(|v| tm.clock_net().is_member(v))
             })
     };
-    let dir_of = |cell: LibCellId, pin: u16| {
-        libs.master(cell)
-            .pins
-            .get(usize::from(pin))
-            .map(|p| p.direction)
-    };
-    // The combinational cells with an output pin in the zone, by instance.
     let mut owners: Vec<InstId> = map_range(z.len(), |k| {
         let v = VertexId(z[k]);
         let info = tm.vertex_info(v);
         let cell = info.cell?;
-        if libs.master(cell).seq.is_some() || dir_of(cell, info.pin) != Some(PinDirection::Output) {
+        if libs.master(cell).seq.is_some()
+            || dir_of(libs, cell, info.pin) != Some(PinDirection::Output)
+        {
             return None;
         }
         tm.vertex_pin(v).map(|q| *d.pins.inst.get(q.raw()))
@@ -834,7 +987,7 @@ fn sweep(
     .collect();
     owners.sort_unstable();
     owners.dedup();
-    let cells: Vec<ZCell> = map_range(owners.len(), |k| {
+    map_range(owners.len(), |k| {
         let inst = owners[k];
         let cell = lib_cell(d, inst)?;
         let mut c = ZCell {
@@ -848,7 +1001,7 @@ fn sweep(
         for q in d.pins_of(inst) {
             let Some(v) = tm.pin_vertex(q) else { continue };
             let pin = tm.vertex_info(v).pin;
-            match dir_of(cell, pin) {
+            match dir_of(libs, cell, pin) {
                 Some(PinDirection::Output) => {
                     if z.binary_search(&v.0).is_ok() {
                         c.level = c.level.min(graph.vlevel[v.0 as usize]);
@@ -865,50 +1018,43 @@ fn sweep(
     })
     .into_iter()
     .flatten()
-    .collect();
-    let n_free = cells.iter().filter(|c| c.free).count();
-    if n_free == 0 {
-        return Ok(None);
-    }
-    // The cells by level, ascending.
+    .collect()
+}
+
+/// The cells by level, ascending, then by index: the order and the range of each level in it.
+fn by_level(cells: &[ZCell]) -> (Vec<usize>, Vec<std::ops::Range<usize>>) {
     let mut order: Vec<usize> = (0..cells.len()).collect();
     order.sort_by_key(|&k| (cells[k].level, k));
     let mut levels: Vec<std::ops::Range<usize>> = Vec::new();
-    let mut s = 0;
-    for e in 1..=order.len() {
-        if e == order.len() || cells[order[e]].level != cells[order[s]].level {
-            levels.push(s..e);
-            s = e;
+    let mut start = 0;
+    for end in 1..=order.len() {
+        if end == order.len() || cells[order[end]].level != cells[order[start]].level {
+            levels.push(start..end);
+            start = end;
         }
     }
-    // 2. The multipliers.
-    let t = period - worst;
-    let last_of = |v: u32| -> Option<[f64; 2]> {
-        let key = tm.vertex_key(VertexId(v))?;
-        last.binary_search_by_key(&key, |e| e.0)
-            .ok()
-            .map(|k| last[k].1)
-    };
-    // The exponent starts sharp, on the latest arcs, and falls with the iterations.
-    let k_now = if cfg.faults.no_anneal {
-        cfg.sharpness
-    } else {
-        sharpness_at(cfg.sharpness, turn)
-    };
-    let fac = |v: u32| -> [f64; 2] {
-        let s = tr
-            .slack(VertexId(v), El::Late)
-            .unwrap_or([f64::INFINITY; 2]);
-        [0, 1].map(|rf| factor(s[rf], worst, t, k_now))
-    };
-    // The endpoints: the sinks of the zone that are no pin of a combinational cell.
+    (order, levels)
+}
+
+/// The multipliers of the endpoints of the zone `z` (the sinks that are no pin of a
+/// combinational cell), scaled to the sum 1, with 0 at every other vertex, and the unit of a
+/// sink outside the zone: what an endpoint with the mean last multiplier and the factor 1 has.
+fn endpoints(
+    tr: &TimingReady<'_>,
+    libs: &LibSet,
+    z: Vec<u32>,
+    fac: &(dyn Fn(u32) -> [f64; 2] + Sync),
+    last_of: &(dyn Fn(u32) -> Option<[f64; 2]> + Sync),
+) -> (Multipliers, f64) {
+    let tm = tr.timer();
+    let graph = tm.graph();
     let ends: Vec<Option<[f64; 2]>> = map_range(z.len(), |k| {
         let v = z[k];
         let info = tm.vertex_info(VertexId(v));
         let comb = info.cell.is_some_and(|c| libs.master(c).seq.is_none());
         let is_out = info
             .cell
-            .is_some_and(|c| dir_of(c, info.pin) == Some(PinDirection::Output));
+            .is_some_and(|c| dir_of(libs, c, info.pin) == Some(PinDirection::Output));
         if comb || is_out || graph.fanin.row(v as usize).is_empty() {
             return None;
         }
@@ -917,8 +1063,6 @@ fn sweep(
         Some([l[0] * f[0], l[1] * f[1]])
     });
     let total: f64 = ends.iter().flatten().map(|e| e[0] + e[1]).sum();
-    // What an endpoint with the mean last multiplier and the factor 1 has: the unit of a sink
-    // outside the zone.
     let unit = {
         let (sum, n) = ends.iter().enumerate().filter(|(_, e)| e.is_some()).fold(
             (0.0, 0_u32),
@@ -933,7 +1077,7 @@ fn sweep(
             0.0
         }
     };
-    let mut mu = Multipliers {
+    let mu = Multipliers {
         nu: ends
             .iter()
             .map(|e| match e {
@@ -944,33 +1088,26 @@ fn sweep(
         slew: vec![[0.0; 2]; z.len()],
         z,
     };
-    let drc = tr.drc()?;
-    let ix = drc.drc_index();
-    let trial = drc.stage()?;
-    let inputs = drc.driver_inputs();
-    let at_slews = drc.stage()?.with_inputs(&inputs);
-    let rc = RuleCx {
-        drc,
-        ix: &ix,
-        calc: &trial,
-        snap,
-        libs,
-        at: &at,
-        fallback: run.rules.fanout_fallback,
-    };
-    let up = Update { worst, t, k: k_now };
+    (mu, unit)
+}
+
+/// The projection from the last level to the first, the cells of a level in parallel: the
+/// multipliers of the input pins go into `mu`, and the multipliers of the cell arcs of each
+/// cell are returned.
+fn project_levels(
+    tr: &TimingReady<'_>,
+    rc: &RuleCx<'_>,
+    calc: &StageCalc<'_>,
+    (cells, order, levels): (&[ZCell], &[usize], &[std::ops::Range<usize>]),
+    mu: &mut Multipliers,
+    last_of: &(dyn Fn(u32) -> Option<[f64; 2]> + Sync),
+    up: Update,
+) -> Result<Vec<Vec<[f64; 2]>>, Diagnostic> {
     let mut arcs: Vec<Vec<[f64; 2]>> = vec![Vec::new(); cells.len()];
     for lv in levels.iter().rev() {
+        let read: &Multipliers = mu;
         let done: Vec<Result<Projected, Diagnostic>> = map_range(lv.len(), |k| {
-            project(
-                &tr,
-                &rc,
-                &at_slews,
-                &cells[order[lv.start + k]],
-                &mu,
-                &last_of,
-                up,
-            )
+            project(tr, rc, calc, &cells[order[lv.start + k]], read, last_of, up)
         });
         for (k, p) in done.into_iter().enumerate() {
             let p = p?;
@@ -983,11 +1120,19 @@ fn sweep(
             arcs[order[lv.start + k]] = p.arcs;
         }
     }
-    let _p = cx.env.live.phase("joint_sweep");
-    // The weight of a ps of slew at each input pin of the cells, in parallel per cell.
-    let slews: Vec<Result<Vec<[f64; 2]>, Diagnostic>> = map_range(cells.len(), |k| {
-        slew_weights(&rc, &at_slews, &cells[k], &arcs[k])
-    });
+    Ok(arcs)
+}
+
+/// The weight of a ps of slew at each input pin of the cells, in parallel per cell, into `mu`.
+fn slews_of(
+    rc: &RuleCx<'_>,
+    calc: &StageCalc<'_>,
+    cells: &[ZCell],
+    arcs: &[Vec<[f64; 2]>],
+    mu: &mut Multipliers,
+) -> Result<(), Diagnostic> {
+    let slews: Vec<Result<Vec<[f64; 2]>, Diagnostic>> =
+        map_range(cells.len(), |k| slew_weights(rc, calc, &cells[k], &arcs[k]));
     for (k, s) in slews.into_iter().enumerate() {
         let s = s?;
         for (j, &(v, _)) in cells[k].ins.iter().enumerate() {
@@ -996,45 +1141,24 @@ fn sweep(
             }
         }
     }
-    let area_of = |c: LibCellId| libs.master(c).area_um2.filter(|a| a.is_finite());
-    let zone_area: f64 = cells
-        .iter()
-        .filter(|c| c.free)
-        .filter_map(|c| area_of(c.cell))
-        .sum();
-    let side = |v: u32| -> [f64; 2] {
-        let f = fac(v);
-        [f[0] * unit, f[1] * unit]
-    };
-    let sx = SweepCx {
-        rc: &rc,
-        calc: &at_slews,
-        sizes: &run.sizes,
-        vt: &run.vt,
-        cells: &cells,
-        mu: &mu,
-        alpha: if zone_area > 0.0 && !cfg.faults.no_area_weight {
-            cfg.area_weight * t / zone_area
-        } else {
-            0.0
-        },
-        side: &side,
-        tr: &tr,
-        bound: Bound {
-            worst,
-            share: cfg.share,
-            free: cfg.faults.no_bound,
-        },
-        faults: cfg.faults,
-    };
-    // 3. The sweep: the cells of a level in parallel, on the cells chosen in the levels before.
-    let mut cur: Vec<LibCellId> = cells.iter().map(|c| c.cell).collect();
-    let mut later: Vec<[f64; 2]> = vec![[0.0; 2]; mu.z.len()];
+    Ok(())
+}
+
+/// Step 3 over the levels, the cells of a level in parallel on the cells chosen in the levels
+/// before: the cell of each cell of the zone after the sweep, and the members a design rule
+/// and the bound refused.
+fn choose_levels(
+    sx: &SweepCx<'_, '_>,
+    order: &[usize],
+    levels: &[std::ops::Range<usize>],
+) -> Result<(Vec<LibCellId>, u64, u64), Diagnostic> {
+    let mut cur: Vec<LibCellId> = sx.cells.iter().map(|c| c.cell).collect();
+    let mut later: Vec<[f64; 2]> = vec![[0.0; 2]; sx.mu.z.len()];
     let mut refused = 0_u64;
     let mut bounded = 0_u64;
-    for lv in &levels {
+    for lv in levels {
         let picked: Vec<Result<Choice, Diagnostic>> =
-            map_range(lv.len(), |k| choose(&sx, order[lv.start + k], &cur, &later));
+            map_range(lv.len(), |k| choose(sx, order[lv.start + k], &cur, &later));
         for (k, p) in picked.into_iter().enumerate() {
             let p = p?;
             refused += p.refused;
@@ -1043,18 +1167,24 @@ fn sweep(
                 cur[order[lv.start + k]] = to;
             }
             for (v, l) in p.later {
-                if let Some(zi) = mu.index(v) {
+                if let Some(zi) = sx.mu.index(v) {
                     later[zi] = l;
                 }
             }
             for (v, l) in p.side {
-                if let Some(zi) = mu.index(v) {
+                if let Some(zi) = sx.mu.index(v) {
                     later[zi][0] += l[0];
                     later[zi][1] += l[1];
                 }
             }
         }
     }
+    Ok((cur, refused, bounded))
+}
+
+/// The resizes of a sweep, in the order of the cells, and the area they add in um^2.
+fn steps_of(libs: &LibSet, cells: &[ZCell], cur: &[LibCellId]) -> (Vec<ResizePlan>, f64) {
+    let area_of = |c: LibCellId| libs.master(c).area_um2.filter(|a| a.is_finite());
     let mut steps = Vec::new();
     let mut area = 0.0;
     for (k, c) in cells.iter().enumerate() {
@@ -1069,22 +1199,7 @@ fn sweep(
             });
         }
     }
-    let mut multipliers: Vec<(u32, [f64; 2])> =
-        mu.z.iter()
-            .zip(&mu.nu)
-            .filter(|(_, n)| n[0] > 0.0 || n[1] > 0.0)
-            .filter_map(|(&v, &n)| tm.vertex_key(VertexId(v)).map(|key| (key, n)))
-            .collect();
-    multipliers.sort_unstable_by_key(|e| e.0);
-    Ok(Some(Swept {
-        steps,
-        multipliers,
-        vertices: mu.z.len() as u64,
-        cells: n_free as u64,
-        refused,
-        bounded,
-        area,
-    }))
+    (steps, area)
 }
 
 /// The slack scale of the multiplier update: the worst slack, the shortest clock period less
@@ -1424,11 +1539,6 @@ impl Bound {
 /// input pin (the timer's, later by what the levels before changed and by what the new pin
 /// capacitance does to the net in front) plus the delay of the member through that pin at the
 /// slew the net in front gives. So only the latest arc of each edge counts, as in the timer.
-#[allow(
-    clippy::too_many_lines,
-    clippy::many_single_char_names,
-    reason = "the reads of one cell in order, with the short names of its sums"
-)]
 fn choose(
     sx: &SweepCx<'_, '_>,
     k: usize,
@@ -1438,8 +1548,6 @@ fn choose(
     let c = &sx.cells[k];
     let rc = sx.rc;
     let libs = rc.libs;
-    let d = &rc.snap.design;
-    let tm = rc.drc.timer();
     let mut choice = Choice {
         to: None,
         refused: 0,
@@ -1447,301 +1555,44 @@ fn choose(
         later: Vec::new(),
         side: Vec::new(),
     };
-    let later_of = |v: u32| {
-        if sx.faults.no_carry {
-            return [0.0; 2];
-        }
-        sx.mu.index(v).map_or([0.0; 2], |zi| later[zi])
-    };
-    // The arrival at an output over the arcs seen so far and one more: the later one.
-    let earliest = sx.faults.earliest_arc;
-    let latest = |so_far: f64, a: f64| {
-        if earliest && so_far.is_finite() {
-            so_far.min(a)
-        } else {
-            so_far.max(a)
-        }
-    };
-    let slack_of = |v: u32| {
-        sx.tr
-            .slack(VertexId(v), El::Late)
-            .unwrap_or([f64::INFINITY; 2])
-    };
-    // The nets of the outputs: their sinks are in later levels, so they have the cells of the
-    // timer. An output the model cannot read is left to the design-rule trial.
-    let mut outs = Vec::new();
-    for &(ov, opin) in &c.outs {
-        let Some(st) = stage_of(rc, ov) else { continue };
-        let tree = sx.calc.stage_tree(st.at, &st.ns.sinks)?;
-        let d0 = sx
-            .calc
-            .driver_pin_delays(c.cell, opin, st.driver, st.at, &st.ns.sinks, None)?;
-        let det0 =
-            sx.calc
-                .driver_stage_detail_on(&tree, c.cell, opin, st.driver, st.at, &st.ns.sinks)?;
-        outs.push((st, tree, opin, d0, det0));
-    }
+    let outs = out_stages(sx, c)?;
     if outs.is_empty() {
         return Ok(choice);
     }
     // The nets in front of the input pins, with the cells chosen so far.
     let mut fronts: Vec<Option<Front>> = Vec::new();
     for &(iv, _) in &c.ins {
-        let front = (|| -> Result<Option<Front>, Diagnostic> {
-            let Some(st) = stage_of(rc, iv) else {
-                return Ok(None);
-            };
-            let Some(at) = st.ns.sink_vertex.iter().position(|&s| s == iv) else {
-                return Ok(None);
-            };
-            let Some((dpin, dcell, out_pin)) = st.ns.driver else {
-                return Ok(None);
-            };
-            let driver_cell = sx
-                .cell_of(*d.pins.inst.get(dpin.raw()))
-                .map_or(dcell, |j| cur[j]);
-            let Some((sinks, changed)) = sinks_now(sx, &st.ns, cur) else {
-                return Ok(None);
-            };
-            let base =
-                sx.calc
-                    .driver_stage_detail(driver_cell, out_pin, st.driver, st.at, &sinks)?;
-            Ok(Some(Front {
-                st,
-                sinks,
-                at,
-                driver_cell,
-                out_pin,
-                dirty: changed || driver_cell != dcell,
-                base,
-                seen: Vec::new(),
-            }))
-        })()?;
-        fronts.push(front);
+        fronts.push(front_of(sx, iv, cur)?);
     }
-    let in_arr: Vec<[f64; 2]> = c
-        .ins
-        .iter()
-        .map(|&(v, _)| sx.tr.late_times(VertexId(v)).0)
-        .collect();
-    let in_later: Vec<[f64; 2]> = c.ins.iter().map(|&(v, _)| later_of(v)).collect();
-    // The member `m`; `None` when a value of it cannot be read.
-    let eval = |m: LibCellId, fronts: &mut [Option<Front>]| -> Result<Option<Eval>, Diagnostic> {
-        let mut e = Eval {
-            out: Vec::new(),
-            out_slew: Vec::new(),
-            side: Vec::new(),
-        };
-        // Per input: how much later the pin is reached with the pin of `m` on its net, and the
-        // slew there (NaN for the slew the timer has).
-        let mut pin_later = vec![[0.0; 2]; c.ins.len()];
-        let mut pin_slew = vec![[f64::NAN; 2]; c.ins.len()];
-        for (j, f) in fronts.iter_mut().enumerate() {
-            let Some(f) = f else { continue };
-            let ipin = c.ins[j].1;
-            let det = if m == c.cell {
-                None
-            } else {
-                let Some(cap) = tm.pin_cap_ff(Scenario(0), m, ipin) else {
-                    return Ok(None);
-                };
-                let bits = cap.to_bits();
-                if !f.seen.iter().any(|s| s.0 == bits) {
-                    let mut sinks = f.sinks.clone();
-                    sinks[f.at].cap_ff = cap;
-                    sinks[f.at].pin = Some((m, ipin));
-                    let det = sx.calc.driver_stage_detail(
-                        f.driver_cell,
-                        f.out_pin,
-                        f.st.driver,
-                        f.st.at,
-                        &sinks,
-                    )?;
-                    f.seen.push((bits, det));
-                }
-                f.seen.iter().find(|s| s.0 == bits).map(|s| &s.1)
-            };
-            let mut side = vec![([0.0; 2], [0.0; 2]); f.sinks.len()];
-            if let Some(det) = det {
-                for (i, s) in side.iter_mut().enumerate() {
-                    let (a1, a0) = (arrival(det, i), arrival(&f.base, i));
-                    let (s1, s0) = (slew_at(det, i), slew_at(&f.base, i));
-                    for rf in 0..2 {
-                        let (Some(da), Some(ds)) = (diff(a1[rf], a0[rf]), diff(s1[rf], s0[rf]))
-                        else {
-                            return Ok(None);
-                        };
-                        if i == f.at {
-                            pin_later[j][rf] = da;
-                        } else {
-                            s.0[rf] = da;
-                            s.1[rf] = ds;
-                        }
-                    }
-                }
-                pin_slew[j] = slew_at(det, f.at);
-            } else if f.dirty {
-                pin_slew[j] = slew_at(&f.base, f.at);
-            }
-            e.side.push(side);
-        }
-        for (st, tree, opin, d0, det0) in &outs {
-            let plain =
-                sx.calc
-                    .driver_pin_delays(m, *opin, st.driver, st.at, &st.ns.sinks, None)?;
-            let det =
-                sx.calc
-                    .driver_stage_detail_on(tree, m, *opin, st.driver, st.at, &st.ns.sinks)?;
-            let reach = reach(libs, c.cell, &c.ins, *opin);
-            let mut a_new = [f64::NEG_INFINITY; 2];
-            let mut a_old = [f64::NEG_INFINITY; 2];
-            for (j, &(_, ipin)) in c.ins.iter().enumerate() {
-                let through = if pin_slew[j][0].is_nan() && pin_slew[j][1].is_nan() {
-                    plain
-                        .iter()
-                        .find(|x| x.0 == ipin)
-                        .map_or([f64::NAN; 2], |x| x.1)
-                } else {
-                    sx.calc
-                        .driver_arc_detail_on(
-                            tree,
-                            (m, *opin, st.driver),
-                            st.at,
-                            &st.ns.sinks,
-                            (ipin, pin_slew[j]),
-                        )?
-                        .delay_ps
-                };
-                let old = d0
-                    .iter()
-                    .find(|x| x.0 == ipin)
-                    .map_or([f64::NAN; 2], |x| x.1);
-                for rf_in in 0..2 {
-                    if !in_arr[j][rf_in].is_finite() {
-                        continue;
-                    }
-                    for rf_out in 0..2 {
-                        if !reach[j][rf_in][rf_out] {
-                            continue;
-                        }
-                        if old[rf_out].is_finite() != through[rf_out].is_finite() {
-                            return Ok(None);
-                        }
-                        if old[rf_out].is_finite() {
-                            a_old[rf_out] = latest(a_old[rf_out], in_arr[j][rf_in] + old[rf_out]);
-                            a_new[rf_out] = latest(
-                                a_new[rf_out],
-                                in_arr[j][rf_in]
-                                    + in_later[j][rf_in]
-                                    + pin_later[j][rf_in]
-                                    + through[rf_out],
-                            );
-                        }
-                    }
-                }
-            }
-            let mut out = Vec::with_capacity(st.ns.sinks.len());
-            let mut slews = Vec::with_capacity(st.ns.sinks.len());
-            for i in 0..st.ns.sinks.len() {
-                let mut l = [0.0; 2];
-                for rf in 0..2 {
-                    let w1 = det.sink[rf].get(i).map_or(f64::NAN, |w| w.delay_ps);
-                    let w0 = det0.sink[rf].get(i).map_or(f64::NAN, |w| w.delay_ps);
-                    let Some(dw) = diff(w1, w0) else {
-                        return Ok(None);
-                    };
-                    if a_new[rf].is_finite() && a_old[rf].is_finite() {
-                        l[rf] = a_new[rf] - a_old[rf] + dw;
-                    }
-                }
-                out.push(l);
-                slews.push(slew_at(&det, i));
-            }
-            e.out.push(out);
-            e.out_slew.push(slews);
-        }
-        Ok(Some(e))
+    let cell_in = CellIn {
+        c,
+        outs,
+        in_arr: c
+            .ins
+            .iter()
+            .map(|&(v, _)| sx.tr.late_times(VertexId(v)).0)
+            .collect(),
+        in_later: c.ins.iter().map(|&(v, _)| later_of(sx, later, v)).collect(),
     };
-    let Some(stay) = eval(c.cell, &mut fronts)? else {
+    let Some(stay) = eval(sx, &cell_in, c.cell, &mut fronts)? else {
         return Ok(choice);
     };
-    let stay_later = |e: &Eval| -> Vec<(u32, [f64; 2])> {
-        let mut v = Vec::new();
-        for (o, (st, ..)) in outs.iter().enumerate() {
-            for (i, &sv) in st.ns.sink_vertex.iter().enumerate() {
-                if sx.mu.index(sv).is_some() {
-                    v.push((sv, e.out[o][i]));
-                }
-            }
-        }
-        v
-    };
-    choice.later = stay_later(&stay);
+    choice.later = sinks_later(sx, &cell_in.outs, &stay);
     let area = |m: LibCellId| libs.master(m).area_um2.filter(|a| a.is_finite());
     let Some(area0) = area(c.cell) else {
         return Ok(choice);
     };
-    // A cell moves within the area limit of the size-up of the search in one iteration, up
-    // or down: the stages are read around the present cells, and the iterations go on.
-    let members: Vec<LibCellId> = if c.free {
-        family_members(libs, sx.sizes, sx.vt, c.cell)
-            .into_iter()
-            .filter(|&m| {
-                area(m).is_some_and(|a| {
-                    a <= area0 * SIZING_AREA_LIMIT && a * SIZING_AREA_LIMIT >= area0
-                })
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
     let mut costs: Vec<(f64, LibCellId, Eval)> = Vec::new();
-    for m in members {
+    for m in members_of(sx, c, area0) {
         if m == c.cell {
             continue;
         }
         let Some(a) = area(m) else { continue };
-        let Some(e) = eval(m, &mut fronts)? else {
+        let Some(e) = eval(sx, &cell_in, m, &mut fronts)? else {
             continue;
         };
-        let mut cost = sx.alpha * (a - area0);
-        let mut ok = true;
-        for (o, (st, ..)) in outs.iter().enumerate() {
-            for (i, &sv) in st.ns.sink_vertex.iter().enumerate() {
-                let (nu, sl, slack) = (sx.nu_at(sv), sx.mu.slew_of(sv), slack_of(sv));
-                for rf in 0..2 {
-                    let by = e.out[o][i][rf] - stay.out[o][i][rf];
-                    cost += nu[rf] * by;
-                    if sl[rf] > 0.0 {
-                        match diff(e.out_slew[o][i][rf], stay.out_slew[o][i][rf]) {
-                            Some(ds) => cost += sl[rf] * ds,
-                            None => ok = false,
-                        }
-                    }
-                    if !sx.bound.allows(slack[rf] - stay.out[o][i][rf], by) {
-                        ok = false;
-                    }
-                }
-            }
-        }
-        let mut fi = 0;
-        for f in fronts.iter().flatten() {
-            for (i, &sv) in f.st.ns.sink_vertex.iter().enumerate() {
-                if i == f.at {
-                    continue;
-                }
-                let (nu, sl, slack) = (sx.nu_at(sv), sx.mu.slew_of(sv), slack_of(sv));
-                let (da, ds) = e.side[fi][i];
-                let was = later_of(sv);
-                for rf in 0..2 {
-                    cost += nu[rf] * da[rf] + sl[rf] * ds[rf];
-                    if !sx.bound.allows(slack[rf] - was[rf], da[rf]) {
-                        ok = false;
-                    }
-                }
-            }
-            fi += 1;
-        }
+        let weighted_area = sx.alpha * (a - area0);
+        let (cost, ok) = cost_of(sx, &cell_in, later, &fronts, (&e, &stay), weighted_area);
         if !cost.is_finite() || cost >= -COST_EPS {
             continue;
         }
@@ -1755,7 +1606,7 @@ fn choose(
     for (_, m, e) in costs {
         if rules_hold(rc, c.inst, m)? && front_holds(rc, (c.inst, c.cell, m), None)? {
             choice.to = Some(m);
-            choice.later = stay_later(&e);
+            choice.later = sinks_later(sx, &cell_in.outs, &e);
             for (fi, f) in fronts.iter().flatten().enumerate() {
                 for (i, &sv) in f.st.ns.sink_vertex.iter().enumerate() {
                     if i != f.at && sx.mu.index(sv).is_some() {
@@ -1768,6 +1619,399 @@ fn choose(
         choice.refused += 1;
     }
     Ok(choice)
+}
+
+/// The net of one output pin of a cell with the present cell on it.
+struct OutStage {
+    st: Stage,
+    tree: sc_timing::stage::StageTree,
+    opin: u16,
+    /// The delay through each input pin with the present cell.
+    through: Vec<(u16, [f64; 2])>,
+    detail: StageDetail,
+}
+
+/// What the members of one cell are read against: the nets of its outputs, the arrival the
+/// timer has at each input pin and how much later the levels before made it.
+struct CellIn<'a> {
+    c: &'a ZCell,
+    outs: Vec<OutStage>,
+    in_arr: Vec<[f64; 2]>,
+    in_later: Vec<[f64; 2]>,
+}
+
+/// How much later the vertex `v` is reached with the cells chosen so far than in the timer.
+fn later_of(sx: &SweepCx<'_, '_>, later: &[[f64; 2]], v: u32) -> [f64; 2] {
+    if sx.faults.no_carry {
+        return [0.0; 2];
+    }
+    sx.mu.index(v).map_or([0.0; 2], |zi| later[zi])
+}
+
+/// The late slack of the vertex `v` by edge, `+inf` for none.
+fn slack_at(sx: &SweepCx<'_, '_>, v: u32) -> [f64; 2] {
+    sx.tr
+        .slack(VertexId(v), El::Late)
+        .unwrap_or([f64::INFINITY; 2])
+}
+
+/// The nets of the outputs of `c`: their sinks are in later levels, so they have the cells of
+/// the timer. An output the model cannot read is left to the design-rule trial.
+fn out_stages(sx: &SweepCx<'_, '_>, c: &ZCell) -> Result<Vec<OutStage>, Diagnostic> {
+    let mut outs = Vec::new();
+    for &(ov, opin) in &c.outs {
+        let Some(st) = stage_of(sx.rc, ov) else {
+            continue;
+        };
+        let tree = sx.calc.stage_tree(st.at, &st.ns.sinks)?;
+        let through =
+            sx.calc
+                .driver_pin_delays(c.cell, opin, st.driver, st.at, &st.ns.sinks, None)?;
+        let detail =
+            sx.calc
+                .driver_stage_detail_on(&tree, c.cell, opin, st.driver, st.at, &st.ns.sinks)?;
+        outs.push(OutStage {
+            st,
+            tree,
+            opin,
+            through,
+            detail,
+        });
+    }
+    Ok(outs)
+}
+
+/// The net in front of the input pin vertex `iv`, with the cells chosen so far (`cur`);
+/// `None` when the model cannot read it.
+fn front_of(sx: &SweepCx<'_, '_>, iv: u32, cur: &[LibCellId]) -> Result<Option<Front>, Diagnostic> {
+    let d = &sx.rc.snap.design;
+    let Some(st) = stage_of(sx.rc, iv) else {
+        return Ok(None);
+    };
+    let Some(at) = st.ns.sink_vertex.iter().position(|&s| s == iv) else {
+        return Ok(None);
+    };
+    let Some((dpin, dcell, out_pin)) = st.ns.driver else {
+        return Ok(None);
+    };
+    let driver_cell = sx
+        .cell_of(*d.pins.inst.get(dpin.raw()))
+        .map_or(dcell, |j| cur[j]);
+    let Some((sinks, changed)) = sinks_now(sx, &st.ns, cur) else {
+        return Ok(None);
+    };
+    let base = sx
+        .calc
+        .driver_stage_detail(driver_cell, out_pin, st.driver, st.at, &sinks)?;
+    Ok(Some(Front {
+        st,
+        sinks,
+        at,
+        driver_cell,
+        out_pin,
+        dirty: changed || driver_cell != dcell,
+        base,
+        seen: Vec::new(),
+    }))
+}
+
+/// What the input pins of a member do to the nets in front of them.
+struct PinEffects {
+    /// Per input: how much later the pin is reached with the pin of the member on its net.
+    later: Vec<[f64; 2]>,
+    /// Per input: the slew at the pin (NaN for the slew the timer has).
+    slew: Vec<[f64; 2]>,
+    /// As [`Eval::side`].
+    side: Vec<Vec<([f64; 2], [f64; 2])>>,
+}
+
+/// The effects of the input pins of the member `m` of the cell `c`; `None` when a value of it
+/// cannot be read. A stage read for a pin capacitance is kept in the front.
+fn pin_effects(
+    sx: &SweepCx<'_, '_>,
+    c: &ZCell,
+    m: LibCellId,
+    fronts: &mut [Option<Front>],
+) -> Result<Option<PinEffects>, Diagnostic> {
+    let tm = sx.rc.drc.timer();
+    let mut fx = PinEffects {
+        later: vec![[0.0; 2]; c.ins.len()],
+        slew: vec![[f64::NAN; 2]; c.ins.len()],
+        side: Vec::new(),
+    };
+    for (j, f) in fronts.iter_mut().enumerate() {
+        let Some(f) = f else { continue };
+        let ipin = c.ins[j].1;
+        let det = if m == c.cell {
+            None
+        } else {
+            let Some(cap) = tm.pin_cap_ff(Scenario(0), m, ipin) else {
+                return Ok(None);
+            };
+            let bits = cap.to_bits();
+            if !f.seen.iter().any(|s| s.0 == bits) {
+                let mut sinks = f.sinks.clone();
+                sinks[f.at].cap_ff = cap;
+                sinks[f.at].pin = Some((m, ipin));
+                let det = sx.calc.driver_stage_detail(
+                    f.driver_cell,
+                    f.out_pin,
+                    f.st.driver,
+                    f.st.at,
+                    &sinks,
+                )?;
+                f.seen.push((bits, det));
+            }
+            f.seen.iter().find(|s| s.0 == bits).map(|s| &s.1)
+        };
+        let mut side = vec![([0.0; 2], [0.0; 2]); f.sinks.len()];
+        if let Some(det) = det {
+            for (i, s) in side.iter_mut().enumerate() {
+                let (a1, a0) = (arrival(det, i), arrival(&f.base, i));
+                let (s1, s0) = (slew_at(det, i), slew_at(&f.base, i));
+                for rf in 0..2 {
+                    let (Some(da), Some(ds)) = (diff(a1[rf], a0[rf]), diff(s1[rf], s0[rf])) else {
+                        return Ok(None);
+                    };
+                    if i == f.at {
+                        fx.later[j][rf] = da;
+                    } else {
+                        s.0[rf] = da;
+                        s.1[rf] = ds;
+                    }
+                }
+            }
+            fx.slew[j] = slew_at(det, f.at);
+        } else if f.dirty {
+            fx.slew[j] = slew_at(&f.base, f.at);
+        }
+        fx.side.push(side);
+    }
+    Ok(Some(fx))
+}
+
+/// Per sink of an output net and edge: the arrival less the arrival the timer has, and the
+/// slew.
+type SinkEffects = (Vec<[f64; 2]>, Vec<[f64; 2]>);
+
+/// The arrival at an output over the arcs seen so far and one more: the later one (the
+/// earlier one under the test fault).
+fn latest(earliest: bool, so_far: f64, a: f64) -> f64 {
+    if earliest && so_far.is_finite() {
+        so_far.min(a)
+    } else {
+        so_far.max(a)
+    }
+}
+
+/// What the member `m` does at the sinks of one output net: per sink and edge the arrival less
+/// the arrival the timer has, and the slew. `None` when a value of it cannot be read.
+///
+/// The arrival at the output is the latest over the arcs of the cell of the arrival at their
+/// input pin (the timer's, later by what the levels before changed and by what the new pin
+/// capacitance does to the net in front) plus the delay of the member through that pin at the
+/// slew the net in front gives. So only the latest arc of each edge counts, as in the timer.
+#[allow(
+    clippy::needless_range_loop,
+    reason = "the edges are indices of several arrays"
+)]
+fn out_effects(
+    sx: &SweepCx<'_, '_>,
+    cell_in: &CellIn<'_>,
+    m: LibCellId,
+    out: &OutStage,
+    fx: &PinEffects,
+) -> Result<Option<SinkEffects>, Diagnostic> {
+    let c = cell_in.c;
+    let (st, opin) = (&out.st, out.opin);
+    let earliest = sx.faults.earliest_arc;
+    let plain = sx
+        .calc
+        .driver_pin_delays(m, opin, st.driver, st.at, &st.ns.sinks, None)?;
+    let det = sx
+        .calc
+        .driver_stage_detail_on(&out.tree, m, opin, st.driver, st.at, &st.ns.sinks)?;
+    let reach = reach(sx.rc.libs, c.cell, &c.ins, opin);
+    let mut a_new = [f64::NEG_INFINITY; 2];
+    let mut a_old = [f64::NEG_INFINITY; 2];
+    for (j, &(_, ipin)) in c.ins.iter().enumerate() {
+        let through = if fx.slew[j][0].is_nan() && fx.slew[j][1].is_nan() {
+            plain
+                .iter()
+                .find(|x| x.0 == ipin)
+                .map_or([f64::NAN; 2], |x| x.1)
+        } else {
+            sx.calc
+                .driver_arc_detail_on(
+                    &out.tree,
+                    (m, opin, st.driver),
+                    st.at,
+                    &st.ns.sinks,
+                    (ipin, fx.slew[j]),
+                )?
+                .delay_ps
+        };
+        let old = out
+            .through
+            .iter()
+            .find(|x| x.0 == ipin)
+            .map_or([f64::NAN; 2], |x| x.1);
+        for rf_in in 0..2 {
+            if !cell_in.in_arr[j][rf_in].is_finite() {
+                continue;
+            }
+            for rf_out in 0..2 {
+                if !reach[j][rf_in][rf_out] {
+                    continue;
+                }
+                if old[rf_out].is_finite() != through[rf_out].is_finite() {
+                    return Ok(None);
+                }
+                if old[rf_out].is_finite() {
+                    a_old[rf_out] = latest(
+                        earliest,
+                        a_old[rf_out],
+                        cell_in.in_arr[j][rf_in] + old[rf_out],
+                    );
+                    a_new[rf_out] = latest(
+                        earliest,
+                        a_new[rf_out],
+                        cell_in.in_arr[j][rf_in]
+                            + cell_in.in_later[j][rf_in]
+                            + fx.later[j][rf_in]
+                            + through[rf_out],
+                    );
+                }
+            }
+        }
+    }
+    let mut later = Vec::with_capacity(st.ns.sinks.len());
+    let mut slews = Vec::with_capacity(st.ns.sinks.len());
+    for i in 0..st.ns.sinks.len() {
+        let mut l = [0.0; 2];
+        for rf in 0..2 {
+            let w1 = det.sink[rf].get(i).map_or(f64::NAN, |w| w.delay_ps);
+            let w0 = out.detail.sink[rf].get(i).map_or(f64::NAN, |w| w.delay_ps);
+            let Some(dw) = diff(w1, w0) else {
+                return Ok(None);
+            };
+            if a_new[rf].is_finite() && a_old[rf].is_finite() {
+                l[rf] = a_new[rf] - a_old[rf] + dw;
+            }
+        }
+        later.push(l);
+        slews.push(slew_at(&det, i));
+    }
+    Ok(Some((later, slews)))
+}
+
+/// The member `m` of the cell of `cell_in`; `None` when a value of it cannot be read.
+fn eval(
+    sx: &SweepCx<'_, '_>,
+    cell_in: &CellIn<'_>,
+    m: LibCellId,
+    fronts: &mut [Option<Front>],
+) -> Result<Option<Eval>, Diagnostic> {
+    let Some(fx) = pin_effects(sx, cell_in.c, m, fronts)? else {
+        return Ok(None);
+    };
+    let mut e = Eval {
+        out: Vec::new(),
+        out_slew: Vec::new(),
+        side: Vec::new(),
+    };
+    for out in &cell_in.outs {
+        let Some((later, slews)) = out_effects(sx, cell_in, m, out, &fx)? else {
+            return Ok(None);
+        };
+        e.out.push(later);
+        e.out_slew.push(slews);
+    }
+    e.side = fx.side;
+    Ok(Some(e))
+}
+
+/// By sink vertex of the output nets that is in the zone: the arrival with the member of `e`
+/// less the arrival the timer has.
+fn sinks_later(sx: &SweepCx<'_, '_>, outs: &[OutStage], e: &Eval) -> Vec<(u32, [f64; 2])> {
+    let mut v = Vec::new();
+    for (o, out) in outs.iter().enumerate() {
+        for (i, &sv) in out.st.ns.sink_vertex.iter().enumerate() {
+            if sx.mu.index(sv).is_some() {
+                v.push((sv, e.out[o][i]));
+            }
+        }
+    }
+    v
+}
+
+/// The members the cell `c` of area `area0` may take in one iteration: those of its size
+/// family within the area limit of the size-up of the search, up or down. The stages are read
+/// around the present cells, and the iterations go on. None for a cell that keeps its size.
+fn members_of(sx: &SweepCx<'_, '_>, c: &ZCell, area0: f64) -> Vec<LibCellId> {
+    if !c.free {
+        return Vec::new();
+    }
+    let libs = sx.rc.libs;
+    let area = |m: LibCellId| libs.master(m).area_um2.filter(|a| a.is_finite());
+    family_members(libs, sx.sizes, sx.vt, c.cell)
+        .into_iter()
+        .filter(|&m| {
+            area(m)
+                .is_some_and(|a| a <= area0 * SIZING_AREA_LIMIT && a * SIZING_AREA_LIMIT >= area0)
+        })
+        .collect()
+}
+
+/// The cost of the member of `e` against the present cell (`stay`), from `weighted_area` on:
+/// the multiplier-weighted change of the arrivals and slews at the sinks of the output nets
+/// and at the other sinks of the nets in front. The flag is whether every pin it makes later
+/// stays within the bound.
+fn cost_of(
+    sx: &SweepCx<'_, '_>,
+    cell_in: &CellIn<'_>,
+    later: &[[f64; 2]],
+    fronts: &[Option<Front>],
+    (e, stay): (&Eval, &Eval),
+    weighted_area: f64,
+) -> (f64, bool) {
+    let mut cost = weighted_area;
+    let mut ok = true;
+    for (o, out) in cell_in.outs.iter().enumerate() {
+        for (i, &sv) in out.st.ns.sink_vertex.iter().enumerate() {
+            let (nu, sl, slack) = (sx.nu_at(sv), sx.mu.slew_of(sv), slack_at(sx, sv));
+            for rf in 0..2 {
+                let by = e.out[o][i][rf] - stay.out[o][i][rf];
+                cost += nu[rf] * by;
+                if sl[rf] > 0.0 {
+                    match diff(e.out_slew[o][i][rf], stay.out_slew[o][i][rf]) {
+                        Some(ds) => cost += sl[rf] * ds,
+                        None => ok = false,
+                    }
+                }
+                if !sx.bound.allows(slack[rf] - stay.out[o][i][rf], by) {
+                    ok = false;
+                }
+            }
+        }
+    }
+    for (fi, f) in fronts.iter().flatten().enumerate() {
+        for (i, &sv) in f.st.ns.sink_vertex.iter().enumerate() {
+            if i == f.at {
+                continue;
+            }
+            let (nu, sl, slack) = (sx.nu_at(sv), sx.mu.slew_of(sv), slack_at(sx, sv));
+            let (da, ds) = e.side[fi][i];
+            let was = later_of(sx, later, sv);
+            for rf in 0..2 {
+                cost += nu[rf] * da[rf] + sl[rf] * ds[rf];
+                if !sx.bound.allows(slack[rf] - was[rf], da[rf]) {
+                    ok = false;
+                }
+            }
+        }
+    }
+    (cost, ok)
 }
 
 #[cfg(test)]
