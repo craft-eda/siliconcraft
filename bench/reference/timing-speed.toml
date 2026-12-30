@@ -26,16 +26,15 @@ bytes_factor = 1.02
 # shared.
 
 [[design]]
-# The numbers of this entry are those of the former pinned netlist; `bench timing --pin` replaces them.
 name = "ibex.minimal"
-cells = 14019
-pins = 109746
+cells = 14789
+pins = 116079
 steps = 1000
-load_average = 48.4
-full_correlate_s = 1.335
-resize_slack_us = 7727.5
-evaluate_us = 4935.45
-bytes_per_pin = 251.9
+load_average = 7.7
+full_correlate_s = 0.217
+resize_slack_us = 2144.1
+evaluate_us = 2096.93
+bytes_per_pin = 238.1
 known_misses = ["resize_slack_us", "evaluate_us"]
 
 [[design]]
