@@ -23,6 +23,21 @@ fn every_truncation_of_a_valid_archive_is_an_error() {
     assert!(Archive::from_bytes(full).is_ok());
 }
 
+#[test]
+fn an_archive_of_another_format_version_is_refused_by_the_version_check() {
+    let good = sc_tiles_test_archive();
+    assert_eq!(good[8..12], 1u32.to_le_bytes());
+    for version in [0u32, 2] {
+        let mut other = good.clone();
+        other[8..12].copy_from_slice(&version.to_le_bytes());
+        let e = Archive::from_bytes(other).err().unwrap();
+        assert!(
+            matches!(e, ArchiveError::Malformed("unknown version")),
+            "version {version}: {e:?}"
+        );
+    }
+}
+
 fn sc_tiles_test_archive() -> Vec<u8> {
     use sc_core::geom::{Point, Rect};
     let mut db = sc_db::Db::new();
