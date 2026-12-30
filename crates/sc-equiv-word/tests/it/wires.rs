@@ -159,7 +159,7 @@ module \"top\" {
     let ir = read_text(text, "t.wir").unwrap().0;
     let e = sc_equiv_word::to_model_with(&ir, "top", &lib).unwrap_err();
     assert_eq!(e.len(), 1, "{e:?}");
-    assert_eq!(e[0].code().as_str(), "EQV0351", "{e:?}");
+    assert_eq!(e[0].code().as_str(), "EQV0372", "{e:?}");
     assert!(
         e[0].message.contains("module `top`") && e[0].message.contains("`g0`"),
         "{}",

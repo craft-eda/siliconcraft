@@ -15,13 +15,9 @@
 //!   `EQV0148`. Positional connections and parameter overrides are `EQV0101`. An `inout` pin of
 //!   the cell, an input pin that reads wire bits (a load) and an output pin that drives them
 //!   are wire members, see [`crate::map::wires`].
-//! - An integrated clock gate of the library (`clock_gating_integrated_cell`) is split by
-//!   [`CellLib::split_gate`], the function the Word IR side calls too: the clock, enable, test
-//!   enable and gated clock pins become a [`ClockGate`] (a missing test pin is the constant 0)
-//!   and every other pin stays on a cell instance of the same name only when one of them is
-//!   neither the enable nor the test enable
-//!   ([`sc_equiv_model::cells::GateSplit::keeps_instance`]); otherwise the gate node is
-//!   the whole cell and the miter compares its enable through the registers it clocks.
+//! - What the cell is, the clock gate, its function or a black box, is decided by
+//!   [`sc_equiv_model::cells::Binder`] when the body is mapped, as for the Word IR. A gate that
+//!   does not bind its clock, enable or gated clock pin is `EQV0149`.
 //!
 //! - A module that a black-box entry names ([`CellLib::with_black_boxes`], the `black_boxes` of
 //!   `equiv.netlist`) is not mapped: each instance is an `InstTarget::Cell` of the entry, in the
@@ -35,11 +31,11 @@ use sc_api::coverage::Construct;
 use sc_api::diag::Diagnostic;
 use sc_equiv_model::cells::{BlackBoxEntry, CellLib};
 use sc_equiv_model::codes::{EQV0347, EQV0349};
-use sc_equiv_model::ir::{Bit4, Bits4, ClockGate, Conn, Dir, Inst, InstTarget, Op};
+use sc_equiv_model::ir::{Conn, Dir, Inst, InstTarget, Op};
 
 use crate::ast::{Node, Value};
 use crate::codes::{
-    EQV0101, EQV0104, EQV0115, EQV0116, EQV0139, EQV0148, EQV0149, EQV0150, EQV0195, EQV0196,
+    EQV0101, EQV0104, EQV0115, EQV0116, EQV0139, EQV0148, EQV0150, EQV0195, EQV0196,
 };
 use crate::map::expr::{LvPart, map_expr};
 use crate::map::hier::BodyMap;
@@ -87,10 +83,7 @@ fn malformed(n: &Node, key: &str) -> Vec<Diagnostic> {
 /// `EQV0115` without a library, `EQV0116` for a module the library does not hold, `EQV0148` for
 /// a pin the library does not list, `EQV0101` for a positional connection or a parameter
 /// override, and the errors of the connected expressions.
-#[allow(
-    clippy::too_many_lines,
-    reason = "one pass over the pins, then the gate or cell"
-)]
+#[allow(clippy::too_many_lines, reason = "one pass over the pins")]
 pub fn map_cell_inst(
     bm: &mut BodyMap<'_>,
     inst: &Node,
@@ -237,49 +230,10 @@ pub fn map_cell_inst(
             }
         }
     }
-    let target = InstTarget::Cell(lib.target(def));
-    if info.clock_gate.is_some() {
-        // A gate output that the instance leaves open still gates a clock.
-        let gate = info.clock_gate.as_ref().map(|g| g.out.clone());
-        if let Some(out) = gate
-            && !conns.iter().any(|c| c.port == out && c.dir == Dir::Out)
-        {
-            let sig = bm.ctx.new_sig(1)?;
-            conns.push(Conn {
-                port: out,
-                dir: Dir::Out,
-                sig,
-            });
-        }
-        let g = lib.split_gate(def, &conns).map_err(|why| {
-            one(Diagnostic::new(
-                EQV0149,
-                format!("instance `{name}` of `{def}`: {why}"),
-            ))
-        })?;
-        let te = match g.te {
-            Some(te) => te,
-            None => bm.ctx.constant(Bits4::repeat(Bit4::Zero, 1))?,
-        };
-        bm.ctx.module.clock_gates.push(ClockGate {
-            clk: g.clk,
-            en: g.en,
-            te,
-            gclk: g.gclk,
-        });
-        if g.keeps_instance() {
-            bm.ctx.module.insts.push(Inst {
-                name: sc_equiv_model::ir::gold_inst_name(name).map_err(one)?,
-                target,
-                conns: g.rest,
-            });
-        }
-        return Ok(());
-    }
     let at = bm.ctx.module.insts.len();
     bm.ctx.module.insts.push(Inst {
         name: sc_equiv_model::ir::gold_inst_name(name).map_err(one)?,
-        target,
+        target: InstTarget::Cell(lib.target(def)),
         conns,
     });
     for (role, pin, parts) in &pending {

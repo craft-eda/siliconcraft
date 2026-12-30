@@ -52,7 +52,7 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 use sc_api::coverage::Construct;
 use sc_api::diag::Diagnostic;
-use sc_equiv_model::cells::CellLib;
+use sc_equiv_model::cells::{Binder, CellLib};
 use sc_equiv_model::facts::Facts;
 use sc_equiv_model::ir::{
     Bit4, Bits4, Conn, DeclName, Dir, Inst, InstTarget, Model, Module, ModuleId, Node as ModelNode,
@@ -63,7 +63,8 @@ use sc_equiv_model::rules::Rules;
 use crate::ast::{Ast, Node, NodeId, Value};
 use crate::codes::{
     EQV0101, EQV0104, EQV0112, EQV0133, EQV0139, EQV0141, EQV0142, EQV0143, EQV0144, EQV0145,
-    EQV0146, EQV0160, EQV0161, EQV0162, EQV0163, EQV0165, EQV0190, EQV0191, EQV0192, EQV0193,
+    EQV0146, EQV0149, EQV0160, EQV0161, EQV0162, EQV0163, EQV0165, EQV0190, EQV0191, EQV0192,
+    EQV0193,
 };
 use crate::iface_refs::is_interface;
 use crate::map::expr::{ExprCtx, LvPart, map_expr, name_piece};
@@ -2895,6 +2896,25 @@ struct Mapped {
     cuts: BTreeMap<u32, crate::map::floats::Cuts>,
 }
 
+/// The modules of a design: the mapped bodies, then the modules of the cells, which also get
+/// their entry in `bodies` when the conversions are recorded.
+fn join_modules(
+    mapped: Vec<Option<Module>>,
+    functions: Vec<Module>,
+    records: bool,
+    bodies: &mut BTreeMap<u32, crate::map::floats::Body>,
+) -> Vec<Module> {
+    let mut modules: Vec<Module> = mapped.into_iter().flatten().collect();
+    if records {
+        for (k, m) in (modules.len()..).zip(&functions) {
+            let number = u32::try_from(k).unwrap_or(u32::MAX);
+            bodies.insert(number, crate::map::floats::Body::new(m, &[]));
+        }
+    }
+    modules.extend(functions);
+    modules
+}
+
 fn map_design_inner(
     ast: &Ast,
     top: &str,
@@ -2938,6 +2958,8 @@ fn map_design_inner(
     let mut notes = Vec::new();
     let mut converts = false;
     let mut bodies = BTreeMap::new();
+    let no_cells = CellLib::default();
+    let mut binder = Binder::new(cells.unwrap_or(&no_cells), n, EQV0149);
     while let Some(Reverse(i)) = ready.pop() {
         let Some(mut bm) = d.bms[i].take() else {
             continue;
@@ -2951,13 +2973,14 @@ fn map_design_inner(
         notes.append(&mut bm.ctx.notes);
         let raw = std::mem::take(&mut bm.ctx.facts);
         facts.walk_visits += bm.ctx.fact_walk_visits;
-        let wires = crate::map::wires::finish(&mut bm.ctx);
-        if !wires.is_empty() {
-            model_wires.insert(number, wires);
-        }
+        let mut wires = crate::map::wires::finish(&mut bm.ctx);
         let mut module = bm.ctx.module;
         facts.modules[i] = crate::map::facts::resolve(&module, raw, &mut counts);
         module.ports = model_ports(&d.infos[i]);
+        binder.bind(&mut module, &mut wires)?;
+        if !wires.is_empty() {
+            model_wires.insert(number, wires);
+        }
         if records {
             let body = crate::map::floats::Body::new(&module, &converted);
             bodies.insert(number, body);
@@ -2978,6 +3001,7 @@ fn map_design_inner(
             "a module body instantiates itself",
         )));
     }
+    let modules = join_modules(modules, binder.modules(), records, &mut bodies);
     let cuts = crate::map::floats::check(&bodies)?;
     #[cfg(feature = "mutation-controls")]
     let cuts = if rules.mutation() == Some(sc_equiv_model::rules::Mutation::ConversionKeepsDrive) {
@@ -2986,7 +3010,7 @@ fn map_design_inner(
         cuts
     };
     let model = Model {
-        modules: modules.into_iter().flatten().collect(),
+        modules,
         top: ModuleId(0),
         wires: model_wires,
     };

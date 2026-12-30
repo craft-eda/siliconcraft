@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
-use sc_equiv_model::cells::CellLib;
+use sc_equiv_model::cells::{Binder, CellLib};
 use sc_equiv_model::codes::EQV0351;
 use sc_equiv_model::ir::{
     Bit4, Bits4, CellTarget, ClockGate, Conn, DeclName, Dir, Edge, Inst, InstTarget, Latch, Level,
@@ -72,22 +72,18 @@ pub fn to_model(ir: &WordIr, top: &str) -> Result<Verified, Vec<Diagnostic>> {
     to_model_with(ir, top, &CellLib::default())
 }
 
-/// As [`to_model`], with the cells of a Liberty library. An instance of a library module whose
-/// cell is an integrated clock gate of `lib` becomes a model clock gate (`clk & latch(en | te)`,
-/// `te` = 0 for a cell without a test pin); its other pins stay on a cell instance of the same
-/// name only when one of them is neither the enable nor the test enable
-/// (`GateSplit::keeps_instance`), which the miter then
-/// pairs by name. Every other library instance is a cell as in [`to_model`]; the pin directions
-/// come from the ports of the library module in the text.
+/// As [`to_model`], with the cells of a Liberty library. An instance of a library module is what
+/// `lib` says of the cell ([`sc_equiv_model::cells::Binder`], the rule of the RTL mapping too): a
+/// clock gate, its function, or a black box that the miter pairs by name. The pin directions of
+/// a black box come from the ports of the library module in the text.
 ///
-/// Cost: one lookup in `lib` per instance of a library module, `O(log cells)`, and a copy of
-/// the connections of a gate.
+/// Cost: one lookup in `lib` per instance of a library module, `O(log cells)`, and its pins.
 ///
 /// # Errors
 ///
 /// As [`to_model`], and `EQV0214` for an instance of a clock gate cell whose library module
 /// does not have the clock, enable and gated clock ports of the gate with the directions of the
-/// library.
+/// library, `EQV0371` and `EQV0372` for an instance that does not fit the function of its cell.
 pub fn to_model_with(ir: &WordIr, top: &str, lib: &CellLib) -> Result<Verified, Vec<Diagnostic>> {
     let Mapped { model, notes } = map_ir(ir, top, lib)?;
     verify(&model)?;
@@ -129,8 +125,13 @@ fn map_ir(ir: &WordIr, top: &str, lib: &CellLib) -> Result<Mapped, Vec<Diagnosti
     let mut notes = Vec::new();
     let mut errors = Vec::new();
     let mut cells = BTreeMap::new();
+    let mut binder = Binder::new(lib, reach.len(), EQV0214);
     for m in &reach {
-        match map_module(ir, *m, &ids, &mut cells, lib) {
+        let bound = map_module(ir, *m, &ids, &mut cells, lib).and_then(|(mut module, mut w, n)| {
+            binder.bind(&mut module, &mut w)?;
+            Ok((module, w, n))
+        });
+        match bound {
             Ok((module, w, mut n)) => {
                 if !w.is_empty() {
                     wires.insert(u32::try_from(modules.len()).unwrap_or(u32::MAX), w);
@@ -144,6 +145,7 @@ fn map_ir(ir: &WordIr, top: &str, lib: &CellLib) -> Result<Mapped, Vec<Diagnosti
     if !errors.is_empty() {
         return Err(errors);
     }
+    modules.extend(binder.modules());
     let top = ids.get(&top_id).copied().unwrap_or(ModuleId(0));
     Ok(Mapped {
         model: Model {
@@ -1013,38 +1015,6 @@ impl Cx<'_> {
                 return;
             }
         };
-        if ir.is_library(callee)
-            && self
-                .lib
-                .get(ir.module_name(callee))
-                .is_some_and(|c| c.clock_gate.is_some())
-        {
-            match self.lib.split_gate(ir.module_name(callee), &conns) {
-                Ok(g) => {
-                    let te = g.te.unwrap_or_else(|| {
-                        self.tmp(Op::Const(Bits4::new(vec![Bit4::Zero])), Vec::new(), 1)
-                    });
-                    self.clock_gates.push(ClockGate {
-                        clk: g.clk,
-                        en: g.en,
-                        te,
-                        gclk: g.gclk,
-                    });
-                    if g.keeps_instance() {
-                        self.insts.push(Inst {
-                            name,
-                            target,
-                            conns: g.rest,
-                        });
-                    }
-                }
-                Err(why) => self.errs.push(Diagnostic::new(
-                    EQV0214,
-                    format!("instance `{name_text}` in module {:?}: {why}", self.mname),
-                )),
-            }
-            return;
-        }
         self.inst_pos
             .insert(op, u32::try_from(self.insts.len()).unwrap_or(u32::MAX));
         self.insts.push(Inst {
@@ -1058,8 +1028,7 @@ impl Cx<'_> {
     /// with the members as the model names them. Cost: linear in the bits of the members.
     ///
     /// # Errors
-    /// `EQV0351` for a member that has no place in the model: its instance is a clock gate that
-    /// the model has no instance for, or its port or pin is not there.
+    /// `EQV0351` for a member that has no place in the model: its port or pin is not there.
     fn wires(&self, m: WModuleId) -> Result<Vec<Wire>, Diagnostic> {
         let ir = self.ir;
         let ports = ir.inout_ports(m);
@@ -1120,7 +1089,7 @@ impl Cx<'_> {
                             MemberOf::Pin { inst, .. }
                             | MemberOf::Drive { inst, .. }
                             | MemberOf::Load { inst, .. } => format!(
-                                "the instance `{}`, which has no instance in the model (a clock gate) or no such pin",
+                                "the instance `{}`, which has no such pin",
                                 str_of(ir, ir.op_attr(inst)[1])
                             ),
                         };
