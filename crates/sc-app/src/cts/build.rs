@@ -7,6 +7,7 @@
 //! level (the trees below gates first) are built in parallel with `sc_kernel::try_map` and
 //! committed in tree order, so the result is the same at any thread count.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use sc_api::diag::Diagnostic;
@@ -549,13 +550,15 @@ pub(super) fn setup(ctx: &mut Ctx) -> Result<Setup, Diagnostic> {
     let adopted = match sc_ctree::adopt_to_rebuild(&snap.design, &sources, user) {
         Ok((mut a, stay)) => {
             findings.append(&mut a.notes);
+            // Read once: a scan of the trees for each clock costs clocks times trees.
+            let on_trees: BTreeSet<_> = a
+                .record
+                .trees()
+                .iter()
+                .flat_map(|t| &t.meta().clocks)
+                .collect();
             for c in &timer.resolved().clocks {
-                let on_tree = a
-                    .record
-                    .trees()
-                    .iter()
-                    .any(|t| t.meta().clocks.contains(&c.name));
-                if c.generated.is_some() && on_tree {
+                if c.generated.is_some() && on_trees.contains(&c.name) {
                     findings.push(Diagnostic::new(
                         GENERATED,
                         format!(
