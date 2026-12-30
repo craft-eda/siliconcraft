@@ -804,14 +804,6 @@ impl Tech {
         self.layers.get(l).map_or(&[], |t| t.eol_keepout.as_slice())
     }
 
-    /// The corner spacing rules of layer `l`.
-    #[must_use]
-    pub fn corner_spacing(&self, l: usize) -> &[CornerSpacing] {
-        self.layers
-            .get(l)
-            .map_or(&[], |t| t.corner_spacing.as_slice())
-    }
-
     /// The cut spacing rules of cut layer `l` that apply between two cuts: of one owner
     /// (`same`) or of two. A rule without `SAMENET` applies to cuts of one owner only when the
     /// layer has no `SAMENET` rule.
