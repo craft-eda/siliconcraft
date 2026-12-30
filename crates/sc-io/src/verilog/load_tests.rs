@@ -10,7 +10,7 @@ use sc_db::library::{
 };
 use sc_db::{BusKind, Db, Design, LibSet, LoadedLib, MasterRef, PortDir};
 
-use super::{LoadSummary, load, load_with};
+use super::{Budget, LoadSummary, MAX_NET_BITS, Plan, load, load_with};
 use crate::verilog::Netlist;
 use crate::verilog::read;
 
@@ -621,6 +621,28 @@ fn net_bit_bound() {
     assert_eq!(db.snapshot().design.nets.len(), 0);
     let mut t = db.begin();
     load_with(&nl, None, &mut t, 200).unwrap();
+}
+
+#[test]
+fn modules_checked_apart_find_the_errors_of_the_serial_check() {
+    let src = "module a (input x, output x); INV u (.A(x), .Q(x)); endmodule\n\
+               module b (input p); NOPE n (.A(p)); a i (.z(p)); wire [1:0] q = 3'b0; endmodule\n\
+               module c (input [3:0] w); INV u (.A(w), .Y()); INV u (.A(w[0])); endmodule\n";
+    let nl = netlists(&[src]);
+    let libs = libset();
+    let mods: Vec<_> = nl.iter().flat_map(|n| &n.modules).collect();
+    let mut bud = Budget {
+        used: 0,
+        max: MAX_NET_BITS,
+    };
+    let mut serial = Vec::new();
+    Plan::check_serial(&mods, &libs, &mut bud, &mut serial).unwrap();
+    let (_, _, used, apart) = Plan::check_apart(&mods, &libs, MAX_NET_BITS).unwrap();
+    assert_eq!(format!("{apart:?}"), format!("{serial:?}"));
+    assert_eq!(used, bud.used);
+    assert!(serial.len() >= 5, "{}", codes(&serial).join(" "));
+    // Past the budget the serial check runs and stops at the first row past it.
+    assert!(Plan::check_apart(&mods, &libs, used - 1).is_none());
 }
 
 #[test]

@@ -24,6 +24,8 @@ sc-verilog = { path = "../sc-verilog" }
 # Gzip-compressed inputs (`gzip.rs`).
 flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }
 serde_json = { workspace = true }
+# The Verilog loader checks the modules in parallel (`verilog/load.rs`).
+rayon = "1.12.0"
 
 [dev-dependencies]
 proptest = "1.12.0"

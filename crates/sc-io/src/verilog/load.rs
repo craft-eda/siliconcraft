@@ -21,8 +21,9 @@
 //! only the ports of a module have bit rows.
 
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 use std::sync::Arc;
+
+use rayon::prelude::*;
 
 use sc_api::diag::Diagnostic;
 use sc_core::dsu::Dsu;
@@ -186,7 +187,7 @@ struct InstPlan<'a> {
 /// The nets and instances of one module, checked.
 struct ModPlan<'a> {
     m: &'a Module<'a>,
-    sig: Rc<ModSig<'a>>,
+    sig: Arc<ModSig<'a>>,
     names: HashMap<&'a str, NetDecl>,
     bit_name: Vec<&'a str>,
     bit_idx: Vec<Option<i32>>,
@@ -349,16 +350,17 @@ fn port_slots<'a>(m: &'a Module<'a>, errs: &mut Diags) -> (HashMap<&'a str, usiz
 /// Everything a module needs from the other modules and the library set.
 struct Ctx<'a> {
     mod_index: HashMap<&'a str, usize>,
-    sigs: Vec<Rc<ModSig<'a>>>,
+    sigs: Vec<Arc<ModSig<'a>>>,
     libs: &'a LibSet,
-    lib_pins: HashMap<u32, HashMap<&'a str, usize>>,
 }
 
-impl Ctx<'_> {
-    fn lib_pin(&mut self, cell: LibCellId, name: &str) -> Option<usize> {
+/// The pin indices by name of the library cells a module has looked up.
+type LibPins<'a> = HashMap<u32, HashMap<&'a str, usize>>;
+
+impl<'a> Ctx<'a> {
+    fn lib_pin(&self, pins: &mut LibPins<'a>, cell: LibCellId, name: &str) -> Option<usize> {
         let libs = self.libs;
-        self.lib_pins
-            .entry(cell.raw())
+        pins.entry(cell.raw())
             .or_insert_with(|| {
                 libs.master(cell)
                     .pins
@@ -422,7 +424,7 @@ impl<'a> ModPlan<'a> {
     fn declare(m: &'a Module<'a>, bud: &mut Budget, errs: &mut Diags) -> Result<Self, Diagnostic> {
         let mut p = ModPlan {
             m,
-            sig: Rc::new(ModSig {
+            sig: Arc::new(ModSig {
                 ports: vec![],
                 port_ix: HashMap::new(),
             }),
@@ -484,7 +486,7 @@ impl<'a> ModPlan<'a> {
         for (i, s) in ports.iter().enumerate() {
             port_ix.insert(s.name, i);
         }
-        p.sig = Rc::new(ModSig { ports, port_ix });
+        p.sig = Arc::new(ModSig { ports, port_ix });
         p.declare_nets(bud, errs)?;
         Ok(p)
     }
@@ -771,7 +773,8 @@ impl<'a> ModPlan<'a> {
 
     fn plan_body(
         &mut self,
-        ctx: &mut Ctx<'a>,
+        ctx: &Ctx<'a>,
+        pins: &mut LibPins<'a>,
         bud: &mut Budget,
         errs: &mut Diags,
     ) -> Result<(), Diagnostic> {
@@ -807,7 +810,7 @@ impl<'a> ModPlan<'a> {
                     format!("instance `{}` is declared twice", m.text(inst.name)),
                 ));
             }
-            if let Some(plan) = self.plan_inst(inst, ctx, bud, errs)? {
+            if let Some(plan) = self.plan_inst(inst, ctx, pins, bud, errs)? {
                 self.insts.push(plan);
             }
         }
@@ -858,7 +861,8 @@ impl<'a> ModPlan<'a> {
         inst: &'a Instance,
         master: Master,
         sig: Option<&ModSig<'a>>,
-        ctx: &mut Ctx<'a>,
+        ctx: &Ctx<'a>,
+        pins: &mut LibPins<'a>,
         errs: &mut Diags,
     ) -> Option<Vec<ConnPair<'a>>> {
         let m = self.m;
@@ -873,7 +877,7 @@ impl<'a> ModPlan<'a> {
                 for (pin, e) in v {
                     let ix = match (sig, master) {
                         (Some(s), _) => s.port_ix.get(m.text(*pin)).copied(),
-                        (None, Master::Lib(c)) => ctx.lib_pin(c, m.text(*pin)),
+                        (None, Master::Lib(c)) => ctx.lib_pin(pins, c, m.text(*pin)),
                         (None, Master::Module(_)) => None,
                     };
                     let Some(ix) = ix else {
@@ -935,7 +939,8 @@ impl<'a> ModPlan<'a> {
     fn plan_inst(
         &mut self,
         inst: &'a Instance,
-        ctx: &mut Ctx<'a>,
+        ctx: &Ctx<'a>,
+        pins: &mut LibPins<'a>,
         bud: &mut Budget,
         errs: &mut Diags,
     ) -> Result<Option<InstPlan<'a>>, Diagnostic> {
@@ -958,14 +963,14 @@ impl<'a> ModPlan<'a> {
             return Ok(None);
         };
         let (pin_count, sig) = match master {
-            Master::Module(i) => (ctx.sigs[i].ports.len(), Some(Rc::clone(&ctx.sigs[i]))),
+            Master::Module(i) => (ctx.sigs[i].ports.len(), Some(Arc::clone(&ctx.sigs[i]))),
             Master::Lib(c) => (ctx.libs.master(c).pins.len(), None),
         };
         let rows = sig.as_ref().map_or(pin_count as u64, |s| {
             s.ports.iter().map(|p| u64::from(p.width)).sum()
         });
         bud.charge(rows, &m.file, inst.name.span)?;
-        let Some(mut pairs) = self.conn_pairs(inst, master, sig.as_deref(), ctx, errs) else {
+        let Some(mut pairs) = self.conn_pairs(inst, master, sig.as_deref(), ctx, pins, errs) else {
             return Ok(None);
         };
         pairs.sort_by_key(|p| p.0);
@@ -1106,8 +1111,25 @@ impl<'a> Plan<'a> {
         Err(errs)
     }
 
-    /// Checks every module.
+    /// Checks every module: the modules apart on the thread pool, or one after another when
+    /// that finds an error that stops the check, such as a design past the budget, so the
+    /// diagnostics are those of the serial check.
     fn check(
+        mods: &[&'a Module<'a>],
+        libs: &'a LibSet,
+        bud: &mut Budget,
+        errs: &mut Diags,
+    ) -> Result<(Vec<ModPlan<'a>>, Ctx<'a>), Diagnostic> {
+        if let Some((plans, ctx, used, found)) = Self::check_apart(mods, libs, bud.max) {
+            bud.used = used;
+            errs.extend(found);
+            return Ok((plans, ctx));
+        }
+        Self::check_serial(mods, libs, bud, errs)
+    }
+
+    /// [`Plan::check`] one module after another.
+    fn check_serial(
         mods: &[&'a Module<'a>],
         libs: &'a LibSet,
         bud: &mut Budget,
@@ -1117,20 +1139,75 @@ impl<'a> Plan<'a> {
         for m in mods {
             plans.push(ModPlan::declare(m, bud, errs)?);
         }
-        let mut ctx = Ctx {
+        let ctx = Self::ctx(mods, &plans, libs);
+        let mut pins = LibPins::new();
+        for p in &mut plans {
+            p.plan_body(&ctx, &mut pins, bud, errs)?;
+        }
+        Ok((plans, ctx))
+    }
+
+    fn ctx(mods: &[&'a Module<'a>], plans: &[ModPlan<'a>], libs: &'a LibSet) -> Ctx<'a> {
+        Ctx {
             mod_index: mods
                 .iter()
                 .enumerate()
                 .map(|(i, m)| (m.text(m.name), i))
                 .collect(),
-            sigs: plans.iter().map(|p| Rc::clone(&p.sig)).collect(),
+            sigs: plans.iter().map(|p| Arc::clone(&p.sig)).collect(),
             libs,
-            lib_pins: HashMap::new(),
-        };
-        for p in &mut plans {
-            p.plan_body(&mut ctx, bud, errs)?;
         }
-        Ok((plans, ctx))
+    }
+
+    /// [`Plan::check`] with each module checked apart, each against its own budget: the plans,
+    /// the context, the rows charged and the errors in the order of the serial check (those of
+    /// the declarations of every module, then those of the bodies). `None` when a check stops
+    /// or the rows of all modules are past `max`.
+    #[allow(clippy::type_complexity)]
+    fn check_apart(
+        mods: &[&'a Module<'a>],
+        libs: &'a LibSet,
+        max: u64,
+    ) -> Option<(Vec<ModPlan<'a>>, Ctx<'a>, u64, Diags)> {
+        let unbounded = || Budget {
+            used: 0,
+            max: u64::MAX,
+        };
+        let declared: Vec<_> = mods
+            .par_iter()
+            .map(|m| {
+                let (mut bud, mut errs) = (unbounded(), Diags::new());
+                let plan = ModPlan::declare(m, &mut bud, &mut errs).ok();
+                (plan, bud.used, errs)
+            })
+            .collect();
+        let mut used = 0u64;
+        let mut errs = Diags::new();
+        let mut plans = Vec::with_capacity(mods.len());
+        for (plan, n, e) in declared {
+            plans.push(plan?);
+            used = used.saturating_add(n);
+            errs.extend(e);
+        }
+        let ctx = Self::ctx(mods, &plans, libs);
+        let bodies: Vec<_> = plans
+            .par_iter_mut()
+            .map(|p| {
+                let (mut bud, mut errs) = (unbounded(), Diags::new());
+                let ok = p
+                    .plan_body(&ctx, &mut LibPins::new(), &mut bud, &mut errs)
+                    .is_ok();
+                (ok, bud.used, errs)
+            })
+            .collect();
+        for (ok, n, e) in bodies {
+            if !ok {
+                return None;
+            }
+            used = used.saturating_add(n);
+            errs.extend(e);
+        }
+        (used <= max).then_some((plans, ctx, used, errs))
     }
 
     /// Finds cycles, the top module and the creation order.
@@ -1382,7 +1459,7 @@ impl ModPlan<'_> {
         let m = self.m;
         let mid = txn.add_module(m.text(m.name));
         sum.modules += 1;
-        let sig = Rc::clone(&self.sig);
+        let sig = Arc::clone(&self.sig);
         let mut port_rows: Vec<(PortId, u32)> = Vec::new();
         for p in &sig.ports {
             for k in 0..p.width {
