@@ -34,7 +34,7 @@ pub use encode::{encode, encode_raw};
 pub use geometry::{NetShape, net_shapes, net_shapes_rows, tech_names};
 pub use grid::{TileId, World, cover};
 #[cfg(feature = "build")]
-pub use on_demand::{TileBlobs, build_tiles};
+pub use on_demand::{Built, Spill, SpillError, TileBlobs, build_tiles, build_tiles_with};
 pub use raster::{RASTER_BYTES, Raster};
 pub use stats::{LayerCount, stats};
 #[cfg(feature = "build")]

@@ -2,8 +2,8 @@
 
 use sc_db::Design;
 use sc_tiles::{
-    Archive, BuildOptions, Kind, Layer, Limits, Meta, Survey, Tile, TileBlobs, TileId, build,
-    build_tiles, decode,
+    Archive, BuildOptions, Kind, Layer, Limits, Meta, Spill, Survey, Tile, TileBlobs, TileId,
+    build, build_tiles, build_tiles_with, decode,
 };
 
 use crate::build::{design, grid_instances};
@@ -277,4 +277,52 @@ fn the_metadata_is_that_of_the_pyramid_and_the_content_id_names_the_source() {
         assert_ne!(id(b"two", &opts), meta.content_id);
         assert_ne!(id(b"one", &cap(7)), meta.content_id);
     }
+}
+
+#[test]
+fn a_build_whose_pieces_go_to_a_scratch_file_has_the_tiles_of_one_in_memory() {
+    let many = design_with(|t, net| {
+        for _ in 0..3000 {
+            t.add_seg(seg(net, MET1, (4000, 4000), (4400, 4000), 50))
+                .unwrap();
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let spill = |budget: usize| Spill {
+        dir: Some(dir.path().to_path_buf()),
+        budget,
+    };
+    let mut spilled = 0;
+    for (d, opts) in [
+        (overlaps(20_000), cap(700)),
+        (many, BuildOptions::default()),
+    ] {
+        let survey = Survey::of(&d, b"one", &opts);
+        let ids = addresses(survey.meta());
+        let kept = build_tiles(&d, &survey, &ids);
+        let out = build_tiles_with(&d, &survey, &ids, &spill(0)).unwrap();
+        assert_eq!(out.tiles, kept);
+        spilled += out.spilled;
+        // Under the budget nothing is written.
+        let under = build_tiles_with(&d, &survey, &ids, &spill(usize::MAX)).unwrap();
+        assert_eq!((under.tiles, under.spilled), (kept, 0));
+    }
+    assert!(spilled > 0);
+    // The file is unlinked: the folder is empty.
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    // A folder that cannot take the file fails the build.
+    let d = design_with(|t, net| {
+        for _ in 0..3000 {
+            t.add_seg(seg(net, MET1, (4000, 4000), (4400, 4000), 50))
+                .unwrap();
+        }
+    });
+    let survey = Survey::of(&d, b"one", &BuildOptions::default());
+    let gone = Spill {
+        dir: Some(dir.path().join("gone")),
+        budget: 0,
+    };
+    let e = build_tiles_with(&d, &survey, &addresses(survey.meta()), &gone).unwrap_err();
+    assert_eq!(e.what, "written");
+    assert!(e.to_string().contains("gone"), "{e}");
 }
