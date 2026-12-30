@@ -160,6 +160,10 @@ fn all_checks() -> Vec<Check> {
             "logic::check_select_masked_disjoint_wide",
             logic::check_select_masked_disjoint_wide,
         ),
+        (
+            "logic::check_select_masked_overlapping_wide",
+            logic::check_select_masked_overlapping_wide,
+        ),
     ];
     let seq: &[Check] = &[
         (

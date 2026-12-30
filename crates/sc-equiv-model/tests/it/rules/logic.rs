@@ -1604,6 +1604,89 @@ pub fn check_select_masked_disjoint_labels(rules: &Rules) -> Res {
     )
 }
 
+/// Labels that overlap and together test 14 to 24 bits, on a selector whose every x rail is an
+/// input: more than the blaster enumerates, so it counts by the sets of labels. Against the
+/// enumerating oracle on samples with at most five x bits, near the labels.
+pub fn check_select_masked_overlapping_wide(rules: &Rules) -> Res {
+    let mut rng = Lcg(0x0ea1_ab1e);
+    for w in [14usize, 22, 24] {
+        for round in 0..12 {
+            let n = 2 + rng.below(4);
+            // Copies of one pattern with some bits a wildcard, so that any two overlap. The first two
+            // test every bit between them.
+            let base = rng.bits(w);
+            let split = 1 + rng.below(3);
+            let labels: Vec<String> = (0..n)
+                .map(|i| {
+                    (0..w)
+                        .rev()
+                        .map(|j| {
+                            let is_even = j.is_multiple_of(2);
+                            let tests = match i {
+                                0 => is_even || rng.below(split + 1) > 0,
+                                1 => !is_even,
+                                _ => rng.below(split + 1) > 1,
+                            };
+                            match (tests, base[j] == One) {
+                                (false, _) => '?',
+                                (true, true) => '1',
+                                (true, false) => '0',
+                            }
+                        })
+                        .collect()
+                })
+                .collect();
+            let mut opnds = vec![var(w as u32)];
+            let mut wild = Vec::new();
+            let mut fixed_labels = Vec::new();
+            for l in &labels {
+                let (o, m) = label(l);
+                let Opnd::Fixed(b) = &o else { unreachable!() };
+                fixed_labels.push(b.clone());
+                opnds.push(o);
+                opnds.push(var(1));
+                wild.push(m);
+            }
+            opnds.push(var(1));
+            let samples: Vec<Vec<Vec<Bit4>>> = (0..200)
+                .map(|t| {
+                    // The pattern with up to two other bits, and x bits anywhere.
+                    let mut sel = base.clone();
+                    let flips = rng.below(3);
+                    for p in rng.pick_positions(w, flips) {
+                        sel[p] = if sel[p] == One { Zero } else { One };
+                    }
+                    let k = if t % 10 == 0 { 0 } else { 1 + rng.below(5) };
+                    let at = rng.pick_positions(w, k);
+                    let mut ops = vec![unknown_at(&sel, &at, &mut rng)];
+                    for l in &fixed_labels {
+                        ops.push(l.clone());
+                        ops.push(rng.bits(1));
+                    }
+                    ops.push(rng.bits(1));
+                    ops
+                })
+                .collect();
+            let wild2 = wild.clone();
+            run_samples(
+                rules,
+                &Case {
+                    label: &format!("casez overlapping labels {w} round {round}"),
+                    op: Op::Select {
+                        form: SelectForm::Case,
+                        wild,
+                    },
+                    opnds,
+                    width: 1,
+                    oracle: &move |o| select_ref(&o[0], &items_of(o, n), &wild2, &o[o.len() - 1]),
+                },
+                &samples,
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// The same at 8, 16 and 32 bits: a priority decode (`1???`, `01??`, ...), two more disjoint
 /// labels and a small overlapping group, on a selector whose every x rail is an input. Labels
 /// that do not overlap need no enumeration, so the 32 bit select blasts; the samples have at

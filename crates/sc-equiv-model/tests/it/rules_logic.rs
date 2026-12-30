@@ -191,4 +191,5 @@ rule_tests! {
         => logic::check_select_x_label_matches_either_value,
     casez_select_disjoint_labels_any_x_selector => logic::check_select_masked_disjoint_labels,
     casez_select_disjoint_wide_decode_matches_enumeration => logic::check_select_masked_disjoint_wide,
+    casez_select_overlapping_wide_labels_match_enumeration => logic::check_select_masked_overlapping_wide,
 }

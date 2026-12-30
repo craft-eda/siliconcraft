@@ -813,7 +813,14 @@ fn select(
             .collect());
     }
     let (reach, mut default_reachable) = if masked {
-        masked_reach(g, sel, &items, wild, &can, &lx)?
+        let m = Masked {
+            sel,
+            items: &items,
+            wild,
+            can: &can,
+            lx: &lx,
+        };
+        masked_reach(g, &m)?
     } else {
         unmasked_reach(g, sel, &items, &can, &lx)
     };
@@ -1030,6 +1037,9 @@ fn unmasked_reach(
 /// The most possibly-x selector bits that a group of overlapping wildcard labels enumerates.
 const MAX_MASKED_ENUMERATION: usize = 12;
 
+/// The most sets of overlapping labels that a group counts by ([`group_by_sets`]).
+const MAX_LABEL_SETS: usize = 1 << 10;
+
 /// Whether two labels may overlap: no bit that both test has constant, different values.
 fn may_overlap(a: &[XLit], b: &[XLit], wa: &[bool], wb: &[bool]) -> bool {
     let constant = |l: XLit| l.x == Lit::FALSE && (l.v == Lit::TRUE || l.v == Lit::FALSE);
@@ -1068,111 +1078,476 @@ fn overlap_groups(items: &[(&[XLit], &[XLit])], wild: &[Vec<bool>]) -> Vec<Vec<u
     groups.into_values().collect()
 }
 
+/// What a group of labels does: whether each label is taken for some value of the selector, in the
+/// order of the group, and the number of values of the selector that surely match a label.
+type Group = (Vec<Lit>, Vec<Lit>);
+
+/// The labels of a select with wildcard masks, as `select` has them.
+struct Masked<'a> {
+    sel: &'a [XLit],
+    items: &'a [(&'a [XLit], &'a [XLit])],
+    wild: &'a [Vec<bool>],
+    /// Whether a label matches some value of the x bits of the selector and of the label.
+    can: &'a [Lit],
+    /// Whether a label has an x bit that no wildcard covers.
+    lx: &'a [Lit],
+}
+
 /// Reachability for labels with wildcard masks. A label is a cube (its wildcard bits free);
 /// a label with an x bit that no wildcard covers can match but never surely matches. Labels
 /// that cannot overlap (a bit that both test has constant, different values) are decided
 /// without enumeration: item `i` is reachable iff it can match, and it covers
 /// `2^m` values of the selector cube `S` when it is defined, for the `m` selector x bits that
-/// it masks. A group of labels that may overlap enumerates the values of the possibly-x selector bits that it
-/// tests (up to [`MAX_MASKED_ENUMERATION`]) and counts the values it covers. The default is
+/// it masks. A group of labels that may overlap enumerates the values of the possibly-x selector bits
+/// that it tests (up to [`MAX_MASKED_ENUMERATION`], [`group_by_values`]), and with more bits it
+/// counts by the sets of labels that overlap (up to [`MAX_LABEL_SETS`], [`group_by_sets`]); the
+/// two are the same function. The default is
 /// reachable iff the covered values, summed over the disjoint groups, are fewer than
 /// `|S| = 2^k`.
-fn masked_reach(
-    g: &mut G<'_>,
-    sel: &[XLit],
-    items: &[(&[XLit], &[XLit])],
-    wild: &[Vec<bool>],
-    can: &[Lit],
-    lx: &[Lit],
-) -> Result<(Vec<Lit>, Lit), Refusal> {
+fn masked_reach(g: &mut G<'_>, m: &Masked<'_>) -> Result<(Vec<Lit>, Lit), Refusal> {
+    let Masked { sel, items, .. } = *m;
     let width = sel.len() + 1;
     let mut reach = vec![Lit::FALSE; items.len()];
     let mut total: Vec<Lit> = Vec::new();
-    for group in overlap_groups(items, wild) {
-        if let [i] = group[..] {
-            reach[i] = can[i];
-            let covers = g.and(can[i], !lx[i]);
+    for group in overlap_groups(items, m.wild) {
+        let (taken, covered) = if let [i] = group[..] {
+            let covers = g.and(m.can[i], !m.lx[i]);
             let free: Vec<Lit> = sel
                 .iter()
-                .zip(&wild[i])
+                .zip(&m.wild[i])
                 .map(|(s, w)| if *w { s.x } else { Lit::FALSE })
                 .collect();
-            let m = popcount(g, &free);
-            let weight = shl(g, &[covers], &m, width);
-            total = add(g, &total, &weight, width);
-            continue;
-        }
-        let tested: Vec<usize> = (0..sel.len())
-            .filter(|j| sel[*j].x != Lit::FALSE && group.iter().any(|i| !wild[*i][*j]))
-            .collect();
-        if tested.len() > MAX_MASKED_ENUMERATION {
-            return Err(Refusal::SelectTooWide {
-                node: 0,
-                labels: group.len(),
-                bits: tested.len(),
-                limit: MAX_MASKED_ENUMERATION,
-            });
-        }
-        let mut here: Vec<Vec<Lit>> = vec![Vec::new(); group.len()];
-        let mut covered = Vec::new();
-        for t in 0usize..1 << tested.len() {
-            // The selector bit j under the assignment t.
-            let fixed = |j: usize| {
-                tested.iter().position(|p| *p == j).map(|k| {
-                    if t >> k & 1 == 1 {
-                        Lit::TRUE
-                    } else {
-                        Lit::FALSE
-                    }
-                })
-            };
-            // The assignment t is a value of the selector cube.
-            let cons: Vec<Lit> = tested
-                .iter()
-                .enumerate()
-                .map(|(k, j)| {
-                    let eq = if t >> k & 1 == 1 {
-                        sel[*j].v
-                    } else {
-                        !sel[*j].v
-                    };
-                    g.or(sel[*j].x, eq)
-                })
-                .collect();
-            let cons = g.and_all(cons);
-            let mut earlier = Lit::FALSE;
-            for (gi, i) in group.iter().enumerate() {
-                let mut bits = Vec::new();
-                for (j, l) in items[*i].0.iter().enumerate() {
-                    if wild[*i][j] {
-                        continue;
-                    }
-                    let sv = fixed(j).unwrap_or(sel[j].v);
-                    let eq = !g.xor(sv, l.v);
-                    bits.push(g.or(l.x, eq));
-                }
-                let possible = g.and_all(bits);
-                let sure = g.and(possible, !lx[*i]);
-                let first = g.and(possible, !earlier);
-                here[gi].push(g.and(cons, first));
-                earlier = g.or(earlier, sure);
+            let exp = popcount(g, &free);
+            (vec![m.can[i]], shl(g, &[covers], &exp, width))
+        } else {
+            let tested = m.tested(&group);
+            if tested.len() <= MAX_MASKED_ENUMERATION {
+                group_by_values(g, m, &group, &tested)
+            } else {
+                let Some(sets) = label_sets(m, &group) else {
+                    return Err(Refusal::SelectTooWide {
+                        node: 0,
+                        labels: group.len(),
+                        bits: tested.len(),
+                        limit: MAX_MASKED_ENUMERATION,
+                        sets: MAX_LABEL_SETS,
+                    });
+                };
+                group_by_sets(g, m, &group, &sets)
             }
-            covered.push(g.and(cons, earlier));
+        };
+        for (i, r) in group.iter().zip(taken) {
+            reach[*i] = r;
         }
-        for (gi, i) in group.iter().enumerate() {
-            reach[*i] = g.or_all(here[gi].iter().copied());
-        }
-        let count = popcount(g, &covered);
-        let free: Vec<Lit> = (0..sel.len())
-            .filter(|j| !tested.contains(j))
-            .map(|j| sel[j].x)
-            .collect();
-        let m = popcount(g, &free);
-        let weight = shl(g, &count, &m, width);
-        total = add(g, &total, &weight, width);
+        total = add(g, &total, &covered, width);
     }
     let xs: Vec<Lit> = sel.iter().map(|b| b.x).collect();
     let k = popcount(g, &xs);
     let default_reachable = below_pow2(g, &total, &k, sel.len());
     Ok((reach, default_reachable))
+}
+
+impl Masked<'_> {
+    /// The possibly-x selector bits that a label of `group` tests.
+    fn tested(&self, group: &[usize]) -> Vec<usize> {
+        (0..self.sel.len())
+            .filter(|j| self.sel[*j].x != Lit::FALSE && group.iter().any(|i| !self.wild[*i][*j]))
+            .collect()
+    }
+}
+
+/// A group decided for each value of the selector bits `tested`.
+fn group_by_values(
+    g: &mut G<'_>,
+    &Masked {
+        sel,
+        items,
+        wild,
+        lx,
+        ..
+    }: &Masked<'_>,
+    group: &[usize],
+    tested: &[usize],
+) -> Group {
+    let mut here: Vec<Vec<Lit>> = vec![Vec::new(); group.len()];
+    let mut covered = Vec::new();
+    for t in 0usize..1 << tested.len() {
+        // The selector bit j under the assignment t.
+        let fixed = |j: usize| {
+            tested.iter().position(|p| *p == j).map(|k| {
+                if t >> k & 1 == 1 {
+                    Lit::TRUE
+                } else {
+                    Lit::FALSE
+                }
+            })
+        };
+        // The assignment t is a value of the selector cube.
+        let cons: Vec<Lit> = tested
+            .iter()
+            .enumerate()
+            .map(|(k, j)| {
+                let eq = if t >> k & 1 == 1 {
+                    sel[*j].v
+                } else {
+                    !sel[*j].v
+                };
+                g.or(sel[*j].x, eq)
+            })
+            .collect();
+        let cons = g.and_all(cons);
+        let mut earlier = Lit::FALSE;
+        for (gi, i) in group.iter().enumerate() {
+            let mut bits = Vec::new();
+            for (j, l) in items[*i].0.iter().enumerate() {
+                if wild[*i][j] {
+                    continue;
+                }
+                let sv = fixed(j).unwrap_or(sel[j].v);
+                let eq = !g.xor(sv, l.v);
+                bits.push(g.or(l.x, eq));
+            }
+            let possible = g.and_all(bits);
+            let sure = g.and(possible, !lx[*i]);
+            let first = g.and(possible, !earlier);
+            here[gi].push(g.and(cons, first));
+            earlier = g.or(earlier, sure);
+        }
+        covered.push(g.and(cons, earlier));
+    }
+    let reach = here.into_iter().map(|h| g.or_all(h)).collect();
+    let count = popcount(g, &covered);
+    let free: Vec<Lit> = (0..sel.len())
+        .filter(|j| !tested.contains(j))
+        .map(|j| sel[j].x)
+        .collect();
+    let m = popcount(g, &free);
+    (reach, shl(g, &count, &m, sel.len() + 1))
+}
+
+/// The sets of labels of `group` of which each two may overlap, as positions in the group in
+/// ascending order, a set after its first labels alone. `None` for more than [`MAX_LABEL_SETS`].
+fn label_sets(m: &Masked<'_>, group: &[usize]) -> Option<Vec<Vec<usize>>> {
+    let meet = |a: usize, b: usize| {
+        let (a, b) = (group[a], group[b]);
+        may_overlap(m.items[a].0, m.items[b].0, &m.wild[a], &m.wild[b])
+    };
+    let mut sets: Vec<Vec<usize>> = (0..group.len()).map(|k| vec![k]).collect();
+    let mut at = 0;
+    while let Some(set) = sets.get(at).cloned() {
+        for k in set.last().map_or(0, |l| l + 1)..group.len() {
+            if set.iter().all(|a| meet(*a, k)) {
+                if sets.len() >= MAX_LABEL_SETS {
+                    return None;
+                }
+                sets.push(set.iter().copied().chain([k]).collect());
+            }
+        }
+        at += 1;
+    }
+    (sets.len() <= MAX_LABEL_SETS).then_some(sets)
+}
+
+/// A group decided by counting, without a value of the selector: the same function as
+/// [`group_by_values`], for any number of selector bits.
+///
+/// The selector cube `S` is every value of the selector (its x bits free). A label is a cube too: `P_i` has the
+/// values that it can match (its x bits and wildcards free), and one without an x matches them surely.
+/// The cut of cubes is empty or a cube, and then it has `2^f` values for its `f` free bits. It is
+/// empty exactly when two of the cubes test a bit with different values. So the size of a cut is
+/// a function of pairs of labels and of a count of bits, and the size of a union follows by inclusion and
+/// exclusion: the sum over the sets of sure labels, those of an odd number added and those of an
+/// even number taken off, of the size of the cut with `S`. A set with two labels that cannot
+/// overlap adds 0 and is left out ([`label_sets`]).
+///
+/// - The covered values are the union of the sure labels in `S`.
+/// - Item `i` is taken for some value iff `S & P_i` has a value that no earlier sure label has: the
+///   union of these labels inside `S & P_i` is smaller than `S & P_i`.
+///
+/// All sums are taken modulo `2^(n + 1)` for `n` selector bits. Every size is at most `2^n`, so
+/// a size is its remainder and two sizes are equal exactly when their remainders are.
+fn group_by_sets(
+    g: &mut G<'_>,
+    &Masked {
+        sel,
+        items,
+        wild,
+        can,
+        lx,
+    }: &Masked<'_>,
+    group: &[usize],
+    sets: &[Vec<usize>],
+) -> Group {
+    let width = sel.len() + 1;
+    // Whether bit `j` has both values in the cut of `S` and the cube of label `i`.
+    let free_bit = |g: &mut G<'_>, i: usize, j: usize| {
+        if wild[i][j] {
+            sel[j].x
+        } else {
+            g.and(sel[j].x, items[i].0[j].x)
+        }
+    };
+    // The sum of the sizes with a plus sign and of those with a minus sign: of the union of the
+    // sure labels, and of the earlier sure labels inside the cube of each label.
+    let mut union: [Vec<Lit>; 2] = Default::default();
+    let mut inside: Vec<[Vec<Lit>; 2]> = vec![Default::default(); group.len()];
+    // Whether no bit that both labels test shows a difference. An x bit of the second is free.
+    let mut meet = vec![vec![Lit::TRUE; group.len()]; group.len()];
+    for (b, ib) in group.iter().enumerate() {
+        for (a, ia) in group[..b].iter().enumerate() {
+            let same: Vec<Lit> = (0..sel.len())
+                .filter(|j| !wild[*ia][*j] && !wild[*ib][*j])
+                .map(|j| {
+                    let (la, lb) = (items[*ia].0[j], items[*ib].0[j]);
+                    let eq = !g.xor(la.v, lb.v);
+                    g.or(lb.x, eq)
+                })
+                .collect();
+            meet[a][b] = g.and_all(same);
+        }
+    }
+    // Whether the labels of each set are sure and have a common value in `S`.
+    let mut common: BTreeMap<&[usize], Lit> = BTreeMap::new();
+    common.insert(&[], Lit::TRUE);
+    for set in sets {
+        let Some((last, front)) = set.split_last() else {
+            continue;
+        };
+        let i = group[*last];
+        let earlier = common.get(front).copied().unwrap_or(Lit::FALSE);
+        let meets = g.and_all(front.iter().map(|a| meet[*a][*last]).collect::<Vec<_>>());
+        // `S` and each label have a common value (`can`), and so have each two of the labels.
+        let nonempty = {
+            let first = g.and(earlier, meets);
+            g.and(first, can[i])
+        };
+        if !front.is_empty() {
+            // The sure labels of `front` inside the cube of the last one, whose x bits are free.
+            let free: Vec<Lit> = (0..sel.len())
+                .filter(|j| front.iter().all(|a| wild[group[*a]][*j]))
+                .map(|j| free_bit(g, i, j))
+                .collect();
+            let size = cube_size(g, nonempty, &free, width);
+            let sum = &mut inside[*last][usize::from(front.len().is_multiple_of(2))];
+            *sum = add(g, sum, &size, width);
+        }
+        let sure = g.and(nonempty, !lx[i]);
+        common.insert(set, sure);
+        let free: Vec<Lit> = (0..sel.len())
+            .filter(|j| set.iter().all(|a| wild[group[*a]][*j]))
+            .map(|j| sel[j].x)
+            .collect();
+        let size = cube_size(g, sure, &free, width);
+        let sum = &mut union[usize::from(set.len().is_multiple_of(2))];
+        *sum = add(g, sum, &size, width);
+    }
+    let mut reach = Vec::with_capacity(group.len());
+    for (i, [plus, minus]) in group.iter().zip(&inside) {
+        // `S & P_i` is larger than `plus - minus`, the part of it that is taken before.
+        let free: Vec<Lit> = (0..sel.len()).map(|j| free_bit(g, *i, j)).collect();
+        let whole = cube_size(g, can[*i], &free, width);
+        let whole = add(g, minus, &whole, width);
+        let differs: Vec<Lit> = (0..width)
+            .map(|b| g.xor(whole[b], plus.get(b).copied().unwrap_or(Lit::FALSE)))
+            .collect();
+        let larger = g.or_all(differs);
+        reach.push(g.and(can[*i], larger));
+    }
+    // `plus - minus` is `!(!plus + minus)`.
+    let [plus, minus] = &union;
+    let not_plus: Vec<Lit> = (0..width)
+        .map(|b| !plus.get(b).copied().unwrap_or(Lit::FALSE))
+        .collect();
+    let covered = add(g, &not_plus, minus, width);
+    (reach, covered.into_iter().map(|b| !b).collect())
+}
+
+/// `2^f` for the number `f` of bits of `free` that are 1 where `nonempty` is 1, else 0.
+fn cube_size(g: &mut G<'_>, nonempty: Lit, free: &[Lit], width: usize) -> Vec<Lit> {
+    let f = popcount(g, free);
+    shl(g, &[nonempty], &f, width)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The input bits of a select of `n` bits with `labels` labels: the two rails of the selector,
+    /// then those of each label.
+    struct Case {
+        n: usize,
+        labels: usize,
+        wild: Vec<Vec<bool>>,
+        /// For a label bit that is constant its rails, else `None`: two inputs.
+        konst: Vec<Vec<Option<(bool, bool)>>>,
+    }
+
+    /// The input values of `count` patterns, 64 to a word. The first inputs go through all
+    /// their values, so `2^inputs` patterns are all of them.
+    fn all_patterns(inputs: usize) -> Vec<Vec<u64>> {
+        let words = 1usize << inputs.saturating_sub(6);
+        (0..inputs)
+            .map(|i| {
+                (0..words)
+                    .map(|w| {
+                        if i < 6 {
+                            const BASE: [u64; 6] = [
+                                0xaaaa_aaaa_aaaa_aaaa,
+                                0xcccc_cccc_cccc_cccc,
+                                0xf0f0_f0f0_f0f0_f0f0,
+                                0xff00_ff00_ff00_ff00,
+                                0xffff_0000_ffff_0000,
+                                0xffff_ffff_0000_0000,
+                            ];
+                            BASE[i]
+                        } else if w >> (i - 6) & 1 == 1 {
+                            u64::MAX
+                        } else {
+                            0
+                        }
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Whether the two forms of the group of all labels of `case` differ for some pattern. The group is
+    /// taken as one whether its labels overlap or not, so the two forms are compared outside
+    /// what [`masked_reach`] asks of them too. `patterns` makes the values of the inputs from their number.
+    fn differs(case: &Case, patterns: impl Fn(usize) -> Vec<Vec<u64>>) -> bool {
+        let mut aig = AigBuilder::new();
+        let mut inputs = 0;
+        let mut bit = |aig: &mut AigBuilder, konst: Option<(bool, bool)>| {
+            let mut rail = |k: Option<bool>| match k {
+                Some(true) => Lit::TRUE,
+                Some(false) => Lit::FALSE,
+                None => {
+                    inputs += 1;
+                    aig.input(format!("i{inputs}"))
+                }
+            };
+            XLit {
+                v: rail(konst.map(|k| k.0)),
+                x: rail(konst.map(|k| k.1)),
+            }
+        };
+        let sel: Vec<XLit> = (0..case.n).map(|_| bit(&mut aig, None)).collect();
+        let labels: Vec<Vec<XLit>> = (0..case.labels)
+            .map(|i| {
+                (0..case.n)
+                    .map(|j| bit(&mut aig, case.konst[i][j]))
+                    .collect()
+            })
+            .collect();
+        let items: Vec<(&[XLit], &[XLit])> = labels.iter().map(|l| (&l[..], &[][..])).collect();
+        let mut g = G::new(&mut aig);
+        let (mut can, mut lx) = (Vec::new(), Vec::new());
+        for (l, w) in labels.iter().zip(&case.wild) {
+            let (mut bits, mut xs) = (Vec::new(), Vec::new());
+            for j in (0..case.n).filter(|j| !w[*j]) {
+                let eq = !g.xor(sel[j].v, l[j].v);
+                let unknown = g.or(sel[j].x, l[j].x);
+                bits.push(g.or(unknown, eq));
+                xs.push(l[j].x);
+            }
+            can.push(g.and_all(bits));
+            lx.push(g.or_all(xs));
+        }
+        let m = Masked {
+            sel: &sel,
+            items: &items,
+            wild: &case.wild,
+            can: &can,
+            lx: &lx,
+        };
+        let group: Vec<usize> = (0..case.labels).collect();
+        let tested = m.tested(&group);
+        let (r0, c0) = group_by_values(&mut g, &m, &group, &tested);
+        let sets = label_sets(&m, &group).expect("few labels");
+        let (r1, c1) = group_by_sets(&mut g, &m, &group, &sets);
+        assert_eq!((c0.len(), c1.len()), (case.n + 1, case.n + 1));
+        let diff: Vec<Lit> = (r0.iter().chain(&c0))
+            .zip(r1.iter().chain(&c1))
+            .map(|(a, b)| g.xor(*a, *b))
+            .collect();
+        let bad = g.or_all(diff);
+        aig.bad("differs".to_owned(), bad);
+        let aig = aig.finish().expect("the graph is complete");
+        let values = patterns(inputs);
+        let words = values.first().map_or(1, Vec::len);
+        let vars = usize::try_from(aig.num_vars()).expect("small") + 1;
+        let mut row = vec![0u64; vars];
+        let of = |row: &[u64], l: Lit| {
+            let v = row[l.var() as usize];
+            if l.is_negated() { !v } else { v }
+        };
+        (0..words).any(|w| {
+            for ((_, var), v) in aig.inputs().zip(&values) {
+                row[var as usize] = v[w];
+            }
+            for (var, a, b) in aig.ands() {
+                row[var as usize] = of(&row, a) & of(&row, b);
+            }
+            of(&row, bad) != 0
+        })
+    }
+
+    /// Every mask of `labels` labels of `n` bits.
+    fn masks(n: usize, labels: usize) -> impl Iterator<Item = Vec<Vec<bool>>> {
+        (0..1u32 << (n * labels)).map(move |m| {
+            (0..labels)
+                .map(|i| (0..n).map(|j| m >> (i * n + j) & 1 == 1).collect())
+                .collect()
+        })
+    }
+
+    #[test]
+    fn a_group_by_sets_is_the_group_by_values_for_all_small_cases() {
+        // Every value of both rails of the selector and of the labels, for every mask.
+        for (n, labels) in [(1, 2), (1, 3), (1, 4), (2, 2), (2, 3), (3, 2)] {
+            for wild in masks(n, labels) {
+                let konst = vec![vec![None; n]; labels];
+                let case = Case {
+                    n,
+                    labels,
+                    wild,
+                    konst,
+                };
+                assert!(!differs(&case, all_patterns), "{:?}", case.wild);
+            }
+        }
+    }
+
+    #[test]
+    fn a_group_by_sets_is_the_group_by_values_for_constant_labels() {
+        // Up to 6 constant labels of up to 6 bits with every value of the selector. A label bit that no
+        // wildcard covers is an x now and then.
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut below = |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            usize::try_from((state >> 33) % n).expect("small")
+        };
+        for round in 0..600 {
+            let (n, labels) = (1 + below(6), 2 + below(5));
+            let table = |f: &mut dyn FnMut() -> bool| -> Vec<Vec<bool>> {
+                (0..labels).map(|_| (0..n).map(|_| f()).collect()).collect()
+            };
+            let wild = table(&mut || below(2) == 0);
+            let (v, x) = (table(&mut || below(2) == 0), table(&mut || below(12) == 0));
+            let konst = v
+                .iter()
+                .zip(&x)
+                .map(|(v, x)| v.iter().zip(x).map(|(v, x)| Some((*v, *x))).collect())
+                .collect();
+            let case = Case {
+                n,
+                labels,
+                wild,
+                konst,
+            };
+            assert!(!differs(&case, all_patterns), "{round}");
+        }
+    }
 }

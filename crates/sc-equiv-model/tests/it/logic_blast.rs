@@ -773,58 +773,58 @@ fn disjoint_wildcard_labels_need_no_enumeration_at_any_width() {
 }
 
 #[test]
-fn an_overlapping_group_of_wildcard_labels_names_its_limit() {
-    // 0000000000000 and 0???????????? overlap and together test 13 possibly-x selector bits.
-    let wide = ["0000000000000", "0????????????"];
-    let e = masked_select(13, &wide).unwrap_err();
+fn an_overlapping_group_of_wildcard_labels_names_its_limits() {
+    // Label `i` tests bit `i` only, so any labels have a common value: `n` labels make 2^n - 1
+    // sets and test `n` bits.
+    let decode = |n: u32, width: u32| -> Vec<String> {
+        (0..n)
+            .map(|i| (0..width).map(|p| if p == i { '1' } else { '?' }).collect())
+            .collect()
+    };
+    let run = |n: u32, width: u32, labels: &[String]| {
+        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+        assert_eq!(refs.len(), n as usize);
+        masked_select(width, &refs)
+    };
+    let e = run(13, 13, &decode(13, 13)).unwrap_err();
     assert_eq!(
         e,
         Refusal::SelectTooWide {
-            node: 2,
-            labels: 2,
+            node: 13,
+            labels: 13,
             bits: 13,
-            limit: 12
+            limit: 12,
+            sets: 1024
         }
     );
     assert_eq!(
         e.to_string(),
-        "node 2 (Select) has a group of 2 overlapping wildcard labels that test 13 possibly-x \
-         selector bits, more than the limit of 12"
+        "node 13 (Select) has a group of 13 overlapping wildcard labels that test 13 possibly-x \
+         selector bits, more than the limit of 12, and that make more than 1024 sets of \
+         overlapping labels"
     );
     // 12 bits are enumerated.
-    assert_eq!(masked_select(12, &["000000000000", "0???????????"]), Ok(()));
-    // Only overlapping labels count. In the first set the group of labels 0 and 1 and the group
-    // of labels 2 to 4 each test 14 bits, and the refusal names the first. In the second set two
-    // groups test 7 bits each (13 bits in all) and each is under the limit.
+    assert_eq!(run(12, 12, &decode(12, 12)), Ok(()));
+    // Few labels have few sets, whatever they test: 10 labels make 1023 sets.
     assert_eq!(
-        masked_select(
-            14,
-            &[
-                "00000000000000",
-                "0?????????????",
-                "1000000???????",
-                "1??????0000000",
-                "1??????1111111",
-            ]
-        )
-        .map_err(|e| e.to_string()),
+        masked_select(22, &["0000000000000000000000", "0?????????????????????"]),
+        Ok(())
+    );
+    let wide = |n: u32| -> Vec<String> {
+        let ends = decode(n, n).into_iter().enumerate();
+        // Each label tests a bit of its own and one that all test.
+        ends.map(|(k, l)| format!("{l}{}1", if k == 0 { "111" } else { "???" }))
+            .collect()
+    };
+    assert_eq!(run(10, 14, &wide(10)), Ok(()));
+    assert_eq!(
+        run(11, 15, &wide(11)).map_err(|e| e.to_string()),
         Err(
-            "node 5 (Select) has a group of 2 overlapping wildcard labels that test 14 possibly-x \
-             selector bits, more than the limit of 12"
+            "node 11 (Select) has a group of 11 overlapping wildcard labels that test 15 \
+             possibly-x selector bits, more than the limit of 12, and that make more than 1024 \
+             sets of overlapping labels"
                 .to_owned()
         )
-    );
-    assert_eq!(
-        masked_select(
-            14,
-            &[
-                "00000?????????",
-                "0???????????00",
-                "1????11111????",
-                "1??????????1??",
-            ]
-        ),
-        Ok(())
     );
 }
 
@@ -868,6 +868,7 @@ fn a_refusal_maps_to_its_code_and_message() {
         labels: 2,
         bits: 13,
         limit: 12,
+        sets: 1024,
     }
     .diagnostic("m")
     .unwrap();
@@ -875,7 +876,8 @@ fn a_refusal_maps_to_its_code_and_message() {
     assert_eq!(
         w.message,
         "module `m`: node 6 (Select) has a group of 2 overlapping wildcard labels that test 13 \
-         possibly-x selector bits, more than the limit of 12"
+         possibly-x selector bits, more than the limit of 12, and that make more than 1024 sets of \
+         overlapping labels"
     );
     // An internal refusal is not a property of the design: no diagnostic.
     assert_eq!(Refusal::internal("comb", "x").diagnostic("m"), None);

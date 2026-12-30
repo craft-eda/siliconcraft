@@ -286,15 +286,16 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: EQV0313,
-        summary: "select with overlapping wildcard labels tests too many possibly-x bits",
+        summary: "select with too many overlapping wildcard labels and possibly-x bits",
         explanation: "A `casez`, `casex` or `case inside` has a group of labels that may \
                       overlap (labels that are not constant, or constant labels that agree on \
-                      every bit that both test), and the group tests more selector bits that \
-                      may be x than the blaster enumerates. Labels that do not overlap are \
-                      decided without enumeration; an overlapping group needs the values of its \
-                      possibly-x selector bits. The message names the module node, the number \
-                      of labels in the group, the number of bits and the limit. Make the labels \
-                      disjoint or reset the selector so that it is never x. Severity: error.",
+                      every bit that both test). The blaster decides such a group for each value \
+                      of the possibly-x selector bits that it tests, or from the sets of labels \
+                      that overlap, and the group has more of both than it takes. Labels that do \
+                      not overlap have no limit. The message names the module node, the number \
+                      of labels in the group, the number of bits and the two limits. Make the \
+                      labels disjoint or reset the selector so that it is never x. Severity: \
+                      error.",
     },
     CodeInfo {
         code: EQV0321,

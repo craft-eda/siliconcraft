@@ -108,9 +108,8 @@ pub enum Refusal {
         operand: usize,
     },
     /// A select with wildcard labels has a group of labels that may overlap, and the group
-    /// tests more possibly-x selector bits than the blaster enumerates. Labels that do not
-    /// overlap need no enumeration; only an overlapping group is enumerated. The caller raises
-    /// [`crate::codes::EQV0313`].
+    /// tests more possibly-x selector bits than the blaster enumerates and has more sets of labels
+    /// that overlap than it counts by. The caller raises [`crate::codes::EQV0313`].
     SelectTooWide {
         /// The position of the node in [`Module::nodes`].
         node: usize,
@@ -120,6 +119,8 @@ pub enum Refusal {
         bits: usize,
         /// The most bits the blaster enumerates.
         limit: usize,
+        /// The most sets of labels that the blaster counts by.
+        sets: usize,
     },
 }
 
@@ -144,12 +145,14 @@ impl Refusal {
                 labels,
                 bits,
                 limit,
+                sets,
                 ..
             } => Refusal::SelectTooWide {
                 node: at,
                 labels,
                 bits,
                 limit,
+                sets,
             },
             other => other,
         }
@@ -198,10 +201,12 @@ impl Refusal {
                 labels,
                 bits,
                 limit,
+                sets,
                 ..
             } => format!(
                 "{label} has a group of {labels} overlapping wildcard labels that test {bits} \
-                 possibly-x selector bits, more than the limit of {limit}"
+                 possibly-x selector bits, more than the limit of {limit}, and that make more \
+                 than {sets} sets of overlapping labels"
             ),
         }
     }
