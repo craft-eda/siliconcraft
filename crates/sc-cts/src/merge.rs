@@ -72,7 +72,7 @@ fn detour(w: WireRc, cap: f64, target: f64, min: i64) -> i64 {
     };
     #[allow(clippy::cast_precision_loss, reason = "a power of two")]
     let most = MAX_DETOUR_DBU as f64;
-    if !(l < most) {
+    if l.is_nan() || l >= most {
         // Too long, or the root is not a number: the longest wire there is.
         return MAX_DETOUR_DBU.max(min);
     }
@@ -228,6 +228,10 @@ mod tests {
 
     /// Runs `f` on its own thread and fails when it does not end in ten seconds, so a loop that
     /// does not end fails the test and does not hang the suite.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "a time limit needs a thread the test can leave behind; it gives one result"
+    )]
     fn bounded<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
