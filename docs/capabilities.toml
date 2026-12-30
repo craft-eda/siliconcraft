@@ -916,7 +916,7 @@ need = "Generate the power grid"
 reference = "pdn"
 status = "done"
 issues = [75, 215, 1285]
-note = "`floorplan.pdn` commands build rails, straps, stacked vias and a core ring from the supply nets, with a check, and the supply pins of placed macros are connected by default."
+note = "`floorplan.pdn` commands build rails, straps, stacked vias and a core ring from the supply nets, with a check, and the supply pins of placed macros are connected by default, and a gap between macros that no strap of the vertical layer falls into gets repair straps, with a note for a gap where none fits."
 
 [[capability]]
 guide = "finishing/taps-end-caps-and-fillers#well-taps-and-end-caps"

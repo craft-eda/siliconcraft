@@ -6,6 +6,7 @@
 //! extension ([`data::PdnData`]).
 
 pub mod build;
+mod channels;
 pub mod check;
 pub mod core_ring;
 pub mod data;

@@ -478,8 +478,9 @@ fn the_default_plan_is_a_note_and_the_grid_undoes() {
         live(&snap.design.vias.alive, snap.design.vias.len())
     );
     // Rails 8 segments and no via, one vertical strap with 12 vias and one horizontal strap
-    // with 1 via: 10 segments and 13 vias.
-    assert_eq!((&out["straps"], &out["vias"]), (&json!(10), &json!(13)));
+    // with 1 via, and a vertical repair strap of the other net, which the plan leaves with no
+    // strap over its rails, with 12 vias: 11 segments and 25 vias.
+    assert_eq!((&out["straps"], &out["vias"]), (&json!(11), &json!(25)));
     assert_ne!(before.epoch, ctx.db.snapshot().epoch);
     ctx.db.undo().unwrap();
     assert!(before.design.content_eq(&ctx.db.snapshot().design));

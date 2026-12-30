@@ -27,6 +27,7 @@ use sc_db::{Design, LibSet, RouteKind, RouteShape, RouteStatus, Seg, SegForm, Sn
 use sc_drc::Tech;
 use sc_drc::rules::{Axis as GapAxis, SpacingPair};
 
+use super::channels::{self, Feed, Mode, Rail};
 use super::core_ring::{Meets, RingNumbers, pad_paths, ring_paths};
 use super::data::{Axis, Built, LeftOut, PatternKind, PdnData, SegRec, Strategy, ViaArray, ViaRec};
 use super::geom::{
@@ -107,6 +108,19 @@ struct Shape {
     owner: Option<u32>,
     /// A rail (`FOLLOWPIN`).
     rail: bool,
+    /// Runs along x: by the direction of its wire, by its box when that has none.
+    wide: bool,
+}
+
+/// Whether the wire `seg` with the box `rect` runs along x: a path by its ends (a path of no
+/// length by its box), a rectangle by its box. A short piece of a vertical strap, wider than it
+/// is long, still runs along y.
+fn seg_wide(seg: &Seg, rect: &Rect) -> bool {
+    if seg.form == SegForm::Path && seg.a != seg.b {
+        seg.a.y == seg.b.y
+    } else {
+        rect.width() >= rect.height()
+    }
 }
 
 /// The name of layer `l`, or its index when the library has no such layer.
@@ -532,7 +546,7 @@ fn plan_stack<'a>(
     data: &'a PdnData,
     s: &Strategy,
     net: &str,
-    wires: [(u32, Rect); 2],
+    wires: [(u32, Rect, bool); 2],
     r: Rect,
     at: Point,
     widths: [(u32, Dbu); 2],
@@ -544,7 +558,7 @@ fn plan_stack<'a>(
     let mut misfit = None;
     // A via of the stack on the layer of a wire has its cuts on that wire; a via between two
     // intermediate layers stands on its own metal.
-    let wire_on = |l: u32| wires.iter().find(|w| w.0 == l).map(|w| w.1);
+    let wire_on = |l: u32| wires.iter().find(|w| w.0 == l).map(|w| (w.1, w.2));
     while cur != hi {
         let nxt = next_routing(libs, cur)
             .filter(|&n| n <= hi)
@@ -568,14 +582,14 @@ fn plan_stack<'a>(
             let too_small = [cur, nxt]
                 .into_iter()
                 .filter_map(wire_on)
-                .find(|w| !array_fits(a, at, w));
+                .find(|w| !array_fits(a, at, &w.0, w.1));
             if let Some(w) = too_small {
                 misfit = Some(place(
                     &format!("array `{}`", a.name),
                     format!(
                         "its cuts do not fit the wire of {} by {} DBU",
-                        w.width(),
-                        w.height()
+                        w.0.width(),
+                        w.0.height()
                     ),
                 ));
                 break;
@@ -621,8 +635,8 @@ fn crossing_widths(
     layer: u32,
     other_layer: u32,
     parallel: bool,
+    wide: bool,
 ) -> [(u32, Dbu); 2] {
-    let wide = rect.width() >= rect.height();
     let across = |x: &Rect| if wide { x.height() } else { x.width() };
     [
         (layer, across(rect)),
@@ -653,6 +667,9 @@ enum Met<'a> {
     /// The metal of the stack would touch a pin of a macro of another net: the stack is left out
     /// and recorded, the crossing at `at` between the layers `bottom` and `top`.
     OnPin { at: Point, bottom: u32, top: u32 },
+    /// Two shapes of the pins of macros on different layers cross where no via fits: the macro
+    /// joins the shapes of a pin, so the crossing needs none and is recorded as left out.
+    PinShapes { at: Point, bottom: u32, top: u32 },
     /// No via of a rule fits: the first message.
     Skipped(String),
     /// A via array of the plan does not fit: the message.
@@ -663,11 +680,11 @@ enum Met<'a> {
 /// Along the wire it may pass the end: the metal of the via carries the wire on, as in the grid
 /// of the reference, whose straps end at the via metal of the last rail.
 #[allow(clippy::many_single_char_names, reason = "coordinates")]
-fn array_fits(a: &ViaArray, at: Point, wire: &Rect) -> bool {
+fn array_fits(a: &ViaArray, at: Point, wire: &Rect, along_x: bool) -> bool {
     a.extent().is_some_and(|(w, h)| {
         let (x, y) = (i64::from(at.x), i64::from(at.y));
         let (w, h) = (i64::from(w), i64::from(h));
-        if wire.width() >= wire.height() {
+        if along_x {
             y - h / 2 >= i64::from(wire.lo.y) && y + h - h / 2 <= i64::from(wire.hi.y)
         } else {
             x - w / 2 >= i64::from(wire.lo.x) && x + w - w / 2 <= i64::from(wire.hi.x)
@@ -1185,6 +1202,7 @@ fn design_shapes(d: &Design, data: &PdnData, skip: &HashSet<SegId>) -> Vec<Shape
                     .get(&(s.net.raw(), s.layer.raw(), s.a, s.b, s.width))
                     .copied(),
                 rail: s.shape == RouteShape::FollowPin,
+                wide: seg_wide(&s, &rect),
             });
         }
     }
@@ -1448,6 +1466,9 @@ pub fn build_replace(
     let mut skipped: Option<String> = None;
     let mut misfit_count = 0u64;
     let mut misfit: Option<String> = None;
+    let mut channel_count = 0u64;
+    let mut orphan_count = 0u64;
+    let mut channel_first: Option<String> = None;
 
     drop(plan_phase);
     for si in selected {
@@ -1559,6 +1580,48 @@ pub fn build_replace(
                 .min()
                 .map(|k| obst[k])
         };
+        // Whether metal `m` on `l` is nearer than the spacing of the layer to a shape `o`.
+        let too_near = |m: &Rect, l: u32, o: &Rect| -> bool {
+            let dim = |r: &Rect| Dbu::try_from(r.width().min(r.height())).unwrap_or(Dbu::MAX);
+            let sp = spacing_for(&tech, libs, l as usize, dim(m), dim(o));
+            if sp == 0 {
+                touch(m, o)
+            } else {
+                overlap(&grow(*o, sp), m).is_some()
+            }
+        };
+        // The largest spacing each layer asks for: how far to look for a shape that is too near.
+        let reach: Vec<Dbu> = (0..libs.layers().len())
+            .map(|l| spacing_for(&tech, libs, l, Dbu::MAX / 4, Dbu::MAX / 4))
+            .collect();
+        // Whether metal `m` of net `net` on `l` is too near a pin of a macro of another net.
+        let pin_near = |l: u32, m: &Rect, net: NetId| -> bool {
+            all_ix.get(&l).is_some_and(|ix| {
+                let q = grow(*m, reach.get(l as usize).copied().unwrap_or(0));
+                ix.query(&q, touch)
+                    .into_iter()
+                    .any(|k| obst[k].pin && obst[k].net != net && too_near(m, l, &obst[k].rect))
+            })
+        };
+        // Whether metal `m` on `l` is too near a blockage or an obstruction of a macro.
+        let blk_ix: Vec<Index> = blockers
+            .iter()
+            .map(|v| Index::new(v.iter().enumerate().map(|(k, r)| (*r, k))))
+            .collect();
+        let blocker_near = |l: u32, m: &Rect| -> bool {
+            blk_ix.get(l as usize).is_some_and(|ix| {
+                let q = grow(*m, reach.get(l as usize).copied().unwrap_or(0));
+                ix.query(&q, touch)
+                    .into_iter()
+                    .any(|k| too_near(m, l, &blockers_of(l as usize)[k]))
+            })
+        };
+        // Whether `r` on `l` touches a shape of `net` of the design or a pin.
+        let hit_own = |l: u32, r: &Rect, net: NetId| -> bool {
+            all_ix
+                .get(&l)
+                .is_some_and(|ix| ix.query(r, touch).into_iter().any(|k| obst[k].net == net))
+        };
         let mut made = match pattern.kind {
             PatternKind::Rails { layer, pin_layer } => rails(
                 d,
@@ -1656,13 +1719,17 @@ pub fn build_replace(
                         x: r.lo.x + Dbu::try_from(r.width() / 2).unwrap_or(0),
                         y: r.lo.y + Dbu::try_from(r.height() / 2).unwrap_or(0),
                     };
-                    let widths = crossing_widths(strap, band, layer, band_layer, false);
+                    let strap_wide = strap.width() >= strap.height();
+                    let widths = crossing_widths(strap, band, layer, band_layer, false, strap_wide);
                     let Ok(stack) = plan_stack(
                         libs,
                         &data,
                         &s,
                         "",
-                        [(layer, *strap), (band_layer, *band)],
+                        [
+                            (layer, *strap, strap_wide),
+                            (band_layer, *band, band.width() >= band.height()),
+                        ],
                         r,
                         at,
                         widths,
@@ -1698,6 +1765,136 @@ pub fn build_replace(
                 paths
             }
         };
+        // The instance and the pin that a shape of the macro pins belongs to: the pin shape that
+        // holds it (an end moved out of a crossing makes it smaller than the pin shape). Two
+        // shapes of one pin of one instance are joined by the macro.
+        let pins_by_layer: BTreeMap<u32, Index> = {
+            let mut by: BTreeMap<u32, Vec<(Rect, usize)>> = BTreeMap::new();
+            for (k, p) in pins.iter().enumerate() {
+                by.entry(p.layer).or_default().push((p.rect, k));
+            }
+            by.into_iter().map(|(l, v)| (l, Index::new(v))).collect()
+        };
+        let pin_id = |layer: u32, r: &Rect| -> Option<(u32, usize)> {
+            pins_by_layer
+                .get(&layer)?
+                .query(r, |a, b| {
+                    a.lo.x <= b.lo.x && a.lo.y <= b.lo.y && a.hi.x >= b.hi.x && a.hi.y >= b.hi.y
+                })
+                .into_iter()
+                .next()
+                .map(|k| (pins[k].inst.raw(), pins[k].pin))
+        };
+        // What a shape of the strategy meets in one crossing with a shape on another layer:
+        // `None` where the two make no crossing.
+        let meet = |net_ix: usize,
+                    net: NetId,
+                    (rect, layer, wide): (Rect, u32, bool),
+                    (other_rect, other_layer, other_owner, other_wide): (
+            Rect,
+            u32,
+            Option<u32>,
+            bool,
+        ),
+                    clear: bool|
+         -> Result<Option<Met<'_>>, Diagnostic> {
+            let (lo, hi) = (layer.min(other_layer), layer.max(other_layer));
+            let parallel = other_wide == wide;
+            // Parallel shapes connect only where the plan lists their layers.
+            if parallel && data.connects.is_empty() {
+                return Ok(None);
+            }
+            let Some(r) = overlap(&rect, &other_rect) else {
+                return Ok(None);
+            };
+            if (lo..=hi).any(|l| blocked(&r, blockers_of(l as usize))) {
+                return Ok(Some(Met::Blocked));
+            }
+            let at = Point {
+                x: r.lo.x + Dbu::try_from(r.width() / 2).unwrap_or(0),
+                y: r.lo.y + Dbu::try_from(r.height() / 2).unwrap_or(0),
+            };
+            let widths = crossing_widths(&rect, &other_rect, layer, other_layer, parallel, wide);
+            let stack = plan_stack(
+                libs,
+                &data,
+                &s,
+                &s.nets[net_ix],
+                [(layer, rect, wide), (other_layer, other_rect, other_wide)],
+                r,
+                at,
+                widths,
+            )?;
+            // The metal of the stack on every layer it uses touches nothing of
+            // another net.
+            if stack.failed.is_none()
+                && stack.misfit.is_none()
+                && stack_metal(&stack.vias, at)
+                    .into_iter()
+                    .any(|(l, m)| pin_near(l, &m, net))
+            {
+                return Ok(Some(Met::OnPin {
+                    at,
+                    bottom: lo,
+                    top: hi,
+                }));
+            }
+            // A stack for a new strap keeps the spacing of the layers to the macros too.
+            if clear
+                && stack.failed.is_none()
+                && stack.misfit.is_none()
+                && stack_metal(&stack.vias, at)
+                    .into_iter()
+                    .any(|(l, m)| blocker_near(l, &m))
+            {
+                return Ok(Some(Met::Blocked));
+            }
+            if stack.failed.is_none() && stack.misfit.is_none() {
+                for (l, m) in stack_metal(&stack.vias, at) {
+                    if let Some(o) = hit(l, &m, net) {
+                        return Err(Diagnostic::new(
+                            codes::STACK_ON_OTHER_NET,
+                            format!(
+                                "strategy `{}`: the via stack of net `{}` at ({}, {}) has metal on `{}` that touches {} of net `{}` at ({}, {}) to ({}, {})",
+                                s.name,
+                                s.nets[net_ix],
+                                at.x,
+                                at.y,
+                                layer_name(libs, l),
+                                o.what(),
+                                net_name(o.net),
+                                o.rect.lo.x,
+                                o.rect.lo.y,
+                                o.rect.hi.x,
+                                o.rect.hi.y
+                            ),
+                        ));
+                    }
+                }
+            }
+            let (vias, failed, misfit) = (stack.vias, stack.failed, stack.misfit);
+            Ok(Some(match (failed, misfit) {
+                (Some(_), _)
+                    if matches!(pattern.kind, PatternKind::MacroPins)
+                        && other_owner.is_some_and(|o| o as usize == si)
+                        && pin_id(layer, &rect)
+                            .is_some_and(|a| pin_id(other_layer, &other_rect) == Some(a)) =>
+                {
+                    Met::PinShapes {
+                        at,
+                        bottom: lo,
+                        top: hi,
+                    }
+                }
+                (Some(m), _) => Met::Skipped(m),
+                (None, Some(m)) => Met::ArrayMisfit(m),
+                (None, None) => Met::Stack {
+                    at,
+                    other: other_owner.filter(|&o| o as usize != si),
+                    vias,
+                },
+            }))
+        };
         let strap_axis = match pattern.kind {
             PatternKind::Straps { axis, .. } => Some(Some(axis)),
             PatternKind::MacroPins => Some(None),
@@ -1712,14 +1909,19 @@ pub fn build_replace(
                 .filter(|sh| sh.rail && nets.contains(&sh.net))
                 .map(|sh| (sh.net, sh.rect))
                 .collect();
+            // Whether each shape of `crossing` runs along x.
+            let mut crossing_wide: Vec<bool> = vec![true; crossing.len()];
+            // The lines of the horizontal straps above this layer, by net index: what feeds a
+            // repair strap.
+            let mut feeds: Vec<Feed> = Vec::new();
             for (sj, other) in data.strategies.iter().enumerate() {
                 let Some(PatternKind::Straps {
                     axis: oaxis,
+                    layer: olayer,
                     width,
                     spacing,
                     pitch,
                     offset,
-                    ..
                 }) = data.pattern_of(other).map(|p| p.kind.clone())
                 else {
                     continue;
@@ -1737,7 +1939,21 @@ pub fn build_replace(
                     (oaxis, width, spacing, pitch, offset),
                     other.region.unwrap_or(core),
                 );
-                crossing.extend(lines.into_iter().filter(|(n, _)| nets.contains(n)));
+                let above = matches!(pattern.kind, PatternKind::Straps { layer, .. }
+                    if olayer > layer && data.connected(layer, olayer));
+                for (n, line) in lines {
+                    if let Some(k) = nets.iter().position(|m| *m == n) {
+                        if above && oaxis == Axis::Horizontal {
+                            feeds.push(Feed {
+                                net: k,
+                                layer: olayer,
+                                rect: line,
+                            });
+                        }
+                        crossing.push((n, line));
+                        crossing_wide.push(oaxis == Axis::Horizontal);
+                    }
+                }
             }
             made = if let Some(axis) = strap_axis {
                 fit_strap_ends(made, &crossing, axis)
@@ -1751,6 +1967,233 @@ pub fn build_replace(
                 v.extend(fit_strap_ends(wide, &crossing, Axis::Horizontal));
                 v
             };
+            if let (
+                Some(Axis::Vertical),
+                PatternKind::Straps {
+                    layer,
+                    width,
+                    pitch,
+                    ..
+                },
+            ) = (strap_axis, &pattern.kind)
+            {
+                let (layer, width, pitch) = (*layer, *width, *pitch);
+                // The rails that this layer serves: it is the lowest layer of a vertical strap
+                // pattern above the rail layer that the plan connects.
+                let lowest = |rail_layer: u32| {
+                    data.patterns
+                        .iter()
+                        .filter_map(|p| match p.kind {
+                            PatternKind::Straps {
+                                layer: l,
+                                axis: Axis::Vertical,
+                                ..
+                            } if l > rail_layer && data.connected(rail_layer, l) => Some(l),
+                            _ => None,
+                        })
+                        .min()
+                };
+                let rails: Vec<Rail> = store
+                    .iter()
+                    .filter(|sh| sh.rail && sh.layer < layer && lowest(sh.layer) == Some(layer))
+                    .filter_map(|sh| {
+                        let net = nets.iter().position(|n| *n == sh.net)?;
+                        // A rail on the edge of the region is half outside it: it keeps its
+                        // width, and only its length is cut to the region.
+                        let mid = i32::midpoint(sh.rect.lo.y, sh.rect.hi.y);
+                        let lo = sh.rect.lo.x.max(region.lo.x);
+                        let hi = sh.rect.hi.x.min(region.hi.x);
+                        (lo < hi && mid >= region.lo.y && mid <= region.hi.y).then_some(Rail {
+                            net,
+                            layer: sh.layer,
+                            rect: Rect {
+                                lo: Point {
+                                    x: lo,
+                                    y: sh.rect.lo.y,
+                                },
+                                hi: Point {
+                                    x: hi,
+                                    y: sh.rect.hi.y,
+                                },
+                            },
+                        })
+                    })
+                    .collect();
+                if rails.is_empty()
+                    && data.strategies.iter().enumerate().any(|(j, o)| {
+                        data.built[j].is_none()
+                            && matches!(
+                                data.pattern_of(o).map(|p| &p.kind),
+                                Some(PatternKind::Rails { .. })
+                            )
+                    })
+                {
+                    plan.notes.push(Diagnostic::new(
+                        codes::CHANNEL_NO_RAILS,
+                        format!(
+                            "strategy `{}` is built before the rails of the plan: it sees no rail, so no repair strap is made for a gap between macros",
+                            s.name
+                        ),
+                    ));
+                }
+                if !rails.is_empty() {
+                    let mut straps: Vec<(usize, Rect)> = made
+                        .iter()
+                        .filter_map(|(i, g)| seg_rect(g).map(|r| (*i, r)))
+                        .collect();
+                    straps.extend(
+                        store
+                            .iter()
+                            .filter(|sh| sh.layer == layer && !sh.rail)
+                            .filter_map(|sh| {
+                                let k = nets.iter().position(|n| *n == sh.net)?;
+                                (sh.rect.width() < sh.rect.height()).then_some((k, sh.rect))
+                            }),
+                    );
+                    let lr = libs.layer_rules().get(layer as usize);
+                    let min_width = lr
+                        .and_then(|r| r.min_width)
+                        .or_else(|| libs.layers().get(layer as usize).map(|l| l.width))
+                        .unwrap_or(width)
+                        .min(width);
+                    let spacing_of = |w: Dbu, other: Dbu| -> Dbu {
+                        spacing_for(&tech, libs, layer as usize, w, other)
+                    };
+                    let others = |win: &Rect, net: usize| -> Vec<Rect> {
+                        all_ix.get(&layer).map_or_else(Vec::new, |ix| {
+                            ix.query(win, touch)
+                                .into_iter()
+                                .filter(|&k| obst[k].net != nets[net])
+                                .map(|k| obst[k].rect)
+                                .collect()
+                        })
+                    };
+                    let serves = |net: usize, strap: &Rect, rail: &Rail, mode: Mode| match meet(
+                        net,
+                        nets[net],
+                        (*strap, layer, false),
+                        (rail.rect, rail.layer, None, true),
+                        mode == Mode::New,
+                    ) {
+                        Ok(Some(Met::Stack { .. })) => true,
+                        Ok(Some(Met::Skipped(_) | Met::ArrayMisfit(_) | Met::PinShapes { .. })) => {
+                            mode == Mode::Reported
+                        }
+                        _ => false,
+                    };
+                    let feed_ok = |net: usize, strap: &Rect, f: &Feed| {
+                        matches!(
+                            meet(
+                                net,
+                                nets[net],
+                                (*strap, layer, false),
+                                (f.rect, f.layer, None, true),
+                                true
+                            ),
+                            Ok(Some(Met::Stack { .. }))
+                        )
+                    };
+                    let rep = channels::repair(
+                        &channels::Inputs {
+                            width,
+                            min_width,
+                            grid: libs.manufacturing_grid().max(1),
+                            pitch,
+                            rails: &rails,
+                            straps: &straps,
+                            extents: &extents,
+                            feeds: &feeds,
+                            cuts: cuts_of(layer as usize),
+                            spacing: &spacing_of,
+                            others: &others,
+                            crossing: &serves,
+                            feed_ok: &feed_ok,
+                        },
+                        nets.len(),
+                    );
+                    let added: Vec<(usize, Seg)> = rep
+                        .straps
+                        .iter()
+                        .map(|(i, r)| {
+                            let w = Dbu::try_from(r.width()).unwrap_or(width);
+                            let x = r.lo.x + w / 2;
+                            (
+                                *i,
+                                path(
+                                    nets[*i],
+                                    layer,
+                                    Point { x, y: r.lo.y },
+                                    Point { x, y: r.hi.y },
+                                    w,
+                                    RouteShape::Stripe,
+                                ),
+                            )
+                        })
+                        .collect();
+                    made.extend(fit_strap_ends(added, &crossing, Axis::Vertical));
+                    channel_count += rep.left.len() as u64;
+                    if channel_first.is_none()
+                        && let Some(c) = rep.left.first()
+                    {
+                        let names: Vec<String> =
+                            c.nets.iter().map(|&n| format!("`{}`", s.nets[n])).collect();
+                        channel_first = Some(format!(
+                            "{} {} on `{}` at ({}, {}) to ({}, {}), {} rails",
+                            if names.len() == 1 { "net" } else { "nets" },
+                            names.join(", "),
+                            layer_name(libs, layer),
+                            c.area.lo.x,
+                            c.area.lo.y,
+                            c.area.hi.x,
+                            c.area.hi.y,
+                            c.rails
+                        ));
+                    }
+                }
+            }
+            // A strap piece that touches nothing of its net (no rail, no strap of the other
+            // direction, no ring band, no pin of a macro, no shape of the net on its own layer) can get no via and
+            // would float: it is not made.
+            if let PatternKind::Straps {
+                layer: strap_layer, ..
+            } = pattern.kind
+            {
+                let mut others: Vec<(NetId, Rect, bool)> = crossing
+                    .iter()
+                    .zip(&crossing_wide)
+                    .map(|(c, w)| (c.0, c.1, *w))
+                    .collect();
+                others.extend(
+                    store
+                        .iter()
+                        .filter(|sh| !sh.rail && sh.layer != strap_layer && nets.contains(&sh.net))
+                        .map(|sh| (sh.net, sh.rect, sh.wide)),
+                );
+                // The pins of macros on other layers: the strategy of the macro pins makes the
+                // vias to them.
+                others.extend(
+                    obst.iter()
+                        .filter(|o| o.pin && o.layer != strap_layer && nets.contains(&o.net))
+                        .map(|o| (o.net, o.rect, o.rect.width() >= o.rect.height())),
+                );
+                if !others.is_empty() {
+                    let ix = Index::new(others.iter().enumerate().map(|(k, o)| (o.1, k)));
+                    let before = made.len();
+                    made.retain(|(_, g)| {
+                        seg_rect(g).is_none_or(|r| {
+                            ix.query(&r, |a, b| overlap(a, b).is_some())
+                                .into_iter()
+                                .any(|k| {
+                                    others[k].0 == g.net
+                                        && (!data.connects.is_empty()
+                                            || seg_wide(g, &r) != others[k].2)
+                                })
+                                || hit_own(strap_layer, &r, g.net)
+                        })
+                    });
+                    orphan_count += (before - made.len()) as u64;
+                }
+            }
         }
         if made.is_empty() {
             return Err(strategy_error(format!(
@@ -1833,6 +2276,7 @@ pub fn build_replace(
                     rect,
                     owner: Some(u32::try_from(si).unwrap_or(u32::MAX)),
                     rail: false,
+                    wide: seg_wide(seg, &rect),
                 })
             })
             .collect();
@@ -1875,7 +2319,6 @@ pub fn build_replace(
                 };
                 let layer = seg.layer.raw();
                 let mine_ix = own_of[mi].unwrap_or(0);
-                let wide = rect.width() >= rect.height();
                 let mut out = Vec::new();
                 for (&(_, other_layer), ix) in
                     index.range((seg.net.raw(), 0)..=(seg.net.raw(), u32::MAX))
@@ -1893,81 +2336,15 @@ pub fn build_replace(
                             continue;
                         }
                         let other = shape_at(k);
-                        let parallel = (other.rect.width() >= other.rect.height()) == wide;
-                        // Parallel shapes connect only where the plan lists their layers.
-                        if parallel && data.connects.is_empty() {
-                            continue;
+                        if let Some(m) = meet(
+                            *net_ix,
+                            seg.net,
+                            (rect, layer, seg_wide(seg, &rect)),
+                            (other.rect, other_layer, other.owner, other.wide),
+                            false,
+                        )? {
+                            out.push(m);
                         }
-                        let Some(r) = overlap(&rect, &other.rect) else {
-                            continue;
-                        };
-                        if (lo..=hi).any(|l| blocked(&r, blockers_of(l as usize))) {
-                            out.push(Met::Blocked);
-                            continue;
-                        }
-                        let at = Point {
-                            x: r.lo.x + Dbu::try_from(r.width() / 2).unwrap_or(0),
-                            y: r.lo.y + Dbu::try_from(r.height() / 2).unwrap_or(0),
-                        };
-                        let widths = crossing_widths(&rect, &other.rect, layer, other_layer, parallel);
-                        let stack = plan_stack(
-                            libs,
-                            &data,
-                            &s,
-                            &s.nets[*net_ix],
-                            [(layer, rect), (other_layer, other.rect)],
-                            r,
-                            at,
-                            widths,
-                        )?;
-                        // The metal of the stack on every layer it uses touches nothing of
-                        // another net.
-                        if stack.failed.is_none()
-                            && stack.misfit.is_none()
-                            && stack_metal(&stack.vias, at)
-                                .into_iter()
-                                .any(|(l, m)| hit(l, &m, seg.net).is_some_and(|o| o.pin))
-                        {
-                            out.push(Met::OnPin {
-                                at,
-                                bottom: lo,
-                                top: hi,
-                            });
-                            continue;
-                        }
-                        if stack.failed.is_none() && stack.misfit.is_none() {
-                            for (l, m) in stack_metal(&stack.vias, at) {
-                                if let Some(o) = hit(l, &m, seg.net) {
-                                    return Err(Diagnostic::new(
-                                        codes::STACK_ON_OTHER_NET,
-                                        format!(
-                                            "strategy `{}`: the via stack of net `{}` at ({}, {}) has metal on `{}` that touches {} of net `{}` at ({}, {}) to ({}, {})",
-                                            s.name,
-                                            s.nets[*net_ix],
-                                            at.x,
-                                            at.y,
-                                            layer_name(libs, l),
-                                            o.what(),
-                                            net_name(o.net),
-                                            o.rect.lo.x,
-                                            o.rect.lo.y,
-                                            o.rect.hi.x,
-                                            o.rect.hi.y
-                                        ),
-                                    ));
-                                }
-                            }
-                        }
-                        let (vias, failed, misfit) = (stack.vias, stack.failed, stack.misfit);
-                        out.push(match (failed, misfit) {
-                            (Some(m), _) => Met::Skipped(m),
-                            (None, Some(m)) => Met::ArrayMisfit(m),
-                            (None, None) => Met::Stack {
-                                at,
-                                other: other.owner.filter(|&o| o as usize != si),
-                                vias,
-                            },
-                        });
                     }
                 }
                 Ok(out)
@@ -1986,6 +2363,15 @@ pub fn build_replace(
                     }
                     Met::OnPin { at, bottom, top } => {
                         pin_count += 1;
+                        built.left_out.push(LeftOut {
+                            net: u32::try_from(*net_ix).unwrap_or(u32::MAX),
+                            at,
+                            bottom,
+                            top,
+                        });
+                        continue;
+                    }
+                    Met::PinShapes { at, bottom, top } => {
                         built.left_out.push(LeftOut {
                             net: u32::try_from(*net_ix).unwrap_or(u32::MAX),
                             at,
@@ -2077,6 +2463,7 @@ pub fn build_replace(
                     rect,
                     owner: Some(u32::try_from(si).unwrap_or(u32::MAX)),
                     rail: use_ == RouteShape::FollowPin,
+                    wide: seg_wide(seg, &rect),
                 });
             }
             built.segs.push(SegRec {
@@ -2128,6 +2515,18 @@ pub fn build_replace(
         plan.notes.push(Diagnostic::new(
             codes::BLOCKED,
             format!("{blocked_count} crossings have a blockage or a macro shape on a layer of their via stack and get no via"),
+        ));
+    }
+    if orphan_count > 0 {
+        plan.notes.push(Diagnostic::new(
+            codes::STRAP_NO_CROSSING,
+            format!("{orphan_count} strap pieces touch no shape of their net and are not made"),
+        ));
+    }
+    if let Some(first) = channel_first {
+        plan.notes.push(Diagnostic::new(
+            codes::CHANNEL_NO_STRAP,
+            format!("{channel_count} channels of rails get no strap of the vertical layer because none fits, the first: {first}"),
         ));
     }
     if let Some(first) = skipped {

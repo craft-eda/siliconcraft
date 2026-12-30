@@ -333,6 +333,12 @@ pub const BLOCK_NO_FRAME: Code = Code::error("FLP0166");
 pub const PIN_DISJOINT: Code = Code::error("FLP0167");
 /// The named tap master is of class `CORE`.
 pub const TAP_CORE_CLASS: Code = Code::note("FLP0168");
+/// Channels of rail pieces that get no repair strap because none fits.
+pub const CHANNEL_NO_STRAP: Code = Code::warning("FLP0169");
+/// Strap pieces that touch no shape of their net.
+pub const STRAP_NO_CROSSING: Code = Code::note("FLP0170");
+/// A vertical strap strategy is built before the rails: no repair straps are made.
+pub const CHANNEL_NO_RAILS: Code = Code::note("FLP0171");
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -1129,5 +1135,20 @@ pub const CODES: &[CodeInfo] = &[
         code: PIN_DISJOINT,
         summary: "PG pins touch only wires that are not joined to the power grid",
         explanation: "A power or ground pin of a placed instance, with a shape on a routing layer, touches wires of its supply net, but none of them is in the main piece of the net: the wires that touch each other on a layer or through the metal of vias form pieces, and the largest piece of a net is its grid. The pin has no path to the grid, so the cell is not powered. The message gives the number of such pins and the first ones as `instance/pin`. A pin that touches no wire at all is `FLP0028`. Severity: error.",
+    },
+    CodeInfo {
+        code: CHANNEL_NO_STRAP,
+        summary: "channels of rail pieces get no strap",
+        explanation: "Rail pieces that no strap of the vertical layer serves (a gap between macros narrower than the pitch of the straps) are grouped into channels, and the build adds the straps of the nets of a channel as one group in the middle of the first free gap that takes it, at the width of the straps and then at smaller widths down to the minimum width of the layer. Where no group fits, the nets take a place one at a time. A channel stays without a strap when no column of the layer is free of blockers, of macro shapes and of other straps at the spacing of the layer, when the stack of vias to a strap would stand too near a macro, or when no strap of the layer above can be reached from it by a stack of vias that the rules allow at that width. The message gives the number of such channels and the first one with its nets, layer, box and number of rail pieces. The cells on those rails have no power: `floorplan.pdn_check` counts their pins (`FLP0167`). Severity: warning.",
+    },
+    CodeInfo {
+        code: STRAP_NO_CROSSING,
+        summary: "strap pieces touch nothing of their net",
+        explanation: "A strap that blockages, macro shapes and macro pins cut into pieces can leave a piece that overlaps no rail, no strap of another direction, no ring band and no pin of a macro of its net, and touches no shape of its net on its own layer. No via can join it to the grid, so it would be a floating shape (`FLP0030`); it is not made. The message gives the number of such pieces. Severity: note.",
+    },
+    CodeInfo {
+        code: CHANNEL_NO_RAILS,
+        summary: "straps built before the rails get no repair straps",
+        explanation: "The repair of channels (`FLP0169`) works from the rails that exist when the vertical straps are built. A strategy of vertical straps that is built while the plan has rails that are not built yet sees none, so it makes no repair strap for a gap between macros. The message names the strategy. Build the rails first. Severity: note.",
     },
 ];

@@ -842,7 +842,7 @@ floorplan.pdn -label pdn
 floorplan.pdn -strategies core_ring -replace true -label again
 "#)]})
         .with_see_also(&["floorplan.pdn_plan", "floorplan.pdn_check", "floorplan.pdn_remove"])
-        .with_diagnostics(&["FLP0025", "FLP0026", "FLP0027", "FLP0036", "FLP0037", "FLP0039", "FLP0153", "FLP0040", "FLP0042", "FLP0055", "FLP0133", "FLP0134", "FLP0135", "FLP0137", "FLP0138", "FLP0139", "FLP0144", "FLP0145", "FLP0147", "FLP0152", "FLP0155", "FLP0156", "FLP0157", "FLP0158"])
+        .with_diagnostics(&["FLP0025", "FLP0026", "FLP0027", "FLP0036", "FLP0037", "FLP0039", "FLP0153", "FLP0040", "FLP0042", "FLP0055", "FLP0133", "FLP0134", "FLP0135", "FLP0137", "FLP0138", "FLP0139", "FLP0144", "FLP0145", "FLP0147", "FLP0152", "FLP0155", "FLP0156", "FLP0157", "FLP0158", "FLP0169", "FLP0170", "FLP0171"])
         .with_phases(&["plan", "straps", "vias", "commit"])
         .with_undoable(true)
         .with_plain_strings(&["strategies"])

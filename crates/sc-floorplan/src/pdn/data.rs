@@ -293,8 +293,8 @@ pub struct ViaRec {
     pub other: Option<u32>,
 }
 
-/// A crossing whose stack of vias the build left out because its metal would touch a pin of a
-/// macro that is not of the net.
+/// A crossing whose stack of vias the build left out: its metal would touch a pin of a macro that
+/// is not of the net, or it is of two shapes of one macro pin, which are joined by the macro.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LeftOut {
     /// The index of the net in the strategy's nets.

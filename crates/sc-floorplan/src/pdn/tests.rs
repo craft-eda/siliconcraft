@@ -182,6 +182,16 @@ fn libset_full(
     via_rules: Vec<ViaRule>,
     layers: Vec<sc_db::library::LayerRules>,
 ) -> LibSet {
+    libset_grid(extra, via_rules, layers, 1)
+}
+
+/// As `libset_full`, with a manufacturing grid.
+fn libset_grid(
+    extra: Vec<Master>,
+    via_rules: Vec<ViaRule>,
+    layers: Vec<sc_db::library::LayerRules>,
+    grid: i32,
+) -> LibSet {
     let mut masters = vec![
         master("c", MasterClass::Core, 200),
         master("tap", MasterClass::CoreWelltap, 100),
@@ -204,7 +214,7 @@ fn libset_full(
         },
         name: "t".into(),
         dbu_per_micron: 1000,
-        manufacturing_grid: 1,
+        manufacturing_grid: grid,
         delay: DelayKind::Liberty,
         ref_slew: None,
         thresholds: sc_db::library::Thresholds::default(),
@@ -2755,4 +2765,574 @@ fn a_hard_blockage_that_cuts_the_rows_gets_taps_for_the_segment_it_cuts_off() {
     let names: std::collections::BTreeSet<_> = plan.insts.iter().map(|i| i.name.as_str()).collect();
     assert_eq!(names.len(), plan.insts.len());
     assert_eq!(usize::try_from(plan.taps).unwrap(), plan.insts.len());
+}
+
+/// What `gap_design_in` builds.
+struct Gap {
+    libs: LibSet,
+    /// The free space between the two blockages, x0 and x1.
+    free: (i32, i32),
+    /// The width of the vertical straps in um.
+    width_um: f64,
+    /// The layers (indexes) the two blockages cover.
+    blocked: Vec<u32>,
+    /// Horizontal straps on `m3` that feed the vertical ones.
+    feed: bool,
+    /// Where the left blockage starts: 0, or later to leave a strap that stays.
+    left_from: i32,
+}
+
+/// A technology like a real one: a grid of 5 DBU, `m1` and `m2` keep 140 DBU between wires, and the via
+/// rule between `m2` and `m3` takes wires of `m2` that are `v23_min` wide or wider.
+fn ruled_libs(v23_min: i32) -> LibSet {
+    ruled_libs_with(v23_min, Vec::new())
+}
+
+/// `ruled_libs` with more masters.
+fn ruled_libs_with(v23_min: i32, extra: Vec<Master>) -> LibSet {
+    use sc_db::library::{LayerRules, Spacing, SpacingRule};
+    let mut rules = vec![LayerRules::default(); 5];
+    for l in [0, 2] {
+        rules[l].spacing = vec![Spacing {
+            min: 140,
+            rule: SpacingRule::Plain,
+        }];
+    }
+    let mut v23 = rule("V23", 2, 3, 4);
+    v23.layers[0].width = Some((v23_min, 100_000));
+    libset_grid(extra, vec![rule("V12", 0, 1, 2), v23], rules, 5)
+}
+
+/// A design with two routing blockages that leave a gap between them, a cell of `c` in the gap
+/// in two rows, and the plan of rails and vertical straps of the width on `m2` (VDD at x 500,
+/// 2500, 4500 and VSS at x 500 + width + 400 on the same pitch: no strap falls into a gap from
+/// 1200 to 2300).
+fn gap_design_in(g: Gap) -> Db {
+    let mut db = design_on(0, g.libs);
+    let libs = db.snapshot().design.libs.clone().unwrap();
+    let c = libs.cell("c").unwrap();
+    let top = db.snapshot().design.top.unwrap();
+    let mut t = db.begin();
+    for (i, y) in [0, 2000].into_iter().enumerate() {
+        let u = t
+            .add_inst(
+                sc_db::ROOT_SCOPE,
+                &format!("g{i}"),
+                top,
+                MasterRef::LibCell(c),
+            )
+            .unwrap();
+        t.place(u, p(g.free.0 + 100, y), Orient::N, PlaceStatus::Placed)
+            .unwrap();
+    }
+    for &l in &g.blocked {
+        for rect in [
+            r(g.left_from, -200, g.free.0, 4200),
+            r(g.free.1, -200, 5000, 4200),
+        ] {
+            t.add_blockage(BlockageKind::Routing, rect, 0.0, Some(LayerId::new(l)))
+                .unwrap();
+        }
+    }
+    let _ = t.commit("gap");
+    apply_supply(&mut db, &supplies());
+    let mut pat = straps_pattern("v", "m2", Axis::Vertical);
+    if let PatternSpec::Straps { width_um: w, .. } = &mut pat.spec {
+        *w = g.width_um;
+    }
+    let mut pats = vec![rails_pattern(), pat];
+    let mut strats = vec![strategy("rails", "rails"), strategy("straps", "v")];
+    if g.feed {
+        pats.push(straps_pattern("h", "m3", Axis::Horizontal));
+        strats.push(strategy("straps_h", "h"));
+    }
+    apply_plan(&mut db, &pats, &strats);
+    db
+}
+
+/// `gap_design_in` in the plain technology, with blockages on `m1` and `m2`.
+fn gap_design(gap: (i32, i32), width_um: f64) -> Db {
+    gap_design_in(Gap {
+        libs: libset(Vec::new()),
+        free: gap,
+        width_um,
+        blocked: vec![0, 2],
+        feed: false,
+        left_from: 0,
+    })
+}
+
+/// The vertical straps on `m2` of the built design: net, x, width.
+fn m2_straps(db: &Db) -> Vec<(String, i32, i32)> {
+    let mut v: Vec<_> = segs(db)
+        .into_iter()
+        .filter(|s| s.1 == 2 && s.2.x == s.3.x)
+        .map(|s| (s.0, s.2.x, s.4))
+        .collect();
+    v.sort_unstable();
+    v
+}
+
+#[test]
+fn a_gap_with_no_strap_over_it_gets_a_strap_of_each_net() {
+    let mut db = gap_design((1200, 2300), 0.1);
+    let b = build(&db.snapshot(), &[]).unwrap();
+    assert!(
+        b.notes.iter().all(|n| code(n) != "FLP0169"),
+        "{:?}",
+        b.notes
+    );
+    apply_build(&mut db, &b);
+    let in_gap: Vec<_> = m2_straps(&db)
+        .into_iter()
+        .filter(|s| (1200..=2300).contains(&s.1))
+        .collect();
+    let nets: Vec<&str> = in_gap.iter().map(|s| s.0.as_str()).collect();
+    assert_eq!(nets, ["VDD", "VSS"], "{in_gap:?}");
+    // Full width, and clear of each other.
+    assert!(in_gap.iter().all(|s| s.2 == 100), "{in_gap:?}");
+    assert!((in_gap[1].1 - in_gap[0].1).abs() > 100, "{in_gap:?}");
+    let rep = check(&db.snapshot()).unwrap();
+    assert!(rep.clean(), "{rep:?}");
+}
+
+#[test]
+fn a_repair_strap_gets_the_width_that_fits() {
+    // The gap is 700 wide: two straps of 400 do not fit.
+    let mut db = gap_design((1200, 1900), 0.4);
+    let b = build(&db.snapshot(), &[]).unwrap();
+    assert!(
+        b.notes.iter().all(|n| code(n) != "FLP0169"),
+        "{:?}",
+        b.notes
+    );
+    apply_build(&mut db, &b);
+    let in_gap: Vec<_> = m2_straps(&db)
+        .into_iter()
+        .filter(|s| (1200..=1900).contains(&s.1))
+        .collect();
+    assert_eq!(in_gap.len(), 2, "{in_gap:?}");
+    // The group takes the widest width at which both straps fit.
+    assert!(in_gap.iter().all(|s| s.2 == 200), "{in_gap:?}");
+    let rep = check(&db.snapshot()).unwrap();
+    assert!(rep.clean(), "{rep:?}");
+}
+
+#[test]
+fn a_gap_no_group_fits_is_counted_and_its_pins_are_disjoint() {
+    // 201 wide: two straps of the least width 100 with a unit of spacing on each side of the
+    // group do not fit, so the nets take the place one at a time: the first gets its strap and
+    // the channel of the other is counted.
+    let mut db = gap_design_in(Gap {
+        libs: libset(Vec::new()),
+        free: (1200, 1401),
+        width_um: 0.1,
+        blocked: vec![0, 2],
+        feed: false,
+        left_from: 700,
+    });
+    let b = build(&db.snapshot(), &[]).unwrap();
+    let note = b.notes.iter().find(|n| code(n) == "FLP0169").unwrap();
+    assert!(
+        note.message.starts_with(
+            "1 channels of rails get no strap of the vertical layer because none fits, the first: net `VDD` on `m2` at (1200, 900) to (1401, 3100), 2 rails"
+        ),
+        "{}",
+        note.message
+    );
+    apply_build(&mut db, &b);
+    assert_eq!(
+        m2_straps(&db)
+            .iter()
+            .filter(|s| (1200..=1401).contains(&s.1))
+            .count(),
+        1
+    );
+    let rep = check(&db.snapshot()).unwrap();
+    assert!(!rep.clean(), "{rep:?}");
+}
+
+#[test]
+fn the_nets_of_a_channel_stand_as_one_group_in_the_middle() {
+    // The gap is 640 wide and `m2` keeps 140: the free space is 360, the group of two straps of
+    // 100 with 140 between them takes 340, so it fits only when it is placed as one, in the
+    // middle, and not one strap in the middle and the other after it.
+    let mut db = gap_design_in(Gap {
+        libs: ruled_libs(0),
+        free: (1200, 1840),
+        width_um: 0.1,
+        blocked: vec![0, 2],
+        feed: false,
+        left_from: 0,
+    });
+    let b = build(&db.snapshot(), &[]).unwrap();
+    assert!(
+        b.notes.iter().all(|n| code(n) != "FLP0169"),
+        "{:?}",
+        b.notes
+    );
+    apply_build(&mut db, &b);
+    let in_gap: Vec<_> = m2_straps(&db)
+        .into_iter()
+        .filter(|s| (1200..=1840).contains(&s.1))
+        .collect();
+    // The group of 340 in the free space from 1340 to 1700: VDD first, VSS after it.
+    assert_eq!(
+        in_gap,
+        [("VDD".to_owned(), 1400, 100), ("VSS".to_owned(), 1640, 100)]
+    );
+    assert!(check(&db.snapshot()).unwrap().clean());
+}
+
+#[test]
+fn the_group_gets_the_widest_width_that_fits() {
+    // Free space 560 after the spacing to the blockages: two straps of 400 do not fit, two of
+    // 200 with 140 between them (540) do.
+    let mut db = gap_design_in(Gap {
+        libs: ruled_libs(0),
+        free: (1200, 2040),
+        width_um: 0.4,
+        blocked: vec![0, 2],
+        feed: false,
+        left_from: 0,
+    });
+    let b = build(&db.snapshot(), &[]).unwrap();
+    assert!(
+        b.notes.iter().all(|n| code(n) != "FLP0169"),
+        "{:?}",
+        b.notes
+    );
+    apply_build(&mut db, &b);
+    let in_gap: Vec<_> = m2_straps(&db)
+        .into_iter()
+        .filter(|s| (1200..=2040).contains(&s.1))
+        .collect();
+    assert_eq!(in_gap.len(), 2, "{in_gap:?}");
+    assert!(in_gap.iter().all(|s| s.2 == 200), "{in_gap:?}");
+}
+
+#[test]
+fn a_strap_too_narrow_for_its_via_to_the_feed_is_not_made() {
+    // The via rule between `m2` and `m3` takes wires of 180 and wider. In a gap of 640 only
+    // straps of 100 fit as a group; they would join the rails but not the horizontal straps, so
+    // the rails would stay without power and the channel is reported.
+    let mut db = gap_design_in(Gap {
+        libs: ruled_libs(180),
+        free: (1200, 1840),
+        width_um: 0.4,
+        blocked: vec![0, 2],
+        feed: true,
+        left_from: 700,
+    });
+    let b = build(&db.snapshot(), &[]).unwrap();
+    assert!(
+        b.notes.iter().any(|n| code(n) == "FLP0169"),
+        "{:?}",
+        b.notes
+    );
+    apply_build(&mut db, &b);
+    // One net gets a strap that the via rule takes; a strap of 100 would be dead.
+    let in_gap: Vec<_> = m2_straps(&db)
+        .into_iter()
+        .filter(|s| (1200..=1840).contains(&s.1))
+        .collect();
+    assert_eq!(in_gap.len(), 1, "{in_gap:?}");
+    assert!(in_gap.iter().all(|s| s.2 >= 180), "{in_gap:?}");
+    // A gap of 860 (580 of free rails) takes the group at 200, which the via rule takes.
+    let mut db = gap_design_in(Gap {
+        libs: ruled_libs(180),
+        free: (1200, 2060),
+        width_um: 0.4,
+        blocked: vec![0, 2],
+        feed: true,
+        left_from: 700,
+    });
+    let b = build(&db.snapshot(), &[]).unwrap();
+    assert!(
+        b.notes.iter().all(|n| code(n) != "FLP0169"),
+        "{:?}",
+        b.notes
+    );
+    apply_build(&mut db, &b);
+    assert!(check(&db.snapshot()).unwrap().clean());
+}
+
+#[test]
+fn a_rail_that_a_strap_covers_partly_with_a_via_is_served() {
+    // The `m1` blockage and its spacing leave the rails from x 1540. The VSS strap of 500 at
+    // x 1400 stands from 1150 to 1650 on `m2` (no blockage there) and overlaps the rails by
+    // 110, enough for a via, so no repair strap is made beside it.
+    let mut db = gap_design_in(Gap {
+        libs: ruled_libs(0),
+        free: (1400, 3000),
+        width_um: 0.5,
+        blocked: vec![0],
+        feed: false,
+        left_from: 0,
+    });
+    let b = build(&db.snapshot(), &[]).unwrap();
+    assert!(b.notes.iter().all(|n| code(n) != "FLP0169"));
+    apply_build(&mut db, &b);
+    let xs: Vec<i32> = m2_straps(&db)
+        .iter()
+        .filter(|s| (1000..=3000).contains(&s.1))
+        .map(|s| s.1)
+        .collect();
+    assert_eq!(xs, [2500, 1400], "{xs:?}");
+}
+
+#[test]
+fn the_ends_of_a_repair_strap_are_on_the_manufacturing_grid() {
+    // A blockage on `m2` from y 1913 keeps the strap 143 DBU away: 1770, off the grid of 5.
+    let mut db = gap_design_in(Gap {
+        libs: ruled_libs(0),
+        free: (1200, 2300),
+        width_um: 0.1,
+        blocked: vec![0, 2],
+        feed: false,
+        left_from: 0,
+    });
+    let mut t = db.begin();
+    t.add_blockage(
+        BlockageKind::Routing,
+        r(1300, 1913, 2200, 4200),
+        0.0,
+        Some(LayerId::new(2)),
+    )
+    .unwrap();
+    let _ = t.commit("more");
+    let b = build(&db.snapshot(), &[]).unwrap();
+    let ends: Vec<i32> = b
+        .segs
+        .iter()
+        .filter(|s| s.layer == LayerId::new(2) && s.a.x == s.b.x)
+        .flat_map(|s| [s.a.y, s.b.y])
+        .collect();
+    assert!(ends.iter().any(|y| *y > 1500 && *y < 1913), "{ends:?}");
+    assert!(ends.iter().all(|y| y % 5 == 0), "{ends:?}");
+}
+
+#[test]
+fn a_short_piece_of_a_vertical_strap_still_runs_along_y() {
+    // The strap of 400 at x 500 is cut to a piece of 300 along y over the rail at 1000: wider
+    // than long, but a vertical strap, so it gets its via to the rail.
+    let mut db = design(1);
+    apply_supply(&mut db, &supplies());
+    let mut pat = straps_pattern("v", "m2", Axis::Vertical);
+    if let PatternSpec::Straps { width_um, .. } = &mut pat.spec {
+        *width_um = 0.4;
+    }
+    apply_plan(
+        &mut db,
+        &[rails_pattern(), pat],
+        &[strategy("rails", "rails"), strategy("straps", "v")],
+    );
+    let mut t = db.begin();
+    for rect in [r(200, -200, 800, 850), r(200, 1150, 800, 4200)] {
+        t.add_blockage(BlockageKind::Routing, rect, 0.0, Some(LayerId::new(2)))
+            .unwrap();
+    }
+    let _ = t.commit("blockages");
+    let b = build(&db.snapshot(), &[]).unwrap();
+    apply_build(&mut db, &b);
+    assert!(
+        vias(&db)
+            .iter()
+            .any(|v| v.0 == "VDD" && v.1 == p(500, 1000)),
+        "{:?}",
+        vias(&db)
+    );
+    assert!(check(&db.snapshot()).unwrap().clean());
+}
+
+#[test]
+fn straps_built_before_the_rails_make_no_repair_and_say_so() {
+    let mut db = design(1);
+    apply_supply(&mut db, &supplies());
+    apply_plan(
+        &mut db,
+        &[rails_pattern(), straps_pattern("v", "m2", Axis::Vertical)],
+        &[strategy("straps", "v"), strategy("rails", "rails")],
+    );
+    let b = build(&db.snapshot(), &["straps".to_owned()]).unwrap();
+    let note = b.notes.iter().find(|n| code(n) == "FLP0171").unwrap();
+    assert!(
+        note.message
+            .starts_with("strategy `straps` is built before the rails of the plan"),
+        "{}",
+        note.message
+    );
+}
+
+#[test]
+fn a_grid_with_no_unserved_rail_gets_no_repair_strap() {
+    let db = built(2);
+    let xs: Vec<i32> = m2_straps(&db).iter().map(|s| s.1).collect();
+    assert!(
+        xs.iter()
+            .all(|x| [500, 1000, 2500, 3000, 4500, 5000].contains(x)),
+        "{xs:?}"
+    );
+    let b = build(&planned(2).snapshot(), &[]).unwrap();
+    assert!(b.notes.iter().all(|n| code(n) != "FLP0169"));
+}
+
+#[test]
+fn the_repair_straps_are_the_same_at_any_thread_count() {
+    let at = |threads: usize| {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            let db = gap_design((1200, 1900), 0.4);
+            let b = build(&db.snapshot(), &[]).unwrap();
+            (
+                b.segs.clone(),
+                b.vias.iter().map(|v| v.at).collect::<Vec<_>>(),
+            )
+        })
+    };
+    let one = at(1);
+    for n in [2, 8] {
+        assert_eq!(one, at(n));
+    }
+}
+
+#[test]
+fn two_shapes_of_one_macro_pin_need_no_via_where_none_fits() {
+    // The pin `VDD` of the macro has a shape on `m1` and a thin one on `m2` across it: the
+    // overlap is too small for a cut. The macro joins the shapes of a pin, so the crossing is
+    // left out, recorded, and not counted as missing.
+    let mut two = master("blk2", MasterClass::Block, 1000);
+    let m2 = |rect: Rect| Shape {
+        mask: None,
+        layer: LayerId::new(2),
+        rect,
+    };
+    two.pins[1].shapes = vec![m1(r(0, 900, 1000, 1100)), m2(r(480, 800, 520, 1200))];
+    let mut db = design_on(0, libset(vec![two]));
+    let libs = db.snapshot().design.libs.clone().unwrap();
+    let top = db.snapshot().design.top.unwrap();
+    let mut t = db.begin();
+    let m = t
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "m0",
+            top,
+            MasterRef::LibCell(libs.cell("blk2").unwrap()),
+        )
+        .unwrap();
+    t.place(m, p(3000, 0), Orient::N, PlaceStatus::Fixed)
+        .unwrap();
+    let _ = t.commit("macro");
+    apply_supply(&mut db, &supplies());
+    let mut mp = strategy("mp", "mp");
+    mp.region_um = Some([2.0, 0.0, 5.0, 4.0]);
+    apply_plan(
+        &mut db,
+        &[
+            rails_pattern(),
+            PatternParams {
+                name: "mp".into(),
+                spec: PatternSpec::MacroPins,
+            },
+        ],
+        &[strategy("rails", "rails"), mp],
+    );
+    let b = build(&db.snapshot(), &[]).unwrap();
+    assert!(
+        b.notes.iter().all(|n| code(n) != "FLP0042"),
+        "{:?}",
+        b.notes
+    );
+    let left: usize = b
+        .data
+        .built
+        .iter()
+        .flatten()
+        .map(|x| x.left_out.len())
+        .sum();
+    assert_eq!(left, 1);
+    apply_build(&mut db, &b);
+    let rep = check(&db.snapshot()).unwrap();
+    assert_eq!((rep.missing, rep.left_out), (0, 1), "{rep:?}");
+}
+
+#[test]
+fn a_strap_piece_that_touches_nothing_of_its_net_is_not_made() {
+    let mut db = planned(1);
+    let mut t = db.begin();
+    // The VDD strap at x 500 is cut on `m2` to a piece from 1150 to 1250: between the rails at
+    // 1000 and 2000, so nothing joins it to the grid.
+    for rect in [r(400, -200, 600, 1150), r(400, 1250, 600, 4200)] {
+        t.add_blockage(BlockageKind::Routing, rect, 0.0, Some(LayerId::new(2)))
+            .unwrap();
+    }
+    let _ = t.commit("blockages");
+    let b = build(&db.snapshot(), &[]).unwrap();
+    let note = b.notes.iter().find(|n| code(n) == "FLP0170").unwrap();
+    assert_eq!(
+        note.message,
+        "1 strap pieces touch no shape of their net and are not made"
+    );
+    apply_build(&mut db, &b);
+    assert!(m2_straps(&db).iter().all(|s| s.1 != 500));
+    assert!(check(&db.snapshot()).unwrap().clean());
+}
+
+#[test]
+fn a_stack_next_to_a_macro_pin_keeps_the_spacing_of_the_layer() {
+    // Straps on `m3` over the rails on `m1`: the stack has a pad on `m2`, which no wire of the
+    // grid covers. A signal pin of a macro on `m2` stands 55 DBU from the pad of the stack at
+    // (500, 1000), not touching it, where `m2` keeps 140: the stack is left out and recorded.
+    let mut sig = master("blk3", MasterClass::Block, 1000);
+    sig.pins = vec![
+        pin(
+            "S",
+            PinUse::Signal,
+            vec![Shape {
+                mask: None,
+                layer: LayerId::new(2),
+                rect: r(0, 900, 100, 1000),
+            }],
+        ),
+        pin("VDD", PinUse::Power, Vec::new()),
+        pin("VSS", PinUse::Ground, Vec::new()),
+    ];
+    sig.pins.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut db = design_on(1, ruled_libs_with(0, vec![sig]));
+    let libs = db.snapshot().design.libs.clone().unwrap();
+    let top = db.snapshot().design.top.unwrap();
+    let mut t = db.begin();
+    let m = t
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "m0",
+            top,
+            MasterRef::LibCell(libs.cell("blk3").unwrap()),
+        )
+        .unwrap();
+    t.place(m, p(600, 0), Orient::N, PlaceStatus::Fixed)
+        .unwrap();
+    let _ = t.commit("macro");
+    apply_supply(&mut db, &supplies());
+    apply_plan(
+        &mut db,
+        &[rails_pattern(), straps_pattern("v", "m3", Axis::Vertical)],
+        &[strategy("rails", "rails"), strategy("straps", "v")],
+    );
+    let b = build(&db.snapshot(), &[]).unwrap();
+    let note = b.notes.iter().find(|n| code(n) == "FLP0153").unwrap();
+    assert!(
+        note.message.starts_with("1 crossings get no stack"),
+        "{}",
+        note.message
+    );
+    apply_build(&mut db, &b);
+    let at = |x: i32, y: i32| vias(&db).iter().any(|v| v.1 == p(x, y) && v.2 == 0);
+    assert!(!at(500, 1000));
+    // The same stack on another rail, away from the pin, is made.
+    assert!(at(500, 3000));
+    assert_eq!(check(&db.snapshot()).unwrap().left_out, 1);
 }

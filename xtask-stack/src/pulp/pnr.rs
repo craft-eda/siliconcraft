@@ -2756,12 +2756,18 @@ fn back_steps_with(
                 .pdn
                 .as_ref()
                 .map_or_else(|| serde_json::json!({}), |k| k.plan.clone()),
-            // A gap between two macros can be too narrow for a strap: the cells there have no
-            // power, and the check reports their rails as floating and their pins as joined to
-            // no grid. The report stays a report until the floorplans leave no such gap.
-            "floorplan.pdn_check" => serde_json::json!({
-                "require": if fp.macros.is_some() { "report" } else { "clean" }
-            }),
+            // The plan of a kit that gives its own patterns (ASAP7) follows its published
+            // reference, which leaves the supply pins of the macros without vias: the check
+            // counts them and does not stop the flow. The default plan connects them.
+            "floorplan.pdn_check" => {
+                let own = fp
+                    .pdn
+                    .as_ref()
+                    .is_some_and(|k| k.plan.get("patterns").is_some());
+                serde_json::json!({
+                    "require": if fp.macros.is_some() && own { "report" } else { "clean" }
+                })
+            }
             "place.global" => {
                 let init = if path == "global" {
                     SECOND_PLACEMENT_INIT
