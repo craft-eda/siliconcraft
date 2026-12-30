@@ -397,7 +397,7 @@ fn measure_pd_tradeoff() {
 }
 
 /// The largest path length from the driver to a sink, and the sum over the sinks.
-fn radius(t: &Tree, n: usize) -> (f64, f64) {
+pub(super) fn radius(t: &Tree, n: usize) -> (f64, f64) {
     let mut len = vec![0_i64; t.nodes.len()];
     for &(p, c) in &t.edges {
         let (a, b) = (t.nodes[p as usize], t.nodes[c as usize]);

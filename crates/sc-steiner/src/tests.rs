@@ -13,8 +13,10 @@ use sc_core::geom::Point;
 use super::bi1s;
 use super::flute::{self, Ctx};
 use super::lut::Lut;
+use super::measure::radius;
+use super::pd;
 use super::raw::{P, VIRT};
-use super::{SteinerKnobs, Tree, steiner, steiner_counted};
+use super::{SteinerKnobs, Tree, steiner, steiner_counted, steiner_with};
 
 fn lut() -> &'static Lut {
     Lut::load().expect("the embedded tables parse")
@@ -539,6 +541,51 @@ proptest! {
         assert_valid(&u, &perm);
         prop_assert_eq!(canonical(&t, &pins), canonical(&u, &perm));
         prop_assert_eq!(work, work_u);
+    }
+}
+
+/// The bounds of the Prim-Dijkstra tree on the spanning graph against the tree over all pairs
+/// (`pd::tree_dense`): the mean ratios of wirelength and radius (the longest path from the
+/// driver to a sink), and the ratios of one net. On these nets the largest are 1.0006, 1.043 and
+/// 1.076. The four octants of the upper half plane alone give 1.0055 and 1.176 for the radius.
+const GRAPH_MEAN_BOUND: f64 = 1.002;
+const GRAPH_WL_BOUND: f64 = 1.06;
+const GRAPH_RADIUS_BOUND: f64 = 1.1;
+
+#[test]
+fn the_graph_tree_is_close_to_the_all_pairs_tree() {
+    for alpha in [0.0, 0.2, 0.45] {
+        let k = SteinerKnobs {
+            pd_alpha: alpha,
+            ..knobs()
+        };
+        let (mut wl, mut rad, mut count) = (0.0_f64, 0.0_f64, 0.0_f64);
+        let (mut worst_wl, mut worst_rad) = (0.0_f64, 0.0_f64);
+        for round in 0..40_u64 {
+            for n in [12_usize, 20, 40, 63, 150] {
+                let pins = random_net(round * 1_000 + n as u64, n, 1_000_000);
+                let (graph, _) = steiner_with(&pins, &k, lut(), pd::tree);
+                let (all, _) = steiner_with(&pins, &k, lut(), pd::tree_dense);
+                assert_valid(&graph, &pins);
+                #[allow(clippy::cast_precision_loss)]
+                let w = graph.length() as f64 / all.length() as f64;
+                let r = radius(&graph, n).0 / radius(&all, n).0;
+                wl += w;
+                rad += r;
+                count += 1.0;
+                worst_wl = worst_wl.max(w);
+                worst_rad = worst_rad.max(r);
+            }
+        }
+        let (wl, rad) = (wl / count, rad / count);
+        assert!(
+            wl <= GRAPH_MEAN_BOUND && rad <= GRAPH_MEAN_BOUND,
+            "alpha {alpha}: mean wirelength {wl}, mean radius {rad}"
+        );
+        assert!(
+            worst_wl <= GRAPH_WL_BOUND && worst_rad <= GRAPH_RADIUS_BOUND,
+            "alpha {alpha}: worst wirelength {worst_wl}, worst radius {worst_rad}"
+        );
     }
 }
 
