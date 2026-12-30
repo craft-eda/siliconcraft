@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 use sc_api::diag::{Diagnostic, Location, Severity};
 use sc_spef::{
     CONSTRUCTS, INVENTORY, Spef, SpefCap, SpefConn, SpefDir, SpefHeader, SpefNet, SpefNode,
-    SpefPartner, WRITES, read, read_each, write_spef_string,
+    SpefPartner, SpefText, WRITES, read, read_each, write_spef_string,
 };
 
 const HEAD: &str = "*SPEF \"ieee 1481-1999\"\n*DESIGN \"top\"\n*DATE \"d\"\n*VENDOR \"v\"\n\
@@ -42,7 +42,12 @@ fn errs(text: &str) -> Vec<Diagnostic> {
 /// them, with the bytes it let go checked.
 pub(crate) fn by_parts(text: &[u8]) -> String {
     let done = std::sync::Mutex::new(Vec::new());
-    let r = read_each(text, "t.spef", |_| |n| n, |r| done.lock().unwrap().push(r));
+    let r = read_each(
+        SpefText::Bytes(text),
+        "t.spef",
+        |_| |n| n,
+        |r| done.lock().unwrap().push(r),
+    );
     // No byte of the header is let go, and a byte of the nets at most three times: once for each
     // time it is read, unless the file is read whole after an error.
     let mut done = done.into_inner().unwrap();

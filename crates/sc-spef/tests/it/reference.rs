@@ -24,8 +24,8 @@ fn reads_openrcx_reference() {
     // Read in parts on many threads, the nets are the same, and the text of the nets is let go
     // after each of the three times it is read.
     let released = std::sync::atomic::AtomicUsize::new(0);
-    let (parts, _) = sc_spef::read_each(
-        &text,
+    let (parts, notes) = sc_spef::read_each(
+        sc_spef::SpefText::Bytes(&text),
         "routed-openrcx.spef",
         |_| |n| n,
         |r| {
@@ -37,4 +37,18 @@ fn reads_openrcx_reference() {
     assert_eq!(parts.nets, spef.nets);
     let first = text.windows(7).position(|w| w == b"*D_NET ").unwrap();
     assert_eq!(released.into_inner(), 3 * (text.len() - first));
+    // Read from the file by position, a window at a time, the nets and notes are the same.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("f.spef");
+    std::fs::write(&path, &text).unwrap();
+    let f = std::fs::File::open(&path).unwrap();
+    let (by_file, file_notes) = sc_spef::read_each(
+        sc_spef::SpefText::File(&f),
+        "routed-openrcx.spef",
+        |_| |n| n,
+        |_| {},
+    )
+    .unwrap_or_else(|e| panic!("{} errors", e.len()));
+    assert_eq!(by_file, parts);
+    assert_eq!(format!("{file_notes:?}"), format!("{notes:?}"));
 }
