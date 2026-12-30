@@ -2243,8 +2243,16 @@ mod tests {
     #[test]
     fn the_orfs_table_takes_known_variables_with_a_source_and_refuses_the_rest() {
         let text = table_text();
-        assert_eq!(data(&text, Kit::SKY130).unwrap().orfs, Vec::new());
-        assert_eq!(data(&text, Kit::ASAP7).unwrap().orfs, Vec::new());
+        // The real table: the tuned entry of each kit (benchmarks/orfs-method).
+        for kit in [Kit::SKY130, Kit::ASAP7] {
+            let names: Vec<_> = data(&text, kit)
+                .unwrap()
+                .orfs
+                .into_iter()
+                .map(|s| s.name)
+                .collect();
+            assert_eq!(names, ["PLACE_DENSITY_LB_ADDON"], "{kit:?}");
+        }
         for (table, kit, label) in [
             ("library.sky130_hd", Kit::SKY130, "library `sky130_hd`"),
             ("kit.asap7", Kit::ASAP7, "kit `asap7`"),
@@ -2253,7 +2261,13 @@ mod tests {
                 "{text}\n[{table}.orfs.PLACE_DENSITY]\nvalue = 0.55\nsource = \"sweep, design page\"\n\
                  [{table}.orfs.ABC_AREA]\nvalue = 1\nsource = \"ORFS default\"\n"
             );
-            let got = data(&ok, kit).unwrap().orfs;
+            // The tuned entry of the real table is read too; the two added ones are checked.
+            let got: Vec<_> = data(&ok, kit)
+                .unwrap()
+                .orfs
+                .into_iter()
+                .filter(|s| s.name != "PLACE_DENSITY_LB_ADDON")
+                .collect();
             assert_eq!(
                 got,
                 [
