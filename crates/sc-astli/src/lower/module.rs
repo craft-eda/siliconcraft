@@ -133,30 +133,36 @@ fn rows(md: &Module, of: Value, row: u64) -> Option<Rows> {
 }
 
 /// Whether a concatenation is an extension, which `astli` has no op for: the op, and how many
-/// parts are above the value that is extended. They are one constant 0, or copies of the top bit
-/// of the part below them.
+/// parts are above the value that is extended. They are copies of the top bit of the part below
+/// them, or one constant 0. Copies of a constant 0, as from `$signed({1'b0, x})`, are both and
+/// stay signed: a product takes one kind of extension for both factors, and the other one is
+/// signed there.
 fn extension(md: &Module, parts: &[Value]) -> Option<(OpKind, usize)> {
     let first = *parts.first()?;
-    if parts.len() > 1 && is_zero(md, first) {
+    let copies = parts.iter().take_while(|part| **part == first).count();
+    let zero = is_zero(md, first);
+    if parts.len() > 1 && zero && copies == 1 {
         return Some((OpKind::Zext, 1));
     }
-    let copies = parts.iter().take_while(|part| **part == first).count();
     let below = *parts.get(copies)?;
-    is_top_bit(md, first, below).then_some((OpKind::Sext, copies))
+    if is_top_bit(md, first, below) {
+        return Some((OpKind::Sext, copies));
+    }
+    zero.then_some((OpKind::Zext, 1))
 }
 
 fn is_zero(md: &Module, value: Value) -> bool {
     constant(md, value).is_some_and(|bits| bits.iter().all(|bit| *bit == Some(false)))
 }
 
-/// Whether `bit` is the top bit of `of`, as a part of it or as the first part that it is made
-/// of.
+/// Whether `bit` is the top bit of `of`, as a part of it, as the first part that it is made of
+/// or as a constant 0 of its own.
 fn is_top_bit(md: &Module, bit: Value, mut of: Value) -> bool {
     if md[bit].width != 1 {
         return false;
     }
     loop {
-        if bit == of {
+        if bit == of || is_zero(md, bit) && is_zero(md, of) {
             return true;
         }
         let is_top = match (&md[bit].op, &md[of].op) {

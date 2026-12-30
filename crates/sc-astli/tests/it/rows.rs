@@ -171,6 +171,27 @@ endmodule
     }
 }
 
+/// The signed extension of `{1'b0, b}` is no `zext`: a product with a `sext` and a `zext` has no
+/// term with narrow factors (`macc`), so its multiplier is as wide as the result.
+#[test]
+fn a_signed_extension_of_a_zero_stays_signed() {
+    for zero in ["1'b0", "2'b0"] {
+        let done = one(&format!(
+            "module t (input logic signed [3:0] a, input logic [3:0] b, output logic [8:0] y);
+  assign y = a * $signed({{{zero}, b}});
+endmodule
+"
+        ))
+        .unwrap();
+        let text = print(&done.ir);
+        let count = |op: &str| text.matches(op).count();
+        assert_eq!((count("= sext"), count("= concat")), (2, 0), "{text}");
+        for (a, b, y) in [(3, 15, 45), (15, 15, 512 - 15), (8, 9, 512 - 72)] {
+            assert_eq!(run(&done.ir, done.tops[0], &[("a", a), ("b", b)]), y);
+        }
+    }
+}
+
 /// A write to a part of an element reads the row and writes it back with the part in it, also
 /// where the number of bits of a row is no power of two.
 #[test]
