@@ -5957,6 +5957,7 @@ dependencies = [
  "flate2",
  "hashbrown 0.17.1",
  "proptest",
+ "rayon",
  "sc-api",
  "sc-bookshelf",
  "sc-core",
