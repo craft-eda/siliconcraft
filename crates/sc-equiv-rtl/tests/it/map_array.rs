@@ -18,7 +18,9 @@ use std::path::PathBuf;
 use sc_api::diag::Diagnostic;
 use sc_equiv_model::aig::{AigBuilder, Init, Trace, eval};
 use sc_equiv_model::blast::{self, Encoding, XLit};
-use sc_equiv_model::ir::{Bit4, Bits4, Dir, Edge, Level, Model, Module, Op, SigId};
+use sc_equiv_model::ir::{
+    Bit4, Bits4, Dir, Edge, Level, Model, Module, Node, Op, SelectForm, Sig, SigId,
+};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::seq::{ClockSpec, clock_nets_with, one_clock};
 use sc_equiv_model::verify::verify;
@@ -391,6 +393,94 @@ fn covered_read_equals_the_select_with_the_value_for_no_match() {
             assert_eq!(got, want, "i {i}, rows {a} {b} {c}");
         }
     }
+}
+
+/// A read with a row for every value of the index against a select over `index == k ? row k : ..` that ends
+/// in the last row, with the same guard for an x index: every pair of rails of every bit of the index, and
+/// 4,096 random values of the rails of the rows. The value rail of an x bit is compared too.
+#[test]
+fn covered_read_is_the_select_over_the_rows() {
+    let m = ok("array_rscale_d8");
+    let (mut module, rules) = (top(&m).clone(), Rules::exact());
+    let sig = |t: &Module, name: &str| {
+        let p = t.ports.iter().find(|p| p.name.key() == name);
+        p.unwrap_or_else(|| panic!("no port {name}")).sig
+    };
+    let (idx, rows) = (sig(&module, "i"), sig(&module, "rows"));
+    let read = sig(&module, "p");
+    let mut emit = |op: Op, args: Vec<SigId>, width: u32| {
+        let out = SigId(module.sigs.len() as u32);
+        module.sigs.push(Sig { width, name: None });
+        module.nodes.push(Node { op, args, out });
+        out
+    };
+    let row = |k: u32| Op::Slice {
+        lo: k * 8,
+        width: 8,
+    };
+    let mut out = emit(row(7), vec![rows], 8);
+    for k in (0..7).rev() {
+        let row = emit(row(k), vec![rows], 8);
+        let key = emit(Op::Const(Bits4::from_u64(3, u64::from(k))), vec![], 3);
+        let hit = emit(Op::Eq, vec![idx, key], 1);
+        let form = SelectForm::Cond;
+        out = emit(Op::Mux { form }, vec![hit, row, out], 8);
+    }
+    let parity = emit(Op::RedXor, vec![idx], 1);
+    let index_x = emit(Op::Xor, vec![parity, parity], 1);
+    let mask = emit(Op::Repl(8), vec![index_x], 8);
+    let want = emit(Op::Xor, vec![out, mask], 8);
+
+    let mut aig = AigBuilder::new();
+    let mut inputs = BTreeMap::new();
+    for p in module.ports.iter().filter(|p| p.dir == Dir::In) {
+        let bits = (0..module.sigs[p.sig.index()].width).map(|i| XLit {
+            v: aig.input(format!("{}.v{i}", p.name.key())),
+            x: aig.input(format!("{}.x{i}", p.name.key())),
+        });
+        inputs.insert(p.sig, bits.collect::<Vec<XLit>>());
+    }
+    let index: Vec<u32> = inputs[&idx]
+        .iter()
+        .flat_map(|b| [b.v.var(), b.x.var()])
+        .collect();
+    let bits = blast::comb(&module, Encoding::Dual, &rules, &mut aig, &inputs, false).unwrap();
+    let pairs: Vec<_> = { bits.sigs[&read].iter().zip(&bits.sigs[&want]) }
+        .flat_map(|(a, b)| [(a.v, b.v), (a.x, b.x)])
+        .collect();
+    let aig = aig.finish().unwrap();
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut random = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let mut row = vec![0u64; aig.num_vars() as usize + 1];
+    let mut seen = [0u64; 2];
+    for rails in 0..64u32 {
+        for _ in 0..64 {
+            for (_, v) in aig.inputs() {
+                let at = index.iter().position(|i| *i == v);
+                row[v as usize] = match at {
+                    Some(k) if rails >> k & 1 == 1 => u64::MAX,
+                    Some(_) => 0,
+                    None => random(),
+                };
+            }
+            let of = |row: &[u64], l: sc_equiv_model::aig::Lit| {
+                row[l.var() as usize] ^ if l.is_negated() { u64::MAX } else { 0 }
+            };
+            for (v, a, b) in aig.ands() {
+                row[v as usize] = of(&row, a) & of(&row, b);
+            }
+            for (k, (a, b)) in pairs.iter().enumerate() {
+                assert_eq!(of(&row, *a), of(&row, *b), "rails {rails:06b}, literal {k}");
+                seen[k % 2] |= of(&row, *a);
+            }
+        }
+    }
+    assert_eq!(seen, [u64::MAX; 2]);
 }
 
 #[test]

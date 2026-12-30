@@ -580,15 +580,15 @@ pub struct Rows {
 /// two-state rows the index with an x bit reads x in every bit as well (a deviation from the same
 /// clause, see the semantics page): the result is marked x by `index_x` (below).
 ///
-/// When the rows cover every value of the index type, no defined index is outside the array, so
-/// the last row is the end of the select instead of the value for no match, and an index that
+/// When the rows cover every value of the index type, no defined index is outside the array. Then the
+/// read is a tree of choices on the bits of the index (`row_tree`), and an index that
 /// may be x (four-state rows) gets an explicit guard: the result is xored with `index_x` in every bit, where
 /// `index_x = ^index ^ ^index` is 0 for a defined index and x for an index with an x bit. The
-/// four-state value is the same; the select then has no x constant that the zero latch prune
+/// four-state value is the same; there is no x constant that the zero latch prune
 /// of the search would have to take as reachable.
 ///
 /// Cost: for `N` rows of `W` bits, four nodes for each row (a slice, a constant, a comparison and
-/// a mux): `O(N)` nodes, `O(N * W)` bits, which blast to `O(N * W + N * log
+/// a mux), or two in a tree: `O(N)` nodes, `O(N * W)` bits, which blast to `O(N * W + N * log
 /// N)` gates; the dynamic slice it replaces blasts to `O(W * N * W)` gates.
 ///
 /// # Errors
@@ -616,49 +616,41 @@ pub fn select_read(
             i128::from(rows.right) - i128::try_from(pos).unwrap_or(0)
         }
     };
-    let covered = covers_index(count, iw, idx_signed, index_at);
-    let mut out = if covered {
-        None
-    } else {
-        Some(ctx.constant(Bits4::repeat(fill, rows.elem))?)
-    };
-    // From the last row to the first, so that the first row is the outermost select.
-    for pos in (0..count).rev() {
-        let index = index_at(pos);
-        let Some(bits) = index_const(index, iw, idx_signed) else {
-            continue;
-        };
+    let by_index = covers_index(count, iw, idx_signed, index_at);
+    let covered = by_index.is_some();
+    let row = |ctx: &mut ExprCtx<'_>, pos: u128| {
         let lo = u32::try_from(pos * u128::from(rows.elem)).map_err(|_| {
             vec![Diagnostic::new(
                 crate::codes::EQV0135,
                 "an array is wider than the mapping builds",
             )]
         })?;
-        let row = ctx.emit(
-            Op::Slice {
-                lo,
-                width: rows.elem,
-            },
-            &[value],
-            rows.elem,
-        )?;
-        let Some(rest) = out else {
-            out = Some(row);
-            continue;
-        };
-        let key = ctx.constant(bits)?;
-        let hit = ctx.emit(Op::Eq, &[idx, key], 1)?;
-        out = Some(ctx.emit(
-            Op::Mux {
-                form: SelectForm::Cond,
-            },
-            &[hit, row, rest],
-            rows.elem,
-        )?);
-    }
-    // A cover has a row for each index value, so `out` is set; without one, no row matches.
-    let Some(out) = out else {
-        return ctx.constant(Bits4::repeat(fill, rows.elem));
+        let width = rows.elem;
+        ctx.emit(Op::Slice { lo, width }, &[value], width)
+    };
+    let out = if let Some(by_index) = by_index {
+        let level = by_index.into_iter().map(|pos| row(ctx, pos));
+        let level = level.collect::<R<Vec<SigId>>>()?;
+        row_tree(ctx, level, idx, rows.elem)?
+    } else {
+        let mut out = ctx.constant(Bits4::repeat(fill, rows.elem))?;
+        // From the last row to the first, so that the first row is the outermost select.
+        for pos in (0..count).rev() {
+            let Some(bits) = index_const(index_at(pos), iw, idx_signed) else {
+                continue;
+            };
+            let row = row(ctx, pos)?;
+            let key = ctx.constant(bits)?;
+            let hit = ctx.emit(Op::Eq, &[idx, key], 1)?;
+            out = ctx.emit(
+                Op::Mux {
+                    form: SelectForm::Cond,
+                },
+                &[hit, row, out],
+                rows.elem,
+            )?;
+        }
+        out
     };
     // The guard also for an index the mapping takes as defined (a top input): the four-state
     // function stays that of the select with the value for no match. Two-state rows need it
@@ -681,15 +673,36 @@ pub fn select_read(
     Ok(out)
 }
 
-/// Whether the `count` rows, row `pos` at index `index_at(pos)`, hold every value of an index of
-/// `width` bits. Only an index of at most 20 bits is checked (a larger one counts as not
-/// covered); the cost is `O(count)`.
-fn covers_index(count: u128, width: u32, signed: bool, index_at: impl Fn(u128) -> i128) -> bool {
-    if width > 20 || count < 1u128 << width {
-        return false;
+/// The row that `idx` names, of the rows `level` for each value of it in ascending order: a tree of
+/// choices on the bits of the index, the lowest one at the rows.
+///
+/// For a defined index this is what a select over `index == k` gives. A select of `N` rows is a chain that is `N`
+/// choices deep and has no signal in common with the tree that an implementation reads its memory with,
+/// so the proof that the two agree takes a time that grows with `N * N`.
+fn row_tree(ctx: &mut ExprCtx<'_>, mut level: Vec<SigId>, idx: SigId, width: u32) -> R<SigId> {
+    for lo in 0..ctx.width(idx) {
+        let bit = ctx.emit(Op::Slice { lo, width: 1 }, &[idx], 1)?;
+        let form = SelectForm::Cond;
+        let pairs = level.chunks(2);
+        let up = pairs.map(|p| ctx.emit(Op::Mux { form }, &[bit, p[1], p[0]], width));
+        level = up.collect::<R<_>>()?;
     }
-    let mut seen = vec![false; 1usize << width];
-    let mut hits = 0usize;
+    Ok(level[0])
+}
+
+/// The row for each value of an index of `width` bits, in ascending order, when the `count` rows, row `pos`
+/// at index `index_at(pos)`, hold every value: the first one for a value that comes again. Only an index of at
+/// most 20 bits is checked (a larger one counts as not covered); the cost is `O(count)`.
+fn covers_index(
+    count: u128,
+    width: u32,
+    signed: bool,
+    index_at: impl Fn(u128) -> i128,
+) -> Option<Vec<u128>> {
+    if width > 20 || count < 1u128 << width {
+        return None;
+    }
+    let mut at = vec![None; 1usize << width];
     for pos in 0..count {
         let Some(bits) = index_const(index_at(pos), width, signed) else {
             continue;
@@ -697,10 +710,7 @@ fn covers_index(count: u128, width: u32, signed: bool, index_at: impl Fn(u128) -
         let v = bits.bits().iter().enumerate().fold(0usize, |acc, (i, b)| {
             acc | (usize::from(*b == Bit4::One) << i)
         });
-        if !seen[v] {
-            seen[v] = true;
-            hits += 1;
-        }
+        at[v].get_or_insert(pos);
     }
-    hits == seen.len()
+    at.into_iter().collect()
 }
