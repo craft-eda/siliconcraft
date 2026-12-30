@@ -38,8 +38,9 @@ use crate::codes::{
 };
 
 /// The most net bits, port rows, pin rows and assign bits one load accepts. A larger design is
-/// `VLG0006`.
-pub const MAX_NET_BITS: u64 = 1 << 26;
+/// `VLG0006`. The rows of each table are numbered by `u32` IDs and the budget is their sum, so
+/// every table of a load that fits it fits its IDs.
+pub const MAX_NET_BITS: u64 = u32::MAX as u64;
 
 /// What a load made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
