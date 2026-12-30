@@ -297,15 +297,28 @@ fn kept_sdc_text(
     )
 }
 
+/// What the judge found in the clock tree stage of a run of ORFS.
+struct StageJudged {
+    /// The point at the period of the run; none without a period.
+    point: Option<serde_json::Value>,
+    /// The clock section of the tree of the stage `4_1_cts`.
+    clock: Option<serde_json::Value>,
+    /// The clock section of our tree (`post-cts.def`) of a run from our files, by the same judge.
+    ours_clock: Option<serde_json::Value>,
+}
+
 /// The DEF of the stage `4_1_cts` of `run` in the run folder `work`, and, when the sweep has a
-/// judge and a period, the point the judge finds in it.
+/// judge and a period, the point the judge finds in it. A run from the files of our flow
+/// (`ours_tree`: our DEF right after `cts_refine`) judges our tree too, in the same process, by
+/// the same judge and under the same constraints.
 fn judge_stage(
     env: &OrfsEnv,
     work: &Path,
     sdc: &Path,
     period: Option<&Period>,
     run: &FullRun,
-) -> Result<(Option<serde_json::Value>, Option<serde_json::Value>)> {
+    ours_tree: Option<&Path>,
+) -> Result<StageJudged> {
     let def = stage_def_path(work);
     let _ = std::fs::remove_file(&def);
     run.run
@@ -326,73 +339,140 @@ fn judge_stage(
         _ => None,
     };
     // The clock section needs no period: the tree is judged in the DEF of the stage.
-    let clock = match env.ctx {
-        Some(ctx) => Some(front_run::judge_clock(ctx, env.areas, work, &def, sdc)?),
-        None => None,
+    let (clock, ours_clock) = match env.ctx {
+        Some(ctx) => (
+            Some(front_run::judge_clock(
+                ctx,
+                env.areas,
+                work,
+                &def,
+                sdc,
+                "front-clock",
+            )?),
+            ours_tree
+                .map(|t| front_run::judge_clock(ctx, env.areas, work, t, sdc, "front-clock-ours"))
+                .transpose()?,
+        ),
+        None => (None, None),
     };
-    Ok((point, clock))
+    Ok(StageJudged {
+        point,
+        clock,
+        ours_clock,
+    })
 }
 
-/// The metric names of the stage `5_1_grt` of ORFS (`<logs>/5_1_grt.json`) and the key of our
-/// `groute` output each one gives, in the unit of that key. A key with no counterpart (our
-/// overflow is in um of demand over capacity, the reference counts tracks) stays absent.
-const GRT_METRICS: [(&str, &[&str]); 2] = [
+/// How the value of a metric file becomes the value of our key.
+#[derive(Clone, Copy)]
+enum Unit {
+    /// As it is.
+    Same,
+    /// Um in the file, database units in our key (the units of the DEF of the run).
+    UmToDbu,
+}
+
+/// One mapping: our key, the metric of ORFS and the unit conversion.
+type Metric = (&'static str, &'static str, Unit);
+
+/// The metrics of the stage `5_1_grt` of ORFS (`<logs>/5_1_grt.json`) and the key of our `groute`
+/// output each one gives. The length of `OpenROAD` adds one `GCell` side per straight run, which is
+/// what `run_wirelength_um` counts; `wirelength_um` and the overflow have no counterpart (ORFS
+/// counts overflow in tracks, ours is um of demand over capacity), so they stay absent.
+const GRT_METRICS: [Metric; 2] = [
     (
-        "wirelength_um",
-        &[
-            "globalroute__route__wirelength__estimate",
-            "globalroute__route__wirelength",
-        ],
+        "run_wirelength_um",
+        "globalroute__global_route__wirelength",
+        Unit::Same,
     ),
-    ("vias", &["globalroute__route__vias"]),
+    ("vias", "globalroute__global_route__vias", Unit::Same),
 ];
 
-/// The metric names of the stage `5_2_route` (`<logs>/5_2_route.json`) and the key of our
-/// `droute` output each one gives.
-const DRT_METRICS: [(&str, &[&str]); 2] = [
-    ("vias", &["detailedroute__route__vias"]),
-    ("violations", &["detailedroute__route__drc_errors"]),
+/// The metrics of the stage `5_2_route` (`<logs>/5_2_route.json`) and the key of our `droute`
+/// output each one gives; the wirelength is in um in the file.
+const DRT_METRICS: [Metric; 3] = [
+    ("vias", "detailedroute__route__vias", Unit::Same),
+    ("violations", "detailedroute__route__drc_errors", Unit::Same),
+    (
+        "wire_dbu",
+        "detailedroute__route__wirelength",
+        Unit::UmToDbu,
+    ),
 ];
 
 /// The `groute` and `droute` outputs of a row of ORFS from the metrics files of its routing
-/// stages: the first metric of each list that the file has, a number; none: the key is absent
-/// and so is an output with no key.
+/// stages (`None`: the stage did not run), with the notes for a stage that ran and lacks a
+/// metric (the key stays absent, and so does an output with no key). `dbu_per_um` is the unit of
+/// the DEF of the run.
 fn route_outputs_of(
     grt: Option<&serde_json::Value>,
     route: Option<&serde_json::Value>,
-) -> BTreeMap<String, serde_json::Value> {
-    let pick = |file: Option<&serde_json::Value>, table: &[(&str, &[&str])]| {
+    dbu_per_um: Option<f64>,
+) -> (BTreeMap<String, serde_json::Value>, Vec<String>) {
+    let mut notes = Vec::new();
+    let mut pick = |out: &str, stage: &str, file: Option<&serde_json::Value>, table: &[Metric]| {
+        let file = file?;
         let mut o = serde_json::Map::new();
-        for (key, names) in table {
-            let found = names
-                .iter()
-                .find_map(|n| file?.get(n).filter(|v| v.is_number()).cloned());
-            if let Some(v) = found {
-                o.insert((*key).to_owned(), v);
-            }
+        for (key, name, unit) in table {
+            let Some(v) = file.get(name).and_then(serde_json::Value::as_f64) else {
+                notes.push(format!(
+                    "{stage}.json has no number `{name}`: {out}.{key} is left out"
+                ));
+                continue;
+            };
+            let value = match (unit, dbu_per_um) {
+                (Unit::Same, _) => file[name].clone(),
+                (Unit::UmToDbu, Some(d)) => serde_json::json!((v * d).round()),
+                (Unit::UmToDbu, None) => {
+                    notes.push(format!(
+                        "the database unit of the DEF of the run is unknown: {out}.{key} is left out"
+                    ));
+                    continue;
+                }
+            };
+            o.insert((*key).to_owned(), value);
         }
-        o
+        Some((out.to_owned(), serde_json::Value::Object(o)))
     };
     let mut out = BTreeMap::new();
     for (name, o) in [
-        ("groute", pick(grt, &GRT_METRICS)),
-        ("droute", pick(route, &DRT_METRICS)),
-    ] {
-        if !o.is_empty() {
-            out.insert(name.to_owned(), serde_json::Value::Object(o));
+        pick("groute", "5_1_grt", grt, &GRT_METRICS),
+        pick("droute", "5_2_route", route, &DRT_METRICS),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if o.as_object().is_some_and(|m| !m.is_empty()) {
+            out.insert(name, o);
         }
     }
-    out
+    (out, notes)
 }
 
-/// The routing outputs of the run: the metrics files of the stages that ran, none for a stage
-/// that did not run or whose file does not read.
-fn route_outputs(logs: &Path) -> BTreeMap<String, serde_json::Value> {
+/// The database units per um of the DEF `def` (its first lines).
+fn def_units(def: &Path) -> Result<f64> {
+    use std::io::Read as _;
+    let mut head = Vec::new();
+    std::fs::File::open(def)
+        .with_context(|| format!("cannot read {}", def.display()))?
+        .take(1 << 16)
+        .read_to_end(&mut head)?;
+    crate::drc_tiles::def_dbu(&String::from_utf8_lossy(&head))
+        .with_context(|| format!("{} has no units", def.display()))
+}
+
+/// The routing outputs of the run and its notes: the metrics files of the stages that ran, none
+/// for a stage that did not run or whose file does not read. `units_def` is the DEF whose units
+/// the wire length of the detailed route takes.
+fn route_outputs(
+    logs: &Path,
+    units_def: &Path,
+) -> (BTreeMap<String, serde_json::Value>, Vec<String>) {
     let read = |stage: &str| -> Option<serde_json::Value> {
         serde_json::from_str(&std::fs::read_to_string(logs.join(format!("{stage}.json"))).ok()?)
             .ok()
     };
-    route_outputs_of(read("5_1_grt").as_ref(), read("5_2_route").as_ref())
+    let dbu = def_units(units_def).ok();
+    route_outputs_of(read("5_1_grt").as_ref(), read("5_2_route").as_ref(), dbu)
 }
 
 /// Refuses `--no-repair` for a run that does not end at the placement: the placement without
@@ -473,10 +553,21 @@ fn take_input(
                     def.display()
                 );
             }
+            // The clock tree ran in our flow: the DEFs before and after it are there.
+            let ours_tree = input.join(super::KEPT_POST_CTS_DEF);
+            for needed in [input.join(super::KEPT_PRE_CTS_DEF), ours_tree.clone()] {
+                if !needed.is_file() {
+                    bail!(
+                        "--from {from} needs the run of our flow to have built its clock tree: {} is missing",
+                        needed.display()
+                    );
+                }
+            }
             let _ = std::fs::remove_dir_all(&to);
             return Ok(Some(runner::Plant {
                 def,
                 sdc: sdc.to_path_buf(),
+                ours_tree,
             }));
         }
         let _ = std::fs::remove_dir_all(&to);
@@ -516,7 +607,7 @@ fn run_one(env: &OrfsEnv, v: &Variant, period: Option<&Period>, tag: Option<&str
         .unwrap_or(&work)
         .to_string_lossy()
         .into_owned();
-    let res = (|| -> Result<(Option<FullRun>, Option<serde_json::Value>, Option<serde_json::Value>)> {
+    let res = (|| -> Result<(Option<FullRun>, Option<StageJudged>, PathBuf)> {
         std::fs::create_dir_all(&work)?;
         let sdc = work.join(super::KEPT_SDC);
         if env.from == "synth" {
@@ -543,53 +634,43 @@ fn run_one(env: &OrfsEnv, v: &Variant, period: Option<&Period>, tag: Option<&str
             Some(input)
         };
         let mut job = job_of(env, v, &sdc, input.as_deref(), &work)?;
+        // The database units of the routed lengths: the DEF the run starts from, or the DEF of
+        // the stage `4_1_cts`.
+        let units_def = plant
+            .as_ref()
+            .map_or_else(|| stage_def_path(&work), |p| p.def.clone());
+        let ours_tree = plant.as_ref().map(|p| p.ours_tree.clone());
         job.plant = plant;
         std::fs::create_dir_all(&job.out)?;
         let run = job.run(env.root)?;
-        if run.failed.is_some() {
-            return Ok((Some(run), None, None));
+        if run.failed.is_some() || !run.stages.iter().any(|s| s.name == CTS_STAGE) {
+            return Ok((Some(run), None, units_def));
         }
-        if !run.stages.iter().any(|s| s.name == CTS_STAGE) {
-            return Ok((Some(run), None, None));
-        }
-        let (point, clock) = judge_stage(env, &work, &sdc, period, &run)?;
-        Ok((Some(run), point, clock))
+        let judged = judge_stage(env, &work, &sdc, period, &run, ours_tree.as_deref())?;
+        Ok((Some(run), Some(judged), units_def))
     })();
     match res {
-        Ok((run, point, clock)) => {
+        Ok((run, judged, units_def)) => {
             if let Some(run) = &run {
-                let steps: Vec<StepRow> = run.stages.iter().map(step_row).collect();
-                let restored = run.stages.iter().filter(|s| s.cached).count();
-                if restored > 0 {
-                    println!(
-                        "{}: {restored} of {} stages restored from the cache",
-                        v.id,
-                        run.stages.len()
-                    );
-                }
-                row.runs = vec![ThreadRun {
-                    threads: env.o.threads,
-                    wall_s: super::round1(steps.iter().map(|s| s.wall_s).sum()),
-                    cpu_s: super::round1(steps.iter().map(|s| s.cpu_s).sum()),
-                    max_rss_mib: steps.iter().map(|s| s.max_rss_mib).max().unwrap_or(0),
-                    sampled_peak_mib: steps.iter().map(|s| s.sampled_peak_mib).max().unwrap_or(0),
-                    steps,
-                }];
-                row.kept_step = run.stages.last().map(|s| s.name.to_owned());
-                if let Some((stage, why)) = &run.failed {
-                    row.status = Status::Error;
-                    row.failed_step = Some((*stage).to_owned());
-                    row.first_error = Some(why.clone());
-                }
-            }
-            if let Some(p) = point {
-                row.outputs.insert("front".to_owned(), p);
+                record_stages(env, v, &mut row, run);
             }
             if let Some(run) = &run {
-                row.outputs.extend(route_outputs(&run.orfs_logs));
+                let (outputs, notes) = route_outputs(&run.orfs_logs, &units_def);
+                row.outputs.extend(outputs);
+                for n in notes {
+                    println!("{}: note: {n}", v.id);
+                }
             }
-            if let Some(c) = clock {
-                row.outputs.insert(front_run::CLOCK_OUTPUT.to_owned(), c);
+            if let Some(j) = judged {
+                for (key, value) in [
+                    ("front", j.point),
+                    (front_run::CLOCK_OUTPUT, j.clock),
+                    (front_run::OURS_CLOCK_OUTPUT, j.ours_clock),
+                ] {
+                    if let Some(value) = value {
+                        row.outputs.insert(key.to_owned(), value);
+                    }
+                }
             }
         }
         Err(e) => {
@@ -600,6 +681,33 @@ fn run_one(env: &OrfsEnv, v: &Variant, period: Option<&Period>, tag: Option<&str
     }
     row.loadavg_end = load_average();
     row
+}
+
+/// The steps, the memory and the failure of the stages of `run` in `row`.
+fn record_stages(env: &OrfsEnv, v: &Variant, row: &mut Row, run: &FullRun) {
+    let steps: Vec<StepRow> = run.stages.iter().map(step_row).collect();
+    let restored = run.stages.iter().filter(|s| s.cached).count();
+    if restored > 0 {
+        println!(
+            "{}: {restored} of {} stages restored from the cache",
+            v.id,
+            run.stages.len()
+        );
+    }
+    row.runs = vec![ThreadRun {
+        threads: env.o.threads,
+        wall_s: super::round1(steps.iter().map(|s| s.wall_s).sum()),
+        cpu_s: super::round1(steps.iter().map(|s| s.cpu_s).sum()),
+        max_rss_mib: steps.iter().map(|s| s.max_rss_mib).max().unwrap_or(0),
+        sampled_peak_mib: steps.iter().map(|s| s.sampled_peak_mib).max().unwrap_or(0),
+        steps,
+    }];
+    row.kept_step = run.stages.last().map(|s| s.name.to_owned());
+    if let Some((stage, why)) = &run.failed {
+        row.status = Status::Error;
+        row.failed_step = Some((*stage).to_owned());
+        row.first_error = Some(why.clone());
+    }
 }
 
 /// The row of a variant whose period cannot be found: it did not run, and says why.
@@ -686,7 +794,14 @@ fn from_ours(o: &Options, variants: &[Variant], from: &str) -> Result<bool> {
             dir.display()
         );
     }
-    Ok(ours.first().copied().unwrap_or(false))
+    let ours = ours.first().copied().unwrap_or(false);
+    if ours && o.front != crate::pulp::pnr::FrontMode::Off {
+        bail!(
+            "--front, --front-at and --min-search take no folder of our flow in --from-dir ({}): our flow keeps one run per variant, not one per period",
+            dir.display()
+        );
+    }
+    Ok(ours)
 }
 
 /// Runs the sweep of ORFS and returns the folder of its logs. The same options as the sweep of our
@@ -995,8 +1110,26 @@ mod tests {
         );
         std::fs::write(input.join("pre-cts.def"), "a").unwrap();
         std::fs::write(input.join("placed.def"), "b").unwrap();
+        // Our flow built a clock tree: the DEF after it is needed too, for `cts` and `routing`.
+        for from in ["cts", "routing"] {
+            let e = take_input(&input, &work, &sdc, &v, from)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                e.contains("post-cts.def") && e.contains("is missing"),
+                "{from}: {e}"
+            );
+        }
+        std::fs::write(input.join("post-cts.def"), "c").unwrap();
+        std::fs::remove_file(input.join("pre-cts.def")).unwrap();
+        let e = take_input(&input, &work, &sdc, &v, "routing")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("pre-cts.def") && e.contains("is missing"), "{e}");
+        std::fs::write(input.join("pre-cts.def"), "a").unwrap();
         let p = take_input(&input, &work, &sdc, &v, "cts").unwrap().unwrap();
         assert_eq!(p.def, input.join("pre-cts.def"));
+        assert_eq!(p.ours_tree, input.join("post-cts.def"));
         assert_eq!(p.sdc, sdc);
         assert_eq!(std::fs::read_to_string(&sdc).unwrap(), "create_clock");
         let p = take_input(&input, &work, &sdc, &v, "routing")
@@ -1330,23 +1463,201 @@ mod tests {
     }
 
     /// The routing outputs come from the metrics files of the stages under the keys of our own
-    /// `groute` and `droute` outputs; a metric the file lacks, or that is not a number, is absent.
+    /// `groute` and `droute` outputs (the names are those of the files of a real run); the length of
+    /// the detailed route is um in the file and database units in our key. A metric that the
+    /// file lacks, or that is not a number, is absent and a note names its key.
     #[test]
     fn the_routing_metrics_map_to_the_keys_of_our_row() {
         let grt = serde_json::json!({
-            "globalroute__route__wirelength__estimate": 1234.5,
-            "globalroute__route__vias": 77,
+            "globalroute__global_route__wirelength": 405_009,
+            "globalroute__global_route__vias": 9,
         });
         let route = serde_json::json!({
             "detailedroute__route__vias": 80,
-            "detailedroute__route__drc_errors": "none",
+            "detailedroute__route__drc_errors": 0,
+            "detailedroute__route__wirelength": 281_235,
         });
-        let o = route_outputs_of(Some(&grt), Some(&route));
-        assert_eq!(o["groute"]["wirelength_um"], 1234.5);
-        assert_eq!(o["groute"]["vias"], 77);
+        let (o, notes) = route_outputs_of(Some(&grt), Some(&route), Some(1000.0));
+        assert_eq!(o["groute"]["run_wirelength_um"], 405_009);
+        assert_eq!(o["groute"]["vias"], 9);
         assert_eq!(o["droute"]["vias"], 80);
-        assert!(o["droute"].get("violations").is_none(), "{o:?}");
+        assert_eq!(o["droute"]["violations"], 0);
+        assert_eq!(o["droute"]["wire_dbu"], 281_235_000.0);
+        // No key of the global route is the length without the `GCell` sides, or the overflow.
+        assert!(o["groute"].get("wirelength_um").is_none(), "{o:?}");
         assert!(o["groute"].get("overflow_um").is_none(), "{o:?}");
-        assert!(route_outputs_of(None, None).is_empty());
+        assert!(notes.is_empty(), "{notes:?}");
+        // Every key is in the registry of the benchmark metrics.
+        let reg = crate::bench_metrics::Registry::load(&crate::workspace_root()).unwrap();
+        let flat = reg.flatten(&o, &[], 1).unwrap();
+        for k in [
+            "groute.run_wirelength_um",
+            "groute.vias",
+            "droute.vias",
+            "droute.violations",
+            "droute.wire_dbu",
+        ] {
+            assert!(flat.contains_key(k), "{k} in {flat:?}");
+        }
+        // A stage that ran and lacks a number says so, naming the key; a stage that did not run
+        // says nothing.
+        let route = serde_json::json!({"detailedroute__route__vias": 80,
+            "detailedroute__route__drc_errors": "none"});
+        let (o, notes) = route_outputs_of(None, Some(&route), Some(1000.0));
+        assert!(o["droute"].get("violations").is_none(), "{o:?}");
+        assert!(o["droute"].get("wire_dbu").is_none(), "{o:?}");
+        assert!(!o.contains_key("groute"), "{o:?}");
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(notes[0].contains("droute.violations"), "{notes:?}");
+        assert!(notes[1].contains("droute.wire_dbu"), "{notes:?}");
+        // Without the unit of the DEF the length is left out with a note, never taken as um.
+        let route = serde_json::json!({"detailedroute__route__wirelength": 5});
+        let (o, notes) = route_outputs_of(None, Some(&route), None);
+        assert!(o.is_empty(), "{o:?}");
+        assert!(
+            notes.iter().any(|n| n.contains("droute.wire_dbu")),
+            "{notes:?}"
+        );
+        let (o, notes) = route_outputs_of(None, None, None);
+        assert!(o.is_empty() && notes.is_empty());
+    }
+
+    /// The DEF units come from the DEF of the run.
+    #[test]
+    fn the_units_of_the_routed_lengths_are_those_of_the_def() {
+        let tmp = tempfile::tempdir().unwrap();
+        let def = tmp.path().join("a.def");
+        std::fs::write(&def, "VERSION 5.8 ;\nUNITS DISTANCE MICRONS 2000 ;\n").unwrap();
+        assert_eq!(def_units(&def).unwrap(), 2000.0);
+        let logs = tmp.path().join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::write(
+            logs.join("5_2_route.json"),
+            r#"{"detailedroute__route__wirelength": 10.5}"#,
+        )
+        .unwrap();
+        let (o, _) = route_outputs(&logs, &def);
+        assert_eq!(o["droute"]["wire_dbu"], 21000.0);
+        let (o, notes) = route_outputs(&logs, &tmp.path().join("none.def"));
+        assert!(o.is_empty(), "{o:?}");
+        assert!(notes.iter().any(|n| n.contains("unit")), "{notes:?}");
+    }
+
+    /// The clock sections of both trees are keyed in the registry, and a clock with no register
+    /// clock pin has no latency or slew key.
+    #[test]
+    fn the_clock_sections_of_both_trees_are_registered() {
+        let judged = crate::pulp::front::ClockJudged {
+            clocks: vec![
+                crate::pulp::front::ClockLatency {
+                    name: "clk".into(),
+                    sinks: 4,
+                    min_ps: Some(1.0),
+                    median_ps: Some(2.0),
+                    max_ps: Some(3.0),
+                    worst_slew_ps: Some(4.0),
+                    skew_ps: Some(5.0),
+                },
+                crate::pulp::front::ClockLatency {
+                    name: "idle".into(),
+                    sinks: 0,
+                    min_ps: None,
+                    median_ps: None,
+                    max_ps: None,
+                    worst_slew_ps: None,
+                    skew_ps: None,
+                },
+            ],
+            clock_cells: std::collections::BTreeSet::new(),
+        };
+        let v = front_run::clock_value(&judged, &[]);
+        let mut outs = BTreeMap::new();
+        outs.insert(front_run::CLOCK_OUTPUT.to_owned(), v.clone());
+        outs.insert(front_run::OURS_CLOCK_OUTPUT.to_owned(), v);
+        let reg = crate::bench_metrics::Registry::load(&crate::workspace_root()).unwrap();
+        let flat = reg.flatten(&outs, &[], 1).unwrap();
+        for tree in ["clock_tree", "ours_clock_tree"] {
+            for k in [
+                "clocks.clk.sinks",
+                "clocks.clk.latency_min_ps",
+                "clocks.clk.latency_median_ps",
+                "clocks.clk.latency_max_ps",
+                "clocks.clk.skew_ps",
+                "clocks.clk.worst_slew_ps",
+                "clocks.idle.sinks",
+                "worst_slew_ps",
+                "buffers",
+                "buffer_area_um2",
+            ] {
+                assert!(flat.contains_key(&format!("{tree}.{k}")), "{tree}.{k}");
+            }
+            assert!(
+                !flat
+                    .keys()
+                    .any(|k| k.starts_with(&format!("{tree}.clocks.idle.l"))
+                        || k == &format!("{tree}.clocks.idle.worst_slew_ps")),
+                "{flat:?}"
+            );
+            assert_eq!(
+                crate::pulp::pnr::stage_of(tree),
+                Some("cts"),
+                "the stage of {tree}"
+            );
+        }
+    }
+
+    /// A run from the files of our flow hashes the DEF and the constraint file it plants.
+    #[test]
+    fn the_key_of_a_planted_run_holds_its_def_and_its_constraints() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (def, sdc, tree) = (
+            tmp.path().join("pre-cts.def"),
+            tmp.path().join("flow.sdc"),
+            tmp.path().join("post-cts.def"),
+        );
+        std::fs::write(&def, "def a").unwrap();
+        std::fs::write(&sdc, "sdc a").unwrap();
+        std::fs::write(&tree, "tree").unwrap();
+        let mut j = job(Kit::SKY130);
+        j.from = "cts";
+        j.plant = Some(runner::Plant {
+            def: def.clone(),
+            sdc: sdc.clone(),
+            ours_tree: tree,
+        });
+        let stages = j.stages().unwrap();
+        let before = j.base_key(&stages).unwrap();
+        assert_eq!(before, j.base_key(&stages).unwrap());
+        std::fs::write(&def, "def b").unwrap();
+        let after_def = j.base_key(&stages).unwrap();
+        assert_ne!(before, after_def);
+        std::fs::write(&sdc, "sdc b").unwrap();
+        assert_ne!(after_def, j.base_key(&stages).unwrap());
+    }
+
+    /// Our folder has one run per variant: the options that run per period are refused with it.
+    #[test]
+    fn a_folder_of_our_flow_takes_no_front_option() {
+        let tmp = tempfile::tempdir().unwrap();
+        let variants = [super::super::front_run::tests::variant(
+            "ibex.minimal",
+            1000,
+            None,
+        )];
+        for mode in [
+            crate::pulp::pnr::FrontMode::Front,
+            crate::pulp::pnr::FrontMode::MinSearch,
+            crate::pulp::pnr::FrontMode::FrontAt,
+        ] {
+            let mut o = super::super::front_run::tests::options(mode);
+            o.from_dir = Some(tmp.path().to_path_buf());
+            let e = from_ours(&o, &variants, "cts").unwrap_err().to_string();
+            assert!(
+                e.contains("--min-search") && e.contains("--from-dir"),
+                "{e}"
+            );
+            // A folder of ORFS, or a run from the start, takes them as before.
+            assert!(!from_ours(&o, &variants, "synth").unwrap());
+        }
     }
 }

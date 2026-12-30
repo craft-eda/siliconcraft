@@ -141,6 +141,130 @@ fn export_script(odb: &Path, def: &Path, tag: &str) -> String {
 pub(crate) struct Plant {
     pub def: PathBuf,
     pub sdc: PathBuf,
+    /// Our design right after `cts_refine` (`post-cts.def`): the clock tree the row judges beside
+    /// the tree of the stage `4_1_cts`.
+    pub ours_tree: PathBuf,
+}
+
+/// The supply nets of a run from our DEF, as the words of `PWR_NETS_VOLTAGES` and
+/// `GND_NETS_VOLTAGES` (`<net> <volt> ...`).
+#[derive(Debug, Clone, PartialEq)]
+struct Supplies {
+    power: String,
+    ground: String,
+}
+
+/// The names of the nets of the section `SPECIALNETS` of a DEF with `+ USE POWER` and with
+/// `+ USE GROUND`, in file order. A net statement ends with `;` and may span lines.
+fn def_supply_nets(def: impl std::io::BufRead) -> Result<(Vec<String>, Vec<String>)> {
+    let (mut power, mut ground) = (Vec::new(), Vec::new());
+    let (mut inside, mut stmt) = (false, String::new());
+    for line in def.lines() {
+        let line = line?;
+        let t = line.trim();
+        if !inside {
+            inside = t.starts_with("SPECIALNETS ");
+            continue;
+        }
+        if t.starts_with("END SPECIALNETS") {
+            break;
+        }
+        stmt.push(' ');
+        stmt.push_str(t);
+        if !t.ends_with(';') {
+            continue;
+        }
+        let w: Vec<&str> = stmt.split_whitespace().collect();
+        let name = w.get(1).copied().filter(|_| w.first() == Some(&"-"));
+        let usage = w
+            .iter()
+            .position(|x| *x == "USE")
+            .and_then(|k| w.get(k + 1));
+        match (name, usage) {
+            (Some(n), Some(&"POWER")) => power.push(n.to_owned()),
+            (Some(n), Some(&"GROUND")) => ground.push(n.to_owned()),
+            _ => {}
+        }
+        stmt.clear();
+    }
+    Ok((power, ground))
+}
+
+/// The voltages of the value of `var` in the platform file `config_mk` (`export VAR ?= VDD 1.8`):
+/// the second word of each pair, as written.
+fn platform_voltages(config_mk: &str, var: &str, platform: &str) -> Result<Vec<String>> {
+    let line = config_mk
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("export "))
+        .find_map(|l| {
+            let (name, value) = l.split_once('=')?;
+            let name = name.trim_end_matches(['?', ':', '+']).trim();
+            (name == var).then(|| value.trim().to_owned())
+        })
+        .with_context(|| format!("the platform {platform} does not set {var}"))?;
+    let w: Vec<&str> = line.trim_matches('"').split_whitespace().collect();
+    if w.is_empty() || !w.len().is_multiple_of(2) {
+        bail!("{var} of the platform {platform} is `{line}`: not pairs of a net and a voltage");
+    }
+    Ok(w.iter()
+        .skip(1)
+        .step_by(2)
+        .map(|v| (*v).to_owned())
+        .collect())
+}
+
+/// The words of `<var>` for the nets `nets` of our DEF with the voltages of the platform, one
+/// voltage per net.
+///
+/// # Errors
+/// The DEF and the platform have a different number of nets.
+fn supply_words(nets: &[String], volts: &[String], var: &str, def: &Path) -> Result<String> {
+    if nets.len() != volts.len() {
+        bail!(
+            "{} has {} nets for {var} ({}), the platform sets {} voltages",
+            def.display(),
+            nets.len(),
+            nets.join(" "),
+            volts.len()
+        );
+    }
+    Ok(nets
+        .iter()
+        .zip(volts)
+        .map(|(n, v)| format!("{n} {v}"))
+        .collect::<Vec<_>>()
+        .join(" "))
+}
+
+/// The supply nets of the DEF of a run from our flow with the voltages of the platform
+/// `platform` (its `config.mk` in `orfs`).
+fn supplies_of(orfs: &Path, platform: &str, def: &Path) -> Result<Supplies> {
+    let file =
+        std::fs::File::open(def).with_context(|| format!("cannot read {}", def.display()))?;
+    let (power, ground) = def_supply_nets(std::io::BufReader::new(file))?;
+    let cfg = orfs.join("flow/platforms").join(platform).join("config.mk");
+    let text =
+        std::fs::read_to_string(&cfg).with_context(|| format!("cannot read {}", cfg.display()))?;
+    Ok(Supplies {
+        power: supply_words(
+            &power,
+            &platform_voltages(&text, "PWR_NETS_VOLTAGES", platform)?,
+            "PWR_NETS_VOLTAGES",
+            def,
+        )?,
+        ground: supply_words(
+            &ground,
+            &platform_voltages(&text, "GND_NETS_VOLTAGES", platform)?,
+            "GND_NETS_VOLTAGES",
+            def,
+        )?,
+    })
+}
+
+/// Whether a run leaves out the repair of the stage `4_1_cts`: it starts from our placement
+/// (`plant`) at the stage `cts`, so that its tree compares with ours before any repair.
+fn skips_cts_repair(plant: bool, from: &str) -> bool {
+    plant && from == "cts"
 }
 
 /// The names of the database and the constraint file the stage `stage` loads.
@@ -219,8 +343,13 @@ struct DesignConfig {
     /// whole flow leaves the variable to ORFS.
     no_gpl_repair: bool,
     /// `SKIP_CTS_REPAIR_TIMING = 1`: the stage `4_1_cts` builds the clock tree and legalises, and
-    /// leaves the setup repair out (a run that starts from our placement compares the trees).
+    /// leaves out `repair_timing_helper` (the setup and hold repair after the tree): a run that
+    /// starts from our placement compares our tree at `cts_refine` with the tree of the stage
+    /// `4_1_cts` before any repair.
     skip_cts_repair: bool,
+    /// `PWR_NETS_VOLTAGES` and `GND_NETS_VOLTAGES` of a run from the files of our flow: the supply
+    /// nets of our DEF with the voltages of the platform, so that the final report finds them.
+    supplies: Option<Supplies>,
     sdc: PathBuf,
     utilisation: f64,
     floorplan: Floorplan,
@@ -339,8 +468,22 @@ impl DesignConfig {
             e.push((
                 "SKIP_CTS_REPAIR_TIMING",
                 "1".to_owned(),
-                "4_1_cts builds the clock tree and leaves the setup repair out, as our clock tree step does",
+                "4_1_cts builds the clock tree and leaves out repair_timing_helper (setup and hold repair), so its tree compares with ours at cts_refine",
             ));
+        }
+        if let Some(s) = &self.supplies {
+            e.extend([
+                (
+                    "PWR_NETS_VOLTAGES",
+                    s.power.clone(),
+                    "the power nets of our DEF with the voltages of the platform (its PWR_NETS_VOLTAGES), so the final report finds them",
+                ),
+                (
+                    "GND_NETS_VOLTAGES",
+                    s.ground.clone(),
+                    "the ground nets of our DEF with the voltages of the platform (its GND_NETS_VOLTAGES), so the final report finds them",
+                ),
+            ]);
         }
         e.extend([
             (
@@ -1012,7 +1155,16 @@ impl OrfsRun {
         let stage = first.map_or("", |s| s.name);
         let (odb, sdc) = planted_names(stage)?;
         std::fs::create_dir_all(results)?;
-        let lefs = lef_files(&self.vars)?;
+        // `make vars` prints the platform paths with `${FLOW_HOME}` unexpanded.
+        let lefs: Vec<PathBuf> = lef_files(&self.vars)?
+            .into_iter()
+            .map(|l| {
+                PathBuf::from(
+                    l.to_string_lossy()
+                        .replace("${FLOW_HOME}", &self.flow.to_string_lossy()),
+                )
+            })
+            .collect();
         let script = plant_script(&lefs, &files.def, &results.join(odb));
         let (m, log) = self.openroad(openroad, "plant", &script)?;
         if m.exit_code != Some(0) || !results.join(odb).is_file() {
@@ -1200,7 +1352,7 @@ fn read_by(name: &str) -> Option<Phase> {
         "CORE_UTILIZATION" | "CORE_ASPECT_RATIO" | "CORE_MARGIN" | "IO_PLACER_H"
         | "IO_PLACER_V" | "ADDITIONAL_LEFS" | "PDN_TCL" => Some(Phase::Floorplan),
         "GPL_KEEP_OVERFLOW" => Some(Phase::Place),
-        "SKIP_CTS_REPAIR_TIMING" => Some(Phase::Later),
+        "SKIP_CTS_REPAIR_TIMING" | "PWR_NETS_VOLTAGES" | "GND_NETS_VOLTAGES" => Some(Phase::Later),
         "OPENROAD_EXE" | "YOSYS_EXE" | "PYTHON_EXE" | "NUM_CORES" | "PLATFORM" | "CORNER" => {
             Some(Phase::Run)
         }
@@ -1321,7 +1473,17 @@ impl FullJob {
             top: self.top.clone(),
             source: self.source.clone(),
             no_gpl_repair: self.no_repair,
-            skip_cts_repair: self.plant.is_some() && self.from == "cts",
+            skip_cts_repair: skips_cts_repair(self.plant.is_some(), self.from),
+            supplies: self
+                .plant
+                .as_ref()
+                .map(|p| {
+                    let orfs = std::env::var_os("SC_ORFS")
+                        .map(PathBuf::from)
+                        .context("SC_ORFS is not set (run inside `nix develop .#ref`)")?;
+                    supplies_of(&orfs, self.kit.platform()?, &p.def)
+                })
+                .transpose()?,
             sdc: self.sdc.clone(),
             utilisation: self.utilisation,
             floorplan: Floorplan {
@@ -1592,6 +1754,7 @@ mod tests {
             source: Start::Netlist(PathBuf::from("/r/netlist.v")),
             no_gpl_repair: true,
             skip_cts_repair: false,
+            supplies: None,
             sdc: PathBuf::from("/r/flow.sdc"),
             utilisation: 0.3,
             floorplan: Floorplan {
@@ -1712,8 +1875,6 @@ mod tests {
         }
     }
 
-    /// sky130hd has one Liberty file and no corner; a mutation that always writes `CORNER`
-    /// fails.
     /// The import of our DEF reads the LEF files before the DEF and writes the database the stage
     /// loads; the stage names its input, and no other stage can be planted.
     #[test]
@@ -1773,6 +1934,74 @@ mod tests {
         for (i, s) in stages.iter().enumerate() {
             assert_eq!(a[i] != b[i], i >= 11, "{}", s.name);
         }
+    }
+
+    /// sky130hd has one Liberty file and no corner; a mutation that always writes `CORNER`
+    /// fails.
+    /// Only a run that starts at the clock tree from our placement leaves the repair out: a
+    /// mutation of the rule to `false` fails.
+    #[test]
+    fn the_cts_repair_is_left_out_for_a_run_from_our_files_at_cts_only() {
+        assert!(skips_cts_repair(true, "cts"));
+        assert!(!skips_cts_repair(true, "routing"));
+        assert!(!skips_cts_repair(false, "cts"));
+        assert!(!skips_cts_repair(false, "synth"));
+        let mut c = config(Kit::SKY130);
+        c.skip_cts_repair = skips_cts_repair(true, "cts");
+        let t = c.text();
+        assert!(t.contains("export SKIP_CTS_REPAIR_TIMING = 1\n"), "{t}");
+        assert!(t.contains("repair_timing_helper"), "{t}");
+    }
+
+    /// The supply nets of our DEF take the voltages of the platform, so that the final report
+    /// finds them: our DEF has `VPWR` and `VGND`, the platform sets `VDD 1.8` and `VSS 0.0`.
+    #[test]
+    fn the_supply_nets_of_our_def_take_the_voltages_of_the_platform() {
+        let def = "VERSION 5.8 ;\nNETS 1 ;\n- n ( a b ) + USE SIGNAL ;\nEND NETS\n\
+            SPECIALNETS 2 ;\n - VPWR ( * VPB ) ( * VPWR )\n  + ROUTED met1 0 ( 1 2 ) ( 3 2 )\n  + USE POWER ;\n \
+            - VGND ( * VGND ) ( * VNB ) + USE GROUND ;\nEND SPECIALNETS\n";
+        let nets = def_supply_nets(std::io::Cursor::new(def)).unwrap();
+        assert_eq!(nets, (vec!["VPWR".to_owned()], vec!["VGND".to_owned()]));
+        let none = def_supply_nets(std::io::Cursor::new("NETS 0 ;\n")).unwrap();
+        assert!(none.0.is_empty() && none.1.is_empty());
+        let mk =
+            "# x\nexport PWR_NETS_VOLTAGES  ?= VDD 1.8\nexport GND_NETS_VOLTAGES  ?= VSS 0.0\n";
+        let pv = platform_voltages(mk, "PWR_NETS_VOLTAGES", "sky130hd").unwrap();
+        assert_eq!(pv, ["1.8"]);
+        let words = supply_words(
+            &["VPWR".to_owned()],
+            &pv,
+            "PWR_NETS_VOLTAGES",
+            Path::new("/d"),
+        )
+        .unwrap();
+        assert_eq!(words, "VPWR 1.8");
+        let e = platform_voltages(mk, "OTHER", "sky130hd")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("does not set OTHER"), "{e}");
+        let e = supply_words(&[], &pv, "PWR_NETS_VOLTAGES", Path::new("/d"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("PWR_NETS_VOLTAGES") && e.contains("0 nets"),
+            "{e}"
+        );
+        // The settings reach the config text, printed with their reason, and the key of the
+        // stages from the clock tree on.
+        let mut c = config(Kit::SKY130);
+        c.supplies = Some(Supplies {
+            power: words,
+            ground: "VGND 0.0".to_owned(),
+        });
+        let t = c.text();
+        assert!(t.contains("export PWR_NETS_VOLTAGES = VPWR 1.8\n"), "{t}");
+        assert!(t.contains("export GND_NETS_VOLTAGES = VGND 0.0\n"), "{t}");
+        assert!(!config(Kit::SKY130).text().contains("NETS_VOLTAGES"));
+        assert_eq!(
+            read_by("PWR_NETS_VOLTAGES").map(|p| p == Phase::Later),
+            Some(true)
+        );
     }
 
     #[test]

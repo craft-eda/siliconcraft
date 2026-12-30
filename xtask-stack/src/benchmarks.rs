@@ -834,7 +834,6 @@ fn parse_file(rel: &Path, text: &str, registry: &Registry) -> Result<Parsed> {
     let is_pnr = [
         "sc-pnr-",
         "orfs-pnr-",
-        "orfs-from-sc-",
         "sc-front-",
         "orfs-front-",
         "sc-frontat-",

@@ -200,6 +200,9 @@ const FRONT_DEF: (&str, &str) = ("front_def", "io.write_def");
 /// The step that writes the placed design before the clock tree steps of a whole flow, for the
 /// stage `cts` of the ORFS flow ([`KEPT_PRE_CTS_DEF`]).
 const PRE_CTS_DEF: (&str, &str) = ("pre_cts_def", "io.write_def");
+/// The step that writes the design right after `cts.refine`, before the repairs of the timing
+/// ([`KEPT_POST_CTS_DEF`]): the clock tree that the ORFS flow is compared with.
+const POST_CTS_DEF: (&str, &str) = ("post_cts_def", "io.write_def");
 /// The step that routes that DEF globally, for the overflow guard.
 const FRONT_GRT: (&str, &str) = ("front_grt", "route.global");
 /// The last step of the placement part of a front run before the DEF: the legalisation that
@@ -984,6 +987,7 @@ fn place_steps(
         let (build, report) = CTS_STEPS.split_at(CTS_STEPS.len() - 1);
         v.push(PRE_CTS_DEF);
         v.extend(build);
+        v.push(POST_CTS_DEF);
         v.push(IO_LATENCY);
         v.extend(LAST_REPAIR_STEPS);
         if timing.contains(&"timing_cts") {
@@ -1082,8 +1086,10 @@ pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
         || named(&LAST_REPAIR_STEPS)
         || named(&FINAL_STEPS)
         || step == IO_LATENCY.0
+        || step == POST_CTS_DEF.0
         || step == "timing_cts"
         || step == front_run::CLOCK_OUTPUT
+        || step == front_run::OURS_CLOCK_OUTPUT
         || step == "timing_hold"
         // The repairs of the files recorded before the last repair ran once.
         || matches!(step, "repair_again" | "repair_third" | "repair_fourth")
@@ -1353,7 +1359,7 @@ pub(crate) fn all_step_commands() -> Vec<(&'static str, &'static str)> {
             }
         }
     }
-    v.extend([FRONT_DEF, PRE_CTS_DEF, FRONT_GRT]);
+    v.extend([FRONT_DEF, PRE_CTS_DEF, POST_CTS_DEF, FRONT_GRT]);
     v.extend(chip::all_steps());
     v.sort_unstable();
     v.dedup();
@@ -1376,6 +1382,10 @@ pub(crate) const KEPT_DEF: &str = "placed.def";
 /// The placed design before the clock tree (`io.write_def` before `cts.check`), kept beside the
 /// netlist: the input of the stage `cts` of the ORFS flow (`--flow orfs --from cts`).
 pub(crate) const KEPT_PRE_CTS_DEF: &str = "pre-cts.def";
+/// The design right after `cts.refine` (`io.write_def`), before the repairs of the timing, kept
+/// beside the netlist: the clock tree that `--flow orfs --from cts` judges beside the tree of
+/// ORFS.
+pub(crate) const KEPT_POST_CTS_DEF: &str = "post-cts.def";
 /// The route guides the flow wrote (`io.write_guides`), kept beside the netlist.
 pub(crate) const KEPT_GUIDES: &str = "design.guide";
 /// The map of `route.global` (`map_out`): demand and free track length per `GCell` and layer.
@@ -1396,7 +1406,7 @@ pub(crate) const KEPT_SCAN_STIL: &str = "scan.stil";
 /// The DEF with its scan chains at the end of the scan variant (`scan_def`).
 pub(crate) const KEPT_SCAN_DEF: &str = "scan.def";
 /// The files of `<kept run>/out/` copied to the variant folder before `clean_kept` deletes `out/`.
-pub(crate) const KEPT_OUTPUTS: [&str; 12] = [
+pub(crate) const KEPT_OUTPUTS: [&str; 13] = [
     KEPT_NETLIST,
     KEPT_NETLIST_STIL,
     KEPT_SCAN_STIL,
@@ -1404,6 +1414,7 @@ pub(crate) const KEPT_OUTPUTS: [&str; 12] = [
     KEPT_TREES_NETLIST,
     KEPT_DEF,
     KEPT_PRE_CTS_DEF,
+    KEPT_POST_CTS_DEF,
     KEPT_FRONT_DEF,
     KEPT_GUIDES,
     KEPT_ROUTE_MAP,
@@ -2908,6 +2919,8 @@ fn back_steps_with(
                     "out/routed.def"
                 } else if path == PRE_CTS_DEF.0 {
                     "out/pre-cts.def"
+                } else if path == POST_CTS_DEF.0 {
+                    "out/post-cts.def"
                 } else if path == FRONT_DEF.0 {
                     "out/front.def"
                 } else {
@@ -3587,8 +3600,6 @@ struct Env<'a> {
     shared: bool,
     /// What the judge of a front run needs; none: the run is not a front run.
     front: Option<&'a FrontCtx>,
-    /// The judge of the clock tree of a whole run of our flow; none: the run has no judge.
-    clock_judge: Option<&'a FrontCtx>,
     /// The rtl-bench package (`SC_RTL_BENCH`).
     pkg: &'a Path,
     /// A folder below the variant's folder for this run (`front<index>`); none: the variant's
@@ -4959,7 +4970,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
             }
             (None, None) => (Status::Ok, None, None, None),
         };
-    let mut row = Row {
+    Row {
         design_id: v.id.clone(),
         cells_estimate: v.cells,
         status,
@@ -5002,9 +5013,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         beside: 0,
         resumed,
         equiv,
-    };
-    front_run::judge_clock_row(env, v, &mut row);
-    row
+    }
 }
 
 /// The commit and whether the tree has changes, from `git` run with the given arguments.
@@ -5357,22 +5366,6 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     } else {
         None
     };
-    // A whole run of our flow gets the clock section of the judge when the judge is there; a
-    // shell without it says so once and the rows have no `clock_tree` output.
-    let clock_ctx = if o.flow == Flow::Ours && o.front == FrontMode::Off {
-        match front_run::context(o.kit, &kit.libertys) {
-            Ok(c) => Some(c),
-            Err(e) => {
-                println!(
-                    "no clock-tree judge, rows get no `{}`: {e:#}",
-                    front_run::CLOCK_OUTPUT
-                );
-                None
-            }
-        }
-    } else {
-        None
-    };
     let tracks = super::kit::track_rules(root, o.kit)?;
     let sc = plain_sc;
     let tap = super::kit::tap_kit(
@@ -5470,7 +5463,6 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         tag: None,
         pkg: &pkg,
         front: front_ctx.as_ref(),
-        clock_judge: clock_ctx.as_ref(),
         mem_cap_mib,
         equiv: &equiv,
         root,
@@ -6574,7 +6566,8 @@ mod tests {
         assert_eq!(at("cts_check"), at("pre_cts_def") + 1);
         assert_eq!(at("cts"), at("cts_check") + 1);
         assert_eq!(at("cts_refine"), at("cts") + 1);
-        assert_eq!(at("io_latency"), at("cts_refine") + 1);
+        assert_eq!(at("post_cts_def"), at("cts_refine") + 1);
+        assert_eq!(at("io_latency"), at("post_cts_def") + 1);
         // The design rules first, then setup, then hold: the repair of the timing is the last
         // change of the netlist, and the design-rule repair does not undo it.
         assert_eq!(at("repair_last"), at("io_latency") + 1);
@@ -6595,8 +6588,8 @@ mod tests {
         );
         let without = steps(false, false);
         assert!(!without.iter().any(|s| s.starts_with("cts")), "{without:?}");
-        // The seven steps of the clock tree, the trial tree of the gates and the DEF before them.
-        assert_eq!(without.len() + 9, steps(true, false).len());
+        // The seven steps of the clock tree, the trial tree of the gates and the DEFs around it.
+        assert_eq!(without.len() + 10, steps(true, false).len());
     }
 
     #[test]
@@ -8233,6 +8226,7 @@ mod tests {
                 "cts_check",
                 "cts",
                 "cts_refine",
+                "post_cts_def",
                 "io_latency",
                 "repair_last",
                 "timing_cts",
@@ -9374,7 +9368,6 @@ mod tests {
                     shared: false,
                     tag: None,
                     front: None,
-                    clock_judge: None,
                     pkg: &pkg,
                     root: tmp.path(),
                     exe: Path::new("/nonexistent/xtask"),
@@ -9519,7 +9512,6 @@ mod tests {
             shared: false,
             tag: None,
             front: None,
-            clock_judge: None,
             pkg: &pkg,
             root: tmp.path(),
             exe: Path::new("/nonexistent/xtask"),
@@ -9691,7 +9683,6 @@ mod tests {
             shared: false,
             tag: None,
             front: None,
-            clock_judge: None,
             pkg: &pkg,
             root: tmp.path(),
             exe: Path::new("/nonexistent/xtask"),

@@ -141,8 +141,7 @@ cts_max_slew_ps = 400.0
 # flow/platforms/sky130hd/config.mk of The-OpenROAD-Project/OpenROAD-flow-scripts at commit
 # d4559fcdd0b460bada482e3f91d36c3bbcf0587c (`nix/orfs.nix`). The platform sets no GCell size; the
 # global router of the reference tool takes 15 pitches of `met2` (0.46 um) when it is not set,
-# 6.9 um (72 by 72 GCells on the 496.81 um die of the `serial_link` placements), so both
-# routers' maps share one grid (`bench corpus pnr`).
+# 6.9 um (72 by 72 GCells on the 496.81 um die of the `serial_link` placements).
 route_tile_um = 6.9
 route_min_layer = "met1"
 route_max_layer = "met5"

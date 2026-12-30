@@ -13,9 +13,7 @@ use anyhow::{Context, Result, bail};
 use super::super::front::{self, FrontPoint};
 use super::super::grade;
 use super::super::rtl_bench::{FrontTarget, Period, Variant, front_targets_complete};
-use super::{
-    Env, FrontMode, KEPT_DEF, KEPT_FRONT_DEF, KEPT_SDC, Options, Row, Status, read, work_dir,
-};
+use super::{Env, FrontMode, KEPT_FRONT_DEF, KEPT_SDC, Options, Row, Status, read, work_dir};
 use crate::pulp::kit::Kit;
 use crate::result_store;
 
@@ -293,8 +291,12 @@ pub(super) fn judge_value(
     Ok(o)
 }
 
-/// The output of a row that holds the clock section of the judge, the same for both flows.
+/// The output of a row of ORFS that holds the clock section of the judge: the tree of the stage
+/// `4_1_cts`, before any repair.
 pub(crate) const CLOCK_OUTPUT: &str = "clock_tree";
+/// The output of a row of ORFS that started from a run of our flow: the clock section of the same
+/// judge for our tree (`post-cts.def`), before any repair.
+pub(crate) const OURS_CLOCK_OUTPUT: &str = "ours_clock_tree";
 
 /// Judges the clock tree of `def` under `sdc` (the one judge, propagated clocks, the placement
 /// parasitics) and gives the `clock_tree` output of a row: per clock the register clock pins,
@@ -303,20 +305,22 @@ pub(crate) const CLOCK_OUTPUT: &str = "clock_tree";
 /// worst slew of every clock, the clock buffers and their area.
 ///
 /// # Errors
-/// The tool fails or its report or the DEF cannot be read.
+/// The tool fails or its report or the DEF cannot be read. `name` names the script and the log in
+/// `work`.
 pub(super) fn judge_clock(
     ctx: &FrontCtx,
     areas: &crate::synth_area::LibCells,
     work: &std::path::Path,
     def: &std::path::Path,
     sdc: &std::path::Path,
+    name: &str,
 ) -> Result<serde_json::Value> {
     let work = std::path::absolute(work)?;
     let (def, sdc) = (std::path::absolute(def)?, std::path::absolute(sdc)?);
     let (_, log) = crate::pulp::openroad::openroad(
         &ctx.judge.openroad,
         &work,
-        "front-clock",
+        name,
         &ctx.judge.clock_script(&def, &sdc),
     )?;
     let judged = front::parse_clock_output(&log, areas)?;
@@ -333,16 +337,17 @@ pub(super) fn clock_value(
         .clocks
         .iter()
         .map(|c| {
-            let mut o = serde_json::json!({
-                "clock": c.name,
-                "sinks": c.sinks,
-                "latency_min_ps": c.min_ps,
-                "latency_median_ps": c.median_ps,
-                "latency_max_ps": c.max_ps,
-                "worst_slew_ps": c.worst_slew_ps,
-            });
-            if let Some(k) = c.skew_ps {
-                o["skew_ps"] = serde_json::json!(k);
+            let mut o = serde_json::json!({"clock": c.name, "sinks": c.sinks});
+            for (key, v) in [
+                ("latency_min_ps", c.min_ps),
+                ("latency_median_ps", c.median_ps),
+                ("latency_max_ps", c.max_ps),
+                ("worst_slew_ps", c.worst_slew_ps),
+                ("skew_ps", c.skew_ps),
+            ] {
+                if let Some(v) = v {
+                    o[key] = serde_json::json!(v);
+                }
             }
             o
         })
@@ -355,42 +360,17 @@ pub(super) fn clock_value(
     let slew = judged
         .clocks
         .iter()
-        .map(|c| c.worst_slew_ps)
-        .fold(0.0_f64, f64::max);
-    serde_json::json!({
+        .filter_map(|c| c.worst_slew_ps)
+        .reduce(f64::max);
+    let mut o = serde_json::json!({
         "clocks": clocks,
-        "worst_slew_ps": slew,
         "buffers": judged.clock_cells.len(),
         "buffer_area_um2": area,
-    })
-}
-
-/// Judges the clock tree of the DEF that a finished whole run of our flow kept (the placement
-/// with the clock tree) and puts it in `row.outputs["clock_tree"]`. A row with no clock tree, or
-/// a run with no judge, gets nothing; a DEF that cannot be judged fails the row at the step
-/// `front_judge`.
-pub(super) fn judge_clock_row(env: &Env, v: &Variant, row: &mut Row) {
-    let (Some(ctx), true, true) = (env.clock_judge, row.status == Status::Ok, row.cts.is_some())
-    else {
-        return;
-    };
-    let work = work_dir(env, &v.id);
-    match judge_clock(
-        ctx,
-        env.areas,
-        &work,
-        &work.join(KEPT_DEF),
-        &work.join(KEPT_SDC),
-    ) {
-        Ok(o) => {
-            row.outputs.insert(CLOCK_OUTPUT.to_owned(), o);
-        }
-        Err(e) => {
-            row.status = Status::Error;
-            row.failed_step = Some("front_judge".to_owned());
-            row.first_error = Some(format!("{e:#}"));
-        }
+    });
+    if let Some(s) = slew {
+        o["worst_slew_ps"] = serde_json::json!(s);
     }
+    o
 }
 
 /// Judges the measuring-point DEF of a finished run of `v` at `period_ps` and puts the point in

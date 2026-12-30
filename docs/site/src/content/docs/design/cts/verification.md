@@ -38,7 +38,7 @@ flowchart TD
 
 Tools run through `cargo xtask` only, never linked. Command names and options of each tool are verified at the pinned version and recorded here.
 
-**Tree against the reference tree.** `cargo xtask bench corpus pnr --flow orfs --from cts --from-dir <our run folder>` starts ORFS from the placed DEF of our run and runs its clock tree synthesis (target `orfs-from-sc-<kit>`). Both rows are measured by the one judge on the written DEF, so the same code times both trees. The judged output `clock_tree` (keys `clock_tree.*` in `bench/metrics.toml`) has the latency per clock (minimum, median, maximum), the setup skew, the worst slew, and the number and area of the clock buffers.
+**Tree against the reference tree.** `cargo xtask bench corpus pnr --flow orfs --from cts --from-dir <our run folder>` starts ORFS from the placed DEF of our run and runs its clock tree synthesis (target `orfs-from-sc-<kit>`). The row of ORFS has two judged outputs from the one judge in one process: `clock_tree` for the stage `4_1_cts`, run with `SKIP_CTS_REPAIR_TIMING` (no `repair_timing_helper`, the setup and hold repair after the tree), and `ours_clock_tree` for our design right after `cts_refine` (`post-cts.def`), before our repairs. Both trees are timed by the same code on a written DEF, with the same constraint text, and neither has had a repair. The keys (`clock_tree.*` and `ours_clock_tree.*` in `bench/metrics.toml`) have the latency per clock (minimum, median, maximum), the setup skew, the worst slew, and the number and area of the clock buffers. The run needs `nix develop .#ref`.
 
 The reference legaliser moves many cells of a placement of ours, so the sky130 numbers on [Tree building](/design/cts/tree-building/) use the placement of the flow scripts.
 
@@ -57,7 +57,7 @@ The reference legaliser moves many cells of a placement of ours, so the sky130 n
 
 ## Gates per stage
 
-- **Timer readiness and schedule.** On `ibex-small` and two corpus designs with OpenROAD's tree (the rows of `bench corpus pnr --flow orfs --from cts`), at the OpenSTA CPPR setting that experiment X5 fixes:
+- **Timer readiness and schedule.** On `ibex-small` and two corpus designs with OpenROAD's tree (`bench timing-correlate`, which reads per-sink latency; the rows of `bench corpus pnr --flow orfs --from cts` carry per-clock figures only), at the OpenSTA CPPR setting that experiment X5 fixes:
   - per-sink propagated latency within 1 ps of OpenSTA on our SPEF, and Spearman's rho of at least 0.9 on setup and hold endpoint slacks; the same with OpenROAD's own extraction within the existing wire-model limits. The 1 ps limit needs driver slew parity with OpenSTA; until the timer has it, the latency gate is Spearman's rho of at least 0.9 on per-sink latencies with the median error recorded;
   - design-rule check counts equal to OpenSTA's on the same SPEF;
   - every incremental clock edit kind gives bit-identical values to a full update (`timing.check_full`), and `rebuilds_clock_network` stays 0 on a refine-like edit trace;

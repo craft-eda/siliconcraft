@@ -345,7 +345,8 @@ pub(crate) struct Judge {
 const MARK_CLK: &str = "SC_FRONT_CLK ";
 const MARK_HOLD: &str = "SC_FRONT_HOLD ";
 /// The line of the clock section per clock: name, register clock pins, smallest, median and
-/// largest latency and the worst slew, in ps.
+/// largest latency and the worst slew, in ps. A clock with no register clock pin has the name and
+/// the count 0 only.
 const MARK_CLK_LAT: &str = "SC_CLOCK_LAT ";
 const MARK_SKEW_BEGIN: &str = "SC_CLOCK_SKEW_BEGIN";
 const MARK_SKEW_END: &str = "SC_CLOCK_SKEW_END";
@@ -453,8 +454,12 @@ impl Judge {
     /// The Tcl of the clock section of the judge, for a DEF that has a clock tree: the files, the
     /// constraint text, every clock that has a source propagated, the placement parasitics, the
     /// clock-network cells, and per clock the latency (`arrival_max_rise` at the register clock
-    /// pins: smallest, median, largest) and the worst slew at those pins. `report_clock_skew`
-    /// follows, between its own markers.
+    /// pins: smallest, median, largest) and the worst slew at those pins. The latency of a pin is
+    /// its arrival less the time of the source edge it follows: the rise edge of the waveform, or
+    /// the fall edge for a pin behind an inversion (its fall arrival comes before its rise
+    /// arrival). A clock with no register clock pin prints its count 0 and nothing else;
+    /// a property or a report that fails fails the judge. `report_clock_skew` follows, between
+    /// its own markers.
     pub(crate) fn clock_script(&self, def: &Path, sdc: &Path) -> String {
         let mut t = crate::pulp::openroad::or_read_io(&self.files, def, sdc, false);
         let _ = writeln!(
@@ -474,23 +479,33 @@ impl Judge {
             t,
             r#"foreach clk [all_clocks] {{
   if {{[llength [get_property $clk sources]] == 0}} {{ continue }}
+  set pins [all_registers -clock $clk -edge_triggered -clock_pins]
+  if {{[llength $pins] == 0}} {{ puts "{MARK_CLK_LAT}[get_name $clk] 0"; continue }}
+  if {{![$clk waveform_valid]}} {{ error "the clock [get_name $clk] has register clock pins and no waveform" }}
+  set wf [$clk waveform]
+  set rise [expr {{[lindex $wf 0] * 1e12}}]
+  set fall [expr {{[lindex $wf 1] * 1e12}}]
   set arr {{}}
-  set slew 0.0
-  foreach pin [all_registers -clock $clk -edge_triggered -clock_pins] {{
-    set a [get_property $pin arrival_max_rise]
-    if {{$a ne ""}} {{ lappend arr $a }}
-    catch {{
-      set s [get_property $pin slew_max]
-      if {{$s ne "" && $s > $slew}} {{ set slew $s }}
+  set slew ""
+  foreach pin $pins {{
+    set r [get_property $pin arrival_max_rise]
+    set f [get_property $pin arrival_max_fall]
+    if {{$r eq "" || $f eq ""}} {{ continue }}
+    if {{($f - $r) * ($fall - $rise) >= 0}} {{
+      lappend arr [expr {{$r - $rise}}]
+    }} else {{
+      lappend arr [expr {{$r - $fall}}]
     }}
+    set s [get_property $pin slew_max]
+    if {{$s ne "" && ($slew eq "" || $s > $slew)}} {{ set slew $s }}
   }}
-  if {{[llength $arr] == 0}} {{ puts "{MARK_CLK_LAT}[get_name $clk] 0 0 0 0 0"; continue }}
+  if {{[llength $arr] == 0 || $slew eq ""}} {{ error "the clock [get_name $clk] has no arrival or slew at its register clock pins" }}
   set arr [lsort -real $arr]
   set n [llength $arr]
   puts "{MARK_CLK_LAT}[get_name $clk] $n [lindex $arr 0] [lindex $arr [expr {{($n - 1) / 2}}]] [lindex $arr end] $slew"
 }}
 puts "{MARK_SKEW_BEGIN}"
-catch {{ report_clock_skew -setup }} msg
+report_clock_skew -setup
 puts "{MARK_SKEW_END}"
 "#
         );
@@ -664,10 +679,11 @@ pub(crate) struct ClockLatency {
     pub name: String,
     /// Register clock pins.
     pub sinks: u64,
-    pub min_ps: f64,
-    pub median_ps: f64,
-    pub max_ps: f64,
-    pub worst_slew_ps: f64,
+    /// The latencies and the slew; absent for a clock with no register clock pin.
+    pub min_ps: Option<f64>,
+    pub median_ps: Option<f64>,
+    pub max_ps: Option<f64>,
+    pub worst_slew_ps: Option<f64>,
     /// The setup skew of `report_clock_skew`; absent when the report has no line for the clock.
     pub skew_ps: Option<f64>,
 }
@@ -716,24 +732,38 @@ pub(crate) fn parse_clock_output(log: &str, libs: &LibCells) -> Result<ClockJudg
             report.push('\n');
         } else if let Some(r) = l.strip_prefix(MARK_CLK_LAT) {
             let w: Vec<&str> = r.split_whitespace().collect();
-            let [name, sinks, lo, mid, top, slew] = w[..] else {
-                bail!("the judge printed `{l}`");
+            let num = |t: &str| -> Result<Option<f64>> {
+                Ok(Some(
+                    t.parse()
+                        .with_context(|| format!("the judge printed `{l}`"))?,
+                ))
             };
-            let num = |t: &str| -> Result<f64> {
+            let sinks = |t: &str| -> Result<u64> {
                 t.parse()
                     .with_context(|| format!("the judge printed `{l}`"))
             };
-            j.clocks.push(ClockLatency {
-                name: name.to_owned(),
-                sinks: sinks
-                    .parse()
-                    .with_context(|| format!("the judge printed `{l}`"))?,
-                min_ps: num(lo)?,
-                median_ps: num(mid)?,
-                max_ps: num(top)?,
-                worst_slew_ps: num(slew)?,
-                skew_ps: None,
-            });
+            let c = match w[..] {
+                [name, "0"] => ClockLatency {
+                    name: name.to_owned(),
+                    sinks: 0,
+                    min_ps: None,
+                    median_ps: None,
+                    max_ps: None,
+                    worst_slew_ps: None,
+                    skew_ps: None,
+                },
+                [name, n, lo, mid, top, slew] if sinks(n)? > 0 => ClockLatency {
+                    name: name.to_owned(),
+                    sinks: sinks(n)?,
+                    min_ps: num(lo)?,
+                    median_ps: num(mid)?,
+                    max_ps: num(top)?,
+                    worst_slew_ps: num(slew)?,
+                    skew_ps: None,
+                },
+                _ => bail!("the judge printed `{l}`"),
+            };
+            j.clocks.push(c);
         } else if let Some(r) = l.strip_prefix(MARK_CLK) {
             let mut w = r.split_whitespace();
             let (Some(name), Some(master)) = (w.next(), w.next()) else {
@@ -1910,6 +1940,21 @@ Path Type: max
         assert!(s.contains("get_property $pin slew_max"), "{s}");
         assert!(s.contains("proc sc_key"), "{s}");
         assert!(!s.contains("report_checks"), "{s}");
+        // A failing property or report fails the judge: nothing in the section is caught.
+        let section = &s[s
+            .find("foreach clk [all_clocks] {\n  if {[llength [get_property $clk sources]] == 0}")
+            .expect(&s)..];
+        assert!(!section.contains("catch"), "{section}");
+        // The latency is the arrival less the time of the source edge: the rise edge, or the
+        // fall edge for a pin behind an inversion (a register on the falling edge of the source).
+        assert!(section.contains("[$clk waveform]"), "{section}");
+        assert!(section.contains("$r - $rise"), "{section}");
+        assert!(section.contains("$r - $fall"), "{section}");
+        // A clock with no register clock pin prints its count and nothing else.
+        assert!(
+            section.contains("SC_CLOCK_LAT [get_name $clk] 0\""),
+            "{section}"
+        );
     }
 
     #[test]
@@ -1918,7 +1963,7 @@ Path Type: max
         libs.insert("clkbuf".into(), lib_cell(10.0));
         let log = "SC_FRONT_CLK b1 clkbuf\nSC_FRONT_CLK b2 clkbuf\n\
                    SC_CLOCK_LAT clk 120 41.5 55 70.25 33.5\n\
-                   SC_CLOCK_LAT other 0 0 0 0 0\n\
+                   SC_CLOCK_LAT other 0\n\
                    SC_CLOCK_SKEW_BEGIN\nClock clk\n   0.10 source latency a/CLK ^\n\
                    -0.02 target latency b/CLK ^\n   0.00 CRPR\n--------\n   28.75 setup skew\n\
                    SC_CLOCK_SKEW_END\n";
@@ -1935,10 +1980,26 @@ Path Type: max
                 c.max_ps,
                 c.worst_slew_ps
             ),
-            ("clk", 120, 41.5, 55.0, 70.25, 33.5)
+            ("clk", 120, Some(41.5), Some(55.0), Some(70.25), Some(33.5))
         );
         assert_eq!(c.skew_ps, Some(28.75));
         assert_eq!(j.clocks[1].skew_ps, None);
+        // A clock with no register clock pin has no figure, not zeros.
+        let o = &j.clocks[1];
+        assert_eq!(
+            (
+                o.name.as_str(),
+                o.sinks,
+                o.min_ps,
+                o.median_ps,
+                o.max_ps,
+                o.worst_slew_ps
+            ),
+            ("other", 0, None, None, None, None)
+        );
         assert!(parse_clock_output("SC_CLOCK_LAT clk 1 2\n", &libs).is_err());
+        // Zeros for a clock with sinks, or a count with no figures, are not read as a clock.
+        assert!(parse_clock_output("SC_CLOCK_LAT clk 0 0 0 0 0\n", &libs).is_err());
+        assert!(parse_clock_output("SC_CLOCK_LAT clk 5\n", &libs).is_err());
     }
 }
