@@ -73,6 +73,15 @@ pub struct CritNet {
     pub root_cap_ff: f64,
     /// The critical sinks stay on the input net of each level.
     pub hold_out: bool,
+    /// The most fanout load of the driver and of each buffer of the tree
+    /// (`opt.buffer.gain_fanout`, under the share of a limit like every fanout limit);
+    /// infinite for a net of `opt.buffer.timing_trees`, which has none of its own.
+    pub max_fanout: f64,
+    /// A level keeps the most critical terminals on its input net, as many as leave it within
+    /// its limits with the buffer inputs of the others (`opt.buffer.gain_trees`); off for a
+    /// net of `opt.buffer.timing_trees`, which keeps the sinks within a band of the most
+    /// critical one.
+    pub fill: bool,
 }
 
 /// What the builder made for a net.

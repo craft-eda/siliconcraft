@@ -1204,6 +1204,7 @@ fn crit_nets(
     critical: f64,
     band: &CritBand,
     misses: bool,
+    gain: Option<GainRule<'_>>,
 ) -> Result<Vec<(u32, f64)>, Diagnostic> {
     // The worst late slack of the design: a minimum, so any order gives the same bits; a fixed
     // tree in parallel.
@@ -1222,7 +1223,10 @@ fn crit_nets(
     // The band is a share of the delay of the worst path, which does not move with the
     // period. A slack below zero is the slack of an endpoint, so the timer has a worst path.
     let (range, path_ps) = (band.range, band.path_ps);
-    let near = if wns < 0.0 && band.of_slack {
+    let near = if gain.is_some() {
+        // The gain rule holds the root of every net it takes and reads no band.
+        f64::INFINITY
+    } else if wns < 0.0 && band.of_slack {
         // The fault: a share of the worst slack, never halved.
         wns + sc_synth::critical_band_ps(range.0, 0.0, wns.abs(), wns).0
     } else if wns < 0.0 {
@@ -1244,17 +1248,43 @@ fn crit_nets(
         &cands,
         |&n| tm.net_sinks(n) as u64,
         |_, &n| -> Result<Option<(u32, f64)>, Diagnostic> {
-            let Some((cell, _)) = tm.net_driver(n).and_then(|v| tm.vertex_cell_pin(v)) else {
+            let Some(driver) = tm.net_driver(n) else {
                 return Ok(None);
             };
-            let Some(thr) = regime.threshold_ff(cell) else {
-                return Ok(None);
-            };
+            let thr = tm
+                .vertex_cell_pin(driver)
+                .and_then(|(cell, _)| regime.threshold_ff(cell));
             let sinks = g.nets.sinks.row(n as usize);
             let worst = sinks
                 .iter()
                 .filter_map(|&v| late.get(v as usize).copied())
                 .fold(f64::INFINITY, f64::min);
+            if let Some(rule) = gain {
+                // `opt.buffer.gain_trees`: every net that misses its required time in the step
+                // model whose driver cannot hold the target gain at any size, or with more
+                // sinks than the fanout bound. A net that meets its required time there, or
+                // has none, needs no tree for its timing. A driver with no tree regime (an
+                // input port of the top, a cell the model prices by a fixed delay) has no size
+                // to hold a gain with: the fanout bound alone takes its net, and its root has no
+                // load bound of the model.
+                let step = tm
+                    .design_nets(n)
+                    .iter()
+                    .filter_map(|d| rule.step.get(d.raw() as usize).copied())
+                    .fold(f64::INFINITY, f64::min);
+                if !(step < critical || rule.met) {
+                    return Ok(None);
+                }
+                let many = !rule.no_fanout && sinks.len() > rule.fanout;
+                let Some(thr) = thr else {
+                    return Ok(many.then_some((n, f64::INFINITY)));
+                };
+                let load = tm.sinks_load_ff(sc_timing::Scenario(0), sinks)?;
+                return Ok((load > thr || many).then_some((n, thr)));
+            }
+            let Some(thr) = thr else {
+                return Ok(None);
+            };
             if !takes_tree(misses, worst, critical) {
                 return Ok(None);
             }
@@ -1264,6 +1294,29 @@ fn crit_nets(
         },
     )?;
     Ok(hits.into_iter().flatten().collect())
+}
+
+/// The rule of `opt.buffer.gain_trees` (`crit_nets`): a net takes a tree when its pin load is
+/// above the load at which the tree regime of the step model starts on its driver (the target
+/// gain times the gain unit of the largest cell of the sizing family of the driver, so no size
+/// of the driver holds the gain \[@sutherland99\]) or when it has more than `fanout` sinks
+/// (`opt.buffer.gain_fanout`), and the slack of its driver pin in the step model is below
+/// `opt.critical_slack`: it misses its required time there. A driver with no
+/// tree regime (an input port of the top) is taken by the count of its sinks alone. The rule
+/// of the buffering of every net before placement of the open flows (the command `buffer` of
+/// \[@abc-repo\], with its target gain and its fanout bound).
+#[derive(Clone, Copy)]
+struct GainRule<'a> {
+    /// The most sinks of a net with no tree.
+    fanout: usize,
+    /// The slack in ps of the driver pin of each design net in the step model, by net ID
+    /// (`step_model`).
+    step: &'a [f64],
+    /// The fault `trees.gain_no_fanout`: the count of sinks selects no net.
+    no_fanout: bool,
+    /// The fault `trees.gain_met_taken`: a net that meets its required time in the step model,
+    /// or has none, is taken too.
+    met: bool,
 }
 
 /// Whether a net whose worst sink has the trial slack `worst` takes a tree for its timing:
@@ -1276,18 +1329,31 @@ fn takes_tree(misses: bool, worst: f64, critical: f64) -> bool {
 
 /// Whether the step model of the remap (gain mode, the timer knobs of the step) misses the
 /// setup target of the design: its worst slack is below zero, the rule the remap starts on
-/// (`OPT0081`). No worst slack, no timed endpoint, is no miss.
-fn step_model_misses(
+/// (`OPT0081`). No worst slack, no timed endpoint, is no miss. With `nets` (the count of the
+/// design nets, for `opt.buffer.gain_trees`) and a miss, also the slack in ps of the driver pin
+/// of every design net in that model, by net ID (`GainView::net_slack`: unbounded for a net with
+/// no driver, NaN for one the timer does not know); else an empty list. The read is parallel
+/// over the nets; the list is 8 bytes for each design net.
+fn step_model(
     ctx: &mut Cx<'_>,
     unit: Option<(bool, sc_timing::Seeding)>,
-) -> Result<bool, Diagnostic> {
+    nets: Option<u32>,
+) -> Result<(bool, Vec<f64>), Diagnostic> {
     use sc_kernel::Analysis as _;
     // A top with cut blocks reads the model with the times of the blocks at their pins.
     let mut key = TimingKey::of(ctx.env)?;
     key.unit = unit;
     let mut model = Timing::build(ctx.db, ctx.env, &(), &key)?;
-    let figures = model.gain(ctx.db, ctx.env)?.figures()?;
-    Ok(figures.wns_fixed.is_some_and(|w| w < 0))
+    let view = model.gain(ctx.db, ctx.env)?;
+    let misses = view.figures()?.wns_fixed.is_some_and(|w| w < 0);
+    let slacks = match nets {
+        Some(n) if misses => {
+            let ids: Vec<sc_core::id::NetId> = (0..n).map(sc_core::id::NetId::new).collect();
+            view.net_slack(&ids, &ctx.env.job)?
+        }
+        _ => Vec::new(),
+    };
+    Ok((misses, slacks))
 }
 
 /// Whether a net of `sinks` load terminals is at `timing.hfn.threshold`: the rule of
@@ -1425,7 +1491,19 @@ fn trees(
     // The trees are for a target that the step model misses. A target that it meets needs no
     // tree for its timing: the slacks of the trial placement, read before the design-rule
     // repair, are negative on the unbuffered nets whatever the target, so they cannot say it.
-    let crit_sel = crit_on && step_model_misses(ctx, t.unit.clone())?;
+    // `opt.buffer.gain_trees`: the nets that miss their required time in the step model and are
+    // above the target gain or the fanout bound get such a tree. Its selection takes the place
+    // of the one of `opt.buffer.timing_trees`, so one selection runs. A design whose target the
+    // step model meets has no such net, and its net slacks are not read.
+    let gain_on =
+        by_slack && t.bk.gain_trees && t.bk.mode != "full" && !armed(TreesFault::GainNotSelected);
+    let (misses, step_slacks) = if crit_on || gain_on {
+        step_model(ctx, t.unit.clone(), gain_on.then(|| design.nets.len()))?
+    } else {
+        (false, Vec::new())
+    };
+    let gain_sel = gain_on && misses;
+    let crit_sel = (crit_on && misses) || gain_sel;
     let (late, early) = if any_net || crit_sel {
         (
             tm.pin_slack_all(sc_timing::Scenario::WORST, sc_timing::El::Late)?,
@@ -1436,7 +1514,7 @@ fn trees(
     };
     // The delay of the worst path, which the band of the critical sinks is a share of: one
     // walk of one path.
-    let crit_path = if crit_sel && !armed(TreesFault::CritBandOfSlack) {
+    let crit_path = if crit_sel && !gain_sel && !armed(TreesFault::CritBandOfSlack) {
         tm.worst_path_delay(sc_timing::Scenario::WORST, sc_timing::El::Late)?
     } else {
         None
@@ -1473,6 +1551,12 @@ fn trees(
     // The nets of the tree regime of the step model, with the load at which the regime starts
     // on their driver, in net order. One unit per net with two load terminals or more, costed by
     // its terminals; the result is the same at any thread count.
+    let gain_rule = gain_sel.then(|| GainRule {
+        fanout: usize::try_from(t.bk.gain_fanout).unwrap_or(usize::MAX),
+        step: &step_slacks,
+        no_fanout: armed(TreesFault::GainNoFanout),
+        met: armed(TreesFault::GainMetTaken),
+    });
     let crit_nets: Vec<(u32, f64)> = if crit_sel {
         let regime = tm.timer().tree_regime(libs, t.tk.gain_target)?;
         crit_nets(
@@ -1486,6 +1570,7 @@ fn trees(
                 of_slack: band_of_slack,
             },
             crit_sel,
+            gain_rule,
         )?
     } else {
         Vec::new()
@@ -1493,6 +1578,18 @@ fn trees(
     let crit_faults = (
         armed(TreesFault::CritRootFree),
         armed(TreesFault::CritNoHoldOut),
+    );
+    // What a tree of the gain rule adds to a tree for the required times: the fanout bound of
+    // each stage, and the levels that fill their input side with the most critical terminals.
+    let gain_tree = (
+        if gain_sel && !armed(TreesFault::GainNoFanout) {
+            #[allow(clippy::cast_precision_loss, reason = "a limit")]
+            let v = t.bk.gain_fanout as f64;
+            v
+        } else {
+            f64::INFINITY
+        },
+        gain_sel && !armed(TreesFault::GainNoFill),
     );
     let source = Source {
         timer: tm,
@@ -1563,6 +1660,8 @@ fn trees(
                             crit_nets[k].1
                         },
                         hold_out: !no_hold,
+                        max_fanout: gain_tree.0,
+                        fill: gain_tree.1,
                     });
                     timing_trees += 1;
                 }
@@ -1590,7 +1689,27 @@ fn trees(
         }
     }
     drop(ix);
-    if crit_on {
+    if gain_on {
+        ctx.env.emit(Diagnostic::new(
+            crate::codes::GAIN_TREES,
+            if gain_sel {
+                format!(
+                    "{} nets that miss their required time in the step model are above the \
+                     target gain {} of their driver at its largest size or have more than {} \
+                     sinks, {} of them take a tree with their critical sinks near the root; the \
+                     others cannot take a tree",
+                    crit_nets.len(),
+                    t.tk.gain_target,
+                    t.bk.gain_fanout,
+                    timing_trees
+                )
+            } else {
+                "the step model meets the setup target, so no net takes a tree for the target \
+                 gain or the fanout bound"
+                    .to_owned()
+            },
+        ));
+    } else if crit_on {
         ctx.env.emit(Diagnostic::new(
             crate::codes::TIMING_TREES,
             format!(

@@ -585,6 +585,109 @@ impl Builder<'_> {
         Ok(Some(out))
     }
 
+    /// The level of a net of `opt.buffer.gain_trees` that fills its input side
+    /// (`CritNet::fill`): the terminals in the order of their required times, the most critical
+    /// first, stay on the input net, as many as leave it within its limits together with the
+    /// buffer inputs of the clusters of the others. The published rule of the fanout problem:
+    /// the sinks sorted by required time, the critical ones on the driver and the others
+    /// behind buffers (\[@singh90\]; the command `buffer` of \[@abc-repo\] groups the least
+    /// critical fanouts of a node behind a buffer until the node meets its gain and fanout
+    /// bounds). `None` when no count of held terminals fits, which is the case
+    /// of a net of more terminals than one level of buffers under the fanout bound can serve:
+    /// the level of the band of the critical sinks (`level`) takes it then.
+    ///
+    /// Work: at most one cut and one stage estimate of the input side for each count of held
+    /// terminals, which the fanout bound of the stage limits.
+    fn fill_level(
+        &mut self,
+        module: ModuleId,
+        entry: Point,
+        terms: &[Term],
+        fixed: &[Fixed],
+        top: Top,
+    ) -> Result<Option<Vec<Term>>, Diagnostic> {
+        if self.input.knobs.full || !self.crit.is_some_and(|(c, _)| c.fill) {
+            return Ok(None);
+        }
+        let n = terms.len();
+        let fo = self.cx.fanout_limit();
+        if n < 3 || !fo.is_finite() {
+            return Ok(None);
+        }
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a small positive bound"
+        )]
+        let fo = fo.max(0.0).floor() as usize;
+        // The most critical first; a terminal with no required time last, ties by index.
+        let q_of = |t: &Term| if t.timed { t.q_ps } else { f64::INFINITY };
+        let mut by_q: Vec<usize> = (0..n).collect();
+        by_q.sort_by(|&a, &b| q_of(&terms[a]).total_cmp(&q_of(&terms[b])).then(a.cmp(&b)));
+        for k in (1..=fo.saturating_sub(1).min(n - 2)).rev() {
+            // The others need at least `(n - k) / fo` buffers, each a terminal of the input net.
+            // The room of the input net is read as that of a buffer stage here: a driver with a
+            // larger limit of its own has some counts left out, never a wrong one tried.
+            if (n - k).div_ceil(fo.max(1)) > fo - k {
+                continue;
+            }
+            let mut held = vec![false; n];
+            for &i in &by_q[..k] {
+                held[i] = true;
+            }
+            let rest: Vec<Term> = (0..n)
+                .filter(|&i| !held[i])
+                .map(|i| terms[i].clone())
+                .collect();
+            let order = self.cx.order(entry, &rest);
+            let clusters = self.cx.cut(&rest, &order)?;
+            if clusters.iter().all(|c| c.len() == 1) {
+                continue;
+            }
+            // The input side as it would be: the held terminals and one buffer input for each
+            // cluster, the buffer that `buffer_for` picks.
+            let mut probe: Vec<Term> = (0..n)
+                .filter(|&i| held[i])
+                .map(|i| terms[i].clone())
+                .collect();
+            for c in &clusters {
+                if let [one] = c.as_slice() {
+                    probe.push(rest[*one].clone());
+                    continue;
+                }
+                let members: Vec<&Term> = c.iter().map(|&i| &rest[i]).collect();
+                let at = centroid(members.iter().map(|t| t.at));
+                let sinks = stage_sinks(members.iter().copied(), &[]);
+                let st = Stage {
+                    at,
+                    sinks: &sinks,
+                    fanout: members.iter().map(|t| t.fanout).sum(),
+                    min_trans: min_trans(members.iter().map(|t| &t.max_trans)),
+                };
+                let bi = pick(&self.cx, &self.input.buffers, &self.order, self.big, &st)?;
+                probe.push(Term {
+                    timed: members.iter().any(|t| t.timed),
+                    ..self.input.buffers[bi].input_term(Src::Buf(u32::MAX), at, Q_FREE)
+                });
+            }
+            if !self.fits(&probe, fixed, top, entry)? {
+                continue;
+            }
+            let mut out = Vec::with_capacity(clusters.len() + k);
+            for c in clusters {
+                if let [one] = c.as_slice() {
+                    out.push(rest[*one].clone());
+                    continue;
+                }
+                let members: Vec<&Term> = c.iter().map(|&i| &rest[i]).collect();
+                out.push(self.buffer_for(module, &members, None)?);
+            }
+            out.extend((0..n).filter(|&i| held[i]).map(|i| terms[i].clone()));
+            return Ok(Some(out));
+        }
+        Ok(None)
+    }
+
     /// A buffer for `members`: a new net for them, the buffer driving it. Returns the terminal
     /// of the buffer input. `forced` is the buffer of a sink that is too large.
     fn buffer_for(
@@ -1846,7 +1949,12 @@ impl Builder<'_> {
                         }
                     }
                 }
-                if let Some(next) = self.level(seg.module, entry_at, &terms)? {
+                if let Some(next) =
+                    match self.fill_level(seg.module, entry_at, &terms, &fixed, top)? {
+                        Some(next) => Some(next),
+                        None => self.level(seg.module, entry_at, &terms)?,
+                    }
+                {
                     terms = next;
                     depth += 1;
                 } else if self.crit.is_some()

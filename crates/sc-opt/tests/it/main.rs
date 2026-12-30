@@ -21,6 +21,7 @@ mod datapath_host_codes;
 mod datapath_units;
 mod edit;
 mod expose;
+mod gain_trees_threads;
 mod hier_patch;
 mod joint_family;
 #[path = "../support/late_cofactor_host.rs"]

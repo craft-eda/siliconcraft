@@ -530,6 +530,14 @@ impl Source<'_> {
             _ => None,
         };
         let buffers = self.buffer_cells(&job.limits.generic, bufs, knobs.logical);
+        // A net of `opt.buffer.gain_trees` has its own fanout bound, for the driver and for
+        // every buffer of its tree.
+        let knobs = BuildKnobs {
+            max_fanout: job
+                .crit
+                .map_or(knobs.max_fanout, |c| knobs.max_fanout.min(c.max_fanout)),
+            ..knobs
+        };
         Ok(NetInput {
             net_name: t.net_name(job.flat),
             segs: &job.segs,

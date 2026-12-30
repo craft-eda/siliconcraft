@@ -61,6 +61,24 @@ sc_api::knobs! {
         /// the gain unit of the family of the driver) and builds their trees for the required
         /// times of their sinks (`OPT0150`).
         timing_trees: bool = true, any, proposed, experimental, semantic;
+        /// Under `select = threshold` the tree step takes every net that misses its required
+        /// time in the step model of the remap (the slack of its driver pin there is below
+        /// `opt.critical_slack`) and whose pin load is above `timing.gain_target` times the
+        /// gain unit of the largest cell of the sizing family of its driver, or that has more
+        /// than `gain_fanout` sinks (`OPT0297`). The tree holds the driver and every buffer
+        /// to `gain_fanout`, and each level keeps the most critical sinks on its input net,
+        /// as many as fit with the buffer inputs of the others; a buffer is the smallest
+        /// within the limits. This selection takes the place of the one of `timing_trees`.
+        /// Off by default: in the flow from RTL the achieved period after the placed
+        /// optimisation is within the spread of the runs with it (design page "Sizing and
+        /// buffering").
+        gain_trees: bool = false, any, proposed, experimental, semantic;
+        /// The most sinks of a net that `gain_trees` leaves without a tree, and the fanout
+        /// limit of the driver and of each buffer of such a tree (under `limit_share`, like
+        /// every limit). The default is that of the fanout bound of the published command.
+        /// A level tries one cut of its terminals for each count below the bound, so the
+        /// range is small.
+        gain_fanout: i64 = 10, range(2, 64), literature("abc-repo (the command buffer: at most 10 fanouts by default)"), experimental, semantic;
         /// Whether the stage ends with the setup repair on its trial placement: the moves of the
         /// phase `setup` of `optimize`, timed with the Steiner wires of the trial, so the netlist
         /// leaves synthesis sized for the wires of the trial placement.
@@ -425,6 +443,6 @@ mod tests {
         let defs = OptBufferKnobs::defs();
         assert_eq!(defs[0].name, "opt.buffer.mode");
         assert_eq!(defs[0].default, KnobValue::Str("threshold".into()));
-        assert_eq!(defs.len(), 13);
+        assert_eq!(defs.len(), 15);
     }
 }

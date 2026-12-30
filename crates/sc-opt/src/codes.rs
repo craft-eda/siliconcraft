@@ -396,6 +396,8 @@ pub const DRV_FALLBACK_FANOUT: Code = Code::note("OPT0139");
 pub const UNTIMED_SINKS: Code = Code::note("OPT0141");
 /// The nets of the tree regime of the step model and the trees built for their required times.
 pub const TIMING_TREES: Code = Code::note("OPT0150");
+/// The nets above the target gain or the fanout bound and the trees built for them.
+pub const GAIN_TREES: Code = Code::note("OPT0297");
 
 /// `rebuffer` gave drivers another cell with their tree.
 pub const REBUFFER_RESIZED: Code = Code::note("OPT0140");
@@ -1164,6 +1166,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "With `opt.buffer.timing_trees` the tree step also takes every net whose pin load is above the load at which the step model of the remap (gain mode, `timing.gain_target`) prices it as an ideal buffer tree, when the late slack of one of its sinks is below `opt.critical_slack` and the step model misses the setup target (its worst slack is below zero, the start rule of the remap); a design whose target the step model meets takes none, and the count is 0. Such a net gets a tree for the required times of its sinks: when its worst sink is near the worst slack of the design (`map.critical_range`) its driver keeps no more pin load than the model priced, the sinks within one buffer delay of the most critical one stay near the root, and the other clusters take the buffer of least area within the limits, as every cluster does. The message gives the count of such nets, the target gain, and how many of them took a tree; the others are left out for the reasons the tree step counts (clock, constant, fixed and other nets). Severity: note.",
     },
     CodeInfo {
+        code: GAIN_TREES,
+        summary: "nets above the target gain or the fanout bound",
+        explanation: "With `opt.buffer.gain_trees` the tree step takes every net whose driver pin has a slack below `opt.critical_slack` in the step model of the remap (it misses its required time there) and whose pin load is above `timing.gain_target` times the gain unit of the largest cell of the sizing family of its driver, so that no size of the driver holds the target gain, or that has more than `opt.buffer.gain_fanout` sinks, when the step model of the remap misses the setup target (its worst slack is below zero); a design whose target the step model meets takes none, and the message says so. Such a net gets a tree for the required times of its sinks: its driver keeps no more pin load than that load and, like every buffer of the tree, no more fanout than `opt.buffer.gain_fanout`; each level keeps the most critical sinks on its input net, as many as fit there with the buffer inputs of the others, and each cluster of the others takes the buffer of least area within the limits. A net whose driver has no size to hold a gain with (an input port of the top) is taken by the count of its sinks alone. The message gives the count of such nets, the target gain, the fanout bound and how many of them took a tree; the others are left out for the reasons the tree step counts (clock, constant, fixed and other nets). Severity: note.",
+    },
+    CodeInfo {
         code: DRV_FALLBACK_FANOUT,
         summary: "drivers got the fallback fanout limit",
         explanation: "The design-rule repair gives a driver that has no fanout limit from the constraints (`set_max_fanout`) or the library (`max_fanout`, `default_max_fanout`) a fallback limit: `opt.max_fanout` when it is above 0. The message gives the count of such drivers at the start of the run and the value. With `opt.max_fanout` at 0 there is no fallback limit and no such note: the fanout of such a driver is not checked, and the summary `OPT0130` says so. Set `set_max_fanout` or `opt.max_fanout` to choose the limit. Severity: note.",
@@ -1375,6 +1382,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 180);
+        assert_eq!(CODES.len(), 181);
     }
 }

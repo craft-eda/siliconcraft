@@ -106,6 +106,10 @@ fn trees_fault_of(name: &str) -> Option<TreesFault> {
         "trees.crit_root_free" => TreesFault::CritRootFree,
         "trees.crit_band_of_slack" => TreesFault::CritBandOfSlack,
         "trees.crit_no_hold_out" => TreesFault::CritNoHoldOut,
+        "trees.gain_not_selected" => TreesFault::GainNotSelected,
+        "trees.gain_no_fanout" => TreesFault::GainNoFanout,
+        "trees.gain_met_taken" => TreesFault::GainMetTaken,
+        "trees.gain_no_fill" => TreesFault::GainNoFill,
         _ => return None,
     })
 }

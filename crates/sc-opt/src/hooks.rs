@@ -223,6 +223,17 @@ pub enum TreesFault {
     /// The band of the sinks whose net has its root held is a share of the worst slack, not of
     /// the delay of the worst path (`trees.crit_band_of_slack`).
     CritBandOfSlack,
+    /// `opt.buffer.gain_trees` selects no net (`trees.gain_not_selected`).
+    GainNotSelected,
+    /// The count of sinks selects no net and bounds no stage of a tree
+    /// (`trees.gain_no_fanout`).
+    GainNoFanout,
+    /// A net that meets its required time in the step model, or has none, is selected too
+    /// (`trees.gain_met_taken`).
+    GainMetTaken,
+    /// A level of such a tree keeps only the sinks within the band of the most critical one on
+    /// its input net, not as many of the most critical as fit (`trees.gain_no_fill`).
+    GainNoFill,
 }
 
 /// A fault of the removal of buffers (pass `remove_buffers`).
@@ -1326,6 +1337,10 @@ pub const MUTATION_NAMES: &[&str] = &[
     "trees.crit_root_free",
     "trees.crit_band_of_slack",
     "trees.crit_no_hold_out",
+    "trees.gain_not_selected",
+    "trees.gain_no_fanout",
+    "trees.gain_met_taken",
+    "trees.gain_no_fill",
     "remove.clock_goes",
     "remove.loop_is_root",
     "remove.not_plain_goes",
@@ -1449,7 +1464,7 @@ mod bit_tests {
             ),
             (
                 Fault::Trees(TreesFault::ThresholdExclusive),
-                Fault::Trees(TreesFault::CritBandOfSlack),
+                Fault::Trees(TreesFault::GainNoFill),
             ),
             (
                 Fault::Remove(RemoveFault::FixedGoes),
@@ -1570,9 +1585,9 @@ impl DrvFault {
 
 #[cfg(feature = "testing")]
 impl TreesFault {
-    /// The number of variants: the last one plus one. A variant added after `CritBandOfSlack`
+    /// The number of variants: the last one plus one. A variant added after `GainNoFill`
     /// changes this line.
-    const COUNT: u8 = TreesFault::CritBandOfSlack as u8 + 1;
+    const COUNT: u8 = TreesFault::GainNoFill as u8 + 1;
 }
 
 #[cfg(feature = "testing")]
