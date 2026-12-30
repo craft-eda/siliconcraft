@@ -147,29 +147,50 @@ pub const CHANGE_LOG_LEN: usize = 512;
 /// collide; no output depends on it. A large design interns many million names.
 type NameHasher = hashbrown::DefaultHashBuilder;
 
-/// The IDs of the name store, hashed by their text, which the table reads from the name
-/// column: one `u32` per name and no second copy of the text.
+/// The IDs of the name store, hashed by their text: one ID and the high half of the hash of
+/// its text per name, and no second copy of the text. The table grows and looks a name up by
+/// that half alone, so it reads the text of a name from the column only to confirm a match:
+/// the names of a large design may be on disk ([`crate::Txn::spill`]).
 #[derive(Debug, Default, Clone)]
 struct NameIndex {
-    table: hashbrown::HashTable<NameId>,
+    table: hashbrown::HashTable<Tagged>,
     hasher: NameHasher,
 }
 
+/// A name ID with the high half of the hash of its text.
+#[derive(Debug, Clone, Copy)]
+struct Tagged {
+    id: NameId,
+    tag: u32,
+}
+
+/// The hash the table files a name of tag `tag` under: the tag spread over all 64 bits, so
+/// that both the bucket (the low bits) and the control byte (the high bits) vary with it.
+fn spread(tag: u32) -> u64 {
+    u64::from(tag).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+}
+
 impl NameIndex {
+    /// The high half of the hash of `s`.
+    fn tag(&self, s: &str) -> u32 {
+        u32::try_from(self.hasher.hash_one(s) >> 32).unwrap_or_default()
+    }
+
     /// The ID of `s` in `names`, if it is there.
     fn find(&self, names: &Column<Arc<str>>, s: &str) -> Option<NameId> {
-        let h = self.hasher.hash_one(s);
+        let tag = self.tag(s);
         self.table
-            .find(h, |id| name_at(names, id.raw()) == s)
-            .copied()
+            .find(spread(tag), |e| {
+                e.tag == tag && name_at(names, e.id.raw()) == s
+            })
+            .map(|e| e.id)
     }
 
     /// Adds `id`, which `names` holds and the table does not.
     fn insert(&mut self, names: &Column<Arc<str>>, id: NameId) {
-        let hasher = &self.hasher;
-        let h = hasher.hash_one(name_at(names, id.raw()));
+        let tag = self.tag(name_at(names, id.raw()));
         self.table
-            .insert_unique(h, id, |x| hasher.hash_one(name_at(names, x.raw())));
+            .insert_unique(spread(tag), Tagged { id, tag }, |e| spread(e.tag));
     }
 
     /// Adds every name of `names` to an empty index; `Err` with the row of the first name
@@ -179,25 +200,31 @@ impl NameIndex {
         /// Names hashed at once: the hashes of a batch are in memory together.
         const BATCH: u32 = 1 << 20;
         let (table, hasher) = (&mut self.table, &self.hasher);
-        let rehash = |x: &NameId| hasher.hash_one(name_at(names, x.raw()));
+        let rehash = |e: &Tagged| spread(e.tag);
         table.reserve(names.len() as usize, rehash);
         let mut start = 0;
         while start < names.len() {
             let end = start.saturating_add(BATCH).min(names.len());
-            let hash = |k: u32| hasher.hash_one(name_at(names, k));
+            let hash = |k: u32| {
+                u32::try_from(hasher.hash_one(name_at(names, k)) >> 32).unwrap_or_default()
+            };
             // Few names are hashed here: a parallel pass would start the thread pool for nothing.
-            let digests: Vec<u64> = if end - start < 1 << 16 {
+            let digests: Vec<u32> = if end - start < 1 << 16 {
                 (start..end).map(hash).collect()
             } else {
                 (start..end).into_par_iter().map(hash).collect()
             };
-            for (row, h) in (start..end).zip(digests) {
+            for (row, tag) in (start..end).zip(digests) {
                 // The name is read only when another one has a hash that looks the same.
-                let same = |id: &NameId| name_at(names, id.raw()) == name_at(names, row);
-                match table.entry(h, same, rehash) {
+                let same =
+                    |e: &Tagged| e.tag == tag && name_at(names, e.id.raw()) == name_at(names, row);
+                match table.entry(spread(tag), same, rehash) {
                     hashbrown::hash_table::Entry::Occupied(_) => return Err(row),
                     hashbrown::hash_table::Entry::Vacant(v) => {
-                        v.insert(NameId::new(row));
+                        v.insert(Tagged {
+                            id: NameId::new(row),
+                            tag,
+                        });
                     }
                 }
             }
@@ -532,6 +559,11 @@ impl Db {
     /// The name store, indexed by [`NameId`]. It includes names added by dropped transactions.
     pub(crate) fn names_column(&self) -> &Column<Arc<str>> {
         &self.names
+    }
+
+    /// The name store, for [`Txn::spill`] to move to disk; the IDs stay as they are.
+    pub(crate) fn names_column_mut(&mut self) -> &mut Column<Arc<str>> {
+        &mut self.names
     }
 
     /// A new database that holds the latest snapshot of this one, with the same name store and

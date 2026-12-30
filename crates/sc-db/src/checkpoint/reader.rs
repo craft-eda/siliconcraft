@@ -371,6 +371,34 @@ impl Reader {
             .ok_or_else(|| malformed(format!("section {section} is outside the file")))
     }
 
+    /// Where section `section` is in the file ([`Reader::file`]), with all its chunks
+    /// verified: a reader that looks at it many times need not find it each time.
+    pub(super) fn verified_range(
+        &self,
+        section: &str,
+    ) -> Result<std::ops::Range<usize>, CheckpointError> {
+        self.verify(section)?;
+        let (_, s) = self.find(section)?;
+        let len = s
+            .rows
+            .checked_mul(s.kind.size() as u64)
+            .ok_or_else(|| malformed("section is too large"))?;
+        let end = s
+            .offset
+            .checked_add(len)
+            .ok_or_else(|| malformed("offset overflows"))?;
+        let range = index(s.offset)?..index(end)?;
+        if range.end > self.map.bytes().len() {
+            return Err(malformed(format!("section {section} is outside the file")));
+        }
+        Ok(range)
+    }
+
+    /// The whole mapped file.
+    pub(super) fn file(&self) -> &[u8] {
+        self.map.bytes()
+    }
+
     /// The number of chunks in a section.
     pub(super) fn chunk_count(&self, section: &str) -> Result<usize, CheckpointError> {
         Ok(self.find(section)?.1.chunks.len())
@@ -422,6 +450,21 @@ impl Reader {
             }
         }
         Ok(bytes)
+    }
+
+    /// Lets the pages of the bytes `start..end` of section `section` go, as
+    /// [`Reader::release`] does for a whole section.
+    pub(crate) fn release_bytes(&self, section: &str, start: u64, end: u64) {
+        let Ok((_, s)) = self.find(section) else {
+            return;
+        };
+        let (Some(a), Some(b)) = (s.offset.checked_add(start), s.offset.checked_add(end)) else {
+            return;
+        };
+        if let (Ok(a), Ok(b)) = (index(a), index(b)) {
+            // The pages only stay resident when the kernel refuses: nothing else changes.
+            let _ = self.map.release(a..b);
+        }
     }
 
     /// Lets the resident pages of `section` go, once its values are copied out. Reading it
@@ -720,6 +763,13 @@ mod tests {
         let d = spilled.snapshot().design;
         assert!(d.insts.x.chunks_in_memory() < d.insts.x.chunk_count());
         assert!(d.pins.net.chunks_in_memory() < d.pins.net.chunk_count());
+        // The names are on disk too, and the index finds them without reading them back.
+        let names = spilled.names_column();
+        assert_eq!(names.chunks_in_memory(), 0);
+        assert!(names.chunk_count() > 4);
+        assert_eq!(spilled.find_name("u139999"), Some(NameId::new(280_000)));
+        assert_eq!(spilled.find_name("u140000"), None);
+        assert_eq!(names.chunks_in_memory(), 0);
         write(&spilled, hash(), "t", FactSet::new(), &b).unwrap();
         assert_eq!(bytes(&a), bytes(&b));
         let spills = std::fs::read_dir(tmp.path()).unwrap().count();

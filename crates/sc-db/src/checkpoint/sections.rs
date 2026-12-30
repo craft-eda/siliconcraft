@@ -1434,10 +1434,20 @@ pub(crate) fn all_sections<'a>(
 /// The sections of a design, in [`SECTIONS`] order.
 ///
 /// `names` is the full name store, which can hold more names than `d.names`.
-#[allow(clippy::too_many_lines, reason = "one line per section")]
 pub(crate) fn design_sections<'a>(
     d: &'a Design,
     names: &'a Column<Arc<str>>,
+) -> Result<Vec<RawSection<'a>>, CheckpointError> {
+    design_sections_with(d, names, name_sections(names)?)
+}
+
+/// [`design_sections`] with the sections `names.offsets` and `names.bytes` given: a spill
+/// writes only the names that are not on disk yet, and need not look at the others.
+#[allow(clippy::too_many_lines, reason = "one line per section")]
+fn design_sections_with<'a>(
+    d: &'a Design,
+    names: &'a Column<Arc<str>>,
+    (offsets, bytes): (RawSection<'a>, RawSection<'a>),
 ) -> Result<Vec<RawSection<'a>>, CheckpointError> {
     use ElemKind::{I32, I32x2, U8, U32, U32x2, U64};
     let id = |c: &[NameId]| mapped(c, |n| n.raw());
@@ -1476,7 +1486,6 @@ pub(crate) fn design_sections<'a>(
             })?,
     );
     let pt = |c: &[Point]| mapped(c, |q| [q.x, q.y]);
-    let (offsets, bytes) = name_sections(names)?;
     let [lib_corner, lib_digest, lib_path] = libset_sections(d, names)?;
     let mut out = vec![
         col("blockages.alive", U8, &blockages.alive, alive),
@@ -1932,6 +1941,9 @@ fn string_sections<'a>(
                 byte_starts.push((k, usize::try_from(at).map_err(|_| too_big())?));
             }
             total = end;
+            if (k as usize + 1).is_multiple_of(CHUNK) || k + 1 == len {
+                names.let_go(k as usize / CHUNK);
+            }
         }
     }
     let offsets = RawSection {
@@ -1955,6 +1967,7 @@ fn string_sections<'a>(
                     run += text(names, k).len() as u64;
                 }
             }
+            names.let_go(i);
             out
         }),
     };
@@ -1968,12 +1981,23 @@ fn string_sections<'a>(
                 return Vec::new();
             };
             let mut out = Vec::with_capacity(CHUNK);
+            let from = k as usize / CHUNK;
             while out.len() < CHUNK && k < len {
                 let rest = &text(names, k)[skip..];
                 let take = rest.len().min(CHUNK - out.len());
                 out.extend_from_slice(&rest[..take]);
                 k += 1;
                 skip = 0;
+            }
+            // The chunks of names before the last one read are done with: the chunks of bytes
+            // are asked for in order.
+            let to = if k == len {
+                (len as usize).div_ceil(CHUNK)
+            } else {
+                k.saturating_sub(1) as usize / CHUNK
+            };
+            for c in from..to {
+                names.let_go(c);
             }
             out
         }),
@@ -2210,7 +2234,7 @@ fn splice_tails(design: &mut Design, ks: [usize; 5], (insts, nets, pins, segs, v
 /// the design is as it was.
 pub(crate) fn spill(
     design: &mut Design,
-    names: &Column<Arc<str>>,
+    names: &mut Column<Arc<str>>,
     hwm: crate::HighWater,
     scratch: &std::path::Path,
 ) -> Result<(), CheckpointError> {
@@ -2219,16 +2243,22 @@ pub(crate) fn spill(
     let path = scratch.join(format!("spill-{}-{n}.sckpt", std::process::id()));
     let d = &*design;
     let lead = spilled_leads(d);
+    // The names after those an earlier spill put on disk, as a pool of their own.
+    let kn = names.lazy_lead().min((names.len() / CHUNK_ROWS) as usize);
+    let new_names = names.from_chunk(kn);
     let skip = |name: &str| {
         lead.iter()
             .find(|(p, _)| name.starts_with(p))
             .map(|&(_, k)| k)
     };
     let written = {
-        let secs = design_sections(d, names)?;
+        let secs = design_sections_with(d, names, name_sections(&new_names)?)?;
         let tails: Vec<RawSection<'_>> = secs
             .into_iter()
             .filter_map(|s| {
+                if s.name.starts_with("names.") {
+                    return Some(s);
+                }
                 let k = skip(s.name)?;
                 let first = k as u64 * u64::from(CHUNK_ROWS);
                 let chunk = s.chunk;
@@ -2269,6 +2299,13 @@ pub(crate) fn spill(
     let k = |p: &str| skip(p).unwrap_or(0);
     let ks = [k("insts."), k("nets."), k("pins."), k("segs."), k("vias.")];
     splice_tails(design, ks, (insts, nets, pins, segs, vias));
+    let spilled = load_names(&r)?;
+    *names = names.spliced(kn, &spilled);
+    // The names on disk are read where they are when a lookup confirms one: let the pages
+    // those reads loaded go, so that they do not add up over a long read.
+    for c in 0..kn {
+        names.let_go(c);
+    }
     Ok(())
 }
 
@@ -2513,6 +2550,10 @@ pub(crate) struct Pool {
     offsets: String,
     bytes: String,
     len: u32,
+    /// Where the two sections are in the file, found once: a name of a large design is
+    /// looked at many million times.
+    offsets_at: std::ops::Range<usize>,
+    bytes_at: std::ops::Range<usize>,
 }
 
 impl Pool {
@@ -2564,6 +2605,8 @@ impl Pool {
             offsets: offsets_name.to_owned(),
             bytes: bytes_name.to_owned(),
             len: u32::try_from(rows).map_err(|_| bad(offsets_name, "is too long"))?,
+            offsets_at: r.verified_range(offsets_name)?,
+            bytes_at: r.verified_range(bytes_name)?,
         })
     }
 
@@ -2573,19 +2616,29 @@ impl Pool {
         reason = "the pool was checked when it was opened, and the mapped file cannot change"
     )]
     pub(crate) fn get(&self, k: u32) -> &str {
-        let at = |k: u32| {
-            let rows = CHUNK_ROWS;
-            let chunk = self
-                .r
-                .chunk_as::<u64>(&self.offsets, k / rows)
-                .expect("the offsets were checked when the pool was opened");
-            chunk[(k % rows) as usize]
-        };
+        let at = |o: u64| self.bytes_at.start + usize::try_from(o).unwrap_or(usize::MAX);
         let text = self
             .r
-            .span(&self.bytes, at(k), at(k + 1))
+            .file()
+            .get(at(self.offset(k))..at(self.offset(k + 1)))
             .expect("the bytes were checked when the pool was opened");
         std::str::from_utf8(text).expect("the strings were checked when the pool was opened")
+    }
+
+    /// Where string `k` starts in the bytes; string `len` is the end of the last.
+    #[allow(
+        clippy::expect_used,
+        reason = "the pool was checked when it was opened, and the mapped file cannot change"
+    )]
+    fn offset(&self, k: u32) -> u64 {
+        let at = self.offsets_at.start + k as usize * 8;
+        let raw = self
+            .r
+            .file()
+            .get(at..at + 8)
+            .and_then(|b| <[u8; 8]>::try_from(b).ok())
+            .expect("the offsets were checked when the pool was opened");
+        u64::from_le_bytes(raw)
     }
 }
 
@@ -2610,6 +2663,21 @@ impl ChunkSource<Arc<str>> for Pool {
     fn peek(&self, i: usize, row: usize) -> Option<&[u8]> {
         let k = u32::try_from(i * CHUNK + row).ok()?;
         (k < self.len).then(|| self.get(k).as_bytes())
+    }
+
+    fn let_go(&self, i: usize) {
+        let first = u32::try_from(i * CHUNK).unwrap_or(u32::MAX).min(self.len);
+        let last = first.saturating_add(CHUNK_ROWS).min(self.len);
+        if first < last {
+            self.r
+                .release_bytes(&self.bytes, self.offset(first), self.offset(last));
+            let size = std::mem::size_of::<u64>() as u64;
+            self.r.release_bytes(
+                &self.offsets,
+                u64::from(first) * size,
+                u64::from(last) * size,
+            );
+        }
     }
 }
 
