@@ -1586,6 +1586,8 @@ impl Session {
             // The design goes back to the input of the step: nothing derived from it stays.
             self.ctx.env.analyses = sc_kernel::Analyses::new();
         }
+        // What the step dropped goes back to the system, not only to the allocator.
+        sc_mmap::give_back_free_memory();
         CheckedExecution {
             diags,
             metrics,

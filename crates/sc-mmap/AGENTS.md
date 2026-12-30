@@ -2,9 +2,10 @@
 
 ## Purpose
 
-Layer 1, see `xtask/layers.toml`. Owns read-only memory-mapped file access. Its only `unsafe` block is the `Mmap::map` call in `src/lib.rs`; the crates that may hold `unsafe` are listed in `xtask/src/lints.rs`.
+Layer 1, see `xtask/layers.toml`. Owns read-only memory-mapped file access. Its `unsafe` blocks, all in `src/lib.rs`, are the `Mmap::map` call, the advice that drops the pages of a mapped range, and `mi_collect` with the `mimalloc` feature; the crates that may hold `unsafe` are listed in `xtask/src/lints.rs`.
 
-- Depends on `memmap2` and `tempfile` only. It uses no workspace crate.
+- Depends on `memmap2` and `tempfile`, and on `libmimalloc-sys` with the `mimalloc` feature. It uses no workspace crate.
+- `give_back_free_memory` returns the allocator's free pages to the system: `mi_collect(true)` with the `mimalloc` feature (without `force` it leaves most free pages held), which the binaries that use mimalloc turn on; nothing without it. The step runner in `sc-app` calls it at the end of each step.
 - `sc-db` uses it for checkpoint reads and writes.
 
 ## Invariants
@@ -17,4 +18,4 @@ Layer 1, see `xtask/layers.toml`. Owns read-only memory-mapped file access. Its 
 
 ## Recurring mistakes
 
-- Do not add a second `unsafe` block or a third constructor without updating the audit in the crate docs and the lint check.
+- Do not add an `unsafe` block or a constructor without updating the audit in the crate docs and the lint check.

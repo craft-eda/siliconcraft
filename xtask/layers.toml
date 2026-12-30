@@ -309,7 +309,7 @@ build-allow = []
 [isolated.equiv.shared-external]
 "sc-api" = ["clap", "schemars", "serde", "serde_json", "tracing", "tracing-subscriber"]
 "sc-core" = ["blake3", "nucleo-matcher", "schemars", "serde"]
-"sc-mmap" = ["memmap2", "tempfile"]
+"sc-mmap" = ["libmimalloc-sys", "memmap2", "tempfile"]
 "sc-db" = [
   "blake3",
   "bytemuck",

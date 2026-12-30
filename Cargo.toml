@@ -106,6 +106,7 @@ default-members = [
 # The allocator of the binaries (MIT): faster and smaller than the system allocator on large
 # designs. Its C sources are built by `cc`.
 mimalloc = "3.7.3"
+libmimalloc-sys = "3.7.3"
 # One feature set for every crate, so test and release builds hash the same bytes.
 serde_json = { version = "1.0.154", features = ["preserve_order", "float_roundtrip"] }
 # Pure-Rust ln and pow at an exact version, so fits give the same bits on every host.
