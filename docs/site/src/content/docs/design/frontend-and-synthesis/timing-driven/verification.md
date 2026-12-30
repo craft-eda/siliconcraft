@@ -16,7 +16,7 @@ Our own timing numbers are self-checks. The verdict comes from external tools, a
 | Slack before placement, worst and total negative slack, violators | OpenSTA on our Verilog with the same Liberty and SDC, no wires | The harness of [Timing correlation](/design/timing/timing-correlation/) |
 | Placed and routed timing, the verdict of every gate from S1 | OpenROAD placement, global and detailed routing and extraction on our netlist, ideal clocks; OpenSTA with the extracted parasitics | Wire-dominated nodes; the correlation gate of the wire model |
 | Design-rule violations | OpenSTA's slew, capacitance and fanout checks | Checks `timing.drc` and the buffering gate |
-| Reference row R1 | Yosys plus ABC with the delay target and its buffering and resizing script (see [Reference synthesis](/design/frontend-and-synthesis/reference-synthesis/)) | The synthesis reference |
+| Reference row R1 | Yosys plus ABC with the delay target and its buffering and resizing script (the script `bench/reference/synth.ys`) | The synthesis reference |
 | Reference row R2 | R1's netlist and ours, each followed by OpenROAD design repair and timing repair | What an open optimiser still finds on each netlist |
 | Function | The equivalence gate on every netlist a gate reads | A netlist that is not proved fails |
 

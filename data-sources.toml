@@ -410,17 +410,10 @@ source = "written here; ports and parameters follow prim_clock_gating of the low
 how = "hand-written behavioural latch"
 
 [[data]]
-path = "bench/reference/golden_map.v"
-origin = "written"
-licence = "Apache-2.0"
-source = "1:1 map of the generic gates of `abc -g` to sky130_fd_sc_hd cells (cell names only), for golden.ys"
-how = "hand-written techmap"
-
-[[data]]
 path = "bench/reference/smoke/mac4.sv"
 origin = "written"
 licence = "Apache-2.0"
-source = "smoke design of `cargo xtask bench ref-synth`"
+source = "smoke design of the reference script"
 how = "hand-written"
 
 [[data]]

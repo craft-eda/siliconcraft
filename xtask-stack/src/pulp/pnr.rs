@@ -67,7 +67,7 @@ pub(crate) mod orfs;
 mod rows;
 mod schedule;
 mod snapshot;
-pub(crate) use orfs::{rtl_files, synth_job, synth_netlist};
+pub(crate) use orfs::{synth_netlist, synth_run};
 
 use front_run::FrontCtx;
 
@@ -8735,7 +8735,6 @@ mod tests {
             crate::synth_area::LibCell {
                 area: 1.85e6,
                 kind: crate::synth_area::CellKind::Other,
-                class: "",
             },
         );
         let rec = MacroRecord {
@@ -8786,7 +8785,6 @@ mod tests {
             crate::synth_area::LibCell {
                 area: 1.85e6,
                 kind: crate::synth_area::CellKind::Other,
-                class: "",
             },
         );
         let rec = MacroRecord {

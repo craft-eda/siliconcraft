@@ -478,7 +478,7 @@ pub enum Action {
         period_ps: Option<u64>,
     },
     /// Checks with `OpenROAD` (`nix develop .#ref`) that the sign-off files of a variant
-    /// (`netlist.v` and `design.def` in `--dir`, as `bench synth-compare --buffering full` keeps
+    /// (`netlist.v` and `design.def` in `--dir`, as a corpus run with `signoff` keeps
     /// them) link: every instance of `link_design` is a component of the DEF, placed at its
     /// location and orientation after `read_def`, and no component is left over. sky130 only.
     /// Writes the script, the log and the instance dump to `--dir`.

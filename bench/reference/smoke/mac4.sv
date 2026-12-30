@@ -1,4 +1,4 @@
-// Smoke design of `cargo xtask bench ref-synth`: a 4 by 4 multiplier that accumulates into
+// Smoke design of the reference script (`bench/reference/synth.ys`): a 4 by 4 multiplier that accumulates into
 // a 12 bit register with an asynchronous reset. It has an arithmetic cone and flops, so
 // every pass of the reference script has work.
 module mac4 (

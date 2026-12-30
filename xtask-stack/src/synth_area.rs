@@ -151,9 +151,6 @@ pub(crate) enum CellKind {
 pub(crate) struct LibCell {
     pub(crate) area: f64,
     pub(crate) kind: CellKind,
-    /// The class of the cell by its Liberty function (`assign_classes`); empty when it was not
-    /// assigned or the cell is not in the library set.
-    pub(crate) class: &'static str,
 }
 
 /// The cells of the libraries by name.
@@ -184,7 +181,6 @@ pub(crate) fn liberty_cells(lib: &str, cells: &mut LibCells) {
                     LibCell {
                         area: 0.0,
                         kind: CellKind::Other,
-                        class: "",
                     },
                 );
             }
@@ -211,26 +207,6 @@ pub(crate) fn liberty_cells(lib: &str, cells: &mut LibCells) {
     }
 }
 
-/// Sets the class of each cell that `libs` knows, by its Liberty function and never by its
-/// name: `flop`, `latch` and `clock gate` from the groups of the cell, a combinational class of
-/// `cell_class` (`inverter`, `buffer`, `nand/nor`, ..., `fa/ha`, `other`), `sequential other`
-/// and `tie/tri`.
-pub(crate) fn assign_classes(cells: &mut LibCells, libs: &sc_db::LibSet) {
-    use crate::cell_class::{ClassMap, Kind, kind_of};
-    let map = ClassMap::standard();
-    for (name, c) in cells.iter_mut() {
-        let Some(id) = libs.cell(name) else { continue };
-        c.class = match (c.kind, kind_of(libs.master(id), map)) {
-            (CellKind::Flop, _) => "flop",
-            (CellKind::Latch, _) => "latch",
-            (CellKind::ClockGate, _) => "clock gate",
-            (CellKind::Other, Kind::Comb(k)) => k.name(),
-            (CellKind::Other, Kind::Seq) => "sequential other",
-            (CellKind::Other, Kind::Tri | Kind::Tie) => "tie/tri",
-        };
-    }
-}
-
 /// The cells of Liberty files.
 pub(crate) fn liberty_files_cells(files: &[PathBuf]) -> Result<LibCells> {
     let mut cells = LibCells::new();
@@ -253,11 +229,6 @@ fn netlist_cells(netlist: &str, cells: &LibCells) -> Totals {
         };
         t.cells += 1;
         t.area += c.area;
-        if !c.class.is_empty() {
-            let e = t.classes.entry(c.class).or_insert((0, 0.0));
-            e.0 += 1;
-            e.1 += c.area;
-        }
         match c.kind {
             CellKind::Flop => t.flops += 1,
             CellKind::Latch => t.latches += 1,
@@ -277,8 +248,6 @@ pub(crate) struct Totals {
     pub(crate) latches: u64,
     pub(crate) clock_gates: u64,
     pub(crate) area: f64,
-    /// Count and area per class of cell (`assign_classes`); empty without classes.
-    pub(crate) classes: BTreeMap<&'static str, (u64, f64)>,
 }
 
 impl Totals {
@@ -290,11 +259,6 @@ impl Totals {
         #[allow(clippy::cast_precision_loss, reason = "an instance count")]
         let n = times as f64;
         self.area += other.area * n;
-        for (k, (c, a)) in &other.classes {
-            let e = self.classes.entry(k).or_insert((0, 0.0));
-            e.0 += c * times;
-            e.1 += a * n;
-        }
     }
 }
 
@@ -790,40 +754,6 @@ pub fn run(root: &Path, names: &[String]) -> Result<()> {
     }
 }
 
-/// Cell counts of a netlist: all cells, flip-flops, latches and clock gates.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Cells {
-    pub total: u64,
-    pub flops: u64,
-    pub latches: u64,
-    pub clock_gates: u64,
-}
-
-/// The cells of a Yosys netlist: one instance per line that starts with a sky130 cell name.
-pub fn count_cells(netlist: &str) -> Cells {
-    let mut c = Cells {
-        total: 0,
-        flops: 0,
-        latches: 0,
-        clock_gates: 0,
-    };
-    for l in netlist.lines() {
-        let Some(kind) = l.trim_start().strip_prefix("sky130_fd_sc_hd__") else {
-            continue;
-        };
-        let kind = kind.split_whitespace().next().unwrap_or("");
-        c.total += 1;
-        if kind.starts_with("dlclkp") || kind.starts_with("sdlclkp") {
-            c.clock_gates += 1;
-        } else if kind.starts_with("dlx") {
-            c.latches += 1;
-        } else if kind.starts_with("df") || kind.starts_with("edf") || kind.starts_with("sdf") {
-            c.flops += 1;
-        }
-    }
-    c
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1012,8 +942,6 @@ mod tests {
         let t = design_totals(nl, &areas).unwrap();
         assert_eq!((t.cells, t.flops), (16, 6));
         assert!((t.area - (6.0 * 20.0 + 10.0 * 4.0)).abs() < 1e-9, "{t:?}");
-        // The count of the text, which sees each module once, is the number the old code printed.
-        assert_eq!(count_cells(nl).total, 4);
         // Two tops are refused, not summed.
         assert!(design_totals("module a;\nendmodule\nmodule b;\nendmodule\n", &areas).is_err());
     }
@@ -1039,52 +967,5 @@ mod tests {
         let nl = "module m;\n  ICGx1_ASAP7_75t_R g (.CLK(c));\n  DFFHQNx1_ASAP7_75t_R q (.CLK(c));\n  DHLx1_ASAP7_75t_R l (.CLK(c));\n  INVx1_ASAP7_75t_R i (.A(a));\nendmodule\n";
         let t = design_totals(nl, &c).unwrap();
         assert_eq!((t.cells, t.flops, t.latches, t.clock_gates), (4, 1, 1, 1));
-    }
-
-    #[test]
-    fn classes_come_from_the_liberty_function_and_are_summed_per_instance() {
-        let libset = crate::cell_class::testlib::sky130_libset();
-        let text = std::fs::read_to_string(
-            sc_testdata::sky130_hd().join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
-        )
-        .unwrap();
-        let mut cells = LibCells::new();
-        liberty_cells(&text, &mut cells);
-        assign_classes(&mut cells, &libset);
-        let class = |n: &str| cells[&format!("sky130_fd_sc_hd__{n}")].class;
-        assert_eq!(class("nand2_1"), "nand/nor");
-        assert_eq!(class("inv_1"), "inverter");
-        assert_eq!(class("buf_1"), "buffer");
-        assert_eq!(class("dfxtp_1"), "flop");
-        assert_eq!(class("dlxtp_1"), "latch");
-        assert_eq!(class("dlclkp_1"), "clock gate");
-        assert_eq!(class("fa_1"), "fa/ha");
-        // A module that is instantiated twice counts its classes twice.
-        let netlist = "module top(a);\n  sub u0 ();\n  sub u1 ();\n  sky130_fd_sc_hd__buf_1 b ();\nendmodule\n\
-                       module sub(a);\n  sky130_fd_sc_hd__nand2_1 g ();\n  sky130_fd_sc_hd__dfxtp_1 r ();\nendmodule\n";
-        let t = design_totals(netlist, &cells).unwrap();
-        assert_eq!(t.classes["nand/nor"].0, 2);
-        assert_eq!(t.classes["flop"].0, 2);
-        assert_eq!(t.classes["buffer"].0, 1);
-        let sum: f64 = t.classes.values().map(|c| c.1).sum();
-        assert!((sum - t.area).abs() < 1e-9, "{sum} {}", t.area);
-    }
-
-    #[test]
-    fn cells_are_counted_by_kind() {
-        let n = "module m();\n  sky130_fd_sc_hd__dfrtp_1 _1_ (.D(a));\n  \
-                 sky130_fd_sc_hd__edfxtp_1 _2_ ();\n  sky130_fd_sc_hd__dlxtn_1 _3_ ();\n  \
-                 sky130_fd_sc_hd__dlclkp_1 _4_ ();\n  sky130_fd_sc_hd__nand2_1 _5_ ();\n  \
-                 sky130_fd_sc_hd__sdlclkp_2 _6_ ();\n  sky130_fd_sc_hd__sdfxtp_1 _7_ ();\n\
-                 endmodule\n";
-        assert_eq!(
-            count_cells(n),
-            Cells {
-                total: 7,
-                flops: 3,
-                latches: 1,
-                clock_gates: 2
-            }
-        );
     }
 }

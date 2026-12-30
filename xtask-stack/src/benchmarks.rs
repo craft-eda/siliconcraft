@@ -31,7 +31,6 @@ use crate::bench_metrics::{Better, Limit, Metric, Registered, Registry, StepCost
 use crate::ppa_goals::Goals;
 use crate::pulp::{pnr, results, synth};
 use crate::result_store::{self, Loader};
-use crate::synth_compare;
 
 /// The directory of the recorded runs, relative to the workspace root.
 pub(crate) const RESULTS_ROOT: &str = "bench/results";
@@ -950,8 +949,7 @@ fn read_dir(dir: &Path, loader: &Loader) -> Result<Vec<(PathBuf, String)>> {
 // ---------------------------------------------------------------------------------------
 // Building
 
-/// Checks a result file that no page draws: a stored front or grade below `corpus`, or a
-/// record of `bench synth-compare`. False for any other file.
+/// Checks a result file that no page draws: a stored front or grade below `corpus`. False for any other file.
 fn check_stored(rel: &Path, text: &str) -> Result<bool> {
     let context = || format!("{RESULTS_ROOT}/{}", rel.display());
     if let Ok(inside) = rel.strip_prefix("corpus") {
@@ -973,10 +971,6 @@ fn check_stored(rel: &Path, text: &str) -> Result<bool> {
         crate::timing::predict_validate(inside, text).with_context(context)?;
         return Ok(true);
     }
-    if let Ok(inside) = rel.strip_prefix(synth_compare::SUITE) {
-        synth_compare::validate(inside, text).with_context(context)?;
-        return Ok(true);
-    }
     Ok(false)
 }
 
@@ -990,8 +984,8 @@ pub(crate) fn build(
 ) -> Result<Output> {
     let mut parsed = Vec::new();
     for (rel, text) in files {
-        // The stored fronts and grades of `bench corpus pnr --front-summary` and the records of
-        // `bench synth-compare` are read and checked here; no page draws them.
+        // The stored fronts and grades of `bench corpus pnr --front-summary` are read and checked
+        // here; no page draws them.
         if check_stored(rel, text)? {
             continue;
         }

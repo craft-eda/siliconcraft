@@ -4,7 +4,7 @@ title: Pinned designs
 
 ## Decision
 
-The M1a gates run on two sky130 hd gate-level designs. Both are synthesised from public RTL with the [reference synthesis](/design/frontend-and-synthesis/reference-synthesis/) flow (Yosys 0.70, the `sky130_fd_sc_hd` typical library), so no netlist is stored in the repository. The RTL comes from nix inputs that are only fetched in `nix develop .#ref`, and each design is listed in `bench/designs.toml` (name, top, source pin, parameters, SDC path, clocks) with an SDC in `bench/designs/<name>/`. A test reads the SDC and requires the listed clocks, the pin of the nix file, the parameters of the synthesis entry and an `abc` delay target equal to the shortest clock period. Each design also names its `frontend` entry, the design of a corpus manifest that runs it through our own frontend (`ibex-small-icg` of `bench/frontend/ibex.toml`, `cdc-fifo-gray` of `bench/frontend/common-cells.toml`); a test requires its sources (with the clock gate replacement applied), top, parameters, defines and include directories to equal the ones of the reference synthesis.
+Two sky130 hd gate-level designs are public RTL that `bench synth-area` (our flow, against a stored reference row) and `bench sec` (the sign-off equivalence) read. The RTL comes from nix inputs that are only fetched in `nix develop .#ref`, and each design is listed in `bench/designs.toml` (name, top, source pin, parameters, SDC path, clocks) with an SDC in `bench/designs/<name>/`. Each design also names its `frontend` entry, the design of a corpus manifest that runs it through our own frontend (`ibex-small-icg` of `bench/frontend/ibex.toml`, `cdc-fifo-gray` of `bench/frontend/common-cells.toml`); a test requires its sources (with the clock gate replacement applied), top, parameters, defines and include directories to equal the ones of the entry in `bench/reference/synth.toml` that `bench sec` reads. The timing gate (`bench timing-correlate`) runs on corpus variants, not on these designs.
 
 | Design | RTL | Top | Parameters |
 | --- | --- | --- | --- |
@@ -13,44 +13,13 @@ The M1a gates run on two sky130 hd gate-level designs. Both are synthesised from
 
 The tag `v1.40.0` names the design `cdc_fifo_gray`. The design has two clocks and two resets, `src_*` and `dst_*`, and gray coded pointers that cross between the clocks through two flop synchronisers.
 
-Both designs use the script and the library entries of the reference synthesis. Changes to the shared inputs for these designs, all in `bench/reference/synth.toml` and the two scripts:
-
-- `read_liberty -lib` declares the library cells as blackboxes, so a design can instantiate one.
-- `ibex-small` uses `bench/reference/ibex/prim_clock_gating.sv`, which instantiates the library clock gate `sky130_fd_sc_hd__dlclkp_1`, in place of the behavioural latch of the frontend corpus (`BENCH/ibex/prim_clock_gating.sv`). A latch and an `and2` give a clock that `siliconcraft` cannot follow: it then times 102 of 2653 endpoints (#238).
-- `read_slang` rejects `logic unused_scramble_inputs = <nets>;` in `ibex_top` ("reading net during design initialization"). The variable is unused (lint only), so a copy of `ibex_top.sv` in `out/` turns the initialiser into `logic x; assign x = ...;`. The original stays as fetched. Only the Yosys side needs this: our frontend reads the original `ibex_top.sv`.
-- The `abc` delay target is the shortest clock period of the SDC: 17500 ps for Ibex, 2400 ps for the FIFO.
-
-Regenerate with `nix develop .#ref -c cargo xtask bench ref-synth --design ibex-small --design cdc-fifo-gray`. The command writes `out/designs/<name>/netlist.v` (ignored by git), synthesises twice and requires byte-identical netlists, runs the sign-off check (rIC3, 600 s), the sequential check of kepler-formal (`--sec-timeout` limits it, 900 s by default), OpenSTA and `siliconcraft`. A design that is not fully proved fails the command after the other columns are printed. `cargo xtask cache --gcroots --ref` keeps the RTL inputs in the nix store with the tools.
-
-## Results
-
-Yosys 0.70, `sky130_fd_sc_hd__tt_025C_1v80`, no wires.
-
-| Design | Cells | Flip-flops | Clock gates | Area (um^2) |
-| --- | --- | --- | --- | --- |
-| `ibex-small` | 14019 | 1951 | 1 | 123990.166400 |
-| `cdc-fifo-gray` | 306 | 106 | 0 | 4638.198400 |
+The inputs of the two designs are in `bench/reference/synth.toml`. `bench sec` checks a netlist of ours or of a reference flow against them; `cargo xtask cache --gcroots --ref` keeps the RTL inputs in the nix store with the tools.
 
 ### Constraints
 
 `ibex-small.sdc`: one clock `clk` of 17.5 ns on `clk_i`. Input delay on every input except the clock and the two resets, and output delay on every output, 20 % of the period (3.5 ns). The two asynchronous resets have no input delay: the unbuffered reset net would be the worst recovery path of the report. Driving cell `sky130_fd_sc_hd__buf_2` and an output load of 10 fF, as in the constraint file of the synthesis script. The period was chosen from OpenSTA runs on the netlist: a first run at 10 ns had a worst setup slack of several ns below zero, and the period was raised until the slack was small and negative with a non-zero TNS.
 
 `cdc-fifo-gray.sdc`: `src_clk` of 2.4 ns on `src_clk_i` and `dst_clk` of 3 ns on `dst_clk_i`, in separate asynchronous groups (`set_clock_groups -asynchronous`). Input and output delays are 20 % of the period of the clock of their domain (0.48 ns and 0.6 ns). The same driving cell and load. The resets have no input delay for the same reason. The periods were chosen the same way: a first run at 8 ns and 12 ns had 4.5 ns of slack, and they were cut until the slack was small and negative.
-
-### Timing
-
-Setup worst slack, setup TNS and hold worst slack, in ns. OpenSTA 3.1.0 is the reference for the timing correlation (T18). `siliconcraft` runs `lib.load` (a library rebuilt in each run), `io.read_verilog`, `io.read_sdc` and `timing.report` with `timing.wire = none` in `correlate` mode. Nothing was tuned. The tools: OpenSTA at commit `b3e1b3989809e1c70f265a9e7be33438c3ebf8bf`, kepler-formal at `48498cc5af5c42602d821ffb05d3f11a54a583e9`, Yosys 0.70, and `siliconcraft` at the commit that adds `bench timing-correlate`; the command prints the commit it ran with.
-
-| Design | SDC | Tool | Setup worst | Setup TNS | Violators | Hold worst | Endpoints | Timed setup / hold | Not timed setup / hold |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `ibex-small` | full | OpenSTA | -0.1859 | -15.4289 | | 0.3886 | 4160 | 2482 / 2482 | 1678 / 1678 |
-| `ibex-small` | full | `sc` correlate | -0.1859 | -15.4290 | 83 | 0.3886 | 2653 | 2482 / 2482 | 171 / 171 |
-| `cdc-fifo-gray` | full | OpenSTA | -0.1509 | -7.4192 | | 0.3312 | 222 | 108 / 108 | 114 / 114 |
-| `cdc-fifo-gray` | full | `sc` correlate | -0.1509 | -7.4193 | 56 | 0.3312 | 116 | 108 / 108 | 8 / 8 |
-
-The two tools count endpoints differently: each tool counts endpoints by its own definition, so the totals and the not timed counts do not compare. The timed counts do, and they are equal in every pair. `siliconcraft` prints its timing diagnostics in the run output. The ones that bear on the comparison: `TIM0509` (pins with recovery, removal or minimum pulse width checks, which the timer does not do; recovery and removal are #123, the others #124), `TIM0275` (Ibex: 171 endpoints are reached only from constant nets) and `TIM0209` (the clock and reset inputs have no driving cell, so their slew is 0).
-
-On the FIFO both timers read the full SDC, so no path between the two asynchronous clocks is timed. In `correlate` mode `siliconcraft` matches OpenSTA on the worst setup and hold slack to the printed digit and on TNS to 0.1 ps (-7.4193 against -7.4192 ns, the rounding of the sum), with the same 108 timed endpoints. The 8 endpoints `siliconcraft` does not time are the first flops of the synchronisers, which only the other clock reaches (`TIM0510`); the recovery and removal pins of the resets are listed as not checked (`TIM0509`). On Ibex `correlate` also matches OpenSTA on the worst setup and hold slack to the printed digit and on TNS to 0.1 ps; per endpoint the two agree within 0.0042 ps on both designs (see [Timing correlation references](/design/timing/timing-correlation/)).
 
 ### Our synthesis flow
 
@@ -88,14 +57,11 @@ The sign-off is rIC3 on the RTL against the netlist (`cargo xtask bench sec`, [E
 
 `cdc-fifo-gray` passes. `ibex-small` fails: 260 outputs have no result within the limit. No output differs. The failure stays until the owner waives it. The negative control (the first `xor2_1` swapped for an `or2_1`) is found for `cdc-fifo-gray` (6.2 s). For `ibex-small` it is not found within the limit at a load average of 220 (model building took 237 s of the 600 s), and the check does not claim it.
 
-kepler-formal `-v sec` of the golden form (`bench/reference/golden.ys`) is a column that decides nothing: `ibex-small` 169 of 428 outputs, the others inconclusive because the tool has no model of the clock gate cell; `cdc-fifo-gray` refused, because every output depends on a register whose next-state cone crosses clock domains.
-
 ## Evidence
 
-- The runs are deterministic: two synthesis runs of each design write byte-identical netlists (checked by every run of the command).
-- The sources of the choices are in the script comments and in `bench/reference/synth.toml`: the pinned inputs, the commits, the parameters and the reasons for the clock gate stand-in, the initialiser patch and the delay targets.
-- The command fails on any OpenSTA warning (standard output and standard error); the allowed list is empty and the logs of a run are `out/designs/<name>/sta*.log`. Any `siliconcraft` failure fails the command.
+- The sources of the choices are in the comments of `bench/reference/synth.toml`: the pinned inputs, the commits, the parameters and the reasons for the clock gate stand-in and the initialiser patch.
+- The tables above are those of `bench synth-area` and `bench sec` at commit `9c5bd9ee44`; the reference area column is the stored row `bench/reference/synth-area.toml`.
 
 ## Revisit when
 
-`siliconcraft` times recovery and removal: the reset ports can then get an input delay or a false path. Also when our frontend reads net initialisers and a clock gate built from a latch and a gate. Also when kepler-formal models library clock gates or checks across clock domains, when nixpkgs moves Yosys past 0.70, or when the timing correlation (T18) needs larger designs.
+`siliconcraft` times recovery and removal: the reset ports can then get an input delay or a false path. Also when our frontend reads net initialisers and a clock gate built from a latch and a gate, or when nixpkgs moves Yosys past 0.70.

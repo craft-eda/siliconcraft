@@ -1,8 +1,7 @@
 //! The stage cache of the ORFS runner: the files one stage wrote, one folder per key of the stage
 //! (`<stage>-<key>`), restored into the output folder of a later run instead of running the
 //! stage again. A folder is written under a temporary name and renamed, so a reader sees all of
-//! an entry or none. [`files_hash`] and [`pin`] are shared with the cache of `bench
-//! synth-compare`.
+//! an entry or none. [`files_hash`] hashes the files a key holds.
 //!
 //! An entry holds the files of the stage that are new or changed in `results`, `logs`, `reports`
 //! and `stages` (the measurement of the stage is one of them) below `files/`. The synthesis key
@@ -31,14 +30,6 @@ pub(crate) fn files_hash(files: &[PathBuf]) -> Result<String> {
         all.push('\n');
     }
     Ok(sha256_hex(all.as_bytes()))
-}
-
-/// The pin of a tool: its resolved path (the nix store path holds the version).
-pub(crate) fn pin(bin: &Path) -> String {
-    std::fs::canonicalize(bin)
-        .unwrap_or_else(|_| bin.to_path_buf())
-        .display()
-        .to_string()
 }
 
 /// The folder of the entry of `stage` with `key` below the cache folder `cache`.

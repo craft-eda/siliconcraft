@@ -1,7 +1,7 @@
 //! `cargo xtask bench timing-correlate [--design NAME]`: the timing correlation of the pinned
 //! designs with `OpenSTA` and `OpenROAD` (the M1a gate of the timer).
 //!
-//! For each design of `bench/designs.toml` (the netlist from `bench ref-synth --design`), the
+//! For each design of [`DESIGNS`] (the netlist of the synthesis stage of ORFS), the
 //! release `siliconcraft` runs `bench/flows/timing-correlate.toml` in `out/timing/<name>/`: it times the
 //! netlist before placement, places it, writes the Verilog, the DEF and the SPEF of its wire
 //! model, and times it after placement in the `correlate` delay mode. Then:
@@ -82,7 +82,31 @@ use serde::Deserialize;
 use self::correlate::{Script, ToolOut, parse_tool, sc_endpoints, script};
 use self::extract::{Net, max_elmore, nets_of, read_spef};
 use self::stats::{Matched, match_by_name, median, quantile, spearman};
-use crate::pinned::{Pinned, pinned_designs};
+
+/// The designs of the correlation gate: corpus variants on sky130, each with the netlist of the
+/// synthesis stage of ORFS (`pnr::synth_run`). `serial_link.default` has five clocks.
+const DESIGNS: [&str; 2] = ["ibex.minimal", "serial_link.default"];
+
+/// One design of the gate: its name, top, constraint file and netlist.
+struct Pinned {
+    name: String,
+    top: String,
+    sdc: PathBuf,
+    netlist: PathBuf,
+}
+
+impl Pinned {
+    /// Runs or restores the synthesis stage of ORFS for the corpus variant `name`.
+    fn of(root: &Path, name: &str) -> Result<Self> {
+        let r = crate::pulp::pnr::synth_run(root, crate::pulp::kit::Kit::SKY130, name)?;
+        Ok(Self {
+            name: name.to_owned(),
+            top: r.top,
+            sdc: r.sdc,
+            netlist: r.netlist,
+        })
+    }
+}
 
 /// `bench timing-correlate --rtl-trace`: the RTL simulation of `ibex.minimal` and the mapping of
 /// its trace (see `rtl_trace`). It is a run of its own: no other mode, no knobs and no corners.
@@ -132,6 +156,9 @@ const WORST_NETS: usize = 20;
 #[serde(deny_unknown_fields)]
 pub struct Limits {
     pub name: String,
+    /// The numbers below are not measured for this design: the gate refuses to pass.
+    #[serde(default)]
+    pub to_measure: bool,
     /// The number of correlation endpoints of `siliconcraft`.
     pub endpoints: usize,
     /// The endpoints that the references time and `siliconcraft` does not correlate, with the kind `siliconcraft`
@@ -756,25 +783,18 @@ fn nets(ours: &[Net], theirs: &[Net], pin_cap: &BTreeMap<String, f64>, r: &mut R
 /// there and returns the folder and the SDC file. A run with corners runs the flow of
 /// [`corner_flow`].
 fn prepare(t: &Tools, d: &Pinned) -> Result<(PathBuf, PathBuf)> {
-    let netlist = t.root.join("out/designs").join(&d.name).join("netlist.v");
-    if !netlist.is_file() {
-        bail!(
-            "{} does not exist: run `cargo xtask bench ref-synth --design {}` first",
-            netlist.display(),
-            d.name
-        );
-    }
+    let netlist = d.netlist.clone();
     let work = t.root.join("out/timing").join(&d.name);
     if work.exists() {
         std::fs::remove_dir_all(&work)?;
     }
     std::fs::create_dir_all(work.join("in"))?;
     std::fs::create_dir_all(work.join("out"))?;
-    let sdc = t.root.join(&d.sdc);
+    let sdc = d.sdc.clone();
     std::os::unix::fs::symlink(&t.sclib, work.join("in/design.sclib"))?;
     std::os::unix::fs::symlink(&netlist, work.join("in/netlist.v"))?;
     std::os::unix::fs::symlink(&sdc, work.join("in/design.sdc"))?;
-    println!("{}: SDC {}", d.name, d.sdc);
+    println!("{}: SDC {}", d.name, d.sdc.display());
     let mut flow = t.root.join(FLOW);
     if !t.corners.is_empty() {
         for c in &t.corners {
@@ -880,7 +900,7 @@ fn design_corners(t: &Tools, d: &Pinned) -> Result<Results> {
             corner_dir: Some(&dir),
             design: &ours_v,
             top: &d.top,
-            sdc: &t.root.join(&d.sdc),
+            sdc: &d.sdc,
             spef: None,
             estimate: None,
             pin_caps: false,
@@ -1286,7 +1306,6 @@ pub fn run(
             .with_context(|| format!("cannot read {LIMITS}"))?,
     )
     .with_context(|| format!("bad {LIMITS}"))?;
-    let designs = pinned_designs(root)?;
     let rev = |nix: &str| -> String {
         std::fs::read_to_string(root.join(nix))
             .ok()
@@ -1304,21 +1323,26 @@ pub fn run(
         crate::sc_tools::repo_commit(root),
         rev("nix/opensta.nix"),
     );
-    let selected: Vec<&Pinned> = if names.is_empty() {
-        designs.iter().collect()
+    let wanted: Vec<&str> = if names.is_empty() {
+        DESIGNS.to_vec()
     } else {
         names
             .iter()
             .map(|n| {
-                designs
+                DESIGNS
                     .iter()
-                    .find(|d| d.name == *n)
-                    .with_context(|| format!("{n} is not in bench/designs.toml"))
+                    .find(|d| **d == n.as_str())
+                    .copied()
+                    .with_context(|| format!("{n} is not one of {}", DESIGNS.join(", ")))
             })
             .collect::<Result<_>>()?
     };
+    let selected: Vec<Pinned> = wanted
+        .iter()
+        .map(|n| Pinned::of(root, n))
+        .collect::<Result<_>>()?;
     let mut failed = Vec::new();
-    for d in selected {
+    for d in &selected {
         let r = if t.corners.is_empty() {
             design(&t, d)?
         } else {
@@ -1329,6 +1353,11 @@ pub fn run(
             continue;
         }
         if let Some(l) = limits.design.iter().find(|l| l.name == d.name) {
+            if l.to_measure {
+                println!("  FAIL limits not measured for {}: see {LIMITS}", d.name);
+                failed.push(d.name.clone());
+                continue;
+            }
             let bad = if corner_names.is_empty() {
                 check(&r, l)
             } else {
@@ -1357,6 +1386,7 @@ mod tests {
 
     fn limits() -> Limits {
         Limits {
+            to_measure: false,
             name: "d".to_owned(),
             endpoints: 10,
             reference_only: vec![RefOnly {
@@ -1432,9 +1462,8 @@ mod tests {
         let text = std::fs::read_to_string(root.join(LIMITS)).unwrap();
         let f: LimitsFile = toml::from_str(&text).unwrap();
         let names: Vec<&str> = f.design.iter().map(|d| d.name.as_str()).collect();
-        let pinned = pinned_designs(&root).unwrap();
-        for p in &pinned {
-            assert!(names.contains(&p.name.as_str()), "{} has no limits", p.name);
+        for p in DESIGNS {
+            assert!(names.contains(&p), "{p} has no limits");
         }
         for d in &f.design {
             assert!(d.endpoints > 0, "{}", d.name);

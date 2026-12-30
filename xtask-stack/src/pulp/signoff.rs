@@ -1,5 +1,5 @@
 //! `bench corpus signoff-link`: checks that `OpenROAD` links the sign-off files of a variant
-//! (the ones `bench synth-compare --buffering full` keeps, or any folder with `netlist.v` and
+//! (the ones a corpus run with `signoff` keeps, or any folder with `netlist.v` and
 //! `design.def`) and places every instance where the DEF says.
 //!
 //! `OpenROAD` (`SC_OPENROAD`, `nix develop .#ref`) reads the `TECH_LEF` and `SC_LEF` of the

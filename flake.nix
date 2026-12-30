@@ -68,11 +68,10 @@
         # OpenROAD-flow-scripts, the reference flow `cargo xtask bench corpus pnr --flow orfs` runs with that
         # OpenROAD. Only the `ref` shell uses it.
         orfs = pkgs.callPackage ./nix/orfs.nix { };
-        # The reference synthesis tools (ISC Yosys, Apache-2.0 kepler-formal), also only
-        # processes run by `cargo xtask bench`. Yosys 0.70 is the nixpkgs package; it has the
+        # The reference synthesis tool (ISC Yosys), also only a
+        # process run by `cargo xtask bench`. Yosys 0.70 is the nixpkgs package; it has the
         # SystemVerilog frontend built in and its own copy of ABC.
         yosys = pkgs.yosys;
-        kepler-formal = pkgs.callPackage ./nix/kepler-formal.nix { };
         # ABC of berkeley-abc at a fixed commit: the ABC of `cargo xtask oracle logic`. The reference
         # flow and the `abc` worker keep the ABC of the Yosys pin.
         abc = pkgs.callPackage ./nix/abc.nix { };
@@ -264,9 +263,8 @@
           SC_ISPD2008 = self.packages.${pkgs.stdenv.hostPlatform.system}.ispd2008;
           SC_ISPD2008_EVAL = self.packages.${pkgs.stdenv.hostPlatform.system}.ispd2008-eval;
         });
-        # The default shell plus the external references OpenSTA, OpenROAD, Yosys and
-        # kepler-formal (a long build), which `cargo xtask bench ref-tools` and `ref-synth` run
-        # as processes, and the simulators of the power check, Icarus Verilog and Verilator
+        # The default shell plus the external references OpenSTA, OpenROAD and Yosys, which
+        # `cargo xtask bench` runs as processes, and the simulators of the power check, Icarus Verilog and Verilator
         # (nixpkgs; LGPL-3.0-only or Artistic-2.0 for Verilator, run as a process, its generated
         # C++ built and run in the work folder, never linked into our tools). Linux only.
         ref = default.overrideAttrs (old: {
@@ -287,7 +285,6 @@
           SC_YOSYS = self.packages.${pkgs.stdenv.hostPlatform.system}.yosys;
           # The ABC of berkeley-abc, for `cargo xtask oracle logic`.
           SC_ABC = self.packages.${pkgs.stdenv.hostPlatform.system}.abc;
-          SC_KEPLER = self.packages.${pkgs.stdenv.hostPlatform.system}.kepler-formal;
           SC_RIC3 = self.packages.${pkgs.stdenv.hostPlatform.system}.ric3;
           SC_MOCKTURTLE = self.packages.${pkgs.stdenv.hostPlatform.system}.mockturtle-driver;
           # The EPFL suite: the AIGER files of the inputs of `cargo xtask oracle logic`.

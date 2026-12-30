@@ -34,7 +34,7 @@ use crate::pulp::kit_table;
 /// The flow under test.
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Flow {
-    /// The Yosys flow of `bench ref-synth` (`bench/reference/synth.ys`).
+    /// The Yosys flow of the reference script (`bench/reference/synth.ys`).
     Reference,
     /// The own synthesis flow.
     Ours,

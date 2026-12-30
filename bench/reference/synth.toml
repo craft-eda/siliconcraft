@@ -1,5 +1,5 @@
 # Inputs of the reference synthesis script `synth.ys`: the library entries and the designs.
-# `cargo xtask bench ref-synth` fills the {fields} of the script from them.
+# `cargo xtask fuzz synth-diff` and `bench aig-stats` fill the {fields} of the script from them.
 
 # sky130_fd_sc_hd, typical corner. The Liberty file is relative to SC_SKY130_HD. The kit library
 # is built from this Liberty file and the tech LEF and merged cell LEF of the sky130hd platform of
@@ -832,7 +832,7 @@ target_ps = 2000
 reset = ["rst_n=0"]
 clocks = ["clk"]
 
-# The pinned gate-level designs of the M1a gates (`cargo xtask bench ref-synth --design NAME`,
+# The pinned gate-level designs of the M1a gates (read by `bench sec` and `bench synth-area`,
 # listed in `bench/designs.toml`).
 # Ibex: the `ibex-small` entry of the frontend corpus, with its files, defines and parameters.
 # The abc delay target is the shortest clock period of the SDC (a test checks it).
@@ -873,11 +873,11 @@ top = "cdc_fifo_gray"
 target_ps = 2400
 reset = ["src_rst_ni=0", "dst_rst_ni=0"]
 
-# The designs of `cargo xtask bench synth-compare` (issue 1205): variants of the corpus
-# (`bench/corpus/rtl-bench.toml`), read with the file list, the Slang options of the package and those
-# of the variant (`pulp`). `top` and `target_ps` are those of the variant (`period_ps.sky130` of
-# `bench/corpus/rtl-bench-periods.toml`); a test checks both. A design with memory macros lists the
-# modules the script keeps as black boxes (`blackbox`, the `macros` of the variant).
+# Variants of the corpus that `bench aig-stats` reads (`bench/corpus/rtl-bench.toml`), with the file
+# list, the Slang options of the package and those of the variant (`pulp`). `top` and `target_ps`
+# are those of the variant (`period_ps.sky130` of `bench/corpus/rtl-bench-periods.toml`). A design
+# with memory macros lists the modules the script keeps as black boxes (`blackbox`, the `macros`
+# of the variant).
 [design."ibex.minimal"]
 library = "sky130_hd"
 pulp = "ibex.minimal"

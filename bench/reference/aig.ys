@@ -1,7 +1,7 @@
 # The reference script of `bench aig-stats`: synth.ys with the same read, hierarchy, synth and
 # dfflibmap lines, and an `abc` call that writes the AIG ABC holds before and after its own
-# steps. `bench aig-stats` fills every {field} from bench/reference/synth.toml as `bench
-# ref-synth` does, plus {aig_pre} and {aig_post}.
+# steps. `bench aig-stats` fills every {field} from bench/reference/synth.toml as `fuzz
+# synth-diff` does, plus {aig_pre} and {aig_post}.
 #
 # The script of `abc` is the one `help abc` of Yosys 0.70 gives for `-liberty` with `-constr`,
 # with two `write_aiger` commands put in: {aig_pre} is the network after `strash`, before any

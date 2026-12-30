@@ -193,7 +193,6 @@ export default defineConfig({
                 "design/frontend-and-synthesis/bdd",
                 "design/frontend-and-synthesis/timer-error",
                 "design/frontend-and-synthesis/technology-mapping",
-                "design/frontend-and-synthesis/reference-synthesis",
                 "design/frontend-and-synthesis/pinned-designs",
                 "design/frontend-and-synthesis/equivalence",
                 "design/frontend-and-synthesis/simulation-kernel",

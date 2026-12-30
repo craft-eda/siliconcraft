@@ -209,29 +209,6 @@ fn job_of(
 /// The folder of the stage cache, below the repository.
 const CACHE_DIR: &str = "out/orfs-cache";
 
-/// The job of ORFS for variant `v` on sky130, stopped after its synthesis stage
-/// (`bench synth-compare --reference orfs`). The inputs are those of the corpus run.
-pub(crate) fn synth_job(
-    root: &Path,
-    pkg: &Path,
-    v: &Variant,
-    threads: u32,
-    timeout_s: u64,
-    sdc: &Path,
-) -> Result<FullJob> {
-    job_for(
-        root,
-        pkg,
-        Kit::SKY130,
-        threads,
-        timeout_s,
-        STAGE_CAP_GIB,
-        v,
-        sdc,
-        ("synth", "synth"),
-    )
-}
-
 /// The netlist of the stage `1_synth` of ORFS for the corpus variant `variant` on `kit`
 /// (`1_2_yosys.v`), copied to `out/orfs-synth/<variant>/netlist.v`. The stage runs through the
 /// runner and its cache (`out/orfs-cache`), so a second call restores it. The constraint file is
@@ -240,6 +217,21 @@ pub(crate) fn synth_job(
 /// # Errors
 /// An unknown variant, a missing tool, or a failed stage.
 pub(crate) fn synth_netlist(root: &Path, kit: Kit, variant: &str) -> Result<PathBuf> {
+    Ok(synth_run(root, kit, variant)?.netlist)
+}
+
+/// The result of [`synth_netlist`]: the netlist, the constraint file of the run and the top.
+pub(crate) struct SynthRun {
+    pub netlist: PathBuf,
+    pub sdc: PathBuf,
+    pub top: String,
+}
+
+/// [`synth_netlist`] with the constraint file and the top module of the variant.
+///
+/// # Errors
+/// An unknown variant, a missing tool, or a failed stage.
+pub(crate) fn synth_run(root: &Path, kit: Kit, variant: &str) -> Result<SynthRun> {
     let pkg = crate::pulp::set::package()?;
     let manifest = rtl_bench::checked_manifest(root, &pkg)?;
     let v = manifest
@@ -275,20 +267,15 @@ pub(crate) fn synth_netlist(root: &Path, kit: Kit, variant: &str) -> Result<Path
     let made = run.results.join("1_2_yosys.v");
     let netlist = dir.join("netlist.v");
     std::fs::copy(&made, &netlist).with_context(|| format!("ORFS wrote no {}", made.display()))?;
-    Ok(netlist)
+    Ok(SynthRun {
+        netlist,
+        sdc,
+        top: v.top.clone(),
+    })
 }
 
 /// The threads of the synthesis stage of [`synth_netlist`].
 const SYNTH_THREADS: u32 = 8;
-
-/// The RTL files that the job of ORFS for `v` reads: the sources of the file list and the headers
-/// they include (what a cache key hashes).
-pub(crate) fn rtl_files(root: &Path, pkg: &Path, v: &Variant) -> Result<Vec<PathBuf>> {
-    let list = rtl_bench::variant_of(root, &v.id)?.file_list(pkg)?;
-    let mut files = list.sources.clone();
-    files.extend(crate::pulp::filelist::headers(&list)?);
-    Ok(files)
-}
 
 /// The utilisation of the floorplan of `v`: the table of the corpus, as our flow reads it.
 fn utilisation_of(v: &Variant) -> Result<f64> {

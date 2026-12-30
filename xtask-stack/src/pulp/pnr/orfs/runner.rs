@@ -1497,11 +1497,6 @@ impl FullJob {
         ))
     }
 
-    /// The text of `config.mk`: what a cache key of the run reads.
-    pub(crate) fn config_text(&self, root: &Path) -> Result<String> {
-        Ok(self.config(root)?.0.text())
-    }
-
     fn config(&self, root: &Path) -> Result<(DesignConfig, KitFiles)> {
         let files = kit_files(root, self.kit)?;
         let cfg = DesignConfig {

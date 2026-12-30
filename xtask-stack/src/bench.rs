@@ -161,24 +161,6 @@ pub enum Suite {
         #[arg(long, value_name = "TREES", value_parser = ["timing", "min-length"], default_value = "timing")]
         trees: String,
     },
-    /// Smoke test of the external timing references: `OpenSTA` and `OpenROAD` read the sky130
-    /// Liberty file, time one buffer and must agree on the slack. Needs `SC_OPENSTA` and
-    /// `SC_OPENROAD` (run inside `nix develop .#ref`).
-    RefTools,
-    /// Runs the reference synthesis script (`bench/reference/synth.ys`) with Yosys on a small
-    /// sky130 design twice and reports cell count and area. The netlists must be identical.
-    /// Needs `SC_YOSYS` (run inside `nix develop .#ref`). With `--design` it instead synthesises
-    /// the pinned gate-level designs (`ibex-small`, `cdc-fifo-gray`) into `out/designs/<name>/`,
-    /// checks sequential equivalence and reports the timing of `OpenSTA` and of `siliconcraft`.
-    RefSynth {
-        /// A pinned design of `bench/reference/synth.toml`; repeatable.
-        #[arg(long = "design", value_name = "NAME")]
-        designs: Vec<String>,
-        /// The time limit of the sequential equivalence check of one pinned design, in seconds.
-        /// A check that does not finish is reported, not an error.
-        #[arg(long, value_name = "SECONDS", default_value_t = 900)]
-        sec_timeout: u64,
-    },
     /// The sign-off equivalence check: sequential equivalence from reset of a gate netlist
     /// against the RTL of a pinned design, decided by rIC3 (design page
     /// `design/frontend-and-synthesis/equivalence`). Exits non-zero unless every output bit is
@@ -437,71 +419,6 @@ pub enum Suite {
         #[arg(long)]
         propagated: bool,
     },
-    /// Our synthesis against the Yosys and ABC reference script (`bench/reference/synth.ys`) on
-    /// the designs of issue 1205 (`ibex.minimal`, `cv32e40p.default`, `cvfpu.full`, `ibex.full`,
-    /// `snitch_cluster.minimal`) on sky130 at the same clock period: Liberty area, cell count, wall
-    /// time and the critical path delay of both netlists from one timer (`OpenSTA`, no wires, one
-    /// constraint text with the driving cell and the load of the reference script), the ratios
-    /// ours over reference, and the verdict of the equivalence check of our netlist. With
-    /// `--reference orfs` the reference is the synthesis stage (`1_synth`) of the pinned
-    /// OpenROAD-flow-scripts, with its own ABC script and constraints, judged the same way. Needs
-    /// `nix develop .#ref`.
-    SynthCompare {
-        /// A corpus variant of `bench/reference/synth.toml`; repeatable. Default: the five
-        /// designs of the issue.
-        #[arg(long = "design", value_name = "ID")]
-        designs: Vec<String>,
-        /// `run.threads` of our flow. Default: the physical cores of the host.
-        #[arg(long, value_name = "N")]
-        threads: Option<u32>,
-        /// Do not check our netlists against the RTL (the verdict column is then empty).
-        #[arg(long)]
-        no_equiv: bool,
-        /// `equiv.time_s` of each check, in seconds: the guard against hangs, not a budget.
-        #[arg(long, value_name = "SECONDS")]
-        equiv_time: Option<u64>,
-        /// CPU limit of one run of our flow, in seconds.
-        #[arg(long, value_name = "SECONDS", default_value_t = 20_000)]
-        cpu_limit: u64,
-        /// Write the record to `bench/results/synth-compare/` (a tree without changes and a HEAD
-        /// reachable from `origin/main`); else to `target/bench/synth-compare/`.
-        #[arg(long)]
-        record: bool,
-        /// Period sweep: run both flows at the design period times each factor of the comma
-        /// separated list (one of them 1, for example `0.6,0.7,0.8,0.9,1,1.2`), the same target
-        /// for ours (the corpus period override) and the reference (`abc -D`). Per design it
-        /// records the area and the achieved period (the critical path delay of the one timer)
-        /// of every run, the two Pareto curves, the area ratio at the design period (which side
-        /// meets it) and the ratio of the shortest achieved periods. No default list.
-        #[arg(long, value_name = "FACTORS")]
-        sweep: Option<String>,
-        /// A knob of our flow, `NAME=VALUE`; repeatable, a later one wins over the flow's own.
-        /// A run with any is not recorded (`--record` refuses it).
-        #[arg(long = "set", value_name = "NAME=VALUE")]
-        set: Vec<String>,
-        /// Run the reference (the Yosys and ABC script or the ORFS synthesis) again and rewrite
-        /// its cache entry (`out/synth-compare-cache/`); else a reference with an unchanged key
-        /// is reused.
-        #[arg(long)]
-        fresh: bool,
-        /// The synthesis that ours is compared with: `yosys` (the script
-        /// `bench/reference/synth.ys`) or `orfs` (the synthesis stage of the pinned
-        /// OpenROAD-flow-scripts, `1_synth`, judged by the same timer, constraint text and
-        /// period) or `abc-speed` (the Yosys script with `abc -script` of the `abc_speed.script`
-        /// of the pinned flow scripts, `-D <period>` added to `&nf`, `upsize` and `dnsize`).
-        /// The default is `yosys`.
-        #[arg(long, value_enum, default_value = "yosys")]
-        reference: crate::synth_compare::RefKind,
-        /// Wall time limit of the ORFS synthesis stage in seconds (`--reference orfs`); the
-        /// default is the 7200 s of the stage runs of `bench corpus pnr --flow orfs`.
-        #[arg(long, value_name = "SECONDS", default_value_t = 7200)]
-        orfs_timeout: u64,
-        /// The buffering mode of our flow: `full` (design-rule trees on a trial placement) or
-        /// `logical` (the logical trees of the nets that one stage of the largest buffer
-        /// cannot carry, before placement). The default is the one of the corpus flow.
-        #[arg(long, value_enum, default_value_t = crate::pulp::synth::DEFAULT_BUFFERING)]
-        buffering: crate::pulp::synth::Buffering,
-    },
     /// Our rule checker (`sc-drc`) against `OpenROAD`'s checker on the same routed DEF, both
     /// reading the same LEF files: matched, ours-only and theirs-only violations per rule
     /// kind, the time of both and our parallel efficiency with adaptive and uniform windows.
@@ -645,10 +562,10 @@ pub enum Suite {
     /// `OpenROAD` estimates its own parasitics from the placed DEF. Prints the endpoint slack
     /// agreement before placement, Spearman's rho and the median error after placement, and
     /// the per-net wire capacitance and Elmore delay error against `OpenROAD`; fails beyond
-    /// the limits of `bench/reference/timing.toml`. Needs the netlists of `ref-synth --design`
-    /// and `SC_OPENSTA` and `SC_OPENROAD` (run inside `nix develop .#ref`).
+    /// the limits of `bench/reference/timing.toml`. Needs the synthesis stage of ORFS
+    /// for each design (`pnr::synth_run`) and `SC_OPENSTA` and `SC_OPENROAD` (run inside `nix develop .#ref`).
     TimingCorrelate {
-        /// A pinned design of `bench/designs.toml`; repeatable. All when none is given.
+        /// A corpus variant of the gate (`ibex.minimal`, `serial_link.default`); repeatable. All when none is given.
         #[arg(long = "design", value_name = "NAME")]
         designs: Vec<String>,
         /// A knob for every step of `siliconcraft` (`siliconcraft run --set`); repeatable. With a knob set
@@ -1434,11 +1351,6 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                 min_length_trees: trees == "min-length",
             });
         }
-        Suite::RefTools => return crate::reference::run(),
-        Suite::RefSynth {
-            designs,
-            sec_timeout,
-        } => return crate::ref_synth::run(root, designs, *sec_timeout),
         Suite::Sec { .. } => return sec(root, suite),
         Suite::SynthArea { designs } => return crate::synth_area::run(root, designs),
         Suite::Upload(o) => return crate::bench_upload::run(root, o),
@@ -1491,41 +1403,6 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                 },
             )
             .map(|_| ());
-        }
-        Suite::SynthCompare {
-            designs,
-            threads,
-            no_equiv,
-            equiv_time,
-            cpu_limit,
-            record,
-            sweep,
-            set,
-            fresh,
-            reference,
-            orfs_timeout,
-            buffering,
-        } => {
-            return crate::synth_compare::run(
-                root,
-                &crate::synth_compare::Options {
-                    designs: designs.clone(),
-                    threads: threads.map_or_else(crate::pulp::host::physical_cores, |t| t.max(1)),
-                    equiv: !*no_equiv,
-                    equiv_time: *equiv_time,
-                    cpu_limit_s: *cpu_limit,
-                    record: *record,
-                    sweep: sweep
-                        .as_deref()
-                        .map(crate::synth_compare::sweep::parse_factors)
-                        .transpose()?,
-                    sets: set.clone(),
-                    fresh: *fresh,
-                    reference: *reference,
-                    orfs_timeout_s: *orfs_timeout,
-                    buffering: *buffering,
-                },
-            );
         }
         Suite::DrcCompare {
             def,

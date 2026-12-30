@@ -1,5 +1,5 @@
-# The limits of `cargo xtask bench timing-correlate`, one entry per pinned design of
-# `bench/designs.toml`. Page: `design/timing/timing-correlation`.
+# The limits of `cargo xtask bench timing-correlate`, one entry per design of `DESIGNS` in
+# `xtask-stack/src/timing/mod.rs` (corpus variants, netlist of the synthesis stage of ORFS). Page: `design/timing/timing-correlation`.
 #
 # `endpoints` is the number of correlation endpoints of `siliconcraft`, and `reference_only` the endpoints
 # that a reference times and `siliconcraft` does not correlate, each with the kind `siliconcraft` gives it; both
@@ -14,7 +14,9 @@
 # `hold_max_abs_ps`; the values of `pre_max_abs_ps`). The other numbers are printed only.
 
 [[design]]
-name = "ibex-small"
+name = "ibex.minimal"
+# The numbers of this entry are those of the former pinned netlist; `to_measure` makes the gate fail until a run replaces them.
+to_measure = true
 endpoints = 2481
 pre_max_abs_ps = 1.0            # proposed; measured 0.0042
 spef_median_abs_ps = 161.08     # proposed; measured 146.44
@@ -37,7 +39,9 @@ setup_max_abs_ps = 1.0
 hold_max_abs_ps = 1.0
 
 [[design]]
-name = "cdc-fifo-gray"
+name = "serial_link.default"
+# The numbers of this entry are those of the former pinned netlist; `to_measure` makes the gate fail until a run replaces them.
+to_measure = true
 endpoints = 108
 pre_max_abs_ps = 1.0          # proposed; measured 0.0008
 spef_median_abs_ps = 1.02     # proposed; measured 0.93

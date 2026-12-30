@@ -253,14 +253,6 @@ pub fn model_check(root: &Path) -> Result<()> {
     crate::sec::model_check(&env)
 }
 
-/// The `--sec-reset-port` options of the reset ports `port=level`.
-pub(crate) fn sec_reset_args(reset: &[String]) -> Vec<String> {
-    reset
-        .iter()
-        .flat_map(|r| ["--sec-reset-port".to_owned(), r.clone()])
-        .collect()
-}
-
 /// The netlist with its first `xor2_1` cell replaced by an `or2_1`, which has the same pins.
 pub fn perturb(netlist: &str) -> Result<String> {
     const XOR: &str = "sky130_fd_sc_hd__xor2_1 ";

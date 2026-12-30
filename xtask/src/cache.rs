@@ -49,16 +49,15 @@ const BENCH_PACKAGES: [(&str, &str); 6] = [
 ];
 
 /// The packages that only `nix develop .#ref` needs: the external timing references
-/// (`OpenSTA`, `OpenROAD`), the reference synthesis tools (Yosys, kepler-formal), the sign-off
+/// (`OpenSTA`, `OpenROAD`), the reference synthesis tool (Yosys), the sign-off
 /// checker rIC3 with the PDK clock gate model it is checked against, and the RTL of the pinned
 /// gate-level designs (Ibex and `common_cells`), the PULP and rtl-bench suites, whose
 /// elaboration flow Yosys runs, and the driver of mockturtle and the EPFL suite that
 /// `cargo xtask oracle logic` uses.
-const REF_PACKAGES: [(&str, &str); 12] = [
+const REF_PACKAGES: [(&str, &str); 11] = [
     (".#opensta", "opensta"),
     (".#openroad", "openroad"),
     (".#yosys", "yosys"),
-    (".#kepler-formal", "kepler-formal"),
     (".#ric3", "ric3"),
     (".#sky130-models", "sky130-models"),
     (".#ibex-src", "ibex-src"),
@@ -199,7 +198,6 @@ mod tests {
                 "opensta",
                 "openroad",
                 "yosys",
-                "kepler-formal",
                 "ric3",
                 "sky130-models",
                 "ibex-src",

@@ -939,7 +939,6 @@ mod tests {
                     lib: Path::new("/l/x.lib"),
                     constr_file: Path::new("/c.txt"),
                     out: Path::new("/o.v"),
-                    golden_map: Path::new("/m.v"),
                 },
             )
             .unwrap()

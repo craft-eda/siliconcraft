@@ -292,7 +292,7 @@ The tests read an SDC and assert that the marked objects are as they were.
 
 ## Evidence
 
-- On ibex-small with sky130 hd, our area-only netlist has no buffers, while the reference netlist has 1115 clock buffers and 108 buffers (4591 um², 3.7 % of its area). Ours has a worst slack of -13.98 ns with slews up to 8.8 ns in NLDM mode; the reference has -0.19 ns in OpenSTA. The reference flow runs `buffer; upsize; dnsize` after mapping (see [Reference synthesis](/design/frontend-and-synthesis/reference-synthesis/)).
+- On ibex-small with sky130 hd, our area-only netlist has no buffers, while the reference netlist has 1115 clock buffers and 108 buffers (4591 um², 3.7 % of its area). Ours has a worst slack of -13.98 ns with slews up to 8.8 ns in NLDM mode; the reference has -0.19 ns in OpenSTA. The reference flow runs `buffer; upsize; dnsize` after mapping (the reference script `bench/reference/synth.ys`, and the ORFS synthesis scripts).
 - Buffer insertion by dynamic programming over a Steiner tree with an area or required-time objective [@vanginneken90; @lillis96], and with a slew constraint and a minimum-cost objective [@hu07].
 - Fast electrical correction [@karandikar07] fixes slew, capacitance and fanout by resizing and buffering before timing optimisation.
 - Trees that hold a gain target per level [@rezvani03] and group sinks bottom up [@alpert02]. The place-first order, where positions come before buffering, is the one of [@alpert07].

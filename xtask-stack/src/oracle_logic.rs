@@ -2,7 +2,7 @@
 //!
 //! A differential check beside `oracle bookshelf`, run by hand in `nix develop .#ref`. It is not a
 //! benchmark and not a record: it prints a table, writes JSON under `target/oracle/logic/` and
-//! stores nothing in the repository. A quality claim of a change comes from `bench synth-compare`
+//! stores nothing in the repository. A quality claim of a change comes from `bench corpus pnr`
 //! rows only.
 //!
 //! For one pass and each input (`bench/reference/logic/inputs.toml`) it runs the pass of each tool

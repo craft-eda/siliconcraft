@@ -1,5 +1,5 @@
 # The reference synthesis script of the benchmarks (issue #118, design section 10.3).
-# `cargo xtask bench ref-synth` replaces every {field} from bench/reference/synth.toml and
+# `cargo xtask fuzz synth-diff` replaces every {field} from bench/reference/synth.toml and
 # runs it with the pinned Yosys (`.#ref` shell). Yosys 0.70 reads SystemVerilog with its
 # built-in slang frontend (`read_slang`), so no `plugin -i slang` line is needed.
 #

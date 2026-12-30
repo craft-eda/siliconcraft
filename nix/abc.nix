@@ -1,6 +1,6 @@
 # ABC of berkeley-abc, the ABC of `cargo xtask oracle logic`. Commit
 # bd23a971519f70b1a8dbb8d0a2c0574eeb69af69 of `berkeley-abc/abc` (master of 2026-11-22). It is
-# not the ABC that Yosys carries: the reference flow of `bench synth-compare`, ORFS and the
+# not the ABC that Yosys carries: the reference flow of ORFS and the
 # `abc` worker use the copy of their Yosys pin. (University of California licence, `copyright.txt`;
 # the notice is in `THIRD_PARTY.md`.) Run as a separate process, never linked.
 {

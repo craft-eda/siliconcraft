@@ -558,7 +558,7 @@ A measurement on a larger design shows that the XOR gates lost in the passes cos
 
 The lowering always marks adders and sums; the unmarked flow has the lowest synthesis-only area (the figures below), which is the flow the marked one is compared with. The addend trees have no knob. Every command of the script leaves the gates of a marked region alone, with no knob (the section "Frozen nodes"). The numbers below were measured with the stage as it was before it became a pipeline, where the commands from `balance` to `resub` worked on the marked regions (each job had its own largest level); they are synthesis alone (no placement), sky130 HD, flat, default knobs, 16 threads, on `b8b53f2d5a` (main) against the branch that adds them, on a host with a load average of 17 to 57 (area and delay do not depend on the load). Area in um2 and critical path in ns without wires.
 
-`bench synth-compare --reference abc-speed --no-equiv` (the delay of both netlists by one timer under the constraint text of the reference script, the design period in the table):
+the synthesis comparison of commit `9c5bd9ee44` with the ABC speed script as the reference (the delay of both netlists by one timer under the constraint text of the reference script, the design period in the table):
 
 | Design | Main | Marks and trees |
 |---|---|---|

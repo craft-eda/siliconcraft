@@ -102,7 +102,6 @@ pub(crate) fn macro_uses(
                 LibCell {
                     area: 0.0,
                     kind: CellKind::Other,
-                    class: "",
                 },
             );
             let count = design_totals(netlist, &one)?.cells;
@@ -226,7 +225,6 @@ mod tests {
             LibCell {
                 area: 4.0,
                 kind: CellKind::Other,
-                class: "",
             },
         );
         let nl = "module leaf (a);\n  ram r (.a(a));\n  inv g (.A(a));\nendmodule\nmodule top (a);\n  leaf u0 (.a(a));\n  leaf u1 (.a(a));\n  inv g (.A(a));\nendmodule\n";

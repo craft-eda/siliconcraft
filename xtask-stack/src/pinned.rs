@@ -19,6 +19,10 @@ pub struct Clock {
 /// The pin of the RTL of a pinned design.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[allow(
+    dead_code,
+    reason = "the entry is parsed whole; a test reads some fields and the rest is the pin of the source"
+)]
 pub struct SourcePin {
     pub repository: String,
     pub commit: String,
@@ -31,6 +35,10 @@ pub struct SourcePin {
 /// One entry of `bench/designs.toml`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[allow(
+    dead_code,
+    reason = "the entry is parsed whole; a test reads some fields and the rest is the pin of the source"
+)]
 pub struct Pinned {
     pub name: String,
     pub top: String,

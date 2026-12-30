@@ -14,9 +14,6 @@
 //! front the change gained and the points of the control front it lost (information), and gives
 //! the verdict from the hypervolume: per design `grows`, `same` or `shrinks`, and over the designs
 //! of one invocation the change lands when none shrinks and at least one grows.
-//!
-//! The margin functions (`margins`, G1) and the inversion count (G3) are shared with
-//! `bench synth-compare --sweep`: both benches grade a front the same way.
 
 use std::fmt::Write as _;
 
@@ -508,88 +505,6 @@ pub(crate) fn compare(control: &FrontGrade, change: &FrontGrade) -> Result<Compa
     })
 }
 
-// ---------------------------------------------------------------------------------------
-// The margins of a front against a reference front (G1)
-
-/// One margin: the reference point, what ours reaches on the other axis and their ratio.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Margin {
-    /// The period of the reference point for an area margin, its area for a period margin.
-    pub at: f64,
-    /// Ours at that period (the area) or at that area (the period); absent when ours does not
-    /// reach it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ours: Option<f64>,
-    /// The reference's own value there.
-    pub reference: f64,
-    /// Ours over the reference: below 1 is a win; absent: a loss (ours does not reach it).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ratio: Option<f64>,
-}
-
-/// The margins of our front against a reference front, over every point of the reference front.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Margins {
-    /// Our area at the period of each reference point, over its area.
-    pub area: Vec<Margin>,
-    /// Our period at the area of each reference point, over its period.
-    pub period: Vec<Margin>,
-    /// The largest ratio of the margins that have one; absent when there is none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worst: Option<f64>,
-    /// The margins without a ratio: points of the reference front that ours does not reach.
-    pub losses: usize,
-}
-
-impl Margins {
-    /// The grade: the worst ratio, or `n/a` when ours misses a point of the reference front (a
-    /// loss, however good the other margins are).
-    pub(crate) fn grade(&self) -> String {
-        if self.losses > 0 {
-            format!("n/a ({} not reached)", self.losses)
-        } else {
-            self.worst.map_or("n/a".to_owned(), |w| format!("{w:.3}"))
-        }
-    }
-}
-
-/// The margins of `ours` against `reference`, both as (period, area) points. For each
-/// non-dominated reference point: our area at its period over its area, and our period at its
-/// area over its period. A period slower than all of ours is served by our slowest point (our
-/// smallest area), an area larger than all of ours by our fastest point; a period faster than
-/// our fastest, or an area smaller than our smallest, is a loss.
-pub(crate) fn margins(ours: &[(f64, f64)], reference: &[(f64, f64)]) -> Margins {
-    let mut area = Vec::new();
-    let mut period = Vec::new();
-    for r in front::staircase(reference) {
-        let a = front::area_at_period_reach(ours, r.0);
-        area.push(Margin {
-            at: r.0,
-            ours: a,
-            reference: r.1,
-            ratio: a.map(|x| x / r.1),
-        });
-        let p = front::period_at_area_reach(ours, r.1);
-        period.push(Margin {
-            at: r.1,
-            ours: p,
-            reference: r.0,
-            ratio: p.map(|x| x / r.0),
-        });
-    }
-    let all = area.iter().chain(&period);
-    let losses = all.clone().filter(|m| m.ratio.is_none()).count();
-    let worst = all.filter_map(|m| m.ratio).reduce(f64::max);
-    Margins {
-        area,
-        period,
-        worst,
-        losses,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -864,28 +779,5 @@ mod tests {
         // The table of the repository parses.
         let file = std::fs::read_to_string(crate::xtask_dir().join("..").join(REFERENCES)).unwrap();
         References::parse(&file).unwrap();
-    }
-
-    #[test]
-    fn margins_are_ratios_at_each_reference_point_and_a_miss_is_a_loss() {
-        // Reference: (10, 100), (8, 120). Ours: (9, 90), (7, 130).
-        let ours = [(9.0, 90.0), (7.0, 130.0)];
-        let reference = [(10.0, 100.0), (8.0, 120.0)];
-        let m = margins(&ours, &reference);
-        // Area at 10: ours slower than all of ours is served by (9, 90): 0.9. At 8: between
-        // (7, 130) and (9, 90): 110, over 120.
-        assert!((m.area[1].ratio.unwrap() - 0.9).abs() < 1e-12);
-        assert!((m.area[0].ratio.unwrap() - 110.0 / 120.0).abs() < 1e-12);
-        assert_eq!(m.losses, 0);
-        assert!(m.worst.unwrap() < 1.0);
-        // A reference faster than our fastest: no area at that period.
-        let m = margins(&ours, &[(6.0, 200.0)]);
-        assert_eq!(m.area[0].ours, None);
-        assert_eq!(m.losses, 1);
-        assert!(m.grade().starts_with("n/a"), "{}", m.grade());
-        // A reference with an area below our smallest: no period at that area.
-        let m = margins(&ours, &[(20.0, 50.0)]);
-        assert_eq!(m.period[0].ours, None);
-        assert_eq!(m.losses, 1);
     }
 }

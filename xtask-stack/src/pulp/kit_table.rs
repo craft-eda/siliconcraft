@@ -13,7 +13,6 @@ use super::proc::yosys;
 
 /// The script, relative to the workspace root.
 pub(crate) const SCRIPT: &str = "bench/reference/synth.ys";
-const GOLDEN_MAP: &str = "bench/reference/golden_map.v";
 /// The library and design entries, relative to the workspace root.
 pub(crate) const CONFIG: &str = "bench/reference/synth.toml";
 
@@ -239,7 +238,6 @@ pub struct Paths<'a> {
     pub lib: &'a Path,
     pub constr_file: &'a Path,
     pub out: &'a Path,
-    pub golden_map: &'a Path,
 }
 
 /// The text of the constraint file of `abc -constr`.
@@ -255,8 +253,6 @@ pub fn constr_text(lib: &Library) -> String {
 pub struct Inputs {
     pub sources: Vec<PathBuf>,
     pub options: Vec<String>,
-    /// The headers the sources reach by `include` (found for a corpus list).
-    pub headers: Vec<PathBuf>,
 }
 
 /// The directory of the nix input named by environment variable `var`.
@@ -360,11 +356,7 @@ pub fn inputs(
         std::fs::write(&copy, text)?;
         sources.push(copy);
     }
-    Ok(Inputs {
-        sources,
-        options,
-        headers: Vec::new(),
-    })
+    Ok(Inputs { sources, options })
 }
 
 /// The sources and options of the corpus variant `id`: the files of its list (a source the corpus
@@ -391,11 +383,9 @@ fn pulp_inputs(root: &Path, id: &str) -> Result<Inputs> {
             .map(|d| format!("-I {}", d.display())),
     );
     options.extend(list.defines.iter().map(|d| format!("-D {d}")));
-    let headers = filelist::headers(&list)?;
     Ok(Inputs {
         sources: list.sources,
         options,
-        headers,
     })
 }
 
@@ -425,7 +415,6 @@ pub fn fill(template: &str, design: &Design, lib: &Library, paths: &Paths) -> Re
         ("tielo_cell", lib.tielo.cell.clone()),
         ("tielo_pin", lib.tielo.pin.clone()),
         ("out", paths.out.display().to_string()),
-        ("golden_map", paths.golden_map.display().to_string()),
         (
             "blackbox_cmds",
             design
@@ -459,17 +448,7 @@ pub fn fill(template: &str, design: &Design, lib: &Library, paths: &Paths) -> Re
 pub(crate) struct Prepared<'a> {
     pub design: &'a Design,
     pub lib_file: PathBuf,
-    /// The filled script text.
-    pub script: String,
     pub script_file: PathBuf,
-    /// The source files the script reads.
-    pub sources: Vec<PathBuf>,
-    /// The headers the sources reach.
-    pub headers: Vec<PathBuf>,
-    /// The text of the constraint file of `abc -constr` (written to `dir/constr.txt`).
-    pub constr: String,
-    /// The golden map file the script reads.
-    pub golden_map: PathBuf,
 }
 
 /// Runs the script `script_rel` for design `name` into `out` and returns the design and the
@@ -516,14 +495,9 @@ pub(crate) fn prepare_script<'a>(
     let constr_file = dir.join("constr.txt");
     let constr = constr_text(lib);
     std::fs::write(&constr_file, &constr)?;
-    let Inputs {
-        sources,
-        options,
-        headers,
-    } = inputs(root, design, &env_dir, dir)?;
+    let Inputs { sources, options } = inputs(root, design, &env_dir, dir)?;
     let template = std::fs::read_to_string(root.join(script_rel))
         .with_context(|| format!("cannot read {script_rel}"))?;
-    let golden_map = root.join(GOLDEN_MAP);
     let script = fill(
         &template,
         design,
@@ -534,7 +508,6 @@ pub(crate) fn prepare_script<'a>(
             lib: &lib_file,
             constr_file: &constr_file,
             out,
-            golden_map: &golden_map,
         },
     )?;
     let script_file = dir.join("synth.ys");
@@ -542,12 +515,7 @@ pub(crate) fn prepare_script<'a>(
     Ok(Prepared {
         design,
         lib_file,
-        script,
         script_file,
-        sources,
-        headers,
-        constr,
-        golden_map,
     })
 }
 
@@ -688,7 +656,6 @@ mod tests {
                 lib: Path::new("/l/x.lib"),
                 constr_file: Path::new("/c.txt"),
                 out: Path::new("/o.v"),
-                golden_map: Path::new("/m.v"),
             },
         )
     }

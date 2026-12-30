@@ -937,30 +937,6 @@ pub(crate) fn period_at_area(front: &[(f64, f64)], area: f64) -> Option<f64> {
     None
 }
 
-/// [`area_at_period`], extended past the slow end of the front: a period slower than every point
-/// is served by the slowest point (the smallest area), which meets it. `None` only for a period
-/// faster than the fastest point.
-pub(crate) fn area_at_period_reach(front: &[(f64, f64)], period: f64) -> Option<f64> {
-    let s = staircase(front);
-    let last = s.last()?;
-    if period >= last.0 {
-        return Some(last.1);
-    }
-    area_at_period(front, period)
-}
-
-/// [`period_at_area`], extended past the large end of the front: an area above every point is
-/// served by the fastest point. `None` only for an area below the smallest point.
-pub(crate) fn period_at_area_reach(front: &[(f64, f64)], area: f64) -> Option<f64> {
-    let s = staircase(front);
-    let first = s.first()?;
-    let hi = s.iter().map(|p| p.1).reduce(f64::max)?;
-    if area >= hi {
-        return Some(first.0);
-    }
-    period_at_area(front, area)
-}
-
 /// The overflow guard: a point counts only when its overflow is known and no more than the
 /// control's. A point or a control without an overflow does not count.
 pub(crate) fn overflow_ok(point: &FrontPoint, control: &FrontPoint) -> bool {
@@ -1490,7 +1466,6 @@ Path Type: max
 
     fn lib_cell(area: f64) -> crate::synth_area::LibCell {
         crate::synth_area::LibCell {
-            class: "",
             area,
             kind: crate::synth_area::CellKind::Other,
         }
@@ -1525,7 +1500,6 @@ Path Type: max
         libs.insert(
             "dff".into(),
             crate::synth_area::LibCell {
-                class: "",
                 area: 20.0,
                 kind: crate::synth_area::CellKind::Flop,
             },

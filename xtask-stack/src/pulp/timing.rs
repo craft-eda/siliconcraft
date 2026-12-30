@@ -966,7 +966,7 @@ pub(crate) fn cross_in_ours(output: &str, endpoint: &str, opensta_ns: f64) -> Re
     Ok(CrossPath::new(endpoint, opensta_ns, delay_ns(first)?))
 }
 
-/// The script of `OpenSTA`: the script of `bench ref-synth --design` and the paths. Inside it:
+/// The script of `OpenSTA`: the script of the sign-off timing and the paths. Inside it:
 /// the critical path of each group (`CRITICAL_*`); with `cross_endpoint` the worst setup path to
 /// that endpoint (`CROSS_*`); with `design_sdc` the constraint file of the variant's period read
 /// over the first one (a clock of the same name takes the new period) and the setup endpoint
@@ -981,7 +981,7 @@ pub(crate) fn sta_script(
     design_sdc: Option<&Path>,
 ) -> String {
     let mut s = String::new();
-    // The first file is read by the script of `bench ref-synth`; the others go before it.
+    // The first file is read by the script of the sign-off timing; the others go before it.
     for l in libs.iter().skip(1) {
         let _ = writeln!(s, "read_liberty {}", l.display());
     }
@@ -1139,7 +1139,7 @@ fn setup_endpoints(text: &str) -> u64 {
 /// # Errors
 /// No slack line, no critical path block, or no setup path in it.
 pub(crate) fn parse_sta(text: &str, unit_ns: f64) -> Result<ModeTiming> {
-    // The numbers are those of the script of `bench ref-synth`: it has to be there.
+    // The numbers are those of the sign-off script: it has to be there.
     crate::sta_text::parse_sta(text).context("no slack in the OpenSTA output")?;
     let block =
         between(text, "CRITICAL_BEGIN", "CRITICAL_END").context("no critical path block")?;

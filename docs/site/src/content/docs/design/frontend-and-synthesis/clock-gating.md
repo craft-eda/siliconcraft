@@ -268,7 +268,7 @@ Area moves by at most 0.009 % at any point. `hold_conflicts` 100 and 1000 both g
 
 - `enable` turns off by default if the power win does not hold on the other designs of the corpus or on asap7, or if the area and best period of those designs get worse. The enables that no gate takes stay on the flops as multiplexers, so a design with few large enable groups loses; a run "knob on, nothing gated" against "knob off" would show that cost. A flow that fails timing after clock tree synthesis because of the gates (the skew above) points to clock tree work on gated trees ([CTS](/design/cts/)) and not to the default.
 - `hold_cover` turns off by default if a design gates fewer flops with it, or loses area beyond the quality bar of synthesis; its CPU cost (four times the step on cva6) is the number a faster search has to lower.
-- `hold` turns off by default if a design gates fewer flops with it, or loses area beyond the quality bar of synthesis (area and critical path below the reference flow).
+- `hold` turns off by default if a design gates fewer flops with it, or loses area beyond the quality bar of synthesis (minimum period and area at it after placement, against ORFS).
 - `min_width` changes when widths 8 and 16, or another design, give a lower power sum than 4.
 - `implication` turns on if a measurement shows that the extra gated bits lower power by more than the 35 to 40 % CPU of the step and the area cost justify; the share of bits it gates (0.04 to 0.1 %) is the number to beat.
 - `implication_conflicts` and `max_candidates` change when the budget sweep shows a design where more conflicts or candidates gate more bits.

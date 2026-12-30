@@ -1,5 +1,5 @@
 //! The synthesis flow of our platform over the corpus variants, the first part of
-//! `bench corpus pnr` and the flow of `bench synth-compare`.
+//! `bench corpus pnr`.
 //!
 //! The flow: `lib.load` (sky130 HD), `read`, `elaborate`, `io.read_sdc` (the SDC of the variant,
 //! read before the stage `lower` so that the pins it names are kept, and which the stage `map`
@@ -173,20 +173,9 @@ pub(crate) enum Buffering {
     /// buffer trees of the nets that one stage of the largest buffer cannot carry, before any
     /// placement. No trial placement and no design-rule step.
     Logical,
-    /// The mode of the stored rows that ran a second map for delay after the stage `uniquify`:
-    /// read from a record, never run.
-    #[value(skip)]
-    #[allow(
-        dead_code,
-        reason = "the mode of stored rows: the tests of the recorded files read it, no command runs it"
-    )]
-    DelayMap,
     /// Neither: the flow without buffering, the baseline of the cost.
     Off,
 }
-
-/// The buffering mode of the corpus flows when no `--buffering` is given.
-pub(crate) const DEFAULT_BUFFERING: Buffering = Buffering::Full;
 
 /// The step knobs of `drc_before` and `drc_after`: the delays and slews from the Liberty
 /// tables, no wires (the view of the `no_wire` columns). Step knobs, never a `--set`: a `--set`
@@ -305,10 +294,9 @@ const OUTPUT_STEPS: [&str; 6] = [
     "drc_after",
 ];
 
-/// True when the flow in `mode` runs a step that the modes `modes` run. `DelayMap` runs none:
-/// it is the mode of stored rows.
+/// True when the flow in `mode` runs a step that the modes `modes` run.
 fn runs_in(mode: Buffering, modes: &[Buffering]) -> bool {
-    mode != Buffering::DelayMap && modes.contains(&mode)
+    modes.contains(&mode)
 }
 
 /// The CPU time limit of a variant that has no `[[cpu_limit]]` row and no `--cpu-limit`, in s.
@@ -372,9 +360,6 @@ pub(crate) struct Options {
     /// Keep the sign-off files of each variant (`SIGNOFF_DIR`): the trial placement of
     /// The stage `buffer` as DEF, the netlist and the constraint file the flow read.
     pub signoff: bool,
-    /// Keep the written netlist and the constraint file in `signoff/` without the trial
-    /// placement (`bench synth-compare` in a mode with no the stage `buffer`). Not with `signoff`.
-    pub keep_netlist: bool,
 }
 
 impl Options {
@@ -399,17 +384,6 @@ impl Options {
         } else {
             self.kit.target()
         }
-    }
-}
-
-/// The mode of a recorded row: `full`, `delay-map` (`uniquify` in older files), anything else
-/// (and a row with no field) is `off`.
-#[cfg(test)]
-fn recorded_mode(mode: Option<&str>) -> Buffering {
-    match mode {
-        Some("full") => Buffering::Full,
-        Some("delay-map" | "uniquify") => Buffering::DelayMap,
-        _ => Buffering::Off,
     }
 }
 
@@ -2121,7 +2095,7 @@ fn prepare(
         sets.extend(["--set".to_owned(), x.clone()]);
     }
     let sets = last_wins(sets);
-    if env.o.signoff || env.o.keep_netlist {
+    if env.o.signoff {
         std::fs::create_dir_all(work.join(SIGNOFF_DIR))?;
     }
     let equiv = env.o.equiv.as_ref().map(|_| EquivStep {
@@ -2180,7 +2154,6 @@ fn buffering_row(
 ) -> Result<Option<BufferingRow>> {
     let name = match mode {
         Buffering::Off => "off",
-        Buffering::DelayMap => "delay-map",
         Buffering::Full => "full",
         Buffering::Logical => "logical",
     };
@@ -2397,7 +2370,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         outputs.insert("timing_correlate".to_owned(), o);
     }
     let equiv = read_equiv(env, &work);
-    if env.o.signoff || env.o.keep_netlist {
+    if env.o.signoff {
         keep_signoff(env, v, &work);
     }
     clean(&work);
@@ -2577,7 +2550,6 @@ mod tests {
             extra_sets: Vec::new(),
             period_ps: None,
             signoff: false,
-            keep_netlist: false,
         };
         let areas = BTreeMap::new();
         let data = BTreeMap::from([("big.v".to_owned(), 6000)]);
@@ -2647,15 +2619,6 @@ mod tests {
         assert_eq!(resolve_cpu_limit(None, None), DEFAULT_CPU_LIMIT_S);
     }
     use crate::synth_area::flow_text;
-
-    /// A recorded row with the mode `uniquify` is a `delay-map` row; no field is `off`.
-    #[test]
-    fn a_recorded_mode_uniquify_reads_as_delay_map() {
-        assert_eq!(recorded_mode(Some("uniquify")), Buffering::DelayMap);
-        assert_eq!(recorded_mode(Some("delay-map")), Buffering::DelayMap);
-        assert_eq!(recorded_mode(Some("full")), Buffering::Full);
-        assert_eq!(recorded_mode(None), Buffering::Off);
-    }
 
     fn step(name: &str, status: Status) -> StepRow {
         StepRow {
@@ -2865,7 +2828,6 @@ mod tests {
             extra_sets: Vec::new(),
             period_ps: None,
             signoff: false,
-            keep_netlist: false,
         };
         let areas = BTreeMap::new();
         let env = Env {
@@ -2947,7 +2909,6 @@ mod tests {
             extra_sets: Vec::new(),
             period_ps,
             signoff: false,
-            keep_netlist: false,
         };
         let (o, o2) = (mk(None), mk(Some(9000)));
         let areas = BTreeMap::new();
@@ -3034,7 +2995,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             extra_sets: Vec::new(),
             period_ps: None,
             signoff: false,
-            keep_netlist: false,
         };
         let areas = BTreeMap::new();
         let env = Env {
@@ -3136,7 +3096,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             extra_sets: Vec::new(),
             period_ps: None,
             signoff: true,
-            keep_netlist: false,
         };
         let text = format!("{:#}", run(tmp.path(), &o).unwrap_err());
         assert!(text.contains("--signoff needs --buffering full"), "{text}");
@@ -3220,7 +3179,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             extra_sets: vec!["run.threads=2".into()],
             period_ps: None,
             signoff: false,
-            keep_netlist: false,
         };
         let text = format!("{:#}", run(tmp.path(), &o).unwrap_err());
         assert!(text.contains("--set run.threads is refused"), "{text}");
@@ -3316,7 +3274,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             extra_sets: Vec::new(),
             period_ps: None,
             signoff: false,
-            keep_netlist: false,
         };
         // The default flow has exactly one `map` stage, for area.
         let v = o.steps();
@@ -3331,8 +3288,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         };
         assert_eq!(maps(&v), 1, "{v:?}");
         assert!(!v.contains(&"map_delay"), "{v:?}");
-        // The mode `delay-map` of the stored rows is no mode of the command line.
-        assert!(<Buffering as clap::ValueEnum>::from_str("delay-map", true).is_err());
         assert!(!STEPS.contains(&"map_delay"));
         assert!(!BACK_STEPS.iter().any(|(p, _, _)| *p == "map_delay"));
         let at = |k: &str| v.iter().position(|s| *s == k).unwrap();
@@ -3541,15 +3496,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             (full.netlist_bytes, full.netlist_modules),
             (Some(10), Some(2))
         );
-        // The copies only: files left in the folder give no buffer column.
-        let uniq = buffering_row(Buffering::DelayMap, dir, 100.0, (10, 2))
-            .unwrap()
-            .unwrap();
-        assert_eq!(uniq.mode, "delay-map");
-        assert!(
-            uniq.buffers.is_none() && uniq.codes.is_empty() && uniq.drc_before.no_wire.is_none()
-        );
-        assert_eq!(uniq.netlist_bytes, Some(10));
         // No buffering: only the size of the netlist, the baseline of the cost of the copies.
         let base = buffering_row(Buffering::Off, dir, 100.0, (10, 2))
             .unwrap()
@@ -3668,7 +3614,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             extra_sets: Vec::new(),
             period_ps: None,
             signoff: false,
-            keep_netlist: false,
         };
         assert!(!o.steps().contains(&EQUIV_RECORD_STEP));
         o.equiv = Some(EquivRun {
@@ -3990,7 +3935,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             extra_sets: Vec::new(),
             period_ps: None,
             signoff: false,
-            keep_netlist: false,
         };
         let areas = BTreeMap::new();
         let env = Env {
@@ -4086,7 +4030,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             extra_sets: Vec::new(),
             period_ps: None,
             signoff: false,
-            keep_netlist: false,
         };
         let areas = BTreeMap::new();
         let env = Env {
@@ -4384,7 +4327,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             extra_sets: vec!["corpus.scan=true".to_owned()],
             period_ps: None,
             signoff: false,
-            keep_netlist: false,
         };
         let steps = o.steps();
         let at = |n: &str| steps.iter().position(|s| *s == n).unwrap();
@@ -4484,7 +4426,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             extra_sets: Vec::new(),
             period_ps: None,
             signoff: false,
-            keep_netlist: false,
         };
         let areas = BTreeMap::new();
         let pkg = PathBuf::from(std::env::var_os("SC_RTL_BENCH").unwrap());

@@ -1,5 +1,5 @@
 # SDC of the pinned gate-level design `ibex-small` (Ibex `small` configuration, `ibex_top`,
-# synthesised by `cargo xtask bench ref-synth --design ibex-small`). Units: ns, pF.
+# read by `bench synth-area` and `bench sec`). Units: ns, pF.
 #
 # One clock of 17.5 ns. The input and output delays are 20 % of the period (3.5 ns). The inputs are
 # driven by `sky130_fd_sc_hd__buf_2` and the outputs load 10 fF, the values of the constraint
