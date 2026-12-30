@@ -780,7 +780,7 @@ mod tests {
             buffers: vec![],
             site: String::new(),
             io_layers: crate::pulp::kit::IoLayers::default(),
-            wire: Some(crate::place_eval::WireRc::default()),
+            wire: Some(crate::pulp::kit_wire::WireRc::default()),
             tap: None,
             reference: None,
             tie_cells: std::collections::BTreeMap::new(),

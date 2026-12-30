@@ -621,7 +621,7 @@ pub(crate) struct KitEntry {
     pub route_max_layer: Option<String>,
     /// The capacity reserve of `route.global` (`route.estimate.reserve_*`).
     #[serde(default)]
-    pub route_reserve: Option<crate::place_eval::ReserveKit>,
+    pub route_reserve: Option<crate::pulp::kit_wire::ReserveKit>,
     /// The target density of the global placements of `bench corpus pnr`
     /// (`place.global.target_density`).
     #[serde(default)]
@@ -769,7 +769,7 @@ pub(crate) struct KitData {
     pub route_tile_um: Option<f64>,
     pub route_min_layer: Option<String>,
     pub route_max_layer: Option<String>,
-    pub route_reserve: Option<crate::place_eval::ReserveKit>,
+    pub route_reserve: Option<crate::pulp::kit_wire::ReserveKit>,
     pub place_density: Option<f64>,
     pub datapath_timer_error_ps: Option<f64>,
     pub wire_signal: Option<WireRcRow>,
@@ -1063,7 +1063,7 @@ pub(crate) struct CtsKit {
     /// `cts.max_slew_ps`; none: unset (the Liberty `max_transition` limits).
     pub max_slew_ps: Option<f64>,
     /// The wire estimate of the kit: `wire.signal_*` and `wire.clock_*`.
-    pub wire: crate::place_eval::WireRc,
+    pub wire: crate::pulp::kit_wire::WireRc,
 }
 
 impl CtsKit {
@@ -1101,7 +1101,7 @@ pub(crate) fn cts_kit(text: &str, kit: Kit) -> Result<Option<CtsKit>> {
     Ok(Some(CtsKit {
         cells,
         max_slew_ps: slew,
-        wire: crate::place_eval::kit_wire(text, kit)?,
+        wire: crate::pulp::kit_wire::kit_wire(text, kit)?,
     }))
 }
 
@@ -1137,7 +1137,7 @@ pub(crate) fn datapath_timer_error_ps(text: &str, kit: Kit) -> Result<f64> {
 /// The routing grid of `kit` in the text of the configuration (`route_tile_um`,
 /// `route_min_layer`, `route_max_layer`); none when the kit lists no `route_tile_um`. A tile not
 /// above 0, or a tile without both layers, is an error.
-pub(crate) fn route_kit(text: &str, kit: Kit) -> Result<Option<crate::place_eval::RouteGrid>> {
+pub(crate) fn route_kit(text: &str, kit: Kit) -> Result<Option<crate::pulp::kit_wire::RouteGrid>> {
     let d = data(text, kit)?;
     let (name, tile, lo, hi, reserve) = (
         d.label,
@@ -1158,7 +1158,7 @@ pub(crate) fn route_kit(text: &str, kit: Kit) -> Result<Option<crate::place_eval
     let (Some(min_layer), Some(max_layer)) = (lo, hi) else {
         bail!("{CONFIG}: kit `{name}` has `route_tile_um` but not both routing layers");
     };
-    Ok(Some(crate::place_eval::RouteGrid {
+    Ok(Some(crate::pulp::kit_wire::RouteGrid {
         tile_um: tile,
         min_layer,
         max_layer,
@@ -1176,7 +1176,7 @@ pub(crate) struct BufferingKit {
     pub io_layers: IoLayers,
     /// The unit RC of the signal and clock wires, the knobs `wire.*`; none: the kit has no rows
     /// and the timer takes the mean over the routing layers of the library.
-    pub wire: Option<crate::place_eval::WireRc>,
+    pub wire: Option<crate::pulp::kit_wire::WireRc>,
     /// The target density of the trial placement (`place.global.target_density`): that of the
     /// global placements of the corpus flow (`place_density`), so the trial models the
     /// placement it predicts.
@@ -1198,7 +1198,7 @@ impl BufferingKit {
         buffers: &[String],
         site: Option<&str>,
         io_layers: IoLayers,
-        wire: Option<crate::place_eval::WireRc>,
+        wire: Option<crate::pulp::kit_wire::WireRc>,
         place_density: Option<f64>,
     ) -> Result<BufferingKit> {
         let miss = |what: &str| {
@@ -1261,7 +1261,11 @@ impl BufferingKit {
             "synth.wire.io_layers_vertical",
             serde_json::to_string(&self.io_layers.vertical)?,
         ));
-        for (k, v) in self.wire.iter().flat_map(crate::place_eval::WireRc::knobs) {
+        for (k, v) in self
+            .wire
+            .iter()
+            .flat_map(crate::pulp::kit_wire::WireRc::knobs)
+        {
             out.extend(one(k, format!("{v:?}")));
         }
         if let Some(t) = &self.tap {
@@ -1478,7 +1482,7 @@ fn prepare_library(root: &Path, kit: Kit, sc: &Path, text: &str, name: &str) -> 
                 &d.buffers,
                 d.site.as_deref(),
                 IoLayers::of(name, &d.io_layers_horizontal, &d.io_layers_vertical)?,
-                crate::place_eval::flow_wire_or_layers(text, kit)?,
+                crate::pulp::kit_wire::flow_wire_or_layers(text, kit)?,
                 d.place_density,
             )?
         },
@@ -1534,7 +1538,7 @@ fn prepare_entry(root: &Path, kit: Kit, sc: &Path, text: &str) -> Result<KitFile
                 &e.buffers,
                 e.site.as_deref(),
                 IoLayers::of(name, &e.io_layers_horizontal, &e.io_layers_vertical)?,
-                crate::place_eval::flow_wire_or_layers(text, kit)?,
+                crate::pulp::kit_wire::flow_wire_or_layers(text, kit)?,
                 e.place_density,
             )?
         },
@@ -1845,13 +1849,13 @@ mod tests {
         let k = Kit::named("ics55").unwrap();
         let text = std::fs::read_to_string(crate::xtask_dir().join("..").join(CONFIG)).unwrap();
         assert!(
-            crate::place_eval::flow_wire_or_layers(&text, k)
+            crate::pulp::kit_wire::flow_wire_or_layers(&text, k)
                 .unwrap()
                 .is_none()
         );
         let without = text.replace("wire_layers = true\n", "");
         assert_ne!(without, text);
-        let e = crate::place_eval::flow_wire_or_layers(&without, k)
+        let e = crate::pulp::kit_wire::flow_wire_or_layers(&without, k)
             .unwrap_err()
             .to_string();
         assert!(e.contains("no `wire_layers = true`"), "{e}");
@@ -1923,7 +1927,7 @@ mod tests {
         assert_eq!(e.tie_cells["TIELOX1_9TSVT"], "low");
         // No wire rows: the timer takes the mean over the routing layers of the library.
         assert!(
-            crate::place_eval::flow_wire_or_layers(&text, k)
+            crate::pulp::kit_wire::flow_wire_or_layers(&text, k)
                 .unwrap()
                 .is_none()
         );
@@ -2236,7 +2240,7 @@ mod tests {
                 &lib.io_layers_vertical,
             )
             .unwrap(),
-            Some(crate::place_eval::flow_wire(&text, Kit::SKY130).unwrap()),
+            Some(crate::pulp::kit_wire::flow_wire(&text, Kit::SKY130).unwrap()),
             lib.place_density,
         )
         .unwrap();
@@ -2329,7 +2333,7 @@ mod tests {
             resistance_kohm_per_um: 0.001,
             capacitance_ff_per_um: 0.2,
         };
-        let w = || crate::place_eval::WireRc::of("kit `k`", Some(row), Some(row)).unwrap();
+        let w = || crate::pulp::kit_wire::WireRc::of("kit `k`", Some(row), Some(row)).unwrap();
         let err = BufferingKit::new("k", &[], Some("s"), l(), Some(w()), Some(0.5)).unwrap_err();
         assert!(format!("{err}").contains("no `buffers`"), "{err}");
         let err =
@@ -2344,12 +2348,12 @@ mod tests {
             format!("{err}").contains("`place_density` outside (0, 1]"),
             "{err}"
         );
-        let err = crate::place_eval::WireRc::of("kit `k`", None, Some(row)).unwrap_err();
+        let err = crate::pulp::kit_wire::WireRc::of("kit `k`", None, Some(row)).unwrap_err();
         assert!(
             format!("{err}").contains("kit `k` has no `wire_signal`"),
             "{err}"
         );
-        let err = crate::place_eval::WireRc::of("kit `k`", Some(row), None).unwrap_err();
+        let err = crate::pulp::kit_wire::WireRc::of("kit `k`", Some(row), None).unwrap_err();
         assert!(
             format!("{err}").contains("kit `k` has no `wire_clock`"),
             "{err}"
@@ -2429,7 +2433,7 @@ mod tests {
             &e.buffers,
             e.site.as_deref(),
             IoLayers::of("asap7", &e.io_layers_horizontal, &e.io_layers_vertical).unwrap(),
-            Some(crate::place_eval::flow_wire(&text, Kit::ASAP7).unwrap()),
+            Some(crate::pulp::kit_wire::flow_wire(&text, Kit::ASAP7).unwrap()),
             e.place_density,
         )
         .unwrap();

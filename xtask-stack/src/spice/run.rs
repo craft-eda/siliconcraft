@@ -1772,7 +1772,7 @@ fn read_case(
         Kind::Sky130 => crate::pulp::kit::Kit::SKY130,
         Kind::Asap7 => crate::pulp::kit::Kit::ASAP7,
     };
-    let c_per_um = crate::place_eval::kit_wire(&config, kit)?
+    let c_per_um = crate::pulp::kit_wire::kit_wire(&config, kit)?
         .signal
         .capacitance_ff_per_um;
     // The load and the stratum of every stage.
@@ -2422,7 +2422,7 @@ pub fn prepare_case(
         Kind::Sky130 => crate::pulp::kit::Kit::SKY130,
         Kind::Asap7 => crate::pulp::kit::Kit::ASAP7,
     };
-    let wire = crate::place_eval::kit_wire(&config, kit)?;
+    let wire = crate::pulp::kit_wire::kit_wire(&config, kit)?;
     super::case::write(&super::case::Options {
         def: def.to_owned(),
         sdc: sdc.to_owned(),

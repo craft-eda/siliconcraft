@@ -30,8 +30,10 @@ use anyhow::{Context, Result, bail};
 use serde_json::json;
 
 use crate::corpus::step_text;
-use crate::place_eval::{route_grid, sha256_hex};
 use crate::pulp::kit::Kit;
+use crate::pulp::kit_wire::route_grid;
+use crate::pulp::openroad::{openroad, run_tool_within};
+use crate::pulp::results::sha256_hex;
 
 /// The command line of `bench route-detailed`.
 #[allow(
@@ -66,7 +68,7 @@ pub(crate) struct Options {
 fn flow(
     sclibs: &[PathBuf],
     def: &Path,
-    g: &crate::place_eval::RouteGrid,
+    g: &crate::pulp::kit_wire::RouteGrid,
     routed: &str,
     guides: &str,
 ) -> Result<String> {
@@ -103,7 +105,7 @@ fn route_tcl(
     platform: &Path,
     lefs: &[PathBuf],
     def: &Path,
-    g: &crate::place_eval::RouteGrid,
+    g: &crate::pulp::kit_wire::RouteGrid,
     threads: u32,
     out: &Path,
     adjustment: f64,
@@ -212,57 +214,6 @@ fn reference_iterations(log: &str) -> String {
     out
 }
 
-/// The wall time in seconds that a tool run may take unless the command line says otherwise.
-pub(crate) const TOOL_TIMEOUT_S: u64 = 7200;
-
-pub(crate) fn run_tool(
-    work: &Path,
-    name: &str,
-    argv: &[String],
-) -> Result<(crate::pulp::proctree::Measured, String)> {
-    run_tool_within(work, name, argv, TOOL_TIMEOUT_S)
-}
-
-/// `run_tool` with a wall limit of `timeout_s` seconds.
-pub(crate) fn run_tool_within(
-    work: &Path,
-    name: &str,
-    argv: &[String],
-    timeout_s: u64,
-) -> Result<(crate::pulp::proctree::Measured, String)> {
-    let exe = std::env::current_exe().context("the xtask binary")?;
-    let (m, log) = crate::pulp::proc::measure(&exe, work, work, name, timeout_s, 64, argv)?;
-    if m.exit_code != Some(0) {
-        bail!(
-            "{name} failed ({m:?}):\n{}",
-            crate::pulp::proc::tail(&log, 40)
-        );
-    }
-    let text = std::fs::read_to_string(&log).unwrap_or_default();
-    Ok((m, text))
-}
-
-pub(crate) fn openroad(
-    bin: &Path,
-    work: &Path,
-    name: &str,
-    tcl: &str,
-) -> Result<(crate::pulp::proctree::Measured, String)> {
-    let file = work.join(format!("{name}.tcl"));
-    std::fs::write(&file, tcl)?;
-    run_tool(
-        work,
-        name,
-        &[
-            bin.display().to_string(),
-            "-no_init".to_owned(),
-            "-no_splash".to_owned(),
-            "-exit".to_owned(),
-            file.display().to_string(),
-        ],
-    )
-}
-
 /// The wall time of the step `detailed` from the stream of a run: from the end of the step
 /// before it to its end, in milliseconds.
 fn step_wall_ms(path: &Path) -> f64 {
@@ -366,7 +317,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
     let sc = crate::ref_designs::sc_binary(root)?;
     let kit = crate::pulp::kit::prepare(root, o.kit, &sc)?;
     let list = crate::place_eval::placements(&o.defs)?;
-    let stamp = crate::place_eval::now_stamp();
+    let stamp = crate::pulp::results::now_stamp();
     let dir = o
         .out
         .clone()
@@ -557,6 +508,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pulp::openroad::TOOL_TIMEOUT_S;
 
     fn options() -> Options {
         Options {

@@ -339,7 +339,7 @@ const JUDGE_TIME_UNIT_NS: f64 = 0.001;
 /// The files the judge reads.
 pub(crate) struct Judge {
     pub openroad: PathBuf,
-    pub files: crate::cts_compare::OrFiles,
+    pub files: crate::pulp::openroad::OrFiles,
 }
 
 const MARK_CLK: &str = "SC_FRONT_CLK ";
@@ -366,7 +366,7 @@ impl Judge {
     /// clocks, the placement parasitics, the clock-network cells, the hold buffers and the setup
     /// paths. Recovery and removal checks are off: they are not endpoints.
     pub(crate) fn script(&self, def: &Path, sdc: &Path, generated: &[String]) -> String {
-        let mut t = crate::cts_compare::or_read_io(&self.files, def, sdc, false);
+        let mut t = crate::pulp::openroad::or_read_io(&self.files, def, sdc, false);
         // The calculator is pinned, so a new default of OpenSTA cannot move the judge: `bench
         // timing-correlate --stages` checks that the default is this one.
         let _ = writeln!(
@@ -450,7 +450,7 @@ impl Judge {
         let text = std::fs::read_to_string(sdc)
             .with_context(|| format!("cannot read {}", sdc.display()))?;
         let generated = generated_clocks(&text)?;
-        let (_, log) = crate::route_detailed::openroad(
+        let (_, log) = crate::pulp::openroad::openroad(
             &self.openroad,
             work,
             "front-judge",
@@ -1407,7 +1407,7 @@ Path Type: max
     fn the_judge_sets_the_activity_of_inputs_and_registers_before_the_power_report() {
         let j = Judge {
             openroad: PathBuf::from("/x/openroad"),
-            files: crate::cts_compare::OrFiles {
+            files: crate::pulp::openroad::OrFiles {
                 lefs: vec![],
                 libertys: vec![],
                 set_rc: PathBuf::from("/x/setRC.tcl"),
@@ -1432,7 +1432,7 @@ Path Type: max
     fn the_judge_asks_for_the_worst_path_of_every_clock_edge_pair_exactly() {
         let j = Judge {
             openroad: PathBuf::from("/x/openroad"),
-            files: crate::cts_compare::OrFiles {
+            files: crate::pulp::openroad::OrFiles {
                 lefs: vec![],
                 libertys: vec![],
                 set_rc: PathBuf::from("/x/setRC.tcl"),
@@ -1462,7 +1462,7 @@ Path Type: max
         assert_eq!(names, ["clk_slow"]);
         let j = Judge {
             openroad: PathBuf::from("/x/openroad"),
-            files: crate::cts_compare::OrFiles {
+            files: crate::pulp::openroad::OrFiles {
                 lefs: vec![],
                 libertys: vec![],
                 set_rc: PathBuf::from("/x/setRC.tcl"),

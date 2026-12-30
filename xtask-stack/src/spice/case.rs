@@ -18,7 +18,7 @@ use sc_cmd_base::BuildId;
 use serde_json::json;
 
 use crate::corpus::step_text;
-use crate::place_eval::{WireRc, step_knobs};
+use crate::pulp::kit_wire::{WireRc, step_knobs};
 
 /// The inputs.
 pub struct Options {

@@ -7,10 +7,12 @@
 //! `serde_json`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 
 /// The arguments that ask the version control whether the tree has changes. The result files are
 /// left out, so the runs of one session can be recorded one after the other before they are
@@ -101,7 +103,7 @@ impl Machine {
             self.cores,
             self.mem_total_mib / 1024
         );
-        crate::place_eval::sha256_hex(text.as_bytes())[..16].to_owned()
+        sha256_hex(text.as_bytes())[..16].to_owned()
     }
 }
 
@@ -214,6 +216,27 @@ pub(crate) fn print_issues(classes: &BTreeSet<String>, issues: &BTreeMap<String,
     );
 }
 
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .fold(String::new(), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        })
+}
+
+/// The UTC time of now, as the result files name it.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the time stamp of the result file name, not a result"
+)]
+pub(crate) fn now_stamp() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    crate::pulp::results::utc_stamp(secs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,10 +271,7 @@ mod tests {
         assert_ne!(a.host_key(), more_cores.host_key());
         let key = a.host_key();
         assert_eq!(key.len(), 16);
-        assert_eq!(
-            key,
-            crate::place_eval::sha256_hex(b"AMD EPYC 9B45\n16\n62")[..16]
-        );
+        assert_eq!(key, sha256_hex(b"AMD EPYC 9B45\n16\n62")[..16]);
     }
 
     fn set(v: &[&str]) -> BTreeSet<String> {

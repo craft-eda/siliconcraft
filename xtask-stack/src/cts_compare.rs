@@ -33,6 +33,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::pulp::kit::{CtsKit, CtsReference, Kit};
+use crate::pulp::openroad::{OrFiles, or_read_io};
 use crate::pulp::proctree::Measured;
 
 /// The version of the result file.
@@ -186,8 +187,8 @@ fn knobs_text(cts: &CtsKit, set: &[String]) -> Result<String> {
     let _ = writeln!(
         t,
         "\"{}\" = [\"{}\"]",
-        crate::place_eval::DETOUR_KNOB,
-        crate::place_eval::STEINER_LENGTH
+        crate::pulp::kit_wire::DETOUR_KNOB,
+        crate::pulp::kit_wire::STEINER_LENGTH
     );
     let _ = writeln!(
         t,
@@ -378,36 +379,6 @@ fn or_read(files: &OrFiles, def: &Path, sdc: &Path) -> String {
     or_read_io(files, def, sdc, false)
 }
 
-/// The Tcl that records the I/O delays while the SDC is read: `set_input_delay` and
-/// `set_output_delay` are wrapped and store their arguments instead of acting, so that
-/// [`IO_LATENCY_TCL`] can issue them again with the latency of the clock folded in. Every other
-/// command of the file, the clocks, clock groups, uncertainty and false paths, is read as it is.
-pub(crate) const IO_RECORD_TCL: &str = r#"set sc_io_calls {}
-proc sc_io_record {cmd list} {
-  global sc_io_calls
-  lappend sc_io_calls [list $cmd $list]
-}
-foreach cmd {set_input_delay set_output_delay} {
-  rename $cmd sc_orig_$cmd
-  proc $cmd {args} "sc_io_record sc_orig_$cmd \$args"
-}
-"#;
-
-/// The Tcl that puts the original commands back after the file is read.
-const IO_RESTORE_TCL: &str = r"foreach cmd {set_input_delay set_output_delay} {
-  rename $cmd {}
-  rename sc_orig_$cmd $cmd
-}
-";
-
-/// Reads `sdc` with the I/O delays recorded ([`IO_RECORD_TCL`]); [`IO_LATENCY_TCL`] issues them.
-pub(crate) fn io_read_sdc(sdc: &Path) -> String {
-    format!(
-        "{IO_RECORD_TCL}read_sdc {}\n{IO_RESTORE_TCL}",
-        sdc.display()
-    )
-}
-
 /// Propagates every clock that has a source (a virtual clock has none and stays ideal, so its
 /// latency counts).
 pub(crate) const IO_PROPAGATE_TCL: &str = r"foreach clk [all_clocks] {
@@ -501,26 +472,6 @@ pub(crate) const IO_LATENCY_TCL: &str = r#"proc sc_io_apply {} {
 sc_io_apply
 "#;
 
-/// The reading part of a reference script; with `io` the I/O delays are recorded
-/// ([`io_read_sdc`]).
-pub(crate) fn or_read_io(files: &OrFiles, def: &Path, sdc: &Path, io: bool) -> String {
-    let mut t = String::new();
-    for l in &files.lefs {
-        let _ = writeln!(t, "read_lef {}", l.display());
-    }
-    for l in &files.libertys {
-        let _ = writeln!(t, "read_liberty {}", l.display());
-    }
-    let _ = writeln!(t, "read_def {}", def.display());
-    if io {
-        t.push_str(&io_read_sdc(sdc));
-    } else {
-        let _ = writeln!(t, "read_sdc {}", sdc.display());
-    }
-    let _ = writeln!(t, "source {}", files.set_rc.display());
-    t
-}
-
 /// The buffers of the reference tree.
 enum OrTree<'a> {
     /// The buffers of our tree (sky130: the adoption measurement of the design page).
@@ -592,15 +543,6 @@ pub(crate) fn or_eval_io(files: &OrFiles, def: &Path, sdc: &Path, lat: &Path, io
 /// The Tcl line that prints the setup and hold figures of the timer: `SC_TIMING` and the setup
 /// WNS, the setup TNS, the hold WNS and the hold TNS, in the unit of the library.
 pub(crate) const TIMING_LINE: &str = "puts \"SC_TIMING [sta::time_sta_ui [sta::worst_slack_cmd max]] [sta::time_sta_ui [sta::total_negative_slack_cmd max]] [sta::time_sta_ui [sta::worst_slack_cmd min]] [sta::time_sta_ui [sta::total_negative_slack_cmd min]]\"\n";
-
-/// The reference tool's files.
-pub(crate) struct OrFiles {
-    pub(crate) lefs: Vec<PathBuf>,
-    pub(crate) libertys: Vec<PathBuf>,
-    pub(crate) set_rc: PathBuf,
-    /// The time unit of the reports of the tool, in ns (the unit of the Liberty files).
-    pub(crate) time_unit_ns: f64,
-}
 
 /// Runs a reference script under `measure`.
 fn run_or(
@@ -888,7 +830,7 @@ pub fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             dont_use: &kit.dont_use,
         },
     };
-    let stamp = crate::place_eval::now_stamp();
+    let stamp = crate::pulp::results::now_stamp();
     let work_root = root.join("out/cts-compare").join(&stamp);
     let load_start = crate::pulp::host::load_average();
     println!(
@@ -1077,6 +1019,7 @@ fn print_row(r: &Row) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pulp::openroad::io_read_sdc;
 
     #[test]
     fn arrivals_give_latency_and_skew() {
@@ -1107,7 +1050,7 @@ mod tests {
         let w = CtsKit {
             cells: vec!["buf".to_owned()],
             max_slew_ps: Some(400.0),
-            wire: crate::place_eval::WireRc {
+            wire: crate::pulp::kit_wire::WireRc {
                 signal: crate::pulp::kit::WireRcRow {
                     resistance_kohm_per_um: 1.0,
                     capacitance_ff_per_um: 2.0,

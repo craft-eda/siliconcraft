@@ -1570,7 +1570,7 @@ pub(crate) fn orfs_key(orfs: &Path, config_text: &str, sdc_text: &str) -> String
         t.push('\n');
     }
     t.push_str(sdc_text);
-    crate::place_eval::sha256_hex(t.as_bytes())[..16].to_owned()
+    crate::pulp::results::sha256_hex(t.as_bytes())[..16].to_owned()
 }
 
 #[cfg(test)]

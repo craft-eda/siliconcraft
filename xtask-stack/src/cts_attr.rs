@@ -687,7 +687,7 @@ pub fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let args = knob_args(&cts, &o.set, threads);
     let work = root
         .join("out/cts-attr")
-        .join(crate::place_eval::now_stamp());
+        .join(crate::pulp::results::now_stamp());
     std::fs::create_dir_all(&work)?;
     let limits = (timeout_s, mem_cap_gib);
     let load_start = one_minute(&crate::pulp::host::load_average());

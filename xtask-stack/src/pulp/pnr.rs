@@ -89,7 +89,7 @@ use super::synth::{
     first_error_of, variant_inputs, with_period,
 };
 use super::timing;
-use crate::place_eval::RouteGrid;
+use crate::pulp::kit_wire::RouteGrid;
 use crate::synth_area::{LibCells, design_totals, flow_text_with, liberty_files_cells};
 
 /// The version of the row layout of a pnr sweep.
@@ -5174,13 +5174,13 @@ fn select_from(
 }
 
 /// The clock tree data and the wire estimate of the flow on `kit`: the estimate of
-/// [`crate::place_eval::flow_wire`] for the clock tree steps and the timing steps, where the
+/// [`crate::pulp::kit_wire::flow_wire`] for the clock tree steps and the timing steps, where the
 /// clock tree data of [`super::kit::cts_kit`] carries the platform estimate.
 fn flow_cts_and_wire(
     config: &str,
     kit: Kit,
-) -> Result<(Option<CtsKit>, Option<crate::place_eval::WireRc>)> {
-    let wire = crate::place_eval::flow_wire_or_layers(config, kit)?;
+) -> Result<(Option<CtsKit>, Option<crate::pulp::kit_wire::WireRc>)> {
+    let wire = crate::pulp::kit_wire::flow_wire_or_layers(config, kit)?;
     // The clock tree steps need the rows; a kit with clock tree data and none is an error.
     let cts = match (super::kit::cts_kit(config, kit)?, wire) {
         (Some(mut c), Some(w)) => {
@@ -5362,7 +5362,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let config = std::fs::read_to_string(root.join(crate::pulp::kit_table::CONFIG))
         .with_context(|| crate::pulp::kit_table::CONFIG.to_owned())?;
     let (cts, flow_wire) = flow_cts_and_wire(&config, o.kit)?;
-    let timer_knobs = crate::place_eval::step_knobs_of(flow_wire.as_ref())?;
+    let timer_knobs = crate::pulp::kit_wire::step_knobs_of(flow_wire.as_ref())?;
     if cts.is_none() {
         println!("note: kit has no clock tree data (`cts_cells`): the flow stops after placement");
     }
@@ -6194,7 +6194,7 @@ mod tests {
             0.172_375,
             "the clock tree data of the comparisons keeps the platform estimate"
         );
-        let knobs = crate::place_eval::step_knobs(&wire).unwrap();
+        let knobs = crate::pulp::kit_wire::step_knobs(&wire).unwrap();
         assert!(!knobs.contains("wire.signal_c_ff_per_um"), "{knobs}");
         assert!(
             knobs.contains("\"wire.signal_r_kohm_per_um\" = 0.00120565"),
@@ -6738,7 +6738,7 @@ mod tests {
                 horizontal: vec!["met3".into()],
                 vertical: vec!["met2".into()],
             },
-            Some(crate::place_eval::flow_wire(&config_text(), Kit::SKY130).unwrap()),
+            Some(crate::pulp::kit_wire::flow_wire(&config_text(), Kit::SKY130).unwrap()),
             Some(0.6),
         )
         .unwrap();
@@ -6794,7 +6794,7 @@ mod tests {
                 horizontal: vec!["met3".into()],
                 vertical: vec!["met2".into()],
             },
-            Some(crate::place_eval::flow_wire(&config_text(), Kit::SKY130).unwrap()),
+            Some(crate::pulp::kit_wire::flow_wire(&config_text(), Kit::SKY130).unwrap()),
             Some(0.6),
         )
         .unwrap();
@@ -8429,7 +8429,7 @@ mod tests {
         };
         // No reserve in the kit: the knobs keep their defaults.
         assert!(groute(&steps).get("knobs").is_none());
-        g.reserve = Some(crate::place_eval::ReserveKit {
+        g.reserve = Some(crate::pulp::kit_wire::ReserveKit {
             max: Some(1.0),
             min: Some(0.7),
             mid: None,
@@ -8598,7 +8598,10 @@ mod tests {
         assert_eq!((reserve.max, reserve.min), (Some(1.0), Some(1.0)));
         assert_eq!((reserve.mid, reserve.slope), (None, None));
         assert_eq!(reserve.layers.len(), 0);
-        assert_eq!(crate::place_eval::RouteGrid { reserve: None, ..g }, grid());
+        assert_eq!(
+            crate::pulp::kit_wire::RouteGrid { reserve: None, ..g },
+            grid()
+        );
         let asap7 = crate::pulp::kit::route_kit(&cfg, Kit::ASAP7)
             .unwrap()
             .unwrap();
@@ -9326,7 +9329,7 @@ mod tests {
             buffers: vec![],
             site: String::new(),
             io_layers: crate::pulp::kit::IoLayers::default(),
-            wire: Some(crate::place_eval::WireRc::default()),
+            wire: Some(crate::pulp::kit_wire::WireRc::default()),
             tap: None,
             reference: None,
             tie_cells: std::collections::BTreeMap::new(),
@@ -9436,7 +9439,7 @@ mod tests {
             buffers: vec![],
             site: String::new(),
             io_layers: crate::pulp::kit::IoLayers::default(),
-            wire: Some(crate::place_eval::WireRc::default()),
+            wire: Some(crate::pulp::kit_wire::WireRc::default()),
             tap: None,
             reference: None,
             tie_cells: std::collections::BTreeMap::new(),
@@ -9607,7 +9610,7 @@ mod tests {
             buffers: vec![],
             site: String::new(),
             io_layers: crate::pulp::kit::IoLayers::default(),
-            wire: Some(crate::place_eval::WireRc::default()),
+            wire: Some(crate::pulp::kit_wire::WireRc::default()),
             tap: None,
             reference: None,
             tie_cells: std::collections::BTreeMap::new(),

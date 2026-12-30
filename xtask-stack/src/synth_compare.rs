@@ -985,7 +985,7 @@ fn reference_key(
         yosys: tools,
         script: cache::script_hash(&script_text, &p.constr, &read_files(&p), env.root, dir)?,
         liberty: cache::files_hash(&libs)?,
-        judge: crate::place_eval::sha256_hex(judged.as_bytes()),
+        judge: crate::pulp::results::sha256_hex(judged.as_bytes()),
     })
 }
 
@@ -1230,9 +1230,11 @@ fn orfs_key_of(i: &OrfsKeyInputs) -> cache::Key {
         design: i.design.to_owned(),
         target_ps: i.target_ps,
         yosys: format!("orfs {}", cache::pin(i.orfs)),
-        script: crate::place_eval::sha256_hex(format!("{run_key}\nrtl={}", i.rtl_hash).as_bytes()),
+        script: crate::pulp::results::sha256_hex(
+            format!("{run_key}\nrtl={}", i.rtl_hash).as_bytes(),
+        ),
         liberty: i.liberty_hash.clone(),
-        judge: crate::place_eval::sha256_hex(i.judged.as_bytes()),
+        judge: crate::pulp::results::sha256_hex(i.judged.as_bytes()),
     }
 }
 
@@ -1667,7 +1669,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
         threads: o.threads,
         siliconcraft_commit: commit,
         siliconcraft_dirty: dirty,
-        flake_lock_sha256: crate::place_eval::sha256_hex(
+        flake_lock_sha256: crate::pulp::results::sha256_hex(
             &std::fs::read(root.join("flake.lock")).unwrap_or_default(),
         ),
         yosys: yosys.display().to_string(),
@@ -1716,7 +1718,7 @@ mod tests {
             buffers: vec![],
             site: String::new(),
             io_layers: crate::pulp::kit::IoLayers::default(),
-            wire: Some(crate::place_eval::WireRc::default()),
+            wire: Some(crate::pulp::kit_wire::WireRc::default()),
             tap: None,
             reference: None,
             tie_cells: std::collections::BTreeMap::new(),

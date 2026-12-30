@@ -880,7 +880,7 @@ pub(crate) fn compare_def(
         Scope::Routed,
     )?;
     let mut run = |n: &str, tcl: &str| -> Result<f64> {
-        Ok(crate::route_detailed::openroad(bin, work, n, tcl)?.0.wall_s)
+        Ok(crate::pulp::openroad::openroad(bin, work, n, tcl)?.0.wall_s)
     };
     let theirs = crate::drc_tiles::check(lefs, def, threads.max(1), work, name, &mut run)?;
     let confirm_name = format!("{name}-confirm");

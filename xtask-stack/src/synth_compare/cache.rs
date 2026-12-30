@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use super::MapNetlist;
 use super::Side;
-use crate::place_eval::sha256_hex;
+use crate::pulp::results::sha256_hex;
 
 /// The version of the entry layout and of the measures that fill it; bump it when either changes.
 pub(crate) const VERSION: u32 = 3;

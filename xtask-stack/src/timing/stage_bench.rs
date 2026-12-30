@@ -214,7 +214,7 @@ fn build_db(libs: &LibSet, def: &str, sdc: &str) -> Result<Db> {
 }
 
 /// The timer of the corpus flow on `db`.
-fn timer_of(db: &Db, wire: &crate::place_eval::WireRc) -> Result<Timer> {
+fn timer_of(db: &Db, wire: &crate::pulp::kit_wire::WireRc) -> Result<Timer> {
     let k = TimingKnobs {
         delay_calc: "correlate".to_owned(),
         wire: "steiner".to_owned(),
@@ -223,7 +223,7 @@ fn timer_of(db: &Db, wire: &crate::place_eval::WireRc) -> Result<Timer> {
     let w = WireKnobs {
         signal_r_kohm_per_um: wire.signal.resistance_kohm_per_um,
         signal_c_ff_per_um: wire.signal.capacitance_ff_per_um,
-        signal_detour_by_sinks: vec![crate::place_eval::STEINER_LENGTH.to_owned()],
+        signal_detour_by_sinks: vec![crate::pulp::kit_wire::STEINER_LENGTH.to_owned()],
         clock_r_kohm_per_um: wire.clock.resistance_kohm_per_um,
         clock_c_ff_per_um: wire.clock.capacitance_ff_per_um,
         ..WireKnobs::default()
@@ -350,7 +350,7 @@ fn our_side(
     nets: &[StageNet],
     def: &str,
     sdc: &str,
-    wire: &crate::place_eval::WireRc,
+    wire: &crate::pulp::kit_wire::WireRc,
 ) -> Result<Vec<Ours>> {
     let db = build_db(libs, def, sdc)?;
     let mut t = timer_of(&db, wire)?;
@@ -552,7 +552,7 @@ fn judge(
 
 /// Writes our SPEF of the DEF: the flow of `io.read_def`, `io.read_sdc` and `io.write_spef`
 /// runs in this process (the registry of `sc-app`), so the wires are those the timer uses.
-fn our_spef(t: &Tools, work: &Path, wire: &crate::place_eval::WireRc) -> Result<PathBuf> {
+fn our_spef(t: &Tools, work: &Path, wire: &crate::pulp::kit_wire::WireRc) -> Result<PathBuf> {
     use crate::corpus::step_text;
     use sc_app::Registry;
     use sc_app::flow::Flow;
@@ -575,7 +575,7 @@ fn our_spef(t: &Tools, work: &Path, wire: &crate::place_eval::WireRc) -> Result<
             d.first().map_or("", |x| x.message.as_str())
         )
     })?;
-    let knobs = crate::place_eval::step_knobs(wire)?;
+    let knobs = crate::pulp::kit_wire::step_knobs(wire)?;
     let mut flow = String::new();
     flow += &step_text(
         "load",
@@ -797,7 +797,11 @@ pub(crate) struct Cost {
     clippy::cast_precision_loss,
     reason = "the bench times its own evaluations; net counts are small"
 )]
-fn costs(libs: &LibSet, nets: &[StageNet], wire: &crate::place_eval::WireRc) -> Result<Vec<Cost>> {
+fn costs(
+    libs: &LibSet,
+    nets: &[StageNet],
+    wire: &crate::pulp::kit_wire::WireRc,
+) -> Result<Vec<Cost>> {
     let buckets = [(1, 3), (4, 12), (13, 32), (33, 64)];
     let mut out = Vec::new();
     for (lo, hi) in buckets {
@@ -981,7 +985,7 @@ pub(crate) fn run(root: &Path, mode: &Mode) -> Result<()> {
         set_rc: orfs.join("flow/platforms/sky130hd/setRC.tcl"),
         root: root.to_path_buf(),
     };
-    let wire = crate::place_eval::kit_wire(
+    let wire = crate::pulp::kit_wire::kit_wire(
         &std::fs::read_to_string(root.join("bench/reference/synth.toml"))?,
         crate::pulp::kit::Kit::SKY130,
     )?;
@@ -1147,7 +1151,7 @@ pub(crate) fn run(root: &Path, mode: &Mode) -> Result<()> {
     reason = "the wall time of each checkpoint is printed"
 )]
 fn clock_trees(root: &Path, trees: &[(String, PathBuf)]) -> Result<()> {
-    let wire = crate::place_eval::kit_wire(
+    let wire = crate::pulp::kit_wire::kit_wire(
         &std::fs::read_to_string(root.join("bench/reference/synth.toml"))?,
         crate::pulp::kit::Kit::SKY130,
     )?;

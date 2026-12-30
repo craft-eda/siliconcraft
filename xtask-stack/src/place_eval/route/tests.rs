@@ -663,7 +663,7 @@ fn the_study_tables_are_reproduced() {
 
 #[test]
 fn the_level_flow_gives_the_kit_reserve_to_the_capacity_steps_only() {
-    use crate::place_eval::{ReserveKit, RouteGrid};
+    use crate::pulp::kit_wire::{ReserveKit, RouteGrid};
     let grid = |reserve| RouteGrid {
         tile_um: 6.9,
         min_layer: "met1".to_owned(),

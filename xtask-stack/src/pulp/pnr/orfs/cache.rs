@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-use crate::place_eval::sha256_hex;
+use crate::pulp::results::sha256_hex;
 
 /// The folders of the output folder a stage writes its files to.
 const TRACKED: [&str; 4] = ["results", "logs", "reports", "stages"];

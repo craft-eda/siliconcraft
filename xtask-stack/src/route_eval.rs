@@ -33,9 +33,11 @@ use crate::place_eval::{
     CongestionAgreement, LengthAgreement, OpenroadRoute, RUN_DIR, compare_congestion,
     compare_lengths, openroad_routing, parse_grt_layers, parse_grt_ms, parse_grt_wirelength,
     parse_openroad_map, parse_openroad_nets, parse_our_map, parse_our_nets, placements,
-    platform_layers, route_grid, route_script, sha256_hex, step_times,
+    platform_layers, route_script, step_times,
 };
 use crate::pulp::kit::Kit;
+use crate::pulp::kit_wire::route_grid;
+use crate::pulp::results::sha256_hex;
 
 /// The version of the result file.
 const SCHEMA_VERSION: u32 = 1;
@@ -245,7 +247,7 @@ fn metric(m: &[crate::place::ispd::Row], name: &str, iter: Option<u32>) -> Resul
 fn flow(
     sclibs: &[PathBuf],
     def: &Path,
-    g: &crate::place_eval::RouteGrid,
+    g: &crate::pulp::kit_wire::RouteGrid,
     route: bool,
 ) -> Result<String> {
     use crate::corpus::step_text;
@@ -503,7 +505,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         let version = crate::pulp::proc::tool_version(&bin, "-version")?;
         Some((bin, dir.clone(), lefs.map(|l| dir.join(l)), layers, version))
     };
-    let stamp = crate::place_eval::now_stamp();
+    let stamp = crate::pulp::results::now_stamp();
     let work_root = root.join("out/route-eval").join(&stamp);
     let load_start = crate::pulp::host::load_average();
     let mut rows = Vec::new();

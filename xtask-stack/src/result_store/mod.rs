@@ -142,7 +142,7 @@ impl Entry {
                 .pointer("/machine/host_id")
                 .and_then(|x| x.as_str())
                 .map(str::to_owned),
-            sha256: crate::place_eval::sha256_hex(text.as_bytes()),
+            sha256: crate::pulp::results::sha256_hex(text.as_bytes()),
             size: text.len() as u64,
             passed: counts.map(|c| c.0),
             failed: counts.map(|c| c.1),

@@ -196,7 +196,7 @@ pub(crate) fn measure(
     name: &str,
     file: &Path,
     scratch: &Path,
-    wire: &crate::place_eval::WireRc,
+    wire: &crate::pulp::kit_wire::WireRc,
 ) -> Result<ClockColumn> {
     let db = crate::footprint::open_db(file, scratch)?;
     let snap = db.snapshot();
@@ -211,7 +211,7 @@ pub(crate) fn measure(
     let w = WireKnobs {
         signal_r_kohm_per_um: wire.signal.resistance_kohm_per_um,
         signal_c_ff_per_um: wire.signal.capacitance_ff_per_um,
-        signal_detour_by_sinks: vec![crate::place_eval::STEINER_LENGTH.to_owned()],
+        signal_detour_by_sinks: vec![crate::pulp::kit_wire::STEINER_LENGTH.to_owned()],
         clock_r_kohm_per_um: wire.clock.resistance_kohm_per_um,
         clock_c_ff_per_um: wire.clock.capacitance_ff_per_um,
         ..WireKnobs::default()

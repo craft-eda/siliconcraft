@@ -285,7 +285,7 @@ pub(crate) fn run(root: &Path, dir: &Path, bound: bool) -> Result<()> {
         report.join("endpoint_slacks.tsv"),
     )?)?;
     let openroad = crate::reference::binary("OpenROAD", "SC_OPENROAD", "bin/openroad")?;
-    let (_, log) = crate::route_detailed::openroad(&openroad, &work, "judge", &judge_tcl)?;
+    let (_, log) = crate::pulp::openroad::openroad(&openroad, &work, "judge", &judge_tcl)?;
     let judge = parse_judge(&log)?;
     print!("{}", render(&compare(&ours, &judge)));
     if bound {

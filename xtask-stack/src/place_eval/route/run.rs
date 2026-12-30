@@ -17,7 +17,8 @@ use super::{
     BAND_NAMES, Envelope, GroupScore, KeptRow, KeptTable, NEAR_PIN_UM, Place, Provider,
     ProviderScore, RudyMap, TileMap, Viol, WINDOWS, WinSums,
 };
-use crate::place_eval::{RouteGrid, sha256_hex};
+use crate::pulp::kit_wire::RouteGrid;
+use crate::pulp::results::sha256_hex;
 
 /// The levels of `--route`.
 pub(crate) const MAX_LEVEL: u8 = 3;

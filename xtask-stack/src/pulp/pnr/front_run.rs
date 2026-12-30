@@ -707,7 +707,7 @@ pub(super) fn context(kit: Kit, libertys: &[PathBuf]) -> Result<FrontCtx> {
     Ok(FrontCtx {
         judge: front::Judge {
             openroad,
-            files: crate::cts_compare::OrFiles {
+            files: crate::pulp::openroad::OrFiles {
                 lefs: lefs.iter().map(|l| pdir.join(l)).collect(),
                 libertys: libertys.to_vec(),
                 set_rc: pdir.join("setRC.tcl"),

@@ -91,7 +91,7 @@ pub struct Library {
     pub route_max_layer: Option<String>,
     /// The capacity reserve of `route.global` (`route.estimate.reserve_*`).
     #[serde(default)]
-    pub route_reserve: Option<crate::place_eval::ReserveKit>,
+    pub route_reserve: Option<crate::pulp::kit_wire::ReserveKit>,
     /// The target density of the global placements of `bench corpus pnr`
     /// (`place.global.target_density`).
     #[serde(default)]
