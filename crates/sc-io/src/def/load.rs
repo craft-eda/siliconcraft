@@ -39,6 +39,7 @@ use crate::folds::Folds;
 use crate::glob::Pattern;
 use sc_def::codes::{DEF0002, DEF0005, DEF0006, DEF0010};
 use sc_def::{CompName, NetBatch};
+use sc_format::Spanned;
 
 /// The most glob steps the wildcard group members of one file may take in all. A step is one
 /// pass of the matching loop, a backtrack included, and one is a few nanoseconds, so the limit is
@@ -186,6 +187,63 @@ pub(super) fn comp_of(def: &Def, c: &CompName) -> Option<usize> {
     }
 }
 
+/// Items mapped on threads at once: below this, one thread maps them.
+const PAR_MIN: usize = if cfg!(test) { 2 } else { 1 << 14 };
+
+/// `f` of each item of `items`, made on threads when there are many.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "each item is mapped on its own into its own place; the result does not depend on the threads"
+)]
+fn par_map<T: Sync, U: Send + Copy + Default>(items: &[T], f: impl Fn(&T) -> U + Sync) -> Vec<U> {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(16));
+    if items.len() < PAR_MIN || threads < 2 {
+        return items.iter().map(f).collect();
+    }
+    let mut out = vec![U::default(); items.len()];
+    let chunk = items.len().div_ceil(threads);
+    let f = &f;
+    std::thread::scope(|s| {
+        for (o, i) in out.chunks_mut(chunk).zip(items.chunks(chunk)) {
+            s.spawn(move || {
+                for (o, i) in o.iter_mut().zip(i) {
+                    *o = f(i);
+                }
+            });
+        }
+    });
+    out
+}
+
+/// No slot: the connection is not to a pin the checks know, and the checks of
+/// [`Loader::check_conn`] say why.
+const NO_SLOT: usize = usize::MAX;
+
+/// The slot in [`Plan::pin_net`] of each connection of `conns`, or [`NO_SLOT`]; found on
+/// threads. `comps` is [`Plan::comps`].
+fn pin_slots(
+    def: &Def,
+    libs: &LibSet,
+    comps: &[(LibCellId, usize)],
+    conns: &[NetConn],
+) -> Vec<usize> {
+    let slot = |c: &NetConn| -> Option<usize> {
+        let NetConn::Comp { comp, pin } = c else {
+            return None;
+        };
+        let &(cell, base) = comps.get(comp_of(def, &comp.value)?)?;
+        if cell == NO_CELL {
+            return None;
+        }
+        let pins = &libs.master(cell).pins;
+        let k = pins
+            .binary_search_by(|p| p.name.as_str().cmp(&*pin.value))
+            .ok()?;
+        Some(base + k)
+    };
+    par_map(conns, |c| slot(c).unwrap_or(NO_SLOT))
+}
+
 /// What the checks found out about the file, for the database calls.
 #[derive(Default)]
 pub(super) struct Plan<'d> {
@@ -299,6 +357,47 @@ impl<'d> PlanNets<'d> {
         let id = txn.add_net_bit(sc_db::ROOT_SCOPE, &n.name, n.bit, top)?;
         self.ids.push(id);
         Ok(self.push(h))
+    }
+
+    /// Build mode: [`PlanNets::touch_built`] of each net of `names`, in order, pushed to
+    /// `out`. The new nets are made together.
+    ///
+    /// # Errors
+    /// The index in `names` of the first net the design refuses, and why; `out` then holds
+    /// the numbers of the nets before it.
+    pub(super) fn touch_all_built(
+        &mut self,
+        names: &[&NameBit],
+        top: ModuleId,
+        txn: &mut Txn<'_>,
+        out: &mut Vec<usize>,
+    ) -> Result<(), (usize, DbError)> {
+        let keys: Vec<FileKey<'_>> = names.iter().map(|n| file_key(n)).collect();
+        let hashes = par_map(&keys, |&k| self.hash(k));
+        let base = self.ids.len();
+        // The nets to make, and the index in `names` of each.
+        let mut new: Vec<FileKey<'_>> = Vec::new();
+        let mut first: Vec<usize> = Vec::new();
+        out.reserve(names.len());
+        for (j, (&k, &h)) in keys.iter().zip(&hashes).enumerate() {
+            let (d, ids) = (txn.design(), &self.ids);
+            let same = |i: usize| match i.checked_sub(base) {
+                Some(m) => new[m] == k,
+                None => same_net(d, ids[i], k),
+            };
+            if let Some(i) = self.find_by(h, same) {
+                out.push(i);
+                continue;
+            }
+            new.push(k);
+            first.push(j);
+            out.push(self.push(h));
+        }
+        txn.add_net_bits(sc_db::ROOT_SCOPE, top, &new, &mut self.ids)
+            .map_err(|(m, e)| {
+                out.truncate(first[m]);
+                (first[m], e)
+            })
     }
 
     /// The number of the net `n` of the file, if it has one. `design` is that of build mode.
@@ -497,7 +596,7 @@ impl<'a> Loader<'a> {
         for n in def.nets.iter().flatten() {
             let ni = c.plan.nets.touch_file(&n.name.value);
             let net = conns.get(n.conns.clone()).unwrap_or_default();
-            self.check_net(&mut c, ni, n.name.span, net, None);
+            self.check_net(&mut c, ni, n.name.span, net, &[], None);
         }
         self.check_tail(c, opts, netlist, &conns)
     }
@@ -702,13 +801,15 @@ impl<'a> Loader<'a> {
     }
 
     /// Checks net `ni` of the plan, which `NETS` declares at `span` with the connections
-    /// `conns`. `design` is that of build mode, for the names of the messages.
+    /// `conns`. `design` is that of build mode, for the names of the messages. `slots` are
+    /// those of [`pin_slots`] for `conns`, or empty.
     pub(super) fn check_net(
         &mut self,
         c: &mut Checks<'a>,
         ni: usize,
         span: Span,
         conns: &[NetConn],
+        slots: &[usize],
         design: Option<&Design>,
     ) {
         if c.declared.len() <= ni {
@@ -720,11 +821,14 @@ impl<'a> Loader<'a> {
             c.bad = true;
             return;
         }
-        for conn in conns {
-            if self
-                .check_conn(&mut c.plan, ni, span, conn, design)
-                .is_err()
-            {
+        for (j, conn) in conns.iter().enumerate() {
+            let r = match (slots.get(j), conn) {
+                (Some(&slot), NetConn::Comp { comp, pin }) if slot != NO_SLOT => {
+                    self.put_pin(&mut c.plan, ni, slot, comp, pin, design)
+                }
+                _ => self.check_conn(&mut c.plan, ni, span, conn, design),
+            };
+            if r.is_err() {
                 c.bad = true;
             }
         }
@@ -902,6 +1006,36 @@ impl<'a> Loader<'a> {
         Ok(())
     }
 
+    /// Puts the pin `pin` of `comp`, slot `slot` of [`Plan::pin_net`], on net `net`, unless
+    /// it is on another net already.
+    fn put_pin(
+        &mut self,
+        plan: &mut Plan<'_>,
+        net: usize,
+        slot: usize,
+        comp: &Spanned<CompName>,
+        pin: &Spanned<Name>,
+        design: Option<&Design>,
+    ) -> Step<()> {
+        let id = u32::try_from(net).unwrap_or(NO_NET);
+        match plan.pin_net[slot] {
+            prev if prev != NO_NET && prev != id => {
+                let msg = format!(
+                    "pin `{}` of `{}` is on two nets, `{}` and `{}`",
+                    pin.value,
+                    self.def.comp_name(&comp.value),
+                    plan.nets.name(prev as usize, design),
+                    plan.nets.name(net, design)
+                );
+                self.fail(DEF0126, pin.span, msg)
+            }
+            _ => {
+                plan.pin_net[slot] = id;
+                Ok(())
+            }
+        }
+    }
+
     fn check_conn(
         &mut self,
         plan: &mut Plan<'_>,
@@ -938,23 +1072,7 @@ impl<'a> Loader<'a> {
                     );
                     return self.fail(DEF0105, pin.span, msg);
                 };
-                let id = u32::try_from(net).unwrap_or(NO_NET);
-                match plan.pin_net[base + k] {
-                    prev if prev != NO_NET && prev != id => {
-                        let msg = format!(
-                            "pin `{}` of `{}` is on two nets, `{}` and `{}`",
-                            pin.value,
-                            self.def.comp_name(&comp.value),
-                            plan.nets.name(prev as usize, design),
-                            plan.nets.name(net, design)
-                        );
-                        self.fail(DEF0126, pin.span, msg)
-                    }
-                    _ => {
-                        plan.pin_net[base + k] = id;
-                        Ok(())
-                    }
-                }
+                self.put_pin(plan, net, base + k, comp, pin, design)
             }
             NetConn::Pin(p) => {
                 let Some(&pi) = plan.pin_ix.get(&key(&p.value)) else {
@@ -1381,11 +1499,19 @@ impl<'a> Loader<'a> {
         let d = self.def.divider;
         let sep = hier_name::is_sep(d);
         let NetBatch { nets, conns } = batch;
-        for n in nets {
-            let r = c.plan.nets.touch_built(&n.name.value, top, txn);
-            let ni = self.db(r, n.name.span)?;
+        let names: Vec<&NameBit> = nets.iter().map(|n| &n.name.value).collect();
+        let mut numbers = Vec::new();
+        let made = c.plan.nets.touch_all_built(&names, top, txn, &mut numbers);
+        drop(names);
+        let slots = pin_slots(self.def, &self.libs, &c.plan.comps, &conns);
+        // The nets before one the design refuses are checked first, as one at a time.
+        let refused = made.err();
+        let upto = refused.as_ref().map_or(nets.len(), |r| r.0);
+        let mut nets = nets.into_iter();
+        for (n, ni) in nets.by_ref().take(upto).zip(numbers) {
             let of = conns.get(n.conns.clone()).unwrap_or_default();
-            self.check_net(c, ni, n.name.span, of, Some(txn.design()));
+            let at = slots.get(n.conns.clone()).unwrap_or_default();
+            self.check_net(c, ni, n.name.span, of, at, Some(txn.design()));
             if let Some(u) = use_class(n.use_.as_ref()) {
                 self.net_uses.push((c.plan.nets.ids[ni], u));
             }
@@ -1403,6 +1529,9 @@ impl<'a> Loader<'a> {
                     net: Some(ni),
                 });
             }
+        }
+        if let (Some((_, e)), Some(n)) = (refused, nets.next()) {
+            self.db::<()>(Err(e), n.name.span)?;
         }
         Ok(())
     }
@@ -2853,6 +2982,32 @@ pub(in crate::def) mod tests {
         assert_eq!(codes(&load_err(&body(rest))), ["DEF0110"]);
         let rest = "NETS 2 ;\n - n ;\n - n ;\nEND NETS\n";
         assert_eq!(codes(&load_err(&body(rest))), ["DEF0114"]);
+    }
+
+    /// The checks of the connections, found on threads, and the nets, made together, say what
+    /// one net at a time says, in its order; a net the design refuses ends the load after the
+    /// messages of the nets before it.
+    #[test]
+    fn the_nets_of_a_batch_are_checked_in_order() {
+        let rest = "COMPONENTS 2 ;\n - u1 BUF ;\n - u2 BUF ;\nEND COMPONENTS\nNETS 6 ;\n - a ( u1 A ) ( u2 Y ) ;\n - b ( u1 A ) ( u2 Q ) ;\n - c ( u9 A ) ( u2 Y ) ;\n - a ( u2 A ) ;\n - d[-2147483648] ( u2 A ) ;\n - e ( u1 Y ) ( u1 Y ) ( u7 A ) ;\nEND NETS\n";
+        let src = body(rest);
+        let e = load_err(&src);
+        assert_eq!(
+            codes(&e),
+            [
+                "DEF0126", "DEF0105", "DEF0125", "DEF0126", "DEF0114", "DB0008"
+            ]
+        );
+        assert!(e[3].message.contains("`a` and `c`"));
+        for batch in [1, 40, 1 << 20] {
+            let mut db = db_with_libs();
+            let mut txn = db.begin();
+            let (def, mut nets) = sc_def::read_streamed(src.as_bytes(), "t.def", None, None);
+            let mut def = def.unwrap_or_else(|| panic!("no model"));
+            nets.set_batch(batch);
+            let d = load_streamed(&mut def, &mut nets, opts(), &mut txn).unwrap_err();
+            assert_eq!(d, e, "batch {batch}");
+        }
     }
 
     #[test]
