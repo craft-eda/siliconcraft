@@ -215,6 +215,9 @@ fn par_map<T: Sync, U: Send + Copy + Default>(items: &[T], f: impl Fn(&T) -> U +
     out
 }
 
+/// Instances made in one call of the database.
+const INST_BATCH: usize = if cfg!(test) { 2 } else { 1 << 16 };
+
 /// No slot: the connection is not to a pin the checks know, and the checks of
 /// [`Loader::check_conn`] say why.
 const NO_SLOT: usize = usize::MAX;
@@ -1583,37 +1586,66 @@ impl Loader<'_> {
         // the pins of one instance.
         let mut cell_ports: Vec<Option<Vec<NameId>>> = vec![None; libs.cell_count() as usize];
         let mut pin_nets: Vec<Option<NetId>> = Vec::new();
-        for (c, &(cell, base)) in def.components.iter().zip(&plan.comps) {
-            let r = txn.add_inst(
-                sc_db::ROOT_SCOPE,
-                &c.name.value,
-                top,
-                MasterRef::LibCell(cell),
-            );
-            let inst = self.db(r, c.name.span)?;
-            // The checks found each master a cell of the library set.
-            let Some(slot) = cell_ports.get_mut(cell.index()) else {
-                return Err(Bail);
-            };
-            let ports = slot.get_or_insert_with(|| {
-                let pins = &libs.master(cell).pins;
-                pins.iter().map(|mp| txn.name_id(&mp.name)).collect()
-            });
-            pin_nets.clear();
-            pin_nets.extend(
-                plan.pin_net[base..base + ports.len()]
-                    .iter()
-                    .map(|&n| (n != NO_NET).then(|| nets[n as usize])),
-            );
-            let r = txn.add_pins(inst, ports, &pin_nets);
-            self.db(r, c.name.span)?;
-            let at = self.at(c.place, "COMPONENTS", c.name.span, true)?;
-            if at.status != PlaceStatus::Unplaced {
-                let r = txn.place(inst, at.point, at.orient, at.status);
-                self.db(r, c.name.span)?;
+        let mut comps = def.components.iter().zip(&plan.comps);
+        let mut made: Vec<InstId> = Vec::new();
+        loop {
+            // A batch ends at the first instance of a cell: the names of the pins of the cell
+            // follow the name of that instance in the names of the design.
+            let mut batch = Vec::new();
+            while batch.len() < INST_BATCH {
+                let Some(item) = comps.next() else { break };
+                let first = cell_ports
+                    .get(item.1.0.index())
+                    .is_some_and(Option::is_none);
+                batch.push(item);
+                if first {
+                    break;
+                }
             }
-            insts.push(inst);
-            self.spill(txn);
+            if batch.is_empty() {
+                break;
+            }
+            let adds: Vec<(&str, MasterRef)> = batch
+                .iter()
+                .map(|(c, cb)| (&*c.name.value, MasterRef::LibCell(cb.0)))
+                .collect();
+            made.clear();
+            let refused = txn
+                .add_insts(sc_db::ROOT_SCOPE, top, &adds, &mut made)
+                .err();
+            drop(adds);
+            for ((c, cb), &inst) in batch.iter().zip(&made) {
+                let (cell, base) = **cb;
+                // The checks found each master a cell of the library set.
+                let Some(slot) = cell_ports.get_mut(cell.index()) else {
+                    return Err(Bail);
+                };
+                let ports = slot.get_or_insert_with(|| {
+                    let pins = &libs.master(cell).pins;
+                    pins.iter().map(|mp| txn.name_id(&mp.name)).collect()
+                });
+                pin_nets.clear();
+                pin_nets.extend(
+                    plan.pin_net[base..base + ports.len()]
+                        .iter()
+                        .map(|&n| (n != NO_NET).then(|| nets[n as usize])),
+                );
+                let r = txn.add_pins(inst, ports, &pin_nets);
+                self.db(r, c.name.span)?;
+                let at = self.at(c.place, "COMPONENTS", c.name.span, true)?;
+                if at.status != PlaceStatus::Unplaced {
+                    let r = txn.place(inst, at.point, at.orient, at.status);
+                    self.db(r, c.name.span)?;
+                }
+                insts.push(inst);
+                self.spill(txn);
+            }
+            // An instance the design refuses ends the load after the instances before it, as
+            // one at a time would.
+            if let Some((k, e)) = refused {
+                let span = batch.get(k).map_or(def.design.span, |b| b.0.name.span);
+                return self.db(Err(e), span);
+            }
         }
         for &span in supply {
             self.note(
@@ -3008,6 +3040,26 @@ pub(in crate::def) mod tests {
             let d = load_streamed(&mut def, &mut nets, opts(), &mut txn).unwrap_err();
             assert_eq!(d, e, "batch {batch}");
         }
+    }
+
+    /// The instances are made a batch at a time, and the names of the design are in the order
+    /// one at a time gives them: the pins of a cell after the name of its first instance.
+    #[test]
+    fn the_names_of_the_instances_and_their_pins_are_in_file_order() {
+        let rest = "COMPONENTS 4 ;\n - u1 BUF ;\n - u2 BUF ;\n - u3 PWRBUF ;\n - u4 BUF ;\nEND COMPONENTS\n";
+        let (db, _, _) = load_ok(&body(rest));
+        let d = db.snapshot().design;
+        let inst = |i: u32| d.inst_local_id(InstId::new(i)).raw();
+        let port = |i: u32, k: usize| d.pins.port.get(d.pins_of(InstId::new(i))[k].raw()).raw();
+        assert!(
+            inst(0) < port(0, 0) && port(0, 1) < inst(1),
+            "the pins of BUF follow u1"
+        );
+        let vdd = (0..3).map(|k| port(2, k)).max().unwrap();
+        assert!(
+            inst(2) < vdd && vdd < inst(3),
+            "the new pin of PWRBUF follows u3"
+        );
     }
 
     #[test]
