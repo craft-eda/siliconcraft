@@ -37,6 +37,10 @@ use sc_tiles::http::{Conn, Target};
 use sc_tiles::route::{legs, parse_meta};
 use sc_tiles::{TileId, cover};
 
+/// The allocator of the bench client.
+#[global_allocator]
+static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 struct Opts {
     target: Target,
     rtt: Duration,
