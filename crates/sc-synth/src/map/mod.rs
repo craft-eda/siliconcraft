@@ -70,7 +70,7 @@ pub use seq::{
     SeqPending, carriers, carriers_for_gating, map_seq, map_seq_build, map_seq_build_scan,
     map_seq_cuts, map_seq_priced, map_seq_within,
 };
-pub use timed::DelayInputs;
+pub use timed::{DelayInputs, GroupMargin};
 
 use crate::matchlib::{FlopTwin, MatchLib};
 

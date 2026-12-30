@@ -1067,7 +1067,7 @@ impl MatchLib {
             scan_mux,
             signatures,
             areas,
-            multi: MultiIndex::new(multi),
+            multi: MultiIndex::new(multi).marking_one_drive(libs),
             canon: CanonMemo::default(),
             tied: BTreeMap::new(),
             classes: f.classes,
@@ -1310,6 +1310,14 @@ impl MatchLib {
     #[must_use]
     pub fn multi_cells(&self) -> &[MultiCell] {
         &self.multi.cells
+    }
+
+    /// Whether `cell` is one of [`MatchLib::multi_cells`] and no other of them can stand for
+    /// it (the rule of the sizing families, `sc_buffer::sizes::compatible`): a cell with
+    /// several outputs and one drive, which no step after the cover can size.
+    #[must_use]
+    pub fn multi_one_drive(&self, cell: LibCellId) -> bool {
+        self.multi.one_drive(cell)
     }
 
     /// The cells with two or more output pins that are not matched, each with its reason,

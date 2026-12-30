@@ -124,7 +124,7 @@ pub(super) struct NetTarget<'a, 'b> {
     regions: Vec<(ModuleId, Vec<InstId>)>,
     /// The slack a cell with two outputs must leave in the covers of this round
     /// (`Seeds::group_margin`), set by the plan.
-    group_margin: Option<crate::Fs>,
+    group_margin: Option<crate::GroupMargin>,
 }
 
 impl NetTarget<'_, '_> {
@@ -167,7 +167,14 @@ impl NetTarget<'_, '_> {
             modules: seeds,
             notes: selector_notes,
             group_margin,
-        } = rw.seeds(design, &st.gates, &slack, (worst, path), self.w.widened);
+        } = rw.seeds(
+            design,
+            &st.gates,
+            &slack,
+            (worst, path),
+            self.w.widened,
+            self.w.lib,
+        );
         self.group_margin = group_margin;
         drop(bounds_phase);
         // The regions, in module order: the components of the grown seeds, cut by cost.

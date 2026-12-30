@@ -153,17 +153,17 @@ pub use map::net_region;
 pub use map::{
     AreaFlowEngine, BandIn, BuildCounts, CellGain, CellLine, CostModel, Cover, CoverEngine,
     CoverInput, CoverTiming, Critical, Cut, CutKnobs, CutMatcher, CutRank, CutStore, CutTimes,
-    Cuts, DFF_NODES, Decompose, DelayInputs, FS_INF, Form, Fs, GATE_NODES, Gate, MapOpts, Mapped,
-    MatchDelay, MinArea, ModIndex, ModuleTimes, MuxBind, NetlistStats, NoScanTwin, PinBind, Priced,
-    Region, RegionCover, RegionRun, Relax, RoundStats, ScanCounts, ScanMap, SeqBinding, SeqMap,
-    SeqPending, Site, Spliced, TimerError, carriers, carriers_for_gating, check_netlist,
-    check_netlist_units, check_netlist_with, copy_nets_by_name, copy_origins, cover, cover_demands,
-    cover_groups, cover_passes, cover_region, cover_timed, cover_timed_groups, critical_band_ps,
-    critical_epsilon, cut_matches, enumerate, enumerate_priced, enumerate_slot_nodes,
-    enumerate_timed, enumerate_timed_slots, fs_of_ps, import, import_counted, is_buffer,
-    map_design, map_design_live, map_design_with, map_seq, map_seq_build, map_seq_build_scan,
-    map_seq_cuts, map_seq_priced, map_seq_within, next_names, no_buffer, same_structure,
-    scalar_ports, splice, take_clock_gates, uninstantiated, write,
+    Cuts, DFF_NODES, Decompose, DelayInputs, FS_INF, Form, Fs, GATE_NODES, Gate, GroupMargin,
+    MapOpts, Mapped, MatchDelay, MinArea, ModIndex, ModuleTimes, MuxBind, NetlistStats, NoScanTwin,
+    PinBind, Priced, Region, RegionCover, RegionRun, Relax, RoundStats, ScanCounts, ScanMap,
+    SeqBinding, SeqMap, SeqPending, Site, Spliced, TimerError, carriers, carriers_for_gating,
+    check_netlist, check_netlist_units, check_netlist_with, copy_nets_by_name, copy_origins, cover,
+    cover_demands, cover_groups, cover_passes, cover_region, cover_timed, cover_timed_groups,
+    critical_band_ps, critical_epsilon, cut_matches, enumerate, enumerate_priced,
+    enumerate_slot_nodes, enumerate_timed, enumerate_timed_slots, fs_of_ps, import, import_counted,
+    is_buffer, map_design, map_design_live, map_design_with, map_seq, map_seq_build,
+    map_seq_build_scan, map_seq_cuts, map_seq_priced, map_seq_within, next_names, no_buffer,
+    same_structure, scalar_ports, splice, take_clock_gates, uninstantiated, write,
 };
 pub use mark_array_reads::{MarkArrayReads, MarkCounts, MarkFault};
 pub use matchlib::{

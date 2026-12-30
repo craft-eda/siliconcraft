@@ -17,8 +17,8 @@ use crate::codes::{SYN0401, SYN0405, SYN0407};
 use crate::map::decompose::{Decompose, Decomposed, decompose, worst_slack};
 use crate::net_region::{GateInst, NetRegion};
 use crate::{
-    BandIn, Critical, Fs, MapOpts, MatchLib, ModuleTimes, RegionCover, RegionRun, TimerError,
-    cover_region, critical_band_ps, critical_epsilon,
+    BandIn, Critical, Fs, GroupMargin, MapOpts, MatchLib, ModuleTimes, RegionCover, RegionRun,
+    TimerError, cover_region, critical_band_ps, critical_epsilon,
 };
 
 /// What the generator made of one region.
@@ -144,9 +144,9 @@ pub(super) struct Seeds {
     pub(super) modules: Vec<Vec<InstId>>,
     /// The notes of choosing them.
     pub(super) notes: Vec<Diagnostic>,
-    /// The slack in fs that a cell with two outputs must leave in the covers of the round:
-    /// the width of the range of [`RemapGenerator::guarding_groups`], `None` without the rule.
-    pub(super) group_margin: Option<Fs>,
+    /// The rule of the covers of the round for the cells with two outputs and one drive: the
+    /// width of the range of [`RemapGenerator::guarding_groups`], `None` without the rule.
+    pub(super) group_margin: Option<GroupMargin>,
 }
 
 /// Which gates a remap starts from.
@@ -189,10 +189,15 @@ pub struct RemapGenerator<'a> {
 /// `map.critical_range` and `map.critical_narrow` of the delay of the worst path, the rule of
 /// the critical band of the remap.
 ///
+/// The rule is for the cells with two outputs and one drive
+/// ([`MatchLib::multi_one_drive`]): no step after the cover can size such a cell. A cell
+/// whose family has another drive is left to the cover and to the sizing, as without the
+/// rule.
+///
 /// In a round with a worst slack below zero the range is `width` ps wide
-/// ([`GroupRange::width_ps`]). A cell with two outputs whose slack is below zero and within
-/// the width of the worst slack is a seed of the round beside the gates the selector picks.
-/// The covers of the round take such a cell only at a root that keeps the width as slack
+/// ([`GroupRange::width_ps`]). A cell of the rule whose slack is below zero and within the
+/// width of the worst slack is a seed of the round beside the gates the selector picks. The
+/// covers of the round take such a cell only at a root that keeps the width as slack
 /// (`RegionRun::group_margin`), never in the delay pass.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GroupRange {
@@ -201,6 +206,12 @@ pub struct GroupRange {
     /// The share of that delay below which a worst slack halves the range
     /// (`map.critical_narrow`).
     pub narrow: f64,
+    /// The fault of the tests: the rule holds for every cell with two outputs, whatever its
+    /// family. Off in a normal build.
+    pub any_family: bool,
+    /// The fault of the tests: the rule picks no seed, so a cell of the rule goes only where
+    /// the selector picks it. Off in a normal build.
+    pub no_seeds: bool,
 }
 
 impl GroupRange {
@@ -310,14 +321,29 @@ impl RemapGenerator<'_> {
         slack_ps: &[f64],
         (worst, path_ps): (Option<f64>, Option<f64>),
         widened: u32,
+        lib: &MatchLib,
     ) -> Seeds {
         let (critical, note) = self.select.critical(worst, path_ps, widened);
         let width_ps = self.guard.map(|g| g.width_ps(worst, path_ps));
         // A round with no range (a worst slack that is met) has no rule.
-        let margin = width_ps.filter(|w| *w > 0.0).and_then(crate::fs_of_ps);
+        let any_family = self.guard.is_some_and(|g| g.any_family);
+        let margin = width_ps
+            .filter(|w| *w > 0.0)
+            .and_then(crate::fs_of_ps)
+            .map(|margin| GroupMargin { margin, any_family });
         // A cell with two outputs inside the range: below zero and within the width of the
         // worst slack.
-        let in_range = |s: f64| matches!((width_ps, worst), (Some(w), Some(wns)) if s.is_finite() && s < 0.0 && s <= wns + w);
+        let seeding = self.guard.is_some_and(|g| !g.no_seeds);
+        let in_range = |s: f64| {
+            seeding
+                && matches!((width_ps, worst), (Some(w), Some(wns)) if s.is_finite() && s < 0.0 && s <= wns + w)
+        };
+        // A cell of the rule: two outputs and, unless the fault is set, one drive.
+        let of_rule = |i: InstId| match *d.insts.master.get(i.raw()) {
+            MasterRef::LibCell(_) if any_family => self::two_outputs(d, i),
+            MasterRef::LibCell(c) => lib.multi_one_drive(c),
+            MasterRef::Module(_) => false,
+        };
         let picked = critical.pick(slack_ps, &flat_ids(gates));
         let mut at = 0;
         let mut out = Vec::with_capacity(gates.len());
@@ -327,8 +353,7 @@ impl RemapGenerator<'_> {
                     .iter()
                     .enumerate()
                     .filter(|(k, x)| {
-                        picked[at + k]
-                            || (in_range(slack_ps[at + k]) && self::two_outputs(d, x.inst))
+                        picked[at + k] || (in_range(slack_ps[at + k]) && of_rule(x.inst))
                     })
                     .map(|(_, x)| x.inst)
                     .collect(),
@@ -399,7 +424,7 @@ impl RemapGenerator<'_> {
         times: &ModuleTimes,
         lib: &MatchLib,
         opts: &MapOpts,
-        group_margin: Option<Fs>,
+        group_margin: Option<GroupMargin>,
     ) -> Result<Rewritten, Diagnostic> {
         let run = RegionRun {
             group_margin,

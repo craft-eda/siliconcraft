@@ -1,0 +1,22 @@
+# RUN: netlist(remap_timing{multi_output_critical=true})
+# MUTATE: remap.range_any_family
+sc.netlist 1
+liberty ../../libs/sky130_xor_ha.lib
+tech_lef ../../libs/sky130.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__xor2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_2.lef
+wire_rc 0.001 0.1
+sdc create_clock -name clk -period 0.05 [get_ports clk]
+sdc set_input_delay 0.005 -clock clk [get_ports {a b}]
+sdc set_output_delay 0.005 -clock clk [get_ports {s c}]
+module top (clk, a, b, s, c);
+  input clk, a, b;
+  output s, c;
+  sky130_fd_sc_hd__ha_1 g0 (.A(a), .B(b), .SUM(s), .COUT(c));
+endmodule
+# CHECK: sky130_fd_sc_hd__ha_
+# CHECK-NOT: sky130_fd_sc_hd__xor2_1 g

@@ -1706,6 +1706,8 @@ pub(crate) fn group_range(map: &MapKnobs) -> Option<sc_synth::rewrite::GroupRang
     sc_synth::rewrite::Hooks::current().group_range(on.then_some(sc_synth::rewrite::GroupRange {
         share: map.critical_range,
         narrow: map.critical_narrow,
+        any_family: false,
+        no_seeds: false,
     }))
 }
 

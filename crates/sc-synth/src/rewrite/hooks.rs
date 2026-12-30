@@ -52,6 +52,10 @@ struct Settings {
     groups_in_range: bool,
     /// A cell with two outputs must leave no slack at its roots: the range has no width.
     range_no_width: bool,
+    /// The range holds for every cell with two outputs, whatever its family.
+    range_any_family: bool,
+    /// The range picks no seed.
+    range_no_seeds: bool,
 }
 
 #[cfg(feature = "testing")]
@@ -71,6 +75,8 @@ const OFF: Settings = Settings {
     identity_incumbent: false,
     groups_in_range: false,
     range_no_width: false,
+    range_any_family: false,
+    range_no_seeds: false,
 };
 
 #[cfg(feature = "testing")]
@@ -263,6 +269,18 @@ impl Hooks {
             if s.range_no_width {
                 return range.map(|r| super::GroupRange { share: 0.0, ..r });
             }
+            if s.range_any_family {
+                return range.map(|r| super::GroupRange {
+                    any_family: true,
+                    ..r
+                });
+            }
+            if s.range_no_seeds {
+                return range.map(|r| super::GroupRange {
+                    no_seeds: true,
+                    ..r
+                });
+            }
         }
         range
     }
@@ -369,6 +387,18 @@ impl Hooks {
     /// only has to meet the required times of its roots in a pass under required times.
     pub fn range_no_width() -> Armed {
         arm(|s| s.range_no_width = true)
+    }
+
+    /// The critical range of `map.multi_output_critical` holds for every cell with two
+    /// outputs, also one whose family has another drive.
+    pub fn range_any_family() -> Armed {
+        arm(|s| s.range_any_family = true)
+    }
+
+    /// The critical range of `map.multi_output_critical` picks no seed: a cell with two outputs
+    /// inside it is covered again only where the selector picks it.
+    pub fn range_no_seeds() -> Armed {
+        arm(|s| s.range_no_seeds = true)
     }
 
     /// The covers price every cell at the target gain, whatever `map.cell_gain` says.

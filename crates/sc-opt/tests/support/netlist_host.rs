@@ -88,6 +88,8 @@ fn remap_fault_of(name: &str) -> Option<RemapFault> {
         "remap.identity_incumbent" => Some(RemapFault::IdentityIncumbent),
         "remap.groups_in_range" => Some(RemapFault::GroupsInRange),
         "remap.range_no_width" => Some(RemapFault::RangeNoWidth),
+        "remap.range_any_family" => Some(RemapFault::RangeAnyFamily),
+        "remap.range_no_seeds" => Some(RemapFault::RangeNoSeeds),
         _ => None,
     }
 }

@@ -1455,6 +1455,40 @@ fn the_critical_remap_keeps_a_half_adder_when_the_split_is_not_faster() {
     assert_eq!(insts(&c), before);
 }
 
+/// The half adder with `map.multi_output_critical` and a light carry output, so the sum is the
+/// worst path. The half adder of the library has three drives, so the rule leaves it to the
+/// cover, which keeps it. With the other drives unusable it is a cell of one drive inside the
+/// critical range of the round: the sum is then the output of a cell of one output. With the
+/// switch off the half adder of one drive drives both outputs.
+#[test]
+fn the_critical_remap_takes_the_sum_off_a_half_adder_of_one_drive_inside_the_critical_range() {
+    let reg = registry();
+    let sdc = HA_SDC.replace("set_load 40 [get_ports c]", "set_load 2 [get_ports c]");
+    assert_ne!(sdc, HA_SDC);
+    let cells = |c: &Ctx, name: &str| insts(c).into_iter().filter(|i| i.2.contains(name)).count();
+    for (rule, one_drive, split) in [(true, false, 0), (false, true, 0), (true, true, 1)] {
+        let mut c = sdc_ctx(&reg, ha_design(), &sdc);
+        if one_drive {
+            let other = ["sky130_fd_sc_hd__ha_2", "sky130_fd_sc_hd__ha_4"];
+            knob(
+                &mut c,
+                "synth.dont_use",
+                KnobValue::List(other.map(str::to_owned).to_vec()),
+            );
+        }
+        call(&reg, &mut c).unwrap();
+        assert_eq!(cells(&c, "__ha_"), 1, "the area map made a half adder");
+        assert!(m1_wns(&c) < 0.0, "the output misses");
+        knob(&mut c, "map.multi_output_critical", KnobValue::Bool(rule));
+        let out = scoped(&mut c, &reg, "critical", "wns_range").unwrap();
+        assert_eq!(
+            cells(&c, "__xor2_"),
+            split,
+            "rule {rule}, one drive {one_drive}: {out}"
+        );
+    }
+}
+
 /// `c = a & b`, `s = a ^ b` (a half adder) and `y` the AND of `c` with four more inputs.
 #[allow(clippy::many_single_char_names, reason = "test; short names")]
 pub(crate) fn split_design() -> BitIr {

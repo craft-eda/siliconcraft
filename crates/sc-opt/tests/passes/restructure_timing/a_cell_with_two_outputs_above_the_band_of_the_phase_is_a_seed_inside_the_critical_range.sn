@@ -1,0 +1,37 @@
+# RUN: netlist(restructure_timing{wire="steiner",delay_calc="correlate",repair_rounds=0,rounds=1,multi_output_critical=true})
+# MUTATE: remap.range_no_seeds
+sc.netlist 1
+liberty ../../libs/sky130_xor.lib
+tech_lef ../../libs/sky130.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__xor2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_1.lef
+wire_rc 0.02 0.05
+sdc create_clock -name clk -period 0.05
+sdc set_input_delay 0.002 -clock clk [get_ports {a b}]
+sdc set_input_delay 0 -clock clk [get_ports {d e}]
+sdc set_input_transition 0.02 [get_ports {a b d e}]
+sdc set_output_delay 0 -clock clk [get_ports {s c t u}]
+die 0 0 100000 200000
+pin a 0 40000
+pin b 0 60000
+pin s 100000 40000
+pin c 100000 60000
+pin d 0 140000
+pin e 0 160000
+pin t 100000 140000
+pin u 100000 160000
+place g0 50000 50000
+place h0 50000 150000
+module top (a, b, d, e, s, c, t, u);
+  input a, b, d, e;
+  output s, c, t, u;
+  sky130_fd_sc_hd__ha_1 g0 (.A(a), .B(b), .SUM(s), .COUT(c));
+  sky130_fd_sc_hd__ha_1 h0 (.A(d), .B(e), .SUM(t), .COUT(u));
+endmodule
+# CHECK-NOT: sky130_fd_sc_hd__ha_1 g0
+# CHECK-NOT: sky130_fd_sc_hd__ha_1 h0
+# CHECK: sky130_fd_sc_hd__xor2_1 g2
+# CHECK: sky130_fd_sc_hd__xor2_1 g6

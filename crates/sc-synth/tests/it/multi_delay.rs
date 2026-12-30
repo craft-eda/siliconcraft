@@ -15,8 +15,8 @@ use sc_core::id::LibCellId;
 use sc_synth::map::multi::find;
 use sc_synth::timing::NoWire;
 use sc_synth::{
-    CellLine, Cover, CutRank, CutTimes, DelayInputs, DontUse, Fs, MatchDelay, MatchLib,
-    ModuleTimes, Relax, cover_timed_groups, enumerate_timed_slots,
+    CellLine, Cover, CutRank, CutTimes, DelayInputs, DontUse, Fs, GroupMargin, MatchDelay,
+    MatchLib, ModuleTimes, Relax, cover_timed_groups, enumerate_timed_slots,
 };
 
 use super::map::libs;
@@ -179,7 +179,10 @@ fn timed_guarded(
         times: &times,
         sink_caps: None,
         relax: Relax::PerOutput,
-        group_margin: margin,
+        group_margin: margin.map(|margin| GroupMargin {
+            margin,
+            any_family: false,
+        }),
     };
     cover_timed_groups(ir, m, &cuts, lib, 2, &demands, &t, &groups).unwrap()
 }
@@ -600,6 +603,27 @@ fn with_a_margin_pass_d_takes_no_group_and_a_later_pass_takes_one_that_leaves_th
     // group leaves 689,816 and 468,527 fs there, more than the margin.
     let c = timed_guarded(&ir, m, &lib(), &model, Vec::new(), req, Some(400_000));
     assert_eq!(pass_d_worst(&c), 690_816);
+    assert_eq!(names(&c), ["fa_1"], "{:?}", c.gates);
+    assert_eq!(arrivals(&c), [1_000, 2_000]);
+}
+
+#[test]
+fn a_cell_whose_family_has_another_drive_is_taken_by_pass_d_whatever_the_margin() {
+    let (ir, m, s, co) = adder();
+    let model = Arcs {
+        inner: real(),
+        sum: 1_000,
+        carry: 2_000,
+    };
+    // The library of the test above with a second drive of the full adder: the steps after
+    // the cover can size the cell, so the margin does not hold for it and pass D takes it.
+    let two = only(&["fa_1", "fa_2", "xor2_1", "inv_1", "nand2_1", "nor2_1"]);
+    assert!(!two.multi_one_drive(cell("fa_1")) && !two.multi_one_drive(cell("fa_2")));
+    assert!(lib().multi_one_drive(cell("fa_1")));
+    assert!(!lib().multi_one_drive(cell("xor2_1")));
+    let req = vec![(s, 0), (co, 0)];
+    let c = timed_guarded(&ir, m, &two, &model, Vec::new(), req, Some(400_000));
+    assert_eq!(pass_d_worst(&c), 2_000);
     assert_eq!(names(&c), ["fa_1"], "{:?}", c.gates);
     assert_eq!(arrivals(&c), [1_000, 2_000]);
 }

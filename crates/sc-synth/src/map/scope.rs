@@ -267,10 +267,10 @@ pub struct RegionRun<'a> {
     /// holds that of its largest region per thread, so the peak is the wave size times the
     /// largest region, which `map.region_cost` bounds.
     pub groups: bool,
-    /// The slack in fs that a cell with two outputs must leave at each of its roots: the width
-    /// of the critical range of the step (`DelayInputs::group_margin`). `None` takes such a
-    /// cell wherever it fits.
-    pub group_margin: Option<Fs>,
+    /// The rule for the cells with two outputs and one drive: the slack such a cell must leave
+    /// at each of its roots, the width of the critical range of the step
+    /// (`DelayInputs::group_margin`). `None` takes such a cell wherever it fits.
+    pub group_margin: Option<crate::GroupMargin>,
 }
 
 /// The cover of a region, in the literals of its module.

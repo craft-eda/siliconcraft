@@ -212,13 +212,16 @@ sc_api::knobs! {
         /// takes none, whatever this says.
         multi_output: String = "on", one_of("off", "on"), proposed, experimental, semantic;
         /// Whether a round of the stage `remap`, of a scoped map and of the placed
-        /// restructuring leaves no cell with several outputs inside its critical range: the
-        /// band of `map.critical_range` times the delay of the worst path (narrowed near the
-        /// target, `map.critical_narrow`) above the worst slack. A cell with several outputs
-        /// whose slack is below zero and within that range is covered again; the delay pass
-        /// of a cover then takes no such cell, and the passes under required times take one
-        /// only at a root that keeps the width of the range as slack. A root that no other
-        /// cell implements takes the cell in any case. Read only with `map.multi_output` on.
+        /// restructuring leaves no cell with several outputs and one drive inside its critical
+        /// range: the band of `map.critical_range` times the delay of the worst path (narrowed
+        /// near the target, `map.critical_narrow`) above the worst slack. One drive means that
+        /// no other usable cell with several outputs can stand for the cell (the rule of the
+        /// sizing families), so no later step can size it; a cell whose family has another
+        /// drive is not touched by the rule. A cell of the rule whose slack is below zero and
+        /// within that range is covered again; the delay pass of a cover then takes no such
+        /// cell, and the passes under required times take one only at a root that keeps the
+        /// width of the range as slack. A root that no other cell implements takes the cell
+        /// in any case. Read only with `map.multi_output` on.
         multi_output_critical: bool = false, any, proposed, experimental, semantic;
         /// Whether the area cover of the stage `map` may put one signal on two inputs of a cell,
         /// one of them negated: a cell of `k + 1` inputs then covers a function of `k` signals

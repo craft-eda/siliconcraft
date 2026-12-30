@@ -436,6 +436,12 @@ pub enum RemapFault {
     /// The range of `map.multi_output_critical` has no width: a cell with two outputs only has
     /// to meet the required times of its roots (`remap.range_no_width`).
     RangeNoWidth,
+    /// The range of `map.multi_output_critical` holds for every cell with two outputs, also
+    /// one whose family has another drive (`remap.range_any_family`).
+    RangeAnyFamily,
+    /// The range of `map.multi_output_critical` picks no seed: a cell with two outputs inside
+    /// it is covered again only where the selector picks it (`remap.range_no_seeds`).
+    RangeNoSeeds,
 }
 
 /// A fault of the units of the stage `remap` (pass `remap_timing`, a design with a block that
@@ -1168,6 +1174,8 @@ pub fn arm_remap(f: RemapFault) -> sc_synth::rewrite::Armed {
         RemapFault::IdentityIncumbent => sc_synth::rewrite::Hooks::incumbent_is_identity(),
         RemapFault::GroupsInRange => sc_synth::rewrite::Hooks::groups_in_range(),
         RemapFault::RangeNoWidth => sc_synth::rewrite::Hooks::range_no_width(),
+        RemapFault::RangeAnyFamily => sc_synth::rewrite::Hooks::range_any_family(),
+        RemapFault::RangeNoSeeds => sc_synth::rewrite::Hooks::range_no_seeds(),
     }
 }
 
@@ -1246,6 +1254,8 @@ pub const MUTATION_NAMES: &[&str] = &[
     "remap.identity_incumbent",
     "remap.groups_in_range",
     "remap.range_no_width",
+    "remap.range_any_family",
+    "remap.range_no_seeds",
     "restructure.corrupt_splices",
     "restructure.keep_without_gain",
     "restructure.start_when_met",

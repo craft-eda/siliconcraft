@@ -945,7 +945,11 @@ impl<'a, O: Objective> State<'a, O> {
             // Whether a cell, a wire or an inverter on one of them implements the node.
             let alone = !direct.iter().any(|d| self.obj.is_some(&d.0));
             for (gi, p, v) in self.group_flows(n).into_iter().flatten() {
-                if !self.obj.admits_group(self.site(n, p as u8, &[]), &v, alone) {
+                let cell = self.groups[gi as usize].cell;
+                if !self
+                    .obj
+                    .admits_group(self.site(n, p as u8, &[]), &v, alone, cell)
+                {
                     continue;
                 }
                 if self.obj.better(&v, &direct[p].0) {
@@ -1919,7 +1923,7 @@ impl<O: Objective> State<'_, O> {
                     && usize::from(g.roots[i].phase) == p
                     && !self
                         .obj
-                        .admits_group_mark(self.site(n, p as u8, &[]), a, lone[i])
+                        .admits_group_mark(self.site(n, p as u8, &[]), a, lone[i], g.cell)
                 {
                     ok = false;
                 }

@@ -160,6 +160,8 @@ pub(crate) fn run(
         sc_synth::rewrite::GroupRange {
             share: map.critical_range,
             narrow: map.critical_narrow,
+            any_family: false,
+            no_seeds: false,
         },
     ));
     let critical = RemapGenerator::critical(run, select.clone(), halo).guarding_groups(guard);

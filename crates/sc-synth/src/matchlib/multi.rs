@@ -198,6 +198,8 @@ pub(super) struct MultiIndex {
     classes: BTreeMap<(u8, u64), Vec<MultiMember>>,
     /// The NPN signatures of the classes, so a table of no class costs no search.
     signatures: BTreeSet<(u8, u128)>,
+    /// The cells of `cells` with no other drive, ascending ([`MultiIndex::one_drive`]).
+    one_drive: Vec<LibCellId>,
 }
 
 fn output_pins(m: &Master) -> usize {
@@ -348,6 +350,29 @@ pub(super) fn classify(
 }
 
 impl MultiIndex {
+    /// The same index with the cells of one drive marked: a cell of `cells` that no other cell
+    /// of `cells` can stand for (`sc_buffer::sizes::compatible`, the rule of the sizing
+    /// families), so no step after the cover can size it. Serial: the pairs of the usable
+    /// cells with several outputs of a library, a few tens of cells.
+    pub(super) fn marking_one_drive(mut self, libs: &sc_db::LibSet) -> MultiIndex {
+        let ids: Vec<LibCellId> = self.cells.iter().map(|c| c.cell).collect();
+        self.one_drive = ids
+            .iter()
+            .filter(|&&a| {
+                !ids.iter().any(|&b| {
+                    b != a && sc_buffer::sizes::compatible(libs.master(a), libs.master(b))
+                })
+            })
+            .copied()
+            .collect();
+        self
+    }
+
+    /// Whether `cell` is a usable cell with several outputs that has one drive.
+    pub(super) fn one_drive(&self, cell: LibCellId) -> bool {
+        self.one_drive.binary_search(&cell).is_ok()
+    }
+
     /// The index of the classified cells, in the order given (ascending `LibCellId`).
     pub(super) fn new(found: Vec<Result<MultiCell, MultiLeftOut>>) -> MultiIndex {
         let mut cells = Vec::new();
@@ -390,6 +415,7 @@ impl MultiIndex {
             left_out,
             classes,
             signatures,
+            one_drive: Vec::new(),
         }
     }
 
