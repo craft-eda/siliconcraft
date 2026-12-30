@@ -240,6 +240,10 @@ pub const RESTRUCTURE_SIZED: Code = Code::note("OPT0291");
 /// A round of the restructuring that was not kept runs again on the regions that ended
 /// faster.
 pub const RESTRUCTURE_REGIONS_AGAIN: Code = Code::note("OPT0292");
+/// A round of the restructuring was kept for its higher total negative slack.
+pub const RESTRUCTURE_KEPT_TOTAL: Code = Code::note("OPT0298");
+/// A repair round after the restructuring was kept for its higher total negative slack.
+pub const REPAIR_ROUND_KEPT_TOTAL: Code = Code::note("OPT0299");
 /// The step model has no gate delay to turn arrivals into levels; the timing remap covers no
 /// region in an arrival-driven form.
 pub const REMAP_NO_UNIT: Code = Code::warning("OPT0232");
@@ -857,6 +861,16 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "With `opt.restructure.region_judge` a round of the phase `restructure` of `optimize` that is not kept is not the end of the rounds when some of its regions ended faster and some did not. The delay through a region is the arrival at the driver of its root of least slack less the arrival at the driver of its leaf of least slack, among its nets that are still there, read on the placed timer before the covers and after the repair of the round. The round is taken back and runs once more with the cells of the regions whose delay did not rise as its only gates; that second run is kept or ends the rounds. The note gives the round as it was judged and the number of regions that ended faster, slower and with no read (none of their roots or leaves is left with its times; they count as slower). Severity: note.",
     },
     CodeInfo {
+        code: RESTRUCTURE_KEPT_TOTAL,
+        summary: "a restructure round was kept for its higher total negative slack",
+        explanation: "With `opt.restructure.judge_total` a round of the phase `restructure` of `optimize` is also kept when its worst setup slack did not rise beyond the band of the judge (`opt.repair_timing.wns_band_pct` percent of the shortest clock period) and the design does not meet its timing, but the worst slack after its repair is at most that band below the highest worst slack at the start of a round of the phase and the total negative slack is higher than before the round: the round left the worst endpoint where it was and repaired the paths behind it. The round stays and the next one follows. The band is below the highest worst slack of the phase, so the rounds kept this way never lose more than one band together. The message gives the regions and cells of the round, the worst slack before the round, after the covers and after the repair, the total negative slack and the area before and after. Severity: note.",
+    },
+    CodeInfo {
+        code: REPAIR_ROUND_KEPT_TOTAL,
+        summary: "a repair round after the restructuring was kept for its higher total negative slack",
+        explanation: "With `opt.restructure.judge_total` a repair round of the phase `restructure` of `optimize` (the design-rule repair and the setup repair run again on the design the rounds left) is also kept when its worst setup slack did not rise beyond the band of the judge and the design does not meet its timing, but the worst slack is at most that band below the highest worst slack at the start of a round of the phase and the total negative slack is higher than before the round, and the design has no more design-rule violations. The round stays and the next one follows. The message gives the round and the worst slack, the total negative slack and the cell area before and after. Severity: note.",
+    },
+    CodeInfo {
         code: RESTRUCTURE_SIZED,
         summary: "a restructure round sized the cells it made",
         explanation: "With `opt.restructure.size_new` a round of the phase `restructure` of `optimize` sizes the cells its covers made in the transaction of their splice, before its repair: each takes the smallest cell of its sizing family that holds `timing.gain_target` at the input capacitance of the pins it drives, the deepest cell first, so a cell reads the size of the cells behind it. The note gives the number of cells whose size changed, the number the round made and the cell area the sizing added. A family with no cell that holds the gain gives its largest. The note is held until the round is judged and dropped with a round that is taken back. Severity: note.",
@@ -1361,6 +1375,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 178);
+        assert_eq!(CODES.len(), 180);
     }
 }

@@ -681,6 +681,12 @@ pub enum RestructureFault {
     /// A round that is not kept never runs again on the regions that ended faster,
     /// whatever `opt.restructure.region_judge` says (`restructure.no_region_judge`).
     NoRegionJudge,
+    /// A round is judged by its worst slack alone, whatever `opt.restructure.judge_total` says
+    /// (`restructure.judge_worst_only`).
+    JudgeWorstOnly,
+    /// The band of a round kept for its total is below the worst slack before that round, not
+    /// below the highest worst slack of the phase (`restructure.total_band_of_round`).
+    TotalBandOfRound,
     /// An arrival-driven form of a region is taken when the worst output slack of its cover is
     /// lower than that of the covers before it, not higher (`restructure.worse_form_wins`).
     WorseFormWins,
@@ -1243,6 +1249,8 @@ pub const MUTATION_NAMES: &[&str] = &[
     "restructure.cells_at_target_gain",
     "restructure.new_cells_unsized",
     "restructure.no_region_judge",
+    "restructure.judge_worst_only",
+    "restructure.total_band_of_round",
     "restructure.worse_form_wins",
     "restructure.gates_by_name",
     "restructure.no_left_out_note",

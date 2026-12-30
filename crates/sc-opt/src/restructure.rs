@@ -59,7 +59,10 @@
 //!    round (`gains`, `crate::engine::legacy::beyond_band`: inside that band the setup repair
 //!    reads two worst slacks as the same), or the design meets, and neither the nets the
 //!    covers touched nor the design as a whole have more design-rule violations than before
-//!    (`OPT0167`; the second count is for the sinks the repair moved to a new net). Otherwise the whole
+//!    (`OPT0167`; the second count is for the sinks the repair moved to a new net). With
+//!    `opt.restructure.judge_total` a block whose worst slack ends at most that band below the
+//!    highest worst slack at the start of a round of the phase is also kept for a higher total
+//!    negative slack (`OPT0298`, `OPT0299` for a repair round). Otherwise the whole
 //!    block, the covers and the repair, is taken back through the journal and the rounds end
 //!    (`OPT0160`); the notes and metrics of its repairs are dropped with it. A kept round
 //!    is followed by the next, up to `opt.restructure.rounds`;
@@ -181,14 +184,15 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::codes::{
-    REPAIR_ROUND_KEPT, REPAIR_ROUND_LIMIT, REPAIR_ROUND_NO_GAIN, REPAIR_ROUND_REBUFFERED,
-    REPAIR_ROUND_RULES, REPAIR_ROUND_RULES_AGAIN, REPAIR_ROUND_UNDO_FAILED, RESTRUCTURE_AGAIN,
-    RESTRUCTURE_FORM_UNCOVERED, RESTRUCTURE_KEPT, RESTRUCTURE_LEFT_OUT, RESTRUCTURE_MET,
-    RESTRUCTURE_NO_GAIN, RESTRUCTURE_NO_GATE, RESTRUCTURE_NO_SLACK, RESTRUCTURE_NO_UNIT,
-    RESTRUCTURE_REGIONS_AGAIN, RESTRUCTURE_ROUND_LIMIT, RESTRUCTURE_RULES, RESTRUCTURE_RULES_AGAIN,
-    RESTRUCTURE_SIZED, RESTRUCTURE_UNDO_FAILED,
+    REPAIR_ROUND_KEPT, REPAIR_ROUND_KEPT_TOTAL, REPAIR_ROUND_LIMIT, REPAIR_ROUND_NO_GAIN,
+    REPAIR_ROUND_REBUFFERED, REPAIR_ROUND_RULES, REPAIR_ROUND_RULES_AGAIN,
+    REPAIR_ROUND_UNDO_FAILED, RESTRUCTURE_AGAIN, RESTRUCTURE_FORM_UNCOVERED, RESTRUCTURE_KEPT,
+    RESTRUCTURE_KEPT_TOTAL, RESTRUCTURE_LEFT_OUT, RESTRUCTURE_MET, RESTRUCTURE_NO_GAIN,
+    RESTRUCTURE_NO_GATE, RESTRUCTURE_NO_SLACK, RESTRUCTURE_NO_UNIT, RESTRUCTURE_REGIONS_AGAIN,
+    RESTRUCTURE_ROUND_LIMIT, RESTRUCTURE_RULES, RESTRUCTURE_RULES_AGAIN, RESTRUCTURE_SIZED,
+    RESTRUCTURE_UNDO_FAILED,
 };
-use crate::engine::legacy::{band_of, beyond_band, shortest_period};
+use crate::engine::legacy::{band_of, beyond_band, in_band, shortest_period};
 use crate::hooks::{RestructureFault, armed};
 use crate::{OptBufferKnobs, OptKnobs, OptRepairTimingKnobs, OptRestructureKnobs};
 
@@ -350,7 +354,7 @@ impl RestructureTiming {
     .with_codes(&[
         "OPT0160", "OPT0161", "OPT0162", "OPT0163", "OPT0164", "OPT0165", "OPT0166", "OPT0167",
         "OPT0168", "OPT0169", "OPT0230", "OPT0234", "OPT0256", "OPT0257", "OPT0258", "OPT0259",
-        "OPT0260", "OPT0261", "OPT0262", "OPT0291", "OPT0292", "OPT0090", "SYN0416", "SYN0418", "SYN0429", "SYN0432", "SYN0433", "SYN0436",
+        "OPT0260", "OPT0261", "OPT0262", "OPT0291", "OPT0292", "OPT0298", "OPT0299", "OPT0090", "SYN0416", "SYN0418", "SYN0429", "SYN0432", "SYN0433", "SYN0436",
         "SYN0437",
     ])
     .with_phases(&["restructure"])
@@ -411,24 +415,70 @@ fn figures(f: &Figures, area_um2: f64) -> RestructureFigures {
     }
 }
 
-/// Whether a round with the worst slack `now` is a gain against `before`: the design meets its
-/// timing (a worst slack at or above `goal`, the margin), or the worst slack rose by more than `band` (`opt.repair_timing.wns_band_pct` of the
-/// shortest clock period: inside it the setup repair reads two worst slacks as the same, so a
-/// smaller rise is no gain a round is kept for). The total negative slack keeps no round: a
-/// round costs area and is run for the period. A round after which the timer has no worst slack
+/// How the judge reads the timing of a round.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Gain {
+    /// Not better.
+    No,
+    /// The design meets its timing, or the worst slack rose beyond the band.
+    Worst,
+    /// Only the total negative slack rose, with the worst slack in the band
+    /// (`opt.restructure.judge_total`).
+    Total,
+}
+
+/// The later of two worst slacks; no worst slack is none.
+fn higher(a: Option<i64>, b: Option<i64>) -> Option<i64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, None) => a,
+        (None, b) => b,
+    }
+}
+
+/// Whether a round with the figures `now` is a gain against `before`: the design meets its
+/// timing (a worst slack at or above `goal`, the margin), or the worst slack rose by more than
+/// `band` (`opt.repair_timing.wns_band_pct` of the shortest clock period: inside it the setup
+/// repair reads two worst slacks as the same), or, with `total`
+/// (`opt.restructure.judge_total`), the worst slack is at most `band` below `top`, the highest
+/// worst slack at the start of a round of the phase, and the total negative slack is higher
+/// than before the round (the band test of the setup repair, `engine::legacy::in_band`, with
+/// its anchor: the kept rounds together never lose more than one band of worst slack). Without
+/// `total` the total negative slack keeps no round. The repair of a round is a search, and its
+/// worst slack at the end moves by more than the band between two runs that differ in little,
+/// so a round that leaves the worst slack where it is and repairs the paths behind it is a
+/// gain the worst slack alone does not show. A round after which the timer has no worst slack
 /// is no gain: a round starts from a worst slack below zero, and none after it is not a met
 /// design.
-fn gains(now: &Figures, before: &Figures, band: i64, goal: i64) -> bool {
+fn gains(
+    now: &Figures,
+    (before, top): (&Figures, Option<i64>),
+    band: i64,
+    goal: i64,
+    total: bool,
+) -> Gain {
     let band = if armed(RestructureFault::NoLeastGain) {
         0
     } else {
         band
     };
-    match now.wns_fixed {
-        // No worst slack after the repair is not a design that meets: the round started from a
-        // worst slack below zero, and nothing shows that it rose.
-        None => false,
-        Some(w) => w >= goal || beyond_band(now.wns_fixed, before.wns_fixed, band),
+    let total = total && !armed(RestructureFault::JudgeWorstOnly);
+    let top = if armed(RestructureFault::TotalBandOfRound) {
+        before.wns_fixed
+    } else {
+        top
+    };
+    // No worst slack after the repair is not a design that meets: the round started from a
+    // worst slack below zero, and nothing shows that it rose.
+    let Some(w) = now.wns_fixed else {
+        return Gain::No;
+    };
+    if w >= goal || beyond_band(now.wns_fixed, before.wns_fixed, band) {
+        Gain::Worst
+    } else if total && in_band(now.wns_fixed, top, band) && now.tns_fixed > before.tns_fixed {
+        Gain::Total
+    } else {
+        Gain::No
     }
 }
 
@@ -502,6 +552,12 @@ struct Block {
     /// The band of the judge in fixed point (`opt.repair_timing.wns_band_pct` of the shortest
     /// clock period).
     judge_band: i64,
+    /// `opt.restructure.judge_total`: the judge also keeps a round for its total negative
+    /// slack while the worst slack stays in the band.
+    judge_total: bool,
+    /// The highest worst slack at the start of a round of the phase so far, this one included:
+    /// the anchor of the band of the judge with the total. Set by the loop of the rounds.
+    judge_top: Option<i64>,
     /// The slack the phase works to in fixed point ([`goal`]).
     goal: i64,
     /// The cell area before the round in um^2.
@@ -658,6 +714,8 @@ fn rounds(
     let mut again = false;
     // The only gates of the second run of a round under `opt.restructure.region_judge`.
     let mut only: Option<Vec<InstId>> = None;
+    // The highest worst slack at the start of a round so far ([`Block::judge_top`]).
+    let mut top: Option<i64> = None;
     while round <= limit {
         let mut an = sc_kernel::take(env);
         let mark = an.mark(subject.db_mut(), &mut []);
@@ -670,7 +728,7 @@ fn rounds(
             (round, again, only.as_deref()),
             &mut out,
         );
-        let block = match r {
+        let mut block = match r {
             Ok(Covered::Block(b)) => b,
             Ok(Covered::Stop(why)) => {
                 let r = an.release(subject.db_mut(), mark, &mut []);
@@ -681,6 +739,8 @@ fn rounds(
             Err(e) => return sc_kernel::put_back(env, an, Err(e)),
         };
         env.analyses = an;
+        top = higher(top, block.before.wns_fixed);
+        block.judge_top = top;
         let mut j = repair_and_judge(subject, env, (round, Kind::Covers, false, band), &block)?;
         let after = figures(&j.f, j.area);
         out.rounds.push(round_row(&block, j.keep, after));
@@ -724,10 +784,7 @@ fn rounds(
         let mut an = sc_kernel::take(env);
         let r = keep_block(&mut an, subject.db_mut(), mark);
         sc_kernel::put_back(env, an, r)?;
-        env.emit(Diagnostic::new(
-            RESTRUCTURE_KEPT,
-            format!("{what}; the round is kept"),
-        ));
+        env.emit(kept_note(Kind::Covers, &what, j.by_total));
         out.kept_rounds += 1;
         out.regions += u64::from(block.spliced);
         out.replaced += u64::from(block.replaced);
@@ -751,8 +808,25 @@ fn rounds(
         only = None;
     }
     stop.clone_into(&mut out.stop);
-    repair_rounds(subject, env, (&rk, band), &mut out)?;
+    repair_rounds(subject, env, (&rk, band, top), &mut out)?;
     Ok(out)
+}
+
+/// The note of a kept round `what` describes: `OPT0168` or `OPT0256`, and `OPT0298` or
+/// `OPT0299` for one kept for its total negative slack alone (`by_total`).
+fn kept_note(kind: Kind, what: &str, by_total: bool) -> Diagnostic {
+    let code = match (kind, by_total) {
+        (Kind::Covers, false) => RESTRUCTURE_KEPT,
+        (Kind::Covers, true) => RESTRUCTURE_KEPT_TOTAL,
+        (Kind::Repair, false) => REPAIR_ROUND_KEPT,
+        (Kind::Repair, true) => REPAIR_ROUND_KEPT_TOTAL,
+    };
+    let why = if by_total {
+        "the worst slack stays in the band and the total negative slack is higher: "
+    } else {
+        ""
+    };
+    Diagnostic::new(code, format!("{what}; {why}the round is kept"))
 }
 
 /// The judge of the regions of a block that is not kept (`opt.restructure.region_judge`): the
@@ -863,7 +937,7 @@ enum Kind {
 fn repair_rounds(
     subject: &mut NetlistSubject,
     env: &mut Env,
-    (rk, band): (&OptRestructureKnobs, bool),
+    (rk, band, mut top): (&OptRestructureKnobs, bool, Option<i64>),
     out: &mut RestructureOut,
 ) -> Result<(), Diagnostic> {
     let limit = if armed(RestructureFault::NoRepairRounds) {
@@ -894,7 +968,7 @@ fn repair_rounds(
             &mut an,
             when_met,
         );
-        let block = match r {
+        let mut block = match r {
             Ok(Ok(b)) => b,
             Ok(Err(why)) => {
                 let r = an.release(subject.db_mut(), mark, &mut []);
@@ -905,6 +979,8 @@ fn repair_rounds(
             Err(e) => return sc_kernel::put_back(env, an, Err(e)),
         };
         env.analyses = an;
+        top = higher(top, block.before.wns_fixed);
+        block.judge_top = top;
         let mut j = repair_and_judge(subject, env, (round, Kind::Repair, trees, band), &block)?;
         let after = figures(&j.f, j.area);
         out.repair_rounds.push(RepairRound {
@@ -931,10 +1007,7 @@ fn repair_rounds(
         let mut an = sc_kernel::take(env);
         let r = keep_block(&mut an, subject.db_mut(), mark);
         sc_kernel::put_back(env, an, r)?;
-        env.emit(Diagnostic::new(
-            REPAIR_ROUND_KEPT,
-            format!("{what}; the round is kept"),
-        ));
+        env.emit(kept_note(Kind::Repair, &what, j.by_total));
         out.kept_repair_rounds += 1;
         out.end = after;
         if j.f.wns_fixed.is_some_and(|w| w >= block.goal) {
@@ -1005,6 +1078,8 @@ fn repair_round_start(
     Ok(Ok(Block {
         before: f0,
         judge_band: band_of(period, wns_band_pct),
+        judge_total: OptRestructureKnobs::from_values(&cx.env.knobs)?.judge_total,
+        judge_top: None,
         goal,
         area_before: area0,
         covered,
@@ -1037,6 +1112,8 @@ struct Judgement {
     for_rules: bool,
     /// Whether the block is kept.
     keep: bool,
+    /// Whether the timing is a gain of the total negative slack alone.
+    by_total: bool,
     /// What the repairs emitted, held until the block is kept or taken back.
     repairs: sc_api::event::EventBuf,
     /// What the rebuffer of a repair round did, none for a block with no rebuffer.
@@ -1175,7 +1252,14 @@ fn rebuild_trees(
 /// design-rule violations on the nets the covers touched and of the design) and the cell area.
 fn verdict(block: &Block, read: ((Figures, u64, u64), f64)) -> Judgement {
     let ((f, rules_after, all_rules_after), area) = read;
-    let timing = gains(&f, &block.before, block.judge_band, block.goal);
+    let gain = gains(
+        &f,
+        (&block.before, block.judge_top),
+        block.judge_band,
+        block.goal,
+        block.judge_total,
+    );
+    let timing = gain != Gain::No;
     let for_rules = timing
         && worse_rules(block, rules_after, all_rules_after)
         && !armed(RestructureFault::RulesUnchecked);
@@ -1186,6 +1270,7 @@ fn verdict(block: &Block, read: ((Figures, u64, u64), f64)) -> Judgement {
         area,
         for_rules,
         keep: armed(RestructureFault::KeepWithoutGain) || (timing && !for_rules),
+        by_total: gain == Gain::Total,
         repairs: sc_api::event::EventBuf::default(),
         trees: None,
     }
@@ -1778,7 +1863,7 @@ fn covers_on(
             ),
         ));
     }
-    let judge = (s.wns_band_pct, s.goal.1);
+    let judge = (s.wns_band_pct, s.goal.1, s.rk.judge_total);
     Ok(block_of(cx.env, out, round, &from, judge, read))
 }
 
@@ -1804,7 +1889,7 @@ fn block_of(
     out: &mut RestructureOut,
     round: u32,
     from: &Start,
-    (wns_band_pct, goal): (f64, i64),
+    (wns_band_pct, goal, judge_total): (f64, i64, bool),
     read: Driven,
 ) -> Covered {
     let (f0, area0) = (from.f0, from.area0);
@@ -1831,6 +1916,8 @@ fn block_of(
     Covered::Block(Block {
         before: f0,
         judge_band: band_of(from.period, wns_band_pct),
+        judge_total,
+        judge_top: None,
         goal,
         area_before: area0,
         covered: figures(&done.f, area0 + done.area_delta),
@@ -2436,6 +2523,9 @@ mod tests {
             violators: 1,
         };
         let base = f(-100, -500);
+        let gains = |n: &Figures, b: &Figures, band, goal| {
+            gains(n, (b, b.wns_fixed), band, goal, false) != Gain::No
+        };
         assert!(gains(&f(-90, -500), &base, 0, 0));
         assert!(gains(&f(-94, -500), &base, 5, 0));
         // A rise inside the band is no gain, whatever the total does.
@@ -2448,6 +2538,37 @@ mod tests {
         assert!(!gains(&f(0, 0), &f(-3, -3), 5, 4));
         assert!(!gains(&f(3, 0), &f(-1, -1), 5, 4));
         assert!(gains(&f(4, 0), &f(-1, -1), 5, 4));
+        // With the total: a higher total keeps a round whose worst slack stays in the band.
+        let total =
+            |n: &Figures, band| super::gains(n, (&base, base.wns_fixed), band, 0, true) != Gain::No;
+        assert!(total(&f(-95, -100), 5));
+        assert!(total(&f(-100, -400), 0));
+        assert!(total(&f(-105, -400), 5));
+        // Below the band the total keeps nothing, and neither does an equal or lower total.
+        assert!(!total(&f(-106, -100), 5));
+        assert!(!total(&f(-101, -400), 0));
+        assert!(!total(&f(-100, -500), 5));
+        assert!(!total(&f(-98, -501), 5));
+        assert!(total(&f(-94, -501), 5));
+        assert_eq!(
+            super::gains(&f(-95, -100), (&base, Some(-100)), 5, 0, true),
+            Gain::Total
+        );
+        assert_eq!(
+            super::gains(&f(-94, -100), (&base, Some(-100)), 5, 0, true),
+            Gain::Worst
+        );
+        // The band is below the highest worst slack of the phase, not below the round before:
+        // the kept rounds together lose at most one band.
+        let later = f(-104, -500);
+        assert_eq!(
+            super::gains(&f(-106, -400), (&later, Some(-100)), 5, 0, true),
+            Gain::No
+        );
+        assert_eq!(
+            super::gains(&f(-105, -400), (&later, Some(-100)), 5, 0, true),
+            Gain::Total
+        );
         // No worst slack after the repair is not a design that meets.
         let none = Figures {
             wns_fixed: None,

@@ -261,6 +261,16 @@ sc_api::knobs! {
         /// whose delay did not rise (`OPT0292`). The second run is judged as a round is. It
         /// replaces the second run without the arrival-driven forms.
         region_judge: bool = false, any, proposed, experimental, semantic;
+        /// Whether the judge of a round and of a repair round also keeps it for its total
+        /// negative slack: a round whose worst slack ends at most
+        /// `opt.repair_timing.wns_band_pct` of the shortest clock period below the highest
+        /// worst slack at the start of a round of the phase, and whose total negative slack is
+        /// higher than before it, is kept and the rounds go on (`OPT0298`, `OPT0299`). Off, a
+        /// round is kept for its worst slack alone (a rise beyond the band) or for a design
+        /// that meets. On by default: the worst of five perturbed periods of a missed point is
+        /// closer to the others with it, no median is slower, the cell area is the same and
+        /// no met point is lost (design page).
+        judge_total: bool = true, any, measured("ibex.minimal, ASAP7 and sky130, see the design page of the placed restructuring"), experimental, semantic;
         /// The most repair rounds after the rounds: a cost cap, not a target. A repair round
         /// runs the design-rule repair and the setup repair once more on the design as it is,
         /// with nothing changed before them, and is kept when the placed timer judges it better

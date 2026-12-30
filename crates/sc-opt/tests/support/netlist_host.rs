@@ -133,6 +133,8 @@ fn restructure_fault_of(name: &str) -> Option<RestructureFault> {
         "restructure.cells_at_target_gain" => RestructureFault::CellsAtTargetGain,
         "restructure.new_cells_unsized" => RestructureFault::NewCellsUnsized,
         "restructure.no_region_judge" => RestructureFault::NoRegionJudge,
+        "restructure.judge_worst_only" => RestructureFault::JudgeWorstOnly,
+        "restructure.total_band_of_round" => RestructureFault::TotalBandOfRound,
         "restructure.worse_form_wins" => RestructureFault::WorseFormWins,
         "restructure.gates_by_name" => RestructureFault::GatesByName,
         "restructure.no_left_out_note" => RestructureFault::NoLeftOutNote,

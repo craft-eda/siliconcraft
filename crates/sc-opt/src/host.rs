@@ -89,7 +89,7 @@ const REPAIR_SETUP_OPTIONS: &[(&str, &str)] = &[
 /// name patterns, `synth.dont_use`), `sop` (`opt.restructure.sop`), `cell_gain`
 /// (`map.cell_gain`, the gain a cover prices a cell at), `size_new`
 /// (`opt.restructure.size_new`), `region_judge`
-/// (`opt.restructure.region_judge`), `repair_rounds`
+/// (`opt.restructure.region_judge`), `judge_total` (`opt.restructure.judge_total`), `repair_rounds`
 /// and `repair_rebuffer` (`opt.restructure.*`), `area_bound`
 /// (`opt.rebuffer.area_bound`, which the rebuffer of a repair round does not read) and the options of
 /// the setup repair that end one call of it early (`max_passes`, `stuck_passes`, `patience`,
@@ -110,6 +110,7 @@ const RESTRUCTURE_OPTIONS: &[(&str, &str)] = &[
     ("cell_gain", "map.cell_gain"),
     ("size_new", "opt.restructure.size_new"),
     ("region_judge", "opt.restructure.region_judge"),
+    ("judge_total", "opt.restructure.judge_total"),
     ("repair_rounds", "opt.restructure.repair_rounds"),
     ("repair_rebuffer", "opt.restructure.repair_rebuffer"),
     ("area_bound", "opt.rebuffer.area_bound"),

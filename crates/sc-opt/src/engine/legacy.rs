@@ -121,7 +121,7 @@ pub struct Judged {
 
 /// Whether the worst slack `w` stays in the band below `top`, the highest worst slack of the
 /// phase: at most `band` below it.
-fn in_band(w: Option<i64>, top: Option<i64>, band: i64) -> bool {
+pub(crate) fn in_band(w: Option<i64>, top: Option<i64>, band: i64) -> bool {
     exact_max(w) >= exact_max(top).saturating_sub(band)
 }
 

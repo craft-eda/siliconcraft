@@ -1,0 +1,42 @@
+# RUN: netlist(restructure_timing{wire="steiner",delay_calc="correlate",repair_rounds=0,judge_total=true})
+# MUTATE: restructure.judge_worst_only
+sc.netlist 1
+liberty ../../libs/sky130_and3.lib
+tech_lef ../../libs/sky130.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__and3_1.lef
+wire_rc 0.02 0.05
+sdc create_clock -name clk -period 0.9
+sdc set_input_delay 0.85 -clock clk [get_ports a]
+sdc set_input_delay 0 -clock clk [get_ports {c p q r s t}]
+sdc set_input_transition 0.02 [get_ports {a c p q r s t}]
+sdc set_output_delay 0 -clock clk [get_ports y]
+sdc set_output_delay 0.575 -clock clk [get_ports z]
+die 0 0 100000 100000
+pin a 0 50000
+pin c 0 60000
+pin p 0 10000
+pin q 0 20000
+pin r 0 30000
+pin s 0 40000
+pin t 0 70000
+pin y 100000 50000
+pin z 100000 20000
+place g0 30000 20000
+place g1 50000 30000
+place g2 70000 50000
+place b0 80000 20000
+module top (a, c, p, q, r, s, t, y, z);
+  input a, c, p, q, r, s, t;
+  output y, z;
+  wire n1, n;
+  sky130_fd_sc_hd__and3_1 g0 (.A(p), .B(q), .C(r), .X(n1));
+  sky130_fd_sc_hd__and3_1 g1 (.A(n1), .B(s), .C(t), .X(n));
+  sky130_fd_sc_hd__and3_1 g2 (.A(a), .B(n), .C(c), .X(y));
+  sky130_fd_sc_hd__buf_1 b0 (.A(n), .X(z));
+endmodule
+# CHECK: // diag OPT0168: round 1 of the restructuring covered 1 regions again (3 cells replaced by 3) and repaired the design rules and the setup timing of the result: worst slack -78.462 -> -74.685 ps after the covers -> -74.685 ps after the repair, total negative slack -153.147 -> -110.552 ps, area 22.522 -> 22.522 um2 after the covers -> 22.522 um2; the round is kept
+# CHECK: // diag OPT0298: round 2 of the restructuring covered 1 regions again (2 cells replaced by 1) and repaired the design rules and the setup timing of the result: worst slack -74.685 -> -74.685 ps after the covers -> -74.685 ps after the repair, total negative slack -110.552 -> -108.413 ps, area 22.522 -> 18.768 um2 after the covers -> 18.768 um2; the worst slack stays in the band and the total negative slack is higher: the round is kept
+# CHECK: // diag OPT0298: round 3 of the restructuring covered 1 regions again (2 cells replaced by 2) and repaired the design rules and the setup timing of the result: worst slack -74.685 -> -74.685 ps after the covers -> -74.685 ps after the repair, total negative slack -108.413 -> -108.021 ps, area 18.768 -> 18.768 um2 after the covers -> 18.768 um2; the worst slack stays in the band and the total negative slack is higher: the round is kept
+# CHECK: // diag OPT0164: round 4 of the restructuring made no edit

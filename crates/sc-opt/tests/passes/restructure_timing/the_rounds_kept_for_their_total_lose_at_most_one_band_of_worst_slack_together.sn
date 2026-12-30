@@ -1,0 +1,55 @@
+# RUN: netlist(restructure_timing{wire="steiner",delay_calc="correlate",max_passes=2,crit_window_pct=1000000,repair_rounds=8,repair_rebuffer=false,wns_band_pct=15,judge_total=true})
+# MUTATE: restructure.total_band_of_round
+sc.netlist 1
+liberty ../../libs/sky130.lib
+tech_lef ../../libs/sky130.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_4.lef
+wire_rc 0.02 0.05
+sdc create_clock -name clk -period 0.2
+sdc set_input_delay 0 -clock clk [get_ports {a b0 b2}]
+sdc set_input_transition 0.02 [get_ports {a b0 b2}]
+sdc set_output_delay 0.5 -clock clk [get_ports ya]
+sdc set_output_delay 0 -clock clk [get_ports {yb yc}]
+sdc set_load 0.005 [get_ports ya]
+sdc set_load 0.05 [get_ports {yb yc}]
+sdc set_dont_touch [get_cells {d1 d2}]
+die 0 0 600000 100000
+pin a 0 50000
+pin b0 0 30000
+pin b2 0 70000
+pin ya 100000 50000
+pin yb 100000 30000
+pin yc 100000 70000
+place d1 20000 50000
+place d2 40000 50000
+place g0 40000 30000
+place g1 60000 70000
+module top (a, b0, b2, ya, yb, yc);
+  input a, b0, b2;
+  output ya, yb, yc;
+  wire n1;
+  sky130_fd_sc_hd__inv_1 d1 (.A(a), .Y(n1));
+  sky130_fd_sc_hd__inv_1 d2 (.A(n1), .Y(ya));
+  sky130_fd_sc_hd__nand2_1 g0 (.A(n1), .B(b0), .Y(yb));
+  sky130_fd_sc_hd__nand2_1 g1 (.A(ya), .B(b2), .Y(yc));
+endmodule
+# CHECK: // diag OPT0299: repair round 1 after the restructuring ran the design-rule repair and the setup repair again: worst slack -440.810 -> -431.579 ps, total negative slack -963.595 -> -905.455 ps
+# CHECK: // diag OPT0299: repair round 2 after the restructuring ran the design-rule repair and the setup repair again: worst slack -431.579 -> -443.961 ps, total negative slack -905.455 -> -730.727 ps
+# CHECK: // diag OPT0257: repair round 3 after the restructuring ran the design-rule repair and the setup repair again: worst slack -443.961 -> -467.463 ps, total negative slack -730.727 -> -706.812 ps, area 30.029 -> 35.034 um2; not better: the round is taken back and the repair rounds end
+# CHECK-NOT: repair round 4

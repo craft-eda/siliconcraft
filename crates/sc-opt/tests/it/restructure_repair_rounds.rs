@@ -68,8 +68,14 @@ fn wns(f: &RestructureFigures) -> String {
 #[test]
 fn a_repair_round_that_is_taken_back_leaves_nothing_behind() {
     let input = chains_sn(1);
-    let (with, out_with) = run(&input, "max_passes=1,wns_band_pct=20,repair_rounds=3");
-    let (without, out_without) = run(&input, "max_passes=1,wns_band_pct=20,repair_rounds=0");
+    let (with, out_with) = run(
+        &input,
+        "max_passes=1,wns_band_pct=20,judge_total=false,repair_rounds=3",
+    );
+    let (without, out_without) = run(
+        &input,
+        "max_passes=1,wns_band_pct=20,judge_total=false,repair_rounds=0",
+    );
     assert!(with.contains("// diag OPT0257: repair round 1 "), "{with}");
     assert!(!with.contains("// diag OPT0256"), "{with}");
     assert_eq!(out_with.repair_stop, "no_gain");
