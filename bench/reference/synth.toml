@@ -177,6 +177,11 @@ wire_clock = { resistance_kohm_per_um = 1.66281E-04, capacitance_ff_per_um = 2.1
 # resistance stays the platform value (a scale of it makes the agreement worse) and so does the
 # clock row.
 flow_wire_signal = { resistance_kohm_per_um = 1.20565E-03 }
+
+[library.sky130_hd.orfs.PLACE_DENSITY_LB_ADDON]
+value = 0.2
+source = "measurement 2026-12-30, sweep on docs page benchmarks/orfs-method: smallest sum of achieved period over ibex.minimal, serial_link.default and cv32e40p.default at targets they miss"
+
 # The cells that stand in for the driver and the load of the ASAP7 constraint files of the
 # corpus (`set_driving_cell INVx1_ASAP7_75t_R`, `set_load 1.0`): the inverter `inv_1` drives the
 # input ports, and the output ports carry `fanout` times its input capacitance (pin A, read from
@@ -436,6 +441,10 @@ wire_clock = { resistance_kohm_per_um = 2.14161E-02, capacitance_ff_per_um = 1.4
 # `sc-timing`; the design page `design/timing/extraction` has the fit. The comparisons with the
 # reference tools keep `wire_signal`.
 flow_wire_signal = { resistance_kohm_per_um = 2.65684E-02 }
+
+[kit.asap7.orfs.PLACE_DENSITY_LB_ADDON]
+value = 0.20
+source = "the shipped asap7 ibex configuration (flow/designs/asap7/ibex/config.mk at ORFS d4559fcdd0b460bada482e3f91d36c3bbcf0587c), and the best of five arms of the sweep on docs page benchmarks/orfs-method (2026-12-30)"
 
 # The power grid of `bench corpus pnr`, the plan of flow/platforms/asap7/openRoad/pdn/
 # grid_strategy-M1-M2-M5-M6.tcl of OpenROAD-flow-scripts at commit

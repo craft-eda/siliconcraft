@@ -42,6 +42,48 @@ Everything else comes from the platform `config.mk` or the defaults of ORFS. `ma
 
 **Pin layers.** The kit data has two lists, `io_layers_horizontal` and `io_layers_vertical`, the layer of `IO_PLACER_H` and `IO_PLACER_V` of the platform `config.mk` of the pinned flow plus the next layer of the same direction that the platform power grid leaves free at the die edge (see the [floorplan page](/design/floorplan/floorplan-init/)): sky130 `met3` and `met2 met4`, ASAP7 `M4` and `M5 M7`. They are written as `IO_PLACER_H` and `IO_PLACER_V` (several layers separated by spaces), and our `floorplan.init` takes the same lists. `place_pins` takes one layer or a list per direction [@openroad-ppl].
 
+## Tuning of the kit table
+
+**Decision.** sky130: `PLACE_DENSITY_LB_ADDON = 0.2` (the platform default leaves it unset). asap7: `PLACE_DENSITY_LB_ADDON = 0.20`, the value of the shipped asap7 ibex configuration. `TNS_END_PERCENT = 100` of that configuration is the ORFS default already and is not set. Rule used (a tuning of the reference, not our bar): the arm with the smallest sum, over the designs, of the achieved period, with an area within 3 percent of the smallest. A design that met its target is left out of the sum: the repair stops at the target, so its achieved period is not a floor.
+
+**Evidence.** One setting changed at a time from the platform defaults, on ORFS `d4559fcdd0b460bada482e3f91d36c3bbcf0587c`, `--threads 8`, 2026-12-30.
+
+sky130: `bench corpus pnr --flow orfs --front-at` judges `4_1_cts.def` with the one judge. Targets: ibex.minimal 8500 ps, serial_link.default 3700 ps, cv32e40p.default 11000 ps (met in most arms, so left out of the sum) and, for the three arms of the second table, 9000 ps (missed). Achieved period (ps) and area (um2):
+
+| Arm | ibex.minimal | serial_link.default | cv32e40p.default | Sum (ps) |
+|---|---|---|---|---|
+| defaults | 8939.6, 151813 | 3849.4, 105152 | 9959.8, 189722 | 22748.8 |
+| LB_ADDON 0.25, TNS 100 (shipped ibex) | 8985.3, 151692 | 3869.1, 105112 | 10324.0, 189641 | 23178.4 |
+| LB_ADDON 0.1 | 8798.8, 152101 | 3887.3, 105060 | 10337.6, 189591 | 23023.7 |
+| LB_ADDON 0.2 | 8796.3, 151784 | 3810.3, 105294 | 10306.1, 189667 | 22912.7 |
+| ABC_AREA 1 | 8823.5, 164897 | 3969.9, 107011 | 10178.8, 191248 | 22972.2 |
+| GPL_TIMING_DRIVEN 0 | 9918.7, 151996 | 4321.1, 108269 | 11036.5, 193034 | 25276.3 |
+| GPL_ROUTABILITY_DRIVEN 0 | 8877.6, 150358 | 3886.9, 105095 | 10096.4, 187888 | 22861.0 |
+
+Over ibex.minimal and serial_link.default (both missed in every arm), `LB_ADDON 0.2` has the smallest sum, 12606.6 ps; the defaults have 12789.0, `LB_ADDON 0.1` 12686.1, the shipped ibex arm 12854.4, `GPL_ROUTABILITY_DRIVEN 0` 12764.5, `ABC_AREA 1` 12793.4 (8 percent more area on ibex.minimal) and `GPL_TIMING_DRIVEN 0` 14239.8. cv32e40p.default met 11000 ps in all arms but `GPL_TIMING_DRIVEN 0`, so it was rerun at 9000 ps, which it misses, for three arms (achieved period in ps, area in um2):
+
+| Arm | cv32e40p.default at 9000 ps | Sum over the three designs |
+|---|---|---|
+| defaults | 9028.6, 197927 | 21817.6 |
+| LB_ADDON 0.2 | 9051.4, 198507 | 21658.0 |
+| LB_ADDON 0.1 | 9003.3, 196527 | 21689.4 |
+
+`LB_ADDON 0.2` has the smallest sum and its area is within 1 percent of the smallest in every design. The differences are under 1 percent of the sum. A run takes 33 to 113 s wall (ibex.minimal 105 to 137 s). The minimum-period search with the platform defaults gave ibex.minimal 9062 ps and serial_link.default 3916 ps, the minima already in `rtl-bench-periods.toml`; it was not repeated with the chosen entry.
+
+asap7: the front runs are sky130 only, so the grade is the WNS and TNS of `4_cts_final.rpt` of ORFS itself (`bench corpus pnr --flow orfs --period-ps`). Targets: ibex.minimal 1250 ps, serial_link.default 500 ps. WNS (ps), area (um2):
+
+| Arm | ibex.minimal | serial_link.default | Sum of WNS |
+|---|---|---|---|
+| defaults | -104.1, 2706 | -101.7, 1945 | -205.8 |
+| LB_ADDON 0.20, TNS 100 (shipped ibex) | -90.2, 2683 | -108.2, 1937 | -198.3 |
+| LB_ADDON 0.1 | -97.2, 2701 | -102.4, 1946 | -199.6 |
+| ABC_AREA 1 | -141.7, 2688 | -196.3, 1925 | -338.0 |
+| GPL_ROUTABILITY_DRIVEN 0 | -104.1, 2706 | -101.7, 1945 | -205.8 |
+
+A run of ibex.minimal takes 190 to 240 s wall. The routability flip gave the same numbers as the defaults. The asap7 differences are within 4 percent of the sum and the TNS of ibex.minimal is worse in the chosen arm; the choice follows the rule and the shipped configuration.
+
+**What would change it.** A kit table entry is a reference tuning on two or three designs at one target each; a larger design set, a different target or a new ORFS pin can move the order of arms that lie within 2 percent. asap7 has no judged front yet (`--front-at` and `--min-search` refuse it), so its numbers come from the ORFS report.
+
 ## Stages
 
 One `make --file=<SC_ORFS>/flow/Makefile DESIGN_CONFIG=config.mk FLOW_VARIANT=<variant> <targets>` per stage, run in the output folder under the hidden `bench corpus measure` (its own process, so the CPU time and peak memory are those of that stage only) with a wall time limit (7200 s; `--cpu-limit` sets it) and a memory cap (32 GiB; `--mem-cap`) per stage. ORFS runs each stage as its own OpenROAD process that reads the database of the stage before and writes its own, and its `do-` targets run a stage without checking dependencies [@orfs-makefile]; so one `make` call measures one stage. The time of a stage includes the start of `make`, the short OpenROAD run that ORFS makes for the header of each stage log, and the reading of the Liberty and LEF files.
