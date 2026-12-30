@@ -223,7 +223,7 @@ pub(crate) fn point_of(row: &Row) -> Option<FrontPoint> {
 /// The tool fails or its report or the DEF cannot be read.
 pub(super) fn judge_value(
     ctx: &FrontCtx,
-    areas: &crate::synth_area::LibCells,
+    areas: &crate::lib_cells::LibCells,
     work: &std::path::Path,
     (def, sdc): (&std::path::Path, &std::path::Path),
     period_ps: u64,
@@ -320,7 +320,7 @@ pub(crate) const OURS_CLOCK_OUTPUT: &str = "ours_clock_tree";
 /// `work`.
 pub(super) fn judge_clock(
     ctx: &FrontCtx,
-    areas: &crate::synth_area::LibCells,
+    areas: &crate::lib_cells::LibCells,
     work: &std::path::Path,
     def: &std::path::Path,
     sdc: &std::path::Path,

@@ -1073,7 +1073,7 @@ fn ibex_reads_to_a_verified_model_with_the_counts_of_the_netlist() {
         extra.len()
     );
     // The totals of the design below the top, every instance counted (a module instantiated N
-    // times counts N times: the semantics of `synth_area::design_totals`). Once from the
+    // times counts N times: the semantics of `lib_cells::design_totals`). Once from the
     // parse model and the Liberty cells, once from the mapped model; the two must agree on
     // cells, flops and clock gates. Pinned: these three expanded numbers, not the per-file
     // module counts.

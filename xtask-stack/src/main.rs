@@ -39,6 +39,7 @@ mod help_examples;
 mod hier_bench;
 mod ispd08;
 mod ispd24;
+mod lib_cells;
 mod lstsq;
 mod mdtext;
 mod object_io;

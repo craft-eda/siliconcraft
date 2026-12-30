@@ -432,7 +432,7 @@ struct Env {
     /// The folder of the work files.
     work: PathBuf,
     /// Our own flow, when it is the flow under test.
-    ours: Option<crate::synth_area::Ours>,
+    ours: Option<crate::sc_tools::Ours>,
 }
 
 /// The time limit of one check in the fuzz run: generated modules are small, so a check that
@@ -464,7 +464,7 @@ impl Env {
         sec.timeout_s = FUZZ_TIMEOUT_S;
         sec.per_output_s = FUZZ_PER_OUTPUT_S;
         let ours = (flow == Flow::Ours)
-            .then(|| crate::synth_area::Ours::new(root, &cfg, "sky130_hd"))
+            .then(|| crate::sc_tools::Ours::new(root, &cfg, "sky130_hd"))
             .transpose()?;
         Ok(Env {
             ours,

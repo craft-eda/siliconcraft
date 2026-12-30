@@ -32,7 +32,8 @@ use super::select::select_in;
 
 use super::step_output::{checkpoint_bytes, step_output};
 use super::timing::{self, TimingOutcome, TimingRow};
-use crate::synth_area::{LibCells, Totals, design_totals, flow_text_with, liberty_files_cells};
+use crate::lib_cells::{LibCells, Totals, design_totals, liberty_files_cells};
+use crate::sc_tools::flow_text_with;
 
 /// The clock and the resets of the netlist check of each variant, by hand from the top module
 /// and the constraint file of the variant.
@@ -2618,7 +2619,7 @@ mod tests {
         assert_eq!(resolve_cpu_limit(None, Some(3000)), 3000);
         assert_eq!(resolve_cpu_limit(None, None), DEFAULT_CPU_LIMIT_S);
     }
-    use crate::synth_area::flow_text;
+    use crate::sc_tools::flow_text;
 
     fn step(name: &str, status: Status) -> StepRow {
         StepRow {

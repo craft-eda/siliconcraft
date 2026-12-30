@@ -17,7 +17,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 
-use crate::synth_area::{CellKind, LibCell, LibCells, design_totals};
+use crate::lib_cells::{CellKind, LibCell, LibCells, design_totals};
 
 /// One macro master of the design: its size in microns and its instance count.
 #[derive(Debug, Clone, PartialEq)]

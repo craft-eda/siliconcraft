@@ -540,7 +540,7 @@ fn flow_checkpoint(root: &Path, sc: &Path, design: &str, work: &Path) -> Result<
         .context("SC_SKY130_HD is not set (run inside `nix develop .#synth`)")?;
     let sclib = crate::sc_tools::build_sclib(root, &hd, sc)?;
     let steps = std::fs::read_to_string(root.join(crate::synth_area::FLOW))?;
-    let flow = crate::synth_area::flow_text(&plan.job, std::slice::from_ref(&sclib), &steps)?;
+    let flow = crate::sc_tools::flow_text(&plan.job, std::slice::from_ref(&sclib), &steps)?;
     if work.exists() {
         std::fs::remove_dir_all(work)?;
     }
@@ -549,7 +549,7 @@ fn flow_checkpoint(root: &Path, sc: &Path, design: &str, work: &Path) -> Result<
     std::fs::copy(&plan.sdc, work.join("in/design.sdc"))?;
     std::fs::write(work.join("flow.toml"), flow)?;
     eprintln!("view-bench: {design}: our flow (synthesis and placement), this takes minutes");
-    let (log, ok) = crate::synth_area::sc_leg(
+    let (log, ok) = crate::sc_tools::sc_leg(
         sc,
         &plan.dont_use,
         &plan.buffering,
@@ -558,7 +558,7 @@ fn flow_checkpoint(root: &Path, sc: &Path, design: &str, work: &Path) -> Result<
     )?;
     std::fs::write(work.join("sc.log"), &log)?;
     if !ok {
-        bail!("our flow failed:\n{}", crate::synth_area::tail(&log));
+        bail!("our flow failed:\n{}", crate::sc_tools::tail(&log));
     }
     let step = StepPath::parse("detailed").map_err(|d| anyhow::anyhow!("{d:?}"))?;
     sc_app::store::resolve_step(&work.join("run"), &step)

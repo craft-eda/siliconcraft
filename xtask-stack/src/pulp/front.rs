@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::synth_area::LibCells;
+use crate::lib_cells::LibCells;
 
 /// The stored fronts live in a folder of this prefix (plus the kit) below `bench/results/corpus`.
 pub(crate) const STORE_PREFIX: &str = "front-";
@@ -666,7 +666,7 @@ pub(crate) fn parse_judge_output_with(
             // A flop, latch or clock gate of the design is not a clock-tree cell.
             if libs
                 .get(master)
-                .is_some_and(|c| c.kind == crate::synth_area::CellKind::Other)
+                .is_some_and(|c| c.kind == crate::lib_cells::CellKind::Other)
             {
                 j.clock_cells.insert(name.to_owned());
             }
@@ -792,7 +792,7 @@ pub(crate) fn parse_clock_output(log: &str, libs: &LibCells) -> Result<ClockJudg
             };
             if libs
                 .get(master)
-                .is_some_and(|c| c.kind == crate::synth_area::CellKind::Other)
+                .is_some_and(|c| c.kind == crate::lib_cells::CellKind::Other)
             {
                 j.clock_cells.insert(name.to_owned());
             }
@@ -1464,10 +1464,10 @@ Path Type: max
         assert!(e.to_string().contains("has no slack line"), "{e}");
     }
 
-    fn lib_cell(area: f64) -> crate::synth_area::LibCell {
-        crate::synth_area::LibCell {
+    fn lib_cell(area: f64) -> crate::lib_cells::LibCell {
+        crate::lib_cells::LibCell {
             area,
-            kind: crate::synth_area::CellKind::Other,
+            kind: crate::lib_cells::CellKind::Other,
         }
     }
 
@@ -1499,9 +1499,9 @@ Path Type: max
         libs.insert("clkbuf".into(), lib_cell(4.0));
         libs.insert(
             "dff".into(),
-            crate::synth_area::LibCell {
+            crate::lib_cells::LibCell {
                 area: 20.0,
-                kind: crate::synth_area::CellKind::Flop,
+                kind: crate::lib_cells::CellKind::Flop,
             },
         );
         let log = format!(

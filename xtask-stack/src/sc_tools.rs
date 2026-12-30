@@ -6,7 +6,8 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
-use crate::pulp::kit_table::CONFIG;
+use crate::corpus::{Job, step_text};
+use crate::pulp::kit_table::{CONFIG, Config};
 
 /// The cargo arguments of the release `siliconcraft`.
 pub const SC_RELEASE_BUILD: &[&str] = &["build", "--release", "-p", "sc-cli", "--locked"];
@@ -151,6 +152,158 @@ pub fn repo_commit(root: &Path) -> String {
         Some(s) if !s.is_empty() => format!("{head}+dirty"),
         _ => head,
     }
+}
+
+/// The whole flow text: the front steps of `job` (the library at `sclib`) and then `steps`.
+pub(crate) fn flow_text(job: &Job, sclibs: &[PathBuf], steps: &str) -> Result<String> {
+    flow_text_with(job, sclibs, steps, None)
+}
+
+/// [`flow_text`] with the `black_boxes` param of `elaborate`, when given.
+pub(crate) fn flow_text_with(
+    job: &Job,
+    sclibs: &[PathBuf],
+    steps: &str,
+    black_boxes: Option<&serde_json::Value>,
+) -> Result<String> {
+    let paths = |v: &[PathBuf]| -> Vec<String> {
+        v.iter().map(|p| p.to_string_lossy().into_owned()).collect()
+    };
+    let load = serde_json::json!({"corner": "tt", "sclib": paths(sclibs)});
+    let read = job.read_params();
+    let mut elaborate = serde_json::json!({"top": job.top, "parameters": job.parameters});
+    if let Some(b) = black_boxes {
+        elaborate["black_boxes"] = b.clone();
+    }
+    let mut text = String::new();
+    text += &step_text("load", "lib.load", &load)?;
+    text.push('\n');
+    text += &step_text("read", "read", &read)?;
+    text.push('\n');
+    text += &step_text("elaborate", "elaborate", &elaborate)?;
+    text.push('\n');
+    text += steps;
+    Ok(text)
+}
+
+/// The `--set` value of `synth.dont_use`.
+pub(crate) fn dont_use_set(list: &[String]) -> Result<String> {
+    Ok(format!("synth.dont_use={}", serde_json::to_string(list)?))
+}
+
+/// One `siliconcraft run` in `work` with `extra` arguments; the output and the exit status.
+pub(crate) fn sc_leg(
+    sc: &Path,
+    dont_use: &[String],
+    sets: &[String],
+    work: &Path,
+    extra: &[&str],
+) -> Result<(String, bool)> {
+    let out = std::process::Command::new(sc)
+        .args(["run", "flow.toml", "--color", "never"])
+        .args(extra)
+        .args(["--set", &dont_use_set(dont_use)?])
+        .args(["--set", "run.self_check=true"])
+        .args(sets)
+        .current_dir(work)
+        .output()
+        .with_context(|| format!("cannot run {}", sc.display()))?;
+    let log = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Ok((log, out.status.success()))
+}
+
+/// Our flow for the fuzzer: the release `siliconcraft`, the library it loads and the `dont_use` list.
+pub(crate) struct Ours {
+    pub sc: PathBuf,
+    pub sclib: PathBuf,
+    pub dont_use: Vec<String>,
+}
+
+impl Ours {
+    /// The tools of the flow: the release `siliconcraft` and a library built now, with the `dont_use` list of
+    /// the library entry of `bench/reference/synth.toml`.
+    pub(crate) fn new(root: &Path, cfg: &Config, library: &str) -> Result<Ours> {
+        let hd = std::env::var_os("SC_SKY130_HD")
+            .map(PathBuf::from)
+            .context("SC_SKY130_HD is not set (run inside `nix develop .#synth`)")?;
+        let sc = sc_binary(root)?;
+        let sclib = crate::sc_tools::build_sclib(root, &hd, &sc)?;
+        let lib = cfg
+            .library
+            .get(library)
+            .with_context(|| format!("{CONFIG}: no library `{library}`"))?;
+        Ok(Ours {
+            sc,
+            sclib,
+            dont_use: lib.dont_use.clone(),
+        })
+    }
+
+    /// Synthesises `rtl.sv` of the folder `dir` (top `top`) into `dir/netlist.v`: elaboration,
+    /// a constraint file with one clock that names no port, lowering, removal of unread registers, logic optimisation, mapping, ties and `synth.check`.
+    pub(crate) fn synthesise(&self, dir: &Path, top: &str) -> Result<()> {
+        let steps = [
+            (
+                "load",
+                "lib.load",
+                serde_json::json!({"corner": "tt", "sclib": [self.sclib.to_string_lossy()]}),
+            ),
+            (
+                "read",
+                "read",
+                serde_json::json!({"sources": ["rtl.sv"], "compilation_unit": "single"}),
+            ),
+            ("elaborate", "elaborate", serde_json::json!({"top": [top]})),
+            (
+                "constraints",
+                "io.read_sdc",
+                serde_json::json!({"files": ["rtl.sdc"]}),
+            ),
+            ("lower", "synthesize:lower", serde_json::json!({})),
+            ("sweep", "synthesize:dce", serde_json::json!({})),
+            ("opt", "synthesize:logic_opt", serde_json::json!({})),
+            (
+                "clock_gate",
+                "synthesize:clock_gating",
+                serde_json::json!({}),
+            ),
+            ("datapath", "synthesize:datapath", serde_json::json!({})),
+            ("map", "synthesize:map", serde_json::json!({})),
+            ("ties", "synthesize:ties", serde_json::json!({})),
+            ("check", "synth.check", serde_json::json!({})),
+            (
+                "verilog",
+                "io.write_verilog",
+                serde_json::json!({"out": "netlist.v", "hierarchy": "stored"}),
+            ),
+        ];
+        let mut text = String::new();
+        for (path, command, params) in steps {
+            text += &step_text(path, command, &params)?;
+            text.push('\n');
+        }
+        std::fs::write(dir.join("flow.toml"), text)?;
+        // The stage `datapath` requires constraints; a clock without a port names nothing of
+        // the module, so the file fits every module.
+        std::fs::write(dir.join("rtl.sdc"), "create_clock -name any -period 10\n")?;
+        let (log, ok) = sc_leg(&self.sc, &self.dont_use, &[], dir, &["--run-dir", "run"])?;
+        std::fs::write(dir.join("sc.log"), &log)?;
+        if ok {
+            Ok(())
+        } else {
+            bail!("our flow failed:\n{}", tail(&log))
+        }
+    }
+}
+
+/// The last lines of a log, for an error message.
+pub(crate) fn tail(log: &str) -> String {
+    let lines: Vec<&str> = log.lines().rev().take(12).collect();
+    lines.into_iter().rev().collect::<Vec<_>>().join("\n")
 }
 
 #[cfg(test)]

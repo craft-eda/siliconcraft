@@ -77,7 +77,7 @@ struct OrfsEnv<'a> {
     pkg: &'a Path,
     logs: &'a Path,
     buffering: &'a BufferingKit,
-    areas: &'a crate::synth_area::LibCells,
+    areas: &'a crate::lib_cells::LibCells,
     ctx: Option<&'a FrontCtx>,
     /// Our first stage of the runs (`--from`).
     from: &'static str,
@@ -927,7 +927,7 @@ pub(super) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let (commit, dirty) = source_state(|args| git(root, args));
     let sc = crate::sc_tools::sc_binary(root)?;
     let kit = crate::pulp::kit::prepare(root, o.kit, &sc)?;
-    let areas = crate::synth_area::liberty_files_cells(&kit.libertys)?;
+    let areas = crate::lib_cells::liberty_files_cells(&kit.libertys)?;
     // A plain run is judged too: its stage DEF and its point at the period of the manifest.
     let ctx = front_run::context(o.kit, &kit.libertys)?;
     let secs = std::time::SystemTime::now()
@@ -1337,7 +1337,7 @@ mod tests {
                 tie_cells: std::collections::BTreeMap::new(),
                 place_density: 0.6,
             },
-            crate::synth_area::LibCells::default(),
+            crate::lib_cells::LibCells::default(),
         );
         let mut o = super::super::front_run::tests::options(crate::pulp::pnr::FrontMode::Off);
         let logs = tmp.path().join("logs");

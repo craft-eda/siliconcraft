@@ -89,8 +89,9 @@ use super::synth::{
     first_error_of, variant_inputs, with_period,
 };
 use super::timing;
+use crate::lib_cells::{LibCells, design_totals, liberty_files_cells};
 use crate::pulp::kit_wire::RouteGrid;
-use crate::synth_area::{LibCells, design_totals, flow_text_with, liberty_files_cells};
+use crate::sc_tools::flow_text_with;
 
 /// The version of the row layout of a pnr sweep.
 pub(crate) const SCHEMA_VERSION: u32 = 1;
@@ -1023,7 +1024,7 @@ fn place_steps(
     v
 }
 
-/// The front steps that `synth_area::flow_text` writes from the frontend job (`lib.load`,
+/// The front steps that `sc_tools::flow_text` writes from the frontend job (`lib.load`,
 /// `read`, `elaborate`).
 const FRONT_STEPS: [&str; 3] = ["load", "read", "elaborate"];
 
@@ -8732,9 +8733,9 @@ mod tests {
         let mut kit = LibCells::new();
         kit.insert(
             "inv".into(),
-            crate::synth_area::LibCell {
+            crate::lib_cells::LibCell {
                 area: 1.85e6,
-                kind: crate::synth_area::CellKind::Other,
+                kind: crate::lib_cells::CellKind::Other,
             },
         );
         let rec = MacroRecord {
@@ -8782,9 +8783,9 @@ mod tests {
         let mut kit = LibCells::new();
         kit.insert(
             "inv".into(),
-            crate::synth_area::LibCell {
+            crate::lib_cells::LibCell {
                 area: 1.85e6,
-                kind: crate::synth_area::CellKind::Other,
+                kind: crate::lib_cells::CellKind::Other,
             },
         );
         let rec = MacroRecord {

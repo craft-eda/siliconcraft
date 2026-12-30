@@ -24,11 +24,11 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) mod route;
 
+use crate::lib_cells::{LibCells, liberty_files_cells};
 use crate::pulp::kit::Kit;
 use crate::pulp::kit_table::CONFIG;
 use crate::pulp::kit_wire::{RouteGrid, WireRc, kit_wire, route_grid, step_knobs};
 use crate::pulp::results::{now_stamp, sha256_hex};
-use crate::synth_area::{LibCells, liberty_files_cells};
 
 /// The version of the result file.
 const SCHEMA_VERSION: u32 = 2;
@@ -1114,7 +1114,7 @@ mod tests {
     #[test]
     fn the_cells_of_the_written_def_are_counted() {
         let mut cells = LibCells::new();
-        crate::synth_area::liberty_cells(LIB, &mut cells);
+        crate::lib_cells::liberty_cells(LIB, &mut cells);
         let buffers: BTreeSet<String> = ["buf_1".to_owned()].into();
         let def = "DESIGN t ;\nCOMPONENTS 4 ;\n- u1 buf_1 + PLACED ( 0 0 ) N ;\n\
             - u2 and2_1\n  + PLACED ( 10 0 ) FS ;\n- u3 buf_1 + PLACED ( 20 0 ) N ;\n\
