@@ -45,5 +45,6 @@ flowchart LR
 19. [Timer error at arithmetic nets](/design/frontend-and-synthesis/timer-error/): how far the first timer is from the placed timer at the operand and result nets of arithmetic regions, and the knob `datapath.timer_error`.
 20. [BDD package](/design/frontend-and-synthesis/bdd/): the one BDD package, a port of the BDD core of CUDD, and the measurements that chose it.
 21. [Lean export](/design/frontend-and-synthesis/lean-export/): the shallow embedding of the Word IR in Lean 4, what it trusts and what it refuses.
+22. [Clock cell adapters](/design/frontend-and-synthesis/clock-cell-adapters/): the clock wrappers of the corpus designs as instances of library cells, how each is proved equal to its upstream module and what that does to area and timing.
 
 The solver behind equivalence checks is on [SAT solving](/design/platform/sat-solving/).

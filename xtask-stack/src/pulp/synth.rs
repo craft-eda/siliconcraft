@@ -4443,6 +4443,15 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         let manifest_dst = root.join("bench/corpus/rtl-bench.toml");
         std::fs::create_dir_all(manifest_dst.parent().unwrap()).unwrap();
         std::fs::copy(&manifest_src, &manifest_dst).unwrap();
+        // The adapters of the variant (its clock cells) are read from the corpus folder of the
+        // root.
+        let adapters = root.join("bench/corpus/adapters/sky130");
+        std::fs::create_dir_all(&adapters).unwrap();
+        let from = crate::xtask_dir().join("../bench/corpus/adapters/sky130");
+        for f in std::fs::read_dir(from).unwrap() {
+            let f = f.unwrap().path();
+            std::fs::copy(&f, adapters.join(f.file_name().unwrap())).unwrap();
+        }
         let m =
             rtl_bench::Manifest::parse(&std::fs::read_to_string(&manifest_dst).unwrap()).unwrap();
         let rv = m.variant.iter().find(|v| v.id == "occamy.q2c2").unwrap();

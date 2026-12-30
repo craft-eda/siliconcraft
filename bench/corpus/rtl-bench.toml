@@ -58,6 +58,24 @@ port = "clk_i"
 [variant.clocks.period_ps]
 asap7 = 1000.0
 
+[[variant.replace]]
+kit = "sky130"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/ara/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "7eb340f76c76d18f4ac3b6d1d61433c7372118d24f57f83a6ceae82cdbf51c2d"
+adapter = "adapters/sky130/tc_clk.sv"
+cells = ["sky130_fd_sc_hd__and2_1", "sky130_fd_sc_hd__clkbuf_2", "sky130_fd_sc_hd__clkinv_1", "sky130_fd_sc_hd__mux2_1", "sky130_fd_sc_hd__or2_1", "sky130_fd_sc_hd__sdlclkp_1", "sky130_fd_sc_hd__xor2_1"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[variant.replace]]
+kit = "asap7"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/ara/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "7eb340f76c76d18f4ac3b6d1d61433c7372118d24f57f83a6ceae82cdbf51c2d"
+adapter = "adapters/asap7/tc_clk.sv"
+cells = ["AND2x2_ASAP7_75t_R", "AO22x1_ASAP7_75t_R", "BUFx2_ASAP7_75t_R", "ICGx1_ASAP7_75t_R", "INVx1_ASAP7_75t_R", "INVx2_ASAP7_75t_R", "OR2x2_ASAP7_75t_R", "XOR2x1_ASAP7_75t_R"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
 [[variant]]
 id = "blackparrot.unicore"
 design = "blackparrot"
@@ -469,6 +487,42 @@ date = "2026-12-13"
 loadavg = "14.64/13.82"
 reason = "run 20261213T174527Z on a loaded host: the whole flow with run.self_check costs about 4338 CPU s (buffer 1475, check 1265, opt 627, map 461), above the default of 2200 s; no step grows faster than the design (audit of 2026-12-13)"
 
+[[variant.replace]]
+kit = "sky130"
+modules = ["caliptra_prim_generic_clock_mux2"]
+upstream = "designs/caliptra/src/src/caliptra_prim_generic/rtl/caliptra_prim_generic_clock_mux2.sv"
+upstream_sha256 = "599d8f392fc56d90ce0a128683cb011b66ce3e92cc87d541f33ce25205d5eb15"
+adapter = "adapters/sky130/caliptra_prim_generic_clock_mux2.sv"
+cells = ["sky130_fd_sc_hd__mux2_1"]
+reason = "the clock multiplexer of Caliptra as a library cell"
+
+[[variant.replace]]
+kit = "asap7"
+modules = ["caliptra_prim_generic_clock_mux2"]
+upstream = "designs/caliptra/src/src/caliptra_prim_generic/rtl/caliptra_prim_generic_clock_mux2.sv"
+upstream_sha256 = "599d8f392fc56d90ce0a128683cb011b66ce3e92cc87d541f33ce25205d5eb15"
+adapter = "adapters/asap7/caliptra_prim_generic_clock_mux2.sv"
+cells = ["AO22x1_ASAP7_75t_R", "INVx1_ASAP7_75t_R"]
+reason = "the clock multiplexer of Caliptra as a library cell"
+
+[[variant.replace]]
+kit = "sky130"
+modules = ["caliptra_prim_generic_clock_inv"]
+upstream = "designs/caliptra/src/src/caliptra_prim_generic/rtl/caliptra_prim_generic_clock_inv.sv"
+upstream_sha256 = "897b74a37f8d0a1ac3f9cca4f313fe9ea1a7887ee34042849c73f6ce51d16a94"
+adapter = "adapters/sky130/caliptra_prim_generic_clock_inv.sv"
+cells = ["sky130_fd_sc_hd__clkinv_1"]
+reason = "the clock inverter of Caliptra (with the scan bypass) as a library cell"
+
+[[variant.replace]]
+kit = "asap7"
+modules = ["caliptra_prim_generic_clock_inv"]
+upstream = "designs/caliptra/src/src/caliptra_prim_generic/rtl/caliptra_prim_generic_clock_inv.sv"
+upstream_sha256 = "897b74a37f8d0a1ac3f9cca4f313fe9ea1a7887ee34042849c73f6ce51d16a94"
+adapter = "adapters/asap7/caliptra_prim_generic_clock_inv.sv"
+cells = ["INVx2_ASAP7_75t_R"]
+reason = "the clock inverter of Caliptra (with the scan bypass) as a library cell"
+
 [[variant]]
 id = "cheshire.default"
 design = "cheshire"
@@ -532,6 +586,24 @@ port = "slink_rcv_clk_i"
 [variant.clocks.period_ps]
 asap7 = 8000.0
 
+[[variant.replace]]
+kit = "sky130"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/cheshire/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "7eb340f76c76d18f4ac3b6d1d61433c7372118d24f57f83a6ceae82cdbf51c2d"
+adapter = "adapters/sky130/tc_clk.sv"
+cells = ["sky130_fd_sc_hd__and2_1", "sky130_fd_sc_hd__clkbuf_2", "sky130_fd_sc_hd__clkinv_1", "sky130_fd_sc_hd__mux2_1", "sky130_fd_sc_hd__or2_1", "sky130_fd_sc_hd__sdlclkp_1", "sky130_fd_sc_hd__xor2_1"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[variant.replace]]
+kit = "asap7"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/cheshire/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "7eb340f76c76d18f4ac3b6d1d61433c7372118d24f57f83a6ceae82cdbf51c2d"
+adapter = "adapters/asap7/tc_clk.sv"
+cells = ["AND2x2_ASAP7_75t_R", "AO22x1_ASAP7_75t_R", "BUFx2_ASAP7_75t_R", "ICGx1_ASAP7_75t_R", "INVx1_ASAP7_75t_R", "INVx2_ASAP7_75t_R", "OR2x2_ASAP7_75t_R", "XOR2x1_ASAP7_75t_R"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
 [[variant]]
 id = "cv32e40p.default"
 design = "cv32e40p"
@@ -569,6 +641,24 @@ port = "clk_i"
 
 [variant.clocks.period_ps]
 asap7 = 1000.0
+
+[[variant.replace]]
+kit = "sky130"
+modules = ["cv32e40p_clock_gate"]
+upstream = "designs/cv32e40p/src/main/bhv/cv32e40p_sim_clock_gate.sv"
+upstream_sha256 = "6ae2e47b98f8129b67a05494826002d3db71f80a89e9caf038c197df1d548759"
+adapter = "adapters/sky130/cv32e40p_sim_clock_gate.sv"
+cells = ["sky130_fd_sc_hd__sdlclkp_1"]
+reason = "the clock gate of CV32E40P as a library cell"
+
+[[variant.replace]]
+kit = "asap7"
+modules = ["cv32e40p_clock_gate"]
+upstream = "designs/cv32e40p/src/main/bhv/cv32e40p_sim_clock_gate.sv"
+upstream_sha256 = "6ae2e47b98f8129b67a05494826002d3db71f80a89e9caf038c197df1d548759"
+adapter = "adapters/asap7/cv32e40p_sim_clock_gate.sv"
+cells = ["ICGx1_ASAP7_75t_R"]
+reason = "the clock gate of CV32E40P as a library cell"
 
 [[variant]]
 id = "cva6.default"
@@ -852,6 +942,42 @@ port = "clk_i"
 [variant.clocks.period_ps]
 asap7 = 1000.0
 
+[[variant.replace]]
+kit = "sky130"
+modules = ["prim_clock_gating"]
+upstream = "designs/ibex/src/main/vendor/lowrisc_ip/ip/prim_generic/rtl/prim_clock_gating.sv"
+upstream_sha256 = "b2474320674e645d423f32ba1ce60b25509042d40c2de8fe28dcb7760a8fa882"
+adapter = "adapters/sky130/ibex_prim_clock_gating.sv"
+cells = ["sky130_fd_sc_hd__sdlclkp_1"]
+reason = "the clock gate of the generic primitives of Ibex as a library cell"
+
+[[variant.replace]]
+kit = "asap7"
+modules = ["prim_clock_gating"]
+upstream = "designs/ibex/src/main/vendor/lowrisc_ip/ip/prim_generic/rtl/prim_clock_gating.sv"
+upstream_sha256 = "b2474320674e645d423f32ba1ce60b25509042d40c2de8fe28dcb7760a8fa882"
+adapter = "adapters/asap7/ibex_prim_clock_gating.sv"
+cells = ["ICGx1_ASAP7_75t_R"]
+reason = "the clock gate of the generic primitives of Ibex as a library cell"
+
+[[variant.replace]]
+kit = "sky130"
+modules = ["prim_clock_mux2"]
+upstream = "designs/ibex/src/main/vendor/lowrisc_ip/ip/prim_generic/rtl/prim_clock_mux2.sv"
+upstream_sha256 = "d0010a7d97322a118a3675fec879bdf59179ea6a1036ab6d0001feeada732f72"
+adapter = "adapters/sky130/ibex_prim_clock_mux2.sv"
+cells = ["sky130_fd_sc_hd__mux2_1"]
+reason = "the clock multiplexer of the generic primitives of Ibex as a library cell"
+
+[[variant.replace]]
+kit = "asap7"
+modules = ["prim_clock_mux2"]
+upstream = "designs/ibex/src/main/vendor/lowrisc_ip/ip/prim_generic/rtl/prim_clock_mux2.sv"
+upstream_sha256 = "d0010a7d97322a118a3675fec879bdf59179ea6a1036ab6d0001feeada732f72"
+adapter = "adapters/asap7/ibex_prim_clock_mux2.sv"
+cells = ["AO22x1_ASAP7_75t_R", "INVx1_ASAP7_75t_R"]
+reason = "the clock multiplexer of the generic primitives of Ibex as a library cell"
+
 [[variant]]
 id = "ibex.full"
 design = "ibex"
@@ -889,6 +1015,42 @@ port = "clk_i"
 
 [variant.clocks.period_ps]
 asap7 = 1000.0
+
+[[variant.replace]]
+kit = "sky130"
+modules = ["prim_clock_gating"]
+upstream = "designs/ibex/src/main/vendor/lowrisc_ip/ip/prim_generic/rtl/prim_clock_gating.sv"
+upstream_sha256 = "b2474320674e645d423f32ba1ce60b25509042d40c2de8fe28dcb7760a8fa882"
+adapter = "adapters/sky130/ibex_prim_clock_gating.sv"
+cells = ["sky130_fd_sc_hd__sdlclkp_1"]
+reason = "the clock gate of the generic primitives of Ibex as a library cell"
+
+[[variant.replace]]
+kit = "asap7"
+modules = ["prim_clock_gating"]
+upstream = "designs/ibex/src/main/vendor/lowrisc_ip/ip/prim_generic/rtl/prim_clock_gating.sv"
+upstream_sha256 = "b2474320674e645d423f32ba1ce60b25509042d40c2de8fe28dcb7760a8fa882"
+adapter = "adapters/asap7/ibex_prim_clock_gating.sv"
+cells = ["ICGx1_ASAP7_75t_R"]
+reason = "the clock gate of the generic primitives of Ibex as a library cell"
+
+[[variant.replace]]
+kit = "sky130"
+modules = ["prim_clock_mux2"]
+upstream = "designs/ibex/src/main/vendor/lowrisc_ip/ip/prim_generic/rtl/prim_clock_mux2.sv"
+upstream_sha256 = "d0010a7d97322a118a3675fec879bdf59179ea6a1036ab6d0001feeada732f72"
+adapter = "adapters/sky130/ibex_prim_clock_mux2.sv"
+cells = ["sky130_fd_sc_hd__mux2_1"]
+reason = "the clock multiplexer of the generic primitives of Ibex as a library cell"
+
+[[variant.replace]]
+kit = "asap7"
+modules = ["prim_clock_mux2"]
+upstream = "designs/ibex/src/main/vendor/lowrisc_ip/ip/prim_generic/rtl/prim_clock_mux2.sv"
+upstream_sha256 = "d0010a7d97322a118a3675fec879bdf59179ea6a1036ab6d0001feeada732f72"
+adapter = "adapters/asap7/ibex_prim_clock_mux2.sv"
+cells = ["AO22x1_ASAP7_75t_R", "INVx1_ASAP7_75t_R"]
+reason = "the clock multiplexer of the generic primitives of Ibex as a library cell"
 
 [[variant]]
 id = "ita.default"
@@ -929,6 +1091,24 @@ port = "clk_i"
 
 [variant.clocks.period_ps]
 asap7 = 1000.0
+
+[[variant.replace]]
+kit = "sky130"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/ita/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293207"
+adapter = "adapters/sky130/tc_clk.sv"
+cells = ["sky130_fd_sc_hd__and2_1", "sky130_fd_sc_hd__clkbuf_2", "sky130_fd_sc_hd__clkinv_1", "sky130_fd_sc_hd__mux2_1", "sky130_fd_sc_hd__or2_1", "sky130_fd_sc_hd__sdlclkp_1", "sky130_fd_sc_hd__xor2_1"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[variant.replace]]
+kit = "asap7"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/ita/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293207"
+adapter = "adapters/asap7/tc_clk.sv"
+cells = ["AND2x2_ASAP7_75t_R", "AO22x1_ASAP7_75t_R", "BUFx2_ASAP7_75t_R", "ICGx1_ASAP7_75t_R", "INVx1_ASAP7_75t_R", "INVx2_ASAP7_75t_R", "OR2x2_ASAP7_75t_R", "XOR2x1_ASAP7_75t_R"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
 
 [[variant]]
 id = "mempool.minpool"
@@ -988,6 +1168,24 @@ port = "clk_i"
 [variant.clocks.period_ps]
 asap7 = 3000.0
 
+[[variant.replace]]
+kit = "sky130"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/mempool/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "7eb340f76c76d18f4ac3b6d1d61433c7372118d24f57f83a6ceae82cdbf51c2d"
+adapter = "adapters/sky130/tc_clk.sv"
+cells = ["sky130_fd_sc_hd__and2_1", "sky130_fd_sc_hd__clkbuf_2", "sky130_fd_sc_hd__clkinv_1", "sky130_fd_sc_hd__mux2_1", "sky130_fd_sc_hd__or2_1", "sky130_fd_sc_hd__sdlclkp_1", "sky130_fd_sc_hd__xor2_1"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[variant.replace]]
+kit = "asap7"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/mempool/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "7eb340f76c76d18f4ac3b6d1d61433c7372118d24f57f83a6ceae82cdbf51c2d"
+adapter = "adapters/asap7/tc_clk.sv"
+cells = ["AND2x2_ASAP7_75t_R", "AO22x1_ASAP7_75t_R", "BUFx2_ASAP7_75t_R", "ICGx1_ASAP7_75t_R", "INVx1_ASAP7_75t_R", "INVx2_ASAP7_75t_R", "OR2x2_ASAP7_75t_R", "XOR2x1_ASAP7_75t_R"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
 [[variant]]
 id = "mempool.mempool"
 design = "mempool"
@@ -1045,6 +1243,24 @@ port = "clk_i"
 
 [variant.clocks.period_ps]
 asap7 = 3000.0
+
+[[variant.replace]]
+kit = "sky130"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/mempool/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "7eb340f76c76d18f4ac3b6d1d61433c7372118d24f57f83a6ceae82cdbf51c2d"
+adapter = "adapters/sky130/tc_clk.sv"
+cells = ["sky130_fd_sc_hd__and2_1", "sky130_fd_sc_hd__clkbuf_2", "sky130_fd_sc_hd__clkinv_1", "sky130_fd_sc_hd__mux2_1", "sky130_fd_sc_hd__or2_1", "sky130_fd_sc_hd__sdlclkp_1", "sky130_fd_sc_hd__xor2_1"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[variant.replace]]
+kit = "asap7"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/mempool/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "7eb340f76c76d18f4ac3b6d1d61433c7372118d24f57f83a6ceae82cdbf51c2d"
+adapter = "adapters/asap7/tc_clk.sv"
+cells = ["AND2x2_ASAP7_75t_R", "AO22x1_ASAP7_75t_R", "BUFx2_ASAP7_75t_R", "ICGx1_ASAP7_75t_R", "INVx1_ASAP7_75t_R", "INVx2_ASAP7_75t_R", "OR2x2_ASAP7_75t_R", "XOR2x1_ASAP7_75t_R"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
 
 [[variant]]
 id = "mempool.terapool"
@@ -1106,6 +1322,24 @@ port = "clk_i"
 
 [variant.clocks.period_ps]
 asap7 = 3000.0
+
+[[variant.replace]]
+kit = "sky130"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/mempool/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "7eb340f76c76d18f4ac3b6d1d61433c7372118d24f57f83a6ceae82cdbf51c2d"
+adapter = "adapters/sky130/tc_clk.sv"
+cells = ["sky130_fd_sc_hd__and2_1", "sky130_fd_sc_hd__clkbuf_2", "sky130_fd_sc_hd__clkinv_1", "sky130_fd_sc_hd__mux2_1", "sky130_fd_sc_hd__or2_1", "sky130_fd_sc_hd__sdlclkp_1", "sky130_fd_sc_hd__xor2_1"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[variant.replace]]
+kit = "asap7"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/mempool/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "7eb340f76c76d18f4ac3b6d1d61433c7372118d24f57f83a6ceae82cdbf51c2d"
+adapter = "adapters/asap7/tc_clk.sv"
+cells = ["AND2x2_ASAP7_75t_R", "AO22x1_ASAP7_75t_R", "BUFx2_ASAP7_75t_R", "ICGx1_ASAP7_75t_R", "INVx1_ASAP7_75t_R", "INVx2_ASAP7_75t_R", "OR2x2_ASAP7_75t_R", "XOR2x1_ASAP7_75t_R"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
 
 [[variant]]
 id = "microwatt.core"
@@ -1411,6 +1645,24 @@ port = "clk_periph_i"
 frequency_mhz = 300.0
 process = "GF12LP+"
 
+[[variant.replace]]
+kit = "sky130"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/occamy/src/deps/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "7eb340f76c76d18f4ac3b6d1d61433c7372118d24f57f83a6ceae82cdbf51c2d"
+adapter = "adapters/sky130/tc_clk.sv"
+cells = ["sky130_fd_sc_hd__and2_1", "sky130_fd_sc_hd__clkbuf_2", "sky130_fd_sc_hd__clkinv_1", "sky130_fd_sc_hd__mux2_1", "sky130_fd_sc_hd__or2_1", "sky130_fd_sc_hd__sdlclkp_1", "sky130_fd_sc_hd__xor2_1"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[variant.replace]]
+kit = "asap7"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/occamy/src/deps/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "7eb340f76c76d18f4ac3b6d1d61433c7372118d24f57f83a6ceae82cdbf51c2d"
+adapter = "adapters/asap7/tc_clk.sv"
+cells = ["AND2x2_ASAP7_75t_R", "AO22x1_ASAP7_75t_R", "BUFx2_ASAP7_75t_R", "ICGx1_ASAP7_75t_R", "INVx1_ASAP7_75t_R", "INVx2_ASAP7_75t_R", "OR2x2_ASAP7_75t_R", "XOR2x1_ASAP7_75t_R"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
 [variant.sky130_clock_ps]
 clk_i = 43000
 clk_periph_i = 143333
@@ -1476,6 +1728,24 @@ commit = "5fbd6f6b18"
 date = "2026-12-17"
 loadavg = "1.49/4.48"
 reason = "run 20261217T105639Z at one job: the whole flow with run.self_check costs about 19695 CPU s for 7.7 million cells (check 9149, buffer 4156, opt 2485, map 2003), above the default of 2200 s; the audits of these steps on the pulp designs found no step that grows faster than the design"
+
+[[variant.replace]]
+kit = "sky130"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/occamy/src/deps/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "7eb340f76c76d18f4ac3b6d1d61433c7372118d24f57f83a6ceae82cdbf51c2d"
+adapter = "adapters/sky130/tc_clk.sv"
+cells = ["sky130_fd_sc_hd__and2_1", "sky130_fd_sc_hd__clkbuf_2", "sky130_fd_sc_hd__clkinv_1", "sky130_fd_sc_hd__mux2_1", "sky130_fd_sc_hd__or2_1", "sky130_fd_sc_hd__sdlclkp_1", "sky130_fd_sc_hd__xor2_1"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[variant.replace]]
+kit = "asap7"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/occamy/src/deps/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "7eb340f76c76d18f4ac3b6d1d61433c7372118d24f57f83a6ceae82cdbf51c2d"
+adapter = "adapters/asap7/tc_clk.sv"
+cells = ["AND2x2_ASAP7_75t_R", "AO22x1_ASAP7_75t_R", "BUFx2_ASAP7_75t_R", "ICGx1_ASAP7_75t_R", "INVx1_ASAP7_75t_R", "INVx2_ASAP7_75t_R", "OR2x2_ASAP7_75t_R", "XOR2x1_ASAP7_75t_R"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
 
 [variant.sky130_clock_ps]
 clk_i = 43000
@@ -1770,7 +2040,7 @@ reason = "run 20261115T124647Z on a loaded host: the buffer step costs about 209
 
 [[variant.replace]]
 kit = "sky130"
-module = "prim_pad_wrapper"
+modules = ["prim_pad_wrapper"]
 upstream = "designs/opentitan/src/generated/lowrisc_prim_abstract_pad_wrapper_0/prim_pad_wrapper.sv"
 upstream_sha256 = "ce0001a0daefb3fe4640adaaab777d6432a7b46c3374ef6fd25d6da1cdc2e9f9"
 adapter = "adapters/sky130/prim_pad_wrapper.sv"
@@ -1786,6 +2056,78 @@ sha256 = "091e2485edcfd6643b159d114fa25ef77a5f2cd259dd79ef8aadb273fda565f5"
 [[variant.replace.also]]
 path = "designs/opentitan/src/hw/ip/prim/rtl/prim_pad_wrapper_pkg.sv"
 sha256 = "af14a8b1331d9c7d46a7d4b3784768868c113407179a6e4db0db5245e2301de6"
+
+[[variant.replace]]
+kit = "sky130"
+modules = ["prim_generic_clock_buf"]
+upstream = "designs/opentitan/src/hw/ip/prim_generic/rtl/prim_generic_clock_buf.sv"
+upstream_sha256 = "789633e700184b9d2f2d44e56bbe4418babb005806c712ea26d789a604510b87"
+adapter = "adapters/sky130/prim_generic_clock_buf.sv"
+cells = ["sky130_fd_sc_hd__clkbuf_2"]
+reason = "the clock buffer of OpenTitan as a library cell"
+
+[[variant.replace]]
+kit = "asap7"
+modules = ["prim_generic_clock_buf"]
+upstream = "designs/opentitan/src/hw/ip/prim_generic/rtl/prim_generic_clock_buf.sv"
+upstream_sha256 = "789633e700184b9d2f2d44e56bbe4418babb005806c712ea26d789a604510b87"
+adapter = "adapters/asap7/prim_generic_clock_buf.sv"
+cells = ["BUFx2_ASAP7_75t_R"]
+reason = "the clock buffer of OpenTitan as a library cell"
+
+[[variant.replace]]
+kit = "sky130"
+modules = ["prim_generic_clock_gating"]
+upstream = "designs/opentitan/src/hw/ip/prim_generic/rtl/prim_generic_clock_gating.sv"
+upstream_sha256 = "c6983ffe4235d9a8a024972ce267e764a8873de3887fea4eeb80d5110bf204c0"
+adapter = "adapters/sky130/prim_generic_clock_gating.sv"
+cells = ["sky130_fd_sc_hd__sdlclkp_1"]
+reason = "the clock gate of OpenTitan as a library cell"
+
+[[variant.replace]]
+kit = "asap7"
+modules = ["prim_generic_clock_gating"]
+upstream = "designs/opentitan/src/hw/ip/prim_generic/rtl/prim_generic_clock_gating.sv"
+upstream_sha256 = "c6983ffe4235d9a8a024972ce267e764a8873de3887fea4eeb80d5110bf204c0"
+adapter = "adapters/asap7/prim_generic_clock_gating.sv"
+cells = ["ICGx1_ASAP7_75t_R"]
+reason = "the clock gate of OpenTitan as a library cell"
+
+[[variant.replace]]
+kit = "sky130"
+modules = ["prim_generic_clock_mux2"]
+upstream = "designs/opentitan/src/hw/ip/prim_generic/rtl/prim_generic_clock_mux2.sv"
+upstream_sha256 = "0d1128ddb70f62f997d26fcc881ec2b32776a7555dc467956811656c93b44ea5"
+adapter = "adapters/sky130/prim_generic_clock_mux2.sv"
+cells = ["sky130_fd_sc_hd__mux2_1"]
+reason = "the clock multiplexer of OpenTitan as a library cell"
+
+[[variant.replace]]
+kit = "asap7"
+modules = ["prim_generic_clock_mux2"]
+upstream = "designs/opentitan/src/hw/ip/prim_generic/rtl/prim_generic_clock_mux2.sv"
+upstream_sha256 = "0d1128ddb70f62f997d26fcc881ec2b32776a7555dc467956811656c93b44ea5"
+adapter = "adapters/asap7/prim_generic_clock_mux2.sv"
+cells = ["AO22x1_ASAP7_75t_R", "INVx1_ASAP7_75t_R"]
+reason = "the clock multiplexer of OpenTitan as a library cell"
+
+[[variant.replace]]
+kit = "sky130"
+modules = ["prim_generic_clock_inv"]
+upstream = "designs/opentitan/src/hw/ip/prim_generic/rtl/prim_generic_clock_inv.sv"
+upstream_sha256 = "a51ff9d1f5ee0e31b2b13ffa12a09785681eb7f92874b398e15bdbd34c83ba2a"
+adapter = "adapters/sky130/prim_generic_clock_inv.sv"
+cells = ["sky130_fd_sc_hd__clkinv_1"]
+reason = "the clock inverter of OpenTitan (with the scan bypass) as a library cell"
+
+[[variant.replace]]
+kit = "asap7"
+modules = ["prim_generic_clock_inv"]
+upstream = "designs/opentitan/src/hw/ip/prim_generic/rtl/prim_generic_clock_inv.sv"
+upstream_sha256 = "a51ff9d1f5ee0e31b2b13ffa12a09785681eb7f92874b398e15bdbd34c83ba2a"
+adapter = "adapters/asap7/prim_generic_clock_inv.sv"
+cells = ["INVx2_ASAP7_75t_R"]
+reason = "the clock inverter of OpenTitan (with the scan bypass) as a library cell"
 
 [[variant]]
 id = "opope.default"
@@ -1825,6 +2167,24 @@ port = "clk_i"
 
 [variant.clocks.period_ps]
 asap7 = 1000.0
+
+[[variant.replace]]
+kit = "sky130"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/opope/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293207"
+adapter = "adapters/sky130/tc_clk.sv"
+cells = ["sky130_fd_sc_hd__and2_1", "sky130_fd_sc_hd__clkbuf_2", "sky130_fd_sc_hd__clkinv_1", "sky130_fd_sc_hd__mux2_1", "sky130_fd_sc_hd__or2_1", "sky130_fd_sc_hd__sdlclkp_1", "sky130_fd_sc_hd__xor2_1"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[variant.replace]]
+kit = "asap7"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/opope/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293207"
+adapter = "adapters/asap7/tc_clk.sv"
+cells = ["AND2x2_ASAP7_75t_R", "AO22x1_ASAP7_75t_R", "BUFx2_ASAP7_75t_R", "ICGx1_ASAP7_75t_R", "INVx1_ASAP7_75t_R", "INVx2_ASAP7_75t_R", "OR2x2_ASAP7_75t_R", "XOR2x1_ASAP7_75t_R"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
 
 [[variant]]
 id = "pulp_c910.default"
@@ -1951,6 +2311,24 @@ commit = "9cb71a9e09"
 date = "2026-12-20"
 loadavg = "10.0/9.9"
 reason = "run 20261220T095128Z, one job, 8 threads; a stray partial synthesis ran alongside for about 20 minutes: the whole flow with run.self_check costs about 20056 CPU s (check 9105, buffer 5390, map 2847, opt 850), above the default of 2200 s; check grew from 5630 and buffer from 4594 since 2026-12-17, both covered by the issue of the check and buffer run time"
+
+[[variant.replace]]
+kit = "sky130"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/redmule/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293207"
+adapter = "adapters/sky130/tc_clk.sv"
+cells = ["sky130_fd_sc_hd__and2_1", "sky130_fd_sc_hd__clkbuf_2", "sky130_fd_sc_hd__clkinv_1", "sky130_fd_sc_hd__mux2_1", "sky130_fd_sc_hd__or2_1", "sky130_fd_sc_hd__sdlclkp_1", "sky130_fd_sc_hd__xor2_1"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[variant.replace]]
+kit = "asap7"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/redmule/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293207"
+adapter = "adapters/asap7/tc_clk.sv"
+cells = ["AND2x2_ASAP7_75t_R", "AO22x1_ASAP7_75t_R", "BUFx2_ASAP7_75t_R", "ICGx1_ASAP7_75t_R", "INVx1_ASAP7_75t_R", "INVx2_ASAP7_75t_R", "OR2x2_ASAP7_75t_R", "XOR2x1_ASAP7_75t_R"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
 
 [[variant]]
 id = "saturn.rocketv256d128"
@@ -2127,6 +2505,24 @@ asap7 = 8000.0
 file = "designs/serial_link/constraints/default.asap7.sdc"
 reason = "no clock is defined for clk_slow (slink_phys_layer.sv:35, set at :72 and :83, toggled at :78-79 when :55 is true), which clocks data_lo_q and data_hi_q (:96-97, the DDR mode) or data_out_q (:108, the SDR mode); these registers have no clock in the file. Its only generated clock, slink_tx_clk, is on the port slink_rcv_clk_o."
 
+[[variant.replace]]
+kit = "sky130"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/serial_link/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293207"
+adapter = "adapters/sky130/tc_clk.sv"
+cells = ["sky130_fd_sc_hd__and2_1", "sky130_fd_sc_hd__clkbuf_2", "sky130_fd_sc_hd__clkinv_1", "sky130_fd_sc_hd__mux2_1", "sky130_fd_sc_hd__or2_1", "sky130_fd_sc_hd__sdlclkp_1", "sky130_fd_sc_hd__xor2_1"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[variant.replace]]
+kit = "asap7"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/serial_link/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293207"
+adapter = "adapters/asap7/tc_clk.sv"
+cells = ["AND2x2_ASAP7_75t_R", "AO22x1_ASAP7_75t_R", "BUFx2_ASAP7_75t_R", "ICGx1_ASAP7_75t_R", "INVx1_ASAP7_75t_R", "INVx2_ASAP7_75t_R", "OR2x2_ASAP7_75t_R", "XOR2x1_ASAP7_75t_R"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
 [[variant]]
 id = "snitch_cluster.minimal"
 design = "snitch_cluster"
@@ -2172,6 +2568,24 @@ port = "clk_i"
 
 [variant.clocks.period_ps]
 asap7 = 1000.0
+
+[[variant.replace]]
+kit = "sky130"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/snitch_cluster/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293207"
+adapter = "adapters/sky130/tc_clk.sv"
+cells = ["sky130_fd_sc_hd__and2_1", "sky130_fd_sc_hd__clkbuf_2", "sky130_fd_sc_hd__clkinv_1", "sky130_fd_sc_hd__mux2_1", "sky130_fd_sc_hd__or2_1", "sky130_fd_sc_hd__sdlclkp_1", "sky130_fd_sc_hd__xor2_1"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[variant.replace]]
+kit = "asap7"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/snitch_cluster/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293207"
+adapter = "adapters/asap7/tc_clk.sv"
+cells = ["AND2x2_ASAP7_75t_R", "AO22x1_ASAP7_75t_R", "BUFx2_ASAP7_75t_R", "ICGx1_ASAP7_75t_R", "INVx1_ASAP7_75t_R", "INVx2_ASAP7_75t_R", "OR2x2_ASAP7_75t_R", "XOR2x1_ASAP7_75t_R"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
 
 [[variant.source_copies]]
 source = "designs/snitch_cluster/src/variants/minimal/snitch_cluster_wrapper_pkg.sv"
@@ -2239,6 +2653,24 @@ date = "2026-12-20"
 loadavg = "112.7/63.9"
 reason = "run 20261220T085209Z, one job, 8 threads, with a merge gate on the host: the whole flow with run.self_check costs about 9826 CPU s (check 4982, buffer 2028, opt 1397, map 633), above the default of 2200 s; check grew from 2877 and buffer from 1686 since 2026-12-17, both covered by the issue of the check and buffer run time"
 
+[[variant.replace]]
+kit = "sky130"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/snitch_cluster/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293207"
+adapter = "adapters/sky130/tc_clk.sv"
+cells = ["sky130_fd_sc_hd__and2_1", "sky130_fd_sc_hd__clkbuf_2", "sky130_fd_sc_hd__clkinv_1", "sky130_fd_sc_hd__mux2_1", "sky130_fd_sc_hd__or2_1", "sky130_fd_sc_hd__sdlclkp_1", "sky130_fd_sc_hd__xor2_1"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[variant.replace]]
+kit = "asap7"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/snitch_cluster/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293207"
+adapter = "adapters/asap7/tc_clk.sv"
+cells = ["AND2x2_ASAP7_75t_R", "AO22x1_ASAP7_75t_R", "BUFx2_ASAP7_75t_R", "ICGx1_ASAP7_75t_R", "INVx1_ASAP7_75t_R", "INVx2_ASAP7_75t_R", "OR2x2_ASAP7_75t_R", "XOR2x1_ASAP7_75t_R"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
 [[variant]]
 id = "snitch_cluster.default_latch"
 design = "snitch_cluster"
@@ -2293,6 +2725,24 @@ date = "2026-12-20"
 loadavg = "14.6/20.7"
 reason = "run 20261220T110958Z, one job, 8 threads, with an agent build on the host: the whole flow with run.self_check costs about 10558 CPU s (check 4240, buffer 3433, opt 1571, map 588), above the default of 2200 s; check grew from 2384 and buffer from 2949 since 2026-12-17, both covered by the issue of the check and buffer run time"
 
+[[variant.replace]]
+kit = "sky130"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/snitch_cluster/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293207"
+adapter = "adapters/sky130/tc_clk.sv"
+cells = ["sky130_fd_sc_hd__and2_1", "sky130_fd_sc_hd__clkbuf_2", "sky130_fd_sc_hd__clkinv_1", "sky130_fd_sc_hd__mux2_1", "sky130_fd_sc_hd__or2_1", "sky130_fd_sc_hd__sdlclkp_1", "sky130_fd_sc_hd__xor2_1"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[variant.replace]]
+kit = "asap7"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/snitch_cluster/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293207"
+adapter = "adapters/asap7/tc_clk.sv"
+cells = ["AND2x2_ASAP7_75t_R", "AO22x1_ASAP7_75t_R", "BUFx2_ASAP7_75t_R", "ICGx1_ASAP7_75t_R", "INVx1_ASAP7_75t_R", "INVx2_ASAP7_75t_R", "OR2x2_ASAP7_75t_R", "XOR2x1_ASAP7_75t_R"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
 [[variant]]
 id = "snitch_cluster.occamy"
 design = "snitch_cluster"
@@ -2337,6 +2787,24 @@ port = "clk_i"
 
 [variant.clocks.period_ps]
 asap7 = 2000.0
+
+[[variant.replace]]
+kit = "sky130"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/snitch_cluster/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293207"
+adapter = "adapters/sky130/tc_clk.sv"
+cells = ["sky130_fd_sc_hd__and2_1", "sky130_fd_sc_hd__clkbuf_2", "sky130_fd_sc_hd__clkinv_1", "sky130_fd_sc_hd__mux2_1", "sky130_fd_sc_hd__or2_1", "sky130_fd_sc_hd__sdlclkp_1", "sky130_fd_sc_hd__xor2_1"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[variant.replace]]
+kit = "asap7"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/snitch_cluster/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293207"
+adapter = "adapters/asap7/tc_clk.sv"
+cells = ["AND2x2_ASAP7_75t_R", "AO22x1_ASAP7_75t_R", "BUFx2_ASAP7_75t_R", "ICGx1_ASAP7_75t_R", "INVx1_ASAP7_75t_R", "INVx2_ASAP7_75t_R", "OR2x2_ASAP7_75t_R", "XOR2x1_ASAP7_75t_R"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
 
 [[variant]]
 id = "spatz.default"
@@ -2390,6 +2858,24 @@ date = "2026-12-20"
 loadavg = "8.3/25.7"
 reason = "run 20261220T081321Z, one job, 8 threads, with a merge gate on the host: the whole flow with run.self_check costs about 8838 CPU s (check 4576, buffer 2509, map 513, opt 438), above the default of 2200 s; check grew from 2540 and buffer from 2188 since 2026-12-17, both covered by the issue of the check and buffer run time"
 
+[[variant.replace]]
+kit = "sky130"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/spatz/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "7eb340f76c76d18f4ac3b6d1d61433c7372118d24f57f83a6ceae82cdbf51c2d"
+adapter = "adapters/sky130/tc_clk.sv"
+cells = ["sky130_fd_sc_hd__and2_1", "sky130_fd_sc_hd__clkbuf_2", "sky130_fd_sc_hd__clkinv_1", "sky130_fd_sc_hd__mux2_1", "sky130_fd_sc_hd__or2_1", "sky130_fd_sc_hd__sdlclkp_1", "sky130_fd_sc_hd__xor2_1"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[variant.replace]]
+kit = "asap7"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/spatz/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "7eb340f76c76d18f4ac3b6d1d61433c7372118d24f57f83a6ceae82cdbf51c2d"
+adapter = "adapters/asap7/tc_clk.sv"
+cells = ["AND2x2_ASAP7_75t_R", "AO22x1_ASAP7_75t_R", "BUFx2_ASAP7_75t_R", "ICGx1_ASAP7_75t_R", "INVx1_ASAP7_75t_R", "INVx2_ASAP7_75t_R", "OR2x2_ASAP7_75t_R", "XOR2x1_ASAP7_75t_R"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
 [[variant]]
 id = "spi_host.default"
 design = "spi_host"
@@ -2427,6 +2913,24 @@ port = "clk_i"
 
 [variant.clocks.period_ps]
 asap7 = 500.0
+
+[[variant.replace]]
+kit = "sky130"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/spi_host/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293207"
+adapter = "adapters/sky130/tc_clk.sv"
+cells = ["sky130_fd_sc_hd__and2_1", "sky130_fd_sc_hd__clkbuf_2", "sky130_fd_sc_hd__clkinv_1", "sky130_fd_sc_hd__mux2_1", "sky130_fd_sc_hd__or2_1", "sky130_fd_sc_hd__sdlclkp_1", "sky130_fd_sc_hd__xor2_1"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[variant.replace]]
+kit = "asap7"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/spi_host/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293207"
+adapter = "adapters/asap7/tc_clk.sv"
+cells = ["AND2x2_ASAP7_75t_R", "AO22x1_ASAP7_75t_R", "BUFx2_ASAP7_75t_R", "ICGx1_ASAP7_75t_R", "INVx1_ASAP7_75t_R", "INVx2_ASAP7_75t_R", "OR2x2_ASAP7_75t_R", "XOR2x1_ASAP7_75t_R"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
 
 [[variant]]
 id = "taxi.eth_phy_10g"
@@ -2854,6 +3358,24 @@ date = "2026-12-24"
 loadavg = "7.96/2.64"
 reason = "run 20261224T144803Z at one job: the whole flow with run.self_check, the block kept as one unit and a clock of 43 ns costs about 26446 CPU s for 7.1 million cells, above the default of 2200 s (buffer 18802, check 2991, remap 593); the buffer step repairs timing as well as design rules once the design has a clock"
 
+[[variant.replace]]
+kit = "sky130"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/occamy/src/deps/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "7eb340f76c76d18f4ac3b6d1d61433c7372118d24f57f83a6ceae82cdbf51c2d"
+adapter = "adapters/sky130/tc_clk.sv"
+cells = ["sky130_fd_sc_hd__and2_1", "sky130_fd_sc_hd__clkbuf_2", "sky130_fd_sc_hd__clkinv_1", "sky130_fd_sc_hd__mux2_1", "sky130_fd_sc_hd__or2_1", "sky130_fd_sc_hd__sdlclkp_1", "sky130_fd_sc_hd__xor2_1"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[variant.replace]]
+kit = "asap7"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/occamy/src/deps/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "7eb340f76c76d18f4ac3b6d1d61433c7372118d24f57f83a6ceae82cdbf51c2d"
+adapter = "adapters/asap7/tc_clk.sv"
+cells = ["AND2x2_ASAP7_75t_R", "AO22x1_ASAP7_75t_R", "BUFx2_ASAP7_75t_R", "ICGx1_ASAP7_75t_R", "INVx1_ASAP7_75t_R", "INVx2_ASAP7_75t_R", "OR2x2_ASAP7_75t_R", "XOR2x1_ASAP7_75t_R"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
 [variant.sky130_clock_ps]
 clk_i = 43000
 clk_periph_i = 143333
@@ -2922,6 +3444,24 @@ date = "2026-12-23"
 loadavg = "1.81/1.38"
 reason = "run 20261223T172604Z at one job: the whole flow with run.self_check and the cluster kept as one unit costs about 17904 CPU s for 37 million cells, above the default of 2200 s (buffer 7933, check 4088, opt 2271, lower 1136); peak 30.3 GB in buffer"
 
+[[variant.replace]]
+kit = "sky130"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/occamy/src/deps/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "7eb340f76c76d18f4ac3b6d1d61433c7372118d24f57f83a6ceae82cdbf51c2d"
+adapter = "adapters/sky130/tc_clk.sv"
+cells = ["sky130_fd_sc_hd__and2_1", "sky130_fd_sc_hd__clkbuf_2", "sky130_fd_sc_hd__clkinv_1", "sky130_fd_sc_hd__mux2_1", "sky130_fd_sc_hd__or2_1", "sky130_fd_sc_hd__sdlclkp_1", "sky130_fd_sc_hd__xor2_1"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[variant.replace]]
+kit = "asap7"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/occamy/src/deps/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "7eb340f76c76d18f4ac3b6d1d61433c7372118d24f57f83a6ceae82cdbf51c2d"
+adapter = "adapters/asap7/tc_clk.sv"
+cells = ["AND2x2_ASAP7_75t_R", "AO22x1_ASAP7_75t_R", "BUFx2_ASAP7_75t_R", "ICGx1_ASAP7_75t_R", "INVx1_ASAP7_75t_R", "INVx2_ASAP7_75t_R", "OR2x2_ASAP7_75t_R", "XOR2x1_ASAP7_75t_R"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
 [variant.sky130_clock_ps]
 clk_i = 43000
 clk_periph_i = 143333
@@ -2986,6 +3526,24 @@ port = "clk_i"
 [variant.clocks.period_ps]
 asap7 = 3000.0
 
+[[variant.replace]]
+kit = "sky130"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/mempool/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "7eb340f76c76d18f4ac3b6d1d61433c7372118d24f57f83a6ceae82cdbf51c2d"
+adapter = "adapters/sky130/tc_clk.sv"
+cells = ["sky130_fd_sc_hd__and2_1", "sky130_fd_sc_hd__clkbuf_2", "sky130_fd_sc_hd__clkinv_1", "sky130_fd_sc_hd__mux2_1", "sky130_fd_sc_hd__or2_1", "sky130_fd_sc_hd__sdlclkp_1", "sky130_fd_sc_hd__xor2_1"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[variant.replace]]
+kit = "asap7"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/mempool/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "7eb340f76c76d18f4ac3b6d1d61433c7372118d24f57f83a6ceae82cdbf51c2d"
+adapter = "adapters/asap7/tc_clk.sv"
+cells = ["AND2x2_ASAP7_75t_R", "AO22x1_ASAP7_75t_R", "BUFx2_ASAP7_75t_R", "ICGx1_ASAP7_75t_R", "INVx1_ASAP7_75t_R", "INVx2_ASAP7_75t_R", "OR2x2_ASAP7_75t_R", "XOR2x1_ASAP7_75t_R"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
 [[variant]]
 id = "snitch_cluster.default_blocks"
 design = "snitch_cluster"
@@ -3041,6 +3599,24 @@ commit = "862e22d928"
 date = "2026-12-20"
 loadavg = "4.6/6.4"
 reason = "run 20261220T155340Z, one job, 8 threads: the whole flow with run.self_check and the core complex as a block costs about 5773 CPU s (check 3394, buffer 1753, opt 152), above the default of 2200 s"
+
+[[variant.replace]]
+kit = "sky130"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/snitch_cluster/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293207"
+adapter = "adapters/sky130/tc_clk.sv"
+cells = ["sky130_fd_sc_hd__and2_1", "sky130_fd_sc_hd__clkbuf_2", "sky130_fd_sc_hd__clkinv_1", "sky130_fd_sc_hd__mux2_1", "sky130_fd_sc_hd__or2_1", "sky130_fd_sc_hd__sdlclkp_1", "sky130_fd_sc_hd__xor2_1"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[variant.replace]]
+kit = "asap7"
+modules = ["tc_clk_and2", "tc_clk_buffer", "tc_clk_gating", "tc_clk_inverter", "tc_clk_mux2", "tc_clk_xor2", "tc_clk_or2"]
+upstream = "designs/snitch_cluster/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293207"
+adapter = "adapters/asap7/tc_clk.sv"
+cells = ["AND2x2_ASAP7_75t_R", "AO22x1_ASAP7_75t_R", "BUFx2_ASAP7_75t_R", "ICGx1_ASAP7_75t_R", "INVx1_ASAP7_75t_R", "INVx2_ASAP7_75t_R", "OR2x2_ASAP7_75t_R", "XOR2x1_ASAP7_75t_R"]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
 
 [[variant]]
 id = "cva6.narrow"

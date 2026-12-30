@@ -12,16 +12,20 @@
 # the value of a Tcl variable that the package lists without one (a name of the library of the
 # kit); the flow sets it before it reads the files (`kit`: only for that kit, `sky130` or
 # `asap7`). A kit without a row for a variable the files read gets the diagnostic `SDC0007`.
-# `[[replace]]`: a
-# module of the variant that one kit builds from an adapter instead of keeping it as a macro: the
-# adapter (a file under `bench/corpus`) has the module's name, parameters and ports and
-# instantiates the cells of the kit's I/O package (`liberty` and `lef`, file names in it); the
-# upstream source that defines the module is read from the adapter in its place, and its SHA-256
-# (`upstream_sha256`) is checked at every run, so a new release of the package is seen. `cells`
-# are the modules the adapter declares without a body for the library cells it instantiates (a
-# black box each, bound to the cell of the same name; the frontend binds the bus and bidirectional
-# pins of a cell through such a module). The
-# module must be a macro of the variant; the other kits keep it as one.
+# `[[replace]]`: the modules of one source of a variant that one kit builds from an adapter
+# instead of the generic model or the macro. The adapter (a file under `bench/corpus`) replaces
+# the upstream source whole, so a row stands for one source: `modules` are the modules of it that
+# the adapter builds from library cells, and the adapter defines every other module of the
+# source too, once, and each of `cells` once and no other (a run of the flow checks the
+# two lists of modules, with the defines of the variant). The adapter has the names, parameters
+# and ports of the modules. The upstream source is read from the adapter in its place, and its
+# SHA-256 (`upstream_sha256`) is checked at every run, so a new release of the package is seen.
+# `cells` are the modules the adapter declares without a body for the library cells it
+# instantiates (a black box each, bound to the cell of the same name; the frontend binds the bus
+# and bidirectional pins of a cell through such a module). A row with `liberty` and `lef` (file
+# names in the I/O cell package of the kit) has cells of that package, whose library is loaded
+# with the macro views; a row without them has cells of the standard cell library. A module of
+# `modules` may be a macro of the variant: the other kits keep it as one.
 
 # `[[io_library]]`: the library of cells that a kit view of the package (`[[variant.kits]]`) names
 # but the standard cell library of the kit does not have: the pad cells of the I/O cell package
@@ -213,7 +217,7 @@ reason = "run 20261115T124647Z on a loaded host: the buffer step costs about 209
 [[replace]]
 variant = "opentitan.earlgrey"
 kit = "sky130"
-module = "prim_pad_wrapper"
+modules = ["prim_pad_wrapper"]
 upstream = "designs/opentitan/src/generated/lowrisc_prim_abstract_pad_wrapper_0/prim_pad_wrapper.sv"
 upstream_sha256 = "ce0001a0daefb3fe4640adaaab777d6432a7b46c3374ef6fd25d6da1cdc2e9f9"
 also = [
@@ -239,6 +243,1131 @@ lef = [
 ]
 cells = ["sky130_ef_io__gpiov2_pad_wrapped", "sky130_ef_io__analog_pad"]
 reason = "the pad cells of sky130_ef_io in place of the generic pad model: the GPIO pad for the input and bidirectional pad types and the analog pad for the analog ones; the pad ring of the chip gets real pad cells with their Liberty arcs"
+
+# The clock cells of the variants (tech_cells_generic, the generic primitives of lowRISC and Caliptra,
+# the clock gate of CV32E40P) as cells of the standard cell library. A row has no `liberty` and no
+# `lef`.
+
+[[replace]]
+variant = "ara.default"
+kit = "sky130"
+modules = [
+  "tc_clk_and2",
+  "tc_clk_buffer",
+  "tc_clk_gating",
+  "tc_clk_inverter",
+  "tc_clk_mux2",
+  "tc_clk_xor2",
+  "tc_clk_or2",
+]
+upstream = "designs/ara/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "7eb340f76c76d18f4ac3b6d1d61433c7372118d24f57f83a6ceae82cdbf51c2d"
+adapter = "adapters/sky130/tc_clk.sv"
+cells = [
+  "sky130_fd_sc_hd__and2_1",
+  "sky130_fd_sc_hd__clkbuf_2",
+  "sky130_fd_sc_hd__clkinv_1",
+  "sky130_fd_sc_hd__mux2_1",
+  "sky130_fd_sc_hd__or2_1",
+  "sky130_fd_sc_hd__sdlclkp_1",
+  "sky130_fd_sc_hd__xor2_1",
+]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[replace]]
+variant = "ara.default"
+kit = "asap7"
+modules = [
+  "tc_clk_and2",
+  "tc_clk_buffer",
+  "tc_clk_gating",
+  "tc_clk_inverter",
+  "tc_clk_mux2",
+  "tc_clk_xor2",
+  "tc_clk_or2",
+]
+upstream = "designs/ara/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "7eb340f76c76d18f4ac3b6d1d61433c7372118d24f57f83a6ceae82cdbf51c2d"
+adapter = "adapters/asap7/tc_clk.sv"
+cells = [
+  "AND2x2_ASAP7_75t_R",
+  "AO22x1_ASAP7_75t_R",
+  "BUFx2_ASAP7_75t_R",
+  "ICGx1_ASAP7_75t_R",
+  "INVx1_ASAP7_75t_R",
+  "INVx2_ASAP7_75t_R",
+  "OR2x2_ASAP7_75t_R",
+  "XOR2x1_ASAP7_75t_R",
+]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[replace]]
+variant = "caliptra.core"
+kit = "sky130"
+modules = ["caliptra_prim_generic_clock_mux2"]
+upstream = "designs/caliptra/src/src/caliptra_prim_generic/rtl/caliptra_prim_generic_clock_mux2.sv"
+upstream_sha256 = "599d8f392fc56d90ce0a128683cb011b66ce3e92cc87d541f33ce25205d5eb15"
+adapter = "adapters/sky130/caliptra_prim_generic_clock_mux2.sv"
+cells = ["sky130_fd_sc_hd__mux2_1"]
+reason = "the clock multiplexer of Caliptra as a library cell"
+
+[[replace]]
+variant = "caliptra.core"
+kit = "asap7"
+modules = ["caliptra_prim_generic_clock_mux2"]
+upstream = "designs/caliptra/src/src/caliptra_prim_generic/rtl/caliptra_prim_generic_clock_mux2.sv"
+upstream_sha256 = "599d8f392fc56d90ce0a128683cb011b66ce3e92cc87d541f33ce25205d5eb15"
+adapter = "adapters/asap7/caliptra_prim_generic_clock_mux2.sv"
+cells = ["AO22x1_ASAP7_75t_R", "INVx1_ASAP7_75t_R"]
+reason = "the clock multiplexer of Caliptra as a library cell"
+
+[[replace]]
+variant = "caliptra.core"
+kit = "sky130"
+modules = ["caliptra_prim_generic_clock_inv"]
+upstream = "designs/caliptra/src/src/caliptra_prim_generic/rtl/caliptra_prim_generic_clock_inv.sv"
+upstream_sha256 = "897b74a37f8d0a1ac3f9cca4f313fe9ea1a7887ee34042849c73f6ce51d16a94"
+adapter = "adapters/sky130/caliptra_prim_generic_clock_inv.sv"
+cells = ["sky130_fd_sc_hd__clkinv_1"]
+reason = "the clock inverter of Caliptra (with the scan bypass) as a library cell"
+
+[[replace]]
+variant = "caliptra.core"
+kit = "asap7"
+modules = ["caliptra_prim_generic_clock_inv"]
+upstream = "designs/caliptra/src/src/caliptra_prim_generic/rtl/caliptra_prim_generic_clock_inv.sv"
+upstream_sha256 = "897b74a37f8d0a1ac3f9cca4f313fe9ea1a7887ee34042849c73f6ce51d16a94"
+adapter = "adapters/asap7/caliptra_prim_generic_clock_inv.sv"
+cells = ["INVx2_ASAP7_75t_R"]
+reason = "the clock inverter of Caliptra (with the scan bypass) as a library cell"
+
+[[replace]]
+variant = "cheshire.default"
+kit = "sky130"
+modules = [
+  "tc_clk_and2",
+  "tc_clk_buffer",
+  "tc_clk_gating",
+  "tc_clk_inverter",
+  "tc_clk_mux2",
+  "tc_clk_xor2",
+  "tc_clk_or2",
+]
+upstream = "designs/cheshire/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "7eb340f76c76d18f4ac3b6d1d61433c7372118d24f57f83a6ceae82cdbf51c2d"
+adapter = "adapters/sky130/tc_clk.sv"
+cells = [
+  "sky130_fd_sc_hd__and2_1",
+  "sky130_fd_sc_hd__clkbuf_2",
+  "sky130_fd_sc_hd__clkinv_1",
+  "sky130_fd_sc_hd__mux2_1",
+  "sky130_fd_sc_hd__or2_1",
+  "sky130_fd_sc_hd__sdlclkp_1",
+  "sky130_fd_sc_hd__xor2_1",
+]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[replace]]
+variant = "cheshire.default"
+kit = "asap7"
+modules = [
+  "tc_clk_and2",
+  "tc_clk_buffer",
+  "tc_clk_gating",
+  "tc_clk_inverter",
+  "tc_clk_mux2",
+  "tc_clk_xor2",
+  "tc_clk_or2",
+]
+upstream = "designs/cheshire/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "7eb340f76c76d18f4ac3b6d1d61433c7372118d24f57f83a6ceae82cdbf51c2d"
+adapter = "adapters/asap7/tc_clk.sv"
+cells = [
+  "AND2x2_ASAP7_75t_R",
+  "AO22x1_ASAP7_75t_R",
+  "BUFx2_ASAP7_75t_R",
+  "ICGx1_ASAP7_75t_R",
+  "INVx1_ASAP7_75t_R",
+  "INVx2_ASAP7_75t_R",
+  "OR2x2_ASAP7_75t_R",
+  "XOR2x1_ASAP7_75t_R",
+]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[replace]]
+variant = "cv32e40p.default"
+kit = "sky130"
+modules = ["cv32e40p_clock_gate"]
+upstream = "designs/cv32e40p/src/main/bhv/cv32e40p_sim_clock_gate.sv"
+upstream_sha256 = "6ae2e47b98f8129b67a05494826002d3db71f80a89e9caf038c197df1d548759"
+adapter = "adapters/sky130/cv32e40p_sim_clock_gate.sv"
+cells = ["sky130_fd_sc_hd__sdlclkp_1"]
+reason = "the clock gate of CV32E40P as a library cell"
+
+[[replace]]
+variant = "cv32e40p.default"
+kit = "asap7"
+modules = ["cv32e40p_clock_gate"]
+upstream = "designs/cv32e40p/src/main/bhv/cv32e40p_sim_clock_gate.sv"
+upstream_sha256 = "6ae2e47b98f8129b67a05494826002d3db71f80a89e9caf038c197df1d548759"
+adapter = "adapters/asap7/cv32e40p_sim_clock_gate.sv"
+cells = ["ICGx1_ASAP7_75t_R"]
+reason = "the clock gate of CV32E40P as a library cell"
+
+[[replace]]
+variant = "ibex.minimal"
+kit = "sky130"
+modules = ["prim_clock_gating"]
+upstream = "designs/ibex/src/main/vendor/lowrisc_ip/ip/prim_generic/rtl/prim_clock_gating.sv"
+upstream_sha256 = "b2474320674e645d423f32ba1ce60b25509042d40c2de8fe28dcb7760a8fa882"
+adapter = "adapters/sky130/ibex_prim_clock_gating.sv"
+cells = ["sky130_fd_sc_hd__sdlclkp_1"]
+reason = "the clock gate of the generic primitives of Ibex as a library cell"
+
+[[replace]]
+variant = "ibex.minimal"
+kit = "asap7"
+modules = ["prim_clock_gating"]
+upstream = "designs/ibex/src/main/vendor/lowrisc_ip/ip/prim_generic/rtl/prim_clock_gating.sv"
+upstream_sha256 = "b2474320674e645d423f32ba1ce60b25509042d40c2de8fe28dcb7760a8fa882"
+adapter = "adapters/asap7/ibex_prim_clock_gating.sv"
+cells = ["ICGx1_ASAP7_75t_R"]
+reason = "the clock gate of the generic primitives of Ibex as a library cell"
+
+[[replace]]
+variant = "ibex.minimal"
+kit = "sky130"
+modules = ["prim_clock_mux2"]
+upstream = "designs/ibex/src/main/vendor/lowrisc_ip/ip/prim_generic/rtl/prim_clock_mux2.sv"
+upstream_sha256 = "d0010a7d97322a118a3675fec879bdf59179ea6a1036ab6d0001feeada732f72"
+adapter = "adapters/sky130/ibex_prim_clock_mux2.sv"
+cells = ["sky130_fd_sc_hd__mux2_1"]
+reason = "the clock multiplexer of the generic primitives of Ibex as a library cell"
+
+[[replace]]
+variant = "ibex.minimal"
+kit = "asap7"
+modules = ["prim_clock_mux2"]
+upstream = "designs/ibex/src/main/vendor/lowrisc_ip/ip/prim_generic/rtl/prim_clock_mux2.sv"
+upstream_sha256 = "d0010a7d97322a118a3675fec879bdf59179ea6a1036ab6d0001feeada732f72"
+adapter = "adapters/asap7/ibex_prim_clock_mux2.sv"
+cells = ["AO22x1_ASAP7_75t_R", "INVx1_ASAP7_75t_R"]
+reason = "the clock multiplexer of the generic primitives of Ibex as a library cell"
+
+[[replace]]
+variant = "ibex.full"
+kit = "sky130"
+modules = ["prim_clock_gating"]
+upstream = "designs/ibex/src/main/vendor/lowrisc_ip/ip/prim_generic/rtl/prim_clock_gating.sv"
+upstream_sha256 = "b2474320674e645d423f32ba1ce60b25509042d40c2de8fe28dcb7760a8fa882"
+adapter = "adapters/sky130/ibex_prim_clock_gating.sv"
+cells = ["sky130_fd_sc_hd__sdlclkp_1"]
+reason = "the clock gate of the generic primitives of Ibex as a library cell"
+
+[[replace]]
+variant = "ibex.full"
+kit = "asap7"
+modules = ["prim_clock_gating"]
+upstream = "designs/ibex/src/main/vendor/lowrisc_ip/ip/prim_generic/rtl/prim_clock_gating.sv"
+upstream_sha256 = "b2474320674e645d423f32ba1ce60b25509042d40c2de8fe28dcb7760a8fa882"
+adapter = "adapters/asap7/ibex_prim_clock_gating.sv"
+cells = ["ICGx1_ASAP7_75t_R"]
+reason = "the clock gate of the generic primitives of Ibex as a library cell"
+
+[[replace]]
+variant = "ibex.full"
+kit = "sky130"
+modules = ["prim_clock_mux2"]
+upstream = "designs/ibex/src/main/vendor/lowrisc_ip/ip/prim_generic/rtl/prim_clock_mux2.sv"
+upstream_sha256 = "d0010a7d97322a118a3675fec879bdf59179ea6a1036ab6d0001feeada732f72"
+adapter = "adapters/sky130/ibex_prim_clock_mux2.sv"
+cells = ["sky130_fd_sc_hd__mux2_1"]
+reason = "the clock multiplexer of the generic primitives of Ibex as a library cell"
+
+[[replace]]
+variant = "ibex.full"
+kit = "asap7"
+modules = ["prim_clock_mux2"]
+upstream = "designs/ibex/src/main/vendor/lowrisc_ip/ip/prim_generic/rtl/prim_clock_mux2.sv"
+upstream_sha256 = "d0010a7d97322a118a3675fec879bdf59179ea6a1036ab6d0001feeada732f72"
+adapter = "adapters/asap7/ibex_prim_clock_mux2.sv"
+cells = ["AO22x1_ASAP7_75t_R", "INVx1_ASAP7_75t_R"]
+reason = "the clock multiplexer of the generic primitives of Ibex as a library cell"
+
+[[replace]]
+variant = "ita.default"
+kit = "sky130"
+modules = [
+  "tc_clk_and2",
+  "tc_clk_buffer",
+  "tc_clk_gating",
+  "tc_clk_inverter",
+  "tc_clk_mux2",
+  "tc_clk_xor2",
+  "tc_clk_or2",
+]
+upstream = "designs/ita/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293207"
+adapter = "adapters/sky130/tc_clk.sv"
+cells = [
+  "sky130_fd_sc_hd__and2_1",
+  "sky130_fd_sc_hd__clkbuf_2",
+  "sky130_fd_sc_hd__clkinv_1",
+  "sky130_fd_sc_hd__mux2_1",
+  "sky130_fd_sc_hd__or2_1",
+  "sky130_fd_sc_hd__sdlclkp_1",
+  "sky130_fd_sc_hd__xor2_1",
+]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[replace]]
+variant = "ita.default"
+kit = "asap7"
+modules = [
+  "tc_clk_and2",
+  "tc_clk_buffer",
+  "tc_clk_gating",
+  "tc_clk_inverter",
+  "tc_clk_mux2",
+  "tc_clk_xor2",
+  "tc_clk_or2",
+]
+upstream = "designs/ita/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293207"
+adapter = "adapters/asap7/tc_clk.sv"
+cells = [
+  "AND2x2_ASAP7_75t_R",
+  "AO22x1_ASAP7_75t_R",
+  "BUFx2_ASAP7_75t_R",
+  "ICGx1_ASAP7_75t_R",
+  "INVx1_ASAP7_75t_R",
+  "INVx2_ASAP7_75t_R",
+  "OR2x2_ASAP7_75t_R",
+  "XOR2x1_ASAP7_75t_R",
+]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[replace]]
+variant = "mempool.minpool"
+kit = "sky130"
+modules = [
+  "tc_clk_and2",
+  "tc_clk_buffer",
+  "tc_clk_gating",
+  "tc_clk_inverter",
+  "tc_clk_mux2",
+  "tc_clk_xor2",
+  "tc_clk_or2",
+]
+upstream = "designs/mempool/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "7eb340f76c76d18f4ac3b6d1d61433c7372118d24f57f83a6ceae82cdbf51c2d"
+adapter = "adapters/sky130/tc_clk.sv"
+cells = [
+  "sky130_fd_sc_hd__and2_1",
+  "sky130_fd_sc_hd__clkbuf_2",
+  "sky130_fd_sc_hd__clkinv_1",
+  "sky130_fd_sc_hd__mux2_1",
+  "sky130_fd_sc_hd__or2_1",
+  "sky130_fd_sc_hd__sdlclkp_1",
+  "sky130_fd_sc_hd__xor2_1",
+]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[replace]]
+variant = "mempool.minpool"
+kit = "asap7"
+modules = [
+  "tc_clk_and2",
+  "tc_clk_buffer",
+  "tc_clk_gating",
+  "tc_clk_inverter",
+  "tc_clk_mux2",
+  "tc_clk_xor2",
+  "tc_clk_or2",
+]
+upstream = "designs/mempool/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "7eb340f76c76d18f4ac3b6d1d61433c7372118d24f57f83a6ceae82cdbf51c2d"
+adapter = "adapters/asap7/tc_clk.sv"
+cells = [
+  "AND2x2_ASAP7_75t_R",
+  "AO22x1_ASAP7_75t_R",
+  "BUFx2_ASAP7_75t_R",
+  "ICGx1_ASAP7_75t_R",
+  "INVx1_ASAP7_75t_R",
+  "INVx2_ASAP7_75t_R",
+  "OR2x2_ASAP7_75t_R",
+  "XOR2x1_ASAP7_75t_R",
+]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[replace]]
+variant = "mempool.mempool"
+kit = "sky130"
+modules = [
+  "tc_clk_and2",
+  "tc_clk_buffer",
+  "tc_clk_gating",
+  "tc_clk_inverter",
+  "tc_clk_mux2",
+  "tc_clk_xor2",
+  "tc_clk_or2",
+]
+upstream = "designs/mempool/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "7eb340f76c76d18f4ac3b6d1d61433c7372118d24f57f83a6ceae82cdbf51c2d"
+adapter = "adapters/sky130/tc_clk.sv"
+cells = [
+  "sky130_fd_sc_hd__and2_1",
+  "sky130_fd_sc_hd__clkbuf_2",
+  "sky130_fd_sc_hd__clkinv_1",
+  "sky130_fd_sc_hd__mux2_1",
+  "sky130_fd_sc_hd__or2_1",
+  "sky130_fd_sc_hd__sdlclkp_1",
+  "sky130_fd_sc_hd__xor2_1",
+]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[replace]]
+variant = "mempool.mempool"
+kit = "asap7"
+modules = [
+  "tc_clk_and2",
+  "tc_clk_buffer",
+  "tc_clk_gating",
+  "tc_clk_inverter",
+  "tc_clk_mux2",
+  "tc_clk_xor2",
+  "tc_clk_or2",
+]
+upstream = "designs/mempool/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "7eb340f76c76d18f4ac3b6d1d61433c7372118d24f57f83a6ceae82cdbf51c2d"
+adapter = "adapters/asap7/tc_clk.sv"
+cells = [
+  "AND2x2_ASAP7_75t_R",
+  "AO22x1_ASAP7_75t_R",
+  "BUFx2_ASAP7_75t_R",
+  "ICGx1_ASAP7_75t_R",
+  "INVx1_ASAP7_75t_R",
+  "INVx2_ASAP7_75t_R",
+  "OR2x2_ASAP7_75t_R",
+  "XOR2x1_ASAP7_75t_R",
+]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[replace]]
+variant = "mempool.terapool"
+kit = "sky130"
+modules = [
+  "tc_clk_and2",
+  "tc_clk_buffer",
+  "tc_clk_gating",
+  "tc_clk_inverter",
+  "tc_clk_mux2",
+  "tc_clk_xor2",
+  "tc_clk_or2",
+]
+upstream = "designs/mempool/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "7eb340f76c76d18f4ac3b6d1d61433c7372118d24f57f83a6ceae82cdbf51c2d"
+adapter = "adapters/sky130/tc_clk.sv"
+cells = [
+  "sky130_fd_sc_hd__and2_1",
+  "sky130_fd_sc_hd__clkbuf_2",
+  "sky130_fd_sc_hd__clkinv_1",
+  "sky130_fd_sc_hd__mux2_1",
+  "sky130_fd_sc_hd__or2_1",
+  "sky130_fd_sc_hd__sdlclkp_1",
+  "sky130_fd_sc_hd__xor2_1",
+]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[replace]]
+variant = "mempool.terapool"
+kit = "asap7"
+modules = [
+  "tc_clk_and2",
+  "tc_clk_buffer",
+  "tc_clk_gating",
+  "tc_clk_inverter",
+  "tc_clk_mux2",
+  "tc_clk_xor2",
+  "tc_clk_or2",
+]
+upstream = "designs/mempool/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "7eb340f76c76d18f4ac3b6d1d61433c7372118d24f57f83a6ceae82cdbf51c2d"
+adapter = "adapters/asap7/tc_clk.sv"
+cells = [
+  "AND2x2_ASAP7_75t_R",
+  "AO22x1_ASAP7_75t_R",
+  "BUFx2_ASAP7_75t_R",
+  "ICGx1_ASAP7_75t_R",
+  "INVx1_ASAP7_75t_R",
+  "INVx2_ASAP7_75t_R",
+  "OR2x2_ASAP7_75t_R",
+  "XOR2x1_ASAP7_75t_R",
+]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[replace]]
+variant = "occamy.full"
+kit = "sky130"
+modules = [
+  "tc_clk_and2",
+  "tc_clk_buffer",
+  "tc_clk_gating",
+  "tc_clk_inverter",
+  "tc_clk_mux2",
+  "tc_clk_xor2",
+  "tc_clk_or2",
+]
+upstream = "designs/occamy/src/deps/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "7eb340f76c76d18f4ac3b6d1d61433c7372118d24f57f83a6ceae82cdbf51c2d"
+adapter = "adapters/sky130/tc_clk.sv"
+cells = [
+  "sky130_fd_sc_hd__and2_1",
+  "sky130_fd_sc_hd__clkbuf_2",
+  "sky130_fd_sc_hd__clkinv_1",
+  "sky130_fd_sc_hd__mux2_1",
+  "sky130_fd_sc_hd__or2_1",
+  "sky130_fd_sc_hd__sdlclkp_1",
+  "sky130_fd_sc_hd__xor2_1",
+]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[replace]]
+variant = "occamy.full"
+kit = "asap7"
+modules = [
+  "tc_clk_and2",
+  "tc_clk_buffer",
+  "tc_clk_gating",
+  "tc_clk_inverter",
+  "tc_clk_mux2",
+  "tc_clk_xor2",
+  "tc_clk_or2",
+]
+upstream = "designs/occamy/src/deps/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "7eb340f76c76d18f4ac3b6d1d61433c7372118d24f57f83a6ceae82cdbf51c2d"
+adapter = "adapters/asap7/tc_clk.sv"
+cells = [
+  "AND2x2_ASAP7_75t_R",
+  "AO22x1_ASAP7_75t_R",
+  "BUFx2_ASAP7_75t_R",
+  "ICGx1_ASAP7_75t_R",
+  "INVx1_ASAP7_75t_R",
+  "INVx2_ASAP7_75t_R",
+  "OR2x2_ASAP7_75t_R",
+  "XOR2x1_ASAP7_75t_R",
+]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[replace]]
+variant = "occamy.q2c2"
+kit = "sky130"
+modules = [
+  "tc_clk_and2",
+  "tc_clk_buffer",
+  "tc_clk_gating",
+  "tc_clk_inverter",
+  "tc_clk_mux2",
+  "tc_clk_xor2",
+  "tc_clk_or2",
+]
+upstream = "designs/occamy/src/deps/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "7eb340f76c76d18f4ac3b6d1d61433c7372118d24f57f83a6ceae82cdbf51c2d"
+adapter = "adapters/sky130/tc_clk.sv"
+cells = [
+  "sky130_fd_sc_hd__and2_1",
+  "sky130_fd_sc_hd__clkbuf_2",
+  "sky130_fd_sc_hd__clkinv_1",
+  "sky130_fd_sc_hd__mux2_1",
+  "sky130_fd_sc_hd__or2_1",
+  "sky130_fd_sc_hd__sdlclkp_1",
+  "sky130_fd_sc_hd__xor2_1",
+]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[replace]]
+variant = "occamy.q2c2"
+kit = "asap7"
+modules = [
+  "tc_clk_and2",
+  "tc_clk_buffer",
+  "tc_clk_gating",
+  "tc_clk_inverter",
+  "tc_clk_mux2",
+  "tc_clk_xor2",
+  "tc_clk_or2",
+]
+upstream = "designs/occamy/src/deps/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "7eb340f76c76d18f4ac3b6d1d61433c7372118d24f57f83a6ceae82cdbf51c2d"
+adapter = "adapters/asap7/tc_clk.sv"
+cells = [
+  "AND2x2_ASAP7_75t_R",
+  "AO22x1_ASAP7_75t_R",
+  "BUFx2_ASAP7_75t_R",
+  "ICGx1_ASAP7_75t_R",
+  "INVx1_ASAP7_75t_R",
+  "INVx2_ASAP7_75t_R",
+  "OR2x2_ASAP7_75t_R",
+  "XOR2x1_ASAP7_75t_R",
+]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[replace]]
+variant = "opentitan.earlgrey"
+kit = "sky130"
+modules = ["prim_generic_clock_buf"]
+upstream = "designs/opentitan/src/hw/ip/prim_generic/rtl/prim_generic_clock_buf.sv"
+upstream_sha256 = "789633e700184b9d2f2d44e56bbe4418babb005806c712ea26d789a604510b87"
+adapter = "adapters/sky130/prim_generic_clock_buf.sv"
+cells = ["sky130_fd_sc_hd__clkbuf_2"]
+reason = "the clock buffer of OpenTitan as a library cell"
+
+[[replace]]
+variant = "opentitan.earlgrey"
+kit = "asap7"
+modules = ["prim_generic_clock_buf"]
+upstream = "designs/opentitan/src/hw/ip/prim_generic/rtl/prim_generic_clock_buf.sv"
+upstream_sha256 = "789633e700184b9d2f2d44e56bbe4418babb005806c712ea26d789a604510b87"
+adapter = "adapters/asap7/prim_generic_clock_buf.sv"
+cells = ["BUFx2_ASAP7_75t_R"]
+reason = "the clock buffer of OpenTitan as a library cell"
+
+[[replace]]
+variant = "opentitan.earlgrey"
+kit = "sky130"
+modules = ["prim_generic_clock_gating"]
+upstream = "designs/opentitan/src/hw/ip/prim_generic/rtl/prim_generic_clock_gating.sv"
+upstream_sha256 = "c6983ffe4235d9a8a024972ce267e764a8873de3887fea4eeb80d5110bf204c0"
+adapter = "adapters/sky130/prim_generic_clock_gating.sv"
+cells = ["sky130_fd_sc_hd__sdlclkp_1"]
+reason = "the clock gate of OpenTitan as a library cell"
+
+[[replace]]
+variant = "opentitan.earlgrey"
+kit = "asap7"
+modules = ["prim_generic_clock_gating"]
+upstream = "designs/opentitan/src/hw/ip/prim_generic/rtl/prim_generic_clock_gating.sv"
+upstream_sha256 = "c6983ffe4235d9a8a024972ce267e764a8873de3887fea4eeb80d5110bf204c0"
+adapter = "adapters/asap7/prim_generic_clock_gating.sv"
+cells = ["ICGx1_ASAP7_75t_R"]
+reason = "the clock gate of OpenTitan as a library cell"
+
+[[replace]]
+variant = "opentitan.earlgrey"
+kit = "sky130"
+modules = ["prim_generic_clock_mux2"]
+upstream = "designs/opentitan/src/hw/ip/prim_generic/rtl/prim_generic_clock_mux2.sv"
+upstream_sha256 = "0d1128ddb70f62f997d26fcc881ec2b32776a7555dc467956811656c93b44ea5"
+adapter = "adapters/sky130/prim_generic_clock_mux2.sv"
+cells = ["sky130_fd_sc_hd__mux2_1"]
+reason = "the clock multiplexer of OpenTitan as a library cell"
+
+[[replace]]
+variant = "opentitan.earlgrey"
+kit = "asap7"
+modules = ["prim_generic_clock_mux2"]
+upstream = "designs/opentitan/src/hw/ip/prim_generic/rtl/prim_generic_clock_mux2.sv"
+upstream_sha256 = "0d1128ddb70f62f997d26fcc881ec2b32776a7555dc467956811656c93b44ea5"
+adapter = "adapters/asap7/prim_generic_clock_mux2.sv"
+cells = ["AO22x1_ASAP7_75t_R", "INVx1_ASAP7_75t_R"]
+reason = "the clock multiplexer of OpenTitan as a library cell"
+
+[[replace]]
+variant = "opentitan.earlgrey"
+kit = "sky130"
+modules = ["prim_generic_clock_inv"]
+upstream = "designs/opentitan/src/hw/ip/prim_generic/rtl/prim_generic_clock_inv.sv"
+upstream_sha256 = "a51ff9d1f5ee0e31b2b13ffa12a09785681eb7f92874b398e15bdbd34c83ba2a"
+adapter = "adapters/sky130/prim_generic_clock_inv.sv"
+cells = ["sky130_fd_sc_hd__clkinv_1"]
+reason = "the clock inverter of OpenTitan (with the scan bypass) as a library cell"
+
+[[replace]]
+variant = "opentitan.earlgrey"
+kit = "asap7"
+modules = ["prim_generic_clock_inv"]
+upstream = "designs/opentitan/src/hw/ip/prim_generic/rtl/prim_generic_clock_inv.sv"
+upstream_sha256 = "a51ff9d1f5ee0e31b2b13ffa12a09785681eb7f92874b398e15bdbd34c83ba2a"
+adapter = "adapters/asap7/prim_generic_clock_inv.sv"
+cells = ["INVx2_ASAP7_75t_R"]
+reason = "the clock inverter of OpenTitan (with the scan bypass) as a library cell"
+
+[[replace]]
+variant = "opope.default"
+kit = "sky130"
+modules = [
+  "tc_clk_and2",
+  "tc_clk_buffer",
+  "tc_clk_gating",
+  "tc_clk_inverter",
+  "tc_clk_mux2",
+  "tc_clk_xor2",
+  "tc_clk_or2",
+]
+upstream = "designs/opope/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293207"
+adapter = "adapters/sky130/tc_clk.sv"
+cells = [
+  "sky130_fd_sc_hd__and2_1",
+  "sky130_fd_sc_hd__clkbuf_2",
+  "sky130_fd_sc_hd__clkinv_1",
+  "sky130_fd_sc_hd__mux2_1",
+  "sky130_fd_sc_hd__or2_1",
+  "sky130_fd_sc_hd__sdlclkp_1",
+  "sky130_fd_sc_hd__xor2_1",
+]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[replace]]
+variant = "opope.default"
+kit = "asap7"
+modules = [
+  "tc_clk_and2",
+  "tc_clk_buffer",
+  "tc_clk_gating",
+  "tc_clk_inverter",
+  "tc_clk_mux2",
+  "tc_clk_xor2",
+  "tc_clk_or2",
+]
+upstream = "designs/opope/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293207"
+adapter = "adapters/asap7/tc_clk.sv"
+cells = [
+  "AND2x2_ASAP7_75t_R",
+  "AO22x1_ASAP7_75t_R",
+  "BUFx2_ASAP7_75t_R",
+  "ICGx1_ASAP7_75t_R",
+  "INVx1_ASAP7_75t_R",
+  "INVx2_ASAP7_75t_R",
+  "OR2x2_ASAP7_75t_R",
+  "XOR2x1_ASAP7_75t_R",
+]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[replace]]
+variant = "redmule.default"
+kit = "sky130"
+modules = [
+  "tc_clk_and2",
+  "tc_clk_buffer",
+  "tc_clk_gating",
+  "tc_clk_inverter",
+  "tc_clk_mux2",
+  "tc_clk_xor2",
+  "tc_clk_or2",
+]
+upstream = "designs/redmule/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293207"
+adapter = "adapters/sky130/tc_clk.sv"
+cells = [
+  "sky130_fd_sc_hd__and2_1",
+  "sky130_fd_sc_hd__clkbuf_2",
+  "sky130_fd_sc_hd__clkinv_1",
+  "sky130_fd_sc_hd__mux2_1",
+  "sky130_fd_sc_hd__or2_1",
+  "sky130_fd_sc_hd__sdlclkp_1",
+  "sky130_fd_sc_hd__xor2_1",
+]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[replace]]
+variant = "redmule.default"
+kit = "asap7"
+modules = [
+  "tc_clk_and2",
+  "tc_clk_buffer",
+  "tc_clk_gating",
+  "tc_clk_inverter",
+  "tc_clk_mux2",
+  "tc_clk_xor2",
+  "tc_clk_or2",
+]
+upstream = "designs/redmule/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293207"
+adapter = "adapters/asap7/tc_clk.sv"
+cells = [
+  "AND2x2_ASAP7_75t_R",
+  "AO22x1_ASAP7_75t_R",
+  "BUFx2_ASAP7_75t_R",
+  "ICGx1_ASAP7_75t_R",
+  "INVx1_ASAP7_75t_R",
+  "INVx2_ASAP7_75t_R",
+  "OR2x2_ASAP7_75t_R",
+  "XOR2x1_ASAP7_75t_R",
+]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[replace]]
+variant = "serial_link.default"
+kit = "sky130"
+modules = [
+  "tc_clk_and2",
+  "tc_clk_buffer",
+  "tc_clk_gating",
+  "tc_clk_inverter",
+  "tc_clk_mux2",
+  "tc_clk_xor2",
+  "tc_clk_or2",
+]
+upstream = "designs/serial_link/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293207"
+adapter = "adapters/sky130/tc_clk.sv"
+cells = [
+  "sky130_fd_sc_hd__and2_1",
+  "sky130_fd_sc_hd__clkbuf_2",
+  "sky130_fd_sc_hd__clkinv_1",
+  "sky130_fd_sc_hd__mux2_1",
+  "sky130_fd_sc_hd__or2_1",
+  "sky130_fd_sc_hd__sdlclkp_1",
+  "sky130_fd_sc_hd__xor2_1",
+]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[replace]]
+variant = "serial_link.default"
+kit = "asap7"
+modules = [
+  "tc_clk_and2",
+  "tc_clk_buffer",
+  "tc_clk_gating",
+  "tc_clk_inverter",
+  "tc_clk_mux2",
+  "tc_clk_xor2",
+  "tc_clk_or2",
+]
+upstream = "designs/serial_link/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293207"
+adapter = "adapters/asap7/tc_clk.sv"
+cells = [
+  "AND2x2_ASAP7_75t_R",
+  "AO22x1_ASAP7_75t_R",
+  "BUFx2_ASAP7_75t_R",
+  "ICGx1_ASAP7_75t_R",
+  "INVx1_ASAP7_75t_R",
+  "INVx2_ASAP7_75t_R",
+  "OR2x2_ASAP7_75t_R",
+  "XOR2x1_ASAP7_75t_R",
+]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[replace]]
+variant = "snitch_cluster.minimal"
+kit = "sky130"
+modules = [
+  "tc_clk_and2",
+  "tc_clk_buffer",
+  "tc_clk_gating",
+  "tc_clk_inverter",
+  "tc_clk_mux2",
+  "tc_clk_xor2",
+  "tc_clk_or2",
+]
+upstream = "designs/snitch_cluster/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293207"
+adapter = "adapters/sky130/tc_clk.sv"
+cells = [
+  "sky130_fd_sc_hd__and2_1",
+  "sky130_fd_sc_hd__clkbuf_2",
+  "sky130_fd_sc_hd__clkinv_1",
+  "sky130_fd_sc_hd__mux2_1",
+  "sky130_fd_sc_hd__or2_1",
+  "sky130_fd_sc_hd__sdlclkp_1",
+  "sky130_fd_sc_hd__xor2_1",
+]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[replace]]
+variant = "snitch_cluster.minimal"
+kit = "asap7"
+modules = [
+  "tc_clk_and2",
+  "tc_clk_buffer",
+  "tc_clk_gating",
+  "tc_clk_inverter",
+  "tc_clk_mux2",
+  "tc_clk_xor2",
+  "tc_clk_or2",
+]
+upstream = "designs/snitch_cluster/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293207"
+adapter = "adapters/asap7/tc_clk.sv"
+cells = [
+  "AND2x2_ASAP7_75t_R",
+  "AO22x1_ASAP7_75t_R",
+  "BUFx2_ASAP7_75t_R",
+  "ICGx1_ASAP7_75t_R",
+  "INVx1_ASAP7_75t_R",
+  "INVx2_ASAP7_75t_R",
+  "OR2x2_ASAP7_75t_R",
+  "XOR2x1_ASAP7_75t_R",
+]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[replace]]
+variant = "snitch_cluster.default"
+kit = "sky130"
+modules = [
+  "tc_clk_and2",
+  "tc_clk_buffer",
+  "tc_clk_gating",
+  "tc_clk_inverter",
+  "tc_clk_mux2",
+  "tc_clk_xor2",
+  "tc_clk_or2",
+]
+upstream = "designs/snitch_cluster/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293207"
+adapter = "adapters/sky130/tc_clk.sv"
+cells = [
+  "sky130_fd_sc_hd__and2_1",
+  "sky130_fd_sc_hd__clkbuf_2",
+  "sky130_fd_sc_hd__clkinv_1",
+  "sky130_fd_sc_hd__mux2_1",
+  "sky130_fd_sc_hd__or2_1",
+  "sky130_fd_sc_hd__sdlclkp_1",
+  "sky130_fd_sc_hd__xor2_1",
+]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[replace]]
+variant = "snitch_cluster.default"
+kit = "asap7"
+modules = [
+  "tc_clk_and2",
+  "tc_clk_buffer",
+  "tc_clk_gating",
+  "tc_clk_inverter",
+  "tc_clk_mux2",
+  "tc_clk_xor2",
+  "tc_clk_or2",
+]
+upstream = "designs/snitch_cluster/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293207"
+adapter = "adapters/asap7/tc_clk.sv"
+cells = [
+  "AND2x2_ASAP7_75t_R",
+  "AO22x1_ASAP7_75t_R",
+  "BUFx2_ASAP7_75t_R",
+  "ICGx1_ASAP7_75t_R",
+  "INVx1_ASAP7_75t_R",
+  "INVx2_ASAP7_75t_R",
+  "OR2x2_ASAP7_75t_R",
+  "XOR2x1_ASAP7_75t_R",
+]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[replace]]
+variant = "snitch_cluster.default_latch"
+kit = "sky130"
+modules = [
+  "tc_clk_and2",
+  "tc_clk_buffer",
+  "tc_clk_gating",
+  "tc_clk_inverter",
+  "tc_clk_mux2",
+  "tc_clk_xor2",
+  "tc_clk_or2",
+]
+upstream = "designs/snitch_cluster/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293207"
+adapter = "adapters/sky130/tc_clk.sv"
+cells = [
+  "sky130_fd_sc_hd__and2_1",
+  "sky130_fd_sc_hd__clkbuf_2",
+  "sky130_fd_sc_hd__clkinv_1",
+  "sky130_fd_sc_hd__mux2_1",
+  "sky130_fd_sc_hd__or2_1",
+  "sky130_fd_sc_hd__sdlclkp_1",
+  "sky130_fd_sc_hd__xor2_1",
+]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[replace]]
+variant = "snitch_cluster.default_latch"
+kit = "asap7"
+modules = [
+  "tc_clk_and2",
+  "tc_clk_buffer",
+  "tc_clk_gating",
+  "tc_clk_inverter",
+  "tc_clk_mux2",
+  "tc_clk_xor2",
+  "tc_clk_or2",
+]
+upstream = "designs/snitch_cluster/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293207"
+adapter = "adapters/asap7/tc_clk.sv"
+cells = [
+  "AND2x2_ASAP7_75t_R",
+  "AO22x1_ASAP7_75t_R",
+  "BUFx2_ASAP7_75t_R",
+  "ICGx1_ASAP7_75t_R",
+  "INVx1_ASAP7_75t_R",
+  "INVx2_ASAP7_75t_R",
+  "OR2x2_ASAP7_75t_R",
+  "XOR2x1_ASAP7_75t_R",
+]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[replace]]
+variant = "snitch_cluster.occamy"
+kit = "sky130"
+modules = [
+  "tc_clk_and2",
+  "tc_clk_buffer",
+  "tc_clk_gating",
+  "tc_clk_inverter",
+  "tc_clk_mux2",
+  "tc_clk_xor2",
+  "tc_clk_or2",
+]
+upstream = "designs/snitch_cluster/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293207"
+adapter = "adapters/sky130/tc_clk.sv"
+cells = [
+  "sky130_fd_sc_hd__and2_1",
+  "sky130_fd_sc_hd__clkbuf_2",
+  "sky130_fd_sc_hd__clkinv_1",
+  "sky130_fd_sc_hd__mux2_1",
+  "sky130_fd_sc_hd__or2_1",
+  "sky130_fd_sc_hd__sdlclkp_1",
+  "sky130_fd_sc_hd__xor2_1",
+]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[replace]]
+variant = "snitch_cluster.occamy"
+kit = "asap7"
+modules = [
+  "tc_clk_and2",
+  "tc_clk_buffer",
+  "tc_clk_gating",
+  "tc_clk_inverter",
+  "tc_clk_mux2",
+  "tc_clk_xor2",
+  "tc_clk_or2",
+]
+upstream = "designs/snitch_cluster/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293207"
+adapter = "adapters/asap7/tc_clk.sv"
+cells = [
+  "AND2x2_ASAP7_75t_R",
+  "AO22x1_ASAP7_75t_R",
+  "BUFx2_ASAP7_75t_R",
+  "ICGx1_ASAP7_75t_R",
+  "INVx1_ASAP7_75t_R",
+  "INVx2_ASAP7_75t_R",
+  "OR2x2_ASAP7_75t_R",
+  "XOR2x1_ASAP7_75t_R",
+]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[replace]]
+variant = "spatz.default"
+kit = "sky130"
+modules = [
+  "tc_clk_and2",
+  "tc_clk_buffer",
+  "tc_clk_gating",
+  "tc_clk_inverter",
+  "tc_clk_mux2",
+  "tc_clk_xor2",
+  "tc_clk_or2",
+]
+upstream = "designs/spatz/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "7eb340f76c76d18f4ac3b6d1d61433c7372118d24f57f83a6ceae82cdbf51c2d"
+adapter = "adapters/sky130/tc_clk.sv"
+cells = [
+  "sky130_fd_sc_hd__and2_1",
+  "sky130_fd_sc_hd__clkbuf_2",
+  "sky130_fd_sc_hd__clkinv_1",
+  "sky130_fd_sc_hd__mux2_1",
+  "sky130_fd_sc_hd__or2_1",
+  "sky130_fd_sc_hd__sdlclkp_1",
+  "sky130_fd_sc_hd__xor2_1",
+]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[replace]]
+variant = "spatz.default"
+kit = "asap7"
+modules = [
+  "tc_clk_and2",
+  "tc_clk_buffer",
+  "tc_clk_gating",
+  "tc_clk_inverter",
+  "tc_clk_mux2",
+  "tc_clk_xor2",
+  "tc_clk_or2",
+]
+upstream = "designs/spatz/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "7eb340f76c76d18f4ac3b6d1d61433c7372118d24f57f83a6ceae82cdbf51c2d"
+adapter = "adapters/asap7/tc_clk.sv"
+cells = [
+  "AND2x2_ASAP7_75t_R",
+  "AO22x1_ASAP7_75t_R",
+  "BUFx2_ASAP7_75t_R",
+  "ICGx1_ASAP7_75t_R",
+  "INVx1_ASAP7_75t_R",
+  "INVx2_ASAP7_75t_R",
+  "OR2x2_ASAP7_75t_R",
+  "XOR2x1_ASAP7_75t_R",
+]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[replace]]
+variant = "spi_host.default"
+kit = "sky130"
+modules = [
+  "tc_clk_and2",
+  "tc_clk_buffer",
+  "tc_clk_gating",
+  "tc_clk_inverter",
+  "tc_clk_mux2",
+  "tc_clk_xor2",
+  "tc_clk_or2",
+]
+upstream = "designs/spi_host/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293207"
+adapter = "adapters/sky130/tc_clk.sv"
+cells = [
+  "sky130_fd_sc_hd__and2_1",
+  "sky130_fd_sc_hd__clkbuf_2",
+  "sky130_fd_sc_hd__clkinv_1",
+  "sky130_fd_sc_hd__mux2_1",
+  "sky130_fd_sc_hd__or2_1",
+  "sky130_fd_sc_hd__sdlclkp_1",
+  "sky130_fd_sc_hd__xor2_1",
+]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
+
+[[replace]]
+variant = "spi_host.default"
+kit = "asap7"
+modules = [
+  "tc_clk_and2",
+  "tc_clk_buffer",
+  "tc_clk_gating",
+  "tc_clk_inverter",
+  "tc_clk_mux2",
+  "tc_clk_xor2",
+  "tc_clk_or2",
+]
+upstream = "designs/spi_host/src/dependencies/tech_cells_generic/src/rtl/tc_clk.sv"
+upstream_sha256 = "93e9747504fa1da6473560341febbfae6c5e917768633a84fc9ef12299293207"
+adapter = "adapters/asap7/tc_clk.sv"
+cells = [
+  "AND2x2_ASAP7_75t_R",
+  "AO22x1_ASAP7_75t_R",
+  "BUFx2_ASAP7_75t_R",
+  "ICGx1_ASAP7_75t_R",
+  "INVx1_ASAP7_75t_R",
+  "INVx2_ASAP7_75t_R",
+  "OR2x2_ASAP7_75t_R",
+  "XOR2x1_ASAP7_75t_R",
+]
+reason = "the clock and, or, xor, buffer, inverter, multiplexer and gate of tech_cells_generic as library cells: the instances stay in the netlist"
 
 [[cpu_limit]]
 variant = "caliptra.core"

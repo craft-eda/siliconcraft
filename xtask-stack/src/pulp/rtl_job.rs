@@ -17,8 +17,9 @@ use crate::corpus::{Job, Macros, Runner};
 ///
 /// The modules that `kit` builds from an adapter (`[[replace]]` of the overlay) are read from the
 /// adapter in place of their upstream source, which must still have the hash of the row, and are
-/// no black boxes; the library of the I/O cells the adapter instantiates is loaded with the
-/// views.
+/// no black boxes; the adapter defines every module of that source once
+/// ([`rtl_bench::Replace::check_modules`]). The library of the I/O cells the adapter
+/// instantiates is loaded with the views; the cells of the standard cell library need none.
 ///
 /// The kit view of the package (`[[variant.kits]]`, [`rtl_bench::Variant::kit_file_list`]) swaps
 /// its files in the same list, before the overlay copies, with the same swap as `[[replace]]`;
@@ -48,6 +49,9 @@ pub(crate) fn rtl_bench_job(
         .map(|r| r.source_of(&v.id))
         .chain(v.source_copy_replaces())
         .collect();
+    for r in &replaced {
+        r.check_modules(&v.id, &v.defines, pkg, &corpus)?;
+    }
     filelist::replace_sources_of(rtl_bench::OVERLAY, &mut list, &sources, pkg, &corpus, &v.id)?;
     let mut job = filelist::job_of("RTL_BENCH", pkg, &list, &v.top)?;
     if !sources.is_empty() {
@@ -61,22 +65,33 @@ pub(crate) fn rtl_bench_job(
     let dir = root.join(crate::pulp::set::LOGS_DIR).join("views").join(id);
     // The libraries of the kit cells that the standard cell library does not have.
     let cell_libs = kit_cell_libraries(&data, kit, &kit_cells, &dir)?;
+    for r in &replaced {
+        r.check_also(&v.id, pkg)?;
+    }
     if !stubs {
         let mut black_boxes = Vec::new();
         bind_cells(&mut black_boxes, &kit_cells);
+        let mut sclibs = cell_libs;
+        sclibs.extend(adapter_cells(
+            &data,
+            kit,
+            &replaced,
+            &dir,
+            &mut black_boxes,
+        )?);
         return Ok((
             job,
             Macros {
-                sclibs: cell_libs,
+                sclibs,
                 black_boxes,
                 read_only: false,
             },
         ));
     }
-    for r in &replaced {
-        r.check_also(&v.id, pkg)?;
-    }
-    let skip: Vec<&str> = replaced.iter().map(|r| r.module.as_str()).collect();
+    let skip: Vec<&str> = replaced
+        .iter()
+        .flat_map(|r| r.modules.iter().map(String::as_str))
+        .collect();
     let mut views = data.views(runner, v, &job, Kit::SKY130, &dir, &skip)?;
     eprintln!("{} macro views in {}", views.sclibs.len(), dir.display());
     for line in &views.summaries {
@@ -84,23 +99,47 @@ pub(crate) fn rtl_bench_job(
     }
     bind_cells(&mut views.black_boxes, &kit_cells);
     views.sclibs.extend(cell_libs);
-    for r in &replaced {
-        bind_cells(&mut views.black_boxes, &r.cells);
-        let lib = rtl_macros::io_library(&data, kit, r, &dir)?;
-        eprintln!(
-            "  {}: the adapter {} with the library {}",
-            r.module,
-            r.adapter,
-            lib.display()
-        );
-        views.sclibs.push(lib);
-    }
+    let libs = adapter_cells(&data, kit, &replaced, &dir, &mut views.black_boxes)?;
+    views.sclibs.extend(libs);
     let macros = Macros {
         sclibs: views.sclibs,
         black_boxes: views.black_boxes,
         read_only: false,
     };
     Ok((job, macros))
+}
+
+/// The cells that the adapters of `replaced` instantiate, each bound as a black box in
+/// `black_boxes`, and the libraries of the I/O cells among them (built from the files of the row,
+/// one library each). The cells of the standard cell library of the kit need no library.
+fn adapter_cells(
+    data: &rtl_macros::RtlMacroData,
+    kit: Kit,
+    replaced: &[&rtl_bench::Replace],
+    dir: &Path,
+    black_boxes: &mut Vec<serde_json::Value>,
+) -> Result<Vec<std::path::PathBuf>> {
+    let mut libs = Vec::new();
+    for r in replaced {
+        bind_cells(black_boxes, &r.cells);
+        if r.liberty.is_none() {
+            eprintln!(
+                "  {}: the adapter {} with cells of the standard cell library",
+                r.modules.join(", "),
+                r.adapter
+            );
+            continue;
+        }
+        let lib = rtl_macros::io_library(data, kit, r, dir)?;
+        eprintln!(
+            "  {}: the adapter {} with the library {}",
+            r.modules.join(", "),
+            r.adapter,
+            lib.display()
+        );
+        libs.push(lib);
+    }
+    Ok(libs)
 }
 
 /// The libraries of the cells of `cells` that a row of `[[io_library]]` of the overlay defines
@@ -189,4 +228,71 @@ fn log_sources(id: &str, job: &Job) {
         job.include_dirs.len(),
         job.defines.len(),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The job of `id` on `kit` without macro stubs, from the package of the environment; `None`
+    /// without it.
+    fn job_of_variant(id: &str, kit: Kit) -> Option<(Job, Macros)> {
+        let pkg = std::env::var_os("SC_RTL_BENCH")?;
+        let root = crate::xtask_dir().join("..");
+        let run = || anyhow::bail!("the runner is for the macro stubs");
+        Some(rtl_bench_job(&root, Path::new(&pkg), id, false, &run, kit, false).unwrap())
+    }
+
+    #[test]
+    fn a_clock_cell_adapter_is_read_in_place_of_its_source_and_its_cells_are_black_boxes() {
+        for (kit, cell) in [
+            (Kit::SKY130, "sky130_fd_sc_hd__sdlclkp_1"),
+            (Kit::ASAP7, "ICGx1_ASAP7_75t_R"),
+        ] {
+            let Some((job, macros)) = job_of_variant("cv32e40p.default", kit) else {
+                eprintln!("skipped: SC_RTL_BENCH is not set (nix develop .#synth)");
+                return;
+            };
+            let tech = kit.technology();
+            let adapter = format!("adapters/{tech}/cv32e40p_sim_clock_gate.sv");
+            let name = |p: &std::path::PathBuf| p.to_string_lossy().into_owned();
+            // The adapter is read, the upstream source is not, once each.
+            let adapters = job.sources.iter().filter(|p| name(p).ends_with(&adapter));
+            assert_eq!(adapters.count(), 1, "{tech}");
+            assert!(
+                !job.sources
+                    .iter()
+                    .any(|p| name(p).ends_with("bhv/cv32e40p_sim_clock_gate.sv")),
+                "{tech}"
+            );
+            // The cell is a black box bound to the library cell of the same name; the standard
+            // cell library has it, so no library is built.
+            let boxes: Vec<_> = macros
+                .black_boxes
+                .iter()
+                .map(|b| (b["module"].as_str().unwrap(), b["cell"].as_str().unwrap()))
+                .collect();
+            assert_eq!(boxes, [(cell, cell)], "{tech}");
+            assert!(macros.sclibs.is_empty(), "{tech}");
+        }
+    }
+
+    #[test]
+    fn the_cells_of_a_variant_are_those_of_its_kit_only() {
+        // The variant has rows for both kits; only the rows of the kit of the run are applied.
+        let Some((_, macros)) = job_of_variant("spi_host.default", Kit::SKY130) else {
+            eprintln!("skipped: SC_RTL_BENCH is not set (nix develop .#synth)");
+            return;
+        };
+        let cells: Vec<&str> = macros
+            .black_boxes
+            .iter()
+            .map(|b| b["module"].as_str().unwrap())
+            .collect();
+        assert!(cells.contains(&"sky130_fd_sc_hd__mux2_1"), "{cells:?}");
+        assert!(
+            !cells.iter().any(|c| c.ends_with("_ASAP7_75t_R")),
+            "{cells:?}"
+        );
+    }
 }

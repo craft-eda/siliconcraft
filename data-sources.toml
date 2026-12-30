@@ -445,6 +445,20 @@ source = "written here as a replacement of prim_pad_wrapper of OpenTitan (Apache
 how = "hand-written"
 
 [[data]]
+path = "bench/corpus/adapters/*/tc_clk.sv"
+origin = "written"
+licence = "Apache-2.0"
+source = "written here as replacements of the clock cell modules of tech_cells_generic, of the generic primitives of lowRISC and Caliptra and of the clock gate of CV32E40P, with the same ports, on cells of the standard cell libraries of the kits; the upstream sources are not copied (their hashes are checked by rtl-bench-overlay.toml)"
+how = "hand-written"
+
+[[data]]
+path = "bench/corpus/adapters/*/*clock*.sv"
+origin = "written"
+licence = "Apache-2.0"
+source = "written here as replacements of the clock cell modules of tech_cells_generic, of the generic primitives of lowRISC and Caliptra and of the clock gate of CV32E40P, with the same ports, on cells of the standard cell libraries of the kits; the upstream sources are not copied (their hashes are checked by rtl-bench-overlay.toml)"
+how = "hand-written"
+
+[[data]]
 path = "bench/corpus/cva6-*tc_sram_stubs.sv"
 origin = "copied"
 licence = "SHL-0.51"

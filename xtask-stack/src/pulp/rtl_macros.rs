@@ -314,7 +314,11 @@ pub(crate) fn io_library(
     r: &rtl_bench::Replace,
     dir: &Path,
 ) -> Result<PathBuf> {
-    io_library_of(data, kit, &r.module, &r.liberty, &r.lef, dir)
+    let liberty = r
+        .liberty
+        .as_deref()
+        .with_context(|| format!("{}: the row has no Liberty file", r.modules.join(", ")))?;
+    io_library_of(data, kit, &r.modules[0], liberty, &r.lef, dir)
 }
 
 /// [`io_library`] for the files `liberty` and `lef` of the I/O cell package, named `module`.
@@ -548,7 +552,10 @@ leakage_mw = 0.0
             .into_iter()
             .find(|v| v.id == "opentitan.earlgrey")
             .unwrap();
-        v.replace.into_iter().find(|r| r.kit == "sky130").unwrap()
+        v.replace
+            .into_iter()
+            .find(|r| r.kit == "sky130" && r.liberty.is_some())
+            .unwrap()
     }
 
     #[test]

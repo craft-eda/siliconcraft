@@ -20,6 +20,7 @@ use sha2::Digest as _;
 use super::cpu_limits::{self, CpuLimit, OverlayCpuLimit};
 use super::filelist::{self, FileList};
 use super::kit::Kit;
+use super::module_names;
 use super::pnr::Flow;
 
 /// The periods file, read at build time so that the manifest is a function of the package and of
@@ -136,9 +137,13 @@ pub(crate) struct OverlayReplace {
     pub variant: String,
     /// The kit (`sky130` or `asap7`) the adapter is for.
     pub kit: String,
-    /// The module the adapter defines; a macro of the variant.
-    pub module: String,
-    /// The upstream source that defines the module, relative to the package root.
+    /// The modules of the upstream source that the adapter builds from library cells, as the
+    /// module of the upstream source that it is (a macro of the variant or a module the upstream
+    /// source defines). The adapter defines every module of that source, so one row stands for
+    /// one source file; a module of the source that the row does not name is copied into the
+    /// adapter.
+    pub modules: Vec<String>,
+    /// The upstream source that defines the modules, relative to the package root.
     pub upstream: String,
     /// The SHA-256 of the upstream source the adapter was written against, in hex.
     pub upstream_sha256: String,
@@ -149,15 +154,17 @@ pub(crate) struct OverlayReplace {
     /// The adapter, relative to `bench/corpus`.
     pub adapter: String,
     /// The Liberty file of the cells the adapter instantiates, a file name in the I/O cell
-    /// package of the kit.
-    pub liberty: String,
-    /// The LEF files of those cells, file names in the same package.
+    /// package of the kit. A row without it uses cells of the standard cell library of the kit.
+    #[serde(default)]
+    pub liberty: Option<String>,
+    /// The LEF files of those cells, file names in the same package (with `liberty`).
+    #[serde(default)]
     pub lef: Vec<String>,
     /// The modules that the adapter declares, without a body, for the cells it instantiates:
     /// each is a black box bound to the library cell of the same name, its ports the pins of
     /// the cell (the frontend binds bus and bidirectional pins of a cell through a module).
     pub cells: Vec<String>,
-    /// Why the module is not a macro for this kit.
+    /// Why the modules are read from the adapter for this kit.
     pub reason: String,
 }
 
@@ -176,14 +183,16 @@ pub(crate) struct SourceHash {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Replace {
     pub kit: String,
-    pub module: String,
+    pub modules: Vec<String>,
     pub upstream: String,
     pub upstream_sha256: String,
     /// The other sources the adapter copies from.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also: Vec<SourceHash>,
     pub adapter: String,
-    pub liberty: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub liberty: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lef: Vec<String>,
     pub cells: Vec<String>,
     pub reason: String,
@@ -209,6 +218,74 @@ impl Replace {
                     s.sha256
                 );
             }
+        }
+        Ok(())
+    }
+
+    /// Checks that the adapter replaces its upstream source as a whole: with the defines of the
+    /// variant (`defines`, and `SYNTHESIS`, which the frontend defines when the variant does not)
+    /// the upstream source defines the modules of the row, and the adapter defines each module of
+    /// the upstream source once and each cell of the row once, and no other module. So no module
+    /// of the source is lost and none is defined twice.
+    ///
+    /// # Errors
+    /// A source that cannot be read or has an unbalanced conditional, or a difference of the two
+    /// sets; the message names the module and the file.
+    pub(crate) fn check_modules(
+        &self,
+        variant: &str,
+        defines: &BTreeMap<String, String>,
+        pkg: &Path,
+        corpus: &Path,
+    ) -> Result<()> {
+        let mut names: BTreeSet<String> = defines.keys().cloned().collect();
+        names.insert("SYNTHESIS".to_owned());
+        let read = |p: &Path| -> Result<Vec<String>> {
+            let text = std::fs::read_to_string(p)
+                .with_context(|| format!("{OVERLAY}: cannot read {}", p.display()))?;
+            module_names::defined_modules(&text, &names)
+                .map_err(|e| anyhow::anyhow!("{OVERLAY}: {variant}: {}: {e}", p.display()))
+        };
+        let up = read(&filelist::join_clean(pkg, &self.upstream))?;
+        let ad = read(&corpus.join(&self.adapter))?;
+        let what = |m: &str| {
+            format!(
+                "{OVERLAY}: {variant}: the adapter {} for {}",
+                self.adapter, m
+            )
+        };
+        for m in &self.modules {
+            if !up.contains(m) {
+                bail!(
+                    "{OVERLAY}: {variant}: {} does not define the module {m} of the row",
+                    self.upstream
+                );
+            }
+        }
+        for c in &self.cells {
+            if up.contains(c) {
+                bail!(
+                    "{OVERLAY}: {variant}: {} defines the cell {c} of the row as a module",
+                    self.upstream
+                );
+            }
+        }
+        let want: BTreeSet<&String> = up.iter().chain(&self.cells).collect();
+        for m in &want {
+            match ad.iter().filter(|a| a == m).count() {
+                1 => {}
+                0 => bail!(
+                    "{} does not define {m}, so it is lost",
+                    what(&self.upstream)
+                ),
+                _ => bail!("{} defines {m} twice", what(&self.upstream)),
+            }
+        }
+        if let Some(extra) = ad.iter().find(|a| !want.contains(a)) {
+            bail!(
+                "{} defines {extra}, which the source does not define and the row does not list in `cells`",
+                what(&self.upstream)
+            );
         }
         Ok(())
     }
@@ -402,13 +479,21 @@ impl Overlay {
             }
         }
         let mut seen = BTreeSet::new();
+        let mut sources = BTreeSet::new();
         for r in &o.replace {
-            let what = format!("replacement of {} of {} for {}", r.module, r.variant, r.kit);
+            let what = format!(
+                "replacement of {} of {} for {}",
+                r.modules.join(", "),
+                r.variant,
+                r.kit
+            );
             if !OVERLAY_KITS.contains(&r.kit.as_str()) {
                 bail!("rtl-bench-overlay.toml: {what}: the kit is not sky130 or asap7");
             }
-            if r.module.trim().is_empty() {
-                bail!("rtl-bench-overlay.toml: {what} has no module");
+            if r.modules.is_empty() || r.modules.iter().any(|m| !plain_name(m)) {
+                bail!(
+                    "rtl-bench-overlay.toml: {what} has no module or a module that is no plain name"
+                );
             }
             if r.reason.trim().is_empty() {
                 bail!("rtl-bench-overlay.toml: {what} has no reason");
@@ -452,8 +537,13 @@ impl Overlay {
                     );
                 }
             }
-            if r.lef.is_empty() {
+            if r.liberty.is_some() && r.lef.is_empty() {
                 bail!("rtl-bench-overlay.toml: {what} lists no LEF file");
+            }
+            if r.liberty.is_none() && !r.lef.is_empty() {
+                bail!(
+                    "rtl-bench-overlay.toml: {what} lists LEF files but no Liberty file; the cells of the standard cell library need neither"
+                );
             }
             if r.cells.is_empty() {
                 bail!("rtl-bench-overlay.toml: {what} lists no cell");
@@ -461,13 +551,21 @@ impl Overlay {
             if !r.cells.iter().all(|c| plain_name(c)) {
                 bail!("rtl-bench-overlay.toml: {what}: a cell is not a plain module name");
             }
-            if !plain_name(&r.liberty) || !r.lef.iter().all(|l| plain_name(l)) {
+            if !r.liberty.as_deref().is_none_or(plain_name) || !r.lef.iter().all(|l| plain_name(l))
+            {
                 bail!(
                     "rtl-bench-overlay.toml: {what}: a Liberty or LEF file is not a plain file name"
                 );
             }
-            if !seen.insert((r.variant.as_str(), r.kit.as_str(), r.module.as_str())) {
+            // A source file is replaced as a whole, so a source has one row and a module is in
+            // one row.
+            if !sources.insert((r.variant.as_str(), r.kit.as_str(), r.upstream.as_str())) {
                 bail!("rtl-bench-overlay.toml: {what} is listed twice");
+            }
+            for m in &r.modules {
+                if !seen.insert((r.variant.as_str(), r.kit.as_str(), m.as_str())) {
+                    bail!("rtl-bench-overlay.toml: {what} is listed twice");
+                }
             }
         }
         let mut seen = BTreeSet::new();
@@ -581,16 +679,9 @@ impl Overlay {
         }
         for r in &self.replace {
             let i = find(variants, &r.variant)?;
-            if !variants[i].macros.iter().any(|m| m.module == r.module) {
-                bail!(
-                    "rtl-bench-overlay.toml: {} has no macro {}, so no kit can replace it",
-                    r.variant,
-                    r.module
-                );
-            }
             variants[i].replace.push(Replace {
                 kit: r.kit.clone(),
-                module: r.module.clone(),
+                modules: r.modules.clone(),
                 upstream: r.upstream.clone(),
                 upstream_sha256: r.upstream_sha256.clone(),
                 also: r.also.clone(),
@@ -1458,17 +1549,6 @@ impl Manifest {
             if (!v.sdc_variables.is_empty() || !v.sdc_kit_variables.is_empty()) && v.sdc.is_empty()
             {
                 bail!("variant {}: Tcl variables without constraint files", v.id);
-            }
-            if let Some(r) = v
-                .replace
-                .iter()
-                .find(|r| !v.macros.iter().any(|m| m.module == r.module))
-            {
-                bail!(
-                    "variant {}: the replaced module {} is no macro of the variant",
-                    v.id,
-                    r.module
-                );
             }
         }
         Ok(m)
@@ -2997,7 +3077,7 @@ mod tests {
         );
     }
 
-    const REPLACE_ROW: &str = "[[replace]]\nvariant = \"a.v\"\nkit = \"sky130\"\nmodule = \"m\"\n\
+    const REPLACE_ROW: &str = "[[replace]]\nvariant = \"a.v\"\nkit = \"sky130\"\nmodules = [\"m\"]\n\
          upstream = \"designs/a/src/m.sv\"\n\
          upstream_sha256 = \"ce0001a0daefb3fe4640adaaab777d6432a7b46c3374ef6fd25d6da1cdc2e9f9\"\n\
          adapter = \"adapters/sky130/m.sv\"\nliberty = \"pad.lib\"\nlef = [\"pad.lef\"]\n\
@@ -3044,6 +3124,100 @@ mod tests {
         );
     }
 
+    /// A package with the upstream source `up` and a corpus with the adapter `ad`, and the row of
+    /// the module `m` and the cell `c` for them.
+    fn module_row(up: &str, ad: &str) -> (tempfile::TempDir, Replace) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("pkg")).unwrap();
+        std::fs::create_dir_all(dir.path().join("corpus")).unwrap();
+        std::fs::write(dir.path().join("pkg/up.sv"), up).unwrap();
+        std::fs::write(dir.path().join("corpus/ad.sv"), ad).unwrap();
+        let r = Replace {
+            kit: "sky130".into(),
+            modules: vec!["m".into()],
+            upstream: "up.sv".into(),
+            upstream_sha256: hex_of(up.as_bytes()),
+            also: Vec::new(),
+            adapter: "ad.sv".into(),
+            liberty: None,
+            lef: Vec::new(),
+            cells: vec!["c".into()],
+            reason: "r".into(),
+        };
+        (dir, r)
+    }
+
+    fn module_check(r: &Replace, dir: &tempfile::TempDir, defines: &[&str]) -> String {
+        let defs = defines
+            .iter()
+            .map(|d| ((*d).to_owned(), String::new()))
+            .collect();
+        match r.check_modules(
+            "a.v",
+            &defs,
+            &dir.path().join("pkg"),
+            &dir.path().join("corpus"),
+        ) {
+            Ok(()) => String::new(),
+            Err(e) => e.to_string().replace(dir.path().to_str().unwrap(), "<dir>"),
+        }
+    }
+
+    #[test]
+    fn an_adapter_defines_each_module_of_its_source_once() {
+        let up = "module m;\nendmodule\nmodule k;\nendmodule\n`ifndef SYNTHESIS\nmodule sim;\nendmodule\n`endif\n";
+        let ad = "module m;\n c i ();\nendmodule\nmodule k;\nendmodule\nmodule c (a);\ninput a;\nendmodule\n";
+        let (dir, r) = module_row(up, ad);
+        // `SYNTHESIS` is defined with or without a define of the variant; `sim` is not compiled.
+        assert_eq!(module_check(&r, &dir, &[]), "");
+        assert_eq!(module_check(&r, &dir, &["X"]), "");
+        let p = "rtl-bench-overlay.toml: a.v: ";
+        // A module of the source that the adapter does not define is lost.
+        let (dir, r) = module_row(up, &ad.replace("module k;\nendmodule\n", ""));
+        assert_eq!(
+            module_check(&r, &dir, &[]),
+            format!("{p}the adapter ad.sv for up.sv does not define k, so it is lost")
+        );
+        // A module defined twice, an extra module and a cell that is not defined.
+        let (dir, r) = module_row(up, &format!("{ad}module k;\nendmodule\n"));
+        assert_eq!(
+            module_check(&r, &dir, &[]),
+            format!("{p}the adapter ad.sv for up.sv defines k twice")
+        );
+        let (dir, r) = module_row(up, &format!("{ad}module extra;\nendmodule\n"));
+        assert_eq!(
+            module_check(&r, &dir, &[]),
+            format!(
+                "{p}the adapter ad.sv for up.sv defines extra, which the source does not define and the row does not list in `cells`"
+            )
+        );
+        let (dir, r) = module_row(up, &ad.replace("module c (a);\ninput a;\nendmodule\n", ""));
+        assert_eq!(
+            module_check(&r, &dir, &[]),
+            format!("{p}the adapter ad.sv for up.sv does not define c, so it is lost")
+        );
+        // Without `SYNTHESIS` of the frontend a source conditional on it would differ: the
+        // module `sim` is compiled in a source that has its own branch for the macro.
+        let up2 = "`ifdef SYNTHESIS\nmodule m;\nendmodule\n`else\nmodule m2;\nendmodule\n`endif\n";
+        let (dir, r) = module_row(up2, "module m;\nendmodule\nmodule c;\nendmodule\n");
+        assert_eq!(module_check(&r, &dir, &[]), "");
+        // A listed module the source does not define, and a cell it does.
+        let (dir, mut r) = module_row(up, ad);
+        r.modules = vec!["nope".into()];
+        assert_eq!(
+            module_check(&r, &dir, &[]),
+            format!("{p}up.sv does not define the module nope of the row")
+        );
+        let (dir, mut r) = module_row(up, ad);
+        r.cells = vec!["k".into()];
+        assert_eq!(
+            module_check(&r, &dir, &[]),
+            format!("{p}up.sv defines the cell k of the row as a module")
+        );
+        let (dir, r) = module_row("`ifdef A\nmodule m;\nendmodule\n", ad);
+        assert!(module_check(&r, &dir, &[]).contains("a conditional directive has no `endif"));
+    }
+
     fn hex_of(b: &[u8]) -> String {
         filelist::hex(&sha2::Sha256::digest(b))
     }
@@ -3057,11 +3231,15 @@ mod tests {
         assert_eq!(r.len(), 1);
         assert_eq!(
             (
-                r[0].module.as_str(),
+                r[0].modules.as_slice(),
                 r[0].adapter.as_str(),
-                r[0].liberty.as_str()
+                r[0].liberty.as_deref()
             ),
-            ("m", "adapters/sky130/m.sv", "pad.lib")
+            (
+                ["m".to_owned()].as_slice(),
+                "adapters/sky130/m.sv",
+                Some("pad.lib")
+            )
         );
         assert_eq!(r[0].lef, ["pad.lef"]);
         assert_eq!(r[0].cells, ["pad"]);
@@ -3075,23 +3253,13 @@ mod tests {
         // It goes through the manifest text.
         let m = Manifest { variant: vs };
         assert_eq!(Manifest::parse(&m.text().unwrap()).unwrap(), m);
-        // The module is a macro of the variant, also in the manifest.
+        // The module need not be a macro of the variant: the row is for the modules of a source.
         let mut other = variant("a.v");
         other.macros.clear();
-        let e = o.apply(&mut [other]).unwrap_err().to_string();
-        assert_eq!(
-            e,
-            "rtl-bench-overlay.toml: a.v has no macro m, so no kit can replace it"
-        );
-        let mut bad = m.clone();
-        bad.variant[0].macros.clear();
-        let e = Manifest::parse(&bad.text().unwrap())
-            .unwrap_err()
-            .to_string();
-        assert_eq!(
-            e,
-            "variant a.v: the replaced module m is no macro of the variant"
-        );
+        o.apply(&mut [other]).unwrap();
+        let mut plain = m.clone();
+        plain.variant[0].macros.clear();
+        assert_eq!(Manifest::parse(&plain.text().unwrap()).unwrap(), plain);
         let e = o.apply(&mut [variant("b.v")]).unwrap_err().to_string();
         assert_eq!(
             e,
@@ -3100,6 +3268,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)] // one table of the bad rows, a case after another
     fn a_replace_row_is_checked_and_every_key_is_known() {
         let msg = |t: &str| Overlay::parse(t).unwrap_err().to_string();
         let what = "replacement of m of a.v for";
@@ -3112,10 +3281,13 @@ mod tests {
             msg(&t.replace("the pad cells", " ")),
             format!("rtl-bench-overlay.toml: {what} sky130 has no reason")
         );
-        assert_eq!(
-            msg(&t.replace("module = \"m\"", "module = \" \"")),
-            "rtl-bench-overlay.toml: replacement of   of a.v for sky130 has no module"
-        );
+        for bad in ["modules = []", "modules = [\" \"]", "modules = [\"a/b\"]"] {
+            assert!(
+                msg(&t.replace("modules = [\"m\"]", bad))
+                    .ends_with("sky130 has no module or a module that is no plain name"),
+                "{bad}"
+            );
+        }
         for up in ["/designs/a/m.sv", "designs/../m.sv", "designs//m.sv", " "] {
             assert_eq!(
                 msg(&t.replace("designs/a/src/m.sv", up)),
@@ -3147,6 +3319,31 @@ mod tests {
         assert_eq!(
             msg(&t.replace("lef = [\"pad.lef\"]", "lef = []")),
             format!("rtl-bench-overlay.toml: {what} sky130 lists no LEF file")
+        );
+        // A row of cells of the standard cell library has no Liberty and no LEF file.
+        let std = t.replace("liberty = \"pad.lib\"\nlef = [\"pad.lef\"]\n", "");
+        assert!(Overlay::parse(&std).is_ok());
+        assert_eq!(
+            msg(&std.replace("cells = ", "lef = [\"pad.lef\"]\ncells = ")),
+            format!(
+                "rtl-bench-overlay.toml: {what} sky130 lists LEF files but no Liberty file; the cells of the standard cell library need neither"
+            )
+        );
+        // A source is replaced as a whole, so it has one row, and a module is in one row.
+        let same_source = std.replace("modules = [\"m\"]", "modules = [\"n\"]");
+        assert_eq!(
+            msg(&format!("{std}{same_source}")),
+            "rtl-bench-overlay.toml: replacement of n of a.v for sky130 is listed twice"
+        );
+        let same_module = std.replace("designs/a/src/m.sv", "designs/a/src/n.sv");
+        assert_eq!(
+            msg(&format!("{std}{same_module}")),
+            format!("rtl-bench-overlay.toml: {what} sky130 is listed twice")
+        );
+        let two = std.replace("modules = [\"m\"]", "modules = [\"m\", \"n\"]");
+        assert_eq!(
+            msg(&format!("{two}{same_module}")),
+            "rtl-bench-overlay.toml: replacement of m of a.v for sky130 is listed twice"
         );
         for (from, to) in [
             ("liberty = \"pad.lib\"", "liberty = \"d/pad.lib\""),
@@ -3200,18 +3397,30 @@ mod tests {
             .iter()
             .find(|v| v.id == "opentitan.earlgrey")
             .unwrap();
-        let r = ot.replacements_for("sky130");
+        let all = ot.replacements_for("sky130");
+        let r: Vec<_> = all
+            .iter()
+            .copied()
+            .filter(|r| r.modules == ["prim_pad_wrapper"])
+            .collect();
         assert_eq!(r.len(), 1);
-        assert_eq!(r[0].module, "prim_pad_wrapper");
         assert!(r[0].upstream.ends_with("/prim_pad_wrapper.sv"));
-        assert_eq!(ot.replacements_for("asap7").len(), 0);
+        // The pad wrapper is the only row of the I/O package; the other rows are clock cells of
+        // the standard cell library of the kit, for both kits.
+        assert!(
+            ot.replacements_for("asap7")
+                .iter()
+                .all(|r| r.liberty.is_none())
+        );
+        assert_eq!(all.iter().filter(|r| r.liberty.is_some()).count(), 1);
         // The module is still a macro: asap7 keeps the black box of it.
         assert!(ot.macros.iter().any(|m| m.module == "prim_pad_wrapper"));
         assert!(
             m.variant
                 .iter()
                 .filter(|v| v.id != "opentitan.earlgrey")
-                .all(|v| v.replace.is_empty())
+                .flat_map(|v| &v.replace)
+                .all(|r| r.liberty.is_none())
         );
         // The adapter defines the module and instantiates the cells of the row's library.
         let text = std::fs::read_to_string(root.join("bench/corpus").join(&r[0].adapter)).unwrap();
@@ -3223,6 +3432,7 @@ mod tests {
             assert!(text.contains(cell), "{cell}");
         }
         assert!(r[0].lef.iter().any(|l| l == "sky130_ef_io__analog_pad.lef"));
+        assert!(r[0].liberty.is_some());
         // Each cell is declared by the adapter as a module of its own name.
         for cell in &r[0].cells {
             assert!(text.contains(&format!("\nmodule {cell} (")), "{cell}");
@@ -3230,47 +3440,83 @@ mod tests {
         assert_eq!(r[0].cells.len(), 2);
         assert!(
             r[0].liberty
+                .as_deref()
+                .unwrap()
                 .starts_with("sky130_ef_io__gpiov2_pad_wrapped_")
         );
     }
 
-    /// The names of the parameters and ports of the module in `text`: every identifier before a
-    /// `,` or `)` or `=` at the end of a declaration of its header, as the words in order.
-    fn header_words(text: &str) -> Vec<String> {
-        let start = text.find("\nmodule prim_pad_wrapper").unwrap();
-        let rest = &text[start..];
-        let end = rest.find(");").unwrap();
-        rest[..end]
-            .lines()
-            .map(|l| l.split("//").next().unwrap_or("").trim().to_owned())
-            .filter(|l| !l.is_empty())
-            .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
-            .collect()
+    /// The header of the module `name` in `text` (its parameters and ports): the words from
+    /// `module name` to the first `);`, without comments and white space.
+    fn header_words(text: &str, name: &str) -> Vec<String> {
+        let mut clean = String::new();
+        let mut rest = text;
+        while let Some(i) = rest.find(['/', '"']) {
+            clean.push_str(&rest[..i]);
+            rest = &rest[i..];
+            if rest.starts_with("//") {
+                rest = &rest[rest.find('\n').unwrap_or(rest.len())..];
+            } else if rest.starts_with("/*") {
+                rest = &rest[rest.find("*/").map_or(rest.len(), |e| e + 2)..];
+            } else {
+                clean.push_str(&rest[..1]);
+                rest = &rest[1..];
+            }
+        }
+        clean.push_str(rest);
+        let key = format!("module {name}");
+        let at = clean
+            .match_indices(&key)
+            .find(|(i, _)| {
+                clean[i + key.len()..]
+                    .starts_with(|c: char| c.is_whitespace() || c == '#' || c == '(')
+            })
+            .unwrap_or_else(|| panic!("no module {name}"))
+            .0;
+        let head = &clean[at..];
+        let end = head.find(");").unwrap();
+        head[..end].split_whitespace().map(str::to_owned).collect()
     }
 
     #[test]
-    fn the_adapter_has_the_ports_and_parameters_of_the_upstream_module_it_replaces() {
+    fn an_adapter_has_the_ports_and_parameters_of_the_modules_it_replaces() {
         let Some(pkg) = std::env::var_os("SC_RTL_BENCH") else {
             eprintln!("skipped: SC_RTL_BENCH is not set (nix develop .#synth)");
             return;
         };
         let root = crate::xtask_dir().join("..");
+        let corpus = root.join("bench/corpus");
         let m = Manifest::parse(
             &std::fs::read_to_string(root.join("bench/corpus/rtl-bench.toml")).unwrap(),
         )
         .unwrap();
-        let ot = m
-            .variant
-            .iter()
-            .find(|v| v.id == "opentitan.earlgrey")
-            .unwrap();
-        let r = &ot.replacements_for("sky130")[0];
         let pkg = std::path::PathBuf::from(pkg);
-        let upstream = std::fs::read(pkg.join(&r.upstream)).unwrap();
-        assert_eq!(super::super::host::sha256_hex(&upstream), r.upstream_sha256);
-        let up = header_words(&String::from_utf8(upstream).unwrap());
-        let ad = std::fs::read_to_string(root.join("bench/corpus").join(&r.adapter)).unwrap();
-        assert_eq!(header_words(&ad), up);
+        let mut rows = 0;
+        for v in &m.variant {
+            for r in &v.replace {
+                rows += 1;
+                let what = format!("{} {}", v.id, r.adapter);
+                let upstream = std::fs::read(pkg.join(&r.upstream)).unwrap();
+                assert_eq!(
+                    super::super::host::sha256_hex(&upstream),
+                    r.upstream_sha256,
+                    "{what}"
+                );
+                // No module is lost or defined twice.
+                r.check_modules(&v.id, &v.defines, &pkg, &corpus)
+                    .unwrap_or_else(|e| panic!("{what}: {e:#}"));
+                let up = String::from_utf8(upstream).unwrap();
+                let ad = std::fs::read_to_string(corpus.join(&r.adapter)).unwrap();
+                for module in &r.modules {
+                    assert_eq!(
+                        header_words(&ad, module),
+                        header_words(&up, module),
+                        "{what}: {module}"
+                    );
+                }
+            }
+        }
+        assert!(rows > 0);
     }
 
     #[test]

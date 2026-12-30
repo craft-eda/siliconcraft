@@ -1,0 +1,4 @@
+subject = "feat(bench): the clock cell wrappers of the corpus are instances of library cells"
+date = "2026-12-30"
+text = "The clock AND, OR, XOR, buffer, inverter, multiplexer and gate wrappers of the corpus variants (tc_clk, the generic primitives of lowRISC and Caliptra, the clock gate of CV32E40P) are instances of library cells of the kit (rows of [[replace]]), so a variant that instantiates one has the cell in its netlist and every stage after synthesis changes: the written netlist of synthesis has 810 cells more on cheshire.default on sky130 at 59000 ps, 83 fewer on cv32e40p.default on sky130 at 14000 ps and 472 fewer on cv32e40p.default on ASAP7 at 1000 ps; a variant that instantiates none (spi_host.default) is not changed."
+stages = ["elaborate", "synth", "placement", "cts", "routing"]

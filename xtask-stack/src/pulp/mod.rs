@@ -20,6 +20,7 @@ pub(crate) mod host;
 pub(crate) mod identity;
 pub(crate) mod kit;
 pub(crate) mod macros;
+pub(crate) mod module_names;
 pub(crate) mod nightly;
 pub(crate) mod phases;
 pub(crate) mod pnr;
