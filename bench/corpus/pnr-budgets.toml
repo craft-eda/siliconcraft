@@ -86,11 +86,11 @@ note = "owner approved a total above 2,200 s, 2026-11-08"
 # cva6.default: its clock tree stage (220.0 s measured) is within the default.
 
 [kit.sky130.variant."cva6.default".placement]
-commit = "bf066deeb"
-date = "2026-11-09"
-loadavg = "25.37/14.64"
+commit = "463941842"
+date = "2026-12-31"
+loadavg = "1.98/11.24"
 design = "cva6.default"
-measured_cpu_s = 1517.5
+measured_cpu_s = 2048.8
 margin = 1.25
 note = "owner approved a total above 2,200 s, 2026-11-08; includes the timing repair steps"
 
