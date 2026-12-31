@@ -85,6 +85,25 @@ impl RcTree {
     #[must_use]
     #[allow(clippy::many_single_char_names, reason = "the symbols of the paper")]
     pub fn build(tree: &Tree, unit: &UnitRc, dbu_per_um: f64, pin_caps_ff: &[f64]) -> RcTree {
+        RcTree::build_with(tree, unit, dbu_per_um, pin_caps_ff, None)
+    }
+
+    /// As [`RcTree::build`], with the resistance and the capacitance of each edge (kOhm and fF)
+    /// from `rate(a, b)` of its two end points when it is given, instead of the rates of
+    /// `unit` times the lengths of its parts. The via stacks and the stub of `unit` are
+    /// unchanged. With `None` the tree is that of [`RcTree::build`] bit for bit.
+    ///
+    /// # Panics
+    /// As [`RcTree::build`].
+    #[must_use]
+    #[allow(clippy::many_single_char_names, reason = "the symbols of the paper")]
+    pub fn build_with(
+        tree: &Tree,
+        unit: &UnitRc,
+        dbu_per_um: f64,
+        pin_caps_ff: &[f64],
+        rate: Option<&dyn Fn(sc_core::geom::Point, sc_core::geom::Point) -> (f64, f64)>,
+    ) -> RcTree {
         let n = tree.nodes.len();
         let mut t = RcTree {
             parent: Vec::with_capacity(n),
@@ -115,8 +134,10 @@ impl RcTree {
             assert!(pp != u32::MAX, "edge from a node that no edge reached");
             let (a, b) = (tree.nodes[p as usize], tree.nodes[ch as usize]);
             let (dx, dy) = lengths_um(a, b, dbu_per_um);
-            let mut er = unit.h.0 * dx + unit.v.0 * dy;
-            let ec = unit.h.1 * dx + unit.v.1 * dy;
+            let (mut er, ec) = match rate {
+                Some(f) => f(a, b),
+                None => (unit.h.0 * dx + unit.v.0 * dy, unit.h.1 * dx + unit.v.1 * dy),
+            };
             if vias {
                 let mut from = arrives[p as usize];
                 if from == NO_DIR && (dx > 0.0 || dy > 0.0) {

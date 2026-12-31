@@ -74,6 +74,7 @@ fn ctx(term: bool) -> WireCtx {
             slope: SLOPE,
             map: Arc::new(map),
         }),
+        table: None,
     }
 }
 

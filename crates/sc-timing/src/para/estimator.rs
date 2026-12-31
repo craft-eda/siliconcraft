@@ -28,8 +28,8 @@ use sc_buffer::buffered::{BufNetIn, BufSink, BufWire, BufferedModel};
 
 use super::buftable::{BufPiece, BufTable, BufWireKind};
 use super::{
-    NetSpec, NetWire, ParaEnv, RcState, WireCtx, bounded_wire, net_tree, stored_or, wire_of_spec,
-    wire_of_spec_on,
+    NetSpec, NetWire, ParaEnv, RcState, TableWire, WireCtx, bounded_wire, net_tree, table_or,
+    wire_of_spec, wire_of_spec_on,
 };
 use crate::wire::Fallback;
 
@@ -194,6 +194,8 @@ pub struct Estimator {
     /// The load terminals from which a net gets the strip bound of its wire instead of a
     /// Steiner tree ([`bounded_wire`]); `None` builds a tree for every net.
     bound: Option<u32>,
+    /// The estimate from the extraction tables the timers built on this store use.
+    table: Option<Arc<TableWire>>,
     stats: ParaStats,
 }
 
@@ -231,6 +233,7 @@ impl Estimator {
             fallbacks: BTreeMap::new(),
             masters: BTreeMap::new(),
             bound: None,
+            table: None,
             stats: ParaStats::default(),
         }
     }
@@ -251,8 +254,23 @@ impl Estimator {
     pub fn fresh(&self) -> Estimator {
         Estimator {
             bound: self.bound,
+            table: self.table.clone(),
             ..Estimator::new()
         }
+    }
+
+    /// Gives the timers built on this store the estimate from the extraction tables: the rates
+    /// of the field priced on the trees of the nets, and the networks the table holds for the
+    /// nets of the global route. A table that is not the one the entries were built with makes
+    /// the next request build every net again.
+    pub fn set_table(&mut self, table: Option<Arc<TableWire>>) {
+        self.table = table;
+    }
+
+    /// The estimate from the extraction tables, if any.
+    #[must_use]
+    pub fn table(&self) -> Option<Arc<TableWire>> {
+        self.table.clone()
     }
 
     /// The terminal bound of [`Estimator::bounded`], `None` for an estimator that builds a
@@ -727,7 +745,7 @@ impl Estimator {
                 return Ok(Answer::Selected { key, kept: false });
             }
         }
-        let (w, fb) = stored_or(spec, || {
+        let (w, fb) = table_or(env, key, spec, || {
             if bounded {
                 bounded_wire(env, spec)
             } else if let Some(t) = &tree {
@@ -792,7 +810,7 @@ impl Estimator {
             let bounded = self
                 .bound
                 .is_some_and(|b| spec.pins.len().saturating_sub(1) >= b as usize);
-            let (w, fb) = stored_or(&spec, || {
+            let (w, fb) = table_or(&env, key, &spec, || {
                 if bounded {
                     bounded_wire(&env, &spec)
                 } else {

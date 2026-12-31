@@ -66,10 +66,10 @@ pub(super) fn parasitics_of_tree(
     tree: Tree,
 ) -> Result<NetParasitics, Diagnostic> {
     // No pin capacitance, but one entry per pin, so the sinks get their stubs.
-    let rc = RcTree::build(
+    let rc = env.build_tree(
+        spec.clock_unit,
         &tree,
         &env.unit_for_tree(spec.clock_unit, &tree, spec.sinks())?,
-        env.dbu_per_um,
         &vec![0.0; spec.pins.len()],
     );
     // The readers of `rc` index by the node of each sink (the wire of the sizer).

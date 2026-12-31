@@ -1,0 +1,224 @@
+//! The wire estimate from the extraction tables: the rates of every routing layer in every
+//! tile ([`sc_grid::rates::RateField`]) priced on the geometry of a net.
+//!
+//! A net that has an estimated network (made from the stored global route, outside this
+//! crate) is timed with it, when the pins are where the network was made for them. Every other
+//! net, and a net whose cells moved, takes the Steiner tree of the timer with each edge priced
+//! by the same rates on the lowest horizontal and the lowest vertical layer of the route, with
+//! the via stacks of the pins and of the bends: the rule of `sc_route::wire_geom` for a net
+//! with no stored wire, through the one function [`RateField::wire`].
+//!
+//! The networks are kept here and never in the design: a stored network of the design is an
+//! extraction (`RcState::Stored`), an estimated one is `RcState::Estimated`, and an estimate
+//! never takes the place of an extraction.
+//!
+//! The field takes 1000 database units to the um, as the stored route does.
+
+use std::sync::Arc;
+
+use sc_core::geom::{Point, Rect};
+use sc_core::id::NetId;
+use sc_db::RcNet;
+use sc_grid::rates::RateField;
+
+use crate::wire::NetPin;
+use crate::wire::unit_rc::{UnitRc, Vias};
+
+/// The wire estimate from the tables of a design: the rate field, the layers the trees of nets
+/// with no global route run on, and the networks of the nets that have one.
+#[derive(Clone, Debug)]
+pub struct TableWire {
+    field: Arc<RateField>,
+    /// The lowest horizontal and the lowest vertical route layer, as indices of the field.
+    layers: [usize; 2],
+    /// Whether the nets of the clock network take the estimate too.
+    clock: bool,
+    /// The estimated network of each net by database net ID.
+    nets: Vec<Option<Arc<RcNet>>>,
+    /// The rates of the whole design, for a wire with no place.
+    mean: UnitRc,
+}
+
+/// Two tables are the same only when they are one object: a new table is a new context of the
+/// estimator.
+impl PartialEq for TableWire {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
+impl TableWire {
+    /// The estimate on `field`, whose layers `layers` (horizontal, vertical) are the lowest of
+    /// each direction; `clock` lets the nets of the clock network take it; `nets` are the
+    /// estimated networks by net ID.
+    #[must_use]
+    pub fn new(
+        field: Arc<RateField>,
+        layers: [usize; 2],
+        clock: bool,
+        nets: Vec<Option<Arc<RcNet>>>,
+    ) -> Self {
+        let mut t = TableWire {
+            field,
+            layers,
+            clock,
+            nets,
+            mean: UnitRc {
+                h: (0.0, 0.0),
+                v: (0.0, 0.0),
+                via: Vias {
+                    pin: [0.0; 2],
+                    bend: 0.0,
+                },
+                sink_c: 0.0,
+            },
+        };
+        let whole = t.field.grid().area();
+        t.mean = t.mean_over(Some(whole));
+        t
+    }
+
+    /// Whether a net on the clock unit (`clock`) takes the estimate.
+    #[must_use]
+    pub fn applies(&self, clock: bool) -> bool {
+        self.clock || !clock
+    }
+
+    /// The via stacks: from the pin layer to each direction, and between them.
+    fn vias(&self) -> Vias {
+        let [h, v] = self.layers;
+        Vias {
+            pin: [self.field.pin_stack_kohm(h), self.field.pin_stack_kohm(v)],
+            bend: self.field.stack_kohm(h, v),
+        }
+    }
+
+    /// The unit RC to build a tree with: no rate per um (the rate of each edge is
+    /// [`TableWire::edge`]) and the via stacks.
+    #[must_use]
+    pub fn tree_unit(&self) -> UnitRc {
+        UnitRc {
+            h: (0.0, 0.0),
+            v: (0.0, 0.0),
+            via: self.vias(),
+            sink_c: 0.0,
+        }
+    }
+
+    /// The resistance in kOhm and the capacitance in fF of the tree edge from `a` to `b`: the
+    /// horizontal part on the lowest horizontal layer, then the vertical part on the lowest
+    /// vertical layer, each priced by its tiles (the wire of `sc_route::wire_geom` for a net
+    /// with no stored wire).
+    #[must_use]
+    pub fn edge(&self, a: Point, b: Point) -> (f64, f64) {
+        let [h, v] = self.layers;
+        let (ax, ay, bx, by) = (
+            i64::from(a.x),
+            i64::from(a.y),
+            i64::from(b.x),
+            i64::from(b.y),
+        );
+        let (mut r, mut c) = (0.0, 0.0);
+        let mut part = |layer: usize, horizontal: bool, fixed: i64, ends: (i64, i64)| {
+            #[allow(clippy::cast_precision_loss, reason = "a length in DBU")]
+            let long = (ends.0 - ends.1).abs() as f64 / 1000.0 >= self.field.source_min_um(layer);
+            let w = self
+                .field
+                .wire(layer, horizontal, fixed, ends, (long, true, true));
+            r += w.r_kohm;
+            c += w.c_ff;
+        };
+        if ax != bx {
+            part(h, true, ay, (ax, bx));
+        }
+        if ay != by {
+            part(v, false, bx, (ay, by));
+        }
+        (r, c)
+    }
+
+    /// The rates per um of the two directions over `over` (the mean of the tiles of the box on
+    /// the lowest layer of each direction), the whole design when `None`: the rate of a wire
+    /// that has no tree to price, a planning rate. The via stacks of the tree are in it.
+    #[must_use]
+    pub fn mean_unit(&self, over: Option<Rect>) -> UnitRc {
+        match over {
+            None => self.mean,
+            Some(_) => self.mean_over(over),
+        }
+    }
+
+    fn mean_over(&self, over: Option<Rect>) -> UnitRc {
+        let [h, v] = self.layers;
+        let grid = self.field.grid();
+        let [ax, ay] = grid.axis();
+        let area = over.unwrap_or_else(|| grid.area());
+        let (i0, i1) = (ax.at(i64::from(area.lo.x)), ax.at(i64::from(area.hi.x)));
+        let (j0, j1) = (ay.at(i64::from(area.lo.y)), ay.at(i64::from(area.hi.y)));
+        let (mut ch, mut cv, mut n) = (0.0_f64, 0.0_f64, 0.0_f64);
+        for j in j0..=j1 {
+            for i in i0..=i1 {
+                #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
+                let t = grid.index(i, j) as u32;
+                ch += self.field.c_per_um(h, t);
+                cv += self.field.c_per_um(v, t);
+                n += 1.0;
+            }
+        }
+        let layers = self.field.layers();
+        UnitRc {
+            h: (layers[h].r_kohm_per_um, ch / n.max(1.0)),
+            v: (layers[v].r_kohm_per_um, cv / n.max(1.0)),
+            via: self.vias(),
+            sink_c: 0.0,
+        }
+    }
+
+    /// The estimated network of `net` when it was made for `pins`: every cell pin has its node
+    /// at the place of the pin and every port a node without a pin at its place, and no node
+    /// stands for a pin the net no longer has. A moved cell, an added or a removed pin gives
+    /// `None` (the net takes the tree).
+    #[must_use]
+    pub fn network(&self, net: NetId, pins: &[NetPin]) -> Option<Arc<RcNet>> {
+        let rc = self.nets.get(net.index())?.as_ref()?;
+        let mut by_pin: Vec<(u32, Point)> = rc
+            .nodes
+            .iter()
+            .filter_map(|n| n.pin.map(|p| (p.raw(), n.at)))
+            .collect();
+        by_pin.sort_unstable_by_key(|e| e.0);
+        let cells = pins.iter().filter(|p| !p.port).count();
+        if by_pin.len() != cells {
+            return None;
+        }
+        for p in pins {
+            let at = p.at?;
+            let ok = if p.port {
+                rc.nodes.iter().any(|n| n.pin.is_none() && n.at == at)
+            } else {
+                by_pin
+                    .binary_search_by_key(&p.id, |e| e.0)
+                    .is_ok_and(|i| by_pin[i].1 == at)
+            };
+            if !ok {
+                return None;
+            }
+        }
+        Some(Arc::clone(rc))
+    }
+
+    /// The same estimate with no network: every net takes the tree priced by the tiles.
+    #[must_use]
+    pub fn trees_only(&self) -> TableWire {
+        TableWire {
+            nets: Vec::new(),
+            ..self.clone()
+        }
+    }
+
+    /// The field.
+    #[must_use]
+    pub fn field(&self) -> &RateField {
+        &self.field
+    }
+}

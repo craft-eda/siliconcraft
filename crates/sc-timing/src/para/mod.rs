@@ -18,6 +18,7 @@ pub mod cache;
 pub mod density;
 pub mod estimator;
 pub mod hypo;
+pub mod table;
 pub mod write;
 
 use sc_api::diag::Diagnostic;
@@ -40,6 +41,7 @@ pub use estimator::{
     BufReq, DIRTY_LOG_LEN, Estimator, Fingerprint, ParaStats, Placed, RcSummary, fingerprint,
 };
 pub use hypo::{HypoPin, hypothetical_net, hypothetical_net_len, hypothetical_net_of};
+pub use table::TableWire;
 pub use write::{NetParasitics, Parasitics, net_parasitics};
 
 /// What the timer tells the estimator about one net that has a wire model.
@@ -100,6 +102,10 @@ pub struct WireCtx {
     /// slope and the map of the timer, `None` without a slope. Set when the timer has built the
     /// map ([`density`]).
     pub density: Option<DensityTerm>,
+    /// The estimate from the extraction tables and the global route, when the estimator of the
+    /// timer has one ([`Estimator::set_table`]): it replaces the unit RC, the table by length,
+    /// the detour factors and the density term for the nets it applies to.
+    pub table: Option<std::sync::Arc<TableWire>>,
 }
 
 impl WireCtx {
@@ -114,6 +120,7 @@ impl WireCtx {
             c_table: self.c_table.as_deref(),
             detour: self.detour.as_deref(),
             density: self.density.as_ref(),
+            table: self.table.as_deref(),
             lut,
         }
     }
@@ -133,7 +140,9 @@ impl WireCtx {
         sinks: usize,
         over: Option<Rect>,
     ) -> UnitRc {
-        if clock {
+        if let Some(t) = self.table.as_deref().filter(|t| t.applies(clock)) {
+            t.mean_unit(over)
+        } else if clock {
             *u
         } else {
             signal_unit(
@@ -159,6 +168,7 @@ impl WireCtx {
                     .any(|r| r.factor.to_bits() != 1.0_f64.to_bits())
             })
             || self.density.is_some()
+            || self.table.is_some()
             || !matches!(&self.clock_unit, Ok(u) if *u == self.unit)
     }
 }
@@ -180,11 +190,29 @@ pub struct ParaEnv<'a> {
     pub detour: Option<&'a Detour>,
     /// The density term of the signal capacitance, if any.
     pub density: Option<&'a DensityTerm>,
+    /// The estimate from the extraction tables, if any.
+    pub table: Option<&'a TableWire>,
     /// The FLUTE tables.
     pub lut: &'a Lut,
 }
 
 impl ParaEnv<'_> {
+    /// The RC tree of `tree`: with the estimate from the tables each edge priced by its tiles,
+    /// else the rates of `unit` ([`RcTree::build`]).
+    #[must_use]
+    pub fn build_tree(&self, clock: bool, tree: &Tree, unit: &UnitRc, caps: &[f64]) -> RcTree {
+        match self.table.filter(|t| t.applies(clock)) {
+            Some(t) => RcTree::build_with(
+                tree,
+                &t.tree_unit(),
+                self.dbu_per_um,
+                caps,
+                Some(&|a, b| t.edge(a, b)),
+            ),
+            None => RcTree::build(tree, unit, self.dbu_per_um, caps),
+        }
+    }
+
     /// The unit RC of a net that uses the clock unit (`clock`) or the signal one.
     ///
     /// # Errors
@@ -213,6 +241,9 @@ impl ParaEnv<'_> {
         sinks: usize,
         over: Option<Rect>,
     ) -> Result<UnitRc, Diagnostic> {
+        if let Some(t) = self.table.filter(|t| t.applies(clock)) {
+            return Ok(t.mean_unit(over));
+        }
         let unit = self.unit_of(clock)?;
         if clock {
             return Ok(*unit);
@@ -238,6 +269,9 @@ impl ParaEnv<'_> {
         tree: &Tree,
         sinks: usize,
     ) -> Result<UnitRc, Diagnostic> {
+        if let Some(t) = self.table.filter(|t| t.applies(clock)) {
+            return Ok(t.tree_unit());
+        }
         #[allow(
             clippy::cast_precision_loss,
             reason = "a length in DBU, far below 2^52"
@@ -416,6 +450,7 @@ pub fn wire_ctx(
         detour: detour.map(std::sync::Arc::new),
         notes,
         density: None,
+        table: None,
     })
 }
 
@@ -607,6 +642,7 @@ pub fn wire_of_spec_on(
 ) -> Result<(NetWire, Vec<Fallback>), Diagnostic> {
     wire_of_tree(
         env,
+        spec.clock_unit,
         &spec.name,
         &env.unit_for_tree(spec.clock_unit, tree, spec.sinks())?,
         tree,
@@ -836,6 +872,30 @@ pub fn stored_or(
     Ok((w, fb))
 }
 
+/// The wire of `spec`, the net `key` of the database: the stored network when it has a usable
+/// one ([`stored_or`]), else the estimated network of the global route when the tables have
+/// one made for the pins where they are (marked [`RcState::Estimated`], never `Stored`), else
+/// `estimate()`.
+///
+/// # Errors
+/// The errors of `estimate`.
+pub fn table_or(
+    env: &ParaEnv<'_>,
+    key: sc_core::id::NetId,
+    spec: &NetSpec,
+    estimate: impl FnOnce() -> Result<(NetWire, Vec<Fallback>), Diagnostic>,
+) -> Result<(NetWire, Vec<Fallback>), Diagnostic> {
+    if spec.stored.is_none()
+        && let Some(t) = env.table.filter(|t| t.applies(spec.clock_unit))
+        && let Some(net) = t.network(key, &spec.pins)
+        && let Ok((mut w, fb)) = wire_of_rc(spec, &net)
+    {
+        w.rc = RcState::Estimated;
+        return Ok((w, fb));
+    }
+    stored_or(spec, estimate)
+}
+
 /// The strip bound of the wire of a net (`TIM0419`): no tree is built, and the cost is linear in
 /// the pins.
 ///
@@ -1018,6 +1078,7 @@ pub(crate) fn unreached(net: &str, tree: &Tree, s: usize, sinks: usize) -> Diagn
 /// edge reaches): a tree builder that loses a pin is an error of the net, never an index.
 pub(crate) fn wire_of_tree(
     env: &ParaEnv<'_>,
+    clock: bool,
     net: &str,
     unit: &UnitRc,
     tree: &Tree,
@@ -1029,7 +1090,7 @@ pub(crate) fn wire_of_tree(
     for rf in Rf::ALL {
         let mut cs = vec![0.0];
         cs.extend_from_slice(&caps[rf.idx()]);
-        let rc = RcTree::build(tree, unit, env.dbu_per_um, &cs);
+        let rc = env.build_tree(clock, tree, unit, &cs);
         let (p, fb) = pi_model(&rc);
         if let Some(f) = fb {
             fallbacks.push(f);
@@ -1074,6 +1135,7 @@ mod tree_reach_tests {
             c_table: None,
             detour: None,
             density: None,
+            table: None,
             lut,
         };
         let at = |x, y| Point { x, y };
@@ -1083,7 +1145,7 @@ mod tree_reach_tests {
             nodes: vec![at(0, 0), at(1000, 0), at(1000, 0)],
             edges: vec![(0, 1)],
         };
-        let Err(e) = wire_of_tree(&env, "w", &unit, &broken, &caps) else {
+        let Err(e) = wire_of_tree(&env, false, "w", &unit, &broken, &caps) else {
             panic!("a tree with an unreached sink gave a wire")
         };
         assert_eq!(e.code().as_str(), "TIM0001");
@@ -1096,13 +1158,13 @@ mod tree_reach_tests {
             nodes: vec![at(0, 0), at(1000, 0)],
             edges: vec![(0, 1)],
         };
-        assert!(wire_of_tree(&env, "w", &unit, &short, &caps).is_err());
+        assert!(wire_of_tree(&env, false, "w", &unit, &short, &caps).is_err());
         // The whole tree gives the wire.
         let whole = Tree {
             nodes: vec![at(0, 0), at(1000, 0), at(1000, 0)],
             edges: vec![(0, 1), (1, 2)],
         };
-        assert!(wire_of_tree(&env, "w", &unit, &whole, &caps).is_ok());
+        assert!(wire_of_tree(&env, false, "w", &unit, &whole, &caps).is_ok());
 
         // The trees for a parasitics writer and the sizer, whose readers index the same map.
         let pin = |k: u32, x| NetPin {
@@ -1139,6 +1201,9 @@ mod c_table_tests;
 
 #[cfg(test)]
 mod density_tests;
+
+#[cfg(test)]
+mod table_tests;
 
 #[cfg(test)]
 mod tests {

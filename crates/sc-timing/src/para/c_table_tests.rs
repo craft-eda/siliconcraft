@@ -44,6 +44,7 @@ fn ctx() -> WireCtx {
         detour: None,
         notes: Vec::new(),
         density: None,
+        table: None,
     }
 }
 

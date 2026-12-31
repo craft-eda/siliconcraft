@@ -272,6 +272,7 @@ fn ctx(clock_unit: Result<UnitRc, Diagnostic>) -> WireCtx {
         detour: Some(kit_detour()),
         notes: Vec::new(),
         density: None,
+        table: None,
     }
 }
 

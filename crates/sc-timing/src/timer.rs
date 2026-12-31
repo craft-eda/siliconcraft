@@ -1316,6 +1316,7 @@ impl Timer {
             require_placed(any_placed(&graph, &*src, &Placed::of(placement)))?;
             let lut = Lut::load()?;
             let mut ctx = crate::para::wire_ctx(libs, knobs, wire)?;
+            ctx.table = para.table();
             // A timer of the clock network alone has no signal wire, so no note of a slope.
             diags.extend(
                 ctx.notes

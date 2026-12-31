@@ -29,6 +29,7 @@ sc-io = { path = "../sc-io" }
 sc-testdata = { path = "../sc-testdata" }
 sc-verilog = { path = "../sc-verilog" }
 sc-libbuild = { path = "../sc-libbuild" }
+sc-rcx-rules = { path = "../sc-rcx-rules" }
 sc-sdf = { path = "../sc-sdf", features = ["testing"] }
 blake3 = "1.8.7"
 libm = { workspace = true }

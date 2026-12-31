@@ -568,6 +568,7 @@ fn estimator_entries_are_compared_by_bits() {
         detour: None,
         notes: Vec::new(),
         density: None,
+        table: None,
     };
     // Driver and sink at one point: no wire, an Elmore delay of exactly 0.
     let spec = NetSpec {
