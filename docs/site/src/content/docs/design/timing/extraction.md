@@ -555,10 +555,6 @@ Cost of the model (the rate field and the sum over all nets, best of three, on a
 
 A design that no choice of the model looked at: `cvfpu.fp32_fma` on sky130 at its corpus period of 28000 ps (the smallest other design of the corpus that routes with no violation; 5075 nets), run once to the end of the first detailed route after the code of the model was final (commit 48c943303), with no violation after it. Per net, bias, rms in fF and p10 to p90 of the ratio: `est` 1.089, 1.38, 0.84-1.65; `model` 1.008, 0.83, 0.79-1.52; `gr` 0.970, 1.21, 0.00-2.18; `det` 0.993, 0.55, 0.80-1.15. The wire terms without the diagonal are 1.000 of the extraction and the diagonal 0.81 of it; the model is 0.970 of the detailed length and 0.963 of the resistance. Setup slack of its 42 endpoints, mean error, rms and WNS in ps (the reference has WNS +650.7): `est` -449.2, 488.7, +93.8; `model` +22.5, 28.1, +678.5; `model` with the resistance +5.7, 14.2, +658.6; `det` -32.6, 36.9, +626.9. The model is better than the estimate here by more than anywhere else, on a design of 4370 cells whose paths are few and long.
 
-### How the spacing rule was corrected
-
-A first version of the occupancy took the tracks that blockages, special via pads, cell obstructions and pins close as neighbours and as cover, and had wire terms 1.05 times the extraction on `ibex.minimal` (`det` 1.02 with no diagonal at all). Its terms by group and its laws against the probe of the extraction: replacing the model's neighbour distances by the extraction's gave 1.018 (3.3 of the 5.1 points), the model's context by the extraction's 1.042, both 1.007. The error was in the neighbour law on the metals that carry the power grid: the pads of the special vias of the straps close the tracks of the layers between, so a track was taken as occupied that the extraction never sees as metal. With only the special wires counted (`UsableBase::wiring_map`) the wire terms are 0.996 to 1.001 on the three designs.
-
 ### Known gaps
 
 - The length: the model is 5 to 7 percent shorter than the detailed route, which has jogs, access wires and detours the global route does not show.
