@@ -39,6 +39,7 @@ pub mod plan;
 pub mod port;
 pub mod rebuffer;
 pub mod recover;
+mod recover_search;
 pub mod relax_area;
 pub mod remap;
 pub mod remove;

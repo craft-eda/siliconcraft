@@ -1,0 +1,4 @@
+subject = "perf(opt): the area recovery finds the steps that make a part worse from what the timer says got worse"
+date = "2026-12-31"
+text = "The pass recover_area no longer halves a part that the timer judges worse blindly: it reads the endpoints that lost slack, the new design-rule violations and the harmed hold endpoints, commits the steps that are no suspect in one go and searches the suspects. On sky130 cva6.narrow (the setup and recovery phases from the checkpoint after gate_arrivals) the recovery makes 608 commits instead of 1618 and 1270 cones before a commit instead of 2896, takes 1084 s of CPU instead of 1649 s, and ends with 144 um2 less area (of 13.9 million) and a worst slack 0.3 ps higher. On ibex.minimal and cv32e40p.default sky130 to the step cts the end of every timing step is the same (setup, hold, area, 0 design-rule violations); the setup step of ibex.minimal after the first placement takes 3 s less CPU."
+stages = ["placement", "cts"]

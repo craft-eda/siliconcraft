@@ -3138,6 +3138,7 @@ mod tests {
             },
             rules: BTreeSet::new(),
             hold: Vec::new(),
+            below: Vec::new(),
         }
     }
 

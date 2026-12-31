@@ -186,6 +186,7 @@ fn recover_fault_of(name: &str) -> Option<RecoverFault> {
         "recover.one_size" => RecoverFault::OneSize,
         "recover.hold_floor_moves" => RecoverFault::HoldFloorMoves,
         "recover.rules_by_count" => RecoverFault::RulesByCount,
+        "recover.no_evidence" => RecoverFault::NoEvidence,
         _ => return None,
     })
 }

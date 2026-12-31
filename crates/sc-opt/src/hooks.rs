@@ -803,6 +803,9 @@ pub enum RecoverFault {
     /// The design-rule violations of a part are compared by their number, not one by one
     /// (`recover.rules_by_count`).
     RulesByCount,
+    /// A part that is worse is halved with no look at what got worse: the endpoints, nets
+    /// and hold endpoints the timer names are not read (`recover.no_evidence`).
+    NoEvidence,
 }
 
 /// A fault of the setup sizing (pass `size_setup`).
@@ -1346,6 +1349,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "recover.one_size",
     "recover.hold_floor_moves",
     "recover.rules_by_count",
+    "recover.no_evidence",
     "size.no_gain_filter",
     "size.rank_by_gain",
     "size.cone_unchecked",
@@ -1553,7 +1557,7 @@ mod bit_tests {
             ),
             (
                 Fault::Recover(RecoverFault::SmallestMember),
-                Fault::Recover(RecoverFault::RulesByCount),
+                Fault::Recover(RecoverFault::NoEvidence),
             ),
             (
                 Fault::RemapUnit(RemapUnitFault::Unseeded),
@@ -1722,7 +1726,7 @@ impl JointFault {
 
 #[cfg(feature = "testing")]
 impl RecoverFault {
-    /// The number of variants: the last one plus one. A variant added after `RulesByCount`
+    /// The number of variants: the last one plus one. A variant added after `NoEvidence`
     /// changes this line.
-    const COUNT: u8 = RecoverFault::RulesByCount as u8 + 1;
+    const COUNT: u8 = RecoverFault::NoEvidence as u8 + 1;
 }

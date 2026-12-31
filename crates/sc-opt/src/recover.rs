@@ -30,18 +30,32 @@
 //!    slack below the margin and the endpoints below it; no design-rule violation that was not
 //!    there before on the nets around the steps; no hold endpoint harmed, by the guard of the
 //!    hold repair). The steps of a pass are applied at once and judged together, as the moves
-//!    of a sizing iteration are \[@coudert97\]. A part that is worse is taken back and tried
-//!    again as two halves \[@hwang72\] (in
-//!    the order of the steps, the first half first), down to one step; a single step that is worse
-//!    is left out of the later passes. The judgement of step 3 reads the timer before the
-//!    pass, and the slack of an endpoint is that of its worst path: two steps that slow
-//!    another path of the endpoint each change nothing alone and are worse together, which
-//!    only the timer with both sees. The bisection keeps every step that is not part of such
-//!    a set, at a cost of at most two tries for each step of the pass, and one more for a
-//!    step of several sizes that is worse alone: it is tried again as a step of one, judged
-//!    by the cone of the half and by the timer after its commit, not by the budget. A half is judged by one
-//!    cone of its steps before its commit (`foreseen_worse`): one the cone finds worse costs
-//!    that cone and no transaction, no sync and no undo.
+//!    of a sizing iteration are \[@coudert97\]. A part that is worse is taken back, and the
+//!    timer, which still holds it, says what got worse (`suspects`): the setup endpoints that
+//!    lost slack against the last kept state, the nets that got a design-rule violation that
+//!    was not there and the hold endpoints that were harmed. The steps whose cell is on the
+//!    worst path of such an endpoint or next to it (a path is slower by its cells and by the
+//!    load a cell next to it puts on its nets), or within two nets of the pin of such a
+//!    violation, are the suspects; every other step cannot be the cause. The rest, the steps
+//!    that are no suspect, is tried first, in one commit, and then the suspects on the state
+//!    the rest leaves. The suspects are searched by the same rule, so a single bad step costs
+//!    the part, the rest and the step. A part with no suspect, with more than half of its
+//!    steps as suspects, or that a cone before the commit found worse (no state to read) is
+//!    halved instead \[@hwang72\] (in the order of the steps, the first half first). A rest
+//!    that is worse (the evidence missed a cause) is halved with no look at its evidence, so a
+//!    part of `n` steps costs at most `2 n` tries whatever the evidence says
+//!    (`crate::recover_search`, unit tests with an oracle). Every part ends kept, or a single
+//!    step that is worse and is left out of the later passes. The judgement of step 3 reads
+//!    the timer before the pass, and the slack of an endpoint is that of its worst path: two
+//!    steps that slow another path of the endpoint each change nothing alone and are worse
+//!    together, which only the timer with both sees; the suspects name both, and the search
+//!    keeps every step that is not part of such a set. A step of several sizes that is worse
+//!    alone is tried again as a step of one, judged by the timer after its commit, not by the
+//!    budget. A suspect part is judged by one cone of its steps before its commit
+//!    (`foreseen_worse`): one the cone finds worse costs that cone and no transaction, no
+//!    sync and no undo; the rest is not, because it is expected to be kept and the cone would
+//!    cost as much as its sync. The timer never relaxes: every kept part is judged by the keep
+//!    rule above.
 //!
 //! A step that a design rule refuses, that the slack refuses alone, or that the timer judges
 //! worse alone after its commit, is settled: it is tried again only after a cell next to its
@@ -68,12 +82,16 @@
 //! of a pass run one after the other, because a cone is written into the one timer and put
 //! back, and the budget makes the answer of a step depend on the steps accepted before it.
 //! That serial part is the cones of a pass: one for each step that is not settled, one more
-//! for a jump that does not fit, and one for each part of the bisection. The result is the
+//! for a jump that does not fit, and one for each part the search tries before its commit. The
+//! worst paths of the endpoints that lost slack are read in parallel, one task per path. The result is the
 //! same at any thread count.
 //!
 //! Memory: the candidate list, the budget (one entry per endpoint that a cone of the pass
 //! reached), the sizes asked for (one entry per step the last pass kept) and the nets around
-//! the steps of a part. Nothing is sized by the design.
+//! the steps of a part, the setup endpoints below the margin of the last kept state (one entry
+//! each, the list the timer already makes for its figures) and, for a part that is worse, the
+//! worst paths of the `LOSERS` endpoints that lost most and the cells next to them. Nothing
+//! else is sized by the design.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -177,6 +195,13 @@ pub struct RecoverPass {
     pub kept: u64,
     /// The parts of the pass taken back.
     pub undone_parts: u64,
+    /// The parts of the pass that the endpoints, nets and hold endpoints that got worse split
+    /// into the steps next to them and the rest, not into halves.
+    pub by_evidence: u64,
+    /// The commits of the pass: one transaction, one timer sync and one keep rule each.
+    pub commits: u64,
+    /// The cones that judged a part before its commit.
+    pub cones: u64,
     /// The figures after the pass.
     pub after: RecoverFigures,
 }
@@ -245,6 +270,7 @@ impl RecoverArea {
         "judge",
         "cone",
         "foresee",
+        "suspects",
         "around",
         "edit",
         "sync",
@@ -319,6 +345,7 @@ pub(crate) struct Faults {
     one_size: bool,
     hold_floor_moves: bool,
     rules_by_count: bool,
+    no_evidence: bool,
 }
 
 impl Faults {
@@ -342,6 +369,7 @@ impl Faults {
             one_size: armed(RecoverFault::OneSize),
             hold_floor_moves: armed(RecoverFault::HoldFloorMoves),
             rules_by_count: armed(RecoverFault::RulesByCount),
+            no_evidence: armed(RecoverFault::NoEvidence),
         }
     }
 }
@@ -733,6 +761,10 @@ pub(crate) struct Judged {
     pub(crate) f: Figures,
     pub(crate) rules: BTreeSet<RuleKey>,
     pub(crate) hold: Vec<(usize, f64)>,
+    /// The setup endpoints below the margin: the key of the pin or port
+    /// (`Timer::vertex_key`), the endpoint of the timer that read it (valid only for the
+    /// state that was read), the slack. In key order.
+    pub(crate) below: Vec<(u32, usize, f64)>,
 }
 
 /// One design-rule violation as the keep rule reads it: the pin or port (`Timer::vertex_key`,
@@ -773,10 +805,21 @@ impl Run<'_> {
         }
         let timer = view.timer();
         timer.update(&Timing::meter(&cx.env.job))?;
-        let (f, hold) = {
+        let (f, hold, below) = {
             let guard = timer.timing_ready(Scenario(0))?;
             let tr = guard.ready();
-            let (sf, _) = tr.slack_figures(self.margin_ps)?;
+            let (sf, below) = tr.slack_figures(self.margin_ps)?;
+            let t = tr.timer();
+            let mut below: Vec<(u32, usize, f64)> = below
+                .into_iter()
+                .map(|(ei, s)| {
+                    let key = t
+                        .vertex_key(t.endpoints()[ei].vertex)
+                        .unwrap_or(u32::MAX - u32::try_from(ei).unwrap_or(0));
+                    (key, ei, s)
+                })
+                .collect();
+            below.sort_by_key(|&(k, _, _)| k);
             let (wns_ps, tns_ps) = tr.wns_tns(El::Late);
             (
                 Figures {
@@ -788,10 +831,16 @@ impl Run<'_> {
                     violators: sf.violating,
                 },
                 hold_base(&violators(tr, El::Early)),
+                below,
             )
         };
         let rules = rule_violations(timer, nets)?;
-        Ok(Judged { f, rules, hold })
+        Ok(Judged {
+            f,
+            rules,
+            hold,
+            below,
+        })
     }
 
     /// The design-rule violations on `nets` at the latest snapshot of `cx`: the one read of a
@@ -1337,11 +1386,13 @@ fn foreseen_worse(
             f,
             rules: BTreeSet::new(),
             hold: Vec::new(),
+            below: Vec::new(),
         };
         let before = Judged {
             f: base.f,
             rules: BTreeSet::new(),
             hold: Vec::new(),
+            below: Vec::new(),
         };
         worse_by(&now, &before, run.margin_fixed, 0)
     }))
@@ -1385,91 +1436,44 @@ fn moved_figures(base: &Figures, moved: &[(f64, f64)], margin_ps: f64) -> Option
 /// is judged by one cone before its commit ([`foreseen_worse`]): a part the cone finds worse
 /// costs that cone, with no transaction, no sync and no undo, and only a part the cone lets
 /// through is committed and judged by the timer, which also reads the design rules and the
-/// hold endpoints.
+/// hold endpoints. A part that the timer finds worse names its suspects ([`suspects`]) and the
+/// search ([`crate::recover_search`]) tries the rest first and then the suspects.
 fn keep_parts(
     cx: &mut Cx<'_>,
     an: &mut Analyses,
     run: &mut Run<'_>,
-    mut hs: Option<&mut HierState>,
+    hs: Option<&mut HierState>,
     libs: &LibSet,
     st: &mut State,
     picks: Vec<Step>,
 ) -> Result<Vec<InstId>, Diagnostic> {
-    let area_of = |c: LibCellId| libs.master(c).area_um2.unwrap_or(0.0);
     let pass_no = st.pass_no;
-    // Rule 4: one transaction and one sync, then the keep rule. A part that is worse is
-    // taken back and tried again as two halves, in the order of the steps, down to one
-    // step, which is then left out: the steps that are worse only together with others
-    // are found by bisection, at most two tries for each step of the pass and a third for a
-    // step of several sizes.
     let all = picks.len();
-    let mut changed: Vec<InstId> = Vec::new();
-    let mut jump: BTreeMap<InstId, u8> = BTreeMap::new();
-    let mut work: Vec<(Vec<Step>, bool)> = vec![(picks, st.suspect)];
-    let (mut largest, mut left) = (None::<(usize, String)>, 0_u64);
-    while let Some((part, suspect)) = work.pop() {
-        cx.env.job.check()?;
-        let foreseen = if suspect && !run.faults.keep_worse {
-            let _p = cx.env.live.phase("foresee");
-            foreseen_worse(cx, run, &part, &st.base)?
-        } else {
-            None
-        };
-        let why = match foreseen {
-            Some(why) => why,
-            None => match commit_part(cx, an, run, hs.as_deref_mut(), libs, st, &part)? {
-                Tried::Worse(why) => why,
-                Tried::Kept(now) => {
-                    st.area -= part
-                        .iter()
-                        .map(|s| area_of(s.from) - area_of(s.to))
-                        .sum::<f64>();
-                    for s in &part {
-                        st.first.entry(s.inst).or_insert(s.from);
-                        if s.ask > 1 {
-                            jump.insert(s.inst, s.ask);
-                        }
-                    }
-                    st.row.kept += part.iter().map(|s| u64::from(s.sizes)).sum::<u64>();
-                    changed.extend(part.iter().map(|s| s.inst));
-                    st.base = now;
-                    continue;
-                }
-            },
-        };
-        st.row.undone_parts += 1;
-        if largest.as_ref().is_none_or(|(n, _)| part.len() > *n) {
-            largest = Some((part.len(), why));
-        }
-        let half = part.len() / 2;
-        if half == 0 || run.faults.no_retry {
-            // A step of several sizes that is worse alone is tried again as a step of one.
-            if let [s] = part[..]
-                && s.sizes > 1
-                && !run.faults.no_retry
-                && let Some(to) = sizes_below(libs, run, s.from, 1).first().copied()
-            {
-                work.push((
-                    vec![Step {
-                        to,
-                        sizes: 1,
-                        ask: 1,
-                        ..s
-                    }],
-                    true,
-                ));
-                continue;
-            }
-            for s in &part {
-                st.settled.insert((s.inst, s.from));
-            }
-            left += part.len() as u64;
-            continue;
-        }
-        // The first half is tried first, then the second on what the first left.
-        work.push((part[half..].to_vec(), true));
-        work.push((part[..half].to_vec(), true));
-    }
+    let foresee = st.suspect;
+    let retry = !run.faults.no_retry;
+    let mut tries = Tries {
+        cx,
+        an,
+        run,
+        hs,
+        libs,
+        st,
+        changed: Vec::new(),
+        jump: BTreeMap::new(),
+        largest: None,
+        left: 0,
+    };
+    let searched = crate::recover_search::search(picks, foresee, retry, &mut tries)?;
+    let Tries {
+        cx,
+        st,
+        changed,
+        jump,
+        largest,
+        left,
+        ..
+    } = tries;
+    st.row.by_evidence += searched.by_evidence;
     st.suspect = largest.is_some();
     st.jump = jump;
     if let Some((n, why)) = largest {
@@ -1477,21 +1481,230 @@ fn keep_parts(
         cx.env.emit(Diagnostic::new(
             RECOVERY_PART_UNDONE,
             format!(
-                "pass {pass_no} of the area recovery: {} parts of its {all} cells were worse on the timer and were taken back, the largest of {n} cells since {why}; {} of the cells were kept in smaller parts and {left} are left out of the later passes",
+                "pass {pass_no} of the area recovery: {} parts of its {all} cells were worse on the timer and were taken back, the largest of {n} cells since {why}; {} of the cells were kept in smaller parts and {left} are left out of the later passes; the pass made {} commits and {} cones before a commit, and {} parts were split by the endpoints, nets or hold endpoints that got worse, not in halves",
                 st.row.undone_parts,
-                changed.len()
+                changed.len(),
+                st.row.commits,
+                st.row.cones,
+                st.row.by_evidence
             ),
         ));
     }
     Ok(changed)
 }
 
+/// The tries of the parts of one pass: what [`crate::recover_search::search`] calls.
+struct Tries<'a, 'b, 'c> {
+    cx: &'a mut Cx<'b>,
+    an: &'a mut Analyses,
+    run: &'a mut Run<'c>,
+    hs: Option<&'a mut HierState>,
+    libs: &'a LibSet,
+    st: &'a mut State,
+    /// The cells whose step was kept.
+    changed: Vec<InstId>,
+    /// The sizes the cells of the kept steps ask for in the next pass.
+    jump: BTreeMap<InstId, u8>,
+    /// The largest part that was taken back, with why.
+    largest: Option<(usize, String)>,
+    /// The single steps left out.
+    left: u64,
+}
+
+impl crate::recover_search::Try<Step> for Tries<'_, '_, '_> {
+    fn judge(
+        &mut self,
+        part: &[Step],
+        foresee: bool,
+    ) -> Result<crate::recover_search::Verdict, Diagnostic> {
+        use crate::recover_search::Verdict;
+        let area_of = |c: LibCellId| self.libs.master(c).area_um2.unwrap_or(0.0);
+        self.cx.env.job.check()?;
+        let foreseen = if foresee && !self.run.faults.keep_worse {
+            let _p = self.cx.env.live.phase("foresee");
+            self.st.row.cones += 1;
+            foreseen_worse(self.cx, self.run, part, &self.st.base)?
+        } else {
+            None
+        };
+        let (why, suspects) = if let Some(why) = foreseen {
+            (why, None)
+        } else {
+            self.st.row.commits += 1;
+            match commit_part(
+                self.cx,
+                self.an,
+                self.run,
+                self.hs.as_deref_mut(),
+                self.libs,
+                self.st,
+                part,
+            )? {
+                Tried::Worse(why, suspects) => (why, suspects),
+                Tried::Kept(now) => {
+                    let st = &mut *self.st;
+                    st.area -= part
+                        .iter()
+                        .map(|s| area_of(s.from) - area_of(s.to))
+                        .sum::<f64>();
+                    for s in part {
+                        st.first.entry(s.inst).or_insert(s.from);
+                        if s.ask > 1 {
+                            self.jump.insert(s.inst, s.ask);
+                        }
+                    }
+                    st.row.kept += part.iter().map(|s| u64::from(s.sizes)).sum::<u64>();
+                    self.changed.extend(part.iter().map(|s| s.inst));
+                    st.base = now;
+                    return Ok(Verdict::Kept);
+                }
+            }
+        };
+        self.st.row.undone_parts += 1;
+        if self.largest.as_ref().is_none_or(|(n, _)| part.len() > *n) {
+            self.largest = Some((part.len(), why));
+        }
+        Ok(Verdict::Worse { suspects })
+    }
+
+    fn again(&mut self, s: &Step) -> Option<Step> {
+        // A step of several sizes that is worse alone is tried again as a step of one.
+        if s.sizes <= 1 {
+            return None;
+        }
+        let to = sizes_below(self.libs, self.run, s.from, 1)
+            .first()
+            .copied()?;
+        Some(Step {
+            to,
+            sizes: 1,
+            ask: 1,
+            ..*s
+        })
+    }
+
+    fn left_out(&mut self, part: &[Step]) {
+        for s in part {
+            self.st.settled.insert((s.inst, s.from));
+        }
+        self.left += part.len() as u64;
+    }
+}
+
 /// What the commit of a part gave ([`commit_part`]).
 enum Tried {
     /// The keep rule holds: the part stays, with the figures of the timer after it.
     Kept(Judged),
-    /// The part was worse and is taken back; why.
-    Worse(String),
+    /// The part was worse and is taken back; why, and the indices of the steps of the part
+    /// the evidence of the timer names ([`suspects`]).
+    Worse(String, Option<Vec<usize>>),
+}
+
+/// The most endpoints that lost slack whose worst path names suspects.
+const LOSERS: usize = 4096;
+
+/// The steps of `part` that can have made the state the timer holds (the part committed) worse
+/// than `st.base`, by what made it worse:
+/// - the setup endpoints below the margin that are lower than at the base: the cells on the
+///   worst path of each (the `LOSERS` that lost most) and the cells next to them, because a
+///   path is slower by its cells and by the load a cell next to it puts on its nets;
+/// - the pins of the design-rule violations that are new: their cell and the cells two nets
+///   away, because a slower edge goes on through one cell;
+/// - the hold endpoints that are harmed: the cells on their worst early path and next to it.
+///
+/// `None` when nothing is named, or every step of the part is named (no evidence). The timer
+/// is the one of the commit: this runs before the undo. Work: the worst paths of at most
+/// `LOSERS` endpoints and the cells on their nets, in parallel for the paths.
+fn suspects(
+    cx: &mut Cx<'_>,
+    run: &mut Run<'_>,
+    st: &State,
+    part: &[Step],
+    now: &Judged,
+    before: &Judged,
+) -> Result<Option<Vec<usize>>, Diagnostic> {
+    let _p = cx.env.live.phase("suspects");
+    let snap = cx.db.snapshot();
+    let at = DesignPlacement::of(cx.db.id(), &snap);
+    let (view, _) = run.timing.placed(cx.db, &at, run.rules, &cx.env.job)?;
+    let timer = view.timer();
+    // The endpoints that lost against the base, the most first.
+    let mut lost: Vec<(usize, f64)> = Vec::new();
+    for &(key, ei, s) in &now.below {
+        let was = st
+            .base
+            .below
+            .binary_search_by_key(&key, |&(k, _, _)| k)
+            .map_or(run.margin_ps, |k| st.base.below[k].2.min(run.margin_ps));
+        if s < was - 1e-6 {
+            lost.push((ei, was - s));
+        }
+    }
+    lost.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    lost.truncate(LOSERS);
+    // The harmed hold endpoints (by the keep rule of the hold guard).
+    let mut harmed: Vec<usize> = Vec::new();
+    let guard = timer.timing_ready(Scenario(0))?;
+    let tr = guard.ready();
+    let t = tr.timer();
+    for (ei, s) in tr.violating_endpoints(El::Early) {
+        let key = t
+            .vertex_key(t.endpoints()[ei].vertex)
+            .map_or(usize::MAX - ei, |k| k as usize);
+        let floor = st
+            .hold0
+            .binary_search_by_key(&key, |&(j, _)| j)
+            .map_or(0.0, |k| st.hold0[k].1.min(0.0));
+        if s + run.ripple_ps < floor {
+            harmed.push(ei);
+        }
+    }
+    harmed.truncate(LOSERS);
+    let cells_of_paths = |eis: &[usize], el: El| -> Result<BTreeSet<InstId>, Diagnostic> {
+        let paths = tr.worst_paths(eis, el)?;
+        let d = &snap.design;
+        let mut cells: BTreeSet<InstId> = BTreeSet::new();
+        for p in paths.iter().flatten() {
+            for v in crate::engine::read::pins(p) {
+                if let Some(q) = t.vertex_pin(v) {
+                    cells.insert(*d.pins.inst.get(q.raw()));
+                }
+            }
+        }
+        Ok(cells)
+    };
+    let mut near: BTreeSet<InstId> = BTreeSet::new();
+    let eis: Vec<usize> = lost.iter().map(|l| l.0).collect();
+    let setup = cells_of_paths(&eis, El::Late)?;
+    let hold = cells_of_paths(&harmed, El::Early)?;
+    for cells in [setup, hold] {
+        let on_path: Vec<InstId> = cells.iter().copied().collect();
+        near.extend(cells_around(t, &snap, &on_path));
+        near.extend(cells);
+    }
+    // The pins of the new violations.
+    let mut rule_cells: BTreeSet<InstId> = BTreeSet::new();
+    for k in now.rules.difference(&before.rules) {
+        if k.0 < 0x8000_0000 {
+            let q = sc_core::id::PinId::new(k.0);
+            rule_cells.insert(*snap.design.pins.inst.get(q.raw()));
+        }
+    }
+    if !rule_cells.is_empty() {
+        let one: Vec<InstId> = rule_cells.iter().copied().collect();
+        let mut two = cells_around(t, &snap, &one);
+        two.extend(one);
+        let ring: Vec<InstId> = two.iter().copied().collect();
+        near.extend(cells_around(t, &snap, &ring));
+        near.extend(two);
+    }
+    let named: Vec<usize> = part
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| near.contains(&s.inst))
+        .map(|(k, _)| k)
+        .collect();
+    Ok((!named.is_empty() && named.len() < part.len()).then_some(named))
 }
 
 /// One try of a part: its resizes in one transaction, one timer sync and the keep rule against
@@ -1522,6 +1735,7 @@ fn commit_part(
         f: st.base.f,
         rules: run.rules_on(cx, &nets)?,
         hold: Vec::new(),
+        below: Vec::new(),
     };
     drop(around);
     let mark = an.mark(cx.db, &mut []);
@@ -1554,6 +1768,11 @@ fn commit_part(
         an.release(cx.db, mark, &mut [])?;
         return Ok(Tried::Kept(now));
     };
+    let named = if run.faults.keep_worse || run.faults.no_evidence {
+        None
+    } else {
+        suspects(cx, run, st, part, &now, &before)?
+    };
     let _p = cx.env.live.phase("undo");
     an.back_to(cx.db, mark, &mut []).map_err(|e| {
         Diagnostic::new(
@@ -1567,7 +1786,7 @@ fn commit_part(
     if let Some(h) = hs {
         h.reset();
     }
-    Ok(Tried::Worse(why))
+    Ok(Tried::Worse(why, named))
 }
 
 /// The summary of a run (`OPT0174`).
@@ -1827,6 +2046,9 @@ fn metrics(cx: &mut Cx<'_>, out: &RecoverOut) {
         ev.metric(r, "opt.recovery.pass.refused_slack", n(p.refused_slack));
         ev.metric(r, "opt.recovery.pass.kept", n(p.kept));
         ev.metric(r, "opt.recovery.pass.undone_parts", n(p.undone_parts));
+        ev.metric(r, "opt.recovery.pass.by_evidence", n(p.by_evidence));
+        ev.metric(r, "opt.recovery.pass.commits", n(p.commits));
+        ev.metric(r, "opt.recovery.pass.cones", n(p.cones));
     }
 }
 
@@ -1932,6 +2154,7 @@ mod tests {
             },
             rules: (0..rules).map(rule).collect(),
             hold: Vec::new(),
+            below: Vec::new(),
         }
     }
 
