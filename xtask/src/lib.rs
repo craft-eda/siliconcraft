@@ -341,6 +341,10 @@ pub enum Command {
     /// routed design, per net class, and write the per-net table.
     #[command(disable_help_flag = true)]
     WireModel(Forward),
+    /// Judge the setup slack of the timer with the wire estimate from the extraction tables and
+    /// the stored global route against the extraction, and measure its time and memory.
+    #[command(disable_help_flag = true)]
+    TimerTable(Forward),
     /// The VMs of the gate and of the benchmark: create, delete, ask whether preempted, build the cache image.
     /// Runs in `xtask-cloud`; needs Google application default credentials.
     #[command(disable_help_flag = true)]
@@ -519,6 +523,7 @@ fn run_command(cli: Cli) -> Result<()> {
         Command::WireSinks(f) => stack::forward("wire-sinks", &f.args),
         Command::WireNets(f) => stack::forward("wire-nets", &f.args),
         Command::WireModel(f) => stack::forward("wire-model", &f.args),
+        Command::TimerTable(f) => stack::forward("timer-table", &f.args),
         Command::Sram(f) => stack::forward("sram", &f.args),
         Command::ViewBench(f) => stack::forward("view-bench", &f.args),
         Command::Cloud(f) => stack::forward_to(stack::CLOUD, "cloud", &f.args),

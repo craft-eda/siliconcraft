@@ -216,6 +216,12 @@ impl TableWire {
         }
     }
 
+    /// The number of nets that have an estimated network.
+    #[must_use]
+    pub fn network_count(&self) -> usize {
+        self.nets.iter().filter(|n| n.is_some()).count()
+    }
+
     /// The field.
     #[must_use]
     pub fn field(&self) -> &RateField {

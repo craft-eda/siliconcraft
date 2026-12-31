@@ -195,11 +195,10 @@ struct Ctx<'a> {
 }
 
 impl<'a> Ctx<'a> {
-    /// The model inputs of the design of `snap`.
+    /// The model inputs of the design of `snap` (`sc_app::wire_table::inputs`).
     fn load(
         snap: &'a sc_db::Snapshot,
         rules: &sc_rcx_rules::Rules,
-        metal_of_layer: &[Option<u8>],
         job: &sc_kernel::Job,
     ) -> Result<Self> {
         let d = &snap.design;
@@ -207,36 +206,18 @@ impl<'a> Ctx<'a> {
         let g = d
             .ext::<Groute>(&GROUTE)
             .context("the checkpoint has no global route")?;
-        let inputs = g
-            .grid
-            .capacity
-            .as_ref()
-            .context("the global route has no capacity inputs (read from guides)")?;
-        let sc_app::route_map::TrackMaps {
-            free,
-            nominal,
-            supply,
-        } = sc_app::route_map::physical_tracks_of(snap, g, inputs, job)
-            .map_err(|e| anyhow!("{}", e.message))?;
-        let expect = Expect::new(rules, &metal_geoms(lib_layers));
-        let positions = route_positions(g, lib_layers)?;
-        let layers = layer_rates(&positions, lib_layers, metal_of_layer, &expect);
-        let rg = g.route_grid(None).map_err(|e| anyhow!("{}", e.message))?;
-        let demand = g.demand(&rg).map_err(|e| anyhow!("{}", e.message))?;
-        let occ: Vec<LayerOcc> = occupancy(g, &demand, &free, &nominal, &supply)
-            .map_err(|e| anyhow!("{}", e.message))?;
-        let laws = sc_route::wire_model::run_laws(g, &rg);
+        let inp = sc_app::wire_table::inputs(snap, g, rules, job).map_err(|e| anyhow!("{e}"))?;
         Ok(Self {
             d,
             g,
-            rg,
-            grid: free.grid().clone(),
+            rg: inp.rg,
+            grid: inp.grid,
             lib_layers,
-            positions,
-            layers,
-            occ,
-            laws,
-            expect,
+            positions: inp.positions,
+            layers: inp.layers,
+            occ: inp.occ,
+            laws: inp.laws,
+            expect: inp.expect,
             n_nets: d.nets.len() as usize,
         })
     }
@@ -989,7 +970,7 @@ pub fn run(o: &Options) -> Result<()> {
     let metal_of_layer = metal_numbers(libs.layers(), &rules)?;
     let metal_of = |l: LayerId| metal_of_layer.get(l.index()).copied().flatten();
     let job = sc_kernel::Job::default();
-    let ctx = Ctx::load(&snap, &rules, &metal_of_layer, &job)?;
+    let ctx = Ctx::load(&snap, &rules, &job)?;
     let ex = extract_design(o, &ctx, &snap, &rules, &metal_of, &job)?;
     let pins_of = pins_by_net(ctx.d, ctx.n_nets);
     debug_net(&ctx, &pins_of);

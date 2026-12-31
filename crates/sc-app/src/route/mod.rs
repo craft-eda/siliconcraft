@@ -18,6 +18,7 @@ mod pin_access;
 mod read_guides;
 pub mod served;
 mod setup_rounds;
+pub mod wire_table;
 
 pub use antenna_rounds::{
     EcoFigures, EcoStep, RepairAntennasOut, RepairAntennasParams, repair_antennas_with,

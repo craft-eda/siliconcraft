@@ -54,6 +54,7 @@ mod sta_text;
 mod timing;
 mod view_bench;
 mod view_client;
+mod timer_table;
 mod wire_model;
 mod wire_nets;
 mod wire_rc_fit;
@@ -163,6 +164,9 @@ enum Command {
     /// Judge the expected wire capacitance of a global route against the extraction of the
     /// routed design, per net class, and write the per-net table.
     WireModel(wire_model::Options),
+    /// Judge the setup slack of the timer with the wire estimate from the extraction tables and
+    /// the stored global route against the extraction, and measure its time and memory.
+    TimerTable(timer_table::Options),
 }
 
 #[allow(
@@ -199,6 +203,7 @@ fn main() -> Result<()> {
         Command::WireSinks(options) => wire_sinks::run(&options),
         Command::WireNets(options) => wire_nets::run(&options),
         Command::WireModel(options) => wire_model::run(&options),
+        Command::TimerTable(options) => timer_table::run(&options),
     }
 }
 
