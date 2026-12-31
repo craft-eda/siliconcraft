@@ -23,8 +23,18 @@ use sc_app::flow::StepPath;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::pulp::pnr;
+use crate::pulp::results::Status;
+
 /// The file with the route, the limits and the designs.
 const CONFIG: &str = "bench/view.toml";
+
+/// The CPU limit in s of a placed flow: about ten times the cost of `ibex.minimal` (150 to 190 s
+/// at 16 threads), to stop a run that does not end. The stage budgets of
+/// `bench/corpus/pnr-budgets.toml` bound the speed of a recorded run at 8 threads with the
+/// design alone on its machine; this gate measures the viewer, on shared machines and at any
+/// thread count.
+const FLOW_CPU_LIMIT_S: u64 = 2000;
 
 /// `cargo xtask view-bench` arguments.
 #[derive(Args, Debug)]
@@ -533,29 +543,39 @@ fn flow_checkpoint(variant: &str, work: &Path) -> Result<PathBuf> {
     }
     std::fs::create_dir_all(work)?;
     eprintln!("view-bench: {variant}: our flow (synthesis and placement), this takes minutes");
-    let work_arg = work.to_string_lossy().into_owned();
-    xtask::cmd::run(
-        "cargo",
-        &[
-            "xtask",
-            "bench",
-            "corpus",
-            "pnr",
-            "--variant",
-            variant,
-            "--to",
-            "placement",
-            "--dry",
-            "--run-dir",
-            &work_arg,
-        ],
-    )
-    .with_context(|| format!("the placed flow of {variant} failed"))?;
+    let args = flow_args(variant, work);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    xtask::cmd::run("cargo", &args)
+        .with_context(|| format!("the placed flow of {variant} failed"))?;
     let (run, step) = kept_run(&work.join(variant))?;
     placed_row_ok(work, variant, &step)?;
     let path = StepPath::parse(&step).map_err(|d| anyhow::anyhow!("{d:?}"))?;
     sc_app::store::resolve_step(&run, &path)
         .map_err(|d| anyhow::anyhow!("the checkpoint of `{step}`: {d:?}"))
+}
+
+/// The arguments of `cargo` for the placed flow of `variant` into `work`, with
+/// [`FLOW_CPU_LIMIT_S`] in place of the stage budgets of the corpus.
+fn flow_args(variant: &str, work: &Path) -> Vec<String> {
+    let limit = FLOW_CPU_LIMIT_S.to_string();
+    let work = work.to_string_lossy();
+    [
+        "xtask",
+        "bench",
+        "corpus",
+        "pnr",
+        "--variant",
+        variant,
+        "--to",
+        "placement",
+        "--dry",
+        "--cpu-limit",
+        &limit,
+        "--run-dir",
+        &work,
+    ]
+    .map(str::to_owned)
+    .to_vec()
 }
 
 /// Refuses a placed flow that did not end well: the row of `variant` in `<work>/rows.jsonl` must
@@ -577,24 +597,26 @@ fn placed_row_ok(work: &Path, variant: &str, kept: &str) -> Result<()> {
         .lines()
         .filter(|l| !l.trim().is_empty())
         .map(|l| {
-            serde_json::from_str::<Value>(l)
+            serde_json::from_str::<pnr::Row>(l)
                 .with_context(|| format!("{}: a line is no row", file.display()))
         })
         .collect::<Result<Vec<_>>>()?
         .into_iter()
-        .rfind(|r| r["design_id"].as_str() == Some(variant))
+        .rfind(|r| r.design_id == variant)
         .with_context(|| format!("{} has no row of `{variant}`", file.display()))?;
-    let status = row["status"].as_str().unwrap_or("missing");
-    if status != "ok" {
+    if row.status != Status::Ok {
         bail!(
-            "the placed flow of {variant} ended with status `{status}` at step `{}`: {}",
-            row["failed_step"].as_str().unwrap_or("unknown"),
-            row["first_error"].as_str().unwrap_or("no error line")
+            "the placed flow of {variant} ended with status `{}` at step `{}`: {}",
+            row.status.as_str(),
+            row.failed_step.as_deref().unwrap_or("unknown"),
+            row.first_error.as_deref().unwrap_or("no error line")
         );
     }
-    let steps: Vec<&str> = row["steps"]
-        .as_array()
-        .map(|a| a.iter().filter_map(|s| s["step"].as_str()).collect())
+    // The kept run is the last one, at the most threads.
+    let steps: Vec<&str> = row
+        .runs
+        .last()
+        .map(|r| r.steps.iter().map(|s| s.step.as_str()).collect())
         .unwrap_or_default();
     if steps.last() != Some(&kept) {
         bail!(
@@ -988,16 +1010,37 @@ fn gates(root: &Path, o: &Options) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    /// Writes the row a pnr run writes, through its own type: the steps are those of its last
+    /// run.
     fn write_row(work: &std::path::Path, status: &str, steps: &[&str]) {
-        let steps: Vec<_> = steps
-            .iter()
-            .map(|s| serde_json::json!({"step": s, "status": "ok"}))
-            .collect();
-        let row = serde_json::json!({
-            "design_id": "v.d", "status": status, "failed_step": "map",
-            "first_error": "boom", "steps": steps
-        });
-        std::fs::write(work.join("rows.jsonl"), format!("{row}\n")).unwrap();
+        let step = |s: &&str| {
+            json!({"step": s, "status": "ok", "wall_s": 0.2, "cpu_s": 0.1, "max_rss_mib": 195,
+                "sampled_peak_mib": 195, "exit_code": 0, "signal": null, "first_error": null})
+        };
+        let run = |threads: u32, steps: Vec<Value>| {
+            json!({"threads": threads, "steps": steps, "wall_s": 35.3, "cpu_s": 149.9,
+                "max_rss_mib": 584, "sampled_peak_mib": 600})
+        };
+        let row: pnr::Row = serde_json::from_value(json!({
+            "design_id": "v.d", "cells_estimate": 20_000, "status": status,
+            "failed_step": "map", "first_error": "boom", "error_code": null, "cells": 9861,
+            "hpwl_dbu": 483_999_565.0, "overflow": 0.099, "kept_step": steps.last(),
+            "runs": [run(1, vec![]), run(8, steps.iter().map(step).collect())],
+            "loadavg_start": "0.5 0.5 0.5", "loadavg_end": "0.5 0.5 0.5", "log_dir": "out/x"
+        }))
+        .unwrap();
+        let line = serde_json::to_string(&row).unwrap();
+        std::fs::write(work.join("rows.jsonl"), format!("{line}\n")).unwrap();
+    }
+
+    /// The placed flow of the viewer has a limit of its own: under the stage budgets a machine
+    /// with more threads stops it.
+    #[test]
+    fn the_placed_flow_runs_under_its_own_cpu_limit() {
+        let args = super::flow_args("v.d", std::path::Path::new("w"));
+        let at = args.iter().position(|a| a == "--cpu-limit").unwrap();
+        assert_eq!(args[at + 1], super::FLOW_CPU_LIMIT_S.to_string());
+        assert!(!args.iter().any(|a| a == "--record"), "{args:?}");
     }
 
     #[test]
@@ -1013,11 +1056,11 @@ mod tests {
             .to_string();
         assert!(e.contains("before the step `detailed`"), "{e}");
         // A row that failed.
-        write_row(w, "failed", &["synth", "map"]);
+        write_row(w, "error", &["synth", "map"]);
         let e = super::placed_row_ok(w, "v.d", "map")
             .unwrap_err()
             .to_string();
-        assert!(e.contains("status `failed` at step `map`: boom"), "{e}");
+        assert!(e.contains("status `error` at step `map`: boom"), "{e}");
         // The kept run is not the last step of the row.
         write_row(w, "ok", &["detailed", "legalize_new"]);
         let e = super::placed_row_ok(w, "v.d", "detailed")
