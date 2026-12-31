@@ -5,7 +5,7 @@ description: How far the first timer is from the placed timer at the operand and
 
 ## Decision
 
-`datapath.timer_error` is 0 ps on sky130 hd. The first choice of the adder architecture treats a region whose estimated slack is below minus this value as failing for sure. The value is the greatest pessimism of the first timer at an arithmetic role net (placed slack minus first slack, positive when the first timer is too slow), and the first timer is never too slow at these nets: on the same netlist its greatest pessimism over 8725 role nets is -38.3 ps. A call "surely failing" at an estimated slack below 0 is therefore right on all the data. The knob is in the knob reference with this page as its source. A kit with its own measurement sets its own value in kit data (`datapath_timer_error_ps` of the library entry in `bench/reference/synth.toml`). A kit with none has no value: the lookup is an error that names the kit and the command that measures it. ASAP7 has none yet.
+`datapath.timer_error` is 0 ps on sky130 hd. The first choice of the adder architecture treats a region whose estimated slack is below minus this value as failing for sure. The value is the greatest pessimism of the first timer at an arithmetic role net (placed slack minus first slack, positive when the first timer is too slow), and the first timer is never too slow at these nets: on the same netlist its greatest pessimism over 8725 role nets is -38.3 ps. A call "surely failing" at an estimated slack below 0 is therefore right on all the data. The knob is in the knob reference with this page as its source. The default applies to every kit; it was measured on sky130 only, and no command measures it now.
 
 The value bounds one direction. In the other direction the first timer is far too fast at these nets: its slack is 1.9 ns above the placed slack at the median and 4.8 ns at the 99th percentile. A region that the first timer calls met can fail by that much, so a call "surely met" would need a tolerance of the other sign; no choice depends on one. The value is a bound on the data, not a measured rate of wrong calls (see "What it does not show").
 
@@ -58,9 +58,9 @@ So the 1431.8 ps was the change of the netlist, not an error of the timer, and t
 
 ## What would change it
 
-- More designs or a second kit with a net where the first timer is too slow: the value rises. The measurement needs a command that times the first timer and the placed timer on the last netlist of a `bench corpus pnr --front-at` run; the command that did it is removed.
+- More designs or a second kit with a net where the first timer is too slow: the value rises. The measurement needs a command that times the first timer and the placed timer on the last netlist of a `bench corpus pnr --front-at` run.
 - A change of the first timer (a wire model or buffer trees in the step model): the error changes in size and sign, and the value with it.
 
 ## Where it is
 
-- Evidence: measured at commit `86577cdf95` with `bench timing-correlate --predict` (removed since; the numbers are not re-measured). The value is the knob default `datapath.timer_error` (`measured(...)` in `crates/sc-synth/src/knobs.rs`); no kit file carries a copy.
+- Evidence: measured at commit `a2d4bda64a`; the record is `bench/results/timing-predict/timing-predict-sky130/20261203T193614Z-timing-predict-sky130.json`, added in `24d0aea9c22` (read it with `git show 24d0aea9c22:<path>`). The value is the knob default `datapath.timer_error` (`measured(...)` in `crates/sc-synth/src/knobs.rs`); no kit file carries a copy.

@@ -45,13 +45,13 @@ pub fn of_knobs(
 
 /// The model, its notes, and the optimal spacing of the best cell in um with its steady slew in
 /// ps (`None` when no cell has a chain).
-pub type Characterised3 = (Buffered, Vec<Diagnostic>, Option<(f64, f64)>);
+type Characterised3 = (Buffered, Vec<Diagnostic>, Option<(f64, f64)>);
 
 /// As [`of_knobs`], with the spacing and the steady slew.
 ///
 /// # Errors
 /// As [`of_knobs`].
-pub fn of_knobs_spacing(
+fn of_knobs_spacing(
     env: &Env,
     libs: &LibSet,
     tk: &TimingKnobs,

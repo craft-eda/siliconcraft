@@ -11,7 +11,7 @@
 //! so the caller can compare the model with the timer per stage and per endpoint.
 //!
 //! Work and memory: one timer, then linear in pins; the network holds one `Cell` per instance of a
-//! data net and one `Wire` per net. Serial (it reads the timer pin by pin), as `predict`; the
+//! data net and one `Wire` per net. Serial (it reads the timer pin by pin); the
 //! per-pin reads of the timer are the cost.
 
 use std::collections::BTreeMap;

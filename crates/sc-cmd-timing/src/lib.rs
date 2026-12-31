@@ -35,13 +35,8 @@ pub use trial_def::write_trial_def;
 
 #[doc(hidden)]
 pub use sc_opt::buffering::run_timer_per_round;
-#[doc(hidden)]
-/// The buffering with the options of [`Extra`], the hidden entry of the reference readers of
-/// the benchmark harness (`xtask-stack`).
-#[doc(hidden)]
-pub use sc_opt::buffering::{Extra, Select, run_with};
 
-/// What the harness readers (`predict`, `reference`, `regions`, `size_input`) need of the
+/// What the harness readers (`regions`, `size_input`) need of the
 /// application: `load` gives a context of its own for a checkpoint file, a scratch folder and
 /// knob settings (`NAME=VALUE`), with every knob at its default and the settings applied, and
 /// `parse_set` reads one setting. `sc-app` has both (`sc_app::harness_host`), because it holds
