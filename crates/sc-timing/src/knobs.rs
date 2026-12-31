@@ -300,7 +300,13 @@ impl TimingKnobs {
     #[must_use]
     pub fn for_drc(&self, placed: bool) -> TimingKnobs {
         let mut tk = self.clone();
-        wire_for(placed).clone_into(&mut tk.wire);
+        // `table` is the wire model of a placed design: the check sees the wires the timer does.
+        let wire = if placed && self.wire == "table" {
+            "table"
+        } else {
+            wire_for(placed)
+        };
+        wire.clone_into(&mut tk.wire);
         "correlate".clone_into(&mut tk.delay_calc);
         tk
     }

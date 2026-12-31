@@ -2682,4 +2682,10 @@ fn the_design_rule_knobs_use_the_one_wire_rule() {
     assert_eq!(k.for_drc(true).wire, sc_timing::knobs::wire_for(true));
     assert_eq!(k.for_drc(true).wire, "steiner");
     assert_eq!(k.for_drc(false).wire, "none");
+    let table = sc_timing::TimingKnobs {
+        wire: "table".to_owned(),
+        ..k
+    };
+    assert_eq!(table.for_drc(true).wire, "table");
+    assert_eq!(table.for_drc(false).wire, "none");
 }
