@@ -99,11 +99,7 @@ fn load(checkpoint: &PathBuf) -> Result<(Db, tempfile::TempDir)> {
 }
 
 /// The timer on the committed placement of `db` with the estimate `table`, and its estimator.
-fn timer_with(
-    db: &Db,
-    table: Option<Arc<TableWire>>,
-    job: &Job,
-) -> Result<(Timer, Estimator)> {
+fn timer_with(db: &Db, table: Option<Arc<TableWire>>, job: &Job) -> Result<(Timer, Estimator)> {
     let tk = knobs(&["timing.clocks=propagated".to_owned()])?;
     let wk = sc_timing::WireKnobs::default();
     let snap = db.snapshot();
@@ -159,8 +155,8 @@ fn truth_of(
     let g = d.ext::<Groute>(&GROUTE).context("no global route")?;
     let inp = wire_table::inputs(&snap, g, rules, job).map_err(|e| anyhow!("{e}"))?;
     let metal_of = |l: LayerId| inp.metal_of_layer.get(l.index()).copied().flatten();
-    let (nets, _diags) = sc_extract::extract(&snap, rules, &metal_of, job)
-        .map_err(|e| anyhow!("{}", e.message))?;
+    let (nets, _diags) =
+        sc_extract::extract(&snap, rules, &metal_of, job).map_err(|e| anyhow!("{}", e.message))?;
     let rc_corner = d
         .corners
         .first()
@@ -180,7 +176,11 @@ fn truth_of(
 }
 
 /// Writes the slack of every endpoint of every row.
-fn write_table(path: &PathBuf, rows: &[(&str, &[(usize, f64)])], truth: &[(usize, f64)]) -> Result<()> {
+fn write_table(
+    path: &PathBuf,
+    rows: &[(&str, &[(usize, f64)])],
+    truth: &[(usize, f64)],
+) -> Result<()> {
     let mut text = String::from("endpoint");
     for (name, _) in rows {
         text.push('\t');
@@ -296,7 +296,10 @@ fn bench_row(
         let mut tx = db.begin();
         let mut n = 0;
         for id in ids {
-            let (x, y) = (*tx.design().insts.x.get(id.raw()), *tx.design().insts.y.get(id.raw()));
+            let (x, y) = (
+                *tx.design().insts.x.get(id.raw()),
+                *tx.design().insts.y.get(id.raw()),
+            );
             let orient = *tx.design().insts.orient.get(id.raw());
             if *tx.design().insts.status.get(id.raw()) != PlaceStatus::Placed {
                 continue;

@@ -257,7 +257,11 @@ pub fn rc_net(n: &Network, pins: &[PinAt], positions: &[usize]) -> RcNet {
                 },
                 layer: pin
                     .is_none()
-                    .then(|| positions.get(nd.layer).and_then(|&p| u32::try_from(p).ok().map(LayerId::new)))
+                    .then(|| {
+                        positions
+                            .get(nd.layer)
+                            .and_then(|&p| u32::try_from(p).ok().map(LayerId::new))
+                    })
                     .flatten(),
             }
         })

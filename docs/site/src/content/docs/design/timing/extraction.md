@@ -562,13 +562,32 @@ Cost of the model (the rate field and the sum over all nets, best of three, on a
 
 A design that no choice of the model looked at: `cvfpu.fp32_fma` on sky130 at its corpus period of 28000 ps (the smallest other design of the corpus that routes with no violation; 5075 nets), run once to the end of the first detailed route after the code of the model was final (commit 48c943303), with no violation after it. Per net, bias, rms in fF and p10 to p90 of the ratio: `est` 1.089, 1.38, 0.84-1.65; `model` 1.008, 0.83, 0.79-1.52; `gr` 0.970, 1.21, 0.00-2.18; `det` 0.993, 0.55, 0.80-1.15. The wire terms without the diagonal are 1.000 of the extraction and the diagonal 0.81 of it; the model is 0.970 of the detailed length and 0.963 of the resistance. Setup slack of its 42 endpoints, mean error, rms and WNS in ps (the reference has WNS +650.7): `est` -449.2, 488.7, +93.8; `model` +22.5, 28.1, +678.5; `model` with the resistance +5.7, 14.2, +658.6; `det` -32.6, 36.9, +626.9. The model is better than the estimate here by more than anywhere else, on a design of 4370 cells whose paths are few and long.
 
+Setup slack through the timer (`cargo xtask timer-table`, the checkpoints above, the first three at the commit of the change): the timer with the table of the global route (`table`: the network of each net, resistance of each path), the same tables with no network (`trees`: every net the Steiner tree priced by the tiles, the form of a net with no valid global route) and the timer of today (`est`), against the timer on the extraction of the data nets, the nets of the clock tree on the estimate in every row. Mean error (row minus reference), rms and worst slack in ps, 8 threads:
+
+| design (endpoints, WNS of the reference) | arm | mean error | rms | WNS |
+|---|---|---|---|---|
+| `ibex.minimal` (2287, -298.5) | `est` | +114.7 | 146.1 | -121.0 |
+| | `table` | +96.4 | 125.0 | -236.7 |
+| | `trees` | +353.4 | 421.3 | -17.8 |
+| `cv32e40p.default` (2310, -260.6) | `est` | +43.6 | 107.8 | -54.6 |
+| | `table` | +78.3 | 109.0 | -86.1 |
+| | `trees` | +392.2 | 448.9 | +62.6 |
+| `ibex.full` (68440, -755.4) | `est` | +306.1 | 347.9 | -105.1 |
+| | `table` | +409.5 | 440.4 | -250.8 |
+| | `trees` | +1362.8 | 1405.2 | +904.8 |
+| `cvfpu.fp32_fma` (42, +650.7) | `est` | -452.6 | 492.3 | +90.0 |
+| | `table` | +27.6 | 33.0 | +684.3 |
+| | `trees` | +888.1 | 965.8 | +1724.4 |
+
+The table is closer to the reference than the estimate in the worst slack on all four designs and in mean and rms on `ibex.minimal` and `cvfpu.fp32_fma`; on `cv32e40p.default` and `ibex.full` its mean is more optimistic than the estimate's and its rms is no better (the length it is short by, the first gap below). The trees alone are far too optimistic: no detour factor and no jogs, 1.3 to 1.4 ns on `ibex.full`. The nets of the clock tree take the table with `--clock`; the reference keeps them on the estimate, so the row then also measures their change (rms 185 ps on `ibex.minimal`, 170 ps on `cv32e40p.default`). Full build and update of `ibex.full` (204886 nets), `est` against `table`, back to back on a host of load 70 to 100, so only the order of magnitude counts: build 20.7 and 19.7 s at 1 thread, 6.9 and 5.5 s at 8; the update after 1008 moved cells 17.9 and 15.4 s at 1 thread, 6.0 and 6.0 s at 8; peak resident set above the loaded design 379 and 431 MiB (build, 1 thread), 281 and 269 MiB (8).
+
 ### Known gaps
 
 - The length: the model is 5 to 7 percent shorter than the detailed route, which has jogs, access wires and detours the global route does not show.
 - The occupancy inside a tile is clustered, and the errors by fill cancel in the sum.
 - Both sides of a wire take its own context, where the extractor reads the row of the lower neighbour for the pair; a neighbour of another width, a wire of the same net next to it and tracks off the grid are not modelled.
 - The diagonal source term assumes the overlap blocks are as long as the runs.
-- The resistance is a sum, not a path.
+- A net with no valid global route has the Steiner tree only: no detour factor, the length of the minimum tree, and a bend costs a stack only where the direction changes.
 
 ## Revisit when
 
