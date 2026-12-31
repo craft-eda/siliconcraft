@@ -3,7 +3,7 @@
 //! Lowering has no choices (a form lowers to one fixed graph); the table names that graph for
 //! the adder, the counter tree and the shifter. The lowering files read it and call no builder
 //! by name, `datapath` reads the same adder entry as the architecture of a region the step has
-//! not touched, and `bench arith` keeps it first in its candidate list. A form that the
+//! not touched, and the catalogue keeps it first in its candidate list. A form that the
 //! arrival times drive is a pass that rewrites the lowered graph, never a second entry read by
 //! lowering.
 

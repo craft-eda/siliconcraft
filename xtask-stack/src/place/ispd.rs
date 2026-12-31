@@ -15,9 +15,7 @@
 //! benchmark stands.
 //!
 //! `--place-determinism <benchmark>` runs the flow at 1 and at 16 threads and resumed from each
-//! step, and requires equal checkpoint hashes per step. `--place-sweep [names]` runs the flow up
-//! to legalisation once and detailed placement with one `place.dp` setting changed at a time,
-//! to measure the defaults of that namespace.
+//! step, and requires equal checkpoint hashes per step.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -734,106 +732,6 @@ pub fn determinism(root: &Path, name: &str) -> Result<()> {
     Ok(())
 }
 
-/// The settings of a combined sweep: the default, then one setting per argument, each a comma
-/// separated list of `knob=value` of `place.dp` (for example `rounds=20,min_gain=0.0001`).
-pub fn combined_settings(args: &[String]) -> Vec<(String, Vec<String>)> {
-    let mut v: Vec<(String, Vec<String>)> = vec![("default".to_owned(), Vec::new())];
-    for a in args {
-        v.push((
-            a.clone(),
-            a.split(',').map(|kv| format!("place.dp.{kv}")).collect(),
-        ));
-    }
-    v
-}
-
-/// The `place.dp` settings of the sweep: the default, then one knob changed at a time, then
-/// one pass kind off at a time. Each is a label and `--set` arguments.
-pub fn sweep_settings() -> Vec<(String, Vec<String>)> {
-    let mut v: Vec<(String, Vec<String>)> = vec![("default".to_owned(), Vec::new())];
-    let axes: [(&str, &[&str]); 6] = [
-        ("rounds", &["1", "3", "5", "20"]),
-        ("min_gain", &["0", "0.0001", "0.0005", "0.002", "0.005"]),
-        ("candidates", &["4", "8", "32", "64"]),
-        ("net_degree_max", &["100", "300", "3000"]),
-        ("ism_size", &["25", "50", "200", "400"]),
-        ("ism_window", &["4", "16", "32"]),
-    ];
-    for (knob, values) in axes {
-        for value in values {
-            v.push((
-                format!("{knob}={value}"),
-                vec![format!("place.dp.{knob}={value}")],
-            ));
-        }
-    }
-    for knob in ["swap", "reorder", "ism"] {
-        v.push((
-            format!("{knob}=false"),
-            vec![format!("place.dp.{knob}=false")],
-        ));
-    }
-    v
-}
-
-/// The detailed placement sweep: the flow up to legalisation once per benchmark, then
-/// `place.detailed` once per setting of [`sweep_settings`], printing HPWL, ratio to the
-/// default, wall time and load average.
-pub fn sweep(root: &Path, args: &[String]) -> Result<()> {
-    let (combined, names): (Vec<String>, Vec<String>) =
-        args.iter().cloned().partition(|a| a.contains('='));
-    let settings = if combined.is_empty() {
-        sweep_settings()
-    } else {
-        combined_settings(&combined)
-    };
-    let names = pick(&names)?;
-    let dir = find_benchmarks(root)?;
-    let sc = sc_binary(root)?;
-    let flow = root.join(FLOW);
-    for name in names {
-        let tmp = work_dir(&dir, name)?;
-        let work = tmp.path();
-        let mut prev: Option<String> = None;
-        for step in ["read", "global", "legalize"] {
-            run_step(&sc, &flow, work, step, prev.as_deref())?;
-            prev = Some(step.to_owned());
-        }
-        let lg = metrics(&work.join("run-legalize"))?;
-        println!(
-            "{name}: HPWL after legalisation {:.0}",
-            need(&lg, "place.hpwl.dbu", "legalize")?
-        );
-        let mut base = f64::NAN;
-        for (i, (label, set)) in settings.iter().enumerate() {
-            let tag = format!("dp-{i}");
-            let t = exec(&Exec {
-                sc: &sc,
-                flow: &flow,
-                work,
-                tag: &tag,
-                from: Some("detailed"),
-                to: Some("detailed"),
-                input: Some("run-legalize"),
-                set,
-            })?;
-            let m = metrics(&work.join(&tag))?;
-            let hpwl = need(&m, "place.hpwl.dbu", "detailed")?;
-            if i == 0 {
-                base = hpwl;
-            }
-            println!(
-                "{name}\t{label}\tHPWL {hpwl:.0}\trelative to default {:.5}\trounds {}\t{:.1} s\tload {}",
-                hpwl / base,
-                m.iter().filter(|r| r.0 == "place.dp.round.hpwl").count(),
-                t.secs,
-                load_average()
-            );
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -982,20 +880,6 @@ mod tests {
     }
 
     #[test]
-    fn sweep_settings_are_distinct_place_dp_sets() {
-        let s = sweep_settings();
-        assert_eq!(s[0], ("default".to_owned(), Vec::new()));
-        let mut labels: Vec<&str> = s.iter().map(|x| x.0.as_str()).collect();
-        labels.sort_unstable();
-        labels.dedup();
-        assert_eq!(labels.len(), s.len());
-        for (label, set) in &s[1..] {
-            assert_eq!(set.len(), 1, "{label}");
-            assert_eq!(set[0], format!("place.dp.{label}"));
-        }
-    }
-
-    #[test]
     fn a_subset_run_is_labelled_partial() {
         let note = partial_note(&["adaptec1", "adaptec2", "adaptec1"]).unwrap();
         assert_eq!(
@@ -1011,19 +895,6 @@ mod tests {
         assert_eq!(partial_note(&all), None);
         // Eight outcomes that repeat one benchmark are not the full suite.
         assert!(partial_note(&["bigblue4"; 8]).is_some());
-    }
-
-    #[test]
-    fn combined_settings_set_several_knobs() {
-        let s = combined_settings(&[
-            "rounds=20,min_gain=0.0001".to_owned(),
-            "ism=false".to_owned(),
-        ]);
-        assert_eq!(s.len(), 3);
-        assert_eq!(s[0], ("default".to_owned(), Vec::new()));
-        assert_eq!(s[1].0, "rounds=20,min_gain=0.0001");
-        assert_eq!(s[1].1, ["place.dp.rounds=20", "place.dp.min_gain=0.0001"]);
-        assert_eq!(s[2].1, ["place.dp.ism=false"]);
     }
 
     #[test]

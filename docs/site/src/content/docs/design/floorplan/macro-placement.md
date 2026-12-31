@@ -39,7 +39,7 @@ The reference flow runs its macro placer with the platform settings: `rtl_macro_
 
 The question: how much of the wirelength gap between our flow and the reference flow on cva6 comes from where the macros are, and how much from where the cells are. Inputs: cva6.default on sky130, one netlist (SHA-256 `e6774f01...`, 349 451 cells, 18 macros) for all three placements, from `bench corpus pnr --variant cva6.default --threads 8`; the reference flow on that netlist (`orfs-repair`: ORFS through `3_5_place_dp`, with `repair_design`, no clock tree); `bench corpus pnr --variant cva6.default --threads 8 --macro-def F`, with `F` the design of ORFS after its macro stage `2_2_floorplan_macro` written as DEF (the 18 macro positions and orientations equal those of `orfs-repair`). Our two runs differ only in the macro steps; both have the halo of 2 um and the tap cells of the kit. Our die is 5 440 by 5 443 um and that of ORFS 5 423 by 5 423 um (the reference sizes the core from its own cell area after its netlist edits); the macros of ORFS sit at the same coordinates in ours. Measured 2026-11-08 on one host with 28 cores, other jobs running (load average 25 to 177 during our runs, 67 to 144 during the reference).
 
-Half-perimeter wirelength in DBU (1 000 per um), the measure of `place.check` and `bench place-eval` (a pin at the centre of its shapes' box); R is a placement over `orfs-repair`:
+Half-perimeter wirelength in DBU (1 000 per um), the measure of `place.check` (a pin at the centre of its shapes' box); R is a placement over `orfs-repair`:
 
 | Placement | After detailed placement | After the second repair | Written DEF, after the clock tree | R at detailed placement |
 | --- | --- | --- | --- | --- |
@@ -59,7 +59,7 @@ Global routing, our `route.global` (tiles of 6.9 um, `met1` to `met5`) on each w
 
 Our two runs route in the flow (`groute`), `orfs-repair` with a route command that has since been removed (this table was measured at commit `1b0163b566`); the router stops after 5, 7 and 6 iterations. Part of the wire and the vias of our runs is the clock tree, which `orfs-repair` does not have. The router of the reference flow on `orfs-repair` (its platform layer adjustment, 5 congestion iterations) ends with 850 265 tracks of overflow in 147 054 GCells, 39 469 898 um between GCell centres and 2 556 520 vias; it was not run on our two placements.
 
-The route estimate of `bench place-eval` gives the same order: overflow 42.3e6 um on our macros, 6.78e6 um on the macros of ORFS and 5.51e6 um on `orfs-repair`. With ideal clocks and the wire estimate of the timer, worst slack is -93.8 ns, -45.3 ns and -32.8 ns.
+The route estimate of `bench place-eval` (a command that is gone; last present at commit `0981630cd9`) gives the same order: overflow 42.3e6 um on our macros, 6.78e6 um on the macros of ORFS and 5.51e6 um on `orfs-repair`. With ideal clocks and the wire estimate of the timer, worst slack is -93.8 ns, -45.3 ns and -32.8 ns.
 
 So the macro positions are most of the gap: an automatic macro placer that matches the macros of the reference leaves R, 1.04 at detailed placement on this design, which belongs to the cell placement. The step time of the cell placement fell with the macros fixed: `place.global` (second run) took 165 s instead of 910 s, without the mixed-size phase (load differed between the runs, so this is not a speed measurement).
 

@@ -4,7 +4,7 @@
 //! [`BitSink`] is the gate sink of [`crate::prefix`] on a Bit IR module: it folds constants and
 //! hashes the gates it makes, as the lowering does, so a candidate with a constant operand bit or
 //! carry-in makes no constant gate input. [`build_adder`] builds one [`AdderArch`] over the
-//! operand literals. [`adder_row`] is one row of the bench (`cargo xtask bench arith`): the
+//! operand literals. [`adder_row`] is one row of an isolated bench of the catalogue: the
 //! candidate of one width and arrival profile in a module of its own, checked against the sum of
 //! its operands (every pattern up to 16 input bits, seeded patterns above), covered for delay
 //! by the region cover of the mapper (`cover_region`, the cover of a scoped remap) with the

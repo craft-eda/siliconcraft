@@ -492,7 +492,7 @@ Each guard has a positive and a negative test and a fault of the session that tu
 
 ## Sweeping and the gap to the whole design
 
-`ibex.minimal` (sky130), ANDs counted by `cargo xtask bench aig-stats` (an XOR as three ANDs): the script without the sweep gives 25,774; the sweeping script (`fraig`, `dc2`) run on the whole AIG of each module after it gives 24,503, and on the whole inlined design 23,787. The reference flow's AIG has 23,371. The sweep and the don't-care rewriting see an equivalence or a don't-care that crosses an instance boundary only when the module boundary is gone, so the module boundary alone is worth 716 ANDs (2.9 %). The pipeline runs on the flat body for this reason (section "Flat view").
+`ibex.minimal` (sky130), ANDs counted by `bench aig-stats` (a command that is gone; last present at commit `0981630cd9`) (an XOR as three ANDs): the script without the sweep gives 25,774; the sweeping script (`fraig`, `dc2`) run on the whole AIG of each module after it gives 24,503, and on the whole inlined design 23,787. The reference flow's AIG has 23,371. The sweep and the don't-care rewriting see an equivalence or a don't-care that crosses an instance boundary only when the module boundary is gone, so the module boundary alone is worth 716 ANDs (2.9 %). The pipeline runs on the flat body for this reason (section "Flat view").
 
 ## Flat view
 

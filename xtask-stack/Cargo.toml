@@ -30,7 +30,6 @@ sc-cmd-base = { path = "../crates/sc-cmd-base" }
 sc-size = { path = "../crates/sc-size" }
 sc-aiger = { path = "../crates/sc-aiger" }
 sc-cli = { path = "../crates/sc-cli" }
-sc-opt = { path = "../crates/sc-opt" }
 sc-cmd-timing = { path = "../crates/sc-cmd-timing" }
 sc-cmd-view = { path = "../crates/sc-cmd-view" }
 sc-core = { path = "../crates/sc-core" }
@@ -67,8 +66,7 @@ sc-steiner = { path = "../crates/sc-steiner" }
 sc-synth = { path = "../crates/sc-synth" }
 sc-tcl = { path = "../crates/sc-tcl" }
 sc-wave = { path = "../crates/sc-wave" }
-# `build`: hier-bench builds the tile pyramid of the checkpoint in process for its world.
-sc-tiles = { path = "../crates/sc-tiles", default-features = false, features = ["build"] }
+sc-tiles = { path = "../crates/sc-tiles", default-features = false }
 sc-timing = { path = "../crates/sc-timing" }
 sc-word = { path = "../crates/sc-word", features = ["testing"] }
 sc-worker = { path = "../crates/sc-worker" }

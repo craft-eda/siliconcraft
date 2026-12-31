@@ -6,7 +6,6 @@
 //! `--record`, else `target/bench/`. Results are tracking only.
 
 pub(crate) mod arm_sets;
-pub(crate) mod arms;
 pub(crate) mod budget;
 pub(crate) mod buffering;
 pub(crate) mod cpu_limits;
@@ -41,7 +40,6 @@ pub(crate) mod sdc_overlay;
 pub(crate) mod select;
 pub(crate) mod set;
 pub(crate) mod signoff;
-mod spread;
 pub(crate) mod stale;
 pub(crate) mod step_output;
 pub(crate) mod summary;
@@ -71,8 +69,7 @@ pub struct ArmArgs {
     )]
     target_set: Vec<pnr::TargetSet>,
     /// The folder of the logs and run folders of the sweep (default: a folder named by the
-    /// start time under `out/corpus/`); its `rows.jsonl` is an arm of `bench corpus
-    /// pnr-arms`.
+    /// start time under `out/corpus/`); its `rows.jsonl` holds the rows of the sweep.
     #[arg(long, value_name = "DIR")]
     run_dir: Option<std::path::PathBuf>,
     /// The `sc` binary of the run, for every step, instead of the one the workspace builds.
@@ -234,17 +231,6 @@ pub enum Action {
         /// Write the Markdown summary (the file `bot results-pr` takes) to this file.
         #[arg(long, value_name = "FILE")]
         summary: Option<PathBuf>,
-    },
-    /// Prints, per design, the spread of the figures of runs that differ in one setting (for
-    /// example `--set run.seed=1..4`): the wirelength after each placement step, the setup
-    /// slack of our timer after legalisation, detailed placement and `repair_legal`, and the
-    /// judged slack, power and area, each as the smallest and largest value, their difference
-    /// (also in percent of the mean) and the sample standard deviation. The runs are folders
-    /// with a `rows.jsonl`, such files, or recorded result files.
-    Spread {
-        /// The runs, one folder or file each.
-        #[arg(value_name = "RUN", required = true)]
-        runs: Vec<PathBuf>,
     },
     /// Tells whether the newest result of the place-and-route sweep is out of date: no result,
     /// a dirty one, a commit that is not on `--main`, or a change to the inputs of the sweep
@@ -430,24 +416,6 @@ pub enum Action {
         /// to read a difference; default a temporary folder.
         #[arg(long, value_name = "DIR")]
         details: Option<PathBuf>,
-    },
-    /// Compares two arms of a measurement of the timing optimisation: the run folders (`--run-dir`
-    /// of `bench corpus pnr --front-at`, usually `--search-from` runs of two binaries or `--set`
-    /// lists) of a base and a candidate, and optionally of a null arm (the base again). Prints
-    /// per design and target the judged worst slack (clipped at 0, as a share of the period),
-    /// TNS, violators, power, area, slew, capacitance and fanout violations, CPU and wall
-    /// time, the band of each design from the null arm (floors 2 ps and 0.2 %) and the verdict.
-    /// The exit status is non-zero when the candidate is rejected.
-    PnrArms {
-        /// The run folder of the base arm.
-        #[arg(long, value_name = "DIR")]
-        base: std::path::PathBuf,
-        /// The run folder of the candidate arm.
-        #[arg(long, value_name = "DIR")]
-        candidate: std::path::PathBuf,
-        /// The run folder of the null arm, which sets the bands.
-        #[arg(long, value_name = "DIR")]
-        null: Option<std::path::PathBuf>,
     },
     /// The thread-count check of `pnr`: runs each variant through the same flow at 1 thread and
     /// at `--threads N` and fails unless the cells, the HPWL, the SHA-256 of every step's
@@ -748,17 +716,6 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 details: details.clone(),
             },
         ),
-        Action::PnrArms {
-            base,
-            candidate,
-            null,
-        } => {
-            if arms::run(base, candidate, null.as_deref())? {
-                Ok(())
-            } else {
-                anyhow::bail!("the candidate is rejected")
-            }
-        }
         Action::PnrDeterminism {
             variants,
             kit,
@@ -810,7 +767,6 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
         )
         .map(|_| ()),
         Action::Stale { force, main } => stale::run(root, main, *force),
-        Action::Spread { runs } => spread::run(runs),
         Action::SignoffLink { dir, top, lef } => signoff::run(dir, top, lef).map(|_| ()),
         Action::Profile {
             variant,

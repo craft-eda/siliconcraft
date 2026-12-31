@@ -58,20 +58,13 @@ pub enum Suite {
         /// the wall time and peak memory of every step. Ends with the gate: every placement legal
         /// by `legal2.pl`, the geometric mean of the ratios to the reference table at most 1.05
         /// and each ratio at most 1.10; a miss is a non-zero exit. Needs `SC_ISPD2005_SCRIPTS`.
-        #[arg(long, value_name = "BENCHMARK", num_args = 0.., conflicts_with_all = ["load", "only", "contest_check", "place_determinism", "place_sweep"])]
+        #[arg(long, value_name = "BENCHMARK", num_args = 0.., conflicts_with_all = ["load", "only", "contest_check", "place_determinism"])]
         place: Option<Vec<String>>,
         /// Run the determinism gate on this benchmark: the placement flow at 1 and 16 threads and
         /// resumed from each step that stores a checkpoint, with equal checkpoint hashes per step
         /// and the same written `.pl`. Builds the release `siliconcraft`.
-        #[arg(long, value_name = "BENCHMARK", conflicts_with_all = ["load", "only", "contest_check", "place", "place_sweep"])]
+        #[arg(long, value_name = "BENCHMARK", conflicts_with_all = ["load", "only", "contest_check", "place"])]
         place_determinism: Option<String>,
-        /// Measure the `place.dp` defaults: the flow up to legalisation on these benchmarks (all
-        /// when none is named), then detailed placement once per setting, one knob changed at a
-        /// time. A name with `=` is a combined setting, a comma separated list of `place.dp`
-        /// `knob=value`; with any, only the default and those settings run. Prints HPWL, wall time
-        /// and the load average of each.
-        #[arg(long, value_name = "BENCHMARK", num_args = 0.., conflicts_with_all = ["load", "only", "contest_check", "place", "place_determinism"])]
-        place_sweep: Option<Vec<String>>,
     },
     /// Route the ISPD 2008 global routing benchmarks with the engine of `route.global`, write
     /// the routes in the contest format, run the contest evaluator `eval2008.pl` and compare
@@ -237,56 +230,6 @@ pub enum Suite {
         /// Also replace the committed fixture `bench/reference/routed-def/routed.def`.
         #[arg(long)]
         update_fixture: bool,
-    },
-    /// Score placed DEFs with `siliconcraft`: wirelength, setup timing and design rule violations with
-    /// ideal clocks and the placement wire estimate of the timer, cells, buffers and area, and
-    /// the time and peak memory of the scoring. Writes one result row per placement.
-    PlaceEval {
-        /// A placed DEF, `NAME=FILE` or `FILE` (named by its file stem); repeatable.
-        #[arg(long = "def", value_name = "[NAME=]FILE", required = true)]
-        defs: Vec<String>,
-        /// The SDC of the placements.
-        #[arg(long, value_name = "FILE")]
-        sdc: PathBuf,
-        /// The technology kit of the placements.
-        #[arg(long)]
-        kit: crate::pulp::kit::Kit,
-        /// The result file. Default: `target/bench/place-eval/<UTC time>-place-eval-<kit>.json`.
-        #[arg(long, value_name = "FILE")]
-        out: Option<PathBuf>,
-        /// `run.threads` of `siliconcraft`. Default: the physical cores of the host.
-        #[arg(long, value_name = "N")]
-        threads: Option<u32>,
-        /// Wall time limit of each scoring run, in seconds. Default 1800.
-        #[arg(long, value_name = "SECONDS")]
-        timeout: Option<u64>,
-        /// Memory cap of each scoring run, in GiB. Default 8.
-        #[arg(long, value_name = "GIB")]
-        mem_cap_gib: Option<u64>,
-        /// The folder of the generated memory macro views of the placements (`views/` of a
-        /// `bench corpus pnr` variant folder): every `<name>.sclib` with its `<name>.lef` and
-        /// `<name>.lib`, read by both tools next to the kit.
-        #[arg(long, value_name = "DIR")]
-        macros: Option<PathBuf>,
-        /// Score the routability of each placement at LEVEL: 1 reads the maps of `place.rudy`,
-        /// `place.congestion`, `route.estimate` and `route.global` (use per layer, ACE, `GCell`s
-        /// per use band on 117 um and 3 x 3 `GCell` windows, wire per pin, the share outside the
-        /// clean envelope); 2 adds one iteration 0 of `route.detailed` (violations per `GCell` by
-        /// class and layer, anatomy, predicted residual); 3 runs `--iterations` of the repair
-        /// and reports the real residual per band. Each level contains the one before.
-        #[arg(long, value_name = "LEVEL", value_parser = clap::value_parser!(u8).range(1..=3))]
-        route: Option<u8>,
-        /// A box of the hot region, `X0,Y0,X1,Y1` in DBU; repeatable (the union). The score
-        /// reports it next to the rest. With `--route` only.
-        #[arg(long = "region", value_name = "X0,Y0,X1,Y1", requires = "route")]
-        regions: Vec<String>,
-        /// The iterations of the repair of level 3.
-        #[arg(long, value_name = "N", default_value_t = 5, requires = "route")]
-        iterations: u32,
-        /// The log of the `place.global` that made a placement, `NAME=FILE`; its `PLC0412` says
-        /// whether the routability passes ran. Repeatable. With `--route` only.
-        #[arg(long = "place-log", value_name = "NAME=FILE", requires = "route")]
-        place_logs: Vec<String>,
     },
     /// Stages (a driver cell, its input ramp and an RC load: one capacitor, a pi or a net of a
     /// SPEF file) in ngspice with the PDK transistor models, against our wire model and
@@ -508,44 +451,6 @@ pub enum Suite {
         #[arg(long, default_value_t = 48)]
         flops: usize,
     },
-    /// The clock tree of a checkpoint (a design placed and legal, before the clock trees), built and
-    /// measured in one table: skew, tracking error, latency (smallest, median, largest), buffers
-    /// and area, the latency of the latest sink of each clock split by the role of the buffers on
-    /// its way (cluster, line, delay, tune, root, gate, port), the trees below clock gates (the
-    /// floor of each in the balance across gates: need, achieved, miss; the snap shift to the
-    /// legal places; the stem from the gate), the model skew with every floor met, the worst
-    /// clock slew, the wall time, CPU time and peak memory of the clock tree steps and the load
-    /// average. Runs
-    /// `cts.build` and `cts.refine`; with `--repair` also the setup and hold repair.
-    CtsAttr {
-        /// The checkpoint to start from.
-        #[arg(long, value_name = "FILE")]
-        checkpoint: PathBuf,
-        /// The technology kit (the clock tree data of `bench/reference/synth.toml`).
-        #[arg(long, default_value = "sky130")]
-        kit: crate::pulp::kit::Kit,
-        /// `run.threads` of `siliconcraft`. Default: the physical cores.
-        #[arg(long, value_name = "N")]
-        threads: Option<u32>,
-        /// A knob (`NAME=VALUE`) after those of the kit; repeatable.
-        #[arg(long = "set", value_name = "NAME=VALUE")]
-        set: Vec<String>,
-        /// Leave out `cts.refine`: the tree as `cts.build` leaves it.
-        #[arg(long)]
-        no_refine: bool,
-        /// Also run the setup and hold repair after the tree and print their figures.
-        #[arg(long)]
-        repair: bool,
-        /// The result file. Default: `cts-attr.json` in the run folder under `out/cts-attr/`.
-        #[arg(long, value_name = "FILE")]
-        out: Option<PathBuf>,
-        /// Wall time limit of each run, in seconds. Default 3600.
-        #[arg(long, value_name = "SECONDS")]
-        timeout: Option<u64>,
-        /// Memory cap of each run, in GiB. Default 16.
-        #[arg(long, value_name = "GIB")]
-        mem_cap_gib: Option<u64>,
-    },
     /// The timing correlation of the pinned designs (the M1a gate): `siliconcraft` places each design
     /// and writes its SPEF; `OpenSTA` times our Verilog before placement and with our SPEF, and
     /// `OpenROAD` estimates its own parasitics from the placed DEF. Prints the endpoint slack
@@ -703,109 +608,6 @@ pub enum Suite {
         #[arg(long, value_name = "DIR")]
         out: Option<PathBuf>,
     },
-    /// Bytes per cell of the Bit IR (as it is, and with every instance copied into one module)
-    /// against the place and route database: file size, heap after load and its
-    /// peak, serialised bytes and row counts of the checkpoints of `lower`, `opt`, `map`, `ties` and `global` of
-    /// `bench corpus pnr` (run here up to global placement). Needs `nix develop .#synth`; run in
-    /// a release build. Not part of CI.
-    Footprint {
-        /// A corpus variant; repeatable. `cva6.default` and `snitch_cluster.minimal` when none.
-        #[arg(long = "design", value_name = "ID")]
-        designs: Vec<String>,
-        /// The technology kit.
-        #[arg(long, default_value = "sky130")]
-        kit: crate::pulp::kit::Kit,
-        /// A knob for the flow (`NAME=VALUE`); repeatable.
-        #[arg(long = "set", value_name = "NAME=VALUE")]
-        set: Vec<String>,
-        /// A folder of an earlier `bench corpus pnr` run (`out/corpus/<sweep>`) that
-        /// holds the kept checkpoints; the flow is not run.
-        #[arg(long, value_name = "DIR")]
-        sweep: Option<PathBuf>,
-        /// `run.threads` of the flow.
-        #[arg(long, default_value_t = 16)]
-        threads: usize,
-        /// Do not build the flat copy of the Bit IR.
-        #[arg(long)]
-        no_flat: bool,
-        /// The last step of the flow (`lower`, `opt`, `map`, `ties`, `global`); `global` when
-        /// omitted.
-        #[arg(long, value_name = "STEP")]
-        stop: Option<String>,
-        /// The folder of the JSON rows (`target/bench/footprint/` when omitted).
-        #[arg(long, value_name = "DIR")]
-        out: Option<PathBuf>,
-    },
-    /// The AIG volume and depth (ANDs and logic levels) of our flow after the stage `lower`,
-    /// `dce`, `logic_opt` and at the map input, per module and flat, each
-    /// plain and after recipe B (`&fraig -x; &dc2` of `yosys-abc`), against the AIGs of the
-    /// reference script `bench/reference/aig.ys`, with the nets and pins of both final netlists.
-    /// Needs `nix develop .#ref`; run in a release build. Not part of CI.
-    AigStats {
-        /// A corpus variant; repeatable. `cv32e40p.default` and `ibex.minimal` when none.
-        #[arg(long = "design", value_name = "ID")]
-        designs: Vec<String>,
-        /// The technology kit.
-        #[arg(long, default_value = "sky130")]
-        kit: crate::pulp::kit::Kit,
-        /// `run.threads` of the flow and the workers of the per-module work.
-        #[arg(long, default_value_t = 16)]
-        threads: usize,
-        /// The folder of the JSON rows (`target/bench/aig-stats/` when omitted).
-        #[arg(long, value_name = "DIR")]
-        out: Option<PathBuf>,
-    },
-    /// The isolated bench of the arithmetic catalogue. Adders: every candidate of
-    /// `AdderArch::catalogue` built alone per width and arrival profile, checked against the sum,
-    /// covered for delay by the region cover of the mapper with the M1 cell line of step 2, with
-    /// delay, area, cells, levels, fanout, span and the prefix size and depth against Snir's bound
-    /// and the published best known sizes. Multipliers: the AND array with Baugh-Wooley rows,
-    /// radix-4 and radix-8 Booth (a bench row only), each with the Dadda tree, per width, signed
-    /// and unsigned, checked against the integer product, with the counts of the tree and the row
-    /// count against their published values. Needs `SC_SKY130_HD` and the LEF files of `SC_ORFS`
-    /// (`nix develop .#synth`); minutes. Not part of CI.
-    Arith {
-        /// An operand width; repeatable. 8, 16, 24, 32, 53 and 64 when none.
-        #[arg(long = "width", value_name = "BITS")]
-        widths: Vec<usize>,
-        /// The worker threads.
-        #[arg(long, default_value_t = 16)]
-        threads: usize,
-        /// The folder of the JSON rows (`target/bench/arith/` when omitted).
-        #[arg(long, value_name = "DIR")]
-        out: Option<PathBuf>,
-        /// Run the rows of the counter trees (Dadda, the arrival-driven tree and a Wallace tree
-        /// with arrival ordering, an `n` by `n` array each, the tree alone) and write
-        /// `trees.json`, in place of the adder rows.
-        #[arg(long)]
-        trees: bool,
-        /// Run the rows of the final adder built from an arrival profile (the output profile of
-        /// the counter tree of the `n` by `n` array and others, under a fanout bound and with no
-        /// wire tracks) against the regular forms within the same bounds, and write
-        /// `profiles.json`, in place of the adder rows.
-        #[arg(long)]
-        profiles: bool,
-    },
-    /// Our mapper against the ABC mapper (`&nf`, plain and after `&dch -f`) on the identical cut,
-    /// at the map output: the cell classes (by Liberty function) with count, area and pins per
-    /// side, and what our inverters read. The cut is the literals that the stage `map` covers, written
-    /// as AIGER; ABC reads a Liberty file cut down to our usable cells. Needs `nix develop .#ref`;
-    /// run in a release build. Not part of CI.
-    FlatMap {
-        /// A corpus variant; repeatable (for example `ibex.full`, `cv32e40p.default`).
-        #[arg(long = "design", value_name = "ID")]
-        designs: Vec<String>,
-        /// The technology kit.
-        #[arg(long, default_value = "sky130")]
-        kit: crate::pulp::kit::Kit,
-        /// `run.threads` of the flow and the workers of the per-module work.
-        #[arg(long, default_value_t = 16)]
-        threads: usize,
-        /// The folder of the cuts, the ABC netlists and the JSON rows (`target/bench/flat-map/`
-        /// when omitted).
-        #[arg(long, value_name = "DIR")]
-        out: Option<PathBuf>,
-    },
     /// The speed of the timer through its Rust API on the corpus variant `ibex.minimal` and a
     /// generated netlist of a million cells: the full updates, an edit trace through the incremental
     /// update, `Timer::evaluate` and the memory per pin, against the targets and the numbers
@@ -850,18 +652,6 @@ pub enum Suite {
         /// the unchanged timer, for a profiler.
         #[arg(long, value_name = "REPS")]
         evaluate_only: Option<usize>,
-    },
-    /// The trade-off of `timing.pd_degree` and `timing.pd_alpha` on a placed design: wirelength
-    /// and Elmore delay of Prim-Dijkstra trees against FLUTE trees, and the time to build them.
-    /// The netlist is the synthesis stage of ORFS (`.#ref`), run or
-    /// restored from its cache; run in a release build.
-    SteinerPd {
-        /// A design: `ibex.minimal` or `synth-<n>k`; repeatable. `ibex.minimal` when none is given.
-        #[arg(long = "design", value_name = "NAME")]
-        designs: Vec<String>,
-        /// Runs of each time measurement; the best counts.
-        #[arg(long, default_value_t = 5)]
-        repeat: usize,
     },
     /// The RTL benchmark corpus (`bench/corpus/rtl-bench.toml`, `SC_RTL_BENCH`):
     /// generate or check the manifest, and run the elaboration targets. Results are tracking
@@ -1268,10 +1058,6 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             ..
         } => return crate::place::ispd::determinism(root, name),
         Suite::Ispd2005 {
-            place_sweep: Some(names),
-            ..
-        } => return crate::place::ispd::sweep(root, names),
-        Suite::Ispd2005 {
             load,
             only,
             contest_check,
@@ -1341,51 +1127,6 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
         Suite::Snapshot(o) => return crate::bench_snapshot::run(o),
         Suite::Results { cmd } => return crate::result_store::command::run(root, cmd),
         Suite::SpefRoundtrip => return crate::spef_roundtrip::run(),
-        Suite::PlaceEval {
-            defs,
-            sdc,
-            kit,
-            out,
-            threads,
-            timeout,
-            mem_cap_gib,
-            macros,
-            route,
-            regions,
-            iterations,
-            place_logs,
-        } => {
-            let route = match route {
-                Some(level) => Some(crate::place_eval::route::run::RouteOptions {
-                    level: *level,
-                    regions: regions
-                        .iter()
-                        .map(|r| crate::place_eval::route::run::parse_region(r))
-                        .collect::<anyhow::Result<_>>()?,
-                    iterations: *iterations,
-                    place_logs: place_logs
-                        .iter()
-                        .map(|l| crate::place_eval::route::run::parse_place_log(l))
-                        .collect::<anyhow::Result<_>>()?,
-                }),
-                None => None,
-            };
-            return crate::place_eval::run(
-                root,
-                &crate::place_eval::Options {
-                    defs: defs.clone(),
-                    sdc: sdc.clone(),
-                    kit: *kit,
-                    out: out.clone(),
-                    threads: *threads,
-                    timeout_s: *timeout,
-                    mem_cap_gib: *mem_cap_gib,
-                    macros: macros.clone(),
-                    route,
-                },
-            )
-            .map(|_| ());
-        }
         Suite::DrcCompare {
             def,
             kit,
@@ -1566,33 +1307,6 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                 },
             );
         }
-        Suite::CtsAttr {
-            checkpoint,
-            kit,
-            threads,
-            set,
-            no_refine,
-            repair,
-            out,
-            timeout,
-            mem_cap_gib,
-        } => {
-            return crate::cts_attr::run(
-                root,
-                &crate::cts_attr::Options {
-                    checkpoint: checkpoint.clone(),
-                    kit: *kit,
-                    threads: *threads,
-                    timeout_s: *timeout,
-                    mem_cap_gib: *mem_cap_gib,
-                    set: set.clone(),
-                    no_refine: *no_refine,
-                    repair: *repair,
-                    out: out.clone(),
-                },
-            )
-            .map(|_| ());
-        }
         Suite::DefRoundtrip { update_fixture } => {
             return crate::def_roundtrip::run(root, *update_fixture);
         }
@@ -1627,9 +1341,6 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             };
             return crate::timing::bench::run(root, &o, &crate::ALLOC);
         }
-        Suite::SteinerPd { designs, repeat } => {
-            return crate::timing::steiner::run(root, designs, *repeat);
-        }
         Suite::BufferedModel {
             designs,
             kit,
@@ -1649,84 +1360,6 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     points: points.clone(),
                     no_repair: *no_repair,
                     sweep: sweep.clone(),
-                    threads: *threads,
-                    out: out.clone(),
-                },
-            );
-        }
-        Suite::Footprint {
-            designs,
-            kit,
-            set,
-            sweep,
-            threads,
-            no_flat,
-            stop,
-            out,
-        } => {
-            return crate::footprint::run(
-                root,
-                &crate::footprint::Opts {
-                    designs: designs.clone(),
-                    kit: *kit,
-                    set: set.clone(),
-                    sweep: sweep.clone(),
-                    threads: *threads,
-                    no_flat: *no_flat,
-                    stop: stop.clone(),
-                    out: out.clone(),
-                },
-            );
-        }
-        Suite::Arith {
-            widths,
-            threads,
-            out,
-            trees,
-            profiles,
-        } => {
-            return crate::arith_bench::run(
-                root,
-                &crate::arith_bench::Opts {
-                    widths: if widths.is_empty() {
-                        crate::arith_bench::WIDTHS.to_vec()
-                    } else {
-                        widths.clone()
-                    },
-                    threads: *threads,
-                    out: out.clone(),
-                    trees: *trees,
-                    profiles: *profiles,
-                },
-            );
-        }
-        Suite::AigStats {
-            designs,
-            kit,
-            threads,
-            out,
-        } => {
-            return crate::aig_stats::run(
-                root,
-                &crate::aig_stats::Opts {
-                    designs: designs.clone(),
-                    kit: *kit,
-                    threads: *threads,
-                    out: out.clone(),
-                },
-            );
-        }
-        Suite::FlatMap {
-            designs,
-            kit,
-            threads,
-            out,
-        } => {
-            return crate::flat_map::run(
-                root,
-                &crate::flat_map::Opts {
-                    designs: designs.clone(),
-                    kit: *kit,
                     threads: *threads,
                     out: out.clone(),
                 },
@@ -1885,46 +1518,6 @@ mod tests {
 
     fn parse_suite(args: &[&str]) -> std::result::Result<(), clap::Error> {
         SuiteCli::try_parse_from(std::iter::once("bench").chain(args.iter().copied())).map(|_| ())
-    }
-
-    /// `place-eval` needs a DEF, the SDC and the kit, and takes several DEFs; a mutation that
-    /// drops `required` from `--def` makes the first case parse.
-    #[test]
-    fn place_eval_needs_a_def_the_sdc_and_the_kit() {
-        let e = parse_suite(&["place-eval", "--sdc", "c.sdc", "--kit", "sky130"]).unwrap_err();
-        assert_eq!(e.kind(), clap::error::ErrorKind::MissingRequiredArgument);
-        let e = parse_suite(&["place-eval", "--def", "a.def", "--kit", "sky130"]).unwrap_err();
-        assert_eq!(e.kind(), clap::error::ErrorKind::MissingRequiredArgument);
-        let e = parse_suite(&["place-eval", "--def", "a.def", "--sdc", "c.sdc"]).unwrap_err();
-        assert_eq!(e.kind(), clap::error::ErrorKind::MissingRequiredArgument);
-        assert!(
-            parse_suite(&[
-                "place-eval",
-                "--def",
-                "ours=a.def",
-                "--def",
-                "b.def",
-                "--sdc",
-                "c.sdc",
-                "--kit",
-                "asap7",
-            ])
-            .is_ok()
-        );
-        // The comparison with `OpenROAD` is the run of `corpus pnr --flow orfs`.
-        assert!(
-            parse_suite(&[
-                "place-eval",
-                "--def",
-                "a.def",
-                "--sdc",
-                "c.sdc",
-                "--kit",
-                "asap7",
-                "--check-openroad",
-            ])
-            .is_err()
-        );
     }
 
     /// The commands of the documentation that start ORFS from an earlier run name its folder with

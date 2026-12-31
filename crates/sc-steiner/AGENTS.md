@@ -7,7 +7,7 @@ Layer 2, see `xtask/layers.toml`. Owns the Steiner trees of nets, shared by the 
 - Depends on `sc-api` and `sc-core`. `sc-bookshelf` (the Bookshelf reader, for the ignored measurement), `blake3` and `proptest` are dev-dependencies. No dependency on the timer, the database or any engine.
 - Codes use the prefix `STN`, in `CODES`: `STN0001` malformed FLUTE table.
 - The FLUTE tables `POWV9.dat` and `POST9.dat` are in `data/flute/` with their licence and origin (`README.md`), and `lut.rs` embeds them with `include_bytes!`. A build needs no nix and no environment variable. `.gitattributes` marks them `-text`, and the test `embedded_tables_are_unchanged` pins their length and blake3 hash. `THIRD_PARTY.md` holds their notice.
-- Design page: `design/timing/steiner-trees.mdx` (the routing pages `design/routing/` name this crate). The measurements behind the timer knobs are `cargo xtask bench steiner-pd` and the ignored tests of `measure.rs` (`measure_flute_against_pd_on_large_nets`: length, radius and run time of FLUTE against Prim-Dijkstra by net size).
+- Design page: `design/timing/steiner-trees.mdx` (the routing pages `design/routing/` name this crate). The measurements behind the timer knobs are on the design page (with the commit they were made at) and the ignored tests of `measure.rs` (`measure_flute_against_pd_on_large_nets`: length, radius and run time of FLUTE against Prim-Dijkstra by net size).
 
 ## Invariants
 

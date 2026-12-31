@@ -5,10 +5,7 @@
     reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
 )]
 
-mod aig_stats;
 mod antenna_compare;
-mod arith_bench;
-mod arith_mul;
 mod bench;
 mod bench_metrics;
 mod bench_snapshot;
@@ -17,26 +14,21 @@ mod benchmarks;
 mod brand;
 mod buffered;
 mod capabilities;
-mod cell_class;
 mod cite;
 mod codelinks;
 #[cfg(test)]
 mod codes;
 mod corpus;
 mod coverage;
-mod cts_attr;
 mod def_roundtrip;
 mod docs;
 mod drc_compare;
 mod drc_tiles;
 mod equiv;
-mod flat_map;
-mod footprint;
 mod frontend;
 mod fuzz;
 mod fuzz_synth;
 mod help_examples;
-mod hier_bench;
 mod ispd08;
 mod ispd24;
 mod lib_cells;
@@ -47,14 +39,11 @@ mod oracle;
 mod oracle_logic;
 mod oracle_script;
 mod place;
-mod place_eval;
 mod ppa_goals;
-mod profile_bench;
 mod prose;
 mod pulp;
 mod reference;
 mod result_store;
-mod sat_budget;
 mod sc_tools;
 mod sec;
 mod sec_cmd;
@@ -63,9 +52,7 @@ mod spef_roundtrip;
 mod spice;
 mod sram;
 mod sta_text;
-mod stats;
 mod timing;
-mod tree_bench;
 mod view_bench;
 mod view_client;
 mod wire_nets;
@@ -77,8 +64,6 @@ pub use xtask::{cmd, examples, labels, workspace_root};
 /// The counting allocator for the memory measurement of `bench timing`; off outside it.
 #[global_allocator]
 static ALLOC: sc_alloc_probe::Live = sc_alloc_probe::Live::new();
-
-use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::{CommandFactory, Parser, Subcommand};
@@ -151,24 +136,10 @@ enum Command {
         #[command(subcommand)]
         format: oracle::Format,
     },
-    /// Print masters, pin-list sharing and the exact scale of the ISPD 2005 benchmarks.
-    /// Needs `SC_ISPD2005` (run inside `nix develop .#bench`).
-    Ispd2005Stats,
     /// Run a benchmark suite: check the inputs and the pinned reference table, optionally load them.
     Bench {
         #[command(subcommand)]
         suite: bench::Suite,
-    },
-    /// Measure the hierarchy browser on a checkpoint: the index, its trigram index and a filter in
-    /// process, and over the route the requests of the base and the head builds back to back, at
-    /// each thread count, once the load average is low enough.
-    HierBench(hier_bench::Options),
-    /// Measure the in-process SAT conflict budget on the generated query set.
-    SatBudget {
-        /// The folder for the raw results. Default: `.scratch/experiments/sat-budget` in the
-        /// workspace root.
-        #[arg(long)]
-        out: Option<PathBuf>,
     },
     /// Abstract black-box SRAM views: fit the model, generate LEF and Liberty, run the demo.
     Sram {
@@ -218,12 +189,7 @@ fn main() -> Result<()> {
             help_examples::run(&workspace_root(), bless, allow_skip)
         }
         Command::Oracle { format } => oracle::run(&workspace_root(), &format),
-        Command::Ispd2005Stats => stats::run(),
         Command::Bench { suite } => bench::run(&workspace_root(), &suite),
-        Command::HierBench(options) => hier_bench::run(&options),
-        Command::SatBudget { out } => sat_budget::run(
-            &out.unwrap_or_else(|| workspace_root().join(".scratch/experiments/sat-budget")),
-        ),
         Command::Sram { action } => sram::run(&workspace_root(), &action),
         Command::ViewBench(options) => view_bench::run(&workspace_root(), &options),
         Command::WireRcFit(options) => wire_rc_fit::run(&options),
@@ -250,7 +216,7 @@ fn full_command() -> clap::Command {
 /// The folder of this package, below the run-time workspace root (tests).
 #[cfg(test)]
 fn xtask_dir() -> &'static std::path::Path {
-    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| workspace_root().join("xtask-stack"))
 }
 

@@ -357,8 +357,7 @@ fn tables_ii_and_iii_of_the_paper_against_this_implementation() {
 }
 
 /// Table 1 of Lai et al. (arXiv 2405.06758) for the levels of `ceil(log2 n)`: input bits, level,
-/// the bound of Snir, the Sklansky size and the best known size (Roy et al., DAC 2013;
-/// `bench/reference/arith-published.toml`).
+/// the bound of Snir, the Sklansky size and the best known size (Roy et al., DAC 2013).
 const LAI_TABLE_1: &[(usize, u32, usize, usize, usize)] =
     &[(64, 6, 120, 192, 167), (128, 7, 247, 448, 364)];
 

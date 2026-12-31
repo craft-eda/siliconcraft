@@ -1,8 +1,7 @@
 //! The row of the isolated bench of a counter tree: a matrix of partial products and addend bits
 //! reduced to two rows by one of the trees, alone in a Bit IR module, checked against the integer
 //! sum of its terms, covered for delay by the region cover of the mapper with the inputs at
-//! their arrival times, and its counters, levels, delay and area recorded
-//! (`cargo xtask bench arith --trees`).
+//! their arrival times, and its counters, levels, delay and area recorded.
 //!
 //! The trees are the Dadda tree of the table (built by the lowering's builder, which has no
 //! arrival times), the tree of [`crate::tdm`] planned from the arrival times and the delays of

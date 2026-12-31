@@ -44,7 +44,7 @@ const INPUTS: &str = "bench/reference/logic/inputs.toml";
 const OUT_DIR: &str = "target/oracle/logic";
 
 /// The conflict budget of each SAT call of the sweep: `sat.inproc_conflicts`, the measured
-/// default of `cargo xtask sat-budget`. An open call is reported, never retried with more.
+/// default (design page `design/platform/sat-solving`). An open call is reported, never retried with more.
 const SWEEP_CONFLICTS: u64 = 1000;
 
 /// The conflicts that ABC `&fraig` may spend on one node pair in the `recipe` pass, as the sweep

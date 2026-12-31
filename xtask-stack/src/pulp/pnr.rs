@@ -476,7 +476,7 @@ fn setup_phases(step: &str, sets: &[String]) -> Vec<&'static str> {
     phases
 }
 
-/// The steps that take the timing knobs of `bench place-eval` as step knobs: the repairs and the
+/// The steps that take the timing knobs of the placement scoring as step knobs: the repairs and the
 /// check of their result see the same wires, and so do the timing weights of legalisation and
 /// detailed placement (`place.lg.timing`, `place.dp.timing`).
 const TIMED_STEPS: [&str; 20] = [

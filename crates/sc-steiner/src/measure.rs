@@ -12,8 +12,7 @@
 //! the stand-in is: movable cells start at random positions of the core; 20 sweeps move each
 //! cell to the mean of the centres of its nets (nets of up to 100 pins, fixed cells stay);
 //! then x and y are each spread to a uniform distribution by rank. Nets keep their locality
-//! and the design fills the core. The measurement on a placed pinned design is
-//! `cargo xtask bench steiner-pd`.
+//! and the design fills the core.
 //!
 //! `measure_sparse_against_all_pairs` compares the Prim-Dijkstra tree on the spanning graph with
 //! the tree over all pairs (`pd::grow_dense`) on random nets and, with `SC_ISPD2005`, on the ISPD

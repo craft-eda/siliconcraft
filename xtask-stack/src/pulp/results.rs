@@ -225,18 +225,6 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
         })
 }
 
-/// The UTC time of now, as the result files name it.
-#[allow(
-    clippy::disallowed_methods,
-    reason = "the time stamp of the result file name, not a result"
-)]
-pub(crate) fn now_stamp() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    crate::pulp::results::utc_stamp(secs)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

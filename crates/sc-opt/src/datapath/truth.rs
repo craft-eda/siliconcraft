@@ -2,8 +2,8 @@
 //! flow (`sc_synth::map_design`, the mapper of the stage `map`, with its library and options) and
 //! timed by the netlist timer (`sc_timing::Timer`, the Liberty tables at the real loads, no
 //! wire, the delay mode `correlate`) with the operands at their real arrival times and the
-//! outputs at their real required times and loads. It is what `bench arith` measures for a
-//! candidate, so the selection that ranks by it agrees with the bench on the bench's cases.
+//! outputs at their real required times and loads. It is what the isolated bench of the catalogue
+//! measured for a candidate, so the selection that ranks by it agrees with that bench.
 //!
 //! The candidate is built alone in a Bit IR module: one input per distinct leaf of the operands
 //! (a leaf read in both polarities, or by both operands, is one input), the sums and the carry

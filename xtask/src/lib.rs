@@ -313,21 +313,9 @@ pub enum Command {
     /// Compare a reader with the reference parser of its format.
     #[command(disable_help_flag = true)]
     Oracle(Forward),
-    /// Print masters, pin-list sharing and the exact scale of the ISPD 2005 benchmarks.
-    /// Needs `SC_ISPD2005` (run inside `nix develop .#bench`).
-    #[command(disable_help_flag = true)]
-    Ispd2005Stats(Forward),
     /// Run a benchmark suite: check the inputs and the pinned reference table, optionally load them.
     #[command(disable_help_flag = true)]
     Bench(Forward),
-    /// Measure the hierarchy browser on a checkpoint: the index, its trigram index and a filter in
-    /// process, and over the route the requests of the base and the head builds back to back, at
-    /// each thread count, once the load average is low enough.
-    #[command(disable_help_flag = true)]
-    HierBench(Forward),
-    /// Measure the in-process SAT conflict budget on the generated query set.
-    #[command(disable_help_flag = true)]
-    SatBudget(Forward),
     /// Abstract black-box SRAM views: fit the model, generate LEF and Liberty, run the demo.
     #[command(disable_help_flag = true)]
     Sram(Forward),
@@ -521,15 +509,12 @@ fn run_command(cli: Cli) -> Result<()> {
         Command::Docs(f) => stack::forward("docs", &f.args),
         Command::HelpExamples(f) => stack::forward("help-examples", &f.args),
         Command::Oracle(f) => stack::forward("oracle", &f.args),
-        Command::Ispd2005Stats(f) => stack::forward("ispd2005-stats", &f.args),
         Command::Bench(f) => stack::forward("bench", &f.args),
-        Command::SatBudget(f) => stack::forward("sat-budget", &f.args),
         Command::WireRcFit(f) => stack::forward("wire-rc-fit", &f.args),
         Command::WireSinks(f) => stack::forward("wire-sinks", &f.args),
         Command::WireNets(f) => stack::forward("wire-nets", &f.args),
         Command::Sram(f) => stack::forward("sram", &f.args),
         Command::ViewBench(f) => stack::forward("view-bench", &f.args),
-        Command::HierBench(f) => stack::forward("hier-bench", &f.args),
         Command::Cloud(f) => stack::forward_to(stack::CLOUD, "cloud", &f.args),
     }
 }
@@ -633,7 +618,7 @@ mod tests {
         ] {
             assert!(Cli::try_parse_from(line).is_ok(), "{line:?}");
         }
-        assert_eq!(forwarded().len(), 17, "{:?}", forwarded());
+        assert_eq!(forwarded().len(), 14, "{:?}", forwarded());
     }
 
     #[test]

@@ -1,5 +1,5 @@
 # Inputs of the reference synthesis script `synth.ys`: the library entries and the designs.
-# `cargo xtask fuzz synth-diff` and `bench aig-stats` fill the {fields} of the script from them.
+# `cargo xtask fuzz synth-diff` and the reference comparison of the corpus fill the {fields} of the script from them.
 
 # sky130_fd_sc_hd, typical corner. The Liberty file is relative to SC_SKY130_HD. The kit library
 # is built from this Liberty file and the tech LEF and merged cell LEF of the sky130hd platform of
@@ -157,8 +157,7 @@ route_reserve = { max = 1.0, min = 1.0 }
 place_density = 0.6
 # The error of the first timer at the arithmetic role nets in ps (`datapath.timer_error`): the greatest pessimism (0: the first timer is never too slow) over cv32e40p.default and spi_host.default, sky130 placed front-at (`bench timing-correlate --predict`), see the design page `design/frontend-and-synthesis/timer-error`.
 datapath_timer_error_ps = 0.0
-# The estimate of a timing flow with a wire model (`cargo xtask bench place-eval`, the stage `buffer` of
-# the corpus flows): the knobs
+# The estimate of a timing flow with a wire model (the stage `buffer` of the corpus flows): the knobs
 # `wire.signal_r_kohm_per_um` and `wire.signal_c_ff_per_um`, and `wire.clock_r_kohm_per_um` and
 # `wire.clock_c_ff_per_um`, in kOhm and fF per um. flow/platforms/sky130hd/setRC.tcl of
 # The-OpenROAD-Project/OpenROAD-flow-scripts at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c
@@ -214,7 +213,7 @@ input_pin = "A"
 output_pin = "Y"
 fanout = 4
 
-# The kits of the corpus flows (`bench corpus`, `bench place-eval`, ...): one table each, read by
+# The kits of the corpus flows (`bench corpus`, ...): one table each, read by
 # `xtask-stack/src/pulp/kit.rs`. A new kit is a new table here. The keys below are the facts of a
 # kit (identity, platform of the reference flow, where its files are); the rest of a table is
 # its data (Liberty and LEF files, cells, wire estimate, flow knobs). The time and capacitance
@@ -237,7 +236,6 @@ platform = "sky130hd"
 platform_tech_lef = "lef/sky130_fd_sc_hd.tlef"
 platform_cell_lef = "lef/sky130_fd_sc_hd_merged.lef"
 # The `unithd` site, 0.46 by 2.72 um.
-site_um = [0.46, 2.72]
 # The clock tree of the reference flow is built from our `cts_cells`.
 cts_reference = "same_cells"
 # The platform track rules are the LEF pitches and offsets (`floorplan.init` takes them without rules).
@@ -273,7 +271,6 @@ platform_corner = "TC"
 # The name of the compiled library (`out/designs/<sclib>.sclib`).
 sclib = "asap7sc7p5t_rvt_tt"
 # The `asap7sc7p5t` site, 0.054 by 0.27 um.
-site_um = [0.054, 0.27]
 # The reference flow infers its clock buffers (after `repair_clock_inverters` and `dont_use`).
 cts_reference = "inferred"
 # The platform track rules differ from the LEF: the `tracks` rows below.
@@ -432,7 +429,7 @@ via_rc = [
 # 12 (`set_wire_rc -clock -resistance 2.14161E-02 -capacitance 1.45426E-01`) of the same file at
 # the same commit, the values the OpenROAD reference flow reads. With
 # these values set, no layer range (`wire.signal_layer_range`, `wire.clock_layer_range`) is used
-# or needed. `bench place-eval` and the stage `buffer` of the corpus flows pass them.
+# or needed. The stage `buffer` of the corpus flows passes them.
 wire_signal = { resistance_kohm_per_um = 2.65684E-02, capacitance_ff_per_um = 1.65790E-01 }
 wire_clock = { resistance_kohm_per_um = 2.14161E-02, capacitance_ff_per_um = 1.45426E-01 }
 # The estimate of the corpus flow (`bench corpus pnr`) sets the resistance only: the capacitance
@@ -693,7 +690,6 @@ no_orfs_flow = "no platform of this kit in the reference flow scripts"
 synth_only = "the filler cells of the kit have the LEF class CORE, which finish.fillers refuses (PLC1001), so the flow fails at the step fill"
 # The site of the cell LEF (`SITE SC9T_site`, 0.2 by 1.8 um): `PLACE_SITE` of
 # `ICsprout55_SC9T_common.tcl` and `die_builder.site_name` of `floorplan_ecc.json`.
-site_um = [0.2, 1.8]
 # The track grid: two sources of the PDK differ in the offset. The technology LEF has `OFFSET 0.1
 # 0.1` on every routing layer with `PITCH 0.2` (`MET1` to `MET5`; `T4M2` 0.8, `RDL` 5), and
 # `tracks.info` of the library folder (`ICsprout55_9TSVT_basic/`) has offset 0.0 with the same
@@ -822,15 +818,7 @@ cone_group = 8
 cone_s = 30
 cone_engine = "abc"
 
-# A design lists its sources (relative to the workspace root, or to the nix input named by
-# `root`; `BENCH/` is `bench/frontend`) or names an entry of a frontend corpus manifest.
-[design.mac4]
-library = "sky130_hd"
-sources = ["bench/reference/smoke/mac4.sv"]
-top = "mac4"
-target_ps = 2000
-
-# Variants of the corpus that `bench aig-stats` reads (`bench/corpus/rtl-bench.toml`), with the file
+# Designs of the reference script: variants of the corpus (`bench/corpus/rtl-bench.toml`), with the file
 # list, the Slang options of the package and those of the variant (`pulp`). `top` and `target_ps`
 # are those of the variant (`period_ps.sky130` of `bench/corpus/rtl-bench-periods.toml`). A design
 # with memory macros lists the modules the script keeps as black boxes (`blackbox`, the `macros`

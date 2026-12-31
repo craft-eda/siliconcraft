@@ -202,17 +202,6 @@ pub struct Inputs {
     pub options: Vec<String>,
 }
 
-/// The directory of the nix input named by environment variable `var`.
-pub(crate) fn env_dir(var: &str) -> Result<PathBuf> {
-    let v = std::env::var_os(var)
-        .with_context(|| format!("{var} is not set (run inside `nix develop .#ref`)"))?;
-    let p = PathBuf::from(v);
-    if !p.is_dir() {
-        bail!("{var} = {} is not a directory", p.display());
-    }
-    Ok(p)
-}
-
 /// The host paths and the `read_slang` options of `design`: its corpus variant (`pulp`) or its
 /// own sources relative to the workspace root.
 pub fn inputs(root: &Path, design: &Design) -> Result<Inputs> {
@@ -436,7 +425,7 @@ mod tests {
 
     fn filled(template: &str) -> Result<String> {
         let cfg = config();
-        let d = &cfg.design["mac4"];
+        let d = &cfg.design["ibex.minimal"];
         let l = &cfg.library[&d.library];
         fill(
             template,
@@ -462,12 +451,12 @@ mod tests {
     fn checked_in_script_fills_completely() {
         let text = filled(include_str!("../../../bench/reference/synth.ys")).unwrap();
         assert!(
-            text.contains("read_slang /s/a.sv --top mac4 -G N=3\n"),
+            text.contains("read_slang /s/a.sv --top ibex_minimal_synth -G N=3\n"),
             "{text}"
         );
         assert!(
             text.contains(
-                "abc -D 2000 -constr /c.txt -liberty /l/x.lib -dont_use sky130_fd_sc_hd__probe_p_8"
+                "abc -D 13000 -constr /c.txt -liberty /l/x.lib -dont_use sky130_fd_sc_hd__probe_p_8"
             ),
             "{text}"
         );

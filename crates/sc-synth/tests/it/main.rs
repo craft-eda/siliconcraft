@@ -68,6 +68,7 @@ mod prefix;
 mod prefix_enum;
 mod prefix_min;
 mod prefix_profile;
+mod prefix_published;
 mod prefix_scan;
 mod refactor_host;
 mod repeater;

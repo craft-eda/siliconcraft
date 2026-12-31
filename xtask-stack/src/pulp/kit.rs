@@ -88,8 +88,6 @@ pub(crate) struct KitFacts {
     /// The name of the compiled library of an entry kit (`out/designs/<name>.sclib`).
     #[serde(default)]
     pub sclib: Option<String>,
-    /// The row site in microns (width, height).
-    pub site_um: [f64; 2],
     /// Why the reference flow does not run this kit; none: it runs it.
     #[serde(default)]
     pub no_orfs_flow: Option<String>,
@@ -109,7 +107,7 @@ pub(crate) struct KitFacts {
 }
 
 /// The keys of an entry that are [`KitFacts`] and not [`KitEntry`].
-const FACT_KEYS: [&str; 18] = [
+const FACT_KEYS: [&str; 17] = [
     "id",
     "technology",
     "library",
@@ -122,7 +120,6 @@ const FACT_KEYS: [&str; 18] = [
     "platform_cell_lef",
     "platform_corner",
     "sclib",
-    "site_um",
     "no_orfs_flow",
     "synth_only",
     "cts_reference",
@@ -386,12 +383,6 @@ impl Kit {
     /// The target of a sweep that also checks each netlist (`--equiv`).
     pub(crate) fn equiv_target(self) -> &'static str {
         self.target_of("sc-synth-equiv")
-    }
-
-    /// The row site area in square microns.
-    pub(crate) fn site_um2(self) -> f64 {
-        let [w, h] = self.facts().site_um;
-        w * h
     }
 
     /// The time unit of the Liberty files, in ns: the unit `OpenSTA` reports in and the unit
@@ -1926,8 +1917,6 @@ mod tests {
         assert_eq!(Kit::ASAP7_MVT.technology(), "asap7");
         assert_eq!(Kit::ASAP7_MVT.target(), "sc-synth-asap7-mvt");
         assert_eq!(Kit::SKY130.target_of("sc-pnr"), "sc-pnr-sky130");
-        assert!((Kit::SKY130.site_um2() - 0.46 * 2.72).abs() < 1e-15);
-        assert!((Kit::ASAP7.site_um2() - 0.054 * 0.27).abs() < 1e-15);
         // `extends` gives the multi-Vt kit the platform of the RVT kit and its own id.
         let (rvt, mvt) = (Kit::ASAP7.facts(), Kit::ASAP7_MVT.facts());
         assert_eq!(rvt.platform, mvt.platform);
@@ -2014,7 +2003,6 @@ mod tests {
         let k = Kit::named("ics55").unwrap();
         assert_eq!((k.technology(), k.entry_name()), ("ics55", "ics55"));
         assert_eq!(k.target(), "sc-synth-ics55");
-        assert!((k.site_um2() - 0.2 * 1.8).abs() < 1e-15);
         let e = k.require_orfs_flow().unwrap_err().to_string();
         assert!(e.contains("--kit ics55 has no flow of ORFS"), "{e}");
         let e = k.platform_files().unwrap_err().to_string();
@@ -2194,9 +2182,9 @@ mod tests {
     #[test]
     fn a_kit_table_with_a_missing_fact_or_a_repeated_id_is_refused() {
         let text = std::fs::read_to_string(crate::xtask_dir().join("..").join(CONFIG)).unwrap();
-        let no_site = text.replacen("site_um = [0.46, 2.72]\n", "", 1);
-        let e = format!("{:#}", Registry::parse(&no_site).unwrap_err());
-        assert!(e.contains("kit `sky130`") && e.contains("site_um"), "{e}");
+        let no_lef = text.replacen("lef_env = \"SC_ORFS\"\n", "", 1);
+        let e = format!("{:#}", Registry::parse(&no_lef).unwrap_err());
+        assert!(e.contains("kit `sky130`") && e.contains("lef_env"), "{e}");
         let twice = text.replacen("id = \"asap7\"", "id = \"sky130\"", 1);
         let e = Registry::parse(&twice).unwrap_err().to_string();
         assert!(e.contains("have one id"), "{e}");

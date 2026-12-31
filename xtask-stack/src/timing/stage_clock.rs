@@ -27,6 +27,7 @@ use anyhow::{Context, Result};
 use sc_core::geom::Point;
 use sc_core::id::PinId;
 use sc_core::names::NameLookup as _;
+use sc_db::Db;
 use sc_db::library::{ArcKind, Sense};
 use sc_kernel::Job;
 use sc_timing::stage::{StageDetail, StageWire};
@@ -181,6 +182,14 @@ struct Found {
     input: VertexId,
 }
 
+/// The database of a checkpoint file, loaded from a copy under `scratch`.
+fn open_db(path: &Path, scratch: &Path) -> Result<Db> {
+    let reader = sc_db::checkpoint::Reader::open_copy(path, scratch)
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    Db::from_checkpoint(&reader, &sc_app::sections::section_registry())
+        .map_err(|e| anyhow::anyhow!("{e:?}"))
+}
+
 /// Measures the clock-tree column of the checkpoint `path` with the wire RC `wire`; the
 /// checkpoint is read from a copy under `scratch`.
 ///
@@ -198,7 +207,7 @@ pub(crate) fn measure(
     scratch: &Path,
     wire: &crate::pulp::kit_wire::WireRc,
 ) -> Result<ClockColumn> {
-    let db = crate::footprint::open_db(file, scratch)?;
+    let db = open_db(file, scratch)?;
     let snap = db.snapshot();
     let d = &snap.design;
     let libs = d.libs.clone().context("the checkpoint has no library")?;

@@ -7,7 +7,7 @@ Layer 2 (same-layer exception: `sc-kernel`), see `xtask/layers.toml`. Owns SAT s
 - Depends on `sc-api`, `sc-core` (`SortedMap`), `sc-kernel` and `batsat` (MIT). It does not depend on `sc-worker`.
 - `batsat` is the patched copy `third-party/batsat` (one public method, `set_decision_var`; see its `UPSTREAM.md`), through the workspace `[patch.crates-io]`. `SatSolver::restrict_decisions` restricts the search to a set of variables: `BatSolver` turns the flag off for the variables of the last set and those made since, then on for the new set, so a call costs the two sets; variables made while restricted are not decision variables; `reset` and `lift_decisions` lift the restriction. The caller keeps the contract on the trait: every variable a call can reach is in the set or fixed by propagation from it. An engine that does not restrict ignores the call. `decision_vars` counts the variables that may be decided on.
 - Codes use the prefix `SAT`, in `CODES`.
-- Design page: `design/platform/sat-solving.md`. Measure the default with `./dev cargo xtask sat-budget`.
+- Design page: `design/platform/sat-solving.md`.
 - Test: `./dev cargo nextest run -p sc-sat`.
 
 ## Invariants
@@ -24,4 +24,4 @@ Layer 2 (same-layer exception: `sc-kernel`), see `xtask/layers.toml`. Owns SAT s
 
 - Do not use `Instant` or any clock for a limit. The hang guard of a worker is the only wall-clock limit, and it lives in `sc-worker`.
 - Do not widen `SAT0001`. A new case gets a new code.
-- A new default for `sat.inproc_conflicts` needs a new run of `cargo xtask sat-budget` and an updated design page.
+- A new default for `sat.inproc_conflicts` needs a new measurement on a query set and an updated design page.

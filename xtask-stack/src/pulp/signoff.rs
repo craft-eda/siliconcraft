@@ -3,7 +3,7 @@
 //! `design.def`) and places every instance where the DEF says.
 //!
 //! `OpenROAD` (`SC_OPENROAD`, `nix develop .#ref`) reads the `TECH_LEF` and `SC_LEF` of the
-//! sky130hd platform of OpenROAD-flow-scripts (`SC_ORFS`, the files `bench place-eval` reads),
+//! sky130hd platform of OpenROAD-flow-scripts (`SC_ORFS`),
 //! the LEF files of `--lef` (views of black boxes), the Liberty file (`SC_SKY130_HD`), the
 //! hierarchical netlist, `link_design <top>` (which flattens it and names each instance by the
 //! path of instance names joined with `/`), then the DEF with `read_def -floorplan_initialize`

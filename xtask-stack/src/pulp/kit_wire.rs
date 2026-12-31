@@ -1,7 +1,6 @@
 //! The wire estimate and the routing grid of a kit, from `bench/reference/synth.toml`: the unit
 //! RC of signal and clock wires ([`WireRc`], [`kit_wire`], [`flow_wire`]), the knobs of the
-//! timing steps that carry it ([`step_knobs`]) and the routing grid of `place.congestion`
-//! ([`route_grid`]).
+//! timing steps that carry it ([`step_knobs`]).
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -59,18 +58,6 @@ impl ReserveKit {
         }
         m
     }
-}
-
-/// The routing grid of `kit`, or `None` for a kit without one (its rows have no routing
-/// numbers). sky130: tiles of 6.9 um, the `GCell` that `OpenROAD` `global_route` takes on the
-/// sky130hd platform (15 pitches of `met2`, 0.46 um; 72 by 72 `GCell`s on the 496.81 um die of
-/// the `serial_link` placements), so both maps share one grid; the routing layers `met1` to
-/// `met5` are `MIN_ROUTING_LAYER` and `MAX_ROUTING_LAYER` of the platform `config.mk`, which
-/// the `OpenROAD` check reads and compares. asap7 has its own row in that file.
-pub(crate) fn route_grid(kit: Kit) -> Option<RouteGrid> {
-    crate::pulp::kit::route_kit(include_str!("../../../bench/reference/synth.toml"), kit)
-        .ok()
-        .flatten()
 }
 
 /// The unit RC of the signal and the clock wires, in kOhm and fF per um.

@@ -1,4 +1,4 @@
-//! The multiplier forms of the isolated bench (`cargo xtask bench arith`): an `n` by `n` product
+//! The multiplier forms of the isolated bench of the catalogue: an `n` by `n` product
 //! with the `2n` bit result, built alone in a Bit IR module, checked against the integer product
 //! and covered for delay by the region cover of the mapper.
 //!

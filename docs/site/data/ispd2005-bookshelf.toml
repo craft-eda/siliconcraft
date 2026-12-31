@@ -2,7 +2,7 @@
 # from the output of the commands named below. These runs named no build commit.
 
 [source]
-masters_command = "cargo xtask ispd2005-stats"
+masters_command = "a one-off count of the masters of the eight designs, with no build commit recorded"
 load_command = "cargo xtask bench ispd2005 --load"
 load_note = "The times come from earlier runs with the eager validator, an order of magnitude only."
 

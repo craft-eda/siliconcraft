@@ -1,6 +1,6 @@
 //! The anatomy file of a rule check (`anatomy_out`) and the instance file (`instances_out`):
 //! the facts about where each violation lies, which `sc-drc` finds
-//! (`sc_drc::anatomy`), written for the routability score (`bench place-eval --route`).
+//! (`sc_drc::anatomy`), written for the routability score.
 //!
 //! `anatomy_out` has per violation, in the order of `violations_out`, the gap in DBU to the
 //! nearest signal pin shape on the layer of the violation (none within half a micron: empty),

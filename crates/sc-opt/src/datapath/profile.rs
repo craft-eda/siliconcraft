@@ -42,7 +42,7 @@ use crate::hooks::{DatapathFault, armed};
 pub(super) const MIN_POSITIONS: usize = 4;
 
 /// The most cells that read one cell of a graph of the profile (the graphs are also built for
-/// its halves down to 2): the smaller of the two bounds of `bench arith --profiles`.
+/// its halves down to 2): the smaller of the two bounds of the profile enumeration.
 const FANOUT: usize = 8;
 
 /// The level bounds above the least feasible one that graphs are built for.
@@ -160,8 +160,8 @@ fn arrivals(site: &AdderSite, t: &Times) -> Vec<u64> {
         .collect()
 }
 
-/// The time of one level of the enumeration in the kit (fs) and the gate delays of its model, as
-/// `bench arith --profiles` takes them: the cell line of the flow at its gain, no wire, and the
+/// The time of one level of the enumeration in the kit (fs) and the gate delays of its model, as the
+/// profile bench took them: the cell line of the flow at its gain, no wire, and the
 /// serial step of the cover over the levels of a low operand. `Err` names what the library
 /// lacks: an AND and an XOR cell, or a serial step that is positive.
 fn model(
