@@ -1,0 +1,11 @@
+target = "orfs-front-sky130"
+date = "2026-12-31T18:15:11Z"
+commit = "146b8693a05a52404fc0e2e589ea8bda1c17e27b"
+dirty = false
+host = "a307c86d9e489081"
+sha256 = "b9f09143697c7f6a57547ed410a3d1f045a3de4785b96debec76e48e4d4387fa"
+size = 110805
+passed = 15
+failed = 0
+
+[issues]
