@@ -561,6 +561,25 @@ fn the_work_counts_do_not_depend_on_jobs_or_wall_time() {
     assert_eq!(verdict_a, verdict_b);
 }
 
+/// The conflicts of a run are those of its questions.
+#[test]
+fn the_conflicts_are_counted_for_each_question() {
+    let d = tempfile::tempdir().unwrap();
+    let j = clocked(d.path(), "net_facts", common::NET_FACTS);
+    let counts = run_netlist(&j, &checker(), &meter()).stats.counts;
+    let sum = |start: &str, end: &str| -> u64 {
+        let of = counts.iter();
+        of.filter(|(n, _)| n.starts_with(start) && n.ends_with(end))
+            .map(|c| c.1)
+            .sum()
+    };
+    assert!(sum("conflicts-", "-claims") > 0, "{counts:?}");
+    assert!(sum("conflicts-", "charged") > 0, "{counts:?}");
+    for end in ["-charged", "-not-charged", "-spots", "-spots-at-end"] {
+        assert_eq!(sum("conflicts-", end), sum("question-", end), "{end}");
+    }
+}
+
 /// Rule "paired start" with an inverted pair: the netlist flop of `q_o` is read through `Q_N`,
 /// so the gold register starts at the complement of the flop start and the run proves.
 #[test]

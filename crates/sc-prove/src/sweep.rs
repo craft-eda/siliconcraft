@@ -237,6 +237,7 @@ pub(crate) fn take_second(first: &mut Outcome, second: Outcome) {
     a.hashed += b.hashed;
     a.rounds += b.rounds;
     a.hints = a.hints.plus(b.hints);
+    a.conflicts = a.conflicts.plus(b.conflicts);
     a.asked = a.asked.max(b.asked);
     a.stopped |= b.stopped;
     a.exhausted = b.exhausted || first.verdicts.iter().any(Verdict::is_open);

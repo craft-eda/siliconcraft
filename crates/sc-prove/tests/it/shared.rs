@@ -9,7 +9,7 @@ use std::collections::HashSet;
 
 use sc_kernel::{Job, run_at};
 use sc_prove::{
-    Cause, Cone, Goal, Hint, Lit, MEMBER_TRIES, Outcome, ProveOpts, Rule, SharedOpts, Task,
+    Cause, Cone, Goal, Hint, Lit, MEMBER_TRIES, Outcome, ProveOpts, Rule, SharedOpts, Spent, Task,
     Verdict, prove_shared,
 };
 use sc_sat::Budget;
@@ -387,6 +387,36 @@ fn a_hard_pair_gets_more_effort_before_what_is_over_it() {
     // Each goal asked with the hard pair open would take the whole budget of a call.
     let work = job.progress().done;
     assert!(work < 200 * 100, "{work}");
+}
+
+/// The counts say what took the conflicts, whether they were taken from the allowance, and how many open
+/// pairs everything else waited for.
+#[test]
+fn the_conflicts_are_counted_by_step() {
+    let (cone, goals) = over_a_hard_pair(200);
+    let mut o = opts(true);
+    o.budget = Budget::conflicts(100);
+    let at = |escalation: u64| {
+        let o = ProveOpts { escalation, ..o };
+        let job = Job::default();
+        let stats = prove_shared(&task(&cone, &goals, &o), &SMALL, &job)
+            .unwrap()
+            .stats;
+        let c = stats.conflicts;
+        let all: u64 = Spent::ALL.iter().map(|s| c.of(*s)).sum();
+        assert_eq!(all, c.sum(true) + c.sum(false));
+        // The rest of the work is one unit for each pair.
+        assert!(all > 0 && all <= job.progress().done);
+        stats
+    };
+    let some = at(1_000_000);
+    assert_eq!(some.spots, [1, 0]);
+    assert!(some.conflicts.of(Spent::Roots) > 100, "{some:?}");
+    assert_eq!(some.conflicts.sum(true), some.conflicts.of(Spent::Roots));
+    let none = at(0);
+    assert_eq!(none.spots, [1, 1]);
+    assert_eq!(none.conflicts.sum(true), 0);
+    assert!(none.conflicts.of(Spent::Waiting) > 0, "{none:?}");
 }
 
 /// Whether at least half of `x` are 1, from a table of the literals so far and how many of them are.

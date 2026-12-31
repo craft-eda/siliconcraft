@@ -69,7 +69,8 @@ use crate::rolling::WORDS;
 use crate::sim::{LazySim, Sim, Values};
 use crate::sweep::{HintTable, OverOpen, Pass, first_rung, marks, second_pass_fits, take_second};
 use crate::task::{
-    Assignment, Cause, Goal, Hint, HintCounts, Outcome, ProveError, ProveOpts, Stats, Task, Verdict,
+    Assignment, Cause, Goal, Hint, HintCounts, Outcome, ProveError, ProveOpts, Spent, Stats, Task,
+    Verdict,
 };
 use crate::word::{Block, Reading};
 
@@ -230,6 +231,18 @@ enum Kind {
     Reduce,
     /// The nodes of the second side against the first.
     Sweep,
+}
+
+/// The step that a round of `kind` belongs to. With `more` its calls have more than the budget of a call.
+fn spent(kind: Kind, over: OverOpen, more: bool) -> Spent {
+    match (kind, over) {
+        (Kind::Hints, _) => Spent::Hints,
+        (Kind::Reduce, _) => Spent::Reduce,
+        (Kind::Sweep, OverOpen::Tenth) => Spent::Waiting,
+        (Kind::Sweep, OverOpen::Leave) if more => Spent::Roots,
+        (Kind::Sweep, OverOpen::Ask) if more => Spent::Again,
+        (Kind::Sweep, _) => Spent::Sweep,
+    }
 }
 
 /// The effort of the rounds of a sweep.
@@ -779,6 +792,7 @@ impl<'a> Run<'a> {
                 self.ask_all_again(&live);
             }
             self.stats.rounds += self.rounds(Kind::Sweep, &mut live, base, None)?;
+            self.stats.spots[0] = node(self.open_pairs(&live));
             if self.is_short() {
                 *left = self.shared.refuted.min(*left);
             }
@@ -809,6 +823,7 @@ impl<'a> Run<'a> {
                     self.stats.rounds += self.roots(&mut live, base, (left, keep), u64::MAX)?;
                 }
             }
+            self.stats.spots[1] = node(self.open_pairs(&live));
             let rest = Effort {
                 over: OverOpen::Tenth,
                 ..base
@@ -1106,6 +1121,7 @@ impl<'a> Run<'a> {
         // Whether the calls are long, so that a few of them make a task: in the escalation, and
         // after a round that left more pairs open than it merged.
         let mut hard = ladder.is_some();
+        let step = spent(kind, effort.over, ladder.is_some());
         loop {
             let digests = Digests::new(live.iter().map(|&n| self.digest[n as usize]), live.len());
             let members = self.members(&digests);
@@ -1188,7 +1204,7 @@ impl<'a> Run<'a> {
             for &n in found.iter().flat_map(|f| &f.open) {
                 self.rung[n as usize] = effort.rung;
             }
-            self.commit(found, &words)?;
+            self.commit(step, found, &words)?;
             if idle || (ladder.is_some() && effort.over == OverOpen::Leave) {
                 // Every node of the round was left for later: the next round would do the same. Or
                 // the roots had their call: what is over them is asked with the base effort.
@@ -1365,9 +1381,10 @@ impl<'a> Run<'a> {
 
     /// Takes in what the tasks of a round found, in the order of the tasks, and the
     /// counterexamples of them all.
-    fn commit(&mut self, found: Vec<Found>, words: &Packed) -> Result<(), ProveError> {
+    fn commit(&mut self, step: Spent, found: Vec<Found>, words: &Packed) -> Result<(), ProveError> {
         let mut heap = BinaryHeap::new();
         for f in found {
+            self.stats.conflicts.add(step, f.conflicts);
             for s in &f.proof.steps {
                 self.join(s.a, s.b, &mut heap);
             }
@@ -1603,7 +1620,7 @@ impl<'a> Run<'a> {
                 asked[n as usize] = true;
             }
             let left: usize = found.iter().map(|f| f.left.len()).sum();
-            self.commit(found, &words)?;
+            self.commit(Spent::Hints, found, &words)?;
             if left == given {
                 // No task asked anything: the next round would do the same.
                 break;
@@ -1646,7 +1663,7 @@ impl<'a> Run<'a> {
         let mut budget = self.opts.budget;
         for wave in self.open_goals().chunks(WAVE_GOALS) {
             let groups: Vec<Vec<usize>> = wave.chunks(GOALS).map(<[usize]>::to_vec).collect();
-            self.goal_wave(&groups, budget)?;
+            self.goal_wave(Spent::Goals, &groups, budget)?;
             let open = wave.iter().filter(|&&k| self.verdicts[k].is_open()).count();
             if open * 8 > wave.len() * 7 {
                 if self.is_short() {
@@ -1698,7 +1715,7 @@ impl<'a> Run<'a> {
             let open = wave.iter().copied().filter(|&k| self.verdicts[k].is_open());
             let open: Vec<usize> = open.collect();
             let groups: Vec<Vec<usize>> = open.chunks(SMALL_GOALS).map(<[usize]>::to_vec).collect();
-            self.goal_wave(&groups, self.low())?;
+            self.goal_wave(Spent::Small, &groups, self.low())?;
         }
         Ok(())
     }
@@ -1748,7 +1765,12 @@ impl<'a> Run<'a> {
     }
 
     /// Asks groups of goals in parallel and takes the answers in. Gives the conflicts used.
-    fn goal_wave(&mut self, groups: &[Vec<usize>], budget: Budget) -> Result<u64, ProveError> {
+    fn goal_wave(
+        &mut self,
+        step: Spent,
+        groups: &[Vec<usize>],
+        budget: Budget,
+    ) -> Result<u64, ProveError> {
         let (mut found, words) = self.run(groups, |s, g, solver, job, at| {
             s.goal_part(g, budget, (solver, job), at)
         })?;
@@ -1758,7 +1780,7 @@ impl<'a> Run<'a> {
             }
         }
         let used = found.iter().map(|f| f.conflicts).sum();
-        self.commit(found, &words)?;
+        self.commit(step, found, &words)?;
         self.settle_goals();
         Ok(used)
     }
@@ -1841,7 +1863,7 @@ impl<'a> Run<'a> {
             let least = if read_as == ReadAs::Merged { WORTH } else { 1 };
             let worth_it = |f: &Found| f.proof.steps.len() >= least;
             let mut proved = found.iter().any(worth_it);
-            self.commit(found, &cex)?;
+            self.commit(Spent::Words, found, &cex)?;
             let mut more = proved;
             loop {
                 if more {
@@ -1864,7 +1886,7 @@ impl<'a> Run<'a> {
                 let (found, cex) = self.prove_words(&ask, (&adders, &read, from), after, true)?;
                 more = found.iter().any(|f| !f.proof.steps.is_empty());
                 proved |= more;
-                self.commit(found, &cex)?;
+                self.commit(Spent::Words, found, &cex)?;
             }
             // Once more with other nodes apart, when these show no word.
             if !proved {
@@ -2128,7 +2150,7 @@ impl<'a> Run<'a> {
                 // open they are asked a few at a time.
                 let few = (queue.len() / TASKS).clamp(1, GOALS);
                 let groups: Vec<Vec<usize>> = queue.chunks(few).map(<[usize]>::to_vec).collect();
-                let used = self.goal_wave(&groups, budget)?;
+                let used = self.goal_wave(Spent::Again, &groups, budget)?;
                 ladder.charge(used);
                 queue = rest;
                 queue.retain(|&g| self.verdicts[g].is_open());

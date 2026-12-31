@@ -23,8 +23,8 @@ use sc_equiv_cert::cones::file::Section;
 use sc_equiv_model::step::Step;
 use sc_kernel::Job;
 use sc_prove::{
-    Budget, Cone, Goal, MEMBER_TRIES, Proof, ProveError, ProveOpts, SharedOpts, Task, Verdict,
-    add_low_sums, prove_shared_so_far,
+    Budget, Cone, Conflicts, Goal, MEMBER_TRIES, Proof, ProveError, ProveOpts, SharedOpts, Task,
+    Verdict, add_low_sums, prove_shared_so_far,
 };
 
 use super::certify;
@@ -371,6 +371,11 @@ pub(super) struct Work {
     pub(super) merged: u64,
     pub(super) hashed: u64,
     pub(super) units: u64,
+    /// The claims asked.
+    pub(super) claims: u64,
+    pub(super) conflicts: Conflicts,
+    /// The open pairs without an open pair below them ([`sc_prove::Stats::spots`]).
+    pub(super) spots: [u64; 2],
 }
 
 impl Work {
@@ -381,6 +386,9 @@ impl Work {
             merged: self.merged + o.merged,
             hashed: self.hashed + o.hashed,
             units: self.units + o.units,
+            claims: self.claims + o.claims,
+            conflicts: self.conflicts.plus(o.conflicts),
+            spots: [0, 1].map(|k| self.spots[k] + o.spots[k]),
         }
     }
 }
@@ -469,6 +477,9 @@ pub(super) fn ask(
         merged: u64::from(out.stats.merged),
         hashed: u64::from(out.stats.hashed),
         units: job.progress().done.saturating_sub(before),
+        claims: goals.len() as u64,
+        conflicts: out.stats.conflicts,
+        spots: out.stats.spots.map(u64::from),
     };
     Ok((out.verdicts, out.proof, work))
 }

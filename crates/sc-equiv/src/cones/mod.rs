@@ -70,6 +70,7 @@ use sc_equiv_model::miter::{Cover, RegBitRef};
 use sc_equiv_model::step::Step;
 use sc_equiv_search::record::Record;
 use sc_kernel::Job;
+use sc_prove::{Conflicts, Spent};
 
 use base::Base;
 use facts::{Candidate, Fact};
@@ -332,6 +333,8 @@ struct Run<'a> {
     /// change since.
     sections: Vec<Section>,
     work: Work,
+    /// The questions in their order, each with what it is about.
+    questions: Vec<(&'static str, Work)>,
     /// The values of undefined bits, for the points that stayed open without.
     choices: Choices,
     /// The points whose proof is in a question with chosen values, also those that read none.
@@ -476,7 +479,7 @@ impl Run<'_> {
             let how = (None, true);
             let r = points::prove(step, &self.map, &ask, how, &self.effort, self.job);
             let mut r = r.map_err(|c| self.keep(&ask, false, c))?;
-            self.work = self.work.plus(r.work);
+            self.did("facts", r.work);
             if self.cfg.faults.contains(&Fault::NoFactPoints) {
                 r.answers.fill(Answer::Holds);
             }
@@ -582,7 +585,7 @@ impl Run<'_> {
             let fails = fails.filter(|a| matches!(a, Answer::Fails(_)));
             fails.for_each(|a| *a = Answer::Open);
         }
-        self.work = self.work.plus(r.work);
+        self.did("claims", r.work);
         self.sections.push(r.section);
         for (p, a) in ask.iter().zip(r.answers) {
             self.known.insert(slot(p.what), a);
@@ -908,7 +911,7 @@ impl Run<'_> {
                     self.rested.extend(of.map(|(p, a)| (p, (a, facts))));
                 })
             })?;
-            self.work = self.work.plus(r.work);
+            self.did("at-rest", r.work);
             self.sections.push(r.section);
             for (p, a) in ask.iter().zip(&r.answers) {
                 self.rested.insert(slot(p.what), (a.clone(), facts));
@@ -948,7 +951,7 @@ impl Run<'_> {
         self.at_rest(&mut points.list, &mut answers, &mut on_facts)?;
         let proved: Vec<bool> = answers.iter().map(Answer::is_proved).collect();
         Ok(Asked {
-            base: base::check(self, &points.list, (&proved, &on_facts))?,
+            base: self.base(&points.list, (&proved, &on_facts))?,
             points,
             answers,
             on_facts,
@@ -1131,7 +1134,7 @@ impl Run<'_> {
         }
         asked.leaks = leaks.into_iter().map(|k| chosen[k]).collect();
         let proved: Vec<bool> = asked.answers.iter().map(Answer::is_proved).collect();
-        asked.base = base::check(self, list, (&proved, &asked.on_facts))?;
+        asked.base = self.base(list, (&proved, &asked.on_facts))?;
         Ok(())
     }
 
@@ -1170,7 +1173,8 @@ impl Run<'_> {
             let how = (choices, facts);
             let r = points::prove(step, &self.map, &points, how, &effort, self.job);
             let r = r.map_err(|c| self.keep(&points, !chosen && !facts, c))?;
-            self.take(asked, (&open, &points), r, chosen);
+            let what = if chosen { "chosen" } else { "again" };
+            self.take(asked, (&open, &points), r, (what, chosen));
         }
         Ok(())
     }
@@ -1194,10 +1198,27 @@ impl Run<'_> {
             let r = points::prove_part(self.step, &self.map, &own, facts, &effort, self.job);
             if let Some(r) = r.map_err(|c| self.keep(&own, !facts, c))? {
                 let at: Vec<usize> = part.iter().map(|i| open[*i]).collect();
-                self.take(asked, (&at, &own), r, false);
+                self.take(asked, (&at, &own), r, ("word", false));
             }
         }
         Ok(())
+    }
+
+    /// Checks the reset phase ([`base::check`]).
+    fn base(
+        &mut self,
+        points: &[Point],
+        (proved, on_facts): (&[bool], &[bool]),
+    ) -> Result<Base, Diagnostic> {
+        let base = base::check(self, points, (proved, on_facts))?;
+        self.questions.push(("base", base.work));
+        Ok(base)
+    }
+
+    /// Takes the work of a question into the counts.
+    fn did(&mut self, what: &'static str, work: Work) {
+        self.work = self.work.plus(work);
+        self.questions.push((what, work));
     }
 
     /// Takes the answers `r` about `points`, which are at the places `at` of the list.
@@ -1206,12 +1227,12 @@ impl Run<'_> {
         asked: &mut Asked,
         (at, points): (&[usize], &[Point]),
         r: Proved,
-        chosen: bool,
+        (what, chosen): (&'static str, bool),
     ) {
         let facts = !self.map.facts().is_empty();
         // A failure in a state that no fact allows is no last word.
         let hide = !facts && self.cfg.faults.contains(&Fault::FailuresAreOpen);
-        self.work = self.work.plus(r.work);
+        self.did(what, r.work);
         self.sections.push(r.section);
         let list = &asked.points.list;
         let rests = self.reads(points, &|v| chosen && self.choices.has(v));
@@ -1499,6 +1520,27 @@ fn count(run: &Run<'_>, end: &Asked, out: &mut Outcome) {
     ] {
         out.counts.push((name.to_owned(), n));
     }
+    count_conflicts(run, out);
+}
+
+/// Adds the conflicts by step, and those of each question that needed any. `charged` are taken from the
+/// allowance of the repeated calls, and nothing but the size of the question bounds the others.
+fn count_conflicts(run: &Run<'_>, out: &mut Outcome) {
+    let all = { run.questions.iter() }.fold(Work::default(), |all, q| all.plus(q.1));
+    let asked = { run.questions.iter() }.filter(|q| q.1.conflicts != Conflicts::default());
+    let named = { (1..).zip(asked) }.map(|(n, (what, w))| (format!("question-{n}-{what}"), w));
+    for (name, w) in std::iter::once(("conflicts".to_owned(), &all)).chain(named) {
+        let c = &w.conflicts;
+        let mut push = |of: &str, n| out.counts.push((format!("{name}-{of}"), n));
+        push("claims", w.claims);
+        push("charged", c.sum(true));
+        push("not-charged", c.sum(false));
+        push("spots", w.spots[0]);
+        push("spots-at-end", w.spots[1]);
+        for s in Spent::ALL.into_iter().filter(|s| c.of(*s) > 0) {
+            push(s.as_str(), c.of(s));
+        }
+    }
 }
 
 /// How a run ended.
@@ -1549,6 +1591,7 @@ fn attempt<'a>(
         sections: Vec::new(),
         rested: BTreeMap::new(),
         work: Work::default(),
+        questions: Vec::new(),
         choices: Choices::default(),
         beside_choices: BTreeSet::new(),
         again: 0,

@@ -210,6 +210,100 @@ impl HintCounts {
     }
 }
 
+/// The steps of [`prove_shared`](crate::prove_shared) that call the solver.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spent {
+    /// The hints.
+    Hints,
+    /// The small goals before any pair.
+    Small,
+    /// The pairs of the first side.
+    Reduce,
+    /// The pairs of the second side against the first, with the budget of a call at most.
+    Sweep,
+    /// The open pairs that everything over them waits for, with more than that.
+    Roots,
+    /// The adders of words.
+    Words,
+    /// What waits over an open pair, once.
+    Waiting,
+    /// The goals, with the budget of a call.
+    Goals,
+    /// The open goals and pairs, with more than that.
+    Again,
+}
+
+impl Spent {
+    /// All steps, in the order of a run.
+    pub const ALL: [Spent; 9] = [
+        Spent::Hints,
+        Spent::Small,
+        Spent::Reduce,
+        Spent::Sweep,
+        Spent::Roots,
+        Spent::Words,
+        Spent::Waiting,
+        Spent::Goals,
+        Spent::Again,
+    ];
+
+    /// The name for a report.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Spent::Hints => "hints",
+            Spent::Small => "small",
+            Spent::Reduce => "reduce",
+            Spent::Sweep => "sweep",
+            Spent::Roots => "roots",
+            Spent::Words => "words",
+            Spent::Waiting => "waiting",
+            Spent::Goals => "goals",
+            Spent::Again => "again",
+        }
+    }
+
+    /// Whether the conflicts are taken from the allowance ([`ProveOpts::escalation`]).
+    #[must_use]
+    pub fn is_charged(self) -> bool {
+        matches!(self, Spent::Roots | Spent::Again)
+    }
+}
+
+/// The conflicts of each step of a run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Conflicts([u64; Spent::ALL.len()]);
+
+impl Conflicts {
+    /// Those of step `of`.
+    #[must_use]
+    pub fn of(&self, of: Spent) -> u64 {
+        self.0[of as usize]
+    }
+
+    pub(crate) fn add(&mut self, of: Spent, n: u64) {
+        self.0[of as usize] += n;
+    }
+
+    /// The sum of two counts.
+    #[must_use]
+    pub fn plus(mut self, o: Conflicts) -> Conflicts {
+        for (a, b) in self.0.iter_mut().zip(o.0) {
+            *a += b;
+        }
+        self
+    }
+
+    /// Those that are taken from the allowance, or the others.
+    #[must_use]
+    pub fn sum(&self, charged: bool) -> u64 {
+        let all = Spent::ALL.into_iter();
+        all.filter(|s| s.is_charged() == charged)
+            .map(|s| self.of(s))
+            .sum()
+    }
+}
+
 /// The work of a proof.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
@@ -234,6 +328,11 @@ pub struct Stats {
     pub second_skipped: u32,
     /// What became of the hints.
     pub hints: HintCounts,
+    /// The conflicts by step, of [`prove_shared`](crate::prove_shared) only.
+    pub conflicts: Conflicts,
+    /// The open pairs without an open pair below them ([`prove_shared`](crate::prove_shared) only): after the
+    /// first sweeps, and when what waits over them is asked.
+    pub spots: [u32; 2],
 }
 
 /// The answer to a [`Task`].
