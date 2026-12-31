@@ -251,28 +251,37 @@ The runs are in the order of the periods, shortest first. `synth.check` proves e
 
 ### Cells with two outputs inside the critical range
 
-**Decision.** A cell with two outputs (a full or half adder [@tempia23]) saves area and is slow for a late signal: both outputs come from one cell, a kit often has one drive of it, and the sum arc is slower than an XOR cell. With `map.multi_output_critical` a round leaves no such cell inside its critical range. The switch is off by default.
+**Decision.** A cell with two outputs (a full or half adder [@tempia23]) saves area. When the library has one drive of it, no step after the cover can size it, and it is slow for a late signal: both outputs come from one cell and the sum arc is slower than an XOR cell. With `map.multi_output_critical` a round leaves no cell with two outputs and one drive inside its critical range. The switch is on by default.
 
-The range is the band of the round: `map.critical_range` times the delay of the worst path above the worst slack, halved near the target by `map.critical_narrow` (see "The band and the clock period"). It is computed from the timer of the round, so it has no value per kit. Three rules use it:
+A cell has one drive when no other usable cell with several outputs can stand for it by the rule of the sizing families: the same pins, the same functions and the same sequential behaviour. Another drive and another threshold both count as a second cell. A cell whose family has a second cell is not touched by the rule: the setup repair sizes it, and the delay pass takes it where it arrives first, as with the switch off. A library in which every such cell has a second drive has no rule, and its covers are the covers with the switch off.
 
-- A cell with two outputs whose slack is below zero and within the range of the worst slack is a seed of the round, beside the gates the selector picks.
-- The delay pass of a cover takes no cell with two outputs.
+The range is `map.critical_range` times the delay of the worst path above the worst slack, halved near the target by `map.critical_narrow` (see "The band and the clock period"). It is computed from the timer of the round, so it has no value per kit. Three rules use it:
+
+- A cell of the rule whose slack is below zero and within the range of the worst slack is a seed of the round, beside the gates the selector picks.
+- The delay pass of a cover takes no cell of the rule.
 - A pass under required times takes one only at a root whose output arrives at least the width of the range before the required time the pass holds for it. A root with no required time has no range. A root that no cell with one output implements takes the cell in any case.
 
-The stage `remap`, the scoped `map` and the placed restructuring read the same rule. A round with a worst slack at or above zero has no range, so a design that meets its timing keeps its adder cells. `map.multi_output = off` takes every such cell out of the design; this rule takes out those near the worst paths of some round.
+The stage `remap`, the scoped `map` and the placed restructuring read the same rule. In the stage `remap` and the scoped `map` the range is the band of the round. In the placed restructuring it is wider than the band of that phase, which is a share of the clock period (`opt.restructure.band_pct`). A round with a worst slack at or above zero has no range, so a design that meets its timing keeps its adder cells. `map.multi_output = off` takes every such cell out of the design; this rule takes out those of one drive near the worst paths of some round.
 
-**Why the seed rule.** Without it the two cover rules change little: on the fixed cut of `ibex.minimal` at 700 ps (ASAP7) the placed result is 1199 ps against 1186 ps. An adder cell made by an earlier round or by the area cover stays where no later round covers its region again. With the seed rule the same cut ends at 1152 ps.
+**Why the seed rule.** An adder cell made by an earlier round or by the area cover stays where no later round covers its region again. In the stage `remap` the area remap after the rounds covers every gate outside the band again, under the rule, so the seeds add nothing there. The placed restructuring has no such step and a narrow band: its seeds are what brings an adder cell near the worst path into a round. Without the seed rule the two cover rules change little: on the fixed cut of `ibex.minimal` at 700 ps (ASAP7) the placed result is 1199 ps against 1186 ps, and with the seed rule 1152 ps.
 
-**Evidence.** ASAP7, flow from RTL to legalisation, the rule on against off from one binary, five periods per point (the target, plus and minus 0.5 % and 1 %). Achieved period in ps; a pair is on minus off at one period.
+**Why one drive.** The reason of the rule is that the cell cannot be sized. Where the family has a second cell that reason does not hold: the cover prices the cell at the target gain, the sizing after it reaches that gain, and the delay pass already compares the arrival of the cell with the arrival of the cells of one output. ASAP7 has one drive of its full adder and of its half adder. sky130 has three drives of each, and one drive of its three other adder cells.
 
-| Point | Off, median | On, median | Pairs | Median pair | Cell area | Two-output cells after `remap`, off / on |
-|---|---|---|---|---|---|---|
-| `ibex.minimal`, 700 ps | 1165.8 | 1130.0 | -0.1, -50.6, -37.2, -55.2, +4.5 | -37.2 | +2.2 % | 212 / 245 |
-| `ibex.minimal`, 1000 ps | 1212.4 | 1150.8 | +152.0, -81.8, -48.6, -137.6, +6.8 | -48.6 | +1.7 % | 277 / 183 |
-| `cv32e40p.default`, 1000 ps | 1061.5 | 1039.4 | -33.6, -77.8, -47.1, -3.2, -22.1 | -33.6 | +3.7 % | 720 / 698 |
-| `ibex.minimal`, 1400 ps | met at 5 of 5 | met at 5 of 5 | 0 | 0 | -2.3 % | 230 / 201 |
+**Evidence.** Flow from RTL to legalisation, the rule on against off from one binary, five periods per point (the target, plus and minus 0.5 % and 1 %). Achieved period in ps; a pair is on minus off at one period.
 
-Every run is proved equivalent by `synth.check` with no output left open. The wall time of the flow moves with the result of the rounds: the median is 388 s against 499 s at `ibex.minimal` 700 ps and 795 s against 555 s at 1000 ps.
+| Point | Off, median | On, median | Pairs | Median pair | Met, off / on | Cell area | Two-output cells after `remap`, off / on |
+|---|---|---|---|---|---|---|---|
+| `ibex.minimal`, ASAP7, 700 ps | 1152.2 | 1127.7 | +10.9, -54.4, -4.7, -51.4, -6.0 | -6.0 | 0 / 0 | +2.2 % | 212 / 245 |
+| `ibex.minimal`, ASAP7, 1000 ps | 1205.9 | 1150.8 | +158.1, -86.6, -46.3, -136.8, +10.4 | -46.3 | 0 / 0 | +1.6 % | 277 / 193 |
+| `cv32e40p.default`, ASAP7, 1000 ps | 1060.8 | 1038.8 | -33.6, -73.6, -47.1, -0.4, -2.7 | -33.6 | 0 / 0 | +3.7 % | 720 / 698 |
+| `ibex.minimal`, ASAP7, 1400 ps | 1400.0 | 1400.0 | 0, 0, 0, 0, 0 | 0 | 5 / 5 | -2.3 % | 230 / 201 |
+| `cv32e40p.default`, ASAP7, 1300 ps | 1300.0 | 1300.0 | 0, 0, 0, 0, 0 | 0 | 5 / 5 | -0.3 % | 749 / 719 |
+| `ibex.minimal`, sky130, 8000 ps | 8038.1 | 8038.1 | 0, 0, 0, 0, 0 | 0 | 4 / 4 | 0.0 % | 418 / 418 |
+| `ibex.minimal`, sky130, 10000 ps | 10000.0 | 10000.0 | 0, 0, 0, 0, 0 | 0 | 5 / 5 | 0.0 % | 491 / 491 |
+
+On sky130 the runs with the rule are the runs without it: the same achieved period and the same cell area at every period.
+
+Every run is proved equivalent by `synth.check` with no output left open. The rule costs wall time where it acts: the median of the flow is 384 s against 638 s at `ibex.minimal` 700 ps, 401 s against 489 s at 1000 ps and 503 s against 608 s at `cv32e40p.default` 1000 ps. The pair at exactly 1000 ps of `ibex.minimal` is 158 ps slower with the rule; the other four periods of that point are faster or within 11 ps.
 
 On the fixed cut of `ibex.minimal` through the placed steps (one run per point, a noise of 30 to 50 ps), achieved ps and cell area in um2:
 
@@ -287,7 +296,7 @@ The rule gains what turning the cells off gains, and its area is not lower than 
 
 Two variants lose. A wider range (0.1 to 1 times the delay of the worst path) costs 5 to 12 % of the cell area on the cut for no further gain. Covering a region that grew from adder cells alone with cells of one output, held to the arrivals it has, ends at 1084 to 1159 ps on the 700 ps cut with more area.
 
-**What would change it.** The switch goes on when the points above and the met points of `cv32e40p.default` and of sky130 hold (faster in the median pair where the target is missed, no met point lost, no output that differs). A kit whose adder cells have several drives and a fast sum arc has less to gain. An area recovery that puts an adder cell back where the slack is spare after the last round would lower the area cost.
+**What would change it.** The switch goes off when a point of the corpus is slower in the median pair with it or a met point is lost. A measurement on a kit with several drives of its adder cells in which those cells are still the slow stage of the worst paths would extend the rule to them. An area recovery that puts an adder cell back where the slack is spare after the last round would lower the area cost.
 
 ### Shared modules
 
@@ -413,7 +422,7 @@ The cap `opt.remap_timing.rounds` of 4 stops rounds that M1 still counts as gain
 | `map.weights` | measured | [@kudva02] |
 | `map.tie_tolerance` | 0 fs | |
 | `map.relax` | `slack` | measured; "Relaxing the outputs a cover cannot meet" |
-| `map.multi_output_critical` | off | measured; "Cells with two outputs inside the critical range" |
+| `map.multi_output_critical` | on | measured; "Cells with two outputs inside the critical range" |
 | `opt.remap_timing.decompose` | `sop` | [@mishchenko11]; measured |
 | `opt.remap_timing.widen` | 1 | measured (see "A round that changes nothing"); the band as the error of the timer [@singh88] |
 

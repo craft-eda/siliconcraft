@@ -221,8 +221,10 @@ sc_api::knobs! {
         /// within that range is covered again; the delay pass of a cover then takes no such
         /// cell, and the passes under required times take one only at a root that keeps the
         /// width of the range as slack. A root that no other cell implements takes the cell
-        /// in any case. Read only with `map.multi_output` on.
-        multi_output_critical: bool = false, any, proposed, experimental, semantic;
+        /// in any case. Read only with `map.multi_output` on. On by default: the achieved period
+        /// is shorter in the median of five perturbed periods at the missed points of the
+        /// corpus, and no met point is lost (design page).
+        multi_output_critical: bool = true, any, measured("ibex.minimal and cv32e40p.default on ASAP7 and ibex.minimal on sky130, five perturbed periods each, on against off through placement and legalisation, docs/design/frontend-and-synthesis/timing-driven/mapping-with-timing, section Cells with two outputs inside the critical range"), experimental, semantic;
         /// Whether the area cover of the stage `map` may put one signal on two inputs of a cell,
         /// one of them negated: a cell of `k + 1` inputs then covers a function of `k` signals
         /// when it is smaller than every cell of that function (an AND-OR-invert of two pairs

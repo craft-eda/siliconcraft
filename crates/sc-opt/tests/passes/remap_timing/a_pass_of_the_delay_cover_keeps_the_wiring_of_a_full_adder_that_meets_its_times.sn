@@ -1,4 +1,4 @@
-# RUN: netlist(remap_timing{critical="percent_cells",critical_percent=100,cell_gain="load"})
+# RUN: netlist(remap_timing{critical="percent_cells",critical_percent=100,cell_gain="load",multi_output_critical=false})
 # MUTATE: remap.identity_incumbent
 sc.netlist 1
 liberty ../../libs/sky130_fa.lib

@@ -1,4 +1,4 @@
-# RUN: netlist(remap_timing)
+# RUN: netlist(remap_timing{multi_output_critical=false})
 sc.netlist 1
 liberty ../../libs/sky130_xor.lib
 tech_lef ../../libs/sky130.tlef
