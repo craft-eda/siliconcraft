@@ -137,7 +137,7 @@ fn a_net_with_no_stored_wire_is_the_tree_of_its_pins() {
     g.push(3, &[], &[], &[]);
     // Two pins 3 um apart along x, 4 um along y: an L of 7 um on the lowest layers.
     let rc = one(&g, &f, &[(1_000, 1_000), (4_000, 5_000)]);
-    assert!(close(rc.len_um[0], 3.14), "{:?}", rc.len_um);
+    assert!(close(rc.len_um[0], 3.0 + 0.14), "{:?}", rc.len_um);
     assert!(close(rc.len_um[1], 4.14), "{:?}", rc.len_um);
 }
 

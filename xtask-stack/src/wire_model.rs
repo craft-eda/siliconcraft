@@ -10,7 +10,7 @@
 //!
 //! - `est`: the estimate of the timer today (a SPEF written from the same checkpoint; optional);
 //! - `model`: the model on the global route with the real pins (`sc_route::wire_geom`: the ends of the runs at the pins and the runs they join, a Steiner tree for a net with no stored wire);
-//! - `gr`: the model on the wires of the global route between GCell centres, no pins;
+//! - `gr`: the model on the wires of the global route between `GCell` centres, no pins;
 //! - `det`: the model on the layers and the lengths of the detailed route (the wire box of
 //!   the extraction, centre line plus width), with the spacing of the model of the tile of each
 //!   piece: it isolates the spacing;
@@ -455,6 +455,7 @@ pub fn run(o: &Options) -> Result<()> {
             let width = i64::from(*d.segs.width.get(r));
             let horiz = a.y == b.y;
             if want_terms {
+                #[allow(clippy::cast_precision_loss, reason = "a length in DBU")]
                 let cl = (i64::from(a.x - b.x).abs() + i64::from(a.y - b.y).abs()) as f64 / 1000.0;
                 seg_centre[gl] += cl;
                 if cl == 0.0 {

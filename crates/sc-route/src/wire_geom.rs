@@ -1,15 +1,15 @@
 //! The wire of a net from its stored global route and the real positions of its pins.
 //!
-//! The stored route says which layer and which GCells each run uses and where runs join; it
-//! does not say where in a GCell. This module puts the geometry back, with the pins where they
+//! The stored route says which layer and which `GCell`s each run uses and where runs join; it
+//! does not say where in a `GCell`. This module puts the geometry back, with the pins where they
 //! are:
 //!
 //! - A run is a straight wire on its layer. Its coordinate across its direction is free in its
-//!   row or column of GCells; its ends are the points where it meets what it joins: a pin
+//!   row or column of `GCell`s; its ends are the points where it meets what it joins: a pin
 //!   (the along coordinate of the pin) or a run of the other direction that a via joins it to
 //!   (the across coordinate of that run, which is where the two cross). A run is as long as the
-//!   distance between the first and the last of the points it meets, so a net across one GCell
-//!   edge is as long as the distance between its pins and not a whole GCell.
+//!   distance between the first and the last of the points it meets, so a net across one `GCell`
+//!   edge is as long as the distance between its pins and not a whole `GCell`.
 //! - A pin that lies off its run is joined by a stub across the run, as long as the distance.
 //! - The free coordinates minimise the total length of the net: each is the point that
 //!   minimises the sum of the lengths of the runs it joins and the stubs on it (for a pin it
@@ -17,11 +17,11 @@
 //!   four times, each at the best of its candidate points (the ends of the intervals the other
 //!   runs span, the pin coordinates and the ends of its span; at most 64 candidates, the median
 //!   of them beyond that).
-//! - A net with no stored wire (its pins share one GCell) is the Steiner tree of its pins, the
+//! - A net with no stored wire (its pins share one `GCell`) is the Steiner tree of its pins, the
 //!   tree of the timer's estimate (`sc_steiner`, minimum length), each edge a horizontal part
 //!   then a vertical part, on the lowest horizontal and the lowest vertical layer of the route.
 //!
-//! The length in each GCell is cut at the GCell edges and priced at the rate of its layer
+//! The length in each `GCell` is cut at the `GCell` edges and priced at the rate of its layer
 //! there ([`sc_grid::rates::RateField`]); a run is its width longer than its centre line, as
 //! the extraction takes it. Vias add the resistance of their stack and no capacitance.
 //!
@@ -54,7 +54,7 @@ struct Run {
     horizontal: bool,
     line: usize,
     cells: (usize, usize),
-    /// The span across the run in DBU (the row or column of GCells).
+    /// The span across the run in DBU (the row or column of `GCell`s).
     span: (i64, i64),
     /// The coordinate across the run.
     across: i64,
@@ -137,7 +137,7 @@ fn add(rc: &mut NetRc, field: &RateField, layer: usize, tile: usize, um: f64) {
 }
 
 /// Adds the straight wire between `a` and `b` (DBU, along one axis) on `layer`, cut at the
-/// GCell edges, with the width of the layer added at its two ends.
+/// `GCell` edges, with the width of the layer added at its two ends.
 #[allow(clippy::too_many_arguments, reason = "a segment and where it lies")]
 fn add_segment(
     rc: &mut NetRc,
@@ -159,6 +159,7 @@ fn add_segment(
             grid.tiles().index(j, i)
         }
     };
+    #[allow(clippy::cast_precision_loss, reason = "a length in DBU")]
     let long = (hi - lo) as f64 / 1000.0 >= field.source_min_um(layer);
     let (i0, i1) = (along.at(lo), along.at(hi));
     for i in i0..=i1 {
@@ -168,9 +169,15 @@ fn add_segment(
             #[allow(clippy::cast_precision_loss, reason = "a length in DBU")]
             add(rc, field, layer, tile(i), (s1 - s0) as f64 / 1000.0);
             if long {
-                #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
-                let t = tile(i) as u32;
-                rc.c_ff += (s1 - s0) as f64 / 1000.0 * field.c_src_per_um(layer, t);
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_precision_loss,
+                    reason = "below MAX_TILES; a length in DBU"
+                )]
+                {
+                    let t = tile(i) as u32;
+                    rc.c_ff += (s1 - s0) as f64 / 1000.0 * field.c_src_per_um(layer, t);
+                }
             }
         }
     }
@@ -243,7 +250,11 @@ fn median(v: &mut [i64]) -> Option<i64> {
 }
 
 /// A net with stored wires.
-#[allow(clippy::too_many_lines, reason = "runs, joins, pins, sweeps, sums in order")]
+#[allow(
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    reason = "runs, joins, pins, sweeps, sums in order; k and q index runs, p a pin, g a group"
+)]
 fn wired_net(r: &NetRoute<'_>, at: &[(i64, i64)], grid: &RouteGrid, field: &RateField, rc: &mut NetRc) {
     let [ax, ay] = grid.tiles().axis();
     let mut runs: Vec<Run> = r
@@ -456,17 +467,17 @@ fn wired_net(r: &NetRoute<'_>, at: &[(i64, i64)], grid: &RouteGrid, field: &Rate
         let target = match (ex(runs, k), ex(runs, q)) {
             (Some(a), Some(b)) => {
                 if a.1 <= b.0 {
-                    (a.1 + b.0) / 2
+                    i64::midpoint(a.1, b.0)
                 } else if b.1 <= a.0 {
-                    (b.1 + a.0) / 2
+                    i64::midpoint(b.1, a.0)
                 } else {
                     let mut v = [a.0, a.1, b.0, b.1];
                     v.sort_unstable();
-                    (v[1] + v[2]) / 2
+                    i64::midpoint(v[1], v[2])
                 }
             }
-            (Some(a), None) | (None, Some(a)) => (a.0 + a.1) / 2,
-            (None, None) => (span.0 + span.1) / 2,
+            (Some(a), None) | (None, Some(a)) => i64::midpoint(a.0, a.1),
+            (None, None) => i64::midpoint(span.0, span.1),
         };
         target.clamp(span.0, span.1)
     };
@@ -476,10 +487,10 @@ fn wired_net(r: &NetRoute<'_>, at: &[(i64, i64)], grid: &RouteGrid, field: &Rate
             if k < q {
                 rc.r_kohm += stack(field, runs[k].layer, runs[q].layer);
                 let (h, v) = if runs[k].horizontal { (k, q) } else { (q, k) };
-                let at = if runs[h].horizontal != runs[v].horizontal {
-                    (runs[v].across, runs[h].across)
-                } else {
+                let at = if runs[k].horizontal == runs[q].horizontal {
                     (runs[k].across, runs[k].span.0)
+                } else {
+                    (runs[v].across, runs[h].across)
                 };
                 pads(rc, grid, field, (runs[k].layer, runs[q].layer), at);
             }
