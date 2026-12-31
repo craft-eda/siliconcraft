@@ -479,35 +479,6 @@ pub enum Suite {
         /// the endpoint slack against `OpenSTA` reading that SPEF; one corner, `tt`).
         #[arg(long, value_enum, default_value = "estimated")]
         parasitics: ParasiticsKind,
-        /// Correlate the power instead of the timing: the routed reference run of
-        /// `ibex.minimal` (the one of `--parasitics extracted`) with `power.report` of `siliconcraft`
-        /// against `report_power` of `OpenSTA`, both with the input defaults of `siliconcraft` and the
-        /// test enable of the clock gates at 0; the relative difference of the leakage,
-        /// internal and switching power of each group and of the total against the limits of
-        /// `bench/reference/timing.toml`. One corner (`tt`).
-        #[arg(long)]
-        power: bool,
-        /// With `--power`: also simulate the netlist with random inputs (`iverilog` and the
-        /// functional cell models, zero delay; needs `nix develop .#ref`) and compare the
-        /// counted activity of every net with the propagated activity of `siliconcraft` and of
-        /// `OpenSTA`, per class of nets, and the power recomputed with the simulated activity
-        /// against the propagated one.
-        #[arg(long)]
-        simulate: bool,
-        /// Run the RTL of `ibex.minimal` (the files of its file list) with a small program in
-        /// Verilator and write an FST trace (needs `nix develop .#ref`): the testbench and the
-        /// self-checking programs are in `bench/reference/ibex-sim`, the trace of each program
-        /// in `out/timing/ibex.minimal/rtl-trace/<program>/trace.fst`. A program that does not
-        /// pass fails the run. The trace is read with `sc-wave` and paired with the flops and
-        /// ports of the routed reference netlist by the register name rule; the classes are in
-        /// `mapping.txt` of the folder. The replay of each trace is compared with the exact
-        /// simulation of the routed netlist (the exact check), the propagation of `power.report`
-        /// with the ports and flop outputs given and with the ports alone is compared with the
-        /// replay per net and per group of power, and `OpenSTA` reads the gate-level and the RTL
-        /// trace as a VCD (`rtl_error`, `rtl_sta`); the values are checked against `[[replay]]`
-        /// of `bench/reference/timing.toml`.
-        #[arg(long)]
-        rtl_trace: bool,
         /// The stage bench: generated nets (`sc_testdata::stage_nets`, sky130, 288 nets of a
         /// fixed seed) timed by `OpenROAD` (its own parasitic estimate, and our SPEF), the timer
         /// and each caller's stage model (`StageCalc`, the one-stage tree), compared per edge
@@ -527,7 +498,7 @@ pub enum Suite {
         /// (`bench corpus pnr --front-at ... --keep-steps uniquify,remap`) when `--sweep` names
         /// none. `--design` picks designs from those three or from `ROLE_DESIGNS` (`cv32e40p.default`, `spi_host.default`, whose role-net error is the measurement of `datapath.timer_error`); `--record` writes
         /// `bench/results/timing-predict/`. Needs `nix develop .#ref`.
-        #[arg(long, conflicts_with_all = ["stages", "power", "simulate", "rtl_trace", "set", "corners", "parasitics"])]
+        #[arg(long, conflicts_with_all = ["stages", "set", "corners", "parasitics"])]
         predict: bool,
         /// The timer of `siliconcraft` against the judge on the final netlist of one `bench corpus pnr
         /// --front-at` run (`src/timing/placed.rs`): `DIR` is its folder
@@ -536,7 +507,7 @@ pub enum Suite {
         /// times `front.def` as the front judge does; prints the worst slack of both, the offset
         /// of every endpoint and of the 20 worst of each side, and the rank correlation near the
         /// critical range. Needs `nix develop .#ref`.
-        #[arg(long, value_name = "DIR", conflicts_with_all = ["stages", "power", "simulate", "rtl_trace", "set", "corners", "parasitics", "predict", "designs"])]
+        #[arg(long, value_name = "DIR", conflicts_with_all = ["stages", "set", "corners", "parasitics", "predict", "designs"])]
         placed: Option<PathBuf>,
         /// With `--placed`: also print the sizing model of `sc-size` (the fitted Liberty lines
         /// with continuous sizes, the Steiner trees of the timer) against the timer and the judge
@@ -1370,9 +1341,6 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             set,
             corners,
             parasitics,
-            power,
-            simulate,
-            rtl_trace,
             stages,
             record,
             predict,
@@ -1422,20 +1390,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     })
                     .collect(),
             });
-            if *rtl_trace {
-                let other = *power || *simulate || *parasitics != ParasiticsKind::Estimated;
-                return crate::timing::run_rtl_trace(root, designs, set, corners, other);
-            }
-            return crate::timing::run(
-                root,
-                designs,
-                set,
-                corners,
-                *parasitics,
-                *power,
-                *simulate,
-                stages,
-            );
+            return crate::timing::run(root, designs, set, corners, *parasitics, stages);
         }
     };
     if let Some(name) = contest {

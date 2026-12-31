@@ -3504,7 +3504,7 @@ note = "The Verilog simulator that runs the testbench of the random-input simula
 [verilator]
 title = "Verilator"
 url = "https://www.veripool.org/verilator/"
-note = "The Verilog simulator that runs the testbench of the SAIF check and writes the SAIF file that io.read_saif reads back."
+note = "A Verilog simulator that writes the VCD, FST and SAIF files that io.read_waveform and io.read_saif read."
 
 [verilator-docs]
 title = "verilator Arguments"

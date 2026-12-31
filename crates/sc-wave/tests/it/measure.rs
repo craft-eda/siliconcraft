@@ -282,56 +282,6 @@ fn measure_activity() {
     );
 }
 
-/// Reads the VCD and the FST of one simulation (`SC_WAVE_VCD`, `SC_WAVE_FST`), requires the
-/// same numbers from both and prints the cost of each, at `SC_WAVE_THREADS` threads.
-#[test]
-#[ignore = "measurement"]
-fn measure_vcd_and_fst_of_one_simulation() {
-    let (Ok(vcd), Ok(fst)) = (std::env::var("SC_WAVE_VCD"), std::env::var("SC_WAVE_FST")) else {
-        eprintln!("set SC_WAVE_VCD and SC_WAVE_FST");
-        return;
-    };
-    let threads = env("SC_WAVE_THREADS", 1usize);
-    let mut results = Vec::new();
-    for (name, path) in [("vcd", vcd), ("fst", fst)] {
-        let size = std::fs::metadata(&path).map_or(0, |m| m.len());
-        let (cpu0, _) = proc_usage();
-        let load0 = load();
-        let sampler = Sampler::start();
-        let t = Instant::now();
-        let w = Wave::open(&path).unwrap();
-        let all: Vec<usize> = (0..w.vars().len()).collect();
-        let a = at(threads, || {
-            w.activity(
-                &all,
-                &ActivityOptions {
-                    begin: None,
-                    end: None,
-                    range_bytes: 0,
-                },
-            )
-        })
-        .unwrap();
-        let wall = t.elapsed().as_secs_f64();
-        let (one, anon, filemem) = sampler.finish();
-        let (cpu1, hwm) = proc_usage();
-        let cpu = cpu1 - cpu0;
-        eprintln!(
-            "MEASURE {name} threads={threads} file={}MiB bits={} wall={wall:.2}s cpu={cpu:.2}s peak_rss={}MiB peak_anon={anon}MiB peak_file={filemem}MiB efficiency={:.2} one_thread_share={one:.2} load_before={load0} load_after={}",
-            size >> 20,
-            a.bits.len(),
-            hwm >> 10,
-            cpu / (wall * threads as f64),
-            load()
-        );
-        results.push(a.bits);
-    }
-    assert!(
-        results[0] == results[1],
-        "VCD and FST give different numbers"
-    );
-}
-
 /// Writes a VCD of `flops` one bit flops and a clock of `cycles` periods; at every rising
 /// edge each flop changes with the probability `percent`. Returns the number of changes.
 fn write_sampling_vcd(path: &PathBuf, flops: usize, cycles: u64, percent: u64) -> u64 {

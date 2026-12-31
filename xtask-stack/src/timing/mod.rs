@@ -39,20 +39,6 @@ pub mod design;
 pub mod extract;
 mod extracted;
 pub(crate) use extracted::route_items;
-mod power;
-mod power_regs;
-mod power_saif;
-mod power_sim;
-mod power_sim_report;
-mod rtl_counts;
-mod rtl_error;
-mod rtl_exact;
-mod rtl_sta;
-mod rtl_step;
-mod rtl_trace;
-#[cfg(test)]
-pub(crate) use rtl_trace::PROGRAMS as RTL_PROGRAMS;
-pub(crate) use rtl_trace::{REPLAY_CLOCK, REPLAY_SCOPE, Trace as RtlTrace, traces as rtl_traces};
 mod predict;
 pub(crate) mod stage_bench;
 pub(crate) mod stage_clock;
@@ -105,36 +91,6 @@ impl GateDesign {
             netlist: r.netlist,
         })
     }
-}
-
-/// `bench timing-correlate --rtl-trace`: the RTL simulation of `ibex.minimal` and the mapping of
-/// its trace (see `rtl_trace`). It is a run of its own: no other mode, no knobs and no corners.
-///
-/// # Errors
-/// Another mode, a knob or a corner is given, or the run fails.
-pub fn run_rtl_trace(
-    root: &Path,
-    names: &[String],
-    set: &[String],
-    corner_names: &[String],
-    other_mode: bool,
-) -> Result<()> {
-    if other_mode {
-        bail!("--rtl-trace is a run of its own: drop --power, --simulate and --parasitics");
-    }
-    if !set.is_empty() {
-        bail!("--rtl-trace has no knobs: drop --set");
-    }
-    if !corner_names.is_empty() {
-        bail!("--rtl-trace has no corners: drop --corner");
-    }
-    let design = if names.is_empty() {
-        vec!["ibex.minimal".to_owned()]
-    } else {
-        names.to_vec()
-    };
-    let t = make_tools(root, set, corner_names)?;
-    rtl_trace::run(&t, &design)
 }
 
 /// Refuses a `wire.*` knob: the gate's wires are the platform rows of `kit_wire`, which both
@@ -425,13 +381,6 @@ struct LimitsFile {
         reason = "named so the file has no unknown field; read elsewhere"
     )]
     extracted: Vec<toml::Value>,
-    /// The entries of `--power`, read by `power.rs`.
-    #[serde(default)]
-    #[allow(
-        dead_code,
-        reason = "named so the file has no unknown field; read elsewhere"
-    )]
-    power: Vec<toml::Value>,
     /// The limits of `--stages`, read by `stage_bench.rs`.
     #[serde(default)]
     #[allow(
@@ -439,13 +388,6 @@ struct LimitsFile {
         reason = "named so the file has no unknown field; read elsewhere"
     )]
     stages: Option<toml::Value>,
-    /// The entries of `--rtl-trace`, read by `rtl_error.rs`.
-    #[serde(default)]
-    #[allow(
-        dead_code,
-        reason = "named so the file has no unknown field; read elsewhere"
-    )]
-    replay: Vec<toml::Value>,
 }
 
 /// The tools of a run.
@@ -1283,9 +1225,6 @@ fn design_corners(t: &Tools, d: &GateDesign, known: &Known) -> Result<Results> {
             estimate: None,
             pin_caps: false,
             paths_json: None,
-            power: false,
-            power_pre: "",
-            power_post: "",
         }),
     )?)?;
     no_diagnostics(d, &sta)?;
@@ -1393,9 +1332,6 @@ fn design(t: &Tools, d: &GateDesign, known: &Known) -> Result<Results> {
         estimate: None,
         pin_caps: true,
         paths_json: None,
-        power: false,
-        power_pre: "",
-        power_post: "",
     };
     let sta_pre = parse_tool(&run_tcl(&t.sta, &work, "sta-pre", &script(&base))?)?;
     let spef = out.join("design.spef");
@@ -1703,29 +1639,16 @@ pub fn run(
     set: &[String],
     corner_names: &[String],
     parasitics: crate::bench::ParasiticsKind,
-    power: bool,
-    simulate: bool,
     stages: Option<stage_bench::Mode>,
 ) -> Result<()> {
     if let Some(m) = stages {
-        if power || simulate || !set.is_empty() || !corner_names.is_empty() || !names.is_empty() {
-            bail!(
-                "--stages runs the generated nets alone: drop --design, --set, --corner and --power"
-            );
+        if !set.is_empty() || !corner_names.is_empty() || !names.is_empty() {
+            bail!("--stages runs the generated nets alone: drop --design, --set and --corner");
         }
         return stage_bench::run(root, &m);
     }
     refuse_wire_knobs(set)?;
     let t = make_tools(root, set, corner_names)?;
-    if simulate && !power {
-        bail!("--simulate is a part of --power: add --power");
-    }
-    if power {
-        if !corner_names.is_empty() {
-            bail!("--power times one corner (tt): drop --corner (TIM0805)");
-        }
-        return power::run(&t, names, simulate);
-    }
     if parasitics == crate::bench::ParasiticsKind::Extracted {
         if !corner_names.is_empty() {
             bail!("--parasitics extracted times one corner (tt): drop --corner (TIM0805)");

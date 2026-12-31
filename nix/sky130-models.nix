@@ -1,8 +1,8 @@
 # The PDK functional Verilog models of the sky130_fd_sc_hd cells and the user-defined primitives
 # they include. `cargo xtask bench sec --model-check` takes the model of the
 # sky130_fd_sc_hd__dlclkp_1 clock gate as the reference of the hand-written model in
-# `bench/reference/models/`, and `cargo xtask bench timing-correlate --power --simulate`
-# simulates the routed reference netlist with all of them. Source:
+# `bench/reference/models/`, and the ignored cell model checks of `xtask-stack`
+# (`timing/cell_models.rs`) simulate the models against all of them. Source:
 # fossi-foundation/skywater-pdk-libs-sky130_fd_sc_hd at the commit of `nix/sky130.nix`
 # (Apache-2.0). Only the functional cell files and the primitives are fetched, in the folder
 # layout of the repository so that the relative `include` of a cell file resolves:

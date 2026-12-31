@@ -120,20 +120,7 @@ pub struct ToolOut {
     pub partial: Option<u64>,
     /// The `Warning` and `Error` lines.
     pub diagnostics: Vec<String>,
-    /// The rows of `report_power`: the group (`Sequential`, `Combinational`, `Clock`, `Macro`,
-    /// `Pad` or `Total`) and its internal, switching, leakage and total power in nW.
-    pub power: BTreeMap<String, [f64; 4]>,
 }
-
-/// The rows of the `report_power` table, by the name `OpenSTA` prints.
-const POWER_GROUPS: [&str; 6] = [
-    "Sequential",
-    "Combinational",
-    "Clock",
-    "Macro",
-    "Pad",
-    "Total",
-];
 
 /// Reads the output of a script of [`script`]. Times and capacitances are scaled by the
 /// `UNITS` line (seconds and farads per library unit).
@@ -161,14 +148,6 @@ pub fn parse_tool(text: &str) -> Result<ToolOut> {
             ["UNITS", ts, cs, ..] => {
                 t = Some(ts.parse::<f64>()? * 1e12);
                 c = Some(cs.parse::<f64>()? * 1e15);
-            }
-            // `report_power` prints watts: group, internal, switching, leakage, total, share.
-            [g, i, sw, l, tot, ..] if POWER_GROUPS.contains(g) && i.parse::<f64>().is_ok() => {
-                let w = |x: &str| -> Result<f64> {
-                    Ok(x.parse::<f64>().with_context(|| format!("bad power {x}"))? * 1e9)
-                };
-                out.power
-                    .insert((*g).to_owned(), [w(i)?, w(sw)?, w(l)?, w(tot)?]);
             }
             ["EP", name, s] => {
                 let scale = t.context("EP before UNITS")?;
@@ -229,15 +208,6 @@ pub struct Script<'a> {
     pub pin_caps: bool,
     /// Write the worst late path of every endpoint as JSON (`OpenSTA`).
     pub paths_json: Option<&'a Path>,
-    /// Report the power (`OpenSTA`): set the activity of the inputs to the defaults of `siliconcraft`
-    /// ([`INPUT_ACTIVITY`], [`INPUT_DUTY`]), run `power_pre`, and print `report_power`, which
-    /// `parse_tool` reads into [`ToolOut::power`], then run `power_post`.
-    pub power: bool,
-    /// With `power`: Tcl run after the input defaults and before the endpoints, for example
-    /// activities of pins.
-    pub power_pre: &'a str,
-    /// With `power`: Tcl run after `report_power`, for example a dump of activities.
-    pub power_post: &'a str,
 }
 
 /// The activity of an input port that has no value of its own, in transitions per cycle of the
@@ -370,10 +340,6 @@ pub fn script(s: &Script<'_>) -> String {
             out.display()
         );
     }
-    if s.power {
-        t.push_str(&input_activity_tcl());
-        t.push_str(s.power_pre);
-    }
     t.push_str(ENDPOINT_TAIL);
     if let Some(dir) = s.corner_dir {
         for (name, _) in &s.corners {
@@ -403,10 +369,6 @@ pub fn script(s: &Script<'_>) -> String {
              set lp [get_lib_pins [get_property $inst ref_name]/[get_property $pin lib_pin_name]]\n      \
              puts \"PINCAP [get_full_name $pin] [get_property $lp capacitance]\"\n    }\n  }\n}\n",
         );
-    }
-    if s.power {
-        t.push_str("report_power -digits 9\n");
-        t.push_str(s.power_post);
     }
     t
 }
@@ -488,9 +450,6 @@ mod tests {
             estimate: None,
             pin_caps: false,
             paths_json: None,
-            power: false,
-            power_pre: "",
-            power_post: "",
         };
         assert!(script(&base).ends_with(tail));
     }
@@ -510,9 +469,6 @@ mod tests {
             estimate: None,
             pin_caps: true,
             paths_json: Some(p("p.json")),
-            power: false,
-            power_pre: "",
-            power_post: "",
         };
         let sta = script(&base);
         assert!(sta.starts_with("read_liberty hd.lib\nread_verilog n.v\nlink_design top\nread_sdc c.sdc\nread_spef d.spef\n"), "{sta}");
@@ -569,9 +525,6 @@ mod tests {
             estimate: None,
             pin_caps: false,
             paths_json: None,
-            power: false,
-            power_pre: "",
-            power_post: "",
         });
         assert!(
             t.starts_with(
@@ -620,70 +573,5 @@ mod tests {
         assert!((m["a[1]/D"] - 500.0).abs() < 1e-9);
         assert!((m["y"] + 200.0).abs() < 1e-9);
         assert!(sta_slacks("{}").is_err());
-    }
-
-    /// The power script sets the input activity of `siliconcraft`, the constant inputs and prints
-    /// `report_power` after the endpoints, and `parse_tool` reads its rows as nW.
-    #[test]
-    fn the_power_script_and_its_table_are_read() {
-        let p = Path::new;
-        let t = script(&Script {
-            lefs: &[],
-            liberty: p("hd.lib"),
-            corners: Vec::new(),
-            corner_dir: None,
-            design: p("n.v"),
-            top: "top",
-            sdc: p("c.sdc"),
-            spef: Some(p("d.spef")),
-            estimate: None,
-            pin_caps: false,
-            paths_json: None,
-            power: true,
-            power_pre: "set_power_activity -pins $q -density 0.01\n",
-            power_post: "puts DUMP\n",
-        });
-        assert!(
-            t.contains(
-                "read_spef d.spef\nreport_parasitic_annotation -report_unannotated\n\
-                 set_power_activity -input -activity 0.1 -duty 0.5\n\
-                 set_power_activity -pins $q -density 0.01\nputs \"UNITS"
-            ),
-            "{t}"
-        );
-        assert!(t.ends_with("report_power -digits 9\nputs DUMP\n"), "{t}");
-        let text = "UNITS 1e-09 1e-12\n\
-            Group  Internal  Switching  Leakage  Total\n\
-            Power  Power  Power  Power (Watts)\n\
-            Sequential 8.5e-03 2.5e-03 2.5e-08 1.1e-02  22.1%\n\
-            Clock 3.8e-03 2.9e-03 3.75e-09 6.7e-03  13.5%\n\
-            Total 2.1e-02 2.8e-02 6.1e-08 5.0e-02 100.0%\n\
-            42.4%  57.6%  0.0%\n";
-        let o = parse_tool(text).unwrap();
-        assert_eq!(o.power.len(), 3);
-        assert!((o.power["Sequential"][0] - 8.5e6).abs() < 1e-3);
-        assert!((o.power["Clock"][2] - 3.75).abs() < 1e-9);
-        assert!((o.power["Total"][3] - 5.0e7).abs() < 1e-3);
-        // A script without power prints no report and no activity.
-        let plain = script(&Script {
-            lefs: &[],
-            liberty: p("hd.lib"),
-            corners: Vec::new(),
-            corner_dir: None,
-            design: p("n.v"),
-            top: "top",
-            sdc: p("c.sdc"),
-            spef: None,
-            estimate: None,
-            pin_caps: false,
-            paths_json: None,
-            power: false,
-            power_pre: "set_power_activity -pins $q -density 0.01\n",
-            power_post: "puts DUMP\n",
-        });
-        assert!(
-            !plain.contains("power") && !plain.contains("DUMP") && !plain.contains("$q"),
-            "{plain}"
-        );
     }
 }

@@ -424,13 +424,6 @@ source = "smoke design of the reference script"
 how = "hand-written"
 
 [[data]]
-path = "bench/reference/ibex-sim/tb.sv"
-origin = "written"
-licence = "Apache-2.0"
-source = "testbench of ibex.minimal for Verilator"
-how = "hand-written"
-
-[[data]]
 path = "bench/corpus/adapters/sky130/prim_pad_wrapper.sv"
 origin = "written"
 licence = "Apache-2.0"

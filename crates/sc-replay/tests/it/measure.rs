@@ -1,16 +1,12 @@
-//! The cost of the replay of an RTL trace on the routed `ibex.minimal` (ignored: it needs the
-//! plain netlist and an FST of the RTL simulation of `bench timing-correlate --design
-//! ibex.minimal --rtl-trace`: `SC_REPLAY_NETLIST` is `.../rtl-trace/gate/netlist.v` and
-//! `SC_REPLAY_TRACE` is `.../rtl-trace/loop_mem/trace.fst`; `SC_REPLAY_THREADS` is the thread
-//! count, 8 by default, and `SC_REPLAY_WORDS` the words per net, the default of the replay
-//! otherwise). Run alone, it prints wall time, CPU time, efficiency, the share of the time with at
-//! most one thread busy, peak memory and the load average, for each phase (the netlist, the trace,
-//! the pairing, the plan, and the whole replay, of which the sampling and the evaluation are what
-//! the phases before it do not take):
+//! The cost of the replay of a generated netlist (ignored). Run alone, it prints wall time, CPU
+//! time, efficiency, the share of the time with at most one thread busy, peak memory and the load
+//! average, for each phase (the netlist, the trace, the pairing, the plan, and the whole replay, of
+//! which the sampling and the evaluation are what the phases before it do not take):
 //! `cargo nextest run --release -p sc-replay --run-ignored only --no-capture measure_replay`.
-//! `measure_replay_generated` does the same on a generated netlist of `SC_REPLAY_CELLS` cells
+//! `measure_replay_generated` uses a netlist of `SC_REPLAY_CELLS` cells
 //! (default 1000000) on `SC_REPLAY_INPUTS` inputs (default 1000) over `SC_REPLAY_CYCLES` cycles
-//! (default 4096). `SC_REPLAY_COUNTS=0` leaves out the counts of the cells, `SC_REPLAY_MEMORY_MB`
+//! (default 4096). `SC_REPLAY_THREADS` is the thread count, 8 by default, `SC_REPLAY_WORDS` the
+//! words per net, `SC_REPLAY_COUNTS=0` leaves out the counts of the cells and `SC_REPLAY_MEMORY_MB`
 //! sets the memory limit of the replay.
 #![allow(
     clippy::unwrap_used,
@@ -215,29 +211,6 @@ fn threads_list() -> Vec<usize> {
         .collect()
 }
 
-#[test]
-#[ignore = "needs the netlist and the trace of the rtl trace step"]
-fn measure_replay_ibex() {
-    let netlist = std::env::var("SC_REPLAY_NETLIST").expect("SC_REPLAY_NETLIST");
-    let trace = std::env::var("SC_REPLAY_TRACE").expect("SC_REPLAY_TRACE");
-    let text = std::fs::read(&netlist).unwrap();
-    let (parsed, _) = sc_verilog::read::read(&text, "netlist.v").unwrap();
-    let mut db = Db::new();
-    let mut t = db.begin();
-    t.set_libs(common::sky130().clone()).unwrap();
-    sc_io::verilog::load(&[parsed], Some("ibex_minimal_synth"), &mut t).unwrap();
-    let _ = t.commit("t");
-    let snap = db.snapshot();
-    let wave = Wave::open(&trace).unwrap();
-    for threads in threads_list() {
-        for _ in 0..2 {
-            phases(&snap, &wave, "ibex_tb/dut", "clk_i", threads);
-        }
-    }
-}
-
-/// A generated netlist: `inputs` inputs, `cells` cells of two inputs each reading recent nets,
-/// and a VCD of `cycles` cycles of random inputs.
 #[test]
 #[ignore = "a measurement of a large generated design"]
 fn measure_replay_generated() {

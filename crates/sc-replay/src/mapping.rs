@@ -1,7 +1,6 @@
 //! The pairing of the flops and ports of a netlist with the bits of a trace.
 //!
-//! One copy of the rule: the replay (`power.replay`) and the RTL trace step of the bench
-//! (`bench timing-correlate --rtl-trace`) both call [`map_names`]. Flops are paired by the
+//! One copy of the rule: the replay (`power.replay`) calls [`map_names`]. Flops are paired by the
 //! register name rule (`sc_core::reg_name`: `<element>_reg[bit]` against the name of the RTL
 //! register) and, for an array register that the trace holds as one packed vector, by the layout
 //! of a packed array of IEEE 1800: element `e`, bit `b` of elements of `W` bits is bit

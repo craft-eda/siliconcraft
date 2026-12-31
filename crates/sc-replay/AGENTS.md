@@ -4,7 +4,7 @@
 
 Layer 3 (see `xtask/layers.toml`), beside `sc-power`, which it may use. The replay of a simulation trace on a netlist: the activity of every net that a trace of the ports and registers determines, exact for zero delay.
 
-- `mapping.rs`: the pairing of the flops and ports of a netlist with the bits of a trace (`map_names`), the one copy that `power.replay` and `bench timing-correlate --rtl-trace` call. The register name rule is `sc_core::reg_name`; every class is counted with its first names.
+- `mapping.rs`: the pairing of the flops and ports of a netlist with the bits of a trace (`map_names`), the one copy that `power.replay` calls. The register name rule is `sc_core::reg_name`; every class is counted with its first names.
 - `trace.rs`: the bits of a trace under a scope (`read_trace`).
 - `netlist.rs`: the flat top module (nets, instances of library cells, pins, ports, flops and other sequential cells). A hierarchical top is `RPL0004`.
 - `counted.rs`: the counters of the counted instances (`Counters`): after each block the program of every counted instance (`sc_power::counted::Program`, the parts of its library cell merged) runs over the rows of the block in a scratch of one task and adds to the counters; `Replay::cell_counts`, `cell_rows`, `counted_report` read them.

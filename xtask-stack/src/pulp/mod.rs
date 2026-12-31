@@ -346,18 +346,6 @@ pub enum Action {
         /// the steps to compare; a step that is not kept is counted and skipped.
         #[arg(long, requires = "front_summary")]
         explain: bool,
-        /// Replay the RTL trace of `ibex.minimal` (sky130 only) on our netlist, in the same run:
-        /// at the end of the flow, per program (`loop_mem`, `muldiv`), a `power.replay` and a
-        /// `power.report` on the routed design (`replay_route_<program>`, `power_route_<program>`,
-        /// after the vectorless `power` step, which stays as it is) and on the design after the
-        /// clock tree (`replay_cts_<program>`, `power_cts_<program>`, from the checkpoint of
-        /// `timing_cts`). A flop of our netlist that the trace does not pair fails its replay
-        /// step; the summary has the power per stage, program, group and part. A failed step
-        /// ends the run and keeps the results before it; the kept checkpoints are that of the
-        /// last step and `power`. A measurement: `--record` is refused. Needs the traces of
-        /// `bench timing-correlate --design ibex.minimal --rtl-trace`.
-        #[arg(long, conflicts_with = "front_summary")]
-        rtl_trace: bool,
         /// Check the post-synthesis netlist (`out/netlist.v` of the step `verilog`, before any
         /// placement) against its RTL with `equiv.netlist`, as the steps `equiv_record` and
         /// `equiv` after `verilog`, with the clock and resets of `bench/corpus/equiv.toml`
@@ -564,7 +552,6 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             min_search,
             front_summary,
             explain,
-            rtl_trace,
             equiv,
             more,
         } => {
@@ -593,7 +580,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             } = &**arm;
             let (variant_ids, stages) =
                 nightly::pnr_variants(root, variants, *nightly, to.as_deref())?;
-            let mut options = pnr::Options {
+            let options = pnr::Options {
                 variants: variant_ids,
                 to: stages,
                 after_row: after_row.clone(),
@@ -650,16 +637,13 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 timing_steps: parse_timing_steps(timing_steps, *record)?,
                 buffer_order: pnr::resolve_order(*buffer_order, *flow, *kit, *front_summary),
                 buffer_order_given: buffer_order.is_some(),
-                rtl_trace: rtl_trace.then(Vec::new),
                 equiv: equiv.then_some(pnr::Equiv {
                     time_s: *equiv_time,
                 }),
                 summary: summary.clone(),
             };
             pnr::check_buffer_order(&options, *front_summary)?;
-            pnr::check_rtl_trace(&options)?;
             pnr::check_equiv(&options)?;
-            pnr::load_rtl_traces(&mut options, root)?;
             if *front_summary {
                 pnr::front_summary(
                     root,
@@ -740,7 +724,6 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 timing_steps: pnr::TIMING_STEPS.map(str::to_owned).to_vec(),
                 buffer_order: pnr::BufferOrder::Synthesis,
                 buffer_order_given: false,
-                rtl_trace: None,
                 equiv: None,
                 summary: None,
             },

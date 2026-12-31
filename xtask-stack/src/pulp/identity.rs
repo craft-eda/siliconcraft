@@ -914,7 +914,6 @@ fn options(variant: &str, ps: u64, threads: u32, logs: &Path) -> pnr::Options {
         timing_steps: pnr::TIMING_STEPS.map(str::to_owned).to_vec(),
         buffer_order: pnr::BufferOrder::Synthesis,
         buffer_order_given: false,
-        rtl_trace: None,
         summary: None,
     }
 }

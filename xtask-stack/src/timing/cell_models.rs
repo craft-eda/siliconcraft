@@ -5,7 +5,7 @@
 //!
 //! - **Against the PDK models.** For each cell, our model and the PDK functional model of the
 //!   same cell sit side by side in `iverilog` (the models of the kit with the power-up state of
-//!   `power_sim::with_power_up`, `-DUNIT_DELAY=#1` as the power run). The stimulus is a random
+//!   `with_power_up`, `-DUNIT_DELAY=#1`). The stimulus is a random
 //!   walk over the input pins in three phases (see [`Steps`]): single flips, two inputs changing
 //!   in one step (every pair of inputs, so a control released together with a clock edge and both
 //!   controls released together are in it), and excursions of one input to `x` or `z`. Every
@@ -37,7 +37,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
@@ -47,7 +47,76 @@ use sc_db::library::{
     ClearPresetValue, Function, GateEdge, GateTest, Master, PinDirection, PinUse, SeqKind,
 };
 
-use super::power_sim::{UNIT_DELAY_DEFINE, model_files};
+/// The delay of a sequential primitive of the models: the output changes one time unit after
+/// its clock, so the captures of one edge all see the values from before the edge.
+const UNIT_DELAY_DEFINE: &str = "-DUNIT_DELAY=#1";
+
+/// The primitive `text` with a power-up state: the models of the cells describe no state at
+/// time 0, so a flop that no reset reaches would stay unknown for ever. A sequential primitive
+/// (it declares `reg Q;`) gets `initial Q = 1'b0;`.
+#[must_use]
+fn with_power_up(text: &str) -> String {
+    text.replacen("reg Q;", "reg Q;\n    initial Q = 1'b0;", 1)
+}
+
+/// The cell model files for `masters` under `models` (`cells/<folder>/<master>.functional.v`)
+/// and the include folder to compile them with. The primitives that the cell files include
+/// (`../../models/<primitive>/<file>.v`, relative to the include folder) are copied to
+/// `work/models` with [`with_power_up`], and the include folder is `work/cells/x`.
+///
+/// # Errors
+/// A master without a model, a folder that cannot be read or written.
+fn model_files(models: &Path, masters: &[String], work: &Path) -> Result<(Vec<PathBuf>, PathBuf)> {
+    let mut files = Vec::new();
+    for m in masters {
+        let short = m.strip_prefix("sky130_fd_sc_hd__").unwrap_or(m);
+        // `a21oi_1` is in the folder `a21oi`.
+        let folder = short.rsplit_once('_').map_or(short, |s| s.0);
+        let file = models
+            .join("cells")
+            .join(folder)
+            .join(format!("{m}.functional.v"));
+        if !file.is_file() {
+            bail!("no functional model {} for the cell {m}", file.display());
+        }
+        files.push(file);
+    }
+    let include = work.join("cells/x");
+    std::fs::create_dir_all(&include)?;
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(models.join("models"))
+        .context("the models have no `models` folder")?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .collect();
+    dirs.sort();
+    for d in dirs {
+        let name = d
+            .file_name()
+            .map(std::ffi::OsStr::to_os_string)
+            .unwrap_or_default();
+        let to = work.join("models").join(&name);
+        std::fs::create_dir_all(&to)?;
+        for f in std::fs::read_dir(&d)? {
+            let f = f?.path();
+            let n = f.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            // Only the file of the primitive itself: not the black box or the symbol.
+            let ext = |x: &str| {
+                std::path::Path::new(n)
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case(x))
+            };
+            if !(ext("v")
+                && !n.ends_with(".blackbox.v")
+                && !n.ends_with(".symbol.v")
+                && !n.contains(".pp."))
+            {
+                continue;
+            }
+            let text = std::fs::read_to_string(&f)?;
+            std::fs::write(to.join(n), with_power_up(&text))?;
+        }
+    }
+    Ok((files, include))
+}
 
 /// The steps not compared at the start.
 const WARM_UP: usize = 60;

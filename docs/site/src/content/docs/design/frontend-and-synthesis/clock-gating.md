@@ -192,7 +192,7 @@ The element rows are listed by row (`BitIr::seq_count`) and keyed in chunks of 4
 
 ## Evidence
 
-**Inputs.** Design `ibex.minimal` on sky130 (`sky130_fd_sc_hd`), programs `loop_mem` and `muldiv` replayed from an RTL trace. The flow is `cargo xtask bench corpus pnr --variant ibex.minimal --rtl-trace --threads 8 --cpu-limit 30000`, one run for each setting, on the stack at commit `b78e54296f`. Power is the replay power after clock tree synthesis and after routing. The box was shared with another user (load average 1 to 17 during the runs), so wall times are not comparable between runs; CPU time and counts are. The synthesis runs of S2 and the parallel figures ran with `--cpu-limit 20000` (the default limit timed out in earlier sweeps).
+**Inputs.** Design `ibex.minimal` on sky130 (`sky130_fd_sc_hd`), programs `loop_mem` and `muldiv` replayed from an RTL trace. The flow was `cargo xtask bench corpus pnr --variant ibex.minimal --rtl-trace --threads 8 --cpu-limit 30000`, one run for each setting, on the stack at commit `b78e54296f` (the option `--rtl-trace` is gone since). Power is the replay power after clock tree synthesis and after routing. The box was shared with another user (load average 1 to 17 during the runs), so wall times are not comparable between runs; CPU time and counts are. The synthesis runs of S2 and the parallel figures ran with `--cpu-limit 20000` (the default limit timed out in earlier sweeps).
 
 **Replay power (mW), `min_width` sweep.** "Off" is `synth.clock_gating.enable` off. The sum is `loop_mem` plus `muldiv` after clock tree synthesis.
 

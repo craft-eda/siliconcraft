@@ -586,9 +586,6 @@ pub(super) fn run(t: &Tools, names: &[String]) -> Result<()> {
         estimate: None,
         pin_caps: false,
         paths_json: None,
-        power: false,
-        power_pre: "",
-        power_post: "",
     };
     let sta_theirs = parse_tool(&run_tcl(
         &t.sta,

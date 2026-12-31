@@ -1,6 +1,6 @@
 ---
 title: Power analysis
-description: Leakage, internal and switching power per instance, from library power data and the activity of the nets, and how it compares with the reference tool.
+description: Leakage, internal and switching power per instance, from library power data and the activity of the nets, and how it differs from the reference tool.
 ---
 
 ## Decision
@@ -17,7 +17,7 @@ flowchart TD
   pow --> grp["Totals by group, per-instance rows"]
 ```
 
-The sections follow the data: what the library gives, what the activity rules are, how the register feedback is solved, how the power of an instance is made, where the result differs from the reference tool, and what the correlation measures.
+The sections follow the data: what the library gives, what the activity rules are, how the register feedback is solved, how the power of an instance is made, where the result differs from the reference tool, and what the last measurements found.
 
 ## The library data
 
@@ -224,347 +224,23 @@ Each difference is a decision. The reference tool is the OpenSTA of `nix/opensta
 | SAIF report | every class counted and named, a share, `PWR0045` to `PWR0065` | one line, "Annotated N pin activities." (line 76) |
 | Activity solution | fixed point of the components, `power.max_passes` sweeps | breadth-first passes, at most 50 |
 
-## Correlation against the reference tool
+## Measurements of the removed correlation study
 
-`cargo xtask bench timing-correlate --design ibex.minimal --power` (inside `nix develop .#ref`) runs both tools on the routed reference run of `ibex.minimal`: 39098 instances of the sky130 high-density library, the committed netlist, constraints and DEF, one clock of 13 ns. Our side stores the extracted networks (`route.extract`) and runs `power.report` with `timing.wire = none`. The reference tool reads the same netlist and constraints and our SPEF; with the SPEF of the reference extraction the default run changes by at most 0.13 percent. The groups are the reference tool's: sequential, combinational, clock, macro and pad. The registers are its sequential group. The design has no macro or pad. The test enable of the clock gate is named in one place, the constraints (`set_case_analysis 0`), which the timer reads as a constant; the reference tool ignores the test pin in its clock gate rule, so the two agree.
+Until commit `91bfadf02d`, `cargo xtask bench timing-correlate --design ibex.minimal` ran `--power`, `--simulate` and `--rtl-trace`: `power.report` against `report_power` of OpenSTA on the routed reference run of `ibex.minimal` (39098 instances of the sky130 high-density library, one clock of 13 ns), a random-input simulation, SAIF, VCD and FST reads of a Verilator simulation, and a replay of two RTL programs (`loop_mem`, `muldiv`). Power is not on a milestone and the gates guarded only themselves, so the modes, their programs and their limits are gone. The numbers below are those of that commit; `git show 91bfadf02d:docs/site/src/content/docs/design/power/power-analysis.md` has the full tables.
 
-Three runs use the same netlist, constraints and networks and differ in the activity. With `--simulate` a fourth part compares the activity itself (see Random-input simulation below).
+- **Cell power.** With one activity for every net and no propagation (every net 0.01 toggles per ns, duty 0.5; `uniform` here, `set_power_activity -global` there), and with that density on the flop outputs alone, the two tools stayed within the stored limits per part of each group (1.25 times the value measured then, with a floor of 1e-4 for leakage and 1e-5 for switching).
+- **Vectorless run** (input default 0.1 toggles per cycle, duty 0.5). Here against the reference tool: clock network internal -0.25 %, switching -0.20 %; registers internal -4.7 %, switching -87 %; combinational internal -39 %, switching -30 %; total 15.08 mW against 16.80 mW (-10.3 %). The reference tool gave the register file a mean density of 0.00741 toggles per ns and we gave 0.00020; each tool followed its own register rule to within 1.8 %.
+- **Random inputs.** Under a stimulus with the assumed statistics (a zero-delay simulation in Icarus Verilog [@icarus-verilog], fixed seed, the interval of a class mean from Student's $t$ over the means of 10 batches [@nist-t-distribution]) the clock network agreed (density 1.9962 against 2.0000 simulated), the register file was 0.00269 here against 0.00190 simulated, and the reference tool gave 0.78985. The power with the simulated activity was 13.90 mW against 16.59 mW propagated here (+19.4 %) and 49.80 mW for the reference tool (+258 %); the combinational group was 3.5 (internal) and 3.8 (switching) times the simulated power here. A zero-delay simulation has no glitches, so it is a lower bound for deep logic.
+- **SAIF, VCD and FST.** Verilator 5.052 [@verilator] wrote a SAIF file of 80000 cycles of 13 ns. The class means of the file against the counts of the same simulation differed by at most 1.8 % in density and 1.6 % in probability, and the power with the file differed from the power with the counts by +0.046 % in total (+1.31 % in the switching power of the registers), the effect of the trajectories of the two simulators. The VCD and the FST gave identical activity on all 16312 nets. The VCD and the SAIF file gave the same activity on 8641 nets, and on 7669 nets the SAIF density was one toggle higher over the window with the same probability: a SAIF writer counts a net that is 1 at the first dump as a change from 0, a VCD does not. The files were 244.8 MiB (VCD), 40.4 MiB (FST) and 15.0 MiB (SAIF).
+- **Replay.** On `ibex.minimal` the 1968 flops were all paired with a bit of the trace (below). The replay equalled a zero-delay simulation of the routed netlist exactly (toggles and time at 1 of every net), and the power of the replay with the counts of the cells matched the model to 0.45 % at most. The propagation of `power.report` against the replay (16.4 mW and 17.3 mW in total for the two programs): total power +77.0 % and +69.8 % with the ports and the flop outputs given, +21.3 % and +12.9 % with the ports alone, +2.1 % and -3.4 % with the input default, and +0.0 % and -0.0 % with every net but the flop outputs replayed (the register rule on exact inputs). The rule on exact inputs is close (90 % of the enable flops within 10 % of their density, the register file exact), so the error comes from the propagation through the logic between registers.
 
-- **Uniform** (gated). Every net takes 0.01 toggles per ns and duty 0.5, with no propagation: `uniform` on our side, `set_power_activity -global` on the reference side. This checks the power of the cells alone: the library tables, the slews, the loads, the conditions and the groups.
-- **Registers** (gated). The output of each of the 2053 connected flop outputs takes 0.01 toggles per ns and duty 0.5, the inputs take the default and the rest is propagated: `activity` on our side, `set_power_activity -pins` on the reference side. This adds the propagation through the combinational cells.
-- **Default** (report only). Both tools take 0.1 toggles per cycle of the 13 ns clock and duty 0.5 at the inputs and propagate everything. This is the vectorless estimate.
+What the study did not show: the activity of a real workload beyond two programs on one design. A published method for correlated inputs [@ghosh-switching-activity] would be the next step of the propagation.
 
-### Uniform run
+## Pairing of an RTL trace with a netlist
 
-| Group | Part | Here | Reference | Difference |
-|---|---|---|---|---|
-| Clock network | leakage | 3.75 nW | 3.75 nW | +0.000 % |
-| | internal | 3.800 mW | 3.802 mW | -0.055 % |
-| | switching | 2.906 mW | 2.906 mW | -0.000 % |
-| Registers | leakage | 22.37 nW | 22.37 nW | -0.001 % |
-| | internal | 6.615 mW | 6.619 mW | -0.053 % |
-| | switching | 0.523 mW | 0.523 mW | -0.000 % |
-| Combinational | leakage | 32.11 nW | 32.11 nW | +0.002 % |
-| | internal | 1.250 mW | 1.250 mW | -0.040 % |
-| | switching | 3.440 mW | 3.440 mW | +0.000 % |
-| Total | leakage | 58.23 nW | 58.22 nW | +0.005 % |
-| | internal | 11.665 mW | 11.671 mW | -0.052 % |
-| | switching | 6.868 mW | 6.868 mW | +0.000 % |
-| | all | 18.533 mW | 18.539 mW | -0.033 % |
+The numbers of this section were measured on the routed reference run of `ibex.minimal` at commit `91bfadf02d`. The flops and the ports are paired with the bits of the trace by `map_names` of `sc-replay`, which `power.replay` calls.
 
-The cells agree: the switching power agrees to the six printed digits, so the loads and the voltage are the same, and the leakage agrees to 0.005 %. The 143 tie cells (`conb`) of the design have no switching power in either tool (a constant does not toggle); the remainder of the combinational switching is +2.4e-6 relative to the reference. The internal power is 0.04 to 0.06 % low in each group. The loads and the activities are the same, so the cause is not isolated. The candidates are the weights of the related pins ($P(\mathrm{BD})$ with `when`, in the table above), the output groups without `related_pin`, the slews and the table interpolation.
-
-### Registers run
-
-| Group | Part | Here | Reference | Difference |
-|---|---|---|---|---|
-| Clock network | leakage | 3.75 nW | 3.75 nW | +0.000 % |
-| | internal | 3.797 mW | 3.799 mW | -0.055 % |
-| | switching | 2.904 mW | 2.904 mW | +0.000 % |
-| Registers | leakage | 22.26 nW | 22.27 nW | -0.009 % |
-| | internal | 6.624 mW | 6.627 mW | -0.053 % |
-| | switching | 0.523 mW | 0.523 mW | -0.000 % |
-| Combinational | leakage | 32.37 nW | 32.37 nW | +0.002 % |
-| | internal | 1.252 mW | 1.252 mW | -0.043 % |
-| | switching | 3.144 mW | 3.144 mW | -0.001 % |
-| Total | leakage | 58.39 nW | 58.39 nW | -0.005 % |
-| | internal | 11.673 mW | 11.679 mW | -0.052 % |
-| | switching | 6.571 mW | 6.571 mW | -0.000 % |
-| | all | 18.243 mW | 18.249 mW | -0.034 % |
-
-With the register outputs equal, the propagation through the combinational cells agrees with the reference tool: 13471 propagated nets with the density sum 141.187 toggles per ns here and 141.178 in the reference tool (+0.01 %), none of them at the cap of the reference tool (one over the average minimum slew; the smallest average is 0.0226 ns), 1150 nets within the printed digits higher and 102 lower by more than 0.1 %. The run names 134 nets that the reference tool calls differently from the netlist reader (a port that an assign ties to a net) and matches them by their driver pin.
-
-### Default run
-
-| Group | Part | Here | Reference | Difference |
-|---|---|---|---|---|
-| Clock network | leakage | 3.75 nW | 3.75 nW | -0.031 % |
-| | internal | 3.792 mW | 3.802 mW | -0.253 % |
-| | switching | 2.900 mW | 2.906 mW | -0.201 % |
-| Registers | leakage | 25.33 nW | 25.36 nW | -0.141 % |
-| | internal | 6.235 mW | 6.546 mW | -4.746 % |
-| | switching | 0.057 mW | 0.443 mW | -87.167 % |
-| Combinational | leakage | 32.10 nW | 32.68 nW | -1.783 % |
-| | internal | 0.497 mW | 0.821 mW | -39.428 % |
-| | switching | 1.594 mW | 2.281 mW | -30.134 % |
-| Total | leakage | 61.18 nW | 61.80 nW | -1.003 % |
-| | internal | 10.525 mW | 11.168 mW | -5.765 % |
-| | switching | 4.551 mW | 5.630 mW | -19.170 % |
-| | all | 15.075 mW | 16.798 mW | -10.258 % |
-
-The clock group agrees, including the clock load cells with no output connection, which carry internal power here since the output pins no net carries are evaluated. The registers and the combinational cells are lower here. The runs above show where it comes from: with the register outputs equal the two tools agree, so the difference is the activity of the register outputs. The leakage differs by 1.0 % in the default run and by 0.005 % in the registers run, so the whole leakage difference comes from the probabilities of the register outputs, which weight the states of the cells.
-
-The run prints the density of the register outputs by class. The classes come from the netlist, not from names. For each flop the next-state function is composed with the cells that drive it, up to four levels, and a flop that holds (some input assignment gives the next state $q$ for both values of $q$, through a hold multiplexer outside the flop or inside it) is a register file flop when two of its inputs, after looking through buffers, are each read by 24 or more hold flops: the select of its word and the data of its bit. Other hold flops are enable flops, and the rest are plain flops. A complemented output is its own class. The 2053 outputs are in these classes:
-
-| Class | Outputs | Here: mean, p50, p90 | Reference: mean, p50, p90 |
-|---|---|---|---|
-| Register file | 1136 | 0.00020, 0.00000, 0.00002 | 0.00741, 0.00710, 0.01391 |
-| Other enable flops | 815 | 0.00146, 0.00000, 0.00492 | 0.00786, 0.00283, 0.02733 |
-| Plain flops | 13 | 0.00744, 0.00381, 0.01749 | 0.00982, 0.00815, 0.01546 |
-| Inverted outputs | 85 | 0.00218, 0.00004, 0.00716 | 0.01133, 0.00496, 0.02973 |
-| Unclassified | 4 | 0.01625, 0.00016, 0.03808 | 0.02716, 0.02130, 0.03791 |
-| All | 2053 | 0.00086 | 0.00780 |
-
-Densities are in toggles per ns; one toggle per cycle of the 13 ns clock is 1/13 per ns. The rule finds 961 of the 992 flops that the design names `rf_reg_q_reg` (a cross-check the run prints; names do not classify). The classes are an approximation of the register file, not an exact split.
-
-The reference tool gives the register file class a mean density of 0.00741 toggles per ns, and ours is 0.00020. The two rules explain it. The run evaluates both on one register file flop and one plain flop, from the activities each tool reported, and prints the inputs.
-
-| Flop | Tool | Inputs | Rule | Rule value | Reported |
-|---|---|---|---|---|---|
-| Register file, `g_rf_flops[10].rf_reg_q_reg[0]` | Here | leaves: write data, density 0.00149, probability 0.959; word select, density 0.00027, probability 0.004; clock 0.15353 | change probability of the next state with the state of the previous capture ($a = 0.00018$, $b = 0.00406$) | 0.000014 | 0.000014 |
-| | Reference | data net density 0.01108, duty 0.110; clock 0.15385 | data density passed through | 0.01108 | 0.01088 |
-| Plain, `core_busy_q_reg[0]` | Here | leaf density 0.00458, probability 0.968; clock 0.15385 | change density of the data ($a = 0.968$, $b = 0.032$) | 0.004582 | 0.004579 |
-| | Reference | data density 0.00320, duty 0.978; clock 0.15385 | data density passed through | 0.00320 | 0.00320 |
-
-Each tool follows its own rule to within 1.8 % (the ratios of reported to rule are 0.9954, 0.9823, 0.9992 and 1.0000); the run fails beyond 5 %. The check of the reference rule uses only flops whose next-state function reads one pin, so it evaluates the pass-through branch and not the cap by $\min(P, 1-P)$ times the clock density. Ours gives the register file flop the probability that it is written times the change probability of its data. The reference tool passes the density of the data function of the flop, whose hold loop reads the flop's own output.
-
-A bound by derivation, valid for any input sequence under the model both tools share (at most one change per capture): the register file has one write port, so at most 32 of its 992 flops change per cycle, a share of 32/992 = 0.032 toggles per cycle per flop. The reference tool's mean for the register file class is 0.00741 per ns, 0.096 per cycle of the 13 ns clock, above the bound; ours is 0.0026 per cycle, below it. The bound says which side is possible and not which side is right for a workload; the simulation below measures how far each tool is from inputs with the assumed statistics.
-
-### Limits
-
-The gate is the two runs. A limit is the largest absolute relative difference `(sc - reference) / reference` of one part of one group, at most 1.25 times the measured value or the floor of its part when that is larger (1e-4 for leakage, 1e-5 for the switching power of each group, the bound of the single-precision sums of the reference tool over thousands of instances), so a result too low fails as a result too high does (`bench/reference/timing.toml`). The rules of the register outputs are gated by the 5 % above. The default run is printed and not gated: the register rule is a decision, and the run shows its size. Warning 2402 of the reference tool (its propagation through the registers stopped after 50 passes) is allowed in the power runs: the value it reports is that of the last pass.
-
-The limits protect against a change that moves the result; they do not show that the result is right for a real workload. The comparison with a simulation under the assumptions of the propagation is below; a comparison with the activity of a workload needs vector input.
-
-## Random-input simulation
-
-**Question.** The propagation assumes independent inputs, each with a given change rate and duty. How far is its activity from the activity of the same netlist simulated with inputs drawn by exactly these assumptions? The difference is the error of the method: reconvergence, the loops of the registers and the register rule. It is not the error of a workload. `cargo xtask bench timing-correlate --design ibex.minimal --power --simulate` (inside `nix develop .#ref`) answers it on the routed reference netlist for `siliconcraft` and for the reference tool, and prints everything below.
-
-### Setup
-
-- **Simulator.** Icarus Verilog [@icarus-verilog] with the functional Verilog models of all cells [@sky130-hd-models], zero delay except for one time unit at the output of each sequential primitive (`-DUNIT_DELAY=#1`; `SC_IVERILOG`, `SC_SKY130_MODELS`). The unit delay makes the output of a flop change after its clock edge, so what a flop captures does not depend on the order in which the simulator runs the events of the clock paths; a test with a shift register whose capture flop has a late clock fails without it. The models describe no state at time 0, so the copies of their primitives that the run compiles start in state 0 and no register is unknown. The run fails when a net is unknown after the warm-up, when a net is not 0 or 1 at a sample or at the end of a batch, when `iverilog` or `vvp` prints anything, and when one of them runs longer than 30 minutes.
-- **Stimulus.** 418 of the 420 input bits other than the clock are two-state Markov chains (the other two are held, below). Each flips with the probability 0.1 at each active edge, so its duty is 0.5 and it changes 0.1 times per cycle, the input default of the propagation. The chains are independent and come from a fixed `splitmix64` stream (seed 20261119). The tool writes the rows of the stimulus to a file that the testbench reads; a unit test checks the change rate, the duty and the independence of neighbouring bits.
-- **Held inputs.** `test_en_i` is 0, and `rst_ni` is low in the first 4 cycles and high after. Both are the same on all three sides: rows of the stimulus in the simulation, `activity` with density 0 in `siliconcraft` (probability 1 for the reset, 0 for the test enable), and `set_power_activity -input_ports` in the reference tool. The test enable is also the case analysis of the constraints.
-- **Counting.** The testbench is generated from the netlist. Once per cycle, just before the active edge, it compares each net with its value at the previous sample and counts the change and the cycles at 1. A net that glitches within a cycle and comes back counts nothing. This is the measure of a cycle-based replay, and no waveform file is written. The 222 nets of the clock network are found from the structure (buffers, inverters and clock gates between the clock pins and the clock port). They are low at the sample, so they are counted by their rising edges: one pulse per cycle is the density 2 and the probability 0.5. The structural set and the nets that `siliconcraft` gives the source `clock` are the same.
-- **Length.** The warm-up is 20000 cycles, then 80000 cycles are counted in 10 batches of 8000. The simulation took 340.0 and 348.3 s and the compile 14.3 and 9.3 s in the two runs of the SAIF check below (one process; the times are the only lines that differ between runs; the load of the box differed, see the cost of that check). The run prints the class means of the first and of the last batch for the register classes, to show that the warm-up leaves no trend: the register file density is 0.00204 and 0.00203, its probability 0.3996 and 0.4162, and the other classes differ by less than 0.02. The interval of a class mean is Student's $t$ over the 10 means of the batches [@nist-t-distribution], which holds for dependent cycles and dependent nets; a binomial interval of the counts does not. The target is an interval within 5 percent of the mean for the register classes, and the run fails when one is above it. The densities reach 4.5, 1.8 and 2.0 percent (register file, other enable flops, plain flops) and the probabilities 3.4, 2.0 and 0.9. The run also prints the lag-1 correlation of the 10 batch means and the interval with the batches taken two by two (5 batches of 16000 cycles). The correlations are between -0.35 and +0.50, and the intervals with 5 batches stay within 5 percent (4.6, 1.5 and 2.7 percent for the densities, 3.4, 3.3 and 0.5 for the probabilities), so the batches of 8000 cycles are long enough for the interval.
-
-### What is compared
-
-The classes of the flop outputs are those of the table above, by structure. The other classes are the clock network, the primary inputs, the tie cells and the combinational nets by depth, the number of levels of cells between a net and the nearest port, flop or latch output. Densities are in toggles per cycle of the 13 ns clock, probabilities as they are.
-
-Najm's density counts the transitions of the inputs of a gate as if no two came at the same instant. A cycle-based simulation merges the changes of one cycle into at most one change of the net. So the density of a combinational net is not the same quantity in the two, and the simulation can only be lower. A simulation with zero delay is also a lower bound on the transitions of a real circuit: the glitches of deep logic are not in it, and they are real switching power. Part of the excess of `siliconcraft` over the simulation in the deep combinational classes may therefore be real; the run does not separate the two. The static probability, the share of cycles at 1, is the same quantity in both. A flop output changes at most once per cycle in both, so the register rule is compared directly. The tool separates the effect of the formula from the error of its inputs: for each combinational net it evaluates the formula of `siliconcraft` on the simulated probabilities and densities of its inputs.
-
-### Result
-
-| Class | Nets | Density, simulation | `sc` | Reference | Probability, simulation | `sc` | Reference |
-|---|---|---|---|---|---|---|---|
-| Clock network | 222 | 2.0000 | 1.9962 | 2.0001 | 0.5000 | 0.4991 | 0.5000 |
-| Register file | 1136 | 0.00190 +- 0.00009 | 0.00269 | 0.78985 | 0.398 +- 0.014 | 0.087 | 0.097 |
-| Other enable flops | 815 | 0.00811 +- 0.00015 | 0.02490 | 0.43514 | 0.236 +- 0.005 | 0.230 | 0.248 |
-| Plain flops | 13 | 0.03508 +- 0.00071 | 0.10787 | 0.34791 | 0.267 +- 0.002 | 0.244 | 0.244 |
-| Inverted outputs | 85 | 0.01587 +- 0.00030 | 0.03221 | 0.40999 | 0.754 +- 0.006 | 0.648 | 0.638 |
-| Primary inputs | 420 | 0.09952 +- 0.00007 | 0.09952 | | 0.4996 +- 0.0008 | 0.5000 | |
-| Combinational, depth 1 | 594 | 0.03619 +- 0.00019 | 0.05149 | 0.38554 | 0.475 +- 0.010 | 0.492 | 0.510 |
-| depth 2 to 3 | 640 | 0.04319 +- 0.00031 | 0.06660 | 0.37340 | 0.568 +- 0.001 | 0.561 | 0.547 |
-| depth 4 to 7 | 2012 | 0.02095 +- 0.00026 | 0.03955 | 0.27548 | 0.637 +- 0.001 | 0.645 | 0.642 |
-| depth 8 to 15 | 2147 | 0.02631 +- 0.00043 | 0.08605 | 0.61043 | 0.496 +- 0.001 | 0.512 | 0.498 |
-| depth 16 and more | 8079 | 0.01977 +- 0.00023 | 0.11698 | 1.42195 | 0.465 +- 0.001 | 0.463 | 0.460 |
-
-The intervals are the 95 percent half widths. The 143 tie cells are constants in the simulation and in `siliconcraft`; the reference tool gives their nets 0.1 changes per cycle and probability 0.5. The primary inputs show that the stimulus has the assumed statistics: 0.0995 against 0.0995 and 0.4996 against 0.5.
-
-The run also prints, per class, the median, the 90th and the 99th percentile of the absolute error of each tool against the simulation, and the relative error over the nets with at least 100 simulated changes or cycles at 1 (a value of at least 0.00125 per cycle for 80000 cycles). The relative errors of `siliconcraft` for the density (median, 90th percentile) are:
-
-| Class | Nets above the floor | Median | 90th percentile |
-|---|---|---|---|
-| Register file | 20 | 1.89 | 15.2 |
-| Other enable flops | 251 | 1.23 | 2.79 |
-| Plain flops | 8 | 0.17 | 2.46 |
-| Combinational, depth 1 | 341 | 0.76 | 2.59 |
-| depth 2 to 3 | 440 | 0.80 | 3.42 |
-| depth 4 to 7 | 1748 | 0.76 | 4.88 |
-| depth 8 to 15 | 1744 | 0.95 | 4.92 |
-| depth 16 and more | 3725 | 3.24 | 25.8 |
-
-Most register file flops change less than the floor in 80000 cycles, so their relative error is over 20 of 1136 nets. The errors of the reference tool are larger in every class (the register file median is 51, the plain flops 0.98).
-
-### What explains the differences
-
-- **Probability of combinational nets.** It agrees: the class means differ from the simulation by at most 0.018, within a few intervals (depth 1: 0.492 against 0.475 +- 0.010). Fed with the simulated probabilities of the inputs, the formula gives the simulated probability of the depth 1 nets with a mean absolute difference of 0.0029. So the independence of the inputs costs little in the probability of the first level.
-- **Density of combinational nets.** The formula on the simulated inputs against the simulated net, and the propagated density against the simulated one:
-
-  | Depth | Formula / simulated | `sc` / simulated |
-  |---|---|---|
-  | 1 | 1.02 | 1.42 |
-  | 2 to 3 | 1.08 | 1.54 |
-  | 4 to 7 | 1.19 | 1.89 |
-  | 8 to 15 | 1.11 | 3.27 |
-  | 16 and more | 1.36 | 5.92 |
-
-  At the first level the formula is within 5 percent of the simulation whatever the sum of the input densities (1.05, 1.03, 1.01, 1.00 and 1.05 for the sums up to 0.02, 0.05, 0.1, 0.2 and above), so the two effects together, the merging of simultaneous changes and the dependence between inputs, are small there. One step of the formula is 2 to 36 percent too high. The propagated density is much higher than one step explains, and grows with the depth: it is the error of the inputs carried forward. At depth 1 the nets whose inputs are quiet in the simulation (a sum of 0.001 per cycle) have 0.010 in `siliconcraft`, 13 times the simulation, because the register outputs that feed them are too active in `siliconcraft` (below). The share of the excess that comes from the formula at each level and the share that comes from the inputs is not separated beyond this table.
-- **Register outputs, density.** The rule of `siliconcraft` is the smaller of two terms: the closed form $2ab/(a+b)$ times the capture rate, which draws the leaves of the next-state function afresh at each capture, and a bound, the sum of the leaf densities over the cone (each weighted by the chance that it changes the next state) plus the chance of a change of state by the flop itself. The run evaluates the rule on the simulated probabilities and densities of the leaves and on the simulated clock of the flop, and prints for each class which term is the smaller one (the one that is reported):
-
-  | Class | Flops | Bound smaller | Simulated | Closed form | Bound | Rule | `sc` |
-  |---|---|---|---|---|---|---|---|
-  | Register file | 1064 | 353 | 0.00203 | 0.00201 | 0.00405 | 0.00200 | 0.00287 |
-  | Other enable flops | 415 | 33 | 0.01592 | 0.02724 | 0.05301 | 0.02616 | 0.04349 |
-  | Plain flops | 13 | 5 | 0.03508 | 0.16086 | 0.07388 | 0.05750 | 0.10787 |
-
-  The values are means per flop in toggles per cycle. Split by the term that is the smaller one:
-
-  | Class | Term | Flops | Simulated | Closed form | Bound | `sc` |
-  |---|---|---|---|---|---|---|
-  | Register file | bound | 353 | 0.00037 | 0.00020 | 0.00017 | 0.00016 |
-  | | closed form | 711 | 0.00285 | 0.00290 | 0.00598 | 0.00422 |
-  | Other enable flops | bound | 33 | 0.00675 | 0.02652 | 0.01299 | 0.01965 |
-  | | closed form | 382 | 0.01671 | 0.02730 | 0.05647 | 0.04555 |
-  | Plain flops | bound | 5 | 0.05986 | 0.32861 | 0.05986 | 0.06044 |
-  | | closed form | 8 | 0.01959 | 0.05602 | 0.08265 | 0.13751 |
-
-  In the register file the mean of the rule is the simulated one (0.00200 against 0.00203), and both terms are active: where the closed form is the smaller it gives 0.00290 against 0.00285, and where the bound is the smaller it gives 0.00017 against 0.00037, too low. For the other enable flops the rule is 0.02616 against 0.01592 simulated, and for the plain flops 0.05750 against 0.03508. The closed form is the smaller term in 382 of 415 enable flops, where it gives 0.02730 against 0.01671 simulated, and in 8 of 13 plain flops, where it gives 0.05602 against 0.01959. The bound is the smaller term in the other 33 and 5, and in the 5 plain flops it is the simulated density (0.05986). So the excess of the rule is in the flops where the closed form is the smaller term. `siliconcraft` is higher again than the rule, from the leaves it propagated (0.04349 against 0.02616, 0.10787 against 0.05750). The leaves of these flops change slower than independent draws with the same probability would: the mean simulated leaf density is 0.01834, 0.09567 and 0.06618 per cycle, against 0.04355, 0.21052 and 0.16677 for the draws. This agrees with the excess of the closed form, and the run does not separate it from the dependence between the leaves. The run prints the rule flop by flop (`out/register_rule.tsv`).
-
-  The run evaluates the rule for 1064 of 1136 register file flops, 415 of 815 enable flops and all 13 plain flops. The flops that are left out are all of one kind, a rule that is undefined (72, 400 and 0): $a + b = 0$, so no value of the leaves changes the state, as when the probabilities of the leaves are 0 or 1. No flop is left out for a missing cone, output or net. In the simulation 118 register file flops, 408 enable flops and 5 plain flops do not change in any counted cycle. The class means above are over the evaluated flops and the means of the result table over the whole class.
-- **Register outputs, probability.** For the register file the rule on the simulated leaves gives the probability 0.088, as `siliconcraft` does (0.082 on these flops, 0.087 over the class), and the simulation gives 0.425 on these flops (0.398 over the class). The mean absolute difference is 0.42 for the rule and 0.43 for `siliconcraft`. So the error is in the rule and not in the propagated leaves: the probability of a flop that holds its value is the probability of its data at the time it is written, and the rule takes the unconditional probability of the data, as if the data and the write enable were independent. The probability of the data given the enable is not measured. For the other classes the rule is closer (0.08 and 0.01) and `siliconcraft` is farther (0.14 and 0.06). Of the flops without a reset input, 2 (both enable flops) never change in the counted cycles, and the models start them at 0, so their probability is that value and not a measurement; the flops with a reset that never change (118, 406 and 5 in the three classes) hold the reset value.
-- **Clock network.** `siliconcraft` is below the simulation on the clock nets (class mean 1.99621 against 2.00000, and -0.0019 in the group power). The simulated clock pulses in every counted cycle. The run prints no enable probability of the clock gate, so the cause is not isolated.
-- **Reference tool.** Its register outputs are far above the simulated density (register file 0.78985 against 0.00190, plain flops 0.34791 against 0.03508), and so are its combinational densities (depth 16 and more 1.42195 against 0.01977). The rule of the reference tool is on the page above; the simulation shows its size against a stimulus with the assumed statistics.
-
-### Power
-
-The run also gives `power.report` the simulated activity of every net (`activity`, with the clock network by its pulses) and compares it with the power of `siliconcraft` with the propagated activity and of the reference tool. The power with the simulated activity is the power of `siliconcraft` under the stimulus assumed by the propagation; the reference tool is not given the simulated activity.
-
-| Group | Part | `sc`, propagated | `sc`, simulated | Reference, propagated | `sc` against simulated | Reference against simulated |
-|---|---|---|---|---|---|---|
-| Clock network | internal | 3.792 mW | 3.800 mW | 3.802 mW | -0.19 % | +0.06 % |
-| | switching | 2.900 mW | 2.906 mW | 2.906 mW | -0.20 % | 0.00 % |
-| Registers | leakage | 25.28 nW | 22.52 nW | 25.15 nW | +12.2 % | +11.7 % |
-| | internal | 6.284 mW | 6.218 mW | 8.525 mW | +1.06 % | +37.1 % |
-| | switching | 0.067 mW | 0.028 mW | 2.597 mW | +140 % | +9242 % |
-| Combinational | leakage | 32.04 nW | 32.91 nW | 32.66 nW | -2.6 % | -0.8 % |
-| | internal | 0.872 mW | 0.247 mW | 8.877 mW | +253 % | +3497 % |
-| | switching | 2.678 mW | 0.700 mW | 23.092 mW | +282 % | +3197 % |
-| Total | | 16.594 mW | 13.899 mW | 49.798 mW | +19.4 % | +258 % |
-
-Both are measured against a zero-delay simulation, which is a lower bound on the switching and internal power of the combinational group, because glitches are left out; the differences of that group are not all error. The total of `siliconcraft` is 19 percent above the simulated one, because the clock network, which agrees, holds most of the power (3.8 mW internal and 2.9 mW switching of 13.9 mW). The combinational group, which depends on the density of the nets, is 3.5 (internal) and 3.8 (switching) times the simulated power in `siliconcraft`, and the switching power of the registers 2.4 times. The internal power of the registers agrees to 1 percent; the run does not split it by pin.
-
-### SAIF check
-
-**Question.** Does `io.read_saif` read a file that another simulator wrote, and does the activity it gives agree with the counts of the simulation above? The same command prints the answer.
-
-**Setup.** Verilator 5.052 [@verilator] (`SC_VERILATOR`, from nixpkgs, LGPL-3.0-only or Artistic-2.0) is run as a process: its generated C++ is built and run in the work folder and is never linked into our tools. It simulates the same netlist with the same cell models (the copies of the primitives with the power-up state), `-DUNIT_DELAY=#1`, the same stimulus file and the same held inputs. The flags are `--cc --exe --trace-saif --trace-underscore --timescale 1ns/1ps -Wno-PINMISSING -DUNIT_DELAY=#1`. `-Wno-PINMISSING` is the only warning left out. The netlist has two causes of it on purpose: the load cells leave their output open, and each of the 143 `conb_1` tie cells connects only one of its two outputs. The flag also hides a missing input pin, which reads 0 in a two-state simulation. The counts path of the same command runs first and refuses such a netlist: an unconnected input reads `z` in Icarus Verilog, and the run fails on a sampled value that is not 0 or 1 (a test shows it). Any other output of the translation fails the run. The testbench is a Verilog module (the clock, the input vector and the design as `dut`) and a C++ main. The warm-up runs without tracing. The file opens at the sample before the first counted cycle, with the time at 0, and closes at the last sample, so `DURATION` is the counted cycles times the 13 ns period. The harness gives the writer the state after each rising and each falling edge. The flow then runs `io.read_saif` with the scope `TOP/sc_vtb/dut` and a `power.report` with the stored annotation. A tool that runs past 30 minutes is killed with all its child processes.
-
-**What Verilator writes.** A backward file with one entry per bit, the root instance `TOP`, one instance per cell instance, names with a `/` unescaped and bus bits as `name\[i\]` (the [SAIF format](/formats/saif/) page). The reader accepts it with two notes and no refusal. A signal that is 1 when the file opens counts one transition, and the time between two states counts for the value of the first. So the file differs from the counts at the two ends of the window (TC one more for a net that starts at 1, T1 half a cycle off for a net whose first and last value differ), and a clock net has twice the rising edges of the counts. The run predicts each net from the counts with these rules.
-
-**The read report.** The run prints, and gates exactly (`count/...` in `[power.saif]`), how every entry and net matched:
-
-| Class | Entries | Reason |
-|---|---|---|
-| `matched:name` | 15505 | the name is the name of a net |
-| `matched:escape` | 805 | bus bits written `name\[i\]` |
-| `outside_scope` | 842 | the clock and the 420 input bits, in the root scope and in the testbench scope |
-| `cell_internal` | 27013 | the nets inside the cell models, at any depth below a cell instance |
-| `input_pin` | 41202 | an input pin of a cell; the net it reads has its own entry |
-| `pin_no_net` | 80811 | a pin on no net: a supply pin, or an output left open |
-| `duplicate_same` | 15889 | the output pin of a cell; its net has an entry of its own with the same activity |
-| `no_net` | 134 | each is the right side of one of the 134 `assign` statements of the netlist: the netlist reader keeps one of the two joined names, the simulator writes both, and the other name is not used |
-
-The file has 182201 entries. Of the 16312 nets of the design, 16310 are annotated. The other two, `VDD` and `VSS`, are added by the flow, are in no netlist file and have no signal in the simulator; they take the default source. A net of the netlist without an entry fails the run, and so does a net class of the list other than these two (a net of a supply pin, a joined net, a net with an entry that is not used): each is counted exactly.
-
-**The race.** The per-net values of the file are not always the counts. Verilator evaluates the tables of the sequential primitives with blocking assignments, in an order that depends on the declaration order of the cells, and ignores the delay of the instance (`UNIT_DELAY`). A flop that captures the output of another flop on the same clock can take the new value or the old one, by the declaration order of the two. A test with a shift register of three flops declared in two orders shows it: the two simulators agree in one order and differ in the other (`a_shift_register_on_one_clock_depends_on_the_declaration_order_of_its_flops`, ignored, needs `nix develop .#ref`). Of the 16088 nets counted by their changes, 4334 have the values that the rules predict and 11754 do not. The run counts the 11754 by net class, and the counts are exact entries of `[power.saif]`:
-
-| Class | Differ |
-|---|---|
-| Register file | 1006 |
-| Other enable flops | 389 |
-| Plain flops | 6 |
-| Inverted outputs | 44 |
-| Other flops | 4 |
-| Combinational, depth 1 | 275 |
-| depth 2 to 3 | 340 |
-| depth 4 to 7 | 1764 |
-| depth 8 to 15 | 1860 |
-| depth 16 and more | 6066 |
-| Clock network, primary inputs, tie cells, latch outputs, undriven nets | 0 |
-
-The 222 clock nets are all exact. The run also prints the largest difference over all nets counted by their changes (5.6 relative for the density of a net with at least 100 changes, 0.63 absolute for the probability), which is the size of the race on single nets; the class means below differ by at most 1.8 percent.
-
-**Race-free nets.** The order of the sequential cells cannot reach a net with no flop or latch in its fan-in cone, back to the primary inputs and the tie cells: its value is a function of the inputs of the same cycle. 949 of the 16088 nets are of this kind. The run fails when one of them differs from the prediction, and none does. This checks the match of the escaped bus bits and of the flat names net by net for these nets, which a class mean cannot do: a mean is the same when two nets of a class swap their entries.
-
-**Result.** The class means of the file against the counts, relative difference of the density and of the probability, and the power by group:
-
-| Class | Nets | Density, counts | Density, file | Probability, counts | Probability, file |
-|---|---|---|---|---|---|
-| Clock network | 222 | 2.00000 | 2.00000 | 0.50000 | 0.50000 |
-| Register file | 1136 | 0.00190 | 0.00193 | 0.39788 | 0.39840 |
-| Other enable flops | 815 | 0.00811 | 0.00819 | 0.23585 | 0.23969 |
-| Plain flops | 13 | 0.03508 | 0.03524 | 0.26676 | 0.26651 |
-| Inverted outputs | 85 | 0.01587 | 0.01587 | 0.75409 | 0.75493 |
-| Primary inputs | 420 | 0.09952 | 0.09953 | 0.49963 | 0.49963 |
-| Combinational, depth 1 | 594 | 0.03619 | 0.03632 | 0.47470 | 0.47518 |
-| depth 2 to 3 | 640 | 0.04319 | 0.04316 | 0.56819 | 0.56708 |
-| depth 4 to 7 | 2012 | 0.02095 | 0.02097 | 0.63665 | 0.63640 |
-| depth 8 to 15 | 2147 | 0.02631 | 0.02650 | 0.49561 | 0.49539 |
-| depth 16 and more | 8079 | 0.01977 | 0.01999 | 0.46515 | 0.46574 |
-
-The relative differences of the density are at most 1.8 percent (the register file) and of the probability at most 1.6 percent (the other enable flops). The tie cells never change in the counts, and the file counts the start value of a net at 1 as one change, so their density has no relative difference; their probability is the same. The power with the activity from the file against the power with the activity from the counts:
-
-| Group | Part | Difference |
-|---|---|---|
-| Clock network | switching | 0 |
-| Registers | internal | +0.004 % |
-| | switching | +1.31 % |
-| Combinational | internal | +0.63 % |
-| | switching | +0.61 % |
-| Total | | +0.046 % |
-
-The leakage differs by at most 0.12 percent (registers). The differences are those of the trajectories of the two simulators, not of the reader.
-
-**Cost.** Two runs back to back, on a shared box (the one-minute load average at their start was 62 and 21). The translation took 13.1 and 12.8 s (0.95 GiB), the C++ build 32.6 and 29.2 s (up to 16 jobs, about 6 GiB summed over the compilers), the simulation 29.0 and 27.6 s (0.06 GiB), and the file is 15 MiB. The counts path took 340.0 and 348.3 s in the same runs. The output of the two runs is the same apart from the lines with times and the load.
-
-### VCD and FST check
-
-**Question.** Do the VCD and the FST of the same Verilator simulation give, through `io.read_waveform`, the activity of its SAIF file, and the same activity as each other? The same command prints the answer.
-
-**Setup.** The sources, models, stimulus, held inputs and dump times of the SAIF run, run twice more with `--trace` (a VCD) and `--trace-fst` (an FST; `zlib` and `lz4` are in the `ref` shell), each in a folder of its own, because Verilator allows one trace kind for each translation. The flow reads both from tick 0 to the end of the counted cycles (in ps), with the scope `TOP/sc_vtb/dut`, and runs `power.report` after each. The trace of the whole run is not held: the reader scans it in parallel for the bits under the scope.
-
-**Result.** Every net of the design (16312 nets, as `power.report` took it) is compared bit for bit:
-
-- The VCD run and the FST run are equal on every net: density, probability and source. The entry classes and net classes of their lists are equal. Both label 14861 matched bits `escape`, against 805 in the SAIF file: a trace spells a name that holds a `/` or a `[` as an escaped identifier, which changes the label and not the net.
-- The VCD run and the SAIF run are equal on 8641 annotated nets, with the time at 1, the time at X or Z and `TC` the same in the lists of all 16310. On 7669 annotated nets the SAIF density is higher than the VCD density by exactly one toggle over the window, with the same probability. These are the nets that are 1 at the first dump: the SAIF writer counts that value as a change from 0, a VCD has no change there. The two nets with no entry take propagation and are equal.
-
-The power of the VCD run is therefore not the power of the SAIF run. This is a named class of nets, not a tolerance: the total differs by 1.7e-5 relative, and the largest part is the switching of the registers, 6.4e-4. That the class is the only cause is shown by a corrected run, a second run of the flow that reads the VCD and gives the 7669 nets the density and probability of the SAIF run through `activity`: then all 16312 nets and all the power values of every group (leakage, internal, switching) equal the SAIF run bit for bit. The power of the FST run equals the power of the VCD run bit for bit. All of these are gated exactly (`count/trace/...` in `[power.saif]`); the difference of the uncorrected power is kept in a band as the size of the correction.
-
-Against the counts the VCD gives what the SAIF file gives: the race-free nets and the clock nets are exact, and the other nets differ by the same classes (the flops race in Verilator).
-
-**Cost.** The files are 244.8 MiB (VCD), 40.4 MiB (FST) and 15.0 MiB (SAIF) for 80000 cycles of 13 ns. Verilator needs 11.0 s to translate, 21.7 s (VCD) or 84.8 s (FST) to build and 27.0 s or 26.2 s to simulate. The ignored tests `measure_trace_*` of `sc-power` read each file with the matcher, three rounds at 1 and 8 threads, on a host with a load average of 25 to 33 from other jobs (the numbers are for the order of magnitude):
-
-| File | Threads | Wall | CPU | Efficiency | At most one thread busy | Peak RSS |
-|---|---|---|---|---|---|---|
-| VCD 244.8 MiB | 1 | 1.75 to 2.20 s | 1.77 to 2.22 s | 1.0 | 100 % | 185 to 264 MiB |
-| | 8 | 0.47 to 0.55 s | 2.46 to 2.99 s | 0.65 to 0.69 | 26 to 32 % | 189 to 241 MiB |
-| FST 40.4 MiB | 1 | 2.72 to 5.75 s | 2.74 to 5.91 s | 1.0 | 100 % | 187 to 194 MiB |
-| | 8 | 1.63 to 1.66 s | 2.40 to 2.42 s | 0.18 | 67 to 68 % | 195 to 260 MiB |
-| SAIF 15.0 MiB | 1 | 0.37 to 0.39 s | 0.37 to 0.38 s | 1.0 | 100 % | 173 to 178 MiB |
-| | 8 | 0.23 s | 0.44 to 0.46 s | 0.24 to 0.25 | 85 to 86 % | 173 to 267 MiB |
-
-The loaded design alone is 103 to 104 MiB. The VCD of 245 MiB is read in about a quarter of the time at 8 threads that it takes at 1, because its body is cut into byte ranges. The FST speeds up little: its bits are cut into chunks of at most 16384 bits, so a few chunks of work run in parallel, and the header and the table of the signals that every pass reads are the serial part ([waveform reader](/design/formats-and-io/waveform-reader/)); two thirds of its wall time have one thread busy. The SAIF file is the fastest to read because it is the smallest and holds the toggle counts already; the trace holds every change. The memory is the one of the design plus the reader and the records of the matcher.
-
-**What would change it.** A SAIF writer that does not count the value at the start as a change would remove the class and make the power equal without a correction. A trace of a design with a very large number of signals under the scope would need the measure of the memory of the reader at that size.
-
-### Limits
-
-Each value of the run has a band in `bench/reference/timing.toml` (`[power.simulate]`): the run fails when a value is farther from its entry than the larger of 25 percent of the entry and a floor (0.02 for the relative differences of the class means and for the per-net errors, 0.01 for the power), so a result too low fails as a result too high does. The values are the signed relative difference of the class mean of `siliconcraft` against the simulation, the median and the 90th percentile of the relative error per class, and the power differences above. The simulation is deterministic (fixed seed, one process), and the tool does not depend on the thread count. The run reports the interval of each class and fails when a register class is above 5 percent. It also fails when `siliconcraft` has no value for a net of the netlist, or the reference tool for a net that a cell drives (a net that no cell drives, a port, is not in its dump). The reference tool names some nets differently from the netlist reader: a port that an `assign` ties to a net takes the name of the net there (134 nets, for example `outputs_o[393]` is `net70`). Such a net is matched by the name of its driver pin, which both agree on. The mean of a tool for a class is over the nets it has a value for, and the simulated mean it is compared with is over the same nets.
-
-The SAIF check has its own table `[power.saif]` and its own band: the larger of 5 percent of the entry and 1e-4. The two runs of the check are of one netlist, one set of models, one stimulus and one pinned Verilator, and they give the same values to every printed digit, so the band holds no run-to-run noise. The floor of 1e-4 is a hundredth of a 1 percent error of a class mean or of the power, so such an error fails (a test shifts the power and a class mean by 0.01). The counts are exact: the classes of the read report, the nets off their prediction by class, and the race-free nets (none off). The tie cells never change in the counts, so the density of that class is not compared as a relative difference; every other class with no change in the counts fails the run. The clock nets are checked exactly by the run.
-
-What the simulation does not show: the activity of a workload. Its inputs are random, so the states it reaches are those of random instruction words. The comparison with a program is the replay, which needs a mapping from RTL to netlist.
-
-## Workload from an RTL simulation
-
-**Decision.** The workload of `ibex.minimal` is the RTL of the variant (the files of its `filelist.f`, the RTL that the flow synthesises) running a small program in Verilator [@verilator], traced to an FST file. Verilator cannot trace only the registers, so every signal is traced, and the packed struct types are not split, so a register of a struct type is one vector like its flops.
-
-**Testbench.** `bench/reference/ibex-sim/tb.sv` is ours: a clock of 13 ns (the period of the constraints of the routed reference run), a reset that starts high and falls at 1 ns (a flop behind the gated clock has a reset edge) and is released at 123.5 ns, one memory of 64 KiB at `0x00100000` on the instruction and the data port, and a program loaded by `$readmemh` from `+program=FILE`. The memory grants a request in the cycle it is made and answers in the next one. A store to `0x00020000` ends the run: 0 is a pass, any other value the failure code of the program. A trap ends it the same way (an `ecall` passes `a0`, any other cause fails). A load or a store outside the memory, other than the store that ends the run, fails the run. Nothing is hard coded in a path: `+program`, `+trace` and `+max_cycles` are plusargs.
-
-**Programs.** `bench/reference/ibex-sim/programs/*.c`, each self-checking:
-
-| Program | What it does | Words | Cycles | FST | Simulation | Memory (Verilator) |
-|---|---|---|---|---|---|---|
-| `loop_mem` | fills an array from a linear congruential generator, copies it as words, half words and bytes, insertion sort, checks order, sum, xor and the copies | 150 | 17724 | 1.7 MB | 0.2 s | 41 MB |
-| `muldiv` | products against shift and add, the high half of the unsigned and signed products against 16-bit parts, quotient and remainder against `q * d + r == n`, division by zero | 138 | 16578 | 2.0 MB | 0.1 s | 38 MB |
-
-They are built with `riscv32-none-elf-gcc` (`-march=rv32imc_zicsr -O2`, no library) of `pkgsCross.riscv32-embedded` in the pinned nixpkgs (GCC 16.2.0, binutils 2.46; GPL, run as a process, never linked), with `crt0.S` (a vector table, the stack, `main`, the end) and `link.ld`. Ibex starts at the boot address plus `0x80`, so the vector table fills the first `0x80` bytes. The binary becomes words of hex in Rust, no script. The Verilator build of the testbench and the RTL takes 5 s to 12 s (the box was busy in some runs) and 1.3 GB at the peak; the translation would print three `UNOPTFLAT` warnings, of the circular combinational paths of `ibex_id_stage`, `ibex_controller` and `ibex_wb_stage`, and `-Wno-UNOPTFLAT` is the only warning that is turned off. Any other warning of the translation or the build fails the step, so a port of the design that the testbench does not connect cannot pass unnoticed.
-
-**Run.** `cargo xtask bench timing-correlate --design ibex.minimal --rtl-trace` in `nix develop .#ref` builds each program, runs Verilator once per program and writes `out/timing/ibex.minimal/rtl-trace/<program>/trace.fst`. It then runs the exact check, builds the simulators a second time with `--trace` for the VCD files that the reference tool reads (`trace.vcd` and `trace_gate.vcd`, 63 MB and 107 MB for `loop_mem`), and measures the propagation error against the replay (see "Propagation error against the replay"), which writes `propagation-error.txt`, `opensta.txt` and the per-net values `<program>/prop_<variant>.tsv`. It fails on a tool that fails, on a warning or an error of the translation or the build, on a program that does not print `TEST PASSED` and end with exit code 0, on any line of the run other than the pass line and the report lines of Verilator, and on a missing FST. `summary.txt` records the versions of Verilator and of the compiler. Verilator is handed only the headers that the sources `` `include ``, not the directories of the file list: it searches every include directory for modules and would read the primitives of the library that the flow never reads.
-
-**Mapping.** The step reads the trace of each program with `sc-wave` and pairs it with the routed reference netlist, and writes every class with its count and first names to `<program>/mapping.txt`. The flops and the ports are read from the netlist with the compiled library (the flops are the cells that the library describes as flops, clock gates left out), not from cell names; every other sequential cell (a latch, a clock gate) is a class of its own. Flops are paired by the register name rule (`sc_core::reg_name`) and by the packed-array layout. The trace names are `ibex_tb.dut.<instance path>.<register>[bit]`; a flop is `<instance path>/<register>_reg[bit]`, with `/` read as `.` and the scopes of generate blocks kept in the path. Toggles are counted from the release of the reset (123.5 ns), found in the trace from `ibex_tb.rst_ni`, so the values that the reset sets are no toggles of the program.
+**Rules.** The flops and the ports are read from the netlist with the compiled library (the flops are the cells that the library describes as flops, clock gates left out), not from cell names; every other sequential cell (a latch, a clock gate) is a class of its own. Flops are paired by the register name rule (`sc_core::reg_name`) and by the packed-array layout. The trace names are `ibex_tb.dut.<instance path>.<register>[bit]`; a flop is `<instance path>/<register>_reg[bit]`, with `/` read as `.` and the scopes of generate blocks kept in the path. Toggles are counted from the release of the reset (123.5 ns), found in the trace from `ibex_tb.rst_ni`, so the values that the reset sets are no toggles of the program.
 
 The packed-array layout (IEEE 1800, packed dimensions) puts element `e`, bit `b` of an array of elements of `W` bits at bit `e * W + b` of the vector. The trace holds `fifo_i.rdata_q` of `ibex_fetch_fifo` (`logic [DEPTH-1:0] [31:0] rdata_q`, descending ranges) as one vector of 96 bits, and the netlist has `rdata_q_reg[e][b]`. `W` and the number of elements `E` are the largest indices of the flops plus one. The rule applies when `E * W` is the width of the vector, the vector is one variable with the range `[width-1:0]`, and every bit of it has one name. Otherwise the flops of the register are a class of their own, with the first names. The rule assumes that the outer range descends, as in the source; neither the netlist nor the trace says it, and an ascending outer range would reverse the elements.
 
@@ -591,7 +267,7 @@ All 815 bits of the ports of `ibex_minimal_synth` are bits of the same name in t
 
 **Decision.** `power.replay` takes the values of the ports and registers from the RTL trace (FST or VCD) and evaluates the combinational logic of the netlist for every cycle with zero delay. The toggles and the time at 1 of every net whose value the trace determines are exact for zero delay, so no independence of inputs is assumed for them. The result is the activity annotation of the design with the kind `replay` and the source `simulated` (one annotation per design: a later `io.read_saif`, `io.read_waveform` or `power.replay` replaces it and says so, `PWR0098`). `power.report` takes the nets the replay cannot determine through the propagation above, from the simulated nets. The code is the crate `sc-replay` on the simulation kernel `sc-sim` (page `frontend-and-synthesis/simulation-kernel`); the command is in `sc-app`.
 
-**Mapping.** The pairing of Section "Workload from an RTL simulation" is library code of `sc-replay` (`map_names`), called by the command and by the bench, so there is one copy. Ports are paired by name and bit with the signals directly in the scope, flops by the register name rule (`sc_core::reg_name`) and, for an array register that the trace holds as one vector, by the packed-array layout. The layout assumes a descending outer range of the RTL array. The netlist does not keep the range and the replay holds no elaborated RTL, so the assumption is a note (`RPL0001`) that names the number of flops paired by it. Two more assumptions are stated here: a flop holds the polarity of its register (a flop that synthesis inverted is replayed with the wrong value, and only the exact check below sees it), and flops that share one register bit (a register that synthesis duplicated) all take its value (`RPL0025`). Every flop, other sequential cell, trace bit, port bit and net is in one class with a count, its first names and a code of its own (`RPL0025` to `RPL0049`). The toggles of a trace bit are read only for the unpaired bits of a register that has flops, to class them as constant or toggling in the window (one activity pass over the variables of those bits); the pairing needs no other pass over the trace.
+**Mapping.** The pairing of the section above is library code of `sc-replay` (`map_names`). Ports are paired by name and bit with the signals directly in the scope, flops by the register name rule (`sc_core::reg_name`) and, for an array register that the trace holds as one vector, by the packed-array layout. The layout assumes a descending outer range of the RTL array. The netlist does not keep the range and the replay holds no elaborated RTL, so the assumption is a note (`RPL0001`) that names the number of flops paired by it. Two more assumptions are stated here: a flop holds the polarity of its register (a flop that synthesis inverted is replayed with the wrong value, and only a simulation of the netlist sees it), and flops that share one register bit (a register that synthesis duplicated) all take its value (`RPL0025`). Every flop, other sequential cell, trace bit, port bit and net is in one class with a count, its first names and a code of its own (`RPL0025` to `RPL0049`). The toggles of a trace bit are read only for the unpaired bits of a register that has flops, to class them as constant or toggling in the window (one activity pass over the variables of those bits); the pairing needs no other pass over the trace.
 
 **Clock.** `clock` must be an input port of the top module (`RPL0014`), so a signal that is not the clock is never sampled as data. The nets the clock port reaches through combinational cells and clock gates are the clock network and are never simulated as values: a sample per cycle says nothing about a clock. A net that reaches the clock pin of a flop, a latch or a clock gate (searched back through combinational cells and the clock pin of a gate) and is not on that network belongs to another clock or gates a clock in logic. It is the class `other_clock` (`RPL0015`) and is not simulated either. A matched flop whose clock pin the sampling clock does not reach is counted with its name (`RPL0016`): its value per cycle is the register's only if both clocks are the same.
 
@@ -619,50 +295,6 @@ A part is counted when every value it reads is known: a simulated net, the state
 - *Not counted:* inout pins, supply pins, a part larger than the counts read (more than 12 variables in a condition, more than 12 pins to share a change over, more than 64 parts of a cell), and a clock behind an inverter, a mux or a divider.
 
 The counts are stored with the annotation by instance name (the sections `activity.cells.*`): the cycles, and for each counted instance the key of its library cell and of the layout of its parts (a hash of the cell name and of the items of each part in order), the mask of its counted parts and their counts in part order. `power.report` reads them back, matches the instance names to the design (`PWR0106` for a name the design lost), uses an instance only when the key matches the library cell and the counts fill exactly the parts the mask names (`PWR0105`: another library, another corner with another order of groups, or a cell swapped to another master of the same name), takes none when they are too many to address (`PWR0108`), and reports per group how much of the leakage and the internal power came from counts (`PWR0107`). A checkpoint written before this layout, or with an activity annotation and no counts sections, does not load: formats stay as they are until the first release candidate.
-
-**Exact check.** `bench timing-correlate --design ibex.minimal --rtl-trace` also simulates the routed netlist with the cell models of `io.write_cell_models` (zero delay, flops as nonblocking assignments) in Verilator under the same testbench and program, reads the gate-level FST with the matcher of `io.read_waveform`, and requires the replay to equal it. The clock rises at `t_k = t_0 + k P`, and every net of the gate-level run changes only at a rising edge, so the gate-level window is `[t_0 - P, t_{N-1} - 1]`: the value at its begin is the sample of cycle 0, the changes in it are those between consecutive samples, and the last sample is held for `P - 1` ticks. So `TC` equals the replay's toggles and `T1 = P x ones - last` over `T0 + T1 = N P - 1`, compared exactly (equal integers give equal quotients). The check first requires every rising edge of both traces to be at `t_0 + k P`, in windows of 8 cycles (the first and last edge and the count of each window), not only the mean period. The same window samples every matched flop output of the gate-level trace against the RTL register bit, cycle by cycle. The build of the gate-level testbench turns off `PINMISSING` for the file of the netlist only (a control file), after the check that no input pin of the netlist is open (323 output pins drive no net). The limit of the check: the cell models and the replay both come from the compiled library functions, so a wrong compile of a Liberty function is in both and the check does not see it. Any difference fails the step.
-
-The counts of the cells are checked by scalar code in the bench that shares nothing with the kernel graphs or the programs of the replay (`rtl_counts.rs`):
-
-- It makes its own list of the parts of every library cell from the Liberty groups (the leakage part, each pin with groups, each group, related pin and edge, and the counts of unmatched, all and shared changes) and requires the list of the replay to equal it for every cell of the design, so a group the replay leaves out is a failure. A test requires the two lists equal for every cell of the sky130 library, and the scalar count equal to the count of the graphs on random values of the pins for 24 real cells (flops with and without reset, scan flops, clock gates, buffers, inverters, complex gates).
-- It finds the nets that carry a pulse by its own search from the clock port (buffers, and clock gates by their enable pins), and requires for each of them that the net is 0 before every rising edge and, before the falling edge that follows the rising edge of cycle `t - 1`, 1 exactly when the net pulses in cycle `t`. That is the gate-level trace against the pulse of the check, for the gated clocks too. The set of pulse nets and the number of pulsing cycles of each (the ones of the tick row of the replay) must equal the replay's.
-- It decides for every part of every instance whether it is counted, in which class it is not, or whether it is of the other kind (a pulse part off a pulse net, a pin part of a buffer on one), from what the part reads, and requires the class of every part, the counts of every class and the total of the parts of all instances to equal the replay's. For every counted part it counts, cycle by cycle, from the gate-level samples of the pins (every net is known there), what each count means by the rules above, and requires every count the replay made to equal it.
-- The stored form is applied back to the design and must equal the counts of the replay, and `power.report`'s `analyse` runs on the counts of the replay and on the scalar counts and must give the same power for every group and instance, bit for bit. The energy itself (the tables, the slews and the loads) is the same code on both sides, so it is not checked here; the comparison with the power of an outside tool on the gate-level trace is a separate step.
-
-Both programs, from the release of the reset (123.5 ns):
-
-| | `loop_mem` | `muldiv` |
-|---|---|---|
-| cycles in the window | 17716 | 16570 |
-| nets simulated by the replay | 16088 | 16088 |
-| equal in toggles and in time at 1 | 16088 | 16088 |
-| toggles or time at 1 differ, no gate-level entry | 0 | 0 |
-| matched flops compared in every cycle, differ | 1968, 0 | 1968, 0 |
-| not simulated: clock | 222 | 222 |
-| other classes | 0 | 0 |
-| nets that carry a pulse (check, replay); equal to the gate-level trace | 222, 222; 222 | 222, 222; 222 |
-| instances with parts; counted parts (leakage, pin, pulse) | 15613; 66785 (13244, 53141, 400) | 15613; 66785 (13244, 53141, 400) |
-| counts compared, equal | 327235, 327235 | 327235, 327235 |
-| parts of all instances (check, replay); of the other kind | 69154, 69154; 2418 | 69154, 69154; 2418 |
-| parts not counted by class, check and replay: `pin` | 2369, 2369 | 2369, 2369 |
-| other classes (`state`, `latch`, `clock`, `no_clock`, `too_large`, `inout`) | 0 | 0 |
-| output changes; with the energy shared over more than one decisive pin; no group applies | 27372068; 2119643; 0 | 29992075; 2762439; 0 |
-| power from the scalar counts against the replay's | equal | equal |
-
-The 222 nets of the clock network all carry a pulse, among them the nets behind the clock gates, so no part is in the class `clock` and the registers and the clock tree are counted. The 2369 parts of the class `pin` read a pin that is not simulated, which in this design is a pin on a net of the clock network (every other net is simulated): a condition that names the value of a clock pin.
-
-**Power of the replay against the model.** The same run gives the power of the routed netlist in nW with the constraints of the flow (`flow.sdc`), from the replayed activity, once with the probability model for the leakage and the internal power (the model of "Power of an instance" on the simulated nets) and once with the counts. The model reads the default group and the uncovered leakage states by the rules of the counts. Switching power is the same in both (the same exact toggles, the clock nets at the period of the trace). The part in brackets is what came from counts, `loop_mem`:
-
-| Group | leakage, model | leakage, counts (from counts) | internal, model | internal, counts (from counts) | switching |
-|---|---|---|---|---|---|
-| clock network | 3.8 | 3.8 (0) | 4 967 735 | 4 967 456 (4 967 456) | 2 207 760 |
-| registers | 25.4 | 25.4 (0) | 8 217 082 | 8 216 590 (8 216 590) | 69 542 |
-| combinational | 32.7 | 32.8 (32.4) | 1 087 880 | 1 087 871 (1 087 871) | 1 405 727 |
-| total | 61.9 | 62.0 | 14 272 697 | 14 271 917 | 3 683 029 |
-
-On `muldiv` the totals are 62.0 and 62.1 nW of leakage and 14 522 604 and 14 518 385 nW of internal power, and 4 017 849 nW of switching power; the combinational internal power is 1 333 387 against 1 329 994. The internal power from counts is within 0.26 percent of the model in every group of both programs (the combinational group of `muldiv` moves most, by -0.25 percent, and the total by -0.03 percent): the two readings agree where the cells follow the independence assumption of the model, and no outside reference says which is closer, so the counts do not claim a gain in accuracy. They show where the model's assumption holds (the registers and the clock tree, whose cells switch with their clock) and give the per-arc and per-state numbers the model cannot give. The leakage parts of the registers and the clock tree read the value of a clock pin, which is not simulated (the class `pin`), so their leakage stays on the model.
-
-The 16310 nets are 16088 simulated (98.6 %) and 222 of the clock network.
 
 **Cost.** The bound on the memory, in bytes, is `100` per net (the tables of the plan), `96 + 8 W` per node (graph, counts, level, order and slot while the graph is built, and the values of a block), for the counts of the cells `5` per part of every instance with power data while the plan is built and, per counted instance, `20`, `4` per variable of its program and `8` per counter, `160` per trace bit under the scope (the names and the keys of the pairing), `21 + 32 W` per sampled bit, the budget `G` of the sampler's groups (the unpacked chains of the runs of an FST section it holds, see the waveform reader), and per thread `8 W` bytes per operation of the largest program (the scratch of a task of the counts). The graph holds the nets and the pulse nodes of the clock gates only. The replay gives `G` to the sampler, so the bound charges what the sampler is allowed to hold, and that does not grow with the pool when the memory is short: `G` starts at the sampler's default of 16 MiB per thread and `W` at 16, and while the bound is above `memory_mb` (default 1024), `G` is halved down to 16 MiB, then `W` down to 1. On a pool of 64 threads the default of `G` alone is 1 GiB, so a charge of 16 MiB per thread would fail every replay at the default limit; a test replays a small design at 64 and 96 threads with the default words and the counts of one thread. `G` is lowered before `W` because `W` sets the work per block of the kernel, while `G` only sets how many groups a large FST section is read in, and neither changes a count. A bound above the limit at `W` of 1 and `G` of 16 MiB is `RPL0009`, and an allocation that fails is `RPL0013`. The plan knows every term but the sampler's from the library and the instances, so it checks the bound at `W` of 1 and the smallest `G` when the numbers of nodes and counters are known, before the graph and the temporaries of its build are allocated: a replay that does not fit stops there, not after the allocation. A test requires the sizes the check sees to equal those of the plan that is built. The process memory that the replay added stayed below the bound in every run measured.
 
@@ -699,121 +331,6 @@ The nets alone are as fast as before the counts at 8 threads (0.388 to 0.391 s a
 
 **What would change it.** A trace that keeps the packed array dimensions, or a record of the RTL ranges in the design, removes the assumption of `RPL0001`. A trace of a netlist with several clock domains needs one sampling clock for each. A glitch-aware evaluation with the arc delays of the timer would count the hazards inside a cycle that the zero-delay replay cannot. The reference tool on the gate-level trace agrees with the model on the same activity to 0.05 percent, and the counts differ from the model by up to 0.45 percent (the leakage of the combinational group) and 0.21 percent (its internal power in `muldiv`). No outside tool reads counts, so none says which of the three rules that are ours (the shares of simultaneously changing pins, the default group and the active clock edge of a sequential arc) is closer; the counts are the exact reading of the trace under those rules, and the model and the tool are the independent-pin reading. A clock behind an inverter, a falling-edge flop, a latch and a clock mux are classes of parts and keep the model; counting them needs the active edge of the register in the reading of the old and the new values. A count per set of decisive pins (instead of the shares stored in units) would let `power.report` change the rule without a new replay, at a factor of the number of related pins in the memory of the counters.
 
-## Propagation error against the replay
-
-**Decision.** The replay of a trace is exact for zero delay (the exact check above), so it is the reference for the activity that `power.report` propagates. `bench timing-correlate --design ibex.minimal --rtl-trace` measures the error of the propagation against it, per net and per group of power, on the two programs. It tells the error of the formula on one cell from the error that a cone accumulates, and a reference tool reads the same traces. The propagation is not changed by this measure; the numbers say where its error is. The limits are the `[[replay]]` entry of `bench/reference/timing.toml`: counts are exact (the shares below are counts of nets), a power error is held to 0.001 of the replayed power of its group and part, and every other value to 0.1 % (the run is deterministic). A test fails a change of 1 % of the power of a group.
-
-**Inputs.** The routed netlist and constraints of the reference run, the two programs of "Workload from an RTL simulation" and the replay of each from the release of the reset. The testbench clock has the period of the constraints (13 ns). The replay gives the clock nets the density of the trace period (`2 / period`), so data and clock share one time base; a trace at another period than the constraints raises `PWR0103` in `power.report`, which names both periods. The runs are steps of one flow with the same power model, so they differ only in the activity they start from:
-
-- **(a) registers and ports given.** The matched input ports and every output of a matched flop (2473 nets) take their replayed density and probability. Every other net is propagated. This is the propagation through the logic between registers.
-- **(b) ports given.** The matched input ports alone (420 nets) take their replayed values. The registers take the register rule. This is the vectorless estimate for a known input workload.
-- **(c) default.** Every input takes the input default of the knobs. Printed for the power only.
-- **(d) flop outputs propagated.** Every simulated net but the 2053 flop outputs (14035 nets) takes its replayed value, so a flop output is the register rule on exact inputs, the case of the random-input simulation.
-
-The replay of the same trace is the reference: `power.replay`, then `power.report`. The run checks itself and fails on any of these, with or without knobs (the limits alone are skipped under a knob):
-
-- the replay step of the flow differs from the replay of the bench on a net (density to 1e-6, probability to 1e-9);
-- a given net of (a), (b) or (d) has another density (1e-6 relative) or probability (1e-9) than its replayed value;
-- the one-step value (below) of a net whose cell reads given nets only differs from (a);
-- the VCD files differ from the FST files.
-
-The 222 nets of the clock network have no replayed value and are not compared. The power of the replay is the power of `power.report` on its annotation: the switching power from the exact densities, and the internal power and the leakage from the counts of the arcs, the edges and the states where the replay has them ("Counts of the cells").
-
-**VCD files.** The reference tool reads VCD, so the simulators are built a second time with `--trace` and run on each program (`loop_mem`: 63 MB for the RTL and 107 MB for the gate-level trace). The step checks that these files hold what the FST files hold: the replay of the RTL VCD equals the replay of the RTL FST on all 16088 simulated nets (toggles, cycles at 1 and last value) and on the window, and the exact check of the gate-level VCD against the RTL VCD passes (16088 nets equal, 1968 flops equal in every cycle). With the exact check of the FST files, the gate-level VCD equals the gate-level FST on every net the replay simulates.
-
-**Per net.** A net is within 10 % when its density is at most 10 % off the replayed density, and within 2x when it is between half and twice. A net that is idle (density below 1e-9 per ns) in the replay and in the estimate counts as within both. A net idle in only one of them is in neither, and is counted on its own. The ratio is the estimate over the replay, for the nets that neither side leaves idle. `derived` is the 13472 simulated nets that are neither ports nor flop outputs and are at a distance from a given net; the other 143 simulated nets are constants (tie cells and what only they drive), idle in both, and are in the row `no given net` only. The first value of each pair is `loop_mem`, then `muldiv`:
-
-| Nets | in 10 % | in 2x | ratio p50 | ratio p90 | replay idle, estimate not | estimate idle, replay not |
-|---|---|---|---|---|---|---|
-| (a) derived | 28.5 %, 25.5 % | 41.1 %, 41.5 % | 2.76, 2.37 | 35.3, 19.1 | 2642, 2827 | 0, 10 |
-| (b) derived | 12.6 %, 11.6 % | 24.1 %, 22.8 % | 1.04, 0.72 | 29.1, 7.8 | 4385, 4359 | 198, 431 |
-| (b) flop outputs (2053) | 23.3 %, 17.4 % | 30.7 %, 21.6 % | 0.33, 0.01 | 1.63, 1.07 | 1002, 1082 | 32, 41 |
-
-The high quantiles belong to single nets (the 0.99 quantile of the ratio is 847 and 623 in (a)). The error weighted by the replayed density, the sum of the absolute difference over the sum of the replayed density, counts a net by its toggles: it is 4.86 and 3.62 for the derived nets of (a) and 1.85 and 1.41 for those of (b). The difference of the probability is small where the activity is given and large where it is not: its median over the derived nets is 0.0047 and 0.0047 in (a) and 0.039 and 0.041 in (b), its 0.9 quantile 0.135 and 0.154, and 0.379 and 0.360.
-
-**Depth.** The level of a net is the most combinational cells on a path from a given net (a port or a flop output). In (a) the median ratio is 1.00 for the first four levels and the share within 2x falls with the level:
-
-| Level of the derived nets | Nets | in 10 % | in 2x | ratio p50 | replay idle, estimate not | above one toggle per cycle |
-|---|---|---|---|---|---|---|
-| 1 | 594 | 92.9 %, 92.3 % | 97.8 %, 96.8 % | 1.00, 1.00 | 3, 5 | 0, 1 |
-| 2 | 336 | 77.7 %, 71.7 % | 92.9 %, 87.5 % | 1.00, 1.00 | 2, 16 | 0, 0 |
-| 3 | 304 | 60.9 %, 59.5 % | 83.2 %, 77.0 % | 1.00, 1.00 | 10, 21 | 0, 0 |
-| 4 | 320 | 51.2 %, 52.8 % | 79.7 %, 70.9 % | 1.00, 1.00 | 21, 34 | 0, 0 |
-| 5 to 8 | 2100 | 43.0 %, 41.4 % | 62.6 %, 60.3 % | 1.67, 1.65 | 207, 262 | 0, 0 |
-| 9 to 16 | 2026 | 17.2 %, 12.2 % | 35.0 %, 46.4 % | 2.50, 2.03 | 158, 101 | 62, 122 |
-| 17 and more | 7792 | 18.2 %, 15.1 % | 27.1 %, 26.3 % | 4.64, 3.99 | 2241, 2388 | 1296, 1319 |
-
-A zero-delay net toggles at most once per cycle, so an estimate above one per cycle is wrong for the replay: 1358 and 1442 derived nets of (a), all at levels 9 and deeper but one of `muldiv`, at level 1. The replay has no glitches, so for deep arithmetic it is a lower bound of the toggles of the real circuit, and the error of the real power at the deep levels is smaller than the one shown. The bench also prints the table by the least cells from a given net. There 874 and 1081 of the nets one cell from a given net are idle in the replay and not in the estimate, against 3 and 5 at level 1, where the cell reads given nets only: those nets read a propagated net on another path.
-
-**One step.** The error of (a) per level does not tell why it grows. Three causes are mixed in it: the error of the formula on one cell, the error that a cone accumulates from the cells before it, and the kind of cell or module. The one-step measure isolates the first. For each derived net it applies the formula of `power.report` (the transition density of the truth table of the driving cell [@najm-transition-density]) to the replayed probabilities and densities of the nets the cell reads, so no input is propagated, and compares the result with the replay. A check requires it to equal (a) on every net whose cell reads given nets only (level 1). The sums of the density over the 13615 derived nets, in toggles per ns:
-
-| | replay | one-step | (a) |
-|---|---|---|---|
-| `loop_mem` | 84.3 | 107.8 | 487.8 |
-| `muldiv` | 104.1 | 128.4 | 472.8 |
-
-The random-input simulation found one step 2 to 36 percent too high; here the formula on exact inputs adds 23.6 and 24.3 toggles per ns, 5.8 % and 6.6 % of the 403.6 and 368.7 that (a) adds: the other 94 % and 93 % are accumulated along the cones. With exact inputs 67.3 % and 65.1 % of the derived nets are within 10 % of the replay and 85.2 % and 85.9 % within 2x (in (a): 29.2 % and 26.3 %, 41.7 % and 42.1 %), the median ratio is 1.00 and the weighted error 0.31 and 0.28 (in (a): 4.86 and 3.62). By level:
-
-| Level | one-step in 2x | one-step weighted error | (a) in 2x | (a) weighted error |
-|---|---|---|---|---|
-| 1 | 97.8 %, 96.8 % | 0.072, 0.070 | 97.8 %, 96.8 % | 0.072, 0.070 |
-| 2 | 94.0 %, 89.0 % | 0.173, 0.186 | 92.9 %, 87.5 % | 0.194, 0.205 |
-| 3 | 89.5 %, 81.6 % | 0.167, 0.238 | 83.2 %, 77.0 % | 0.303, 0.389 |
-| 4 | 94.1 %, 94.1 % | 0.062, 0.080 | 79.7 %, 70.9 % | 0.318, 0.454 |
-| 5 to 8 | 85.0 %, 86.1 % | 0.239, 0.210 | 62.6 %, 60.3 % | 0.683, 0.684 |
-| 9 to 16 | 90.3 %, 87.9 % | 0.204, 0.212 | 35.0 %, 46.4 % | 1.817, 1.453 |
-| 17 and more | 81.7 %, 84.0 % | 0.412, 0.347 | 27.1 %, 26.3 % | 7.882, 5.748 |
-
-The error of one cell stays between 0.06 and 0.41 at every level; the cumulative error grows from 0.07 at level 1 to 7.9 and 5.7 at level 17 and more. So depth explains the growth through accumulation: a net carries the error of the cells on its cones, not a larger error of its own cell. The same measure by module group, with the nets of each group in `loop_mem` and `muldiv` (the sums are in toggles per ns, `loop_mem` then `muldiv`):
-
-| Group | Nets | replay | one-step | (a) |
-|---|---|---|---|---|
-| `multdiv` | 2335 | 14.7, 17.1 | 18.6, 21.0 | 201.4, 170.7 |
-| `alu` | 956 | 12.7, 18.9 | 17.7, 24.7 | 81.0, 88.4 |
-| nets of `ex_block_i` itself | 202 | 1.6, 1.9 | 2.0, 2.3 | 46.2, 35.6 |
-| `if_stage_i` | 1800 | 23.0, 24.9 | 29.3, 31.5 | 60.0, 67.7 |
-| the other 8 groups | 8322 | 32.4, 41.2 | 40.3, 48.9 | 99.1, 110.3 |
-
-The execute block (the first three rows, 3493 of the 13615 nets) has 34 % and 36 % of the replayed density, 67 % and 62 % of the density of (a) and 74 % and 70 % of its excess. By cell type the largest excess of (a) in `loop_mem` is in `o21ai_0`, `nand2_1`, `fa_1`, `a21oi_1` and `nor2_1`; the sums of `o21ai_0` (1047 nets) are 10.5, 16.6 and 94.5, those of `nand2_1` (1224 nets) 10.3, 11.9 and 59.0, and those of `fa_1` (452 nets) 4.3, 7.0 and 47.0. The formula is high on exact inputs for the cells of arithmetic: the median one-step ratio of `fa_1`, `ha_1`, `xor2_1` and `xnor2_1` is 1.4 to 1.6 in `loop_mem`.
-
-The measure does not separate two causes inside the error of one cell, and does not separate them in the accumulated part either. The formula assumes independent inputs and input changes that do not coincide. A cell whose inputs are correlated, or change together, breaks the first or the second, and a synchronous zero-delay run makes every change of a cycle coincide. On exact inputs 671 and 532 nets are idle in the replay and not in the one-step estimate (of the 2642 and 2827 of (a)): the cell never changes where its inputs do. The excess of (a) is not carried in from the leaves, which are exact: with them (a) still has 4.8 and 3.8 times the switching power of the logic of the replay. The measure does not tell how much of the accumulated 94 % is reconvergent correlation and how much coincident changes.
-
-**Registers.** The register rule gives a flop output its density from the next-state function and the densities and probabilities of its inputs. In (b) those inputs are propagated, so (b) cannot tell the rule from its inputs. In (d) they are exact. By class of flop (the flops of the register file are the instances under `register_file`; an enable flop is an enable flop cell or has a next state that reads the output of the flop within four cells), `loop_mem` then `muldiv`:
-
-| Flops | in 10 %, (d) | in 10 %, (b) | in 2x, (d) | in 2x, (b) | ratio p50, (d) | ratio p50, (b) | replay idle, estimate not, (d) | replay idle, estimate not, (b) |
-|---|---|---|---|---|---|---|---|---|
-| enable (1050) | 89.7 %, 89.5 % | 44.9 %, 33.7 % | 98.2 %, 97.1 % | 57.1 %, 42.0 % | 1.00, 1.00 | 0.64, 0.54 | 1, 1 | 294, 403 |
-| plain (11) | 90.9 %, 90.9 % | 27.3 %, 27.3 % | 90.9 %, 90.9 % | 27.3 %, 27.3 % | 0.91, 0.92 | 0.00, 0.00 | 0, 0 | 6, 6 |
-| register file (992) | 100 %, 100 % | 0.5 %, 0.0 % | 100 %, 100 % | 2.8 %, 0.0 % | 1.00, 1.00 | 0.02, 0.00 | 0, 0 | 702, 673 |
-
-On exact inputs the rule is close: 90 % of the enable flops are within 10 %, the weighted error is 0.15, and the flops of the register file are exact. The low register densities of (b) (the median flop output is at 0.33 and 0.01 of its replayed density) come from the propagated inputs of the flops: 702 and 673 flops of the register file are idle in the replay and in (d), and are estimated active in (b). The switching power of the registers on exact inputs is +5.2 % and -1.6 % of the replay. The sign of the error of the rule follows the inputs: the random-input simulation found it 1.6 times too high for redrawn random inputs (0.02616 against 0.01592 simulated for the other enable flops). The measure finds no error of the rule that a correction would remove; what (b) shows is the cost of the propagated inputs, which is the error of the cones above.
-
-**Power.** The error against the replay, relative, `loop_mem` then `muldiv`; the replay has 16.4 mW and 17.3 mW in total, of which the combinational logic is 3.2 mW and 4.2 mW:
-
-| Group and part | (a) | (b) | (c) default | (d) |
-|---|---|---|---|---|
-| clock network, total | -0.0 %, -0.0 % | -1.4 %, -1.3 % | -0.2 %, -0.2 % | +0.0 %, +0.0 % |
-| registers, internal | +1.3 %, +1.5 % | -0.5 %, -0.5 % | -0.5 %, -0.5 % | +0.0 %, -0.1 % |
-| registers, switching | +0.0 %, +0.0 % | -14.9 %, -24.6 % | -41.0 %, -46.4 % | +5.2 %, -1.6 % |
-| combinational, internal | +394 %, +299 % | +94 %, +52 % | +1.8 %, -16.4 % | +0.0 %, +0.2 % |
-| combinational, switching | +383 %, +284 % | +118 %, +59 % | +17.2 %, -10.3 % | +0.0 %, +0.0 % |
-| total | +77.0 %, +69.8 % | +21.3 %, +12.9 % | +2.1 %, -3.4 % | +0.0 %, -0.0 % |
-
-The leakage of `power.report`, which reads state probabilities where the replay counts the cycles of each state, is within 2.8 % of the replay in every run and group (the combinational group of (b) is the largest, -2.8 % and -2.7 %). The macro and I/O groups are 0 on both sides. The propagation from exact leaves gives 4.8 and 3.8 times the switching power of the logic of the replay, and the register rule and the input default lower it, so the total of (b) and (c) is closer than the parts. The total of (c) is not evidence of a good estimate: its combinational error is +17 % for one program and -10 % for the other. With the flop outputs propagated and everything else exact (d), the switching power of the logic is the replay's (its nets are given), its internal power is within 0.2 % and its leakage within 0.5 % (the counts against the probability model), and the switching power of the registers is within 5.2 %.
-
-**Reference tool, gate-level trace (i).** `read_vcd -scope ibex_tb/dut` on the VCD of the routed netlist simulated with the cell models (the simulation of the exact check, built with `--trace`). Both reads use one window, the one of the exact check: from one period before the first edge to the tick before the last. The tool annotates 58229 pins by name: 421 input and 394 output port bits, 7826 flop pins and 49588 other pins, and none is left unannotated. A Tcl loop prints the activity and the origin of every output pin on a net (15889 `ALL` lines) and of every input port (421 `PORT` lines). Every one of the 16088 simulated nets has a line with the origin `vcd`: 15954 by name (420 of them input ports) and 134 by the driver pin. The netlist names those 134 nets through an `assign` of an output port to a tie cell (`outputs_o[393]`), where the tool names the net `net70`; both have the driver pin of the same tie cell, and the step pairs them by that pin and compares them. A dumped name that no replay net matches by name or by driver pin fails the run; there is none.
-
-The density of the tool equals the replayed density to 1e-5 relative on 16085 nets in both programs. Three names of one net (`outputs_o[216]`, `net393` and a net of the fetch FIFO) are one toggle off in both programs: the tool counts one toggle fewer than the trace on that signal, and reading to the tick of the last edge, one tick later, gives the replayed density (one run on `loop_mem`: 3.06372e7 per second). The cause is not found. The probability is within 0.0005, the three decimals that the tool prints (`0.500`), so this is an agreement to the printed precision. The step runs `power.replay` twice, once with `cell_counts` on and once off (`cell_counts = false`, the model of "Power of an instance" on the same exact activity), each with its `power.report`; the second replay costs a fraction of a second. Against the replay without counts the power of the tool is within 0.05 % in every group and part in both programs (the largest is 0.049 %, the internal power of the clock network), held to 0.1 % of the replayed power. Against the replay with counts it is within 0.06 % except two parts: the leakage of the combinational group (-0.45 % and -0.37 %, the total -0.24 % and -0.20 %) and the internal power of the combinational group of `muldiv` (+0.25 %). These are measured values of the bench, not limits of the tool. The tool weighs each `when` state of the leakage and each internal power group by the probability that the condition holds, computed from the duty of each pin as if the pins were independent (`evalBddDuty` and `findLeakagePower` in `Power.cc`), as the model does; the counts take the time in each state and the arc of each change from the replay. So the two agree on equal activity, and the counts differ from the model, and from the tool, by what the pins of one cell do together in the trace. The replay with counts differs from the one without by -0.01 % to +0.03 % in the internal power of the groups (-0.21 % in the combinational group of `muldiv`) and by +0.45 % and +0.37 % in the leakage of the combinational group, and equals it in the switching power.
-
-**Reference tool, every line of its output.** Each line is in a class, and a line in no class fails the run. In both reads and both programs: 15889 `ALL` lines, 421 `PORT` lines, 323 `NONET` lines (an output pin on no net, such as the `clkload` cells; the netlist has 323 such pins), no `ALLERR` line (a pin the loop cannot read), 4504 `EP` lines, the `UNITS` line, 5 `Warning 198` (the black boxes of the filler and tap cells `fill_1`, `fill_2`, `fill_4`, `fill_8` and `tapvpwrvgnd_1`; any other warning, and a black box of another cell, fails the run), 58233 lines and 2 markers of the annotation report, 11 lines of the power table and 3 count lines. The 612 drivers that `report_parasitic_annotation` lists as unannotated are 267 input port bits, 21 flop output pins and 324 pins of other cells; the count the tool prints equals the lines it lists, and `Annotated 58229 pin activities` equals the pins the report lists and its summary. A net that two lines name, an `ALL` or `PORT` line that does not read, and a count that disagrees with its list also fail the run (none).
-
-**Reference tool, RTL trace (ii).** The same read on the VCD of the RTL. It annotates 815 pins, the 815 port bits (421 input, 394 output), and no flop pin: the registers of the RTL are named `x_q` and the flops of the netlist `x_q_reg[n]`, so nothing else has the name of a signal. The 420 input ports that the replay simulates carry the replayed activity in both programs (density to 1e-5, probability to 0.0005), so (ii) starts from the same ports as (b). The other 57414 pins (7826 of flops, 49588 of other cells) are propagated or take the default; the dumped nets have the origin `clock` (10), `input` (143), `propagated` (15737) and `vcd` (420). Against the replay its density has the median ratio 7.6 and 2.7 over the derived nets, and 10.9 % and 10.3 % of them are within 10 %; its power is +263 % and +146 % in total, +2012 % and +851 % in the switching power of the registers, where (b), which starts from the same 420 ports, is +21 % and +13 %. The register rule and the propagation of the reference tool differ from ours ("Differences from the reference tool"); this measure shows their effect on a workload.
-
-**Limits of the measure.** Two programs of 17716 and 16570 cycles on one design. The workload leaves a share of the logic idle (2642 and 2827 of the 13472 derived nets in (a), a fifth), and the error of an idle net is a property of the program. The zero-delay reference has no glitches. The depth and the level are the structure of the routed netlist. The one-step measure applies the formula of `power.report` to the replayed inputs of each cell, so it measures the formula as `power.report` evaluates it, not another method.
-
-**What would change it.** The accumulated 94 % is the part to attack: the formula on exact inputs adds 6 % of the excess. A bound of one toggle per cycle changes 1358 and 1442 nets of (a) and not the median at levels 5 to 8, so it is no remedy alone. A method that is exact for reconvergent inputs, by small windows or by correlation of the inputs [@ghosh-switching-activity], is a decision of its own, to be measured with this step: the target is the share of nets in 2x per level and the weighted error of (a), with the glitch-free reference as a lower bound at the deep levels. Separating reconvergent correlation from coincident changes needs a measure that gives the formula the joint distribution of the inputs of a cell. The register rule is not changed by this evidence: on exact inputs it is close and of no fixed sign, and the low register densities of (b) come from the propagated inputs; with a trace the matched flops take their replayed values (a) and the rule is not used for them. A trace with the registers of the RTL under the names of the flops (a netlist with its register names kept) would let the reference tool match them, and (ii) would then start from the same values as (a).
-
-
 ## Serial parts and cost
 
 The activity solution and the power evaluation run in parallel: the arcs, the levels, the components, the waves of a component, the instances and the sums. The results are the same at any thread count, and the tests compare them bit for bit at 1 and 8 threads. The serial parts are small beside the work:
@@ -832,5 +349,5 @@ On `ibex.minimal` the activity solution takes 60 sweeps, 0.15 s at one thread an
 ## Revisit when
 
 - A library with operating conditions per corner is used: the voltage comes from the scenario.
-- Vector activity of a workload exists: the defaults and the register rules are checked against it. The simulation above checks the method under its own assumptions only.
+- Vector activity of a workload exists: the defaults and the register rules are checked against it. The measurements above check the method under their own assumptions only.
 - A published rule for the correlation of slow inputs from cycle to cycle exists: it replaces the bound.

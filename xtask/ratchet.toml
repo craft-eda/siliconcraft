@@ -1,8 +1,8 @@
 # Ratchets (see `src/ratchet.rs`): debts that may only shrink. `cargo xtask ratchet --bless`
 # rewrites this file from the code and refuses to raise a count or add a file.
 
-too-many-lines = 662
-too-many-arguments = 179
+too-many-lines = 638
+too-many-arguments = 174
 
 hash-collections = [
   "crates/sc-aiger/src/model.rs",
@@ -153,15 +153,7 @@ hash-collections = [
   "xtask-stack/src/frontend/ast.rs",
   "xtask-stack/src/sec/induct.rs",
   "xtask-stack/src/timing/bench.rs",
-  "xtask-stack/src/timing/power.rs",
-  "xtask-stack/src/timing/power_regs.rs",
-  "xtask-stack/src/timing/power_saif.rs",
-  "xtask-stack/src/timing/power_sim_report.rs",
   "xtask-stack/src/timing/predict_match.rs",
-  "xtask-stack/src/timing/rtl_counts.rs",
-  "xtask-stack/src/timing/rtl_error.rs",
-  "xtask-stack/src/timing/rtl_exact.rs",
-  "xtask-stack/src/timing/rtl_sta.rs",
   "xtask-stack/src/timing/trace.rs",
 ]
 
