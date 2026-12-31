@@ -77,7 +77,7 @@ const AFTER_SETUP: [&str; 2] = ["restructure", "recovery"];
 /// `setup` followed by `restructure`, `recovery` or both: then the report of `setup` with the
 /// report of each later phase under the name of the phase, so the keys of a setup row are the
 /// same with and without them. Anything else is an error.
-fn optimize_report(value: &Value) -> Result<Value, String> {
+pub(crate) fn optimize_report(value: &Value) -> Result<Value, String> {
     let phases = value
         .get("phases")
         .and_then(Value::as_array)

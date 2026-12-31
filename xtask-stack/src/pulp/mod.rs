@@ -23,6 +23,7 @@ pub(crate) mod macros;
 pub(crate) mod module_names;
 pub(crate) mod nightly;
 pub(crate) mod openroad;
+pub(crate) mod optimize_record;
 mod orfs_nightly;
 pub(crate) mod phases;
 pub(crate) mod pnr;

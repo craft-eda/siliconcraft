@@ -16,7 +16,7 @@
 //! placement), `place.global` again from those cells ([`SECOND_PLACEMENT_INIT`]),
 //! `floorplan.place_pins` again (by the cells of the second placement), the placement steps of
 //! [`PLACE_STEPS`] up to `legalize_new` (then the clock tree steps on a kit with clock tree data,
-//! with the last repair of [`LAST_REPAIR_STEPS`] before `cts.report`)
+//! with the plain `optimize` of [`TIMING_STEPS`] before `cts.report`)
 //! and `place.check` (`require = "legal"`), each the same way. The flow runs once per variant, at
 //! `--threads N`; the row holds cells, HPWL, overflow, wall time, CPU time and peak resident set.
 //!
@@ -75,6 +75,7 @@ use super::budget::{self, Plan, StageRow};
 
 use super::host::{git, load_average, machine, read, sha256_hex};
 use super::kit::{BufferingKit, CtsKit, Kit, PdnKit, TapKit};
+use super::optimize_record;
 use super::phases;
 use super::proctree::{Killed, Measured};
 use super::results::{DIRTY_ARGS, Machine, Skipped, Status, utc_stamp, write_new};
@@ -251,6 +252,37 @@ fn step_dont_use_knobs(
     toml::to_string(&table).context("the steps of the flow")
 }
 
+/// The settings of the timer that a design resolves to by itself: `timing.delay_calc` is
+/// `correlate` by default, `timing.wire = auto` is `steiner` once every cell is placed and
+/// `timing.clocks = auto` is `propagated` once the clock tree is built.
+const TIMER_DEFAULTS: [(&str, &str); 3] = [
+    ("timing.delay_calc", "correlate"),
+    ("timing.wire", "steiner"),
+    ("timing.clocks", "propagated"),
+];
+
+/// `knobs` (a `knobs = ...` line, or empty) without the settings of [`TIMER_DEFAULTS`] that name
+/// the value the timer takes anyway. The kit rates (`wire.*`) stay.
+fn without_timer_defaults(knobs: &str) -> Result<String> {
+    if knobs.is_empty() {
+        return Ok(String::new());
+    }
+    let mut t: toml::Table = toml::from_str(knobs).context("the timer knobs")?;
+    let k = t
+        .get_mut("knobs")
+        .and_then(toml::Value::as_table_mut)
+        .context("the timer knobs have no `knobs` table")?;
+    for (name, value) in TIMER_DEFAULTS {
+        if k.get(name).and_then(toml::Value::as_str) == Some(value) {
+            k.remove(name);
+        }
+    }
+    if k.is_empty() {
+        return Ok(String::new());
+    }
+    Ok(format!("knobs = {}\n", toml::Value::Table(k.clone())))
+}
+
 /// The first step of the flow `text` whose knobs name `synth.dont_use` although the step cannot
 /// read it (`APP0206`), asked of the registry that runs the flow; none when the knobs resolve.
 fn unreadable_dont_use(text: &str) -> Result<Option<String>> {
@@ -308,26 +340,17 @@ fn synth_step_paths(order: BufferOrder, scan: bool) -> Vec<&'static str> {
         .collect()
 }
 
-/// The steps between the pins and the second global placement of the order `placed`: the
-/// logical trees of synthesis come out, the trees of the nets that one stage of the largest
-/// buffer cannot carry are built on the coarse placement (`select = "stage"`), the design rules
-/// are repaired once (the phase `design_rules`, no legalisation: judged by its rule counts), and
-/// the netlist is written (kept as `trees.v`). `trees` and `drc_coarse` read the timer
-/// ([`TIMED_STEPS`]); the marked buffers of `trees_logical` survive the steps before them (the
-/// flatten keeps the mark, and every checkpoint holds it).
-const PLACED_TREE_STEPS: [(&str, &str); 4] = [
-    ("unbuffer", OPTIMIZE),
-    ("trees", OPTIMIZE),
-    ("drc_coarse", OPTIMIZE),
+/// The steps between the pins and the second global placement of the order `placed`: the plain
+/// `optimize` of the coarse placement (`stage = "coarse"`, the one parameter of the flow: the
+/// coarse placement has the state of the global placement, so the command cannot read it) takes
+/// the logical trees of synthesis out, builds the trees of the nets that one stage of the largest
+/// buffer cannot carry, repairs the design rules once (no legalisation: judged by its rule counts)
+/// and rebuffers for timing; then the netlist is written (kept as `trees.v`). `optimize_coarse`
+/// reads the timer ([`TIMED_STEPS`]); the marked buffers of `trees_logical` survive the steps
+/// before it (the flatten keeps the mark, and every checkpoint holds it).
+const PLACED_TREE_STEPS: [(&str, &str); 2] = [
+    (optimize_record::COARSE, OPTIMIZE),
     ("trees_verilog", "io.write_verilog"),
-];
-
-/// The steps the order `placed` has for the timing rebuffer (the phase `rebuffer` of `optimize`): the first after
-/// `trees_verilog` (the coarse placement, before the second global placement), the second after
-/// `repair` and before `timing_gp`. Both read the timer ([`TIMED_STEPS`]).
-const REBUFFER_STEPS: [(&str, &str); 2] = [
-    ("rebuffer_coarse", "optimize"),
-    ("rebuffer_final", "optimize"),
 ];
 
 /// The step knobs of `drc_after`: the Liberty tables and no wires, the view of
@@ -368,31 +391,22 @@ const PLACE_STEPS: [(&str, &str); 13] = [
     ("pins", "floorplan.place_pins"),
     ("global", "place.global"),
     ("pins_again", "floorplan.place_pins"),
-    ("repair", OPTIMIZE),
+    (optimize_record::GLOBAL, OPTIMIZE),
     ("legalize", "place.legalize"),
     ("detailed", "place.detailed"),
-    ("repair_legal", OPTIMIZE),
+    (optimize_record::LEGAL, OPTIMIZE),
     ("legalize_new", "place.legalize"),
 ];
 
-/// The last design-rule repair: after every step that moves cells (detailed placement and the
-/// clock tree), and before the timing repair of the clock tree, so that the timing repair is the
-/// last change of the netlist. The phase `design_rules` does not touch the nets of the clock
-/// network, and with `legalize_changed` only the cells it inserted or resized move, onto free sites; the
-/// clock tree and every other cell stay. One repair is enough: a second finds nothing to do
-/// (measured on the sizing and buffering design page).
-const LAST_REPAIR_STEPS: [(&str, &str); 1] = [("repair_last", OPTIMIZE)];
-
-/// The timing repair steps: the setup repair (`optimize` with the phase `setup`, resize rounds)
-/// after the repair of the first placement (`timing_gp`, ideal clocks), after the repair of the
-/// legal placement (`timing_legal`, ideal clocks) and after the clock tree (`timing_cts`,
-/// propagated clocks, a kit with clock tree data only), and the hold repair
-/// (`optimize` with the phase `hold`, `timing_hold`, clock tree data only; it follows
-/// `timing_cts`). Each moves the cells it resizes onto free sites
-/// (`legalize_changed`), so the clock tree record that `cts.report` needs stays. A run takes
-/// any subset (`--timing-steps`).
-pub(crate) const TIMING_STEPS: [&str; 4] =
-    ["timing_gp", "timing_legal", "timing_cts", "timing_hold"];
+/// The plain `optimize` steps of the flow (`optimize` with no phases: it picks them from the
+/// state of the design): on the second global placement (`optimize_global`: design rules,
+/// timing trees, setup, restructuring, recovery), on the legal placement (`optimize_legal`: design
+/// rules, setup, recovery) and after the clock tree (`optimize_cts`: design rules, setup, hold,
+/// recovery; the last change of the netlist, after every step that moves cells, so a kit with no
+/// clock tree data has none). Each moves the cells it changes onto free sites when the placement
+/// is legal before it, so the clock tree record that `cts.report` needs stays. A run takes any
+/// subset (`--timing-steps`); a step left out leaves out all its repairs.
+pub(crate) const TIMING_STEPS: [&str; 3] = optimize_record::TIMING_STEPS;
 
 /// The step that stores the clock arrival at the clock gates from a trial tree (`cts.annotate`),
 /// once, right before `timing_gp`: the setup repair of the placement, which has ideal clocks,
@@ -405,94 +419,29 @@ const GATE_ARRIVALS: (&str, &str) = ("gate_arrivals", "cts.annotate");
 const IO_LATENCY: (&str, &str) = ("io_latency", "timing.set_io_latency");
 
 /// The command a timing step of the flow runs, `""` for any other step: what the printed output
-/// of the step is read by (`step_output_of`).
-fn command_of_step(step: &str) -> &'static str {
-    if SETUP_STEPS.contains(&step) || OPTIMIZE_PHASE_STEPS.contains(&step) {
-        OPTIMIZE
-    } else {
-        ""
-    }
-}
-
-/// The steps that run the phase `trees`, `unbuffer`, `rebuffer`, `hold` or `design_rules` of `optimize`.
-const OPTIMIZE_PHASE_STEPS: [&str; 9] = [
-    "unbuffer",
-    "trees",
-    "rebuffer_coarse",
-    "rebuffer_final",
-    "timing_hold",
-    "drc_coarse",
-    "repair",
-    "repair_legal",
-    "repair_last",
-];
-
-/// The steps that run the phase `design_rules` of `optimize`.
-const DESIGN_RULE_STEPS: [&str; 4] = ["drc_coarse", "repair", "repair_legal", "repair_last"];
-
-/// The steps that run the phase `setup` of `optimize`.
-const SETUP_STEPS: [&str; 3] = ["timing_gp", "timing_legal", "timing_cts"];
-
-/// The knob of the preset of the stage `placed` of `optimize`: whether it has the phase
-/// `restructure`.
-const RESTRUCTURE_KNOB: &str = "opt.restructure.enabled";
-
-/// The knob of the presets of `optimize`: whether they end with the phase `recovery`.
-const RECOVERY_KNOB: &str = "opt.recovery.enabled";
-
-/// The value of the knob `name` in `sets` (`NAME=VALUE`, the last one wins), `None` when no
-/// set names it.
-fn set_of<'a>(sets: &'a [String], name: &str) -> Option<&'a str> {
-    sets.iter().rev().find_map(|s| {
-        s.split_once('=')
-            .filter(|(n, _)| n.trim() == name)
-            .map(|(_, v)| v.trim())
-    })
-}
-
-/// The phases of the setup repair step `step`: `setup`, for `timing_gp` the phase `restructure`
-/// after it, and the phase `recovery` last. The steps name their phases, because the design
-/// rules have their own steps, so the knobs of the preset are read here: `sets` with
-/// `opt.restructure.enabled=false` leave `restructure` out and `sets` with
-/// `opt.recovery.enabled=false` leave `recovery` out (the default of both knobs is on).
-/// `restructure` is measured on the first placement only (design page of the placed
-/// restructuring), so `timing_legal` does not run it, and the preset of the stage of
-/// `timing_cts` does not have it.
-fn setup_phases(step: &str, sets: &[String]) -> Vec<&'static str> {
-    let mut phases = vec!["setup"];
-    if step == "timing_gp" && set_of(sets, RESTRUCTURE_KNOB) != Some("false") {
-        phases.push("restructure");
-    }
-    if set_of(sets, RECOVERY_KNOB) != Some("false") {
-        phases.push("recovery");
-    }
-    phases
+/// of the step is read by (`step_output_of`). The plain `optimize` steps print the output of all
+/// their phases, which `optimize_record::split` cuts into the rows of the old steps.
+fn command_of_step(_step: &str) -> &'static str {
+    ""
 }
 
 /// The steps that take the timing knobs of the placement scoring as step knobs: the repairs and the
 /// check of their result see the same wires, and so do the timing weights of legalisation and
 /// detailed placement (`place.lg.timing`, `place.dp.timing`).
-const TIMED_STEPS: [&str; 20] = [
+const TIMED_STEPS: [&str; 13] = [
     "legalize",
     "detailed",
-    "timing_gp",
-    "timing_legal",
-    "timing_cts",
-    "timing_hold",
+    optimize_record::COARSE,
+    optimize_record::GLOBAL,
+    optimize_record::LEGAL,
+    optimize_record::CTS,
     "io_latency",
     "timing_pre_antenna",
     "setup_repair",
     "timing_route",
     "timing_shift",
     "power",
-    "repair",
-    "repair_legal",
-    "repair_last",
     "drc",
-    "trees",
-    "drc_coarse",
-    "rebuffer_coarse",
-    "rebuffer_final",
 ];
 
 /// The step knobs of the first global placement (`global_first`). It only gives the pin
@@ -729,7 +678,7 @@ const PDN_STEPS: [(&str, &str); 4] = [
 
 /// Puts [`GATE_ARRIVALS`] right before `timing_gp` in `v`, when the flow has that step.
 fn insert_gate_arrivals(v: &mut Vec<(&'static str, &'static str)>) {
-    if let Some(at) = v.iter().position(|(p, _)| *p == "timing_gp") {
+    if let Some(at) = v.iter().position(|(p, _)| *p == optimize_record::GLOBAL) {
         v.insert(at, GATE_ARRIVALS);
     }
 }
@@ -757,22 +706,10 @@ fn place_steps(
     {
         v.splice(at + 1..=at, PLACED_TREE_STEPS);
     }
-    for (after, step) in [("repair", "timing_gp"), ("repair_legal", "timing_legal")] {
-        if timing.contains(&step)
-            && let Some(at) = v.iter().position(|(p, _)| *p == after)
-        {
-            v.insert(at + 1, (step, OPTIMIZE));
-        }
-    }
-    // After the timing steps are in, so that `rebuffer_final` comes before `timing_gp`.
-    if order == BufferOrder::Placed {
-        for (after, step) in [
-            ("trees_verilog", REBUFFER_STEPS[0]),
-            ("repair", REBUFFER_STEPS[1]),
-        ] {
-            if let Some(at) = v.iter().position(|(p, _)| *p == after) {
-                v.insert(at + 1, step);
-            }
+    // A run that leaves a plain `optimize` step out leaves out all its repairs.
+    for step in [optimize_record::GLOBAL, optimize_record::LEGAL] {
+        if !timing.contains(&step) {
+            v.retain(|(p, _)| *p != step);
         }
     }
     // Right before the repair of the first placement, after `rebuffer_final` where the flow has
@@ -816,16 +753,10 @@ fn place_steps(
         v.extend(build);
         v.push(POST_CTS_DEF);
         v.push(IO_LATENCY);
-        v.extend(LAST_REPAIR_STEPS);
-        if timing.contains(&"timing_cts") {
-            v.push(("timing_cts", OPTIMIZE));
-        }
-        if timing.contains(&"timing_hold") {
-            v.push(("timing_hold", OPTIMIZE));
+        if timing.contains(&optimize_record::CTS) {
+            v.push((optimize_record::CTS, OPTIMIZE));
         }
         v.extend(report);
-    } else {
-        v.extend(LAST_REPAIR_STEPS);
     }
     v.extend(FINAL_STEPS);
     if route {
@@ -903,7 +834,8 @@ pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
     {
         Some("synth")
     } else if named(&CTS_STEPS)
-        || named(&LAST_REPAIR_STEPS)
+        || step == optimize_record::CTS
+        || step == "repair_last"
         || named(&FINAL_STEPS)
         || step == IO_LATENCY.0
         || step == POST_CTS_DEF.0
@@ -917,7 +849,18 @@ pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
         Some("cts")
     } else if named(&PLACE_STEPS)
         || named(&PLACED_TREE_STEPS)
-        || named(&REBUFFER_STEPS)
+        || matches!(
+            step,
+            optimize_record::GLOBAL
+                | optimize_record::LEGAL
+                | "unbuffer"
+                | "trees"
+                | "drc_coarse"
+                | "rebuffer_coarse"
+                | "repair"
+                | "rebuffer_final"
+                | "repair_legal"
+        )
         || named(&PDN_STEPS)
         || named(&HALO_STEPS)
         || named(&MANUAL_MACRO_STEPS)
@@ -1157,6 +1100,12 @@ pub(crate) fn all_step_commands() -> Vec<(&'static str, &'static str)> {
     v.extend(super::stage_record::commands());
     // The output of the step itself is the stage rows: they have the keys.
     v.retain(|(path, _)| *path != super::synth::SYNTHESIZE);
+    // The same for the plain `optimize` steps: their rows have the keys.
+    v.extend(
+        optimize_record::all_rows()
+            .into_iter()
+            .map(|r| (r, OPTIMIZE)),
+    );
     // The steps of the scan variant, and the scan flow's own list.
     v.extend(super::scan::all_steps());
     for macros in [
@@ -1182,6 +1131,7 @@ pub(crate) fn all_step_commands() -> Vec<(&'static str, &'static str)> {
     }
     v.extend([FRONT_DEF, PRE_CTS_DEF, POST_CTS_DEF, FRONT_GRT]);
     v.extend(chip::all_steps());
+    v.retain(|(path, _)| !optimize_record::is_step(path));
     v.sort_unstable();
     v.dedup();
     v
@@ -2648,36 +2598,13 @@ fn back_steps_with(
             "floorplan.pin_rules" => serde_json::json!({
                 "file": fp.hand.as_ref().map(|h| h.pin_rules.to_string_lossy().into_owned()),
             }),
-            // The legalisation of the flow follows the repair of the first placement right after.
-            OPTIMIZE if path == "timing_hold" => {
-                serde_json::json!({"stage": "post_cts", "phases": ["hold"], "legalize_changed": true})
+            // A plain `optimize`: it reads the point of the flow from the design and picks its
+            // phases and whether it places the cells it changes. The coarse placement has the
+            // state of the global placement, so its stage is named.
+            OPTIMIZE if path == optimize_record::COARSE => {
+                serde_json::json!({"stage": "coarse"})
             }
-            // The passes `buffer_trees` and `remove_buffers`, each as the one phase of `optimize`.
-            OPTIMIZE if path == "trees" => {
-                serde_json::json!({"phases": ["trees"], "trees_select": "stage"})
-            }
-            OPTIMIZE if path == "unbuffer" => {
-                serde_json::json!({"phases": ["unbuffer"], "unbuffer_scope": "all"})
-            }
-            "optimize" if path == "rebuffer_coarse" || path == "rebuffer_final" => {
-                serde_json::json!({"phases": ["rebuffer"]})
-            }
-            // The design-rule repair: the phase `design_rules`, the pass `repair_design`. The
-            // repairs on a legal placement put only the cells they changed on free sites.
-            OPTIMIZE if DESIGN_RULE_STEPS.contains(&path) => serde_json::json!({
-                "stage": if path == "repair_last" { "post_cts" } else { "placed" },
-                "phases": ["design_rules"],
-                "legalize_changed": matches!(path, "repair_legal" | "repair_last"),
-            }),
-            // The setup repair of a flow stage: the phase `setup`, the design rules have their
-            // own steps. The repair of the first placement runs the phase `restructure` after
-            // it, as the preset of the stage `placed` does by default, and every one of them
-            // the phase `recovery` last, as every preset does by default.
-            OPTIMIZE => serde_json::json!({
-                "stage": if path == "timing_cts" { "post_cts" } else { "placed" },
-                "phases": setup_phases(path, &fp.extra_sets),
-                "legalize_changed": path != "timing_gp",
-            }),
+            OPTIMIZE => serde_json::json!({}),
             "io.write_verilog" if path == "trees_verilog" => {
                 serde_json::json!({"out": "out/trees.v", "hierarchy": "stored"})
             }
@@ -2759,10 +2686,19 @@ fn back_steps_with(
             one += DRC_NO_WIRE_KNOBS;
         }
         if TIMED_STEPS.contains(&path) {
+            // A plain `optimize` takes the timer settings that its design resolves to by default
+            // (`timing.delay_calc`, `timing.wire`, `timing.clocks`): only the kit rates stay.
+            let plain = optimize_record::is_step(path);
+            let stripped;
+            let knobs = if plain {
+                stripped = without_timer_defaults(knobs)?;
+                stripped.as_str()
+            } else {
+                knobs
+            };
             let extra = match path {
-                "timing_cts" | "timing_hold" | "io_latency" => {
-                    "\"timing.clocks\" = \"propagated\", ".to_owned()
-                }
+                _ if plain => String::new(),
+                "io_latency" => "\"timing.clocks\" = \"propagated\", ".to_owned(),
                 // With a clock tree only: without one the clocks are ideal.
                 "timing_pre_antenna" | "setup_repair" | "timing_route" | "power"
                 | "timing_shift"
@@ -3661,8 +3597,12 @@ fn run_thread(
         // the name of its row, which is the key the metrics and the readers have.
         let is_synthesize = *step == super::synth::SYNTHESIZE;
         let synth_output = if is_synthesize { output.clone() } else { None };
+        // The plain `optimize` steps are cut into the rows of the old steps the same way.
+        let is_optimize = optimize_record::is_step(step);
+        let optimize_output = if is_optimize { output.clone() } else { None };
         if let Some(o) = output
             && !is_synthesize
+            && !is_optimize
         {
             outputs.insert((*step).to_owned(), o);
         }
@@ -3782,6 +3722,17 @@ fn run_thread(
                 synth_output.as_ref(),
                 &run_dir.join(format!("run-{step}")),
             );
+            rows.extend(split);
+            outputs.extend(outs);
+        } else if is_optimize {
+            let (split, outs) = optimize_record::split(
+                &row,
+                optimize_output.as_ref(),
+                &run_dir.join(format!("run-{step}")),
+            );
+            for (name, o) in &outs {
+                hpwl_after_repair_dbu = hpwl_after_repair_dbu.or(read_after_repair(name, Some(o)));
+            }
             rows.extend(split);
             outputs.extend(outs);
         } else {
@@ -5066,36 +5017,6 @@ mod tests {
         assert_eq!(old.resumed, None);
     }
 
-    #[test]
-    fn the_setup_steps_take_the_phases_of_the_preset_knobs() {
-        let sets = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-        // Both knobs are on by default.
-        assert_eq!(
-            setup_phases("timing_gp", &[]),
-            ["setup", "restructure", "recovery"]
-        );
-        assert_eq!(setup_phases("timing_legal", &[]), ["setup", "recovery"]);
-        assert_eq!(setup_phases("timing_cts", &[]), ["setup", "recovery"]);
-        let off = sets(&["opt.recovery.enabled=false"]);
-        assert_eq!(setup_phases("timing_gp", &off), ["setup", "restructure"]);
-        assert_eq!(setup_phases("timing_legal", &off), ["setup"]);
-        assert_eq!(setup_phases("timing_cts", &off), ["setup"]);
-        let plain = sets(&["opt.restructure.enabled=false"]);
-        assert_eq!(setup_phases("timing_gp", &plain), ["setup", "recovery"]);
-        // The last set of a knob wins.
-        let last = sets(&[
-            "opt.recovery.enabled=false",
-            "opt.restructure.enabled=false",
-            "opt.recovery.enabled=true",
-        ]);
-        assert_eq!(setup_phases("timing_gp", &last), ["setup", "recovery"]);
-        let none = sets(&[
-            "opt.recovery.enabled=true",
-            "opt.restructure.enabled=false",
-            "opt.recovery.enabled=false",
-        ]);
-        assert_eq!(setup_phases("timing_gp", &none), ["setup"]);
-    }
     use sc_api::knob::KnobValue;
 
     #[test]
@@ -5738,12 +5659,10 @@ mod tests {
         assert_eq!(at("cts_refine"), at("cts") + 1);
         assert_eq!(at("post_cts_def"), at("cts_refine") + 1);
         assert_eq!(at("io_latency"), at("post_cts_def") + 1);
-        // The design rules first, then setup, then hold: the repair of the timing is the last
-        // change of the netlist, and the design-rule repair does not undo it.
-        assert_eq!(at("repair_last"), at("io_latency") + 1);
-        assert_eq!(at("timing_cts"), at("repair_last") + 1);
-        assert_eq!(at("timing_hold"), at("timing_cts") + 1);
-        assert_eq!(at("cts_report"), at("timing_hold") + 1);
+        // One plain `optimize` (the design rules, setup, hold, recovery) is the last change of
+        // the netlist.
+        assert_eq!(at("optimize_cts"), at("io_latency") + 1);
+        assert_eq!(at("cts_report"), at("optimize_cts") + 1);
         for gone in ["repair_again", "repair_third", "repair_fourth"] {
             assert!(!with.contains(&gone), "{gone}");
         }
@@ -5759,7 +5678,7 @@ mod tests {
         let without = steps(false, false);
         assert!(!without.iter().any(|s| s.starts_with("cts")), "{without:?}");
         // The seven steps of the clock tree, the trial tree of the gates and the DEFs around it.
-        assert_eq!(without.len() + 10, steps(true, false).len());
+        assert_eq!(without.len() + 9, steps(true, false).len());
     }
 
     #[test]
@@ -5801,7 +5720,7 @@ mod tests {
         assert!(pos("halos") < pos("taps"));
         assert!(pos("taps") < pos("pdn"));
         assert!(pos("pdn_check") < pos("legalize_halo"));
-        assert!(pos("legalize_halo") < pos("repair_legal"));
+        assert!(pos("legalize_halo") < pos("optimize_legal"));
         // Without macros the order is the tap cells, the grid, `split_ties`, then the first
         // global placement.
         let all = steps_with(false, false, MacroFlow::None, true);
@@ -6131,20 +6050,20 @@ mod tests {
         assert_eq!(v.iter().filter(|p| **p == "gate_arrivals").count(), 1);
         assert_eq!(
             index_of(&v, "gate_arrivals"),
-            index_of(&v, "repair").map(|k| k + 1)
+            index_of(&v, "pins_again").map(|k| k + 1)
         );
         assert_eq!(
-            index_of(&v, "timing_gp"),
+            index_of(&v, "optimize_global"),
             index_of(&v, "gate_arrivals").map(|k| k + 1)
         );
-        // The placed order has the final rebuffer before it.
+        // The placed order has the same two steps.
         let v = plain_steps(true, &TIMING_STEPS, BufferOrder::Placed);
         assert_eq!(
             index_of(&v, "gate_arrivals"),
-            index_of(&v, "rebuffer_final").map(|k| k + 1)
+            index_of(&v, "pins_again").map(|k| k + 1)
         );
         assert_eq!(
-            index_of(&v, "timing_gp"),
+            index_of(&v, "optimize_global"),
             index_of(&v, "gate_arrivals").map(|k| k + 1)
         );
         assert!(index_of(&v, "gate_arrivals") < index_of(&v, "cts_check"));
@@ -6153,7 +6072,7 @@ mod tests {
             let f = front_steps(true, MacroFlow::None, false, &TIMING_STEPS, order, false);
             assert!(index_of(&f, "gate_arrivals").is_some());
             assert_eq!(
-                index_of(&f, "timing_gp"),
+                index_of(&f, "optimize_global"),
                 index_of(&f, "gate_arrivals").map(|k| k + 1)
             );
             let f = front_steps(false, MacroFlow::None, false, &TIMING_STEPS, order, false);
@@ -6168,15 +6087,15 @@ mod tests {
         for order in [BufferOrder::Synthesis, BufferOrder::Placed] {
             // A kit without clock tree data.
             let v = plain_steps(false, &TIMING_STEPS, order);
-            assert!(index_of(&v, "timing_gp").is_some());
+            assert!(index_of(&v, "optimize_global").is_some());
             assert!(index_of(&v, "gate_arrivals").is_none());
             // `--timing-steps` without `timing_gp`, with and without the others.
-            for timing in [&["timing_legal", "timing_cts"][..], &[]] {
+            for timing in [&["optimize_legal", "optimize_cts"][..], &[]] {
                 let v = plain_steps(true, timing, order);
                 assert!(index_of(&v, "cts_check").is_some(), "{v:?}");
                 assert!(index_of(&v, "gate_arrivals").is_none(), "{timing:?} {v:?}");
             }
-            let v = plain_steps(true, &["timing_gp"], order);
+            let v = plain_steps(true, &["optimize_global"], order);
             assert!(index_of(&v, "gate_arrivals").is_some());
         }
     }
@@ -6223,7 +6142,7 @@ mod tests {
             1
         );
         // A timed step has the timer knobs and no `cts.*` one.
-        let r = by("timing_gp")["knobs"].as_table().unwrap().clone();
+        let r = by("optimize_global")["knobs"].as_table().unwrap().clone();
         assert!(r.keys().all(|k| !k.starts_with("cts.")));
         // The value of `cts` wins where both set one.
         let both =
@@ -6634,15 +6553,13 @@ mod tests {
         assert_eq!(all.iter().filter(|s| **s == "taps").count(), 1);
         // The second repair sees the macros fixed, the halos blocked and the tap cells.
         assert_eq!(at("detailed"), at("legalize_halo") + 1);
-        assert_eq!(at("repair_legal"), at("detailed") + 1);
-        assert_eq!(at("timing_legal"), at("repair_legal") + 1);
-        assert_eq!(at("legalize_new"), at("timing_legal") + 1);
+        assert_eq!(at("optimize_legal"), at("detailed") + 1);
+        assert_eq!(at("legalize_new"), at("optimize_legal") + 1);
         assert_eq!(at("pins"), at("global_first") + 1);
         assert_eq!(at("global"), at("pins") + 1);
-        assert_eq!(at("repair"), at("pins_again") + 1);
-        assert_eq!(at("gate_arrivals"), at("repair") + 1);
-        assert_eq!(at("timing_gp"), at("gate_arrivals") + 1);
-        assert_eq!(at("legalize"), at("timing_gp") + 1);
+        assert_eq!(at("gate_arrivals"), at("pins_again") + 1);
+        assert_eq!(at("optimize_global"), at("gate_arrivals") + 1);
+        assert_eq!(at("legalize"), at("optimize_global") + 1);
         assert_eq!(at("groute"), at("def") + 1);
         // The flow text and the step list agree.
         let order: Vec<&str> = all
@@ -7118,8 +7035,9 @@ mod tests {
             "{none:?}"
         );
         assert!(none.contains(&"timing_route"), "{none:?}");
-        // The four timing steps and the trial tree of the gates, which needs `timing_gp`.
-        assert_eq!(none.len() + 5, steps(true, true).len());
+        // The three plain `optimize` steps and the trial tree of the gates, which needs the
+        // first.
+        assert_eq!(none.len() + 4, steps(true, true).len());
         // A kit without clock tree data has the two placement steps only.
         let no_cts = steps_timed(
             false,
@@ -7130,36 +7048,30 @@ mod tests {
             BufferOrder::Synthesis,
             false,
         );
-        assert!(no_cts.contains(&"timing_gp") && no_cts.contains(&"timing_legal"));
-        assert!(!no_cts.contains(&"timing_cts"), "{no_cts:?}");
+        assert!(no_cts.contains(&"optimize_global") && no_cts.contains(&"optimize_legal"));
+        assert!(!no_cts.contains(&"optimize_cts"), "{no_cts:?}");
         let all = steps(true, false);
         assert_eq!(
             pos(&all, "gate_arrivals"),
-            pos(&all, "repair").map(|p| p + 1)
+            pos(&all, "pins_again").map(|p| p + 1)
         );
         assert_eq!(
-            pos(&all, "timing_gp"),
+            pos(&all, "optimize_global"),
             pos(&all, "gate_arrivals").map(|p| p + 1)
         );
         assert_eq!(
-            pos(&all, "timing_legal"),
-            pos(&all, "repair_legal").map(|p| p + 1)
+            pos(&all, "optimize_cts"),
+            pos(&all, "io_latency").map(|p| p + 1)
         );
+        let chosen = vec!["optimize_cts".to_owned(), "optimize_global".to_owned()];
         assert_eq!(
-            pos(&all, "timing_cts"),
-            pos(&all, "repair_last").map(|p| p + 1)
+            selected_timing(&chosen),
+            ["optimize_global", "optimize_cts"]
         );
-        assert_eq!(
-            pos(&all, "timing_hold"),
-            pos(&all, "timing_cts").map(|p| p + 1)
-        );
-        // The option names a subset, in flow order.
-        let chosen = vec!["timing_cts".to_owned(), "timing_gp".to_owned()];
-        assert_eq!(selected_timing(&chosen), ["timing_gp", "timing_cts"]);
     }
 
     #[test]
-    fn the_timing_steps_run_the_resize_rounds_with_the_timer_knobs() {
+    fn the_timing_steps_are_plain_optimize_steps_with_no_timer_defaults() {
         let fp = FloorplanRecord::new(
             "unithd",
             0.6,
@@ -7191,44 +7103,12 @@ mod tests {
                 .find(|s| s["path"].as_str() == Some(name))
                 .unwrap_or_else(|| panic!("{name}: {text}"));
             assert_eq!(s["command"].as_str(), Some("optimize"), "{name}");
-            let phases: Vec<&str> = s["params"]["phases"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|p| p.as_str().unwrap())
-                .collect();
-            let want: &[&str] = match name {
-                "timing_hold" => &["hold"],
-                // The first placement is restructured after its setup repair, and every
-                // setup step ends with the area recovery.
-                "timing_gp" => &["setup", "restructure", "recovery"],
-                _ => &["setup", "recovery"],
-            };
-            assert_eq!(phases, want, "{name}");
-            assert_eq!(
-                s["params"]["stage"].as_str(),
-                Some(if matches!(name, "timing_cts" | "timing_hold") {
-                    "post_cts"
-                } else {
-                    "placed"
-                }),
-                "{name}"
-            );
-            assert!(s["params"].get("mode").is_none(), "{name}");
-            // The legalisation of the flow follows `timing_gp` right after.
-            assert_eq!(
-                s["params"]["legalize_changed"].as_bool(),
-                Some(name != "timing_gp"),
-                "{name}"
-            );
-            let k = &s["knobs"];
-            assert_eq!(k["timing.wire"].as_str(), Some("steiner"), "{name}");
-            assert_eq!(k["timing.delay_calc"].as_str(), Some("correlate"), "{name}");
-            assert_eq!(
-                k.get("timing.clocks").and_then(toml::Value::as_str),
-                matches!(name, "timing_cts" | "timing_hold").then_some("propagated"),
-                "{name}"
-            );
+            // A plain `optimize`: it names no stage, no phase and no legalisation, and no timer
+            // setting that its design resolves to by itself.
+            let params = s.get("params").and_then(toml::Value::as_table);
+            assert!(params.is_none_or(toml::Table::is_empty), "{name}: {s:?}");
+            let k = s.get("knobs").and_then(toml::Value::as_table);
+            assert!(k.is_none_or(toml::Table::is_empty), "{name}: {k:?}");
         }
     }
 
@@ -7371,13 +7251,11 @@ mod tests {
                 "pins",
                 "global",
                 "pins_again",
-                "repair",
                 "gate_arrivals",
-                "timing_gp",
+                "optimize_global",
                 "legalize",
                 "detailed",
-                "repair_legal",
-                "timing_legal",
+                "optimize_legal",
                 "legalize_new",
                 "pre_cts_def",
                 "cts_check",
@@ -7385,9 +7263,7 @@ mod tests {
                 "cts_refine",
                 "post_cts_def",
                 "io_latency",
-                "repair_last",
-                "timing_cts",
-                "timing_hold",
+                "optimize_cts",
                 "cts_report",
                 "place_check",
                 "drc",
@@ -8045,7 +7921,7 @@ mod tests {
         // The buffers of the stage `buffer` stay through global placement.
         assert!(!text.contains("path = \"unbuffer\""), "{text}");
         assert!(at("floorplan.tapcells") < at("place.global"), "{text}");
-        let repair = text.find("path = \"repair\"").unwrap();
+        let repair = text.find("path = \"optimize_global\"").unwrap();
         assert!(at("place.global") < repair, "{text}");
         assert!(repair < at("place.legalize"), "{text}");
         let drc = text.find("path = \"drc\"").unwrap();
@@ -8066,13 +7942,8 @@ mod tests {
             [
                 ("drc_after", "none"),
                 ("global", "steiner"),
-                ("repair", "steiner"),
-                ("timing_gp", "steiner"),
                 ("legalize", "steiner"),
                 ("detailed", "steiner"),
-                ("repair_legal", "steiner"),
-                ("timing_legal", "steiner"),
-                ("repair_last", "steiner"),
                 ("drc", "steiner"),
                 ("power", "steiner")
             ],
@@ -8095,7 +7966,9 @@ mod tests {
                 .map(str::to_owned)
         };
         assert_eq!(legal("legalize").as_deref(), Some("all"));
-        // The repairs run the phase `design_rules` with the margins and the recovery of no knob.
+        // The repairs are plain `optimize` steps: no stage, no phases, no `legalize_changed`; the
+        // command reads them from the design. Their timer settings are the defaults of the timer
+        // and are not given.
         let repair_step = |p: &str| {
             flow0["step"]
                 .as_array()
@@ -8104,41 +7977,31 @@ mod tests {
                 .find(|s| s["path"].as_str() == Some(p))
                 .cloned()
         };
-        // `drc_coarse` is a step of the placed order only.
-        for p in DESIGN_RULE_STEPS.iter().filter(|p| **p != "drc_coarse") {
+        for p in [optimize_record::GLOBAL, optimize_record::LEGAL] {
             let st = repair_step(p).unwrap_or_else(|| panic!("{p}: {text}"));
             assert_eq!(st["command"].as_str(), Some(OPTIMIZE), "{p}");
-            assert_eq!(
-                st["params"]["phases"][0].as_str(),
-                Some("design_rules"),
-                "{p}"
-            );
-            let k = st["knobs"].as_table().unwrap();
+            let params = st.get("params").and_then(toml::Value::as_table);
+            assert!(params.is_none_or(toml::Table::is_empty), "{p}: {st:?}");
+            let k = st.get("knobs").and_then(toml::Value::as_table);
             assert!(
-                k.keys().all(|n| !n.starts_with("opt.buffer.")),
+                k.is_none_or(|k| k.keys().all(|n| !n.starts_with("timing."))),
                 "{p}: {k:?}"
             );
         }
-        assert_eq!(
-            repair_step("repair_last").unwrap()["params"]["stage"].as_str(),
-            Some("post_cts")
-        );
-        // The repairs on a legal placement put only the cells they changed on free sites.
-        let changed = |p: &str| {
+        // `optimize_cts` is a step of a kit with clock tree data.
+        assert!(repair_step(optimize_record::CTS).is_none(), "{text}");
+        assert!(repair_step("repair").is_none(), "{text}");
+        let legal = |p: &str| {
             flow0["step"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .find(|s| s["path"].as_str() == Some(p))
-                .unwrap()["params"]
-                .get("legalize_changed")
-                .and_then(toml::Value::as_bool)
+                .unwrap()["params"]["scope"]
+                .as_str()
+                .map(str::to_owned)
         };
-        assert_eq!(changed("repair"), Some(false));
         assert_eq!(legal("legalize_new").as_deref(), Some("illegal"));
-        for p in ["repair_legal", "repair_last"] {
-            assert_eq!(changed(p), Some(true), "{p}");
-        }
         let flow: toml::Value = toml::from_str(&text).unwrap();
         let drc = flow["step"]
             .as_array()
@@ -8711,7 +8574,9 @@ mod tests {
             // frontend job, with the same layout.
             assert!(flow.contains(&format!("path = \"{name}\"")), "{name}");
         }
-        assert!(flow.contains("path = \"unbuffer\"") && flow.contains("path = \"synthesize\""));
+        assert!(
+            flow.contains("path = \"optimize_coarse\"") && flow.contains("path = \"synthesize\"")
+        );
         let sets_txt = std::fs::read_to_string(work.join("sets.txt")).unwrap();
         let compat_set = crate::pulp::synth::pulp_compat_set();
         assert!(
@@ -8898,8 +8763,8 @@ mod tests {
         assert_eq!(
             steps[n - 5..],
             [
-                "repair_legal",
-                "timing_legal",
+                "detailed",
+                "optimize_legal",
                 "legalize_new",
                 "front_def",
                 "front_grt"
@@ -8907,17 +8772,9 @@ mod tests {
         );
         // No clock tree and no later repair.
         assert!(steps.iter().all(|s| {
-            !s.starts_with("cts")
-                && ![
-                    "io_latency",
-                    "timing_cts",
-                    "timing_hold",
-                    "repair_last",
-                    "def",
-                ]
-                .contains(s)
+            !s.starts_with("cts") && !["io_latency", "optimize_cts", "def"].contains(s)
         }));
-        assert!(steps.contains(&"timing_gp"));
+        assert!(steps.contains(&"optimize_global"));
         // The same steps as text: the DEF has its own file, and the route runs on the kit grid.
         let mut fp = FloorplanRecord::new(
             "unithd",
@@ -9946,14 +9803,16 @@ mod tests {
                 ),
             ] {
                 let at = |n: &str| v.iter().position(|p| *p == n).unwrap_or(usize::MAX);
-                assert_eq!(at("rebuffer_coarse"), at("trees_verilog") + 1, "{macros:?}");
-                assert_eq!(at("global"), at("rebuffer_coarse") + 1, "{macros:?}");
-                assert_eq!(at("rebuffer_final"), at("repair") + 1, "{macros:?}");
-                assert_eq!(at("timing_gp"), at("gate_arrivals") + 1, "{macros:?}");
-                assert_eq!(at("gate_arrivals"), at("rebuffer_final") + 1, "{macros:?}");
+                // The coarse `optimize` (the one named stage) comes right after the pins, then
+                // the netlist is written, then the second global placement.
+                assert_eq!(at("trees_verilog"), at("optimize_coarse") + 1, "{macros:?}");
+                assert_eq!(at("global"), at("trees_verilog") + 1, "{macros:?}");
+                // The plain `optimize` of the second placement follows the gate arrivals.
+                assert_eq!(at("optimize_global"), at("gate_arrivals") + 1, "{macros:?}");
+                assert_eq!(at("gate_arrivals"), at("pins_again") + 1, "{macros:?}");
             }
         }
-        // Without the timing step the final rebuffer still follows the repair.
+        // Without the timing steps the flow has no plain `optimize` after the coarse one.
         let v = steps_timed(
             false,
             false,
@@ -9963,13 +9822,15 @@ mod tests {
             BufferOrder::Placed,
             false,
         );
-        let at = |n: &str| v.iter().position(|p| *p == n).unwrap();
-        assert_eq!(at("rebuffer_final"), at("repair") + 1);
-        assert_eq!(at("legalize"), at("rebuffer_final") + 1);
-        for (step, command) in REBUFFER_STEPS {
-            assert_eq!(stage_of(step), Some("placement"), "{step}");
+        let at = |n: &str| v.iter().position(|p| *p == n);
+        assert!(at("optimize_coarse").is_some());
+        assert!(at("optimize_global").is_none() && at("optimize_legal").is_none());
+        for step in optimize_record::STEPS {
+            assert!(
+                matches!(stage_of(step), Some("placement" | "cts")),
+                "{step}"
+            );
             assert!(TIMED_STEPS.contains(&step), "{step}");
-            assert!(all_step_commands().contains(&(step, command)), "{step}");
         }
         // The step text: the command, the timer knobs of the timed steps.
         let knobs =
@@ -9985,81 +9846,91 @@ mod tests {
         )
         .unwrap();
         let t: toml::Value = toml::from_str(&text).unwrap();
-        for n in ["rebuffer_coarse", "rebuffer_final"] {
-            let s = t["step"]
+        // No step of the flow names phases, a legalisation or a timer default: the command
+        // reads them. Only the coarse placement names its stage.
+        for n in optimize_record::STEPS {
+            let Some(s) = t["step"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .find(|s| s["path"].as_str() == Some(n))
-                .unwrap_or_else(|| panic!("{n}: {text}"));
+            else {
+                continue;
+            };
             assert_eq!(s["command"].as_str(), Some("optimize"));
-            assert_eq!(s["params"]["phases"][0].as_str(), Some("rebuffer"));
-            assert_eq!(s["knobs"]["timing.wire"].as_str(), Some("steiner"));
+            let params = s.get("params").and_then(toml::Value::as_table);
+            let keys: Vec<&str> = params
+                .map(|p| p.keys().map(String::as_str).collect())
+                .unwrap_or_default();
+            if n == optimize_record::COARSE {
+                assert_eq!(keys, ["stage"], "{n}");
+                assert_eq!(s["params"]["stage"].as_str(), Some("coarse"));
+            } else {
+                assert!(keys.is_empty(), "{n}: {keys:?}");
+            }
+            let k = s.get("knobs").and_then(toml::Value::as_table);
+            assert!(
+                k.is_none_or(|k| k.keys().all(|n| n.starts_with("wire."))),
+                "{n}: {k:?}"
+            );
         }
     }
 
     #[test]
-    fn the_steps_of_one_optimize_phase_keep_the_report_of_their_phase() {
-        for step in [
+    fn the_optimize_steps_print_the_output_of_all_their_phases() {
+        // The step is cut into rows afterwards (`optimize_record::split`), so the printed
+        // output is read whole.
+        for step in optimize_record::STEPS {
+            assert_eq!(command_of_step(step), "", "{step}");
+        }
+        for row in [
+            "unbuffer",
+            "trees",
+            "drc_coarse",
+            "rebuffer_coarse",
+            "repair",
+            "rebuffer_final",
             "timing_gp",
+            "repair_legal",
             "timing_legal",
+            "repair_last",
             "timing_cts",
             "timing_hold",
-            "trees",
-            "unbuffer",
-            "rebuffer_coarse",
-            "rebuffer_final",
-            "drc_coarse",
-            "repair",
-            "repair_legal",
-            "repair_last",
         ] {
-            assert_eq!(command_of_step(step), "optimize", "{step}");
+            assert!(optimize_record::is_row(row), "{row}");
+            assert!(stage_of(row).is_some(), "{row}");
         }
-        assert_eq!(command_of_step("legalize"), "");
-        let log = "{\n\"stage\": \"placed\", \"phases\": [{\"phase\": \"trees\", \"ran\": true, \"trees\": {\"buffers\": 4}}]\n}\n";
-        let out = step_output_of(Status::Ok, log, command_of_step("trees")).unwrap();
-        assert_eq!(out["buffers"], 4, "{out}");
     }
 
     #[test]
-    fn rebuffer_sets_unbuffer_scope_all() {
-        let scope = |fp: &FloorplanRecord| {
-            let text = back_steps_timed(
-                Path::new("/x/s.sdc"),
-                fp,
-                &tap(),
-                None,
-                None,
-                "",
-                &TIMING_STEPS,
-            )
-            .unwrap();
-            let t: toml::Value = toml::from_str(&text).unwrap();
-            let s = t["step"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|s| s["path"].as_str() == Some("unbuffer"))
-                .unwrap_or_else(|| panic!("{text}"))
-                .clone();
-            s["params"]
-                .get("unbuffer_scope")
-                .and_then(|v| v.as_str().map(str::to_owned))
-        };
-        assert_eq!(scope(&placed_fp()).as_deref(), Some("all"));
+    fn the_coarse_step_names_its_stage_and_no_phase() {
+        let text = back_steps_timed(
+            Path::new("/x/s.sdc"),
+            &placed_fp(),
+            &tap(),
+            None,
+            None,
+            "",
+            &TIMING_STEPS,
+        )
+        .unwrap();
+        let t: toml::Value = toml::from_str(&text).unwrap();
+        let s = t["step"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["path"].as_str() == Some(optimize_record::COARSE))
+            .unwrap_or_else(|| panic!("{text}"))
+            .clone();
+        assert_eq!(s["params"]["stage"].as_str(), Some("coarse"));
+        assert!(s["params"].get("phases").is_none(), "{text}");
+        assert!(!text.contains("unbuffer_scope"), "{text}");
     }
 
     #[test]
     fn the_placed_order_runs_unbuffer_trees_drc_the_netlist_and_the_rebuffer_between_the_pins_and_the_second_placement()
      {
-        const NEW: [&str; 5] = [
-            "unbuffer",
-            "trees",
-            "drc_coarse",
-            "trees_verilog",
-            "rebuffer_coarse",
-        ];
+        const NEW: [&str; 2] = ["optimize_coarse", "trees_verilog"];
         for macros in [
             MacroFlow::None,
             MacroFlow::Mixed,
@@ -10100,7 +9971,7 @@ mod tests {
                 for (k, n) in NEW.iter().enumerate() {
                     assert_eq!(at(n), pins + 1 + k, "{macros:?} {n}: {v:?}");
                 }
-                assert_eq!(at("global"), pins + 6, "{macros:?}: {v:?}");
+                assert_eq!(at("global"), pins + 3, "{macros:?}: {v:?}");
                 assert_eq!(at("global_first") + 1, pins, "{macros:?}: {v:?}");
             }
             // The default order has none of them.
@@ -10198,35 +10069,22 @@ mod tests {
                 .find(|s| s["path"].as_str() == Some(n))
                 .unwrap_or_else(|| panic!("{n}: {text}"))
         };
-        let unbuffer = get("unbuffer");
-        assert_eq!(unbuffer["command"].as_str(), Some("optimize"));
-        assert_eq!(unbuffer["params"]["phases"][0].as_str(), Some("unbuffer"));
-        assert_eq!(unbuffer["params"]["unbuffer_scope"].as_str(), Some("all"));
-        let trees = get("trees");
-        assert_eq!(trees["command"].as_str(), Some("optimize"));
-        assert_eq!(trees["params"]["phases"][0].as_str(), Some("trees"));
-        assert_eq!(trees["params"]["trees_select"].as_str(), Some("stage"));
-        assert_eq!(trees["knobs"]["timing.wire"].as_str(), Some("steiner"));
-        assert_eq!(
-            trees["knobs"]["timing.delay_calc"].as_str(),
-            Some("correlate")
-        );
-        let drc = get("drc_coarse");
-        assert_eq!(drc["command"].as_str(), Some("optimize"));
-        assert_eq!(drc["params"]["phases"][0].as_str(), Some("design_rules"));
-        assert_eq!(drc["params"]["legalize_changed"].as_bool(), Some(false));
-        assert_eq!(drc["knobs"]["timing.wire"].as_str(), Some("steiner"));
-        assert_eq!(
-            drc["knobs"]["timing.delay_calc"].as_str(),
-            Some("correlate")
-        );
+        let coarse = get("optimize_coarse");
+        assert_eq!(coarse["command"].as_str(), Some("optimize"));
+        assert_eq!(coarse["params"]["stage"].as_str(), Some("coarse"));
+        assert!(coarse["params"].get("phases").is_none());
+        // The timer settings that are the default are left out.
+        let k = coarse.get("knobs").and_then(toml::Value::as_table);
+        assert!(k.is_none_or(toml::Table::is_empty), "{k:?}");
         let nl = get("trees_verilog");
         assert_eq!(nl["command"].as_str(), Some("io.write_verilog"));
         assert_eq!(nl["params"]["out"].as_str(), Some("out/trees.v"));
-        // The later repairs keep their params: `repair` does not place the cells it changes.
-        assert_eq!(
-            get("repair")["params"]["legalize_changed"].as_bool(),
-            Some(false)
+        // The later repairs name nothing: `optimize_global` does not place the cells it changes
+        // because its design is not legal, and says so by itself.
+        assert!(
+            get("optimize_global")
+                .get("params")
+                .is_none_or(|p| p.as_table().is_some_and(toml::Table::is_empty))
         );
         // The default order has none of these steps, and its text is unchanged.
         let plain = back_steps_timed(
@@ -10239,7 +10097,7 @@ mod tests {
             &TIMING_STEPS,
         )
         .unwrap();
-        for n in ["unbuffer", "trees", "drc_coarse", "trees_verilog"] {
+        for n in ["optimize_coarse", "trees_verilog"] {
             assert!(!plain.contains(&format!("path = \"{n}\"")), "{n}");
         }
     }
@@ -10251,7 +10109,7 @@ mod tests {
         let reg = crate::bench_metrics::Registry::load(&crate::workspace_root()).unwrap();
         for (step, command) in PLACED_TREE_STEPS {
             assert_eq!(stage_of(step), Some("placement"), "{step}");
-            assert!(all_step_commands().contains(&(step, command)), "{step}");
+            assert!(step == "trees_verilog" || command == OPTIMIZE, "{step}");
             let key = format!("cost.{step}.wall_s");
             assert!(
                 matches!(
@@ -10261,8 +10119,10 @@ mod tests {
                 "{key} is not a metric"
             );
         }
-        assert!(TIMED_STEPS.contains(&"trees") && TIMED_STEPS.contains(&"drc_coarse"));
-        assert!(!TIMED_STEPS.contains(&"unbuffer"));
+        assert!(TIMED_STEPS.contains(&"optimize_coarse"));
+        for row in ["unbuffer", "trees", "drc_coarse", "rebuffer_coarse"] {
+            assert!(all_step_commands().contains(&(row, OPTIMIZE)), "{row}");
+        }
         for key in [
             "trees.nets_selected",
             "trees.buffers",
@@ -10509,7 +10369,8 @@ mod tests {
         let p = at(&v, "pins_again");
         assert_eq!(at(&v, "dft_reorder"), p + 1);
         assert_eq!(at(&v, "dft_check_placed"), p + 2);
-        assert_eq!(at(&v, "repair"), p + 3);
+        assert_eq!(at(&v, "gate_arrivals"), p + 3);
+        assert_eq!(at(&v, "optimize_global"), p + 4);
         // The hand-off of the tester comes before the power report, the shift report ends the flow.
         let power = at(&v, "power");
         assert_eq!(
