@@ -474,7 +474,7 @@ The flow on the block, `map.cell_gain = target` against `load`, synthesis from t
 
 With `target` the sky130 netlist of the profile `ramp` has `a21o_1` on the carry (169 ps) and `o21a_4` at the output (234 ps on 30 fF); with `load` it has `o21ai_1`, `o21bai_1` and `a21oi_2` on the carry (56 to 147 ps a cell) and two NAND2 at the output (224 ps). On ASAP7 both give the alternating AND-OR-invert and OR-AND-invert chain. Where the flow is faster than every enumerated netlist, synthesis has moved the late carry behind the early merges, which no template does.
 
-The flow of the corpus, `cargo xtask bench corpus pnr` up to the legalisation at the period of the point, 16 threads, one run each, deterministic: the defaults (`target`) against `load` with `opt.restructure.size_new` and `opt.restructure.region_judge` on. The worst slack is in ps: at the end of the stage `remap` on the gain timer, at the start of the placed optimisation on the placed timer, and after `timing_legal`.
+The flow of the corpus, `cargo xtask bench corpus pnr` up to the legalisation at the period of the point, 16 threads, one run each, deterministic: `map.cell_gain = target` with `opt.restructure.size_new` and `opt.restructure.region_judge` off against `load` with both on. The worst slack is in ps: at the end of the stage `remap` on the gain timer, at the start of the placed optimisation on the placed timer, and after `timing_legal`.
 
 | point | `remap` end, `target` and `load` | placed start, `target` and `load` | achieved period, `target` and `load` | cell area with `load` |
 |---|---|---|---|---|
