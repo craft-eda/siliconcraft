@@ -490,16 +490,6 @@ pub enum Suite {
         /// without changes and a HEAD reachable from `origin/main`).
         #[arg(long)]
         record: bool,
-        /// How well the synthesis-time timing models predict the placed result
-        /// (`src/timing/predict.rs`): the netlist of the step `remap` of the graded runs of
-        /// `ibex.minimal` (8000 ps), `cvfpu.fp32_fma` (20000 ps) and `serial_link.default` (3500 ps)
-        /// timed under each candidate model, against the final netlist of the same run timed
-        /// as the flow times it, matched by instance path and through buffers. Starts the runs
-        /// (`bench corpus pnr --front-at ... --keep-steps uniquify,remap`) when `--sweep` names
-        /// none. `--design` picks designs from those three or from `ROLE_DESIGNS` (`cv32e40p.default`, `spi_host.default`, whose role-net error is the measurement of `datapath.timer_error`); `--record` writes
-        /// `bench/results/timing-predict/`. Needs `nix develop .#ref`.
-        #[arg(long, conflicts_with_all = ["stages", "set", "corners", "parasitics"])]
-        predict: bool,
         /// The timer of `siliconcraft` against the judge on the final netlist of one `bench corpus pnr
         /// --front-at` run (`src/timing/placed.rs`): `DIR` is its folder
         /// (`<sweep>/<variant>/front-at-<ps>`). The checkpoint of `front_grt` is read by
@@ -507,7 +497,7 @@ pub enum Suite {
         /// times `front.def` as the front judge does; prints the worst slack of both, the offset
         /// of every endpoint and of the 20 worst of each side, and the rank correlation near the
         /// critical range. Needs `nix develop .#ref`.
-        #[arg(long, value_name = "DIR", conflicts_with_all = ["stages", "set", "corners", "parasitics", "predict", "designs"])]
+        #[arg(long, value_name = "DIR", conflicts_with_all = ["stages", "set", "corners", "parasitics", "designs"])]
         placed: Option<PathBuf>,
         /// With `--placed`: also print the sizing model of `sc-size` (the fitted Liberty lines
         /// with continuous sizes, the Steiner trees of the timer) against the timer and the judge
@@ -522,14 +512,6 @@ pub enum Suite {
         /// reason of the stage `datapath` (the row of the sweep file). No judge is run.
         #[arg(long, requires = "placed")]
         regions: bool,
-        /// With `--predict`: the folder of an earlier `--front-at` sweep (`out/corpus/
-        /// <stamp>-sc-frontat-sky130`) whose runs kept `uniquify` and `remap`.
-        #[arg(long, requires = "predict", value_name = "DIR")]
-        sweep: Option<PathBuf>,
-        /// With `--predict`: threads of the timers and of the runs it starts (default: the
-        /// physical cores).
-        #[arg(long, requires = "predict")]
-        threads: Option<usize>,
         /// With `--stages`: print the `[stages]` limits of this run (5 percent above the
         /// measured numbers) instead of checking them.
         #[arg(long, requires = "stages")]
@@ -541,43 +523,6 @@ pub enum Suite {
         /// the root. Needs no reference tool.
         #[arg(long = "clock-tree", value_name = "[NAME=]FILE", requires = "stages")]
         clock_tree: Vec<String>,
-    },
-    /// The buffered-net model of the timer (`timing.buffered`) against the real buffer trees of
-    /// The stage `buffer` on corpus designs (sky130): the signed per-sink delay and slew error
-    /// binned by length, fanout, driver slew and drive class, the worst, second- and third-worst
-    /// sink per net, buffers and area, the jump at the selection switch, the variants side by
-    /// side, the ranking of the nets by slack, the selection against the nets that got a tree,
-    /// and Alpert's points. The checkpoints come from `bench corpus pnr` (run here). Needs
-    /// `nix develop .#synth`; run in a release build. Not part of CI.
-    BufferedModel {
-        /// A corpus variant; repeatable. `cva6.default` and `snitch_cluster.minimal` when none.
-        #[arg(long = "design", value_name = "ID")]
-        designs: Vec<String>,
-        /// The technology kit.
-        #[arg(long, default_value = "sky130")]
-        kit: crate::pulp::kit::Kit,
-        /// A knob for the timers and the stage `buffer` (`NAME=VALUE`); repeatable. With a knob set
-        /// the limits are not checked.
-        #[arg(long = "set", value_name = "NAME=VALUE")]
-        set: Vec<String>,
-        /// A measurement point: `trial` (the unbuffered netlist at the stage `buffer`'s trial
-        /// placement) or `committed` (after global placement, trees stripped); repeatable.
-        /// Both when none is given.
-        #[arg(long = "point", value_name = "POINT")]
-        points: Vec<String>,
-        /// Leave out the reference column with the repair rounds.
-        #[arg(long)]
-        no_repair: bool,
-        /// A folder of an earlier `bench corpus pnr` run (`out/corpus/<sweep>`) that
-        /// holds the kept checkpoints; the flow is not run.
-        #[arg(long, value_name = "DIR")]
-        sweep: Option<PathBuf>,
-        /// Threads of the pool.
-        #[arg(long, default_value_t = 16)]
-        threads: usize,
-        /// The folder of the JSON rows (`target/bench/buffered-model/` when omitted).
-        #[arg(long, value_name = "DIR")]
-        out: Option<PathBuf>,
     },
     /// The speed of the timer through its Rust API on the corpus variant `ibex.minimal` and a
     /// generated netlist of a million cells: the full updates, an edit trace through the incremental
@@ -1312,30 +1257,6 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             };
             return crate::timing::bench::run(root, &o, &crate::ALLOC);
         }
-        Suite::BufferedModel {
-            designs,
-            kit,
-            set,
-            points,
-            no_repair,
-            sweep,
-            threads,
-            out,
-        } => {
-            return crate::buffered::run(
-                root,
-                &crate::buffered::Opts {
-                    designs: designs.clone(),
-                    kit: *kit,
-                    set: set.clone(),
-                    points: points.clone(),
-                    no_repair: *no_repair,
-                    sweep: sweep.clone(),
-                    threads: *threads,
-                    out: out.clone(),
-                },
-            );
-        }
         Suite::TimingCorrelate {
             designs,
             set,
@@ -1343,12 +1264,9 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             parasitics,
             stages,
             record,
-            predict,
             placed,
             bound,
             regions,
-            sweep,
-            threads,
             print_limits,
             clock_tree,
         } => {
@@ -1358,21 +1276,8 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                 }
                 return crate::timing::placed_run(root, dir, *bound);
             }
-            if *predict {
-                return crate::timing::predict_run(
-                    root,
-                    &crate::timing::PredictMode {
-                        record: *record,
-                        sweep: sweep.clone(),
-                        designs: designs.clone(),
-                        threads: threads.unwrap_or_else(|| {
-                            usize::try_from(crate::pulp::host::physical_cores()).unwrap_or(1)
-                        }),
-                    },
-                );
-            }
             if *record && !*stages {
-                anyhow::bail!("--record needs --stages or --predict");
+                anyhow::bail!("--record needs --stages");
             }
             let stages = stages.then(|| crate::timing::stage_bench::Mode {
                 record: *record,

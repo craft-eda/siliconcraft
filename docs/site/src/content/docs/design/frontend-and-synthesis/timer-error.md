@@ -11,7 +11,7 @@ The value bounds one direction. In the other direction the first timer is far to
 
 ## What is measured
 
-**The first timer** is the timer of the stage `datapath`: the delay of each arc at its gain, an ideal buffer tree on a net above the gain target, no wire, the constraints of the design (model `gain_line.none.ideal_tree` of `bench timing-correlate --predict`).
+**The first timer** is the timer of the stage `datapath`: the delay of each arc at its gain, an ideal buffer tree on a net above the gain target, no wire, the constraints of the design.
 
 **The placed timer** is the timer of the flow: NLDM tables, the Steiner wires of the placement, the kit RC, ideal clocks, the same constraints.
 
@@ -58,11 +58,9 @@ So the 1431.8 ps was the change of the netlist, not an error of the timer, and t
 
 ## What would change it
 
-- More designs or a second kit with a net where the first timer is too slow: the value rises (the command is `cargo xtask bench timing-correlate --predict --design <name> --record`; the points are listed in `ROLE_DESIGNS` of `xtask-stack/src/timing/predict.rs`).
+- More designs or a second kit with a net where the first timer is too slow: the value rises. The measurement needs a command that times the first timer and the placed timer on the last netlist of a `bench corpus pnr --front-at` run; the command that did it is removed.
 - A change of the first timer (a wire model or buffer trees in the step model): the error changes in size and sign, and the value with it.
 
 ## Where it is
 
-- Measurement: `bench timing-correlate --predict`, the role-net part of `xtask-stack/src/timing/role_error.rs`; the role nets are read by `sc_cmd_timing::predict`. Records go to `bench/results/timing-predict/` (keys `timing_predict.*.role.*` and `timing_predict.pooled.*.role.*` in `bench/metrics.toml`; the same-netlist reading has the design name with `_same_netlist`). `rows-role-*.jsonl` in `out/timing/predict/<design>@<period>/` has both sides of every role net: names, cells, fanout, arrival, required and slack.
-- Kit value: `datapath_timer_error_ps` of `library.sky130_hd` in `bench/reference/synth.toml`, read by `pulp::kit::datapath_timer_error_ps`; the knob default equals it (a test).
-- Tests: the fixture with a known error and the exception, decision and key tests of `role_error.rs`; the kit tests of `pulp/kit.rs`.
+- Evidence: measured at commit `86577cdf95` with `bench timing-correlate --predict` (removed since; the numbers are not re-measured). The value is the knob default `datapath.timer_error` (`measured(...)` in `crates/sc-synth/src/knobs.rs`); no kit file carries a copy.

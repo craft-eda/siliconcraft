@@ -150,7 +150,7 @@ pub struct PnrMore {
     front_at: Vec<u64>,
     /// With `--front-at`: also keep the checkpoint folders `run-<step>` of these steps (comma
     /// separated, for example `uniquify,remap`) beside the one of the last step, so
-    /// `bench timing-correlate --predict` reads the netlists the synthesis decisions saw.
+    /// `bench timing-correlate --placed` reads the netlists the synthesis decisions saw.
     #[arg(
         long,
         value_delimiter = ',',

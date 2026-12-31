@@ -83,7 +83,6 @@ export default defineConfig({
                 "benchmarks/routing-method",
                 "benchmarks/ispd2008-method",
                 "benchmarks/orfs-method",
-                "benchmarks/buffered-model-method",
               ],
             },
           ],

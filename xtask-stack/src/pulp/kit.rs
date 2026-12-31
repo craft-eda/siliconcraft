@@ -623,10 +623,6 @@ pub(crate) struct KitEntry {
     /// (`place.global.target_density`).
     #[serde(default)]
     pub place_density: Option<f64>,
-    /// The error of the first timer at the role nets of the arithmetic regions on this kit, in ps
-    /// (`datapath.timer_error`; design page `timer-error`).
-    #[serde(default)]
-    pub datapath_timer_error_ps: Option<f64>,
     /// The wire RC of the routing layers (`lib.build` `layer_rc`), for a tech LEF without it.
     #[serde(default)]
     pub layer_rc: Vec<LayerRcRow>,
@@ -883,7 +879,6 @@ pub(crate) struct KitData {
     pub route_max_layer: Option<String>,
     pub route_reserve: Option<crate::pulp::kit_wire::ReserveKit>,
     pub place_density: Option<f64>,
-    pub datapath_timer_error_ps: Option<f64>,
     pub wire_signal: Option<WireRcRow>,
     pub wire_clock: Option<WireRcRow>,
     pub flow_wire_signal: Option<FlowSignalRow>,
@@ -937,7 +932,6 @@ pub(crate) fn data(text: &str, kit: Kit) -> Result<KitData> {
             route_max_layer: l.route_max_layer.clone(),
             route_reserve: l.route_reserve.clone(),
             place_density: l.place_density,
-            datapath_timer_error_ps: l.datapath_timer_error_ps,
             wire_signal: l.wire_signal,
             wire_clock: l.wire_clock,
             flow_wire_signal: l.flow_wire_signal,
@@ -972,7 +966,6 @@ pub(crate) fn data(text: &str, kit: Kit) -> Result<KitData> {
         route_max_layer: e.route_max_layer,
         route_reserve: e.route_reserve,
         place_density: e.place_density,
-        datapath_timer_error_ps: e.datapath_timer_error_ps,
         wire_signal: e.wire_signal,
         wire_clock: e.wire_clock,
         flow_wire_signal: e.flow_wire_signal,
@@ -1232,21 +1225,6 @@ pub(crate) fn place_density(text: &str, kit: Kit) -> Result<f64> {
         bail!("{CONFIG}: kit `{name}` has a `place_density` outside (0, 1]");
     }
     Ok(density)
-}
-
-/// The error of the first timer at the arithmetic role nets of `kit` in ps, from the text of the
-/// configuration (`datapath_timer_error_ps`). A kit without it, or with a value below
-/// 0, is an error: there is no value to fall back on.
-pub(crate) fn datapath_timer_error_ps(text: &str, kit: Kit) -> Result<f64> {
-    let d = data(text, kit)?;
-    let name = d.label;
-    let ps = d.datapath_timer_error_ps.with_context(|| {
-        format!("{CONFIG}: kit `{name}` has no `datapath_timer_error_ps`: measure it with `bench timing-correlate --predict` first")
-    })?;
-    if !(ps >= 0.0 && ps.is_finite()) {
-        bail!("{CONFIG}: kit `{name}` has a `datapath_timer_error_ps` that is below 0");
-    }
-    Ok(ps)
 }
 
 /// The routing grid of `kit` in the text of the configuration (`route_tile_um`,
@@ -2626,38 +2604,6 @@ mod tests {
     }
 
     #[test]
-    fn the_timer_error_of_a_kit_is_read_and_a_missing_or_bad_value_is_an_error() {
-        let text = std::fs::read_to_string(crate::xtask_dir().join("..").join(CONFIG)).unwrap();
-        let row = text
-            .lines()
-            .find(|l| l.starts_with("datapath_timer_error_ps = "))
-            .unwrap()
-            .to_owned();
-        let with = |r: &str| text.replace(&row, r);
-        assert_eq!(
-            datapath_timer_error_ps(&with("datapath_timer_error_ps = 42.5"), Kit::SKY130).unwrap(),
-            42.5
-        );
-        let e = datapath_timer_error_ps(&with(""), Kit::SKY130).unwrap_err();
-        assert!(
-            format!("{e}").contains("no `datapath_timer_error_ps`"),
-            "{e}"
-        );
-        let e = datapath_timer_error_ps(&with("datapath_timer_error_ps = -1.0"), Kit::SKY130)
-            .unwrap_err();
-        assert!(format!("{e}").contains("below 0"), "{e}");
-    }
-
-    #[test]
-    fn the_sky130_kit_value_is_the_default_of_the_knob_and_asap7_has_none_yet() {
-        let text = std::fs::read_to_string(crate::xtask_dir().join("..").join(CONFIG)).unwrap();
-        let ps = datapath_timer_error_ps(&text, Kit::SKY130).unwrap();
-        let knob = sc_synth::DatapathKnobs::default().timer_error;
-        assert_eq!(ps, knob);
-        assert!(datapath_timer_error_ps(&text, Kit::ASAP7).is_err());
-    }
-
-    #[test]
     fn the_asap7_entry_of_the_configuration_is_read() {
         let text = std::fs::read_to_string(crate::xtask_dir().join("..").join(CONFIG)).unwrap();
         let e = entry(&text, "asap7").unwrap();
@@ -2845,22 +2791,6 @@ mod tests {
         assert_eq!(mvt.cts_cells, rvt.cts_cells);
         assert_eq!(mvt.place_density, rvt.place_density);
         assert_eq!(Kit::ASAP7_MVT.technology(), "asap7");
-        // The timer error of the arithmetic regions is the RVT kit's (the entry extends it):
-        // the RVT kit has none yet, so both are refused, each naming its own kit.
-        let rvt_err = datapath_timer_error_ps(&text, Kit::ASAP7)
-            .unwrap_err()
-            .to_string();
-        let mvt_err = datapath_timer_error_ps(&text, Kit::ASAP7_MVT)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            rvt_err.contains("kit `asap7` has no `datapath_timer_error_ps`"),
-            "{rvt_err}"
-        );
-        assert!(
-            mvt_err.contains("kit `asap7_mvt` has no `datapath_timer_error_ps`"),
-            "{mvt_err}"
-        );
         // A kit that extends a kit that extends another is refused.
         let bad = format!("{text}\n[kit.asap7_two]\nextends = \"asap7_mvt\"\n");
         let e = entry(&bad, "asap7_two").unwrap_err().to_string();

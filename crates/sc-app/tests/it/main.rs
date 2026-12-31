@@ -9,7 +9,6 @@ mod analysis_flow;
 mod analysis_steps;
 mod bit_objects;
 mod buffer_blocks;
-mod buffered_reference;
 mod cmd_io_bookshelf;
 mod cmd_io_cell_models;
 mod cmd_io_def;

@@ -39,19 +39,13 @@ pub mod design;
 pub mod extract;
 mod extracted;
 pub(crate) use extracted::route_items;
-mod predict;
+mod bound;
+mod placed;
 pub(crate) mod stage_bench;
 pub(crate) mod stage_clock;
 pub mod stages;
-pub(crate) use predict::{
-    Mode as PredictMode, SUITE as PREDICT_SUITE, run as predict_run, validate as predict_validate,
-};
-mod bound;
-mod placed;
 pub(crate) use placed::run as placed_run;
 pub(crate) use placed::run_regions as placed_regions;
-mod predict_match;
-mod role_error;
 pub mod stats;
 mod terms;
 pub mod trace;

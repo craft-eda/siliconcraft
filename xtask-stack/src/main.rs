@@ -12,7 +12,6 @@ mod bench_snapshot;
 mod bench_upload;
 mod benchmarks;
 mod brand;
-mod buffered;
 mod capabilities;
 mod cite;
 mod codelinks;

@@ -9,8 +9,6 @@
 
 mod buffer;
 mod optimize;
-pub mod predict;
-pub mod reference;
 pub mod regions;
 mod remap_timing;
 pub mod size_input;

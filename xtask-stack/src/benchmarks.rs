@@ -967,10 +967,6 @@ fn check_stored(rel: &Path, text: &str) -> Result<bool> {
         crate::timing::stage_bench::validate(inside, text).with_context(context)?;
         return Ok(true);
     }
-    if let Ok(inside) = rel.strip_prefix(crate::timing::PREDICT_SUITE) {
-        crate::timing::predict_validate(inside, text).with_context(context)?;
-        return Ok(true);
-    }
     Ok(false)
 }
 

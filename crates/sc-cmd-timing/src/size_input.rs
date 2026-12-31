@@ -1,7 +1,7 @@
 //! The sizing model of a checkpoint: the reading side of `bench timing-correlate --placed DIR
 //! --bound`.
 //!
-//! `read_size_input` is a hidden harness entry point (as [`super::predict::read_many`]). It loads a
+//! `read_size_input` is a hidden harness entry point (as [`super::regions::read`]). It loads a
 //! checkpoint, builds the timer of the repair steps (`correlate`, the Steiner wire, the kit RC of
 //! the run's `--set` lines), and turns the data nets of the placed netlist into a
 //! [`sc_size::Network`]: every cell with the size group of `sc_buffer::Sizes` (a group the model
@@ -28,7 +28,21 @@ use sc_size::{Group, Member};
 use sc_synth::DontUse;
 use sc_timing::{El, Estimator, Scenario, Timer, TimingKnobs, VertexId, WireKnobs};
 
-use super::predict::late_arrival;
+/// The latest late arrival of a vertex over all scenarios, per edge.
+fn late_arrival(t: &mut Timer, v: VertexId) -> Result<[f64; 2], Diagnostic> {
+    let mut best = [f64::NAN; 2];
+    for i in 0..t.scenarios().len() {
+        let sc = Scenario(u16::try_from(i).unwrap_or(u16::MAX));
+        for (_, a) in t.arrival(v, sc)? {
+            for (b, &x) in best.iter_mut().zip(&a[El::Late.idx()]) {
+                if x.is_finite() && (b.is_nan() || x > *b) {
+                    *b = x;
+                }
+            }
+        }
+    }
+    Ok(best)
+}
 
 /// One endpoint of the timer.
 #[derive(Clone, Debug)]

@@ -1409,7 +1409,7 @@ pub(crate) struct Options {
     /// benchmark itself runs once, at `threads`.
     pub compare: bool,
     pub extra_sets: Vec<String>,
-    /// Stop after this step (`bench buffered-model` takes its checkpoints this way); the row
+    /// Stop after this step; the row
     /// then describes a partial flow. None: the whole flow.
     pub stop_after: Option<String>,
     /// The last stage of a variant (a stage of `bench/corpus/pnr-budgets.toml`), by variant id:

@@ -1,7 +1,7 @@
 //! The datapath regions of a placed checkpoint: the reading side of
 //! `bench timing-correlate --placed DIR --regions`.
 //!
-//! `read` is a hidden harness entry point (as [`super::predict::read_many`]). It builds one
+//! `read` is a hidden harness entry point (as [`super::size_input::read_size_input`]). It builds one
 //! timer on the committed placement with the Steiner wires and, for each live datapath region,
 //! reads the area and the number of the cells that carry its tag (`insts.dp_region`), the late
 //! arrival at the nets of its operand roles and the worst late slack at the nets of its result

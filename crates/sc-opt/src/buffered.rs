@@ -44,7 +44,7 @@ pub fn of_knobs(
 }
 
 /// The model, its notes, and the optimal spacing of the best cell in um with its steady slew in
-/// ps (the units of the bins of the `buffered-model` harness; `None` when no cell has a chain).
+/// ps (`None` when no cell has a chain).
 pub type Characterised3 = (Buffered, Vec<Diagnostic>, Option<(f64, f64)>);
 
 /// As [`of_knobs`], with the spacing and the steady slew.
