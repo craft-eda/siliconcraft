@@ -23,6 +23,7 @@ use sc_alloc_probe::Live;
 use sc_bit::{BModuleId, BitIr, DffSpec, Lit, MAX_NODES, SetReset};
 use sc_check::comb_cut;
 use sc_db::{LibSet, LoadedLib};
+use sc_kernel::run_at;
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_synth::{Cover, Cut, DontUse, MatchLib, cover_demands, enumerate_priced, map_seq_build};
 
@@ -32,6 +33,9 @@ static ALLOC: Live = Live::new();
 /// The counter is global: one measurement at a time. The equalities of bytes need a process
 /// per test (nextest), so that no other test allocates during a measurement.
 static SERIAL: Mutex<()> = Mutex::new(());
+
+/// The threads of the measurement that has a bound in bytes.
+const THREADS: usize = 16;
 
 fn file(path: &std::path::Path) -> SourceFile {
     SourceFile {
@@ -211,7 +215,8 @@ fn measure(ir: &BitIr, m: BModuleId) -> Measured {
 /// cuts at their size plus 40 bytes for each node of the module (local ID, slot, start, area
 /// flow, fanout) and a little for the nodes it reads. The cover holds 8 bytes per candidate
 /// and about 80 bytes of tables per node; a node of this circuit has about 60 candidates, so
-/// its peak stays below 800 bytes per node.
+/// its peak stays below 800 bytes per node. The batches in flight and the working memory of the
+/// workers grow with the threads, so the bound is for [`THREADS`] of them, whatever the host has.
 #[test]
 fn cuts_and_cover_hold_a_bounded_number_of_bytes_per_node() {
     let _g = SERIAL
@@ -219,7 +224,7 @@ fn cuts_and_cover_hold_a_bounded_number_of_bytes_per_node() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut ir = BitIr::new();
     let m = add_read_mux(&mut ir, 4096, 4);
-    let r = measure(&ir, m);
+    let r = run_at(THREADS, || measure(&ir, m)).unwrap();
     let per = |b: isize| b as f64 / r.nodes as f64;
     println!(
         "nodes {} cuts {} held {:.0} B/node, enumeration peak {:.0} B/node, cover peak {:.0} B/node",
