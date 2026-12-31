@@ -20,21 +20,22 @@
 //! - `ENDOFLINE w WITHIN d [PARALLELEDGE ps WITHIN pd [TWOEDGES]]` (p332).
 //! - Cut `SPACING s [CENTERTOCENTER] [SAMENET]` (p108).
 //! - `ENCLOSURE [ABOVE|BELOW] o1 o2 [WIDTH w]` (p103).
-//! - `AREA`, `MINENCLOSEDAREA`, `MINSTEP l [MAXEDGES n]` (p318, p323, p325).
+//! - `AREA`, `MINENCLOSEDAREA`, `MINSTEP l [MAXEDGES n]` (p318, p323, p325); the
+//!   `LEF58_AREA` rules in `area.rs`.
 //! - The `LEF58_*` property rules (LEF/DEF 5.8): their types live in the library and the clauses
 //!   the checker reads are listed in `Tech::new`; another clause gives the note.
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Dbu, Rect};
 use sc_db::library::{
-    CornerKind, CornerSpacing, CutClass, CutEnclosure, CutEnclosureKind, CutSameKind, CutSpacing,
-    CutSpacingTable, Direction, EnclosureSide, EolKeepOut, EolLength, Layer, LayerKind, LayerRules,
-    MinimumCut, RangeThen, RightWayOnGridOnly, RoutingSpacingTable, RoutingTableKind, SpacingRule,
-    SpacingTable, area_dbu2,
+    AreaRule, CornerKind, CornerSpacing, CutClass, CutEnclosure, CutEnclosureKind, CutSameKind,
+    CutSpacing, CutSpacingTable, Direction, EnclosureSide, EolKeepOut, EolLength, Layer, LayerKind,
+    LayerRules, MinimumCut, RangeThen, RightWayOnGridOnly, RoutingSpacingTable, RoutingTableKind,
+    SpacingRule, SpacingTable, area_dbu2,
 };
 
 use crate::check::axis;
-use crate::codes::RULE_NOT_CHECKED;
+use crate::codes::{AREA_MASK_UNKNOWN, RULE_NOT_CHECKED};
 pub use crate::tables::Tables;
 
 /// The axis along which a gap between two shapes is measured.
@@ -294,6 +295,9 @@ pub struct LayerTech {
     pub min_width: Option<Dbu>,
     /// `AREA` in DBU squared, rounded to the nearest unit.
     pub min_area: Option<i64>,
+    /// The `LEF58_AREA` rules, each with its `minArea` in DBU squared. They hold beside
+    /// `min_area`; see [`LayerTech::required_area`].
+    pub area_rules: Vec<(i64, AreaRule)>,
     /// The `SPACINGTABLE PARALLELRUNLENGTH` (the first).
     pub prl: Option<PrlTable>,
     /// The largest plain `SPACING` of a routing layer.
@@ -389,6 +393,7 @@ impl Tech {
                 width: l.width,
                 min_width: None,
                 min_area: r.area_um2.and_then(|a| area_dbu2(a, dbu_per_um)),
+                area_rules: Vec::new(),
                 prl: None,
                 plain: None,
                 ranges: Vec::new(),
@@ -642,6 +647,21 @@ impl Tech {
                     skip("MINSTEP");
                 }
             }
+            for a in &r.area_rules {
+                match area_dbu2(a.area_um2, dbu_per_um) {
+                    Some(v) if routing => t.area_rules.push((v, a.clone())),
+                    _ => skip("LEF58_AREA"),
+                }
+            }
+            if t.area_rules.iter().any(|a| a.1.mask.is_some()) {
+                notes.push(Diagnostic::new(
+                    AREA_MASK_UNKNOWN,
+                    format!(
+                        "layer `{}`: `LEF58_AREA MASK` rules are checked on shapes of unknown mask, so a polygon needs the largest area of any mask",
+                        l.name
+                    ),
+                ));
+            }
             for m in &r.min_enclosed_area {
                 match (m.width, area_dbu2(m.area_um2, dbu_per_um)) {
                     (None, Some(a)) if routing => t.min_enclosed_area.push(a),
@@ -698,10 +718,13 @@ impl Tech {
         self.layers.get(l)?.min_width
     }
 
-    /// The minimum area of layer `l` in DBU squared.
+    /// The strictest minimum area of layer `l` in DBU squared: the largest of `AREA` and every
+    /// `LEF58_AREA` rule, whatever its exceptions. A polygon of this area breaks no area rule,
+    /// so the router patches to it; the checker asks [`LayerTech::required_area`].
     #[must_use]
     pub fn min_area(&self, l: usize) -> Option<i64> {
-        self.layers.get(l)?.min_area
+        let t = self.layers.get(l)?;
+        t.area_rules.iter().map(|r| r.0).chain(t.min_area).max()
     }
 
     /// The minimum step rules of layer `l`.

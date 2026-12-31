@@ -2871,3 +2871,37 @@ fn a_bus_on_neighbouring_tracks_stays_straight_under_both_kinds_of_table() {
         assert_eq!(rows, straight, "{name}");
     }
 }
+
+#[test]
+fn a_via_stacked_on_a_via_gets_a_patch_for_the_area_rules_of_the_property() {
+    // `m1` to `m3` along one row: `m2` holds the two pads of the stacked vias and no wire. Its
+    // area is given by `LEF58_AREA` only.
+    let i = input(1, vec![net(1, vec![term(900, 500, 0), term(1900, 500, 2)])]);
+    let e = store_of(tech(|_| {}), Vec::new());
+    let bare = pass(&i, &e, &options());
+    let vias = &bare.routes[0].vias;
+    assert_eq!(vias.len(), 2, "{vias:?}");
+    assert_eq!(vias[0].at, vias[1].at, "{vias:?}");
+    assert!(bare.routes[0].wires.iter().all(|w| w.layer != 1));
+    let t = tech(|r| {
+        r[2].area_rules.push(sc_db::library::AreaRule {
+            area_um2: 0.05,
+            mask: None,
+            except_min_width: None,
+            except_edge_length: Some(sc_db::library::AreaEdgeLength {
+                min: None,
+                max: 1000,
+            }),
+            except_min_size: Vec::new(),
+            except_step: None,
+            rect_width: None,
+            except_rectangle: false,
+        });
+    });
+    // The route without the rule breaks it.
+    assert!(rules_of(&t, &i, &bare).iter().any(|v| v.0 == Rule::MinArea));
+    let e = store_of(t.clone(), Vec::new());
+    let r = pass(&i, &e, &options());
+    assert_eq!(r.opens, Vec::<u32>::new());
+    assert_eq!(rules_of(&t, &i, &r), [], "{:?}", r.routes[0]);
+}

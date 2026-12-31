@@ -362,12 +362,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BELOW_AREA,
         summary: "a pin shape is below the minimum area of its layer",
-        explanation: "The shape of a placed or fixed pin has less area than `AREA` of its layer. The message gives the count and the first pins with their area and the area of the layer. A pin of `floorplan.init` or `floorplan.place_pins` meets it; a pin from a file or a step that does not may not. Severity: error.",
+        explanation: "The shape of a placed or fixed pin has less area than the minimum of its layer: the largest of `AREA` and every `LEF58_AREA` rule. The message gives the count and the first pins with their area and the area of the layer. A pin of `floorplan.init` or `floorplan.place_pins` meets it; a pin from a file or a step that does not may not. Severity: error.",
     },
     CodeInfo {
         code: SIZE_BELOW_AREA,
         summary: "the size given to a placed pin is below the minimum area of its layer",
-        explanation: "`floorplan.place_pin` was given a `size_um` whose area is less than `AREA` of the layer. The step never lengthens a size it was given. The message gives the size, the areas and the depth the pin needs at that size along the edge. Severity: error.",
+        explanation: "`floorplan.place_pin` was given a `size_um` whose area is less than the minimum of the layer (the largest of `AREA` and every `LEF58_AREA` rule). The step never lengthens a size it was given. The message gives the size, the areas and the depth the pin needs at that size along the edge. Severity: error.",
     },
     CodeInfo {
         code: IO_NO_TABLE,

@@ -289,6 +289,63 @@ pub struct RightWayOnGridOnly {
     pub check_mask: bool,
 }
 
+/// One rule of `LEF58_AREA`: `AREA minArea [MASK maskNum] [EXCEPTMINWIDTH minWidth |
+/// [EXCEPTEDGELENGTH {minEdgeLength maxEdgeLength | edgeLength}] [EXCEPTMINSIZE {minWidth
+/// minLength}...] [EXCEPTSTEP length1 length2] | RECTWIDTH rectWidth | EXCEPTRECTANGLE] ;`.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
+pub struct AreaRule<L = Dbu> {
+    /// `minArea` in square microns.
+    pub area_um2: f64,
+    /// `MASK maskNum`.
+    pub mask: Option<u32>,
+    /// `EXCEPTMINWIDTH minWidth`.
+    pub except_min_width: Option<L>,
+    /// `EXCEPTEDGELENGTH`.
+    pub except_edge_length: Option<AreaEdgeLength<L>>,
+    /// The `EXCEPTMINSIZE` pairs, in file order.
+    pub except_min_size: Vec<MinSize<L>>,
+    /// `EXCEPTSTEP length1 length2`.
+    pub except_step: Option<(L, L)>,
+    /// `RECTWIDTH rectWidth`.
+    pub rect_width: Option<L>,
+    /// `EXCEPTRECTANGLE`.
+    pub except_rectangle: bool,
+}
+
+impl<A: Copy> AreaRule<A> {
+    pub(crate) fn map<B>(&self, f: &mut impl FnMut(A) -> B) -> AreaRule<B> {
+        AreaRule {
+            area_um2: self.area_um2,
+            mask: self.mask,
+            except_min_width: self.except_min_width.map(&mut *f),
+            except_edge_length: self.except_edge_length.map(|e| AreaEdgeLength {
+                min: e.min.map(&mut *f),
+                max: f(e.max),
+            }),
+            except_min_size: self
+                .except_min_size
+                .iter()
+                .map(|m| MinSize {
+                    width: f(m.width),
+                    length: f(m.length),
+                })
+                .collect(),
+            except_step: self.except_step.map(|(a, b)| (f(a), f(b))),
+            rect_width: self.rect_width.map(&mut *f),
+            except_rectangle: self.except_rectangle,
+        }
+    }
+}
+
+/// `EXCEPTEDGELENGTH {minEdgeLength maxEdgeLength | edgeLength}`.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AreaEdgeLength<L = Dbu> {
+    /// `minEdgeLength`; `None` in the form with one length.
+    pub min: Option<L>,
+    /// `maxEdgeLength`, or `edgeLength`.
+    pub max: L,
+}
+
 /// `LEF58_RECTONLY`: `RECTONLY [EXCEPTNONCOREPINS] ;`.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RectOnly {

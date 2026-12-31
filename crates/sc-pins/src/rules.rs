@@ -260,13 +260,17 @@ impl<'a> PinTech<'a> {
         }
     }
 
-    /// `AREA` of layer `id` in DBU squared, when it has one.
+    /// The minimum area of a pin on layer `id` in DBU squared, when the layer has one: the
+    /// largest of `AREA` and every `LEF58_AREA` rule, whatever its exceptions, so a pin of
+    /// this area breaks none.
     #[must_use]
     pub fn min_area(&self, id: LayerId) -> Option<i64> {
-        self.rules
-            .get(id.index())?
-            .area_um2
-            .and_then(|a| area_dbu2(a, self.dbu_per_micron))
+        let r = self.rules.get(id.index())?;
+        r.area_um2
+            .into_iter()
+            .chain(r.area_rules.iter().map(|a| a.area_um2))
+            .filter_map(|a| area_dbu2(a, self.dbu_per_micron))
+            .max()
     }
 
     /// The depth of a pin of width `width` on layer `id`: see [`pin_depth`].

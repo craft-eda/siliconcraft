@@ -274,6 +274,39 @@ pub struct RightWayOnGridOnly {
     pub check_mask: bool,
 }
 
+/// One rule of `LEF58_AREA` (LEF/DEF 5.8, Layer (Routing)): `AREA minArea [MASK maskNum]
+/// [EXCEPTMINWIDTH minWidth | [EXCEPTEDGELENGTH {minEdgeLength maxEdgeLength | edgeLength}]
+/// [EXCEPTMINSIZE {minWidth minLength}...] [EXCEPTSTEP length1 length2] | RECTWIDTH rectWidth
+/// | EXCEPTRECTANGLE] ;`. Lengths are in microns. The `LAYER ... OVERLAP` form is not kept.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct AreaRule {
+    /// `minArea` in square microns.
+    pub area_um2: f64,
+    /// `MASK maskNum`.
+    pub mask: Option<u32>,
+    /// `EXCEPTMINWIDTH minWidth`.
+    pub except_min_width: Option<f64>,
+    /// `EXCEPTEDGELENGTH`.
+    pub except_edge_length: Option<AreaEdgeLength>,
+    /// The `EXCEPTMINSIZE` pairs, in file order.
+    pub except_min_size: Vec<MinSize>,
+    /// `EXCEPTSTEP length1 length2`.
+    pub except_step: Option<(f64, f64)>,
+    /// `RECTWIDTH rectWidth`.
+    pub rect_width: Option<f64>,
+    /// `EXCEPTRECTANGLE`.
+    pub except_rectangle: bool,
+}
+
+/// `EXCEPTEDGELENGTH {minEdgeLength maxEdgeLength | edgeLength}`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AreaEdgeLength {
+    /// `minEdgeLength`; `None` in the form with one length.
+    pub min: Option<f64>,
+    /// `maxEdgeLength`, or `edgeLength`.
+    pub max: f64,
+}
+
 /// `LEF58_RECTONLY`: `RECTONLY [EXCEPTNONCOREPINS] ;`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RectOnly {

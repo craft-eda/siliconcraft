@@ -15,9 +15,9 @@ use sc_api::diag::Diagnostic;
 
 use super::model::{Direction, Library, Shape};
 use super::rules::{
-    AntennaRules, CornerSpacing, CutClass, CutEnclosure, CutSpacingTable, EolKeepOut, EolSpacing,
-    MinSize, MinimumCut, NonDefaultRule, Pitch, RectOnly, RightWayOnGridOnly, RoutingSpacingTable,
-    RoutingTableKind, WidthTable,
+    AntennaRules, AreaRule, CornerSpacing, CutClass, CutEnclosure, CutSpacingTable, EolKeepOut,
+    EolSpacing, MinSize, MinimumCut, NonDefaultRule, Pitch, RectOnly, RightWayOnGridOnly,
+    RoutingSpacingTable, RoutingTableKind, WidthTable,
 };
 
 /// The routing data of a technology.
@@ -222,6 +222,8 @@ pub struct LayerRules<L = Dbu, N = LayerId> {
     pub max_width: Option<L>,
     /// `AREA`: the minimum metal area in square microns.
     pub area_um2: Option<f64>,
+    /// The `LEF58_AREA` rules, in file order. They hold beside `AREA`.
+    pub area_rules: Vec<AreaRule<L>>,
     /// `THICKNESS` of the layer in microns (a side wall area is the perimeter times it).
     pub thickness_um: Option<f64>,
     /// The `SPACING` statements, in file order.
@@ -288,6 +290,7 @@ impl<L, N> Default for LayerRules<L, N> {
             min_width: None,
             max_width: None,
             area_um2: None,
+            area_rules: Vec::new(),
             thickness_um: None,
             spacing: Vec::new(),
             spacing_tables: Vec::new(),
@@ -567,7 +570,7 @@ impl<A: Copy, M> LayerRules<A, M> {
 
     /// Like [`LayerRules::map`], with the lengths of the `LEF58_*` property rules (end of
     /// line, routing spacing tables, keep-out, corner spacing, width tables, pitch, cut classes,
-    /// cut spacing tables and cut enclosures) passed through `h` instead of `f`.
+    /// cut spacing tables and cut enclosures, area rules) passed through `h` instead of `f`.
     pub fn map_split<B, P>(
         &self,
         f: &mut impl FnMut(A) -> B,
@@ -579,6 +582,7 @@ impl<A: Copy, M> LayerRules<A, M> {
             min_width: opt(self.min_width, f),
             max_width: opt(self.max_width, f),
             area_um2: self.area_um2,
+            area_rules: self.area_rules.iter().map(|r| r.map(h)).collect(),
             thickness_um: self.thickness_um,
             spacing: self
                 .spacing
@@ -661,6 +665,7 @@ impl<A: Copy, M> LayerRules<A, M> {
     pub fn reals(&self) -> Vec<(&'static str, f64)> {
         let mut out = Vec::new();
         out.extend(self.area_um2.map(|v| ("AREA", v)));
+        out.extend(self.area_rules.iter().map(|r| ("LEF58_AREA", r.area_um2)));
         out.extend(self.thickness_um.map(|v| ("THICKNESS", v)));
         out.extend(self.max_density_pct.map(|v| ("MAXIMUMDENSITY", v)));
         out.extend(self.min_density_pct.map(|v| ("MINIMUMDENSITY", v)));
@@ -845,6 +850,7 @@ impl<L, N> LayerRules<L, N> {
             && self.min_width.is_none()
             && self.max_width.is_none()
             && self.area_um2.is_none()
+            && self.area_rules.is_empty()
             && self.thickness_um.is_none()
             && self.spacing.is_empty()
             && self.spacing_tables.is_empty()
@@ -1021,7 +1027,7 @@ pub fn unhonoured_rule_warnings(lib: &Library) -> Vec<Diagnostic> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::rules::SpanLengthTable;
+    use super::super::rules::{AreaEdgeLength, SpanLengthTable};
     use super::*;
 
     fn params() -> ViaParams {
@@ -1186,6 +1192,55 @@ mod tests {
                 "DENSITYCHECKWINDOW",
                 "DENSITYCHECKSTEP",
             ]
+        );
+    }
+
+    #[test]
+    fn the_lengths_of_an_area_rule_are_property_lengths() {
+        let r = LayerRules::<Dbu, LayerId> {
+            area_rules: vec![AreaRule {
+                area_um2: 0.5,
+                mask: Some(2),
+                except_min_width: Some(1),
+                except_edge_length: Some(AreaEdgeLength {
+                    min: Some(2),
+                    max: 3,
+                }),
+                except_min_size: vec![MinSize {
+                    width: 4,
+                    length: 5,
+                }],
+                except_step: Some((6, 7)),
+                rect_width: Some(8),
+                except_rectangle: true,
+            }],
+            ..LayerRules::default()
+        };
+        assert!(!r.is_empty());
+        let m: LayerRules = r.map_split(&mut |v| v, &mut |v| v * 10, &mut |l| *l);
+        let a = &m.area_rules[..];
+        assert_eq!(a.len(), 1);
+        assert_eq!(
+            (a[0].area_um2, a[0].mask, a[0].except_rectangle),
+            (0.5, Some(2), true)
+        );
+        assert_eq!(
+            (a[0].except_min_width, a[0].rect_width, a[0].except_step),
+            (Some(10), Some(80), Some((60, 70)))
+        );
+        assert_eq!(
+            a[0].except_edge_length,
+            Some(AreaEdgeLength {
+                min: Some(20),
+                max: 30
+            })
+        );
+        assert_eq!(
+            (
+                a[0].except_min_size[0].width,
+                a[0].except_min_size[0].length
+            ),
+            (40, 50)
         );
     }
 

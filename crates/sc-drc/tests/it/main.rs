@@ -13,6 +13,7 @@
 )]
 
 mod antenna;
+mod area;
 mod cells;
 mod common;
 mod engine;

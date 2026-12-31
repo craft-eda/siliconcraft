@@ -37,7 +37,7 @@ One code per rule kind. The meaning of each comes from the LEF/DEF reference [@l
 | `DRC0005` | End of line | `SPACING ENDOFLINE`, with `PARALLELEDGE` | The space between the line end and the metal |
 | `DRC0006` | Cut spacing | Cut `SPACING`, with `CENTERTOCENTER` or `SAMENET` | The space between the cuts |
 | `DRC0007` | Via enclosure | `ENCLOSURE`, with `ABOVE`, `BELOW`, `WIDTH` | The cut, on the metal layer |
-| `DRC0008` | Minimum area | `AREA` | The box of the polygon |
+| `DRC0008` | Minimum area | `AREA` and `LEF58_AREA` ([Area rules](#area-rules)) | The box of the polygon |
 | `DRC0009` | Minimum enclosed area | `MINENCLOSEDAREA` | The box of the hole |
 | `DRC0010` | Minimum step | `MINSTEP` with `MAXEDGES` | The box of the end points of the short edges |
 | `DRC0011` | Manufacturing grid | `MANUFACTURINGGRID` | The maximal rectangle |
@@ -73,6 +73,25 @@ An owner is a net, the obstructions of an instance, a routing blockage, an uncon
 **Scope.** A shape outside the scope is fixed: a pair of two fixed shapes is not checked, and a shape rule needs a part of the polygon in the scope. `routed` is regular wiring, the scope of the reference checker; `wiring` adds special wiring, so the power grid is checked against itself and against the pins; `all` adds the shapes of cells and I/O pins.
 
 **Decision: the scope is a required parameter.** Evidence: on a sky130 design the pairs of two cell shapes are the library's matter and the reference checker leaves out every fixed pair, while a check of the power grid needs them in. Neither is a safe default. Revisit when: a flow always asks for the same value.
+
+## Area rules
+
+A polygon needs the largest area of `AREA` and of every `LEF58_AREA` rule that applies to it [@lefdef58nov24, pp. 607 to 608], reported once with that value. One function answers it (`LayerTech::required_area` in `area.rs`). An exception frees a polygon from its rule alone:
+
+| Clause | The rule does not apply when |
+| --- | --- |
+| `EXCEPTMINWIDTH w` | every slice of the polygon, in both directions, is at least `w` wide |
+| `EXCEPTEDGELENGTH e` | an edge is at least `e` long |
+| `EXCEPTEDGELENGTH a b` | no edge reaches `a`, or an edge reaches `b` |
+| `EXCEPTMINSIZE w l ...` | a `w` by `l` rectangle of one of the pairs fits, in either orientation |
+| `EXCEPTSTEP a b` | an edge at least `a` long has a neighbouring edge shorter than `b` |
+| `EXCEPTRECTANGLE` | the polygon is a rectangle |
+
+`RECTWIDTH w` rules are for rectangles, by the shorter side. When one holds the side, the rules of the smallest such `w` apply in place of every other rule, `AREA` included, as the reference says.
+
+Shapes carry no mask. With `MASK` rules a polygon may be on any of the masks the rules name, so each mask is evaluated with its rules and those without `MASK`, and the largest value counts. It can report a polygon that is legal on its own mask; the note `DRC0107` names each such layer. A polygon with an edge on a fixed shape is not checked, as for `AREA`.
+
+The router does not read the exceptions: `Tech::min_area` is the largest value of `AREA` and of every rule, and a polygon of that area breaks none. It can add metal that an exception would not ask for. Pin placement does the same with its own query (`PinTech::min_area`), and so refuses a `size_um` below that value.
 
 ## Routing spacing tables
 

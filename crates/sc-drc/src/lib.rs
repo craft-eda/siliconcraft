@@ -34,6 +34,7 @@
 
 pub mod anatomy;
 pub mod antenna;
+mod area;
 pub mod check;
 pub mod codes;
 pub mod engine;

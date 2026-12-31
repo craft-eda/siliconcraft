@@ -202,6 +202,7 @@ pub(crate) fn layer_rules(
         min_width: opt(src.min_width, f),
         max_width: opt(src.max_width, f),
         area_um2: src.area_um2,
+        area_rules: src.area_rules.iter().map(|r| area_rule(r, h)).collect(),
         thickness_um: src.thickness_um,
         spacing: src
             .spacing
@@ -536,6 +537,29 @@ fn keepout_mask(m: lef::KeepOutMask) -> db::KeepOutMask {
         },
         lef::KeepOutMask::Different => db::KeepOutMask::Different,
         lef::KeepOutMask::Same => db::KeepOutMask::Same,
+    }
+}
+
+fn area_rule(r: &lef::AreaRule, f: &mut impl FnMut(f64) -> Dbu) -> db::AreaRule {
+    db::AreaRule {
+        area_um2: r.area_um2,
+        mask: r.mask,
+        except_min_width: opt(r.except_min_width, f),
+        except_edge_length: r.except_edge_length.map(|e| db::AreaEdgeLength {
+            min: opt(e.min, f),
+            max: f(e.max),
+        }),
+        except_min_size: r
+            .except_min_size
+            .iter()
+            .map(|m| db::MinSize {
+                width: f(m.width),
+                length: f(m.length),
+            })
+            .collect(),
+        except_step: r.except_step.map(|s| two(s, f)),
+        rect_width: opt(r.rect_width, f),
+        except_rectangle: r.except_rectangle,
     }
 }
 

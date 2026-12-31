@@ -13,11 +13,12 @@
 //! word drops the statement with `LEF0004`, and a bad value is `LEF0005`.
 
 use crate::{
-    ConvexOnly, CornerKind, CornerSpacing, CornerSpacingRow, CutClass, CutClassRef, CutEdge,
-    CutEnclosure, CutEnclosureKind, CutEnclosureWidth, CutSameKind, CutSpacingTable, CutTableEntry,
-    CutTableLayer, CutTablePrl, EnclosureSide, EolEncloseCut, EolEndToEnd, EolKeepOut, EolLength,
-    EolParallelEdge, EolSpacing, ExceptEol, ExceptSame, KeepOutMask, LayerMaskShift, Pitch,
-    RectOnly, RightWayOnGridOnly, SpacingTable, WidthTable,
+    AreaEdgeLength, AreaRule, ConvexOnly, CornerKind, CornerSpacing, CornerSpacingRow, CutClass,
+    CutClassRef, CutEdge, CutEnclosure, CutEnclosureKind, CutEnclosureWidth, CutSameKind,
+    CutSpacingTable, CutTableEntry, CutTableLayer, CutTablePrl, EnclosureSide, EolEncloseCut,
+    EolEndToEnd, EolKeepOut, EolLength, EolParallelEdge, EolSpacing, ExceptEol, ExceptSame,
+    KeepOutMask, LayerMaskShift, MinSize, Pitch, RectOnly, RightWayOnGridOnly, SpacingTable,
+    WidthTable,
 };
 
 use super::super::{Bad, Frame, Reader, bad, clip};
@@ -118,6 +119,7 @@ fn tokens(text: &[u8], offset: usize) -> Vec<Tok> {
 fn defined_on(base: &str, kind: &str) -> bool {
     match base {
         "TYPE" | "SPACING" => true,
+        "AREA" => matches!(kind, "ROUTING" | "IMPLANT" | "MASTERSLICE" | "OVERLAP"),
         "ENCLOSURE" => matches!(kind, "CUT" | "MASTERSLICE" | "OVERLAP"),
         "RECTONLY" => matches!(kind, "ROUTING" | "MASTERSLICE" | "OVERLAP"),
         "CORNERSPACING" => matches!(kind, "ROUTING" | "IMPLANT"),
@@ -306,7 +308,7 @@ impl Reader<'_> {
             // The routing and the cut layer each have their own tables.
             "SPACINGTABLE" if on == On::Routing => None,
             "SPACING" | "EOLKEEPOUT" | "CORNERSPACING" | "WIDTHTABLE" | "PITCH"
-            | "RIGHTWAYONGRIDONLY" | "RECTONLY" => Some(On::Routing),
+            | "RIGHTWAYONGRIDONLY" | "RECTONLY" | "AREA" => Some(On::Routing),
             _ => Some(On::Cut),
         };
         if want.is_some_and(|w| w != on) {
@@ -410,6 +412,7 @@ impl Reader<'_> {
             "PITCH" => self.p_pitch(c, rules),
             "RIGHTWAYONGRIDONLY" => self.p_right_way(c, rules),
             "RECTONLY" => self.p_rect_only(c, rules),
+            "AREA" => self.p_area(c, rules),
             "CUTCLASS" => self.p_cut_class(c, rules),
             "SPACINGTABLE" => self.p_cut_table(c, rules, own_name),
             spacing::CTX => self.p_routing_table(c, rules),
@@ -1005,6 +1008,74 @@ impl Reader<'_> {
             return Err(bad("`LEF58_RIGHTWAYONGRIDONLY` is given twice", c.span).into());
         }
         r.right_way_on_grid_only = Some(RightWayOnGridOnly { check_mask });
+        Ok(())
+    }
+
+    /// One rule of `LEF58_AREA` (LEF/DEF 5.8 of November 2024, p607). The clauses after the mask
+    /// are alternatives; the three exceptions of the second one come in the published order.
+    /// The trim layer form `LAYER ... OVERLAP` loses the rule.
+    fn p_area(&self, c: &mut Cur<'_>, r: &mut Rules) -> Result<(), Fail> {
+        const CTX: &str = "LEF58_AREA";
+        self.first58(c, CTX, "AREA")?;
+        let mut rule = AreaRule {
+            area_um2: self.c_num(c)?,
+            ..AreaRule::default()
+        };
+        let at = c.here();
+        if self.c_eat(c, "MASK") {
+            let n = self.c_int(c)?;
+            if n == 0 {
+                return Err(bad("the mask number of `MASK` must be positive, got 0", at).into());
+            }
+            rule.mask = Some(n);
+        }
+        if self.c_eat(c, "EXCEPTMINWIDTH") {
+            rule.except_min_width = Some(self.c_num(c)?);
+        } else if self.c_eat(c, "RECTWIDTH") {
+            rule.rect_width = Some(self.c_num(c)?);
+        } else if self.c_eat(c, "EXCEPTRECTANGLE") {
+            rule.except_rectangle = true;
+        } else {
+            let at = c.here();
+            if self.c_eat(c, "EXCEPTEDGELENGTH") {
+                let first = self.c_num(c)?;
+                let lengths = match self.maybe_num(c)? {
+                    Some(max) if max < first => {
+                        return Err(
+                            bad("the lengths of `EXCEPTEDGELENGTH` are not ascending", at).into(),
+                        );
+                    }
+                    Some(max) => AreaEdgeLength {
+                        min: Some(first),
+                        max,
+                    },
+                    None => AreaEdgeLength {
+                        min: None,
+                        max: first,
+                    },
+                };
+                rule.except_edge_length = Some(lengths);
+            }
+            let at = c.here();
+            if self.c_eat(c, "EXCEPTMINSIZE") {
+                let v = self.c_nums(c)?;
+                if v.is_empty() || !v.len().is_multiple_of(2) {
+                    return Err(bad("`EXCEPTMINSIZE` needs pairs of width and length", at).into());
+                }
+                rule.except_min_size = v
+                    .chunks(2)
+                    .map(|p| MinSize {
+                        width: p[0],
+                        length: p[1],
+                    })
+                    .collect();
+            }
+            if self.c_eat(c, "EXCEPTSTEP") {
+                rule.except_step = Some((self.c_num(c)?, self.c_num(c)?));
+            }
+        }
+        self.end58(c, CTX)?;
+        r.area_rules.push(rule);
         Ok(())
     }
 

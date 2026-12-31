@@ -552,3 +552,31 @@ fn pin_rules_slot_count_matches_grid_len() {
         assert_eq!(r.slot_count(b), r.grid(b).len(), "{b:?}");
     }
 }
+
+#[test]
+fn the_area_of_a_layer_is_the_strictest_of_area_and_lef58_area() {
+    let l = stack();
+    let rule = |area_um2| sc_db::library::AreaRule {
+        area_um2,
+        mask: None,
+        except_min_width: None,
+        except_edge_length: None,
+        except_min_size: Vec::new(),
+        except_step: None,
+        rect_width: None,
+        except_rectangle: false,
+    };
+    let mut rules = vec![sc_db::library::LayerRules::default(); l.len()];
+    rules[0].area_rules = vec![rule(0.04), rule(0.02)];
+    rules[2].area_um2 = Some(0.05);
+    rules[2].area_rules = vec![rule(0.03)];
+    let t = PinTech {
+        layers: &l,
+        rules: &rules,
+        dbu_per_micron: 1000,
+        grid: 1,
+    };
+    assert_eq!(t.min_area(LayerId::new(0)), Some(40_000));
+    assert_eq!(t.min_area(LayerId::new(2)), Some(50_000));
+    assert_eq!(t.min_depth(LayerId::new(0), 100), 400);
+}

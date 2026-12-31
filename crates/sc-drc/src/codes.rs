@@ -89,6 +89,8 @@ pub const ANTENNA_REPORT: Code = Code::note("DRC0290");
 
 /// A layer with `RIGHTWAYONGRIDONLY` that has no tracks.
 pub const RIGHT_WAY_NO_TRACKS: Code = Code::note("DRC0106");
+/// Area rules with `MASK` are checked as the strictest mask.
+pub const AREA_MASK_UNKNOWN: Code = Code::note("DRC0107");
 /// A check of a design without a library set.
 pub const NO_LIBRARY: Code = Code::error("DRC0105");
 
@@ -132,7 +134,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: MIN_AREA,
         summary: "minimum area",
-        explanation: "A metal polygon has less area than the `AREA` of its layer. The rectangle is the bounding box of the polygon. A polygon with an edge on a fixed shape (a shape outside the checked scope, such as a pin) is not checked. Severity: error.",
+        explanation: "A metal polygon has less area than its layer asks for: `AREA`, or a `LEF58_AREA` rule that applies to the polygon. The measure is the largest area asked for and the rectangle is the bounding box of the polygon. A polygon with an edge on a fixed shape (a shape outside the checked scope, such as a pin) is not checked. Severity: error.",
     },
     CodeInfo {
         code: MIN_ENCLOSED_AREA,
@@ -228,6 +230,11 @@ pub const CODES: &[CodeInfo] = &[
         code: RIGHT_WAY_NO_TRACKS,
         summary: "no tracks for a layer that asks for wires on tracks",
         explanation: "A layer with `LEF58_RIGHTWAYONGRIDONLY` has no tracks in the design and the default track rule of the floorplan makes none over the die (or the design has no die), so `DRC0020` is not checked on it. The message names the layer. Severity: note.",
+    },
+    CodeInfo {
+        code: AREA_MASK_UNKNOWN,
+        summary: "area rules with a mask checked as the strictest mask",
+        explanation: "A layer has `LEF58_AREA` rules with `MASK`. The shapes of the checker and the router carry no mask, so a polygon may be on any of the masks: each mask is evaluated with its rules and the largest area counts. No rule is dropped; a polygon that is legal on its own mask only may be reported. The message names the layer. Severity: note.",
     },
     CodeInfo {
         code: ANTENNA_PARTIAL_AREA,

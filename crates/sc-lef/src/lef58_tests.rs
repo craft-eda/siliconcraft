@@ -8,10 +8,10 @@
 )]
 
 use crate::{
-    AntennaRatio, ConvexOnly, CornerKind, CutClassRef, CutEdge, CutEnclosureKind, CutSameKind,
-    CutTableEntry, EnclosureSide, EolLength, ExactSpanLength, ExceptSame, KeepOutMask, LayerRules,
-    RoutingSpacingTable, RoutingTableKind, SpacingTable, SpanAllowance, SpanLengthRow,
-    SpanLengthTable, SpanRowEol, TwoWidthsRow,
+    AntennaRatio, AreaEdgeLength, AreaRule, ConvexOnly, CornerKind, CutClassRef, CutEdge,
+    CutEnclosureKind, CutSameKind, CutTableEntry, EnclosureSide, EolLength, ExactSpanLength,
+    ExceptSame, KeepOutMask, LayerRules, MinSize, RoutingSpacingTable, RoutingTableKind,
+    SpacingTable, SpanAllowance, SpanLengthRow, SpanLengthTable, SpanRowEol, TwoWidthsRow,
 };
 use sc_api::diag::Diagnostic;
 
@@ -1818,4 +1818,125 @@ fn a_malformed_table_is_an_error_at_its_word() {
         let got = &src[usize::try_from(*start).unwrap()..];
         assert!(got.starts_with(at), "{value}: span at {:?}", &got[..20]);
     }
+}
+
+#[test]
+fn area_rules_with_every_clause() {
+    let (r, d) = routing(
+        "LEF58_AREA",
+        "AREA 0.5 ; AREA 0.6 MASK 2 EXCEPTMINWIDTH 0.1 ;
+         AREA 0.7 EXCEPTEDGELENGTH 0.8 ;
+         AREA 0.75 EXCEPTEDGELENGTH 0.2 0.8 EXCEPTMINSIZE 0.1 0.3 0.2 0.4 EXCEPTSTEP 0.3 0.05 ;
+         AREA 0.8 EXCEPTMINSIZE 0.1 0.3 ; AREA 0.9 EXCEPTSTEP 0.4 0.06 ;
+         AREA 0.11 RECTWIDTH 0.05 ; AREA 0.12 MASK 1 EXCEPTRECTANGLE ;",
+    );
+    assert!(d.is_empty(), "{d:?}");
+    let a = &r.area_rules;
+    assert_eq!(
+        a.iter().map(|r| r.area_um2).collect::<Vec<_>>(),
+        [0.5, 0.6, 0.7, 0.75, 0.8, 0.9, 0.11, 0.12]
+    );
+    assert_eq!(
+        a[0],
+        AreaRule {
+            area_um2: 0.5,
+            ..AreaRule::default()
+        }
+    );
+    assert_eq!((a[1].mask, a[1].except_min_width), (Some(2), Some(0.1)));
+    assert_eq!(
+        a[2].except_edge_length,
+        Some(AreaEdgeLength {
+            min: None,
+            max: 0.8
+        })
+    );
+    assert_eq!(
+        a[3].except_edge_length,
+        Some(AreaEdgeLength {
+            min: Some(0.2),
+            max: 0.8
+        })
+    );
+    assert_eq!(
+        a[3].except_min_size,
+        [
+            MinSize {
+                width: 0.1,
+                length: 0.3
+            },
+            MinSize {
+                width: 0.2,
+                length: 0.4
+            }
+        ]
+    );
+    assert_eq!(a[3].except_step, Some((0.3, 0.05)));
+    assert_eq!(a[4].except_min_size.len(), 1);
+    assert_eq!(a[5].except_step, Some((0.4, 0.06)));
+    assert_eq!(a[6].rect_width, Some(0.05));
+    assert!(a[7].except_rectangle);
+    assert_eq!(a[7].mask, Some(1));
+    // The name of LEF 6.0.
+    let (r, _) = routing("LEF_CDN_AREA", "AREA 0.3 ;");
+    assert_eq!(r.area_rules[0].area_um2, 0.3);
+}
+
+#[test]
+fn an_area_rule_of_a_trim_layer_is_lost_with_a_note() {
+    let (r, d) = routing(
+        "LEF58_AREA",
+        "AREA 0.5 LAYER t OVERLAP 1 ; AREA 0.6 ; AREA 0.7 MASK 1 LAYER t OVERLAP 2 ;",
+    );
+    assert_eq!(
+        r.area_rules.iter().map(|r| r.area_um2).collect::<Vec<_>>(),
+        [0.6]
+    );
+    assert_eq!(
+        notes(&d),
+        [(
+            "LEF0003".to_owned(),
+            "LEF58_AREA".to_owned(),
+            "LAYER".to_owned()
+        )]
+    );
+}
+
+#[test]
+fn a_malformed_area_rule_is_an_error() {
+    for (value, code, text) in [
+        ("AREA ;", "LEF0005", "expected a number"),
+        ("AREA x ;", "LEF0005", "number"),
+        ("AREA 0.5", "LEF0005", "not closed by `;`"),
+        ("AREA 0.5 MASK 0 ;", "LEF0005", "must be positive"),
+        (
+            "AREA 0.5 EXCEPTEDGELENGTH 0.8 0.2 ;",
+            "LEF0005",
+            "not ascending",
+        ),
+        ("AREA 0.5 EXCEPTMINSIZE 0.1 ;", "LEF0005", "pairs"),
+        ("AREA 0.5 EXCEPTMINSIZE ;", "LEF0005", "pairs"),
+        ("AREA 0.5 EXCEPTSTEP 0.1 ;", "LEF0005", "number"),
+        // The clauses are alternatives.
+        (
+            "AREA 0.5 EXCEPTMINWIDTH 0.1 EXCEPTRECTANGLE ;",
+            "LEF0005",
+            "EXCEPTRECTANGLE",
+        ),
+        (
+            "AREA 0.5 EXCEPTSTEP 0.1 0.2 EXCEPTEDGELENGTH 0.1 ;",
+            "LEF0005",
+            "EXCEPTEDGELENGTH",
+        ),
+    ] {
+        one_error(
+            &layer("ROUTING", &format!("  PROPERTY LEF58_AREA \"{value}\" ;")),
+            code,
+            text,
+        );
+    }
+    // A word that is no clause.
+    let (r, d) = routing("LEF58_AREA", "AREA 0.5 NOSUCHWORD ;");
+    assert_eq!(r.area_rules, []);
+    assert_eq!(d[0].code().as_str(), "LEF0004", "{d:?}");
 }

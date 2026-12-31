@@ -692,9 +692,9 @@ impl Engine {
             }
         }
         let fixed_edge = p.geom.loops.iter().flatten().any(|e| e.fixed);
-        if let Some(a) = t.min_area
+        if !fixed_edge
+            && let Some(a) = t.required_area(&p.geom)
             && p.geom.area < a
-            && !fixed_edge
         {
             push(
                 Rule::MinArea,

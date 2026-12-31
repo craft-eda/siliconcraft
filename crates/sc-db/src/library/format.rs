@@ -981,6 +981,15 @@ fn check_layer_rules(
             "{f}: LEF58_WIDTHTABLE is empty or not ascending"
         )));
     }
+    if l.area_rules.iter().any(|r| {
+        r.mask == Some(0)
+            || r.except_edge_length
+                .is_some_and(|e| e.min.is_some_and(|m| m > e.max))
+    }) {
+        return Err(invalid(format!(
+            "{f}: LEF58_AREA has mask 0 or EXCEPTEDGELENGTH lengths not ascending"
+        )));
+    }
     if l.corner_spacing
         .iter()
         .any(|c| c.rows.is_empty() || !ascending(c.rows.iter().map(|r| r.width)))
@@ -3317,6 +3326,22 @@ mod tests {
             edge: None,
         };
         crate::library::LayerRules {
+            area_rules: vec![AreaRule {
+                area_um2: 0.02,
+                mask: Some(1),
+                except_min_width: Some(30),
+                except_edge_length: Some(AreaEdgeLength {
+                    min: Some(40),
+                    max: 90,
+                }),
+                except_min_size: vec![MinSize {
+                    width: 20,
+                    length: 50,
+                }],
+                except_step: Some((60, 10)),
+                rect_width: Some(25),
+                except_rectangle: true,
+            }],
             min_size: vec![MinSize {
                 width: 37,
                 length: 18,
@@ -3740,6 +3765,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines, reason = "one case per rule of the check")]
     fn crafted_route_rules_rejected() {
         use super::super::route::{CutSpacing, LayerRules, SpacingRule, SpacingTable};
         type Mutation = (&'static str, fn(&mut Library));
@@ -3804,6 +3830,17 @@ mod tests {
                 if let Some(t) = l.route.layers[0].cut_spacing_tables[0].layer.as_mut() {
                     t.layer = LayerId::new(9);
                 }
+            }),
+            ("LEF58_AREA has mask 0", |l| {
+                l.route.layers[0].area_rules[0].mask = Some(0);
+            }),
+            ("LEF58_AREA has mask 0", |l| {
+                if let Some(e) = l.route.layers[0].area_rules[0].except_edge_length.as_mut() {
+                    e.min = Some(91);
+                }
+            }),
+            ("route.layers[0] LEF58_AREA is -0.0", |l| {
+                l.route.layers[0].area_rules[0].area_um2 = -0.0;
             }),
             ("LEF58_WIDTHTABLE is empty or not ascending", |l| {
                 l.route.layers[0].width_tables[0].widths = vec![90, 18];

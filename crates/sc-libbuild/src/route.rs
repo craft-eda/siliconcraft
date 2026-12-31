@@ -351,6 +351,9 @@ fn layer_rules(t: &Tech<'_>, l: &sc_lef::Layer, ctx: &mut Ctx) -> LayerRules {
         );
     }
     rules.area_um2 = rules.area_um2.map(clean);
+    for r in &mut rules.area_rules {
+        r.area_um2 = clean(r.area_um2);
+    }
     rules.thickness_um = rules.thickness_um.map(clean);
     rules.max_density_pct = rules.max_density_pct.map(clean);
     rules.min_density_pct = rules.min_density_pct.map(clean);
@@ -1084,6 +1087,53 @@ NONDEFAULTRULE clk
 END clk
 END LIBRARY
 ";
+
+    /// The `LEF58_AREA` rules are stored beside `AREA`, the lengths in DBU as every property
+    /// length (rounded to the nearest DBU with `LB0084`), a `-0` area as 0.
+    #[test]
+    fn area_rules_are_stored_in_dbu() {
+        let (rr, d) = run("\
+VERSION 5.8 ;
+UNITS DATABASE MICRONS 1000 ; END UNITS
+LAYER m1 TYPE ROUTING ; DIRECTION HORIZONTAL ; PITCH 1 ; WIDTH 0.2 ;
+  AREA 0.01 ;
+  PROPERTY LEF58_AREA \"AREA -0 ; AREA 0.05 MASK 2 EXCEPTMINWIDTH 0.0304 ;
+    AREA 0.06 EXCEPTEDGELENGTH 0.04 0.09 EXCEPTMINSIZE 0.02 0.05 EXCEPTSTEP 0.06 0.01 ;
+    AREA 0.07 RECTWIDTH 0.025 ; AREA 0.08 EXCEPTRECTANGLE ;\" ;
+END m1
+END LIBRARY
+");
+        let l = &rr.layers[0];
+        assert_eq!(l.area_um2, Some(0.01));
+        let a = &l.area_rules;
+        assert_eq!(a.len(), 5);
+        assert_eq!(a[0].area_um2.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(
+            (a[1].area_um2, a[1].mask, a[1].except_min_width),
+            (0.05, Some(2), Some(30))
+        );
+        assert_eq!(
+            a[2].except_edge_length,
+            Some(sc_db::library::AreaEdgeLength {
+                min: Some(40),
+                max: 90
+            })
+        );
+        assert_eq!(
+            (
+                a[2].except_min_size[0].width,
+                a[2].except_min_size[0].length
+            ),
+            (20, 50)
+        );
+        assert_eq!(a[2].except_step, Some((60, 10)));
+        assert_eq!(a[3].rect_width, Some(25));
+        assert!(a[4].except_rectangle);
+        assert!(
+            has(&d, "LB0084", "layer m1: 1 LEF58 property length(s)"),
+            "{d:?}"
+        );
+    }
 
     /// A bound of a routing spacing table moves to the grid like a classic threshold: a
     /// "greater than" bound to its floor, a "less than" or "at least" bound to its ceiling,

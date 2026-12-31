@@ -359,6 +359,7 @@ LEF_CDN_VIAINPINONLY	PROPERTY	6.0	LEF/DEF 6.0 p65, Macro Pin Statement	renamed f
 LEF_CDN_TRIMMEDMETAL	PROPERTY	6.0	LEF/DEF 6.0 p320, Layer (Masterslice or Overlap)	renamed from LEF58_TRIMMEDMETAL in 6.0
 LEF_CDN_SPANLENGTHTABLE	PROPERTY	6.0	LEF/DEF 6.0 p333, Layer (Routing)	renamed from LEF58_SPANLENGTHTABLE in 6.0
 LEF_CDN_WIDTHTABLE	PROPERTY	6.0	LEF/DEF 6.0 p334, Layer (Routing)	renamed from LEF58_WIDTHTABLE in 6.0
+LEF_CDN_AREA	PROPERTY	6.0	LEF/DEF 6.0 (November 2024) p610, Layer (Routing)	renamed from LEF58_AREA in 6.0
 LEF_CDN_RECTONLY	PROPERTY	6.0	LEF/DEF 6.0 p386, Layer (Routing)	renamed from LEF58_RECTONLY in 6.0
 LEF_CDN_TYPE	PROPERTY	6.0	LEF/DEF 6.0 p109, Layer (Cut)	renamed from LEF58_TYPE in 6.0
 LEF_CDN_WIDTH	PROPERTY	6.0	LEF/DEF 6.0 p314, Layer (Implant)	renamed from LEF58_WIDTH in 6.0
@@ -400,6 +401,7 @@ LEF58_WIDTHTABLE	LAYER PROPERTY	5.8	LEF/DEF 5.8 p374, Layer (Routing)
 LEF_CDN_SPACINGTABLE	LAYER PROPERTY	6.0	LEF/DEF 6.0 (November 2024) p403, Layer (Cut), and p835, Layer (Routing)	renamed from LEF58_SPACINGTABLE in 6.0
 LEF_CDN_WIDTHTABLE	LAYER PROPERTY	6.0	LEF/DEF 6.0 p334, Layer (Routing)	renamed from LEF58_WIDTHTABLE in 6.0
 LEF58_RECTONLY	LAYER PROPERTY	5.8	LEF/DEF 5.8 p373, Layer (Routing)	
+LEF_CDN_AREA	LAYER PROPERTY	6.0	LEF/DEF 6.0 (November 2024) p610, Layer (Routing)	renamed from LEF58_AREA in 6.0
 LEF_CDN_RECTONLY	LAYER PROPERTY	6.0	LEF/DEF 6.0 p386, Layer (Routing)	renamed from LEF58_RECTONLY in 6.0
 LEF58_TYPE	LAYER PROPERTY	5.8	LEF/DEF 5.8 p312, Layer (Masterslice or Overlap)	
 LEF_CDN_TYPE	LAYER PROPERTY	6.0	LEF/DEF 6.0 p109, Layer (Cut)	renamed from LEF58_TYPE in 6.0
@@ -420,7 +422,7 @@ LEF58_ENCLOSURE	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser lefTechL
 LEF58_MINSTEP	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser lefTechLayerMinStepParser.cpp at the pinned commit; no published reference defines it	
 LEF58_EOLEXTENSIONSPACING	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser lefTechLayerEolExtensionParser.cpp at the pinned commit; no published reference defines it	
 LEF58_MINIMUMCUT	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser MinCutParser.cpp at the pinned commit; no published reference defines it	
-LEF58_AREA	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser lefTechLayerAreaRuleParser.cpp at the pinned commit; no published reference defines it	
+LEF58_AREA	LAYER PROPERTY	5.8	LEF/DEF 5.8 (November 2024) p607, Layer (Routing); LEF/DEF 6.0 (November 2024) p610 as LEF_CDN_AREA	
 LEF58_FORBIDDENSPACING	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser lefTechLayerForbiddenSpacingRuleParser.cpp at the pinned commit; no published reference defines it	
 LEF58_TWOWIRESFORBIDDENSPACING	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser lefTechLayerTwoWiresForbiddenSpcRuleParser.cpp at the pinned commit; no published reference defines it	
 LEF58_MINWIDTH	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser lefTechLayerMinWidthParser.cpp at the pinned commit; no published reference defines it	
@@ -521,6 +523,16 @@ PITCH	LEF58_PITCH	extra	grammar of the OpenROAD odb parser lefTechLayerPitchRule
 FIRSTLASTPITCH	LEF58_PITCH	extra	grammar of the OpenROAD odb parser lefTechLayerPitchRuleParser.cpp at the pinned commit; no published reference defines it	
 RIGHTWAYONGRIDONLY	LEF58_RIGHTWAYONGRIDONLY	extra	grammar of the OpenROAD odb parser lefTechLayerRightWayOnGridOnlyParser.cpp at the pinned commit; no published reference defines it	
 CHECKMASK	LEF58_RIGHTWAYONGRIDONLY	extra	grammar of the OpenROAD odb parser lefTechLayerRightWayOnGridOnlyParser.cpp at the pinned commit; no published reference defines it	
+AREA	LEF58_AREA	5.8	LEF/DEF 5.8 (November 2024) p607, Layer (Routing); LEF/DEF 6.0 (November 2024) p610, Layer (Routing)	
+MASK	LEF58_AREA	5.8	LEF/DEF 5.8 (November 2024) p607, Layer (Routing); LEF/DEF 6.0 (November 2024) p610, Layer (Routing)	
+EXCEPTMINWIDTH	LEF58_AREA	5.8	LEF/DEF 5.8 (November 2024) p608, Layer (Routing); LEF/DEF 6.0 (November 2024) p611, Layer (Routing)	
+EXCEPTEDGELENGTH	LEF58_AREA	5.8	LEF/DEF 5.8 (November 2024) p608, Layer (Routing); LEF/DEF 6.0 (November 2024) p611, Layer (Routing)	
+EXCEPTMINSIZE	LEF58_AREA	5.8	LEF/DEF 5.8 (November 2024) p608, Layer (Routing); LEF/DEF 6.0 (November 2024) p611, Layer (Routing)	
+EXCEPTSTEP	LEF58_AREA	5.8	LEF/DEF 5.8 (November 2024) p608, Layer (Routing); LEF/DEF 6.0 (November 2024) p611, Layer (Routing)	
+RECTWIDTH	LEF58_AREA	5.8	LEF/DEF 5.8 (November 2024) p608, Layer (Routing); LEF/DEF 6.0 (November 2024) p611, Layer (Routing)	
+EXCEPTRECTANGLE	LEF58_AREA	5.8	LEF/DEF 5.8 (November 2024) p608, Layer (Routing); LEF/DEF 6.0 (November 2024) p611, Layer (Routing)	
+LAYER	LEF58_AREA	5.8	LEF/DEF 5.8 (November 2024) p608, Layer (Routing); LEF/DEF 6.0 (November 2024) p611, Layer (Routing)	
+OVERLAP	LEF58_AREA	5.8	LEF/DEF 5.8 (November 2024) p608, Layer (Routing); LEF/DEF 6.0 (November 2024) p611, Layer (Routing)	
 RECTONLY	LEF58_RECTONLY	5.8	LEF/DEF 5.8 p373, Layer (Routing)	
 EXCEPTNONCOREPINS	LEF58_RECTONLY	extra	grammar of the OpenROAD odb parser lefTechLayerRectOnlyParser.cpp at the pinned commit; no published reference defines it	
 TYPE	LEF58_TYPE	5.8	LEF/DEF 5.8 p312, Layer (Masterslice or Overlap)	
@@ -631,7 +643,9 @@ RECTONLY	LAYER PROPERTY OTHER KIND	extra	the LEF/DEF 5.8 and 6.0 references of N
 CUTCLASS	LAYER PROPERTY OTHER KIND	extra	the LEF/DEF 5.8 and 6.0 references of November 2024 do not define the property for this layer kind, and lefinReader::layer of the OpenROAD odb reader at the pinned commit does not apply it there	
 SPACINGTABLE	LAYER PROPERTY OTHER KIND	extra	the LEF/DEF 5.8 and 6.0 references of November 2024 do not define the property for this layer kind, and lefinReader::layer of the OpenROAD odb reader at the pinned commit does not apply it there	
 ENCLOSURE	LAYER PROPERTY OTHER KIND	extra	the LEF/DEF 5.8 and 6.0 references of November 2024 do not define the property for this layer kind, and lefinReader::layer of the OpenROAD odb reader at the pinned commit does not apply it there	
+AREA	LAYER PROPERTY OTHER KIND	extra	the LEF/DEF 5.8 and 6.0 references of November 2024 do not define the property for this layer kind, and lefinReader::layer of the OpenROAD odb reader at the pinned commit does not apply it there	
 SPACING	LAYER PROPERTY OTHER KIND DEFINED	5.8	LEF/DEF 5.8 (November 2024) p456, Layer (Implant); LEF/DEF 5.8 (November 2024) p478, Layer (Masterslice or Overlap); LEF/DEF 6.0 (November 2024) p460, Layer (Implant); LEF/DEF 6.0 (November 2024) p482, Layer (Masterslice or Overlap)	context of a property on a layer of another kind than the one the reader serves
 CORNERSPACING	LAYER PROPERTY OTHER KIND DEFINED	5.8	LEF/DEF 5.8 (November 2024) p456, Layer (Implant); LEF/DEF 6.0 (November 2024) p460, Layer (Implant)	context of a property on a layer of another kind than the one the reader serves
 RECTONLY	LAYER PROPERTY OTHER KIND DEFINED	5.8	LEF/DEF 5.8 (November 2024) p478, Layer (Masterslice or Overlap); LEF/DEF 6.0 (November 2024) p482, Layer (Masterslice or Overlap)	context of a property on a layer of another kind than the one the reader serves
 ENCLOSURE	LAYER PROPERTY OTHER KIND DEFINED	5.8	LEF/DEF 5.8 (November 2024) p477, Layer (Masterslice or Overlap); LEF/DEF 6.0 (November 2024) p481, Layer (Masterslice or Overlap)	context of a property on a layer of another kind than the one the reader serves
+AREA	LAYER PROPERTY OTHER KIND DEFINED	5.8	LEF/DEF 5.8 (November 2024) p456, Layer (Implant); LEF/DEF 5.8 (November 2024) p477, Layer (Masterslice or Overlap); LEF/DEF 6.0 (November 2024) p460, Layer (Implant); LEF/DEF 6.0 (November 2024) p481, Layer (Masterslice or Overlap)	context of a property on a layer of another kind than the one the reader serves

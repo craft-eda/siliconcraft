@@ -47,10 +47,11 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("LAYER PROPERTY", "a routing rule of the library"; "LEF58_SPACING",
         "LEF58_EOLKEEPOUT", "LEF58_CORNERSPACING", "LEF58_WIDTHTABLE", "LEF_CDN_WIDTHTABLE",
         "LEF58_PITCH", "LEF58_RIGHTWAYONGRIDONLY", "LEF58_RECTONLY", "LEF_CDN_RECTONLY",
-        "LEF58_CUTCLASS", "LEF58_SPACINGTABLE", "LEF_CDN_SPACINGTABLE", "LEF58_ENCLOSURE");
+        "LEF58_CUTCLASS", "LEF58_SPACINGTABLE", "LEF_CDN_SPACINGTABLE", "LEF58_ENCLOSURE",
+        "LEF58_AREA", "LEF_CDN_AREA");
     Supported("LAYER PROPERTY", "the layer type"; "LEF58_TYPE", "LEF_CDN_TYPE");
     Ignored("LAYER PROPERTY", "routing rule in a property lost"; "LEF58_MINSTEP",
-        "LEF58_EOLEXTENSIONSPACING", "LEF58_MINIMUMCUT", "LEF58_AREA", "LEF58_FORBIDDENSPACING",
+        "LEF58_EOLEXTENSIONSPACING", "LEF58_MINIMUMCUT", "LEF58_FORBIDDENSPACING",
         "LEF58_TWOWIRESFORBIDDENSPACING", "LEF58_MINWIDTH", "LEF58_ANTENNAGATEPLUSDIFF",
         "LEF58_VOLTAGESPACING", "LEF58_BACKSIDE", "LEF58_ENCLOSURETABLE", "LEF58_ARRAYSPACING",
         "LEF58_KEEPOUTZONE", "LEF58_MAXSPACING", "LEF58_REGION", "LEF58_SPANLENGTHTABLE",
@@ -114,6 +115,10 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "CHECKMASK");
     Supported("LEF58_RECTONLY", "a clause of a rectangle rule"; "RECTONLY",
         "EXCEPTNONCOREPINS");
+    Supported("LEF58_AREA", "a clause of an area rule"; "AREA", "MASK", "EXCEPTMINWIDTH",
+        "EXCEPTEDGELENGTH", "EXCEPTMINSIZE", "EXCEPTSTEP", "RECTWIDTH", "EXCEPTRECTANGLE");
+    Ignored("LEF58_AREA", "area rule lost: the trim layer form is not modelled"; "LAYER",
+        "OVERLAP");
     Supported("LEF58_TYPE", "the layer type"; "TYPE");
     Ignored("LEF58_TYPE", "layer type lost: the clause is not modelled"; "LAYER", "VIRTUAL",
         "BOUNDARYTAP", "RCBLOCKAGE");
@@ -136,10 +141,10 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         measured in the other direction"; "HORIZONTAL", "VERTICAL");
     Ignored("LAYER PROPERTY OTHER KIND", "the property is not applied on a layer of this kind";
         "EOLKEEPOUT", "CORNERSPACING", "WIDTHTABLE", "PITCH", "RIGHTWAYONGRIDONLY", "RECTONLY",
-        "CUTCLASS", "SPACINGTABLE", "ENCLOSURE");
+        "CUTCLASS", "SPACINGTABLE", "ENCLOSURE", "AREA");
     Ignored("LAYER PROPERTY OTHER KIND DEFINED", "the property is lost on a layer of this kind: \
         the reference defines it there with a grammar that the reader does not model";
-        "SPACING", "CORNERSPACING", "RECTONLY", "ENCLOSURE");
+        "SPACING", "CORNERSPACING", "RECTONLY", "ENCLOSURE", "AREA");
     Supported("LEF58_SPACINGTABLE ROUTING", "a clause of a routing spacing table";
         "SPACINGTABLE", "PARALLELRUNLENGTH", "WRONGDIRECTION", "SAMEMASK", "EXCEPTEOL", "WIDTH",
         "EXCEPTWITHIN", "TWOWIDTHS", "MASK", "PRL", "DIRECTIONALSPANLENGTH",

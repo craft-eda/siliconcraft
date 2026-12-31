@@ -429,7 +429,7 @@ pub fn edge_of(boundary: Rect, at: Point) -> Option<Edge> {
 }
 
 /// The depth of a pin of width `width` into the boundary, on a layer with the minimum area
-/// `min_area` (`AREA`, in DBU squared) and the manufacturing grid `grid`: the width, or the first
+/// `min_area` (`AREA` and `LEF58_AREA`, in DBU squared) and the manufacturing grid `grid`: the width, or the first
 /// depth that gives the area, rounded up to the grid. This is the length of the reference pin
 /// placer, `max(width, ceil(area / width))` rounded up to the grid (`OpenROAD`
 /// `IOPlacer::computePinSize` at commit `6556255d`), with the exact layer width where the
