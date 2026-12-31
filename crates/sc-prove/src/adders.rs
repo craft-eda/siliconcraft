@@ -647,6 +647,15 @@ impl<'a> Adders<'a> {
         next
     }
 
+    /// Whether each adder of the sum `m` of the first side has the carry `c` itself, and not only another node
+    /// with its values.
+    fn is_own(&self, m: u32, c: u32) -> bool {
+        let fact = |k: u32| &self.sides[0].facts[k as usize];
+        let carry = fact(c).out.node();
+        let mut sums = self.sides[0].sums[&m].iter();
+        sums.all(|&f| inputs(fact(f).of).contains(&carry))
+    }
+
     /// Adds a chain for each open sum that is in a chain with other bits below it than its own.
     ///
     /// Sums of several words can read one carry: the last columns of words with a common sign do. The
@@ -675,11 +684,11 @@ impl<'a> Adders<'a> {
             f.of.iter().any(|l| self.alike(l.node(), f.out.node()))
         };
         // Per sum, the length of the longest chain that ends there, and the sum before with its carry.
-        let longest = |all: bool| {
+        let longest = |is_link: &dyn Fn(u32, u32) -> bool| {
             let mut best: BTreeMap<u32, (usize, Option<(u32, u32)>)> = BTreeMap::new();
             for &n in &order {
                 let own = best.entry(n).or_insert((1, None)).0;
-                for &(m, c) in next[&n].iter().filter(|e| all || !is_input(e.1)) {
+                for &(m, c) in next[&n].iter().filter(|e| is_link(e.0, e.1)) {
                     let e = best.entry(m).or_insert((1, None));
                     // Of two sums of a column the last one is the bit, and the other a row of it.
                     if own + 1 >= e.0 {
@@ -689,25 +698,35 @@ impl<'a> Adders<'a> {
             }
             best
         };
-        // By the range of a word its last carries can agree too, so those are taken where no others lead
-        // to a sum.
-        let best = [longest(false), longest(true)];
+        // Carries of several words can agree in the last columns, and by the range of a word its own ones
+        // too. So those with equal values are taken where no others lead to a sum.
+        let best = [
+            longest(&|m, c| !is_input(c) && self.is_own(m, c)),
+            longest(&|_, c| !is_input(c)),
+            longest(&|_, _| true),
+        ];
         let mut done: BTreeSet<u32> = BTreeSet::new();
         let mut out = Vec::new();
         for &n in order.iter().rev().filter(|&&n| is_top(n)) {
             if out.len() == MAX_WORDS {
                 break;
             }
-            let of = best.iter().find(|b| b[&n].0 >= MIN_BITS);
-            let Some(best) = of.filter(|_| !done.contains(&n)) else {
+            let of = (0..best.len()).find(|&k| best[k][&n].0 >= MIN_BITS);
+            let Some(k) = of.filter(|_| !done.contains(&n)) else {
                 continue;
             };
             let (mut chain, mut at) = (vec![(n, None)], n);
-            while let Some((m, c)) = best[&at].1.filter(|_| chain.len() < MAX_BITS - 1) {
+            // The first carry of a word can be a gate of one of its inputs, so the last link is by values.
+            while let Some((m, c)) =
+                { best[k][&at].1.or(best[k.max(1)][&at].1) }.filter(|_| chain.len() < MAX_BITS - 1)
+            {
                 chain.push((m, Some(c)));
                 at = m;
             }
-            done.extend(chain.iter().map(|l| l.0));
+            // A chain by equal values can go through the top bits of other words, which have their own.
+            if k == 0 {
+                done.extend(chain.iter().map(|l| l.0));
+            }
             chain.reverse();
             out.push(chain);
         }
