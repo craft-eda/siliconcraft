@@ -624,7 +624,7 @@ mod tests {
         ] {
             assert!(Cli::try_parse_from(line).is_ok(), "{line:?}");
         }
-        assert_eq!(forwarded().len(), 14, "{:?}", forwarded());
+        assert_eq!(forwarded().len(), 15, "{:?}", forwarded());
     }
 
     #[test]
