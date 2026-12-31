@@ -319,3 +319,22 @@ fn without_a_table_the_tree_is_that_of_the_unit_rc() {
         wire.pi[0].total()
     );
 }
+
+#[test]
+fn the_planning_rate_is_the_mean_over_the_layers_the_route_uses_by_their_length() {
+    let tab = table(false);
+    let fld = field();
+    let lowest = tab.mean_unit(None);
+    // A mix that gives the horizontal direction layer 0 only is the lowest layers' rate.
+    let mixed = table(false).with_layer_mix(vec![(0, true, 3.0), (1, false, 5.0)]);
+    assert_eq!(mixed.mean_unit(None), lowest);
+    // A mix that names the vertical layer for the horizontal direction takes its rates there:
+    // 1 part on layer 0 and 3 on layer 1 (both as horizontal) is the weighted mean of the two.
+    let both = table(false).with_layer_mix(vec![(0, true, 1.0), (1, true, 3.0)]);
+    let m = both.mean_unit(None);
+    let want_c = 0.25 * fld.c_per_um(0, 0) + 0.75 * fld.c_per_um(1, 0);
+    assert!(close(m.h.1, want_c), "{} against {want_c}", m.h.1);
+    assert!(close(m.h.0, 0.25 * 0.001 + 0.75 * 0.002), "{:?}", m.h);
+    // The vertical direction has no layer in the mix: the lowest vertical layer.
+    assert_eq!(m.v, lowest.v);
+}

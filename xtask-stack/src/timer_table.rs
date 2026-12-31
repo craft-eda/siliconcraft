@@ -456,7 +456,7 @@ fn trial_pins(
         let sinks: Vec<u32> = row
             .iter()
             .map(|p| p.raw())
-            .filter(|&p| *d.pins.alive.get(p as usize) && !is_output(p))
+            .filter(|&p| *d.pins.alive.get(p) && !is_output(p))
             .collect();
         let outs = row.len() - sinks.len();
         if outs == 1 && sinks.len() >= 2 {
@@ -655,7 +655,9 @@ pub fn run(o: &Options) -> Result<()> {
     }
     if o.trial > 0 {
         for (name, tbl) in arms.iter().filter(|a| a.0 != "trees") {
-            trial(o, name, tbl.clone(), &job)?;
+            // One thread: the cost of a trial net is the cost of one evaluation.
+            sc_kernel::pool::run_at(1, || trial(o, name, tbl.clone(), &job))
+                .map_err(|e| anyhow!("{}", e.message))??;
         }
     }
     if o.split {
