@@ -36,8 +36,8 @@
 //!    was not there and the hold endpoints that were harmed. The steps whose cell is on the
 //!    worst path of such an endpoint or next to it (a path is slower by its cells and by the
 //!    load a cell next to it puts on its nets), or within two nets of the pin of such a
-//!    violation, are the suspects; every other step cannot be the cause. The rest, the steps
-//!    that are no suspect, is tried first, in one commit, and then the suspects on the state
+//!    violation, are the suspects (a path hidden behind the worst one is not named). The
+//!    rest, the steps that are no suspect, is tried first, in one commit, and then the suspects on the state
 //!    the rest leaves. The suspects are searched by the same rule, so a single bad step costs
 //!    the part, the rest and the step. A part with no suspect, with more than half of its
 //!    steps as suspects, or that a cone before the commit found worse (no state to read) is
