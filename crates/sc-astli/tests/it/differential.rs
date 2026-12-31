@@ -109,6 +109,10 @@ const EXPECTED: &[(&str, &str)] = &[
         "undeclared-name: `undeclared_name` is not declared",
     ),
     (
+        "invalid_without_error",
+        "not-synthesizable: a `force` is not synthesizable",
+    ),
+    (
         "library_params",
         "unknown-definition: no module, interface or program is called `BUF_X1`",
     ),
