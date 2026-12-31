@@ -1546,7 +1546,7 @@ impl Timer {
                 }
                 let st = &mut self.sv[s];
                 st.pending.tag_check = true;
-                st.pending.notes = true;
+                st.notes_stale = true;
                 st.pending.latches = true;
                 if !self.latches.is_empty() {
                     st.latch_start.extend(starts.iter().copied());

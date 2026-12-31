@@ -1373,3 +1373,32 @@ fn a_supply_pin_on_a_signal_net_is_patched_as_no_load() {
     assert_eq!((s.rebuilds, s.topology), (0, 1), "{s:?}");
     assert_fresh(&mut t, &db);
 }
+
+/// An update costs its edit: it makes no notes, which walk every endpoint and sort every vertex
+/// of an edited graph. The next reader makes them, once, and they are those of a fresh timer.
+#[test]
+fn an_update_makes_no_notes_and_the_reader_gets_those_of_a_fresh_timer() {
+    let (mut db, _) = chain();
+    let k = TimingKnobs {
+        check_full: false,
+        ..knobs(0.5, 0.5)
+    };
+    let mut t = timer(&db, &k);
+    assert!(t.sv[0].notes_stale && t.sv[0].notes.is_empty());
+    let before = t.notes().unwrap().to_vec();
+    assert!(!t.sv[0].notes_stale);
+    // A mark in the stored notes shows whether an update makes them again.
+    t.sv[0].notes.clear();
+    insert_buffer(&mut db, "b1", &[("g3", "A")]);
+    t.sync_db(&db, &Job::new(None)).unwrap();
+    t.update(&Job::new(None)).unwrap();
+    assert!(t.sv[0].notes_stale && t.sv[0].notes.is_empty());
+    assert!(!t.values_pending());
+    let after = t.notes().unwrap().to_vec();
+    let fresh = timer(&db, &k).notes().unwrap().to_vec();
+    assert_eq!(format!("{after:?}"), format!("{fresh:?}"));
+    assert!(
+        !before.is_empty() || !fresh.is_empty(),
+        "no note to compare"
+    );
+}

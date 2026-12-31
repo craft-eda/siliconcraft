@@ -116,8 +116,6 @@ pub(crate) struct Pending {
     /// A topology edit moved levels or gave vertices new slots: once the forward propagation
     /// ends, the tag IDs must be checked against the order a full update gives them.
     pub(crate) tag_check: bool,
-    /// The notes must be made again once everything is up to date.
-    pub(crate) notes: bool,
     /// The time borrowing of latches must run again from the first departures (`checks::latch::initial`).
     pub(crate) latches: bool,
 }
@@ -754,16 +752,12 @@ impl Timer {
     }
 
     /// The propagation a sync left pending in the scenario in place: the forward frontier,
-    /// the endpoints, the backward frontier and the notes.
+    /// the endpoints and the backward frontier. The notes stay pending until they are read
+    /// ([`Timer::settle_notes`]): they walk every endpoint, and an update costs its edit.
     pub(crate) fn update_pending(&mut self, job: &Job) -> Result<(), Diagnostic> {
         self.forward_all(job)?;
         self.refresh_endpoints(job)?;
-        self.backward_down_to(0, job)?;
-        if self.sv[self.cur].pending.notes {
-            self.make_notes();
-            self.sv[self.cur].pending.notes = false;
-        }
-        Ok(())
+        self.backward_down_to(0, job)
     }
 
     /// Brings the arrivals and slews to the end of the forward frontier and the time borrowing
@@ -1292,7 +1286,7 @@ impl Timer {
             .then_some(latch_fast::LatchTrace { init: first, last });
         st.untimed = untimed;
         st.latch_rounds = round;
-        st.pending.notes = true;
+        st.notes_stale = true;
         st.pending.latches = false;
         st.latch_start.clear();
         st.latch_seen.clear();
@@ -2087,7 +2081,7 @@ impl Timer {
                 for st in &mut self.sv {
                     st.clock_times = crate::timer::ClockTimesState::OutOfDate;
                     if !st.stale {
-                        st.pending.notes = true;
+                        st.notes_stale = true;
                     }
                 }
             }
@@ -2114,7 +2108,7 @@ impl Timer {
                 }
                 let st = &mut self.sv[s];
                 st.pending.ends.extend(ends.iter().copied());
-                st.pending.notes = true;
+                st.notes_stale = true;
                 st.pending.latches = true;
                 if !self.latches.is_empty() {
                     // The edit's start set, kept until a settle ends (`incr::latch_fast`).
@@ -2509,16 +2503,18 @@ impl Timer {
     /// fresh estimator and a fresh timer of the same configuration at `placement`, and every
     /// entry of `para` whose spec equals the fresh one with the fresh entry.
     fn check_full(
-        &self,
+        &mut self,
         snap: &Snapshot,
         placement: &dyn PlacementView,
         para: &Estimator,
         job: &Job,
     ) -> Result<(), Diagnostic> {
+        self.settle_notes()?;
         self.check_resolution(snap, job)?;
         let mut fresh_para = para.fresh();
         let mut fresh = self.fresh(snap, placement, &mut fresh_para, job, true)?;
         fresh.update_full(job)?;
+        fresh.settle_notes()?;
         // A graph that split pins of pads has two vertices for such a pin and two nets for the
         // net of a pad: they are matched by `Graph::counterpart` and by their place among the
         // nets that a split added.

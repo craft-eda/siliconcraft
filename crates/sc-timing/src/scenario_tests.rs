@@ -825,7 +825,7 @@ fn locations_changed_marks_every_scenario() {
     t.locations_changed_db(&db).unwrap();
     for s in 0..2 {
         assert!(!t.sv[s].pending.fwd.is_empty(), "scenario {s} is marked");
-        assert!(t.sv[s].pending.latches && t.sv[s].pending.notes);
+        assert!(t.sv[s].pending.latches && t.sv[s].notes_stale);
     }
     let mut fresh = new_timer(&db, &k()).unwrap();
     for s in [1, 0] {

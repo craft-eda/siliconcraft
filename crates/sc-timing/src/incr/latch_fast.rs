@@ -277,7 +277,7 @@ impl Timer {
         st.latch_trace = Some(trace);
         st.latch_start.clear();
         st.latch_seen.clear();
-        st.pending.notes = true;
+        st.notes_stale = true;
         st.pending.latches = false;
         Ok(Fast::Kept)
     }

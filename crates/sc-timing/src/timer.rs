@@ -1853,7 +1853,7 @@ impl Timer {
             st.stale = false;
             st.clock_unread = false;
             st.pending = Pending::default();
-            self.make_notes();
+            st.notes_stale = true;
         }
         Ok(())
     }
@@ -1954,6 +1954,21 @@ impl Timer {
             boundary: &self.bseeds,
             exc_states: usize::try_from(self.knobs.exc_states).unwrap_or(usize::MAX),
         }
+    }
+
+    /// Makes the notes of every scenario whose values changed since they were made. The values
+    /// must be up to date.
+    pub(crate) fn settle_notes(&mut self) -> Result<(), Diagnostic> {
+        for s in 0..self.sv.len() {
+            if self.sv[s].notes_stale {
+                self.at(s, |t| {
+                    t.make_notes();
+                    t.sv[t.cur].notes_stale = false;
+                    Ok(())
+                })?;
+            }
+        }
+        Ok(())
     }
 
     /// The notes of the values as they are: the wire fallbacks, `TIM0503`,
@@ -2331,6 +2346,7 @@ impl Timer {
     /// The errors of [`Timer::update`].
     pub fn notes(&mut self) -> Result<&[Diagnostic], Diagnostic> {
         self.update(&Job::new(None))?;
+        self.settle_notes()?;
         self.notes_merged = self.merged(|st| &st.notes);
         Ok(&self.notes_merged)
     }

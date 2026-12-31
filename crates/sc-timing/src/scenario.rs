@@ -248,7 +248,10 @@ pub(crate) struct ScenarioState {
     pub(crate) unsettled: Vec<u32>,
     pub(crate) clipped: Vec<u32>,
     pub(crate) untimed: Vec<u32>,
+    /// The notes of the values, as of the last [`Timer::settle_notes`].
     pub(crate) notes: Vec<Diagnostic>,
+    /// The values changed since `notes` were made: the next reader makes them again.
+    pub(crate) notes_stale: bool,
     pub(crate) path_notes: Vec<Diagnostic>,
     pub(crate) stale: bool,
     /// The clock times were refreshed (`Timer::settle_clock_times`) and no value was read
@@ -278,6 +281,7 @@ impl ScenarioState {
             v_fallbacks: BTreeMap::new(),
             tag_levels: TagLevels::default(),
             pending: Pending::default(),
+            notes_stale: false,
             figures: crate::figures::Figures::default(),
             seeds: Seeds::new(),
             latch_rounds: 0,
