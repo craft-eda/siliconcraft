@@ -246,8 +246,9 @@ sc_api::knobs! {
         /// regions and one run of the design-rule repair and of the setup repair on them; a
         /// round that the placed timer does not judge better after its repair is taken back and
         /// ends the rounds earlier (`OPT0160`, or `OPT0167` for the design rules); `OPT0162`
-        /// says the cap ended rounds that still gained.
-        rounds: i64 = 4, range(1, 64), proposed, experimental, semantic;
+        /// says the cap ended rounds that still gained. The default is the cap at which most
+        /// measured runs end by themselves on a round that does not gain (design page).
+        rounds: i64 = 8, range(1, 64), measured("ibex.minimal and cv32e40p.default, ASAP7 and sky130, 8 against 4 with repair_rounds 6 against 3: the median pair is no slower at the three missed points and no met point changes, see the design page of the placed restructuring"), experimental, semantic;
         /// The band of the worst setup slack, in percent of the shortest clock period: the
         /// gates whose slack is below zero and at most this far above the worst slack seed the
         /// regions of a round, and an output of a region above the band is covered for area.
@@ -300,7 +301,7 @@ sc_api::knobs! {
         /// search, so a new call can gain where the last one stopped. 0 runs none. No repair
         /// round runs on a design that meets its timing. Each kept round costs about one run of
         /// the phase `setup` and some cell area; the default bounds that cost (design page).
-        repair_rounds: i64 = 3, range(0, 64), measured("ibex.minimal and cv32e40p.default, ASAP7 and sky130: the median achieved period is lower at the three missed points and no run keeps more than two rounds, see the design page of the placed restructuring"), experimental, semantic;
+        repair_rounds: i64 = 6, range(0, 64), measured("ibex.minimal and cv32e40p.default, ASAP7 and sky130, 6 against 3 with rounds 8 against 4: the median pair is no slower at the three missed points and no met point changes, see the design page of the placed restructuring"), experimental, semantic;
         /// Whether a repair round first builds the buffer trees of the roots below slack 0
         /// again (`OPT0262`): the body of the pass `rebuffer` on those roots with no area bound,
         /// before the design-rule repair and the setup repair of the round. The buffer move of

@@ -200,14 +200,26 @@ fn the_judge_of_a_repair_round_keeps_only_a_round_that_gains() {
     assert!(!faulty.contains("// diag OPT0257"), "{faulty}");
 }
 
-/// The default of the repair rounds is three (page "Restructuring on the placed netlist").
+/// The limits of the rounds and of the repair rounds are eight and six by default (page
+/// "Restructuring on the placed netlist").
 #[test]
-fn the_default_of_the_repair_rounds_is_three() {
-    let def = sc_opt::OptRestructureKnobs::defs()
-        .into_iter()
-        .find(|d| d.name == "opt.restructure.repair_rounds")
-        .unwrap();
-    assert_eq!(def.default, sc_api::knob::KnobValue::Int(3));
+fn the_defaults_of_the_limits_of_the_rounds_are_eight_and_six() {
+    let defs = sc_opt::OptRestructureKnobs::defs();
+    let default = |name: &str| {
+        defs.iter()
+            .find(|d| d.name == name)
+            .unwrap()
+            .default
+            .clone()
+    };
+    assert_eq!(
+        default("opt.restructure.rounds"),
+        sc_api::knob::KnobValue::Int(8)
+    );
+    assert_eq!(
+        default("opt.restructure.repair_rounds"),
+        sc_api::knob::KnobValue::Int(6)
+    );
 }
 
 /// A repair round builds the buffer trees of the failing roots again by default, and its row

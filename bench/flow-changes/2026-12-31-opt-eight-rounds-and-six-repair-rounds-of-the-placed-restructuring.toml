@@ -1,0 +1,4 @@
+subject = "feat(opt): the placed restructuring runs up to eight rounds and six repair rounds by default"
+date = "2026-12-31"
+text = "The phase restructure of optimize runs up to eight rounds of covers and up to six repair rounds (opt.restructure.rounds = 8, it was 4; opt.restructure.repair_rounds = 6, it was 3). The numbers after the step timing_gp change in a run that misses its timing and kept every round up to an old limit: on ibex.minimal (ASAP7 at 700 and 1000 ps) and cv32e40p.default (ASAP7 at 1000 ps) the worst slack after timing_legal moves by 0 to +29.7 ps, the cell area by -0.1 to +1.8 %, and the flow takes up to twice the time. A run that meets its timing is the same, as ibex.minimal on ASAP7 at 1400 ps and on sky130 at 8000 and 10000 ps and cv32e40p.default on ASAP7 at 1300 ps."
+stages = ["placement", "cts", "routing"]

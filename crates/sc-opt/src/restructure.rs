@@ -88,7 +88,7 @@
 //! repair rounds, the seeds and the slack an output above the band is asked for read the same
 //! margin. At the default margin of 0 that is a worst slack of zero or more.
 //!
-//! 8. after the rounds, at most `opt.restructure.repair_rounds` repair rounds (3 by
+//! 8. after the rounds, at most `opt.restructure.repair_rounds` repair rounds (6 by
 //!    default, 0 runs none): the design-rule repair and the setup repair run again on the design as it
 //!    is, with no cover before them. A call of the setup repair ends on the state of its
 //!    search, so a new call can gain where the last one stopped. With
