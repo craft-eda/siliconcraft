@@ -45,6 +45,7 @@ mod cap;
 pub mod codes;
 mod diag;
 mod network;
+pub mod probe;
 pub mod terms;
 
 use std::collections::BTreeMap;
@@ -340,6 +341,24 @@ pub fn extract_terms(
     metal_of: &dyn Fn(LayerId) -> Option<u8>,
     job: &Job,
 ) -> Result<ExtractedTerms, Diagnostic> {
+    extract_probed(snap, rules, metal_of, job, None)
+}
+
+/// [`extract_terms`] with a [`probe::Probe`] that sums the geometry of the pieces.
+///
+/// # Errors
+/// As [`extract`].
+#[allow(
+    clippy::too_many_lines,
+    reason = "grouping, index, parallel map and fold, in order"
+)]
+pub fn extract_probed(
+    snap: &Snapshot,
+    rules: &Rules,
+    metal_of: &dyn Fn(LayerId) -> Option<u8>,
+    job: &Job,
+    probe: Option<&probe::Probe<'_>>,
+) -> Result<ExtractedTerms, Diagnostic> {
     let d = &snap.design;
     let Some(libs) = d.libs.as_ref() else {
         return Err(Diagnostic::new(
@@ -508,6 +527,7 @@ pub fn extract_terms(
                     &index,
                     &mut terms,
                     &mut issues,
+                    probe,
                 );
                 RcNet {
                     nodes: g.nodes,

@@ -174,6 +174,8 @@ pub struct UsableBase {
     /// does not move with the cells.
     fixed: Vec<Vec<Rect>>,
     pads: Vec<Vec<Rect>>,
+    /// The special wiring alone, per layer.
+    wires: Vec<Vec<Rect>>,
     /// The obstructions of the library cells, put where a placement has the cells.
     cells: CellObs,
     params: ReserveParams,
@@ -220,22 +222,22 @@ impl UsableBase {
         Ok(open)
     }
 
-    /// The capacity of every layer with only the metal that the extraction sees as neighbours
-    /// and context taken out: the special wiring, the blockages and the pads of special vias
-    /// (no obstruction or pin shape of a cell), merged like the capacity.
+    /// The capacity of every layer with only the special wiring taken out, merged like the
+    /// capacity: the metal that the extraction sees as neighbours and as context (it paints
+    /// wires only: no blockage, via pad, obstruction or pin).
     ///
     /// # Errors
     /// The errors of the capacity build.
-    pub fn supply_map(&self) -> Result<CapacityMap, Diagnostic> {
+    pub fn wiring_map(&self) -> Result<CapacityMap, Diagnostic> {
         let inputs: Vec<LayerInput<'_>> = self
             .layers
             .iter()
-            .zip(self.fixed.iter().zip(&self.pads))
-            .map(|(l, (s, p))| LayerInput {
+            .zip(&self.wires)
+            .map(|(l, s)| LayerInput {
                 id: l.id,
                 tracks: &l.tracks,
                 shapes: s,
-                pads: p,
+                pads: &[],
             })
             .collect();
         let mut map = CapacityMap::build(self.fine.grid(), &inputs)?;
@@ -384,6 +386,7 @@ pub fn usable_base(
     let cap = CapacityMap::build(&fine, &inputs)?;
     job.charge((fine.len() * layers.len()) as u64)?;
     let fixed = static_blockers(d, &libs, &ids)?;
+    let wires = crate::layers::special_wires(d, &libs, &ids)?;
     let cells = CellObs::new(d, &libs, &ids);
     let access =
         access_layer(&libs, &layers).map(|(pin_layer, a)| (a, cell_pins_on(d, &libs, pin_layer)));
@@ -399,6 +402,7 @@ pub fn usable_base(
         shapes: counts,
         fixed: fixed.shapes,
         pads: fixed.pads,
+        wires,
         cells,
         params: p.reserve.clone(),
         coarsen: p.coarsen,

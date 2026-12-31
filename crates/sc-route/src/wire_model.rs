@@ -47,9 +47,9 @@ pub struct NetRc {
 }
 
 /// The occupancy of every layer of `groute` in every tile: the signal tracks from `demand`,
-/// the tracks that supply wiring and blockages take from the difference of `nominal` and
-/// `supply` (the free tracks with only that metal out; the obstructions and pin shapes of cells
-/// are not neighbours of a wire in the extraction), all over the grid and layers of the route
+/// the tracks that the supply wires take from the difference of `nominal` and `supply` (the
+/// free tracks with only the special wiring out; blockages, via pads, obstructions and pin
+/// shapes are not neighbours of a wire in the extraction), all over the grid and layers of the route
 /// (see `sc_grid::usable::UsableBase`). `free` gives the length along the tracks of a tile.
 ///
 /// # Errors

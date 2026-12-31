@@ -11,8 +11,6 @@
 //! - `est`: the estimate of the timer today (a SPEF written from the same checkpoint; optional);
 //! - `model`: the model on the global route, with the pin access wires (the distance across the wire of the net that crosses the tile of the pin, else to the tile centre);
 //! - `centre`: as `model` with every pin access wire the Manhattan distance to the centre of its tile;
-//! - `alt`: the wires of the global route only (`gr`) for a net that has a stored wire, and the
-//!   half-perimeter of the pins (`model`) for a net with none: no pin access wire on top of a wire;
 //! - `gr`: the model on the wires of the global route only, no access wire;
 //! - `det`: the model on the layers and the lengths of the detailed route (the wire box of
 //!   the extraction, centre line plus width), with the spacing of the model of the tile of each
@@ -35,9 +33,13 @@ use clap::Args;
 use sc_core::id::{LayerId, NetId, PinId};
 use sc_db::library::model::{Direction, LayerKind};
 use sc_grid::rates::{LayerOcc, LayerRate, RateField};
-use sc_rcx_rules::{Expect, MetalGeom};
+use sc_rcx_rules::{Expect, Fill, MetalGeom};
 use sc_route::groute::{GROUTE, Groute};
 use sc_route::wire_model::{NetRc, net_rcs, occupancy};
+
+/// The classes of fill of the terms comparison: outside the route, then four ranges of the
+/// neighbour occupancy.
+const CLASSES: usize = 5;
 
 /// The options of the command.
 #[derive(Args, Debug)]
@@ -54,6 +56,10 @@ pub struct Options {
     /// The per-net table to write.
     #[arg(long)]
     pub out: Option<PathBuf>,
+    /// Also compare the capacitance by table group, the context and the neighbour distance
+    /// with those of the extraction (probe of `sc_extract`), by metal and fill class.
+    #[arg(long)]
+    pub terms: bool,
     /// The thread counts of the timing of the model.
     #[arg(long, value_delimiter = ',', default_value = "8")]
     pub threads: Vec<usize>,
@@ -68,6 +74,8 @@ struct Pin {
     y: i64,
 }
 
+/// The terms, the context law and the neighbour law of a layer in a tile.
+type TileLaws = (sc_rcx_rules::TermSums, [f64; 4], Vec<f64>);
 type Class = (String, Box<dyn Fn(&Row) -> bool>);
 type Arm = (&'static str, fn(&Row) -> Option<f64>);
 
@@ -80,7 +88,6 @@ struct Row {
     est: Option<f64>,
     model: f64,
     centre: f64,
-    alt: f64,
     model_r: f64,
     gr: f64,
     det: f64,
@@ -169,6 +176,7 @@ fn key_of(name: &str, bit: Option<i32>) -> String {
     clippy::many_single_char_names,
     clippy::similar_names,
     clippy::disallowed_methods,
+    clippy::needless_range_loop,
     reason = "load, extract, model, arms, tables in order; short names for the design, a layer, a tile, a net; wall time is what the command measures"
 )]
 pub fn run(o: &Options) -> Result<()> {
@@ -213,20 +221,7 @@ pub fn run(o: &Options) -> Result<()> {
     }
     let metal_of = |l: LayerId| metal_of_layer.get(l.index()).copied().flatten();
     let job = sc_kernel::Job::default();
-
-    // The extraction.
-    let t = Instant::now();
-    let ((nets, _), _) = sc_extract::extract_terms(&snap, &rules, &metal_of, &job)
-        .map_err(|e| anyhow!("{}", e.message))?;
-    println!("extraction {:.1} s", t.elapsed().as_secs_f64());
-    let n_nets = d.nets.len() as usize;
-    let mut ext: Vec<Option<(f64, f64)>> = vec![None; n_nets];
-    for (net, rc) in &nets {
-        ext[net.index()] = Some((
-            rc.gnd.iter().sum(),
-            rc.res.iter().map(|r| r.2).sum(),
-        ));
-    }
+    let want_terms = o.terms;
 
     // The model.
     let g = d
@@ -296,6 +291,38 @@ pub fn run(o: &Options) -> Result<()> {
     let occ: Vec<LayerOcc> =
         occupancy(g, &demand, &free, &nominal, &supply).map_err(|e| anyhow!("{}", e.message))?;
     let grid = free.grid().clone();
+    let n_nets = d.nets.len() as usize;
+
+    // The extraction, with a probe of its geometry when the terms are asked for.
+    let t = Instant::now();
+    let tile_of = |x: i64, y: i64| -> usize {
+        let [ax, ay] = grid.axis();
+        grid.index(ax.at(x), ay.at(y))
+    };
+    // The neighbour occupancy of a wire on a layer of the route in a tile.
+    let occupancy_p = |gl: usize, tile: usize| -> f64 {
+        let o = &occ[gl];
+        let n = f64::from(o.tracks[tile]);
+        let others = f64::from(o.supply[tile]) + (f64::from(o.signal[tile]) - 1.0).max(0.0);
+        if n > 1.0 { (others / (n - 1.0)).clamp(0.0, 1.0) } else { 1.0 }
+    };
+    let class_of = |metal: u8, x: i64, y: i64| -> usize {
+        let Some(gl) = layers.iter().position(|l| l.metal == usize::from(metal)) else {
+            return 0;
+        };
+        let p = occupancy_p(gl, tile_of(x, y));
+        1 + usize::from(p >= 0.3) + usize::from(p >= 0.6) + usize::from(p >= 0.85)
+    };
+    let probe = o.terms.then(|| sc_extract::probe::Probe::new(CLASSES, &class_of));
+    let ((nets, _), ext_group_terms) = sc_extract::extract_probed(&snap, &rules, &metal_of, &job, probe.as_ref())
+        .map_err(|e| anyhow!("{}", e.message))?;
+    let ext_terms: Vec<sc_extract::probe::ClassSums> =
+        probe.map(sc_extract::probe::Probe::into_sums).unwrap_or_default();
+    println!("extraction {:.1} s", t.elapsed().as_secs_f64());
+    let mut ext: Vec<Option<(f64, f64)>> = vec![None; n_nets];
+    for (net, rc) in &nets {
+        ext[net.index()] = Some((rc.gnd.iter().sum(), rc.res.iter().map(|r| r.2).sum()));
+    }
 
     // The pin access wires. A pin reaches the wires of its net in its tile: the distance across
     // the wire when a wire of the net crosses the tile (`line`), else the Manhattan distance to
@@ -410,6 +437,28 @@ pub fn run(o: &Options) -> Result<()> {
 
     // The detailed route on the same field: per net and layer the wire box, per tile.
     let by_layer = d.segs_by_layer();
+    let mut model_sums: Vec<sc_extract::probe::ClassSums> =
+        vec![sc_extract::probe::ClassSums::default(); CLASSES];
+    let mut model_diag = 0.0;
+    // The capacitance of the wire terms by metal for the model's laws and the extraction's:
+    // [model shares and distances, extraction shares, extraction distances, both].
+    let mut variants = vec![[0.0_f64; 4]; sc_extract::probe::METALS];
+    let mut cache: std::collections::HashMap<(usize, usize), TileLaws> =
+        std::collections::HashMap::new();
+    let tile_fills = |tile: usize| -> Vec<Fill> {
+        let mut fills = vec![Fill::default(); expect.metal_count()];
+        for (j, lr) in layers.iter().enumerate() {
+            let oc = &occ[j];
+            let n = f64::from(oc.tracks[tile]).max(1.0);
+            if let Some(f) = fills.get_mut(lr.metal - 1) {
+                *f = Fill {
+                    signal: (f64::from(oc.signal[tile]) / n).clamp(0.0, 1.0),
+                    supply: (f64::from(oc.supply[tile]) / n).clamp(0.0, 1.0),
+                };
+            }
+        }
+        fills
+    };
     let mut det: Vec<f64> = vec![0.0; n_nets];
     let mut det_len: Vec<Vec<f64>> = vec![vec![0.0; layers.len()]; n_nets];
     let mut fill_sum: Vec<f64> = vec![0.0; n_nets];
@@ -464,6 +513,50 @@ pub fn run(o: &Options) -> Result<()> {
                 let n = f64::from(o.tracks[tile]).max(1.0);
                 fill_sum[net.index()] += um * ((f64::from(o.signal[tile]) + f64::from(o.supply[tile])) / n).min(1.0);
                 total_det += um;
+                if want_terms {
+                    let metal = layers[gl].metal;
+                    let pn = occupancy_p(gl, tile);
+                    let (ts, law, nl) = cache.entry((gl, tile)).or_insert_with(|| {
+                        let fills = tile_fills(tile);
+                        (
+                            expect.terms(metal, pn, &fills),
+                            expect.context_law(metal, &fills),
+                            expect.neighbour_law(pn),
+                        )
+                    });
+                    let cls = 1 + usize::from(pn >= 0.3) + usize::from(pn >= 0.6) + usize::from(pn >= 0.85);
+                    let m = metal - 1;
+                    for g in 0..4 {
+                        model_sums[cls].length[m][g] += um * law[g];
+                    }
+                    for g in 0..sc_rcx_rules::GROUPS {
+                        model_sums[cls].cap[m][g][0] += um * ts.fringe[g];
+                        model_sums[cls].cap[m][g][1] += um * ts.coupling[g];
+                    }
+                    model_diag += um * ts.fringe[sc_rcx_rules::GROUPS - 1];
+                    {
+                        let fills = tile_fills(tile);
+                        let (re, w_real) = real_laws(&ext_terms, cls, m);
+                        let model_w = &nl[..];
+                        let mut w_model = vec![0.0; 11];
+                        for (k, w) in model_w.iter().enumerate() {
+                            let slot = if k == model_w.len() - 1 { 10 } else { k };
+                            w_model[slot] += w;
+                        }
+                        let rm = expect.group_rates(metal, &fills, &w_model);
+                        let rr = expect.group_rates(metal, &fills, &w_real);
+                        let dot = |sh: &[f64; 4], r: &[f64; 4]| (0..4).map(|g| sh[g] * r[g]).sum::<f64>();
+                        variants[m][0] += um * dot(law, &rm);
+                        variants[m][1] += um * dot(&re, &rm);
+                        variants[m][2] += um * dot(law, &rr);
+                        variants[m][3] += um * dot(&re, &rr);
+                    }
+                    let last = nl.len() - 1;
+                    for (k, w) in nl.iter().enumerate() {
+                        let slot = if k == last { 0 } else { k + 1 };
+                        model_sums[cls].side[m][slot] += 2.0 * um * w;
+                    }
+                }
             }
         }
     }
@@ -479,6 +572,10 @@ pub fn run(o: &Options) -> Result<()> {
     println!(
         "detailed route {total_det:.0} um on the routed nets; global route {sum_gr:.0} um; extraction {sum_ext:.0} fF; mean rate {mean_rate:.4} fF/um"
     );
+
+    if want_terms {
+        print_terms(&ext_terms, &model_sums, &ext_group_terms, model_diag, &variants);
+    }
 
     // The estimate of the timer.
     let mut est: BTreeMap<String, f64> = BTreeMap::new();
@@ -516,7 +613,6 @@ pub fn run(o: &Options) -> Result<()> {
             ext_r: r,
             model: m.c_ff,
             centre: centre[idx].c_ff,
-            alt: if gr_um > 0.0 { gr.c_ff } else { m.c_ff },
             model_r: m.r_kohm,
             gr: gr.c_ff,
             det: det[i],
@@ -562,11 +658,10 @@ pub fn run(o: &Options) -> Result<()> {
             Box::new(move |r: &Row| r.fill >= lo && (r.fill < hi || (hi == f64::INFINITY))),
         ));
     }
-    let arms: [Arm; 7] = [
+    let arms: [Arm; 6] = [
         ("est", |r| r.est),
         ("model", |r| Some(r.model)),
         ("centre", |r| Some(r.centre)),
-        ("alt", |r| Some(r.alt)),
         ("gr", |r| Some(r.gr)),
         ("det", |r| Some(r.det)),
         ("len", |r| Some(r.len)),
@@ -593,18 +688,17 @@ pub fn run(o: &Options) -> Result<()> {
     print!("{text}");
 
     if let Some(p) = &o.out {
-        let mut t = String::from("net\text_c\text_r\test_c\tmodel_c\tmodel_r\talt_c\tgr_c\tdet_c\tlen_c\tdet_um\tgr_um\tlayer\tfill\n");
+        let mut t = String::from("net\text_c\text_r\test_c\tmodel_c\tmodel_r\tgr_c\tdet_c\tlen_c\tdet_um\tgr_um\tlayer\tfill\n");
         for r in &rows {
             let _ = writeln!(
                 t,
-                "{}\t{:.6}\t{:.6}\t{}\t{:.6}\t{:.6}\t{:.6}\t{:.6}\t{:.6}\t{:.6}\t{:.3}\t{:.3}\t{}\t{:.4}",
+                "{}\t{:.6}\t{:.6}\t{}\t{:.6}\t{:.6}\t{:.6}\t{:.6}\t{:.6}\t{:.3}\t{:.3}\t{}\t{:.4}",
                 r.name,
                 r.ext,
                 r.ext_r,
                 r.est.map_or("nan".into(), |v| format!("{v:.6}")),
                 r.model,
                 r.model_r,
-                r.alt,
                 r.gr,
                 r.det,
                 r.len,
@@ -617,4 +711,111 @@ pub fn run(o: &Options) -> Result<()> {
         std::fs::write(p, t)?;
     }
     Ok(())
+}
+
+#[allow(
+    clippy::needless_range_loop,
+    clippy::format_push_string,
+    clippy::cast_precision_loss,
+    reason = "a table printed for reading, indexed by metal and group"
+)]
+/// Prints the capacitance by table group and metal, the context and the neighbour distance of
+/// the extraction against the model, per class of fill.
+fn print_terms(
+    ext: &[sc_extract::probe::ClassSums],
+    model: &[sc_extract::probe::ClassSums],
+    totals: &[(NetId, sc_extract::Terms)],
+    model_diag: f64,
+    variants: &[[f64; 4]],
+) {
+    use sc_extract::probe::{ClassSums, METALS};
+    const GROUP: [&str; 4] = ["over0", "overn", "under", "ou"];
+    let sum = |v: &[ClassSums]| {
+        let mut a = ClassSums::default();
+        for c in v {
+            a.add(c);
+        }
+        a
+    };
+    let (e, m) = (sum(ext), sum(model));
+    let diag: f64 = totals.iter().map(|(_, t)| t.fringe[4]).sum();
+    println!("\nterms by metal and group, model over extraction (fringe, coupling), fF of extraction in brackets");
+    for metal in 0..METALS {
+        let le: f64 = e.length[metal].iter().take(4).sum();
+        if le <= 0.0 {
+            continue;
+        }
+        let mut line = format!("metal {} length ext {:9.0} um model {:9.0} um |", metal + 1, le, m.length[metal].iter().take(4).sum::<f64>());
+        for g in 0..4 {
+            let (ef, ec) = (e.cap[metal][g][0], e.cap[metal][g][1]);
+            let (mf, mc) = (m.cap[metal][g][0], m.cap[metal][g][1]);
+            let r = |a: f64, b: f64| if b > 0.0 { format!("{:5.2}", a / b) } else { "    -".to_owned() };
+            line += &format!(" {} {} {} [{:.0}+{:.0}]", GROUP[g], r(mf, ef), r(mc, ec), ef, ec);
+        }
+        println!("{line}");
+    }
+    let (te, tm): (f64, f64) = (
+        (0..METALS).flat_map(|k| (0..4).map(move |g| (k, g))).map(|(k, g)| e.cap[k][g][0] + e.cap[k][g][1]).sum(),
+        (0..METALS).flat_map(|k| (0..4).map(move |g| (k, g))).map(|(k, g)| m.cap[k][g][0] + m.cap[k][g][1]).sum(),
+    );
+    println!("wire terms without the diagonal: extraction {te:.0} fF, model {tm:.0} fF, ratio {:.3}", tm / te);
+    println!("diagonal: extraction {diag:.0} fF ({:.1} % of the net total), model {model_diag:.0} fF, ratio {:.3}", 100.0 * diag / (te + diag), model_diag / diag);
+    println!("\nwire terms (no diagonal) of the model with the laws of the model or of the extraction, over the extraction, by metal");
+    println!("metal    model laws  extraction context  extraction distances  both");
+    for metal in 0..METALS {
+        let te: f64 = (0..4).map(|g| e.cap[metal][g][0] + e.cap[metal][g][1]).sum();
+        if te <= 0.0 {
+            continue;
+        }
+        let v = variants[metal];
+        println!("metal {}  {:8.3}  {:8.3}  {:8.3}  {:8.3}", metal + 1, v[0] / te, v[1] / te, v[2] / te, v[3] / te);
+    }
+    let te: f64 = (0..METALS).flat_map(|k| (0..4).map(move |g| (k, g))).map(|(k, g)| e.cap[k][g][0] + e.cap[k][g][1]).sum();
+    let tv: Vec<f64> = (0..4).map(|i| variants.iter().map(|v| v[i]).sum::<f64>() / te).collect();
+    println!("all      {:8.3}  {:8.3}  {:8.3}  {:8.3}", tv[0], tv[1], tv[2], tv[3]);
+    println!("\ncontext share of the length (over0 overn under ou), extraction | model, per class of fill and in all");
+    for (ci, name) in ["outside", "p<0.3", "p<0.6", "p<0.85", "p>=0.85"].iter().enumerate() {
+        let (ce, cm) = (&ext[ci], &model[ci]);
+        let (te, tm): (f64, f64) = (ce.length.iter().flat_map(|r| r.iter().take(4)).sum(), cm.length.iter().flat_map(|r| r.iter().take(4)).sum());
+        if te <= 0.0 {
+            continue;
+        }
+        let sh = |c: &ClassSums, t: f64| (0..4).map(|g| format!("{:5.3}", c.length.iter().map(|r| r[g]).sum::<f64>() / t)).collect::<Vec<_>>().join(" ");
+        println!("{name:<8} {:9.0} um  {} | {}", te, sh(ce, te), sh(cm, tm));
+    }
+    println!("\nneighbour distance in tracks (none, 1, 2, 3, 4+), share of the sides, extraction | model, by metal and class");
+    for metal in 0..METALS {
+        for (ci, name) in ["outside", "p<0.3", "p<0.6", "p<0.85", "p>=0.85"].iter().enumerate() {
+            let (ce, cm) = (&ext[ci].side[metal], &model[ci].side[metal]);
+            let (te, tm): (f64, f64) = (ce.iter().sum(), cm.iter().sum());
+            if te <= 0.0 || tm <= 0.0 {
+                continue;
+            }
+            let sh = |c: &[f64; 11], t: f64| format!("{:5.3} {:5.3} {:5.3} {:5.3} {:5.3}", c[0] / t, c[1] / t, c[2] / t, c[3] / t, c[4..].iter().sum::<f64>() / t);
+            println!("metal {} {name:<8} {:9.0} um  {} | {}", metal + 1, te / 2.0, sh(ce, te), sh(cm, tm));
+        }
+    }
+}
+
+#[allow(clippy::needless_range_loop, reason = "indexed by group and distance")]
+/// The context shares and the neighbour distance law (index `k - 1`, last: none) of the
+/// extraction in a class of fill on a metal.
+fn real_laws(ext: &[sc_extract::probe::ClassSums], class: usize, metal: usize) -> ([f64; 4], Vec<f64>) {
+    let c = &ext[class];
+    let len: f64 = c.length[metal].iter().take(4).sum();
+    let mut share = [0.0; 4];
+    if len > 0.0 {
+        for g in 0..4 {
+            share[g] = c.length[metal][g] / len;
+        }
+    }
+    let tot: f64 = c.side[metal].iter().sum();
+    let mut w = vec![0.0; 11];
+    if tot > 0.0 {
+        for k in 1..11 {
+            w[k - 1] = c.side[metal][k] / tot;
+        }
+        w[10] = c.side[metal][0] / tot;
+    }
+    (share, w)
 }

@@ -118,7 +118,8 @@ fn same_net_row(row: (f64, f64), ctx: Context, same: bool, source: bool) -> (f64
 /// `graph` (fF), one value per node.
 #[allow(
     clippy::too_many_arguments,
-    reason = "the net, the shared tables and the outputs of one net"
+    clippy::too_many_lines,
+    reason = "the net, the shared tables and the outputs of one net; the cuts of every wire in order"
 )]
 pub(crate) fn node_caps(
     diag: &[DiagEntry],
@@ -129,8 +130,10 @@ pub(crate) fn node_caps(
     index: &Index,
     terms: &mut Terms,
     issues: &mut Vec<Issue>,
+    probe: Option<&crate::probe::Probe<'_>>,
 ) -> Vec<f64> {
     let mut gnd = vec![0.0_f64; graph.nodes.len()];
+    let mut seen: Vec<crate::probe::ClassSums> = Vec::new();
     // What was reported for this net already: a note once per kind, metal, neighbourhood and
     // width, not once per piece.
     let mut reported: BTreeSet<(u8, u8, Context, Dbu)> = BTreeSet::new();
@@ -208,6 +211,7 @@ pub(crate) fn node_caps(
             let (low_ctx, low_w) =
                 low_row(rules, metal, far_um, c.low_ctx).unwrap_or((ctx, width_um));
             let len_um = f64::from(c.t1 - c.t0) / 1000.0;
+            let cls = probe.map(|pr| note_cut(pr, &mut seen, wire, layer.pitch, metal, &c, ctx, len_um));
             let side = |ctx: Context, w: f64, spacing: Option<i64>, same: bool, source: bool| {
                 same_net_row(per_um(ctx, w, spacing), ctx, same, source)
             };
@@ -219,10 +223,20 @@ pub(crate) fn node_caps(
             if let Some(g) = Group::of(low_ctx) {
                 terms.fringe[g as usize] += len_um * lo.0;
                 terms.coupling[g as usize] += len_um * lo.1;
+                if let Some(cl) = cls {
+                    let m = usize::from(metal).saturating_sub(1).min(crate::probe::METALS - 1);
+                    seen[cl].cap[m][g as usize][0] += len_um * lo.0;
+                    seen[cl].cap[m][g as usize][1] += len_um * lo.1;
+                }
             }
             if let Some(g) = Group::of(ctx) {
                 terms.fringe[g as usize] += len_um * hi.0;
                 terms.coupling[g as usize] += len_um * hi.1;
+                if let Some(cl) = cls {
+                    let m = usize::from(metal).saturating_sub(1).min(crate::probe::METALS - 1);
+                    seen[cl].cap[m][g as usize][0] += len_um * hi.0;
+                    seen[cl].cap[m][g as usize][1] += len_um * hi.1;
+                }
             }
             let p = pieces[pi];
             gnd[p.a as usize] += total / 2.0;
@@ -230,10 +244,55 @@ pub(crate) fn node_caps(
         }
     }
     add_diag(diag, graph, terms, &mut gnd);
+    if let Some(pr) = probe {
+        pr.merge(&seen);
+    }
     // A via adds no capacitance: `OpenRCX` computes the fringe of its pad (`getViaCapacitance`)
     // and drops it, because `setResAndCap` stores a capacitance only for a scaled corner and
     // `_batchScaleExt` is true in every run, so no corner is scaled.
     gnd
+}
+
+/// Sums the geometry of one cut piece into the probe sums of the net.
+#[allow(
+    clippy::too_many_arguments,
+    clippy::many_single_char_names,
+    reason = "the piece and where it lies; x, y, m, k are a position, a metal and a distance"
+)]
+fn note_cut(
+    pr: &crate::probe::Probe<'_>,
+    seen: &mut Vec<crate::probe::ClassSums>,
+    wire: &Wire,
+    pitch: i64,
+    metal: u8,
+    c: &Cut,
+    ctx: Context,
+    len_um: f64,
+) -> usize {
+    use crate::probe::{DISTANCES, METALS};
+    let mid = i64::from(c.t0 / 2 + c.t1 / 2);
+    let fixed = i64::from(wire.fixed);
+    let (x, y) = if wire.horiz { (mid, fixed) } else { (fixed, mid) };
+    let class = (pr.class_of)(metal, x, y);
+    if seen.len() <= class {
+        seen.resize(class + 1, crate::probe::ClassSums::default());
+    }
+    let m = usize::from(metal).saturating_sub(1).min(METALS - 1);
+    if let Some(g) = Group::of(ctx) {
+        seen[class].length[m][g as usize] += len_um;
+    }
+    let width = i64::from(wire.width);
+    for side in [c.low, c.high] {
+        let k = side.map_or(0, |s| {
+            if pitch > 0 {
+                usize::try_from(((s + width) + pitch / 2) / pitch).unwrap_or(0).clamp(1, DISTANCES - 1)
+            } else {
+                0
+            }
+        });
+        seen[class].side[m][k] += len_um;
+    }
+    class
 }
 
 /// A piece of a wire with one neighbourhood.

@@ -446,8 +446,8 @@ pub struct TrackMaps {
     pub free: CapacityMap,
     /// The tracks of the open layers.
     pub nominal: CapacityMap,
-    /// The free tracks with only the special wiring, the blockages and the pads of special
-    /// vias out: the metal the extraction sees as neighbours.
+    /// The free tracks with only the special wiring out: the metal the extraction sees as
+    /// neighbours and as context.
     pub supply: CapacityMap,
 }
 
@@ -485,7 +485,7 @@ pub fn physical_tracks_of(
     let view = super::estimate::model_view(&model);
     let free = sc_route::host::usable_at(&base, &view, &mut notes)?.cap;
     let nominal = base.nominal_map()?;
-    let supply = base.supply_map()?;
+    let supply = base.wiring_map()?;
     let [ax, ay] = free.grid().axis();
     if ax.edges() != g.grid.xs.as_slice()
         || ay.edges() != g.grid.ys.as_slice()

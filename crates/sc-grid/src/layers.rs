@@ -315,6 +315,55 @@ pub fn static_blockers(
     shapes_of_layers(d, libs, layers, false)
 }
 
+/// The metal of the special wiring (the supply wires) on the layers `layers`, per layer: what
+/// the extraction paints as neighbours and as metal above and below, with no blockage, special
+/// via pad, obstruction or pin.
+///
+/// # Errors
+/// As [`blockers`].
+#[allow(clippy::many_single_char_names, reason = "a design, a row, a slot and a segment")]
+pub fn special_wires(
+    d: &Design,
+    libs: &LibSet,
+    layers: &[LayerId],
+) -> Result<Vec<Vec<Rect>>, Diagnostic> {
+    let mut slot: Vec<Option<u32>> = vec![None; libs.layers().len()];
+    for (k, l) in layers.iter().enumerate() {
+        if let Some(s) = slot.get_mut(l.index()) {
+            *s = u32::try_from(k).ok();
+        }
+    }
+    let g = &d.segs;
+    let lists = pass(g.len() as usize, |r, v| {
+        #[allow(clippy::cast_possible_truncation, reason = "a row of the table")]
+        let r = r as u32;
+        if !*g.alive.get(r) || *g.kind.get(r) != RouteKind::Special {
+            return;
+        }
+        let Some(k) = slot.get(g.layer.get(r).index()).copied().flatten() else {
+            return;
+        };
+        let s = Seg {
+            mask: None,
+            net: *g.net.get(r),
+            layer: *g.layer.get(r),
+            a: *g.a.get(r),
+            b: *g.b.get(r),
+            width: *g.width.get(r),
+            ext_a: *g.ext_a.get(r),
+            ext_b: *g.ext_b.get(r),
+            kind: RouteKind::Special,
+            status: *g.status.get(r),
+            shape: *g.shape.get(r),
+            form: *g.form.get(r),
+        };
+        if let Some(rect) = seg_rect(&s) {
+            v.push((k, rect));
+        }
+    })?;
+    Ok(by_layer(&lists, layers.len()))
+}
+
 /// The shapes of a cell that take tracks: its obstructions and the shapes of every pin, supply
 /// pins included (the reference global router counts both the same way, `findInstancesObstructions`
 /// of `OpenROAD` `GlobalRouter.cpp`).
