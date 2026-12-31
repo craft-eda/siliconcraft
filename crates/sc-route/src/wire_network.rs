@@ -1,6 +1,6 @@
 //! The RC network of a net from its stored global route and the real positions of its pins.
 //!
-//! The same geometry as [`crate::wire_geom`] (its [`Layout`] of runs, joins and pins, and the
+//! The same geometry as [`crate::wire_geom`] (its `Layout` of runs, joins and pins, and the
 //! tree of a net with no stored wire), with the sums split into pieces: a node at each pin, at
 //! each point where a run meets what it joins and at the ends of the runs, a resistor for every
 //! run piece between two of them, every via stack and every stub, and the capacitance of a
