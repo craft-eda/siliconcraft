@@ -316,6 +316,22 @@ mod tests {
         assert_eq!(all("u.x_reg_reg[2]", "u.x_reg[2]"), crossed);
         assert_eq!(all("u.x_reg[2]", "u.x[2]"), crossed);
 
+        // A netlist of synthesis in which the flop of `x` has the name of its net: `x_reg` is not one of `x` then.
+        let d8 = design(&[false; 8]);
+        let names = [
+            (0, G, "u.x[2]"),
+            (1, G, "u.x_reg[2]"),
+            (2, G, "u.y"),
+            (3, G, "u.z"),
+            (4, I, "u.x_reg[2]"),
+            (5, I, "u.x[2]"),
+            (6, I, "u.y_reg"),
+            (7, I, "u.z_reg"),
+        ];
+        let r = register_pairs(&d8.aig, &table(&d8, &names), &plain);
+        let own = [(0, 5), (1, 4), (2, 6), (3, 7)].map(|(g, i)| eq(&d8, g, i));
+        assert_eq!(r, own);
+
         // The Word IR has the names as they stand.
         let d5 = design(&[false; 5]);
         let names = [
