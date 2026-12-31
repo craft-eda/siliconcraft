@@ -1,7 +1,7 @@
 # Routed ibex.minimal with OpenRCX parasitics
 
 The reference flow placed and routed `ibex.minimal` (module `ibex_minimal_synth`) on `sky130_fd_sc_hd`. These are its
-results, kept for the checks of corners, parasitics and power.
+results, kept for the checks of corners and parasitics. The `sc-power` measurements read it (`SC_POWER_IBEX`), as does the extracted timing mode.
 
 | File | Content | Plain size |
 |---|---|---|

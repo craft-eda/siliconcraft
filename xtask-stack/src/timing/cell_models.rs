@@ -59,6 +59,24 @@ fn with_power_up(text: &str) -> String {
     text.replacen("reg Q;", "reg Q;\n    initial Q = 1'b0;", 1)
 }
 
+#[test]
+fn a_sequential_primitive_gets_a_power_up_state_and_a_combinational_one_does_not() {
+    let seq =
+        "primitive p (Q, D);\n    output Q;\n    reg Q;\n    table\n    endtable\nendprimitive\n";
+    let out = with_power_up(seq);
+    assert!(
+        out.contains("reg Q;\n    initial Q = 1'b0;\n    table"),
+        "{out}"
+    );
+    let comb = "primitive p (Y, A);\n    output Y;\n    table\n    endtable\nendprimitive\n";
+    assert_eq!(with_power_up(comb), comb);
+}
+
+#[test]
+fn the_flops_of_the_models_are_delayed_so_that_the_captures_do_not_race() {
+    assert_eq!(UNIT_DELAY_DEFINE, "-DUNIT_DELAY=#1");
+}
+
 /// The cell model files for `masters` under `models` (`cells/<folder>/<master>.functional.v`)
 /// and the include folder to compile them with. The primitives that the cell files include
 /// (`../../models/<primitive>/<file>.v`, relative to the include folder) are copied to

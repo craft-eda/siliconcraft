@@ -3499,7 +3499,7 @@ note = "Commit b3e1b3989809e1c70f265a9e7be33438c3ebf8bf: the default input activ
 [icarus-verilog]
 title = "Icarus Verilog"
 url = "https://steveicarus.github.io/iverilog/"
-note = "The Verilog simulator that runs the testbench of the random-input simulation, with the functional models of the cells."
+note = "The Verilog simulator of the cell model checks and of `bench sec --model-check`, which run the functional models of the cells."
 
 [verilator]
 title = "Verilator"

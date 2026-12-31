@@ -2939,7 +2939,7 @@ fn step_argv(sc: &Path, flow: &Path, steps: &[&str], i: usize, sets: &[String]) 
         "--to".into(),
         steps[i].into(),
     ];
-    // A step with `after` reads the run of that step, the others the run of the step before.
+    // Each step reads the run of the step before.
     let input = i.checked_sub(1).map(|k| steps[k]);
     if let Some(input) = input {
         a.push("--input-run".into());
@@ -3862,9 +3862,8 @@ fn snapshot_identity<'a>(
     ))
 }
 
-/// Whether the flow ran to its end: the last step ran, or the power report
-/// failed after the others (a report of the finished design, so the
-/// netlist and the other results are complete).
+/// Whether the flow ran to its end: the last step ran, or the power report failed after the
+/// others (a report of the finished design, so the netlist and the other results are complete).
 fn run_finished(all: &[&str], last_ok: Option<&str>, power_failed: bool) -> bool {
     let next = last_ok
         .and_then(|l| all.iter().position(|s| *s == l))

@@ -264,7 +264,7 @@
           SC_ISPD2008_EVAL = self.packages.${pkgs.stdenv.hostPlatform.system}.ispd2008-eval;
         });
         # The default shell plus the external references OpenSTA, OpenROAD and Yosys, which
-        # `cargo xtask bench` runs as processes, and the simulators of the cell model checks, Icarus Verilog and Verilator
+        # `cargo xtask bench` runs as processes, and the simulators of the cell model checks, Icarus Verilog (also the simulator of `bench sec --model-check`) and Verilator
         # (nixpkgs; LGPL-3.0-only or Artistic-2.0 for Verilator, run as a process, its generated
         # C++ built and run in the work folder, never linked into our tools). Linux only.
         ref = default.overrideAttrs (old: {
