@@ -8,6 +8,8 @@
 use sc_synth::multipliers::{MulForm, multiplier_module};
 use sc_synth::prefix::{AdderArch, PrefixGraph};
 
+use crate::prefix_min::LAI_TABLE_1;
+
 /// The size and depth of a graph as a prefix circuit: the operators that some prefix reads and
 /// the levels to the deepest prefix, with the distances from the bound of Snir and from the
 /// logarithmic depth.
@@ -104,21 +106,52 @@ fn every_catalogue_graph_meets_both_bounds_and_a_miscounted_one_does_not() {
     assert!(snir(&g).deficiency < 0);
 }
 
-/// Table 1 of Lai et al. (arXiv 2405.06758v1) gives the Sklansky size at the levels of
-/// `ceil(log2 n)`: 192 operators at 64 bits and 448 at 128. No catalogue graph at those
-/// widths is below the bound of Snir at its depth (120 at 64 bits and level 6, 247 at 128 bits
-/// and level 7).
+/// The nine rows of Table 1 of Lai et al. (`LAI_TABLE_1` of `prefix_min.rs`, with its source)
+/// each satisfy their own identity: the bound of Snir is `2n - 2 - level`, and no published size
+/// is below it.
+#[test]
+fn the_published_prefix_rows_are_consistent() {
+    assert_eq!(LAI_TABLE_1.len(), 9);
+    for r in &LAI_TABLE_1 {
+        assert_eq!(r.snir, 2 * r.n - 2 - r.level as usize, "{}", r.n);
+        assert!(r.best_known >= r.snir && r.arithtreerl >= r.snir, "{}", r.n);
+        assert!(r.arithtreerl <= r.best_known, "{} {}", r.n, r.level);
+        assert!(r.area_heuristic >= r.best_known, "{} {}", r.n, r.level);
+    }
+}
+
+/// Our Sklansky graph has the size that the table gives for it (192 operators at 64 bits and 448
+/// at 128), and no catalogue graph at a published width and depth is below the bound of Snir or
+/// the published size of `ArithTreeRL`, which would be a miscounted graph. Mutation: a Sklansky
+/// builder that drops one operator fails the first assertion.
 #[test]
 fn our_graphs_are_consistent_with_the_published_sizes() {
-    for (n, level, bound, sklansky) in [(64usize, 6u32, 120usize, 192usize), (128, 7, 247, 448)] {
-        let s = snir(&PrefixGraph::sklansky(n));
-        assert_eq!((s.size, s.depth), (sklansky, level), "{n}");
+    for r in LAI_TABLE_1.iter().filter(|r| r.sklansky.is_some()) {
+        let s = snir(&PrefixGraph::sklansky(r.n));
+        assert_eq!(Some(s.size), r.sklansky, "{}", r.n);
+        assert_eq!(s.depth, r.level);
+    }
+    for n in [64usize, 128] {
         for a in AdderArch::catalogue(n) {
             let s = snir(&a.graph(n));
-            if s.depth == level {
-                assert!(s.size >= bound, "{} {n}: {}", a.name(), s.size);
+            if let Some(p) = LAI_TABLE_1.iter().find(|r| r.n == n && r.level == s.depth) {
+                assert!(s.size >= p.snir, "{} {n}: {}", a.name(), s.size);
+                assert!(s.size >= p.arithtreerl, "{} {n}: {}", a.name(), s.size);
             }
         }
+    }
+}
+
+/// The adder of the lowering is the first candidate of every width, so a row of it is the row of
+/// the netlists `lower` makes.
+#[test]
+fn the_catalogue_starts_with_the_adder_of_the_architecture_table() {
+    for w in [8usize, 16, 24, 32, 53, 64] {
+        assert_eq!(
+            AdderArch::catalogue(w)[0],
+            AdderArch::CANONICAL,
+            "width {w}"
+        );
     }
 }
 

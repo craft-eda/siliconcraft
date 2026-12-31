@@ -176,7 +176,26 @@ fn run_instance(inst: &Instance) -> Vec<SatResult> {
 
 #[test]
 fn results_are_identical_at_any_thread_count() {
-    let set = benchset::budget_set();
+    // Small on purpose: the whole set runs in seconds.
+    let mut set = Vec::new();
+    for w in [4, 8, 16, 32] {
+        set.push(benchset::adders(w));
+        set.push(benchset::adders_wrong(w));
+    }
+    for w in [3, 4, 5, 6, 7, 8] {
+        set.push(benchset::multipliers(w));
+    }
+    for n in [50, 75, 100, 125, 150, 175] {
+        for s in 0..6 {
+            set.push(benchset::random_3sat(
+                n,
+                20_261_025 + u64::from(n) * 100 + s,
+            ));
+        }
+    }
+    for n in [5, 6, 7, 8] {
+        set.push(benchset::pigeonhole(n));
+    }
     let small: Vec<&Instance> = set
         .iter()
         .filter(|i| i.num_vars <= 400 || i.name.starts_with("adder"))

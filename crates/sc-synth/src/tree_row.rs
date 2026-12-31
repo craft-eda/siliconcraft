@@ -4,8 +4,7 @@
 //!
 //! The trees are the Dadda tree of the table (built by the lowering's builder, which has no
 //! arrival times), the tree of [`crate::tdm`] planned from the arrival times and the delays of
-//! the counters of the library, and, for the tests only, a Wallace tree with its columns
-//! ordered by arrival. The two output rows are the outputs of the module (no final adder: the
+//! the counters of the library. The two output rows are the outputs of the module (no final adder: the
 //! tree alone).
 //!
 //! The cases are the `n` by `n` array of partial products (all bits ready together), a sum of
@@ -35,13 +34,11 @@ pub enum TreeKind {
     Dadda,
     /// The tree of [`crate::tdm`] planned from the arrival times.
     Arrival,
-    /// A Wallace tree with its columns ordered by arrival (built by the tests only).
-    Wallace,
 }
 
 impl TreeKind {
     /// Every kind, the canonical one first.
-    pub const ALL: [TreeKind; 3] = [TreeKind::Dadda, TreeKind::Arrival, TreeKind::Wallace];
+    pub const ALL: [TreeKind; 2] = [TreeKind::Dadda, TreeKind::Arrival];
 
     /// The name of the row.
     #[must_use]
@@ -49,7 +46,6 @@ impl TreeKind {
         match self {
             TreeKind::Dadda => "dadda",
             TreeKind::Arrival => "arrival",
-            TreeKind::Wallace => "wallace",
         }
     }
 }
@@ -224,7 +220,7 @@ pub fn build(
 ) -> Result<Built, Diagnostic> {
     match kind {
         TreeKind::Dadda => build_dadda(case, model),
-        TreeKind::Arrival | TreeKind::Wallace => build_planned(kind, case, model, fault),
+        TreeKind::Arrival => build_planned(case, model, fault),
     }
 }
 
@@ -292,12 +288,7 @@ fn build_dadda(case: &Case, model: &CounterModel) -> Result<Built, Diagnostic> {
     })
 }
 
-fn build_planned(
-    kind: TreeKind,
-    case: &Case,
-    model: &CounterModel,
-    fault: TdmFault,
-) -> Result<Built, Diagnostic> {
+fn build_planned(case: &Case, model: &CounterModel, fault: TdmFault) -> Result<Built, Diagnostic> {
     let mut ir = BitIr::new();
     let module = ir.add_module("tree");
     let inputs = input_bits(&mut ir, module, case)?;
@@ -306,11 +297,7 @@ fn build_planned(
         .iter()
         .map(|col| col.iter().map(|t| case.arrival(*t)).collect())
         .collect();
-    let plan = if kind == TreeKind::Wallace {
-        tdm::wallace(&arrivals, model)
-    } else {
-        tdm::plan(&arrivals, model, fault)
-    };
+    let plan = tdm::plan(&arrivals, model, fault);
     let mut sink = BitSink::new(&mut ir, module, None);
     let mut flat: Vec<Lit> = Vec::new();
     for col in &case.cols {
@@ -567,15 +554,5 @@ mod tests {
         let one = fingerprint(1);
         assert!(one.len() > 100);
         assert_eq!(fingerprint(8), one);
-    }
-
-    /// A Wallace tree reduces to two rows with no fewer full adders than the Dadda tree (which
-    /// takes the fewest).
-    #[test]
-    fn the_wallace_tree_has_no_fewer_full_adders_than_dadda() {
-        let case = Case::array(8);
-        let wallace = built(TreeKind::Wallace, &case).shape;
-        let dadda = built(TreeKind::Dadda, &case).shape;
-        assert!(wallace.0 >= dadda.0, "{} against {}", wallace.0, dadda.0);
     }
 }

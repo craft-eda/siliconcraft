@@ -452,65 +452,6 @@ fn reduce(
     true
 }
 
-/// A Wallace tree (Wallace 1964) of columns whose bits are ready at `arrivals[col][i]`, with the
-/// bits of every column taken in order of arrival: each stage turns the bits of a column that has
-/// more than two into full adders over triples (a half adder over a remaining pair), and the
-/// carries go to the next column of the next stage. It is built by the tests and is no part of
-/// any flow.
-#[must_use]
-pub fn wallace(arrivals: &[Vec<u64>], model: &CounterModel) -> Plan {
-    let width = arrivals.len();
-    let mut b = Build {
-        model,
-        arrival: arrivals.iter().flatten().copied().collect(),
-        counters: Vec::new(),
-    };
-    let mut next_input: Sig = 0;
-    let mut cols: Vec<Vec<Sig>> = arrivals
-        .iter()
-        .map(|col| {
-            col.iter()
-                .map(|_| {
-                    let s = next_input;
-                    next_input += 1;
-                    s
-                })
-                .collect()
-        })
-        .collect();
-    while cols.iter().any(|c| c.len() > 2) {
-        let mut next: Vec<Vec<Sig>> = vec![Vec::new(); width];
-        for c in 0..width {
-            let mut bits = std::mem::take(&mut cols[c]);
-            bits.sort_by_key(|s| (b.arrival[*s as usize], *s));
-            if bits.len() <= 2 {
-                next[c].extend(bits);
-                continue;
-            }
-            for chunk in bits.chunks(3) {
-                if chunk.len() == 1 {
-                    next[c].push(chunk[0]);
-                    continue;
-                }
-                let (sum, carry) = b.counter(chunk, c);
-                next[c].push(sum);
-                if c + 1 < width {
-                    next[c + 1].push(carry);
-                }
-            }
-        }
-        cols = next;
-    }
-    for c in &mut cols {
-        c.sort_by_key(|s| (b.arrival[*s as usize], *s));
-    }
-    Plan {
-        counters: b.counters,
-        cols,
-        arrival: b.arrival,
-    }
-}
-
 /// One output of a counter.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum CounterOut {

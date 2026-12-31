@@ -8,7 +8,7 @@
 //!   `sc_kernel::Job`, which can cancel it or limit the total.
 //! - [`circuit`]: a circuit builder with folds and shared gates, on the gate clauses of [`gates`].
 //! - [`gates`]: the clauses of an AND and an XOR gate, for any circuit type.
-//! - [`benchset`]: generated query sets used to measure the budget default.
+//! - [`benchset`]: generated query instances for tests.
 //!
 //! The same clauses, calls and budgets give the same results at any thread count: a solver
 //! is single-threaded and parallel callers use one solver per task.

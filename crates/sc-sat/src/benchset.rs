@@ -1,7 +1,7 @@
-//! Generated query sets for measuring conflict budgets and for tests.
+//! Generated query instances for tests.
 //!
-//! Nothing here reads a file: every instance is a pure function of its parameters, so the
-//! set is the same on every machine. The set mixes the query shapes a sweeping pass sends
+//! Nothing here reads a file: every instance is a pure function of its parameters, so a
+//! set is the same on every machine. The instances mix the query shapes a sweeping pass sends
 //! (equivalence checks between two circuits, one assumption per output) with three families
 //! from the SAT literature that bracket easy to hard:
 //!
@@ -300,28 +300,4 @@ pub fn pigeonhole(n: u32) -> Instance {
         clauses,
         queries: vec![Vec::new()],
     }
-}
-
-/// The set the budget default is measured on.
-///
-/// Sizes are small on purpose: the whole set runs in seconds, so a test can generate it.
-#[must_use]
-pub fn budget_set() -> Vec<Instance> {
-    let mut v = Vec::new();
-    for w in [4, 8, 16, 32] {
-        v.push(adders(w));
-        v.push(adders_wrong(w));
-    }
-    for w in [3, 4, 5, 6, 7, 8] {
-        v.push(multipliers(w));
-    }
-    for n in [50, 75, 100, 125, 150, 175] {
-        for s in 0..6 {
-            v.push(random_3sat(n, 20_261_025 + u64::from(n) * 100 + s));
-        }
-    }
-    for n in [5, 6, 7, 8] {
-        v.push(pigeonhole(n));
-    }
-    v
 }

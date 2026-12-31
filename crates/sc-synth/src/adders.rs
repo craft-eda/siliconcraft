@@ -3,9 +3,10 @@
 //! [`BitSink`] is the gate sink of [`crate::prefix`] on a Bit IR module: it folds constants and
 //! hashes the gates it makes, as the lowering does, so a candidate with a constant operand bit or
 //! carry-in makes no constant gate input. [`build_adder`] builds one [`AdderArch`] over the
-//! operand literals. [`adder_module`] puts one candidate of one width in a module of its own and [`check_adder`]
-//! checks it against the sum of its operands (every pattern up to 16 input bits, seeded patterns
-//! above); [`serial_step`] covers two ripple adders for delay to read the delay of one serial step.
+//! operand literals. [`adder_module`] puts one candidate of one width in a module of its own
+//! and [`check_adder`] checks it against the sum of its operands (every pattern up to 16 input
+//! bits, seeded patterns above); [`serial_step`] covers two ripple adders for delay to read the
+//! delay of one serial step.
 
 use std::collections::HashMap;
 

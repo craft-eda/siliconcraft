@@ -356,14 +356,58 @@ fn tables_ii_and_iii_of_the_paper_against_this_implementation() {
     }
 }
 
-/// Table 1 of Lai et al. (arXiv 2405.06758) for the levels of `ceil(log2 n)`: input bits, level,
-/// the bound of Snir, the Sklansky size and the best known size (Roy et al., DAC 2013).
-const LAI_TABLE_1: &[(usize, u32, usize, usize, usize)] =
-    &[(64, 6, 120, 192, 167), (128, 7, 247, 448, 364)];
+/// A row of Table 1 of Lai, Liu, Pan and Luo, "Comparisons of adders in size and area" (arXiv
+/// 2405.06758v1; `[@lai24]`): `n` input bits at `level` levels, the size bound of Snir, the
+/// Sklansky size (only at `ceil(log2 n)` levels), the size of the area heuristic of Matsunaga and
+/// Matsunaga (2007), the best known size of Roy et al. (DAC 2013) and the size of `ArithTreeRL`.
+pub struct LaiRow {
+    pub n: usize,
+    pub level: u32,
+    pub snir: usize,
+    pub sklansky: Option<usize>,
+    pub area_heuristic: usize,
+    pub best_known: usize,
+    pub arithtreerl: usize,
+}
+
+const fn row(
+    n: usize,
+    level: u32,
+    snir: usize,
+    sklansky: Option<usize>,
+    area_heuristic: usize,
+    best_known: usize,
+    arithtreerl: usize,
+) -> LaiRow {
+    LaiRow {
+        n,
+        level,
+        snir,
+        sklansky,
+        area_heuristic,
+        best_known,
+        arithtreerl,
+    }
+}
+
+/// The nine rows of the table: 64 bits at 6 to 10 levels and 128 bits at 7 to 10.
+pub const LAI_TABLE_1: [LaiRow; 9] = [
+    row(64, 6, 120, Some(192), 169, 167, 167),
+    row(64, 7, 119, None, 138, 126, 126),
+    row(64, 8, 118, None, 120, 118, 118),
+    row(64, 9, 117, None, 117, 117, 117),
+    row(64, 10, 116, None, 116, 116, 116),
+    row(128, 7, 247, Some(448), 375, 364, 364),
+    row(128, 8, 246, None, 304, 276, 273),
+    row(128, 9, 245, None, 284, 250, 248),
+    row(128, 10, 244, None, 257, 245, 244),
+];
 
 #[test]
 fn the_sizes_are_never_below_the_best_known_and_the_unbounded_graph_is_below_sklansky() {
-    for &(n, level, snir, sklansky, best) in LAI_TABLE_1 {
+    for r in LAI_TABLE_1.iter().filter(|r| r.sklansky.is_some()) {
+        let (n, level, snir, best) = (r.n, r.level, r.snir, r.best_known);
+        let sklansky = r.sklansky.unwrap();
         assert_eq!(PrefixGraph::sklansky(n).combs.len(), sklansky);
         assert_eq!(PrefixGraph::sklansky(n).depth(), level);
         for rule in RULES {

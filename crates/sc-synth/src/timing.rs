@@ -1,4 +1,4 @@
-//! The timing that synthesis reads: the [`WireModel`] trait with [`NoWire`] and [`SpanWire`],
+//! The timing that synthesis reads: the [`WireModel`] trait with [`NoWire`],
 //! the buffered-net load of a node, [`LitNets`] (the table from the literals of the Bit IR to
 //! the nets of the netlist that `map_design` writes) and [`region_times`], the times of a region
 //! from the timer reads of a round ([`sc_timing::RegionTimer`]).
@@ -127,37 +127,6 @@ impl WireModel for NoWire {
 
     fn net(&self, _: &NetShape) -> Option<NetWire> {
         None
-    }
-}
-
-/// The wire model `span`: a net of `k` sinks is `k` edges of `um_per_sink` um, each with the unit
-/// resistance and capacitance of the wire estimate of the flow. The total wire of a netlist is
-/// then the sum of its edge lengths, which for a datapath is its span in bit distances times
-/// the bit pitch (`um_per_sink` is that sum over the sink pins). No placement is read.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SpanWire {
-    /// The length of the wire to one sink pin in um.
-    pub um_per_sink: f64,
-    /// The unit resistance in kOhm per um.
-    pub r_kohm_per_um: f64,
-    /// The unit capacitance in fF per um.
-    pub c_ff_per_um: f64,
-}
-
-impl WireModel for SpanWire {
-    fn name(&self) -> &'static str {
-        "span"
-    }
-
-    fn net(&self, net: &NetShape) -> Option<NetWire> {
-        if net.sinks == 0 {
-            return None;
-        }
-        let len = self.um_per_sink * f64::from(net.sinks);
-        Some(NetWire {
-            cap_ff: self.c_ff_per_um * len,
-            res_kohm: self.r_kohm_per_um * len,
-        })
     }
 }
 

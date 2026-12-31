@@ -21,7 +21,6 @@ pub mod cost;
 pub mod cover;
 pub mod decompose;
 pub mod delay;
-pub mod dump;
 pub mod engine;
 mod fold;
 pub mod gates;
@@ -47,8 +46,7 @@ pub use cover::{
     cover_groups_counted, cover_passes, cover_timed, cover_timed_groups,
 };
 pub use decompose::{Decompose, Decomposed, Form, SOP_RUNS, decompose, worst_slack};
-pub use delay::{CellGain, CellLine, FS_INF, Fs, MatchDelay, ModuleTimes, TableLine, fs_of_ps};
-pub use dump::{CutDump, cut_aig, cut_dump, distinct};
+pub use delay::{CellGain, CellLine, FS_INF, Fs, MatchDelay, ModuleTimes, fs_of_ps};
 pub use engine::cuts::{
     Cut, CutKnobs, CutMatcher, CutRank, CutStore, CutTimes, Cuts, MAX_LEAVES, MULTI_K, cut_matches,
     enumerate, enumerate_priced, enumerate_priced_nodes, enumerate_slot_nodes, enumerate_timed,
@@ -457,8 +455,7 @@ fn area_cuts<C: CostModel>(
 
 /// What the passes before the cover make: the working copy of the Bit IR, the notes of the clock
 /// gates, the sequential map of each module (in module order) and the error that ended the
-/// sequential mapping, if any. The one place that runs this prefix: [`map_design_live`]
-/// and [`dump::cut_dump`] call it, so they cover the same literals.
+/// sequential mapping, if any. The one place that runs this prefix: [`map_design_live`].
 pub(crate) struct SeqStage {
     pub(crate) work: BitIr,
     pub(crate) notes: Vec<Diagnostic>,

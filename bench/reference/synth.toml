@@ -235,7 +235,6 @@ io_package_env = "SC_SKY130_IO"
 platform = "sky130hd"
 platform_tech_lef = "lef/sky130_fd_sc_hd.tlef"
 platform_cell_lef = "lef/sky130_fd_sc_hd_merged.lef"
-# The `unithd` site, 0.46 by 2.72 um.
 # The clock tree of the reference flow is built from our `cts_cells`.
 cts_reference = "same_cells"
 # The platform track rules are the LEF pitches and offsets (`floorplan.init` takes them without rules).
@@ -270,7 +269,6 @@ platform_cell_lef = "lef/asap7sc7p5t_28_R_1x_220121a.lef"
 platform_corner = "TC"
 # The name of the compiled library (`out/designs/<sclib>.sclib`).
 sclib = "asap7sc7p5t_rvt_tt"
-# The `asap7sc7p5t` site, 0.054 by 0.27 um.
 # The reference flow infers its clock buffers (after `repair_clock_inverters` and `dont_use`).
 cts_reference = "inferred"
 # The platform track rules differ from the LEF: the `tracks` rows below.
@@ -688,8 +686,6 @@ no_orfs_flow = "no platform of this kit in the reference flow scripts"
 # takes only class `CORE SPACER` (`PLC1001`). The kit also has no clock tree cells and no routing
 # grid, so the flow would stop after the placement as it does on ASAP7.
 synth_only = "the filler cells of the kit have the LEF class CORE, which finish.fillers refuses (PLC1001), so the flow fails at the step fill"
-# The site of the cell LEF (`SITE SC9T_site`, 0.2 by 1.8 um): `PLACE_SITE` of
-# `ICsprout55_SC9T_common.tcl` and `die_builder.site_name` of `floorplan_ecc.json`.
 # The track grid: two sources of the PDK differ in the offset. The technology LEF has `OFFSET 0.1
 # 0.1` on every routing layer with `PITCH 0.2` (`MET1` to `MET5`; `T4M2` 0.8, `RDL` 5), and
 # `tracks.info` of the library folder (`ICsprout55_9TSVT_basic/`) has offset 0.0 with the same

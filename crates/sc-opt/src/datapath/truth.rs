@@ -3,13 +3,13 @@
 //! timed by the netlist timer (`sc_timing::Timer`, the Liberty tables at the real loads, no
 //! wire, the delay mode `correlate`) with the operands at their real arrival times and the
 //! outputs at their real required times and loads. It is what a direct map and timer call
-//! measured for a candidate, so the selection that ranks by it agrees with that bench.
+//! measured for a candidate, so the selection that ranks by it agrees with a direct call.
 //!
 //! The candidate is built alone in a Bit IR module: one input per distinct leaf of the operands
 //! (a leaf read in both polarities, or by both operands, is one input), the sums and the carry
 //! out as outputs. The leaves arrive through a driving cell, the smallest inverter of the
 //! library, and an output without a load of its own carries the fanout-of-4 load of that
-//! inverter, as in the bench. The map of a candidate depends on its [`StructKey`] only, so a step
+//! inverter, as in a direct call. The map of a candidate depends on its [`StructKey`] only, so a step
 //! maps each distinct structure once ([`Truth::map`]) and times it at each set of times
 //! ([`Truth::time`], a timer on the shared packed library): the cost of the ranks is one map per
 //! structure plus one timer build per distinct (structure, times), each of the size of the adder.

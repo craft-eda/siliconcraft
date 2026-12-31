@@ -152,7 +152,7 @@ pub const SYN0429: Code = Code::error("SYN0429");
 // nothing else.
 /// A region whose gates are all of constant function, which is left as it is.
 pub const SYN0432: Code = Code::warning("SYN0432");
-/// A candidate of a bench is not the function it stands for.
+/// A candidate of an arithmetic catalogue is not the function it stands for.
 pub const SYN0434: Code = Code::error("SYN0434");
 /// A prefix graph that does not have the positions of the adder it is given for.
 pub const SYN0435: Code = Code::error("SYN0435");
@@ -1055,8 +1055,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: SYN0434,
-        summary: "a bench candidate is not its function",
-        explanation: "An isolated bench of the catalogue builds each candidate of an arithmetic catalogue (an adder architecture, a multiplier form, a counter tree) alone and checks it against the function it stands for: the sum of its operands, their integer product, or the sum of the terms of a tree. The check simulates every pattern up to 16 input bits and seeded patterns above, and one output differs. This is a fault of the builder of the candidate, not of the design; no row is made. The message names the candidate, the output and the operands of the first pattern that differs. Severity: error.",
+        summary: "a candidate is not its function",
+        explanation: "The check of a built candidate of an arithmetic catalogue (an adder architecture, a multiplier form, a counter tree) builds it alone and compares it with the function it stands for. The step of the stage `datapath` that measures the serial step runs it for the ripple adder (`check_adder`), and the tests run it for every candidate. The function is the sum of its operands, their integer product, or the sum of the terms of a tree. The check simulates every pattern up to 16 input bits and seeded patterns above, and one output differs. This is a fault of the builder of the candidate, not of the design; the candidate is not used. The message names the candidate, the output and the operands of the first pattern that differs. Severity: error.",
     },
     CodeInfo {
         code: SYN0435,

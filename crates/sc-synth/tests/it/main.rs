@@ -26,7 +26,6 @@ mod cuts;
 mod datapath;
 mod dce;
 mod delay;
-mod dump;
 mod equiv_record;
 mod exact;
 mod expand_array_get;
