@@ -434,6 +434,35 @@ pub(crate) fn mul_add(
     (sum, m.places)
 }
 
+/// `a * b - c` modulo `2^w`, without signs: the complement of `c` is in the tree, and a 1 in a
+/// counter of the first column.
+pub(crate) fn mul_sub(
+    cone: &mut Cone,
+    operands: &[Lit],
+    Shape { n, w, c, .. }: Shape,
+    arch: Arch,
+) -> Vec<Lit> {
+    let (a, rest) = operands.split_at(n);
+    let (b, minus) = rest.split_at(n);
+    let mut m = Build {
+        cone,
+        leaves: operands,
+        arch,
+        fault: Fault::None,
+        places: [0; 3],
+    };
+    let mut cols = m.rows([a, b], false, w);
+    for (k, &l) in minus.iter().enumerate() {
+        m.put(&mut cols, k, !l);
+    }
+    (c..w).for_each(|k| m.put(&mut cols, k, Lit::TRUE));
+    let (s, k) = m.full(cols[0][0], cols[0][1], Lit::TRUE);
+    cols[0] = vec![s];
+    cols[1].push(k);
+    let [x, y] = m.reduce(cols);
+    m.add([&x, &y])
+}
+
 /// The cone of two circuits for one shape, a goal for each result bit, and the places for faults
 /// in the second.
 pub(crate) fn pair(shape: Shape, archs: [Arch; 2], fault: Fault) -> (Cone, Vec<Goal>, Places) {

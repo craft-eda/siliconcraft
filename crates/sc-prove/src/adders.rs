@@ -24,20 +24,26 @@ use sc_kernel::{map_range, sort_by_key};
 
 use crate::ProveError;
 use crate::cone::{Cone, Lit};
-use crate::patterns::keyed;
+use crate::patterns::{Patterns, keyed};
 use crate::shared::Word;
 use crate::sim::Sim;
 use crate::word::Output;
 
 /// The words of patterns that the values of a node are taken from, and those run at once.
-const WORDS: u32 = 64;
-const BATCH: u32 = 4;
+pub(crate) const WORDS: u32 = 64;
+pub(crate) const BATCH: u32 = 4;
 
 /// The cuts of a node that its readers see at most.
 const CUTS: usize = 16;
 
 /// The nodes of one side with the values of one majority that are taken as its carry at most.
 const SAME: usize = 8;
+
+/// The sums of two that a node is looked up in at most, for a sum of three that it hides.
+const TWICE: usize = 8;
+
+/// The adders in a row through which a sign that is in all of them is followed.
+const HIDDEN_ROUNDS: usize = 3;
 
 /// The gates between the logic of the open goals and a gate over it that is searched too, at most.
 const ABOVE: u8 = 6;
@@ -373,10 +379,18 @@ pub(crate) struct Adders<'a> {
     class: Vec<(u32, bool)>,
     /// Per class, the nodes that are not replaced.
     members: BTreeMap<u32, Vec<u32>>,
+    /// See [`Adders::with`].
+    strict: bool,
 }
 
 /// The bits of a word from the lowest, as the literals of the two sides.
 pub(crate) type Bits = Vec<[Lit; 2]>;
+
+/// The sums of a chain from the lowest, each with the carry that goes to the next.
+pub(crate) type Sums = Vec<(u32, Option<u32>)>;
+
+/// Per sum of the first side, the sums that read its carry, with the carry.
+type Links = BTreeMap<u32, Vec<(u32, u32)>>;
 
 /// A chain of sums as a word, and the words that end at a carry inside it.
 ///
@@ -395,6 +409,22 @@ impl<'a> Adders<'a> {
         patterns: (u64, &[Word]),
         same: &dyn Fn(u32) -> u64,
     ) -> Result<Adders<'a>, ProveError> {
+        Adders::with(logic, patterns, same, false)
+    }
+
+    /// [`Adders::new`] with `strict` for words whose rows have a common sign:
+    ///
+    /// - a carry that is a sum, or has the values of one of its inputs, is believed after all others. By
+    ///   the range of a word its last sums agree, and then a sign or another sum looks like a carry and can
+    ///   be taken for the real one. It can also be the only one there is, so this is not always better;
+    /// - the sums that such a sign hides are facts too ([`twice`]);
+    /// - each open top bit has a chain of its own ([`Adders::below_open`]).
+    pub(crate) fn with(
+        logic: &'a Logic,
+        patterns: (u64, &[Word]),
+        same: &dyn Fn(u32) -> u64,
+        strict: bool,
+    ) -> Result<Adders<'a>, ProveError> {
         let n = logic.cone.len();
         let cuts = cuts(logic);
         // The sums, by gate: the gate as the XOR of nodes that are not replaced.
@@ -404,8 +434,12 @@ impl<'a> Adders<'a> {
         for f in sums.into_iter().flatten() {
             facts[usize::from(f.gate >= logic.split)].push(f);
         }
+        let hidden = facts
+            .each_ref()
+            .map(|of| if strict { twice(of) } else { Vec::new() });
         let side_keys = [0, 1].map(|side| {
-            let mut k: Vec<Inputs> = facts[side].iter().map(|f: &Fact| inputs(f.of)).collect();
+            let all = facts[side].iter().chain(&hidden[side]);
+            let mut k: Vec<Inputs> = all.map(|f: &Fact| inputs(f.of)).collect();
             sort_by_key(&mut k, |k| *k);
             k.dedup();
             k
@@ -435,7 +469,35 @@ impl<'a> Adders<'a> {
                     (&values, &by_value),
                 )
             });
-            facts[side].extend(found.into_iter().flatten());
+            // A fact that would make a node depend on itself through those before it is dropped, so the
+            // order says which ones are believed. What the cuts show comes first, then the hidden sums that
+            // have a carry too.
+            let place = |f: &Fact| keys.partition_point(|k| *k < inputs(f.of));
+            let mut is_shown = vec![false; keys.len()];
+            let mut is_sum = vec![false; n];
+            for f in &facts[side] {
+                is_shown[place(f)] = true;
+                is_sum[f.out.node() as usize] = true;
+            }
+            let of = |rank: usize| {
+                let found = found.iter().zip(&is_shown);
+                let all = found.flat_map(|(f, s)| f.iter().map(move |f| (f, s)));
+                let own = all.filter(|(f, s)| {
+                    let value = |l: Lit| values[l.node() as usize].0;
+                    let is_input = f.of.iter().any(|l| value(*l) == value(f.out));
+                    let by_range = is_input || is_sum[f.out.node() as usize];
+                    rank == if strict && by_range {
+                        2
+                    } else {
+                        usize::from(!**s)
+                    }
+                });
+                own.map(|e| *e.0).collect::<Vec<_>>()
+            };
+            let [one, two, three] = [of(0), of(1), of(2)];
+            facts[side].extend(one);
+            facts[side].extend(hidden[side].iter().filter(|f| !found[place(f)].is_empty()));
+            facts[side].extend(two.into_iter().chain(three));
         }
         let [a, b] = facts;
         let sides = [Found::new(a, n), Found::new(b, n)];
@@ -457,6 +519,7 @@ impl<'a> Adders<'a> {
             sides,
             class,
             members,
+            strict,
         })
     }
 
@@ -471,43 +534,9 @@ impl<'a> Adders<'a> {
             let all = self.members.get(&self.class[n as usize].0).into_iter();
             all.flatten().copied().filter(|&m| self.logic.has(m, 1))
         };
-        // The sums that read each class of values.
-        let mut reads: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
-        let mut order: Vec<u32> = Vec::new();
-        for (&n, facts) in &first.sums {
-            if partners(n).next().is_none() {
-                continue;
-            }
-            order.push(n);
-            for l in facts.iter().flat_map(|&f| first.facts[f as usize].of) {
-                if l.node() != 0 {
-                    reads
-                        .entry(self.class[l.node() as usize].0)
-                        .or_default()
-                        .push(n);
-                }
-            }
-        }
-        // From a sum, the sums that read its carry, with the carry.
-        let mut next: BTreeMap<u32, Vec<(u32, u32)>> = BTreeMap::new();
-        for &n in &order {
-            let mut to: BTreeMap<u32, u32> = BTreeMap::new();
-            for &f in &first.sums[&n] {
-                for &c in first.carries_of(inputs(first.facts[f as usize].of)) {
-                    let carry = first.facts[c as usize].out.node();
-                    for &m in reads
-                        .get(&self.class[carry as usize].0)
-                        .into_iter()
-                        .flatten()
-                    {
-                        if first.rank[m as usize] > first.rank[n as usize] {
-                            to.entry(m).or_insert(c);
-                        }
-                    }
-                }
-            }
-            next.insert(n, to.into_iter().collect());
-        }
+        let has_partner = |n: &u32| partners(*n).next().is_some();
+        let mut order: Vec<u32> = first.sums.keys().copied().filter(has_partner).collect();
+        let next = self.links(&order);
         // The sums that are linked to no open bit are in no word. A large design has many, and
         // their chains must not take the places of the words.
         let mut group: BTreeMap<u32, u32> = order.iter().map(|&n| (n, n)).collect();
@@ -536,7 +565,7 @@ impl<'a> Adders<'a> {
         let mut used = vec![false; self.logic.cone.len()];
         // Per sum, the length of the longest chain from it, the next sum and the carry between.
         let mut best: Vec<(usize, Option<(u32, u32)>)> = vec![(0, None); used.len()];
-        let mut out = Vec::new();
+        let mut chains: Vec<Sums> = Vec::new();
         for _ in 0..MAX_WORDS {
             let mut top = (0, 0);
             for &n in order.iter().filter(|&&n| !used[n as usize]) {
@@ -565,6 +594,13 @@ impl<'a> Adders<'a> {
                     _ => break,
                 }
             }
+            chains.push(chain);
+        }
+        if self.strict {
+            self.below_open(&next, &mut chains);
+        }
+        let mut out = Vec::new();
+        for chain in chains {
             let (bits, open) = self.bits(&chain, partners);
             // A carry inside the chain that is not merged is the top bit of the word below it.
             let open = open.into_iter().filter(|_| carries);
@@ -576,9 +612,176 @@ impl<'a> Adders<'a> {
         out
     }
 
+    /// For each of the sums `of` of the first side, those of them that read its carry, with the carry.
+    fn links(&self, of: &[u32]) -> Links {
+        let first = &self.sides[0];
+        // The sums that read each class of values.
+        let mut reads: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        for &n in of {
+            for l in first.sums[&n]
+                .iter()
+                .flat_map(|&f| first.facts[f as usize].of)
+            {
+                if l.node() != 0 {
+                    let class = self.class[l.node() as usize].0;
+                    reads.entry(class).or_default().push(n);
+                }
+            }
+        }
+        let mut next = Links::new();
+        for &n in of {
+            let mut to: BTreeMap<u32, u32> = BTreeMap::new();
+            for &f in &first.sums[&n] {
+                for &c in first.carries_of(inputs(first.facts[f as usize].of)) {
+                    let carry = first.facts[c as usize].out.node();
+                    let of = reads.get(&self.class[carry as usize].0);
+                    for &m in of.into_iter().flatten() {
+                        if first.rank[m as usize] > first.rank[n as usize] {
+                            to.entry(m).or_insert(c);
+                        }
+                    }
+                }
+            }
+            next.insert(n, to.into_iter().collect());
+        }
+        next
+    }
+
+    /// Adds a chain for each open sum that is in a chain with other bits below it than its own.
+    ///
+    /// Sums of several words can read one carry: the last columns of words with a common sign do. The
+    /// longest chain then takes the top bits of the others.
+    fn below_open(&self, next: &Links, chains: &mut Vec<Sums>) {
+        let mut before: BTreeMap<u32, u32> = BTreeMap::new();
+        for c in &*chains {
+            before.extend(c.windows(2).map(|w| (w[1].0, w[0].0)));
+        }
+        let is_known = |c: &Sums| c.windows(2).all(|w| before.get(&w[1].0) == Some(&w[0].0));
+        let new = self.down(next, |n| !self.logic.has(n, 1));
+        let new = new.into_iter().filter(|c| !is_known(c));
+        let left = MAX_WORDS - chains.len();
+        chains.extend(new.take(left));
+    }
+
+    /// The chains that end at the sums for which `is_top` holds, but at none that is in a chain
+    /// already. Each is found from its last sum down: before each sum the one that ends the longest
+    /// chain.
+    fn down(&self, next: &Links, is_top: impl Fn(u32) -> bool) -> Vec<Sums> {
+        let mut order: Vec<u32> = next.keys().copied().collect();
+        order.sort_by_key(|&n| self.sides[0].rank[n as usize]);
+        // A carry that is one of its own inputs is the sign of a row, which every column reads.
+        let is_input = |c: u32| {
+            let f = &self.sides[0].facts[c as usize];
+            f.of.iter().any(|l| self.alike(l.node(), f.out.node()))
+        };
+        // Per sum, the length of the longest chain that ends there, and the sum before with its carry.
+        let longest = |all: bool| {
+            let mut best: BTreeMap<u32, (usize, Option<(u32, u32)>)> = BTreeMap::new();
+            for &n in &order {
+                let own = best.entry(n).or_insert((1, None)).0;
+                for &(m, c) in next[&n].iter().filter(|e| all || !is_input(e.1)) {
+                    let e = best.entry(m).or_insert((1, None));
+                    // Of two sums of a column the last one is the bit, and the other a row of it.
+                    if own + 1 >= e.0 {
+                        *e = (own + 1, Some((n, c)));
+                    }
+                }
+            }
+            best
+        };
+        // By the range of a word its last carries can agree too, so those are taken where no others lead
+        // to a sum.
+        let best = [longest(false), longest(true)];
+        let mut done: BTreeSet<u32> = BTreeSet::new();
+        let mut out = Vec::new();
+        for &n in order.iter().rev().filter(|&&n| is_top(n)) {
+            if out.len() == MAX_WORDS {
+                break;
+            }
+            let of = best.iter().find(|b| b[&n].0 >= MIN_BITS);
+            let Some(best) = of.filter(|_| !done.contains(&n)) else {
+                continue;
+            };
+            let (mut chain, mut at) = (vec![(n, None)], n);
+            while let Some((m, c)) = best[&at].1.filter(|_| chain.len() < MAX_BITS - 1) {
+                chain.push((m, Some(c)));
+                at = m;
+            }
+            done.extend(chain.iter().map(|l| l.0));
+            chain.reverse();
+            out.push(chain);
+        }
+        out
+    }
+
+    /// The words whose low bits have no gate in the second side: each as a chain, with the number of the
+    /// low bits up to the last one without a gate.
+    pub(crate) fn without_low_bits(&self) -> Vec<(Sums, usize)> {
+        let has_partner = |n: u32| {
+            let all = self.members.get(&self.class[n as usize].0).into_iter();
+            all.flatten().any(|&m| self.logic.has(m, 1))
+        };
+        let all: Vec<u32> = self.sides[0].sums.keys().copied().collect();
+        let chains = self.down(&self.links(&all), has_partner);
+        let low = |c: &Sums| c.iter().rposition(|l| !has_partner(l.0)).map(|i| i + 1);
+        let found = chains.into_iter().filter_map(|c| low(&c).map(|n| (c, n)));
+        found.collect()
+    }
+
+    /// The bits of the chain of sums `chain` of the first side, each with the sign with which a carry goes
+    /// from bit to bit.
+    pub(crate) fn signed(&self, chain: &[(u32, Option<u32>)]) -> Vec<Lit> {
+        let (mut bits, _) = self.bits(chain, std::iter::once);
+        bits.truncate(chain.len());
+        bits.into_iter().map(|[x, _]| x).collect()
+    }
+
+    /// A literal by its values: its class, and whether it is the complement of the first of the class.
+    pub(crate) fn value(&self, l: Lit) -> (u32, bool) {
+        let (class, flip) = self.class[l.node() as usize];
+        (class, flip != l.is_compl())
+    }
+
+    /// The literals of the whole cone with the values `of`, of the second side where it has one.
+    pub(crate) fn literals(&self, of: &[(u32, bool)]) -> Option<Vec<Lit>> {
+        let one = |&(class, compl): &(u32, bool)| {
+            if self.class[0].0 == class {
+                return Some(Lit::FALSE.flip(compl != self.class[0].1));
+            }
+            let &n = self.members.get(&class)?.last()?;
+            let flip = self.class[n as usize].1 != compl;
+            Some(Lit::new(self.logic.from[n as usize], flip))
+        };
+        of.iter().map(one).collect()
+    }
+
     /// Whether two nodes have the same values.
     fn alike(&self, a: u32, b: u32) -> bool {
         self.class[a as usize].0 == self.class[b as usize].0
+    }
+
+    /// Whether the counter of the carry `f` reads the complement of the carry `c` into it: itself, or a sum
+    /// of two that has it.
+    fn is_flipped(&self, f: &Fact, c: Lit) -> bool {
+        let first = &self.sides[0];
+        let differ = |l: Lit| self.value(l).1 != self.value(c).1;
+        let at = |f: &Fact| f.of.into_iter().find(|l| self.alike(l.node(), c.node()));
+        if let Some(l) = at(f) {
+            return differ(l);
+        }
+        let below = f.of.iter().find_map(|&l| {
+            let sums = first.sums.get(&l.node()).into_iter().flatten();
+            sums.map(|&s| &first.facts[s as usize]).find_map(|s| {
+                let of = first.carries_of(inputs(s.of)).iter();
+                let (g, at) = of
+                    .map(|&g| &first.facts[g as usize])
+                    .find_map(|g| Some((g, at(g)?)))?;
+                let flip = differ(at);
+                let odd = g.of.iter().filter(|l| l.is_compl() != flip).count() % 2 == 1;
+                Some(s.out.flip(odd) != l)
+            })
+        });
+        below.unwrap_or(false)
     }
 
     /// The word of a chain: per sum, the carry that goes to the next.
@@ -614,11 +817,13 @@ impl<'a> Adders<'a> {
             if let Some(f) = link.map(|f| &first.facts[f as usize]) {
                 // The majority of three complements is the complement of the majority: the sign of
                 // the carry in decides which of the two forms is meant.
-                let sign = |l: Lit| l.is_compl() ^ self.class[l.node() as usize].1;
-                let flip = carry.is_some_and(|c| {
-                    let at = f.of.iter().find(|l| self.alike(l.node(), c.node()));
-                    at.is_some_and(|&l| sign(l) != sign(c))
-                });
+                let flip = carry.is_some_and(|c| self.is_flipped(f, c));
+                // `s + 1` is `!s + 2 s`: a sum that the next bit reads is its own carry, and the bit is its
+                // complement. The first column of a difference has that.
+                if let Some(last) = out.last_mut() {
+                    let own = f.of.iter().find(|l| l.node() == last.node());
+                    *last = own.map_or(*last, |l| !l.flip(flip));
+                }
                 let odd = f.of.iter().filter(|l| l.is_compl() != flip).count() % 2 == 1;
                 let sum = first
                     .sums_of(inputs(f.of))
@@ -850,8 +1055,114 @@ fn sums(logic: &Logic, g: u32, cuts: &[Cut]) -> Vec<Fact> {
     out
 }
 
+/// The sums of three nodes that no cut shows, because an input of two adders in a row is gone: in
+/// `s = (p + b) + b + k`, with `b` a sign that is in two columns or in two operands, the gate of `s` is
+/// `p ^ k`. With `t = p ^ b`, which is the first sum, it is `t ^ b ^ k`.
+///
+/// `facts` are the sums of one side. The number of new ones is at most [`TWICE`] times two for each.
+fn twice(facts: &[Fact]) -> Vec<Fact> {
+    let mut out = Vec::new();
+    // A sum that is found shows the next one: the sign of a row is in every adder of its column.
+    for _ in 0..HIDDEN_ROUNDS {
+        out = hidden(facts, &out);
+    }
+    out
+}
+
+/// One round of [`twice`]: `more` is what the round before gave.
+fn hidden(facts: &[Fact], more: &[Fact]) -> Vec<Fact> {
+    let two = |f: &&Fact| f.of[0].node() == 0;
+    // The sums of two by their inputs.
+    let mut of_two: BTreeMap<[u32; 2], Lit> = BTreeMap::new();
+    for f in facts.iter().filter(two) {
+        let [_, x, y] = f.of.map(Lit::node);
+        of_two.entry([x, y]).or_insert(f.out);
+    }
+    // Per node, the pairs that it is the XOR of, and whether of its complement.
+    let mut pairs: BTreeMap<u32, Vec<([u32; 2], bool)>> = BTreeMap::new();
+    let mut add = |[x, y, z]: [u32; 3], compl: bool| {
+        for (n, of) in [(x, [y, z]), (y, [x, z]), (z, [x, y])] {
+            let own = pairs.entry(n).or_default();
+            if own.len() < TWICE && !own.iter().any(|p| p.0 == of) {
+                own.push((of, compl));
+            }
+        }
+    };
+    for f in facts.iter().chain(more) {
+        let (s, [x, y, z]) = (f.out, f.of.map(Lit::node));
+        if x == 0 {
+            add([s.node(), y, z], s.is_compl());
+            continue;
+        }
+        for (x, y, z) in [(x, y, z), (x, z, y), (y, z, x)] {
+            if let Some(p) = of_two
+                .get(&[x, y])
+                .filter(|p| ![s.node(), z].contains(&p.node()))
+            {
+                add([s.node(), p.node(), z], s.is_compl() != p.is_compl());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for f in facts.iter().filter(two) {
+        let [_, x, y] = f.of.map(Lit::node);
+        let s = f.out.node();
+        for (p, k) in [(x, y), (y, x)] {
+            for &([a, b], compl) in pairs.get(&p).into_iter().flatten() {
+                if [a, b].iter().any(|n| [s, k].contains(n)) {
+                    continue;
+                }
+                let mut of = [a, b, k];
+                of.sort_unstable();
+                out.push(Fact {
+                    out: f.out.flip(compl),
+                    of: of.map(|n| Lit::new(n, false)),
+                    ..*f
+                });
+            }
+        }
+    }
+    out
+}
+
 /// A digest of values up to complement, and whether they were complemented for it.
-type Digest = (u64, bool);
+pub(crate) type Digest = (u64, bool);
+
+/// The digest `d` with the words of `row`. `first` says that they are the first ones.
+pub(crate) fn fold(mut d: Digest, first: bool, row: impl Iterator<Item = u64>) -> Digest {
+    for (i, w) in row.enumerate() {
+        if first && i == 0 {
+            d.1 = w & 1 == 1;
+        }
+        let w = if d.1 { !w } else { w };
+        d.0 = sc_sim::mix(d.0 ^ w).wrapping_add(sc_sim::GOLDEN);
+    }
+    d
+}
+
+/// [`BATCH`] words of random patterns, the batch `at` of them.
+///
+/// Half of the words are uniform, a quarter are mostly 0 and a quarter mostly 1, by turns one bit in 4
+/// and in 8: a carry over many bits is hardly ever 1 on uniform patterns, and the two top bits of a
+/// signed product differ for one pair of operands only, both with a single 1.
+pub(crate) fn mixed(seed: u64, at: u32, leaves: u32) -> Patterns {
+    let row = |k: u64| {
+        let s = sc_sim::mix(seed ^ (u64::from(at) << 32) ^ k);
+        keyed(s, (0..leaves).map(u64::from), BATCH)
+    };
+    let (mut pats, more, most) = (row(1), row(2), row(3));
+    for i in 0..leaves {
+        for (w, one) in [(2, true), (3, false)] {
+            let mut few = more.row(i)[w];
+            if at % 2 == 1 {
+                few &= most.row(i)[w];
+            }
+            let x = &mut pats.row_mut(i)[w];
+            *x = if one { *x & few } else { !(*x & few) };
+        }
+    }
+    pats
+}
 
 /// The digests of every node, and per `keys` those of the majority of the three nodes, with the
 /// first, second, third or none of them complemented. In parallel over both; memory: 16 bytes for
@@ -866,39 +1177,10 @@ fn values(
     let leaves = logic.cone.leaves();
     let mut nodes: Vec<Digest> = vec![(0, false); n];
     let mut majority: Vec<[Digest; 4]> = vec![[(0, false); 4]; keys.len()];
-    let fold = |d: Digest, first: bool, row: &mut dyn Iterator<Item = u64>| {
-        let mut d = d;
-        for (i, w) in row.enumerate() {
-            if first && i == 0 {
-                d.1 = w & 1 == 1;
-            }
-            let w = if d.1 { !w } else { w };
-            d.0 = sc_sim::mix(d.0 ^ w).wrapping_add(sc_sim::GOLDEN);
-        }
-        d
-    };
     let shown = shown.chunks(BATCH as usize).map(Some);
     let random = (0..WORDS / BATCH).map(|_| None);
     for (at, fixed) in (0u32..).zip(random.chain(shown)) {
-        let row = |k: u64| {
-            let s = sc_sim::mix(seed ^ (u64::from(at) << 32) ^ k);
-            keyed(s, (0..leaves).map(u64::from), BATCH)
-        };
-        // Half of the words are uniform, a quarter are mostly 0 and a quarter mostly 1, by turns
-        // one bit in 4 and in 8: a carry over many bits is hardly ever 1 on uniform patterns, and
-        // the two top bits of a signed product differ for one pair of operands only, both with a
-        // single 1.
-        let (mut pats, more, most) = (row(1), row(2), row(3));
-        for i in 0..leaves {
-            for (w, one) in [(2, true), (3, false)] {
-                let mut few = more.row(i)[w];
-                if at % 2 == 1 {
-                    few &= most.row(i)[w];
-                }
-                let x = &mut pats.row_mut(i)[w];
-                *x = if one { *x & few } else { !(*x & few) };
-            }
-        }
+        let mut pats = mixed(seed, at, leaves);
         for (w, word) in fixed.into_iter().flatten().enumerate() {
             for &(i, x) in word {
                 let i = logic.leaves[i as usize];
@@ -909,17 +1191,17 @@ fn values(
         }
         let v = sim.run(&pats)?;
         nodes = map_range(n, |g| {
-            fold(nodes[g], at == 0, &mut v.node(node(g)).iter().copied())
+            fold(nodes[g], at == 0, v.node(node(g)).iter().copied())
         });
         majority = map_range(keys.len(), |k| {
             let [x, y, z] = keys[k].map(|g| v.node(g));
             std::array::from_fn(|inv| {
                 let not = |i: usize| if i == inv { u64::MAX } else { 0 };
-                let mut row = (0..BATCH as usize).map(|w| {
+                let row = (0..BATCH as usize).map(|w| {
                     let (x, y, z) = (x[w] ^ not(0), y[w] ^ not(1), z[w] ^ not(2));
                     (x & y) | (x & z) | (y & z)
                 });
-                fold(majority[k][inv], at == 0, &mut row)
+                fold(majority[k][inv], at == 0, row)
             })
         });
     }

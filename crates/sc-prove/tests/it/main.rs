@@ -4,6 +4,7 @@ mod carryless;
 mod fuzz;
 mod gen_cones;
 mod gen_words;
+mod low_sums;
 mod netlists;
 mod prove;
 mod shared;

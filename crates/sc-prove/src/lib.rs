@@ -33,6 +33,7 @@ pub mod cone;
 mod hash;
 pub mod linear;
 pub mod local;
+pub mod low_sums;
 mod miter;
 pub mod parity;
 pub mod patterns;
@@ -46,6 +47,7 @@ pub mod word;
 
 pub use cone::{Cone, ConeError, Lit};
 pub use local::Cut;
+pub use low_sums::add_low_sums;
 pub use parity::{Linear, Parity};
 pub use patterns::{Patterns, keyed, patterns};
 pub use proof::{Proof, Rule, Step};

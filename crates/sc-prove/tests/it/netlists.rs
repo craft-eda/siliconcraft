@@ -27,6 +27,8 @@ const MUL8X8: &str = include_str!("../cones/mul8x8.txt");
 const MUL8X7: &str = include_str!("../cones/mul8x7.txt");
 const MUL9X5: &str = include_str!("../cones/mul9x5.txt");
 
+const DIV32: &str = include_str!("../cones/div32.txt");
+
 /// An error in the gate of this number of the netlist.
 #[derive(Clone, Copy, Debug)]
 enum Fault {
@@ -177,6 +179,22 @@ fn multipliers_that_use_the_range_of_their_products_are_proved() {
         goals.len() - out.verdicts.iter().filter(|v| proved(v)).count()
     });
     assert_eq!(open, [0; 4]);
+}
+
+/// The top bits of the sums of a step of a divider. The netlist makes each sum from the one before, so a
+/// sum that is merged with that of the source is a row of the next, and the common sign of the rows is
+/// not in all gates of the sums.
+#[test]
+fn sums_that_read_each_other_with_a_common_sign_are_proved() {
+    let (cone, goals, _) = question(DIV32, Fault::None);
+    assert!(!fails(&cone, &goals).contains(&true));
+    let out = run(&cone, &goals, 0, &Job::default());
+    repeat(&cone, &goals, &out);
+    let open: Vec<usize> = { out.verdicts.iter().enumerate() }
+        .filter(|(_, v)| !matches!(v, Verdict::Proved { .. }))
+        .map(|(k, _)| k)
+        .collect();
+    assert_eq!(open, [0usize; 0]);
 }
 
 #[test]

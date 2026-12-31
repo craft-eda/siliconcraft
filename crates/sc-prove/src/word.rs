@@ -266,7 +266,7 @@ impl<'a> Reading<'a> {
     }
 
     /// The gate that is the product of nodes `x` and `y`, `x` the lower one.
-    fn product(&self, x: u32, y: u32) -> Option<u32> {
+    pub(crate) fn product(&self, x: u32, y: u32) -> Option<u32> {
         let cone = &self.logic.cone;
         let all = self.products.get_or_init(|| {
             let mut all = BTreeMap::new();
@@ -381,6 +381,12 @@ impl<'a, 's> Block<'a, 's> {
             }
         }
         Some(word.into_iter().collect())
+    }
+
+    /// The word `bits` of the first side as the sum that its adders leave.
+    pub(crate) fn leaves(&mut self, bits: &[Lit]) -> Form<Atom> {
+        let bits: Vec<[Lit; 2]> = bits.iter().map(|&l| [l, l]).collect();
+        self.rewrite(0, &bits).0
     }
 
     fn spent(&self) -> bool {

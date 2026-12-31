@@ -58,13 +58,13 @@ use hashbrown::HashTable;
 use sc_kernel::{Job, csr_from_pairs, map_range, sort_by_key, threads, try_map_costed};
 use sc_sat::{BatSolver, Budget, Ladder, SatSolver};
 
-use crate::adders::{Adders, Bits, Logic};
+use crate::adders::{Adders, Bits, Chain, Logic};
 use crate::classes::Classes;
 use crate::cone::{Cone, Lit};
 use crate::hash::{Key, Shape, shape};
 use crate::local::{Fanouts, Merges, local_match};
 use crate::patterns::{Patterns, keyed};
-use crate::proof::{Proof, Rule};
+use crate::proof::{Proof, Rule, Step};
 use crate::rolling::WORDS;
 use crate::sim::{LazySim, Sim, Values};
 use crate::sweep::{HintTable, OverOpen, Pass, first_rung, marks, second_pass_fits, take_second};
@@ -493,9 +493,24 @@ struct Run<'a> {
     shown: Vec<Word>,
     verdicts: Vec<Verdict>,
     proof: Proof,
+    /// The steps of the proof by the hashing before the sweep.
+    by_structure: u32,
     stats: Stats,
     const0: u32,
     tables: Tables,
+}
+
+/// Which merges the search for words reads the nodes through.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ReadAs {
+    /// All.
+    Merged,
+    /// All but those of nodes of one side that are equal by a proof only ([`Run::apart`]). The proof
+    /// reads all.
+    Apart,
+    /// Those of the hashing before the sweep, in the proof too. An adder whose input is merged with a
+    /// node of the other side has none of its own logic there, so nothing shows the adder then.
+    Given,
 }
 
 /// Decides the goals of `task` with the proved equalities shared between parallel tasks (the
@@ -661,6 +676,7 @@ impl<'a> Run<'a> {
             shown: Vec::new(),
             verdicts: vec![Verdict::Open(Cause::NotAsked); task.goals.len()],
             proof: Proof::default(),
+            by_structure: 0,
             stats: Stats::default(),
             const0: 0,
             tables: Tables::default(),
@@ -705,6 +721,7 @@ impl<'a> Run<'a> {
                 above.clear();
             }
         }
+        self.by_structure = self.proof.len();
         let all = self.opts.sim_words.max(1);
         let mut at = 0;
         let mut values = None;
@@ -1750,7 +1767,7 @@ impl<'a> Run<'a> {
     /// ([`SharedOpts::carries`]).
     fn words(&mut self, live: &mut Vec<u32>, base: Effort) -> Result<u32, ProveError> {
         let mut rounds = 0;
-        let mut apart = false;
+        let mut read_as = ReadAs::Merged;
         for _ in 0..WORD_ROUNDS {
             self.drop_unread(live);
             if !self.any_open() || self.open_pairs(live) == 0 {
@@ -1759,26 +1776,46 @@ impl<'a> Run<'a> {
             let roots = self.near_open(live).into_iter();
             let mut logic = Logic::new(self.cone, &self.mark, |l| self.canon(l), roots);
             let mut whole = None;
-            if apart {
-                let to = self.apart();
+            let mut after = self.proof.len();
+            if read_as != ReadAs::Merged {
+                let to = if read_as == ReadAs::Apart {
+                    self.apart()
+                } else {
+                    after = self.by_structure;
+                    self.structure()
+                };
                 let canon = |l: Lit| to[l.node() as usize].flip(l.is_compl());
                 logic = Logic::new(self.cone, &self.mark, canon, logic.from.iter().copied());
-                let all = logic.from.iter().copied();
-                whole = Some(Logic::new(self.cone, &self.mark, |l| self.canon(l), all));
+                if read_as == ReadAs::Apart {
+                    let all = logic.from.iter().copied();
+                    whole = Some(Logic::new(self.cone, &self.mark, |l| self.canon(l), all));
+                }
             }
             let read = whole
                 .as_ref()
                 .map_or_else(|| Reading::same(&logic), |w| Reading::of(w, &logic));
             let from = &whole.as_ref().unwrap_or(&logic).from;
             let same = |n: u32| self.digest[logic.from[n as usize] as usize];
-            let adders = Adders::new(&logic, (self.opts.seed, &self.shown), &same)?;
-            let (words, inner): (Vec<Bits>, Vec<Vec<Bits>>) = adders
-                .words(self.shared.carries)
+            let strict = read_as == ReadAs::Given;
+            let patterns = (self.opts.seed, &self.shown[..]);
+            let adders = Adders::with(&logic, patterns, &same, strict)?;
+            // The words of the given logic have many bits that are merged by now.
+            let is_known = |bit: &[Lit; 2]| {
+                let of = |l: Lit| Lit::new(logic.from[l.node() as usize], l.is_compl());
+                let [a, b] = bit.map(|l| self.canon(of(l)));
+                a == b
+            };
+            let is_open = |c: &Chain| {
+                let carries = c.inner.iter().filter_map(|w| w.last());
+                !c.bits.iter().chain(carries).all(is_known)
+            };
+            let (words, inner): (Vec<Bits>, Vec<Vec<Bits>>) = { adders.words(self.shared.carries) }
                 .into_iter()
+                .filter(is_open)
                 .map(|c| (c.bits, c.inner))
                 .unzip();
-            let after = self.proof.len();
-            let (found, cex) = self.prove_words(&words, (&adders, &read, from), after, false)?;
+            let (mut found, cex) =
+                self.prove_words(&words, (&adders, &read, from), after, false)?;
             // The carries inside the words that hold.
             let mut inner: Vec<Bits> = (0..words.len())
                 .flat_map(|i| {
@@ -1789,8 +1826,15 @@ impl<'a> Run<'a> {
                 })
                 .cloned()
                 .collect();
+            // A word that ends below its open bits says nothing new.
+            for f in &mut found {
+                let is_new = |s: &Step| self.canon(s.a) != self.canon(s.b);
+                if !f.proof.steps.iter().any(is_new) {
+                    (f.proof, f.merged) = (Proof::default(), 0);
+                }
+            }
             // What is left for the nodes apart is a few hard bits, each with much over it.
-            let least = if apart { 1 } else { WORTH };
+            let least = if read_as == ReadAs::Merged { WORTH } else { 1 };
             let worth_it = |f: &Found| f.proof.steps.len() >= least;
             let mut proved = found.iter().any(worth_it);
             self.commit(found, &cex)?;
@@ -1818,11 +1862,14 @@ impl<'a> Run<'a> {
                 proved |= more;
                 self.commit(found, &cex)?;
             }
-            // Once more with the nodes apart that only a proof merged, when the merged ones show no word.
-            if !proved && apart {
-                break;
+            // Once more with other nodes apart, when these show no word.
+            if !proved {
+                read_as = match read_as {
+                    ReadAs::Merged => ReadAs::Apart,
+                    ReadAs::Apart => ReadAs::Given,
+                    ReadAs::Given => break,
+                };
             }
-            apart |= !proved;
         }
         Ok(rounds)
     }
@@ -1884,6 +1931,22 @@ impl<'a> Run<'a> {
             let (low, high) = if a.node() < b.node() { (a, b) } else { (b, a) };
             to[high.node() as usize] = low.flip(high.is_compl());
             sides[low.node() as usize] |= sides[high.node() as usize];
+        }
+        for n in 0..self.cone.end() {
+            to[n as usize] = end(&mut to, Lit::new(n, false));
+        }
+        to
+    }
+
+    /// What each node stands for by the hashing before the sweep.
+    fn structure(&self) -> Vec<Lit> {
+        let mut to: Vec<Lit> = (0..self.cone.end()).map(|n| Lit::new(n, false)).collect();
+        for s in &self.proof.steps[..self.by_structure as usize] {
+            let (a, b) = (end(&mut to, s.a), end(&mut to, s.b));
+            let (low, high) = if a.node() < b.node() { (a, b) } else { (b, a) };
+            if low.node() != high.node() {
+                to[high.node() as usize] = low.flip(high.is_compl());
+            }
         }
         for n in 0..self.cone.end() {
             to[n as usize] = end(&mut to, Lit::new(n, false));
