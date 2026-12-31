@@ -1183,7 +1183,7 @@ issues = []
 note = "sc-timing `delay/`; modes `correlate` and `gain`"
 
 [[capability]]
-guide = "timing/extraction#wire-capacitance-from-the-tables-and-the-global-route"
+docs = "design/timing/extraction"
 name = "Expected wire capacitance before detailed routing"
 need = "Wire capacitance of a net from its global route and the extraction tables, with no fit on routed designs"
 reference = "rcx pattern tables"
