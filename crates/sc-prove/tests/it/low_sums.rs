@@ -31,6 +31,7 @@ fn run(cone: &Cone, goals: &[Goal]) -> Outcome {
         hints: &[],
         opts: &opts,
         stop_at_open: false,
+        words: &[],
     };
     prove_shared(&task, &SharedOpts::default(), &Job::default()).unwrap()
 }

@@ -301,7 +301,7 @@ fn slot(w: What) -> (u8, usize) {
     }
 }
 
-/// The words that are asked apart from the others, at most: each question reads the whole step once.
+/// The words that are asked alone from the others, at most: each question reads the whole step once.
 const PARTS: usize = 64;
 
 /// The points of a run with their answers.
@@ -1537,6 +1537,7 @@ fn count_conflicts(run: &Run<'_>, out: &mut Outcome) {
         push("not-charged", c.sum(false));
         push("spots", w.spots[0]);
         push("spots-at-end", w.spots[1]);
+        push("words-alone", w.words);
         for s in Spent::ALL.into_iter().filter(|s| c.of(*s) > 0) {
             push(s.as_str(), c.of(s));
         }

@@ -34,6 +34,7 @@ fn run(cone: &Cone, goals: &[Goal], opts: &ProveOpts, job: &Job) -> Outcome {
         hints: &[],
         opts,
         stop_at_open: false,
+        words: &[],
     };
     prove_shared(&task, &SharedOpts::default(), job).unwrap()
 }
@@ -587,6 +588,7 @@ fn the_carries_inside_a_word_are_proved_on_demand() {
             hints: &[],
             opts: &opts,
             stop_at_open: false,
+            words: &[],
         };
         let shared = SharedOpts {
             carries,

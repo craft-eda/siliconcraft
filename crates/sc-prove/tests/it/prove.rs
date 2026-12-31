@@ -33,6 +33,7 @@ fn task<'a>(cone: &'a Cone, goals: &'a [Goal], opts: &'a ProveOpts) -> Task<'a> 
         hints: &[],
         opts,
         stop_at_open: false,
+        words: &[],
     }
 }
 
@@ -119,6 +120,7 @@ fn a_spent_budget_leaves_a_goal_open_and_the_allowance_decides_it() {
     // A caller that refuses an open goal is not kept waiting for the rest.
     let stop = Task {
         stop_at_open: true,
+        words: &[],
         ..task(&cone, &goals, &o)
     };
     let out = run(&stop);

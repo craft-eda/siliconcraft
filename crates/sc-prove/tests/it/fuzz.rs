@@ -213,6 +213,7 @@ fn configs(r: &mut Rng) -> (ProveOpts, SharedOpts) {
         // From the seed and not a draw: a call has 1024 times the first budget at most, so with a budget of
         // 1 other draws have a goal that no allowance decides.
         small: [0, 2, 20, 256][(opts.seed % 4) as usize],
+        alone: [0, 0, 1, 5][(opts.seed / 4 % 4) as usize],
     };
     (opts, shared)
 }
@@ -228,7 +229,10 @@ fn every_case(words: bool, answer: impl Fn(&Task<'_>, &SharedOpts) -> Outcome + 
         } else {
             case(&mut r)
         };
-        let mut sum = [0usize; 5];
+        // Some goals as words, though most are none.
+        let word = |k: usize| u32::try_from(k / (3 + seed % 3)).unwrap();
+        let words: Vec<u32> = (0..case.goals.len()).map(word).collect();
+        let mut sum = [0usize; 6];
         for _ in 0..3 {
             let (opts, shared) = configs(&mut r);
             let task = Task {
@@ -237,6 +241,7 @@ fn every_case(words: bool, answer: impl Fn(&Task<'_>, &SharedOpts) -> Outcome + 
                 hints: if r.below(3) == 0 { &case.hints } else { &[] },
                 opts: &opts,
                 stop_at_open: r.below(8) == 0,
+                words: &words,
             };
             let out = answer(&task, &shared);
             check(&case.cone, &case.goals, &out);
@@ -247,6 +252,7 @@ fn every_case(words: bool, answer: impl Fn(&Task<'_>, &SharedOpts) -> Outcome + 
             assert!(!ample || !open, "seed {seed}: {opts:?} {shared:?}");
             sum[3] += out.proof.parities.len();
             sum[4] += out.proof.words.len();
+            sum[5] += out.stats.words_alone as usize;
             for v in &out.verdicts {
                 sum[match v {
                     Verdict::Proved { .. } => 0,
@@ -257,13 +263,15 @@ fn every_case(words: bool, answer: impl Fn(&Task<'_>, &SharedOpts) -> Outcome + 
         }
         sum
     });
-    let sum = [0, 1, 2, 3, 4].map(|k| all.iter().map(|n| n[k]).sum::<usize>());
+    let sum = [0, 1, 2, 3, 4, 5].map(|k| all.iter().map(|n| n[k]).sum::<usize>());
     let enough = sum[0] > 15 * CASES && sum[1] > 5 * CASES && sum[2] > CASES / 4;
     assert!(
         enough && sum[3] > CASES / 8,
-        "proved, refuted, open, parities, words: {sum:?}"
+        "proved, refuted, open, parities, words, words alone: {sum:?}"
     );
     assert!(!words || sum[4] > CASES / 8, "{sum:?}");
+
+    assert!(!words || sum[5] > CASES / 8, "{sum:?}");
 }
 
 #[test]

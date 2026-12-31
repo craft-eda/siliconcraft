@@ -494,6 +494,7 @@ impl<'a> Question<'a> {
             hints: &self.copied.hints,
             opts,
             stop_at_open: stop.first_undecided,
+            words: &[],
         }
     }
 

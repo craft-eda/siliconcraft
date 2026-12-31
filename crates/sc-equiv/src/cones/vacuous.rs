@@ -151,7 +151,7 @@ fn decide(
     }
     if !claims.is_empty() {
         let (cone, goals, _) = cone_of(&graph, &claims)?;
-        let (verdicts, _, _) = ask(&cone, &goals, effort, job)?;
+        let (verdicts, _, _) = ask(&cone, (&goals, &[]), effort, job)?;
         for ((k, _, _), v) in claims.iter().zip(verdicts) {
             answers[*k] = matches!(v, Verdict::Proved { .. });
         }

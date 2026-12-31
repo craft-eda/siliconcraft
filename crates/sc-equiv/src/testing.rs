@@ -73,6 +73,7 @@ impl Solver for EngineSolver {
             hints: &[],
             opts: &opts,
             stop_at_open: false,
+            words: &[],
         };
         let job = sc_kernel::Job::new(None);
         let out = sc_prove::prove_shared(&task, &sc_prove::SharedOpts::default(), &job);

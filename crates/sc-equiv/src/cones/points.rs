@@ -21,7 +21,7 @@ use sc_equiv_aig::Lit;
 use sc_equiv_aig::aig::Node;
 use sc_equiv_cert::cones::file::Section;
 use sc_equiv_model::step::Step;
-use sc_kernel::Job;
+use sc_kernel::{Job, map_range};
 use sc_prove::{
     Budget, Cone, Conflicts, Goal, MEMBER_TRIES, Proof, ProveError, ProveOpts, SharedOpts, Task,
     Verdict, add_low_sums, prove_shared_so_far,
@@ -376,6 +376,8 @@ pub(super) struct Work {
     pub(super) conflicts: Conflicts,
     /// The open pairs without an open pair below them ([`sc_prove::Stats::spots`]).
     pub(super) spots: [u64; 2],
+    /// The words asked alone ([`sc_prove::Stats::words_alone`]).
+    pub(super) words: u64,
 }
 
 impl Work {
@@ -389,6 +391,7 @@ impl Work {
             claims: self.claims + o.claims,
             conflicts: self.conflicts.plus(o.conflicts),
             spots: [0, 1].map(|k| self.spots[k] + o.spots[k]),
+            words: self.words + o.words,
         }
     }
 }
@@ -437,10 +440,10 @@ impl<T> Cut<T> {
     }
 }
 
-/// Asks the engine, with one answer for each goal and the proof.
+/// Asks the engine, with one answer for each goal and the proof. `words` are those of [`Task::words`].
 pub(super) fn ask(
     cone: &Cone,
-    goals: &[Goal],
+    (goals, words): (&[Goal], &[u32]),
     effort: &Effort,
     job: &Job,
 ) -> Result<(Vec<Verdict>, Proof, Work), Cut<Verdict>> {
@@ -458,6 +461,7 @@ pub(super) fn ask(
         hints: &[],
         opts: &opts,
         stop_at_open: false,
+        words,
     };
     let shared = SharedOpts {
         carries: effort.carries,
@@ -480,6 +484,7 @@ pub(super) fn ask(
         claims: goals.len() as u64,
         conflicts: out.stats.conflicts,
         spots: out.stats.spots.map(u64::from),
+        words: u64::from(out.stats.words_alone),
     };
     Ok((out.verdicts, out.proof, work))
 }
@@ -526,6 +531,8 @@ struct Question {
     low: Vec<sc_prove::Lit>,
     /// The variable of the step behind each leaf.
     leaves: Arc<[u32]>,
+    /// Per goal its word ([`Task::words`]), empty when they are all of one.
+    words: Vec<u32>,
 }
 
 /// The variables behind the leaves of a question whose two sides read the variables `live`, and by
@@ -670,6 +677,7 @@ fn question(
         goals,
         low: low.iter().map(|l| literal(at0, *l)).collect(),
         leaves: leaves.into(),
+        words: Vec::new(),
     })
 }
 
@@ -677,13 +685,9 @@ fn question(
 /// them which are no points here. Only claims about a step with the edge are of a word.
 pub(super) fn parts(step: &Step, points: &[Point]) -> Vec<Vec<usize>> {
     let mut words: BTreeMap<(bool, usize), Vec<usize>> = BTreeMap::new();
-    for (i, p) in points.iter().enumerate().filter(|(_, p)| !p.at_rest) {
-        if let Some((register, k)) = place(p) {
-            let mut first = k;
-            while first > 0 && k - first < WORD && one_word(step, register, first - 1, k) {
-                first -= 1;
-            }
-            words.entry((register, first)).or_default().push(i);
+    for (i, w) in words_of(step, points).into_iter().enumerate() {
+        if let Some(w) = w {
+            words.entry(w).or_default().push(i);
         }
     }
     let has_low = |w: &Vec<usize>| {
@@ -691,6 +695,23 @@ pub(super) fn parts(step: &Step, points: &[Point]) -> Vec<Vec<usize>> {
         !low_bits(step, &own).is_empty()
     };
     words.into_values().filter(has_low).collect()
+}
+
+/// Per point the word that it is a bit of: its register or its port, by the first bit of it. The bits below
+/// one are looked at up to [`WORD`]. None for a flop, a fact and a step without the edge.
+fn words_of(step: &Step, points: &[Point]) -> Vec<Option<(bool, usize)>> {
+    map_range(points.len(), |i| {
+        let (register, k) = place(&points[i]).filter(|_| !points[i].at_rest)?;
+        let first = first_bit(k, |a, b| one_word(step, register, a, b));
+        Some((register, first))
+    })
+}
+
+/// The lowest bit of the word of bit `k`, at most [`WORD`] below it. `is_one` says whether two bits are of
+/// one word.
+fn first_bit(k: usize, is_one: impl Fn(usize, usize) -> bool) -> usize {
+    let below = (k.saturating_sub(WORD)..k).rev();
+    below.take_while(|b| is_one(*b, k)).last().unwrap_or(k)
 }
 
 /// Whether the point is about a register, and the number of its bit. None for a flop and a fact.
@@ -760,7 +781,13 @@ pub(super) fn prove(
     effort: &Effort,
     job: &Job,
 ) -> Result<Proved, Cut<Answer>> {
-    let q = question(step, map, (points, &[]), choices, facts)?;
+    let mut q = question(step, map, (points, &[]), choices, facts)?;
+    let word = |w: Option<(bool, usize)>| {
+        let (register, first) = w?;
+        u32::try_from(2 * first + usize::from(register)).ok()
+    };
+    let words = words_of(step, points).into_iter();
+    q.words = words.map(|w| word(w).unwrap_or(Task::NO_WORD)).collect();
     solve(
         step,
         map,
@@ -814,7 +841,7 @@ fn solve(
         let verdicts = verdicts.into_iter().take(points.len());
         verdicts.map(|v| answer(v, &q.leaves, &mut kept)).collect()
     };
-    let (verdicts, proof, work) = match ask(&q.cone, &q.goals, effort, job) {
+    let (verdicts, proof, work) = match ask(&q.cone, (&q.goals, &q.words), effort, job) {
         Ok(x) => x,
         Err(Cut { why, so_far }) => {
             // The values of a failure are not those of the facts yet, and nobody reads them.
@@ -956,6 +983,22 @@ mod tests {
     use super::*;
     use sc_prove::Cause;
 
+    /// The bits of one register have one first bit, and only those.
+    #[test]
+    fn the_bits_of_a_register_are_one_word() {
+        let of = [0, 0, 0, 1, 2, 2];
+        let first = |k| first_bit(k, |a, b| of[a] == of[b]);
+        assert_eq!([0, 1, 2, 3, 4, 5].map(first), [0, 0, 0, 3, 4, 4]);
+        // No walk over a whole memory for each of its bits.
+        let looked = std::cell::Cell::new(0);
+        let is_one = |_, _| {
+            looked.set(looked.get() + 1);
+            true
+        };
+        assert_eq!(first_bit(100_000, is_one), 100_000 - WORD);
+        assert_eq!(looked.get(), WORD);
+    }
+
     /// The allowance of the repeated calls grows with the claims, and has a least value.
     #[test]
     fn the_allowance_grows_with_the_claims() {
@@ -1019,7 +1062,9 @@ mod tests {
                 refuted,
                 copied: false,
             };
-            let (verdicts, _, _) = ask(&c, &goals, &effort, &Job::default()).ok().unwrap();
+            let (verdicts, _, _) = ask(&c, (&goals, &[]), &effort, &Job::default())
+                .ok()
+                .unwrap();
             assert!(matches!(verdicts[0], Verdict::Refuted(_)));
             verdicts.iter().filter(|v| v.is_open()).count()
         };

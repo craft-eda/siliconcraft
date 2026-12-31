@@ -407,7 +407,7 @@ impl Phase<'_> {
             return Ok(claims.into_iter().map(|c| c.0).collect());
         }
         let (cone, goals, leaves) = cone_of(&graph.graph, &claims)?;
-        let (verdicts, proof, work) = ask(&cone, &goals, self.effort, self.job)?;
+        let (verdicts, proof, work) = ask(&cone, (&goals, &[]), self.effort, self.job)?;
         let name = |i: u32| graph.names[&leaves[i as usize]];
         let section = certify::section(&cone, proof, name, (Some(t), chosen, false));
         out.sections.push(section);

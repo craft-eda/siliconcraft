@@ -25,6 +25,7 @@ const SMALL: SharedOpts = SharedOpts {
     refuted: u64::MAX,
     copied: false,
     small: 0,
+    alone: 5,
 };
 
 fn opts(local: bool) -> ProveOpts {
@@ -45,6 +46,7 @@ fn task<'a>(cone: &'a Cone, goals: &'a [Goal], opts: &'a ProveOpts) -> Task<'a> 
         hints: &[],
         opts,
         stop_at_open: false,
+        words: &[],
     }
 }
 
@@ -273,6 +275,7 @@ fn the_allowance_is_one_for_the_whole_cone() {
     // A caller that refuses an open goal gets no escalation.
     let stop = Task {
         stop_at_open: true,
+        words: &[],
         ..task(&cone, &goals, &o)
     };
     let out = run(&stop, &SMALL);
@@ -291,6 +294,7 @@ fn the_outcome_is_the_same_at_any_thread_count() {
         refuted: u64::MAX,
         copied: false,
         small: 0,
+        alone: 5,
     };
     let at = |threads: usize| {
         let job = Job::default();
@@ -554,6 +558,7 @@ fn a_task_without_conflicts_still_asks_one_pair() {
         refuted: u64::MAX,
         copied: false,
         small: 0,
+        alone: 5,
     };
     for hints in [&[][..], &hints] {
         let t = Task {

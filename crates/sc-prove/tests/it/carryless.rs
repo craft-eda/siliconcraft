@@ -121,6 +121,7 @@ fn both(cone: &Cone, goals: &[Goal], opts: &ProveOpts) -> [(Outcome, u64); 2] {
         hints: &[],
         opts,
         stop_at_open: false,
+        words: &[],
     };
     let (one, many) = (Job::default(), Job::default());
     [

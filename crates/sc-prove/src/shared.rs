@@ -74,6 +74,10 @@ use crate::task::{
 };
 use crate::word::{Block, Reading};
 
+mod alone;
+
+use alone::Alone;
+
 /// How [`prove_shared`] cuts its work. The numbers bound a task; none depends on the thread
 /// count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +105,9 @@ pub struct SharedOpts {
     /// every pattern no word is written: the gates of the words look alike then, and the reduction
     /// tells them apart pair by pair.
     pub small: u32,
+    /// The longer calls that an open pair has before its word is asked ([`Task::words`]), each with twice the
+    /// conflicts of the one before.
+    pub alone: u8,
 }
 
 impl Default for SharedOpts {
@@ -112,6 +119,7 @@ impl Default for SharedOpts {
             refuted: u64::MAX,
             copied: false,
             small: 0,
+            alone: ROOT_RUNGS,
         }
     }
 }
@@ -470,6 +478,8 @@ struct Run<'a> {
     job: &'a Job,
     /// The work of the job before this question.
     before: u64,
+    /// Whether this is one word of a larger question ([`Alone`]).
+    is_word: bool,
     /// The logic of the goals.
     mark: Vec<bool>,
     /// The literal that each node stands for, itself when it is not replaced; never a replaced
@@ -603,13 +613,7 @@ pub fn prove_shared_so_far(
     let roots = still.iter().flat_map(|&k| task.goals[k].lits());
     let copy = Copied::new(task.cone, |l| l, roots.map(Lit::node), &mut at);
     let lit = |l: Lit| Lit::new(at[l.node() as usize], l.is_compl());
-    let goals: Vec<Goal> = still
-        .iter()
-        .map(|&k| match task.goals[k] {
-            Goal::Equal(a, b) => Goal::Equal(lit(a), lit(b)),
-            Goal::BothZero(a, b) => Goal::BothZero(lit(a), lit(b)),
-        })
-        .collect();
+    let goals: Vec<Goal> = still.iter().map(|&k| task.goals[k].map(lit)).collect();
     drop(at);
     let again = Task {
         cone: &copy.cone,
@@ -617,6 +621,7 @@ pub fn prove_shared_so_far(
         hints: &[],
         opts: &plain,
         stop_at_open: false,
+        words: &[],
     };
     let second = Run::new(&again, shared, job).map_err(stopped(out.verdicts.clone()))?;
     let second = second.all(&again, &mut left);
@@ -671,6 +676,7 @@ impl<'a> Run<'a> {
             shared,
             job,
             before: job.progress().done,
+            is_word: false,
             mark,
             to: (0..cone.end()).map(|n| Lit::new(n, false)).collect(),
             last: (0..cone.end()).collect(),
@@ -739,15 +745,7 @@ impl<'a> Run<'a> {
             }
         }
         self.by_structure = self.proof.len();
-        let all = self.opts.sim_words.max(1);
-        let mut at = 0;
-        let mut values = None;
-        while at < all {
-            let w = BATCH.min(all - at);
-            self.simulate(w, &[], &mut values)?;
-            at += w;
-        }
-        drop(values);
+        self.first_patterns()?;
         self.settle_goals();
         if self.any_open() {
             let mut live = self.order(false);
@@ -796,12 +794,14 @@ impl<'a> Run<'a> {
             if self.is_short() {
                 *left = self.shared.refuted.min(*left);
             }
+            let mut alone = Alone::new(task);
             if self.opts.local && !task.stop_at_open {
                 // A few hard pairs are tried with more conflicts first, as long as that is cheap
                 // for this cone. Many, or ones that stay open, can be bits of words.
                 let cheap = (self.job.progress().done - self.before) / CHEAP;
                 let keep = *left / 2;
-                self.stats.rounds += self.roots(&mut live, base, (left, keep), cheap)?;
+                self.stats.rounds +=
+                    self.roots(&mut live, base, (left, keep), cheap, &mut alone)?;
                 self.stats.rounds += self.words(&mut live, base)?;
             }
             if !task.stop_at_open {
@@ -810,7 +810,8 @@ impl<'a> Run<'a> {
                 }
                 // Half of the allowance is for the goals, whatever the turns below use.
                 let keep = *left / 2;
-                self.stats.rounds += self.roots(&mut live, base, (left, keep), u64::MAX)?;
+                self.stats.rounds +=
+                    self.roots(&mut live, base, (left, keep), u64::MAX, &mut alone)?;
                 // The roots merge more of what is near a word, and a pair that is still open can be a bit of one.
                 let mut turns = if self.opts.local { WORD_TURNS } else { 0 };
                 while turns > 0 && self.open_pairs(&live) > 0 {
@@ -820,10 +821,16 @@ impl<'a> Run<'a> {
                     if self.proof.len() == before {
                         break;
                     }
-                    self.stats.rounds += self.roots(&mut live, base, (left, keep), u64::MAX)?;
+                    self.stats.rounds +=
+                        self.roots(&mut live, base, (left, keep), u64::MAX, &mut alone)?;
                 }
             }
             self.stats.spots[1] = node(self.open_pairs(&live));
+            if self.is_word {
+                // What waits, and the rest of the goals, are for the question that has the word.
+                self.settle_goals();
+                return Ok(());
+            }
             let rest = Effort {
                 over: OverOpen::Tenth,
                 ..base
@@ -1041,6 +1048,19 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
+    /// Simulates the random patterns that the run starts with.
+    fn first_patterns(&mut self) -> Result<(), ProveError> {
+        let all = self.opts.sim_words.max(1);
+        let mut at = 0;
+        let mut values = None;
+        while at < all {
+            let w = BATCH.min(all - at);
+            self.simulate(w, &[], &mut values)?;
+            at += w;
+        }
+        Ok(())
+    }
+
     /// Splits the classes by the counterexamples of a round.
     fn refine(&mut self, words: &Packed) -> Result<(), ProveError> {
         for w in &words.words {
@@ -1202,7 +1222,7 @@ impl<'a> Run<'a> {
                 .iter()
                 .all(|f| f.proof.steps.is_empty() && f.open.is_empty() && f.refuted.is_empty());
             for &n in found.iter().flat_map(|f| &f.open) {
-                self.rung[n as usize] = effort.rung;
+                self.rung[n as usize] = self.rung[n as usize].max(effort.rung);
             }
             self.commit(step, found, &words)?;
             if idle || (ladder.is_some() && effort.over == OverOpen::Leave) {
@@ -1997,9 +2017,12 @@ impl<'a> Run<'a> {
         key(n) == key(g)
     }
 
-    /// Asks the open pairs of `live` again, with the budget of a call doubled each time, while the
+    /// Asks the open pairs of `live` again, each with twice the budget that it had last, while the
     /// nodes over them wait: a pair that is proved this way decides most of what is over it
-    /// without a long call. It ends when no pair is open, or before the calls of a rung could take
+    /// without a long call. The pairs with the least budget so far come first, so a pair that opens late starts
+    /// with short calls, and a hard one is not asked again with less than it had. When all of them had
+    /// [`SharedOpts::alone`] longer calls, their words are asked first ([`Alone`]). It ends when no pair is
+    /// open, or before the calls of a rung could take
     /// the allowance `left` below its half, which is for the goals; and after [`ROOT_RUNGS`] when
     /// the calls could cost more than asking what waits; and before a rung that could take more than
     /// `most` conflicts. Gives the rounds.
@@ -2009,28 +2032,41 @@ impl<'a> Run<'a> {
         base: Effort,
         (left, keep): (&mut u64, u64),
         most: u64,
+        alone: &mut Alone,
     ) -> Result<u32, ProveError> {
-        let mut ladder = Ladder::new(first_rung(self.opts), *left);
+        let first = first_rung(self.opts);
+        let mut ladder = Ladder::new(first, *left);
         let mut rounds = 0;
-        for rung in 1..=MAX_RUNG {
+        loop {
             self.drop_unread(live);
-            let budget = ladder.double();
-            let open = |r: &Run<'_>, n: u32| r.open[n as usize] && !r.is_replaced(n);
-            let count = live.iter().filter(|&&n| open(self, n)).count() as u64;
-            let cost = count.saturating_mul(budget);
+            let least = self.open_of(live).map(|n| self.rung[n as usize]).min();
+            let Some(least) = least.filter(|r| *r < MAX_RUNG) else {
+                break;
+            };
+            if least >= self.shared.alone {
+                let mut now = ladder.left();
+                let more = self.words_alone(alone, live, base, &mut now)?;
+                ladder.charge(ladder.left() - now);
+                if let Some(more) = more {
+                    rounds += more;
+                    continue;
+                }
+            }
+            let rung = least + 1;
+            let ask = { self.open_of(live) }.filter(|&n| self.rung[n as usize] == least);
+            let ask: Vec<u32> = ask.collect();
+            let budget = first.saturating_mul(1 << rung);
+            let cost = (ask.len() as u64).saturating_mul(budget);
             // What waits is asked with a tenth of the budget of a call when the roots stay open.
-            let waits = (live.len() as u64).saturating_mul(first_rung(self.opts) / 10);
-            if count == 0
-                || cost > most
+            let waits = (live.len() as u64).saturating_mul(first / 10);
+            if cost > most
                 || cost > ladder.left().saturating_sub(keep)
                 || (rung > ROOT_RUNGS && cost > waits)
             {
                 break;
             }
-            for &n in &*live {
-                if open(self, n) {
-                    self.ask_again(n);
-                }
+            for n in ask {
+                self.ask_again(n);
             }
             let effort = Effort {
                 budget: Budget::conflicts(budget),
@@ -2111,8 +2147,13 @@ impl<'a> Run<'a> {
 
     /// The number of nodes of `live` whose pair is open.
     fn open_pairs(&self, live: &[u32]) -> usize {
-        let open = |&&n: &&u32| self.open[n as usize] && !self.is_replaced(n);
-        live.iter().filter(open).count()
+        self.open_of(live).count()
+    }
+
+    /// The nodes of `live` whose pair is open.
+    fn open_of(&self, live: &[u32]) -> impl Iterator<Item = u32> {
+        let open = |n: &u32| self.open[*n as usize] && !self.is_replaced(*n);
+        live.iter().copied().filter(open)
     }
 
     /// Gives every node of `live` whose pair is open one more try.

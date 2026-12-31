@@ -52,6 +52,14 @@ impl Goal {
         let (Goal::Equal(a, b) | Goal::BothZero(a, b)) = self;
         [a, b]
     }
+
+    /// The same claim about other literals.
+    pub(crate) fn map(self, f: impl Fn(Lit) -> Lit) -> Goal {
+        match self {
+            Goal::Equal(a, b) => Goal::Equal(f(a), f(b)),
+            Goal::BothZero(a, b) => Goal::BothZero(f(a), f(b)),
+        }
+    }
 }
 
 /// A pair that the caller expects to be equal: a gate of the second side (or its complement) and
@@ -81,6 +89,15 @@ pub struct Task<'a> {
     /// then. The goals after it are not asked (their simulation still runs), and there is no
     /// escalation and no second pass.
     pub stop_at_open: bool,
+    /// Per goal the number of the word that it is a bit of, or [`Task::NO_WORD`]; empty when none is known. The
+    /// word of a hard pair is asked as a question of its own ([`prove_shared`](crate::prove_shared) with
+    /// [`ProveOpts::local`]). A guess is good enough.
+    pub words: &'a [u32],
+}
+
+impl Task<'_> {
+    /// The number for a goal that is no bit of a word.
+    pub const NO_WORD: u32 = u32::MAX;
 }
 
 /// Why a goal is open.
@@ -333,6 +350,8 @@ pub struct Stats {
     /// The open pairs without an open pair below them ([`prove_shared`](crate::prove_shared) only): after the
     /// first sweeps, and when what waits over them is asked.
     pub spots: [u32; 2],
+    /// The words that were asked as questions of their own ([`Task::words`]).
+    pub words_alone: u32,
 }
 
 /// The answer to a [`Task`].

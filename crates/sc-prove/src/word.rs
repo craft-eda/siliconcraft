@@ -1167,7 +1167,7 @@ impl<'a> Over<'a> {
 
 /// Whether the sum that `proof` states is 0 modulo `2^w`. It rests on nothing that the search
 /// found out: it adds up the equations that are listed and expands what is left.
-fn holds(logic: &Logic, proof: &WordProof) -> bool {
+pub(crate) fn holds(logic: &Logic, proof: &WordProof) -> bool {
     let w = u32::try_from(proof.bits.len()).unwrap_or(u32::MAX);
     if w > Coef::BITS {
         return false;

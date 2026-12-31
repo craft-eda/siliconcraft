@@ -14,7 +14,8 @@ use std::collections::BTreeMap;
 
 use sc_kernel::{Job, map_range, run_at};
 use sc_prove::{
-    Cone, Goal, Lit, MEMBER_TRIES, Outcome, ProveOpts, SharedOpts, Task, Verdict, prove_shared,
+    Cone, Goal, Lit, MEMBER_TRIES, Outcome, ProveOpts, Rule, SharedOpts, Spent, Task, Verdict,
+    prove_shared,
 };
 use sc_sat::Budget;
 
@@ -112,6 +113,7 @@ fn run(cone: &Cone, goals: &[Goal], escalation: u64, job: &Job) -> Outcome {
         hints: &[],
         opts: &opts,
         stop_at_open: false,
+        words: &[],
     };
     prove_shared(&task, &SharedOpts::default(), job).unwrap()
 }
@@ -257,4 +259,133 @@ fn an_error_in_a_multiplier_is_never_proved() {
     // Words are found in the wrong netlists too, below the error.
     let words = caught.iter().filter(|c| c.0 && c.1).count();
     assert!(words * 16 > cases.len(), "{words} of {}", cases.len());
+}
+
+/// The question in `text` with a goal over each pair of its bits next to each other, all with a leaf of their own.
+fn read_by_others(text: &str, fault: Fault) -> (Cone, Vec<Goal>, Vec<u32>) {
+    let (c, goals, _) = question(text, fault);
+    let bits = goals.len();
+    let more = u32::try_from(bits).unwrap();
+    let mut out = Cone::new(c.leaves() + more, c.len());
+    let leaf: Vec<Lit> = (0..c.leaves() + more)
+        .map(|i| out.leaf(i).unwrap())
+        .collect();
+    let mut at = vec![Lit::FALSE; c.len()];
+    let get = |at: &[Lit], l: Lit| at[l.node() as usize].flip(l.is_compl());
+    let mut read = [Vec::new(), Vec::new()];
+    for (side, read) in read.iter_mut().enumerate() {
+        if side == 1 {
+            out.second_side();
+        }
+        for n in (1..u32::try_from(c.len()).unwrap()).filter(|&n| (n >= c.split()) == (side == 1)) {
+            at[n as usize] = if let Some(i) = c.leaf_of(n) {
+                leaf[i as usize]
+            } else {
+                let [a, b] = c.fanins(n).map(|l| get(&at, l));
+                if c.is_xor(n) {
+                    out.xor(a, b)
+                } else {
+                    out.and(a, b)
+                }
+                .unwrap()
+            };
+        }
+        let of = |k: usize| get(&at, goals[k % bits].lits()[side]);
+        for k in 0..bits {
+            let (a, b) = (of(k), of(k + 1));
+            let both = out.and(a, b).unwrap();
+            read.push(out.and(both, leaf[c.leaves() as usize + k]).unwrap());
+        }
+    }
+    let mut all: Vec<Goal> = goals
+        .iter()
+        .map(|g| {
+            let [a, b] = g.lits().map(|l| get(&at, l));
+            Goal::Equal(a, b)
+        })
+        .collect();
+    all.extend(
+        read[0]
+            .iter()
+            .zip(&read[1])
+            .map(|(a, b)| Goal::Equal(*a, *b)),
+    );
+    let words = (0..2 * bits)
+        .map(|k| if k < bits { 0 } else { Task::NO_WORD })
+        .collect();
+    (out, all, words)
+}
+
+/// The outcome for [`read_by_others`], with the word asked alone when a pair is open for the first time.
+fn alone((cone, goals, words): &(Cone, Vec<Goal>, Vec<u32>), words_known: bool) -> Outcome {
+    let opts = ProveOpts {
+        sim_words: 16,
+        budget: Budget::conflicts(100),
+        escalation: 100_000,
+        members: MEMBER_TRIES,
+        local: true,
+        seed: 1,
+    };
+    let task = Task {
+        cone,
+        goals,
+        hints: &[],
+        opts: &opts,
+        stop_at_open: false,
+        words: if words_known { words } else { &[] },
+    };
+    let shared = SharedOpts {
+        alone: 0,
+        ..SharedOpts::default()
+    };
+    let out = prove_shared(&task, &shared, &Job::default()).unwrap();
+    repeat(cone, goals, &out);
+    out
+}
+
+/// The steps of a word that was asked alone are steps about the large question: they hold there, the word is
+/// not looked for again, and what reads it is merged by its structure.
+#[test]
+fn the_proof_of_a_word_alone_reaches_the_goals_over_it() {
+    let q = read_by_others(MAC4, Fault::None);
+    let out = alone(&q, true);
+    assert_eq!(out.stats.words_alone, 1);
+    let proved = |v: &Verdict| matches!(v, Verdict::Proved { .. });
+    assert!(out.verdicts.iter().all(proved), "{:?}", out.verdicts);
+    let word_bits = |out: &Outcome| {
+        let steps = out.proof.steps.iter();
+        steps.filter(|s| matches!(s.by, Rule::Word(_))).count()
+    };
+    assert!(word_bits(&out) > 4);
+    let c = out.stats.conflicts;
+    let rest = [Spent::Waiting, Spent::Goals, Spent::Again].map(|s| c.of(s));
+    assert_eq!(rest, [0; 3]);
+    let without = alone(&q, false);
+    assert_eq!(without.stats.words_alone, 0);
+    let without = without.stats.conflicts.of(Spent::Words);
+    assert!(
+        without > 0 && c.of(Spent::Words) < 2 * without,
+        "{c:?} {without}"
+    );
+}
+
+/// An error in the netlist, also one of a single assignment, is not proved by the word alone either.
+#[test]
+fn an_error_in_a_word_alone_is_never_proved() {
+    let (_, _, gates) = question(MAC4, Fault::None);
+    let kinds = [Fault::Flip, Fault::Zero, Fault::Rare];
+    let cases: Vec<Fault> = (1..=gates).step_by(4).map(|k| kinds[k % 3](k)).collect();
+    let asked = map_range(cases.len(), |i| {
+        let q = read_by_others(MAC4, cases[i]);
+        let out = alone(&q, true);
+        for ((g, d), w) in q.1.iter().zip(&out.verdicts).zip(fails(&q.0, &q.1)) {
+            let proved = matches!(d, Verdict::Proved { .. });
+            assert!(!(w && proved), "{:?}: {g:?} is proved", cases[i]);
+        }
+        out.stats.words_alone
+    });
+    assert!(
+        asked.iter().sum::<u32>() as usize > cases.len() / 4,
+        "{asked:?}"
+    );
 }
