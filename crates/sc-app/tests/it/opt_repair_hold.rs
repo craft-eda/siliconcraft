@@ -698,3 +698,62 @@ fn a_plain_optimize_after_the_clock_tree_repairs_hold() {
         note.message
     );
 }
+
+/// With no parameter at all a plain `optimize` after the clock tree repairs the hold violation of
+/// two endpoints, places the delay buffers on free sites of the legal placement and keeps them;
+/// the other endpoints have hold slack to spare.
+#[test]
+fn a_plain_optimize_after_the_clock_tree_places_and_keeps_its_hold_buffers() {
+    let dir = tempfile::tempdir().unwrap();
+    // `a` arrives early and feeds two flops; `b` arrives late enough and feeds the rest.
+    let mut v = String::from(
+        "module top (input clk, input a, input b, output z);\n  wire w1, w2;\n  assign z = 1'b0;\n",
+    );
+    writeln!(
+        v,
+        "  {BUF} u1 (.A(a), .X(w1));\n  {BUF} u2 (.A(b), .X(w2));"
+    )
+    .unwrap();
+    for i in 0..40 {
+        let d = if i < 2 { "w1" } else { "w2" };
+        writeln!(
+            v,
+            "  wire q{i};\n  {DFF} f{i} (.CLK(clk), .D({d}), .Q(q{i}));"
+        )
+        .unwrap();
+    }
+    v.push_str("endmodule\n");
+    let s = "create_clock -name clk -period 10.0 [get_ports clk]\n\
+             set_input_transition 0.02 [get_ports {a b}]\n\
+             set_input_delay -max 0.1 -clock clk [get_ports {a b}]\n\
+             set_input_delay -min -0.55 -clock clk [get_ports a]\n\
+             set_input_delay -min 1.5 -clock clk [get_ports b]\n\
+             set_output_delay 0.1 -clock clk [get_ports z]\n";
+    let (reg, mut c) = start(dir.path(), &v, s);
+    knob(
+        &mut c,
+        "cts.cells",
+        KnobValue::List(vec![
+            "sky130_fd_sc_hd__clkbuf_4".to_owned(),
+            "sky130_fd_sc_hd__clkbuf_8".to_owned(),
+        ]),
+    );
+    call(&reg, &mut c, "cts.build", json!({})).unwrap();
+    let _ = emitted(&mut c);
+    let out = call(&reg, &mut c, "optimize", json!({})).unwrap();
+    assert_eq!(out["stage"], "post_cts", "{out}");
+    let h = out["phases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["phase"] == "hold")
+        .unwrap();
+    assert!(f(&h["hold"]["start"]["hold_wns_ps"]) < 0.0, "{h}");
+    assert!(f(&h["hold"]["end"]["hold_wns_ps"]) >= 0.0, "{h}");
+    assert!(
+        h["hold"]["hold"]["buffers_inserted"].as_u64().unwrap() >= 1,
+        "{h}"
+    );
+    assert!(h["hold"]["kept_rounds"].as_u64().unwrap() > 0, "{h}");
+    assert!(h["hold"]["legalized"].is_object(), "{h}");
+}
