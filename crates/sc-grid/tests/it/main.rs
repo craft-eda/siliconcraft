@@ -6,5 +6,6 @@ mod density;
 mod layers;
 mod pins;
 mod rank;
+mod rates_wire;
 mod resource;
 mod tiles;

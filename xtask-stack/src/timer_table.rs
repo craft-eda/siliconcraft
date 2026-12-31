@@ -473,8 +473,20 @@ pub fn run(o: &Options) -> Result<()> {
     if o.split {
         split(&snap, &rules, &clock_nets, &table, o.drop_every, &job)?;
     }
+    // The cost of a trial net: the same build with every net routed by the source.
+    let mut timed: Vec<(&str, Option<Arc<TableWire>>)> = arms
+        .iter()
+        .filter(|a| a.0 != "trees")
+        .map(|(n, t)| (*n, t.clone()))
+        .collect();
+    if let Some((_, Some(pt))) = arms.iter().find(|a| a.0 == "pattern") {
+        timed.push((
+            "pattern-all-routed",
+            Some(Arc::new(pt.without_networks(|_| false))),
+        ));
+    }
     for &threads in &o.bench {
-        for (name, tbl) in arms.iter().filter(|a| a.0 != "trees") {
+        for (name, tbl) in &timed {
             bench_row(o, name, tbl.clone(), threads, &job)?;
         }
     }

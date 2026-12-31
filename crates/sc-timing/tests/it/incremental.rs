@@ -3624,3 +3624,163 @@ mod timing {
         assert!(an.is_empty());
     }
 }
+
+/// The extraction tables on two layers of a grid that holds every cell of the test designs.
+fn table_field() -> std::sync::Arc<sc_grid::rates::RateField> {
+    use sc_grid::rates::{LayerOcc, LayerRate, RateField};
+    const RULES: &[u8] = include_bytes!("../../../sc-rcx-rules/data/sky130hd-rcx_patterns.rules");
+    let (rules, _) = sc_rcx_rules::read(RULES, "rcx_patterns.rules").unwrap();
+    let g = |w, p, h| sc_rcx_rules::MetalGeom {
+        width_um: w,
+        pitch_um: p,
+        horizontal: h,
+    };
+    let e = sc_rcx_rules::Expect::new(
+        &rules,
+        &[
+            g(0.17, 0.46, false),
+            g(0.14, 0.34, true),
+            g(0.14, 0.46, false),
+            g(0.30, 0.68, true),
+            g(0.30, 0.92, false),
+            g(1.6, 3.4, true),
+        ],
+    );
+    let edges: Vec<i32> = (0..12).map(|i| (i - 1) * 1_000_000).collect();
+    let grid = sc_grid::tiles::TileGrid::from_edges(&edges, &edges).unwrap();
+    let layer = |metal, r| LayerRate {
+        metal,
+        width_um: 0.14,
+        r_kohm_per_um: r,
+        via_up_kohm: 0.01,
+        via_down_kohm: 0.02,
+    };
+    let tiles = grid.len();
+    let occ: Vec<LayerOcc> = (0..2)
+        .map(|_| LayerOcc {
+            signal: (0..tiles).map(|t| 1.0 + (t % 5) as f32).collect(),
+            supply: vec![0.0; tiles],
+            tracks: vec![10.0; tiles],
+        })
+        .collect();
+    std::sync::Arc::new(RateField::build(
+        &grid,
+        &e,
+        &[layer(2, 0.001), layer(3, 0.002)],
+        &occ,
+        &[],
+    ))
+}
+
+/// A router of nets for the tests: the pins in a chain, each joined to the one before.
+#[derive(Debug)]
+struct ChainSource;
+
+impl sc_timing::para::RouteSource for ChainSource {
+    fn network(
+        &self,
+        _net: sc_core::id::NetId,
+        pins: &[sc_timing::wire::NetPin],
+    ) -> Option<std::sync::Arc<sc_db::RcNet>> {
+        let mut rc = sc_db::RcNet::default();
+        let mut last: Option<sc_core::geom::Point> = None;
+        for (i, p) in pins.iter().enumerate() {
+            let at = p.at?;
+            rc.nodes.push(sc_db::RcNode {
+                pin: (!p.port).then(|| sc_core::id::PinId::new(p.id)),
+                at,
+                layer: None,
+            });
+            let um = last.map_or(0.0, |l| {
+                (f64::from(l.x - at.x).abs() + f64::from(l.y - at.y).abs()) / 1000.0
+            });
+            rc.gnd.push(0.1 * um + 0.05);
+            if i > 0 {
+                let k = u32::try_from(i).unwrap();
+                rc.res.push((k - 1, k, 0.002 * um + 0.01));
+            }
+            last = Some(at);
+        }
+        Some(std::sync::Arc::new(rc))
+    }
+}
+
+/// Every net takes its route from [`ChainSource`] (the table holds no network of its own).
+fn chain_table() -> std::sync::Arc<sc_timing::para::TableWire> {
+    std::sync::Arc::new(
+        sc_timing::para::TableWire::new(table_field(), [0, 1], true, Vec::new())
+            .with_source(std::sync::Arc::new(ChainSource)),
+    )
+}
+
+/// A timer on the committed placement of `db` with the estimate of `table`, and its estimator.
+fn table_timer(
+    db: &Db,
+    k: &TimingKnobs,
+    table: &std::sync::Arc<sc_timing::para::TableWire>,
+) -> (Timer, sc_timing::Estimator) {
+    let snap = db.snapshot();
+    let at = sc_db::DesignPlacement::of(db.id(), &snap);
+    let mut p = sc_timing::Estimator::new();
+    p.set_table(Some(std::sync::Arc::clone(table)));
+    let (mut t, _) =
+        Timer::from_db(db, &at, &mut p, k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    t.update(&Job::new(None)).unwrap();
+    (t, p)
+}
+
+/// With the estimate from the tables (every net routed by a source, the trees priced by the
+/// tiles where it fails) an incremental update equals a build from nothing, bit for bit, after
+/// every kind of edit, and `check_patched` finds nothing.
+#[test]
+fn with_a_table_the_incremental_update_equals_a_fresh_timer() {
+    let table = chain_table();
+    let k = knobs("correlate");
+    let mut d = design(150, 7, libs());
+    let (mut t, mut p) = table_timer(&d.db, &k, &table);
+    let list = edits(7, 25);
+    for (i, &e) in list.iter().enumerate() {
+        apply(&mut d, e);
+        let snap = d.db.snapshot();
+        let at = sc_db::DesignPlacement::of(d.db.id(), &snap);
+        t.sync(&d.db, &at, &mut p, &Job::new(None)).unwrap();
+        t.check_patched(&snap, &at, &p, &Job::new(None)).unwrap();
+        if i % 5 == 4 || i + 1 == list.len() {
+            let (mut f, _) = table_timer(&d.db, &k, &table);
+            assert_same_state(&mut t, &mut f, &format!("after edit {i} ({e:?})"));
+        }
+    }
+    let c = table.counts();
+    assert!(
+        c.routed.load(std::sync::atomic::Ordering::Relaxed) > 0,
+        "the source served no net"
+    );
+}
+
+/// The values of a timer with the table do not depend on the thread count.
+#[test]
+fn a_timer_with_a_table_gives_the_same_values_at_one_and_eight_threads() {
+    let table = chain_table();
+    let k = knobs("correlate");
+    let run = |threads: usize| {
+        sc_kernel::pool::run_at(threads, || {
+            let d = design(200, 3, libs());
+            let (mut t, _) = table_timer(&d.db, &k, &table);
+            everything(&mut t).0
+        })
+        .unwrap()
+    };
+    assert_eq!(run(1), run(8));
+}
+
+/// The estimate changes the values: the same design with and without it differs, so the two
+/// tests above would fail if the table were not read.
+#[test]
+fn a_table_changes_the_values_of_the_timer() {
+    let table = chain_table();
+    let k = knobs("correlate");
+    let d = design(100, 5, libs());
+    let (mut with, _) = table_timer(&d.db, &k, &table);
+    let mut without = fresh(&d.db, &k);
+    assert_ne!(everything(&mut with).0, everything(&mut without).0);
+}
