@@ -224,16 +224,17 @@ Updating the estimator as results arrive, with diagnostics.
 ## Extraction from routed shapes
 
 <GuideSection id="extraction-from-routed-shapes" written>
-After routing, `route.extract` builds an RC network for each routed net from its wires and vias and stores it for an RC corner. Run it on a routed design with the OpenRCX extraction rules file of the technology, which comes with the technology and is not part of the example kit:
+After routing, `route.extract` builds an RC network for each routed net from its wires and vias and stores it for an RC corner. It reads the extraction tables of the loaded library. The tables are the OpenRCX extraction rules file of the technology, which comes with the technology and is not part of the example kit. Give the file to `lib.build` with `-rcx_rules`, once, when you build the library of the kit; the library stores it with its other technology data:
 
 ```tcl
+lib.build -liberty corner.lib -tech_lef tech.lef -cell_lefs $cell_lefs -rcx_rules rcx_patterns.rules -out out/corner.sclib
 checkpoint.load out/counter-run/checkpoints/counter.sckpt
-route.extract -rules rcx_patterns.rules -label extract
+route.extract -label extract
 ```
 
-This script is not run here, because the kit has no rules file.
+This script is not run here, because the kit has no rules file. The build checks that the technology LEF has as many routing layers as the rules have metals (`LB0175`). A library built without tables gives `APP1481` here; the parameter `rules` of `route.extract` names a file to use in place of the tables of the library, which is how you try another rules file without a new library.
 
-The rules file must be the one of the technology of the loaded library: the library needs as many routing layers as the rules have metals (`APP1434`). Supply and special wires count as neighbours of the signal wires, so declare the supply nets and read the power grid into the design before you extract.
+The rules must be the ones of the technology of the loaded library: the library needs as many routing layers as the rules have metals (`APP1434` for a file given with `rules`). Supply and special wires count as neighbours of the signal wires, so declare the supply nets and read the power grid into the design before you extract.
 
 The output counts the nets, the nodes, the resistors and the capacitance to ground. Coupling capacitance is added to the capacitance to ground, and a note (`EXT0108`) says so. Once a net has a stored network the timer uses it in place of its estimate, whatever `timing.wire` says; a net without one keeps the estimate. An edit that changes the connections or the routed shapes of a net drops its stored network. To see which nets the timer times from a stored network, read the note `TIM0424` in the log of the next timing command.
 

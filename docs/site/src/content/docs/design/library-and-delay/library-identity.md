@@ -24,6 +24,14 @@ A technology LEF may have no `RESISTANCE` and `CAPACITANCE` on its routing layer
 - Extension point: the floorplan pin layers (`floorplan.init` `io_layers_horizontal` and `io_layers_vertical`, read by `sc-pins`, and `synth.wire.io_layers_horizontal` and `synth.wire.io_layers_vertical` of the trial placement) are chosen on their own, and there is no router. Both should read the same named range, so that the pins and the routes stay inside the layers the estimate assumes.
 
 
+## Extraction tables
+
+The extraction pattern tables of the technology (an OpenRCX rules file, `rcx_patterns.rules`) are the RC technology data of a kit, read once with the library. `lib.build` takes the file as `rcx_rules`, reads it with the rules reader (`sc-rcx-rules`), and stores the tables in the library (`Library::rcx_rules`, header, section counts, tables and rows, floats by their bits; the lookup index is built again on load, so a stored copy looks up as the original does). The input hash covers the bytes of the file (the path is not hashed), the body digest covers the stored tables, so two libraries with other tables have other identities. A library built without them stores none (the hash is then that of a build without the parameter), and the steps that need tables say so (`APP1481`).
+
+- The metals of the file are numbered from the lowest routing layer. The build checks that the technology LEF has as many routing layers as the file has metals (`LB0175`) and that no table names a metal outside the count the file declares (`LB0176`); a file the reader refuses is `LB0177` with the reader's codes. The loader (`Library::validate`) checks the same two things and that every number is finite.
+- A library set takes the tables of its first library, as it takes the layers.
+- `route.extract` takes the tables from the library; its parameter `rules` names a file that replaces them, and with neither the call is `APP1481`.
+
 ## Evidence
 
 - Correctness of caching. The fit and the readers are code, so a change to them can change the output without any change to the input files. A key made from the input files alone could return a stale library. Putting the tool build id in the key makes a stale hit impossible while the algorithms change often.

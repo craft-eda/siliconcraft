@@ -4,7 +4,7 @@ title: Parasitic extraction
 
 ## Decision
 
-`route.extract` builds an RC network for every routed net from its wires, vias and pins. It is level-1 table extraction with the pattern tables of the open-source OpenRCX rules files of the reference platforms [@openroad-rcx-code]. The tables are an input: the networks, the storage and the timer do not depend on where they come from.
+`route.extract` builds an RC network for every routed net from its wires, vias and pins. It is level-1 table extraction with the pattern tables of the open-source OpenRCX rules files of the reference platforms [@openroad-rcx-code]. The tables are technology data of the kit: `lib.build` reads the rules file once (`rcx_rules`), checks its metals against the routing layers of the technology LEF, and stores the tables in the library, as part of its input hash and its identity (`Library::rcx_rules`, parsed at the build and at the load, never per call). `route.extract` and the commands that extract take them from the loaded library; its parameter `rules` is an override for another file. The networks, the storage and the timer do not depend on where the tables come from.
 
 The extraction computes every term that OpenRCX computes, by the rules of OpenRCX, so that the error of each term against OpenRCX is small and terms cannot cancel. Source lines below are files of OpenRCX at the commit of [@openroad-rcx-code].
 

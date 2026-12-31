@@ -4,7 +4,7 @@
 
 Layer 1, see `xtask/layers.toml`. The reader of OpenRCX extraction rules files (pattern tables, `rcx_patterns.rules`) and the table lookup of the extractor, without the database.
 
-- Depends on `sc-api` only; never on `sc-db`.
+- Depends on `sc-api` and `sc-format`; never on `sc-db` (`sc-db` depends on this crate, a same-layer exception in `xtask/layers.toml`: the library stores a `Rules`). `Rules` is `Serialize`, `Deserialize` and `JsonSchema` through its stored form `RulesData` (header and tables); the lookup index is built again on load.
 - Units inside the model: um, fF, kOhm. The conversion from the file is in the doc comment of `Row` and in `read.rs`.
 - Codes keep the prefix `RCX` (`codes.rs`): `RCX01xx` for the reader.
 - The reader takes the class of each keyword from `CONSTRUCTS` (`constructs.rs`); `data/rcx-inventory.tsv` lists the keywords and forms of the rules reader of OpenRCX with file and function. A new keyword needs a row and an inventory line.

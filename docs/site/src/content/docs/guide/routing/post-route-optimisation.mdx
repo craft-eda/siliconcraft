@@ -27,9 +27,11 @@ Rounds of change and route.
 Routing adds wire delay that the placed timing did not see, so a design that met setup after placement can miss it after routing. `route.repair_setup` wins part of that back on the routed design. Run `route.extract` first: the step reads the timer on extracted wires, and decides on them.
 
 ```tcl
-route.extract -rules rcx_patterns.rules -label extract
-route.repair_setup -rules rcx_patterns.rules -max_rounds 3 -label setup
+route.extract -label extract
+route.repair_setup -max_rounds 3 -label setup
 ```
+
+Both read the extraction tables of the library (see [Extraction](/guide/timing/extraction/)); `-rules` gives a rules file in their place.
 
 A round repairs setup with the setup phase of `optimize` (the cells it changes go to free sites), routes the changed nets again with the ECO and extracts them. The round is kept only when the route is legal, hold is no worse (a design with hold at or above 0 keeps it at or above 0), and the worst setup slack, then the total negative slack, are better than before the round. The first round that is not better is taken back and ends the step, so the result is never worse than the design you gave it, and it is the best round seen. A design that already meets setup is only timed. Run the antenna repair after it, then extract again for the final report.
 

@@ -3,7 +3,7 @@ title: sc-db
 description: The design database, checkpoints, compiled libraries and constraints.
 ---
 
-Layer 1. It may use `sc-mmap`, its same-layer exception.
+Layer 1. It may use `sc-mmap` and `sc-rcx-rules`, its same-layer exceptions.
 
 `sc-db` owns the design database:
 

@@ -167,6 +167,8 @@ lib.build -liberty corner.lib -tech_lef tech.lef -cell_lefs $cell_lefs -out out/
 
 This block shows the form of the options with made-up file names and values and is not run. A value in `-layer_rc` replaces the value of the LEF file for that layer, with a note that gives both.
 
+The extraction tables of the technology (the OpenRCX rules file) are technology data too. Give the file to `lib.build` with `-rcx_rules` and the library stores it, so `route.extract` and the steps that extract take them from the loaded library. The build checks that the number of routing layers of the LEF equals the number of metals of the file (`LB0175`). A library without tables is allowed; the steps that need them say so (`APP1481`).
+
 Which layers the estimate uses is a choice of the flow, not of the library. By default the timer takes the mean over all routing layers. The knob `wire.signal_layer_range` names the lowest and the highest layer that signal nets use, `wire.clock_layer_range` the same for the nets of the clock network:
 
 ```tcl
