@@ -742,6 +742,15 @@ impl Timer {
     ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
         crate::build::checkpoint(Some(job), "timer.entry")?;
         same_generation(placement, &snap.design)?;
+        if knobs.wire == "table" {
+            crate::table_source::attach(
+                snap,
+                para,
+                knobs,
+                all_placed(&snap.design, placement),
+                job,
+            )?;
+        }
         let src = NetlistSource::new_checked(snap, Some(job), cut_blocks)?;
         let no_load = src.block_input_pins();
         let libs = snap
@@ -887,8 +896,15 @@ impl Timer {
         job: &Job,
     ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
         let resolved;
-        let knobs = if cfg.knobs.wire == "auto" || cfg.knobs.clocks == "auto" {
+        let knobs = if cfg.knobs.wire == "auto"
+            || cfg.knobs.wire == "table"
+            || cfg.knobs.clocks == "auto"
+        {
             let mut k = cfg.knobs.clone();
+            // `table` is the Steiner model with the table on the estimator (`table_source`).
+            if k.wire == "table" {
+                "steiner".clone_into(&mut k.wire);
+            }
             if k.wire == "auto" {
                 let placed = wires.design.is_some_and(|d| all_placed(d, wires.placement));
                 crate::knobs::wire_for(placed).clone_into(&mut k.wire);

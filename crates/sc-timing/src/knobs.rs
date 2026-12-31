@@ -67,8 +67,22 @@ sc_api::knobs! {
         buffered_depth: String = "ceil", one_of("ceil", "continuous"), proposed, experimental, semantic;
         /// The wire model: `auto` takes `steiner` when every instance of the design is placed
         /// and `none` otherwise (resolved where the timer is built, see `wire_for`), `none` has
-        /// no wire, `steiner` builds Steiner trees with unit RC and needs a placed design.
-        wire: String = "auto", one_of("auto", "none", "steiner"), proposed, experimental, semantic;
+        /// no wire, `steiner` builds Steiner trees with unit RC and needs a placed design,
+        /// `table` is `steiner` with the estimate from the extraction tables of the library and
+        /// the global route (the stored one, else the pattern routes of the placement; needs a
+        /// placed design, the tables in the library and `timing.table_tile_um`,
+        /// `timing.table_layer_range` when no route is stored).
+        wire: String = "auto", one_of("auto", "none", "steiner", "table"), proposed, experimental, semantic;
+        /// The side of a `GCell` in um of the pattern routes that give `timing.wire = table` its
+        /// occupancy when the design has no stored global route; the value the flow gives
+        /// `route.global`. Not above 0: unset (`APP1483` when a table needs it).
+        table_tile_um: f64 = -1.0, range(-1.0, 1.0e9), proposed, experimental, semantic;
+        /// The lowest and the highest routing layer of those routes, as `route.global` takes
+        /// them; empty: unset.
+        table_layer_range: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
+        /// Whether the nets of the clock network take the estimate of `timing.wire = table`
+        /// (`true`) or the rates of the wire knobs (`false`).
+        table_clock: bool = false, any, proposed, experimental, semantic;
         /// The mode of the clocks: `auto` takes `propagated` once the design has a clock tree
         /// record and `sdc` before it (resolved where the timer is built, see `clocks_for`),
         /// `sdc` takes `set_propagated_clock` of the constraints, `propagated` times every
@@ -260,6 +274,13 @@ sc_api::knobs! {
 #[must_use]
 pub fn wire_for(placed: bool) -> &'static str {
     if placed { "steiner" } else { "none" }
+}
+
+/// The wire model of a command that always times with wires (`io.write_spef`, `cts.refine`):
+/// `table` when the knob says so, else `steiner`, whatever else the knob says.
+#[must_use]
+pub fn wired(wire: &str) -> &'static str {
+    if wire == "table" { "table" } else { "steiner" }
 }
 
 /// The clock mode `timing.clocks = auto` resolves to: `propagated` when the design has a clock

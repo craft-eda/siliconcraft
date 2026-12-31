@@ -34,6 +34,10 @@ struct Inner {
     /// handle its parent has when it is made. Weak: a clone of the job that outlives its step
     /// must not hold the `step` span open.
     live: OnceLock<LiveWeak>,
+    /// The wire table source of the step: one value that the timer builders read (`Job::source`).
+    /// Set by the session before a command runs; a child or a meter view takes the value its
+    /// parent has when it is made.
+    source: Mutex<Option<Arc<dyn std::any::Any + Send + Sync>>>,
 }
 
 /// The job and the analysis a meter view charges.
@@ -53,6 +57,7 @@ impl Inner {
             meter: Mutex::new(BTreeMap::new()),
             sink,
             live: OnceLock::new(),
+            source: Mutex::new(None),
         })
     }
 
@@ -113,6 +118,7 @@ impl Job {
         });
         let child = Self(Inner::new(Arc::clone(&self.0.cancelled), budget, sink));
         child.inherit_live(self);
+        child.inherit_source(self);
         child
     }
 
@@ -127,6 +133,43 @@ impl Job {
     #[must_use]
     pub fn live(&self) -> Live {
         self.0.live.get().map(LiveWeak::upgrade).unwrap_or_default()
+    }
+
+    /// Sets the source of the wire table of the command (`None` takes it away). The value is
+    /// one type that the engine that reads it knows (`sc_timing::TableSource`): the job only
+    /// carries it, so the timer builders of a command get it without a new argument.
+    pub fn set_source(&self, source: Option<Arc<dyn std::any::Any + Send + Sync>>) {
+        *self
+            .0
+            .source
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = source;
+    }
+
+    /// The value set by [`Job::set_source`] when it is a `T`.
+    #[must_use]
+    pub fn source<T: std::any::Any + Send + Sync>(&self) -> Option<Arc<T>> {
+        let v = self
+            .0
+            .source
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()?;
+        v.downcast::<T>().ok()
+    }
+
+    fn inherit_source(&self, parent: &Job) {
+        let v = parent
+            .0
+            .source
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        *self
+            .0
+            .source
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = v;
     }
 
     fn inherit_live(&self, parent: &Job) {
@@ -151,6 +194,7 @@ impl Job {
             Some(Sink { root, name }),
         ));
         view.inherit_live(self);
+        view.inherit_source(self);
         view
     }
 

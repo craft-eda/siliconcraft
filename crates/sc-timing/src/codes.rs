@@ -125,6 +125,8 @@ pub const SEGMENT_LAYER_NO_R: Code = Code::error("TIM0457");
 pub const SEGMENT_NO_LAYER: Code = Code::error("TIM0458");
 /// The library has no cut layer between two routing layers of a via stack of the signal wires.
 pub const NO_CUT_LAYER: Code = Code::warning("TIM0459");
+/// `timing.wire = table` and the command that builds the timer gives it no source of the tables.
+pub const TABLE_NO_SOURCE: Code = Code::error("TIM0460");
 
 /// The design has no top module.
 pub const NO_TOP: Code = Code::error("TIM0102");
@@ -1366,6 +1368,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The resistance of a signal wire is computed per segment, on one routing layer per direction: the lowest horizontal and the lowest vertical routing layer of `wire.signal_layer_range`, or, with no range, above the lowest routing layer, which holds the pins. One of the two layers has no resistance per micron in the library. The message names the layer. Give the value with the `lib.build` parameter `layer_rc`, set the range so that it starts above the layer, or set `wire.signal_r_kohm_per_um` to give the wires one rate per micron with no via. Severity: error.",
     },
     CodeInfo {
+        code: TABLE_NO_SOURCE,
+        summary: "timing.wire = table and the command has no source of the tables",
+        explanation: "`timing.wire = table` times the wires with the estimate from the extraction tables of the library and the global route of the design. The command that builds the timer has to give it the source that builds the tables (the session does for every command of a step); this timer was built by a caller that did not. Use `timing.wire = steiner`, or run the command in a step. Severity: error.",
+    },
+    CodeInfo {
         code: SEGMENT_NO_LAYER,
         summary: "no routing layer of a direction for the signal wires",
         explanation: "The resistance of a signal wire is computed per segment, on one routing layer per direction: the lowest horizontal and the lowest vertical routing layer of `wire.signal_layer_range`, or, with no range, above the lowest routing layer, which holds the pins. Those layers have no horizontal or no vertical layer. The message names the direction and says whether a range is set. Set a range that holds a layer of each direction, or set `wire.signal_r_kohm_per_um` to give the wires one rate per micron with no via. Severity: error.",
@@ -2486,7 +2493,7 @@ mod tests {
                 "TIM0427", "TIM0428", "TIM0429", "TIM0430", "TIM0431", "TIM0432", "TIM0434",
                 "TIM0435", "TIM0436", "TIM0437", "TIM0438", "TIM0439", "TIM0440", "TIM0441",
                 "TIM0442", "TIM0443", "TIM0448", "TIM0449", "TIM0450", "TIM0451", "TIM0452",
-                "TIM0453", "TIM0454", "TIM0455", "TIM0456", "TIM0457", "TIM0458", "TIM0459",
+                "TIM0453", "TIM0454", "TIM0455", "TIM0456", "TIM0457", "TIM0458", "TIM0459", "TIM0460",
                 "TIM0501", "TIM0503", "TIM0504", "TIM0505", "TIM0506", "TIM0507", "TIM0508",
                 "TIM0509", "TIM0510", "TIM0511", "TIM0512", "TIM0513", "TIM0514", "TIM0515",
                 "TIM0516", "TIM0601", "TIM0602", "TIM0603", "TIM0604", "TIM0605", "TIM0606",

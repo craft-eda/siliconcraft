@@ -58,6 +58,7 @@ pub mod sdf;
 pub mod skew;
 pub mod source;
 pub mod stage;
+pub mod table_source;
 #[cfg(test)]
 mod testdb;
 pub mod timer;
@@ -82,6 +83,7 @@ pub use prop::wire::Buffered;
 pub use ready::{SlackFigures, TimingGuard, TimingReady};
 pub use regime::{Regime, regime};
 pub use source::TimingSource;
+pub use table_source::{TableSource, TableSources};
 pub use timer::{SharedPack, Timer};
 pub use types::{ArcId, ClockId, El, NetIdx, Rf, Scenario, TagId, VertexId};
 pub use view::{

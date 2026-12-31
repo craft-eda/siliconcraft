@@ -637,9 +637,14 @@ impl sc_kernel::Analysis for Timing {
     /// the first call of that step, so the notes of a step do not depend on whether its timer
     /// was built or kept. Inside a step the build notes are raised once: a second holder of the
     /// same step (the next pass of the command) gets only the notes of the values that changed.
+    ///
+    /// A placed value whose estimator holds a table (`timing.wire = table`) does not cross: the
+    /// table is of the placement and the route of the step that made it, and the next step
+    /// builds its own.
     fn cross_step(&mut self) {
         match &mut self.state {
             State::Gain(g) => g.crossed = true,
+            State::Placed(p) if p.para.table().is_some() => self.state = State::Empty,
             State::Placed(p) => p.notes_due = true,
             State::Empty => {}
         }

@@ -3970,3 +3970,73 @@ fn a_buffer_trial_equals_its_commit_with_a_table_that_has_a_source() {
     }
     assert!(compared >= 8, "{compared} trials");
 }
+
+/// A source of tables that hands out one table and counts the requests.
+struct FixedSource {
+    table: std::sync::Arc<sc_timing::para::TableWire>,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl sc_timing::TableSource for FixedSource {
+    fn table(
+        &self,
+        _: &sc_db::Snapshot,
+        _: &TimingKnobs,
+        _: &Job,
+    ) -> Result<std::sync::Arc<sc_timing::para::TableWire>, sc_api::diag::Diagnostic> {
+        self.calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(std::sync::Arc::clone(&self.table))
+    }
+}
+
+/// `timing.wire = table` takes the table from the source of the job, once for a timer, and the
+/// values are those of a timer given the same table through its estimator.
+#[test]
+fn timing_wire_table_reads_the_source_of_the_job() {
+    let table = chain_table();
+    let mut k = knobs("correlate");
+    "table".clone_into(&mut k.wire);
+    let d = design(100, 5, libs());
+    let source = std::sync::Arc::new(FixedSource {
+        table: std::sync::Arc::clone(&table),
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let job = Job::new(None);
+    job.set_source(Some(std::sync::Arc::new(sc_timing::TableSources(
+        source.clone(),
+    ))));
+    let snap = d.db.snapshot();
+    let (mut t, _) = Timer::new(&snap, &k, &WireKnobs::default(), &job).unwrap();
+    t.update_full(&job).unwrap();
+    assert_eq!(source.calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert_eq!(t.wire_name(), "steiner");
+    let mut steiner = knobs("correlate");
+    "steiner".clone_into(&mut steiner.wire);
+    let (mut by_hand, _) = table_timer(&d.db, &steiner, &table);
+    assert_eq!(everything(&mut t).0, everything(&mut by_hand).0);
+    // A child job and a meter view of the job carry the source too.
+    let child = job.child(None);
+    Timer::new(&snap, &k, &WireKnobs::default(), &child).unwrap();
+    Timer::new(&snap, &k, &WireKnobs::default(), &job.meter("timing")).unwrap();
+    assert_eq!(source.calls.load(std::sync::atomic::Ordering::Relaxed), 3);
+}
+
+/// With no source on the job, `timing.wire = table` is `TIM0460`; an estimator that has a table
+/// needs none; a design with no placement is `TIM0404` as for `steiner`.
+#[test]
+fn timing_wire_table_without_a_source_is_an_error() {
+    let mut k = knobs("correlate");
+    "table".clone_into(&mut k.wire);
+    let d = design(60, 2, libs());
+    let snap = d.db.snapshot();
+    let e = Timer::new(&snap, &k, &WireKnobs::default(), &Job::new(None))
+        .err()
+        .unwrap();
+    assert_eq!(e.code().as_str(), "TIM0460", "{e:?}");
+    let table = chain_table();
+    let mut p = sc_timing::Estimator::new();
+    p.set_table(Some(table));
+    let at = sc_db::DesignPlacement::of(d.db.id(), &snap);
+    Timer::from_db(&d.db, &at, &mut p, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+}
