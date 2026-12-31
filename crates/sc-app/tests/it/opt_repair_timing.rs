@@ -72,7 +72,7 @@ fn knob(c: &mut Ctx, k: &str, v: KnobValue) {
 }
 
 /// The placed design.
-fn start(
+pub(super) fn start(
     dir: &Path,
     n: usize,
     period: f64,

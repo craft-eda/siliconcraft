@@ -352,6 +352,20 @@ pub const STEP_ONE_CORNER: Code = Code::note("APP1427");
 pub const EXTRACT_LAYER_COUNT: Code = Code::error("APP1434");
 /// `route.extract` has no extraction rules: no `rules` file and none in the library.
 pub const EXTRACT_NO_RULES: Code = Code::error("APP1481");
+/// `timing.wire = table` and the loaded library has no extraction tables.
+pub const WIRE_TABLE_NO_RULES: Code = Code::error("APP1482");
+/// `timing.wire = table` on a design with no stored global route and no grid inputs.
+pub const WIRE_TABLE_NO_GRID: Code = Code::error("APP1483");
+/// A layer of the wire table has no metal number or no geometry in the extraction tables.
+pub const WIRE_TABLE_NO_METAL: Code = Code::error("APP1484");
+/// A layer of the wire table has no resistance per um.
+pub const WIRE_TABLE_NO_WIRE_R: Code = Code::error("APP1485");
+/// A cut layer between two layers of the wire table has no resistance.
+pub const WIRE_TABLE_NO_CUT_R: Code = Code::error("APP1486");
+/// The library set of the wire table has no database unit per micron.
+pub const WIRE_TABLE_NO_DBU: Code = Code::error("APP1487");
+/// The wire table of `timing.wire = table` cannot be built.
+pub const WIRE_TABLE_BUILD: Code = Code::error("APP1488");
 /// `power.report` names a scenario the design does not have.
 pub const UNKNOWN_POWER_SCENARIO: Code = Code::error("APP1441");
 /// `power.report` cannot write the file of `nets_out`.
@@ -1220,6 +1234,41 @@ pub const CODES: &[CodeInfo] = &[
         code: EXTRACT_NO_RULES,
         summary: "no extraction rules: no file and none in the library",
         explanation: "`route.extract` and the commands that extract (`route.repair_setup`) take the extraction pattern tables from the loaded library, or from the `rules` file when one is given. The call gives no `rules` and the library was built without tables. Build the library with the `rcx_rules` parameter of `lib.build`, or give the rules file in `rules`. Severity: error.",
+    },
+    CodeInfo {
+        code: WIRE_TABLE_NO_RULES,
+        summary: "timing.wire = table and the library has no extraction tables",
+        explanation: "`timing.wire = table` estimates the wires from the extraction pattern tables of the loaded library. The library was built without them. Build it with the `rcx_rules` parameter of `lib.build` (the OpenRCX rules file of the technology), or time with `timing.wire = steiner`. Severity: error.",
+    },
+    CodeInfo {
+        code: WIRE_TABLE_NO_GRID,
+        summary: "timing.wire = table has no global route and no grid to make one on",
+        explanation: "With no stored global route (`route.global`) the estimate of `timing.wire = table` routes every net of the placement with the pattern router, on the grid the flow gives `route.global`. The knob `timing.table_tile_um` (the side of a `GCell` in um, above 0) or `timing.table_layer_range` (the lowest and the highest routing layer, two names) is not set. The message names it. Give the values of the `route.global` step of the flow, or run `route.global` before the step. Severity: error.",
+    },
+    CodeInfo {
+        code: WIRE_TABLE_NO_METAL,
+        summary: "a layer of the wire table has no metal number or no geometry in the tables",
+        explanation: "The estimate from the extraction tables numbers the routing layers of the library from the bottom and reads the width of each layer from the tables. A layer of the global route is no routing layer of the library, or the tables have no row for its metal. The message names the layer. Use the rules file of the technology of the library. Severity: error.",
+    },
+    CodeInfo {
+        code: WIRE_TABLE_NO_WIRE_R,
+        summary: "a layer of the wire table has no resistance per um",
+        explanation: "The estimate from the extraction tables takes the resistance per um of a layer from the tables, or from the library when the tables have none. Neither gives it for the layer in the message, and a resistance of 0 is never assumed. Give the value with the `lib.build` parameter `layer_rc`, or use a rules file with a `RESOVER` row for the metal. Severity: error.",
+    },
+    CodeInfo {
+        code: WIRE_TABLE_NO_CUT_R,
+        summary: "a cut layer of the wire table has no resistance",
+        explanation: "The estimate from the extraction tables adds the resistance of the cut layers between the layers of the route to the via stacks. The cut layer in the message has none in the library, and a resistance of 0 is never assumed. Read a technology LEF whose cut layers have a `RESISTANCE`, or give it with `lib.build`. Severity: error.",
+    },
+    CodeInfo {
+        code: WIRE_TABLE_NO_DBU,
+        summary: "the library set of the wire table has no database unit per micron",
+        explanation: "The estimate from the extraction tables turns the width and the pitch of the layers from database units to um with the database unit of the library set, which is 0 here (a set without a library). A unit of 1000 per um is never assumed. Severity: error.",
+    },
+    CodeInfo {
+        code: WIRE_TABLE_BUILD,
+        summary: "the wire table of timing.wire = table cannot be built",
+        explanation: "The table could not be made from the placement, the library and the global route; the message gives the first problem (no library, a library whose routing layers are not the metals of the tables, a route read from guides that has no capacity inputs, a layer of the route that the library lacks, an error of the router). Severity: error.",
     },
     CodeInfo {
         code: UNKNOWN_POWER_SCENARIO,

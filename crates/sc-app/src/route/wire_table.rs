@@ -1,8 +1,9 @@
 //! The wire estimate from the extraction tables and the stored global route, for the timer:
 //! the rate field of the route and the estimated RC network of each of its nets.
 //!
-//! The source of the tables is the argument `rules` of [`inputs`] and [`table`], the one place
-//! the library accessor of the tables takes over. Nothing here is fitted on a routed design.
+//! The source of the tables is the library (`LibSet::rcx_rules`), read by [`AppTables`], which
+//! the session gives to every command of a step with `timing.wire = table`; the argument `rules`
+//! of [`inputs`] and [`table`] is for the harness. Nothing here is fitted on a routed design.
 //!
 //! - [`inputs`] turns the stored route, the tracks of its grid and the tables into what
 //!   [`RateField::build`] reads (the occupancy of every tile and layer, the run laws, the layer
@@ -12,6 +13,7 @@
 
 use std::sync::Arc;
 
+use sc_api::diag::{Code, Diagnostic};
 use sc_api::knob::Knobs as _;
 use sc_core::geom::Point;
 use sc_core::id::NetId;
@@ -38,6 +40,57 @@ use sc_timing::para::{RouteSource, TableWire};
 use sc_timing::wire::NetPin;
 
 use super::estimate::{model_view, prepare, scope_of};
+
+/// Why a table or its inputs cannot be made: the text, and the code when the case has one of its
+/// own (`APP1482` to `APP1487`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableError {
+    /// The code of the case, if it has one.
+    pub code: Option<Code>,
+    /// The text.
+    pub message: String,
+}
+
+impl TableError {
+    fn coded(code: Code, message: impl Into<String>) -> Self {
+        TableError {
+            code: Some(code),
+            message: message.into(),
+        }
+    }
+
+    /// The diagnostic of the error: its code, else `APP1488`.
+    #[must_use]
+    pub fn diagnostic(self) -> Diagnostic {
+        Diagnostic::new(
+            self.code.unwrap_or(crate::codes::WIRE_TABLE_BUILD),
+            self.message,
+        )
+    }
+}
+
+impl std::fmt::Display for TableError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for TableError {}
+
+impl From<String> for TableError {
+    fn from(message: String) -> Self {
+        TableError {
+            code: None,
+            message,
+        }
+    }
+}
+
+impl From<&str> for TableError {
+    fn from(message: &str) -> Self {
+        TableError::from(message.to_owned())
+    }
+}
 
 /// What the rate field of a stored route is built from.
 pub struct Inputs {
@@ -73,46 +126,83 @@ impl Inputs {
     }
 }
 
+/// The sum of the resistances of the cut layers of `range`.
+fn cut_sum<'a>(
+    range: impl Iterator<Item = &'a sc_db::library::model::Layer>,
+) -> Result<f64, TableError> {
+    range
+        .filter(|l| l.kind == LayerKind::Cut)
+        .map(|l| {
+            l.via_r_kohm.ok_or_else(|| {
+                TableError::coded(
+                    crate::codes::WIRE_TABLE_NO_CUT_R,
+                    format!("the cut layer {} has no resistance", l.name),
+                )
+            })
+        })
+        .sum()
+}
+
 /// The rates of the layers of the route: metal, width, resistance per um and the cuts of the
 /// via stack above each (and below the first layer).
+///
+/// # Errors
+/// `APP1484` for a layer with no metal number or no geometry in the tables, `APP1485` for a
+/// layer with no resistance per um, `APP1486` for a cut layer of a stack with no resistance.
 fn layer_rates(
     lib_layers: &[sc_db::library::model::Layer],
     positions: &[usize],
     metal_of_layer: &[Option<u8>],
     expect: &Expect,
-) -> Vec<LayerRate> {
+) -> Result<Vec<LayerRate>, TableError> {
     positions
         .iter()
         .enumerate()
         .map(|(i, &p)| {
-            let metal = usize::from(metal_of_layer[p].unwrap_or(1));
-            let via_up = positions.get(i + 1).map_or(0.0, |&q| {
-                lib_layers[p + 1..q]
-                    .iter()
-                    .filter(|l| l.kind == LayerKind::Cut)
-                    .filter_map(|l| l.via_r_kohm)
-                    .sum()
-            });
-            LayerRate {
-                metal,
-                via_down_kohm: if i == 0 {
+            let name = &lib_layers[p].name;
+            let no_metal = |what: &str| {
+                TableError::coded(
+                    crate::codes::WIRE_TABLE_NO_METAL,
+                    format!("the layer {name} {what}"),
+                )
+            };
+            let metal = metal_of_layer[p]
+                .map(usize::from)
+                .ok_or_else(|| no_metal("of the route has no metal number"))?;
+            let width_um = expect
+                .geom(metal)
+                .ok_or_else(|| no_metal("has no geometry in the tables"))?
+                .width_um;
+            let r_kohm_per_um = expect
+                .res_per_um(metal)
+                .or(lib_layers[p].r_kohm_per_um)
+                .ok_or_else(|| {
+                    TableError::coded(
+                        crate::codes::WIRE_TABLE_NO_WIRE_R,
+                        format!("the layer {name} has no resistance per um"),
+                    )
+                })?;
+            let via_up_kohm = match positions.get(i + 1) {
+                Some(&q) => cut_sum(lib_layers[p + 1..q].iter())?,
+                None => 0.0,
+            };
+            let via_down_kohm = if i == 0 {
+                cut_sum(
                     lib_layers[..p]
                         .iter()
                         .rev()
-                        .take_while(|l| l.kind != LayerKind::Routing)
-                        .filter(|l| l.kind == LayerKind::Cut)
-                        .filter_map(|l| l.via_r_kohm)
-                        .sum()
-                } else {
-                    0.0
-                },
-                width_um: expect.geom(metal).map_or(0.0, |g| g.width_um),
-                r_kohm_per_um: expect
-                    .res_per_um(metal)
-                    .or(lib_layers[p].r_kohm_per_um)
-                    .unwrap_or(0.0),
-                via_up_kohm: via_up,
-            }
+                        .take_while(|l| l.kind != LayerKind::Routing),
+                )?
+            } else {
+                0.0
+            };
+            Ok(LayerRate {
+                metal,
+                via_down_kohm,
+                width_um,
+                r_kohm_per_um,
+                via_up_kohm,
+            })
         })
         .collect()
 }
@@ -121,12 +211,21 @@ fn layer_rates(
 ///
 /// # Errors
 /// The text of the first problem: no library, a library whose routing layers are not the
-/// metals of the tables, a route with no capacity inputs (read from guides), a layer of the
-/// route that the library lacks, the errors of the tracks of the grid.
-pub fn inputs(snap: &Snapshot, g: &Groute, rules: &Rules, job: &Job) -> Result<Inputs, String> {
+/// metals of the tables, a library with no database unit (`APP1487`), a route with no capacity
+/// inputs (read from guides), a layer of the route that the library lacks, a layer with no
+/// metal number, geometry or resistance and a cut layer with none (`APP1484` to `APP1486`), the
+/// errors of the tracks of the grid.
+pub fn inputs(snap: &Snapshot, g: &Groute, rules: &Rules, job: &Job) -> Result<Inputs, TableError> {
     let d = &snap.design;
     let libs = d.libs.as_ref().ok_or("the design has no library")?;
     let lib_layers = libs.layers();
+    let dbu = f64::from(libs.dbu_per_micron());
+    if dbu <= 0.0 {
+        return Err(TableError::coded(
+            crate::codes::WIRE_TABLE_NO_DBU,
+            "the library set has no database unit per micron",
+        ));
+    }
     // Metal numbers from the bottom: the routing layers of the library in order.
     let mut metal_of_layer: Vec<Option<u8>> = Vec::new();
     let mut next = 1_u8;
@@ -143,7 +242,8 @@ pub fn inputs(snap: &Snapshot, g: &Groute, rules: &Rules, job: &Job) -> Result<I
             "the library has {} routing layers and the rules {} metals",
             next - 1,
             rules.layer_count
-        ));
+        )
+        .into());
     }
     let inputs = g
         .grid
@@ -162,8 +262,8 @@ pub fn inputs(snap: &Snapshot, g: &Groute, rules: &Rules, job: &Job) -> Result<I
             let horizontal = l.direction == Some(Direction::Horizontal);
             let pitch = if horizontal { l.pitch.y } else { l.pitch.x };
             MetalGeom {
-                width_um: f64::from(l.width) / 1000.0,
-                pitch_um: f64::from(pitch) / 1000.0,
+                width_um: f64::from(l.width) / dbu,
+                pitch_um: f64::from(pitch) / dbu,
                 horizontal,
             }
         })
@@ -180,7 +280,7 @@ pub fn inputs(snap: &Snapshot, g: &Groute, rules: &Rules, job: &Job) -> Result<I
                 .ok_or_else(|| format!("layer {} of the route is not in the library", gl.name))
         })
         .collect::<Result<_, _>>()?;
-    let layers = layer_rates(lib_layers, &positions, &metal_of_layer, &expect);
+    let layers = layer_rates(lib_layers, &positions, &metal_of_layer, &expect)?;
     let rg = g.route_grid(None).map_err(|e| e.message)?;
     let demand = g.demand(&rg).map_err(|e| e.message)?;
     let occ = occupancy(g, &demand, &free, &nominal, &supply).map_err(|e| e.message)?;
@@ -310,7 +410,7 @@ struct Core {
 }
 
 /// The field and the networks of the route `g` of `snap` under the tables `rules`.
-fn core_of(snap: &Snapshot, g: &Groute, rules: &Rules, job: &Job) -> Result<Core, String> {
+fn core_of(snap: &Snapshot, g: &Groute, rules: &Rules, job: &Job) -> Result<Core, TableError> {
     let inp = inputs(snap, g, rules, job)?;
     let field = inp.field();
     let pins = pins_of(&snap.design);
@@ -355,7 +455,7 @@ pub fn table(
     rules: &Rules,
     clock: bool,
     job: &Job,
-) -> Result<Arc<TableWire>, String> {
+) -> Result<Arc<TableWire>, TableError> {
     let g = snap
         .design
         .ext::<Groute>(&GROUTE)
@@ -377,7 +477,7 @@ pub fn table_with_source(
     rules: &Rules,
     clock: bool,
     job: &Job,
-) -> Result<Arc<TableWire>, String> {
+) -> Result<Arc<TableWire>, TableError> {
     let g = snap
         .design
         .ext::<Groute>(&GROUTE)
@@ -410,7 +510,7 @@ fn routed_router(
     inputs: &GrouteCapacity,
     stored: Option<&Groute>,
     job: &Job,
-) -> Result<(PatternEstimator, Vec<RoutingLayer>), String> {
+) -> Result<(PatternEstimator, Vec<RoutingLayer>), TableError> {
     let mut env = env_of(inputs, job);
     let text = |d: sc_api::diag::Diagnostic| d.message;
     let scope =
@@ -511,7 +611,7 @@ pub fn pattern_table(
     rules: &Rules,
     clock: bool,
     job: &Job,
-) -> Result<Arc<TableWire>, String> {
+) -> Result<Arc<TableWire>, TableError> {
     let (est, layers) = routed_router(snap, inputs, None, job)?;
     let g = groute_of(est.router(), &layers, inputs.clone());
     let c = core_of(snap, &g, rules, job)?;
@@ -584,5 +684,208 @@ impl RouteSource for PatternSource {
             })
             .collect();
         Some(Arc::new(rc_net(&np.network?, &pin_at, &self.positions)))
+    }
+}
+
+/// The tables of the commands of a step with `timing.wire = table`: the extraction tables of the
+/// library, the stored global route (else the pattern routes of the placement on the grid of
+/// `timing.table_tile_um` and `timing.table_layer_range`) and the placement of the snapshot.
+///
+/// One table serves every timer of the command that asks for the same epoch (the lock is kept
+/// while a table is built, so timers built at once in parallel share it); another epoch builds
+/// a new one. The demand of a table is frozen between builds (the design page "Wire capacitance
+/// from the tables and the global route").
+#[derive(Default)]
+pub struct AppTables {
+    made: std::sync::Mutex<Option<Made>>,
+}
+
+/// The table of one epoch and one choice of clock nets.
+struct Made {
+    epoch: sc_core::id::Epoch,
+    clock: bool,
+    table: Arc<TableWire>,
+}
+
+impl AppTables {
+    /// The grid, layers and reserve the pattern routes of a design with no stored route run on:
+    /// the tile and the layer range of the knobs, the reserve of `route.estimate` at its
+    /// defaults.
+    ///
+    /// # Errors
+    /// `APP1483` when the tile is not set or the layer range is not two names.
+    fn grid_of(k: &sc_timing::TimingKnobs) -> Result<GrouteCapacity, TableError> {
+        let need = |what: &str| {
+            TableError::coded(
+                crate::codes::WIRE_TABLE_NO_GRID,
+                format!("the design has no stored global route and `{what}` is not set"),
+            )
+        };
+        if k.table_tile_um.is_nan() || k.table_tile_um <= 0.0 {
+            return Err(need("timing.table_tile_um"));
+        }
+        let [lo, hi] = k.table_layer_range.as_slice() else {
+            return Err(need("timing.table_layer_range (two layer names)"));
+        };
+        let mut values = sc_api::knob::KnobValues::new();
+        for d in sc_route::RouteEstimateKnobs::defs() {
+            values.insert(d.name.clone(), d.default.clone());
+        }
+        let est = sc_route::RouteEstimateKnobs::from_values(&values)
+            .map_err(|d| TableError::from(d.message))?;
+        Ok(GrouteCapacity::of(k.table_tile_um, lo, hi, &est, [0; 32]))
+    }
+
+    fn build(
+        snap: &Snapshot,
+        knobs: &sc_timing::TimingKnobs,
+        job: &Job,
+    ) -> Result<Arc<TableWire>, TableError> {
+        let rules = snap
+            .design
+            .libs
+            .as_ref()
+            .and_then(|l| l.rcx_rules())
+            .ok_or_else(|| {
+                TableError::coded(
+                    crate::codes::WIRE_TABLE_NO_RULES,
+                    "`timing.wire = table` needs the extraction tables in the library: build it \
+                     with the `rcx_rules` parameter of `lib.build`",
+                )
+            })?;
+        let stored = snap
+            .design
+            .ext::<Groute>(&GROUTE)
+            .filter(|g| g.grid.capacity.is_some());
+        match stored {
+            Some(_) => table_with_source(snap, rules, knobs.table_clock, job),
+            None => pattern_table(snap, &Self::grid_of(knobs)?, rules, knobs.table_clock, job),
+        }
+    }
+}
+
+impl sc_timing::TableSource for AppTables {
+    fn table(
+        &self,
+        snap: &Snapshot,
+        knobs: &sc_timing::TimingKnobs,
+        job: &Job,
+    ) -> Result<Arc<TableWire>, Diagnostic> {
+        let mut made = self
+            .made
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(m) = made.as_ref() {
+            if m.epoch == snap.epoch && m.clock == knobs.table_clock {
+                return Ok(Arc::clone(&m.table));
+            }
+        }
+        let table = Self::build(snap, knobs, job).map_err(TableError::diagnostic)?;
+        *made = Some(Made {
+            epoch: snap.epoch,
+            clock: knobs.table_clock,
+            table: Arc::clone(&table),
+        });
+        Ok(table)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sc_db::library::model::Layer;
+
+    fn layer(name: &str, kind: LayerKind, r: Option<f64>, via: Option<f64>) -> Layer {
+        Layer {
+            name: name.to_owned(),
+            kind,
+            direction: None,
+            pitch: Point { x: 460, y: 340 },
+            offset: Point { x: 0, y: 0 },
+            width: 140,
+            r_kohm_per_um: r,
+            c_ff_per_um: None,
+            via_r_kohm: via,
+            masks: None,
+        }
+    }
+
+    /// met1, a cut, met2: the layers of the library and the metals of a table with no rows.
+    fn stack(r2: Option<f64>, cut: Option<f64>) -> Vec<Layer> {
+        vec![
+            layer("met1", LayerKind::Routing, Some(0.125), None),
+            layer("via", LayerKind::Cut, None, cut),
+            layer("met2", LayerKind::Routing, r2, None),
+        ]
+    }
+
+    fn expect() -> Expect {
+        let rules = Rules::from_tables(2, false, sc_rcx_rules::SectionCounts::default(), vec![]);
+        let g = |horizontal| MetalGeom {
+            width_um: 0.14,
+            pitch_um: 0.34,
+            horizontal,
+        };
+        Expect::new(&rules, &[g(true), g(false)])
+    }
+
+    fn rates(
+        layers: &[Layer],
+        metals: &[Option<u8>],
+    ) -> Result<Vec<LayerRate>, TableError> {
+        layer_rates(layers, &[0, 2], metals, &expect())
+    }
+
+    #[test]
+    fn a_complete_stack_gives_its_rates() {
+        let r = rates(&stack(Some(0.125), Some(4.5)), &[Some(1), None, Some(2)]).unwrap();
+        assert_eq!(r.len(), 2);
+        assert!((r[0].via_up_kohm - 4.5).abs() < 1e-12);
+        assert!((r[0].r_kohm_per_um - 0.125).abs() < 1e-12);
+        assert!((r[0].width_um - 0.14).abs() < 1e-12);
+        assert!(r[1].via_up_kohm.abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_layer_with_no_resistance_is_app1485() {
+        let e = rates(&stack(None, Some(4.5)), &[Some(1), None, Some(2)]).unwrap_err();
+        assert_eq!(e.code.as_ref().unwrap().as_str(), "APP1485");
+        assert!(e.message.contains("met2"), "{e}");
+    }
+
+    #[test]
+    fn a_cut_with_no_resistance_is_app1486() {
+        let e = rates(&stack(Some(0.125), None), &[Some(1), None, Some(2)]).unwrap_err();
+        assert_eq!(e.code.as_ref().unwrap().as_str(), "APP1486");
+        assert!(e.message.contains("via"), "{e}");
+    }
+
+    #[test]
+    fn a_layer_with_no_metal_number_is_app1484() {
+        let e = rates(&stack(Some(0.125), Some(4.5)), &[Some(1), None, None]).unwrap_err();
+        assert_eq!(e.code.as_ref().unwrap().as_str(), "APP1484");
+        assert!(e.message.contains("met2"), "{e}");
+    }
+
+    #[test]
+    fn a_table_error_without_a_code_is_app1488() {
+        let d = TableError::from("no grid").diagnostic();
+        assert_eq!(d.code().as_str(), "APP1488");
+    }
+
+    #[test]
+    fn the_grid_of_the_pattern_routes_needs_its_knobs() {
+        let mut k = sc_timing::TimingKnobs::default();
+        let e = AppTables::grid_of(&k).unwrap_err();
+        assert_eq!(e.code.as_ref().unwrap().as_str(), "APP1483");
+        assert!(e.message.contains("timing.table_tile_um"), "{e}");
+        k.table_tile_um = 6.9;
+        let e = AppTables::grid_of(&k).unwrap_err();
+        assert!(e.message.contains("timing.table_layer_range"), "{e}");
+        k.table_layer_range = vec!["met1".into(), "met4".into()];
+        let g = AppTables::grid_of(&k).unwrap();
+        assert_eq!(g.min_layer, "met1");
+        assert_eq!(g.max_layer, "met4");
+        assert_eq!(f64::from_bits(g.tile_um), 6.9);
     }
 }

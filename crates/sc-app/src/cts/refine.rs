@@ -961,7 +961,7 @@ impl Command<Ctx> for RefineCmd {
         }
         let _p = ctx.env.live.phase("refine");
         let mut tk = TimingKnobs::from_values(&ctx.env.knobs)?;
-        "steiner".clone_into(&mut tk.wire);
+        sc_timing::knobs::wired(&tk.wire.clone()).clone_into(&mut tk.wire);
         "propagated".clone_into(&mut tk.clocks);
         let wk = WireKnobs::from_values(&ctx.env.knobs)?;
         let mut para = Estimator::new();

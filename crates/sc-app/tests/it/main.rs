@@ -136,6 +136,7 @@ mod trial_placement;
 mod upf;
 mod verilog_def;
 mod wire_ratio;
+mod wire_table_callers;
 
 /// The folder of this crate, read at run time: `env!` keeps the path of the worktree whose build
 /// was cloned for a new worktree (`cargo xtask ci` checks that tests do not use it).
