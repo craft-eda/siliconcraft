@@ -18,7 +18,13 @@ use serde::{Deserialize, Serialize};
 use crate::timing::timer_without_model;
 
 /// The knob namespaces of `power.report`: the timer without the buffered-net model, and the power knobs.
-const KNOBS: &[&str] = &["timing", "wire", "kernel.backend.sta", "power"];
+const KNOBS: &[&str] = &[
+    "timing",
+    "wire",
+    "route.estimate",
+    "kernel.backend.sta",
+    "power",
+];
 
 mod replay;
 #[cfg(test)]

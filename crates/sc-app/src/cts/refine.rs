@@ -898,7 +898,7 @@ impl Command<Ctx> for RefineCmd {
             "Refine the clock trees against the timer",
             CommandKind::Mutation,
             Stability::Experimental,
-            &["cts", "timing", "wire", "kernel.backend.sta"],
+            &["cts", "timing", "wire", "route.estimate", "kernel.backend.sta"],
             &[],
         )
         .with_description(

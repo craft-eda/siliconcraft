@@ -27,6 +27,7 @@ pub(crate) use summary::{SummaryOut, summarise};
 const KNOBS: &[&str] = &[
     "timing",
     "wire",
+    "route.estimate",
     "opt",
     "map",
     "synth",

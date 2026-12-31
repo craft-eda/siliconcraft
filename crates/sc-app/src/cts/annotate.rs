@@ -368,7 +368,7 @@ impl Command<Ctx> for AnnotateCmd {
             "Estimate the clock arrival at the clock gates before the tree exists",
             CommandKind::Mutation,
             Stability::Experimental,
-            &["cts", "timing", "wire", "kernel.backend.sta"],
+            &["cts", "timing", "wire", "route.estimate", "kernel.backend.sta"],
             &[],
         )
         .with_description(

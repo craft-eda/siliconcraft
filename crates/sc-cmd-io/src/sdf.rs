@@ -270,7 +270,7 @@ impl Command<Ctx> for WriteSdfCmd {
             "Write the delays and timing checks of the timer as SDF",
             CommandKind::Query,
             Stability::Experimental,
-            &["timing", "wire", "sdf", "kernel.backend.sta"],
+            &["timing", "wire", "route.estimate", "sdf", "kernel.backend.sta"],
             &[],
         )
         .with_description(

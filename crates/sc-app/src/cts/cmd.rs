@@ -151,7 +151,7 @@ impl Command<Ctx> for CheckCmd {
             "Check that the clock trees can be built",
             CommandKind::Query,
             Stability::Experimental,
-            &["cts", "timing", "wire", "kernel.backend.sta"],
+            &["cts", "timing", "wire", "route.estimate", "kernel.backend.sta"],
             &[],
         )
         .with_description(
@@ -602,7 +602,7 @@ impl Command<Ctx> for BuildCmd {
             "Build buffered clock trees",
             CommandKind::Mutation,
             Stability::Experimental,
-            &["cts", "timing", "wire", "kernel.backend.sta"],
+            &["cts", "timing", "wire", "route.estimate", "kernel.backend.sta"],
             &[],
         )
         .with_description(

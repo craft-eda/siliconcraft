@@ -183,7 +183,7 @@ impl Command<Ctx> for AdoptCmd {
             "Record the clock trees already in the netlist",
             CommandKind::Mutation,
             Stability::Experimental,
-            &["timing", "wire", "kernel.backend.sta"],
+            &["timing", "wire", "route.estimate", "kernel.backend.sta"],
             &[],
         )
         .with_description(
@@ -1133,7 +1133,7 @@ impl Command<Ctx> for ReportCmd {
             "Report the clock trees of the record",
             CommandKind::Query,
             Stability::Experimental,
-            &["timing", "wire", "kernel.backend.sta"],
+            &["timing", "wire", "route.estimate", "kernel.backend.sta"],
             &[],
         )
         .with_description(

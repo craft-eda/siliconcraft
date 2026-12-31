@@ -134,7 +134,7 @@ impl Command<Ctx> for PlaceDetailedCmd {
             "Improve the wirelength of a legal placement",
             CommandKind::Mutation,
             Stability::Experimental,
-            &["place.dp", "timing", "wire", "kernel.backend.sta"],
+            &["place.dp", "timing", "wire", "route.estimate", "kernel.backend.sta"],
             &[],
         )
         .with_description(
@@ -420,7 +420,13 @@ mod tests {
         assert!(m.undoable && m.cancellable);
         assert_eq!(
             m.knobs,
-            ["place.dp", "timing", "wire", "kernel.backend.sta"]
+            [
+                "place.dp",
+                "timing",
+                "wire",
+                "route.estimate",
+                "kernel.backend.sta"
+            ]
         );
         assert!(m.inputs.is_empty() && m.outputs.is_empty());
         assert_eq!(

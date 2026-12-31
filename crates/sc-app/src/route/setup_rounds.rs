@@ -460,6 +460,7 @@ impl Command<Ctx> for RepairSetupCmd {
                 "run.self_check",
                 "timing",
                 "wire",
+                "route.estimate",
                 "kernel.backend.sta",
                 "route.detailed",
                 "route.pin_access",

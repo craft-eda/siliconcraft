@@ -10,7 +10,7 @@ use sc_kernel::{Backend, Ctx, Cx};
 use crate::{Timer, TimingKnobs, WireKnobs};
 
 /// The knob namespaces of a timing command that never builds the buffered-net model.
-pub const KNOBS_NO_MODEL: &[&str] = &["timing", "wire", "kernel.backend.sta"];
+pub const KNOBS_NO_MODEL: &[&str] = &["timing", "wire", "route.estimate", "kernel.backend.sta"];
 
 /// A timer of the clock network alone for the committed design, not updated, with the notes of
 /// the build emitted: for a query that needs only the latency and slew of the clocks.

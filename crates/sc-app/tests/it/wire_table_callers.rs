@@ -106,3 +106,26 @@ fn a_library_without_tables_is_app1482() {
     assert!(e.message.contains("rcx_rules"), "{}", e.message);
     assert!(e.message.contains("lib.build"), "{}", e.message);
 }
+
+/// The pattern routes of the table read `route.estimate`. A command that leaves the namespace
+/// out refuses the knobs in its step (`APP0206`) and takes the default reserve when the flow
+/// sets them for all steps.
+#[test]
+fn every_command_of_the_wire_knobs_reads_the_reserve_of_the_pattern_routes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, _) = start(dir.path(), 4, 1.0, "");
+    let timers: Vec<_> = reg
+        .commands()
+        .map(sc_api::command::ErasedCommand::meta)
+        .filter(|m| m.knobs.contains(&"timing") && m.knobs.contains(&"wire"))
+        .collect();
+    for id in ["cts.annotate", "optimize", "power.report", "timing.report"] {
+        assert!(timers.iter().any(|m| m.id == id), "{id} is not covered");
+    }
+    let missing: Vec<&str> = timers
+        .iter()
+        .filter(|m| !m.knobs.contains(&"route.estimate"))
+        .map(|m| m.id)
+        .collect();
+    assert!(missing.is_empty(), "{missing:?}");
+}

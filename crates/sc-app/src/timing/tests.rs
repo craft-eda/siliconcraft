@@ -403,6 +403,7 @@ fn timing_report_meta_classifies_strings() {
         [
             "timing",
             "wire",
+            "route.estimate",
             "opt",
             "map",
             "synth",

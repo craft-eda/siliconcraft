@@ -97,6 +97,7 @@ impl Command<Ctx> for BufferCmd {
                 "map",
                 "timing",
                 "wire",
+                "route.estimate",
                 "place.global",
                 "place.mlg",
                 "kernel.backend.place",

@@ -667,6 +667,7 @@ impl Command<Ctx> for OptimizeCmd {
                 "run.self_check",
                 "timing",
                 "wire",
+                "route.estimate",
                 "kernel.backend.sta",
             ],
             &[],

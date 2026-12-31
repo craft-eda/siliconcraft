@@ -93,7 +93,7 @@ impl Command<Ctx> for PlaceLegalizeCmd {
             "Legalise the placement onto rows and sites",
             CommandKind::Mutation,
             Stability::Experimental,
-            &["place.lg", "timing", "wire", "kernel.backend.sta"],
+            &["place.lg", "timing", "wire", "route.estimate", "kernel.backend.sta"],
             &[],
         )
         .with_description(
@@ -537,7 +537,13 @@ mod tests {
         assert!(m.undoable && m.cancellable);
         assert_eq!(
             m.knobs,
-            ["place.lg", "timing", "wire", "kernel.backend.sta"]
+            [
+                "place.lg",
+                "timing",
+                "wire",
+                "route.estimate",
+                "kernel.backend.sta"
+            ]
         );
         assert!(m.inputs.is_empty() && m.outputs.is_empty());
         assert_eq!(
