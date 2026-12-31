@@ -531,7 +531,7 @@ impl ClampState {
     }
 
     /// Rebuilds a fresh [`ClampState`] from the current timer state and verifies every live vertex
-    /// at or below `max_lvl` (`u32::MAX` when latches are present) matches bit for bit (`OPT0135`).
+    /// on a net at or below `max_lvl` (`u32::MAX` when latches are present) matches bit for bit (`OPT0135`).
     pub(super) fn check_matches(
         &mut self,
         rd: &DrcReader<'_>,
@@ -575,6 +575,11 @@ impl ClampState {
                 }
                 let lvl = g.vlevel[vi];
                 if lvl == NONE || lvl > check_lvl {
+                    continue;
+                }
+                // The update goes from net to net, so the slot of an open pin (an output that
+                // drives no net) is not kept up to date. Nothing is timed from it.
+                if tm.vertex_net(VertexId(v)).is_none() {
                     continue;
                 }
                 if !self.slots[vi].matches(&fresh.slots[vi]) {
