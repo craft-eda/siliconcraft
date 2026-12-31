@@ -12,11 +12,11 @@ layers = ["met2", "met4"]
 [[exclude]]
 edge = "top"
 from_um = 0.000
-to_um = 1876.000
+to_um = 1877.000
 
 [[exclude]]
 edge = "top"
-from_um = 2678.000
+from_um = 2677.000
 to_um = 4553.540
 
 [[exclude]]

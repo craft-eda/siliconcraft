@@ -77,6 +77,16 @@ struct KitFiles {
     site: String,
 }
 
+/// The `(horizontal, vertical)` pin layers of `place_pins` for `kit`, from the kit data
+/// (`IO_PLACER_H`, `IO_PLACER_V`).
+pub(crate) fn pin_layers(root: &Path, kit: Kit) -> Result<(Vec<String>, Vec<String>)> {
+    let text = std::fs::read_to_string(root.join(CONFIG)).with_context(|| CONFIG.to_owned())?;
+    let d = crate::pulp::kit::data(&text, kit)?;
+    let io =
+        crate::pulp::kit::IoLayers::of(&d.label, &d.io_layers_horizontal, &d.io_layers_vertical)?;
+    Ok((io.horizontal, io.vertical))
+}
+
 /// The files and layers of `kit` for the reference flow, from its entry in
 /// `bench/reference/synth.toml`.
 fn kit_files(root: &Path, kit: Kit) -> Result<KitFiles> {
@@ -87,9 +97,7 @@ fn kit_files(root: &Path, kit: Kit) -> Result<KitFiles> {
         .site
         .clone()
         .with_context(|| format!("{CONFIG}: {} has no `site`", d.what()))?;
-    let io =
-        crate::pulp::kit::IoLayers::of(&d.label, &d.io_layers_horizontal, &d.io_layers_vertical)?;
-    let pin_layers = (io.horizontal, io.vertical);
+    let pin_layers = pin_layers(root, kit)?;
     let hint = |v: &str| format!("{v} is not set (run inside `nix develop .#ref`)");
     let dir = |v: &str| {
         std::env::var_os(v)
@@ -325,6 +333,33 @@ pub(crate) struct RtlSources {
     pub slang_args: Vec<String>,
 }
 
+/// The memory macros of a run: the generated views of the variant (`ADDITIONAL_LEFS` and
+/// `ADDITIONAL_LIBS`, which ORFS reads as black boxes) and the source files that bind the memory
+/// modules of the RTL to them. The files are in a folder whose name holds their content, so the
+/// key of a stage that reads them changes with them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MacroInputs {
+    pub lefs: Vec<PathBuf>,
+    pub libs: Vec<PathBuf>,
+    /// The source files that the job reads in place of the files of the RTL: the file that has a
+    /// memory module, as a copy whose module instances the view of its parameter set
+    /// (`from`, `to`).
+    pub sources: Vec<(PathBuf, PathBuf)>,
+}
+
+/// The hand floorplan of a variant: the die and core in place of the utilisation, the macros at
+/// the positions of its DEF and the pin exclusions of its pin rules (`DIE_AREA`, `CORE_AREA`,
+/// `MACRO_PLACEMENT_TCL`, `PLACE_PINS_ARGS`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HandInputs {
+    pub die_area: String,
+    pub core_area: String,
+    /// The Tcl of `MACRO_PLACEMENT_TCL`.
+    pub placement: PathBuf,
+    /// `PLACE_PINS_ARGS`; empty: none.
+    pub pin_args: String,
+}
+
 /// What the ORFS flow starts from.
 #[derive(Clone)]
 pub(crate) enum Start {
@@ -352,6 +387,10 @@ struct DesignConfig {
     supplies: Option<Supplies>,
     sdc: PathBuf,
     utilisation: f64,
+    /// The memory macros of the variant.
+    macros: Option<MacroInputs>,
+    /// The hand floorplan of the variant: its die replaces the utilisation.
+    hand: Option<HandInputs>,
     /// The ORFS settings of the kit table (`orfs` of `bench/reference/synth.toml`).
     kit_settings: Vec<OrfsSetting>,
     floorplan: Floorplan,
@@ -424,23 +463,67 @@ impl DesignConfig {
                 ]);
             }
         }
+        if let Some(m) = &self.macros {
+            e.extend([
+                (
+                    "ADDITIONAL_LEFS",
+                    words(&m.lefs),
+                    "the generated LEF views of the memory macros",
+                ),
+                (
+                    "ADDITIONAL_LIBS",
+                    words(&m.libs),
+                    "the generated Liberty views of the memory macros",
+                ),
+            ]);
+        }
+        e.push(("SDC_FILE", p(&self.sdc), "the SDC of the design"));
+        match &self.hand {
+            Some(h) => {
+                e.extend([
+                    (
+                        "DIE_AREA",
+                        h.die_area.clone(),
+                        "the die of the hand floorplan, in um",
+                    ),
+                    (
+                        "CORE_AREA",
+                        h.core_area.clone(),
+                        "the core of the hand floorplan, in um",
+                    ),
+                    (
+                        "MACRO_PLACEMENT_TCL",
+                        p(&h.placement),
+                        "the macros at the positions of the hand floorplan (place_macro for each)",
+                    ),
+                ]);
+                if !h.pin_args.is_empty() {
+                    e.push((
+                        "PLACE_PINS_ARGS",
+                        h.pin_args.clone(),
+                        "the pin exclusions of the hand floorplan",
+                    ));
+                }
+            }
+            None => e.extend([
+                (
+                    "CORE_UTILIZATION",
+                    pct(self.utilisation),
+                    "the utilisation of our floorplan, in percent",
+                ),
+                (
+                    "CORE_ASPECT_RATIO",
+                    self.floorplan.aspect_ratio.to_string(),
+                    "the aspect ratio of our floorplan",
+                ),
+                (
+                    "CORE_MARGIN",
+                    self.floorplan.core_space_um.to_string(),
+                    "the core margin of our floorplan, in um",
+                ),
+            ]),
+        }
         e.extend([
-            ("SDC_FILE", p(&self.sdc), "the SDC of the design"),
-            (
-                "CORE_UTILIZATION",
-                pct(self.utilisation),
-                "the utilisation of our floorplan, in percent",
-            ),
-            (
-                "CORE_ASPECT_RATIO",
-                self.floorplan.aspect_ratio.to_string(),
-                "the aspect ratio of our floorplan",
-            ),
-            (
-                "CORE_MARGIN",
-                self.floorplan.core_space_um.to_string(),
-                "the core margin of our floorplan, in um",
-            ),
             (
                 "IO_PLACER_H",
                 self.pin_layers.0.join(" "),
@@ -916,15 +999,26 @@ fn liberty_names<'a>(paths: impl IntoIterator<Item = &'a str>) -> BTreeSet<Strin
 }
 
 /// Refuses a flow whose Liberty files (`LIB_FILES`) are not, by file name, the Liberty files
-/// of the kit, or whose row site
+/// of the kit plus `extra` (the generated views of the memory macros, which `ADDITIONAL_LIBS`
+/// adds to `LIB_FILES`), or whose row site
 /// (`PLACE_SITE`) is not the kit's: both flows time and place with the same library.
-fn check_library(vars: &BTreeMap<String, String>, files: &KitFiles) -> Result<()> {
-    let orfs = liberty_names(
+fn check_library(
+    vars: &BTreeMap<String, String>,
+    files: &KitFiles,
+    extra: &[PathBuf],
+) -> Result<()> {
+    let views = liberty_names(extra.iter().filter_map(|p| p.to_str()));
+    let mut orfs = liberty_names(
         vars.get("LIB_FILES")
             .map(String::as_str)
             .unwrap_or_default()
             .split_whitespace(),
     );
+    for v in &views {
+        if !orfs.remove(v) {
+            bail!("the ORFS platform does not read the view Liberty file {v}");
+        }
+    }
     let ours = liberty_names(files.libertys.iter().filter_map(|p| p.to_str()));
     if orfs != ours {
         bail!(
@@ -1108,7 +1202,11 @@ impl OrfsRun {
         );
         let entries = cfg.entries();
         check_ours(&vars, &entries)?;
-        check_library(&vars, files)?;
+        check_library(
+            &vars,
+            files,
+            cfg.macros.as_ref().map_or(&[][..], |m| &m.libs),
+        )?;
         let mut ours: BTreeSet<String> = entries.iter().map(|(n, ..)| (*n).to_owned()).collect();
         ours.extend(["FLOW_VARIANT".to_owned(), "DESIGN_CONFIG".to_owned()]);
         let env_names: Vec<String> = std::env::vars_os()
@@ -1377,6 +1475,9 @@ fn read_by(name: &str) -> Option<Phase> {
         | "IO_PLACER_H"
         | "IO_PLACER_V"
         | "ADDITIONAL_LEFS"
+        | "DIE_AREA"
+        | "CORE_AREA"
+        | "MACRO_PLACEMENT_TCL"
         | "PDN_TCL"
         | "PLACE_DENSITY"
         | "PLACE_DENSITY_LB_ADDON"
@@ -1384,7 +1485,10 @@ fn read_by(name: &str) -> Option<Phase> {
         | "SETUP_SLACK_MARGIN"
         | "HOLD_SLACK_MARGIN"
         | "SKIP_LAST_GASP" => Some(Phase::Floorplan),
-        "GPL_KEEP_OVERFLOW" | "GPL_TIMING_DRIVEN" | "GPL_ROUTABILITY_DRIVEN" => Some(Phase::Place),
+        "GPL_KEEP_OVERFLOW"
+        | "GPL_TIMING_DRIVEN"
+        | "GPL_ROUTABILITY_DRIVEN"
+        | "PLACE_PINS_ARGS" => Some(Phase::Place),
         "CTS_BUF_DISTANCE"
         | "SKIP_CTS_REPAIR_TIMING"
         | "PWR_NETS_VOLTAGES"
@@ -1394,6 +1498,48 @@ fn read_by(name: &str) -> Option<Phase> {
         }
         _ => Some(Phase::Synth),
     }
+}
+
+/// The logs of the Yosys steps of ORFS synthesis, in `logs/`.
+const SYNTH_LOGS: [&str; 2] = ["1_1_yosys_canonicalize.log", "1_2_yosys.log"];
+
+/// The warning of Yosys when it connects a port to a signal of another width and cuts or pads
+/// the signal: a memory module that a black box of another parameter set stands for, a port
+/// that a module and its use disagree on. The result is a design that is not the RTL.
+const RESIZED_PORT: &str = "Resizing cell port";
+
+/// The lines with [`RESIZED_PORT`] in the logs of the Yosys stage `stage` in the log folder
+/// `logs`, as a message; none for another stage or without a line. It runs before the stage is
+/// cached, so no cut netlist is stored.
+///
+/// # Errors
+/// A log of the stage is missing or does not read.
+fn resized_ports(logs: &Path, stage: &str) -> Result<Option<String>> {
+    if stage != YOSYS_STAGE {
+        return Ok(None);
+    }
+    let mut hits = Vec::new();
+    let mut n = 0;
+    for name in SYNTH_LOGS {
+        let path = logs.join(name);
+        if !path.is_file() {
+            bail!("{YOSYS_STAGE} wrote no {}", path.display());
+        }
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("cannot read {}", path.display()))?;
+        for l in text.lines().filter(|l| l.contains(RESIZED_PORT)) {
+            n += 1;
+            if hits.len() < 3 {
+                hits.push(format!("{name}: {}", l.trim()));
+            }
+        }
+    }
+    Ok((n > 0).then(|| {
+        format!(
+            "{n} `{RESIZED_PORT}` warnings in the Yosys logs (a port connected to a signal of another width); first: {}",
+            hits.join(" | ")
+        )
+    }))
 }
 
 /// The key of each stage of `stages`: [`orfs_key`] of the stage name, the settings its part reads
@@ -1432,6 +1578,10 @@ pub(crate) struct FullJob {
     pub source: Start,
     pub sdc: PathBuf,
     pub utilisation: f64,
+    /// The memory macros of the variant; none: it has none.
+    pub macros: Option<MacroInputs>,
+    /// The hand floorplan of the variant; none: the utilisation gives the die.
+    pub hand: Option<HandInputs>,
     pub aspect_ratio: f64,
     pub core_margin_um: f64,
     pub threads: u32,
@@ -1517,6 +1667,8 @@ impl FullJob {
                 .transpose()?,
             sdc: self.sdc.clone(),
             utilisation: self.utilisation,
+            macros: self.macros.clone(),
+            hand: self.hand.clone(),
             kit_settings: orfs_settings(root, self.kit)?,
             floorplan: Floorplan {
                 aspect_ratio: self.aspect_ratio,
@@ -1629,7 +1781,12 @@ impl FullJob {
             std::fs::write(out.run.load_file(s), &load)?;
             let (m, log) = out.run.stage(s)?;
             println!("{} [load {load}]", stage_row(s.name, &m));
-            let ok = m.exit_code == Some(0);
+            let warned = if m.exit_code == Some(0) {
+                resized_ports(&out.orfs_logs, s.name)?
+            } else {
+                None
+            };
+            let ok = m.exit_code == Some(0) && warned.is_none();
             if ok && let Some(dir) = &entry {
                 // A cache that cannot be written never fails the run.
                 if let Err(e) = cache::store(dir, &self.out, &before) {
@@ -1643,7 +1800,7 @@ impl FullJob {
                 cached: false,
             });
             if !ok {
-                out.failed = Some((s.name, tail(&log, 5)));
+                out.failed = Some((s.name, warned.unwrap_or_else(|| tail(&log, 5))));
                 return Ok(out);
             }
         }
@@ -1803,6 +1960,8 @@ mod tests {
             supplies: None,
             sdc: PathBuf::from("/r/flow.sdc"),
             utilisation: 0.3,
+            macros: None,
+            hand: None,
             kit_settings: Vec::new(),
             floorplan: Floorplan {
                 aspect_ratio: 1.0,
@@ -2412,22 +2571,238 @@ mod tests {
         assert_eq!(env_overrides(&vars, &ours, ["PATH"]), Vec::<String>::new());
     }
 
+    /// A synthesis that resized a port is a failed stage, with the count and the first lines;
+    /// logs without the warning and the other stages pass.
+    #[test]
+    fn a_resized_port_in_the_yosys_logs_fails_the_yosys_stage() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = |a: &str, b: &str| {
+            std::fs::write(dir.path().join("1_1_yosys_canonicalize.log"), a).unwrap();
+            std::fs::write(dir.path().join("1_2_yosys.log"), b).unwrap();
+        };
+        w("Warning: fine\n", "done\n");
+        assert_eq!(resized_ports(dir.path(), YOSYS_STAGE).unwrap(), None);
+        w(
+            "Warning: Resizing cell port top.u1.rdata_o from 128 bits to 45 bits.\nx\n",
+            "Warning: Resizing cell port top.u2.wdata_i from 128 bits to 45 bits.\n",
+        );
+        let m = resized_ports(dir.path(), YOSYS_STAGE).unwrap().unwrap();
+        assert!(
+            m.starts_with("2 `Resizing cell port` warnings")
+                && m.contains(
+                    "1_1_yosys_canonicalize.log: Warning: Resizing cell port top.u1.rdata_o"
+                )
+                && m.contains("1_2_yosys.log: Warning: Resizing cell port top.u2.wdata_i"),
+            "{m}"
+        );
+        assert_eq!(resized_ports(dir.path(), SYNTH_STAGE).unwrap(), None);
+        std::fs::remove_file(dir.path().join("1_2_yosys.log")).unwrap();
+        let e = resized_ports(dir.path(), YOSYS_STAGE)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.starts_with("1_yosys wrote no ") && e.ends_with("1_2_yosys.log"),
+            "{e}"
+        );
+    }
+
+    fn rtl_source() -> Start {
+        Start::Rtl(RtlSources {
+            files: vec![PathBuf::from("/s/a.sv")],
+            headers: vec![],
+            include_dirs: vec![],
+            defines: vec![],
+            slang_args: vec![],
+        })
+    }
+
+    fn macro_inputs() -> MacroInputs {
+        MacroInputs {
+            lefs: vec![PathBuf::from("/v/m.lef"), PathBuf::from("/v/n.lef")],
+            libs: vec![PathBuf::from("/v/m.lib"), PathBuf::from("/v/n.lib")],
+            sources: vec![(PathBuf::from("/s/a.sv"), PathBuf::from("/v/a.sv"))],
+        }
+    }
+
+    /// A run with macros has the two entries of the views (the binding is in the sources), and a
+    /// run without macros none, and no run has a black-box or canonicalize entry; the floorplan of
+    /// a macro variant is the one of the others (the hand floorplan comes with its own entries).
+    #[test]
+    fn macro_views_are_entries_of_config_mk() {
+        let rtl = rtl_source;
+        let mut c = config(Kit::SKY130);
+        c.source = rtl();
+        c.macros = Some(macro_inputs());
+        let t = c.text();
+        for line in [
+            "export ADDITIONAL_LEFS = /v/m.lef /v/n.lef\n",
+            "export ADDITIONAL_LIBS = /v/m.lib /v/n.lib\n",
+        ] {
+            assert!(t.contains(line), "{line}: {t}");
+        }
+        let mut plain = config(Kit::SKY130);
+        plain.source = rtl();
+        assert_eq!(
+            t.lines().filter(|l| l.starts_with("export ")).count(),
+            plain
+                .text()
+                .lines()
+                .filter(|l| l.starts_with("export "))
+                .count()
+                + 2
+        );
+        assert!(!t.contains("SYNTH_BLACKBOXES") && !t.contains("SYNTH_CANONICALIZE_TCL"));
+        assert!(!plain.text().contains("ADDITIONAL_"));
+        // From our netlist: the views for the later stages.
+        let mut n = config(Kit::SKY130);
+        n.macros = Some(macro_inputs());
+        assert!(n.text().contains("ADDITIONAL_LIBS"));
+    }
+
+    /// The views are read by synthesis: a change of a view file name (the folder
+    /// holds the hash of the content) changes every stage key, a change of the later settings
+    /// leaves the key of the Yosys stage alone.
+    #[test]
+    fn new_views_change_the_key_of_synthesis() {
+        let stages: Vec<&Stage> = STAGES.iter().chain(&LATE_STAGES).collect();
+        let orfs = Path::new("/orfs");
+        let mut a = config(Kit::SKY130);
+        a.source = rtl_source();
+        a.macros = Some(macro_inputs());
+        let ka = stage_keys(orfs, &a.entries(), "sdc", "b", &stages);
+        let mut b = config(Kit::SKY130);
+        b.source = rtl_source();
+        let mut m = macro_inputs();
+        m.libs = vec![PathBuf::from("/w/m.lib"), PathBuf::from("/w/n.lib")];
+        b.macros = Some(m);
+        let kb = stage_keys(orfs, &b.entries(), "sdc", "b", &stages);
+        assert!(ka.iter().zip(&kb).all(|(x, y)| x != y));
+    }
+
+    /// The generated Liberty files are read through `ADDITIONAL_LIBS`: they are dropped from
+    /// `LIB_FILES` before the comparison, and the platform must read them; a foreign file is
+    /// still refused.
+    #[test]
+    fn the_views_are_allowed_in_the_platform_library_and_nothing_else() {
+        let mut vars = parse_vars(VARS);
+        vars.insert(
+            "LIB_FILES".to_owned(),
+            "/p/hd.lib /v/m.lib /v/n.lib".to_owned(),
+        );
+        let libs = macro_inputs().libs;
+        check_library(&vars, &files(), &libs).unwrap();
+        let e = check_library(&vars, &files(), &[]).unwrap_err().to_string();
+        assert!(e.contains("would not time the same library"), "{e}");
+        vars.insert("LIB_FILES".to_owned(), "/p/hd.lib /v/m.lib".to_owned());
+        let e = check_library(&vars, &files(), &libs)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("does not read the view Liberty file n.lib"),
+            "{e}"
+        );
+        vars.insert(
+            "LIB_FILES".to_owned(),
+            "/p/hd.lib /v/m.lib /v/n.lib /x/foreign.lib".to_owned(),
+        );
+        let e = check_library(&vars, &files(), &libs)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("foreign.lib"), "{e}");
+    }
+
+    fn hand_inputs() -> HandInputs {
+        HandInputs {
+            die_area: "0 0 400 500".to_owned(),
+            core_area: "5 5 395 495".to_owned(),
+            placement: PathBuf::from("/h/macro_placement.tcl"),
+            pin_args: "-exclude top:0-10 -exclude left:0-500".to_owned(),
+        }
+    }
+
+    /// A hand floorplan replaces the utilisation, the aspect ratio and the margin by the die and
+    /// the core, and adds the macro placement and the pin exclusions; without exclusions no
+    /// `PLACE_PINS_ARGS`.
+    #[test]
+    fn a_hand_floorplan_replaces_the_utilisation_entries() {
+        let mut c = config(Kit::SKY130);
+        c.hand = Some(hand_inputs());
+        let t = c.text();
+        for line in [
+            "export DIE_AREA = 0 0 400 500\n",
+            "export CORE_AREA = 5 5 395 495\n",
+            "export MACRO_PLACEMENT_TCL = /h/macro_placement.tcl\n",
+            "export PLACE_PINS_ARGS = -exclude top:0-10 -exclude left:0-500\n",
+        ] {
+            assert!(t.contains(line), "{line}: {t}");
+        }
+        for gone in ["CORE_UTILIZATION", "CORE_ASPECT_RATIO", "CORE_MARGIN"] {
+            assert!(!t.contains(gone), "{gone}: {t}");
+        }
+        // Exports: the plain config has 3 utilisation entries, this one has 4 of its own.
+        let n = |c: &DesignConfig| {
+            c.text()
+                .lines()
+                .filter(|l| l.starts_with("export "))
+                .count()
+        };
+        let plain = config(Kit::SKY130);
+        assert_eq!(n(&c), n(&plain) + 1);
+        let mut none = config(Kit::SKY130);
+        let mut h = hand_inputs();
+        h.pin_args.clear();
+        none.hand = Some(h);
+        assert!(!none.text().contains("PLACE_PINS_ARGS"));
+    }
+
+    /// A new placement of the macros changes the keys from the floorplan on and leaves the key of
+    /// the Yosys stage alone; new pin exclusions change the placement stages only.
+    #[test]
+    fn a_new_macro_placement_keeps_the_key_of_synthesis() {
+        let stages: Vec<&Stage> = STAGES.iter().chain(&LATE_STAGES).collect();
+        let orfs = Path::new("/orfs");
+        let keys = |h: HandInputs| {
+            let mut c = config(Kit::SKY130);
+            c.hand = Some(h);
+            stage_keys(orfs, &c.entries(), "sdc", "b", &stages)
+        };
+        let base = keys(hand_inputs());
+        let first = |phase: Phase| {
+            stages
+                .iter()
+                .position(|s| phase_of(s.name) == phase)
+                .unwrap()
+        };
+        let mut h = hand_inputs();
+        h.placement = PathBuf::from("/h2/macro_placement.tcl");
+        let moved = keys(h);
+        let at = first(Phase::Floorplan);
+        assert_eq!(base[..at], moved[..at]);
+        assert!(base[at..].iter().zip(&moved[at..]).all(|(a, b)| a != b));
+        let mut h = hand_inputs();
+        h.pin_args = "-exclude top:0-20".to_owned();
+        let pins = keys(h);
+        let at = first(Phase::Place);
+        assert_eq!(base[..at], pins[..at]);
+        assert!(base[at..].iter().zip(&pins[at..]).all(|(a, b)| a != b));
+    }
+
     /// The Liberty files are compared by file name without `.gz`; another file or another site
     /// is refused.
     #[test]
     fn the_platform_library_must_be_the_kits() {
         let vars = parse_vars(VARS);
-        check_library(&vars, &files()).unwrap();
+        check_library(&vars, &files(), &[]).unwrap();
         let mut other = files();
         other.libertys = vec![PathBuf::from("/k/ff.lib")];
-        let e = check_library(&vars, &other).unwrap_err().to_string();
+        let e = check_library(&vars, &other, &[]).unwrap_err().to_string();
         assert!(
             e.contains("Liberty files {\"hd.lib\"}, the kit {\"ff.lib\"}"),
             "{e}"
         );
         let mut other = files();
         other.site = "core".to_owned();
-        let e = check_library(&vars, &other).unwrap_err().to_string();
+        let e = check_library(&vars, &other, &[]).unwrap_err().to_string();
         assert!(e.contains("site `unithd`, the kit on `core`"), "{e}");
     }
 

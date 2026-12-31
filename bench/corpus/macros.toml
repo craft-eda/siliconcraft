@@ -24,6 +24,11 @@
 # placement blockages (`floorplan.blockage`). A variant and kit without one run as before. Precedence: `--macro-def FILE` and `--macro-placer NAME`
 # (also `mixed`) each replace the whole hand floorplan (die, DEF and blockages), so a run with
 # either option is the flow of the placer or of that DEF on the utilisation die.
+#
+# `bench corpus pnr --flow orfs` reads this file too: the views of a variant, the choice of its
+# black-box cells' view by `parameters` and, for a variant with a hand floorplan, its die, core, DEF
+# and pin rule file (not its blockages or step knobs, which are our tuning). A variant with views and
+# no hand floorplan on the kit is refused there.
 placer = "hier"
 
 [[kit]]

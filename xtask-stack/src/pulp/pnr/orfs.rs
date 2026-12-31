@@ -33,6 +33,8 @@ pub(crate) const ORFS_INPUTS: &[&str] = &[
     "bench/corpus/",
     ":(exclude)bench/corpus/rtl-bench-periods.toml",
     "xtask-stack/src/pulp/",
+    "xtask-stack/src/sram/",
+    "xtask-stack/data/sram/",
 ];
 
 use std::collections::BTreeMap;
@@ -79,8 +81,23 @@ struct OrfsEnv<'a> {
     buffering: &'a BufferingKit,
     areas: &'a crate::lib_cells::LibCells,
     ctx: Option<&'a FrontCtx>,
+    /// The judge and the cell areas of the variants with memory macros, by id: the views of the
+    /// macros are cells of the design for the judge.
+    macro_judges: BTreeMap<String, (FrontCtx, crate::lib_cells::LibCells)>,
+    /// The generated inputs of each variant, built once before the jobs start.
+    inputs: BTreeMap<String, VariantInputs>,
     /// Our first stage of the runs (`--from`).
     from: &'static str,
+}
+
+impl OrfsEnv<'_> {
+    /// The judge and the cell areas for variant `id`.
+    fn judge_of(&self, id: &str) -> (Option<&FrontCtx>, &crate::lib_cells::LibCells) {
+        match self.macro_judges.get(id) {
+            Some((ctx, areas)) => (Some(ctx), areas),
+            None => (self.ctx, self.areas),
+        }
+    }
 }
 
 /// The folder of a run of variant `id`: the variant's folder, with the tag of the run below it.
@@ -120,11 +137,10 @@ fn step_row(s: &runner::StageRun) -> StepRow {
 }
 
 /// The variants of `all` that ORFS runs, and the others skipped with the reason: a chip floorplan
-/// has no ORFS flow, a variant with memory macros needs the macro views and the macro placement
-/// of our flow (the job has neither), and a variant that is its own sources (a `[[derived]]` row with copies of
-/// sources, as `cva6.narrow`) would run the sources of its base under its name, because the job
-/// reads the sources of the package.
-fn orfs_variants(all: Vec<Variant>, kit: Kit) -> Result<(Vec<Variant>, Vec<Skipped>)> {
+/// has no ORFS flow, and a variant with memory macros runs only with a hand floorplan on the kit
+/// (the die, the macro positions and the pin region that the job hands to ORFS; ORFS has no
+/// placer of its own that compares with ours).
+fn orfs_variants(root: &Path, all: Vec<Variant>, kit: Kit) -> Result<(Vec<Variant>, Vec<Skipped>)> {
     let chips = super::chip::ChipData::builtin()?;
     let macros = crate::pulp::macros::MacroData::builtin()?;
     let mut run = Vec::new();
@@ -132,15 +148,11 @@ fn orfs_variants(all: Vec<Variant>, kit: Kit) -> Result<(Vec<Variant>, Vec<Skipp
     for v in all {
         let reason = if chips.row(&v.id, kit).is_some() {
             Some("a chip floorplan has no ORFS flow".to_owned())
-        } else if v.base.is_some() && !v.source_copies.is_empty() {
+        } else if macros.has_views(&v.id) && macros.hand_floorplan(&v.id, kit, root)?.is_none() {
             Some(format!(
-                "its design is made of source copies of its base {}, which the ORFS job does not read",
-                v.base.as_deref().unwrap_or_default()
-            ))
-        } else if macros.has_views(&v.id) {
-            Some(format!(
-                "{} has memory macros: the ORFS job has no views or macro placement for them",
-                v.id
+                "{} has memory macros and no hand floorplan on {}",
+                v.id,
+                kit.technology()
             ))
         } else {
             None
@@ -192,6 +204,9 @@ fn job_of(
             .mem_cap_mib
             .map_or(STAGE_CAP_GIB, |m| m.div_ceil(1024)),
         v,
+        env.inputs
+            .get(&v.id)
+            .with_context(|| format!("no generated inputs for {}", v.id))?,
         sdc,
         (env.from, to_of(env.o, &v.id, env.from)?),
     )?;
@@ -250,6 +265,7 @@ pub(crate) fn synth_run(root: &Path, kit: Kit, variant: &str) -> Result<SynthRun
         STAGE_TIMEOUT_S,
         STAGE_CAP_GIB,
         v,
+        &variant_inputs(root, &pkg, kit, &v.id)?,
         &sdc,
         ("synth", "synth"),
     )?;
@@ -277,6 +293,43 @@ fn utilisation_of(v: &Variant) -> Result<f64> {
     Ok(crate::pulp::utilisation::Utilisations::builtin()?.of(&v.id, super::FLOORPLAN_UTILISATION))
 }
 
+/// The generated inputs of a variant for its jobs of ORFS: its memory macros and hand floorplan.
+/// Built once for a run, before its jobs start (they share the folders).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct VariantInputs {
+    macros: Option<runner::MacroInputs>,
+    hand: Option<runner::HandInputs>,
+}
+
+/// The source files of variant `rv` as our flow reads them (`pnr_variant`, `pulp_inputs`): a
+/// source copy of the overlay in place of its source.
+fn source_list(
+    root: &Path,
+    pkg: &Path,
+    rv: &rtl_bench::Variant,
+) -> Result<crate::pulp::filelist::FileList> {
+    let mut list = rv.file_list(pkg)?;
+    crate::pulp::filelist::replace_sources_of(
+        rtl_bench::OVERLAY,
+        &mut list,
+        &rv.source_copy_replaces(),
+        pkg,
+        &root.join(crate::pulp::filelist::CORPUS_DIR),
+        &rv.id,
+    )?;
+    Ok(list)
+}
+
+/// The generated inputs of variant `id` on `kit`.
+pub(crate) fn variant_inputs(root: &Path, pkg: &Path, kit: Kit, id: &str) -> Result<VariantInputs> {
+    let rv = rtl_bench::variant_of(root, id)?;
+    let list = source_list(root, pkg, &rv)?;
+    Ok(VariantInputs {
+        macros: macro_inputs(root, kit, id, &list.sources)?,
+        hand: hand_inputs(root, kit, id)?,
+    })
+}
+
 #[allow(clippy::too_many_arguments, reason = "the inputs of one job of ORFS")]
 fn job_for(
     root: &Path,
@@ -286,12 +339,20 @@ fn job_for(
     timeout_s: u64,
     mem_cap_gib: u64,
     v: &Variant,
+    inputs: &VariantInputs,
     sdc: &Path,
     (from, to): (&'static str, &'static str),
 ) -> Result<FullJob> {
     kit.require_orfs_flow()?;
     let rv = rtl_bench::variant_of(root, &v.id)?;
-    let list = rv.file_list(pkg)?;
+    let mut list = source_list(root, pkg, &rv)?;
+    for (from, to) in inputs.macros.iter().flat_map(|m| &m.sources) {
+        for f in &mut list.sources {
+            if f == from {
+                f.clone_from(to);
+            }
+        }
+    }
     let slang_args: Vec<String> = rv
         .read_slang_args()
         .into_iter()
@@ -299,9 +360,7 @@ fn job_for(
         .collect();
     Ok(FullJob {
         kit,
-        // The top of the package: the wrapper top of a source copy (`pnr_top`) exists in the copy
-        // only, and the job reads the sources of the package.
-        top: rv.top.clone(),
+        top: rv.pnr_top().to_owned(),
         source: Start::Rtl(RtlSources {
             files: list.sources.clone(),
             headers: crate::pulp::filelist::headers(&list)?,
@@ -311,6 +370,8 @@ fn job_for(
         }),
         sdc: sdc.to_path_buf(),
         utilisation: utilisation_of(v)?,
+        macros: inputs.macros.clone(),
+        hand: inputs.hand.clone(),
         aspect_ratio: super::FLOORPLAN_ASPECT_RATIO,
         core_margin_um: super::FLOORPLAN_CORE_MARGIN_UM,
         threads,
@@ -324,6 +385,184 @@ fn job_for(
         cache: None,
     })
 }
+
+/// The folder of the inputs of ORFS that we generate, below the repository. A folder is named by
+/// the variant, the kit and a hash of its files, so a stage key that holds a path holds the
+/// content.
+const INPUTS_DIR: &str = "out/orfs-inputs";
+
+/// The memory macros of variant `id` on `kit` for the ORFS job, in
+/// `out/orfs-inputs/<variant>-<kit>-<hash>/`: the LEF and Liberty views of the generator
+/// (`MacroData::write_views`, the files our flow reads) and a copy of the source file of each
+/// memory module in `sources` whose body is the choice of the view by parameter set
+/// (`MacroData::wrapper_bodies`); none for a variant without macros.
+fn macro_inputs(
+    root: &Path,
+    kit: Kit,
+    id: &str,
+    sources: &[PathBuf],
+) -> Result<Option<runner::MacroInputs>> {
+    let data = crate::pulp::macros::MacroData::builtin()?;
+    if !data.has_views(id) {
+        return Ok(None);
+    }
+    let base = std::path::absolute(root.join(INPUTS_DIR))?;
+    std::fs::create_dir_all(&base)?;
+    let tmp = base.join(format!(
+        ".{id}-{}-{}-{}",
+        kit.technology(),
+        std::process::id(),
+        TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    if tmp.exists() {
+        std::fs::remove_dir_all(&tmp)?;
+    }
+    let w = data.write_views(id, kit, &tmp)?;
+    // The copies of the sources: each memory module is defined in exactly one file.
+    let mut copies: Vec<(PathBuf, String, String)> = Vec::new();
+    for (module, body) in data.wrapper_bodies(id)? {
+        let mut found = Vec::new();
+        for f in sources {
+            let text = std::fs::read_to_string(f)
+                .with_context(|| format!("cannot read {}", f.display()))?;
+            if text.contains(&format!("module {module}")) {
+                found.push((f, text));
+            }
+        }
+        let [(file, text)] = found.as_slice() else {
+            bail!(
+                "{id}: the memory module `{module}` is in {} source files, not in one",
+                found.len()
+            );
+        };
+        let at = copies.iter().position(|c| c.0 == **file);
+        let text = at.map_or_else(|| text.clone(), |i| copies[i].2.clone());
+        let text = crate::pulp::macros::replace_black_box(&text, &module, &body)
+            .with_context(|| format!("{id}: {}", file.display()))?;
+        match at {
+            Some(i) => copies[i].2 = text,
+            None => copies.push(((*file).clone(), copy_name(file), text)),
+        }
+    }
+    for (_, name, text) in &copies {
+        std::fs::write(tmp.join(name), text)?;
+    }
+    // The hash is of the names and bytes of every file, in name order.
+    let mut names: Vec<String> = w
+        .order
+        .iter()
+        .flat_map(|n| [format!("{n}.lef"), format!("{n}.lib")])
+        .chain(copies.iter().map(|c| c.1.clone()))
+        .collect();
+    names.sort();
+    let mut all = Vec::new();
+    for n in &names {
+        all.extend_from_slice(n.as_bytes());
+        all.push(0);
+        all.extend(std::fs::read(tmp.join(n))?);
+        all.push(0);
+    }
+    let hash = sha256_hex(&all);
+    let dir = base.join(format!("{id}-{}-{}", kit.technology(), &hash[..16]));
+    // Another caller may have made the folder since: the content is the same.
+    if dir.exists() || std::fs::rename(&tmp, &dir).is_err() {
+        std::fs::remove_dir_all(&tmp)?;
+        if !dir.is_dir() {
+            bail!("cannot make {}", dir.display());
+        }
+    }
+    Ok(Some(runner::MacroInputs {
+        lefs: w
+            .order
+            .iter()
+            .map(|n| dir.join(format!("{n}.lef")))
+            .collect(),
+        libs: w
+            .order
+            .iter()
+            .map(|n| dir.join(format!("{n}.lib")))
+            .collect(),
+        sources: copies
+            .into_iter()
+            .map(|(from, name, _)| (from, dir.join(name)))
+            .collect(),
+    }))
+}
+
+/// The number of the next temporary folder of [`macro_inputs`] of this process.
+static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The name of the copy of source file `f` in the folder of the generated inputs.
+fn copy_name(f: &Path) -> String {
+    f.file_name().map_or_else(
+        || "source.sv".to_owned(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+/// The judge of each variant with memory macros: the kit's files and the views of the macros
+/// (`macro_inputs`, the files the job gives ORFS).
+fn macro_judges(
+    kit: Kit,
+    variants: &[Variant],
+    inputs: &BTreeMap<String, VariantInputs>,
+    libertys: &[PathBuf],
+) -> Result<BTreeMap<String, (FrontCtx, crate::lib_cells::LibCells)>> {
+    let mut m = BTreeMap::new();
+    for v in variants {
+        if let Some(mi) = inputs.get(&v.id).and_then(|i| i.macros.clone()) {
+            let views: Vec<(PathBuf, PathBuf)> = mi.lefs.into_iter().zip(mi.libs).collect();
+            m.insert(
+                v.id.clone(),
+                front_run::variant_judge(kit, libertys, &views)?,
+            );
+        }
+    }
+    Ok(m)
+}
+
+/// The hand floorplan of variant `id` on `kit` for the ORFS job: die, core, the macro placement
+/// and the pin exclusions. The Tcl is in a folder of its own named by its hash, so a new
+/// placement changes the keys of the floorplan stage on, and not those of synthesis.
+fn hand_inputs(root: &Path, kit: Kit, id: &str) -> Result<Option<runner::HandInputs>> {
+    let data = crate::pulp::macros::MacroData::builtin()?;
+    let Some(h) = data.hand_floorplan(id, kit, root)? else {
+        return Ok(None);
+    };
+    let layers = runner::pin_layers(root, kit)?;
+    let tcl = h
+        .orfs_macro_placement()
+        .with_context(|| format!("{id}: the hand floorplan"))?;
+    let hash = sha256_hex(tcl.as_bytes());
+    let dir = std::path::absolute(root.join(INPUTS_DIR))?.join(format!(
+        "{id}-{}-floorplan-{}",
+        kit.technology(),
+        &hash[..16]
+    ));
+    std::fs::create_dir_all(&dir)?;
+    let placement = dir.join(PLACEMENT_TCL);
+    // The folder holds the hash of the text: write it once, whole, and never in place.
+    if std::fs::read_to_string(&placement).ok().as_deref() != Some(tcl.as_str()) {
+        let tmp = dir.join(format!(
+            ".{PLACEMENT_TCL}.{}.{}",
+            std::process::id(),
+            TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::write(&tmp, &tcl)?;
+        std::fs::rename(&tmp, &placement)?;
+    }
+    Ok(Some(runner::HandInputs {
+        die_area: h.orfs_die_area(),
+        core_area: h.orfs_core_area(),
+        placement,
+        pin_args: h
+            .orfs_pin_args((&layers.0, &layers.1))
+            .with_context(|| format!("{id}: the hand floorplan"))?,
+    }))
+}
+
+/// The name of the macro placement Tcl in the folder of the hand floorplan.
+const PLACEMENT_TCL: &str = "macro_placement.tcl";
 
 /// The constraint text of a run of ORFS: the file of the package with the overlay of the corpus
 /// for `kit`, in the units of the kit and at the period of the run.
@@ -353,6 +592,27 @@ fn kept_sdc_text(
     )
 }
 
+/// For a variant with a hand floorplan: the macros of the result `def` of ORFS are where the
+/// floorplan puts them, at the position and with the orientation of its DEF (ORFS places and
+/// does not move them; a macro that moved is a run that did not take the floorplan).
+fn check_hand_macros(env: &OrfsEnv, id: &str, def: &Path) -> Result<()> {
+    let data = crate::pulp::macros::MacroData::builtin()?;
+    let Some(h) = data.hand_floorplan(id, env.o.kit, env.root)? else {
+        return Ok(());
+    };
+    let moved = crate::pulp::macros::macros_moved(&read(&h.def)?, &read(def)?)?;
+    if !moved.is_empty() {
+        bail!(
+            "{} macros of the hand floorplan of {} are not where it puts them in {}: {}",
+            moved.len(),
+            id,
+            def.display(),
+            moved.iter().take(3).cloned().collect::<Vec<_>>().join("; ")
+        );
+    }
+    Ok(())
+}
+
 /// What the judge found in the clock tree stage of a run of ORFS.
 struct StageJudged {
     /// The point at the period of the run; none without a period.
@@ -374,6 +634,7 @@ type Ran = (Option<FullRun>, Option<Result<StageJudged>>, PathBuf);
 /// the same judge and under the same constraints.
 fn judge_stage(
     env: &OrfsEnv,
+    id: &str,
     work: &Path,
     sdc: &Path,
     period: Option<&Period>,
@@ -384,11 +645,13 @@ fn judge_stage(
     let _ = std::fs::remove_file(&def);
     run.run
         .export(&run.openroad, &run.results.join(CTS_ODB), &def, "stage_cts")?;
-    let point = match (env.ctx, period) {
+    let (judge, areas) = env.judge_of(id);
+    check_hand_macros(env, id, &def)?;
+    let point = match (judge, period) {
         (Some(ctx), Some(p)) => {
             let mut o = front_run::judge_value(
                 ctx,
-                env.areas,
+                areas,
                 work,
                 (&def, sdc),
                 p.ps,
@@ -412,18 +675,18 @@ fn judge_stage(
         _ => None,
     };
     // The clock section needs no period: the tree is judged in the DEF of the stage.
-    let (clock, ours_clock) = match env.ctx {
+    let (clock, ours_clock) = match judge {
         Some(ctx) => (
             Some(front_run::judge_clock(
                 ctx,
-                env.areas,
+                areas,
                 work,
                 &def,
                 sdc,
                 "front-clock",
             )?),
             ours_tree
-                .map(|t| front_run::judge_clock(ctx, env.areas, work, t, sdc, "front-clock-ours"))
+                .map(|t| front_run::judge_clock(ctx, areas, work, t, sdc, "front-clock-ours"))
                 .transpose()?,
         ),
         None => (None, None),
@@ -718,7 +981,7 @@ fn run_one(env: &OrfsEnv, v: &Variant, period: Option<&Period>, tag: Option<&str
         if run.failed.is_some() || !run.stages.iter().any(|s| s.name == CTS_STAGE) {
             return Ok((Some(run), None, units_def));
         }
-        let judged = judge_stage(env, &work, &sdc, period, &run, ours_tree.as_deref());
+        let judged = judge_stage(env, &v.id, &work, &sdc, period, &run, ours_tree.as_deref());
         Ok((Some(run), Some(judged), units_def))
     })();
     match res {
@@ -909,7 +1172,7 @@ pub(super) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     }
     let pkg = crate::pulp::set::package()?;
     let (variants, mut skipped): (Vec<Variant>, Vec<Skipped>) = select_variants(root, &pkg, o)?;
-    let (variants, more) = orfs_variants(variants, o.kit)?;
+    let (variants, more) = orfs_variants(root, variants, o.kit)?;
     skipped.extend(more);
     crate::pulp::select::refuse_named(&o.variants, &skipped)?;
     let out_dir = crate::pulp::results::output_dir_of(root, o.dry, o.record)?;
@@ -941,6 +1204,10 @@ pub(super) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let sweep_id = format!("{}-{target_id}", utc_stamp(secs));
     let logs = root.join(crate::pulp::set::LOGS_DIR).join(&sweep_id);
     std::fs::create_dir_all(&logs)?;
+    let inputs = variants
+        .iter()
+        .map(|v| Ok((v.id.clone(), variant_inputs(root, &pkg, o.kit, &v.id)?)))
+        .collect::<Result<BTreeMap<_, _>>>()?;
     let env = OrfsEnv {
         root,
         o,
@@ -949,6 +1216,8 @@ pub(super) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         buffering: &kit.buffering,
         areas: &areas,
         ctx: Some(&ctx),
+        macro_judges: macro_judges(o.kit, &variants, &inputs, &kit.libertys)?,
+        inputs,
         from,
     };
     let items = front_run::items(&variants, o)?;
@@ -1040,6 +1309,7 @@ mod tests {
             60,
             STAGE_CAP_GIB,
             &v,
+            &VariantInputs::default(),
             &sdc,
             ("synth", "synth"),
         )
@@ -1081,7 +1351,7 @@ mod tests {
     }
 
     #[test]
-    fn orfs_does_not_run_a_chip_floorplan_or_a_design_made_of_source_copies() {
+    fn orfs_runs_a_variant_with_macros_only_with_a_hand_floorplan() {
         let m = crate::pulp::rtl_bench::Manifest::parse(
             &std::fs::read_to_string(crate::xtask_dir().join("../bench/corpus/rtl-bench.toml"))
                 .unwrap(),
@@ -1100,9 +1370,11 @@ mod tests {
             .cloned()
             .collect();
         assert_eq!(all.len(), 4);
-        let (run, skipped) = orfs_variants(all, Kit::SKY130).unwrap();
+        let root = crate::xtask_dir().join("..");
+        let (run, skipped) = orfs_variants(&root, all.clone(), Kit::SKY130).unwrap();
         let run: Vec<&str> = run.iter().map(|v| v.id.as_str()).collect();
-        assert_eq!(run, ["ibex.minimal"]);
+        // The one variant with memory macros and a hand floorplan on sky130 runs.
+        assert_eq!(run, ["cva6.default", "ibex.minimal"]);
         let why = |id: &str| {
             skipped
                 .iter()
@@ -1114,20 +1386,213 @@ mod tests {
             why("opentitan.earlgrey"),
             "a chip floorplan has no ORFS flow"
         );
-        assert!(why("cva6.narrow").contains("source copies of its base cva6.default"));
-        // A variant with memory macros is refused by name, not left to fail inside ORFS.
-        assert!(
-            why("cva6.default").contains("cva6.default has memory macros"),
-            "{}",
-            why("cva6.default")
+        // A variant with memory macros and no hand floorplan is refused by name, not left to
+        // fail inside ORFS; so is the one with a floorplan on the other kit.
+        assert_eq!(
+            why("cva6.narrow"),
+            "cva6.narrow has memory macros and no hand floorplan on sky130"
         );
-        let e = crate::pulp::select::refuse_named(&["cva6.default".to_owned()], &skipped)
+        let (run, skipped) = orfs_variants(&root, all, Kit::ASAP7).unwrap();
+        assert!(!run.iter().any(|v| v.id.starts_with("cva6")));
+        assert!(skipped.iter().any(|s| s.design_id == "cva6.default"
+            && s.reason == "cva6.default has memory macros and no hand floorplan on asap7"));
+        let e = crate::pulp::select::refuse_named(&["cva6.narrow".to_owned()], &skipped)
             .unwrap_err()
             .to_string();
         assert!(
-            e.contains("cva6.default") && e.contains("memory macros"),
+            e.contains("cva6.narrow") && e.contains("hand floorplan"),
             "{e}"
         );
+    }
+
+    /// The job reads the copy of a source and the top that our flow reads (`pnr_top`), not the
+    /// sources and top of the package.
+    #[test]
+    fn the_job_reads_the_source_copies_and_the_top_of_our_flow() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = crate::pulp::testpkg::write(tmp.path());
+        let copy_text = "module ibex_minimal_synth; endmodule\nmodule wrapped; endmodule\n";
+        let corpus = tmp.path().join("bench/corpus");
+        std::fs::write(corpus.join("copy.sv"), copy_text).unwrap();
+        let source = "designs/ibex/src/a.sv";
+        let sha256 = sha256_hex(&std::fs::read(pkg.join(source)).unwrap());
+        let path = tmp.path().join(crate::pulp::set::MANIFEST);
+        let mut m = rtl_bench::Manifest::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let v = m
+            .variant
+            .iter_mut()
+            .find(|v| v.id == "ibex.minimal")
+            .unwrap();
+        v.source_copies.push(rtl_bench::SourceCopy {
+            source: source.to_owned(),
+            sha256,
+            with: "copy.sv".to_owned(),
+            reason: "test".to_owned(),
+            pnr_top: Some("wrapped".to_owned()),
+        });
+        std::fs::write(&path, m.text().unwrap()).unwrap();
+        let v = rtl_bench::variant_of(tmp.path(), "ibex.minimal").unwrap();
+        let job = job_for(
+            tmp.path(),
+            &pkg,
+            Kit::SKY130,
+            1,
+            1,
+            1,
+            &v,
+            &VariantInputs::default(),
+            Path::new("/x/flow.sdc"),
+            ("synth", "synth"),
+        )
+        .unwrap();
+        assert_eq!(job.top, "wrapped");
+        let Start::Rtl(r) = &job.source else {
+            panic!("not RTL")
+        };
+        assert_eq!(r.files, [corpus.join("copy.sv")]);
+        // A variant without a copy keeps the package sources and its top.
+        let plain = rtl_bench::variant_of(tmp.path(), "serial_link.default").unwrap();
+        let job = job_for(
+            tmp.path(),
+            &pkg,
+            Kit::SKY130,
+            1,
+            1,
+            1,
+            &plain,
+            &VariantInputs::default(),
+            Path::new("/x/flow.sdc"),
+            ("synth", "synth"),
+        )
+        .unwrap();
+        assert_eq!(job.top, "t");
+        let Start::Rtl(r) = &job.source else {
+            panic!("not RTL")
+        };
+        assert_eq!(r.files, [pkg.join("designs/serial_link/src/a.sv")]);
+    }
+
+    /// The inputs of ORFS for a macro variant are the files our flow reads, in a folder that
+    /// holds their hash, and a copy of the source with the module of the memories; the paths of
+    /// `ORFS_INPUTS` hold the generator. The views of ASAP7 need no kit directory.
+    #[test]
+    fn the_macro_inputs_are_the_views_of_our_flow_in_a_folder_of_their_content() {
+        let root = tempfile::tempdir().unwrap();
+        let stub = crate::workspace_root().join("bench/corpus/cva6-tc_sram_stubs.sv");
+        // The module is in the stub only; the other file has none.
+        std::fs::write(root.path().join("other.sv"), "module x; endmodule\n").unwrap();
+        let sources = [root.path().join("other.sv"), stub.clone()];
+        let a = macro_inputs(root.path(), Kit::ASAP7, "cva6.default", &sources)
+            .unwrap()
+            .unwrap();
+        let dir = a.lefs[0].parent().unwrap();
+        let name = dir.file_name().unwrap().to_str().unwrap();
+        assert!(
+            name.starts_with("cva6.default-asap7-")
+                && name.len() == "cva6.default-asap7-".len() + 16,
+            "{name}"
+        );
+        assert_eq!(a.lefs.len(), 2);
+        // The memory module of the stub is the choice of the views; the copy is in the folder.
+        assert_eq!(
+            a.sources,
+            [(stub.clone(), dir.join("cva6-tc_sram_stubs.sv"))]
+        );
+        let copy = std::fs::read_to_string(&a.sources[0].1).unwrap();
+        let (_, body) = &crate::pulp::macros::MacroData::builtin()
+            .unwrap()
+            .wrapper_bodies("cva6.default")
+            .unwrap()[0];
+        assert!(copy.contains(body.as_str()), "{copy}");
+        assert!(!copy.contains("syn_black_box"), "{copy}");
+        // The files are what `write_views` writes.
+        let other = tempfile::tempdir().unwrap();
+        let w = crate::pulp::macros::MacroData::builtin()
+            .unwrap()
+            .write_views("cva6.default", Kit::ASAP7, other.path())
+            .unwrap();
+        for (i, n) in w.order.iter().enumerate() {
+            let (lef, lib) = &w.files[n];
+            assert_eq!(
+                std::fs::read(lef).unwrap(),
+                std::fs::read(&a.lefs[i]).unwrap()
+            );
+            assert_eq!(
+                std::fs::read(lib).unwrap(),
+                std::fs::read(&a.libs[i]).unwrap()
+            );
+        }
+        // A second call finds the folder and leaves no temporary one.
+        let b = macro_inputs(root.path(), Kit::ASAP7, "cva6.default", &sources)
+            .unwrap()
+            .unwrap();
+        assert_eq!(a, b);
+        let entries = std::fs::read_dir(root.path().join(INPUTS_DIR))
+            .unwrap()
+            .count();
+        assert_eq!(entries, 1);
+        assert!(
+            macro_inputs(root.path(), Kit::ASAP7, "ibex.minimal", &sources)
+                .unwrap()
+                .is_none()
+        );
+        // The module in no source file or in two is refused.
+        let e = macro_inputs(root.path(), Kit::ASAP7, "cva6.default", &sources[..1])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("tc_sram_blackbox") && e.contains("0 source files"),
+            "{e}"
+        );
+        let e = macro_inputs(
+            root.path(),
+            Kit::ASAP7,
+            "cva6.default",
+            &[stub.clone(), stub],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("2 source files"), "{e}");
+    }
+
+    /// Jobs of a sweep make the inputs of a variant at the same time: every caller gets the same
+    /// folder and no error, and no temporary folder is left.
+    #[test]
+    fn the_macro_inputs_of_a_variant_can_be_made_by_several_threads_at_once() {
+        let root = tempfile::tempdir().unwrap();
+        let stub = crate::workspace_root().join("bench/corpus/cva6-tc_sram_stubs.sv");
+        let all = super::super::run_parallel(
+            8,
+            8,
+            |_| {
+                macro_inputs(
+                    root.path(),
+                    Kit::ASAP7,
+                    "cva6.default",
+                    std::slice::from_ref(&stub),
+                )
+                .map_err(|e| format!("{e:#}"))
+            },
+            |_| {},
+        );
+        let first = all[0].as_ref().unwrap();
+        assert!(all.iter().all(|r| r.as_ref().unwrap() == first), "{all:?}");
+        assert_eq!(
+            std::fs::read_dir(root.path().join(INPUTS_DIR))
+                .unwrap()
+                .count(),
+            1
+        );
+    }
+
+    /// The paths that the generator and the views of a macro variant come from are inputs of
+    /// ORFS (a change there changes the keys).
+    #[test]
+    fn the_generator_is_an_input_of_orfs() {
+        for p in ["xtask-stack/src/sram/", "xtask-stack/data/sram/"] {
+            assert!(ORFS_INPUTS.contains(&p), "{p}");
+            assert!(crate::workspace_root().join(p).is_dir(), "{p}");
+        }
     }
 
     fn job(kit: crate::pulp::kit::Kit) -> FullJob {
@@ -1143,6 +1608,8 @@ mod tests {
             }),
             sdc: PathBuf::from("/x/flow.sdc"),
             utilisation: 0.5,
+            macros: None,
+            hand: None,
             aspect_ratio: 1.0,
             core_margin_um: 5.0,
             threads: 1,
@@ -1351,6 +1818,8 @@ mod tests {
                 buffering: &ctx_kit,
                 areas: &areas,
                 ctx: None,
+                macro_judges: BTreeMap::new(),
+                inputs: BTreeMap::from([(v.id.clone(), VariantInputs::default())]),
                 from: "synth",
             };
             job_of(&env, &v, &sdc, None, tmp.path())

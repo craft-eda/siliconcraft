@@ -6,7 +6,7 @@
 //! the variant's folder, never `t<threads>`, which are the thread folders of a flow run.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
@@ -224,7 +224,7 @@ pub(crate) fn point_of(row: &Row) -> Option<FrontPoint> {
 pub(super) fn judge_value(
     ctx: &FrontCtx,
     areas: &crate::lib_cells::LibCells,
-    work: &std::path::Path,
+    work: &Path,
     (def, sdc): (&std::path::Path, &std::path::Path),
     period_ps: u64,
     overflow: Option<f64>,
@@ -321,7 +321,7 @@ pub(crate) const OURS_CLOCK_OUTPUT: &str = "ours_clock_tree";
 pub(super) fn judge_clock(
     ctx: &FrontCtx,
     areas: &crate::lib_cells::LibCells,
-    work: &std::path::Path,
+    work: &Path,
     def: &std::path::Path,
     sdc: &std::path::Path,
     name: &str,
@@ -392,9 +392,20 @@ pub(super) fn judge_row(env: &Env, v: &Variant, row: &mut Row, period_ps: u64) {
         return;
     };
     let work = work_dir(env, &v.id);
+    // A variant with memory macros: the views of the run are cells of the design for the judge.
+    let own = match macro_judge(env, &v.id, &work) {
+        Ok(j) => j,
+        Err(e) => {
+            row.status = Status::Error;
+            row.failed_step = Some("front_judge".to_owned());
+            row.first_error = Some(format!("{e:#}"));
+            return;
+        }
+    };
+    let (ctx, areas) = own.as_ref().map_or((ctx, env.areas), |(c, a)| (c, a));
     let res = judge_value(
         ctx,
-        env.areas,
+        areas,
         &work,
         (&work.join(KEPT_FRONT_DEF), &work.join(KEPT_SDC)),
         period_ps,
@@ -411,6 +422,20 @@ pub(super) fn judge_row(env: &Env, v: &Variant, row: &mut Row, period_ps: u64) {
             row.first_error = Some(format!("{e:#}"));
         }
     }
+}
+
+/// The judge of variant `id` with the views that its run wrote into `work/views` (`prepare`);
+/// none for a variant without views.
+fn macro_judge(
+    env: &Env,
+    id: &str,
+    work: &Path,
+) -> Result<Option<(FrontCtx, crate::lib_cells::LibCells)>> {
+    let views = crate::pulp::macros::MacroData::builtin()?.view_files(id, &work.join("views"));
+    if views.is_empty() {
+        return Ok(None);
+    }
+    variant_judge(env.o.kit, env.libertys, &views).map(Some)
 }
 
 /// One run of a search: its row and the point it judged.
@@ -782,23 +807,75 @@ pub(super) fn split(done: Vec<Done>) -> (Vec<Row>, Vec<SearchDone>) {
 /// `SC_ORFS` or `SC_OPENROAD` is not set (run inside `nix develop .#ref`), or a Liberty file does
 /// not read.
 pub(super) fn context(kit: Kit, libertys: &[PathBuf]) -> Result<FrontCtx> {
+    variant_context(kit, libertys, &[])
+}
+
+/// The judge of one variant: [`context`] with the views of its memory macros, `(LEF, Liberty)`
+/// each. The LEF files follow those of the platform and the Liberty files those of the kit, so
+/// a macro is a cell of the design for the judge, and its area and output pins count. The one
+/// definition for both flows.
+///
+/// # Errors
+/// As [`context`].
+pub(super) fn variant_context(
+    kit: Kit,
+    libertys: &[PathBuf],
+    views: &[(PathBuf, PathBuf)],
+) -> Result<FrontCtx> {
     let openroad = crate::reference::binary("OpenROAD", "SC_OPENROAD", "bin/openroad")?;
     let orfs = std::env::var_os("SC_ORFS")
         .map(PathBuf::from)
         .context("SC_ORFS is not set (run inside `nix develop .#ref`)")?;
     let (platform, lefs) = kit.platform_files()?;
     let pdir = orfs.join("flow/platforms").join(platform);
+    let (files, outputs) = judge_files(&pdir, &lefs, libertys, views)?;
     Ok(FrontCtx {
-        judge: front::Judge {
-            openroad,
-            files: crate::pulp::openroad::OrFiles {
-                lefs: lefs.iter().map(|l| pdir.join(l)).collect(),
-                libertys: libertys.to_vec(),
-                set_rc: pdir.join("setRC.tcl"),
-            },
-        },
-        outputs: front::liberty_files_outputs(libertys)?,
+        judge: front::Judge { openroad, files },
+        outputs,
     })
+}
+
+/// The files of the judge: the LEF files of the platform in `pdir` and then those of the views,
+/// the Liberty files of the kit and then those of the views, and the output pins of all the
+/// Liberty files.
+fn judge_files<S: AsRef<Path>>(
+    pdir: &Path,
+    platform_lefs: &[S],
+    libertys: &[PathBuf],
+    views: &[(PathBuf, PathBuf)],
+) -> Result<(crate::pulp::openroad::OrFiles, BTreeSet<String>)> {
+    let mut all_libs = libertys.to_vec();
+    all_libs.extend(views.iter().map(|v| v.1.clone()));
+    let outputs = front::liberty_files_outputs(&all_libs)?;
+    Ok((
+        crate::pulp::openroad::OrFiles {
+            lefs: platform_lefs
+                .iter()
+                .map(|l| pdir.join(l))
+                .chain(views.iter().map(|v| v.0.clone()))
+                .collect(),
+            libertys: all_libs,
+            set_rc: pdir.join("setRC.tcl"),
+        },
+        outputs,
+    ))
+}
+
+/// The judge and the cell areas of one variant: [`variant_context`] and the cell areas of the
+/// Liberty files of the kit and of the views. The one definition for both flows (`--flow orfs`
+/// and our own `--front`).
+///
+/// # Errors
+/// As [`variant_context`], or a Liberty file does not read.
+pub(super) fn variant_judge(
+    kit: Kit,
+    libertys: &[PathBuf],
+    views: &[(PathBuf, PathBuf)],
+) -> Result<(FrontCtx, crate::lib_cells::LibCells)> {
+    let ctx = variant_context(kit, libertys, views)?;
+    let mut all = libertys.to_vec();
+    all.extend(views.iter().map(|v| v.1.clone()));
+    Ok((ctx, crate::lib_cells::liberty_files_cells(&all)?))
 }
 
 /// The periods table, relative to the workspace root.
@@ -1583,6 +1660,47 @@ pub(super) mod tests {
     use super::*;
     use crate::pulp::pnr::{Flow, Options};
     use crate::pulp::rtl_bench::Variant;
+
+    /// The judge of a variant with macros reads the LEF files of its views after those of the
+    /// platform, and the Liberty files after those of the kit; the outputs are those of all of
+    /// them. A mutation that leaves the views out fails every assert.
+    #[test]
+    fn the_judge_of_a_macro_variant_reads_the_views_after_the_platform() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = dir.path().join("m.lib");
+        std::fs::write(
+            &lib,
+            "library (m) {\n cell (big_macro) {\n pin (q) {\n direction : output ;\n }\n }\n}\n",
+        )
+        .unwrap();
+        let base = dir.path().join("base.lib");
+        std::fs::write(
+            &base,
+            "library (b) {\n cell (inv) {\n pin (y) {\n direction : output ;\n }\n }\n}\n",
+        )
+        .unwrap();
+        let views = vec![(dir.path().join("m.lef"), lib.clone())];
+        let (platform, plefs) = Kit::SKY130.platform_files().unwrap();
+        let pdir = Path::new("/orfs/flow/platforms").join(platform);
+        let (files, outputs) =
+            judge_files(&pdir, &plefs, std::slice::from_ref(&base), &views).unwrap();
+        let lefs = &files.lefs;
+        assert!(
+            lefs.len() > 1 && lefs.last() == Some(&views[0].0),
+            "{lefs:?}"
+        );
+        assert!(lefs[0].starts_with(&pdir), "{lefs:?}");
+        assert_eq!(files.libertys, [base.clone(), lib]);
+        assert_eq!(files.set_rc, pdir.join("setRC.tcl"));
+        assert!(
+            outputs.contains("big_macro") && outputs.contains("inv"),
+            "{outputs:?}"
+        );
+        let (plain, plain_outputs) =
+            judge_files(&pdir, &plefs, std::slice::from_ref(&base), &[]).unwrap();
+        assert!(!plain_outputs.contains("big_macro"));
+        assert_eq!(plain.lefs.len(), lefs.len() - 1);
+    }
 
     pub(in crate::pulp::pnr) fn options(front: FrontMode) -> Options {
         Options {
