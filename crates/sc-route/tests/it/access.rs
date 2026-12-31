@@ -1317,3 +1317,39 @@ fn a_via_pad_that_makes_a_polygon_with_its_pin_that_is_no_rectangle_is_no_point(
     assert_eq!(Rule::ALL[usize::from(rule)], Rule::RectOnly);
     assert_eq!(layer, M1);
 }
+
+#[test]
+fn an_access_via_is_checked_with_the_end_that_the_router_adds_past_its_cut() {
+    // 50 past the cut at a line end of `M2` under 100: the upper pad of `VIA12` has 25.
+    let mut m2 = plain(40);
+    m2.eol_enclosures.push(sc_db::library::EolEnclosure {
+        eol_width: 100,
+        mask: None,
+        cut_within: None,
+        except_no_cut: None,
+        cut_class: None,
+        side: None,
+        need: sc_db::library::EolEnclosureNeed::Spacings(vec![(0, 50)]),
+    });
+    let ruled = with_rules(&[plain(40), cut_rule(60), m2, cut_rule(60), plain(40)]);
+    let item = |layer, owner, rect, routed| Item {
+        layer,
+        owner,
+        rect,
+        routed,
+    };
+    let via: Vec<Item> = via12()
+        .pieces
+        .iter()
+        .map(|p| item(p.layer, 1, p.rect, true))
+        .collect();
+    assert_eq!(ruled.first_violation(&via), None);
+    // A shape 50 from the pad and 25 from the longer end.
+    let mut near = via.clone();
+    near.push(item(M2, 2, r(90, -20, 200, 20), false));
+    assert_eq!(rules().first_violation(&near), None);
+    assert_eq!(
+        ruled.first_violation(&near).map(|h| (h.rule, h.layer)),
+        Some((sc_drc::Rule::MetalSpacing, M2))
+    );
+}

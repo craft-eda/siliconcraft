@@ -16,9 +16,9 @@ use crate::{
     AreaEdgeLength, AreaRule, ConvexOnly, CornerKind, CornerSpacing, CornerSpacingRow, CutClass,
     CutClassRef, CutEdge, CutEnclosure, CutEnclosureKind, CutEnclosureWidth, CutSameKind,
     CutSpacingTable, CutTableEntry, CutTableLayer, CutTablePrl, EnclosureSide, EolEncloseCut,
-    EolEndToEnd, EolKeepOut, EolLength, EolParallelEdge, EolSpacing, ExceptEol, ExceptSame,
-    KeepOutMask, LayerMaskShift, MinSize, Pitch, RectOnly, RightWayOnGridOnly, SpacingTable,
-    WidthTable,
+    EolEnclosure, EolEnclosureNeed, EolEndToEnd, EolKeepOut, EolLength, EolParallelEdge,
+    EolSpacing, ExceptEol, ExceptSame, KeepOutMask, LayerMaskShift, MinSize, Pitch, RectOnly,
+    RightWayOnGridOnly, SpacingTable, WidthTable,
 };
 
 use super::super::{Bad, Frame, Reader, bad, clip};
@@ -308,7 +308,7 @@ impl Reader<'_> {
             // The routing and the cut layer each have their own tables.
             "SPACINGTABLE" if on == On::Routing => None,
             "SPACING" | "EOLKEEPOUT" | "CORNERSPACING" | "WIDTHTABLE" | "PITCH"
-            | "RIGHTWAYONGRIDONLY" | "RECTONLY" | "AREA" => Some(On::Routing),
+            | "RIGHTWAYONGRIDONLY" | "RECTONLY" | "AREA" | "ENCLOSUREWITHEOL" => Some(On::Routing),
             _ => Some(On::Cut),
         };
         if want.is_some_and(|w| w != on) {
@@ -413,6 +413,7 @@ impl Reader<'_> {
             "RIGHTWAYONGRIDONLY" => self.p_right_way(c, rules),
             "RECTONLY" => self.p_rect_only(c, rules),
             "AREA" => self.p_area(c, rules),
+            "ENCLOSUREWITHEOL" => self.p_eol_enclosure(c, rules, own_name),
             "CUTCLASS" => self.p_cut_class(c, rules),
             "SPACINGTABLE" => self.p_cut_table(c, rules, own_name),
             spacing::CTX => self.p_routing_table(c, rules),
@@ -1077,6 +1078,119 @@ impl Reader<'_> {
         self.end58(c, CTX)?;
         r.area_rules.push(rule);
         Ok(())
+    }
+
+    /// One rule of `LEF58_ENCLOSUREWITHEOL` (LEF/DEF 5.8 of November 2024, p639 to 642). The
+    /// clauses come in the published order.
+    fn p_eol_enclosure(&self, c: &mut Cur<'_>, r: &mut Rules, own: &str) -> Result<(), Fail> {
+        const CTX: &str = "LEF58_ENCLOSUREWITHEOL";
+        self.first58(c, CTX, "ENCLOSUREWITHEOL")?;
+        let eol_width = self.c_num(c)?;
+        let mut mask = None;
+        let at = c.here();
+        if self.c_eat(c, "MASK") {
+            let n = self.c_int(c)?;
+            if n == 0 {
+                return Err(bad("the mask number of `MASK` must be positive, got 0", at).into());
+            }
+            mask = Some(n);
+        }
+        let cut_within = self.opt_num(c, "CUTWITHIN")?;
+        let except_no_cut = if self.c_eat(c, "EXCEPTNOCUTINOTHERMETALLENGTH") {
+            Some((self.c_num(c)?, self.c_num(c)?))
+        } else {
+            None
+        };
+        let cut_class = if self.c_eat(c, "CUTCLASS") {
+            let at = c.here();
+            Some((self.c_word(c)?, at))
+        } else {
+            None
+        };
+        let side = if self.c_eat(c, "FROMABOVE") {
+            Some(EnclosureSide::Above)
+        } else if self.c_eat(c, "FROMBELOW") {
+            Some(EnclosureSide::Below)
+        } else {
+            None
+        };
+        let need = if self.c_eat(c, "ENCLOSURE") {
+            let enclosure = self.c_num(c)?;
+            if !self.c_eat(c, "EXCEPTLINEENDSPACING") {
+                return Err(if c.done() {
+                    bad("`ENCLOSURE` needs `EXCEPTLINEENDSPACING`", c.span).into()
+                } else {
+                    self.stray58(c, CTX)
+                });
+            }
+            EolEnclosureNeed::ExceptSpacing {
+                enclosure,
+                spacing: self.c_num(c)?,
+            }
+        } else {
+            let mut pairs = Vec::new();
+            while self.c_eat(c, "ENCLOSURESPACING") {
+                pairs.push((self.c_num(c)?, self.c_num(c)?));
+            }
+            if pairs.is_empty() {
+                return Err(if c.done() {
+                    bad("the rule needs `ENCLOSURE` or `ENCLOSURESPACING`", c.span).into()
+                } else {
+                    self.stray58(c, CTX)
+                });
+            }
+            EolEnclosureNeed::Spacings(pairs)
+        };
+        self.end58(c, CTX)?;
+        if let Some((name, at)) = &cut_class {
+            self.cut_class_beside(own, side, name, *at)?;
+        }
+        r.eol_enclosures.push(EolEnclosure {
+            eol_width,
+            mask,
+            cut_within,
+            except_no_cut,
+            cut_class: cut_class.map(|x| x.0),
+            side,
+            need,
+        });
+        Ok(())
+    }
+
+    /// A cut layer next to the routing layer `own`, on an allowed side, defines the class
+    /// `name`. The layer above may come later in the file (`Fail::Unresolved`).
+    fn cut_class_beside(
+        &self,
+        own: &str,
+        side: Option<EnclosureSide>,
+        name: &str,
+        at: Span,
+    ) -> Result<(), Fail> {
+        let layers = &self.lef.layers;
+        let k = layers
+            .iter()
+            .position(|l| l.name == own)
+            .unwrap_or(layers.len());
+        let stack = |l: &&crate::Layer| l.kind == "ROUTING" || l.kind == "CUT";
+        let below = layers[..k].iter().rev().find(stack);
+        let above = layers.get(k + 1..).and_then(|v| v.iter().find(stack));
+        let defines = |l: Option<&crate::Layer>| {
+            l.is_some_and(|l| l.kind == "CUT" && l.rules.cut_classes.iter().any(|c| c.name == name))
+        };
+        if (side != Some(EnclosureSide::Above) && defines(below))
+            || (side != Some(EnclosureSide::Below) && defines(above))
+        {
+            Ok(())
+        } else {
+            Err(Fail::Unresolved(
+                format!(
+                    "unknown cut class `{}` of the cut layers beside layer `{}`",
+                    clip(name),
+                    clip(own)
+                ),
+                at,
+            ))
+        }
     }
 
     /// `RECTONLY [EXCEPTNONCOREPINS] ;` (LEF/DEF 5.8 p373; the clause from

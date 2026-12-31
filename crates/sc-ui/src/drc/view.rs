@@ -35,7 +35,7 @@ pub fn family(rule: &str) -> usize {
         "metal_spacing" | "ns_metal" | "corner_spacing" => 1,
         "eol_spacing" | "lef58_eol" | "eol_keepout" => 2,
         "cut_spacing" | "cut_class_spacing" | "minimum_cut" => 4,
-        "enclosure" | "cut_class_enclosure" => 5,
+        "enclosure" | "cut_class_enclosure" | "line_end_enclosure" => 5,
         // Width, area, enclosed area, step, grid and rect only.
         _ => 3,
     }

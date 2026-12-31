@@ -45,6 +45,8 @@ pub const MINIMUM_CUT: Code = Code::error("DRC0019");
 pub const RIGHT_WAY_ON_GRID: Code = Code::error("DRC0020");
 /// A cut of an obstruction joins the metal of two owners.
 pub const CUT_JOIN: Code = Code::error("DRC0021");
+/// A cut without the enclosure at a line end that `LEF58_ENCLOSUREWITHEOL` asks.
+pub const LINE_END_ENCLOSURE: Code = Code::error("DRC0022");
 /// The counts of a check that reports instead of failing.
 pub const REPORT: Code = Code::note("DRC0090");
 /// A stored rule that the checker does not check.
@@ -91,6 +93,8 @@ pub const ANTENNA_REPORT: Code = Code::note("DRC0290");
 pub const RIGHT_WAY_NO_TRACKS: Code = Code::note("DRC0106");
 /// Area rules with `MASK` are checked as the strictest mask.
 pub const AREA_MASK_UNKNOWN: Code = Code::note("DRC0107");
+/// Line end enclosure rules with `MASK` are checked on metal of every mask.
+pub const ENCLOSURE_MASK_UNKNOWN: Code = Code::note("DRC0108");
 /// A check of a design without a library set.
 pub const NO_LIBRARY: Code = Code::error("DRC0105");
 
@@ -202,6 +206,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A cut of an obstruction (LEF `OBS`) overlaps metal of two owners on the routing layers below and above it, so the cut joins them: a short through the cut. The owners are nets, supplies or unconnected pins, never obstructions or blockages. Only a shape of the size of a cut of the layer is read as a cut: that of one of its cut classes, in either orientation, or on a layer without classes its `WIDTH` on both sides. Any other shape blocks the layer and joins nothing. The rectangle is the cut and the two owners are named; with more than two owners there is one violation for each further one. A cut whose metal is all outside the scope of the check is not reported. Severity: error.",
     },
     CodeInfo {
+        code: LINE_END_ENCLOSURE,
+        summary: "enclosure of a cut at a line end",
+        explanation: "A cut on the layer below or above a routing layer is closer to a line end of its metal than a `LEF58_ENCLOSUREWITHEOL` rule of the layer allows: an edge between two convex corners, shorter than the rule's `eolWidth`, ends the metal beyond the cut, and the spacing in front of it and the exceptions of the rule ask for the enclosure. The measure is the enclosure asked for and the one found, and the rectangle is the cut, on the routing layer. Severity: error.",
+    },
+    CodeInfo {
         code: REPORT,
         summary: "rule check counts",
         explanation: "The rule check ran with `require = report`: the message gives the number of violations of each rule kind; the step succeeds. Severity: note.",
@@ -235,6 +244,11 @@ pub const CODES: &[CodeInfo] = &[
         code: AREA_MASK_UNKNOWN,
         summary: "area rules with a mask checked as the strictest mask",
         explanation: "A layer has `LEF58_AREA` rules with `MASK`. The shapes of the checker and the router carry no mask, so a polygon may be on any of the masks: each mask is evaluated with its rules and the largest area counts. No rule is dropped; a polygon that is legal on its own mask only may be reported. The message names the layer. Severity: note.",
+    },
+    CodeInfo {
+        code: ENCLOSURE_MASK_UNKNOWN,
+        summary: "line end enclosure rules with a mask checked on every mask",
+        explanation: "A layer has `LEF58_ENCLOSUREWITHEOL` rules with `MASK`. The shapes of the checker and the router carry no mask, so each such rule holds for metal of every mask. No rule is dropped; metal that is legal on its own mask only may be reported. The message names the layer. Severity: note.",
     },
     CodeInfo {
         code: ANTENNA_PARTIAL_AREA,

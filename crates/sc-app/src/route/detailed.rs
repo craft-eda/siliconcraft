@@ -1219,7 +1219,7 @@ route.detailed -label detailed
             "GRD0001", "GRD0002", "GRD0014", "GRD0017", "RTE0012", "RTE0013", "RTE0014",
             "RTE0015", "RTE0016", "RTE0017", "RTE0018", "RTE0020", "RTE0021",
             "RTE0022", "RTE0023", "RTE0024", "RTE0025", "RTE0041", "RTE0042", "RTE0043", "RTE0044", "RTE0051", "RTE0078", "RTE0085", "PLC0001", "IO0002", "KRN0002", "KRN0003",
-            "DRC0020", "DRC0021", "DRC0090", "DRC0101", "DRC0102", "DRC0103", "DRC0104", "DRC0105", "DRC0106",
+            "DRC0020", "DRC0021", "DRC0090", "DRC0101", "DRC0102", "DRC0103", "DRC0104", "DRC0105", "DRC0106", "DRC0022", "DRC0108",
         ])
         .with_summary(&[
             "route.detailed.opens",

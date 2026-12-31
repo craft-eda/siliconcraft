@@ -15,9 +15,9 @@ use sc_api::diag::Diagnostic;
 
 use super::model::{Direction, Library, Shape};
 use super::rules::{
-    AntennaRules, AreaRule, CornerSpacing, CutClass, CutEnclosure, CutSpacingTable, EolKeepOut,
-    EolSpacing, MinSize, MinimumCut, NonDefaultRule, Pitch, RectOnly, RightWayOnGridOnly,
-    RoutingSpacingTable, RoutingTableKind, WidthTable,
+    AntennaRules, AreaRule, CornerSpacing, CutClass, CutEnclosure, CutSpacingTable, EolEnclosure,
+    EolKeepOut, EolSpacing, MinSize, MinimumCut, NonDefaultRule, Pitch, RectOnly,
+    RightWayOnGridOnly, RoutingSpacingTable, RoutingTableKind, WidthTable,
 };
 
 /// The routing data of a technology.
@@ -224,6 +224,8 @@ pub struct LayerRules<L = Dbu, N = LayerId> {
     pub area_um2: Option<f64>,
     /// The `LEF58_AREA` rules, in file order. They hold beside `AREA`.
     pub area_rules: Vec<AreaRule<L>>,
+    /// The `LEF58_ENCLOSUREWITHEOL` rules of a routing layer, in file order.
+    pub eol_enclosures: Vec<EolEnclosure<L>>,
     /// `THICKNESS` of the layer in microns (a side wall area is the perimeter times it).
     pub thickness_um: Option<f64>,
     /// The `SPACING` statements, in file order.
@@ -291,6 +293,7 @@ impl<L, N> Default for LayerRules<L, N> {
             max_width: None,
             area_um2: None,
             area_rules: Vec::new(),
+            eol_enclosures: Vec::new(),
             thickness_um: None,
             spacing: Vec::new(),
             spacing_tables: Vec::new(),
@@ -570,7 +573,7 @@ impl<A: Copy, M> LayerRules<A, M> {
 
     /// Like [`LayerRules::map`], with the lengths of the `LEF58_*` property rules (end of
     /// line, routing spacing tables, keep-out, corner spacing, width tables, pitch, cut classes,
-    /// cut spacing tables and cut enclosures, area rules) passed through `h` instead of `f`.
+    /// cut spacing tables and cut enclosures, area rules, line end enclosures) passed through `h` instead of `f`.
     pub fn map_split<B, P>(
         &self,
         f: &mut impl FnMut(A) -> B,
@@ -583,6 +586,7 @@ impl<A: Copy, M> LayerRules<A, M> {
             max_width: opt(self.max_width, f),
             area_um2: self.area_um2,
             area_rules: self.area_rules.iter().map(|r| r.map(h)).collect(),
+            eol_enclosures: self.eol_enclosures.iter().map(|r| r.map(h)).collect(),
             thickness_um: self.thickness_um,
             spacing: self
                 .spacing
@@ -851,6 +855,7 @@ impl<L, N> LayerRules<L, N> {
             && self.max_width.is_none()
             && self.area_um2.is_none()
             && self.area_rules.is_empty()
+            && self.eol_enclosures.is_empty()
             && self.thickness_um.is_none()
             && self.spacing.is_empty()
             && self.spacing_tables.is_empty()
@@ -1027,7 +1032,7 @@ pub fn unhonoured_rule_warnings(lib: &Library) -> Vec<Diagnostic> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::rules::{AreaEdgeLength, SpanLengthTable};
+    use super::super::rules::{AreaEdgeLength, EolEnclosureNeed, SpanLengthTable};
     use super::*;
 
     fn params() -> ViaParams {
@@ -1241,6 +1246,53 @@ mod tests {
                 a[0].except_min_size[0].length
             ),
             (40, 50)
+        );
+    }
+
+    #[test]
+    fn the_lengths_of_a_line_end_enclosure_are_property_lengths() {
+        let rule = |need| EolEnclosure {
+            eol_width: 1,
+            mask: Some(2),
+            cut_within: Some(2),
+            except_no_cut: Some((3, 4)),
+            cut_class: Some("a".to_owned()),
+            side: None,
+            need,
+        };
+        let r = LayerRules::<Dbu, LayerId> {
+            eol_enclosures: vec![
+                rule(EolEnclosureNeed::Spacings(vec![(5, 6), (7, 8)])),
+                rule(EolEnclosureNeed::ExceptSpacing {
+                    enclosure: 9,
+                    spacing: 10,
+                }),
+            ],
+            ..LayerRules::default()
+        };
+        assert!(!r.is_empty());
+        let m: LayerRules = r.map_split(&mut |v| v, &mut |v| v * 10, &mut |l| *l);
+        let e = &m.eol_enclosures;
+        assert_eq!(
+            (
+                e[0].eol_width,
+                e[0].cut_within,
+                e[0].except_no_cut,
+                e[0].mask
+            ),
+            (10, Some(20), Some((30, 40)), Some(2))
+        );
+        assert_eq!(e[0].cut_class.as_deref(), Some("a"));
+        assert_eq!(
+            e[0].need,
+            EolEnclosureNeed::Spacings(vec![(50, 60), (70, 80)])
+        );
+        assert_eq!(
+            e[1].need,
+            EolEnclosureNeed::ExceptSpacing {
+                enclosure: 90,
+                spacing: 100
+            }
         );
     }
 

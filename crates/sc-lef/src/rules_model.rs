@@ -298,6 +298,43 @@ pub struct AreaRule {
     pub except_rectangle: bool,
 }
 
+/// One rule of `LEF58_ENCLOSUREWITHEOL` on a routing layer (LEF/DEF 5.8, Layer (Routing)):
+/// `ENCLOSUREWITHEOL eolWidth [MASK maskNum] [CUTWITHIN cutWithin]
+/// [EXCEPTNOCUTINOTHERMETALLENGTH otherCutDistance otherLength] [CUTCLASS className]
+/// [FROMABOVE | FROMBELOW] {ENCLOSURE enclosure EXCEPTLINEENDSPACING spacing
+/// | {ENCLOSURESPACING spacing enclosure}...} ;`. Lengths are in microns.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EolEnclosure {
+    /// A line end is an edge shorter than this.
+    pub eol_width: f64,
+    /// `MASK maskNum`.
+    pub mask: Option<u32>,
+    /// `CUTWITHIN cutWithin`.
+    pub cut_within: Option<f64>,
+    /// `EXCEPTNOCUTINOTHERMETALLENGTH otherCutDistance otherLength`.
+    pub except_no_cut: Option<(f64, f64)>,
+    /// `CUTCLASS className`, a class of a cut layer beside the routing layer.
+    pub cut_class: Option<String>,
+    /// `FROMABOVE` or `FROMBELOW`; `None` for both.
+    pub side: Option<EnclosureSide>,
+    /// The enclosure asked for.
+    pub need: EolEnclosureNeed,
+}
+
+/// The last clause of a `LEF58_ENCLOSUREWITHEOL` rule.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EolEnclosureNeed {
+    /// `ENCLOSURE enclosure EXCEPTLINEENDSPACING spacing`.
+    ExceptSpacing {
+        /// The overhang at the line end.
+        enclosure: f64,
+        /// The line end spacing at which the rule does not apply.
+        spacing: f64,
+    },
+    /// `{ENCLOSURESPACING spacing enclosure}...`: (spacing, enclosure), in file order.
+    Spacings(Vec<(f64, f64)>),
+}
+
 /// `EXCEPTEDGELENGTH {minEdgeLength maxEdgeLength | edgeLength}`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AreaEdgeLength {

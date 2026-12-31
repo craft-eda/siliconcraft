@@ -9,9 +9,10 @@
 
 use crate::{
     AntennaRatio, AreaEdgeLength, AreaRule, ConvexOnly, CornerKind, CutClassRef, CutEdge,
-    CutEnclosureKind, CutSameKind, CutTableEntry, EnclosureSide, EolLength, ExactSpanLength,
-    ExceptSame, KeepOutMask, LayerRules, MinSize, RoutingSpacingTable, RoutingTableKind,
-    SpacingTable, SpanAllowance, SpanLengthRow, SpanLengthTable, SpanRowEol, TwoWidthsRow,
+    CutEnclosureKind, CutSameKind, CutTableEntry, EnclosureSide, EolEnclosure, EolEnclosureNeed,
+    EolLength, ExactSpanLength, ExceptSame, KeepOutMask, LayerRules, MinSize, RoutingSpacingTable,
+    RoutingTableKind, SpacingTable, SpanAllowance, SpanLengthRow, SpanLengthTable, SpanRowEol,
+    TwoWidthsRow,
 };
 use sc_api::diag::Diagnostic;
 
@@ -1939,4 +1940,190 @@ fn a_malformed_area_rule_is_an_error() {
     let (r, d) = routing("LEF58_AREA", "AREA 0.5 NOSUCHWORD ;");
     assert_eq!(r.area_rules, []);
     assert_eq!(d[0].code().as_str(), "LEF0004", "{d:?}");
+}
+
+const EOL_ENC: &str = "LEF58_ENCLOSUREWITHEOL";
+
+#[test]
+fn line_end_enclosure_rules_with_every_clause() {
+    let src = "VERSION 5.8 ;
+LAYER v0
+  TYPE CUT ;
+  PROPERTY LEF58_CUTCLASS \"CUTCLASS a WIDTH 0.1 ;\" ;
+END v0
+LAYER m1
+  TYPE ROUTING ;
+  PROPERTY LEF58_ENCLOSUREWITHEOL \"ENCLOSUREWITHEOL 0.5 ENCLOSURE 0.05 EXCEPTLINEENDSPACING 0.2 ;
+    ENCLOSUREWITHEOL 0.6 MASK 2 CUTWITHIN 0.3 EXCEPTNOCUTINOTHERMETALLENGTH 0.4 0.7 CUTCLASS a
+    FROMBELOW ENCLOSURESPACING 0.2 0.06 ENCLOSURESPACING 0.3 0.07 ;
+    ENCLOSUREWITHEOL 0.8 FROMABOVE ENCLOSURESPACING 0.1 0.01 ;\" ;
+END m1
+END LIBRARY
+";
+    let (lef, d) = ok(src);
+    assert!(d.is_empty(), "{d:?}");
+    let r = &lef.layers[1].rules.eol_enclosures;
+    assert_eq!(r.len(), 3);
+    assert_eq!(
+        r[0],
+        EolEnclosure {
+            eol_width: 0.5,
+            mask: None,
+            cut_within: None,
+            except_no_cut: None,
+            cut_class: None,
+            side: None,
+            need: EolEnclosureNeed::ExceptSpacing {
+                enclosure: 0.05,
+                spacing: 0.2
+            },
+        }
+    );
+    assert_eq!(
+        r[1],
+        EolEnclosure {
+            eol_width: 0.6,
+            mask: Some(2),
+            cut_within: Some(0.3),
+            except_no_cut: Some((0.4, 0.7)),
+            cut_class: Some("a".to_owned()),
+            side: Some(EnclosureSide::Below),
+            need: EolEnclosureNeed::Spacings(vec![(0.2, 0.06), (0.3, 0.07)]),
+        }
+    );
+    assert_eq!(
+        (r[2].eol_width, r[2].side),
+        (0.8, Some(EnclosureSide::Above))
+    );
+    // The name of LEF 6.0.
+    let (r, d) = routing(
+        "LEF_CDN_ENCLOSUREWITHEOL",
+        "ENCLOSUREWITHEOL 0.5 ENCLOSURESPACING 0.1 0.2 ;",
+    );
+    assert!(d.iter().all(|d| d.code().as_str() != "LEF0004"), "{d:?}");
+    assert_eq!(r.eol_enclosures.len(), 1);
+}
+
+#[test]
+fn the_cut_class_of_a_line_end_enclosure_is_of_a_cut_layer_beside_the_routing_layer() {
+    let file = |rule: &str| {
+        format!(
+            "VERSION 5.8 ;
+LAYER v0
+  TYPE CUT ;
+  PROPERTY LEF58_CUTCLASS \"CUTCLASS low WIDTH 0.1 ;\" ;
+END v0
+LAYER m1
+  TYPE ROUTING ;
+  PROPERTY LEF58_ENCLOSUREWITHEOL \"{rule}\" ;
+END m1
+LAYER v1
+  TYPE CUT ;
+  PROPERTY LEF58_CUTCLASS \"CUTCLASS high WIDTH 0.1 ;\" ;
+END v1
+LAYER m2
+  TYPE ROUTING ;
+END m2
+LAYER v2
+  TYPE CUT ;
+  PROPERTY LEF58_CUTCLASS \"CUTCLASS far WIDTH 0.1 ;\" ;
+END v2
+END LIBRARY
+"
+        )
+    };
+    let rule = |c: &str, side: &str| {
+        format!("ENCLOSUREWITHEOL 0.5 CUTCLASS {c} {side} ENCLOSURESPACING 0.1 0.2 ;")
+    };
+    for (c, side) in [
+        ("low", ""),
+        ("high", ""),
+        ("low", "FROMBELOW"),
+        ("high", "FROMABOVE"),
+    ] {
+        let (lef, _) = ok(&file(&rule(c, side)));
+        assert_eq!(
+            lef.layers[1].rules.eol_enclosures[0].cut_class.as_deref(),
+            Some(c)
+        );
+    }
+    for (c, side) in [
+        ("none", ""),
+        ("far", ""),
+        ("low", "FROMABOVE"),
+        ("high", "FROMBELOW"),
+    ] {
+        one_error(
+            &file(&rule(c, side)),
+            "LEF0005",
+            &format!("unknown cut class `{c}` of the cut layers beside layer `m1`"),
+        );
+    }
+}
+
+#[test]
+fn a_malformed_line_end_enclosure_is_an_error() {
+    for (value, text) in [
+        ("ENCLOSUREWITHEOL ;", "expected a number"),
+        (
+            "ENCLOSUREWITHEOL 0.5 ;",
+            "needs `ENCLOSURE` or `ENCLOSURESPACING`",
+        ),
+        (
+            "ENCLOSUREWITHEOL 0.5 ENCLOSURE 0.1 ;",
+            "needs `EXCEPTLINEENDSPACING`",
+        ),
+        (
+            "ENCLOSUREWITHEOL 0.5 ENCLOSURE 0.1 EXCEPTLINEENDSPACING ;",
+            "expected a number",
+        ),
+        (
+            "ENCLOSUREWITHEOL 0.5 ENCLOSURESPACING 0.1 ;",
+            "expected a number",
+        ),
+        (
+            "ENCLOSUREWITHEOL 0.5 MASK 0 ENCLOSURESPACING 0.1 0.2 ;",
+            "must be positive",
+        ),
+        (
+            "ENCLOSUREWITHEOL 0.5 EXCEPTNOCUTINOTHERMETALLENGTH 0.1 ENCLOSURESPACING 0.1 0.2 ;",
+            "number",
+        ),
+        (
+            "ENCLOSUREWITHEOL 0.5 ENCLOSURESPACING 0.1 0.2",
+            "not closed by `;`",
+        ),
+        // The clauses have the published order.
+        (
+            "ENCLOSUREWITHEOL 0.5 FROMABOVE MASK 1 ENCLOSURESPACING 0.1 0.2 ;",
+            "MASK",
+        ),
+    ] {
+        one_error(
+            &layer("ROUTING", &format!("  PROPERTY {EOL_ENC} \"{value}\" ;")),
+            "LEF0005",
+            text,
+        );
+    }
+}
+
+#[test]
+fn a_line_end_enclosure_with_an_unknown_word_is_lost_with_a_note() {
+    let (r, d) = routing(
+        EOL_ENC,
+        "ENCLOSUREWITHEOL 0.5 NOSUCHWORD ENCLOSURESPACING 0.1 0.2 ; ENCLOSUREWITHEOL 0.6 ENCLOSURESPACING 0.1 0.2 ;",
+    );
+    assert_eq!(r.eol_enclosures.len(), 1);
+    assert_eq!(r.eol_enclosures[0].eol_width, 0.6);
+    assert_eq!(d[0].code().as_str(), "LEF0004", "{d:?}");
+}
+
+#[test]
+fn a_line_end_enclosure_on_a_cut_layer_is_not_applied() {
+    let (r, d) = cut(EOL_ENC, "ENCLOSUREWITHEOL 0.5 ENCLOSURESPACING 0.1 0.2 ;");
+    assert_eq!(r.eol_enclosures, []);
+    assert_eq!(
+        notes(&d),
+        note("LEF0003", "LAYER PROPERTY OTHER KIND", "ENCLOSUREWITHEOL")
+    );
 }

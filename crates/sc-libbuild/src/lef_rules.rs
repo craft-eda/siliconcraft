@@ -203,6 +203,11 @@ pub(crate) fn layer_rules(
         max_width: opt(src.max_width, f),
         area_um2: src.area_um2,
         area_rules: src.area_rules.iter().map(|r| area_rule(r, h)).collect(),
+        eol_enclosures: src
+            .eol_enclosures
+            .iter()
+            .map(|r| eol_enclosure(r, h))
+            .collect(),
         thickness_um: src.thickness_um,
         spacing: src
             .spacing
@@ -560,6 +565,28 @@ fn area_rule(r: &lef::AreaRule, f: &mut impl FnMut(f64) -> Dbu) -> db::AreaRule 
         except_step: r.except_step.map(|s| two(s, f)),
         rect_width: opt(r.rect_width, f),
         except_rectangle: r.except_rectangle,
+    }
+}
+
+fn eol_enclosure(r: &lef::EolEnclosure, f: &mut impl FnMut(f64) -> Dbu) -> db::EolEnclosure {
+    db::EolEnclosure {
+        eol_width: f(r.eol_width),
+        mask: r.mask,
+        cut_within: opt(r.cut_within, f),
+        except_no_cut: r.except_no_cut.map(|s| two(s, f)),
+        cut_class: r.cut_class.clone(),
+        side: r.side.map(side),
+        need: match &r.need {
+            lef::EolEnclosureNeed::ExceptSpacing { enclosure, spacing } => {
+                db::EolEnclosureNeed::ExceptSpacing {
+                    enclosure: f(*enclosure),
+                    spacing: f(*spacing),
+                }
+            }
+            lef::EolEnclosureNeed::Spacings(v) => {
+                db::EolEnclosureNeed::Spacings(v.iter().map(|&p| two(p, f)).collect())
+            }
+        },
     }
 }
 

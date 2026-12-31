@@ -218,7 +218,8 @@ fn liberty_inputs() -> LibInputs {
 fn liberty_library_has_fixed_sclib_bytes() {
     // The expected values were taken from the build before the records were shared, so the
     // bytes did not change with the sharing. They changed with the area rules of the layer rules
-    // (an empty list on the one layer, one byte).
+    // (an empty list on the one layer, one byte), and with the line end enclosure rules (again an
+    // empty list, one byte).
     let b = build(&liberty_inputs(), "t").unwrap();
     let errors: Vec<_> = b
         .diags
@@ -261,9 +262,9 @@ fn liberty_library_has_fixed_sclib_bytes() {
     assert_eq!(
         (bytes.as_str(), digest.as_str(), b.bytes.len()),
         (
-            "6f5ce72593ac786b04d37a86ab09a6ffddb8b386731564437a0c313ae7f9b91c",
-            "ca8dcd1cbcea88c193cc859bbfb00d079afb24a950188b4032f346edd8605054",
-            6099
+            "afff5c1a4017a75e47ee5d6be3da030d29778a67007c3e65c7cd87b450bbc3da",
+            "8c5bfa432cfb93bb77d8d68e5da279cecc56030eefd8d2e8ba0dec662d1d5b49",
+            6100
         )
     );
 }

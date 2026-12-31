@@ -1,9 +1,9 @@
 //! LEF layer routing rules in microns and layer names (`f64` and `String`).
 
 use crate::rules_model::{
-    AntennaRules, AreaRule, CornerSpacing, CutClass, CutEnclosure, CutSpacingTable, EolKeepOut,
-    EolSpacing, MinSize, MinimumCut, Pitch, RectOnly, RightWayOnGridOnly, RoutingSpacingTable,
-    WidthTable,
+    AntennaRules, AreaRule, CornerSpacing, CutClass, CutEnclosure, CutSpacingTable, EolEnclosure,
+    EolKeepOut, EolSpacing, MinSize, MinimumCut, Pitch, RectOnly, RightWayOnGridOnly,
+    RoutingSpacingTable, WidthTable,
 };
 
 /// The routing rules of one layer (LEF/DEF 6.0 chapters 2 and 5). A rule the file does not
@@ -20,6 +20,9 @@ pub struct LayerRules {
     pub area_um2: Option<f64>,
     /// The `LEF58_AREA` rules, in file order.
     pub area_rules: Vec<AreaRule>,
+    /// The `LEF58_ENCLOSUREWITHEOL` rules of a routing layer, in file order (a rule that waits
+    /// for a cut class of a later layer comes after the others).
+    pub eol_enclosures: Vec<EolEnclosure>,
     /// `THICKNESS` of the layer in microns (a side wall area is the perimeter times it).
     pub thickness_um: Option<f64>,
     /// The `SPACING` statements, in file order.

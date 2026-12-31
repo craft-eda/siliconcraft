@@ -17,6 +17,7 @@ mod area;
 mod cells;
 mod common;
 mod engine;
+mod eol_enclosure;
 mod index;
 mod lef58;
 mod measure;

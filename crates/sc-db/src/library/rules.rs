@@ -346,6 +346,67 @@ pub struct AreaEdgeLength<L = Dbu> {
     pub max: L,
 }
 
+/// One rule of `LEF58_ENCLOSUREWITHEOL`: `ENCLOSUREWITHEOL eolWidth [MASK maskNum]
+/// [CUTWITHIN cutWithin] [EXCEPTNOCUTINOTHERMETALLENGTH otherCutDistance otherLength]
+/// [CUTCLASS className] [FROMABOVE | FROMBELOW]
+/// {ENCLOSURE enclosure EXCEPTLINEENDSPACING spacing | {ENCLOSURESPACING spacing enclosure}...} ;`.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
+pub struct EolEnclosure<L = Dbu> {
+    /// A line end is an edge shorter than this.
+    pub eol_width: L,
+    /// `MASK maskNum`.
+    pub mask: Option<u32>,
+    /// `CUTWITHIN cutWithin`.
+    pub cut_within: Option<L>,
+    /// `EXCEPTNOCUTINOTHERMETALLENGTH otherCutDistance otherLength`.
+    pub except_no_cut: Option<(L, L)>,
+    /// `CUTCLASS className`: a class of a cut layer beside the routing layer, by name, as the
+    /// two layers number their classes on their own.
+    pub cut_class: Option<String>,
+    /// `FROMABOVE` or `FROMBELOW`; `None` for both.
+    pub side: Option<EnclosureSide>,
+    /// The enclosure asked for.
+    pub need: EolEnclosureNeed<L>,
+}
+
+/// The last clause of a `LEF58_ENCLOSUREWITHEOL` rule.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
+pub enum EolEnclosureNeed<L = Dbu> {
+    /// `ENCLOSURE enclosure EXCEPTLINEENDSPACING spacing`.
+    ExceptSpacing {
+        /// The overhang at the line end.
+        enclosure: L,
+        /// The line end spacing at which the rule does not apply.
+        spacing: L,
+    },
+    /// `{ENCLOSURESPACING spacing enclosure}...`: (spacing, enclosure), in file order.
+    Spacings(Vec<(L, L)>),
+}
+
+impl<A: Copy> EolEnclosure<A> {
+    pub(crate) fn map<B>(&self, f: &mut impl FnMut(A) -> B) -> EolEnclosure<B> {
+        EolEnclosure {
+            eol_width: f(self.eol_width),
+            mask: self.mask,
+            cut_within: self.cut_within.map(&mut *f),
+            except_no_cut: self.except_no_cut.map(|(a, b)| (f(a), f(b))),
+            cut_class: self.cut_class.clone(),
+            side: self.side,
+            need: match &self.need {
+                EolEnclosureNeed::ExceptSpacing { enclosure, spacing } => {
+                    EolEnclosureNeed::ExceptSpacing {
+                        enclosure: f(*enclosure),
+                        spacing: f(*spacing),
+                    }
+                }
+                EolEnclosureNeed::Spacings(v) => {
+                    EolEnclosureNeed::Spacings(v.iter().map(|&(a, b)| (f(a), f(b))).collect())
+                }
+            },
+        }
+    }
+}
+
 /// `LEF58_RECTONLY`: `RECTONLY [EXCEPTNONCOREPINS] ;`.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RectOnly {

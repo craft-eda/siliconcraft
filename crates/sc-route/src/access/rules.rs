@@ -13,6 +13,8 @@
 use std::sync::Arc;
 
 use sc_core::geom::{Dbu, Rect};
+use sc_db::library::LayerKind;
+use sc_drc::rules::Axis;
 use sc_drc::{Class, Engine, Owner, Rule, Scope, Shape, Tech};
 
 use super::geom::grow;
@@ -71,6 +73,51 @@ impl DrcRules {
     }
 }
 
+impl DrcRules {
+    /// `items` with the metal that the router adds above an access via for the line end
+    /// enclosure rules of the upper layer ([`Tech::line_end_metal`]), so the check sees the
+    /// longer end. `None` when nothing is added.
+    fn line_ends(&self, items: &[Item]) -> Option<Vec<Item>> {
+        if !self.tech.has_line_end_enclosure() {
+            return None;
+        }
+        let holds = |m: Rect, c: Rect| {
+            m.lo.x <= c.lo.x && m.lo.y <= c.lo.y && m.hi.x >= c.hi.x && m.hi.y >= c.hi.y
+        };
+        let mut more = Vec::new();
+        for c in items.iter().filter(|c| c.routed) {
+            let cut = usize::from(c.layer);
+            if self.tech.layers.get(cut).map(|t| t.kind) != Some(LayerKind::Cut) {
+                continue;
+            }
+            let Some(above) = self.tech.cut_neighbours(cut).1 else {
+                continue;
+            };
+            let along = Axis::along(self.tech.layers[above].horizontal);
+            for pad in items.iter().filter(|m| {
+                m.routed
+                    && usize::from(m.layer) == above
+                    && m.owner == c.owner
+                    && holds(m.rect, c.rect)
+            }) {
+                let rect = self
+                    .tech
+                    .line_end_metal(above, cut, c.rect, pad.rect, along, &|_| false);
+                if rect != pad.rect {
+                    more.push(Item { rect, ..*pad });
+                }
+            }
+        }
+        if more.is_empty() {
+            return None;
+        }
+        more.extend_from_slice(items);
+        more.sort_unstable();
+        more.dedup();
+        Some(more)
+    }
+}
+
 fn owner_of(o: u32) -> Owner {
     // Owners are per check; the upper bits keep the two cells of a neighbour check apart.
     match o & 0x000F_FFFF {
@@ -86,6 +133,8 @@ impl AccessRules for DrcRules {
     }
 
     fn first_violation(&self, items: &[Item]) -> Option<Hit> {
+        let ended = self.line_ends(items);
+        let items = ended.as_deref().unwrap_or(items);
         let first = items.first()?;
         let mut area = first.rect;
         let shapes: Vec<Shape> = items

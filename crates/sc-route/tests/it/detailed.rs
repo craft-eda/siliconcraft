@@ -3033,3 +3033,101 @@ fn a_via_up_from_a_small_cell_pin_gets_a_patch_for_the_minimum_area() {
     assert!(route.wires.iter().any(|w| w.layer == 0), "{route:?}");
     assert_eq!(rules_with(&t, &i, &r, vec![pin]), [], "{route:?}");
 }
+
+/// `ENCLOSURESPACING 0 0.05` for line ends under 0.12: a cut has 50 past it at a line end. The
+/// pads of the vias give 20.
+fn line_end_rule() -> sc_db::library::EolEnclosure {
+    sc_db::library::EolEnclosure {
+        eol_width: 120,
+        mask: None,
+        cut_within: None,
+        except_no_cut: None,
+        cut_class: None,
+        side: None,
+        need: sc_db::library::EolEnclosureNeed::Spacings(vec![(0, 50)]),
+    }
+}
+
+/// Routes `i` without and with the rule of `t`: the first breaks it and the second is clean.
+fn line_ends_met(
+    i: &DetailedInput,
+    plain: &Tech,
+    t: &Tech,
+    store: impl Fn(&Tech) -> Store,
+) -> DetailedResult {
+    let bare = pass(i, &store(plain), &options());
+    assert!(
+        rules_of(t, i, &bare)
+            .iter()
+            .any(|v| v.0 == Rule::LineEndEnclosure),
+        "{:?}",
+        bare.routes
+    );
+    let r = pass(i, &store(t), &options());
+    assert_eq!(r.opens, Vec::<u32>::new());
+    assert_eq!(rules_of(t, i, &r), [], "{:?}", r.routes);
+    for route in &r.routes {
+        assert_eq!(ends_at_every_junction(i, route), Ok(()));
+    }
+    r
+}
+
+#[test]
+fn a_wire_that_ends_at_a_via_goes_on_past_the_cut() {
+    let i = input(1, vec![net(7, vec![term(100, 500, 0), term(900, 1500, 1)])]);
+    let plain = tech(|_| {});
+    let t = tech(|r| r[2].eol_enclosures.push(line_end_rule()));
+    let r = line_ends_met(&i, &plain, &t, |t| store_of(t.clone(), Vec::new()));
+    // The wire of `m2` starts at the via at 500 and now reaches 30 below it: 30 past the via,
+    // 50 for its cap, 30 of it the cut.
+    let low = r.routes[0]
+        .wires
+        .iter()
+        .filter(|w| w.layer == 1)
+        .map(|w| w.a.y.min(w.b.y))
+        .min();
+    assert_eq!(low, Some(500 - 30), "{:?}", r.routes[0]);
+}
+
+#[test]
+fn a_wire_that_starts_at_an_access_via_goes_on_past_the_cut() {
+    let nets = vec![pin_net(
+        7,
+        vec![
+            (pad_at(300, 700), Vec::new()),
+            (pad_at(1500, 700), Vec::new()),
+        ],
+    )];
+    let i = input7(1, nets);
+    let plain = tech7(|_| {});
+    let t = tech7(|r| r[2].eol_enclosures.push(line_end_rule()));
+    let r = line_ends_met(&i, &plain, &t, |t| access_store(t, &i));
+    let xs: Vec<i32> = r.routes[0]
+        .wires
+        .iter()
+        .flat_map(|w| [w.a.x, w.b.x])
+        .collect();
+    assert_eq!(
+        (xs.iter().min(), xs.iter().max()),
+        (Some(&270), Some(&1530)),
+        "{:?}",
+        r.routes[0]
+    );
+}
+
+#[test]
+fn a_via_stacked_on_a_via_gets_metal_past_both_cuts() {
+    // `m1` to `m3` along one row: `m2` holds the two pads of the stacked vias and no wire.
+    let i = input(1, vec![net(1, vec![term(900, 500, 0), term(1900, 500, 2)])]);
+    let plain = tech(|_| {});
+    let t = tech(|r| r[2].eol_enclosures.push(line_end_rule()));
+    let r = line_ends_met(&i, &plain, &t, |t| store_of(t.clone(), Vec::new()));
+    let m2: Vec<(i32, i32)> = r.routes[0]
+        .wires
+        .iter()
+        .filter(|w| w.layer == 1)
+        .map(|w| (w.a.y.min(w.b.y), w.a.y.max(w.b.y)))
+        .collect();
+    assert_eq!(m2.iter().map(|w| w.0).min(), Some(470), "{m2:?}");
+    assert_eq!(m2.iter().map(|w| w.1).max(), Some(530), "{m2:?}");
+}

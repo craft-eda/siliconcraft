@@ -1135,6 +1135,42 @@ END LIBRARY
         );
     }
 
+    /// The `LEF58_ENCLOSUREWITHEOL` rules are stored, the lengths in DBU as every property
+    /// length, the cut class by name.
+    #[test]
+    fn line_end_enclosures_are_stored_in_dbu() {
+        let (rr, d) = run("\
+VERSION 5.8 ;
+UNITS DATABASE MICRONS 1000 ; END UNITS
+LAYER m1 TYPE ROUTING ; DIRECTION HORIZONTAL ; PITCH 1 ; WIDTH 0.2 ;
+  PROPERTY LEF58_ENCLOSUREWITHEOL \"ENCLOSUREWITHEOL 0.3 CUTWITHIN 0.0304
+    EXCEPTNOCUTINOTHERMETALLENGTH 0.4 0.5 CUTCLASS a ENCLOSURESPACING 0.1 0.05 ;
+    ENCLOSUREWITHEOL 0.25 FROMABOVE ENCLOSURE 0.02 EXCEPTLINEENDSPACING 0.12 ;\" ;
+END m1
+LAYER v1 TYPE CUT ; PROPERTY LEF58_CUTCLASS \"CUTCLASS a WIDTH 0.1 ;\" ; END v1
+END LIBRARY
+");
+        let e = &rr.layers[0].eol_enclosures;
+        assert_eq!(e.len(), 2, "{d:?}");
+        // The rule with a class of the layer above waits for it and comes after the other.
+        assert_eq!(
+            e[0].need,
+            sc_db::library::EolEnclosureNeed::ExceptSpacing {
+                enclosure: 20,
+                spacing: 120
+            }
+        );
+        assert_eq!(
+            (e[1].eol_width, e[1].cut_within, e[1].except_no_cut),
+            (300, Some(30), Some((400, 500)))
+        );
+        assert_eq!(e[1].cut_class.as_deref(), Some("a"));
+        assert!(
+            has(&d, "LB0084", "layer m1: 1 LEF58 property length(s)"),
+            "{d:?}"
+        );
+    }
+
     /// A bound of a routing spacing table moves to the grid like a classic threshold: a
     /// "greater than" bound to its floor, a "less than" or "at least" bound to its ceiling,
     /// without a note. Only a value compared for equality is rounded to the nearest DBU, halves

@@ -75,6 +75,11 @@ pub(crate) fn grow(r: Rect, d: i64) -> Rect {
 ///   inside its box; a change of the polygon puts the box among the regions.
 /// - Enclosure and minimum cut: the lower left corner of the cut, or of the marker between the
 ///   metal and the cut, so within the length of the rule of both; the metal is a polygon.
+/// - Line end enclosure: the lower left corner of the cut. The line end is within the enclosure
+///   and the `eolWidth` of it, the metal in front within the spacings of the rule of the line
+///   end, and the other cuts within their distance of the cut (`eol_enclosure::reach`, part of
+///   the halo). It is a check of the routing layer, so an edit of a cut layer on either side
+///   checks it again.
 /// - End of line, keep-out and corner spacing: the lower left corner of the marker (not an end
 ///   of the edge: an edge is as long as a wire). The marker lies within the rule's distances of
 ///   the edge and of the other shape. The edge is a line end shorter than the `width` of the
@@ -209,7 +214,12 @@ impl Engine {
                 continue;
             }
             match t.kind {
-                LayerKind::Routing => self.check_metal(layer, region, local, &mut out),
+                LayerKind::Routing => {
+                    self.check_metal(layer, region, local, &mut out);
+                    if !t.eol_enclosure.is_empty() {
+                        self.line_end_enclosure(layer, region, &mut out);
+                    }
+                }
                 LayerKind::Cut => self.check_cut(layer, region, &mut out),
                 _ => {}
             }

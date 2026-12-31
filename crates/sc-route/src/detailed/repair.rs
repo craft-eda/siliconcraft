@@ -121,9 +121,9 @@ use super::prep::{NetGuide, cell_of, gap};
 use super::saved::{self, Carried, Saved};
 use super::strategy::{self, RipUp, Row};
 use super::window::{
-    Extra, FIXED_ONE, PieceRoute, Prices, Router, Search, Term, fix_min_area, forbid_planar,
-    force_pin_point, force_route_via, force_route_wire, grow_tree, grown, mark_engine, mark_route,
-    moved, touches, via_pad,
+    Extra, FIXED_ONE, PieceRoute, Prices, Router, Search, Term, fix_line_ends, fix_min_area,
+    forbid_planar, force_pin_point, force_route_via, force_route_wire, grow_tree, grown,
+    mark_engine, mark_route, moved, touches, via_pad,
 };
 use super::{DetailedInput, DetailedOptions, RoutedNet, RoutedVia, RoutedWire, Terminal};
 use crate::access::Phased;
@@ -3402,6 +3402,14 @@ pub(super) fn run_queue(
                 .filter(|x| x.2.is_none())
                 .map(|x| (x.0, x.1))
                 .collect();
+            fix_line_ends(
+                router,
+                &input.nets[p.net as usize],
+                &pins,
+                &now,
+                &mut wires,
+                &vias,
+            );
             fix_min_area(
                 router,
                 &input.nets[p.net as usize],

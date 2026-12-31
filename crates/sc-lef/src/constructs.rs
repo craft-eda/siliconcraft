@@ -48,7 +48,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "LEF58_EOLKEEPOUT", "LEF58_CORNERSPACING", "LEF58_WIDTHTABLE", "LEF_CDN_WIDTHTABLE",
         "LEF58_PITCH", "LEF58_RIGHTWAYONGRIDONLY", "LEF58_RECTONLY", "LEF_CDN_RECTONLY",
         "LEF58_CUTCLASS", "LEF58_SPACINGTABLE", "LEF_CDN_SPACINGTABLE", "LEF58_ENCLOSURE",
-        "LEF58_AREA", "LEF_CDN_AREA");
+        "LEF58_AREA", "LEF_CDN_AREA", "LEF58_ENCLOSUREWITHEOL", "LEF_CDN_ENCLOSUREWITHEOL");
     Supported("LAYER PROPERTY", "the layer type"; "LEF58_TYPE", "LEF_CDN_TYPE");
     Ignored("LAYER PROPERTY", "routing rule in a property lost"; "LEF58_MINSTEP",
         "LEF58_EOLEXTENSIONSPACING", "LEF58_MINIMUMCUT", "LEF58_FORBIDDENSPACING",
@@ -119,6 +119,9 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "EXCEPTEDGELENGTH", "EXCEPTMINSIZE", "EXCEPTSTEP", "RECTWIDTH", "EXCEPTRECTANGLE");
     Ignored("LEF58_AREA", "area rule lost: the trim layer form is not modelled"; "LAYER",
         "OVERLAP");
+    Supported("LEF58_ENCLOSUREWITHEOL", "a clause of a line end enclosure rule";
+        "ENCLOSUREWITHEOL", "MASK", "CUTWITHIN", "EXCEPTNOCUTINOTHERMETALLENGTH", "CUTCLASS",
+        "FROMABOVE", "FROMBELOW", "ENCLOSURE", "EXCEPTLINEENDSPACING", "ENCLOSURESPACING");
     Supported("LEF58_TYPE", "the layer type"; "TYPE");
     Ignored("LEF58_TYPE", "layer type lost: the clause is not modelled"; "LAYER", "VIRTUAL",
         "BOUNDARYTAP", "RCBLOCKAGE");
@@ -141,7 +144,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         measured in the other direction"; "HORIZONTAL", "VERTICAL");
     Ignored("LAYER PROPERTY OTHER KIND", "the property is not applied on a layer of this kind";
         "EOLKEEPOUT", "CORNERSPACING", "WIDTHTABLE", "PITCH", "RIGHTWAYONGRIDONLY", "RECTONLY",
-        "CUTCLASS", "SPACINGTABLE", "ENCLOSURE", "AREA");
+        "CUTCLASS", "SPACINGTABLE", "ENCLOSURE", "AREA", "ENCLOSUREWITHEOL");
     Ignored("LAYER PROPERTY OTHER KIND DEFINED", "the property is lost on a layer of this kind: \
         the reference defines it there with a grammar that the reader does not model";
         "SPACING", "CORNERSPACING", "RECTONLY", "ENCLOSURE", "AREA");

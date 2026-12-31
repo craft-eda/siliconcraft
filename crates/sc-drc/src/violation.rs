@@ -51,11 +51,13 @@ pub enum Rule {
     RightWayOnGrid,
     /// An obstruction cut that joins the metal of two owners.
     CutJoin,
+    /// `LEF58_ENCLOSUREWITHEOL`.
+    LineEndEnclosure,
 }
 
 impl Rule {
     /// Every rule kind, in code order.
-    pub const ALL: [Rule; 21] = [
+    pub const ALL: [Rule; 22] = [
         Rule::Short,
         Rule::CutShort,
         Rule::MinWidth,
@@ -77,6 +79,7 @@ impl Rule {
         Rule::MinimumCut,
         Rule::RightWayOnGrid,
         Rule::CutJoin,
+        Rule::LineEndEnclosure,
     ];
 
     /// The diagnostic code.
@@ -104,6 +107,7 @@ impl Rule {
             Rule::MinimumCut => codes::MINIMUM_CUT,
             Rule::RightWayOnGrid => codes::RIGHT_WAY_ON_GRID,
             Rule::CutJoin => codes::CUT_JOIN,
+            Rule::LineEndEnclosure => codes::LINE_END_ENCLOSURE,
         }
     }
 
@@ -132,6 +136,7 @@ impl Rule {
             Rule::MinimumCut => "MinimumCut",
             Rule::RightWayOnGrid => "RightWayOnGrid",
             Rule::CutJoin => "CutJoin",
+            Rule::LineEndEnclosure => "LineEndEnclosure",
         }
     }
 
@@ -160,6 +165,7 @@ impl Rule {
             Rule::MinimumCut => "minimum_cut",
             Rule::RightWayOnGrid => "right_way_on_grid",
             Rule::CutJoin => "cut_join",
+            Rule::LineEndEnclosure => "line_end_enclosure",
         }
     }
 }
@@ -230,7 +236,8 @@ pub struct Violation {
     pub owners: [Option<Owner>; 2],
     /// The measured and the required value, for the rules that compare one number with a
     /// limit: metal spacing, end-of-line spacing, edge-to-edge cut spacing, corner spacing,
-    /// minimum width, minimum area and minimum enclosed area. `None` for the others.
+    /// minimum width, minimum area, minimum enclosed area and line end enclosure. `None` for the
+    /// others.
     pub measure: Option<Measure>,
 }
 

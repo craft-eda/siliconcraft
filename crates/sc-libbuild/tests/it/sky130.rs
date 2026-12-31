@@ -555,8 +555,9 @@ fn sky130_thresholds_and_units_are_read() {
 /// ranges, operating conditions), and with the SDF conditions of the arcs and the pulse and
 /// period groups of the pins, and with the fitted driver waveforms of the edges that have no CCS data,
 /// and with the routing spacing tables of the layer rules (an empty list on every sky130 layer),
-/// and with the area rules of the layer rules (again empty on every sky130 layer).
-const SKY130_BODY_DIGEST: &str = "3f1855777d402441a2e66fe97e8a049ef8db0791f32eab2c18fdf592806a3e29";
+/// and with the area rules of the layer rules (again empty on every sky130 layer),
+/// and with the line end enclosure rules of the layer rules (again empty on every sky130 layer).
+const SKY130_BODY_DIGEST: &str = "13111ea716bfd18e0535527cddc08f7ccbc15bd9b5dc0b0839c714022e8a5f34";
 
 #[test]
 fn sky130_body_digest_is_pinned() {

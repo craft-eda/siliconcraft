@@ -38,6 +38,7 @@ mod area;
 pub mod check;
 pub mod codes;
 pub mod engine;
+mod eol_enclosure;
 pub mod extract;
 pub mod index;
 pub mod lef58;

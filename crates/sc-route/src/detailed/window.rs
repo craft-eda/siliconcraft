@@ -8,6 +8,9 @@
 //! of the net on that layer. A via costs the length of four pitches of its upper layer plus the same prices of its
 //! site. The search never leaves the box of the clip.
 //!
+//! **Line ends.** After the search, metal is lengthened past its cuts where a line end
+//! enclosure rule asks for it (`fix_line_ends`), before the areas are settled.
+//!
 //! **Minimum area.** The search does not see the minimum area. The polygons of the routes of a
 //! clip are settled after the search: one below the rule grows at a wire end, on the side with
 //! room or the cheaper side by the shape costs (`fix_min_area`).
@@ -1793,6 +1796,183 @@ fn point_pos(r: &Router<'_>, n: u32) -> (i64, i64, i64) {
     }
     let (l, at) = r.graph.point_of(r.kit, n);
     (r.kit.pos(at.x), r.kit.pos(at.y), i64::from(l))
+}
+
+/// Lengthens the metal of a piece past its cuts where the line end enclosure rules ask for it
+/// ([`sc_drc::Tech::line_end_metal`]): per layer with such a rule and per via of the piece on
+/// it, the access vias of its pins included, a wire along the layer from the via to the new end. The wires, via pads and pin metal
+/// that hold the cut across the layer count as the metal it has already. The ends stay inside
+/// the window. Without a rule it does nothing. Returns the wires added.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one via at a time, its metal and its wire"
+)]
+pub(super) fn fix_line_ends(
+    router: &mut Router<'_>,
+    net: &super::DetailedNet,
+    pins: &[u32],
+    picked: &[(u32, Terminal)],
+    wires: &mut Vec<RoutedWire>,
+    vias: &[RoutedVia],
+) -> u64 {
+    let kit = router.kit;
+    if !kit.tech.has_line_end_enclosure() {
+        return 0;
+    }
+    let input = router.input;
+    let mut vias = vias.to_vec();
+    // The access vias of the pins of the piece are its metal too.
+    vias.extend(pins.iter().filter_map(|&pin| {
+        let t = picked
+            .iter()
+            .find(|x| x.0 == pin)
+            .map_or(&net.terminals[pin as usize], |x| &x.1);
+        t.via.map(|via| RoutedVia { via, at: t.at })
+    }));
+    vias.sort_unstable();
+    vias.dedup();
+    // The cuts of the piece: (the via, the cut layer, the rectangle).
+    let cuts: Vec<(RoutedVia, u16, Rect)> = vias
+        .iter()
+        .flat_map(|&v| {
+            let via = &input.vias[v.via as usize];
+            via.pieces
+                .iter()
+                .filter(|p| p.layer == via.cut)
+                .map(move |p| (v, via.cut, moved(p.rect, v.at)))
+        })
+        .collect();
+    let mut count = 0u64;
+    for (l, info) in kit.layers.iter().enumerate() {
+        let lib = usize::from(info.lib);
+        if kit.tech.layers[lib].eol_enclosure.is_empty() {
+            continue;
+        }
+        let along = sc_drc::rules::Axis::along(info.horizontal);
+        // A rectangle as (low, high) along the layer and (low, high) across it.
+        let turn = |r: Rect| {
+            if info.horizontal {
+                ((r.lo.x, r.hi.x), (r.lo.y, r.hi.y))
+            } else {
+                ((r.lo.y, r.hi.y), (r.lo.x, r.hi.x))
+            }
+        };
+        let rect_of = |a: (i32, i32), c: (i32, i32)| {
+            let (lo, hi) = if info.horizontal {
+                ((a.0, c.0), (a.1, c.1))
+            } else {
+                ((c.0, a.0), (c.1, a.1))
+            };
+            Rect {
+                lo: Point { x: lo.0, y: lo.1 },
+                hi: Point { x: hi.0, y: hi.1 },
+            }
+        };
+        for &(v, cut_lib, cut) in &cuts {
+            let Some(pad) = via_pad(input, v.via, info.lib, v.at) else {
+                continue;
+            };
+            let metal = wires
+                .iter()
+                .filter(|w| usize::from(w.layer) == l)
+                .map(|w| router.layer_rect(l, w.a, w.b))
+                .chain(
+                    vias.iter()
+                        .filter_map(|o| via_pad(input, o.via, info.lib, o.at)),
+                )
+                .chain(
+                    net.pin_metal
+                        .iter()
+                        .filter(|p| usize::from(p.0) == l)
+                        .map(|p| p.1),
+                );
+            let (a, c) = turn(pad);
+            let a = stretch(a, turn(cut).1, metal.map(turn));
+            let near = |w: i32| {
+                let d = i64::from(w) * i64::from(w);
+                cuts.iter().any(|&(_, k, other)| {
+                    let dx = gap_of(cut.lo.x, cut.hi.x, other.lo.x, other.hi.x);
+                    let dy = gap_of(cut.lo.y, cut.hi.y, other.lo.y, other.hi.y);
+                    (k, other) != (cut_lib, cut) && dx * dx + dy * dy < d
+                })
+            };
+            let have = rect_of(a, c);
+            let need = kit
+                .tech
+                .line_end_metal(lib, usize::from(cut_lib), cut, have, along, &near);
+            let n = turn(need).0;
+            if need == have {
+                continue;
+            }
+            let hw = info.width / 2;
+            let (at, across) = if info.horizontal {
+                (v.at.x, v.at.y)
+            } else {
+                (v.at.y, v.at.x)
+            };
+            let (win_lo, win_hi) = turn(router.rect).0;
+            let from = if n.0 < a.0 {
+                (n.0 + hw).max(win_lo.min(at)).min(at)
+            } else {
+                at
+            };
+            let to = if n.1 > a.1 {
+                (n.1 - hw).min(win_hi.max(at)).max(at)
+            } else {
+                at
+            };
+            let pt = |x: i32| {
+                if info.horizontal {
+                    Point { x, y: across }
+                } else {
+                    Point { x: across, y: x }
+                }
+            };
+            let wire = RoutedWire {
+                layer: l as u8,
+                a: pt(from),
+                b: pt(to),
+            };
+            if from == to || wires.contains(&wire) {
+                continue;
+            }
+            wires.push(wire);
+            router.mark_wire(l, wire.a, wire.b, net.id);
+            count += 1;
+        }
+    }
+    count
+}
+
+/// The stretch along a layer of the metal about `from`: `from` joined with every rectangle of
+/// `metal` (along, across) that covers `across` and meets the stretch.
+fn stretch(
+    from: (i32, i32),
+    across: (i32, i32),
+    metal: impl Iterator<Item = ((i32, i32), (i32, i32))>,
+) -> (i32, i32) {
+    let mut held: Vec<(i32, i32)> = metal
+        .filter(|(_, x)| x.0 <= across.0 && x.1 >= across.1)
+        .map(|r| r.0)
+        .collect();
+    held.sort_unstable();
+    let mut a = from;
+    loop {
+        let before = a;
+        for &x in &held {
+            if x.0 <= a.1 && x.1 >= a.0 {
+                a = (a.0.min(x.0), a.1.max(x.1));
+            }
+        }
+        if a == before {
+            return a;
+        }
+    }
+}
+
+/// The gap of two intervals, 0 when they meet.
+fn gap_of(a0: i32, a1: i32, b0: i32, b1: i32) -> i64 {
+    (i64::from(a0.max(b0)) - i64::from(a1.min(b1))).max(0)
 }
 
 /// Settles the minimum area of what a piece has: per layer the touching rectangles of its wires,

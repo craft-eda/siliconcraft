@@ -29,13 +29,14 @@ use sc_api::diag::Diagnostic;
 use sc_core::geom::{Dbu, Rect};
 use sc_db::library::{
     AreaRule, CornerKind, CornerSpacing, CutClass, CutEnclosure, CutEnclosureKind, CutSameKind,
-    CutSpacing, CutSpacingTable, Direction, EnclosureSide, EolKeepOut, EolLength, Layer, LayerKind,
-    LayerRules, MinimumCut, RangeThen, RightWayOnGridOnly, RoutingSpacingTable, RoutingTableKind,
-    SpacingRule, SpacingTable, area_dbu2,
+    CutSpacing, CutSpacingTable, Direction, EnclosureSide, EolEnclosure, EolKeepOut, EolLength,
+    Layer, LayerKind, LayerRules, MinimumCut, RangeThen, RightWayOnGridOnly, RoutingSpacingTable,
+    RoutingTableKind, SpacingRule, SpacingTable, area_dbu2,
 };
 
 use crate::check::axis;
-use crate::codes::{AREA_MASK_UNKNOWN, RULE_NOT_CHECKED};
+use crate::codes::{AREA_MASK_UNKNOWN, ENCLOSURE_MASK_UNKNOWN, RULE_NOT_CHECKED};
+use crate::eol_enclosure::{cuts_beside, reach};
 pub use crate::tables::Tables;
 
 /// The axis along which a gap between two shapes is measured.
@@ -298,6 +299,12 @@ pub struct LayerTech {
     /// The `LEF58_AREA` rules, each with its `minArea` in DBU squared. They hold beside
     /// `min_area`; see [`LayerTech::required_area`].
     pub area_rules: Vec<(i64, AreaRule)>,
+    /// The `LEF58_ENCLOSUREWITHEOL` rules of a routing layer (`eol_enclosure.rs`).
+    pub eol_enclosure: Vec<EolEnclosure>,
+    /// The cut layers below and above a routing layer with such rules.
+    pub cuts_beside: [Option<usize>; 2],
+    /// How far from a cut a shape can lie that decides about such a rule; 0 without rules.
+    pub eol_enclosure_reach: Dbu,
     /// The `SPACINGTABLE PARALLELRUNLENGTH` (the first).
     pub prl: Option<PrlTable>,
     /// The largest plain `SPACING` of a routing layer.
@@ -394,6 +401,9 @@ impl Tech {
                 min_width: None,
                 min_area: r.area_um2.and_then(|a| area_dbu2(a, dbu_per_um)),
                 area_rules: Vec::new(),
+                eol_enclosure: Vec::new(),
+                cuts_beside: [None, None],
+                eol_enclosure_reach: 0,
                 prl: None,
                 plain: None,
                 ranges: Vec::new(),
@@ -662,6 +672,20 @@ impl Tech {
                     ),
                 ));
             }
+            if routing {
+                t.eol_enclosure.clone_from(&r.eol_enclosures);
+            } else if !r.eol_enclosures.is_empty() {
+                skip("LEF58_ENCLOSUREWITHEOL on a layer that is no routing layer");
+            }
+            if t.eol_enclosure.iter().any(|e| e.mask.is_some()) {
+                notes.push(Diagnostic::new(
+                    ENCLOSURE_MASK_UNKNOWN,
+                    format!(
+                        "layer `{}`: `LEF58_ENCLOSUREWITHEOL MASK` rules are checked on shapes of unknown mask, so they hold for metal of every mask",
+                        l.name
+                    ),
+                ));
+            }
             for m in &r.min_enclosed_area {
                 match (m.width, area_dbu2(m.area_um2, dbu_per_um)) {
                     (None, Some(a)) if routing => t.min_enclosed_area.push(a),
@@ -693,6 +717,29 @@ impl Tech {
                 ));
             }
             out.push(t);
+        }
+        // The line end enclosures read the cut layers beside their layer.
+        let kinds: Vec<LayerKind> = out.iter().map(|t| t.kind).collect();
+        for i in 0..out.len() {
+            if out[i].eol_enclosure.is_empty() {
+                continue;
+            }
+            let beside = cuts_beside(&kinds, i);
+            let cut = beside
+                .iter()
+                .flatten()
+                .map(|&c| {
+                    let t = &out[c];
+                    t.cut_classes
+                        .iter()
+                        .map(|k| k.width.max(k.length.unwrap_or(k.width)))
+                        .fold(t.width, Dbu::max)
+                })
+                .max()
+                .unwrap_or(0);
+            let reach = reach(&out[i].eol_enclosure, i64::from(cut));
+            out[i].cuts_beside = beside;
+            out[i].eol_enclosure_reach = Dbu::try_from(reach).unwrap_or(Dbu::MAX);
         }
         (
             Tech {
@@ -942,7 +989,7 @@ impl Tech {
         for c in &t.cut {
             h = h.max(c.min);
         }
-        h
+        h.max(t.eol_enclosure_reach)
     }
 
     /// The distance from the owning point of a violation of an edge rule (end of line, keep-out,

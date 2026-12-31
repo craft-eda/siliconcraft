@@ -48,6 +48,7 @@ One code per rule kind. The meaning of each comes from the LEF/DEF reference [@l
 | `DRC0016` | Rect only | `LEF58_RECTONLY`: a concave corner | Each maximal rectangle of the polygon within the minimum width of the corner |
 | `DRC0017` | Cut class spacing | `LEF58_SPACINGTABLE CUTCLASS`, with `PRL`, `CENTERTOCENTER`, `SAMENET`, `SAMEMETAL` | The space between the cuts |
 | `DRC0018` | Cut class enclosure | `LEF58_ENCLOSURE CUTCLASS`, plain and `END`/`SIDE`, with `ABOVE`, `BELOW`, `WIDTH` | The cut, on the metal layer |
+| `DRC0022` | Enclosure at a line end | `LEF58_ENCLOSUREWITHEOL` ([Line end enclosures](#line-end-enclosures)) | The cut, on the routing layer |
 | `DRC0019` | Minimum cut | `MINIMUMCUT`: a cut on metal at least as wide as the rule, with `FROMABOVE`, `FROMBELOW`, `LENGTH` | The space between the wide metal and the cut |
 | `DRC0020` | Right way on grid | `LEF58_RIGHTWAYONGRIDONLY`: a regular wire in the preferred direction whose centre line is not on a track | The wire |
 | `DRC0021` | Cut join | An obstruction cut on the metal of two owners | The cut |
@@ -92,6 +93,27 @@ A polygon needs the largest area of `AREA` and of every `LEF58_AREA` rule that a
 Shapes carry no mask. With `MASK` rules a polygon may be on any of the masks the rules name, so each mask is evaluated with its rules and those without `MASK`, and the largest value counts. It can report a polygon that is legal on its own mask; the note `DRC0107` names each such layer. The area of a polygon is checked when one of its shapes is in the scope (see **Scope** above), so a via pad that lies wholly inside a small cell pin is checked together with the pin.
 
 The router does not read the exceptions: `Tech::min_area` is the largest value of `AREA` and of every rule, and a polygon of that area breaks none. It can add metal that an exception would not ask for. Pin placement does the same with its own query (`PinTech::min_area`), and so refuses a `size_um` below that value.
+
+## Line end enclosures
+
+A `LEF58_ENCLOSUREWITHEOL` rule of a routing layer asks for more enclosure of a cut on the layer below or above where the metal ends beyond the cut in a line end [@lefdef58nov24, pp. 639 to 642]. One check answers it (`eol_enclosure.rs`, run with the routing layer). A line end is an edge of a polygon between two convex corners, shorter than `eolWidth`. The overhang is measured from the cut to that edge, when a rectangle of the metal holds a part of the cut and ends on the edge. A via pad alone is often a line end on all four sides; lengthened to `eolWidth`, its long sides are none.
+
+The line end spacing is the gap to the nearest metal whose projection overlaps the edge, of any owner, the same polygon and obstructions included, blockages not. Metal that only the corner sees does not count.
+
+| Clause | Reading |
+|---|---|
+| `ENCLOSURE e EXCEPTLINEENDSPACING s` | `e`, unless the gap is exactly `s` |
+| `ENCLOSURESPACING s e` | The `e` of the largest `s` below the gap; none when the gap is above no `s`. With nothing in front the gap is above every `s` |
+| `CUTWITHIN w` | Only with another cut, on the layer below or above, on the same polygon, closer than `w` edge to edge |
+| `EXCEPTNOCUTINOTHERMETALLENGTH d n` | Not when the metal in front is nearer than `d`, at least `n` long along the direction of the line end, and no cut of it (of the class and side of the rule) is closer than `d` to the cut |
+| `CUTCLASS`, `FROMABOVE`, `FROMBELOW` | The rule holds for the cuts of that class and that side |
+| `MASK` | Shapes carry no mask, so the rule holds for all metal (`DRC0108`) |
+
+Each rule is a condition of its own, and one violation per cut gives the largest enclosure asked and the one found. A cut and an edge that are both fixed are not reported.
+
+The reference leaves some points open. The checker takes the stricter reading: only metal directly in front counts for the spacing; `CUTWITHIN` counts a cut of either side; the metal in front of `EXCEPTNOCUTINOTHERMETALLENGTH` is at most `d` away (the reference says that `d` spans the two enclosures and the gap), and when several polygons are at the nearest gap each must be long and without a cut.
+
+**Reach.** The violation is owned by the lower left corner of the cut. The distances from there to the line end, to the metal in front and to the other cuts are part of the halo of the routing layer. The check runs with the routing layer, so an edit of a cut layer on either side checks it again.
 
 ## Routing spacing tables
 

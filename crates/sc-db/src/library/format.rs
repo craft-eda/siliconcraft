@@ -918,6 +918,34 @@ fn check_route(lib: &Library) -> Result<(), LibraryError> {
     Ok(())
 }
 
+/// `LEF58_ENCLOSUREWITHEOL`: a positive mask, at least one spacing, and a cut class that a cut
+/// layer has.
+fn check_eol_enclosures(
+    l: &crate::library::LayerRules,
+    all: &[crate::library::LayerRules],
+    f: Arguments<'_>,
+) -> Result<(), LibraryError> {
+    for r in &l.eol_enclosures {
+        if r.mask == Some(0)
+            || matches!(&r.need, super::rules::EolEnclosureNeed::Spacings(v) if v.is_empty())
+        {
+            return Err(invalid(format!(
+                "{f}: LEF58_ENCLOSUREWITHEOL has mask 0 or no ENCLOSURESPACING"
+            )));
+        }
+        if let Some(n) = &r.cut_class
+            && !all
+                .iter()
+                .any(|o| o.cut_classes.iter().any(|c| c.name == *n))
+        {
+            return Err(invalid(format!(
+                "{f}: LEF58_ENCLOSUREWITHEOL names the cut class {n} of no cut layer"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Checks the shapes that the rule queries rely on: cut class references in range and class
 /// names unique, cut tables of the right shape, width tables and corner rows non-empty and
 /// ascending, one antenna entry per oxide model with non-empty tables. In a table with a
@@ -990,6 +1018,7 @@ fn check_layer_rules(
             "{f}: LEF58_AREA has mask 0 or EXCEPTEDGELENGTH lengths not ascending"
         )));
     }
+    check_eol_enclosures(l, all, f)?;
     if l.corner_spacing
         .iter()
         .any(|c| c.rows.is_empty() || !ascending(c.rows.iter().map(|r| r.width)))
@@ -1800,6 +1829,7 @@ mod tests {
     use sc_core::id::{FamilyId, FootprintId, LayerId, LibCellId, SiteId};
 
     use super::*;
+    use crate::library::EolEnclosureNeed;
     use crate::library::model::*;
 
     fn table() -> Table {
@@ -3326,6 +3356,15 @@ mod tests {
             edge: None,
         };
         crate::library::LayerRules {
+            eol_enclosures: vec![EolEnclosure {
+                eol_width: 40,
+                mask: Some(1),
+                cut_within: Some(30),
+                except_no_cut: Some((50, 70)),
+                cut_class: Some("Vx".to_owned()),
+                side: Some(EnclosureSide::Below),
+                need: EolEnclosureNeed::Spacings(vec![(20, 6)]),
+            }],
             area_rules: vec![AreaRule {
                 area_um2: 0.02,
                 mask: Some(1),
@@ -3830,6 +3869,15 @@ mod tests {
                 if let Some(t) = l.route.layers[0].cut_spacing_tables[0].layer.as_mut() {
                     t.layer = LayerId::new(9);
                 }
+            }),
+            ("LEF58_ENCLOSUREWITHEOL has mask 0", |l| {
+                l.route.layers[0].eol_enclosures[0].mask = Some(0);
+            }),
+            ("LEF58_ENCLOSUREWITHEOL has mask 0", |l| {
+                l.route.layers[0].eol_enclosures[0].need = EolEnclosureNeed::Spacings(Vec::new());
+            }),
+            ("names the cut class none of no cut layer", |l| {
+                l.route.layers[0].eol_enclosures[0].cut_class = Some("none".to_owned());
             }),
             ("LEF58_AREA has mask 0", |l| {
                 l.route.layers[0].area_rules[0].mask = Some(0);

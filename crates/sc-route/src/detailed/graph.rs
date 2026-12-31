@@ -1003,6 +1003,18 @@ impl WindowGraph {
                 }
             }
         }
+        // A via pad as long as the line end enclosures make it (`Tech::line_end_metal`); the pad
+        // itself without such a rule.
+        let ended = |cut_lib: u16, cut: Rect, pad: Rect| {
+            kit.tech.line_end_metal(
+                lib,
+                usize::from(cut_lib),
+                cut,
+                pad,
+                Axis::along(info.horizontal),
+                &|_| false,
+            )
+        };
         // The pad of the via above, whose site is on this layer.
         if let Some(p) = kit.pairs.get(l) {
             let g = &self.grids[l];
@@ -1010,7 +1022,7 @@ impl WindowGraph {
                 g,
                 info.horizontal,
                 rect,
-                p.bottom,
+                ended(p.cut_lib, p.cut, p.bottom),
                 kit.tech,
                 lib,
                 &mut self.marks,
@@ -1026,7 +1038,7 @@ impl WindowGraph {
                 g,
                 info.horizontal,
                 rect,
-                p.top,
+                ended(p.cut_lib, p.cut, p.top),
                 kit.tech,
                 lib,
                 &mut self.marks,
@@ -1857,6 +1869,38 @@ mod tests {
         assert!(marked(true, beside(299)));
         assert!(!marked(true, beside(300)));
         assert!(!marked(true, above(100)));
+    }
+
+    /// A via site counts the metal of its pad as long as the line end enclosures make it.
+    #[test]
+    fn a_line_end_enclosure_keeps_via_sites_farther_from_metal() {
+        // Metal from x = 1100 on the row 500: the pad of a via at x = 900 ends 150 from it,
+        // and 70 from it when it is 100 past the cut.
+        let marked = |enclosure: Option<i32>| {
+            let set = |rules: &mut [LayerRules]| {
+                rules[0]
+                    .eol_enclosures
+                    .extend(enclosure.map(|e| sc_db::library::EolEnclosure {
+                        eol_width: 120,
+                        mask: None,
+                        cut_within: None,
+                        except_no_cut: None,
+                        cut_class: None,
+                        side: None,
+                        need: sc_db::library::EolEnclosureNeed::Spacings(vec![(0, e)]),
+                    }));
+            };
+            with_wrong_way_rules(set, &[], &[], |kit, mut g| {
+                g.mark_metal(kit, 0, rect(1100, 450, 1300, 550), 5);
+                let gr = &g.grids[0];
+                let i = gr.lines.binary_search(&500).unwrap();
+                let c = gr.coords.binary_search(&900).unwrap();
+                g.marks.via_space[gr.base as usize + i * gr.coords.len() + c] == 5
+            })
+        };
+        assert!(!marked(None));
+        assert!(!marked(Some(20)));
+        assert!(marked(Some(100)));
     }
 
     /// The space mark of the wire step of `m1` on track `y` from `x`.
