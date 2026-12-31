@@ -136,52 +136,14 @@ pub struct ReferenceCells {
     pub fanout: u32,
 }
 
-/// The source of a design in a frontend corpus manifest (`bench/frontend/*.toml`).
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ManifestRef {
-    /// The manifest, relative to the workspace root.
-    pub file: String,
-    /// The `id` of the design in it. Its sources, include directories, defines, compilation
-    /// unit and parameters are the ones of the frontend corpus.
-    pub id: String,
-}
-
-/// A source replaced by another file.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Replace {
-    pub from: String,
-    pub to: String,
-}
-
-/// A text replacement in one source of a design. The file is copied with the replacement into the
-/// output folder and read from there; the original stays as fetched.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Patch {
-    /// The source, as listed (before `BENCH/` and root resolution).
-    pub file: String,
-    /// Text that occurs exactly once in the file.
-    pub from: String,
-    pub to: String,
-}
-
-/// A design of `synth.toml`. A design either names a corpus manifest entry (`manifest`) or lists
-/// its own sources; a path starts with `BENCH/` for a file under `bench/frontend`, else it is
-/// relative to the root.
+/// A design of `synth.toml`. A design names a corpus variant (`pulp`) or lists its own sources,
+/// relative to the workspace root.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Design {
     pub library: String,
     pub top: String,
     pub target_ps: u64,
-    /// The environment variable of the nix input that holds the sources; the workspace root
-    /// when absent. A `manifest` design takes the root of its manifest.
-    #[serde(default)]
-    pub root: Option<String>,
-    #[serde(default)]
-    pub manifest: Option<ManifestRef>,
     /// A variant of the corpus (`bench/corpus/rtl-bench.toml`, the package `SC_RTL_BENCH`): its
     /// file list, include directories, defines and the Slang options of the package and of the
     /// variant are the sources and options of the design. `top` and `target_ps` stay here (a test
@@ -204,13 +166,6 @@ pub struct Design {
     pub parameters: Vec<String>,
     #[serde(default)]
     pub single_unit: bool,
-    /// Sources replaced by a file of the repository (`from` as listed, `to` relative to the
-    /// workspace root).
-    #[serde(default)]
-    pub replace: Vec<Replace>,
-    /// Replacements in sources, for constructs the Yosys frontend does not read.
-    #[serde(default)]
-    pub patches: Vec<Patch>,
     /// Further `read_slang` options, verbatim.
     #[serde(default)]
     pub slang_options: Vec<String>,
@@ -258,96 +213,27 @@ pub(crate) fn env_dir(var: &str) -> Result<PathBuf> {
     Ok(p)
 }
 
-/// The host paths and the `read_slang` options of `design`. `env` gives the directory of a
-/// nix input by its variable.
-pub fn inputs(
-    root: &Path,
-    design: &Design,
-    env: &dyn Fn(&str) -> Result<PathBuf>,
-    scratch: &Path,
-) -> Result<Inputs> {
+/// The host paths and the `read_slang` options of `design`: its corpus variant (`pulp`) or its
+/// own sources relative to the workspace root.
+pub fn inputs(root: &Path, design: &Design) -> Result<Inputs> {
     if let Some(id) = &design.pulp {
         return pulp_inputs(root, id);
     }
-    let bench = root.join("bench/frontend");
-    let (base, entries, include_dirs, defines, parameters, single_unit) = match &design.manifest {
-        Some(r) => {
-            let text = std::fs::read_to_string(root.join(&r.file))
-                .with_context(|| format!("cannot read {}", r.file))?;
-            let m = crate::corpus::Manifest::parse(&text)?;
-            let d = m
-                .design
-                .iter()
-                .find(|d| d.id == r.id)
-                .with_context(|| format!("{}: no design `{}`", r.file, r.id))?;
-            let entries: Vec<String> = m.rtl.sources.iter().chain(&d.sources).cloned().collect();
-            let parameters: Vec<String> = m
-                .rtl
-                .parameters
-                .iter()
-                .map(|(k, v)| format!("{k}={v}"))
-                .collect();
-            (
-                env(&m.root)?,
-                entries,
-                m.rtl.include_dirs.clone(),
-                m.rtl.defines.clone(),
-                parameters,
-                m.rtl.compilation_unit == "single",
-            )
-        }
-        None => (
-            match &design.root {
-                Some(v) => env(v)?,
-                None => root.to_path_buf(),
-            },
-            design.sources.clone(),
-            design.include_dirs.clone(),
-            design.defines.clone(),
-            design.parameters.clone(),
-            design.single_unit,
-        ),
-    };
-    let host = |e: &String| crate::corpus::host_path(&base, &bench, e);
     let mut options = Vec::new();
-    if single_unit {
+    if design.single_unit {
         options.push("--single-unit".to_owned());
     }
-    for d in &include_dirs {
-        options.push(format!("-I {}", host(d).display()));
+    for d in &design.include_dirs {
+        options.push(format!("-I {}", root.join(d).display()));
     }
-    for d in &defines {
+    for d in &design.defines {
         options.push(format!("-D {d}"));
     }
-    for p in &parameters {
+    for p in &design.parameters {
         options.push(format!("-G {p}"));
     }
     options.extend(design.slang_options.iter().cloned());
-    let mut sources = Vec::new();
-    for e in &entries {
-        let path = match design.replace.iter().find(|r| r.from == *e) {
-            Some(r) => root.join(&r.to),
-            None => host(e),
-        };
-        let patches: Vec<&Patch> = design.patches.iter().filter(|p| p.file == *e).collect();
-        if patches.is_empty() {
-            sources.push(path);
-            continue;
-        }
-        let mut text = std::fs::read_to_string(&path)
-            .with_context(|| format!("cannot read {}", path.display()))?;
-        for p in patches {
-            if text.matches(&p.from).count() != 1 {
-                bail!("{e}: the patch text `{}` is not found exactly once", p.from);
-            }
-            text = text.replacen(&p.from, &p.to, 1);
-        }
-        let dir = scratch.join("patched");
-        std::fs::create_dir_all(&dir)?;
-        let copy = dir.join(e.replace('/', "_"));
-        std::fs::write(&copy, text)?;
-        sources.push(copy);
-    }
+    let sources = design.sources.iter().map(|e| root.join(e)).collect();
     Ok(Inputs { sources, options })
 }
 
@@ -487,7 +373,7 @@ pub(crate) fn prepare_script<'a>(
     let constr_file = dir.join("constr.txt");
     let constr = constr_text(lib);
     std::fs::write(&constr_file, &constr)?;
-    let Inputs { sources, options } = inputs(root, design, &env_dir, dir)?;
+    let Inputs { sources, options } = inputs(root, design)?;
     let template = std::fs::read_to_string(root.join(script_rel))
         .with_context(|| format!("cannot read {script_rel}"))?;
     let script = fill(
@@ -519,109 +405,23 @@ mod tests {
         toml::from_str(include_str!("../../../bench/reference/synth.toml")).unwrap()
     }
 
-    fn workspace() -> PathBuf {
-        crate::xtask_dir().join("..")
-    }
-
     #[test]
-    fn ibex_inputs_come_from_the_manifest_with_the_clock_gate_and_the_patch() {
-        let cfg = config();
-        let nix = tempfile::tempdir().unwrap();
-        let rtl = nix.path().join("rtl");
-        std::fs::create_dir_all(&rtl).unwrap();
-        std::fs::write(
-            rtl.join("ibex_top.sv"),
-            "a\nlogic unused_scramble_inputs = x;\nb\n",
+    fn a_design_of_its_own_sources_has_them_under_the_root_and_its_options() {
+        let d: Design = toml::from_str(
+            "library = \"sky130_hd\"\ntop = \"t\"\ntarget_ps = 1\nsources = [\"a/x.sv\"]\n\
+             include_dirs = [\"inc\"]\ndefines = [\"D=1\"]\nparameters = [\"W=8\"]\nsingle_unit = true\n",
         )
         .unwrap();
-        let scratch = tempfile::tempdir().unwrap();
-        let env = |v: &str| {
-            assert_eq!(v, "SC_IBEX");
-            Ok(nix.path().to_path_buf())
-        };
-        let got = inputs(
-            &workspace(),
-            &cfg.design["ibex-small"],
-            &env,
-            scratch.path(),
-        )
-        .unwrap();
-        let patched = scratch.path().join("patched/rtl_ibex_top.sv");
-        assert_eq!(
-            std::fs::read_to_string(&patched).unwrap(),
-            "a\nlogic unused_scramble_inputs; assign unused_scramble_inputs = x;\nb\n"
-        );
-        assert!(got.sources.contains(&patched), "{:?}", got.sources);
-        assert!(!got.sources.contains(&nix.path().join("rtl/ibex_top.sv")));
-        let gate = workspace().join("bench/reference/ibex/prim_clock_gating.sv");
-        assert!(got.sources.contains(&gate), "{:?}", got.sources);
-        assert!(
-            got.sources
-                .iter()
-                .all(|p| !p.ends_with("bench/frontend/ibex/prim_clock_gating.sv"))
-        );
-        let prim = nix.path().join("vendor/lowrisc_ip/ip/prim/rtl");
-        for want in [
-            "--single-unit".to_owned(),
-            "-D SYNTHESIS".to_owned(),
-            "-G RV32M=ibex_pkg::RV32MFast".to_owned(),
-            "-G MHPMCounterNum=0".to_owned(),
-            format!("-I {}", prim.display()),
-        ] {
-            assert!(got.options.contains(&want), "{want}: {:?}", got.options);
-        }
-    }
-
-    #[test]
-    fn a_patch_that_does_not_match_once_is_an_error() {
-        let cfg = config();
-        let nix = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(nix.path().join("rtl")).unwrap();
-        std::fs::write(nix.path().join("rtl/ibex_top.sv"), "no such text\n").unwrap();
-        let scratch = tempfile::tempdir().unwrap();
-        let env = |_: &str| Ok(nix.path().to_path_buf());
-        let e = inputs(
-            &workspace(),
-            &cfg.design["ibex-small"],
-            &env,
-            scratch.path(),
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(
-            e.contains("rtl/ibex_top.sv") && e.contains("not found exactly once"),
-            "{e}"
-        );
-    }
-
-    #[test]
-    fn fifo_inputs_have_the_parameters_defines_and_include_directory() {
-        let cfg = config();
-        let nix = tempfile::tempdir().unwrap();
-        let env = |v: &str| {
-            assert_eq!(v, "SC_COMMON_CELLS");
-            Ok(nix.path().to_path_buf())
-        };
-        let scratch = tempfile::tempdir().unwrap();
-        let got = inputs(
-            &workspace(),
-            &cfg.design["cdc-fifo-gray"],
-            &env,
-            scratch.path(),
-        )
-        .unwrap();
-        assert_eq!(
-            got.sources.last(),
-            Some(&nix.path().join("src/cdc_fifo_gray.sv"))
-        );
+        let got = inputs(Path::new("/w"), &d).unwrap();
+        assert_eq!(got.sources, [PathBuf::from("/w/a/x.sv")]);
         assert_eq!(
             got.options,
-            [
-                format!("-I {}", nix.path().join("include").display()),
-                "-D COMMON_CELLS_ASSERTS_OFF".to_owned(),
-                "-G WIDTH=8".to_owned(),
-                "-G LOG_DEPTH=3".to_owned(),
-            ]
+            ["--single-unit", "-I /w/inc", "-D D=1", "-G W=8"]
+        );
+        // The patch and replace tables of the earlier form are unknown now.
+        assert!(
+            toml::from_str::<Design>("library = \"l\"\ntop = \"t\"\ntarget_ps = 1\npatches = []\n")
+                .is_err()
         );
     }
 

@@ -552,9 +552,62 @@ fn flow_checkpoint(variant: &str, work: &Path) -> Result<PathBuf> {
     )
     .with_context(|| format!("the placed flow of {variant} failed"))?;
     let (run, step) = kept_run(&work.join(variant))?;
+    placed_row_ok(work, variant, &step)?;
     let path = StepPath::parse(&step).map_err(|d| anyhow::anyhow!("{d:?}"))?;
     sc_app::store::resolve_step(&run, &path)
         .map_err(|d| anyhow::anyhow!("the checkpoint of `{step}`: {d:?}"))
+}
+
+/// Refuses a placed flow that did not end well: the row of `variant` in `<work>/rows.jsonl` must
+/// have the status `ok`, end at the step whose run folder is kept (`kept`), and have run the
+/// step `detailed`, so that the kept checkpoint is the end of `--to placement` and not the
+/// result of a flow that stopped or failed earlier.
+///
+/// # Errors
+/// There is no such row, or it fails one of these, naming the step.
+fn placed_row_ok(work: &Path, variant: &str, kept: &str) -> Result<()> {
+    let file = work.join("rows.jsonl");
+    let text = std::fs::read_to_string(&file).with_context(|| {
+        format!(
+            "cannot read {} (the rows of the placed flow)",
+            file.display()
+        )
+    })?;
+    let row = text
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| {
+            serde_json::from_str::<Value>(l)
+                .with_context(|| format!("{}: a line is no row", file.display()))
+        })
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .rfind(|r| r["design_id"].as_str() == Some(variant))
+        .with_context(|| format!("{} has no row of `{variant}`", file.display()))?;
+    let status = row["status"].as_str().unwrap_or("missing");
+    if status != "ok" {
+        bail!(
+            "the placed flow of {variant} ended with status `{status}` at step `{}`: {}",
+            row["failed_step"].as_str().unwrap_or("unknown"),
+            row["first_error"].as_str().unwrap_or("no error line")
+        );
+    }
+    let steps: Vec<&str> = row["steps"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|s| s["step"].as_str()).collect())
+        .unwrap_or_default();
+    if steps.last() != Some(&kept) {
+        bail!(
+            "the placed flow of {variant} ended at step `{}`, but the kept run is `run-{kept}`",
+            steps.last().copied().unwrap_or("none")
+        );
+    }
+    if !steps.contains(&"detailed") {
+        bail!(
+            "the placed flow of {variant} stopped at step `{kept}` before the step `detailed`: it is not a placed design"
+        );
+    }
+    Ok(())
 }
 
 /// The run folder that a pnr run keeps in `variant_dir` (`t<threads>/run-<step>`) and its step.
@@ -935,6 +988,48 @@ fn gates(root: &Path, o: &Options) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    fn write_row(work: &std::path::Path, status: &str, steps: &[&str]) {
+        let steps: Vec<_> = steps
+            .iter()
+            .map(|s| serde_json::json!({"step": s, "status": "ok"}))
+            .collect();
+        let row = serde_json::json!({
+            "design_id": "v.d", "status": status, "failed_step": "map",
+            "first_error": "boom", "steps": steps
+        });
+        std::fs::write(work.join("rows.jsonl"), format!("{row}\n")).unwrap();
+    }
+
+    #[test]
+    fn a_placed_flow_that_stopped_or_failed_is_refused_naming_the_step() {
+        let t = tempfile::tempdir().unwrap();
+        let w = t.path();
+        write_row(w, "ok", &["map", "detailed", "legalize_new"]);
+        super::placed_row_ok(w, "v.d", "legalize_new").unwrap();
+        // The run that is kept is `run-map`: the flow stopped before placement.
+        write_row(w, "ok", &["synth", "map"]);
+        let e = super::placed_row_ok(w, "v.d", "map")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("before the step `detailed`"), "{e}");
+        // A row that failed.
+        write_row(w, "failed", &["synth", "map"]);
+        let e = super::placed_row_ok(w, "v.d", "map")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("status `failed` at step `map`: boom"), "{e}");
+        // The kept run is not the last step of the row.
+        write_row(w, "ok", &["detailed", "legalize_new"]);
+        let e = super::placed_row_ok(w, "v.d", "detailed")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("ended at step `legalize_new`"), "{e}");
+        let e = super::placed_row_ok(w, "other", "detailed")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("no row of `other`"), "{e}");
+    }
+
     #[test]
     fn the_kept_run_is_the_one_run_folder_of_the_pnr_run() {
         let t = tempfile::tempdir().unwrap();

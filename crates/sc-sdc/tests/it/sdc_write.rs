@@ -168,6 +168,27 @@ fn repository_files_read_back() {
 }
 
 #[test]
+fn clock_groups_driving_cells_and_tcl_variables_read_back() {
+    let path = format!(
+        "{}/tests/data/clocks_and_drivers.sdc",
+        super::manifest_dir()
+    );
+    let src = std::fs::read(&path).unwrap();
+    let (a, _) = sdc::read(&src, &path).unwrap();
+    let text = write(a.clone());
+    assert_eq!(plain(&a), plain(&read(&text)), "{text}");
+    for want in [
+        "set_clock_groups -asynchronous",
+        "set_driving_cell",
+        "-lib_cell buf_2",
+        "[get_ports {src_data_i[*] src_valid_i}]",
+        "-period 2.4",
+    ] {
+        assert!(text.contains(want), "`{want}` is not written:\n{text}");
+    }
+}
+
+#[test]
 fn names_and_queries_in_one_list_read_back() {
     let src = "set_false_path -from [list [get_ports {a}] [get_ports {b[3] c}]] -to \"[get_pins u/D] x\"\n\
                set_max_delay 1 -from [get_ports -regexp -nocase {a.* b}]";

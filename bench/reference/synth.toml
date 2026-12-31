@@ -830,43 +830,6 @@ sources = ["bench/reference/smoke/mac4.sv"]
 top = "mac4"
 target_ps = 2000
 
-# Designs of the frontend corpus that the tests of `kit_table.rs` read.
-# Ibex: the `ibex-small` entry of the frontend corpus, with its files, defines and parameters.
-[design.ibex-small]
-library = "sky130_hd"
-manifest = { file = "bench/frontend/ibex.toml", id = "ibex-small" }
-top = "ibex_top"
-# The clock gate is the library cell (#238 tracks timing through the behavioural stand-in), not the behavioural latch of the frontend corpus.
-replace = [
-  { from = "BENCH/ibex/prim_clock_gating.sv", to = "bench/reference/ibex/prim_clock_gating.sv" },
-]
-# The initialiser of `unused_scramble_inputs` in ibex_top reads nets; `read_slang` rejects that
-# ("reading net during design initialization", #236 tracks net initialisers in our frontend). The variable is unused (lint only), so the
-# initialiser becomes a continuous assignment.
-patches = [
-  { file = "rtl/ibex_top.sv", from = "logic unused_scramble_inputs =", to = "logic unused_scramble_inputs; assign unused_scramble_inputs =" },
-]
-target_ps = 17500
-
-# pulp-platform/common_cells v1.40.0: the gray-coded clock domain crossing FIFO, 8 bit data
-# (WIDTH) and 2**3 = 8 entries (LOG_DEPTH), two synchroniser stages (the default).
-[design.cdc-fifo-gray]
-library = "sky130_hd"
-root = "SC_COMMON_CELLS"
-sources = [
-  "src/binary_to_gray.sv",
-  "src/gray_to_binary.sv",
-  "src/sync.sv",
-  "src/spill_register_flushable.sv",
-  "src/spill_register.sv",
-  "src/cdc_fifo_gray.sv",
-]
-include_dirs = ["include"]
-defines = ["COMMON_CELLS_ASSERTS_OFF"]
-parameters = ["WIDTH=8", "LOG_DEPTH=3"]
-top = "cdc_fifo_gray"
-target_ps = 2400
-
 # Variants of the corpus that `bench aig-stats` reads (`bench/corpus/rtl-bench.toml`), with the file
 # list, the Slang options of the package and those of the variant (`pulp`). `top` and `target_ps`
 # are those of the variant (`period_ps.sky130` of `bench/corpus/rtl-bench-periods.toml`). A design

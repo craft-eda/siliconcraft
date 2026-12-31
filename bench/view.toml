@@ -55,15 +55,15 @@ source = { kind = "flow", variant = "ibex.minimal" }
 g1_build_wall_s = 30.0
 g1_peak_rss_gib = 4.0
 # The archive holds the placement geometry of the flat netlist of the flow: 0.384 of the
-# checkpoint measured on ibex.minimal (2026-12-31), limit 10 percent above.
+# checkpoint measured on ibex.minimal (commit 7445ea8df5), limit 10 percent above.
 g2_size_ratio = 0.45
 # The bytes and requests of the whole route with the placement group on: 0.22 MB in 68 requests
-# measured on ibex.minimal (2026-12-31). The route with every group on has its own limits (`--all-groups`).
+# measured on ibex.minimal (commit 7445ea8df5). The route with every group on has its own limits (`--all-groups`).
 route_bytes = 900000
 route_requests = 150
 # The route with every group on (`--all-groups`, a manual measurement): the groups of a tile come
 # in one message, so the requests and rounds are those of the placement route; 2.82 MB in 70
-# requests measured on ibex.minimal (2026-12-31).
+# requests measured on ibex.minimal (commit 7445ea8df5).
 route_bytes_all = 3150000
 route_requests_all = 150
 g5_zoom_rounds_all = 4

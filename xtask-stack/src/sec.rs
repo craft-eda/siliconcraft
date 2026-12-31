@@ -130,7 +130,7 @@ pub struct Job {
     pub liberty: PathBuf,
     /// `bench/reference/models`: the clock gate model and the edge map.
     pub models: PathBuf,
-    /// Reset ports of `bench/reference/synth.toml`, `port=level`.
+    /// Reset ports of the variant (`bench/corpus/equiv.toml`), `port=level`.
     pub resets: Vec<String>,
     /// Clock ports of the variant (`bench/corpus/equiv.toml`). Never empty: a design without a clock is refused.
     pub clocks: Vec<String>,

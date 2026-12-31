@@ -50,23 +50,23 @@ The reference legaliser moves many cells of a placement of ours, so the sky130 n
 
 | Set | Use |
 |---|---|
-| sky130 `ibex-small`, the PULP corpus designs and the largest pinned design, placed and legalised by us | All stages on a real PDK |
+| sky130 `ibex.minimal`, the other corpus variants and the largest corpus variant, placed and legalised by us | All stages on a real PDK |
 | The same designs with OpenROAD's tree | Timer correlation in propagated mode; the baseline of the build and refine gates |
 | ISPD 2009 and 2010 CTS contests [@ispd09cts; @ispd10cts] | Build and refine against published results [@contango10; @lkm10; @shih10]; the DME against level-clustering builder experiment |
 | Synthetic designs with 0.5 and 2 million sinks | Run time and memory targets; no quality gate |
 
 ## Gates per stage
 
-- **Timer readiness and schedule.** On `ibex-small` and two corpus designs with OpenROAD's tree (`bench timing-correlate`, which reads per-sink latency; the rows of `bench corpus pnr --flow orfs --from cts` carry per-clock figures only), at the OpenSTA CPPR setting that experiment X5 fixes:
+- **Timer readiness and schedule.** On `ibex.minimal` and two other corpus variants with OpenROAD's tree (`bench timing-correlate`, which reads per-sink latency; the rows of `bench corpus pnr --flow orfs --from cts` carry per-clock figures only), at the OpenSTA CPPR setting that experiment X5 fixes:
   - per-sink propagated latency within 1 ps of OpenSTA on our SPEF, and Spearman's rho of at least 0.9 on setup and hold endpoint slacks; the same with OpenROAD's own extraction within the existing wire-model limits. The 1 ps limit needs driver slew parity with OpenSTA; until the timer has it, the latency gate is Spearman's rho of at least 0.9 on per-sink latencies with the median error recorded;
   - design-rule check counts equal to OpenSTA's on the same SPEF;
   - every incremental clock edit kind gives bit-identical values to a full update (`timing.check_full`), and `rebuilds_clock_network` stays 0 on a refine-like edit trace;
-  - `cts.schedule` on `ibex-small` and one corpus design: its latencies (base latency plus `Offset`) written as SDC `set_clock_latency` per pin and timed by OpenSTA in ideal mode give our WNS and TNS within the correlation limits, and every hold slack under OpenSTA is at least `cts.skew.hold_margin`; the setup WNS and TNS gain over ideal zero skew is recorded; `mean_cycle` reaches the LP optimum of the worst setup slack on small designs (self-check);
+  - `cts.schedule` on `ibex.minimal` and one other corpus variant: its latencies (base latency plus `Offset`) written as SDC `set_clock_latency` per pin and timed by OpenSTA in ideal mode give our WNS and TNS within the correlation limits, and every hold slack under OpenSTA is at least `cts.skew.hold_margin`; the setup WNS and TNS gain over ideal zero skew is recorded; `mean_cycle` reaches the LP optimum of the worst setup slack on small designs (self-check);
   - the same values at 1, 8 and 16 threads and after checkpoint and resume;
   - propagated full update and `cts.schedule` on `mempool.minpool` and on a synthetic 2 million sink design, time and memory recorded as targets, not gates (D13).
 - **Trial tree.** The value `cts.annotate` stores at a gate is compared with the arrival at the gate, less the register median, that the timer gives on the tree of `cts.build` with propagated clocks (median, 90th percentile and largest error, in [Trial trees](/design/cts/tree-building/#trial-trees)); pre-CTS WNS with annotations is closer to post-CTS WNS than with ideal clocks.
 - **Build.** On the sky130 set, by OpenSTA on our SPEF and by OpenROAD's extraction: global skew per clock no worse than OpenROAD's tree on the same placement plus a margin set at the gate review; latency within 10 % of the baseline; clock buffer area and clock wirelength within 10 % (geometric mean); no clock slew or capacitance violations; legal placement by both checkers; setup and hold WNS and TNS no worse than with OpenROAD's tree beyond the margin; equivalence proved; bit-identical at 1, 8 and 16 threads and on resume.
-- **Refine.** Skew after refinement at least as good as after the build on every pinned design, on built and adopted trees; ISPD 2010 within the published range of the contest finalists when an evaluator exists.
+- **Refine.** Skew after refinement at least as good as after the build on every corpus variant that runs the placed flow, on built and adopted trees; ISPD 2010 within the published range of the contest finalists when an evaluator exists.
 - **Useful skew and hold.** Setup WNS and TNS gain of the tree built to the schedule over the zero-skew tree recorded; no hold violations after hold repair.
 - **Gates and power.** Clock switched capacitance lower than the build at equal skew and enable slack, on a gated design.
 

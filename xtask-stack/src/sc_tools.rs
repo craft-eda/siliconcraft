@@ -309,6 +309,16 @@ pub(crate) fn tail(log: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dont_use_set_is_a_json_list_of_the_knob() {
+        let list = ["a__x".to_owned(), "b\"q".to_owned()];
+        assert_eq!(
+            super::dont_use_set(&list).unwrap(),
+            r#"synth.dont_use=["a__x","b\"q"]"#
+        );
+        assert_eq!(super::dont_use_set(&[]).unwrap(), "synth.dont_use=[]");
+    }
+
     use super::*;
 
     /// The via rows of the repository are the `set_layer_rc -via` lines of the platform

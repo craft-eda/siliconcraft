@@ -1337,7 +1337,12 @@ mod tests {
         let t = knob(&r, "timing.grain", text(80)).unwrap();
         assert!(t.contains("integer, "), "{t}");
         assert!(t.contains("timing.grain=4 "), "{t}");
-        assert!(t.contains("measured:ibex-small"), "{t}");
+        // The provenance wraps at the width: the tag start and the commit are checked apart.
+        assert!(
+            t.contains("measured:ibex-small, dev build, placement weight updates, commit"),
+            "{t}"
+        );
+        assert!(t.contains("07f1840d27"), "{t}");
         assert!(t.contains("provenance"), "{t}");
         assert!(t.contains("timing.report"), "{t}");
         assert!(knob(&r, "no.such", text(80)).is_none());

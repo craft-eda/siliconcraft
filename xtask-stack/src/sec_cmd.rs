@@ -18,7 +18,8 @@ const LIBRARY: &str = "sky130_hd";
 /// The reset ports `port=level` and the clock ports of the corpus variant `variant`, from its
 /// entry of `bench/corpus/equiv.toml` (the table `bench corpus pnr --equiv` reads). A variant
 /// without an entry, without a clock (`clock = ["none"]`) or with a clock edge other than
-/// `posedge` is refused, naming it.
+/// `posedge` is refused, naming it. An entry lists every clock as a `port, edge` pair, so
+/// `["a", "posedge", "b", "posedge"]` is two clocks.
 pub(crate) fn sec_ports(
     table: &BTreeMap<String, EquivEntry>,
     variant: &str,
@@ -27,12 +28,25 @@ pub(crate) fn sec_ports(
         .get(variant)
         .with_context(|| format!("{EQUIV_TABLE}: no entry for variant `{variant}`"))?;
     let clocks = match e.clock.as_slice() {
-        [port, edge] if edge == "posedge" => vec![port.clone()],
         [none] if none == "none" => {
             bail!("{variant}: {EQUIV_TABLE} says it has no clock, so there is nothing to check")
         }
+        list if !list.is_empty() && list.len() % 2 == 0 => {
+            let mut clocks = Vec::new();
+            for pair in list.chunks(2) {
+                if pair[1] != "posedge" {
+                    bail!(
+                        "{variant}: {EQUIV_TABLE}: clock {} has the edge `{}`, not `posedge`, the only edge the sign-off takes",
+                        pair[0],
+                        pair[1]
+                    );
+                }
+                clocks.push(pair[0].clone());
+            }
+            clocks
+        }
         other => bail!(
-            "{variant}: {EQUIV_TABLE}: clock {other:?} is not `[port, \"posedge\"]`, the form the sign-off takes"
+            "{variant}: {EQUIV_TABLE}: clock {other:?} is not a list of `port, \"posedge\"` pairs, the form the sign-off takes"
         ),
     };
     let mut resets = Vec::new();
@@ -45,6 +59,47 @@ pub(crate) fn sec_ports(
         resets.push(format!("{port}={v}"));
     }
     Ok((resets, clocks))
+}
+
+/// Refuses by name, before any tool runs, what the sign-off does not model: a netlist of another
+/// kit than sky130, a variant with macros (memory views or black boxes: the RTL has their
+/// behaviour, the netlist has a stand-in) and a variant with an adapter of sky130 that builds a
+/// module from a hard cell (a `[[replace]]` row of `bench/corpus/rtl-bench-overlay.toml` with a
+/// `liberty` or `lef`: the pad cells, whose function the RTL does not have). The rows that
+/// replace a module by standard cells only (clock gate, clock mux) are functions of the
+/// Liberty file and stay.
+///
+/// # Errors
+/// The first of these that applies, naming the variant and the reason.
+pub(crate) fn refuse_unsupported(
+    v: &crate::pulp::rtl_bench::Variant,
+    netlist_text: &str,
+) -> Result<()> {
+    let id = &v.id;
+    if netlist_text.contains("_ASAP7_75t_") || !netlist_text.contains("sky130_fd_sc_hd__") {
+        bail!(
+            "{id}: the netlist has no cell of the kit `sky130` (`sky130_fd_sc_hd__*`) or has cells of the kit `asap7`; the sign-off takes sky130 only"
+        );
+    }
+    if let Some(m) = v.macros.first() {
+        bail!(
+            "{id}: the variant keeps memory macros as views or black boxes (`{}` is the first, of {}); the sign-off does not model them",
+            m.module,
+            v.macros.len()
+        );
+    }
+    if let Some(r) = v
+        .replacements_for("sky130")
+        .into_iter()
+        .find(|r| r.liberty.is_some() || !r.lef.is_empty())
+    {
+        bail!(
+            "{id}: the kit sky130 builds {:?} from the adapter {} (a `[[replace]]` row of bench/corpus/rtl-bench-overlay.toml with a hard cell); the sign-off does not model it",
+            r.modules,
+            r.adapter
+        );
+    }
+    Ok(())
 }
 
 /// The paths of the tools of the sign-off.
@@ -132,6 +187,15 @@ pub fn sec_command(
     timeout: Option<u64>,
     negative_control: bool,
 ) -> Result<()> {
+    let variant = crate::pulp::rtl_bench::variant_of(root, name)?;
+    if !given.is_file() {
+        bail!("{} does not exist", given.display());
+    }
+    refuse_unsupported(
+        &variant,
+        &std::fs::read_to_string(given)
+            .with_context(|| format!("cannot read {}", given.display()))?,
+    )?;
     let hd = std::env::var_os("SC_SKY130_HD")
         .map(PathBuf::from)
         .context("SC_SKY130_HD is not set (run inside `nix develop .#ref`)")?;
@@ -151,9 +215,6 @@ pub fn sec_command(
         sec_cfg.timeout_s = s;
     }
     let dir = root.join("out/sec").join(name);
-    if !given.is_file() {
-        bail!("{} does not exist", given.display());
-    }
     let netlist = if negative_control {
         let bad = dir.join("perturbed.v");
         std::fs::create_dir_all(&dir)?;
@@ -278,10 +339,58 @@ mod tests {
             sec_ports(&t, "c").unwrap().0,
             vec!["r=1".to_owned(), "s=0".to_owned()]
         );
+        // Every `[port, edge]` pair is a clock; an edge other than `posedge` is refused by name.
+        let t = equiv_table(
+            "[[variant]]\nid = \"m\"\nclock = [\"a\", \"posedge\", \"b\", \"posedge\"]\n\
+             [[variant]]\nid = \"n\"\nclock = [\"a\", \"posedge\", \"b\", \"negedge\"]\n",
+        )
+        .unwrap();
+        assert_eq!(
+            sec_ports(&t, "m").unwrap().1,
+            vec!["a".to_owned(), "b".to_owned()]
+        );
+        let err = sec_ports(&t, "n").unwrap_err().to_string();
+        assert!(err.contains("clock b has the edge `negedge`"), "{err}");
         // The checker options are the only addition to synth.toml, and they parse.
         let opts =
             crate::sec::load_config(&std::fs::read_to_string(root.join(CONFIG)).unwrap()).unwrap();
         assert!(opts.timeout_s >= opts.per_output_s && opts.jobs >= 1);
+    }
+
+    #[test]
+    fn what_the_sign_off_does_not_model_is_refused_by_name_before_any_run() {
+        let root = crate::xtask_dir().join("..");
+        let sky = "sky130_fd_sc_hd__nand2_1 u ();";
+        let v = |id: &str| crate::pulp::rtl_bench::variant_of(&root, id).unwrap();
+        // ibex.minimal has clock cells from standard cells only, and passes.
+        let ibex = v("ibex.minimal");
+        assert_eq!(ibex.replacements_for("sky130").len(), 2);
+        refuse_unsupported(&ibex, sky).unwrap();
+        // Another kit.
+        let e = refuse_unsupported(&ibex, "NAND2x1_ASAP7_75t_R u ();\nsky130_fd_sc_hd__a u;")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("ibex.minimal") && e.contains("asap7"), "{e}");
+        let e = refuse_unsupported(&ibex, "nand2 u ();")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("no cell of the kit `sky130`"), "{e}");
+        // Macros.
+        let e = refuse_unsupported(&v("blackparrot.unicore"), sky)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("blackparrot.unicore") && e.contains("memory macros"),
+            "{e}"
+        );
+        // An adapter of a hard cell: the pad row of opentitan.earlgrey on a copy without macros.
+        let mut pad = v("opentitan.earlgrey");
+        pad.macros.clear();
+        let e = refuse_unsupported(&pad, sky).unwrap_err().to_string();
+        assert!(
+            e.contains("prim_pad_wrapper") && e.contains("adapters/sky130/prim_pad_wrapper.sv"),
+            "{e}"
+        );
     }
 
     #[test]

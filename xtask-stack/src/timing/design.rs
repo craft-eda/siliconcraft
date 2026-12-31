@@ -1,5 +1,5 @@
 //! The designs of `cargo xtask bench timing`: the sky130 library set, the generated layered
-//! netlist and the pinned `ibex-small` placed in process.
+//! netlist and the corpus variant `ibex.minimal` placed in process.
 //!
 //! The generated netlist is the largest generator the repository has. A layered random
 //! netlist of sky130 cells: one cell in ten a flop on one clock, the other cells gates in

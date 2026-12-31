@@ -246,9 +246,9 @@ Measured on sky130 `sky130_fd_sc_hd`, corner `tt_025C_1v80` (437 cells, 1363 arc
 
 The `timing.delay_calc` knob is `proposed`. The default is `correlate`, which reads the tables the way sign-off does. For every loop that checks or repairs design rules the measurement in "Design rules read the tables" shows the tables are needed.
 
-### Measurement: the pinned designs
+### Measurement: ibex-small and cdc-fifo-gray
 
-`cargo xtask bench timing-correlate` (see [Timing correlation references](/design/timing/timing-correlation/) for the inputs, the flow and the full results) times the placed pinned designs, `ibex-small` (2481 correlation endpoints) and `cdc-fifo-gray` (108), with `siliconcraft` and OpenSTA. The table gives the median absolute error of the late slack at the correlation endpoints against OpenSTA, in ps; after placement OpenSTA reads our SPEF, so both see the same wires. A knob is changed with `--set NAME=VALUE`. The rows `ceff` and `lumped` are arms of the measurement and not modes: `ceff` times the driver by the effective capacitance of the pi (the rule that the waveform model falls back to), `lumped` by the total capacitance of the net. They show how much of the error the effective capacitance removes. The default reads the driver through its waveform on the pi, and its error against SPICE is in "Waveform model".
+`cargo xtask bench timing-correlate` (see [Timing correlation references](/design/timing/timing-correlation/) for the inputs, the flow and the full results) measured the placed frontend corpus designs `ibex-small` (2481 correlation endpoints) and `cdc-fifo-gray` (108) with `siliconcraft` and OpenSTA at commit `9c5bd9ee44`. The table gives the median absolute error of the late slack at the correlation endpoints against OpenSTA, in ps; after placement OpenSTA reads our SPEF, so both see the same wires. A knob is changed with `--set NAME=VALUE`. The rows `ceff` and `lumped` are arms of the measurement and not modes: `ceff` times the driver by the effective capacitance of the pi (the rule that the waveform model falls back to), `lumped` by the total capacitance of the net. They show how much of the error the effective capacitance removes. The default reads the driver through its waveform on the pi, and its error against SPICE is in "Waveform model".
 
 | Setting | `ibex-small` | `cdc-fifo-gray` |
 |---|---|---|
@@ -479,7 +479,7 @@ Test `measure_ceff_iterations` (`tests/it/ceff_measure.rs`, ignored, needs `nix 
 | 6 | 0 | 4.6e-6 | 0.42 | 0.08 percent | 0 |
 | 8 | 0 | 0 | 1.8e-5 | 0 | 0 |
 
-The default 8 is `proposed`: on these nets every solve is within 2e-5 ps of the root at 8 steps and none is flagged. The nets are random and driven by library cells within their maximum capacitance, not placed. On the placed pinned designs (14173 Ibex nets and 318 FIFO nets with wires, see "Measurement: the pinned designs") no solve reports `TIM0409` at 8 steps. The default stays `proposed`: no placed run compares the counts with a converged root.
+The default 8 is `proposed`: on these nets every solve is within 2e-5 ps of the root at 8 steps and none is flagged. The nets are random and driven by library cells within their maximum capacitance, not placed. On the placed `ibex-small` and `cdc-fifo-gray` (14173 Ibex nets and 318 FIFO nets with wires, commit `9c5bd9ee44`, see "Measurement: ibex-small and cdc-fifo-gray") no solve reports `TIM0409` at 8 steps. The default stays `proposed`: no placed run compares the counts with a converged root.
 
 ### Measurement: the driver model against SPICE
 

@@ -157,6 +157,13 @@ source = "the detour factor of signal nets by sink count (routed over Steiner le
 how = "`cargo xtask wire-nets --checkpoint ROUTED.sckpt --rules RULES --sc BINARY --work DIR --set KNOB=VALUE ... --out FILE` per routed run (the checkpoint that `cargo xtask bench corpus pnr --stop-after antenna` keeps), then `cargo xtask wire-fit --run DESIGN:COMMIT:FILE ... --library NAME --extraction TEXT --out FILE`"
 
 [[data]]
+path = "crates/sc-sdc/tests/data/**"
+origin = "written"
+licence = "Apache-2.0"
+source = "constraint file written for the round-trip test of the SDC writer; cell names are generic"
+how = "written by hand"
+
+[[data]]
 path = "crates/sc-timing/testdata/**"
 origin = "generated"
 licence = "Apache-2.0"
