@@ -414,8 +414,18 @@ fn core_of(snap: &Snapshot, g: &Groute, rules: &Rules, job: &Job) -> Result<Core
     let inp = inputs(snap, g, rules, job)?;
     let field = inp.field();
     let pins = pins_of(&snap.design);
+    let area = inp.rg.tiles().area();
     let pins_fn = |net: u32, out: &mut Vec<(i64, i64)>| {
-        out.extend(pins[net as usize].iter().map(|p| (p.x, p.y)));
+        out.extend(pins[net as usize].iter().map(|p| {
+            let q = hold_inside(
+                Point {
+                    x: i32::try_from(p.x).unwrap_or(i32::MAX),
+                    y: i32::try_from(p.y).unwrap_or(i32::MAX),
+                },
+                area,
+            );
+            (i64::from(q.x), i64::from(q.y))
+        }));
     };
     let all = net_parasitics_pins(g, &inp.rg, &field, &pins_fn).map_err(|e| e.message)?;
     let mut nets: Vec<Option<Arc<RcNet>>> = vec![None; pins.len()];
@@ -503,6 +513,59 @@ pub fn table_with_source(
     ))
 }
 
+/// The point of `area` nearest to `p`: a pin outside the die (a cell pin of a global placement
+/// that is not legal yet, a cell that overlaps the edge) is taken at the edge for the pattern
+/// routes and the sums over them. `route.global` after legalisation never meets one.
+fn hold_inside(p: Point, area: sc_core::geom::Rect) -> Point {
+    Point {
+        x: p.x.clamp(area.lo.x, area.hi.x),
+        y: p.y.clamp(area.lo.y, area.hi.y),
+    }
+}
+
+/// A placement view whose pins are held inside the area of the grid ([`hold_inside`]); the rest is
+/// that of the view.
+struct HeldInside<'a> {
+    inner: sc_place::rudy::ModelView<'a>,
+    area: sc_core::geom::Rect,
+}
+
+impl sc_grid::congestion::PlacedView for HeldInside<'_> {
+    fn net_count(&self) -> usize {
+        self.inner.net_count()
+    }
+
+    fn pins(&self, net: usize, out: &mut Vec<Point>) {
+        self.inner.pins(net, out);
+        for p in out.iter_mut() {
+            *p = hold_inside(*p, self.area);
+        }
+    }
+
+    fn access_pins(&self, net: usize, cell_pin: &dyn Fn(PinId) -> bool, out: &mut Vec<Point>) {
+        self.inner.access_pins(net, cell_pin, out);
+        for p in out.iter_mut() {
+            *p = hold_inside(*p, self.area);
+        }
+    }
+
+    fn instance_places(
+        &self,
+        out: &mut Vec<(sc_core::id::InstId, Point, sc_core::geom::Orient)>,
+    ) -> bool {
+        self.inner.instance_places(out)
+    }
+
+    fn pins_doubled(&self, net: usize, out: &mut Vec<[i64; 2]>) {
+        self.inner.pins_doubled(net, out);
+        let (lo, hi) = (self.area.lo, self.area.hi);
+        for q in out.iter_mut() {
+            q[0] = q[0].clamp(2 * i64::from(lo.x), 2 * i64::from(hi.x));
+            q[1] = q[1].clamp(2 * i64::from(lo.y), 2 * i64::from(hi.y));
+        }
+    }
+}
+
 /// The pattern router of the estimate over the placement of `snap` on the grid, layers and
 /// reserve of `inputs`, estimated, and with the stored routes of `stored` loaded when given.
 fn routed_router(
@@ -521,7 +584,11 @@ fn routed_router(
     );
     let mut prep = prepare(&mut env, snap, &scope, full).map_err(text)?;
     {
-        let view = model_view(&prep.model);
+        let area = prep.est.router().grid().tiles().area();
+        let view = HeldInside {
+            inner: model_view(&prep.model),
+            area,
+        };
         prep.est.router_mut().estimate(&view, job).map_err(text)?;
     }
     if let Some(g) = stored {
@@ -865,6 +932,18 @@ mod tests {
         let e = rates(&stack(Some(0.125), Some(4.5)), &[Some(1), None, None]).unwrap_err();
         assert_eq!(e.code.as_ref().unwrap().as_str(), "APP1484");
         assert!(e.message.contains("met2"), "{e}");
+    }
+
+    #[test]
+    fn a_pin_outside_the_die_is_held_at_its_edge() {
+        let area = sc_core::geom::Rect {
+            lo: Point { x: 0, y: 0 },
+            hi: Point { x: 100, y: 50 },
+        };
+        let at = |x, y| hold_inside(Point { x, y }, area);
+        assert_eq!(at(-15, 20), Point { x: 0, y: 20 });
+        assert_eq!(at(130, 60), Point { x: 100, y: 50 });
+        assert_eq!(at(7, 9), Point { x: 7, y: 9 });
     }
 
     #[test]
