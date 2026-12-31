@@ -607,3 +607,26 @@ pub fn hypothetical_net(
 ) -> Result<(NetWire, Vec<Fallback>), Diagnostic> {
     para::hypothetical_net(&w.env(), name, drv, sinks)
 }
+
+/// [`hypothetical_net`] for a net that replaces the flat net `origin` of the graph (a buffer
+/// splits it): a table with a source of routes routes it with the route of `origin` left out.
+///
+/// # Errors
+/// As [`hypothetical_net`].
+pub fn hypothetical_net_replacing(
+    w: &WireIn<'_>,
+    origin: u32,
+    name: &str,
+    drv: &HypoPin,
+    sinks: &[HypoPin],
+) -> Result<(NetWire, Vec<Fallback>), Diagnostic> {
+    para::hypothetical_net_from(
+        &w.env(),
+        Some(key_of(w.graph, origin)),
+        false,
+        name,
+        drv,
+        sinks,
+    )
+    .map(|(wire, fb, _)| (wire, fb))
+}

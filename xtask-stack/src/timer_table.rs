@@ -71,6 +71,16 @@ pub struct Options {
     /// nothing, and report the change of the slack (0 is off).
     #[arg(long, default_value = "0")]
     pub drop_every: u32,
+    /// Also the row `table+source`: the networks of the stored route, and the pattern router
+    /// loaded with that route as the source of the nets that have no valid network.
+    #[arg(long)]
+    pub source: bool,
+    /// Trial nets: for N buffer moves on nets of three pins or more, the change of the worst
+    /// setup slack that `Timer::evaluate` predicts against the change after the buffer is
+    /// committed and the timer synced (mean and spread of prediction minus commit), and the
+    /// time of an evaluation, for each row (0 is off).
+    #[arg(long, default_value = "0")]
+    pub trial: usize,
     /// Split the capacitance and resistance per net into length, rate and resistance, for the
     /// tree form against the network form against the extraction.
     #[arg(long)]
@@ -367,7 +377,7 @@ fn drop_test(
     for (name, tbl) in arms {
         let Some(tbl) = tbl
             .as_ref()
-            .filter(|_| *name == "table" || *name == "pattern")
+            .filter(|_| matches!(*name, "table" | "pattern" | "table+source"))
         else {
             continue;
         };
@@ -382,6 +392,173 @@ fn drop_test(
             counts_text(&dropped)
         );
     }
+    Ok(())
+}
+
+/// Commits the buffer `name` of cell `cell` at `at` in front of the sink pin `pin` of its net.
+fn insert_buffer(
+    db: &mut Db,
+    cell: sc_core::id::LibCellId,
+    pin: sc_core::id::PinId,
+    name: &str,
+    at: Point,
+) -> Result<()> {
+    let m = |e: sc_db::DbError| anyhow!("{e:?}");
+    let mut t = db.begin();
+    let net = (*t.design().pins.net.get(pin.raw())).context("the pin has no net")?;
+    let top = t.design().top.context("no top module")?;
+    let buf = t
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            name,
+            top,
+            sc_db::MasterRef::LibCell(cell),
+        )
+        .map_err(m)?;
+    let out = t
+        .add_net(sc_db::ROOT_SCOPE, &format!("n_{name}"), top)
+        .map_err(m)?;
+    let pa = t.add_pin(buf, "A").map_err(m)?;
+    t.connect(pa, Some(net)).map_err(m)?;
+    let px = t.add_pin(buf, "X").map_err(m)?;
+    t.connect(px, Some(out)).map_err(m)?;
+    t.connect(pin, Some(out)).map_err(m)?;
+    t.place(buf, at, sc_core::geom::Orient::N, PlaceStatus::Placed)
+        .map_err(m)?;
+    let _ = t.commit("trial");
+    Ok(())
+}
+
+/// The sink pins to buffer: one input pin of each net with a driver and two sinks or more.
+fn trial_pins(
+    snap: &sc_db::Snapshot,
+    n: usize,
+) -> Vec<(NetId, sc_core::id::PinId, sc_core::id::PinId)> {
+    let d = &snap.design;
+    let Some(libs) = d.libs.as_ref() else {
+        return Vec::new();
+    };
+    let is_output = |p: u32| -> bool {
+        let inst = d.pins.inst.get(p).raw();
+        let sc_db::MasterRef::LibCell(c) = *d.insts.master.get(inst) else {
+            return false;
+        };
+        let port = d.names.get(d.pins.port.get(p).raw());
+        libs.master(c)
+            .pins
+            .iter()
+            .any(|m| m.name == **port && m.direction == sc_db::library::model::PinDirection::Output)
+    };
+    let net_pins = d.net_pins();
+    let mut all = Vec::new();
+    for net in 0..d.nets.len() {
+        let row = net_pins.row(net as usize);
+        let sinks: Vec<u32> = row
+            .iter()
+            .map(|p| p.raw())
+            .filter(|&p| *d.pins.alive.get(p as usize) && !is_output(p))
+            .collect();
+        let outs = row.len() - sinks.len();
+        if outs == 1 && sinks.len() >= 2 {
+            let driver = row.iter().copied().find(|p| is_output(p.raw()));
+            if let Some(driver) = driver {
+                all.push((
+                    NetId::new(net),
+                    sc_core::id::PinId::new(sinks[net as usize % sinks.len()]),
+                    driver,
+                ));
+            }
+        }
+    }
+    let stride = (all.len() / n.max(1)).max(1);
+    all.into_iter().step_by(stride).take(n).collect()
+}
+
+/// The trial nets: prediction of `Timer::evaluate` against the committed change, for one row.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "wall time is what the command measures"
+)]
+fn trial(o: &Options, name: &str, table: Option<Arc<TableWire>>, job: &Job) -> Result<()> {
+    let (mut db, _scratch) = load(&o.checkpoint)?;
+    let (mut timer, mut para) = timer_with(&db, table.clone(), job)?;
+    slacks(&mut timer)?;
+    let snap = db.snapshot();
+    let libs = snap.design.libs.as_ref().context("no library")?;
+    let cell = libs
+        .cell("sky130_fd_sc_hd__buf_2")
+        .context("no buf_2 in the library")?;
+    let picks = trial_pins(&snap, o.trial);
+    let (mut errors, mut eval_s, mut done) = (Vec::new(), 0.0_f64, 0_usize);
+    let sc = Scenario(0);
+    for (k, &(net, pin, drv)) in picks.iter().enumerate() {
+        let snap = db.snapshot();
+        let d = &snap.design;
+        let (Ok(ps), Ok(pd)) = (d.pin_point(pin), d.pin_point(drv)) else {
+            continue;
+        };
+        let at = Point {
+            x: (ps.x + pd.x) / 2,
+            y: (ps.y + pd.y) / 2,
+        };
+        let mv = sc_timing::Move::Buffer {
+            net,
+            cell,
+            sinks: vec![pin],
+            at,
+        };
+        let placement = DesignPlacement::of(db.id(), &snap);
+        let t0 = Instant::now();
+        let Ok(delta) = timer.evaluate(&mv, sc, u32::MAX, &placement, &mut para, job) else {
+            continue;
+        };
+        eval_s += t0.elapsed().as_secs_f64();
+        let before: Vec<f64> = delta
+            .endpoints
+            .iter()
+            .filter_map(|(v, _)| timer.slack(*v, sc, El::Late).ok().flatten())
+            .map(|s| s[0].min(s[1]))
+            .collect();
+        insert_buffer(&mut db, cell, pin, &format!("trial{k}"), at)?;
+        {
+            let snap = db.snapshot();
+            let at = DesignPlacement::of(db.id(), &snap);
+            timer
+                .sync(&db, &at, &mut para, job)
+                .map_err(|e| anyhow!("{}", e.message))?;
+        }
+        timer.update(job).map_err(|e| anyhow!("{}", e.message))?;
+        let after: Vec<f64> = delta
+            .endpoints
+            .iter()
+            .filter_map(|(v, _)| timer.slack(*v, sc, El::Late).ok().flatten())
+            .map(|s| s[0].min(s[1]))
+            .collect();
+        let worst = |v: &[f64]| v.iter().copied().fold(f64::INFINITY, f64::min);
+        if before.is_empty() || !worst(&before).is_finite() || !worst(&after).is_finite() {
+            let _ = db.undo();
+            continue;
+        }
+        errors.push(delta.wns - (worst(&after) - worst(&before)));
+        done += 1;
+        let _ = db.undo();
+        let snap = db.snapshot();
+        let at = DesignPlacement::of(db.id(), &snap);
+        timer
+            .sync(&db, &at, &mut para, job)
+            .map_err(|e| anyhow!("{}", e.message))?;
+        timer.update(job).map_err(|e| anyhow!("{}", e.message))?;
+    }
+    #[allow(clippy::cast_precision_loss, reason = "a count")]
+    let n = errors.len().max(1) as f64;
+    let mean = errors.iter().sum::<f64>() / n;
+    let sd = (errors.iter().map(|e| (e - mean).powi(2)).sum::<f64>() / n).sqrt();
+    let worst = errors.iter().map(|e| e.abs()).fold(0.0, f64::max);
+    #[allow(clippy::cast_precision_loss, reason = "a count")]
+    let per = eval_s / done.max(1) as f64 * 1.0e6;
+    println!(
+        "  trial {name:12} {done} buffers: prediction minus commit of the worst slack mean {mean:+7.2} ps  sd {sd:6.2}  worst {worst:7.2}; evaluate {per:.0} us each"
+    );
     Ok(())
 }
 
@@ -430,6 +607,12 @@ pub fn run(o: &Options) -> Result<()> {
         ("table", Some(Arc::clone(&table))),
         ("trees", Some(Arc::new(table.trees_only()))),
     ];
+    if o.source {
+        let ts = in_pool(o.threads, || {
+            wire_table::table_with_source(&snap, &rules, o.clock, &job)
+        })?;
+        arms.push(("table+source", Some(ts)));
+    }
     if o.pattern {
         let cap = g.grid.capacity.as_ref().context("no capacity inputs")?;
         let t0 = std::time::Instant::now();
@@ -469,6 +652,11 @@ pub fn run(o: &Options) -> Result<()> {
     }
     if o.drop_every > 0 {
         drop_test(&db, &arms, &rows, o.drop_every, &job)?;
+    }
+    if o.trial > 0 {
+        for (name, tbl) in arms.iter().filter(|a| a.0 != "trees") {
+            trial(o, name, tbl.clone(), &job)?;
+        }
     }
     if o.split {
         split(&snap, &rules, &clock_nets, &table, o.drop_every, &job)?;

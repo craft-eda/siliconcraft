@@ -3674,37 +3674,69 @@ fn table_field() -> std::sync::Arc<sc_grid::rates::RateField> {
     ))
 }
 
-/// A router of nets for the tests: the pins in a chain, each joined to the one before.
+/// The network of pins in a chain, in the order given: a node at each pin, a resistor of 0.002
+/// kOhm per um and 0.01 kOhm between neighbours, a capacitance of 0.1 fF per um and 0.05 fF on
+/// each node.
+fn chain_net(items: &[(Option<sc_core::id::PinId>, Point)]) -> sc_db::RcNet {
+    let mut rc = sc_db::RcNet::default();
+    let mut last: Option<Point> = None;
+    for (i, &(pin, at)) in items.iter().enumerate() {
+        rc.nodes.push(sc_db::RcNode {
+            pin,
+            at,
+            layer: None,
+        });
+        let um = last.map_or(0.0, |l| {
+            (f64::from(l.x - at.x).abs() + f64::from(l.y - at.y).abs()) / 1000.0
+        });
+        rc.gnd.push(0.1 * um + 0.05);
+        if i > 0 {
+            let k = u32::try_from(i).unwrap();
+            rc.res.push((k - 1, k, 0.002 * um + 0.01));
+        }
+        last = Some(at);
+    }
+    rc
+}
+
+/// A router of nets for the tests: the driver first, then the sinks by place and pin, in a
+/// chain, so the net does not depend on the order of its sinks.
 #[derive(Debug)]
 struct ChainSource;
 
 impl sc_timing::para::RouteSource for ChainSource {
     fn network(
         &self,
-        _net: sc_core::id::NetId,
+        _net: Option<sc_core::id::NetId>,
         pins: &[sc_timing::wire::NetPin],
     ) -> Option<std::sync::Arc<sc_db::RcNet>> {
-        let mut rc = sc_db::RcNet::default();
-        let mut last: Option<sc_core::geom::Point> = None;
-        for (i, p) in pins.iter().enumerate() {
-            let at = p.at?;
-            rc.nodes.push(sc_db::RcNode {
-                pin: (!p.port).then(|| sc_core::id::PinId::new(p.id)),
-                at,
-                layer: None,
-            });
-            let um = last.map_or(0.0, |l| {
-                (f64::from(l.x - at.x).abs() + f64::from(l.y - at.y).abs()) / 1000.0
-            });
-            rc.gnd.push(0.1 * um + 0.05);
-            if i > 0 {
-                let k = u32::try_from(i).unwrap();
-                rc.res.push((k - 1, k, 0.002 * um + 0.01));
-            }
-            last = Some(at);
+        let mut order: Vec<usize> = (1..pins.len()).collect();
+        order.sort_by_key(|&i| (pins[i].at.map(|p| (p.x, p.y)), pins[i].id));
+        order.insert(0, 0);
+        let mut items = Vec::new();
+        for i in order {
+            let p = &pins[i];
+            items.push(((!p.port).then(|| sc_core::id::PinId::new(p.id)), p.at?));
         }
-        Some(std::sync::Arc::new(rc))
+        Some(std::sync::Arc::new(chain_net(&items)))
     }
+}
+
+/// The networks of the nets of `d` whose pins are all cell pins, as a table holds them.
+fn stored_chain_nets(d: &Design) -> Vec<Option<std::sync::Arc<sc_db::RcNet>>> {
+    let snap = d.db.snapshot();
+    let des = &snap.design;
+    let rows = des.net_pins();
+    (0..des.nets.len())
+        .map(|n| {
+            let mut items = Vec::new();
+            for &p in rows.row(n as usize) {
+                items.push((Some(p), des.pin_point(p).ok()?));
+            }
+            items.sort_by_key(|&(p, at)| (at.x, at.y, p));
+            (items.len() >= 2).then(|| std::sync::Arc::new(chain_net(&items)))
+        })
+        .collect()
 }
 
 /// Every net takes its route from [`ChainSource`] (the table holds no network of its own).
@@ -3785,4 +3817,130 @@ fn a_table_changes_the_values_of_the_timer() {
     let (mut with, _) = table_timer(&d.db, &k, &table);
     let mut without = fresh(&d.db, &k);
     assert_ne!(everything(&mut with).0, everything(&mut without).0);
+}
+
+/// With networks stored for the nets of the design and a source for the others, an incremental
+/// update equals a build from nothing after every kind of edit, `check_patched` finds nothing,
+/// and the values are the same at one and eight threads. The edited nets leave their network
+/// (their pins moved or changed) for the source; the others keep theirs.
+#[test]
+fn a_table_with_stored_networks_equals_a_fresh_build_after_edits() {
+    let k = knobs("correlate");
+    let mut d = design(150, 9, libs());
+    let table = std::sync::Arc::new(
+        sc_timing::para::TableWire::new(table_field(), [0, 1], true, stored_chain_nets(&d))
+            .with_source(std::sync::Arc::new(ChainSource)),
+    );
+    let (mut t, mut p) = table_timer(&d.db, &k, &table);
+    let list = edits(9, 25);
+    for (i, &e) in list.iter().enumerate() {
+        apply(&mut d, e);
+        let snap = d.db.snapshot();
+        let at = sc_db::DesignPlacement::of(d.db.id(), &snap);
+        t.sync(&d.db, &at, &mut p, &Job::new(None)).unwrap();
+        t.check_patched(&snap, &at, &p, &Job::new(None)).unwrap();
+        if i % 5 == 4 || i + 1 == list.len() {
+            let (mut f, _) = table_timer(&d.db, &k, &table);
+            assert_same_state(&mut t, &mut f, &format!("after edit {i} ({e:?})"));
+        }
+    }
+    let c = table.counts();
+    let (stored, routed) = (
+        c.network.load(std::sync::atomic::Ordering::Relaxed),
+        c.routed.load(std::sync::atomic::Ordering::Relaxed),
+    );
+    assert!(stored > 0 && routed > 0, "stored {stored}, routed {routed}");
+}
+
+#[test]
+fn a_table_with_stored_networks_gives_the_same_values_at_one_and_eight_threads() {
+    let k = knobs("correlate");
+    let run = |threads: usize| {
+        sc_kernel::pool::run_at(threads, || {
+            let d = design(200, 4, libs());
+            let table = std::sync::Arc::new(
+                sc_timing::para::TableWire::new(table_field(), [0, 1], true, stored_chain_nets(&d))
+                    .with_source(std::sync::Arc::new(ChainSource)),
+            );
+            let (mut t, _) = table_timer(&d.db, &k, &table);
+            everything(&mut t).0
+        })
+        .unwrap()
+    };
+    assert_eq!(run(1), run(8));
+}
+
+/// Commits a buffer `n` of `cell` at `at` in front of the sink pin `pin`.
+fn commit_buffer(d: &mut Design, pin: PinId, cell: LibCellId, at: Point, n: usize) {
+    let mut x = d.db.begin();
+    let net = (*x.design().pins.net.get(pin.raw())).unwrap();
+    let top = x.design().top.unwrap();
+    let buf = x
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            &format!("tb{n}"),
+            top,
+            MasterRef::LibCell(cell),
+        )
+        .unwrap();
+    let out = x
+        .add_net(sc_db::ROOT_SCOPE, &format!("tn{n}"), top)
+        .unwrap();
+    let pa = x.add_pin(buf, "A").unwrap();
+    x.connect(pa, Some(net)).unwrap();
+    let px = x.add_pin(buf, "X").unwrap();
+    x.connect(px, Some(out)).unwrap();
+    x.connect(pin, Some(out)).unwrap();
+    x.place(
+        buf,
+        at,
+        sc_core::geom::Orient::N,
+        sc_db::PlaceStatus::Placed,
+    )
+    .unwrap();
+    let _ = x.commit("buffer");
+}
+
+/// A buffer trial gives the slack changes of its commit bit for bit when the table has a source
+/// for the nets of the trial: the net the buffer splits and the net it makes are routed by the
+/// source in both, with the pins the same.
+#[test]
+fn a_buffer_trial_equals_its_commit_with_a_table_that_has_a_source() {
+    let k = knobs("correlate");
+    let libs = libs();
+    let mut d = design(400, 21, libs.clone());
+    let table = chain_table();
+    let (mut t, mut p) = table_timer(&d.db, &k, &table);
+    let buf = libs.cell("sky130_fd_sc_hd__buf_2").unwrap();
+    let mut compared = 0;
+    for (n, &pin) in d.inputs.clone().iter().step_by(37).take(10).enumerate() {
+        let snap = d.db.snapshot();
+        let Some(net) = *snap.design.pins.net.get(pin.raw()) else {
+            continue;
+        };
+        let at = Point {
+            x: 50_000 + 7_000 * i32::try_from(n).unwrap(),
+            y: 60_000,
+        };
+        let mv = sc_timing::Move::Buffer {
+            net,
+            cell: buf,
+            sinks: vec![pin],
+            at,
+        };
+        let place = sc_db::DesignPlacement::of(d.db.id(), &snap);
+        let a = setups(&mut t);
+        let Ok(delta) = t.evaluate(&mv, SC, u32::MAX, &place, &mut p, &Job::new(None)) else {
+            continue;
+        };
+        commit_buffer(&mut d, pin, buf, at, n);
+        let snap = d.db.snapshot();
+        let place = sc_db::DesignPlacement::of(d.db.id(), &snap);
+        t.sync(&d.db, &place, &mut p, &Job::new(None)).unwrap();
+        t.update(&Job::new(None)).unwrap();
+        let b = setups(&mut t);
+        assert_eq!(delta_bits(&delta), setup_changes(&t, &a, &b), "{mv:?}");
+        compared += 1;
+    }
+    assert!(compared >= 6, "{compared} trials");
 }

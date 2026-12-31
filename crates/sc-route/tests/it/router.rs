@@ -1322,3 +1322,33 @@ fn the_stages_run_one_at_a_time_and_a_saved_main_state_loads_into_a_new_router()
         .unwrap_err();
     assert!(e.message.contains("in order"), "{}", e.message);
 }
+
+/// Routing a net again in place leaves its own route out of the demand it sees: on a congested
+/// case more nets keep their route when they are routed again with their own demand taken out
+/// than when they meet it.
+#[test]
+fn a_net_routed_alone_in_place_meets_the_demand_of_the_others_only() {
+    use sc_route::pattern::Scratch;
+    use sc_route::router::OneRoute;
+    let (g, view) = hotspot_case(13, 150);
+    let mut r = router(&g, WINDOW);
+    r.reroute(&view, &[], Mode::Estimate, &Job::new(None))
+        .unwrap();
+    let (mut with_own, mut without) = (0, 0);
+    for net in 0..150 {
+        let (mut runs, mut vias) = (Vec::new(), Vec::new());
+        r.wires(net, &mut runs, &mut vias);
+        let stored: Vec<_> = runs.iter().map(|w| (w.layer, w.line, w.lo, w.hi)).collect();
+        let mut one = OneRoute::default();
+        r.route_one(Some(net), &view.0[net], &mut Scratch::default(), &mut one)
+            .unwrap();
+        with_own += usize::from(one.wires == stored);
+        r.route_one(None, &view.0[net], &mut Scratch::default(), &mut one)
+            .unwrap();
+        without += usize::from(one.wires == stored);
+    }
+    assert!(
+        with_own > without,
+        "{with_own} nets keep their route with their own demand out, {without} with it"
+    );
+}

@@ -40,7 +40,9 @@ pub use density::{DensityTerm, WireDensity};
 pub use estimator::{
     BufReq, DIRTY_LOG_LEN, Estimator, Fingerprint, ParaStats, Placed, RcSummary, fingerprint,
 };
-pub use hypo::{HypoPin, hypothetical_net, hypothetical_net_len, hypothetical_net_of};
+pub use hypo::{
+    HypoPin, hypothetical_net, hypothetical_net_from, hypothetical_net_len, hypothetical_net_of,
+};
 pub use table::{RouteSource, TableCounts, TableWire};
 pub use write::{NetParasitics, Parasitics, net_parasitics};
 

@@ -153,6 +153,7 @@ fn a_pattern_leg_and_a_maze_step_cost_the_same_on_an_edge_next_to_a_short_tile()
         demand: Some(&demand),
         history: Some(&history),
         pin_layer: -1,
+        own: None,
         z: false,
     };
     let units = MazeUnits::new(&g, &cost);

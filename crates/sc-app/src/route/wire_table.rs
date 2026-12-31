@@ -305,6 +305,8 @@ struct Core {
     layers: [usize; 2],
     nets: Vec<Option<Arc<RcNet>>>,
     positions: Vec<usize>,
+    /// The layers of the route with their direction and length in it.
+    mix: Vec<(usize, bool, f64)>,
 }
 
 /// The field and the networks of the route `g` of `snap` under the tables `rules`.
@@ -324,11 +326,20 @@ fn core_of(snap: &Snapshot, g: &Groute, rules: &Rules, job: &Job) -> Result<Core
         }
     }
     let [h, v] = inp.rg.lowest();
+    let demand = g.demand(&inp.rg).map_err(|e| e.message)?;
+    #[allow(clippy::cast_precision_loss, reason = "a length in DBU")]
+    let mix = (0..inp.layers.len())
+        .map(|l| {
+            let len: u64 = demand.layer(l).iter().map(|&d| u64::from(d)).sum();
+            (l, inp.rg.horizontal(l), len as f64)
+        })
+        .collect();
     Ok(Core {
         field: Arc::new(field),
         layers: [usize::from(h), usize::from(v)],
         nets,
         positions: inp.positions,
+        mix,
     })
 }
 
@@ -350,7 +361,73 @@ pub fn table(
         .ext::<Groute>(&GROUTE)
         .ok_or("the design has no global route")?;
     let c = core_of(snap, g, rules, job)?;
-    Ok(Arc::new(TableWire::new(c.field, c.layers, clock, c.nets)))
+    Ok(Arc::new(
+        TableWire::new(c.field, c.layers, clock, c.nets).with_layer_mix(c.mix),
+    ))
+}
+
+/// The estimate of the stored global route as [`table`], with the pattern router as the source
+/// of the nets that have no valid network: the router is loaded with the stored routes, so a
+/// net routed on its own meets the demand of the global route of the design, less its own route.
+///
+/// # Errors
+/// As [`table`], and the errors of the placement model, the capacity and the router.
+pub fn table_with_source(
+    snap: &Snapshot,
+    rules: &Rules,
+    clock: bool,
+    job: &Job,
+) -> Result<Arc<TableWire>, String> {
+    let g = snap
+        .design
+        .ext::<Groute>(&GROUTE)
+        .ok_or("the design has no global route")?;
+    let inputs = g
+        .grid
+        .capacity
+        .as_ref()
+        .ok_or("the global route has no capacity inputs (read from guides)")?;
+    let (est, _) = routed_router(snap, inputs, Some(g), job)?;
+    let c = core_of(snap, g, rules, job)?;
+    let source = PatternSource {
+        est,
+        field: Arc::clone(&c.field),
+        positions: c.positions,
+        lut: Lut::load().map_err(|e| e.message)?,
+        knobs: SteinerKnobs::min_length(),
+    };
+    Ok(Arc::new(
+        TableWire::new(c.field, c.layers, clock, c.nets)
+            .with_layer_mix(c.mix)
+            .with_source(Arc::new(source)),
+    ))
+}
+
+/// The pattern router of the estimate over the placement of `snap` on the grid, layers and
+/// reserve of `inputs`, estimated, and with the stored routes of `stored` loaded when given.
+fn routed_router(
+    snap: &Snapshot,
+    inputs: &GrouteCapacity,
+    stored: Option<&Groute>,
+    job: &Job,
+) -> Result<(PatternEstimator, Vec<RoutingLayer>), String> {
+    let mut env = env_of(inputs, job);
+    let text = |d: sc_api::diag::Diagnostic| d.message;
+    let scope =
+        scope_of(&env, inputs.tile_um(), &inputs.min_layer, &inputs.max_layer).map_err(text)?;
+    let full = (
+        RouteGlobalKnobs::from_values(&env.knobs).map_err(text)?,
+        RouteMazeKnobs::from_values(&env.knobs).map_err(text)?,
+    );
+    let mut prep = prepare(&mut env, snap, &scope, full).map_err(text)?;
+    {
+        let view = model_view(&prep.model);
+        prep.est.router_mut().estimate(&view, job).map_err(text)?;
+    }
+    if let Some(g) = stored {
+        prep.est.router_mut().load_stored(g);
+    }
+    Ok((prep.est, prep.layers))
 }
 
 /// The stored route of every net of `router` with at least two pins: its final routes as `GCell`
@@ -435,30 +512,20 @@ pub fn pattern_table(
     clock: bool,
     job: &Job,
 ) -> Result<Arc<TableWire>, String> {
-    let mut env = env_of(inputs, job);
-    let text = |d: sc_api::diag::Diagnostic| d.message;
-    let scope =
-        scope_of(&env, inputs.tile_um(), &inputs.min_layer, &inputs.max_layer).map_err(text)?;
-    let full = (
-        RouteGlobalKnobs::from_values(&env.knobs).map_err(text)?,
-        RouteMazeKnobs::from_values(&env.knobs).map_err(text)?,
-    );
-    let mut prep = prepare(&mut env, snap, &scope, full).map_err(text)?;
-    {
-        let view = model_view(&prep.model);
-        prep.est.router_mut().estimate(&view, job).map_err(text)?;
-    }
-    let g = groute_of(prep.est.router(), &prep.layers, inputs.clone());
+    let (est, layers) = routed_router(snap, inputs, None, job)?;
+    let g = groute_of(est.router(), &layers, inputs.clone());
     let c = core_of(snap, &g, rules, job)?;
     let source = PatternSource {
-        est: prep.est,
+        est,
         field: Arc::clone(&c.field),
         positions: c.positions,
-        lut: Lut::load().map_err(text)?,
+        lut: Lut::load().map_err(|e| e.message)?,
         knobs: SteinerKnobs::min_length(),
     };
     Ok(Arc::new(
-        TableWire::new(c.field, c.layers, clock, c.nets).with_source(Arc::new(source)),
+        TableWire::new(c.field, c.layers, clock, c.nets)
+            .with_layer_mix(c.mix)
+            .with_source(Arc::new(source)),
     ))
 }
 
@@ -478,19 +545,24 @@ impl std::fmt::Debug for PatternSource {
 }
 
 impl RouteSource for PatternSource {
-    fn network(&self, net: NetId, pins: &[NetPin]) -> Option<Arc<RcNet>> {
+    fn network(&self, net: Option<NetId>, pins: &[NetPin]) -> Option<Arc<RcNet>> {
         let pts: Vec<Point> = pins.iter().map(|p| p.at).collect::<Option<_>>()?;
         let router = self.est.router();
         let mut one = OneRoute::default();
         router
-            .route_one(&pts, &mut Scratch::default(), &mut one)
+            .route_one(
+                net.map(NetId::index),
+                &pts,
+                &mut Scratch::default(),
+                &mut one,
+            )
             .ok()?;
         let at: Vec<(i64, i64)> = pts
             .iter()
             .map(|p| (i64::from(p.x), i64::from(p.y)))
             .collect();
         let route = NetRoute {
-            net: net.raw(),
+            net: net.map_or(u32::MAX, NetId::raw),
             wires: &one.wires,
             vias: &one.vias,
             pins: &one.cells,

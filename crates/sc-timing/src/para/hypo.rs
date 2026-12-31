@@ -4,7 +4,7 @@ use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
 use sc_steiner::steiner;
 
-use super::{NetWire, ParaEnv, wire_of_tree};
+use super::{NetSpec, NetWire, ParaEnv, RcState, wire_of_rc, wire_of_tree};
 use crate::types::Rf;
 use crate::wire::{Fallback, NetPin, located_pins};
 
@@ -62,6 +62,25 @@ pub fn hypothetical_net_len(
     drv: &HypoPin,
     sinks: &[HypoPin],
 ) -> Result<(NetWire, Vec<Fallback>, f64), Diagnostic> {
+    hypothetical_net_from(env, None, clock, name, drv, sinks)
+}
+
+/// [`hypothetical_net_len`] for a net that replaces the net `origin` of the design (a buffer
+/// splits it): with a table that has a source of routes the net is routed on its own, with the
+/// present route of `origin` left out of the demand, as an edited net of the design is, so a
+/// candidate and the present state are judged on one footing; a net the source cannot route
+/// takes the tree (and is counted).
+///
+/// # Errors
+/// As [`hypothetical_net_len`].
+pub fn hypothetical_net_from(
+    env: &ParaEnv<'_>,
+    origin: Option<sc_core::id::NetId>,
+    clock: bool,
+    name: &str,
+    drv: &HypoPin,
+    sinks: &[HypoPin],
+) -> Result<(NetWire, Vec<Fallback>, f64), Diagnostic> {
     let pins: Vec<NetPin> = std::iter::once(drv)
         .chain(sinks)
         .map(|p| NetPin {
@@ -74,12 +93,30 @@ pub fn hypothetical_net_len(
     let located: Vec<(Point, u32)> = located_pins(name, &pins)?;
     let tree = steiner(&located, &env.knobs, env.lut);
     let caps = Rf::ALL.map(|rf| sinks.iter().map(|s| s.cap[rf.idx()]).collect());
-    let unit = env.unit_for_tree(clock, &tree, sinks.len())?;
-    let (w, f) = wire_of_tree(env, clock, name, &unit, &tree, &caps)?;
     #[allow(
         clippy::cast_precision_loss,
         reason = "a length in DBU, far below 2^52"
     )]
     let um = tree.length() as f64 / env.dbu_per_um;
+    if let Some(t) = env.table.filter(|t| t.applies(clock) && t.has_source()) {
+        if let Some(net) = t.route(origin, &pins) {
+            let spec = NetSpec {
+                name: name.to_owned(),
+                pins,
+                sink_caps: caps.clone(),
+                clock_unit: clock,
+                buffered_ok: false,
+                drive: 0,
+                stored: None,
+            };
+            if let Ok((mut w, f)) = wire_of_rc(&spec, &net) {
+                w.rc = RcState::Estimated;
+                return Ok((w, f, um));
+            }
+        }
+        t.count_tree();
+    }
+    let unit = env.unit_for_tree(clock, &tree, sinks.len())?;
+    let (w, f) = wire_of_tree(env, clock, name, &unit, &tree, &caps)?;
     Ok((w, f, um))
 }

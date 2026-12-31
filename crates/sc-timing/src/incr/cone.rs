@@ -68,7 +68,7 @@ use crate::prop::fwd::{
     Split, cell_hop, drive_resistance, drive_shape, eval_reusing_into, id_row, sink_hop_with,
     slots, timer_slews,
 };
-use crate::prop::wire::{HypoPin, NetWire, hypothetical_net, sink_caps};
+use crate::prop::wire::{HypoPin, NetWire, hypothetical_net_replacing, sink_caps};
 use crate::prop::{ArcDelay, Arr, NAN_ARR, NetLoad, VInfo, VOut, exc, merge_into, out_edges};
 use crate::source::netlist::NetlistSource;
 use crate::source::{PinKind, SrcPin};
@@ -1070,10 +1070,22 @@ impl Timer {
                 },
             );
             let s_back: Vec<HypoPin> = moved.iter().map(|&v| pin(v, sink_caps(&w, v))).collect();
-            front = Some(hypothetical_net(&w, &net_name, &pin(driver, [0.0; 2]), &s_front)?.0);
-            back = Some(
-                hypothetical_net(
+            #[allow(clippy::cast_possible_truncation, reason = "a net index fits 32 bits")]
+            let origin = ni as u32;
+            front = Some(
+                hypothetical_net_replacing(
                     &w,
+                    origin,
+                    &net_name,
+                    &pin(driver, [0.0; 2]),
+                    &s_front,
+                )?
+                .0,
+            );
+            back = Some(
+                hypothetical_net_replacing(
+                    &w,
+                    origin,
                     &format!("{net_name} behind the buffer"),
                     &buf(rec.to_pin, nl.pin_base() + 1, "output"),
                     &s_back,

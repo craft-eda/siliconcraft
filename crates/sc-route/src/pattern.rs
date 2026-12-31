@@ -102,6 +102,45 @@ pub struct NetTree<'a> {
     pub pins: usize,
 }
 
+/// The demand of the own route of one net, in DBU per tile and layer: what a net that is routed
+/// again in place does not meet, since its old route goes away when the new one comes. It is a
+/// small sorted list, so the demand every other net reads is not written.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OwnDemand {
+    tiles: usize,
+    rows: Vec<(usize, u32)>,
+}
+
+impl OwnDemand {
+    /// The demand of the pieces `(layer, tile, length in DBU)` of a route, summed per tile and
+    /// layer.
+    #[must_use]
+    pub fn new(tiles: usize, pieces: impl IntoIterator<Item = (usize, usize, i64)>) -> OwnDemand {
+        let mut rows: Vec<(usize, u32)> = pieces
+            .into_iter()
+            .map(|(l, t, len)| (l * tiles + t, u32::try_from(len.max(0)).unwrap_or(u32::MAX)))
+            .collect();
+        rows.sort_unstable_by_key(|r| r.0);
+        let mut out: Vec<(usize, u32)> = Vec::with_capacity(rows.len());
+        for (k, d) in rows {
+            match out.last_mut() {
+                Some(last) if last.0 == k => last.1 = last.1.saturating_add(d),
+                _ => out.push((k, d)),
+            }
+        }
+        OwnDemand { tiles, rows: out }
+    }
+
+    /// The own demand of tile `t` on layer `l`.
+    #[must_use]
+    pub fn get(&self, l: usize, t: usize) -> u32 {
+        let k = l * self.tiles + t;
+        self.rows
+            .binary_search_by_key(&k, |r| r.0)
+            .map_or(0, |i| self.rows[i].1)
+    }
+}
+
 /// What one routing call reads: the grid, the costs, the demand and the patterns allowed.
 #[derive(Clone, Copy)]
 pub struct DpCtx<'a> {
@@ -118,6 +157,8 @@ pub struct DpCtx<'a> {
     pub pin_layer: i32,
     /// Whether Z shapes are tried.
     pub z: bool,
+    /// The own route of the net, left out of `demand`: the net is routed again in place.
+    pub own: Option<&'a OwnDemand>,
 }
 
 impl DpCtx<'_> {
@@ -140,7 +181,10 @@ impl DpCtx<'_> {
         #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
         let tile = t as sc_grid::Tile;
         let cap = self.grid.cap();
-        let d = self.demand.map_or(0, |m| m.get(l, t));
+        let d = self
+            .demand
+            .map_or(0, |m| m.get(l, t))
+            .saturating_sub(self.own.map_or(0, |o| o.get(l, t)));
         let h = self
             .history
             .map_or(0, |h| h[l * self.grid.tiles().len() + t]);

@@ -31,8 +31,12 @@ use crate::wire::unit_rc::{UnitRc, Vias};
 /// parallel. `None` is a net the source cannot route (a pin without a place, a failed route):
 /// it takes the Steiner tree and is counted ([`TableCounts::trees`]).
 pub trait RouteSource: Send + Sync + std::fmt::Debug {
-    /// The network of net `net` with `pins` (the driver, then the sinks, as the timer has them).
-    fn network(&self, net: NetId, pins: &[NetPin]) -> Option<Arc<RcNet>>;
+    /// The network of a net with `pins` (the driver, then the sinks, as the timer has them).
+    /// `net` is the net of the design the route replaces: its present route is left out of what
+    /// the source sees (it goes away when the new one comes), so a net does not meet itself;
+    /// `None` for a net that is no net of the design (a buffer splits it off), which meets the
+    /// whole present demand unless the caller names the net it comes from.
+    fn network(&self, net: Option<NetId>, pins: &[NetPin]) -> Option<Arc<RcNet>>;
 }
 
 /// How the nets of a table were served, since it was made.
@@ -63,6 +67,9 @@ pub struct TableWire {
     mean: UnitRc,
     /// The router of a net that has no valid network.
     source: Option<Arc<dyn RouteSource>>,
+    /// The layers the route of the design really uses, for the rate of a wire with no place:
+    /// layer, whether it runs horizontally, and its length in the route (any unit).
+    mix: Vec<(usize, bool, f64)>,
     counts: Arc<TableCounts>,
 }
 
@@ -91,6 +98,7 @@ impl TableWire {
             clock,
             nets,
             source: None,
+            mix: Vec::new(),
             counts: Arc::new(TableCounts::default()),
             mean: UnitRc {
                 h: (0.0, 0.0),
@@ -178,26 +186,49 @@ impl TableWire {
     }
 
     fn mean_over(&self, over: Option<Rect>) -> UnitRc {
-        let [hl, vl] = self.layers;
         let grid = self.field.grid();
         let [ax, ay] = grid.axis();
         let area = over.unwrap_or_else(|| grid.area());
         let (i0, i1) = (ax.at(i64::from(area.lo.x)), ax.at(i64::from(area.hi.x)));
         let (j0, j1) = (ay.at(i64::from(area.lo.y)), ay.at(i64::from(area.hi.y)));
-        let (mut ch, mut cv, mut count) = (0.0_f64, 0.0_f64, 0.0_f64);
-        for j in j0..=j1 {
-            for i in i0..=i1 {
-                #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
-                let tile = grid.index(i, j) as u32;
-                ch += self.field.c_per_um(hl, tile);
-                cv += self.field.c_per_um(vl, tile);
-                count += 1.0;
+        let count = ((i1 - i0 + 1) * (j1 - j0 + 1)) as f64;
+        // The mean capacitance of a layer over the tiles of the box.
+        let c_mean = |layer: usize| -> f64 {
+            let mut c = 0.0_f64;
+            for j in j0..=j1 {
+                for i in i0..=i1 {
+                    #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
+                    let tile = grid.index(i, j) as u32;
+                    c += self.field.c_per_um(layer, tile);
+                }
             }
-        }
+            c / count.max(1.0)
+        };
         let layers = self.field.layers();
+        // The layers of a direction with their weights: by length in the route, else the
+        // lowest layer of the direction.
+        let rate = |lowest: usize, horizontal: bool| -> (f64, f64) {
+            let used: Vec<(usize, f64)> = self
+                .mix
+                .iter()
+                .filter(|m| m.1 == horizontal && m.2 > 0.0)
+                .map(|m| (m.0, m.2))
+                .collect();
+            let total: f64 = used.iter().map(|u| u.1).sum();
+            if used.is_empty() || total <= 0.0 {
+                return (layers[lowest].r_kohm_per_um, c_mean(lowest));
+            }
+            used.iter().fold((0.0, 0.0), |a, &(l, w)| {
+                (
+                    a.0 + w / total * layers[l].r_kohm_per_um,
+                    a.1 + w / total * c_mean(l),
+                )
+            })
+        };
+        let [hl, vl] = self.layers;
         UnitRc {
-            h: (layers[hl].r_kohm_per_um, ch / count.max(1.0)),
-            v: (layers[vl].r_kohm_per_um, cv / count.max(1.0)),
+            h: rate(hl, true),
+            v: rate(vl, false),
             via: self.vias(),
             sink_c: 0.0,
         }
@@ -213,8 +244,22 @@ impl TableWire {
             self.counts.network.fetch_add(1, Ordering::Relaxed);
             return Some(rc);
         }
+        self.route(Some(net), pins)
+    }
+
+    /// Whether the table has a source for the nets with no network.
+    #[must_use]
+    pub fn has_source(&self) -> bool {
+        self.source.is_some()
+    }
+
+    /// The route of the source for a net with `pins` (`origin`: the net of the design whose
+    /// present route goes away, see [`RouteSource::network`]); counted as served by the source,
+    /// or as failed. `None` without a source or when it cannot route the net.
+    #[must_use]
+    pub fn route(&self, origin: Option<NetId>, pins: &[NetPin]) -> Option<Arc<RcNet>> {
         let source = self.source.as_ref()?;
-        if let Some(rc) = source.network(net, pins) {
+        if let Some(rc) = source.network(origin, pins) {
             self.counts.routed.fetch_add(1, Ordering::Relaxed);
             return Some(rc);
         }
@@ -272,6 +317,18 @@ impl TableWire {
             counts: Arc::new(TableCounts::default()),
             ..self
         }
+    }
+
+    /// The same estimate whose rate for a wire with no place (a planning rate, a wire with no
+    /// tree) is the mean over the layers the route of the design uses, each layer by its length
+    /// in the route and within its direction, in place of the lowest layer of each direction.
+    /// `mix` lists the layer, whether it runs horizontally and its length in the route.
+    #[must_use]
+    pub fn with_layer_mix(mut self, mix: Vec<(usize, bool, f64)>) -> TableWire {
+        self.mix = mix;
+        let whole = self.field.grid().area();
+        self.mean = self.mean_over(Some(whole));
+        self
     }
 
     /// The same estimate with the networks of the nets for which `keep` is false dropped.

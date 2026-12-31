@@ -74,6 +74,7 @@ pub fn ctx<'a>(grid: &'a RouteGrid, cost: &'a LogisticCost, pin_layer: i32, z: b
         demand: None,
         history: None,
         pin_layer,
+        own: None,
         z,
     }
 }

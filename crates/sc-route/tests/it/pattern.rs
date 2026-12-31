@@ -5,8 +5,8 @@ use sc_core::geom::Rect;
 use sc_route::cost::LogisticCost;
 use sc_route::grid::{DemandMap, RouteGrid};
 use sc_route::pattern::{
-    DpCtx, EdgeRec, L_HV, L_VH, LOCAL, LayerAssign, LengthWork, NetLengths, PatternDp, STRAIGHT,
-    Scratch, Z_HVH, Z_VHV, add_lengths, for_demand, net_lengths, net_vias, route_cost,
+    DpCtx, EdgeRec, L_HV, L_VH, LOCAL, LayerAssign, LengthWork, NetLengths, OwnDemand, PatternDp,
+    STRAIGHT, Scratch, Z_HVH, Z_VHV, add_lengths, for_demand, net_lengths, net_vias, route_cost,
 };
 
 use crate::common::{Owned, ctx, flat_cost, grid, pt};
@@ -449,4 +449,35 @@ fn a_run_is_split_where_a_via_of_the_net_meets_its_layer() {
     // Pins on layer 0: the stack at node 1 is empty, the bend and the stack at node 1 are the
     // levels to layer 1, and node 0 has none: one level each on layer 1.
     assert_eq!(l.via_layers, vec![0, 2]);
+}
+
+/// A net that is routed again in place does not meet its own old route: the demand of that
+/// route is left out of what the costs see, tile by tile, and nothing else is.
+#[test]
+fn a_net_routed_again_in_place_does_not_meet_its_own_demand() {
+    let g = grid(3, 3, 2, &[]);
+    let cost = LogisticCost::new(4.0, 1.0, 20);
+    let tiles = g.tiles().len();
+    let demand = DemandMap::new(2, tiles);
+    demand.add(0, 4, 2_000_000);
+    let mut c = ctx(&g, &cost, -1, false);
+    let free = c.unit(0, 4);
+    c.demand = Some(&demand);
+    let loaded = c.unit(0, 4);
+    assert!(
+        loaded > free,
+        "{loaded} against {free}: the demand must cost"
+    );
+    let own = OwnDemand::new(tiles, [(0, 4, 2_000_000)]);
+    c.own = Some(&own);
+    assert_eq!(c.unit(0, 4), free);
+    // Part of the demand is the own route, the rest is another net's.
+    let part = OwnDemand::new(tiles, [(0, 4, 1_000_000)]);
+    c.own = Some(&part);
+    let some = c.unit(0, 4);
+    assert!(some > free && some < loaded, "{free} < {some} < {loaded}");
+    // Another tile and another layer are not touched by the own demand of this one.
+    demand.add(1, 4, 2_000_000);
+    c.own = Some(&own);
+    assert!(c.unit(1, 4) > free);
 }

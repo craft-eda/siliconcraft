@@ -1689,6 +1689,7 @@ impl PatternRouter {
                     demand: Some(&self.cur),
                     history: Some(&hist),
                     pin_layer: self.p.pin_layer,
+                    own: None,
                     z: false,
                 };
                 let cache_phase = live.phase("cost_cache");

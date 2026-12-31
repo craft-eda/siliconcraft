@@ -52,8 +52,8 @@ use crate::grid::{DemandMap, GIdx, RouteGrid};
 use crate::maze::{GVia, wire_lengths};
 use crate::negotiate::{MazeStore, Negotiation, NegotiationReport};
 use crate::pattern::{
-    DpCtx, EdgeRec, GridRun, LayerAssign, LengthWork, NetLengths, NetTree, Scratch, for_demand,
-    net_lengths, pattern_wires,
+    DpCtx, EdgeRec, GridRun, LayerAssign, LengthWork, NetLengths, NetTree, OwnDemand, Scratch,
+    for_demand, net_lengths, pattern_wires,
 };
 use crate::topology::TopologySource;
 pub use sc_grid::congestion::PlacedView;
@@ -640,12 +640,16 @@ impl PatternRouter {
     /// dynamic program of the estimate, the route as `GCell` wires and vias in `out`. The result
     /// depends on the pins and on the demand alone, so any number of nets may be routed in
     /// parallel, and the same net gives the same route until the router is estimated again.
-    /// The demand still holds the old route of a net that is routed again.
+    /// `own` names the net of the router that is routed again in place: its present route is
+    /// left out of the demand the costs see (a local list, nothing shared is written), so the
+    /// net does not meet itself; a net with no row in the router (one that a buffer splits off)
+    /// passes `None`, or the net it comes from, whose route is the one that goes away.
     ///
     /// # Errors
     /// `RTE0004` for a pin outside the grid.
     pub fn route_one(
         &self,
+        own: Option<usize>,
         pins: &[Point],
         scratch: &mut Scratch,
         out: &mut OneRoute,
@@ -656,12 +660,14 @@ impl PatternRouter {
         if pins.len() < 2 {
             return Ok(());
         }
+        let own_demand = own.filter(|&n| n < self.nets).map(|n| self.own_demand(n));
         let ctx = DpCtx {
             grid: &self.p.grid,
             cost: self.p.cost.as_ref(),
             demand: Some(self.demand()),
             history: None,
             pin_layer: self.p.pin_layer,
+            own: own_demand.as_ref(),
             z: false,
         };
         let mut buf = Vec::new();
@@ -697,6 +703,57 @@ impl PatternRouter {
         out.cells.sort_unstable();
         out.cells.dedup();
         Ok(())
+    }
+
+    /// The demand of the present final route of `net`: its maze route, else its pattern route.
+    fn own_demand(&self, net: usize) -> OwnDemand {
+        let tiles = self.p.grid.tiles().len();
+        let mut pieces = Vec::new();
+        if let Some((runs, _)) = self.maze.get(off32(net)) {
+            crate::maze::for_wire_demand(&self.p.grid, runs, |l, t, len| pieces.push((l, t, len)));
+        } else {
+            let mut legs = Vec::new();
+            self.with_route(net, |tree, recs| {
+                for_demand(&self.p.grid, tree, recs, &mut legs, |l, t, len| {
+                    pieces.push((l, t, len));
+                });
+            });
+        }
+        OwnDemand::new(tiles, pieces)
+    }
+
+    /// Replaces the routes of the router by the stored routes of `g` (after
+    /// [`PatternRouter::estimate`], which gives the pins) and the demand by theirs, as
+    /// [`PatternRouter::load_routes`] does for maze routes: a net `g` lacks keeps its pattern
+    /// route. `g` must be on the grid and layers of the router.
+    pub fn load_stored(&mut self, g: &crate::groute::Groute) {
+        let routes: Vec<(u32, Vec<GridRun>, Vec<GVia>)> = g
+            .routes()
+            .map(|r| {
+                (
+                    r.net,
+                    r.wires
+                        .iter()
+                        .map(|&(layer, line, lo, hi)| GridRun {
+                            layer,
+                            line,
+                            lo,
+                            hi,
+                        })
+                        .collect(),
+                    r.vias
+                        .iter()
+                        .map(|&(layer, x, y)| GVia { layer, x, y })
+                        .collect(),
+                )
+            })
+            .collect();
+        let store = MazeStore::from_routes(
+            routes
+                .iter()
+                .map(|(n, r, v)| (*n, r.as_slice(), v.as_slice())),
+        );
+        self.load_routes(store, &[]);
     }
 
     /// Routes every net of `view`: both passes.
@@ -771,6 +828,7 @@ impl PatternRouter {
             demand: None,
             history: None,
             pin_layer: self.p.pin_layer,
+            own: None,
             z: false,
         };
         let mut out = Chunk::start();
@@ -984,6 +1042,7 @@ impl PatternRouter {
             demand: Some(&self.cur),
             history: None,
             pin_layer: self.p.pin_layer,
+            own: None,
             z: self.p.z,
         };
         let mut scratch = Scratch::default();

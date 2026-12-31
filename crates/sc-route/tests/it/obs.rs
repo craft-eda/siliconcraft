@@ -94,6 +94,7 @@ fn the_maze_goes_round_a_wall_with_no_capacity_instead_of_through_it() {
         demand: Some(&demand),
         history: Some(&history),
         pin_layer: -1,
+        own: None,
         z: false,
     };
     let units = MazeUnits::new(&g, &cost);
