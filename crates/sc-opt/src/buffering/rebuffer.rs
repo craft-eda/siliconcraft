@@ -1013,7 +1013,8 @@ struct Planned {
 /// Rebuffers every net on the committed placement (the body of the pass `rebuffer`).
 ///
 /// `name` is how the run names itself in its notes: `optimize` for the phase of that command,
-/// `rebuffer` for `pass.run`.
+/// `rebuffer` for `pass.run`. The note of the first scenario is the caller's: a phase that
+/// rebuffers in its rounds would repeat it.
 ///
 /// # Errors
 /// The codes of the pass; a failed run takes back every commit it made.
@@ -1023,7 +1024,6 @@ pub fn run(
     failing_only: bool,
     area_bound: Option<f64>,
 ) -> Result<RebufferOut, Diagnostic> {
-    sc_timing::ctx::note_first_scenario_in(ctx, name);
     let fail_after = armed(RebufferFault::FailAfterSecondLevel).then_some(2);
     run_with(ctx, name, fail_after, failing_only, area_bound)
 }

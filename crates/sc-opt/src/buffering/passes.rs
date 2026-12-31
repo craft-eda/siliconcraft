@@ -230,6 +230,8 @@ impl Pass<NetlistSubject> for BufferTrial {
 pub struct BufferTrees {
     /// Which nets get a tree.
     pub select: Select,
+    /// The command raised the note of the first scenario (`APP1426`), so the pass does not.
+    pub scenario_noted: bool,
     /// What the last run did.
     pub out: Option<BufferOut>,
 }
@@ -284,7 +286,9 @@ impl Pass<NetlistSubject> for BufferTrees {
             db: subject.db_mut(),
             env,
         };
-        sc_timing::ctx::note_first_scenario_in(&mut cx, "buffer_trees");
+        if !self.scenario_noted {
+            sc_timing::ctx::note_first_scenario_in(&mut cx, "buffer_trees");
+        }
         require_committed(&cx.db.snapshot(), cx.db.id())?;
         let out = run_with(
             &mut cx,
@@ -365,6 +369,8 @@ pub struct Rebuffer {
     /// How a run names itself in its notes: `rebuffer` (the default) for `pass.run`, `optimize`
     /// for its phase `rebuffer`.
     pub label: &'static str,
+    /// The command raised the note of the first scenario (`APP1426`), so the pass does not.
+    pub scenario_noted: bool,
     /// What the last run did.
     pub out: Option<RebufferOut>,
 }
@@ -373,6 +379,7 @@ impl Default for Rebuffer {
     fn default() -> Self {
         Rebuffer {
             label: "rebuffer",
+            scenario_noted: false,
             out: None,
         }
     }
@@ -438,6 +445,9 @@ impl Pass<NetlistSubject> for Rebuffer {
             db: subject.db_mut(),
             env,
         };
+        if !self.scenario_noted {
+            sc_timing::ctx::note_first_scenario_in(&mut cx, self.label);
+        }
         self.out = Some(run_rebuffer(&mut cx, self.label, false, None)?);
         Ok(())
     }

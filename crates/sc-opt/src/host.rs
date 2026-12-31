@@ -420,6 +420,7 @@ fn run_call(
             }
             let mut pass = BufferTrees {
                 select: *select,
+                scenario_noted: false,
                 out: None,
             };
             run_pass(env, &mut pass, subject, &NoCheck)?;

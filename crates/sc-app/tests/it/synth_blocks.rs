@@ -2695,7 +2695,12 @@ fn the_buffer_of_a_kept_pin_is_left_alone_by_removal_remap_and_repair() {
         "hold",
         "recovery",
     ] {
-        run(&mut c, "optimize", json!({"phases": [phase]}));
+        // The rows of this small design have no room for the larger cells: they stay off the sites.
+        run(
+            &mut c,
+            "optimize",
+            json!({"phases": [phase], "legalize_changed": false}),
+        );
         assert_eq!(
             inst_shape(&c, "u0/y$pin"),
             Some(before.clone()),

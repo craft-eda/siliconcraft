@@ -1227,3 +1227,45 @@ fn a_repair_after_a_rebuffer_on_the_kept_timer_equals_one_on_a_new_timer() {
         runs[0].2
     );
 }
+
+/// With two scenarios a plain `optimize` says once which one it uses, before any phase: the
+/// phases that rebuffer do not repeat it.
+#[test]
+fn a_plain_optimize_notes_its_scenario_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = String::from("module top (input clk, input a, output z);\n  wire n;\n");
+    writeln!(v, "  {INV} drv (.A(a), .Y(n));\n  assign z = 1'b0;").unwrap();
+    for i in 0..12 {
+        writeln!(
+            v,
+            "  wire q{i};\n  {DFF} f{i} (.CLK(clk), .D(n), .Q(q{i}));"
+        )
+        .unwrap();
+    }
+    v.push_str("endmodule\n");
+    let (reg, mut c) = start(dir.path(), &v, &sdc(1.0, ""), 0.4);
+    call(
+        &reg,
+        &mut c,
+        "timing.scenarios",
+        json!({"scenarios": [
+            {"name": "first", "corner": "tt", "mode": "default", "checks": ["setup"]},
+            {"name": "second", "corner": "tt", "mode": "default", "checks": ["hold"]}]}),
+    )
+    .unwrap();
+    let _ = emitted(&mut c);
+    let out = call(&reg, &mut c, "optimize", json!({})).unwrap();
+    let names: Vec<&str> = out["phases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["phase"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"rebuffer"), "{names:?}");
+    let ds = emitted(&mut c);
+    let at: Vec<usize> = (0..ds.len())
+        .filter(|&i| ds[i].code().as_str() == "APP1426")
+        .collect();
+    assert_eq!(at, [0], "{ds:?}");
+    assert!(ds[0].message.contains("`first`"), "{}", ds[0].message);
+}

@@ -463,14 +463,10 @@ fn design_rules_out(o: &DrvOutcome) -> DesignRulesOut {
     }
 }
 
-/// Whether `optimize` itself raises the note of the first scenario. The passes of the phases
-/// `trees` and `rebuffer` raise it themselves, the removal of `unbuffer` raises none, so the
-/// command raises it only when no phase raises it and a phase needs it: the note comes once.
+/// Whether `optimize` raises the note of the first scenario: when a phase needs the timer, so
+/// always but for `unbuffer` alone. The passes of its phases are told that it did.
 fn raises_scenario_note(phases: &[Phase]) -> bool {
-    let self_noting = phases
-        .iter()
-        .any(|ph| matches!(ph, Phase::Trees | Phase::Rebuffer));
-    !self_noting && phases.iter().any(|ph| !matches!(ph, Phase::Unbuffer))
+    phases.iter().any(|ph| !matches!(ph, Phase::Unbuffer))
 }
 
 /// The phases to run, in order, once each. `on` are the knobs that only the preset reads: a
@@ -715,6 +711,11 @@ impl Command<Ctx> for OptimizeCmd {
 
     fn run(&self, ctx: &mut Ctx, p: OptimizeParams) -> Result<OptimizeOut, Diagnostic> {
         use sc_api::knob::Knobs as _;
+        // The note of the scenario comes before any other read of the command, once. Every
+        // preset has a phase that needs the timer.
+        if p.phases.as_deref().is_none_or(raises_scenario_note) {
+            sc_timing::ctx::note_first_scenario(ctx, "optimize");
+        }
         let mut on = Preset::default();
         if p.phases.is_none() {
             on = Preset {
@@ -724,12 +725,6 @@ impl Command<Ctx> for OptimizeCmd {
         }
         let r = resolve(ctx, &p, on)?;
         let phases = plan(&p, r.stage, on)?;
-        // The note of the scenario comes before any other read of the command. The phases
-        // `restructure` and `recovery` raise none of their own, so the preset has the same
-        // answer with them.
-        if raises_scenario_note(&phases) {
-            sc_timing::ctx::note_first_scenario(ctx, "optimize");
-        }
         let start = ctx.db.history().len();
         match run_phases(ctx, &p, r, &phases) {
             Ok(o) => Ok(o),
@@ -967,6 +962,7 @@ fn run_phases(
                     } else {
                         Select::default()
                     }),
+                    scenario_noted: true,
                     out: None,
                 };
                 let env = &mut ctx.env;
@@ -995,6 +991,7 @@ fn run_phases(
                 let _p = ctx.env.live.phase("rebuffer");
                 let mut pass = Rebuffer {
                     label: "optimize",
+                    scenario_noted: true,
                     ..Rebuffer::default()
                 };
                 let env = &mut ctx.env;
@@ -1200,13 +1197,11 @@ mod tests {
     #[test]
     fn the_scenario_note_comes_once() {
         use Phase::{DesignRules, Rebuffer, Setup, Trees, Unbuffer};
-        assert!(raises_scenario_note(&[DesignRules, Setup]));
-        assert!(!raises_scenario_note(&[Rebuffer]));
-        assert!(!raises_scenario_note(&[Rebuffer, Setup]));
-        assert!(!raises_scenario_note(&[DesignRules, Rebuffer, Setup]));
-        assert!(!raises_scenario_note(&[Trees, Setup]));
+        for ph in [DesignRules, Rebuffer, Setup, Trees] {
+            assert!(raises_scenario_note(&[ph]), "{ph:?}");
+            assert!(raises_scenario_note(&[Unbuffer, ph]), "{ph:?}");
+        }
         assert!(!raises_scenario_note(&[Unbuffer]));
-        assert!(raises_scenario_note(&[Unbuffer, Setup]));
     }
 
     #[test]
