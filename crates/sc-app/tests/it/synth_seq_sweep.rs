@@ -150,6 +150,46 @@ fn a_leaf_with_two_different_reset_wirings_is_swept_flat_and_as_a_block() {
     assert_eq!(count(&block.sweep, "proved_const"), 0, "{}", block.sweep);
 }
 
+/// The messages of the notes `code` of the first sweep.
+fn notes<'a>(r: &'a Run, code: &str) -> Vec<&'a str> {
+    r.sweep_diags
+        .iter()
+        .filter(|d| d.code().as_str() == code)
+        .map(|d| d.message.as_str())
+        .collect()
+}
+
+#[test]
+fn without_a_reset_phase_no_register_is_replaced_by_its_reset_value() {
+    let set = [reset("rst_n", "low"), clock()];
+    let phase = run("seq_sweep_two_resets", &set);
+    assert!(
+        !notes(&phase, "SYN0901").is_empty(),
+        "{:?}",
+        phase.sweep_diags
+    );
+    assert!(
+        notes(&phase, "SYN0948").is_empty(),
+        "{:?}",
+        phase.sweep_diags
+    );
+    proved(&phase);
+    let mut set = set.to_vec();
+    set.push(("equiv.reset_steps", KnobValue::Int(0)));
+    let free = run("seq_sweep_two_resets", &set);
+    assert!(notes(&free, "SYN0901").is_empty(), "{:?}", free.sweep_diags);
+    let [message] = notes(&free, "SYN0948")[..] else {
+        panic!("{:?}", free.sweep_diags);
+    };
+    assert!(message.contains("`equiv.reset_steps` is 0"), "{message}");
+    // `synth.check` leaves the hold step out too: every register it compares is still there.
+    let (kept_less, kept_all) = (proved(&phase), proved(&free));
+    assert!(
+        kept_all["registers"].as_u64() > kept_less["registers"].as_u64(),
+        "{kept_all} {kept_less}"
+    );
+}
+
 #[test]
 fn a_two_state_register_without_a_reset_is_a_constant_only_after_the_reset_phase() {
     let on = run("seq_sweep_two_state", &[clock()]);

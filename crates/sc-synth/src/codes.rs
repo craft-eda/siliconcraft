@@ -384,6 +384,8 @@ pub const SYN0945: Code = Code::note("SYN0945");
 pub const SYN0946: Code = Code::note("SYN0946");
 /// The pass `relax_area` ended adder regions by the slack at their own results.
 pub const SYN0947: Code = Code::note("SYN0947");
+/// `equiv.reset_steps` is 0, so no register is claimed to hold its reset value.
+pub const SYN0948: Code = Code::note("SYN0948");
 
 /// A rebuilt adder region differs from the region it replaces.
 pub const SYN1401: Code = Code::error("SYN1401");
@@ -1572,6 +1574,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0947,
         summary: "the pass relax_area ended adder regions by the slack at their own results",
         explanation: "The worst slack of the trial map of the pass `relax_area` is below `logic_opt.relax_area_margin` of the longest clock period, so the design as a whole has no room for the area forms. The worst slack is at least `logic_opt.relax_area_regions_margin` of that period, and some adder or carry regions with an operand that is all constant have the margin at their own results (their sum bits and carry-out) in the same trial. With `logic_opt.relax_area_regions` on, those regions end and the script runs once more; the regions without the margin stay regions, and the don't-care step of `fx` stays as the first run had it, because it works on the whole body. The message has the regions ended and the regions of the rule, the worst slack, the slack asked for, the period and the AND rows before and after. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0948,
+        summary: "`equiv.reset_steps` is 0",
+        explanation: "`synth.seq_constprop` is on, `equiv.resets` lists reset ports and `equiv.reset_steps` is 0: the run has no reset phase, so no reset is ever forced and every register starts at any value. No register is claimed to hold its reset value, the Bit IR is as it was, and `synth.check` does not look for such registers. With a claim here the sign-off, which reads the same knob, could not decide the outputs that the register reaches. Severity: note.",
     },
     CodeInfo {
         code: SYN1401,

@@ -224,7 +224,7 @@ note: 6 more SYN0005 in the run record
 <GuideSection id="constant-and-equivalent-registers" written>
 Two passes of the stage `dce` find registers that need no flop:
 
-- `synth.seq_constprop` finds the registers that only ever hold their reset value and replaces them by that constant. It reads the reset ports from `equiv.resets`; without it nothing is found, and the note `SYN0903` says so.
+- `synth.seq_constprop` finds the registers that only ever hold their reset value and replaces them by that constant. It reads the reset ports from `equiv.resets`; without it nothing is found, and the note `SYN0903` says so. The same holds with `equiv.reset_steps` 0 (`SYN0948`).
 - `synth.scorr` finds the registers that stay constant or equal to another register or its complement, proves each relation by induction from the reset state, and merges them.
 
 Both are on by default. This design has two copies of one pipeline register and a mode bit that never leaves its reset value:

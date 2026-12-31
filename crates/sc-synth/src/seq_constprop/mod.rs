@@ -28,7 +28,7 @@ use sc_kernel::Env;
 
 use crate::codes::{
     SYN0902, SYN0903, SYN0904, SYN0905, SYN0906, SYN0907, SYN0908, SYN0909, SYN0910, SYN0911,
-    SYN0916,
+    SYN0916, SYN0948,
 };
 use crate::dce::BitSubject;
 pub use apply::HoldRefinement;
@@ -175,12 +175,14 @@ impl SeqConstprop {
         "run.self_check",
         "equiv.resets",
         "equiv.clock",
+        "equiv.reset_steps",
         "check",
         "sat",
     ])
     .with_codes(&[
         "SYN0901", "SYN0902", "SYN0903", "SYN0904", "SYN0905", "SYN0906", "SYN0907", "SYN0908",
         "SYN0909", "SYN0910", "SYN0911", "SYN0912", "SYN0913", "SYN0914", "SYN0915", "SYN0916",
+        "SYN0948",
     ])
     .with_metrics(&["rounds", "dirty_round_<k>"])
     .with_phases(&[
@@ -229,6 +231,14 @@ impl Pass<BitSubject> for SeqConstprop {
             self.notes.push(Diagnostic::new(
                 SYN0903,
                 "`equiv.resets` is empty: no register is claimed to hold its reset value",
+            ));
+            return Ok(None);
+        }
+        if self.inputs.skip_hold {
+            self.notes.push(Diagnostic::new(
+                SYN0948,
+                "`equiv.reset_steps` is 0, so no reset is forced: no register is claimed to hold \
+                 its reset value",
             ));
             return Ok(None);
         }
