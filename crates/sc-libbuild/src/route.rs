@@ -1078,6 +1078,7 @@ END m1
 LAYER v1 TYPE CUT ;
   PROPERTY LEF58_CUTCLASS \"CUTCLASS a WIDTH 0.024 ;\" ;
   PROPERTY LEF58_SPACINGTABLE \"SPACINGTABLE LAYER v1 EXCEPTENCLOSURE 0.013 BELOW CUTCLASS a a 0.034 - ;\" ;
+  PROPERTY LEF58_SPACING \"SPACING 0.034 ADJACENTCUTS 2 WITHIN 0.041 ENCLOSURE BELOW 0.013 METALWIDTH 0.05 CUTCLASS a PRL -0.002 ;\" ;
 END v1
 LAYER m2 TYPE ROUTING ; DIRECTION VERTICAL ; PITCH 1 ; WIDTH 0.2 ; END m2
 NONDEFAULTRULE clk
@@ -1349,6 +1350,31 @@ END LIBRARY
         assert_eq!(
             (except.enclosure, except.side),
             (13, Some(sc_db::library::EnclosureSide::Below))
+        );
+        let adjacent = &rr.layers[1].adjacent_cuts[0];
+        let enclosed = adjacent.enclosure.unwrap();
+        assert_eq!(
+            (
+                adjacent.spacing,
+                adjacent.cuts,
+                adjacent.within,
+                adjacent.cut_class
+            ),
+            (34, 2, 41, Some(0))
+        );
+        assert_eq!(
+            (
+                enclosed.side,
+                enclosed.enclosure,
+                enclosed.width,
+                adjacent.prl.map(|p| p.prl)
+            ),
+            (
+                Some(sc_db::library::EnclosureSide::Below),
+                13,
+                Some(50),
+                Some(-2)
+            )
         );
         let n = &rr.non_default_rules[0];
         assert_eq!(

@@ -288,6 +288,11 @@ pub(crate) fn layer_rules(
             .iter()
             .map(|e| cut_enclosure(e, h))
             .collect(),
+        adjacent_cuts: src
+            .adjacent_cuts
+            .iter()
+            .map(|a| adjacent_cuts(a, h))
+            .collect(),
     }
 }
 
@@ -738,6 +743,30 @@ fn cut_spacing_table(
                 spacing2: opt(e.spacing2, f),
             })
             .collect(),
+    }
+}
+
+fn adjacent_cuts(a: &lef::AdjacentCuts, f: &mut impl FnMut(f64) -> Dbu) -> db::AdjacentCuts {
+    db::AdjacentCuts {
+        spacing: f(a.spacing),
+        center_to_center: a.center_to_center,
+        cuts: a.cuts,
+        within: f(a.within),
+        except_same_pg: a.except_same_pg,
+        enclosure: a.enclosure.map(|e| db::AdjacentEnclosure {
+            side: e.side.map(side),
+            enclosure: f(e.enclosure),
+            any_cut: e.any_cut,
+            except_same_metal: e.except_same_metal,
+            mask: e.mask,
+            width: e.width.map(&mut *f),
+        }),
+        cut_class: a.cut_class,
+        to_all: a.to_all,
+        prl: a.prl.map(|p| db::AdjacentPrl {
+            prl: f(p.prl),
+            horizontal: p.horizontal,
+        }),
     }
 }
 

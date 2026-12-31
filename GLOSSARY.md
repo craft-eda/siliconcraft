@@ -217,6 +217,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Term | Definition | Code |
 |---|---|---|
 | Abacus | A row-based legalisation algorithm that takes cells in x order, tries each one in nearby rows and places each row optimally by merging clusters, minimising quadratic displacement (Spindler et al., 2008). | `sc_place::lg` |
+| Adjacent cut | A cut of a layer closer to another cut of the same layer than the `WITHIN` distance of an `ADJACENTCUTS` rule; a cut with enough of them asks a larger spacing (LEF/DEF 5.8). | `sc_drc::adjacent` |
 | AIG | And-inverter graph: a logic network of two-input ANDs and inverted edges. | |
 | Always-on | A cell, pin or supply that stays powered while the power domain around it is switched off, so it can hold or pass a signal in the off state. | |
 | Arrival time, required time | The latest (or earliest) time a signal reaches a pin, and the time by which it must arrive. | |

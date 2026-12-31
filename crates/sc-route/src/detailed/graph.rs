@@ -1226,6 +1226,45 @@ impl WindowGraph {
         }
     }
 
+    /// Marks the via sites of the pair of cut layer `cut_lib` whose cut is closer to the cut
+    /// `rect` of another net than the rules `rules` of the layer allow: `rect` has its adjacent
+    /// cuts among the shapes of the clip already (`Engine::adjacent_qualified`), so a cut of any
+    /// net within the spacing breaks the rule, by the query of the checker. A `SAMENET` rule
+    /// and a rule whose class `rect` is not ask nothing of a via here. Sites that would only
+    /// give `rect` one more adjacent cut are left to the check of the repair.
+    pub fn mark_adjacent(
+        &mut self,
+        kit: &Kit<'_>,
+        cut_lib: u16,
+        rect: Rect,
+        rules: &[usize],
+        owner: u32,
+    ) {
+        let lib = usize::from(cut_lib);
+        let all = kit.tech.adjacent_rules(lib);
+        for (k, q) in kit.pairs.iter().enumerate() {
+            if q.cut_lib != cut_lib {
+                continue;
+            }
+            for r in rules.iter().filter_map(|&r| all.get(r)) {
+                let (lines, coords, _) = self.cut_sites(kit, k, rect, r.rule.spacing);
+                let horizontal = kit.layers[k].horizontal;
+                let nc = self.grids[k].coords.len();
+                for i in lines {
+                    for c in coords.clone() {
+                        let g = &self.grids[k];
+                        let at = crossing(horizontal, g.lines[i], g.coords[c]);
+                        let cut = super::window::moved(q.cut, at);
+                        if kit.tech.adjacent_keeps_off(lib, r, rect, cut) {
+                            let row = g.base as usize + i * nc;
+                            self.marks.put(slot(VIA_SPACE, row + c), owner);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// The via sites of the pair `l` whose cut comes closer than `s` to `rect` in x and in y:
     /// the range of lines and of coordinates, and the bounds (line low and high, coordinate low
     /// and high) of the sites whose cut meets `rect`.

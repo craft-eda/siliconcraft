@@ -12,7 +12,7 @@
 //! - [`engine`]: [`Engine`], the polygons and the region index, built in parallel and changed
 //!   by edits.
 //! - [`check`]: the checks of a region ([`Engine::check_region`]); [`lef58`]: those of the
-//!   `LEF58_*` property rules and `MINIMUMCUT`.
+//!   `LEF58_*` property rules and `MINIMUMCUT`; [`adjacent`]: the adjacent cut rules.
 //! - [`right_way`]: [`OnGrid`], the one rule that reads the route segments of the design
 //!   (`LEF58_RIGHTWAYONGRIDONLY`, a wire is not a shape of the engine).
 //! - [`partition`]: the windows of a full check, sized by cost.
@@ -32,6 +32,7 @@
     reason = "geometry: the sides l, r, b, t, the rectangles a, b and the polygon p"
 )]
 
+pub mod adjacent;
 pub mod anatomy;
 pub mod antenna;
 mod area;

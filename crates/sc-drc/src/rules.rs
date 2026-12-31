@@ -25,18 +25,23 @@
 //! - The `LEF58_*` property rules (LEF/DEF 5.8): their types live in the library and the clauses
 //!   the checker reads are listed in `Tech::new`; another clause gives the note.
 
+use std::collections::BTreeSet;
+
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Dbu, Rect};
 use sc_db::library::{
-    AreaRule, CornerKind, CornerSpacing, CutClass, CutClassRef, CutEnclosure, CutEnclosureKind,
-    CutSameKind, CutSpacing, CutSpacingTable, Direction, EnclosureSide, EolEnclosure, EolKeepOut,
-    EolLength, KeepOutLineEnd, Layer, LayerKind, LayerRules, LineEndGap, MinimumCut, RangeThen,
-    RightWayOnGridOnly, RoutingSpacingTable, RoutingTableKind, SpacingRule, SpacingTable,
-    area_dbu2,
+    AdjacentCuts, AreaRule, CornerKind, CornerSpacing, CutClass, CutClassRef, CutEnclosure,
+    CutEnclosureKind, CutSameKind, CutSpacing, CutSpacingTable, Direction, EnclosureSide,
+    EolEnclosure, EolKeepOut, EolLength, KeepOutLineEnd, Layer, LayerKind, LayerRules, LineEndGap,
+    MinimumCut, RangeThen, RightWayOnGridOnly, RoutingSpacingTable, RoutingTableKind, SpacingRule,
+    SpacingTable, area_dbu2,
 };
 
+use crate::adjacent::AdjacentRule;
 use crate::check::axis;
-use crate::codes::{AREA_MASK_UNKNOWN, ENCLOSURE_MASK_UNKNOWN, RULE_NOT_CHECKED};
+use crate::codes::{
+    ADJACENT_MASK_UNKNOWN, AREA_MASK_UNKNOWN, ENCLOSURE_MASK_UNKNOWN, RULE_NOT_CHECKED,
+};
 use crate::eol_enclosure::{cuts_beside, reach};
 use crate::eol_keepout;
 pub use crate::tables::Tables;
@@ -323,6 +328,10 @@ pub struct LayerTech {
     pub cut: Vec<CutRule>,
     /// The `ENCLOSURE` rules of a cut layer.
     pub enclosure: Vec<Enclosure>,
+    /// The adjacent cut rules of a cut layer (`adjacent.rs`).
+    pub adjacent: Vec<AdjacentRule>,
+    /// How far from a cut a cut can lie that decides about such a rule; 0 without rules.
+    pub adjacent_reach: Dbu,
     /// True for a horizontal preferred direction.
     pub horizontal: bool,
     /// The `LEF58_SPACING` end-of-line rules this checker checks.
@@ -364,6 +373,28 @@ pub struct LayerTech {
     pub cut_enclosure: Vec<CutEnclosure>,
     /// The `LEF58_SPACINGTABLE` tables of a routing layer this checker checks.
     pub tables: Option<Box<Tables>>,
+}
+
+/// [`LayerTech::adjacent_reach`]: the distances of the rules and twice the largest cut, since
+/// the markers of a pair lie within a cut of either.
+fn adjacent_reach(t: &LayerTech) -> Dbu {
+    let cut = t
+        .cut_classes
+        .iter()
+        .map(|k| k.width.max(k.length.unwrap_or(k.width)))
+        .fold(t.width, Dbu::max);
+    t.adjacent
+        .iter()
+        .map(|a| {
+            let r = &a.rule;
+            let run = r.prl.map_or(0, |p| p.prl.saturating_neg().max(0));
+            r.spacing
+                .saturating_add(r.within)
+                .saturating_add(run)
+                .saturating_add(cut.saturating_mul(2))
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 /// The largest spacing of the cut spacing tables `tables`: their defaults and entries.
@@ -432,6 +463,10 @@ pub struct Tech {
     /// metal is there ([`Tech::cut_layers_hit`]): for a check of shapes to which a route
     /// still adds metal, such as pin access. False after [`Tech::new`].
     pub unknown_enclosure: bool,
+    /// The power and ground nets, by row, for `EXCEPTSAMEPGNET` of an adjacent cut rule
+    /// ([`Tech::wants_supply_nets`]). A net that is not here is taken as a signal net, which is
+    /// stricter. Empty after [`Tech::new`].
+    pub supply_nets: BTreeSet<u32>,
 }
 
 impl Tech {
@@ -511,6 +546,8 @@ impl Tech {
                 min_enclosed_area: Vec::new(),
                 cut: Vec::new(),
                 enclosure: Vec::new(),
+                adjacent: Vec::new(),
+                adjacent_reach: 0,
                 horizontal: l.direction == Some(Direction::Horizontal),
                 lef58_eol: Vec::new(),
                 line_end_rooms: eol_keepout::rooms(&eol_keepout),
@@ -659,6 +696,27 @@ impl Tech {
                     _ => t.cut_enclosure.push(c.clone()),
                 }
             }
+            if l.kind == LayerKind::Cut {
+                t.adjacent
+                    .extend(r.adjacent_cuts.iter().map(|a| AdjacentRule {
+                        rule: a.clone(),
+                        same_net: false,
+                    }));
+            } else if !r.adjacent_cuts.is_empty() {
+                skip("LEF58_SPACING ADJACENTCUTS on a layer that is no cut layer");
+            }
+            if t.adjacent
+                .iter()
+                .any(|a| a.rule.enclosure.is_some_and(|e| e.mask.is_some()))
+            {
+                notes.push(Diagnostic::new(
+                    ADJACENT_MASK_UNKNOWN,
+                    format!(
+                        "layer `{}`: `ADJACENTCUTS ... METALMASK` rules are checked on shapes of unknown mask, so they hold for metal of every mask",
+                        l.name
+                    ),
+                ));
+            }
             if !r.width_tables.is_empty() {
                 skip("LEF58_WIDTHTABLE");
             }
@@ -721,6 +779,29 @@ impl Tech {
                     } if l.kind == LayerKind::Cut => t.cut.push(CutRule {
                         min: s.min,
                         center_to_center: *center_to_center,
+                        same_net: *same_net,
+                    }),
+                    SpacingRule::Cut {
+                        center_to_center,
+                        same_net,
+                        kind:
+                            CutSpacing::AdjacentCuts {
+                                cuts,
+                                within,
+                                except_same_pg,
+                            },
+                    } if l.kind == LayerKind::Cut => t.adjacent.push(AdjacentRule {
+                        rule: AdjacentCuts {
+                            spacing: s.min,
+                            center_to_center: *center_to_center,
+                            cuts: *cuts,
+                            within: *within,
+                            except_same_pg: *except_same_pg,
+                            enclosure: None,
+                            cut_class: None,
+                            to_all: false,
+                            prl: None,
+                        },
                         same_net: *same_net,
                     }),
                     SpacingRule::Plain => skip("SPACING"),
@@ -829,6 +910,7 @@ impl Tech {
             if r.max_density_pct.is_some() || r.min_density_pct.is_some() {
                 skip("MAXIMUMDENSITY or MINIMUMDENSITY");
             }
+            t.adjacent_reach = adjacent_reach(&t);
             for name in lost {
                 notes.push(Diagnostic::new(
                     RULE_NOT_CHECKED,
@@ -884,6 +966,7 @@ impl Tech {
                 grid: grid.max(0),
                 layers: out,
                 unknown_enclosure: false,
+                supply_nets: BTreeSet::new(),
             },
             notes,
         )
@@ -1119,7 +1202,10 @@ impl Tech {
         for m in &t.minimum_cut {
             h = h.max(m.length.map_or(0, |x| x.1));
         }
-        h = h.max(largest(&t.cut_tables)).max(t.cut_pair_reach);
+        h = h
+            .max(largest(&t.cut_tables))
+            .max(t.cut_pair_reach)
+            .max(t.adjacent_reach);
         for c in &t.cut {
             h = h.max(c.min);
         }

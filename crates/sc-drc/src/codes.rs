@@ -49,6 +49,8 @@ pub const CUT_JOIN: Code = Code::error("DRC0021");
 pub const LINE_END_ENCLOSURE: Code = Code::error("DRC0022");
 /// Cuts of two cut layers closer than the spacing table between the layers asks.
 pub const CUT_LAYER_SPACING: Code = Code::error("DRC0023");
+/// An adjacent cut spacing.
+pub const ADJACENT_CUT_SPACING: Code = Code::error("DRC0024");
 /// The counts of a check that reports instead of failing.
 pub const REPORT: Code = Code::note("DRC0090");
 /// A stored rule that the checker does not check.
@@ -97,6 +99,8 @@ pub const RIGHT_WAY_NO_TRACKS: Code = Code::note("DRC0106");
 pub const AREA_MASK_UNKNOWN: Code = Code::note("DRC0107");
 /// Line end enclosure rules with `MASK` are checked on metal of every mask.
 pub const ENCLOSURE_MASK_UNKNOWN: Code = Code::note("DRC0108");
+/// `METALMASK` of an adjacent cut rule is not read off the metal.
+pub const ADJACENT_MASK_UNKNOWN: Code = Code::note("DRC0109");
 /// A check of a design without a library set.
 pub const NO_LIBRARY: Code = Code::error("DRC0105");
 
@@ -218,6 +222,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A cut of a cut layer is closer to a cut of the cut layer below than a `LEF58_SPACINGTABLE` with `LAYER` of the upper layer asks: the entry of the two cut classes, the second spacing when the cuts have the run length of its `PRL` clause. A table without `SAMENET` or `SAMEMETAL` is for cuts of two nets; one with them is for cuts of one net, or in one metal between the layers, which may still be a stack of a cut that covers the other unless the table has `NOSTACK`. A table with `NONZEROENCLOSURE` or `EXCEPTENCLOSURE` holds the spacing to cuts with a parallel run length only, and only where the metal of the upper cut reaches far enough past its edges: the facing edge above 0 on the layer above, or every edge above the value of the clause on the layer it names. The violation is on the upper layer and its rectangle is the one between the two cuts, their overlap when they overlap. It has no measure. Severity: error.",
     },
     CodeInfo {
+        code: ADJACENT_CUT_SPACING,
+        summary: "spacing of a cut with adjacent cuts",
+        explanation: "A cut that has at least the number of adjacent cuts of an `ADJACENTCUTS` rule of its layer, the classic `SPACING` statement or `LEF58_SPACING`, is closer to another cut than the spacing of the rule. The clauses `ENCLOSURE`, `CUTCLASS`, `PRL` and `EXCEPTSAMEPGNET` narrow which cuts it holds for. The violation is on the cut layer and its rectangle is the one between the two cuts; between two fixed cuts that routed cuts make adjacent, it is the one between the first cut and a routed adjacent cut. It has no measure. Severity: error.",
+    },
+    CodeInfo {
         code: REPORT,
         summary: "rule check counts",
         explanation: "The rule check ran with `require = report`: the message gives the number of violations of each rule kind; the step succeeds. Severity: note.",
@@ -256,6 +265,11 @@ pub const CODES: &[CodeInfo] = &[
         code: ENCLOSURE_MASK_UNKNOWN,
         summary: "line end enclosure rules with a mask checked on every mask",
         explanation: "A layer has `LEF58_ENCLOSUREWITHEOL` rules with `MASK`. The shapes of the checker and the router carry no mask, so each such rule holds for metal of every mask. No rule is dropped; metal that is legal on its own mask only may be reported. The message names the layer. Severity: note.",
+    },
+    CodeInfo {
+        code: ADJACENT_MASK_UNKNOWN,
+        summary: "adjacent cut rules of a mask held for every mask",
+        explanation: "A layer has an `ADJACENTCUTS` rule with `METALMASK`. Routed metal has no mask here, so the rule holds whatever the mask of the metal is, which is stricter than the reference. The message names the layer. Severity: note.",
     },
     CodeInfo {
         code: ANTENNA_PARTIAL_AREA,

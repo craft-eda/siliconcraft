@@ -663,7 +663,7 @@ fn their_name(r: Rule) -> &'static str {
         Rule::MinWidth => "Min Width",
         Rule::MetalSpacing => "Metal Spacing",
         Rule::EolSpacing => "EOL Spacing",
-        Rule::CutSpacing => "Cut Spacing",
+        Rule::CutSpacing | Rule::AdjacentCutSpacing => "Cut Spacing",
         Rule::Enclosure => "(enclosure: not checked by the reference)",
         Rule::MinArea => "Min Area",
         Rule::MinEnclosedArea => "Min Hole",

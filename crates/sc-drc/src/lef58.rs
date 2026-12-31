@@ -763,8 +763,17 @@ impl Engine {
     /// True when a metal maximal rectangle of the routing layer below cut layer `l` holds
     /// parts of both cuts, which are of layer `l` or of the cut layer below it.
     pub(crate) fn same_metal(&self, l: usize, a: Rect, b: Rect) -> bool {
-        let (below, _) = self.tech.cut_neighbours(l);
-        let Some(Ok(m)) = below.map(u16::try_from) else {
+        self.shares_metal(l, EnclosureSide::Below, a, b)
+    }
+
+    /// [`Engine::same_metal`] on the routing layer on `side` of cut layer `l`.
+    pub(crate) fn shares_metal(&self, l: usize, side: EnclosureSide, a: Rect, b: Rect) -> bool {
+        let (below, above) = self.tech.cut_neighbours(l);
+        let nb = match side {
+            EnclosureSide::Below => below,
+            EnclosureSide::Above => above,
+        };
+        let Some(Ok(m)) = nb.map(u16::try_from) else {
             return false;
         };
         self.maxrects(m, a)
@@ -780,7 +789,13 @@ impl Engine {
 
     /// The maximal rectangles of routing layer `nb` that hold cut `c` and are metal of its
     /// owner or of `net`, the net of an obstruction cut ([`Engine::cut_net`]).
-    fn metal_holding(&self, nb: u16, c: Rect, owner: Owner, net: Option<Owner>) -> Vec<Rect> {
+    pub(crate) fn metal_holding(
+        &self,
+        nb: u16,
+        c: Rect,
+        owner: Owner,
+        net: Option<Owner>,
+    ) -> Vec<Rect> {
         self.maxrects(nb, c)
             .into_iter()
             .filter(|(p, _, m)| {

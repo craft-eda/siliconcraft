@@ -70,7 +70,22 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "TONOTCHLENGTH");
     Ignored("LEF58_SPACING", "wrong direction spacing rule in a property lost";
         "WRONGDIRECTION");
-    Ignored("LEF58_SPACING CUT", "cut spacing rule in a property lost"; "SPACING");
+    Supported("LEF58_SPACING CUT", "a clause of an adjacent cut rule"; "SPACING",
+        "CENTERTOCENTER", "ADJACENTCUTS", "WITHIN", "EXCEPTSAMEPGNET", "ENCLOSURE", "ABOVE",
+        "BELOW", "ANYCUT", "EXCEPTSAMEMETAL", "METALMASK", "METALWIDTH", "CUTCLASS", "TO", "ALL",
+        "PRL", "HORIZONTAL", "VERTICAL");
+    Ignored("LEF58_SPACING CUT", "adjacent cut rule lost: the clause is not modelled";
+        "EXACTALIGNED", "TWOCUTS", "TWOCUTSSPACING", "SAMECUT", "EACHCUTS", "EXCEPTEVENNUMCUT",
+        "EXCEPTALLWITHIN", "EXCEPTLINEENDGAP", "NOPRL", "SIDEPARALLELOVERLAP", "SAMESIDE");
+    Ignored("LEF58_SPACING CUT", "cut spacing rule in a property lost: the form is not \
+        modelled"; "SAMEMASK", "MAXXY", "SAMENET", "SAMEMETAL", "SAMEVIA", "LAYER",
+        "PARALLELOVERLAP", "PARALLELWITHIN", "SAMEMETALSHAREDEDGE", "AREA");
+    Ignored("LEF58_SPACING CUT PLAIN", "cut spacing rule in a property lost: a spacing with \
+        no further clause is not modelled"; "SPACING");
+    Ignored("LEF58_SPACING CUT TWO WITHIN", "adjacent cut rule lost: a range of two `WITHIN` \
+        values is not modelled"; "WITHIN");
+    Ignored("LEF58_SPACING CUT CENTERTOCENTER PRL", "adjacent cut rule lost: \
+        `CENTERTOCENTER` with `PRL` is not modelled"; "CENTERTOCENTER");
     Supported("LEF58_EOLKEEPOUT", "a clause of an end of line keep-out rule"; "EOLKEEPOUT",
         "EXTENSION", "EXCEPTWITHIN", "CORNERONLY", "MASK", "DIFFMASK", "SAMEMASK", "TWOSIDES",
         "RIGHTWAYONLY", "WRONGWAYONLY", "EXCEPTFROM", "BACKEDGE", "FRONTEDGE", "OTHEREOL",

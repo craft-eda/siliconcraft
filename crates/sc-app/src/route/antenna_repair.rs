@@ -358,7 +358,7 @@ pub(super) fn run_with(
     for n in notes {
         ctx.env.emit(n);
     }
-    let (tech, notes) = Tech::new(
+    let (mut tech, notes) = Tech::new(
         libs.layers(),
         libs.layer_rules(),
         libs.dbu_per_micron(),
@@ -366,6 +366,10 @@ pub(super) fn run_with(
     );
     for n in notes {
         ctx.env.emit(n);
+    }
+    if tech.wants_supply_nets() {
+        let supplies = sc_floorplan::pdn::supply::supply_pins(d)?;
+        tech.supply_nets = super::detailed::supply_rows(d, &supplies);
     }
     let rt = repair_tech(libs, &at, &tech);
     let mut store = build_store(ctx, d, libs, &tech, &job)?;

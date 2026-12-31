@@ -15,9 +15,9 @@ use sc_api::diag::Diagnostic;
 
 use super::model::{Direction, Library, Shape};
 use super::rules::{
-    AntennaRules, AreaRule, CornerSpacing, CutClass, CutEnclosure, CutSpacingTable, EolEnclosure,
-    EolKeepOut, EolSpacing, LineEndGap, MinSize, MinimumCut, NonDefaultRule, Pitch, RectOnly,
-    RightWayOnGridOnly, RoutingSpacingTable, RoutingTableKind, WidthTable,
+    AdjacentCuts, AntennaRules, AreaRule, CornerSpacing, CutClass, CutEnclosure, CutSpacingTable,
+    EolEnclosure, EolKeepOut, EolSpacing, LineEndGap, MinSize, MinimumCut, NonDefaultRule, Pitch,
+    RectOnly, RightWayOnGridOnly, RoutingSpacingTable, RoutingTableKind, WidthTable,
 };
 
 /// The routing data of a technology.
@@ -285,6 +285,9 @@ pub struct LayerRules<L = Dbu, N = LayerId> {
     pub cut_spacing_tables: Vec<CutSpacingTable<L, N>>,
     /// The `LEF58_ENCLOSURE` rules of a cut layer, in file order.
     pub cut_enclosure: Vec<CutEnclosure<L>>,
+    /// The `LEF58_SPACING ... ADJACENTCUTS` rules of a cut layer, in file order.
+    #[serde(default)]
+    pub adjacent_cuts: Vec<AdjacentCuts<L>>,
 }
 
 impl<L, N> Default for LayerRules<L, N> {
@@ -323,6 +326,7 @@ impl<L, N> Default for LayerRules<L, N> {
             cut_classes: Vec::new(),
             cut_spacing_tables: Vec::new(),
             cut_enclosure: Vec::new(),
+            adjacent_cuts: Vec::new(),
         }
     }
 }
@@ -666,6 +670,7 @@ impl<A: Copy, M> LayerRules<A, M> {
                 .map(|r| r.map(h, g))
                 .collect(),
             cut_enclosure: self.cut_enclosure.iter().map(|r| r.map(h)).collect(),
+            adjacent_cuts: self.adjacent_cuts.iter().map(|r| r.map(h)).collect(),
         }
     }
 
@@ -887,6 +892,7 @@ impl<L, N> LayerRules<L, N> {
             && self.cut_classes.is_empty()
             && self.cut_spacing_tables.is_empty()
             && self.cut_enclosure.is_empty()
+            && self.adjacent_cuts.is_empty()
     }
 }
 

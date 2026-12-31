@@ -272,7 +272,12 @@ fn bbox(pieces: impl Iterator<Item = Rect>) -> Option<Rect> {
     out
 }
 
-/// The via of each pair of neighbouring layers: legal enclosure first, then a `DEFAULT` via,
+/// What [`choose_vias`] orders by: not legal, breaks an adjacent cut rule, not a `DEFAULT`
+/// via, the width of the pads across the wires, the place in the list.
+type Score = (bool, bool, bool, i64, usize);
+
+/// The via of each pair of neighbouring layers: legal enclosure first, then a via that breaks no
+/// `ADJACENTCUTS` rule by itself, then a `DEFAULT` via,
 /// then the pad nearest the wire on both layers, then the order of the list. The pad runs along
 /// each layer, so that a via on two neighbouring tracks stays clear of the next one.
 ///
@@ -283,7 +288,7 @@ pub(crate) fn choose_vias(input: &DetailedInput, tech: &Tech) -> Result<Vec<Pair
     let mut out = Vec::new();
     for pair in input.layers.windows(2) {
         let (lo, hi) = (&pair[0], &pair[1]);
-        let mut best: Option<((bool, bool, i64, usize), PairVia)> = None;
+        let mut best: Option<(Score, PairVia)> = None;
         for (k, v) in input.vias.iter().enumerate() {
             if v.bottom != lo.lib || v.top != hi.lib {
                 continue;
@@ -297,8 +302,18 @@ pub(crate) fn choose_vias(input: &DetailedInput, tech: &Tech) -> Result<Vec<Pair
                 && tech.enclosed(cut_lib, Side::Above, c, t);
             // The width across the wires on both layers.
             let across = |r: Rect, h: bool| if h { r.height() } else { r.width() };
+            let broken = !tech.adjacent_rules(cut_lib).is_empty() && {
+                let cuts: Vec<Rect> = v
+                    .pieces
+                    .iter()
+                    .filter(|p| p.layer == v.cut)
+                    .map(|p| p.rect)
+                    .collect();
+                tech.via_breaks_adjacent(cut_lib, &cuts, b, t)
+            };
             let score = (
                 !legal,
+                broken,
                 !v.default,
                 across(b, lo.horizontal) + across(t, hi.horizontal),
                 k,

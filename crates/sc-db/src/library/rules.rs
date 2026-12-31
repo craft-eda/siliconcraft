@@ -609,6 +609,85 @@ pub struct CutExceptEnclosure<L = Dbu> {
     pub side: Option<EnclosureSide>,
 }
 
+/// `LEF58_SPACING` with `ADJACENTCUTS` on a cut layer: `SPACING cutSpacing [CENTERTOCENTER]
+/// ADJACENTCUTS {2|3|4} WITHIN cutWithin [EXCEPTSAMEPGNET] [ENCLOSURE ...] [CUTCLASS className
+/// [TO ALL]] [PRL prl [HORIZONTAL | VERTICAL]] ;`. The classic `SPACING ... ADJACENTCUTS` is a
+/// [`super::route::CutSpacing::AdjacentCuts`].
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
+pub struct AdjacentCuts<L = Dbu> {
+    /// `cutSpacing`.
+    pub spacing: L,
+    /// `CENTERTOCENTER`.
+    pub center_to_center: bool,
+    /// The number of adjacent cuts: 2, 3 or 4.
+    pub cuts: u8,
+    /// `WITHIN cutWithin`.
+    pub within: L,
+    /// `EXCEPTSAMEPGNET`.
+    pub except_same_pg: bool,
+    /// `ENCLOSURE`.
+    pub enclosure: Option<AdjacentEnclosure<L>>,
+    /// `CUTCLASS className`: the index into the cut classes of the layer.
+    pub cut_class: Option<u32>,
+    /// `TO ALL` of `CUTCLASS`.
+    pub to_all: bool,
+    /// `PRL`.
+    pub prl: Option<AdjacentPrl<L>>,
+}
+
+/// `ENCLOSURE [ABOVE|BELOW] enclosure [ANYCUT] [EXCEPTSAMEMETAL] [METALMASK n] [METALWIDTH w]`
+/// of an adjacent cut rule.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq)]
+pub struct AdjacentEnclosure<L = Dbu> {
+    /// `ABOVE` or `BELOW`: both metals without one.
+    pub side: Option<EnclosureSide>,
+    /// The overhang.
+    pub enclosure: L,
+    /// `ANYCUT`.
+    pub any_cut: bool,
+    /// `EXCEPTSAMEMETAL`.
+    pub except_same_metal: bool,
+    /// `METALMASK`; kept, the database has no mask of routed metal.
+    pub mask: Option<u32>,
+    /// `METALWIDTH`.
+    pub width: Option<L>,
+}
+
+/// `PRL prl [HORIZONTAL | VERTICAL]` of an adjacent cut rule.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq)]
+pub struct AdjacentPrl<L = Dbu> {
+    /// The parallel run length; it may be negative.
+    pub prl: L,
+    /// `HORIZONTAL` (true) or `VERTICAL` (false).
+    pub horizontal: Option<bool>,
+}
+
+impl<A: Copy> AdjacentCuts<A> {
+    pub(crate) fn map<B>(&self, f: &mut impl FnMut(A) -> B) -> AdjacentCuts<B> {
+        AdjacentCuts {
+            spacing: f(self.spacing),
+            center_to_center: self.center_to_center,
+            cuts: self.cuts,
+            within: f(self.within),
+            except_same_pg: self.except_same_pg,
+            enclosure: self.enclosure.map(|e| AdjacentEnclosure {
+                side: e.side,
+                enclosure: f(e.enclosure),
+                any_cut: e.any_cut,
+                except_same_metal: e.except_same_metal,
+                mask: e.mask,
+                width: e.width.map(&mut *f),
+            }),
+            cut_class: self.cut_class,
+            to_all: self.to_all,
+            prl: self.prl.map(|p| AdjacentPrl {
+                prl: f(p.prl),
+                horizontal: p.horizontal,
+            }),
+        }
+    }
+}
+
 /// `PRL prl [HORIZONTAL | VERTICAL] [MAXXY] {class1 TO class2 prl}...` of a cut spacing table.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
 pub struct CutTablePrl<L = Dbu> {

@@ -81,6 +81,8 @@ pub struct LayerRules {
     pub cut_spacing_tables: Vec<CutSpacingTable>,
     /// The `LEF58_ENCLOSURE` rules of a cut layer, in file order.
     pub cut_enclosure: Vec<CutEnclosure>,
+    /// The `LEF58_SPACING ... ADJACENTCUTS` rules of a cut layer, in file order.
+    pub adjacent_cuts: Vec<crate::rules_model::AdjacentCuts>,
 }
 
 /// A `SPACING` statement.

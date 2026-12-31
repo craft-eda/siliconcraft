@@ -8,12 +8,13 @@
 )]
 
 use crate::{
-    AntennaRatio, AreaEdgeLength, AreaRule, ConvexOnly, CornerKind, CutClassRef, CutEdge,
-    CutEnclosureKind, CutExceptEnclosure, CutSameKind, CutTableEntry, EnclosureSide, EolEnclosure,
-    EolEnclosureNeed, EolLength, ExactSpanLength, ExceptSame, KeepOutClauses, KeepOutCut,
-    KeepOutEdge, KeepOutLineEnd, KeepOutMask, KeepOutOtherEol, KeepOutWay, LayerRules, LineEndGap,
-    MinSize, RoutingSpacingTable, RoutingTableKind, SpacingTable, SpanAllowance, SpanLengthRow,
-    SpanLengthTable, SpanRowEol, TwoWidthsRow,
+    AdjacentCuts, AdjacentEnclosure, AdjacentPrl, AntennaRatio, AreaEdgeLength, AreaRule,
+    ConvexOnly, CornerKind, CutClassRef, CutEdge, CutEnclosureKind, CutExceptEnclosure,
+    CutSameKind, CutTableEntry, EnclosureSide, EolEnclosure, EolEnclosureNeed, EolLength,
+    ExactSpanLength, ExceptSame, KeepOutClauses, KeepOutCut, KeepOutEdge, KeepOutLineEnd,
+    KeepOutMask, KeepOutOtherEol, KeepOutWay, LayerRules, LineEndGap, MinSize, RoutingSpacingTable,
+    RoutingTableKind, SpacingTable, SpanAllowance, SpanLengthRow, SpanLengthTable, SpanRowEol,
+    TwoWidthsRow,
 };
 use sc_api::diag::Diagnostic;
 
@@ -351,7 +352,10 @@ fn a_property_on_the_wrong_layer_kind() {
         "CUT",
         "  PROPERTY LEF58_SPACING \"SPACING 0.1 ;\" ;",
     ));
-    assert_eq!(notes(&d), note("LEF0003", "LEF58_SPACING CUT", "SPACING"));
+    assert_eq!(
+        notes(&d),
+        note("LEF0003", "LEF58_SPACING CUT PLAIN", "SPACING")
+    );
 }
 
 #[test]
@@ -2236,4 +2240,190 @@ fn a_line_end_enclosure_on_a_cut_layer_is_not_applied() {
         notes(&d),
         note("LEF0003", "LAYER PROPERTY OTHER KIND", "ENCLOSUREWITHEOL")
     );
+}
+
+#[test]
+fn an_adjacent_cut_rule_of_a_cut_layer_keeps_every_clause() {
+    let (r, d) = cut(
+        "LEF58_SPACING",
+        "SPACING 0.2 ADJACENTCUTS 3 WITHIN 0.3 EXCEPTSAMEPGNET ENCLOSURE BELOW 0.05 ANYCUT \
+         EXCEPTSAMEMETAL METALMASK 2 METALWIDTH 0.4 CUTCLASS b TO ALL PRL -0.1 VERTICAL ; \
+         SPACING 0.25 CENTERTOCENTER ADJACENTCUTS 2 WITHIN 0.35 ENCLOSURE 0 CUTCLASS a ;",
+    );
+    assert!(d.is_empty(), "{d:?}");
+    assert_eq!(
+        r.adjacent_cuts,
+        [
+            AdjacentCuts {
+                spacing: 0.2,
+                center_to_center: false,
+                cuts: 3,
+                within: 0.3,
+                except_same_pg: true,
+                enclosure: Some(AdjacentEnclosure {
+                    side: Some(EnclosureSide::Below),
+                    enclosure: 0.05,
+                    any_cut: true,
+                    except_same_metal: true,
+                    mask: Some(2),
+                    width: Some(0.4),
+                }),
+                cut_class: Some(1),
+                to_all: true,
+                prl: Some(AdjacentPrl {
+                    prl: -0.1,
+                    horizontal: Some(false),
+                }),
+            },
+            AdjacentCuts {
+                spacing: 0.25,
+                center_to_center: true,
+                cuts: 2,
+                within: 0.35,
+                except_same_pg: false,
+                enclosure: Some(AdjacentEnclosure {
+                    side: None,
+                    enclosure: 0.0,
+                    any_cut: false,
+                    except_same_metal: false,
+                    mask: None,
+                    width: None,
+                }),
+                cut_class: Some(0),
+                to_all: false,
+                prl: None,
+            },
+        ]
+    );
+}
+
+#[test]
+fn an_adjacent_cut_rule_reads_the_classes_that_come_later() {
+    let (r, d) = rules(&layer(
+        "CUT",
+        "  PROPERTY LEF58_SPACING \"SPACING 0.2 ADJACENTCUTS 2 WITHIN 0.3 CUTCLASS b ;\" ;\n  PROPERTY LEF58_CUTCLASS \"CUTCLASS a WIDTH 0.1 ; CUTCLASS b WIDTH 0.2 ;\" ;",
+    ));
+    assert!(d.is_empty(), "{d:?}");
+    assert_eq!(r.adjacent_cuts[0].cut_class, Some(1));
+}
+
+#[test]
+fn a_clause_of_an_adjacent_cut_rule_that_is_not_modelled_loses_that_rule_only() {
+    const CTX: &str = "LEF58_SPACING CUT";
+    let adj = "SPACING 0.2 ADJACENTCUTS 3";
+    for (rule, ctx, name) in [
+        (
+            format!("{adj} EXACTALIGNED 2 WITHIN 0.3"),
+            CTX,
+            "EXACTALIGNED",
+        ),
+        (format!("{adj} TWOCUTS 1 WITHIN 0.3"), CTX, "TWOCUTS"),
+        (format!("{adj} EACHCUTS 2 WITHIN 0.3"), CTX, "EACHCUTS"),
+        (
+            format!("{adj} WITHIN 0.1 0.3"),
+            "LEF58_SPACING CUT TWO WITHIN",
+            "WITHIN",
+        ),
+        (
+            format!("{adj} WITHIN 0.3 EXCEPTALLWITHIN 0.1"),
+            CTX,
+            "EXCEPTALLWITHIN",
+        ),
+        (
+            format!("{adj} WITHIN 0.3 ENCLOSURE 0.1 EXCEPTLINEENDGAP"),
+            CTX,
+            "EXCEPTLINEENDGAP",
+        ),
+        (format!("{adj} WITHIN 0.3 NOPRL"), CTX, "NOPRL"),
+        (
+            format!("{adj} WITHIN 0.3 SIDEPARALLELOVERLAP"),
+            CTX,
+            "SIDEPARALLELOVERLAP",
+        ),
+        (
+            format!("{adj} WITHIN 0.3 ENCLOSURE 0.1 PRL 0 SAMESIDE"),
+            CTX,
+            "SAMESIDE",
+        ),
+        (format!("{adj} WITHIN 0.3 SAMEMASK"), CTX, "SAMEMASK"),
+        (
+            "SPACING 0.2 CENTERTOCENTER ADJACENTCUTS 2 WITHIN 0.3 PRL 0".to_owned(),
+            "LEF58_SPACING CUT CENTERTOCENTER PRL",
+            "CENTERTOCENTER",
+        ),
+        (
+            "SPACING 0.2".to_owned(),
+            "LEF58_SPACING CUT PLAIN",
+            "SPACING",
+        ),
+        ("SPACING 0.2 LAYER v0".to_owned(), CTX, "LAYER"),
+        ("SPACING 0.2 MAXXY".to_owned(), CTX, "MAXXY"),
+        ("SPACING 0.2 SAMEMASK".to_owned(), CTX, "SAMEMASK"),
+        (
+            "SPACING 0 SAMEMETAL LAYER v0 STACK".to_owned(),
+            CTX,
+            "SAMEMETAL",
+        ),
+        (
+            "SPACING 0.2 SAMENET ADJACENTCUTS 2 WITHIN 0.3".to_owned(),
+            CTX,
+            "SAMENET",
+        ),
+        ("SPACING 0.2 SAMEVIA".to_owned(), CTX, "SAMEVIA"),
+        (
+            "SPACING 0.2 PARALLELOVERLAP".to_owned(),
+            CTX,
+            "PARALLELOVERLAP",
+        ),
+        (
+            "SPACING 0.2 PARALLELWITHIN 0.1".to_owned(),
+            CTX,
+            "PARALLELWITHIN",
+        ),
+        (
+            "SPACING 0.2 SAMEMETALSHAREDEDGE 0.1".to_owned(),
+            CTX,
+            "SAMEMETALSHAREDEDGE",
+        ),
+        ("SPACING 0.2 AREA 0.1".to_owned(), CTX, "AREA"),
+    ] {
+        let (r, d) = cut(
+            "LEF58_SPACING",
+            &format!("{rule} ; SPACING 0.4 ADJACENTCUTS 2 WITHIN 0.5 ;"),
+        );
+        assert_eq!(notes(&d), note("LEF0003", ctx, name), "{rule}");
+        let kept: Vec<f64> = r.adjacent_cuts.iter().map(|a| a.spacing).collect();
+        assert_eq!(kept, [0.4], "{rule}");
+    }
+}
+
+#[test]
+fn a_bad_adjacent_cut_rule_is_an_error() {
+    for (rule, what) in [
+        ("SPACING 0.2 ADJACENTCUTS 5 WITHIN 0.3 ;", "takes 2, 3 or 4"),
+        (
+            "SPACING -0.2 ADJACENTCUTS 2 WITHIN 0.3 ;",
+            "is not negative",
+        ),
+        (
+            "SPACING 0.2 ADJACENTCUTS 2 WITHIN -0.3 ;",
+            "is not negative",
+        ),
+        (
+            "SPACING 0.2 ADJACENTCUTS 2 WITHIN 0.3 ENCLOSURE -0.1 ;",
+            "is not negative",
+        ),
+        (
+            "SPACING 0.2 ADJACENTCUTS 2 WITHIN 0.3 CUTCLASS a TO b ;",
+            "expected `ALL`",
+        ),
+    ] {
+        let src = layer(
+            "CUT",
+            &format!(
+                "  PROPERTY LEF58_CUTCLASS \"CUTCLASS a WIDTH 0.1 ;\" ;\n  PROPERTY LEF58_SPACING \"{rule}\" ;"
+            ),
+        );
+        one_error(&src, "LEF0005", what);
+    }
 }

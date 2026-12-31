@@ -12,14 +12,16 @@
 //! the corner distance, the rectangle between the two shapes, the true-edge and the fixed-part
 //! conditions) follows the reference checker (`TritonRoute`) so that the two can be compared.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 
 use sc_core::geom::{Point, Rect};
+use sc_db::library::EnclosureSide;
 
+use crate::adjacent::CutFacts;
 use crate::engine::{Engine, Poly};
 use crate::poly::{self, Dir, Edge, Piece};
-use crate::rules::{Axis, FacingEdge, Side, SpacingPair};
+use crate::rules::{Axis, FacingEdge, Overhang, Side, SpacingPair};
 use crate::shape::{Class, Owner};
 use crate::violation::{Measure, Rule, Violation};
 use sc_db::library::LayerKind;
@@ -852,6 +854,153 @@ impl Engine {
         }
     }
 
+    /// The cuts of `cuts` that the adjacent cut rules see, sorted by their left edge: every
+    /// cut once (equal cuts of one net are one cut), without the keep-outs of obstructions.
+    fn distinct_cuts(&self, l: usize, cuts: &[Mr]) -> Vec<Mr> {
+        let mut sorted: Vec<Mr> = cuts
+            .iter()
+            .filter(|m| !is_obstruction(m.owner) || self.is_real_cut(l, m.piece.rect))
+            .copied()
+            .collect();
+        // Of equal cuts the routed one comes first and stays.
+        sorted.sort_by_key(|m| (m.piece.rect, m.piece.fixed, m.id()));
+        let mut out: Vec<Mr> = Vec::with_capacity(sorted.len());
+        for m in sorted {
+            let same = out
+                .iter()
+                .rev()
+                .take_while(|o| o.piece.rect == m.piece.rect)
+                .any(|o| self.one_net((l, o), (l, &m)));
+            if !same {
+                out.push(m);
+            }
+        }
+        out
+    }
+
+    /// The indices of the cuts of `all` (sorted by their left edge) within `reach` of `r`.
+    fn cuts_within(all: &[Mr], widest: i64, r: Rect, reach: i64) -> Vec<usize> {
+        let left = i64::from(r.lo.x) - reach - widest;
+        let from = all.partition_point(|m| i64::from(m.piece.rect.lo.x) < left);
+        (from..all.len())
+            .take_while(|&i| i64::from(all[i].piece.rect.lo.x) - i64::from(r.hi.x) <= reach)
+            .filter(|&i| {
+                let o = all[i].piece.rect;
+                let (dx, _) = axis(r.lo.x, r.hi.x, o.lo.x, o.hi.x);
+                let (dy, _) = axis(r.lo.y, r.hi.y, o.lo.y, o.hi.y);
+                dx <= reach && dy <= reach
+            })
+            .collect()
+    }
+
+    /// The adjacent cut rules of cut layer `layer` over its cuts `cuts` near `region`: each
+    /// pair of cuts is reported once, and the lower left corner of the marker owns it. Two
+    /// fixed cuts that routed cuts make adjacent are reported between the first cut and the
+    /// first such routed cut.
+    fn adjacent_cuts(&self, layer: u16, region: Rect, cuts: &[Mr], out: &mut Vec<Violation>) {
+        let l = usize::from(layer);
+        let reach = i64::from(self.tech.adjacent_reach(l));
+        let all = self.distinct_cuts(l, cuts);
+        let widest = all.iter().map(|m| m.piece.rect.width()).max().unwrap_or(0);
+        let mut found: BTreeSet<(Rect, Owner, Owner)> = BTreeSet::new();
+        for (k, a) in all.iter().enumerate() {
+            let ra = a.piece.rect;
+            // A marker of `a` lies within its reach.
+            if !touches_grown(ra, reach, region) {
+                continue;
+            }
+            let near = Self::cuts_within(&all, widest, ra, reach);
+            let mrs: Vec<Mr> = near.iter().map(|&i| all[i]).collect();
+            let rects: Vec<Rect> = mrs.iter().map(|m| m.piece.rect).collect();
+            let Some(me) = near.iter().position(|&i| i == k) else {
+                continue;
+            };
+            let facts = EngineFacts {
+                engine: self,
+                l,
+                cuts: &mrs,
+            };
+            for rule in self.tech.adjacent_rules(l) {
+                let close: Vec<usize> = (0..rects.len())
+                    .filter(|&b| {
+                        self.tech.adjacent_candidate(l, rule, &rects, me, b, &facts)
+                            && self.tech.adjacent_too_close(rule, ra, rects[b])
+                    })
+                    .collect();
+                if close.is_empty() {
+                    continue;
+                }
+                let Some(counted) = self.tech.adjacent_qualifies(l, rule, &rects, me, &facts)
+                else {
+                    continue;
+                };
+                for b in close {
+                    let other = if a.piece.fixed && mrs[b].piece.fixed {
+                        counted.iter().copied().find(|&c| !mrs[c].piece.fixed)
+                    } else {
+                        Some(b)
+                    };
+                    let Some(other) = other else { continue };
+                    let marker = between(ra, rects[other]);
+                    if owns(region, marker.lo) {
+                        let (x, y) = (a.owner, mrs[other].owner);
+                        found.insert((marker, x.min(y), x.max(y)));
+                    }
+                }
+            }
+        }
+        out.extend(found.into_iter().map(|(rect, x, y)| Violation {
+            layer,
+            rect,
+            rule: Rule::AdjacentCutSpacing,
+            owners: pair((x, y)),
+            measure: None,
+        }));
+    }
+
+    /// The cuts of cut layer `layer` that meet `q` and have the adjacent cuts of a rule among
+    /// the cuts of the engine: the polygon, the cut and the rules, by index into
+    /// [`Tech::adjacent_rules`]. A router marks around them.
+    #[must_use]
+    pub fn adjacent_qualified(&self, layer: u16, q: Rect) -> Vec<(u32, Rect, Vec<usize>)> {
+        let l = usize::from(layer);
+        let rules = self.tech.adjacent_rules(l);
+        if rules.is_empty() {
+            return Vec::new();
+        }
+        let reach = i64::from(self.tech.adjacent_reach(l));
+        let all = self.distinct_cuts(l, &self.mrs(layer, grow(q, reach + 1)));
+        let widest = all.iter().map(|m| m.piece.rect.width()).max().unwrap_or(0);
+        let mut out = Vec::new();
+        for (k, a) in all.iter().enumerate() {
+            if !touches_grown(a.piece.rect, 0, q) {
+                continue;
+            }
+            let near = Self::cuts_within(&all, widest, a.piece.rect, reach);
+            let mrs: Vec<Mr> = near.iter().map(|&i| all[i]).collect();
+            let rects: Vec<Rect> = mrs.iter().map(|m| m.piece.rect).collect();
+            let Some(me) = near.iter().position(|&i| i == k) else {
+                continue;
+            };
+            let facts = EngineFacts {
+                engine: self,
+                l,
+                cuts: &mrs,
+            };
+            let hit: Vec<usize> = (0..rules.len())
+                .filter(|&r| {
+                    self.tech
+                        .adjacent_qualifies(l, &rules[r], &rects, me, &facts)
+                        .is_some()
+                })
+                .collect();
+            if !hit.is_empty() {
+                out.push((a.poly, a.piece.rect, hit));
+            }
+        }
+        out
+    }
+
     /// Whether an obstruction shape of a cut layer is a cut: it has the size of a cut class of
     /// the layer, or, on a layer without classes, the cut size of the layer (`WIDTH`) on both
     /// sides. Any other rectangle blocks the layer. With no size known, no shape is one.
@@ -966,6 +1115,9 @@ impl Engine {
             }
         });
         self.cut_layer_pairs(layer, region, &cuts, out);
+        if !self.tech.layers[l].adjacent.is_empty() {
+            self.adjacent_cuts(layer, region, &cuts, out);
+        }
         self.cut_joins(layer, region, &cuts, out);
         if !self.tech.layers[l].cut_enclosure.is_empty() {
             for c in cuts.iter().filter(|c| !c.piece.fixed) {
@@ -1014,6 +1166,66 @@ impl Engine {
                 });
             }
         }
+    }
+}
+
+/// True when `r` grown by `d` meets `region`.
+fn touches_grown(r: Rect, d: i64, region: Rect) -> bool {
+    let g = grow(r, d);
+    g.lo.x <= region.hi.x && g.hi.x >= region.lo.x && g.lo.y <= region.hi.y && g.hi.y >= region.lo.y
+}
+
+/// The facts of the adjacent cut query about cuts of cut layer `l` in an engine.
+struct EngineFacts<'a> {
+    engine: &'a Engine,
+    l: usize,
+    cuts: &'a [Mr],
+}
+
+impl EngineFacts<'_> {
+    fn net(&self, i: usize) -> Option<Owner> {
+        let c = &self.cuts[i];
+        self.engine.cut_net(self.l, c.piece.rect, c.owner)
+    }
+}
+
+impl CutFacts for EngineFacts<'_> {
+    fn one_net(&self, i: usize, j: usize) -> bool {
+        self.engine
+            .one_net((self.l, &self.cuts[i]), (self.l, &self.cuts[j]))
+    }
+
+    fn one_supply_net(&self, i: usize, j: usize) -> bool {
+        self.one_net(i, j)
+            && match self.net(i) {
+                Some(Owner::Net(n)) => self.engine.tech.supply_nets.contains(&n),
+                Some(Owner::FloatingPower | Owner::FloatingGround) => true,
+                _ => false,
+            }
+    }
+
+    fn share_metal(&self, side: EnclosureSide, i: usize, j: usize) -> bool {
+        let (a, b) = (self.cuts[i].piece.rect, self.cuts[j].piece.rect);
+        self.engine.shares_metal(self.l, side, a, b)
+    }
+
+    fn metal(&self, side: EnclosureSide, i: usize) -> (Overhang, Option<i64>) {
+        let (c, owner) = (self.cuts[i].piece.rect, self.cuts[i].owner);
+        let net = self.net(i);
+        let over = self.engine.cut_overhang(self.l, side, c, owner, net);
+        let (below, above) = self.engine.tech.cut_neighbours(self.l);
+        let nb = match side {
+            EnclosureSide::Below => below,
+            EnclosureSide::Above => above,
+        };
+        let width = nb.and_then(|n| u16::try_from(n).ok()).and_then(|n| {
+            self.engine
+                .metal_holding(n, c, owner, net)
+                .iter()
+                .map(|m| m.width().min(m.height()))
+                .max()
+        });
+        (over, width)
     }
 }
 

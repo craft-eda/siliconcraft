@@ -3485,3 +3485,137 @@ fn the_repair_counts_violations_between_cut_layers_as_a_full_check_does() {
         pairs_broken(&t, &i, &r, &[])
     );
 }
+
+/// An `ADJACENTCUTS 2` rule on `v2` with spacing 100 within `within`, and `ENCLOSURE enclosure`.
+fn adjacent(within: i32, enclosure: Option<i32>) -> Tech {
+    use sc_db::library::{AdjacentCuts, AdjacentEnclosure};
+    tech(|r| {
+        r[3].adjacent_cuts.push(AdjacentCuts {
+            spacing: 100,
+            center_to_center: false,
+            cuts: 2,
+            within,
+            except_same_pg: false,
+            enclosure: enclosure.map(|enclosure| AdjacentEnclosure {
+                side: None,
+                enclosure,
+                any_cut: false,
+                except_same_metal: false,
+                mask: None,
+                width: None,
+            }),
+            cut_class: None,
+            to_all: false,
+            prl: None,
+        });
+    })
+}
+
+/// `m2` from (900, 100) up and `m3` from there to (1900, 500): the direct route has its via
+/// `v2` at (900, 500).
+fn bend() -> DetailedInput {
+    input(1, vec![net(7, vec![term(900, 100, 1), term(1900, 500, 2)])])
+}
+
+/// The result of `bend` over `fixed` under `t`, clean, after a route without the rule that
+/// breaks it.
+fn adjacent_met(t: &Tech, fixed: &[Shape]) -> DetailedResult {
+    let i = bend();
+    let bare = pass(&i, &store_of(tech(|_| {}), fixed.to_vec()), &options());
+    assert!(
+        rules_with(t, &i, &bare, fixed.to_vec())
+            .iter()
+            .any(|v| v.0 == Rule::AdjacentCutSpacing),
+        "{:?}",
+        bare.routes
+    );
+    let r = pass(&i, &store_of(t.clone(), fixed.to_vec()), &options());
+    assert_eq!(r.opens, Vec::<u32>::new());
+    assert_eq!(rules_with(t, &i, &r, fixed.to_vec()), [], "{:?}", r.routes);
+    r
+}
+
+#[test]
+fn a_via_keeps_off_a_fixed_cut_that_has_its_adjacent_cuts() {
+    // Three cuts of other nets in a column beside the via of the direct route, 40 apart: the
+    // middle one has two adjacent cuts and asks 100 of the via, 80 away.
+    let fixed: Vec<Shape> = [400, 500, 600]
+        .into_iter()
+        .zip(97..)
+        .map(|(y, n)| Shape {
+            owner: Owner::Net(n),
+            ..other_cut(3, 1040, y)
+        })
+        .collect();
+    adjacent_met(&adjacent(50, None), &fixed);
+}
+
+#[test]
+fn a_via_between_two_cuts_keeps_its_place_with_a_longer_enclosure() {
+    // A cut of another net on either side, 80 away: the via has two adjacent cuts, unless its
+    // metal reaches 60 past it, which its pads of 20 do not.
+    let fixed: Vec<Shape> = [(760, 98), (1040, 99)]
+        .into_iter()
+        .map(|(x, n)| Shape {
+            owner: Owner::Net(n),
+            ..other_cut(3, x, 500)
+        })
+        .collect();
+    let r = adjacent_met(&adjacent(100, Some(60)), &fixed);
+    let route = &r.routes[0];
+    assert!(
+        route
+            .vias
+            .iter()
+            .any(|v| v.via == 1 && v.at == at(900, 500)),
+        "{route:?}"
+    );
+    // `m3` reaches 60 past the cut on its left, `m2` above it.
+    let past = |layer, p: Point| {
+        route
+            .wires
+            .iter()
+            .any(|w| w.layer == layer && (w.a == p || w.b == p))
+    };
+    assert!(past(2, at(860, 500)) && past(1, at(900, 540)), "{route:?}");
+}
+
+#[test]
+fn a_via_that_breaks_an_adjacent_cut_rule_by_itself_goes_after_one_that_does_not() {
+    let mut i = input(1, vec![net(7, vec![term(100, 500, 0), term(900, 1500, 1)])]);
+    let mut array = via("array", 0, 1, 2);
+    array.pieces = [-100, 0, 100]
+        .into_iter()
+        .map(|x| Piece {
+            layer: 1,
+            rect: rect(x - 30, -30, x + 30, 30),
+        })
+        .collect();
+    for layer in [0, 2] {
+        array.pieces.push(Piece {
+            layer,
+            rect: rect(-150, -50, 150, 50),
+        });
+    }
+    let mut single = via("single", 0, 1, 2);
+    single.default = false;
+    i.vias.retain(|v| v.name != "v12");
+    i.vias.insert(0, array);
+    i.vias.insert(1, single);
+    let t = tech(|r| {
+        r[1].adjacent_cuts.push(sc_db::library::AdjacentCuts {
+            spacing: 100,
+            center_to_center: false,
+            cuts: 2,
+            within: 50,
+            except_same_pg: false,
+            enclosure: None,
+            cut_class: None,
+            to_all: false,
+            prl: None,
+        });
+    });
+    let r = pass(&i, &store_of(t.clone(), Vec::new()), &options());
+    assert_eq!(r.routes[0].vias[0].via, 1, "{:?}", r.routes[0].vias);
+    assert_eq!(rules_of(&t, &i, &r), []);
+}

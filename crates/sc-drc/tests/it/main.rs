@@ -12,6 +12,7 @@
     reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
 )]
 
+mod adjacent;
 mod antenna;
 mod area;
 mod cells;

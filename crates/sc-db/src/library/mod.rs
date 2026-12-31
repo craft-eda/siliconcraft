@@ -36,15 +36,15 @@ pub use route::{
     TwoWidthsRow, ViaDef, ViaParams, ViaRule, ViaRuleLayer, area_dbu2, unhonoured_rule_warnings,
 };
 pub use rules::{
-    AntennaFactor, AntennaRatio, AntennaRules, AreaEdgeLength, AreaRule, ConvexOnly, CornerKind,
-    CornerSpacing, CornerSpacingRow, CutClass, CutClassRef, CutEdge, CutEnclosure,
-    CutEnclosureKind, CutEnclosureWidth, CutExceptEnclosure, CutSameKind, CutSpacingTable,
-    CutTableEntry, CutTableLayer, CutTablePrl, EolEncloseCut, EolEnclosure, EolEnclosureNeed,
-    EolEndToEnd, EolKeepOut, EolLength, EolParallelEdge, EolSpacing, ExactSpanLength, ExceptEol,
-    ExceptSame, KeepOutClauses, KeepOutCut, KeepOutEdge, KeepOutLineEnd, KeepOutMask,
-    KeepOutOtherEol, KeepOutWay, LayerArea, LayerRatio, LineEndGap, MinSize, MinimumCut, NdrLayer,
-    NonDefaultRule, PinAntenna, PinAntennaModel, Pitch, RectOnly, RightWayOnGridOnly,
-    RoutingSpacingTable, RoutingTableKind, SpanAllowance, SpanLengthRow, SpanLengthTable,
-    SpanRowEol, WidthTable,
+    AdjacentCuts, AdjacentEnclosure, AdjacentPrl, AntennaFactor, AntennaRatio, AntennaRules,
+    AreaEdgeLength, AreaRule, ConvexOnly, CornerKind, CornerSpacing, CornerSpacingRow, CutClass,
+    CutClassRef, CutEdge, CutEnclosure, CutEnclosureKind, CutEnclosureWidth, CutExceptEnclosure,
+    CutSameKind, CutSpacingTable, CutTableEntry, CutTableLayer, CutTablePrl, EolEncloseCut,
+    EolEnclosure, EolEnclosureNeed, EolEndToEnd, EolKeepOut, EolLength, EolParallelEdge,
+    EolSpacing, ExactSpanLength, ExceptEol, ExceptSame, KeepOutClauses, KeepOutCut, KeepOutEdge,
+    KeepOutLineEnd, KeepOutMask, KeepOutOtherEol, KeepOutWay, LayerArea, LayerRatio, LineEndGap,
+    MinSize, MinimumCut, NdrLayer, NonDefaultRule, PinAntenna, PinAntennaModel, Pitch, RectOnly,
+    RightWayOnGridOnly, RoutingSpacingTable, RoutingTableKind, SpanAllowance, SpanLengthRow,
+    SpanLengthTable, SpanRowEol, WidthTable,
 };
 pub use table::lookup_grid;

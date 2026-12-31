@@ -106,7 +106,7 @@ use sc_api::live::Live;
 use sc_api::progress::route_detailed_iter;
 use sc_core::dsu::Dsu;
 use sc_core::geom::{Point, Rect};
-use sc_db::library::LayerKind;
+use sc_db::library::{EnclosureSide, LayerKind};
 
 use sc_drc::{Class, Engine, Owner, Rule, Shape, Store, Tech, Violation};
 use sc_kernel::Job;
@@ -123,7 +123,7 @@ use super::strategy::{self, RipUp, Row};
 use super::window::{
     Extra, FIXED_ONE, PieceRoute, Prices, Router, Search, Term, fix_line_ends, fix_min_area,
     forbid_planar, force_pin_point, force_route_via, force_route_wire, grow_tree, grown,
-    mark_engine, mark_route, moved, touches, via_pad,
+    mark_engine, mark_route, moved, touches, via_pad, wire_past,
 };
 use super::{DetailedInput, DetailedOptions, RoutedNet, RoutedVia, RoutedWire, Terminal};
 use crate::access::Phased;
@@ -537,6 +537,91 @@ fn corner_patches(
                 out.push(w);
             }
             done = true;
+        }
+    }
+    out
+}
+
+/// The patches of the adjacent cut violations `now` of net `me` with an `ENCLOSURE` clause: a
+/// cut with enough metal past it is left by the rule, so on each side of the clause the wire of
+/// the net is taken past the cut, along the layer, by the enclosure. Each cut of the net at a
+/// marker gets it, and with `ANYCUT` each within the reach of the rule, since the rule then
+/// asks the adjacent cuts too. `METALWIDTH` is not met by widening. The patch is kept only
+/// when the parts around it hold no more violations, like a corner patch.
+fn enclosure_patches(
+    kit: &Kit<'_>,
+    input: &DetailedInput,
+    now: &[Violation],
+    me: u32,
+    vias: &[RoutedVia],
+    have: &[RoutedWire],
+    window: Rect,
+) -> Vec<RoutedWire> {
+    let mut out: Vec<RoutedWire> = Vec::new();
+    for v in now {
+        if v.rule != Rule::AdjacentCutSpacing || !v.owners.contains(&Some(Owner::Net(me))) {
+            continue;
+        }
+        let lib = usize::from(v.layer);
+        let (below, above) = kit.tech.cut_neighbours(lib);
+        for r in kit.tech.adjacent_rules(lib) {
+            let Some(e) = r.rule.enclosure else { continue };
+            let reach = if e.any_cut {
+                kit.tech.adjacent_reach(lib)
+            } else {
+                0
+            };
+            let near = grown(v.rect, reach);
+            let sides = [(EnclosureSide::Below, below), (EnclosureSide::Above, above)];
+            for metal in sides
+                .into_iter()
+                .filter(|(s, _)| e.side.is_none_or(|x| x == *s))
+                .filter_map(|(_, m)| m)
+            {
+                let Some(l) = kit.layers.iter().position(|i| usize::from(i.lib) == metal) else {
+                    continue;
+                };
+                let info = &kit.layers[l];
+                let along = |r: Rect| {
+                    if info.horizontal {
+                        (r.lo.x, r.hi.x)
+                    } else {
+                        (r.lo.y, r.hi.y)
+                    }
+                };
+                let across = |r: Rect| {
+                    if info.horizontal {
+                        (r.lo.y, r.hi.y)
+                    } else {
+                        (r.lo.x, r.hi.x)
+                    }
+                };
+                for via in vias {
+                    let Some(pad) = via_pad(input, via.via, info.lib, via.at) else {
+                        continue;
+                    };
+                    let def = &input.vias[via.via as usize];
+                    for p in def.pieces.iter().filter(|p| p.layer == v.layer) {
+                        let cut = moved(p.rect, via.at);
+                        // A wire on the line of the via holds the cut only when it is as wide.
+                        let line = if info.horizontal { via.at.y } else { via.at.x };
+                        let (lo, hi) = across(cut);
+                        let hw = info.width / 2;
+                        if !touches(near, cut) || lo < line - hw || hi > line + hw {
+                            continue;
+                        }
+                        let (c0, c1) = along(cut);
+                        let need = (c0 - e.enclosure, c1 + e.enclosure);
+                        let Some(w) = wire_past(kit, l, via.at, along(pad), need, along(window))
+                        else {
+                            continue;
+                        };
+                        if !out.contains(&w) && !have.contains(&w) {
+                            out.push(w);
+                        }
+                    }
+                }
+            }
         }
     }
     out
@@ -3455,7 +3540,10 @@ pub(super) fn run_queue(
         let mut same: Option<Vec<Violation>> = None;
         if present[i] && wires == current[i].0 && vias == current[i].1 {
             let now = shapes_of(kit, input, me, &wires, &vias);
-            let patches = corner_patches(kit, &viol, me, &now, &wires);
+            let mut patches = corner_patches(kit, &viol, me, &now, &wires);
+            patches.extend(enclosure_patches(
+                kit, input, &viol, me, &vias, &wires, w.rect,
+            ));
             if patches.is_empty() {
                 same = Some(
                     viol.iter()
@@ -3509,7 +3597,10 @@ pub(super) fn run_queue(
             // The corner spacing violations of the new metal get a patch (a wire past the other
             // shape), which stays when the parts around it hold no more violations.
             if out.kept && !patch_only {
-                let patches = corner_patches(kit, &out.now, me, &news, &wires);
+                let mut patches = corner_patches(kit, &out.now, me, &news, &wires);
+                patches.extend(enclosure_patches(
+                    kit, input, &out.now, me, &vias, &wires, w.rect,
+                ));
                 if !patches.is_empty() {
                     let mut more = wires.clone();
                     more.extend(patches);

@@ -968,6 +968,29 @@ fn check_eol_enclosures(
     Ok(())
 }
 
+/// The numbers and cut classes of the adjacent cut rules of a layer.
+fn check_adjacent_cuts(
+    l: &crate::library::LayerRules,
+    f: Arguments<'_>,
+) -> Result<(), LibraryError> {
+    let ok = l.adjacent_cuts.iter().all(|a| {
+        (2..=4).contains(&a.cuts)
+            && a.spacing >= 0
+            && a.within >= 0
+            && a.cut_class
+                .is_none_or(|c| (c as usize) < l.cut_classes.len())
+            && a.enclosure
+                .is_none_or(|e| e.enclosure >= 0 && e.width.is_none_or(|w| w >= 0))
+    });
+    if ok {
+        Ok(())
+    } else {
+        Err(invalid(format!(
+            "{f}: an adjacent cut rule has a number or a cut class out of range"
+        )))
+    }
+}
+
 /// Checks the shapes that the rule queries rely on: cut class references in range and class
 /// names unique, cut tables of the right shape, width tables and corner rows non-empty and
 /// ascending, one antenna entry per oxide model with non-empty tables. In a table with a
@@ -1027,6 +1050,7 @@ fn check_layer_rules(
         .cut_enclosure
         .iter()
         .all(|e| e.cut_class.is_none_or(in_range));
+    check_adjacent_cuts(l, f)?;
     if !tables_ok || !enc_ok {
         return Err(invalid(format!(
             "{f}: a cut class table has the wrong shape or a cut class is out of range"
@@ -4087,6 +4111,50 @@ mod tests {
             .enclosure = -1;
         let e = l.validate().unwrap_err();
         assert!(e.to_string().contains("a cut class table has"), "{e}");
+    }
+
+    #[test]
+    fn an_adjacent_cut_rule_round_trips_and_is_in_range() {
+        use crate::library::{AdjacentCuts, AdjacentEnclosure};
+        type Break = fn(&mut AdjacentCuts);
+        let mut l = route_lib();
+        let rule = AdjacentCuts {
+            spacing: 7,
+            center_to_center: false,
+            cuts: 2,
+            within: 9,
+            except_same_pg: true,
+            enclosure: Some(AdjacentEnclosure {
+                side: None,
+                enclosure: 3,
+                any_cut: true,
+                except_same_metal: false,
+                mask: Some(1),
+                width: Some(5),
+            }),
+            cut_class: Some(0),
+            to_all: true,
+            prl: None,
+        };
+        l.route.layers[0].adjacent_cuts.push(rule.clone());
+        assert_eq!(
+            decode(&raw_file(&l)).unwrap().0.route.layers[0].adjacent_cuts,
+            std::slice::from_ref(&rule)
+        );
+        let bad: [Break; 5] = [
+            |r| r.cuts = 5,
+            |r| r.spacing = -1,
+            |r| r.within = -1,
+            |r| r.cut_class = Some(9),
+            |r| r.enclosure.as_mut().unwrap().enclosure = -1,
+        ];
+        for f in bad {
+            let mut r = rule.clone();
+            f(&mut r);
+            l.route.layers[0].adjacent_cuts = vec![r];
+            let e = l.validate().unwrap_err();
+            assert!(e.to_string().contains("an adjacent cut rule has"), "{e}");
+        }
     }
 
     #[test]

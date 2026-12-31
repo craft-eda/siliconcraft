@@ -511,6 +511,58 @@ pub struct CutExceptEnclosure {
     pub side: Option<EnclosureSide>,
 }
 
+/// `LEF58_SPACING` with `ADJACENTCUTS` on a cut layer: `SPACING cutSpacing [CENTERTOCENTER]
+/// ADJACENTCUTS {2|3|4} WITHIN cutWithin [EXCEPTSAMEPGNET] [ENCLOSURE ...] [CUTCLASS className
+/// [TO ALL]] [PRL prl [HORIZONTAL | VERTICAL]] ;`. Lengths are in microns, 0 or more.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AdjacentCuts {
+    /// `cutSpacing`.
+    pub spacing: f64,
+    /// `CENTERTOCENTER`.
+    pub center_to_center: bool,
+    /// The number of adjacent cuts: 2, 3 or 4.
+    pub cuts: u8,
+    /// `WITHIN cutWithin`.
+    pub within: f64,
+    /// `EXCEPTSAMEPGNET`.
+    pub except_same_pg: bool,
+    /// `ENCLOSURE`.
+    pub enclosure: Option<AdjacentEnclosure>,
+    /// `CUTCLASS className`: the index into the cut classes of the layer.
+    pub cut_class: Option<u32>,
+    /// `TO ALL` of `CUTCLASS`.
+    pub to_all: bool,
+    /// `PRL`.
+    pub prl: Option<AdjacentPrl>,
+}
+
+/// `ENCLOSURE [ABOVE|BELOW] enclosure [ANYCUT] [EXCEPTSAMEMETAL] [METALMASK n] [METALWIDTH w]`
+/// of an adjacent cut rule.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AdjacentEnclosure {
+    /// `ABOVE` or `BELOW`: both metals without one.
+    pub side: Option<EnclosureSide>,
+    /// The overhang, 0 or more.
+    pub enclosure: f64,
+    /// `ANYCUT`.
+    pub any_cut: bool,
+    /// `EXCEPTSAMEMETAL`.
+    pub except_same_metal: bool,
+    /// `METALMASK`.
+    pub mask: Option<u32>,
+    /// `METALWIDTH`.
+    pub width: Option<f64>,
+}
+
+/// `PRL prl [HORIZONTAL | VERTICAL]` of an adjacent cut rule.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AdjacentPrl {
+    /// The parallel run length; it may be negative.
+    pub prl: f64,
+    /// `HORIZONTAL` (true) or `VERTICAL` (false).
+    pub horizontal: Option<bool>,
+}
+
 /// `PRL prl [HORIZONTAL | VERTICAL] [MAXXY] {class1 TO class2 prl}...` of a cut spacing table.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CutTablePrl {

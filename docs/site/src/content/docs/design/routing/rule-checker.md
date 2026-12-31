@@ -50,6 +50,7 @@ One code per rule kind. The meaning of each comes from the LEF/DEF reference [@l
 | `DRC0018` | Cut class enclosure | `LEF58_ENCLOSURE CUTCLASS`, plain and `END`/`SIDE`, with `ABOVE`, `BELOW`, `WIDTH` | The cut, on the metal layer |
 | `DRC0022` | Enclosure at a line end | `LEF58_ENCLOSUREWITHEOL` ([Line end enclosures](#line-end-enclosures)) | The cut, on the routing layer |
 | `DRC0023` | Spacing between cut layers | `LEF58_SPACINGTABLE` with `LAYER` ([Spacing between two cut layers](#spacing-between-two-cut-layers)) | Between the two cuts, their overlap when they overlap, on the upper cut layer |
+| `DRC0024` | Adjacent cut spacing | `SPACING ... ADJACENTCUTS`, classic and `LEF58_SPACING` ([Adjacent cut rules](#adjacent-cut-rules)) | Between the two cuts |
 | `DRC0019` | Minimum cut | `MINIMUMCUT`: a cut on metal at least as wide as the rule, with `FROMABOVE`, `FROMBELOW`, `LENGTH` | The space between the wide metal and the cut |
 | `DRC0020` | Right way on grid | `LEF58_RIGHTWAYONGRIDONLY`: a regular wire in the preferred direction whose centre line is not on a track | The wire |
 | `DRC0021` | Cut join | An obstruction cut on the metal of two owners | The cut |
@@ -191,6 +192,30 @@ A check of shapes to which a route still adds metal cannot know the overhang, so
 A table is not checked, with a `DRC0101` note that names the reason, when its second layer is not the cut layer below, or when it has `CENTERANDEDGE`, `SAMEVIA`, `SAMEMASK` or `ALL` on a layer with cut classes. `NOSTACK` without `SAMENET` or `SAMEMETAL` has a note and the spacing of its table holds. `HORIZONTAL`, `VERTICAL` and `MAXXY` are read for `LAYER` tables only; a table of one layer measures both directions and the distance.
 
 **Owner and reach.** The violation is on the upper layer and owned by the lower left corner of its rectangle, so each pair is reported once. The largest spacing of the tables is part of the halo of both cut layers, and a check by layers takes the upper layer with an edit of the lower one (`Tech::cut_partners`) or of the metal next to either, which the clauses read. The metal that decides a clause holds the upper cut, so an edit of it has the cut inside the box of a polygon it changed, within the reach of the edit from the owner. Two fixed cuts are not reported. A library without such a table costs one test per cut layer and region.
+
+## Adjacent cut rules
+
+`SPACING cutSpacing ADJACENTCUTS {2|3|4} WITHIN cutWithin` asks a cut that has that many adjacent cuts for a larger spacing [@lefdef58nov24]. The classic statement and `LEF58_SPACING` are one rule (`sc_drc::adjacent`), with any number of them on a layer. One query answers the checker, the router and pin access: `Tech::adjacent_qualifies` (the cut has enough adjacent cuts and meets the enclosure condition) and `Tech::adjacent_too_close` (the spacing it then asks). Every rule of the layer holds beside its other cut rules, the classic statement beside the property.
+
+Where the text leaves room, the check takes these readings:
+
+| Point | Reading |
+|---|---|
+| Adjacent | A cut closer than `cutWithin`, Euclidean, edge to edge or centre to centre with `CENTERTOCENTER`, of any net |
+| The spacing | The cut with enough adjacent cuts asks `cutSpacing` of every other cut of the rule, adjacent or not; the other cut needs no adjacent cuts |
+| `EXCEPTSAMEPGNET` | Two cuts of one power or ground net are neither counted nor asked. The nets are those of the design (`USE POWER`, `USE GROUND` and the supply nets); a caller that knows none takes every net as a signal net, which is stricter |
+| `SAMENET` (classic) | Only cuts of the net are counted and asked |
+| `CUTCLASS` | The cut is of the class, and so are the counted and asked cuts unless `TO ALL` |
+| `ENCLOSURE` | The rule holds when the cut has less than the enclosure on one side along the preferred direction of the metal above or below (of one of them with `ABOVE` or `BELOW`). The overhang is measured as for the cut table clauses; a metal layer the technology does not have is not asked |
+| `ANYCUT` | The enclosure of the cut or of any counted cut |
+| `EXCEPTSAMEMETAL` | A cut that shares a metal shape with the checked cut is neither counted nor asked; the others count once for each shared metal. The metal is that of the side of the clause, or of either side |
+| `METALWIDTH` | The widest metal that holds the cut, on the side that is short, is at most the value |
+| `METALMASK` | Routed metal has no mask, so the rule holds for every mask (`DRC0109`) |
+| `PRL` | A cut is adjacent when, along a direction looked at, the run length is above `prl` and the gap across is below `cutWithin`; the spacing is measured the same way. A cut in line with the checked cut in a direction looked at (`HORIZONTAL`: in one row) is neither counted nor asked |
+
+A rule with another clause of `ADJACENTCUTS`, or `CENTERTOCENTER` with `PRL`, is lost at the reader with a note that names it (`LEF0003`), and so is every other form of `LEF58_SPACING` on a cut layer.
+
+**Owner and reach.** The violation is owned by the lower left corner of its rectangle. Two fixed cuts that routed cuts make adjacent are reported between the first cut and a routed adjacent cut, so the router has a via to move. A shape of an obstruction that has not the size of a cut is no cut. The reach of a rule, `cutSpacing`, `cutWithin` and twice the largest cut, is part of the halo of its layer.
 
 ## Routing spacing tables
 

@@ -1079,6 +1079,10 @@ pub(super) fn mark_engine(
                 let owner = mark(p);
                 graph.mark_cut(kit, l, piece.rect, owner);
             }
+            for (p, cut, rules) in engine.adjacent_qualified(pair.cut_lib, q) {
+                let owner = mark(p);
+                graph.mark_adjacent(kit, pair.cut_lib, cut, &rules, owner);
+            }
         }
     }
     // The cuts of a cut layer outside the range that has a `LAYER` spacing table with one of
@@ -2004,36 +2008,10 @@ pub(super) fn fix_line_ends(
             if need == have {
                 continue;
             }
-            let hw = info.width / 2;
-            let (at, across) = if info.horizontal {
-                (v.at.x, v.at.y)
-            } else {
-                (v.at.y, v.at.x)
+            let Some(wire) = wire_past(kit, l, v.at, a, n, turn(router.rect).0) else {
+                continue;
             };
-            let (win_lo, win_hi) = turn(router.rect).0;
-            let from = if n.0 < a.0 {
-                (n.0 + hw).max(win_lo.min(at)).min(at)
-            } else {
-                at
-            };
-            let to = if n.1 > a.1 {
-                (n.1 - hw).min(win_hi.max(at)).max(at)
-            } else {
-                at
-            };
-            let pt = |x: i32| {
-                if info.horizontal {
-                    Point { x, y: across }
-                } else {
-                    Point { x: across, y: x }
-                }
-            };
-            let wire = RoutedWire {
-                layer: l as u8,
-                a: pt(from),
-                b: pt(to),
-            };
-            if from == to || wires.contains(&wire) {
+            if wires.contains(&wire) {
                 continue;
             }
             wires.push(wire);
@@ -2042,6 +2020,47 @@ pub(super) fn fix_line_ends(
         }
     }
     count
+}
+
+/// The wire on layer `l` from the via at `at` that takes the metal along the layer from `have`
+/// to `need`, kept inside `window` (all three along the layer); `None` when it has no length.
+pub(super) fn wire_past(
+    kit: &Kit<'_>,
+    l: usize,
+    at: Point,
+    have: (i32, i32),
+    need: (i32, i32),
+    window: (i32, i32),
+) -> Option<RoutedWire> {
+    let info = &kit.layers[l];
+    let hw = info.width / 2;
+    let (a, across) = if info.horizontal {
+        (at.x, at.y)
+    } else {
+        (at.y, at.x)
+    };
+    let from = if need.0 < have.0 {
+        (need.0 + hw).max(window.0.min(a)).min(a)
+    } else {
+        a
+    };
+    let to = if need.1 > have.1 {
+        (need.1 - hw).min(window.1.max(a)).max(a)
+    } else {
+        a
+    };
+    let pt = |x: i32| {
+        if info.horizontal {
+            Point { x, y: across }
+        } else {
+            Point { x: across, y: x }
+        }
+    };
+    (from != to).then(|| RoutedWire {
+        layer: l as u8,
+        a: pt(from),
+        b: pt(to),
+    })
 }
 
 /// The stretch along a layer of the metal about `from`: `from` joined with every rectangle of

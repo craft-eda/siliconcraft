@@ -13,13 +13,14 @@
 //! word drops the statement with `LEF0004`, and a bad value is `LEF0005`.
 
 use crate::{
-    AreaEdgeLength, AreaRule, ConvexOnly, CornerKind, CornerSpacing, CornerSpacingRow, CutClass,
-    CutClassRef, CutEdge, CutEnclosure, CutEnclosureKind, CutEnclosureWidth, CutExceptEnclosure,
-    CutSameKind, CutSpacingTable, CutTableEntry, CutTableLayer, CutTablePrl, EnclosureSide,
-    EolEncloseCut, EolEnclosure, EolEnclosureNeed, EolEndToEnd, EolKeepOut, EolLength,
-    EolParallelEdge, EolSpacing, ExceptEol, ExceptSame, KeepOutClauses, KeepOutCut, KeepOutEdge,
-    KeepOutLineEnd, KeepOutMask, KeepOutOtherEol, KeepOutWay, LayerMaskShift, LineEndGap, MinSize,
-    Pitch, RectOnly, RightWayOnGridOnly, SpacingTable, WidthTable,
+    AdjacentCuts, AdjacentEnclosure, AdjacentPrl, AreaEdgeLength, AreaRule, ConvexOnly, CornerKind,
+    CornerSpacing, CornerSpacingRow, CutClass, CutClassRef, CutEdge, CutEnclosure,
+    CutEnclosureKind, CutEnclosureWidth, CutExceptEnclosure, CutSameKind, CutSpacingTable,
+    CutTableEntry, CutTableLayer, CutTablePrl, EnclosureSide, EolEncloseCut, EolEnclosure,
+    EolEnclosureNeed, EolEndToEnd, EolKeepOut, EolLength, EolParallelEdge, EolSpacing, ExceptEol,
+    ExceptSame, KeepOutClauses, KeepOutCut, KeepOutEdge, KeepOutLineEnd, KeepOutMask,
+    KeepOutOtherEol, KeepOutWay, LayerMaskShift, LineEndGap, MinSize, Pitch, RectOnly,
+    RightWayOnGridOnly, SpacingTable, WidthTable,
 };
 
 use super::super::{Bad, Frame, Reader, bad, clip};
@@ -39,6 +40,18 @@ const OTHER_KIND: &str = "LAYER PROPERTY OTHER KIND";
 /// The context of the properties that the references define for a layer of another kind, with
 /// a grammar that the reader does not model.
 const OTHER_KIND_DEFINED: &str = "LAYER PROPERTY OTHER KIND DEFINED";
+
+/// The context of the clauses of a cut layer `LEF58_SPACING` with `ADJACENTCUTS`.
+const ADJACENT: &str = "LEF58_SPACING CUT";
+
+/// The context of a cut layer `SPACING` rule that names no other form.
+const ADJACENT_PLAIN: &str = "LEF58_SPACING CUT PLAIN";
+
+/// The context of two `WITHIN` values.
+const ADJACENT_TWO_WITHIN: &str = "LEF58_SPACING CUT TWO WITHIN";
+
+/// The context of `CENTERTOCENTER` with `PRL`.
+const ADJACENT_CENTRE_PRL: &str = "LEF58_SPACING CUT CENTERTOCENTER PRL";
 
 /// The context of the run length of a `class1 TO class2 ccPrl` pair of a cut table.
 const PRL_PAIR: &str = "LEF58_SPACINGTABLE PRL PAIR";
@@ -290,16 +303,6 @@ impl Reader<'_> {
             .strip_prefix("LEF58_")
             .or_else(|| name.strip_prefix("LEF_CDN_"))
             .unwrap_or(name);
-        // Forms of a property name that belong to the other layer kind are lost as a whole.
-        let lost_form = match (base, on) {
-            ("SPACING", On::Cut) => Some(("LEF58_SPACING CUT", "SPACING")),
-            _ => None,
-        };
-        if let Some((ctx, kw)) = lost_form
-            && let Some(row) = constructs::find(ctx, kw)
-        {
-            return Err(Fail::Lost(ctx, row, span));
-        }
         // A property is read on the layer kinds the grammar here serves. On another kind the
         // references of November 2024 define it with their own grammar (`DEFINED`), or do not
         // define it, and the database reader does not apply it there (`lefinReader::layer`).
@@ -307,6 +310,8 @@ impl Reader<'_> {
             "TYPE" => None,
             // The routing and the cut layer each have their own tables.
             "SPACINGTABLE" if on == On::Routing => None,
+            // So has `SPACING`.
+            "SPACING" if on == On::Cut => None,
             "SPACING" | "EOLKEEPOUT" | "CORNERSPACING" | "WIDTHTABLE" | "PITCH"
             | "RIGHTWAYONGRIDONLY" | "RECTONLY" | "AREA" | "ENCLOSUREWITHEOL" | "LINEENDGAP" => {
                 Some(On::Routing)
@@ -323,6 +328,8 @@ impl Reader<'_> {
         }
         let base = if base == "SPACINGTABLE" && on == On::Routing {
             spacing::CTX
+        } else if base == "SPACING" && on == On::Cut {
+            ADJACENT
         } else {
             base
         };
@@ -408,6 +415,7 @@ impl Reader<'_> {
         let res = match base {
             "TYPE" => self.p_type(c, rules),
             "SPACING" => self.p_eol(c, rules),
+            ADJACENT => self.p_adjacent(c, rules),
             "EOLKEEPOUT" => self.p_keepout(c, rules),
             "LINEENDGAP" => self.p_line_end_gap(c, rules),
             "CORNERSPACING" => self.p_corner(c, rules),
@@ -608,6 +616,128 @@ impl Reader<'_> {
             enclose_cut,
         });
         Ok(())
+    }
+
+    /// `SPACING cutSpacing [CENTERTOCENTER] ADJACENTCUTS {2 | 3 | 4} WITHIN cutWithin
+    /// [EXCEPTSAMEPGNET] [ENCLOSURE [ABOVE | BELOW] enclosure [ANYCUT] [EXCEPTSAMEMETAL]
+    /// [METALMASK metalMaskNum] [METALWIDTH maxWidth]] [CUTCLASS className [TO ALL]]
+    /// [PRL prl [HORIZONTAL | VERTICAL]] ;` of a cut layer (LEF/DEF 5.8 of November 2024,
+    /// Layer (Cut), `LEF58_SPACING`). Every other form of the property, and a rule with another
+    /// clause of `ADJACENTCUTS`, is lost with a note that names it.
+    fn p_adjacent(&self, c: &mut Cur<'_>, r: &mut Rules) -> Result<(), Fail> {
+        self.first58(c, ADJACENT, "SPACING")?;
+        let spacing = self.adjacent_length(c)?;
+        let center_at = c.here();
+        let center_to_center = self.c_eat(c, "CENTERTOCENTER");
+        if !self.c_eat(c, "ADJACENTCUTS") {
+            return Err(if c.done() {
+                Self::lost_fail(ADJACENT_PLAIN, "SPACING", c.span)
+            } else {
+                self.stray58(c, ADJACENT)
+            });
+        }
+        let at = c.here();
+        let Ok(cuts @ 2..=4) = u8::try_from(self.c_int(c)?) else {
+            return Err(bad("`ADJACENTCUTS` takes 2, 3 or 4", at).into());
+        };
+        if !self.c_eat(c, "WITHIN") {
+            return Err(self.stray58(c, ADJACENT));
+        }
+        let within = self.adjacent_length(c)?;
+        if self.c_at_num(c) {
+            return Err(Self::lost_fail(ADJACENT_TWO_WITHIN, "WITHIN", c.here()));
+        }
+        let except_same_pg = self.c_eat(c, "EXCEPTSAMEPGNET");
+        let enclosure = if self.c_eat(c, "ENCLOSURE") {
+            Some(self.adjacent_enclosure(c)?)
+        } else {
+            None
+        };
+        let mut cut_class = None;
+        let mut to_all = false;
+        if self.c_eat(c, "CUTCLASS") {
+            cut_class = Some(self.class_index(c, r)?);
+            if self.c_eat(c, "TO") {
+                self.c_want(c, "ALL")?;
+                to_all = true;
+            }
+        }
+        let prl = if self.c_eat(c, "PRL") {
+            let prl = self.c_num(c)?;
+            let horizontal = if self.c_eat(c, "HORIZONTAL") {
+                Some(true)
+            } else if self.c_eat(c, "VERTICAL") {
+                Some(false)
+            } else {
+                None
+            };
+            Some(AdjacentPrl { prl, horizontal })
+        } else {
+            None
+        };
+        self.end58(c, ADJACENT)?;
+        if center_to_center && prl.is_some() {
+            return Err(Self::lost_fail(
+                ADJACENT_CENTRE_PRL,
+                "CENTERTOCENTER",
+                center_at,
+            ));
+        }
+        r.adjacent_cuts.push(AdjacentCuts {
+            spacing,
+            center_to_center,
+            cuts,
+            within,
+            except_same_pg,
+            enclosure,
+            cut_class,
+            to_all,
+            prl,
+        });
+        Ok(())
+    }
+
+    /// A length of an adjacent cut rule.
+    fn adjacent_length(&self, c: &mut Cur<'_>) -> Result<f64, Fail> {
+        let at = c.here();
+        let v = self.c_num(c)?;
+        if v < 0.0 {
+            return Err(bad("a length of `LEF58_SPACING` is not negative", at).into());
+        }
+        Ok(v)
+    }
+
+    /// `[ABOVE | BELOW] enclosure [ANYCUT] [EXCEPTSAMEMETAL] [METALMASK metalMaskNum]
+    /// [METALWIDTH maxWidth]`, after `ENCLOSURE` of an adjacent cut rule.
+    fn adjacent_enclosure(&self, c: &mut Cur<'_>) -> Result<AdjacentEnclosure, Fail> {
+        let side = if self.c_eat(c, "ABOVE") {
+            Some(EnclosureSide::Above)
+        } else if self.c_eat(c, "BELOW") {
+            Some(EnclosureSide::Below)
+        } else {
+            None
+        };
+        let enclosure = self.adjacent_length(c)?;
+        let any_cut = self.c_eat(c, "ANYCUT");
+        let except_same_metal = self.c_eat(c, "EXCEPTSAMEMETAL");
+        let mask = if self.c_eat(c, "METALMASK") {
+            Some(self.c_int(c)?)
+        } else {
+            None
+        };
+        let width = if self.c_eat(c, "METALWIDTH") {
+            Some(self.adjacent_length(c)?)
+        } else {
+            None
+        };
+        Ok(AdjacentEnclosure {
+            side,
+            enclosure,
+            any_cut,
+            except_same_metal,
+            mask,
+            width,
+        })
     }
 
     /// `EOLKEEPOUT {eolWidth | minEolWidth maxEolWidth} [RIGHTWAYONLY | WRONGWAYONLY] EXTENSION
