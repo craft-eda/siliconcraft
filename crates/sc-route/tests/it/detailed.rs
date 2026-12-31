@@ -2905,3 +2905,26 @@ fn a_via_stacked_on_a_via_gets_a_patch_for_the_area_rules_of_the_property() {
     assert_eq!(r.opens, Vec::<u32>::new());
     assert_eq!(rules_of(&t, &i, &r), [], "{:?}", r.routes[0]);
 }
+
+#[test]
+fn a_via_up_from_a_small_cell_pin_gets_a_patch_for_the_minimum_area() {
+    // The cell pin on `m1` is 40 by 40 and the other pin is on `m2` above: the path leaves the
+    // planar terminal by a via at once, so the pin and the pad are all the metal of `m1`.
+    let small = rect(880, 480, 920, 520);
+    let mut n = net(1, vec![term(900, 500, 0), term(900, 1500, 1)]);
+    n.pin_metal = vec![(0, small)];
+    let i = input(1, vec![n]);
+    let t = tech(|r| r[0].area_um2 = Some(120_000.0 / 1e6));
+    let pin = Shape {
+        layer: 0,
+        owner: Owner::Net(1),
+        rect: small,
+        class: Class::Fixed,
+    };
+    let e = store_of(t.clone(), vec![pin]);
+    let r = pass(&i, &e, &options());
+    assert_eq!(r.opens, Vec::<u32>::new());
+    let route = &r.routes[0];
+    assert!(route.wires.iter().any(|w| w.layer == 0), "{route:?}");
+    assert_eq!(rules_with(&t, &i, &r, vec![pin]), [], "{route:?}");
+}

@@ -4,7 +4,8 @@
 use sc_core::geom::Rect;
 use sc_db::library::{AreaEdgeLength, AreaRule, LayerRules, MinSize};
 use sc_drc::shape::rect;
-use sc_drc::{Engine, Measure, Partition, Rule, Scope, Shape, Tech};
+use sc_drc::{Class, Engine, Measure, Partition, Rule, Scope, Shape, Tech, Violation};
+use sc_kernel::Job;
 
 use crate::common::{layers, tech, wire};
 
@@ -298,4 +299,78 @@ fn except_rectangle_frees_rectangles_only() {
         found(&t, &[(0, 0, 300, 100), (0, 0, 100, 300)]),
         short_of((0, 0, 300, 300), 60_000, 50_000)
     );
+}
+
+/// A cell pin of net 1: a fixed shape, outside the scope `routed`.
+fn pin(x0: i32, y0: i32, x1: i32, y1: i32) -> Shape {
+    Shape {
+        class: Class::Fixed,
+        ..wire(M1, 1, x0, y0, x1, y1)
+    }
+}
+
+/// The minimum area violations of `shapes` in the scope `routed`. The full check, another set
+/// of windows, the local check, the check by tiles and an engine edited shape by shape must
+/// give the same list.
+fn routed_area(t: &Tech, shapes: &[Shape]) -> Vec<(Rule, Rect, Option<Measure>)> {
+    let rows = |v: Vec<Violation>| {
+        v.into_iter()
+            .map(|v| (v.rule, v.rect, v.measure))
+            .collect::<Vec<_>>()
+    };
+    let (e, _) = Engine::build(t.clone(), shapes.to_vec(), Scope::Routed).unwrap();
+    let full = rows(sc_drc::check_full(&e, Partition::Adaptive).unwrap());
+    let uniform = rows(sc_drc::check_full(&e, Partition::Uniform(7)).unwrap());
+    assert_eq!(uniform, full, "uniform windows");
+    let region = rect(-1000, -1000, 2000, 2000);
+    assert_eq!(rows(e.check_local(region)), full, "local check");
+    let tiled = sc_drc::check_tiled(t.clone(), shapes.to_vec(), Scope::Routed, &Job::default());
+    assert_eq!(rows(tiled.unwrap().violations), full, "tiles");
+    let (mut edited, _) = Engine::build(t.clone(), Vec::new(), Scope::Routed).unwrap();
+    for s in shapes {
+        edited.edit(&[], &[*s]);
+    }
+    let after = rows(sc_drc::check_full(&edited, Partition::Adaptive).unwrap());
+    assert_eq!(after, full, "edited engine");
+    full
+}
+
+#[test]
+fn a_via_pad_inside_a_pin_below_the_minimum_area_is_reported() {
+    // Every edge of the polygon lies on the pin, and the pad is still in the scope.
+    let t = area_tech(Some(50_000), Vec::new());
+    let shapes = [pin(0, 0, 200, 200), wire(M1, 1, 50, 50, 150, 150)];
+    assert_eq!(
+        routed_area(&t, &shapes),
+        short_of((0, 0, 200, 200), 50_000, 40_000)
+    );
+}
+
+#[test]
+fn a_via_pad_partly_outside_a_small_pin_is_reported() {
+    let t = area_tech(Some(50_000), Vec::new());
+    let shapes = [pin(0, 0, 200, 200), wire(M1, 1, 150, 50, 250, 150)];
+    assert_eq!(
+        routed_area(&t, &shapes),
+        short_of((0, 0, 250, 200), 50_000, 45_000)
+    );
+}
+
+#[test]
+fn a_pin_that_holds_the_minimum_area_with_its_routed_metal_is_clean() {
+    let t = area_tech(Some(50_000), Vec::new());
+    let big = [pin(0, 0, 300, 200), wire(M1, 1, 50, 50, 150, 150)];
+    assert_eq!(routed_area(&t, &big), []);
+    // The pad adds what the pin lacks.
+    let grown = [pin(0, 0, 200, 200), wire(M1, 1, 200, 50, 300, 150)];
+    assert_eq!(routed_area(&t, &grown), []);
+}
+
+#[test]
+fn a_small_pin_without_routed_metal_is_not_reported() {
+    let t = area_tech(Some(50_000), Vec::new());
+    assert_eq!(routed_area(&t, &[pin(0, 0, 200, 200)]), []);
+    // A routed shape of another polygon does not bring the pin into the scope.
+    let apart = [pin(0, 0, 200, 200), wire(M1, 1, 500, 0, 800, 200)];
+    assert_eq!(routed_area(&t, &apart), []);
 }

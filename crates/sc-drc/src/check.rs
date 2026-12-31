@@ -691,9 +691,9 @@ impl Engine {
                 }
             }
         }
-        let fixed_edge = p.geom.loops.iter().flatten().any(|e| e.fixed);
-        if !fixed_edge
-            && let Some(a) = t.required_area(&p.geom)
+        // The polygon has a shape in the scope (`active`), also when that shape lies wholly on
+        // fixed ones and every edge is fixed.
+        if let Some(a) = t.required_area(&p.geom)
             && p.geom.area < a
         {
             push(
