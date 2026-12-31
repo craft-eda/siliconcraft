@@ -10327,6 +10327,88 @@ mod tests {
         out
     }
 
+    /// `corpus.wire=table` adds one global route, right before `timing_legal` and after the repair
+    /// of the legal placement, in the stage `placement`, and nothing else.
+    #[test]
+    fn the_wire_table_switch_adds_one_route_before_the_legal_timing_step() {
+        let mut timing = TIMING_STEPS.to_vec();
+        timing.push(crate::pulp::wire_table::TIMING_NAME);
+        for order in [BufferOrder::Synthesis, BufferOrder::Placed] {
+            let off = steps_timed(
+                true,
+                true,
+                MacroFlow::None,
+                true,
+                &TIMING_STEPS,
+                order,
+                false,
+            );
+            let on = steps_timed(true, true, MacroFlow::None, true, &timing, order, false);
+            let at = on.iter().position(|s| *s == "groute_timing").unwrap();
+            assert_eq!(on[at - 1], "repair_legal");
+            assert_eq!(on[at + 1], "timing_legal");
+            let mut without = on.clone();
+            without.remove(at);
+            assert_eq!(without, off);
+        }
+        assert_eq!(stage_of("groute_timing"), Some("placement"));
+        // The route is a `route.global` step of the kit's grid.
+        let all = place_steps(
+            true,
+            true,
+            MacroFlow::None,
+            true,
+            &timing,
+            BufferOrder::Synthesis,
+            false,
+        );
+        assert!(all.contains(&("groute_timing", "route.global")));
+    }
+
+    /// The timing steps of an `Options` list the route only with the switch.
+    #[test]
+    fn the_options_list_the_table_route_only_with_the_switch() {
+        let mut o = options_for_arm();
+        o.timing_steps = TIMING_STEPS.iter().map(|s| (*s).to_owned()).collect();
+        assert_eq!(o.timing(), TIMING_STEPS.to_vec());
+        o.extra_sets = vec!["corpus.wire=steiner".to_owned()];
+        assert_eq!(o.timing(), TIMING_STEPS.to_vec());
+        o.extra_sets = vec!["corpus.wire=table".to_owned()];
+        assert_eq!(o.timing().last(), Some(&"groute_timing"));
+        assert_eq!(o.timing().len(), TIMING_STEPS.len() + 1);
+        // Neither switch goes to `siliconcraft run`.
+        o.extra_sets.push("corpus.wire_clock=true".to_owned());
+        o.extra_sets.push("timing.delay_calc=correlate".to_owned());
+        assert_eq!(
+            run_set_args(&o, None),
+            ["--set", "timing.delay_calc=correlate"]
+        );
+    }
+
+    /// The timer knobs of the table carry the grid of the kit; without the switch they are
+    /// those of the kit alone.
+    #[test]
+    fn the_table_knobs_replace_the_wire_model_of_the_timer_steps() {
+        let g = crate::pulp::kit_wire::RouteGrid {
+            tile_um: 6.9,
+            min_layer: "met1".into(),
+            max_layer: "met4".into(),
+            reserve: None,
+        };
+        let base = crate::pulp::kit_wire::step_knobs_of(None).unwrap();
+        let table = crate::pulp::kit_wire::step_knobs_table(None, &g, false).unwrap();
+        assert!(base.contains("\"timing.wire\" = \"steiner\""), "{base}");
+        assert!(!base.contains("table"), "{base}");
+        assert!(table.contains("\"timing.wire\" = \"table\""), "{table}");
+        assert!(table.contains("\"timing.table_tile_um\" = 6.9"), "{table}");
+        assert!(
+            table.contains("\"timing.table_layer_range\" = [\"met1\", \"met4\"]"),
+            "{table}"
+        );
+        assert!(table.contains("\"timing.table_clock\" = false"), "{table}");
+        assert!(table.contains("timing.delay_calc"), "{table}");
+    }
+
     /// Without `corpus.scan` (absent, or false) every step list is the one of the commit before the
     /// scan variant (`scan-base-steps.txt`, captured from it), not the output of this code.
     #[test]

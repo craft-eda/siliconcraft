@@ -617,7 +617,7 @@ pub fn run(o: &Options) -> Result<()> {
     println!("{} clock nets, {} nets", clock_nets.len(), d.nets.len());
     let g = d.ext::<Groute>(&GROUTE).context("no global route")?;
     let table = in_pool(o.threads, || {
-        wire_table::table(&snap, &rules, o.clock, &job)
+        wire_table::table(&snap, &rules, o.clock, &job).map_err(|e| e.message)
     })?;
     println!("estimated networks: {}", table.network_count());
     let mut arms: Vec<(&str, Option<Arc<TableWire>>)> = vec![
@@ -627,7 +627,7 @@ pub fn run(o: &Options) -> Result<()> {
     ];
     if o.source {
         let ts = in_pool(o.threads, || {
-            wire_table::table_with_source(&snap, &rules, o.clock, &job)
+            wire_table::table_with_source(&snap, &rules, o.clock, &job).map_err(|e| e.message)
         })?;
         arms.push(("table+source", Some(ts)));
     }
@@ -635,7 +635,7 @@ pub fn run(o: &Options) -> Result<()> {
         let cap = g.grid.capacity.as_ref().context("no capacity inputs")?;
         let t0 = std::time::Instant::now();
         let pt = in_pool(o.threads, || {
-            wire_table::pattern_table(&snap, cap, &rules, o.clock, &job)
+            wire_table::pattern_table(&snap, cap, &rules, o.clock, &job).map_err(|e| e.message)
         })?;
         println!(
             "pattern table: {} networks, made in {:.1} s",
