@@ -6,13 +6,15 @@
 
 pub mod codes;
 mod constructs;
-pub mod fuzz;
 mod expect;
+pub mod fuzz;
 mod lookup;
 pub mod model;
 mod read;
 
 pub use constructs::{CONSTRUCTS, INVENTORY, VERSIONS, find};
-pub use expect::{DIAG_COUPLE_FF, Expect, Fill, GROUPS, MetalGeom, TermSums, WINDOW_TRACKS, group_of};
+pub use expect::{
+    DIAG_COUPLE_FF, Expect, Fill, GROUPS, MetalGeom, TermSums, WINDOW_TRACKS, group_of,
+};
 pub use model::{Context, Row, Rules, SectionCounts, Table};
 pub use read::{MAX_ERRORS, read};

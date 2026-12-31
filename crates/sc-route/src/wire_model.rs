@@ -63,7 +63,9 @@ pub fn occupancy(
 ) -> Result<Vec<LayerOcc>, Diagnostic> {
     let layers = groute.grid.layers.len();
     let tiles = free.grid().len();
-    if free.layers().len() != layers || nominal.layers().len() != layers || supply.layers().len() != layers
+    if free.layers().len() != layers
+        || nominal.layers().len() != layers
+        || supply.layers().len() != layers
         || tiles != nominal.grid().len()
     {
         return Err(Diagnostic::new(
@@ -86,7 +88,10 @@ pub fn occupancy(
                 let along = free.along(l, tile).max(1);
                 #[allow(clippy::cast_precision_loss, reason = "a length in DBU")]
                 let s = f64::from(demand.get(l, t)) / along as f64;
-                #[allow(clippy::cast_possible_truncation, reason = "occupancy is stored in f32")]
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    reason = "occupancy is stored in f32"
+                )]
                 {
                     o.tracks.push(n as f32);
                     o.supply.push((n - f).max(0.0) as f32);
@@ -182,5 +187,7 @@ pub fn run_laws(groute: &Groute, grid: &RouteGrid) -> Vec<sc_grid::rates::Length
             lens[l].push((centre(b) - centre(a)).abs() as f64 / 1000.0);
         }
     }
-    lens.into_iter().map(sc_grid::rates::LengthLaw::new).collect()
+    lens.into_iter()
+        .map(sc_grid::rates::LengthLaw::new)
+        .collect()
 }

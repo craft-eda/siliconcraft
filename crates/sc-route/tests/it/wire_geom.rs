@@ -84,7 +84,9 @@ fn groute() -> Groute {
 fn one(g: &Groute, f: &RateField, pins: &[(i64, i64)]) -> NetRc {
     let rg = g.route_grid(None).unwrap();
     let pins = pins.to_vec();
-    net_rcs_pins(g, &rg, f, &move |_, out| out.extend_from_slice(&pins)).unwrap().remove(0)
+    net_rcs_pins(g, &rg, f, &move |_, out| out.extend_from_slice(&pins))
+        .unwrap()
+        .remove(0)
 }
 
 fn close(a: f64, b: f64) -> bool {
@@ -114,7 +116,13 @@ fn an_l_over_two_layers_is_as_long_as_the_distance_between_its_pins() {
     assert!(close(total, 30.42), "{:?}", rc.len_um);
     // The stack of the bend (0.01), the pin on the first layer (0.02 below it) and the pin on
     // the second (0.02 and the stack between the layers, 0.01).
-    assert!(close(rc.r_kohm, rc.len_um[0] * 0.001 + rc.len_um[1] * 0.002 + 0.06), "{rc:?}");
+    assert!(
+        close(
+            rc.r_kohm,
+            rc.len_um[0] * 0.001 + rc.len_um[1] * 0.002 + 0.06
+        ),
+        "{rc:?}"
+    );
 }
 
 #[test]

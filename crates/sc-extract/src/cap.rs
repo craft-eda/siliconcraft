@@ -180,10 +180,7 @@ pub(crate) fn node_caps(
             if k > 0 && reported.insert((1, metal, ctx_list[0], 0)) {
                 issues.push(Issue::new(
                     IssueKind::Fallback,
-                    format!(
-                        "metal {metal}, {} replaced by {ctx}",
-                        ctx_list[0]
-                    ),
+                    format!("metal {metal}, {} replaced by {ctx}", ctx_list[0]),
                 ));
             }
             if let Some(&nw) = tech.narrowest.get(&(metal, ctx))
@@ -211,7 +208,8 @@ pub(crate) fn node_caps(
             let (low_ctx, low_w) =
                 low_row(rules, metal, far_um, c.low_ctx).unwrap_or((ctx, width_um));
             let len_um = f64::from(c.t1 - c.t0) / 1000.0;
-            let cls = probe.map(|pr| note_cut(pr, &mut seen, wire, layer.pitch, metal, &c, ctx, len_um));
+            let cls =
+                probe.map(|pr| note_cut(pr, &mut seen, wire, layer.pitch, metal, &c, ctx, len_um));
             let side = |ctx: Context, w: f64, spacing: Option<i64>, same: bool, source: bool| {
                 same_net_row(per_um(ctx, w, spacing), ctx, same, source)
             };
@@ -224,7 +222,9 @@ pub(crate) fn node_caps(
                 terms.fringe[g as usize] += len_um * lo.0;
                 terms.coupling[g as usize] += len_um * lo.1;
                 if let Some(cl) = cls {
-                    let m = usize::from(metal).saturating_sub(1).min(crate::probe::METALS - 1);
+                    let m = usize::from(metal)
+                        .saturating_sub(1)
+                        .min(crate::probe::METALS - 1);
                     seen[cl].cap[m][g as usize][0] += len_um * lo.0;
                     seen[cl].cap[m][g as usize][1] += len_um * lo.1;
                 }
@@ -233,7 +233,9 @@ pub(crate) fn node_caps(
                 terms.fringe[g as usize] += len_um * hi.0;
                 terms.coupling[g as usize] += len_um * hi.1;
                 if let Some(cl) = cls {
-                    let m = usize::from(metal).saturating_sub(1).min(crate::probe::METALS - 1);
+                    let m = usize::from(metal)
+                        .saturating_sub(1)
+                        .min(crate::probe::METALS - 1);
                     seen[cl].cap[m][g as usize][0] += len_um * hi.0;
                     seen[cl].cap[m][g as usize][1] += len_um * hi.1;
                 }
@@ -272,7 +274,11 @@ fn note_cut(
     use crate::probe::{DISTANCES, METALS};
     let mid = i64::from(c.t0 / 2 + c.t1 / 2);
     let fixed = i64::from(wire.fixed);
-    let (x, y) = if wire.horiz { (mid, fixed) } else { (fixed, mid) };
+    let (x, y) = if wire.horiz {
+        (mid, fixed)
+    } else {
+        (fixed, mid)
+    };
     let class = (pr.class_of)(metal, x, y);
     if seen.len() <= class {
         seen.resize(class + 1, crate::probe::ClassSums::default());
@@ -285,7 +291,9 @@ fn note_cut(
     for side in [c.low, c.high] {
         let k = side.map_or(0, |s| {
             if pitch > 0 {
-                usize::try_from(((s + width) + pitch / 2) / pitch).unwrap_or(0).clamp(1, DISTANCES - 1)
+                usize::try_from(((s + width) + pitch / 2) / pitch)
+                    .unwrap_or(0)
+                    .clamp(1, DISTANCES - 1)
             } else {
                 0
             }

@@ -310,7 +310,11 @@ pub fn run(o: &Options) -> Result<()> {
         let o = &occ[gl];
         let n = f64::from(o.tracks[tile]);
         let others = f64::from(o.supply[tile]) + (f64::from(o.signal[tile]) - 1.0).max(0.0);
-        if n > 1.0 { (others / (n - 1.0)).clamp(0.0, 1.0) } else { 1.0 }
+        if n > 1.0 {
+            (others / (n - 1.0)).clamp(0.0, 1.0)
+        } else {
+            1.0
+        }
     };
     let class_of = |metal: u8, x: i64, y: i64| -> usize {
         let Some(gl) = layers.iter().position(|l| l.metal == usize::from(metal)) else {
@@ -319,11 +323,15 @@ pub fn run(o: &Options) -> Result<()> {
         let p = occupancy_p(gl, tile_of(x, y));
         1 + usize::from(p >= 0.3) + usize::from(p >= 0.6) + usize::from(p >= 0.85)
     };
-    let probe = o.terms.then(|| sc_extract::probe::Probe::new(CLASSES, &class_of));
-    let ((nets, _), ext_group_terms) = sc_extract::extract_probed(&snap, &rules, &metal_of, &job, probe.as_ref())
-        .map_err(|e| anyhow!("{}", e.message))?;
-    let ext_terms: Vec<sc_extract::probe::ClassSums> =
-        probe.map(sc_extract::probe::Probe::into_sums).unwrap_or_default();
+    let probe = o
+        .terms
+        .then(|| sc_extract::probe::Probe::new(CLASSES, &class_of));
+    let ((nets, _), ext_group_terms) =
+        sc_extract::extract_probed(&snap, &rules, &metal_of, &job, probe.as_ref())
+            .map_err(|e| anyhow!("{}", e.message))?;
+    let ext_terms: Vec<sc_extract::probe::ClassSums> = probe
+        .map(sc_extract::probe::Probe::into_sums)
+        .unwrap_or_default();
     println!("extraction {:.1} s", t.elapsed().as_secs_f64());
     let mut ext: Vec<Option<(f64, f64)>> = vec![None; n_nets];
     for (net, rc) in &nets {
@@ -336,7 +344,9 @@ pub fn run(o: &Options) -> Result<()> {
         if !*d.pins.alive.get(i) {
             continue;
         }
-        let Some(net) = d.pins.net.get(i) else { continue };
+        let Some(net) = d.pins.net.get(i) else {
+            continue;
+        };
         if net.index() >= n_nets {
             continue;
         }
@@ -348,7 +358,9 @@ pub fn run(o: &Options) -> Result<()> {
         if !*d.io_pins.alive.get(i) {
             continue;
         }
-        let Some(net) = d.ports.net_of(*d.io_pins.port.get(i)) else { continue };
+        let Some(net) = d.ports.net_of(*d.io_pins.port.get(i)) else {
+            continue;
+        };
         if net.index() >= n_nets {
             continue;
         }
@@ -369,7 +381,8 @@ pub fn run(o: &Options) -> Result<()> {
             }
         }
     }
-    let pins_fn = |net: u32, out: &mut Vec<(i64, i64)>| out.extend_from_slice(&pins_of[net as usize]);
+    let pins_fn =
+        |net: u32, out: &mut Vec<(i64, i64)>| out.extend_from_slice(&pins_of[net as usize]);
     let no_access = |_: u32, _: &mut Vec<(usize, f64)>| {};
 
     // Timing of the model at each thread count.
@@ -440,7 +453,9 @@ pub fn run(o: &Options) -> Result<()> {
     let mut seg_centre = vec![0.0_f64; layers.len()];
     let mut seg_zero = vec![0.0_f64; layers.len()];
     for (slot, &layer) in by_layer.layers.iter().enumerate() {
-        let Some(lib_pos) = Some(layer.index()) else { continue };
+        let Some(lib_pos) = Some(layer.index()) else {
+            continue;
+        };
         if lib_layers.get(lib_pos).map(|l| l.kind) != Some(LayerKind::Routing) {
             continue;
         }
@@ -464,9 +479,17 @@ pub fn run(o: &Options) -> Result<()> {
             }
             // Pieces per tile along the centre line, the box adding the width at the ends.
             let (lo, hi, across) = if horiz {
-                (i64::from(a.x.min(b.x)), i64::from(a.x.max(b.x)), i64::from(a.y))
+                (
+                    i64::from(a.x.min(b.x)),
+                    i64::from(a.x.max(b.x)),
+                    i64::from(a.y),
+                )
             } else {
-                (i64::from(a.y.min(b.y)), i64::from(a.y.max(b.y)), i64::from(a.x))
+                (
+                    i64::from(a.y.min(b.y)),
+                    i64::from(a.y.max(b.y)),
+                    i64::from(a.x),
+                )
             };
             let (along_axis, across_axis) = if horiz { (ax, ay) } else { (ay, ax) };
             let (i0, i1) = (along_axis.at(lo), along_axis.at(hi));
@@ -486,7 +509,11 @@ pub fn run(o: &Options) -> Result<()> {
                 if len == 0 {
                     continue;
                 }
-                let tile = if horiz { grid.index(i, j) } else { grid.index(j, i) };
+                let tile = if horiz {
+                    grid.index(i, j)
+                } else {
+                    grid.index(j, i)
+                };
                 #[allow(clippy::cast_precision_loss, reason = "a length in DBU")]
                 let um = len as f64 / 1000.0;
                 #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
@@ -495,7 +522,8 @@ pub fn run(o: &Options) -> Result<()> {
                 det_len[net.index()][gl] += um;
                 let o = &occ[gl];
                 let n = f64::from(o.tracks[tile]).max(1.0);
-                fill_sum[net.index()] += um * ((f64::from(o.signal[tile]) + f64::from(o.supply[tile])) / n).min(1.0);
+                fill_sum[net.index()] +=
+                    um * ((f64::from(o.signal[tile]) + f64::from(o.supply[tile])) / n).min(1.0);
                 total_det += um;
                 if want_terms && i == i0 {
                     seg_count[gl] += 1.0;
@@ -511,7 +539,10 @@ pub fn run(o: &Options) -> Result<()> {
                             expect.neighbour_law(pn),
                         )
                     });
-                    let cls = 1 + usize::from(pn >= 0.3) + usize::from(pn >= 0.6) + usize::from(pn >= 0.85);
+                    let cls = 1
+                        + usize::from(pn >= 0.3)
+                        + usize::from(pn >= 0.6)
+                        + usize::from(pn >= 0.85);
                     let m = metal - 1;
                     for g in 0..4 {
                         model_sums[cls].length[m][g] += um * law[g];
@@ -533,7 +564,8 @@ pub fn run(o: &Options) -> Result<()> {
                         }
                         let rm = expect.group_rates(metal, &fills, &w_model);
                         let rr = expect.group_rates(metal, &fills, &w_real);
-                        let dot = |sh: &[f64; 4], r: &[f64; 4]| (0..4).map(|g| sh[g] * r[g]).sum::<f64>();
+                        let dot =
+                            |sh: &[f64; 4], r: &[f64; 4]| (0..4).map(|g| sh[g] * r[g]).sum::<f64>();
                         variants[m][0] += um * dot(law, &rm);
                         variants[m][1] += um * dot(&re, &rm);
                         variants[m][2] += um * dot(law, &rr);
@@ -550,7 +582,15 @@ pub fn run(o: &Options) -> Result<()> {
     }
     if want_terms {
         for (l, lr) in layers.iter().enumerate() {
-            println!("layer {} wire segments {:8.0} (zero length {:8.0}), centre line {:10.0} um, width {:.2} um: the overhang of the wire boxes is {:10.0} um", lib_layers[positions[l]].name, seg_count[l], seg_zero[l], seg_centre[l], lr.width_um, seg_count[l] * lr.width_um);
+            println!(
+                "layer {} wire segments {:8.0} (zero length {:8.0}), centre line {:10.0} um, width {:.2} um: the overhang of the wire boxes is {:10.0} um",
+                lib_layers[positions[l]].name,
+                seg_count[l],
+                seg_zero[l],
+                seg_centre[l],
+                lr.width_um,
+                seg_count[l] * lr.width_um
+            );
         }
     }
     // The mean rate of the extraction over the nets that have a route.
@@ -568,15 +608,21 @@ pub fn run(o: &Options) -> Result<()> {
 
     if want_terms {
         print_resistance(&nets, &model, &layers, lib_layers, &positions);
-        print_terms(&ext_terms, &model_sums, &ext_group_terms, model_diag, &variants);
+        print_terms(
+            &ext_terms,
+            &model_sums,
+            &ext_group_terms,
+            model_diag,
+            &variants,
+        );
     }
 
     // The estimate of the timer.
     let mut est: BTreeMap<String, f64> = BTreeMap::new();
     if let Some(p) = &o.estimate {
         let data = std::fs::read(p)?;
-        let (spef, _) =
-            sc_spef::read(&data, &p.display().to_string()).map_err(|e| anyhow!("{}", e[0].message))?;
+        let (spef, _) = sc_spef::read(&data, &p.display().to_string())
+            .map_err(|e| anyhow!("{}", e[0].message))?;
         for n in &spef.nets {
             est.insert(key_of(&n.name, n.bit), n.caps.iter().map(|c| c.ff).sum());
         }
@@ -620,25 +666,52 @@ pub fn run(o: &Options) -> Result<()> {
             ext_diag: ext_diag[i],
             det_diag: det_diag[i],
             layer,
-            fill: if det_um > 0.0 { fill_sum[i] / det_um } else { 0.0 },
+            fill: if det_um > 0.0 {
+                fill_sum[i] / det_um
+            } else {
+                0.0
+            },
         });
     }
     println!("{} nets with a route and an extraction", rows.len());
-    for (lo, hi) in [(0.0, 10.0), (10.0, 30.0), (30.0, 100.0), (100.0, f64::INFINITY), (0.0, f64::INFINITY)] {
-        let sel: Vec<&Row> = rows.iter().filter(|r| r.det_um >= lo && r.det_um < hi).collect();
-        let (mu, du, gu): (f64, f64, f64) = sel.iter().fold((0.0, 0.0, 0.0), |a, r| (a.0 + r.model_um, a.1 + r.det_um, a.2 + r.gr_um));
-        println!("length {lo}-{hi} um: model over detailed {:.3}, global route over detailed {:.3}", mu / du, gu / du);
+    for (lo, hi) in [
+        (0.0, 10.0),
+        (10.0, 30.0),
+        (30.0, 100.0),
+        (100.0, f64::INFINITY),
+        (0.0, f64::INFINITY),
+    ] {
+        let sel: Vec<&Row> = rows
+            .iter()
+            .filter(|r| r.det_um >= lo && r.det_um < hi)
+            .collect();
+        let (mu, du, gu): (f64, f64, f64) = sel.iter().fold((0.0, 0.0, 0.0), |a, r| {
+            (a.0 + r.model_um, a.1 + r.det_um, a.2 + r.gr_um)
+        });
+        println!(
+            "length {lo}-{hi} um: model over detailed {:.3}, global route over detailed {:.3}",
+            mu / du,
+            gu / du
+        );
     }
 
     // The tables.
     let mut classes: Vec<Class> = vec![("all".into(), Box::new(|_| true))];
-    for (lo, hi) in [(0.0, 10.0), (10.0, 30.0), (30.0, 100.0), (100.0, f64::INFINITY)] {
+    for (lo, hi) in [
+        (0.0, 10.0),
+        (10.0, 30.0),
+        (30.0, 100.0),
+        (100.0, f64::INFINITY),
+    ] {
         let label = if hi.is_finite() {
             format!("detailed length {lo}-{hi} um")
         } else {
             format!("detailed length {lo}+ um")
         };
-        classes.push((label, Box::new(move |r: &Row| r.det_um >= lo && r.det_um < hi)));
+        classes.push((
+            label,
+            Box::new(move |r: &Row| r.det_um >= lo && r.det_um < hi),
+        ));
     }
     for l in 0..layers.len() {
         let name = lib_layers[positions[l]].name.clone();
@@ -650,13 +723,9 @@ pub fn run(o: &Options) -> Result<()> {
     let mut fills: Vec<f64> = rows.iter().map(|r| r.fill).collect();
     fills.sort_by(f64::total_cmp);
     let (f1, f2) = (percentile(&fills, 1.0 / 3.0), percentile(&fills, 2.0 / 3.0));
-    for (k, (lo, hi)) in [
-        (f64::NEG_INFINITY, f1),
-        (f1, f2),
-        (f2, f64::INFINITY),
-    ]
-    .into_iter()
-    .enumerate()
+    for (k, (lo, hi)) in [(f64::NEG_INFINITY, f1), (f1, f2), (f2, f64::INFINITY)]
+        .into_iter()
+        .enumerate()
     {
         classes.push((
             format!("fill third {} (below {f1:.2}, {f2:.2})", k + 1),
@@ -676,23 +745,36 @@ pub fn run(o: &Options) -> Result<()> {
         let _ = write!(text, "  {n:<20}");
     }
     text.push('\n');
-    let _ = writeln!(text, "{:<34}{:>6}  (each arm: bias rms_fF p10-p90 of the ratio to the extraction)", "", "");
+    let _ = writeln!(
+        text,
+        "{:<34}{:>6}  (each arm: bias rms_fF p10-p90 of the ratio to the extraction)",
+        "", ""
+    );
     for (name, f) in &classes {
         let sel: Vec<&Row> = rows.iter().filter(|r| f(r)).collect();
         let _ = write!(text, "{name:<34}{:>6}", sel.len());
         for (_, a) in &arms {
-            let pairs: Vec<(f64, f64)> = sel.iter().filter_map(|r| a(r).map(|v| (v, r.ext))).collect();
+            let pairs: Vec<(f64, f64)> = sel
+                .iter()
+                .filter_map(|r| a(r).map(|v| (v, r.ext)))
+                .collect();
             let _ = write!(text, "  {:<20}", stats(&pairs));
         }
         text.push('\n');
     }
     // The resistance.
     let rp: Vec<(f64, f64)> = rows.iter().map(|r| (r.model_r, r.ext_r)).collect();
-    let _ = writeln!(text, "\nresistance (sum of the pieces, kOhm), model against extraction: {}", stats(&rp));
+    let _ = writeln!(
+        text,
+        "\nresistance (sum of the pieces, kOhm), model against extraction: {}",
+        stats(&rp)
+    );
     print!("{text}");
 
     if let Some(p) = &o.out {
-        let mut t = String::from("net\text_c\text_r\test_c\tmodel_c\tmodel_r\text_diag\tdet_diag\tgr_c\tdet_c\tlen_c\tdet_um\tgr_um\tlayer\tfill\n");
+        let mut t = String::from(
+            "net\text_c\text_r\test_c\tmodel_c\tmodel_r\text_diag\tdet_diag\tgr_c\tdet_c\tlen_c\tdet_um\tgr_um\tlayer\tfill\n",
+        );
         for r in &rows {
             let _ = writeln!(
                 t,
@@ -745,60 +827,145 @@ fn print_terms(
     };
     let (e, m) = (sum(ext), sum(model));
     let diag: f64 = totals.iter().map(|(_, t)| t.fringe[4]).sum();
-    println!("\nterms by metal and group, model over extraction (fringe, coupling), fF of extraction in brackets");
+    println!(
+        "\nterms by metal and group, model over extraction (fringe, coupling), fF of extraction in brackets"
+    );
     for metal in 0..METALS {
         let le: f64 = e.length[metal].iter().take(4).sum();
         if le <= 0.0 {
             continue;
         }
-        let mut line = format!("metal {} length ext {:9.0} um model {:9.0} um |", metal + 1, le, m.length[metal].iter().take(4).sum::<f64>());
+        let mut line = format!(
+            "metal {} length ext {:9.0} um model {:9.0} um |",
+            metal + 1,
+            le,
+            m.length[metal].iter().take(4).sum::<f64>()
+        );
         for g in 0..4 {
             let (ef, ec) = (e.cap[metal][g][0], e.cap[metal][g][1]);
             let (mf, mc) = (m.cap[metal][g][0], m.cap[metal][g][1]);
-            let r = |a: f64, b: f64| if b > 0.0 { format!("{:5.2}", a / b) } else { "    -".to_owned() };
-            line += &format!(" {} {} {} [{:.0}+{:.0}]", GROUP[g], r(mf, ef), r(mc, ec), ef, ec);
+            let r = |a: f64, b: f64| {
+                if b > 0.0 {
+                    format!("{:5.2}", a / b)
+                } else {
+                    "    -".to_owned()
+                }
+            };
+            line += &format!(
+                " {} {} {} [{:.0}+{:.0}]",
+                GROUP[g],
+                r(mf, ef),
+                r(mc, ec),
+                ef,
+                ec
+            );
         }
         println!("{line}");
     }
     let (te, tm): (f64, f64) = (
-        (0..METALS).flat_map(|k| (0..4).map(move |g| (k, g))).map(|(k, g)| e.cap[k][g][0] + e.cap[k][g][1]).sum(),
-        (0..METALS).flat_map(|k| (0..4).map(move |g| (k, g))).map(|(k, g)| m.cap[k][g][0] + m.cap[k][g][1]).sum(),
+        (0..METALS)
+            .flat_map(|k| (0..4).map(move |g| (k, g)))
+            .map(|(k, g)| e.cap[k][g][0] + e.cap[k][g][1])
+            .sum(),
+        (0..METALS)
+            .flat_map(|k| (0..4).map(move |g| (k, g)))
+            .map(|(k, g)| m.cap[k][g][0] + m.cap[k][g][1])
+            .sum(),
     );
-    println!("wire terms without the diagonal: extraction {te:.0} fF, model {tm:.0} fF, ratio {:.3}", tm / te);
-    println!("diagonal: extraction {diag:.0} fF ({:.1} % of the net total), model {model_diag:.0} fF, ratio {:.3}", 100.0 * diag / (te + diag), model_diag / diag);
-    println!("\nwire terms (no diagonal) of the model with the laws of the model or of the extraction, over the extraction, by metal");
+    println!(
+        "wire terms without the diagonal: extraction {te:.0} fF, model {tm:.0} fF, ratio {:.3}",
+        tm / te
+    );
+    println!(
+        "diagonal: extraction {diag:.0} fF ({:.1} % of the net total), model {model_diag:.0} fF, ratio {:.3}",
+        100.0 * diag / (te + diag),
+        model_diag / diag
+    );
+    println!(
+        "\nwire terms (no diagonal) of the model with the laws of the model or of the extraction, over the extraction, by metal"
+    );
     println!("metal    model laws  extraction context  extraction distances  both");
     for metal in 0..METALS {
-        let te: f64 = (0..4).map(|g| e.cap[metal][g][0] + e.cap[metal][g][1]).sum();
+        let te: f64 = (0..4)
+            .map(|g| e.cap[metal][g][0] + e.cap[metal][g][1])
+            .sum();
         if te <= 0.0 {
             continue;
         }
         let v = variants[metal];
-        println!("metal {}  {:8.3}  {:8.3}  {:8.3}  {:8.3}", metal + 1, v[0] / te, v[1] / te, v[2] / te, v[3] / te);
+        println!(
+            "metal {}  {:8.3}  {:8.3}  {:8.3}  {:8.3}",
+            metal + 1,
+            v[0] / te,
+            v[1] / te,
+            v[2] / te,
+            v[3] / te
+        );
     }
-    let te: f64 = (0..METALS).flat_map(|k| (0..4).map(move |g| (k, g))).map(|(k, g)| e.cap[k][g][0] + e.cap[k][g][1]).sum();
-    let tv: Vec<f64> = (0..4).map(|i| variants.iter().map(|v| v[i]).sum::<f64>() / te).collect();
-    println!("all      {:8.3}  {:8.3}  {:8.3}  {:8.3}", tv[0], tv[1], tv[2], tv[3]);
-    println!("\ncontext share of the length (over0 overn under ou), extraction | model, per class of fill and in all");
-    for (ci, name) in ["outside", "p<0.3", "p<0.6", "p<0.85", "p>=0.85"].iter().enumerate() {
+    let te: f64 = (0..METALS)
+        .flat_map(|k| (0..4).map(move |g| (k, g)))
+        .map(|(k, g)| e.cap[k][g][0] + e.cap[k][g][1])
+        .sum();
+    let tv: Vec<f64> = (0..4)
+        .map(|i| variants.iter().map(|v| v[i]).sum::<f64>() / te)
+        .collect();
+    println!(
+        "all      {:8.3}  {:8.3}  {:8.3}  {:8.3}",
+        tv[0], tv[1], tv[2], tv[3]
+    );
+    println!(
+        "\ncontext share of the length (over0 overn under ou), extraction | model, per class of fill and in all"
+    );
+    for (ci, name) in ["outside", "p<0.3", "p<0.6", "p<0.85", "p>=0.85"]
+        .iter()
+        .enumerate()
+    {
         let (ce, cm) = (&ext[ci], &model[ci]);
-        let (te, tm): (f64, f64) = (ce.length.iter().flat_map(|r| r.iter().take(4)).sum(), cm.length.iter().flat_map(|r| r.iter().take(4)).sum());
+        let (te, tm): (f64, f64) = (
+            ce.length.iter().flat_map(|r| r.iter().take(4)).sum(),
+            cm.length.iter().flat_map(|r| r.iter().take(4)).sum(),
+        );
         if te <= 0.0 {
             continue;
         }
-        let sh = |c: &ClassSums, t: f64| (0..4).map(|g| format!("{:5.3}", c.length.iter().map(|r| r[g]).sum::<f64>() / t)).collect::<Vec<_>>().join(" ");
+        let sh = |c: &ClassSums, t: f64| {
+            (0..4)
+                .map(|g| format!("{:5.3}", c.length.iter().map(|r| r[g]).sum::<f64>() / t))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
         println!("{name:<8} {:9.0} um  {} | {}", te, sh(ce, te), sh(cm, tm));
     }
-    println!("\nneighbour distance in tracks (none, 1, 2, 3, 4+), share of the sides, extraction | model, by metal and class");
+    println!(
+        "\nneighbour distance in tracks (none, 1, 2, 3, 4+), share of the sides, extraction | model, by metal and class"
+    );
     for metal in 0..METALS {
-        for (ci, name) in ["outside", "p<0.3", "p<0.6", "p<0.85", "p>=0.85"].iter().enumerate() {
+        for (ci, name) in ["outside", "p<0.3", "p<0.6", "p<0.85", "p>=0.85"]
+            .iter()
+            .enumerate()
+        {
             let (ce, cm) = (&ext[ci].side[metal], &model[ci].side[metal]);
             let (te, tm): (f64, f64) = (ce.iter().sum(), cm.iter().sum());
             if te <= 0.0 || tm <= 0.0 {
                 continue;
             }
-            let sh = |c: &[f64; 11], t: f64| format!("{:5.3} {:5.3} {:5.3} {:5.3} {:5.3}", c[0] / t, c[1] / t, c[2] / t, c[3] / t, c[4..].iter().sum::<f64>() / t);
-            println!("metal {} {name:<8} {:9.0} um  {} | {}", metal + 1, te / 2.0, sh(ce, te), sh(cm, tm));
+            let sh = |c: &[f64; 11], t: f64| {
+                format!(
+                    "{:5.3} {:5.3} {:5.3} {:5.3} {:5.3}",
+                    c[0] / t,
+                    c[1] / t,
+                    c[2] / t,
+                    c[3] / t,
+                    c[4..].iter().sum::<f64>() / t
+                )
+            };
+            println!(
+                "metal {} {name:<8} {:9.0} um  {} | {}",
+                metal + 1,
+                te / 2.0,
+                sh(ce, te),
+                sh(cm, tm)
+            );
         }
     }
 }
@@ -806,7 +973,11 @@ fn print_terms(
 #[allow(clippy::needless_range_loop, reason = "indexed by group and distance")]
 /// The context shares and the neighbour distance law (index `k - 1`, last: none) of the
 /// extraction in a class of fill on a metal.
-fn real_laws(ext: &[sc_extract::probe::ClassSums], class: usize, metal: usize) -> ([f64; 4], Vec<f64>) {
+fn real_laws(
+    ext: &[sc_extract::probe::ClassSums],
+    class: usize,
+    metal: usize,
+) -> ([f64; 4], Vec<f64>) {
     let c = &ext[class];
     let len: f64 = c.length[metal].iter().take(4).sum();
     let mut share = [0.0; 4];
@@ -844,7 +1015,8 @@ fn print_resistance(
     // Extraction: per class (wire on a layer or a via between two layers), the total, the part
     // on a resistor next to a pin node, the part that dangles (no pin behind it).
     let mut ext: BTreeMap<String, [f64; 3]> = BTreeMap::new();
-    let name = |l: Option<LayerId>| l.map_or("?".to_owned(), |l| lib_layers[l.index()].name.clone());
+    let name =
+        |l: Option<LayerId>| l.map_or("?".to_owned(), |l| lib_layers[l.index()].name.clone());
     for (_, rc) in nets {
         let n = rc.nodes.len();
         let mut degree = vec![0_u32; n];
@@ -880,7 +1052,14 @@ fn print_resistance(
                 format!("wire {}", name(la))
             } else {
                 let (x, y) = (name(la), name(lb));
-                format!("via {}", if x < y { format!("{x}-{y}") } else { format!("{y}-{x}") })
+                format!(
+                    "via {}",
+                    if x < y {
+                        format!("{x}-{y}")
+                    } else {
+                        format!("{y}-{x}")
+                    }
+                )
             };
             let e = ext.entry(class).or_insert([0.0; 3]);
             e[0] += r;
@@ -896,13 +1075,16 @@ fn print_resistance(
     let mut mdl: BTreeMap<String, f64> = BTreeMap::new();
     for m in model {
         for (l, um) in m.len_um.iter().enumerate() {
-            *mdl.entry(format!("wire {}", lib_layers[positions[l]].name)).or_insert(0.0) += um * layers[l].r_kohm_per_um;
+            *mdl.entry(format!("wire {}", lib_layers[positions[l]].name))
+                .or_insert(0.0) += um * layers[l].r_kohm_per_um;
         }
     }
     let wires: f64 = mdl.values().sum();
     let all_model: f64 = model.iter().map(|m| m.r_kohm).sum();
     mdl.insert("via (all)".to_owned(), all_model - wires);
-    println!("\nresistance by class, kOhm summed over the nets: extraction (total | next to a pin | dangling) and model");
+    println!(
+        "\nresistance by class, kOhm summed over the nets: extraction (total | next to a pin | dangling) and model"
+    );
     let (mut te, mut tm) = (0.0, 0.0);
     let mut keys: Vec<&String> = ext.keys().chain(mdl.keys()).collect();
     keys.sort();
@@ -912,7 +1094,14 @@ fn print_resistance(
         let m = mdl.get(k).copied().unwrap_or(0.0);
         te += e[0];
         tm += m;
-        println!("{k:<18} {:10.1} | {:10.1} | {:10.1}   model {:10.1}", e[0], e[1], e[2], m);
+        println!(
+            "{k:<18} {:10.1} | {:10.1} | {:10.1}   model {:10.1}",
+            e[0], e[1], e[2], m
+        );
     }
-    println!("{:<18} {te:10.1}   model {tm:10.1}   ratio {:.3}", "all", tm / te);
+    println!(
+        "{:<18} {te:10.1}   model {tm:10.1}   ratio {:.3}",
+        "all",
+        tm / te
+    );
 }

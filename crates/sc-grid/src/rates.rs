@@ -112,7 +112,10 @@ impl RateField {
         let tiles = grid.len();
         let mut rate: Vec<Vec<f64>> = vec![vec![0.0; tiles]; layers.len()];
         let mut src: Vec<Vec<f64>> = vec![vec![0.0; tiles]; layers.len()];
-        let source_min_um: Vec<f64> = layers.iter().map(|l| expect.source_overlap_um(l.metal)).collect();
+        let source_min_um: Vec<f64> = layers
+            .iter()
+            .map(|l| expect.source_overlap_um(l.metal))
+            .collect();
         let metals = expect.metal_count();
         for l in 0..layers.len() {
             let mut out = std::mem::take(&mut rate[l]);
@@ -165,7 +168,8 @@ impl RateField {
                     }
                     let o = &occ[l];
                     let n = f64::from(o.tracks[tile]);
-                    let others = f64::from(o.supply[tile]) + (f64::from(o.signal[tile]) - 1.0).max(0.0);
+                    let others =
+                        f64::from(o.supply[tile]) + (f64::from(o.signal[tile]) - 1.0).max(0.0);
                     let p = if n > 1.0 { others / (n - 1.0) } else { 1.0 };
                     *v = expect.rate(layers[l].metal, p, &fills);
                 }

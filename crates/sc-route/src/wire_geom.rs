@@ -119,7 +119,13 @@ fn pin_stack(field: &RateField, layer: usize) -> f64 {
 
 /// Adds the landing pads of a via stack at (`x`, `y`): one width of wire on every layer of the
 /// stack between the layers `a` and `b` that carries no run of its own there.
-fn pads(rc: &mut NetRc, grid: &RouteGrid, field: &RateField, (a, b): (usize, usize), (x, y): (i64, i64)) {
+fn pads(
+    rc: &mut NetRc,
+    grid: &RouteGrid,
+    field: &RateField,
+    (a, b): (usize, usize),
+    (x, y): (i64, i64),
+) {
     let [ax, ay] = grid.tiles().axis();
     let tile = grid.tiles().index(ax.at(x), ay.at(y));
     for l in a.min(b) + 1..a.max(b) {
@@ -224,7 +230,12 @@ fn tree_net(
     let (h, v) = (usize::from(h), usize::from(v));
     for &(p, q) in &tree.edges {
         let (a, b) = (tree.nodes[p as usize], tree.nodes[q as usize]);
-        let (ax, ay, bx, by) = (i64::from(a.x), i64::from(a.y), i64::from(b.x), i64::from(b.y));
+        let (ax, ay, bx, by) = (
+            i64::from(a.x),
+            i64::from(a.y),
+            i64::from(b.x),
+            i64::from(b.y),
+        );
         if ax != bx {
             add_segment(rc, grid, field, h, true, ay, (ax, bx));
         }
@@ -255,7 +266,13 @@ fn median(v: &mut [i64]) -> Option<i64> {
     clippy::many_single_char_names,
     reason = "runs, joins, pins, sweeps, sums in order; k and q index runs, p a pin, g a group"
 )]
-fn wired_net(r: &NetRoute<'_>, at: &[(i64, i64)], grid: &RouteGrid, field: &RateField, rc: &mut NetRc) {
+fn wired_net(
+    r: &NetRoute<'_>,
+    at: &[(i64, i64)],
+    grid: &RouteGrid,
+    field: &RateField,
+    rc: &mut NetRc,
+) {
     let [ax, ay] = grid.tiles().axis();
     let mut runs: Vec<Run> = r
         .wires
@@ -318,7 +335,11 @@ fn wired_net(r: &NetRoute<'_>, at: &[(i64, i64)], grid: &RouteGrid, field: &Rate
             }
             k += 1;
             let members: Vec<usize> = (0..runs.len())
-                .filter(|&q| runs[q].layer >= first && runs[q].layer <= last + 1 && covers(&runs[q], col, row))
+                .filter(|&q| {
+                    runs[q].layer >= first
+                        && runs[q].layer <= last + 1
+                        && covers(&runs[q], col, row)
+                })
                 .collect();
             for &p in &members {
                 for &q in &members {
@@ -401,7 +422,10 @@ fn wired_net(r: &NetRoute<'_>, at: &[(i64, i64)], grid: &RouteGrid, field: &Rate
     // The coordinates across the runs: the median of the pins, then swept.
     for g in (0..runs.len()).filter(|&k| rep[k] == k) {
         let m = members_of(g);
-        let mut v: Vec<i64> = m.iter().flat_map(|&k| runs[k].pins.iter().map(|p| p.1)).collect();
+        let mut v: Vec<i64> = m
+            .iter()
+            .flat_map(|&k| runs[k].pins.iter().map(|p| p.1))
+            .collect();
         if let Some(c) = median(&mut v) {
             let c = c.clamp(runs[g].span.0, runs[g].span.1);
             for &k in &m {
@@ -416,12 +440,18 @@ fn wired_net(r: &NetRoute<'_>, at: &[(i64, i64)], grid: &RouteGrid, field: &Rate
             let mut cands: Vec<i64> = vec![s0, s1];
             // The intervals the joined runs span without this group, and the pins.
             let mut intervals: Vec<(i64, i64)> = Vec::new();
-            let mut joined: Vec<usize> = m.iter().flat_map(|&k| runs[k].joins.iter().copied()).collect();
+            let mut joined: Vec<usize> = m
+                .iter()
+                .flat_map(|&k| runs[k].joins.iter().copied())
+                .collect();
             joined.sort_unstable();
             joined.dedup();
             for &j in &joined {
                 let gm = members_of(rep[j]);
-                let mut pts: Vec<i64> = gm.iter().flat_map(|&q| runs[q].pins.iter().map(|p| p.0)).collect();
+                let mut pts: Vec<i64> = gm
+                    .iter()
+                    .flat_map(|&q| runs[q].pins.iter().map(|p| p.0))
+                    .collect();
                 for &q in &gm {
                     for &o in &runs[q].joins {
                         if rep[o] != g {
@@ -435,7 +465,10 @@ fn wired_net(r: &NetRoute<'_>, at: &[(i64, i64)], grid: &RouteGrid, field: &Rate
                     cands.push(hi);
                 }
             }
-            let pins: Vec<i64> = m.iter().flat_map(|&k| runs[k].pins.iter().map(|p| p.1)).collect();
+            let pins: Vec<i64> = m
+                .iter()
+                .flat_map(|&k| runs[k].pins.iter().map(|p| p.1))
+                .collect();
             cands.extend(pins.iter().copied());
             for c in &mut cands {
                 *c = (*c).clamp(s0, s1);
@@ -446,11 +479,18 @@ fn wired_net(r: &NetRoute<'_>, at: &[(i64, i64)], grid: &RouteGrid, field: &Rate
                 median(&mut cands.clone()).unwrap_or(runs[g].across)
             } else {
                 let cost = |c: i64| -> i64 {
-                    let mut total: i64 = intervals.iter().map(|&(lo, hi)| (c - hi).max(0) + (lo - c).max(0)).sum();
+                    let mut total: i64 = intervals
+                        .iter()
+                        .map(|&(lo, hi)| (c - hi).max(0) + (lo - c).max(0))
+                        .sum();
                     total += pins.iter().map(|p| (p - c).abs()).sum::<i64>();
                     total
                 };
-                cands.iter().map(|&c| (cost(c), c)).min().map_or(runs[g].across, |x| x.1)
+                cands
+                    .iter()
+                    .map(|&c| (cost(c), c))
+                    .min()
+                    .map_or(runs[g].across, |x| x.1)
             };
             for &k in &m {
                 runs[k].across = best;
@@ -483,7 +523,11 @@ fn wired_net(r: &NetRoute<'_>, at: &[(i64, i64)], grid: &RouteGrid, field: &Rate
     };
     // The vias: a stack for every pair of runs a stack joins and for every pin.
     for k in 0..runs.len() {
-        for &q in runs[k].joins.iter().chain(runs[k].peers.iter().map(|p| &p.0)) {
+        for &q in runs[k]
+            .joins
+            .iter()
+            .chain(runs[k].peers.iter().map(|p| &p.0))
+        {
             if k < q {
                 rc.r_kohm += stack(field, runs[k].layer, runs[q].layer);
                 let (h, v) = if runs[k].horizontal { (k, q) } else { (q, k) };
@@ -497,7 +541,11 @@ fn wired_net(r: &NetRoute<'_>, at: &[(i64, i64)], grid: &RouteGrid, field: &Rate
         }
         for p in &runs[k].pins {
             rc.r_kohm += pin_stack(field, runs[k].layer);
-            let (x, y) = if runs[k].horizontal { (p.0, p.1) } else { (p.1, p.0) };
+            let (x, y) = if runs[k].horizontal {
+                (p.0, p.1)
+            } else {
+                (p.1, p.0)
+            };
             // The pad on the first layer of the route, where the stack lands, and the layers
             // between it and the run.
             if runs[k].layer > 0 {
@@ -535,7 +583,11 @@ fn wired_net(r: &NetRoute<'_>, at: &[(i64, i64)], grid: &RouteGrid, field: &Rate
     for (k, extra) in loose {
         if extra > 0 {
             let w = &runs[k];
-            let (x, y) = if w.horizontal { (w.pins[0].0, w.across) } else { (w.across, w.pins[0].0) };
+            let (x, y) = if w.horizontal {
+                (w.pins[0].0, w.across)
+            } else {
+                (w.across, w.pins[0].0)
+            };
             let tile = grid.tiles().index(ax.at(x), ay.at(y));
             #[allow(clippy::cast_precision_loss, reason = "a length in DBU")]
             add(rc, field, 0, tile, extra as f64 / 1000.0);

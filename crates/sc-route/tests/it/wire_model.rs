@@ -8,7 +8,7 @@ use sc_grid::rates::{LayerOcc, LayerRate, RateField};
 use sc_grid::tiles::TileGrid;
 use sc_rcx_rules::{Expect, Fill, MetalGeom};
 use sc_route::groute::{Groute, GrouteGrid, GrouteLayer};
-use sc_route::wire_model::{net_rcs, NetRc};
+use sc_route::wire_model::{NetRc, net_rcs};
 
 const SKY130HD: &[u8] = include_bytes!("../../../sc-rcx-rules/data/sky130hd-rcx_patterns.rules");
 
@@ -111,10 +111,7 @@ fn a_net_over_two_layers_is_length_times_the_rate_of_each_layer() {
         v[2].signal = s;
         v
     };
-    let (r1, r2) = (
-        e.rate(2, 0.0, &fills(0.1)),
-        e.rate(3, 0.0, &fills(0.1)),
-    );
+    let (r1, r2) = (e.rate(2, 0.0, &fills(0.1)), e.rate(3, 0.0, &fills(0.1)));
     assert_eq!(rc.net, 7);
     assert!((rc.c_ff - (10.0 * r1 + 20.0 * r2)).abs() < 1e-9, "{rc:?}");
     assert_eq!(rc.len_um, vec![10.0, 20.0]);

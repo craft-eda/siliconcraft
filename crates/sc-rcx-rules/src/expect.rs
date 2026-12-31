@@ -156,7 +156,10 @@ pub struct Expect {
 impl Expect {
     /// The model of the metals `metals` (lowest first, metal 1 is the first) for `rules`.
     #[must_use]
-    #[allow(clippy::many_single_char_names, reason = "below, above, spacing, fringe and coupling of a row")]
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "below, above, spacing, fringe and coupling of a row"
+    )]
     pub fn new(rules: &Rules, metals: &[MetalGeom]) -> Self {
         let far = rules.far_um();
         let count = metals.len();
@@ -334,8 +337,16 @@ impl Expect {
             }
         }
         for g in 0..4 {
-            plain[g] = if count[g] > 0.0 { plain_sum[g] / count[g] } else { 0.0 };
-            out[g] = if mass[g] > 0.0 { out[g] / mass[g] } else { plain[g] };
+            plain[g] = if count[g] > 0.0 {
+                plain_sum[g] / count[g]
+            } else {
+                0.0
+            };
+            out[g] = if mass[g] > 0.0 {
+                out[g] / mass[g]
+            } else {
+                plain[g]
+            };
         }
         out
     }
@@ -482,12 +493,10 @@ impl Expect {
             let mut part = 0.0;
             for d in dist {
                 let gap = d - half;
-                if let Some(r) = self.rules.lookup(
-                    m_idx,
-                    Context::DiagUnder { above: k_idx },
-                    w,
-                    gap.max(0.0),
-                ) {
+                if let Some(r) =
+                    self.rules
+                        .lookup(m_idx, Context::DiagUnder { above: k_idx }, w, gap.max(0.0))
+                {
                     part += first * r.fringe;
                 }
                 first = keep * occupied;

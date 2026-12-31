@@ -321,7 +321,10 @@ pub fn static_blockers(
 ///
 /// # Errors
 /// As [`blockers`].
-#[allow(clippy::many_single_char_names, reason = "a design, a row, a slot and a segment")]
+#[allow(
+    clippy::many_single_char_names,
+    reason = "a design, a row, a slot and a segment"
+)]
 pub fn special_wires(
     d: &Design,
     libs: &LibSet,
