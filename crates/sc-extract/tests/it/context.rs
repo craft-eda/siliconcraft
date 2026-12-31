@@ -915,3 +915,46 @@ fn wires_in_many_strips_of_tracks_and_across_a_strip_boundary_are_all_measured()
         assert!(close(t.fringe[i], 2.0 * 5.0 * f), "{k}: {t:?} {}", 10.0 * f);
     }
 }
+
+#[test]
+fn a_wire_between_full_tracks_has_the_capacitance_of_the_expected_rate_at_full_fill() {
+    // Three wires on adjacent tracks of m1 (0.34 um pitch, 0.14 um wide), nothing above or
+    // below: the middle one has its neighbours at the track spacing on both sides, which is
+    // the model of `Expect` with every other track occupied.
+    let mut w = World::new();
+    let [_, b, _] = w.route(["a", "b", "c"], |t, [a, b, c]| {
+        for (net, y) in [(a, 0), (b, 340), (c, 680)] {
+            t.add_seg(wire(net, M1, pt(0, y), pt(10_000, y), 140))
+                .unwrap();
+        }
+    });
+    let rules = rules();
+    let out = run(&w, &rules, &metal_of);
+    let expect = sc_rcx_rules::Expect::new(
+        &rules,
+        &[sc_rcx_rules::MetalGeom {
+            width_um: 0.14,
+            pitch_um: 0.34,
+            horizontal: true,
+        }],
+    );
+    let want = 10.14 * expect.rate(1, 1.0, &[]);
+    assert!(
+        close(total(rc_of(&out, b)), want),
+        "{} {want}",
+        total(rc_of(&out, b))
+    );
+    // With the neighbours gone the wire has the row of the largest spacing on both sides.
+    let mut alone = World::new();
+    let [only] = alone.route(["a"], |t, [a]| {
+        t.add_seg(wire(a, M1, pt(0, 340), pt(10_000, 340), 140))
+            .unwrap();
+    });
+    let out = run(&alone, &rules, &metal_of);
+    let want = 10.14 * expect.rate(1, 0.0, &[]);
+    assert!(
+        close(total(rc_of(&out, only)), want),
+        "{} {want}",
+        total(rc_of(&out, only))
+    );
+}

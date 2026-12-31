@@ -59,37 +59,37 @@ impl RateField {
     #[must_use]
     pub fn build(grid: &TileGrid, expect: &Expect, layers: &[LayerRate], occ: &[LayerOcc]) -> Self {
         let tiles = grid.len();
-        let mut c: Vec<Vec<f64>> = vec![vec![0.0; tiles]; layers.len()];
+        let mut rate: Vec<Vec<f64>> = vec![vec![0.0; tiles]; layers.len()];
         let metals = expect.metal_count();
         for l in 0..layers.len() {
-            let mut out = std::mem::take(&mut c[l]);
+            let mut out = std::mem::take(&mut rate[l]);
             for_chunks_mut(&mut out, TILE_GRAIN, |start, chunk| {
                 let mut fills = vec![Fill::default(); metals];
                 for (k, v) in chunk.iter_mut().enumerate() {
-                    let t = start + k;
+                    let tile = start + k;
                     for (j, lr) in layers.iter().enumerate() {
                         let o = &occ[j];
-                        let n = f64::from(o.tracks[t]).max(1.0);
+                        let n = f64::from(o.tracks[tile]).max(1.0);
                         if let Some(f) = fills.get_mut(lr.metal.wrapping_sub(1)) {
                             *f = Fill {
-                                signal: (f64::from(o.signal[t]) / n).clamp(0.0, 1.0),
-                                supply: (f64::from(o.supply[t]) / n).clamp(0.0, 1.0),
+                                signal: (f64::from(o.signal[tile]) / n).clamp(0.0, 1.0),
+                                supply: (f64::from(o.supply[tile]) / n).clamp(0.0, 1.0),
                             };
                         }
                     }
                     let o = &occ[l];
-                    let n = f64::from(o.tracks[t]);
-                    let others = f64::from(o.supply[t]) + (f64::from(o.signal[t]) - 1.0).max(0.0);
+                    let n = f64::from(o.tracks[tile]);
+                    let others = f64::from(o.supply[tile]) + (f64::from(o.signal[tile]) - 1.0).max(0.0);
                     let p = if n > 1.0 { others / (n - 1.0) } else { 1.0 };
                     *v = expect.rate(layers[l].metal, p, &fills);
                 }
             });
-            c[l] = out;
+            rate[l] = out;
         }
         Self {
             grid: grid.clone(),
             layers: layers.to_vec(),
-            c,
+            c: rate,
         }
     }
 

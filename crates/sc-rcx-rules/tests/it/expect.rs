@@ -91,7 +91,7 @@ fn a_covering_layer_changes_the_context() {
         signal: 1.0,
         supply: 0.0,
     };
-    assert!(e.rate(3, 1.0, &fills) != e.rate(3, 1.0, &[]));
+    assert_ne!(e.rate(3, 1.0, &fills), e.rate(3, 1.0, &[]));
 }
 
 #[test]
@@ -106,7 +106,7 @@ fn a_half_covered_wire_is_the_mix_of_its_contexts() {
         e.rate(3, 0.5, &full),
         e.rate(3, 0.5, &half),
     );
-    assert!((h - 0.5 * (a + b)).abs() < 1e-12, "{h} {a} {b}");
+    assert!((h - f64::midpoint(a, b)).abs() < 1e-12, "{h} {a} {b}");
 }
 
 #[test]

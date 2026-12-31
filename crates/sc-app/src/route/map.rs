@@ -464,9 +464,11 @@ pub fn physical_tracks_of(
 ) -> Result<TrackMaps, Diagnostic> {
     let opened = ModelSource::open(snap, job)?;
     let model = opened.extra;
-    let mut env = sc_kernel::Env::default();
-    env.job = job.clone();
-    env.knobs = knobs_of(inputs);
+    let mut env = sc_kernel::Env {
+        job: job.clone(),
+        knobs: knobs_of(inputs),
+        ..sc_kernel::Env::default()
+    };
     for name in ["reserve_max", "reserve_min"] {
         env.knobs
             .insert(format!("route.estimate.{name}"), KnobValue::Float(1.0));

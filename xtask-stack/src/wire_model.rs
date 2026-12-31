@@ -11,6 +11,8 @@
 //! - `est`: the estimate of the timer today (a SPEF written from the same checkpoint; optional);
 //! - `model`: the model on the global route, with the pin access wires (the distance across the wire of the net that crosses the tile of the pin, else to the tile centre);
 //! - `centre`: as `model` with every pin access wire the Manhattan distance to the centre of its tile;
+//! - `alt`: the wires of the global route only (`gr`) for a net that has a stored wire, and the
+//!   half-perimeter of the pins (`model`) for a net with none: no pin access wire on top of a wire;
 //! - `gr`: the model on the wires of the global route only, no access wire;
 //! - `det`: the model on the layers and the lengths of the detailed route (the wire box of
 //!   the extraction, centre line plus width), with the spacing of the model of the tile of each
@@ -43,7 +45,7 @@ pub struct Options {
     /// The checkpoint of the routed design before the extraction (`droute.sckpt`).
     #[arg(long)]
     pub checkpoint: PathBuf,
-    /// The OpenRCX rules file.
+    /// The `OpenRCX` rules file.
     #[arg(long)]
     pub rules: PathBuf,
     /// The SPEF of the estimate of the timer, written from the same checkpoint.
@@ -57,6 +59,18 @@ pub struct Options {
     pub threads: Vec<usize>,
 }
 
+struct Pin {
+    i: usize,
+    j: usize,
+    dx: f64,
+    dy: f64,
+    x: i64,
+    y: i64,
+}
+
+type Class = (String, Box<dyn Fn(&Row) -> bool>);
+type Arm = (&'static str, fn(&Row) -> Option<f64>);
+
 /// The values of one net.
 #[derive(Clone, Debug, Default)]
 struct Row {
@@ -66,6 +80,7 @@ struct Row {
     est: Option<f64>,
     model: f64,
     centre: f64,
+    alt: f64,
     model_r: f64,
     gr: f64,
     det: f64,
@@ -149,7 +164,13 @@ fn key_of(name: &str, bit: Option<i32>) -> String {
 ///
 /// # Errors
 /// An unreadable file, a checkpoint without a global route, a library the rules do not fit.
-#[allow(clippy::too_many_lines, reason = "load, extract, model, arms, tables in order")]
+#[allow(
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    clippy::similar_names,
+    clippy::disallowed_methods,
+    reason = "load, extract, model, arms, tables in order; short names for the design, a layer, a tile, a net; wall time is what the command measures"
+)]
 pub fn run(o: &Options) -> Result<()> {
     let scratch = tempfile::tempdir()?;
     let t0 = Instant::now();
@@ -279,14 +300,6 @@ pub fn run(o: &Options) -> Result<()> {
     // The pin access wires. A pin reaches the wires of its net in its tile: the distance across
     // the wire when a wire of the net crosses the tile (`line`), else the Manhattan distance to
     // the centre of the tile. `centre` is the Manhattan distance to the centre always.
-    struct Pin {
-        i: usize,
-        j: usize,
-        dx: f64,
-        dy: f64,
-        x: i64,
-        y: i64,
-    }
     let mut pins_of: Vec<Vec<Pin>> = (0..n_nets).map(|_| Vec::new()).collect();
     let [ax, ay] = grid.axis();
     for i in 0..d.pins.len() {
@@ -485,7 +498,7 @@ pub fn run(o: &Options) -> Result<()> {
         let Some((c, r)) = ext[i] else { continue };
         let net = NetId::new(m.net);
         let name = {
-            let n = d.net_name(&net).to_string();
+            let n = d.net_name(net).to_string();
             key_of(&n, d.nets.bit_of(net))
         };
         let dl = &det_len[i];
@@ -503,6 +516,7 @@ pub fn run(o: &Options) -> Result<()> {
             ext_r: r,
             model: m.c_ff,
             centre: centre[idx].c_ff,
+            alt: if gr_um > 0.0 { gr.c_ff } else { m.c_ff },
             model_r: m.r_kohm,
             gr: gr.c_ff,
             det: det[i],
@@ -516,7 +530,7 @@ pub fn run(o: &Options) -> Result<()> {
     println!("{} nets with a route and an extraction", rows.len());
 
     // The tables.
-    let mut classes: Vec<(String, Box<dyn Fn(&Row) -> bool>)> = vec![("all".into(), Box::new(|_| true))];
+    let mut classes: Vec<Class> = vec![("all".into(), Box::new(|_| true))];
     for (lo, hi) in [(0.0, 10.0), (10.0, 30.0), (30.0, 100.0), (100.0, f64::INFINITY)] {
         let label = if hi.is_finite() {
             format!("detailed length {lo}-{hi} um")
@@ -548,10 +562,11 @@ pub fn run(o: &Options) -> Result<()> {
             Box::new(move |r: &Row| r.fill >= lo && (r.fill < hi || (hi == f64::INFINITY))),
         ));
     }
-    let arms: [(&str, fn(&Row) -> Option<f64>); 6] = [
+    let arms: [Arm; 7] = [
         ("est", |r| r.est),
         ("model", |r| Some(r.model)),
         ("centre", |r| Some(r.centre)),
+        ("alt", |r| Some(r.alt)),
         ("gr", |r| Some(r.gr)),
         ("det", |r| Some(r.det)),
         ("len", |r| Some(r.len)),
@@ -578,17 +593,18 @@ pub fn run(o: &Options) -> Result<()> {
     print!("{text}");
 
     if let Some(p) = &o.out {
-        let mut t = String::from("net\text_c\text_r\test_c\tmodel_c\tmodel_r\tgr_c\tdet_c\tlen_c\tdet_um\tgr_um\tlayer\tfill\n");
+        let mut t = String::from("net\text_c\text_r\test_c\tmodel_c\tmodel_r\talt_c\tgr_c\tdet_c\tlen_c\tdet_um\tgr_um\tlayer\tfill\n");
         for r in &rows {
             let _ = writeln!(
                 t,
-                "{}\t{:.6}\t{:.6}\t{}\t{:.6}\t{:.6}\t{:.6}\t{:.6}\t{:.6}\t{:.3}\t{:.3}\t{}\t{:.4}",
+                "{}\t{:.6}\t{:.6}\t{}\t{:.6}\t{:.6}\t{:.6}\t{:.6}\t{:.6}\t{:.6}\t{:.3}\t{:.3}\t{}\t{:.4}",
                 r.name,
                 r.ext,
                 r.ext_r,
                 r.est.map_or("nan".into(), |v| format!("{v:.6}")),
                 r.model,
                 r.model_r,
+                r.alt,
                 r.gr,
                 r.det,
                 r.len,

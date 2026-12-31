@@ -26,6 +26,9 @@ use sc_kernel::try_map;
 use crate::grid::{DemandMap, Leg, RouteGrid};
 use crate::groute::Groute;
 
+/// The pin access wires of a net: pushes the tile and the length in um of each.
+pub type Access<'a> = &'a (dyn Fn(u32, &mut Vec<(usize, f64)>) + Sync);
+
 /// The nets per task.
 const NET_CHUNK: usize = 256;
 
@@ -83,9 +86,12 @@ pub fn occupancy(
                 let along = free.along(l, tile).max(1);
                 #[allow(clippy::cast_precision_loss, reason = "a length in DBU")]
                 let s = f64::from(demand.get(l, t)) / along as f64;
-                o.tracks.push(n as f32);
-                o.supply.push((n - f).max(0.0) as f32);
-                o.signal.push(s as f32);
+                #[allow(clippy::cast_possible_truncation, reason = "occupancy is stored in f32")]
+                {
+                    o.tracks.push(n as f32);
+                    o.supply.push((n - f).max(0.0) as f32);
+                    o.signal.push(s as f32);
+                }
             }
             o
         })
@@ -101,7 +107,7 @@ pub fn net_rcs(
     groute: &Groute,
     grid: &RouteGrid,
     field: &RateField,
-    access: &(dyn Fn(u32, &mut Vec<(usize, f64)>) + Sync),
+    access: Access<'_>,
 ) -> Result<Vec<NetRc>, Diagnostic> {
     let n = &groute.nets;
     let chunks: Vec<usize> = (0..n.nets.len().div_ceil(NET_CHUNK)).collect();
