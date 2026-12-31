@@ -5577,6 +5577,7 @@ dependencies = [
  "sc-cmd-io",
  "sc-cmd-timing",
  "sc-core",
+ "sc-ctree",
  "sc-db",
  "sc-def",
  "sc-floorplan",

@@ -13,6 +13,23 @@ use sc_place::{ObjSrc, PlaceModel, Scope, Window, check, hpwl, legalize};
 
 use crate::codes::{PASS_PLACEMENT_ILLEGAL, PASS_START_ILLEGAL, WINDOW_RESULT_ILLEGAL};
 
+/// Whether the committed placement of `db` is legal: on rows and sites without overlap. One
+/// model build and one linear check, with no note; the passes that place their cells build
+/// their own model.
+///
+/// # Errors
+/// The errors of the model build but `PLC0001` (no row: not legal), and `PLC` for a shared module.
+pub fn design_is_legal(db: &Db, env: &Env) -> Result<bool, Diagnostic> {
+    let snap = db.snapshot();
+    let model = match PlaceModel::build(&snap, &env.job) {
+        Ok((model, _notes)) => model,
+        // A design with no row has no site to sit on: it is not legal.
+        Err(e) if e.code().as_str() == sc_place::codes::NO_ROWS.as_str() => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    Ok(check(&model, &model.objs.at, &model.objs.orient).is_legal())
+}
+
 /// One placed cell: where it was and where it is now.
 #[derive(Clone, Debug)]
 pub struct Moved {

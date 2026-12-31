@@ -14,6 +14,7 @@ sc-buffer = { path = "../sc-buffer" }
 sc-check = { path = "../sc-check" }
 sc-cmd-io = { path = "../sc-cmd-io" }
 sc-core = { path = "../sc-core" }
+sc-ctree = { path = "../sc-ctree" }
 sc-db = { path = "../sc-db" }
 sc-def = { path = "../sc-def" }
 sc-floorplan = { path = "../sc-floorplan" }

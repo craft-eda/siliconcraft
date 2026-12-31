@@ -52,7 +52,7 @@ knob set cts.cells {sky130_fd_sc_hd__clkbuf_4 sky130_fd_sc_hd__clkbuf_8}
 cts.build
 cts.refine
 timing.set_io_latency
-optimize -stage post_cts -phases {design_rules setup hold} -legalize_changed true
+optimize
 place.check -require legal
 checkpoint.save before_route
 ```

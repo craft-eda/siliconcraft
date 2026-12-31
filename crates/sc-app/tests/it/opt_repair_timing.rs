@@ -220,6 +220,11 @@ fn run(reg: &sc_app::Registry, c: &mut Ctx, threads: usize, params: Value) -> Va
     let phase = phase_of(&params);
     let mut params = params;
     params["phases"] = json!([phase]);
+    // These tests judge the search, not the placement of its cells: the cells stay where they
+    // are unless a test asks (`legalize_changed` not given follows the legality of the design).
+    if params.get("legalize_changed").is_none() {
+        params["legalize_changed"] = json!(false);
+    }
     let out = sc_kernel::run_at(threads, || call(reg, c, "optimize", params))
         .unwrap()
         .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message));
@@ -634,7 +639,12 @@ fn the_band_sizing_runs_before_the_search_by_default_and_not_with_its_knob_off()
             start_v(dir.path(), &v, &s, true)
         };
         let out = sc_kernel::run_at(1, || {
-            call(&reg, &mut c, "optimize", json!({"phases": ["setup"]}))
+            call(
+                &reg,
+                &mut c,
+                "optimize",
+                json!({"phases": ["setup"], "legalize_changed": false}),
+            )
         })
         .unwrap()
         .unwrap();
@@ -669,7 +679,12 @@ fn the_joint_sizing_runs_after_the_search_by_default_and_not_with_its_knob_off()
             knob(&mut c, "opt.sizing.joint", KnobValue::Bool(false));
         }
         let out = sc_kernel::run_at(1, || {
-            call(&reg, &mut c, "optimize", json!({"phases": ["setup"]}))
+            call(
+                &reg,
+                &mut c,
+                "optimize",
+                json!({"phases": ["setup"], "legalize_changed": false}),
+            )
         })
         .unwrap()
         .unwrap();
@@ -707,7 +722,12 @@ fn the_setup_sizing_runs_with_its_knob_on_and_not_with_it_off() {
             start_v(dir.path(), &v, &s, true)
         };
         let out = sc_kernel::run_at(1, || {
-            call(&reg, &mut c, "optimize", json!({"phases": ["setup"]}))
+            call(
+                &reg,
+                &mut c,
+                "optimize",
+                json!({"phases": ["setup"], "legalize_changed": false}),
+            )
         })
         .unwrap()
         .unwrap();
@@ -1660,7 +1680,12 @@ fn faulted_codes(v: &str, s: &str, fault: Option<sc_opt::hooks::Fault>) -> (Valu
     let (reg, mut c) = start_u(dir.path(), v, s, true, 0.8);
     let out = sc_kernel::run_at(1, || {
         let _armed = fault.map(sc_opt::hooks::arm);
-        call(&reg, &mut c, "optimize", json!({"phases": ["setup"]}))
+        call(
+            &reg,
+            &mut c,
+            "optimize",
+            json!({"phases": ["setup"], "legalize_changed": false}),
+        )
     })
     .unwrap()
     .unwrap();
@@ -1897,7 +1922,12 @@ fn the_setup_sizing_does_not_overload_the_net_in_front_of_an_input() {
             0.5,
         );
         let out = sc_kernel::run_at(1, || {
-            call(&reg, &mut c, "optimize", json!({"phases": ["setup"]}))
+            call(
+                &reg,
+                &mut c,
+                "optimize",
+                json!({"phases": ["setup"], "legalize_changed": false}),
+            )
         })
         .unwrap()
         .unwrap();
@@ -2280,7 +2310,12 @@ fn a_second_endpoint_is_repaired_while_the_worst_slack_stays() {
         let (reg, mut c) = start_u(dir.path(), &v, &s, true, 0.8);
         let out = sc_kernel::run_at(1, || {
             let _armed = fault.map(sc_opt::hooks::arm);
-            call(&reg, &mut c, "optimize", json!({"phases": ["setup"]}))
+            call(
+                &reg,
+                &mut c,
+                "optimize",
+                json!({"phases": ["setup"], "legalize_changed": false}),
+            )
         })
         .unwrap()
         .unwrap();
@@ -2475,7 +2510,12 @@ fn crossing_run(
     let before = text(&c.db.snapshot().design);
     let out = sc_kernel::run_at(1, || {
         let _armed = fault.map(sc_opt::hooks::arm);
-        call(&reg, &mut c, "optimize", json!({"phases": ["setup"]}))
+        call(
+            &reg,
+            &mut c,
+            "optimize",
+            json!({"phases": ["setup"], "legalize_changed": false}),
+        )
     })
     .unwrap()
     .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message));
@@ -2619,30 +2659,42 @@ fn the_phase_restructure_runs_by_its_knob_or_by_name() {
     knob(&mut c, "opt.restructure.enabled", KnobValue::Bool(false));
     knob(&mut c, "opt.recovery.enabled", KnobValue::Bool(false));
     let out = optimize(&mut c, &reg, json!({}));
-    assert_eq!(names(&out), ["design_rules", "setup"]);
+    assert_eq!(names(&out), ["design_rules", "rebuffer", "setup"]);
     // Each knob takes its own phase out.
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start_v(dir.path(), &v, s, false);
     knob(&mut c, "opt.restructure.enabled", KnobValue::Bool(false));
     let out = optimize(&mut c, &reg, json!({}));
-    assert_eq!(names(&out), ["design_rules", "setup", "recovery"]);
+    assert_eq!(
+        names(&out),
+        ["design_rules", "rebuffer", "setup", "recovery"]
+    );
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start_v(dir.path(), &v, s, false);
     knob(&mut c, "opt.recovery.enabled", KnobValue::Bool(false));
     let out = optimize(&mut c, &reg, json!({}));
-    assert_eq!(names(&out), ["design_rules", "setup", "restructure"]);
+    assert_eq!(
+        names(&out),
+        ["design_rules", "rebuffer", "setup", "restructure"]
+    );
     // By default the preset of `placed` has both, `restructure` in that preset only.
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start_v(dir.path(), &v, s, false);
     let out = optimize(&mut c, &reg, json!({}));
     assert_eq!(
         names(&out),
-        ["design_rules", "setup", "restructure", "recovery"]
+        [
+            "design_rules",
+            "rebuffer",
+            "setup",
+            "restructure",
+            "recovery"
+        ]
     );
-    let rec = &out["phases"][3]["recovery"];
+    let rec = &out["phases"][4]["recovery"];
     assert!(rec["stop"].is_string(), "{rec}");
     assert!(rec["start"]["area_um2"].as_f64().unwrap() > 0.0, "{rec}");
-    let r = &out["phases"][2]["restructure"];
+    let r = &out["phases"][3]["restructure"];
     assert!(f(&r["start"]["wns_ps"]) < 0.0, "{r}");
     assert!(r["start"]["area_um2"].as_f64().unwrap() > 0.0, "{r}");
     let stop = r["stop"].as_str().unwrap();
@@ -2660,7 +2712,7 @@ fn the_phase_restructure_runs_by_its_knob_or_by_name() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start_v(dir.path(), &v, s, false);
     let out = optimize(&mut c, &reg, json!({"stage": "post_cts"}));
-    assert_eq!(names(&out), ["design_rules", "setup", "recovery"]);
+    assert_eq!(names(&out), ["design_rules", "setup", "hold", "recovery"]);
     // Named in `phases`, each runs with its knob off.
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start_v(dir.path(), &v, s, false);

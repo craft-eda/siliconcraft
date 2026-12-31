@@ -103,7 +103,9 @@ fn the_default_run_changes_the_design() {
             .unwrap()
             > 0
     );
-    assert_eq!(out["phases"][1]["phase"], "setup");
+    assert_eq!(out["stage"], "placed");
+    assert_eq!(out["phases"][1]["phase"], "rebuffer");
+    assert_eq!(out["phases"][2]["phase"], "setup");
     assert_ne!(before, after);
 }
 

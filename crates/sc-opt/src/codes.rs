@@ -388,6 +388,12 @@ pub const JOINT_UNDO_FAILED: Code = Code::error("OPT0295");
 pub const JOINT_SIZING_PLACED: Code = Code::note("OPT0296");
 /// `optimize` was given no phase.
 pub const PHASES_EMPTY: Code = Code::error("OPT0132");
+/// `optimize` chose the stage and the phases from the state of the design.
+pub const STAGE_CHOSEN: Code = Code::note("OPT0303");
+/// `optimize` was given no stage and the design has a global route.
+pub const STAGE_ROUTED: Code = Code::error("OPT0304");
+/// `optimize` was given no stage and the clock tree of the design is not live.
+pub const STAGE_TREE_STALE: Code = Code::error("OPT0305");
 /// `optimize` was given the parameter of a phase that does not run.
 pub const PHASE_PARAM_UNUSED: Code = Code::error("OPT0133");
 /// The stage `buffer` repairs on a trial placement and the topology is logical: there is none.
@@ -1337,6 +1343,21 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "With `opt.buffer.setup` the stage `buffer` ends with the setup repair on its trial placement, and `opt.buffer.topology = logical` makes no trial placement, so the setup repair does not run and the output `setup` is empty. Use `opt.buffer.topology = placed` to run it. Severity: warning.",
     },
     CodeInfo {
+        code: STAGE_CHOSEN,
+        summary: "optimize chose its stage from the state of the design",
+        explanation: "`optimize` was given no `stage` and no `phases`, so it read the point of the flow from the design: a built clock tree is `post_cts`, a placement that is legal is `legal`, any other placement is `placed`. The message names the stage, the phases it runs, the facts it read and whether the cells the phases change are placed on free sites (`legalize_changed`, taken from the legality of the design when it is not given). The first placement of a flow, which is coarse, has the same state as the last global placement: it is `stage = coarse` and is never chosen. Severity: note.",
+    },
+    CodeInfo {
+        code: STAGE_ROUTED,
+        summary: "optimize has no stage for a design with a global route",
+        explanation: "`optimize` was given no `stage`, and the design has a global route. The phases change cells and nets, which drops the route, and the point of the flow after routing has its own repair (`route.repair_setup`). Name `stage` to run the phases on the design and drop the route, or repair the routed design. Severity: error.",
+    },
+    CodeInfo {
+        code: STAGE_TREE_STALE,
+        summary: "optimize has no stage for a design with a dropped clock tree",
+        explanation: "`optimize` was given no `stage`, and the design has the record of a clock tree that is not live: a placement step moved cells after the tree was built and dropped it. The design is neither before nor after the clock tree, so the stage cannot be read from it. Build the clock tree again, or name `stage`. Severity: error.",
+    },
+    CodeInfo {
         code: PHASES_EMPTY,
         summary: "optimize has no phase to run",
         explanation: "`optimize` was given `phases = []`, so it would change nothing. Leave `phases` out to run the preset of `stage`, or name at least one of `unbuffer`, `trees`, `design_rules`, `rebuffer`, `setup`, `hold` and `recovery`. Severity: error.",
@@ -1403,6 +1424,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 184);
+        assert_eq!(CODES.len(), 187);
     }
 }

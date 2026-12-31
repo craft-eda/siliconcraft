@@ -1,0 +1,4 @@
+subject = "feat(opt): optimize reads its point of the flow from the design"
+date = "2026-12-31"
+text = "optimize with no stage reads the point of the flow from the design: a built clock tree is post_cts (design_rules, setup, hold, recovery), a legal placement is legal (design_rules, setup, recovery), any other placement is placed (design_rules, rebuffer, setup, restructure, recovery); the coarse placement is the named stage coarse (unbuffer of every buffer, trees of the nets one stage cannot carry, design_rules, rebuffer). legalize_changed not given follows the legality of the placement. The flows name phases as before until the harness change that follows; no result of a flow changes with this commit."
+stages = ["placement", "cts"]

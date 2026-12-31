@@ -92,7 +92,7 @@ siliconcraft run out/rules/drc.tcl --run-dir out/rules-drc --print-output 2>out/
 
 The counts of each class come first: how many pins or drivers were checked and how many break the limit. `left_out` says how many violations the list does not show. The fields of the list are explained in [Reading the rule report](#reading-the-rule-report).
 
-`optimize` repairs the violations, in the placement and the clock tree steps of the kit with `-phases {design_rules setup hold}`. The [timing.drc](/reference/commands/timing-drc/) page lists the options; `-nets clock` checks the nets of the clock network, which the default leaves out while the clocks are ideal.
+`optimize` repairs the violations, in the placement and the clock tree steps of the kit; `optimize` picks its phases from the state of the design. The [timing.drc](/reference/commands/timing-drc/) page lists the options; `-nets clock` checks the nets of the clock network, which the default leaves out while the clocks are ideal.
 </GuideSection>
 
 ## Routing rules from the technology

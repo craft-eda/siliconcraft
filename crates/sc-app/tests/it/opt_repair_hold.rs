@@ -110,6 +110,12 @@ thread_local! {
 }
 
 fn hold(reg: &sc_app::Registry, c: &mut Ctx, threads: usize, params: Value) -> Value {
+    // These tests judge the repair, not the placement of its cells: they stay where they are
+    // unless a test asks (`legalize_changed` not given follows the legality of the design).
+    let mut params = params;
+    if params.get("legalize_changed").is_none() {
+        params["legalize_changed"] = json!(false);
+    }
     let out = sc_kernel::run_at(threads, || call(reg, c, "optimize", params))
         .unwrap()
         .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message));
@@ -621,5 +627,74 @@ fn removing_a_buffer_on_a_role_net_dissolves_the_region_with_a_note() {
     assert!(
         notes.iter().any(|n| n.code().as_str() == "DB0016"),
         "{notes:?}"
+    );
+}
+
+/// A plain `optimize` reads its point from the design. On a legal placement with no clock tree
+/// it is the stage `legal`: no hold repair (the clocks are ideal) and the changed cells are
+/// placed. After the clock tree it is `post_cts`: the phase `hold` runs and repairs the
+/// violation, and the note `OPT0303` says what it chose.
+#[test]
+fn a_plain_optimize_after_the_clock_tree_repairs_hold() {
+    let names = |out: &Value| -> Vec<String> {
+        out["phases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["phase"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start(dir.path(), &design(40), &sdc(10.0, 0.1, -0.55, ""));
+    let out = call(&reg, &mut c, "optimize", json!({})).unwrap();
+    assert_eq!(out["stage"], "legal", "{out}");
+    assert_eq!(names(&out), ["design_rules", "setup", "recovery"]);
+    let notes: Vec<String> = emitted(&mut c)
+        .iter()
+        .filter(|d| d.code().as_str() == "OPT0303")
+        .map(|d| d.message.clone())
+        .collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("chose `legal`"), "{notes:?}");
+    assert!(notes[0].contains("placed on free sites"), "{notes:?}");
+    // After the tree.
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start(dir.path(), &design(40), &sdc(10.0, 0.1, -0.55, ""));
+    knob(
+        &mut c,
+        "cts.cells",
+        KnobValue::List(vec![
+            "sky130_fd_sc_hd__clkbuf_4".to_owned(),
+            "sky130_fd_sc_hd__clkbuf_8".to_owned(),
+        ]),
+    );
+    call(&reg, &mut c, "cts.build", json!({})).unwrap();
+    let _ = emitted(&mut c);
+    // The stage is read from the design; the cells stay where they are (the placed buffers of
+    // this small design are judged by the placement and taken back, which the test is not about).
+    let out = call(&reg, &mut c, "optimize", json!({"legalize_changed": false})).unwrap();
+    assert_eq!(out["stage"], "post_cts", "{out}");
+    assert_eq!(names(&out), ["design_rules", "setup", "hold", "recovery"]);
+    let h = out["phases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["phase"] == "hold")
+        .unwrap();
+    assert!(f(&h["hold"]["start"]["hold_wns_ps"]) < 0.0, "{h}");
+    assert!(
+        h["hold"]["hold"]["buffers_inserted"].as_u64().unwrap() >= 1,
+        "{h}"
+    );
+    assert!(
+        f(&h["hold"]["end"]["hold_wns_ps"]) > f(&h["hold"]["start"]["hold_wns_ps"]),
+        "{h}"
+    );
+    let ds = emitted(&mut c);
+    let note = ds.iter().find(|d| d.code().as_str() == "OPT0303").unwrap();
+    assert!(
+        note.message.contains("chose `post_cts`"),
+        "{}",
+        note.message
     );
 }
