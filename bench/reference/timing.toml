@@ -27,12 +27,12 @@
 name = "ibex.minimal"
 endpoints = 2506
 pre_max_abs_ps = 1.0
-spef_median_abs_ps = 7.39  # proposed; measured 6.71
-openroad_median_abs_ps = 129.77  # proposed; measured 117.97
-net_c_median_rel = 0.0108  # proposed; measured 0.0098
-net_c_p99_rel = 0.2098  # proposed; measured 0.1907
-elmore_median_rel = 0.0185  # proposed; measured 0.0168
-elmore_p99_rel = 1.0447  # proposed; measured 0.9497
+spef_median_abs_ps = 7.39       # proposed; measured 6.71
+openroad_median_abs_ps = 129.77 # proposed; measured 117.97
+net_c_median_rel = 0.0108       # proposed; measured 0.0098
+net_c_p99_rel = 0.2098          # proposed; measured 0.1907
+elmore_median_rel = 0.0185      # proposed; measured 0.0168
+elmore_p99_rel = 1.0447         # proposed; measured 0.9497
 
 [[design.reference_only]]
 endpoint = "i_ibex.i_ibex_top.core_clock_gate_i.en_latch$_DLATCH_N_/D"
@@ -56,12 +56,12 @@ hold_max_abs_ps = 1.0
 name = "serial_link.default"
 endpoints = 2490
 pre_max_abs_ps = 1.0
-spef_median_abs_ps = 2.24  # proposed; measured 2.03
-openroad_median_abs_ps = 6.38  # proposed; measured 5.8
-net_c_median_rel = 0.0114  # proposed; measured 0.0103
-net_c_p99_rel = 0.2237  # proposed; measured 0.2033
-elmore_median_rel = 0.0179  # proposed; measured 0.0162
-elmore_p99_rel = 0.6406  # proposed; measured 0.5823
+spef_median_abs_ps = 2.24     # proposed; measured 2.03
+openroad_median_abs_ps = 6.38 # proposed; measured 5.8
+net_c_median_rel = 0.0114     # proposed; measured 0.0103
+net_c_p99_rel = 0.2237        # proposed; measured 0.2033
+elmore_median_rel = 0.0179    # proposed; measured 0.0162
+elmore_p99_rel = 0.6406       # proposed; measured 0.5823
 
 # Known divergence of the timer, not of the setup: the generated clock `clk_slow` sits on a
 # register output (the divider flop) that also drives the select of the output multiplexers.
@@ -113,7 +113,7 @@ measured_ps = { plain = -2154.7309, ss = -2732.2857, ff = -1917.4358 }
 endpoint = "i_slink.gen_phy_channels[0].i_slink_phys_layer.i_serial_link_physical_tx.clk_slow$_DFFE_PN0P_/D"
 kind = "generated_clock_launch"
 measured_ps = { ss = 582.3339, ff = 154.9608 }
-side = "hold"  # the divider flop itself; only the hold check of a run with corners differs
+side = "hold"                                                                                                # the divider flop itself; only the hold check of a run with corners differs
 
 
 [design.corners.ss]
