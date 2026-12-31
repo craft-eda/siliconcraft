@@ -1778,9 +1778,19 @@ fn reference(
 }
 
 /// The `siliconcraft lib build` arguments of the wire RC of `kit`, for a library that joins the kit library:
-/// the libraries of a set have equal layers. A kit whose tech LEF has the layer RC lists only the
-/// via resistance.
+/// the libraries of a set have equal layers. The rows of the config ([`rc_row_args`]), then the
+/// extraction tables of the kit.
 pub(crate) fn rc_args(text: &str, kit: Kit) -> Result<Vec<String>> {
+    let mut args = rc_row_args(text, kit)?;
+    if let Some(r) = kit.rcx_rules_file(&crate::workspace_root())? {
+        args.extend(["--rcx-rules".into(), r.display().to_string()]);
+    }
+    Ok(args)
+}
+
+/// The arguments of [`rc_args`] that the config `text` holds itself. A kit whose tech LEF has the
+/// layer RC lists only the via resistance.
+fn rc_row_args(text: &str, kit: Kit) -> Result<Vec<String>> {
     let d = data(text, kit)?;
     let mut args = Vec::new();
     if !d.layer_rc.is_empty() {
@@ -1788,9 +1798,6 @@ pub(crate) fn rc_args(text: &str, kit: Kit) -> Result<Vec<String>> {
     }
     if !d.via_rc.is_empty() {
         args.extend(["--via-rc".into(), serde_json::to_string(&d.via_rc)?]);
-    }
-    if let Some(r) = kit.rcx_rules_file(&crate::workspace_root())? {
-        args.extend(["--rcx-rules".into(), r.display().to_string()]);
     }
     Ok(args)
 }
@@ -1801,6 +1808,11 @@ pub(crate) fn rc_args(text: &str, kit: Kit) -> Result<Vec<String>> {
 /// # Errors
 /// The kit data of `text` is missing or a row does not read.
 pub(crate) fn tech_rc(text: &str, kit: Kit) -> Result<sc_libbuild::TechRc> {
+    tech_rc_of(&rc_args(text, kit)?)
+}
+
+/// The [`sc_libbuild::TechRc`] of the arguments `args` of [`rc_args`].
+fn tech_rc_of(args: &[String]) -> Result<sc_libbuild::TechRc> {
     #[derive(serde::Deserialize)]
     struct Via {
         layer: String,
@@ -1813,7 +1825,6 @@ pub(crate) fn tech_rc(text: &str, kit: Kit) -> Result<sc_libbuild::TechRc> {
         capacitance_ff_per_um: f64,
     }
     let mut rc = sc_libbuild::TechRc::default();
-    let args = rc_args(text, kit)?;
     for pair in args.chunks(2) {
         match pair {
             [flag, json] if flag == "--via-rc" => {
@@ -1967,7 +1978,8 @@ mod tests {
             sky.vias[0].resistance_kohm,
             rows[0]["resistance_kohm"].as_f64().unwrap()
         );
-        let asap7 = tech_rc(&text, Kit::ASAP7).unwrap();
+        // The rows alone: the extraction tables of ASAP7 are a file of `SC_ORFS`.
+        let asap7 = tech_rc_of(&rc_row_args(&text, Kit::ASAP7).unwrap()).unwrap();
         assert!(!asap7.layers.is_empty() && !asap7.vias.is_empty());
     }
 
