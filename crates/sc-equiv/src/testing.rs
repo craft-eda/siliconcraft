@@ -42,7 +42,18 @@ impl Solver for StoppedSolver {
 }
 
 impl Solver for EngineSolver {
-    fn solve(&self, cnf: &Cnf, _slot: usize) -> Result<Answer, SolveError> {
+    fn solve(&self, cnf: &Cnf, slot: usize) -> Result<Answer, SolveError> {
+        self.solve_values(cnf, slot, &[]).map(|a| a.0)
+    }
+
+    /// Asks one case for each of `wanted`, which is 1 in it, and one in which all of them are 0. The checker asks for
+    /// the first of many claims that fails, and our engine does not find these cases by itself.
+    fn solve_values(
+        &self,
+        cnf: &Cnf,
+        _slot: usize,
+        wanted: &[i32],
+    ) -> Result<(Answer, Option<Vec<bool>>), SolveError> {
         use sc_prove::{Budget, Cone, Goal, Lit, ProveOpts, Task, Verdict};
         let fail = |e: &dyn std::fmt::Display| SolveError::Tool(e.to_string());
         let mut c = Cone::new(cnf.vars, cnf.lits.len());
@@ -59,6 +70,15 @@ impl Solver for EngineSolver {
             }
             all = c.and(all, !none).map_err(|e| fail(&e))?;
         }
+        let mut cases = Vec::with_capacity(wanted.len() + 1);
+        let mut rest = all;
+        for l in wanted {
+            let x = var[l.unsigned_abs() as usize].flip(*l < 0);
+            cases.push(c.and(all, x).map_err(|e| fail(&e))?);
+            rest = c.and(rest, !x).map_err(|e| fail(&e))?;
+        }
+        cases.push(rest);
+        let goals: Vec<Goal> = cases.into_iter().map(|l| Goal::BothZero(l, l)).collect();
         let opts = ProveOpts {
             sim_words: 1,
             budget: Budget::conflicts(1_000_000),
@@ -69,7 +89,7 @@ impl Solver for EngineSolver {
         };
         let task = Task {
             cone: &c,
-            goals: &[Goal::BothZero(all, all)],
+            goals: &goals,
             hints: &[],
             opts: &opts,
             stop_at_open: false,
@@ -77,11 +97,14 @@ impl Solver for EngineSolver {
         };
         let job = sc_kernel::Job::new(None);
         let out = sc_prove::prove_shared(&task, &sc_prove::SharedOpts::default(), &job);
-        match out.map_err(|e| fail(&e))?.verdicts.first() {
-            Some(Verdict::Proved { .. }) => Ok(Answer::Unsat),
-            Some(Verdict::Refuted(_)) => Ok(Answer::Sat),
-            _ => Err(SolveError::Stopped),
+        let verdicts = out.map_err(|e| fail(&e))?.verdicts;
+        if verdicts.iter().any(|v| matches!(v, Verdict::Refuted(_))) {
+            return Ok((Answer::Sat, None));
         }
+        if verdicts.iter().any(Verdict::is_open) {
+            return Err(SolveError::Stopped);
+        }
+        Ok((Answer::Unsat, None))
     }
 }
 
