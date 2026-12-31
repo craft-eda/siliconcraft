@@ -613,6 +613,7 @@ pub const OPTIONAL_PHASES: &[&str] = &[
     "order",
     "cone",
     "foresee",
+    "suspects",
     "around",
     "place",
 ];
@@ -1031,6 +1032,37 @@ fn run_phases(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A phase the command does not list aborts a debug build when the pass opens it, which may
+    /// be only on designs a small test does not have.
+    #[test]
+    fn the_command_lists_every_phase_its_passes_open() {
+        let passes = [
+            RemoveBuffers::META,
+            BufferTrees::META,
+            RepairDesign::META,
+            Rebuffer::META,
+            sc_opt::engine::RepairSetup::META,
+            RestructureTiming::META,
+            RepairHold::META,
+            RecoverArea::META,
+            SizeSetup::META,
+            SizeBand::META,
+            SizeJoint::META,
+        ];
+        for (phase, pass) in phase_passes() {
+            assert!(
+                passes.iter().any(|m| m.name == pass),
+                "the pass `{pass}` of the phase `{phase}` is not checked here"
+            );
+        }
+        let missing: Vec<(&str, &str)> = passes
+            .iter()
+            .flat_map(|m| m.phases.iter().map(|p| (m.name, *p)))
+            .filter(|(_, p)| !OPTIONAL_PHASES.contains(p))
+            .collect();
+        assert!(missing.is_empty(), "phases not listed: {missing:?}");
+    }
 
     #[test]
     fn the_joint_round_follows_the_last_phase_that_repairs_the_setup_timing() {
