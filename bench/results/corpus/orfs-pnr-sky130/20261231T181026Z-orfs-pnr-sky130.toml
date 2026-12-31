@@ -1,0 +1,11 @@
+target = "orfs-pnr-sky130"
+date = "2026-12-31T18:10:26Z"
+commit = "146b8693a05a52404fc0e2e589ea8bda1c17e27b"
+dirty = false
+host = "a307c86d9e489081"
+sha256 = "d6452c4507f10a9bbf5faf7843d59872504cd561f5beaaff38349051b86f6afe"
+size = 28632
+passed = 3
+failed = 1
+
+[issues]
