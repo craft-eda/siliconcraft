@@ -10,16 +10,19 @@
 use std::time::Duration;
 
 use crate::cones_random::reachable;
+use sc_api::diag::Diagnostic;
 use sc_equiv::aig::{Aig, eval};
 use sc_equiv::model::ir::{
     Bit4, Bits4, CellTarget, Conn, DeclName, Dir, Edge, Inst, InstTarget, Level, Model, Module,
-    ModuleId, Node, Op, Port, Reg, RegName, Sig, SigId,
+    ModuleId, Node, Op, Port, Reg, RegName, SelectForm, Sig, SigId,
 };
 use sc_equiv::model::miter::{Miter, MiterSpec, RegBitRef, StartPair, build};
 use sc_equiv::model::rules::Rules;
 use sc_equiv::model::seq::ClockSpec;
+use sc_equiv::model::verify::verify;
 use sc_equiv::search::SearchBudget;
 use sc_equiv::search::bmc::{BmcResult, bmc, covers};
+use sc_equiv::testing::rules_of;
 
 const DEPTH: u32 = 4;
 
@@ -61,6 +64,15 @@ impl B {
         let s = self.sig(width);
         self.port(name, Dir::In, s);
         s
+    }
+    fn node(&mut self, op: Op, args: &[SigId], width: u32) -> SigId {
+        let out = self.sig(width);
+        self.0.nodes.push(Node {
+            op,
+            args: args.to_vec(),
+            out,
+        });
+        out
     }
     fn output(&mut self, name: &str, sig: SigId) {
         self.port(name, Dir::Out, sig);
@@ -666,4 +678,164 @@ fn a_pair_without_a_free_start_is_refused() {
         e[0].message,
         "gold: 1 of the 1 paired register bits are not in the design"
     );
+}
+
+// Cycles of words of the implementation that are no cycles of bits (`seq::unroll_cycles`).
+
+/// `s = c ? {op[2](u, s[1]), op[1](u, s[0]), n} : {n, n, n}` as one variable that is joined by a
+/// conditional; with `reverse` every node stands behind the nodes that read it.
+fn joined(ops: [Op; 2], reverse: bool) -> Model {
+    let mut b = B::new();
+    let [c, u, n] = ["c", "u", "n"].map(|p| b.input(p, 1));
+    let s = b.sig(3);
+    let [r0, r1, f1, f2] = [1; 4].map(|w| b.sig(w));
+    let [low, alt] = [3; 2].map(|w| b.sig(w));
+    let bit = |lo| Op::Slice { lo, width: 1 };
+    let [op1, op2] = ops;
+    let mut nodes = vec![
+        (bit(0), vec![s], r0),
+        (op1, vec![u, r0], f1),
+        (bit(1), vec![s], r1),
+        (op2, vec![u, r1], f2),
+        (Op::Concat, vec![f2, f1, n], low),
+        (Op::Repl(3), vec![n], alt),
+        (COND, vec![c, low, alt], s),
+    ];
+    if reverse {
+        nodes.reverse();
+    }
+    for (op, args, out) in nodes {
+        b.0.nodes.push(Node { op, args, out });
+    }
+    b.output("y", s);
+    b.model()
+}
+
+const COND: Op = Op::Mux {
+    form: SelectForm::Cond,
+};
+
+/// The function of `joined([And, And], _)` with a signal for each bit.
+fn joined_by_bit() -> Model {
+    let mut b = B::new();
+    let [c, u, n] = ["c", "u", "n"].map(|p| b.input(p, 1));
+    let mut bits = vec![n];
+    for k in 0..2 {
+        let f = b.node(Op::And, &[u, bits[k]], 1);
+        let s = b.node(COND, &[c, f, n], 1);
+        bits.push(s);
+    }
+    bits.reverse();
+    let y = b.node(Op::Concat, &bits, 3);
+    b.output("y", y);
+    b.model()
+}
+
+fn miter_under(g: &Model, i: &Model, word: bool) -> Result<Miter, Vec<Diagnostic>> {
+    let spec = MiterSpec {
+        clock: ClockSpec::None,
+        resets: vec![],
+        reset_steps: 1,
+        start_pairs: vec![],
+        constants: vec![],
+        ignored_outputs: vec![],
+        clock_pairs: None,
+    };
+    build(g, i, &spec, &rules_of(word))
+}
+
+/// The bads that some input reaches.
+fn reached(m: &Miter) -> Vec<bool> {
+    reachable(&m.model)
+}
+
+#[test]
+fn a_cycle_of_words_of_the_implementation_has_the_value_of_its_bits() {
+    let gold = joined_by_bit();
+    for (word, reverse) in [(false, false), (false, true), (true, false), (true, true)] {
+        let imp = joined([Op::And, Op::And], reverse);
+        verify(&imp).unwrap();
+        let m = miter_under(&gold, &imp, word).unwrap();
+        // The copies make no input: the first one reads a constant.
+        let names: Vec<&str> = m.model.inputs().map(|i| i.0).collect();
+        assert_eq!(names, ["c", "u", "n"], "word {word}, reverse {reverse}");
+        assert_eq!(reached(&m), [false; 3], "word {word}, reverse {reverse}");
+    }
+}
+
+#[test]
+fn a_difference_in_a_cycle_of_words_is_found_at_every_depth() {
+    let gold = joined_by_bit();
+    for (word, reverse) in [(false, false), (false, true), (true, false), (true, true)] {
+        // A wrong gate for bit 1 also changes bit 2, which reads it; one for bit 2 changes bit 2 alone.
+        for (ops, want) in [
+            ([Op::Or, Op::And], [false, true, true]),
+            ([Op::And, Op::Or], [false, false, true]),
+        ] {
+            let imp = joined(ops, reverse);
+            verify(&imp).unwrap();
+            let m = miter_under(&gold, &imp, word).unwrap();
+            assert_eq!(reached(&m), want, "word {word}, reverse {reverse}");
+        }
+    }
+}
+
+#[test]
+fn a_loop_of_bits_of_the_implementation_is_refused() {
+    // Bit 1 reads itself: `s = c ? {n, u & s[1], n} : {n, n, n}`.
+    let mut imp = joined([Op::And, Op::And], false);
+    imp.modules[0].nodes[0].op = Op::Slice { lo: 1, width: 1 };
+    let codes = |d: Vec<Diagnostic>| -> Vec<String> {
+        d.iter().map(|d| d.code().as_str().to_owned()).collect()
+    };
+    assert_eq!(codes(verify(&imp).unwrap_err()), ["EQV0303"]);
+    // The miter checks its models itself.
+    for word in [false, true] {
+        let e = miter_under(&joined_by_bit(), &imp, word).unwrap_err();
+        assert_eq!(codes(e), ["EQV0303"], "word {word}");
+    }
+}
+
+#[test]
+fn every_copy_of_a_cycle_of_words_reads_one_free_value() {
+    // `s = c ? {s[1] ^ h, h, n} : 0` with `h = s[0] ? a : free`. The exclusive or reads `h` itself and
+    // the copy of `h` in `s`, so bit 2 is 0 when both have one free value.
+    let mut g = B::new();
+    for p in ["c", "a", "n"] {
+        g.input(p, 1);
+    }
+    let zero = g.konst(Bits4::from_u64(1, 0));
+    g.output("y", zero);
+    let gold = g.model();
+    let bit = |lo| Op::Slice { lo, width: 1 };
+    // An x constant of a netlist is a free value too.
+    for unknown in [Op::Free, Op::Const(Bits4::repeat(Bit4::X, 1))] {
+        for (out, want) in [(2, false), (1, true)] {
+            let mut b = B::new();
+            let [c, a, n] = ["c", "a", "n"].map(|p| b.input(p, 1));
+            let s = b.sig(3);
+            let r0 = b.node(bit(0), &[s], 1);
+            let f = b.node(unknown.clone(), &[], 1);
+            let h = b.node(COND, &[r0, a, f], 1);
+            let r1 = b.node(bit(1), &[s], 1);
+            let d = b.node(Op::Xor, &[r1, h], 1);
+            let low = b.node(Op::Concat, &[d, h, n], 3);
+            let zero = b.konst(Bits4::from_u64(3, 0));
+            b.0.nodes.push(Node {
+                op: COND,
+                args: vec![c, low, zero],
+                out: s,
+            });
+            let y = b.node(bit(out), &[s], 1);
+            b.output("y", y);
+            let imp = b.model();
+            verify(&imp).unwrap();
+            for word in [false, true] {
+                let m = miter_under(&gold, &imp, word).unwrap();
+                assert_eq!(m.model.num_inputs(), 4, "{unknown:?}, word {word}");
+                // Bit 1 is `h`, which is not 0: the free value is read.
+                assert_eq!(reached(&m), [want], "{unknown:?}, bit {out}, word {word}");
+            }
+        }
+    }
 }

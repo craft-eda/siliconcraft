@@ -1013,6 +1013,52 @@ fn word_cycle_through_instance_without_bit_cycle_is_accepted() {
     }
 }
 
+/// The encoder copies the nodes of a cycle of words. A division by zero is one free value in every
+/// copy, because the free value is a node of its own and not a part of the division.
+#[test]
+fn a_division_by_zero_in_a_word_cycle_is_one_free_value() {
+    use sc_equiv_model::aig::{AigBuilder, Trace, eval};
+    use sc_equiv_model::blast::Encoding;
+    use sc_equiv_model::rules::Rules;
+    use sc_equiv_model::seq::{ClockSpec, clock_nets_with, one_clock};
+    // `q = c ? {s[1] ^ h, h, n} : 0` with `h = a / s[0]`, and `s = q` through the instance.
+    let mut ir = parse(
+        "sc.word 1\nmodule \"step\" {\n  %0 = input \"s\" : i3\n  %1 = input \"c\" : i1\n  \
+         %2 = input \"a\" : i1\n  %3 = input \"n\" : i1\n  %4 = extract %0, 0 : i1\n  \
+         %5 = divu %2, %4 : i1\n  %6 = extract %0, 1 : i1\n  %7 = xor %6, %5 : i1\n  \
+         %8 = concat %7, %5, %3 : i3\n  %9 = const 0x0 : i3\n  %10 = mux %1, %8, %9 : i3\n  \
+         output \"q\" %10\n}\n\
+         module \"top\" {\n  %0 = input \"z\" : i3\n  %1 = input \"c\" : i1\n  \
+         %2 = input \"a\" : i1\n  %3 = input \"n\" : i1\n  \
+         %4 = inst \"step\" \"u\" (%0, %1, %2, %3) : i3\n  output \"y\" %4\n}\n",
+    );
+    let top = module_named(&ir, "top");
+    let inst = find_op(&ir, top, OpKind::Inst);
+    let q = ValueId::new(ir.op_results(inst).start);
+    ir.set_arg(inst, 0, q).unwrap();
+    let v = to_model(&ir, "top").unwrap_or_else(|d| panic!("{d:#?}"));
+    let m = v.model();
+    let rules = Rules::exact();
+    let nets = clock_nets_with(m, &ClockSpec::None, &rules).unwrap();
+    let mut b = AigBuilder::new();
+    let e = one_clock(m, &nets, Encoding::Two, &rules, &mut b).unwrap();
+    let y = port_sig(top_module(&v), "y");
+    let aig = b.finish().unwrap();
+    let n = aig.num_inputs();
+    let mut seen = [false; 3];
+    for i in 0..1usize << n {
+        let step = (0..n).map(|k| i >> k & 1 == 1).collect();
+        let mut run = Trace::default();
+        run.steps.push(step);
+        let ev = eval(&aig, &run);
+        for (s, x) in seen.iter_mut().zip(&e.sigs[&y]) {
+            *s |= ev.value(0, x.v);
+        }
+    }
+    // Bit 2 is `h ^ h`, which is 0 for every value of the inputs, the free ones included.
+    assert_eq!(seen, [true, true, false]);
+}
+
 #[test]
 fn bit_cycle_through_instance_is_wrd0104() {
     // z = y[0] and y[0] = a[0] = z: a bit depends on itself.
