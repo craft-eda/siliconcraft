@@ -75,7 +75,7 @@ use base::Base;
 use facts::{Candidate, Fact};
 use fill::Choices;
 use map::{Entry, Line, RegisterMap, Source};
-use points::{Answer, Cut, Effort, Point, Points, What, Work};
+use points::{Answer, Cut, Effort, Point, Points, Proved, What, Work};
 use report::{Defined, Outcome, Row, Status, name_of};
 use wrong::Without;
 
@@ -299,6 +299,9 @@ fn slot(w: What) -> (u8, usize) {
         What::Fact(k) => (FACT, k),
     }
 }
+
+/// The words that are asked apart from the others, at most: each question reads the whole step once.
+const PARTS: usize = 64;
 
 /// The points of a run with their answers.
 struct Asked {
@@ -1147,16 +1150,15 @@ impl Run<'_> {
     /// the map has some.
     fn passes(&mut self, asked: &mut Asked) -> Result<(), Diagnostic> {
         let step = self.step;
-        let list = &asked.points.list;
         let choices = (!self.choices.is_empty()).then(|| self.choices.names_signals());
         let mut passes = passes_of(&self.effort, choices);
         let facts = !self.map.facts().is_empty();
         if choices.is_some() && self.cfg.faults.contains(&Fault::OpenForFree) {
             passes.retain(|p| p.0);
         }
-        // A failure in a state that no fact allows is no last word.
-        let hide = !facts && self.cfg.faults.contains(&Fault::FailuresAreOpen);
+        self.parts(asked)?;
         for (chosen, effort) in passes {
+            let list = &asked.points.list;
             let open: Vec<usize> = (0..list.len())
                 .filter(|k| asked.answers[*k] == Answer::Open)
                 .collect();
@@ -1168,28 +1170,68 @@ impl Run<'_> {
             let how = (choices, facts);
             let r = points::prove(step, &self.map, &points, how, &effort, self.job);
             let r = r.map_err(|c| self.keep(&points, !chosen && !facts, c))?;
-            self.work = self.work.plus(r.work);
-            self.sections.push(r.section);
-            let rests = self.reads(&points, &|v| chosen && self.choices.has(v));
-            for ((k, a), rests) in open.into_iter().zip(r.answers).zip(rests) {
-                let of = slot(list[k].what);
-                if facts && a == Answer::Holds {
-                    asked.on_facts[k] = true;
-                    self.on_facts.insert(of);
-                }
-                if chosen && a == Answer::Holds {
-                    self.beside_choices.insert(of);
-                }
-                match a {
-                    Answer::Holds if rests => asked.answers[k] = Answer::Chosen,
-                    Answer::Holds => asked.answers[k] = Answer::Holds,
-                    // A failure for all values is one of the design.
-                    Answer::Fails(_) if !chosen && !hide => asked.answers[k] = a,
-                    _ => {}
-                }
+            self.take(asked, (&open, &points), r, chosen);
+        }
+        Ok(())
+    }
+
+    /// Asks the open points of each register and port whose low bits are proved as a question of its own, when
+    /// the netlist does not have the low bits of a sum in it. In one question two such words with equal low
+    /// bits hide each other's counters. A word needs no repeated calls, so these questions have none.
+    fn parts(&mut self, asked: &mut Asked) -> Result<(), Diagnostic> {
+        let list = &asked.points.list;
+        let is_open = |k: &usize| asked.answers[*k] == Answer::Open;
+        let open: Vec<usize> = (0..list.len()).filter(is_open).collect();
+        let points: Vec<Point> = open.iter().map(|k| list[*k]).collect();
+        let facts = !self.map.facts().is_empty();
+        let effort = Effort {
+            again: 0,
+            carries: true,
+            ..self.effort
+        };
+        for part in points::parts(self.step, &points).into_iter().take(PARTS) {
+            let own: Vec<Point> = part.iter().map(|i| points[*i]).collect();
+            let r = points::prove_part(self.step, &self.map, &own, facts, &effort, self.job);
+            if let Some(r) = r.map_err(|c| self.keep(&own, !facts, c))? {
+                let at: Vec<usize> = part.iter().map(|i| open[*i]).collect();
+                self.take(asked, (&at, &own), r, false);
             }
         }
         Ok(())
+    }
+
+    /// Takes the answers `r` about `points`, which are at the places `at` of the list.
+    fn take(
+        &mut self,
+        asked: &mut Asked,
+        (at, points): (&[usize], &[Point]),
+        r: Proved,
+        chosen: bool,
+    ) {
+        let facts = !self.map.facts().is_empty();
+        // A failure in a state that no fact allows is no last word.
+        let hide = !facts && self.cfg.faults.contains(&Fault::FailuresAreOpen);
+        self.work = self.work.plus(r.work);
+        self.sections.push(r.section);
+        let list = &asked.points.list;
+        let rests = self.reads(points, &|v| chosen && self.choices.has(v));
+        for ((k, a), rests) in at.iter().copied().zip(r.answers).zip(rests) {
+            let of = slot(list[k].what);
+            if facts && a == Answer::Holds {
+                asked.on_facts[k] = true;
+                self.on_facts.insert(of);
+            }
+            if chosen && a == Answer::Holds {
+                self.beside_choices.insert(of);
+            }
+            match a {
+                Answer::Holds if rests => asked.answers[k] = Answer::Chosen,
+                Answer::Holds => asked.answers[k] = Answer::Holds,
+                // A failure for all values is one of the design.
+                Answer::Fails(_) if !chosen && !hide => asked.answers[k] = a,
+                _ => {}
+            }
+        }
     }
 
     /// Asks for the facts that the open points read, and these points again. `chosen_for` are the points

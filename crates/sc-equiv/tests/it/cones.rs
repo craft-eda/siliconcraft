@@ -2374,14 +2374,14 @@ fn a_fact_that_comes_last_redoes_what_reads_it() {
     assert_eq!((s.chosen, s.facts, f.again), (1, 1, 3));
 }
 
-/// The bits of `q` in [`shared_low_bits`] that the netlist has in `p`.
+/// The bits of `q` and `t` in [`shared_low_bits`] that the netlist has in `p`.
 const LOW: u32 = 14;
 
-/// Two registers that take `x y - r`, `q` with fewer bits than `p` and with other high bits of `r`. The
-/// netlist has the high bits of `q` only, and `p` for the others. It adds the rows of the products one
+/// Registers that take `x y - r`: `p`, and `q` and `t` with fewer bits and with other high bits of `r`. The
+/// netlist has the high bits of `q` and `t` only, and `p` for the others. `t` is there with `three`. It adds the rows of the products one
 /// after the other. With `wrong` a carry of the second product into the last bit without a register
 /// is 0 where 2 of its rows have it.
-fn shared_low_bits(gold: bool, wrong: bool) -> B {
+fn shared_low_bits(gold: bool, three: bool, wrong: bool) -> B {
     const W: u32 = 20;
     const Q: u32 = 18;
     let mut b = B::new("top");
@@ -2389,14 +2389,19 @@ fn shared_low_bits(gold: bool, wrong: bool) -> B {
     assert_eq!(b.input("rst", 1), RST);
     let [x, y, r] = ["x", "y", "r"].map(|n| b.input(n, W));
     let s = b.input("s", Q - LOW);
+    let u = three.then(|| b.input("u", Q - LOW));
     let bits =
         |b: &mut B, of: SigId, lo: u32, width: u32| b.node(Op::Slice { lo, width }, &[of], width);
     let low = bits(&mut b, r, 0, LOW);
-    let minus = b.node(Op::Concat, &[s, low], Q);
+    let mut words = vec![("p", r, W)];
+    for (name, high) in [("q", Some(s)), ("t", u)] {
+        words.extend(high.map(|h| (name, b.node(Op::Concat, &[h, low], Q), Q)));
+    }
     let zero = |w: u32| Some((RST, Bits4::from_u64(w, 0)));
     if gold {
         let [x1, y1] = [x, y].map(|v| bits(&mut b, v, 0, Q));
-        for (name, of, minus, w) in [("p", [x, y], r, W), ("q", [x1, y1], minus, Q)] {
+        for (name, minus, w) in words {
+            let of = if w == W { [x, y] } else { [x1, y1] };
             let product = b.node(Op::Mul, &of, w);
             let d = b.node(Op::Sub, &[product, minus], w);
             let out = b.sig(w);
@@ -2406,11 +2411,16 @@ fn shared_low_bits(gold: bool, wrong: bool) -> B {
         return b;
     }
     let mut p = Vec::new();
-    for (name, minus, w) in [("p", r, W), ("q", minus, Q)] {
+    for (name, minus, w) in words {
         // `!(!(x y) + r)` is `x y - r`: the rows first, then the complement of `r` and a 1.
         let mut sum: Vec<SigId> = (0..w).map(|_| b.bit(Bit4::Zero)).collect();
-        // The other way round for `q`, so the two products share no sum.
-        let rows = (0..w).map(|i| if name == "q" { w - 1 - i } else { i });
+        // In another order for each word, so the products share no sum.
+        let row = |i: u32| match name {
+            "q" => w - 1 - i,
+            "t" => i ^ 1,
+            _ => i,
+        };
+        let rows = (0..w).map(row);
         for i in rows.chain([w]) {
             let mut carry = b.bit(if i == w { Bit4::One } else { Bit4::Zero });
             for k in i % w..w {
@@ -2434,7 +2444,7 @@ fn shared_low_bits(gold: bool, wrong: bool) -> B {
                 }
             }
         }
-        let from = if name == "q" { LOW } else { 0 };
+        let from = if name == "p" { 0 } else { LOW };
         let mut out = p.get(..from as usize).unwrap_or(&[]).to_vec();
         for k in from..w {
             let q = b.sig(1);
@@ -2450,23 +2460,30 @@ fn shared_low_bits(gold: bool, wrong: bool) -> B {
     b
 }
 
-/// The carry into the first bit of `q` that has a register is a function of the whole product below it.
+/// The carry into the first bit of `q` that has a register is a function of the whole product below it. With
+/// `t` two words have equal low bits that the netlist has in none of them.
 #[test]
 fn a_register_whose_low_bits_another_one_has_is_proved() {
-    let record = (0..LOW).map(|k| format!("merge q[{k}] p[{k}] same\n"));
-    let text = format!("equiv-record 1\n{}", record.collect::<String>());
-    let record = sc_equiv::search::record::parse(text.as_bytes());
-    let gold = model(vec![shared_low_bits(true, false).0]);
-    let run = |wrong: bool| {
-        let imp = model(vec![shared_low_bits(false, wrong).0]);
+    let run = |three: bool, wrong: bool| {
+        let names = if three { &["q", "t"][..] } else { &["q"] };
+        let record = names
+            .iter()
+            .flat_map(|q| (0..LOW).map(move |k| format!("merge {q}[{k}] p[{k}] same\n")));
+        let text = format!("equiv-record 1\n{}", record.collect::<String>());
+        let record = sc_equiv::search::record::parse(text.as_bytes());
+        let gold = model(vec![shared_low_bits(true, three, false).0]);
+        let imp = model(vec![shared_low_bits(false, three, wrong).0]);
         let none = Facts::default();
         let with = (&[Fault::Conflicts(10)][..], Some(&record), &none);
         let spec = spec_after(1, ("rst", Level::High));
         check_with((&gold, &imp), &spec, &Rules::exact(), 1, with).unwrap()
     };
-    let f = run(false);
-    assert!(!f.proved.contains(&false), "{}", f.table);
-    f.files.check(&f.files.certificate, &f.proved).unwrap();
-    let f = run(true);
+    for three in [true, false] {
+        let f = run(three, false);
+        assert!(!f.proved.contains(&false), "{}", f.table);
+        f.files.check(&f.files.certificate, &f.proved).unwrap();
+    }
+    // A claim that fails ends the search for the others, so this is for `q` alone.
+    let f = run(false, true);
     assert_eq!(f.proved.iter().filter(|p| !**p).count(), 4, "{}", f.table);
 }

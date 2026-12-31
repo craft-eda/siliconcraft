@@ -662,50 +662,53 @@ fn question(
     })
 }
 
-/// The bits below those of `points` in their registers and ports, for [`add_low_sums`], and the positions
-/// of the points that have some. A bit in `points` is none of them.
-fn low_bits(step: &Step, map: &RegisterMap, points: &[Point]) -> (Vec<usize>, Vec<Point>) {
-    let own: BTreeSet<(bool, usize)> = { points.iter().filter(|p| !p.at_rest) }
-        .filter_map(|p| match p.what {
-            What::Register(k) => Some((true, k)),
-            What::Compare(k) => Some((false, k)),
-            What::Flop(_) | What::Fact(_) => None,
-        })
-        .collect();
-    let one_word = |register: bool, a: usize, b: usize| {
-        if register {
-            step.gold[a].bit.reg == step.gold[b].bit.reg
-        } else {
-            let (a, b) = (&step.compares[a], &step.compares[b]);
-            a.kind == b.kind && a.port == b.port
-        }
-    };
-    let mut low = BTreeSet::new();
-    let mut of = BTreeSet::new();
-    for &(register, k) in &own {
-        let below = (k.saturating_sub(WORD)..k).rev();
-        for m in below.take_while(|m| one_word(register, *m, k)) {
-            if !own.contains(&(register, m)) {
-                low.insert((register, m));
-                of.insert((register, k));
+/// The places of the points of one register or one port in `points`, for each one that has bits below
+/// them which are no points here. Only claims about a step with the edge are of a word.
+pub(super) fn parts(step: &Step, points: &[Point]) -> Vec<Vec<usize>> {
+    let mut words: BTreeMap<(bool, usize), Vec<usize>> = BTreeMap::new();
+    for (i, p) in points.iter().enumerate().filter(|(_, p)| !p.at_rest) {
+        if let Some((register, k)) = place(p) {
+            let mut first = k;
+            while first > 0 && k - first < WORD && one_word(step, register, first - 1, k) {
+                first -= 1;
             }
+            words.entry((register, first)).or_default().push(i);
         }
     }
-    let at = |p: &Point| match p.what {
-        What::Register(k) => of.contains(&(true, k)),
-        What::Compare(k) => of.contains(&(false, k)),
-        What::Flop(_) | What::Fact(_) => false,
+    let has_low = |w: &Vec<usize>| {
+        let own: BTreeSet<_> = w.iter().filter_map(|i| place(&points[*i])).collect();
+        !low_bits(step, &own).is_empty()
     };
-    let of = (0..points.len()).filter(|i| !points[*i].at_rest && at(&points[*i]));
-    let of = of.collect();
-    let low = low.into_iter().filter_map(|(register, k)| {
-        if register {
-            Point::register(step, map, k)
-        } else {
-            Some(Point::compare(step, k))
-        }
+    words.into_values().filter(has_low).collect()
+}
+
+/// Whether the point is about a register, and the number of its bit. None for a flop and a fact.
+fn place(p: &Point) -> Option<(bool, usize)> {
+    match p.what {
+        What::Register(k) => Some((true, k)),
+        What::Compare(k) => Some((false, k)),
+        What::Flop(_) | What::Fact(_) => None,
+    }
+}
+
+/// Whether two register bits are of one register, or two compared bits of one port.
+fn one_word(step: &Step, register: bool, a: usize, b: usize) -> bool {
+    if register {
+        step.gold[a].bit.reg == step.gold[b].bit.reg
+    } else {
+        let (a, b) = (&step.compares[a], &step.compares[b]);
+        a.kind == b.kind && a.port == b.port
+    }
+}
+
+/// The bits below those of `own` in their registers and ports that are not in it.
+fn low_bits(step: &Step, own: &BTreeSet<(bool, usize)>) -> BTreeSet<(bool, usize)> {
+    let below = own.iter().flat_map(|&(register, k)| {
+        let all = (k.saturating_sub(WORD)..k).rev();
+        let all = all.take_while(move |m| one_word(step, register, *m, k));
+        all.map(move |m| (register, m))
     });
-    (of, low.collect())
+    below.filter(|b| !own.contains(b)).collect()
 }
 
 /// The answer of one goal. `kept` counts the failures so far.
@@ -746,20 +749,54 @@ pub(super) fn prove(
     effort: &Effort,
     job: &Job,
 ) -> Result<Proved, Cut<Answer>> {
-    let mut q = question(step, map, (points, &[]), choices, facts)?;
-    if effort.carries {
-        let (of, low) = low_bits(step, map, points);
-        if !low.is_empty() {
-            let mut with = question(step, map, (points, &low), choices, facts)?;
-            let goals: Vec<Goal> = of.iter().map(|k| with.goals[*k]).collect();
-            let new = add_low_sums(&mut with.cone, &goals, &with.low, effort.seed, job);
-            let new = new.map_err(job_error)?;
-            if !new.is_empty() {
-                with.goals.extend(new);
-                q = with;
-            }
+    let q = question(step, map, (points, &[]), choices, facts)?;
+    solve(
+        step,
+        map,
+        (points, q),
+        (choices.is_some(), facts),
+        effort,
+        job,
+    )
+}
+
+/// Asks the points of one word ([`parts`]) with the low sums that the netlist does not have, written as gates
+/// of the question. None when no sum is missing.
+pub(super) fn prove_part(
+    step: &Step,
+    map: &RegisterMap,
+    points: &[Point],
+    facts: bool,
+    effort: &Effort,
+    job: &Job,
+) -> Result<Option<Proved>, Cut<Answer>> {
+    let low = low_bits(step, &points.iter().filter_map(place).collect());
+    let low = low.into_iter().filter_map(|(register, k)| {
+        if register {
+            Point::register(step, map, k)
+        } else {
+            Some(Point::compare(step, k))
         }
+    });
+    let low: Vec<Point> = low.collect();
+    let mut q = question(step, map, (points, &low), None, facts)?;
+    let new = add_low_sums(&mut q.cone, &q.goals, &q.low, effort.seed, job).map_err(job_error)?;
+    if new.is_empty() {
+        return Ok(None);
     }
+    q.goals.extend(new);
+    solve(step, map, (points, q), (false, facts), effort, job).map(Some)
+}
+
+/// Asks the question `q` of `points`, which has more goals after theirs or none.
+fn solve(
+    step: &Step,
+    map: &RegisterMap,
+    (points, q): (&[Point], Question),
+    (chosen, facts): (bool, bool),
+    effort: &Effort,
+    job: &Job,
+) -> Result<Proved, Cut<Answer>> {
     let mut kept = 0;
     let mut answers = |verdicts: Vec<Verdict>| -> Vec<Answer> {
         // The goals about new gates are after those of the points.
@@ -808,7 +845,7 @@ pub(super) fn prove(
     Ok(Proved {
         answers,
         folded: q.goals.iter().take(points.len()).map(one).collect(),
-        section: certify::section(&q.cone, proof, name, (None, choices.is_some(), facts)),
+        section: certify::section(&q.cone, proof, name, (None, chosen, facts)),
         work,
     })
 }
