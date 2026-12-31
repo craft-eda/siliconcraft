@@ -304,6 +304,10 @@ fn one_way(
     );
     pass.rehash(1..cone.end());
     for [x, y] in shape {
+        let used = pass.miter.solver.stats().conflicts;
+        if used.saturating_add(first_rung(opts)) > end {
+            return Ok(None);
+        }
         pass.miter.restart_if_due();
         let v = pass.decide(Goal::Equal(y, x), opts.budget, false)?;
         // These need hardly a conflict. One that is open says that the gates are beyond the solver.
