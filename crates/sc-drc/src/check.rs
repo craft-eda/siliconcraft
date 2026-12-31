@@ -73,6 +73,9 @@ pub(crate) fn grow(r: Rect, d: i64) -> Rect {
 ///   the two shapes, so within their spacing of both.
 /// - Rules of one polygon (width, area, enclosed area, step, grid): the anchor of the polygon,
 ///   inside its box; a change of the polygon puts the box among the regions.
+/// - Spacing between two cut layers: the lower left corner of the marker between the two cuts,
+///   on the upper layer. An edit of either cut layer changes violations of the upper one, so
+///   a check by layers takes `Tech::cut_partners` with the edited layer.
 /// - Enclosure and minimum cut: the lower left corner of the cut, or of the marker between the
 ///   metal and the cut, so within the length of the rule of both; the metal is a polygon.
 /// - Line end enclosure: the lower left corner of the cut. The line end is within the enclosure
@@ -775,6 +778,70 @@ impl Engine {
         net
     }
 
+    /// True when two cuts, each with its layer, are of one net: of one owner, or an
+    /// obstruction cut on the metal of the other's net.
+    fn one_net(&self, (la, a): (usize, &Mr), (lb, b): (usize, &Mr)) -> bool {
+        let net = |l: usize, m: &Mr| self.cut_net(l, m.piece.rect, m.owner).unwrap_or(m.owner);
+        a.owner == b.owner
+            || ((is_obstruction(a.owner) || is_obstruction(b.owner)) && net(la, a) == net(lb, b))
+    }
+
+    /// The `LAYER` spacing tables of cut layer `layer`, between its cuts `cuts` near `region`
+    /// and the cuts of the layer below. The layer of the table reports a pair, so each pair
+    /// is looked at once; the lower left corner of the marker owns it. A sweep along x over the
+    /// cuts of the region.
+    fn cut_layer_pairs(&self, layer: u16, region: Rect, cuts: &[Mr], out: &mut Vec<Violation>) {
+        let l = usize::from(layer);
+        let Some(below) = self.tech.layers[l].cut_below else {
+            return;
+        };
+        let Ok(nb) = u16::try_from(below) else { return };
+        let halo = i64::from(self.tech.halo(l));
+        let mut under = self.mrs(nb, grow(region, halo + 1));
+        if under.is_empty() {
+            return;
+        }
+        under.sort_by_key(|m| (m.piece.rect.lo.x, m.id()));
+        let widest = under
+            .iter()
+            .map(|m| m.piece.rect.width())
+            .max()
+            .unwrap_or(0);
+        for a in cuts {
+            let ra = a.piece.rect;
+            let left = i64::from(ra.lo.x) - halo - widest;
+            let from = under.partition_point(|m| i64::from(m.piece.rect.lo.x) < left);
+            for b in &under[from..] {
+                let rb = b.piece.rect;
+                if i64::from(rb.lo.x) - i64::from(ra.hi.x) > halo {
+                    break;
+                }
+                let (dx, _) = axis(ra.lo.x, ra.hi.x, rb.lo.x, rb.hi.x);
+                let (dy, _) = axis(ra.lo.y, ra.hi.y, rb.lo.y, rb.hi.y);
+                if dx > halo || dy > halo || (a.piece.fixed && b.piece.fixed) {
+                    continue;
+                }
+                let marker = between(ra, rb);
+                if !owns(region, marker.lo) {
+                    continue;
+                }
+                let same = self.one_net((l, a), (below, b));
+                if self
+                    .tech
+                    .cut_layers_hit((l, ra), (below, rb), same, || self.same_metal(l, ra, rb))
+                {
+                    out.push(Violation {
+                        layer,
+                        rect: marker,
+                        rule: Rule::CutLayerSpacing,
+                        owners: pair((a.owner, b.owner)),
+                        measure: None,
+                    });
+                }
+            }
+        }
+    }
+
     /// Whether an obstruction shape of a cut layer is a cut: it has the size of a cut class of
     /// the layer, or, on a layer without classes, the cut size of the layer (`WIDTH`) on both
     /// sides. Any other rectangle blocks the layer. With no size known, no shape is one.
@@ -848,10 +915,7 @@ impl Engine {
             if !owns(region, marker.lo) {
                 return;
             }
-            // One net: one owner, or an obstruction cut on the metal of the other's net.
-            let net = |m: &Mr| self.cut_net(l, m.piece.rect, m.owner).unwrap_or(m.owner);
-            let same = a.owner == b.owner
-                || ((is_obstruction(a.owner) || is_obstruction(b.owner)) && net(a) == net(b));
+            let same = self.one_net((l, a), (l, b));
             if dx == 0 && dy == 0 {
                 // Equal cuts of one net are one cut, as equal cuts of one owner are one polygon.
                 // Two other cuts that overlap or touch are a short, also of one owner, as in the
@@ -891,6 +955,7 @@ impl Engine {
                 });
             }
         });
+        self.cut_layer_pairs(layer, region, &cuts, out);
         self.cut_joins(layer, region, &cuts, out);
         if !self.tech.layers[l].cut_enclosure.is_empty() {
             for c in cuts.iter().filter(|c| !c.piece.fixed) {

@@ -1517,6 +1517,16 @@ pub(super) fn prices_of(o: &DetailedOptions, row: &Row) -> Prices {
 /// A marker: library layer and rectangle.
 pub(super) type Marker = (u16, Rect);
 
+/// The markers of a violation for the objects of a clip: its layer, and for a violation between
+/// two cut layers the lower one too, so that the via of either cut carries it.
+fn markers_of(tech: &sc_drc::Tech, v: &Violation) -> impl Iterator<Item = Marker> {
+    let below = (v.rule == Rule::CutLayerSpacing)
+        .then(|| tech.cut_partners(usize::from(v.layer))[0])
+        .flatten()
+        .and_then(|l| u16::try_from(l).ok());
+    std::iter::once((v.layer, v.rect)).chain(below.map(|l| (l, v.rect)))
+}
+
 /// The markers of `wins`' windows from the merged list, binned by `GCell`: only the `GCell`s
 /// that hold a marker take space.
 struct MarkerIndex {
@@ -2028,7 +2038,8 @@ type Part = (Rect, u16);
 
 /// The layers an edit of shapes on layer `l` can change violations on: the layer itself, the
 /// metals next to a cut layer and the cut layers next to a metal (as the checker pairs them,
-/// [`sc_drc::Tech::cut_neighbours`]).
+/// [`sc_drc::Tech::cut_neighbours`]), and for each of these cut layers the one above that has a
+/// `LAYER` spacing table with it, whose violations it reports ([`sc_drc::Tech::cut_partners`]).
 fn layers_of(tech: &sc_drc::Tech, l: u16) -> Vec<u16> {
     let mut out = vec![l];
     if tech.layers.get(usize::from(l)).map(|t| t.kind) == Some(LayerKind::Cut) {
@@ -2048,6 +2059,14 @@ fn layers_of(tech: &sc_drc::Tech, l: u16) -> Vec<u16> {
             {
                 out.push(c);
             }
+        }
+    }
+    for k in 0..out.len() {
+        let [_, above] = tech.cut_partners(usize::from(out[k]));
+        if let Some(a) = above.and_then(|a| u16::try_from(a).ok())
+            && !out.contains(&a)
+        {
+            out.push(a);
         }
     }
     out
@@ -3206,7 +3225,10 @@ pub(super) fn run_queue(
     let mut changed = vec![false; members.len()];
     // The markers the clip starts with: the violations in its area, on the metal that is there.
     {
-        let ms: Vec<(u16, Rect)> = before.iter().map(|x| (x.layer, x.rect)).collect();
+        let ms: Vec<Marker> = before
+            .iter()
+            .flat_map(|x| markers_of(kit.tech, x))
+            .collect();
         let t0 = lap();
         mark_objects(
             kit,
@@ -3242,7 +3264,7 @@ pub(super) fn run_queue(
                 .copied()
                 .collect();
             seen[i] = Some((version, marks.len()));
-            let fresh: Vec<Marker> = marks.iter().map(|x| (x.layer, x.rect)).collect();
+            let fresh: Vec<Marker> = marks.iter().flat_map(|x| markers_of(kit.tech, x)).collect();
             queue.extend(update_entries(&marks, Some(i), &ids, live, &tries, Some(i)));
             let t0 = lap();
             mark_objects(
@@ -3371,7 +3393,8 @@ pub(super) fn run_queue(
                         .filter(|x| x.owners.contains(&Some(Owner::Net(me))))
                         .copied()
                         .collect();
-                    let fresh: Vec<Marker> = marks.iter().map(|x| (x.layer, x.rect)).collect();
+                    let fresh: Vec<Marker> =
+                        marks.iter().flat_map(|x| markers_of(kit.tech, x)).collect();
                     let t0 = lap();
                     mark_objects(
                         kit,
@@ -3528,7 +3551,7 @@ pub(super) fn run_queue(
             .filter(|x| x.owners.contains(&Some(Owner::Net(me))))
             .copied()
             .collect();
-        let fresh: Vec<Marker> = marks.iter().map(|x| (x.layer, x.rect)).collect();
+        let fresh: Vec<Marker> = marks.iter().flat_map(|x| markers_of(kit.tech, x)).collect();
         // The prices of the clip decay after every reroute (`TritonRoute-WXL` Alg. 12).
         let t0 = lap();
         decay(&mut extra, row.decay as f32);
@@ -3554,7 +3577,7 @@ pub(super) fn run_queue(
         search.ctr.marks_ns += ns_since(t0);
         // The route is a new version of the clip; the check of the net found its violations.
         version += 1;
-        seen[i] = Some((version, fresh.len()));
+        seen[i] = Some((version, marks.len()));
         if out.kept {
             queue.extend(update_entries(&marks, Some(i), &ids, live, &tries, Some(i)));
         }
@@ -7269,7 +7292,7 @@ mod tests {
 
         use super::{at, rect};
         use crate::detailed::repair::{
-            edit_with_parts, in_parts, layers_of, now_in, parts_of, try_edit,
+            edit_with_parts, in_parts, layers_of, markers_of, now_in, parts_of, try_edit,
         };
 
         fn tech() -> Tech {
@@ -7330,6 +7353,71 @@ mod tests {
             assert_eq!(layers_of(&t, 0), [0, 1]);
             assert_eq!(layers_of(&t, 1), [1, 0, 2]);
             assert_eq!(layers_of(&t, 2), [2, 1]);
+        }
+
+        #[test]
+        fn an_edit_of_a_cut_layer_checks_the_layer_that_reports_its_pairs() {
+            use sc_db::library::{CutClassRef, CutSpacingTable, CutTableEntry, CutTableLayer};
+            let names = ["m1", "v1", "m2", "v2", "m3"];
+            let t = tech();
+            let layers: Vec<Layer> = (0..5)
+                .map(|k| Layer {
+                    name: names[k].to_owned(),
+                    ..Layer {
+                        masks: None,
+                        name: String::new(),
+                        kind: t.layers[k % 2].kind,
+                        direction: None,
+                        pitch: at(200, 200),
+                        offset: at(0, 0),
+                        width: 100,
+                        r_kohm_per_um: None,
+                        c_ff_per_um: None,
+                        via_r_kohm: None,
+                    }
+                })
+                .collect();
+            let all = CutClassRef {
+                class: CutClassRef::ALL,
+                edge: None,
+            };
+            let mut rules = vec![LayerRules::default(); 5];
+            rules[3].cut_spacing_tables.push(CutSpacingTable {
+                default: None,
+                same: None,
+                same_mask: false,
+                layer: Some(CutTableLayer {
+                    layer: sc_core::id::LayerId::new(1),
+                    no_stack: false,
+                    non_zero_enclosure: false,
+                }),
+                center_to_center: Vec::new(),
+                center_and_edge: None,
+                prl: None,
+                cols: vec![all],
+                rows: vec![all],
+                entries: vec![CutTableEntry {
+                    spacing1: Some(100),
+                    spacing2: Some(100),
+                }],
+            });
+            let t = Tech::new(&layers, &rules, 1000, 1).0;
+            // The lower cut layer and the metal below it reach the layer of the table; the
+            // layers above the pair do not reach the lower one.
+            assert_eq!(layers_of(&t, 1), [1, 0, 2, 3]);
+            assert_eq!(layers_of(&t, 0), [0, 1, 3]);
+            assert_eq!(layers_of(&t, 2), [2, 1, 3]);
+            assert_eq!(layers_of(&t, 3), [3, 2, 4]);
+            let v = |rule| Violation {
+                layer: 3,
+                rect: rect(0, 0, 10, 10),
+                rule,
+                owners: [None, None],
+                measure: None,
+            };
+            let of = |rule| markers_of(&t, &v(rule)).map(|m| m.0).collect::<Vec<_>>();
+            assert_eq!(of(sc_drc::Rule::CutLayerSpacing), [3, 1]);
+            assert_eq!(of(sc_drc::Rule::CutSpacing), [3]);
         }
 
         #[test]

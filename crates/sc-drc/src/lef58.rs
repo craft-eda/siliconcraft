@@ -16,7 +16,7 @@ use sc_db::library::{
 use crate::check::{axis, between, clip, grow, overlaps, owns, pair};
 use crate::engine::{Engine, Poly};
 use crate::poly::{self, Dir, Edge};
-use crate::rules::{Eol, Tech};
+use crate::rules::{Eol, Tech, largest};
 use crate::shape::Owner;
 use crate::violation::{Measure, Rule, Violation};
 
@@ -932,8 +932,9 @@ impl Engine {
         }
     }
 
-    /// True when a metal maximal rectangle holds parts of both cuts.
-    fn same_metal(&self, l: usize, a: Rect, b: Rect) -> bool {
+    /// True when a metal maximal rectangle of the routing layer below cut layer `l` holds
+    /// parts of both cuts, which are of layer `l` or of the cut layer below it.
+    pub(crate) fn same_metal(&self, l: usize, a: Rect, b: Rect) -> bool {
         let (below, _) = self.tech.cut_neighbours(l);
         let Some(Ok(m)) = below.map(u16::try_from) else {
             return false;
@@ -1044,6 +1045,11 @@ impl Engine {
     }
 }
 
+/// True when `a` covers `b`: every point of `b` is in `a`.
+fn covers(a: Rect, b: Rect) -> bool {
+    a.lo.x <= b.lo.x && a.lo.y <= b.lo.y && a.hi.x >= b.hi.x && a.hi.y >= b.hi.y
+}
+
 impl Tech {
     /// True when two cuts `a` and `b` of cut layer `l`, of one owner (`same`) or of two, break
     /// a spacing table of cut classes. `same_metal` tells, only when a table asks, whether the
@@ -1079,8 +1085,86 @@ impl Tech {
                     }
                 }
             }
-            Self::table_hit(t, a, c1, b, c2) || Self::table_hit(t, b, c2, a, c1)
+            Self::table_hit(t, a, c1, b, c2, false) || Self::table_hit(t, b, c2, a, c1, false)
         })
+    }
+
+    /// True when a cut `a` of cut layer `la` and a cut `b` of cut layer `lb`, of one net
+    /// (`same`) or of two, break a `LAYER` spacing table between the two layers, in either
+    /// order of the arguments. False for two layers without a table. `same_metal` tells, only
+    /// when a table asks, whether the two cuts sit in one metal shape between the layers. The
+    /// checker and the router share this test.
+    ///
+    /// A table without `SAMENET` or `SAMEMETAL` asks nothing of the cuts of one net ("This cut
+    /// spacing is ignored for same-net", LEF/DEF 5.8 of November 2024, Layer (Cut),
+    /// `LEF58_SPACINGTABLE`). With one of them, a cut that covers the other (aligned cuts of one
+    /// size, or a smaller cut inside a larger one) is a legal stack unless the table has
+    /// `NOSTACK`, which forbids every overlap.
+    pub fn cut_layers_hit(
+        &self,
+        (la, a): (usize, Rect),
+        (lb, b): (usize, Rect),
+        same: bool,
+        same_metal: impl Fn() -> bool,
+    ) -> bool {
+        let ((hi, a), (lo, b)) = if la > lb {
+            ((la, a), (lb, b))
+        } else {
+            ((lb, b), (la, a))
+        };
+        let Some(t) = self.layers.get(hi).filter(|t| t.cut_below == Some(lo)) else {
+            return false;
+        };
+        let (c1, c2) = (self.cut_class(hi, a), self.cut_class(lo, b));
+        t.cut_below_tables.iter().any(|t| {
+            let applies = match t.same {
+                None => !same,
+                Some(CutSameKind::Metal) => same && same_metal(),
+                Some(_) => same,
+            };
+            if !applies {
+                return false;
+            }
+            if t.same.is_some() {
+                if t.layer.as_ref().is_some_and(|l| l.no_stack) {
+                    if overlaps(a, b) {
+                        return true;
+                    }
+                } else if covers(a, b) || covers(b, a) {
+                    return false;
+                }
+            }
+            Self::table_hit(t, a, c1, b, c2, true)
+        })
+    }
+
+    /// The other cut layers that have a `LAYER` spacing table with cut layer `l`: the one below
+    /// and the one above.
+    #[must_use]
+    pub fn cut_partners(&self, l: usize) -> [Option<usize>; 2] {
+        self.layers
+            .get(l)
+            .map_or([None, None], |t| [t.cut_below, t.cut_above])
+    }
+
+    /// The largest spacing of the `LAYER` tables between cut layers `a` and `b`, or `None`
+    /// when there is no table between them.
+    #[must_use]
+    pub fn cut_layers_reach(&self, a: usize, b: usize) -> Option<Dbu> {
+        let (hi, lo) = (a.max(b), a.min(b));
+        let t = self.layers.get(hi).filter(|t| t.cut_below == Some(lo))?;
+        Some(largest(&t.cut_below_tables))
+    }
+
+    /// True when a `LAYER` table between cut layers `a` and `b` asks something of two cuts of
+    /// one net (`SAMENET`, `SAMEMETAL`).
+    #[must_use]
+    pub fn own_cut_layers_ruled(&self, a: usize, b: usize) -> bool {
+        let (hi, lo) = (a.max(b), a.min(b));
+        self.layers
+            .get(hi)
+            .filter(|t| t.cut_below == Some(lo))
+            .is_some_and(|t| t.cut_below_tables.iter().any(|t| t.same.is_some()))
     }
 
     /// True when two cuts of one owner in one metal shape, apart on cut layer `l`, break a
@@ -1107,6 +1191,17 @@ impl Tech {
             || self.cut_pair_violates(l, a, b)
     }
 
+    /// [`Tech::own_cuts_clash`] for two cuts of one net, joined by one metal shape, on one cut
+    /// layer or on two ([`Tech::cut_layers_hit`]).
+    #[must_use]
+    pub fn own_cuts_clash_on(&self, (la, a): (usize, Rect), (lb, b): (usize, Rect)) -> bool {
+        if la == lb {
+            self.own_cuts_clash(la, a, b)
+        } else {
+            self.cut_layers_hit((la, a), (lb, b), true, || true)
+        }
+    }
+
     /// The largest distance at which [`Tech::own_cuts_clash`] can hold on cut layer `l`: 0
     /// without a rule between the cuts of one net.
     #[must_use]
@@ -1118,17 +1213,7 @@ impl Tech {
     /// The largest spacing in the cut spacing tables of cut layer `l`: 0 without a table.
     #[must_use]
     pub fn cut_table_reach(&self, l: usize) -> Dbu {
-        let Some(t) = self.layers.get(l) else {
-            return 0;
-        };
-        let mut r = 0;
-        for c in &t.cut_tables {
-            r = r.max(c.default.unwrap_or(0));
-            for e in &c.entries {
-                r = r.max(e.spacing1.unwrap_or(0)).max(e.spacing2.unwrap_or(0));
-            }
-        }
-        r
+        self.layers.get(l).map_or(0, |t| largest(&t.cut_tables))
     }
 
     /// The largest distance at which a rule of cut layer `l` relates two cuts of two owners:
@@ -1162,9 +1247,10 @@ impl Tech {
     ) -> (i64, i64) {
         let default = i64::from(t.default.unwrap_or(0));
         let find = |list: &[CutClassRef], c: Option<u32>, side: bool| {
-            let c = c?;
-            list.iter()
-                .position(|x| x.class == c && x.edge.is_none_or(|e| (e == CutEdge::Side) == side))
+            list.iter().position(|x| {
+                (x.class == CutClassRef::ALL || Some(x.class) == c)
+                    && x.edge.is_none_or(|e| (e == CutEdge::Side) == side)
+            })
         };
         match (find(&t.rows, c2, side2), find(&t.cols, c1, side1)) {
             (Some(r), Some(k)) => t.entry(r, k).map_or((default, default), |e| {
@@ -1177,24 +1263,47 @@ impl Tech {
         }
     }
 
-    /// The reference checker's test of table `t`, from cut `a` to cut `b`.
-    fn table_hit(t: &CutSpacingTable, a: Rect, c1: Option<u32>, b: Rect, c2: Option<u32>) -> bool {
+    /// The reference checker's test of table `t`, from cut `a` to cut `b`. With `between`, `a`
+    /// is a cut of the layer of the table and `b` one of its second layer: the class pairs have
+    /// that order, the cuts may overlap in plan view, and `HORIZONTAL`, `VERTICAL` and `MAXXY`
+    /// of the `PRL` clause are read.
+    fn table_hit(
+        t: &CutSpacingTable,
+        a: Rect,
+        c1: Option<u32>,
+        b: Rect,
+        c2: Option<u32>,
+        between: bool,
+    ) -> bool {
         let (dx, px) = axis(a.lo.x, a.hi.x, b.lo.x, b.hi.x);
         let (dy, py) = axis(a.lo.y, a.hi.y, b.lo.y, b.hi.y);
-        let same = |x: Option<u32>, r: &CutClassRef| x == Some(r.class);
+        let same =
+            |x: Option<u32>, r: &CutClassRef| r.class == CutClassRef::ALL || x == Some(r.class);
+        // The pair `x TO y` is for these two cuts.
+        let pair = |x: &CutClassRef, y: &CutClassRef| {
+            (same(c1, x) && same(c2, y)) || (!between && same(c2, x) && same(c1, y))
+        };
         let mut req_prl = t.prl.as_ref().map_or(0, |p| i64::from(p.prl));
         if let Some(p) = &t.prl {
             for (x, y, v) in &p.pairs {
-                if (same(c1, x) && same(c2, y)) || (same(c2, x) && same(c1, y)) {
+                if pair(x, y) {
                     req_prl = i64::from(*v);
                 }
             }
         }
-        let prl_valid = px > req_prl || py > req_prl;
-        let c2c = t
-            .center_to_center
-            .iter()
-            .any(|(x, y)| (same(c1, x) && same(c2, y)) || (same(c2, x) && same(c1, y)));
+        // The run length of a cut pair is measured horizontally along x and vertically along y.
+        let direction = t
+            .prl
+            .as_ref()
+            .filter(|_| between)
+            .and_then(|p| p.horizontal);
+        let prl_valid = match direction {
+            Some(true) => px > req_prl,
+            Some(false) => py > req_prl,
+            None => px > req_prl || py > req_prl,
+        };
+        let max_xy = between && prl_valid && t.prl.as_ref().is_some_and(|p| p.max_xy);
+        let c2c = t.center_to_center.iter().any(|(x, y)| pair(x, y));
         let d2 = dx * dx + dy * dy;
         let cx = i64::from(a.lo.x) + i64::from(a.hi.x) - i64::from(b.lo.x) - i64::from(b.hi.x);
         let cy = i64::from(a.lo.y) + i64::from(a.hi.y) - i64::from(b.lo.y) - i64::from(b.hi.y);
@@ -1211,10 +1320,14 @@ impl Tech {
             let req = if prl_valid { second } else { first };
             if c2c {
                 centre2 < 4 * req * req
+            } else if max_xy {
+                dx.max(dy) < req
             } else {
                 d2 < req * req
             }
         };
-        (dy > 0 && hit(true)) || (dx > 0 && hit(false))
+        // Cuts of two layers that overlap or touch have no gap: both edge directions face.
+        let over = between && dx == 0 && dy == 0;
+        ((over || dy > 0) && hit(true)) || ((over || dx > 0) && hit(false))
     }
 }

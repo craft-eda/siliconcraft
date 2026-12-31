@@ -50,7 +50,7 @@ The clauses that the library does not hold, and what losing each does:
 | `PARALLELSPANLENGTH` | no | weaker | A supplement to the spacing by width [@lefdef58nov24, pp. 847 to 848]. |
 | `INFLUENCE` | no | weaker | The spacing between perpendicular wires near a wide wire [@lefdef58nov24, p. 593]. |
 
-`SAMEMASK` and `MASK` are stored and not interpreted, as are the mask clauses of the keep-out rules and `SAMEMASK` of the cut class tables ([Masks and spacing of cell shapes](/design/library-and-delay/cell-shape-masks/)). `EXACTSPANLENGTHSPACING`, `EXACTSPACING`, `EXACTSELFSPACING`, `SPACINGTOMINSPAN` and `EXCEPTWITHIN` only allow more than the table does.
+A cut table with `LAYER` names its second layer by `LayerId`, and `ALL` for a layer without cut classes is the class index `CutClassRef::ALL`. `SAMEMASK` and `MASK` are stored and not interpreted, as are the mask clauses of the keep-out rules and `SAMEMASK` of the cut class tables ([Masks and spacing of cell shapes](/design/library-and-delay/cell-shape-masks/)). `EXACTSPANLENGTHSPACING`, `EXACTSPACING`, `EXACTSELFSPACING`, `SPACINGTOMINSPAN` and `EXCEPTWITHIN` only allow more than the table does.
 
 ## Where the grammar comes from
 

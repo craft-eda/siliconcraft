@@ -975,7 +975,10 @@ fn check_layer_rules(
             Some(s) => all.get(s.layer.index()).map_or(0, |o| o.cut_classes.len()),
             None => classes,
         };
-        let in_second = |c: u32| (c as usize) < second;
+        // `ALL` stands for the cuts of one of the two layers of a `LAYER` table.
+        let all = |c: u32| t.layer.is_some() && c == super::rules::CutClassRef::ALL;
+        let in_range = |c: u32| in_range(c) || all(c);
+        let in_second = |c: u32| (c as usize) < second || all(c);
         let pairs = t
             .center_to_center
             .iter()
@@ -3974,6 +3977,20 @@ mod tests {
             .layer = LayerId::new(7);
         let e = l.validate().unwrap_err();
         assert!(e.to_string().contains("layer out of range"), "{e}");
+    }
+
+    #[test]
+    fn the_class_all_is_of_a_cut_table_with_a_layer_only() {
+        use crate::library::CutClassRef;
+        let mut l = route_lib();
+        let t = &mut l.route.layers[0].cut_spacing_tables[0];
+        t.rows[0].class = CutClassRef::ALL;
+        t.cols[0].class = CutClassRef::ALL;
+        assert!(t.layer.is_some());
+        l.validate().unwrap();
+        l.route.layers[0].cut_spacing_tables[0].layer = None;
+        let e = l.validate().unwrap_err();
+        assert!(e.to_string().contains("a cut class is out of range"), "{e}");
     }
 
     #[test]

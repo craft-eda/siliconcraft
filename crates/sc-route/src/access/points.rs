@@ -117,9 +117,8 @@ impl Checker<'_, '_> {
                 rect,
                 routed: true,
             });
-            let reach = self.prep.rules.reach(p.layer);
             self.frame
-                .near(p.layer, rect, reach, |_| true, &mut self.items);
+                .near(self.prep.rules, p.layer, rect, |_| true, &mut self.items);
         }
         self.items.sort_unstable();
         self.items.dedup();
@@ -142,9 +141,8 @@ impl Checker<'_, '_> {
                 rect: r,
                 routed: true,
             });
-            let reach = self.prep.rules.reach(p.layer);
             self.frame
-                .near(p.layer, r, reach, |_| true, &mut self.items);
+                .near(self.prep.rules, p.layer, r, |_| true, &mut self.items);
         }
         self.items.push(Item {
             layer: top,
@@ -152,8 +150,8 @@ impl Checker<'_, '_> {
             rect,
             routed: true,
         });
-        let reach = self.prep.rules.reach(top);
-        self.frame.near(top, rect, reach, |_| true, &mut self.items);
+        self.frame
+            .near(self.prep.rules, top, rect, |_| true, &mut self.items);
         self.items.sort_unstable();
         self.items.dedup();
         self.prep.rules.first_violation(&self.items)
@@ -169,9 +167,8 @@ impl Checker<'_, '_> {
             rect,
             routed: true,
         });
-        let reach = self.prep.rules.reach(layer);
         self.frame
-            .near(layer, rect, reach, |_| true, &mut self.items);
+            .near(self.prep.rules, layer, rect, |_| true, &mut self.items);
         self.items.sort_unstable();
         self.items.dedup();
         self.prep.rules.first_violation(&self.items)

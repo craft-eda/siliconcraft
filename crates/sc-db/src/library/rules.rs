@@ -445,6 +445,11 @@ pub struct CutClassRef {
     pub edge: Option<CutEdge>,
 }
 
+impl CutClassRef {
+    /// `ALL`: every cut of a layer that has no cut class, in a table with a `LAYER`.
+    pub const ALL: u32 = u32::MAX;
+}
+
 /// Which pairs of cuts a cut spacing table is for: `SAMENET`, `SAMEMETAL` or `SAMEVIA`.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CutSameKind {

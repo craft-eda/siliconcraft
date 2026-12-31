@@ -21,7 +21,7 @@ use sc_kernel::{for_chunks_mut, try_map};
 
 use super::geom::{grow, maximal_rects, meets};
 use super::model::{AccessInput, AccessInst, AccessLayer, LayerClass, Piece};
-use super::rules::{AccessRules, Item, OWNER_CONTEXT, OWNER_OBS};
+use super::rules::{AccessRules, Item, OWNER_CONTEXT, OWNER_OBS, layers_near};
 
 /// The most vias tried per layer pair: the bits of [`super::data::AccessPoint::vias`].
 pub(crate) const MAX_VIAS: usize = 32;
@@ -185,6 +185,11 @@ impl<'a> Prep<'a> {
             }
             uses.sort_unstable();
             uses.dedup();
+            let partners: Vec<u16> = layers
+                .iter()
+                .flat_map(|&l| rules.partners(l).into_iter().flatten())
+                .collect();
+            layers.extend(partners);
             layers.sort_unstable();
             layers.dedup();
             let reach = layers.iter().map(|&l| rules.reach(l)).max().unwrap_or(0);
@@ -544,27 +549,31 @@ impl Frame {
         }
     }
 
-    /// The fixed shapes on `layer` within `reach` of `rect` that `keep` accepts, added to `out`.
+    /// The fixed shapes that a rule can relate to the shape `rect` on `layer` and that `keep`
+    /// accepts, added to `out`: those within the reach of the layer, on the layer and on its
+    /// partners ([`layers_near`]).
     pub(crate) fn near(
         &self,
+        rules: &dyn AccessRules,
         layer: u16,
         rect: Rect,
-        reach: Dbu,
         mut keep: impl FnMut(&Item) -> bool,
         out: &mut Vec<Item>,
     ) {
-        let Some(on) = self.fixed.get(usize::from(layer)) else {
-            return;
-        };
-        let w = grow(rect, reach);
-        let left = w.lo.x.saturating_sub(self.widest[usize::from(layer)]);
-        let start = on.partition_point(|i| i.rect.lo.x < left);
-        for i in &on[start..] {
-            if i.rect.lo.x > w.hi.x {
-                break;
-            }
-            if meets(i.rect, w) && keep(i) {
-                out.push(*i);
+        let w = grow(rect, rules.reach(layer));
+        for l in layers_near(rules, layer) {
+            let Some(on) = self.fixed.get(usize::from(l)) else {
+                continue;
+            };
+            let left = w.lo.x.saturating_sub(self.widest[usize::from(l)]);
+            let start = on.partition_point(|i| i.rect.lo.x < left);
+            for i in &on[start..] {
+                if i.rect.lo.x > w.hi.x {
+                    break;
+                }
+                if meets(i.rect, w) && keep(i) {
+                    out.push(*i);
+                }
             }
         }
     }

@@ -47,6 +47,8 @@ pub const RIGHT_WAY_ON_GRID: Code = Code::error("DRC0020");
 pub const CUT_JOIN: Code = Code::error("DRC0021");
 /// A cut without the enclosure at a line end that `LEF58_ENCLOSUREWITHEOL` asks.
 pub const LINE_END_ENCLOSURE: Code = Code::error("DRC0022");
+/// Cuts of two cut layers closer than the spacing table between the layers asks.
+pub const CUT_LAYER_SPACING: Code = Code::error("DRC0023");
 /// The counts of a check that reports instead of failing.
 pub const REPORT: Code = Code::note("DRC0090");
 /// A stored rule that the checker does not check.
@@ -209,6 +211,11 @@ pub const CODES: &[CodeInfo] = &[
         code: LINE_END_ENCLOSURE,
         summary: "enclosure of a cut at a line end",
         explanation: "A cut on the layer below or above a routing layer is closer to a line end of its metal than a `LEF58_ENCLOSUREWITHEOL` rule of the layer allows: an edge between two convex corners, shorter than the rule's `eolWidth`, ends the metal beyond the cut, and the spacing in front of it and the exceptions of the rule ask for the enclosure. The measure is the enclosure asked for and the one found, and the rectangle is the cut, on the routing layer. Severity: error.",
+    },
+    CodeInfo {
+        code: CUT_LAYER_SPACING,
+        summary: "spacing between the cuts of two cut layers",
+        explanation: "A cut of a cut layer is closer to a cut of the cut layer below than a `LEF58_SPACINGTABLE` with `LAYER` of the upper layer asks: the entry of the two cut classes, the second spacing when the cuts have the run length of its `PRL` clause. A table without `SAMENET` or `SAMEMETAL` is for cuts of two nets; one with them is for cuts of one net, or in one metal between the layers, which may still be a stack of a cut that covers the other unless the table has `NOSTACK`. The violation is on the upper layer and its rectangle is the one between the two cuts, their overlap when they overlap. It has no measure. Severity: error.",
     },
     CodeInfo {
         code: REPORT,

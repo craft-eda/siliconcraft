@@ -120,7 +120,8 @@ pub fn class_of(r: Rule) -> usize {
         | Rule::Lef58Eol
         | Rule::EolKeepOut
         | Rule::CornerSpacing
-        | Rule::CutClassSpacing => 1,
+        | Rule::CutClassSpacing
+        | Rule::CutLayerSpacing => 1,
         Rule::MinArea | Rule::MinEnclosedArea => 2,
         Rule::MinWidth | Rule::MinStep | Rule::RectOnly => 3,
         Rule::Enclosure | Rule::CutClassEnclosure | Rule::MinimumCut | Rule::LineEndEnclosure => 4,

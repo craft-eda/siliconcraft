@@ -138,7 +138,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         the spacing to the second layer also applies to cuts with an enclosure up to the value";
         "EXCEPTENCLOSURE");
     Ignored("LEF58_SPACINGTABLE", "cut spacing table lost: the class `ALL` of a layer without \
-        cut classes is not modelled"; "ALL");
+        cut classes is modelled in a table with `LAYER` only"; "ALL");
     Ignored("LEF58_SPACINGTABLE PRL PAIR", "direction lost and the table kept, stricter than the \
         reference when the second spacing is the larger: the run length of the pair is also \
         measured in the other direction"; "HORIZONTAL", "VERTICAL");

@@ -272,7 +272,8 @@ impl WindowGraph {
         // The largest spacing a pad on this layer can ask of `rect`, so a pad beyond it in x or y
         // is no candidate before the exact spacing is computed.
         let bound = if cut {
-            kit.tech.cut_reach(usize::from(lib))
+            let l = usize::from(lib);
+            kit.tech.cut_reach(l).max(kit.tech.layers[l].cut_pair_reach)
         } else {
             kit.tech.reach(usize::from(lib))
         };
@@ -292,6 +293,18 @@ impl WindowGraph {
             let k = k as usize;
             let n = self.pins.nodes[k];
             let pads = [n.bottom, n.cut, n.top];
+            // The cut pad on a cut layer with a `LAYER` spacing table with this one.
+            if cut
+                && let Some(c) = n.cut.filter(|c| c.lib != lib)
+                && kit.tech.cut_layers_hit(
+                    (c.lib.into(), c.rect),
+                    (lib.into(), rect),
+                    false,
+                    || false,
+                )
+            {
+                self.marks.put(slot(PIN_SPACE, k), owner);
+            }
             for pad in pads.into_iter().flatten().filter(|p| p.lib == lib) {
                 let is_cut = n.cut.is_some_and(|c| c.lib == lib && c.rect == pad.rect);
                 if is_cut != cut {
@@ -375,6 +388,9 @@ impl WindowGraph {
                 self.mark_cut(kit, l, p.rect, owner);
             } else {
                 self.mark_pins(kit, p.lib, p.rect, owner, cut);
+                if cut {
+                    self.mark_cut_across(kit, p.lib, p.rect, owner);
+                }
             }
         }
     }

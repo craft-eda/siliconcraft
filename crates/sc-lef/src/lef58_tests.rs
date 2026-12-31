@@ -1354,6 +1354,32 @@ fn a_cut_table_may_name_its_own_layer() {
 }
 
 #[test]
+fn all_names_every_cut_of_a_layer_without_classes_in_a_table_with_a_layer() {
+    let two = |below: &str, table: &str| {
+        format!(
+            "VERSION 5.8 ;\n{}{}END LIBRARY\n",
+            cut_layer("v0", below),
+            cut_layer(
+                "v1",
+                &format!("  PROPERTY LEF58_SPACINGTABLE \"{table}\" ;")
+            )
+        )
+    };
+    let table = "SPACINGTABLE LAYER v0 CENTERTOCENTER ALL TO ALL CUTCLASS ALL ALL 0.1 0.2 ;";
+    let (lef, d) = ok(&two("", table));
+    assert_eq!(d.len(), 0, "{d:?}");
+    let t = &lef.layers[1].rules.cut_spacing_tables[0];
+    let all = CutClassRef {
+        class: CutClassRef::ALL,
+        edge: None,
+    };
+    assert_eq!(
+        (t.cols.clone(), t.rows.clone(), t.center_to_center.clone()),
+        (vec![all], vec![all], vec![(all, all)])
+    );
+}
+
+#[test]
 fn a_keep_out_mask_number_is_positive() {
     let rule = |mask: &str| {
         layer(

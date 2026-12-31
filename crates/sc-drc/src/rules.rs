@@ -28,10 +28,10 @@
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Dbu, Rect};
 use sc_db::library::{
-    AreaRule, CornerKind, CornerSpacing, CutClass, CutEnclosure, CutEnclosureKind, CutSameKind,
-    CutSpacing, CutSpacingTable, Direction, EnclosureSide, EolEnclosure, EolKeepOut, EolLength,
-    Layer, LayerKind, LayerRules, MinimumCut, RangeThen, RightWayOnGridOnly, RoutingSpacingTable,
-    RoutingTableKind, SpacingRule, SpacingTable, area_dbu2,
+    AreaRule, CornerKind, CornerSpacing, CutClass, CutClassRef, CutEnclosure, CutEnclosureKind,
+    CutSameKind, CutSpacing, CutSpacingTable, Direction, EnclosureSide, EolEnclosure, EolKeepOut,
+    EolLength, Layer, LayerKind, LayerRules, MinimumCut, RangeThen, RightWayOnGridOnly,
+    RoutingSpacingTable, RoutingTableKind, SpacingRule, SpacingTable, area_dbu2,
 };
 
 use crate::check::axis;
@@ -344,10 +344,70 @@ pub struct LayerTech {
     pub cut_classes: Vec<CutClass>,
     /// The `LEF58_SPACINGTABLE` tables this checker checks.
     pub cut_tables: Vec<CutSpacingTable>,
+    /// The cut layer below a cut layer with `LEF58_SPACINGTABLE ... LAYER` tables, the second
+    /// layer of those tables; `None` without such a table.
+    pub cut_below: Option<usize>,
+    /// The `LAYER` tables this checker checks, between this cut layer and `cut_below`.
+    pub cut_below_tables: Vec<CutSpacingTable>,
+    /// The cut layer above that has `LAYER` tables with this one.
+    pub cut_above: Option<usize>,
+    /// The largest spacing in the `LAYER` tables of this layer with the layer below or above;
+    /// 0 without them.
+    pub cut_pair_reach: Dbu,
     /// The `LEF58_ENCLOSURE` rules this checker checks.
     pub cut_enclosure: Vec<CutEnclosure>,
     /// The `LEF58_SPACINGTABLE` tables of a routing layer this checker checks.
     pub tables: Option<Box<Tables>>,
+}
+
+/// The largest spacing of the cut spacing tables `tables`: their defaults and entries.
+pub(crate) fn largest(tables: &[CutSpacingTable]) -> Dbu {
+    let mut r = 0;
+    for c in tables {
+        r = r.max(c.default.unwrap_or(0));
+        for e in &c.entries {
+            r = r.max(e.spacing1.unwrap_or(0)).max(e.spacing2.unwrap_or(0));
+        }
+    }
+    r
+}
+
+/// The statement or clause for which the `LAYER` table `c` of a layer of kind `kind` is not
+/// checked, or `None`. `below` is the cut layer below.
+fn unchecked_layer_table(
+    c: &CutSpacingTable,
+    kind: LayerKind,
+    below: Option<usize>,
+) -> Option<&'static str> {
+    let second = c.layer.as_ref()?;
+    if kind != LayerKind::Cut || below != Some(second.layer.index()) {
+        Some("LEF58_SPACINGTABLE LAYER that is not the cut layer below")
+    } else if c.center_and_edge.is_some() {
+        Some("LEF58_SPACINGTABLE LAYER CENTERANDEDGE")
+    } else if c.same == Some(CutSameKind::Via) {
+        Some("LEF58_SPACINGTABLE LAYER SAMEVIA")
+    } else if c.same_mask {
+        Some("LEF58_SPACINGTABLE LAYER SAMEMASK")
+    } else if second.non_zero_enclosure {
+        Some("LEF58_SPACINGTABLE LAYER NONZEROENCLOSURE")
+    } else {
+        None
+    }
+}
+
+/// True when the `LAYER` table `c` names `ALL` for a layer that has cut classes: its own
+/// (columns and first class of a pair) or the second (rows and second class).
+fn all_on_classes(c: &CutSpacingTable, own: &LayerRules, second: Option<&LayerRules>) -> bool {
+    let pairs = c.center_to_center.iter().copied().chain(
+        c.prl
+            .iter()
+            .flat_map(|p| p.pairs.iter().map(|x| (x.0, x.1))),
+    );
+    let all = |r: &CutClassRef| r.class == CutClassRef::ALL;
+    let first = c.cols.iter().any(all) || pairs.clone().any(|p| all(&p.0));
+    let other = c.rows.iter().any(all) || pairs.clone().any(|p| all(&p.1));
+    (first && !own.cut_classes.is_empty())
+        || (other && second.is_some_and(|s| !s.cut_classes.is_empty()))
 }
 
 /// The rules of a technology.
@@ -424,6 +484,10 @@ impl Tech {
                 minimum_cut: r.minimum_cut.clone(),
                 cut_classes: r.cut_classes.clone(),
                 cut_tables: Vec::new(),
+                cut_below: None,
+                cut_below_tables: Vec::new(),
+                cut_above: None,
+                cut_pair_reach: 0,
                 cut_enclosure: Vec::new(),
                 tables: None,
             };
@@ -517,11 +581,25 @@ impl Tech {
                     skip("LEF58_CORNERSPACING clause");
                 }
             }
+            // The cut layer below this one, the only second layer of a `LAYER` table.
+            let cut_below = (0..i).rev().find(|&k| layers[k].kind == LayerKind::Cut);
             for c in &r.cut_spacing_tables {
-                if c.layer.is_some()
-                    || c.center_and_edge.is_some()
-                    || c.same == Some(CutSameKind::Via)
-                {
+                if let Some(second) = &c.layer {
+                    if let Some(why) = unchecked_layer_table(c, l.kind, cut_below) {
+                        skip(why);
+                        continue;
+                    }
+                    if all_on_classes(c, r, rules.get(second.layer.index())) {
+                        skip("LEF58_SPACINGTABLE LAYER with ALL on a layer with cut classes");
+                        continue;
+                    }
+                    if second.no_stack && c.same.is_none() {
+                        // The table is ignored for one net, so there is nothing to forbid.
+                        skip("LEF58_SPACINGTABLE LAYER NOSTACK without SAMENET or SAMEMETAL");
+                    }
+                    t.cut_below = cut_below;
+                    t.cut_below_tables.push(c.clone());
+                } else if c.center_and_edge.is_some() || c.same == Some(CutSameKind::Via) {
                     skip("LEF58_SPACINGTABLE clause");
                 } else if c.same_mask {
                     skip("LEF58_SPACINGTABLE CUTCLASS with SAMEMASK");
@@ -717,6 +795,17 @@ impl Tech {
                 ));
             }
             out.push(t);
+        }
+        // The `LAYER` tables relate two layers: both reach their largest spacing.
+        for i in 0..out.len() {
+            let Some(below) = out[i].cut_below else {
+                continue;
+            };
+            let reach = largest(&out[i].cut_below_tables);
+            out[below].cut_above = Some(i);
+            for l in [i, below] {
+                out[l].cut_pair_reach = out[l].cut_pair_reach.max(reach);
+            }
         }
         // The line end enclosures read the cut layers beside their layer.
         let kinds: Vec<LayerKind> = out.iter().map(|t| t.kind).collect();
@@ -980,12 +1069,7 @@ impl Tech {
         for m in &t.minimum_cut {
             h = h.max(m.length.map_or(0, |x| x.1));
         }
-        for c in &t.cut_tables {
-            h = h.max(c.default.unwrap_or(0));
-            for e in &c.entries {
-                h = h.max(e.spacing1.unwrap_or(0)).max(e.spacing2.unwrap_or(0));
-            }
-        }
+        h = h.max(largest(&t.cut_tables)).max(t.cut_pair_reach);
         for c in &t.cut {
             h = h.max(c.min);
         }

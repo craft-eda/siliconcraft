@@ -29,6 +29,7 @@
 )]
 
 use std::cell::Cell;
+use std::ops::Range;
 
 use sc_core::geom::{Point, Rect};
 use sc_drc::Tech;
@@ -1165,20 +1166,80 @@ impl WindowGraph {
         // The largest spacing between two cuts of different owners: the classic rules and the
         // entries of the tables.
         let s = kit.tech.cut_reach(lib);
+        let (lines, coords, short) = self.cut_sites(kit, l, rect, s);
+        let nc = self.grids[l].coords.len();
+        let base = self.grids[l].base as usize;
+        for i in lines {
+            let row = base + i * nc;
+            for c in coords.clone() {
+                self.marks.put(slot(VIA_SPACE, row + c), owner);
+                let g = &self.grids[l];
+                let (t, v) = (g.lines[i], g.coords[c]);
+                if t >= short[0] && t <= short[1] && v >= short[2] && v <= short[3] {
+                    self.marks.put(slot(VIA_SHORT, row + c), owner);
+                }
+            }
+        }
+        self.mark_cut_across(kit, p.cut_lib, rect, owner);
+    }
+
+    /// Marks the via sites of the cut layers that have a `LAYER` spacing table with cut layer
+    /// `cut_lib` and are too close to its cut `rect` of another net, by the query of the
+    /// checker. Nothing without such a table. The cuts of the net itself are priced by the
+    /// search, not by a mark.
+    pub fn mark_cut_across(&mut self, kit: &Kit<'_>, cut_lib: u16, rect: Rect, owner: u32) {
+        for (k, q) in kit.pairs.iter().enumerate() {
+            let (lib, other) = (usize::from(q.cut_lib), usize::from(cut_lib));
+            let Some(s) = kit.tech.cut_layers_reach(lib, other) else {
+                continue;
+            };
+            let (lines, coords, _) = self.cut_sites(kit, k, rect, s);
+            let horizontal = kit.layers[k].horizontal;
+            let nc = self.grids[k].coords.len();
+            for i in lines {
+                for c in coords.clone() {
+                    let g = &self.grids[k];
+                    let at = crossing(horizontal, g.lines[i], g.coords[c]);
+                    let cut = super::window::moved(q.cut, at);
+                    if kit
+                        .tech
+                        .cut_layers_hit((lib, cut), (other, rect), false, || false)
+                    {
+                        let row = g.base as usize + i * nc;
+                        self.marks.put(slot(VIA_SPACE, row + c), owner);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The via sites of the pair `l` whose cut comes closer than `s` to `rect` in x and in y:
+    /// the range of lines and of coordinates, and the bounds (line low and high, coordinate low
+    /// and high) of the sites whose cut meets `rect`.
+    fn cut_sites(
+        &self,
+        kit: &Kit<'_>,
+        l: usize,
+        rect: Rect,
+        s: i32,
+    ) -> (Range<usize>, Range<usize>, [i32; 4]) {
+        let p = &kit.pairs[l];
         let info = &kit.layers[l];
         let g = &self.grids[l];
         let (x0, x1) = (rect.lo.x - s - p.cut.hi.x, rect.hi.x + s - p.cut.lo.x);
         let (y0, y1) = (rect.lo.y - s - p.cut.hi.y, rect.hi.y + s - p.cut.lo.y);
-        let (a0, a1, b0, b1, sa0, sa1, sb0, sb1) = if info.horizontal {
+        let (a0, a1, b0, b1, short) = if info.horizontal {
             (
                 y0,
                 y1,
                 x0,
                 x1,
-                rect.lo.y - p.cut.hi.y,
-                rect.hi.y - p.cut.lo.y,
-                rect.lo.x - p.cut.hi.x,
-                rect.hi.x - p.cut.lo.x,
+                [
+                    rect.lo.y - p.cut.hi.y,
+                    rect.hi.y - p.cut.lo.y,
+                    rect.lo.x - p.cut.hi.x,
+                    rect.hi.x - p.cut.lo.x,
+                ],
             )
         } else {
             (
@@ -1186,27 +1247,29 @@ impl WindowGraph {
                 x1,
                 y0,
                 y1,
-                rect.lo.x - p.cut.hi.x,
-                rect.hi.x - p.cut.lo.x,
-                rect.lo.y - p.cut.hi.y,
-                rect.hi.y - p.cut.lo.y,
+                [
+                    rect.lo.x - p.cut.hi.x,
+                    rect.hi.x - p.cut.lo.x,
+                    rect.lo.y - p.cut.hi.y,
+                    rect.hi.y - p.cut.lo.y,
+                ],
             )
         };
-        let nc = g.coords.len();
         let i0 = g.lines.partition_point(|&t| t <= a0);
         let i1 = g.lines.partition_point(|&t| t < a1);
         let c0 = g.coords.partition_point(|&v| v <= b0);
         let c1 = g.coords.partition_point(|&v| v < b1);
-        for i in i0..i1 {
-            let row = g.base as usize + i * nc;
-            for c in c0..c1 {
-                self.marks.put(slot(VIA_SPACE, row + c), owner);
-                let (t, v) = (g.lines[i], g.coords[c]);
-                if t >= sa0 && t <= sa1 && v >= sb0 && v <= sb1 {
-                    self.marks.put(slot(VIA_SHORT, row + c), owner);
-                }
-            }
-        }
+        (i0..i1, c0..c1, short)
+    }
+}
+
+/// The point where the line at `line` across the wires of a layer crosses the coordinate
+/// `coord` along them.
+pub(super) fn crossing(horizontal: bool, line: i32, coord: i32) -> Point {
+    if horizontal {
+        Point { x: coord, y: line }
+    } else {
+        Point { x: line, y: coord }
     }
 }
 

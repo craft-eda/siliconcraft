@@ -260,6 +260,50 @@ fn the_metal_of_a_grid_layer_marks_the_pin_nodes_through_the_grid_marks() {
 }
 
 #[test]
+fn the_cut_of_an_access_via_marks_the_via_sites_of_the_cut_layer_above_with_a_table() {
+    use sc_db::library::{CutClassRef, CutSpacingTable, CutTableEntry, CutTableLayer};
+    let all = CutClassRef {
+        class: CutClassRef::ALL,
+        edge: None,
+    };
+    let ruled = tech_with(|r| {
+        r[3].cut_spacing_tables.push(CutSpacingTable {
+            default: None,
+            same: None,
+            same_mask: false,
+            layer: Some(CutTableLayer {
+                layer: sc_core::id::LayerId::new(1),
+                no_stack: false,
+                non_zero_enclosure: false,
+            }),
+            center_to_center: Vec::new(),
+            center_and_edge: None,
+            prl: None,
+            cols: vec![all],
+            rows: vec![all],
+            entries: vec![CutTableEntry {
+                spacing1: Some(200),
+                spacing2: Some(200),
+            }],
+        });
+    });
+    let i = input();
+    // The marks of the `v1` sites one track and two tracks from the `mcon` cut of net 1.
+    let marks = |t: &Tech| {
+        let kit = kit(t, &i);
+        let mut g = graph(&kit);
+        let a = g.add_pin(&kit, &i, 1, &term(500, 500)).unwrap();
+        g.mark_pin_via(&kit, a, 1);
+        [700, 900].map(|x| {
+            let n = g.grid_node(&kit, 0, Point { x, y: 500 }).unwrap();
+            g.marks.via_space[n as usize]
+        })
+    };
+    assert_eq!(marks(&tech()), [EMPTY, EMPTY]);
+    assert_eq!(marks(&ruled), [1, EMPTY]);
+}
+
+#[test]
 fn the_via_of_a_pin_node_marks_the_other_pin_nodes_and_leaves_its_own_for_its_net() {
     let (t, i) = (tech(), input());
     let kit = kit(&t, &i);

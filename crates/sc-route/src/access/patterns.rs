@@ -120,13 +120,7 @@ pub(crate) fn add_via(
             routed: true,
         });
         let start = items.len();
-        frame.near(
-            q.layer,
-            rect,
-            prep.rules.reach(q.layer),
-            |i| i.owner == pin,
-            items,
-        );
+        frame.near(prep.rules, q.layer, rect, |i| i.owner == pin, items);
         for i in &mut items[start..] {
             i.owner = owner;
             i.rect = shift(i.rect, dx, 0);

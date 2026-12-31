@@ -30,7 +30,7 @@ use super::geom::{gaps, shift};
 use super::model::Selection;
 use super::patterns::{Conflicts, DRC_COST, Patterns, add_via, point_cost, route_pieces, via_box};
 use super::points::{Points, Reason};
-use super::rules::{Item, OWNER_CONTEXT};
+use super::rules::{Item, OWNER_CONTEXT, layers_near};
 use super::sat::{Problem, select};
 use super::unique::{Frame, Prep};
 
@@ -355,9 +355,9 @@ fn add_fixed(
         let rect = shift(shift(q.rect, p.x, p.y), to_frame, 0);
         let start = items.len();
         frame.near(
+            prep.rules,
             q.layer,
             rect,
-            prep.rules.reach(q.layer),
             |i| i.owner != OWNER_CONTEXT,
             items,
         );
@@ -419,7 +419,8 @@ fn blocked_here(prep: &Prep<'_>, u: &Analysed, inst: u32) -> Vec<u32> {
         for q in route_pieces(prep, p).iter() {
             let r = shift(q.rect, p.x, p.y);
             let reach = i64::from(prep.rules.reach(q.layer));
-            for s in rest.iter().filter(|s| s.layer == q.layer) {
+            let near = |l| layers_near(prep.rules, q.layer).any(|x| x == l);
+            for s in rest.iter().filter(|s| near(s.layer)) {
                 let (gx, gy) = gaps(r, s.rect);
                 if gx <= reach && gy <= reach {
                     items.push(Item {

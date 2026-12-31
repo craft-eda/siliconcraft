@@ -378,10 +378,16 @@ pub enum CutEdge {
 /// a table with a `LAYER` clause: those are classes of that second layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CutClassRef {
-    /// The index into [`crate::route_model::LayerRules::cut_classes`] of the layer.
+    /// The index into [`crate::route_model::LayerRules::cut_classes`] of the layer, or
+    /// [`CutClassRef::ALL`].
     pub class: u32,
     /// `SIDE` or `END`.
     pub edge: Option<CutEdge>,
+}
+
+impl CutClassRef {
+    /// `ALL`: every cut of a layer that has no cut class, in a table with a `LAYER`.
+    pub const ALL: u32 = u32::MAX;
 }
 
 /// Which pairs of cuts a cut spacing table is for: `SAMENET`, `SAMEMETAL` or `SAMEVIA`.

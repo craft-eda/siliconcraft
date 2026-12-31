@@ -1361,9 +1361,10 @@ impl Reader<'_> {
         // The columns and the first class of a pair are classes of this layer; the rows and the
         // second class of a pair are classes of the `LAYER` of the table, as the checker of the
         // reference router reads them (`io.cpp`, the first column against the first row).
-        let own = Classes::of(r);
+        let mut own = Classes::of(r);
+        own.all = layer.is_some();
         let second_layer = layer.as_ref().map(|l| l.layer.as_str());
-        let second = match second_layer {
+        let mut second = match second_layer {
             // A table between a layer and itself reads both sets of classes from this layer.
             Some(name) if name == own_name => Classes::of(r),
             Some(name) => Classes {
@@ -1374,9 +1375,11 @@ impl Reader<'_> {
                     .find(|l| l.name == name)
                     .map(|l| l.rules.cut_classes.as_slice()),
                 layer: Some(name),
+                all: false,
             },
             None => Classes::of(r),
         };
+        second.all = layer.is_some();
         let center_to_center = if self.c_eat(c, "CENTERTOCENTER") {
             self.class_pairs(c, &own, &second)?
         } else {
@@ -1625,6 +1628,8 @@ struct Classes<'a> {
     list: Option<&'a [CutClass]>,
     /// The name of the layer when it is not the layer of the rule.
     layer: Option<&'a str>,
+    /// `ALL` is read: the table has a `LAYER`.
+    all: bool,
 }
 
 impl<'a> Classes<'a> {
@@ -1632,6 +1637,7 @@ impl<'a> Classes<'a> {
         Self {
             list: Some(&r.cut_classes),
             layer: None,
+            all: false,
         }
     }
 }
@@ -1654,10 +1660,15 @@ fn find_class(name: &str, at: Span, k: &Classes<'_>) -> Result<u32, Fail> {
 }
 
 /// The index of a class named in a cut table. `ALL` stands for every class of a layer that has
-/// no cut class of its own (LEF/DEF 5.8 of November 2024, p404); the model has no such class, so
-/// a table that uses it is lost. A class named `ALL` in the file is that class.
+/// no cut class of its own (LEF/DEF 5.8 of November 2024, p404): [`CutClassRef::ALL`] in a
+/// table with a `LAYER`; a table without one that uses it is lost. A class named `ALL` in the
+/// file is that class. Whether the layer of an `ALL` has no class is judged by the reader of the
+/// rule (`sc-drc`): a class can come later in the file.
 fn find_table_class(name: &str, at: Span, k: &Classes<'_>) -> Result<u32, Fail> {
     match find_class(name, at, k) {
+        Err(Fail::Unresolved(..)) if name == "ALL" && k.all && k.list.is_some() => {
+            Ok(CutClassRef::ALL)
+        }
         Err(Fail::Unresolved(..)) if name == "ALL" => constructs::find("LEF58_SPACINGTABLE", "ALL")
             .map_or_else(
                 || Err(Fail::Unknown("LEF58_SPACINGTABLE", clip(name), at)),

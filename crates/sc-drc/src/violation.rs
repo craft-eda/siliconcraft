@@ -53,11 +53,13 @@ pub enum Rule {
     CutJoin,
     /// `LEF58_ENCLOSUREWITHEOL`.
     LineEndEnclosure,
+    /// `LEF58_SPACINGTABLE` between two cut layers (`LAYER`).
+    CutLayerSpacing,
 }
 
 impl Rule {
     /// Every rule kind, in code order.
-    pub const ALL: [Rule; 22] = [
+    pub const ALL: [Rule; 23] = [
         Rule::Short,
         Rule::CutShort,
         Rule::MinWidth,
@@ -80,6 +82,7 @@ impl Rule {
         Rule::RightWayOnGrid,
         Rule::CutJoin,
         Rule::LineEndEnclosure,
+        Rule::CutLayerSpacing,
     ];
 
     /// The diagnostic code.
@@ -108,6 +111,7 @@ impl Rule {
             Rule::RightWayOnGrid => codes::RIGHT_WAY_ON_GRID,
             Rule::CutJoin => codes::CUT_JOIN,
             Rule::LineEndEnclosure => codes::LINE_END_ENCLOSURE,
+            Rule::CutLayerSpacing => codes::CUT_LAYER_SPACING,
         }
     }
 
@@ -137,6 +141,7 @@ impl Rule {
             Rule::RightWayOnGrid => "RightWayOnGrid",
             Rule::CutJoin => "CutJoin",
             Rule::LineEndEnclosure => "LineEndEnclosure",
+            Rule::CutLayerSpacing => "CutLayerSpacing",
         }
     }
 
@@ -166,6 +171,7 @@ impl Rule {
             Rule::RightWayOnGrid => "right_way_on_grid",
             Rule::CutJoin => "cut_join",
             Rule::LineEndEnclosure => "line_end_enclosure",
+            Rule::CutLayerSpacing => "cut_layer_spacing",
         }
     }
 }

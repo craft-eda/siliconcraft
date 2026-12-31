@@ -24,6 +24,7 @@ use sc_route::access::{
 const M1: u16 = 0;
 const V1: u16 = 1;
 const M2: u16 = 2;
+const V2: u16 = 3;
 const M3: u16 = 4;
 
 fn r(a: i32, b: i32, c: i32, d: i32) -> Rect {
@@ -1352,4 +1353,67 @@ fn an_access_via_is_checked_with_the_end_that_the_router_adds_past_its_cut() {
         ruled.first_violation(&near).map(|h| (h.rule, h.layer)),
         Some((sc_drc::Rule::MetalSpacing, M2))
     );
+}
+
+/// The rules of [`rules`] with a `LAYER` table of 30 between `V2` and `V1`, layers without cut
+/// classes.
+fn rules_between_cuts() -> DrcRules {
+    use sc_db::library::{CutClassRef, CutSpacingTable, CutTableEntry, CutTableLayer};
+    let all = CutClassRef {
+        class: CutClassRef::ALL,
+        edge: None,
+    };
+    let mut v2 = cut_rule(60);
+    v2.cut_spacing_tables.push(CutSpacingTable {
+        default: None,
+        same: None,
+        same_mask: false,
+        layer: Some(CutTableLayer {
+            layer: sc_core::id::LayerId::new(u32::from(V1)),
+            no_stack: false,
+            non_zero_enclosure: false,
+        }),
+        center_to_center: Vec::new(),
+        center_and_edge: None,
+        prl: None,
+        cols: vec![all],
+        rows: vec![all],
+        entries: vec![CutTableEntry {
+            spacing1: Some(30),
+            spacing2: Some(30),
+        }],
+    });
+    with_rules(&[plain(40), cut_rule(60), plain(40), v2, plain(40)])
+}
+
+#[test]
+fn an_access_via_keeps_off_a_cut_of_the_layer_above_in_its_cell_and_in_the_design() {
+    let cell_of = || cell("c", 100, vec![pin("A", M1, &[r(30, 0, 70, 300)])]);
+    let blocked = |i: &AccessInput| {
+        let run = |rules: &DrcRules| {
+            analyse(
+                i,
+                rules,
+                &options(Selection::Sat),
+                &Job::default(),
+                &Live::none(),
+            )
+            .unwrap()
+        };
+        let y = |res: &AccessResult| res.data.chosen(0, 0).map(|p| p.point.y);
+        assert_eq!(y(&run(&rules())), Some(50));
+        assert_eq!(y(&run(&rules_between_cuts())), Some(150));
+    };
+    // A `V2` cut 10 below the cut of the via at (50, 50), clear of its `M2` pad: a cut of an
+    // obstruction on the pad would be of the net.
+    let cut = r(35, 0, 65, 25);
+    let mut c = cell_of();
+    c.obstructions.push(Piece {
+        layer: V2,
+        rect: cut,
+    });
+    blocked(&input(vec![c], vec![at(0, 0, 0)]));
+    let mut i = input(vec![cell_of()], vec![at(0, 0, 0)]);
+    i.fixed[usize::from(V2)].push(cut);
+    blocked(&i);
 }

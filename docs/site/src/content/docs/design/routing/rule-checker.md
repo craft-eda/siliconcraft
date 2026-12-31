@@ -49,6 +49,7 @@ One code per rule kind. The meaning of each comes from the LEF/DEF reference [@l
 | `DRC0017` | Cut class spacing | `LEF58_SPACINGTABLE CUTCLASS`, with `PRL`, `CENTERTOCENTER`, `SAMENET`, `SAMEMETAL` | The space between the cuts |
 | `DRC0018` | Cut class enclosure | `LEF58_ENCLOSURE CUTCLASS`, plain and `END`/`SIDE`, with `ABOVE`, `BELOW`, `WIDTH` | The cut, on the metal layer |
 | `DRC0022` | Enclosure at a line end | `LEF58_ENCLOSUREWITHEOL` ([Line end enclosures](#line-end-enclosures)) | The cut, on the routing layer |
+| `DRC0023` | Spacing between cut layers | `LEF58_SPACINGTABLE` with `LAYER` ([Spacing between two cut layers](#spacing-between-two-cut-layers)) | Between the two cuts, their overlap when they overlap, on the upper cut layer |
 | `DRC0019` | Minimum cut | `MINIMUMCUT`: a cut on metal at least as wide as the rule, with `FROMABOVE`, `FROMBELOW`, `LENGTH` | The space between the wide metal and the cut |
 | `DRC0020` | Right way on grid | `LEF58_RIGHTWAYONGRIDONLY`: a regular wire in the preferred direction whose centre line is not on a track | The wire |
 | `DRC0021` | Cut join | An obstruction cut on the metal of two owners | The cut |
@@ -57,7 +58,7 @@ One code per rule kind. The meaning of each comes from the LEF/DEF reference [@l
 
 `DRC0015` takes the last row whose `WIDTH` is below the width of the rectangle that has the corner. A rectangle not wider than the first `WIDTH` has no row and no violation [@lefdef58nov24].
 
-A stored rule without a check gives the note `DRC0101` naming the layer and the statement. The rules with that note are the density rules, `MAXWIDTH`, `ENCLOSURE` with `EXCEPTEXTRACUT` or `LENGTH`, `MINSTEP` with a corner kind or a length sum, `LEF58_ENCLOSURE` with `EOL` or without a class, `LEF58_WIDTHTABLE`, `LEF58_RIGHTWAYONGRIDONLY` with `CHECKMASK` (the mask part; the on-track part is checked) or on a layer that is no routing layer, a routing `LEF58_SPACINGTABLE` table with `SAMEMASK` or `MASK` (one note per layer and form), `LEF58_PITCH` and `MINSIZE`. The last four are also not in the shape checks of the reference checker [@openroad-drt-gc], so the gate has no list to compare them with. Shapes of the checker have no mask, so three more notes name mask data: the `MASK` count of a layer, a cut class table with `SAMEMASK` (not checked) and the mask clause of a `LEF58_EOLKEEPOUT` rule (the rule is checked on wires of every mask, which is stricter). A new rule adds a field to `LayerTech`, fills it in `Tech::new` and adds its check in `check.rs` or `lef58.rs`, and the queries read the same field.
+A stored rule without a check gives the note `DRC0101` naming the layer and the statement. The rules with that note are the density rules, `MAXWIDTH`, `ENCLOSURE` with `EXCEPTEXTRACUT` or `LENGTH`, `MINSTEP` with a corner kind or a length sum, `LEF58_ENCLOSURE` with `EOL` or without a class, `LEF58_WIDTHTABLE`, `LEF58_RIGHTWAYONGRIDONLY` with `CHECKMASK` (the mask part; the on-track part is checked) or on a layer that is no routing layer, a routing `LEF58_SPACINGTABLE` table with `SAMEMASK` or `MASK` (one note per layer and form), `LEF58_PITCH` and `MINSIZE`, and the cut `LAYER` tables of the forms listed under [Spacing between two cut layers](#spacing-between-two-cut-layers). `LEF58_RIGHTWAYONGRIDONLY`, the routing tables, `LEF58_PITCH` and `MINSIZE` are also not in the shape checks of the reference checker [@openroad-drt-gc], so the gate has no list to compare them with. Shapes of the checker have no mask, so three more notes name mask data: the `MASK` count of a layer, a cut class table with `SAMEMASK` (not checked) and the mask clause of a `LEF58_EOLKEEPOUT` rule (the rule is checked on wires of every mask, which is stricter). A new rule adds a field to `LayerTech`, fills it in `Tech::new` and adds its check in `check.rs` or `lef58.rs`, and the queries read the same field.
 
 `DRC0021` reads an obstruction shape as a cut only when it has the size of a cut of the layer: the width and length of one of its `LEF58_CUTCLASS` classes, in either orientation, or on a layer without classes its `WIDTH` on both sides (the minimum width of a cut, and in most technologies the only legal size [@lefdef58nov24]). An abstract blocks a cut layer with rectangles of other sizes, such as one over a whole cell or a keep-out at a pin, and wires of different nets may pass below and above those. A layer with neither classes nor `WIDTH` has no cut size, so no shape of it is read as a cut. The reference checker has no such rule.
 
@@ -114,6 +115,34 @@ Each rule is a condition of its own, and one violation per cut gives the largest
 The reference leaves some points open. The checker takes the stricter reading: only metal directly in front counts for the spacing; `CUTWITHIN` counts a cut of either side; the metal in front of `EXCEPTNOCUTINOTHERMETALLENGTH` is at most `d` away (the reference says that `d` spans the two enclosures and the gap), and when several polygons are at the nearest gap each must be long and without a cut.
 
 **Reach.** The violation is owned by the lower left corner of the cut. The distances from there to the line end, to the metal in front and to the other cuts are part of the halo of the routing layer. The check runs with the routing layer, so an edit of a cut layer on either side checks it again.
+
+## Spacing between two cut layers
+
+A `LEF58_SPACINGTABLE` of a cut layer with `LAYER secondLayerName` asks for a spacing between its cuts and those of the second layer [@lefdef58nov24, pp. 399 to 406]. The classes of the columns are those of the layer of the table, the classes of the rows those of the second layer, and a class pair of `PRL` or `CENTERTOCENTER` has that order. One query answers it for the checker, the router and pin access (`Tech::cut_layers_hit`).
+
+It is a rule kind of its own (`DRC0023`) and not the cut class spacing (`DRC0017`): it relates shapes of two layers, so an edit of one layer changes violations reported on the other, and its treatment of one net differs.
+
+| Point | Reading |
+|---|---|
+| Second layer | The cut layer below the layer of the table. The reference asks for the layer "immediately below" |
+| First and second spacing | The second when the cuts have a parallel edge overlap greater than 0, or a run length above the `prl` of `PRL` (the `prl` of their class pair when it has one, else the global one). `-` and a class that the table does not list take `DEFAULT`; without it, no spacing |
+| `HORIZONTAL`, `VERTICAL` | The run length is measured along x, or along y, only |
+| `MAXXY` | When the run length holds, the larger of the two gaps is measured, else the distance |
+| `SIDE`, `END` | The edge of a cut that faces the other; cuts that overlap or touch face both ways |
+| `CENTERTOCENTER` | The distance between the centres, for its class pairs |
+| `ALL` | Every cut of a layer without cut classes |
+| Overlap | Cuts of the two layers that overlap or touch are closer than any spacing above 0 |
+| One net | A table without `SAMENET` or `SAMEMETAL` asks nothing of the cuts of one net |
+| `SAMENET` | Cuts of one net only |
+| `SAMEMETAL` | Cuts that one maximal rectangle of the routing layer between the two layers overlaps, both |
+| Stack | With `SAMENET` or `SAMEMETAL`, a cut that covers the other is legal at any spacing: aligned cuts of one size, or the smaller inside the larger |
+| `NOSTACK` | No stack: cuts of the pairs of the table may not overlap, whatever the spacing |
+
+On one net the reference says of `LAYER secondLayerName`: "This cut spacing is ignored for same-net." Of a `SAMENET` table it says that "the cuts on two different layers can always be stacked if they are exactly aligned", for cuts of one size, that different sizes are legal "if the smaller cut is completely covered by the bigger cut", and that otherwise "the cuts must have cutSpacing between them". It says nothing about a stack for `SAMEMETAL`; `NOSTACK` "must be specified with either SAMENET or SAMEMETAL", so the checker reads both as allowing a stack without it. A cut of an obstruction takes the net of its metal, as above.
+
+A table is not checked, with a `DRC0101` note that names the reason, when its second layer is not the cut layer below, or when it has `CENTERANDEDGE`, `SAMEVIA`, `SAMEMASK`, `NONZEROENCLOSURE` or `ALL` on a layer with cut classes. `NOSTACK` without `SAMENET` or `SAMEMETAL` has a note and the spacing of its table holds. `EXCEPTENCLOSURE` is not kept by the reader, so the table also holds for the exempt cuts, which is stricter (`LEF0003`). `HORIZONTAL`, `VERTICAL` and `MAXXY` are read for `LAYER` tables only; a table of one layer measures both directions and the distance.
+
+**Owner and reach.** The violation is on the upper layer and owned by the lower left corner of its rectangle, so each pair is reported once. The largest spacing of the tables is part of the halo of both cut layers, and a check by layers takes the upper layer with an edit of the lower one (`Tech::cut_partners`). Two fixed cuts are not reported. A library without such a table costs one test per cut layer and region.
 
 ## Routing spacing tables
 

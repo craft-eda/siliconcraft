@@ -52,9 +52,22 @@ pub trait AccessRules: Sync {
     /// anything farther is not passed to a check.
     fn reach(&self, layer: u16) -> Dbu;
 
+    /// The other layers whose shapes a rule relates to shapes on `layer`: the cut layers with
+    /// a `LAYER` spacing table with it.
+    fn partners(&self, layer: u16) -> [Option<u16>; 2] {
+        let _ = layer;
+        [None, None]
+    }
+
     /// The first broken rule that involves a routed item of `items`, or `None`. The answer
     /// depends only on the set of items.
     fn first_violation(&self, items: &[Item]) -> Option<Hit>;
+}
+
+/// `layer` and its [`AccessRules::partners`]: the layers whose shapes a check of a shape on
+/// `layer` reads.
+pub(crate) fn layers_near(rules: &dyn AccessRules, layer: u16) -> impl Iterator<Item = u16> {
+    std::iter::once(layer).chain(rules.partners(layer).into_iter().flatten())
 }
 
 /// The rules of the rule engine, one small engine per check.
@@ -130,6 +143,12 @@ fn owner_of(o: u32) -> Owner {
 impl AccessRules for DrcRules {
     fn reach(&self, layer: u16) -> Dbu {
         self.tech.halo(usize::from(layer))
+    }
+
+    fn partners(&self, layer: u16) -> [Option<u16>; 2] {
+        self.tech
+            .cut_partners(layer.into())
+            .map(|l| l.and_then(|l| u16::try_from(l).ok()))
     }
 
     fn first_violation(&self, items: &[Item]) -> Option<Hit> {

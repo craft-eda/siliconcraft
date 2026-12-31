@@ -34,8 +34,8 @@ use sc_drc::{Class, Engine, Owner};
 
 use super::counters::Counters;
 use super::graph::{
-    EMPTY, FIXED, HELD, Kit, LayerUse, NONE, OBSTRUCT, WindowGraph, is_block, is_fixed, is_own,
-    pin_mark, supply_mark,
+    EMPTY, FIXED, HELD, Kit, LayerUse, NONE, OBSTRUCT, WindowGraph, crossing, is_block, is_fixed,
+    is_own, pin_mark, supply_mark,
 };
 use super::{DetailedInput, DetailedOptions, RoutedVia, RoutedWire, Terminal};
 use crate::search::{MAX_BACK, SearchGraph, SearchWork, ring_for};
@@ -557,21 +557,63 @@ impl NetView<'_> {
     }
 
     /// True when the path `back` to the node `v` came by a via of the pair `pair` whose cut is too
-    /// close to that of a via of the pair at `v`: a hop over a neighbouring layer.
+    /// close to that of a via of the pair at `v`: a hop over a neighbouring layer. The vias of
+    /// another cut layer with a `LAYER` spacing table count too, and so does the access via the
+    /// path starts at.
     fn hop(&self, pair: usize, v: u32, back: &[u32]) -> bool {
         let p = &self.kit.pairs[pair];
+        let here = moved(p.cut, self.g.point_of(self.kit, v).1);
+        self.path_clash((p.cut_lib, here), Some(pair), v, back)
+    }
+
+    /// The price of the access via of pin node `pin` below the node `v` when its cut is too close
+    /// to a cut of a via of the path `back` to `v` on another cut layer: the path ends at the
+    /// pin, whose cut no stamp holds yet.
+    #[inline]
+    fn own_pin_cut(&self, pin: usize, v: u32, back: &[u32]) -> u64 {
+        let clash = self.own.ruled
+            && self.g.pins.nodes[pin]
+                .cut
+                .filter(|c| self.kit.tech.cut_partners(c.lib.into()) != [None, None])
+                .is_some_and(|c| self.path_clash((c.lib, c.rect), None, v, back));
+        if !clash {
+            0
+        } else if self.prices.per_length {
+            self.kit.via_scale(self.prices.via, 0) * self.prices.drc
+        } else {
+            self.prices.space
+        }
+    }
+
+    /// True when the cut `here` of the net is too close to the cut of a via of the path `back` to
+    /// the node `v`: of the pair `pair`, or of a cut layer with a `LAYER` spacing table with it.
+    fn path_clash(
+        &self,
+        (lib, here): (u16, Rect),
+        pair: Option<usize>,
+        v: u32,
+        back: &[u32],
+    ) -> bool {
+        let lib = usize::from(lib);
+        let clash = |other: u16, cut: Rect| {
+            self.kit
+                .tech
+                .own_cuts_clash_on((lib, here), (other.into(), cut))
+        };
         let mut last = v;
         for &b in back {
-            if self.pin_of(b).is_some() {
-                break;
+            if let Some(k) = self.pin_of(b) {
+                // The cut of the access via from below the range, of another cut layer.
+                return self.g.pins.nodes[k]
+                    .cut
+                    .is_some_and(|c| usize::from(c.lib) != lib && clash(c.lib, c.rect));
             }
             let (l0, l1) = (self.g.layer_of(last), self.g.layer_of(b));
-            if l0 != l1 && l0.min(l1) == pair {
-                let cut = |n: u32| moved(p.cut, self.g.point_of(self.kit, n).1);
-                if self
-                    .kit
-                    .tech
-                    .own_cuts_clash(usize::from(p.cut_lib), cut(v), cut(b))
+            if l0 != l1 {
+                let q = &self.kit.pairs[l0.min(l1)];
+                if (Some(l0.min(l1)) == pair
+                    || self.kit.tech.own_cut_layers_ruled(lib, q.cut_lib.into()))
+                    && clash(q.cut_lib, moved(q.cut, self.g.point_of(self.kit, b).1))
                 {
                     return true;
                 }
@@ -825,7 +867,7 @@ impl SearchGraph for NetView<'_> {
                 }
                 f(
                     self.g.n_nodes + p,
-                    self.pin_via(p as usize),
+                    self.pin_via(p as usize) + self.own_pin_cut(p as usize, v, back),
                     self.pin_h(p as usize),
                 );
             }
@@ -1037,6 +1079,23 @@ pub(super) fn mark_engine(
                 let owner = mark(p);
                 graph.mark_cut(kit, l, piece.rect, owner);
             }
+        }
+    }
+    // The cuts of a cut layer outside the range that has a `LAYER` spacing table with one of
+    // the range.
+    let mut across: Vec<usize> = kit
+        .pairs
+        .iter()
+        .flat_map(|p| kit.tech.cut_partners(p.cut_lib.into()))
+        .flatten()
+        .filter(|&l| kit.pairs.iter().all(|p| usize::from(p.cut_lib) != l))
+        .collect();
+    across.sort_unstable();
+    across.dedup();
+    for lib in across.into_iter().filter_map(|l| u16::try_from(l).ok()) {
+        for (p, _, piece) in engine.maxrects(lib, q) {
+            let owner = mark(p);
+            graph.mark_cut_across(kit, lib, piece.rect, owner);
         }
     }
     // The layers only the access vias of the pin nodes have: below the range and the cut
@@ -1318,43 +1377,67 @@ pub(super) fn mark_route(router: &mut Router<'_>, r: &PieceRoute, me: u32) {
     }
 }
 
-/// Stamps in `near` with `epoch` the via sites of the pair `l` whose cut is too close to the cut
-/// `cut` of the same net.
+/// Stamps in `near` with `epoch` the via sites of every pair whose cut is too close to the cut
+/// `cut` of cut layer `cut_lib` of the same net: of the same cut layer, or of a layer with a
+/// `LAYER` spacing table that asks something of one net.
 fn stamp_own_cut(
     kit: &Kit<'_>,
     g: &WindowGraph,
-    l: usize,
+    cut_lib: u16,
     cut: Rect,
     near: &mut [u32],
     epoch: u32,
 ) {
-    let p = &kit.pairs[l];
-    let lib = usize::from(p.cut_lib);
-    let s = kit.tech.own_cut_reach(lib);
-    if s <= 0 {
-        return;
-    }
-    let x = (cut.lo.x - s - p.cut.hi.x, cut.hi.x + s - p.cut.lo.x);
-    let y = (cut.lo.y - s - p.cut.hi.y, cut.hi.y + s - p.cut.lo.y);
-    let horizontal = kit.layers[l].horizontal;
-    let (across, along) = if horizontal { (y, x) } else { (x, y) };
-    let grid = &g.grids[l];
-    let span = |v: &[i32], (lo, hi): (i32, i32)| {
-        v.partition_point(|&t| t < lo)..v.partition_point(|&t| t <= hi)
-    };
-    for i in span(&grid.lines, across) {
-        for c in span(&grid.coords, along) {
-            let (t, v) = (grid.lines[i], grid.coords[c]);
-            let at = if horizontal {
-                Point { x: v, y: t }
-            } else {
-                Point { x: t, y: v }
-            };
-            if kit.tech.own_cuts_clash(lib, cut, moved(p.cut, at)) {
-                near[grid.node(i as u32, c as u32) as usize] = epoch;
+    let other = usize::from(cut_lib);
+    for (l, p) in kit.pairs.iter().enumerate() {
+        let lib = usize::from(p.cut_lib);
+        let s = if lib == other {
+            let s = kit.tech.own_cut_reach(lib);
+            if s <= 0 {
+                continue;
+            }
+            s
+        } else {
+            match kit.tech.cut_layers_reach(lib, other) {
+                Some(s) if kit.tech.own_cut_layers_ruled(lib, other) => s,
+                _ => continue,
+            }
+        };
+        let x = (cut.lo.x - s - p.cut.hi.x, cut.hi.x + s - p.cut.lo.x);
+        let y = (cut.lo.y - s - p.cut.hi.y, cut.hi.y + s - p.cut.lo.y);
+        let horizontal = kit.layers[l].horizontal;
+        let (across, along) = if horizontal { (y, x) } else { (x, y) };
+        let grid = &g.grids[l];
+        let span = |v: &[i32], (lo, hi): (i32, i32)| {
+            v.partition_point(|&t| t < lo)..v.partition_point(|&t| t <= hi)
+        };
+        for i in span(&grid.lines, across) {
+            for c in span(&grid.coords, along) {
+                let at = crossing(horizontal, grid.lines[i], grid.coords[c]);
+                if kit
+                    .tech
+                    .own_cuts_clash_on((lib, moved(p.cut, at)), (other, cut))
+                {
+                    near[grid.node(i as u32, c as u32) as usize] = epoch;
+                }
             }
         }
     }
+}
+
+/// True when the pairs of `kit` have a rule between the cuts of one net: of one cut layer, or
+/// of two through a `LAYER` spacing table.
+fn own_cuts_ruled(kit: &Kit<'_>) -> bool {
+    kit.pairs.iter().any(|p| {
+        let lib = usize::from(p.cut_lib);
+        kit.tech.own_cut_reach(lib) > 0
+            || kit
+                .tech
+                .cut_partners(lib)
+                .into_iter()
+                .flatten()
+                .any(|o| kit.tech.own_cut_layers_ruled(lib, o))
+    })
 }
 
 /// Grows the tree of net `net` over its terminals `t` inside the box `bx`, with the guide
@@ -1412,17 +1495,22 @@ pub(super) fn grow_tree(
     } else if t.len() >= 2 {
         s.epoch += 1;
         let tree_epoch = s.epoch;
-        let ruled = kit
-            .pairs
-            .iter()
-            .any(|p| kit.tech.own_cut_reach(usize::from(p.cut_lib)) > 0);
+        let ruled = own_cuts_ruled(kit);
         if ruled {
             s.near_cut.resize(s.nodes, 0);
             for v in has {
-                for (l, p) in kit.pairs.iter().enumerate() {
-                    if let Some(cut) = via_pad(router.input, v.via, p.cut_lib, v.at) {
-                        stamp_own_cut(kit, &router.graph, l, cut, &mut s.near_cut, tree_epoch);
-                    }
+                let Some(cut_lib) = router.input.vias.get(v.via as usize).map(|x| x.cut) else {
+                    continue;
+                };
+                if let Some(cut) = via_pad(router.input, v.via, cut_lib, v.at) {
+                    stamp_own_cut(
+                        kit,
+                        &router.graph,
+                        cut_lib,
+                        cut,
+                        &mut s.near_cut,
+                        tree_epoch,
+                    );
                 }
             }
         }
@@ -1629,11 +1717,15 @@ pub(super) fn grow_tree(
                 .flatten()
             {
                 router.graph.mark_pin_via(kit, n - n_grid, me);
-                if ruled
-                    && let Some(cut) = router.graph.pins.nodes[(n - n_grid) as usize].cut
-                    && let Some(l) = kit.pairs.iter().position(|p| p.cut_lib == cut.lib)
-                {
-                    stamp_own_cut(kit, &router.graph, l, cut.rect, &mut s.near_cut, tree_epoch);
+                if ruled && let Some(cut) = router.graph.pins.nodes[(n - n_grid) as usize].cut {
+                    stamp_own_cut(
+                        kit,
+                        &router.graph,
+                        cut.lib,
+                        cut.rect,
+                        &mut s.near_cut,
+                        tree_epoch,
+                    );
                 }
             }
             for k in 0..s.path.len() {
@@ -1676,7 +1768,15 @@ pub(super) fn grow_tree(
                 {
                     let l = usize::from(a.0.min(b.0));
                     let cut = moved(kit.pairs[l].cut, b.1);
-                    stamp_own_cut(kit, &router.graph, l, cut, &mut s.near_cut, tree_epoch);
+                    let cut_lib = kit.pairs[l].cut_lib;
+                    stamp_own_cut(
+                        kit,
+                        &router.graph,
+                        cut_lib,
+                        cut,
+                        &mut s.near_cut,
+                        tree_epoch,
+                    );
                 }
             }
             let part = PieceRoute {
@@ -2638,7 +2738,7 @@ mod tests {
     }
 
     fn graph(kit: &Kit<'_>) -> WindowGraph {
-        let uses: Vec<LayerUse> = (0..2)
+        let uses: Vec<LayerUse> = (0..kit.layers.len())
             .map(|_| LayerUse {
                 forced: Vec::new(),
                 coords: Vec::new(),
@@ -2763,22 +2863,178 @@ mod tests {
             more,
             aim,
             region: &region,
-            guide: &[off_guide.is_none(); 2],
+            guide: &vec![off_guide.is_none(); g.grids.len()],
             target: &targets,
             epoch: 1,
             price: &price,
             extra,
             own: super::OwnCuts {
-                ruled: kit
-                    .pairs
-                    .iter()
-                    .any(|p| kit.tech.own_cut_reach(usize::from(p.cut_lib)) > 0),
+                ruled: super::own_cuts_ruled(kit),
                 ..super::OwnCuts::default()
             },
             nodes: g.total_nodes(),
             ring: 64,
         };
         f(&view)
+    }
+
+    /// `m1`, `v1`, `m2`, `v2`, `m3`, with a `SAMENET` table of 200 between `v2` and `v1`.
+    fn tech_cut_layers() -> Tech {
+        use sc_db::library::{
+            CutClassRef, CutSameKind, CutSpacingTable, CutTableEntry, CutTableLayer, Direction,
+        };
+        let l = |name: &str, kind, direction| Layer {
+            masks: None,
+            name: name.to_owned(),
+            kind,
+            direction,
+            pitch: Point { x: 200, y: 200 },
+            offset: Point { x: 0, y: 0 },
+            width: 100,
+            r_kohm_per_um: None,
+            c_ff_per_um: None,
+            via_r_kohm: None,
+        };
+        let layers = vec![
+            l("m1", LayerKind::Routing, Some(Direction::Horizontal)),
+            l("v1", LayerKind::Cut, None),
+            l("m2", LayerKind::Routing, Some(Direction::Vertical)),
+            l("v2", LayerKind::Cut, None),
+            l("m3", LayerKind::Routing, Some(Direction::Horizontal)),
+        ];
+        let all = CutClassRef {
+            class: CutClassRef::ALL,
+            edge: None,
+        };
+        let mut rules = vec![LayerRules::default(); 5];
+        rules[3].cut_spacing_tables.push(CutSpacingTable {
+            default: None,
+            same: Some(CutSameKind::Net),
+            same_mask: false,
+            layer: Some(CutTableLayer {
+                layer: sc_core::id::LayerId::new(1),
+                no_stack: false,
+                non_zero_enclosure: false,
+            }),
+            center_to_center: Vec::new(),
+            center_and_edge: None,
+            prl: None,
+            cols: vec![all],
+            rows: vec![all],
+            entries: vec![CutTableEntry {
+                spacing1: Some(200),
+                spacing2: Some(200),
+            }],
+        });
+        Tech::new(&layers, &rules, 1000, 1).0
+    }
+
+    /// [`Fix::kit`] with `m3` and the via of `v2` above it.
+    fn kit_cut_layers(fix: &Fix) -> Kit<'_> {
+        let mut kit = fix.kit();
+        let (mut m3, mut v2) = (kit.layers[0].clone(), kit.pairs[0]);
+        m3.lib = 4;
+        (v2.via, v2.cut_lib) = (1, 3);
+        kit.layers.push(m3);
+        kit.pairs.push(v2);
+        kit
+    }
+
+    #[test]
+    fn a_cut_of_the_net_stamps_the_via_sites_of_the_other_cut_layer_too_close_to_it() {
+        let fix = Fix {
+            tech: tech_cut_layers(),
+            ..Fix::new()
+        };
+        let kit = kit_cut_layers(&fix);
+        let g = graph(&kit);
+        let mut near = vec![0u32; g.total_nodes()];
+        // A `v2` cut at (700, 700).
+        super::stamp_own_cut(&kit, &g, 3, rect(670, 670, 730, 730), &mut near, 1);
+        // The `v1` sites are on `m1`: 140 from edge to edge one track away, aligned a stack.
+        let v1 = |x, y| near[node(&g, &kit, 0, x, y) as usize];
+        assert_eq!(
+            [v1(700, 500), v1(700, 900), v1(500, 700), v1(900, 700)],
+            [1, 1, 1, 1]
+        );
+        assert_eq!([v1(700, 700), v1(700, 300), v1(1100, 700)], [0, 0, 0]);
+        // Without a same-net rule of the layer, no site of the cut's own pair.
+        assert_eq!(near[node(&g, &kit, 1, 700, 500) as usize], 0);
+    }
+
+    #[test]
+    fn a_via_pays_for_the_cut_of_the_access_via_its_path_starts_at() {
+        use super::super::pins::{PinNode, PinPad};
+        let fix = Fix {
+            tech: tech_cut_layers(),
+            ..Fix::new()
+        };
+        let kit = kit_cut_layers(&fix);
+        let mut g = graph(&kit);
+        // An access via whose cut is on `v1` at (700, `y`), and the price of the via of `v2` up
+        // from `m2` at (700, 700) after it.
+        let mut up = |y: i32| {
+            g.pins.nodes = vec![PinNode {
+                at: Point { x: 700, y },
+                via: 0,
+                net: ME,
+                layer: 0,
+                node: node(&g, &kit, 0, 700, y),
+                off_grid: false,
+                bottom: None,
+                cut: Some(PinPad {
+                    lib: 1,
+                    rect: rect(670, y - 30, 730, y + 30),
+                }),
+                top: None,
+            }];
+            let pin = g.n_nodes;
+            let top = node(&g, &kit, 2, 700, 700);
+            with_view(&kit, &g, top, |view| {
+                let v = node(&g, &kit, 1, 700, 700);
+                let mut out = None;
+                view.edges(v, &[pin], |u, cost, _| {
+                    if u == top {
+                        out = Some(cost);
+                    }
+                });
+                out.unwrap()
+            })
+        };
+        let free = up(100);
+        assert_eq!(up(500), free + SPACE);
+    }
+
+    #[test]
+    fn a_via_pays_for_a_cut_of_its_net_too_close_on_the_other_cut_layer_of_its_path() {
+        let fix = Fix {
+            tech: tech_cut_layers(),
+            ..Fix::new()
+        };
+        let kit = kit_cut_layers(&fix);
+        let g = graph(&kit);
+        let top = node(&g, &kit, 2, 700, 700);
+        // The price of the via up from `m2` at (700, 700) after a via of `v1` at (700, `y`).
+        let up = |y: i32| {
+            with_view(&kit, &g, top, |view| {
+                let v = node(&g, &kit, 1, 700, 700);
+                let back = [node(&g, &kit, 1, 700, y), node(&g, &kit, 0, 700, y)];
+                let back = if y == 700 { &back[1..] } else { &back[..] };
+                let mut out = None;
+                view.edges(v, back, |u, cost, _| {
+                    if u == top {
+                        out = Some(cost);
+                    }
+                });
+                out.unwrap()
+            })
+        };
+        // 540 from edge to edge, and a stack of aligned cuts.
+        let free = up(100);
+        assert_eq!(up(700), free);
+        // 140 from edge to edge, below the table's 200.
+        assert_eq!(up(500), free + SPACE);
+        assert_eq!(up(900), free + SPACE);
     }
 
     #[test]

@@ -3131,3 +3131,241 @@ fn a_via_stacked_on_a_via_gets_metal_past_both_cuts() {
     assert_eq!(m2.iter().map(|w| w.0).min(), Some(470), "{m2:?}");
     assert_eq!(m2.iter().map(|w| w.1).max(), Some(530), "{m2:?}");
 }
+
+/// `SPACINGTABLE [SAMENET] LAYER below CUTCLASS ALL ALL spacing spacing ;` for two cut layers
+/// without classes, `below` the lower one of library layer `lower`.
+fn between_cuts(
+    lower: u32,
+    spacing: i32,
+    same: Option<sc_db::library::CutSameKind>,
+) -> sc_db::library::CutSpacingTable {
+    use sc_db::library::{CutClassRef, CutTableEntry, CutTableLayer};
+    let all = CutClassRef {
+        class: CutClassRef::ALL,
+        edge: None,
+    };
+    sc_db::library::CutSpacingTable {
+        default: None,
+        same,
+        same_mask: false,
+        layer: Some(CutTableLayer {
+            layer: sc_core::id::LayerId::new(lower),
+            no_stack: false,
+            non_zero_enclosure: false,
+        }),
+        center_to_center: Vec::new(),
+        center_and_edge: None,
+        prl: None,
+        cols: vec![all],
+        rows: vec![all],
+        entries: vec![CutTableEntry {
+            spacing1: Some(spacing),
+            spacing2: Some(spacing),
+        }],
+    }
+}
+
+/// The violations between two cut layers among those of the routes over `fixed` under `t`.
+fn pairs_broken(t: &Tech, i: &DetailedInput, r: &DetailedResult, fixed: &[Shape]) -> usize {
+    rules_with(t, i, r, fixed.to_vec())
+        .iter()
+        .filter(|v| v.0 == Rule::CutLayerSpacing)
+        .count()
+}
+
+/// Routes `i` over `fixed` without and with the table of `t`: the first breaks it and the second
+/// is clean.
+fn cut_layers_met(
+    i: &DetailedInput,
+    plain: &Tech,
+    t: &Tech,
+    store: impl Fn(&Tech) -> Store,
+    fixed: &[Shape],
+    o: &DetailedOptions,
+) -> DetailedResult {
+    let bare = pass(i, &store(plain), o);
+    assert!(pairs_broken(t, i, &bare, fixed) > 0, "{:?}", bare.routes);
+    let r = pass(i, &store(t), o);
+    assert_eq!(r.opens, Vec::<u32>::new());
+    assert_eq!(rules_with(t, i, &r, fixed.to_vec()), [], "{:?}", r.routes);
+    r
+}
+
+/// A cut of another net on cut layer `layer` about (`x`, `y`), 60 by 60.
+fn other_cut(layer: u16, x: i32, y: i32) -> Shape {
+    Shape {
+        layer,
+        owner: Owner::Net(99),
+        rect: rect(x - 30, y - 30, x + 30, y + 30),
+        class: Class::Fixed,
+    }
+}
+
+#[test]
+fn a_via_keeps_off_a_cut_of_another_net_on_the_cut_layer_below_or_above() {
+    // `m2` from (900, 100) up and `m3` from there to (1900, 500): the via `v2` of the direct
+    // route is over the `v1` cut of the other net, and the other way round.
+    let up = input(1, vec![net(7, vec![term(900, 100, 1), term(1900, 500, 2)])]);
+    let down = input(1, vec![net(7, vec![term(100, 500, 0), term(900, 1900, 1)])]);
+    let plain = tech(|_| {});
+    let t = tech(|r| r[3].cut_spacing_tables.push(between_cuts(1, 100, None)));
+    for (i, fixed) in [(up, other_cut(1, 900, 500)), (down, other_cut(3, 900, 500))] {
+        let fixed = vec![fixed];
+        cut_layers_met(
+            &i,
+            &plain,
+            &t,
+            |t| store_of(t.clone(), fixed.clone()),
+            &fixed,
+            &options(),
+        );
+    }
+}
+
+#[test]
+fn a_via_keeps_off_a_cut_of_a_layer_below_the_range() {
+    // The range is `m2` and `m3`; the cut of the other net is on `v1`, below it.
+    let mut i = input(1, vec![net(7, vec![term(900, 100, 0), term(1900, 500, 1)])]);
+    i.layers.remove(0);
+    i.vias.remove(0);
+    let plain = tech(|_| {});
+    let t = tech(|r| r[3].cut_spacing_tables.push(between_cuts(1, 100, None)));
+    let fixed = vec![other_cut(1, 900, 500)];
+    cut_layers_met(
+        &i,
+        &plain,
+        &t,
+        |t| store_of(t.clone(), fixed.clone()),
+        &fixed,
+        &options(),
+    );
+}
+
+#[test]
+fn a_branch_keeps_its_cut_apart_from_one_of_its_tree_on_the_other_cut_layer() {
+    // `m2` from (900, 100) up, `m3` from there to (1900, 500): the tree has a `v2` cut at
+    // (900, 500). The branch from `m1` at (100, 700) turns up onto `m2` 200 above it.
+    let i = input(
+        1,
+        vec![net(
+            7,
+            vec![term(900, 100, 1), term(1900, 500, 2), term(100, 700, 0)],
+        )],
+    );
+    let plain = tech(|_| {});
+    let same = Some(sc_db::library::CutSameKind::Net);
+    let t = tech(|r| r[3].cut_spacing_tables.push(between_cuts(1, 200, same)));
+    cut_layers_met(
+        &i,
+        &plain,
+        &t,
+        |t| store_of(t.clone(), Vec::new()),
+        &[],
+        &cheap(10),
+    );
+}
+
+#[test]
+fn a_via_keeps_its_own_cut_apart_from_that_of_the_access_via() {
+    // Two pins one track of `m1` apart in x: the via `v1` belongs at the column of one of them,
+    // 200 from the access cut of the other if it is in the same row.
+    let nets = vec![pin_net(
+        7,
+        vec![
+            (pad_at(300, 500), Vec::new()),
+            (pad_at(500, 1500), Vec::new()),
+        ],
+    )];
+    let i = input7(1, nets);
+    let plain = tech7(|_| {});
+    let same = Some(sc_db::library::CutSameKind::Net);
+    let t = tech7(|r| r[3].cut_spacing_tables.push(between_cuts(1, 200, same)));
+    cut_layers_met(&i, &plain, &t, |t| access_store(t, &i), &[], &cheap(10));
+}
+
+#[test]
+fn a_pin_takes_the_point_whose_access_cut_keeps_off_the_vias_of_the_path() {
+    // The first point of the second pin is one track of `m1` from where the path turns down.
+    let nets = vec![pin_net(
+        7,
+        vec![
+            (pad_at(300, 500), Vec::new()),
+            (pad_at(500, 1500), vec![pad_at(900, 1500)]),
+        ],
+    )];
+    let i = input7(1, nets);
+    let plain = tech7(|_| {});
+    let same = Some(sc_db::library::CutSameKind::Net);
+    let t = tech7(|r| r[3].cut_spacing_tables.push(between_cuts(1, 200, same)));
+    let r = cut_layers_met(&i, &plain, &t, |t| access_store(t, &i), &[], &options());
+    assert!(
+        access_vias(&r.routes[0]).contains(&at(900, 1500)),
+        "{:?}",
+        r.routes[0]
+    );
+}
+
+#[test]
+fn a_pin_takes_the_point_whose_access_cut_keeps_off_a_cut_of_the_layer_above() {
+    // The preferred point of the first pin is under a `v1` cut of the wiring of another net.
+    // (Against fixed shapes the access analysis checks the points.)
+    let nets = vec![pin_net(
+        7,
+        vec![
+            (pad_at(300, 500), vec![pad_at(300, 900)]),
+            (pad_at(1500, 700), Vec::new()),
+        ],
+    )];
+    let i = input7(1, nets);
+    let plain = tech7(|_| {});
+    let t = tech7(|r| r[3].cut_spacing_tables.push(between_cuts(1, 100, None)));
+    let fixed = vec![Shape {
+        class: Class::Routed,
+        ..other_cut(3, 300, 500)
+    }];
+    let r = cut_layers_met(
+        &i,
+        &plain,
+        &t,
+        |t| access_store_with(t, &i, fixed.clone()),
+        &fixed,
+        &options(),
+    );
+    assert!(
+        access_vias(&r.routes[0]).contains(&at(300, 900)),
+        "{:?}",
+        r.routes[0]
+    );
+}
+
+#[test]
+fn the_repair_counts_violations_between_cut_layers_as_a_full_check_does() {
+    let (i, _) = scatter();
+    let same = Some(sc_db::library::CutSameKind::Net);
+    let t = tech(|r| {
+        r[3].cut_spacing_tables.push(between_cuts(1, 250, None));
+        r[3].cut_spacing_tables.push(between_cuts(1, 150, same));
+    });
+    let e = store_of(t.clone(), Vec::new());
+    let first = pass(&i, &e, &cheap(0));
+    let left = rules_of(&t, &i, &first);
+    assert_eq!(first.repair.iterations[0].violations, left.len() as u64);
+    let r = pass(&i, &e, &cheap(6));
+    let after = rules_of(&t, &i, &r);
+    let best = r
+        .repair
+        .iterations
+        .iter()
+        .find(|x| x.iteration == r.repair.best)
+        .unwrap();
+    assert_eq!(best.violations, after.len() as u64);
+    // The routes of a technology without the table break it.
+    let (_, plain) = scatter();
+    let bare = pass(&i, &store_of(plain, Vec::new()), &cheap(6));
+    assert!(
+        pairs_broken(&t, &i, &bare, &[]) > 2 * pairs_broken(&t, &i, &r, &[]),
+        "{} {}",
+        pairs_broken(&t, &i, &bare, &[]),
+        pairs_broken(&t, &i, &r, &[])
+    );
+}
