@@ -801,14 +801,15 @@ pub fn run(o: &Options) -> Result<()> {
     Ok(())
 }
 
+/// Prints the capacitance by table group and metal, the context and the neighbour distance of
+/// the extraction against the model, per class of fill.
 #[allow(
+    clippy::too_many_lines,
     clippy::needless_range_loop,
     clippy::format_push_string,
     clippy::cast_precision_loss,
     reason = "a table printed for reading, indexed by metal and group"
 )]
-/// Prints the capacitance by table group and metal, the context and the neighbour distance of
-/// the extraction against the model, per class of fill.
 fn print_terms(
     ext: &[sc_extract::probe::ClassSums],
     model: &[sc_extract::probe::ClassSums],
