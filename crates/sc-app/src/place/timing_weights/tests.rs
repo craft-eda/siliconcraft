@@ -1606,6 +1606,31 @@ fn timing_weights_of_the_steps_change_the_placement_and_report_their_timer() {
 }
 
 #[test]
+fn the_weights_of_legalisation_alone_change_the_legal_placement() {
+    // `place.lg.timing` with no detailed placement after it: the legal positions differ with
+    // the weights, from one global placement.
+    let legal = |on: bool| {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = session(&reg, dir.path(), Some(&sdc(600)));
+        run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
+        let global = positions(&ctx);
+        knob(&mut ctx, "place.lg.timing", KnobValue::Bool(on));
+        let out = run(&reg, "place.legalize", &mut ctx, json!({"scope": "all"})).unwrap();
+        (global, positions(&ctx), out)
+    };
+    let (global_off, off, out_off) = legal(false);
+    let (global_on, on, out_on) = legal(true);
+    assert_eq!(global_on, global_off, "one start for both");
+    assert!(out_off["timing"].is_null(), "{out_off}");
+    assert!(
+        out_on["timing"]["weighted_cells"].as_u64().unwrap() > 0,
+        "{out_on}"
+    );
+    assert_ne!(on, off, "the weights changed no legal position");
+}
+
+#[test]
 fn the_step_knobs_without_a_violation_change_nothing_and_say_so() {
     let (lg_off, dp_off, _, pos_off) = place_steps(&loose_sdc(), false);
     let (lg_on, dp_on, diags, pos_on) = place_steps(&loose_sdc(), true);

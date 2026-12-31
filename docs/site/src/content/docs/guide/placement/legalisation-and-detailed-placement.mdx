@@ -58,7 +58,7 @@ note[PLC0115]: `tile_um`, `min_layer` and `max_layer` are not all given: no wire
 note[APP1316]: scope illegal: 0 cells moved, mean 0 dbu, max 0 dbu, HPWL 15376480 dbu
 ```
 
-All 753 cells moved: 1.8 micrometres on average, 10.8 at most (the step line `place.lg.disp.max` and the note say it in database units). The wire of the legal placement is 15.2 mm. The second call, with the scope `illegal`, moved nothing, since nothing was illegal. `✓ legal` in the middle is the check `-require legal`.
+The step moved 751 cells: 1.7 micrometres on average, 7.7 at most (the step line `place.lg.disp.max` and the note say it in database units). The wire of the legal placement is 15.4 mm. The second call, with the scope `illegal`, moved nothing, since nothing was illegal. `✓ legal` in the middle is the check `-require legal`.
 
 The displacement is in database units, 1000 to the micrometre for this library. The mean tells how far the cells moved in general, and the max how far the worst one went. A cell that moves far has no room near its global position: look at the density there, and consider a lower `place.global.target_density`. The wirelength grows, because legal positions are a little worse than the free ones. `-require legal` makes the check fail if any cell is still off a site or overlapped.
 
@@ -102,7 +102,7 @@ note[APP1316]: place.lg.timing true: 598 cells weighted, HPWL 15367250 dbu, WNS 
 20 repeated diagnostics not shown; all are in the run record
 ```
 
-612 cells carry a weight above 1, and the result is almost the same: the wire is 0.1 percent shorter (15.230 against 15.238 mm) and the worst slack is -735 ps in both runs. The weights act only where cells compete for the same space in a row, and the placement of this unit leaves little of that to decide. Read the notes of such a run before you trust a knob: constraints without placed pins, or a timer that sees no negative slack, leave every weight at 1.
+598 cells carry a weight above 1, and the result is almost the same: the wire is 0.1 percent shorter (15.367 against 15.376 mm), the total negative slack is -6510 ps in place of -6556 ps, and the worst slack is -582 ps in both runs. The weights act only where cells compete for the same space in a row, and the placement of this unit leaves little of that to decide. Read the notes of such a run before you trust a knob: constraints without placed pins, or a timer that sees no negative slack, leave every weight at 1.
 
 The weights are off by default because on the designs that were measured they did not win; the design page below has the numbers.
 
@@ -187,7 +187,7 @@ note[PLC0115]: `tile_um`, `min_layer` and `max_layer` are not all given: no wire
 20 repeated diagnostics not shown; all are in the run record
 ```
 
-With the weights, the step makes 5 passes and 372 moves, and takes 0.45 mm off the wire (3.0 percent) to 14.79 mm; the worst slack is -695 ps. Without them it makes 6 passes and 422 moves, takes 0.54 mm off (3.6 percent) and ends at 14.69 mm, with -704 ps. The weights cost 0.6 percent of wire and buy 9 ps on the worst path of this unit.
+With the weights, the step makes 5 passes and 388 moves, and takes 0.43 mm off the wire (2.8 percent) to 14.94 mm; the worst slack is -563 ps. Without them it makes 5 passes and 366 moves, takes 0.46 mm off (3.0 percent) and ends at 14.92 mm, with -587 ps. The weights cost 0.1 percent of wire and buy 24 ps on the worst path of this unit.
 
 The gain is the wirelength that the step took off; `place.check -require legal` at the end shows that the placement is still legal. The run stops after `place.dp.rounds` passes (10), or when a pass gains less than `place.dp.min_gain` (0.001) of the wirelength. `place.dp.swap`, `place.dp.reorder` and `place.dp.ism` switch each move on and off, `place.dp.window` is the number of neighbouring cells whose every order a re-ordering tries, and `place.dp.ism_size` bounds an independent set. The defaults come from measurements on the ISPD 2005 designs, on the design page.
 
