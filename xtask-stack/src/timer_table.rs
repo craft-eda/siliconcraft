@@ -222,7 +222,7 @@ pub fn run(o: &Options) -> Result<()> {
         .collect();
     println!("{} clock nets, {} nets", clock_nets.len(), d.nets.len());
     let table = sc_kernel::pool::run_at(o.threads, || {
-        wire_table::table(&snap, Some(&rules), o.clock, &job)
+        wire_table::table(&snap, &rules, o.clock, &job)
     })
     .map_err(|e| anyhow!("{}", e.message))?
     .map_err(|e| anyhow!("{e}"))?;

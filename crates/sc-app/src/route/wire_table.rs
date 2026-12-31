@@ -22,8 +22,8 @@ use sc_kernel::Job;
 use sc_rcx_rules::{Expect, MetalGeom, Rules};
 use sc_route::RouteGrid;
 use sc_route::groute::{GROUTE, Groute};
-use sc_route::wire_geom::{Network, net_parasitics_pins};
 use sc_route::wire_model::{occupancy, run_laws};
+use sc_route::wire_network::{Network, net_parasitics_pins};
 use sc_timing::para::TableWire;
 
 /// What the rate field of a stored route is built from.
@@ -287,21 +287,18 @@ pub fn rc_net(n: &Network, pins: &[PinAt], positions: &[usize]) -> RcNet {
 
 /// The estimate of the global route stored in `snap` under the tables `rules`: the rate field
 /// and the network of every net with two or more pins that has a route. `clock` lets the nets of
-/// the clock network take it too. The tables are `rules` when given, else those of the library
-/// (`LibSet::rcx_rules`), the one place the source of the tables is chosen.
+/// the clock network take it too. The tables are the argument `rules`, the one place the source of the tables
+/// is chosen.
 ///
 /// # Errors
 /// As [`inputs`]; the text of the checkpoint having no global route; `STN0001`.
 pub fn table(
     snap: &Snapshot,
-    rules: Option<&Rules>,
+    rules: &Rules,
     clock: bool,
     job: &Job,
 ) -> Result<Arc<TableWire>, String> {
     let d = &snap.design;
-    let rules = rules
-        .or_else(|| d.libs.as_ref().and_then(|l| l.rcx_rules()))
-        .ok_or("the library has no extraction tables and none were given")?;
     let g = d
         .ext::<Groute>(&GROUTE)
         .ok_or("the design has no global route")?;
@@ -311,7 +308,7 @@ pub fn table(
     let pins_fn = |net: u32, out: &mut Vec<(i64, i64)>| {
         out.extend(pins[net as usize].iter().map(|p| (p.x, p.y)));
     };
-    let all = net_parasitics_pins(g, &inp.rg, &field, &pins_fn, true).map_err(|e| e.message)?;
+    let all = net_parasitics_pins(g, &inp.rg, &field, &pins_fn).map_err(|e| e.message)?;
     let mut nets: Vec<Option<Arc<RcNet>>> = vec![None; pins.len()];
     for np in all {
         if let Some(n) = &np.network {

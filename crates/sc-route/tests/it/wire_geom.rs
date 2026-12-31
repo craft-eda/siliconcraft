@@ -9,8 +9,8 @@ use sc_grid::tiles::TileGrid;
 use sc_rcx_rules::{Expect, MetalGeom};
 use sc_route::groute::{Groute, GrouteGrid, GrouteLayer};
 use sc_route::wire_geom::net_rcs_pins;
-use sc_route::wire_network::{NetParasitics, Network, net_parasitics_pins};
 use sc_route::wire_model::NetRc;
+use sc_route::wire_network::{NetParasitics, Network, net_parasitics_pins};
 
 const SKY130HD: &[u8] = include_bytes!("../../../sc-rcx-rules/data/sky130hd-rcx_patterns.rules");
 
@@ -310,8 +310,7 @@ fn the_networks_are_the_same_at_one_and_eight_threads() {
         out.push((25_000, 15_000 + i64::from(n % 5) * 100));
     };
     let run = |t: usize| {
-        sc_kernel::pool::run_at(t, || net_parasitics_pins(&g, &rg, &f, &pins).unwrap())
-            .unwrap()
+        sc_kernel::pool::run_at(t, || net_parasitics_pins(&g, &rg, &f, &pins).unwrap()).unwrap()
     };
     assert_eq!(run(1), run(8));
 }

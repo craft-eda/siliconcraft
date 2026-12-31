@@ -30,12 +30,12 @@ use std::time::Instant;
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Args;
 use sc_core::id::{LayerId, NetId, PinId};
-use sc_db::library::model::{Direction, LayerKind};
+use sc_db::library::model::LayerKind;
 use sc_grid::rates::{LayerOcc, LayerRate, RateField};
-use sc_rcx_rules::{Expect, Fill, MetalGeom};
+use sc_rcx_rules::{Expect, Fill};
 use sc_route::groute::{GROUTE, Groute};
 use sc_route::wire_geom::net_rcs_pins;
-use sc_route::wire_model::{NetRc, net_rcs, occupancy};
+use sc_route::wire_model::{NetRc, net_rcs};
 
 /// The classes of fill of the terms comparison: outside the route, then four ranges of the
 /// neighbour occupancy.
@@ -267,80 +267,6 @@ fn metal_numbers(
         );
     }
     Ok(metal_of_layer)
-}
-
-/// The width, pitch and direction of each routing layer of the library.
-fn metal_geoms(lib_layers: &[sc_db::library::model::Layer]) -> Vec<MetalGeom> {
-    lib_layers
-        .iter()
-        .filter(|l| l.kind == LayerKind::Routing)
-        .map(|l| {
-            let horizontal = l.direction == Some(Direction::Horizontal);
-            let pitch = if horizontal { l.pitch.y } else { l.pitch.x };
-            MetalGeom {
-                width_um: f64::from(l.width) / 1000.0,
-                pitch_um: f64::from(pitch) / 1000.0,
-                horizontal,
-            }
-        })
-        .collect()
-}
-
-/// The library position of each layer of the route.
-fn route_positions(g: &Groute, lib_layers: &[sc_db::library::model::Layer]) -> Result<Vec<usize>> {
-    g.grid
-        .layers
-        .iter()
-        .map(|gl| {
-            lib_layers
-                .iter()
-                .position(|l| l.name == gl.name)
-                .with_context(|| format!("layer {} of the route is not in the library", gl.name))
-        })
-        .collect()
-}
-
-/// The layers of the route: library position, metal, resistance, via stack up.
-fn layer_rates(
-    positions: &[usize],
-    lib_layers: &[sc_db::library::model::Layer],
-    metal_of_layer: &[Option<u8>],
-    expect: &Expect,
-) -> Vec<LayerRate> {
-    positions
-        .iter()
-        .enumerate()
-        .map(|(i, &p)| {
-            let metal = usize::from(metal_of_layer[p].unwrap_or(1));
-            let via_up = positions.get(i + 1).map_or(0.0, |&q| {
-                lib_layers[p + 1..q]
-                    .iter()
-                    .filter(|l| l.kind == LayerKind::Cut)
-                    .filter_map(|l| l.via_r_kohm)
-                    .sum()
-            });
-            LayerRate {
-                metal,
-                via_down_kohm: if i == 0 {
-                    lib_layers[..p]
-                        .iter()
-                        .rev()
-                        .take_while(|l| l.kind != LayerKind::Routing)
-                        .filter(|l| l.kind == LayerKind::Cut)
-                        .filter_map(|l| l.via_r_kohm)
-                        .sum()
-                } else {
-                    0.0
-                },
-                width_um: expect.geom(metal).map_or(0.0, |g| g.width_um),
-                r_kohm_per_um: expect
-                    .res_per_um(metal)
-                    .or(lib_layers[p].r_kohm_per_um)
-                    .unwrap_or(0.0),
-                via_up_kohm: via_up,
-            }
-        })
-        .collect()
 }
 
 /// The extraction of the design: the networks, the capacitance and resistance of each net, the
