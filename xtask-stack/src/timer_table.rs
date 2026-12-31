@@ -490,11 +490,13 @@ fn trial(o: &Options, name: &str, table: Option<Arc<TableWire>>, job: &Job) -> R
         .context("no buf_2 in the library")?;
     let picks = trial_pins(&snap, o.trial);
     let (mut errors, mut eval_s, mut done) = (Vec::new(), 0.0_f64, 0_usize);
+    let mut skipped: BTreeMap<String, usize> = BTreeMap::new();
     let sc = Scenario(0);
     for (k, &(net, pin, drv)) in picks.iter().enumerate() {
         let snap = db.snapshot();
         let d = &snap.design;
         let (Ok(ps), Ok(pd)) = (d.pin_point(pin), d.pin_point(drv)) else {
+            *skipped.entry("no pin place".to_owned()).or_insert(0) += 1;
             continue;
         };
         let at = Point {
@@ -509,8 +511,12 @@ fn trial(o: &Options, name: &str, table: Option<Arc<TableWire>>, job: &Job) -> R
         };
         let placement = DesignPlacement::of(db.id(), &snap);
         let t0 = Instant::now();
-        let Ok(delta) = timer.evaluate(&mv, sc, u32::MAX, &placement, &mut para, job) else {
-            continue;
+        let delta = match timer.evaluate(&mv, sc, u32::MAX, &placement, &mut para, job) {
+            Ok(delta) => delta,
+            Err(e) => {
+                *skipped.entry(e.code().as_str().to_owned()).or_insert(0) += 1;
+                continue;
+            }
         };
         eval_s += t0.elapsed().as_secs_f64();
         let before: Vec<f64> = delta
@@ -536,7 +542,14 @@ fn trial(o: &Options, name: &str, table: Option<Arc<TableWire>>, job: &Job) -> R
             .collect();
         let worst = |v: &[f64]| v.iter().copied().fold(f64::INFINITY, f64::min);
         if before.is_empty() || !worst(&before).is_finite() || !worst(&after).is_finite() {
+            *skipped.entry("no finite endpoint".to_owned()).or_insert(0) += 1;
             let _ = db.undo();
+            let snap = db.snapshot();
+            let at = DesignPlacement::of(db.id(), &snap);
+            timer
+                .sync(&db, &at, &mut para, job)
+                .map_err(|e| anyhow!("{}", e.message))?;
+            timer.update(job).map_err(|e| anyhow!("{}", e.message))?;
             continue;
         }
         errors.push(delta.wns - (worst(&after) - worst(&before)));
@@ -557,7 +570,8 @@ fn trial(o: &Options, name: &str, table: Option<Arc<TableWire>>, job: &Job) -> R
     #[allow(clippy::cast_precision_loss, reason = "a count")]
     let per = eval_s / done.max(1) as f64 * 1.0e6;
     println!(
-        "  trial {name:12} {done} buffers: prediction minus commit of the worst slack mean {mean:+7.2} ps  sd {sd:6.2}  worst {worst:7.2}; evaluate {per:.0} us each"
+        "  trial {name:12} {done} buffers: prediction minus commit of the worst slack mean {mean:+7.2} ps  sd {sd:6.2}  worst {worst:7.2}; evaluate {per:.0} us each; of {} picked, skipped {skipped:?}",
+        picks.len()
     );
     Ok(())
 }
