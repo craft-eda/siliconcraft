@@ -122,7 +122,7 @@ pub(super) struct NetTarget<'a, 'b> {
     region_cost: u64,
     slack_len: usize,
     regions: Vec<(ModuleId, Vec<InstId>)>,
-    /// The slack a cell with two outputs must leave in the covers of this round
+    /// The slack a cell with two outputs and one drive must leave in the covers of this round
     /// (`Seeds::group_margin`), set by the plan.
     group_margin: Option<crate::GroupMargin>,
 }

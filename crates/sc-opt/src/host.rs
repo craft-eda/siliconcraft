@@ -128,7 +128,8 @@ const RESTRUCTURE_OPTIONS: &[(&str, &str)] = &[
 /// band of the two ways of a round), `critical` and `critical_percent` (`map.critical`,
 /// `map.critical_percent`: the seeds of a round, for the cases of the units) and `cell_gain`
 /// (`map.cell_gain`, the gain a cover prices a cell at), `multi_output_critical`
-/// (`map.multi_output_critical`, no cell with two outputs inside the critical range) and
+/// (`map.multi_output_critical`, no cell with two outputs and one drive inside the critical
+/// range) and
 /// `rounds` (`opt.remap_timing.rounds`). Its other knobs (`opt.remap_timing.*`, `map.*`) are
 /// at their defaults.
 const REMAP_OPTIONS: &[(&str, &str)] = &[

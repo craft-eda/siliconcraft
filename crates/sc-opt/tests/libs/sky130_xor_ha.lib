@@ -1,4 +1,4 @@
-/* A part of sky130_fd_sc_hd__tt_025C_1v80.lib (the cells buf_1, inv_1, nand2_1, xor2_1, ha_1 and ha_2), unchanged. Source: the sky130_fd_sc_hd tt_025C_1v80 Liberty file of the pin in `nix/sky130.nix`, cut by cell name. The LEF files are the files of those cells at the same pin. The test library of a case that needs two covers of one function: an OR is the cell or2_1, or a NAND of two inverters. */
+/* A part of sky130_fd_sc_hd__tt_025C_1v80.lib (the cells buf_1, inv_1, nand2_1, xor2_1, ha_1 and ha_2), unchanged. Source: the sky130_fd_sc_hd tt_025C_1v80 Liberty file of the pin in `nix/sky130.nix`, cut by cell name. The LEF files are the files of those cells at the same pin. The test library of a case that needs a cell with two outputs whose family has a second drive. */
 library ("sky130_fd_sc_hd__tt_025C_1v80") {
     define(def_sim_opt,library,string);
     define(default_arc_mode,library,string);

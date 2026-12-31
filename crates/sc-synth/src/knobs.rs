@@ -216,7 +216,7 @@ sc_api::knobs! {
         /// range: the band of `map.critical_range` times the delay of the worst path (narrowed
         /// near the target, `map.critical_narrow`) above the worst slack. One drive means that
         /// no other usable cell with several outputs can stand for the cell (the rule of the
-        /// sizing families), so no later step can size it; a cell whose family has another
+        /// sizing families), so no later step can put another cell in its place; a cell whose family has another
         /// drive is not touched by the rule. A cell of the rule whose slack is below zero and
         /// within that range is covered again; the delay pass of a cover then takes no such
         /// cell, and the passes under required times take one only at a root that keeps the

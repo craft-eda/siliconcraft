@@ -1698,7 +1698,7 @@ pub(crate) fn cover_opts(map: &MapKnobs) -> MapOpts {
     }
 }
 
-/// The critical range in which a round leaves no cell with two outputs
+/// The critical range in which a round leaves no cell with two outputs and one drive
 /// (`map.multi_output_critical`, with `map.multi_output` on): the band of
 /// `map.critical_range`, or none.
 pub(crate) fn group_range(map: &MapKnobs) -> Option<sc_synth::rewrite::GroupRange> {
