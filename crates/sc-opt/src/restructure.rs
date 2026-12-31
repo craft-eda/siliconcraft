@@ -1510,6 +1510,21 @@ struct Setup<'a> {
     only: Option<&'a [InstId]>,
 }
 
+impl Setup<'_> {
+    /// Whether this is the first run of its round number: not the run with no form and not
+    /// the run on the regions that ended faster. The notes that come once per run of the
+    /// phase and the reads of the regions belong to a first run.
+    fn first_run(&self) -> bool {
+        !self.again && self.only.is_none()
+    }
+
+    /// Whether the notes that come once per run of the phase are raised by this run of round
+    /// 1: its first run only, unless the fault is armed.
+    fn notes_once(&self) -> bool {
+        self.first_run() || armed(RestructureFault::NotesInSecondRun)
+    }
+}
+
 /// The covers of round `round`: the timer, the guards and one round of the round driver. The
 /// first round also sets the start figures of `out` and stops on a design with no slack to
 /// gain, before the usable library is built: such a design is not changed, pays for the timer
@@ -1638,7 +1653,7 @@ fn decomposition(
     }
     let d = Decompose::of(line, s.libs, lib)
         .map(|d| d.with_sop(s.rk.sop && !armed(RestructureFault::NoSop)));
-    if d.is_none() && round == 1 {
+    if d.is_none() && round == 1 && s.notes_once() {
         env.emit(Diagnostic::new(
             RESTRUCTURE_NO_UNIT,
             "the cover model has no delay for the reference cell of the library: the regions are not decomposed by the arrivals of their leaves",
@@ -1727,9 +1742,12 @@ fn cover_line(s: &Setup<'_>, lib: &MatchLib) -> CellLine {
     CellLine::new(s.libs, lib, s.gain_target, false).priced_at(how, s.libs, lib)
 }
 
-/// The job of the reads of the regions, with `opt.restructure.region_judge` and no fault.
-fn region_job(rk: &OptRestructureKnobs, env: &Env) -> Option<sc_kernel::Job> {
-    (rk.region_judge && !armed(RestructureFault::NoRegionJudge)).then(|| env.job.clone())
+/// The job of the reads of the regions, with `opt.restructure.region_judge` and no fault, in
+/// the first run of a round: a second run is never followed by another, so its regions are
+/// not read.
+fn region_job(s: &Setup<'_>, env: &Env) -> Option<sc_kernel::Job> {
+    (s.first_run() && s.rk.region_judge && !armed(RestructureFault::NoRegionJudge))
+        .then(|| env.job.clone())
 }
 
 /// The second run of a round under the judge of the regions: every gate that is not in
@@ -1768,7 +1786,7 @@ fn covers_on(
     out: &mut RestructureOut,
 ) -> Result<Covered, Diagnostic> {
     let (mut view, notes) = PlacedRegions::new(timing, cx.db, s.rules, &cx.env.job)?;
-    if round == 1 && !s.again {
+    if round == 1 && s.notes_once() {
         for n in notes {
             cx.env.emit(n);
         }
@@ -1797,9 +1815,10 @@ fn covers_on(
     let sat = SatKnobs::from_values(&cx.env.knobs)?;
     let checks = sc_synth::self_check_on(&cx.env.knobs)?
         .then(|| sc_synth::check_opts(&*cx.env, &check, &sat));
-    if round == 1 && !s.again && !armed(RestructureFault::NoLeftOutNote) {
+    if round == 1 && s.notes_once() && !armed(RestructureFault::NoLeftOutNote) {
         left_out_note(cx.env, &s.snap.design, &s.fixed)?;
     }
+    let job = region_job(&s, cx.env);
     let mut st = an.lease::<EngineState>(cx.db, cx.env, s.fixed, ())?;
     let blocked = guards(&mut st, &mut view, &s.snap.design, out)?;
     only_gates(&mut st, &s.snap.design, s.only);
@@ -1843,10 +1862,7 @@ fn covers_on(
     let sizes = new_cell_sizes(&s.rk, s.libs, s.dont_use);
     let mut hooks = CoverRound::new(&ports, &mut view, &mut st);
     hooks.sizing = sizes.as_ref().map(|z| (z, s.gain_target));
-    // A second run of a round is never followed by another, so its regions are not read.
-    if !s.again && s.only.is_none() {
-        hooks.region_job = region_job(&s.rk, cx.env);
-    }
+    hooks.region_job = job;
     let driven = sc_synth::rewrite::run_rounds(cx, an, &mut one, &mut hooks);
     let read = hooks.finish();
     view.hold_required(0.0);

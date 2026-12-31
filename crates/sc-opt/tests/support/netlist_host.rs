@@ -143,6 +143,7 @@ fn restructure_fault_of(name: &str) -> Option<RestructureFault> {
         "restructure.worse_form_wins" => RestructureFault::WorseFormWins,
         "restructure.gates_by_name" => RestructureFault::GatesByName,
         "restructure.no_left_out_note" => RestructureFault::NoLeftOutNote,
+        "restructure.notes_in_second_run" => RestructureFault::NotesInSecondRun,
         "restructure.library_first" => RestructureFault::LibraryFirst,
         "restructure.no_rules_again" => RestructureFault::NoRulesAgain,
         "restructure.second_judgement_replaces" => RestructureFault::SecondJudgementReplaces,

@@ -710,6 +710,9 @@ pub enum RestructureFault {
     /// The combinational cells that are in no region on purpose are not counted
     /// (`restructure.no_left_out_note`).
     NoLeftOutNote,
+    /// The notes that come once per run of the phase come again in the second run of the
+    /// first round (`restructure.notes_in_second_run`).
+    NotesInSecondRun,
 }
 
 /// A fault of the area recovery (pass `recover_area`).
@@ -1270,6 +1273,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "restructure.worse_form_wins",
     "restructure.gates_by_name",
     "restructure.no_left_out_note",
+    "restructure.notes_in_second_run",
     "recover.smallest_member",
     "recover.rules_unchecked",
     "recover.slack_unchecked",
@@ -1489,7 +1493,7 @@ mod bit_tests {
             ),
             (
                 Fault::Restructure(RestructureFault::CorruptSplices),
-                Fault::Restructure(RestructureFault::NoLeftOutNote),
+                Fault::Restructure(RestructureFault::NotesInSecondRun),
             ),
             (
                 Fault::Recover(RecoverFault::SmallestMember),
@@ -1635,8 +1639,8 @@ impl TrialFault {
 #[cfg(feature = "testing")]
 impl RestructureFault {
     /// The number of variants: the last one plus one. A variant added after
-    /// `NoLeftOutNote` changes this line.
-    const COUNT: u8 = RestructureFault::NoLeftOutNote as u8 + 1;
+    /// `NotesInSecondRun` changes this line.
+    const COUNT: u8 = RestructureFault::NotesInSecondRun as u8 + 1;
 }
 
 #[cfg(feature = "testing")]
