@@ -315,7 +315,7 @@ mod tests {
     }
 
     #[test]
-    fn the_committed_orfs_tables_are_valid_and_the_stage_lists_ignore_them() {
+    fn the_committed_orfs_tables_are_valid_and_the_stage_lists_are_the_same_without_them() {
         let lists = orfs_lists(&repo()).unwrap();
         let sky = &lists["sky130"];
         assert_eq!(
@@ -328,7 +328,19 @@ mod tests {
                 .all(|v| manifest().variant.iter().any(|m| &m.id == v))
         );
         // The tables do not enter the stages: the list of the stages is the same without them.
-        assert_ne!(nightly_stages(&repo()).unwrap().len(), 0);
+        let text = std::fs::read_to_string(repo().join(NIGHTLY)).unwrap();
+        let without: String = text
+            .parse::<toml::Table>()
+            .map(|mut t| {
+                t.remove("orfs");
+                t.to_string()
+            })
+            .unwrap();
+        let m = manifest();
+        let budgets = Budgets::load().unwrap();
+        let stages = nightly_stages(&repo()).unwrap();
+        assert_ne!(stages.len(), 0);
+        assert_eq!(checked(&without, &m, &budgets).unwrap(), stages);
         assert_eq!(orfs_tables_built_in().unwrap(), lists);
     }
 

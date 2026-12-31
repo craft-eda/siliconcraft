@@ -178,7 +178,11 @@ jobs:
         run: >
           nix develop .#nightly -c cargo xtask bench probe
           --bucket siliconcraft-ci --bucket siliconcraft-public --optional
-      - run: nix develop -c cargo xtask cache --gcroots --synth
+      # `--ref` keeps the shell `.#ref` (the ORFS step below runs in it) from garbage collection,
+      # so it is not built again each night; the first night builds it once, which takes about an
+      # hour.
+      - id: gcroots
+        run: nix develop -c cargo xtask cache --gcroots --synth --ref
       # The run folder is named by the commit alone, so the next attempt of the run finds the
       # rows of this one under the same name.
       - name: Name the run folder
@@ -191,9 +195,10 @@ jobs:
         run: >
           nix develop .#nightly -c cargo xtask bench rows down --sha "$SHA" --dir "$RUN_DIR"
           --optional
-      # No limit but the one of the step (the emergency stop less two hours, so the steps after it
-      # still run) and the CPU budget of each stage. `--after-row` sends the rows out of the VM
-      # when each design ends; a failing hook is a note in the sweep and a count in the job summary.
+      # No limit but the one of the step (the emergency stop less three hours, the third for the ORFS
+      # step, so the steps after it still run) and the CPU budget of each stage. `--after-row` sends
+      # the rows out of the VM when each design ends; a failing hook is a note in the sweep and a count
+      # in the job summary.
       # The routed designs run first, one at a time; the designs that stop before placement run
       # three at a time (`--jobs 3`). `--mem-cap` is the total for the designs that run together
       # and leaves 8 GB of the 64 GB to the runner, so a design that needs more fails alone and not
@@ -223,11 +228,12 @@ jobs:
       # The stale ORFS targets (`orfs` of `bench corpus stale`, the tables `[orfs.<kit>]` of
       # `bench/corpus/nightly.toml`) are recorded in the shell `.#ref`, which has the flow
       # (`SC_ORFS`, `SC_OPENROAD`, `SC_YOSYS`), one run for each target after the sweep above. The
-      # runner stops a stage after 7200 s and the step has a limit of its own, so the steps after
-      # it still run. A target that fails does not fail the job; its result is missing from the
-      # pull request.
+      # bound of the step is its 60-minute timeout (the 7200 s limit of a stage of the runner
+      # cannot be lowered with `--record`), so the steps after it still run. A target killed by the
+      # timeout records nothing and the job stays green (`continue-on-error`); its result is
+      # missing from the pull request.
       - name: Record the stale ORFS targets
-        if: always() && needs.plan.outputs.orfs != ''
+        if: "!cancelled() && steps.gcroots.outcome == 'success' && needs.plan.outputs.orfs != ''"
         continue-on-error: true
         timeout-minutes: 60
         env:
@@ -251,7 +257,7 @@ jobs:
         continue-on-error: true
         shell: nix develop .#nightly -c bash -eo pipefail {0}
         run: |
-          cargo xtask bench upload --target sc-pnr --optional | tee "$RUNNER_TEMP/upload.txt"
+          cargo xtask bench upload --target sc-pnr --target orfs-pnr --target orfs-front --optional | tee "$RUNNER_TEMP/upload.txt"
           sed -n 's/^prefix: //p' "$RUNNER_TEMP/upload.txt" | sed 's/^/prefix=/' >> "$GITHUB_OUTPUT"
       # The sweeps can run for hours and an App token lives one hour: mint it only now.
       - id: app

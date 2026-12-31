@@ -110,7 +110,22 @@ pub fn gcroots(bench: bool, synth: bool, reference: bool) -> Result<()> {
         let link = link.to_string_lossy();
         cmd::run("nix", &["build", attr, "--out-link", &link])?;
     }
+    if reference {
+        // The whole shell, not only its packages: the profile keeps the shell's closure (OpenROAD
+        // and the rest of the flow) from garbage collection. The first run builds it once.
+        let profile = ref_shell_profile(&dir);
+        let profile = profile.to_string_lossy();
+        cmd::run(
+            "nix",
+            &["develop", ".#ref", "--profile", &profile, "-c", "true"],
+        )?;
+    }
     Ok(())
+}
+
+/// The profile that roots the shell `.#ref`.
+fn ref_shell_profile(gcroots: &Path) -> PathBuf {
+    gcroots.join("ref-shell")
 }
 
 /// Deletes `CARGO_TARGET_DIR`, or the workspace `target/` when it is unset.
@@ -224,6 +239,14 @@ mod tests {
             .map(|p| p.1)
             .collect();
         assert!(!ci.contains(&"equiv-tools"));
+    }
+
+    #[test]
+    fn the_ref_shell_profile_is_in_the_gcroots() {
+        assert_eq!(
+            ref_shell_profile(&gcroots_dir(Path::new("/home/u"))),
+            Path::new("/home/u/.cache/siliconcraft/gcroots/ref-shell")
+        );
     }
 
     #[test]

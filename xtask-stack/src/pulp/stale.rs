@@ -215,19 +215,23 @@ pub(crate) fn stale(root: &Path, main: &str, force: bool) -> Result<Stale> {
 /// The state of every ORFS target (`orfs-pnr-<kit>`, `orfs-front-<kit>`, those of the tables
 /// `[orfs.<kit>]` of `bench/corpus/nightly.toml`):
 /// out of date when a path of `ORFS_INPUTS` or the table or the periods of its kit changed since
-/// its newest result (see `orfs`). An error is the reason of its target and stops no other.
-pub(crate) fn stale_orfs(root: &Path, main: &str, force: bool) -> Vec<Stale> {
-    let targets = match orfs::targets() {
-        Ok(t) => t,
-        // The list is the one built in: a bad one is the reason of a target of its own.
-        Err(e) => {
-            return vec![Stale {
-                target_id: "orfs-lists",
-                reason: Some(Reason::Error(format!("{e:#}"))),
-            }];
-        }
-    };
-    targets
+/// its newest result (see `orfs`). An error of one target is its reason and stops no other.
+///
+/// # Errors
+/// The tables do not parse: the list is the one built in, so this is an error of the command.
+pub(crate) fn stale_orfs(root: &Path, main: &str, force: bool) -> Result<Vec<Stale>> {
+    stale_orfs_of(orfs::targets(), root, main, force)
+}
+
+/// [`stale_orfs`] of the given targets (the result of `orfs::targets`).
+fn stale_orfs_of(
+    targets: Result<Vec<(Kit, &'static str)>>,
+    root: &Path,
+    main: &str,
+    force: bool,
+) -> Result<Vec<Stale>> {
+    let targets = targets.context("cannot read the ORFS tables of bench/corpus/nightly.toml")?;
+    Ok(targets
         .into_iter()
         .map(|(kit, target_id)| {
             let state = newest(root, target_id).and_then(|recorded| {
@@ -240,14 +244,15 @@ pub(crate) fn stale_orfs(root: &Path, main: &str, force: bool) -> Vec<Stale> {
                 reason: state.unwrap_or_else(|e| Some(Reason::Error(format!("{e:#}")))),
             }
         })
-        .collect()
+        .collect())
 }
 
 /// The state of the place-and-route target and of the ORFS targets. An error of the first is the
-/// error of the command; the ORFS targets never fail it.
+/// error of the command, and so is an ORFS list that does not parse; the error of one ORFS target
+/// is its reason.
 fn plan(root: &Path, main: &str, force: bool) -> Result<(Stale, Vec<Stale>)> {
     let state = stale(root, main, force)?;
-    Ok((state, stale_orfs(root, main, force)))
+    Ok((state, stale_orfs(root, main, force)?))
 }
 
 /// The text appended to `GITHUB_OUTPUT`: `pnr` is true when the target is stale, `orfs` lists the
@@ -663,6 +668,7 @@ mod tests {
     /// The ORFS targets that are out of date, each with its changed inputs.
     fn orfs_stale(r: &Repo) -> BTreeMap<&'static str, Vec<String>> {
         stale_orfs(&r.root, "main", false)
+            .unwrap()
             .into_iter()
             .filter_map(|s| match s.reason {
                 None => None,
@@ -835,7 +841,7 @@ mod tests {
                 .join("orfs-front-sky130"),
         )
         .unwrap();
-        let s = stale_orfs(&r.root, "main", false);
+        let s = stale_orfs(&r.root, "main", false).unwrap();
         let s = s
             .iter()
             .find(|s| s.target_id == "orfs-front-sky130")
@@ -865,5 +871,17 @@ mod tests {
         let text = github_output(&state, &orfs, "abc");
         assert!(text.starts_with("pnr=false\nsha=abc\norfs="), "{text}");
         assert!(text.contains("orfs-pnr-sky130"), "{text}");
+    }
+
+    #[test]
+    fn an_orfs_list_that_does_not_parse_is_an_error_of_the_command() {
+        let r = repo(false, true);
+        let bad = Err(anyhow::anyhow!(
+            "parsing bench/corpus/nightly.toml: bad list"
+        ));
+        let e = stale_orfs_of(bad, &r.root, "main", false).unwrap_err();
+        let e = format!("{e:#}");
+        assert!(e.contains("bench/corpus/nightly.toml: bad list"), "{e}");
+        assert!(e.contains("cannot read the ORFS tables"), "{e}");
     }
 }
