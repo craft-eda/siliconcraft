@@ -9,9 +9,8 @@
 //! ratio to the extraction for:
 //!
 //! - `est`: the estimate of the timer today (a SPEF written from the same checkpoint; optional);
-//! - `model`: the model on the global route, with the pin access wires (the distance across the wire of the net that crosses the tile of the pin, else to the tile centre);
-//! - `centre`: as `model` with every pin access wire the Manhattan distance to the centre of its tile;
-//! - `gr`: the model on the wires of the global route only, no access wire;
+//! - `model`: the model on the global route with the real pins (`sc_route::wire_geom`: the ends of the runs at the pins and the runs they join, a Steiner tree for a net with no stored wire);
+//! - `gr`: the model on the wires of the global route between GCell centres, no pins;
 //! - `det`: the model on the layers and the lengths of the detailed route (the wire box of
 //!   the extraction, centre line plus width), with the spacing of the model of the tile of each
 //!   piece: it isolates the spacing;
@@ -35,6 +34,7 @@ use sc_db::library::model::{Direction, LayerKind};
 use sc_grid::rates::{LayerOcc, LayerRate, RateField};
 use sc_rcx_rules::{Expect, Fill, MetalGeom};
 use sc_route::groute::{GROUTE, Groute};
+use sc_route::wire_geom::net_rcs_pins;
 use sc_route::wire_model::{NetRc, net_rcs, occupancy};
 
 /// The classes of fill of the terms comparison: outside the route, then four ranges of the
@@ -65,15 +65,6 @@ pub struct Options {
     pub threads: Vec<usize>,
 }
 
-struct Pin {
-    i: usize,
-    j: usize,
-    dx: f64,
-    dy: f64,
-    x: i64,
-    y: i64,
-}
-
 /// The terms, the context law and the neighbour law of a layer in a tile.
 type TileLaws = (sc_rcx_rules::TermSums, [f64; 4], Vec<f64>);
 type Class = (String, Box<dyn Fn(&Row) -> bool>);
@@ -87,13 +78,13 @@ struct Row {
     ext_r: f64,
     est: Option<f64>,
     model: f64,
-    centre: f64,
     model_r: f64,
     gr: f64,
     det: f64,
     len: f64,
     det_um: f64,
     gr_um: f64,
+    model_um: f64,
     layer: usize,
     fill: f64,
 }
@@ -278,6 +269,18 @@ pub fn run(o: &Options) -> Result<()> {
             });
             LayerRate {
                 metal,
+                via_down_kohm: if i == 0 {
+                    lib_layers[..p]
+                        .iter()
+                        .rev()
+                        .take_while(|l| l.kind != LayerKind::Routing)
+                        .filter(|l| l.kind == LayerKind::Cut)
+                        .filter_map(|l| l.via_r_kohm)
+                        .sum()
+                } else {
+                    0.0
+                },
+                width_um: expect.geom(metal).map_or(0.0, |g| g.width_um),
                 r_kohm_per_um: expect
                     .res_per_um(metal)
                     .or(lib_layers[p].r_kohm_per_um)
@@ -324,11 +327,8 @@ pub fn run(o: &Options) -> Result<()> {
         ext[net.index()] = Some((rc.gnd.iter().sum(), rc.res.iter().map(|r| r.2).sum()));
     }
 
-    // The pin access wires. A pin reaches the wires of its net in its tile: the distance across
-    // the wire when a wire of the net crosses the tile (`line`), else the Manhattan distance to
-    // the centre of the tile. `centre` is the Manhattan distance to the centre always.
-    let mut pins_of: Vec<Vec<Pin>> = (0..n_nets).map(|_| Vec::new()).collect();
-    let [ax, ay] = grid.axis();
+    // The pins of every net in DBU: cell pins and ports.
+    let mut pins_of: Vec<Vec<(i64, i64)>> = vec![Vec::new(); n_nets];
     for i in 0..d.pins.len() {
         if !*d.pins.alive.get(i) {
             continue;
@@ -337,67 +337,36 @@ pub fn run(o: &Options) -> Result<()> {
         if net.index() >= n_nets {
             continue;
         }
-        let Ok(p) = d.pin_point(PinId::new(i)) else {
+        if let Ok(p) = d.pin_point(PinId::new(i)) {
+            pins_of[net.index()].push((i64::from(p.x), i64::from(p.y)));
+        }
+    }
+    for i in 0..d.io_pins.len() {
+        if !*d.io_pins.alive.get(i) {
             continue;
-        };
-        let (cx, cy) = (ax.at(i64::from(p.x)), ay.at(i64::from(p.y)));
-        let mid = |a: &sc_grid::tiles::Axis, c: usize| a.start(c) + a.len(c) / 2;
-        #[allow(clippy::cast_precision_loss, reason = "a length in DBU")]
-        let (dx, dy) = (
-            (i64::from(p.x) - mid(ax, cx)).abs() as f64 / 1000.0,
-            (i64::from(p.y) - mid(ay, cy)).abs() as f64 / 1000.0,
-        );
-        pins_of[net.index()].push(Pin {
-            i: cx,
-            j: cy,
-            dx,
-            dy,
-            x: i64::from(p.x),
-            y: i64::from(p.y),
-        });
-    }
-    let mut route_of: Vec<Option<usize>> = vec![None; n_nets];
-    for (k, r) in g.routes().enumerate() {
-        route_of[r.net as usize] = Some(k);
-    }
-    let routes: Vec<sc_route::groute::NetRoute<'_>> = g.routes().collect();
-    let horizontal: Vec<bool> = g.grid.layers.iter().map(|l| l.horizontal).collect();
-    let access_with = |line: bool, net: u32, out: &mut Vec<(usize, f64)>| {
-        // A net with no stored wire (all its pins in one tile): the half-perimeter of its pins,
-        // the length of the least tree of two or three pins, once, in the tile of its first pin.
-        if line && route_of[net as usize].is_none_or(|k| routes[k].wires.is_empty()) {
-            let ps = &pins_of[net as usize];
-            if let Some(f) = ps.first() {
-                let (x0, x1) = (ps.iter().map(|p| p.x).min(), ps.iter().map(|p| p.x).max());
-                let (y0, y1) = (ps.iter().map(|p| p.y).min(), ps.iter().map(|p| p.y).max());
-                if let (Some(x0), Some(x1), Some(y0), Some(y1)) = (x0, x1, y0, y1) {
-                    #[allow(clippy::cast_precision_loss, reason = "a length in DBU")]
-                    let um = ((x1 - x0) + (y1 - y0)) as f64 / 1000.0;
-                    out.push((grid.index(f.i, f.j), um));
-                }
-            }
-            return;
         }
-        for p in &pins_of[net as usize] {
-            let mut best: Option<f64> = None;
-            if line && let Some(k) = route_of[net as usize] {
-                for &(l, ln, a, b) in routes[k].wires {
-                    let (ln, a, b) = (usize::from(ln), usize::from(a), usize::from(b));
-                    let hit = if horizontal[usize::from(l)] {
-                        (ln == p.j && a <= p.i && p.i <= b).then_some(p.dy)
-                    } else {
-                        (ln == p.i && a <= p.j && p.j <= b).then_some(p.dx)
-                    };
-                    if let Some(v) = hit {
-                        best = Some(best.map_or(v, |x: f64| x.min(v)));
-                    }
-                }
-            }
-            out.push((grid.index(p.i, p.j), best.unwrap_or(p.dx + p.dy)));
+        let Some(net) = d.ports.net_of(*d.io_pins.port.get(i)) else { continue };
+        if net.index() >= n_nets {
+            continue;
         }
-    };
-    let access = |net: u32, out: &mut Vec<(usize, f64)>| access_with(true, net, out);
-    let access_centre = |net: u32, out: &mut Vec<(usize, f64)>| access_with(false, net, out);
+        if let Ok(p) = d.port_point_in(*d.io_pins.port.get(i), &[i]) {
+            pins_of[net.index()].push((i64::from(p.x), i64::from(p.y)));
+        }
+    }
+    if let Ok(name) = std::env::var("WIRE_DEBUG") {
+        for r in g.routes() {
+            let nm = d.net_name(NetId::new(r.net)).to_string();
+            let nm = key_of(&nm, d.nets.bit_of(NetId::new(r.net)));
+            if nm == name {
+                eprintln!("net {nm} row {}", r.net);
+                eprintln!("wires {:?}", r.wires);
+                eprintln!("vias {:?}", r.vias);
+                eprintln!("route pins {:?}", r.pins);
+                eprintln!("pins {:?}", pins_of[r.net as usize]);
+            }
+        }
+    }
+    let pins_fn = |net: u32, out: &mut Vec<(i64, i64)>| out.extend_from_slice(&pins_of[net as usize]);
     let no_access = |_: u32, _: &mut Vec<(usize, f64)>| {};
 
     // Timing of the model at each thread count.
@@ -411,7 +380,7 @@ pub fn run(o: &Options) -> Result<()> {
             let t = Instant::now();
             let (f, m) = sc_kernel::pool::run_at(threads, || {
                 let f = RateField::build(&grid, &expect, &layers, &occ);
-                let m = net_rcs(g, &rg, &f, &access).map_err(|e| anyhow!("{}", e.message));
+                let m = net_rcs_pins(g, &rg, &f, &pins_fn).map_err(|e| anyhow!("{}", e.message));
                 m.map(|m| (f, m))
             })
             .map_err(|e| anyhow!("{}", e.message))??;
@@ -432,10 +401,10 @@ pub fn run(o: &Options) -> Result<()> {
         );
     }
     let field = field.context("no thread count given")?;
-    let centre = net_rcs(g, &rg, &field, &access_centre).map_err(|e| anyhow!("{}", e.message))?;
     let gr_only = net_rcs(g, &rg, &field, &no_access).map_err(|e| anyhow!("{}", e.message))?;
 
     // The detailed route on the same field: per net and layer the wire box, per tile.
+    let [ax, ay] = grid.axis();
     let by_layer = d.segs_by_layer();
     let mut model_sums: Vec<sc_extract::probe::ClassSums> =
         vec![sc_extract::probe::ClassSums::default(); CLASSES];
@@ -574,6 +543,7 @@ pub fn run(o: &Options) -> Result<()> {
     );
 
     if want_terms {
+        print_resistance(&nets, &model, &layers, lib_layers, &positions);
         print_terms(&ext_terms, &model_sums, &ext_group_terms, model_diag, &variants);
     }
 
@@ -590,7 +560,7 @@ pub fn run(o: &Options) -> Result<()> {
 
     // The rows.
     let mut rows: Vec<Row> = Vec::new();
-    for (idx, (m, gr)) in model.iter().zip(&gr_only).enumerate() {
+    for (m, gr) in model.iter().zip(&gr_only) {
         let i = m.net as usize;
         let Some((c, r)) = ext[i] else { continue };
         let net = NetId::new(m.net);
@@ -612,18 +582,23 @@ pub fn run(o: &Options) -> Result<()> {
             ext: c,
             ext_r: r,
             model: m.c_ff,
-            centre: centre[idx].c_ff,
             model_r: m.r_kohm,
             gr: gr.c_ff,
             det: det[i],
             len: gr_um * mean_rate,
             det_um,
             gr_um,
+            model_um: m.len_um.iter().sum(),
             layer,
             fill: if det_um > 0.0 { fill_sum[i] / det_um } else { 0.0 },
         });
     }
     println!("{} nets with a route and an extraction", rows.len());
+    for (lo, hi) in [(0.0, 10.0), (10.0, 30.0), (30.0, 100.0), (100.0, f64::INFINITY), (0.0, f64::INFINITY)] {
+        let sel: Vec<&Row> = rows.iter().filter(|r| r.det_um >= lo && r.det_um < hi).collect();
+        let (mu, du, gu): (f64, f64, f64) = sel.iter().fold((0.0, 0.0, 0.0), |a, r| (a.0 + r.model_um, a.1 + r.det_um, a.2 + r.gr_um));
+        println!("length {lo}-{hi} um: model over detailed {:.3}, global route over detailed {:.3}", mu / du, gu / du);
+    }
 
     // The tables.
     let mut classes: Vec<Class> = vec![("all".into(), Box::new(|_| true))];
@@ -658,10 +633,9 @@ pub fn run(o: &Options) -> Result<()> {
             Box::new(move |r: &Row| r.fill >= lo && (r.fill < hi || (hi == f64::INFINITY))),
         ));
     }
-    let arms: [Arm; 6] = [
+    let arms: [Arm; 5] = [
         ("est", |r| r.est),
         ("model", |r| Some(r.model)),
-        ("centre", |r| Some(r.centre)),
         ("gr", |r| Some(r.gr)),
         ("det", |r| Some(r.det)),
         ("len", |r| Some(r.len)),
@@ -818,4 +792,95 @@ fn real_laws(ext: &[sc_extract::probe::ClassSums], class: usize, metal: usize) -
         w[10] = c.side[metal][0] / tot;
     }
     (share, w)
+}
+
+/// Splits the resistance of the extraction by wire layer, via and dangling end, and the
+/// resistance of the model by the same classes.
+#[allow(
+    clippy::too_many_lines,
+    clippy::cast_precision_loss,
+    reason = "a table printed for reading"
+)]
+fn print_resistance(
+    nets: &[(NetId, sc_db::RcNet)],
+    model: &[NetRc],
+    layers: &[LayerRate],
+    lib_layers: &[sc_db::library::model::Layer],
+    positions: &[usize],
+) {
+    use std::collections::BTreeMap;
+    // Extraction: per class (wire on a layer or a via between two layers), the total, the part
+    // on a resistor next to a pin node, the part that dangles (no pin behind it).
+    let mut ext: BTreeMap<String, [f64; 3]> = BTreeMap::new();
+    let name = |l: Option<LayerId>| l.map_or("?".to_owned(), |l| lib_layers[l.index()].name.clone());
+    for (_, rc) in nets {
+        let n = rc.nodes.len();
+        let mut degree = vec![0_u32; n];
+        for &(a, b, _) in &rc.res {
+            degree[a as usize] += 1;
+            degree[b as usize] += 1;
+        }
+        let mut dead = vec![false; rc.res.len()];
+        loop {
+            let mut changed = false;
+            for (k, &(a, b, _)) in rc.res.iter().enumerate() {
+                if dead[k] {
+                    continue;
+                }
+                for (x, y) in [(a, b), (b, a)] {
+                    let (x, y) = (x as usize, y as usize);
+                    if degree[x] == 1 && rc.nodes[x].pin.is_none() {
+                        dead[k] = true;
+                        degree[x] -= 1;
+                        degree[y] -= 1;
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        for (k, &(a, b, r)) in rc.res.iter().enumerate() {
+            let (la, lb) = (rc.nodes[a as usize].layer, rc.nodes[b as usize].layer);
+            let class = if la == lb {
+                format!("wire {}", name(la))
+            } else {
+                let (x, y) = (name(la), name(lb));
+                format!("via {}", if x < y { format!("{x}-{y}") } else { format!("{y}-{x}") })
+            };
+            let e = ext.entry(class).or_insert([0.0; 3]);
+            e[0] += r;
+            if rc.nodes[a as usize].pin.is_some() || rc.nodes[b as usize].pin.is_some() {
+                e[1] += r;
+            }
+            if dead[k] {
+                e[2] += r;
+            }
+        }
+    }
+    // Model: wire by layer, vias by pair of route layers.
+    let mut mdl: BTreeMap<String, f64> = BTreeMap::new();
+    for m in model {
+        for (l, um) in m.len_um.iter().enumerate() {
+            *mdl.entry(format!("wire {}", lib_layers[positions[l]].name)).or_insert(0.0) += um * layers[l].r_kohm_per_um;
+        }
+    }
+    let wires: f64 = mdl.values().sum();
+    let all_model: f64 = model.iter().map(|m| m.r_kohm).sum();
+    mdl.insert("via (all)".to_owned(), all_model - wires);
+    println!("\nresistance by class, kOhm summed over the nets: extraction (total | next to a pin | dangling) and model");
+    let (mut te, mut tm) = (0.0, 0.0);
+    let mut keys: Vec<&String> = ext.keys().chain(mdl.keys()).collect();
+    keys.sort();
+    keys.dedup();
+    for k in keys {
+        let e = ext.get(k).copied().unwrap_or([0.0; 3]);
+        let m = mdl.get(k).copied().unwrap_or(0.0);
+        te += e[0];
+        tm += m;
+        println!("{k:<18} {:10.1} | {:10.1} | {:10.1}   model {:10.1}", e[0], e[1], e[2], m);
+    }
+    println!("{:<18} {te:10.1}   model {tm:10.1}   ratio {:.3}", "all", tm / te);
 }

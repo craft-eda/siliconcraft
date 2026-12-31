@@ -43,13 +43,17 @@ fn layers() -> Vec<LayerRate> {
     vec![
         LayerRate {
             metal: 2,
+            width_um: 0.14,
             r_kohm_per_um: 0.001,
             via_up_kohm: 0.01,
+            via_down_kohm: 0.0,
         },
         LayerRate {
             metal: 3,
+            width_um: 0.14,
             r_kohm_per_um: 0.002,
             via_up_kohm: 0.0,
+            via_down_kohm: 0.0,
         },
     ]
 }

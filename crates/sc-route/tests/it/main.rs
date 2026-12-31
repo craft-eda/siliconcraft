@@ -35,4 +35,5 @@ mod router;
 mod row0;
 mod ta;
 mod topology;
+mod wire_geom;
 mod wire_model;

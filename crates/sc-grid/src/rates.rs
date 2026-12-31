@@ -29,10 +29,15 @@ const TILE_GRAIN: usize = 1 << 10;
 pub struct LayerRate {
     /// The metal number of the layer in the rules, from 1.
     pub metal: usize,
+    /// The default width of a wire in um.
+    pub width_um: f64,
     /// The resistance of the wire in kOhm per um.
     pub r_kohm_per_um: f64,
     /// The resistance of the via stack from this layer to the next one in kOhm.
     pub via_up_kohm: f64,
+    /// The resistance of the via stack from the layer below this one in the library (the pin
+    /// layer for the lowest layer of the route) to this one in kOhm.
+    pub via_down_kohm: f64,
 }
 
 /// The occupancy of one layer, in tracks per tile.
