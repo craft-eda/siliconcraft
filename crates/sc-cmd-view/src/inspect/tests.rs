@@ -45,6 +45,7 @@ fn one_cell_libs() -> sc_db::LibSet {
     let library = Library {
         fixed_mask: false,
         mask_shift: Vec::new(),
+        rcx_rules: None,
         route: RouteRules::default(),
         name: "t".into(),
         dbu_per_micron: 1000,

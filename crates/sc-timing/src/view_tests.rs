@@ -262,6 +262,7 @@ fn libs_with(inv4: bool) -> LibSet {
     let lib = Library {
         fixed_mask: false,
         mask_shift: Vec::new(),
+        rcx_rules: None,
         route: sc_db::library::RouteRules::default(),
         name: "lib".to_owned(),
         dbu_per_micron: 1000,

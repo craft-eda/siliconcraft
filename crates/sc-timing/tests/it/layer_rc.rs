@@ -72,6 +72,7 @@ fn tech_rc() -> TechRc {
                 resistance_kohm: r,
             })
             .collect(),
+        rcx: None,
     }
 }
 

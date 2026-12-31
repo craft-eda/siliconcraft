@@ -28,6 +28,25 @@ fn path(rel: &str) -> String {
 /// The placed design with constraints (a virtual clock), not routed.
 fn placed(dir: &Path) -> Ctx {
     let reg = standard();
+    let lib = sclib(&reg);
+    placed_with(dir, lib)
+}
+
+/// The compiled library of the tests with the sky130 extraction tables stored in it.
+fn sclib_with_tables(dir: &Path) -> String {
+    let (mut lib, input_hash, meta) =
+        sc_db::library::decode(&std::fs::read(sclib(&standard())).unwrap()).unwrap();
+    let bytes = std::fs::read(path(RULES)).unwrap();
+    let (rules, _) = sc_rcx_rules::read(&bytes, "rules").unwrap();
+    lib.rcx_rules = Some(std::sync::Arc::new(rules));
+    let file = dir.join("with_tables.sclib");
+    let bytes = sc_db::library::encode(&lib, input_hash, &meta).unwrap();
+    std::fs::write(&file, bytes).unwrap();
+    file.display().to_string()
+}
+
+fn placed_with(dir: &Path, lib: &str) -> Ctx {
+    let reg = standard();
     let mut ctx = new_ctx();
     for d in sc_route::RouteEstimateKnobs::defs()
         .into_iter()
@@ -46,7 +65,7 @@ fn placed(dir: &Path) -> Ctx {
         &reg,
         "lib.load",
         &mut ctx,
-        json!({"corner": "tt", "sclib": [sclib(&reg)]}),
+        json!({"corner": "tt", "sclib": [lib]}),
     )
     .unwrap();
     run(
@@ -64,8 +83,11 @@ fn placed(dir: &Path) -> Ctx {
 }
 
 fn routed(dir: &Path) -> Ctx {
+    routed_in(placed(dir))
+}
+
+fn routed_in(mut ctx: Ctx) -> Ctx {
     let reg = standard();
-    let mut ctx = placed(dir);
     run(
         &reg,
         "route.global",
@@ -170,6 +192,47 @@ fn route_extract_stores_networks() {
     )
     .unwrap_err();
     assert_eq!(e.code().as_str(), "DB0221", "{e:?}");
+}
+
+/// The tables of the library give the networks of the rules file, bit for bit: the same output,
+/// and the same SPEF text. Without a file and without tables the call is `APP1481`.
+#[test]
+fn extract_takes_the_tables_of_the_library_or_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut from_file = routed(dir.path());
+    let out_file = extract(&mut from_file);
+    let spef_file = dir.path().join("file.spef");
+    write(&mut from_file, &spef_file);
+
+    let lib = sclib_with_tables(dir.path());
+    let mut from_lib = routed_in(placed_with(dir.path(), &lib));
+    let out_lib = run(&standard(), "route.extract", &mut from_lib, json!({})).unwrap();
+    let _ = from_lib.env.events.take_sorted();
+    assert_eq!(out_lib, out_file);
+    let spef_lib = dir.path().join("lib.spef");
+    write(&mut from_lib, &spef_lib);
+    assert_eq!(
+        std::fs::read(&spef_lib).unwrap(),
+        std::fs::read(&spef_file).unwrap()
+    );
+
+    let mut none = routed(dir.path());
+    let e = run(&standard(), "route.extract", &mut none, json!({})).unwrap_err();
+    assert_eq!(e.code().as_str(), "APP1481", "{e:?}");
+    assert!(
+        e.message.contains("`rules`") && e.message.contains("`rcx_rules`"),
+        "{}",
+        e.message
+    );
+    // The file wins over the tables of the library.
+    let out = run(
+        &standard(),
+        "route.extract",
+        &mut from_lib,
+        json!({"rules": path(RULES)}),
+    )
+    .unwrap();
+    assert_eq!(out, out_file);
 }
 
 /// `io.write_spef` writes the stored network of a net, not the Steiner tree: the file

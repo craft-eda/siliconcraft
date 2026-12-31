@@ -5686,6 +5686,7 @@ dependencies = [
  "sc-api",
  "sc-core",
  "sc-mmap",
+ "sc-rcx-rules",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -6028,6 +6029,7 @@ dependencies = [
  "sc-io",
  "sc-lef",
  "sc-liberty",
+ "sc-rcx-rules",
  "sc-testdata",
  "sc-text",
  "sc-verilog",
@@ -6227,6 +6229,8 @@ dependencies = [
  "proptest",
  "sc-api",
  "sc-format",
+ "schemars 1.2.3",
+ "serde",
 ]
 
 [[package]]

@@ -5,9 +5,11 @@
 //! parameter instead, one library per corner. The LEF is read as it is. A layer that has
 //! values in the LEF and in the parameter takes the parameter and reports both (`LB0076`).
 
+use std::sync::Arc;
+
 use sc_db::library::{Layer, LayerKind};
 
-use crate::codes::{LB0075, LB0076, LB0077, LB0078};
+use crate::codes::{LB0075, LB0076, LB0077, LB0078, LB0175, LB0176, LB0177};
 use crate::ctx::Ctx;
 
 /// The wire RC of one routing layer.
@@ -30,6 +32,15 @@ pub struct ViaRc {
     pub resistance_kohm: f64,
 }
 
+/// The extraction rules file (`OpenRCX` pattern tables) of a build.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RcxInput {
+    /// The file name, for messages. Not hashed.
+    pub name: String,
+    /// The bytes of the file. The input hash covers them.
+    pub bytes: Vec<u8>,
+}
+
 /// The wire RC parameter of a build.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TechRc {
@@ -37,6 +48,8 @@ pub struct TechRc {
     pub layers: Vec<LayerRc>,
     /// Cut layers.
     pub vias: Vec<ViaRc>,
+    /// The extraction tables of the technology, stored with the library.
+    pub rcx: Option<RcxInput>,
 }
 
 #[cfg(test)]
@@ -51,7 +64,7 @@ impl TechRc {
     /// Whether the parameter names no layer.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.layers.is_empty() && self.vias.is_empty()
+        self.layers.is_empty() && self.vias.is_empty() && self.rcx.is_none()
     }
 
     /// Whether the parameter gives routing layer `name` its RC.
@@ -82,6 +95,11 @@ impl TechRc {
             out.extend_from_slice(&len_bytes(v.layer.len()));
             out.extend_from_slice(v.layer.as_bytes());
             out.extend_from_slice(&(v.resistance_kohm + 0.0).to_bits().to_le_bytes());
+        }
+        if let Some(r) = &self.rcx {
+            out.extend_from_slice(b"rcx");
+            out.extend_from_slice(&len_bytes(r.bytes.len()));
+            out.extend_from_slice(&r.bytes);
         }
         out
     }
@@ -136,6 +154,68 @@ impl TechRc {
             }
         }
         ok
+    }
+
+    /// Reads the extraction tables and checks them against the routing layers of the
+    /// technology: as many routing layers as `LayerCount`, and no table of a metal outside it.
+    /// `None` when the build has no tables, or on an error (`LB0175`, `LB0176`, `LB0177`).
+    pub(crate) fn rcx_tables(
+        &self,
+        layers: &[Layer],
+        ctx: &mut Ctx,
+    ) -> Option<Arc<sc_rcx_rules::Rules>> {
+        let input = self.rcx.as_ref()?;
+        let (rules, notes) = match sc_rcx_rules::read(&input.bytes, &input.name) {
+            Ok(r) => r,
+            Err(ds) => {
+                for d in ds {
+                    ctx.push(d);
+                }
+                ctx.emit(
+                    LB0177,
+                    format!("the extraction rules `{}` are not read", input.name),
+                    None,
+                );
+                return None;
+            }
+        };
+        for n in notes {
+            ctx.push(n);
+        }
+        let routing: Vec<&str> = layers
+            .iter()
+            .filter(|l| l.kind == LayerKind::Routing)
+            .map(|l| l.name.as_str())
+            .collect();
+        if routing.len() != usize::from(rules.layer_count) {
+            ctx.emit(
+                LB0175,
+                format!(
+                    "the technology LEF has {} routing layers ({}) and the extraction rules have {} metals",
+                    routing.len(),
+                    routing.join(", "),
+                    rules.layer_count
+                ),
+                None,
+            );
+            return None;
+        }
+        let mut ok = true;
+        for t in &rules.tables {
+            if t.metal == 0 || t.metal > rules.layer_count {
+                ctx.emit(
+                    LB0176,
+                    format!(
+                        "a table `{}` of metal {} but the file declares {} metals",
+                        t.context, t.metal, rules.layer_count
+                    ),
+                    None,
+                );
+                ok = false;
+                break;
+            }
+        }
+        ok.then(|| Arc::new(rules))
     }
 
     /// Sets the RC of the layers from the parameter. A name that is not a layer of the right

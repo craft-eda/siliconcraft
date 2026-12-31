@@ -1212,6 +1212,7 @@ fn icg_set() -> LibSet {
     let library = Library {
         fixed_mask: false,
         mask_shift: Vec::new(),
+        rcx_rules: None,
         route: sc_db::library::RouteRules::default(),
         name: "cells".to_owned(),
         dbu_per_micron: 1000,

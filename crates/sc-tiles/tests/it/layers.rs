@@ -205,6 +205,7 @@ fn libset_full(dbu: u32, block: bool, io: bool) -> LibSet {
     let library = Library {
         fixed_mask: false,
         mask_shift: Vec::new(),
+        rcx_rules: None,
         route,
         name: "t".into(),
         dbu_per_micron: dbu,

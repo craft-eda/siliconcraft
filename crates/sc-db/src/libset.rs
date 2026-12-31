@@ -281,6 +281,13 @@ impl LibSet {
         u32::try_from(total).unwrap_or(u32::MAX)
     }
 
+    /// The extraction pattern tables of the technology: those of the first library, like
+    /// [`LibSet::layers`]; `None` when it was built without them.
+    #[must_use]
+    pub fn rcx_rules(&self) -> Option<&sc_rcx_rules::Rules> {
+        self.libs.first().and_then(|l| l.library.rcx_rules())
+    }
+
     /// The layers. A [`LayerId`] is an index into this list.
     #[must_use]
     pub fn layers(&self) -> &[Layer] {
@@ -465,6 +472,7 @@ pub(crate) mod testlib {
         Library {
             fixed_mask: false,
             mask_shift: Vec::new(),
+            rcx_rules: None,
             route: crate::library::RouteRules::default(),
             name: name.to_owned(),
             dbu_per_micron: 1000,

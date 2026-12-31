@@ -41,4 +41,4 @@ pub use sc_format::IO0002;
 pub use synthetic::{
     SyntheticKind, SyntheticKnobs, SyntheticMaster, SyntheticPin, SyntheticSource, build_synthetic,
 };
-pub use techrc::{LayerRc, TechRc, ViaRc};
+pub use techrc::{LayerRc, RcxInput, TechRc, ViaRc};

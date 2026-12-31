@@ -321,8 +321,10 @@ mod tests {
     fn the_sky130_via_resistance_is_the_platform_one() {
         let text = std::fs::read_to_string(crate::workspace_root().join(CONFIG)).unwrap();
         let args = super::via_rc_args(&text).unwrap();
-        assert_eq!(args.len(), 2, "{args:?}");
+        // The via rows, then the extraction tables of the kit (`--rcx-rules PATH`).
+        assert_eq!(args.len(), 4, "{args:?}");
         assert_eq!(args[0], "--via-rc");
+        assert_eq!(args[2], "--rcx-rules");
         let rows: serde_json::Value = serde_json::from_str(&args[1]).unwrap();
         let set_rc = "set_layer_rc -via mcon -resistance 9.249146E-3\n\
             set_layer_rc -via via -resistance 4.5E-3\n\

@@ -2,9 +2,14 @@
 
 use std::collections::BTreeMap;
 
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
 /// The neighbourhood a table describes. A metal is a routing layer number from 1 (the lowest
 /// routing layer); a layer below the lowest one is `0`, the substrate.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
 pub enum Context {
     /// `RESOVER`: a resistance table keyed by two widths (see [`Row`]); the extractor does not
     /// use it for lookups.
@@ -83,7 +88,7 @@ impl Context {
 /// In a `RESOVER` row the fields hold other things: `coupling` is the first width in um (not a
 /// capacitance, not converted), `dist_um` is the second width in um, `fringe` and `res` as in
 /// the other rows.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Row {
     /// The spacing to the neighbour in um (`DIST` row column 1; in a `RESOVER` row column 2).
     pub dist_um: f64,
@@ -97,7 +102,7 @@ pub struct Row {
 }
 
 /// A table for one metal, context and wire width.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Table {
     /// The metal, 1 or more.
     pub metal: u8,
@@ -111,7 +116,7 @@ pub struct Table {
 
 /// How many section headers of each kind the file has: every `Metal m <kind>` line, with or
 /// without a layer number. A header `Metal m OVER a UNDER b` counts as `over`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SectionCounts {
     /// `RESOVER` headers.
     pub res_over: u32,
@@ -129,7 +134,12 @@ pub struct SectionCounts {
 ///
 /// Build one with [`read`](fn@crate::read) or [`Rules::from_tables`], which builds the index
 /// that [`Rules::lookup`] uses; the tables are not changed afterwards.
-#[derive(Clone, Debug, PartialEq)]
+///
+/// Stored data (`Serialize`, `Deserialize`, `JsonSchema`) is the tables and the header; the index
+/// is built again on load, so a stored copy looks up as the original does.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(from = "RulesData", into = "RulesData")]
+#[schemars(with = "RulesData")]
 pub struct Rules {
     /// The number of routing layers (`LayerCount`).
     pub layer_count: u8,
@@ -142,6 +152,32 @@ pub struct Rules {
     /// For each metal and context, the indices of its tables in `tables` by increasing width;
     /// of equal widths only the first in the file. Built by [`Rules::from_tables`].
     pub(crate) index: BTreeMap<(u8, Context), Vec<usize>>,
+}
+
+/// The stored form of [`Rules`]: everything but the lookup index.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+struct RulesData {
+    layer_count: u8,
+    diag_model: bool,
+    sections: SectionCounts,
+    tables: Vec<Table>,
+}
+
+impl From<RulesData> for Rules {
+    fn from(d: RulesData) -> Self {
+        Rules::from_tables(d.layer_count, d.diag_model, d.sections, d.tables)
+    }
+}
+
+impl From<Rules> for RulesData {
+    fn from(r: Rules) -> Self {
+        RulesData {
+            layer_count: r.layer_count,
+            diag_model: r.diag_model,
+            sections: r.sections,
+            tables: r.tables,
+        }
+    }
 }
 
 impl Rules {

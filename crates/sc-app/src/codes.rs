@@ -350,6 +350,8 @@ pub const UNIT_ONE_SCENARIO: Code = Code::error("APP1471");
 pub const STEP_ONE_CORNER: Code = Code::note("APP1427");
 /// The rules file and the library have different numbers of routing layers.
 pub const EXTRACT_LAYER_COUNT: Code = Code::error("APP1434");
+/// `route.extract` has no extraction rules: no `rules` file and none in the library.
+pub const EXTRACT_NO_RULES: Code = Code::error("APP1481");
 /// `power.report` names a scenario the design does not have.
 pub const UNKNOWN_POWER_SCENARIO: Code = Code::error("APP1441");
 /// `power.report` cannot write the file of `nets_out`.
@@ -1213,6 +1215,11 @@ pub const CODES: &[CodeInfo] = &[
         code: EXTRACT_LAYER_COUNT,
         summary: "rules and library have different numbers of routing layers",
         explanation: "`route.extract` numbers the routing layers of the library from the bottom (metal 1) and looks up the tables of the rules file by that number. The `LayerCount` of the rules file is not the number of routing layers of the library, so a wire would get the tables of another metal. The message gives both numbers and the routing layers of the library. Use the rules file of the technology of the library. Severity: error.",
+    },
+    CodeInfo {
+        code: EXTRACT_NO_RULES,
+        summary: "no extraction rules: no file and none in the library",
+        explanation: "`route.extract` and the commands that extract (`route.repair_setup`) take the extraction pattern tables from the loaded library, or from the `rules` file when one is given. The call gives no `rules` and the library was built without tables. Build the library with the `rcx_rules` parameter of `lib.build`, or give the rules file in `rules`. Severity: error.",
     },
     CodeInfo {
         code: UNKNOWN_POWER_SCENARIO,

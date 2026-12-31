@@ -96,3 +96,88 @@ fn a_vt_label_without_a_liberty_file_is_an_error() {
         d[0].message
     );
 }
+
+/// A rules file for the three routing layers of the test technology, with one table.
+fn rules(count: u8, metal: u8) -> sc_libbuild::RcxInput {
+    let text = format!(
+        "Extraction Rules for OpenRCX\n\nDIAGMODEL ON\n\nLayerCount {count}\n\
+         DensityRate 1  0\n\nDensityModel 0\n\n\
+         Metal {metal} OVER\nWIDTH Table 1 entries:  0.14\n\n\
+         Metal {metal} OVER 0\nDIST count 2 width 0.14\n0.14 1e-4 2e-5 0.5\n0.28 5e-5 3e-5 0.5\nEND DIST\n\n"
+    );
+    sc_libbuild::RcxInput {
+        name: "t.rules".into(),
+        bytes: text.into_bytes(),
+    }
+}
+
+fn build_rcx(dir: &str, rcx: Option<sc_libbuild::RcxInput>) -> Result<Built, Vec<Diagnostic>> {
+    let d = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("lef_only")
+        .join(dir);
+    std::fs::create_dir_all(&d).unwrap();
+    build_files_multi(
+        &[],
+        &lef("two_mask_tech.lef"),
+        &[lef("two_mask_cells.lef")],
+        &d.join("out.sclib"),
+        &FitKnobs::default(),
+        &TechRc {
+            rcx,
+            ..TechRc::default()
+        },
+        &[],
+        "test",
+    )
+}
+
+#[test]
+fn the_extraction_tables_are_stored_with_the_library_and_are_part_of_its_identity() {
+    let plain = build_rcx("rcx_none", None).unwrap();
+    assert!(plain.library.rcx_rules().is_none());
+    let with = build_rcx("rcx_some", Some(rules(3, 2))).unwrap_or_else(|d| panic!("{d:#?}"));
+    let got = with.library.rcx_rules().unwrap();
+    assert_eq!(got.layer_count, 3);
+    assert_eq!(got.tables.len(), 1);
+    // The store and load round trip gives the tables back, bit for bit.
+    let back = decode(&with.bytes).unwrap().0;
+    assert_eq!(back.rcx_rules(), Some(got));
+    assert_ne!(with.input_hash, plain.input_hash);
+    assert_ne!(with.digest, plain.digest);
+    // Other tables, other identity.
+    let other = build_rcx("rcx_other", Some(rules(3, 1))).unwrap();
+    assert_ne!(other.digest, with.digest);
+    assert_ne!(other.input_hash, with.input_hash);
+    assert_eq!(
+        build_rcx("rcx_again", Some(rules(3, 2))).unwrap().digest,
+        with.digest
+    );
+}
+
+#[test]
+fn tables_that_do_not_fit_the_routing_layers_are_refused_with_their_own_codes() {
+    let e = build_rcx("rcx_count", Some(rules(2, 1))).unwrap_err();
+    let d = e.iter().find(|d| d.code().as_str() == "LB0175").unwrap();
+    assert!(
+        d.message.contains("3 routing layers") && d.message.contains("2 metals"),
+        "{}",
+        d.message
+    );
+    let e = build_rcx("rcx_metal", Some(rules(3, 5))).unwrap_err();
+    let d = e.iter().find(|d| d.code().as_str() == "LB0176").unwrap();
+    assert!(
+        d.message.contains("metal 5") && d.message.contains("3 metals"),
+        "{}",
+        d.message
+    );
+    let bad = sc_libbuild::RcxInput {
+        name: "bad.rules".into(),
+        bytes: b"not a rules file".to_vec(),
+    };
+    let e = build_rcx("rcx_bad", Some(bad)).unwrap_err();
+    assert!(e.iter().any(|d| d.code().as_str() == "LB0177"), "{e:#?}");
+    assert!(
+        e.iter().any(|d| d.code().as_str().starts_with("RCX")),
+        "{e:#?}"
+    );
+}

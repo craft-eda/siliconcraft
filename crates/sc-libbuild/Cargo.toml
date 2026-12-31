@@ -17,6 +17,7 @@ sc-format = { path = "../sc-format" }
 sc-bookshelf = { path = "../sc-bookshelf" }
 sc-io = { path = "../sc-io" }
 sc-lef = { path = "../sc-lef" }
+sc-rcx-rules = { path = "../sc-rcx-rules" }
 sc-liberty = { path = "../sc-liberty" }
 sc-text = { path = "../sc-text" }
 sc-verilog = { path = "../sc-verilog" }

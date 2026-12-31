@@ -368,6 +368,39 @@ fn non_negative(v: Option<f64>, field: Arguments<'_>) -> Result<(), LibraryError
     }
 }
 
+impl Library {
+    /// The extraction tables: as many metals as routing layers, every table of a metal in
+    /// range, every number finite.
+    fn check_rcx(&self) -> Result<(), LibraryError> {
+        let Some(r) = self.rcx_rules() else {
+            return Ok(());
+        };
+        let routing = self
+            .layers
+            .iter()
+            .filter(|l| l.kind == crate::library::LayerKind::Routing)
+            .count();
+        if routing != usize::from(r.layer_count) {
+            return Err(invalid(format!(
+                "rcx_rules: {} metals and {routing} routing layers",
+                r.layer_count
+            )));
+        }
+        for t in &r.tables {
+            if t.metal == 0 || t.metal > r.layer_count {
+                return Err(invalid("rcx_rules: a table of a metal out of range"));
+            }
+            num(t.width_um, format_args!("rcx_rules.width_um"))?;
+            for row in &t.rows {
+                for v in [row.dist_um, row.coupling, row.fringe, row.res] {
+                    num(v, format_args!("rcx_rules.row"))?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The wire-load models: finite non-negative values, strictly increasing fanouts, ordered area
 /// ranges.
 fn check_wire_loads(w: &crate::library::WireLoads) -> Result<(), LibraryError> {
@@ -1471,6 +1504,7 @@ impl Library {
             non_negative(v, format_args!("design_rules.{name}"))?;
         }
         check_wire_loads(&self.wire_loads)?;
+        self.check_rcx()?;
         opt_num(self.nom_voltage_v, format_args!("nom_voltage_v"))?;
         if let Some(u) = &self.source_units {
             for (v, name) in [(u.time_ps, "time_ps"), (u.cap_ff, "cap_ff")] {
@@ -1930,6 +1964,7 @@ mod tests {
         Library {
             fixed_mask: false,
             mask_shift: Vec::new(),
+            rcx_rules: None,
             route: crate::library::RouteRules::default(),
             name: "test".into(),
             dbu_per_micron: 1000,
@@ -4005,6 +4040,57 @@ mod tests {
     }
 
     #[test]
+    fn rcx_rules_round_trip_bit_for_bit_and_are_validated() {
+        use sc_rcx_rules::{Context, Row, Rules, SectionCounts, Table};
+        let row = |d: f64, c: f64| Row {
+            dist_um: d,
+            coupling: c,
+            fringe: 0.012_345_678_9,
+            res: 0.075,
+        };
+        let rules = |count: u8, metal: u8, c: f64| {
+            Rules::from_tables(
+                count,
+                true,
+                SectionCounts::default(),
+                vec![Table {
+                    metal,
+                    context: Context::Over { below: 0 },
+                    width_um: 0.14,
+                    rows: vec![row(0.14, c), row(0.28, 0.5 * c)],
+                }],
+            )
+        };
+        let mut l = lib();
+        let good = rules(1, 1, 0.1 + 0.2);
+        l.rcx_rules = Some(std::sync::Arc::new(good.clone()));
+        l.validate().unwrap();
+        let bytes = encode(&l, [7; 32], &meta()).unwrap();
+        let (back, _, _) = decode(&bytes).unwrap();
+        assert_eq!(back, l);
+        let got = back.rcx_rules().unwrap();
+        assert_eq!(got, &good);
+        // The index is built again: the lookup of the loaded copy is that of the original.
+        assert_eq!(
+            got.lookup(1, Context::Over { below: 0 }, 0.14, 0.2),
+            good.lookup(1, Context::Over { below: 0 }, 0.14, 0.2)
+        );
+        for (want, bad) in [
+            ("rcx_rules: 2 metals and 1 routing layers", rules(2, 1, 0.1)),
+            (
+                "rcx_rules: a table of a metal out of range",
+                rules(1, 2, 0.1),
+            ),
+            ("rcx_rules.row", rules(1, 1, f64::NAN)),
+        ] {
+            let mut l = lib();
+            l.rcx_rules = Some(std::sync::Arc::new(bad));
+            let e = l.validate().unwrap_err();
+            assert!(e.to_string().contains(want), "{want}: {e}");
+        }
+    }
+
+    #[test]
     fn power_data_round_trips_and_is_validated() {
         type Edit = fn(&mut Library);
         let l = lib();
@@ -4328,11 +4414,11 @@ mod tests {
         let body = &bytes[bytes.len() - body_len(&bytes)..];
         assert_eq!(
             blake3::hash(body).to_hex().as_str(),
-            "bf01296364618c99cbefaf7d0f537ca7cd3cce258bba1da9f08b46fc876374e3"
+            "39a5faee25d657d04140ea0aaa4b61bd3bb1a10dcacba050e9f26bbfaac2d4dc"
         );
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            "9a08fdc54fb4a85f6b825b61adbe575ba091aa8b7a4c10c4466d02b03e4e6863"
+            "52a1061e8c8b3adc2047d16c1b434cb9adcf9a26ed4024398c73b1a36a344ff5"
         );
     }
 

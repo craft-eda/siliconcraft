@@ -50,6 +50,7 @@ fn libs() -> LibSet {
         layers: Vec::new(),
         fixed_mask: false,
         mask_shift: Vec::new(),
+        rcx_rules: None,
         sites: Vec::new(),
         masters,
         families: Vec::new(),

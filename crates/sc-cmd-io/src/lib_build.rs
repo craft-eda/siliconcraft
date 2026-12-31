@@ -51,6 +51,13 @@ pub(crate) struct LibBuildParams {
     /// Via resistance of cut layers.
     #[serde(default)]
     pub via_rc: Vec<ViaRcParam>,
+    /// The extraction pattern tables of the technology (an `OpenRCX` rules file,
+    /// `rcx_patterns.rules`): the RC technology data of the kit. They are stored in the library
+    /// and covered by its input hash, and `route.extract` and the steps after it read them from
+    /// the library. The routing layers of the technology LEF must be as many as the metals of the
+    /// file (`LB0175`). Default: none; the library then has no tables.
+    #[serde(default)]
+    pub rcx_rules: Option<String>,
     /// Where to write the `.sclib` file.
     pub out: String,
 }
@@ -105,10 +112,10 @@ impl Command<Ctx> for LibBuildCmd {
             CommandKind::Query,
             Stability::Experimental,
             &["lib.fit"],
-            &["liberty", "extra_liberty", "tech_lef", "cell_lefs"],
+            &["liberty", "extra_liberty", "tech_lef", "cell_lefs", "rcx_rules"],
         )
         .with_description(
-            "Builds a compiled library (a `.sclib` file) from a Liberty file (or several of one corner, with `extra_liberty`), a technology LEF file and the cell LEF files. A cell LEF file may define the sites its macros use. A cell whose Liberty pin names and LEF pin names differ is left out of the library, with its macro, and the build gives one warning for it. A technology LEF without layer resistance and capacitance gets them from `layer_rc` and `via_rc`; the LEF file is not changed. Without a Liberty file the library is built from the LEF files alone (`LB0173`): it has the geometry that `io.read_def` and the views need, and no timing. The compiled library holds the cells, pins, timing tables, delay fits and geometry that the other commands use.\n\n\
+            "Builds a compiled library (a `.sclib` file) from a Liberty file (or several of one corner, with `extra_liberty`), a technology LEF file and the cell LEF files. A cell LEF file may define the sites its macros use. A cell whose Liberty pin names and LEF pin names differ is left out of the library, with its macro, and the build gives one warning for it. A technology LEF without layer resistance and capacitance gets them from `layer_rc` and `via_rc`; the LEF file is not changed. The extraction tables of the technology (`rcx_rules`) are stored in the library; the routing layers of the LEF must be as many as their metals (`LB0175`). Without a Liberty file the library is built from the LEF files alone (`LB0173`): it has the geometry that `io.read_def` and the views need, and no timing. The compiled library holds the cells, pins, timing tables, delay fits and geometry that the other commands use.\n\n\
             Run it once per library and corner, then load the result with `lib.load`. A Liberty or LEF file that is gzip-compressed (found by its first bytes, not its name) is read as the text it holds, and the library and the input hash are those of the plain file (`LB0165` for a damaged stream). The output file is deterministic: the same inputs and the same tool version give the same bytes. The result reports the digest of the library, which is its identity.\n\n\
             It writes a file and changes no design state. Notes about Liberty and LEF settings that the reader ignores go to standard error.",
         )
@@ -116,7 +123,7 @@ impl Command<Ctx> for LibBuildCmd {
             Example::command("Build the sky130 high-density library", "lib build --liberty $HD/sky130_fd_sc_hd__tt_025C_1v80.lib --tech-lef $HD/sky130_fd_sc_hd__nom.tlef --cell-lefs $HD/cells/*.lef --out out/help/example.sclib 2>out/help/lib-build.log"),
         ]})
         .with_see_also(&["lib.load"])
-        .with_diagnostics(&["LIB0001", "LEF0001", "LB0003", "LB0174", "LB0006", "LB0013", "LB0012", "LB0073", "LB0156", "LB0157", "LB0075", "LB0076", "LB0077", "LB0078", "LB0079", "LB0080", "LB0158", "LB0159", "LB0165", "LB0173"])
+        .with_diagnostics(&["LIB0001", "LEF0001", "LB0003", "LB0174", "LB0006", "LB0013", "LB0012", "LB0073", "LB0156", "LB0157", "LB0075", "LB0076", "LB0077", "LB0078", "LB0079", "LB0080", "LB0158", "LB0159", "LB0165", "LB0173", "LB0175", "LB0176", "LB0177"])
         .with_outputs(&["out"])
         .with_plain_strings(&["layer_rc[].layer", "via_rc[].layer", "vt_classes"])
     }
@@ -130,6 +137,18 @@ impl Command<Ctx> for LibBuildCmd {
             .chain(&p.extra_liberty)
             .map(PathBuf::from)
             .collect();
+        let rcx = match &p.rcx_rules {
+            Some(path) => {
+                let bytes = std::fs::read(path).map_err(|e| {
+                    Diagnostic::new(sc_format::IO0002, format!("cannot read {path}: {e}"))
+                })?;
+                Some(sc_libbuild::RcxInput {
+                    name: path.clone(),
+                    bytes,
+                })
+            }
+            None => None,
+        };
         let built = build_files_multi(
             &liberty,
             Path::new(&p.tech_lef),
@@ -154,6 +173,7 @@ impl Command<Ctx> for LibBuildCmd {
                         resistance_kohm: v.resistance_kohm,
                     })
                     .collect(),
+                rcx,
             },
             &p.vt_classes,
             &self.tool_version,

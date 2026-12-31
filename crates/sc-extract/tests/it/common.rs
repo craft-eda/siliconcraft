@@ -191,6 +191,7 @@ fn library(m1_pitch: Point) -> LibSet {
     let library = Library {
         fixed_mask: false,
         mask_shift: Vec::new(),
+        rcx_rules: None,
         route,
         name: "ext".into(),
         dbu_per_micron: 1000,

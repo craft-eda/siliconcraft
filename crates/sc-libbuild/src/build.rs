@@ -640,6 +640,10 @@ fn import(
 ) -> Option<(Library, FitSummary)> {
     let (dbu, grid, mut layers, mut sites) = physical::tech_with(tech_lef, tech_path, rc, ctx)?;
     rc.apply(&mut layers, ctx);
+    let rcx_rules = rc.rcx_tables(&layers, ctx);
+    if rc.rcx.is_some() && rcx_rules.is_none() {
+        return None;
+    }
     physical::cell_sites(lefs, dbu, &mut sites, ctx);
     let route = crate::route::route(tech_lef, tech_path, dbu, &layers, ctx);
     note_cell_lef_vias(lefs, ctx);
@@ -686,6 +690,7 @@ fn import(
         footprints: Vec::new(),
         fixed_mask,
         mask_shift,
+        rcx_rules,
     };
     crate::masks::rules(&library, tech_lef, tech_path, ctx);
     let fit_summary = fit::apply(&mut library, knobs, ctx);

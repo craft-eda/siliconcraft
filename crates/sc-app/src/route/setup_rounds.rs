@@ -29,8 +29,9 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RepairSetupParams {
-    /// The `OpenRCX` rules file of `route.extract`, used to extract the nets a round changed.
-    pub rules: String,
+    /// An `OpenRCX` rules file for `route.extract`, used to extract the nets a round changed.
+    /// Default: the tables of the loaded library (`APP1481` without them).
+    pub rules: Option<String>,
     /// The most rounds to run, at least 1. There is no default.
     pub max_rounds: u32,
 }
@@ -206,7 +207,7 @@ pub(super) trait Steps {
 }
 
 struct Real<'a> {
-    rules_file: &'a str,
+    rules_file: Option<&'a str>,
 }
 
 impl Steps for Real<'_> {
@@ -245,7 +246,7 @@ impl Steps for Real<'_> {
         ExtractCmd.run(
             ctx,
             ExtractParams {
-                rules: self.rules_file.to_owned(),
+                rules: self.rules_file.map(str::to_owned),
                 rc_corner: None,
                 terms: None,
             },
@@ -511,7 +512,13 @@ route.repair_setup -rules crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules -
 
     fn run(&self, ctx: &mut Ctx, p: RepairSetupParams) -> Result<RepairSetupOut, Diagnostic> {
         let rules = p.rules.clone();
-        repair_setup_with(ctx, &p, &mut Real { rules_file: &rules })
+        repair_setup_with(
+            ctx,
+            &p,
+            &mut Real {
+                rules_file: rules.as_deref(),
+            },
+        )
     }
 }
 
@@ -683,7 +690,7 @@ mod tests {
 
     fn params(max_rounds: u32) -> RepairSetupParams {
         RepairSetupParams {
-            rules: String::new(),
+            rules: Some(String::new()),
             max_rounds,
         }
     }
@@ -781,7 +788,7 @@ mod tests {
         let mut s = script(vec![]);
         {
             let p = RepairSetupParams {
-                rules: String::new(),
+                rules: Some(String::new()),
                 max_rounds: 0,
             };
             let e = repair_setup_with(&mut ctx, &p, &mut s).unwrap_err();

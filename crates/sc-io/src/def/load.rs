@@ -2025,6 +2025,7 @@ pub(in crate::def) mod tests {
         let lib = Library {
             fixed_mask: false,
             mask_shift: Vec::new(),
+            rcx_rules: None,
             route: sc_db::library::RouteRules {
                 vias: vec![sc_db::library::ViaDef {
                     name: "VIA12".to_owned(),

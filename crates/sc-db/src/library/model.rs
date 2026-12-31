@@ -62,6 +62,19 @@ pub struct Library {
     /// The layer mask shift statements of the library (`LEF58_LAYERMASKSHIFT` in
     /// `PROPERTYDEFINITIONS`): the layers on which a mask may be shifted.
     pub mask_shift: Vec<LayerMaskShift>,
+    /// The extraction pattern tables (`OpenRCX` rules) of the technology: the RC technology data
+    /// of the kit, given to the build as an input and covered by its input hash. `None` for a
+    /// library built without them. Read it with [`Library::rcx_rules`].
+    pub rcx_rules: Option<Arc<sc_rcx_rules::Rules>>,
+}
+
+impl Library {
+    /// The extraction tables of the library, parsed once at build or load; `None` when the
+    /// library was built without them.
+    #[must_use]
+    pub fn rcx_rules(&self) -> Option<&sc_rcx_rules::Rules> {
+        self.rcx_rules.as_deref()
+    }
 }
 
 /// One library `LAYERMASKSHIFT layer... [MACROCLASS class...]` statement.

@@ -26,8 +26,10 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExtractParams {
-    /// The `OpenRCX` rules file (`rcx_patterns.rules`).
-    pub rules: String,
+    /// An `OpenRCX` rules file (`rcx_patterns.rules`) that is used instead of the tables of the
+    /// library. Default: the tables of the loaded library (`rcx_rules` of `lib.build`);
+    /// without them the call is `APP1481`.
+    pub rules: Option<String>,
     /// The RC corner to store the networks for. Default: the RC corner of the first corner of
     /// the design.
     pub rc_corner: Option<String>,
@@ -75,6 +77,39 @@ fn metals_of(libs: &sc_db::LibSet, rules: &Rules) -> Result<Vec<Option<u8>>, Dia
                 names(layers),
                 rules.layer_count
             ),
+        )
+    })
+}
+
+/// The extraction tables of a call: the file `file` when given (read into `slot`), else those of
+/// the library.
+///
+/// # Errors
+/// `IO0002` for a file that cannot be read, the reader's error for one it refuses, `APP1481`
+/// with neither a file nor tables in the library.
+pub(super) fn rules_of<'a>(
+    ctx: &mut Ctx,
+    file: Option<&str>,
+    libs: Option<&'a sc_db::LibSet>,
+    slot: &'a mut Option<Rules>,
+) -> Result<&'a Rules, Diagnostic> {
+    if let Some(path) = file {
+        let bytes = std::fs::read(path)
+            .map_err(|e| Diagnostic::new(IO0002, format!("cannot read {path}: {e}")))?;
+        let (rules, notes) = match sc_rcx_rules::read(&bytes, path) {
+            Ok(r) => r,
+            Err(d) => return Err(fail(ctx, d, "reading the OpenRCX rules")),
+        };
+        for n in notes {
+            ctx.env.emit(n);
+        }
+        return Ok(&*slot.insert(rules));
+    }
+    libs.and_then(sc_db::LibSet::rcx_rules).ok_or_else(|| {
+        Diagnostic::new(
+            crate::codes::EXTRACT_NO_RULES,
+            "no extraction rules: the call gives no `rules` file and the loaded library has no \
+             tables (build it with the `rcx_rules` parameter of `lib.build`)",
         )
     })
 }
@@ -160,7 +195,8 @@ impl Command<Ctx> for ExtractCmd {
         .with_keeps_power_intent()
         .with_description(
             "Extracts an RC network for every routed net from the route segments, the vias and the pins, and stores the networks in the database for an RC corner. The timer reads a stored network before its estimate, whatever `timing.wire` says, and `io.write_spef` writes it.\n\n\
-            The resistance of a wire piece comes from the table `RESOVER 0` of the rules file for its metal, per um, times the length of the wire including its extensions, and for a wire wider than the default width of its layer it is scaled by the default width over the width; a via has its library resistance. The capacitance of a wire piece comes from the pattern tables of the rules file for its metal, width, spacing and the metals around it, and from the diagonal tables; a via adds none, as in OpenRCX. Coupling capacitance is added to the capacitance to ground, so a network has no coupling capacitors. The routing layers are numbered from the bottom, and the library must have as many routing layers as the rules have metals (`APP1434`).\n\n\
+            The extraction tables are those of the loaded library (`rcx_rules` of `lib.build`), or the file `rules` when it is given; with neither the call is `APP1481`.\n\n\
+            The resistance of a wire piece comes from the table `RESOVER 0` of the tables for its metal, per um, times the length of the wire including its extensions, and for a wire wider than the default width of its layer it is scaled by the default width over the width; a via has its library resistance. The capacitance of a wire piece comes from the pattern tables for its metal, width, spacing and the metals around it, and from the diagonal tables; a via adds none, as in OpenRCX. Coupling capacitance is added to the capacitance to ground, so a network has no coupling capacitors. The routing layers are numbered from the bottom, and the library must have as many routing layers as the rules have metals (`APP1434`).\n\n\
             Power and ground nets are not extracted (`EXT0112`). A pin that touches no wire of its net (`EXT0109`) or a net whose shapes are in more than one piece (`EXT0110`) is reported. The networks are in net order and the same at any thread count. A later move of a pin of a net, or a change of its wires, drops its network.\n\n\
             The command replaces the network of each net it extracts and leaves the other nets of the RC corner as they are, so a net that is not routed keeps the network of an earlier `route.extract` or `io.read_spef`, and the timer uses it.\n\n\
             `rc_corner` defaults to the RC corner of the first corner of the design. With `terms` the command also writes the capacitance of each net by table group (see the parameter), in net order, for the comparison with the reference extraction.",
@@ -180,7 +216,7 @@ route.extract -rules crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules -label
         .with_diagnostics(&[
             "EXT0001", "EXT0002", "EXT0101", "EXT0102", "EXT0103", "EXT0104", "EXT0105",
             "EXT0106", "EXT0107", "EXT0108", "EXT0109", "EXT0110", "EXT0111", "EXT0112",
-            "EXT0113", "EXT0114", "EXT0115", "EXT0116", "APP1434", "DB0221", "DB0222", "IO0002",
+            "EXT0113", "EXT0114", "EXT0115", "EXT0116", "APP1434", "APP1481", "DB0221", "DB0222", "IO0002",
         ])
         .with_plain_strings(&["rc_corner"])
         .with_outputs(&["terms"])
@@ -193,17 +229,15 @@ route.extract -rules crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules -label
     }
 
     fn run(&self, ctx: &mut Ctx, p: ExtractParams) -> Result<Extracted, Diagnostic> {
-        let bytes = std::fs::read(&p.rules)
-            .map_err(|e| Diagnostic::new(IO0002, format!("cannot read {}: {e}", p.rules)))?;
-        let (rules, notes) = match sc_rcx_rules::read(&bytes, &p.rules) {
-            Ok(r) => r,
-            Err(d) => return Err(fail(ctx, d, "reading the OpenRCX rules")),
-        };
-        for n in notes {
-            ctx.env.emit(n);
-        }
         let snap = ctx.db.snapshot();
         let design = &snap.design;
+        let mut from_file = None;
+        let rules = rules_of(
+            ctx,
+            p.rules.as_deref(),
+            design.libs.as_deref(),
+            &mut from_file,
+        )?;
         let rc_corner = match p.rc_corner {
             Some(c) => c,
             None => design
@@ -220,10 +254,10 @@ route.extract -rules crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules -label
         let libs = design.libs.as_ref().ok_or_else(|| {
             Diagnostic::new(sc_extract::codes::EXT0001, "no library set is loaded")
         })?;
-        let metals = metals_of(libs, &rules)?;
+        let metals = metals_of(libs, rules)?;
         let metal_of = |l: LayerId| metals.get(l.index()).copied().flatten();
         let ((nets, diags), terms) =
-            sc_extract::extract_terms(&snap, &rules, &metal_of, &ctx.env.job)?;
+            sc_extract::extract_terms(&snap, rules, &metal_of, &ctx.env.job)?;
         if let Some(path) = &p.terms {
             let text = terms_text(design, &terms);
             std::fs::write(path, text)

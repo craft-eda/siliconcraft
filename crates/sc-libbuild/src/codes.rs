@@ -530,6 +530,15 @@ pub const LB0173: Code = Code::note("LB0173");
 /// A cell is left out because its Liberty pins and LEF pins have different names (warning).
 pub const LB0174: Code = Code::warning("LB0174");
 
+/// The routing layers of the technology LEF and the metals of the extraction tables differ in number.
+pub const LB0175: Code = Code::error("LB0175");
+
+/// A table of the extraction rules names a metal outside the metals the file declares.
+pub const LB0176: Code = Code::error("LB0176");
+
+/// The extraction rules file of the build cannot be used.
+pub const LB0177: Code = Code::error("LB0177");
+
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -1788,6 +1797,21 @@ pub const CODES: &[CodeInfo] = &[
         code: LB0174,
         summary: "cell left out: pin names differ between Liberty and LEF",
         explanation: "The signal pins of a Liberty cell and of its LEF macro have different names: a pin is in one view and not in the other (power and ground pins and Liberty `internal` pins are not compared). The two views then do not describe one cell, and the build cannot tell which name is right, so it leaves the cell out of the library, with its LEF macro, and goes on with the others. The message names the cell, the Liberty file and the LEF file, the pins only in Liberty and the pins only in LEF. Make the two files give the same pin names to have the cell. If the pin names of a whole kit disagree (bus notation such as `A[0]` and `A0`, or letter case), every cell of that file is left out, with one warning each, and a netlist that uses those cells fails later; the build does not fold names. A cell with no LEF macro (`LB0003`), a cell in two Liberty files (`LB0005`) and a pin that disagrees in direction (`LB0038`) are not this case. Severity: warning.",
+    },
+    CodeInfo {
+        code: LB0175,
+        summary: "routing layers and extraction metals differ in number",
+        explanation: "The build is given extraction rules (`rcx_rules`), and the technology LEF has another number of routing layers than the rules file has metals (`LayerCount`). The metals of the tables are numbered from the lowest routing layer, so a library with another count would give a wire the tables of another metal. The message gives both counts and the names of the routing layers. Give the rules file of this technology, or the technology LEF of the rules. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0176,
+        summary: "extraction table names a metal the file does not declare",
+        explanation: "A table of the extraction rules file belongs to a metal below 1 or above the `LayerCount` of the same file, so the file contradicts itself. The message gives the metal, the context of the table and the count. Give a complete rules file. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0177,
+        summary: "extraction rules file cannot be used",
+        explanation: "The build is given extraction rules (`rcx_rules`) and the rules reader refuses the file. The diagnostics of the reader (`RCX` codes) come with this one and name the line. Severity: error.",
     },
 ];
 

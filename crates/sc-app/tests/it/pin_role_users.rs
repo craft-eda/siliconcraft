@@ -118,6 +118,7 @@ pub(crate) fn lib_set(mut masters: Vec<Master>) -> LibSet {
         footprints: vec![Footprint { members }],
         fixed_mask: false,
         mask_shift: Vec::new(),
+        rcx_rules: None,
     };
     LibSet::from_libraries(
         "tt",

@@ -206,6 +206,7 @@ fn libset_grid(
     let lib = Library {
         fixed_mask: false,
         mask_shift: Vec::new(),
+        rcx_rules: None,
         route: RouteRules {
             vias: Vec::new(),
             via_rules,

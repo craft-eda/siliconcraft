@@ -222,6 +222,7 @@ fn libset() -> LibSet {
         footprints: vec![Footprint { members }],
         fixed_mask: false,
         mask_shift: Vec::new(),
+        rcx_rules: None,
     };
     let mut set = LibSet::from_libraries(
         "tt",

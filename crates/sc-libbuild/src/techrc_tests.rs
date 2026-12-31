@@ -27,6 +27,7 @@ fn wires(layers: Vec<LayerRc>) -> TechRc {
     TechRc {
         layers,
         vias: vec![],
+        rcx: None,
     }
 }
 
@@ -79,6 +80,7 @@ fn a_layer_the_lef_lacks_is_lb0075() {
             layer: "met1".into(),
             resistance_kohm: 0.01,
         }],
+        rcx: None,
     };
     for (p, name) in [
         (wires(vec![rc("met9", 1.0, 1.0)]), "met9"),
@@ -123,6 +125,7 @@ fn via_resistance_is_stored_and_a_lef_value_is_noted() {
             layer: "mcon".into(),
             resistance_kohm: 0.02,
         }],
+        rcx: None,
     };
     let d = one(&p, &mut layers);
     assert_eq!(d[0].code().as_str(), "LB0076");
@@ -171,6 +174,7 @@ fn the_hash_bytes_follow_the_values_and_not_the_order() {
             layer: "v1".into(),
             resistance_kohm: 0.1,
         }],
+        rcx: None,
     };
     assert_ne!(base.canonical_bytes(), with_via.canonical_bytes());
 }

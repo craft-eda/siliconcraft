@@ -409,6 +409,7 @@ pub fn build_synthetic(
         footprints,
         fixed_mask: false,
         mask_shift: Vec::new(),
+        rcx_rules: None,
     };
     let meta = Meta {
         tool_version: tool_version.to_owned(),

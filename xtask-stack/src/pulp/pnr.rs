@@ -2335,8 +2335,9 @@ pub(crate) struct FloorplanRecord {
     /// The ports that the table of the variant names (`bench/corpus/scan.toml`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scan_ports: Option<super::scan::ScanPorts>,
-    /// The extraction rules of the kit for `route.extract`; none: the routed design is timed on
-    /// the estimate of its wires.
+    /// The extraction rules file of the kit: it is in the library of the kit (`rcx_rules` of
+    /// `lib.build`) and the steps read it from there. none: the kit has no tables and the
+    /// routed design is timed on the estimate of its wires.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rcx_rules: Option<PathBuf>,
 }
@@ -2742,10 +2743,7 @@ fn back_steps_with(
                 },
             ),
             "io.write_guides" => serde_json::json!({"out": "out/design.guide"}),
-            "route.extract" => serde_json::json!({"rules": fp.rcx_rules}),
-            "route.repair_setup" => serde_json::json!({
-                "rules": fp.rcx_rules, "max_rounds": SETUP_ROUNDS
-            }),
+            "route.repair_setup" => serde_json::json!({"max_rounds": SETUP_ROUNDS}),
             "route.repair_antennas" => serde_json::json!({
                 "require": "report", "max_rounds": ANTENNA_ROUNDS,
                 "reach_um": ANTENNA_REACH_UM, "fillers": "refuse"
@@ -5448,7 +5446,8 @@ mod tests {
             .find(|s| s["path"].as_str() == Some("setup_repair"))
             .unwrap();
         assert_eq!(s["command"].as_str(), Some("route.repair_setup"));
-        assert_eq!(s["params"]["rules"].as_str(), Some("/x/rules.rules"));
+        // The tables come from the library of the kit, not from a path of the step.
+        assert!(s["params"].get("rules").is_none());
         assert_eq!(s["params"]["max_rounds"].as_integer(), Some(3));
     }
 

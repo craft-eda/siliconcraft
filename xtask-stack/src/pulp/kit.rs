@@ -1610,7 +1610,12 @@ fn prepare_entry(root: &Path, kit: Kit, sc: &Path, text: &str) -> Result<KitFile
         &ccs,
         &tech,
         &cells,
-        (&e.layer_rc, &e.via_rc, &e.vt_classes),
+        (
+            &e.layer_rc,
+            &e.via_rc,
+            &e.vt_classes,
+            f.rcx_rules.as_ref().map(|r| root.join(r)).as_deref(),
+        ),
         sc,
     )?];
     let name = kit.entry_name();
@@ -1754,6 +1759,12 @@ pub(crate) fn rc_args(text: &str, kit: Kit) -> Result<Vec<String>> {
     if !d.via_rc.is_empty() {
         args.extend(["--via-rc".into(), serde_json::to_string(&d.via_rc)?]);
     }
+    if let Some(r) = &kit.facts().rcx_rules {
+        args.extend([
+            "--rcx-rules".into(),
+            crate::workspace_root().join(r).display().to_string(),
+        ]);
+    }
     Ok(args)
 }
 
@@ -1794,6 +1805,14 @@ pub(crate) fn tech_rc(text: &str, kit: Kit) -> Result<sc_libbuild::TechRc> {
                         capacitance_ff_per_um: l.capacitance_ff_per_um,
                     }));
             }
+            [flag, path] if flag == "--rcx-rules" => {
+                let bytes = std::fs::read(path)
+                    .with_context(|| format!("cannot read the extraction rules {path}"))?;
+                rc.rcx = Some(sc_libbuild::RcxInput {
+                    name: path.clone(),
+                    bytes,
+                });
+            }
             other => anyhow::bail!("unexpected wire RC arguments {other:?}"),
         }
     }
@@ -1808,7 +1827,12 @@ fn build_kit(
     libertys: &[PathBuf],
     tech: &Path,
     cells: &[PathBuf],
-    (layer_rc, via_rc, vt_classes): (&[LayerRcRow], &[ViaRcRow], &[String]),
+    (layer_rc, via_rc, vt_classes, rcx_rules): (
+        &[LayerRcRow],
+        &[ViaRcRow],
+        &[String],
+        Option<&Path>,
+    ),
     sc: &Path,
 ) -> Result<PathBuf> {
     let dir = root.join("out/designs");
@@ -1844,6 +1868,9 @@ fn build_kit(
     }
     if !via_rc.is_empty() {
         args.extend(["--via-rc".into(), serde_json::to_string(via_rc)?]);
+    }
+    if let Some(r) = rcx_rules {
+        args.extend(["--rcx-rules".into(), r.display().to_string()]);
     }
     args.extend(["--out".into(), out.display().to_string()]);
     crate::sc_tools::sc(sc, &args)?;

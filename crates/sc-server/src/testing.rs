@@ -66,6 +66,7 @@ fn libset_of(dir: &Path, master: Master, layers: Vec<Layer>) -> LibSet {
     let library = Library {
         fixed_mask: false,
         mask_shift: Vec::new(),
+        rcx_rules: None,
         route: RouteRules::default(),
         name: "t".into(),
         dbu_per_micron: 1000,
@@ -660,6 +661,7 @@ pub fn write_demo_checkpoint(dir: &Path, rows: i32, width: i32) -> PathBuf {
     let library = Library {
         fixed_mask: false,
         mask_shift: Vec::new(),
+        rcx_rules: None,
         route: RouteRules::default(),
         name: "demo".into(),
         dbu_per_micron: 1000,
