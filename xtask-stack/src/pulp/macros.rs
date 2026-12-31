@@ -737,7 +737,7 @@ fn view_paths(dir: &Path, name: &str) -> (PathBuf, PathBuf) {
 }
 
 /// The generate block and the instance of a view inside a memory module of the ORFS job
-/// ([`MacroData::wrapper_body`]): the instance of the memory module is the macro of the hand
+/// ([`MacroData::wrapper_bodies`]): the instance of the memory module is the macro of the hand
 /// floorplan, and the view is this cell below it (`<module instance>.gen_view.i_view` once
 /// flattened).
 const VIEW_BLOCK: &str = "gen_view";
