@@ -132,7 +132,7 @@ pub struct SectionCounts {
 
 /// The tables of model 0 of a rules file.
 ///
-/// Build one with [`read`](fn@crate::read) or [`Rules::from_tables`], which builds the index
+/// Build one with `read` or [`Rules::from_tables`], which builds the index
 /// that [`Rules::lookup`] uses; the tables are not changed afterwards.
 ///
 /// Stored data (`Serialize`, `Deserialize`, `JsonSchema`) is the tables and the header; the index
