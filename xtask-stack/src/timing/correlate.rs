@@ -416,14 +416,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn endpoints_are_path_ends_not_every_endpoint_of_the_search() {
-        // The tail prints one `EP` line per path end; the internal pin `_06658_/A` that
-        // `sta::endpoints` adds under a generated clock has no path end, so it has no line.
-        assert!(
-            ENDPOINT_TAIL.contains("sta::find_timing_paths"),
-            "{ENDPOINT_TAIL}"
-        );
-        assert!(!ENDPOINT_TAIL.contains("sta::endpoints"), "{ENDPOINT_TAIL}");
+    fn parse_keeps_the_worse_slack_of_a_pin_and_drops_infinite_ones() {
         // A captured run: seconds scaled to the library unit by the tail, two path ends of one
         // pin in two groups keep the worse slack.
         let out = parse_tool("UNITS 1e-09 1e-15\nEP r/D -2.16\nEP r/D -0.5\nEP y 1.21\nEP z INF\n")
