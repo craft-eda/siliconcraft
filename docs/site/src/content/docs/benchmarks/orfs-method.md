@@ -68,7 +68,7 @@ Over ibex.minimal and serial_link.default (both missed in every arm), `LB_ADDON 
 | LB_ADDON 0.2 | 9051.4, 198507 | 21658.0 |
 | LB_ADDON 0.1 | 9003.3, 196527 | 21689.4 |
 
-`LB_ADDON 0.2` has the smallest sum and its area is within 1 percent of the smallest in every design. The differences are under 1 percent of the sum. A run takes 33 to 113 s wall (ibex.minimal 105 to 137 s). The minimum-period search with the platform defaults gave ibex.minimal 9062 ps and serial_link.default 3916 ps, the minima already in `rtl-bench-periods.toml`; it was not repeated with the chosen entry.
+`LB_ADDON 0.2` has the smallest sum and its area is within 1 percent of the smallest in every design. The differences are under 1 percent of the sum. A run takes 33 to 113 s wall (ibex.minimal 105 to 137 s). The minimum-period search with the chosen entry (`LB_ADDON 0.2`) gave ibex.minimal 9180 ps (platform defaults: 9062 ps), serial_link.default 3815 ps (3916 ps) and cvfpu.fp32_fma 21972 ps (22254 ps), the minima in `rtl-bench-periods.toml`.
 
 asap7: the front runs are sky130 only, so the grade is the WNS and TNS of `4_cts_final.rpt` of ORFS itself (`bench corpus pnr --flow orfs --period-ps`). Targets: ibex.minimal 1250 ps, serial_link.default 500 ps. WNS (ps), area (um2):
 

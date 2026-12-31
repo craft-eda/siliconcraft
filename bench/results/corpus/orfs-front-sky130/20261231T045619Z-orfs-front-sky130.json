@@ -1,0 +1,2803 @@
+{
+  "schema_version": 1,
+  "sweep_id": "20261231T045619Z-orfs-front-sky130",
+  "target_id": "orfs-front-sky130",
+  "corpus_version": "0.2.2",
+  "corpus_commit": "200bfe7a816a3a9a756e0683ba3c5321cf1726f8",
+  "corpus_path": "/nix/store/dcb47lmz0qcy71sa98ls48bqkpmgjiz7-rtl-bench-0.2.2",
+  "siliconcraft_commit": "8225bd666a263a9694249069e13b645860ed1d62",
+  "siliconcraft_dirty": false,
+  "flake_lock_sha256": "187d63f65b46f5cfa3ac830a5d0c182693cd0ca7ab8e486c3876fcf4b4f6d4f4",
+  "tool_version": "ORFS d4559fcdd0b460bada482e3f91d36c3bbcf0587c",
+  "library": "sky130_fd_sc_hd__tt_025C_1v80",
+  "dont_use": [
+    "sky130_fd_sc_hd__probe_p_8",
+    "sky130_fd_sc_hd__probec_p_8",
+    "sky130_fd_sc_hd__lpflow_bleeder_1",
+    "sky130_fd_sc_hd__lpflow_clkbufkapwr_1",
+    "sky130_fd_sc_hd__lpflow_clkbufkapwr_16",
+    "sky130_fd_sc_hd__lpflow_clkbufkapwr_2",
+    "sky130_fd_sc_hd__lpflow_clkbufkapwr_4",
+    "sky130_fd_sc_hd__lpflow_clkbufkapwr_8",
+    "sky130_fd_sc_hd__lpflow_clkinvkapwr_1",
+    "sky130_fd_sc_hd__lpflow_clkinvkapwr_16",
+    "sky130_fd_sc_hd__lpflow_clkinvkapwr_2",
+    "sky130_fd_sc_hd__lpflow_clkinvkapwr_4",
+    "sky130_fd_sc_hd__lpflow_clkinvkapwr_8",
+    "sky130_fd_sc_hd__lpflow_decapkapwr_12",
+    "sky130_fd_sc_hd__lpflow_decapkapwr_3",
+    "sky130_fd_sc_hd__lpflow_decapkapwr_4",
+    "sky130_fd_sc_hd__lpflow_decapkapwr_6",
+    "sky130_fd_sc_hd__lpflow_decapkapwr_8",
+    "sky130_fd_sc_hd__lpflow_inputiso0n_1",
+    "sky130_fd_sc_hd__lpflow_inputiso0p_1",
+    "sky130_fd_sc_hd__lpflow_inputiso1n_1",
+    "sky130_fd_sc_hd__lpflow_inputiso1p_1",
+    "sky130_fd_sc_hd__lpflow_inputisolatch_1",
+    "sky130_fd_sc_hd__lpflow_isobufsrc_1",
+    "sky130_fd_sc_hd__lpflow_isobufsrc_16",
+    "sky130_fd_sc_hd__lpflow_isobufsrc_2",
+    "sky130_fd_sc_hd__lpflow_isobufsrc_4",
+    "sky130_fd_sc_hd__lpflow_isobufsrc_8",
+    "sky130_fd_sc_hd__lpflow_isobufsrckapwr_16",
+    "sky130_fd_sc_hd__lpflow_lsbuf_lh_hl_isowell_tap_1",
+    "sky130_fd_sc_hd__lpflow_lsbuf_lh_hl_isowell_tap_2",
+    "sky130_fd_sc_hd__lpflow_lsbuf_lh_hl_isowell_tap_4",
+    "sky130_fd_sc_hd__lpflow_lsbuf_lh_isowell_4",
+    "sky130_fd_sc_hd__lpflow_lsbuf_lh_isowell_tap_1",
+    "sky130_fd_sc_hd__lpflow_lsbuf_lh_isowell_tap_2",
+    "sky130_fd_sc_hd__lpflow_lsbuf_lh_isowell_tap_4"
+  ],
+  "mem_cap_mib": 32768,
+  "threads": 8,
+  "machine": {
+    "host_id": "19e0dc15f27c736a",
+    "cpu_model": "AMD Ryzen 7 7700 8-Core Processor",
+    "cores": 16,
+    "mem_total_mib": 63413,
+    "kernel": "6.12.113+deb13-amd64"
+  },
+  "rows": [
+    {
+      "design_id": "serial_link.default",
+      "cells_estimate": 10000,
+      "status": "ok",
+      "failed_step": null,
+      "first_error": null,
+      "error_code": null,
+      "cells": null,
+      "hpwl_dbu": null,
+      "overflow": null,
+      "hpwl_after_cts_dbu": null,
+      "cts": null,
+      "route": null,
+      "outputs": {
+        "clock_tree": {
+          "clocks": [
+            {
+              "clock": "clk",
+              "sinks": 219,
+              "latency_min_ps": 527.395325,
+              "latency_median_ps": 551.126343,
+              "latency_max_ps": 588.194458,
+              "worst_slew_ps": 99.667305,
+              "skew_ps": 60.67
+            },
+            {
+              "clock": "clk_sl",
+              "sinks": 1296,
+              "latency_min_ps": 789.864563,
+              "latency_median_ps": 818.336243,
+              "latency_max_ps": 835.65387,
+              "worst_slew_ps": 72.135941,
+              "skew_ps": -45.32
+            },
+            {
+              "clock": "clk_reg",
+              "sinks": 109,
+              "latency_min_ps": 349.482239,
+              "latency_median_ps": 357.556458,
+              "latency_max_ps": 362.908478,
+              "worst_slew_ps": 87.89888,
+              "skew_ps": 13.43
+            },
+            {
+              "clock": "slink_rcv_clk",
+              "sinks": 538,
+              "latency_min_ps": 604.410767,
+              "latency_median_ps": 617.323181,
+              "latency_max_ps": 628.406677,
+              "worst_slew_ps": 66.730736,
+              "skew_ps": -33.07
+            },
+            {
+              "clock": "slink_tx_clk",
+              "sinks": 0
+            },
+            {
+              "clock": "clk_slow",
+              "sinks": 16,
+              "latency_min_ps": 1682.297119,
+              "latency_median_ps": 1683.754639,
+              "latency_max_ps": 1684.147217,
+              "worst_slew_ps": 49.355
+            }
+          ],
+          "buffers": 260,
+          "buffer_area_um2": 6098.348800000013,
+          "worst_slew_ps": 99.667305
+        },
+        "front": {
+          "period_ps": 5927,
+          "area_um2": 103508.02239999823,
+          "clock_cells": 260,
+          "hold_buffers": 189,
+          "paths": 3875,
+          "achieved_ps": 4621.992,
+          "wns_ps": 0.0,
+          "tns_ps": -0.0,
+          "violators": 0,
+          "slew_violations": 0,
+          "cap_violations": 0,
+          "fanout_violations": 0,
+          "power_w": 0.0294,
+          "power_activity": "report_power of the judge's timer on the placed DEF: no activity file; the input ports take the input defaults (0.1 transitions per cycle, duty 0.5), the output of every flop takes density 0.01 per ns (0.00001 per ps) and duty 0.5 (set_power_activity), so no activity is propagated through registers, and the rest is propagated through the combinational cells; ideal clocks, placement parasitics",
+          "hold_buffers_logged": 189.0
+        }
+      },
+      "runs": [
+        {
+          "threads": 8,
+          "steps": [
+            {
+              "step": "1_yosys",
+              "status": "ok",
+              "wall_s": 8.4,
+              "cpu_s": 8.5,
+              "max_rss_mib": 90,
+              "sampled_peak_mib": 171,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "15.49 15.86 17.42"
+            },
+            {
+              "step": "1_synth",
+              "status": "ok",
+              "wall_s": 1.4,
+              "cpu_s": 1.2,
+              "max_rss_mib": 155,
+              "sampled_peak_mib": 180,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "14.57 15.65 17.33"
+            },
+            {
+              "step": "2_1_floorplan",
+              "status": "ok",
+              "wall_s": 3.0,
+              "cpu_s": 3.3,
+              "max_rss_mib": 185,
+              "sampled_peak_mib": 202,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "14.57 15.65 17.33"
+            },
+            {
+              "step": "2_2_floorplan_macro",
+              "status": "ok",
+              "wall_s": 0.7,
+              "cpu_s": 0.7,
+              "max_rss_mib": 140,
+              "sampled_peak_mib": 141,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "14.57 15.65 17.33"
+            },
+            {
+              "step": "2_3_floorplan_tapcell",
+              "status": "ok",
+              "wall_s": 0.7,
+              "cpu_s": 0.7,
+              "max_rss_mib": 141,
+              "sampled_peak_mib": 167,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "14.04 15.52 17.28"
+            },
+            {
+              "step": "2_4_floorplan_pdn",
+              "status": "ok",
+              "wall_s": 1.0,
+              "cpu_s": 0.9,
+              "max_rss_mib": 156,
+              "sampled_peak_mib": 182,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "14.04 15.52 17.28"
+            },
+            {
+              "step": "3_1_place_gp_skip_io",
+              "status": "ok",
+              "wall_s": 1.3,
+              "cpu_s": 4.8,
+              "max_rss_mib": 163,
+              "sampled_peak_mib": 189,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "14.04 15.52 17.28"
+            },
+            {
+              "step": "3_2_place_iop",
+              "status": "ok",
+              "wall_s": 0.8,
+              "cpu_s": 0.8,
+              "max_rss_mib": 145,
+              "sampled_peak_mib": 170,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "14.04 15.52 17.28"
+            },
+            {
+              "step": "3_3_place_gp",
+              "status": "ok",
+              "wall_s": 10.1,
+              "cpu_s": 24.3,
+              "max_rss_mib": 441,
+              "sampled_peak_mib": 468,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "14.04 15.52 17.28"
+            },
+            {
+              "step": "3_4_place_resized",
+              "status": "ok",
+              "wall_s": 4.6,
+              "cpu_s": 6.2,
+              "max_rss_mib": 290,
+              "sampled_peak_mib": 317,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "13.57 15.37 17.22"
+            },
+            {
+              "step": "3_5_place_dp",
+              "status": "ok",
+              "wall_s": 6.2,
+              "cpu_s": 7.7,
+              "max_rss_mib": 296,
+              "sampled_peak_mib": 323,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "13.20 15.27 17.17"
+            },
+            {
+              "step": "4_1_cts",
+              "status": "ok",
+              "wall_s": 5.7,
+              "cpu_s": 9.6,
+              "max_rss_mib": 319,
+              "sampled_peak_mib": 346,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "12.94 15.14 17.11"
+            }
+          ],
+          "wall_s": 43.9,
+          "cpu_s": 68.7,
+          "max_rss_mib": 441,
+          "sampled_peak_mib": 468
+        }
+      ],
+      "kept_step": "4_1_cts",
+      "loadavg_start": "15.49 15.86 17.42",
+      "loadavg_end": "12.48 14.97 17.03",
+      "log_dir": "out/corpus/20261231T045619Z-orfs-front-sky130/serial_link.default/search5927",
+      "clock_period_ps": 5927,
+      "period_source": "the search of the minimum period, target 5927 ps"
+    },
+    {
+      "design_id": "serial_link.default",
+      "cells_estimate": 10000,
+      "status": "ok",
+      "failed_step": null,
+      "first_error": null,
+      "error_code": null,
+      "cells": null,
+      "hpwl_dbu": null,
+      "overflow": null,
+      "hpwl_after_cts_dbu": null,
+      "cts": null,
+      "route": null,
+      "outputs": {
+        "clock_tree": {
+          "clocks": [
+            {
+              "clock": "clk",
+              "sinks": 219,
+              "latency_min_ps": 521.614868,
+              "latency_median_ps": 527.221375,
+              "latency_max_ps": 565.722473,
+              "worst_slew_ps": 109.575241,
+              "skew_ps": -40.47
+            },
+            {
+              "clock": "clk_sl",
+              "sinks": 1296,
+              "latency_min_ps": 786.578247,
+              "latency_median_ps": 832.313171,
+              "latency_max_ps": 859.208191,
+              "worst_slew_ps": 70.040161,
+              "skew_ps": -71.35
+            },
+            {
+              "clock": "clk_reg",
+              "sinks": 109,
+              "latency_min_ps": 345.632507,
+              "latency_median_ps": 352.446411,
+              "latency_max_ps": 359.863525,
+              "worst_slew_ps": 83.747139,
+              "skew_ps": 14.23
+            },
+            {
+              "clock": "slink_rcv_clk",
+              "sinks": 538,
+              "latency_min_ps": 626.565125,
+              "latency_median_ps": 641.083374,
+              "latency_max_ps": 651.36499,
+              "worst_slew_ps": 66.056145,
+              "skew_ps": -40.49
+            },
+            {
+              "clock": "slink_tx_clk",
+              "sinks": 0
+            },
+            {
+              "clock": "clk_slow",
+              "sinks": 16,
+              "latency_min_ps": 1691.977539,
+              "latency_median_ps": 1692.723022,
+              "latency_max_ps": 1694.50061,
+              "worst_slew_ps": 50.149094
+            }
+          ],
+          "buffers": 258,
+          "buffer_area_um2": 6037.040000000013,
+          "worst_slew_ps": 109.575241
+        },
+        "front": {
+          "period_ps": 5334,
+          "area_um2": 104123.61279999817,
+          "clock_cells": 258,
+          "hold_buffers": 190,
+          "paths": 3875,
+          "achieved_ps": 4733.368,
+          "wns_ps": 0.0,
+          "tns_ps": -0.0,
+          "violators": 0,
+          "slew_violations": 0,
+          "cap_violations": 0,
+          "fanout_violations": 0,
+          "power_w": 0.0328,
+          "power_activity": "report_power of the judge's timer on the placed DEF: no activity file; the input ports take the input defaults (0.1 transitions per cycle, duty 0.5), the output of every flop takes density 0.01 per ns (0.00001 per ps) and duty 0.5 (set_power_activity), so no activity is propagated through registers, and the rest is propagated through the combinational cells; ideal clocks, placement parasitics",
+          "hold_buffers_logged": 190.0
+        }
+      },
+      "runs": [
+        {
+          "threads": 8,
+          "steps": [
+            {
+              "step": "1_yosys",
+              "status": "ok",
+              "wall_s": 8.6,
+              "cpu_s": 8.7,
+              "max_rss_mib": 90,
+              "sampled_peak_mib": 171,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "12.48 14.97 17.03"
+            },
+            {
+              "step": "1_synth",
+              "status": "ok",
+              "wall_s": 1.3,
+              "cpu_s": 1.3,
+              "max_rss_mib": 156,
+              "sampled_peak_mib": 181,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "11.95 14.78 16.95"
+            },
+            {
+              "step": "2_1_floorplan",
+              "status": "ok",
+              "wall_s": 2.9,
+              "cpu_s": 3.2,
+              "max_rss_mib": 182,
+              "sampled_peak_mib": 202,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "11.95 14.78 16.95"
+            },
+            {
+              "step": "2_2_floorplan_macro",
+              "status": "ok",
+              "wall_s": 0.9,
+              "cpu_s": 0.8,
+              "max_rss_mib": 136,
+              "sampled_peak_mib": 162,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "11.95 14.78 16.95"
+            },
+            {
+              "step": "2_3_floorplan_tapcell",
+              "status": "ok",
+              "wall_s": 0.7,
+              "cpu_s": 0.7,
+              "max_rss_mib": 137,
+              "sampled_peak_mib": 159,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "11.71 14.68 16.90"
+            },
+            {
+              "step": "2_4_floorplan_pdn",
+              "status": "ok",
+              "wall_s": 1.0,
+              "cpu_s": 0.9,
+              "max_rss_mib": 152,
+              "sampled_peak_mib": 164,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "11.71 14.68 16.90"
+            },
+            {
+              "step": "3_1_place_gp_skip_io",
+              "status": "ok",
+              "wall_s": 1.7,
+              "cpu_s": 6.3,
+              "max_rss_mib": 159,
+              "sampled_peak_mib": 185,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "11.71 14.68 16.90"
+            },
+            {
+              "step": "3_2_place_iop",
+              "status": "ok",
+              "wall_s": 0.7,
+              "cpu_s": 0.7,
+              "max_rss_mib": 145,
+              "sampled_peak_mib": 171,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "11.71 14.68 16.90"
+            },
+            {
+              "step": "3_3_place_gp",
+              "status": "ok",
+              "wall_s": 10.7,
+              "cpu_s": 28.8,
+              "max_rss_mib": 442,
+              "sampled_peak_mib": 469,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "11.49 14.59 16.86"
+            },
+            {
+              "step": "3_4_place_resized",
+              "status": "ok",
+              "wall_s": 4.6,
+              "cpu_s": 6.1,
+              "max_rss_mib": 290,
+              "sampled_peak_mib": 317,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "11.11 14.40 16.78"
+            },
+            {
+              "step": "3_5_place_dp",
+              "status": "ok",
+              "wall_s": 5.8,
+              "cpu_s": 7.5,
+              "max_rss_mib": 297,
+              "sampled_peak_mib": 323,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.94 14.31 16.73"
+            },
+            {
+              "step": "4_1_cts",
+              "status": "ok",
+              "wall_s": 5.8,
+              "cpu_s": 9.9,
+              "max_rss_mib": 319,
+              "sampled_peak_mib": 345,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.78 14.22 16.69"
+            }
+          ],
+          "wall_s": 44.7,
+          "cpu_s": 74.9,
+          "max_rss_mib": 442,
+          "sampled_peak_mib": 469
+        }
+      ],
+      "kept_step": "4_1_cts",
+      "loadavg_start": "12.48 14.97 17.03",
+      "loadavg_end": "11.13 14.18 16.65",
+      "log_dir": "out/corpus/20261231T045619Z-orfs-front-sky130/serial_link.default/search5334",
+      "clock_period_ps": 5334,
+      "period_source": "the search of the minimum period, target 5334 ps"
+    },
+    {
+      "design_id": "serial_link.default",
+      "cells_estimate": 10000,
+      "status": "ok",
+      "failed_step": null,
+      "first_error": null,
+      "error_code": null,
+      "cells": null,
+      "hpwl_dbu": null,
+      "overflow": null,
+      "hpwl_after_cts_dbu": null,
+      "cts": null,
+      "route": null,
+      "outputs": {
+        "clock_tree": {
+          "clocks": [
+            {
+              "clock": "clk",
+              "sinks": 219,
+              "latency_min_ps": 518.459106,
+              "latency_median_ps": 522.850403,
+              "latency_max_ps": 566.850159,
+              "worst_slew_ps": 116.742462,
+              "skew_ps": -47.02
+            },
+            {
+              "clock": "clk_sl",
+              "sinks": 1296,
+              "latency_min_ps": 779.322083,
+              "latency_median_ps": 826.434509,
+              "latency_max_ps": 837.516113,
+              "worst_slew_ps": 73.124229,
+              "skew_ps": -56.89
+            },
+            {
+              "clock": "clk_reg",
+              "sinks": 109,
+              "latency_min_ps": 346.047241,
+              "latency_median_ps": 355.753357,
+              "latency_max_ps": 360.586121,
+              "worst_slew_ps": 88.795876,
+              "skew_ps": 13.42
+            },
+            {
+              "clock": "slink_rcv_clk",
+              "sinks": 538,
+              "latency_min_ps": 620.941772,
+              "latency_median_ps": 628.958679,
+              "latency_max_ps": 639.918091,
+              "worst_slew_ps": 65.645912,
+              "skew_ps": -36.05
+            },
+            {
+              "clock": "slink_tx_clk",
+              "sinks": 0
+            },
+            {
+              "clock": "clk_slow",
+              "sinks": 16,
+              "latency_min_ps": 1713.302002,
+              "latency_median_ps": 1714.310303,
+              "latency_max_ps": 1714.518921,
+              "worst_slew_ps": 49.234821
+            }
+          ],
+          "buffers": 255,
+          "buffer_area_um2": 5983.238400000012,
+          "worst_slew_ps": 116.742462
+        },
+        "front": {
+          "period_ps": 4801,
+          "area_um2": 103950.94719999809,
+          "clock_cells": 255,
+          "hold_buffers": 200,
+          "paths": 3875,
+          "achieved_ps": 4520.04,
+          "wns_ps": 0.0,
+          "tns_ps": -0.0,
+          "violators": 0,
+          "slew_violations": 0,
+          "cap_violations": 0,
+          "fanout_violations": 0,
+          "power_w": 0.0358,
+          "power_activity": "report_power of the judge's timer on the placed DEF: no activity file; the input ports take the input defaults (0.1 transitions per cycle, duty 0.5), the output of every flop takes density 0.01 per ns (0.00001 per ps) and duty 0.5 (set_power_activity), so no activity is propagated through registers, and the rest is propagated through the combinational cells; ideal clocks, placement parasitics",
+          "hold_buffers_logged": 200.0
+        }
+      },
+      "runs": [
+        {
+          "threads": 8,
+          "steps": [
+            {
+              "step": "1_yosys",
+              "status": "ok",
+              "wall_s": 8.0,
+              "cpu_s": 8.1,
+              "max_rss_mib": 90,
+              "sampled_peak_mib": 171,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "11.13 14.18 16.65"
+            },
+            {
+              "step": "1_synth",
+              "status": "ok",
+              "wall_s": 1.0,
+              "cpu_s": 0.9,
+              "max_rss_mib": 152,
+              "sampled_peak_mib": 159,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.80 14.01 16.57"
+            },
+            {
+              "step": "2_1_floorplan",
+              "status": "ok",
+              "wall_s": 2.8,
+              "cpu_s": 3.1,
+              "max_rss_mib": 178,
+              "sampled_peak_mib": 198,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.80 14.01 16.57"
+            },
+            {
+              "step": "2_2_floorplan_macro",
+              "status": "ok",
+              "wall_s": 0.7,
+              "cpu_s": 0.7,
+              "max_rss_mib": 140,
+              "sampled_peak_mib": 160,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.80 14.01 16.57"
+            },
+            {
+              "step": "2_3_floorplan_tapcell",
+              "status": "ok",
+              "wall_s": 0.7,
+              "cpu_s": 0.7,
+              "max_rss_mib": 139,
+              "sampled_peak_mib": 138,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.65 13.93 16.53"
+            },
+            {
+              "step": "2_4_floorplan_pdn",
+              "status": "ok",
+              "wall_s": 1.1,
+              "cpu_s": 1.0,
+              "max_rss_mib": 152,
+              "sampled_peak_mib": 165,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.65 13.93 16.53"
+            },
+            {
+              "step": "3_1_place_gp_skip_io",
+              "status": "ok",
+              "wall_s": 1.9,
+              "cpu_s": 7.9,
+              "max_rss_mib": 163,
+              "sampled_peak_mib": 189,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.65 13.93 16.53"
+            },
+            {
+              "step": "3_2_place_iop",
+              "status": "ok",
+              "wall_s": 0.8,
+              "cpu_s": 0.8,
+              "max_rss_mib": 145,
+              "sampled_peak_mib": 170,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.65 13.93 16.53"
+            },
+            {
+              "step": "3_3_place_gp",
+              "status": "ok",
+              "wall_s": 10.6,
+              "cpu_s": 26.8,
+              "max_rss_mib": 442,
+              "sampled_peak_mib": 469,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.65 13.93 16.53"
+            },
+            {
+              "step": "3_4_place_resized",
+              "status": "ok",
+              "wall_s": 4.5,
+              "cpu_s": 6.1,
+              "max_rss_mib": 290,
+              "sampled_peak_mib": 317,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.37 13.70 16.41"
+            },
+            {
+              "step": "3_5_place_dp",
+              "status": "ok",
+              "wall_s": 5.6,
+              "cpu_s": 7.2,
+              "max_rss_mib": 297,
+              "sampled_peak_mib": 324,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.37 13.70 16.41"
+            },
+            {
+              "step": "4_1_cts",
+              "status": "ok",
+              "wall_s": 6.0,
+              "cpu_s": 9.9,
+              "max_rss_mib": 321,
+              "sampled_peak_mib": 347,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.08 13.53 16.33"
+            }
+          ],
+          "wall_s": 43.7,
+          "cpu_s": 73.2,
+          "max_rss_mib": 442,
+          "sampled_peak_mib": 469
+        }
+      ],
+      "kept_step": "4_1_cts",
+      "loadavg_start": "11.13 14.18 16.65",
+      "loadavg_end": "10.62 13.53 16.30",
+      "log_dir": "out/corpus/20261231T045619Z-orfs-front-sky130/serial_link.default/search4801",
+      "clock_period_ps": 4801,
+      "period_source": "the search of the minimum period, target 4801 ps"
+    },
+    {
+      "design_id": "serial_link.default",
+      "cells_estimate": 10000,
+      "status": "ok",
+      "failed_step": null,
+      "first_error": null,
+      "error_code": null,
+      "cells": null,
+      "hpwl_dbu": null,
+      "overflow": null,
+      "hpwl_after_cts_dbu": null,
+      "cts": null,
+      "route": null,
+      "outputs": {
+        "clock_tree": {
+          "clocks": [
+            {
+              "clock": "clk",
+              "sinks": 219,
+              "latency_min_ps": 522.089783,
+              "latency_median_ps": 528.367371,
+              "latency_max_ps": 558.68042,
+              "worst_slew_ps": 101.291191,
+              "skew_ps": -36.39
+            },
+            {
+              "clock": "clk_sl",
+              "sinks": 1296,
+              "latency_min_ps": 778.401184,
+              "latency_median_ps": 824.072998,
+              "latency_max_ps": 844.903564,
+              "worst_slew_ps": 68.135735,
+              "skew_ps": 66.5
+            },
+            {
+              "clock": "clk_reg",
+              "sinks": 109,
+              "latency_min_ps": 346.643036,
+              "latency_median_ps": 355.254913,
+              "latency_max_ps": 358.99472,
+              "worst_slew_ps": 80.339836,
+              "skew_ps": 9.07
+            },
+            {
+              "clock": "slink_rcv_clk",
+              "sinks": 538,
+              "latency_min_ps": 620.660706,
+              "latency_median_ps": 635.950745,
+              "latency_max_ps": 646.546692,
+              "worst_slew_ps": 65.572456,
+              "skew_ps": -38.74
+            },
+            {
+              "clock": "slink_tx_clk",
+              "sinks": 0
+            },
+            {
+              "clock": "clk_slow",
+              "sinks": 16,
+              "latency_min_ps": 1646.925171,
+              "latency_median_ps": 1647.129517,
+              "latency_max_ps": 1648.590942,
+              "worst_slew_ps": 52.624805
+            }
+          ],
+          "buffers": 255,
+          "buffer_area_um2": 5961.968000000012,
+          "worst_slew_ps": 101.291191
+        },
+        "front": {
+          "period_ps": 4321,
+          "area_um2": 104387.61599999823,
+          "clock_cells": 255,
+          "hold_buffers": 171,
+          "paths": 3875,
+          "achieved_ps": 4195.521,
+          "wns_ps": 0.0,
+          "tns_ps": -0.0,
+          "violators": 0,
+          "slew_violations": 0,
+          "cap_violations": 0,
+          "fanout_violations": 0,
+          "power_w": 0.04,
+          "power_activity": "report_power of the judge's timer on the placed DEF: no activity file; the input ports take the input defaults (0.1 transitions per cycle, duty 0.5), the output of every flop takes density 0.01 per ns (0.00001 per ps) and duty 0.5 (set_power_activity), so no activity is propagated through registers, and the rest is propagated through the combinational cells; ideal clocks, placement parasitics",
+          "hold_buffers_logged": 171.0
+        }
+      },
+      "runs": [
+        {
+          "threads": 8,
+          "steps": [
+            {
+              "step": "1_yosys",
+              "status": "ok",
+              "wall_s": 8.8,
+              "cpu_s": 9.0,
+              "max_rss_mib": 90,
+              "sampled_peak_mib": 171,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.62 13.53 16.30"
+            },
+            {
+              "step": "1_synth",
+              "status": "ok",
+              "wall_s": 1.2,
+              "cpu_s": 1.1,
+              "max_rss_mib": 152,
+              "sampled_peak_mib": 177,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.37 13.38 16.22"
+            },
+            {
+              "step": "2_1_floorplan",
+              "status": "ok",
+              "wall_s": 3.3,
+              "cpu_s": 3.7,
+              "max_rss_mib": 180,
+              "sampled_peak_mib": 199,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.37 13.38 16.22"
+            },
+            {
+              "step": "2_2_floorplan_macro",
+              "status": "ok",
+              "wall_s": 0.8,
+              "cpu_s": 0.8,
+              "max_rss_mib": 136,
+              "sampled_peak_mib": 140,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.42 13.34 16.19"
+            },
+            {
+              "step": "2_3_floorplan_tapcell",
+              "status": "ok",
+              "wall_s": 0.9,
+              "cpu_s": 0.8,
+              "max_rss_mib": 138,
+              "sampled_peak_mib": 160,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.42 13.34 16.19"
+            },
+            {
+              "step": "2_4_floorplan_pdn",
+              "status": "ok",
+              "wall_s": 1.0,
+              "cpu_s": 0.9,
+              "max_rss_mib": 152,
+              "sampled_peak_mib": 168,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.42 13.34 16.19"
+            },
+            {
+              "step": "3_1_place_gp_skip_io",
+              "status": "ok",
+              "wall_s": 1.7,
+              "cpu_s": 6.7,
+              "max_rss_mib": 159,
+              "sampled_peak_mib": 185,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.42 13.34 16.19"
+            },
+            {
+              "step": "3_2_place_iop",
+              "status": "ok",
+              "wall_s": 0.7,
+              "cpu_s": 0.7,
+              "max_rss_mib": 141,
+              "sampled_peak_mib": 162,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.87 13.39 16.19"
+            },
+            {
+              "step": "3_3_place_gp",
+              "status": "ok",
+              "wall_s": 10.7,
+              "cpu_s": 28.2,
+              "max_rss_mib": 437,
+              "sampled_peak_mib": 465,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.87 13.39 16.19"
+            },
+            {
+              "step": "3_4_place_resized",
+              "status": "ok",
+              "wall_s": 4.5,
+              "cpu_s": 6.1,
+              "max_rss_mib": 290,
+              "sampled_peak_mib": 317,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "11.17 13.37 16.15"
+            },
+            {
+              "step": "3_5_place_dp",
+              "status": "ok",
+              "wall_s": 5.5,
+              "cpu_s": 7.1,
+              "max_rss_mib": 297,
+              "sampled_peak_mib": 324,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "11.00 13.30 16.12"
+            },
+            {
+              "step": "4_1_cts",
+              "status": "ok",
+              "wall_s": 5.9,
+              "cpu_s": 9.8,
+              "max_rss_mib": 320,
+              "sampled_peak_mib": 347,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.84 13.23 16.08"
+            }
+          ],
+          "wall_s": 45.0,
+          "cpu_s": 74.9,
+          "max_rss_mib": 437,
+          "sampled_peak_mib": 465
+        }
+      ],
+      "kept_step": "4_1_cts",
+      "loadavg_start": "10.62 13.53 16.30",
+      "loadavg_end": "10.63 13.10 16.01",
+      "log_dir": "out/corpus/20261231T045619Z-orfs-front-sky130/serial_link.default/search4321",
+      "clock_period_ps": 4321,
+      "period_source": "the search of the minimum period, target 4321 ps"
+    },
+    {
+      "design_id": "serial_link.default",
+      "cells_estimate": 10000,
+      "status": "ok",
+      "failed_step": null,
+      "first_error": null,
+      "error_code": null,
+      "cells": null,
+      "hpwl_dbu": null,
+      "overflow": null,
+      "hpwl_after_cts_dbu": null,
+      "cts": null,
+      "route": null,
+      "outputs": {
+        "clock_tree": {
+          "clocks": [
+            {
+              "clock": "clk",
+              "sinks": 219,
+              "latency_min_ps": 537.323914,
+              "latency_median_ps": 550.918518,
+              "latency_max_ps": 576.001953,
+              "worst_slew_ps": 101.344513,
+              "skew_ps": 38.68
+            },
+            {
+              "clock": "clk_sl",
+              "sinks": 1296,
+              "latency_min_ps": 770.865906,
+              "latency_median_ps": 811.794556,
+              "latency_max_ps": 823.317444,
+              "worst_slew_ps": 70.080917,
+              "skew_ps": -52.01
+            },
+            {
+              "clock": "clk_reg",
+              "sinks": 109,
+              "latency_min_ps": 340.907776,
+              "latency_median_ps": 348.702179,
+              "latency_max_ps": 353.808228,
+              "worst_slew_ps": 78.8181,
+              "skew_ps": 12.36
+            },
+            {
+              "clock": "slink_rcv_clk",
+              "sinks": 538,
+              "latency_min_ps": 600.52301,
+              "latency_median_ps": 607.037354,
+              "latency_max_ps": 620.774353,
+              "worst_slew_ps": 65.531174,
+              "skew_ps": -33.29
+            },
+            {
+              "clock": "slink_tx_clk",
+              "sinks": 0
+            },
+            {
+              "clock": "clk_slow",
+              "sinks": 16,
+              "latency_min_ps": 1679.12146,
+              "latency_median_ps": 1679.349854,
+              "latency_max_ps": 1680.070312,
+              "worst_slew_ps": 48.808048
+            }
+          ],
+          "buffers": 256,
+          "buffer_area_um2": 6010.764800000012,
+          "worst_slew_ps": 101.344513
+        },
+        "front": {
+          "period_ps": 3889,
+          "area_um2": 104476.4511999977,
+          "clock_cells": 256,
+          "hold_buffers": 193,
+          "paths": 3875,
+          "achieved_ps": 3860.713,
+          "wns_ps": 0.0,
+          "tns_ps": -0.0,
+          "violators": 0,
+          "slew_violations": 0,
+          "cap_violations": 0,
+          "fanout_violations": 0,
+          "power_w": 0.0432,
+          "power_activity": "report_power of the judge's timer on the placed DEF: no activity file; the input ports take the input defaults (0.1 transitions per cycle, duty 0.5), the output of every flop takes density 0.01 per ns (0.00001 per ps) and duty 0.5 (set_power_activity), so no activity is propagated through registers, and the rest is propagated through the combinational cells; ideal clocks, placement parasitics",
+          "hold_buffers_logged": 193.0
+        }
+      },
+      "runs": [
+        {
+          "threads": 8,
+          "steps": [
+            {
+              "step": "1_yosys",
+              "status": "ok",
+              "wall_s": 8.1,
+              "cpu_s": 8.2,
+              "max_rss_mib": 90,
+              "sampled_peak_mib": 171,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.63 13.10 16.01"
+            },
+            {
+              "step": "1_synth",
+              "status": "ok",
+              "wall_s": 1.1,
+              "cpu_s": 1.0,
+              "max_rss_mib": 156,
+              "sampled_peak_mib": 180,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.45 12.99 15.94"
+            },
+            {
+              "step": "2_1_floorplan",
+              "status": "ok",
+              "wall_s": 3.1,
+              "cpu_s": 4.1,
+              "max_rss_mib": 186,
+              "sampled_peak_mib": 202,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.45 12.99 15.94"
+            },
+            {
+              "step": "2_2_floorplan_macro",
+              "status": "ok",
+              "wall_s": 0.7,
+              "cpu_s": 0.7,
+              "max_rss_mib": 140,
+              "sampled_peak_mib": 139,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.33 12.92 15.90"
+            },
+            {
+              "step": "2_3_floorplan_tapcell",
+              "status": "ok",
+              "wall_s": 0.6,
+              "cpu_s": 0.6,
+              "max_rss_mib": 141,
+              "sampled_peak_mib": 163,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.33 12.92 15.90"
+            },
+            {
+              "step": "2_4_floorplan_pdn",
+              "status": "ok",
+              "wall_s": 1.0,
+              "cpu_s": 0.9,
+              "max_rss_mib": 156,
+              "sampled_peak_mib": 173,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.33 12.92 15.90"
+            },
+            {
+              "step": "3_1_place_gp_skip_io",
+              "status": "ok",
+              "wall_s": 1.3,
+              "cpu_s": 4.8,
+              "max_rss_mib": 159,
+              "sampled_peak_mib": 185,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.33 12.92 15.90"
+            },
+            {
+              "step": "3_2_place_iop",
+              "status": "ok",
+              "wall_s": 0.8,
+              "cpu_s": 0.8,
+              "max_rss_mib": 145,
+              "sampled_peak_mib": 170,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.33 12.92 15.90"
+            },
+            {
+              "step": "3_3_place_gp",
+              "status": "ok",
+              "wall_s": 6.7,
+              "cpu_s": 15.0,
+              "max_rss_mib": 442,
+              "sampled_peak_mib": 469,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.23 12.85 15.86"
+            },
+            {
+              "step": "3_4_place_resized",
+              "status": "ok",
+              "wall_s": 3.3,
+              "cpu_s": 4.5,
+              "max_rss_mib": 291,
+              "sampled_peak_mib": 318,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "9.57 12.67 15.79"
+            },
+            {
+              "step": "3_5_place_dp",
+              "status": "ok",
+              "wall_s": 4.0,
+              "cpu_s": 5.2,
+              "max_rss_mib": 297,
+              "sampled_peak_mib": 324,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "8.96 12.50 15.71"
+            },
+            {
+              "step": "4_1_cts",
+              "status": "ok",
+              "wall_s": 4.2,
+              "cpu_s": 7.2,
+              "max_rss_mib": 321,
+              "sampled_peak_mib": 348,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "8.96 12.50 15.71"
+            }
+          ],
+          "wall_s": 34.9,
+          "cpu_s": 53.0,
+          "max_rss_mib": 442,
+          "sampled_peak_mib": 469
+        }
+      ],
+      "kept_step": "4_1_cts",
+      "loadavg_start": "10.63 13.10 16.01",
+      "loadavg_end": "7.97 12.17 15.57",
+      "log_dir": "out/corpus/20261231T045619Z-orfs-front-sky130/serial_link.default/search3889",
+      "clock_period_ps": 3889,
+      "period_source": "the search of the minimum period, target 3889 ps"
+    },
+    {
+      "design_id": "serial_link.default",
+      "cells_estimate": 10000,
+      "status": "ok",
+      "failed_step": null,
+      "first_error": null,
+      "error_code": null,
+      "cells": null,
+      "hpwl_dbu": null,
+      "overflow": null,
+      "hpwl_after_cts_dbu": null,
+      "cts": null,
+      "route": null,
+      "outputs": {
+        "clock_tree": {
+          "clocks": [
+            {
+              "clock": "clk",
+              "sinks": 219,
+              "latency_min_ps": 516.459167,
+              "latency_median_ps": 565.484314,
+              "latency_max_ps": 599.028564,
+              "worst_slew_ps": 100.480034,
+              "skew_ps": 79.17
+            },
+            {
+              "clock": "clk_sl",
+              "sinks": 1296,
+              "latency_min_ps": 775.146851,
+              "latency_median_ps": 822.489014,
+              "latency_max_ps": 845.045471,
+              "worst_slew_ps": 72.480644,
+              "skew_ps": 69.9
+            },
+            {
+              "clock": "clk_reg",
+              "sinks": 109,
+              "latency_min_ps": 345.412598,
+              "latency_median_ps": 351.76944,
+              "latency_max_ps": 356.798126,
+              "worst_slew_ps": 81.401428,
+              "skew_ps": 9.66
+            },
+            {
+              "clock": "slink_rcv_clk",
+              "sinks": 538,
+              "latency_min_ps": 618.193237,
+              "latency_median_ps": 627.385803,
+              "latency_max_ps": 634.127197,
+              "worst_slew_ps": 65.626045,
+              "skew_ps": -34.34
+            },
+            {
+              "clock": "slink_tx_clk",
+              "sinks": 0
+            },
+            {
+              "clock": "clk_slow",
+              "sinks": 16,
+              "latency_min_ps": 1655.221802,
+              "latency_median_ps": 1655.371826,
+              "latency_max_ps": 1656.813843,
+              "worst_slew_ps": 50.269211
+            }
+          ],
+          "buffers": 256,
+          "buffer_area_um2": 5988.243200000012,
+          "worst_slew_ps": 100.480034
+        },
+        "front": {
+          "period_ps": 3500,
+          "area_um2": 105328.51839999751,
+          "clock_cells": 256,
+          "hold_buffers": 192,
+          "paths": 3875,
+          "achieved_ps": 3864.746,
+          "wns_ps": -364.746,
+          "tns_ps": -14629.916000000001,
+          "violators": 76,
+          "slew_violations": 0,
+          "cap_violations": 0,
+          "fanout_violations": 0,
+          "power_w": 0.0485,
+          "power_activity": "report_power of the judge's timer on the placed DEF: no activity file; the input ports take the input defaults (0.1 transitions per cycle, duty 0.5), the output of every flop takes density 0.01 per ns (0.00001 per ps) and duty 0.5 (set_power_activity), so no activity is propagated through registers, and the rest is propagated through the combinational cells; ideal clocks, placement parasitics",
+          "hold_buffers_logged": 192.0
+        }
+      },
+      "runs": [
+        {
+          "threads": 8,
+          "steps": [
+            {
+              "step": "1_yosys",
+              "status": "ok",
+              "wall_s": 6.4,
+              "cpu_s": 6.5,
+              "max_rss_mib": 90,
+              "sampled_peak_mib": 171,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "7.97 12.17 15.57"
+            },
+            {
+              "step": "1_synth",
+              "status": "ok",
+              "wall_s": 0.8,
+              "cpu_s": 0.8,
+              "max_rss_mib": 155,
+              "sampled_peak_mib": 156,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "7.49 12.00 15.50"
+            },
+            {
+              "step": "2_1_floorplan",
+              "status": "ok",
+              "wall_s": 4.4,
+              "cpu_s": 6.8,
+              "max_rss_mib": 182,
+              "sampled_peak_mib": 202,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "7.21 11.86 15.43"
+            },
+            {
+              "step": "2_2_floorplan_macro",
+              "status": "ok",
+              "wall_s": 1.0,
+              "cpu_s": 0.9,
+              "max_rss_mib": 136,
+              "sampled_peak_mib": 162,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "7.44 11.83 15.41"
+            },
+            {
+              "step": "2_3_floorplan_tapcell",
+              "status": "ok",
+              "wall_s": 0.8,
+              "cpu_s": 0.8,
+              "max_rss_mib": 138,
+              "sampled_peak_mib": 147,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "7.44 11.83 15.41"
+            },
+            {
+              "step": "2_4_floorplan_pdn",
+              "status": "ok",
+              "wall_s": 1.0,
+              "cpu_s": 0.9,
+              "max_rss_mib": 156,
+              "sampled_peak_mib": 182,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "7.44 11.83 15.41"
+            },
+            {
+              "step": "3_1_place_gp_skip_io",
+              "status": "ok",
+              "wall_s": 1.4,
+              "cpu_s": 5.4,
+              "max_rss_mib": 163,
+              "sampled_peak_mib": 189,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "7.44 11.83 15.41"
+            },
+            {
+              "step": "3_2_place_iop",
+              "status": "ok",
+              "wall_s": 1.0,
+              "cpu_s": 0.9,
+              "max_rss_mib": 145,
+              "sampled_peak_mib": 171,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "7.44 11.83 15.41"
+            },
+            {
+              "step": "3_3_place_gp",
+              "status": "ok",
+              "wall_s": 9.6,
+              "cpu_s": 22.4,
+              "max_rss_mib": 443,
+              "sampled_peak_mib": 470,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "7.64 11.80 15.38"
+            },
+            {
+              "step": "3_4_place_resized",
+              "status": "ok",
+              "wall_s": 4.2,
+              "cpu_s": 5.6,
+              "max_rss_mib": 291,
+              "sampled_peak_mib": 318,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "7.83 11.77 15.35"
+            },
+            {
+              "step": "3_5_place_dp",
+              "status": "ok",
+              "wall_s": 13.1,
+              "cpu_s": 9.3,
+              "max_rss_mib": 298,
+              "sampled_peak_mib": 325,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "8.01 11.74 15.32"
+            },
+            {
+              "step": "4_1_cts",
+              "status": "ok",
+              "wall_s": 12.5,
+              "cpu_s": 22.8,
+              "max_rss_mib": 323,
+              "sampled_peak_mib": 351,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "13.27 12.75 15.59"
+            }
+          ],
+          "wall_s": 56.2,
+          "cpu_s": 83.1,
+          "max_rss_mib": 443,
+          "sampled_peak_mib": 470
+        }
+      ],
+      "kept_step": "4_1_cts",
+      "loadavg_start": "7.97 12.17 15.57",
+      "loadavg_end": "12.11 12.51 15.47",
+      "log_dir": "out/corpus/20261231T045619Z-orfs-front-sky130/serial_link.default/search3500",
+      "clock_period_ps": 3500,
+      "period_source": "the search of the minimum period, target 3500 ps"
+    },
+    {
+      "design_id": "serial_link.default",
+      "cells_estimate": 10000,
+      "status": "ok",
+      "failed_step": null,
+      "first_error": null,
+      "error_code": null,
+      "cells": null,
+      "hpwl_dbu": null,
+      "overflow": null,
+      "hpwl_after_cts_dbu": null,
+      "cts": null,
+      "route": null,
+      "outputs": {
+        "clock_tree": {
+          "clocks": [
+            {
+              "clock": "clk",
+              "sinks": 219,
+              "latency_min_ps": 518.588013,
+              "latency_median_ps": 543.834229,
+              "latency_max_ps": 575.773987,
+              "worst_slew_ps": 96.700172,
+              "skew_ps": 49.15
+            },
+            {
+              "clock": "clk_sl",
+              "sinks": 1296,
+              "latency_min_ps": 787.384521,
+              "latency_median_ps": 825.653381,
+              "latency_max_ps": 842.806396,
+              "worst_slew_ps": 62.680527,
+              "skew_ps": -52.19
+            },
+            {
+              "clock": "clk_reg",
+              "sinks": 109,
+              "latency_min_ps": 345.004425,
+              "latency_median_ps": 353.127319,
+              "latency_max_ps": 356.960724,
+              "worst_slew_ps": 78.181755,
+              "skew_ps": 10.84
+            },
+            {
+              "clock": "slink_rcv_clk",
+              "sinks": 538,
+              "latency_min_ps": 621.055237,
+              "latency_median_ps": 630.870422,
+              "latency_max_ps": 634.99231,
+              "worst_slew_ps": 67.554459,
+              "skew_ps": -35.77
+            },
+            {
+              "clock": "slink_tx_clk",
+              "sinks": 0
+            },
+            {
+              "clock": "clk_slow",
+              "sinks": 16,
+              "latency_min_ps": 1700.760132,
+              "latency_median_ps": 1701.692383,
+              "latency_max_ps": 1702.004883,
+              "worst_slew_ps": 50.588268
+            }
+          ],
+          "buffers": 256,
+          "buffer_area_um2": 6008.262400000011,
+          "worst_slew_ps": 96.700172
+        },
+        "front": {
+          "period_ps": 3694,
+          "area_um2": 105178.37439999735,
+          "clock_cells": 256,
+          "hold_buffers": 204,
+          "paths": 3875,
+          "achieved_ps": 3839.118,
+          "wns_ps": -145.118,
+          "tns_ps": -595.467,
+          "violators": 15,
+          "slew_violations": 0,
+          "cap_violations": 0,
+          "fanout_violations": 0,
+          "power_w": 0.0463,
+          "power_activity": "report_power of the judge's timer on the placed DEF: no activity file; the input ports take the input defaults (0.1 transitions per cycle, duty 0.5), the output of every flop takes density 0.01 per ns (0.00001 per ps) and duty 0.5 (set_power_activity), so no activity is propagated through registers, and the rest is propagated through the combinational cells; ideal clocks, placement parasitics",
+          "hold_buffers_logged": 204.0
+        }
+      },
+      "runs": [
+        {
+          "threads": 8,
+          "steps": [
+            {
+              "step": "1_yosys",
+              "status": "ok",
+              "wall_s": 6.6,
+              "cpu_s": 6.7,
+              "max_rss_mib": 90,
+              "sampled_peak_mib": 171,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "12.11 12.51 15.47"
+            },
+            {
+              "step": "1_synth",
+              "status": "ok",
+              "wall_s": 0.8,
+              "cpu_s": 0.8,
+              "max_rss_mib": 155,
+              "sampled_peak_mib": 155,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.71 12.20 15.33"
+            },
+            {
+              "step": "2_1_floorplan",
+              "status": "ok",
+              "wall_s": 2.5,
+              "cpu_s": 3.4,
+              "max_rss_mib": 186,
+              "sampled_peak_mib": 202,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.71 12.20 15.33"
+            },
+            {
+              "step": "2_2_floorplan_macro",
+              "status": "ok",
+              "wall_s": 0.6,
+              "cpu_s": 0.6,
+              "max_rss_mib": 140,
+              "sampled_peak_mib": 138,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.71 12.20 15.33"
+            },
+            {
+              "step": "2_3_floorplan_tapcell",
+              "status": "ok",
+              "wall_s": 0.6,
+              "cpu_s": 0.6,
+              "max_rss_mib": 141,
+              "sampled_peak_mib": 138,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.09 12.05 15.27"
+            },
+            {
+              "step": "2_4_floorplan_pdn",
+              "status": "ok",
+              "wall_s": 0.8,
+              "cpu_s": 0.8,
+              "max_rss_mib": 156,
+              "sampled_peak_mib": 169,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.09 12.05 15.27"
+            },
+            {
+              "step": "3_1_place_gp_skip_io",
+              "status": "ok",
+              "wall_s": 1.0,
+              "cpu_s": 4.1,
+              "max_rss_mib": 163,
+              "sampled_peak_mib": 189,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.09 12.05 15.27"
+            },
+            {
+              "step": "3_2_place_iop",
+              "status": "ok",
+              "wall_s": 0.7,
+              "cpu_s": 0.6,
+              "max_rss_mib": 145,
+              "sampled_peak_mib": 170,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.09 12.05 15.27"
+            },
+            {
+              "step": "3_3_place_gp",
+              "status": "ok",
+              "wall_s": 7.2,
+              "cpu_s": 18.0,
+              "max_rss_mib": 443,
+              "sampled_peak_mib": 470,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "10.09 12.05 15.27"
+            },
+            {
+              "step": "3_4_place_resized",
+              "status": "ok",
+              "wall_s": 3.5,
+              "cpu_s": 4.8,
+              "max_rss_mib": 291,
+              "sampled_peak_mib": 318,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "9.45 11.85 15.17"
+            },
+            {
+              "step": "3_5_place_dp",
+              "status": "ok",
+              "wall_s": 4.4,
+              "cpu_s": 5.7,
+              "max_rss_mib": 298,
+              "sampled_peak_mib": 324,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "9.45 11.85 15.17"
+            },
+            {
+              "step": "4_1_cts",
+              "status": "ok",
+              "wall_s": 4.8,
+              "cpu_s": 8.5,
+              "max_rss_mib": 323,
+              "sampled_peak_mib": 350,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "9.09 11.73 15.11"
+            }
+          ],
+          "wall_s": 33.5,
+          "cpu_s": 54.6,
+          "max_rss_mib": 443,
+          "sampled_peak_mib": 470
+        }
+      ],
+      "kept_step": "4_1_cts",
+      "loadavg_start": "12.11 12.51 15.47",
+      "loadavg_end": "8.89 11.61 15.04",
+      "log_dir": "out/corpus/20261231T045619Z-orfs-front-sky130/serial_link.default/search3694",
+      "clock_period_ps": 3694,
+      "period_source": "the search of the minimum period, target 3694 ps"
+    },
+    {
+      "design_id": "serial_link.default",
+      "cells_estimate": 10000,
+      "status": "ok",
+      "failed_step": null,
+      "first_error": null,
+      "error_code": null,
+      "cells": null,
+      "hpwl_dbu": null,
+      "overflow": null,
+      "hpwl_after_cts_dbu": null,
+      "cts": null,
+      "route": null,
+      "outputs": {
+        "clock_tree": {
+          "clocks": [
+            {
+              "clock": "clk",
+              "sinks": 219,
+              "latency_min_ps": 503.972412,
+              "latency_median_ps": 506.745911,
+              "latency_max_ps": 542.072693,
+              "worst_slew_ps": 100.070335,
+              "skew_ps": -37.88
+            },
+            {
+              "clock": "clk_sl",
+              "sinks": 1296,
+              "latency_min_ps": 761.661194,
+              "latency_median_ps": 833.210083,
+              "latency_max_ps": 854.956238,
+              "worst_slew_ps": 66.641647,
+              "skew_ps": 93.3
+            },
+            {
+              "clock": "clk_reg",
+              "sinks": 109,
+              "latency_min_ps": 355.156067,
+              "latency_median_ps": 359.529236,
+              "latency_max_ps": 365.654175,
+              "worst_slew_ps": 80.105759,
+              "skew_ps": 8.5
+            },
+            {
+              "clock": "slink_rcv_clk",
+              "sinks": 538,
+              "latency_min_ps": 618.412415,
+              "latency_median_ps": 632.927368,
+              "latency_max_ps": 641.080261,
+              "worst_slew_ps": 66.926178,
+              "skew_ps": -35.95
+            },
+            {
+              "clock": "slink_tx_clk",
+              "sinks": 0
+            },
+            {
+              "clock": "clk_slow",
+              "sinks": 16,
+              "latency_min_ps": 1774.940308,
+              "latency_median_ps": 1775.278076,
+              "latency_max_ps": 1777.510498,
+              "worst_slew_ps": 49.470615
+            }
+          ],
+          "buffers": 256,
+          "buffer_area_um2": 6008.262400000012,
+          "worst_slew_ps": 100.070335
+        },
+        "front": {
+          "period_ps": 3791,
+          "area_um2": 104672.88959999764,
+          "clock_cells": 256,
+          "hold_buffers": 210,
+          "paths": 3875,
+          "achieved_ps": 3904.579,
+          "wns_ps": -113.579,
+          "tns_ps": -220.25099999999998,
+          "violators": 3,
+          "slew_violations": 0,
+          "cap_violations": 0,
+          "fanout_violations": 0,
+          "power_w": 0.0448,
+          "power_activity": "report_power of the judge's timer on the placed DEF: no activity file; the input ports take the input defaults (0.1 transitions per cycle, duty 0.5), the output of every flop takes density 0.01 per ns (0.00001 per ps) and duty 0.5 (set_power_activity), so no activity is propagated through registers, and the rest is propagated through the combinational cells; ideal clocks, placement parasitics",
+          "hold_buffers_logged": 210.0
+        }
+      },
+      "runs": [
+        {
+          "threads": 8,
+          "steps": [
+            {
+              "step": "1_yosys",
+              "status": "ok",
+              "wall_s": 6.5,
+              "cpu_s": 6.6,
+              "max_rss_mib": 90,
+              "sampled_peak_mib": 171,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "8.89 11.61 15.04"
+            },
+            {
+              "step": "1_synth",
+              "status": "ok",
+              "wall_s": 0.8,
+              "cpu_s": 0.8,
+              "max_rss_mib": 156,
+              "sampled_peak_mib": 158,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "8.41 11.47 14.97"
+            },
+            {
+              "step": "2_1_floorplan",
+              "status": "ok",
+              "wall_s": 2.3,
+              "cpu_s": 3.1,
+              "max_rss_mib": 185,
+              "sampled_peak_mib": 202,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "7.98 11.32 14.91"
+            },
+            {
+              "step": "2_2_floorplan_macro",
+              "status": "ok",
+              "wall_s": 0.6,
+              "cpu_s": 0.6,
+              "max_rss_mib": 140,
+              "sampled_peak_mib": 138,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "7.98 11.32 14.91"
+            },
+            {
+              "step": "2_3_floorplan_tapcell",
+              "status": "ok",
+              "wall_s": 0.6,
+              "cpu_s": 0.6,
+              "max_rss_mib": 141,
+              "sampled_peak_mib": 138,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "7.98 11.32 14.91"
+            },
+            {
+              "step": "2_4_floorplan_pdn",
+              "status": "ok",
+              "wall_s": 0.8,
+              "cpu_s": 0.8,
+              "max_rss_mib": 156,
+              "sampled_peak_mib": 169,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "7.98 11.32 14.91"
+            },
+            {
+              "step": "3_1_place_gp_skip_io",
+              "status": "ok",
+              "wall_s": 1.2,
+              "cpu_s": 4.2,
+              "max_rss_mib": 163,
+              "sampled_peak_mib": 189,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "7.98 11.32 14.91"
+            },
+            {
+              "step": "3_2_place_iop",
+              "status": "ok",
+              "wall_s": 0.7,
+              "cpu_s": 0.6,
+              "max_rss_mib": 145,
+              "sampled_peak_mib": 170,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "7.66 11.20 14.85"
+            },
+            {
+              "step": "3_3_place_gp",
+              "status": "ok",
+              "wall_s": 6.9,
+              "cpu_s": 16.6,
+              "max_rss_mib": 443,
+              "sampled_peak_mib": 471,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "7.66 11.20 14.85"
+            },
+            {
+              "step": "3_4_place_resized",
+              "status": "ok",
+              "wall_s": 3.3,
+              "cpu_s": 4.5,
+              "max_rss_mib": 291,
+              "sampled_peak_mib": 318,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "7.37 11.08 14.79"
+            },
+            {
+              "step": "3_5_place_dp",
+              "status": "ok",
+              "wall_s": 4.0,
+              "cpu_s": 5.1,
+              "max_rss_mib": 298,
+              "sampled_peak_mib": 325,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "6.94 10.93 14.72"
+            },
+            {
+              "step": "4_1_cts",
+              "status": "ok",
+              "wall_s": 4.6,
+              "cpu_s": 7.9,
+              "max_rss_mib": 322,
+              "sampled_peak_mib": 349,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "6.94 10.87 14.68"
+            }
+          ],
+          "wall_s": 32.3,
+          "cpu_s": 51.4,
+          "max_rss_mib": 443,
+          "sampled_peak_mib": 471
+        }
+      ],
+      "kept_step": "4_1_cts",
+      "loadavg_start": "8.89 11.61 15.04",
+      "loadavg_end": "6.79 10.77 14.63",
+      "log_dir": "out/corpus/20261231T045619Z-orfs-front-sky130/serial_link.default/search3791",
+      "clock_period_ps": 3791,
+      "period_source": "the search of the minimum period, target 3791 ps"
+    },
+    {
+      "design_id": "serial_link.default",
+      "cells_estimate": 10000,
+      "status": "ok",
+      "failed_step": null,
+      "first_error": null,
+      "error_code": null,
+      "cells": null,
+      "hpwl_dbu": null,
+      "overflow": null,
+      "hpwl_after_cts_dbu": null,
+      "cts": null,
+      "route": null,
+      "outputs": {
+        "clock_tree": {
+          "clocks": [
+            {
+              "clock": "clk",
+              "sinks": 219,
+              "latency_min_ps": 532.308411,
+              "latency_median_ps": 537.672852,
+              "latency_max_ps": 578.747681,
+              "worst_slew_ps": 98.262375,
+              "skew_ps": -46.44
+            },
+            {
+              "clock": "clk_sl",
+              "sinks": 1296,
+              "latency_min_ps": 776.9953,
+              "latency_median_ps": 821.913025,
+              "latency_max_ps": 839.589539,
+              "worst_slew_ps": 71.116104,
+              "skew_ps": 62.15
+            },
+            {
+              "clock": "clk_reg",
+              "sinks": 109,
+              "latency_min_ps": 344.958862,
+              "latency_median_ps": 349.198395,
+              "latency_max_ps": 355.536926,
+              "worst_slew_ps": 79.589973,
+              "skew_ps": 9.99
+            },
+            {
+              "clock": "slink_rcv_clk",
+              "sinks": 538,
+              "latency_min_ps": 620.000671,
+              "latency_median_ps": 628.469788,
+              "latency_max_ps": 633.544434,
+              "worst_slew_ps": 63.81147,
+              "skew_ps": -31.22
+            },
+            {
+              "clock": "slink_tx_clk",
+              "sinks": 0
+            },
+            {
+              "clock": "clk_slow",
+              "sinks": 16,
+              "latency_min_ps": 1656.493408,
+              "latency_median_ps": 1657.150391,
+              "latency_max_ps": 1657.468262,
+              "worst_slew_ps": 47.885216
+            }
+          ],
+          "buffers": 259,
+          "buffer_area_um2": 6084.585600000013,
+          "worst_slew_ps": 98.262375
+        },
+        "front": {
+          "period_ps": 3840,
+          "area_um2": 104630.3487999978,
+          "clock_cells": 259,
+          "hold_buffers": 184,
+          "paths": 3875,
+          "achieved_ps": 3808.08,
+          "wns_ps": 0.0,
+          "tns_ps": -0.0,
+          "violators": 0,
+          "slew_violations": 0,
+          "cap_violations": 0,
+          "fanout_violations": 0,
+          "power_w": 0.0444,
+          "power_activity": "report_power of the judge's timer on the placed DEF: no activity file; the input ports take the input defaults (0.1 transitions per cycle, duty 0.5), the output of every flop takes density 0.01 per ns (0.00001 per ps) and duty 0.5 (set_power_activity), so no activity is propagated through registers, and the rest is propagated through the combinational cells; ideal clocks, placement parasitics",
+          "hold_buffers_logged": 184.0
+        }
+      },
+      "runs": [
+        {
+          "threads": 8,
+          "steps": [
+            {
+              "step": "1_yosys",
+              "status": "ok",
+              "wall_s": 6.4,
+              "cpu_s": 6.5,
+              "max_rss_mib": 90,
+              "sampled_peak_mib": 171,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "6.48 10.64 14.56"
+            },
+            {
+              "step": "1_synth",
+              "status": "ok",
+              "wall_s": 0.8,
+              "cpu_s": 0.8,
+              "max_rss_mib": 155,
+              "sampled_peak_mib": 170,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "6.12 10.50 14.50"
+            },
+            {
+              "step": "2_1_floorplan",
+              "status": "ok",
+              "wall_s": 2.3,
+              "cpu_s": 3.0,
+              "max_rss_mib": 185,
+              "sampled_peak_mib": 202,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "6.12 10.50 14.50"
+            },
+            {
+              "step": "2_2_floorplan_macro",
+              "status": "ok",
+              "wall_s": 0.6,
+              "cpu_s": 0.6,
+              "max_rss_mib": 140,
+              "sampled_peak_mib": 140,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "6.12 10.50 14.50"
+            },
+            {
+              "step": "2_3_floorplan_tapcell",
+              "status": "ok",
+              "wall_s": 0.6,
+              "cpu_s": 0.6,
+              "max_rss_mib": 141,
+              "sampled_peak_mib": 139,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "5.87 10.37 14.43"
+            },
+            {
+              "step": "2_4_floorplan_pdn",
+              "status": "ok",
+              "wall_s": 0.8,
+              "cpu_s": 0.8,
+              "max_rss_mib": 155,
+              "sampled_peak_mib": 172,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "5.87 10.37 14.43"
+            },
+            {
+              "step": "3_1_place_gp_skip_io",
+              "status": "ok",
+              "wall_s": 1.0,
+              "cpu_s": 4.1,
+              "max_rss_mib": 163,
+              "sampled_peak_mib": 189,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "5.87 10.37 14.43"
+            },
+            {
+              "step": "3_2_place_iop",
+              "status": "ok",
+              "wall_s": 0.6,
+              "cpu_s": 0.6,
+              "max_rss_mib": 145,
+              "sampled_peak_mib": 170,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "5.87 10.37 14.43"
+            },
+            {
+              "step": "3_3_place_gp",
+              "status": "ok",
+              "wall_s": 6.6,
+              "cpu_s": 15.1,
+              "max_rss_mib": 443,
+              "sampled_peak_mib": 470,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "5.87 10.37 14.43"
+            },
+            {
+              "step": "3_4_place_resized",
+              "status": "ok",
+              "wall_s": 3.4,
+              "cpu_s": 4.5,
+              "max_rss_mib": 291,
+              "sampled_peak_mib": 318,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "5.50 10.14 14.32"
+            },
+            {
+              "step": "3_5_place_dp",
+              "status": "ok",
+              "wall_s": 4.1,
+              "cpu_s": 5.2,
+              "max_rss_mib": 298,
+              "sampled_peak_mib": 325,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "5.50 10.14 14.32"
+            },
+            {
+              "step": "4_1_cts",
+              "status": "ok",
+              "wall_s": 9.6,
+              "cpu_s": 9.8,
+              "max_rss_mib": 320,
+              "sampled_peak_mib": 347,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "5.22 10.01 14.25"
+            }
+          ],
+          "wall_s": 36.8,
+          "cpu_s": 51.6,
+          "max_rss_mib": 443,
+          "sampled_peak_mib": 470
+        }
+      ],
+      "kept_step": "4_1_cts",
+      "loadavg_start": "6.79 10.77 14.63",
+      "loadavg_end": "13.97 11.72 14.73",
+      "log_dir": "out/corpus/20261231T045619Z-orfs-front-sky130/serial_link.default/search3840",
+      "clock_period_ps": 3840,
+      "period_source": "the search of the minimum period, target 3840 ps"
+    },
+    {
+      "design_id": "serial_link.default",
+      "cells_estimate": 10000,
+      "status": "ok",
+      "failed_step": null,
+      "first_error": null,
+      "error_code": null,
+      "cells": null,
+      "hpwl_dbu": null,
+      "overflow": null,
+      "hpwl_after_cts_dbu": null,
+      "cts": null,
+      "route": null,
+      "outputs": {
+        "clock_tree": {
+          "clocks": [
+            {
+              "clock": "clk",
+              "sinks": 219,
+              "latency_min_ps": 516.612549,
+              "latency_median_ps": 540.061646,
+              "latency_max_ps": 573.627563,
+              "worst_slew_ps": 96.633423,
+              "skew_ps": 56.39
+            },
+            {
+              "clock": "clk_sl",
+              "sinks": 1296,
+              "latency_min_ps": 775.651367,
+              "latency_median_ps": 820.109985,
+              "latency_max_ps": 848.939819,
+              "worst_slew_ps": 74.50959,
+              "skew_ps": 72.17
+            },
+            {
+              "clock": "clk_reg",
+              "sinks": 109,
+              "latency_min_ps": 342.829834,
+              "latency_median_ps": 350.833466,
+              "latency_max_ps": 358.114899,
+              "worst_slew_ps": 80.882866,
+              "skew_ps": 14.8
+            },
+            {
+              "clock": "slink_rcv_clk",
+              "sinks": 538,
+              "latency_min_ps": 610.979126,
+              "latency_median_ps": 632.697754,
+              "latency_max_ps": 641.217773,
+              "worst_slew_ps": 69.084145,
+              "skew_ps": -41.65
+            },
+            {
+              "clock": "slink_tx_clk",
+              "sinks": 0
+            },
+            {
+              "clock": "clk_slow",
+              "sinks": 16,
+              "latency_min_ps": 1665.081299,
+              "latency_median_ps": 1667.00293,
+              "latency_max_ps": 1667.301514,
+              "worst_slew_ps": 48.768421
+            }
+          ],
+          "buffers": 256,
+          "buffer_area_um2": 6008.262400000012,
+          "worst_slew_ps": 96.633423
+        },
+        "front": {
+          "period_ps": 3815,
+          "area_um2": 104796.75839999777,
+          "clock_cells": 256,
+          "hold_buffers": 192,
+          "paths": 3875,
+          "achieved_ps": 3805.318,
+          "wns_ps": 0.0,
+          "tns_ps": -0.0,
+          "violators": 0,
+          "slew_violations": 0,
+          "cap_violations": 0,
+          "fanout_violations": 0,
+          "power_w": 0.0448,
+          "power_activity": "report_power of the judge's timer on the placed DEF: no activity file; the input ports take the input defaults (0.1 transitions per cycle, duty 0.5), the output of every flop takes density 0.01 per ns (0.00001 per ps) and duty 0.5 (set_power_activity), so no activity is propagated through registers, and the rest is propagated through the combinational cells; ideal clocks, placement parasitics",
+          "hold_buffers_logged": 192.0
+        }
+      },
+      "runs": [
+        {
+          "threads": 8,
+          "steps": [
+            {
+              "step": "1_yosys",
+              "status": "ok",
+              "wall_s": 7.4,
+              "cpu_s": 7.4,
+              "max_rss_mib": 90,
+              "sampled_peak_mib": 171,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "13.97 11.72 14.73"
+            },
+            {
+              "step": "1_synth",
+              "status": "ok",
+              "wall_s": 1.1,
+              "cpu_s": 1.0,
+              "max_rss_mib": 156,
+              "sampled_peak_mib": 178,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "13.07 11.60 14.65"
+            },
+            {
+              "step": "2_1_floorplan",
+              "status": "ok",
+              "wall_s": 3.2,
+              "cpu_s": 4.0,
+              "max_rss_mib": 185,
+              "sampled_peak_mib": 202,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "13.07 11.60 14.65"
+            },
+            {
+              "step": "2_2_floorplan_macro",
+              "status": "ok",
+              "wall_s": 0.6,
+              "cpu_s": 0.6,
+              "max_rss_mib": 140,
+              "sampled_peak_mib": 139,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "12.82 11.57 14.63"
+            },
+            {
+              "step": "2_3_floorplan_tapcell",
+              "status": "ok",
+              "wall_s": 0.6,
+              "cpu_s": 0.6,
+              "max_rss_mib": 141,
+              "sampled_peak_mib": 139,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "12.82 11.57 14.63"
+            },
+            {
+              "step": "2_4_floorplan_pdn",
+              "status": "ok",
+              "wall_s": 0.8,
+              "cpu_s": 0.8,
+              "max_rss_mib": 156,
+              "sampled_peak_mib": 171,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "12.82 11.57 14.63"
+            },
+            {
+              "step": "3_1_place_gp_skip_io",
+              "status": "ok",
+              "wall_s": 1.0,
+              "cpu_s": 4.1,
+              "max_rss_mib": 163,
+              "sampled_peak_mib": 189,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "12.82 11.57 14.63"
+            },
+            {
+              "step": "3_2_place_iop",
+              "status": "ok",
+              "wall_s": 0.7,
+              "cpu_s": 0.6,
+              "max_rss_mib": 145,
+              "sampled_peak_mib": 170,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "12.82 11.57 14.63"
+            },
+            {
+              "step": "3_3_place_gp",
+              "status": "ok",
+              "wall_s": 6.6,
+              "cpu_s": 15.0,
+              "max_rss_mib": 443,
+              "sampled_peak_mib": 470,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "12.82 11.57 14.63"
+            },
+            {
+              "step": "3_4_place_resized",
+              "status": "ok",
+              "wall_s": 3.2,
+              "cpu_s": 4.5,
+              "max_rss_mib": 291,
+              "sampled_peak_mib": 318,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "11.79 11.39 14.54"
+            },
+            {
+              "step": "3_5_place_dp",
+              "status": "ok",
+              "wall_s": 4.0,
+              "cpu_s": 5.2,
+              "max_rss_mib": 298,
+              "sampled_peak_mib": 325,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "11.79 11.39 14.54"
+            },
+            {
+              "step": "4_1_cts",
+              "status": "ok",
+              "wall_s": 4.2,
+              "cpu_s": 7.5,
+              "max_rss_mib": 322,
+              "sampled_peak_mib": 349,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "11.01 11.23 14.47"
+            }
+          ],
+          "wall_s": 33.4,
+          "cpu_s": 51.3,
+          "max_rss_mib": 443,
+          "sampled_peak_mib": 470
+        }
+      ],
+      "kept_step": "4_1_cts",
+      "loadavg_start": "13.97 11.72 14.73",
+      "loadavg_end": "9.99 11.01 14.36",
+      "log_dir": "out/corpus/20261231T045619Z-orfs-front-sky130/serial_link.default/search3815",
+      "clock_period_ps": 3815,
+      "period_source": "the search of the minimum period, target 3815 ps"
+    },
+    {
+      "design_id": "serial_link.default",
+      "cells_estimate": 10000,
+      "status": "ok",
+      "failed_step": null,
+      "first_error": null,
+      "error_code": null,
+      "cells": null,
+      "hpwl_dbu": null,
+      "overflow": null,
+      "hpwl_after_cts_dbu": null,
+      "cts": null,
+      "route": null,
+      "outputs": {
+        "clock_tree": {
+          "clocks": [
+            {
+              "clock": "clk",
+              "sinks": 219,
+              "latency_min_ps": 506.599823,
+              "latency_median_ps": 510.705414,
+              "latency_max_ps": 551.250122,
+              "worst_slew_ps": 100.16861,
+              "skew_ps": 44.54
+            },
+            {
+              "clock": "clk_sl",
+              "sinks": 1296,
+              "latency_min_ps": 775.953247,
+              "latency_median_ps": 834.639709,
+              "latency_max_ps": 853.807861,
+              "worst_slew_ps": 66.603043,
+              "skew_ps": -74.89
+            },
+            {
+              "clock": "clk_reg",
+              "sinks": 109,
+              "latency_min_ps": 343.305847,
+              "latency_median_ps": 351.686218,
+              "latency_max_ps": 356.467346,
+              "worst_slew_ps": 82.46434,
+              "skew_ps": 10.97
+            },
+            {
+              "clock": "slink_rcv_clk",
+              "sinks": 538,
+              "latency_min_ps": 615.870728,
+              "latency_median_ps": 626.064819,
+              "latency_max_ps": 633.083313,
+              "worst_slew_ps": 66.792168,
+              "skew_ps": -34.31
+            },
+            {
+              "clock": "slink_tx_clk",
+              "sinks": 0
+            },
+            {
+              "clock": "clk_slow",
+              "sinks": 16,
+              "latency_min_ps": 1666.303467,
+              "latency_median_ps": 1666.782715,
+              "latency_max_ps": 1667.180786,
+              "worst_slew_ps": 49.170208
+            }
+          ],
+          "buffers": 255,
+          "buffer_area_um2": 5984.489600000012,
+          "worst_slew_ps": 100.16861
+        },
+        "front": {
+          "period_ps": 3425,
+          "area_um2": 105391.07839999719,
+          "clock_cells": 255,
+          "hold_buffers": 180,
+          "paths": 3875,
+          "achieved_ps": 3785.58,
+          "wns_ps": -360.58,
+          "tns_ps": -15613.004999999996,
+          "violators": 93,
+          "slew_violations": 0,
+          "cap_violations": 0,
+          "fanout_violations": 0,
+          "power_w": 0.0494,
+          "power_activity": "report_power of the judge's timer on the placed DEF: no activity file; the input ports take the input defaults (0.1 transitions per cycle, duty 0.5), the output of every flop takes density 0.01 per ns (0.00001 per ps) and duty 0.5 (set_power_activity), so no activity is propagated through registers, and the rest is propagated through the combinational cells; ideal clocks, placement parasitics",
+          "hold_buffers_logged": 180.0
+        }
+      },
+      "runs": [
+        {
+          "threads": 8,
+          "steps": [
+            {
+              "step": "1_yosys",
+              "status": "ok",
+              "wall_s": 6.4,
+              "cpu_s": 6.4,
+              "max_rss_mib": 90,
+              "sampled_peak_mib": 171,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "9.99 11.01 14.36"
+            },
+            {
+              "step": "1_synth",
+              "status": "ok",
+              "wall_s": 0.8,
+              "cpu_s": 0.8,
+              "max_rss_mib": 155,
+              "sampled_peak_mib": 166,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "9.35 10.86 14.29"
+            },
+            {
+              "step": "2_1_floorplan",
+              "status": "ok",
+              "wall_s": 4.3,
+              "cpu_s": 7.5,
+              "max_rss_mib": 186,
+              "sampled_peak_mib": 202,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "9.35 10.86 14.29"
+            },
+            {
+              "step": "2_2_floorplan_macro",
+              "status": "ok",
+              "wall_s": 0.6,
+              "cpu_s": 0.6,
+              "max_rss_mib": 140,
+              "sampled_peak_mib": 139,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "8.76 10.71 14.23"
+            },
+            {
+              "step": "2_3_floorplan_tapcell",
+              "status": "ok",
+              "wall_s": 0.6,
+              "cpu_s": 0.6,
+              "max_rss_mib": 141,
+              "sampled_peak_mib": 139,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "8.76 10.71 14.23"
+            },
+            {
+              "step": "2_4_floorplan_pdn",
+              "status": "ok",
+              "wall_s": 0.8,
+              "cpu_s": 0.8,
+              "max_rss_mib": 156,
+              "sampled_peak_mib": 172,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "8.22 10.57 14.16"
+            },
+            {
+              "step": "3_1_place_gp_skip_io",
+              "status": "ok",
+              "wall_s": 1.0,
+              "cpu_s": 4.0,
+              "max_rss_mib": 163,
+              "sampled_peak_mib": 189,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "8.22 10.57 14.16"
+            },
+            {
+              "step": "3_2_place_iop",
+              "status": "ok",
+              "wall_s": 0.6,
+              "cpu_s": 0.6,
+              "max_rss_mib": 145,
+              "sampled_peak_mib": 170,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "8.22 10.57 14.16"
+            },
+            {
+              "step": "3_3_place_gp",
+              "status": "ok",
+              "wall_s": 7.0,
+              "cpu_s": 18.1,
+              "max_rss_mib": 444,
+              "sampled_peak_mib": 471,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "8.22 10.57 14.16"
+            },
+            {
+              "step": "3_4_place_resized",
+              "status": "ok",
+              "wall_s": 3.3,
+              "cpu_s": 4.4,
+              "max_rss_mib": 292,
+              "sampled_peak_mib": 319,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "7.72 10.42 14.10"
+            },
+            {
+              "step": "3_5_place_dp",
+              "status": "ok",
+              "wall_s": 4.0,
+              "cpu_s": 5.1,
+              "max_rss_mib": 298,
+              "sampled_peak_mib": 325,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "7.26 10.28 14.03"
+            },
+            {
+              "step": "4_1_cts",
+              "status": "ok",
+              "wall_s": 8.8,
+              "cpu_s": 18.5,
+              "max_rss_mib": 323,
+              "sampled_peak_mib": 350,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null,
+              "loadavg": "6.84 10.15 13.97"
+            }
+          ],
+          "wall_s": 38.2,
+          "cpu_s": 67.4,
+          "max_rss_mib": 444,
+          "sampled_peak_mib": 471
+        }
+      ],
+      "kept_step": "4_1_cts",
+      "loadavg_start": "9.99 11.01 14.36",
+      "loadavg_end": "6.18 9.89 13.84",
+      "log_dir": "out/corpus/20261231T045619Z-orfs-front-sky130/serial_link.default/search3425",
+      "clock_period_ps": 3425,
+      "period_source": "the search of the minimum period, target 3425 ps"
+    }
+  ],
+  "skipped": [],
+  "issues": {}
+}
