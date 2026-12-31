@@ -207,6 +207,8 @@ struct Builder<'a> {
     root_load: f64,
     /// See `NetBuild::root_over`.
     root_over: Option<Over>,
+    /// See `NetBuild::driver_kept`.
+    driver_kept: bool,
     vg_work: u64,
     vg_candidates: u64,
     /// The candidate spacing of the dynamic program of this net, set at its first use.
@@ -274,6 +276,7 @@ pub fn build_net(input: &NetInput<'_>) -> Result<NetBuild, Diagnostic> {
         levels: 0,
         root_load: 0.0,
         root_over: None,
+        driver_kept: false,
         vg_work: 0,
         vg_candidates: 0,
         step: std::cell::OnceCell::new(),
@@ -293,6 +296,7 @@ pub fn build_net(input: &NetInput<'_>) -> Result<NetBuild, Diagnostic> {
         levels: b.levels,
         root_load_ff: b.root_load,
         root_over: b.root_over,
+        driver_kept: b.driver_kept,
         vg_work: b.vg_work,
         vg_candidates: b.vg_candidates,
         sinks: input.segments.iter().map(|s| s.sinks.len() as u64).sum(),
@@ -360,6 +364,7 @@ fn run_builder<'a>(
         levels: 0,
         root_load: 0.0,
         root_over: None,
+        driver_kept: false,
         vg_work: 0,
         vg_candidates: 0,
         step: step.map_or_else(std::cell::OnceCell::new, std::cell::OnceCell::from),
@@ -1826,6 +1831,7 @@ impl Builder<'_> {
         let port_bound =
             !seg.ports.is_empty() || matches!(seg.entry, Entry::Port(_) | Entry::TopPort(_));
         let can_move_input = matches!(seg.entry, Entry::Driver(_) | Entry::Pin(_));
+        let keep_driver = input.keep_driver && matches!(seg.entry, Entry::Driver(_));
         let top = match (seg.entry, input.driver) {
             (Entry::Driver(_), Some(d)) => Top::Driver {
                 cap: d.max_cap,
@@ -1965,7 +1971,10 @@ impl Builder<'_> {
                         // Far fixed loads within one stage at their own place: a buffer there
                         // drives them, and its input joins the terminals, so the levels and the
                         // repeaters bridge the wire from the entry to it.
-                        let why = if can_move_input {
+                        let why = if keep_driver {
+                            self.driver_kept = true;
+                            Some("an exception names the net, so its driver stays".to_owned())
+                        } else if can_move_input {
                             let mut why: Vec<String> = Vec::new();
                             if !matches!(over, Over::PinCap(..) | Over::Fanout(..)) {
                                 match self.drive_far(seg.module, seg.net, &fixed)? {
@@ -2028,7 +2037,9 @@ impl Builder<'_> {
                         continue;
                     }
                     // Nothing can be put in front of a port-bound net entered through a port.
-                    if can_move_input {
+                    if keep_driver {
+                        self.driver_kept = true;
+                    } else if can_move_input {
                         // With the input buffer the terminals and its input pin share the input net.
                         let bi = if let Some(i) = drive_buf {
                             i

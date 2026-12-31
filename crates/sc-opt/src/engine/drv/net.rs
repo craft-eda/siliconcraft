@@ -565,9 +565,10 @@ fn pin_loads(n: &Net) -> Vec<usize> {
 /// (an input port that feeds it, two ports of one net, a net through a module boundary). So does
 /// the load of a port above the capacitance limit of every buffer: the net of the port would
 /// break its limit behind a buffer too, and only the driver can be large enough. A port also stays
-/// when an exception names its net ([`through_net`]) and the net has another load: a load that
-/// moves to the new net of the driver is no longer reached through the net of the port, and the
-/// exception would stop covering its paths.
+/// when an exception names its net and the net has another load
+/// ([`sc_timing::Timer::is_shared_through`]): a load that moves to the new net of the driver is
+/// no longer reached through the net of the port, and the exception would stop covering its
+/// paths.
 fn port_in_reach(cx: &Cx<'_>, n: &Net) -> Option<PortLoad> {
     if cx.p.faults.port_load_stays {
         return None;
@@ -587,17 +588,8 @@ fn port_in_reach(cx: &Cx<'_>, n: &Net) -> Option<PortLoad> {
         && here(driver)
         && n.sink_pins.iter().flatten().all(|&p| here(p));
     let held = cx.p.faults.port_load_any || n.ns.sinks[sink].cap_ff <= repeater_cap_limits(cx, n).1;
-    let covered = !cx.p.faults.port_load_through && n.ns.sinks.len() > 1 && through_net(cx, n);
+    let covered = !cx.p.faults.port_load_through && cx.rd.drc.timer().is_shared_through(n.flat);
     (one_net && held && !covered).then_some(PortLoad { sink, driver })
-}
-
-/// Whether the `-through` lists of the exceptions have the driver and every sink of the net, as
-/// they do when one names the net. Lists that name each of these pins read the same: the port of
-/// such a net then stays on the driver with no need, and no path loses its exception.
-fn through_net(cx: &Cx<'_>, n: &Net) -> bool {
-    let t = cx.rd.drc.timer();
-    t.net_driver(n.flat).is_some_and(|v| t.is_through(v))
-        && n.ns.sink_vertex.iter().all(|&v| t.is_through(VertexId(v)))
 }
 
 /// The loads of the walk: the sinks that are pins, and the output port in reach, with its place

@@ -55,6 +55,10 @@ pub struct NetInput<'a> {
     /// `select = stage`: the root of the net also has to be one stage of the largest buffer, besides
     /// meeting the limits of its driver.
     pub root_stage: bool,
+    /// The driver stays on its net: a `-through` list of an exception names the net and it has
+    /// more than one load, so a load that followed the driver to a new net would leave the
+    /// exception (`OPT0302`).
+    pub keep_driver: bool,
     /// A net that the step model of the remap prices as a tree (`opt.buffer.timing_trees`):
     /// the tree it gets is built for the required times of its sinks. `None` for any other net.
     pub crit: Option<CritNet>,
@@ -100,6 +104,8 @@ pub struct NetBuild {
     /// driver but is above the one stage of the largest buffer that `select = stage` asks
     /// (`NetInput::root_stage`): no design rule is broken (`OPT0300`, counted by the caller).
     pub root_over: Option<sc_buffer::cluster::Over>,
+    /// A buffer in front of the ports of the net was left out for [`NetInput::keep_driver`].
+    pub driver_kept: bool,
     /// The work of the dynamic programs of the net: one unit per solution pair merged and per
     /// solution and buffer tried at a candidate.
     pub vg_work: u64,

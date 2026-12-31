@@ -249,6 +249,9 @@ pub enum TreesFault {
     /// The note `OPT0300` for the roots left above one stage of the largest buffer is not raised
     /// (`trees.no_root_over_note`).
     NoRootOverNote,
+    /// The driver of a net that a `-through` list names moves to a new net with its other loads
+    /// (`trees.through_driver_moves`).
+    ThroughDriverMoves,
 }
 
 /// A fault of the removal of buffers (pass `remove_buffers`).
@@ -1385,6 +1388,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "trees.gain_met_taken",
     "trees.gain_no_fill",
     "trees.no_root_over_note",
+    "trees.through_driver_moves",
     "remove.clock_goes",
     "remove.loop_is_root",
     "remove.not_plain_goes",
@@ -1508,7 +1512,7 @@ mod bit_tests {
             ),
             (
                 Fault::Trees(TreesFault::ThresholdExclusive),
-                Fault::Trees(TreesFault::NoRootOverNote),
+                Fault::Trees(TreesFault::ThroughDriverMoves),
             ),
             (
                 Fault::Remove(RemoveFault::FixedGoes),
@@ -1629,9 +1633,9 @@ impl DrvFault {
 
 #[cfg(feature = "testing")]
 impl TreesFault {
-    /// The number of variants: the last one plus one. A variant added after `NoRootOverNote`
+    /// The number of variants: the last one plus one. A variant added after `ThroughDriverMoves`
     /// changes this line.
-    const COUNT: u8 = TreesFault::NoRootOverNote as u8 + 1;
+    const COUNT: u8 = TreesFault::ThroughDriverMoves as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

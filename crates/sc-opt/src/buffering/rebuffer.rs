@@ -1269,6 +1269,7 @@ fn body(
             untimed: super::source::Untimed::default(),
             crit_slacks: &[],
             root_stage: false,
+            keep_through: true,
             dont_touch: &marks,
         };
         let env = Env {
@@ -1420,6 +1421,7 @@ fn body(
                 untimed: super::source::Untimed::default(),
                 crit_slacks: &[],
                 root_stage: false,
+                keep_through: true,
                 dont_touch: &marks,
             };
             let env = Env {

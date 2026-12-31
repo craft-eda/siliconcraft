@@ -57,6 +57,8 @@ pub const NO_PROGRESS: Code = Code::warning("OPT0018");
 pub const ROOT_OVER_STAGE: Code = Code::note("OPT0300");
 /// A driver is over its slew limit with one buffer input at its pin: no tree meets the limit.
 pub const DRIVER_SLEW: Code = Code::warning("OPT0301");
+/// Nets whose driver stays on the net because a timing exception names it.
+pub const DRIVER_KEPT: Code = Code::note("OPT0302");
 /// A net was skipped: its driver is three-state.
 pub const SKIP_TRISTATE: Code = Code::note("OPT0021");
 /// A net was skipped: it is constant.
@@ -615,6 +617,11 @@ pub const CODES: &[CodeInfo] = &[
         code: DRIVER_SLEW,
         summary: "driver over its slew limit whatever the tree",
         explanation: "The driver of the net is over its transition limit (at `opt.buffer.limit_share`) even with one buffer input at its own pin, so no tree of buffers meets the limit. The slew at the inputs of the driver is too large, or the driver is too weak: a repair of the nets in front of it or a larger cell is needed, which the tree step does not make. The tree is left as it is. Severity: warning.",
+    },
+    CodeInfo {
+        code: DRIVER_KEPT,
+        summary: "driver kept on a net that an exception names",
+        explanation: "The loads at the ports of a net are to go behind a buffer that drives the net, which moves the driver to a new net together with the other loads. A `-through` list of a timing exception names the net, so the loads that follow the driver would leave the exception. The driver stays on the net with no buffer in front of the ports, and the tree is built on the other loads. The ports can stay over a limit, which the other notes of the step and the design-rule check name. The note gives the count of these nets and the first. Severity: note.",
     },
     CodeInfo {
         code: DP_SINKS,
@@ -1396,6 +1403,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 183);
+        assert_eq!(CODES.len(), 184);
     }
 }

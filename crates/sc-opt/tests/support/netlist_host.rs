@@ -115,6 +115,7 @@ fn trees_fault_of(name: &str) -> Option<TreesFault> {
         "trees.gain_met_taken" => TreesFault::GainMetTaken,
         "trees.gain_no_fill" => TreesFault::GainNoFill,
         "trees.no_root_over_note" => TreesFault::NoRootOverNote,
+        "trees.through_driver_moves" => TreesFault::ThroughDriverMoves,
         _ => return None,
     })
 }

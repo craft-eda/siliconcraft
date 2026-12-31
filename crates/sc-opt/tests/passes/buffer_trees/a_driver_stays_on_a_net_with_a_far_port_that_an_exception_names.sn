@@ -1,0 +1,102 @@
+# RUN: netlist(buffer_trees{select="stage"})
+# MUTATE: trees.through_driver_moves
+sc.netlist 1
+liberty ../../libs/sky130.lib
+tech_lef ../../libs/sky130.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_4.lef
+wire_rc 0.0005 0.4
+sdc create_clock -name clk -period 10
+sdc set_input_delay 0 -clock clk [get_ports {a}]
+sdc set_output_delay 0 -clock clk [get_ports {y z}]
+sdc set_multicycle_path 2 -through [get_nets y]
+sdc set_load 0.009208 [get_ports {y z}]
+die 0 0 5100000 100000
+pin a 0 50000
+pin y 5000000 50000
+pin z 60000 0
+place d 1000 50000
+place s 50000 20000
+module top (a, y, z);
+  input a;
+  output y;
+  output z;
+  sky130_fd_sc_hd__inv_1 d (.A(a), .Y(y));
+  sky130_fd_sc_hd__inv_1 s (.A(y), .Y(z));
+endmodule
+# CHECK: sc.netlist 1
+# CHECK-NEXT: liberty ../../libs/sky130.lib
+# CHECK-NEXT: tech_lef ../../libs/sky130.tlef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__buf_8.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__inv_4.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__inv_8.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__ebufn_2.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__ebufn_4.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__nand2_2.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__nand2_4.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__ha_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__ha_2.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__ha_4.lef
+# CHECK-NEXT: wire_rc 0.0005 0.4
+# CHECK-NEXT: sdc create_clock -name clk -period 10
+# CHECK-NEXT: sdc set_input_delay 0 -clock clk [get_ports {a}]
+# CHECK-NEXT: sdc set_output_delay 0 -clock clk [get_ports {y z}]
+# CHECK-NEXT: sdc set_multicycle_path 2 -through [get_nets y]
+# CHECK-NEXT: sdc set_load 0.009208 [get_ports {y z}]
+# CHECK-NEXT: die 0 0 5100000 100000
+# CHECK-NEXT: pin a 0 50000
+# CHECK-NEXT: pin y 5000000 50000
+# CHECK-NEXT: pin z 60000 0
+# CHECK-NEXT: place d 1000 50000
+# CHECK-NEXT: place s 50000 20000
+# CHECK-NEXT: module top (a, y, z);
+# CHECK-NEXT:   input a;
+# CHECK-NEXT:   output y;
+# CHECK-NEXT:   output z;
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 d (
+# CHECK-NEXT:     .A(a),
+# CHECK-NEXT:     .Y(y)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s (
+# CHECK-NEXT:     .A(y),
+# CHECK-NEXT:     .Y(z)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule
+# CHECK-NEXT: // diag TIM0304: 1 arcs of kind MinPulseWidth are not timed
+# CHECK-NEXT: // diag TIM0425: 78 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__buf_1: A -> X rise, sky130_fd_sc_hd__buf_1: A -> X fall, sky130_fd_sc_hd__buf_2: A -> X rise)
+# CHECK-NEXT: // diag TIM0207: `netlist.sdc` has no `set_units` for time; using the library unit of 1000 ps
+# CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
+# CHECK-NEXT: // diag TIM0252: `set_multicycle_path` has neither `-setup` nor `-hold`; it applies to setup
+# CHECK-NEXT: // diag TIM0207: `netlist.sdc` has no `set_units` for capacitance; using the library unit of 1000 fF
+# CHECK-NEXT: // diag TIM0209: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: a)
+# CHECK-NEXT: // diag TIM0452: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
+# CHECK-NEXT: // diag TIM0513: 3 exception states (the empty one included) split the 4 tags of the design; `timing.exc_states` allows 65536
+# CHECK-NEXT: // diag TIM0437: 1 nets have a driver waveform read above the last load point of the library and continued linearly; first: y
+# CHECK-NEXT: // diag TIM0439: 1 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: y
+# CHECK-NEXT: // diag TIM0440: 1 nets have a driver waveform read above the last input slew point of the library and continued linearly; first: z
+# CHECK-NEXT: // diag OPT0088: 1 nets need more than one stage of `sky130_fd_sc_hd__buf_8`; the 1 of the largest load: `y`: 2 sinks, 11.598 fF, the load with the wire, 2100.8205678597983 fF, is above the limit 29.348 fF
+# CHECK-NEXT: // diag OPT0024: net `y`, module `top`: the 1 fixed port boundaries put 9.207999999999998 fF of pin load on one net, the farthest 4999475 database units from the entry, and they do not fit one stage of `sky130_fd_sc_hd__buf_8`: the load with the wire, 1991.0800313256686 fF, is above the limit 29.348 fF; no new port: the module is the top; an exception names the net, so its driver stays; they stay on the net over the limit and the tree is built around them
+# CHECK-NEXT: // diag OPT0300: 1 nets keep a root above one stage of the largest buffer, within the limits of their driver: the levels and repeaters do not reduce it further; farthest above: `y`, the load with the wire, 32.89553031778572 fF, is above the limit 29.348 fF
+# CHECK-NEXT: // diag OPT0302: 1 nets keep their driver, with no buffer in front of their ports: a `-through` list of an exception names the net, and its other loads would leave the exception with the driver; first `y`

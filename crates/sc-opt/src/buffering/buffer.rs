@@ -1070,6 +1070,7 @@ fn stale(
                 untimed: super::source::Untimed::default(),
                 crit_slacks: &[],
                 root_stage: true,
+                keep_through: true,
                 dont_touch: &marks,
             };
             let inputs = rd.driver_inputs();
@@ -1602,6 +1603,7 @@ fn trees(
         untimed,
         crit_slacks: if crit_nets.is_empty() { &[] } else { &late },
         root_stage: t.select == Select::Stage && !armed(TreesFault::StageNoRoot),
+        keep_through: !armed(TreesFault::ThroughDriverMoves),
         dont_touch: &marks,
     };
     let ix = tm.drc_index();
@@ -1748,12 +1750,18 @@ fn trees(
     // The nets whose root stays above one stage of the largest buffer (`OPT0300`): the count and
     // the first net that is farthest above.
     let mut roots_over: Option<(usize, String, sc_buffer::cluster::Over)> = None;
+    // The nets whose driver stayed on the net for an exception (`OPT0302`): the count and the
+    // first.
+    let mut kept: Option<(usize, String)> = None;
     for (job, b) in jobs.iter().zip(builds) {
         if let Some(m) = &b.block_stop {
             at_blocks += 1;
             block_modules.insert(m.clone());
         }
         let name = tm.net_name(job.flat);
+        if b.driver_kept {
+            kept.get_or_insert_with(|| (0, name.clone())).0 += 1;
+        }
         if let Some(over) = b.root_over {
             match &mut roots_over {
                 None => roots_over = Some((1, name.clone(), over)),
@@ -1826,6 +1834,16 @@ fn trees(
                 "{n} nets keep a root above one stage of the largest buffer, within the limits \
                  of their driver: the levels and repeaters do not reduce it further; farthest \
                  above: `{name}`, {over}"
+            ),
+        ));
+    }
+    if let Some((n, name)) = kept {
+        ctx.env.emit(Diagnostic::new(
+            crate::codes::DRIVER_KEPT,
+            format!(
+                "{n} nets keep their driver, with no buffer in front of their ports: a \
+                 `-through` list of an exception names the net, and its other loads would leave \
+                 the exception with the driver; first `{name}`"
             ),
         ));
     }

@@ -740,11 +740,19 @@ impl Timer {
         &self.sv[self.cur].lib.cell(cell).name
     }
 
-    /// Whether vertex `v` is in a `-through` list of an exception. A list that names a net has
-    /// its driver and its sinks.
+    /// Whether the net `n` of the graph has more than one load and the `-through` lists of the
+    /// exceptions have its driver and all its loads, as they do when one names the net. A load
+    /// that leaves such a net for another net of the driver leaves the exception. Lists that name
+    /// each of these pins read the same.
     #[must_use]
-    pub fn is_through(&self, v: VertexId) -> bool {
-        self.res.exc_index.is_through(v.0)
+    pub fn is_shared_through(&self, n: u32) -> bool {
+        let x = &self.res.exc_index;
+        let sinks = self.graph.nets.sinks.row(n as usize);
+        let driver = self.graph.nets.driver[n as usize];
+        sinks.len() > 1
+            && driver != NONE
+            && x.is_through(driver)
+            && sinks.iter().all(|&s| x.is_through(s))
     }
 
     /// How the design-rule check treats the net `n` of the graph.

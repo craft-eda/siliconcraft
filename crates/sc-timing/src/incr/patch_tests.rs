@@ -861,7 +861,7 @@ const READERS: &[(&str, &str, usize, &str)] = &[
         "exc_index",
         "drc.rs",
         1,
-        "read per call (`Timer::is_through`); nothing keeps the result",
+        "read per call (`Timer::is_shared_through`); nothing keeps the result",
     ),
     ("res.drc", "incr/renumber.rs", 1, "follows a renumbering"),
 ];

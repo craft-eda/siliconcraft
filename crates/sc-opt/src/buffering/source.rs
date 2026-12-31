@@ -102,6 +102,8 @@ pub struct Source<'a> {
     /// `select = stage`: the root also has to be one stage of the largest buffer, besides
     /// meeting the limits of its driver.
     pub root_stage: bool,
+    /// The driver of a net that an exception names stays on it (`NetInput::keep_driver`).
+    pub keep_through: bool,
     /// The objects `set_dont_touch` marks.
     pub dont_touch: &'a sc_db::dont_touch::DontTouch,
 }
@@ -547,6 +549,7 @@ impl Source<'_> {
             model,
             knobs,
             root_stage: self.root_stage,
+            keep_driver: self.keep_through && t.timer().is_shared_through(job.flat),
             crit: job.crit,
         })
     }
