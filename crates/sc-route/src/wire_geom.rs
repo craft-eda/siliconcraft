@@ -39,7 +39,7 @@ use crate::groute::{Groute, NetRoute};
 use crate::wire_model::NetRc;
 
 /// The nets per task.
-const NET_CHUNK: usize = 128;
+pub(crate) const NET_CHUNK: usize = 128;
 /// The candidate points of one free coordinate beyond which the median is taken.
 const MAX_CANDIDATES: usize = 64;
 /// Sweeps over the runs of a net.
@@ -49,22 +49,24 @@ const SWEEPS: usize = 4;
 pub type Pins<'a> = &'a (dyn Fn(u32, &mut Vec<(i64, i64)>) + Sync);
 
 /// One run of a net.
-struct Run {
-    layer: usize,
-    horizontal: bool,
-    line: usize,
-    cells: (usize, usize),
+pub(crate) struct Run {
+    pub(crate) layer: usize,
+    pub(crate) horizontal: bool,
+    pub(crate) line: usize,
+    pub(crate) cells: (usize, usize),
     /// The span across the run in DBU (the row or column of `GCell`s).
-    span: (i64, i64),
+    pub(crate) span: (i64, i64),
     /// The coordinate across the run.
-    across: i64,
+    pub(crate) across: i64,
     /// The pins joined as (along, across).
-    pins: Vec<(i64, i64)>,
+    pub(crate) pins: Vec<(i64, i64)>,
+    /// The index of each pin of `pins` among the pins of the net.
+    pub(crate) pin_ids: Vec<usize>,
     /// The runs joined by a via.
-    joins: Vec<usize>,
+    pub(crate) joins: Vec<usize>,
     /// The runs of the same direction a stack of vias joins it to, with the span along the
     /// runs of the cell of the stack.
-    peers: Vec<(usize, (i64, i64))>,
+    pub(crate) peers: Vec<(usize, (i64, i64))>,
 }
 
 /// The expected capacitance and resistance of every routed net of `groute` from the real pins
@@ -107,19 +109,18 @@ pub fn net_rcs_pins(
 }
 
 /// The resistance of the via stack between the route layers `a` and `b`.
-fn stack(field: &RateField, a: usize, b: usize) -> f64 {
-    let (lo, hi) = (a.min(b), a.max(b));
-    (lo..hi).map(|l| field.layers()[l].via_up_kohm).sum()
+pub(crate) fn stack(field: &RateField, a: usize, b: usize) -> f64 {
+    field.stack_kohm(a, b)
 }
 
 /// The resistance of the stack from a pin (on the pin layer, below the route) to `layer`.
-fn pin_stack(field: &RateField, layer: usize) -> f64 {
-    field.layers()[0].via_down_kohm + stack(field, 0, layer)
+pub(crate) fn pin_stack(field: &RateField, layer: usize) -> f64 {
+    field.pin_stack_kohm(layer)
 }
 
 /// Adds the landing pads of a via stack at (`x`, `y`): one width of wire on every layer of the
 /// stack between the layers `a` and `b` that carries no run of its own there.
-fn pads(
+pub(crate) fn pads(
     rc: &mut NetRc,
     grid: &RouteGrid,
     field: &RateField,
@@ -134,65 +135,33 @@ fn pads(
 }
 
 /// Adds `um` of wire on `layer` at `tile`.
-fn add(rc: &mut NetRc, field: &RateField, layer: usize, tile: usize, um: f64) {
-    #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
-    let t = tile as u32;
-    rc.c_ff += um * field.c_per_um(layer, t);
-    rc.r_kohm += um * field.layers()[layer].r_kohm_per_um;
-    rc.len_um[layer] += um;
+pub(crate) fn add(rc: &mut NetRc, field: &RateField, layer: usize, tile: usize, um: f64) {
+    let w = field.pad(layer, tile, um);
+    rc.c_ff += w.c_ff;
+    rc.r_kohm += w.r_kohm;
+    rc.len_um[layer] += w.len_um;
 }
 
 /// Adds the straight wire between `a` and `b` (DBU, along one axis) on `layer`, cut at the
 /// `GCell` edges, with the width of the layer added at its two ends.
-fn add_segment(
+pub(crate) fn add_segment(
     rc: &mut NetRc,
-    grid: &RouteGrid,
     field: &RateField,
     layer: usize,
     horizontal: bool,
     fixed: i64,
     (a, b): (i64, i64),
 ) {
-    let [ax, ay] = grid.tiles().axis();
-    let (along, across) = if horizontal { (ax, ay) } else { (ay, ax) };
-    let (lo, hi) = (a.min(b), a.max(b));
-    let j = across.at(fixed);
-    let tile = |i: usize| {
-        if horizontal {
-            grid.tiles().index(i, j)
-        } else {
-            grid.tiles().index(j, i)
-        }
-    };
     #[allow(clippy::cast_precision_loss, reason = "a length in DBU")]
-    let long = (hi - lo) as f64 / 1000.0 >= field.source_min_um(layer);
-    let (i0, i1) = (along.at(lo), along.at(hi));
-    for i in i0..=i1 {
-        let s0 = along.start(i).max(lo);
-        let s1 = (along.start(i) + along.len(i)).min(hi);
-        if s1 > s0 {
-            #[allow(clippy::cast_precision_loss, reason = "a length in DBU")]
-            add(rc, field, layer, tile(i), (s1 - s0) as f64 / 1000.0);
-            if long {
-                #[allow(
-                    clippy::cast_possible_truncation,
-                    clippy::cast_precision_loss,
-                    reason = "below MAX_TILES; a length in DBU"
-                )]
-                {
-                    let t = tile(i) as u32;
-                    rc.c_ff += (s1 - s0) as f64 / 1000.0 * field.c_src_per_um(layer, t);
-                }
-            }
-        }
-    }
-    let half = field.layers()[layer].width_um / 2.0;
-    add(rc, field, layer, tile(i0), half);
-    add(rc, field, layer, tile(i1), half);
+    let long = (a.max(b) - a.min(b)) as f64 / 1000.0 >= field.source_min_um(layer);
+    let w = field.wire(layer, horizontal, fixed, (a, b), (long, true, true));
+    rc.c_ff += w.c_ff;
+    rc.r_kohm += w.r_kohm;
+    rc.len_um[layer] += w.len_um;
 }
 
 /// The lowest horizontal layer of the route, where a tree without runs starts.
-fn h_layer(grid: &RouteGrid) -> usize {
+pub(crate) fn h_layer(grid: &RouteGrid) -> usize {
     usize::from(grid.lowest()[0])
 }
 
@@ -236,10 +205,10 @@ fn tree_net(
             i64::from(b.y),
         );
         if ax != bx {
-            add_segment(rc, grid, field, h, true, ay, (ax, bx));
+            add_segment(rc, field, h, true, ay, (ax, bx));
         }
         if ay != by {
-            add_segment(rc, grid, field, v, false, bx, (ay, by));
+            add_segment(rc, field, v, false, bx, (ay, by));
         }
         if ax != bx && ay != by {
             let (lo, hi) = (h.min(v), h.max(v));
@@ -262,14 +231,14 @@ fn median(v: &mut [i64]) -> Option<i64> {
 /// The runs of a net with the state the phases of [`wired_net`] build up: the runs with their
 /// joins, pins and free coordinates, the groups of runs that share a coordinate, and the pins
 /// that lie off their run.
-struct Layout {
+pub(crate) struct Layout {
     /// The runs, in the order of the stored wires.
-    runs: Vec<Run>,
+    pub(crate) runs: Vec<Run>,
     /// The first run of the group of each run: runs that a stack joins in one direction share
     /// their coordinate across.
     rep: Vec<usize>,
     /// The runs with a pin off their cells, with the distance along in DBU.
-    loose: Vec<(usize, i64)>,
+    pub(crate) loose: Vec<(usize, i64)>,
 }
 
 impl Layout {
@@ -293,7 +262,7 @@ impl Layout {
     }
 
     /// The point along two runs of one direction where their stack joins them.
-    fn junction(&self, k: usize, q: usize, span: (i64, i64)) -> i64 {
+    pub(crate) fn junction(&self, k: usize, q: usize, span: (i64, i64)) -> i64 {
         let target = match (self.extent(k), self.extent(q)) {
             (Some(ea), Some(eb)) => {
                 if ea.1 <= eb.0 {
@@ -329,7 +298,7 @@ fn wired_net(
 
 /// The geometry of a net with stored wires: the runs, the stacks and joins, the pins on the
 /// runs, and the free coordinates across the runs.
-fn lay_out(r: &NetRoute<'_>, at: &[(i64, i64)], grid: &RouteGrid) -> Layout {
+pub(crate) fn lay_out(r: &NetRoute<'_>, at: &[(i64, i64)], grid: &RouteGrid) -> Layout {
     let mut runs = build_runs(r, grid);
     join_runs(&mut runs, r, grid);
     let loose = attach_pins(&mut runs, at, grid);
@@ -361,6 +330,7 @@ fn build_runs(r: &NetRoute<'_>, grid: &RouteGrid) -> Vec<Run> {
                 span,
                 across: span.0 + (span.1 - span.0) / 2,
                 pins: Vec::new(),
+                pin_ids: Vec::new(),
                 joins: Vec::new(),
                 peers: Vec::new(),
             }
@@ -454,7 +424,7 @@ fn join_members(runs: &mut [Run], members: &[usize], cell_span: impl Fn(bool) ->
 fn attach_pins(runs: &mut [Run], at: &[(i64, i64)], grid: &RouteGrid) -> Vec<(usize, i64)> {
     let [ax, ay] = grid.tiles().axis();
     let mut loose: Vec<(usize, i64)> = Vec::new();
-    for &(x, y) in at {
+    for (pin_id, &(x, y)) in at.iter().enumerate() {
         let (col, row) = (ax.at(x), ay.at(y));
         let best = (0..runs.len())
             .filter(|&k| covers(&runs[k], col, row))
@@ -481,6 +451,7 @@ fn attach_pins(runs: &mut [Run], at: &[(i64, i64)], grid: &RouteGrid) -> Vec<(us
             let clamped = along.clamp(s0, s1);
             loose.push((k, (along - clamped).abs()));
             w.pins.push((clamped, across));
+            w.pin_ids.push(pin_id);
         }
     }
     loose
@@ -650,7 +621,7 @@ fn sum_runs(layout: &Layout, grid: &RouteGrid, field: &RateField, rc: &mut NetRc
             continue;
         };
         let w = &runs[k];
-        add_segment(rc, grid, field, w.layer, w.horizontal, w.across, (lo, hi));
+        add_segment(rc, field, w.layer, w.horizontal, w.across, (lo, hi));
         // The stubs of its pins.
         for p in &w.pins {
             let stub = (p.1 - w.across).abs();

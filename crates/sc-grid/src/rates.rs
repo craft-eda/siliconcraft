@@ -215,4 +215,105 @@ impl RateField {
     pub fn c_per_um(&self, layer: usize, tile: Tile) -> f64 {
         self.c[layer][tile as usize]
     }
+
+    /// The cost of the straight wire between `a` and `b` (DBU along one axis) on `layer`, at
+    /// the coordinate `fixed` across it: its length in each tile it crosses times the rate of
+    /// the layer there, the resistance of the layer per um, the diagonal source term for the
+    /// length in each tile when `long` (the run it belongs to is at least
+    /// [`RateField::source_min_um`]), and half the width of the layer at the low end and at the
+    /// high end when `ends` say so (the extraction takes a wire its width longer than its centre
+    /// line). The one place that prices a wire, for the net sums of a global route and the
+    /// estimate of the timer.
+    #[must_use]
+    pub fn wire(
+        &self,
+        layer: usize,
+        horizontal: bool,
+        fixed: i64,
+        (a, b): (i64, i64),
+        (long, lo_end, hi_end): (bool, bool, bool),
+    ) -> WireRc {
+        let [ax, ay] = self.grid.axis();
+        let (along, across) = if horizontal { (ax, ay) } else { (ay, ax) };
+        let (lo, hi) = (a.min(b), a.max(b));
+        let j = across.at(fixed);
+        let tile = |i: usize| {
+            if horizontal {
+                self.grid.index(i, j)
+            } else {
+                self.grid.index(j, i)
+            }
+        };
+        let mut w = WireRc::default();
+        let (i0, i1) = (along.at(lo), along.at(hi));
+        let mut source = 0.0;
+        for i in i0..=i1 {
+            let s0 = along.start(i).max(lo);
+            let s1 = (along.start(i) + along.len(i)).min(hi);
+            if s1 > s0 {
+                #[allow(clippy::cast_precision_loss, reason = "a length in DBU")]
+                let um = (s1 - s0) as f64 / 1000.0;
+                w.add(&self.pad(layer, tile(i), um));
+                if long {
+                    #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
+                    let t = tile(i) as u32;
+                    source += um * self.c_src_per_um(layer, t);
+                }
+            }
+        }
+        let half = self.layers[layer].width_um / 2.0;
+        if lo_end {
+            w.add(&self.pad(layer, tile(i0), half));
+        }
+        if hi_end {
+            w.add(&self.pad(layer, tile(i1), half));
+        }
+        w.c_ff += source;
+        w
+    }
+
+    /// The cost of `um` of wire on `layer` in the tile with index `tile`.
+    #[must_use]
+    pub fn pad(&self, layer: usize, tile: usize, um: f64) -> WireRc {
+        #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
+        let t = tile as u32;
+        WireRc {
+            c_ff: um * self.c_per_um(layer, t),
+            r_kohm: um * self.layers[layer].r_kohm_per_um,
+            len_um: um,
+        }
+    }
+
+    /// The resistance in kOhm of the via stack between the route layers `a` and `b`.
+    #[must_use]
+    pub fn stack_kohm(&self, a: usize, b: usize) -> f64 {
+        let (lo, hi) = (a.min(b), a.max(b));
+        (lo..hi).map(|l| self.layers[l].via_up_kohm).sum()
+    }
+
+    /// The resistance of the stack from a pin (on the pin layer, below the route) to `layer`.
+    #[must_use]
+    pub fn pin_stack_kohm(&self, layer: usize) -> f64 {
+        self.layers[0].via_down_kohm + self.stack_kohm(0, layer)
+    }
+}
+
+/// What a straight wire costs: its capacitance, resistance and length.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WireRc {
+    /// The capacitance in fF.
+    pub c_ff: f64,
+    /// The resistance in kOhm.
+    pub r_kohm: f64,
+    /// The length in um, with the overhang.
+    pub len_um: f64,
+}
+
+impl WireRc {
+    /// Adds `o`.
+    pub fn add(&mut self, o: &WireRc) {
+        self.c_ff += o.c_ff;
+        self.r_kohm += o.r_kohm;
+        self.len_um += o.len_um;
+    }
 }

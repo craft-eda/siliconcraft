@@ -46,6 +46,7 @@ pub mod search;
 pub mod ta;
 pub mod topology;
 pub mod wire_geom;
+pub mod wire_network;
 pub mod wire_model;
 
 pub use codes::CODES;
