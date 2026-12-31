@@ -2487,3 +2487,71 @@ fn a_register_whose_low_bits_another_one_has_is_proved() {
     let f = run(false, true);
     assert_eq!(f.proved.iter().filter(|p| !**p).count(), 4, "{}", f.table);
 }
+
+/// Two registers that take data only while `on` is set, which needs one value of an input of 24 bits. No
+/// sample sets it, so all flops look like the constant 0. In the netlist the two have other names.
+fn seldom_on(gold: bool) -> B {
+    const W: u32 = 6;
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    assert_eq!(b.input("rst", 1), RST);
+    let [x, key] = [("x", W), ("key", 24)].map(|(n, w)| b.input(n, w));
+    let code = b.konst(Bits4::from_u64(24, 0x5a_c3e1));
+    let is_key = b.node(Op::Eq, &[key, code], 1);
+    let zero = |w: u32| Some((RST, Bits4::from_u64(w, 0)));
+    let on = b.sig(1);
+    let set = b.node(Op::Or, &[on, is_key], 1);
+    b.reg("on", clk, set, on).sync_rst = zero(1);
+    // The word of a register and its bits, each a flop of its own in the netlist.
+    let register = |b: &mut B| -> (SigId, Vec<SigId>) {
+        if gold {
+            let q = b.sig(W);
+            let bit = |k| b.node(Op::Slice { lo: k, width: 1 }, &[q], 1);
+            return (q, (0..W).map(bit).collect());
+        }
+        let bits: Vec<SigId> = (0..W).map(|_| b.sig(1)).collect();
+        let all: Vec<SigId> = bits.iter().rev().copied().collect();
+        (b.node(Op::Concat, &all, W), bits)
+    };
+    let (d, of_d) = register(&mut b);
+    let (e, of_e) = register(&mut b);
+    for (name, flop, word, bits) in [("d", "s", d, &of_d), ("e", "t", e, &of_e)] {
+        let mut next = Vec::new();
+        for (k, lo) in (0..).zip(0..W) {
+            // The first register is `x` or 0. The second one keeps its value, and it reads both.
+            next.push(if name == "d" {
+                let of = b.node(Op::Slice { lo, width: 1 }, &[x], 1);
+                b.node(Op::And, &[on, of], 1)
+            } else {
+                let sum = b.node(Op::Xor, &[of_d[k], of_e[(k + 1) % of_e.len()]], 1);
+                let flip = b.node(Op::And, &[on, sum], 1);
+                b.node(Op::Xor, &[of_e[k], flip], 1)
+            });
+        }
+        if gold {
+            next.reverse();
+            let next = b.node(Op::Concat, &next, W);
+            b.reg(&format!("{name}[{}:0]", W - 1), clk, next, word)
+                .sync_rst = zero(W);
+        } else {
+            for (k, (d, q)) in next.iter().zip(bits).enumerate() {
+                b.reg(&format!("{flop}{k}"), clk, *d, *q).sync_rst = zero(1);
+            }
+        }
+        b.output(name, word);
+    }
+    b
+}
+
+/// A failed claim shows a state with `on` set, which the samples and the classes of the flops rule out.
+#[test]
+fn flops_that_move_only_after_a_rare_input_are_found() {
+    let [gold, imp] = [true, false].map(|gold| model(vec![seldom_on(gold).0]));
+    for seed in 1..=20 {
+        let spec = spec_after(1, ("rst", Level::High));
+        let none = Facts::default();
+        let with = (&[][..], None, &none);
+        let f = check_with((&gold, &imp), &spec, &Rules::exact(), seed, with).unwrap();
+        assert!(!f.proved.contains(&false), "{seed}\n{}", f.table);
+    }
+}

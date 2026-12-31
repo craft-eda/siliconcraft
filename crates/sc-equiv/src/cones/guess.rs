@@ -20,6 +20,12 @@
 //! completed to a state of the partition and refines it too. A failure that splits nothing takes
 //! the next flop of the class, and what still fails in the last round is no entry.
 //!
+//! The partition can say too much: a flop that moves only after a rare input is a constant in it for ever.
+//! A point knows nothing of that, so its failure is often a state where such a flop has the other value,
+//! and completed to a state of the partition it shows nothing. So the failures are looked at as they are
+//! too ([`Refine::agreeing`]): a flop of the class that has the next value of the open bit in all these
+//! states is its next guess.
+//!
 //! Nothing is trusted: an entry is a guess that its point has to prove. An undefined bit of gold
 //! splits nothing.
 //!
@@ -27,6 +33,7 @@
 //! a task. Memory: 12 bytes for each gate of that logic, for each thread the values that are live at once
 //! ([`Part`]), and the next values.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
@@ -38,6 +45,7 @@ use super::graph::mix;
 use super::map::{Entry, RegisterMap, Source, constant};
 use super::points::{self, Answer, Effort, Point, Values};
 use super::program::Part;
+use super::report::name_of;
 use super::samples::{self, Trail};
 use super::view::{WIDE, Words};
 
@@ -73,6 +81,32 @@ struct Member {
 
 /// The values of one row of states.
 type Row = [u64; WORDS];
+
+/// The next values of the flops, and those of the open bits with where they are undefined.
+type Next = (Vec<Row>, Vec<(Row, Row)>);
+
+/// The values of `states` in the lanes of the rows, one state after the other and then from the first one
+/// again: by variable the lanes that have a value, and it.
+fn lanes(states: &[Values]) -> BTreeMap<u32, (Row, Row)> {
+    let mut known: BTreeMap<u32, (Row, Row)> = BTreeMap::new();
+    for (lane, state) in (0..WORDS * 64).zip(states.iter().cycle()) {
+        let (w, bit) = (lane / 64, 1 << (lane % 64));
+        for (v, x) in state.iter() {
+            let (has, value) = known.entry(v).or_default();
+            has[w] |= bit;
+            value[w] |= if x { bit } else { 0 };
+        }
+    }
+    known
+}
+
+/// How many letters the names of a gold bit and of a flop have in common at both ends.
+fn alike(gold: &str, flop: &str) -> usize {
+    let [a, b] = [(gold, "gold."), (flop, "impl.")].map(|(n, side)| n.trim_start_matches(side));
+    let starts = a.bytes().zip(b.bytes());
+    let ends = a.bytes().rev().zip(b.bytes().rev());
+    starts.take_while(|(a, b)| a == b).count() + ends.take_while(|(a, b)| a == b).count()
+}
 
 /// The partition.
 struct Classes {
@@ -518,27 +552,140 @@ impl<'a> Refine<'a> {
         )
     }
 
-    /// One round. Returns whether something split.
-    fn round(&mut self, states: &States<'_>) -> Result<bool, Diagnostic> {
-        self.rounds += 1;
-        let this = &*self;
+    /// The next values of the flops in `live`, and for each open bit its next value and where that is
+    /// undefined. `leaf` gives the value of a variable, which is no gate, in a word of states.
+    fn next(&self, leaf: &(dyn Fn(usize, u32) -> u64 + Sync)) -> Result<Next, Diagnostic> {
         let words: Vec<usize> = (0..WORDS).step_by(WIDE).collect();
         // Some words at once: a gate that is not in the cache costs as much as for one.
         let found = try_map(&words, |_, first| {
-            let of: [Given; WIDE] = std::array::from_fn(|k| this.word(states, first + k));
-            Ok(this.logic.run(&mut Words, &mut |_, v| {
-                std::array::from_fn(|k| this.leaf(&of[k], v))
+            Ok(self.logic.run(&mut Words, &mut |_, v| {
+                std::array::from_fn(|k| leaf(first + k, v))
             }))
         })?;
         let row = |i: usize| -> Row { std::array::from_fn(|w| found[w / WIDE][i][w % WIDE]) };
-        let flops: Vec<Row> = (0..self.live.len()).map(row).collect();
+        let gold = (0..self.open.len()).map(|i| self.live.len() + 2 * i);
+        Ok((
+            (0..self.live.len()).map(row).collect(),
+            gold.map(|i| (row(i), row(i + 1))).collect(),
+        ))
+    }
+
+    /// One round. Returns whether something split.
+    fn round(&mut self, states: &States<'_>) -> Result<bool, Diagnostic> {
+        self.rounds += 1;
+        let of: Vec<Given> = (0..WORDS).map(|w| self.word(states, w)).collect();
+        let (flops, gold) = self.next(&|w, v| self.leaf(&of[w], v))?;
         // The bits without a class have no part in the round.
-        let gold: Vec<(Row, Row)> = { self.open.iter().zip(0..) }
+        let gold: Vec<(Row, Row)> = { self.open.iter().zip(gold) }
             .filter(|(k, _)| self.classes.gold.contains_key(k))
-            .map(|(_, i): (_, usize)| self.live.len() + 2 * i)
-            .map(|i| (row(i), row(i + 1)))
+            .map(|(_, rows)| rows)
             .collect();
         Ok(self.classes.split(&self.live, &flops, &gold))
+    }
+
+    /// For the bits `wrong`, whose points fail with the guesses `now` in the states `failed`, a flop of the
+    /// class that has the next value of the bit wherever the guess is wrong.
+    ///
+    /// The first half of the words has the states as they are. In the second half an eighth of the values is
+    /// another one, and the flops that stand for no bit with an entry or a right guess have the value of their
+    /// class, as the wrong bits have. So these are states of the right map too, whichever of the flops the
+    /// bits have there, and a flop that has another next value in one of them is the wrong one. Of the
+    /// others the one is taken that differs in the fewest states of the first half, where a bit has the
+    /// value of its guess, and then the one whose name is most alike.
+    fn agreeing(
+        &mut self,
+        now: &BTreeMap<usize, Lit>,
+        wrong: &[usize],
+        failed: &[Values],
+    ) -> Result<BTreeMap<usize, Lit>, Diagnostic> {
+        if failed.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        self.rounds += 1;
+        let known = lanes(failed);
+        let wrong_bits: BTreeSet<usize> = wrong.iter().copied().collect();
+        let right = now.iter().filter(|(k, _)| !wrong_bits.contains(k));
+        let named = (0..self.step.gold.len()).filter_map(|k| self.map.entry(k));
+        let paired: BTreeSet<u32> = { named.map(|e| e.to.var()) }
+            .chain(right.map(|(_, l)| l.var()))
+            .collect();
+        let salt = |w: usize| mix(self.seed ^ u64::from(self.rounds) << 32 ^ w as u64);
+        let random = |w: usize, kind: u64, v: u32| mix(salt(w) ^ mix(kind << 32 | u64::from(v)));
+        let is_whole = |w: usize| w < WORDS / 2;
+        let member = |w: usize, m: Member| {
+            let x = match m.class {
+                CONSTANT => 0,
+                c => random(w, 1, c),
+            };
+            if m.flip { !x } else { x }
+        };
+        let value = |w: usize, v: u32| {
+            let (has, x) = known.get(&v).map_or((0, 0), |k| (k.0[w], k.1[w]));
+            if is_whole(w) {
+                return fill(Some(&(has, x)), random(w, 2, v));
+            }
+            if let Some(f) = self.at.of(v).filter(|_| !paired.contains(&v)) {
+                return member(w, self.classes.flops[f]);
+            }
+            let other = (3..6).fold(u64::MAX, |m, kind| m & random(w, kind, v));
+            fill(Some(&(has & !other, x & !other)), random(w, 2, v))
+        };
+        let read = |w: usize, l: Lit| {
+            let x = if l.is_const() { 0 } else { value(w, l.var()) };
+            if l.is_negated() { !x } else { x }
+        };
+        let leaf = |w: usize, v: u32| {
+            if let Some(l) = self.map.stands_for(v) {
+                return read(w, l);
+            }
+            let Some(k) = self.map.bit(v) else {
+                return value(w, v);
+            };
+            let class = self.classes.gold.get(&k).filter(|_| !is_whole(w));
+            match (class.filter(|_| wrong_bits.contains(&k)), now.get(&k)) {
+                (Some(m), _) => member(w, *m),
+                (None, Some(l)) => read(w, *l),
+                (None, None) => value(w, v),
+            }
+        };
+        let (flops, gold) = self.next(&leaf)?;
+        let name = |l: Lit| name_of(self.step, l.var());
+        let found = try_map(wrong, |_, k| {
+            let (Some(m), Ok(at)) = (self.classes.gold.get(k), self.open.binary_search(k)) else {
+                return Ok(None);
+            };
+            let (next, undefined) = &gold[at];
+            let var = self.step.gold[*k].latch.var();
+            let own: Row = std::array::from_fn(|w| leaf(w, var));
+            let one = |(f, row): (&usize, &Row)| {
+                let flop = self.classes.flops[*f];
+                if flop.class != m.class {
+                    return None;
+                }
+                let to = Lit::new(self.step.imp[*f].var(), flop.flip != m.flip);
+                let row = flipped(row, to.is_negated());
+                // Only the states count in which the flop has the value of the bit.
+                let counts = |w: usize| !(read(w, to) ^ own[w]) & !undefined[w];
+                let differs = |w: usize| (row[w] ^ next[w]) & counts(w);
+                // A flop that never changes with the bit says nothing.
+                let changes = |w: usize| (next[w] ^ own[w]) & counts(w) != 0;
+                let mut other = WORDS / 2..WORDS;
+                if other.clone().any(|w| differs(w) != 0) || !other.any(changes) {
+                    return None;
+                }
+                Some((
+                    to,
+                    (0..WORDS / 2).map(|w| differs(w).count_ones()).sum::<u32>(),
+                ))
+            };
+            let all = self.live.iter().zip(&flops).filter_map(one);
+            let own = name(self.step.gold[*k].latch);
+            let best =
+                all.min_by_key(|(l, differs)| (*differs, Reverse(alike(&own, &name(*l))), l.var()));
+            Ok(best.map(|x| x.0))
+        })?;
+        let found = wrong.iter().zip(found);
+        Ok(found.filter_map(|(k, l)| Some((*k, l?))).collect())
     }
 
     /// [`Refine::settle`], and again for the bits that lost every spare, as long as one of them finds
@@ -609,6 +756,8 @@ pub(super) fn complete(
     refine.settle_all()?;
     let mut all = refine.classes.guesses(step, &named, trail);
     let mut now: BTreeMap<usize, Lit> = all.iter().map(|(k, l)| (*k, l[0])).collect();
+    // The guesses that the classes do not give.
+    let mut found: BTreeMap<usize, Lit> = BTreeMap::new();
     for round in 1..=ASKED {
         *map = named.clone();
         for (k, to) in &now {
@@ -642,6 +791,8 @@ pub(super) fn complete(
             }
             break;
         }
+        found.retain(|k, _| !wrong.contains(k));
+        found.extend(refine.agreeing(&now, &wrong, &states)?);
         if refine.round(&States::Failed(&states))? {
             refine.settle_all()?;
             all = refine.classes.guesses(step, &named, trail);
@@ -665,6 +816,7 @@ pub(super) fn complete(
                 };
             }
         }
+        now.extend(found.iter().map(|(k, l)| (*k, *l)));
     }
     out.made = now.len() as u64;
     out.rounds = u64::from(refine.rounds);
