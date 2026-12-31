@@ -144,7 +144,6 @@ fn add(rc: &mut NetRc, field: &RateField, layer: usize, tile: usize, um: f64) {
 
 /// Adds the straight wire between `a` and `b` (DBU, along one axis) on `layer`, cut at the
 /// `GCell` edges, with the width of the layer added at its two ends.
-#[allow(clippy::too_many_arguments, reason = "a segment and where it lies")]
 fn add_segment(
     rc: &mut NetRc,
     grid: &RouteGrid,
@@ -260,12 +259,61 @@ fn median(v: &mut [i64]) -> Option<i64> {
     Some(v[(v.len() - 1) / 2])
 }
 
-/// A net with stored wires.
-#[allow(
-    clippy::too_many_lines,
-    clippy::many_single_char_names,
-    reason = "runs, joins, pins, sweeps, sums in order; k and q index runs, p a pin, g a group"
-)]
+/// The runs of a net with the state the phases of [`wired_net`] build up: the runs with their
+/// joins, pins and free coordinates, the groups of runs that share a coordinate, and the pins
+/// that lie off their run.
+struct Layout {
+    /// The runs, in the order of the stored wires.
+    runs: Vec<Run>,
+    /// The first run of the group of each run: runs that a stack joins in one direction share
+    /// their coordinate across.
+    rep: Vec<usize>,
+    /// The runs with a pin off their cells, with the distance along in DBU.
+    loose: Vec<(usize, i64)>,
+}
+
+impl Layout {
+    /// The members of the group `g`, in order.
+    fn members_of(&self, g: usize) -> Vec<usize> {
+        (0..self.rep.len()).filter(|&k| self.rep[k] == g).collect()
+    }
+
+    /// The first run of every group, in order.
+    fn leaders(&self) -> Vec<usize> {
+        (0..self.runs.len()).filter(|&k| self.rep[k] == k).collect()
+    }
+
+    /// The least and the greatest point along run `k` that it meets: its pins and the
+    /// coordinates of the runs it is joined to.
+    fn extent(&self, k: usize) -> Option<(i64, i64)> {
+        let runs = &self.runs;
+        let mut pts: Vec<i64> = runs[k].pins.iter().map(|p| p.0).collect();
+        pts.extend(runs[k].joins.iter().map(|&j| runs[j].across));
+        Some((*pts.iter().min()?, *pts.iter().max()?))
+    }
+
+    /// The point along two runs of one direction where their stack joins them.
+    fn junction(&self, k: usize, q: usize, span: (i64, i64)) -> i64 {
+        let target = match (self.extent(k), self.extent(q)) {
+            (Some(ea), Some(eb)) => {
+                if ea.1 <= eb.0 {
+                    i64::midpoint(ea.1, eb.0)
+                } else if eb.1 <= ea.0 {
+                    i64::midpoint(eb.1, ea.0)
+                } else {
+                    let mut v = [ea.0, ea.1, eb.0, eb.1];
+                    v.sort_unstable();
+                    i64::midpoint(v[1], v[2])
+                }
+            }
+            (Some(e), None) | (None, Some(e)) => i64::midpoint(e.0, e.1),
+            (None, None) => i64::midpoint(span.0, span.1),
+        };
+        target.clamp(span.0, span.1)
+    }
+}
+
+/// A net with stored wires: the runs and where they meet ([`lay_out`]), then the sum over them.
 fn wired_net(
     r: &NetRoute<'_>,
     at: &[(i64, i64)],
@@ -273,9 +321,28 @@ fn wired_net(
     field: &RateField,
     rc: &mut NetRc,
 ) {
+    let layout = lay_out(r, at, grid);
+    sum_stacks(&layout, grid, field, rc);
+    sum_runs(&layout, grid, field, rc);
+    sum_loose(&layout, grid, field, rc);
+}
+
+/// The geometry of a net with stored wires: the runs, the stacks and joins, the pins on the
+/// runs, and the free coordinates across the runs.
+fn lay_out(r: &NetRoute<'_>, at: &[(i64, i64)], grid: &RouteGrid) -> Layout {
+    let mut runs = build_runs(r, grid);
+    join_runs(&mut runs, r, grid);
+    let loose = attach_pins(&mut runs, at, grid);
+    let rep = groups(&runs);
+    let mut layout = Layout { runs, rep, loose };
+    place_across(&mut layout);
+    layout
+}
+
+/// One run for each stored wire, with its span and a coordinate across in the middle of it.
+fn build_runs(r: &NetRoute<'_>, grid: &RouteGrid) -> Vec<Run> {
     let [ax, ay] = grid.tiles().axis();
-    let mut runs: Vec<Run> = r
-        .wires
+    r.wires
         .iter()
         .map(|&(l, line, a, b)| {
             let layer = usize::from(l);
@@ -298,18 +365,24 @@ fn wired_net(
                 peers: Vec::new(),
             }
         })
-        .collect();
-    let covers = |w: &Run, col: usize, row: usize| {
-        let (a, b) = w.cells;
-        if w.horizontal {
-            w.line == row && a <= col && col <= b
-        } else {
-            w.line == col && a <= row && row <= b
-        }
-    };
-    // The runs a stack of vias joins: the vias of one cell that touch form a stack, and every
-    // run of the net that crosses the cell on a layer of the stack is joined to the runs of
-    // the other direction on the others (a stack may pass a layer with no run).
+        .collect()
+}
+
+/// True when the run crosses the `GCell` (`col`, `row`).
+fn covers(w: &Run, col: usize, row: usize) -> bool {
+    let (a, b) = w.cells;
+    if w.horizontal {
+        w.line == row && a <= col && col <= b
+    } else {
+        w.line == col && a <= row && row <= b
+    }
+}
+
+/// The runs a stack of vias joins: the vias of one cell that touch form a stack, and every run
+/// of the net that crosses the cell on a layer of the stack is joined to the runs of the other
+/// direction on the others (a stack may pass a layer with no run).
+fn join_runs(runs: &mut [Run], r: &NetRoute<'_>, grid: &RouteGrid) {
+    let [ax, ay] = grid.tiles().axis();
     let mut cells: Vec<(usize, usize, usize)> = r
         .vias
         .iter()
@@ -341,31 +414,45 @@ fn wired_net(
                         && covers(&runs[q], col, row)
                 })
                 .collect();
-            for &p in &members {
-                for &q in &members {
-                    if p >= q {
-                        continue;
-                    }
-                    if runs[p].horizontal != runs[q].horizontal {
-                        if !runs[p].joins.contains(&q) {
-                            runs[p].joins.push(q);
-                            runs[q].joins.push(p);
-                        }
-                    } else if !runs[p].peers.iter().any(|x| x.0 == q) {
-                        let span = if runs[p].horizontal {
-                            (ax.start(col), ax.start(col) + ax.len(col))
-                        } else {
-                            (ay.start(row), ay.start(row) + ay.len(row))
-                        };
-                        runs[p].peers.push((q, span));
-                        runs[q].peers.push((p, span));
-                    }
+            let cell_span = |horizontal: bool| {
+                if horizontal {
+                    (ax.start(col), ax.start(col) + ax.len(col))
+                } else {
+                    (ay.start(row), ay.start(row) + ay.len(row))
                 }
-            }
+            };
+            join_members(runs, &members, cell_span);
         }
         i = j;
     }
-    // The pins: on the lowest run that covers the cell of the pin, else on the nearest run.
+}
+
+/// Joins the runs of one stack: those of the other direction by a via, those of the same
+/// direction by the span of the cell of the stack (`cell_span` of the direction).
+fn join_members(runs: &mut [Run], members: &[usize], cell_span: impl Fn(bool) -> (i64, i64)) {
+    for &p in members {
+        for &q in members {
+            if p >= q {
+                continue;
+            }
+            if runs[p].horizontal != runs[q].horizontal {
+                if !runs[p].joins.contains(&q) {
+                    runs[p].joins.push(q);
+                    runs[q].joins.push(p);
+                }
+            } else if !runs[p].peers.iter().any(|x| x.0 == q) {
+                let span = cell_span(runs[p].horizontal);
+                runs[p].peers.push((q, span));
+                runs[q].peers.push((p, span));
+            }
+        }
+    }
+}
+
+/// Puts the pins on the runs: on the lowest run that covers the cell of the pin, else on the
+/// nearest run. Returns the runs a pin lies off and how far (DBU along the run).
+fn attach_pins(runs: &mut [Run], at: &[(i64, i64)], grid: &RouteGrid) -> Vec<(usize, i64)> {
+    let [ax, ay] = grid.tiles().axis();
     let mut loose: Vec<(usize, i64)> = Vec::new();
     for &(x, y) in at {
         let (col, row) = (ax.at(x), ay.at(y));
@@ -389,18 +476,19 @@ fn wired_net(
             let (along, across) = if w.horizontal { (x, y) } else { (y, x) };
             // A pin off the cells of its run joins at the nearest end.
             let (lo_cell, hi_cell) = w.cells;
-            let (axis, lo, hi) = if w.horizontal {
-                (ax, lo_cell, hi_cell)
-            } else {
-                (ay, lo_cell, hi_cell)
-            };
-            let (s0, s1) = (axis.start(lo), axis.start(hi) + axis.len(hi));
+            let axis = if w.horizontal { ax } else { ay };
+            let (s0, s1) = (axis.start(lo_cell), axis.start(hi_cell) + axis.len(hi_cell));
             let clamped = along.clamp(s0, s1);
             loose.push((k, (along - clamped).abs()));
             w.pins.push((clamped, across));
         }
     }
-    // The runs that a stack joins in one direction share their coordinate across: a group.
+    loose
+}
+
+/// The first run of the group of each run: the runs that a stack joins in one direction share
+/// their coordinate across.
+fn groups(runs: &[Run]) -> Vec<usize> {
     let mut rep: Vec<usize> = (0..runs.len()).collect();
     loop {
         let mut changed = false;
@@ -418,110 +506,99 @@ fn wired_net(
             break;
         }
     }
-    let members_of = |g: usize| -> Vec<usize> { (0..rep.len()).filter(|&k| rep[k] == g).collect() };
-    // The coordinates across the runs: the median of the pins, then swept.
-    for g in (0..runs.len()).filter(|&k| rep[k] == k) {
-        let m = members_of(g);
+    rep
+}
+
+/// The coordinates across the runs: the median of the pins of each group, then swept.
+fn place_across(layout: &mut Layout) {
+    for g in layout.leaders() {
+        let m = layout.members_of(g);
         let mut v: Vec<i64> = m
             .iter()
-            .flat_map(|&k| runs[k].pins.iter().map(|p| p.1))
+            .flat_map(|&k| layout.runs[k].pins.iter().map(|p| p.1))
             .collect();
         if let Some(c) = median(&mut v) {
-            let c = c.clamp(runs[g].span.0, runs[g].span.1);
+            let c = c.clamp(layout.runs[g].span.0, layout.runs[g].span.1);
             for &k in &m {
-                runs[k].across = c;
+                layout.runs[k].across = c;
             }
         }
     }
     for _ in 0..SWEEPS {
-        for g in (0..runs.len()).filter(|&k| rep[k] == k) {
-            let m = members_of(g);
-            let (s0, s1) = runs[g].span;
-            let mut cands: Vec<i64> = vec![s0, s1];
-            // The intervals the joined runs span without this group, and the pins.
-            let mut intervals: Vec<(i64, i64)> = Vec::new();
-            let mut joined: Vec<usize> = m
-                .iter()
-                .flat_map(|&k| runs[k].joins.iter().copied())
-                .collect();
-            joined.sort_unstable();
-            joined.dedup();
-            for &j in &joined {
-                let gm = members_of(rep[j]);
-                let mut pts: Vec<i64> = gm
-                    .iter()
-                    .flat_map(|&q| runs[q].pins.iter().map(|p| p.0))
-                    .collect();
-                for &q in &gm {
-                    for &o in &runs[q].joins {
-                        if rep[o] != g {
-                            pts.push(runs[o].across);
-                        }
-                    }
-                }
-                if let (Some(&lo), Some(&hi)) = (pts.iter().min(), pts.iter().max()) {
-                    intervals.push((lo, hi));
-                    cands.push(lo);
-                    cands.push(hi);
-                }
-            }
-            let pins: Vec<i64> = m
-                .iter()
-                .flat_map(|&k| runs[k].pins.iter().map(|p| p.1))
-                .collect();
-            cands.extend(pins.iter().copied());
-            for c in &mut cands {
-                *c = (*c).clamp(s0, s1);
-            }
-            cands.sort_unstable();
-            cands.dedup();
-            let best = if cands.len() > MAX_CANDIDATES {
-                median(&mut cands.clone()).unwrap_or(runs[g].across)
-            } else {
-                let cost = |c: i64| -> i64 {
-                    let mut total: i64 = intervals
-                        .iter()
-                        .map(|&(lo, hi)| (c - hi).max(0) + (lo - c).max(0))
-                        .sum();
-                    total += pins.iter().map(|p| (p - c).abs()).sum::<i64>();
-                    total
-                };
-                cands
-                    .iter()
-                    .map(|&c| (cost(c), c))
-                    .min()
-                    .map_or(runs[g].across, |x| x.1)
-            };
-            for &k in &m {
-                runs[k].across = best;
+        for g in layout.leaders() {
+            let best = best_across(layout, g);
+            for k in layout.members_of(g) {
+                layout.runs[k].across = best;
             }
         }
     }
-    // The point along two runs of one direction where their stack joins them.
-    let ex = |runs: &[Run], k: usize| -> Option<(i64, i64)> {
-        let mut pts: Vec<i64> = runs[k].pins.iter().map(|p| p.0).collect();
-        pts.extend(runs[k].joins.iter().map(|&j| runs[j].across));
-        Some((*pts.iter().min()?, *pts.iter().max()?))
-    };
-    let junction = |runs: &[Run], k: usize, q: usize, span: (i64, i64)| -> i64 {
-        let target = match (ex(runs, k), ex(runs, q)) {
-            (Some(a), Some(b)) => {
-                if a.1 <= b.0 {
-                    i64::midpoint(a.1, b.0)
-                } else if b.1 <= a.0 {
-                    i64::midpoint(b.1, a.0)
-                } else {
-                    let mut v = [a.0, a.1, b.0, b.1];
-                    v.sort_unstable();
-                    i64::midpoint(v[1], v[2])
+}
+
+/// The coordinate across for the group `g` that makes the net shortest among its candidates.
+fn best_across(layout: &Layout, g: usize) -> i64 {
+    let (runs, rep) = (&layout.runs, &layout.rep);
+    let m = layout.members_of(g);
+    let (s0, s1) = runs[g].span;
+    let mut cands: Vec<i64> = vec![s0, s1];
+    // The intervals the joined runs span without this group, and the pins.
+    let mut intervals: Vec<(i64, i64)> = Vec::new();
+    let mut joined: Vec<usize> = m
+        .iter()
+        .flat_map(|&k| runs[k].joins.iter().copied())
+        .collect();
+    joined.sort_unstable();
+    joined.dedup();
+    for &j in &joined {
+        let gm = layout.members_of(rep[j]);
+        let mut pts: Vec<i64> = gm
+            .iter()
+            .flat_map(|&q| runs[q].pins.iter().map(|p| p.0))
+            .collect();
+        for &q in &gm {
+            for &o in &runs[q].joins {
+                if rep[o] != g {
+                    pts.push(runs[o].across);
                 }
             }
-            (Some(a), None) | (None, Some(a)) => i64::midpoint(a.0, a.1),
-            (None, None) => i64::midpoint(span.0, span.1),
-        };
-        target.clamp(span.0, span.1)
+        }
+        if let (Some(&lo), Some(&hi)) = (pts.iter().min(), pts.iter().max()) {
+            intervals.push((lo, hi));
+            cands.push(lo);
+            cands.push(hi);
+        }
+    }
+    let pins: Vec<i64> = m
+        .iter()
+        .flat_map(|&k| runs[k].pins.iter().map(|p| p.1))
+        .collect();
+    cands.extend(pins.iter().copied());
+    for c in &mut cands {
+        *c = (*c).clamp(s0, s1);
+    }
+    cands.sort_unstable();
+    cands.dedup();
+    if cands.len() > MAX_CANDIDATES {
+        return median(&mut cands.clone()).unwrap_or(runs[g].across);
+    }
+    let cost = |c: i64| -> i64 {
+        let mut total: i64 = intervals
+            .iter()
+            .map(|&(lo, hi)| (c - hi).max(0) + (lo - c).max(0))
+            .sum();
+        total += pins.iter().map(|p| (p - c).abs()).sum::<i64>();
+        total
     };
-    // The vias: a stack for every pair of runs a stack joins and for every pin.
+    cands
+        .iter()
+        .map(|&c| (cost(c), c))
+        .min()
+        .map_or(runs[g].across, |x| x.1)
+}
+
+/// The vias: a stack for every pair of runs a stack joins and for every pin, with their pads.
+fn sum_stacks(layout: &Layout, grid: &RouteGrid, field: &RateField, rc: &mut NetRc) {
+    let [ax, ay] = grid.tiles().axis();
+    let runs = &layout.runs;
     for k in 0..runs.len() {
         for &q in runs[k]
             .joins
@@ -555,14 +632,19 @@ fn wired_net(
             pads(rc, grid, field, (0, runs[k].layer), (x, y));
         }
     }
-    // The length and the price of every run.
+}
+
+/// The length and the price of every run, and the stubs of its pins.
+fn sum_runs(layout: &Layout, grid: &RouteGrid, field: &RateField, rc: &mut NetRc) {
+    let [ax, ay] = grid.tiles().axis();
+    let runs = &layout.runs;
     for k in 0..runs.len() {
         let mut pts: Vec<i64> = runs[k].pins.iter().map(|p| p.0).collect();
         for &j in &runs[k].joins {
             pts.push(runs[j].across);
         }
         for &(q, span) in &runs[k].peers {
-            pts.push(junction(&runs, k, q, span));
+            pts.push(layout.junction(k, q, span));
         }
         let (Some(&lo), Some(&hi)) = (pts.iter().min(), pts.iter().max()) else {
             continue;
@@ -580,9 +662,14 @@ fn wired_net(
             }
         }
     }
-    for (k, extra) in loose {
+}
+
+/// The wire from a pin that lies off the cells of its run to the run.
+fn sum_loose(layout: &Layout, grid: &RouteGrid, field: &RateField, rc: &mut NetRc) {
+    let [ax, ay] = grid.tiles().axis();
+    for &(k, extra) in &layout.loose {
         if extra > 0 {
-            let w = &runs[k];
+            let w = &layout.runs[k];
             let (x, y) = if w.horizontal {
                 (w.pins[0].0, w.across)
             } else {
