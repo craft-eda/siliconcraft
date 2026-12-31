@@ -24,7 +24,8 @@ floorplan.init -utilisation 0.3 -aspect_ratio 1.0 -core_margin_um 5.0 -site unit
     -io_layers_horizontal met3 -io_layers_vertical met2 -pins none
 floorplan.tapcells -tap_master sky130_fd_sc_hd__tapvpwrvgnd_1 -distance_um 14.0
 place.split_ties
-place.global -init center -tile_um 6.9 -min_layer met1 -max_layer met5
+place.global -init center -tile_um 6.9 -min_layer met1 -max_layer met5 \
+    -knobs {place.global.overflow_stop 0.5}
 floorplan.place_pins -method assign -anchor net
 place.global -init current -tile_um 6.9 -min_layer met1 -max_layer met5
 place.legalize -scope all
@@ -195,12 +196,12 @@ siliconcraft run out/cts/build.tcl --run-dir out/cts-build --print-output 2>out/
   "removed": 0,
   "clusters": 1,
   "area_um2": 27.5264,
-  "wire_dbu": 78722,
+  "wire_dbu": 106249,
   "detour_dbu": 0,
-  "model_latency_max_ps": 367.0250401556507,
-  "model_latency_min_ps": 275.06932219904337,
-  "model_skew_ps": 0.06926716125241228,
-  "legal_max_disp_dbu": 5309.538963036244,
+  "model_latency_max_ps": 370.4101405729539,
+  "model_latency_min_ps": 276.4233690514149,
+  "model_skew_ps": 0.1117177585528566,
+  "legal_max_disp_dbu": 4948.939684417259,
   "buffer_levels": 2,
   "per_tree": [
     {
@@ -208,41 +209,41 @@ siliconcraft run out/cts/build.tcl --run-dir out/cts-build --print-output 2>out/
       "sinks": 8,
       "buffers": 1,
       "clusters": 1,
-      "model_latency_min_ps": 275.06932219904337,
-      "model_latency_max_ps": 275.1385893602958,
+      "model_latency_min_ps": 276.4233690514149,
+      "model_latency_max_ps": 276.53508680996777,
       "gated": true,
       "need_ps": 0.0,
       "achieved_ps": 0.0,
-      "residual_ps": 0.0736622200836905,
+      "residual_ps": 0.10195963358472682,
       "resolution_ps": 0.28435044480070815,
       "in_gap": false,
-      "snap_shift_ps": -0.483553428392554,
-      "snap_shift_own_ps": 0.0,
-      "stem_um": 9.012,
-      "stem_ps": 137.62535355544495
+      "snap_shift_ps": -0.6214981857161561,
+      "snap_shift_own_ps": 0.00022526478490902946,
+      "stem_um": 8.602,
+      "stem_ps": 137.4810687949422
     },
     {
       "root": "clk",
       "sinks": 1,
       "buffers": 1,
       "clusters": 0,
-      "model_latency_min_ps": 367.0250401556507,
-      "model_latency_max_ps": 367.0250401556507,
+      "model_latency_min_ps": 370.4101405729539,
+      "model_latency_max_ps": 370.4101405729539,
       "gated": false,
       "need_ps": 0.0,
       "achieved_ps": 0.0,
       "residual_ps": 0.0,
       "resolution_ps": 0.0,
       "in_gap": false,
-      "snap_shift_ps": -0.483553428392554,
-      "snap_shift_own_ps": -0.483553428392554,
-      "stem_um": 6.942,
-      "stem_ps": 0.019118770248932417
+      "snap_shift_ps": -0.6217234505010651,
+      "snap_shift_own_ps": -0.6217234505010651,
+      "stem_um": 6.262,
+      "stem_ps": 0.01713995311539729
     }
   ],
-  "model_global_skew_balanced_ps": 0.06926716125241228,
-  "model_global_skew_ps": 0.06926716125241228,
-  "model_global_skew_needs_met_ps": 0.06926716125241228
+  "model_global_skew_balanced_ps": 0.11463938589463396,
+  "model_global_skew_ps": 0.1117177585528566,
+  "model_global_skew_needs_met_ps": 0.1117177585528566
 }
 ```
 
@@ -323,12 +324,12 @@ siliconcraft run out/cts/clusters.tcl --run-dir out/cts-clusters --print-output 
   "removed": 0,
   "clusters": 4,
   "area_um2": 110.1056,
-  "wire_dbu": 233548,
-  "detour_dbu": 82570,
-  "model_latency_max_ps": 570.2806856664554,
-  "model_latency_min_ps": 479.15294698058085,
-  "model_skew_ps": 1.2406128818283833,
-  "legal_max_disp_dbu": 5309.538963036244,
+  "wire_dbu": 231473,
+  "detour_dbu": 87641,
+  "model_latency_max_ps": 580.0201865537426,
+  "model_latency_min_ps": 486.37195364630577,
+  "model_skew_ps": 0.3927168257358744,
+  "legal_max_disp_dbu": 4948.939684417259,
   "buffer_levels": 3,
   "per_tree": [
     {
@@ -336,41 +337,41 @@ siliconcraft run out/cts/clusters.tcl --run-dir out/cts-clusters --print-output 
       "sinks": 8,
       "buffers": 7,
       "clusters": 4,
-      "model_latency_min_ps": 479.15294698058085,
-      "model_latency_max_ps": 480.39355986240923,
+      "model_latency_min_ps": 486.37195364630577,
+      "model_latency_max_ps": 486.76467047204164,
       "gated": true,
       "need_ps": 0.0,
       "achieved_ps": 0.0,
-      "residual_ps": 0.9084062747024859,
+      "residual_ps": 0.5176580501686772,
       "resolution_ps": 0.0,
       "in_gap": true,
-      "snap_shift_ps": 0.9430866692169957,
-      "snap_shift_own_ps": 1.4266392903961886,
-      "stem_um": 8.552,
-      "stem_ps": 137.34191519625728
+      "snap_shift_ps": -0.6786437683215496,
+      "snap_shift_own_ps": -0.056805705833163245,
+      "stem_um": 14.152,
+      "stem_ps": 141.01049150525276
     },
     {
       "root": "clk",
       "sinks": 1,
       "buffers": 1,
       "clusters": 0,
-      "model_latency_min_ps": 570.2806856664554,
-      "model_latency_max_ps": 570.2806856664554,
+      "model_latency_min_ps": 580.0201865537426,
+      "model_latency_max_ps": 580.0201865537426,
       "gated": false,
       "need_ps": 0.0,
       "achieved_ps": 0.0,
       "residual_ps": 0.0,
       "resolution_ps": 0.0,
       "in_gap": false,
-      "snap_shift_ps": -0.4835526211792285,
-      "snap_shift_own_ps": -0.4835526211792285,
-      "stem_um": 6.942,
-      "stem_ps": 0.019118770248932417
+      "snap_shift_ps": -0.6218380624883366,
+      "snap_shift_own_ps": -0.6218380624883366,
+      "stem_um": 6.262,
+      "stem_ps": 0.01713995311539729
     }
   ],
-  "model_global_skew_balanced_ps": 0.9084067986902937,
-  "model_global_skew_ps": 1.2406128818283833,
-  "model_global_skew_needs_met_ps": 1.2406128818283833
+  "model_global_skew_balanced_ps": 0.5176580454721034,
+  "model_global_skew_ps": 0.3927168257358744,
+  "model_global_skew_needs_met_ps": 0.3927168257358744
 }
 ```
 
@@ -419,24 +420,24 @@ siliconcraft run out/cts/refine.tcl --run-dir out/cts-refine --print-output 2>ou
 ```json out
 {
   "before": {
-    "latency_max_ps": 360.4762468528815,
-    "skew_ps": 0.0726316035546688,
-    "slew_max_ps": 65.71556205334376,
+    "latency_max_ps": 361.88882331692406,
+    "skew_ps": 0.11828428722930084,
+    "slew_max_ps": 65.52989578624397,
     "buffers": 2,
     "area_um2": 27.5264,
-    "track_worst_ps": 0.042271475761083366,
-    "track_p95_ps": 0.042271475761083366
+    "track_worst_ps": 0.07384249692080402,
+    "track_p95_ps": 0.07384249692080402
   },
   "after": {
-    "latency_max_ps": 358.0970967423035,
-    "skew_ps": 0.04698754506375735,
-    "slew_max_ps": 63.496532290928045,
+    "latency_max_ps": 360.90451032362273,
+    "skew_ps": 0.07486190883889776,
+    "slew_max_ps": 64.85267301852213,
     "buffers": 2,
     "area_um2": 27.5264,
-    "track_worst_ps": 0.02505654547650238,
-    "track_p95_ps": 0.02505654547650238
+    "track_worst_ps": 0.055221992021245114,
+    "track_p95_ps": 0.055221992021245114
   },
-  "max_skew_ps": 0.0726316035546688,
+  "max_skew_ps": 0.11828428722930084,
   "max_slew_ps": 1508.34,
   "passes": [
     {
@@ -445,17 +446,17 @@ siliconcraft run out/cts/refine.tcl --run-dir out/cts-refine --print-output 2>ou
       "moves": 2,
       "kept": true,
       "predicted": {
-        "latency_max_ps": 358.0970967423035,
-        "skew_ps": 0.04698754506375735
+        "latency_max_ps": 360.90451032362273,
+        "skew_ps": 0.07486190883889776
       },
       "after": {
-        "latency_max_ps": 358.0970967423035,
-        "skew_ps": 0.04698754506375735,
-        "slew_max_ps": 63.496532290928045,
+        "latency_max_ps": 360.90451032362273,
+        "skew_ps": 0.07486190883889776,
+        "slew_max_ps": 64.85267301852213,
         "buffers": 2,
         "area_um2": 27.5264,
-        "track_worst_ps": 0.02505654547650238,
-        "track_p95_ps": 0.02505654547650238
+        "track_worst_ps": 0.055221992021245114,
+        "track_p95_ps": 0.055221992021245114
       }
     },
     {
@@ -464,29 +465,29 @@ siliconcraft run out/cts/refine.tcl --run-dir out/cts-refine --print-output 2>ou
       "moves": 2,
       "kept": false,
       "predicted": {
-        "latency_max_ps": 357.7063453501844,
-        "skew_ps": 0.042751282231392906
+        "latency_max_ps": 360.90451032362273,
+        "skew_ps": 0.07486190883889776
       },
       "after": {
-        "latency_max_ps": 357.7063453501844,
-        "skew_ps": 0.042751282231392906,
-        "slew_max_ps": 63.15821793706413,
+        "latency_max_ps": 360.90451032362273,
+        "skew_ps": 0.07486190883889776,
+        "slew_max_ps": 64.85267301852213,
         "buffers": 2,
         "area_um2": 27.5264,
-        "track_worst_ps": 0.026846517406738712,
-        "track_p95_ps": 0.026846517406738712
+        "track_worst_ps": 0.055221992021245114,
+        "track_p95_ps": 0.055221992021245114
       }
     }
   ],
   "restored": false,
-  "detour_removed_dbu": 2862,
+  "detour_removed_dbu": 3542,
   "timer_rebuilds": 0,
   "timer_rebuilds_clock_network": 0,
   "timer_clock_passes": 3
 }
 ```
 
-`before` and `after` are the state of the tree at the start and the end: the latest latency, the skew, the worst slew, the buffers and the area, and the tracking error of the worst sink and of the 95th percentile. `passes` lists each pass the refinement ran. Here the relocation of two buffers is kept (`"kept": true`) and takes the skew from 1.9 ps to 0.7 ps and the tracking error of the worst sink from 1.1 ps to 0.5 ps; the second round moves one buffer, the timer does not keep it (`"kept": false`), and the refinement ends. A skew of a picosecond leaves little to gain on this small tree. On a larger design you see more passes that are kept.
+`before` and `after` are the state of the tree at the start and the end: the latest latency, the skew, the worst slew, the buffers and the area, and the tracking error of the worst sink and of the 95th percentile. `passes` lists each pass the refinement ran. Here the relocation of two buffers is kept (`"kept": true`) and takes the skew from 0.12 ps to 0.07 ps and the tracking error of the worst sink from 0.07 ps to 0.06 ps; the second round gains nothing more, the timer does not keep it (`"kept": false`), and the refinement ends. A skew below a picosecond leaves little to gain on this small tree. On a larger design you see more passes that are kept.
 
 The knobs that matter:
 

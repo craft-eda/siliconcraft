@@ -37,7 +37,8 @@ floorplan.init -utilisation 0.3 -aspect_ratio 1.0 -core_margin_um 5.0 -site unit
     -io_layers_horizontal met3 -io_layers_vertical met2 -pins none
 floorplan.tapcells -tap_master sky130_fd_sc_hd__tapvpwrvgnd_1 -distance_um 14.0
 place.split_ties
-place.global -init center -tile_um 6.9 -min_layer met1 -max_layer met5
+place.global -init center -tile_um 6.9 -min_layer met1 -max_layer met5 \
+    -knobs {place.global.overflow_stop 0.5}
 floorplan.place_pins -method assign -anchor net
 place.global -init current -tile_um 6.9 -min_layer met1 -max_layer met5
 place.legalize -scope all
@@ -81,9 +82,9 @@ siliconcraft run out/cts/generated.tcl --run-dir out/cts-clocks-generated --prin
       "inverters": 0,
       "owned": 0,
       "nets": 1,
-      "wire_dbu": 21058,
-      "max_path_dbu": 18473,
-      "min_path_dbu": 2585,
+      "wire_dbu": 15028,
+      "max_path_dbu": 9913,
+      "min_path_dbu": 5115,
       "latency": []
     }
   ],

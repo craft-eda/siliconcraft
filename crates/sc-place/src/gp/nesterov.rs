@@ -76,7 +76,7 @@ use sc_kernel::{Env, GRAIN, Job, TaskKey, for_chunks_mut, tree_reduce};
 
 use crate::codes::{
     BAD_WEIGHTS, MAX_BACKTRACKS, MAX_ITERS, NO_DBU_PER_UM, NON_FINITE_STATE,
-    ROUTABILITY_UNSUPPORTED, WORK_BUDGET,
+    ROUTABILITY_UNSUPPORTED, START_SPREAD, WORK_BUDGET,
 };
 use crate::gp::density::Density;
 use crate::gp::init::{Init, bounds, start};
@@ -340,6 +340,9 @@ fn inner_tracked(
     let mut hits = Hits::default();
     hits.add(&d, 0);
     hits.emit(knobs, env);
+    if d.iters == 0 && init == Init::Current && d.tau <= knobs.overflow_stop {
+        env.emit(start_spread_note(d.tau, knobs));
+    }
     if d.tau > knobs.overflow_stop {
         env.emit(if cap < knobs.max_iters {
             work_budget_note(
@@ -710,6 +713,18 @@ pub(crate) fn descend_with(
     out.tau = tau;
     out.lambda = lambda;
     Ok((out, paused))
+}
+
+/// The note of a run from committed positions that are at the stop already.
+fn start_spread_note(tau: f64, knobs: &GlobalKnobs) -> Diagnostic {
+    Diagnostic::new(
+        START_SPREAD,
+        format!(
+            "global placement ran no iteration: the committed positions have an overflow of \
+             {tau}, at most overflow_stop {}, so no cell moved",
+            knobs.overflow_stop
+        ),
+    )
 }
 
 /// The warning `PLC0401`.

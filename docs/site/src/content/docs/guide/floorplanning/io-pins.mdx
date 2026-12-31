@@ -95,7 +95,8 @@ The second flow places the cells without pins, then places the pins, then places
 checkpoint.load out/fp-synth/checkpoints/counter_synth.sckpt
 floorplan.init -utilisation 0.5 -aspect_ratio 1.0 -core_margin_um 5.0 -site unithd \
     -io_layers_horizontal met3 -io_layers_vertical met2 -pins none -label init
-place.global -init center -tile_um 6.9 -min_layer met1 -max_layer met5 -label coarse
+place.global -init center -tile_um 6.9 -min_layer met1 -max_layer met5 -label coarse \
+    -knobs {place.global.overflow_stop 0.5}
 floorplan.place_pins -method assign -anchor net -label pins
 place.global -init current -tile_um 6.9 -min_layer met1 -max_layer met5 -label global
 place.legalize -scope all -label legalize
@@ -108,11 +109,11 @@ siliconcraft run out/floorplan/pins-placed.tcl --run-dir out/fp-pins-placed --pr
 
 ```text out
 {
-  "hpwl_dbu": 298427.5,
-  "hpwl_um": 298.4275,
-  "hpwl_m": 0.0002984275,
-  "hpwl_m_per_mm2": 0.44169079165482616,
-  "hpwl_mean_net_um": 11.47798076923077,
+  "hpwl_dbu": 303610.0,
+  "hpwl_um": 303.61,
+  "hpwl_m": 0.00030361,
+  "hpwl_m_per_mm2": 0.449361205834991,
+  "hpwl_mean_net_um": 11.677307692307693,
   "utilisation_with_taps": 0.45185185185185184,
   "wire": null,
   "objects": 28,
@@ -124,7 +125,7 @@ siliconcraft run out/floorplan/pins-placed.tcl --run-dir out/fp-pins-placed --pr
 }
 ```
 
-Compare `hpwl_um` of the two outputs: the pins of the second flow give the shorter total wirelength. In the second flow the first `place.global` has no pins to hold the I/O nets and leaves those ports out (note `PLC0006` in its log); the second `place.global` places with the pins in view. The kit flows (`steps.tcl`, procedure `place`) use this order.
+Compare `hpwl_um` of the two outputs: the pins of the second flow give the shorter total wirelength. In the second flow the first `place.global` has no pins to hold the I/O nets and leaves those ports out (note `PLC0006` in its log); the second `place.global` places with the pins in view. The first one stops early, at a density overflow of 0.5 (`place.global.overflow_stop`): the pins need only rough places of the cells, and the second one, which starts from those cells, has the rest to do. A first placement that runs to its end leaves the second nothing to move (note `PLC0420`). The kit flows (`steps.tcl`, procedure `place`) use this order.
 </GuideSection>
 
 ## Pin rules

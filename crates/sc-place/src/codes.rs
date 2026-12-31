@@ -154,6 +154,8 @@ pub const ROUTABILITY_ESTIMATOR: Code = Code::error("PLC0417");
 pub const DENSITY_DEFAULT: Code = Code::note("PLC0418");
 /// The routability passes are on by default and this run cannot take them.
 pub const ROUTABILITY_DEFAULT_OFF: Code = Code::note("PLC0419");
+/// Global placement from the committed positions had nothing to do.
+pub const START_SPREAD: Code = Code::note("PLC0420");
 
 /// A knob of mixed-size placement is out of range.
 pub const BAD_MIXED_KNOB: Code = Code::error("PLC0501");
@@ -512,6 +514,11 @@ pub const CODES: &[CodeInfo] = &[
         code: MAX_ITERS,
         summary: "global placement stopped at the iteration limit",
         explanation: "Global placement ran `max_iters` iterations and the density overflow is still above `overflow_stop`. The positions of the last iteration are committed; they spread the cells less than asked, so legalisation moves cells further. The message gives the iteration count, the final overflow and the target. Raise `place.global.max_iters`, or check the utilisation. Severity: warning.",
+    },
+    CodeInfo {
+        code: START_SPREAD,
+        summary: "global placement started at its stop and moved nothing",
+        explanation: "Global placement started from the committed positions (`init` is `current`), whose density overflow is already at most `place.global.overflow_stop`, so it ran no iteration: no cell moved, whatever changed since the placement before (I/O pins, net weights). To place again with the new pins, stop the placement before the pins early (`place.global.overflow_stop` 0.5 for that call), or start with `init` `center`. The message gives the overflow and the stop. Severity: note.",
     },
     CodeInfo {
         code: MAX_BACKTRACKS,

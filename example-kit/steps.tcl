@@ -29,7 +29,9 @@ proc clock_cells {} {
 # design rule and setup repair, and a legal placement.
 proc place {} {
     place.split_ties -label split_ties
-    place.global -init center -tile_um 6.9 -min_layer met1 -max_layer met5 -label coarse
+    # Stopped early: the pins need rough places only, and the second placement goes on from here.
+    place.global -init center -tile_um 6.9 -min_layer met1 -max_layer met5 -label coarse \
+        -knobs {place.global.overflow_stop 0.5}
     floorplan.place_pins -method assign -anchor net -label pins
     place.global -init current -tile_um 6.9 -min_layer met1 -max_layer met5 -label global
     floorplan.place_pins -method assign -anchor net -label pins_again

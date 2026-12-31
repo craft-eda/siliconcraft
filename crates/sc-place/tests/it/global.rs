@@ -18,7 +18,7 @@ use sc_api::diag::Diagnostic;
 use sc_kernel::{Env, Job, Rng, TaskKey};
 use sc_place::codes::{
     BAD_SOLVER_KNOB, BAD_WEIGHTS, MAX_BACKTRACKS, MAX_ITERS, NO_DBU_PER_UM, NON_FINITE_STATE,
-    WORK_BUDGET,
+    START_SPREAD, WORK_BUDGET,
 };
 use sc_place::gp::density::Density;
 use sc_place::gp::filler::{plan, scatter};
@@ -368,6 +368,30 @@ fn init_current_starts_from_committed() {
     let (rc, _, _, _) = run(&m, Init::Center, &k1, None);
     let near = |r: &GpResult| r.x.iter().take(300).map(|x| x.abs()).sum::<f64>();
     assert!(near(&r1.unwrap()) < near(&rc.unwrap()));
+}
+
+#[test]
+fn a_start_at_the_stop_moves_nothing_and_says_so() {
+    // Every start is at most at an overflow of 1.
+    let m = synth(300);
+    let k = GlobalKnobs {
+        overflow_stop: 1.0,
+        ..GlobalKnobs::default()
+    };
+    let (r, diags, _, _) = run(&m, Init::Current, &k, None);
+    assert_eq!(r.unwrap().iters, 0);
+    let [d] = &diags[..] else { panic!("{diags:?}") };
+    assert_eq!(d.code(), START_SPREAD);
+    assert!(
+        d.message
+            .ends_with("at most overflow_stop 1, so no cell moved"),
+        "{}",
+        d.message
+    );
+    // The centre is no placement that a flow goes on from.
+    let (r, diags, _, _) = run(&m, Init::Center, &k, None);
+    assert_eq!(r.unwrap().iters, 0);
+    assert!(diags.is_empty(), "{diags:?}");
 }
 
 /// The peak density of a run that stops at once (`max_iters` 0) is the largest bin of a density

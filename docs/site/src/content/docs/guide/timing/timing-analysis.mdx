@@ -49,10 +49,10 @@ siliconcraft run out/flows/graph.tcl --run-dir out/graph-run --print-output 2>ou
   "hold_paths": 0,
   "points": 0,
   "walks": 0,
-  "setup_wns_ps": 7569.662981500701,
+  "setup_wns_ps": 7568.106185755572,
   "setup_tns_ps": 0.0,
   "violating": 0,
-  "hold_wns_ps": 435.75719970737964,
+  "hold_wns_ps": 435.8458774464281,
   "hold_tns_ps": 0.0,
   "hold_violating": 0
 }
@@ -88,12 +88,12 @@ siliconcraft run out/flows/slack.tcl --run-dir out/slack-correlate --print-outpu
 {
   "pin": "count_reg[7]/D",
   "setup": {
-    "rise": 8325.362861458696,
-    "fall": 8340.410197064002
+    "rise": 8323.614968609354,
+    "fall": 8336.243678405306
   },
   "hold": {
-    "rise": 512.218013119458,
-    "fall": 474.0304454197353
+    "rise": 499.56657247889007,
+    "fall": 461.8628377989543
   }
 }
 ```
@@ -134,12 +134,12 @@ siliconcraft --set timing.wire=steiner run out/flows/slack.tcl --run-dir out/sla
 {
   "pin": "count_reg[7]/D",
   "setup": {
-    "rise": 8325.362861458696,
-    "fall": 8340.410197064002
+    "rise": 8323.614968609354,
+    "fall": 8336.243678405306
   },
   "hold": {
-    "rise": 512.218013119458,
-    "fall": 474.0304454197353
+    "rise": 499.56657247889007,
+    "fall": 461.8628377989543
   }
 }
 ```
@@ -153,12 +153,12 @@ siliconcraft --set timing.wire=steiner --set wire.signal_r_kohm_per_um=0.01 \
 {
   "pin": "count_reg[7]/D",
   "setup": {
-    "rise": 8183.10162128185,
-    "fall": 8207.146014358797
+    "rise": 8182.20172289818,
+    "fall": 8201.38810247363
   },
   "hold": {
-    "rise": 571.6322697312639,
-    "fall": 529.6363002128046
+    "rise": 545.6432376840826,
+    "fall": 504.44466047663445
   }
 }
 ```
@@ -190,12 +190,12 @@ siliconcraft --set timing.wire=steiner --set timing.delay_calc=correlate \
 {
   "pin": "count_reg[7]/D",
   "setup": {
-    "rise": 8325.362861458696,
-    "fall": 8340.410197064002
+    "rise": 8323.614968609354,
+    "fall": 8336.243678405306
   },
   "hold": {
-    "rise": 512.218013119458,
-    "fall": 474.0304454197353
+    "rise": 499.56657247889007,
+    "fall": 461.8628377989543
   }
 }
 ```
@@ -239,12 +239,12 @@ siliconcraft run out/flows/slack-q.tcl --run-dir out/slack-pin --print-output 2>
 {
   "pin": "count_reg[7]/Q",
   "setup": {
-    "rise": 7647.3490308927885,
-    "fall": 7617.455955144095
+    "rise": 7652.228274788778,
+    "fall": 7621.311163586398
   },
   "hold": {
-    "rise": 474.03044541973543,
-    "fall": 555.6727048264065
+    "rise": 461.8628377989542,
+    "fall": 544.6363356865807
   }
 }
 ```
@@ -269,9 +269,9 @@ siliconcraft run out/flows/worst.tcl --run-dir out/worst-run --print-output 2>ou
       "endpoint": "count[0]",
       "edge": "fall",
       "tag": 0,
-      "slack": 7569.662981500701,
-      "arrival": 789.03978244902,
-      "required": 8358.702763949721,
+      "slack": 7568.106185755572,
+      "arrival": 791.3350591571303,
+      "required": 8359.441244912703,
       "launch": {
         "clock": "clk",
         "edge": "rise",
@@ -280,7 +280,7 @@ siliconcraft run out/flows/worst.tcl --run-dir out/worst-run --print-output 2>ou
         "name": "count_reg[0]",
         "cell": "sky130_fd_sc_hd__dfrbp_1",
         "clock_time": 0.0,
-        "latency": 358.7077680519849,
+        "latency": 359.46440283415626,
         "ext_delay": null,
         "borrow": null
       },
@@ -292,14 +292,14 @@ siliconcraft run out/flows/worst.tcl --run-dir out/worst-run --print-output 2>ou
         "cell": null,
         "check": "output_delay",
         "edge_time": 10000.0,
-        "latency": 358.70276394972154,
+        "latency": 359.44124491270344,
         "check_delta": -2000.0,
         "uncertainty_delta": 0.0
       },
       "points": [],
       "estimated_macros": [],
       "depth": 1,
-      "delay": 430.3320143970351
+      "delay": 431.87065632297407
     }
   ]
 }
@@ -333,9 +333,9 @@ siliconcraft run out/flows/removal.tcl --run-dir out/removal-run --print-output 
       "endpoint": "count_reg[0]/RESET_B",
       "edge": "rise",
       "tag": 2,
-      "slack": 1690.5437489078672,
-      "arrival": 2359.3588305039134,
-      "required": 668.8150815960462,
+      "slack": 1690.6833680286118,
+      "arrival": 2360.8179278841526,
+      "required": 670.1345598555408,
       "launch": {
         "clock": "clk",
         "edge": "rise",
@@ -344,7 +344,7 @@ siliconcraft run out/flows/removal.tcl --run-dir out/removal-run --print-output 
         "name": "rst_n",
         "cell": null,
         "clock_time": 0.0,
-        "latency": 358.70276394972154,
+        "latency": 359.44124491270344,
         "ext_delay": 2000.0,
         "borrow": null
       },
@@ -356,14 +356,14 @@ siliconcraft run out/flows/removal.tcl --run-dir out/removal-run --print-output 
         "cell": "sky130_fd_sc_hd__dfrbp_1",
         "check": "lib_removal",
         "edge_time": 0.0,
-        "latency": 358.7077680519849,
-        "check_delta": 310.10731354406136,
+        "latency": 359.46440283415626,
+        "check_delta": 310.67015702138457,
         "uncertainty_delta": 0.0
       },
       "points": [],
       "estimated_macros": [],
       "depth": 1,
-      "delay": 2000.656066554192
+      "delay": 2001.376682971449
     }
   ]
 }
@@ -412,38 +412,38 @@ siliconcraft run out/flows/skew.tcl --run-dir out/skew-run --print-output 2>out/
     {
       "clock": "clk",
       "rise": {
-        "min_latency": 358.6752268388569,
-        "min_pin": "count_reg[2]/CLK",
-        "max_latency": 358.715259484568,
-        "max_pin": "count_reg[4]/CLK",
-        "skew": 0.04003264571110776
+        "min_latency": 359.4196913362415,
+        "min_pin": "count_reg[3]/CLK",
+        "max_latency": 359.46440283415626,
+        "max_pin": "count_reg[0]/CLK",
+        "skew": 0.04471149791476137
       },
       "fall": {
-        "min_latency": 364.86718770444276,
-        "min_pin": "count_reg[2]/CLK",
-        "max_latency": 364.90423823550896,
-        "max_pin": "count_reg[4]/CLK",
-        "skew": 0.03705053106619971
+        "min_latency": 365.4513926416818,
+        "min_pin": "count_reg[3]/CLK",
+        "max_latency": 365.4931237041415,
+        "max_pin": "count_reg[0]/CLK",
+        "skew": 0.04173106245968938
       },
       "setup": {
-        "launch": "count_reg[2]/CLK",
+        "launch": "count_reg[0]/CLK",
         "launch_edge": "rise",
-        "capture": "count_reg[4]/CLK",
+        "capture": "count_reg[3]/CLK",
         "capture_edge": "rise",
-        "launch_latency": 358.6752268388569,
-        "capture_latency": 358.715259484568,
+        "launch_latency": 359.46440283415626,
+        "capture_latency": 359.4196913362415,
         "uncertainty": 0.0,
-        "skew": -0.04003264571110776
+        "skew": 0.04471149791476137
       },
       "hold": {
-        "launch": "count_reg[2]/CLK",
+        "launch": "count_reg[0]/CLK",
         "launch_edge": "rise",
-        "capture": "count_reg[4]/CLK",
+        "capture": "count_reg[3]/CLK",
         "capture_edge": "rise",
-        "launch_latency": 358.6752268388569,
-        "capture_latency": 358.715259484568,
+        "launch_latency": 359.46440283415626,
+        "capture_latency": 359.4196913362415,
         "uncertainty": 0.0,
-        "skew": -0.04003264571110776
+        "skew": 0.04471149791476137
       }
     }
   ]
@@ -604,10 +604,10 @@ siliconcraft run out/flows/report-full.tcl --run-dir out/report-run --print-outp
   "hold_paths": 2,
   "points": 19,
   "walks": 4,
-  "setup_wns_ps": 7569.662981500701,
+  "setup_wns_ps": 7568.106185755572,
   "setup_tns_ps": 0.0,
   "violating": 0,
-  "hold_wns_ps": 435.75719970737964,
+  "hold_wns_ps": 435.8458774464281,
   "hold_tns_ps": 0.0,
   "hold_violating": 0
 }
