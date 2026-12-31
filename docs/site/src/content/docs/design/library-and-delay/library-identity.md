@@ -30,6 +30,7 @@ The extraction pattern tables of the technology (an OpenRCX rules file, `rcx_pat
 
 - The metals of the file are numbered from the lowest routing layer. The build checks that the technology LEF has as many routing layers as the file has metals (`LB0175`) and that no table names a metal outside the count the file declares (`LB0176`); a file the reader refuses is `LB0177` with the reader's codes. The loader (`Library::validate`) checks the same two things and that every number is finite.
 - A library set takes the tables of its first library, as it takes the layers.
+- The bench kits (`bench/reference/synth.toml`) name the file: sky130 uses the file stored in the repository, ASAP7 and the multi-Vt ASAP7 kit read the `rcx_patterns.rules` of the platform of the reference flow scripts from `SC_ORFS` at the library build (the file is not copied into the repository; its 10 metals are the 10 routing layers of the LEF, the pad layer included), and ICsprout55 has no file: its library stores no tables, `route.extract` is not run for it, and the timer times a routed design on its wire estimate from the layer RC of the technology LEF.
 - `route.extract` takes the tables from the library; its parameter `rules` names a file that replaces them, and with neither the call is `APP1481`.
 
 ## Evidence

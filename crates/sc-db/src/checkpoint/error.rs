@@ -103,7 +103,10 @@ fn library_message(path: &str, expected: &[u8; 32], found: &Option<[u8; 32]>) ->
             super::hash::blake3_text(*f)
         ),
         None => {
-            format!("library {path} is missing or unreadable, the checkpoint records {expected}")
+            format!(
+                "library {path} is missing, unreadable or in a layout this sc does not read \
+                 (rebuild it with `siliconcraft lib build`), the checkpoint records {expected}"
+            )
         }
     }
 }

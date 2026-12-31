@@ -100,14 +100,19 @@ pub(crate) struct KitFacts {
     #[serde(default)]
     pub cts_reference: Option<CtsReference>,
     pub track_source: TrackSource,
-    /// The extraction rules file of the kit, relative to the workspace root; none: the kit has
-    /// no extraction.
+    /// The extraction rules file of the kit, relative to the workspace root (a file of the
+    /// repository); none: see `platform_rcx_rules`.
     #[serde(default)]
     pub rcx_rules: Option<String>,
+    /// The extraction rules file of the kit as the reference flow scripts have it, relative to
+    /// `flow/platforms` of `SC_ORFS` (read from there, never copied); none, and no `rcx_rules`:
+    /// the kit has no extraction tables.
+    #[serde(default)]
+    pub platform_rcx_rules: Option<String>,
 }
 
 /// The keys of an entry that are [`KitFacts`] and not [`KitEntry`].
-const FACT_KEYS: [&str; 17] = [
+const FACT_KEYS: [&str; 18] = [
     "id",
     "technology",
     "library",
@@ -125,6 +130,7 @@ const FACT_KEYS: [&str; 17] = [
     "cts_reference",
     "track_source",
     "rcx_rules",
+    "platform_rcx_rules",
 ];
 
 /// A kit of the table: its entry name and facts.
@@ -188,6 +194,11 @@ impl Registry {
             if platform.iter().any(|p| *p) != platform.iter().all(|p| *p) {
                 bail!(
                     "{CONFIG}: kit `{name}` has some of `platform`, `platform_tech_lef` and `platform_cell_lef`, not all"
+                );
+            }
+            if facts.rcx_rules.is_some() && facts.platform_rcx_rules.is_some() {
+                bail!(
+                    "{CONFIG}: kit `{name}` has both `rcx_rules` and `platform_rcx_rules`; give one"
                 );
             }
             if !platform[0] && facts.no_orfs_flow.is_none() {
@@ -317,6 +328,25 @@ impl Kit {
                 f.no_orfs_flow.as_deref().unwrap_or_default()
             ),
         }
+    }
+
+    /// The extraction rules file of the kit: the file of the repository (`rcx_rules`, below
+    /// `root`) or the one of the reference flow scripts (`platform_rcx_rules`, below
+    /// `flow/platforms` of `SC_ORFS`); `None` for a kit with no tables.
+    ///
+    /// # Errors
+    /// `SC_ORFS` is not set, or the file is not there.
+    pub(crate) fn rcx_rules_file(self, root: &Path) -> Result<Option<PathBuf>> {
+        let f = self.facts();
+        let path = match (&f.rcx_rules, &f.platform_rcx_rules) {
+            (Some(r), _) => root.join(r),
+            (None, Some(r)) => env_dir("SC_ORFS")?.join("flow/platforms").join(r),
+            (None, None) => return Ok(None),
+        };
+        if !path.is_file() {
+            bail!("the extraction rules {} are not a file", path.display());
+        }
+        Ok(Some(path))
     }
 
     /// The platform folder name of the reference flow scripts.
@@ -1614,7 +1644,7 @@ fn prepare_entry(root: &Path, kit: Kit, sc: &Path, text: &str) -> Result<KitFile
             &e.layer_rc,
             &e.via_rc,
             &e.vt_classes,
-            f.rcx_rules.as_ref().map(|r| root.join(r)).as_deref(),
+            kit.rcx_rules_file(root)?.as_deref(),
         ),
         sc,
     )?];
@@ -1759,11 +1789,8 @@ pub(crate) fn rc_args(text: &str, kit: Kit) -> Result<Vec<String>> {
     if !d.via_rc.is_empty() {
         args.extend(["--via-rc".into(), serde_json::to_string(&d.via_rc)?]);
     }
-    if let Some(r) = &kit.facts().rcx_rules {
-        args.extend([
-            "--rcx-rules".into(),
-            crate::workspace_root().join(r).display().to_string(),
-        ]);
+    if let Some(r) = kit.rcx_rules_file(&crate::workspace_root())? {
+        args.extend(["--rcx-rules".into(), r.display().to_string()]);
     }
     Ok(args)
 }
@@ -1880,6 +1907,38 @@ fn build_kit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The kit libraries are built with the extraction tables of the kit: the stored library
+    /// has them, with as many metals as routing layers. Needs `nix develop .#synth` (the
+    /// libraries and `SC_ORFS`) and a built `siliconcraft` (`cargo build -p sc-cli`).
+    #[test]
+    #[ignore = "builds the kit libraries; needs the synth shell and target/debug/siliconcraft"]
+    fn the_kit_libraries_store_the_extraction_tables() {
+        let root = crate::workspace_root();
+        let sc = xtask::claim::target_dir(&root).join("debug/siliconcraft");
+        for (kit, metals) in [(Kit::SKY130, 6), (Kit::ASAP7, 10), (Kit::ASAP7_MVT, 10)] {
+            let files = prepare(&root, kit, &sc).unwrap();
+            for path in &files.sclibs {
+                let bytes = std::fs::read(path).unwrap();
+                let (lib, _, _) = sc_db::library::decode(&bytes).unwrap();
+                let rules = lib.rcx_rules().unwrap_or_else(|| panic!("{}: no tables", kit.id()));
+                let routing = lib
+                    .layers
+                    .iter()
+                    .filter(|l| l.kind == sc_db::library::LayerKind::Routing)
+                    .count();
+                eprintln!(
+                    "{}: {} metals, {} routing layers, {} tables",
+                    kit.id(),
+                    rules.layer_count,
+                    routing,
+                    rules.tables.len()
+                );
+                assert_eq!(usize::from(rules.layer_count), routing);
+                assert_eq!(usize::from(rules.layer_count), metals);
+            }
+        }
+    }
 
     /// A library that joins the kit library has the layers of the kit library, whose cut
     /// layers carry the via resistance of the config: both builds get the same arguments.
@@ -2141,6 +2200,17 @@ mod tests {
         assert_eq!(Kit::SKY130.facts().platform_corner, None);
         assert_eq!(Kit::ASAP7.facts().platform_corner.as_deref(), Some("TC"));
         assert!(Kit::SKY130.facts().rcx_rules.is_some() && Kit::ASAP7.facts().rcx_rules.is_none());
+        // ASAP7 takes the file of the platform of the reference flow scripts, which is not ours
+        // to copy; ics55 has none.
+        assert_eq!(
+            Kit::ASAP7.facts().platform_rcx_rules.as_deref(),
+            Some("asap7/rcx_patterns.rules")
+        );
+        assert_eq!(
+            Kit::ASAP7_MVT.facts().platform_rcx_rules,
+            Kit::ASAP7.facts().platform_rcx_rules
+        );
+        assert!(Kit::named("ics55").unwrap().facts().platform_rcx_rules.is_none());
         assert_eq!(
             Kit::SKY130.facts().cts_reference,
             Some(CtsReference::SameCells)

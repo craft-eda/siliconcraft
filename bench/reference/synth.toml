@@ -265,6 +265,9 @@ platform_tech_lef = "lef/asap7_tech_1x_201209.lef"
 platform_cell_lef = "lef/asap7sc7p5t_28_R_1x_220121a.lef"
 # `CORNER` of the platform: it defaults to `BC`, the Liberty files are TT.
 platform_corner = "TC"
+# The extraction tables of the platform (OpenRCX rules), read from `SC_ORFS` and stored in the
+# kit library by `lib.build` (`rcx_rules`). The file is not copied into the repository.
+platform_rcx_rules = "asap7/rcx_patterns.rules"
 # The name of the compiled library (`out/designs/<sclib>.sclib`).
 sclib = "asap7sc7p5t_rvt_tt"
 # The reference flow infers its clock buffers (after `repair_clock_inverters` and `dont_use`).
@@ -678,6 +681,9 @@ sclib = "icsprout55_9t_tt_1p2v_25c"
 # The PDK has no platform in the reference flow scripts (ORFS) and the reference flow has no
 # clock tree rule for it.
 no_orfs_flow = "no platform of this kit in the reference flow scripts"
+# The kit has no extraction tables (no `rcx_rules`): its library stores none, `route.extract` is
+# not run, and the timer times a routed design on its wire estimate, with the mean of the layer
+# resistance and capacitance of the technology LEF (`wire_layers`).
 # Our corpus flow runs this kit to the stage `synth` only: after the placement, the step `fill`
 # fails, because the LEF of `FILL2_9TSVT` and `FILL1_9TSVT` has `CLASS CORE` and `finish.fillers`
 # takes only class `CORE SPACER` (`PLC1001`). The kit also has no clock tree cells and no routing
