@@ -21,14 +21,14 @@ fn pt(x: i32, y: i32) -> Point {
 
 /// Two layers (horizontal, vertical) on a grid of 3 by 3 tiles of 10 um.
 fn field() -> Arc<RateField> {
-    let (r, _) = sc_rcx_rules::read(SKY130HD, "rcx_patterns.rules").unwrap();
-    let g = |w, p, h| MetalGeom {
-        width_um: w,
+    let (res, _) = sc_rcx_rules::read(SKY130HD, "rcx_patterns.rules").unwrap();
+    let g = |wire, p, h| MetalGeom {
+        width_um: wire,
         pitch_um: p,
         horizontal: h,
     };
-    let e = Expect::new(
-        &r,
+    let ev = Expect::new(
+        &res,
         &[
             g(0.17, 0.46, false),
             g(0.14, 0.34, true),
@@ -64,17 +64,17 @@ fn field() -> Arc<RateField> {
             tracks: vec![10.0; tiles],
         })
         .collect();
-    Arc::new(RateField::build(&grid, &e, &layers, &occ, &[]))
+    Arc::new(RateField::build(&grid, &ev, &layers, &occ, &[]))
 }
 
-fn net_rc(a: (i32, i32), b: (i32, i32)) -> RcNet {
+fn net_rc(a: (i32, i32), bx: (i32, i32)) -> RcNet {
     let node = |k: u32, p: (i32, i32)| RcNode {
         pin: Some(PinId::new(k)),
         at: pt(p.0, p.1),
         layer: None,
     };
     RcNet {
-        nodes: vec![node(0, a), node(1, b)],
+        nodes: vec![node(0, a), node(1, bx)],
         res: vec![(0, 1, 2.0)],
         gnd: vec![1.0, 3.0],
         couple: Vec::new(),
@@ -112,54 +112,60 @@ fn table(clock: bool) -> TableWire {
     )
 }
 
-fn close(a: f64, b: f64) -> bool {
-    (a - b).abs() < 1e-9
+fn close(a: f64, bx: f64) -> bool {
+    (a - bx).abs() < 1e-9
 }
 
 #[test]
 fn a_tree_edge_is_priced_by_its_tiles_on_the_lowest_layers() {
-    let t = table(false);
-    let f = field();
-    let (r, c) = t.edge(pt(1_000, 1_000), pt(4_000, 5_000));
+    let tab = table(false);
+    let fld = field();
+    let (res, cap) = tab.edge(pt(1_000, 1_000), pt(4_000, 5_000));
     // 3 um across on the horizontal layer and 4 um up on the vertical one, each with its width
     // added at the ends, all inside tile 0.
-    assert!(close(r, 3.14 * 0.001 + 4.14 * 0.002), "{r}");
     assert!(
-        close(c, 3.14 * f.c_per_um(0, 0) + 4.14 * f.c_per_um(1, 0)),
-        "{c}"
+        close(res, (3.0 + 0.14) * 0.001 + (4.0 + 0.14) * 0.002),
+        "{res}"
+    );
+    assert!(
+        close(
+            cap,
+            (3.0 + 0.14) * fld.c_per_um(0, 0) + (4.0 + 0.14) * fld.c_per_um(1, 0)
+        ),
+        "{cap}"
     );
     // A straight edge has one part only.
-    let (r, _) = t.edge(pt(1_000, 1_000), pt(1_000, 5_000));
-    assert!(close(r, 4.14 * 0.002), "{r}");
+    let (res, _) = tab.edge(pt(1_000, 1_000), pt(1_000, 5_000));
+    assert!(close(res, (4.0 + 0.14) * 0.002), "{res}");
 }
 
 #[test]
 fn the_tree_unit_has_the_stacks_and_no_rate() {
-    let u = table(false).tree_unit();
-    assert_eq!((u.h, u.v), ((0.0, 0.0), (0.0, 0.0)));
+    let un = table(false).tree_unit();
+    assert_eq!((un.h, un.v), ((0.0, 0.0), (0.0, 0.0)));
     // The stack of a pin to the horizontal layer is the cut below the first layer, to the
     // vertical one the cut between the layers as well; a bend is the cut between them.
-    assert!(close(u.via.pin[0], 0.02), "{:?}", u.via);
-    assert!(close(u.via.pin[1], 0.03), "{:?}", u.via);
-    assert!(close(u.via.bend, 0.01), "{:?}", u.via);
+    assert!(close(un.via.pin[0], 0.02), "{:?}", un.via);
+    assert!(close(un.via.pin[1], 0.03), "{:?}", un.via);
+    assert!(close(un.via.bend, 0.01), "{:?}", un.via);
 }
 
 #[test]
 fn the_rate_of_a_wire_with_no_place_is_the_mean_of_the_tiles() {
-    let t = table(false);
-    let f = field();
-    let m = t.mean_unit(None);
+    let tab = table(false);
+    let fld = field();
+    let mean = tab.mean_unit(None);
     assert!(
-        close(m.h.1, f.c_per_um(0, 0)) && close(m.v.1, f.c_per_um(1, 0)),
-        "{m:?}"
+        close(mean.h.1, fld.c_per_um(0, 0)) && close(mean.v.1, fld.c_per_um(1, 0)),
+        "{mean:?}"
     );
-    assert!(close(m.h.0, 0.001) && close(m.v.0, 0.002));
+    assert!(close(mean.h.0, 0.001) && close(mean.v.0, 0.002));
     // Over a box inside one tile it is the rate of the tile.
-    let b = Rect {
+    let bx = Rect {
         lo: pt(1_000, 1_000),
         hi: pt(2_000, 2_000),
     };
-    assert_eq!(t.mean_unit(Some(b)), m);
+    assert_eq!(tab.mean_unit(Some(bx)), mean);
 }
 
 fn env<'a>(
@@ -192,97 +198,101 @@ fn unit() -> UnitRc {
 
 #[test]
 fn a_net_with_an_estimated_network_takes_it_and_is_marked_estimated_not_stored() {
-    let t = table(false);
-    let (u, cu) = (unit(), Ok(unit()));
+    let tab = table(false);
+    let (un, cl) = (unit(), Ok(unit()));
     let lut = Lut::load().unwrap();
-    let e = env(&u, &cu, Some(&t), lut);
-    let s = spec([(1_000, 1_000), (9_000, 1_000)], 5.0, false);
+    let ev = env(&un, &cl, Some(&tab), lut);
+    let sp = spec([(1_000, 1_000), (9_000, 1_000)], 5.0, false);
     let used = Cell::new(false);
-    let (w, _) = table_or(&e, NetId::new(0), &s, || {
+    let (wire, _) = table_or(&ev, NetId::new(0), &sp, || {
         used.set(true);
-        wire_of_spec(&e, &s)
+        wire_of_spec(&ev, &sp)
     })
     .unwrap();
     assert!(!used.get(), "the estimate was asked for");
-    assert_eq!(w.rc, RcState::Estimated);
+    assert_eq!(wire.rc, RcState::Estimated);
     // The capacitance of the network (1 + 3) and the pin.
     for rf in crate::Rf::ALL {
         assert!(
-            close(w.pi[rf.idx()].total(), 9.0),
+            close(wire.pi[rf.idx()].total(), 9.0),
             "{}",
-            w.pi[rf.idx()].total()
+            wire.pi[rf.idx()].total()
         );
     }
 }
 
 #[test]
 fn a_moved_pin_drops_the_network_and_the_net_takes_the_tree_priced_by_the_tiles() {
-    let t = table(false);
-    let (u, cu) = (unit(), Ok(unit()));
+    let tab = table(false);
+    let (un, cl) = (unit(), Ok(unit()));
     let lut = Lut::load().unwrap();
-    let e = env(&u, &cu, Some(&t), lut);
-    let s = spec([(1_000, 1_000), (9_500, 1_000)], 5.0, false);
-    assert!(t.network(NetId::new(0), &s.pins).is_none());
+    let ev = env(&un, &cl, Some(&tab), lut);
+    let sp = spec([(1_000, 1_000), (9_500, 1_000)], 5.0, false);
+    assert!(tab.network(NetId::new(0), &sp.pins).is_none());
     let used = Cell::new(false);
-    let (w, _) = table_or(&e, NetId::new(0), &s, || {
+    let (wire, _) = table_or(&ev, NetId::new(0), &sp, || {
         used.set(true);
-        wire_of_spec(&e, &s)
+        wire_of_spec(&ev, &sp)
     })
     .unwrap();
     assert!(used.get());
     // The wire of one horizontal edge of 8.5 um, from the tiles of the field, and the pin.
-    let (_, c) = t.edge(pt(1_000, 1_000), pt(9_500, 1_000));
-    assert!(close(w.pi[0].total(), c + 5.0), "{}", w.pi[0].total());
+    let (_, cap) = tab.edge(pt(1_000, 1_000), pt(9_500, 1_000));
+    assert!(
+        close(wire.pi[0].total(), cap + 5.0),
+        "{}",
+        wire.pi[0].total()
+    );
 }
 
 #[test]
 fn a_pin_the_network_does_not_have_or_an_extra_pin_drops_it() {
-    let t = table(false);
-    let mut s = spec([(1_000, 1_000), (9_000, 1_000)], 5.0, false);
-    assert!(t.network(NetId::new(0), &s.pins).is_some());
+    let tab = table(false);
+    let mut sp = spec([(1_000, 1_000), (9_000, 1_000)], 5.0, false);
+    assert!(tab.network(NetId::new(0), &sp.pins).is_some());
     // Another pin ID at the place of the second.
-    s.pins[1].id = 7;
-    assert!(t.network(NetId::new(0), &s.pins).is_none());
+    sp.pins[1].id = 7;
+    assert!(tab.network(NetId::new(0), &sp.pins).is_none());
     // A third pin the network was not made for.
-    let mut s = spec([(1_000, 1_000), (9_000, 1_000)], 5.0, false);
-    s.pins.push(NetPin {
+    let mut sp = spec([(1_000, 1_000), (9_000, 1_000)], 5.0, false);
+    sp.pins.push(NetPin {
         at: Some(pt(2_000, 2_000)),
         id: 2,
         name: "p2".into(),
         port: false,
     });
-    assert!(t.network(NetId::new(0), &s.pins).is_none());
+    assert!(tab.network(NetId::new(0), &sp.pins).is_none());
     // A net the table has no network for.
-    assert!(t.network(NetId::new(1), &s.pins).is_none());
+    assert!(tab.network(NetId::new(1), &sp.pins).is_none());
 }
 
 #[test]
 fn an_extracted_network_wins_over_the_estimated_one_and_stays_stored() {
-    let t = table(false);
-    let (u, cu) = (unit(), Ok(unit()));
+    let tab = table(false);
+    let (un, cl) = (unit(), Ok(unit()));
     let lut = Lut::load().unwrap();
-    let e = env(&u, &cu, Some(&t), lut);
-    let mut s = spec([(1_000, 1_000), (9_000, 1_000)], 5.0, false);
+    let ev = env(&un, &cl, Some(&tab), lut);
+    let mut sp = spec([(1_000, 1_000), (9_000, 1_000)], 5.0, false);
     let mut extracted = net_rc((1_000, 1_000), (9_000, 1_000));
     extracted.gnd = vec![10.0, 20.0];
-    s.stored = Some(Arc::new(extracted));
-    let (w, _) = table_or(&e, NetId::new(0), &s, || wire_of_spec(&e, &s)).unwrap();
-    assert_eq!(w.rc, RcState::Stored);
-    assert!(close(w.pi[0].total(), 35.0), "{}", w.pi[0].total());
+    sp.stored = Some(Arc::new(extracted));
+    let (wire, _) = table_or(&ev, NetId::new(0), &sp, || wire_of_spec(&ev, &sp)).unwrap();
+    assert_eq!(wire.rc, RcState::Stored);
+    assert!(close(wire.pi[0].total(), 35.0), "{}", wire.pi[0].total());
 }
 
 #[test]
 fn a_clock_net_takes_the_table_only_when_asked() {
-    let (u, cu) = (unit(), Ok(unit()));
+    let (un, cl) = (unit(), Ok(unit()));
     let lut = Lut::load().unwrap();
-    let s = spec([(1_000, 1_000), (9_000, 1_000)], 5.0, true);
+    let sp = spec([(1_000, 1_000), (9_000, 1_000)], 5.0, true);
     for (clock, estimate_asked) in [(false, true), (true, false)] {
-        let t = table(clock);
-        let e = env(&u, &cu, Some(&t), lut);
+        let tab = table(clock);
+        let ev = env(&un, &cl, Some(&tab), lut);
         let used = Cell::new(false);
-        table_or(&e, NetId::new(0), &s, || {
+        table_or(&ev, NetId::new(0), &sp, || {
             used.set(true);
-            wire_of_spec(&e, &s)
+            wire_of_spec(&ev, &sp)
         })
         .unwrap();
         assert_eq!(used.get(), estimate_asked, "table clock = {clock}");
@@ -291,17 +301,21 @@ fn a_clock_net_takes_the_table_only_when_asked() {
 
 #[test]
 fn a_table_is_the_same_only_as_itself() {
-    let (a, b) = (table(false), table(false));
-    assert!(a == a && a != b);
+    let (a, bx) = (table(false), table(false));
+    assert!(a == a && a != bx);
 }
 
 #[test]
 fn without_a_table_the_tree_is_that_of_the_unit_rc() {
-    let (u, cu) = (unit(), Ok(unit()));
+    let (un, cl) = (unit(), Ok(unit()));
     let lut = Lut::load().unwrap();
-    let e = env(&u, &cu, None, lut);
-    let s = spec([(1_000, 1_000), (9_000, 1_000)], 5.0, false);
-    let (w, _) = wire_of_spec(&e, &s).unwrap();
+    let ev = env(&un, &cl, None, lut);
+    let sp = spec([(1_000, 1_000), (9_000, 1_000)], 5.0, false);
+    let (wire, _) = wire_of_spec(&ev, &sp).unwrap();
     // 8 um at 0.5 fF per um and the pin.
-    assert!(close(w.pi[0].total(), 4.0 + 5.0), "{}", w.pi[0].total());
+    assert!(
+        close(wire.pi[0].total(), 4.0 + 5.0),
+        "{}",
+        wire.pi[0].total()
+    );
 }

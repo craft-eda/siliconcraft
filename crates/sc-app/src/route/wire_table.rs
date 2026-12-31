@@ -60,6 +60,50 @@ impl Inputs {
     }
 }
 
+/// The rates of the layers of the route: metal, width, resistance per um and the cuts of the
+/// via stack above each (and below the first layer).
+fn layer_rates(
+    lib_layers: &[sc_db::library::model::Layer],
+    positions: &[usize],
+    metal_of_layer: &[Option<u8>],
+    expect: &Expect,
+) -> Vec<LayerRate> {
+    positions
+        .iter()
+        .enumerate()
+        .map(|(i, &p)| {
+            let metal = usize::from(metal_of_layer[p].unwrap_or(1));
+            let via_up = positions.get(i + 1).map_or(0.0, |&q| {
+                lib_layers[p + 1..q]
+                    .iter()
+                    .filter(|l| l.kind == LayerKind::Cut)
+                    .filter_map(|l| l.via_r_kohm)
+                    .sum()
+            });
+            LayerRate {
+                metal,
+                via_down_kohm: if i == 0 {
+                    lib_layers[..p]
+                        .iter()
+                        .rev()
+                        .take_while(|l| l.kind != LayerKind::Routing)
+                        .filter(|l| l.kind == LayerKind::Cut)
+                        .filter_map(|l| l.via_r_kohm)
+                        .sum()
+                } else {
+                    0.0
+                },
+                width_um: expect.geom(metal).map_or(0.0, |g| g.width_um),
+                r_kohm_per_um: expect
+                    .res_per_um(metal)
+                    .or(lib_layers[p].r_kohm_per_um)
+                    .unwrap_or(0.0),
+                via_up_kohm: via_up,
+            }
+        })
+        .collect()
+}
+
 /// The inputs of the field for the route `g` of `snap` under the tables `rules`.
 ///
 /// # Errors
@@ -123,40 +167,7 @@ pub fn inputs(snap: &Snapshot, g: &Groute, rules: &Rules, job: &Job) -> Result<I
                 .ok_or_else(|| format!("layer {} of the route is not in the library", gl.name))
         })
         .collect::<Result<_, _>>()?;
-    let layers: Vec<LayerRate> = positions
-        .iter()
-        .enumerate()
-        .map(|(i, &p)| {
-            let metal = usize::from(metal_of_layer[p].unwrap_or(1));
-            let via_up = positions.get(i + 1).map_or(0.0, |&q| {
-                lib_layers[p + 1..q]
-                    .iter()
-                    .filter(|l| l.kind == LayerKind::Cut)
-                    .filter_map(|l| l.via_r_kohm)
-                    .sum()
-            });
-            LayerRate {
-                metal,
-                via_down_kohm: if i == 0 {
-                    lib_layers[..p]
-                        .iter()
-                        .rev()
-                        .take_while(|l| l.kind != LayerKind::Routing)
-                        .filter(|l| l.kind == LayerKind::Cut)
-                        .filter_map(|l| l.via_r_kohm)
-                        .sum()
-                } else {
-                    0.0
-                },
-                width_um: expect.geom(metal).map_or(0.0, |g| g.width_um),
-                r_kohm_per_um: expect
-                    .res_per_um(metal)
-                    .or(lib_layers[p].r_kohm_per_um)
-                    .unwrap_or(0.0),
-                via_up_kohm: via_up,
-            }
-        })
-        .collect();
+    let layers = layer_rates(lib_layers, &positions, &metal_of_layer, &expect);
     let rg = g.route_grid(None).map_err(|e| e.message)?;
     let demand = g.demand(&rg).map_err(|e| e.message)?;
     let occ = occupancy(g, &demand, &free, &nominal, &supply).map_err(|e| e.message)?;
@@ -276,17 +287,21 @@ pub fn rc_net(n: &Network, pins: &[PinAt], positions: &[usize]) -> RcNet {
 
 /// The estimate of the global route stored in `snap` under the tables `rules`: the rate field
 /// and the network of every net with two or more pins that has a route. `clock` lets the nets of
-/// the clock network take it too.
+/// the clock network take it too. The tables are `rules` when given, else those of the library
+/// (`LibSet::rcx_rules`), the one place the source of the tables is chosen.
 ///
 /// # Errors
 /// As [`inputs`]; the text of the checkpoint having no global route; `STN0001`.
 pub fn table(
     snap: &Snapshot,
-    rules: &Rules,
+    rules: Option<&Rules>,
     clock: bool,
     job: &Job,
 ) -> Result<Arc<TableWire>, String> {
     let d = &snap.design;
+    let rules = rules
+        .or_else(|| d.libs.as_ref().and_then(|l| l.rcx_rules()))
+        .ok_or("the library has no extraction tables and none were given")?;
     let g = d
         .ext::<Groute>(&GROUTE)
         .ok_or("the design has no global route")?;

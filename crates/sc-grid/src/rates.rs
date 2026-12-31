@@ -230,18 +230,18 @@ impl RateField {
         layer: usize,
         horizontal: bool,
         fixed: i64,
-        (a, b): (i64, i64),
+        (from, to): (i64, i64),
         (long, lo_end, hi_end): (bool, bool, bool),
     ) -> WireRc {
         let [ax, ay] = self.grid.axis();
         let (along, across) = if horizontal { (ax, ay) } else { (ay, ax) };
-        let (lo, hi) = (a.min(b), a.max(b));
-        let j = across.at(fixed);
+        let (lo, hi) = (from.min(to), from.max(to));
+        let line = across.at(fixed);
         let tile = |i: usize| {
             if horizontal {
-                self.grid.index(i, j)
+                self.grid.index(i, line)
             } else {
-                self.grid.index(j, i)
+                self.grid.index(line, i)
             }
         };
         let mut w = WireRc::default();

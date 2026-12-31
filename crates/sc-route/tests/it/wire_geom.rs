@@ -221,12 +221,12 @@ fn assert_network_matches(g: &Groute, f: &RateField, pins: &[(i64, i64)]) -> Net
             .zip(&np.rc.len_um)
             .all(|(a, b)| close(*a, *b))
     );
-    for k in 0..pins.len() {
+    for (k, pin) in pins.iter().enumerate() {
         let at: Vec<usize> = (0..n.nodes.len())
             .filter(|&i| n.nodes[i].pin == Some(k))
             .collect();
         assert_eq!(at.len(), 1, "pin {k} has {at:?}");
-        assert_eq!((n.nodes[at[0]].x, n.nodes[at[0]].y), pins[k]);
+        assert_eq!((n.nodes[at[0]].x, n.nodes[at[0]].y), *pin);
         // Every pin is joined to pin 0, by a path that is part of the whole.
         let p0 = (0..n.nodes.len())
             .find(|&i| n.nodes[i].pin == Some(0))

@@ -110,31 +110,31 @@ impl TableWire {
     /// vertical layer, each priced by its tiles (the wire of `sc_route::wire_geom` for a net
     /// with no stored wire).
     #[must_use]
-    pub fn edge(&self, a: Point, b: Point) -> (f64, f64) {
-        let [h, v] = self.layers;
+    pub fn edge(&self, from: Point, to: Point) -> (f64, f64) {
+        let [hl, vl] = self.layers;
         let (ax, ay, bx, by) = (
-            i64::from(a.x),
-            i64::from(a.y),
-            i64::from(b.x),
-            i64::from(b.y),
+            i64::from(from.x),
+            i64::from(from.y),
+            i64::from(to.x),
+            i64::from(to.y),
         );
-        let (mut r, mut c) = (0.0, 0.0);
+        let (mut res, mut cap) = (0.0, 0.0);
         let mut part = |layer: usize, horizontal: bool, fixed: i64, ends: (i64, i64)| {
-            #[allow(clippy::cast_precision_loss, reason = "a length in DBU")]
+            #[allow(clippy::cast_precision_loss, reason = "from length in DBU")]
             let long = (ends.0 - ends.1).abs() as f64 / 1000.0 >= self.field.source_min_um(layer);
-            let w = self
+            let seg = self
                 .field
                 .wire(layer, horizontal, fixed, ends, (long, true, true));
-            r += w.r_kohm;
-            c += w.c_ff;
+            res += seg.r_kohm;
+            cap += seg.c_ff;
         };
         if ax != bx {
-            part(h, true, ay, (ax, bx));
+            part(hl, true, ay, (ax, bx));
         }
         if ay != by {
-            part(v, false, bx, (ay, by));
+            part(vl, false, bx, (ay, by));
         }
-        (r, c)
+        (res, cap)
     }
 
     /// The rates per um of the two directions over `over` (the mean of the tiles of the box on
@@ -149,26 +149,26 @@ impl TableWire {
     }
 
     fn mean_over(&self, over: Option<Rect>) -> UnitRc {
-        let [h, v] = self.layers;
+        let [hl, vl] = self.layers;
         let grid = self.field.grid();
         let [ax, ay] = grid.axis();
         let area = over.unwrap_or_else(|| grid.area());
         let (i0, i1) = (ax.at(i64::from(area.lo.x)), ax.at(i64::from(area.hi.x)));
         let (j0, j1) = (ay.at(i64::from(area.lo.y)), ay.at(i64::from(area.hi.y)));
-        let (mut ch, mut cv, mut n) = (0.0_f64, 0.0_f64, 0.0_f64);
+        let (mut ch, mut cv, mut count) = (0.0_f64, 0.0_f64, 0.0_f64);
         for j in j0..=j1 {
             for i in i0..=i1 {
                 #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
-                let t = grid.index(i, j) as u32;
-                ch += self.field.c_per_um(h, t);
-                cv += self.field.c_per_um(v, t);
-                n += 1.0;
+                let tile = grid.index(i, j) as u32;
+                ch += self.field.c_per_um(hl, tile);
+                cv += self.field.c_per_um(vl, tile);
+                count += 1.0;
             }
         }
         let layers = self.field.layers();
         UnitRc {
-            h: (layers[h].r_kohm_per_um, ch / n.max(1.0)),
-            v: (layers[v].r_kohm_per_um, cv / n.max(1.0)),
+            h: (layers[hl].r_kohm_per_um, ch / count.max(1.0)),
+            v: (layers[vl].r_kohm_per_um, cv / count.max(1.0)),
             via: self.vias(),
             sink_c: 0.0,
         }

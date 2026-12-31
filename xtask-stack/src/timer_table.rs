@@ -20,7 +20,8 @@
 //! cells, at each thread count, for the rows `est` and `table`. Not part of CI.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -87,7 +88,7 @@ fn load_average() -> String {
         .unwrap_or_default()
 }
 
-fn load(checkpoint: &PathBuf) -> Result<(Db, tempfile::TempDir)> {
+fn load(checkpoint: &Path) -> Result<(Db, tempfile::TempDir)> {
     let scratch = tempfile::tempdir()?;
     let (db, _) = sc_db::checkpoint::read(
         checkpoint,
@@ -194,9 +195,9 @@ fn write_table(
     for (i, s) in truth {
         text.push_str(&i.to_string());
         for m in &maps {
-            text.push_str(&format!("\t{}", m.get(i).copied().unwrap_or(f64::NAN)));
+            let _ = write!(text, "\t{}", m.get(i).copied().unwrap_or(f64::NAN));
         }
-        text.push_str(&format!("\t{s}\n"));
+        let _ = writeln!(text, "\t{s}");
     }
     std::fs::write(path, text)?;
     Ok(())
@@ -221,7 +222,7 @@ pub fn run(o: &Options) -> Result<()> {
         .collect();
     println!("{} clock nets, {} nets", clock_nets.len(), d.nets.len());
     let table = sc_kernel::pool::run_at(o.threads, || {
-        wire_table::table(&snap, &rules, o.clock, &job)
+        wire_table::table(&snap, Some(&rules), o.clock, &job)
     })
     .map_err(|e| anyhow!("{}", e.message))?
     .map_err(|e| anyhow!("{e}"))?;
@@ -262,39 +263,45 @@ pub fn run(o: &Options) -> Result<()> {
     Ok(())
 }
 
+#[allow(
+    clippy::disallowed_methods,
+    reason = "wall time is what the command measures"
+)]
 /// The time and the peak memory of a full build and of an incremental update at `threads`.
 fn bench_row(
-    o: &Options,
+    opts: &Options,
     name: &str,
     table: Option<Arc<TableWire>>,
     threads: usize,
     job: &Job,
 ) -> Result<()> {
-    let (mut db, _scratch) = load(&o.checkpoint)?;
+    let (mut db, _scratch) = load(&opts.checkpoint)?;
     let load0 = load_average();
     reset_peak();
     let rss0 = status_kib("VmRSS:");
-    let t0 = Instant::now();
-    let (mut t, mut para) = sc_kernel::pool::run_at(threads, || -> Result<_> {
-        let (mut t, p) = timer_with(&db, table, job)?;
-        slacks(&mut t)?;
-        Ok((t, p))
+    let started = Instant::now();
+    let (mut timer, mut para) = sc_kernel::pool::run_at(threads, || -> Result<_> {
+        let (mut timer, p) = timer_with(&db, table, job)?;
+        slacks(&mut timer)?;
+        Ok((timer, p))
     })
     .map_err(|e| anyhow!("{}", e.message))??;
-    let build = t0.elapsed().as_secs_f64();
+    let build = started.elapsed().as_secs_f64();
     let peak_build = status_kib("VmHWM:").saturating_sub(rss0) / 1024;
     // The incremental update: every N-th placed instance moves by 2 um.
     let moved = {
         let snap = db.snapshot();
-        let d = &snap.design;
+        let design = &snap.design;
         let mut ids = Vec::new();
-        for i in 0..d.insts.len() {
-            if *d.insts.alive.get(i) && i as usize % o.move_every.max(1) == 0 {
-                ids.push(InstId::new(i));
+        for index in 0..design.insts.len() {
+            if *design.insts.alive.get(index)
+                && (index as usize).is_multiple_of(opts.move_every.max(1))
+            {
+                ids.push(InstId::new(index));
             }
         }
         let mut tx = db.begin();
-        let mut n = 0;
+        let mut count = 0;
         for id in ids {
             let (x, y) = (
                 *tx.design().insts.x.get(id.raw()),
@@ -306,23 +313,24 @@ fn bench_row(
             }
             tx.place(id, Point { x: x + 2_000, y }, orient, PlaceStatus::Placed)
                 .map_err(|e| anyhow!("{e:?}"))?;
-            n += 1;
+            count += 1;
         }
         let _ = tx.commit("move");
-        n
+        count
     };
     reset_peak();
     let rss1 = status_kib("VmRSS:");
-    let t1 = Instant::now();
+    let started_sync = Instant::now();
     sc_kernel::pool::run_at(threads, || -> Result<()> {
         let snap = db.snapshot();
-        t.sync(&db, &DesignPlacement::of(db.id(), &snap), &mut para, job)
+        timer
+            .sync(&db, &DesignPlacement::of(db.id(), &snap), &mut para, job)
             .map_err(|e| anyhow!("{}", e.message))?;
-        slacks(&mut t)?;
+        slacks(&mut timer)?;
         Ok(())
     })
     .map_err(|e| anyhow!("{}", e.message))??;
-    let sync = t1.elapsed().as_secs_f64();
+    let sync = started_sync.elapsed().as_secs_f64();
     let peak_sync = status_kib("VmHWM:").saturating_sub(rss1) / 1024;
     println!(
         "bench {name:6} threads {threads:2}: build {build:7.2} s (peak +{peak_build} MiB), update of {moved} moved cells {sync:6.2} s (peak +{peak_sync} MiB), load before {load0}"
