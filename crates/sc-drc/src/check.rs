@@ -765,18 +765,17 @@ impl Engine {
         net
     }
 
-    /// Whether an obstruction shape of a cut layer is a cut: at most the size of a real cut, the
-    /// cut size of the layer or its largest cut class. A larger one blocks the layer. With no
-    /// size known, no shape is one.
+    /// Whether an obstruction shape of a cut layer is a cut: it has the size of a cut class of
+    /// the layer, or, on a layer without classes, the cut size of the layer (`WIDTH`) on both
+    /// sides. Any other rectangle blocks the layer. With no size known, no shape is one.
     fn is_real_cut(&self, l: usize, r: Rect) -> bool {
         let t = &self.tech.layers[l];
-        let (mut short, mut long) = (t.width, t.width);
-        for c in &t.cut_classes {
-            short = short.max(c.width);
-            long = long.max(c.length.unwrap_or(c.width));
+        if t.cut_classes.is_empty() {
+            let width = i64::from(t.width);
+            r.width() == width && r.height() == width
+        } else {
+            self.tech.cut_class(l, r).is_some()
         }
-        let (w, h) = (r.hi.x - r.lo.x, r.hi.y - r.lo.y);
-        w.min(h) <= short && w.max(h) <= long
     }
 
     /// The shorts through the obstruction cuts of `region`: a cut on the metal of two owners

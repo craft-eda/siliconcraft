@@ -2,7 +2,7 @@
 //! metal they land on, and a neck of cell shapes alone is not non-sufficient metal.
 
 use sc_core::geom::Rect;
-use sc_db::library::{Enclosure, EnclosureSide};
+use sc_db::library::{CutClass, Enclosure, EnclosureSide};
 use sc_drc::shape::rect;
 use sc_drc::{Class, Engine, Owner, Partition, Rule, Scope, Shape, Tech};
 
@@ -336,4 +336,60 @@ fn metal_of_a_net_on_an_obstruction_is_a_short_and_on_a_pin_of_the_net_it_is_not
     // The same rectangle as a pin of the net it lands on is no short.
     let pin = cell(M1, Owner::Net(3), 1000, 0, 1170, 330);
     assert_eq!(check_all(&t, &[pin, pad]), []);
+}
+
+/// `v1` with cuts of 50 and the classes 50 by 50 and 50 by 120, as `(width, length)`.
+fn classed() -> Tech {
+    let class = |name: &str, width, length| CutClass {
+        name: name.to_owned(),
+        width,
+        length,
+        cuts: None,
+    };
+    tech(0, |r| {
+        r[1].cut_classes = vec![class("a", 50, None), class("b", 50, Some(120))];
+    })
+}
+
+/// The cut joins of an obstruction rectangle of `w` by `h` on the metal of two nets.
+fn joins_of(mut t: Tech, width: i32, w: i32, h: i32) -> usize {
+    t.layers[usize::from(V1)].width = width;
+    let shapes = [
+        cell(V1, OBS_A, 0, 0, w, h),
+        cell(M1, VSS, 0, 0, 200, 200),
+        wire(M2, 1, 0, 0, 200, 200),
+    ];
+    let (e, _) = Engine::build(t, shapes.to_vec(), Scope::Routed).unwrap();
+    sc_drc::check_full(&e, Partition::Adaptive)
+        .unwrap()
+        .into_iter()
+        .filter(|v| v.rule == Rule::CutJoin)
+        .count()
+}
+
+#[test]
+fn with_cut_classes_only_a_rectangle_of_a_class_is_a_cut() {
+    // A keep-out below the largest class, of the size of no class.
+    assert_eq!(joins_of(classed(), 50, 60, 70), 0);
+    assert_eq!(joins_of(classed(), 50, 50, 80), 0);
+    // Each class, the long one in both orientations.
+    assert_eq!(joins_of(classed(), 50, 50, 50), 1);
+    assert_eq!(joins_of(classed(), 50, 50, 120), 1);
+    assert_eq!(joins_of(classed(), 50, 120, 50), 1);
+    // Larger than every class.
+    assert_eq!(joins_of(classed(), 50, 60, 130), 0);
+    // The classes hold on a layer with no `WIDTH`, and they replace it on one with it.
+    assert_eq!(joins_of(classed(), 0, 50, 120), 1);
+    assert_eq!(joins_of(classed(), 40, 40, 40), 0);
+}
+
+#[test]
+fn without_cut_classes_only_the_cut_size_of_the_layer_is_a_cut() {
+    let t = tech(0, |_| {});
+    assert_eq!(joins_of(t.clone(), 100, 100, 100), 1);
+    assert_eq!(joins_of(t.clone(), 100, 60, 70), 0);
+    assert_eq!(joins_of(t.clone(), 100, 100, 70), 0);
+    assert_eq!(joins_of(t.clone(), 100, 100, 130), 0);
+    // No size known: no rectangle is a cut.
+    assert_eq!(joins_of(t, 0, 100, 100), 0);
 }

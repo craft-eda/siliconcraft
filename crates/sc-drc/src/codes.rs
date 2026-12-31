@@ -199,7 +199,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: CUT_JOIN,
         summary: "obstruction cut that joins two nets",
-        explanation: "A cut of an obstruction (LEF `OBS`) overlaps metal of two owners on the routing layers below and above it, so the cut joins them: a short through the cut. The owners are nets, supplies or unconnected pins, never obstructions or blockages. Only a shape of at most the size of a real cut of the layer (its `WIDTH` or its largest cut class) is read as a cut: a larger one blocks the layer and joins nothing. The rectangle is the cut and the two owners are named; with more than two owners there is one violation for each further one. A cut whose metal is all outside the scope of the check is not reported. Severity: error.",
+        explanation: "A cut of an obstruction (LEF `OBS`) overlaps metal of two owners on the routing layers below and above it, so the cut joins them: a short through the cut. The owners are nets, supplies or unconnected pins, never obstructions or blockages. Only a shape of the size of a cut of the layer is read as a cut: that of one of its cut classes, in either orientation, or on a layer without classes its `WIDTH` on both sides. Any other shape blocks the layer and joins nothing. The rectangle is the cut and the two owners are named; with more than two owners there is one violation for each further one. A cut whose metal is all outside the scope of the check is not reported. Severity: error.",
     },
     CodeInfo {
         code: REPORT,
