@@ -230,20 +230,26 @@ pub struct Rooted {
     /// The node of the tree for each node of the net, `usize::MAX` for one the driver does not
     /// reach.
     pub new_of: Vec<usize>,
+    /// The resistors from a node to itself that were dropped: they carry no current.
+    pub self_res: usize,
 }
 
-/// The resistors among the nodes the driver reaches do not form a tree: a second way to a node,
-/// or a resistor from a node to itself.
+/// The resistors among the nodes the driver reaches do not form a tree: a second way to a node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Loop;
 
 /// The tree of the resistors `edges` (two nodes below `n` and kOhm) from node 0.
 ///
+/// A resistor from a node to itself carries no current (IEEE 1481) and is dropped, counted in
+/// [`Rooted::self_res`]. A resistor of any small value is an ordinary one.
+///
 /// # Errors
 /// [`Loop`] when the part the driver reaches has a loop.
 pub fn rooted(n: usize, edges: &[(usize, usize, f64)]) -> std::result::Result<Rooted, Loop> {
+    let self_res = edges.iter().filter(|e| e.0 == e.1).count();
+    let edges: Vec<(usize, usize, f64)> = edges.iter().filter(|e| e.0 != e.1).copied().collect();
     let mut adj: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
-    for &(a, b, r) in edges {
+    for &(a, b, r) in &edges {
         adj[a].push((b, r));
         adj[b].push((a, r));
     }
@@ -274,7 +280,12 @@ pub fn rooted(n: usize, edges: &[(usize, usize, f64)]) -> std::result::Result<Ro
     if reached + 1 != order.len() {
         return Err(Loop);
     }
-    Ok(Rooted { parent, r, new_of })
+    Ok(Rooted {
+        parent,
+        r,
+        new_of,
+        self_res,
+    })
 }
 
 #[cfg(test)]

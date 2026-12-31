@@ -57,6 +57,8 @@ pub struct Sinks {
     /// Per sink, by pin name: the resistance of the path from the driver in kOhm and the
     /// Elmore delay in ps.
     pub at: BTreeMap<String, (f64, f64)>,
+    /// The resistors from a node to itself, dropped.
+    pub self_res: usize,
 }
 
 /// Why a net is not compared.
@@ -158,9 +160,10 @@ pub fn sinks(net: &SpefNet, pin_ff: f64) -> std::result::Result<Sinks, Skip> {
         at.insert(name, (path, delay[node]));
     }
     Ok(Sinks {
-        total_r: edges.iter().map(|e| e.2).sum(),
+        total_r: edges.iter().filter(|e| e.0 != e.1).map(|e| e.2).sum(),
         wire_c,
         at,
+        self_res: tree.self_res,
     })
 }
 
@@ -190,6 +193,8 @@ pub struct Table {
     pub skipped: BTreeMap<(Skip, bool), usize>,
     /// The nets of the estimate that the reference lacks, or whose pins differ.
     pub unmatched: usize,
+    /// The resistors from a node to itself that were dropped in the nets read: `[estimate, reference]`.
+    pub self_res: [usize; 2],
 }
 
 /// Compares the nets of `estimate` with those of `reference`.
@@ -229,14 +234,20 @@ pub fn compare(
             continue;
         };
         let e = match sinks(n, pin_ff) {
-            Ok(e) => e,
+            Ok(e) => {
+                table.self_res[0] += e.self_res;
+                e
+            }
             Err(why) => {
                 *table.skipped.entry((why, false)).or_default() += 1;
                 continue;
             }
         };
         let r = match sinks(r, pin_ff) {
-            Ok(r) => r,
+            Ok(r) => {
+                table.self_res[1] += r.self_res;
+                r
+            }
             Err(why) => {
                 *table.skipped.entry((why, true)).or_default() += 1;
                 continue;
@@ -358,6 +369,13 @@ pub fn render(t: &Table) -> String {
             }
         );
     }
+    if t.self_res != [0, 0] {
+        let _ = writeln!(
+            s,
+            "note: resistors from a node to itself dropped (no current): {} in the estimate, {} in the reference",
+            t.self_res[0], t.self_res[1]
+        );
+    }
     s
 }
 
@@ -455,6 +473,26 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("| all | 1 | 2 |"), "{text}");
+    }
+
+    #[test]
+    fn a_self_resistor_is_dropped_and_a_tiny_stub_is_kept() {
+        let text = trunk(2.0, 1.0).replace("*END", "5 n:1 n:1 7\n6 n:2 n:3 0.000001\n*END");
+        let s = sinks(&parse(&text)[0], 3.0).unwrap();
+        assert_eq!(s.self_res, 1);
+        // The self resistor is not in the total; the stub is.
+        assert!((s.total_r - 6.000_001).abs() < 1e-12, "{}", s.total_r);
+        assert_eq!(s.at["a:A"], (3.0, 19.0));
+        let t = compare(&parse(&text), &parse(&text), 3.0, &[1], &[]).unwrap();
+        assert_eq!(t.self_res, [1, 1]);
+        assert!(
+            render(&t).contains("dropped (no current): 1 in the estimate, 1 in the reference"),
+            "{}",
+            render(&t)
+        );
+        // A cycle through distinct nodes is still refused, also next to a self resistor.
+        let cyc = text.replace("*END", "7 n:2 u0:X 1\n*END");
+        assert_eq!(sinks(&parse(&cyc)[0], 3.0), Err(Skip::Loop));
     }
 
     #[test]
