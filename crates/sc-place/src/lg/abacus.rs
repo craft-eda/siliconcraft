@@ -15,8 +15,9 @@
 //!
 //! What this module does beyond the listing:
 //! - A cell has a weight `e(i)` ("for example one, the area, or the number of pins", p. 49,
-//!   Table 1). The scope `All` and the others use 1, so `e_c` is the number of cells; the window
-//!   scope gives the cells it must keep in place a larger weight.
+//!   Table 1). Without weights from the caller every cell has 1 and `e_c` is the number of
+//!   cells; the timing weights are fixed point (1024 for weight 1), and the window scope gives
+//!   the cells it must keep in place a larger weight.
 //! - The listing creates a new cluster at `x'(i)` and does not limit it to the row (lines 3 to
 //!   8); here a new cluster is placed and collapsed by the same rule as a merged one, so a cell
 //!   whose `x'` is beyond a row end lands inside the row.
@@ -29,6 +30,11 @@
 //!   the whole row). The clusters before the last are not changed by adding a cell at the end,
 //!   so a trial merges the new cell with the tail of the cluster stack and leaves the stack
 //!   alone. The position it gives is the one `PlaceRow` would give for the cell.
+//! - A trial also gives its price: the growth of Eq. 1 over the row, which is the movement of the
+//!   new cell plus what the cells before it lose by being pushed. A cluster keeps
+//!   `s_c = sum e(i) (x'(i) - w_before(i))^2` beside `q_c`, so its part of Eq. 1 at `x_c` is
+//!   `e_c x_c^2 - 2 x_c q_c + s_c` and the price is the value of the merged cluster less the
+//!   values of the clusters it took in: the work of the merge, no walk over the cells.
 
 /// A cluster of abutting cells (p. 50, Table 3).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -43,6 +49,9 @@ pub struct Cluster {
     pub w: i64,
     /// `q_c`, p. 49 Table 2 and p. 50 Algorithm 2 lines 25 and 30.
     pub q: i128,
+    /// `sum e(i) (x'(i) - w_before(i))^2` over the cells: with `e` and `q` it gives the value of
+    /// Eq. 1 for the cluster at any `x` ([`Cluster::value`]).
+    pub s: i128,
 }
 
 impl Cluster {
@@ -55,12 +64,15 @@ impl Cluster {
             n: 1,
             w,
             q: i128::from(e) * i128::from(xp),
+            s: i128::from(e) * i128::from(xp) * i128::from(xp),
         }
     }
 
     /// `AddCell` (Algorithm 2 lines 22 to 26): `q += e (x' - w_c)`, `e_c += e`, `w_c += w`.
     pub fn add_cell(&mut self, xp: i64, w: i64, e: i64) {
-        self.q += i128::from(e) * i128::from(xp - self.w);
+        let d = i128::from(xp - self.w);
+        self.q += i128::from(e) * d;
+        self.s += i128::from(e) * d * d;
         self.e += e;
         self.n += 1;
         self.w += w;
@@ -68,10 +80,20 @@ impl Cluster {
 
     /// `AddCluster(self, c)` (Algorithm 2 lines 27 to 31): `self` is the predecessor.
     pub fn absorb(&mut self, c: &Cluster) {
-        self.q += c.q - i128::from(c.e) * i128::from(self.w);
+        // Every cell of `c` has `w_c` of `self` more before it.
+        let w = i128::from(self.w);
+        self.s += c.s - 2 * w * c.q + i128::from(c.e) * w * w;
+        self.q += c.q - i128::from(c.e) * w;
         self.e += c.e;
         self.n += c.n;
         self.w += c.w;
+    }
+
+    /// The part of Eq. 1 (p. 49) of the cells of the cluster at its `x`:
+    /// `sum e(i) (x + w_before(i) - x'(i))^2 = e_c x^2 - 2 x q_c + s_c`.
+    pub fn value(&self) -> i128 {
+        let x = i128::from(self.x);
+        i128::from(self.e) * x * x - 2 * x * self.q + self.s
     }
 
     /// Sets `x` to `q_c / e_c` (Algorithm 2 line 33, Eq. 5) rounded to the nearest site of a
@@ -116,16 +138,19 @@ impl Row {
     }
 
     /// Adds a cell of width `w`, weight `e` and global position `xp` after the last cell: returns the
-    /// cluster that holds it and the number of clusters of the stack that stay below it, or
-    /// `None` when the row has no room.
-    fn plan(&self, xp: i64, w: i64, e: i64) -> Option<(Cluster, usize)> {
+    /// cluster that holds it, the number of clusters of the stack that stay below it and the
+    /// growth of Eq. 1 over the row (the value of the new cluster less the values of the clusters
+    /// it takes in), or `None` when the row has no room.
+    fn plan(&self, xp: i64, w: i64, e: i64) -> Option<(Cluster, usize, i128)> {
         if self.used + w > self.x_hi - self.x_lo {
             return None;
         }
         let mut top = self.clusters.len();
+        let mut before = 0_i128;
         let mut cur = match self.clusters.last() {
             Some(l) if l.x + l.w > xp => {
                 top -= 1;
+                before += l.value();
                 let mut c = *l;
                 c.add_cell(xp, w, e);
                 c
@@ -139,24 +164,28 @@ impl Row {
             if p.x + p.w <= cur.x {
                 break;
             }
+            before += p.value();
             let mut merged = p;
             merged.absorb(&cur);
             merged.place(self.x_lo, self.x_hi, self.pitch);
             cur = merged;
             top -= 1;
         }
-        Some((cur, top))
+        let growth = cur.value() - before;
+        Some((cur, top, growth))
     }
 
-    /// The x of a new last cell of width `w`, weight `e` and global position `xp`, if there is
-    /// room. The row does not change (Algorithm 1 lines 5 to 9, the trial).
-    pub fn trial(&self, xp: i64, w: i64, e: i64) -> Option<i64> {
-        self.plan(xp, w, e).map(|(c, _)| c.x + c.w - w)
+    /// The growth of Eq. 1 over the row with a new last cell of width `w`, weight `e` and global
+    /// position `xp` (`e (x - x')^2` of the cell at its place `x` plus the change of the cells
+    /// it pushes), if there is room. The row does not change (Algorithm 1 lines 5 to 9, the
+    /// trial).
+    pub fn trial(&self, xp: i64, w: i64, e: i64) -> Option<i128> {
+        self.plan(xp, w, e).map(|(_, _, g)| g)
     }
 
     /// Adds the cell for good (Algorithm 1 lines 11 and 12). The row must have room.
     pub fn commit(&mut self, obj: u32, xp: i64, w: i64, e: i64) {
-        if let Some((c, top)) = self.plan(xp, w, e) {
+        if let Some((c, top, _)) = self.plan(xp, w, e) {
             self.clusters.truncate(top);
             self.clusters.push(c);
             self.cells.push((obj, w));

@@ -16,10 +16,21 @@
 //! bound exceeds the minimal cost of an already found legal position, then the movement in this
 //! direction can be stopped"; an equal bound cannot improve, and the first of equal costs is
 //! kept). Within a row position the segments are tried from the one nearest in x, and a side
-//! stops by the same rule with the horizontal distance added to the bound. The cost of a trial
-//! is the squared Euclidean movement of the cell, `dx^2 + dy^2`: p. 48 gives the movement of the
-//! cell itself as an example of the cost (line 7), and the quadratic form is the one of Eq. 1
-//! and gives the lower bound above.
+//! stops by the same rule with the horizontal distance added to the bound.
+//!
+//! The cost of a trial is the growth of the objective, Eq. 1 (p. 49), over the row the cell
+//! joins, plus the vertical movement of the cell in the same form: `sum e(j) dx(j)^2` over the
+//! cells of the row after the trial, less the same sum before it, plus `e(i) dy^2`. It is the
+//! squared movement of the cell itself plus what the cells already in the row lose by being
+//! pushed. P. 48 names the movement of the cell alone as one example of the cost (line 7); with
+//! that cost a cell joins an over-full segment for almost nothing while every cell before it is
+//! pushed toward the far end, so a crowded spot against an obstacle is emptied to one side only
+//! and the free room across the obstacle or in the next rows is not taken
+//! (`an_over_full_segment_beside_an_obstacle_column_is_not_emptied_to_one_side`). Every cluster
+//! of the row sits at the best site of its own sum inside the segment, and a trial moves it as
+//! one body to another site of the same range (widths are whole sites), so the push never lowers
+//! the sum of the cells before: the growth is at least `e(i) dx^2` of the cell, and
+//! `e(i) (dx^2 + dy^2)` is a lower bound of the cost, the bound of the stopping rule above.
 //!
 //! The scope [`Scope::Illegal`] is the incremental use that p. 47 names ("after changing a
 //! placed circuit"): the cells that `check` does not report stay and cut the segments like fixed
@@ -246,10 +257,10 @@ fn is_tall(m: &PlaceModel, i: usize) -> bool {
     m.objs.movable[i] && i64::from(m.objs.h[i]) > i64::from(m.rows.height)
 }
 
-/// The squared Euclidean movement.
-fn cost(dx: i64, dy: i64) -> u128 {
-    u128::from(dx.unsigned_abs()) * u128::from(dx.unsigned_abs())
-        + u128::from(dy.unsigned_abs()) * u128::from(dy.unsigned_abs())
+/// The squared Euclidean movement of a cell of weight `e`: `e (dx^2 + dy^2)`, the term of the cell
+/// in Eq. 1 and the lower bound of the cost of a trial.
+fn cost(e: i64, dx: i64, dy: i64) -> i128 {
+    i128::from(e) * (i128::from(dx) * i128::from(dx) + i128::from(dy) * i128::from(dy))
 }
 
 /// The state of the search of one cell: the best row found so far.
@@ -264,11 +275,11 @@ struct Search<'a> {
     /// The weight `e(i)` of the cell (p. 49, Table 1).
     weight: i64,
     /// The cost, the segment and the width the cell takes there.
-    best: Option<(u128, usize, i64)>,
+    best: Option<(i128, usize, i64)>,
 }
 
 impl Search<'_> {
-    fn beaten(&self, bound: u128) -> bool {
+    fn beaten(&self, bound: i128) -> bool {
         self.best.is_some_and(|(c, _, _)| bound >= c)
     }
 
@@ -284,8 +295,9 @@ impl Search<'_> {
     }
 
     fn try_seg(&mut self, j: usize, w: i64, dy: i64) {
-        if let Some(x) = self.rows[j].trial(self.xp, w, self.weight) {
-            let c = cost(x - self.xp, dy);
+        // The growth of Eq. 1 over the row holds the horizontal movement of the cell itself.
+        if let Some(growth) = self.rows[j].trial(self.xp, w, self.weight) {
+            let c = growth + cost(self.weight, 0, dy);
             if self.best.is_none_or(|(b, _, _)| c < b) {
                 self.best = Some((c, j, w));
             }
@@ -301,7 +313,7 @@ impl Search<'_> {
         // To the right: the bound grows with x_lo.
         for j in p..l.hi {
             let dx = i64::from(self.layout.segs[j].x_lo) - self.xp;
-            if self.beaten(cost(dx.max(0), dy)) {
+            if self.beaten(cost(self.weight, dx.max(0), dy)) {
                 break;
             }
             if let Some(w) = self.width_in(j) {
@@ -312,7 +324,7 @@ impl Search<'_> {
         for j in (l.lo..p).rev() {
             let Some(w) = self.width_in(j) else { continue };
             let dx = self.xp - (i64::from(self.layout.segs[j].x_hi) - w);
-            if self.beaten(cost(dx.max(0), dy)) {
+            if self.beaten(cost(self.weight, dx.max(0), dy)) {
                 break;
             }
             self.try_seg(j, w, dy);
@@ -339,13 +351,13 @@ impl Search<'_> {
         };
         self.level(near);
         for (k, l) in levels.iter().enumerate().skip(near + 1) {
-            if self.beaten(cost(0, l.y - self.yp)) {
+            if self.beaten(cost(self.weight, 0, l.y - self.yp)) {
                 break;
             }
             self.level(k);
         }
         for (k, l) in levels.iter().enumerate().take(near).rev() {
-            if self.beaten(cost(0, l.y - self.yp)) {
+            if self.beaten(cost(self.weight, 0, l.y - self.yp)) {
                 break;
             }
             self.level(k);

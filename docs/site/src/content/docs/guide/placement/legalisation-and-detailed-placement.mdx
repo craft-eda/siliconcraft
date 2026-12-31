@@ -49,13 +49,13 @@ siliconcraft run out/mac/legalize.tcl --run-dir out/mac/legalize 2>&1
 ```
 
 ```text out
-✓ all  place.lg.disp.max 7 701.79  place.hpwl.dbu 15 376 480
-note[APP1316]: scope all: 751 cells moved, mean 1698 dbu, max 7702 dbu, HPWL 15376480 dbu
-✓ legal  place.hpwl.dbu 15 376 480  place.violations.truncated 0
-note[PLC0113]: HPWL 0.015376 m, 1.0306 m/mm2 of core, mean net 17.63 um, utilisation with taps 0.5110
+✓ all  place.lg.disp.max 4 690.48  place.hpwl.dbu 15 242 160
+note[APP1316]: scope all: 751 cells moved, mean 1606 dbu, max 4690 dbu, HPWL 15242160 dbu
+✓ legal  place.hpwl.dbu 15 242 160  place.violations.truncated 0
+note[PLC0113]: HPWL 0.015242 m, 1.0216 m/mm2 of core, mean net 17.48 um, utilisation with taps 0.5110
 note[PLC0115]: `tile_um`, `min_layer` and `max_layer` are not all given: no wire ratio
-✓ illegal  place.lg.disp.max 0  place.hpwl.dbu 15 376 480
-note[APP1316]: scope illegal: 0 cells moved, mean 0 dbu, max 0 dbu, HPWL 15376480 dbu
+✓ illegal  place.lg.disp.max 0  place.hpwl.dbu 15 242 160
+note[APP1316]: scope illegal: 0 cells moved, mean 0 dbu, max 0 dbu, HPWL 15242160 dbu
 ```
 
 The step moved 751 cells: 1.7 micrometres on average, 7.7 at most (the step line `place.lg.disp.max` and the note say it in database units). The wire of the legal placement is 15.4 mm. The second call, with the scope `illegal`, moved nothing, since nothing was illegal. `✓ legal` in the middle is the check `-require legal`.
@@ -83,7 +83,7 @@ siliconcraft run out/mac/lgtiming.tcl --run-dir out/mac/lgtiming 2>&1
 ```
 
 ```text out
-✓ lg1  place.lg.disp.max 7 701.79  place.hpwl.dbu 15 376 480
+✓ lg1  place.lg.disp.max 4 690.48  place.hpwl.dbu 15 242 160
 ✓ sum1
 note[TIM0304]: 12 arcs of kind NonSeqSetupRising are not timed
 note[TIM0304]: 12 arcs of kind NonSeqHoldRising are not timed
@@ -95,10 +95,10 @@ note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does no
 note[TIM0452]: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 note[TIM0436]: 27 nets have a driver waveform read below the first load point of the library and continued linearly; first: ra[0], ra[1], ra[2]
 note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
-note[APP1316]: place.lg.timing false: 0 cells weighted, HPWL 15376480 dbu, WNS -582 ps, TNS -6556 ps
-✓ lg2  place.lg.disp.max 7 701.79  place.hpwl.dbu 15 367 250
+note[APP1316]: place.lg.timing false: 0 cells weighted, HPWL 15242160 dbu, WNS -583 ps, TNS -6523 ps
+✓ lg2  place.lg.disp.max 4 690.48  place.hpwl.dbu 15 258 187.50
 ✓ sum2
-note[APP1316]: place.lg.timing true: 598 cells weighted, HPWL 15367250 dbu, WNS -582 ps, TNS -6510 ps
+note[APP1316]: place.lg.timing true: 598 cells weighted, HPWL 15258188 dbu, WNS -581 ps, TNS -6516 ps
 20 repeated diagnostics not shown; all are in the run record
 ```
 
@@ -165,7 +165,7 @@ siliconcraft run out/mac/detailed.tcl --run-dir out/mac/detailed 2>&1
 ```
 
 ```text out
-✓ dp1  place.dp.gain.dbu 434 632.50  place.hpwl.dbu 14 941 847.50
+✓ dp1  place.dp.gain.dbu 363 265  place.hpwl.dbu 14 878 895
 note[TIM0304]: 12 arcs of kind NonSeqSetupRising are not timed
 note[TIM0304]: 12 arcs of kind NonSeqHoldRising are not timed
 note[TIM0304]: 113 arcs of kind MinPulseWidth are not timed
@@ -177,12 +177,12 @@ note[TIM0452]: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff`
 note[TIM0436]: 27 nets have a driver waveform read below the first load point of the library and continued linearly; first: ra[0], ra[1], ra[2]
 note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
 ✓ sum1
-note[APP1316]: place.dp.timing true: 5 passes, 388 moves, gain 434633 dbu, HPWL 14941848 dbu, WNS -563 ps
-✓ dp2  place.dp.gain.dbu 456 652.50  place.hpwl.dbu 14 919 827.50
+note[APP1316]: place.dp.timing true: 5 passes, 358 moves, gain 363265 dbu, HPWL 14878895 dbu, WNS -556 ps
+✓ dp2  place.dp.gain.dbu 374 235  place.hpwl.dbu 14 867 925
 ✓ sum2
-note[APP1316]: place.dp.timing false: 5 passes, 366 moves, gain 456653 dbu, HPWL 14919828 dbu, WNS -587 ps
-✓ legal  place.hpwl.dbu 14 919 827.50  place.violations.truncated 0
-note[PLC0113]: HPWL 0.014920 m, 1.0000 m/mm2 of core, mean net 17.11 um, utilisation with taps 0.5110
+note[APP1316]: place.dp.timing false: 4 passes, 311 moves, gain 374235 dbu, HPWL 14867925 dbu, WNS -589 ps
+✓ legal  place.hpwl.dbu 14 867 925  place.violations.truncated 0
+note[PLC0113]: HPWL 0.014868 m, 0.9965 m/mm2 of core, mean net 17.05 um, utilisation with taps 0.5110
 note[PLC0115]: `tile_um`, `min_layer` and `max_layer` are not all given: no wire ratio
 20 repeated diagnostics not shown; all are in the run record
 ```

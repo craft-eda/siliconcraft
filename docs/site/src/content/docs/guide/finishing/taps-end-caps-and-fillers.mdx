@@ -102,14 +102,14 @@ siliconcraft run out/finish/fill.tcl --run-dir out/finish-fill --print-output 2>
 
 ```json out
 {
-  "hpwl_dbu": 328060.0,
-  "hpwl_um": 328.06,
-  "hpwl_m": 0.00032805999999999997,
-  "hpwl_m_per_mm2": 0.3121384423334551,
-  "hpwl_mean_net_um": 12.617692307692307,
+  "hpwl_dbu": 324257.5,
+  "hpwl_um": 324.2575,
+  "hpwl_m": 0.0003242575,
+  "hpwl_m_per_mm2": 0.30852048699914747,
+  "hpwl_mean_net_um": 12.471442307692307,
   "utilisation_with_taps": 1.0,
   "wire": null,
-  "objects": 145,
+  "objects": 147,
   "nets": 26,
   "violations": [],
   "row_gaps": 0,
@@ -149,8 +149,8 @@ siliconcraft run out/finish/gaps.tcl --run-dir out/finish-gaps 2>&1
 ```
 
 ```text out
-✗ place.check  failed  place.hpwl.dbu 328 060  place.violations.truncated 0
-note[PLC0113]: HPWL 0.000328 m, 0.3121 m/mm2 of core, mean net 12.62 um, utilisation with taps 0.3071
+✗ place.check  failed  place.hpwl.dbu 324 257.50  place.violations.truncated 0
+note[PLC0113]: HPWL 0.000324 m, 0.3085 m/mm2 of core, mean net 12.47 um, utilisation with taps 0.3071
 note[PLC0115]: `tile_um`, `min_layer` and `max_layer` are not all given: no wire ratio
 error[PLC0108]: 582 row sites are covered by no cell; first: row ROW_0 x 5060..18860; row ROW_0 x 19320..32660; row ROW_0 x 33120..37260; row ROW_1 x 5060..23460; row ROW_1 x 33120..37260; row ROW_2 x 5060..18860; row ROW_2 x 19320..23460; row ROW_2 x 35880..37260; row ROW_3 x 5060..29440; row ROW_3 x 34500..37260
 ```
@@ -169,8 +169,8 @@ siliconcraft run out/finish/tap-distance.tcl --run-dir out/finish-tap-distance 2
 ```
 
 ```text out
-✗ place.check  failed  place.hpwl.dbu 338 125  place.violations.truncated 0
-note[PLC0113]: HPWL 0.000338 m, 0.3217 m/mm2 of core, mean net 12.08 um, utilisation with taps 1.0000
+✗ place.check  failed  place.hpwl.dbu 379 257.50  place.violations.truncated 0
+note[PLC0113]: HPWL 0.000379 m, 0.3609 m/mm2 of core, mean net 13.54 um, utilisation with taps 1.0000
 note[PLC0115]: `tile_um`, `min_layer` and `max_layer` are not all given: no wire ratio
 error[PLC0110]: 2 standard cells have no well tap cell within 8 um; first: clock_gate_0_reg, g8
 ```

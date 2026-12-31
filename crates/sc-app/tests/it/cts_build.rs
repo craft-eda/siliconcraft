@@ -402,20 +402,20 @@ fn the_buffers_keep_their_points_and_the_cells_they_land_on_move() {
     let fell_back = message_of(&sink, "CTS0025");
     assert!(fell_back.is_none(), "{fell_back:?}");
     let note = message_of(&sink, "CTS0028").expect("the note of the moves");
-    // 10 of the 18 buffers take the sites at their points and 8 move up to 5.8 um, off points
-    // that other buffers of the plan share (the old placement, which moved the placed cells
-    // only to make room near a buffer, left them a median 4.1 um and at most 21.8 um away).
+    // 11 of the 18 buffers take the sites at their points and 7 move up to 5.0 um, off points
+    // that other buffers of the plan share (a placement that moves the placed cells only to
+    // make room near a buffer leaves them a median 4.1 um and at most 21.8 um away).
     // The placed cells give way: the note counts every placed cell that moved. None leaves the
-    // extent of the window of the buffer it gives way to (largest 61.4 um in the grown window of
+    // extent of the window of the buffer it gives way to (largest 38.8 um in the grown window of
     // 20 um, whose extent is 63.8 um); a cell that would take the room of another window of the
     // tile makes its buffer give up and the window grows.
     assert_eq!(
         note,
         format!(
-            "10 of 18 clock cells took the site at their planned points (median move 2.5 um), 8 moved farther than a row where their point has no site: largest 5.8 um (`g1362`); {moved} other cells moved to make room: median 8.7 um, p95 31.3 um, largest 61.4 um"
+            "11 of 18 clock cells took the site at their planned points (median move 1.4 um), 7 moved farther than a row where their point has no site: largest 5.0 um (`g1364`); {moved} other cells moved to make room: median 7.8 um, p95 30.1 um, largest 38.8 um"
         )
     );
-    assert_eq!(moved, 264);
+    assert_eq!(moved, 284);
 }
 
 /// A clock cell past `cts.max_buffer_move_um` is the error `CTS0029` (not `CTS0021`, the bound
@@ -676,7 +676,7 @@ fn refine_saves_area_below_the_tracking_target() {
         .concat();
         let text = flow_on(
             dir.path(),
-            &generated::verilog(5000, 3),
+            &generated::verilog(5000, 7),
             &generated::sdc(2000),
             &knobs,
             &tail,

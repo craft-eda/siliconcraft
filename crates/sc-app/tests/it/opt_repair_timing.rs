@@ -1358,9 +1358,27 @@ fn split_placed_n(
 #[test]
 fn a_split_in_a_placed_step_places_its_buffer_legal() {
     let (out, text, diags, places, before, after, legal) = split_placed(1, None);
-    let splits = load_moves(&out);
+    // The main phase may end on an earlier pass (`OPT0143`): the passes after it are taken
+    // back, so only the kept load moves up to that pass are in the design.
+    let last = diags
+        .iter()
+        .find_map(|d| d.strip_prefix("OPT0143 the main phase ends on its best state of pass "))
+        .map(|d| d.split(' ').next().unwrap().parse::<usize>().unwrap());
+    let rounds = out["rounds"].as_array().unwrap();
+    let live = &rounds[..last.unwrap_or(rounds.len()).min(rounds.len())];
+    let count = |m: &[&str]| {
+        live.iter()
+            .filter(|r| r["kept"] == true && m.iter().any(|m| r["move"] == *m))
+            .count()
+    };
+    let splits = count(&["split_load", "clone"]);
     assert!(splits >= 1, "{out}");
-    assert!(after >= before + usize::try_from(splits).unwrap(), "{out}");
+    assert_eq!(
+        after + count(&["unbuffer"]),
+        before + splits + count(&["buffer"]),
+        "{diags:?} {out}"
+    );
+    let splits = u64::try_from(splits).unwrap();
     assert!(legal, "{out} {diags:?}");
     assert!(
         !diags

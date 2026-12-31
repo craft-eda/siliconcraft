@@ -422,6 +422,54 @@ fn the_row_stop_bound_is_the_vertical_distance_squared() {
     assert_legal(&m, &pos, &orient);
 }
 
+#[test]
+fn an_over_full_segment_beside_an_obstacle_column_is_not_emptied_to_one_side() {
+    // Three rows of 84 sites. A fixed block at x 40 to 44 cuts the middle row into the segments
+    // 0 to 40 and 44 to 84. Fifteen cells of width 4 (60 sites) want x' = 12, 14, ..., 40 in the
+    // middle row: the left segment is 1.5 times full at its right end, the right segment and the
+    // rows above and below are empty. A row above or below costs 4^2 = 16.
+    //
+    // Priced by its own movement alone, a cell joins the left segment at almost no cost while
+    // the cells before it are pushed left for nothing: the first cell ends 12 sites from its
+    // place and the movements sum to 72. Priced by the growth of Eq. 1 over the row, a cell
+    // leaves for another row or the right segment once the push costs more than that: no cell
+    // moves more than 5 sites and the sum is 48: eight cells stay in the left segment at 7 to
+    // 35, the last cell crosses the block to 44 and six go to the rows above and below.
+    let names: Vec<String> = (0..15).map(|k| format!("c{k:02}")).collect();
+    let cells: Vec<(&str, i32, i32, i32)> = names
+        .iter()
+        .enumerate()
+        .map(|(k, n)| (n.as_str(), 4, 12 + 2 * k as i32, 4))
+        .collect();
+    let p = parts(
+        &cells,
+        &[("tap", 4, 4, 40, 4)],
+        &[(0, 84), (4, 84), (8, 84)],
+    );
+    let (m, _) = model(&design(&p));
+    assert_eq!(m.rows.segments.len(), 4);
+    let (pos, orient, stats) = run(&m, Scope::All);
+    assert_legal(&m, &pos, &orient);
+    assert_eq!(stats.cells, 15);
+    let total = stats.mean_disp * 15.0;
+    assert_eq!(
+        (stats.max_disp, total),
+        (5.0, 48.0),
+        "largest and total movement"
+    );
+    // The first cell is not pushed to the row start, and the last takes the right segment.
+    assert_eq!(at(&m, &pos, "c00"), (7, 4));
+    assert_eq!(at(&m, &pos, "c14"), (44, 4));
+    let left = names
+        .iter()
+        .filter(|n| {
+            let (x, y) = at(&m, &pos, n);
+            y == 4 && x < 40
+        })
+        .count();
+    assert_eq!(left, 8, "cells left in the over-full segment");
+}
+
 /// A tall block `m` of two rows of 4 and a cell `s`.
 fn tall_design(m_at: (i32, i32)) -> Parts {
     Parts {
