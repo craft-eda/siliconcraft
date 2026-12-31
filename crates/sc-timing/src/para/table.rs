@@ -191,6 +191,7 @@ impl TableWire {
         let area = over.unwrap_or_else(|| grid.area());
         let (i0, i1) = (ax.at(i64::from(area.lo.x)), ax.at(i64::from(area.hi.x)));
         let (j0, j1) = (ay.at(i64::from(area.lo.y)), ay.at(i64::from(area.hi.y)));
+        #[allow(clippy::cast_precision_loss, reason = "a count of tiles")]
         let count = ((i1 - i0 + 1) * (j1 - j0 + 1)) as f64;
         // The mean capacitance of a layer over the tiles of the box.
         let c_mean = |layer: usize| -> f64 {

@@ -40,6 +40,10 @@ use crate::timing::bench::knobs;
 
 /// The options of the command.
 #[derive(Args, Debug)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one flag for each row of the table"
+)]
 pub struct Options {
     /// The checkpoint of the routed design before the extraction (`droute.sckpt`).
     #[arg(long)]
@@ -479,9 +483,9 @@ fn trial_pins(
     clippy::disallowed_methods,
     reason = "wall time is what the command measures"
 )]
-fn trial(o: &Options, name: &str, table: Option<Arc<TableWire>>, job: &Job) -> Result<()> {
+fn trial(o: &Options, name: &str, table: Option<&Arc<TableWire>>, job: &Job) -> Result<()> {
     let (mut db, _scratch) = load(&o.checkpoint)?;
-    let (mut timer, mut para) = timer_with(&db, table.clone(), job)?;
+    let (mut timer, mut para) = timer_with(&db, table.cloned(), job)?;
     slacks(&mut timer)?;
     let snap = db.snapshot();
     let libs = snap.design.libs.as_ref().context("no library")?;
@@ -500,8 +504,8 @@ fn trial(o: &Options, name: &str, table: Option<Arc<TableWire>>, job: &Job) -> R
             continue;
         };
         let at = Point {
-            x: (ps.x + pd.x) / 2,
-            y: (ps.y + pd.y) / 2,
+            x: i32::midpoint(ps.x, pd.x),
+            y: i32::midpoint(ps.y, pd.y),
         };
         let mv = sc_timing::Move::Buffer {
             net,
@@ -670,7 +674,7 @@ pub fn run(o: &Options) -> Result<()> {
     if o.trial > 0 {
         for (name, tbl) in arms.iter().filter(|a| a.0 != "trees") {
             // One thread: the cost of a trial net is the cost of one evaluation.
-            sc_kernel::pool::run_at(1, || trial(o, name, tbl.clone(), &job))
+            sc_kernel::pool::run_at(1, || trial(o, name, tbl.as_ref(), &job))
                 .map_err(|e| anyhow!("{}", e.message))??;
         }
     }

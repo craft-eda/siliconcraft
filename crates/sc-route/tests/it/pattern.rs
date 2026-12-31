@@ -462,7 +462,7 @@ fn a_net_routed_again_in_place_does_not_meet_its_own_demand() {
     let free = c.unit(0, 4);
     // The least demand that costs the most the cost model charges at all, and half of it.
     let top = c.unit_at(0, 4, u32::MAX);
-    let full = (1_u32..)
+    let full = (1_u32..=100_000)
         .map(|k| k * 250)
         .find(|&d| c.unit_at(0, 4, d) == top)
         .unwrap();
