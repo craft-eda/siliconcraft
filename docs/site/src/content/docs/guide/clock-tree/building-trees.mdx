@@ -493,6 +493,7 @@ The knobs that matter:
 
 - `cts.refine.iterations`: the most rounds (3). Refinement also stops after a round that keeps nothing or that takes less than `cts.refine.min_round_gain` (10 %) of the worst tracking error off.
 - `cts.refine.max_skew_ps`: how far below the latest latency a pass may leave a subtree. The default, -1, is the global skew of the trees when the command starts.
+- `cts.refine.track_target_pct`: the tracking error that is good enough, in percent of the latest latency at the start (5). After the rounds, sizing for area goes on while the error stays below it. Set 0 to spend buffer area on the lowest error.
 - `cts.refine.relocate_points`: how many places each buffer tries on its way to the centroid of its loads (4); 0 turns relocation off.
 - `cts.refine.repeater_step_um`: the spacing of the candidate places of a repeater; 0 (default) turns repeaters off, because they were never kept on the designs measured.
 - `cts.refine.remove_detours`: clear the planned detours at the end when the skew is within the bound (on).

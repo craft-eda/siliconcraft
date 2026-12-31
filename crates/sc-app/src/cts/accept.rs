@@ -1,6 +1,8 @@
 //! What `cts.refine` keeps: the worst tracking error decides, then its 95th percentile, then the
-//! skew across the trees; the slew limit bounds. A tree is judged by how well each sink tracks
-//! the latency its schedule gives it, not by the spread of all sinks.
+//! skew across the trees; the slew limit bounds. Below a target of the error
+//! (`cts.refine.track_target_pct`) the area decides in the sizing for area after the rounds. A
+//! tree is judged by how well each sink tracks the latency its schedule gives it, not by the
+//! spread of all sinks.
 //!
 //! The figures come from the timer after each commit; these rules compare them. They are apart
 //! from the command so that they can be checked on hand-made figures where the tracking error
@@ -9,10 +11,15 @@
 use super::refine::Fig;
 
 /// The rules of one refinement, for the slew limit `slew_limit_ps`.
+#[allow(clippy::struct_field_names, reason = "the unit is in each name")]
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Accept {
     /// The slew limit of the trees, in ps.
     pub slew_limit_ps: f64,
+    /// The tracking error that is good enough, in ps; 0 for none, as in the rounds.
+    pub target_ps: f64,
+    /// The skew across the trees that is good enough below the target, in ps.
+    pub skew_bound_ps: f64,
 }
 
 /// The figures a pass is judged by: the worst tracking error, then its 95th percentile, then the
@@ -37,6 +44,25 @@ impl Accept {
         (f.slew_max_ps - self.slew_limit_ps).max(0.0)
     }
 
+    /// The figures with what is good enough read as equal: an error below the target is the
+    /// target. Without a target they are the figures.
+    fn above(self, f: &Fig) -> (f64, f64, f64) {
+        if self.target_ps <= 0.0 {
+            return track(f);
+        }
+        (
+            f.track_worst_ps.max(self.target_ps),
+            f.track_p95_ps.max(self.target_ps),
+            f.skew_ps.max(self.skew_bound_ps),
+        )
+    }
+
+    /// Whether `a` lowers the figures above the target, or keeps them and lowers the area.
+    fn smaller(self, a: &Fig, b: &Fig) -> bool {
+        lower(self.above(a), self.above(b))
+            || (self.above(a) == self.above(b) && a.area_um2 < b.area_um2)
+    }
+
     /// A pass (with its sizing for area) is kept when it lowers the worst tracking error, or
     /// keeps it and lowers the 95th percentile, then the skew, and leaves the slews within the limit, or no worse than they were.
     pub fn keeps_pass(self, before: &Fig, after: &Fig) -> bool {
@@ -44,12 +70,10 @@ impl Accept {
             && lower(track(after), track(before))
     }
 
-    /// A pass of sizing for area is kept when it lowers the figures (as `keeps_pass`), or keeps
+    /// A pass of sizing for area is kept when it lowers the figures above the target, or keeps
     /// them and lowers the area, at no more slew above the limit.
     pub fn keeps_area(self, cur: &Fig, new: &Fig) -> bool {
-        self.over(new) <= self.over(cur)
-            && (lower(track(new), track(cur))
-                || (track(new) == track(cur) && new.area_um2 < cur.area_um2))
+        self.over(new) <= self.over(cur) && self.smaller(new, cur)
     }
 
     /// Whether `f` is a better state to return than `b`: less slew above the limit, then the
@@ -99,6 +123,8 @@ mod tests {
 
     const A: Accept = Accept {
         slew_limit_ps: 400.0,
+        target_ps: 0.0,
+        skew_bound_ps: 0.0,
     };
 
     /// A pass that lowers the latency but raises the worst error is not kept; one that raises
@@ -152,6 +178,36 @@ mod tests {
         assert!(A.keeps_area(&cur, &fig(1050.0, 100.0, 50.0, 9.0, 300.0)));
         assert!(!A.keeps_area(&cur, &fig(950.0, 110.0, 50.0, 5.0, 300.0)));
         assert!(!A.keeps_area(&cur, &fig(1000.0, 90.0, 50.0, 9.0, 420.0)));
+    }
+
+    /// Below the target the area decides: a step that saves area at 0.6 ps more error is kept,
+    /// where it is refused without a target. An error above the target still decides first, and
+    /// so do the skew above its bound and the slew.
+    #[test]
+    fn below_the_target_the_area_decides() {
+        let t = Accept {
+            target_ps: 60.0,
+            skew_bound_ps: 85.0,
+            ..A
+        };
+        let mut cur = fig(2034.0, 53.4, 39.9, 11_331.0, 327.0);
+        cur.skew_ps = 67.1;
+        let mut smaller = fig(2035.0, 54.0, 44.5, 9_714.0, 327.0);
+        smaller.skew_ps = 67.7;
+        assert!(!A.keeps_area(&cur, &smaller));
+        assert!(t.keeps_area(&cur, &smaller));
+        // Above the target, by the worst error or by the 95th percentile.
+        assert!(!t.keeps_area(&cur, &fig(2034.0, 63.4, 39.9, 7_307.0, 327.0)));
+        assert!(!t.keeps_area(&cur, &fig(2034.0, 53.4, 61.0, 7_307.0, 327.0)));
+        // The skew across the trees above its bound.
+        let mut wide = smaller;
+        wide.skew_ps = 106.0;
+        assert!(!t.keeps_area(&cur, &wide));
+        // More slew above the limit.
+        assert!(!t.keeps_area(&cur, &fig(2034.0, 53.4, 39.9, 7_307.0, 420.0)));
+        // From above the target a lower error is kept at more area, as without one.
+        let high = fig(2121.0, 91.8, 15.4, 9_000.0, 327.0);
+        assert!(t.keeps_area(&high, &fig(2121.0, 76.0, 28.5, 9_500.0, 327.0)));
     }
 
     /// The state returned: within the slew limit first, then the lower error, then the area,

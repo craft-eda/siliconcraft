@@ -375,9 +375,9 @@ pub struct Fig {
 /// One pass.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct PassOut {
-    /// The round, from 1.
+    /// The round, from 1; 0 for the sizing for area after the rounds.
     pub round: u32,
-    /// `speed`, `relocate`, `repeaters` or `recover`.
+    /// `speed`, `relocate`, `repeaters` or `recover`; `area` after the rounds.
     pub pass: String,
     /// The moves proposed: buffers resized or moved, or nets that got repeaters.
     pub moves: u64,
@@ -871,6 +871,9 @@ fn clear_detours(ctx: &mut Ctx) -> Result<i64, Diagnostic> {
 
 /// The sizing passes for area that follow each pass at most.
 const RECOVER_PASSES: u32 = 3;
+/// The most passes of sizing for area after the rounds, with a target of the tracking error: each
+/// one that is refused halves the share of the slack.
+const AREA_PASSES: u32 = 6;
 
 /// Takes back the last `n` commits of the command.
 fn undo(ctx: &mut Ctx, n: u32) -> Result<(), Diagnostic> {
@@ -900,7 +903,7 @@ impl Command<Ctx> for RefineCmd {
         )
         .with_description(
             "Brings the sinks of the clock trees of the record to their common latency (lowers the tracking error: per clock root and edge, a sink's latency less the median of the sinks), with the timer in propagated mode on the Steiner wire model as the truth (whatever `timing.clocks` and `timing.wire` say; note `CTS0016` gives the figures and the bound). It runs the checks of `cts.check` first for the cells and the slew limit.\n\n\
-            Each round runs four passes, in this order: sizing for latency (per net, the cell of one buffer at a time that lowers the latest latency below the net most), relocation (each buffer at the best of `cts.refine.relocate_points` places on the way to the centroid of its loads), repeaters (the van Ginneken dynamic program of the optimiser on each net, kept where it lowers the latency below the net; `cts.refine.repeater_step_um` apart, 0 by default: off) and sizing for area (the smallest cells that keep each net within its share of the slack to the latest latency and leave no subtree earlier than the earliest sink latency, unless it was there: a smaller cell lightens its net, so the other loads of the net get earlier). The moves come from a model of each net on the timer's tables and wire model, added to the latencies and slews the timer measured, decided net by net from the root down; sizing for latency and relocation leave no subtree earlier than the latency the model predicts for the pass less the skew bound. A pass the model sees no gain in is not committed. Every pass is one transaction in which the cells it moved, grew or added take the sites at their points and the other cells they land on move, with the cells around them, while every clock cell stays (as `cts.build` places its buffers; `CTS0025` when that placement falls back to free sites), followed by up to three passes of sizing for area, each kept when the timer finds it lowers the skew or the tracking error, or keeps both and lowers the area, within the slew limit; one that does not is undone and tried again with half the slack. The pass of sizing for area alone is judged the same way: undone and tried again with half the slack, and kept with what the timer kept. The timer then decides on the group: it is kept when it lowers the skew over the sinks of all trees (a sink below a gate measured through the gate), or keeps it and lowers the tracking error (the worst, then the 95th percentile), with the slews within the limit. Refinement stops after `cts.refine.iterations` rounds, a round that keeps nothing or a round that takes less than `cts.refine.min_round_gain` of the worst error off (0: no lower at all), and returns the best state it reached (the passes after it are undone). With `cts.refine.remove_detours` the planned detours of the record are cleared at the end when the skew is within the bound. The clock tree record follows every edit through its hook. The result is the same at any thread count.\n\n\
+            Each round runs four passes, in this order: sizing for latency (per net, the cell of one buffer at a time that lowers the latest latency below the net most), relocation (each buffer at the best of `cts.refine.relocate_points` places on the way to the centroid of its loads), repeaters (the van Ginneken dynamic program of the optimiser on each net, kept where it lowers the latency below the net; `cts.refine.repeater_step_um` apart, 0 by default: off) and sizing for area (the smallest cells that keep each net within its share of the slack to the latest latency and leave no subtree earlier than the earliest sink latency, unless it was there: a smaller cell lightens its net, so the other loads of the net get earlier). The moves come from a model of each net on the timer's tables and wire model, added to the latencies and slews the timer measured, decided net by net from the root down; sizing for latency and relocation leave no subtree earlier than the latency the model predicts for the pass less the skew bound. A pass the model sees no gain in is not committed. Every pass is one transaction in which the cells it moved, grew or added take the sites at their points and the other cells they land on move, with the cells around them, while every clock cell stays (as `cts.build` places its buffers; `CTS0025` when that placement falls back to free sites), followed by up to three passes of sizing for area, each kept when the timer finds it lowers the skew or the tracking error, or keeps both and lowers the area, within the slew limit; one that does not is undone and tried again with half the slack. The pass of sizing for area alone is judged the same way: undone and tried again with half the slack, and kept with what the timer kept. The timer then decides on the group: it is kept when it lowers the skew over the sinks of all trees (a sink below a gate measured through the gate), or keeps it and lowers the tracking error (the worst, then the 95th percentile), with the slews within the limit. Refinement stops after `cts.refine.iterations` rounds, a round that keeps nothing or a round that takes less than `cts.refine.min_round_gain` of the worst error off (0: no lower at all), and returns the best state it reached (the passes after it are undone). From that state sizing for area goes on for up to six passes (`area` in the output, round 0): each is kept when it lowers the area while the tracking error stays below `cts.refine.track_target_pct` percent of the latest latency at the start (5 by default, 0: no such passes) or does not rise, and the skew within `cts.refine.max_skew_ps` or no higher; one that is refused is undone and tried again with half the slack. With `cts.refine.remove_detours` the planned detours of the record are cleared at the end when the skew is within the bound. The clock tree record follows every edit through its hook. The result is the same at any thread count.\n\n\
             The metrics are `cts.refine.latency_start_ps`, `cts.refine.skew_start_ps`, `cts.refine.skew_bound_ps`, `cts.refine.latency_max_ps`, `cts.refine.skew_ps`, `cts.refine.track_worst_start_ps`, `cts.refine.track_p95_start_ps`, `cts.refine.track_worst_ps`, `cts.refine.track_p95_ps`, `cts.refine.area_um2`, `cts.refine.buffers` and `cts.refine.passes_kept`.",
         )
         .with_examples(const { &[Example::script("Build and refine the clock tree of a placed netlist", concat!(cts_flow!("cts", "cts.build"), "cts.refine -label refine\n"))] })
@@ -1021,6 +1024,8 @@ impl Command<Ctx> for RefineCmd {
         // What is kept: the skew across the trees decides, then the tracking error, the slew limit bounds (`accept.rs`).
         let acc = Accept {
             slew_limit_ps: slew,
+            target_ps: 0.0,
+            skew_bound_ps: bound,
         };
         let over = |x: &Fig| (x.slew_max_ps - slew).max(0.0);
         // The commits kept so far, and the best state within the slew limit: (commits, figures).
@@ -1173,6 +1178,45 @@ impl Command<Ctx> for RefineCmd {
             undo(ctx, kept - best.0)?;
             st = best.1;
             out.restored = true;
+        }
+        // The rounds are over: with a target, more sizing for area while the error stays good
+        // enough. It starts from the state the rounds return, so it only takes area off.
+        if rk.track_target_pct > 0.0 {
+            let acc = Accept {
+                target_ps: rk.track_target_pct / 100.0 * start.latency_max_ps,
+                ..acc
+            };
+            let mut share = 1.0;
+            for _ in 0..AREA_PASSES {
+                ctx.env.job.check()?;
+                let p = Pass::Recover {
+                    target: st.fig.latency_max_ps,
+                    floor: st.latency_min_ps,
+                    share,
+                };
+                let (moves, pred) = propose(&r, &st, Some(p))?;
+                let n = moves.count();
+                if n == 0 || pred.is_some_and(|f| (f.slew_max - slew).max(0.0) > over(&st.fig)) {
+                    break;
+                }
+                commit(ctx, &r, &st, &moves)?;
+                let (new, legal) = measure(ctx, &mut r, Some(&st))?;
+                let good = acc.keeps_area(&st.fig, &new.fig);
+                out.passes.push(PassOut {
+                    round: 0,
+                    pass: "area".to_owned(),
+                    moves: n,
+                    kept: good,
+                    predicted: legal.or(pred).map(Predicted::of),
+                    after: new.fig,
+                });
+                if good {
+                    st = new;
+                } else {
+                    undo(ctx, 1)?;
+                    share /= 2.0;
+                }
+            }
         }
         if rk.remove_detours && st.fig.skew_ps <= bound {
             out.detour_removed_dbu = clear_detours(ctx)?;

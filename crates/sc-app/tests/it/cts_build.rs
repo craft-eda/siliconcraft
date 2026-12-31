@@ -552,8 +552,9 @@ fn the_build_names_the_user_data_it_does_not_use() {
     assert_eq!(user.groups.len(), 1);
 }
 
-/// `cts.refine` after the build: the latency the timer gives does not grow, the skew stays
-/// within its bound, every register stays a sink of the record and the placement stays legal.
+/// The rounds of `cts.refine` after the build, with no sizing for area after them: the latency
+/// the timer gives does not grow, the skew stays within its bound, every register stays a sink
+/// of the record and the placement stays legal.
 #[test]
 fn refine_keeps_the_bounds_and_the_trees() {
     let dir = tempfile::tempdir().unwrap();
@@ -567,7 +568,7 @@ fn refine_keeps_the_bounds_and_the_trees() {
         ),
     ]
     .concat();
-    let (s, report, sink) = run_report(&flow_text(dir.path(), CELLS, &tail));
+    let (s, report, sink) = run_report(&flow_text(dir.path(), &no_target(), &tail));
     assert!(report.ok, "{:#?}", sink.0.lock().unwrap().events);
     // The state returned is the lowest of the states the timer measured within the slew
     // limit: the worst tracking error, then the 95th percentile, then the skew over all trees.
@@ -644,6 +645,70 @@ fn refine_keeps_the_bounds_and_the_trees() {
         let r = rec.find(Obj::Pin(p)).unwrap();
         assert_eq!(rec.trees()[r.tree as usize].role(r.node), Role::Sink);
     }
+}
+
+/// The knobs of `CELLS` with no target of the tracking error.
+fn no_target() -> String {
+    format!("{CELLS}\"cts.refine.track_target_pct\" = 0.0\n")
+}
+
+/// After the rounds, sizing for area goes on while the tracking error stays below its target
+/// (#1791). The error of this tree after the rounds is about 9 % of the latency: with no target
+/// or one of 5 % the tree keeps its area, with one of 10 % it gets smaller, the error stays below
+/// the target and the skew within the bound. The result is the same at 1 and 8 threads.
+#[test]
+fn refine_saves_area_below_the_tracking_target() {
+    let refine = |pct: f64, threads: u32| {
+        let dir = tempfile::tempdir().unwrap();
+        let knobs = format!(
+            "{CELLS}\"cts.refine.track_target_pct\" = {pct:?}\n\"run.threads\" = {threads}\n"
+        );
+        let tail = [
+            step("cts", "cts.build", &serde_json::json!({})),
+            "knobs = { cts.cells = [\"sky130_fd_sc_hd__clkbuf_8\"] }\n".to_owned(),
+            step("refine", "cts.refine", &serde_json::json!({})),
+            step(
+                "legal",
+                "place.check",
+                &serde_json::json!({"require": "legal"}),
+            ),
+        ]
+        .concat();
+        let text = flow_on(
+            dir.path(),
+            &generated::verilog(5000, 3),
+            &generated::sdc(2000),
+            &knobs,
+            &tail,
+        );
+        let (_, report, sink) = run_report(&text);
+        assert!(report.ok, "{:#?}", sink.0.lock().unwrap().events);
+        output(&report, "refine").clone()
+    };
+    // The passes of sizing for area after the rounds: whether each was kept.
+    let area = |o: &serde_json::Value| -> Vec<bool> {
+        let all = o["passes"].as_array().unwrap();
+        all.iter()
+            .filter(|p| p["pass"] == "area")
+            .map(|p| p["kept"].as_bool().unwrap())
+            .collect()
+    };
+    let (off, low, on) = (refine(0.0, 8), refine(5.0, 8), refine(10.0, 8));
+    assert_eq!(area(&off), Vec::<bool>::new());
+    assert!(!area(&low).is_empty() && !area(&low).contains(&true));
+    assert_eq!(low["after"], off["after"]);
+    assert!(area(&on).contains(&true), "{on:#}");
+    let f = |o: &serde_json::Value, k: &str| o["after"][k].as_f64().unwrap();
+    assert!(f(&on, "area_um2") < f(&off, "area_um2"), "{on:#}");
+    let target = 0.1 * on["before"]["latency_max_ps"].as_f64().unwrap();
+    assert!(f(&on, "track_worst_ps") <= target, "{on:#}");
+    assert!(f(&on, "track_p95_ps") <= target, "{on:#}");
+    assert!(
+        f(&on, "skew_ps") <= on["max_skew_ps"].as_f64().unwrap(),
+        "{on:#}"
+    );
+    assert!(f(&on, "slew_max_ps") <= on["max_slew_ps"].as_f64().unwrap());
+    assert_eq!(on["passes"], refine(10.0, 1)["passes"]);
 }
 
 /// The skew and the latency the model predicts for the moves of a pass are what the timer

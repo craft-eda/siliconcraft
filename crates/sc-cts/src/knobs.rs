@@ -66,6 +66,11 @@ sc_api::knobs! {
         /// The share of the worst tracking error at the start of a round that the round must
         /// take off for refinement to run another; 0 runs on while a round lowers it at all.
         min_round_gain: f64 = 0.1, range(0.0, 1.0), measured("cts.refine, corpus opope, ibex.full, cvfpu.full"), experimental, semantic;
+        /// The tracking error that is good enough, in percent of the latest latency when the
+        /// command starts. After the rounds, sizing for area goes on while the error stays below
+        /// it, with the skew within `cts.refine.max_skew_ps`. 0 is no target: any rise of the
+        /// error refuses a pass that saves area.
+        track_target_pct: f64 = 5.0, range(0.0, 100.0), measured("bench corpus pnr --to cts, sky130, corpus ibex.minimal, cv32e40p, serial_link, ibex.full, cva6"), experimental, semantic;
     }
 }
 
@@ -104,7 +109,8 @@ mod tests {
                 "cts.refine.relocate_points",
                 "cts.refine.repeater_step_um",
                 "cts.refine.remove_detours",
-                "cts.refine.min_round_gain"
+                "cts.refine.min_round_gain",
+                "cts.refine.track_target_pct"
             ]
         );
     }

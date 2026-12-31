@@ -57,6 +57,31 @@ What each pass buys: the passes that were kept are sizing for latency with its s
 
 **Decision: sizing for area keeps the earliest sink and is tried again with half the slack.** A smaller cell lightens the net it is on, so the other children of the net get earlier; with the target the latest latency and no floor, sizing for area moved the earliest sinks down and the skew across the trees up, and the pass that runs alone was judged once, at the whole slack. On ibex.full with 1,262 clock gates (A of the one path on the tree building page) no pass was kept: sizing for latency and relocation raised the skew (291 to 344 and 360 ps), and sizing for area alone took the area from 328,830 to 232,231 um^2 but the skew from 291 to 308 ps (the latest sink 9 ps later, the earliest 8 ps earlier), so the build's area stayed. Sizing for area now leaves no subtree earlier than the earliest sink of all trees unless it was there, as sizing for latency keeps its floor, and the pass alone is undone and tried again with half the slack when the timer refuses it, as after the other passes; on A the try at a quarter of the slack is kept. Measured with the inputs of the one path (A, B: ibex.full with 238 gates, C: ibex.minimal; `cts.build`, `cts.refine`, then the setup and hold repair with `legalize_changed`, 8 threads, load average 7 to 14 from other work), before / after, skew and worst / 95th percentile tracking error in ps, area in um^2: A 291, 185 / 85, 328,830 to 279, 153 / 85, 236,382 (latency largest 3,616 to 3,603 ps, setup closes at +1 ps, hold +89 ps); B 294, 166 / 92, 63,256 both (the same passes are kept); C 114, 64 / 56, 5,574 to 113, 67 / 60, 5,291. A model of a net that gives the latest sink within a picosecond of the timer would let sizing for area take the whole slack in one pass.
 
+**Decision: after the rounds, sizing for area goes on while the tracking error stays below a target.** The rounds lower the error first, so a tree that starts with a small error keeps its area: every pass of sizing for area raises the error a little and is refused. `cts.refine.track_target_pct` (5 percent of the latest latency at the start; 0 for none) says which error is good enough. From the state the rounds return, up to six passes of sizing for area run, each kept when it lowers the area while the worst error and its 95th percentile stay below the target (or do not rise) and the skew stays within `cts.refine.max_skew_ps` (or does not rise), with half the share of the slack after a refusal. The target applies after the rounds only: with the target inside them, a round that saved area below the target took the place of one that lowered the error, and the clock buffers of cv32e40p.default got larger (7,965 to 9,884 um^2 at 3 percent and more).
+
+Measured with `bench corpus pnr --kit sky130 --to cts` at 8 threads on top of `aa5a0d1238`, without a target and with 5 percent; the slacks are those at the end of the timing repair after the tree, on propagated clocks:
+
+| Design | Period (ps) | Clock buffer area (um^2) | Worst tracking error (ps) | Setup slack (ps) | Hold slack (ps) |
+|---|---:|---:|---:|---:|---:|
+| cv32e40p.default | 14,000 | 7,965 to 7,596 (-4.6 %) | 33.5 to 39.8 | 982.6 to 978.9 | 165.2 to 158.8 |
+| cv32e40p.default | 13,300 | 10,365 to 8,847 (-14.6 %) | 50.4 to 52.6 | 252.7 to 250.8 | 171.9 to 179.1 |
+| cv32e40p.default | 12,600 | 10,712 to 8,670 (-19.1 %) | 41.0 to 43.6 | 238.5 to 211.1 | 173.4 to 157.8 |
+| cv32e40p.default | 11,900 | 10,456 to 9,136 (-12.6 %) | 38.8 to 39.9 | 63.5 to 83.4 | 176.4 to 177.4 |
+| ibex.minimal | 13,000 | 9,699 to 6,939 (-28.5 %) | 73.7 to 81.7 | 98.9 to 126.1 | 169.9 to 174.9 |
+| ibex.minimal | 12,350 | 6,909 to 6,603 (-4.4 %) | 47.2 to 50.5 | 7.1 to 8.3 | 164.6 to 160.4 |
+| ibex.minimal | 11,700 | 6,528 to 6,430 (-1.5 %) | 59.8 to 63.3 | 1.9 | 167.9 to 153.0 |
+| ibex.minimal | 11,050 | 6,220 to 6,196 (-0.4 %) | 71.7 to 72.8 | 2.9 | 171.1 to 172.2 |
+| serial_link.default | 4,800 | 7,456 | 66.8 | 93.4 | 115.3 |
+| serial_link.default | 4,560 | 10,797 to 8,441 (-21.8 %) | 70.1 to 59.1 | 117.0 | 15.7 to 93.6 |
+| serial_link.default | 4,320 | 6,361 to 6,294 (-1.1 %) | 94.8 | 11.6 | 143.8 |
+| serial_link.default | 4,080 | 7,704 to 6,985 (-9.3 %) | 72.2 to 72.0 | 4.0 | 140.7 to 114.1 |
+| ibex.full | 20,000 | 231,002 | 161.4 | 0.0 | 246.1 |
+| cva6.default | 31,000 | 72,708 | 126.9 | 23.2 | 255.5 |
+
+The area falls or stays the same in all 14 pairs and every run meets setup and hold. The slack left is not always larger: on cv32e40p.default setup loses 3.6, 1.9 and 27.4 ps at three periods and gains 19.8 ps at the shortest one, and hold loses up to 27 ps (serial_link.default at 4,080 ps). The smallest period each design meets was not searched. At the periods of the corpus, 2 and 3 percent save the same as 5 on cv32e40p.default and nothing on ibex.minimal. Three pairs keep no pass. On ibex.full the error after the rounds (161.4 ps) is above the target (155.1 ps) and each pass raises it; on serial_link.default at 4,800 ps it is 0.6 ps below the target; on cva6.default the error stays below the target (175.8 ps), but the skew after the rounds (227.8 ps) is above its bound (204.2 ps) and each pass raises it.
+
+Revisit when: a design misses its period with the target and meets it without, or a schedule gives each sink its own target.
+
 **Decision: no repeater pass by default, and a round must take off a tenth of the worst error to start another.** Measured on the same three trees, one run each (16 threads, load average 14 to 146 from other work, which moves the CPU figures by about a fifth): every variant below ends at the same tracking error, latency and area as the table above.
 
 | `cts.refine` knobs | `opope.default` CPU (s) | `ibex.full` CPU (s) | `cvfpu.full` CPU (s) |

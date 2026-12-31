@@ -1,0 +1,4 @@
+subject = "feat(cts): refinement saves area while the tracking error stays below a target"
+date = "2026-12-31"
+text = "After its rounds cts.refine goes on with sizing for area while the tracking error stays below 5 % of the latest latency (cts.refine.track_target_pct = 5). The numbers from the stage cts on change where a pass is kept: on sky130 the clock buffer area of cv32e40p.default falls by 4.6 to 19.1 % at four periods, of ibex.minimal by 0.4 to 28.5 % and of serial_link.default by 0 to 21.8 %, the setup slack moves by -27.4 to +27.1 ps and the hold slack by -26.5 to +77.9 ps, and every run meets both. ibex.full and cva6.default at their corpus periods are the same."
+stages = ["cts", "routing"]
