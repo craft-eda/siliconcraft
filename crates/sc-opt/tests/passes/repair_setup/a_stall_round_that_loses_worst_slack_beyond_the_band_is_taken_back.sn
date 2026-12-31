@@ -46,6 +46,7 @@ sdc set_output_delay 0.068 -clock clk [get_ports y18]
 sdc set_output_delay 0.028 -clock clk [get_ports y19]
 sdc set_output_delay 0.083 -clock clk [get_ports y20]
 sdc set_output_delay 0.04 -clock clk [get_ports y21]
+sdc set_dont_touch [get_nets {y0 y1 y2 y3 y4 y5 y6 y7 y8 y9 y10 y11 y12 y13 y14 y15 y16 y17 y18 y19 y20 y21}]
 die 0 0 300000 300000
 pin a 0 150000
 pin y0 18000 174000
@@ -199,6 +200,7 @@ endmodule
 # CHECK-NEXT: sdc set_output_delay 0.028 -clock clk [get_ports y19]
 # CHECK-NEXT: sdc set_output_delay 0.083 -clock clk [get_ports y20]
 # CHECK-NEXT: sdc set_output_delay 0.04 -clock clk [get_ports y21]
+# CHECK-NEXT: sdc set_dont_touch [get_nets {y0 y1 y2 y3 y4 y5 y6 y7 y8 y9 y10 y11 y12 y13 y14 y15 y16 y17 y18 y19 y20 y21}]
 # CHECK-NEXT: die 0 0 300000 300000
 # CHECK-NEXT: pin a 0 150000
 # CHECK-NEXT: pin y0 18000 174000
