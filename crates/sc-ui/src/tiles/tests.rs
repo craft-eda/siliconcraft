@@ -1068,6 +1068,33 @@ fn the_disk_cache_keys_include_the_group() {
 }
 
 #[test]
+fn a_tile_whose_result_waits_to_be_taken_is_not_asked_for_again() {
+    // The result of a fetch is sent, and the frame that takes it comes later: a frame that plans
+    // in between has to find the request in flight.
+    let script = Arc::new(Script::default());
+    full(&script, OLD, "p");
+    let source: Arc<dyn TileSource> = script.clone();
+    let (sent, wait) = std::sync::mpsc::channel();
+    let sent = Mutex::new(sent);
+    let repaint: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        let _ = sent.lock().unwrap().send(());
+    });
+    let f = Fetcher::new(&source, OLD, 1, &repaint);
+    let key = (P, id(0, 0, 0));
+    assert_eq!(f.request_all(&[(0, key)]), 1);
+    // A worker asks for a frame when its results are sent.
+    wait.recv_timeout(Duration::from_secs(60)).unwrap();
+    assert!(f.pending(key), "the result is not taken yet");
+    assert_eq!(f.counts(), (0, 1));
+    assert_eq!(f.request_all(&[(0, key)]), 0, "asked for twice");
+    let done = f.poll();
+    assert_eq!(done.len(), 1);
+    assert!(!f.pending(key));
+    assert_eq!(f.counts(), (0, 0));
+    assert_eq!(script.asked().len(), 1);
+}
+
+#[test]
 fn the_visible_groups_of_a_tile_are_one_request() {
     let script = Arc::new(Script::default());
     with_layer(&script, OLD);

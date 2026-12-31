@@ -120,7 +120,7 @@ impl FetchQueue {
         Some((id, groups))
     }
 
-    /// Marks a request finished.
+    /// Marks a request finished: its result was taken.
     pub fn finish(&mut self, id: Key) {
         self.inflight.remove(&id);
         self.taken.remove(&id);
@@ -162,7 +162,7 @@ impl FetchQueue {
         self.items.len()
     }
 
-    /// Requests sent and not finished.
+    /// Requests sent whose result was not taken yet.
     #[must_use]
     pub fn in_flight(&self) -> usize {
         self.inflight.len()
@@ -246,7 +246,6 @@ impl InlineRun {
                     lock(&shared.queue).park(key);
                     continue;
                 }
-                lock(&shared.queue).finish(key);
                 let _ = tx.send(Done { key, result, name });
             }
         }
@@ -403,7 +402,16 @@ impl Fetcher {
         if let Some(inline) = &self.inline {
             inline.run(&self.shared, &self.tx);
         }
-        self.rx.try_iter().collect()
+        let done: Vec<Done> = self.rx.try_iter().collect();
+        if !done.is_empty() {
+            // A request ends here and not when its result is sent: in between, a frame would find
+            // it neither in flight nor in the cache and ask for it again.
+            let mut q = lock(&self.shared.queue);
+            for d in &done {
+                q.finish(d.key);
+            }
+        }
+        done
     }
 }
 
@@ -612,7 +620,6 @@ fn worker(
         let names = lock(&shared.lazy).clone();
         let results = fetch_batch(shared, source, cid, id, &groups, &names);
         for (key, result, name) in results {
-            lock(&shared.queue).finish(key);
             if tx.send(Done { key, result, name }).is_err() {
                 return;
             }

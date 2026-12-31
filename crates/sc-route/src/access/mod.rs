@@ -500,20 +500,25 @@ mod tests {
     use super::Phased;
     use sc_api::live::Live;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Condvar, Mutex};
     use std::time::Duration;
 
-    /// The items the clips of a colour are: a few that cost a lot, listed first, then many that
-    /// cost little. Peak number of heavy items running at once, and the results.
-    fn run(threads: usize, costed: bool) -> (usize, Vec<usize>) {
-        const HEAVY: usize = 16;
-        let items: Vec<usize> = (0..160).collect();
-        let (now, peak) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    const THREADS: usize = 8;
+    const ITEMS: usize = 160;
+    /// The first of the costly items, which come last in the list: one for each thread.
+    const HEAVY: usize = ITEMS - THREADS;
+
+    /// The item that started first and the results, of a phase by cost or of a split of the list.
+    /// `at` is called for each costly item.
+    fn run(threads: usize, costed: bool, at: &(impl Fn() + Sync)) -> (usize, Vec<usize>) {
+        let items: Vec<usize> = (0..ITEMS).collect();
+        let (started, first) = (AtomicUsize::new(0), AtomicUsize::new(ITEMS));
         let work = |i: usize, &x: &usize| {
-            if i < HEAVY {
-                let n = now.fetch_add(1, Ordering::SeqCst) + 1;
-                peak.fetch_max(n, Ordering::SeqCst);
-                std::thread::sleep(Duration::from_millis(40));
-                now.fetch_sub(1, Ordering::SeqCst);
+            if started.fetch_add(1, Ordering::SeqCst) == 0 {
+                first.store(i, Ordering::SeqCst);
+            }
+            if i >= HEAVY {
+                at();
             }
             Ok(x * 2)
         };
@@ -521,30 +526,38 @@ mod tests {
         let phases = Phased(&live);
         let out = sc_kernel::run_at(threads, || {
             if costed {
-                phases.map_costed("t", &items, |k| u64::from(k < HEAVY), work)
+                phases.map_costed("t", &items, |k| u64::from(k >= HEAVY), work)
             } else {
                 phases.map("t", &items, work)
             }
         })
         .unwrap()
         .unwrap();
-        (peak.load(Ordering::SeqCst), out)
+        (first.load(Ordering::SeqCst), out)
     }
 
     #[test]
-    fn the_costly_items_of_a_phase_run_on_all_threads() {
-        // The costliest items come first in the list, as the clips of a colour do. A split of
-        // the list gives the first of its leaves all of them, one after the other on one thread.
-        let (peak, out) = run(8, true);
-        assert!(peak >= 6, "heavy items ran {peak} at a time on 8 threads");
-        let (plain, same) = run(8, false);
-        assert!(
-            plain < peak,
-            "the split list ran {plain} at a time, no fewer"
-        );
+    fn the_costly_items_of_a_phase_start_first_and_run_on_all_threads() {
+        // Each costly item waits until as many of them run as there are threads. The time is only
+        // the end of a run that fails: a loaded host reaches the count later, not never.
+        let (running, all) = (Mutex::new(0_usize), Condvar::new());
+        let meet = || {
+            let mut n = running.lock().unwrap();
+            *n += 1;
+            all.notify_all();
+            let (_n, wait) = all
+                .wait_timeout_while(n, Duration::from_secs(60), |n| *n < THREADS)
+                .unwrap();
+            assert!(!wait.timed_out(), "a thread took no costly item");
+        };
+        let (first, out) = run(THREADS, true, &meet);
+        assert!(first >= HEAVY, "item {first} started first");
+        // A split of the list starts at the front of its parts, with items that cost little.
+        let (plain, same) = run(THREADS, false, &|| {});
+        assert!(plain < HEAVY, "item {plain} started first");
         // The results do not depend on the schedule or on the thread count.
         assert_eq!(out, same);
-        assert_eq!(out, run(1, true).1);
+        assert_eq!(out, run(1, true, &|| {}).1);
         assert_eq!(out[5], 10);
     }
 }
