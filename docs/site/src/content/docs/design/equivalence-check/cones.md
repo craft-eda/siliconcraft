@@ -622,6 +622,14 @@ On `cva6.default` the check takes more than half of the CPU time of the run. Nea
   With free values the last one is a product under a condition. The claims of `caliptra.core` that are no products, four parity bits of memory banks and five bits of a load unit and a memory, are of this kind too.
 
   The registers of `caliptra.core` show why the declared names come first in [the register map](#the-register-map). Without them 368 bits have no entry and some have a wrong one, because the flops of one core are modules of their own. The samples then take 500 to 1,300 s, and 43,879 claims fail behind the entries that are wrong.
+- **`caliptra.core` against our Sky130 netlist** (6 threads, with a load of 17 to 47 from other jobs): 3,818 of 3,818 outputs and all 431,026 claims are proved, in 3,075 s with 9,218 s of CPU and 10,801 MiB. 362 claims rest on chosen values and 58 on facts. Two forms of sums need rules of their own in the proof engine, and without them 99 claims stay open and 430,656 rest on these:
+
+  | Claims | What | What closes them |
+  |---|---|---|
+  | 62 | four registers that take a product and a random word, in 24 or 46 bits. Two such sums have equal low 14 bits, and the netlist has these of one of them only | [the missing low bits](#the-effort), one register at a time |
+  | 37 | a divider with four quotient bits in a step, whose sums are made from each other | [the rows with a common sign](/design/frontend-and-synthesis/equivalence/#the-self-check) |
+
+  149 register bits have no entry in the map (`EQV0035`). The claims that read them are proved with a free value for each.
 - **`cvfpu.full` against the Word IR** has a number format in 4 bits, of which 9 values exist. In the other states gold reads its tables outside their rows and computes with undefined words. 6,238 claims hold for free values, and 914 rest on chosen ones: outputs, bits of the four dividers and operand bits of the multiply-adds. Gold takes signals of the Word IR there, so its side holds a copy of the logic of the Word IR, and what has to be proved are [equal nodes of one side](/design/frontend-and-synthesis/equivalence/#the-self-check). What the values need, on the question of 855 claims that has all claims which read an undefined bit (6 threads, the same effort for each):
 
   | Without | Open claims |
