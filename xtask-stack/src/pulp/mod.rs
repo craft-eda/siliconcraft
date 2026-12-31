@@ -5,7 +5,6 @@
 //! variants through the flow and writes a result file under `bench/results/corpus/` with
 //! `--record`, else `target/bench/`. Results are tracking only.
 
-pub(crate) mod arm_sets;
 pub(crate) mod budget;
 pub(crate) mod buffering;
 pub(crate) mod cpu_limits;
@@ -73,20 +72,8 @@ pub struct ArmArgs {
     #[arg(long, value_name = "DIR")]
     run_dir: Option<std::path::PathBuf>,
     /// The `sc` binary of the run, for every step, instead of the one the workspace builds.
-    /// With `--search-from`, the binary of the arm.
     #[arg(long, value_name = "FILE")]
     sc: Option<std::path::PathBuf>,
-    /// Freeze the search of the timing optimisation: run each point of `--front-at` up to the
-    /// input of its first setup repair step, copy that step's run folder (the checkpoint) to
-    /// `DIR/<variant>/front-at-<ps>/` and stop. Run it once per base build; no judge runs.
-    /// A measurement: `--record` is refused.
-    #[arg(long, value_name = "DIR")]
-    freeze_search: Option<std::path::PathBuf>,
-    /// Run each point of `--front-at` from the checkpoint that `--freeze-search` wrote in
-    /// `DIR`, through the first setup repair step to the measuring point, and judge it. The
-    /// arms differ in `--sc` or in `--set` only. A measurement: `--record` is refused.
-    #[arg(long, value_name = "DIR", conflicts_with = "freeze_search")]
-    search_from: Option<std::path::PathBuf>,
 }
 
 /// The options of `bench corpus pnr` that are neither switches nor the arms.
@@ -603,8 +590,6 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 target_set,
                 run_dir,
                 sc,
-                freeze_search,
-                search_from,
             } = &**arm;
             let (variant_ids, stages) =
                 nightly::pnr_variants(root, variants, *nightly, to.as_deref())?;
@@ -643,11 +628,6 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 front_at: front_at.clone(),
                 arm: pnr::Arm {
                     sc: sc.clone(),
-                    freeze: freeze_search
-                        .as_ref()
-                        .map(std::path::absolute)
-                        .transpose()?,
-                    from: search_from.as_ref().map(std::path::absolute).transpose()?,
                     targets: target_set.clone(),
                 },
                 margin: if *all_out {

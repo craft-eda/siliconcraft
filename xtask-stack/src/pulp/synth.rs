@@ -1932,8 +1932,7 @@ fn with_view_black_boxes(
 /// copy and gives its path.
 ///
 /// The macros are the views of the sram generator when the variant has rows in
-/// `bench/corpus/macros.toml` (`frozen`: those that an earlier run wrote to `views_dir`),
-/// else the stub views of `bench/corpus/rtl-bench-macros.toml`.
+/// `bench/corpus/macros.toml` (written to `views_dir`), else the stub views of `bench/corpus/rtl-bench-macros.toml`.
 ///
 /// # Errors
 /// A file is missing, a rule cannot be applied, or the views cannot be made.
@@ -1943,7 +1942,6 @@ pub(crate) fn variant_inputs(
     period: Option<&super::rtl_bench::Period>,
     policy: &SdcPolicy,
     views_dir: &Path,
-    frozen: bool,
     place: &dyn Fn(&str) -> Result<PathBuf>,
 ) -> Result<Inputs> {
     let rv = rtl_bench::variant_of(c.root, &v.id)?;
@@ -1976,11 +1974,7 @@ pub(crate) fn variant_inputs(
         libs.black_boxes = Some(serde_json::Value::Array(macros.black_boxes));
     }
     let views = if sram && c.views {
-        let views = if frozen {
-            data.frozen_views(&v.id, c.kit, views_dir)?
-        } else {
-            data.views(&v.id, c.kit, c.sc, views_dir)?
-        };
+        let views = data.views(&v.id, c.kit, c.sc, views_dir)?;
         for s in &views.summaries {
             println!("{}: {s}", v.id);
         }
@@ -2071,7 +2065,6 @@ fn prepare(
             noprobe: false,
         },
         &work.join("views"),
-        false,
         &|text| {
             std::fs::write(&sdc, text)?;
             Ok(sdc.clone())
@@ -4115,7 +4108,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
                         noprobe: false,
                     },
                     &work.join("views"),
-                    false,
                     &|text| {
                         std::fs::write(&sdc, text)?;
                         Ok(sdc.clone())
@@ -4166,7 +4158,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
                     noprobe: false,
                 },
                 &work.join("views"),
-                false,
                 &|text| {
                     std::fs::write(&sdc, text)?;
                     Ok(sdc.clone())

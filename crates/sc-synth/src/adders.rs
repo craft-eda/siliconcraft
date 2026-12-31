@@ -1,15 +1,11 @@
-//! The adder candidates of an arithmetic region, built into a Bit IR, and the row of the isolated
-//! bench of one candidate: built alone, mapped and timed on its own against the library.
+//! The adder candidates of an arithmetic region, built into a Bit IR.
 //!
 //! [`BitSink`] is the gate sink of [`crate::prefix`] on a Bit IR module: it folds constants and
 //! hashes the gates it makes, as the lowering does, so a candidate with a constant operand bit or
 //! carry-in makes no constant gate input. [`build_adder`] builds one [`AdderArch`] over the
-//! operand literals. [`adder_row`] is one row of an isolated bench of the catalogue: the
-//! candidate of one width and arrival profile in a module of its own, checked against the sum of
-//! its operands (every pattern up to 16 input bits, seeded patterns above), covered for delay
-//! by the region cover of the mapper (`cover_region`, the cover of a scoped remap) with the
-//! inputs at the profile, and its delay, area, levels, fanout and span read from the cover and
-//! the graph.
+//! operand literals. [`adder_module`] puts one candidate of one width in a module of its own and [`check_adder`]
+//! checks it against the sum of its operands (every pattern up to 16 input bits, seeded patterns
+//! above); [`serial_step`] covers two ripple adders for delay to read the delay of one serial step.
 
 use std::collections::HashMap;
 
@@ -22,10 +18,7 @@ use crate::codes::{SYN0434, SYN0435, SYN1413};
 use crate::matchlib::MatchLib;
 use crate::prefix::{AdderArch, GateSink, Prefix, PrefixGraph};
 use crate::timing::ModuleNets;
-use crate::timing::{NoWire, SpanWire};
-use crate::{
-    FS_INF, Fs, MapOpts, ModuleTimes, Region, RegionCover, RegionRun, TableLine, cover_region,
-};
+use crate::{Fs, MapOpts, ModuleTimes, Region, RegionCover, RegionRun, cover_region};
 
 /// The gate sink of an adder on module `m` of a Bit IR: constants fold and equal gates are made
 /// once (the table is a lookup, never iterated).
@@ -262,99 +255,6 @@ fn build_over<S: GateSink>(
     Ok((sums, c))
 }
 
-/// How a candidate adder is priced: the Liberty tables at the real loads of the cover
-/// ([`TableLine`]) and the wire of its span ([`SpanWire`]) with the unit RC of the wire estimate
-/// of the flow. `run` gives the cut rank, the relaxation and the groups; its model and wire are
-/// replaced.
-#[derive(Clone, Copy)]
-pub struct Pricing<'a> {
-    /// The table delay of a match.
-    pub table: &'a TableLine,
-    /// The unit resistance in kOhm per um and the unit capacitance in fF per um of a signal net.
-    pub unit: (f64, f64),
-    /// The cover settings.
-    pub run: RegionRun<'a>,
-}
-
-/// The price of a candidate: its cover with the wire of its span, and the length of the wire
-/// to one sink pin that the cover was priced with.
-#[derive(Clone, Debug)]
-pub struct Priced {
-    /// The cover with the wire.
-    pub cover: RegionCover,
-    /// The first cover, the tables with no wire.
-    pub plain: RegionCover,
-    /// The wire to one sink pin in um.
-    pub um_per_sink: f64,
-}
-
-/// The cover of one candidate priced by `pr`: a first cover with the tables and no wire gives the
-/// area, the bit pitch is the side of the square that holds the area of one bit
-/// (`sqrt(area / width)`), the wire of the candidate is its span in bit distances times that
-/// pitch, shared over its sink pins (`2 * gates`, the pins of the two-input graph), and the
-/// second cover reads the tables with that wire. `cover` runs the cover of the candidate with
-/// the settings it is given.
-///
-/// # Errors
-/// The errors of `cover`.
-#[allow(
-    clippy::cast_precision_loss,
-    reason = "widths, spans and gate counts are far below 2^52"
-)]
-pub fn priced_cover(
-    pr: &Pricing<'_>,
-    width: usize,
-    span_bits: u64,
-    gates: usize,
-    cover: impl Fn(&RegionRun<'_>) -> Result<RegionCover, Diagnostic>,
-) -> Result<Priced, Diagnostic> {
-    let no = NoWire;
-    let first = cover(&RegionRun {
-        model: pr.table,
-        wire: &no,
-        ..pr.run
-    })?;
-    let pitch = (first.area / width.max(1) as f64).sqrt();
-    let sinks = 2 * gates;
-    let um_per_sink = if sinks == 0 {
-        0.0
-    } else {
-        span_bits as f64 * pitch / sinks as f64
-    };
-    let wire = SpanWire {
-        um_per_sink,
-        r_kohm_per_um: pr.unit.0,
-        c_ff_per_um: pr.unit.1,
-    };
-    let cover = cover(&RegionRun {
-        model: pr.table,
-        wire: &wire,
-        ..pr.run
-    })?;
-    Ok(Priced {
-        cover,
-        plain: first,
-        um_per_sink,
-    })
-}
-
-/// The rank of a cover: its worst output slack against the required time of each output
-/// (`required` by output position; `FS_INF` for none) and its area.
-#[must_use]
-pub fn rank_of(cover: &RegionCover, required: &[Fs]) -> (Fs, f64) {
-    let Some(t) = cover.timing.as_ref() else {
-        return (FS_INF, cover.area);
-    };
-    let mut w = FS_INF;
-    for (k, &(_, a)) in t.arrival.iter().enumerate() {
-        let r = required.get(k).copied().unwrap_or(FS_INF);
-        if r != FS_INF {
-            w = w.min(r.saturating_sub(a));
-        }
-    }
-    (w, cover.area)
-}
-
 /// Whether the rank `a` is better than `b` by the rule of the selection: a cover that meets
 /// every required time (slack not below 0) beats one that does not, then the least area among
 /// those that meet, else the best slack, ties by area (Zimmermann, ARITH 2009: delay-optimal
@@ -440,72 +340,6 @@ pub(crate) fn latest_arrival(c: &RegionCover) -> Fs {
         .as_ref()
         .and_then(|t| t.arrival.iter().map(|e| e.1).max())
         .unwrap_or(0)
-}
-
-/// One row of the isolated bench.
-#[derive(Clone, Debug, PartialEq)]
-pub struct AdderRow {
-    /// The candidate.
-    pub arch: AdderArch,
-    /// The operand width.
-    pub width: usize,
-    /// The latest output arrival of the delay cover, in fs.
-    pub delay_fs: Fs,
-    /// The area of the cover's cells in um2.
-    pub area_um2: f64,
-    /// The cells of the cover.
-    pub cells: usize,
-    /// The prefix-operator levels of the graph.
-    pub op_levels: u32,
-    /// The AIG levels of the built module from inputs at 0 (an XOR two).
-    pub aig_levels: u32,
-    /// The largest number of readers of a gate of the module.
-    pub fanout_max: u32,
-    /// The sum over the operator cells of the bit distance between their two operands: the
-    /// wire-length proxy of the graph before placement.
-    pub span: u64,
-    /// The patterns the candidate was checked on, all equal to the sum.
-    pub patterns: u64,
-    /// The latest output arrival of the cover priced by the tables at the real loads and the
-    /// wire of the span, in fs (`None` without a pricing).
-    pub priced_delay_fs: Option<Fs>,
-    /// The area of that cover in um2.
-    pub priced_area_um2: f64,
-    /// The latest output arrival of the first cover, the tables with no wire, in fs.
-    pub plain_delay_fs: Option<Fs>,
-    /// The wire to one sink pin of that cover in um.
-    pub um_per_sink: f64,
-}
-
-/// The longest AIG path of a module from inputs at 0, an XOR two levels, and the largest number
-/// of gate readers of a node. Nodes must be in creation order of a sink (operands first).
-pub(crate) fn levels_and_fanout(ir: &BitIr, m: BModuleId, outputs: &[Lit]) -> (u32, u32) {
-    let nodes = ir.nodes_of(m);
-    let pos = |n: NodeId| nodes.binary_search(&n).ok();
-    let mut lv = vec![0u32; nodes.len()];
-    let mut fo = vec![0u32; nodes.len()];
-    for (k, &n) in nodes.iter().enumerate() {
-        let own = match ir.node_kind(n) {
-            NodeKind::And => 1,
-            NodeKind::Xor => 2,
-            _ => continue,
-        };
-        let mut deep = 0;
-        for f in ir.fanins(n) {
-            if let Some(j) = pos(f.node()) {
-                deep = deep.max(lv[j]);
-                fo[j] += 1;
-            }
-        }
-        lv[k] = deep + own;
-    }
-    let depth = outputs
-        .iter()
-        .filter_map(|o| pos(o.node()))
-        .map(|j| lv[j])
-        .max()
-        .unwrap_or(0);
-    (depth, fo.into_iter().max().unwrap_or(0))
 }
 
 /// The value of every node of module `m` on 64 patterns, the inputs given in input order.
@@ -675,118 +509,6 @@ pub fn check_adder(
     Ok(checked)
 }
 
-/// The bench row of `arch` at `width` with a carry-in when `cin`, the operand bits arriving at
-/// `arrive_a` and `arrive_b` (fs, by bit) and the carry-in at 0: built in a module of its own,
-/// checked against the sum, covered for delay by `cover_region` with `run`, and with `pricing`
-/// also priced by [`priced_cover`].
-///
-/// # Errors
-/// `SYN0434` for a candidate that is not the sum on some pattern (with the pattern), and the
-/// errors of the build and the cover.
-#[allow(
-    clippy::too_many_arguments,
-    clippy::cast_possible_truncation,
-    reason = "one row: the candidate, its inputs and the mapper's settings"
-)]
-#[allow(
-    clippy::many_single_char_names,
-    clippy::similar_names,
-    clippy::too_many_lines,
-    reason = "one row: build, check and cover, with the operand names of an adder"
-)]
-pub fn adder_row(
-    lib: &MatchLib,
-    opts: &MapOpts,
-    run: &RegionRun<'_>,
-    pricing: Option<&Pricing<'_>>,
-    arch: AdderArch,
-    width: usize,
-    cin: bool,
-    arrive_a: &[Fs],
-    arrive_b: &[Fs],
-    seed: u64,
-) -> Result<AdderRow, Diagnostic> {
-    let (ir, m, a, b, c, outs) = adder_module(arch, width, cin)?;
-    // The check: every output against the sum, pattern by pattern.
-    let ports = AdderPorts {
-        a: &a,
-        b: &b,
-        c,
-        outs: &outs,
-    };
-    let checked = check_adder(&ir, m, &ports, &arch.name(), seed)?;
-    let mut inputs: Vec<Lit> = Vec::with_capacity(2 * width + 1);
-    for i in 0..width {
-        inputs.push(a[i]);
-        inputs.push(b[i]);
-    }
-    if cin {
-        inputs.push(c);
-    }
-    // The cover: the whole module as one region, the inputs at the profile.
-    let arrivals: Vec<(Lit, Fs)> = a
-        .iter()
-        .zip(&b)
-        .enumerate()
-        .flat_map(|(i, (&x, &y))| {
-            [
-                (x, arrive_a.get(i).copied().unwrap_or(0)),
-                (y, arrive_b.get(i).copied().unwrap_or(0)),
-            ]
-        })
-        .collect();
-    let whole = WholeModule::new(&ir, m, &arrivals, &inputs, &outs);
-    let (region, nets, sorted, times) = (&whole.region, &whole.nets, &whole.outs, &whole.times);
-    let cover = cover_region(&ir, m, nets, region, sorted, times, lib, opts, run)?;
-    let delay_fs = latest_arrival(&cover);
-    let graph = arch.graph(width + usize::from(cin));
-    let span = graph.span();
-    let priced = match pricing {
-        Some(pr) => Some(priced_cover(pr, width, span, region.nodes.len(), |r| {
-            cover_region(&ir, m, nets, region, sorted, times, lib, opts, r)
-        })?),
-        None => None,
-    };
-    let priced_delay_fs = priced.as_ref().map(|p| latest_arrival(&p.cover));
-    let plain_delay_fs = priced.as_ref().map(|p| latest_arrival(&p.plain));
-    let (aig_levels, fanout_max) = levels_and_fanout(&ir, m, &outs);
-    Ok(AdderRow {
-        arch,
-        width,
-        delay_fs,
-        area_um2: cover.area,
-        cells: cover.gates.len(),
-        op_levels: graph.depth(),
-        aig_levels,
-        fanout_max,
-        span,
-        patterns: checked,
-        priced_delay_fs,
-        plain_delay_fs,
-        priced_area_um2: priced.as_ref().map_or(0.0, |p| p.cover.area),
-        um_per_sink: priced.as_ref().map_or(0.0, |p| p.um_per_sink),
-    })
-}
-
-/// One row of the bench of a graph that no architecture names (built from an arrival profile).
-#[derive(Clone, Debug, PartialEq)]
-pub struct GraphRow {
-    /// The latest output arrival of the delay cover, in fs.
-    pub delay_fs: Fs,
-    /// The area of the cover's cells in um2.
-    pub area_um2: f64,
-    /// The cells of the cover.
-    pub cells: usize,
-    /// The prefix-operator levels of the graph.
-    pub op_levels: u32,
-    /// The AIG levels of the built module from inputs at 0 (an XOR two levels).
-    pub aig_levels: u32,
-    /// The largest number of readers of a gate of the module.
-    pub fanout_max: u32,
-    /// The patterns the adder was checked on.
-    pub patterns: u64,
-}
-
 /// The parts of an adder module: the Bit IR, the module, the operand bits and the outputs
 /// (the sums, then the carry out).
 pub type GraphModule = (BitIr, BModuleId, Vec<Lit>, Vec<Lit>, Vec<Lit>);
@@ -825,75 +547,44 @@ pub fn graph_module(graph: &PrefixGraph, width: usize) -> Result<GraphModule, Di
     Ok((ir, module, left, right, outs))
 }
 
-/// The bench row of the adder over `graph` with the operand bits arriving at `arrive.0` and
-/// `arrive.1` (fs, by bit): built alone, checked against the sum ([`check_adder`]) and covered for
-/// delay by `cover_region`, as [`adder_row`] does for an architecture. `env` is the library, the
-/// map options and the cover settings.
-///
-/// # Errors
-/// `SYN0434` for a graph that is not the sum, and the errors of the build and the cover.
-pub fn graph_row(
-    env: (&MatchLib, &MapOpts, &RegionRun<'_>),
-    graph: &PrefixGraph,
-    name: &str,
-    arrive: (&[Fs], &[Fs]),
-    seed: u64,
-) -> Result<GraphRow, Diagnostic> {
-    let (lib, opts, run) = env;
-    let width = graph.positions();
-    let (ir, module, left, right, results) = graph_module(graph, width)?;
-    let ports = AdderPorts {
-        a: &left,
-        b: &right,
-        c: Lit::FALSE,
-        outs: &results,
-    };
-    let patterns = check_adder(&ir, module, &ports, name, seed)?;
-    let mut inputs: Vec<Lit> = Vec::with_capacity(2 * width);
-    let mut arrivals: Vec<(Lit, Fs)> = Vec::with_capacity(2 * width);
-    for i in 0..width {
-        inputs.push(left[i]);
-        inputs.push(right[i]);
-        arrivals.push((left[i], arrive.0.get(i).copied().unwrap_or(0)));
-        arrivals.push((right[i], arrive.1.get(i).copied().unwrap_or(0)));
-    }
-    let whole = WholeModule::new(&ir, module, &arrivals, &inputs, &results);
-    let cover = cover_region(
-        &ir,
-        module,
-        &whole.nets,
-        &whole.region,
-        &whole.outs,
-        &whole.times,
-        lib,
-        opts,
-        run,
-    )?;
-    let (aig_levels, fanout_max) = levels_and_fanout(&ir, module, &results);
-    Ok(GraphRow {
-        delay_fs: latest_arrival(&cover),
-        area_um2: cover.area,
-        cells: cover.gates.len(),
-        op_levels: graph.depth(),
-        aig_levels,
-        fanout_max,
-        patterns,
-    })
-}
-
 /// The delay of one serial step of the cover in the kit (fs): the ripple adders of 32 and of 16
-/// bits, arriving together, are built alone, checked and covered as by [`graph_row`], and the
-/// difference of their delays is the delay of the 16 serial steps between them (the ends of the
-/// adder cancel). This is the unit of the levels of the enumeration times its low-operand steps
-/// ([`crate::prefix_profile::LO_STEP`]).
+/// bits, arriving together, are built alone, checked against the sum and covered for delay by
+/// `cover_region`, and the difference of their delays is the delay of the 16 serial steps between
+/// them (the ends of the adder cancel). This is the unit of the levels of the enumeration times
+/// its low-operand steps ([`crate::prefix_profile::LO_STEP`]).
 ///
 /// # Errors
-/// The errors of [`graph_row`].
+/// `SYN0434` for a ripple adder that is not the sum, and the errors of the build and the cover.
 pub fn serial_step(env: (&MatchLib, &MapOpts, &RegionRun<'_>)) -> Result<u64, Diagnostic> {
-    let delay = |w: usize| -> Result<u64, Diagnostic> {
-        let zero = vec![0; w];
-        let row = graph_row(env, &PrefixGraph::ripple(w), "ripple", (&zero, &zero), 0)?;
-        Ok(u64::try_from(row.delay_fs).unwrap_or(0))
+    let (lib, opts, run) = env;
+    let delay = |width: usize| -> Result<u64, Diagnostic> {
+        let (ir, module, left, right, results) = graph_module(&PrefixGraph::ripple(width), width)?;
+        let ports = AdderPorts {
+            a: &left,
+            b: &right,
+            c: Lit::FALSE,
+            outs: &results,
+        };
+        check_adder(&ir, module, &ports, "ripple", 0)?;
+        let inputs: Vec<Lit> = left
+            .iter()
+            .zip(&right)
+            .flat_map(|(&l, &r)| [l, r])
+            .collect();
+        let arrivals: Vec<(Lit, Fs)> = inputs.iter().map(|&l| (l, 0)).collect();
+        let whole = WholeModule::new(&ir, module, &arrivals, &inputs, &results);
+        let cover = cover_region(
+            &ir,
+            module,
+            &whole.nets,
+            &whole.region,
+            &whole.outs,
+            &whole.times,
+            lib,
+            opts,
+            run,
+        )?;
+        Ok(u64::try_from(latest_arrival(&cover)).unwrap_or(0))
     };
     Ok(delay(32)?.saturating_sub(delay(16)?) / 16)
 }
@@ -904,7 +595,7 @@ mod tests {
 
     #[test]
     fn up_to_sixteen_inputs_the_check_is_exhaustive_and_above_it_is_seeded() {
-        // `adder_row` counts 64 patterns for each word of `patterns` as `patterns` in its row:
+        // `check_adder` counts 64 patterns for each word of `patterns`:
         // 8 bits and no carry-in are 16 inputs, every pattern; one more input is 64 seeded words.
         let count = |n: usize| patterns(n, 1, 64).len() as u64 * 64;
         assert_eq!(count(16), 65536);

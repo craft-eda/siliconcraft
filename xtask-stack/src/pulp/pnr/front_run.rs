@@ -708,12 +708,7 @@ pub(super) fn run_item(env: &Env, item: &Item) -> Done {
             row.front_index = r.index;
             row.setup_margin_ps = (e.o.margin == super::Margin::AllOut)
                 .then(|| super::all_out_margin_ps(r.period.ps));
-            if e.o.arm.freeze.is_none() {
-                judge_row(&e, v, &mut row, r.period.ps);
-            }
-            if let Some(a) = super::arm_record(&e, v) {
-                row.outputs.insert("arm".to_owned(), a);
-            }
+            judge_row(&e, v, &mut row, r.period.ps);
             Done {
                 rows: vec![row],
                 search: None,
@@ -735,15 +730,11 @@ pub(super) fn run_item(env: &Env, item: &Item) -> Done {
 
 /// The lines of the runs of `--front-at`, one per row: variant, target, met or missed, achieved
 /// period and area, or why the run has no result.
-pub(super) fn front_at_report(rows: &[Row], frozen: bool) -> String {
+pub(super) fn front_at_report(rows: &[Row]) -> String {
     use std::fmt::Write as _;
     let mut s = String::new();
     for r in rows {
         let name = &r.design_id;
-        if frozen && r.status == Status::Ok {
-            let _ = writeln!(s, "{name}: frozen");
-            continue;
-        }
         let Some(p) = point_of(r) else {
             let _ = writeln!(
                 s,
@@ -1797,11 +1788,11 @@ pub(super) mod tests {
         assert_eq!(all_out_margin_ps(22300), 1004);
         assert_eq!(all_out_margin_ps(9062), 408);
         assert_eq!(
-            run_set_args(&o, Some(22300), &[]),
+            run_set_args(&o, Some(22300)),
             ["--set", "opt.repair_timing.setup_margin=1004"]
         );
         assert_eq!(
-            run_set_args(&at_options(&[5000]), Some(22300), &[]),
+            run_set_args(&at_options(&[5000]), Some(22300)),
             Vec::<String>::new()
         );
         let mut orfs = o.clone();
@@ -1829,7 +1820,7 @@ pub(super) mod tests {
             serde_json::json!({"period_ps": 9062, "area_um2": 10.0, "achieved_ps": 8900.0}),
         );
         assert_eq!(
-            front_at_report(&[r], false),
+            front_at_report(&[r]),
             "a.x: target 9062 ps met, achieved 8900.0 ps, area 10.0 um2, margin 300 ps\n"
         );
     }
@@ -1878,7 +1869,7 @@ pub(super) mod tests {
         failed.outputs.clear();
         failed.status = Status::Error;
         failed.failed_step = Some("legalize_new".into());
-        let t = front_at_report(&[met, missed, failed], false);
+        let t = front_at_report(&[met, missed, failed]);
         let lines: Vec<&str> = t.lines().collect();
         assert_eq!(
             lines[0],

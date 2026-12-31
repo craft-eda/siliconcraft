@@ -2,7 +2,7 @@
 //! flow (`sc_synth::map_design`, the mapper of the stage `map`, with its library and options) and
 //! timed by the netlist timer (`sc_timing::Timer`, the Liberty tables at the real loads, no
 //! wire, the delay mode `correlate`) with the operands at their real arrival times and the
-//! outputs at their real required times and loads. It is what the isolated bench of the catalogue
+//! outputs at their real required times and loads. It is what a direct map and timer call
 //! measured for a candidate, so the selection that ranks by it agrees with that bench.
 //!
 //! The candidate is built alone in a Bit IR module: one input per distinct leaf of the operands
@@ -623,8 +623,9 @@ impl<'a> Truth<'a> {
     }
 }
 
-/// The ground truth for the bench and its test: the library, the usable cells and the map options
-/// of the flow's defaults, owned, so a row is ranked by `slack` with no step around it.
+/// The ground truth for the test of the selection (`sc-app` `tests/it/adder_truth.rs`): the
+/// library, the usable cells and the map options of the flow's defaults, owned, so a candidate is
+/// ranked by `slack` with no step around it.
 #[doc(hidden)]
 pub struct BenchTruth {
     driver: String,

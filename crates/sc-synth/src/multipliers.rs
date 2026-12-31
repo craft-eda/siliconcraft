@@ -1,6 +1,5 @@
-//! The multiplier forms of the isolated bench of the catalogue: an `n` by `n` product
-//! with the `2n` bit result, built alone in a Bit IR module, checked against the integer product
-//! and covered for delay by the region cover of the mapper.
+//! The multiplier forms: an `n` by `n` product with the `2n` bit result, built alone in a Bit IR
+//! module and checked against the integer product.
 //!
 //! The forms differ in their rows; the counter tree (Dadda \[@dadda65\]) and the final adder (the
 //! adder of the architecture table) are the same for all:
@@ -12,9 +11,9 @@
 //!   operands (the multiplier is read as `n + 1` bit two's complement) and `ceil(n / 2)` for
 //!   signed ones;
 //! - [`MulForm::Booth8`]: radix-8 Booth rows, `ceil((n + 1) / 3)` and `ceil(n / 3)` rows, with
-//!   the hard multiple `3a` made by one adder. A bench row only: no pass chooses it.
+//!   the hard multiple `3a` made by one adder. Built by the tests only: no pass chooses it.
 //!
-//! Lowering has no choices ([`crate::arch`]); this module is how the bench reaches the forms and
+//! Lowering has no choices ([`crate::arch`]); this module is how the tests reach the forms and
 //! nothing in the flow calls it.
 
 use sc_api::diag::Diagnostic;
@@ -22,11 +21,10 @@ use sc_bit::{BModuleId, BitIr, Lit};
 use sc_db::LibSet;
 use sc_word::WordIr;
 
-use crate::adders::{WholeModule, latest_arrival, levels_and_fanout, patterns, simulate};
+use crate::adders::{patterns, simulate};
 use crate::codes::SYN0434;
 use crate::lower::{Lowerer, Matrix, ProductForm};
 use crate::matchlib::MatchLib;
-use crate::{Fs, MapOpts, RegionRun, cover_region};
 
 /// A multiplier form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -229,86 +227,6 @@ pub fn check_multiplier(build: &MulBuild, signed: bool, seed: u64) -> Result<u64
         checked += 64;
     }
     Ok(checked)
-}
-
-/// One row of the multiplier bench.
-#[derive(Clone, Debug, PartialEq)]
-pub struct MulRow {
-    /// The form.
-    pub form: MulForm,
-    /// The operand width.
-    pub width: usize,
-    /// Whether the operands are signed.
-    pub signed: bool,
-    /// The partial product rows ([`MulBuild::rows`]).
-    pub rows: usize,
-    /// The full and half adders of the counter tree.
-    pub full: usize,
-    /// The half adders of the counter tree.
-    pub half: usize,
-    /// The counters with a constant 1 input, counted in `full`.
-    pub const_in: usize,
-    /// The positions of the final adder.
-    pub positions: usize,
-    /// The latest output arrival of the delay cover, in fs.
-    pub delay_fs: Fs,
-    /// The area of the cover's cells in um2.
-    pub area_um2: f64,
-    /// The cells of the cover.
-    pub cells: usize,
-    /// The AIG levels from inputs at 0 (an XOR two).
-    pub aig_levels: u32,
-    /// The largest number of readers of a gate.
-    pub fanout_max: u32,
-    /// The patterns checked.
-    pub patterns: u64,
-}
-
-/// The bench row of `form` at `width`: built, checked against the integer product and covered
-/// for delay with every input at 0.
-///
-/// # Errors
-/// `SYN0434` for a form that is not the product, and the errors of the build and the cover.
-pub fn multiplier_row(
-    lib: &MatchLib,
-    opts: &MapOpts,
-    run: &RegionRun<'_>,
-    (form, width, signed): (MulForm, usize, bool),
-    seed: u64,
-) -> Result<MulRow, Diagnostic> {
-    let build = multiplier_module(form, width, signed)?;
-    let patterns = check_multiplier(&build, signed, seed)?;
-    let inputs: Vec<Lit> = build.a.iter().chain(&build.b).copied().collect();
-    let arrivals: Vec<(Lit, Fs)> = inputs.iter().map(|&l| (l, 0)).collect();
-    let whole = WholeModule::new(&build.ir, build.module, &arrivals, &inputs, &build.outs);
-    let cover = cover_region(
-        &build.ir,
-        build.module,
-        &whole.nets,
-        &whole.region,
-        &whole.outs,
-        &whole.times,
-        lib,
-        opts,
-        run,
-    )?;
-    let (aig_levels, fanout_max) = levels_and_fanout(&build.ir, build.module, &build.outs);
-    Ok(MulRow {
-        form,
-        width,
-        signed,
-        rows: build.rows,
-        full: build.full,
-        half: build.half,
-        const_in: build.const_in,
-        positions: build.positions,
-        delay_fs: latest_arrival(&cover),
-        area_um2: cover.area,
-        cells: cover.gates.len(),
-        aig_levels,
-        fanout_max,
-        patterns,
-    })
 }
 
 mod booth;

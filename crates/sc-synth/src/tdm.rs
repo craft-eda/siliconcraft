@@ -455,7 +455,7 @@ fn reduce(
 /// A Wallace tree (Wallace 1964) of columns whose bits are ready at `arrivals[col][i]`, with the
 /// bits of every column taken in order of arrival: each stage turns the bits of a column that has
 /// more than two into full adders over triples (a half adder over a remaining pair), and the
-/// carries go to the next column of the next stage. It is a row of the bench and no part of
+/// carries go to the next column of the next stage. It is built by the tests and is no part of
 /// any flow.
 #[must_use]
 pub fn wallace(arrivals: &[Vec<u64>], model: &CounterModel) -> Plan {

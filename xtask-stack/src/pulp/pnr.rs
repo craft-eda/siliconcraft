@@ -159,18 +159,11 @@ impl TargetSet {
     }
 }
 
-/// The options of an arm of the search measurement (`--freeze-search`, `--search-from`) and the
-/// binary and the target sets of the runs.
+/// The binary and the target sets of the runs.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Arm {
     /// The `sc` binary of the run, instead of the one the workspace builds.
     pub sc: Option<PathBuf>,
-    /// Write the checkpoint at the input of the first setup repair step of each run into this
-    /// folder and stop there (`--freeze-search`).
-    pub freeze: Option<PathBuf>,
-    /// Start each run from the checkpoint of this folder at the input of the first setup repair
-    /// step (`--search-from`).
-    pub from: Option<PathBuf>,
     /// The target sets of `--front-at` besides its list of periods (`--target-set`).
     pub targets: Vec<TargetSet>,
 }
@@ -1621,7 +1614,7 @@ pub(crate) struct Options {
     pub front: FrontMode,
     /// The target periods in ps of `--front-at` (the mode `FrontAt`); empty otherwise.
     pub front_at: Vec<u64>,
-    /// The binary, the frozen checkpoints and the target sets of the runs.
+    /// The binary and the target sets of the runs.
     pub arm: Arm,
     /// The all-out point of `--front-at` (`--all-out`): the timing repair steps repair to a setup
     /// margin of [`ALL_OUT_PERMILLE`] of the period, `opt.repair_timing.setup_margin`, while the
@@ -3162,9 +3155,8 @@ fn step_argv(sc: &Path, flow: &Path, steps: &[&str], i: usize, sets: &[String]) 
     a
 }
 
-/// Refuses a `--run-dir` that holds the rows of another sweep and, with `--freeze-search`, a
-/// freeze folder of a run that exists.
-fn check_arm_folders(o: &Options, variants: &[Variant]) -> Result<()> {
+/// Refuses a `--run-dir` that holds the rows of another sweep.
+fn check_run_dir(o: &Options) -> Result<()> {
     if let Some(l) = &o.logs
         && l.join("rows.jsonl").exists()
         && !o.resume
@@ -3174,39 +3166,7 @@ fn check_arm_folders(o: &Options, variants: &[Variant]) -> Result<()> {
             l.display()
         );
     }
-    if let Some(freeze) = &o.arm.freeze {
-        for r in front_run::front_runs(variants, o.kit, o)? {
-            let d = freeze.join(&r.dir);
-            if clear_unfinished_freeze(&d)? {
-                println!(
-                    "{}: removed the folder of a freeze that did not finish",
-                    d.display()
-                );
-            }
-            if d.exists() {
-                bail!(
-                    "{} exists: a freeze folder is never overwritten",
-                    d.display()
-                );
-            }
-        }
-    }
     Ok(())
-}
-
-/// Removes the folder `dir` of a freeze that did not finish: a folder that exists and has no
-/// stamp (`freeze-stamp.json` is written last, so a folder with one is complete). The folder
-/// stays at its final path from the start because the flow file of the steps names the
-/// constraint file inside it and the hash of a step holds that path. True when it removed one.
-///
-/// # Errors
-/// The folder cannot be removed.
-fn clear_unfinished_freeze(dir: &Path) -> Result<bool> {
-    if !dir.is_dir() || dir.join(FREEZE_STAMP).exists() {
-        return Ok(false);
-    }
-    std::fs::remove_dir_all(dir).with_context(|| format!("cannot remove {}", dir.display()))?;
-    Ok(true)
 }
 
 /// Takes the lock of the compiled library of the checkout for the run.
@@ -3225,40 +3185,20 @@ fn lock_library(root: &Path) -> Result<std::fs::File> {
     Ok(f)
 }
 
-/// The folder of the frozen checkpoints of a variant (below it the folder of the run's tag): where
-/// the constraint file of the flow of an arm sits. None outside an arm.
-fn arm_files_dir(env: &Env, id: &str) -> Option<PathBuf> {
-    let root = env.o.arm.freeze.as_ref().or(env.o.arm.from.as_ref())?;
-    let mut d = root.join(id);
-    if let Some(t) = env.tag {
-        d.push(t);
-    }
-    Some(d)
-}
-
 /// Refuses the combinations of the arm options that have no meaning.
 ///
 /// # Errors
-/// `--freeze-search` with `--search-from`, either without `--front-at`, with `--record`, with the
-/// flow of ORFS or with `--stop-after`; `--from`, `--from-dir` and `--no-repair` with our flow;
+/// `--sc` with `--record`, `--sc`, `--run-dir` or `--target-set` with the flow of ORFS;
+/// `--from`, `--from-dir` and `--no-repair` with our flow;
 /// `--from` past `synth` without `--from-dir`, `--from-dir` without it; `--record` with `--from`
 /// or `--no-repair`.
 pub(crate) fn check_arm(o: &Options) -> Result<()> {
     let a = &o.arm;
-    if (a.freeze.is_some() || a.from.is_some()) && o.front != FrontMode::FrontAt {
-        bail!("--freeze-search and --search-from are for the runs of --front-at or --target-set");
+    if a.sc.is_some() && o.record {
+        bail!("--sc is a measurement: --record is refused");
     }
-    if a.freeze.is_some() && a.from.is_some() {
-        bail!("--freeze-search writes the checkpoints and --search-from reads them: give one");
-    }
-    if (a.freeze.is_some() || a.from.is_some() || a.sc.is_some()) && o.record {
-        bail!("--freeze-search, --search-from and --sc are measurements: --record is refused");
-    }
-    if (a.freeze.is_some() || a.from.is_some()) && o.stop_after.is_some() {
-        bail!("--freeze-search and --search-from fix where the run stops: drop --stop-after");
-    }
-    if (a.freeze.is_some() || a.from.is_some() || !a.targets.is_empty()) && o.flow != Flow::Ours {
-        bail!("--freeze-search, --search-from and --target-set are options of our flow");
+    if !a.targets.is_empty() && o.flow != Flow::Ours {
+        bail!("--target-set is an option of our flow");
     }
     if (a.sc.is_some() || o.logs.is_some()) && o.flow != Flow::Ours {
         bail!("--sc and --run-dir are options of our flow: the flow of ORFS has no such option");
@@ -3279,228 +3219,6 @@ pub(crate) fn check_arm(o: &Options) -> Result<()> {
         );
     }
     Ok(())
-}
-
-/// Whether `step` runs a timing optimisation or feeds one: the trial tree of the clock gates
-/// ([`GATE_ARRIVALS`], which the setup repairs read), a setup repair step ([`SETUP_STEPS`]), a timing
-/// rebuffer of the placed order ([`REBUFFER_STEPS`]) or, with `opt.remap_timing.enabled`, the
-/// stage `remap`.
-fn is_search_step(step: &str, remap_timing: bool) -> bool {
-    SETUP_STEPS.contains(&step)
-        || step == GATE_ARRIVALS.0
-        || REBUFFER_STEPS.iter().any(|(name, _)| *name == step)
-        || (remap_timing && step == "remap")
-}
-
-/// The index of the first step of `all` that runs a timing optimisation ([`is_search_step`]): the
-/// step an arm starts from and a freeze stops before. 0 when the run is no arm.
-///
-/// # Errors
-/// An arm and a flow with no such step, or one that has it first (nothing to freeze).
-fn arm_start(arm: bool, all: &[&str], remap_timing: bool) -> Result<usize> {
-    if !arm {
-        return Ok(0);
-    }
-    match all.iter().position(|s| is_search_step(s, remap_timing)) {
-        Some(i) if i > 0 => Ok(i),
-        _ => bail!(
-            "--freeze-search and --search-from need a step that runs a timing optimisation ({} or {}) in the flow",
-            SETUP_STEPS.join(", "),
-            REBUFFER_STEPS.map(|(n, _)| n).join(", ")
-        ),
-    }
-}
-
-/// The steps of a flow of `len` steps an arm runs: those from `start` for `--search-from`, those
-/// before it for `--freeze-search`, all otherwise.
-fn arm_range(len: usize, start: usize, from: bool, freeze: bool) -> std::ops::Range<usize> {
-    let start = start.min(len);
-    if from {
-        start..len
-    } else if freeze {
-        0..start
-    } else {
-        0..len
-    }
-}
-
-/// Points the `--input-run` of the first search step at the frozen checkpoint of the step before
-/// it, `<files>/run-<before>`, an absolute path.
-///
-/// # Errors
-/// The folder has no checkpoint of that step (the flow of this run starts its search elsewhere
-/// than the frozen one, or the folder is not a freeze folder); the message names the steps it has.
-fn frozen_input(argv: &mut [String], files: &Path, before: &str) -> Result<()> {
-    let dir = files.join(format!("run-{before}"));
-    if !dir.join("checkpoints").is_dir() {
-        let have: Vec<String> = std::fs::read_dir(files)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| {
-                e.file_name()
-                    .to_string_lossy()
-                    .strip_prefix("run-")
-                    .map(str::to_owned)
-            })
-            .collect();
-        bail!(
-            "{} has no checkpoint of `{before}`, the step before the first timing optimisation of this run (it has: {})",
-            files.display(),
-            if have.is_empty() {
-                "none".to_owned()
-            } else {
-                have.join(", ")
-            }
-        );
-    }
-    if let Some(at) = argv.iter().position(|a| a == "--input-run") {
-        argv[at + 1] = dir.to_string_lossy().into_owned();
-    }
-    Ok(())
-}
-
-/// The name of the stamp that `--freeze-search` writes beside the checkpoint.
-const FREEZE_STAMP: &str = "freeze-stamp.json";
-
-/// The SHA-256 of the file of the binary `sc`, once per process; none when it cannot be read.
-fn sc_sha(sc: &Path) -> Option<String> {
-    static SHA: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    SHA.get_or_init(|| std::fs::read(sc).ok().map(|b| sha256_hex(&b)))
-        .clone()
-}
-
-/// The stamp of a freeze folder and its parse.
-///
-/// # Errors
-/// The folder has no stamp or it does not parse.
-fn read_stamp(files: &Path) -> Result<(String, serde_json::Value)> {
-    let path = files.join(FREEZE_STAMP);
-    let text = std::fs::read_to_string(&path).with_context(|| {
-        format!(
-            "cannot read {}: the folder is not a freeze folder",
-            path.display()
-        )
-    })?;
-    let v =
-        serde_json::from_str(&text).with_context(|| format!("{} is no stamp", path.display()))?;
-    Ok((text, v))
-}
-
-/// The SHA-256 of the checkpoint file of `step` below `files`.
-fn frozen_sha(files: &Path, step: &str) -> Result<String> {
-    let f = files
-        .join(format!("run-{step}"))
-        .join("checkpoints")
-        .join(format!("{step}.sckpt"));
-    Ok(sha256_hex(
-        &std::fs::read(&f).with_context(|| format!("cannot read {}", f.display()))?,
-    ))
-}
-
-/// Copies the run folder of `step` (the step before the first timing optimisation) of `run_dir`
-/// to `<freeze>/<variant>/<tag>/run-<step>`, sharing the blocks of the file where the file
-/// system can, and writes the stamp beside it.
-///
-/// # Errors
-/// The folder exists already, or the copy or the stamp fails.
-fn freeze_checkpoint(env: &Env, v: &Variant, run_dir: &Path, step: &str) -> Result<()> {
-    let Some(files) = arm_files_dir(env, &v.id).filter(|_| env.o.arm.freeze.is_some()) else {
-        return Ok(());
-    };
-    let to = files.join(format!("run-{step}"));
-    if to.exists() {
-        bail!(
-            "{} exists: a freeze folder is never overwritten",
-            to.display()
-        );
-    }
-    let st = Command::new("cp")
-        .arg("-r")
-        .arg("--reflink=auto")
-        .arg(run_dir.join(format!("run-{step}")))
-        .arg(&to)
-        .status()
-        .context("cannot start `cp`")?;
-    if !st.success() {
-        bail!("cannot copy the checkpoint of `{step}` to {}", to.display());
-    }
-    let (commit, dirty) = source_state(|args| git(env.root, args));
-    let stamp = serde_json::json!({
-        "step": step,
-        "checkpoint_sha256": frozen_sha(&files, step)?,
-        "sc_sha256": sc_sha(env.sc).unwrap_or_else(|| "unreadable".to_owned()),
-        "commit": commit,
-        "dirty": dirty,
-        "sets": env.o.extra_sets,
-        "threads": env.o.threads,
-        "buffer_order": format!("{:?}", env.o.buffer_order),
-        "target_sets": env.o.arm.targets.iter().map(|t| format!("{t:?}")).collect::<Vec<_>>(),
-        "front_at": env.o.front_at,
-        "period_ps": v.period_of(Kit::SKY130),
-    });
-    std::fs::write(
-        files.join(FREEZE_STAMP),
-        serde_json::to_string_pretty(&stamp)? + "\n",
-    )?;
-    println!("{}: froze the input of the search at `{step}`", v.id);
-    Ok(())
-}
-
-/// What the row of an arm carries to show which arms can be compared: the freeze folder, the
-/// SHA of the frozen checkpoint, the SHA of the binary, the `--set` list, the thread count and the
-/// stamp of the freeze. All values are strings. None outside an arm, or when the stamp is missing.
-fn arm_record(env: &Env, v: &Variant) -> Option<serde_json::Value> {
-    let mode = if env.o.arm.freeze.is_some() {
-        "freeze"
-    } else if env.o.arm.from.is_some() {
-        "search-from"
-    } else {
-        return None;
-    };
-    let files = arm_files_dir(env, &v.id)?;
-    let (text, stamp) = read_stamp(&files).ok()?;
-    Some(serde_json::json!({
-        "mode": mode,
-        "freeze_dir": files.display().to_string(),
-        "freeze_sha256": stamp.get("checkpoint_sha256")?.as_str()?,
-        "sc_sha256": sc_sha(env.sc)?,
-        "sets": env.o.extra_sets.join(" "),
-        "threads": env.o.threads.to_string(),
-        "stamp": text,
-    }))
-}
-
-/// Writes `text` as the constraint file of the flow and gives its path. The flow file names the
-/// constraint file by its path, and the hash of a step holds the parameters, so the file of an arm
-/// of the search measurement sits where the frozen checkpoint was made (`files`), whatever the
-/// folder of the run is. `--freeze-search` writes it there; `--search-from` reads it.
-///
-/// # Errors
-/// `--search-from` and a folder without the file, or with a file that differs from `text`.
-fn place_sdc(files: Option<&Path>, from: bool, text: &str, work: &Path) -> Result<PathBuf> {
-    std::fs::write(work.join(KEPT_SDC), text)?;
-    let Some(dir) = files else {
-        return Ok(work.join(KEPT_SDC));
-    };
-    let sdc = dir.join(KEPT_SDC);
-    if from {
-        match std::fs::read_to_string(&sdc) {
-            Ok(old) if old == text => {}
-            Ok(_) => bail!(
-                "{} differs from the constraint text of this run: the arms must read one constraint file",
-                sdc.display()
-            ),
-            Err(_) => bail!(
-                "{} is missing: the folder is not a freeze folder (run --freeze-search first)",
-                sdc.display()
-            ),
-        }
-    } else {
-        std::fs::create_dir_all(dir)?;
-        std::fs::write(&sdc, text)?;
-    }
-    Ok(sdc)
 }
 
 /// Runs `argv` in `work` under `bench corpus measure`.
@@ -3670,9 +3388,6 @@ struct Prepared {
     macro_record: Option<MacroRecord>,
     /// The utilisation of the variant ([`super::utilisation`]) for the die of its macros.
     utilisation: f64,
-    /// The `--set` of a `--search-from` arm that are step knobs of the steps from the first
-    /// search step on ([`super::arm_sets`]); empty outside such an arm.
-    arm: super::arm_sets::ArmSets,
     /// The flow is the floorplan of a chip (the variant has a row in
     /// `bench/corpus/rtl-bench-floorplan.toml` for the kit).
     chip: bool,
@@ -3756,42 +3471,6 @@ fn flow_steps_text(
     Ok((super::scan::note(fp.scan, lifted) + &back, dont_use, split))
 }
 
-/// Prints the stamp of the freeze folder `dir` and checks that its checkpoint is the one the stamp
-/// names.
-///
-/// # Errors
-/// No stamp, or a checkpoint with another SHA-256.
-fn check_freeze_stamp(dir: &Path, id: &str, sc: &Path) -> Result<()> {
-    let (stamp, st) = read_stamp(dir)?;
-    let step = st
-        .get("step")
-        .and_then(serde_json::Value::as_str)
-        .context("the freeze stamp has no step")?;
-    let sha = frozen_sha(dir, step)?;
-    if st
-        .get("checkpoint_sha256")
-        .and_then(serde_json::Value::as_str)
-        != Some(sha.as_str())
-    {
-        bail!(
-            "the checkpoint of `{step}` in {} is not the one the stamp names",
-            dir.display()
-        );
-    }
-    println!("{id}: search from the checkpoint frozen as {stamp}");
-    // The hash of a step holds what the step reads, not the binary, so another binary resumes
-    // when the hashes of the frozen steps match; the resume refuses (`APP0602`) when they do not.
-    let frozen = st.get("sc_sha256").and_then(serde_json::Value::as_str);
-    if let (Some(frozen), Some(now)) = (frozen, sc_sha(sc))
-        && frozen != now
-    {
-        println!(
-            "{id}: the binary differs from the one that froze ({frozen} then, {now} now); the frozen step hashes decide whether the run resumes"
-        );
-    }
-    Ok(())
-}
-
 /// Refuses a variant without a clock and resets in the table of the netlist check.
 fn check_equiv_entry(env: &Env, v: &Variant) -> Result<()> {
     if env.o.equiv.is_some() && !env.equiv.contains_key(&v.id) {
@@ -3822,11 +3501,7 @@ fn prepare(env: &Env, v: &Variant, period: Option<&super::rtl_bench::Period>) ->
             v.id
         );
     }
-    let files = arm_files_dir(env, &v.id);
-    let from = env.o.arm.from.is_some();
-    let views_dir = files
-        .as_ref()
-        .map_or_else(|| work.join("views"), |d| d.join("views"));
+    let views_dir = work.join("views");
     // The design-rule steps build a timer, which refuses a driving cell the kit does not have
     // (`TIM0205`); the mapper ignores it. The flow reads the copy of the constraint file with the
     // reference driving cell and load and the units of the kit.
@@ -3844,12 +3519,11 @@ fn prepare(env: &Env, v: &Variant, period: Option<&super::rtl_bench::Period>) ->
             noprobe: true,
         },
         &views_dir,
-        from,
-        &|text| place_sdc(files.as_deref(), from, text, &work),
+        &|text| {
+            std::fs::write(work.join(KEPT_SDC), text)?;
+            Ok(work.join(KEPT_SDC))
+        },
     )?;
-    if let (true, Some(dir)) = (from, &files) {
-        check_freeze_stamp(dir, &v.id, env.sc)?;
-    }
     let mut fp = variant_floorplan(env, v)?;
     let mut die_record = None;
     if let Some(row) = chip_row {
@@ -3894,10 +3568,6 @@ fn prepare(env: &Env, v: &Variant, period: Option<&super::rtl_bench::Period>) ->
         inputs.libs.black_boxes.as_ref(),
     )?;
     let flow = work.join("flow.toml");
-    let arm = match (from, &files) {
-        (true, Some(dir)) => arm_sets_of(env, &flow_text, dir, fp.macro_flow())?,
-        _ => super::arm_sets::ArmSets::default(),
-    };
     std::fs::write(&flow, flow_text)?;
     let mut sets = set_args_with(
         &v.id,
@@ -3916,53 +3586,8 @@ fn prepare(env: &Env, v: &Variant, period: Option<&super::rtl_bench::Period>) ->
         macros: fp.macro_flow(),
         macro_record: die_record,
         utilisation: fp.utilisation,
-        arm,
         chip,
     })
-}
-
-/// The `--set` list of a `--search-from` arm, sorted by [`super::arm_sets::classify`]: the
-/// flow text of the run says which steps read each knob and where the search starts.
-fn arm_sets_of(
-    env: &Env,
-    flow_text: &str,
-    files: &Path,
-    macros: MacroFlow,
-) -> Result<super::arm_sets::ArmSets> {
-    let reg = sc_app::Registry::standard(&sc_cmd_base::BuildId::from_parts("0.0.0", None, false))
-        .map_err(|d| anyhow::anyhow!("registry: {}", d.message))?;
-    let flow = sc_app::flow::Flow::parse(flow_text, "flow.toml", &reg)
-        .map_err(|d| anyhow::anyhow!("flow: {}", d.message))?;
-    let all = flow_steps(env, macros, false);
-    let remap_timing = env
-        .o
-        .extra_sets
-        .iter()
-        .any(|x| x == "opt.remap_timing.enabled=true");
-    let first = all[arm_start(true, &all, remap_timing)?];
-    let start = flow
-        .steps
-        .iter()
-        .position(|s| s.path.as_str() == first)
-        .with_context(|| format!("the flow has no step `{first}`"))?;
-    let (_, stamp) = read_stamp(files)?;
-    let frozen: Vec<String> = stamp
-        .get("sets")
-        .and_then(serde_json::Value::as_array)
-        .map(|l| {
-            l.iter()
-                .filter_map(|x| x.as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default();
-    super::arm_sets::classify(
-        &reg,
-        &flow,
-        start,
-        &env.o.extra_sets,
-        &frozen,
-        is_timing_set,
-    )
 }
 
 /// What one run of the flow (at a fixed thread count) found.
@@ -4070,7 +3695,7 @@ pub(crate) fn is_timing_set(x: &str) -> bool {
 
 /// The `--set` arguments of the options that go on every step: the `--set` of the user except
 /// the `place.timing` namespace, then the setup margin of an all-out point.
-fn run_set_args(o: &Options, period_ps: Option<u64>, moved: &[String]) -> Vec<String> {
+fn run_set_args(o: &Options, period_ps: Option<u64>) -> Vec<String> {
     let mut v = Vec::new();
     if let Some(t) = o.equiv.and_then(|e| e.time_s) {
         v.extend(["--set".to_owned(), format!("equiv.time_s={t}")]);
@@ -4078,7 +3703,7 @@ fn run_set_args(o: &Options, period_ps: Option<u64>, moved: &[String]) -> Vec<St
     for x in o
         .extra_sets
         .iter()
-        .filter(|x| !is_timing_set(x) && !super::scan::is_switch(x) && !moved.contains(x))
+        .filter(|x| !is_timing_set(x) && !super::scan::is_switch(x))
     {
         v.extend(["--set".to_owned(), x.clone()]);
     }
@@ -4109,7 +3734,7 @@ fn run_thread(
     std::fs::create_dir_all(run_dir.join("out")).ok();
     let mut sets = p.sets.clone();
     sets.extend(["--set".to_owned(), format!("run.threads={threads}")]);
-    sets.extend(run_set_args(env.o, v.period_of(Kit::SKY130), &p.arm.moved));
+    sets.extend(run_set_args(env.o, v.period_of(Kit::SKY130)));
     let all = flow_steps_of(env, v, p.macros, p.chip)
         .unwrap_or_else(|_| flow_steps(env, p.macros, p.chip));
     let cap_kib = env.mem_cap_mib * 1024;
@@ -4137,33 +3762,7 @@ fn run_thread(
     let mut stopped = None;
     let mut failure = None;
     let mut power_failed = false;
-    let arm_on = env.o.arm.from.is_some() || env.o.arm.freeze.is_some();
-    let remap_timing = env
-        .o
-        .extra_sets
-        .iter()
-        .any(|x| x == "opt.remap_timing.enabled=true");
-    let start = match arm_start(arm_on, &all, remap_timing) {
-        Ok(s) => s,
-        Err(e) => {
-            let (row, fail) = failed_step("setup", Status::Error, format!("{e:#}"));
-            rows.push(row);
-            failure = Some(fail);
-            all.len()
-        }
-    };
-    let range = arm_range(
-        all.len(),
-        start,
-        env.o.arm.from.is_some(),
-        env.o.arm.freeze.is_some(),
-    );
-    for (i, step) in all
-        .iter()
-        .enumerate()
-        .take(range.end)
-        .skip(range.start.max(resume_at))
-    {
+    for (i, step) in all.iter().enumerate().skip(resume_at) {
         if failure.is_some() {
             break;
         }
@@ -4200,7 +3799,7 @@ fn run_thread(
             break;
         }
         let load = load_average();
-        let flow = match floorplan_flow(env, p, v, run_dir, step) {
+        let flow = match floorplan_flow_of(env.areas, p, run_dir, step) {
             Ok(f) => f,
             Err(e) => {
                 let (row, fail) = failed_step(step, Status::Error, format!("{e:#}"));
@@ -4210,16 +3809,6 @@ fn run_thread(
             }
         };
         let mut argv = step_argv(env.sc, &flow, &all, i, &sets);
-        if env.o.arm.from.is_some()
-            && i == start
-            && let Some(files) = arm_files_dir(env, &v.id)
-            && let Err(e) = frozen_input(&mut argv, &files, all[i - 1])
-        {
-            let (row, fail) = failed_step(step, Status::Error, format!("{e:#}"));
-            rows.push(row);
-            failure = Some(fail);
-            break;
-        }
         argv.push("--print-output".into());
         let measured = measure(
             env.exe,
@@ -4421,7 +4010,7 @@ fn run_thread(
             break;
         }
         if let Some(sn) = snap.as_mut()
-            && i + 1 < range.end
+            && i + 1 < all.len()
         {
             sn.after_step(step, got.wall_s, || snapshot::Carry {
                 steps: rows.clone(),
@@ -4441,23 +4030,6 @@ fn run_thread(
     }
     if let Some(sn) = snap.as_mut() {
         sn.finish();
-    }
-    if env.o.arm.freeze.is_some()
-        && failure.is_none()
-        && start > 0
-        && last_ok.as_deref() == Some(all[start - 1])
-        && let Err(e) = freeze_checkpoint(env, v, run_dir, all[start - 1])
-    {
-        let (_, fail) = failed_step("freeze", Status::Error, format!("{e:#}"));
-        failure = Some(fail);
-    }
-    // A freeze that failed or timed out leaves no folder: it would block the next freeze and is
-    // no freeze folder for `--search-from`.
-    if env.o.arm.freeze.is_some()
-        && failure.is_some()
-        && let Some(files) = arm_files_dir(env, &v.id)
-    {
-        let _ = clear_unfinished_freeze(&files);
     }
     let lines = rtl_summary_lines(&outputs);
     if !lines.is_empty() {
@@ -4489,7 +4061,7 @@ fn run_thread(
 }
 
 /// The snapshots of a variant: what they are of, when the sweep takes them. None for a run that
-/// is no plain flow (an arm, a front, a comparison of thread counts, kept steps, a replay or a
+/// is no plain flow (a front, a comparison of thread counts, kept steps, a replay or a
 /// netlist check read more than the run folder of the last step), and for a sweep without
 /// `--snapshots`.
 fn snapshot_identity<'a>(
@@ -4502,8 +4074,6 @@ fn snapshot_identity<'a>(
     let plain = env.tag.is_none()
         && !o.compare
         && o.front == FrontMode::Off
-        && o.arm.from.is_none()
-        && o.arm.freeze.is_none()
         && o.keep_steps.is_empty()
         && o.rtl_trace.is_none()
         && o.equiv.is_none();
@@ -4536,42 +4106,13 @@ fn netlist_cells(env: &Env, run_dir: &Path) -> Option<u64> {
 /// that makes the core the macro footprint plus the cells at the kit utilisation
 /// ([`super::die`]), from the netlist the synthesis wrote; every other step, and a variant with
 /// no macro, reads the flow file as written.
-fn floorplan_flow(
-    env: &Env,
-    p: &Prepared,
-    v: &Variant,
-    run_dir: &Path,
-    step: &str,
-) -> Result<PathBuf> {
-    let flow = floorplan_flow_of(
-        env.areas,
-        p,
-        run_dir,
-        step,
-        arm_files_dir(env, &v.id).as_deref(),
-    )?;
-    if p.arm.knobs.is_empty() {
-        return Ok(flow);
-    }
-    // The knobs of an arm sit on the steps from the first search step on, so the steps before it
-    // keep the hash of the freeze.
-    let text = super::arm_sets::with_step_knobs(&read(&flow)?, &p.arm.knobs)?;
-    let out = std::path::absolute(run_dir.join("flow-arm.toml"))?;
-    std::fs::write(&out, text)?;
-    Ok(out)
-}
-
-/// [`floorplan_flow`] on the kit cells.
 fn floorplan_flow_of(
     areas: &LibCells,
     p: &Prepared,
     run_dir: &Path,
     step: &str,
-    files: Option<&Path>,
 ) -> Result<PathBuf> {
-    // In an arm the flow file of the steps after the floorplan sits beside the frozen checkpoint,
-    // so `--search-from`, which skips the floorplan, runs the flow the freeze ran.
-    let patched = files.unwrap_or(run_dir).join("flow-floorplan.toml");
+    let patched = run_dir.join("flow-floorplan.toml");
     // A hand floorplan gives the die, so there is no utilisation to set.
     let (Some(m), "floorplan", false) = (&p.macro_record, step, p.macros == MacroFlow::Hand) else {
         // The steps after the floorplan read the flow file it ran with: the chain hash of a
@@ -5333,14 +4874,12 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let budgets = budget::Budgets::load()?;
     let pkg = crate::pulp::set::package()?;
     let (variants, skipped) = select_variants(root, &pkg, o)?;
-    check_arm_folders(o, &variants)?;
+    check_run_dir(o)?;
     // The compiled library of the kit is one file of the checkout, built again by every run with
     // the binary of the run, so two arms of one checkout, whose binaries may differ, must not run
     // at the same time (a run that is no arm does not take the lock). A full-flow run with `--sc`
     // builds the same file with its own binary, so it takes the lock too.
-    let _library_lock = (o.arm.freeze.is_some() || o.arm.from.is_some() || o.arm.sc.is_some())
-        .then(|| lock_library(root))
-        .transpose()?;
+    let _library_lock = o.arm.sc.is_some().then(|| lock_library(root)).transpose()?;
     let out_dir = super::results::output_dir_of(root, o.dry, o.record)?;
     for s in &skipped {
         println!("skip {}: {}", s.design_id, s.reason);
@@ -5666,10 +5205,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         }
     }
     if o.front == FrontMode::FrontAt {
-        print!(
-            "{}",
-            front_run::front_at_report(&sweep.rows, o.arm.freeze.is_some())
-        );
+        print!("{}", front_run::front_at_report(&sweep.rows));
     }
     front_run::finish_searches(root, o, &searches, &source_commit)?;
     if o.compare {
@@ -5788,21 +5324,18 @@ mod tests {
     #[test]
     fn the_arm_options_refuse_what_has_no_meaning() {
         let mut o = options_for_arm();
-        o.arm.freeze = Some("f".into());
-        assert!(
-            check_arm(&o)
-                .unwrap_err()
-                .to_string()
-                .contains("--front-at")
-        );
-        o.front = FrontMode::FrontAt;
-        o.front_at = vec![8000];
+        o.arm.sc = Some("sc".into());
         assert!(check_arm(&o).is_ok());
-        o.arm.from = Some("g".into());
-        assert!(check_arm(&o).unwrap_err().to_string().contains("give one"));
-        o.arm.freeze = None;
         o.record = true;
-        assert!(check_arm(&o).unwrap_err().to_string().contains("--record"));
+        let e = check_arm(&o).unwrap_err().to_string();
+        assert!(e.contains("--sc") && e.contains("--record"), "{e}");
+        o.arm.sc = None;
+        o.record = false;
+        o.arm.targets = vec![TargetSet::Tight];
+        assert!(check_arm(&o).is_ok());
+        o.flow = Flow::Orfs;
+        let e = check_arm(&o).unwrap_err().to_string();
+        assert!(e.contains("--target-set"), "{e}");
     }
 
     #[test]
@@ -5860,29 +5393,13 @@ mod tests {
     }
 
     #[test]
-    fn a_freeze_folder_without_a_stamp_is_removed_and_one_with_a_stamp_stays() {
-        let t = tempfile::tempdir().unwrap();
-        let open = t.path().join("front-at-8000");
-        std::fs::create_dir_all(open.join("run-trees_verilog")).unwrap();
-        std::fs::write(open.join(KEPT_SDC), "x").unwrap();
-        assert!(clear_unfinished_freeze(&open).unwrap());
-        assert!(!open.exists());
-        let done = t.path().join("front-at-9000");
-        std::fs::create_dir_all(&done).unwrap();
-        std::fs::write(done.join(FREEZE_STAMP), "{}").unwrap();
-        assert!(!clear_unfinished_freeze(&done).unwrap());
-        assert!(done.join(FREEZE_STAMP).exists());
-        assert!(!clear_unfinished_freeze(&t.path().join("none")).unwrap());
-    }
-
-    #[test]
     fn a_run_folder_with_rows_is_refused() {
         let t = tempfile::tempdir().unwrap();
         let mut o = options_for_arm();
         o.logs = Some(t.path().to_owned());
-        assert!(check_arm_folders(&o, &[]).is_ok());
+        assert!(check_run_dir(&o).is_ok());
         std::fs::write(t.path().join("rows.jsonl"), "").unwrap();
-        let e = check_arm_folders(&o, &[]).unwrap_err().to_string();
+        let e = check_run_dir(&o).unwrap_err().to_string();
         assert!(e.contains("rows.jsonl"), "{e}");
     }
 
@@ -5956,7 +5473,7 @@ mod tests {
         let mut o = options_for_arm();
         o.equiv = Some(Equiv { time_s: Some(90) });
         o.extra_sets = vec!["equiv.bmc_depth=3".to_owned()];
-        let sets = run_set_args(&o, None, &[]);
+        let sets = run_set_args(&o, None);
         let joined = sets.join(" ");
         assert!(joined.contains("--set equiv.time_s=90"), "{joined}");
         // A `--set equiv.*` of the user reaches every step, the check included, after the
@@ -5967,17 +5484,9 @@ mod tests {
         );
         assert!(a < b, "{sets:?}");
         o.equiv = Some(Equiv { time_s: None });
-        assert!(
-            !run_set_args(&o, None, &[])
-                .join(" ")
-                .contains("equiv.time_s")
-        );
+        assert!(!run_set_args(&o, None).join(" ").contains("equiv.time_s"));
         o.equiv = None;
-        assert!(
-            !run_set_args(&o, None, &[])
-                .join(" ")
-                .contains("equiv.time_s")
-        );
+        assert!(!run_set_args(&o, None).join(" ").contains("equiv.time_s"));
     }
 
     #[test]
@@ -6037,129 +5546,6 @@ mod tests {
             rtl_trace: None,
             summary: None,
         }
-    }
-
-    #[test]
-    fn the_frozen_input_replaces_the_input_run_of_the_first_search_step() {
-        let t = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(t.path().join("run-rebuffer_final/checkpoints")).unwrap();
-        let mut argv: Vec<String> = ["sc", "--input-run", "run-rebuffer_final", "--set", "a=1"]
-            .map(str::to_owned)
-            .to_vec();
-        frozen_input(&mut argv, t.path(), "rebuffer_final").unwrap();
-        assert_eq!(
-            argv[2],
-            t.path().join("run-rebuffer_final").to_string_lossy()
-        );
-        assert_eq!(argv[4], "a=1");
-        // A flow whose search starts elsewhere finds no checkpoint and the message names what
-        // the folder has.
-        let e = frozen_input(&mut argv, t.path(), "trees_verilog").unwrap_err();
-        let e = format!("{e:#}");
-        assert!(
-            e.contains("`trees_verilog`") && e.contains("rebuffer_final"),
-            "{e}"
-        );
-    }
-
-    #[test]
-    fn a_freeze_folder_whose_checkpoint_is_not_the_stamped_one_is_refused() {
-        let t = tempfile::tempdir().unwrap();
-        let ck = t.path().join("run-trees_verilog/checkpoints");
-        std::fs::create_dir_all(&ck).unwrap();
-        std::fs::write(ck.join("trees_verilog.sckpt"), b"design").unwrap();
-        let stamp = |sha: &str| {
-            serde_json::json!({"step": "trees_verilog", "checkpoint_sha256": sha}).to_string()
-        };
-        // No stamp: not a freeze folder.
-        assert!(check_freeze_stamp(t.path(), "v", Path::new("/none")).is_err());
-        std::fs::write(t.path().join(FREEZE_STAMP), stamp(&sha256_hex(b"design"))).unwrap();
-        assert!(check_freeze_stamp(t.path(), "v", Path::new("/none")).is_ok());
-        std::fs::write(t.path().join(FREEZE_STAMP), stamp(&sha256_hex(b"other"))).unwrap();
-        let e = check_freeze_stamp(t.path(), "v", Path::new("/none"))
-            .unwrap_err()
-            .to_string();
-        assert!(e.contains("not the one the stamp names"), "{e}");
-    }
-
-    #[test]
-    fn the_search_starts_at_the_first_timing_optimisation_of_either_order() {
-        let placed = [
-            "pins",
-            "trees",
-            "trees_verilog",
-            "rebuffer_coarse",
-            "global",
-            "repair",
-            "rebuffer_final",
-            "timing_gp",
-        ];
-        assert_eq!(arm_start(true, &placed, false).unwrap(), 3);
-        let plain = ["pins", "global", "repair", "timing_gp", "legalize"];
-        assert_eq!(arm_start(true, &plain, false).unwrap(), 3);
-        // The trial tree of the clock gates belongs to the search: it comes first.
-        let gated = ["pins", "global", "repair", "gate_arrivals", "timing_gp"];
-        assert_eq!(arm_start(true, &gated, false).unwrap(), 3);
-        assert!(is_search_step("gate_arrivals", false));
-        // The stage `remap` only with its knob.
-        let synth = ["map", "remap", "ties", "timing_gp"];
-        assert_eq!(arm_start(true, &synth, false).unwrap(), 3);
-        assert_eq!(arm_start(true, &synth, true).unwrap(), 1);
-        // No arm: from the first step. No timing step, or one first: an error naming them.
-        assert_eq!(arm_start(false, &plain, false).unwrap(), 0);
-        let e = arm_start(true, &["pins", "global"], false)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            e.contains("timing_gp") && e.contains("rebuffer_coarse"),
-            "{e}"
-        );
-        assert!(arm_start(true, &["timing_gp", "pins"], false).is_err());
-    }
-
-    #[test]
-    fn an_arm_runs_the_steps_after_the_start_or_those_before_it() {
-        // Eight steps, the search starts at 3.
-        assert_eq!(arm_range(8, 3, true, false), 3..8);
-        assert_eq!(arm_range(8, 3, false, true), 0..3);
-        assert_eq!(arm_range(8, 3, false, false), 0..8);
-        // A start past the end (the error path) runs nothing of the arm.
-        assert_eq!(arm_range(8, 99, true, false), 8..8);
-    }
-
-    #[test]
-    fn the_constraint_file_of_an_arm_is_written_by_the_freeze_and_matched_by_the_search() {
-        let t = tempfile::tempdir().unwrap();
-        let (work, files) = (t.path().join("work"), t.path().join("frozen"));
-        std::fs::create_dir_all(&work).unwrap();
-        // No arm: the file is the one of the run folder.
-        let p = place_sdc(None, false, "a", &work).unwrap();
-        assert_eq!(p, work.join(KEPT_SDC));
-        // The freeze writes it beside the checkpoint.
-        let p = place_sdc(Some(&files), false, "a", &work).unwrap();
-        assert_eq!(p, files.join(KEPT_SDC));
-        assert_eq!(std::fs::read_to_string(&p).unwrap(), "a");
-        // The search takes it when the text is the same, and refuses another text.
-        let other = t.path().join("work2");
-        std::fs::create_dir_all(&other).unwrap();
-        assert_eq!(place_sdc(Some(&files), true, "a", &other).unwrap(), p);
-        let e = place_sdc(Some(&files), true, "b", &other)
-            .unwrap_err()
-            .to_string();
-        assert!(e.contains("differs"), "{e}");
-        assert_eq!(
-            std::fs::read_to_string(&p).unwrap(),
-            "a",
-            "the search never writes it"
-        );
-        // A folder without the file is no freeze folder.
-        let e = place_sdc(Some(&t.path().join("none")), true, "a", &other)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            e.contains("missing") && e.contains("--freeze-search"),
-            "{e}"
-        );
     }
 
     fn tap() -> TapKit {
@@ -7677,7 +7063,7 @@ mod tests {
             &dir,
         );
         p.macros = MacroFlow::Hand;
-        let got = floorplan_flow_of(&BTreeMap::new(), &p, &dir, "floorplan", None).unwrap();
+        let got = floorplan_flow_of(&BTreeMap::new(), &p, &dir, "floorplan").unwrap();
         assert_eq!(got, p.flow);
         assert!(!dir.join("flow-floorplan.toml").exists());
         std::fs::remove_dir_all(&dir).ok();
@@ -8692,7 +8078,6 @@ mod tests {
             macros: MacroFlow::Auto,
             macro_record: macros,
             utilisation: FLOORPLAN_UTILISATION,
-            arm: crate::pulp::arm_sets::ArmSets::default(),
             chip: false,
         }
     }
@@ -8705,7 +8090,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("out")).unwrap();
         std::fs::write(dir.join("out/netlist.v"), "module top;\nendmodule\n").unwrap();
         let p = die_prepared(None, &dir);
-        let got = floorplan_flow_of(&BTreeMap::new(), &p, &dir, "floorplan", None).unwrap();
+        let got = floorplan_flow_of(&BTreeMap::new(), &p, &dir, "floorplan").unwrap();
         assert_eq!(got, p.flow);
         assert!(
             std::fs::read_to_string(&got)
@@ -8745,17 +8130,11 @@ mod tests {
             channel_um: Some([80.0, 80.0]),
         };
         let p = die_prepared(Some(rec), &dir);
-        assert_eq!(
-            floorplan_flow_of(&kit, &p, &dir, "taps", None).unwrap(),
-            p.flow
-        );
-        let got = floorplan_flow_of(&kit, &p, &dir, "floorplan", None).unwrap();
+        assert_eq!(floorplan_flow_of(&kit, &p, &dir, "taps").unwrap(), p.flow);
+        let got = floorplan_flow_of(&kit, &p, &dir, "floorplan").unwrap();
         assert_ne!(got, p.flow);
         // The steps after it read the same file.
-        assert_eq!(
-            floorplan_flow_of(&kit, &p, &dir, "taps", None).unwrap(),
-            got
-        );
+        assert_eq!(floorplan_flow_of(&kit, &p, &dir, "taps").unwrap(), got);
         let text = std::fs::read_to_string(&got).unwrap();
         // Core 4_604_800 um2 holds 1.85e6 + 700000 of macro: 2_550_000 / 4_604_800.
         let u = 2_550_000.0 / 4_604_800.0;
@@ -8796,7 +8175,7 @@ mod tests {
         };
         let mut p = die_prepared(Some(rec), &dir);
         p.utilisation = 0.35;
-        let got = floorplan_flow_of(&kit, &p, &dir, "floorplan", None).unwrap();
+        let got = floorplan_flow_of(&kit, &p, &dir, "floorplan").unwrap();
         let text = std::fs::read_to_string(&got).unwrap();
         // Footprint 904_800 um2, cells 1.85e6 / 0.35.
         let u = 2_550_000.0 / (904_800.0 + 1.85e6 / 0.35);

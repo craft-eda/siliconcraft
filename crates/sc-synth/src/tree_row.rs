@@ -1,11 +1,10 @@
-//! The row of the isolated bench of a counter tree: a matrix of partial products and addend bits
+//! A counter tree for the tests of [`crate::tdm`]: a matrix of partial products and addend bits
 //! reduced to two rows by one of the trees, alone in a Bit IR module, checked against the integer
-//! sum of its terms, covered for delay by the region cover of the mapper with the inputs at
-//! their arrival times, and its counters, levels, delay and area recorded.
+//! sum of its terms.
 //!
 //! The trees are the Dadda tree of the table (built by the lowering's builder, which has no
 //! arrival times), the tree of [`crate::tdm`] planned from the arrival times and the delays of
-//! the counters of the library, and, as a bench row only, a Wallace tree with its columns
+//! the counters of the library, and, for the tests only, a Wallace tree with its columns
 //! ordered by arrival. The two output rows are the outputs of the module (no final adder: the
 //! tree alone).
 //!
@@ -16,20 +15,18 @@
 use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
-use sc_core::id::ModuleId;
+use sc_bit::{BModuleId, BitIr, Lit};
 use sc_db::LibSet;
 use sc_word::WordIr;
 
-use crate::adders::{BitSink, levels_and_fanout, patterns, simulate};
+use crate::Fs;
+use crate::adders::{BitSink, patterns, simulate};
 use crate::codes::SYN0434;
 use crate::lower::Lowerer;
 use crate::lower::prove::CellLog;
 use crate::matchlib::MatchLib;
 use crate::prefix::GateSink;
 use crate::tdm::{self, CounterModel, TdmFault};
-use crate::timing::ModuleNets;
-use crate::{Fs, MapOpts, ModuleTimes, Region, RegionRun, cover_region};
 
 /// The tree of a row.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -38,7 +35,7 @@ pub enum TreeKind {
     Dadda,
     /// The tree of [`crate::tdm`] planned from the arrival times.
     Arrival,
-    /// A Wallace tree with its columns ordered by arrival (a bench row only).
+    /// A Wallace tree with its columns ordered by arrival (built by the tests only).
     Wallace,
 }
 
@@ -160,36 +157,6 @@ impl Case {
         }
         total
     }
-}
-
-/// One row of the bench.
-#[derive(Clone, Debug, PartialEq)]
-pub struct TreeRow {
-    /// The tree.
-    pub kind: TreeKind,
-    /// The case.
-    pub case: String,
-    /// The full adders.
-    pub full: usize,
-    /// The half adders.
-    pub half: usize,
-    /// The counter levels from an input to the latest output.
-    pub counter_levels: u32,
-    /// The AIG levels of the module (an XOR is two).
-    pub aig_levels: u32,
-    /// The largest number of readers of a gate.
-    pub fanout_max: u32,
-    /// The latest output of the tree in the delays of the counters of the library, in fs,
-    /// inputs at their arrival.
-    pub model_fs: Fs,
-    /// The latest output arrival of the delay cover, in fs (the late inputs at their arrival).
-    pub delay_fs: Fs,
-    /// The area of the cover's cells in um2.
-    pub area_um2: f64,
-    /// The cells of the cover.
-    pub cells: usize,
-    /// The patterns it was checked on, all equal to the sum of the terms.
-    pub patterns: u64,
 }
 
 /// A built tree: the module, its inputs and the two output rows, and what the tree is made of.
@@ -426,95 +393,6 @@ pub fn check(built: &Built, case: &Case, kind: TreeKind, seed: u64) -> Result<u6
         checked += 64;
     }
     Ok(checked)
-}
-
-/// The row of `kind` for `case`: built alone, checked and covered for delay with the late inputs
-/// at their arrival.
-///
-/// # Errors
-/// `SYN0434` for a tree whose rows do not add up to the sum, and the errors of the build and the
-/// cover.
-pub fn tree_row(
-    (lib, opts, run): (&MatchLib, &MapOpts, &RegionRun<'_>),
-    model: &CounterModel,
-    kind: TreeKind,
-    case: &Case,
-    seed: u64,
-) -> Result<TreeRow, Diagnostic> {
-    let built = build(kind, case, model, TdmFault::None)?;
-    let checked = check(&built, case, kind, seed)?;
-    let Built {
-        ir,
-        module,
-        inputs,
-        outs,
-        shape: (full, half, counter_levels),
-        model_fs,
-    } = built;
-    let mut leaves: Vec<(Lit, Fs)> = inputs
-        .iter()
-        .enumerate()
-        .map(|(i, lit)| (*lit, case.arrival_of_input(i)))
-        .collect();
-    leaves.sort_by_key(|l| l.0.raw());
-    let times = ModuleTimes {
-        inputs: leaves.clone(),
-        ..ModuleTimes::default()
-    };
-    // An output that is an input or a constant is a wire: the cover has no cell for it, and
-    // its time is the arrival of the input.
-    let mut wired: Fs = 0;
-    let mut sorted: Vec<Lit> = Vec::new();
-    for out in &outs {
-        match ir.node_kind(out.node()) {
-            NodeKind::Input => {
-                let at = leaves.iter().find(|l| l.0.node() == out.node());
-                wired = wired.max(at.map_or(0, |l| l.1));
-            }
-            NodeKind::Const0 => {}
-            _ => sorted.push(*out),
-        }
-    }
-    sorted.sort_by_key(|lit| lit.raw());
-    sorted.dedup();
-    let gates: Vec<NodeId> = ir
-        .nodes_of(module)
-        .into_iter()
-        .filter(|&gate| matches!(ir.node_kind(gate), NodeKind::And | NodeKind::Xor))
-        .collect();
-    let region = Region {
-        gates: Vec::new(),
-        nodes: gates,
-        leaves: leaves.iter().map(|l| l.0).collect(),
-    };
-    let nets = ModuleNets {
-        bit: module,
-        module: ModuleId::new(0),
-        nets: Vec::new(),
-        gates: Vec::new(),
-    };
-    let cover = cover_region(&ir, module, &nets, &region, &sorted, &times, lib, opts, run)?;
-    let delay_fs = cover
-        .timing
-        .as_ref()
-        .and_then(|t| t.arrival.iter().map(|e| e.1).max())
-        .unwrap_or(0)
-        .max(wired);
-    let (aig_levels, fanout_max) = levels_and_fanout(&ir, module, &outs);
-    Ok(TreeRow {
-        kind,
-        case: case.name.clone(),
-        full,
-        half,
-        counter_levels,
-        aig_levels,
-        fanout_max,
-        model_fs: Fs::try_from(model_fs).unwrap_or(Fs::MAX),
-        delay_fs,
-        area_um2: cover.area,
-        cells: cover.gates.len(),
-        patterns: checked,
-    })
 }
 
 #[cfg(test)]
