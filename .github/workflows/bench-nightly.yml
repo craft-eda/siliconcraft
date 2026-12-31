@@ -283,10 +283,16 @@ jobs:
             --author-email "${BOT_USER_ID}+siliconcraft-bot[bot]@users.noreply.github.com"
       # The public page of the workstation (demo.craft-eda.org): the app and the routed Ibex of this
       # run, both from one commit. It comes after the results, which do not depend on it.
+      # A design that ended in an earlier attempt has its row here and not its run folder: then
+      # nothing is built and nothing is published.
       - name: Build the demo page
         run: |
           git switch --detach "$SHA"
-          ckpt=$(ls out/corpus/*-sc-pnr-sky130/ibex.minimal/t*/run-*/checkpoints/*.sckpt)
+          if [ ! -d "$RUN_DIR/ibex.minimal" ]; then
+            echo "::notice::the routed Ibex ended in an earlier attempt, so its run folder is not on this machine: the demo page stays as it is"
+            exit 0
+          fi
+          ckpt=$(ls "$RUN_DIR"/ibex.minimal/t*/run-*/checkpoints/*.sckpt)
           nix develop -c cargo xtask web --out "$RUNNER_TEMP/demo" --design ibex="$ckpt"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
