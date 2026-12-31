@@ -2198,7 +2198,12 @@ mod tests {
                 );
             }
         }
-        // The platform corner, the extraction rules, the clock tree reference, the track source.
+    }
+
+    /// The platform corner, the extraction rules, the clock tree reference and the track source
+    /// of the kits.
+    #[test]
+    fn the_table_gives_the_corner_the_rules_and_the_clock_and_track_facts() {
         assert_eq!(Kit::SKY130.facts().platform_corner, None);
         assert_eq!(Kit::ASAP7.facts().platform_corner.as_deref(), Some("TC"));
         assert!(Kit::SKY130.facts().rcx_rules.is_some() && Kit::ASAP7.facts().rcx_rules.is_none());
