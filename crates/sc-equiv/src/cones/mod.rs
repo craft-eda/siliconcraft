@@ -170,6 +170,8 @@ pub enum Fault {
     OpenForFree,
     /// A claim about every state that fails counts as open, as if the solver had given up.
     FailuresAreOpen,
+    /// A first call of the solver has this many conflicts, so its work ends early.
+    Conflicts(u64),
     /// The chosen values are random functions of the netlist and the inputs, by this seed.
     AnyChoice(u64),
     /// Every point that rests on a chosen value counts as one that changes with it.
@@ -233,6 +235,7 @@ fn spoil_map(step: &Step, map: &mut RegisterMap, faults: &[Fault]) {
             | Fault::OtherInput
             | Fault::OpenForFree
             | Fault::FailuresAreOpen
+            | Fault::Conflicts(_)
             | Fault::AnyChoice(_)
             | Fault::Leak
             | Fault::LostSteps
@@ -272,6 +275,7 @@ fn spoil_points(step: &Step, points: &mut Points, faults: &[Fault]) {
             | Fault::OtherInput
             | Fault::OpenForFree
             | Fault::FailuresAreOpen
+            | Fault::Conflicts(_)
             | Fault::AnyChoice(_)
             | Fault::Leak
             | Fault::LostSteps
@@ -1861,11 +1865,16 @@ pub mod testing {
         let spec = &spec;
         let cover = sc_equiv_model::miter::cover(gold, imp, spec, rules)?;
         let cover = super::cover::gold_only(cover).map_err(|d| vec![d])?;
+        let few = faults.iter().find_map(|f| match f {
+            Fault::Conflicts(n) => Some(*n),
+            _ => None,
+        });
+        let conflicts = few.unwrap_or(1000);
         let cfg = Config {
             rounds: 1,
             reset_steps: spec.reset_steps,
             seed,
-            conflicts: 1000,
+            conflicts,
             record,
             facts,
             search: super::cover::Search {

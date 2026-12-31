@@ -2373,3 +2373,100 @@ fn a_fact_that_comes_last_redoes_what_reads_it() {
     assert_eq!(f.files.certificate.facts.len(), 1, "{}", f.table);
     assert_eq!((s.chosen, s.facts, f.again), (1, 1, 3));
 }
+
+/// The bits of `q` in [`shared_low_bits`] that the netlist has in `p`.
+const LOW: u32 = 14;
+
+/// Two registers that take `x y - r`, `q` with fewer bits than `p` and with other high bits of `r`. The
+/// netlist has the high bits of `q` only, and `p` for the others. It adds the rows of the products one
+/// after the other. With `wrong` a carry of the second product into the last bit without a register
+/// is 0 where 2 of its rows have it.
+fn shared_low_bits(gold: bool, wrong: bool) -> B {
+    const W: u32 = 20;
+    const Q: u32 = 18;
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    assert_eq!(b.input("rst", 1), RST);
+    let [x, y, r] = ["x", "y", "r"].map(|n| b.input(n, W));
+    let s = b.input("s", Q - LOW);
+    let bits =
+        |b: &mut B, of: SigId, lo: u32, width: u32| b.node(Op::Slice { lo, width }, &[of], width);
+    let low = bits(&mut b, r, 0, LOW);
+    let minus = b.node(Op::Concat, &[s, low], Q);
+    let zero = |w: u32| Some((RST, Bits4::from_u64(w, 0)));
+    if gold {
+        let [x1, y1] = [x, y].map(|v| bits(&mut b, v, 0, Q));
+        for (name, of, minus, w) in [("p", [x, y], r, W), ("q", [x1, y1], minus, Q)] {
+            let product = b.node(Op::Mul, &of, w);
+            let d = b.node(Op::Sub, &[product, minus], w);
+            let out = b.sig(w);
+            b.reg(&format!("{name}[{}:0]", w - 1), clk, d, out).sync_rst = zero(w);
+            b.output(name, out);
+        }
+        return b;
+    }
+    let mut p = Vec::new();
+    for (name, minus, w) in [("p", r, W), ("q", minus, Q)] {
+        // `!(!(x y) + r)` is `x y - r`: the rows first, then the complement of `r` and a 1.
+        let mut sum: Vec<SigId> = (0..w).map(|_| b.bit(Bit4::Zero)).collect();
+        // The other way round for `q`, so the two products share no sum.
+        let rows = (0..w).map(|i| if name == "q" { w - 1 - i } else { i });
+        for i in rows.chain([w]) {
+            let mut carry = b.bit(if i == w { Bit4::One } else { Bit4::Zero });
+            for k in i % w..w {
+                let row = if i == w {
+                    let l = bits(&mut b, minus, k, 1);
+                    b.node(Op::Not, &[l], 1)
+                } else {
+                    let of = [bits(&mut b, x, k - i, 1), bits(&mut b, y, i, 1)];
+                    b.node(Op::And, &of, 1)
+                };
+                let old = sum[k as usize];
+                let half = b.node(Op::Xor, &[old, row], 1);
+                sum[k as usize] = b.node(Op::Xor, &[half, carry], 1);
+                let (g, t) = (
+                    b.node(Op::And, &[old, row], 1),
+                    b.node(Op::And, &[half, carry], 1),
+                );
+                carry = b.node(Op::Or, &[g, t], 1);
+                if wrong && name == "q" && (i, k) == (3, LOW - 2) {
+                    carry = t;
+                }
+            }
+        }
+        let from = if name == "q" { LOW } else { 0 };
+        let mut out = p.get(..from as usize).unwrap_or(&[]).to_vec();
+        for k in from..w {
+            let q = b.sig(1);
+            b.reg(&format!("{name}[{k}]"), clk, sum[k as usize], q)
+                .sync_rst = zero(1);
+            out.push(q);
+        }
+        let all: Vec<SigId> = out.iter().rev().copied().collect();
+        let word = b.node(Op::Concat, &all, w);
+        b.output(name, word);
+        p = out;
+    }
+    b
+}
+
+/// The carry into the first bit of `q` that has a register is a function of the whole product below it.
+#[test]
+fn a_register_whose_low_bits_another_one_has_is_proved() {
+    let record = (0..LOW).map(|k| format!("merge q[{k}] p[{k}] same\n"));
+    let text = format!("equiv-record 1\n{}", record.collect::<String>());
+    let record = sc_equiv::search::record::parse(text.as_bytes());
+    let gold = model(vec![shared_low_bits(true, false).0]);
+    let run = |wrong: bool| {
+        let imp = model(vec![shared_low_bits(false, wrong).0]);
+        let none = Facts::default();
+        let with = (&[Fault::Conflicts(10)][..], Some(&record), &none);
+        let spec = spec_after(1, ("rst", Level::High));
+        check_with((&gold, &imp), &spec, &Rules::exact(), 1, with).unwrap()
+    };
+    let f = run(false);
+    assert!(!f.proved.contains(&false), "{}", f.table);
+    f.files.check(&f.files.certificate, &f.proved).unwrap();
+    let f = run(true);
+    assert_eq!(f.proved.iter().filter(|p| !**p).count(), 4, "{}", f.table);
+}

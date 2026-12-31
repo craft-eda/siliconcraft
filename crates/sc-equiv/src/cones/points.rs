@@ -24,7 +24,7 @@ use sc_equiv_model::step::Step;
 use sc_kernel::Job;
 use sc_prove::{
     Budget, Cone, Goal, MEMBER_TRIES, Proof, ProveError, ProveOpts, SharedOpts, Task, Verdict,
-    prove_shared_so_far,
+    add_low_sums, prove_shared_so_far,
 };
 
 use super::certify;
@@ -342,6 +342,9 @@ pub(super) struct Effort {
     pub(super) copied: bool,
 }
 
+/// The bits below a bit of a register or a port that are looked at as its word.
+const WORD: usize = 256;
+
 /// The claims that a question has at least for the allowance of its repeated calls. A question of a
 /// few claims can be as hard as one of many.
 pub(super) const FEW: usize = 4096;
@@ -508,6 +511,8 @@ impl Side {
 struct Question {
     cone: Cone,
     goals: Vec<Goal>,
+    /// The literals of the first side of the low bits that the question was made with.
+    low: Vec<sc_prove::Lit>,
     /// The variable of the step behind each leaf.
     leaves: Arc<[u32]>,
 }
@@ -549,11 +554,12 @@ fn leaves_of(
 
 /// The question of `points`. An undefined bit of gold with a value in `choices` is that value. With
 /// `facts` a flop of a fact is read as its legal value ([`super::facts::Fact::legal`]), so the question
-/// is about the states in which the facts of the map hold.
+/// is about the states in which the facts of the map hold. Of the points `low` only gold is in the
+/// question, and no goal.
 fn question(
     step: &Step,
     map: &RegisterMap,
-    points: &[Point],
+    (points, low): (&[Point], &[Point]),
     choices: Option<&Choices>,
     facts: bool,
 ) -> Result<Question, Diagnostic> {
@@ -566,7 +572,8 @@ fn question(
                 .chain(next.into_iter().flatten().filter(move |_| second))
         })
     };
-    let mut live = [reached(step, roots(false)), reached(step, roots(true))];
+    let first = roots(false).chain(low.iter().flat_map(|p| [p.gold, p.undefined]));
+    let mut live = [reached(step, first), reached(step, roots(true))];
     // Both sides have the chosen values, one for "undefined".
     let chosen = |v: u32| choices.is_some_and(|c| c.has(v));
     for live in &mut live {
@@ -611,9 +618,10 @@ fn question(
         first.outs(map, points, false),
         second.outs(map, points, true),
     );
+    let low = first.outs(map, low, false);
     let too_large = |_| job_error(ProveError::TooLarge);
     let live = [
-        first.graph.reached(a.iter().copied()),
+        first.graph.reached(a.iter().chain(&low).copied()),
         second.graph.reached(b.iter().copied()),
     ];
     let n = u32::try_from(leaves.len()).unwrap_or(u32::MAX);
@@ -649,8 +657,55 @@ fn question(
     Ok(Question {
         cone,
         goals,
+        low: low.iter().map(|l| literal(at0, *l)).collect(),
         leaves: leaves.into(),
     })
+}
+
+/// The bits below those of `points` in their registers and ports, for [`add_low_sums`], and the positions
+/// of the points that have some. A bit in `points` is none of them.
+fn low_bits(step: &Step, map: &RegisterMap, points: &[Point]) -> (Vec<usize>, Vec<Point>) {
+    let own: BTreeSet<(bool, usize)> = { points.iter().filter(|p| !p.at_rest) }
+        .filter_map(|p| match p.what {
+            What::Register(k) => Some((true, k)),
+            What::Compare(k) => Some((false, k)),
+            What::Flop(_) | What::Fact(_) => None,
+        })
+        .collect();
+    let one_word = |register: bool, a: usize, b: usize| {
+        if register {
+            step.gold[a].bit.reg == step.gold[b].bit.reg
+        } else {
+            let (a, b) = (&step.compares[a], &step.compares[b]);
+            a.kind == b.kind && a.port == b.port
+        }
+    };
+    let mut low = BTreeSet::new();
+    let mut of = BTreeSet::new();
+    for &(register, k) in &own {
+        let below = (k.saturating_sub(WORD)..k).rev();
+        for m in below.take_while(|m| one_word(register, *m, k)) {
+            if !own.contains(&(register, m)) {
+                low.insert((register, m));
+                of.insert((register, k));
+            }
+        }
+    }
+    let at = |p: &Point| match p.what {
+        What::Register(k) => of.contains(&(true, k)),
+        What::Compare(k) => of.contains(&(false, k)),
+        What::Flop(_) | What::Fact(_) => false,
+    };
+    let of = (0..points.len()).filter(|i| !points[*i].at_rest && at(&points[*i]));
+    let of = of.collect();
+    let low = low.into_iter().filter_map(|(register, k)| {
+        if register {
+            Point::register(step, map, k)
+        } else {
+            Some(Point::compare(step, k))
+        }
+    });
+    (of, low.collect())
 }
 
 /// The answer of one goal. `kept` counts the failures so far.
@@ -691,10 +746,24 @@ pub(super) fn prove(
     effort: &Effort,
     job: &Job,
 ) -> Result<Proved, Cut<Answer>> {
-    let q = question(step, map, points, choices, facts)?;
+    let mut q = question(step, map, (points, &[]), choices, facts)?;
+    if effort.carries {
+        let (of, low) = low_bits(step, map, points);
+        if !low.is_empty() {
+            let mut with = question(step, map, (points, &low), choices, facts)?;
+            let goals: Vec<Goal> = of.iter().map(|k| with.goals[*k]).collect();
+            let new = add_low_sums(&mut with.cone, &goals, &with.low, effort.seed, job);
+            let new = new.map_err(job_error)?;
+            if !new.is_empty() {
+                with.goals.extend(new);
+                q = with;
+            }
+        }
+    }
     let mut kept = 0;
     let mut answers = |verdicts: Vec<Verdict>| -> Vec<Answer> {
-        let verdicts = verdicts.into_iter();
+        // The goals about new gates are after those of the points.
+        let verdicts = verdicts.into_iter().take(points.len());
         verdicts.map(|v| answer(v, &q.leaves, &mut kept)).collect()
     };
     let (verdicts, proof, work) = match ask(&q.cone, &q.goals, effort, job) {
@@ -738,7 +807,7 @@ pub(super) fn prove(
     let one = |g: &Goal| matches!(g, Goal::Equal(a, b) if a == b);
     Ok(Proved {
         answers,
-        folded: q.goals.iter().map(one).collect(),
+        folded: q.goals.iter().take(points.len()).map(one).collect(),
         section: certify::section(&q.cone, proof, name, (None, choices.is_some(), facts)),
         work,
     })
