@@ -2010,6 +2010,9 @@ enum Topology {
     /// A buffer in front of a gate input (its input on the net of the pin, its output on a
     /// new net that the pin moves to).
     Insert,
+    /// [`Topology::Insert`] on a plain data net, which the timer always patches: any other
+    /// insertion may pick a net that it builds again for.
+    Plain,
     /// The removal of a buffer inserted before: the pins on its output move to the net of its
     /// input.
     Remove,
@@ -2090,8 +2093,9 @@ fn on_constant_net(t: &Timer, p: PinId) -> bool {
 fn apply_topology(d: &mut Design, t: &mut Timer, kind: Topology, a: u64, b: u64) -> bool {
     let k = d.added;
     match kind {
-        Topology::Insert | Topology::InsertUndo | Topology::Through => {
-            // A gate input on a net, for a `-through` buffer on a plain data net.
+        Topology::Insert | Topology::Plain | Topology::InsertUndo | Topology::Through => {
+            // A gate input on a net, for some kinds on a plain data net.
+            let plain = matches!(kind, Topology::Plain | Topology::Through);
             let snap = d.db.snapshot();
             let on: Vec<PinId> = d
                 .inputs
@@ -2102,10 +2106,10 @@ fn apply_topology(d: &mut Design, t: &mut Timer, kind: Topology, a: u64, b: u64)
                         .pins
                         .net
                         .get(p.raw())
-                        .is_some_and(|n| kind != Topology::Through || !d.special.contains(&n))
+                        .is_some_and(|n| !plain || !d.special.contains(&n))
                         // A net that constants make constant (a gate reading a tie cell) is
                         // built again by an edit, not patched.
-                        && (kind != Topology::Through || !on_constant_net(t, *p))
+                        && (!plain || !on_constant_net(t, *p))
                 })
                 .collect();
             let p = pick(&on, a);
@@ -2181,10 +2185,10 @@ struct TopoRun {
 /// Runs `edits` with topology edits on a design with every construct (`Extra::All`) and
 /// the bound `rebuild` of the overflow, as `run_edits` does: a lazy query after each sync,
 /// the graph and every value against a fresh timer after every fifth edit and at the end.
-/// Edits 0, 1, 5, 8 and 10 are forced to be plain buffer insertions, edit 2 a buffer that a
-/// `-through` list matches, edit 4 one on a clock net, edit 6 an insertion with its undo and
-/// edit 7 a removal with its undo; a full update after edit 8 renumbers the graph. With
-/// `check`, every sync runs `timing.check_full`.
+/// Edits 0, 1, 5 and 8 are forced to be buffer insertions, edit 10 one on a plain data net,
+/// edit 2 a buffer that a `-through` list matches, edit 4 one on a clock net, edit 6 an
+/// insertion with its undo and edit 7 a removal with its undo; a full update after edit 8
+/// renumbers the graph. A connection that closes a loop is undone. With `check`, every sync runs `timing.check_full`.
 fn run_topology(
     edits: &[Edit],
     seed: u64,
@@ -2212,7 +2216,9 @@ fn run_topology(
             (4, _) => Some(Topology::Clock),
             (6, _) => Some(Topology::InsertUndo),
             (7, _) => Some(Topology::RemoveUndo),
-            (0 | 1 | 5 | 8 | 10, _) | (_, 10 | 11) => Some(Topology::Insert),
+            // An edit after the full update that is patched whatever the draw.
+            (10, _) => Some(Topology::Plain),
+            (0 | 1 | 5 | 8, _) | (_, 10 | 11) => Some(Topology::Insert),
             (_, 12) => Some(Topology::Remove),
             (_, 13) => Some(Topology::InsertUndo),
             (_, 14) => Some(Topology::RemoveUndo),
@@ -2233,6 +2239,13 @@ fn run_topology(
             None => apply(&mut d, e),
         }
         t.sync_db(&d.db, &Job::new(None)).unwrap();
+        if kind.is_none() && t.graph().loops {
+            // A connection closed a combinational loop. The timer builds a graph with a loop
+            // again at every edit, so none of the edits after it would be patched.
+            d.db.undo().unwrap();
+            t.sync_db(&d.db, &Job::new(None)).unwrap();
+            assert!(!t.graph().loops);
+        }
         sync_renumbers += t.incr_stats().renumbers - before.renumbers;
         if i == 8 {
             // A full update renumbers a graph with overflow.
