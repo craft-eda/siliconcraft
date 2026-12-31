@@ -756,4 +756,15 @@ fn a_plain_optimize_after_the_clock_tree_places_and_keeps_its_hold_buffers() {
     );
     assert!(h["hold"]["kept_rounds"].as_u64().unwrap() > 0, "{h}");
     assert!(h["hold"]["legalized"].is_object(), "{h}");
+    // The cells it placed leave the clock tree live: a second plain call is at the same point
+    // and has no hold violation left to repair.
+    let again = call(&reg, &mut c, "optimize", json!({})).unwrap();
+    assert_eq!(again["stage"], "post_cts", "{again}");
+    let h = again["phases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["phase"] == "hold")
+        .unwrap();
+    assert!(f(&h["hold"]["start"]["hold_wns_ps"]) >= 0.0, "{h}");
 }
