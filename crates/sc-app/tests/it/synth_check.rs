@@ -595,12 +595,14 @@ fn a_golden_that_fails_the_verifier_is_syn0006() {
     assert_eq!(c.db.snapshot().epoch, epoch);
 }
 
-/// The top-level phases of the pass `late_cofactor` among `phases`.
-fn late_phases(phases: &[String]) -> Vec<&str> {
+/// The phases of the pass `late_cofactor` among `phases`, directly inside the phase `stage` of
+/// the stage that runs it.
+fn late_phases<'a>(phases: &'a [String], stage: &str) -> Vec<&'a str> {
+    let head = format!("{stage}/late_cofactor");
     phases
         .iter()
         .map(String::as_str)
-        .filter(|p| p.starts_with("late_cofactor") && !p.contains('/'))
+        .filter(|p| p.starts_with(&head) && p.matches('/').count() == 1)
         .collect()
 }
 
@@ -673,42 +675,52 @@ fn synth_steps_send_their_summaries_and_phases() {
         "dc2.1",
         "balance.8",
     ]
-    .map(str::to_owned)
+    .map(|p| format!("stage_logic_opt/{p}"))
     .to_vec();
     // The passes `late_cofactor` and `relax_area` run last, both on by default, and open the
     // phases of their trial maps; they are no passes of the script. The design has no root that
     // misses, so `late_cofactor` ends after its trial.
     let all = phases("logic_opt");
-    assert_eq!(late_phases(&all), ["late_cofactor_trial"]);
+    // The stage opens its own phase first, and every phase of a pass is inside it.
+    assert_eq!(all.first().map(String::as_str), Some("stage_logic_opt"));
+    assert_eq!(
+        late_phases(&all, "stage_logic_opt"),
+        ["stage_logic_opt/late_cofactor_trial"]
+    );
     let got: Vec<String> = all
         .into_iter()
+        .skip(1)
         .filter(|p| {
-            p != "rewrite_check" && !p.starts_with("relax_area") && !p.starts_with("late_cofactor")
+            p != "stage_logic_opt/rewrite_check"
+                && !p.starts_with("stage_logic_opt/relax_area")
+                && !p.starts_with("stage_logic_opt/late_cofactor")
         })
         .collect();
     assert_eq!(got, want);
     // The sub-phases of one module's map are nested in `map`; the order is the order of the passes.
-    assert_eq!(
-        phases("map"),
-        [
-            "map",
-            "map/flops",
-            "map/flops/flop_price",
-            "map/demands",
-            "map/cuts",
-            "map/pairs",
-            "map/candidates",
-            "map/flow",
-            "map/references",
-            "map/exact_1",
-            "map/exact_2",
-            "map/emit",
-            "map/write",
-            "check",
-            "commit"
-        ]
-    );
+    assert_eq!(phases("map"), MAP_PHASES);
 }
+
+/// The phases of the stage `map` on one module, in the order they open: the phase of the stage,
+/// the phase of the pass inside it with its sub-phases, then the check and the commit of the stage.
+const MAP_PHASES: [&str; 16] = [
+    "stage_map",
+    "stage_map/map",
+    "stage_map/map/flops",
+    "stage_map/map/flops/flop_price",
+    "stage_map/map/demands",
+    "stage_map/map/cuts",
+    "stage_map/map/pairs",
+    "stage_map/map/candidates",
+    "stage_map/map/flow",
+    "stage_map/map/references",
+    "stage_map/map/exact_1",
+    "stage_map/map/exact_2",
+    "stage_map/map/emit",
+    "stage_map/map/write",
+    "stage_map/check",
+    "stage_map/commit",
+];
 
 /// The output of a successful `synth.check` that is used as the oracle of an equivalence: no
 /// output is left open, so the pass is a proof and not only an absence of a difference.

@@ -126,6 +126,35 @@ impl StageName {
         }
     }
 
+    /// The phase that the run opens around the stage: the stage record of the step. The phases
+    /// of the body are inside it, so the time, the CPU time and the memory of a stage are those
+    /// of its phase, whatever the window.
+    fn phase(self) -> &'static str {
+        match self {
+            StageName::Lower => "stage_lower",
+            StageName::Dce => "stage_dce",
+            StageName::LogicOpt => "stage_logic_opt",
+            StageName::ClockGating => "stage_clock_gating",
+            StageName::Datapath => "stage_datapath",
+            StageName::Map => "stage_map",
+            StageName::Uniquify => "stage_uniquify",
+            StageName::Scan => "stage_scan",
+            StageName::Remap => "stage_remap",
+            StageName::Ties => "stage_ties",
+            StageName::LogicalTrees => "stage_logical_trees",
+            StageName::Buffer => "stage_buffer",
+        }
+    }
+
+    /// True when every run of a window with the stage opens its phase; the stages that
+    /// `buffering` or `scan` can leave out have an optional phase.
+    fn always_runs(self) -> bool {
+        !matches!(
+            self,
+            StageName::Scan | StageName::Remap | StageName::LogicalTrees | StageName::Buffer
+        )
+    }
+
     /// True when the stage runs with `buffering`.
     fn runs_with(self, buffering: Buffering, scan: bool) -> bool {
         match self {
@@ -464,7 +493,10 @@ fn meta_of(stages: &[StageName]) -> CommandMeta {
     // The summary line of the step shows the metrics of the stages that ran: a window of one
     // stage shows that stage's summary.
     let mut summary: Vec<&str> = Vec::new();
-    for m in &metas {
+    for (stage, m) in stages.iter().zip(&metas) {
+        if stage.always_runs() {
+            push_new(&mut phases, stage.phase());
+        }
         for name in m.summary_metrics {
             push_new(&mut summary, *name);
         }
@@ -481,7 +513,10 @@ fn meta_of(stages: &[StageName]) -> CommandMeta {
             push_new(&mut analyses, *a);
         }
     }
-    for m in &metas {
+    for (stage, m) in stages.iter().zip(&metas) {
+        if !stage.always_runs() {
+            push_new(&mut optional, stage.phase());
+        }
         for p in m.optional_phases {
             if !phases.contains(p) {
                 push_new(&mut optional, *p);
@@ -577,6 +612,7 @@ impl Command<Ctx> for SynthesizeCmd {
         let mut out = Synthesis::default();
         let r = stages.into_iter().try_for_each(|stage| {
             ctx.env.job.check()?;
+            let _stage = ctx.env.live.phase(stage.phase());
             run_stage(
                 stage,
                 ctx,
@@ -637,6 +673,36 @@ mod tests {
                 Buffer
             ]
         );
+    }
+
+    /// Every stage of a run has a phase of its own around its body, the record of the stage that
+    /// a flow with one `synthesize` step reads (its time, CPU time and memory). The stages a mode
+    /// can leave out have an optional phase, so the view lists only those that open.
+    #[test]
+    fn each_stage_has_its_phase_in_the_meta() {
+        for stage in StageName::ALL {
+            let meta = meta_of(&[stage]);
+            let listed = if stage.always_runs() {
+                meta.phases
+            } else {
+                meta.optional_phases
+            };
+            assert!(listed.contains(&stage.phase()), "{stage:?}");
+            assert!(stage.phase().starts_with("stage_"), "{stage:?}");
+            assert!(stage.phase().ends_with(stage.name()), "{stage:?}");
+        }
+        let all = union_meta();
+        let names: Vec<&str> = StageName::ALL.iter().map(|s| s.phase()).collect();
+        let mut seen = names.clone();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), names.len(), "a phase name is used twice");
+        for p in &names {
+            assert!(
+                all.phases.contains(p) || all.optional_phases.contains(p),
+                "{p}"
+            );
+        }
     }
 
     #[test]

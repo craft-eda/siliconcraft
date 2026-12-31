@@ -1211,12 +1211,20 @@ fn the_map_step_splits_its_time_into_sub_phases() {
         "emit",
         "write",
     ] {
-        let path = format!("map/{name}");
+        let path = format!("stage_map/map/{name}");
+        let found = rows.iter().find(|(p, _)| *p == path);
+        assert_eq!(found.map(|r| r.1), Some(1), "{path}: {rows:?}");
+    }
+    // The stage opens its own phase once, and the phase of the pass is inside it.
+    for path in ["stage_map", "stage_map/map"] {
         let found = rows.iter().find(|(p, _)| *p == path);
         assert_eq!(found.map(|r| r.1), Some(1), "{path}: {rows:?}");
     }
     // One module: its covers are not merged under one phase of the step.
-    assert!(rows.iter().all(|(p, _)| p != "map/modules"), "{rows:?}");
+    assert!(
+        rows.iter().all(|(p, _)| p != "stage_map/map/modules"),
+        "{rows:?}"
+    );
 }
 
 #[test]
@@ -1229,7 +1237,12 @@ fn several_modules_report_the_stages_and_not_the_phases_inside_their_tasks() {
     // Module tasks run on pool threads at the same time. A phase opened inside one would be
     // keyed under the step and its wall time would span the gaps between the tasks, so the
     // covers of all modules are one phase, `modules`.
-    for stage in ["map/flops", "map/modules", "map/write"] {
+    for stage in [
+        "stage_map",
+        "stage_map/map/flops",
+        "stage_map/map/modules",
+        "stage_map/map/write",
+    ] {
         assert!(paths.contains(&stage), "{stage}: {paths:?}");
     }
     for inside in ["cuts", "pairs", "candidates", "flow", "emit", "exact_1"] {

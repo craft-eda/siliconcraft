@@ -399,26 +399,28 @@ fn live_events(word: WordIr, self_check: bool) -> Arc<crate::common::StreamLog> 
 #[test]
 fn the_step_reports_its_phases_and_progress() {
     let events = live_events(two_modules(), true);
-    // The phases open in order, each closed before the next opens.
+    // The phases open in order inside the phase of the stage, each closed before the next opens.
     assert_eq!(
         events.marks("lower"),
         [
-            "+lower",
-            "-lower",
-            "+self_check",
-            "-self_check",
-            "+inline_plan",
-            "-inline_plan",
-            "+inline_build",
-            "-inline_build",
-            "+inline_check_sides",
-            "-inline_check_sides",
-            "+inline_check_hash",
-            "-inline_check_hash",
-            "+inline_check_cones",
-            "-inline_check_cones",
-            "+commit",
-            "-commit",
+            "+stage_lower",
+            "+stage_lower/lower",
+            "-stage_lower/lower",
+            "+stage_lower/self_check",
+            "-stage_lower/self_check",
+            "+stage_lower/inline_plan",
+            "-stage_lower/inline_plan",
+            "+stage_lower/inline_build",
+            "-stage_lower/inline_build",
+            "+stage_lower/inline_check_sides",
+            "-stage_lower/inline_check_sides",
+            "+stage_lower/inline_check_hash",
+            "-stage_lower/inline_check_hash",
+            "+stage_lower/inline_check_cones",
+            "-stage_lower/inline_check_cones",
+            "+stage_lower/commit",
+            "-stage_lower/commit",
+            "-stage_lower",
         ]
     );
     // The counts by the phase that is open; the last one of `lower` and of `self_check` counts
@@ -457,14 +459,16 @@ fn without_the_self_check_the_phase_does_not_open() {
     assert_eq!(
         events.marks("lower"),
         [
-            "+lower",
-            "-lower",
-            "+inline_plan",
-            "-inline_plan",
-            "+inline_build",
-            "-inline_build",
-            "+commit",
-            "-commit",
+            "+stage_lower",
+            "+stage_lower/lower",
+            "-stage_lower/lower",
+            "+stage_lower/inline_plan",
+            "-stage_lower/inline_plan",
+            "+stage_lower/inline_build",
+            "-stage_lower/inline_build",
+            "+stage_lower/commit",
+            "-stage_lower/commit",
+            "-stage_lower",
         ]
     );
 }

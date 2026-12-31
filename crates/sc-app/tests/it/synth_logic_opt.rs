@@ -492,8 +492,9 @@ fn params_reject_unknown_fields() {
 }
 
 /// The names of the phases that no other phase holds, in the order they open, without the
-/// phase of the self-check of a pass (`rewrite_check`).
-fn top_phases(log: &crate::common::StreamLog) -> Vec<String> {
+/// phase of the self-check of a pass (`rewrite_check`). For a script run on its own, which has
+/// no stage around it.
+fn script_phases(log: &crate::common::StreamLog) -> Vec<String> {
     use sc_app::stream::{SpanKind, StreamEvent};
     let events = log.events();
     let ids: std::collections::BTreeSet<u64> = events
@@ -517,6 +518,39 @@ fn top_phases(log: &crate::common::StreamLog) -> Vec<String> {
             } if !parent.is_some_and(|p| ids.contains(&p)) && name != "rewrite_check" => {
                 Some(name.clone())
             }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The names of the phases directly inside the phase `stage_logic_opt` of the stage, in the
+/// order they open, without the phase of the self-check of a pass (`rewrite_check`). The stage
+/// opens that phase once, at the top of the step, and a phase that opens outside it is not
+/// listed.
+fn top_phases(log: &crate::common::StreamLog) -> Vec<String> {
+    use sc_app::stream::{SpanKind, StreamEvent};
+    let events = log.events();
+    let stage: Vec<u64> = events
+        .iter()
+        .filter_map(|e| match e {
+            StreamEvent::Open {
+                id,
+                parent: None,
+                span: SpanKind::Phase { name, .. },
+                ..
+            } if name == "stage_logic_opt" => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(stage.len(), 1, "the stage opens its phase once: {stage:?}");
+    events
+        .iter()
+        .filter_map(|e| match e {
+            StreamEvent::Open {
+                parent,
+                span: SpanKind::Phase { name, .. },
+                ..
+            } if *parent == Some(stage[0]) && name != "rewrite_check" => Some(name.clone()),
             _ => None,
         })
         .collect()
@@ -814,7 +848,7 @@ fn a_script_numbers_its_phases_by_pass() {
     )
     .unwrap();
     assert_eq!(
-        top_phases(&log),
+        script_phases(&log),
         ["rewrite", "balance", "rewrite.1", "rewrite.2", "balance.1"]
     );
 }

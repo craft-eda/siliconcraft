@@ -354,12 +354,17 @@ fn the_tree_building_shows_its_phases_and_nets_live() {
     let trees: Vec<&str> = phases
         .iter()
         .map(String::as_str)
-        .take_while(|p| *p != "repair")
-        .filter(|p| p.starts_with("build"))
+        .take_while(|p| *p != "stage_buffer/repair")
+        .filter(|p| p.starts_with("stage_buffer/build"))
         .collect();
     assert_eq!(
         trees,
-        ["build", "build/timing", "build/classify", "build/trees"],
+        [
+            "stage_buffer/build",
+            "stage_buffer/build/timing",
+            "stage_buffer/build/classify",
+            "stage_buffer/build/trees"
+        ],
         "{phases:?}"
     );
     assert!(
@@ -371,7 +376,10 @@ fn the_tree_building_shows_its_phases_and_nets_live() {
 #[test]
 fn the_repair_shows_its_phase_live() {
     let (phases, _) = live_of(1000);
-    assert!(phases.iter().any(|p| p == "repair"), "{phases:?}");
+    assert!(
+        phases.iter().any(|p| p == "stage_buffer/repair"),
+        "{phases:?}"
+    );
 }
 
 /// Input port `rst` (no input delay, so no launch reaches it) drives 5 sinks of `inv_4`,
