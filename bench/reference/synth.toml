@@ -657,10 +657,9 @@ cell_lefs = [
 # The ICsprout55 55 nm kit in the three Vt classes of one 9-track site (`cargo xtask bench corpus
 # synth --kit ics55`): the TT 1.20 V 25 C NLDM Liberty files and the cell LEF files of HVT, SVT
 # and LVT, with the technology LEF `N551P6M_ecos.lef`, all from openecos-projects/icsprout55-pdk
-# at commit c8af27462417697b366abfd0d438295e0a8517e6 (Apache-2.0; `nix/icsprout55.nix`,
-# `SC_ICS55`). The three cell libraries have the same 719 cells (four BENC cells of each are left
-# out of the library by the build, LB0174), so a Vt class is told by the cell name suffix
-# (`_9TSVT`), and `vt_classes` labels each Liberty file. The kit lists the standard cell files
+# at commit 526d0f743fb3b0e5e3dc47b8c2b5a2c604e3f0f7 (Apache-2.0; `nix/icsprout55.nix`,
+# `SC_ICS55`). The three cell libraries have the same 719 cells, so a Vt class is told by the
+# cell name suffix (`_9TSVT`), and `vt_classes` labels each Liberty file. The kit lists the standard cell files
 # only; the I/O cell files that `nix/icsprout55.nix` also fetches (`io/`) are not listed. The facts below that name a flow setting come from the configuration of the PDK owners'
 # LibreLane flow, `community/pr-58/tech/librelane/` of openecos-projects/icsprout55-pdk at commit
 # e4d0cd1b0e5a6687aa71e79e8b6762c3fc3931c5 (`ICsprout55_SC9T_common.tcl`, shared by the three

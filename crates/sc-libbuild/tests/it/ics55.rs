@@ -60,10 +60,10 @@ fn build_kit() -> Option<Result<Built, Vec<Diagnostic>>> {
 }
 
 /// The codes of the build of the published files, sorted.
-const KNOWN_CODES: [&str; 24] = [
+const KNOWN_CODES: [&str; 23] = [
     "LB0008", "LB0009", "LB0010", "LB0012", "LB0019", "LB0020", "LB0021", "LB0028", "LB0033",
     "LB0035", "LB0036", "LB0043", "LB0079", "LB0099", "LB0117", "LB0126", "LB0129", "LB0130",
-    "LB0144", "LB0157", "LB0174", "LEF0003", "LEF0012", "LIB0005",
+    "LB0144", "LB0157", "LEF0003", "LEF0012", "LIB0005",
 ];
 
 fn print_all(d: &[Diagnostic]) {
@@ -104,7 +104,7 @@ fn every_vt_class_has_its_cells(b: &Built) {
         count("SVT"),
         count("LVT")
     );
-    assert_eq!((count("HVT"), count("SVT"), count("LVT")), (715, 715, 715));
+    assert_eq!((count("HVT"), count("SVT"), count("LVT")), (719, 719, 719));
     let m = |n: &str| b.library.masters.iter().find(|m| m.name == n).unwrap();
     assert_eq!(m("CLKINVX1_9TLVT").vt_class.as_deref(), Some("LVT"));
 }
@@ -169,29 +169,28 @@ fn the_sram_macros_have_their_pins(b: &Built) {
     assert_eq!(pins("ics55_ecos_sram_1024x32_m4_vt2"), 116);
 }
 
-/// The published LEF files name two input pins of the four Booth encoder cells `MET1` and
-/// `MET2`; the Liberty and Verilog files of the same release name them `M1` and `M2`. The build
-/// leaves those cells out, one `LB0174` warning each, and no other cell is affected.
-fn the_booth_encoder_cells_with_other_pin_names_are_left_out(b: &Built) {
-    let w: Vec<&str> = b
-        .diags
-        .iter()
-        .filter(|d| d.code().as_str() == "LB0174")
-        .map(|d| d.message.as_str())
-        .collect();
-    assert_eq!(w.len(), 12, "{w:?}");
+/// The LEF files of the four Booth encoder cells (`BENC*`) name their pins as Liberty and Verilog
+/// do (`M1`, `M2`), so the cells are built in every Vt class and no cell is left out (`LB0174`).
+fn the_booth_encoder_cells_are_built(b: &Built) {
     assert!(
-        w.iter()
-            .any(|m| m.starts_with("cell `BENCX1_9TSVT` is left out: ")
-                && m.ends_with("only in Liberty: `M1`, `M2`; only in LEF: `MET1`, `MET2`")),
-        "{w:?}"
+        b.diags.iter().all(|d| d.code().as_str() != "LB0174"),
+        "{:?}",
+        b.diags
+            .iter()
+            .filter(|d| d.code().as_str() == "LB0174")
+            .map(|d| d.message.as_str())
+            .collect::<Vec<_>>()
     );
-    assert!(
-        b.library
+    for vt in ["HVT", "SVT", "LVT"] {
+        let n = b
+            .library
             .masters
             .iter()
-            .all(|m| !m.name.starts_with("BENC"))
-    );
+            .filter(|m| m.name.starts_with("BENC") && m.vt_class.as_deref() == Some(vt))
+            .count();
+        assert_eq!(n, 4, "{vt}");
+    }
+    assert!(b.library.masters.iter().any(|m| m.name == "BENCX1_9TSVT"));
 }
 
 /// One build of the kit (nextest runs each test in its own process, and the build is about 4 GB,
@@ -211,5 +210,5 @@ fn the_kit_builds_one_library_with_the_known_diagnostics() {
     every_vt_class_has_its_cells(&b);
     the_io_cells_have_roles(&b);
     the_sram_macros_have_their_pins(&b);
-    the_booth_encoder_cells_with_other_pin_names_are_left_out(&b);
+    the_booth_encoder_cells_are_built(&b);
 }

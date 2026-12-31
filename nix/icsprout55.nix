@@ -1,5 +1,5 @@
 # The ICsprout55 55 nm open PDK of openecos-projects/icsprout55-pdk (Apache-2.0) at commit
-# c8af27462417697b366abfd0d438295e0a8517e6: the technology LEF `N551P6M_ecos.lef` (the digital
+# 526d0f743fb3b0e5e3dc47b8c2b5a2c604e3f0f7: the technology LEF `N551P6M_ecos.lef` (the digital
 # flow one: it has the wire capacitance and the implant layers the cell LEF files use), the LEF
 # files of the three 9-track basic cell libraries (HVT, SVT, LVT), and the I/O cell LEF files
 # (GPIO and pad) with the I/O Liberty file of the TT corner (core 1.20 V, I/O 3.30 V, 25 C). The
@@ -15,7 +15,7 @@ let
   src = fetchFromGitHub {
     owner = "openecos-projects";
     repo = "icsprout55-pdk";
-    rev = "c8af27462417697b366abfd0d438295e0a8517e6";
+    rev = "526d0f743fb3b0e5e3dc47b8c2b5a2c604e3f0f7";
     sparseCheckout = [
       "/LICENSE"
       "/prtech/techLEF/N551P6M_ecos.lef"
@@ -26,7 +26,7 @@ let
       "/IP/STD_cell/ICsprout55_SC9T_BASIC_LVT/lef"
     ];
     nonConeMode = true;
-    hash = "sha256-Pe33j8JK/MT8rTaIVYev52ptDLEKRa6026PK6IN9Z1k=";
+    hash = "sha256-Uvd67Y42p3li8y+/2tYu0aSSB1a3GhuyzlbpoZgHEG8=";
   };
   release = "https://github.com/openecos-projects/icsprout55-pdk/releases/download/v2-2026.10.28";
   # The TT 1.20 V 25 C Liberty file of one Vt class, unpacked from the release asset; the hash
