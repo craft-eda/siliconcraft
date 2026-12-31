@@ -569,17 +569,25 @@ Setup slack through the timer (`cargo xtask timer-table`, the checkpoints above,
 | `ibex.minimal` (2287, -298.5) | `est` | +114.7 | 146.1 | -121.0 |
 | | `table` | +96.4 | 125.0 | -236.7 |
 | | `trees` | +353.4 | 421.3 | -17.8 |
+| | `pattern` | +112.6 | 137.7 | -233.5 |
 | `cv32e40p.default` (2310, -260.6) | `est` | +43.6 | 107.8 | -54.6 |
 | | `table` | +78.3 | 109.0 | -86.1 |
 | | `trees` | +392.2 | 448.9 | +62.6 |
+| | `pattern` | +76.5 | 114.7 | -64.7 |
 | `ibex.full` (68440, -755.4) | `est` | +306.1 | 347.9 | -105.1 |
 | | `table` | +409.5 | 440.4 | -250.8 |
 | | `trees` | +1362.8 | 1405.2 | +904.8 |
+| | `pattern` | +502.4 | 538.6 | -146.5 |
 | `cvfpu.fp32_fma` (42, +650.7) | `est` | -452.6 | 492.3 | +90.0 |
 | | `table` | +27.6 | 33.0 | +684.3 |
 | | `trees` | +888.1 | 965.8 | +1724.4 |
+| | `pattern` | -25.4 | 30.0 | +618.9 |
 
-The table is closer to the reference than the estimate in the worst slack on all four designs and in mean and rms on `ibex.minimal` and `cvfpu.fp32_fma`; on `cv32e40p.default` and `ibex.full` its mean is more optimistic than the estimate's and its rms is no better (the length it is short by, the first gap below). The trees alone are far too optimistic: no detour factor and no jogs, 1.3 to 1.4 ns on `ibex.full`. The nets of the clock tree take the table with `--clock`; the reference keeps them on the estimate, so the row then also measures their change (rms 185 ps on `ibex.minimal`, 170 ps on `cv32e40p.default`). Full build and update of `ibex.full` (204886 nets), `est` against `table`, back to back on a host of load 70 to 100, so only the order of magnitude counts: build 20.7 and 19.7 s at 1 thread, 6.9 and 5.5 s at 8; the update after 1008 moved cells 17.9 and 15.4 s at 1 thread, 6.0 and 6.0 s at 8; peak resident set above the loaded design 379 and 431 MiB (build, 1 thread), 281 and 269 MiB (8).
+The table is closer to the reference than the estimate in the worst slack on all four designs and in mean and rms on `ibex.minimal` and `cvfpu.fp32_fma`; on `cv32e40p.default` and `ibex.full` its mean is more optimistic than the estimate's and its rms is no better (the length it is short by, the first gap below). The trees alone are far too optimistic: no detour factor and no jogs, 1.3 to 1.4 ns on `ibex.full`. The nets of the clock tree take the table with `--clock`; the reference keeps them on the estimate, so the row then also measures their change (rms 185 ps on `ibex.minimal`, 170 ps on `cv32e40p.default`). `pattern` is the same tables with no stored route: the pattern router of the estimate routes every net of the placement and the occupancy is that of those routes (it is made in 0.1 to 0.3 s on the three small designs and 6.0 s at 8 threads on `ibex.full`). It reads no route of the checkpoint, only its tile size, layers and reserve. It is shorter than the maze and detailed route, which `ibex.full` shows most (its mean error is +502 ps).
+
+**Why a net with no network is too fast, and the trap.** Over the data nets that have a route and an extraction (`--split`, sums over the nets; the three small designs and `ibex.full` agree within 0.03): the Steiner tree is 0.94 to 0.96 of the length of the network of the route, its capacitance per um 0.86 to 0.87 of the network's (the tree runs on the lowest layers, the route on the layers it chose), so its capacitance is 0.81 to 0.84 of the network's and 0.79 to 0.82 of the extraction (the network has 0.95 to 1.01 of the extraction), and its resistance 1.08 to 1.21 of the network's. Of the 16 to 19 percent of capacitance that the tree lacks, about 5 points are length and 13 points rate. The trap is the drop test (`--drop-every 10`): the networks of one net in ten are dropped, nothing moves, and the timer is built again. With the tree for those nets the setup slack of every endpoint rises on average by 24.9, 16.2, 118.9 and 44.2 ps (`ibex.minimal`, `cv32e40p.default`, `cvfpu.fp32_fma`, `ibex.full`): a net that falls from its network to the tree looks faster with nothing changed. With the pattern router as the source of the nets (the `pattern` table), the same drop gives -1.6, -5.0, -9.9 and -59.8 ps (rms 18.6, 21.3, 11.4 and 71.0): the net is routed again against the demand the estimate ended with, which still holds its old route, so it meets itself and is slightly slower; the worst slack moves by -0.2, -17.2 (`cv32e40p.default`), -13.5 and +0.3 ps.
+
+Full build and update of `ibex.full` (204886 nets) at the final commit, back to back on a host of load 50 to 70, so only the order of magnitude counts: build `est`, `table`, `pattern`, and `pattern` with every net routed by its source: 11.4, 18.8, 15.5 and 22.3 s at 1 thread, 6.2, 4.2, 8.8 and 8.6 s at 8; the update after 1008 moved cells 12.7, 14.9, 17.9 and 15.8 s at 1 thread, 8.5, 4.2, 10.9 and 5.0 s at 8; peak resident set above the loaded design 334, 304, 88 and 430 MiB (build, 1 thread). Routing every net by the source costs about 7 s more than serving them from the table at 1 thread (179000 nets, 40 us a net) and no measurable time at 8 threads.
 
 ### Known gaps
 

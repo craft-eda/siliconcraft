@@ -3658,7 +3658,9 @@ fn table_field() -> std::sync::Arc<sc_grid::rates::RateField> {
     let tiles = grid.len();
     let occ: Vec<LayerOcc> = (0..2)
         .map(|_| LayerOcc {
-            signal: (0..tiles).map(|t| 1.0 + (t % 5) as f32).collect(),
+            signal: (0..tiles)
+                .map(|t| 1.0 + f32::from(u8::try_from(t % 5).unwrap()))
+                .collect(),
             supply: vec![0.0; tiles],
             tracks: vec![10.0; tiles],
         })
