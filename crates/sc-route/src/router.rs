@@ -303,6 +303,17 @@ impl Schedule {
     }
 }
 
+/// The route of one net of [`PatternRouter::route_one`], in the form of a stored global route.
+#[derive(Clone, Debug, Default)]
+pub struct OneRoute {
+    /// The wires.
+    pub wires: Vec<crate::groute::GWire>,
+    /// The vias.
+    pub vias: Vec<crate::groute::GViaRow>,
+    /// The `GCell` of each pin, sorted, without repeats.
+    pub cells: Vec<(u16, u16)>,
+}
+
 /// The settings of a [`PatternRouter`].
 pub struct RouterParts {
     /// The grid and capacity.
@@ -622,6 +633,70 @@ impl PatternRouter {
     #[must_use]
     pub fn net_count(&self) -> usize {
         self.nets
+    }
+
+    /// Routes one net of `pins` (DBU, pin 0 the root) on its own against the demand the router
+    /// holds now, and stores nothing: the tree of the topology source, the layers by the
+    /// dynamic program of the estimate, the route as `GCell` wires and vias in `out`. The result
+    /// depends on the pins and on the demand alone, so any number of nets may be routed in
+    /// parallel, and the same net gives the same route until the router is estimated again.
+    /// The demand still holds the old route of a net that is routed again.
+    ///
+    /// # Errors
+    /// `RTE0004` for a pin outside the grid.
+    pub fn route_one(
+        &self,
+        pins: &[Point],
+        scratch: &mut Scratch,
+        out: &mut OneRoute,
+    ) -> Result<(), Diagnostic> {
+        out.wires.clear();
+        out.vias.clear();
+        out.cells.clear();
+        if pins.len() < 2 {
+            return Ok(());
+        }
+        let ctx = DpCtx {
+            grid: &self.p.grid,
+            cost: self.p.cost.as_ref(),
+            demand: Some(self.demand()),
+            history: None,
+            pin_layer: self.p.pin_layer,
+            z: false,
+        };
+        let mut buf = Vec::new();
+        let tree = self.p.topology.tree(pins, &mut buf);
+        let mut cells = Vec::with_capacity(tree.nodes.len());
+        for &p in &tree.nodes {
+            cells.push(self.p.grid.cell(p, 0)?);
+        }
+        let edges: Vec<[u32; 2]> = tree.edges.iter().map(|&(a, b)| [a, b]).collect();
+        let t = NetTree {
+            nodes: &tree.nodes,
+            cells: &cells,
+            edges: &edges,
+            pins: pins.len(),
+        };
+        let mut recs = Vec::new();
+        self.p.assign.assign(&ctx, &t, scratch, &mut recs);
+        let (mut runs, mut vias) = (Vec::new(), Vec::new());
+        pattern_wires(
+            &self.p.grid,
+            &t,
+            &recs,
+            self.p.pin_layer,
+            &mut runs,
+            &mut vias,
+        );
+        out.wires
+            .extend(runs.iter().map(|w| (w.layer, w.line, w.lo, w.hi)));
+        out.vias.extend(vias.iter().map(|v| (v.layer, v.x, v.y)));
+        for &p in pins {
+            out.cells.push(self.p.grid.cell(p, 0)?);
+        }
+        out.cells.sort_unstable();
+        out.cells.dedup();
+        Ok(())
     }
 
     /// Routes every net of `view`: both passes.

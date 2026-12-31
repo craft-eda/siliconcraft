@@ -15,6 +15,7 @@
 //! The field takes 1000 database units to the um, as the stored route does.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use sc_core::geom::{Point, Rect};
 use sc_core::id::NetId;
@@ -23,6 +24,29 @@ use sc_grid::rates::RateField;
 
 use crate::wire::NetPin;
 use crate::wire::unit_rc::{UnitRc, Vias};
+
+/// A router of single nets for the nets that have no valid network (an edited net, a net the
+/// stored route does not have): the pins of the net in, its network out. The answer depends on
+/// the pins and on what the source was made from alone, so any number of nets may be asked in
+/// parallel. `None` is a net the source cannot route (a pin without a place, a failed route):
+/// it takes the Steiner tree and is counted ([`TableCounts::trees`]).
+pub trait RouteSource: Send + Sync + std::fmt::Debug {
+    /// The network of net `net` with `pins` (the driver, then the sinks, as the timer has them).
+    fn network(&self, net: NetId, pins: &[NetPin]) -> Option<Arc<RcNet>>;
+}
+
+/// How the nets of a table were served, since it was made.
+#[derive(Debug, Default)]
+pub struct TableCounts {
+    /// Nets served by their network of the table.
+    pub network: AtomicU64,
+    /// Nets served by a route of the source.
+    pub routed: AtomicU64,
+    /// Nets with no network and no route: the Steiner tree priced by the tiles.
+    pub trees: AtomicU64,
+    /// Nets the source was asked for and could not route (a part of `trees`).
+    pub failed: AtomicU64,
+}
 
 /// The wire estimate from the tables of a design: the rate field, the layers the trees of nets
 /// with no global route run on, and the networks of the nets that have one.
@@ -37,6 +61,9 @@ pub struct TableWire {
     nets: Vec<Option<Arc<RcNet>>>,
     /// The rates of the whole design, for a wire with no place.
     mean: UnitRc,
+    /// The router of a net that has no valid network.
+    source: Option<Arc<dyn RouteSource>>,
+    counts: Arc<TableCounts>,
 }
 
 /// Two tables are the same only when they are one object: a new table is a new context of the
@@ -63,6 +90,8 @@ impl TableWire {
             layers,
             clock,
             nets,
+            source: None,
+            counts: Arc::new(TableCounts::default()),
             mean: UnitRc {
                 h: (0.0, 0.0),
                 v: (0.0, 0.0),
@@ -180,6 +209,21 @@ impl TableWire {
     /// `None` (the net takes the tree).
     #[must_use]
     pub fn network(&self, net: NetId, pins: &[NetPin]) -> Option<Arc<RcNet>> {
+        if let Some(rc) = self.stored_network(net, pins) {
+            self.counts.network.fetch_add(1, Ordering::Relaxed);
+            return Some(rc);
+        }
+        let source = self.source.as_ref()?;
+        if let Some(rc) = source.network(net, pins) {
+            self.counts.routed.fetch_add(1, Ordering::Relaxed);
+            return Some(rc);
+        }
+        self.counts.failed.fetch_add(1, Ordering::Relaxed);
+        None
+    }
+
+    /// The network of the table for `net`, when it was made for `pins`.
+    fn stored_network(&self, net: NetId, pins: &[NetPin]) -> Option<Arc<RcNet>> {
         let rc = self.nets.get(net.index())?.as_ref()?;
         let mut by_pin: Vec<(u32, Point)> = rc
             .nodes
@@ -207,13 +251,58 @@ impl TableWire {
         Some(Arc::clone(rc))
     }
 
-    /// The same estimate with no network: every net takes the tree priced by the tiles.
+    /// The same estimate with no network and no source: every net takes the tree priced by the
+    /// tiles.
     #[must_use]
     pub fn trees_only(&self) -> TableWire {
         TableWire {
             nets: Vec::new(),
+            source: None,
+            counts: Arc::new(TableCounts::default()),
             ..self.clone()
         }
+    }
+
+    /// The same estimate with `source` for the nets whose network is missing or no longer
+    /// valid.
+    #[must_use]
+    pub fn with_source(self, source: Arc<dyn RouteSource>) -> TableWire {
+        TableWire {
+            source: Some(source),
+            counts: Arc::new(TableCounts::default()),
+            ..self
+        }
+    }
+
+    /// The same estimate with the networks of the nets for which `keep` is false dropped.
+    #[must_use]
+    pub fn without_networks(&self, keep: impl Fn(NetId) -> bool) -> TableWire {
+        let nets = self
+            .nets
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                n.as_ref()
+                    .filter(|_| u32::try_from(i).is_ok_and(|i| keep(NetId::new(i))))
+                    .cloned()
+            })
+            .collect();
+        TableWire {
+            nets,
+            counts: Arc::new(TableCounts::default()),
+            ..self.clone()
+        }
+    }
+
+    /// How the nets were served so far.
+    #[must_use]
+    pub fn counts(&self) -> &TableCounts {
+        &self.counts
+    }
+
+    /// Counts a net served by the Steiner tree.
+    pub(crate) fn count_tree(&self) {
+        self.counts.trees.fetch_add(1, Ordering::Relaxed);
     }
 
     /// The number of nets that have an estimated network.

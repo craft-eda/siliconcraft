@@ -15,7 +15,7 @@ use serde::Serialize;
 use super::estimate::{
     Prepared, RouteEstimateParams, RouteEstimated, model_view, prepare, scope_of, summarize,
 };
-use sc_route::groute::{GViaRow, GWire, Groute, GrouteCapacity, GrouteGrid, GrouteLayer};
+use sc_route::groute::{Groute, GrouteCapacity};
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(RouteGlobalCmd));
@@ -108,47 +108,7 @@ fn um(v: f64, dbu: u32) -> f64 {
 
 /// The stored route of every net of `prep` with at least two pins.
 fn stored(prep: &Prepared, capacity: GrouteCapacity) -> Groute {
-    let r = prep.est.router();
-    let g = r.grid();
-    let [ax, ay] = g.tiles().axis();
-    let mut out = Groute::new(GrouteGrid {
-        xs: ax.edges().to_vec(),
-        ys: ay.edges().to_vec(),
-        layers: prep
-            .layers
-            .iter()
-            .enumerate()
-            .map(|(l, x)| GrouteLayer {
-                name: x.name.clone(),
-                horizontal: g.horizontal(l),
-            })
-            .collect(),
-        pin_layer: r.pin_layer(),
-        capacity: Some(capacity),
-    });
-    let (mut runs, mut vias, mut pins) = (Vec::new(), Vec::new(), Vec::new());
-    let mut wires: Vec<GWire> = Vec::new();
-    let mut vrows: Vec<GViaRow> = Vec::new();
-    for net in 0..r.net_count() {
-        r.pin_cells(net, &mut pins);
-        if pins.len() < 2 {
-            continue;
-        }
-        pins.sort_unstable();
-        pins.dedup();
-        r.wires(net, &mut runs, &mut vias);
-        wires.clear();
-        wires.extend(runs.iter().map(|w| (w.layer, w.line, w.lo, w.hi)));
-        vrows.clear();
-        vrows.extend(vias.iter().map(|v| (v.layer, v.x, v.y)));
-        out.push(
-            u32::try_from(net).unwrap_or(u32::MAX),
-            &wires,
-            &vrows,
-            &pins,
-        );
-    }
-    out
+    super::wire_table::groute_of(prep.est.router(), &prep.layers, capacity)
 }
 
 impl Command<Ctx> for RouteGlobalCmd {

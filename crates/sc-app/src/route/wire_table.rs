@@ -12,19 +12,32 @@
 
 use std::sync::Arc;
 
+use sc_api::knob::Knobs as _;
 use sc_core::geom::Point;
+use sc_core::id::NetId;
 use sc_core::id::{LayerId, PinId};
 use sc_db::library::model::{Direction, LayerKind};
 use sc_db::{Design, RcNet, RcNode, Snapshot};
+use sc_grid::layers::RoutingLayer;
 use sc_grid::rates::{LayerOcc, LayerRate, LengthLaw, RateField};
 use sc_grid::tiles::TileGrid;
+use sc_kernel::Env;
 use sc_kernel::Job;
 use sc_rcx_rules::{Expect, MetalGeom, Rules};
-use sc_route::RouteGrid;
-use sc_route::groute::{GROUTE, Groute};
+use sc_route::groute::{
+    GROUTE, GViaRow, GWire, Groute, GrouteCapacity, GrouteGrid, GrouteLayer, NetRoute,
+};
+use sc_route::pattern::Scratch;
+use sc_route::router::OneRoute;
 use sc_route::wire_model::{occupancy, run_laws};
-use sc_route::wire_network::{Network, net_parasitics_pins};
-use sc_timing::para::TableWire;
+use sc_route::wire_network::{Network, net_network, net_parasitics_pins};
+use sc_route::{PatternEstimator, PatternRouter, RouteGlobalKnobs, RouteGrid, RouteMazeKnobs};
+use sc_steiner::{Lut, SteinerKnobs};
+use sc_timing::TimingKnobs;
+use sc_timing::para::{RouteSource, TableWire};
+use sc_timing::wire::NetPin;
+
+use super::estimate::{model_view, prepare, scope_of};
 
 /// What the rate field of a stored route is built from.
 pub struct Inputs {
@@ -285,26 +298,20 @@ pub fn rc_net(n: &Network, pins: &[PinAt], positions: &[usize]) -> RcNet {
     }
 }
 
-/// The estimate of the global route stored in `snap` under the tables `rules`: the rate field
-/// and the network of every net with two or more pins that has a route. `clock` lets the nets of
-/// the clock network take it too. The tables are the argument `rules`, the one place the source of the tables
-/// is chosen.
-///
-/// # Errors
-/// As [`inputs`]; the text of the checkpoint having no global route; `STN0001`.
-pub fn table(
-    snap: &Snapshot,
-    rules: &Rules,
-    clock: bool,
-    job: &Job,
-) -> Result<Arc<TableWire>, String> {
-    let d = &snap.design;
-    let g = d
-        .ext::<Groute>(&GROUTE)
-        .ok_or("the design has no global route")?;
+/// The pieces of the estimate of a route: the field, the lowest layers and the network of every
+/// net with two or more pins.
+struct Core {
+    field: Arc<RateField>,
+    layers: [usize; 2],
+    nets: Vec<Option<Arc<RcNet>>>,
+    positions: Vec<usize>,
+}
+
+/// The field and the networks of the route `g` of `snap` under the tables `rules`.
+fn core_of(snap: &Snapshot, g: &Groute, rules: &Rules, job: &Job) -> Result<Core, String> {
     let inp = inputs(snap, g, rules, job)?;
     let field = inp.field();
-    let pins = pins_of(d);
+    let pins = pins_of(&snap.design);
     let pins_fn = |net: u32, out: &mut Vec<(i64, i64)>| {
         out.extend(pins[net as usize].iter().map(|p| (p.x, p.y)));
     };
@@ -317,10 +324,193 @@ pub fn table(
         }
     }
     let [h, v] = inp.rg.lowest();
-    Ok(Arc::new(TableWire::new(
-        Arc::new(field),
-        [usize::from(h), usize::from(v)],
-        clock,
+    Ok(Core {
+        field: Arc::new(field),
+        layers: [usize::from(h), usize::from(v)],
         nets,
-    )))
+        positions: inp.positions,
+    })
+}
+
+/// The estimate of the global route stored in `snap` under the tables `rules`: the rate field
+/// and the network of every net with two or more pins that has a route. `clock` lets the nets of
+/// the clock network take it too. The tables are the argument `rules`, the one place the source
+/// of the tables is chosen.
+///
+/// # Errors
+/// As [`inputs`]; the text of the checkpoint having no global route; `STN0001`.
+pub fn table(
+    snap: &Snapshot,
+    rules: &Rules,
+    clock: bool,
+    job: &Job,
+) -> Result<Arc<TableWire>, String> {
+    let g = snap
+        .design
+        .ext::<Groute>(&GROUTE)
+        .ok_or("the design has no global route")?;
+    let c = core_of(snap, g, rules, job)?;
+    Ok(Arc::new(TableWire::new(c.field, c.layers, clock, c.nets)))
+}
+
+/// The stored route of every net of `router` with at least two pins: its final routes as `GCell`
+/// wires and vias, on the grid and layers of the router.
+pub(super) fn groute_of(
+    router: &PatternRouter,
+    layers: &[RoutingLayer],
+    capacity: GrouteCapacity,
+) -> Groute {
+    let grid = router.grid();
+    let [ax, ay] = grid.tiles().axis();
+    let mut out = Groute::new(GrouteGrid {
+        xs: ax.edges().to_vec(),
+        ys: ay.edges().to_vec(),
+        layers: layers
+            .iter()
+            .enumerate()
+            .map(|(l, x)| GrouteLayer {
+                name: x.name.clone(),
+                horizontal: grid.horizontal(l),
+            })
+            .collect(),
+        pin_layer: router.pin_layer(),
+        capacity: Some(capacity),
+    });
+    let (mut runs, mut vias, mut pins) = (Vec::new(), Vec::new(), Vec::new());
+    let mut wires: Vec<GWire> = Vec::new();
+    let mut vrows: Vec<GViaRow> = Vec::new();
+    for net in 0..router.net_count() {
+        router.pin_cells(net, &mut pins);
+        if pins.len() < 2 {
+            continue;
+        }
+        pins.sort_unstable();
+        pins.dedup();
+        router.wires(net, &mut runs, &mut vias);
+        wires.clear();
+        wires.extend(runs.iter().map(|w| (w.layer, w.line, w.lo, w.hi)));
+        vrows.clear();
+        vrows.extend(vias.iter().map(|v| (v.layer, v.x, v.y)));
+        out.push(
+            u32::try_from(net).unwrap_or(u32::MAX),
+            &wires,
+            &vrows,
+            &pins,
+        );
+    }
+    out
+}
+
+/// The environment the router of a stored route was made in: the knobs of its capacity inputs
+/// and the defaults of the other namespaces the router reads.
+fn env_of(inputs: &GrouteCapacity, job: &Job) -> Env {
+    let mut knobs = crate::route::map::knobs_of(inputs);
+    for d in RouteGlobalKnobs::defs()
+        .into_iter()
+        .chain(RouteMazeKnobs::defs())
+        .chain(TimingKnobs::defs())
+    {
+        knobs.insert(d.name.clone(), d.default.clone());
+    }
+    Env {
+        job: job.clone(),
+        knobs,
+        ..Env::default()
+    }
+}
+
+/// The estimate with no stored route: the pattern router of the estimate (`route.estimate`: the
+/// trees, the layers by dynamic program, one rip-up pass) routes every net of the placement of
+/// `snap` on the grid, the layers and the reserve of `inputs`; the occupancy of the tiles, and
+/// so the rates, are those of these routes, and each net has its network from its route. The
+/// router stays in the table as its [`RouteSource`]: a net whose network is gone (an edited net)
+/// is routed on its own against the demand the estimate ended with, which is not updated.
+///
+/// # Errors
+/// As [`table`], and the errors of the placement model, the capacity and the router.
+pub fn pattern_table(
+    snap: &Snapshot,
+    inputs: &GrouteCapacity,
+    rules: &Rules,
+    clock: bool,
+    job: &Job,
+) -> Result<Arc<TableWire>, String> {
+    let mut env = env_of(inputs, job);
+    let text = |d: sc_api::diag::Diagnostic| d.message;
+    let scope =
+        scope_of(&env, inputs.tile_um(), &inputs.min_layer, &inputs.max_layer).map_err(text)?;
+    let full = (
+        RouteGlobalKnobs::from_values(&env.knobs).map_err(text)?,
+        RouteMazeKnobs::from_values(&env.knobs).map_err(text)?,
+    );
+    let mut prep = prepare(&mut env, snap, &scope, full).map_err(text)?;
+    {
+        let view = model_view(&prep.model);
+        prep.est.router_mut().estimate(&view, job).map_err(text)?;
+    }
+    let g = groute_of(prep.est.router(), &prep.layers, inputs.clone());
+    let c = core_of(snap, &g, rules, job)?;
+    let source = PatternSource {
+        est: prep.est,
+        field: Arc::clone(&c.field),
+        positions: c.positions,
+        lut: Lut::load().map_err(text)?,
+        knobs: SteinerKnobs::min_length(),
+    };
+    Ok(Arc::new(
+        TableWire::new(c.field, c.layers, clock, c.nets).with_source(Arc::new(source)),
+    ))
+}
+
+/// The pattern router of a table as the source of the networks of nets that have none.
+struct PatternSource {
+    est: PatternEstimator,
+    field: Arc<RateField>,
+    positions: Vec<usize>,
+    lut: &'static Lut,
+    knobs: SteinerKnobs,
+}
+
+impl std::fmt::Debug for PatternSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PatternSource")
+    }
+}
+
+impl RouteSource for PatternSource {
+    fn network(&self, net: NetId, pins: &[NetPin]) -> Option<Arc<RcNet>> {
+        let pts: Vec<Point> = pins.iter().map(|p| p.at).collect::<Option<_>>()?;
+        let router = self.est.router();
+        let mut one = OneRoute::default();
+        router
+            .route_one(&pts, &mut Scratch::default(), &mut one)
+            .ok()?;
+        let at: Vec<(i64, i64)> = pts
+            .iter()
+            .map(|p| (i64::from(p.x), i64::from(p.y)))
+            .collect();
+        let route = NetRoute {
+            net: net.raw(),
+            wires: &one.wires,
+            vias: &one.vias,
+            pins: &one.cells,
+        };
+        let np = net_network(
+            &route,
+            &at,
+            router.grid(),
+            &self.field,
+            (&self.knobs, self.lut),
+        );
+        let pin_at: Vec<PinAt> = pins
+            .iter()
+            .zip(&pts)
+            .map(|(p, pt)| PinAt {
+                pin: (!p.port).then(|| PinId::new(p.id)),
+                x: i64::from(pt.x),
+                y: i64::from(pt.y),
+            })
+            .collect();
+        Some(Arc::new(rc_net(&np.network?, &pin_at, &self.positions)))
+    }
 }

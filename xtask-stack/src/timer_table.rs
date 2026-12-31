@@ -63,6 +63,18 @@ pub struct Options {
     /// The instances moved by the incremental update: every N-th.
     #[arg(long, default_value = "200")]
     pub move_every: usize,
+    /// Also the row `pattern`: every net routed by the pattern router of the estimate on the
+    /// grid of the stored route (the stored routes are not read), the occupancy from those routes.
+    #[arg(long)]
+    pub pattern: bool,
+    /// The drop test: drop the networks of the nets whose row is not a multiple of N, move
+    /// nothing, and report the change of the slack (0 is off).
+    #[arg(long, default_value = "0")]
+    pub drop_every: u32,
+    /// Split the capacitance and resistance per net into length, rate and resistance, for the
+    /// tree form against the network form against the extraction.
+    #[arg(long)]
+    pub split: bool,
 }
 
 /// kiB of `key` in `/proc/self/status`.
@@ -153,11 +165,7 @@ fn truth_of(
     let (mut db, _scratch) = load(&o.checkpoint)?;
     let snap = db.snapshot();
     let d = &snap.design;
-    let g = d.ext::<Groute>(&GROUTE).context("no global route")?;
-    let inp = wire_table::inputs(&snap, g, rules, job).map_err(|e| anyhow!("{e}"))?;
-    let metal_of = |l: LayerId| inp.metal_of_layer.get(l.index()).copied().flatten();
-    let (nets, _diags) =
-        sc_extract::extract(&snap, rules, &metal_of, job).map_err(|e| anyhow!("{}", e.message))?;
+    let nets = extract_all(&snap, rules, job)?;
     let rc_corner = d
         .corners
         .first()
@@ -203,10 +211,201 @@ fn write_table(
     Ok(())
 }
 
+/// Runs `f` on `threads` threads; the text of its error.
+fn in_pool<T: Send>(threads: usize, f: impl FnOnce() -> Result<T, String> + Send) -> Result<T> {
+    sc_kernel::pool::run_at(threads, f)
+        .map_err(|e| anyhow!("{}", e.message))?
+        .map_err(|e| anyhow!("{e}"))
+}
+
+/// The extraction of every net of the design.
+fn extract_all(
+    snap: &sc_db::Snapshot,
+    rules: &sc_rcx_rules::Rules,
+    job: &Job,
+) -> Result<Vec<(NetId, sc_db::RcNet)>> {
+    let g = snap
+        .design
+        .ext::<Groute>(&GROUTE)
+        .context("no global route")?;
+    let inp = wire_table::inputs(snap, g, rules, job).map_err(|e| anyhow!("{e}"))?;
+    let metal_of = |l: LayerId| inp.metal_of_layer.get(l.index()).copied().flatten();
+    let (nets, _diags) =
+        sc_extract::extract(snap, rules, &metal_of, job).map_err(|e| anyhow!("{}", e.message))?;
+    Ok(nets)
+}
+
+/// The sums of one net in the three forms.
+struct Split {
+    net: u32,
+    ext: (f64, f64),
+    network: (f64, f64, f64),
+    tree: (f64, f64, f64),
+}
+
+/// The capacitance (fF), resistance (kOhm) and length (um) of the Steiner tree of `pts` priced
+/// by `table`: the wire of its edges and a stack for each pin and each bend.
+fn tree_sums(table: &TableWire, pts: &[(Point, u32)], lut: &sc_steiner::Lut) -> (f64, f64, f64) {
+    let tree = sc_steiner::steiner(pts, &sc_steiner::SteinerKnobs::min_length(), lut);
+    let via = table.tree_unit().via;
+    let (mut cap, mut res, mut len) = (0.0, 0.0, 0.0);
+    res += via.pin[0] * f64::from(u32::try_from(pts.len()).unwrap_or(0));
+    for &(from, to) in &tree.edges {
+        let (p, q) = (tree.nodes[from as usize], tree.nodes[to as usize]);
+        let (r, c) = table.edge(p, q);
+        res += r;
+        cap += c;
+        len += (f64::from(p.x - q.x).abs() + f64::from(p.y - q.y).abs()) / 1000.0;
+        if p.x != q.x && p.y != q.y {
+            res += via.bend;
+        }
+    }
+    (cap, res, len)
+}
+
+fn ratio(a: f64, b: f64) -> f64 {
+    if b > 0.0 { a / b } else { f64::NAN }
+}
+
+/// Prints the sums of `rows` over the nets of `name`.
+fn print_split(name: &str, rows: &[&Split]) {
+    let sum = |f: &dyn Fn(&Split) -> f64| rows.iter().map(|r| f(r)).sum::<f64>();
+    let (c_ext, r_ext) = (sum(&|r| r.ext.0), sum(&|r| r.ext.1));
+    let (c_net, r_net, l_net) = (
+        sum(&|r| r.network.0),
+        sum(&|r| r.network.1),
+        sum(&|r| r.network.2),
+    );
+    let (c_tre, r_tre, l_tre) = (sum(&|r| r.tree.0), sum(&|r| r.tree.1), sum(&|r| r.tree.2));
+    println!(
+        "split {name}: {} nets; length tree/network {:.3}; rate fF/um tree {:.4} network {:.4} (tree/network {:.3}); C tree/ext {:.3} network/ext {:.3} tree/network {:.3}; R tree/ext {:.3} network/ext {:.3} tree/network {:.3}",
+        rows.len(),
+        ratio(l_tre, l_net),
+        ratio(c_tre, l_tre),
+        ratio(c_net, l_net),
+        ratio(ratio(c_tre, l_tre), ratio(c_net, l_net)),
+        ratio(c_tre, c_ext),
+        ratio(c_net, c_ext),
+        ratio(c_tre, c_net),
+        ratio(r_tre, r_ext),
+        ratio(r_net, r_ext),
+        ratio(r_tre, r_net),
+    );
+}
+
+/// The split of the capacitance, resistance and length of the nets of the stored route, and the
+/// same over the nets the drop test takes (`every`).
+fn split(
+    snap: &sc_db::Snapshot,
+    rules: &sc_rcx_rules::Rules,
+    clock_nets: &BTreeSet<NetId>,
+    table: &TableWire,
+    every: u32,
+    job: &Job,
+) -> Result<()> {
+    let d = &snap.design;
+    let g = d.ext::<Groute>(&GROUTE).context("no global route")?;
+    let inp = wire_table::inputs(snap, g, rules, job).map_err(|e| anyhow!("{e}"))?;
+    let field = inp.field();
+    let pins = wire_table::pins_of(d);
+    let pins_fn = |net: u32, out: &mut Vec<(i64, i64)>| {
+        out.extend(pins[net as usize].iter().map(|p| (p.x, p.y)));
+    };
+    let nets = sc_route::wire_network::net_parasitics_pins(g, &inp.rg, &field, &pins_fn)
+        .map_err(|e| anyhow!("{}", e.message))?;
+    let ext: BTreeMap<NetId, (f64, f64)> = extract_all(snap, rules, job)?
+        .iter()
+        .map(|(n, rc)| (*n, (rc.gnd.iter().sum(), rc.res.iter().map(|r| r.2).sum())))
+        .collect();
+    let lut = sc_steiner::Lut::load().map_err(|e| anyhow!("{}", e.message))?;
+    let mut rows = Vec::new();
+    for np in nets {
+        let id = NetId::new(np.rc.net);
+        let at = &pins[np.rc.net as usize];
+        let Some(&e) = ext.get(&id) else { continue };
+        if clock_nets.contains(&id) || at.len() < 2 {
+            continue;
+        }
+        let pts: Vec<(Point, u32)> = at
+            .iter()
+            .enumerate()
+            .filter_map(|(k, p)| {
+                Some((
+                    Point {
+                        x: i32::try_from(p.x).ok()?,
+                        y: i32::try_from(p.y).ok()?,
+                    },
+                    u32::try_from(k).ok()?,
+                ))
+            })
+            .collect();
+        rows.push(Split {
+            net: np.rc.net,
+            ext: e,
+            network: (np.rc.c_ff, np.rc.r_kohm, np.rc.len_um.iter().sum()),
+            tree: tree_sums(table, &pts, lut),
+        });
+    }
+    let all: Vec<&Split> = rows.iter().collect();
+    print_split("all data nets", &all);
+    if every > 0 {
+        let some: Vec<&Split> = rows.iter().filter(|r| r.net % every == 0).collect();
+        print_split(&format!("every {every}th net (the drop test)"), &some);
+    }
+    Ok(())
+}
+
+/// The drop test: the networks of the nets whose row is a multiple of `every` are dropped, and
+/// nothing moves; the table gives them its tree, a source routes them again.
+fn drop_test(
+    db: &Db,
+    arms: &[(&str, Option<Arc<TableWire>>)],
+    rows: &[(&str, Vec<(usize, f64)>)],
+    every: u32,
+    job: &Job,
+) -> Result<()> {
+    for (name, tbl) in arms {
+        let Some(tbl) = tbl
+            .as_ref()
+            .filter(|_| *name == "table" || *name == "pattern")
+        else {
+            continue;
+        };
+        let full = &rows.iter().find(|r| r.0 == *name).context("row")?.1;
+        let dropped = Arc::new(tbl.without_networks(|n| n.raw() % every != 0));
+        let (mut t, _p) = timer_with(db, Some(Arc::clone(&dropped)), job)?;
+        let after = slacks(&mut t)?;
+        let (n, mean, rms, wns) = judge(&after, full);
+        let (_, _, _, wns_full) = judge(full, full);
+        println!(
+            "  drop {name:7} every {every}th net, nothing moved: mean change {mean:+8.2} ps  rms {rms:7.2} ps  WNS {wns_full:.1} -> {wns:.1}  n {n}  {}",
+            counts_text(&dropped)
+        );
+    }
+    Ok(())
+}
+
+/// How the nets of a table were served.
+fn counts_text(t: &TableWire) -> String {
+    let c = t.counts();
+    let get = |a: &std::sync::atomic::AtomicU64| a.load(std::sync::atomic::Ordering::Relaxed);
+    format!(
+        "[networks {} routed {} trees {} (failed {})]",
+        get(&c.network),
+        get(&c.routed),
+        get(&c.trees),
+        get(&c.failed)
+    )
+}
+
 /// Runs the command.
 ///
 /// # Errors
 /// An unreadable file, a checkpoint without a global route, a failure of the timer.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "wall time is what the command measures"
+)]
 pub fn run(o: &Options) -> Result<()> {
     let job = Job::default();
     let (db, _scratch) = load(&o.checkpoint)?;
@@ -221,20 +420,32 @@ pub fn run(o: &Options) -> Result<()> {
         .into_iter()
         .collect();
     println!("{} clock nets, {} nets", clock_nets.len(), d.nets.len());
-    let table = sc_kernel::pool::run_at(o.threads, || {
+    let g = d.ext::<Groute>(&GROUTE).context("no global route")?;
+    let table = in_pool(o.threads, || {
         wire_table::table(&snap, &rules, o.clock, &job)
-    })
-    .map_err(|e| anyhow!("{}", e.message))?
-    .map_err(|e| anyhow!("{e}"))?;
+    })?;
     println!("estimated networks: {}", table.network_count());
-    let trees = Arc::new(table.trees_only());
-    let mut rows: Vec<(&str, Vec<(usize, f64)>)> = Vec::new();
-    for (name, tbl) in [
+    let mut arms: Vec<(&str, Option<Arc<TableWire>>)> = vec![
         ("est", None),
         ("table", Some(Arc::clone(&table))),
-        ("trees", Some(trees)),
-    ] {
-        let (mut t, _para) = timer_with(&db, tbl, &job)?;
+        ("trees", Some(Arc::new(table.trees_only()))),
+    ];
+    if o.pattern {
+        let cap = g.grid.capacity.as_ref().context("no capacity inputs")?;
+        let t0 = std::time::Instant::now();
+        let pt = in_pool(o.threads, || {
+            wire_table::pattern_table(&snap, cap, &rules, o.clock, &job)
+        })?;
+        println!(
+            "pattern table: {} networks, made in {:.1} s",
+            pt.network_count(),
+            t0.elapsed().as_secs_f64()
+        );
+        arms.push(("pattern", Some(pt)));
+    }
+    let mut rows: Vec<(&str, Vec<(usize, f64)>)> = Vec::new();
+    for (name, tbl) in &arms {
+        let (mut t, _para) = timer_with(&db, tbl.clone(), &job)?;
         rows.push((name, slacks(&mut t)?));
     }
     let truth = truth_of(o, &rules, &clock_nets, &job)?;
@@ -244,10 +455,11 @@ pub fn run(o: &Options) -> Result<()> {
         truth.len(),
         load_average()
     );
-    for (name, row) in &rows {
+    for ((name, row), (_, tbl)) in rows.iter().zip(&arms) {
         let (n, mean, rms, wns) = judge(row, &truth);
+        let served = tbl.as_ref().map(|t| counts_text(t)).unwrap_or_default();
         println!(
-            "  {name:6} mean err {mean:+8.1} ps  rms {rms:7.1} ps  WNS {wns:8.1} (truth {truth_wns:.1})  n {n}"
+            "  {name:7} mean err {mean:+8.1} ps  rms {rms:7.1} ps  WNS {wns:8.1} (truth {truth_wns:.1})  n {n}  {served}"
         );
     }
     if let Some(p) = &o.out {
@@ -255,9 +467,15 @@ pub fn run(o: &Options) -> Result<()> {
             rows.iter().map(|(n, r)| (*n, r.as_slice())).collect();
         write_table(p, &view, &truth)?;
     }
+    if o.drop_every > 0 {
+        drop_test(&db, &arms, &rows, o.drop_every, &job)?;
+    }
+    if o.split {
+        split(&snap, &rules, &clock_nets, &table, o.drop_every, &job)?;
+    }
     for &threads in &o.bench {
-        for (name, tbl) in [("est", None), ("table", Some(Arc::clone(&table)))] {
-            bench_row(o, name, tbl, threads, &job)?;
+        for (name, tbl) in arms.iter().filter(|a| a.0 != "trees") {
+            bench_row(o, name, tbl.clone(), threads, &job)?;
         }
     }
     Ok(())

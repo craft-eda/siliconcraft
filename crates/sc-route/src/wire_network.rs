@@ -126,29 +126,43 @@ pub fn net_parasitics_pins(
         for r in &routes[chunk * NET_CHUNK..((chunk + 1) * NET_CHUNK).min(routes.len())] {
             at.clear();
             pins(r.net, &mut at);
-            let mut build = Build {
-                total: NetRc {
-                    net: r.net,
-                    len_um: vec![0.0; field.layers().len()],
-                    ..NetRc::default()
-                },
-                net: Network::default(),
-            };
-            if at.len() >= 2 {
-                if r.wires.is_empty() {
-                    tree_network(&at, grid, field, (&knobs, lut), &mut build);
-                } else {
-                    wired_network(r, &at, grid, field, &mut build);
-                }
-            }
-            out.push(NetParasitics {
-                rc: build.total,
-                network: (at.len() >= 2).then_some(build.net),
-            });
+            out.push(net_network(r, &at, grid, field, (&knobs, lut)));
         }
         Ok(out)
     })?;
     Ok(parts.into_iter().flatten().collect())
+}
+
+/// The sums and the network of one net `r` with its pins `at` (DBU, in the order the caller
+/// numbers them): the runs of `r` when it has any, else the tree of the pins. The network is
+/// `None` for fewer than two pins.
+#[must_use]
+pub fn net_network(
+    r: &NetRoute<'_>,
+    at: &[(i64, i64)],
+    grid: &RouteGrid,
+    field: &RateField,
+    (knobs, lut): (&SteinerKnobs, &Lut),
+) -> NetParasitics {
+    let mut build = Build {
+        total: NetRc {
+            net: r.net,
+            len_um: vec![0.0; field.layers().len()],
+            ..NetRc::default()
+        },
+        net: Network::default(),
+    };
+    if at.len() >= 2 {
+        if r.wires.is_empty() {
+            tree_network(at, grid, field, (knobs, lut), &mut build);
+        } else {
+            wired_network(r, at, grid, field, &mut build);
+        }
+    }
+    NetParasitics {
+        rc: build.total,
+        network: (at.len() >= 2).then_some(build.net),
+    }
 }
 
 /// A net with no stored wire: the tree of its pins, each pin joined to the tree through the

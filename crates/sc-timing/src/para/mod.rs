@@ -41,7 +41,7 @@ pub use estimator::{
     BufReq, DIRTY_LOG_LEN, Estimator, Fingerprint, ParaStats, Placed, RcSummary, fingerprint,
 };
 pub use hypo::{HypoPin, hypothetical_net, hypothetical_net_len, hypothetical_net_of};
-pub use table::TableWire;
+pub use table::{RouteSource, TableCounts, TableWire};
 pub use write::{NetParasitics, Parasitics, net_parasitics};
 
 /// What the timer tells the estimator about one net that has a wire model.
@@ -887,11 +887,14 @@ pub fn table_or(
 ) -> Result<(NetWire, Vec<Fallback>), Diagnostic> {
     if spec.stored.is_none()
         && let Some(t) = env.table.filter(|t| t.applies(spec.clock_unit))
-        && let Some(net) = t.network(key, &spec.pins)
-        && let Ok((mut w, fb)) = wire_of_rc(spec, &net)
     {
-        w.rc = RcState::Estimated;
-        return Ok((w, fb));
+        if let Some(net) = t.network(key, &spec.pins)
+            && let Ok((mut w, fb)) = wire_of_rc(spec, &net)
+        {
+            w.rc = RcState::Estimated;
+            return Ok((w, fb));
+        }
+        t.count_tree();
     }
     stored_or(spec, estimate)
 }
