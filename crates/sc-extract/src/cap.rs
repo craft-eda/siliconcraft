@@ -114,12 +114,131 @@ fn same_net_row(row: (f64, f64), ctx: Context, same: bool, source: bool) -> (f64
     }
 }
 
+/// What was reported for a net already, and where it goes: a note once per kind, metal,
+/// neighbourhood and width, not once per piece.
+struct Notes<'a> {
+    issues: &'a mut Vec<Issue>,
+    reported: BTreeSet<(u8, u8, Context, Dbu)>,
+}
+
+/// A wire with the metal and the track pitch of its layer.
+struct CutSite<'a> {
+    wire: &'a Wire,
+    pitch: i64,
+    metal: u8,
+}
+
+/// The neighbourhood of a cut that has a table, the exact one or the simplest that has one, with
+/// the notes of a missing table, a fallback and a clamped width; `None` when no table fits.
+fn cut_context(
+    notes: &mut Notes<'_>,
+    rules: &Rules,
+    tech: &Tech,
+    site: &CutSite<'_>,
+    width_um: f64,
+    c: &Cut,
+) -> Option<Context> {
+    let (metal, wire) = (site.metal, site.wire);
+    let ctx_list = Context::candidates(c.below, c.above);
+    let Some((k, ctx)) = ctx_list
+        .iter()
+        .enumerate()
+        .find(|(_, ctx)| rules.lookup(metal, **ctx, width_um, tech.far_um).is_some())
+        .map(|(k, c)| (k, *c))
+    else {
+        if notes.reported.insert((0, metal, ctx_list[0], 0)) {
+            notes.issues.push(Issue::new(
+                IssueKind::NoTable,
+                format!("metal {metal}, {}", ctx_list[0]),
+            ));
+        }
+        return None;
+    };
+    if k > 0 && notes.reported.insert((1, metal, ctx_list[0], 0)) {
+        notes.issues.push(Issue::new(
+            IssueKind::Fallback,
+            format!("metal {metal}, {} replaced by {ctx}", ctx_list[0]),
+        ));
+    }
+    if let Some(&nw) = tech.narrowest.get(&(metal, ctx))
+        && width_um < nw
+        && notes.reported.insert((2, metal, ctx, wire.width))
+    {
+        notes.issues.push(Issue::new(
+            IssueKind::Clamped,
+            format!(
+                "metal {metal}, {ctx}: a wire of {width_um} um is narrower than the narrowest table ({nw} um)"
+            ),
+        ));
+    }
+    Some(ctx)
+}
+
+/// The two sides of a cut: the fringe and coupling per um of the low side and of the high side,
+/// the neighbourhood of the low side and the length in um.
+struct CutCaps {
+    low_ctx: Context,
+    lo: (f64, f64),
+    hi: (f64, f64),
+    len_um: f64,
+}
+
+/// The fringe and coupling per um of the two sides of a cut in the neighbourhood `ctx`.
+fn cut_caps(rules: &Rules, tech: &Tech, site: &CutSite<'_>, c: &Cut, ctx: Context) -> CutCaps {
+    let (metal, far_um) = (site.metal, tech.far_um);
+    let width_um = f64::from(site.wire.width) / 1000.0;
+    // The fringe and coupling per um of one side, in a context and for a width.
+    let per_um = |ctx: Context, width_um: f64, spacing: Option<i64>| -> (f64, f64) {
+        #[allow(clippy::cast_precision_loss, reason = "a spacing is far below 2^53")]
+        let d_um = spacing.map_or(far_um, |s| (s as f64 / 1000.0).min(far_um));
+        rules
+            .lookup(metal, ctx, width_um, d_um)
+            .map_or((0.0, 0.0), |r| (r.fringe, r.coupling))
+    };
+    // The pair of a wire and its neighbour on the low side is measured with the
+    // neighbour as source (`measureRC`: the wire of the lower track): its context and
+    // its width give the row for both wires.
+    let (low_ctx, low_w) = low_row(rules, metal, far_um, c.low_ctx).unwrap_or((ctx, width_um));
+    let row_of = |ctx: Context, w: f64, spacing: Option<i64>, same: bool, source: bool| {
+        same_net_row(per_um(ctx, w, spacing), ctx, same, source)
+    };
+    CutCaps {
+        low_ctx,
+        lo: row_of(low_ctx, low_w, c.low, c.low_same, false),
+        hi: row_of(ctx, width_um, c.high, c.high_same, true),
+        len_um: f64::from(c.t1 - c.t0) / 1000.0,
+    }
+}
+
+/// Adds the capacitance `len_um * row` of one side of a cut in `ctx` to the terms of the net
+/// and, with a probe class `cls`, to the probe sums.
+fn record_side(
+    terms: &mut Terms,
+    seen: &mut [crate::probe::ClassSums],
+    cls: Option<usize>,
+    metal: u8,
+    ctx: Context,
+    len_um: f64,
+    row: (f64, f64),
+) {
+    if let Some(g) = Group::of(ctx) {
+        terms.fringe[g as usize] += len_um * row.0;
+        terms.coupling[g as usize] += len_um * row.1;
+        if let Some(cl) = cls {
+            let m = usize::from(metal)
+                .saturating_sub(1)
+                .min(crate::probe::METALS - 1);
+            seen[cl].cap[m][g as usize][0] += len_um * row.0;
+            seen[cl].cap[m][g as usize][1] += len_um * row.1;
+        }
+    }
+}
+
 /// The coordinates and capacitance contribution: the ground capacitance of every node of
 /// `graph` (fF), one value per node.
 #[allow(
     clippy::too_many_arguments,
-    clippy::too_many_lines,
-    reason = "the net, the shared tables and the outputs of one net; the cuts of every wire in order"
+    reason = "the net, the shared tables and the outputs of one net"
 )]
 pub(crate) fn node_caps(
     diag: &[DiagEntry],
@@ -134,9 +253,10 @@ pub(crate) fn node_caps(
 ) -> Vec<f64> {
     let mut gnd = vec![0.0_f64; graph.nodes.len()];
     let mut seen: Vec<crate::probe::ClassSums> = Vec::new();
-    // What was reported for this net already: a note once per kind, metal, neighbourhood and
-    // width, not once per piece.
-    let mut reported: BTreeSet<(u8, u8, Context, Dbu)> = BTreeSet::new();
+    let mut notes = Notes {
+        issues,
+        reported: BTreeSet::new(),
+    };
     for (wi, wire) in graph.wires.iter().enumerate() {
         let pieces = &graph.pieces[wi];
         if pieces.is_empty() {
@@ -144,7 +264,9 @@ pub(crate) fn node_caps(
         }
         let layer = &tech.layers[wire.layer.index()];
         let Some(metal) = layer.metal else {
-            issues.push(Issue::new(IssueKind::NoMetal, layer.name.clone()));
+            notes
+                .issues
+                .push(Issue::new(IssueKind::NoMetal, layer.name.clone()));
             continue;
         };
         let cuts = cut_wire(
@@ -155,91 +277,26 @@ pub(crate) fn node_caps(
             index,
             pieces.iter().flat_map(|p| [p.c0, p.c1]),
         );
+        let site = CutSite {
+            wire,
+            pitch: layer.pitch,
+            metal,
+        };
         let width_um = f64::from(wire.width) / 1000.0;
         let mut pi = 0;
         for c in cuts {
             while pi + 1 < pieces.len() && pieces[pi].c1 <= c.t0 {
                 pi += 1;
             }
-            let ctx_list = Context::candidates(c.below, c.above);
-            let far_um = tech.far_um;
-            let Some((k, ctx)) = ctx_list
-                .iter()
-                .enumerate()
-                .find(|(_, ctx)| rules.lookup(metal, **ctx, width_um, far_um).is_some())
-                .map(|(k, c)| (k, *c))
-            else {
-                if reported.insert((0, metal, ctx_list[0], 0)) {
-                    issues.push(Issue::new(
-                        IssueKind::NoTable,
-                        format!("metal {metal}, {}", ctx_list[0]),
-                    ));
-                }
+            let Some(ctx) = cut_context(&mut notes, rules, tech, &site, width_um, &c) else {
                 continue;
             };
-            if k > 0 && reported.insert((1, metal, ctx_list[0], 0)) {
-                issues.push(Issue::new(
-                    IssueKind::Fallback,
-                    format!("metal {metal}, {} replaced by {ctx}", ctx_list[0]),
-                ));
-            }
-            if let Some(&nw) = tech.narrowest.get(&(metal, ctx))
-                && width_um < nw
-                && reported.insert((2, metal, ctx, wire.width))
-            {
-                issues.push(Issue::new(
-                    IssueKind::Clamped,
-                    format!(
-                        "metal {metal}, {ctx}: a wire of {width_um} um is narrower than the narrowest table ({nw} um)"
-                    ),
-                ));
-            }
-            // The fringe and coupling per um of one side, in a context and for a width.
-            let per_um = |ctx: Context, width_um: f64, spacing: Option<i64>| -> (f64, f64) {
-                #[allow(clippy::cast_precision_loss, reason = "a spacing is far below 2^53")]
-                let d_um = spacing.map_or(far_um, |s| (s as f64 / 1000.0).min(far_um));
-                rules
-                    .lookup(metal, ctx, width_um, d_um)
-                    .map_or((0.0, 0.0), |r| (r.fringe, r.coupling))
-            };
-            // The pair of a wire and its neighbour on the low side is measured with the
-            // neighbour as source (`measureRC`: the wire of the lower track): its context and
-            // its width give the row for both wires.
-            let (low_ctx, low_w) =
-                low_row(rules, metal, far_um, c.low_ctx).unwrap_or((ctx, width_um));
-            let len_um = f64::from(c.t1 - c.t0) / 1000.0;
-            let cls =
-                probe.map(|pr| note_cut(pr, &mut seen, wire, layer.pitch, metal, &c, ctx, len_um));
-            let side = |ctx: Context, w: f64, spacing: Option<i64>, same: bool, source: bool| {
-                same_net_row(per_um(ctx, w, spacing), ctx, same, source)
-            };
-            let (lo, hi) = (
-                side(low_ctx, low_w, c.low, c.low_same, false),
-                side(ctx, width_um, c.high, c.high_same, true),
-            );
+            let cc = cut_caps(rules, tech, &site, &c, ctx);
+            let (len_um, lo, hi) = (cc.len_um, cc.lo, cc.hi);
+            let cls = probe.map(|pr| note_cut(pr, &mut seen, &site, &c, ctx, len_um));
             let total = len_um * (lo.0 + lo.1 + (hi.0 + hi.1));
-            if let Some(g) = Group::of(low_ctx) {
-                terms.fringe[g as usize] += len_um * lo.0;
-                terms.coupling[g as usize] += len_um * lo.1;
-                if let Some(cl) = cls {
-                    let m = usize::from(metal)
-                        .saturating_sub(1)
-                        .min(crate::probe::METALS - 1);
-                    seen[cl].cap[m][g as usize][0] += len_um * lo.0;
-                    seen[cl].cap[m][g as usize][1] += len_um * lo.1;
-                }
-            }
-            if let Some(g) = Group::of(ctx) {
-                terms.fringe[g as usize] += len_um * hi.0;
-                terms.coupling[g as usize] += len_um * hi.1;
-                if let Some(cl) = cls {
-                    let m = usize::from(metal)
-                        .saturating_sub(1)
-                        .min(crate::probe::METALS - 1);
-                    seen[cl].cap[m][g as usize][0] += len_um * hi.0;
-                    seen[cl].cap[m][g as usize][1] += len_um * hi.1;
-                }
-            }
+            record_side(terms, &mut seen, cls, metal, cc.low_ctx, len_um, lo);
+            record_side(terms, &mut seen, cls, metal, ctx, len_um, hi);
             let p = pieces[pi];
             gnd[p.a as usize] += total / 2.0;
             gnd[p.b as usize] += total / 2.0;
@@ -257,21 +314,19 @@ pub(crate) fn node_caps(
 
 /// Sums the geometry of one cut piece into the probe sums of the net.
 #[allow(
-    clippy::too_many_arguments,
     clippy::many_single_char_names,
-    reason = "the piece and where it lies; x, y, m, k are a position, a metal and a distance"
+    reason = "x, y, m, k are a position, a metal and a distance"
 )]
 fn note_cut(
     pr: &crate::probe::Probe<'_>,
     seen: &mut Vec<crate::probe::ClassSums>,
-    wire: &Wire,
-    pitch: i64,
-    metal: u8,
+    site: &CutSite<'_>,
     c: &Cut,
     ctx: Context,
     len_um: f64,
 ) -> usize {
     use crate::probe::{DISTANCES, METALS};
+    let (wire, pitch, metal) = (site.wire, site.pitch, site.metal);
     let mid = i64::from(c.t0 / 2 + c.t1 / 2);
     let fixed = i64::from(wire.fixed);
     let (x, y) = if wire.horiz {

@@ -306,81 +306,17 @@ pub type Extracted = (Vec<(NetId, RcNet)>, Vec<Diagnostic>);
 /// The networks of an extraction with the capacitance of each net by term, in net order.
 pub type ExtractedTerms = (Extracted, Vec<(NetId, Terms)>);
 
-/// Extracts the RC networks of all routed nets of `snap`.
-///
-/// A net is routed when it has a live segment or via. `metal_of` gives the `OpenRCX` metal
-/// number (from 1) of a routing layer, `None` for a layer the tables do not number. The
-/// networks come in net order, with the diagnostics of the run in the order of the first net
-/// they occur on, repeats folded into one (net, layer and context named, the number of nets
-/// counted). The run ends with a note that coupling is folded ([`COUPLING_FOLDED`]).
-///
-/// # Errors
-/// `EXT0001` without a library set, `EXT0002` when the database unit is not 1000 per micron,
-/// and the diagnostic of the job when it is cancelled or its budget is spent.
-pub fn extract(
-    snap: &Snapshot,
-    rules: &Rules,
-    metal_of: &dyn Fn(LayerId) -> Option<u8>,
-    job: &Job,
-) -> Result<Extracted, Diagnostic> {
-    extract_terms(snap, rules, metal_of, job).map(|(e, _)| e)
+/// The shapes and pins of every net, and the nets that have wiring, in net order.
+struct ByNet {
+    segs: sc_db::Csr<SegId>,
+    vias: sc_db::Csr<ViaId>,
+    pins: sc_db::Csr<PinId>,
+    ios: sc_db::Csr<u32>,
+    nets: Vec<NetId>,
 }
 
-/// [`extract`] with the capacitance of each extracted net by term ([`Terms`]), for the
-/// comparison with the reference extraction; the networks are the same.
-///
-/// # Errors
-/// As [`extract`].
-#[allow(
-    clippy::too_many_lines,
-    reason = "grouping, index, parallel map and fold, in order"
-)]
-pub fn extract_terms(
-    snap: &Snapshot,
-    rules: &Rules,
-    metal_of: &dyn Fn(LayerId) -> Option<u8>,
-    job: &Job,
-) -> Result<ExtractedTerms, Diagnostic> {
-    extract_probed(snap, rules, metal_of, job, None)
-}
-
-/// [`extract_terms`] with a [`probe::Probe`] that sums the geometry of the pieces.
-///
-/// # Errors
-/// As [`extract`].
-#[allow(
-    clippy::too_many_lines,
-    reason = "grouping, index, parallel map and fold, in order"
-)]
-pub fn extract_probed(
-    snap: &Snapshot,
-    rules: &Rules,
-    metal_of: &dyn Fn(LayerId) -> Option<u8>,
-    job: &Job,
-    probe: Option<&probe::Probe<'_>>,
-) -> Result<ExtractedTerms, Diagnostic> {
-    let d = &snap.design;
-    let Some(libs) = d.libs.as_ref() else {
-        return Err(Diagnostic::new(
-            codes::EXT0001,
-            "no library set is loaded, so the layers and the database unit are not known",
-        ));
-    };
-    if libs.dbu_per_micron() != 1000 {
-        return Err(Diagnostic::new(
-            codes::EXT0002,
-            format!(
-                "the library has {} database units per micron; the tables need 1000",
-                libs.dbu_per_micron()
-            ),
-        ));
-    }
-    let tech = tech_of(d, rules, metal_of)
-        .ok_or_else(|| Diagnostic::new(codes::EXT0001, "no library set"))?;
-    job.check()?;
-
-    // Group the shapes and pins by net: one counting sort per table.
-    let n_nets = d.nets.len() as usize;
+/// Groups the shapes and pins by net: one counting sort per table.
+fn by_net(d: &Design, n_nets: usize) -> Result<ByNet, Diagnostic> {
     let mut seg_pairs: Vec<(u32, SegId)> = Vec::new();
     for i in 0..d.segs.len() {
         if *d.segs.alive.get(i) {
@@ -428,8 +364,17 @@ pub fn extract_probed(
         })
         .filter_map(|n| u32::try_from(n).ok().map(NetId::new))
         .collect();
+    Ok(ByNet {
+        segs,
+        vias,
+        pins,
+        ios,
+        nets,
+    })
+}
 
-    // The neighbour index: one tree per metal layer, built in parallel over the layers.
+/// The neighbour index: one tree per metal layer, built in parallel over the layers.
+fn neighbour_index(d: &Design, tech: &Tech) -> Result<cap::Index, Diagnostic> {
     let by_layer = d.segs_by_layer();
     let slots: Vec<usize> = (0..by_layer.layers.len()).collect();
     let built = try_map(&slots, |_, &slot| {
@@ -450,111 +395,11 @@ pub fn extract_probed(
         }
     }
     let index = cap::Index { trees };
+    Ok(index)
+}
 
-    let (lib_vias, design_vias) = sc_drc::extract::via_shapes(d, libs);
-    let via_tables = network::ViaTables {
-        lib: lib_vias,
-        design: design_vias,
-    };
-    // The diagonal capacitance of every wire, by the net that has it.
-    let diag = diag::pass(&tech, rules, &index, n_nets)?;
-    let outs = try_map_costed(
-        &nets,
-        |n| {
-            let i = n.index();
-            (segs.row(i).len() + vias.row(i).len() + pins.row(i).len()) as u64
-        },
-        |_, &net| {
-            let i = net.index();
-            let cost = (segs.row(i).len() + vias.row(i).len() + 1) as u64;
-            job.charge(cost)?;
-            let mut issues = Vec::new();
-            let supply = if network::is_supply(d, pins.row(i)) {
-                Some("power or ground pin")
-            } else if special_only(d, segs.row(i), vias.row(i)) {
-                Some("special wiring only")
-            } else {
-                None
-            };
-            if let Some(why) = supply {
-                issues.push(Issue::new(IssueKind::Supply, why.to_string()));
-                return Ok(NetOut {
-                    rc: None,
-                    terms: Terms::default(),
-                    issues,
-                });
-            }
-            let mut ports: Vec<network::PortPin> = Vec::new();
-            for &io in ios.row(i) {
-                let port = *d.io_pins.port.get(io);
-                let name = d.names.get(d.ports.name.get(port.raw()).raw()).to_string();
-                match d.port_point_in(port, &[io]) {
-                    Ok(point) => {
-                        let at = *d.io_pins.at.get(io);
-                        let rect =
-                            turn_rect(*d.io_pins.shape.get(io), *d.io_pins.orient.get(io), at)
-                                .unwrap_or(Rect { lo: at, hi: at });
-                        ports.push(network::PortPin {
-                            name,
-                            point,
-                            layer: d.io_pins.layer_of(IoPinId::new(io)),
-                            rect,
-                        });
-                    }
-                    Err(_) => issues.push(
-                        Issue::new(IssueKind::NoPoint, String::new())
-                            .with_detail(format!("I/O pin of port {name}")),
-                    ),
-                }
-            }
-            let shapes = network::NetShapes {
-                design: d,
-                tech: &tech,
-                via_tables: &via_tables,
-                segs: segs.row(i),
-                vias: vias.row(i),
-                pins: pins.row(i),
-                ports: &ports,
-            };
-            let mut terms = Terms::default();
-            let rc = network::build(&shapes, &mut issues).map(|g| {
-                let gnd = cap::node_caps(
-                    diag.row(i),
-                    &g,
-                    net,
-                    &tech,
-                    rules,
-                    &index,
-                    &mut terms,
-                    &mut issues,
-                    probe,
-                );
-                RcNet {
-                    nodes: g.nodes,
-                    res: g.res,
-                    gnd,
-                    couple: Vec::new(),
-                }
-            });
-            issues.sort();
-            // One issue per kind and subject; the details of the others (the names of several
-            // pins) are joined, so no pin is lost from the message.
-            issues.dedup_by(|a, b| {
-                if a.kind != b.kind || a.what != b.what {
-                    return false;
-                }
-                if !a.detail.is_empty() && !b.detail.split(", ").any(|d| d == a.detail) {
-                    if !b.detail.is_empty() {
-                        b.detail.push_str(", ");
-                    }
-                    b.detail.push_str(&a.detail);
-                }
-                true
-            });
-            Ok(NetOut { rc, terms, issues })
-        },
-    )?;
-
+/// Folds the results of the nets, in net order, into the networks, the terms and the diagnostics.
+fn fold_outs(d: &Design, nets: &[NetId], outs: Vec<NetOut>, tech: &Tech) -> ExtractedTerms {
     let mut out = Vec::new();
     let mut all_terms = Vec::new();
     let mut folded: BTreeMap<(IssueKind, String), (usize, NetId, u32, String)> = BTreeMap::new();
@@ -585,7 +430,222 @@ pub fn extract_probed(
         codes::EXT0108,
         "coupling capacitance is added to the capacitance to ground; the networks have no coupling capacitors",
     ));
-    Ok(((out, diags), all_terms))
+    ((out, diags), all_terms)
+}
+
+/// Extracts the RC networks of all routed nets of `snap`.
+///
+/// A net is routed when it has a live segment or via. `metal_of` gives the `OpenRCX` metal
+/// number (from 1) of a routing layer, `None` for a layer the tables do not number. The
+/// networks come in net order, with the diagnostics of the run in the order of the first net
+/// they occur on, repeats folded into one (net, layer and context named, the number of nets
+/// counted). The run ends with a note that coupling is folded ([`COUPLING_FOLDED`]).
+///
+/// # Errors
+/// `EXT0001` without a library set, `EXT0002` when the database unit is not 1000 per micron,
+/// and the diagnostic of the job when it is cancelled or its budget is spent.
+pub fn extract(
+    snap: &Snapshot,
+    rules: &Rules,
+    metal_of: &dyn Fn(LayerId) -> Option<u8>,
+    job: &Job,
+) -> Result<Extracted, Diagnostic> {
+    extract_terms(snap, rules, metal_of, job).map(|(e, _)| e)
+}
+
+/// [`extract`] with the capacitance of each extracted net by term ([`Terms`]), for the
+/// comparison with the reference extraction; the networks are the same.
+///
+/// # Errors
+/// As [`extract`].
+pub fn extract_terms(
+    snap: &Snapshot,
+    rules: &Rules,
+    metal_of: &dyn Fn(LayerId) -> Option<u8>,
+    job: &Job,
+) -> Result<ExtractedTerms, Diagnostic> {
+    extract_probed(snap, rules, metal_of, job, None)
+}
+
+/// [`extract_terms`] with a [`probe::Probe`] that sums the geometry of the pieces.
+///
+/// # Errors
+/// As [`extract`].
+pub fn extract_probed(
+    snap: &Snapshot,
+    rules: &Rules,
+    metal_of: &dyn Fn(LayerId) -> Option<u8>,
+    job: &Job,
+    probe: Option<&probe::Probe<'_>>,
+) -> Result<ExtractedTerms, Diagnostic> {
+    let d = &snap.design;
+    let Some(libs) = d.libs.as_ref() else {
+        return Err(Diagnostic::new(
+            codes::EXT0001,
+            "no library set is loaded, so the layers and the database unit are not known",
+        ));
+    };
+    if libs.dbu_per_micron() != 1000 {
+        return Err(Diagnostic::new(
+            codes::EXT0002,
+            format!(
+                "the library has {} database units per micron; the tables need 1000",
+                libs.dbu_per_micron()
+            ),
+        ));
+    }
+    let tech = tech_of(d, rules, metal_of)
+        .ok_or_else(|| Diagnostic::new(codes::EXT0001, "no library set"))?;
+    job.check()?;
+
+    let n_nets = d.nets.len() as usize;
+    let by = by_net(d, n_nets)?;
+    let nets = by.nets.clone();
+
+    let index = neighbour_index(d, &tech)?;
+
+    let (lib_vias, design_vias) = sc_drc::extract::via_shapes(d, libs);
+    let via_tables = network::ViaTables {
+        lib: lib_vias,
+        design: design_vias,
+    };
+    // The diagonal capacitance of every wire, by the net that has it.
+    let diag = diag::pass(&tech, rules, &index, n_nets)?;
+    let shared = NetShared {
+        d,
+        tech: &tech,
+        rules,
+        index: &index,
+        via_tables: &via_tables,
+        by: &by,
+        diag: &diag,
+        probe,
+    };
+    let outs = try_map_costed(
+        &nets,
+        |n| {
+            let i = n.index();
+            (by.segs.row(i).len() + by.vias.row(i).len() + by.pins.row(i).len()) as u64
+        },
+        |_, &net| {
+            let i = net.index();
+            job.charge((by.segs.row(i).len() + by.vias.row(i).len() + 1) as u64)?;
+            Ok(net_out(&shared, net))
+        },
+    )?;
+
+    Ok(fold_outs(d, &nets, outs, &tech))
+}
+
+/// What the work of one net reads, shared by all the nets.
+struct NetShared<'a> {
+    d: &'a Design,
+    tech: &'a Tech,
+    rules: &'a Rules,
+    index: &'a cap::Index,
+    via_tables: &'a network::ViaTables,
+    by: &'a ByNet,
+    diag: &'a sc_db::Csr<diag::DiagEntry>,
+    probe: Option<&'a probe::Probe<'a>>,
+}
+
+/// The pins of the ports of a net, with a note for each that has no point.
+fn port_pins(d: &Design, ios: &[u32], issues: &mut Vec<Issue>) -> Vec<network::PortPin> {
+    let mut ports: Vec<network::PortPin> = Vec::new();
+    for &io in ios {
+        let port = *d.io_pins.port.get(io);
+        let name = d.names.get(d.ports.name.get(port.raw()).raw()).to_string();
+        match d.port_point_in(port, &[io]) {
+            Ok(point) => {
+                let at = *d.io_pins.at.get(io);
+                let rect = turn_rect(*d.io_pins.shape.get(io), *d.io_pins.orient.get(io), at)
+                    .unwrap_or(Rect { lo: at, hi: at });
+                ports.push(network::PortPin {
+                    name,
+                    point,
+                    layer: d.io_pins.layer_of(IoPinId::new(io)),
+                    rect,
+                });
+            }
+            Err(_) => issues.push(
+                Issue::new(IssueKind::NoPoint, String::new())
+                    .with_detail(format!("I/O pin of port {name}")),
+            ),
+        }
+    }
+    ports
+}
+
+/// One issue per kind and subject; the details of the others (the names of several pins) are
+/// joined, so no pin is lost from the message.
+fn merge_issues(issues: &mut Vec<Issue>) {
+    issues.sort();
+    issues.dedup_by(|a, b| {
+        if a.kind != b.kind || a.what != b.what {
+            return false;
+        }
+        if !a.detail.is_empty() && !b.detail.split(", ").any(|d| d == a.detail) {
+            if !b.detail.is_empty() {
+                b.detail.push_str(", ");
+            }
+            b.detail.push_str(&a.detail);
+        }
+        true
+    });
+}
+
+/// The network, the terms and the issues of one net.
+fn net_out(sh: &NetShared<'_>, net: NetId) -> NetOut {
+    let (d, by) = (sh.d, sh.by);
+    let i = net.index();
+    let mut issues = Vec::new();
+    let supply = if network::is_supply(d, by.pins.row(i)) {
+        Some("power or ground pin")
+    } else if special_only(d, by.segs.row(i), by.vias.row(i)) {
+        Some("special wiring only")
+    } else {
+        None
+    };
+    if let Some(why) = supply {
+        issues.push(Issue::new(IssueKind::Supply, why.to_string()));
+        return NetOut {
+            rc: None,
+            terms: Terms::default(),
+            issues,
+        };
+    }
+    let ports = port_pins(d, by.ios.row(i), &mut issues);
+    let shapes = network::NetShapes {
+        design: d,
+        tech: sh.tech,
+        via_tables: sh.via_tables,
+        segs: by.segs.row(i),
+        vias: by.vias.row(i),
+        pins: by.pins.row(i),
+        ports: &ports,
+    };
+    let mut terms = Terms::default();
+    let rc = network::build(&shapes, &mut issues).map(|g| {
+        let gnd = cap::node_caps(
+            sh.diag.row(i),
+            &g,
+            net,
+            sh.tech,
+            sh.rules,
+            sh.index,
+            &mut terms,
+            &mut issues,
+            sh.probe,
+        );
+        RcNet {
+            nodes: g.nodes,
+            res: g.res,
+            gnd,
+            couple: Vec::new(),
+        }
+    });
+    merge_issues(&mut issues);
+    NetOut { rc, terms, issues }
 }
 
 /// True when every shape of the net is special wiring (DEF `SPECIALNETS`): the supply grid.
