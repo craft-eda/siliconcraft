@@ -55,6 +55,10 @@ pub const WINDOW_TRACKS: usize = 10;
 /// averages over.
 const SHIFTS: usize = 4;
 
+/// The largest coupling that is a capacitance of its own, in fF: a diagonal overlap that carries
+/// less is given to the target wire only (`-coupling_threshold` of `OpenRCX`).
+pub const DIAG_COUPLE_FF: f64 = 0.1;
+
 /// The number of table groups of the capacitance: over the substrate, over a metal, under a
 /// metal, between two metals, diagonal.
 pub const GROUPS: usize = 5;
@@ -395,6 +399,44 @@ impl Expect {
             }
         }
         total
+    }
+
+    /// The diagonal fringe per um that a wire of `metal` has as the source of each layer above
+    /// it that runs its way (within three layers): `(layer, rate)` in fF per um. It reaches the
+    /// wire only where one overlap carries [`DIAG_COUPLE_FF`].
+    #[must_use]
+    pub fn diag_as_source(&self, metal: usize, fills: &[Fill]) -> Vec<(usize, f64)> {
+        let mut out = Vec::new();
+        if !self.rules.diag_model || metal == 0 || metal > self.metals.len() {
+            return out;
+        }
+        for k in metal + 1..=(metal + 3).min(self.metals.len()) {
+            if self.metals[k - 1].horizontal == self.metals[metal - 1].horizontal {
+                out.push((k, self.diag_source(metal, k, fills)));
+            }
+        }
+        out
+    }
+
+    /// The overlap in um that a diagonal block of a wire of `metal` needs to carry
+    /// [`DIAG_COUPLE_FF`] at the rate of its nearest gap: the length from which the source wire
+    /// has the capacitance. 0 for a metal with no layer above that runs its way.
+    #[must_use]
+    pub fn source_overlap_um(&self, metal: usize) -> f64 {
+        if !self.rules.diag_model || metal == 0 || metal > self.metals.len() {
+            return 0.0;
+        }
+        for k in metal + 1..=(metal + 3).min(self.metals.len()) {
+            if self.metals[k - 1].horizontal == self.metals[metal - 1].horizontal {
+                let mut fills = vec![Fill::default(); self.metals.len()];
+                fills[k - 1].signal = 1.0;
+                let rate = self.diag_source(metal, k, &fills);
+                if rate > 0.0 {
+                    return DIAG_COUPLE_FF / rate;
+                }
+            }
+        }
+        0.0
     }
 
     /// The diagonal fringe per um of a wire of `metal` to the wires of layer `k` above it (the

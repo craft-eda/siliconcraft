@@ -161,3 +161,26 @@ pub fn net_rcs(
     })?;
     Ok(parts.into_iter().flatten().collect())
 }
+
+/// The law of the run lengths of every layer of `groute` (between `GCell` centres, in um), for
+/// the share of the wire of a layer that lies in runs long enough to carry the diagonal term to
+/// its source (`sc_grid::rates::RateField::build`).
+#[must_use]
+pub fn run_laws(groute: &Groute, grid: &RouteGrid) -> Vec<sc_grid::rates::LengthLaw> {
+    let mut lens: Vec<Vec<f64>> = vec![Vec::new(); groute.grid.layers.len()];
+    for r in groute.routes() {
+        for &(l, _, a, b) in r.wires {
+            let l = usize::from(l);
+            let centre = |i: u16| {
+                if grid.horizontal(l) {
+                    grid.centre_x(i)
+                } else {
+                    grid.centre_y(i)
+                }
+            };
+            #[allow(clippy::cast_precision_loss, reason = "a length in DBU")]
+            lens[l].push((centre(b) - centre(a)).abs() as f64 / 1000.0);
+        }
+    }
+    lens.into_iter().map(sc_grid::rates::LengthLaw::new).collect()
+}

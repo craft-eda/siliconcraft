@@ -13,6 +13,6 @@ pub mod model;
 mod read;
 
 pub use constructs::{CONSTRUCTS, INVENTORY, VERSIONS, find};
-pub use expect::{Expect, Fill, GROUPS, MetalGeom, TermSums, WINDOW_TRACKS, group_of};
+pub use expect::{DIAG_COUPLE_FF, Expect, Fill, GROUPS, MetalGeom, TermSums, WINDOW_TRACKS, group_of};
 pub use model::{Context, Row, Rules, SectionCounts, Table};
 pub use read::{MAX_ERRORS, read};

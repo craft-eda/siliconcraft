@@ -51,23 +51,104 @@ pub struct LayerOcc {
     pub tracks: Vec<f32>,
 }
 
+/// The lengths of the runs of one layer, for the share of its wire length that lies in runs of
+/// at least a given length.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LengthLaw {
+    /// The run lengths in um, ascending.
+    lens: Vec<f64>,
+    /// `tail[i]` is the length of the runs `i..` in um; one more entry than `lens`, ending in 0.
+    tail: Vec<f64>,
+}
+
+impl LengthLaw {
+    /// The law of the runs of `lengths` (um, any order).
+    #[must_use]
+    pub fn new(mut lengths: Vec<f64>) -> Self {
+        lengths.sort_by(f64::total_cmp);
+        let mut tail = vec![0.0; lengths.len() + 1];
+        for i in (0..lengths.len()).rev() {
+            tail[i] = tail[i + 1] + lengths[i];
+        }
+        Self {
+            lens: lengths,
+            tail,
+        }
+    }
+
+    /// The share of the wire length that lies in runs of at least `min_um`; 0 for no wire.
+    #[must_use]
+    pub fn share_at_least(&self, min_um: f64) -> f64 {
+        let total = self.tail.first().copied().unwrap_or(0.0);
+        if total <= 0.0 {
+            return 0.0;
+        }
+        let i = self.lens.partition_point(|&l| l < min_um);
+        self.tail[i] / total
+    }
+}
+
 /// The expected capacitance per um of every routing layer in every tile.
 #[derive(Clone, Debug)]
 pub struct RateField {
     grid: TileGrid,
     layers: Vec<LayerRate>,
     c: Vec<Vec<f64>>,
+    /// The diagonal fringe per um that a run of at least `source_min_um` has as the source.
+    src: Vec<Vec<f64>>,
+    source_min_um: Vec<f64>,
 }
 
 impl RateField {
     /// The field of `layers` (lowest first) on `grid` from their occupancy.
     #[must_use]
-    pub fn build(grid: &TileGrid, expect: &Expect, layers: &[LayerRate], occ: &[LayerOcc]) -> Self {
+    pub fn build(
+        grid: &TileGrid,
+        expect: &Expect,
+        layers: &[LayerRate],
+        occ: &[LayerOcc],
+        laws: &[LengthLaw],
+    ) -> Self {
         let tiles = grid.len();
         let mut rate: Vec<Vec<f64>> = vec![vec![0.0; tiles]; layers.len()];
+        let mut src: Vec<Vec<f64>> = vec![vec![0.0; tiles]; layers.len()];
+        let source_min_um: Vec<f64> = layers.iter().map(|l| expect.source_overlap_um(l.metal)).collect();
         let metals = expect.metal_count();
         for l in 0..layers.len() {
             let mut out = std::mem::take(&mut rate[l]);
+            let mut out_src = std::mem::take(&mut src[l]);
+            for_chunks_mut(&mut out_src, TILE_GRAIN, |start, chunk| {
+                let mut fills = vec![Fill::default(); metals];
+                for (k, v) in chunk.iter_mut().enumerate() {
+                    let tile = start + k;
+                    for (j, lr) in layers.iter().enumerate() {
+                        let o = &occ[j];
+                        let n = f64::from(o.tracks[tile]).max(1.0);
+                        if let Some(f) = fills.get_mut(lr.metal.wrapping_sub(1)) {
+                            *f = Fill {
+                                signal: (f64::from(o.signal[tile]) / n).clamp(0.0, 1.0),
+                                supply: (f64::from(o.supply[tile]) / n).clamp(0.0, 1.0),
+                            };
+                        }
+                    }
+                    // The overlap blocks on layer `k` carry the threshold when the wires of `k`
+                    // that they lie under are long enough: the share of its wire length in
+                    // runs of at least the overlap the threshold needs.
+                    *v = expect
+                        .diag_as_source(layers[l].metal, &fills)
+                        .iter()
+                        .map(|&(k, rate)| {
+                            let share = layers
+                                .iter()
+                                .position(|x| x.metal == k)
+                                .and_then(|j| laws.get(j))
+                                .map_or(0.0, |law| law.share_at_least(source_min_um[l]));
+                            rate * share
+                        })
+                        .sum();
+                }
+            });
+            src[l] = out_src;
             for_chunks_mut(&mut out, TILE_GRAIN, |start, chunk| {
                 let mut fills = vec![Fill::default(); metals];
                 for (k, v) in chunk.iter_mut().enumerate() {
@@ -95,6 +176,8 @@ impl RateField {
             grid: grid.clone(),
             layers: layers.to_vec(),
             c: rate,
+            src,
+            source_min_um,
         }
     }
 
@@ -108,6 +191,19 @@ impl RateField {
     #[must_use]
     pub fn layers(&self) -> &[LayerRate] {
         &self.layers
+    }
+
+    /// The diagonal fringe per um in fF that a run of layer `layer` in `tile` has as the source
+    /// (only for a run of at least [`RateField::source_min_um`]).
+    #[must_use]
+    pub fn c_src_per_um(&self, layer: usize, tile: Tile) -> f64 {
+        self.src[layer][tile as usize]
+    }
+
+    /// The length in um from which a run of `layer` has the diagonal term as a source.
+    #[must_use]
+    pub fn source_min_um(&self, layer: usize) -> f64 {
+        self.source_min_um[layer]
     }
 
     /// The capacitance per um in fF of layer `layer` in `tile`.

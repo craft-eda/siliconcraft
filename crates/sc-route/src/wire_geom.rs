@@ -117,6 +117,16 @@ fn pin_stack(field: &RateField, layer: usize) -> f64 {
     field.layers()[0].via_down_kohm + stack(field, 0, layer)
 }
 
+/// Adds the landing pads of a via stack at (`x`, `y`): one width of wire on every layer of the
+/// stack between the layers `a` and `b` that carries no run of its own there.
+fn pads(rc: &mut NetRc, grid: &RouteGrid, field: &RateField, (a, b): (usize, usize), (x, y): (i64, i64)) {
+    let [ax, ay] = grid.tiles().axis();
+    let tile = grid.tiles().index(ax.at(x), ay.at(y));
+    for l in a.min(b) + 1..a.max(b) {
+        add(rc, field, l, tile, field.layers()[l].width_um);
+    }
+}
+
 /// Adds `um` of wire on `layer` at `tile`.
 fn add(rc: &mut NetRc, field: &RateField, layer: usize, tile: usize, um: f64) {
     #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
@@ -149,6 +159,7 @@ fn add_segment(
             grid.tiles().index(j, i)
         }
     };
+    let long = (hi - lo) as f64 / 1000.0 >= field.source_min_um(layer);
     let (i0, i1) = (along.at(lo), along.at(hi));
     for i in i0..=i1 {
         let s0 = along.start(i).max(lo);
@@ -156,6 +167,11 @@ fn add_segment(
         if s1 > s0 {
             #[allow(clippy::cast_precision_loss, reason = "a length in DBU")]
             add(rc, field, layer, tile(i), (s1 - s0) as f64 / 1000.0);
+            if long {
+                #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
+                let t = tile(i) as u32;
+                rc.c_ff += (s1 - s0) as f64 / 1000.0 * field.c_src_per_um(layer, t);
+            }
         }
     }
     let half = field.layers()[layer].width_um / 2.0;
@@ -459,10 +475,25 @@ fn wired_net(r: &NetRoute<'_>, at: &[(i64, i64)], grid: &RouteGrid, field: &Rate
         for &q in runs[k].joins.iter().chain(runs[k].peers.iter().map(|p| &p.0)) {
             if k < q {
                 rc.r_kohm += stack(field, runs[k].layer, runs[q].layer);
+                let (h, v) = if runs[k].horizontal { (k, q) } else { (q, k) };
+                let at = if runs[h].horizontal != runs[v].horizontal {
+                    (runs[v].across, runs[h].across)
+                } else {
+                    (runs[k].across, runs[k].span.0)
+                };
+                pads(rc, grid, field, (runs[k].layer, runs[q].layer), at);
             }
         }
-        for _ in &runs[k].pins {
+        for p in &runs[k].pins {
             rc.r_kohm += pin_stack(field, runs[k].layer);
+            let (x, y) = if runs[k].horizontal { (p.0, p.1) } else { (p.1, p.0) };
+            // The pad on the first layer of the route, where the stack lands, and the layers
+            // between it and the run.
+            if runs[k].layer > 0 {
+                let tile = grid.tiles().index(ax.at(x), ay.at(y));
+                add(rc, field, 0, tile, field.layers()[0].width_um);
+            }
+            pads(rc, grid, field, (0, runs[k].layer), (x, y));
         }
     }
     // The length and the price of every run.

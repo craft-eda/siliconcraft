@@ -79,7 +79,7 @@ pub(crate) struct DiagEntry {
 }
 
 /// The largest coupling that is a capacitance of its own, in fF (`-coupling_threshold`).
-const COUPLE_FF: f64 = 0.1;
+const COUPLE_FF: f64 = sc_rcx_rules::DIAG_COUPLE_FF;
 /// The metals above the wire that have diagonal tables (`_dgContextDepth`).
 const LEVELS: u8 = 3;
 /// The tracks tried on each side, in the order of `computeDiagOU`: 0, +1, -1, +2, -2, +3, -3.

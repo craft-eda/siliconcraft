@@ -103,7 +103,7 @@ fn a_net_over_two_layers_is_length_times_the_rate_of_each_layer() {
     let e = expect();
     let g = grid();
     // One signal track of ten in use, no supply: the wire is alone (no other track taken).
-    let f = RateField::build(&g, &e, &layers(), &occ(g.len(), 1.0, [0.0, 0.0]));
+    let f = RateField::build(&g, &e, &layers(), &occ(g.len(), 1.0, [0.0, 0.0]), &[]);
     let rc = &sum(&route(), &f)[0];
     let fills = |s: f64| {
         let mut v = vec![Fill::default(); 6];
@@ -125,8 +125,8 @@ fn a_net_over_two_layers_is_length_times_the_rate_of_each_layer() {
 fn a_wire_beside_supply_wiring_has_neighbours() {
     let e = expect();
     let g = grid();
-    let alone = RateField::build(&g, &e, &layers(), &occ(g.len(), 1.0, [0.0, 0.0]));
-    let beside = RateField::build(&g, &e, &layers(), &occ(g.len(), 1.0, [0.0, 5.0]));
+    let alone = RateField::build(&g, &e, &layers(), &occ(g.len(), 1.0, [0.0, 0.0]), &[]);
+    let beside = RateField::build(&g, &e, &layers(), &occ(g.len(), 1.0, [0.0, 5.0]), &[]);
     let (a, b) = (&sum(&route(), &alone)[0], &sum(&route(), &beside)[0]);
     assert!(b.c_ff > a.c_ff, "{} {}", b.c_ff, a.c_ff);
     // Half of the other nine tracks are supply: the neighbour occupancy is 5 / 9 on layer 2
@@ -145,7 +145,7 @@ fn a_wire_beside_supply_wiring_has_neighbours() {
 fn the_sum_is_the_same_at_one_and_eight_threads() {
     let e = expect();
     let g = grid();
-    let f = RateField::build(&g, &e, &layers(), &occ(g.len(), 2.0, [1.0, 3.0]));
+    let f = RateField::build(&g, &e, &layers(), &occ(g.len(), 2.0, [1.0, 3.0]), &[]);
     let mut gr = route();
     for n in 8..700 {
         gr.push(n, &[(0, 1, 0, 2), (1, (n % 3) as u16, 0, 1)], &[], &[]);

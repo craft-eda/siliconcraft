@@ -85,6 +85,8 @@ struct Row {
     det_um: f64,
     gr_um: f64,
     model_um: f64,
+    ext_diag: f64,
+    det_diag: f64,
     layer: usize,
     fill: f64,
 }
@@ -294,6 +296,7 @@ pub fn run(o: &Options) -> Result<()> {
     let occ: Vec<LayerOcc> =
         occupancy(g, &demand, &free, &nominal, &supply).map_err(|e| anyhow!("{}", e.message))?;
     let grid = free.grid().clone();
+    let laws = sc_route::wire_model::run_laws(g, &rg);
     let n_nets = d.nets.len() as usize;
 
     // The extraction, with a probe of its geometry when the terms are asked for.
@@ -379,7 +382,7 @@ pub fn run(o: &Options) -> Result<()> {
             let c0 = cpu_seconds();
             let t = Instant::now();
             let (f, m) = sc_kernel::pool::run_at(threads, || {
-                let f = RateField::build(&grid, &expect, &layers, &occ);
+                let f = RateField::build(&grid, &expect, &layers, &occ, &laws);
                 let m = net_rcs_pins(g, &rg, &f, &pins_fn).map_err(|e| anyhow!("{}", e.message));
                 m.map(|m| (f, m))
             })
@@ -431,7 +434,11 @@ pub fn run(o: &Options) -> Result<()> {
     let mut det: Vec<f64> = vec![0.0; n_nets];
     let mut det_len: Vec<Vec<f64>> = vec![vec![0.0; layers.len()]; n_nets];
     let mut fill_sum: Vec<f64> = vec![0.0; n_nets];
+    let mut det_diag: Vec<f64> = vec![0.0; n_nets];
     let mut total_det = 0.0;
+    let mut seg_count = vec![0.0_f64; layers.len()];
+    let mut seg_centre = vec![0.0_f64; layers.len()];
+    let mut seg_zero = vec![0.0_f64; layers.len()];
     for (slot, &layer) in by_layer.layers.iter().enumerate() {
         let Some(lib_pos) = Some(layer.index()) else { continue };
         if lib_layers.get(lib_pos).map(|l| l.kind) != Some(LayerKind::Routing) {
@@ -447,6 +454,13 @@ pub fn run(o: &Options) -> Result<()> {
             let (a, b) = (*d.segs.a.get(r), *d.segs.b.get(r));
             let width = i64::from(*d.segs.width.get(r));
             let horiz = a.y == b.y;
+            if want_terms {
+                let cl = (i64::from(a.x - b.x).abs() + i64::from(a.y - b.y).abs()) as f64 / 1000.0;
+                seg_centre[gl] += cl;
+                if cl == 0.0 {
+                    seg_zero[gl] += 1.0;
+                }
+            }
             // Pieces per tile along the centre line, the box adding the width at the ends.
             let (lo, hi, across) = if horiz {
                 (i64::from(a.x.min(b.x)), i64::from(a.x.max(b.x)), i64::from(a.y))
@@ -482,6 +496,9 @@ pub fn run(o: &Options) -> Result<()> {
                 let n = f64::from(o.tracks[tile]).max(1.0);
                 fill_sum[net.index()] += um * ((f64::from(o.signal[tile]) + f64::from(o.supply[tile])) / n).min(1.0);
                 total_det += um;
+                if want_terms && i == i0 {
+                    seg_count[gl] += 1.0;
+                }
                 if want_terms {
                     let metal = layers[gl].metal;
                     let pn = occupancy_p(gl, tile);
@@ -503,6 +520,7 @@ pub fn run(o: &Options) -> Result<()> {
                         model_sums[cls].cap[m][g][1] += um * ts.coupling[g];
                     }
                     model_diag += um * ts.fringe[sc_rcx_rules::GROUPS - 1];
+                    det_diag[net.index()] += um * ts.fringe[sc_rcx_rules::GROUPS - 1];
                     {
                         let fills = tile_fills(tile);
                         let (re, w_real) = real_laws(&ext_terms, cls, m);
@@ -527,6 +545,11 @@ pub fn run(o: &Options) -> Result<()> {
                     }
                 }
             }
+        }
+    }
+    if want_terms {
+        for (l, lr) in layers.iter().enumerate() {
+            println!("layer {} wire segments {:8.0} (zero length {:8.0}), centre line {:10.0} um, width {:.2} um: the overhang of the wire boxes is {:10.0} um", lib_layers[positions[l]].name, seg_count[l], seg_zero[l], seg_centre[l], lr.width_um, seg_count[l] * lr.width_um);
         }
     }
     // The mean rate of the extraction over the nets that have a route.
@@ -558,6 +581,10 @@ pub fn run(o: &Options) -> Result<()> {
         }
     }
 
+    let mut ext_diag = vec![0.0_f64; n_nets];
+    for (net, t) in &ext_group_terms {
+        ext_diag[net.index()] = t.fringe[4];
+    }
     // The rows.
     let mut rows: Vec<Row> = Vec::new();
     for (m, gr) in model.iter().zip(&gr_only) {
@@ -589,6 +616,8 @@ pub fn run(o: &Options) -> Result<()> {
             det_um,
             gr_um,
             model_um: m.len_um.iter().sum(),
+            ext_diag: ext_diag[i],
+            det_diag: det_diag[i],
             layer,
             fill: if det_um > 0.0 { fill_sum[i] / det_um } else { 0.0 },
         });
@@ -662,17 +691,19 @@ pub fn run(o: &Options) -> Result<()> {
     print!("{text}");
 
     if let Some(p) = &o.out {
-        let mut t = String::from("net\text_c\text_r\test_c\tmodel_c\tmodel_r\tgr_c\tdet_c\tlen_c\tdet_um\tgr_um\tlayer\tfill\n");
+        let mut t = String::from("net\text_c\text_r\test_c\tmodel_c\tmodel_r\text_diag\tdet_diag\tgr_c\tdet_c\tlen_c\tdet_um\tgr_um\tlayer\tfill\n");
         for r in &rows {
             let _ = writeln!(
                 t,
-                "{}\t{:.6}\t{:.6}\t{}\t{:.6}\t{:.6}\t{:.6}\t{:.6}\t{:.6}\t{:.3}\t{:.3}\t{}\t{:.4}",
+                "{}\t{:.6}\t{:.6}\t{}\t{:.6}\t{:.6}\t{:.6}\t{:.6}\t{:.6}\t{:.6}\t{:.6}\t{:.3}\t{:.3}\t{}\t{:.4}",
                 r.name,
                 r.ext,
                 r.ext_r,
                 r.est.map_or("nan".into(), |v| format!("{v:.6}")),
                 r.model,
                 r.model_r,
+                r.ext_diag,
+                r.det_diag,
                 r.gr,
                 r.det,
                 r.len,

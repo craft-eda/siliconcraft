@@ -57,7 +57,7 @@ fn field() -> (TileGrid, RateField) {
             tracks: vec![10.0; tiles],
         })
         .collect();
-    let f = RateField::build(&grid, &e, &layers, &occ);
+    let f = RateField::build(&grid, &e, &layers, &occ, &[]);
     (grid, f)
 }
 
@@ -108,9 +108,10 @@ fn an_l_over_two_layers_is_as_long_as_the_distance_between_its_pins() {
     let mut g = groute();
     g.push(3, &[(0, 0, 0, 2), (1, 2, 0, 1)], &[(0, 2, 0)], &[]);
     let rc = one(&g, &f, &[(5_000, 5_000), (25_000, 15_000)]);
-    // 20 um across and 10 um up, two runs of 0.14 um of width.
+    // 20 um across and 10 um up, two runs of 0.14 um of width, and the pad of the stack of the
+    // pin on the second layer on the first layer, 0.14 um.
     let total: f64 = rc.len_um.iter().sum();
-    assert!(close(total, 30.28), "{:?}", rc.len_um);
+    assert!(close(total, 30.42), "{:?}", rc.len_um);
     // The stack of the bend (0.01), the pin on the first layer (0.02 below it) and the pin on
     // the second (0.02 and the stack between the layers, 0.01).
     assert!(close(rc.r_kohm, rc.len_um[0] * 0.001 + rc.len_um[1] * 0.002 + 0.06), "{rc:?}");
