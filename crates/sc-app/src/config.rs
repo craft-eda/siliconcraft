@@ -90,6 +90,23 @@ pub fn step_knobs(reg: &Registry, step: &Step, v: &KnobValues) -> BTreeMap<Strin
         .collect()
 }
 
+/// The knobs of `knobs` (those of [`step_knobs`] for the values `v`) that were given a value equal
+/// to their default, in name order. A command may act on whether a knob was given
+/// (`KnobValues::is_given`), and only here do the values not show it: any other given value
+/// differs from the default.
+#[must_use]
+pub fn given_at_default(
+    reg: &Registry,
+    knobs: &BTreeMap<String, KnobValue>,
+    v: &KnobValues,
+) -> Vec<String> {
+    knobs
+        .iter()
+        .filter(|(n, x)| v.is_given(n) && reg.knob(n).is_some_and(|d| d.default == **x))
+        .map(|(n, _)| n.clone())
+        .collect()
+}
+
 /// A command run by a step: the step command or a hook command, with its key prefix.
 pub(crate) struct Part<'a> {
     /// `step`, `pre<i>` or `post<i>`.
@@ -407,11 +424,13 @@ fn hook_json(reg: &Registry, h: &Hook) -> Value {
 
 /// The canonical bytes of the key of a step: its knobs, params, hooks and input digests.
 /// Params, hooks and input files change the outputs too, so they ride along with the knobs.
+/// `given` names the knobs given at their default ([`given_at_default`]).
 #[must_use]
 pub fn step_key_bytes(
     reg: &Registry,
     step: &Step,
     knobs: &BTreeMap<String, KnobValue>,
+    given: &[String],
     inputs: &Value,
 ) -> Vec<u8> {
     let mut key = json!({
@@ -426,6 +445,12 @@ pub fn step_key_bytes(
     // printed from the checked option values.
     if let (Some(text), Some(map)) = (&step.pipeline, key.as_object_mut()) {
         map.insert("pipeline".to_owned(), Value::String(text.clone()));
+    }
+    // As above: a flow that gives no knob at its default keeps its hashes.
+    if !given.is_empty()
+        && let Some(map) = key.as_object_mut()
+    {
+        map.insert("given".to_owned(), json!(given));
     }
     canonical_bytes(&key)
 }
@@ -500,9 +525,11 @@ pub(crate) fn step_hashes_seeded(
             out.hashes[i] = Some(input);
             continue;
         }
-        let knobs = step_knobs(reg, step, &res.for_step(reg, flow, i));
+        let values = res.for_step(reg, flow, i);
+        let knobs = step_knobs(reg, step, &values);
+        let given = given_at_default(reg, &knobs, &values);
         let inputs = input_digests(reg, flow, i, &out.hashes)?;
-        let key = step_key_bytes(reg, step, &knobs, &inputs);
+        let key = step_key_bytes(reg, step, &knobs, &given, &inputs);
         out.hashes[i] = Some(CheckpointHash::step(&StepKey {
             input,
             command: &step.command,
@@ -523,6 +550,10 @@ pub struct StepLock {
     pub hash: String,
     /// The resolved semantic knobs of the step.
     pub knobs: BTreeMap<String, KnobValue>,
+    /// The knobs of the step that were given a value equal to their default, only when there
+    /// are some: the hash of the step differs from that of a step that does not give them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub given: Vec<String>,
     /// The canonical pipeline of the step, only when it differs from the default pipeline of
     /// its command.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -594,12 +625,15 @@ pub fn config_lock(
             )
             .with_step(Some(step.path.as_str().to_owned())));
         };
+        let values = res.for_step(reg, flow, i);
+        let knobs = step_knobs(reg, step, &values);
         lock.steps.insert(
             step.path.as_str().to_owned(),
             StepLock {
                 command: step.command.clone(),
                 hash: h.to_string(),
-                knobs: step_knobs(reg, step, &res.for_step(reg, flow, i)),
+                given: given_at_default(reg, &knobs, &values),
+                knobs,
                 pipeline: non_default_pipeline(step),
                 inputs: inputs.clone(),
             },
@@ -862,12 +896,12 @@ mod tests {
             self.hashes().hashes[i].unwrap()
         }
 
-        fn lock(&self) -> String {
+        fn config_lock(&self) -> ConfigLock {
             let id = Identity::new(
                 &BuildId::from_parts("0.0.0", None, false),
                 &Workers::default(),
             );
-            let lock = config_lock(
+            config_lock(
                 &self.reg,
                 &self.flow,
                 &self.all(),
@@ -875,8 +909,11 @@ mod tests {
                 &self.hashes(),
                 &id,
             )
-            .unwrap();
-            toml::to_string(&lock).unwrap()
+            .unwrap()
+        }
+
+        fn lock(&self) -> String {
+            toml::to_string(&self.config_lock()).unwrap()
         }
 
         fn local(&self) -> String {
@@ -1028,6 +1065,31 @@ mod tests {
         assert_ne!(a, run_with(TWO, &["demo.density=0.1"]).hash(1));
         assert_ne!(a, run_with(TWO, &["run.seed=7"]).hash(1));
         assert_ne!(a, run_with(TWO, &["diag.deny_warnings=true"]).hash(1));
+    }
+
+    /// A command may act on whether a knob was given (#1580), so a knob given at its default has
+    /// a hash of its own, for the step that reads it only, and the lock names it.
+    #[test]
+    fn a_knob_given_at_its_default_changes_the_hash_of_its_readers() {
+        let plain = run_with(TWO, &[]);
+        let given = run_with(TWO, &["demo.density=0.7"]);
+        assert_ne!(plain.hash(0), given.hash(0));
+        let lock = given.config_lock();
+        assert_eq!(lock.steps["a"].given, ["demo.density"]);
+        assert_eq!(lock.steps["a"].knobs, plain.config_lock().steps["a"].knobs);
+        // The step table gives it to one step: the other step keeps its key and lock entry.
+        let one = "[[step]]\npath = \"a\"\ncommand = \"demo.run\"\n\
+                   [[step]]\npath = \"b\"\ncommand = \"demo.run\"\nknobs = { demo.density = 0.7 }\n";
+        let step = run_with(one, &[]);
+        assert_eq!(plain.hash(0), step.hash(0));
+        assert_ne!(plain.hash(1), step.hash(1));
+        // No other flow changes: a knob that no step reads, one that changes no result, and a
+        // value other than the default, which the values of the key show.
+        assert_eq!(plain.hash(0), run_with(TWO, &["other.x=1"]).hash(0));
+        assert_eq!(plain.hash(0), run_with(TWO, &["demo.threads=1"]).hash(0));
+        let other = run_with(TWO, &["demo.density=0.5"]);
+        assert_eq!(other.config_lock().steps["a"].given, Vec::<String>::new());
+        assert!(!other.lock().contains("given"));
     }
 
     const FROZEN: &str = "[[step]]\npath = \"unbuffer\"\ncommand = \"optimize\"\nparams = { phases = [\"unbuffer\", \"design_rules\"] }\n\
