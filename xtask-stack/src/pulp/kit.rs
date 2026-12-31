@@ -1921,7 +1921,9 @@ mod tests {
             for path in &files.sclibs {
                 let bytes = std::fs::read(path).unwrap();
                 let (lib, _, _) = sc_db::library::decode(&bytes).unwrap();
-                let rules = lib.rcx_rules().unwrap_or_else(|| panic!("{}: no tables", kit.id()));
+                let rules = lib
+                    .rcx_rules()
+                    .unwrap_or_else(|| panic!("{}: no tables", kit.id()));
                 let routing = lib
                     .layers
                     .iter()
@@ -2210,7 +2212,13 @@ mod tests {
             Kit::ASAP7_MVT.facts().platform_rcx_rules,
             Kit::ASAP7.facts().platform_rcx_rules
         );
-        assert!(Kit::named("ics55").unwrap().facts().platform_rcx_rules.is_none());
+        assert!(
+            Kit::named("ics55")
+                .unwrap()
+                .facts()
+                .platform_rcx_rules
+                .is_none()
+        );
         assert_eq!(
             Kit::SKY130.facts().cts_reference,
             Some(CtsReference::SameCells)
