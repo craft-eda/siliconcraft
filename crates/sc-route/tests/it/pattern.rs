@@ -458,26 +458,32 @@ fn a_net_routed_again_in_place_does_not_meet_its_own_demand() {
     let g = grid(3, 3, 2, &[]);
     let cost = LogisticCost::new(4.0, 1.0, 20);
     let tiles = g.tiles().len();
-    let demand = DemandMap::new(2, tiles);
-    demand.add(0, 4, 2_000_000);
     let mut c = ctx(&g, &cost, -1, false);
     let free = c.unit(0, 4);
+    // The least demand that costs the most the cost model charges at all, and half of it.
+    let top = c.unit_at(0, 4, u32::MAX);
+    let full = (1_u32..)
+        .map(|k| k * 250)
+        .find(|&d| c.unit_at(0, 4, d) == top)
+        .unwrap();
+    let demand = DemandMap::new(2, tiles);
+    demand.add(0, 4, i64::from(full));
     c.demand = Some(&demand);
     let loaded = c.unit(0, 4);
     assert!(
         loaded > free,
         "{loaded} against {free}: the demand must cost"
     );
-    let own = OwnDemand::new(tiles, [(0, 4, 2_000_000)]);
+    let own = OwnDemand::new(tiles, [(0, 4, i64::from(full))]);
     c.own = Some(&own);
     assert_eq!(c.unit(0, 4), free);
     // Part of the demand is the own route, the rest is another net's.
-    let part = OwnDemand::new(tiles, [(0, 4, 1_000_000)]);
+    let part = OwnDemand::new(tiles, [(0, 4, i64::from(full / 2))]);
     c.own = Some(&part);
     let some = c.unit(0, 4);
     assert!(some > free && some < loaded, "{free} < {some} < {loaded}");
     // Another tile and another layer are not touched by the own demand of this one.
-    demand.add(1, 4, 2_000_000);
+    demand.add(1, 4, i64::from(full));
     c.own = Some(&own);
     assert!(c.unit(1, 4) > free);
 }

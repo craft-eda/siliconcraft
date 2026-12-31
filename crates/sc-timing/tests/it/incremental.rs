@@ -3901,19 +3901,24 @@ fn commit_buffer(d: &mut Design, pin: PinId, cell: LibCellId, at: Point, n: usiz
     let _ = x.commit("buffer");
 }
 
-/// A buffer trial gives the slack changes of its commit bit for bit when the table has a source
-/// for the nets of the trial: the net the buffer splits and the net it makes are routed by the
-/// source in both, with the pins the same.
+/// A buffer trial gives the slack changes of its commit bit for bit, endpoint by endpoint (by
+/// pin name: a buffer renumbers the graph) when the table has a source for the nets of the
+/// trial: the net the buffer splits and the net it makes are routed by the source in both, with
+/// the same pins. Each trial starts from a design of its own.
 #[test]
 fn a_buffer_trial_equals_its_commit_with_a_table_that_has_a_source() {
     let k = knobs("correlate");
     let libs = libs();
-    let mut d = design(400, 21, libs.clone());
-    let table = chain_table();
-    let (mut t, mut p) = table_timer(&d.db, &k, &table);
     let buf = libs.cell("sky130_fd_sc_hd__buf_2").unwrap();
+    let table = chain_table();
+    let named = |t: &Timer, m: &BTreeMap<VertexId, [f64; 2]>| -> BTreeMap<String, [f64; 2]> {
+        m.iter().map(|(v, x)| (t.name(*v), *x)).collect()
+    };
     let mut compared = 0;
-    for (n, &pin) in d.inputs.clone().iter().step_by(37).take(10).enumerate() {
+    for n in 0..10_usize {
+        let mut d = design(400, 21, libs.clone());
+        let (mut t, mut p) = table_timer(&d.db, &k, &table);
+        let pin = d.inputs[(n * 37) % d.inputs.len()];
         let snap = d.db.snapshot();
         let Some(net) = *snap.design.pins.net.get(pin.raw()) else {
             continue;
@@ -3929,18 +3934,39 @@ fn a_buffer_trial_equals_its_commit_with_a_table_that_has_a_source() {
             at,
         };
         let place = sc_db::DesignPlacement::of(d.db.id(), &snap);
-        let a = setups(&mut t);
+        let before = setups(&mut t);
+        let before = named(&t, &before);
         let Ok(delta) = t.evaluate(&mv, SC, u32::MAX, &place, &mut p, &Job::new(None)) else {
             continue;
         };
+        let predicted: BTreeMap<String, [u64; 2]> = delta
+            .endpoints
+            .iter()
+            .map(|&(v, x)| (t.name(v), x.map(f64::to_bits)))
+            .collect();
         commit_buffer(&mut d, pin, buf, at, n);
         let snap = d.db.snapshot();
         let place = sc_db::DesignPlacement::of(d.db.id(), &snap);
         t.sync(&d.db, &place, &mut p, &Job::new(None)).unwrap();
         t.update(&Job::new(None)).unwrap();
-        let b = setups(&mut t);
-        assert_eq!(delta_bits(&delta), setup_changes(&t, &a, &b), "{mv:?}");
+        let after = setups(&mut t);
+        let after = named(&t, &after);
+        let mut got: BTreeMap<String, [u64; 2]> = BTreeMap::new();
+        for name in before.keys().filter(|k| after.contains_key(*k)) {
+            let (a, b) = (before[name], after[name]);
+            let diff: [f64; 2] = std::array::from_fn(|k| {
+                if a[k].is_finite() {
+                    (b[k] - a[k]) + 0.0
+                } else {
+                    0.0
+                }
+            });
+            if diff.iter().any(|x| x.to_bits() != 0) {
+                got.insert(name.clone(), diff.map(f64::to_bits));
+            }
+        }
+        assert_eq!(predicted, got, "trial {n}: {mv:?}");
         compared += 1;
     }
-    assert!(compared >= 6, "{compared} trials");
+    assert!(compared >= 8, "{compared} trials");
 }
