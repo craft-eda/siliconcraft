@@ -46,11 +46,11 @@ pub(crate) mod stale;
 pub(crate) mod step_output;
 pub(crate) mod summary;
 pub(crate) mod synth;
-pub(crate) mod wire_table;
 #[cfg(test)]
 pub(crate) mod testpkg;
 pub(crate) mod timing;
 pub(crate) mod utilisation;
+pub(crate) mod wire_table;
 
 use std::path::{Path, PathBuf};
 

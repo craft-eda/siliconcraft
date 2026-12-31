@@ -74,7 +74,10 @@ fn every_command_that_builds_a_timer_asks_for_the_table() {
         give(&mut c, refuse.clone());
         let e = call(&reg, &mut c, id, params).unwrap_err();
         assert_eq!(e.code().as_str(), "APP1488", "{id}: {}", e.message);
-        assert!(refuse.0.load(Ordering::Relaxed) >= 1, "{id} asked no source");
+        assert!(
+            refuse.0.load(Ordering::Relaxed) >= 1,
+            "{id} asked no source"
+        );
     }
 }
 

@@ -4038,5 +4038,13 @@ fn timing_wire_table_without_a_source_is_an_error() {
     let mut p = sc_timing::Estimator::new();
     p.set_table(Some(table));
     let at = sc_db::DesignPlacement::of(d.db.id(), &snap);
-    Timer::from_db(&d.db, &at, &mut p, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    Timer::from_db(
+        &d.db,
+        &at,
+        &mut p,
+        &k,
+        &WireKnobs::default(),
+        &Job::new(None),
+    )
+    .unwrap();
 }

@@ -4,14 +4,12 @@
 //!
 //! Like `corpus.scan`, the switch is read by the runner and never given to `siliconcraft run`.
 //! With it on, every step that carries the timer knobs gets `timing.wire = "table"` and the grid
-//! of the kit for the pattern routes (`timing.table_tile_um`, `timing.table_layer_range`), and
-//! `route.global` runs once after the repair of the legal placement, before `timing_legal`, so
-//! the timing steps that follow (`timing_legal`, and `timing_cts` and `timing_hold` after the
-//! clock tree) read a stored route: their nets keep the networks of that route where their pins
-//! did not move, and the others are routed on their own against its demand
-//! (`table_with_source`). The steps before it (`repair`, `timing_gp`) have no stored route and
-//! take the pattern routes of the placement. A second `route.global` runs before the detailed
-//! route as without the switch. Off, no step and no knob changes.
+//! of the kit for the pattern routes (`timing.table_tile_um`, `timing.table_layer_range`). No
+//! `route.global` runs before the timing steps: the plain `optimize` refuses a design with a
+//! global route (`OPT0304`) and every command that changes a cell or a net drops the route, so a
+//! route stored before an `optimize` step is refused or gone at the next one. Every timer takes
+//! the pattern routes of the placement it times (`pattern_table`); the route before the detailed
+//! route is made as without the switch. Off, no step and no knob changes.
 
 use anyhow::{Result, bail};
 
@@ -22,15 +20,6 @@ pub(crate) const KNOB: &str = "corpus.wire";
 
 /// The switch of the clock nets.
 pub(crate) const CLOCK_KNOB: &str = "corpus.wire_clock";
-
-/// The step that stores the global route the timing steps after it read.
-pub(crate) const ROUTE_STEP: (&str, &str) = ("groute_timing", "route.global");
-
-/// The step it comes before.
-pub(crate) const BEFORE: &str = "timing_legal";
-
-/// The name that stands for [`ROUTE_STEP`] in the list of timing steps of a run.
-pub(crate) const TIMING_NAME: &str = "groute_timing";
 
 /// The value of the last `NAME=VALUE` of `name`.
 fn value<'a>(sets: &'a [String], name: &str) -> Option<&'a str> {

@@ -928,10 +928,7 @@ mod tests {
         Expect::new(&rules, &[g(true), g(false)])
     }
 
-    fn rates(
-        layers: &[Layer],
-        metals: &[Option<u8>],
-    ) -> Result<Vec<LayerRate>, TableError> {
+    fn rates(layers: &[Layer], metals: &[Option<u8>]) -> Result<Vec<LayerRate>, TableError> {
         layer_rates(layers, &[0, 2], metals, &expect())
     }
 

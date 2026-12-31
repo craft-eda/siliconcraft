@@ -872,7 +872,6 @@ pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
         || step == FRONT_GRT.0
         || step == "timing_gp"
         || step == "timing_legal"
-        || step == super::wire_table::ROUTE_STEP.0
         || step == GATE_ARRIVALS.0
     {
         Some("placement")
@@ -1451,15 +1450,7 @@ fn selected_timing(chosen: &[String]) -> Vec<&'static str> {
 impl Options {
     /// The timing repair steps of the run as step names, in flow order.
     pub(crate) fn timing(&self) -> Vec<&'static str> {
-        let mut v = selected_timing(&self.timing_steps);
-        // `corpus.wire=table`: the global route that the timing steps after the legal placement read.
-        if v.contains(&super::wire_table::BEFORE)
-            && !self.front.measures()
-            && super::wire_table::on(&self.extra_sets).unwrap_or(false)
-        {
-            v.push(super::wire_table::TIMING_NAME);
-        }
-        v
+        selected_timing(&self.timing_steps)
     }
 }
 
@@ -3438,13 +3429,9 @@ fn run_set_args(o: &Options, period_ps: Option<u64>) -> Vec<String> {
     if let Some(t) = o.equiv.and_then(|e| e.time_s) {
         v.extend(["--set".to_owned(), format!("equiv.time_s={t}")]);
     }
-    for x in o
-        .extra_sets
-        .iter()
-        .filter(|x| {
-            !is_timing_set(x) && !super::scan::is_switch(x) && !super::wire_table::is_switch(x)
-        })
-    {
+    for x in o.extra_sets.iter().filter(|x| {
+        !is_timing_set(x) && !super::scan::is_switch(x) && !super::wire_table::is_switch(x)
+    }) {
         v.extend(["--set".to_owned(), x.clone()]);
     }
     if let (Margin::AllOut, Some(p)) = (o.margin, period_ps) {
@@ -10327,62 +10314,20 @@ mod tests {
         out
     }
 
-    /// `corpus.wire=table` adds one global route, right before `timing_legal` and after the repair
-    /// of the legal placement, in the stage `placement`, and nothing else.
+    /// Neither switch of the table goes to `siliconcraft run`, and the step list does not change.
     #[test]
-    fn the_wire_table_switch_adds_one_route_before_the_legal_timing_step() {
-        let mut timing = TIMING_STEPS.to_vec();
-        timing.push(crate::pulp::wire_table::TIMING_NAME);
-        for order in [BufferOrder::Synthesis, BufferOrder::Placed] {
-            let off = steps_timed(
-                true,
-                true,
-                MacroFlow::None,
-                true,
-                &TIMING_STEPS,
-                order,
-                false,
-            );
-            let on = steps_timed(true, true, MacroFlow::None, true, &timing, order, false);
-            let at = on.iter().position(|s| *s == "groute_timing").unwrap();
-            assert_eq!(on[at - 1], "repair_legal");
-            assert_eq!(on[at + 1], "timing_legal");
-            let mut without = on.clone();
-            without.remove(at);
-            assert_eq!(without, off);
-        }
-        assert_eq!(stage_of("groute_timing"), Some("placement"));
-        // The route is a `route.global` step of the kit's grid.
-        let all = place_steps(
-            true,
-            true,
-            MacroFlow::None,
-            true,
-            &timing,
-            BufferOrder::Synthesis,
-            false,
-        );
-        assert!(all.contains(&("groute_timing", "route.global")));
-    }
-
-    /// The timing steps of an `Options` list the route only with the switch.
-    #[test]
-    fn the_options_list_the_table_route_only_with_the_switch() {
+    fn the_wire_table_switches_are_for_the_runner_only() {
         let mut o = options_for_arm();
-        o.timing_steps = TIMING_STEPS.iter().map(|s| (*s).to_owned()).collect();
-        assert_eq!(o.timing(), TIMING_STEPS.to_vec());
-        o.extra_sets = vec!["corpus.wire=steiner".to_owned()];
-        assert_eq!(o.timing(), TIMING_STEPS.to_vec());
-        o.extra_sets = vec!["corpus.wire=table".to_owned()];
-        assert_eq!(o.timing().last(), Some(&"groute_timing"));
-        assert_eq!(o.timing().len(), TIMING_STEPS.len() + 1);
-        // Neither switch goes to `siliconcraft run`.
-        o.extra_sets.push("corpus.wire_clock=true".to_owned());
-        o.extra_sets.push("timing.delay_calc=correlate".to_owned());
+        o.extra_sets = vec![
+            "corpus.wire=table".to_owned(),
+            "corpus.wire_clock=true".to_owned(),
+            "timing.delay_calc=correlate".to_owned(),
+        ];
         assert_eq!(
             run_set_args(&o, None),
             ["--set", "timing.delay_calc=correlate"]
         );
+        assert_eq!(o.timing(), selected_timing(&o.timing_steps));
     }
 
     /// The timer knobs of the table carry the grid of the kit; without the switch they are
