@@ -99,7 +99,8 @@ fn a_library_without_tables_is_app1482() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start(dir.path(), 4, 1.0, "");
     table(&mut c);
-    give(&mut c, Arc::new(sc_app::wire_table::AppTables::default()));
+    let tables = sc_app::wire_table::AppTables::new(&c.env.knobs).unwrap();
+    give(&mut c, Arc::new(tables));
     let e = call(&reg, &mut c, "timing.summary", json!({})).unwrap_err();
     assert_eq!(e.code().as_str(), "APP1482", "{}", e.message);
     assert!(e.message.contains("rcx_rules"), "{}", e.message);

@@ -794,8 +794,9 @@ impl RouteSource for PatternSource {
 /// while a table is built, so timers built at once in parallel share it); another epoch builds
 /// a new one. The demand of a table is frozen between builds (the design page "Wire capacitance
 /// from the tables and the global route").
-#[derive(Default)]
 pub struct AppTables {
+    /// The knobs `route.estimate.*` of the command: the capacity reserve of the pattern routes.
+    est: sc_route::RouteEstimateKnobs,
     made: std::sync::Mutex<Option<Made>>,
 }
 
@@ -807,13 +808,26 @@ struct Made {
 }
 
 impl AppTables {
+    /// The source of a command with the knobs `values`.
+    ///
+    /// # Errors
+    /// The diagnostic of a `route.estimate.*` value that is not valid.
+    pub fn new(values: &sc_api::knob::KnobValues) -> Result<Self, Diagnostic> {
+        Ok(AppTables {
+            est: sc_route::RouteEstimateKnobs::from_values(values)?,
+            made: std::sync::Mutex::default(),
+        })
+    }
+
     /// The grid, layers and reserve the pattern routes of a design with no stored route run on:
-    /// the tile and the layer range of the knobs, the reserve of `route.estimate` at its
-    /// defaults.
+    /// the tile and the layer range of the knobs, the reserve of `route.estimate.reserve_*`.
     ///
     /// # Errors
     /// `APP1483` when the tile is not set or the layer range is not two names.
-    fn grid_of(k: &sc_timing::TimingKnobs) -> Result<GrouteCapacity, TableError> {
+    fn grid_of(
+        k: &sc_timing::TimingKnobs,
+        est: &sc_route::RouteEstimateKnobs,
+    ) -> Result<GrouteCapacity, TableError> {
         let need = |what: &str| {
             TableError::coded(
                 crate::codes::WIRE_TABLE_NO_GRID,
@@ -826,16 +840,11 @@ impl AppTables {
         let [lo, hi] = k.table_layer_range.as_slice() else {
             return Err(need("timing.table_layer_range (two layer names)"));
         };
-        let mut values = sc_api::knob::KnobValues::new();
-        for d in sc_route::RouteEstimateKnobs::defs() {
-            values.insert(d.name.clone(), d.default.clone());
-        }
-        let est = sc_route::RouteEstimateKnobs::from_values(&values)
-            .map_err(|d| TableError::from(d.message))?;
-        Ok(GrouteCapacity::of(k.table_tile_um, lo, hi, &est, [0; 32]))
+        Ok(GrouteCapacity::of(k.table_tile_um, lo, hi, est, [0; 32]))
     }
 
     fn build(
+        &self,
         snap: &Snapshot,
         knobs: &sc_timing::TimingKnobs,
         job: &Job,
@@ -858,7 +867,13 @@ impl AppTables {
             .filter(|g| g.grid.capacity.is_some());
         match stored {
             Some(_) => table_with_source(snap, rules, knobs.table_clock, job),
-            None => pattern_table(snap, &Self::grid_of(knobs)?, rules, knobs.table_clock, job),
+            None => pattern_table(
+                snap,
+                &Self::grid_of(knobs, &self.est)?,
+                rules,
+                knobs.table_clock,
+                job,
+            ),
         }
     }
 }
@@ -880,7 +895,9 @@ impl sc_timing::TableSource for AppTables {
         {
             return Ok(Arc::clone(&m.table));
         }
-        let table = Self::build(snap, knobs, job).map_err(TableError::diagnostic)?;
+        let table = self
+            .build(snap, knobs, job)
+            .map_err(TableError::diagnostic)?;
         *made = Some(Made {
             epoch: snap.epoch,
             clock: knobs.table_clock,
@@ -985,14 +1002,19 @@ mod tests {
     #[test]
     fn the_grid_of_the_pattern_routes_needs_its_knobs() {
         let mut k = sc_timing::TimingKnobs::default();
-        let e = AppTables::grid_of(&k).unwrap_err();
+        let mut est = sc_route::RouteEstimateKnobs::default();
+        let e = AppTables::grid_of(&k, &est).unwrap_err();
         assert_eq!(e.code.as_ref().unwrap().as_str(), "APP1483");
         assert!(e.message.contains("timing.table_tile_um"), "{e}");
         k.table_tile_um = 6.9;
-        let e = AppTables::grid_of(&k).unwrap_err();
+        let e = AppTables::grid_of(&k, &est).unwrap_err();
         assert!(e.message.contains("timing.table_layer_range"), "{e}");
         k.table_layer_range = vec!["met1".into(), "met4".into()];
-        let g = AppTables::grid_of(&k).unwrap();
+        let default = AppTables::grid_of(&k, &est).unwrap();
+        est.reserve_max = 1.0;
+        est.reserve_min = 1.0;
+        let g = AppTables::grid_of(&k, &est).unwrap();
+        assert_ne!(g, default, "the reserve of the knobs reaches the grid");
         assert_eq!(g.min_layer, "met1");
         assert_eq!(g.max_layer, "met4");
         assert_eq!(f64::from_bits(g.tile_um), 6.9);

@@ -496,7 +496,7 @@ fn run_command(
     let meta = reg.meta_for(id, &params).unwrap_or_else(|| cmd.meta());
     guard_command(&meta, &before)?;
     make_output_folders(&meta, &params)?;
-    install_table_source(ctx);
+    install_table_source(ctx)?;
     let out = guard(|| cmd.run_json(ctx, params))?;
     // A command whose edits the clock tree record cannot follow, or that moves its sinks,
     // drops the trees; the note of the record names why (`CTR0101` to `CTR0103`).
@@ -509,17 +509,20 @@ fn run_command(
 /// Gives the job of the command the source of the wire tables when `timing.wire = table`, else
 /// takes it away: the timers the command builds read it where they take the knobs
 /// (`sc_timing::table_source`). One source for the command, so the table is made once per epoch.
-fn install_table_source(ctx: &mut Ctx) {
+fn install_table_source(ctx: &mut Ctx) -> Result<(), Diagnostic> {
     let table = matches!(
         ctx.env.knobs.get("timing.wire"),
         Some(sc_api::knob::KnobValue::Str(w)) if w == "table"
     );
-    let source: Option<Arc<dyn std::any::Any + Send + Sync>> = table.then(|| {
-        Arc::new(sc_timing::TableSources(Arc::new(
-            crate::route::wire_table::AppTables::default(),
-        ))) as Arc<dyn std::any::Any + Send + Sync>
-    });
+    let source = if table {
+        let tables = crate::route::wire_table::AppTables::new(&ctx.env.knobs)?;
+        Some(Arc::new(sc_timing::TableSources(Arc::new(tables)))
+            as Arc<dyn std::any::Any + Send + Sync>)
+    } else {
+        None
+    };
     ctx.env.job.set_source(source);
+    Ok(())
 }
 
 fn run_hook(reg: &Registry, ctx: &mut Ctx, hook: &Hook) -> Result<(), Diagnostic> {

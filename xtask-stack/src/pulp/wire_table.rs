@@ -59,15 +59,19 @@ pub(crate) fn is_switch(set: &str) -> bool {
         .is_some_and(|(n, _)| matches!(n.trim(), KNOB | CLOCK_KNOB))
 }
 
-/// The knobs the table adds to the timer knobs of a step: the model and the grid of the pattern
-/// routes the kit gives `route.global`.
+/// The knobs the table adds to the timer knobs of a step: the model and what the kit gives
+/// `route.global` for the pattern routes, the grid and the capacity reserve.
 pub(crate) fn knobs(grid: &RouteGrid, clock: bool) -> serde_json::Value {
-    serde_json::json!({
+    let mut k = serde_json::json!({
         "timing.wire": "table",
         "timing.table_tile_um": grid.tile_um,
         "timing.table_layer_range": [grid.min_layer, grid.max_layer],
         "timing.table_clock": clock,
-    })
+    });
+    if let (Some(m), Some(r)) = (k.as_object_mut(), grid.reserve.as_ref()) {
+        m.extend(r.knobs());
+    }
+    k
 }
 
 #[cfg(test)]
@@ -108,9 +112,19 @@ mod tests {
             tile_um: 6.9,
             min_layer: "met1".into(),
             max_layer: "met4".into(),
-            reserve: None,
+            reserve: Some(crate::pulp::kit_wire::ReserveKit {
+                max: Some(1.0),
+                min: Some(1.0),
+                mid: None,
+                slope: None,
+                rudy_weight: None,
+                layers: Vec::new(),
+            }),
         };
         let k = knobs(&g, true);
+        assert_eq!(k["route.estimate.reserve_max"], 1.0);
+        assert_eq!(k["route.estimate.reserve_min"], 1.0);
+        assert!(k.get("route.estimate.reserve_mid").is_none());
         assert_eq!(k["timing.wire"], "table");
         assert_eq!(k["timing.table_tile_um"], 6.9);
         assert_eq!(k["timing.table_layer_range"][1], "met4");
