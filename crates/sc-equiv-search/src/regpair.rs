@@ -6,9 +6,10 @@
 //! `u0.q[3]`; synthesis names the flop itself `<register>_reg[<bit>]` (a
 //! scalar `<register>_reg`, an array element `m_reg[e][i]`), the rule of `sc_core::reg_name`
 //! that synthesis, the netlist reader and `bench sec` share (the name is only a hint here, see
-//! below). Both are read: the name as it
-//! stands is tried first, then without `_reg`, then, for the clash name `foo__reg` of a
-//! register `foo_`, without the `_` too. A scalar flop name that matches no gold bit pairs with
+//! below). Both are read: the name without `_reg`, then, for the clash name `foo__reg` of a
+//! register `foo_`, without the `_` too, and the name as it stands. When the design has a register for
+//! more than one of these, most flops with one reading say which comes first, and a flop takes the first that
+//! no other flop needs (`one_reading`). A scalar flop name that matches no gold bit pairs with
 //! `<name>[0]` when that is the only gold bit of `<name>` (a register one bit wide, declared as
 //! a vector, which synthesis names as a scalar). Gold names are the declared bit names of the mapping
 //! (`u0.q[3]`, `rf[5][7]`, `st.f[2]`); a struct field is a dotted piece like an instance, so
@@ -23,7 +24,7 @@
 //! than one bit claims on either side gives no pair, never a guess. One hash lookup per entry:
 //! `O(bits)` expected, no pass over pairs of names.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use sc_core::reg_name::{Key, keys as flop_keys, split};
 use sc_equiv_aig::{Aig, LatchId, NameTable, Side};
@@ -78,8 +79,12 @@ pub fn register_pairs(
     for (stem, _) in gold.keys() {
         *stem_bits.entry(stem.as_str()).or_default() += 1;
     }
-    // gold key -> (count, first impl latch); each flop resolves to one gold key or none.
-    let mut flops: HashMap<Key, (u32, LatchId)> = HashMap::new();
+    // The flops with the gold keys that they can stand for.
+    let mut readings: Vec<(LatchId, Vec<Key>)> = Vec::new();
+    // The flops with one reading only: those that have a register of their name, and those of the form `x_reg`.
+    let [mut plain, mut of_form] = [0usize; 2];
+    // The flops with a register of their name and another one, by position.
+    let mut both: Vec<usize> = Vec::new();
     for (id, side, name) in names.iter() {
         if side != Side::Impl {
             continue;
@@ -87,18 +92,36 @@ pub fn register_pairs(
         let Some(split_name) = split(name) else {
             continue;
         };
-        let found = flop_keys(&split_name)
-            .find(|k| gold.contains_key(k))
-            .or_else(|| {
-                // A scalar flop of a register that is one bit wide: the gold name is `name[0]`.
+        let mut own: Vec<Key> = flop_keys(&split_name)
+            .filter(|k| gold.contains_key(k))
+            .collect();
+        // The name as it stands is the first key when it is one.
+        match (own.first() == Some(&split_name), own.len()) {
+            (true, 1) => plain += 1,
+            (true, _) => both.push(readings.len()),
+            (false, n) => of_form += n.min(1),
+        }
+        if own.is_empty() {
+            // A scalar flop of a register that is one bit wide: the gold name is `name[0]`.
+            own.extend(
                 flop_keys(&split_name)
                     .filter(|(_, idx)| idx.is_empty())
                     .map(|(stem, _)| (stem, vec![0]))
-                    .find(|k| gold.contains_key(k) && stem_bits.get(k.0.as_str()) == Some(&1))
-            });
-        let Some(key) = found else {
-            continue;
-        };
+                    .find(|k| gold.contains_key(k) && stem_bits.get(k.0.as_str()) == Some(&1)),
+            );
+        }
+        readings.push((id, own));
+    }
+    // The others are read as most of these are: in a netlist of synthesis `x_reg` is a flop of `x`, and in the
+    // Word IR the register `x_reg`.
+    if of_form >= plain {
+        for i in both {
+            readings[i].1.rotate_left(1);
+        }
+    }
+    // gold key -> (count, first impl latch); each flop resolves to one gold key or none.
+    let mut flops: HashMap<Key, (u32, LatchId)> = HashMap::new();
+    for (id, key) in one_reading(readings, &|k| gold[k].1) {
         flops.entry(key).or_insert((0, id)).0 += 1;
     }
     let mut out = Vec::new();
@@ -129,6 +152,39 @@ pub fn register_pairs(
         }
     }
     out
+}
+
+/// Takes one of the gold keys of each flop, the first one that no other flop needs. A flop needs the bit of
+/// its key (`bit`) when it has no other key: with the registers `x` and `x_reg` the flop `x_reg` is one of
+/// `x`, unless there is a flop `x` too.
+fn one_reading(
+    mut flops: Vec<(LatchId, Vec<Key>)>,
+    bit: &dyn Fn(&Key) -> LatchId,
+) -> Vec<(LatchId, Key)> {
+    // The flops with a choice, by gold bit.
+    let mut choice: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (i, (_, keys)) in flops.iter().enumerate().filter(|f| f.1.1.len() > 1) {
+        for k in keys {
+            choice.entry(bit(k).index()).or_default().push(i);
+        }
+    }
+    let mut sure: Vec<usize> = (0..flops.len())
+        .filter(|i| flops[*i].1.len() == 1)
+        .collect();
+    while let Some(i) = sure.pop() {
+        let taken = bit(&flops[i].1[0]);
+        for other in choice.remove(&taken.index()).unwrap_or_default() {
+            let keys = &mut flops[other].1;
+            if other != i && keys.len() > 1 {
+                keys.retain(|k| bit(k) != taken);
+                if keys.len() == 1 {
+                    sure.push(other);
+                }
+            }
+        }
+    }
+    let first = |(id, keys): (LatchId, Vec<Key>)| Some((id, keys.into_iter().next()?));
+    flops.into_iter().filter_map(first).collect()
 }
 
 #[cfg(test)]
@@ -241,6 +297,47 @@ mod tests {
         t.insert(d.ids[1], I, "imm.StallReg.q_reg[0]");
         let r = register_pairs(&d.aig, &t, &plain);
         assert_eq!(r, vec![eq(&d, 0, 1)]);
+    }
+
+    /// A design can have the registers `x` and `x_reg`. The flop `x_reg` is one of `x`, also when `x_reg` has no
+    /// flop because nothing reads it. A netlist that names its flops after the nets has a flop `x`.
+    #[test]
+    fn a_register_with_the_name_of_a_flop_takes_none_of_another_one() {
+        let d = design(&[false; 4]);
+        let all = |a: &str, b: &str| {
+            let names = [(0, G, "u.x[2]"), (1, G, "u.x_reg[2]"), (2, I, a), (3, I, b)];
+            register_pairs(&d.aig, &table(&d, &names), &plain)
+        };
+        let straight = vec![eq(&d, 0, 2), eq(&d, 1, 3)];
+        assert_eq!(all("u.x_reg[2]", "u.x_reg_reg[2]"), straight);
+        assert_eq!(all("u.x[2]", "u.x_reg[2]"), straight);
+        assert_eq!(all("u.x_reg[2]", "u.other"), vec![eq(&d, 0, 2)]);
+        let crossed = vec![eq(&d, 0, 3), eq(&d, 1, 2)];
+        assert_eq!(all("u.x_reg_reg[2]", "u.x_reg[2]"), crossed);
+        assert_eq!(all("u.x_reg[2]", "u.x[2]"), crossed);
+
+        // The Word IR has the names as they stand.
+        let d5 = design(&[false; 5]);
+        let names = [
+            (0, G, "u.x[2]"),
+            (1, G, "u.x_reg[2]"),
+            (2, G, "u.y"),
+            (3, I, "u.x_reg[2]"),
+            (4, I, "u.y"),
+        ];
+        let r = register_pairs(&d5.aig, &table(&d5, &names), &plain);
+        assert_eq!(r, vec![eq(&d5, 1, 3), eq(&d5, 2, 4)]);
+
+        // The bit of an array has the name of its place in the vector too, which is that of a flop of `x`.
+        let names = [
+            (0, G, "u.x[2]"),
+            (1, G, "u.x_reg[0][2]"),
+            (2, I, "u.x_reg[2]"),
+            (3, I, "u.x_reg_reg[0][2]"),
+        ];
+        let mut t = table(&d, &names);
+        t.insert_flat(d.ids[1], "u.x_reg[2]");
+        assert_eq!(register_pairs(&d.aig, &t, &plain), straight);
     }
 
     #[test]
