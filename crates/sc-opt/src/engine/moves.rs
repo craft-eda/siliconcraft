@@ -92,6 +92,24 @@ pub const LAST_GASP: &[MoveKind] = &[
     MoveKind::SwapPins,
 ];
 
+/// The test faults of the moves, read once on the thread that armed them (the moves are planned
+/// on pool threads).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one flag for each test fault"
+)]
+pub struct MoveFaults {
+    /// The buffer move plans a net with a bidirectional terminal (`engine.bidir_moves`).
+    pub bidir_moves: bool,
+    /// The clone moves a net with a terminal of no known direction (`engine.bidir_clone`).
+    pub bidir_clone: bool,
+    /// The split moves a net with a terminal of no known direction (`engine.bidir_split`).
+    pub bidir_split: bool,
+    /// A gate with a pin in a `-through` list is cloned (`engine.through_clone`).
+    pub through_clone: bool,
+}
+
 /// What a generator reads besides the stage.
 pub struct MoveEnv<'a> {
     /// What the stages are read from.
@@ -123,13 +141,8 @@ pub struct MoveEnv<'a> {
     pub hier: Option<&'a crate::segment::Hier<'a>>,
     /// The slack margin of the step in ps.
     pub margin_ps: f64,
-    /// The fault `engine.bidir_moves`, taken on the caller: the buffer move plans a net with a
-    /// bidirectional terminal.
-    pub bidir_moves: bool,
-    /// The faults `engine.bidir_clone` and `engine.bidir_split`: the clone and the split move a
-    /// net with a terminal of no known direction.
-    pub bidir_clone: bool,
-    pub bidir_split: bool,
+    /// The test faults of the moves.
+    pub faults: MoveFaults,
     /// The nets a move left whole for a terminal of no known direction, for the note `OPT0028`.
     pub whole: &'a std::sync::Mutex<BTreeSet<sc_core::id::NetId>>,
     /// The nets a buffer plan left at a block (a block keeps its ports) with the block module,
@@ -637,7 +650,7 @@ pub(super) fn ranked_sinks(env: &MoveEnv<'_>, t: &Target<'_>) -> Vec<(usize, f64
 /// What the stage model reports.
 pub fn split_load(env: &MoveEnv<'_>, t: &Target<'_>) -> Result<Option<Edit>, Diagnostic> {
     let s = t.stage;
-    if s.sinks.len() <= SPLIT_MIN_FANOUT || env.keeps_whole(s.net, env.bidir_split) {
+    if s.sinks.len() <= SPLIT_MIN_FANOUT || env.keeps_whole(s.net, env.faults.bidir_split) {
         return Ok(None);
     }
     let ranked = ranked_sinks(env, t);

@@ -6,7 +6,7 @@
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
-use sc_core::id::{LibCellId, ModuleId, NetId, PinId};
+use sc_core::id::{InstId, LibCellId, ModuleId, NetId, PinId};
 use sc_db::Design;
 
 use super::family::{CloneEdit, Edit};
@@ -62,13 +62,29 @@ pub fn loads_in_module(design: &Design, net: NetId, module: ModuleId, pins: &[Pi
     })
 }
 
+/// Whether a pin of `inst` is in a `-through` list of a timing exception. The pins of a copy and
+/// its output net are in none, so the paths of the loads it takes would leave the exception. A
+/// list that names the net of an input pin has that pin too, and the gate is then left with no
+/// need: the copy would be on that net.
+fn in_through(env: &MoveEnv<'_>, inst: InstId) -> bool {
+    let t = env.rd.drc.timer();
+    env.design
+        .pins_of(inst)
+        .into_iter()
+        .filter_map(|p| t.pin_vertex(p))
+        .any(|v| t.is_through(v))
+}
+
 /// The edit of the clone of the driver of the stage, or none.
 ///
 /// # Errors
 /// What the stage model reports.
 pub fn generate(env: &MoveEnv<'_>, t: &Target<'_>) -> Result<Option<Edit>, Diagnostic> {
     let s = t.stage;
-    if s.sinks.len() <= MIN_FANOUT || env.keeps_whole(s.net, env.bidir_clone) {
+    if s.sinks.len() <= MIN_FANOUT || env.keeps_whole(s.net, env.faults.bidir_clone) {
+        return Ok(None);
+    }
+    if !env.faults.through_clone && in_through(env, s.inst) {
         return Ok(None);
     }
     let m = env.libs.master(s.cell);

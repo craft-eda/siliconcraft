@@ -258,6 +258,7 @@ fn engine_fault_of(name: &str) -> Option<EngineFault> {
         "engine.gasp_wns_only" => EngineFault::GaspWnsOnly,
         "engine.bidir_moves" => EngineFault::BidirMoves,
         "engine.bidir_clone" => EngineFault::BidirClone,
+        "engine.through_clone" => EngineFault::ThroughClone,
         "engine.bidir_split" => EngineFault::BidirSplit,
         "engine.never_better" => EngineFault::NeverBetter,
         "engine.progress_wns_only" => EngineFault::ProgressWnsOnly,

@@ -354,7 +354,7 @@ fn insert(
     let across = env.hier.map(|hier| Across {
         hier,
         faults: super::cross::Faults {
-            bidir_moves: env.bidir_moves,
+            bidir_moves: env.faults.bidir_moves,
             ..super::cross::Faults::default()
         },
         punches: true,

@@ -93,6 +93,9 @@ pub enum EngineFault {
     /// The removal of a buffer reads the slews of the two nets and of the joined net with the
     /// wire of a net of one sink (`engine.unbuffer_one_sink`).
     UnbufferOneSink,
+    /// The clone copies a gate with a pin in a `-through` list of an exception
+    /// (`engine.through_clone`).
+    ThroughClone,
 }
 
 /// A fault of the design-rule repair (pass `repair_design`).
@@ -1244,6 +1247,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "drv.port_load_through",
     "engine.bidir_moves",
     "engine.bidir_clone",
+    "engine.through_clone",
     "engine.bidir_split",
     "engine.progress_wns_only",
     "engine.no_pass_budget",
@@ -1504,7 +1508,7 @@ mod bit_tests {
             (edit, Fault::Edit(EditFault::BlockResize)),
             (
                 Fault::Engine(EngineFault::WnsOnly),
-                Fault::Engine(EngineFault::UnbufferOneSink),
+                Fault::Engine(EngineFault::ThroughClone),
             ),
             (
                 Fault::Drv(DrvFault::NoClamp),
@@ -1619,9 +1623,9 @@ impl EditFault {
 
 #[cfg(feature = "testing")]
 impl EngineFault {
-    /// The number of variants: the last one plus one. A variant added after `UnbufferOneSink`
+    /// The number of variants: the last one plus one. A variant added after `ThroughClone`
     /// changes this line.
-    const COUNT: u8 = EngineFault::UnbufferOneSink as u8 + 1;
+    const COUNT: u8 = EngineFault::ThroughClone as u8 + 1;
 }
 
 #[cfg(feature = "testing")]
