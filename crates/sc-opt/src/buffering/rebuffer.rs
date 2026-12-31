@@ -43,9 +43,9 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::codes::{
     REBUFFER_AREA_BOUND, REBUFFER_DISAGREE, REBUFFER_DONE, REBUFFER_NO_SITES, REBUFFER_NOT_FAILING,
-    REBUFFER_OUT_PORT, REBUFFER_PORT_NO_DRIVE, REBUFFER_RESIZED, SKIP_BUFFER_SITES, SKIP_CLOCK,
-    SKIP_CONSTANT, SKIP_FIXED, SKIP_GUARDED, SKIP_IDEAL, SKIP_MULTI, SKIP_NO_VERTEX,
-    SKIP_PORT_ENTRY, SKIP_SEGMENTS, SKIP_SHAPE, SKIP_TRISTATE,
+    REBUFFER_OUT_PORT, REBUFFER_PORT_NO_DRIVE, REBUFFER_PORT_UNPLACED, REBUFFER_RESIZED,
+    SKIP_BUFFER_SITES, SKIP_CLOCK, SKIP_CONSTANT, SKIP_FIXED, SKIP_GUARDED, SKIP_IDEAL, SKIP_MULTI,
+    SKIP_NO_VERTEX, SKIP_PORT_ENTRY, SKIP_SEGMENTS, SKIP_SHAPE, SKIP_TRISTATE,
 };
 use crate::engine::moves::swappable;
 use crate::rebuffer::{
@@ -135,8 +135,10 @@ pub struct RebufferSkipped {
     pub no_sites: u64,
     /// Roots with no leaf that has a finite required time.
     pub no_required: u64,
-    /// Roots whose net drives an output port (`OPT0099`).
+    /// Roots whose net has an output port that stays on it (`OPT0099`).
     pub output_port: u64,
+    /// Roots whose net drives an output port of the top with no place (`OPT0101`).
+    pub port_unplaced: u64,
     /// Input ports without a driving cell (`OPT0098`).
     pub port_no_drive: u64,
 }
@@ -248,8 +250,10 @@ enum Why {
     Skip(Skip),
     /// The driver is the output of a tree buffer: no root of its own.
     TreeNet,
-    /// The net of the root carries an output port; the net.
+    /// The net of the root carries an output port of a module that is not the top; the net.
     OutPort(NetId),
+    /// The net of the root carries an output port of the top that has no place; the net.
+    PortUnplaced(NetId),
     /// The input port has no driving cell.
     PortNoDrive(PortId),
     /// A buffer or a net of the tree is `set_dont_touch`: the marked objects.
@@ -280,7 +284,8 @@ struct RootInfo {
 
 /// A leaf as the timer has it.
 struct LeafData {
-    pin: PinId,
+    /// A pin of a cell, or an output port of the top module.
+    src: Src,
     at: Point,
     cap_ff: f64,
     fanout: f64,
@@ -396,7 +401,7 @@ impl Faults {
     fn read() -> Faults {
         Faults {
             dont_touch: armed(RebufferFault::DontTouchIgnored),
-            out_port: armed(RebufferFault::OutputPortTaken),
+            out_port: armed(RebufferFault::OutputPortDropped),
             no_drive: armed(RebufferFault::PortNoDriveMiscounted),
             clock: armed(RebufferFault::ClockNetTaken),
             dp_exclusive: armed(RebufferFault::DpSinksExclusive),
@@ -443,17 +448,21 @@ fn prepare(env: &Env<'_>, flat: u32, inner: bool) -> Result<Prepared, Why> {
     if !seg.pins.is_empty() {
         return Err(Why::Segments);
     }
-    let has_out = seg
-        .ports
-        .iter()
-        .any(|p| *d.ports.dir.get(p.port.raw()) == PortDir::Output);
-    let taken = has_out && env.faults.out_port;
-    if !seg.ports.is_empty() && !taken {
-        return Err(if has_out {
-            Why::OutPort(seg.net)
-        } else {
-            Why::PortEntry
-        });
+    // The ports of the net: an output port of the top is a sink like a pin; any other port
+    // keeps the net as it is.
+    let top_module = d.top == Some(seg.module);
+    // A net that a `-through` list names keeps its ports: a load that moves to another net
+    // leaves the exception.
+    let through = tm.timer().is_shared_through(flat);
+    let mut out_ports: Vec<PortId> = Vec::new();
+    for pe in &seg.ports {
+        if *d.ports.dir.get(pe.port.raw()) != PortDir::Output {
+            return Err(Why::PortEntry);
+        }
+        if !top_module || pe.link != crate::Link::Open || through {
+            return Err(Why::OutPort(seg.net));
+        }
+        out_ports.push(pe.port);
     }
     let inf = f64::INFINITY;
     let driver_in = |cell: LibCellId, out_pin: u16, pin: u32| DriverIn {
@@ -571,12 +580,33 @@ fn prepare(env: &Env<'_>, flat: u32, inner: bool) -> Result<Prepared, Why> {
             .as_ref()
             .is_some_and(|s| s.kind == sc_db::library::SeqKind::Latch);
         leaves.push(LeafData {
-            pin: p,
+            src: Src::Pin(p),
             at,
             cap_ff: lp.cap_ff,
             fanout: lp.fanout_load.unwrap_or(1.0),
             max_trans: limit.get(&p.raw()).copied().unwrap_or(inf),
             vertex: VertexId(lp.vertex),
+        });
+    }
+    // The output ports follow the pins, as sinks of the root stage.
+    let port_base = tm.timer().pin_base().unwrap_or(u32::MAX);
+    for &q in &out_ports {
+        if env.faults.out_port {
+            break;
+        }
+        let (at, load) = tm.top_port(q, env.at).ok_or(Why::NoVertex)?;
+        let at = at.ok_or(Why::PortUnplaced(root_net))?;
+        let v = tm.timer().port_vertex(q).ok_or(Why::NoVertex)?;
+        leaves.push(LeafData {
+            src: Src::Port(q),
+            at,
+            cap_ff: load,
+            fanout: 1.0,
+            max_trans: limit
+                .get(&port_base.saturating_add(q.raw()))
+                .copied()
+                .unwrap_or(inf),
+            vertex: VertexId(v),
         });
     }
     let mut bufs = Vec::with_capacity(w.bufs.len());
@@ -957,6 +987,13 @@ fn unit_buffer(
     Ok((delay > 0.0 && delay.is_finite()).then(|| (b.name.clone(), b.width_sites, delay)))
 }
 
+/// The output ports of the top on the root net, as sinks of its stage: the leaves after those of
+/// the walk.
+fn port_sinks(p: &Prepared) -> impl Iterator<Item = SinkRef> {
+    (p.walk.leaves.len()..p.leaves.len())
+        .map(|i| SinkRef::Leaf(u32::try_from(i).unwrap_or(u32::MAX)))
+}
+
 /// The tree of stages of the old tree.
 fn old_tree(p: &Prepared, q: &[f64]) -> StageTree {
     let sink_of = |k: SinkRef| match k {
@@ -986,7 +1023,12 @@ fn old_tree(p: &Prepared, q: &[f64]) -> StageTree {
             driver: p.root.vertex.0,
             port: p.root.port,
             at: p.root.at,
-            sinks: p.walk.stages[0].iter().map(|&k| sink_of(k)).collect(),
+            sinks: p.walk.stages[0]
+                .iter()
+                .copied()
+                .chain(port_sinks(p))
+                .map(sink_of)
+                .collect(),
         },
         bufs: p
             .bufs
@@ -1357,7 +1399,7 @@ fn body(
     // the vertices of the graph again. The forward frontier is brought up to date between them
     // only (`Timer::bring_partial`).
     let mut edited_roots: Vec<RootId> = Vec::new();
-    let mut edited_leaves: Vec<PinId> = Vec::new();
+    let mut edited_leaves: Vec<Src> = Vec::new();
     let mut at = 0;
     while at < roots.len() {
         let level = roots[at].0;
@@ -1395,7 +1437,11 @@ fn body(
             .collect();
         let stops: Vec<VertexId> = edited_leaves
             .iter()
-            .filter_map(|&p| tm.pin_vertex(p))
+            .filter_map(|&k| match k {
+                Src::Pin(p) => tm.pin_vertex(p),
+                Src::Port(q) => tm.port_vertex(q).map(VertexId),
+                Src::Buf(_) | Src::Outer => None,
+            })
             .collect();
         tm.bring_partial(
             &starts,
@@ -1500,7 +1546,7 @@ fn body(
                         .iter()
                         .zip(&t.q)
                         .map(|(l, &q)| Term {
-                            src: Src::Pin(l.pin),
+                            src: l.src,
                             at: l.at,
                             cap_ff: l.cap_ff,
                             fanout: l.fanout,
@@ -1513,7 +1559,9 @@ fn body(
                     let old = old_tree(p, &t.q);
                     let old_limits: Vec<SinkLimit> = p.walk.stages[0]
                         .iter()
-                        .map(|&k| match k {
+                        .copied()
+                        .chain(port_sinks(p))
+                        .map(|k| match k {
                             SinkRef::Leaf(i) => SinkLimit {
                                 max_trans: p.leaves[i as usize].max_trans,
                                 fanout: p.leaves[i as usize].fanout,
@@ -1806,7 +1854,7 @@ fn body(
         for ((p, _), pl) in work.iter().zip(&planned) {
             if pl.plan.pick != Pick::Old || pl.plan.driver.is_some() {
                 edited_roots.push(p.root.id);
-                edited_leaves.extend(p.leaves.iter().map(|l| l.pin));
+                edited_leaves.extend(p.leaves.iter().map(|l| l.src));
             }
             // A resize changes the pin capacitance of every input of the cell, so each net in
             // front has a load that changed: its driver is a start and its loads are stops.
@@ -1814,7 +1862,7 @@ fn body(
                 for i in p.size.iter().flat_map(|z| &z.inputs) {
                     if let Some((d, loads)) = &i.front_edit {
                         edited_roots.push(RootId::Pin(*d));
-                        edited_leaves.extend(loads.iter().copied());
+                        edited_leaves.extend(loads.iter().map(|&l| Src::Pin(l)));
                     }
                 }
             }
@@ -1907,7 +1955,7 @@ fn net_name(d: &sc_db::Design, n: NetId) -> String {
 fn seed(env: &Env<'_>, flat: u32, dp_sinks: u32, isolate: bool) -> Seed {
     match prepare(env, flat, false) {
         Ok(p) => {
-            let n = p.walk.leaves.len();
+            let n = p.leaves.len();
             if n == 0 {
                 // A net nothing loads has no tree to build.
                 return Seed::None(None);
@@ -1992,6 +2040,12 @@ fn count_skip(
             s.output_port += 1;
             first
                 .entry("output_port")
+                .or_insert_with(|| net_name(d, *n));
+        }
+        Why::PortUnplaced(n) => {
+            s.port_unplaced += 1;
+            first
+                .entry("port_unplaced")
                 .or_insert_with(|| net_name(d, *n));
         }
         Why::PortNoDrive(p) => {
@@ -2080,9 +2134,21 @@ fn end_notes(
         ctx.env.emit(Diagnostic::new(
             REBUFFER_OUT_PORT,
             format!(
-                "{} nets drive an output port, such as `{}`; they are not rebuffered",
+                "{} nets drive an output port that stays on it, such as `{}`; they are not \
+                 rebuffered",
                 s.output_port,
                 named("output_port")
+            ),
+        ));
+    }
+    if s.port_unplaced > 0 {
+        ctx.env.emit(Diagnostic::new(
+            REBUFFER_PORT_UNPLACED,
+            format!(
+                "{} nets drive an output port of the top with no place, such as `{}`; they are \
+                 not rebuffered",
+                s.port_unplaced,
+                named("port_unplaced")
             ),
         ));
     }
@@ -2126,6 +2192,7 @@ fn end_notes(
         + s.no_vertex
         + s.no_required
         + s.output_port
+        + s.port_unplaced
         + s.port_no_drive
         + s.no_sites;
     ctx.env.emit(Diagnostic::new(

@@ -209,6 +209,13 @@ pub fn plan_hits(d: &Design, dt: &DontTouch, plan: &BufferPlan) -> Vec<Object> {
             hits.insert(Object::Net(n));
         }
     }
+    for m in &plan.port_moves {
+        if let Some(n) = d.ports.net_of(m.port)
+            && dt.net(n)
+        {
+            hits.insert(Object::Net(n));
+        }
+    }
     hits.into_iter().collect()
 }
 

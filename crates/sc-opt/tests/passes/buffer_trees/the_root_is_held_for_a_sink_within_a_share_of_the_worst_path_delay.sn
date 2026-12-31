@@ -511,4 +511,4 @@ endmodule
 # CHECK-NEXT: // diag TIM0436: 26 nets have a driver waveform read below the first load point of the library and continued linearly; first: y_c0, y_c1, y_b0
 # CHECK-NEXT: // diag TIM0439: 2 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: kn0, w
 # CHECK-NEXT: // diag OPT0150: 1 nets are in the tree regime of the step model (gain 4), 1 of them take a tree for the required times of their sinks; the others cannot take a tree
-# CHECK-NEXT: // diag OPT0005: net `w`: 11 buffers in 1 levels, 47.696999999999996 fF left on the driver
+# CHECK-NEXT: // diag OPT0005: net `w`: 11 buffers in 1 levels, 47.696999999999996 fF of pin load left on the driver

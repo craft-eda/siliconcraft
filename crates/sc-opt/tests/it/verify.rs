@@ -41,6 +41,7 @@ fn run_flat(f: &mut Flat, mutate: impl FnOnce(&mut Txn<'_>, &Ctx)) -> Result<Ver
     let plan = BufferPlan {
         net: None,
         punches: Vec::new(),
+        port_moves: Vec::new(),
         nets: vec![f.top],
         buffers: vec![NewBuffer {
             module: f.top,
@@ -258,7 +259,7 @@ fn a_connect_port_op() {
     let nn = t.add_net(sc_db::ROOT_SCOPE, "elsewhere", u.m1).unwrap();
     t.connect_port(u.q, Some(nn)).unwrap();
     let e = verify(&hier, &t).unwrap_err();
-    expect(&e, "a", &["bound again"]);
+    expect(&e, "h", &["no output port of the top module"]);
 }
 
 /// A good upward edit for the mutations below: `Y` and the local sink move to a new net that
@@ -274,6 +275,7 @@ fn run_up(
     let plan = BufferPlan {
         net: None,
         punches: Vec::new(),
+        port_moves: Vec::new(),
         nets: vec![u.m1],
         buffers: vec![NewBuffer {
             module: u.m1,

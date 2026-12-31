@@ -297,8 +297,8 @@ pub enum RebufferFault {
     DontTouchIgnored,
     /// `opt.rebuffer.isolate` is read as off (`rebuffer.isolate_off`).
     IsolateOff,
-    /// A root whose net drives an output port is rebuffered (`rebuffer.output_port_taken`).
-    OutputPortTaken,
+    /// The output ports of the top on a root net are not read as sinks of its tree (`rebuffer.output_port_dropped`).
+    OutputPortDropped,
     /// An input port with no driving cell is counted as left out for another reason
     /// (`rebuffer.port_no_drive_miscounted`).
     PortNoDriveMiscounted,
@@ -1412,7 +1412,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "rebuffer.always_new",
     "rebuffer.dont_touch_ignored",
     "rebuffer.isolate_off",
-    "rebuffer.output_port_taken",
+    "rebuffer.output_port_dropped",
     "rebuffer.port_no_drive_miscounted",
     "rebuffer.clock_net_taken",
     "rebuffer.dp_sinks_exclusive",

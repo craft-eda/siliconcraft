@@ -33,6 +33,10 @@ pub struct SegInput {
     pub block: bool,
     /// Per port of the segment, parallel to `Segment::ports`: whether it is a scalar output.
     pub port_out: Vec<bool>,
+    /// Per port of the segment, parallel to `Segment::ports`: the terminal of an output port of
+    /// the top that has a place, a sink the tree serves like a pin (its port is bound to the
+    /// net of its cluster). `None` for every other port, which stays on the net as a fixed load.
+    pub port_terms: Vec<Option<Term>>,
 }
 
 /// Everything the builder reads for one flat net.

@@ -164,5 +164,4 @@ endmodule
 # CHECK-NEXT: // diag TIM0501: 8 endpoints have no capture clock and are not timed; first: `y0`, `y4`, `y5`, `y6`, `y7`, `y1`, `y2`, `y3`
 # CHECK-NEXT: // diag TIM0452: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 # CHECK-NEXT: // diag OPT0098: 1 input ports have no driving cell, such as `a`; their nets are not rebuffered
-# CHECK-NEXT: // diag OPT0099: 8 nets drive an output port, such as `y0`; they are not rebuffered
 # CHECK-NEXT: // diag OPT0097: 0 roots rebuffered, 0 kept, 0 trees above `opt.buffer.dp_sinks` = 64 (0 of them rebuffered), 9 nets left out for other reasons; 0 buffers out, 0 in; largest gains in the slack frame: none

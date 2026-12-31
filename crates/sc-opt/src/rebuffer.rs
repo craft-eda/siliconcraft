@@ -56,7 +56,7 @@ use sc_steiner::Lut;
 
 use crate::codes::REBUFFER_DISAGREE;
 use crate::isolate::{Isolation, expand, isolate};
-use crate::plan::{BufferPlan, NetRef, NewBuffer, PinMove};
+use crate::plan::{BufferPlan, NetRef, NewBuffer, PinMove, PortMove};
 use crate::remove::{self, Guard, RemovePlan, Scope};
 use crate::segment::Hier;
 
@@ -202,8 +202,9 @@ pub struct Case<'a> {
     pub module: ModuleId,
     /// The buffers of the old tree, ascending: the strip takes exactly these out.
     pub tree_insts: Vec<InstId>,
-    /// The leaves of the tree: `Src::Pin` terminals at their places with the required time `q_ps`
-    /// in the frame of the root's arrival (the required time minus the arrival).
+    /// The leaves of the tree: `Src::Pin` terminals, and `Src::Port` for an output port of the
+    /// top module, at their places with the required time `q_ps` in the frame of the root's
+    /// arrival (the required time minus the arrival).
     pub leaves: Vec<Term>,
     /// Where the output pin of the driver is.
     pub entry: Point,
@@ -568,11 +569,16 @@ fn lower(sol: &Solution, case: &Case<'_>) -> (BufferPlan, StageTree, Vec<SinkLim
                         fanout: t.fanout,
                     },
                 );
-                if let (Some(d), Src::Pin(pin)) = (dest, t.src) {
-                    plan.moves.push(PinMove {
+                match (dest, t.src) {
+                    (Some(d), Src::Pin(pin)) => plan.moves.push(PinMove {
                         pin,
                         to: NetRef::New(d),
-                    });
+                    }),
+                    (Some(d), Src::Port(port)) => plan.port_moves.push(PortMove {
+                        port,
+                        to: NetRef::New(d),
+                    }),
+                    _ => {}
                 }
             }
             Node::Join(a, b) => {

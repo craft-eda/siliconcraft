@@ -375,6 +375,7 @@ fn a_guarded_module_refuses_the_port() {
             outer: 1,
             input: false,
         }],
+        port_moves: Vec::new(),
     };
     let mut names = Names::scan(&before, &[u.top, u.m1]);
     let mut t = u.w.db.begin();

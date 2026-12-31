@@ -2,7 +2,7 @@
 //! reads it; `verify` never does.
 
 use sc_core::geom::Point;
-use sc_core::id::{InstId, LibCellId, ModuleId, NetId, PinId};
+use sc_core::id::{InstId, LibCellId, ModuleId, NetId, PinId, PortId};
 
 /// A net of a plan: one that exists, or the `k`th new net of the plan (a dense local index into
 /// [`BufferPlan::nets`]).
@@ -34,6 +34,16 @@ pub struct NewBuffer {
 pub struct PinMove {
     /// The pin.
     pub pin: PinId,
+    /// Its new net.
+    pub to: NetRef,
+}
+
+/// An output port of the top module that is bound to another net. The port keeps its name,
+/// direction and place; only the net it reads changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PortMove {
+    /// The port.
+    pub port: PortId,
     /// Its new net.
     pub to: NetRef,
 }
@@ -74,6 +84,8 @@ pub struct BufferPlan {
     /// The new ports, in creation order. `apply` makes them after the nets and before the
     /// buffers; the port and the nets of a punch carry the name of the net `net`.
     pub punches: Vec<Punch>,
+    /// The output ports of the top module that move to a new net, in the order of the calls.
+    pub port_moves: Vec<PortMove>,
 }
 
 /// A resize: the instance changes to another cell of the same function.

@@ -35,6 +35,7 @@ fn plain(f: &crate::common::Flat, moved: &[usize]) -> (BufferPlan, sc_db::Snapsh
         BufferPlan {
             net: None,
             punches: Vec::new(),
+            port_moves: Vec::new(),
             nets: vec![f.top],
             buffers: vec![buf],
             moves,
@@ -150,6 +151,7 @@ fn the_upward_insert_keeps_the_port_net() {
     let plan = BufferPlan {
         net: None,
         punches: Vec::new(),
+        port_moves: Vec::new(),
         nets: vec![u.m1],
         buffers: vec![NewBuffer {
             module: u.m1,
@@ -573,6 +575,7 @@ fn a_buffer_for_sinks_under_a_scope_is_named_in_that_scope() {
     let mk = |moves: Vec<PinMove>| BufferPlan {
         net: None,
         punches: Vec::new(),
+        port_moves: Vec::new(),
         nets: vec![top],
         buffers: vec![NewBuffer {
             module: top,
@@ -653,6 +656,7 @@ fn buffer_name_for(scopes: &[&str], sinks: &[&str], order: &[usize]) -> String {
     let plan = BufferPlan {
         net: None,
         punches: Vec::new(),
+        port_moves: Vec::new(),
         nets: vec![top],
         buffers: vec![NewBuffer {
             module: top,

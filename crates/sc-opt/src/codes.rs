@@ -316,8 +316,10 @@ pub const SKIP_BUFFER_SITES: Code = Code::note("OPT0096");
 pub const REBUFFER_DONE: Code = Code::note("OPT0097");
 /// `rebuffer` skipped a root that is an input port with no driving cell.
 pub const REBUFFER_PORT_NO_DRIVE: Code = Code::note("OPT0098");
-/// `rebuffer` skipped a root whose net drives an output port.
+/// `rebuffer` skipped a root whose net has an output port that stays on it.
 pub const REBUFFER_OUT_PORT: Code = Code::note("OPT0099");
+/// `rebuffer` skipped a root whose net drives an output port of the top with no place.
+pub const REBUFFER_PORT_UNPLACED: Code = Code::note("OPT0101");
 /// The tree rules of `rebuffer` and the removal planner disagree.
 pub const REBUFFER_DISAGREE: Code = Code::error("OPT0100");
 /// A net left out of `rebuffer`: more than one segment, or a segment with a pin of a lower
@@ -570,7 +572,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BUFFERED,
         summary: "net buffered",
-        explanation: "The stage `buffer` built a buffer tree for the net. The message names the net, the number of buffers, the number of levels and the load left on the driver. The notes are in the diagnostics file in net order; the console shows the count. Severity: note.",
+        explanation: "The stage `buffer` built a buffer tree for the net. The message names the net, the number of buffers, the number of levels and the pin load left on the driver: the input capacitances of the pins and ports that stay on the net, with no wire (the wire of the net is not in this figure, so a long wire to a load that stays can leave the driver with far more than it). The notes are in the diagnostics file in net order; the console shows the count. Severity: note.",
     },
     CodeInfo {
         code: SKIP_CLOCK,
@@ -1129,8 +1131,13 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: REBUFFER_OUT_PORT,
-        summary: "net drives an output port",
-        explanation: "`rebuffer` leaves the net of a root as it is when that net carries an output port of the top module: the port has no required time in the model of the tree, so no tree is judged for it. A buffer whose output net carries an output port is no member of the tree above it (the removal rules keep it): it is a leaf there and the root of its own, which this note counts. The message gives the count and names the first net. Severity: note.",
+        summary: "net keeps its output port",
+        explanation: "`rebuffer` leaves the net of a root as it is when that net carries an output port that cannot move to another net: a port of a module that is not the top (a boundary that stays on its net, with a load behind it that the model of the tree does not hold), or a port of the top on a net that a `-through` list of an exception names while it has another load (a load that leaves the net leaves the exception). Any other output port of the top is a sink of the tree like a pin. The message gives the count and names the first net. Severity: note.",
+    },
+    CodeInfo {
+        code: REBUFFER_PORT_UNPLACED,
+        summary: "net drives an output port with no place",
+        explanation: "`rebuffer` leaves the net of a root as it is when that net carries an output port of the top that has no I/O pin on the committed placement: a sink with no place has no wire in the model of the tree. Place the I/O pins before the step. The message gives the count and names the first net. Severity: note.",
     },
     CodeInfo {
         code: REBUFFER_DISAGREE,

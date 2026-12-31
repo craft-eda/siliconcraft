@@ -359,7 +359,7 @@ fn fault_of(name: &str) -> Result<Fault, Failure> {
         "rebuffer.always_new" => RebufferFault::AlwaysNew.into(),
         "rebuffer.dont_touch_ignored" => RebufferFault::DontTouchIgnored.into(),
         "rebuffer.isolate_off" => RebufferFault::IsolateOff.into(),
-        "rebuffer.output_port_taken" => RebufferFault::OutputPortTaken.into(),
+        "rebuffer.output_port_dropped" => RebufferFault::OutputPortDropped.into(),
         "rebuffer.port_no_drive_miscounted" => RebufferFault::PortNoDriveMiscounted.into(),
         "rebuffer.clock_net_taken" => RebufferFault::ClockNetTaken.into(),
         "rebuffer.dp_sinks_exclusive" => RebufferFault::DpSinksExclusive.into(),

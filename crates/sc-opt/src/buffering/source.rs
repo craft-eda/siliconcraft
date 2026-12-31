@@ -462,20 +462,52 @@ impl Source<'_> {
             }
             let mut port_loads = Vec::with_capacity(seg.ports.len());
             let mut port_at = Vec::with_capacity(seg.ports.len());
+            let mut port_terms: Vec<Option<Term>> = Vec::with_capacity(seg.ports.len());
             for pe in &seg.ports {
                 let open_out = pe.link == Link::Open
                     && d.top == Some(seg.module)
                     && *d.ports.dir.get(pe.port.raw()) == PortDir::Output;
+                let mut term = None;
                 match t.top_port(pe.port, self.at) {
                     Some((at, cap)) if open_out => {
                         port_loads.push((cap, 1.0));
                         port_at.push(if self.logical { None } else { at });
+                        // A placed output port of the top is a sink like a pin: a net with a
+                        // far port gets a buffer for it, and the port is bound to the net of
+                        // that buffer. The logical topology puts every pin at the driver.
+                        let vertex = t.timer().port_vertex(pe.port);
+                        let placed = if self.logical { Some(origin) } else { at };
+                        // A port on a net that an exception names with more than one load stays:
+                        // a load that moves to another net leaves the exception.
+                        let named = self.keep_through && t.timer().is_shared_through(job.flat);
+                        if let (Some(at), Some(v), false) = (placed, vertex, named) {
+                            term = Some(Term {
+                                src: Src::Port(pe.port),
+                                at,
+                                cap_ff: cap,
+                                fanout: 1.0,
+                                max_trans: t
+                                    .pin_base()
+                                    .and_then(|b| by_pin.get(&(b + pe.port.raw())))
+                                    .copied()
+                                    .unwrap_or(f64::INFINITY),
+                                q_ps: if job.crit.is_some() {
+                                    self.crit_slacks.get(v as usize)
+                                } else {
+                                    self.slacks.get(v as usize)
+                                }
+                                .map_or(sc_buffer::Q_FREE, |s| s.min(sc_buffer::Q_FREE)),
+                                timed: self.untimed.timed(v as usize),
+                                pts: None,
+                            });
+                        }
                     }
                     _ => {
                         port_loads.push((0.0, 0.0));
                         port_at.push(None);
                     }
                 }
+                port_terms.push(term);
             }
             let entry_at = match seg.entry {
                 Entry::Driver(p) => place("the driver pin", self.terminal(p).and_then(|l| l.at))?,
@@ -497,6 +529,7 @@ impl Source<'_> {
                     .iter()
                     .map(|pe| *d.ports.dir.get(pe.port.raw()) == PortDir::Output)
                     .collect(),
+                port_terms,
             });
         }
         let driver = match job.segs.driver() {

@@ -523,20 +523,15 @@ fn with_output_port() -> String {
 }
 
 #[test]
-fn a_root_net_with_an_output_port_is_skipped_with_its_code() {
+fn a_root_net_with_an_output_port_of_the_top_is_a_root_with_the_port_as_a_leaf() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start(dir.path(), &with_output_port(), &sdc(0.2, ""), 0.02);
-    let epoch = c.db.snapshot().epoch;
     let out = rebuffer(&reg, &mut c, 1);
     let m = codes(&mut c);
-    assert_eq!(out["skipped"]["output_port"], 1, "{out}");
-    let note = m.iter().find(|(code, _)| code == "OPT0099").unwrap();
-    assert!(
-        note.1
-            .starts_with("1 nets drive an output port, such as `z`"),
-        "{m:?}"
-    );
-    assert_eq!(c.db.snapshot().epoch, epoch);
+    assert_eq!(out["skipped"]["output_port"], 0, "{out}");
+    assert_eq!(out["skipped"]["port_unplaced"], 0, "{out}");
+    assert!(out["roots"].as_u64().unwrap() >= 1, "{out}");
+    assert!(m.iter().all(|(code, _)| code != "OPT0099"), "{m:?}");
 }
 
 /// The input port `p` drives three flops and has no driving cell.
@@ -863,6 +858,7 @@ fn the_strip_and_build_checks_catch_a_wrong_edit() {
         }],
         moves: Vec::new(),
         punches: Vec::new(),
+        port_moves: Vec::new(),
     };
     let mut t = c.db.begin();
     let e = sc_opt::apply(
@@ -894,7 +890,7 @@ fn alive(d: &Design, names: &[&str]) -> Vec<bool> {
 #[test]
 fn a_buffer_on_a_port_net_is_a_leaf_above_and_a_root_below() {
     // `b1` drives the output port `y` (and a far flop): it is not removable, so the tree of `u`
-    // ends at its input pin (a leaf) and its own net is a root, left as it is for the port.
+    // ends at its input pin (a leaf) and its own net is a root with the port as a leaf.
     let dir = tempfile::tempdir().unwrap();
     let v = format!(
         "module top (input clk, input a, output y);\n  wire w0, q0, q1;\n  {INV} u (.A(a), .Y(w0));\n  \
@@ -912,10 +908,8 @@ fn a_buffer_on_a_port_net_is_a_leaf_above_and_a_root_below() {
     assert_eq!(alive(&d, &["b1"]), [true], "{out}");
     // `b1` still drives the port net and its input is on the net of `u`.
     assert_eq!(net_of(&d, "u", "Y"), net_of(&d, "b1", "A"), "{out}");
-    assert!(
-        out["skipped"]["output_port"].as_u64().unwrap() >= 1,
-        "{out}"
-    );
+    // The port is a leaf of the root `b1`, not a reason to leave it.
+    assert_eq!(out["skipped"]["output_port"], 0, "{out}");
 }
 
 #[test]

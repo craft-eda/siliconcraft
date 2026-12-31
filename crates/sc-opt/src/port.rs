@@ -46,6 +46,7 @@ pub fn port_buffer(segs: &Segments, cell: LibCellId, at: Point) -> Option<Buffer
         }],
         moves,
         punches: Vec::new(),
+        port_moves: Vec::new(),
     })
 }
 

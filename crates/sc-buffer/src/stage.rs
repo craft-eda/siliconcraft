@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
-use sc_core::id::{LibCellId, PinId};
+use sc_core::id::{LibCellId, PinId, PortId};
 use sc_steiner::SteinerKnobs;
 
 /// A sink of a stage: where the pin is and its input capacitance.
@@ -490,6 +490,9 @@ impl BufferCell {
 pub enum Src {
     /// A pin of the design; it moves to the net of its cluster.
     Pin(PinId),
+    /// An output port of the top module; it is bound to the net of its cluster, which is a net
+    /// of its own when a buffer drives it.
+    Port(PortId),
     /// The input of the buffer `j` of the plan; its input net is set when the cluster is known.
     Buf(u32),
     /// A load in the parent module behind a punched port: nothing moves for it here.

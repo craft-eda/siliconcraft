@@ -1801,7 +1801,7 @@ fn trees(
         ctx.env.emit(Diagnostic::new(
             BUFFERED,
             format!(
-                "net `{name}`: {} buffers in {} levels, {} fF left on the driver",
+                "net `{name}`: {} buffers in {} levels, {} fF of pin load left on the driver",
                 plan.buffers.len(),
                 b.levels,
                 b.root_load_ff

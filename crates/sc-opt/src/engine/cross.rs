@@ -419,5 +419,6 @@ fn finish(
         buffers,
         moves: b.moves,
         punches: b.punches,
+        port_moves: Vec::new(),
     })
 }

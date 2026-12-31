@@ -37,6 +37,7 @@ fn a_planted_buffer_is_removed() {
     let plan = BufferPlan {
         net: None,
         punches: Vec::new(),
+        port_moves: Vec::new(),
         nets: vec![f.top],
         buffers: vec![NewBuffer {
             module: f.top,

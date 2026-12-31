@@ -68,7 +68,7 @@ pub use knobs::{
     OptRepairDesignKnobs, OptRepairTimingKnobs, OptRestructureKnobs, OptSizingKnobs,
 };
 pub use names::Names;
-pub use plan::{BufferPlan, NetRef, NewBuffer, PinMove, Punch, ResizePlan};
+pub use plan::{BufferPlan, NetRef, NewBuffer, PinMove, PortMove, Punch, ResizePlan};
 pub use port::port_buffer;
 pub use run::{build_net, stage_over};
 pub use sc_buffer::cluster::Over;

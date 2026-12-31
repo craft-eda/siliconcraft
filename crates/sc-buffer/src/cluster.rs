@@ -323,6 +323,7 @@ impl Cx<'_> {
                 Src::Pin(p) => (0, p.raw()),
                 Src::Buf(j) => (1, j),
                 Src::Outer => (2, 0),
+                Src::Port(q) => (3, q.raw()),
             });
             return o;
         }

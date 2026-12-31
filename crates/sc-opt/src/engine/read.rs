@@ -1163,5 +1163,6 @@ pub fn split_pins(
         }],
         moves,
         punches: Vec::new(),
+        port_moves: Vec::new(),
     })
 }

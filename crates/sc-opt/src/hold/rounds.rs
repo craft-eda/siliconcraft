@@ -607,6 +607,7 @@ impl Planner<'_> {
                     to: NetRef::New(0),
                 }],
                 punches: Vec::new(),
+                port_moves: Vec::new(),
             };
             return Eval::Insert(
                 Insert {

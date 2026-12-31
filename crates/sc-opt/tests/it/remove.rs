@@ -33,6 +33,7 @@ fn with_tree() -> (Flat, Design) {
     let plan = BufferPlan {
         net: None,
         punches: Vec::new(),
+        port_moves: Vec::new(),
         nets: vec![f.top, f.top, f.top],
         buffers: vec![
             b(NetRef::Existing(f.a), NetRef::New(0)),

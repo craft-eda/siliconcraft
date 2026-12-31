@@ -33,6 +33,9 @@
 //!   instance and the Liberty function of the cell is symmetric in the two pins
 //!   ([`crate::swap::commutative`]). The drivers of the two nets are not touched by it, so the
 //!   walks of (c) leave the pair out; any other pin that moved is checked as before.
+//! - (h) A moved port is an output port of the top module that was bound to a net and is now
+//!   bound to a new net (it is a sink, so the walk from its new net follows check (c)); it keeps
+//!   its name and direction, and no other port is bound again.
 //! - (e) A resize keeps the pin names and directions, the function of every pin, the
 //!   three-state condition of every pin and the sequential behaviour of the cell.
 //!
@@ -102,6 +105,9 @@ struct Log {
     new_ports: BTreeMap<PortId, NewPort>,
     /// The net each new port was bound to.
     port_net: BTreeMap<PortId, NetId>,
+    /// The pre-existing ports bound again: the net each had before the edit and the net it has
+    /// now.
+    moved_ports: BTreeMap<PortId, (Option<NetId>, Option<NetId>)>,
     /// The pins added to existing instances: instance, port name and bit.
     ext_pins: BTreeMap<PinId, (InstId, NameId, Option<i32>)>,
     /// The new port that each of those pins stands for, once checked.
@@ -153,11 +159,16 @@ fn read_log(ops: &[Op]) -> Result<Log, Diagnostic> {
                 log.new_ports.insert(*id, (*module, *name, *bit, *dir));
             }
             Op::ConnectPort { port, net, prev } => {
-                if !log.new_ports.contains_key(port) || prev.is_some() {
-                    return Err(fail(
-                        "a",
-                        format!("the existing port {port} was bound again"),
-                    ));
+                log.joined.extend(net.iter().chain(prev.iter()));
+                if !log.new_ports.contains_key(port) {
+                    log.moved_ports
+                        .entry(*port)
+                        .and_modify(|m| m.1 = *net)
+                        .or_insert((*prev, *net));
+                    continue;
+                }
+                if prev.is_some() {
+                    return Err(fail("a", format!("the new port {port} was bound again")));
                 }
                 let Some(net) = net else {
                     return Err(fail("a", format!("the new port {port} was unbound")));
@@ -428,7 +439,13 @@ impl<'a> Check<'_, 'a, '_> {
                     .copied(),
             );
         } else {
-            ports.extend_from_slice(self.hier.ports_of(net));
+            ports.extend(
+                self.hier
+                    .ports_of(net)
+                    .iter()
+                    .copied()
+                    .filter(|q| self.log.moved_ports.get(q).is_none_or(|m| m.1 == Some(net))),
+            );
             for &p in self.hier.pins_of(net) {
                 if self.net_of(p) == Some(net) {
                     pins.push(p);
@@ -984,6 +1001,11 @@ pub fn verify(hier: &Hier<'_>, txn: &Txn<'_>) -> Result<Verified, Diagnostic> {
     for (&q, &n) in &log.port_net {
         ports_by_new_net.entry(n).or_default().push(q);
     }
+    for (&q, &(_, now)) in &log.moved_ports {
+        if let Some(n) = now {
+            ports_by_new_net.entry(n).or_default().push(q);
+        }
+    }
     let mut c = Check {
         hier,
         txn,
@@ -1134,6 +1156,40 @@ pub fn verify(hier: &Hier<'_>, txn: &Txn<'_>) -> Result<Verified, Diagnostic> {
                 ));
             }
         }
+    }
+    // (h) The ports that were bound again.
+    let moved_ports: Vec<_> = c.log.moved_ports.iter().map(|(&q, &m)| (q, m)).collect();
+    for (q, (old, new)) in moved_ports {
+        if old == new {
+            continue;
+        }
+        let name = c.txn.name(*after.ports.name.get(q.raw())).to_owned();
+        if *after.ports.dir.get(q.raw()) != PortDir::Output
+            || after.top != Some(*after.ports.module.get(q.raw()))
+        {
+            return Err(fail(
+                "h",
+                format!("port `{name}` was bound again but is no output port of the top module"),
+            ));
+        }
+        let (Some(new), Some(old)) = (new, old) else {
+            return Err(fail(
+                "h",
+                format!("port `{name}` was bound or unbound, not moved"),
+            ));
+        };
+        if !c.log.new_nets.contains_key(&new) {
+            return Err(fail(
+                "h",
+                format!(
+                    "port `{name}` moved to the existing net {}, not to a new net",
+                    c.net_label(new)
+                ),
+            ));
+        }
+        moved += 1;
+        let what = format!("port `{name}` moved");
+        c.expect_old_driver(new, old, &what)?;
     }
     for &(inst, _) in &new_insts {
         if let Some((_, po)) = c.buffer_io(inst)

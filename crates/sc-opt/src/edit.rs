@@ -30,6 +30,8 @@ pub struct Applied {
     pub nets: Vec<NetId>,
     /// The number of pins that moved.
     pub moved: usize,
+    /// The number of output ports that were bound to another net.
+    pub ports_moved: usize,
     /// The number of instances that changed their cell.
     pub resized: usize,
 }
@@ -252,6 +254,19 @@ pub fn apply(
             let to = resolve(m.to)?;
             txn.connect(m.pin, Some(to))?;
             out.moved += 1;
+        }
+        for m in &plan.port_moves {
+            let to = resolve(m.to)?;
+            if *txn.design().ports.dir.get(m.port.raw()) != PortDir::Output
+                || txn.design().top != Some(*txn.design().ports.module.get(m.port.raw()))
+            {
+                return Err(bad_plan(format!(
+                    "port {} moves to another net but is no output port of the top module",
+                    m.port
+                )));
+            }
+            txn.connect_port(m.port, Some(to))?;
+            out.ports_moved += 1;
         }
     }
     for r in resizes {

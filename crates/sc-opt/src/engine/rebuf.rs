@@ -482,6 +482,7 @@ fn flat_plan(
         buffers,
         moves,
         punches: Vec::new(),
+        port_moves: Vec::new(),
     })
 }
 
@@ -574,6 +575,7 @@ pub fn plan_with_port(
         buffers,
         moves,
         punches: Vec::new(),
+        port_moves: Vec::new(),
     })
 }
 

@@ -1,0 +1,4 @@
+subject = "feat(opt): an output port of the top is a sink of the buffer trees"
+date = "2027-01-01"
+text = "The passes rebuffer and buffer_trees treat an output port of the top module as a sink like a pin (placed I/O pin, set_load, required time of the timer), so a buffer may drive it on a net of its own and the port is bound to that net. Before, rebuffer left every net with an output port alone and buffer_trees kept the port as a fixed load on the driver net. The message of OPT0005 names the pin load left on the driver, which has no wire."
+stages = ["placement"]

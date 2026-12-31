@@ -75,7 +75,7 @@ use crate::codes::{
     DP_FALLBACK, DP_SINKS, DRIVER_SLEW, FIXED_PORTS, LARGE_EXPOSURE, LARGE_SINK, NO_PROGRESS,
     PUNCHED,
 };
-use crate::plan::{BufferPlan, NetRef, NewBuffer, PinMove, Punch};
+use crate::plan::{BufferPlan, NetRef, NewBuffer, PinMove, PortMove, Punch};
 use crate::segment::{Entry, Link};
 use crate::tree::{CritNet, NetBuild, NetInput};
 
@@ -390,6 +390,7 @@ impl Builder<'_> {
     fn attach(&mut self, t: &Term, to: NetRef) {
         match t.src {
             Src::Pin(pin) => self.plan.moves.push(PinMove { pin, to }),
+            Src::Port(port) => self.plan.port_moves.push(PortMove { port, to }),
             Src::Buf(j) => self.set_input(j, to),
             // The load is behind a punched port: its terminals were attached already.
             Src::Outer => {}
@@ -1794,7 +1795,14 @@ impl Builder<'_> {
             }
         }
         let mut fixed: Vec<Fixed> = Vec::new();
+        // An output port of the top with a place is a sink of the tree, after the pins.
+        let mut fixed_ports = 0_usize;
         for (i, pe) in seg.ports.iter().enumerate() {
+            if let Some(t) = inp.port_terms.get(i).and_then(Option::as_ref) {
+                terms.push(t.clone());
+                continue;
+            }
+            fixed_ports += 1;
             match pe.link {
                 Link::Child(c) => {
                     if let Some(e) = &self.expo[c as usize] {
@@ -1828,8 +1836,7 @@ impl Builder<'_> {
                 Link::Cycle => {}
             }
         }
-        let port_bound =
-            !seg.ports.is_empty() || matches!(seg.entry, Entry::Port(_) | Entry::TopPort(_));
+        let port_bound = fixed_ports > 0 || matches!(seg.entry, Entry::Port(_) | Entry::TopPort(_));
         let can_move_input = matches!(seg.entry, Entry::Driver(_) | Entry::Pin(_));
         let keep_driver = input.keep_driver && matches!(seg.entry, Entry::Driver(_));
         let top = match (seg.entry, input.driver) {
@@ -1910,7 +1917,7 @@ impl Builder<'_> {
             && s == 0
             && input.segs.segs.len() == 1
             && seg.pins.is_empty()
-            && seg.ports.is_empty()
+            && fixed_ports == 0
             && matches!(seg.entry, Entry::Driver(_));
         if plain && let Some(d) = input.driver {
             if terms.len() > input.knobs.dp_sinks {
@@ -2024,10 +2031,7 @@ impl Builder<'_> {
                                  the entry, and they do not fit one stage of `{}`: {over}; no \
                                  new port: {no_punch}{why}; they stay on the net over the \
                                  limit and the tree is built around them",
-                                input.net_name,
-                                inp.module_name,
-                                seg.ports.len(),
-                                big_cell.name
+                                input.net_name, inp.module_name, fixed_ports, big_cell.name
                             ),
                         ));
                         // The rest of the net still gets its tree: the fixed loads stay on the

@@ -726,4 +726,4 @@ endmodule
 # CHECK-NEXT: // diag TIM0439: 1 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: w
 # CHECK-NEXT: // diag TIM0440: 60 nets have a driver waveform read above the last input slew point of the library and continued linearly; first: z0, z1, z2
 # CHECK-NEXT: // diag OPT0088: 1 nets need more than one stage of `sky130_fd_sc_hd__buf_8`; the 1 of the largest load: `w`: 60 sinks, 564.480 fF, the pin load 564.4800000000002 fF is above the limit 29.348 fF
-# CHECK-NEXT: // diag OPT0005: net `w`: 22 buffers in 2 levels, 4.382 fF left on the driver
+# CHECK-NEXT: // diag OPT0005: net `w`: 22 buffers in 2 levels, 4.382 fF of pin load left on the driver
