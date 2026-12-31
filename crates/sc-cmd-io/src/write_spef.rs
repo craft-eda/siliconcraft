@@ -318,10 +318,10 @@ io.write_spef -path out/help/flat.spef -label spef
     )]
     fn run(&self, ctx: &mut Ctx, p: WriteSpefParams) -> Result<SpefWritten, Diagnostic> {
         ctx.env.backend("sta", &[Backend::Cpu])?;
-        let user = TimingKnobs::from_values(&ctx.env.knobs)?;
+        let given = TimingKnobs::from_values(&ctx.env.knobs)?;
         let knobs = TimingKnobs {
-            wire: sc_timing::knobs::wired(&user.wire).to_owned(),
-            ..user
+            wire: sc_timing::knobs::wired(&given.wire).to_owned(),
+            ..given
         };
         let wire = WireKnobs::from_values(&ctx.env.knobs)?;
         let snap = ctx.db.snapshot();

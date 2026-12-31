@@ -874,10 +874,11 @@ impl sc_timing::TableSource for AppTables {
             .made
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(m) = made.as_ref() {
-            if m.epoch == snap.epoch && m.clock == knobs.table_clock {
-                return Ok(Arc::clone(&m.table));
-            }
+        if let Some(m) = made
+            .as_ref()
+            .filter(|m| m.epoch == snap.epoch && m.clock == knobs.table_clock)
+        {
+            return Ok(Arc::clone(&m.table));
         }
         let table = Self::build(snap, knobs, job).map_err(TableError::diagnostic)?;
         *made = Some(Made {
