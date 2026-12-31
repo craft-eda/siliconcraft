@@ -128,15 +128,12 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("LEF58_CUTCLASS", "a clause of a cut class"; "CUTCLASS", "WIDTH", "LENGTH", "CUTS");
     Error("LEF58_CUTCLASS", "cut class orientation is not supported"; "ORIENT");
     Supported("LEF58_SPACINGTABLE", "a clause of a cut spacing table"; "SPACINGTABLE",
-        "DEFAULT", "SAMEMASK", "SAMENET", "SAMEMETAL", "SAMEVIA", "LAYER", "NOSTACK", "NONZEROENCLOSURE",
+        "DEFAULT", "SAMEMASK", "SAMENET", "SAMEMETAL", "SAMEVIA", "LAYER", "NOSTACK", "NONZEROENCLOSURE", "EXCEPTENCLOSURE",
         "CENTERTOCENTER", "CENTERANDEDGE", "NOPRL", "TO", "PRL", "HORIZONTAL", "VERTICAL",
         "MAXXY", "CUTCLASS", "SIDE", "END", "ORTHOGONAL", "WITHIN", "SPACING", "USEDEFAULT");
     Ignored("LEF58_SPACINGTABLE", "cut spacing table lost: the clause is not modelled";
         "PRLFORALIGNEDCUT", "ENDEXTENSION", "SIDEEXTENSION", "EXACTALIGNEDSPACING",
         "NONOPPOSITEENCLOSURESPACING", "OPPOSITEENCLOSURERESIZESPACING");
-    Ignored("LEF58_SPACINGTABLE", "clause lost and the table kept, stricter than the reference: \
-        the spacing to the second layer also applies to cuts with an enclosure up to the value";
-        "EXCEPTENCLOSURE");
     Ignored("LEF58_SPACINGTABLE", "cut spacing table lost: the class `ALL` of a layer without \
         cut classes is modelled in a table with `LAYER` only"; "ALL");
     Ignored("LEF58_SPACINGTABLE PRL PAIR", "direction lost and the table kept, stricter than the \

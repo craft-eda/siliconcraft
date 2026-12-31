@@ -7,16 +7,17 @@
 //! lower left corner of the marker, a cut rule by the rectangle or the cut.
 
 use sc_core::geom::{Dbu, Point, Rect};
+use sc_core::id::LayerId;
 use sc_db::library::LayerKind;
 use sc_db::library::{
     ConvexOnly, CornerKind, CutClassRef, CutEdge, CutEnclosure, CutEnclosureKind, CutSameKind,
-    CutSpacingTable, EnclosureSide, EolKeepOut,
+    CutSpacingTable, CutTableLayer, EnclosureSide, EolKeepOut,
 };
 
 use crate::check::{axis, between, clip, grow, overlaps, owns, pair};
 use crate::engine::{Engine, Poly};
 use crate::poly::{self, Dir, Edge};
-use crate::rules::{Eol, Tech, largest};
+use crate::rules::{Eol, NO_METAL, Overhang, Tech, largest};
 use crate::shape::Owner;
 use crate::violation::{Measure, Rule, Violation};
 
@@ -950,6 +951,53 @@ impl Engine {
             .cut_tables_hit(l, a, b, same, || self.same_metal(l, a, b))
     }
 
+    /// The maximal rectangles of routing layer `nb` that hold cut `c` and are metal of its
+    /// owner or of `net`, the net of an obstruction cut ([`Engine::cut_net`]).
+    fn metal_holding(&self, nb: u16, c: Rect, owner: Owner, net: Option<Owner>) -> Vec<Rect> {
+        self.maxrects(nb, c)
+            .into_iter()
+            .filter(|(p, _, m)| {
+                let o = self.polys[*p as usize].owner;
+                (o == owner || Some(o) == net) && covers(m.rect, c)
+            })
+            .map(|x| x.2.rect)
+            .collect()
+    }
+
+    /// The [`Overhang`] of cut `c` of cut layer `l` on the routing layer on `side`: per edge
+    /// the farthest any rectangle of [`Engine::metal_holding`] reaches past it, or
+    /// [`NO_METAL`] without one.
+    pub(crate) fn cut_overhang(
+        &self,
+        l: usize,
+        side: EnclosureSide,
+        c: Rect,
+        owner: Owner,
+        net: Option<Owner>,
+    ) -> Overhang {
+        let mut out = [NO_METAL; 4];
+        let (below, above) = self.tech.cut_neighbours(l);
+        let nb = match side {
+            EnclosureSide::Below => below,
+            EnclosureSide::Above => above,
+        };
+        let Some(Ok(nb)) = nb.map(u16::try_from) else {
+            return out;
+        };
+        for m in self.metal_holding(nb, c, owner, net) {
+            let past = [
+                i64::from(c.lo.x) - i64::from(m.lo.x),
+                i64::from(m.hi.x) - i64::from(c.hi.x),
+                i64::from(c.lo.y) - i64::from(m.lo.y),
+                i64::from(m.hi.y) - i64::from(c.hi.y),
+            ];
+            for (o, p) in out.iter_mut().zip(past) {
+                *o = (*o).max(p);
+            }
+        }
+        out
+    }
+
     /// `LEF58_ENCLOSURE` of a cut: the rules of the widest metal that holds the cut and that it
     /// is part of (its owner's, or `net`, the net of an obstruction cut, `Engine::cut_net`), met
     /// by any such metal.
@@ -984,19 +1032,7 @@ impl Engine {
             }
             // Every rectangle of the owner's metal that holds the cut is a candidate; the widest
             // one picks the rules, and the cut is enclosed when any candidate meets one of them.
-            let candidates: Vec<Rect> = self
-                .maxrects(nb, c)
-                .into_iter()
-                .filter(|(p, _, m)| {
-                    let o = self.polys[*p as usize].owner;
-                    (o == owner || Some(o) == net)
-                        && m.rect.lo.x <= c.lo.x
-                        && m.rect.lo.y <= c.lo.y
-                        && m.rect.hi.x >= c.hi.x
-                        && m.rect.hi.y >= c.hi.y
-                })
-                .map(|x| x.2.rect)
-                .collect();
+            let candidates = self.metal_holding(nb, c, owner, net);
             let Some(metal) = candidates
                 .iter()
                 .copied()
@@ -1050,6 +1086,39 @@ fn covers(a: Rect, b: Rect) -> bool {
     a.lo.x <= b.lo.x && a.lo.y <= b.lo.y && a.hi.x >= b.hi.x && a.hi.y >= b.hi.y
 }
 
+/// What the two cuts of [`Tech::table_hit`] are.
+#[derive(Clone, Copy)]
+enum Sides {
+    /// Cuts of the one layer of the table.
+    One,
+    /// A cut of the layer of the table and one of its second layer, with the edges of the
+    /// first that a clause leaves to the spacing.
+    Two(Option<[bool; 4]>),
+}
+
+/// The edges of the upper cut that the clauses of a `LAYER` table leave to its spacing, or
+/// `None` for a table without a clause; `overhang` is asked for the metal of a clause only.
+fn clause_edges(
+    l: &CutTableLayer<LayerId, Dbu>,
+    overhang: impl Fn(EnclosureSide) -> Overhang,
+) -> Option<[bool; 4]> {
+    if !l.non_zero_enclosure && l.except_enclosure.is_none() {
+        return None;
+    }
+    let mut edges = [true; 4];
+    if l.non_zero_enclosure {
+        edges = overhang(EnclosureSide::Above).map(|o| o > 0);
+    }
+    if let Some(x) = l.except_enclosure {
+        let limit = i64::from(x.enclosure);
+        let all = overhang(x.side.unwrap_or(EnclosureSide::Above))
+            .iter()
+            .all(|&o| o > limit);
+        edges = edges.map(|e| e && all);
+    }
+    Some(edges)
+}
+
 impl Tech {
     /// True when two cuts `a` and `b` of cut layer `l`, of one owner (`same`) or of two, break
     /// a spacing table of cut classes. `same_metal` tells, only when a table asks, whether the
@@ -1085,7 +1154,8 @@ impl Tech {
                     }
                 }
             }
-            Self::table_hit(t, a, c1, b, c2, false) || Self::table_hit(t, b, c2, a, c1, false)
+            Self::table_hit(t, a, c1, b, c2, Sides::One)
+                || Self::table_hit(t, b, c2, a, c1, Sides::One)
         })
     }
 
@@ -1100,12 +1170,33 @@ impl Tech {
     /// `LEF58_SPACINGTABLE`). With one of them, a cut that covers the other (aligned cuts of one
     /// size, or a smaller cut inside a larger one) is a legal stack unless the table has
     /// `NOSTACK`, which forbids every overlap.
+    ///
+    /// Two clauses of a table ask for metal about the cut of the layer of the table (the upper
+    /// one); `overhang` gives how far the metal of its net on the routing layer above or below
+    /// it reaches past each of its edges, asked only for such a table. Both clauses hold the
+    /// spacing to cuts with a parallel run length above 0 only, and neither lifts `NOSTACK`.
+    ///
+    /// `NONZEROENCLOSURE` "only applies for cut edges with enclosure on the above metal layer of
+    /// the cuts in the current layer greater than 0 and has parallel run length greater than 0
+    /// with the cuts in secondLayerName layer" (LEF/DEF 5.8 of November 2024, Layer (Cut)): the
+    /// edge that faces the other cut needs an overhang above 0.
+    ///
+    /// `EXCEPTENCLOSURE` "applies only for the cuts in the current layer with enclosure on the
+    /// above metal layer on all four sides greater than exceptEnclosure and parallel run length
+    /// greater than 0 with the cuts in layer secondLayerName. In other words, if the above metal
+    /// layer of the cuts in the current layer is less than or equal to exceptEnclosure on any
+    /// cut edges, the inter-layer cut spacing is not applied. If BELOW is specified, the
+    /// enclosure condition should be checked against the below metal layer."
+    ///
+    /// With [`Tech::unknown_enclosure`] every overhang is taken as large enough and `overhang`
+    /// is not asked.
     pub fn cut_layers_hit(
         &self,
         (la, a): (usize, Rect),
         (lb, b): (usize, Rect),
         same: bool,
         same_metal: impl Fn() -> bool,
+        overhang: impl Fn(EnclosureSide) -> Overhang,
     ) -> bool {
         let ((hi, a), (lo, b)) = if la > lb {
             ((la, a), (lb, b))
@@ -1134,7 +1225,17 @@ impl Tech {
                     return false;
                 }
             }
-            Self::table_hit(t, a, c1, b, c2, true)
+            let edges = t.layer.as_ref().and_then(|l| {
+                let of = |side| {
+                    if self.unknown_enclosure {
+                        [i64::MAX; 4]
+                    } else {
+                        overhang(side)
+                    }
+                };
+                clause_edges(l, of)
+            });
+            Self::table_hit(t, a, c1, b, c2, Sides::Two(edges))
         })
     }
 
@@ -1198,7 +1299,8 @@ impl Tech {
         if la == lb {
             self.own_cuts_clash(la, a, b)
         } else {
-            self.cut_layers_hit((la, a), (lb, b), true, || true)
+            // The metal the route will have is not known: a clause is taken as met.
+            self.cut_layers_hit((la, a), (lb, b), true, || true, |_| [i64::MAX; 4])
         }
     }
 
@@ -1263,18 +1365,25 @@ impl Tech {
         }
     }
 
-    /// The reference checker's test of table `t`, from cut `a` to cut `b`. With `between`, `a`
-    /// is a cut of the layer of the table and `b` one of its second layer: the class pairs have
+    /// The reference checker's test of table `t`, from cut `a` to cut `b`. With [`Sides::Two`],
+    /// `a` is a cut of the layer of the table and `b` one of its second layer: the class pairs have
     /// that order, the cuts may overlap in plan view, and `HORIZONTAL`, `VERTICAL` and `MAXXY`
-    /// of the `PRL` clause are read.
+    /// of the `PRL` clause are read. The variant holds the edges of `a` that a clause of the table
+    /// leaves to the spacing, `[left, right, bottom, top]`, or `None` without a clause. With a
+    /// clause a spacing is asked in a direction only when an edge of the set faces `b` and the
+    /// parallel run length is above 0.
     fn table_hit(
         t: &CutSpacingTable,
         a: Rect,
         c1: Option<u32>,
         b: Rect,
         c2: Option<u32>,
-        between: bool,
+        sides: Sides,
     ) -> bool {
+        let (between, edges) = match sides {
+            Sides::One => (false, None),
+            Sides::Two(edges) => (true, edges),
+        };
         let (dx, px) = axis(a.lo.x, a.hi.x, b.lo.x, b.hi.x);
         let (dy, py) = axis(a.lo.y, a.hi.y, b.lo.y, b.hi.y);
         let same =
@@ -1308,7 +1417,28 @@ impl Tech {
         let cx = i64::from(a.lo.x) + i64::from(a.hi.x) - i64::from(b.lo.x) - i64::from(b.hi.x);
         let cy = i64::from(a.lo.y) + i64::from(a.hi.y) - i64::from(b.lo.y) - i64::from(b.hi.y);
         let centre2 = cx * cx + cy * cy;
+        // With a clause, the edges of `a` that face `b` in this direction: the two of it when
+        // the cuts overlap or touch.
+        let clause = |vertical: bool| {
+            edges.is_none_or(|e| {
+                let (run, low, high, gap) = if vertical {
+                    (px, b.hi.y <= a.lo.y, b.lo.y >= a.hi.y, dy)
+                } else {
+                    (py, b.hi.x <= a.lo.x, b.lo.x >= a.hi.x, dx)
+                };
+                let [first, second] = if vertical { [e[2], e[3]] } else { [e[0], e[1]] };
+                let facing = if gap > 0 {
+                    (low && first) || (high && second)
+                } else {
+                    first || second
+                };
+                run > 0 && facing
+            })
+        };
         let hit = |vertical: bool| {
+            if !clause(vertical) {
+                return false;
+            }
             let side = |r: Rect| {
                 if vertical {
                     r.width() > r.height()

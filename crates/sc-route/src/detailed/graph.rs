@@ -1201,10 +1201,16 @@ impl WindowGraph {
                     let g = &self.grids[k];
                     let at = crossing(horizontal, g.lines[i], g.coords[c]);
                     let cut = super::window::moved(q.cut, at);
-                    if kit
-                        .tech
-                        .cut_layers_hit((lib, cut), (other, rect), false, || false)
-                    {
+                    // The metal about either cut in the end is not known: a wire can lie over
+                    // the pad and past it. So a clause of a table that asks for metal is taken
+                    // as met, and the mark is never looser than the check.
+                    if kit.tech.cut_layers_hit(
+                        (lib, cut),
+                        (other, rect),
+                        false,
+                        || false,
+                        |_| [i64::MAX; 4],
+                    ) {
                         let row = g.base as usize + i * nc;
                         self.marks.put(slot(VIA_SPACE, row + c), owner);
                     }

@@ -14,11 +14,11 @@
 
 use crate::{
     AreaEdgeLength, AreaRule, ConvexOnly, CornerKind, CornerSpacing, CornerSpacingRow, CutClass,
-    CutClassRef, CutEdge, CutEnclosure, CutEnclosureKind, CutEnclosureWidth, CutSameKind,
-    CutSpacingTable, CutTableEntry, CutTableLayer, CutTablePrl, EnclosureSide, EolEncloseCut,
-    EolEnclosure, EolEnclosureNeed, EolEndToEnd, EolKeepOut, EolLength, EolParallelEdge,
-    EolSpacing, ExceptEol, ExceptSame, KeepOutMask, LayerMaskShift, MinSize, Pitch, RectOnly,
-    RightWayOnGridOnly, SpacingTable, WidthTable,
+    CutClassRef, CutEdge, CutEnclosure, CutEnclosureKind, CutEnclosureWidth, CutExceptEnclosure,
+    CutSameKind, CutSpacingTable, CutTableEntry, CutTableLayer, CutTablePrl, EnclosureSide,
+    EolEncloseCut, EolEnclosure, EolEnclosureNeed, EolEndToEnd, EolKeepOut, EolLength,
+    EolParallelEdge, EolSpacing, ExceptEol, ExceptSame, KeepOutMask, LayerMaskShift, MinSize,
+    Pitch, RectOnly, RightWayOnGridOnly, SpacingTable, WidthTable,
 };
 
 use super::super::{Bad, Frame, Reader, bad, clip};
@@ -1299,7 +1299,8 @@ impl Reader<'_> {
 
     /// `SPACINGTABLE ORTHOGONAL {WITHIN cutWithin SPACING orthoSpacing}... ;` or `SPACINGTABLE
     /// [DEFAULT defaultCutSpacing] [SAMENET | SAMEMETAL | SAMEVIA] [LAYER secondLayerName
-    /// [NOSTACK] [NONZEROENCLOSURE]] [CENTERTOCENTER {class1 TO class2}...] [CENTERANDEDGE
+    /// [NOSTACK] [NONZEROENCLOSURE] [EXCEPTENCLOSURE exceptEnclosure [ABOVE | BELOW]]]
+    /// [CENTERTOCENTER {class1 TO class2}...] [CENTERANDEDGE
     /// [NOPRL] {class1 TO class2}...] [PRL prl [HORIZONTAL | VERTICAL] [MAXXY] {class1 TO
     /// class2 prl}...] CUTCLASS {class [SIDE | END]}... {class [SIDE | END] {- | spacing}
     /// {- | spacing}...}... ;` (`lefTechLayerCutSpacingTableParser.cpp`).
@@ -1339,21 +1340,28 @@ impl Reader<'_> {
             let layer = self.c_word(c)?;
             let no_stack = self.c_eat(c, "NOSTACK");
             let non_zero_enclosure = self.c_eat(c, "NONZEROENCLOSURE");
-            // The cuts of this layer with an enclosure up to the value are exempt from the
-            // spacing to the second layer; the model has no such clause, so the spacing also
-            // applies to those cuts and the table is stricter.
             let at = c.here();
-            if self.c_eat(c, "EXCEPTENCLOSURE") {
-                self.c_num(c)?;
-                if !self.c_eat(c, "ABOVE") {
-                    self.c_eat(c, "BELOW");
+            let except_enclosure = if self.c_eat(c, "EXCEPTENCLOSURE") {
+                let enclosure = self.c_num(c)?;
+                if enclosure < 0.0 {
+                    return Err(bad("`EXCEPTENCLOSURE` needs a value of 0 or more", at).into());
                 }
-                Self::lose(c, CTX, "EXCEPTENCLOSURE", at)?;
-            }
+                let side = if self.c_eat(c, "ABOVE") {
+                    Some(EnclosureSide::Above)
+                } else if self.c_eat(c, "BELOW") {
+                    Some(EnclosureSide::Below)
+                } else {
+                    None
+                };
+                Some(CutExceptEnclosure { enclosure, side })
+            } else {
+                None
+            };
             Some(CutTableLayer {
                 layer,
                 no_stack,
                 non_zero_enclosure,
+                except_enclosure,
             })
         } else {
             None

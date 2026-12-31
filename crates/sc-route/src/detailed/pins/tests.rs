@@ -275,6 +275,7 @@ fn the_cut_of_an_access_via_marks_the_via_sites_of_the_cut_layer_above_with_a_ta
                 layer: sc_core::id::LayerId::new(1),
                 no_stack: false,
                 non_zero_enclosure: false,
+                except_enclosure: None,
             }),
             center_to_center: Vec::new(),
             center_and_edge: None,

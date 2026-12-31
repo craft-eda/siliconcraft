@@ -9,10 +9,10 @@
 
 use crate::{
     AntennaRatio, AreaEdgeLength, AreaRule, ConvexOnly, CornerKind, CutClassRef, CutEdge,
-    CutEnclosureKind, CutSameKind, CutTableEntry, EnclosureSide, EolEnclosure, EolEnclosureNeed,
-    EolLength, ExactSpanLength, ExceptSame, KeepOutMask, LayerRules, MinSize, RoutingSpacingTable,
-    RoutingTableKind, SpacingTable, SpanAllowance, SpanLengthRow, SpanLengthTable, SpanRowEol,
-    TwoWidthsRow,
+    CutEnclosureKind, CutExceptEnclosure, CutSameKind, CutTableEntry, EnclosureSide, EolEnclosure,
+    EolEnclosureNeed, EolLength, ExactSpanLength, ExceptSame, KeepOutMask, LayerRules, MinSize,
+    RoutingSpacingTable, RoutingTableKind, SpacingTable, SpanAllowance, SpanLengthRow,
+    SpanLengthTable, SpanRowEol, TwoWidthsRow,
 };
 use sc_api::diag::Diagnostic;
 
@@ -1224,8 +1224,12 @@ fn prl_pair_direction_is_lost_with_a_note_and_the_table_is_kept() {
 }
 
 #[test]
-fn except_enclosure_is_lost_with_a_note_and_the_table_is_kept() {
-    for tail in ["", " ABOVE", " BELOW"] {
+fn except_enclosure_keeps_its_value_and_its_side() {
+    for (tail, side) in [
+        ("", None),
+        (" ABOVE", Some(EnclosureSide::Above)),
+        (" BELOW", Some(EnclosureSide::Below)),
+    ] {
         let (r, d) = cut(
             "LEF58_SPACINGTABLE",
             &format!(
@@ -1233,27 +1237,39 @@ fn except_enclosure_is_lost_with_a_note_and_the_table_is_kept() {
                  0.3 0.4 b 0.5 0.6 0.7 0.8 ;"
             ),
         );
+        assert_eq!(d.len(), 0, "{d:?}");
         let t = &r.cut_spacing_tables[0];
         let l = t.layer.as_ref().unwrap();
         assert_eq!(
             (l.layer.as_str(), l.no_stack, l.non_zero_enclosure),
             ("x", true, false)
         );
-        assert_eq!(t.entries.len(), 4);
         assert_eq!(
-            notes(&d),
-            note("LEF0003", "LEF58_SPACINGTABLE", "EXCEPTENCLOSURE")
+            l.except_enclosure,
+            Some(CutExceptEnclosure {
+                enclosure: 0.05,
+                side
+            })
         );
-        assert!(d[0].message.contains("stricter"), "{}", d[0].message);
+        assert_eq!(t.entries.len(), 4);
     }
-    one_error(
-        &layer(
-            "CUT",
-            "  PROPERTY LEF58_CUTCLASS \"CUTCLASS a WIDTH 0.1 ;\" ;\n  PROPERTY LEF58_SPACINGTABLE \
-             \"SPACINGTABLE LAYER x EXCEPTENCLOSURE ABOVE CUTCLASS a a 0.1 0.2 ;\" ;",
-        ),
-        "LEF0005",
-        "`ABOVE` is not a finite number",
+    let error = |clause: &str, part: &str| {
+        one_error(
+            &layer(
+                "CUT",
+                &format!(
+                    "  PROPERTY LEF58_CUTCLASS \"CUTCLASS a WIDTH 0.1 ;\" ;\n  PROPERTY \
+                     LEF58_SPACINGTABLE \"SPACINGTABLE LAYER x {clause} CUTCLASS a a 0.1 0.2 ;\" ;"
+                ),
+            ),
+            "LEF0005",
+            part,
+        );
+    };
+    error("EXCEPTENCLOSURE ABOVE", "`ABOVE` is not a finite number");
+    error(
+        "EXCEPTENCLOSURE -0.01",
+        "`EXCEPTENCLOSURE` needs a value of 0 or more",
     );
 }
 

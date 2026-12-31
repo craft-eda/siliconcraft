@@ -3152,6 +3152,7 @@ fn between_cuts(
             layer: sc_core::id::LayerId::new(lower),
             no_stack: false,
             non_zero_enclosure: false,
+            except_enclosure: None,
         }),
         center_to_center: Vec::new(),
         center_and_edge: None,
@@ -3213,6 +3214,36 @@ fn a_via_keeps_off_a_cut_of_another_net_on_the_cut_layer_below_or_above() {
         let fixed = vec![fixed];
         cut_layers_met(
             &i,
+            &plain,
+            &t,
+            |t| store_of(t.clone(), fixed.clone()),
+            &fixed,
+            &options(),
+        );
+    }
+}
+
+#[test]
+fn a_via_keeps_off_a_cut_below_with_an_enclosure_clause_that_its_metal_can_meet() {
+    // The pad of the via gives 20 past its cut, and a wire on from it more: the marks take the
+    // clauses as met.
+    let up = input(1, vec![net(7, vec![term(900, 100, 1), term(1900, 500, 2)])]);
+    let plain = tech(|_| {});
+    for except in [None, Some(10)] {
+        let t = tech(|r| {
+            let mut table = between_cuts(1, 100, None);
+            let l = table.layer.as_mut().unwrap();
+            l.non_zero_enclosure = except.is_none();
+            l.except_enclosure = except.map(|enclosure| sc_db::library::CutExceptEnclosure {
+                enclosure,
+                side: None,
+            });
+            r[3].cut_spacing_tables.push(table);
+        });
+        // Beside the site of the direct route, with a parallel overlap.
+        let fixed = vec![other_cut(1, 1000, 500)];
+        cut_layers_met(
+            &up,
             &plain,
             &t,
             |t| store_of(t.clone(), fixed.clone()),
@@ -3307,8 +3338,9 @@ fn a_pin_takes_the_point_whose_access_cut_keeps_off_the_vias_of_the_path() {
 
 #[test]
 fn a_pin_takes_the_point_whose_access_cut_keeps_off_a_cut_of_the_layer_above() {
-    // The preferred point of the first pin is under a `v1` cut of the wiring of another net.
-    // (Against fixed shapes the access analysis checks the points.)
+    // The preferred point of the first pin is under a `v1` cut of the wiring of another net,
+    // with `m2` 20 past it. (Against fixed shapes the access analysis checks the points.)
+    // Without a clause and with one that asks for that metal.
     let nets = vec![pin_net(
         7,
         vec![
@@ -3318,24 +3350,36 @@ fn a_pin_takes_the_point_whose_access_cut_keeps_off_a_cut_of_the_layer_above() {
     )];
     let i = input7(1, nets);
     let plain = tech7(|_| {});
-    let t = tech7(|r| r[3].cut_spacing_tables.push(between_cuts(1, 100, None)));
-    let fixed = vec![Shape {
-        class: Class::Routed,
-        ..other_cut(3, 300, 500)
-    }];
-    let r = cut_layers_met(
-        &i,
-        &plain,
-        &t,
-        |t| access_store_with(t, &i, fixed.clone()),
-        &fixed,
-        &options(),
-    );
-    assert!(
-        access_vias(&r.routes[0]).contains(&at(300, 900)),
-        "{:?}",
-        r.routes[0]
-    );
+    for non_zero in [false, true] {
+        let t = tech7(|r| {
+            let mut table = between_cuts(1, 100, None);
+            table.layer.as_mut().unwrap().non_zero_enclosure = non_zero;
+            r[3].cut_spacing_tables.push(table);
+        });
+        let cut = Shape {
+            class: Class::Routed,
+            ..other_cut(3, 300, 500)
+        };
+        let metal = Shape {
+            layer: 4,
+            rect: rect(250, 450, 350, 550),
+            ..cut
+        };
+        let fixed = vec![cut, metal];
+        let r = cut_layers_met(
+            &i,
+            &plain,
+            &t,
+            |t| access_store_with(t, &i, fixed.clone()),
+            &fixed,
+            &options(),
+        );
+        assert!(
+            access_vias(&r.routes[0]).contains(&at(300, 900)),
+            "{:?}",
+            r.routes[0]
+        );
+    }
 }
 
 #[test]

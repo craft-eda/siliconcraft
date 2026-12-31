@@ -1077,7 +1077,7 @@ LAYER m1 TYPE ROUTING ; DIRECTION HORIZONTAL ; PITCH 1 ; WIDTH 0.2 ;
 END m1
 LAYER v1 TYPE CUT ;
   PROPERTY LEF58_CUTCLASS \"CUTCLASS a WIDTH 0.024 ;\" ;
-  PROPERTY LEF58_SPACINGTABLE \"SPACINGTABLE LAYER v1 CUTCLASS a a 0.034 - ;\" ;
+  PROPERTY LEF58_SPACINGTABLE \"SPACINGTABLE LAYER v1 EXCEPTENCLOSURE 0.013 BELOW CUTCLASS a a 0.034 - ;\" ;
 END v1
 LAYER m2 TYPE ROUTING ; DIRECTION VERTICAL ; PITCH 1 ; WIDTH 0.2 ; END m2
 NONDEFAULTRULE clk
@@ -1291,6 +1291,11 @@ END LIBRARY
         let t = &rr.layers[1].cut_spacing_tables[0];
         assert_eq!(t.layer.as_ref().unwrap().layer, LayerId::new(1));
         assert_eq!(t.entries[0].spacing1, Some(34));
+        let except = t.layer.as_ref().unwrap().except_enclosure.unwrap();
+        assert_eq!(
+            (except.enclosure, except.side),
+            (13, Some(sc_db::library::EnclosureSide::Below))
+        );
         let n = &rr.non_default_rules[0];
         assert_eq!(
             (n.layers[0].layer, n.layers[0].width, n.layers[0].spacing),

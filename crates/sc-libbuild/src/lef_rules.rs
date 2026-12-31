@@ -652,6 +652,10 @@ fn cut_spacing_table(
             layer: g(&l.layer),
             no_stack: l.no_stack,
             non_zero_enclosure: l.non_zero_enclosure,
+            except_enclosure: l.except_enclosure.map(|x| db::CutExceptEnclosure {
+                enclosure: f(x.enclosure),
+                side: x.side.map(side),
+            }),
         }),
         center_to_center: t
             .center_to_center

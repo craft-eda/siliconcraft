@@ -137,12 +137,30 @@ It is a rule kind of its own (`DRC0023`) and not the cut class spacing (`DRC0017
 | `SAMEMETAL` | Cuts that one maximal rectangle of the routing layer between the two layers overlaps, both |
 | Stack | With `SAMENET` or `SAMEMETAL`, a cut that covers the other is legal at any spacing: aligned cuts of one size, or the smaller inside the larger |
 | `NOSTACK` | No stack: cuts of the pairs of the table may not overlap, whatever the spacing |
+| `NONZEROENCLOSURE`, `EXCEPTENCLOSURE` | A condition on the metal about the upper cut, below |
 
 On one net the reference says of `LAYER secondLayerName`: "This cut spacing is ignored for same-net." Of a `SAMENET` table it says that "the cuts on two different layers can always be stacked if they are exactly aligned", for cuts of one size, that different sizes are legal "if the smaller cut is completely covered by the bigger cut", and that otherwise "the cuts must have cutSpacing between them". It says nothing about a stack for `SAMEMETAL`; `NOSTACK` "must be specified with either SAMENET or SAMEMETAL", so the checker reads both as allowing a stack without it. A cut of an obstruction takes the net of its metal, as above.
 
-A table is not checked, with a `DRC0101` note that names the reason, when its second layer is not the cut layer below, or when it has `CENTERANDEDGE`, `SAMEVIA`, `SAMEMASK`, `NONZEROENCLOSURE` or `ALL` on a layer with cut classes. `NOSTACK` without `SAMENET` or `SAMEMETAL` has a note and the spacing of its table holds. `EXCEPTENCLOSURE` is not kept by the reader, so the table also holds for the exempt cuts, which is stricter (`LEF0003`). `HORIZONTAL`, `VERTICAL` and `MAXXY` are read for `LAYER` tables only; a table of one layer measures both directions and the distance.
+**Clauses on the metal.** Both clauses ask about the cut of the layer of the table, the upper one, and about metal of its net on a routing layer next to it [@lefdef58nov24, p. 403]:
 
-**Owner and reach.** The violation is on the upper layer and owned by the lower left corner of its rectangle, so each pair is reported once. The largest spacing of the tables is part of the halo of both cut layers, and a check by layers takes the upper layer with an edit of the lower one (`Tech::cut_partners`). Two fixed cuts are not reported. A library without such a table costs one test per cut layer and region.
+- `NONZEROENCLOSURE`: the spacing "only applies for cut edges with enclosure on the above metal layer of the cuts in the current layer greater than 0 and has parallel run length greater than 0 with the cuts in secondLayerName layer. In other words, the cutSpacing1 should be 0, while cutSpacing2 is the required cut spacing".
+- `EXCEPTENCLOSURE e`: the spacing "applies only for the cuts in the current layer with enclosure on the above metal layer on all four sides greater than exceptEnclosure and parallel run length greater than 0 with the cuts in layer secondLayerName. In other words, if the above metal layer of the cuts in the current layer is less than or equal to exceptEnclosure on any cut edges, the inter-layer cut spacing is not applied. If BELOW is specified, the enclosure condition should be checked against the below metal layer."
+
+| Point | Reading |
+|---|---|
+| Metal | The routing layer above the upper cut layer; with `BELOW`, the one between the two cut layers. Only the metal of the net of the upper cut |
+| Overhang of an edge | The farthest that a maximal rectangle which holds the whole cut reaches past the edge; without such a rectangle there is none. So each edge can take its own rectangle |
+| The limit | An overhang of exactly 0 (`NONZEROENCLOSURE`) or `e` (`EXCEPTENCLOSURE`) does not apply the spacing |
+| Which edge | `NONZEROENCLOSURE`: the edge of the upper cut that faces the other cut; both edges of a direction when the cuts overlap or touch. `EXCEPTENCLOSURE`: all four edges |
+| Run length | A parallel run length above 0 in the direction of the gap, also under a `PRL` clause with a negative value. The spacing is then the entry that the `PRL` clause picks |
+| `NOSTACK` | Holds whatever the metal: it is no spacing |
+| Both clauses | Both conditions hold |
+
+A check of shapes to which a route still adds metal cannot know the overhang, so it takes both clauses as met and reads the run length only: the marks and the own cuts of the router and pin access (`Tech::unknown_enclosure`). That is never looser than the check of the final metal.
+
+A table is not checked, with a `DRC0101` note that names the reason, when its second layer is not the cut layer below, or when it has `CENTERANDEDGE`, `SAMEVIA`, `SAMEMASK` or `ALL` on a layer with cut classes. `NOSTACK` without `SAMENET` or `SAMEMETAL` has a note and the spacing of its table holds. `HORIZONTAL`, `VERTICAL` and `MAXXY` are read for `LAYER` tables only; a table of one layer measures both directions and the distance.
+
+**Owner and reach.** The violation is on the upper layer and owned by the lower left corner of its rectangle, so each pair is reported once. The largest spacing of the tables is part of the halo of both cut layers, and a check by layers takes the upper layer with an edit of the lower one (`Tech::cut_partners`) or of the metal next to either, which the clauses read. The metal that decides a clause holds the upper cut, so an edit of it has the cut inside the box of a polygon it changed, within the reach of the edit from the owner. Two fixed cuts are not reported. A library without such a table costs one test per cut layer and region.
 
 ## Routing spacing tables
 

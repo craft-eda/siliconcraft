@@ -38,11 +38,11 @@ pub use route::{
 pub use rules::{
     AntennaFactor, AntennaRatio, AntennaRules, AreaEdgeLength, AreaRule, ConvexOnly, CornerKind,
     CornerSpacing, CornerSpacingRow, CutClass, CutClassRef, CutEdge, CutEnclosure,
-    CutEnclosureKind, CutEnclosureWidth, CutSameKind, CutSpacingTable, CutTableEntry,
-    CutTableLayer, CutTablePrl, EolEncloseCut, EolEnclosure, EolEnclosureNeed, EolEndToEnd,
-    EolKeepOut, EolLength, EolParallelEdge, EolSpacing, ExactSpanLength, ExceptEol, ExceptSame,
-    KeepOutMask, LayerArea, LayerRatio, MinSize, MinimumCut, NdrLayer, NonDefaultRule, PinAntenna,
-    PinAntennaModel, Pitch, RectOnly, RightWayOnGridOnly, RoutingSpacingTable, RoutingTableKind,
-    SpanAllowance, SpanLengthRow, SpanLengthTable, SpanRowEol, WidthTable,
+    CutEnclosureKind, CutEnclosureWidth, CutExceptEnclosure, CutSameKind, CutSpacingTable,
+    CutTableEntry, CutTableLayer, CutTablePrl, EolEncloseCut, EolEnclosure, EolEnclosureNeed,
+    EolEndToEnd, EolKeepOut, EolLength, EolParallelEdge, EolSpacing, ExactSpanLength, ExceptEol,
+    ExceptSame, KeepOutMask, LayerArea, LayerRatio, MinSize, MinimumCut, NdrLayer, NonDefaultRule,
+    PinAntenna, PinAntennaModel, Pitch, RectOnly, RightWayOnGridOnly, RoutingSpacingTable,
+    RoutingTableKind, SpanAllowance, SpanLengthRow, SpanLengthTable, SpanRowEol, WidthTable,
 };
 pub use table::lookup_grid;

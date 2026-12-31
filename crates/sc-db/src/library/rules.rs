@@ -461,15 +461,27 @@ pub enum CutSameKind {
     Via,
 }
 
-/// `LAYER secondLayerName [NOSTACK] [NONZEROENCLOSURE]` of a cut spacing table.
+/// `LAYER secondLayerName [NOSTACK] [NONZEROENCLOSURE | EXCEPTENCLOSURE exceptEnclosure
+/// [ABOVE | BELOW]]` of a cut spacing table.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
-pub struct CutTableLayer<N = LayerId> {
+pub struct CutTableLayer<N = LayerId, L = Dbu> {
     /// The second cut layer.
     pub layer: N,
     /// `NOSTACK`.
     pub no_stack: bool,
     /// `NONZEROENCLOSURE`.
     pub non_zero_enclosure: bool,
+    /// `EXCEPTENCLOSURE`.
+    pub except_enclosure: Option<CutExceptEnclosure<L>>,
+}
+
+/// `EXCEPTENCLOSURE exceptEnclosure [ABOVE | BELOW]` of a cut spacing table with `LAYER`.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq)]
+pub struct CutExceptEnclosure<L = Dbu> {
+    /// The overhang that every side of a cut must be above for the spacing to hold.
+    pub enclosure: L,
+    /// `ABOVE` or `BELOW`: the metal the overhang is measured on; the metal above without one.
+    pub side: Option<EnclosureSide>,
 }
 
 /// `PRL prl [HORIZONTAL | VERTICAL] [MAXXY] {class1 TO class2 prl}...` of a cut spacing table.
@@ -836,7 +848,7 @@ pub struct CutSpacingTable<L = Dbu, N = LayerId> {
     /// `SAMEMASK`: only between cuts of one mask.
     pub same_mask: bool,
     /// `LAYER`: a table between this cut layer and another.
-    pub layer: Option<CutTableLayer<N>>,
+    pub layer: Option<CutTableLayer<N, L>>,
     /// `CENTERTOCENTER` pairs.
     pub center_to_center: Vec<(CutClassRef, CutClassRef)>,
     /// `CENTERANDEDGE`: `NOPRL` and the pairs.
@@ -1582,6 +1594,10 @@ impl<A: Copy, M> CutSpacingTable<A, M> {
                 layer: g(&l.layer),
                 no_stack: l.no_stack,
                 non_zero_enclosure: l.non_zero_enclosure,
+                except_enclosure: l.except_enclosure.map(|x| CutExceptEnclosure {
+                    enclosure: f(x.enclosure),
+                    side: x.side,
+                }),
             }),
             center_to_center: self.center_to_center.clone(),
             center_and_edge: self.center_and_edge.clone(),

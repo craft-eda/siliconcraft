@@ -826,10 +826,17 @@ impl Engine {
                     continue;
                 }
                 let same = self.one_net((l, a), (below, b));
-                if self
-                    .tech
-                    .cut_layers_hit((l, ra), (below, rb), same, || self.same_metal(l, ra, rb))
-                {
+                let overhang = |side| {
+                    let net = self.cut_net(l, ra, a.owner);
+                    self.cut_overhang(l, side, ra, a.owner, net)
+                };
+                if self.tech.cut_layers_hit(
+                    (l, ra),
+                    (below, rb),
+                    same,
+                    || self.same_metal(l, ra, rb),
+                    overhang,
+                ) {
                     out.push(Violation {
                         layer,
                         rect: marker,

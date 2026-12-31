@@ -1372,6 +1372,7 @@ fn rules_between_cuts() -> DrcRules {
             layer: sc_core::id::LayerId::new(u32::from(V1)),
             no_stack: false,
             non_zero_enclosure: false,
+            except_enclosure: None,
         }),
         center_to_center: Vec::new(),
         center_and_edge: None,
@@ -1416,4 +1417,58 @@ fn an_access_via_keeps_off_a_cut_of_the_layer_above_in_its_cell_and_in_the_desig
     let mut i = input(vec![cell_of()], vec![at(0, 0, 0)]);
     i.fixed[usize::from(V2)].push(cut);
     blocked(&i);
+}
+
+#[test]
+fn pin_access_takes_an_enclosure_clause_as_met_whatever_metal_it_sees() {
+    use sc_db::library::{
+        CutClassRef, CutExceptEnclosure, CutSpacingTable, CutTableEntry, CutTableLayer,
+    };
+    let all = CutClassRef {
+        class: CutClassRef::ALL,
+        edge: None,
+    };
+    let mut v2 = cut_rule(60);
+    v2.cut_spacing_tables.push(CutSpacingTable {
+        default: None,
+        same: None,
+        same_mask: false,
+        layer: Some(CutTableLayer {
+            layer: sc_core::id::LayerId::new(u32::from(V1)),
+            no_stack: false,
+            non_zero_enclosure: false,
+            except_enclosure: Some(CutExceptEnclosure {
+                enclosure: 1000,
+                side: None,
+            }),
+        }),
+        center_to_center: Vec::new(),
+        center_and_edge: None,
+        prl: None,
+        cols: vec![all],
+        rows: vec![all],
+        entries: vec![CutTableEntry {
+            spacing1: Some(30),
+            spacing2: Some(30),
+        }],
+    });
+    let ruled = with_rules(&[plain(40), cut_rule(60), plain(40), v2, plain(40)]);
+    let item = |layer, owner, rect, routed| Item {
+        layer,
+        owner,
+        rect,
+        routed,
+    };
+    let mut items: Vec<Item> = via12()
+        .pieces
+        .iter()
+        .map(|p| item(p.layer, 1, p.rect, true))
+        .collect();
+    // A `V2` cut 20 above the `V1` cut of the via, with no `M3` over it: the metal that a route
+    // adds there is not known.
+    items.push(item(V2, 2, r(-15, 35, 15, 65), false));
+    assert_eq!(
+        ruled.first_violation(&items).map(|h| (h.rule, h.layer)),
+        Some((sc_drc::Rule::CutLayerSpacing, V2))
+    );
 }

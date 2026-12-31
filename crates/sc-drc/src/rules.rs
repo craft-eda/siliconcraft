@@ -388,8 +388,6 @@ fn unchecked_layer_table(
         Some("LEF58_SPACINGTABLE LAYER SAMEVIA")
     } else if c.same_mask {
         Some("LEF58_SPACINGTABLE LAYER SAMEMASK")
-    } else if second.non_zero_enclosure {
-        Some("LEF58_SPACINGTABLE LAYER NONZEROENCLOSURE")
     } else {
         None
     }
@@ -410,6 +408,13 @@ fn all_on_classes(c: &CutSpacingTable, own: &LayerRules, second: Option<&LayerRu
         || (other && second.is_some_and(|s| !s.cut_classes.is_empty()))
 }
 
+/// How far metal reaches past each edge of a cut, `[left, right, bottom, top]`, in DBU:
+/// negative or [`NO_METAL`] where it does not cover the edge.
+pub type Overhang = [i64; 4];
+
+/// The [`Overhang`] of an edge of a cut that no metal holds.
+pub const NO_METAL: i64 = i64::MIN;
+
 /// The rules of a technology.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tech {
@@ -417,6 +422,10 @@ pub struct Tech {
     pub grid: Dbu,
     /// One entry per library layer, in layer order.
     pub layers: Vec<LayerTech>,
+    /// Take every enclosure that a clause of a `LAYER` cut table asks for as met, whatever
+    /// metal is there ([`Tech::cut_layers_hit`]): for a check of shapes to which a route
+    /// still adds metal, such as pin access. False after [`Tech::new`].
+    pub unknown_enclosure: bool,
 }
 
 impl Tech {
@@ -834,6 +843,7 @@ impl Tech {
             Tech {
                 grid: grid.max(0),
                 layers: out,
+                unknown_enclosure: false,
             },
             notes,
         )

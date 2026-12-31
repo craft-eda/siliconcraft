@@ -6,8 +6,9 @@
 use sc_core::geom::{Point, Rect};
 use sc_core::id::LayerId;
 use sc_db::library::{
-    CutClass, CutClassRef, CutEdge, CutSameKind, CutSpacingTable, CutTableEntry, CutTableLayer,
-    CutTablePrl, Direction, Layer, LayerKind, LayerRules,
+    CutClass, CutClassRef, CutEdge, CutExceptEnclosure, CutSameKind, CutSpacingTable,
+    CutTableEntry, CutTableLayer, CutTablePrl, Direction, EnclosureSide, Layer, LayerKind,
+    LayerRules,
 };
 use sc_drc::shape::rect;
 use sc_drc::{Class, Engine, Owner, Partition, Scope, Shape, Store, Tech};
@@ -81,6 +82,7 @@ fn table() -> CutSpacingTable {
             layer: LayerId::new(V1.into()),
             no_stack: false,
             non_zero_enclosure: false,
+            except_enclosure: None,
         }),
         center_to_center: Vec::new(),
         center_and_edge: None,
@@ -529,11 +531,6 @@ fn a_clause_that_is_not_checked_keeps_a_note_and_no_table_of_its_form_is_checked
                 ..table()
             },
         ),
-        ("LEF58_SPACINGTABLE LAYER NONZEROENCLOSURE", {
-            let mut t = table();
-            t.layer.as_mut().unwrap().non_zero_enclosure = true;
-            t
-        }),
     ];
     for (what, t) in cases {
         assert_eq!(notes(V2, t.clone()), note("v2", what));
@@ -659,6 +656,265 @@ fn the_reach_of_an_edit_of_one_cut_layer_covers_the_pair() {
         let v = found(&t, &[base, add]);
         assert_eq!(v, [rect(60, 0, 180, 60)]);
         let m = t.edit_reach(add.layer.into());
+        let at = v[0].lo;
+        assert!(
+            dirty.iter().any(|d| d.lo.x - m <= at.x
+                && at.x <= d.hi.x + m
+                && d.lo.y - m <= at.y
+                && at.y <= d.hi.y + m),
+            "{dirty:?}"
+        );
+    }
+}
+
+/// A table of one spacing `s` for every pair and every run length with `NONZEROENCLOSURE`. The
+/// reference asks for a first spacing of 0; the same value shows that the run length is read.
+fn non_zero(s: i32) -> CutSpacingTable {
+    let mut t = flat(s, s);
+    t.layer.as_mut().unwrap().non_zero_enclosure = true;
+    t
+}
+
+/// The same with `EXCEPTENCLOSURE enclosure [side]`.
+fn except(s: i32, enclosure: i32, side: Option<EnclosureSide>) -> CutSpacingTable {
+    let mut t = flat(s, s);
+    t.layer.as_mut().unwrap().except_enclosure = Some(CutExceptEnclosure { enclosure, side });
+    t
+}
+
+/// Metal on `layer` of net `net` about the 60 by 60 cut at (`x`, `y`), with the overhangs
+/// `[left, right, bottom, top]`.
+fn about(layer: u16, net: u32, x: i32, y: i32, o: [i32; 4]) -> Shape {
+    wire(layer, net, x - o[0], y - o[2], x + 60 + o[1], y + 60 + o[3])
+}
+
+/// The `v1` cut of net 1 and a `v2` cut of net 2 at (`x`, `y`) with the metal `metal` of net 2
+/// about it: the markers found.
+fn with_metal(t: &Tech, (x, y): (i32, i32), layer: u16, o: [i32; 4]) -> Vec<Rect> {
+    found(t, &[lo(1, 0, 0), up(2, x, y), about(layer, 2, x, y, o)])
+}
+
+/// The four places of the `v2` cut with a parallel overlap and a gap of 70, the edge of it that
+/// faces the `v1` cut (left, right, bottom, top) and the marker.
+fn places() -> [((i32, i32), usize, Rect); 4] {
+    [
+        ((130, 0), 0, rect(60, 0, 130, 60)),
+        ((-130, 0), 1, rect(-70, 0, 0, 60)),
+        ((0, 130), 2, rect(0, 60, 60, 130)),
+        ((0, -130), 3, rect(0, -70, 60, 0)),
+    ]
+}
+
+#[test]
+fn nonzeroenclosure_holds_for_a_facing_edge_with_metal_above_beyond_it() {
+    let t = tech(vec![non_zero(80)]);
+    for (at, edge, marker) in places() {
+        // Metal past every edge but the facing one, which it is flush with.
+        let mut o = [5; 4];
+        o[edge] = 0;
+        assert_eq!(with_metal(&t, at, M3, o), [], "{at:?}");
+        // 1 past the facing edge alone.
+        let mut o = [0; 4];
+        o[edge] = 1;
+        assert_eq!(with_metal(&t, at, M3, o), [marker], "{at:?}");
+        // The metal between the two cut layers is not the metal above.
+        assert_eq!(with_metal(&t, at, M2, [5; 4]), [], "{at:?}");
+        assert_eq!(found(&t, &[lo(1, 0, 0), up(2, at.0, at.1)]), [], "{at:?}");
+    }
+}
+
+#[test]
+fn every_edge_of_a_direction_faces_a_cut_that_overlaps() {
+    let t = tech(vec![non_zero(80)]);
+    for edge in 0..4 {
+        let mut o = [0; 4];
+        o[edge] = 1;
+        assert_eq!(
+            with_metal(&t, (20, 30), M3, o),
+            [rect(20, 30, 60, 60)],
+            "{edge}"
+        );
+    }
+    assert_eq!(with_metal(&t, (20, 30), M3, [0; 4]), []);
+}
+
+#[test]
+fn nonzeroenclosure_reads_the_metal_of_the_net_of_the_upper_cut() {
+    let t = tech(vec![non_zero(80)]);
+    let s = [lo(1, 0, 0), up(2, 130, 0), about(M3, 3, 130, 0, [5; 4])];
+    assert_eq!(found(&t, &s), []);
+    // A rectangle that does not hold the cut is no enclosure of it.
+    let s = [lo(1, 0, 0), up(2, 130, 0), wire(M3, 2, 120, 0, 160, 60)];
+    assert_eq!(found(&t, &s), []);
+}
+
+#[test]
+fn a_cut_of_an_obstruction_takes_the_metal_of_the_net_it_lands_on() {
+    let t = tech(vec![non_zero(80)]);
+    let obs = Shape {
+        owner: Owner::Obstruction(7),
+        class: Class::Fixed,
+        ..up(0, 130, 0)
+    };
+    assert_eq!(found(&t, &[lo(1, 0, 0), obs]), []);
+    let s = [lo(1, 0, 0), obs, about(M3, 2, 130, 0, [5; 4])];
+    assert_eq!(found(&t, &s), [rect(60, 0, 130, 60)]);
+}
+
+#[test]
+fn the_enclosure_clauses_ask_nothing_of_cuts_without_a_parallel_overlap() {
+    let s = [
+        lo(1, 0, 0),
+        up(2, 100, 100),
+        about(M3, 2, 100, 100, [20; 4]),
+    ];
+    assert_eq!(
+        found(&tech(vec![flat(80, 80)]), &s),
+        [rect(60, 60, 100, 100)]
+    );
+    assert_eq!(found(&tech(vec![non_zero(80)]), &s), []);
+    assert_eq!(found(&tech(vec![except(80, 0, None)]), &s), []);
+}
+
+#[test]
+fn exceptenclosure_holds_only_with_more_than_the_value_on_all_four_sides() {
+    for side in [None, Some(EnclosureSide::Above)] {
+        let t = tech(vec![except(80, 10, side)]);
+        for (at, _, marker) in places() {
+            assert_eq!(with_metal(&t, at, M3, [11; 4]), [marker], "{at:?}");
+            for short in 0..4 {
+                let mut o = [11; 4];
+                o[short] = 10;
+                assert_eq!(with_metal(&t, at, M3, o), [], "{at:?} {short}");
+            }
+            assert_eq!(with_metal(&t, at, M2, [50; 4]), [], "{at:?}");
+        }
+    }
+    // With the value 0, flush metal exempts and 1 past every edge does not.
+    let t = tech(vec![except(80, 0, None)]);
+    assert_eq!(with_metal(&t, (130, 0), M3, [0; 4]), []);
+    assert_eq!(with_metal(&t, (130, 0), M3, [1; 4]), [rect(60, 0, 130, 60)]);
+}
+
+#[test]
+fn exceptenclosure_below_reads_the_metal_between_the_two_cut_layers() {
+    let t = tech(vec![except(80, 10, Some(EnclosureSide::Below))]);
+    let marker = [rect(60, 0, 130, 60)];
+    assert_eq!(with_metal(&t, (130, 0), M2, [11; 4]), marker);
+    assert_eq!(with_metal(&t, (130, 0), M2, [11, 11, 10, 11]), []);
+    assert_eq!(with_metal(&t, (130, 0), M3, [50; 4]), []);
+}
+
+#[test]
+fn each_edge_of_the_upper_cut_takes_the_metal_that_reaches_farthest_past_it() {
+    // A cross: the bar along x covers the left and right edges, the bar along y the others.
+    let cross = [
+        lo(1, 0, 0),
+        up(2, 130, 0),
+        wire(M3, 2, 110, 0, 210, 60),
+        wire(M3, 2, 130, -20, 190, 80),
+    ];
+    let marker = [rect(60, 0, 130, 60)];
+    assert_eq!(found(&tech(vec![except(80, 19, None)]), &cross), marker);
+    assert_eq!(found(&tech(vec![except(80, 20, None)]), &cross), []);
+}
+
+#[test]
+fn nostack_holds_whatever_the_enclosure() {
+    let mut t = same(CutSameKind::Net, true, non_zero(80));
+    t.cols = vec![cref(0), cref(1)];
+    let t = tech(vec![t]);
+    assert_eq!(found(&t, &[lo(1, 0, 0), up(1, 0, 0)]), [rect(0, 0, 60, 60)]);
+    assert_eq!(found(&t, &[lo(1, 0, 0), up(1, 130, 0)]), []);
+}
+
+#[test]
+fn a_clause_is_taken_as_met_where_the_metal_is_not_known() {
+    for table in [non_zero(80), except(80, 10, None)] {
+        let mut t = tech(vec![table]);
+        let s = [lo(1, 0, 0), up(2, 130, 0)];
+        assert_eq!(found(&t, &s), []);
+        t.unknown_enclosure = true;
+        assert_eq!(found(&t, &s), [rect(60, 0, 130, 60)]);
+        // The run length is known all the same.
+        assert_eq!(found(&t, &[lo(1, 0, 0), up(2, 100, 100)]), []);
+    }
+    // The clash of two cuts of one net, as the router asks it, takes them as met.
+    let t = tech(vec![same(CutSameKind::Net, false, non_zero(80))]);
+    let cut = |x: i32, y: i32| rect(x, y, x + 60, y + 60);
+    let clash = |x, y| t.own_cuts_clash_on((V2.into(), cut(x, y)), (V1.into(), cut(0, 0)));
+    assert!(clash(130, 0));
+    assert!(!clash(100, 100));
+}
+
+#[test]
+fn the_tiled_and_edited_checks_read_the_metal_of_the_clauses() {
+    let t = tech(vec![
+        non_zero(90),
+        except(120, 5, Some(EnclosureSide::Below)),
+    ]);
+    let mut shapes = cells(400);
+    for (k, c) in cells(400).iter().enumerate() {
+        if c.layer == V2 && k % 3 != 0 {
+            let r = c.rect;
+            let over = i32::try_from(k % 4).unwrap() * 3;
+            shapes.push(Shape {
+                layer: M3,
+                rect: rect(r.lo.x - over, r.lo.y - over, r.hi.x + over, r.hi.y + over),
+                ..*c
+            });
+        }
+    }
+    let mut want = all(&t, &shapes);
+    want.sort();
+    let pairs = want
+        .iter()
+        .filter(|v| v.rule.code().as_str() == CODE)
+        .count();
+    assert!(pairs > 40, "{pairs}");
+    let s = Store::build(t.clone(), shapes.clone(), Scope::Routed).unwrap();
+    for parts in [1, 16, 256] {
+        let mut got = s
+            .check_windows(&s.windows_of(parts), &Job::default())
+            .unwrap()
+            .violations;
+        got.sort();
+        assert_eq!(got, want, "parts {parts}");
+    }
+    let mut got = Vec::new();
+    for w in s.windows_of(256) {
+        got.extend(s.check_window_with(w, 0).unwrap().violations);
+    }
+    got.sort();
+    assert_eq!(got, want);
+    // An engine that gets the metal above by an edit.
+    let (metal, rest): (Vec<Shape>, Vec<Shape>) = shapes.iter().partition(|s| s.layer == M3);
+    let (mut e, _) = Engine::build(t, rest, Scope::Routed).unwrap();
+    e.edit(&[], &metal);
+    let mut got = sc_drc::check_full(&e, Partition::Adaptive).unwrap();
+    got.sort();
+    assert_eq!(got, want);
+}
+
+#[test]
+fn the_reach_of_an_edit_of_the_metal_covers_the_pairs_it_changes() {
+    for (table, layer) in [
+        (non_zero(80), M3),
+        (except(80, 0, Some(EnclosureSide::Below)), M2),
+    ] {
+        let t = tech(vec![table]);
+        // A long wire that ends flush with the left edge of the upper cut, then a wider piece
+        // over the cut.
+        let base = vec![lo(1, 0, 0), up(2, 130, 0), wire(layer, 2, 130, 0, 3000, 60)];
+        let add = wire(layer, 2, 120, -5, 200, 65);
+        assert_eq!(found(&t, &base), []);
+        let mut after = base.clone();
+        after.push(add);
+        let v = found(&t, &after);
+        assert_eq!(v, [rect(60, 0, 130, 60)]);
+        let mut s = Store::build(t.clone(), base, Scope::Routed).unwrap();
+        let (_, dirty) = s.edit_rects(&[], &[add]);
+        let m = t.edit_reach(V2.into());
         let at = v[0].lo;
         assert!(
             dirty.iter().any(|d| d.lo.x - m <= at.x

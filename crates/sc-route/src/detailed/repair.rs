@@ -7390,6 +7390,7 @@ mod tests {
                     layer: sc_core::id::LayerId::new(1),
                     no_stack: false,
                     non_zero_enclosure: false,
+                    except_enclosure: None,
                 }),
                 center_to_center: Vec::new(),
                 center_and_edge: None,
@@ -7418,6 +7419,81 @@ mod tests {
             let of = |rule| markers_of(&t, &v(rule)).map(|m| m.0).collect::<Vec<_>>();
             assert_eq!(of(sc_drc::Rule::CutLayerSpacing), [3, 1]);
             assert_eq!(of(sc_drc::Rule::CutSpacing), [3]);
+        }
+
+        #[test]
+        fn the_parts_of_an_edit_of_the_metal_check_the_pairs_it_changes() {
+            use sc_db::library::{CutClassRef, CutSpacingTable, CutTableEntry, CutTableLayer};
+            let t = tech();
+            let layers: Vec<Layer> = ["m1", "v1", "m2", "v2", "m3"]
+                .iter()
+                .enumerate()
+                .map(|(k, name)| Layer {
+                    masks: None,
+                    name: (*name).to_owned(),
+                    kind: t.layers[k % 2].kind,
+                    direction: None,
+                    pitch: at(200, 200),
+                    offset: at(0, 0),
+                    width: 100,
+                    r_kohm_per_um: None,
+                    c_ff_per_um: None,
+                    via_r_kohm: None,
+                })
+                .collect();
+            let all = CutClassRef {
+                class: CutClassRef::ALL,
+                edge: None,
+            };
+            for (metal, side) in [
+                (4u16, None),
+                (2, Some(sc_db::library::EnclosureSide::Below)),
+            ] {
+                let mut rules = vec![LayerRules::default(); 5];
+                rules[3].cut_spacing_tables.push(CutSpacingTable {
+                    default: None,
+                    same: None,
+                    same_mask: false,
+                    layer: Some(CutTableLayer {
+                        layer: sc_core::id::LayerId::new(1),
+                        no_stack: false,
+                        non_zero_enclosure: false,
+                        except_enclosure: Some(sc_db::library::CutExceptEnclosure {
+                            enclosure: 0,
+                            side,
+                        }),
+                    }),
+                    center_to_center: Vec::new(),
+                    center_and_edge: None,
+                    prl: None,
+                    cols: vec![all],
+                    rows: vec![all],
+                    entries: vec![CutTableEntry {
+                        spacing1: Some(100),
+                        spacing2: Some(100),
+                    }],
+                });
+                let t = Tech::new(&layers, &rules, 1000, 1).0;
+                let shape = |layer, n, r| Shape {
+                    layer,
+                    owner: Owner::Net(n),
+                    rect: r,
+                    class: Class::Routed,
+                };
+                let base = vec![
+                    shape(1, 1, rect(0, 20, 60, 80)),
+                    shape(3, 2, rect(130, 20, 190, 80)),
+                    shape(metal, 2, rect(130, 0, 800, 100)),
+                ];
+                let (mut e, _) = Engine::build(t, base, Scope::Routed).unwrap();
+                assert_eq!(e.check_region(WIN), []);
+                let add = shape(metal, 2, rect(20, -5, 240, 105));
+                let (_, parts) = edit_with_parts(&mut e, &[], &[add], 1, WIN);
+                let now = now_in(&e, &parts, WIN);
+                let rules: Vec<_> = now.iter().map(|v| (v.rule, v.layer)).collect();
+                assert_eq!(rules, [(sc_drc::Rule::CutLayerSpacing, 3)], "{metal}");
+                assert_eq!(now, e.check_region(WIN));
+            }
         }
 
         #[test]

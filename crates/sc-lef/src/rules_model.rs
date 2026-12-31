@@ -401,7 +401,8 @@ pub enum CutSameKind {
     Via,
 }
 
-/// `LAYER secondLayerName [NOSTACK] [NONZEROENCLOSURE]` of a cut spacing table. The rows of the
+/// `LAYER secondLayerName [NOSTACK] [NONZEROENCLOSURE | EXCEPTENCLOSURE exceptEnclosure
+/// [ABOVE | BELOW]]` of a cut spacing table. The rows of the
 /// table and the second class of each `class1 TO class2` pair name classes of the second layer;
 /// the columns and the first class of a pair name classes of the layer of the table.
 #[derive(Debug, Clone, PartialEq)]
@@ -412,6 +413,18 @@ pub struct CutTableLayer {
     pub no_stack: bool,
     /// `NONZEROENCLOSURE`.
     pub non_zero_enclosure: bool,
+    /// `EXCEPTENCLOSURE`.
+    pub except_enclosure: Option<CutExceptEnclosure>,
+}
+
+/// `EXCEPTENCLOSURE exceptEnclosure [ABOVE | BELOW]` of a cut spacing table with `LAYER`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CutExceptEnclosure {
+    /// The overhang that every side of a cut must be above for the spacing to hold, in microns,
+    /// 0 or more.
+    pub enclosure: f64,
+    /// `ABOVE` or `BELOW`: the metal the overhang is measured on; the metal above without one.
+    pub side: Option<EnclosureSide>,
 }
 
 /// `PRL prl [HORIZONTAL | VERTICAL] [MAXXY] {class1 TO class2 prl}...` of a cut spacing table.

@@ -989,7 +989,13 @@ fn check_layer_rules(
                 .iter()
                 .all(|&(a, b, _)| in_range(a.class) && in_second(b.class))
         });
+        let except = t
+            .layer
+            .as_ref()
+            .and_then(|l| l.except_enclosure)
+            .is_none_or(|x| x.enclosure >= 0);
         t.well_formed()
+            && except
             && t.cols.iter().all(|r| in_range(r.class))
             && t.rows.iter().all(|r| in_second(r.class))
             && pairs
@@ -3485,6 +3491,10 @@ mod tests {
                     layer: l0,
                     no_stack: true,
                     non_zero_enclosure: false,
+                    except_enclosure: Some(crate::library::CutExceptEnclosure {
+                        enclosure: 6,
+                        side: Some(crate::library::EnclosureSide::Below),
+                    }),
                 }),
                 center_to_center: vec![(a, a)],
                 center_and_edge: None,
@@ -3991,6 +4001,30 @@ mod tests {
         l.route.layers[0].cut_spacing_tables[0].layer = None;
         let e = l.validate().unwrap_err();
         assert!(e.to_string().contains("a cut class is out of range"), "{e}");
+    }
+
+    #[test]
+    fn except_enclosure_of_a_cut_table_round_trips_and_is_not_negative() {
+        let mut l = route_lib();
+        let of = |l: &Library| {
+            l.route.layers[0].cut_spacing_tables[0]
+                .layer
+                .as_ref()
+                .unwrap()
+                .except_enclosure
+        };
+        assert_eq!(of(&decode(&raw_file(&l)).unwrap().0), of(&l));
+        assert_eq!(of(&l).map(|x| x.enclosure), Some(6));
+        l.route.layers[0].cut_spacing_tables[0]
+            .layer
+            .as_mut()
+            .unwrap()
+            .except_enclosure
+            .as_mut()
+            .unwrap()
+            .enclosure = -1;
+        let e = l.validate().unwrap_err();
+        assert!(e.to_string().contains("a cut class table has"), "{e}");
     }
 
     #[test]

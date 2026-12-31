@@ -79,7 +79,10 @@ pub struct DrcRules {
 impl DrcRules {
     /// The checks under `tech`.
     #[must_use]
-    pub fn new(tech: Tech) -> DrcRules {
+    pub fn new(mut tech: Tech) -> DrcRules {
+        // A route adds metal to what a check of pin access holds, so a clause of a cut table
+        // that asks for metal is taken as met.
+        tech.unknown_enclosure = true;
         DrcRules {
             tech: Arc::new(tech),
         }

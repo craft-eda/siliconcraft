@@ -2915,6 +2915,7 @@ mod tests {
                 layer: sc_core::id::LayerId::new(1),
                 no_stack: false,
                 non_zero_enclosure: false,
+                except_enclosure: None,
             }),
             center_to_center: Vec::new(),
             center_and_edge: None,
