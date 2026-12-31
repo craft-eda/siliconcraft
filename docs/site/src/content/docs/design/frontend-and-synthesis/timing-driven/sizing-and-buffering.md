@@ -117,6 +117,29 @@ The margins, the fanout limit and the buffer list are those of the knobs `opt.bu
 4. *One buffer list.* Every repeater is a cell of the pruned list of the engine (the data family by Liberty `cell_footprint`, one Vt class). The resize of a driver that is itself a buffer stays in that list as well. A buffer that cannot be put in a family is kept out and reported (`OPT0170`), as are the buffers of another family (`OPT0172`); a library that gives no buffer a family, or whose footprints name one size each, is reported and every buffer of it is taken (`OPT0171`, `OPT0173`).
 5. *The mapper keeps the smallest drive.* Among cells of one function the mapper prices and takes the smallest; rule 1 sizes a driver where its load asks for it.
 
+**Pins no launch reaches.** The timer has no slew at a pin that no launch reaches: a reset tree whose port has no input delay, or logic without a clock. `timing.drc` reads such pins at the slews of its own sweep over the design. The repair keeps those slews from the one check it makes at its start, sorted by pin, and reads a driver with such an input at them, held at the limit of the pin as the clamp holds a slew of the timer. The slew at a load the timer has none at is that of the stage of its driver, which the plan has computed already. So the cost is one search per input pin, and 24 bytes for each pin without a launch. The slews are not refreshed after an edit in front of the driver: a sweep of the design in each wave was tried and took more than 26,000 s of CPU in the stage `buffer` of occamy.q2c2_blocks without a clock, against about 2,000 s without it. A driver that such an edit moves over its limit is named by the check at the end (`OPT0137`).
+
+Measured with `bench corpus pnr --to cts` at 8 threads on `47823f5b6e`, without and with these slews; the violations are those of `timing.drc` at the end (transition pins / capacitance nets), the slacks those after the hold repair:
+
+| Design | Period (ps) | Violations | Setup slack (ps) | Hold slack (ps) | Cell area |
+|---|---:|---:|---:|---:|---:|
+| sky130 ibex.minimal | 13,000 | 0 / 0 to 0 / 0 | 5.5 | 174.9 | same |
+| sky130 cv32e40p.default | 14,000 | 0 / 0 to 0 / 0 | 978.9 | 158.8 | same |
+| sky130 serial_link.default | 4,800 | 0 / 0 to 0 / 0 | 7.1 | 115.3 | same |
+| sky130 ibex.full | 20,000 | 3 / 0 to 0 / 0 | 0.0 to 1.2 | 246.1 to 236.0 | -0.59 % |
+| sky130 cva6.default | 31,000 | 17 / 1 to 2 / 1 | 8.0 | 255.5 | +0.00 % |
+| ASAP7 ibex.minimal | 980 | 292 / 0 to 0 / 0 | -144.5 | 45.9 | +0.00 % |
+| ASAP7 ibex.minimal | 990 | 259 / 0 to 0 / 0 | -144.7 to -147.0 | 44.3 to 51.2 | -0.17 % |
+| ASAP7 ibex.minimal | 1,000 | 152 / 0 to 0 / 0 | -141.7 to -159.8 | 31.1 to 22.6 | -0.72 % |
+| ASAP7 ibex.minimal | 1,010 | 271 / 0 to 0 / 0 | -128.1 to -117.3 | 47.9 to 47.7 | +0.04 % |
+| ASAP7 ibex.minimal | 1,020 | 264 / 0 to 0 / 0 | -101.5 to -108.5 | 41.8 to 41.7 | -0.22 % |
+| ASAP7 ibex.minimal | 1,400 | 275 / 0 to 0 / 0 | 0.1 to 0.2 | 48.0 to 48.1 | -0.03 % |
+| ASAP7 cv32e40p.default | package | 362 / 0 to 0 / 0 | -68.2 to -51.4 | 61.0 to 60.6 | -0.30 % |
+
+The three violations left on cva6.default are one net with 64 output ports. The setup slack moves both ways on the ASAP7 points that miss their period.
+
+Revisit when: a design keeps violations at pins no launch reaches after the repair, or an edit in front of such a driver is seen to move it over its limit.
+
 **What is ours.** The use of the trial overlay as the placement of the pass, the one timer build after the trees, and the choice by least area with the smallest buffer of one list. The order of the repair (outputs to inputs, fanout, resize, tree walk), the walk and the forward clamp are the published ones.
 
 ### Setup repair on the trial placement (`opt.buffer.setup`)

@@ -31,7 +31,7 @@ use crate::codes::{
     DRC_TRANSITION, DRC_UNSETTLED, DRC_UNTIMED_SLEW,
 };
 use crate::cons::{DrcClass, DrcLimit, DrcScope};
-use crate::graph::NONE;
+use crate::graph::{NONE, Values};
 use crate::prop::NetHop;
 use crate::prop::untimed::{LocalSlews, Untimed, untimed_slews};
 use crate::scenario::Held;
@@ -39,7 +39,7 @@ use crate::source::PinKind;
 use crate::timer::Timer;
 use crate::types::{ClockId, El, Rf, Scenario, VertexId};
 use crate::wire::{Fallback, FallbackLog};
-use sc_core::id::LibCellId;
+use sc_core::id::{LibCellId, PinId};
 
 /// Where a limit comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1095,6 +1095,35 @@ impl Timer {
     /// [`Timer::design_rules`] without the nets that `skip` names (they are not counted in any
     /// figure of the report).
     pub(crate) fn design_rules_skipping(&self, nets: DrcNets, skip: DrcSkip) -> DrcReport {
+        let slews = untimed_slews(&self.env(), &self.sv[self.cur].vals, self.grain);
+        self.design_rules_at(nets, skip, &slews)
+    }
+
+    /// [`Timer::design_rules`] and the slews it read at the pins where the timer has none on an
+    /// edge, by pin. The slews are those of the one check: the sweep runs once.
+    pub(crate) fn design_rules_and_untimed(
+        &self,
+        nets: DrcNets,
+    ) -> (DrcReport, Vec<(PinId, [f64; 2])>) {
+        let vals = &self.sv[self.cur].vals;
+        let slews = untimed_slews(&self.env(), vals, self.grain);
+        let rep = self.design_rules_at(nets, DrcSkip::None, &slews);
+        let found = sc_kernel::compact(slews.slew.len(), |v| {
+            let late = |rf: Rf| vals.slew[Values::slew_ix(v, El::Late, rf)];
+            Rf::ALL
+                .iter()
+                .any(|&rf| late(rf).is_nan() && !slews.slew[v][rf.idx()].is_nan())
+        });
+        let mut out: Vec<(PinId, [f64; 2])> = found
+            .into_iter()
+            .filter_map(|v| Some((self.vertex_pin(VertexId(v))?, slews.slew[v as usize])))
+            .collect();
+        out.sort_unstable_by_key(|p| p.0);
+        (rep, out)
+    }
+
+    /// The check of [`Timer::design_rules_skipping`] at the slews `slews`.
+    fn design_rules_at(&self, nets: DrcNets, skip: DrcSkip, slews: &Untimed) -> DrcReport {
         let cut: Vec<u32> = if skip == DrcSkip::CutDriven {
             let mut v: Vec<u32> = self
                 .src
@@ -1122,17 +1151,16 @@ impl Timer {
                 no_out_ports: skip == DrcSkip::PortDriven,
             }
         };
-        let slews = untimed_slews(&self.env(), &self.sv[self.cur].vals, self.grain);
         let ix = self.drc_index();
         let mut rep = DrcReport {
-            untimed_fallbacks: self.new_fallbacks(&slews),
+            untimed_fallbacks: self.new_fallbacks(slews),
             untimed_unsettled: slews.unsettled,
             ..DrcReport::default()
         };
         for n in 0..self.graph.nets.driver.len() {
             self.check_net(
                 &ix,
-                &slews,
+                slews,
                 (u32::try_from(n).unwrap_or(NONE), own(n)),
                 nets,
                 &mut rep,
@@ -1506,6 +1534,13 @@ impl<'a> DrcReady<'a> {
     #[must_use]
     pub fn design_rules(&self, nets: DrcNets) -> DrcReport {
         self.t.design_rules(nets)
+    }
+
+    /// [`DrcReady::design_rules`] and the late slews it read at the pins where the timer has
+    /// none on an edge (no launch reaches them), sorted by pin. The memory follows those pins.
+    #[must_use]
+    pub fn design_rules_and_untimed(&self, nets: DrcNets) -> (DrcReport, Vec<(PinId, [f64; 2])>) {
+        self.t.design_rules_and_untimed(nets)
     }
 
     /// [`DrcReady::design_rules`] without the nets that `skip` names: the check of one unit of

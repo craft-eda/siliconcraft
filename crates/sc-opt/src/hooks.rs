@@ -156,6 +156,12 @@ pub enum DrvFault {
     /// The forward clamp keeps its values after a commit: no net is timed again, so the
     /// self-check of `run.self_check` must find the stale state (`drv.clamp_no_update`).
     ClampNoUpdate,
+    /// A pin the timer has no slew at (no launch reaches it) is taken as within its limit
+    /// (`drv.no_untimed`).
+    NoUntimed,
+    /// A driver with an input the timer has no slew at is read at the default input slew of the
+    /// stage model, not at the slew of the check (`drv.untimed_input_default`).
+    UntimedInputDefault,
     /// A repeater is cut at the capacitance limit of the driver of the net, not at the larger of
     /// that and the limit of the repeaters (`drv.driver_cap_for_repeaters`).
     DriverCapForRepeaters,
@@ -1230,6 +1236,8 @@ pub const MUTATION_NAMES: &[&str] = &[
     "drv.port_no_fanout",
     "drv.no_clamp_propagate",
     "drv.clamp_no_update",
+    "drv.no_untimed",
+    "drv.untimed_input_default",
     "drv.driver_cap_for_repeaters",
     "drv.bidir_moves",
     "drv.no_left_late",

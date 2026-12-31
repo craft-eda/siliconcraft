@@ -1,0 +1,4 @@
+subject = "fix(opt): the design-rule repair sees the slews at pins no launch reaches"
+date = "2026-12-31"
+text = "The pass repair_design reads the slew at a pin no launch reaches (a reset tree with no input delay) from the check at its start and from the stage of the driver; it had none there and made no move. A design with such pins over a limit changes from the first repair on: on ASAP7 ibex.minimal at six periods and cv32e40p.default end with 0 transition violations (they had 152 to 362), the setup slack moves by -18.1 to +16.9 ps and the cell area by -0.72 to +0.04 %. On sky130 ibex.full ends with 0 violations (3) and cva6.default with 3 (18); ibex.minimal, cv32e40p.default and serial_link.default are the same."
+stages = ["synth", "placement", "cts", "routing"]

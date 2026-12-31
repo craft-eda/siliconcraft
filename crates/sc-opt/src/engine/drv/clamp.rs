@@ -288,6 +288,11 @@ impl ClampState {
         Ok((raw, raw))
     }
 
+    /// The margined slew limit of vertex `v`, infinite without one.
+    pub(super) fn limit(&self, v: u32) -> f64 {
+        self.slots.get(v as usize).map_or(f64::INFINITY, |s| s.lim)
+    }
+
     /// Rebuilds all vertex entries and propagates clamped slews across all data nets.
     pub(super) fn rebuild(
         &mut self,

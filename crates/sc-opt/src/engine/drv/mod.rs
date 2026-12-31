@@ -41,15 +41,22 @@
 //! which is the violations; the scan of the names of the design, once, in proportion to its
 //! instances, nets and ports (then the rows of each commit only). With `max_wire_length_um` the
 //! Steiner length of every data net is read once, in parallel. The design-sized state beyond the
-//! timer is `clamp::ClampState` (48 bytes per graph vertex), plus one level of plans and, per
-//! thread, the arrays of the largest net.
+//! timer is `clamp::ClampState` (48 bytes per graph vertex) and the slews of the first check at
+//! the pins no launch reaches (24 bytes each), plus one level of plans and, per thread, the
+//! arrays of the largest net.
+//!
+//! A pin no launch reaches (a reset tree with no input delay) has no slew in the timer. The
+//! drivers there are read at the slews of the first check at their inputs, and the slew of a load
+//! is that of the stage of its driver (`net::facts`). An edit in front of such a driver does not
+//! refresh them: the first check is one sweep of the design, and a sweep per wave costs more than
+//! the repair.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
 use sc_api::knob::Knobs;
 use sc_buffer::Sizes;
-use sc_core::id::{InstId, LibCellId, ModuleId, NetId};
+use sc_core::id::{InstId, LibCellId, ModuleId, NetId, PinId};
 use sc_db::dont_touch::DontTouch;
 use sc_db::library::PinDirection;
 use sc_db::{Db, DesignPlacement, InstOrigin, PlacementOverlay, PlacementView};
@@ -356,6 +363,8 @@ struct Drv<'a> {
     first_left_over: Option<NetId>,
     first_left_late: Option<NetId>,
     clamp: Option<ClampState>,
+    /// The slews the check at the start read at the pins the timer has none at, by pin.
+    untimed: Vec<(PinId, [f64; 2])>,
     no_clamp_propagate: bool,
     clamp_no_update: bool,
 }
@@ -556,6 +565,8 @@ impl<'a> Drv<'a> {
             check,
             faults: DrvFaults {
                 no_clamp: armed(DrvFault::NoClamp),
+                no_untimed: armed(DrvFault::NoUntimed),
+                untimed_input_default: armed(DrvFault::UntimedInputDefault),
                 tristate_tree: armed(DrvFault::TristateTree),
                 port_no_floor: armed(DrvFault::PortNoFloor),
                 no_requeue: armed(DrvFault::NoRequeue),
@@ -611,6 +622,7 @@ impl<'a> Drv<'a> {
             first_left_over: None,
             first_left_late: None,
             clamp: None,
+            untimed: Vec::new(),
             no_clamp_propagate: armed(DrvFault::NoClampPropagate),
             clamp_no_update: armed(DrvFault::ClampNoUpdate),
         })
@@ -636,10 +648,12 @@ impl<'a> Drv<'a> {
         let faults = self.faults;
         let hier = &mut self.hier;
         let clamp = &mut self.clamp;
+        let untimed = &mut self.untimed;
         let no_propagate = self.no_clamp_propagate;
         let no_update = self.clamp_no_update;
         with_drc_ready_at(&mut self.timing, self.db, at, self.env, pass.rules, |drc| {
-            let rep = drc.design_rules(DrcNets::All);
+            let (rep, slews) = drc.design_rules_and_untimed(DrcNets::All);
+            *untimed = slews;
             let count = |c: DrcClass| rep.of(c).count() as u64;
             let counts = Counts {
                 slew: count(DrcClass::Transition),
@@ -1056,6 +1070,7 @@ impl<'a> Drv<'a> {
         let hier_ref = &hier;
         let (pass, bufs, tgt, hidden) = (self.pass, &self.bufs, self.tgt, &self.hidden);
         let ladder = &self.ladder;
+        let untimed = &self.untimed;
         let faults = self.faults;
         let Some(params) = self.params.as_ref() else {
             return Ok(Vec::new());
@@ -1088,6 +1103,7 @@ impl<'a> Drv<'a> {
                     rd: &rd,
                     calc: &calc,
                     clamp,
+                    untimed,
                     design,
                     hier: hier_ref,
                     libs,

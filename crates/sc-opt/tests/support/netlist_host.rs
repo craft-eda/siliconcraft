@@ -291,6 +291,8 @@ fn drv_fault_of(name: &str) -> Option<DrvFault> {
         "drv.no_clamp" => DrvFault::NoClamp,
         "drv.no_clamp_propagate" => DrvFault::NoClampPropagate,
         "drv.clamp_no_update" => DrvFault::ClampNoUpdate,
+        "drv.no_untimed" => DrvFault::NoUntimed,
+        "drv.untimed_input_default" => DrvFault::UntimedInputDefault,
         "drv.bidir_moves" => DrvFault::BidirMoves,
         "drv.driver_cap_for_repeaters" => DrvFault::DriverCapForRepeaters,
         "drv.no_left_late" => DrvFault::NoLeftLate,
