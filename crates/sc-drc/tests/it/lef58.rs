@@ -258,6 +258,7 @@ fn keepout(f: impl FnOnce(&mut EolKeepOut)) -> Tech {
         forward: 200,
         except_within: None,
         corner_only: false,
+        clauses: sc_db::library::KeepOutClauses::default(),
     };
     f(&mut e);
     tech(0, |r| r[0].eol_keepout.push(e))

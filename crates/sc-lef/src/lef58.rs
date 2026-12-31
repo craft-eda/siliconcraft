@@ -3,7 +3,7 @@
 //! A property value is a string that holds one or more rule statements, each closed by `;`.
 //! The reader splits the string into words with file offsets and reads each statement by the
 //! grammar of its property. The LEF/DEF 5.8 and 6.0 references of November 2024 give the grammar
-//! of `LEF58_TYPE`, `LEF58_WIDTHTABLE`, `LEF58_RECTONLY` and `LEF58_EOLKEEPOUT`, and the clauses
+//! of `LEF58_TYPE`, `LEF58_WIDTHTABLE`, `LEF58_RECTONLY`, `LEF58_EOLKEEPOUT` and `LEF58_LINEENDGAP`, and the clauses
 //! of the cut properties that the construct table cites; the grammar of the other properties is
 //! that of the parsers of the reference router's database (`OpenROAD` `src/odb/src/lefin`, the
 //! commit pinned in `nix/openroad-rev.nix`), one file per property. Each clause has a row in the
@@ -17,7 +17,8 @@ use crate::{
     CutClassRef, CutEdge, CutEnclosure, CutEnclosureKind, CutEnclosureWidth, CutExceptEnclosure,
     CutSameKind, CutSpacingTable, CutTableEntry, CutTableLayer, CutTablePrl, EnclosureSide,
     EolEncloseCut, EolEnclosure, EolEnclosureNeed, EolEndToEnd, EolKeepOut, EolLength,
-    EolParallelEdge, EolSpacing, ExceptEol, ExceptSame, KeepOutMask, LayerMaskShift, MinSize,
+    EolParallelEdge, EolSpacing, ExceptEol, ExceptSame, KeepOutClauses, KeepOutCut, KeepOutEdge,
+    KeepOutLineEnd, KeepOutMask, KeepOutOtherEol, KeepOutWay, LayerMaskShift, LineEndGap, MinSize,
     Pitch, RectOnly, RightWayOnGridOnly, SpacingTable, WidthTable,
 };
 
@@ -38,9 +39,6 @@ const OTHER_KIND: &str = "LAYER PROPERTY OTHER KIND";
 /// The context of the properties that the references define for a layer of another kind, with
 /// a grammar that the reader does not model.
 const OTHER_KIND_DEFINED: &str = "LAYER PROPERTY OTHER KIND DEFINED";
-
-/// The context of a keep-out rule with a lower and an upper end of line width.
-const KEEPOUT_WIDTHS: &str = "LEF58_EOLKEEPOUT TWO WIDTHS";
 
 /// The context of the run length of a `class1 TO class2 ccPrl` pair of a cut table.
 const PRL_PAIR: &str = "LEF58_SPACINGTABLE PRL PAIR";
@@ -124,7 +122,9 @@ fn defined_on(base: &str, kind: &str) -> bool {
         "RECTONLY" => matches!(kind, "ROUTING" | "MASTERSLICE" | "OVERLAP"),
         "CORNERSPACING" => matches!(kind, "ROUTING" | "IMPLANT"),
         "SPACINGTABLE" => matches!(kind, "ROUTING" | "CUT"),
-        "EOLKEEPOUT" | "WIDTHTABLE" | "PITCH" | "RIGHTWAYONGRIDONLY" => kind == "ROUTING",
+        "EOLKEEPOUT" | "LINEENDGAP" | "WIDTHTABLE" | "PITCH" | "RIGHTWAYONGRIDONLY" => {
+            kind == "ROUTING"
+        }
         "CUTCLASS" => kind == "CUT",
         _ => false,
     }
@@ -308,7 +308,9 @@ impl Reader<'_> {
             // The routing and the cut layer each have their own tables.
             "SPACINGTABLE" if on == On::Routing => None,
             "SPACING" | "EOLKEEPOUT" | "CORNERSPACING" | "WIDTHTABLE" | "PITCH"
-            | "RIGHTWAYONGRIDONLY" | "RECTONLY" | "AREA" | "ENCLOSUREWITHEOL" => Some(On::Routing),
+            | "RIGHTWAYONGRIDONLY" | "RECTONLY" | "AREA" | "ENCLOSUREWITHEOL" | "LINEENDGAP" => {
+                Some(On::Routing)
+            }
             _ => Some(On::Cut),
         };
         if want.is_some_and(|w| w != on) {
@@ -407,6 +409,7 @@ impl Reader<'_> {
             "TYPE" => self.p_type(c, rules),
             "SPACING" => self.p_eol(c, rules),
             "EOLKEEPOUT" => self.p_keepout(c, rules),
+            "LINEENDGAP" => self.p_line_end_gap(c, rules),
             "CORNERSPACING" => self.p_corner(c, rules),
             "WIDTHTABLE" => self.p_width_table(c, rules),
             "PITCH" => self.p_pitch(c, rules),
@@ -617,36 +620,41 @@ impl Reader<'_> {
     /// [EXCEPTEOLSPACING eolSpacing]]] [EXCEPTSAMEMETAL] ;` (LEF/DEF 5.8 of November 2024
     /// p647 to p659; 6.0 p650 to p661, without `FORWARDGAP`).
     ///
-    /// The rule keeps the upper end of line width, the three extensions, `EXCEPTWITHIN`,
-    /// `CORNERONLY` and the mask clause. A clause that only narrows where the keep-out applies is lost with a note
-    /// and the rule is kept, stricter than the reference: the lower width, the direction, the
-    /// `EXCEPT*` clauses and `OTHEREOL`. `EXTRAFORWARDKEEPOUT` adds a window, so
-    /// without it the rule is weaker. `CLASS` makes a violation only when every rule of the
-    /// class fails, and `FORWARDGAP` and `EXACTALIGNED` change the window in a way that is
-    /// stricter for some layouts and weaker for others: a rule with one of these is lost.
+    /// Every clause is kept but these: `EXTRAFORWARDKEEPOUT` adds a window, so without it the
+    /// rule is weaker. `CLASS` makes a violation only when every rule of the class fails, and
+    /// `FORWARDGAP` changes the window in a way that is stricter for some layouts and weaker
+    /// for others: a rule with one of these is lost.
     fn p_keepout(&self, c: &mut Cur<'_>, r: &mut Rules) -> Result<(), Fail> {
         const CTX: &str = "LEF58_EOLKEEPOUT";
         self.first58(c, CTX, "EOLKEEPOUT")?;
+        let mut clauses = KeepOutClauses::default();
         let first = self.c_num(c)?;
-        // `eolWidth`, or `minEolWidth maxEolWidth`: the model has the upper width only.
+        // `eolWidth`, or `minEolWidth maxEolWidth`.
         let eol_width = if self.c_at_num(c) {
             let at = c.here();
             let max = self.c_num(c)?;
-            Self::lose(c, KEEPOUT_WIDTHS, "EOLKEEPOUT", at)?;
+            if first >= max {
+                return Err(bad("`minEolWidth` must be below `maxEolWidth`", at).into());
+            }
+            clauses.lower_width = Some(first);
             max
         } else {
             first
         };
         // The first clause that makes the rule wrong to keep; the statement is read to its end.
         let mut dropped: Option<Fail> = None;
-        for w in ["RIGHTWAYONLY", "WRONGWAYONLY"] {
-            let at = c.here();
-            if self.c_eat(c, w) {
-                Self::lose(c, CTX, w, at)?;
-            }
+        if self.c_eat(c, "RIGHTWAYONLY") {
+            clauses.way = Some(KeepOutWay::RightWayOnly);
+        } else if self.c_eat(c, "WRONGWAYONLY") {
+            clauses.way = Some(KeepOutWay::WrongWayOnly);
         }
         // Another word before `EXTENSION` is a clause the parser does not know.
-        if self.c_peek(c).is_some() && self.c_peek(c) != Some("EXTENSION") {
+        if self.c_peek(c).is_some()
+            && !matches!(
+                self.c_peek(c),
+                Some("EXTENSION" | "RIGHTWAYONLY" | "WRONGWAYONLY")
+            )
+        {
             return Err(self.stray58(c, CTX));
         }
         self.c_want(c, "EXTENSION")?;
@@ -667,14 +675,11 @@ impl Reader<'_> {
         }
         let corner_only = self.c_eat(c, "CORNERONLY");
         let mask = if corner_only {
-            self.keepout_except_from(c, &mut dropped)?
+            self.keepout_except_from(c, &mut dropped, &mut clauses)?
         } else {
             None
         };
-        let at = c.here();
-        if self.c_eat(c, "EXCEPTSAMEMETAL") {
-            Self::lose(c, CTX, "EXCEPTSAMEMETAL", at)?;
-        }
+        clauses.except_same_metal = self.c_eat(c, "EXCEPTSAMEMETAL");
         // A word of the grammar in the wrong place does not fit; any other word is unknown.
         if let Some(w) = self.c_peek(c)
             && constructs::find(CTX, w).is_some()
@@ -696,6 +701,7 @@ impl Reader<'_> {
             except_within,
             corner_only,
             mask,
+            clauses,
         });
         Ok(())
     }
@@ -707,18 +713,19 @@ impl Reader<'_> {
         &self,
         c: &mut Cur<'_>,
         dropped: &mut Option<Fail>,
+        out: &mut KeepOutClauses,
     ) -> Result<Option<KeepOutMask>, Fail> {
-        const CTX: &str = "LEF58_EOLKEEPOUT";
-        let at = c.here();
         if !self.c_eat(c, "EXCEPTFROM") {
             return Ok(None);
         }
-        Self::lose(c, CTX, "EXCEPTFROM", at)?;
-        if !self.c_eat(c, "FRONTEDGE") {
+        if self.c_eat(c, "FRONTEDGE") {
+            out.except_from = Some(KeepOutEdge::Front);
+        } else {
             if !self.c_eat(c, "BACKEDGE") {
                 return Err(bad("expected `BACKEDGE` or `FRONTEDGE`", c.here()).into());
             }
-            self.keepout_back_edge(c, dropped)?;
+            out.except_from = Some(KeepOutEdge::Back);
+            self.keepout_back_edge(c, dropped, out)?;
         }
         let mut seen = Vec::new();
         let mut mask: Option<KeepOutMask> = None;
@@ -727,25 +734,40 @@ impl Reader<'_> {
             let Some(w) = self.c_peek(c).map(str::to_owned) else {
                 return Ok(mask);
             };
-            // `MASK`, `DIFFMASK` and `SAMEMASK` are alternatives of one clause.
+            // `MASK`, `DIFFMASK` and `SAMEMASK` are alternatives of one clause, and so are
+            // the two line end exceptions.
             if mask.is_some() && matches!(w.as_str(), "MASK" | "DIFFMASK" | "SAMEMASK") {
                 return Err(Fail::Bad(bad(
                     format!("`{w}` does not fit after another mask clause"),
                     at,
                 )));
             }
+            if out.line_end.is_some()
+                && matches!(w.as_str(), "EXCEPTLINEENDSPACING" | "EXCEPTLINEENDGAP")
+            {
+                return Err(Fail::Bad(bad(
+                    format!("`{w}` does not fit after another line end exception"),
+                    at,
+                )));
+            }
             match w.as_str() {
                 "OTHEREOL" => {
                     Self::once(c, &mut seen, &w)?;
-                    if self.c_at_num(c) {
-                        self.c_num(c)?;
-                        self.c_num(c)?;
-                    }
+                    let widths = if self.c_at_num(c) {
+                        let at = c.here();
+                        let (min, max) = (self.c_num(c)?, self.c_num(c)?);
+                        if min >= max {
+                            return Err(bad("`minEolWidth` must be below `maxEolWidth`", at).into());
+                        }
+                        Some((min, max))
+                    } else {
+                        None
+                    };
+                    out.other_eol = Some(KeepOutOtherEol { widths });
                 }
                 "MASK" => {
                     Self::once(c, &mut seen, &w)?;
                     mask = Some(self.keepout_mask_number(c)?);
-                    continue;
                 }
                 "DIFFMASK" | "SAMEMASK" => {
                     Self::once(c, &mut seen, &w)?;
@@ -754,34 +776,52 @@ impl Reader<'_> {
                     } else {
                         KeepOutMask::Same
                     });
-                    continue;
+                }
+                "EXCEPTSAMESIDEMETAL" => {
+                    Self::once(c, &mut seen, &w)?;
+                    out.except_same_side = Some((self.c_num(c)?, self.c_num(c)?, self.c_num(c)?));
+                }
+                "EXCEPTNOOPPSIDEMETAL" => {
+                    Self::once(c, &mut seen, &w)?;
+                    out.except_no_opposite_side =
+                        Some((self.c_num(c)?, self.c_num(c)?, self.c_num(c)?));
+                }
+                "EXCEPTLINEENDSPACING" => {
+                    Self::once(c, &mut seen, &w)?;
+                    out.line_end = Some(KeepOutLineEnd::Spacing(self.c_num(c)?));
                 }
                 "EXCEPTLINEENDGAP" => {
                     Self::once(c, &mut seen, &w)?;
+                    out.line_end = Some(KeepOutLineEnd::Gap);
                 }
-                "EXCEPTSAMESIDEMETAL" | "EXCEPTNOOPPSIDEMETAL" => {
+                "EXCEPTEOLSPACING" => {
                     Self::once(c, &mut seen, &w)?;
-                    self.c_nums_n(c, 3)?;
-                }
-                "EXCEPTLINEENDSPACING" | "EXCEPTEOLSPACING" => {
-                    Self::once(c, &mut seen, &w)?;
-                    self.c_num(c)?;
+                    out.except_eol_spacing = Some(self.c_num(c)?);
                 }
                 "EOLWITHINCUT" => {
                     Self::once(c, &mut seen, &w)?;
-                    self.c_num(c)?;
-                    if !self.c_eat(c, "FROMABOVE") {
-                        self.c_eat(c, "FROMBELOW");
-                    }
+                    let within = self.c_num(c)?;
+                    let side = if self.c_eat(c, "FROMABOVE") {
+                        Some(EnclosureSide::Above)
+                    } else if self.c_eat(c, "FROMBELOW") {
+                        Some(EnclosureSide::Below)
+                    } else {
+                        None
+                    };
+                    out.within_cut = Some(KeepOutCut { within, side });
                 }
                 _ => return Ok(mask),
             }
-            Self::lose(c, CTX, &w, at)?;
         }
     }
 
     /// The clauses after `EXCEPTFROM BACKEDGE` of a keep-out rule, in any order.
-    fn keepout_back_edge(&self, c: &mut Cur<'_>, dropped: &mut Option<Fail>) -> Result<(), Fail> {
+    fn keepout_back_edge(
+        &self,
+        c: &mut Cur<'_>,
+        dropped: &mut Option<Fail>,
+        out: &mut KeepOutClauses,
+    ) -> Result<(), Fail> {
         const CTX: &str = "LEF58_EOLKEEPOUT";
         let mut seen = Vec::new();
         loop {
@@ -798,16 +838,36 @@ impl Reader<'_> {
                 self.c_num(c)?;
                 self.c_num(c)?;
                 Self::lose(c, CTX, "EXTRAFORWARDKEEPOUT", at)?;
+            } else if w == "EXACTALIGNED" {
+                out.exact_aligned = Some(self.c_num(c)?);
             } else {
                 self.c_num(c)?;
-                let name = if w == "FORWARDGAP" {
-                    "FORWARDGAP"
-                } else {
-                    "EXACTALIGNED"
-                };
-                dropped.get_or_insert(Self::lost_fail(CTX, name, at));
+                dropped.get_or_insert(Self::lost_fail(CTX, "FORWARDGAP", at));
             }
         }
+        Ok(())
+    }
+
+    /// `LINEENDGAP gap WIDTH width [MASK maskNum] ;` (LEF/DEF 5.8 of November 2024, Layer
+    /// (Routing), Line End Gap Rule): a condition that other rules name.
+    fn p_line_end_gap(&self, c: &mut Cur<'_>, r: &mut Rules) -> Result<(), Fail> {
+        const CTX: &str = "LEF58_LINEENDGAP";
+        self.first58(c, CTX, "LINEENDGAP")?;
+        let gap = self.c_num(c)?;
+        self.c_want(c, "WIDTH")?;
+        let width = self.c_num(c)?;
+        let mask = if self.c_eat(c, "MASK") {
+            let at = c.here();
+            let n = self.c_int(c)?;
+            if n == 0 {
+                return Err(bad("the mask number of `MASK` must be positive, got 0", at).into());
+            }
+            Some(n)
+        } else {
+            None
+        };
+        self.end58(c, CTX)?;
+        r.line_end_gaps.push(LineEndGap { gap, width, mask });
         Ok(())
     }
 
@@ -857,14 +917,6 @@ impl Reader<'_> {
         }
         seen.push(w.to_owned());
         c.i += 1;
-        Ok(())
-    }
-
-    /// Exactly `n` numbers.
-    fn c_nums_n(&self, c: &mut Cur<'_>, n: usize) -> Result<(), Bad> {
-        for _ in 0..n {
-            self.c_num(c)?;
-        }
         Ok(())
     }
 

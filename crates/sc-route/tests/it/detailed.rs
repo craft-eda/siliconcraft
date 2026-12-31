@@ -3132,6 +3132,78 @@ fn a_via_stacked_on_a_via_gets_metal_past_both_cuts() {
     assert_eq!(m2.iter().map(|w| w.1).max(), Some(530), "{m2:?}");
 }
 
+/// A keep-out of `m1` with the clauses `clauses`: 10 beside a line end, `forward` beyond it.
+fn keep_out(
+    forward: i32,
+    corner_only: bool,
+    clauses: sc_db::library::KeepOutClauses,
+) -> sc_db::library::EolKeepOut {
+    sc_db::library::EolKeepOut {
+        eol_width: 120,
+        backward: 0,
+        side: 10,
+        forward,
+        except_within: None,
+        corner_only,
+        mask: None,
+        clauses,
+    }
+}
+
+/// A net from `m2` above to `m1` beside the right end at 950 of a fixed wire of `m1`: without
+/// `rule` it comes down at once and ends 100 from that end. With `rule` the route holds its own
+/// end away, without a repair pass.
+fn line_end_held_away(rule: sc_db::library::EolKeepOut) {
+    let i = input(
+        1,
+        vec![net(1, vec![term(1100, 900, 1), term(1900, 500, 0)])],
+    );
+    let fixed = vec![Shape {
+        layer: 0,
+        owner: Owner::Net(99),
+        rect: rect(500, 450, 950, 550),
+        class: Class::Fixed,
+    }];
+    let t = tech(|r| r[0].eol_keepout.push(rule));
+    let broken = |r: &DetailedResult| {
+        rules_with(&t, &i, r, fixed.clone())
+            .iter()
+            .filter(|v| v.0 == Rule::EolKeepOut)
+            .count()
+    };
+    let bare = pass(&i, &store_of(tech(|_| {}), fixed.clone()), &options());
+    assert!(broken(&bare) > 0, "{:?}", bare.routes);
+    let r = pass(&i, &store_of(t.clone(), fixed.clone()), &options());
+    assert_eq!(r.opens, Vec::<u32>::new());
+    assert_eq!(broken(&r), 0, "{:?}", r.routes);
+}
+
+#[test]
+fn a_route_holds_its_line_end_out_of_a_keep_out_with_clauses() {
+    line_end_held_away(keep_out(
+        150,
+        false,
+        sc_db::library::KeepOutClauses {
+            except_same_metal: true,
+            ..sc_db::library::KeepOutClauses::default()
+        },
+    ));
+}
+
+#[test]
+fn a_route_holds_its_line_end_the_exact_extension_from_an_aligned_one() {
+    // The forward extension of 90 is met by the gap of 100; the exact one of 150 is not.
+    line_end_held_away(keep_out(
+        90,
+        true,
+        sc_db::library::KeepOutClauses {
+            except_from: Some(sc_db::library::KeepOutEdge::Back),
+            exact_aligned: Some(150),
+            ..sc_db::library::KeepOutClauses::default()
+        },
+    ));
+}
+
 /// `SPACINGTABLE [SAMENET] LAYER below CUTCLASS ALL ALL spacing spacing ;` for two cut layers
 /// without classes, `below` the lower one of library layer `lower`.
 fn between_cuts(

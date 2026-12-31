@@ -1264,6 +1264,60 @@ END LIBRARY
         );
     }
 
+    /// Every clause of a keep-out rule and the line end gaps reach the library, in DBU.
+    #[test]
+    fn keep_out_clauses_and_line_end_gaps_are_in_dbu() {
+        use sc_db::library::{
+            EnclosureSide, KeepOutClauses, KeepOutCut, KeepOutEdge, KeepOutLineEnd,
+            KeepOutOtherEol, KeepOutWay,
+        };
+        let src = PROPS.replace(
+            "EOLKEEPOUT 0.01825 EXTENSION 0.0125 -0.0125 0.031 ;\" ;",
+            "EOLKEEPOUT 0.01 0.02 WRONGWAYONLY EXTENSION 0.011 0.012 0.013 CORNERONLY \
+             EXCEPTFROM BACKEDGE EXACTALIGNED 0.014 OTHEREOL 0.015 0.016 EXCEPTSAMESIDEMETAL \
+             0.001 0.002 0.003 EXCEPTNOOPPSIDEMETAL 0.004 0.005 0.006 EXCEPTLINEENDSPACING \
+             0.007 EOLWITHINCUT 0.008 FROMBELOW EXCEPTEOLSPACING 0.009 EXCEPTSAMEMETAL ; \
+             EOLKEEPOUT 0.02 EXTENSION 0 0 0.01 CORNERONLY EXCEPTFROM FRONTEDGE \
+             EXCEPTLINEENDGAP ;\" ;
+  PROPERTY LEF58_LINEENDGAP \"LINEENDGAP 0.017 WIDTH 0.018 ; LINEENDGAP 0.019 WIDTH 0.021 \
+             MASK 1 ;\" ;",
+        );
+        let (rr, _) = run(&src);
+        let [k, gap] = &rr.layers[0].eol_keepout[..] else {
+            panic!("{:?}", rr.layers[0].eol_keepout)
+        };
+        assert_eq!(k.eol_width, 20);
+        assert_eq!(
+            k.clauses,
+            KeepOutClauses {
+                lower_width: Some(10),
+                way: Some(KeepOutWay::WrongWayOnly),
+                except_from: Some(KeepOutEdge::Back),
+                exact_aligned: Some(14),
+                other_eol: Some(KeepOutOtherEol {
+                    widths: Some((15, 16))
+                }),
+                except_same_side: Some((1, 2, 3)),
+                except_no_opposite_side: Some((4, 5, 6)),
+                line_end: Some(KeepOutLineEnd::Spacing(7)),
+                within_cut: Some(KeepOutCut {
+                    within: 8,
+                    side: Some(EnclosureSide::Below)
+                }),
+                except_eol_spacing: Some(9),
+                except_same_metal: true,
+            }
+        );
+        assert_eq!(gap.clauses.except_from, Some(KeepOutEdge::Front));
+        assert_eq!(gap.clauses.line_end, Some(KeepOutLineEnd::Gap));
+        let gaps: Vec<_> = rr.layers[0]
+            .line_end_gaps
+            .iter()
+            .map(|g| (g.gap, g.width, g.mask))
+            .collect();
+        assert_eq!(gaps, [(17, 18, None), (19, 21, Some(1))]);
+    }
+
     /// A property length off the grid is rounded to the nearest DBU, halves away from zero,
     /// with one note per layer; a whole one is exact; a classic statement is not rounded.
     #[test]

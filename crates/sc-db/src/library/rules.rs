@@ -137,6 +137,131 @@ pub struct EolKeepOut<L = Dbu> {
     pub corner_only: bool,
     /// The mask clause; `None` when the rule has none.
     pub mask: Option<KeepOutMask>,
+    /// The clauses that limit the rule or change its window.
+    pub clauses: KeepOutClauses<L>,
+}
+
+/// The clauses of a `LEF58_EOLKEEPOUT` rule that limit which line ends and which metal it
+/// judges, and `EXACTALIGNED` (LEF/DEF 5.8, Layer (Routing)). All of them are off by default.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Default)]
+pub struct KeepOutClauses<L = Dbu> {
+    /// `minEolWidth` of the two width form: a line end is at least this long.
+    pub lower_width: Option<L>,
+    /// `RIGHTWAYONLY` or `WRONGWAYONLY`.
+    pub way: Option<KeepOutWay>,
+    /// `EXCEPTFROM FRONTEDGE` or `EXCEPTFROM BACKEDGE`: the edge of the window.
+    pub except_from: Option<KeepOutEdge>,
+    /// `EXACTALIGNED exactForwardExt`.
+    pub exact_aligned: Option<L>,
+    /// `OTHEREOL`: the neighbour is a line end too.
+    pub other_eol: Option<KeepOutOtherEol<L>>,
+    /// `EXCEPTSAMESIDEMETAL backwardExt1 sideExt1 forwardExt1`.
+    pub except_same_side: Option<(L, L, L)>,
+    /// `EXCEPTNOOPPSIDEMETAL backwardExt2 sideExt2 forwardExt2`.
+    pub except_no_opposite_side: Option<(L, L, L)>,
+    /// `EXCEPTLINEENDSPACING spacing` or `EXCEPTLINEENDGAP`.
+    pub line_end: Option<KeepOutLineEnd<L>>,
+    /// `EOLWITHINCUT withinCut [FROMABOVE | FROMBELOW]`.
+    pub within_cut: Option<KeepOutCut<L>>,
+    /// `EXCEPTEOLSPACING eolSpacing`.
+    pub except_eol_spacing: Option<L>,
+    /// `EXCEPTSAMEMETAL`.
+    pub except_same_metal: bool,
+}
+
+/// The line ends of a keep-out rule by the direction of their edge.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeepOutWay {
+    /// `RIGHTWAYONLY`: the edge runs in the preferred direction of the layer.
+    RightWayOnly,
+    /// `WRONGWAYONLY`: the edge runs across the preferred direction.
+    WrongWayOnly,
+}
+
+/// The edge of a keep-out window that `EXCEPTFROM` names.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeepOutEdge {
+    /// `FRONTEDGE`.
+    Front,
+    /// `BACKEDGE`.
+    Back,
+}
+
+/// `OTHEREOL [minEolWidth maxEolWidth]`.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
+pub struct KeepOutOtherEol<L = Dbu> {
+    /// The widths of the neighbouring line end: at least the first, below the second.
+    pub widths: Option<(L, L)>,
+}
+
+/// `EXCEPTLINEENDSPACING spacing` or `EXCEPTLINEENDGAP`.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeepOutLineEnd<L = Dbu> {
+    /// `EXCEPTLINEENDSPACING spacing`.
+    Spacing(L),
+    /// `EXCEPTLINEENDGAP`: the `LEF58_LINEENDGAP` condition of the layer.
+    Gap,
+}
+
+/// `EOLWITHINCUT withinCut [FROMABOVE | FROMBELOW]`.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeepOutCut<L = Dbu> {
+    /// `withinCut`, from the line end.
+    pub within: L,
+    /// The cut layer: `None` is either of them.
+    pub side: Option<EnclosureSide>,
+}
+
+/// `LEF58_LINEENDGAP`: `LINEENDGAP gap WIDTH width [MASK maskNum]`, a condition that other
+/// rules name: two perfectly aligned wires narrower than `width` with exactly `gap` between
+/// their line ends.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
+pub struct LineEndGap<L = Dbu> {
+    /// `gap`.
+    pub gap: L,
+    /// `width`: both wires are narrower.
+    pub width: L,
+    /// `MASK maskNum`: both wires are of the mask.
+    pub mask: Option<u32>,
+}
+
+impl<A: Copy> LineEndGap<A> {
+    pub(crate) fn map<B>(&self, f: &mut impl FnMut(A) -> B) -> LineEndGap<B> {
+        LineEndGap {
+            gap: f(self.gap),
+            width: f(self.width),
+            mask: self.mask,
+        }
+    }
+}
+
+impl<A: Copy> KeepOutClauses<A> {
+    pub(crate) fn map<B>(&self, f: &mut impl FnMut(A) -> B) -> KeepOutClauses<B> {
+        let mut three = |v: (A, A, A)| (f(v.0), f(v.1), f(v.2));
+        let except_same_side = self.except_same_side.map(&mut three);
+        let except_no_opposite_side = self.except_no_opposite_side.map(&mut three);
+        KeepOutClauses {
+            lower_width: self.lower_width.map(&mut *f),
+            way: self.way,
+            except_from: self.except_from,
+            exact_aligned: self.exact_aligned.map(&mut *f),
+            other_eol: self.other_eol.as_ref().map(|o| KeepOutOtherEol {
+                widths: o.widths.map(|(a, b)| (f(a), f(b))),
+            }),
+            except_same_side,
+            except_no_opposite_side,
+            line_end: self.line_end.map(|e| match e {
+                KeepOutLineEnd::Spacing(s) => KeepOutLineEnd::Spacing(f(s)),
+                KeepOutLineEnd::Gap => KeepOutLineEnd::Gap,
+            }),
+            within_cut: self.within_cut.map(|c| KeepOutCut {
+                within: f(c.within),
+                side: c.side,
+            }),
+            except_eol_spacing: self.except_eol_spacing.map(&mut *f),
+            except_same_metal: self.except_same_metal,
+        }
+    }
 }
 
 /// `[MASK maskNum [TWOSIDES] [SAMEMASK] | DIFFMASK | SAMEMASK]` of a keep-out rule.
@@ -1490,6 +1615,7 @@ impl<A: Copy> EolKeepOut<A> {
             except_within: self.except_within.map(|(a, b)| (f(a), f(b))),
             corner_only: self.corner_only,
             mask: self.mask,
+            clauses: self.clauses.map(f),
         }
     }
 }

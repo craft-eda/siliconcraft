@@ -41,8 +41,10 @@ pub use rules::{
     CutEnclosureKind, CutEnclosureWidth, CutExceptEnclosure, CutSameKind, CutSpacingTable,
     CutTableEntry, CutTableLayer, CutTablePrl, EolEncloseCut, EolEnclosure, EolEnclosureNeed,
     EolEndToEnd, EolKeepOut, EolLength, EolParallelEdge, EolSpacing, ExactSpanLength, ExceptEol,
-    ExceptSame, KeepOutMask, LayerArea, LayerRatio, MinSize, MinimumCut, NdrLayer, NonDefaultRule,
-    PinAntenna, PinAntennaModel, Pitch, RectOnly, RightWayOnGridOnly, RoutingSpacingTable,
-    RoutingTableKind, SpanAllowance, SpanLengthRow, SpanLengthTable, SpanRowEol, WidthTable,
+    ExceptSame, KeepOutClauses, KeepOutCut, KeepOutEdge, KeepOutLineEnd, KeepOutMask,
+    KeepOutOtherEol, KeepOutWay, LayerArea, LayerRatio, LineEndGap, MinSize, MinimumCut, NdrLayer,
+    NonDefaultRule, PinAntenna, PinAntennaModel, Pitch, RectOnly, RightWayOnGridOnly,
+    RoutingSpacingTable, RoutingTableKind, SpanAllowance, SpanLengthRow, SpanLengthTable,
+    SpanRowEol, WidthTable,
 };
 pub use table::lookup_grid;

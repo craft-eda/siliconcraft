@@ -19,6 +19,7 @@ mod common;
 mod cut_layers;
 mod engine;
 mod eol_enclosure;
+mod eol_keepout;
 mod index;
 mod lef58;
 mod measure;

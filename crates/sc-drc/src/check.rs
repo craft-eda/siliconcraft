@@ -73,6 +73,9 @@ pub(crate) fn grow(r: Rect, d: i64) -> Rect {
 ///   the two shapes, so within their spacing of both.
 /// - Rules of one polygon (width, area, enclosed area, step, grid): the anchor of the polygon,
 ///   inside its box; a change of the polygon puts the box among the regions.
+/// - Keep-out of a line end: the lower left corner of its marker, as for the edge rules; the
+///   metal, cuts and line ends that its clauses read lie within `eol_keepout::reach` of it,
+///   part of the halo and of `Tech::edit_reach`.
 /// - Spacing between two cut layers: the lower left corner of the marker between the two cuts,
 ///   on the upper layer. An edit of either cut layer changes violations of the upper one, so
 ///   a check by layers takes `Tech::cut_partners` with the edited layer.

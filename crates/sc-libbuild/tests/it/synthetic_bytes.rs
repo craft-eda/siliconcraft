@@ -262,9 +262,9 @@ fn liberty_library_has_fixed_sclib_bytes() {
     assert_eq!(
         (bytes.as_str(), digest.as_str(), b.bytes.len()),
         (
-            "afff5c1a4017a75e47ee5d6be3da030d29778a67007c3e65c7cd87b450bbc3da",
-            "8c5bfa432cfb93bb77d8d68e5da279cecc56030eefd8d2e8ba0dec662d1d5b49",
-            6100
+            "61cee699fa4f146e5fa84b7023b73da502e90c4eccb810dec1fa68174d921dcc",
+            "927a7f22dd36e88848afe5923e6d592e4491523d0b93aee22d1123af60b932a9",
+            6101
         )
     );
 }

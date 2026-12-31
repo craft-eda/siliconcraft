@@ -1191,6 +1191,7 @@ fn a_keep_out_of_the_technology_moves_a_point() {
             forward: 100,
             except_within: None,
             corner_only: false,
+            clauses: sc_db::library::KeepOutClauses::default(),
         }],
         ..plain(40)
     };
@@ -1471,4 +1472,51 @@ fn pin_access_takes_an_enclosure_clause_as_met_whatever_metal_it_sees() {
         ruled.first_violation(&items).map(|h| (h.rule, h.layer)),
         Some((sc_drc::Rule::CutLayerSpacing, V2))
     );
+}
+
+#[test]
+fn a_keep_out_exception_for_absent_metal_does_not_pass_an_access_point() {
+    use sc_db::library::{KeepOutClauses, KeepOutCut};
+    // A keep-out of `M2` with each exception that holds because something is absent. Pin access
+    // does not have the routes yet, so it reads the rule without them.
+    let base = KeepOutClauses::default();
+    for clauses in [
+        KeepOutClauses {
+            except_no_opposite_side: Some((0, 30, 100)),
+            ..base.clone()
+        },
+        KeepOutClauses {
+            except_eol_spacing: Some(20),
+            ..base.clone()
+        },
+        KeepOutClauses {
+            within_cut: Some(KeepOutCut {
+                within: 20,
+                side: None,
+            }),
+            ..base.clone()
+        },
+    ] {
+        let mut m2 = plain(40);
+        m2.eol_keepout.push(EolKeepOut {
+            mask: None,
+            eol_width: 100,
+            backward: 0,
+            side: 30,
+            forward: 100,
+            except_within: None,
+            corner_only: true,
+            clauses: clauses.clone(),
+        });
+        let rs = with_rules(&[plain(40), cut_rule(60), m2, cut_rule(60), plain(40)]);
+        let items = [
+            routed(M2, 1, r(0, 0, 40, 200)),
+            routed(M2, 2, r(60, 260, 260, 400)),
+        ];
+        assert_eq!(
+            hit(&rs, &items),
+            Some((Rule::EolKeepOut, M2)),
+            "{clauses:?}"
+        );
+    }
 }

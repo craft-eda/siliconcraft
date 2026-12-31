@@ -573,6 +573,7 @@ fn metal_in_the_keep_out_of_a_line_end() {
             forward: 200,
             except_within: None,
             corner_only: false,
+            clauses: sc_db::library::KeepOutClauses::default(),
         });
     });
     let bad = [

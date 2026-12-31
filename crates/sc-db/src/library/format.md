@@ -182,7 +182,9 @@ mask of a shape of a pin, an obstruction or a via, from 1 to the count of its la
 shape with no mask, which is not mask 1. `Library.fixed_mask` and `Master.fixed_mask` are
 `FIXEDMASK` of the library and of the macro. `Library.mask_shift` holds the library
 `LAYERMASKSHIFT` statements (layers and `MACROCLASS` classes) and `Master.mask_shift` the layers of
-the macro property, ascending. The mask clauses of rules are `EolKeepOut.mask`,
+the macro property, ascending. `LayerRules.eol_keepout` holds the clauses of each keep-out rule
+in `EolKeepOut.clauses`, and `LayerRules.line_end_gaps` the `LEF58_LINEENDGAP` conditions. The
+mask clauses of rules are `EolKeepOut.mask`, `LineEndGap.mask`,
 `CutSpacingTable.same_mask` and the fields of the routing spacing tables.
 
 `validate` rejects a layer count below 2; a mask of a shape or of a rule that is 0 or above the

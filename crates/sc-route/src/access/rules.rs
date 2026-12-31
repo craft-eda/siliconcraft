@@ -77,14 +77,12 @@ pub struct DrcRules {
 }
 
 impl DrcRules {
-    /// The checks under `tech`.
+    /// The checks under `tech`. Access points are chosen before the routes exist, so the
+    /// checks are those of a partial layout ([`Tech::for_partial_layout`]).
     #[must_use]
-    pub fn new(mut tech: Tech) -> DrcRules {
-        // A route adds metal to what a check of pin access holds, so a clause of a cut table
-        // that asks for metal is taken as met.
-        tech.unknown_enclosure = true;
+    pub fn new(tech: Tech) -> DrcRules {
         DrcRules {
-            tech: Arc::new(tech),
+            tech: Arc::new(tech.for_partial_layout()),
         }
     }
 }

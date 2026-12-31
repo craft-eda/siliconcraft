@@ -43,7 +43,7 @@ One code per rule kind. The meaning of each comes from the LEF/DEF reference [@l
 | `DRC0011` | Manufacturing grid | `MANUFACTURINGGRID` | The maximal rectangle |
 | `DRC0012` | Non-sufficient metal | The reference checker's rule for a neck of one owner: the diagonal of an overlap below the minimum width | The overlap |
 | `DRC0013` | `LEF58` end of line | `LEF58_SPACING ENDOFLINE` with `WRONGDIRSPACING`, `ENDPRLSPACING`, `ENDTOEND`, `PARALLELEDGE`, `MINLENGTH`, `MAXLENGTH` | The space between the line end and the edge it faces |
-| `DRC0014` | End-of-line keep-out | `LEF58_EOLKEEPOUT` with `EXCEPTWITHIN`, `CORNERONLY` | The space between the line end and the part in the region |
+| `DRC0014` | End-of-line keep-out | `LEF58_EOLKEEPOUT`, [with its clauses](#end-of-line-keep-outs) | The space between the line end and the part in the region |
 | `DRC0015` | Corner spacing | `LEF58_CORNERSPACING CONVEXCORNER` with `CORNERONLY`, `CORNERTOCORNER`, `EXCEPTEOL`, equal spacings in x and y | The space between the two corners |
 | `DRC0016` | Rect only | `LEF58_RECTONLY`: a concave corner | Each maximal rectangle of the polygon within the minimum width of the corner |
 | `DRC0017` | Cut class spacing | `LEF58_SPACINGTABLE CUTCLASS`, with `PRL`, `CENTERTOCENTER`, `SAMENET`, `SAMEMETAL` | The space between the cuts |
@@ -58,7 +58,7 @@ One code per rule kind. The meaning of each comes from the LEF/DEF reference [@l
 
 `DRC0015` takes the last row whose `WIDTH` is below the width of the rectangle that has the corner. A rectangle not wider than the first `WIDTH` has no row and no violation [@lefdef58nov24].
 
-A stored rule without a check gives the note `DRC0101` naming the layer and the statement. The rules with that note are the density rules, `MAXWIDTH`, `ENCLOSURE` with `EXCEPTEXTRACUT` or `LENGTH`, `MINSTEP` with a corner kind or a length sum, `LEF58_ENCLOSURE` with `EOL` or without a class, `LEF58_WIDTHTABLE`, `LEF58_RIGHTWAYONGRIDONLY` with `CHECKMASK` (the mask part; the on-track part is checked) or on a layer that is no routing layer, a routing `LEF58_SPACINGTABLE` table with `SAMEMASK` or `MASK` (one note per layer and form), `LEF58_PITCH` and `MINSIZE`, and the cut `LAYER` tables of the forms listed under [Spacing between two cut layers](#spacing-between-two-cut-layers). `LEF58_RIGHTWAYONGRIDONLY`, the routing tables, `LEF58_PITCH` and `MINSIZE` are also not in the shape checks of the reference checker [@openroad-drt-gc], so the gate has no list to compare them with. Shapes of the checker have no mask, so three more notes name mask data: the `MASK` count of a layer, a cut class table with `SAMEMASK` (not checked) and the mask clause of a `LEF58_EOLKEEPOUT` rule (the rule is checked on wires of every mask, which is stricter). A new rule adds a field to `LayerTech`, fills it in `Tech::new` and adds its check in `check.rs` or `lef58.rs`, and the queries read the same field.
+A stored rule without a check gives the note `DRC0101` naming the layer and the statement. The rules with that note are the density rules, `MAXWIDTH`, `ENCLOSURE` with `EXCEPTEXTRACUT` or `LENGTH`, `MINSTEP` with a corner kind or a length sum, `LEF58_ENCLOSURE` with `EOL` or without a class, `LEF58_WIDTHTABLE`, `LEF58_RIGHTWAYONGRIDONLY` with `CHECKMASK` (the mask part; the on-track part is checked) or on a layer that is no routing layer, a routing `LEF58_SPACINGTABLE` table with `SAMEMASK` or `MASK` (one note per layer and form), `LEF58_PITCH` and `MINSIZE`, and the cut `LAYER` tables of the forms listed under [Spacing between two cut layers](#spacing-between-two-cut-layers). `LEF58_RIGHTWAYONGRIDONLY`, the routing tables, `LEF58_PITCH` and `MINSIZE` are also not in the shape checks of the reference checker [@openroad-drt-gc], so the gate has no list to compare them with. Shapes of the checker have no mask, so three more notes name mask data: the `MASK` count of a layer, a cut class table with `SAMEMASK` (not checked) and the mask clause of a `LEF58_EOLKEEPOUT` rule (the rule is checked on wires of every mask, which is stricter). A `LEF58_LINEENDGAP` condition with `MASK`, an `EXCEPTLINEENDGAP` without a condition that can hold, and `RIGHTWAYONLY` or `WRONGWAYONLY` on a layer without a direction have this note too; in each case the keep-out applies. A new rule adds a field to `LayerTech`, fills it in `Tech::new` and adds its check in `check.rs` or `lef58.rs`, and the queries read the same field.
 
 `DRC0021` reads an obstruction shape as a cut only when it has the size of a cut of the layer: the width and length of one of its `LEF58_CUTCLASS` classes, in either orientation, or on a layer without classes its `WIDTH` on both sides (the minimum width of a cut, and in most technologies the only legal size [@lefdef58nov24]). An abstract blocks a cut layer with rectangles of other sizes, such as one over a whole cell or a keep-out at a pin, and wires of different nets may pass below and above those. A layer with neither classes nor `WIDTH` has no cut size, so no shape of it is read as a cut. The reference checker has no such rule.
 
@@ -115,6 +115,36 @@ Each rule is a condition of its own, and one violation per cut gives the largest
 The reference leaves some points open. The checker takes the stricter reading: only metal directly in front counts for the spacing; `CUTWITHIN` counts a cut of either side; the metal in front of `EXCEPTNOCUTINOTHERMETALLENGTH` is at most `d` away (the reference says that `d` spans the two enclosures and the gap), and when several polygons are at the nearest gap each must be long and without a cut.
 
 **Reach.** The violation is owned by the lower left corner of the cut. The distances from there to the line end, to the metal in front and to the other cuts are part of the halo of the routing layer. The check runs with the routing layer, so an edit of a cut layer on either side checks it again.
+
+## End of line keep-outs
+
+A `LEF58_EOLKEEPOUT` rule extends a window from a line end, in which no other metal, or with `CORNERONLY` no corner of it, may lie [@lefdef58nov24, pp. 647 to 659]. One check answers it (`eol_keepout.rs`), and the router and pin access ask it. The window is open: metal on its boundary is outside. A violation needs a routed part, as for every edge rule.
+
+The clauses limit the line ends and the metal that the rule judges. The reference leaves points open; the last column says how the checker reads them.
+
+| Clause | Reading | Where the reference is open |
+|---|---|---|
+| `minEolWidth maxEolWidth` | A line end at least the first and below the second | |
+| `RIGHTWAYONLY`, `WRONGWAYONLY` | Line ends whose edge runs in the preferred direction, or across it | |
+| `EXCEPTWITHIN low high` | Not a neighbour that meets a side band from `low` to `high` | With `CORNERONLY` the neighbour is the wire of the corner, not the corner |
+| `EXCEPTFROM FRONTEDGE`, `BACKEDGE` | Not a wire that goes on beyond that edge of the window | |
+| `OTHEREOL` | Only a corner of a line end of the neighbour | Without widths: below `eolWidth`, with no lower bound |
+| `EXCEPTSAMESIDEMETAL b s f` | Not with a third polygon on the side of the neighbour | A wire that does not lie wholly beyond one end of the edge has no side, so the exception does not hold |
+| `EXCEPTNOOPPSIDEMETAL b s f` | Not without metal on the other side | Metal of every polygon counts; the same rule for a wire without a side |
+| `EXCEPTLINEENDSPACING s` | Not when the nearest metal in front of a line end of the neighbour at the corner is exactly `s` away | Only a line end below `eolWidth`; the triggering wire alone is not another wire |
+| `EXCEPTLINEENDGAP` | Not when the triggering line end, or a line end of the neighbour at the corner, meets `LEF58_LINEENDGAP` | Perfectly aligned is the same position and width across |
+| `EOLWITHINCUT w` | Only a line end with a cut of its metal at most `w` behind the edge; with `OTHEREOL` the neighbour too | `w` itself counts |
+| `EXCEPTEOLSPACING s` | Only a line end with metal in front, along part of the edge, at most `s` away | |
+| `EXACTALIGNED x` | For a facing line end at the same position across, the corners of that edge are not judged by the window; the pair needs a gap of `x` | The exceptions of the rule still hold, for both corners |
+| `EXCEPTSAMEMETAL` | Metal of the own polygon is not judged | |
+
+An edge of the neighbour with both corners in the window is one violation, and its corners are not reported again for the edges that meet it; a corner without such an edge is one violation too.
+
+The wire of a corner is every maximal rectangle of its polygon that holds it, and an exception about the wire holds only when it holds for each.
+
+**Not modelled.** Metal of the own polygon of the line end is never judged, with `EXCEPTSAMEMETAL` or without it, so a rule without the clause is weaker than the reference there. `CLASS` (with `OTHERENDEOL`) and `FORWARDGAP` lose the rule, and `EXTRAFORWARDKEEPOUT` its extra window, each with a note of the reader. The mask clauses are not applied, which is stricter.
+
+**Reach.** The violation is owned by the lower left corner of its marker. What the clauses read (the other side, the metal in front, cuts, the neighbour of the neighbour) lies within a distance of it that is part of the halo and of the reach of an edit of the layer, so a tile or a repair that sees the marker sees it too.
 
 ## Spacing between two cut layers
 

@@ -2,7 +2,7 @@
 
 use crate::rules_model::{
     AntennaRules, AreaRule, CornerSpacing, CutClass, CutEnclosure, CutSpacingTable, EolEnclosure,
-    EolKeepOut, EolSpacing, MinSize, MinimumCut, Pitch, RectOnly, RightWayOnGridOnly,
+    EolKeepOut, EolSpacing, LineEndGap, MinSize, MinimumCut, Pitch, RectOnly, RightWayOnGridOnly,
     RoutingSpacingTable, WidthTable,
 };
 
@@ -58,6 +58,8 @@ pub struct LayerRules {
     pub eol_spacing: Vec<EolSpacing>,
     /// The `LEF58_EOLKEEPOUT` rules, in file order.
     pub eol_keepout: Vec<EolKeepOut>,
+    /// The `LEF58_LINEENDGAP` conditions, in file order.
+    pub line_end_gaps: Vec<LineEndGap>,
     /// The `LEF58_CORNERSPACING` rules, in file order.
     pub corner_spacing: Vec<CornerSpacing>,
     /// The `LEF58_WIDTHTABLE` rules, in file order.

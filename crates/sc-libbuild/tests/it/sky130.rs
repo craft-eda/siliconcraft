@@ -557,7 +557,7 @@ fn sky130_thresholds_and_units_are_read() {
 /// and with the routing spacing tables of the layer rules (an empty list on every sky130 layer),
 /// and with the area rules of the layer rules (again empty on every sky130 layer),
 /// and with the line end enclosure rules of the layer rules (again empty on every sky130 layer).
-const SKY130_BODY_DIGEST: &str = "13111ea716bfd18e0535527cddc08f7ccbc15bd9b5dc0b0839c714022e8a5f34";
+const SKY130_BODY_DIGEST: &str = "ade6127edd85fe769e1ade69a63ddcd16cdd684a8a0e2b9ffc418876b43f8a79";
 
 #[test]
 fn sky130_body_digest_is_pinned() {

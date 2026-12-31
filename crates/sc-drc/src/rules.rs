@@ -30,13 +30,15 @@ use sc_core::geom::{Dbu, Rect};
 use sc_db::library::{
     AreaRule, CornerKind, CornerSpacing, CutClass, CutClassRef, CutEnclosure, CutEnclosureKind,
     CutSameKind, CutSpacing, CutSpacingTable, Direction, EnclosureSide, EolEnclosure, EolKeepOut,
-    EolLength, Layer, LayerKind, LayerRules, MinimumCut, RangeThen, RightWayOnGridOnly,
-    RoutingSpacingTable, RoutingTableKind, SpacingRule, SpacingTable, area_dbu2,
+    EolLength, KeepOutLineEnd, Layer, LayerKind, LayerRules, LineEndGap, MinimumCut, RangeThen,
+    RightWayOnGridOnly, RoutingSpacingTable, RoutingTableKind, SpacingRule, SpacingTable,
+    area_dbu2,
 };
 
 use crate::check::axis;
 use crate::codes::{AREA_MASK_UNKNOWN, ENCLOSURE_MASK_UNKNOWN, RULE_NOT_CHECKED};
 use crate::eol_enclosure::{cuts_beside, reach};
+use crate::eol_keepout;
 pub use crate::tables::Tables;
 
 /// The axis along which a gap between two shapes is measured.
@@ -327,6 +329,10 @@ pub struct LayerTech {
     pub lef58_eol: Vec<Eol>,
     /// The `LEF58_EOLKEEPOUT` rules.
     pub eol_keepout: Vec<EolKeepOut>,
+    /// The room that `eol_keepout` wants at a line end ([`Tech::line_end_clear`]).
+    pub line_end_rooms: Vec<eol_keepout::Room>,
+    /// The `LEF58_LINEENDGAP` conditions without `MASK`.
+    pub line_end_gaps: Vec<LineEndGap>,
     /// The `LEF58_CORNERSPACING` rules, the convex ones.
     pub corner_spacing: Vec<CornerSpacing>,
     /// `LEF58_RECTONLY`.
@@ -463,6 +469,30 @@ impl Tech {
                 // The rule is checked, on wires of every mask.
                 skip("LEF58_EOLKEEPOUT MASK, DIFFMASK or SAMEMASK (the mask part)");
             }
+            let line_end_gaps: Vec<LineEndGap> = r
+                .line_end_gaps
+                .iter()
+                .filter(|g| g.mask.is_none())
+                .cloned()
+                .collect();
+            if line_end_gaps.len() < r.line_end_gaps.len() {
+                skip("LEF58_LINEENDGAP MASK (the condition is never met)");
+            }
+            if line_end_gaps.is_empty()
+                && r.eol_keepout
+                    .iter()
+                    .any(|k| k.clauses.line_end == Some(KeepOutLineEnd::Gap))
+            {
+                skip("LEF58_EOLKEEPOUT EXCEPTLINEENDGAP (no LEF58_LINEENDGAP holds on the layer)");
+            }
+            let mut eol_keepout = r.eol_keepout.clone();
+            // Without a direction no edge is in the preferred one: the rule takes both.
+            if l.direction.is_none() && eol_keepout.iter().any(|k| k.clauses.way.is_some()) {
+                skip("LEF58_EOLKEEPOUT RIGHTWAYONLY or WRONGWAYONLY (a layer without DIRECTION)");
+                for k in &mut eol_keepout {
+                    k.clauses.way = None;
+                }
+            }
             let mut t = LayerTech {
                 name: l.name.clone(),
                 kind: l.kind,
@@ -483,7 +513,9 @@ impl Tech {
                 enclosure: Vec::new(),
                 horizontal: l.direction == Some(Direction::Horizontal),
                 lef58_eol: Vec::new(),
-                eol_keepout: r.eol_keepout.clone(),
+                line_end_rooms: eol_keepout::rooms(&eol_keepout),
+                eol_keepout,
+                line_end_gaps,
                 corner_spacing: Vec::new(),
                 rect_only: routing && r.rect_only.is_some(),
                 right_way_on_grid: r.right_way_on_grid_only.filter(|_| routing),
@@ -816,13 +848,22 @@ impl Tech {
                 out[l].cut_pair_reach = out[l].cut_pair_reach.max(reach);
             }
         }
-        // The line end enclosures read the cut layers beside their layer.
+        // The line end enclosures and the keep-outs with `EOLWITHINCUT` read the cut layers
+        // beside their layer.
         let kinds: Vec<LayerKind> = out.iter().map(|t| t.kind).collect();
         for i in 0..out.len() {
-            if out[i].eol_enclosure.is_empty() {
+            let keepout_cuts = out[i]
+                .eol_keepout
+                .iter()
+                .any(|k| k.clauses.within_cut.is_some());
+            if out[i].eol_enclosure.is_empty() && !keepout_cuts {
                 continue;
             }
             let beside = cuts_beside(&kinds, i);
+            out[i].cuts_beside = beside;
+            if out[i].eol_enclosure.is_empty() {
+                continue;
+            }
             let cut = beside
                 .iter()
                 .flatten()
@@ -836,7 +877,6 @@ impl Tech {
                 .max()
                 .unwrap_or(0);
             let reach = reach(&out[i].eol_enclosure, i64::from(cut));
-            out[i].cuts_beside = beside;
             out[i].eol_enclosure_reach = Dbu::try_from(reach).unwrap_or(Dbu::MAX);
         }
         (
@@ -1071,7 +1111,7 @@ impl Tech {
             h = h.max(near.saturating_add(beside).max(par.saturating_add(beside)));
         }
         for e in &t.eol_keepout {
-            h = h.max(e.forward).max(e.backward).max(e.side);
+            h = h.max(eol_keepout::reach(e, &t.line_end_gaps));
         }
         for c in &t.corner_spacing {
             h = h.max(c.rows.last().map_or(0, |x| x.spacing));
@@ -1111,12 +1151,7 @@ impl Tech {
             h = h.max(near.max(beside).saturating_add(e.width));
         }
         for e in &t.eol_keepout {
-            h = h.max(
-                e.forward
-                    .max(e.backward)
-                    .max(e.side)
-                    .saturating_add(e.eol_width),
-            );
+            h = h.max(eol_keepout::extent(e).saturating_add(e.eol_width));
         }
         for c in &t.corner_spacing {
             h = h.max(c.rows.last().map_or(0, |x| x.spacing));
@@ -1154,12 +1189,7 @@ impl Tech {
             h = h.max(par.saturating_add(beside).saturating_add(e.width));
         }
         for e in &t.eol_keepout {
-            h = h.max(
-                e.forward
-                    .max(e.backward)
-                    .max(e.side)
-                    .saturating_add(e.eol_width),
-            );
+            h = h.max(eol_keepout::extent(e).saturating_add(e.eol_width));
         }
         h
     }

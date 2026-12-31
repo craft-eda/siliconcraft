@@ -10,8 +10,9 @@
 use crate::{
     AntennaRatio, AreaEdgeLength, AreaRule, ConvexOnly, CornerKind, CutClassRef, CutEdge,
     CutEnclosureKind, CutExceptEnclosure, CutSameKind, CutTableEntry, EnclosureSide, EolEnclosure,
-    EolEnclosureNeed, EolLength, ExactSpanLength, ExceptSame, KeepOutMask, LayerRules, MinSize,
-    RoutingSpacingTable, RoutingTableKind, SpacingTable, SpanAllowance, SpanLengthRow,
+    EolEnclosureNeed, EolLength, ExactSpanLength, ExceptSame, KeepOutClauses, KeepOutCut,
+    KeepOutEdge, KeepOutLineEnd, KeepOutMask, KeepOutOtherEol, KeepOutWay, LayerRules, LineEndGap,
+    MinSize, RoutingSpacingTable, RoutingTableKind, SpacingTable, SpanAllowance, SpanLengthRow,
     SpanLengthTable, SpanRowEol, TwoWidthsRow,
 };
 use sc_api::diag::Diagnostic;
@@ -957,37 +958,43 @@ fn keepout(rule: &str) -> (LayerRules, Vec<Diagnostic>) {
 }
 
 #[test]
-fn keep_out_with_two_widths_keeps_the_upper_one_and_says_it_is_stricter() {
+fn keep_out_with_two_widths_keeps_both() {
     let (r, d) = keepout(
         "EOLKEEPOUT 0.1 0.2 EXTENSION 0 0.1 0.3 CORNERONLY ; EOLKEEPOUT 0.3 EXTENSION 0 0.1 0.2 ;",
     );
-    let widths: Vec<_> = r.eol_keepout.iter().map(|k| k.eol_width).collect();
-    assert_eq!(widths, [0.2, 0.3]);
+    let widths: Vec<_> = r
+        .eol_keepout
+        .iter()
+        .map(|k| (k.clauses.lower_width, k.eol_width))
+        .collect();
+    assert_eq!(widths, [(Some(0.1), 0.2), (None, 0.3)]);
     assert_eq!(r.eol_keepout[0].forward, 0.3);
     assert!(r.eol_keepout[0].corner_only);
-    assert_eq!(
-        notes(&d),
-        note("LEF0003", "LEF58_EOLKEEPOUT TWO WIDTHS", "EOLKEEPOUT")
+    assert_eq!(notes(&d), []);
+    one_error(
+        &layer(
+            "ROUTING",
+            "  PROPERTY LEF58_EOLKEEPOUT \"EOLKEEPOUT 0.2 0.2 EXTENSION 0 0 0 ;\" ;",
+        ),
+        "LEF0005",
+        "`minEolWidth` must be below `maxEolWidth`",
     );
-    let m = &d[0].message;
-    assert!(
-        m.contains("lower width lost") && m.contains("stricter"),
-        "{m}"
-    );
-    assert_eq!(d[0].payload["count"], 1);
 }
 
 #[test]
-fn keep_out_direction_is_lost_with_a_note_and_the_rule_is_kept() {
-    for w in ["RIGHTWAYONLY", "WRONGWAYONLY"] {
+fn keep_out_direction_is_kept() {
+    for (w, way) in [
+        ("RIGHTWAYONLY", KeepOutWay::RightWayOnly),
+        ("WRONGWAYONLY", KeepOutWay::WrongWayOnly),
+    ] {
         let (r, d) = keepout(&format!("EOLKEEPOUT 0.1 {w} EXTENSION 0.2 0.3 0.4 ;"));
         let k = &r.eol_keepout[0];
         assert_eq!(
             (k.eol_width, k.backward, k.side, k.forward),
             (0.1, 0.2, 0.3, 0.4)
         );
-        assert_eq!(notes(&d), note("LEF0003", "LEF58_EOLKEEPOUT", w));
-        assert!(d[0].message.contains("stricter"), "{}", d[0].message);
+        assert_eq!(k.clauses.way, Some(way));
+        assert_eq!(notes(&d), []);
     }
     // A bad value after the word is still an error.
     one_error(
@@ -1001,12 +1008,12 @@ fn keep_out_direction_is_lost_with_a_note_and_the_rule_is_kept() {
 }
 
 #[test]
-fn keep_out_corner_clauses_are_noted_and_the_rule_is_kept() {
+fn keep_out_corner_clauses_are_kept() {
     let (r, d) = keepout(
         "EOLKEEPOUT 0.2 EXTENSION 0.1 0.2 0.3 EXCEPTWITHIN 0.01 0.02 CORNERONLY \
-         EXCEPTFROM BACKEDGE EXTRAFORWARDKEEPOUT 0.05 0.15 OTHEREOL 0.1 0.3 MASK 2 TWOSIDES \
-         SAMEMASK EXCEPTSAMESIDEMETAL 0 0.1 0.2 EXCEPTNOOPPSIDEMETAL 0 0.1 0.2 \
-         EXCEPTLINEENDSPACING 0.05 EOLWITHINCUT 0.04 FROMABOVE EXCEPTEOLSPACING 0.06 \
+         EXCEPTFROM BACKEDGE EXACTALIGNED 0.25 EXTRAFORWARDKEEPOUT 0.05 0.15 OTHEREOL 0.1 0.3 \
+         MASK 2 TWOSIDES SAMEMASK EXCEPTSAMESIDEMETAL 0 0.11 0.21 EXCEPTNOOPPSIDEMETAL 0.01 0.12 \
+         0.22 EXCEPTLINEENDSPACING 0.05 EOLWITHINCUT 0.04 FROMABOVE EXCEPTEOLSPACING 0.06 \
          EXCEPTSAMEMETAL ;",
     );
     let [k] = &r.eol_keepout[..] else { panic!() };
@@ -1024,44 +1031,99 @@ fn keep_out_corner_clauses_are_noted_and_the_rule_is_kept() {
         })
     );
     assert_eq!(
-        names(&d),
-        [
-            "EXCEPTFROM",
-            "EXTRAFORWARDKEEPOUT",
-            "OTHEREOL",
-            "EXCEPTSAMESIDEMETAL",
-            "EXCEPTNOOPPSIDEMETAL",
-            "EXCEPTLINEENDSPACING",
-            "EOLWITHINCUT",
-            "EXCEPTEOLSPACING",
-            "EXCEPTSAMEMETAL"
-        ]
+        k.clauses,
+        KeepOutClauses {
+            lower_width: None,
+            way: None,
+            except_from: Some(KeepOutEdge::Back),
+            exact_aligned: Some(0.25),
+            other_eol: Some(KeepOutOtherEol {
+                widths: Some((0.1, 0.3))
+            }),
+            except_same_side: Some((0.0, 0.11, 0.21)),
+            except_no_opposite_side: Some((0.01, 0.12, 0.22)),
+            line_end: Some(KeepOutLineEnd::Spacing(0.05)),
+            within_cut: Some(KeepOutCut {
+                within: 0.04,
+                side: Some(EnclosureSide::Above)
+            }),
+            except_eol_spacing: Some(0.06),
+            except_same_metal: true,
+        }
     );
-    assert!(d.iter().all(|d| d.code().as_str() == "LEF0003"));
-    // The extra window adds a check: without it the rule is weaker; every other clause only
-    // narrows the rule.
-    for d in &d {
-        let weaker = d.payload["construct"] == "EXTRAFORWARDKEEPOUT";
-        let m = &d.message;
-        assert_eq!(m.contains("weaker"), weaker, "{m}");
-        assert_eq!(m.contains("stricter"), !weaker, "{m}");
-    }
-    // The other alternatives of the group.
+    // Only the extra window is lost: it adds a check, so without it the rule is weaker.
+    assert_eq!(names(&d), ["EXTRAFORWARDKEEPOUT"]);
+    assert!(d[0].message.contains("weaker"), "{}", d[0].message);
+    // The other alternatives of the groups.
     let (r, d) = keepout(
         "EOLKEEPOUT 0.2 EXTENSION 0 0 0 CORNERONLY EXCEPTFROM FRONTEDGE DIFFMASK \
          EXCEPTLINEENDGAP OTHEREOL ; EOLKEEPOUT 0.2 EXTENSION 0 0 0 CORNERONLY EXCEPTFROM \
-         FRONTEDGE SAMEMASK EOLWITHINCUT 0.1 FROMBELOW ;",
+         FRONTEDGE SAMEMASK EOLWITHINCUT 0.1 FROMBELOW ; EOLKEEPOUT 0.2 EXTENSION 0 0 0 \
+         CORNERONLY EXCEPTFROM FRONTEDGE EOLWITHINCUT 0.3 ;",
     );
-    let masks: Vec<_> = r.eol_keepout.iter().map(|k| k.mask).collect();
+    assert_eq!(notes(&d), []);
+    let [a, b, c] = &r.eol_keepout[..] else {
+        panic!()
+    };
     assert_eq!(
-        masks,
-        [Some(KeepOutMask::Different), Some(KeepOutMask::Same)]
+        (a.mask, b.mask),
+        (Some(KeepOutMask::Different), Some(KeepOutMask::Same))
     );
+    assert_eq!(a.clauses.except_from, Some(KeepOutEdge::Front));
+    assert_eq!(a.clauses.line_end, Some(KeepOutLineEnd::Gap));
+    assert_eq!(a.clauses.other_eol, Some(KeepOutOtherEol { widths: None }));
+    assert_eq!(a.clauses.within_cut, None);
+    assert!(!a.clauses.except_same_metal);
     assert_eq!(
-        names(&d),
-        ["EXCEPTFROM", "EXCEPTLINEENDGAP", "OTHEREOL", "EOLWITHINCUT"]
+        (b.clauses.within_cut, c.clauses.within_cut),
+        (
+            Some(KeepOutCut {
+                within: 0.1,
+                side: Some(EnclosureSide::Below)
+            }),
+            Some(KeepOutCut {
+                within: 0.3,
+                side: None
+            })
+        )
     );
-    assert_eq!(d[0].payload["count"], 2);
+}
+
+#[test]
+fn a_line_end_gap_condition_is_read() {
+    let (r, d) = routing(
+        "LEF58_LINEENDGAP",
+        "LINEENDGAP 0.05 WIDTH 0.2 ; LINEENDGAP 0.06 WIDTH 0.3 MASK 2 ;",
+    );
+    assert_eq!(notes(&d), []);
+    assert_eq!(
+        r.line_end_gaps,
+        [
+            LineEndGap {
+                gap: 0.05,
+                width: 0.2,
+                mask: None
+            },
+            LineEndGap {
+                gap: 0.06,
+                width: 0.3,
+                mask: Some(2)
+            },
+        ]
+    );
+    let bad = |rule: &str, part: &str| {
+        one_error(
+            &layer(
+                "ROUTING",
+                &format!("  PROPERTY LEF58_LINEENDGAP \"{rule}\" ;"),
+            ),
+            "LEF0005",
+            part,
+        );
+    };
+    bad("LINEENDGAP 0.05 ;", "expected `WIDTH`");
+    bad("LINEENDGAP 0.05 WIDTH 0.2 MASK 0 ;", "must be positive");
+    bad("LINEENDGAP 0.05 WIDTH 0.2", "not closed by `;`");
 }
 
 #[test]
@@ -1088,15 +1150,12 @@ fn keep_out_class_and_unsafe_clauses_drop_the_rule() {
         keepout("EOLKEEPOUT 0.1 EXTENSION 0 0 0 CORNERONLY EXCEPTFROM BACKEDGE FORWARDGAP 0.15 ;");
     assert_eq!(r.eol_keepout.len(), 0);
     assert_eq!(notes(&d), note("LEF0003", "LEF58_EOLKEEPOUT", "FORWARDGAP"));
-    // The published example of two aligned line ends.
+    // The published example of two aligned line ends is kept.
     let (r, d) = keepout(
         "EOLKEEPOUT 0.09 EXTENSION 0 0.01 0.11 CORNERONLY EXCEPTFROM BACKEDGE EXACTALIGNED 0.1 ;",
     );
-    assert_eq!(r.eol_keepout.len(), 0);
-    assert_eq!(
-        notes(&d),
-        note("LEF0003", "LEF58_EOLKEEPOUT", "EXACTALIGNED")
-    );
+    assert_eq!(r.eol_keepout[0].clauses.exact_aligned, Some(0.1));
+    assert_eq!(notes(&d), []);
 }
 
 #[test]
@@ -1140,6 +1199,15 @@ fn keep_out_clauses_in_the_wrong_place_are_errors() {
     bad(
         "EOLKEEPOUT 0.1 EXTENSION 0 0 0 CORNERONLY EXCEPTFROM BACKEDGE EXCEPTSAMESIDEMETAL 0 0 ;",
         "expected a number",
+    );
+    bad(
+        "EOLKEEPOUT 0.1 RIGHTWAYONLY WRONGWAYONLY EXTENSION 0 0 0 ;",
+        "expected `EXTENSION`",
+    );
+    bad(
+        "EOLKEEPOUT 0.1 EXTENSION 0 0 0 CORNERONLY EXCEPTFROM BACKEDGE EXCEPTLINEENDGAP \
+         EXCEPTLINEENDSPACING 0.1 ;",
+        "does not fit after another line end exception",
     );
     // A word that no edition has is unknown, as before.
     let (r, d) = keepout("EOLKEEPOUT 0.1 SOMEWORD EXTENSION 0 0.1 0.2 ;");

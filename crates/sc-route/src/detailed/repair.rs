@@ -10053,6 +10053,65 @@ mod recheck_tests {
         (cur.list, full)
     }
 
+    /// Metal on the other side of a line end, 650 from the marker of a keep-out rule with
+    /// `EXCEPTNOOPPSIDEMETAL`, lands in the other tile: the exception no longer holds.
+    #[test]
+    fn metal_that_ends_a_keep_out_exception_is_seen_from_the_other_tile() {
+        use sc_db::library::{EolKeepOut, KeepOutClauses};
+        let layers = [Layer {
+            masks: None,
+            name: "m1".to_owned(),
+            kind: LayerKind::Routing,
+            direction: Some(Direction::Horizontal),
+            pitch: Point { x: 200, y: 200 },
+            offset: Point { x: 0, y: 0 },
+            width: 100,
+            r_kohm_per_um: None,
+            c_ff_per_um: None,
+            via_r_kohm: None,
+        }];
+        let mut rules = vec![LayerRules::default(); 1];
+        rules[0].eol_keepout.push(EolKeepOut {
+            eol_width: 120,
+            backward: 30,
+            side: 80,
+            forward: 200,
+            except_within: None,
+            corner_only: true,
+            mask: None,
+            clauses: KeepOutClauses {
+                except_no_opposite_side: Some((50, 900, 250)),
+                ..KeepOutClauses::default()
+            },
+        });
+        let tech = Arc::new(Tech::new(&layers, &rules, 1000, 1).0);
+        let tiles = vec![rect(0, -500, 2000, 2500), rect(2000, -500, 4000, 2500)];
+        let first = vec![
+            wire(1, rect(2100, 0, 2200, 1000)),
+            wire(2, rect(2230, 1150, 2380, 1600)),
+        ];
+        let mut store = Store::build(Arc::clone(&tech), first, Scope::Routed).unwrap();
+        let mut by_tile: Vec<Vec<Violation>> = tiles
+            .iter()
+            .map(|t| store.check_window(*t).unwrap().violations)
+            .collect();
+        let mut cur = Violations::new(&by_tile);
+        assert_eq!(cur.list, []);
+        let (_, mut dirty) = store.edit_rects(&[], &[wire(3, rect(1300, 500, 1450, 960))]);
+        let index = TileIndex::new(&tiles);
+        let live = Live::none();
+        let job = Job::default();
+        recheck(
+            (&Phased(&live), &job),
+            &store,
+            (&tiles, &index, tech.max_edit_reach() + 2),
+            &mut dirty,
+            (&mut by_tile, &mut cur),
+        )
+        .unwrap();
+        assert_eq!(cur.list.len(), 1, "{:?}", cur.list);
+    }
+
     #[test]
     fn a_step_made_at_the_far_end_of_a_long_polygon_is_found_in_the_tile_of_its_anchor() {
         let (found, full) = step_at_the_far_end(true);
@@ -10266,6 +10325,7 @@ mod scope_tests {
                 except_within: None,
                 corner_only: false,
                 mask: None,
+                clauses: sc_db::library::KeepOutClauses::default(),
             });
             rules[r].corner_spacing.push(CornerSpacing {
                 corner: CornerKind::Convex {

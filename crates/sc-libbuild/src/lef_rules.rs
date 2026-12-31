@@ -254,6 +254,11 @@ pub(crate) fn layer_rules(
         lef58_type: src.lef58_type.clone(),
         eol_spacing: src.eol_spacing.iter().map(|r| eol_spacing(r, h)).collect(),
         eol_keepout: src.eol_keepout.iter().map(|r| eol_keepout(r, h)).collect(),
+        line_end_gaps: src
+            .line_end_gaps
+            .iter()
+            .map(|r| line_end_gap(r, h))
+            .collect(),
         corner_spacing: src
             .corner_spacing
             .iter()
@@ -526,6 +531,48 @@ fn eol_keepout(r: &lef::EolKeepOut, f: &mut impl FnMut(f64) -> Dbu) -> db::EolKe
         except_within: r.except_within.map(|(a, b)| (f(a), f(b))),
         corner_only: r.corner_only,
         mask: r.mask.map(keepout_mask),
+        clauses: keepout_clauses(&r.clauses, f),
+    }
+}
+
+fn keepout_clauses(c: &lef::KeepOutClauses, f: &mut impl FnMut(f64) -> Dbu) -> db::KeepOutClauses {
+    let mut three = |v: (f64, f64, f64)| (f(v.0), f(v.1), f(v.2));
+    let except_same_side = c.except_same_side.map(&mut three);
+    let except_no_opposite_side = c.except_no_opposite_side.map(&mut three);
+    db::KeepOutClauses {
+        lower_width: opt(c.lower_width, f),
+        way: c.way.map(|w| match w {
+            lef::KeepOutWay::RightWayOnly => db::KeepOutWay::RightWayOnly,
+            lef::KeepOutWay::WrongWayOnly => db::KeepOutWay::WrongWayOnly,
+        }),
+        except_from: c.except_from.map(|e| match e {
+            lef::KeepOutEdge::Front => db::KeepOutEdge::Front,
+            lef::KeepOutEdge::Back => db::KeepOutEdge::Back,
+        }),
+        exact_aligned: opt(c.exact_aligned, f),
+        other_eol: c.other_eol.as_ref().map(|o| db::KeepOutOtherEol {
+            widths: o.widths.map(|(a, b)| (f(a), f(b))),
+        }),
+        except_same_side,
+        except_no_opposite_side,
+        line_end: c.line_end.map(|e| match e {
+            lef::KeepOutLineEnd::Spacing(s) => db::KeepOutLineEnd::Spacing(f(s)),
+            lef::KeepOutLineEnd::Gap => db::KeepOutLineEnd::Gap,
+        }),
+        within_cut: c.within_cut.map(|x| db::KeepOutCut {
+            within: f(x.within),
+            side: x.side.map(side),
+        }),
+        except_eol_spacing: opt(c.except_eol_spacing, f),
+        except_same_metal: c.except_same_metal,
+    }
+}
+
+fn line_end_gap(r: &lef::LineEndGap, f: &mut impl FnMut(f64) -> Dbu) -> db::LineEndGap {
+    db::LineEndGap {
+        gap: f(r.gap),
+        width: f(r.width),
+        mask: r.mask,
     }
 }
 

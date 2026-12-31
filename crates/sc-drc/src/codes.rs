@@ -170,7 +170,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EOL_KEEPOUT,
         summary: "end-of-line keep-out",
-        explanation: "Metal of another polygon lies in the region that `LEF58_EOLKEEPOUT` extends from a line end: forward, beside and behind it. With `CORNERONLY` it counts a corner of the metal, with `EXCEPTWITHIN` not metal in its side bands. The rectangle is the space between the line end and the metal in the region. Severity: error.",
+        explanation: "Metal of another polygon lies in the region that `LEF58_EOLKEEPOUT` extends from a line end: forward, beside and behind it. With `CORNERONLY` it counts a corner of the metal. The clauses of the rule limit the line ends and the metal it judges, and `EXACTALIGNED` sets the gap between two aligned line ends. The rectangle is the space between the line end and the metal in the region. Severity: error.",
     },
     CodeInfo {
         code: CORNER_SPACING,

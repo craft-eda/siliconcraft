@@ -918,6 +918,28 @@ fn check_route(lib: &Library) -> Result<(), LibraryError> {
     Ok(())
 }
 
+/// `LEF58_EOLKEEPOUT` and `LEF58_LINEENDGAP`: a lower end of line width below the upper one,
+/// and a positive mask.
+fn check_keep_outs(l: &crate::library::LayerRules, f: Arguments<'_>) -> Result<(), LibraryError> {
+    for k in &l.eol_keepout {
+        let c = &k.clauses;
+        if c.lower_width.is_some_and(|w| w >= k.eol_width)
+            || c.other_eol
+                .as_ref()
+                .and_then(|o| o.widths)
+                .is_some_and(|(a, b)| a >= b)
+        {
+            return Err(invalid(format!(
+                "{f}: LEF58_EOLKEEPOUT has a lower end of line width not below the upper one"
+            )));
+        }
+    }
+    if l.line_end_gaps.iter().any(|g| g.mask == Some(0)) {
+        return Err(invalid(format!("{f}: LEF58_LINEENDGAP has mask 0")));
+    }
+    Ok(())
+}
+
 /// `LEF58_ENCLOSUREWITHEOL`: a positive mask, at least one spacing, and a cut class that a cut
 /// layer has.
 fn check_eol_enclosures(
@@ -1028,6 +1050,7 @@ fn check_layer_rules(
         )));
     }
     check_eol_enclosures(l, all, f)?;
+    check_keep_outs(l, f)?;
     if l.corner_spacing
         .iter()
         .any(|c| c.rows.is_empty() || !ascending(c.rows.iter().map(|r| r.width)))
@@ -3449,6 +3472,29 @@ mod tests {
                 forward: 31,
                 except_within: None,
                 corner_only: true,
+                clauses: KeepOutClauses {
+                    lower_width: Some(11),
+                    way: Some(KeepOutWay::WrongWayOnly),
+                    except_from: Some(KeepOutEdge::Back),
+                    exact_aligned: Some(29),
+                    other_eol: Some(KeepOutOtherEol {
+                        widths: Some((10, 25)),
+                    }),
+                    except_same_side: Some((1, 2, 3)),
+                    except_no_opposite_side: Some((4, 5, 6)),
+                    line_end: Some(KeepOutLineEnd::Spacing(7)),
+                    within_cut: Some(KeepOutCut {
+                        within: 8,
+                        side: None,
+                    }),
+                    except_eol_spacing: Some(9),
+                    except_same_metal: true,
+                },
+            }],
+            line_end_gaps: vec![LineEndGap {
+                gap: 12,
+                width: 25,
+                mask: None,
             }],
             corner_spacing: vec![CornerSpacing {
                 corner: CornerKind::Convex {
@@ -3891,6 +3937,22 @@ mod tests {
             }),
             ("names the cut class none of no cut layer", |l| {
                 l.route.layers[0].eol_enclosures[0].cut_class = Some("none".to_owned());
+            }),
+            (
+                "LEF58_EOLKEEPOUT has a lower end of line width not below",
+                |l| l.route.layers[0].eol_keepout[0].clauses.lower_width = Some(25),
+            ),
+            (
+                "LEF58_EOLKEEPOUT has a lower end of line width not below",
+                |l| {
+                    l.route.layers[0].eol_keepout[0].clauses.other_eol =
+                        Some(super::super::rules::KeepOutOtherEol {
+                            widths: Some((25, 25)),
+                        });
+                },
+            ),
+            ("LEF58_LINEENDGAP has mask 0", |l| {
+                l.route.layers[0].line_end_gaps[0].mask = Some(0);
             }),
             ("LEF58_AREA has mask 0", |l| {
                 l.route.layers[0].area_rules[0].mask = Some(0);

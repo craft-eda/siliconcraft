@@ -415,6 +415,7 @@ LEF58_WIDTH	LAYER PROPERTY	5.8	LEF/DEF 5.8 p306, Layer (Implant)
 LEF_CDN_WIDTH	LAYER PROPERTY	6.0	LEF/DEF 6.0 p314, Layer (Implant)	renamed from LEF58_WIDTH in 6.0
 LEF58_SPACING	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser lefTechLayerSpacingEolParser.cpp at the pinned commit; no published reference defines it	
 LEF58_EOLKEEPOUT	LAYER PROPERTY	5.8	LEF/DEF 5.8 (November 2024) p647, Layer (Routing); LEF/DEF 6.0 (November 2024) p650 as LEF_CDN_EOLKEEPOUT	
+LEF58_LINEENDGAP	LAYER PROPERTY	5.8	LEF/DEF 5.8 (November 2024), Layer (Routing), Line End Gap Rule	
 LEF58_CORNERSPACING	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser lefTechLayerCornerSpacingParser.cpp at the pinned commit; no published reference defines it	
 LEF58_PITCH	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser lefTechLayerPitchRuleParser.cpp at the pinned commit; no published reference defines it	
 LEF58_RIGHTWAYONGRIDONLY	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser lefTechLayerRightWayOnGridOnlyParser.cpp at the pinned commit; no published reference defines it	
@@ -503,6 +504,9 @@ FROMABOVE	LEF58_EOLKEEPOUT	5.8	LEF/DEF 5.8 (November 2024) p648, Layer (Routing)
 FROMBELOW	LEF58_EOLKEEPOUT	5.8	LEF/DEF 5.8 (November 2024) p648, Layer (Routing); LEF/DEF 6.0 (November 2024) p651, Layer (Routing)	
 EXCEPTEOLSPACING	LEF58_EOLKEEPOUT	5.8	LEF/DEF 5.8 (November 2024) p649, Layer (Routing); LEF/DEF 6.0 (November 2024) p652, Layer (Routing)	
 EXCEPTSAMEMETAL	LEF58_EOLKEEPOUT	5.8	LEF/DEF 5.8 (November 2024) p650, Layer (Routing); LEF/DEF 6.0 (November 2024) p653, Layer (Routing)	
+LINEENDGAP	LEF58_LINEENDGAP	5.8	LEF/DEF 5.8 (November 2024), Layer (Routing), Line End Gap Rule	
+WIDTH	LEF58_LINEENDGAP	5.8	LEF/DEF 5.8 (November 2024), Layer (Routing), Line End Gap Rule	
+MASK	LEF58_LINEENDGAP	5.8	LEF/DEF 5.8 (November 2024), Layer (Routing), Line End Gap Rule	
 CORNERSPACING	LEF58_CORNERSPACING	extra	grammar of the OpenROAD odb parser lefTechLayerCornerSpacingParser.cpp at the pinned commit; no published reference defines it	
 CONVEXCORNER	LEF58_CORNERSPACING	extra	grammar of the OpenROAD odb parser lefTechLayerCornerSpacingParser.cpp at the pinned commit; no published reference defines it	
 CONCAVECORNER	LEF58_CORNERSPACING	extra	grammar of the OpenROAD odb parser lefTechLayerCornerSpacingParser.cpp at the pinned commit; no published reference defines it	
@@ -646,8 +650,8 @@ EXCEPTENCLOSURE	LEF58_SPACINGTABLE	5.8	LEF/DEF 5.8 (November 2024) p403, Layer (
 ALL	LEF58_SPACINGTABLE	5.8	LEF/DEF 5.8 (November 2024) p400, Layer (Cut); LEF/DEF 6.0 (November 2024) p404, Layer (Cut)	
 HORIZONTAL	LEF58_SPACINGTABLE PRL PAIR	5.8	LEF/DEF 5.8 (November 2024) p400, Layer (Cut); LEF/DEF 6.0 (November 2024) p404, Layer (Cut)	context of the direction of one `class1 TO class2 ccPrl` pair
 VERTICAL	LEF58_SPACINGTABLE PRL PAIR	5.8	LEF/DEF 5.8 (November 2024) p400, Layer (Cut); LEF/DEF 6.0 (November 2024) p404, Layer (Cut)	context of the direction of one `class1 TO class2 ccPrl` pair
-EOLKEEPOUT	LEF58_EOLKEEPOUT TWO WIDTHS	5.8	LEF/DEF 5.8 (November 2024) p650, Layer (Routing); LEF/DEF 6.0 (November 2024) p653, Layer (Routing)	context of the form with a lower and an upper end of line width; `minEolWidth maxEolWidth`
 EOLKEEPOUT	LAYER PROPERTY OTHER KIND	extra	the LEF/DEF 5.8 and 6.0 references of November 2024 do not define the property for this layer kind, and lefinReader::layer of the OpenROAD odb reader at the pinned commit does not apply it there	
+LINEENDGAP	LAYER PROPERTY OTHER KIND	extra	the LEF/DEF 5.8 and 6.0 references of November 2024 do not define the property for this layer kind, and lefinReader::layer of the OpenROAD odb reader at the pinned commit does not apply it there	
 CORNERSPACING	LAYER PROPERTY OTHER KIND	extra	the LEF/DEF 5.8 and 6.0 references of November 2024 do not define the property for this layer kind, and lefinReader::layer of the OpenROAD odb reader at the pinned commit does not apply it there	
 WIDTHTABLE	LAYER PROPERTY OTHER KIND	extra	the LEF/DEF 5.8 and 6.0 references of November 2024 do not define the property for this layer kind, and lefinReader::layer of the OpenROAD odb reader at the pinned commit does not apply it there	
 PITCH	LAYER PROPERTY OTHER KIND	extra	the LEF/DEF 5.8 and 6.0 references of November 2024 do not define the property for this layer kind, and lefinReader::layer of the OpenROAD odb reader at the pinned commit does not apply it there	

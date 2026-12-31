@@ -84,12 +84,12 @@ pub(crate) fn reach(rules: &[EolEnclosure], cut: i64) -> i64 {
 
 /// A rectangle seen from a line end: `n` along the outward normal of the edge, `t` along it.
 #[derive(Clone, Copy)]
-struct Seen {
-    n: (i64, i64),
-    t: (i64, i64),
+pub(crate) struct Seen {
+    pub(crate) n: (i64, i64),
+    pub(crate) t: (i64, i64),
 }
 
-fn seen(dir: Dir, r: Rect) -> Seen {
+pub(crate) fn seen(dir: Dir, r: Rect) -> Seen {
     let x = (i64::from(r.lo.x), i64::from(r.hi.x));
     let y = (i64::from(r.lo.y), i64::from(r.hi.y));
     let back = |v: (i64, i64)| (-v.1, -v.0);
@@ -103,7 +103,7 @@ fn seen(dir: Dir, r: Rect) -> Seen {
 }
 
 /// The rectangle of the points at `n` (outward) and `t` (along) of a line end.
-fn unseen(dir: Dir, n: (i64, i64), t: (i64, i64)) -> Rect {
+pub(crate) fn unseen(dir: Dir, n: (i64, i64), t: (i64, i64)) -> Rect {
     let c = |v: i64| i32::try_from(v.clamp(i64::from(i32::MIN), i64::from(i32::MAX))).unwrap_or(0);
     let (x, y) = match dir {
         Dir::N => (n, t),
@@ -132,9 +132,10 @@ fn apart2(a: Rect, b: Rect) -> i64 {
 
 /// The metal in front of a line end at the smallest gap: the gap and per polygon the longest
 /// extent of its rectangles there.
-struct Front {
-    gap: i64,
-    polys: Vec<(u32, i64)>,
+pub(crate) struct Front {
+    pub(crate) gap: i64,
+    /// Per polygon at the gap, the longest extent of its rectangles there.
+    pub(crate) polys: Vec<(u32, i64)>,
 }
 
 /// A cut under check: its layer, its rectangle and the polygons of the routing layer it is part
@@ -289,7 +290,7 @@ impl Engine {
 
     /// The polygons of routing layer `layer` that the cut `rect` of owner `owner` on cut layer
     /// `cl` lands on.
-    fn polys_of_cut(&self, layer: u16, cl: u16, rect: Rect, owner: Owner) -> Vec<u32> {
+    pub(crate) fn polys_of_cut(&self, layer: u16, cl: u16, rect: Rect, owner: Owner) -> Vec<u32> {
         let net = self.cut_net(cl as usize, rect, owner);
         let mut polys = Vec::new();
         self.for_maxrects(layer, rect, |p, _, piece| {
@@ -394,7 +395,7 @@ impl Engine {
     }
 
     /// The metal in front of the edge `e` of polygon `p`, up to the gap `reach`.
-    fn front(&self, layer: u16, p: u32, e: &Edge, reach: i64) -> Option<Front> {
+    pub(crate) fn front(&self, layer: u16, p: u32, e: &Edge, reach: i64) -> Option<Front> {
         let (a, b) = e.ends();
         let edge = seen(e.dir, Rect { lo: a, hi: b });
         let q = unseen(e.dir, (edge.n.0, edge.n.0 + reach), edge.t);

@@ -973,18 +973,21 @@ impl WindowGraph {
             tables: table_gaps(kit.tech, lib, info.horizontal, &wire),
         };
         let [side, end] = keep.most();
+        // The room at the line ends: of `rect`, and of a wire that ends beside it.
+        let room = LineEndRoom::of(kit.tech, lib, r_across, w);
+        let (near, far) = room.map_or((side, end), |r| (side.max(r.beside), end.max(r.along)));
         // Wire steps.
         {
             let g = &self.grids[l];
             let (nl, nc) = (g.lines.len(), g.coords.len());
             if nc >= 2 && nl > 0 {
-                let i0 = g.lines.partition_point(|&t| t + hw + side <= al);
-                let i1 = g.lines.partition_point(|&t| t - hw - side < ah);
+                let i0 = g.lines.partition_point(|&t| t + hw + near <= al);
+                let i1 = g.lines.partition_point(|&t| t - hw - near < ah);
                 let c0 = g
                     .coords
-                    .partition_point(|&v| v + hw + end <= bl)
+                    .partition_point(|&v| v + hw + far <= bl)
                     .saturating_sub(1);
-                let c1 = g.coords.partition_point(|&v| v - hw - end < bh).min(nc - 1);
+                let c1 = g.coords.partition_point(|&v| v - hw - far < bh).min(nc - 1);
                 let base = g.base as usize;
                 for i in i0..i1 {
                     let t = g.lines[i];
@@ -993,7 +996,11 @@ impl WindowGraph {
                     let gap_across = (al - (t + hw)).max(t - hw - ah);
                     for c in c0..c1 {
                         let (p, q) = (g.coords[c], g.coords[c + 1]);
-                        if !keep.holds(gap_across, (bl - (q + hw)).max(p - hw - bh)) {
+                        let gap_along = (bl - (q + hw)).max(p - hw - bh);
+                        let spacing = gap_across < side
+                            && gap_along < end
+                            && keep.holds(gap_across, gap_along);
+                        if !spacing && !room.is_some_and(|r| r.holds(gap_across, gap_along)) {
                             continue;
                         }
                         self.marks.put(slot(WIRE_SPACE, row + c), owner);
@@ -1608,6 +1615,30 @@ pub(crate) fn pad_gaps(
     }
 }
 
+/// The room a keep-out rule with clauses wants at a line end ([`Tech::line_end_clear`]): no
+/// other metal from the end up to `along` beyond it and closer than `beside` across.
+#[derive(Clone, Copy)]
+struct LineEndRoom {
+    along: i32,
+    beside: i32,
+}
+
+impl LineEndRoom {
+    /// The larger of the rooms of two ends, `a` and `b` wide, on library layer `lib`.
+    fn of(tech: &Tech, lib: usize, a: i64, b: i64) -> Option<LineEndRoom> {
+        [a, b]
+            .into_iter()
+            .filter_map(|x| tech.line_end_clear(lib, x))
+            .reduce(|x, y| (x.0.max(y.0), x.1.max(y.1)))
+            .map(|(along, beside)| LineEndRoom { along, beside })
+    }
+
+    /// Whether metal at these gaps lies in the room.
+    fn holds(self, across: i32, along: i32) -> bool {
+        across < self.beside && (0..self.along).contains(&along)
+    }
+}
+
 /// Marks the via sites whose pad `pad` (about the site) comes too close to `rect` on the layer
 /// of `g`. With `below`, a site is the node on that lower layer at the same point.
 #[allow(
@@ -1627,8 +1658,17 @@ fn mark_sites(
 ) {
     let gaps = pad_gaps(tech, lib, horizontal, pad, rect);
     let (sx, sy) = gaps.most();
-    let (x0, x1) = (rect.lo.x - sx - pad.hi.x, rect.hi.x + sx - pad.lo.x);
-    let (y0, y1) = (rect.lo.y - sy - pad.hi.y, rect.hi.y + sy - pad.lo.y);
+    let across = |r: Rect| if horizontal { r.height() } else { r.width() };
+    let room = LineEndRoom::of(tech, lib, across(rect), across(pad));
+    let (rx, ry) = room.map_or((sx, sy), |r| {
+        if horizontal {
+            (sx.max(r.along), sy.max(r.beside))
+        } else {
+            (sx.max(r.beside), sy.max(r.along))
+        }
+    });
+    let (x0, x1) = (rect.lo.x - rx - pad.hi.x, rect.hi.x + rx - pad.lo.x);
+    let (y0, y1) = (rect.lo.y - ry - pad.hi.y, rect.hi.y + ry - pad.lo.y);
     let (a0, a1, b0, b1) = if horizontal {
         (y0, y1, x0, x1)
     } else {
@@ -1658,7 +1698,15 @@ fn mark_sites(
             let Some(site) = site else { continue };
             let gap_x = (rect.lo.x - (x + pad.hi.x)).max(x + pad.lo.x - rect.hi.x);
             let gap_y = (rect.lo.y - (y + pad.hi.y)).max(y + pad.lo.y - rect.hi.y);
-            if !gaps.holds(gap_x, gap_y) {
+            let spacing = gap_x < sx && gap_y < sy && gaps.holds(gap_x, gap_y);
+            let line_end = room.is_some_and(|r| {
+                if horizontal {
+                    r.holds(gap_y, gap_x)
+                } else {
+                    r.holds(gap_x, gap_y)
+                }
+            });
+            if !spacing && !line_end {
                 continue;
             }
             marks.put(slot(VIA_SPACE, site), owner);
@@ -1978,6 +2026,66 @@ mod tests {
         let i = gr.lines.binary_search(&y).unwrap();
         let c = gr.coords.binary_search(&x).unwrap();
         g.marks.wire_space[gr.base as usize + i * gr.coords.len() + c]
+    }
+
+    #[test]
+    fn a_keep_out_with_clauses_marks_the_wire_steps_ahead_of_a_line_end() {
+        use sc_db::library::{EolKeepOut, KeepOutClauses, KeepOutWay};
+        // Metal from x = 1100 on the row 500, a line end 100 wide at its left. The step from
+        // x = 700 ends 150 short of it; the step from 500 ends 350 short of it.
+        let corners = std::cell::Cell::new(false);
+        let marked_by = |low: i32, forward: i32, side: i32, clauses: KeepOutClauses, y, x| {
+            let set = |rules: &mut [LayerRules]| {
+                rules[0].eol_keepout.push(EolKeepOut {
+                    eol_width: 120,
+                    backward: 0,
+                    side,
+                    forward,
+                    except_within: None,
+                    corner_only: corners.get(),
+                    mask: None,
+                    clauses: clauses.clone(),
+                });
+            };
+            with_wrong_way_rules(set, &[], &[], |kit, mut g| {
+                g.mark_metal(kit, 0, rect(1100, low, 1300, low + 100), 5);
+                wire_mark(&g, y, x) == 5
+            })
+        };
+        let marked = |forward, side, clauses, y, x| marked_by(450, forward, side, clauses, y, x);
+        let same = || KeepOutClauses {
+            except_same_metal: true,
+            ..KeepOutClauses::default()
+        };
+        // Without a clause the router adds no mark.
+        assert!(!marked(200, 10, KeepOutClauses::default(), 500, 700));
+        assert!(marked(200, 10, same(), 500, 700));
+        assert!(!marked(200, 10, same(), 500, 500));
+        assert!(!marked(150, 10, same(), 500, 700));
+        assert!(marked(151, 10, same(), 500, 700));
+        // The next row is 100 across.
+        assert!(!marked(200, 100, same(), 700, 700));
+        assert!(marked(200, 101, same(), 700, 700));
+        // Metal from 470 leaves that row 80 across, inside the plain spacing: the room beside
+        // the line end decides about the step 150 ahead.
+        assert!(!marked_by(470, 200, 80, same(), 700, 700));
+        assert!(marked_by(470, 200, 81, same(), 700, 700));
+        // Neither the metal nor a wire has a line end that the rule takes.
+        let long = KeepOutClauses {
+            lower_width: Some(101),
+            ..same()
+        };
+        assert!(!marked(200, 10, long, 500, 700));
+        let right = KeepOutClauses {
+            way: Some(KeepOutWay::RightWayOnly),
+            ..same()
+        };
+        assert!(!marked(200, 10, right, 500, 700));
+        // Of a rule about corners the room is ahead only: a wire on the next row may pass.
+        corners.set(true);
+        assert!(marked(200, 101, same(), 500, 700));
+        assert!(!marked(200, 101, same(), 700, 700));
+        assert!(!marked_by(470, 200, 81, same(), 700, 700));
     }
 
     /// Whether the space mark of the wire step of `m1` from (500, 500) to (700, 500), the metal

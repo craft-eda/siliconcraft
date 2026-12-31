@@ -16,7 +16,7 @@ use sc_api::diag::Diagnostic;
 use super::model::{Direction, Library, Shape};
 use super::rules::{
     AntennaRules, AreaRule, CornerSpacing, CutClass, CutEnclosure, CutSpacingTable, EolEnclosure,
-    EolKeepOut, EolSpacing, MinSize, MinimumCut, NonDefaultRule, Pitch, RectOnly,
+    EolKeepOut, EolSpacing, LineEndGap, MinSize, MinimumCut, NonDefaultRule, Pitch, RectOnly,
     RightWayOnGridOnly, RoutingSpacingTable, RoutingTableKind, WidthTable,
 };
 
@@ -261,6 +261,8 @@ pub struct LayerRules<L = Dbu, N = LayerId> {
     pub eol_spacing: Vec<EolSpacing<L>>,
     /// The `LEF58_EOLKEEPOUT` rules, in file order.
     pub eol_keepout: Vec<EolKeepOut<L>>,
+    /// The `LEF58_LINEENDGAP` conditions, in file order.
+    pub line_end_gaps: Vec<LineEndGap<L>>,
     /// The `LEF58_CORNERSPACING` rules, in file order.
     pub corner_spacing: Vec<CornerSpacing<L>>,
     /// The `LEF58_WIDTHTABLE` rules, in file order.
@@ -311,6 +313,7 @@ impl<L, N> Default for LayerRules<L, N> {
             lef58_type: None,
             eol_spacing: Vec::new(),
             eol_keepout: Vec::new(),
+            line_end_gaps: Vec::new(),
             corner_spacing: Vec::new(),
             width_tables: Vec::new(),
             pitch: None,
@@ -649,6 +652,7 @@ impl<A: Copy, M> LayerRules<A, M> {
             lef58_type: self.lef58_type.clone(),
             eol_spacing: self.eol_spacing.iter().map(|r| r.map(h)).collect(),
             eol_keepout: self.eol_keepout.iter().map(|r| r.map(h)).collect(),
+            line_end_gaps: self.line_end_gaps.iter().map(|r| r.map(h)).collect(),
             corner_spacing: self.corner_spacing.iter().map(|r| r.map(h)).collect(),
             width_tables: self.width_tables.iter().map(|r| r.map(h)).collect(),
             pitch: self.pitch.as_ref().map(|p| p.map(h)),
@@ -873,6 +877,7 @@ impl<L, N> LayerRules<L, N> {
             && self.lef58_type.is_none()
             && self.eol_spacing.is_empty()
             && self.eol_keepout.is_empty()
+            && self.line_end_gaps.is_empty()
             && self.corner_spacing.is_empty()
             && self.width_tables.is_empty()
             && self.pitch.is_none()
@@ -954,6 +959,7 @@ fn unused_in(r: &LayerRules) -> Vec<&'static str> {
         ("antenna rules", !r.antenna.is_empty()),
         ("LEF58_SPACING ENDOFLINE", !r.eol_spacing.is_empty()),
         ("LEF58_EOLKEEPOUT", !r.eol_keepout.is_empty()),
+        ("LEF58_LINEENDGAP", !r.line_end_gaps.is_empty()),
         (
             "LEF58_EOLKEEPOUT MASK, DIFFMASK or SAMEMASK",
             r.eol_keepout.iter().any(|k| k.mask.is_some()),

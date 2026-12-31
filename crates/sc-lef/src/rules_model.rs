@@ -104,8 +104,8 @@ pub struct EolEncloseCut {
     pub all_cuts: bool,
 }
 
-/// `LEF58_EOLKEEPOUT`: `EOLKEEPOUT eolWidth EXTENSION backwardExt sideExt forwardExt
-/// [EXCEPTWITHIN low high] [CORNERONLY]`.
+/// `LEF58_EOLKEEPOUT`: `EOLKEEPOUT {eolWidth | minEolWidth maxEolWidth} EXTENSION backwardExt
+/// sideExt forwardExt [EXCEPTWITHIN low high] [CORNERONLY ...] [EXCEPTSAMEMETAL]`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EolKeepOut {
     /// An edge shorter than this is an end of line.
@@ -122,6 +122,90 @@ pub struct EolKeepOut {
     pub corner_only: bool,
     /// The mask clause; `None` when the rule has none.
     pub mask: Option<KeepOutMask>,
+    /// The clauses that limit the rule or change its window.
+    pub clauses: KeepOutClauses,
+}
+
+/// The clauses of a `LEF58_EOLKEEPOUT` rule that limit which line ends and which metal it
+/// judges, and `EXACTALIGNED`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct KeepOutClauses {
+    /// `minEolWidth` of the two width form.
+    pub lower_width: Option<f64>,
+    /// `RIGHTWAYONLY` or `WRONGWAYONLY`.
+    pub way: Option<KeepOutWay>,
+    /// `EXCEPTFROM FRONTEDGE` or `EXCEPTFROM BACKEDGE`.
+    pub except_from: Option<KeepOutEdge>,
+    /// `EXACTALIGNED exactForwardExt`.
+    pub exact_aligned: Option<f64>,
+    /// `OTHEREOL [minEolWidth maxEolWidth]`.
+    pub other_eol: Option<KeepOutOtherEol>,
+    /// `EXCEPTSAMESIDEMETAL backwardExt1 sideExt1 forwardExt1`.
+    pub except_same_side: Option<(f64, f64, f64)>,
+    /// `EXCEPTNOOPPSIDEMETAL backwardExt2 sideExt2 forwardExt2`.
+    pub except_no_opposite_side: Option<(f64, f64, f64)>,
+    /// `EXCEPTLINEENDSPACING spacing` or `EXCEPTLINEENDGAP`.
+    pub line_end: Option<KeepOutLineEnd>,
+    /// `EOLWITHINCUT withinCut [FROMABOVE | FROMBELOW]`.
+    pub within_cut: Option<KeepOutCut>,
+    /// `EXCEPTEOLSPACING eolSpacing`.
+    pub except_eol_spacing: Option<f64>,
+    /// `EXCEPTSAMEMETAL`.
+    pub except_same_metal: bool,
+}
+
+/// `RIGHTWAYONLY` or `WRONGWAYONLY`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeepOutWay {
+    /// The edge of the line end runs in the preferred direction.
+    RightWayOnly,
+    /// The edge of the line end runs across the preferred direction.
+    WrongWayOnly,
+}
+
+/// The edge of a keep-out window that `EXCEPTFROM` names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeepOutEdge {
+    /// `FRONTEDGE`.
+    Front,
+    /// `BACKEDGE`.
+    Back,
+}
+
+/// `OTHEREOL [minEolWidth maxEolWidth]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeepOutOtherEol {
+    /// The widths of the neighbouring line end.
+    pub widths: Option<(f64, f64)>,
+}
+
+/// `EXCEPTLINEENDSPACING spacing` or `EXCEPTLINEENDGAP`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum KeepOutLineEnd {
+    /// `EXCEPTLINEENDSPACING spacing`.
+    Spacing(f64),
+    /// `EXCEPTLINEENDGAP`.
+    Gap,
+}
+
+/// `EOLWITHINCUT withinCut [FROMABOVE | FROMBELOW]`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct KeepOutCut {
+    /// `withinCut`.
+    pub within: f64,
+    /// The cut layer: `None` is either of them.
+    pub side: Option<EnclosureSide>,
+}
+
+/// `LEF58_LINEENDGAP`: `LINEENDGAP gap WIDTH width [MASK maskNum]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LineEndGap {
+    /// `gap`.
+    pub gap: f64,
+    /// `width`.
+    pub width: f64,
+    /// `MASK maskNum`.
+    pub mask: Option<u32>,
 }
 
 /// `[MASK maskNum [TWOSIDES] [SAMEMASK] | DIFFMASK | SAMEMASK]` of a keep-out rule.

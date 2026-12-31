@@ -45,7 +45,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("LAYER ANTENNA", "a clause of an antenna rule"; "PWL", "DIFFUSEONLY");
     Supported("LAYER", "the routing rules of LEF58 properties"; "PROPERTY");
     Supported("LAYER PROPERTY", "a routing rule of the library"; "LEF58_SPACING",
-        "LEF58_EOLKEEPOUT", "LEF58_CORNERSPACING", "LEF58_WIDTHTABLE", "LEF_CDN_WIDTHTABLE",
+        "LEF58_EOLKEEPOUT", "LEF58_LINEENDGAP", "LEF58_CORNERSPACING", "LEF58_WIDTHTABLE", "LEF_CDN_WIDTHTABLE",
         "LEF58_PITCH", "LEF58_RIGHTWAYONGRIDONLY", "LEF58_RECTONLY", "LEF_CDN_RECTONLY",
         "LEF58_CUTCLASS", "LEF58_SPACINGTABLE", "LEF_CDN_SPACINGTABLE", "LEF58_ENCLOSURE",
         "LEF58_AREA", "LEF_CDN_AREA", "LEF58_ENCLOSUREWITHEOL", "LEF_CDN_ENCLOSUREWITHEOL");
@@ -72,38 +72,22 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "WRONGDIRECTION");
     Ignored("LEF58_SPACING CUT", "cut spacing rule in a property lost"; "SPACING");
     Supported("LEF58_EOLKEEPOUT", "a clause of an end of line keep-out rule"; "EOLKEEPOUT",
-        "EXTENSION", "EXCEPTWITHIN", "CORNERONLY", "MASK", "DIFFMASK", "SAMEMASK", "TWOSIDES");
+        "EXTENSION", "EXCEPTWITHIN", "CORNERONLY", "MASK", "DIFFMASK", "SAMEMASK", "TWOSIDES",
+        "RIGHTWAYONLY", "WRONGWAYONLY", "EXCEPTFROM", "BACKEDGE", "FRONTEDGE", "OTHEREOL",
+        "EXACTALIGNED", "EXCEPTSAMESIDEMETAL", "EXCEPTNOOPPSIDEMETAL", "EXCEPTLINEENDSPACING",
+        "EXCEPTLINEENDGAP", "EOLWITHINCUT", "FROMABOVE", "FROMBELOW", "EXCEPTEOLSPACING",
+        "EXCEPTSAMEMETAL");
     Ignored("LEF58_EOLKEEPOUT", "keep-out rule lost: a violation needs every rule of the class \
         to fail, which is not modelled, and each rule alone would be stricter";
         "CLASS", "OTHERENDEOL");
     Ignored("LEF58_EOLKEEPOUT", "keep-out rule lost: the clause changes the window of line ends \
-        that face each other or are aligned, in a way that is stricter for some layouts and \
-        weaker for others";
-        "FORWARDGAP", "EXACTALIGNED");
-    Ignored("LEF58_EOLKEEPOUT", "clause lost and the rule kept, stricter than the reference: it \
-        also applies to line ends of the other routing direction";
-        "RIGHTWAYONLY", "WRONGWAYONLY");
-    Ignored("LEF58_EOLKEEPOUT", "clause lost and the rule kept, stricter than the reference: it \
-        also applies where the neighbour corner comes from the excepted edge";
-        "EXCEPTFROM");
-    Ignored("LEF58_EOLKEEPOUT", "clause lost and the rule kept, stricter than the reference: it \
-        also applies when the neighbour is not a line end of the given widths";
-        "OTHEREOL");
-    Ignored("LEF58_EOLKEEPOUT", "clause lost and the rule kept, stricter than the reference: it \
-        also applies where the exception holds";
-        "EXCEPTSAMESIDEMETAL", "EXCEPTNOOPPSIDEMETAL", "EXCEPTLINEENDSPACING",
-        "EXCEPTLINEENDGAP", "EXCEPTEOLSPACING", "EXCEPTSAMEMETAL");
-    Ignored("LEF58_EOLKEEPOUT", "clause lost and the rule kept, stricter than the reference: it \
-        also applies to line ends without a cut near them";
-        "EOLWITHINCUT");
+        that face each other, in a way that is stricter for some layouts and weaker for others";
+        "FORWARDGAP");
     Ignored("LEF58_EOLKEEPOUT", "clause lost and the rule kept, weaker than the reference: the \
         extra forward window is not checked";
         "EXTRAFORWARDKEEPOUT");
-    Ignored("LEF58_EOLKEEPOUT", "a word of a clause that is lost with the clause";
-        "BACKEDGE", "FRONTEDGE", "FROMABOVE", "FROMBELOW");
-    Ignored("LEF58_EOLKEEPOUT TWO WIDTHS", "lower width lost and the rule kept with the upper \
-        width, stricter than the reference: it also applies to line ends narrower than the \
-        lower width"; "EOLKEEPOUT");
+    Supported("LEF58_LINEENDGAP", "a clause of a line end gap condition"; "LINEENDGAP", "WIDTH",
+        "MASK");
     Supported("LEF58_CORNERSPACING", "a clause of a corner spacing rule"; "CORNERSPACING",
         "CONVEXCORNER", "CONCAVECORNER", "SAMEMASK", "CORNERONLY", "CORNERTOCORNER", "EXCEPTEOL",
         "EXCEPTJOGLENGTH", "EDGELENGTH", "INCLUDELSHAPE", "MINLENGTH", "EXCEPTNOTCH",
@@ -140,7 +124,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         reference when the second spacing is the larger: the run length of the pair is also \
         measured in the other direction"; "HORIZONTAL", "VERTICAL");
     Ignored("LAYER PROPERTY OTHER KIND", "the property is not applied on a layer of this kind";
-        "EOLKEEPOUT", "CORNERSPACING", "WIDTHTABLE", "PITCH", "RIGHTWAYONGRIDONLY", "RECTONLY",
+        "EOLKEEPOUT", "LINEENDGAP", "CORNERSPACING", "WIDTHTABLE", "PITCH", "RIGHTWAYONGRIDONLY",
+        "RECTONLY",
         "CUTCLASS", "SPACINGTABLE", "ENCLOSURE", "AREA", "ENCLOSUREWITHEOL");
     Ignored("LAYER PROPERTY OTHER KIND DEFINED", "the property is lost on a layer of this kind: \
         the reference defines it there with a grammar that the reader does not model";
