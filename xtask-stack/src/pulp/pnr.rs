@@ -872,6 +872,7 @@ pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
         || step == FRONT_GRT.0
         || step == "timing_gp"
         || step == "timing_legal"
+        || step == super::wire_table::ROUTE_STEP.0
         || step == GATE_ARRIVALS.0
     {
         Some("placement")
@@ -1450,7 +1451,15 @@ fn selected_timing(chosen: &[String]) -> Vec<&'static str> {
 impl Options {
     /// The timing repair steps of the run as step names, in flow order.
     pub(crate) fn timing(&self) -> Vec<&'static str> {
-        selected_timing(&self.timing_steps)
+        let mut v = selected_timing(&self.timing_steps);
+        // `corpus.wire=table`: the global route that the timing steps after the legal placement read.
+        if v.contains(&super::wire_table::BEFORE)
+            && !self.front.measures()
+            && super::wire_table::on(&self.extra_sets).unwrap_or(false)
+        {
+            v.push(super::wire_table::TIMING_NAME);
+        }
+        v
     }
 }
 
@@ -3432,7 +3441,9 @@ fn run_set_args(o: &Options, period_ps: Option<u64>) -> Vec<String> {
     for x in o
         .extra_sets
         .iter()
-        .filter(|x| !is_timing_set(x) && !super::scan::is_switch(x))
+        .filter(|x| {
+            !is_timing_set(x) && !super::scan::is_switch(x) && !super::wire_table::is_switch(x)
+        })
     {
         v.extend(["--set".to_owned(), x.clone()]);
     }
@@ -4653,12 +4664,24 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let config = std::fs::read_to_string(root.join(crate::pulp::kit_table::CONFIG))
         .with_context(|| crate::pulp::kit_table::CONFIG.to_owned())?;
     let (cts, flow_wire) = flow_cts_and_wire(&config, o.kit)?;
-    let timer_knobs = crate::pulp::kit_wire::step_knobs_of(flow_wire.as_ref())?;
+    let wire_table = super::wire_table::on(&o.extra_sets)?;
+    let route = super::kit::route_kit(&config, o.kit)?;
+    let timer_knobs = match (&route, wire_table) {
+        (Some(g), true) => crate::pulp::kit_wire::step_knobs_table(
+            flow_wire.as_ref(),
+            g,
+            super::wire_table::clock(&o.extra_sets)?,
+        )?,
+        (None, true) => bail!(
+            "--set {}=table needs a kit with routing data (`route_tile_um`): the table takes its grid from it",
+            super::wire_table::KNOB
+        ),
+        (_, false) => crate::pulp::kit_wire::step_knobs_of(flow_wire.as_ref())?,
+    };
     if cts.is_none() {
         println!("note: kit has no clock tree data (`cts_cells`): the flow stops after placement");
     }
     let place_density = super::kit::place_density(&config, o.kit)?;
-    let route = super::kit::route_kit(&config, o.kit)?;
     if route.is_none() {
         println!("note: kit has no routing data (`route_tile_um`): the flow does not route");
     }

@@ -209,6 +209,25 @@ pub(crate) fn step_knobs_of(w: Option<&WireRc>) -> Result<String> {
     ))
 }
 
+/// [`step_knobs_of`] with the wire estimate from the extraction tables (`corpus.wire=table`,
+/// [`super::wire_table`]): the timer knobs of the kit and the knobs of the table.
+pub(crate) fn step_knobs_table(
+    w: Option<&WireRc>,
+    grid: &RouteGrid,
+    clock: bool,
+) -> Result<String> {
+    let mut m = timer_knobs(w);
+    if let (Some(base), serde_json::Value::Object(t)) =
+        (m.as_object_mut(), super::wire_table::knobs(grid, clock))
+    {
+        base.extend(t);
+    }
+    Ok(format!(
+        "knobs = {}\n",
+        toml::Value::try_from(m).context("timing knobs")?
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
