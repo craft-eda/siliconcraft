@@ -221,6 +221,20 @@ fn pairs_that_no_open_goal_reads_take_no_conflicts() {
     assert_eq!(none, some);
 }
 
+/// A job can have done much before a question: the other questions of a check, and work that was discarded.
+/// How far a hard pair is tried before the words depends on the work of the question itself.
+#[test]
+fn the_work_of_a_job_before_a_question_changes_nothing() {
+    let (cone, goals, _) = question(MAC4, Fault::None);
+    let after = |before: u64| {
+        let job = Job::default();
+        job.charge(before).unwrap();
+        let out = run(&cone, &goals, 100_000, &job);
+        (out, job.progress().done - before)
+    };
+    assert_eq!(after(0), after(100_000_000));
+}
+
 /// An error in each gate of the netlist, the three kinds in turn: a goal that it changes is never proved.
 #[test]
 fn an_error_in_a_multiplier_is_never_proved() {

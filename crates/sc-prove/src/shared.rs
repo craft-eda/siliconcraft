@@ -184,7 +184,8 @@ const NEAR: usize = 1 << 16;
 /// product agrees with several nodes on nearly every pattern.
 const ALIKE: usize = 8;
 
-/// The part of the work so far that open pairs may take before words are looked for.
+/// The part of the work of the question so far that open pairs may take before words are looked for. What the job
+/// did for other questions does not count.
 const CHEAP: u64 = 8;
 
 /// The steps that one word gives at least for another round.
@@ -454,6 +455,8 @@ struct Run<'a> {
     opts: &'a ProveOpts,
     shared: &'a SharedOpts,
     job: &'a Job,
+    /// The work of the job before this question.
+    before: u64,
     /// The logic of the goals.
     mark: Vec<bool>,
     /// The literal that each node stands for, itself when it is not replaced; never a replaced
@@ -654,6 +657,7 @@ impl<'a> Run<'a> {
             opts: task.opts,
             shared,
             job,
+            before: job.progress().done,
             mark,
             to: (0..cone.end()).map(|n| Lit::new(n, false)).collect(),
             last: (0..cone.end()).collect(),
@@ -781,7 +785,7 @@ impl<'a> Run<'a> {
             if self.opts.local && !task.stop_at_open {
                 // A few hard pairs are tried with more conflicts first, as long as that is cheap
                 // for this cone. Many, or ones that stay open, can be bits of words.
-                let cheap = self.job.progress().done / CHEAP;
+                let cheap = (self.job.progress().done - self.before) / CHEAP;
                 let keep = *left / 2;
                 self.stats.rounds += self.roots(&mut live, base, (left, keep), cheap)?;
                 self.stats.rounds += self.words(&mut live, base)?;
