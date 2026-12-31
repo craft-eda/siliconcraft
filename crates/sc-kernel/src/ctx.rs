@@ -127,6 +127,9 @@ pub struct Env {
     pub knobs: KnobValues,
     /// The step path.
     pub step: String,
+    /// The name that the random streams are keyed on in place of the step path
+    /// ([`Env::rng`]): set by a command whose result must not depend on the label of its step.
+    pub stream: Option<String>,
     /// The passes of the `pipeline` key of the step, checked; `None` for a step that runs the
     /// default pipeline of its command.
     pub pipeline: Option<Arc<PipelinePlan>>,
@@ -221,13 +224,18 @@ impl Env {
             .find_map(|(p, v)| v.unread().into_iter().next().map(|k| (p.clone(), k)))
     }
 
-    /// The random stream of `task` in this step.
+    /// The random stream of `task` in this step: keyed on [`Env::stream`] when the command set
+    /// it, else on the step path, so two steps draw different numbers.
     ///
     /// The same task key gives the same stream on every call. An iterative engine must
     /// put the iteration into the `TaskKey`, or every iteration draws the same numbers.
     #[must_use]
     pub fn rng(&self, task: TaskKey) -> Rng {
-        Rng::new(self.seed, &self.step, task)
+        Rng::new(
+            self.seed,
+            self.stream.as_deref().unwrap_or(&self.step),
+            task,
+        )
     }
 
     /// Records a diagnostic that belongs to no task.
@@ -289,6 +297,22 @@ mod tests {
         assert_eq!(x, b.env.rng(TaskKey(1)).next_u64());
         b.env.seed = 9;
         assert_ne!(x, b.env.rng(TaskKey(1)).next_u64());
+    }
+
+    #[test]
+    fn a_stream_name_takes_the_place_of_the_step() {
+        let mut a = Ctx::new(Db::new());
+        let mut b = Ctx::new(Db::new());
+        a.env.step = "macros".into();
+        b.env.step = "m".into();
+        for c in [&mut a, &mut b] {
+            c.env.stream = Some("floorplan.place_macros".into());
+        }
+        let x = a.env.rng(TaskKey(1)).next_u64();
+        assert_eq!(x, b.env.rng(TaskKey(1)).next_u64());
+        assert_ne!(x, a.env.rng(TaskKey(2)).next_u64());
+        a.env.stream = None;
+        assert_ne!(x, a.env.rng(TaskKey(1)).next_u64());
     }
 
     #[test]

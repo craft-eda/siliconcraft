@@ -8,8 +8,16 @@ use sc_core::geom::Orient;
 use sc_db::PlaceStatus;
 use serde_json::json;
 
-use crate::place_macros::{ctx_with_knobs, floorplanned, macros_of, place};
+use crate::place_macros::{ctx_with_knobs, floorplanned, macros_of, place, under_two_labels};
 use crate::timing_driven::{run, standard};
+
+#[test]
+fn the_re2map_placement_does_not_depend_on_the_label_of_the_step() {
+    // Its search and the global placement of its prototypes both draw random numbers.
+    let [a, b] = under_two_labels("re2map");
+    assert_eq!(a.len(), 12);
+    assert_eq!(a, b);
+}
 
 /// Twelve macros are placed fixed, upright, on the grid, inside the core, apart by at least two
 /// halos, with no pin side facing a core edge closer than half the channel; macros sit on the

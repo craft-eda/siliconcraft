@@ -277,6 +277,7 @@ impl Placer for Re2mapPlacer {
                 job: env.job.clone(),
                 knobs: env.knobs.clone(),
                 step: env.step.clone(),
+                stream: env.stream.clone(),
                 seed: env.seed,
                 hermetic: env.hermetic,
                 live: env.live.clone(),

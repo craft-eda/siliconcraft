@@ -13,7 +13,7 @@ Layer 3, see `xtask/layers.toml`; may use `sc-floorplan` and `sc-place`, its sam
 
 - A placer reads the `Problem`, never the database, and changes nothing. The command commits.
 - No lever has a default: the halo and the channel come from the caller (kit data), and the placer from a required parameter. A design that does not fit is `MAC0004` with the numbers and the levers (utilisation, aspect ratio, channel, halo).
-- A placer gives the same result at any thread count. Parallel work goes through `sc_kernel::try_map`; each annealing run is serial on its own random stream (`Env::rng` with a task key fixed by the run index), runs are chosen by (fits, cost, index), and the work is charged before the parallel batch, so a budget stops at the same place on every run.
+- A placer gives the same result at any thread count. Parallel work goes through `sc_kernel::try_map`; each annealing run is serial on its own random stream (`Env::rng` with a task key fixed by the run index; the command sets `Env::stream`, so the label of the step is not in the key, and a child `Env` has to take it over), runs are chosen by (fits, cost, index), and the work is charged before the parallel batch, so a budget stops at the same place on every run.
 - Positions are integer DBU; floats only for costs, summed in a fixed order, with `libm` for `exp` and `log`.
 - `re2map`: the search tasks take their random streams from `re2map::relocate::key` (round, attempt, task); a corner tree is packed by `btree::Tree::pack` alone, and a candidate that moves a macro packed before is infeasible. Each side with pins keeps its keep-out inside the core.
 - Macros stay upright (`N`, `FN`, `FS`, `S`): Hier-RTLMP keeps the orientation of the poly, and the reference implementation allows those four.

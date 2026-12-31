@@ -142,7 +142,12 @@ floorplan.place_macros -placer hier -halo_um 2.0 -channel_um {80.0 80.0} -label 
                 placed: 0,
             });
         }
-        let outcome = placer.place(&problem, &ctx.env)?;
+        // The placement does not depend on the label of the step: the streams of the placer, and
+        // of the global placement that `re2map` runs, are keyed on the command.
+        let step_stream = ctx.env.stream.replace("floorplan.place_macros".to_owned());
+        let outcome = placer.place(&problem, &ctx.env);
+        ctx.env.stream = step_stream;
+        let outcome = outcome?;
         verify(&problem, &outcome.placements)?;
         for n in outcome.notes {
             ctx.env.emit(n);

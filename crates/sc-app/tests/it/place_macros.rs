@@ -112,8 +112,11 @@ pub(crate) fn floorplanned(
     ctx
 }
 
-/// Every block instance: name, corner, orientation, status.
-pub(crate) fn macros_of(ctx: &Ctx) -> Vec<(String, i32, i32, Orient, PlaceStatus)> {
+/// A block instance: name, corner, orientation, status.
+pub(crate) type MacroRow = (String, i32, i32, Orient, PlaceStatus);
+
+/// Every block instance.
+pub(crate) fn macros_of(ctx: &Ctx) -> Vec<MacroRow> {
     let snap = ctx.db.snapshot();
     let d = &snap.design;
     let libs = d.libs.clone().unwrap();
@@ -141,6 +144,32 @@ pub(crate) fn place(
     p: Value,
 ) -> Result<Value, sc_api::diag::Diagnostic> {
     run(reg, "floorplan.place_macros", ctx, p)
+}
+
+/// The macros of `placer` under two labels of the step, from one floorplan.
+pub(crate) fn under_two_labels(placer: &str) -> [Vec<MacroRow>; 2] {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let base = floorplanned(&reg, dir.path(), 12, 0.3);
+    let params = json!({"placer": placer, "halo_um": 2.0, "channel_um": [10.0, 10.0]});
+    ["macros", "m"].map(|label| {
+        let mut ctx = ctx_with_knobs();
+        ctx.db = base.db.fork();
+        label.clone_into(&mut ctx.env.step);
+        place(&reg, &mut ctx, params.clone()).unwrap();
+        assert_eq!(
+            ctx.env.stream, None,
+            "the next command has the streams of its step"
+        );
+        macros_of(&ctx)
+    })
+}
+
+#[test]
+fn the_macro_placement_does_not_depend_on_the_label_of_the_step() {
+    let [a, b] = under_two_labels("hier");
+    assert_eq!(a.len(), 12);
+    assert_eq!(a, b);
 }
 
 /// Twelve macros are placed fixed, upright, on the grid, inside the core and apart by at least
