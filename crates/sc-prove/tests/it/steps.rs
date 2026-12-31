@@ -374,6 +374,15 @@ pub(crate) fn check(cone: &Cone, goals: &[Goal], out: &Outcome) {
 /// [`check`] with the values `v` of each node under some assignments, for a cone with too many leaves for
 /// all of them: a wrong step can get through, but the sums of the words are exact.
 pub(crate) fn check_on(cone: &Cone, goals: &[Goal], out: &Outcome, v: &[Vec<bool>]) {
+    // The gates that the proof adds are gates like any other: their values follow from their operands.
+    let cone = &cone.with_gates(&out.proof.gates).unwrap();
+    let mut v = v.to_vec();
+    for &[a, b] in &out.proof.gates {
+        let row = (0..v[0].len()).map(|k| value(&v, a, k) && value(&v, b, k));
+        let row = row.collect();
+        v.push(row);
+    }
+    let v = &v;
     let mut u = Union::new(cone);
     let mut words = BTreeSet::new();
     let mut due: BTreeMap<usize, Vec<Goal>> = BTreeMap::new();

@@ -883,7 +883,8 @@ fn solve(
     Ok(Proved {
         answers,
         folded: q.goals.iter().take(points.len()).map(one).collect(),
-        section: certify::section(&q.cone, proof, name, (None, chosen, facts)),
+        section: certify::section(&q.cone, proof, name, (None, chosen, facts))
+            .map_err(|_| job_error(ProveError::TooLarge))?,
         work,
     })
 }

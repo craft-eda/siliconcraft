@@ -301,7 +301,7 @@ fn slot(w: What) -> (u8, usize) {
     }
 }
 
-/// The words that are asked alone from the others, at most: each question reads the whole step once.
+/// The words that are asked apart from the others, at most: each question reads the whole step once.
 const PARTS: usize = 64;
 
 /// The points of a run with their answers.

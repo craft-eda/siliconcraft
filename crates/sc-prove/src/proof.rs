@@ -51,6 +51,9 @@ pub struct Proof {
     pub parities: Vec<Parity>,
     /// The proofs of the steps by [`Rule::Word`].
     pub words: Vec<WordProof>,
+    /// The AND gates that the steps read beside those of the cone, by their operands. They come after the last
+    /// node of the cone ([`Cone::with_gates`](crate::Cone::with_gates)). A gate is a definition: no step says what it is.
+    pub gates: Vec<[Lit; 2]>,
 }
 
 /// A length as the number of the next entry. A proof has fewer steps than its cone has nodes, and
@@ -91,7 +94,7 @@ impl Proof {
         self.words.push(by);
     }
 
-    /// Puts the steps of `next` after those so far. The words of `next` read nodes through steps
+    /// Puts the steps of `next` after those so far. The gates of `next` have numbers after those of this proof. The words of `next` read nodes through steps
     /// of this proof, so their number stays.
     pub(crate) fn append(&mut self, mut next: Proof) {
         let (cuts, base) = (count(&self.cuts), count(&self.parities));
@@ -108,6 +111,7 @@ impl Proof {
         self.cuts.append(&mut next.cuts);
         self.parities.append(&mut next.parities);
         self.words.append(&mut next.words);
+        self.gates.append(&mut next.gates);
     }
 
     /// The proof with every node read through `f`.
@@ -132,6 +136,9 @@ impl Proof {
             for l in p.rest.iter_mut().flatten() {
                 *l = lit(*l);
             }
+        }
+        for l in self.gates.iter_mut().flatten() {
+            *l = lit(*l);
         }
         for w in &mut self.words {
             for l in w.bits.iter_mut().flatten() {

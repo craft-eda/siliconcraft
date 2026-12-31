@@ -12,7 +12,7 @@ use sc_equiv_cert::cones::file as cert;
 use sc_equiv_cert::cones::logic::Name;
 use sc_equiv_model::miter::BadKind;
 use sc_equiv_model::step::Step;
-use sc_prove::{Cone, Linear, Output, Proof, Rule};
+use sc_prove::{Cone, ConeError, Linear, Output, Proof, Rule};
 
 use super::map::{Entry, Held, RegisterMap};
 
@@ -162,12 +162,19 @@ pub(super) fn facts(step: &Step, map: &RegisterMap) -> Vec<cert::Fact> {
 }
 
 /// A proof with its graph. `names` gives the name of each leaf of the cone.
+///
+/// # Errors
+/// [`ConeError::TooLarge`] when the gates that the proof adds do not fit.
 pub(super) fn section(
     cone: &Cone,
     proof: Proof,
     names: impl Fn(u32) -> Name,
     (reset_step, chosen, facts): (Option<u32>, bool, bool),
-) -> cert::Section {
+) -> Result<cert::Section, ConeError> {
+    // The section has a graph of its own, so the gates that the proof adds are gates of it.
+    let with = (!proof.gates.is_empty()).then(|| cone.with_gates(&proof.gates));
+    let with = with.transpose()?;
+    let cone = with.as_ref().unwrap_or(cone);
     let end = u32::try_from(cone.len()).unwrap_or(u32::MAX);
     // The nodes of a section are the constant, the leaves and then the gates.
     let mut to = vec![0u32; cone.len()];
@@ -219,7 +226,7 @@ pub(super) fn section(
         gate: node(a.gate),
         times: a.times.words(),
     };
-    cert::Section {
+    Ok(cert::Section {
         reset_step,
         chosen,
         facts,
@@ -248,5 +255,5 @@ pub(super) fn section(
                 adders: w.adders.iter().map(adder).collect(),
             })
             .collect(),
-    }
+    })
 }

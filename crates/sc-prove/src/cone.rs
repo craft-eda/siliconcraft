@@ -186,6 +186,20 @@ impl Cone {
         self.gate(a, b, XOR_BIT)
     }
 
+    /// The cone with the AND gates `gates` after its last node, in the second side: what the steps of a
+    /// [`Proof`](crate::Proof) with [`Proof::gates`](crate::Proof::gates) are about.
+    ///
+    /// # Errors
+    /// As [`Cone::and`].
+    pub fn with_gates(&self, gates: &[[Lit; 2]]) -> Result<Cone, ConeError> {
+        let mut out = self.clone();
+        out.second_side();
+        for &[a, b] in gates {
+            out.and(a, b)?;
+        }
+        Ok(out)
+    }
+
     /// Ends the first side: the gates added from here on are the second side. Only the first
     /// call counts.
     pub fn second_side(&mut self) {

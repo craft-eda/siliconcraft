@@ -46,7 +46,7 @@ use sc_equiv_cert::cones::logic::Name;
 use sc_equiv_cert::cones::order::{self, Claim, Edges, Role};
 use sc_equiv_model::step::Step;
 use sc_kernel::Job;
-use sc_prove::{Cone, Goal, Verdict};
+use sc_prove::{Cone, ConeError, Goal, Verdict};
 
 use super::Run;
 use super::between::{At, Moves};
@@ -110,17 +110,18 @@ fn starts_right(step: &Step, map: &RegisterMap, k: usize) -> bool {
     }
 }
 
+fn too_large(e: ConeError) -> Diagnostic {
+    Diagnostic::new(
+        crate::codes::EQV0004,
+        format!("the logic of a question: {e}"),
+    )
+}
+
 /// The question of claims over one graph, and the node of the graph behind each leaf.
 pub(super) fn cone_of(
     graph: &Graph,
     claims: &[(usize, Edge, Edge)],
 ) -> Result<(Cone, Vec<Goal>, Vec<usize>), Diagnostic> {
-    let too_large = |e: sc_prove::ConeError| {
-        Diagnostic::new(
-            crate::codes::EQV0004,
-            format!("the logic of a question: {e}"),
-        )
-    };
     let live = graph.reached(claims.iter().flat_map(|c| [c.1, c.2]));
     let leaves: Vec<usize> = (0..live.len())
         .filter(|n| live[*n] && graph.is_leaf(*n))
@@ -409,7 +410,8 @@ impl Phase<'_> {
         let (cone, goals, leaves) = cone_of(&graph.graph, &claims)?;
         let (verdicts, proof, work) = ask(&cone, (&goals, &[]), self.effort, self.job)?;
         let name = |i: u32| graph.names[&leaves[i as usize]];
-        let section = certify::section(&cone, proof, name, (Some(t), chosen, false));
+        let section =
+            certify::section(&cone, proof, name, (Some(t), chosen, false)).map_err(too_large)?;
         out.sections.push(section);
         out.asked += goals.len() as u64;
         out.work = out.work.plus(work);

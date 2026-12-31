@@ -11,6 +11,8 @@
 use crate::common::{self, checker, cones_run, netlist_job, no_runner};
 use crate::cones_random::{B, MUX, model};
 
+use sc_equiv::cert::checker::cones::Refusal;
+use sc_equiv::cert::checker::cones::file::Rule;
 use sc_equiv::cones::Fault;
 use sc_equiv::cones::testing::{Found, check_models, check_with};
 use sc_equiv::model::facts::{Fact, FactKind, Facts, RegLit};
@@ -2554,4 +2556,115 @@ fn flops_that_move_only_after_a_rare_input_are_found() {
         let f = check_with((&gold, &imp), &spec, &Rules::exact(), seed, with).unwrap();
         assert!(!f.proved.contains(&false), "{seed}\n{}", f.table);
     }
+}
+
+/// Whether an entry of a queue is valid, has a larger number than the request and one of its two addresses: an OR over
+/// the entries, in a register. The netlist has an address as one-sided differences, in two factors of a product. It
+/// takes four products of different entries, `p1 q1 | p2 q2 | p3 q3 | p4 q4`, as the AND of the 16 ORs with one
+/// factor of each. With `wrong` one product leaves a bit of its address out.
+fn queue(is_gold: bool, wrong: bool) -> B {
+    const ENTRIES: usize = 4;
+    const ID: u32 = 4;
+    const ADDRESS: u32 = 8;
+    let (mut b, clk, _) = top();
+    let id = b.input("id", ID);
+    let asked = [0, 1].map(|r| b.input(&format!("address{r}"), ADDRESS));
+    let entries: Vec<[SigId; 3]> = (0..ENTRIES)
+        .map(|k| {
+            let bits = [("valid", 1), ("id", ID), ("address", ADDRESS)];
+            bits.map(|(n, w)| b.input(&format!("{n}_{k}"), w))
+        })
+        .collect();
+    let all = |b: &mut B, op: Op, of: &[SigId]| {
+        let word = b.node(Op::Concat, of, u32::try_from(of.len()).unwrap());
+        b.node(op, &[word], 1)
+    };
+    let hit = if is_gold {
+        let hits: Vec<SigId> = { entries.iter() }
+            .map(|&[valid, own, address]| {
+                let larger = b.node(Op::Gt { signed: false }, &[own, id], 1);
+                let same = asked.map(|a| b.node(Op::Eq, &[address, a], 1));
+                let same = b.node(Op::Or, &same, 1);
+                all(&mut b, Op::RedAnd, &[valid, larger, same])
+            })
+            .collect();
+        all(&mut b, Op::RedOr, &hits)
+    } else {
+        let bit = |b: &mut B, s: SigId, lo: u32| b.node(Op::Slice { lo, width: 1 }, &[s], 1);
+        let mut products: Vec<[SigId; 2]> = Vec::new();
+        for (k, &[valid, own, address]) in entries.iter().enumerate() {
+            let mut larger = b.bit(Bit4::Zero);
+            for i in 0..ID {
+                let (x, y) = (bit(&mut b, own, i), bit(&mut b, id, i));
+                let not_y = b.node(Op::Not, &[y], 1);
+                let up = b.node(Op::And, &[x, not_y], 1);
+                let keeps = b.node(Op::Or, &[x, not_y], 1);
+                let keeps = b.node(Op::And, &[keeps, larger], 1);
+                larger = b.node(Op::Or, &[up, keeps], 1);
+            }
+            for (r, &a) in asked.iter().enumerate() {
+                let mut differ = [Vec::new(), Vec::new()];
+                for i in (0..ADDRESS).filter(|&i| !(wrong && (k, r, i) == (2, 1, 1))) {
+                    let (x, y) = (bit(&mut b, address, i), bit(&mut b, a, i));
+                    for (half, [x, y]) in [[x, y], [y, x]].into_iter().enumerate() {
+                        let not = b.node(Op::Not, &[y], 1);
+                        let one = b.node(Op::And, &[x, not], 1);
+                        differ[(half + i as usize) % 2].push(one);
+                    }
+                }
+                let [p, q] = differ.map(|d| all(&mut b, Op::RedNor, &d));
+                let p = b.node(Op::And, &[larger, p], 1);
+                products.push([p, b.node(Op::And, &[valid, q], 1)]);
+            }
+        }
+        let half = products.len() / 2;
+        let mixed: Vec<[SigId; 2]> = (0..half)
+            .flat_map(|k| [products[k], products[2 * half - 1 - k]])
+            .collect();
+        let groups: Vec<SigId> = { mixed.chunks(4) }
+            .map(|of| {
+                let sums: Vec<SigId> = (0..1usize << of.len())
+                    .map(|row| {
+                        let one = of.iter().enumerate().map(|(i, f)| f[row >> i & 1]);
+                        let one: Vec<SigId> = one.collect();
+                        all(&mut b, Op::RedOr, &one)
+                    })
+                    .collect();
+                all(&mut b, Op::RedAnd, &sums)
+            })
+            .collect();
+        all(&mut b, Op::RedOr, &groups)
+    };
+    let q = b.sig(1);
+    b.reg("hit_q", clk, hit, q);
+    b.output("y", q);
+    b
+}
+
+/// No node of one grouping of the products is one of the other, so the claim is asked by its products. The gates
+/// that this adds are gates of the section, and the checker accepts them without knowing where they are from.
+#[test]
+fn a_wide_or_in_another_grouping_has_an_accepted_certificate() {
+    let few = [Fault::Conflicts(100)];
+    let run = |wrong| {
+        let reset = ("rst", Level::High);
+        models_with(queue(true, false), queue(false, wrong), reset, &few)
+    };
+    let f = run(false);
+    assert_eq!(f.proved, [true], "{}", f.table);
+    f.files.check(&f.files.certificate, &[true]).unwrap();
+    // Without the products, each of which is 0 by the solver, nothing over them follows.
+    let mut cut = f.files.certificate.clone();
+    for s in &mut cut.sections {
+        s.steps.retain(|s| s.by != Rule::Sat || s.a != 0);
+    }
+    let e = f.files.check(&cut, &[true]).unwrap_err();
+    assert!(matches!(e, Refusal::Proof(..)), "{e}");
+
+    // The product with an error is a difference, and there is no proof.
+    let f = run(true);
+    assert_eq!(f.proved, [false], "{}", f.table);
+    let row = "register\tgold.hit_q\tfails\t";
+    assert!(f.table.contains(row), "{}", f.table);
+    f.files.check(&f.files.certificate, &[true]).unwrap_err();
 }

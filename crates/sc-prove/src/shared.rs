@@ -67,6 +67,7 @@ use crate::patterns::{Patterns, keyed};
 use crate::proof::{Proof, Rule, Step};
 use crate::rolling::WORDS;
 use crate::sim::{LazySim, Sim, Values};
+use crate::split::split;
 use crate::sweep::{HintTable, OverOpen, Pass, first_rung, marks, second_pass_fits, take_second};
 use crate::task::{
     Assignment, Cause, Goal, Hint, HintCounts, Outcome, ProveError, ProveOpts, Spent, Stats, Task,
@@ -216,6 +217,17 @@ const TASKS: usize = 32;
 const SMALL_GOALS: usize = 64;
 const SMALL_WAVE: usize = 1 << 13;
 
+/// The part of the allowance that goals may take by their products ([`split`]).
+const PRODUCTS_PART: u64 = 4;
+
+/// The conflicts that one goal may take there, in budgets of a call.
+const PRODUCTS_CALLS: u64 = 64;
+
+/// The open goals that are looked at for it, at most, and the gates that one may still read. The search for the
+/// smallest goals has no share in the allowance.
+const PRODUCTS_GOALS: usize = 256;
+const PRODUCTS_GATES: usize = 1 << 16;
+
 /// The goals of a wave with the first budget.
 const WAVE_GOALS: usize = 1024;
 
@@ -268,6 +280,15 @@ struct Effort {
 struct Part {
     nodes: Vec<(u32, bool)>,
     pairs: u32,
+}
+
+/// An open goal, for the order in which the goals are asked by their products.
+struct Waits {
+    goal: usize,
+    /// The gates of the second side that it reads and that are not merged into the first.
+    gates: usize,
+    /// The first open pair under it, which is over no other one.
+    over: u32,
 }
 
 /// What a task found. Every literal is of the whole cone.
@@ -1677,7 +1698,7 @@ impl<'a> Run<'a> {
 
     // ------------------------------------------------------------------ goals
 
-    /// Asks the open goals, then escalates the ones that stay open.
+    /// Asks the open goals, then those that stay open by their products, and then escalates the rest.
     fn ask_goals(&mut self, stop: bool, left: &mut u64) -> Result<(), ProveError> {
         self.stats.asked = node(self.goals.len());
         let mut budget = self.opts.budget;
@@ -1697,6 +1718,9 @@ impl<'a> Run<'a> {
         if stop && self.any_open() {
             self.stats.stopped = true;
             return Ok(());
+        }
+        if self.opts.local {
+            *left -= self.by_products(*left / PRODUCTS_PART)?;
         }
         let most = if self.is_short() {
             REFUTED_REST * first_rung(self.opts)
@@ -1803,6 +1827,132 @@ impl<'a> Run<'a> {
         self.commit(step, found, &words)?;
         self.settle_goals();
         Ok(used)
+    }
+
+    /// Asks open goals by their products ([`split`]), those with the smallest logic first, with at most `most`
+    /// conflicts together. Gives the conflicts used.
+    ///
+    /// Many goals can wait over one open pair, and to prove the pair is the shorter way then. So the first goal over a
+    /// pair is asked alone, and the others only when it is proved and only as many as fit in what one goal may use, by
+    /// what those before them cost. A wave that proves nothing is the last one. The waves depend on the conflicts of
+    /// the goals and not on the thread count.
+    fn by_products(&mut self, most: u64) -> Result<u64, ProveError> {
+        self.settle_goals();
+        let each = first_rung(self.opts).saturating_mul(PRODUCTS_CALLS);
+        let mut open = self.open_goals();
+        open.retain(|&k| matches!(self.goals[k], Goal::Equal(..)));
+        open.truncate(PRODUCTS_GOALS);
+        if open.is_empty() || most < each {
+            return Ok(0);
+        }
+        let queue = map_range(open.len(), |i| self.waits(open[i]));
+        let mut queue: Vec<Waits> = queue.into_iter().flatten().collect();
+        queue.sort_unstable_by_key(|w| (w.gates, w.goal));
+        // Per open pair the goals over it that can still be asked, and those that were with their conflicts.
+        let mut over: BTreeMap<u32, (u64, u64, u64)> = BTreeMap::new();
+        let mut used = 0;
+        loop {
+            let fit = usize::try_from((most - used) / each).unwrap_or(usize::MAX);
+            let mut wave: Vec<Vec<usize>> = Vec::new();
+            let mut pairs = Vec::new();
+            queue.retain(|w| {
+                if !self.verdicts[w.goal].is_open() {
+                    return false;
+                }
+                let (left, ..) = over.entry(w.over).or_insert((1, 0, 0));
+                if wave.len() == fit || *left == 0 {
+                    return true;
+                }
+                *left -= 1;
+                wave.push(vec![w.goal]);
+                pairs.push(w.over);
+                false
+            });
+            if wave.is_empty() {
+                return Ok(used);
+            }
+            let (found, _) = self.run(&wave, |s, g, solver, job, at| {
+                s.products_part(g[0], each, (solver, job), at)
+            })?;
+            let mut proved = false;
+            let mut heap = BinaryHeap::new();
+            for ((g, f), pair) in wave.iter().zip(found).zip(pairs) {
+                // A call can run over its budget by a few conflicts.
+                used = most.min(used + f.conflicts);
+                self.stats.conflicts.add(Spent::Products, f.conflicts);
+                let is_proved = !f.proof.steps.is_empty();
+                proved |= is_proved;
+                if let Some((left, goals, spent)) = over.get_mut(&pair) {
+                    (*goals, *spent) = (*goals + 1, *spent + f.conflicts);
+                    let cost = (*spent / *goals).max(1);
+                    *left = u64::from(is_proved) * (each.saturating_sub(*spent) / cost);
+                }
+                if !is_proved {
+                    continue;
+                }
+                // The new gates of a task are numbered from the end of the cone.
+                let (end, before) = (self.cone.end(), node(self.proof.gates.len()));
+                let moved = f.proof.map(|n| if n < end { n } else { n + before });
+                self.proof.append(moved);
+                let [a, b] = self.goals[g[0]].lits();
+                self.join(a, b, &mut heap);
+            }
+            if !proved {
+                return Ok(used);
+            }
+            self.settle(heap);
+            let seeds = self.above();
+            self.match_first(seeds);
+            self.settle_goals();
+        }
+    }
+
+    /// Goal `k` by its products, with at most `limit` conflicts. The new gates have the numbers after the cone.
+    fn products_part(
+        &self,
+        k: usize,
+        limit: u64,
+        (solver, job): (&mut dyn SatSolver, &Job),
+        at: &mut Vec<u32>,
+    ) -> Result<Found, ProveError> {
+        let goal = self.goals[k].lits().map(|l| self.canon(l));
+        let roots = goal.into_iter().map(Lit::node);
+        let mut copy = Copied::new(self.cone, |l| self.canon(l), roots, at);
+        let goal = goal.map(|l| Lit::new(at[l.node() as usize], l.is_compl()));
+        copy.clear(at);
+        let own = copy.cone.end();
+        let mut out = Found::default();
+        if let Some(mut proof) = split(&mut copy.cone, goal, self.opts, (solver, job), limit)? {
+            proof.gates = (own..copy.cone.end())
+                .map(|n| copy.cone.fanins(n))
+                .collect();
+            out.proof = proof.map(|n| match copy.from.get(n as usize) {
+                Some(&n) => n,
+                None => self.cone.end() + (n - own),
+            });
+        }
+        Ok(out)
+    }
+
+    /// What goal `k` still reads of the second side, `None` for more than [`PRODUCTS_GATES`] gates.
+    fn waits(&self, k: usize) -> Option<Waits> {
+        let mut seen: BTreeSet<u32> = BTreeSet::new();
+        let mut stack = self.goals[k].lits().map(|l| self.canon(l).node()).to_vec();
+        while let Some(n) = stack.pop() {
+            if n >= self.cone.split() && self.cone.is_gate(n) && seen.insert(n) {
+                stack.extend(self.cone.fanins(n).map(|l| self.canon(l).node()));
+            }
+            if seen.len() > PRODUCTS_GATES {
+                return None;
+            }
+        }
+        let over = seen.iter().copied().find(|&n| self.open[n as usize]);
+        Some(Waits {
+            goal: k,
+            gates: seen.len(),
+            // A goal over no open pair is one by itself.
+            over: over.unwrap_or(self.canon(self.goals[k].lits()[1]).node()),
+        })
     }
 
     /// Proves words that the two sides compute as sums (`crate::word`), and sweeps what is over
@@ -1965,7 +2115,9 @@ impl<'a> Run<'a> {
             .collect();
         // A node that is proved constant stays apart too.
         sides[0] = 3;
-        for s in &self.proof.steps {
+        // A step about a gate that a proof added says nothing about these nodes.
+        let own = |s: &&Step| s.a.node().max(s.b.node()) < self.cone.end();
+        for s in self.proof.steps.iter().filter(own) {
             let (a, b) = (end(&mut to, s.a), end(&mut to, s.b));
             if a.node() == b.node() {
                 continue;

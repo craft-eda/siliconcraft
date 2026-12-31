@@ -186,12 +186,17 @@ impl<'a> Miter<'a> {
         let too_many_vars = vars > var_limit && self.calls >= RESTART_CALLS;
         let too_many_calls = vars > RESTART_VARS && self.calls >= RECYCLE_CALLS;
         if too_many_vars || too_many_calls {
-            self.solver.reset();
-            self.enc.forget();
-            self.calls = 0;
-            self.max_cone = 0;
-            self.restarts += 1;
+            self.restart();
         }
+    }
+
+    /// Restarts the solver: what it learnt is gone, and the logic is loaded again as it is asked for.
+    pub(crate) fn restart(&mut self) {
+        self.solver.reset();
+        self.enc.forget();
+        self.calls = 0;
+        self.max_cone = 0;
+        self.restarts += 1;
     }
 
     /// Records a call about the literals `roots`, whose cones are loaded, before it is asked:

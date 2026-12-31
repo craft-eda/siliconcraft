@@ -8,5 +8,6 @@ mod low_sums;
 mod netlists;
 mod prove;
 mod shared;
+mod split;
 mod steps;
 mod words;

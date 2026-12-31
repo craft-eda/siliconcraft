@@ -246,13 +246,15 @@ pub enum Spent {
     Waiting,
     /// The goals, with the budget of a call.
     Goals,
+    /// The open goals by their products.
+    Products,
     /// The open goals and pairs, with more than that.
     Again,
 }
 
 impl Spent {
     /// All steps, in the order of a run.
-    pub const ALL: [Spent; 9] = [
+    pub const ALL: [Spent; 10] = [
         Spent::Hints,
         Spent::Small,
         Spent::Reduce,
@@ -261,6 +263,7 @@ impl Spent {
         Spent::Words,
         Spent::Waiting,
         Spent::Goals,
+        Spent::Products,
         Spent::Again,
     ];
 
@@ -276,6 +279,7 @@ impl Spent {
             Spent::Words => "words",
             Spent::Waiting => "waiting",
             Spent::Goals => "goals",
+            Spent::Products => "products",
             Spent::Again => "again",
         }
     }
@@ -283,7 +287,7 @@ impl Spent {
     /// Whether the conflicts are taken from the allowance ([`ProveOpts::escalation`]).
     #[must_use]
     pub fn is_charged(self) -> bool {
-        matches!(self, Spent::Roots | Spent::Again)
+        matches!(self, Spent::Roots | Spent::Products | Spent::Again)
     }
 }
 
