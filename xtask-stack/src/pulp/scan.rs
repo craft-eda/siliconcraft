@@ -4,9 +4,10 @@
 //! With the knob on, the flows add steps; with it off or absent they are what they were. The
 //! steps in order:
 //!
-//! - synthesis: `dft_check`, the stage `scan` (the stage `scan` of `synthesize`; with the variant on every stage step of `synthesize` runs with `scan`), `dft_check_after` after the stage `uniquify` (after
-//!   The stage `map` in a flow without it), then `dft_stil` and `dft_report` after the netlist (the
-//!   hand-off of the netlist, with no placement);
+//! - synthesis: the one `synthesize` step runs with `scan` on (the stage `map` maps to scan cells
+//!   and the stage `scan` stitches the chains; its output is the row `dft_insert` of the stage
+//!   record), then `dft_check_after` after it, then `dft_stil` and `dft_report` after the netlist
+//!   (the hand-off of the netlist, with no placement);
 //! - placement: `dft_reorder` and `dft_check_placed` after `pins_again`, before the repair;
 //! - end of the flow: `scan_def` (the DEF with its `SCANCHAINS`), `scan_stil` and `scan_report`
 //!   (the hand-off of the tester), then the shift mode: `shift_sdc`, `shift_scenarios` and
@@ -159,12 +160,9 @@ pub(crate) fn flow_sets(ports: Option<&ScanPorts>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The steps around the insertion: path and command.
-const INSERT: [(&str, &str); 3] = [
-    ("dft_check", "dft.check"),
-    (INSERT_STEP, "synthesize:scan"),
-    ("dft_check_after", "dft.check"),
-];
+/// The step after the insertion: path and command. The insertion is the stage `scan` of the one
+/// `synthesize` step, so only the check of its result is a step of its own.
+const INSERT: [(&str, &str); 1] = [("dft_check_after", "dft.check")];
 
 /// The hand-off of the netlist, after the step that writes it.
 const HANDOFF: [(&str, &str); 3] = [
@@ -255,7 +253,7 @@ pub(crate) fn in_synth(
     mut steps: Vec<(&'static str, &'static str)>,
 ) -> Vec<(&'static str, &'static str)> {
     let at = |s: &[(&str, &str)], name: &str| s.iter().position(|(p, _)| *p == name);
-    if let Some(k) = at(&steps, "uniquify").or_else(|| at(&steps, "map")) {
+    if let Some(k) = at(&steps, super::synth::SYNTHESIZE) {
         steps.splice(k + 1..=k, INSERT);
     }
     if let Some(k) = at(&steps, HANDOFF_AFTER) {
@@ -310,25 +308,6 @@ pub(crate) fn params(path: &str, shift_sdc: &Path, ports: Option<&ScanPorts>) ->
     Some(match path {
         "dft_check" | "dft_check_after" | "dft_check_placed" | "dft_check_netlist"
         | "scan_check" => check_params(ports?)?,
-        INSERT_STEP => {
-            let mut v = serde_json::json!({ "scan": true });
-            if let Some(p) = ports {
-                let mut names = check_params(p).unwrap_or_else(|| serde_json::json!({}));
-                if let Some(e) = &p.shared_scan_enable {
-                    names["shared_scan_enable"] = serde_json::json!(e);
-                }
-                if !p.shared_scan_in.is_empty() {
-                    names["shared_scan_in"] = serde_json::json!(p.shared_scan_in);
-                }
-                if !p.shared_scan_out.is_empty() {
-                    names["shared_scan_out"] = serde_json::json!(p.shared_scan_out);
-                }
-                if names.as_object().is_some_and(|o| !o.is_empty()) {
-                    v["scan_ports"] = names;
-                }
-            }
-            v
-        }
         "dft_stil" => serde_json::json!({"out": "out/netlist.stil"}),
         "scan_stil" => serde_json::json!({"out": "out/scan.stil"}),
         "scan_def" => {
@@ -349,12 +328,27 @@ pub(crate) fn params(path: &str, shift_sdc: &Path, ports: Option<&ScanPorts>) ->
     })
 }
 
-/// The parameters of a stage step of `synthesize` in the scan variant: `scan` on, so the `map`
-/// stage maps to scan cells. `None` for a command that is no stage of `synthesize`.
-pub(crate) fn stage_params(command: &str) -> Option<Value> {
-    command
-        .starts_with(crate::corpus::STAGE_PREFIX)
-        .then(|| serde_json::json!({ "scan": true }))
+/// The parameters of the `synthesize` step in the scan variant: `scan` on, so the `map` stage
+/// maps to scan cells and the stage `scan` stitches the chains, with the names of the test ports
+/// of the variant.
+pub(crate) fn synth_params(ports: Option<&ScanPorts>) -> Value {
+    let mut v = serde_json::json!({ "scan": true });
+    if let Some(p) = ports {
+        let mut names = check_params(p).unwrap_or_else(|| serde_json::json!({}));
+        if let Some(e) = &p.shared_scan_enable {
+            names["shared_scan_enable"] = serde_json::json!(e);
+        }
+        if !p.shared_scan_in.is_empty() {
+            names["shared_scan_in"] = serde_json::json!(p.shared_scan_in);
+        }
+        if !p.shared_scan_out.is_empty() {
+            names["shared_scan_out"] = serde_json::json!(p.shared_scan_out);
+        }
+        if names.as_object().is_some_and(|o| !o.is_empty()) {
+            v["scan_ports"] = names;
+        }
+    }
+    v
 }
 
 /// Whether `set` is the switch of the variant. It is read by the runner and is no knob of `siliconcraft`,
@@ -645,15 +639,12 @@ mod tests {
         let e = ports_in(bad, "a.b").unwrap_err();
         assert!(e.to_string().contains("has no test mode"), "{e}");
         // The steps around the insertion name the port; with no row they have no parameter.
-        let p = params("dft_insert", Path::new("/s"), Some(&want)).unwrap();
+        let p = synth_params(Some(&want));
         assert_eq!(
             p,
             json!({"scan": true, "scan_ports": {"scan_enable": "test_en_i"}})
         );
-        assert_eq!(
-            params("dft_insert", Path::new("/s"), None),
-            Some(json!({"scan": true}))
-        );
+        assert_eq!(synth_params(None), json!({"scan": true}));
     }
 
     /// The test mode and the shared ports go to the insertion; the checks name the test mode
@@ -669,7 +660,7 @@ mod tests {
             ..ScanPorts::default()
         };
         assert_eq!(
-            params("dft_insert", Path::new("/s"), Some(&p)).unwrap(),
+            synth_params(Some(&p)),
             json!({"scan": true, "scan_ports": {
                 "test_mode": "tm",
                 "shared_scan_enable": "en",
@@ -801,7 +792,7 @@ mod tests {
         }
         assert_eq!(stage_of("map"), None);
         // The insertion and the hand-off of the netlist are before the floorplan.
-        assert_eq!(stage_of("dft_insert"), Some("synth"));
+        assert_eq!(stage_of("dft_check_after"), Some("synth"));
         assert_eq!(stage_of("dft_stil"), Some("synth"));
         assert_eq!(stage_of("dft_reorder"), Some("placement"));
     }

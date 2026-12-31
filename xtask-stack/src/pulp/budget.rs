@@ -581,7 +581,7 @@ margin = 1.2
     #[test]
     fn ibex_minimal_has_its_own_placement_and_routing_budgets_and_the_defaults_elsewhere() {
         let b = Budgets::load().unwrap();
-        let steps = ["load", "lower", "floorplan", "cts_check", "groute"];
+        let steps = ["load", "synthesize", "floorplan", "cts_check", "groute"];
         let p = b.plan("sky130", "ibex.minimal", &steps).unwrap();
         // The values are the rows of the file, never numbers of this test.
         let own = &b.kit["sky130"].variant["ibex.minimal"];

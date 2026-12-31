@@ -30,6 +30,7 @@ use super::rtl_bench;
 use super::rtl_bench::Variant;
 use super::select::select_in;
 
+use super::stage_record;
 use super::step_output::{checkpoint_bytes, step_output};
 use super::timing::{self, TimingOutcome, TimingRow};
 use crate::lib_cells::{LibCells, Totals, design_totals, liberty_files_cells};
@@ -178,7 +179,7 @@ pub(crate) enum Buffering {
     Off,
 }
 
-/// The step knobs of `drc_before` and `drc_after`: the delays and slews from the Liberty
+/// The step knobs of `drc_after`: the delays and slews from the Liberty
 /// tables, no wires (the view of the `no_wire` columns). Step knobs, never a `--set`: a `--set`
 /// replaces the knob in every step, step knobs included.
 pub(crate) const DRC_KNOBS: &str =
@@ -187,31 +188,22 @@ pub(crate) const DRC_KNOBS: &str =
 /// The modes that run a step.
 const ALL: &[Buffering] = &[Buffering::Off, Buffering::Full, Buffering::Logical];
 const FULL_ONLY: &[Buffering] = &[Buffering::Full];
-const BUFFERED: &[Buffering] = &[Buffering::Full, Buffering::Logical];
-const LOGICAL_ONLY: &[Buffering] = &[Buffering::Logical];
 
-/// The step that builds the logical buffer trees, of the mode `Logical`.
-pub(crate) const TREES_LOGICAL: &str = "trees_logical";
+/// The one synthesis step of every flow: the plain command `synthesize`, with no window. What
+/// follows the technology map is its parameter `buffering`; the stages are rows of its stage
+/// record (`stage_record.rs`), not steps of the flow.
+pub(crate) const SYNTHESIZE: &str = super::stage_record::STEP;
 
 /// The steps after the front steps (`load`, `read`, `elaborate`): path, command, and the modes
-/// that run it. `drc_before` and `drc_after` count the violations of the design rules without
-/// wires (`timing.wire = none`) and with the Liberty tables (`timing.delay_calc = correlate`,
-/// [`DRC_KNOBS`]); the count on the trial placement is in the output of the stage `buffer`.
-/// `trees_logical` builds the trees of the mode `Logical` with the same timer knobs.
-const BACK_STEPS: [(&str, &str, &[Buffering]); 17] = [
+/// that run it. `drc_after` counts the violations of the design rules without wires
+/// (`timing.wire = none`) and with the Liberty tables (`timing.delay_calc = correlate`,
+/// [`DRC_KNOBS`]) after the buffering of the mode `Full`; the count on the trial placement is in
+/// the output of the stage `buffer`. The stages take the timer knobs as the command has them:
+/// `timing.delay_calc` is `correlate` and `timing.wire` is `auto`, which is `none` while no cell
+/// is placed, so the stage `logical_trees` sees the view the knobs of `DRC_KNOBS` name.
+const BACK_STEPS: [(&str, &str, &[Buffering]); 6] = [
     ("constraints", "io.read_sdc", ALL),
-    ("lower", "synthesize:lower", ALL),
-    ("sweep", "synthesize:dce", ALL),
-    ("opt", "synthesize:logic_opt", ALL),
-    ("clock_gate", "synthesize:clock_gating", ALL),
-    ("datapath", "synthesize:datapath", ALL),
-    ("map", "synthesize:map", ALL),
-    ("uniquify", "synthesize:uniquify", ALL),
-    ("remap", "synthesize:remap", BUFFERED),
-    ("ties", "synthesize:ties", ALL),
-    (TREES_LOGICAL, "synthesize:logical_trees", LOGICAL_ONLY),
-    ("drc_before", "timing.drc", FULL_ONLY),
-    ("buffer", "synthesize:buffer", FULL_ONLY),
+    (SYNTHESIZE, "synthesize", ALL),
     ("drc_after", "timing.drc", FULL_ONLY),
     ("check", "synth.check", ALL),
     ("clock_report", "synth.report_clock_gating", ALL),
@@ -241,23 +233,12 @@ pub(crate) fn back_steps_scan(mode: Buffering, scan: bool) -> Vec<(&'static str,
 
 /// Every step the flow can have, in order: the full buffering flow. A run takes the steps of
 /// [`steps_of`].
-pub(crate) const STEPS: [&str; 20] = [
+pub(crate) const STEPS: [&str; 9] = [
     "load",
     "read",
     "elaborate",
     "constraints",
-    "lower",
-    "sweep",
-    "opt",
-    "clock_gate",
-    "datapath",
-    "map",
-    "uniquify",
-    "remap",
-    "ties",
-    TREES_LOGICAL,
-    "drc_before",
-    "buffer",
+    SYNTHESIZE,
     "drc_after",
     "check",
     "clock_report",
@@ -266,34 +247,21 @@ pub(crate) const STEPS: [&str; 20] = [
 
 /// The steps of the flow with buffering off.
 #[cfg(test)]
-const LEGACY_STEPS: [&str; 15] = [
+const LEGACY_STEPS: [&str; 8] = [
     "load",
     "read",
     "elaborate",
     "constraints",
-    "lower",
-    "sweep",
-    "opt",
-    "clock_gate",
-    "datapath",
-    "map",
-    "uniquify",
-    "ties",
+    SYNTHESIZE,
     "check",
     "clock_report",
     "verilog",
 ];
 
-/// The steps whose printed output is also kept as `<step>.output.json`, which the buffering
-/// columns read. Every step prints its output (`siliconcraft run --print-output`) for the row's `outputs`.
-const OUTPUT_STEPS: [&str; 6] = [
-    "datapath",
-    "remap",
-    TREES_LOGICAL,
-    "drc_before",
-    "buffer",
-    "drc_after",
-];
+/// The rows of the stage record whose printed output is also kept as `<row>.output.json`, which
+/// the buffering columns read; and the step `drc_after`. Every step prints its output
+/// (`siliconcraft run --print-output`) for the row's `outputs`.
+const OUTPUT_STEPS: [&str; 5] = ["datapath", "remap", "trees_logical", "buffer", "drc_after"];
 
 /// True when the flow in `mode` runs a step that the modes `modes` run.
 fn runs_in(mode: Buffering, modes: &[Buffering]) -> bool {
@@ -736,6 +704,38 @@ fn back_steps(
     back_steps_with(&Constraints::one(sdc), equiv, mode, signoff, None, None)
 }
 
+/// The parameters of the one `synthesize` step of the flows, and nothing else: no window. The
+/// mode gives `buffering`, always written, so the flow names its tail and never relies on a default,
+/// `scan` and `ports` the parameters of the scan variant (on, with the test ports of the
+/// variant) and `signoff` the copies of the blocks and the DEF of the trial placement that the
+/// stage `buffer` writes.
+pub(crate) fn synthesize_params(
+    mode: Buffering,
+    signoff: bool,
+    scan: bool,
+    ports: Option<&super::scan::ScanPorts>,
+) -> serde_json::Value {
+    let mut p = if scan {
+        super::scan::synth_params(ports)
+    } else {
+        serde_json::json!({})
+    };
+    match mode {
+        Buffering::Full => p["buffering"] = serde_json::json!("full"),
+        Buffering::Logical => p["buffering"] = serde_json::json!("logical"),
+        Buffering::Off => p["buffering"] = serde_json::json!("off"),
+    }
+    if signoff {
+        // The stage `buffer` writes the trial placement of the flat design, which needs a
+        // module for each instance.
+        p["copy_blocks"] = serde_json::json!(true);
+        if mode == Buffering::Full {
+            p["def_out"] = serde_json::json!(format!("{SIGNOFF_DIR}/design.def"));
+        }
+    }
+    p
+}
+
 /// The `[[step]]` texts after the front steps; `cons` are the constraint files of the variant
 /// (the stage `map` requires the fact `constraints`). With `signoff`, the stage `buffer` writes its trial
 /// placement to `SIGNOFF_DIR/design.def`. With `scan` (the file of the shift mode) the steps of
@@ -757,22 +757,10 @@ fn back_steps_with(
     for (path, command) in list {
         let params = if let Some(p) = super::scan::params(path, &shift_file, enable) {
             p
-        } else if let Some(p) = scan.and(super::scan::stage_params(command)) {
-            p
+        } else if path == SYNTHESIZE {
+            synthesize_params(mode, signoff, scan.is_some(), enable)
         } else if command == "io.write_verilog" {
             serde_json::json!({"out": "out/netlist.v", "hierarchy": "stored"})
-        } else if command == "synthesize:uniquify" && mode == Buffering::Logical {
-            // The logical trees have no unit mode: the stage makes the copies for them.
-            serde_json::json!({"buffering": "logical"})
-        } else if command == "synthesize:uniquify" && signoff {
-            // The stage `buffer` writes the trial placement of the flat design, which needs a
-            // module for each instance; the stage runs in a window of its own and is told.
-            serde_json::json!({"copy_blocks": true})
-        } else if command == "synthesize:logical_trees" {
-            // The stage runs in the logical buffering mode only.
-            serde_json::json!({"buffering": "logical"})
-        } else if command == "synthesize:buffer" && signoff {
-            serde_json::json!({"def_out": format!("{SIGNOFF_DIR}/design.def")})
         } else if command == "io.read_sdc" {
             cons.params()
         } else {
@@ -782,7 +770,7 @@ fn back_steps_with(
         if path == super::scan::TIMING_SHIFT {
             text += DRC_KNOBS;
         }
-        if command == "timing.drc" || command == "synthesize:logical_trees" {
+        if command == "timing.drc" {
             // Every design-rule column reads the Liberty tables, as the stage `buffer` does: estimate
             // mode clamps the slew of a driver above the range of its fit.
             text += DRC_KNOBS;
@@ -1109,14 +1097,13 @@ fn step_error(
 
 /// Keeps the printed output of a step that the row reads as `<step>.output.json`.
 fn keep_output(work: &Path, step: &str, status: Status, log: &str) {
-    if OUTPUT_STEPS.contains(&step)
+    if step == SYNTHESIZE && status == Status::Ok {
+        stage_record::keep_outputs(work, log, &OUTPUT_STEPS);
+    } else if OUTPUT_STEPS.contains(&step)
         && status == Status::Ok
         && let Ok(json) = timing::first_json(log)
     {
-        let _ = std::fs::write(
-            work.join(format!("{step}.output.json")),
-            super::step_output::unwrap_stage(json),
-        );
+        let _ = std::fs::write(work.join(format!("{step}.output.json")), json);
     }
 }
 
@@ -1237,11 +1224,9 @@ fn run_steps(
         wall_spent += got.wall_s;
         let status = step_status(&got, &log);
         keep_output(work, step, status, &log);
-        if let Some(o) = step_output(status, &log) {
-            outputs.insert((*step).to_owned(), o);
-        }
+        let output = step_output(status, &log);
         let (first_error, code) = step_error(env, status, &got, &log);
-        steps.push(StepRow {
+        let row = StepRow {
             step: (*step).to_owned(),
             status,
             wall_s: round1(got.wall_s),
@@ -1254,7 +1239,18 @@ fn run_steps(
             loadavg: None,
             phases: phases::read(&work.join(format!("run-{step}"))),
             output_bytes: checkpoint_bytes(&work.join(format!("run-{step}")), step),
-        });
+        };
+        if *step == SYNTHESIZE {
+            let (rows, outs) =
+                stage_record::split(&row, output.as_ref(), &work.join(format!("run-{step}")));
+            steps.extend(rows);
+            outputs.extend(outs);
+        } else {
+            steps.push(row);
+            if let Some(o) = output {
+                outputs.insert((*step).to_owned(), o);
+            }
+        }
         println!(
             "{}: {step} {} {:.1} s wall {:.1} s CPU {} MiB {}",
             v.id,
@@ -2155,13 +2151,13 @@ fn buffering_row(
     let get = |f: &str| std::fs::read_to_string(work.join(f)).ok();
     let parts = if mode == Buffering::Full {
         let p = buffering::Parts {
-            drc_before: get("drc_before.output.json"),
             buffer: get("buffer.output.json"),
-            buffer_log: get("buffer.log"),
+            buffer_log: get(&format!("{SYNTHESIZE}.log")),
             drc_after: get("drc_after.output.json"),
+            ..buffering::Parts::default()
         };
-        if p.buffer.is_none() || p.drc_before.is_none() || p.drc_after.is_none() {
-            bail!("the flow kept no output of `drc_before`, `buffer` or `drc_after`");
+        if p.buffer.is_none() || p.drc_after.is_none() {
+            bail!("the flow kept no output of `buffer` or `drc_after`");
         }
         p
     } else {
@@ -3208,125 +3204,92 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         assert!(got.chunks(2).all(|c| c[0] == "--set"), "{got:?}");
     }
 
+    /// The flow drives the tool as a user does: one plain `synthesize` step, no window and no
+    /// stage list, and its `buffering` written out for the mode. A flow that lists the stages, or
+    /// leaves the tail out, runs another pipeline and gives a result that nothing reports.
     #[test]
-    fn the_flow_removes_the_unread_registers_between_lower_and_opt() {
-        for mode in [Buffering::Off, Buffering::Full] {
-            let v = steps_of(mode);
-            let at = |k: &str| v.iter().position(|s| *s == k).unwrap();
-            assert_eq!(at("lower"), at("constraints") + 1, "{mode:?}");
-            assert_eq!(at("sweep"), at("lower") + 1, "{mode:?}");
-            assert_eq!(at("opt"), at("sweep") + 1, "{mode:?}");
-            assert_eq!(at("clock_gate"), at("opt") + 1, "{mode:?}");
-            assert_eq!(at("datapath"), at("clock_gate") + 1, "{mode:?}");
-            assert_eq!(at("map"), at("datapath") + 1, "{mode:?}");
+    fn the_flow_has_one_plain_synthesize_step_with_its_buffering() {
+        for (mode, want) in [
+            (Buffering::Off, "off"),
+            (Buffering::Full, "full"),
+            (Buffering::Logical, "logical"),
+        ] {
             let text = back_steps(Path::new("/c.sdc"), None, mode, false).unwrap();
-            let sweep = text.find("from = \"dce\"").expect("the step is written");
-            assert!(text.find("from = \"lower\"").unwrap() < sweep, "{mode:?}");
-            assert!(
-                sweep < text.find("from = \"logic_opt\"").unwrap(),
-                "{mode:?}"
+            let parsed: toml::Value = toml::from_str(&text).unwrap();
+            let synth: Vec<&toml::Value> = parsed["step"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|s| s["command"].as_str() == Some("synthesize"))
+                .collect();
+            assert_eq!(synth.len(), 1, "{mode:?}: {text}");
+            let params = synth[0]["params"].as_table().unwrap();
+            assert_eq!(synth[0]["path"].as_str(), Some(SYNTHESIZE), "{mode:?}");
+            assert_eq!(
+                params.get("buffering").and_then(toml::Value::as_str),
+                Some(want),
+                "{mode:?}: the step names its buffering: {text}"
             );
+            for window in ["from", "to"] {
+                assert!(!params.contains_key(window), "{mode:?}: `{window}`: {text}");
+            }
+            // The timer knobs are the defaults of the command, on no step but the rule counts.
+            assert!(synth[0].get("knobs").is_none(), "{mode:?}: {text}");
+            // No stage of the pipeline is a step of its own.
+            for stage in super::stage_record::STAGES {
+                assert!(
+                    !text.contains(&format!("path = \"{}\"", stage.row)),
+                    "{mode:?}: {}",
+                    stage.row
+                );
+            }
         }
     }
 
     #[test]
     fn the_buffering_modes_run_their_steps() {
-        let all: Vec<&str> = STEPS.into_iter().filter(|s| *s != TREES_LOGICAL).collect();
-        assert_eq!(steps_of(Buffering::Full), all);
+        assert_eq!(steps_of(Buffering::Full), STEPS);
         // Off is the flow without buffering.
         assert_eq!(steps_of(Buffering::Off), LEGACY_STEPS);
         let at = |v: &[&str], k: &str| v.iter().position(|s| *s == k).unwrap();
         let f = steps_of(Buffering::Full);
         assert_eq!(
-            &f[at(&f, "map")..=at(&f, "check")],
-            [
-                "map",
-                "uniquify",
-                "remap",
-                "ties",
-                "drc_before",
-                "buffer",
-                "drc_after",
-                "check"
-            ]
+            &f[at(&f, "constraints")..=at(&f, "check")],
+            ["constraints", SYNTHESIZE, "drc_after", "check"]
         );
-    }
-
-    #[test]
-    fn the_back_steps_have_one_map_and_no_delay_map() {
-        let o = Options {
-            variants: vec![],
-            max_cells: 0,
-            max_size: String::new(),
-            cpu_limit_s: Some(10),
-            to: None,
-            profile: None,
-            equiv: None,
-            kit: Kit::SKY130,
-            buffering: Buffering::Full,
-            threads: 1,
-            extra_sets: Vec::new(),
-            period_ps: None,
-            signoff: false,
-        };
-        // The default flow has exactly one `map` stage, for area.
-        let v = o.steps();
-        let maps = |v: &[&str]| {
-            v.iter()
-                .filter(|s| {
-                    BACK_STEPS
-                        .iter()
-                        .any(|(p, c, _)| p == *s && *c == "synthesize:map")
-                })
-                .count()
-        };
-        assert_eq!(maps(&v), 1, "{v:?}");
-        assert!(!v.contains(&"map_delay"), "{v:?}");
-        assert!(!STEPS.contains(&"map_delay"));
-        assert!(!BACK_STEPS.iter().any(|(p, _, _)| *p == "map_delay"));
-        let at = |k: &str| v.iter().position(|s| *s == k).unwrap();
+        // The logical mode has the one step and no count of the rules around it.
+        let l = steps_of(Buffering::Logical);
         assert_eq!(
-            &v[at("map")..=at("check")],
-            [
-                "map",
-                "uniquify",
-                "remap",
-                "ties",
-                "drc_before",
-                "buffer",
-                "drc_after",
-                "check"
-            ]
+            &l[at(&l, "constraints")..=at(&l, "check")],
+            ["constraints", SYNTHESIZE, "check"]
         );
-        let text = back_steps(Path::new("/c.sdc"), None, Buffering::Full, false).unwrap();
-        assert!(!text.contains("map.objective"), "{text}");
-        assert_eq!(text.matches("from = \"map\"").count(), 1, "{text}");
-        assert!(text.contains("from = \"buffer\""), "{text}");
-        assert!(text.contains("command = \"synth.check\""), "{text}");
-        for stage in ["uniquify", "ties"] {
-            assert!(text.contains(&format!("from = \"{stage}\"")), "{stage}");
-        }
     }
 
     #[test]
-    fn the_stage_uniquify_gets_the_logical_mode_and_the_signoff_copies() {
+    fn the_signoff_copies_and_the_trial_placement_are_parameters_of_the_one_step() {
         assert!(!OUTPUT_STEPS.contains(&"uniquify"));
-        let text = |m| back_steps(Path::new("/c.sdc"), None, m, false).unwrap();
-        let step = |t: &str| {
-            let at = t.find("from = \"uniquify\"").unwrap();
-            t[at.saturating_sub(120)..at + 60].to_owned()
-        };
-        // The logical trees have no unit mode, so the stage is told and makes the copies.
-        assert!(step(&text(Buffering::Logical)).contains("buffering = \"logical\""));
-        assert!(!step(&text(Buffering::Full)).contains("buffering"));
-        assert!(!step(&text(Buffering::Full)).contains("copy_blocks"));
-        // The signoff run writes the trial placement in a later window: the stage is told.
-        let signoff = back_steps(Path::new("/c.sdc"), None, Buffering::Full, true).unwrap();
-        assert!(
-            step(&signoff).contains("copy_blocks = true"),
-            "{}",
-            step(&signoff)
+        let p = |m, signoff| synthesize_params(m, signoff, false, None);
+        assert_eq!(
+            p(Buffering::Logical, false),
+            serde_json::json!({"buffering": "logical"})
         );
+        assert_eq!(
+            p(Buffering::Full, false),
+            serde_json::json!({"buffering": "full"})
+        );
+        // The signoff run writes the trial placement of the flat design: the stage `uniquify`
+        // copies the blocks, the stage `buffer` writes the DEF.
+        assert_eq!(
+            p(Buffering::Full, true),
+            serde_json::json!({
+                "buffering": "full",
+                "copy_blocks": true,
+                "def_out": "signoff/design.def",
+            })
+        );
+        // The scan variant adds its parameters to the same step.
+        let on = synthesize_params(Buffering::Off, false, true, None);
+        assert_eq!(on, serde_json::json!({"scan": true, "buffering": "off"}));
     }
 
     #[test]
@@ -3353,12 +3316,12 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             .unwrap()
         };
         let full = text(Buffering::Full);
-        assert!(full.contains("from = \"buffer\""), "{full}");
+        assert!(full.contains("buffering = \"full\""), "{full}");
         assert!(full.contains("command = \"timing.drc\""), "{full}");
-        assert!(full.contains("from = \"uniquify\""));
-        assert_eq!(full.matches("command = \"timing.drc\"").count(), 2);
-        // Both design-rule steps read the Liberty tables, and only they.
-        assert_eq!(full.matches(DRC_KNOBS.trim()).count(), 2);
+        assert!(!full.contains("from = "), "{full}");
+        assert_eq!(full.matches("command = \"timing.drc\"").count(), 1);
+        // The design-rule step reads the Liberty tables, and only it.
+        assert_eq!(full.matches(DRC_KNOBS.trim()).count(), 1);
         let parsed: toml::Value = toml::from_str(&full).unwrap();
         for s in parsed["step"].as_array().unwrap() {
             let drc = s["command"].as_str() == Some("timing.drc");
@@ -3387,17 +3350,14 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         .unwrap();
         assert!(
             signoff.contains(
-                "command = \"synthesize\"\nparams = { def_out = \"signoff/design.def\", from = \"buffer\", to = \"buffer\" }"
+                "command = \"synthesize\"\nparams = { buffering = \"full\", copy_blocks = true, def_out = \"signoff/design.def\" }"
             ),
             "{signoff}"
         );
-        assert!(text(Buffering::Off).contains("from = \"uniquify\""));
+        assert!(text(Buffering::Off).contains("buffering = \"off\""));
         // The steps that the row reads print their output.
         assert_eq!(OUTPUT_STEPS[..2], ["datapath", "remap"]);
-        assert_eq!(
-            OUTPUT_STEPS[2..6],
-            [TREES_LOGICAL, "drc_before", "buffer", "drc_after"]
-        );
+        assert_eq!(OUTPUT_STEPS[2..5], ["trees_logical", "buffer", "drc_after"]);
         let kit = BufferingKit {
             buffers: vec!["b1".into(), "b2".into()],
             site: "s".into(),
@@ -3467,9 +3427,8 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
                 r#"{{"transition":{{"checked":1,"violations":{t}}},"capacitance":{{"checked":1,"violations":0}},"fanout":{{"checked":0,"violations":0}}}}"#
             )
         };
-        std::fs::write(dir.join("drc_before.output.json"), drc(4)).unwrap();
         std::fs::write(dir.join("drc_after.output.json"), drc(0)).unwrap();
-        std::fs::write(dir.join("buffer.log"), "warning OPT0024: x\n").unwrap();
+        std::fs::write(dir.join("synthesize.log"), "warning OPT0024: x\n").unwrap();
         // The output of `buffer` is missing: a full flow without it is an error.
         let err = buffering_row(Buffering::Full, dir, 100.0, (10, 2)).unwrap_err();
         assert!(format!("{err:#}").contains("kept no output"), "{err:#}");
@@ -3482,7 +3441,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             .unwrap()
             .unwrap();
         assert_eq!(full.mode, "full");
-        assert_eq!(full.drc_before.no_wire.unwrap().transition, 4);
+        assert!(full.drc_before.no_wire.is_none());
         assert_eq!(full.drc_after.no_wire.unwrap().transition, 0);
         assert_eq!(full.buffer_area_percent, Some(2.0));
         assert_eq!(full.codes["OPT0024"], 1);
@@ -3542,8 +3501,8 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             .filter_map(|l| l.strip_prefix("path = \""))
             .map(|l| l.trim_end_matches('"'))
             .collect();
-        // The full mode has every step but the logical trees.
-        let full: Vec<&str> = STEPS.into_iter().filter(|s| *s != TREES_LOGICAL).collect();
+        // The full mode has every step.
+        let full: Vec<&str> = STEPS.to_vec();
         assert_eq!(paths, full);
         assert!(text.contains("command = \"io.write_verilog\""), "{text}");
         assert!(text.contains("files = [\"/c.sdc\"]"), "{text}");
@@ -4225,17 +4184,16 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
     }
 
     #[test]
-    fn the_remap_step_follows_expand_and_precedes_ties() {
-        let at = |k: &str| BACK_STEPS.iter().position(|(p, _, _)| *p == k).unwrap();
-        assert_eq!(at("remap"), at("uniquify") + 1);
+    fn the_remap_stage_follows_uniquify_and_precedes_ties_in_the_stage_record() {
+        let rows: Vec<&str> = super::stage_record::STAGES.iter().map(|s| s.row).collect();
+        let at = |k: &str| rows.iter().position(|p| *p == k).unwrap();
+        // The stage `scan` is between them, in the runs that have it.
+        assert_eq!(at("remap"), at("uniquify") + 2);
         assert_eq!(at("ties"), at("remap") + 1);
-        assert_eq!(BACK_STEPS[at("remap")].1, "synthesize:remap");
-        assert!(BACK_STEPS[at("remap")].2.contains(&Buffering::Full));
-        let at = |k: &str| STEPS.iter().position(|p| *p == k).unwrap();
-        assert_eq!(at("remap"), at("uniquify") + 1);
-        // The flow without buffering has no remap, the full flow has it.
-        assert!(!steps_of(Buffering::Off).contains(&"remap"));
-        assert!(steps_of(Buffering::Full).contains(&"remap"));
+        // The remap is a stage of the one step, not a step: the flow without buffering runs the
+        // step with `buffering = off`, which the stage leaves out.
+        assert!(!steps_of(Buffering::Full).contains(&"remap"));
+        assert!(steps_of(Buffering::Full).contains(&SYNTHESIZE));
     }
 
     #[test]
@@ -4260,34 +4218,20 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
     }
 
     #[test]
-    fn the_logical_mode_builds_trees_after_the_ties_and_has_no_trial_placement() {
+    fn the_logical_mode_is_the_one_step_with_logical_buffering_and_no_trial_placement() {
         let v = steps_of(Buffering::Logical);
         let at = |k: &str| v.iter().position(|s| *s == k).unwrap();
-        assert_eq!(at(TREES_LOGICAL), at("ties") + 1, "{v:?}");
-        assert_eq!(at("check"), at(TREES_LOGICAL) + 1, "{v:?}");
-        // The design-rule steps and the trial placement of the stage `buffer` are the full mode's.
-        for gone in ["drc_before", "buffer", "drc_after"] {
-            assert!(!v.contains(&gone), "{gone} in {v:?}");
-        }
-        assert!(v.contains(&"uniquify") && v.contains(&"remap"), "{v:?}");
+        assert_eq!(at("check"), at(SYNTHESIZE) + 1, "{v:?}");
+        // The design-rule step of the full mode is not in it.
+        assert!(!v.contains(&"drc_after"), "{v:?}");
         let steps = back_steps_of(Buffering::Logical);
-        assert!(
-            steps.iter().all(|(_, c)| *c != "synthesize:buffer"),
-            "{steps:?}"
-        );
-        assert!(steps.contains(&(TREES_LOGICAL, "synthesize:logical_trees")));
-        // The other modes have no logical step.
-        for m in [Buffering::Full, Buffering::Off] {
-            assert!(!steps_of(m).contains(&TREES_LOGICAL), "{m:?}");
-        }
-        // The step text: the stage rule and the timer knobs of the design-rule steps.
+        assert!(steps.contains(&(SYNTHESIZE, "synthesize")), "{steps:?}");
+        // The timer knobs of the stage `logical_trees` are the defaults of the command, which
+        // are the knobs that the step `trees_logical` had: `correlate` is the default of
+        // `timing.delay_calc` and `auto` of `timing.wire` is `none` before any cell is placed.
         let text = back_steps(Path::new("/c.sdc"), None, Buffering::Logical, false).unwrap();
-        let at_step = text
-            .find("from = \"logical_trees\"")
-            .expect("the step is written");
-        let block = text[at_step..].split("\n\n").next().unwrap();
-        assert!(block.contains(DRC_KNOBS.trim_end()), "{block}");
         assert!(text.contains("buffering = \"logical\""), "{text}");
+        assert!(!text.contains("knobs"), "{text}");
         assert!(!text.contains("\"opt.buffer\""), "{text}");
     }
 
@@ -4322,9 +4266,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         };
         let steps = o.steps();
         let at = |n: &str| steps.iter().position(|s| *s == n).unwrap();
-        assert_eq!(at("dft_check"), at("uniquify") + 1);
-        assert_eq!(at("dft_insert"), at("uniquify") + 2);
-        assert_eq!(at("dft_check_after"), at("uniquify") + 3);
+        assert_eq!(at("dft_check_after"), at(SYNTHESIZE) + 1);
         assert_eq!(at("dft_check_netlist"), at("verilog") + 1);
         assert_eq!(at("dft_stil"), at("verilog") + 2);
         assert_eq!(at("dft_report"), at("verilog") + 3);

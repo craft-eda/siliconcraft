@@ -1246,9 +1246,9 @@ better = "none"
 
     /// The schema of the output of a step and the node of it that the row keeps: the whole
     /// schema for a command, the property of its stage for a stage of `synthesize` (the row
-    /// keeps the output of the stage, `step_output::unwrap_stage`).
+    /// keeps the output of the stage, `stage_record::split`).
     fn step_schema(commands: &sc_app::Registry, step: &str, command: &str) -> (Value, Value) {
-        let (id, stage) = match command.strip_prefix(crate::corpus::STAGE_PREFIX) {
+        let (id, stage) = match command.strip_prefix(crate::pulp::stage_record::STAGE_PREFIX) {
             Some(s) => ("synthesize", Some(s)),
             None => (command, None),
         };

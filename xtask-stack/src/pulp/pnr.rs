@@ -330,7 +330,7 @@ const REBUFFER_STEPS: [(&str, &str); 2] = [
     ("rebuffer_final", "optimize"),
 ];
 
-/// The step knobs of `drc_before` and `drc_after`: the Liberty tables and no wires, the view of
+/// The step knobs of `drc_after`: the Liberty tables and no wires, the view of
 /// the `no_wire` columns.
 const DRC_NO_WIRE_KNOBS: &str =
     "knobs = { \"timing.delay_calc\" = \"correlate\", \"timing.wire\" = \"none\" }\n";
@@ -890,7 +890,7 @@ pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
     } else if is_elaboration(step) {
         Some("elaborate")
     } else if named(&synth_steps(BufferOrder::Synthesis, false))
-        || step == super::synth::TREES_LOGICAL
+        || super::stage_record::is_row(step)
         || step == "flatten"
         || step == super::synth::EQUIV_RECORD_STEP
         || step == super::synth::EQUIV_STEP
@@ -1153,6 +1153,10 @@ pub(crate) fn all_step_commands() -> Vec<(&'static str, &'static str)> {
     ];
     v.extend(synth_steps(BufferOrder::Synthesis, false));
     v.extend(synth_steps(BufferOrder::Placed, false));
+    // The rows of the stage record of the step `synthesize`.
+    v.extend(super::stage_record::commands());
+    // The output of the step itself is the stage rows: they have the keys.
+    v.retain(|(path, _)| *path != super::synth::SYNTHESIZE);
     // The steps of the scan variant, and the scan flow's own list.
     v.extend(super::scan::all_steps());
     for macros in [
@@ -2498,24 +2502,22 @@ fn back_steps_with(
         let params = if let Some(p) = super::scan::params(path, &shift_file, fp.scan_ports.as_ref())
         {
             p
-        } else if let Some(p) = fp
-            .scan
-            .then(|| super::scan::stage_params(command))
-            .flatten()
-        {
-            p
+        } else if path == super::synth::SYNTHESIZE {
+            super::synth::synthesize_params(
+                fp.buffer_order.buffering(),
+                false,
+                fp.scan,
+                fp.scan_ports.as_ref(),
+            )
         } else if command == "io.write_verilog" {
             serde_json::json!({"out": "out/netlist.v", "hierarchy": "stored"})
         } else if command == "io.read_sdc" {
             cons.params()
-        } else if command == "synthesize:logical_trees" {
-            // The stage runs in the logical buffering mode only.
-            serde_json::json!({"buffering": "logical"})
         } else {
             serde_json::json!({})
         };
         text += &crate::corpus::step_text(path, command, &params)?;
-        if command == "timing.drc" || command == "synthesize:logical_trees" {
+        if command == "timing.drc" {
             text += DRC_NO_WIRE_KNOBS;
         }
         text.push('\n');
@@ -3657,7 +3659,13 @@ fn run_thread(
         overflow = overflow.or(step_overflow);
         hpwl_dbu = hpwl_dbu.or(step_hpwl);
         hpwl_after_repair_dbu = hpwl_after_repair_dbu.or(read_after_repair(step, output.as_ref()));
-        if let Some(o) = output {
+        // The stage record of the one `synthesize` step: the output of each stage goes in under
+        // the name of its row, which is the key the metrics and the readers have.
+        let is_synthesize = *step == super::synth::SYNTHESIZE;
+        let synth_output = if is_synthesize { output.clone() } else { None };
+        if let Some(o) = output
+            && !is_synthesize
+        {
             outputs.insert((*step).to_owned(), o);
         }
         // The clock tree figures are part of the result: a report that cannot give them fails
@@ -3756,7 +3764,7 @@ fn run_thread(
             got.max_rss_kib / 1024,
             first_error.as_deref().unwrap_or("")
         );
-        rows.push(StepRow {
+        let row = StepRow {
             step: (*step).to_owned(),
             status,
             wall_s: round1(got.wall_s),
@@ -3769,7 +3777,18 @@ fn run_thread(
             loadavg: Some(load),
             phases: phases::read(&run_dir.join(format!("run-{step}"))),
             output_bytes: checkpoint_bytes(&run_dir.join(format!("run-{step}")), step),
-        });
+        };
+        if is_synthesize {
+            let (split, outs) = super::stage_record::split(
+                &row,
+                synth_output.as_ref(),
+                &run_dir.join(format!("run-{step}")),
+            );
+            rows.extend(split);
+            outputs.extend(outs);
+        } else {
+            rows.push(row);
+        }
         if status == Status::Timeout
             && checkpoint_bytes(&run_dir.join(format!("run-{step}")), step).is_some()
         {
@@ -5840,12 +5859,11 @@ mod tests {
                 .map(|x| x.as_str().unwrap().to_owned())
                 .collect()
         };
-        for step in ["clock_gate", "datapath", "map", "remap", "buffer"] {
-            let l = list_of(step);
-            assert!(l.contains(&"*_75t_L".to_owned()), "{step}: {l:?}");
-            assert!(l.contains(&"*_75t_SL".to_owned()), "{step}: {l:?}");
-            assert!(!l.contains(&"*_75t_R".to_owned()), "{step}: {l:?}");
-        }
+        let step = "synthesize";
+        let l = list_of(step);
+        assert!(l.contains(&"*_75t_L".to_owned()), "{step}: {l:?}");
+        assert!(l.contains(&"*_75t_SL".to_owned()), "{step}: {l:?}");
+        assert!(!l.contains(&"*_75t_R".to_owned()), "{step}: {l:?}");
         assert!(
             t["step"]
                 .as_array()
@@ -6008,12 +6026,11 @@ mod tests {
                 .and_then(toml::Value::as_str)
                 .map(str::to_owned)
         };
-        assert_eq!(wire("drc_before").as_deref(), Some("none"));
         assert_eq!(wire("drc_after").as_deref(), Some("none"));
         assert_eq!(wire("cts_report").as_deref(), Some("steiner"));
         assert_eq!(wire("cts_check"), None);
         assert_eq!(wire("cts"), None);
-        assert_eq!(wire("buffer"), None);
+        assert_eq!(wire("synthesize"), None);
     }
 
     #[test]
@@ -7046,10 +7063,10 @@ mod tests {
                 .iter()
                 .filter(|s| s["command"].as_str() == Some("timing.drc"))
                 .count(),
-            3
+            2
         );
         for s in steps {
-            let drc = matches!(s["path"].as_str(), Some("drc_before" | "drc_after"));
+            let drc = matches!(s["path"].as_str(), Some("drc_after"));
             assert_eq!(
                 s.get("knobs")
                     .and_then(|k| k.get("timing.delay_calc"))
@@ -7342,17 +7359,7 @@ mod tests {
                 "read",
                 "elaborate",
                 "constraints",
-                "lower",
-                "sweep",
-                "opt",
-                "clock_gate",
-                "datapath",
-                "map",
-                "uniquify",
-                "remap",
-                "ties",
-                "drc_before",
-                "buffer",
+                "synthesize",
                 "drc_after",
                 "check",
                 "clock_report",
@@ -8058,7 +8065,6 @@ mod tests {
         assert_eq!(
             wired,
             [
-                ("drc_before", "none"),
                 ("drc_after", "none"),
                 ("global", "steiner"),
                 ("repair", "steiner"),
@@ -8073,9 +8079,12 @@ mod tests {
             ],
             "{text}"
         );
-        // The flow has the one area map and one `uniquify` stage.
-        assert_eq!(text.matches("from = \"map\"").count(), 1, "{text}");
-        assert_eq!(text.matches("from = \"uniquify\"").count(), 1);
+        // The flow has one `synthesize` step, which has the one area map and the one `uniquify`.
+        assert_eq!(
+            text.matches("command = \"synthesize\"").count(),
+            1,
+            "{text}"
+        );
         let legal = |p: &str| {
             flow0["step"]
                 .as_array()
@@ -8703,7 +8712,7 @@ mod tests {
             // frontend job, with the same layout.
             assert!(flow.contains(&format!("path = \"{name}\"")), "{name}");
         }
-        assert!(flow.contains("path = \"unbuffer\"") && flow.contains("path = \"trees_logical\""));
+        assert!(flow.contains("path = \"unbuffer\"") && flow.contains("path = \"synthesize\""));
         let sets_txt = std::fs::read_to_string(work.join("sets.txt")).unwrap();
         let compat_set = crate::pulp::synth::pulp_compat_set();
         assert!(
@@ -9132,7 +9141,7 @@ mod tests {
             (
                 at("elaborate"),
                 at("constraints"),
-                at("lower"),
+                at("synthesize"),
                 at("verilog")
             ),
             (0, 0, 1, 1)
@@ -9180,7 +9189,7 @@ mod tests {
         assert_eq!(Some(last("routing")), all.last().copied());
         // The step after the last step of a stage is the first of the next.
         for (stage, next) in [
-            ("elaborate", "lower"),
+            ("elaborate", "synthesize"),
             ("synth", "floorplan"),
             ("placement", "cts_check"),
             ("cts", "groute"),
@@ -9742,14 +9751,23 @@ mod tests {
     }
 
     #[test]
-    fn the_remap_step_belongs_to_the_synthesis_stage_and_follows_uniquify() {
+    fn the_remap_row_belongs_to_the_synthesis_stage_and_follows_uniquify() {
         assert_eq!(stage_of("remap"), stage_of("uniquify"));
         assert_eq!(stage_of("remap"), Some("synth"));
-        let steps = synth_steps(BufferOrder::Synthesis, false);
-        let at = |k: &str| steps.iter().position(|(p, _)| *p == k).unwrap();
-        assert_eq!(at("remap"), at("uniquify") + 1);
+        // The step is one; its stages are rows of the stage record, in the order they run.
+        let rows: Vec<&str> = crate::pulp::stage_record::STAGES
+            .iter()
+            .map(|s| s.row)
+            .collect();
+        let at = |k: &str| rows.iter().position(|p| *p == k).unwrap();
+        assert_eq!(
+            at("remap"),
+            at("uniquify") + 2,
+            "the stage `scan` is between"
+        );
         assert_eq!(at("ties"), at("remap") + 1);
-        assert_eq!(steps[at("remap")].1, "synthesize:remap");
+        let steps = synth_steps(BufferOrder::Synthesis, false);
+        assert!(!steps.iter().any(|(p, _)| *p == "remap"), "{steps:?}");
     }
 
     fn test_fp() -> FloorplanRecord {
@@ -9790,35 +9808,74 @@ mod tests {
         .unwrap();
         for (p, c) in back_steps_of(Buffering::Full) {
             assert!(text.contains(&format!("path = \"{p}\"")), "{p}");
-            match c.strip_prefix(crate::corpus::STAGE_PREFIX) {
-                Some(stage) => assert!(text.contains(&format!("from = \"{stage}\"")), "{c}"),
-                None => assert!(text.contains(&format!("command = \"{c}\"")), "{c}"),
+            assert!(text.contains(&format!("command = \"{c}\"")), "{c}");
+        }
+        // The stages are rows of the stage record of the one step, in the stage `synth`.
+        for s in crate::pulp::stage_record::STAGES {
+            assert_eq!(stage_of(s.row), Some("synth"), "{}", s.row);
+        }
+        assert_eq!(stage_of(crate::pulp::synth::SYNTHESIZE), Some("synth"));
+        assert!(all_step_commands().contains(&("trees_logical", "synthesize:logical_trees")));
+    }
+
+    /// The corpus flow drives the tool as a user does: one plain `synthesize` step with the
+    /// `buffering` of its order, no window and no step for a stage. A flow that lists the stages
+    /// or leaves the buffering out runs another pipeline and gives a result nobody reports.
+    #[test]
+    fn the_flow_has_one_plain_synthesize_step_with_its_buffering() {
+        for (order, want) in [
+            (BufferOrder::Placed, "logical"),
+            (BufferOrder::Synthesis, "full"),
+        ] {
+            let mut fp = test_fp();
+            fp.buffer_order = order;
+            let text = back_steps_with(
+                &crate::pulp::synth::Constraints::one(Path::new("/x/s.sdc")),
+                &fp,
+                &tap(),
+                None,
+                None,
+                TimerSteps {
+                    knobs: "",
+                    timing: &TIMING_STEPS,
+                },
+                None,
+            )
+            .unwrap();
+            let parsed: toml::Value = toml::from_str(&text).unwrap();
+            let synth: Vec<&toml::Value> = parsed["step"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|s| s["command"].as_str() == Some("synthesize"))
+                .collect();
+            assert_eq!(synth.len(), 1, "{order:?}: {text}");
+            let params = synth[0]["params"].as_table().unwrap();
+            assert_eq!(
+                params.get("buffering").and_then(toml::Value::as_str),
+                Some(want),
+                "{order:?}: {text}"
+            );
+            for window in ["from", "to"] {
+                assert!(!params.contains_key(window), "{order:?}: {window}");
+            }
+            assert!(synth[0].get("knobs").is_none(), "{order:?}: {text}");
+            for stage in crate::pulp::stage_record::STAGES {
+                assert!(
+                    !text.contains(&format!("path = \"{}\"", stage.row)),
+                    "{order:?}: {}",
+                    stage.row
+                );
             }
         }
-        // The logical step is a synthesis step of the stage `synth` and has its command.
-        assert_eq!(stage_of(crate::pulp::synth::TREES_LOGICAL), Some("synth"));
-        assert!(all_step_commands().contains(&(
-            crate::pulp::synth::TREES_LOGICAL,
-            "synthesize:logical_trees"
-        )));
     }
 
     #[test]
     fn the_synthesis_order_is_the_step_list_of_main() {
         // The paths and commands of the synthesis steps of the flow, pinned.
-        let pinned: [(&str, &str); 16] = [
+        let pinned: [(&str, &str); 6] = [
             ("constraints", "io.read_sdc"),
-            ("lower", "synthesize:lower"),
-            ("sweep", "synthesize:dce"),
-            ("opt", "synthesize:logic_opt"),
-            ("clock_gate", "synthesize:clock_gating"),
-            ("datapath", "synthesize:datapath"),
-            ("map", "synthesize:map"),
-            ("uniquify", "synthesize:uniquify"),
-            ("remap", "synthesize:remap"),
-            ("ties", "synthesize:ties"),
-            ("drc_before", "timing.drc"),
-            ("buffer", "synthesize:buffer"),
+            ("synthesize", "synthesize"),
             ("drc_after", "timing.drc"),
             ("check", "synth.check"),
             ("clock_report", "synth.report_clock_gating"),
@@ -9847,6 +9904,8 @@ mod tests {
                 serde_json::json!({"out": "out/netlist.v", "hierarchy": "stored"})
             } else if command == "io.read_sdc" {
                 cons.params()
+            } else if command == "synthesize" {
+                serde_json::json!({"buffering": "full"})
             } else {
                 serde_json::json!({})
             };
@@ -10074,7 +10133,7 @@ mod tests {
 
     #[test]
     fn the_placed_order_synthesis_is_the_logical_mode() {
-        use crate::pulp::synth::{Buffering, TREES_LOGICAL, back_steps_of};
+        use crate::pulp::synth::{Buffering, back_steps_of};
         assert_eq!(
             synth_steps(BufferOrder::Placed, false),
             back_steps_of(Buffering::Logical)
@@ -10087,11 +10146,11 @@ mod tests {
             .into_iter()
             .map(|(p, _)| p)
             .collect();
-        assert!(names.contains(&TREES_LOGICAL), "{names:?}");
+        assert!(names.contains(&crate::pulp::synth::SYNTHESIZE), "{names:?}");
         for gone in ["buffer", "drc_before", "drc_after"] {
             assert!(!names.contains(&gone), "{gone}");
         }
-        // The text: the stage `logical_trees` with the rule-check timer knobs.
+        // The text: the one step with the logical buffering mode and the default timer knobs.
         let cons = crate::pulp::synth::Constraints::one(Path::new("/x/s.sdc"));
         let text = back_steps_with(
             &cons,
@@ -10111,14 +10170,11 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .find(|s| s["path"].as_str() == Some(TREES_LOGICAL))
+            .find(|s| s["path"].as_str() == Some(crate::pulp::synth::SYNTHESIZE))
             .unwrap_or_else(|| panic!("{text}"));
         assert_eq!(s["command"].as_str(), Some("synthesize"));
-        assert_eq!(s["params"]["from"].as_str(), Some("logical_trees"));
-        assert_eq!(s["params"]["to"].as_str(), Some("logical_trees"));
         assert_eq!(s["params"]["buffering"].as_str(), Some("logical"));
-        assert_eq!(s["knobs"]["timing.delay_calc"].as_str(), Some("correlate"));
-        assert_eq!(s["knobs"]["timing.wire"].as_str(), Some("none"));
+        assert!(s.get("knobs").is_none(), "{text}");
     }
 
     #[test]
@@ -10441,15 +10497,10 @@ mod tests {
             BufferOrder::Synthesis,
             crate::pulp::scan::on(&on),
         );
-        // The insertion follows the uniquification, the hand-off the netlist.
-        let u = at(&v, "uniquify");
-        for (k, n) in ["dft_check", "dft_insert", "dft_check_after"]
-            .iter()
-            .enumerate()
-        {
-            assert_eq!(at(&v, n), u + 1 + k, "{n}");
-        }
-        assert_eq!(at(&v, "remap"), u + 4);
+        // The insertion is the stage `scan` of the one `synthesize` step; its check follows it.
+        let s = at(&v, "synthesize");
+        assert_eq!(at(&v, "dft_check_after"), s + 1);
+        assert_eq!(at(&v, "drc_after"), s + 2);
         let w = at(&v, "verilog");
         assert_eq!(at(&v, "dft_check_netlist"), w + 1);
         assert_eq!(at(&v, "dft_stil"), w + 2);
@@ -10470,9 +10521,9 @@ mod tests {
             v[power + 1..].to_vec(),
             ["shift_sdc", "shift_scenarios", "timing_shift"]
         );
-        // The synthesis flow without buffering inserts after the stage `uniquify`.
+        // The synthesis flow without buffering has the check right after the step.
         let off = crate::pulp::synth::steps_scan(crate::pulp::synth::Buffering::Off, true);
-        assert_eq!(at(&off, "dft_check"), at(&off, "uniquify") + 1);
+        assert_eq!(at(&off, "dft_check_after"), at(&off, "synthesize") + 1);
         // Every step of the text has its command, and the steps that name a file or a mode
         // have their parameters.
         let mut fp = test_fp();
@@ -10492,7 +10543,7 @@ mod tests {
         .unwrap();
         for (p, command) in crate::pulp::scan::all_steps() {
             // A stage of `synthesize` is the command `synthesize` with its window.
-            let command = if command.starts_with(crate::corpus::STAGE_PREFIX) {
+            let command = if command.starts_with(crate::pulp::stage_record::STAGE_PREFIX) {
                 "synthesize"
             } else {
                 command

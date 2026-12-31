@@ -439,28 +439,8 @@ fn summarize(ir: &WordIr) -> Summary {
     s
 }
 
-/// The command that runs one stage of `synthesize` alone: `synthesize:<stage>`. The stages are
-/// not commands; [`step_text`] writes this form as `synthesize` with the window `from = <stage>,
-/// to = <stage>`, and the printed output of such a step is the output of the stage
-/// (`pulp/step_output.rs`).
-pub(crate) const STAGE_PREFIX: &str = "synthesize:";
-
 /// The `[[step]]` text of one step.
 pub(crate) fn step_text(path: &str, command: &str, params: &serde_json::Value) -> Result<String> {
-    let window;
-    let (command, params) = if let Some(stage) = command.strip_prefix(STAGE_PREFIX) {
-        let mut w = serde_json::json!({"from": stage, "to": stage});
-        // The parameters of the step besides the window (`scan`, `scan_ports`).
-        if let (Some(extra), Some(win)) = (params.as_object(), w.as_object_mut()) {
-            for (k, v) in extra {
-                win.insert(k.clone(), v.clone());
-            }
-        }
-        window = w;
-        ("synthesize", &window)
-    } else {
-        (command, params)
-    };
     let params = toml::Value::try_from(params).context("step parameters")?;
     Ok(format!(
         "[[step]]\npath = \"{path}\"\ncommand = \"{command}\"\nparams = {params}\n"

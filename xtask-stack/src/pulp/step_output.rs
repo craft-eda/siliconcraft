@@ -66,32 +66,7 @@ pub(crate) fn step_output_of(status: Status, log: &str, command: &str) -> Option
             .unwrap_or_else(|e| panic!("the output of a step of `optimize`: {e}"));
         return Some(shorten(report));
     }
-    Some(shorten(stage_output(value)))
-}
-
-/// [`stage_output`] on the text of a printed output, written back as JSON text. An output that
-/// does not parse is returned as it is.
-pub(crate) fn unwrap_stage(json: &str) -> String {
-    serde_json::from_str::<Value>(json).map_or_else(
-        |_| json.to_owned(),
-        |v| serde_json::to_string_pretty(&stage_output(v)).unwrap_or_else(|_| json.to_owned()),
-    )
-}
-
-/// The output of the one stage that a `synthesize` window ran: the object has `stages` with one
-/// name and the output of that stage under it. Every other output is as it is, so a row holds
-/// the fields of the stage and not the wrapper of the window.
-fn stage_output(value: Value) -> Value {
-    let one = value
-        .get("stages")
-        .and_then(Value::as_array)
-        .filter(|s| s.len() == 1)
-        .and_then(|s| s[0].as_str())
-        .map(str::to_owned);
-    match one {
-        Some(name) if value.get(&name).is_some() => value[&name].clone(),
-        _ => value,
-    }
+    Some(shorten(value))
 }
 
 /// The phases that may follow `setup` in one `optimize` step of the flow, in the order

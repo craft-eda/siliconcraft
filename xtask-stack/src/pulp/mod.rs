@@ -40,6 +40,7 @@ pub(crate) mod sdc_overlay;
 pub(crate) mod select;
 pub(crate) mod set;
 pub(crate) mod signoff;
+pub(crate) mod stage_record;
 pub(crate) mod stale;
 pub(crate) mod step_output;
 pub(crate) mod summary;
@@ -461,9 +462,9 @@ pub enum Action {
         /// The variant (`design.variant`).
         #[arg(long = "variant", value_name = "ID")]
         variant: String,
-        /// The last step to run: `load`, `read`, `elaborate`, `lower`, `sweep`, `opt`, `constraints`,
-        /// `map`, `ties`, `uniquify`, `drc_before`, `buffer`, `drc_after`, `check` or `verilog`.
-        #[arg(long, value_name = "STEP", default_value = "opt")]
+        /// The last step to run: `load`, `read`, `elaborate`, `constraints`, `synthesize`,
+        /// `drc_after`, `check`, `clock_report` or `verilog`.
+        #[arg(long, value_name = "STEP", default_value = "synthesize")]
         to: String,
         /// The CPU time limit of the run, in seconds.
         #[arg(long, value_name = "SECONDS", default_value_t = 7200)]
@@ -801,11 +802,14 @@ mod keep_steps_tests {
 
     #[test]
     fn synthesis_steps_pass_and_others_are_named() {
-        let ok = ["uniquify".to_owned(), "remap".to_owned()];
+        let ok = ["synthesize".to_owned(), "check".to_owned()];
         assert_eq!(checked_keep_steps(&ok).unwrap(), ok.to_vec());
         let err = checked_keep_steps(&["remapp".to_owned()])
             .unwrap_err()
             .to_string();
-        assert!(err.contains("remapp") && err.contains("uniquify"), "{err}");
+        assert!(
+            err.contains("remapp") && err.contains("synthesize"),
+            "{err}"
+        );
     }
 }

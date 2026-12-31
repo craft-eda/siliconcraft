@@ -12,7 +12,7 @@ first = "load"
 
 [[stage]]
 name = "synth"
-first = "lower"
+first = "synthesize"
 
 [[stage]]
 name = "placement"

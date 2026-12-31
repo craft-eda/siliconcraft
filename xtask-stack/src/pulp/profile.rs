@@ -245,7 +245,8 @@ mod tests {
 
     #[test]
     fn a_to_step_the_flow_does_not_run_is_refused() {
-        assert!(check_to("map").is_ok());
+        assert!(check_to("synthesize").is_ok());
+        assert!(check_to("map").is_err(), "a stage is no step of the flow");
         assert!(check_to("verilog").is_ok());
         let e = check_to("map_delay").unwrap_err().to_string();
         assert!(e.contains("`--to map_delay` is not a step"), "{e}");
