@@ -43,6 +43,8 @@ pub const CUT_CLASS_ENCLOSURE: Code = Code::error("DRC0018");
 pub const MINIMUM_CUT: Code = Code::error("DRC0019");
 /// A wire in the preferred direction off the tracks of a layer with `RIGHTWAYONGRIDONLY`.
 pub const RIGHT_WAY_ON_GRID: Code = Code::error("DRC0020");
+/// A cut of an obstruction joins the metal of two owners.
+pub const CUT_JOIN: Code = Code::error("DRC0021");
 /// The counts of a check that reports instead of failing.
 pub const REPORT: Code = Code::note("DRC0090");
 /// A stored rule that the checker does not check.
@@ -191,6 +193,11 @@ pub const CODES: &[CodeInfo] = &[
         code: RIGHT_WAY_ON_GRID,
         summary: "wire in the preferred direction off the tracks",
         explanation: "A regular wire segment of a layer with `LEF58_RIGHTWAYONGRIDONLY` runs in the preferred direction of the layer and its centre line is not on a track of the layer (the `TRACKS` of the design, else the default track rule of the floorplan). A segment against the preferred direction, a segment of no length, a rectangle segment, special wiring and vias are not checked. The rectangle is the wire. With `CHECKMASK` the on-track part is checked and the mask part is not (`DRC0101`). Severity: error.",
+    },
+    CodeInfo {
+        code: CUT_JOIN,
+        summary: "obstruction cut that joins two nets",
+        explanation: "A cut of an obstruction (LEF `OBS`) overlaps metal of two owners on the routing layers below and above it, so the cut joins them: a short through the cut. The owners are nets, supplies or unconnected pins, never obstructions or blockages. Only a shape of at most the size of a real cut of the layer (its `WIDTH` or its largest cut class) is read as a cut: a larger one blocks the layer and joins nothing. The rectangle is the cut and the two owners are named; with more than two owners there is one violation for each further one. A cut whose metal is all outside the scope of the check is not reported. Severity: error.",
     },
     CodeInfo {
         code: REPORT,

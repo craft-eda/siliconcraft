@@ -49,11 +49,13 @@ pub enum Rule {
     MinimumCut,
     /// `LEF58_RIGHTWAYONGRIDONLY`.
     RightWayOnGrid,
+    /// An obstruction cut that joins the metal of two owners.
+    CutJoin,
 }
 
 impl Rule {
     /// Every rule kind, in code order.
-    pub const ALL: [Rule; 20] = [
+    pub const ALL: [Rule; 21] = [
         Rule::Short,
         Rule::CutShort,
         Rule::MinWidth,
@@ -74,6 +76,7 @@ impl Rule {
         Rule::CutClassEnclosure,
         Rule::MinimumCut,
         Rule::RightWayOnGrid,
+        Rule::CutJoin,
     ];
 
     /// The diagnostic code.
@@ -100,6 +103,7 @@ impl Rule {
             Rule::CutClassEnclosure => codes::CUT_CLASS_ENCLOSURE,
             Rule::MinimumCut => codes::MINIMUM_CUT,
             Rule::RightWayOnGrid => codes::RIGHT_WAY_ON_GRID,
+            Rule::CutJoin => codes::CUT_JOIN,
         }
     }
 
@@ -127,6 +131,7 @@ impl Rule {
             Rule::CutClassEnclosure => "CutClassEnclosure",
             Rule::MinimumCut => "MinimumCut",
             Rule::RightWayOnGrid => "RightWayOnGrid",
+            Rule::CutJoin => "CutJoin",
         }
     }
 
@@ -154,6 +159,7 @@ impl Rule {
             Rule::CutClassEnclosure => "cut_class_enclosure",
             Rule::MinimumCut => "minimum_cut",
             Rule::RightWayOnGrid => "right_way_on_grid",
+            Rule::CutJoin => "cut_join",
         }
     }
 }

@@ -111,6 +111,12 @@ pub fn draw_params(d: &Drc, style: &OverlayStyle, ppp: f32, max_bin: u64) -> Opt
     })
 }
 
+/// The short name of the rule kind `k` of a tile; the last one for a number the list does not have.
+fn rule_name(k: u8) -> &'static str {
+    let rules = &sc_tiles::drc::RULES;
+    rules[usize::from(k).min(rules.len() - 1)]
+}
+
 /// The marker of the loaded marker tiles under `p` (a box at least [`MARKER_MIN`] points across),
 /// the smallest when several are.
 #[must_use]
@@ -129,7 +135,7 @@ pub fn marker_at(
         let Some(t) = &l.drc else { continue };
         for m in &t.markers {
             // A rule that is off is not drawn; one that is not selectable is drawn and ignored.
-            if !proj.marker_pickable(sc_tiles::drc::RULES[usize::from(m.rule).min(18)]) {
+            if !proj.marker_pickable(rule_name(m.rule)) {
                 continue;
             }
             let Some(b) = crate::canvas::rect_of(rect, &c.cam, m.rect) else {
@@ -194,7 +200,7 @@ pub fn bin_text(d: &Drc, r: [i32; 4], b: &sc_tiles::drc::Bin, dbu: f64) -> (Stri
     let mut counts = b.counts.clone();
     counts.sort_by(|x, y| y.1.cmp(&x.1).then(x.0.cmp(&y.0)));
     let title = |k: u8| {
-        let name = sc_tiles::drc::RULES[usize::from(k).min(18)];
+        let name = rule_name(k);
         d.check
             .as_ref()
             .and_then(|c| c.1.rules.iter().find(|r| r.rule == name))
@@ -449,6 +455,14 @@ mod tests {
     }
 
     #[test]
+    fn every_rule_kind_of_a_tile_has_its_own_name() {
+        for (k, name) in (0u8..).zip(sc_tiles::drc::RULES) {
+            assert_eq!(rule_name(k), name);
+        }
+        assert_eq!(Some(&rule_name(u8::MAX)), sc_tiles::drc::RULES.last());
+    }
+
+    #[test]
     fn the_frame_parameters_follow_the_model() {
         let style = crate::view_style::overlay_style(&egui::Context::default());
         let mut d = Drc::new("c");
@@ -466,7 +480,7 @@ mod tests {
             0.0,
         ));
         let p = draw_params(&d, &style, 2.0, 38).unwrap();
-        assert_eq!(p.colors.len(), 20);
+        assert_eq!(p.colors.len(), sc_tiles::drc::RULES.len());
         assert_eq!((p.hidden, p.max_bin), (0, 38.0));
         assert!(
             (p.min_px - 20.0).abs() < f32::EPSILON,

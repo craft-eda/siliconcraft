@@ -12,6 +12,7 @@
 //! the corner distance, the rectangle between the two shapes, the true-edge and the fixed-part
 //! conditions) follows the reference checker (`TritonRoute`) so that the two can be compared.
 
+use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 
 use sc_core::geom::{Point, Rect};
@@ -764,6 +765,57 @@ impl Engine {
         net
     }
 
+    /// Whether an obstruction shape of a cut layer is a cut: at most the size of a real cut, the
+    /// cut size of the layer or its largest cut class. A larger one blocks the layer. With no
+    /// size known, no shape is one.
+    fn is_real_cut(&self, l: usize, r: Rect) -> bool {
+        let t = &self.tech.layers[l];
+        let (mut short, mut long) = (t.width, t.width);
+        for c in &t.cut_classes {
+            short = short.max(c.width);
+            long = long.max(c.length.unwrap_or(c.width));
+        }
+        let (w, h) = (r.hi.x - r.lo.x, r.hi.y - r.lo.y);
+        w.min(h) <= short && w.max(h) <= long
+    }
+
+    /// The shorts through the obstruction cuts of `region`: a cut on the metal of two owners
+    /// joins them.
+    fn cut_joins(&self, layer: u16, region: Rect, cuts: &[Mr], out: &mut Vec<Violation>) {
+        let l = layer as usize;
+        let (below, above) = self.tech.cut_neighbours(l);
+        for c in cuts {
+            let cut = c.piece.rect;
+            if !is_obstruction(c.owner) || !owns(region, cut.lo) || !self.is_real_cut(l, cut) {
+                continue;
+            }
+            // The owners of the metal on the cut, with whether all of it is out of the scope.
+            let mut on: BTreeMap<Owner, bool> = BTreeMap::new();
+            for nb in [below, above].into_iter().flatten() {
+                let Ok(nbl) = u16::try_from(nb) else { continue };
+                for m in self.mrs(nbl, cut) {
+                    if !m.owner.is_blockage() && overlaps(m.piece.rect, cut) {
+                        *on.entry(m.owner).or_insert(true) &= m.piece.fixed;
+                    }
+                }
+            }
+            if c.piece.fixed && on.values().all(|&fixed| fixed) {
+                continue;
+            }
+            let mut owners = on.into_keys();
+            let Some(first) = owners.next() else { continue };
+            for other in owners {
+                out.push(Violation {
+                    layer,
+                    rect: cut,
+                    rule: Rule::CutJoin,
+                    owners: pair((first, other)),
+                    measure: None,
+                });
+            }
+        }
+    }
+
     #[allow(
         clippy::too_many_lines,
         reason = "the pair rules and the enclosures in order"
@@ -830,6 +882,7 @@ impl Engine {
                 });
             }
         });
+        self.cut_joins(layer, region, &cuts, out);
         if !self.tech.layers[l].cut_enclosure.is_empty() {
             for c in cuts.iter().filter(|c| !c.piece.fixed) {
                 if owns(region, c.piece.rect.lo) {

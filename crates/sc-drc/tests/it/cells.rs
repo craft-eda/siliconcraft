@@ -104,8 +104,11 @@ fn an_obstruction_cut_on_the_metal_of_two_nets_is_enclosed_by_neither() {
         cell(M2, VDD, 0, -50, 100, 150),
     ];
     let cut = rect(0, 0, 100, 100);
+    let mut found = check_all(&t, &s);
+    // The short through the cut is a violation of its own.
+    found.retain(|v| v.1 != Rule::CutJoin);
     assert_eq!(
-        check_all(&t, &s),
+        found,
         [
             (
                 "DRC0007".to_owned(),
@@ -123,6 +126,92 @@ fn an_obstruction_cut_on_the_metal_of_two_nets_is_enclosed_by_neither() {
             ),
         ]
     );
+}
+
+/// The violations `DRC0021` of a full check of a technology with cuts of `width` on `v1`.
+fn joins(width: i32, shapes: &[Shape], scope: Scope) -> Vec<Found> {
+    let mut t = tech(0, |_| {});
+    t.layers[usize::from(V1)].width = width;
+    let (e, _) = Engine::build(t, shapes.to_vec(), scope).unwrap();
+    sc_drc::check_full(&e, Partition::Adaptive)
+        .unwrap()
+        .into_iter()
+        .filter(|v| v.rule == Rule::CutJoin)
+        .map(|v| {
+            (
+                v.rule.code().as_str().to_owned(),
+                v.rule,
+                v.layer,
+                v.rect,
+                v.owners,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn an_obstruction_cut_on_the_metal_of_two_nets_is_a_short_through_the_cut() {
+    let cut = cell(V1, OBS_A, 0, 0, 100, 100);
+    let joined = [
+        cut,
+        cell(M1, VSS, 0, 0, 100, 100),
+        wire(M2, 1, 0, -50, 100, 150),
+    ];
+    let want = [(
+        "DRC0021".to_owned(),
+        Rule::CutJoin,
+        V1,
+        rect(0, 0, 100, 100),
+        [Some(VDD), Some(VSS)],
+    )];
+    assert_eq!(joins(100, &joined, Scope::All), want);
+    // The routed wire is in the scope of the router's check too.
+    assert_eq!(joins(100, &joined, Scope::Routed), want);
+    // Metal of one net below and above, and the obstruction's own metal, are no short.
+    let one = [
+        cut,
+        cell(M1, VDD, 0, 0, 100, 100),
+        cell(M1, OBS_A, 0, 0, 100, 100),
+        wire(M2, 1, 0, -50, 100, 150),
+    ];
+    assert_eq!(joins(100, &one, Scope::All), []);
+    // Metal that only touches the cut is not on it.
+    let beside = [
+        cut,
+        cell(M1, VSS, 100, 0, 200, 100),
+        wire(M2, 1, 0, -50, 100, 150),
+    ];
+    assert_eq!(joins(100, &beside, Scope::All), []);
+}
+
+#[test]
+fn an_obstruction_that_blocks_a_cut_layer_joins_nothing() {
+    // An abstract blocks the whole cut layer with one shape, larger than any cut: wires of two
+    // nets pass below and above it.
+    let s = [
+        cell(V1, OBS_A, 0, 0, 5000, 5000),
+        cell(M1, VSS, 0, 0, 100, 5000),
+        wire(M2, 1, 0, 0, 5000, 100),
+    ];
+    assert_eq!(joins(100, &s, Scope::All), []);
+    // A bar as wide as a cut and longer than one is no cut either.
+    let bar = [
+        cell(V1, OBS_A, 0, 0, 100, 5000),
+        cell(M1, VSS, 0, 0, 100, 5000),
+        wire(M2, 1, 0, 0, 5000, 100),
+    ];
+    assert_eq!(joins(100, &bar, Scope::All), []);
+}
+
+#[test]
+fn a_cut_join_of_cell_shapes_alone_is_reported_in_the_scope_all_only() {
+    let s = [
+        cell(V1, OBS_A, 0, 0, 100, 100),
+        cell(M1, VSS, 0, 0, 100, 100),
+        cell(M2, VDD, 0, -50, 100, 150),
+    ];
+    assert_eq!(joins(100, &s, Scope::All).len(), 1);
+    assert_eq!(joins(100, &s, Scope::Routed), []);
 }
 
 #[test]
@@ -160,7 +249,8 @@ fn equal_cuts_of_two_cells_on_one_supply_are_one_cut() {
 #[test]
 fn equal_cuts_of_two_cells_on_two_nets_are_a_cut_short() {
     let t = tech(0, |_| {});
-    // The cuts land on the metal of two nets: they belong to no one net and stay a short.
+    // The cuts land on the metal of two nets: they belong to no one net and stay a short,
+    // and the cut joins the two nets.
     let s = [
         cell(V1, OBS_A, 0, 0, 100, 100),
         cell(V1, OBS_B, 0, 0, 100, 100),
@@ -169,13 +259,22 @@ fn equal_cuts_of_two_cells_on_two_nets_are_a_cut_short() {
     ];
     assert_eq!(
         check_all(&t, &s),
-        [(
-            "DRC0002".to_owned(),
-            Rule::CutShort,
-            V1,
-            rect(0, 0, 100, 100),
-            [Some(OBS_A), Some(OBS_B)]
-        )]
+        [
+            (
+                "DRC0002".to_owned(),
+                Rule::CutShort,
+                V1,
+                rect(0, 0, 100, 100),
+                [Some(OBS_A), Some(OBS_B)]
+            ),
+            (
+                "DRC0021".to_owned(),
+                Rule::CutJoin,
+                V1,
+                rect(0, 0, 100, 100),
+                [Some(VDD), Some(VSS)]
+            ),
+        ]
     );
 }
 

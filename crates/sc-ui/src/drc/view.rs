@@ -31,7 +31,7 @@ pub const SIDE_WIDTH: f32 = 200.0;
 #[must_use]
 pub fn family(rule: &str) -> usize {
     match rule {
-        "short" | "cut_short" => 0,
+        "short" | "cut_short" | "cut_join" => 0,
         "metal_spacing" | "ns_metal" | "corner_spacing" => 1,
         "eol_spacing" | "lef58_eol" | "eol_keepout" => 2,
         "cut_spacing" | "cut_class_spacing" | "minimum_cut" => 4,
