@@ -110,18 +110,36 @@ Result at the pins: 464 sv-tests, 316 `ok`, 112 `RTL0302` (24 constructs, all `E
   | serial_link | 77,878 | 77,491 (-0.5 %) | 77,491 (-0.5 %) |
 
   The Word IR of 18 designs of rtl-bench 0.2.2, one variant each, verifies, and no bit differs from the slang worker on 16 random patterns for each module. `equiv.frontend` proves the 394 output bits of Ibex `minimal`.
-- Mapped area of `sc-astli` against the slang worker on larger designs of rtl-bench 0.2.2, `astli` at `2070a4b3`: sky130hd, standard cells without the memory macros, before placement and without buffering, in µm², at the periods of the corpus runs. The cells are those of the slang worker.
+- Mapped area of `sc-astli` against the slang worker on larger designs of rtl-bench 0.2.2, `astli` at `2070a4b3`: sky130hd, standard cells without the memory macros, before placement and without buffering, in µm², at the periods of the corpus runs. The cells are those of the slang worker. Ibex `full` has an `ibex_top.sv` that drives each bit of the two cache alerts once.
 
   | Design | Cells | slang worker | `sc-astli` |
   | --- | --- | --- | --- |
+  | BlackParrot | 93,837 | 808,873 | 810,979 (+0.3 %) |
+  | CVFPU | 115,283 | 878,953 | 876,889 (-0.2 %) |
+  | CORE-V Wally | 159,587 | 1,453,587 | 1,433,028 (-1.4 %) |
+  | CVA6 | 159,707 | 1,546,142 | 1,540,580 (-0.4 %) |
+  | Ibex `full` | 161,919 | 1,989,594 | 2,003,097 (+0.7 %) |
   | BSG Manycore `pod_1x1_4x2y` | 230,139 | 2,008,382 | 1,999,677 (-0.4 %) |
+  | OpOpE | 280,807 | 2,575,997 | 2,582,830 (+0.3 %) |
   | BOOM | 279,066 | 3,037,763 | 3,040,068 (+0.1 %) |
+  | Vortex | 284,791 | 3,250,792 | 3,235,329 (-0.5 %) |
   | ITA | 302,914 | 3,750,383 | 3,751,648 (0.0 %) |
-  | Cheshire | 448,364 | 4,913,276 | 4,917,782 (+0.1 %) |
+  | Snitch Cluster `minimal` | 380,629 | 3,837,368 | 3,864,216 (+0.7 %) |
+  | Saturn | 447,995 | 4,245,577 | 4,232,686 (-0.3 %) |
+  | Cheshire | 448,364 | 4,913,276 | 4,918,711 (+0.1 %) |
   | NVDLA | 496,141 | 6,004,774 | 6,003,464 (0.0 %) |
+  | C910 | 743,918 | 6,575,789 | 6,548,453 (-0.4 %) |
+  | OpenTitan Earl Grey | 749,634 | 7,288,150 | 7,248,288 (-0.5 %) |
+  | Gemmini | 778,484 | 7,529,480 | 7,497,820 (-0.4 %) |
   | MemPool `minpool` | 744,793 | 7,641,287 | 7,579,003 (-0.8 %) |
+  | NaxRiscv | 920,643 | 12,415,228 | 12,414,052 (0.0 %) |
+  | Taxi | 1,848,248 | 24,685,106 | 23,973,111 (-2.9 %) |
 
-  Two forms decide this. With shifters for a memory of one row, Cheshire keeps 704 more registers and is 0.9 percent larger. With a `zext` for the signed extension of `{1'b0, x}`, NVDLA is 0.3 percent larger, nearly all of it in multipliers. The Word IR of 21 designs, one variant each, verifies, and no bit differs from the slang worker on 16 random patterns for each module.
+  Four forms decide this. With shifters for a memory of one row, Cheshire keeps 704 more registers and is 0.9 percent larger. With a `zext` for the signed extension of `{1'b0, x}`, NVDLA is 0.3 percent larger, nearly all of it in multipliers. With the `not` of the other items as the select bit of the last item of a full `case`, the comparators of the memory protection of Ibex are not shared, and `full` is 3.3 percent larger. With a concatenation for an extension that the source writes by hand, each of the 256 multipliers of Gemmini is 16 by 16 bits, not 8 by 8, and the design is 3.2 percent larger.
+
+  The rest of Ibex `full` comes from the pass `relax_area`: it ends an adder region only when the worst slack of its trial map is at least `logic_opt.relax_area_regions_margin` of the period, 400 ps here, and that slack is 1252 ps with the slang worker and 162 ps with `sc-astli`. With the knob at 0, `sc-astli` gives 1,988,400 µm² (-0.1 %). In the Snitch Cluster it is the default of a `unique case`, one `or` of all items and not a chain, and the enable of FIFOs of one entry.
+
+  The Word IR of 24 designs, one variant each, verifies, and no bit differs from the slang worker on 16 random patterns for each module.
 - `sc-astli` against the slang worker on the 23 variants of the PULP suite (`pulp-platform/eda-benchmarks` 0.1.0), `astli` at `04e53969`, by 16 random patterns on each module: 21 variants give Word IR that verifies. None of their bits differs, and none is undefined where the slang worker gives a value. RedMulE stops on an integer that is given to a parameter of an enum type, which IEEE 1800-2023 6.19.3 does not allow, and Ibex with instruction cache on the two drivers named above. The two Occamy variants of rtl-bench, with their memories as black boxes and 8 patterns, give Word IR that verifies too, and no bit differs. One bit of each entry of `from_serializer_resps` in `axi_id_serialize` is driven by nothing: `astli` leaves it undefined, and the slang worker gives a latch that nothing writes.
 - Selections of `sc-astli` against the slang worker, `astli` at `7a09dc79`, on one variant each of 19 designs of rtl-bench 0.2.0 (Ara, BlackParrot, Caliptra, Cheshire, CV32E40P, CVA6, CVFPU, Ibex, ITA, MemPool, NaxRiscv, NVDLA, OpOpE, serial_link, Snitch cluster, Spatz, SPI host, Taxi, Vortex): every design verifies, and no bit differs on 16 random patterns for each module. In Caliptra the slang worker keeps the loop counters of four clocked blocks as registers that nothing reads, and `astli` does not.
 - Library cells of `sc-astli` against the slang worker: 14 of these variants instantiate memories as empty modules, 1 to 16 cells each (Ara, Cheshire, CVA6, ITA, three of MemPool, NVDLA, C910, four of the Snitch cluster, Spatz). Both readers get one entry of `black_boxes` for each parameter set, with the values that slang prints, and one cell with the ports of the module. Every variant verifies, both readers give the same cells, and no bit differs on at least 4 random patterns for each module. Vortex with its two memory models, which have a body, as black boxes gives the same.
