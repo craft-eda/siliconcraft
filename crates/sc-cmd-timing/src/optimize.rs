@@ -34,7 +34,7 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
 }
 
 /// The point of the flow whose preset of phases runs when `phases` is not given. Without `stage`
-/// the command reads the point from the design ([`choose`]): a built clock tree is `post_cts`, a
+/// the command reads the point from the design itself: a built clock tree is `post_cts`, a
 /// legal placement is `legal`, any other placement is `placed`. `coarse` and `final` are never
 /// chosen. The knobs `opt.restructure.enabled` and `opt.recovery.enabled` (both on by default)
 /// add `restructure` to `placed` and `recovery` to every preset but `coarse`.

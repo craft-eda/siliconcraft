@@ -375,13 +375,13 @@ const DRC_NO_WIRE_KNOBS: &str =
 /// buffering design page). The design rules are repaired on the second placement
 /// (the phase `design_rules` of `optimize`), legalisation places the
 /// new buffers, detailed placement shortens the wires, and the rules are repaired again on that
-/// placement (`repair_legal`: the moves of legalisation and of detailed placement break some
+/// placement (`optimize_legal`: the moves of legalisation and of detailed placement break some
 /// stages again, and detailed placement does not see the rules), which puts the cells it inserted
 /// or resized on free sites and moves no other cell (`legalize_changed`; measured on the sizing
 /// and buffering design page). `legalize_new` (`scope = illegal`) gives the fact `legal` that
 /// `cts.build` requires: the contract of `optimize` is static and invalidates it, and
-/// on the placement `repair_legal` leaves it places nothing. The clock tree adds buffers, so the
-/// last repair comes after it ([`LAST_REPAIR_STEPS`]).
+/// on the placement `optimize_legal` leaves it places nothing. The clock tree adds buffers, so the
+/// last repair comes after it (`optimize_cts` of [`TIMING_STEPS`]).
 const PLACE_STEPS: [(&str, &str); 13] = [
     ("flatten", "design.flatten"),
     ("floorplan", "floorplan.init"),
