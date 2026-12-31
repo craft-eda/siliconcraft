@@ -183,6 +183,18 @@ pub enum DrvFault {
     /// port loads are not counted and their branches are not in the length
     /// (`drv.plan_pin_loads`).
     PlanPinLoads,
+    /// The load of an output port of the top module stays on the driver, with no repeater in
+    /// front of it (`drv.port_load_stays`).
+    PortLoadStays,
+    /// An output port with a load above the capacitance limit of every buffer gets repeaters like
+    /// any other (`drv.port_load_any`).
+    PortLoadAny,
+    /// An output port gets repeaters next to another output port of its net
+    /// (`drv.port_load_two`).
+    PortLoadTwo,
+    /// An output port gets repeaters on a net that a `-through` list names and that has another
+    /// load (`drv.port_load_through`).
+    PortLoadThrough,
 }
 
 /// A fault of the tree step (pass `buffer_trees`).
@@ -234,6 +246,9 @@ pub enum TreesFault {
     /// A level of such a tree keeps only the sinks within the band of the most critical one on
     /// its input net, not as many of the most critical as fit (`trees.gain_no_fill`).
     GainNoFill,
+    /// The note `OPT0300` for the roots left above one stage of the largest buffer is not raised
+    /// (`trees.no_root_over_note`).
+    NoRootOverNote,
 }
 
 /// A fault of the removal of buffers (pass `remove_buffers`).
@@ -1220,6 +1235,10 @@ pub const MUTATION_NAMES: &[&str] = &[
     "drv.any_family",
     "drv.plan_one_sink",
     "drv.plan_pin_loads",
+    "drv.port_load_stays",
+    "drv.port_load_any",
+    "drv.port_load_two",
+    "drv.port_load_through",
     "engine.bidir_moves",
     "engine.bidir_clone",
     "engine.bidir_split",
@@ -1365,6 +1384,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "trees.gain_no_fanout",
     "trees.gain_met_taken",
     "trees.gain_no_fill",
+    "trees.no_root_over_note",
     "remove.clock_goes",
     "remove.loop_is_root",
     "remove.not_plain_goes",
@@ -1484,11 +1504,11 @@ mod bit_tests {
             ),
             (
                 Fault::Drv(DrvFault::NoClamp),
-                Fault::Drv(DrvFault::PlanPinLoads),
+                Fault::Drv(DrvFault::PortLoadThrough),
             ),
             (
                 Fault::Trees(TreesFault::ThresholdExclusive),
-                Fault::Trees(TreesFault::GainNoFill),
+                Fault::Trees(TreesFault::NoRootOverNote),
             ),
             (
                 Fault::Remove(RemoveFault::FixedGoes),
@@ -1602,16 +1622,16 @@ impl EngineFault {
 
 #[cfg(feature = "testing")]
 impl DrvFault {
-    /// The number of variants: the last one plus one. A variant added after `PlanPinLoads`
+    /// The number of variants: the last one plus one. A variant added after `PortLoadThrough`
     /// changes this line.
-    const COUNT: u8 = DrvFault::PlanPinLoads as u8 + 1;
+    const COUNT: u8 = DrvFault::PortLoadThrough as u8 + 1;
 }
 
 #[cfg(feature = "testing")]
 impl TreesFault {
-    /// The number of variants: the last one plus one. A variant added after `GainNoFill`
+    /// The number of variants: the last one plus one. A variant added after `NoRootOverNote`
     /// changes this line.
-    const COUNT: u8 = TreesFault::GainNoFill as u8 + 1;
+    const COUNT: u8 = TreesFault::NoRootOverNote as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

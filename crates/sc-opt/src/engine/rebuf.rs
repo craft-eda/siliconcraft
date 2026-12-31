@@ -485,6 +485,98 @@ fn flat_plan(
     })
 }
 
+/// The one output port on a net among the loads of a plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PortLoad {
+    /// Its index among the loads.
+    pub sink: usize,
+    /// The driver pin of the net.
+    pub driver: sc_core::id::PinId,
+}
+
+/// The plan of buffers one of which drives the output port `port` of the net. A port keeps its
+/// net, so that buffer drives `net`, with the loads it shares with the port left there; the driver
+/// pin moves to a new net with the loads no buffer drives and the inputs of the first buffers
+/// (`insertBufferBeforeLoads` \[@openroad-insert-buffer\] moves the port to a new net that takes
+/// the name of the port: the same netlist). Every load but the port is a pin on `net`, as the
+/// caller checked.
+///
+/// # Errors
+/// [`Left::Bidirectional`] for a net that stays whole, [`Left::Unplanned`] when no buffer drives
+/// the port or another load has no pin.
+pub fn plan_with_port(
+    across: &Across<'_>,
+    design: &sc_db::Design,
+    net: sc_core::id::NetId,
+    sink_pins: &[Option<sc_core::id::PinId>],
+    bufs: &[super::buftree::BufferOut],
+    cells: &[LibCellId],
+    port: PortLoad,
+) -> Result<BufferPlan, Left> {
+    use super::buftree::Item;
+    if !across.faults.bidir_moves && across.hier.keeps_whole(net) {
+        return Err(Left::Bidirectional);
+    }
+    let module = *design.nets.parent.get(net.raw());
+    let index = |j: usize| u32::try_from(j).map_err(|_| Left::Unplanned);
+    // The buffer of each load and of each buffer.
+    let mut load_of: Vec<Option<usize>> = vec![None; sink_pins.len()];
+    let mut parent: Vec<Option<usize>> = vec![None; bufs.len()];
+    for (j, b) in bufs.iter().enumerate() {
+        for it in &b.items {
+            match *it {
+                Item::Load(k) => *load_of.get_mut(k).ok_or(Left::Unplanned)? = Some(j),
+                Item::Buffer(c) => parent[c] = Some(j),
+            }
+        }
+    }
+    let last = load_of
+        .get(port.sink)
+        .copied()
+        .flatten()
+        .ok_or(Left::Unplanned)?;
+    // The new net of the buffer in front of the port is free: it takes the driver.
+    let behind = |j: Option<usize>| match j {
+        None => index(last).map(NetRef::New),
+        Some(j) if j == last => Ok(NetRef::Existing(net)),
+        Some(j) => index(j).map(NetRef::New),
+    };
+    let mut moves = vec![PinMove {
+        pin: port.driver,
+        to: behind(None)?,
+    }];
+    for (k, pin) in sink_pins.iter().enumerate() {
+        if k == port.sink {
+            continue;
+        }
+        let pin = pin.ok_or(Left::Unplanned)?;
+        let to = behind(load_of[k])?;
+        if to != NetRef::Existing(net) {
+            moves.push(PinMove { pin, to });
+        }
+    }
+    let buffers = bufs
+        .iter()
+        .enumerate()
+        .map(|(j, b)| {
+            Ok(NewBuffer {
+                module,
+                cell: cells[b.size],
+                at: b.at,
+                input: behind(parent[j])?,
+                output: behind(Some(j))?,
+            })
+        })
+        .collect::<Result<Vec<_>, Left>>()?;
+    Ok(BufferPlan {
+        net: Some(net),
+        nets: vec![module; bufs.len()],
+        buffers,
+        moves,
+        punches: Vec::new(),
+    })
+}
+
 /// The result tree is kept alive only for the export; this keeps the type in the doc.
 #[allow(dead_code, reason = "names the node type")]
 type _Root = Rc<super::buftree::Bn>;

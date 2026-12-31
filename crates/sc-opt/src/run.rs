@@ -11,8 +11,10 @@
 //!    it. A segment with nothing on its input net exposes nothing.
 //! 2. Levels run while the terminals do not fit the input side of the segment: the driver for
 //!    the root (its own capacitance and fanout limits), one stage of the largest allowed buffer
-//!    for any other segment. Each level must strictly reduce the number of terminals, else
-//!    `OPT0018` and the segment stays as it is.
+//!    for any other segment. Each level must strictly reduce the number of terminals, else the
+//!    segment stays as it is: `NetBuild::root_over` when the terminals meet every limit of the
+//!    driver and only the one stage that `select = stage` asks at the root is exceeded, `OPT0301`
+//!    when the driver is over its slew limit with one buffer input at its pin, else `OPT0018`.
 //! 3. A segment with fixed ports keeps them on its port-bound net. When the fixed loads fit
 //!    one stage but the terminals and the fixed loads together do not fit the input side, the
 //!    input side gets its own net and a buffer drives the port-bound net from it (the upward
@@ -70,7 +72,8 @@ use sc_kernel::try_map_costed;
 use sc_steiner::Lut;
 
 use crate::codes::{
-    DP_FALLBACK, DP_SINKS, FIXED_PORTS, LARGE_EXPOSURE, LARGE_SINK, NO_PROGRESS, PUNCHED,
+    DP_FALLBACK, DP_SINKS, DRIVER_SLEW, FIXED_PORTS, LARGE_EXPOSURE, LARGE_SINK, NO_PROGRESS,
+    PUNCHED,
 };
 use crate::plan::{BufferPlan, NetRef, NewBuffer, PinMove, Punch};
 use crate::segment::{Entry, Link};
@@ -202,6 +205,8 @@ struct Builder<'a> {
     block_stop: Option<String>,
     levels: u32,
     root_load: f64,
+    /// See `NetBuild::root_over`.
+    root_over: Option<Over>,
     vg_work: u64,
     vg_candidates: u64,
     /// The candidate spacing of the dynamic program of this net, set at its first use.
@@ -268,6 +273,7 @@ pub fn build_net(input: &NetInput<'_>) -> Result<NetBuild, Diagnostic> {
         block_stop: None,
         levels: 0,
         root_load: 0.0,
+        root_over: None,
         vg_work: 0,
         vg_candidates: 0,
         step: std::cell::OnceCell::new(),
@@ -286,6 +292,7 @@ pub fn build_net(input: &NetInput<'_>) -> Result<NetBuild, Diagnostic> {
         block_stop: b.block_stop,
         levels: b.levels,
         root_load_ff: b.root_load,
+        root_over: b.root_over,
         vg_work: b.vg_work,
         vg_candidates: b.vg_candidates,
         sinks: input.segments.iter().map(|s| s.sinks.len() as u64).sum(),
@@ -352,6 +359,7 @@ fn run_builder<'a>(
         block_stop: None,
         levels: 0,
         root_load: 0.0,
+        root_over: None,
         vg_work: 0,
         vg_candidates: 0,
         step: step.map_or_else(std::cell::OnceCell::new, std::cell::OnceCell::from),
@@ -428,7 +436,6 @@ impl Builder<'_> {
         top: Top,
         entry: Point,
     ) -> Result<Option<Over>, Diagnostic> {
-        let k = &self.input.knobs;
         let cap: f64 =
             terms.iter().map(|t| t.cap_ff).sum::<f64>() + fixed.iter().map(|f| f.cap).sum::<f64>();
         let fo: f64 = terms.iter().map(|t| t.fanout).sum::<f64>()
@@ -439,15 +446,7 @@ impl Builder<'_> {
                 .map(|t| &t.max_trans)
                 .chain(fixed.iter().map(|f| &f.max_trans)),
         );
-        let Top::Driver {
-            cap: d_cap,
-            fanout: d_fanout,
-            trans,
-            cell,
-            out_pin,
-            pin,
-        } = top
-        else {
+        if matches!(top, Top::Stage) {
             // One stage of the largest buffer: the rule of `Cx::one_stage`, shared with the
             // selection of the nets that need a tree. The input side of a segment that is not
             // driven by a cell keeps the gain bound whether its terminals are timed or not: what
@@ -463,7 +462,64 @@ impl Builder<'_> {
             }
             let sinks = stage_sinks(terms, fixed);
             return self.cx.stage_over(cap, fo, &sinks, mt, entry, true);
+        }
+        if let Some(over) = self.driver_over(terms, fixed, top, entry)? {
+            return Ok(Some(over));
+        }
+        if terms.is_empty() && fixed.is_empty() {
+            return Ok(None);
+        }
+        // A net the step model prices as a tree: the driver sees no more pin load than the
+        // model priced, the load at which its tree regime starts.
+        if let Some((c, _)) = self.crit
+            && self.crit_open.get()
+            && timed(terms, fixed)
+            && cap > c.root_cap_ff
+        {
+            return Ok(Some(Over::PinCap(cap, c.root_cap_ff)));
+        }
+        if self.input.root_stage {
+            // Under `select = stage` the root also has to be one stage of the largest buffer.
+            let sinks = stage_sinks(terms, fixed);
+            return self
+                .cx
+                .stage_over(cap, fo, &sinks, mt, entry, timed(terms, fixed));
+        }
+        Ok(None)
+    }
+
+    /// The first limit of the driver of the net that the terminals and the fixed loads break,
+    /// `None` when they meet all of them or `top` is no driver: the design rules of the root,
+    /// without the bounds on its load that the trees add (`CritNet`, `NetInput::root_stage`).
+    fn driver_over(
+        &self,
+        terms: &[Term],
+        fixed: &[Fixed],
+        top: Top,
+        entry: Point,
+    ) -> Result<Option<Over>, Diagnostic> {
+        let Top::Driver {
+            cap: d_cap,
+            fanout: d_fanout,
+            trans,
+            cell,
+            out_pin,
+            pin,
+        } = top
+        else {
+            return Ok(None);
         };
+        let k = &self.input.knobs;
+        let cap: f64 =
+            terms.iter().map(|t| t.cap_ff).sum::<f64>() + fixed.iter().map(|f| f.cap).sum::<f64>();
+        let fo: f64 = terms.iter().map(|t| t.fanout).sum::<f64>()
+            + fixed.iter().map(|f| f.fanout).sum::<f64>();
+        let mt = min_trans(
+            terms
+                .iter()
+                .map(|t| &t.max_trans)
+                .chain(fixed.iter().map(|f| &f.max_trans)),
+        );
         // A driver with no limit takes the built-in bound of the trees when no sink is timed, as a
         // cluster of untimed terminals does (`Cx::fanout_limit_of`).
         let drv_fo = d_fanout.min(k.max_fanout);
@@ -495,22 +551,73 @@ impl Builder<'_> {
         if est.worst_slew_ps > tr_lim {
             return Ok(Some(Over::Slew(est.worst_slew_ps, tr_lim)));
         }
-        // A net the step model prices as a tree: the driver sees no more pin load than the
-        // model priced, the load at which its tree regime starts.
-        if let Some((c, _)) = self.crit
-            && self.crit_open.get()
-            && timed(terms, fixed)
-            && cap > c.root_cap_ff
-        {
-            return Ok(Some(Over::PinCap(cap, c.root_cap_ff)));
-        }
-        if self.input.root_stage {
-            // Under `select = stage` the root also has to be one stage of the largest buffer.
-            return self
-                .cx
-                .stage_over(cap, fo, &sinks, mt, entry, timed(terms, fixed));
-        }
         Ok(None)
+    }
+
+    /// Why the levels and the repeaters of segment `s` stop with `terms` on an input side that
+    /// does not carry them; `why` is what became of the repeaters.
+    fn stopped(
+        &mut self,
+        s: usize,
+        terms: &[Term],
+        fixed: &[Fixed],
+        top: Top,
+        entry: Point,
+        why: &str,
+    ) -> Result<(), Diagnostic> {
+        let input = self.input;
+        let Some(over) = self.check(terms, fixed, top, entry)? else {
+            return Ok(());
+        };
+        let net = format!(
+            "net `{}`, segment {s} (module `{}`)",
+            input.net_name, input.segments[s].module_name
+        );
+        if matches!(top, Top::Driver { .. }) {
+            // The design rules hold: only the load the trees want at the root is exceeded.
+            if self.driver_over(terms, fixed, top, entry)?.is_none() {
+                self.root_over = Some(over);
+                return Ok(());
+            }
+            // The least a driver with a tree behind it can see: one buffer input at its pin.
+            let least = input
+                .buffers
+                .iter()
+                .min_by(|a, b| a.in_cap_ff.total_cmp(&b.in_cap_ff));
+            if let Some(b) = least {
+                let probe = [Term {
+                    at: entry,
+                    ..b.input_term(Src::Buf(u32::MAX), entry, Q_FREE)
+                }];
+                if let Some(Over::Slew(v, l)) = self.driver_over(&probe, &[], top, entry)? {
+                    self.notes.push(Diagnostic::new(
+                        DRIVER_SLEW,
+                        format!(
+                            "{net}: the slew of the driver is {v} ps with one input of `{}` at \
+                             its pin, above the limit {l} ps, so no tree meets it: the slew at \
+                             the inputs of the driver or its size causes it; the tree stops at \
+                             {} terminals",
+                            b.name,
+                            terms.len()
+                        ),
+                    ));
+                    return Ok(());
+                }
+            }
+        }
+        let side = match top {
+            Top::Driver { .. } => "the driver".to_owned(),
+            Top::Stage => format!("one stage of `{}`", input.buffers[self.big].name),
+        };
+        self.notes.push(Diagnostic::new(
+            NO_PROGRESS,
+            format!(
+                "{net}: a level did not reduce the {} terminals and {side} does not carry them: \
+                 {over}; {why}; the tree stops here",
+                terms.len()
+            ),
+        ));
+        Ok(())
     }
 
     /// One level. `None` when no cluster holds two terminals.
@@ -1970,7 +2077,8 @@ impl Builder<'_> {
                     break;
                 } else {
                     let why = if repeated {
-                        "the repeaters were built and the terminals still do not fit".to_owned()
+                        "the repeaters were built and the terminals left still do not fit"
+                            .to_owned()
                     } else {
                         repeated = true;
                         match self.repeaters(seg.module, entry_at, &terms, &fixed, top)? {
@@ -1996,23 +2104,12 @@ impl Builder<'_> {
                                     depth += deepest;
                                     continue;
                                 }
-                                Err(None) => why,
-                                Err(Some(w)) => format!("{why}; {w}"),
+                                Err(None) => format!("no repeaters were built: {why}"),
+                                Err(Some(w)) => format!("no repeaters were built: {why}; {w}"),
                             },
                         }
                     };
-                    self.notes.push(Diagnostic::new(
-                        NO_PROGRESS,
-                        format!(
-                            "net `{}`, segment {s} (module `{}`): a level did not reduce the {} \
-                         terminals, they are too far apart for one stage of `{}`, and no \
-                         repeaters were built: {why}; the tree stops here",
-                            input.net_name,
-                            inp.module_name,
-                            terms.len(),
-                            big_cell.name
-                        ),
-                    ));
+                    self.stopped(s, &terms, &fixed, top, entry_at, &why)?;
                     break;
                 }
             }

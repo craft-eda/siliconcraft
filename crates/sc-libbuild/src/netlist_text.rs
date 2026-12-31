@@ -21,7 +21,8 @@ use crate::codes::{
 };
 
 /// The SDC commands a `sdc` line may hold: the clocks and their transition, the input and
-/// output delays and the loads of the ports. Every other command is `LB0151`.
+/// output delays, the loads of the ports, the marks and limits, and a path exception. Every
+/// other command is `LB0151`.
 const SDC_COMMANDS: &[&str] = &[
     "create_clock",
     "set_clock_transition",
@@ -31,6 +32,7 @@ const SDC_COMMANDS: &[&str] = &[
     "set_load",
     "set_dont_touch",
     "set_max_fanout",
+    "set_multicycle_path",
 ];
 
 /// The names of the orientations in a `place` line.

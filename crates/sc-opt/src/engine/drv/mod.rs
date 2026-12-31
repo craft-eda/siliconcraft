@@ -342,6 +342,9 @@ struct Drv<'a> {
     left_block: std::collections::BTreeMap<NetId, String>,
     /// The buffers the waves inserted.
     new_bufs: Vec<InstId>,
+    /// The nets of output ports that a repeater drives since a commit, each with the pin that
+    /// drove it before and drives a new net now.
+    redriven: Vec<(NetId, sc_core::id::PinId)>,
     bufs: Vec<Buf>,
     ladder: Vec<Rung>,
     families: Families,
@@ -564,6 +567,10 @@ impl<'a> Drv<'a> {
                 buffer_nearest_load: armed(DrvFault::BufferNearestLoad),
                 plan_one_sink: armed(DrvFault::PlanOneSink),
                 plan_pin_loads: armed(DrvFault::PlanPinLoads),
+                port_load_stays: armed(DrvFault::PortLoadStays),
+                port_load_any: armed(DrvFault::PortLoadAny),
+                port_load_two: armed(DrvFault::PortLoadTwo),
+                port_load_through: armed(DrvFault::PortLoadThrough),
                 any_family: armed(DrvFault::AnyFamily),
                 resize_largest: armed(DrvFault::ResizeLargest),
                 resize_table_only: armed(DrvFault::ResizeTableOnly),
@@ -592,6 +599,7 @@ impl<'a> Drv<'a> {
             left_shape: BTreeSet::new(),
             left_block: std::collections::BTreeMap::new(),
             new_bufs: Vec::new(),
+            redriven: Vec::new(),
             bufs: Vec::new(),
             ladder: Vec::new(),
             families: Families::default(),
@@ -726,7 +734,7 @@ impl<'a> Drv<'a> {
             faults: self.faults,
         });
         let mut work = st.work;
-        let tried: BTreeSet<NetId> = work.values().flatten().copied().collect();
+        let mut tried: BTreeSet<NetId> = work.values().flatten().copied().collect();
         self.waves(&mut work)?;
         // A last check of the design: what still breaks a limit is named. A net the waves read
         // has no move left; a net they did not read was within its limits when its level came
@@ -737,7 +745,7 @@ impl<'a> Drv<'a> {
         // The nets of the repeaters the repair made are its own: a repeater that the placement of
         // the new cells left over its limit is sized and cut again, until its net meets it or the
         // moves are spent.
-        let mut tried = tried;
+        self.follow_drivers(&mut tried);
         loop {
             let reps: BTreeSet<NetId> =
                 self.out_nets(&self.new_bufs.clone())?.into_iter().collect();
@@ -753,6 +761,7 @@ impl<'a> Drv<'a> {
             tried.extend(again.values().flatten().copied());
             let before = end.total();
             self.waves(&mut again)?;
+            self.follow_drivers(&mut tried);
             (end, left) = self.leftover()?;
             if end.total() >= before {
                 break;
@@ -801,6 +810,17 @@ impl<'a> Drv<'a> {
             ..
         } = self;
         Ok((out, timing, hier, placer, overlay))
+    }
+
+    /// Brings the set of the nets the waves read after the edits that put a repeater in front of an
+    /// output port: the driver the waves read is on a new net, and the net of the port is the
+    /// net of a repeater.
+    fn follow_drivers(&mut self, tried: &mut BTreeSet<NetId>) {
+        let snap = self.db.snapshot();
+        for (net, pin) in self.redriven.drain(..) {
+            tried.remove(&net);
+            tried.extend(*snap.design.pins.net.get(pin.raw()));
+        }
     }
 
     /// Walks the levels of `work` from the highest, each one in three sub-waves.
@@ -1219,7 +1239,7 @@ impl<'a> Drv<'a> {
         self.hier.keep(hier, snap.epoch);
         self.hier.blocked.merge(blocked);
         let left_out: BTreeSet<usize> = applied.left_out.iter().copied().collect();
-        self.note_edited(&edit_nets, &left_out);
+        self.note_edited(planned, &edit_nets, &left_out);
         self.out.buffers += applied.buffers.len() as u64;
         self.out.resizes += applied.resizes.len() as u64;
         self.out.syncs += 1;
@@ -1260,15 +1280,22 @@ impl<'a> Drv<'a> {
     }
 
     /// Records the nets of a commit: the repaired ones, and the ones the guard of the marked
-    /// objects left out.
-    fn note_edited(&mut self, edit_nets: &[NetId], left_out: &BTreeSet<usize>) {
-        for (k, &net) in edit_nets.iter().enumerate() {
+    /// objects left out. `edit_nets` are the nets of the plans with an edit, in their order.
+    fn note_edited(
+        &mut self,
+        planned: &[Planned],
+        edit_nets: &[NetId],
+        left_out: &BTreeSet<usize>,
+    ) {
+        let edited = planned.iter().filter(|p| p.edit.is_some());
+        for (k, (p, &net)) in edited.zip(edit_nets).enumerate() {
             if left_out.contains(&k) {
                 if self.left_guard.insert(net) && self.out.first_left_guard.is_none() {
                     self.out.first_left_guard = Some(net);
                 }
             } else {
                 self.repaired.insert(net);
+                self.redriven.extend(p.redriven.map(|pin| (net, pin)));
             }
         }
     }

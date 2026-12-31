@@ -23,16 +23,19 @@ cell_lef ../../libs/sky130_fd_sc_hd__ha_4.lef
 wire_rc 0.002 0.2
 sdc create_clock -name clk -period 10
 sdc set_input_delay 0 -clock clk [get_ports {a}]
-sdc set_output_delay 0 -clock clk [get_ports {y z}]
+sdc set_output_delay 0 -clock clk [get_ports {y y2 z}]
 die 0 0 1600000 100000
 pin a 0 50000
 pin y 2000 0
+pin y2 2000 0
 pin z 1500000 99000
 place d 1000 50000
 place s 1500000 50000
-module top (a, y, z);
+module top (a, y, y2, z);
   input a;
   output y;
+  output y2;
+  assign y2 = y;
   output z;
   sky130_fd_sc_hd__inv_1 d (.A(a), .Y(y));
   sky130_fd_sc_hd__inv_1 s (.A(y), .Y(z));
@@ -41,7 +44,7 @@ endmodule
 # CHECK-NEXT: place g0 1051519 51244
 # CHECK-NEXT: place g1 599922 51293
 # CHECK-NEXT: place g2 148325 51343
-# CHECK-NEXT: module top (a, y, z);
+# CHECK-NEXT: module top (a, y, y2, z);
 # CHECK:   sky130_fd_sc_hd__buf_2 g0 (
 # CHECK:   sky130_fd_sc_hd__buf_2 g1 (
 # CHECK:   sky130_fd_sc_hd__buf_2 g2 (

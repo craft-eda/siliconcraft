@@ -47,6 +47,15 @@ fn a_long_wire_is_repaired_the_same_at_one_and_four_threads() {
     same_at_one_and_four("a_long_wire_gets_repeaters.sn", "repaired 1 nets");
 }
 
+/// The driver moves to a new net and the net of the port gets a repeater.
+#[test]
+fn the_repeaters_in_front_of_a_port_do_not_depend_on_the_thread_count() {
+    same_at_one_and_four(
+        "a_load_next_to_a_far_output_port_moves_to_the_net_of_the_driver.sn",
+        "2 buffers, 1 resizes",
+    );
+}
+
 #[test]
 fn fanout_regions_are_made_the_same_at_one_and_four_threads() {
     same_at_one_and_four(

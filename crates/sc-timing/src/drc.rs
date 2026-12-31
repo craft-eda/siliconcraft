@@ -740,6 +740,13 @@ impl Timer {
         &self.sv[self.cur].lib.cell(cell).name
     }
 
+    /// Whether vertex `v` is in a `-through` list of an exception. A list that names a net has
+    /// its driver and its sinks.
+    #[must_use]
+    pub fn is_through(&self, v: VertexId) -> bool {
+        self.res.exc_index.is_through(v.0)
+    }
+
     /// How the design-rule check treats the net `n` of the graph.
     #[must_use]
     pub fn net_kind(&self, n: u32) -> NetKind {

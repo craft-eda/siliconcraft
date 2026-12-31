@@ -53,6 +53,10 @@ pub const DP_SINKS: Code = Code::note("OPT0017");
 pub const DP_FALLBACK: Code = Code::note("OPT0031");
 /// A level did not reduce the terminals.
 pub const NO_PROGRESS: Code = Code::warning("OPT0018");
+/// Roots of trees left above one stage of the largest buffer, within the limits of their driver.
+pub const ROOT_OVER_STAGE: Code = Code::note("OPT0300");
+/// A driver is over its slew limit with one buffer input at its pin: no tree meets the limit.
+pub const DRIVER_SLEW: Code = Code::warning("OPT0301");
 /// A net was skipped: its driver is three-state.
 pub const SKIP_TRISTATE: Code = Code::note("OPT0021");
 /// A net was skipped: it is constant.
@@ -600,7 +604,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: NO_PROGRESS,
         summary: "buffer levels stopped without progress",
-        explanation: "A level of the tree did not reduce the number of terminals: every cluster holds one terminal because the terminals are too far apart for one stage of the largest allowed buffer, and the repeaters along the Steiner edges could not bridge them. The message names the net, the segment, the terminals left and the reason the repeaters were not built (too many terminals for `opt.buffer.dp_sinks`, no placement at the candidate step within the limits, or the terminals still do not fit after the repeaters). The tree is left as it is. Severity: warning.",
+        explanation: "A level of the tree did not reduce the number of terminals (every cluster holds one terminal, because the terminals are too far apart for one stage of the largest allowed buffer), and the driver of the net, or one stage of that buffer for a segment that no driver feeds, breaks a limit with them. The message names the net, the segment, the terminals left, the limit that is broken with its value, and what became of the repeaters along the Steiner edges: they were not built (too many terminals for `opt.buffer.dp_sinks`, no placement at the candidate step within the limits, or a logical topology), or they were built and the terminals left still do not fit. The tree is left as it is, and a design-rule repair after it reads the net again. Severity: warning.",
+    },
+    CodeInfo {
+        code: ROOT_OVER_STAGE,
+        summary: "roots of trees above one stage of the largest buffer",
+        explanation: "Under `select = stage` the root of a tree is also asked to be one stage of the largest allowed buffer, which for timed sinks holds its load to the gain target. The levels and the repeaters of these nets stopped with a load above that stage that meets the capacitance, fanout and transition limits of the driver, so no design rule is broken and the tree is kept. The note gives the count and the net that is farthest above its bound. Severity: note.",
+    },
+    CodeInfo {
+        code: DRIVER_SLEW,
+        summary: "driver over its slew limit whatever the tree",
+        explanation: "The driver of the net is over its transition limit (at `opt.buffer.limit_share`) even with one buffer input at its own pin, so no tree of buffers meets the limit. The slew at the inputs of the driver is too large, or the driver is too weak: a repair of the nets in front of it or a larger cell is needed, which the tree step does not make. The tree is left as it is. Severity: warning.",
     },
     CodeInfo {
         code: DP_SINKS,
@@ -1333,7 +1347,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DRV_LEFT_OVER,
         summary: "nets still break a limit after the design-rule repair",
-        explanation: "The design-rule repair ends with nets that still break a slew, capacitance or fanout limit: it read each of them again after its edits and made no gain, so no move is left (the strongest cell of the size list and buffers on the wire do not meet the limit); a driver too weak for its input slews is the usual cause. The note OPT0130 counts the violations. Severity: warning.",
+        explanation: "The design-rule repair ends with nets that still break a slew, capacitance or fanout limit: it read each of them again after its edits and made no gain, so no move is left (the strongest cell of the size list and buffers on the wire do not meet the limit); a driver too weak for its input slews is the usual cause, and so is a port load that stays on the driver because no repeater can go in front of the port (two output ports on one net). The note OPT0130 counts the violations. Severity: warning.",
     },
     CodeInfo {
         code: DRV_BUFFER_UNCLASSIFIED,
@@ -1382,6 +1396,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 181);
+        assert_eq!(CODES.len(), 183);
     }
 }

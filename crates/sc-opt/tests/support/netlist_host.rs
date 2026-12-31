@@ -114,6 +114,7 @@ fn trees_fault_of(name: &str) -> Option<TreesFault> {
         "trees.gain_no_fanout" => TreesFault::GainNoFanout,
         "trees.gain_met_taken" => TreesFault::GainMetTaken,
         "trees.gain_no_fill" => TreesFault::GainNoFill,
+        "trees.no_root_over_note" => TreesFault::NoRootOverNote,
         _ => return None,
     })
 }
@@ -282,8 +283,53 @@ fn engine_fault_of(name: &str) -> Option<EngineFault> {
     })
 }
 
+/// The fault of the design-rule repair that a `MUTATE:` name is.
+fn drv_fault_of(name: &str) -> Option<DrvFault> {
+    Some(match name {
+        "drv.no_clamp" => DrvFault::NoClamp,
+        "drv.no_clamp_propagate" => DrvFault::NoClampPropagate,
+        "drv.clamp_no_update" => DrvFault::ClampNoUpdate,
+        "drv.bidir_moves" => DrvFault::BidirMoves,
+        "drv.driver_cap_for_repeaters" => DrvFault::DriverCapForRepeaters,
+        "drv.no_left_late" => DrvFault::NoLeftLate,
+        "drv.port_load_free" => DrvFault::PortLoadFree,
+        "drv.no_left_over" => DrvFault::NoLeftOver,
+        "drv.resize_slew_only" => DrvFault::ResizeSlewOnly,
+        "drv.resize_no_area" => DrvFault::ResizeNoArea,
+        "drv.buffer_nearest_load" => DrvFault::BufferNearestLoad,
+        "drv.any_family" => DrvFault::AnyFamily,
+        "drv.plan_one_sink" => DrvFault::PlanOneSink,
+        "drv.plan_pin_loads" => DrvFault::PlanPinLoads,
+        "drv.port_load_stays" => DrvFault::PortLoadStays,
+        "drv.port_load_any" => DrvFault::PortLoadAny,
+        "drv.port_load_two" => DrvFault::PortLoadTwo,
+        "drv.port_load_through" => DrvFault::PortLoadThrough,
+        "drv.resize_largest" => DrvFault::ResizeLargest,
+        "drv.resize_table_only" => DrvFault::ResizeTableOnly,
+        "drv.no_slew_cap" => DrvFault::NoSlewCap,
+        "drv.fixed_shape" => DrvFault::FixedShape,
+        "drv.junction_other" => DrvFault::JunctionOther,
+        "drv.region_flat" => DrvFault::RegionFlat,
+        "drv.no_length_margin" => DrvFault::NoLengthMargin,
+        "drv.tristate_tree" => DrvFault::TristateTree,
+        "drv.port_no_floor" => DrvFault::PortNoFloor,
+        "drv.backstop" => DrvFault::Backstop,
+        "drv.no_fallback_note" => DrvFault::NoFallbackNote,
+        "drv.no_requeue" => DrvFault::NoRequeue,
+        "drv.no_dedupe" => DrvFault::NoDedupe,
+        "drv.port_no_fanout" => DrvFault::PortNoFanout,
+        "drv.cross_no_reuse" => DrvFault::CrossNoReuse,
+        "drv.cross_reuse_any" => DrvFault::CrossReuseAny,
+        "drv.no_block_note" => DrvFault::NoBlockNote,
+        _ => return None,
+    })
+}
+
 fn fault_of(name: &str) -> Result<Fault, Failure> {
     if let Some(f) = engine_fault_of(name) {
+        return Ok(f.into());
+    }
+    if let Some(f) = drv_fault_of(name) {
         return Ok(f.into());
     }
     if let Some(f) = trees_fault_of(name) {
@@ -298,37 +344,6 @@ fn fault_of(name: &str) -> Result<Fault, Failure> {
     Ok(match name {
         "repair_design.skip_last_move" => EditFault::SkipLastMove.into(),
         "repair_design.block_resize" => EditFault::BlockResize.into(),
-        "drv.no_clamp" => DrvFault::NoClamp.into(),
-        "drv.no_clamp_propagate" => DrvFault::NoClampPropagate.into(),
-        "drv.clamp_no_update" => DrvFault::ClampNoUpdate.into(),
-        "drv.bidir_moves" => DrvFault::BidirMoves.into(),
-        "drv.driver_cap_for_repeaters" => DrvFault::DriverCapForRepeaters.into(),
-        "drv.no_left_late" => DrvFault::NoLeftLate.into(),
-        "drv.port_load_free" => DrvFault::PortLoadFree.into(),
-        "drv.no_left_over" => DrvFault::NoLeftOver.into(),
-        "drv.resize_slew_only" => DrvFault::ResizeSlewOnly.into(),
-        "drv.resize_no_area" => DrvFault::ResizeNoArea.into(),
-        "drv.buffer_nearest_load" => DrvFault::BufferNearestLoad.into(),
-        "drv.any_family" => DrvFault::AnyFamily.into(),
-        "drv.plan_one_sink" => DrvFault::PlanOneSink.into(),
-        "drv.plan_pin_loads" => DrvFault::PlanPinLoads.into(),
-        "drv.resize_largest" => DrvFault::ResizeLargest.into(),
-        "drv.resize_table_only" => DrvFault::ResizeTableOnly.into(),
-        "drv.no_slew_cap" => DrvFault::NoSlewCap.into(),
-        "drv.fixed_shape" => DrvFault::FixedShape.into(),
-        "drv.junction_other" => DrvFault::JunctionOther.into(),
-        "drv.region_flat" => DrvFault::RegionFlat.into(),
-        "drv.no_length_margin" => DrvFault::NoLengthMargin.into(),
-        "drv.tristate_tree" => DrvFault::TristateTree.into(),
-        "drv.port_no_floor" => DrvFault::PortNoFloor.into(),
-        "drv.backstop" => DrvFault::Backstop.into(),
-        "drv.no_fallback_note" => DrvFault::NoFallbackNote.into(),
-        "drv.no_requeue" => DrvFault::NoRequeue.into(),
-        "drv.no_dedupe" => DrvFault::NoDedupe.into(),
-        "drv.port_no_fanout" => DrvFault::PortNoFanout.into(),
-        "drv.cross_no_reuse" => DrvFault::CrossNoReuse.into(),
-        "drv.cross_reuse_any" => DrvFault::CrossReuseAny.into(),
-        "drv.no_block_note" => DrvFault::NoBlockNote.into(),
         "remove.fixed_goes" => RemoveFault::FixedGoes.into(),
         "remove.port_net_goes" => RemoveFault::PortNetGoes.into(),
         "remove.netlist_candidate" => RemoveFault::NetlistCandidate.into(),

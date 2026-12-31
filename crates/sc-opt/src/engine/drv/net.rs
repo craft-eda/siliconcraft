@@ -37,12 +37,12 @@ use super::region;
 use super::size::{self, Cand};
 use super::wire::{self, Faults, Maker, Rep, Rpt, Stall};
 use crate::buffers::Buf;
-use crate::engine::buftree::{Bn, BufferOut, Kind, LoadIn, dist, from_tree};
+use crate::engine::buftree::{Bn, BufferOut, Item, Kind, LoadIn, dist, from_tree};
 use crate::engine::elmore::load_at_slew;
 use crate::engine::family::Edit;
 use crate::engine::moves::{swappable_data, target_cell_of};
 use crate::engine::read::DrcReader;
-use crate::engine::rebuf::{plan as plan_buffers, tree_of};
+use crate::engine::rebuf::{PortLoad, plan as plan_buffers, plan_with_port, tree_of};
 use crate::plan::ResizePlan;
 use crate::setup::Limits;
 
@@ -88,6 +88,14 @@ pub struct DrvFaults {
     pub plan_one_sink: bool,
     /// The plan of a net reads the wire of the tree of its pin loads, without its port loads.
     pub plan_pin_loads: bool,
+    /// The load of an output port stays on the driver.
+    pub port_load_stays: bool,
+    /// An output port gets repeaters whatever its load is.
+    pub port_load_any: bool,
+    /// An output port gets repeaters next to another output port of its net.
+    pub port_load_two: bool,
+    /// An output port gets repeaters on a net a `-through` list names, whatever its other loads.
+    pub port_load_through: bool,
     /// The buffers of every family stay in the list.
     pub any_family: bool,
     /// The walk's faults.
@@ -252,6 +260,9 @@ pub struct Net {
 pub struct Planned {
     /// The edit.
     pub edit: Option<Edit>,
+    /// The driver pin, when the edit moves it to a new net: a repeater then drives the net of the
+    /// plan, which an output port is bound to.
+    pub redriven: Option<PinId>,
     /// The segments the walk gave up.
     pub stalls: Vec<Stall>,
     /// The limits below what the strongest buffer meets: the limit and the best the buffers give.
@@ -544,6 +555,61 @@ fn pin_loads(n: &Net) -> Vec<usize> {
     (0..n.ns.sinks.len())
         .filter(|&i| n.sink_pins.get(i).copied().flatten().is_some())
         .collect()
+}
+
+/// The output port the walk may put repeaters in front of. A port stays bound to its net, so the
+/// last repeater drives that net and the driver moves to a new one
+/// ([`crate::engine::rebuf::plan_with_port`]). That needs a driver pin that can move, and one net
+/// on which everything is in reach: the driver and every load are pins of the top module on the
+/// net of the port, and the port is the one port there. Every other port load stays on the driver
+/// (an input port that feeds it, two ports of one net, a net through a module boundary). So does
+/// the load of a port above the capacitance limit of every buffer: the net of the port would
+/// break its limit behind a buffer too, and only the driver can be large enough. A port also stays
+/// when an exception names its net ([`through_net`]) and the net has another load: a load that
+/// moves to the new net of the driver is no longer reached through the net of the port, and the
+/// exception would stop covering its paths.
+fn port_in_reach(cx: &Cx<'_>, n: &Net) -> Option<PortLoad> {
+    if cx.p.faults.port_load_stays {
+        return None;
+    }
+    let d = cx.design;
+    let (driver, _, _) = n.ns.driver?;
+    let mut ports = (0..n.ns.sinks.len()).filter(|&i| n.sink_pins[i].is_none());
+    let sink = ports.next()?;
+    let two = cx.p.faults.port_load_two;
+    if ports.next().is_some() && !two {
+        return None;
+    }
+    let port = n.ns.sink_ports.get(sink).copied().flatten()?;
+    let here = |p: PinId| *d.pins.net.get(p.raw()) == Some(n.id);
+    let one_net = d.top == Some(*d.nets.parent.get(n.id.raw()))
+        && (two || cx.hier.ports_of(n.id) == [port])
+        && here(driver)
+        && n.sink_pins.iter().flatten().all(|&p| here(p));
+    let held = cx.p.faults.port_load_any || n.ns.sinks[sink].cap_ff <= repeater_cap_limits(cx, n).1;
+    let covered = !cx.p.faults.port_load_through && n.ns.sinks.len() > 1 && through_net(cx, n);
+    (one_net && held && !covered).then_some(PortLoad { sink, driver })
+}
+
+/// Whether the `-through` lists of the exceptions have the driver and every sink of the net, as
+/// they do when one names the net. Lists that name each of these pins read the same: the port of
+/// such a net then stays on the driver with no need, and no path loses its exception.
+fn through_net(cx: &Cx<'_>, n: &Net) -> bool {
+    let t = cx.rd.drc.timer();
+    t.net_driver(n.flat).is_some_and(|v| t.is_through(v))
+        && n.ns.sink_vertex.iter().all(|&v| t.is_through(VertexId(v)))
+}
+
+/// The loads of the walk: the sinks that are pins, and the output port in reach, with its place
+/// among them.
+fn walk_loads(cx: &Cx<'_>, n: &Net) -> (Vec<usize>, Option<PortLoad>) {
+    let mut idx = pin_loads(n);
+    let port = port_in_reach(cx, n).map(|p| {
+        let k = idx.partition_point(|&i| i < p.sink);
+        idx.insert(k, p.sink);
+        PortLoad { sink: k, ..p }
+    });
+    (idx, port)
 }
 
 fn lowest<'a>(cx: &Cx<'a>) -> Option<&'a Buf> {
@@ -1227,13 +1293,12 @@ fn limits_below(cx: &Cx<'_>, d: &Drvr, loads: &[LoadIn]) -> Vec<(f64, f64)> {
     below
 }
 
-/// The least capacitance limit of the output pins of the buffers a repeater may be, in fF,
-/// under the generic limits of the net `n`; 0 when there are no buffers or none has a limit.
-/// The walk makes a repeater of a buffer of `cx.bufs` only, so the least is taken over them: any
-/// of them drives its segment within it.
-fn repeater_cap_limit(cx: &Cx<'_>, n: &Net) -> f64 {
-    let least = cx
-        .bufs
+/// The least and the largest capacitance limit of the output pins of the buffers a repeater may
+/// be, in fF, under the generic limits of the net `n`: infinite for a buffer without one, and
+/// `(inf, 0)` with no buffers. The walk makes a repeater of a buffer of `cx.bufs` only, so they
+/// are taken over them: any of them drives its segment within the least.
+fn repeater_cap_limits(cx: &Cx<'_>, n: &Net) -> (f64, f64) {
+    cx.bufs
         .iter()
         .map(|b| {
             cx.rd
@@ -1242,15 +1307,14 @@ fn repeater_cap_limit(cx: &Cx<'_>, n: &Net) -> f64 {
                 .max_cap
                 .unwrap_or(f64::INFINITY)
         })
-        .fold(f64::INFINITY, f64::min);
-    if least.is_finite() { least } else { 0.0 }
+        .fold((f64::INFINITY, 0.0), |(lo, hi), l| (lo.min(l), hi.max(l)))
 }
 
 /// The inputs of the walk of the net `n`: the drive resistance of the driver (an input port has
 /// its driving cell's, none without one, and the walk floors it at the strongest buffer's) and
-/// the capacitance limit less the capacitance of the loads that are ports, which stay on the
-/// driver and are not in the tree. A limit the ports use up is 0, which the walk reads as no
-/// capacitance rule on a wire; the published tree counts the port as a load, which is the
+/// the capacitance limit less the capacitance of the port loads that stay on the driver and are
+/// not in the tree ([`port_in_reach`]). A limit those use up is 0, which the walk reads as no
+/// capacitance rule on a wire; the published tree counts every port as a load, which is the
 /// deviation.
 fn walk_env(
     cx: &Cx<'_>,
@@ -1285,7 +1349,9 @@ fn walk_env(
         shape: p.shape,
         wire,
         max_cap: (max_cap - port_cap).max(0.0),
-        rep_max_cap: repeater_cap_limit(cx, n),
+        rep_max_cap: Some(repeater_cap_limits(cx, n).0)
+            .filter(|l| l.is_finite())
+            .unwrap_or(0.0),
         max_length: p.max_length,
         slew_margin_pct: 0.0,
         faults: p.faults.walk,
@@ -1302,8 +1368,10 @@ struct NetWalk {
     stalls: Vec<Stall>,
     /// The limits below what a buffer meets.
     below: Vec<(f64, f64)>,
-    /// The pin of each load of the walk.
+    /// The pin of each load of the walk, none for the output port.
     pins: Vec<Option<PinId>>,
+    /// The output port among the loads of the walk, by its place in `pins`.
+    port: Option<PortLoad>,
 }
 
 /// The walk over the Steiner tree of the net `n` with `d` standing for its driver and `f` the
@@ -1335,7 +1403,7 @@ fn walk_net(
             repair_cap = true;
         }
     }
-    let idx = pin_loads(n);
+    let (idx, port) = walk_loads(cx, n);
     if idx.is_empty() {
         return Ok(None);
     }
@@ -1358,8 +1426,8 @@ fn walk_net(
     let tree = tree_of(n.at, &loads)?;
     // The planning rate of the net: the detour factor of the sinks the timer counts, pins and
     // ports, and the table at the detoured length of the tree of the plan (`tree_of`) over all
-    // of them. The tree the plan walks has the pin loads only, so a net with a port load asks
-    // for the tree of the whole net too.
+    // of them. The tree the plan walks leaves out a port load that stays on the driver, so a net
+    // with one asks for the tree of the whole net too.
     let (length, sinks) = if p.faults.plan_one_sink {
         (tree.length(), 1)
     } else if loads.len() == n.ns.sinks.len() || p.faults.plan_pin_loads {
@@ -1402,6 +1470,7 @@ fn walk_net(
             stalls: Vec::new(),
             below,
             pins,
+            port,
         }));
     };
     Ok(Some(NetWalk {
@@ -1410,6 +1479,7 @@ fn walk_net(
         stalls: walked.stalls,
         below,
         pins,
+        port,
     }))
 }
 
@@ -1442,19 +1512,21 @@ pub fn plan_tree(cx: &Cx<'_>, n: &Net, f: &Facts, hidden: bool) -> Result<Planne
             items: r.items.clone(),
         })
         .collect();
-    let r = plan_buffers(
-        Some(&cx.across()),
-        cx.design,
-        n.id,
-        &w.pins,
-        &bufs,
-        &w.cells,
-    );
+    // A repeater in front of the output port drives the net of the port.
+    let front = w
+        .port
+        .filter(|p| bufs.iter().any(|b| b.items.contains(&Item::Load(p.sink))));
+    let across = cx.across();
+    let r = match front {
+        Some(p) => plan_with_port(&across, cx.design, n.id, &w.pins, &bufs, &w.cells, p),
+        None => plan_buffers(Some(&across), cx.design, n.id, &w.pins, &bufs, &w.cells),
+    };
     note_plan(&mut out, cx.design, r);
+    out.redriven = front.filter(|_| out.edit.is_some()).map(|p| p.driver);
     Ok(out)
 }
 
-/// Whether a pin load of the graph net `flat` is farther from the driver than `max_length` along
+/// Whether a load of the graph net `flat`, a pin or an output port, is farther from the driver than `max_length` along
 /// the Steiner tree (`needRepairWire`). A load whose distance in the plane is over it is, whatever
 /// the tree; the tree is made for the others.
 #[must_use]
@@ -1471,9 +1543,7 @@ pub fn too_long(rd: &DrcReader<'_>, calc: &StageCalc<'_>, flat: u32, max_length:
     let loads: Vec<LoadIn> = ns
         .sinks
         .iter()
-        .zip(&ns.sink_vertex)
-        .filter(|(_, v)| rd.drc.vertex_pin(VertexId(**v)).is_some())
-        .map(|(s, _)| LoadIn {
+        .map(|s| LoadIn {
             at: s.at,
             cap: s.cap_ff,
             fanout: 1.0,

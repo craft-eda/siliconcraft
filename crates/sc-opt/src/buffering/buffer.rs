@@ -1745,12 +1745,26 @@ fn trees(
     // The nets whose tree stopped at a block (`OPT0156`), with the block modules.
     let mut at_blocks = 0_usize;
     let mut block_modules: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    // The nets whose root stays above one stage of the largest buffer (`OPT0300`): the count and
+    // the first net that is farthest above.
+    let mut roots_over: Option<(usize, String, sc_buffer::cluster::Over)> = None;
     for (job, b) in jobs.iter().zip(builds) {
         if let Some(m) = &b.block_stop {
             at_blocks += 1;
             block_modules.insert(m.clone());
         }
         let name = tm.net_name(job.flat);
+        if let Some(over) = b.root_over {
+            match &mut roots_over {
+                None => roots_over = Some((1, name.clone(), over)),
+                Some((n, first, worst)) => {
+                    *n += 1;
+                    if over.ratio() > worst.ratio() {
+                        (*first, *worst) = (name.clone(), over);
+                    }
+                }
+            }
+        }
         out.vg_work += b.vg_work;
         out.vg_candidates += b.vg_candidates;
         for n in b.notes {
@@ -1804,6 +1818,16 @@ fn trees(
             ));
         }
         plans.push(plan);
+    }
+    if let Some((n, name, over)) = roots_over.filter(|_| !armed(TreesFault::NoRootOverNote)) {
+        ctx.env.emit(Diagnostic::new(
+            crate::codes::ROOT_OVER_STAGE,
+            format!(
+                "{n} nets keep a root above one stage of the largest buffer, within the limits \
+                 of their driver: the levels and repeaters do not reduce it further; farthest \
+                 above: `{name}`, {over}"
+            ),
+        ));
     }
     if at_blocks > 0 {
         ctx.env.emit(crate::engine::cross::block_stop_note(

@@ -260,7 +260,7 @@ endmodule
 # CHECK-NEXT: // diag TIM0452: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 # CHECK-NEXT: // diag TIM0419: 1 high-fanout nets have the strip bound of their wire instead of a Steiner tree; first: a
 # CHECK-NEXT: // diag OPT0150: 0 nets are in the tree regime of the step model (gain 4), 0 of them take a tree for the required times of their sinks; the others cannot take a tree
-# CHECK-NEXT: // diag OPT0018: net `a`, segment 0 (module `blk`): a level did not reduce the 1 terminals, they are too far apart for one stage of `sky130_fd_sc_hd__buf_8`, and no repeaters were built: the dynamic program needs no buffer for the stage at the entry; the levels do not fit for another reason; the tree stops here
+# CHECK-NEXT: // diag OPT0018: net `a`, segment 0 (module `blk`): a level did not reduce the 1 terminals and one stage of `sky130_fd_sc_hd__buf_8` does not carry them: the load with the wire, 43.92981352427948 fF, is above the limit 29.348 fF; no repeaters were built: the dynamic program needs no buffer for the stage at the entry; the levels do not fit for another reason; the tree stops here
 # CHECK-NEXT: // diag OPT0005: net `a`: 1 buffers in 1 levels, 1.807 fF left on the driver
 # CHECK-NEXT: // diag OPT0141: net `a`: 21 of 21 sinks have no required time; their clusters are sized by the design-rule limits, with a fanout of at most 50 (the built-in bound of the trees: no limit from the library, the constraints or `opt.max_fanout`)
 # CHECK-NEXT: // diag TIM0304: 1 arcs of kind MinPulseWidth are not timed

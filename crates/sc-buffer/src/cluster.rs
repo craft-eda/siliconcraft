@@ -129,6 +129,15 @@ pub enum Over {
     Slew(f64, f64),
 }
 
+impl Over {
+    /// The value over its limit.
+    #[must_use]
+    pub fn ratio(&self) -> f64 {
+        let (Over::PinCap(v, l) | Over::Fanout(v, l) | Over::Load(v, l) | Over::Slew(v, l)) = *self;
+        v / l
+    }
+}
+
 impl std::fmt::Display for Over {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match *self {

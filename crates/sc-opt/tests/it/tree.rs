@@ -1118,6 +1118,81 @@ fn opt0018_names_the_reason_when_the_repeaters_cannot_bridge() {
     assert!(b.plan.buffers.is_empty());
 }
 
+/// Under `select = stage` two terminals 40,000 units to each side of the driver give it 10 fF: more
+/// than one stage of `BUF2` (8 fF), and no cluster and no repeater takes one away. The driver
+/// holds 100 fF, so the net breaks no rule: no `OPT0018`, and the bound it exceeds is given back.
+/// With a driver of 9 fF the same net is over a limit.
+#[test]
+fn a_root_above_one_stage_within_the_limits_of_its_driver_is_no_warning() {
+    let s = star(2);
+    let snap = s.w.db.snapshot();
+    let hier = Hier::new(&snap.design, &s.w.libs).unwrap();
+    let segs = hier.segments(s.a).unwrap();
+    let at = |i: usize| Point {
+        x: if i == 0 { -40_000 } else { 40_000 },
+        y: 0,
+    };
+    let m = Mock {
+        wire: 0.0001,
+        slew_per_ff: 0.0,
+    };
+    let mut kn = knobs();
+    kn.step_dbu = 200_000;
+    let mut input = input_of(&s.w, &segs, &at, 1.0, Some(driver(100.0)), kn, &m);
+    input.root_stage = true;
+    let b = build_net(&input).unwrap();
+    assert!(b.notes.is_empty(), "{:?}", b.notes);
+    assert!(b.plan.buffers.is_empty());
+    let over = b.root_over.expect("the root is above one stage");
+    assert_eq!(
+        over.to_string(),
+        "the load with the wire, 10 fF, is above the limit 8 fF"
+    );
+
+    input.driver = Some(driver(9.0));
+    let b = build_net(&input).unwrap();
+    assert!(b.root_over.is_none());
+    assert_eq!(count("OPT0018", &b), 1, "{:?}", b.notes);
+    assert!(
+        b.notes[0].message.contains(
+            "the driver does not carry them: the load with the wire, 10 fF, is above the limit 9 fF"
+        ),
+        "{}",
+        b.notes[0].message
+    );
+}
+
+/// A driver whose slew is above its limit with one buffer input at its pin (1 ps for each fF
+/// against a limit of 0.5 ps) is named as that, not as terminals that are too far apart.
+#[test]
+fn a_driver_over_its_slew_limit_at_any_load_is_named() {
+    let s = star(1);
+    let snap = s.w.db.snapshot();
+    let hier = Hier::new(&snap.design, &s.w.libs).unwrap();
+    let segs = hier.segments(s.a).unwrap();
+    let at = |_| Point { x: 100_000, y: 0 };
+    let m = Mock {
+        wire: 0.0001,
+        slew_per_ff: 1.0,
+    };
+    let mut kn = knobs();
+    kn.step_dbu = 20_000;
+    let mut d = driver(DRIVER_CAP);
+    d.max_trans = 0.5;
+    let input = input_of(&s.w, &segs, &at, 1.0, Some(d), kn, &m);
+    let b = build_net(&input).unwrap();
+    assert_eq!(count("OPT0018", &b), 0, "{:?}", b.notes);
+    assert_eq!(count("OPT0301", &b), 1, "{:?}", b.notes);
+    assert!(
+        b.notes[0].message.contains(
+            "the slew of the driver is 1 ps with one input of `BUF1` at its pin, above the limit 0.5 ps"
+        ),
+        "{}",
+        b.notes[0].message
+    );
+    assert!(b.plan.buffers.is_empty());
+}
+
 /// In mode `full` with every sink critical, the hold-out is bounded by half a stage: the rest
 /// is clustered and the driver is served.
 #[test]
