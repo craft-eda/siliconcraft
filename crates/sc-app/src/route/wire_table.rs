@@ -429,9 +429,15 @@ fn core_of(snap: &Snapshot, g: &Groute, rules: &Rules, job: &Job) -> Result<Core
     };
     let all = net_parasitics_pins(g, &inp.rg, &field, &pins_fn).map_err(|e| e.message)?;
     let mut nets: Vec<Option<Arc<RcNet>>> = vec![None; pins.len()];
-    for np in all {
+    // `all` is in the order of the routes. A net whose pins are no longer in the `GCell`s its
+    // route joined (a net split by a buffer, a cell that moved to another `GCell`) has no network
+    // of the table: the source routes it, as it routes a net edited since the table was made.
+    for (np, r) in all.iter().zip(g.routes()) {
         if let Some(n) = &np.network {
             let net = np.rc.net as usize;
+            if !pin_cells_match(r.pins, &pins[net], &inp.rg, area) {
+                continue;
+            }
             nets[net] = Some(Arc::new(rc_net(n, &pins[net], &inp.positions)));
         }
     }
@@ -521,6 +527,32 @@ fn hold_inside(p: Point, area: sc_core::geom::Rect) -> Point {
         x: p.x.clamp(area.lo.x, area.hi.x),
         y: p.y.clamp(area.lo.y, area.hi.y),
     }
+}
+
+/// Whether the `GCell`s of `pins` (held inside `area`) are those a route joined (`stored`, sorted,
+/// no repeats).
+fn pin_cells_match(
+    stored: &[(u16, u16)],
+    pins: &[PinAt],
+    rg: &RouteGrid,
+    area: sc_core::geom::Rect,
+) -> bool {
+    let mut now: Vec<(u16, u16)> = pins
+        .iter()
+        .map(|p| {
+            let q = hold_inside(
+                Point {
+                    x: i32::try_from(p.x).unwrap_or(i32::MAX),
+                    y: i32::try_from(p.y).unwrap_or(i32::MAX),
+                },
+                area,
+            );
+            rg.cell(q, 0).unwrap_or((0, 0))
+        })
+        .collect();
+    now.sort_unstable();
+    now.dedup();
+    now == stored
 }
 
 /// A placement view whose pins are held inside the area of the grid ([`hold_inside`]); the rest is
