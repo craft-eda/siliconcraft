@@ -482,40 +482,48 @@ A slope derived from technology data: a reader that keeps the height and the per
 
 ### Decision
 
-The capacitance of a wire before detailed routing is its expected value under the extraction tables, given how full the tracks of its layer and of the layers around it are. No value of it is fitted on a routed design: every constant is a row of the rules file, the library or a stated assumption, and routed designs only judge the result (`cargo xtask wire-model`). The model is in `sc_rcx_rules::Expect` (the rate of one layer), `sc_grid::rates::RateField` (the rate of every layer in every tile) and `sc_route::wire_model` (the sum over a stored global route). The timer does not read it yet.
+The capacitance of a wire before detailed routing is its expected value under the extraction tables, given how full the tracks of its layer and of the layers around it are, on a geometry that keeps the pins where they are. No value of it is fitted on a routed design: every constant is a row of the rules file, the library or a stated assumption, and routed designs only judge the result (`cargo xtask wire-model`). The model is in `sc_rcx_rules::Expect` (the rate of one layer), `sc_grid::rates::RateField` (the rate of every layer in every tile), `sc_route::wire_model` (the occupancy of the tiles from a stored global route) and `sc_route::wire_geom` (the net sum). The timer does not read it yet.
 
 **Rate.** A wire of a metal at its default width has on each side the row of `Rules::lookup` for the spacing to its nearest neighbour on that side and for the metal above and below it; the capacitance per um is the fringe plus the coupling column of both rows, coupling folded into ground, as `route.extract` adds them, plus the diagonal fringe. The model takes the expectation of those rows over:
 
 - *Neighbours.* Every other track of the layer in the tile is occupied with the probability `p`, independently. The nearest occupied track on one side is then at `k` tracks with the probability `p (1 - p)^(k - 1)` (the geometric law of the first success in independent trials), its spacing is `k` pitches less the width, and no track within the 10 tracks of the pairing window of OpenRCX gives the row of the largest spacing of the tables. At `p = 1` both sides have their neighbour at the track pitch; at `p = 0` neither has one. The capacitance is linear in the rows, so the expectation over the positions along a wire is the expectation over this law. The wire itself is one occupied track: with `s` signal tracks and `b` tracks of supply wires of `N` in the tile, `p = (b + max(s - 1, 0)) / (N - 1)`. The tracks that blockages, via pads, obstructions and pins close are not neighbours: the extraction paints wires only. I found no published pre-route probabilistic extraction in the local library; the law is derived here, not cited.
 - *Context.* The extraction paints the metal above and below on the pixels of a layer (its pitch across its tracks), and only signal wires across the wire and all supply wires. A layer covers the wire with the probability of the share of its tracks that are occupied (signal shares count only for a layer that runs across the wire); the layers are independent, and the nearest covering layer on each side is the context, with the fallbacks of `Context::candidates`.
-- *Diagonal.* For a layer below the wire that runs the way the wire does, within three layers, the part of its wires that no layer up to the wire's covers directly is looked up in `DIAGUNDER` at the gap to the nearest occupied track of the wire's layer that does not cover it, with four positions against the tracks; the capacitance goes to the signal wire. The part that goes to the source wire is left out: it exists only where one overlap carries 0.1 fF, and the model has no overlap lengths.
+- *Diagonal.* For a layer below the wire that runs the way the wire does, within three layers, the part of its wires that no layer up to the wire's covers directly is looked up in `DIAGUNDER` at the gap to the nearest occupied track of the wire's layer that does not cover it, with four positions against the tracks; the capacitance goes to the signal wire as the target. The source wire has it only where one overlap carries 0.1 fF, which takes an overlap of `0.1 / rate` um (4 to 7 um): a run of at least that length has the source term of each layer above it that runs its way, times the share of the wire length of that layer that lies in runs of at least that length in the stored route.
 
-**Occupancy.** The signal tracks of a layer in a tile are the demand of the stored global route (`Groute::demand`, one GCell length per crossed edge) over the length of the tile along the tracks. The supply tracks are the tracks of the open layer less the free tracks with only the special wiring taken out (`UsableBase::wiring_map`).
+**Occupancy.** The signal tracks of a layer in a tile are the demand of the stored global route (`Groute::demand`, one `GCell` length per crossed edge) over the length of the tile along the tracks. The supply tracks are the tracks of the open layer less the free tracks with only the special wiring taken out (`UsableBase::wiring_map`).
 
-**Net sum.** A stored wire runs between GCell centres and is cut at the GCell edges as the demand counts it; its capacitance is its length in each tile times the rate of its layer there, its resistance its length times the `RESOVER` value of the metal, and a via adds the resistance of its stack and no capacitance. A wire inside one GCell has no length. A pin access wire is the distance across the wire of the net that crosses the tile of the pin, else the Manhattan distance to the tile centre, on the lowest layer of the route. A net with no stored wire (all its pins in one GCell) is the half-perimeter of its pins, once. Nets are summed in parallel in chunks, in net order; the result is the same at any thread count.
+**Net sum from the pins.** The stored route gives the layers, the `GCell`s and the joins of its runs; the pins give the ends.
+
+- A run is a straight wire on its layer. Its coordinate across is free in its row or column of `GCell`s; its ends are the points where it meets what it joins: a pin (the along coordinate of the pin) or a run of the other direction that a stack of vias joins it to (the across coordinate of that run, where they cross). Two runs of one direction that a stack joins (a stack that passes a layer with no run) share their coordinate across, and the stack joins them at a point in the `GCell` between their other points. A pin off its run is joined by a stub across it.
+- The free coordinates are those that make the net shortest: each is the point that minimises the sum of the lengths of the runs it joins and the stubs on it, found by four sweeps over the runs, each at the best of its candidate points (the ends of the intervals the joined runs span, the pins, the ends of the span; the median beyond 64). A net across one `GCell` edge is as long as the distance between its pins and not a `GCell` longer.
+- A net with no stored wire (all its pins in one `GCell`) is the minimum-length Steiner tree of its pins (the tree of the timer's estimate), each edge a horizontal part then a vertical one on the lowest horizontal and the lowest vertical layer of the route.
+- A run is its width longer than its centre line (the extraction's wire box), and each stack of vias has a landing pad of one width on each layer between its runs and on the first layer for a pin. The length in each `GCell` is priced at the rate of its layer there.
+- Resistance is the length times the `RESOVER` value of the metal; a stack costs the cuts between its layers, once per pair of joined runs and once per pin (a pin stack starts below the first routing layer: the pin layer, `li1` on sky130, with its cut).
 
 ### Evidence
 
-Inputs: `ibex.minimal` at 8000 ps and `cv32e40p.default` at 8000 ps (no violation after the first detailed route) and `ibex.full` at 20000 ps (3 violations after 64 iterations), sky130, made by `bench corpus pnr --stop-after droute` at the commit of the change (the checkpoint of the first detailed route and the global route it was made from; the checkpoints of earlier runs are of an older format and are not read), extracted by `route.extract` with the rules file of the platform. Per net, over the nets that have a stored route and an extraction, model over extraction; "bias" is the sum over the sum, "rms" the root mean square error in fF, and the last column the 10th to 90th percentile of the ratio. `est` is the estimate of the timer today (the table by length, written as SPEF from the same checkpoint). `model` is the model on the global route with the pin access wires; `det` is the same rates on the layers and the lengths of the detailed route (the wire box of the extraction), which leaves only the spacing, the context and the diagonal; `gr` is the global route wires alone.
+Inputs: `ibex.minimal` at 8000 ps and `cv32e40p.default` at 8000 ps (no violation after the first detailed route) and `ibex.full` at 20000 ps (3 violations after 64 iterations), sky130, made by `bench corpus pnr --stop-after droute` at the commit of the change (the checkpoint of the first detailed route and the global route it was made from; the checkpoints of earlier runs are of an older format and are not read), extracted by `route.extract` with the rules file of the platform. Per net, over the nets that have a stored route and an extraction, model over extraction; "bias" is the sum over the sum, "rms" the root mean square error in fF, and the last column the 10th to 90th percentile of the ratio. `est` is the estimate of the timer today (the table by length, written as SPEF from the same checkpoint). `model` is the model above; `det` is the same rates on the layers and the lengths of the detailed route (the wire box of the extraction), which leaves only the spacing, the context and the diagonal as the target; `gr` is the global route between `GCell` centres, no pins.
 
-| design (nets) | arm | all: bias, rms fF, p10-p90 | nets under 10 um of detailed length: bias, rms fF |
-|---|---|---|---|
-| `ibex.minimal` (13895) | `est` | 0.955, 2.60, 0.77-1.28 | 1.011, 0.22 |
-| | `model` | 1.020, 2.01, 0.82-2.38 | 1.709, 1.03 |
-| | `gr` | 0.929, 2.66, 0.00-1.71 | 1.007, 0.77 |
-| | `det` | 0.986, 0.86, 0.83-1.11 | 0.944, 0.15 |
-| `cv32e40p.default` (20516) | `est` | 0.987, 2.25, 0.79-1.39 | 1.052, 0.22 |
-| | `model` | 1.048, 1.67, 0.85-2.78 | 1.773, 0.94 |
-| | `gr` | 0.947, 2.05, 0.00-1.92 | 1.004, 0.69 |
-| | `det` | 0.992, 0.86, 0.81-1.12 | 0.939, 0.13 |
-| `ibex.full` (204886) | `est` | 0.971, 4.08, 0.77-1.27 | 0.996, 0.21 |
-| | `model` | 1.006, 2.47, 0.85-2.61 | 1.722, 0.99 |
-| | `gr` | 0.933, 3.45, 0.00-1.87 | 1.006, 0.75 |
-| | `det` | 0.990, 1.12, 0.83-1.11 | 0.940, 0.14 |
+| design (nets) | arm | all: bias, rms fF, p10-p90 | under 10 um of detailed length: bias, rms fF | 100 um and more: bias, rms fF |
+|---|---|---|---|---|
+| `ibex.minimal` (13895) | `est` | 0.955, 2.60, 0.77-1.28 | 1.011, 0.22 | 0.946, 6.40 |
+| | `model` | 0.951, 2.08, 0.79-1.32 | 1.048, 0.27 | 0.946, 5.13 |
+| | `gr` | 0.929, 2.66, 0.00-1.71 | 1.007, 0.77 | 0.926, 6.39 |
+| | `det` | 0.986, 0.86, 0.83-1.11 | 0.944, 0.15 | 0.994, 2.01 |
+| `cv32e40p.default` (20516) | `est` | 0.987, 2.25, 0.79-1.39 | 1.052, 0.22 | 0.976, 5.92 |
+| | `model` | 0.974, 1.49, 0.80-1.42 | 1.056, 0.24 | 0.970, 3.85 |
+| | `gr` | 0.947, 2.05, 0.00-1.92 | 1.004, 0.69 | 0.946, 5.15 |
+| | `det` | 0.992, 0.86, 0.81-1.12 | 0.939, 0.13 | 1.001, 2.19 |
+| `ibex.full` (204886) | `est` | 0.971, 4.08, 0.77-1.27 | 0.996, 0.21 | 0.966, 10.79 |
+| | `model` | 0.955, 2.75, 0.82-1.32 | 1.051, 0.24 | 0.951, 7.25 |
+| | `gr` | 0.933, 3.45, 0.00-1.87 | 1.006, 0.75 | 0.932, 8.94 |
+| | `det` | 0.990, 1.12, 0.83-1.11 | 0.940, 0.14 | 0.996, 2.86 |
 
-`det` has an rms error of a third to a quarter of the estimate's and a bias within 1.4 percent; the rates are good. The geometry is not: `gr` is 5 to 7 percent low in the sum (the global route length is 0.90 to 0.92 of the detailed length for nets above 10 um) and has no capacitance for the nets that have no stored wire (p10 = 0), and `model` is 1.7 times the extraction for the nets under 10 um, where a net across one GCell edge is charged the length of a whole GCell between centres and then an access wire on top; the estimate is better than any arm that reads the global route for those nets (bias 1.0 to 1.05, rms 0.2 fF). For nets of 100 um and more `model` has rms 3.6 to 6.0 fF against 5.9 to 10.8 for the estimate.
+The error splits into three. The rates are good: `det` has a bias within 1.4 percent and an rms error of a third to a quarter of the estimate's. The geometry of the model is shorter than the detailed route: its length is 0.93, 0.95 and 0.94 of the detailed length over all nets (1.07 under 10 um, 0.92 to 0.95 above 30 um), the global route alone 0.91 to 0.92. The model is as good as the estimate in bias and better in rms and in the tail: for nets of 100 um and more the rms error is 5.1, 3.9 and 7.3 fF against 6.4, 5.9 and 10.8. For nets under 10 um the estimate is as good (rms 0.2 fF).
 
-By table group, the terms of the extraction against the model (`--terms`; `route.extract` writes the sums by group, and a probe of the extraction sums the length by context and by distance to the nearest neighbour, by metal and by class of fill): the wire terms without the diagonal are 0.996, 1.001 and 0.997 of the extraction on the three designs, the diagonal is 2.5 to 2.9 percent of the capacitance and the model has 0.63, 0.69 and 0.72 of it.
+What the detailed route has that the global route does not: 12.9 wire boxes per net (180000 on `ibex.minimal`), whose overhang is 4.5 percent of the length, jogs and access wires. The model has the overhang of each run and the pads of each stack; the number of the other segments is a result of the track assignment and the repair of the detailed route, and no law of it is derived from the global route, so the rest, 5 to 7 percent of the length, is left.
+
+By table group, the terms of the extraction against the model (`--terms`; a probe of the extraction sums the length by context and by distance to the nearest neighbour, by metal and by class of fill): the wire terms without the diagonal are 0.996, 1.001 and 0.997 of the extraction on the three designs; the diagonal is 2.5 to 2.9 percent of the capacitance and the target part of it is 0.63, 0.69 and 0.72 of it.
 
 Setup slack over all endpoints, the capacitance of each data net written as SPEF on the Steiner trees of the estimate (the resistance of the estimate; "C and R" also takes the resistance sum of the model), against the extraction of the data nets with the clock nets on the estimate (mean error is model minus reference, in ps):
 
@@ -523,26 +531,27 @@ Setup slack over all endpoints, the capacitance of each data net written as SPEF
 |---|---|---|---|---|
 | `ibex.minimal` (2287, -305.4) | `est` | +116.6 | 149.4 | -107.2 |
 | | `det` (the ceiling of any geometry) | -1.9 | 46.5 | -305.6 |
-| | `det`, C and R | +13.7 | 39.9 | -295.7 |
-| | `model` | -118.9 | 165.0 | -707.2 |
-| | `model`, C and R | -103.0 | 145.7 | -690.2 |
+| | `model` | +78.7 | 116.5 | -235.5 |
+| | `model`, C and R | +82.7 | 116.4 | -226.3 |
 | | exact extracted C | -13.4 | 20.5 | -313.0 |
 | `cv32e40p.default` (2310, -226.9) | `est` | +35.9 | 103.8 | +0.6 |
 | | `det` | +5.2 | 35.9 | -181.2 |
-| | `det`, C and R | +12.8 | 36.8 | -164.1 |
-| | `model` | -129.0 | 174.2 | -419.6 |
-| | `model`, C and R | -121.6 | 166.6 | -415.6 |
+| | `model` | +66.4 | 101.4 | -78.8 |
+| | `model`, C and R | +63.8 | 99.5 | -72.4 |
 | | exact extracted C | -4.3 | 13.9 | -229.3 |
 | `ibex.full` (68440, -760.4) | `est` | +313.2 | 366.9 | +0.9 |
 | | `det` | -61.6 | 140.2 | -758.1 |
-| | `det`, C and R | +113.5 | 135.8 | -652.4 |
-| | `model` | -56.3 | 156.5 | -877.8 |
-| | `model`, C and R | +46.4 | 113.3 | -759.1 |
+| | `model` | +322.2 | 375.0 | -315.8 |
+| | `model`, C and R | +423.6 | 459.1 | -235.2 |
 | | exact extracted C | -162.2 | 204.2 | -868.8 |
 
-The reference is the extraction of the data nets (its network, R and topology) with the clock nets left on the estimate. The exact-C row is the estimate trees with the capacitance of each data net scaled to its extracted total, and the estimate resistance; with the resistance sum of the model it is +0.8, +3.2 and +1.9 ps on the three designs: the resistance of the estimate is the part of the error that remains on `ibex.full` (-162 ps), and the sum of the resistances of the model is not enough for it either (0.57 to 0.62 of the extraction). A bias of 1 percent in the capacitance costs 17 to 20 ps of mean slack on the two small designs and 77 ps on `ibex.full`.
+The reference is the extraction of the data nets (its network, R and topology) with the clock nets left on the estimate. The exact-C row is the estimate trees with the capacitance of each data net scaled to its extracted total, and the estimate resistance; with the resistance sum of the model instead it is +0.8, +3.2 and +1.9 ps on the three designs. The model has the worst slack nearer to the reference than the estimate has (70, 148 and 445 ps from it against 198, 227 and 761), but it is optimistic in the mean: a bias of 1 percent of the capacitance costs 17 to 20 ps of mean slack on the two small designs and 77 ps on `ibex.full`, and the model is 3 to 5 percent short in the sum, which is its length. `det` has no length error and is the ceiling: -2, +5 and -62 ps.
 
-Cost of the model (the rate field and the sum over all nets, best of three, on a loaded host): `ibex.full` (85849 tiles, 5 layers, 204886 nets) 0.93 s at 1 thread and 0.19 s at 8 threads (1.2 s of CPU, parallel efficiency 0.6); `ibex.minimal` 0.05 s and 0.016 s; `cv32e40p.default` 0.07 s and 0.016 s. The diagonal term makes the field about five times more expensive than the rows alone. The peak resident set of the command is 346 MiB after loading `ibex.full` and 2204 MiB at the end, which includes the extraction.
+The nets on the worst paths of `ibex.full` (the 3000 worst endpoints of the reference: 2823 nets, 81 percent with a driver that delays 6 ps or more per fF, `buf_1`, delay buffers and the weakest gates, mostly on `met2` and `met3`, over a third of them 100 um or more long): the first-order error (the delay per fF of each driver times the capacitance error of its net, summed over the nets once) is -3.8 ns for `det`, -22.9 ns for `model` and -25.5 ns for `est`. Of the -3.8 ns of `det`, the diagonal term is -6.2 ns (the extraction has 4540 fF of it on these nets, `det` 3110 fF) and all other terms +2.4 ns; for nets of 100 um and more the two are -5.5 and +5.9 ns, so the capacitance of these nets is right by a cancellation, and the diagonal source term is what the model adds. The other terms are +7.1 ns at a fill of 0.7 and more and -2.9 ns and -1.1 ns below 0.55 and below 0.4: too many neighbours at one track where the tracks are full and too few where they are free. That is the signature of clustering of the occupancy inside a tile (the share of neighbours at one track is 0.40 against 0.19 at low fill on metal 4). No law of it follows from the global route: it is where the detailed router puts the wires of a `GCell` on its tracks, which the stored route (a `GCell` and a layer) does not say, so the occupancy is left independent. What is left of the error on these nets in `model` is their length (-22.7 ns of -22.9 for nets of 100 um and more): the model is 7 percent shorter than the detailed route there.
+
+Resistance (`ibex.minimal`, kOhm summed over all nets, extraction against model): the extraction has 1314.6, of which the vias are 724.5 (the cut from `li1` to `met1` at every pin 418.3, `met1` to `met2` 250.4, `met2` to `met3` 53.0, higher 2.8) and the wires 590.1 (`met1` 235.5, `met2` 307.0, `met3` 27.4, `met4` 20.0), and 25 (1.9 percent) dangles, on no path between pins. The pin cut is next to a pin node and on the path of that sink. With the stacks of the vias of the global route only, with no cut at the pin, the model had the vias at 154 against 724 and 0.54 of the extraction in all. With the stack of every join and every pin it has 682.7 kOhm of vias (0.94 of the extraction) and 496.9 of wires (0.84: the length), and 0.90, 0.92 and 0.89 of the extraction in all on the three designs; the part that is missing is the wire length and the vias of the jogs of the detailed route. The sum over all wires and vias is not the resistance of a path: the timer needs the tree.
+
+Cost of the model (the rate field and the sum over all nets, best of three, on a loaded host): `ibex.full` (85849 tiles, 5 layers, 204886 nets) 2.7 s at 1 thread and 0.44 s at 8 threads (3.3 s of CPU, parallel efficiency 0.9); `ibex.minimal` 0.20 s and 0.05 s; `cv32e40p.default` 0.31 s and 0.06 s. The Steiner tree of the nets with no stored wire, the join graph of the runs and the diagonal term are most of it. The peak resident set of the command is 346 MiB after loading `ibex.full` and 2210 MiB at the end, which includes the extraction.
 
 ### How the spacing rule was corrected
 
@@ -550,11 +559,11 @@ A first version of the occupancy took the tracks that blockages, special via pad
 
 ### Known gaps
 
-- The tile grain of the global route and the pin access wires, above: nets under 10 um are 1.7 times the extraction.
-- The diagonal term is 0.63 to 0.72 of the extraction: the part that goes to the source wire is not modelled.
-- The laws still differ from the extraction's by class of fill (the share of neighbours at one track is 0.40 against 0.19 at low fill on metal 4; the real tracks are clustered inside a tile), and the errors cancel in the sum.
+- The length: the model is 5 to 7 percent shorter than the detailed route, which has jogs, access wires and detours the global route does not show.
+- The occupancy inside a tile is clustered, and the errors by fill cancel in the sum.
 - Both sides of a wire take its own context, where the extractor reads the row of the lower neighbour for the pair; a neighbour of another width, a wire of the same net next to it and tracks off the grid are not modelled.
-- The resistance is the sum over the pieces, not along a path: it is 0.57 to 0.62 of the extraction because the wire box, the vias of the bends and the pin stubs are not all in the sum.
+- The diagonal source term assumes the overlap blocks are as long as the runs.
+- The resistance is a sum, not a path.
 
 ## Revisit when
 
