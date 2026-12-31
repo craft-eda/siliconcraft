@@ -145,6 +145,22 @@ const EXPECTED: &[(&str, &str)] = &[
         "declared-twice: `v` is declared twice in one scope",
     ),
     (
+        "reversed_select_assign",
+        "reversed-select: select [0:3] runs against the declared range, [3:0]",
+    ),
+    (
+        "reversed_select_comb",
+        "reversed-select: select [0:3] runs against the declared range, [3:0]",
+    ),
+    (
+        "reversed_select_unpacked",
+        "reversed-select: select [2:1] runs against the declared range, [0:3]",
+    ),
+    (
+        "reversed_select_vcs",
+        "reversed-select: select [0:3] runs against the declared range, [3:0]",
+    ),
+    (
         "static_generate",
         "unsupported-construct: astli does not lower a block's variable that is read before it is written to hardware",
     ),
