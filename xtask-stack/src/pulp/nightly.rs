@@ -3,20 +3,109 @@
 //! The file has one list of variants for each stage of `bench/corpus/pnr-budgets.toml`: a
 //! variant in the list of `synth` runs to the end of synthesis and no further. A variant is in
 //! one list. Every stage reads the constraint file, so a variant needs its sky130 period.
+//!
+//! The tables `[orfs.<kit>]` of the same file list the variants of the recorded runs of the
+//! reference flow (`bench corpus orfs-nightly`): `pnr` for the whole flow (target
+//! `orfs-pnr-<kit>`) and `front` for the placed front (`orfs-front-<kit>`).
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use serde::Deserialize;
 
 use super::budget::{Budgets, PLACEMENT};
 use super::host::read;
 use super::kit::Kit;
-use super::rtl_bench::Manifest;
+use super::pnr::Flow;
+use super::rtl_bench::{self, Manifest};
 use super::set::MANIFEST;
 
 /// The list file.
 pub(crate) const NIGHTLY: &str = "bench/corpus/nightly.toml";
+
+/// The text of the list: the targets of ORFS are read from the commit that is built.
+const NIGHTLY_TOML: &str = include_str!("../../../bench/corpus/nightly.toml");
+
+/// The variants of the recorded runs of the reference flow on one kit.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct OrfsLists {
+    /// The whole flow to the end of the clock tree, one row for each variant.
+    pub pnr: Vec<String>,
+    /// The placed front: one run for each front target of each variant (sky130 only).
+    pub front: Vec<String>,
+}
+
+/// The `[orfs.<kit>]` tables of the list text, by kit id.
+fn orfs_tables(list: &str) -> Result<BTreeMap<String, OrfsLists>> {
+    let mut t: toml::Table = toml::from_str(list).with_context(|| format!("parsing {NIGHTLY}"))?;
+    let Some(orfs) = t.remove("orfs") else {
+        return Ok(BTreeMap::new());
+    };
+    orfs.try_into()
+        .with_context(|| format!("{NIGHTLY}: the tables `[orfs.<kit>]`"))
+}
+
+/// The lists of the stages of the list text (the `[orfs.<kit>]` tables left out).
+fn stage_lists(list: &str) -> Result<BTreeMap<String, Vec<String>>> {
+    let mut t: toml::Table = toml::from_str(list).with_context(|| format!("parsing {NIGHTLY}"))?;
+    t.remove("orfs");
+    toml::Value::Table(t)
+        .try_into()
+        .with_context(|| format!("parsing {NIGHTLY}"))
+}
+
+/// The lists of the recorded runs of ORFS by kit, checked against the manifest: every kit has a
+/// reference flow, every variant is in the manifest, runs place and route and has the period of
+/// its kit, and a `front` list is sky130 only and has the front targets of ORFS complete.
+fn checked_orfs(list: &str, manifest: &Manifest) -> Result<BTreeMap<String, OrfsLists>> {
+    let tables = orfs_tables(list)?;
+    for (name, lists) in &tables {
+        let kit = Kit::named(name).with_context(|| format!("{NIGHTLY}: [orfs.{name}]"))?;
+        if let Some(why) = &kit.facts().no_orfs_flow {
+            bail!("{NIGHTLY}: [orfs.{name}]: the kit has no reference flow: {why}");
+        }
+        for (what, ids) in [("pnr", &lists.pnr), ("front", &lists.front)] {
+            for (i, id) in ids.iter().enumerate() {
+                if ids[..i].contains(id) {
+                    bail!("{NIGHTLY}: [orfs.{name}] {what}: {id} is listed twice");
+                }
+                let Some(v) = manifest.variant.iter().find(|v| &v.id == id) else {
+                    bail!("{NIGHTLY}: [orfs.{name}] {what}: {id} is not a variant of {MANIFEST}");
+                };
+                if !v.pnr {
+                    bail!(
+                        "{NIGHTLY}: [orfs.{name}] {what}: {id} does not run place and route in {MANIFEST}"
+                    );
+                }
+                if v.period_of(kit).is_none() {
+                    bail!(
+                        "{NIGHTLY}: [orfs.{name}] {what}: {id} has no {name} period in {MANIFEST}"
+                    );
+                }
+                if what == "front" {
+                    rtl_bench::front_targets_complete(v, kit, Flow::Orfs)
+                        .with_context(|| format!("{NIGHTLY}: [orfs.{name}] front"))?;
+                }
+            }
+        }
+    }
+    Ok(tables)
+}
+
+/// The lists of the recorded runs of ORFS of the committed list, by kit id, without the manifest
+/// (the targets that `bench corpus stale` plans); `orfs_lists` checks them against the manifest.
+pub(crate) fn orfs_tables_built_in() -> Result<BTreeMap<String, OrfsLists>> {
+    orfs_tables(NIGHTLY_TOML)
+}
+
+/// The lists of the recorded runs of ORFS in the list of the repository at `root`, checked
+/// against its manifest, by kit id.
+pub(crate) fn orfs_lists(root: &Path) -> Result<BTreeMap<String, OrfsLists>> {
+    let manifest = Manifest::parse(&read(&root.join(MANIFEST))?)?;
+    checked_orfs(&read(&root.join(NIGHTLY))?, &manifest)
+}
 
 /// The variants of the nightly and the stage each one runs to.
 pub(crate) type Stages = BTreeMap<String, String>;
@@ -26,8 +115,7 @@ pub(crate) type Stages = BTreeMap<String, String>;
 /// runs past synthesis one that runs place and route, a variant that runs synthesis or more one
 /// with a sky130 period. The ids are in the order of the file, stage by stage.
 fn checked(list: &str, manifest: &Manifest, budgets: &Budgets) -> Result<Vec<(String, String)>> {
-    let lists: BTreeMap<String, Vec<String>> =
-        toml::from_str(list).with_context(|| format!("parsing {NIGHTLY}"))?;
+    let lists = stage_lists(list)?;
     for stage in lists.keys() {
         if budgets.rank(stage).is_err() {
             let names: Vec<&str> = budgets.stage.iter().map(|s| s.name.as_str()).collect();
@@ -224,6 +312,45 @@ mod tests {
             e.to_string().contains("ibex.full is in the lists of"),
             "{e}"
         );
+    }
+
+    #[test]
+    fn the_committed_orfs_tables_are_valid_and_the_stage_lists_ignore_them() {
+        let lists = orfs_lists(&repo()).unwrap();
+        let sky = &lists["sky130"];
+        assert_eq!(
+            sky.front,
+            ["ibex.minimal", "cvfpu.fp32_fma", "serial_link.default"]
+        );
+        assert!(
+            sky.pnr
+                .iter()
+                .all(|v| manifest().variant.iter().any(|m| &m.id == v))
+        );
+        // The tables do not enter the stages: the list of the stages is the same without them.
+        assert_ne!(nightly_stages(&repo()).unwrap().len(), 0);
+        assert_eq!(orfs_tables_built_in().unwrap(), lists);
+    }
+
+    #[test]
+    fn an_orfs_table_with_a_bad_list_is_an_error() {
+        let m = manifest();
+        let err = |text: &str| checked_orfs(text, &m).unwrap_err().to_string();
+        assert_eq!(
+            err("[orfs.sky130]\npnr = [\"no.such\"]"),
+            format!("{NIGHTLY}: [orfs.sky130] pnr: no.such is not a variant of {MANIFEST}")
+        );
+        assert_eq!(
+            err("[orfs.sky130]\npnr = [\"ibex.minimal\", \"ibex.minimal\"]"),
+            format!("{NIGHTLY}: [orfs.sky130] pnr: ibex.minimal is listed twice")
+        );
+        // A variant of no front: cv32e40p has no minimum period of ORFS.
+        let e = err("[orfs.sky130]\nfront = [\"cv32e40p.default\"]");
+        assert!(e.contains("[orfs.sky130] front"), "{e}");
+        // The kit without a reference flow, an unknown key and an unknown kit.
+        assert!(err("[orfs.asap7-mvt]\npnr = []").contains("has no reference flow"));
+        assert!(err("[orfs.sky130]\nfrontat = []").contains("the tables `[orfs.<kit>]`"));
+        assert!(err("[orfs.nokit]\npnr = []").contains("[orfs.nokit]"));
     }
 
     #[test]

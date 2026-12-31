@@ -74,6 +74,7 @@ jobs:
     outputs:
       run: ${{ steps.stale.outputs.pnr }}
       sha: ${{ steps.stale.outputs.sha }}
+      orfs: ${{ steps.stale.outputs.orfs }}
       created: ${{ steps.create.outputs.created }}
       vm: ${{ env.VM_NAME }}
     steps:
@@ -204,7 +205,7 @@ jobs:
       # beside the flow at low priority, never fail a design, and are counted in the job summary
       # like the row hooks. The bucket is checked by the probe above.
       - name: Place and route
-        timeout-minutes: 1080
+        timeout-minutes: 1020
         run: |
           hook="nix develop .#nightly -c cargo xtask bench rows up --sha $SHA --dir $RUN_DIR --optional"
           snap="nice -n 15 nix develop .#nightly -c cargo xtask bench snapshot --sha $SHA --optional"
@@ -219,6 +220,19 @@ jobs:
         run: >
           nix develop .#synth -c cargo xtask bench corpus pnr-assemble --run-dir "$RUN_DIR"
           --record --summary "$RUNNER_TEMP/pnr.md"
+      # The stale ORFS targets (`orfs` of `bench corpus stale`, the tables `[orfs.<kit>]` of
+      # `bench/corpus/nightly.toml`) are recorded in the shell `.#ref`, which has the flow
+      # (`SC_ORFS`, `SC_OPENROAD`, `SC_YOSYS`), one run for each target after the sweep above. The
+      # runner stops a stage after 7200 s and the step has a limit of its own, so the steps after
+      # it still run. A target that fails does not fail the job; its result is missing from the
+      # pull request.
+      - name: Record the stale ORFS targets
+        if: always() && needs.plan.outputs.orfs != ''
+        continue-on-error: true
+        timeout-minutes: 60
+        env:
+          ORFS_TARGETS: ${{ needs.plan.outputs.orfs }}
+        run: nix develop .#ref -c cargo xtask bench corpus orfs-nightly --targets "$ORFS_TARGETS"
       # The result files go to the public bucket, each one read back and checked before the file is
       # deleted; the pull request then carries the entries. A file that is not proved stays in
       # the tree, so the pull request carries the file itself and nothing is lost, and the step

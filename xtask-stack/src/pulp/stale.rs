@@ -13,7 +13,7 @@ use anyhow::{Context, Result, bail};
 use super::kit::Kit;
 use super::pnr;
 
-mod orfs;
+pub(super) mod orfs;
 use crate::result_store::{self, Run};
 
 /// The paths whose change makes a recorded result out of date.
@@ -212,11 +212,22 @@ pub(crate) fn stale(root: &Path, main: &str, force: bool) -> Result<Stale> {
     })
 }
 
-/// The state of every ORFS target (`orfs-pnr-<kit>`, `orfs-front-<kit>`, `orfs-frontat-<kit>`):
+/// The state of every ORFS target (`orfs-pnr-<kit>`, `orfs-front-<kit>`, those of the tables
+/// `[orfs.<kit>]` of `bench/corpus/nightly.toml`):
 /// out of date when a path of `ORFS_INPUTS` or the table or the periods of its kit changed since
 /// its newest result (see `orfs`). An error is the reason of its target and stops no other.
 pub(crate) fn stale_orfs(root: &Path, main: &str, force: bool) -> Vec<Stale> {
-    orfs::targets()
+    let targets = match orfs::targets() {
+        Ok(t) => t,
+        // The list is the one built in: a bad one is the reason of a target of its own.
+        Err(e) => {
+            return vec![Stale {
+                target_id: "orfs-lists",
+                reason: Some(Reason::Error(format!("{e:#}"))),
+            }];
+        }
+    };
+    targets
         .into_iter()
         .map(|(kit, target_id)| {
             let state = newest(root, target_id).and_then(|recorded| {
@@ -241,8 +252,9 @@ fn plan(root: &Path, main: &str, force: bool) -> Result<(Stale, Vec<Stale>)> {
 
 /// The text appended to `GITHUB_OUTPUT`: `pnr` is true when the target is stale, `orfs` lists the
 /// ORFS targets that are (comma separated, empty when none). The job `bench` follows `pnr` only:
-/// it runs on the shell of the synthesis flow, which has no ORFS (`SC_ORFS`, `SC_OPENROAD`), so
-/// a stale ORFS target is recorded by `bench corpus pnr --flow orfs` in the shell `.#ref`.
+/// its sweep runs on the shell of the synthesis flow, which has no ORFS (`SC_ORFS`,
+/// `SC_OPENROAD`), and a step in the shell `.#ref` after it records the stale ORFS targets
+/// (`bench corpus orfs-nightly`).
 fn github_output(state: &Stale, orfs: &[Stale], sha: &str) -> String {
     let due: Vec<&str> = orfs
         .iter()
@@ -630,7 +642,7 @@ mod tests {
         git_ok(&root, &["add", "-A"]);
         git_ok(&root, &["commit", "-q", "-m", "inputs"]);
         let base = git_ok(&root, &["rev-parse", "HEAD"]);
-        for (_, t) in orfs::targets() {
+        for (_, t) in orfs::targets().unwrap() {
             let d = root.join(crate::pulp::set::RESULTS_DIR).join(t);
             std::fs::create_dir_all(&d).unwrap();
             std::fs::write(
@@ -669,6 +681,7 @@ mod tests {
 
     fn of_kit(kit: Kit) -> Vec<&'static str> {
         orfs::targets()
+            .unwrap()
             .into_iter()
             .filter(|(k, _)| *k == kit)
             .map(|(_, t)| t)
@@ -676,17 +689,19 @@ mod tests {
     }
 
     #[test]
-    fn the_orfs_targets_are_the_three_of_each_kit_with_a_flow() {
-        let t = of_kit(Kit::SKY130);
+    fn the_orfs_targets_are_those_of_the_nightly_tables() {
         assert_eq!(
-            t,
-            [
-                "orfs-pnr-sky130",
-                "orfs-front-sky130",
-                "orfs-frontat-sky130"
-            ]
+            of_kit(Kit::SKY130),
+            ["orfs-pnr-sky130", "orfs-front-sky130"]
         );
-        assert!(of_kit(Kit::ASAP7).contains(&"orfs-frontat-asap7"));
+        // No `[orfs.asap7]` table, and nothing records the runs of `--front-at`.
+        assert_eq!(of_kit(Kit::ASAP7).len(), 0);
+        assert!(
+            orfs::targets()
+                .unwrap()
+                .iter()
+                .all(|(_, t)| !t.contains("frontat"))
+        );
     }
 
     #[test]
@@ -702,7 +717,7 @@ mod tests {
     /// Every ORFS target is stale, with exactly `files` as the reason.
     fn assert_all_changed(r: &Repo, files: &[&str]) {
         let got = orfs_stale(r);
-        assert_eq!(got.len(), orfs::targets().len(), "{got:?}");
+        assert_eq!(got.len(), orfs::targets().unwrap().len(), "{got:?}");
         assert!(got.values().all(|c| c == files), "{got:?}");
     }
 
@@ -775,6 +790,7 @@ mod tests {
     #[test]
     fn a_period_marks_the_targets_of_its_kit_only() {
         let periods = "bench/corpus/rtl-bench-periods.toml";
+        // A kit that has no target takes no part.
         let r = orfs_repo();
         edit(
             &r,
@@ -782,11 +798,7 @@ mod tests {
             EARL,
             "period_ps = { sky130 = 10000, asap7 = 10001 }",
         );
-        assert_kit_only(
-            &r,
-            Kit::ASAP7,
-            "bench/corpus/rtl-bench-periods.toml (asap7)",
-        );
+        assert!(orfs_stale(&r).is_empty());
         let r = orfs_repo();
         edit(
             &r,

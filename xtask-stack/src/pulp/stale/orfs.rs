@@ -1,5 +1,5 @@
-//! The staleness of the recorded ORFS targets (`orfs-pnr-<kit>`, `orfs-front-<kit>`,
-//! `orfs-frontat-<kit>`).
+//! The staleness of the recorded ORFS targets (`orfs-pnr-<kit>`, `orfs-front-<kit>`): the targets
+//! that the tables `[orfs.<kit>]` of `bench/corpus/nightly.toml` list.
 //!
 //! A target is out of date when, between the commit of its newest result and `main`, a path of
 //! `ORFS_INPUTS` changed (`git diff`: the pins and builds of `nix/`, `flake.lock`, the corpus
@@ -13,6 +13,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 
 use super::super::kit::Kit;
+use super::super::nightly;
 use super::super::pnr::orfs::ORFS_INPUTS;
 use super::super::pnr::{self, Flow, FrontMode};
 use super::super::results::sha256_hex;
@@ -35,19 +36,26 @@ const SHARED: &[&str] = &[
     "pnr_relaxed_ps",
 ];
 
-/// The kits that have a reference flow and their ORFS targets: the whole flow, the front and the
-/// runs at chosen periods.
-pub(crate) fn targets() -> Vec<(Kit, &'static str)> {
+/// The ORFS targets that the nightly runs, with their kit: `orfs-pnr-<kit>` for a kit with a
+/// `pnr` list and `orfs-front-<kit>` for one with a `front` list in `bench/corpus/nightly.toml`.
+/// The runs of `--front-at` have no list: nothing records them.
+///
+/// # Errors
+/// The tables of the list do not parse or name an unknown kit.
+pub(crate) fn targets() -> Result<Vec<(Kit, &'static str)>> {
     let mut v = Vec::new();
-    for kit in Kit::all() {
-        if kit.facts().no_orfs_flow.is_some() {
-            continue;
-        }
-        for mode in [FrontMode::Off, FrontMode::Front, FrontMode::FrontAt] {
-            v.push((kit, pnr::target_for(Flow::Orfs, kit, mode)));
+    for (name, lists) in nightly::orfs_tables_built_in()? {
+        let kit = Kit::named(&name)?;
+        for (list, mode) in [
+            (&lists.pnr, FrontMode::Off),
+            (&lists.front, FrontMode::Front),
+        ] {
+            if !list.is_empty() {
+                v.push((kit, pnr::target_for(Flow::Orfs, kit, mode)));
+            }
         }
     }
-    v
+    Ok(v)
 }
 
 /// The text of `path` at `rev`; empty when the commit has no such file.

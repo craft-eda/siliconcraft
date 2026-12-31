@@ -23,6 +23,7 @@ pub(crate) mod macros;
 pub(crate) mod module_names;
 pub(crate) mod nightly;
 pub(crate) mod openroad;
+mod orfs_nightly;
 pub(crate) mod phases;
 pub(crate) mod pnr;
 pub(crate) mod proc;
@@ -218,6 +219,19 @@ pub enum Action {
         /// Write the Markdown summary (the file `bot results-pr` takes) to this file.
         #[arg(long, value_name = "FILE")]
         summary: Option<PathBuf>,
+    },
+    /// Runs the stale ORFS targets of the nightly: for each target of `--targets` (the `orfs`
+    /// output of `stale`, comma separated; empty runs nothing) `bench corpus pnr --flow orfs
+    /// --record` on the variants of the table `[orfs.<kit>]` of `bench/corpus/nightly.toml`.
+    /// A failed target does not stop the others and fails the command at the end. Needs
+    /// `nix develop .#ref`.
+    OrfsNightly {
+        /// The targets to run, comma separated (`orfs-pnr-<kit>`, `orfs-front-<kit>`).
+        #[arg(long, value_delimiter = ',', value_name = "TARGET[,TARGET...]")]
+        targets: Vec<String>,
+        /// Print the commands and run none.
+        #[arg(long)]
+        dry: bool,
     },
     /// Tells whether the newest result of the place-and-route sweep is out of date: no result,
     /// a dirty one, a commit that is not on `--main`, or a change to the inputs of the sweep
@@ -729,6 +743,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             },
         )
         .map(|_| ()),
+        Action::OrfsNightly { targets, dry } => orfs_nightly::run(root, targets, *dry),
         Action::Stale { force, main } => stale::run(root, main, *force),
         Action::SignoffLink { dir, top, lef } => signoff::run(dir, top, lef).map(|_| ()),
         Action::Profile {

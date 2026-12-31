@@ -59,3 +59,18 @@ elaborate = [
   "mempool.terapool",
   "snitch_cluster.occamy",
 ]
+
+# The recorded runs of the reference flow (`bench corpus orfs-nightly`, in the shell `.#ref` after
+# the sweep above): one table for each kit that has a reference flow, with the variants of the
+# whole flow (`pnr`, target `orfs-pnr-<kit>`) and of the placed front (`front`, target
+# `orfs-front-<kit>`, sky130 only). A kit or a list that is not here is not run and is no stale
+# target. The runner stops a stage after 7200 s of wall time and has no stage budget of the file
+# `pnr-budgets.toml`, which is the budget of our flow; a run is bounded by that limit. The variants
+# are those whose ORFS runs were measured at 33 to 240 s wall for the small ones (page
+# `benchmarks/orfs-method`) or searched for their minimum period (`orfs_min_ps` of
+# `rtl-bench-periods.toml`, which `front` needs). The variants with memory macros are refused by
+# the runner and are not listed; the large ones (`cvfpu.full`, `spi_host.default`) have no measured
+# ORFS run and are not listed. asap7 has no period of these variants.
+[orfs.sky130]
+pnr = ["ibex.minimal", "cv32e40p.default", "cvfpu.fp32_fma", "serial_link.default"]
+front = ["ibex.minimal", "cvfpu.fp32_fma", "serial_link.default"]
