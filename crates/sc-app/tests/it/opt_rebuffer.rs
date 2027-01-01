@@ -1263,3 +1263,110 @@ fn a_plain_optimize_notes_its_scenario_once() {
     assert_eq!(at, [0], "{ds:?}");
     assert!(ds[0].message.contains("`first`"), "{}", ds[0].message);
 }
+
+/// The instance that drives the net of the port `name`, followed back through the buffers
+/// of a repair (`g<k>`).
+fn port_driver(d: &Design, name: &str) -> String {
+    let port = (0..d.ports.len())
+        .map(sc_core::id::PortId::new)
+        .find(|&p| d.ports.is_alive(p) && d.name(*d.ports.name.get(p.raw())) == name)
+        .unwrap_or_else(|| panic!("no port {name}"));
+    assert_eq!(*d.ports.dir.get(port.raw()), sc_db::PortDir::Output);
+    let mut net = d.ports.net_of(port).expect("the port is bound");
+    loop {
+        let drv = (0..d.pins.len())
+            .map(PinId::new)
+            .find(|&p| {
+                d.pins.is_alive(p)
+                    && *d.pins.net.get(p.raw()) == Some(net)
+                    && matches!(d.name(*d.pins.port.get(p.raw())), "X" | "Y" | "Q")
+            })
+            .expect("a driver");
+        let i = *d.pins.inst.get(drv.raw());
+        let n = d.inst_name(i).to_string();
+        if n.starts_with('g') && cell_of(d, i).contains("__buf_") {
+            net = (*d.pins.net.get(pin_of(d, i, "A").raw())).unwrap();
+        } else {
+            return n;
+        }
+    }
+}
+
+fn far_port_sdc() -> String {
+    sdc(
+        0.2,
+        "set_output_delay 0.0 -clock clk [get_ports z]\nset_load 0.5 [get_ports z]\n",
+    )
+}
+
+#[test]
+fn a_far_output_port_gets_a_buffer_and_keeps_its_load_and_required_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start(dir.path(), &with_output_port(), &far_port_sdc(), 0.02);
+    let before = slack(&reg, &mut c, "z");
+    let out = rebuffer(&reg, &mut c, 1);
+    assert!(out["buffers_in"].as_u64().unwrap() >= 1, "{out}");
+    let d = c.db.snapshot().design;
+    // The port keeps its name and direction and is behind a buffer of `d`.
+    assert_eq!(port_driver(&d, "z"), "d");
+    let z = (0..d.ports.len())
+        .map(sc_core::id::PortId::new)
+        .find(|&p| d.name(*d.ports.name.get(p.raw())) == "z")
+        .unwrap();
+    assert_ne!(
+        d.ports.net_of(z),
+        net_of(&d, "d", "X"),
+        "the port is on the net of a buffer"
+    );
+    // The timer still has the load and the output delay of the port: a finite, better slack.
+    let after = slack(&reg, &mut c, "z");
+    assert!(after.is_finite() && after > before, "{before} {after}");
+    // A second run puts no further buffer in front of the same port.
+    let again = rebuffer(&reg, &mut c, 1);
+    assert_eq!(again["buffers_in"], 0, "{again}");
+}
+
+#[test]
+fn a_port_behind_a_buffer_survives_the_hold_repair_and_a_verilog_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = format!(
+        "{}set_output_delay -min 0.05 -clock clk [get_ports z]\n",
+        far_port_sdc()
+    );
+    let (reg, mut c) = start(dir.path(), &with_output_port(), &s, 0.02);
+    rebuffer(&reg, &mut c, 1);
+    reg.command("optimize")
+        .unwrap()
+        .run_json(&mut c, json!({"phases": ["hold"]}))
+        .unwrap();
+    let _ = emitted(&mut c);
+    let d = c.db.snapshot().design;
+    assert_eq!(port_driver(&d, "z"), "d");
+    // Written and read again, the port is bound to the net of its last buffer.
+    let v = dir.path().join("out.v");
+    call(&reg, &mut c, "io.write_verilog", json!({"out": v})).unwrap();
+    let text = std::fs::read_to_string(&v).unwrap();
+    assert!(text.contains("assign z ="), "{text}");
+    let mut c2 = ctx(&reg, None, true);
+    call(&reg, &mut c2, "io.read_verilog", json!({"files": [v]})).unwrap();
+    assert_eq!(port_driver(&c2.db.snapshot().design, "z"), "d");
+}
+
+#[test]
+fn a_constraint_that_names_the_net_of_a_port_keeps_the_port_on_it() {
+    // A `-through` list, a limit and a load on the net all name it.
+    for extra in [
+        "set_multicycle_path 2 -through [get_nets z]\n",
+        "set_max_capacitance 5.0 [get_nets z]\n",
+        "set_load 0.1 [get_nets z]\n",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = format!("{}{extra}", far_port_sdc());
+        let (reg, mut c) = start(dir.path(), &with_output_port(), &s, 0.02);
+        let out = rebuffer(&reg, &mut c, 1);
+        let d = c.db.snapshot().design;
+        assert_eq!(out["skipped"]["output_port"], 1, "{extra}: {out}");
+        assert_eq!(out["buffers_in"], 0, "{extra}: {out}");
+        assert_eq!(port_driver(&d, "z"), "d");
+    }
+}

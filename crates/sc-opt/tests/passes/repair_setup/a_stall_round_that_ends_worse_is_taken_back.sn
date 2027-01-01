@@ -46,6 +46,7 @@ sdc set_output_delay 0.073 -clock clk [get_ports y18]
 sdc set_output_delay 0.047 -clock clk [get_ports y19]
 sdc set_output_delay 0.058 -clock clk [get_ports y20]
 sdc set_output_delay 0.01 -clock clk [get_ports y21]
+sdc set_dont_touch [get_nets {y0 y1 y2 y3 y4 y5 y6 y7 y8 y9 y10 y11 y12 y13 y14 y15 y16 y17 y18 y19 y20 y21}]
 die 0 0 300000 300000
 pin a 0 150000
 pin y0 18000 174000
@@ -199,6 +200,7 @@ endmodule
 # CHECK-NEXT: sdc set_output_delay 0.047 -clock clk [get_ports y19]
 # CHECK-NEXT: sdc set_output_delay 0.058 -clock clk [get_ports y20]
 # CHECK-NEXT: sdc set_output_delay 0.01 -clock clk [get_ports y21]
+# CHECK-NEXT: sdc set_dont_touch [get_nets {y0 y1 y2 y3 y4 y5 y6 y7 y8 y9 y10 y11 y12 y13 y14 y15 y16 y17 y18 y19 y20 y21}]
 # CHECK-NEXT: die 0 0 300000 300000
 # CHECK-NEXT: pin a 0 150000
 # CHECK-NEXT: pin y0 18000 174000
@@ -255,15 +257,16 @@ endmodule
 # CHECK-NEXT: place g16 248000 230000
 # CHECK-NEXT: place s21 251000 230000
 # CHECK-NEXT: place g17 92070 156360
-# CHECK-NEXT: place g18 107275 154200
+# CHECK-NEXT: place g18 107275 138170
 # CHECK-NEXT: place g19 162270 174200
-# CHECK-NEXT: place g20 129485 154200
-# CHECK-NEXT: place g21 92107 156200
-# CHECK-NEXT: place g22 210270 182360
-# CHECK-NEXT: place g23 20070 156360
-# CHECK-NEXT: place g24 53465 149200
-# CHECK-NEXT: place g25 71920 144195
-# CHECK-NEXT: place g26 56335 155360
+# CHECK-NEXT: place g20 162270 174200
+# CHECK-NEXT: place g21 107275 154200
+# CHECK-NEXT: place g22 92107 156200
+# CHECK-NEXT: place g23 210920 182360
+# CHECK-NEXT: place g24 20070 156360
+# CHECK-NEXT: place g25 53465 149200
+# CHECK-NEXT: place g26 71920 144195
+# CHECK-NEXT: place g27 56335 155360
 # CHECK-NEXT: module top (a, y0, y1, y2, y3, y4, y5, y6, y7, y8, y9, y10, y11, y12, y13, y14, y15, y16, y17, y18, y19, y20, y21);
 # CHECK-NEXT:   input a;
 # CHECK-NEXT:   output y0;
@@ -307,24 +310,25 @@ endmodule
 # CHECK-NEXT:   wire sc_hfn7;
 # CHECK-NEXT:   wire sc_hfn8;
 # CHECK-NEXT:   wire sc_hfn9;
+# CHECK-NEXT:   wire sc_hfn10;
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_8 g0 (
 # CHECK-NEXT:     .A(a),
 # CHECK-NEXT:     .Y(n0)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_2 s0 (
-# CHECK-NEXT:     .A(sc_hfn6),
+# CHECK-NEXT:     .A(sc_hfn7),
 # CHECK-NEXT:     .Y(y0)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__buf_1 s1 (
-# CHECK-NEXT:     .A(sc_hfn7),
+# CHECK-NEXT:     .A(sc_hfn8),
 # CHECK-NEXT:     .X(y1)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s2 (
-# CHECK-NEXT:     .A(sc_hfn6),
+# CHECK-NEXT:     .A(sc_hfn7),
 # CHECK-NEXT:     .Y(y2)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s3 (
-# CHECK-NEXT:     .A(sc_hfn6),
+# CHECK-NEXT:     .A(sc_hfn7),
 # CHECK-NEXT:     .Y(y3)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_8 g2 (
@@ -332,7 +336,7 @@ endmodule
 # CHECK-NEXT:     .Y(n2)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_2 s4 (
-# CHECK-NEXT:     .A(sc_hfn9),
+# CHECK-NEXT:     .A(sc_hfn10),
 # CHECK-NEXT:     .Y(y4)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__nand2_4 g3 (
@@ -341,11 +345,11 @@ endmodule
 # CHECK-NEXT:     .Y(n3)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s5 (
-# CHECK-NEXT:     .A(sc_hfn8),
+# CHECK-NEXT:     .A(sc_hfn9),
 # CHECK-NEXT:     .Y(y5)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__nand2_4 g4 (
-# CHECK-NEXT:     .A(sc_hfn7),
+# CHECK-NEXT:     .A(sc_hfn8),
 # CHECK-NEXT:     .B(n3),
 # CHECK-NEXT:     .Y(n4)
 # CHECK-NEXT:   );
@@ -358,19 +362,19 @@ endmodule
 # CHECK-NEXT:     .Y(y6)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__buf_2 s7 (
-# CHECK-NEXT:     .A(sc_hfn3),
+# CHECK-NEXT:     .A(sc_hfn4),
 # CHECK-NEXT:     .X(y7)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__inv_2 s8 (
-# CHECK-NEXT:     .A(sc_hfn2),
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s8 (
+# CHECK-NEXT:     .A(sc_hfn3),
 # CHECK-NEXT:     .Y(y8)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s9 (
 # CHECK-NEXT:     .A(sc_hfn0),
 # CHECK-NEXT:     .Y(y9)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__inv_2 s10 (
-# CHECK-NEXT:     .A(sc_hfn3),
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_4 s10 (
+# CHECK-NEXT:     .A(sc_hfn4),
 # CHECK-NEXT:     .Y(y10)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_2 s11 (
@@ -378,19 +382,19 @@ endmodule
 # CHECK-NEXT:     .Y(y11)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__buf_1 s12 (
-# CHECK-NEXT:     .A(sc_hfn1),
+# CHECK-NEXT:     .A(sc_hfn4),
 # CHECK-NEXT:     .X(y12)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_2 s13 (
-# CHECK-NEXT:     .A(sc_hfn3),
+# CHECK-NEXT:     .A(sc_hfn4),
 # CHECK-NEXT:     .Y(y13)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__buf_2 s14 (
 # CHECK-NEXT:     .A(sc_hfn0),
 # CHECK-NEXT:     .X(y14)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__inv_2 s15 (
-# CHECK-NEXT:     .A(sc_hfn1),
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_4 s15 (
+# CHECK-NEXT:     .A(sc_hfn2),
 # CHECK-NEXT:     .Y(y15)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_8 g11 (
@@ -402,23 +406,23 @@ endmodule
 # CHECK-NEXT:     .X(y16)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__buf_2 s17 (
-# CHECK-NEXT:     .A(sc_hfn5),
+# CHECK-NEXT:     .A(sc_hfn6),
 # CHECK-NEXT:     .X(y17)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__inv_2 s18 (
-# CHECK-NEXT:     .A(sc_hfn5),
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_4 s18 (
+# CHECK-NEXT:     .A(sc_hfn6),
 # CHECK-NEXT:     .Y(y18)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s19 (
-# CHECK-NEXT:     .A(sc_hfn5),
+# CHECK-NEXT:     .A(sc_hfn6),
 # CHECK-NEXT:     .Y(y19)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__nand2_4 g14 (
 # CHECK-NEXT:     .A(n11),
-# CHECK-NEXT:     .B(sc_hfn4),
+# CHECK-NEXT:     .B(sc_hfn5),
 # CHECK-NEXT:     .Y(n14)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s20 (
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_2 s20 (
 # CHECK-NEXT:     .A(n14),
 # CHECK-NEXT:     .Y(y20)
 # CHECK-NEXT:   );
@@ -438,41 +442,45 @@ endmodule
 # CHECK-NEXT:     .A(n5),
 # CHECK-NEXT:     .X(sc_hfn0)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_2 g18 (
-# CHECK-NEXT:     .A(n5),
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g18 (
+# CHECK-NEXT:     .A(sc_hfn4),
 # CHECK-NEXT:     .X(sc_hfn1)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g19 (
-# CHECK-NEXT:     .A(sc_hfn3),
+# CHECK-NEXT:     .A(sc_hfn4),
 # CHECK-NEXT:     .X(sc_hfn2)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g20 (
-# CHECK-NEXT:     .A(n5),
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g20 (
+# CHECK-NEXT:     .A(sc_hfn4),
 # CHECK-NEXT:     .X(sc_hfn3)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g21 (
-# CHECK-NEXT:     .A(n4),
+# CHECK-NEXT:     .A(n5),
 # CHECK-NEXT:     .X(sc_hfn4)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g22 (
-# CHECK-NEXT:     .A(n11),
+# CHECK-NEXT:     .A(n4),
 # CHECK-NEXT:     .X(sc_hfn5)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_1 g23 (
-# CHECK-NEXT:     .A(n0),
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g23 (
+# CHECK-NEXT:     .A(n11),
 # CHECK-NEXT:     .X(sc_hfn6)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g24 (
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_1 g24 (
 # CHECK-NEXT:     .A(n0),
 # CHECK-NEXT:     .X(sc_hfn7)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_2 g25 (
-# CHECK-NEXT:     .A(n3),
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g25 (
+# CHECK-NEXT:     .A(n0),
 # CHECK-NEXT:     .X(sc_hfn8)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_1 g26 (
-# CHECK-NEXT:     .A(n2),
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_2 g26 (
+# CHECK-NEXT:     .A(n3),
 # CHECK-NEXT:     .X(sc_hfn9)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_1 g27 (
+# CHECK-NEXT:     .A(n2),
+# CHECK-NEXT:     .X(sc_hfn10)
 # CHECK-NEXT:   );
 # CHECK-NEXT: endmodule
 # CHECK-NEXT: // diag TIM0304: 1 arcs of kind MinPulseWidth are not timed
@@ -494,13 +502,13 @@ endmodule
 # CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
 # CHECK-NEXT: // diag TIM0210: 22 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y0, y1, y2, y3, y4, ...)
 # CHECK-NEXT: // diag OPT0098: 1 input ports have no driving cell, such as `a`; their nets are not rebuffered
-# CHECK-NEXT: // diag OPT0140: 8 drivers got another cell with their buffer tree, such as `g16`
-# CHECK-NEXT: // diag OPT0097: 10 roots rebuffered, 17 kept, 0 trees above `opt.buffer.dp_sinks` = 64 (0 of them rebuffered), 1 nets left out for other reasons; 11 buffers out, 0 in; largest gains in the slack frame: `n5` 641.4 ps, `n11` 239.4 ps, `n4` 117.5 ps, `n0` 21.8 ps, `n15` 0.0 ps, `n16` 0.0 ps, `y10` 0.0 ps, `y15` 0.0 ps, `y18` 0.0 ps, `y20` 0.0 ps
-# CHECK-NEXT: // diag OPT0146: 4 roots with a slack of 0 or more keep their trees: only failing roots are rebuffered
+# CHECK-NEXT: // diag OPT0099: 22 nets drive an output port, such as `y0`; they are not rebuffered
+# CHECK-NEXT: // diag OPT0140: 4 drivers got another cell with their buffer tree, such as `g16`
+# CHECK-NEXT: // diag OPT0097: 6 roots rebuffered, 3 kept, 0 trees above `opt.buffer.dp_sinks` = 64 (0 of them rebuffered), 23 nets left out for other reasons; 11 buffers out, 0 in; largest gains in the slack frame: `n5` 643.8 ps, `n11` 241.2 ps, `n4` 98.5 ps, `n0` 21.8 ps, `n15` 0.0 ps, `n16` 0.0 ps
 # CHECK-NEXT: // diag OPT0145: 2 roots keep a narrower tree than the one they would have taken: it gains less than 85718.897 ps per site it adds (the area bound times the delay 257.157 ps of `sky130_fd_sc_hd__buf_1` over its 3 sites)
 # CHECK-NEXT: // diag OPT0125: 1 endpoints were left after 2 passes that did not improve, the first is endpoint 1
-# CHECK-NEXT: // diag OPT0147: the main phase left the worst endpoint stuck at pass 15 with 16 endpoints below slack 0: the trees of the roots below slack 0 are rebuffered under the area bound 1000 and the repair starts again (0 of 2 rounds left)
-# CHECK-NEXT: // diag OPT0242: the rebuffer where the main phase stalled and the repair after it are taken back: worst slack -214.762 ps, total negative slack -2419.017 ps, 0 design-rule violations before and worst slack -215.309 ps, total negative slack -2464.697 ps, 0 design-rule violations after, with a band of the worst slack of 0.750 ps; the repair goes on from the state before them with no more such rounds
-# CHECK-NEXT: // diag OPT0143: the main phase ends on its best state of pass 0 of 32: 3 kept passes taken back; best: worst slack -214.76194763183594 ps, total negative slack -2419.016700744629 ps, total below the margin 0 ps; last: worst slack -214.76194763183594 ps, total negative slack -2440.5118770599365 ps, total below the margin 0 ps
-# CHECK-NEXT: // diag OPT0125: 9 endpoints were left after 2 passes that did not improve, the first is endpoint 2
-# CHECK-NEXT: // diag OPT0126: 7 endpoints have no move at any driver of their worst path, the first is endpoint 1
+# CHECK-NEXT: // diag OPT0147: the main phase left the worst endpoint stuck at pass 14 with 16 endpoints below slack 0: the trees of the roots below slack 0 are rebuffered under the area bound 1000 and the repair starts again (0 of 2 rounds left)
+# CHECK-NEXT: // diag OPT0242: the rebuffer where the main phase stalled and the repair after it are taken back: worst slack -236.529 ps, total negative slack -2670.428 ps, 0 design-rule violations before and worst slack -245.633 ps, total negative slack -2816.776 ps, 0 design-rule violations after, with a band of the worst slack of 0.750 ps; the repair goes on from the state before them with no more such rounds
+# CHECK-NEXT: // diag OPT0143: the main phase ends on its best state of pass 0 of 30: 2 kept passes taken back; best: worst slack -236.5290651321411 ps, total negative slack -2670.427640914917 ps, total below the margin 0 ps; last: worst slack -236.5290651321411 ps, total negative slack -2764.554549217224 ps, total below the margin 0 ps
+# CHECK-NEXT: // diag OPT0125: 8 endpoints were left after 2 passes that did not improve, the first is endpoint 2
+# CHECK-NEXT: // diag OPT0126: 8 endpoints have no move at any driver of their worst path, the first is endpoint 1

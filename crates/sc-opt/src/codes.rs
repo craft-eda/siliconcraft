@@ -1132,7 +1132,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: REBUFFER_OUT_PORT,
         summary: "net keeps its output port",
-        explanation: "`rebuffer` leaves the net of a root as it is when that net carries an output port that cannot move to another net: a port of a module that is not the top (a boundary that stays on its net, with a load behind it that the model of the tree does not hold), or a port of the top on a net that a `-through` list of an exception names while it has another load (a load that leaves the net leaves the exception). Any other output port of the top is a sink of the tree like a pin. The message gives the count and names the first net. Severity: note.",
+        explanation: "`rebuffer` leaves the net of a root as it is when that net carries an output port that cannot move to another net: a port of a module that is not the top (a boundary that stays on its net, with a load behind it that the model of the tree does not hold), or a port of the top on a net that a constraint names (a `-through`, `-from` or `-to` list of an exception, `set_load`, a limit or an ideal network on the net: the port would leave what names the net). Any other output port of the top is a sink of the tree like a pin. The message gives the count and names the first net. Severity: note.",
     },
     CodeInfo {
         code: REBUFFER_PORT_UNPLACED,

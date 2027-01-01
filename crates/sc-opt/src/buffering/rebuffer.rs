@@ -358,6 +358,8 @@ struct Prepared {
 
 /// What the preparation of a net reads.
 struct Env<'a> {
+    /// The nets and cells the constraints name.
+    guard: &'a Guard,
     tm: Ready<'a>,
     ix: &'a DrcIndex<'a>,
     source: &'a Source<'a>,
@@ -451,9 +453,10 @@ fn prepare(env: &Env<'_>, flat: u32, inner: bool) -> Result<Prepared, Why> {
     // The ports of the net: an output port of the top is a sink like a pin; any other port
     // keeps the net as it is.
     let top_module = d.top == Some(seg.module);
-    // A net that a `-through` list names keeps its ports: a load that moves to another net
-    // leaves the exception.
-    let through = tm.timer().is_shared_through(flat);
+    // A net that a constraint names (a `-through`, `-from` or `-to` list, `set_load` or a limit on
+    // the net) keeps its ports: a load that moves to another net leaves what names the net.
+    let through = tm.timer().is_shared_through(flat)
+        || (!seg.ports.is_empty() && env.guard.named_nets.contains_key(&seg.net));
     let mut out_ports: Vec<PortId> = Vec::new();
     for pe in &seg.ports {
         if *d.ports.dir.get(pe.port.raw()) != PortDir::Output {
@@ -1315,6 +1318,7 @@ fn body(
             dont_touch: &marks,
         };
         let env = Env {
+            guard: &guard,
             tm: tmr,
             ix: &ix,
             source: &source,
@@ -1471,6 +1475,7 @@ fn body(
                 dont_touch: &marks,
             };
             let env = Env {
+                guard: &guard,
                 tm: tmr,
                 ix: &ix,
                 source: &source,

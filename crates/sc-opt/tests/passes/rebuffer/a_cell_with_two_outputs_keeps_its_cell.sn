@@ -27,6 +27,7 @@ sdc set_input_delay 0.1 -clock clk [get_ports b]
 sdc set_input_transition 0.02 [get_ports a]
 sdc set_input_transition 0.02 [get_ports b]
 sdc set_output_delay 0.1 -clock clk [all_outputs]
+sdc set_dont_touch [get_nets {ys0 ys1 ys2 ys3 ys4 ys5 ys6 ys7 ys8 ys9 ys10 ys11 ys12 ys13 ys14 ys15 ys16 ys17 ys18 ys19 ys20 ys21 ys22 ys23 yc0 yc1 yc2 yc3 yc4 yc5 yc6 yc7 yc8 yc9 yc10 yc11 yc12 yc13 yc14 yc15 yc16 yc17 yc18 yc19 yc20 yc21 yc22 yc23}]
 die 0 0 100000 100000
 pin clk 0 10000
 pin a 0 50000
@@ -259,6 +260,7 @@ endmodule
 # CHECK-NEXT: sdc set_input_transition 0.02 [get_ports a]
 # CHECK-NEXT: sdc set_input_transition 0.02 [get_ports b]
 # CHECK-NEXT: sdc set_output_delay 0.1 -clock clk [all_outputs]
+# CHECK-NEXT: sdc set_dont_touch [get_nets {ys0 ys1 ys2 ys3 ys4 ys5 ys6 ys7 ys8 ys9 ys10 ys11 ys12 ys13 ys14 ys15 ys16 ys17 ys18 ys19 ys20 ys21 ys22 ys23 yc0 yc1 yc2 yc3 yc4 yc5 yc6 yc7 yc8 yc9 yc10 yc11 yc12 yc13 yc14 yc15 yc16 yc17 yc18 yc19 yc20 yc21 yc22 yc23}]
 # CHECK-NEXT: die 0 0 100000 100000
 # CHECK-NEXT: pin clk 0 10000
 # CHECK-NEXT: pin a 0 50000
@@ -520,7 +522,7 @@ endmodule
 # CHECK-NEXT:     .A(sc_hfn0),
 # CHECK-NEXT:     .Y(ys23)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__inv_2 c0 (
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 c0 (
 # CHECK-NEXT:     .A(sc_hfn1),
 # CHECK-NEXT:     .Y(yc0)
 # CHECK-NEXT:   );
@@ -640,5 +642,5 @@ endmodule
 # CHECK-NEXT: // diag TIM0452: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 # CHECK-NEXT: // diag OPT0010: 1 nets driven from the clock network are not rebuffered
 # CHECK-NEXT: // diag OPT0098: 2 input ports have no driving cell, such as `a`; their nets are not rebuffered
-# CHECK-NEXT: // diag OPT0140: 1 drivers got another cell with their buffer tree, such as `c0`
-# CHECK-NEXT: // diag OPT0097: 3 roots rebuffered, 47 kept, 0 trees above `opt.buffer.dp_sinks` = 64 (0 of them rebuffered), 3 nets left out for other reasons; 0 buffers out, 2 in; largest gains in the slack frame: `wc` 255.3 ps, `ws` 226.5 ps, `yc0` 0.0 ps
+# CHECK-NEXT: // diag OPT0099: 48 nets drive an output port, such as `ys0`; they are not rebuffered
+# CHECK-NEXT: // diag OPT0097: 2 roots rebuffered, 0 kept, 0 trees above `opt.buffer.dp_sinks` = 64 (0 of them rebuffered), 51 nets left out for other reasons; 0 buffers out, 2 in; largest gains in the slack frame: `wc` 242.3 ps, `ws` 226.5 ps
