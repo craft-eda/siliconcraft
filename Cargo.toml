@@ -62,6 +62,7 @@ default-members = [
   "crates/sc-pins",
   "crates/sc-place",
   "crates/sc-power",
+  "crates/sc-rcmodel",
   "crates/sc-rcx-rules",
   "crates/sc-route",
   "crates/sc-saif",

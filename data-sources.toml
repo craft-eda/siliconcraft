@@ -702,6 +702,27 @@ source = "keyword names of the rules reader of OpenRCX (BSD-3-Clause, nix/openro
 how = "listed from the reader, checked by `cargo xtask coverage`"
 
 [[data]]
+path = "crates/sc-rcmodel/tests/data/made-up.json"
+origin = "written"
+licence = "Apache-2.0"
+source = "this file: invented numbers, with no technology behind them"
+how = "made by a program that is not in this repository; the charges come from short invented formulas in width, gap and height, and not from a solver"
+
+[[data]]
+path = "crates/sc-rcmodel/tests/data/made-up-questions.json"
+origin = "written"
+licence = "Apache-2.0"
+source = "this file: questions to the made-up file, with invented sizes that belong to no technology"
+how = "made by a program that is not in this repository"
+
+[[data]]
+path = "crates/sc-rcmodel/tests/data/made-up-answers.json"
+origin = "written"
+licence = "Apache-2.0"
+source = "this file: the answers of the reference rule to these questions"
+how = "computed by a program that is not in this repository, written from the page of the rule and not from this crate; the tests of the crate compare with it"
+
+[[data]]
 path = "crates/sc-liberty/tests/data/liberty-previous-keys.tsv"
 origin = "written"
 licence = "Apache-2.0"

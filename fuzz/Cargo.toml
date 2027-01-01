@@ -27,6 +27,7 @@ sc-word = { path = "../crates/sc-word", features = ["testing"] }
 sc-spef = { path = "../crates/sc-spef" }
 sc-saif = { path = "../crates/sc-saif" }
 sc-wave = { path = "../crates/sc-wave" }
+sc-rcmodel = { path = "../crates/sc-rcmodel" }
 sc-rcx-rules = { path = "../crates/sc-rcx-rules" }
 sc-tiles = { path = "../crates/sc-tiles", default-features = false }
 
@@ -138,6 +139,13 @@ bench = false
 [[bin]]
 name = "spef"
 path = "fuzz_targets/spef.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rcmodel"
+path = "fuzz_targets/rcmodel.rs"
 test = false
 doc = false
 bench = false

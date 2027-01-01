@@ -148,6 +148,8 @@ export default defineConfig({
                 "design/formats-and-io/tie-cells",
                 "design/formats-and-io/sdc-reader",
                 "design/formats-and-io/spef",
+                "design/formats-and-io/interconnect-model",
+                "design/formats-and-io/interconnect-rule",
                 "design/formats-and-io/sdf-writer",
                 "design/formats-and-io/saif",
                 "design/formats-and-io/gds-stream-out",

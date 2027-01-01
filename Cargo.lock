@@ -6225,6 +6225,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-rcmodel"
+version = "0.0.0"
+dependencies = [
+ "divan",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "sc-rcx-rules"
 version = "0.0.0"
 dependencies = [

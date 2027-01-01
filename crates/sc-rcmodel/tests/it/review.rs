@@ -1,0 +1,321 @@
+//! Files that are accepted or refused for what they say, and questions with sizes that mean nothing.
+
+use sc_rcmodel::rule::{Ahead, At, Covers, Lack, Prepared, Rule, Side, Stop, Wire};
+use sc_rcmodel::{Code, Kit, Limits, RCM0106, RCM0107, RCM0108, RCM0201};
+use serde_json::{Value, json};
+
+const MADE_UP: &str = include_str!("../data/made-up.json");
+
+fn file() -> Value {
+    serde_json::from_str(MADE_UP).unwrap()
+}
+
+fn read(v: &Value) -> Result<Kit, Vec<sc_rcmodel::Fault>> {
+    Kit::read(v.to_string().as_bytes(), &Limits::default())
+}
+
+fn patterns(v: &mut Value) -> &mut Vec<Value> {
+    let all = &mut v["capacitance"]["nominal"]["patterns"];
+    all.as_array_mut().unwrap()
+}
+
+/// The first record whose name has all of these in it.
+fn named<'a>(v: &'a mut Value, parts: &[&str]) -> &'a mut Value {
+    let fits = |r: &&mut Value| {
+        let name = r["pattern"].as_str().unwrap();
+        parts.iter().all(|p| name.contains(p))
+    };
+    patterns(v).iter_mut().find(fits).unwrap()
+}
+
+#[track_caller]
+fn refused(v: &Value, code: Code, part: &str) {
+    let faults = read(v).unwrap_err();
+    let fits = |f: &sc_rcmodel::Fault| f.code == code && f.to_string().contains(part);
+    assert!(faults.iter().any(fits), "{faults:#?}");
+}
+
+/// Wires that lie on each other when they are repeated leave no gap, which the reaches divide by.
+#[test]
+fn a_repeated_shape_that_touches_the_next_one_is_not_used() {
+    let mut v = file();
+    let record = named(&mut v, &["crossed by m3", "m2 behind"]);
+    let shapes = record["shapes"].as_array_mut().unwrap();
+    let wire = shapes.iter_mut().find(|s| s["repeat"].is_object()).unwrap();
+    wire["repeat"]["step"] = json!({"um": 0.05});
+    let kit = read(&v).unwrap();
+    let [note] = kit.notes() else {
+        panic!("{:#?}", kit.notes())
+    };
+    assert_eq!(note.code, RCM0201);
+    assert!(note.text.contains("touches the next one"), "{note}");
+    Rule::new(&kit, Some("typical")).unwrap();
+}
+
+/// A row of wires that are far too close has no share, and no sum goes from one of them to the next for ever.
+#[test]
+fn a_row_without_steps_has_no_share() {
+    let mut v = file();
+    let kit = read(&v).unwrap();
+    let share = |kit: &Kit| {
+        let rule = Rule::new(kit, Some("typical")).unwrap();
+        let wire = Wire {
+            mask: Some(1),
+            ..plain(&rule, "m3")
+        };
+        let mut p = Prepared::default();
+        rule.prepare(&wire, &mut p).unwrap();
+        let found = rule.second_reach(&p, Side::Below);
+        found.map(|_| ()).map_err(|e| e.kind.word())
+    };
+    assert_eq!(share(&kit), Ok(()));
+    for r in patterns(&mut v) {
+        if !r["pattern"].as_str().unwrap().contains("wires of m1 along") {
+            continue;
+        }
+        let axes = r["axes"].as_array_mut().unwrap();
+        let places = axes.iter_mut().find(|a| a["sets"] == json!(["shift"]));
+        let places = places.unwrap()["points"].as_array_mut().unwrap();
+        // 4e-6 from one to the next, and the places in even steps up to half of that.
+        let last = f64::from(u32::try_from(places.len() - 1).unwrap());
+        for (i, x) in places.iter_mut().enumerate() {
+            *x = json!([2e-6 * f64::from(u32::try_from(i).unwrap()) / last]);
+        }
+        for s in r["shapes"].as_array_mut().unwrap() {
+            if s["group"] == "row" {
+                s["x"] = json!([{"shift": 1, "um": -5e-7}, {"shift": 1, "um": 5e-7}]);
+                s["repeat"]["step"] = json!({"um": 4e-6});
+            }
+        }
+    }
+    let kit = read(&v).unwrap();
+    assert_eq!(kit.notes(), []);
+    assert_eq!(share(&kit), Err("absent"));
+}
+
+/// No resistance is 0 or less in a file.
+#[test]
+fn a_resistance_is_above_0() {
+    let mut v = file();
+    v["resistance"]["nominal"]["wires"]["m2"]["square"] = json!(-3);
+    refused(&v, RCM0106, "not above 0");
+}
+
+#[test]
+fn a_cut_has_a_resistance_above_0() {
+    let mut v = file();
+    let vias = v["resistance"]["nominal"]["vias"].as_object_mut().unwrap();
+    let with = |v: &&mut Value| v["cuts"].is_array();
+    let via = vias.values_mut().find(with).unwrap();
+    via["cuts"][0]["ohm"] = json!(0);
+    refused(&v, RCM0106, "not above 0");
+}
+
+/// A capacitor has a capacitance, and its edge takes none away.
+#[test]
+fn a_capacitor_has_no_less_than_nothing() {
+    let with = |key: &str, x: f64| {
+        let mut v = file();
+        v["capacitance"]["nominal"]["capacitors"]["mim"][key] = json!(x);
+        v
+    };
+    refused(&with("per_edge", -0.1), RCM0106, "per_edge");
+    refused(&with("per_area", 0.0), RCM0106, "not above 0");
+}
+
+/// A metal that is gone at a density, or a density that is no number, has no resistance.
+#[test]
+fn metal_has_a_thickness() {
+    let mut v = file();
+    let metals = &mut v["geometry"]["nominal"]["metals"];
+    let change = json!({"sizes": "drawn", "density": "drawn", "ranges": [{"up_to": null, "terms": [[-2, 1, 0]]}]});
+    metals["m2"]["thickness_change"] = change;
+    let kit = read(&v).unwrap();
+    let rule = Rule::new(&kit, Some("typical")).unwrap();
+    let wire = plain(&rule, "m2");
+    let ask = |density: f64| rule.ohm_per_um(&wire, 25.0, Some(density));
+    assert!(ask(0.25).unwrap().0 > 0.0);
+    for density in [1.0, f64::NAN] {
+        let found = ask(density).map_err(|e| e.kind.word());
+        assert_eq!(found.map(|f| f.0), Err("size"), "{density}");
+    }
+}
+
+/// Coefficients that leave nothing at a temperature give no resistance.
+#[test]
+fn heat_leaves_something() {
+    let kit = read(&file()).unwrap();
+    let rule = Rule::new(&kit, Some("typical")).unwrap();
+    let wire = Wire {
+        mask: Some(1),
+        ..plain(&rule, "m3")
+    };
+    assert!(rule.ohm_per_um(&wire, 85.0, None).is_ok());
+    let found = rule.ohm_per_um(&wire, -1000.0, None);
+    let found = found.map_err(|e| e.kind.word());
+    assert_eq!(found.map(|f| f.0), Err("range"));
+}
+
+/// A wire of a layer alone.
+fn plain(rule: &Rule, layer: &str) -> Wire {
+    Wire {
+        layer: rule.layer(layer).unwrap(),
+        width: 0.2,
+        mask: None,
+        sides: [None; 2],
+    }
+}
+
+/// The first of two patterns for one cut counts, whatever is beside it, and the other one is told.
+#[test]
+fn one_cut_has_one_pattern() {
+    let mut v = file();
+    let plain = Rule::new(&read(&v).unwrap(), Some("typical")).unwrap();
+    let via = plain.via(plain.layer("m3"), plain.layer("m4").unwrap(), [0.06, 0.08]);
+    let want = plain.cut(via.unwrap(), [0.06, 0.08]).unwrap();
+    // The same cut between wires that are further away, with another charge.
+    let mut more = Vec::new();
+    for name in ["ends of m3 and m4 with v3", "ends of m3 and m4 without v3"] {
+        let all = patterns(&mut v);
+        let mut r = all.iter().find(|r| r["pattern"] == name).unwrap().clone();
+        r["pattern"] = json!(format!("{name}, again"));
+        for s in r["shapes"].as_array_mut().unwrap() {
+            if s["group"] != "own" && s["x"][0]["um"].is_number() {
+                for side in s["x"].as_array_mut().unwrap() {
+                    side["um"] = json!(side["um"].as_f64().unwrap() * 1.5);
+                }
+            }
+        }
+        if name.contains("with v3") {
+            let charge = r["charge"].as_object_mut().unwrap();
+            for c in charge.values_mut() {
+                c[0] = json!(c[0].as_f64().unwrap() * 2.0);
+            }
+        }
+        more.push(r);
+    }
+    for first in [false, true] {
+        let mut v = v.clone();
+        let all = patterns(&mut v);
+        if first {
+            all.splice(0..0, more.clone());
+        } else {
+            all.extend(more.clone());
+        }
+        let rule = Rule::new(&read(&v).unwrap(), Some("typical")).unwrap();
+        let via = rule.via(rule.layer("m3"), rule.layer("m4").unwrap(), [0.06, 0.08]);
+        let got = rule.cut(via.unwrap(), [0.06, 0.08]).unwrap();
+        assert_eq!((got - want).abs() < 1e-12, !first, "{got} {want}");
+        let told = rule
+            .unused()
+            .iter()
+            .filter(|n| n.contains("with v3"))
+            .count();
+        assert_eq!(told, 1, "{:?}", rule.unused());
+    }
+}
+
+/// Two records with the same shapes: the fault has the set that they are in, and both of them.
+#[test]
+fn two_of_the_same_are_both_named() {
+    let mut v = file();
+    let all = patterns(&mut v);
+    let mut again = all[0].clone();
+    let first = again["pattern"].as_str().unwrap().to_owned();
+    again["pattern"] = json!("once more");
+    all.push(again);
+    let kit = read(&v).unwrap();
+    for corner in ["typical", "low"] {
+        let fault = Rule::new(&kit, Some(corner)).unwrap_err();
+        assert_eq!(fault.code, RCM0108);
+        assert_eq!(fault.place, "capacitance.nominal.patterns.once more");
+        assert!(fault.text.contains(&format!("`{first}`")), "{fault}");
+    }
+}
+
+/// A layer without masks has no pair of them.
+#[test]
+fn a_mask_needs_a_layer_with_masks() {
+    let mut v = file();
+    let table = json!([[{"pairs": [[1, 2]], "table": 0.01}]]);
+    assert!(v["layers"]["m2"]["masks"].is_null() || v["layers"]["m2"]["masks"] == json!([]));
+    v["geometry"]["nominal"]["metals"]["m2"]["bias"] = table;
+    refused(&v, RCM0107, "does not have one of these masks");
+}
+
+/// Sizes that are not above 0, or no number.
+const NONE: [[f64; 2]; 3] = [[0.0, 0.0], [-0.1, 0.1], [f64::NAN, 0.1]];
+
+#[track_caller]
+fn has_no_size(found: Result<f64, Lack>) {
+    assert_eq!(found.map_err(|e| e.kind.word()), Err("size"));
+}
+
+#[test]
+fn a_cut_has_a_size() {
+    let kit = read(&file()).unwrap();
+    let rule = Rule::new(&kit, Some("typical")).unwrap();
+    let via = rule.via(rule.layer("m3"), rule.layer("m4").unwrap(), [0.1, 0.1]);
+    for size in NONE {
+        has_no_size(rule.cut(via.unwrap(), size));
+    }
+}
+
+/// A resistance for each area would be infinite or below 0.
+#[test]
+fn a_via_has_a_size() {
+    let mut v = file();
+    let vias = v["resistance"]["nominal"]["vias"].as_object_mut().unwrap();
+    vias.insert("v3".to_owned(), json!({"per_area": 0.05}));
+    // Of any size.
+    v["vias"]["v3"]["sizes"] = Value::Null;
+    let kit = read(&v).unwrap();
+    let rule = Rule::new(&kit, Some("typical")).unwrap();
+    let via = rule.via(rule.layer("m3"), rule.layer("m4").unwrap(), [0.1, 0.1]);
+    for size in NONE {
+        has_no_size(rule.via_ohm(via.unwrap(), size, &Covers::default(), 25.0));
+    }
+}
+
+#[test]
+fn a_capacitor_has_a_size() {
+    let mut v = file();
+    // Without limits of its own.
+    v["capacitance"]["nominal"]["capacitors"]["mim"]["size"] = json!([null, null]);
+    let kit = read(&v).unwrap();
+    let rule = Rule::new(&kit, Some("typical")).unwrap();
+    for size in NONE {
+        has_no_size(rule.capacitor("mim", size));
+    }
+}
+
+#[test]
+fn a_stop_has_sizes() {
+    let kit = read(&file()).unwrap();
+    let rule = Rule::new(&kit, Some("typical")).unwrap();
+    let layer = rule.layer("m3").unwrap();
+    let ask = |width: f64, run: f64, gap: f64| {
+        let ahead = Ahead {
+            gap,
+            width: 0.1,
+            mask: Some(1),
+        };
+        let stop = Stop {
+            at: At::End,
+            width,
+            run,
+            ahead: Some(ahead),
+            metal: &[],
+            stops: [false; 2],
+        };
+        rule.longer(layer, Some(1), &stop)
+    };
+    assert!(ask(0.1, 2.0, 0.2).is_ok());
+    for (width, run, gap) in [
+        (f64::NAN, 2.0, 0.2),
+        (0.1, f64::NAN, 0.2),
+        (0.1, 2.0, f64::NAN),
+    ] {
+        has_no_size(ask(width, run, gap));
+    }
+}

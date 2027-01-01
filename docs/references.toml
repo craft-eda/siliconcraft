@@ -5178,6 +5178,16 @@ year = 2009
 summary = "A thesis on mining candidate invariants by simulation, storing them compactly and proving them efficiently by induction, with applications to resubstitution, sequential don't cares and to strengthening interpolation and induction in model checking. It is relevant to facts about registers that the RTL does not state, and to resynthesis with sequential don't cares."
 uncited = true
 
+[fritsch84]
+authors = ["F. N. Fritsch", "J. Butland"]
+title = "A Method for Constructing Local Monotone Piecewise Cubic Interpolants"
+venue = "SIAM Journal on Scientific and Statistical Computing"
+volume = "5"
+pages = "300-304"
+year = 1984
+doi = "10.1137/0905021"
+summary = "Slopes at the points of a table, from the lines on both sides of a point, that keep a piecewise cubic monotone without a second pass over the data. The lookup in interconnect model files interpolates its capacitance tables with them, with a slope from three points at the ends of an axis."
+
 [fritsch80]
 authors = ["F. N. Fritsch", "R. E. Carlson"]
 title = "Monotone Piecewise Cubic Interpolation"

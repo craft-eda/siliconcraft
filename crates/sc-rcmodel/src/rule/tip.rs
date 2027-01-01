@@ -1,0 +1,663 @@
+//! Crossing wires by their places, and the end of a wire near them: sections 6 and 7 of the rule.
+
+use std::collections::BTreeMap;
+
+use super::curve::Curve;
+use super::lack::{Lack, Marks, absent, unsolved};
+use super::load::{Layer, NO_TIPS, Reaches};
+use super::next::Shape;
+use super::prepared::{Over, Prepared, State};
+use super::silicon::Mask;
+use super::sort::{Plane, Tip};
+use super::strips::{Listed, Part, Row, Rows as Metal};
+
+/// Past the end nothing is added from this many `c` of a lone crossing wire on.
+pub(crate) const PAST: f64 = 3.0;
+/// So many of them to both sides of an end, metal that goes on further acts as if it went on for ever: the largest error
+/// is a few attofarad.
+pub(crate) const ENDLESS: f64 = 20.0;
+/// Further inside than the last solved place the charge falls to nothing over this many of them.
+pub(crate) const FADE: f64 = 4.0;
+/// A wire of a pattern further from the end than this many of them gives no value.
+const FAR: f64 = 4.5;
+
+/// A crossing wire in silicon.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Placed {
+    /// Its two sides along the wire.
+    pub(crate) at: [f64; 2],
+    /// How much of the width of the wire it covers.
+    pub(crate) part: f64,
+    /// To the next ones.
+    pub(crate) gaps: [f64; 2],
+    /// Its place in the question.
+    pub(crate) index: usize,
+}
+
+impl Placed {
+    fn width(&self) -> f64 {
+        self.at[1] - self.at[0]
+    }
+
+    fn middle(&self) -> f64 {
+        f64::midpoint(self.at[0], self.at[1])
+    }
+}
+
+/// Puts the gaps between wires that are in order.
+pub(crate) fn gaps(all: &mut [Placed]) {
+    for i in 1..all.len() {
+        let gap = all[i].at[0] - all[i - 1].at[1];
+        all[i].gaps[0] = gap;
+        all[i - 1].gaps[1] = gap;
+    }
+}
+
+/// For each of some wires and each of the four terms, the length of a piece that it takes: its own, and half of what
+/// it acts wider at the gap on each side.
+pub(crate) fn taken(
+    p: &mut Prepared,
+    l: &Layer,
+    side: (bool, bool),
+    placed: &[Placed],
+    (length, above): (f64, f64),
+    marks: &mut Marks,
+) -> Result<Vec<[f64; 4]>, Lack> {
+    let none = absent("no patterns with crossing wires");
+    let last = l.reaches.get(&(side.0, side.1, false)).ok_or(none)?.last();
+    let mut out = Vec::with_capacity(placed.len());
+    for w in placed {
+        let mut each = [[0.0; 4]; 2];
+        for (each, gap) in each.iter_mut().zip(w.gaps) {
+            let here = [w.width(), gap.min(last)];
+            let wider = p.acts(l, side, here, above, marks)?;
+            *each = wider.map(|r| 0.5 * r.min(gap));
+        }
+        let [low, high] = each;
+        out.push(std::array::from_fn(|t| {
+            let (a, b) = (w.at[0] - low[t], w.at[1] + high[t]);
+            w.part * (b.min(length) - a.max(0.0)).max(0.0)
+        }));
+    }
+    Ok(out)
+}
+
+/// What an end adds near one crossing wire: to it, to the planes below and above, and to all crossing wires of its
+/// pattern together.
+type Adds = [f64; 4];
+
+/// The solved ends near rows of one spacing.
+#[derive(Debug)]
+struct Rows {
+    spacing: f64,
+    /// `c` at this spacing.
+    half: f64,
+    /// By the place of a wire past the end, over `c`.
+    points: Vec<(f64, Adds)>,
+    /// Further inside than the first place the charge falls to nothing over this.
+    fade: f64,
+    /// What all places up to each one are worth.
+    sums: Vec<Adds>,
+}
+
+/// What the places between two with a line between them are worth, up to a part of the way.
+fn step(before: &(f64, Adds), after: &(f64, Adds), far: f64) -> Adds {
+    std::array::from_fn(|k| {
+        let (a, b) = (before.1[k], after.1[k]);
+        (after.0 - before.0) * far * (a + 0.5 * far * (b - a))
+    })
+}
+
+fn add(sum: &mut Adds, more: Adds) {
+    for (sum, x) in sum.iter_mut().zip(more) {
+        *sum += x;
+    }
+}
+
+impl Rows {
+    /// Ends the places where nothing is added any more, and sums them up.
+    fn finish(&mut self, half: f64, lone: f64) {
+        self.half = half;
+        self.fade = FADE * lone / half;
+        let end = PAST * lone / half;
+        self.points.retain(|p| p.0 < end);
+        let Some(first) = self.points.first() else {
+            return;
+        };
+        let mut sum = first.1.map(|v| 0.5 * v * self.fade);
+        self.points.push((end, [0.0; 4]));
+        self.sums.push(sum);
+        for w in self.points.windows(2) {
+            // Two solved places can be the same.
+            if w[1].0 > w[0].0 {
+                add(&mut sum, step(&w[0], &w[1], 1.0));
+            }
+            self.sums.push(sum);
+        }
+    }
+
+    /// The last solved place that is not past this one.
+    fn before(&self, x: f64) -> Option<usize> {
+        self.points.partition_point(|p| p.0 <= x).checked_sub(1)
+    }
+
+    /// What all places up to one are worth: what is added there, a line between the solved places, summed up. Places
+    /// are past the end, over `c`.
+    fn sum(&self, x: f64) -> Adds {
+        let Some(i) = self.before(x) else {
+            let Some(first) = self.points.first() else {
+                return [0.0; 4];
+            };
+            let left = (1.0 - (first.0 - x) / self.fade).max(0.0);
+            return first.1.map(|v| 0.5 * v * self.fade * left * left);
+        };
+        let mut sum = self.sums[i];
+        if let Some(after) = self.points.get(i + 1) {
+            let before = &self.points[i];
+            let far = (x - before.0) / (after.0 - before.0);
+            add(&mut sum, step(before, after, far));
+        }
+        sum
+    }
+
+    /// What is added at one place.
+    fn line(&self, x: f64) -> Adds {
+        let Some(i) = self.before(x) else {
+            let Some(first) = self.points.first() else {
+                return [0.0; 4];
+            };
+            let left = (1.0 - (first.0 - x) / self.fade).max(0.0);
+            return first.1.map(|v| v * left);
+        };
+        let Some(after) = self.points.get(i + 1) else {
+            return [0.0; 4];
+        };
+        let before = &self.points[i];
+        let t = (x - before.0) / (after.0 - before.0);
+        std::array::from_fn(|k| before.1[k] + t * (after.1[k] - before.1[k]))
+    }
+}
+
+/// Where a wire lies between the solved ones.
+struct Spot<'a> {
+    rows: [&'a Rows; 2],
+    /// How far from the first of them to the second one.
+    way: f64,
+    /// Where the middle of a narrowest wire can be in it, over `c`.
+    range: [f64; 2],
+    /// Its `c` over that of a narrowest one.
+    more: f64,
+}
+
+impl Spot<'_> {
+    /// What is added there: the mean over its range. `part` is the stretch of the width that is asked for, 0 to 1 for
+    /// all.
+    fn adds(&self, part: [f64; 2]) -> Adds {
+        /// Less than this is no range, over `c`.
+        const NONE: f64 = 1e-9;
+        let [low, high] = self.range;
+        let of = |rows: &Rows| -> Adds {
+            if high - low <= NONE {
+                let here = rows.line(f64::midpoint(low, high));
+                return here.map(|v| v * (part[1] - part[0]));
+            }
+            let [before, all] = part.map(|t| rows.sum(low + t * (high - low)));
+            std::array::from_fn(|k| (all[k] - before[k]) / (high - low))
+        };
+        let [near, far] = self.rows.map(of);
+        let mut sum: Adds = std::array::from_fn(|k| near[k] + self.way * (far[k] - near[k]));
+        sum[0] *= self.more;
+        sum
+    }
+}
+
+/// The ends of a wire near crossing wires on one side.
+#[derive(Debug)]
+pub(crate) struct Tips {
+    /// The reach of crossing wires over a lone narrowest wire.
+    over: Over,
+    /// The width of the crossing wires that were solved.
+    width: f64,
+    /// `c` of a lone crossing wire.
+    lone: f64,
+    /// How far back from the end a crossing wire has a say.
+    inside: f64,
+    /// By spacing.
+    rows: Vec<Rows>,
+}
+
+/// Ends by target.
+#[derive(Debug)]
+pub(crate) struct Targets {
+    /// The two widths.
+    pub(crate) widths: [f64; 2],
+    /// For each: to a neighbour, below, and above, over one over the gap.
+    pub(crate) curves: [[Curve; 3]; 2],
+    pub(crate) least_gap: [f64; 2],
+}
+
+impl Targets {
+    /// To each of two neighbours at the same gap, below, and above.
+    pub(crate) fn at(&self, width: f64, gap: f64) -> Result<[f64; 3], Lack> {
+        const HOLE: Lack = unsolved("points without a result");
+        let of = |i: usize| -> Option<[f64; 3]> {
+            let x = 1.0 / gap.max(self.least_gap[i]);
+            let [side, below, above] = &self.curves[i];
+            let side = if gap.is_finite() { side.at(x)? } else { 0.0 };
+            Some([side, below.at(x)?, above.at(x)?])
+        };
+        let [a, b] = [of(0).ok_or(HOLE)?, of(1).ok_or(HOLE)?];
+        let t = (width - self.widths[0]) / (self.widths[1] - self.widths[0]);
+        Ok(std::array::from_fn(|k| a[k] + t * (b[k] - a[k])))
+    }
+
+    /// The same for an end without neighbours: below and above.
+    pub(crate) fn alone(&self, width: f64) -> Result<[f64; 2], Lack> {
+        let [_, below, above] = self.at(width, f64::INFINITY)?;
+        Ok([below, above])
+    }
+
+    /// The charge of an end of this width over that of a narrow one, without neighbours.
+    pub(crate) fn more(&self, width: f64, narrow: f64) -> Result<f64, Lack> {
+        let all = |width: f64| self.alone(width).map(|[a, b]| a + b);
+        let (here, narrow) = (all(width)?, all(narrow)?);
+        Ok(if narrow > 0.0 {
+            here.max(0.0) / narrow
+        } else {
+            1.0
+        })
+    }
+
+    /// To the left, to the right, below, and above, with the part of its charge that each neighbour has in the piece.
+    pub(crate) fn around(
+        &self,
+        width: f64,
+        gaps: [f64; 2],
+        left: [f64; 2],
+    ) -> Result<[f64; 4], Lack> {
+        let alone = self.alone(width)?;
+        let side = |k: usize| -> Result<[f64; 3], Lack> {
+            let [n, below, above] = self.at(width, gaps[k])?;
+            let of = |plane: f64, alone: f64| alone + left[k] * (plane - alone);
+            Ok([left[k] * n, of(below, alone[0]), of(above, alone[1])])
+        };
+        let (a, b) = (side(0)?, side(1)?);
+        // What one neighbour leaves to the planes, the other one takes its part of.
+        let both = |k: usize| {
+            if a[k] > 0.0 && b[k] > 0.0 {
+                (a[k] * b[k]).sqrt()
+            } else {
+                f64::midpoint(a[k], b[k])
+            }
+        };
+        let (below, above) = (both(1), both(2));
+        let total = |v: &[f64; 3]| 2.0 * v[0] + v[1] + v[2];
+        let all = a[0] + b[0];
+        let each = if all.abs() > 0.0 {
+            (f64::midpoint(total(&a), total(&b)) - below - above) / all
+        } else {
+            0.0
+        };
+        Ok([each * a[0], each * b[0], below, above])
+    }
+}
+
+impl Reaches {
+    /// The largest spacing that was solved.
+    pub(crate) fn last(&self) -> f64 {
+        self.spacings.last().copied().unwrap_or(0.0).exp()
+    }
+}
+
+/// Half the length of a long lone narrowest wire on which a crossing wire acts.
+fn half(over: &Over, r: &Reaches, width: f64, gap: f64) -> Result<f64, Lack> {
+    let first = r.spacings.first().copied().unwrap_or(0.0).exp();
+    let s = gap.min(r.last());
+    let [reach, ..] = over.at(r, width, s.ln())?;
+    Ok(f64::midpoint(
+        width,
+        (reach * (s / first).min(1.0)).min(gap),
+    ))
+}
+
+/// The same for a wire of this width, from the reaches alone.
+pub(crate) fn alone(r: &Reaches, wire: f64, [width, gap]: [f64; 2]) -> Result<f64, Lack> {
+    let state = State {
+        width: wire,
+        gaps: [f64::INFINITY; 2],
+        ..State::default()
+    };
+    half(&Over::new(r, &state), r, width, gap)
+}
+
+/// What the rule has for a pattern without its end: to each wire, and to the planes below and above.
+fn run(
+    p: &mut Prepared,
+    l: &Layer,
+    t: &Tip,
+    placed: &[Placed],
+) -> Result<(Vec<f64>, [f64; 2]), Lack> {
+    let (here, there) = (usize::from(t.up), usize::from(!t.up));
+    let mut marks = Marks::default();
+    let each = taken(p, l, (t.up, false), placed, (t.length, 1.0), &mut marks)?;
+    let sum = |k: usize| each.iter().map(|e| e[k]).sum::<f64>();
+    let f: [f64; 4] = std::array::from_fn(|k| (sum(k) / t.length).min(1.0));
+    let pair = |plane: Plane| {
+        let mut planes = t.planes;
+        planes[here] = plane;
+        planes
+    };
+    // The placed are those that these planes never have in a question for this wire.
+    let near = p.between(l, pair(Some(t.next)))?.each;
+    let far = p.between(l, t.planes)?.each;
+    let all = sum(0);
+    let share = |e: &[f64; 4]| if all > 0.0 { e[0] / all } else { 0.0 };
+    let wires = each
+        .iter()
+        .map(|e| t.length * f[0] * near[2 + here] * share(e));
+    let mut planes = [0.0; 2];
+    planes[here] = t.length * (1.0 - f[1]) * far[2 + here];
+    planes[there] = t.length * (f[2] * near[2 + there] + (1.0 - f[2]) * far[2 + there]);
+    Ok((wires.collect(), planes))
+}
+
+impl Tips {
+    /// From the patterns of one side of a layer.
+    pub(crate) fn new(
+        l: &Layer,
+        targets: &Targets,
+        layer: usize,
+        all: &[&Tip],
+    ) -> Result<Self, Lack> {
+        let first = all.first().ok_or(NO_TIPS)?;
+        let reaches = l.reaches.get(&(first.up, false, false)).ok_or(NO_TIPS)?;
+        let width = targets.widths[0];
+        let state = State {
+            width,
+            gaps: [f64::INFINITY; 2],
+            ..State::default()
+        };
+        let mut p = Prepared::default();
+        p.set(layer, state, Marks::default());
+        let over = Over::new(reaches, &state);
+        let [below, above] = targets.alone(width)?;
+        let narrow = |t: &&Tip| {
+            t.wires
+                .iter()
+                .map(|w| w.0[1] - w.0[0])
+                .fold(f64::INFINITY, f64::min)
+        };
+        let cross = all.iter().map(narrow).fold(f64::INFINITY, f64::min);
+        let lone = half(&over, reaches, cross, f64::INFINITY)?;
+        let mut rows: BTreeMap<u64, Rows> = BTreeMap::new();
+        for t in all {
+            let hole = unsolved(if t.up {
+                "an end near wires that cross above has no result"
+            } else {
+                "an end near wires that cross below has no result"
+            });
+            let (charges, planes) = t.charge.as_ref().ok_or(hole)?;
+            let one = |(at, index): &([f64; 2], usize)| Placed {
+                at: *at,
+                part: 1.0,
+                gaps: [f64::INFINITY; 2],
+                index: *index,
+            };
+            let mut placed: Vec<Placed> = t.wires.iter().map(one).collect();
+            gaps(&mut placed);
+            let (wires, far) = run(&mut p, l, t, &placed)?;
+            let mut adds = charges.clone();
+            let mut count = vec![0_usize; charges.len()];
+            for (w, run) in placed.iter().zip(wires) {
+                adds[w.index] -= run;
+                count[w.index] += 1;
+            }
+            let all: f64 = adds.iter().sum();
+            let change = [planes[0] - far[0] - below, planes[1] - far[1] - above];
+            for w in placed.iter().filter(|w| count[w.index] == 1) {
+                let place = w.middle() - t.length;
+                if place.abs() > FAR * lone {
+                    continue;
+                }
+                let spacing = w.gaps[0].min(w.gaps[1]).min(reaches.last());
+                let own = half(&over, reaches, w.width(), spacing)?;
+                let x = place / own;
+                let row = rows.entry((spacing * 1e6).round().to_bits());
+                let row = row.or_insert_with(|| Rows {
+                    spacing,
+                    half: 0.0,
+                    points: Vec::new(),
+                    fade: 0.0,
+                    sums: Vec::new(),
+                });
+                let adds = [adds[w.index], change[0], change[1], all];
+                row.points.push((x, adds));
+            }
+        }
+        let mut rows: Vec<Rows> = rows.into_values().collect();
+        if rows.is_empty() {
+            return Err(NO_TIPS);
+        }
+        rows.sort_by(|a, b| a.spacing.total_cmp(&b.spacing));
+        for r in &mut rows {
+            r.points.sort_by(|a, b| a.0.total_cmp(&b.0));
+            r.finish(half(&over, reaches, cross, r.spacing)?, lone);
+        }
+        let first = |r: &Rows| -r.points.first().map_or(0.0, |p| p.0) * r.half;
+        let inside = rows.iter().map(first).fold(0.0, f64::max) + FADE * lone;
+        Ok(Self {
+            over,
+            width: cross,
+            lone,
+            inside,
+            rows,
+        })
+    }
+
+    /// How far back from an end, into its piece, and how far past it rows of metal have a say.
+    pub(crate) fn rows(&self) -> [f64; 2] {
+        [self.inside, PAST * self.lone]
+    }
+
+    /// How far to both sides of an end metal is needed.
+    pub(crate) fn reach(&self) -> f64 {
+        self.inside.max(ENDLESS * self.lone)
+    }
+
+    /// Where a wire with its middle at a place past the end and a gap beside it lies between the solved ones.
+    fn spot(
+        &self,
+        r: &Reaches,
+        [width, gap]: [f64; 2],
+        place: f64,
+    ) -> Result<Option<Spot<'_>>, Lack> {
+        let (Some(first), Some(last)) = (self.rows.first(), self.rows.last()) else {
+            return Ok(None);
+        };
+        let gap = gap.clamp(first.spacing, last.spacing);
+        let own = half(&self.over, r, self.width, gap)?;
+        let after = self.rows.partition_point(|r| r.spacing <= gap);
+        let low = after.clamp(1, (self.rows.len() - 1).max(1)) - 1;
+        let near = self.rows.get(low).unwrap_or(first);
+        let far = self.rows.get(low + 1).unwrap_or(near);
+        let way = if far.spacing > near.spacing {
+            (gap / near.spacing).ln() / (far.spacing / near.spacing).ln()
+        } else {
+            0.0
+        };
+        let out = 0.5 * (width - self.width).max(0.0);
+        Ok(Some(Spot {
+            rows: [near, far],
+            way,
+            range: [place - out, place + out].map(|x| x / own),
+            more: half(&self.over, r, width, gap)? / own,
+        }))
+    }
+}
+
+/// A row near an end: how far its middle is from it, where it begins, and what the end adds there.
+#[derive(Clone, Copy, Debug)]
+struct Beside {
+    far: f64,
+    begin: f64,
+    places: [u32; 2],
+    adds: Adds,
+}
+
+/// Memory for the rows near an end.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Work {
+    near: Vec<Beside>,
+    /// For each place the next one that no row has yet.
+    free: Vec<u32>,
+}
+
+/// What the process makes of a piece of metal of a length with a gap in front of its end, with the masks of both.
+pub(crate) type Silicon<'a> = dyn FnMut([f64; 2], [Mask; 2]) -> Result<[f64; 2], Lack> + 'a;
+
+/// The end that is asked about, and what is solved for it.
+pub(crate) struct Near<'a> {
+    pub(crate) tips: &'a Tips,
+    pub(crate) reaches: &'a Reaches,
+    pub(crate) up: bool,
+    /// How much of the charge of a lone narrowest end to this side is there.
+    pub(crate) left: f64,
+    /// Whether it is the start of the piece, and its place.
+    pub(crate) start: bool,
+    pub(crate) at: f64,
+}
+
+/// The next place from one on that no row has yet.
+fn free(all: &mut [u32], mut at: u32) -> u32 {
+    while all[at as usize] != at {
+        let next = all[at as usize];
+        all[at as usize] = all[next as usize];
+        at = next;
+    }
+    at
+}
+
+impl Near<'_> {
+    /// How far past the end a place is.
+    fn beyond(&self, x: f64) -> f64 {
+        if self.start { self.at - x } else { x - self.at }
+    }
+
+    /// The charge of the end to each rectangle on a next layer, and the changes of the planes below and above. At each
+    /// place across the wire the metal is a row of wires that cross. What the planes get there comes from the wire
+    /// that is nearest to the end, the one that begins first along the wire when two are as near. `worth`
+    /// tells what the places between two are worth.
+    pub(crate) fn charges(
+        &self,
+        rows: &Metal,
+        worth: &mut dyn FnMut([u32; 2]) -> f64,
+        (metal, silicon): (&[Shape], &mut Silicon),
+        (work, out): (&mut Work, &mut [f64]),
+    ) -> Result<[f64; 2], Lack> {
+        let Work { near, free: next } = work;
+        near.clear();
+        // To the metal by its own places, and how far the last row is that has anything.
+        let (mut all, mut most) = (0.0, 0.0_f64);
+        for Listed { row, places } in &rows.all {
+            let worth = worth(*places);
+            if worth.abs() <= 0.0 {
+                continue;
+            }
+            let middle = self.beyond(f64::midpoint(row.along[0], row.along[1]));
+            let adds = self.row(row, rows.parts(row), worth, (metal, silicon), out)?;
+            if adds.iter().any(|x| x.abs() > 0.0) {
+                all += worth * adds[0];
+                most = most.max(super::strips::on_grid(middle.abs()));
+            }
+            near.push(Beside {
+                far: super::strips::on_grid(middle.abs()),
+                begin: row.along[0],
+                places: *places,
+                adds,
+            });
+        }
+        near.retain(|b| b.far <= most);
+        near.sort_unstable_by(|a, b| {
+            let by = a.far.total_cmp(&b.far);
+            by.then(a.begin.total_cmp(&b.begin))
+                .then(a.places.cmp(&b.places))
+        });
+        next.clear();
+        next.extend((0..=rows.places()).map(super::strips::number));
+        let mut change = [0.0; 3];
+        for b in near.iter() {
+            let [from, to] = b.places;
+            let mut at = free(next, from);
+            while at < to {
+                let begin = at;
+                while at < to && next[at as usize] == at {
+                    next[at as usize] = at + 1;
+                    at += 1;
+                }
+                let [_, more @ ..] = b.adds;
+                if more.iter().any(|x| x.abs() > 0.0) {
+                    let worth = worth([begin, at]);
+                    change
+                        .iter_mut()
+                        .zip(more)
+                        .for_each(|(sum, x)| *sum += worth * x);
+                }
+                at = free(next, at);
+            }
+        }
+        let [below, above, sum] = change;
+        let mut change = [below, above];
+        change[usize::from(self.up)] += sum - all;
+        Ok(change)
+    }
+
+    /// What the end adds near a row, for all of its places together one. Its rectangles get their shares.
+    fn row(
+        &self,
+        row: &Row,
+        parts: &[Part],
+        worth: f64,
+        (metal, silicon): (&[Shape], &mut Silicon),
+        out: &mut [f64],
+    ) -> Result<Adds, Lack> {
+        // By more than half of a size further than these, as metal can be wider in silicon.
+        let (inside, past) = (self.tips.inside, PAST * self.tips.lone);
+        let [a, b] = row.along;
+        let (size, place) = (b - a, self.beyond(f64::midpoint(a, b)));
+        if place - size > past || place + size < -inside {
+            // Nothing is added there, whatever the process makes of the metal.
+            return Ok([0.0; 4]);
+        }
+        let mut spots = [None, None];
+        for (k, spot) in spots.iter_mut().enumerate() {
+            let mask = |i: Option<u32>| metal.get(i? as usize)?.mask;
+            let acts = silicon([size, row.gaps[k]], row.ends[k].map(mask))?;
+            *spot = self.tips.spot(self.reaches, acts, place)?;
+        }
+        let of = |part: [f64; 2]| {
+            let mut adds = [0.0; 4];
+            for spot in spots.iter().flatten() {
+                add(&mut adds, spot.adds(part).map(|x| 0.5 * self.left * x));
+            }
+            adds
+        };
+        let adds = of([0.0, 1.0]);
+        for (along, owner) in parts {
+            let share = if parts.len() == 1 {
+                adds[0]
+            } else {
+                // From the side further inside to the one further out.
+                let [a, b] = along.map(|x| self.beyond(x) - place);
+                of([a.min(b), a.max(b)].map(|x| 0.5 + x / size))[0]
+            };
+            if let Some(o) = out.get_mut(*owner as usize) {
+                *o += worth * share;
+            }
+        }
+        Ok(adds)
+    }
+}
+
+#[cfg(test)]
+#[path = "tip_tests.rs"]
+mod tests;
