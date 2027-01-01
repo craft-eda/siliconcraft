@@ -409,6 +409,61 @@ fn drivers_without_a_form_are_refused_at_their_place() {
     }
 }
 
+/// A bus that can be off or be weak is followed through each form that moves its elements.
+#[test]
+fn a_value_that_can_be_off_is_found_behind_what_moves_it() {
+    const ROWS: &str = "type rows is array (0 to 3) of std_logic_vector(3 downto 0);
+        signal r : rows;";
+    let at = "to_integer(unsigned(d1(1 downto 0)))";
+    for (declarations, text, data) in [
+        ("", String::new(), "(3 downto 0 => s(2))".to_owned()),
+        ("", String::new(), format!("(3 downto 0 => s({at}))")),
+        ("", String::new(), "s(2 downto 0) & d0(0)".to_owned()),
+        (
+            "",
+            String::new(),
+            "std_logic_vector(resize(signed(s(1 downto 0)), 4))".to_owned(),
+        ),
+        (
+            "signal t : std_logic_vector(3 downto 0);",
+            "t <= d0 when d1(0) else s;".to_owned(),
+            "t".to_owned(),
+        ),
+        (
+            "signal t : std_logic_vector(3 downto 0);",
+            "t <= s when d1(0) else d0;".to_owned(),
+            "t".to_owned(),
+        ),
+        (
+            "signal t : std_logic_vector(3 downto 0);",
+            "with d1 select t <= d0 when x\"0\", s when x\"1\", d1 when x\"2\", d2 when others;"
+                .to_owned(),
+            "t".to_owned(),
+        ),
+        (ROWS, "r <= (d0, s, d1, d2);".to_owned(), format!("r({at})")),
+        (
+            ROWS,
+            format!("process (all) begin r <= (d0, d1, d2, d0); r({at}) <= s; end process;"),
+            "r(1)".to_owned(),
+        ),
+    ] {
+        for (first, want) in [
+            (
+                "s <= d2 when e2 else \"ZZZZ\";",
+                "the data of this one can be 'Z'",
+            ),
+            ("s <= d2 when e2 else \"HHHH\";", "can be 'L' or 'H'"),
+        ] {
+            let declarations = format!("signal s : std_logic_vector(3 downto 0); {declarations}");
+            let body = format!(
+                "{first} {text} y <= {data} when e0 else \"ZZZZ\"; y <= d1 when e1 else \"ZZZZ\";"
+            );
+            let all = refused(&design("", &declarations, &body), "top");
+            assert!(all.len() == 1 && all[0].contains(want), "{body}\n{all:#?}");
+        }
+    }
+}
+
 /// Many drivers of one bus, many buses, and a chain of signals that each have two drivers.
 #[test]
 fn many_drivers_take_a_linear_number_of_ops() {

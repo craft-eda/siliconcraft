@@ -837,7 +837,7 @@ fn a_port_map_without_a_form_is_refused_at_its_place() {
                 "signal s : std_logic;",
                 "l : entity work.leaf port map (a => clk, y => s); s <= a(0); q <= s;",
                 "signal `s` with several drivers, of which one is always on: the \
-                 assignment at top.vhd:820..830 and the port map at top.vhd:816..817 @ s",
+                 assignment at top.vhd:811..821 and the port map at top.vhd:807..808 @ s",
             ),
             (
                 "",
