@@ -18,8 +18,10 @@
 //! start, and no setup endpoint is below zero and below its slack at the start (the guard of the
 //! setup mode, mirrored); otherwise the transaction is undone and the rounds end.
 //!
-//! After the rounds the changed cells are placed (`legalize_changed`, the same placement
-//! and bisection as the setup mode). Last, the buffers marked `Hold` whose hold slack is at or
+//! After the rounds the changed cells are placed (`legalize_changed`). When the placement harms an
+//! endpoint, the moves on the harmed endpoints alone are taken back, from the latest round that
+//! they can keep on; when that does not end the harm, whole rounds are, newest first, by the
+//! same bisection as the setup mode. Last, the buffers marked `Hold` whose hold slack is at or
 //! above their delay by the stage estimate are taken out in one transaction (the removal of
 //! surplus buffers of this command or an earlier run), kept under the same do-no-harm rule.
 //!
@@ -58,8 +60,8 @@ use super::place::{Placed, bisect_prefix, place_changed};
 use super::report::{Figures, Fp, HoldRoundOut, LeftOut, RepairTimingOut, RoundOut, Stop};
 use super::rows::{Round, Rows};
 use crate::codes::{
-    HOLD_BAD_ROUNDS, HOLD_NO_MOVE, HOLD_PLACEMENT_LOST, HOLD_PLACEMENT_PREFIX, HOLD_ROUND_HOLD,
-    HOLD_ROUND_LIMIT, HOLD_ROUND_NO_GAIN, HOLD_ROUND_SETUP,
+    HOLD_BAD_ROUNDS, HOLD_NO_MOVE, HOLD_PLACEMENT_LOST, HOLD_PLACEMENT_PART, HOLD_PLACEMENT_PREFIX,
+    HOLD_ROUND_HOLD, HOLD_ROUND_LIMIT, HOLD_ROUND_NO_GAIN, HOLD_ROUND_SETUP,
 };
 use crate::{BufferPlan, NetRef, NewBuffer, PinMove, buffer_pins, remove};
 
@@ -101,6 +103,9 @@ pub struct HoldOut {
     pub placement_setup_endpoints: u64,
     /// The lowest setup slack of those endpoints in ps.
     pub placement_setup_worst_ps: Option<f64>,
+    /// The moves on the endpoints harmed by the placement that were taken back while all other
+    /// moves stayed (`OPT0306`).
+    pub placement_moves_left_out: u64,
     /// The endpoints with no move because every buffer would take their setup slack below
     /// zero and below its slack at the start, over the rounds.
     pub setup_blocked: u64,
@@ -121,6 +126,10 @@ pub struct HoldParams {
 
 /// The most times a round is made again with fewer moves.
 const HARM_RETRIES: u32 = 6;
+
+/// The most times the endpoints that the placement harmed are collected before the whole rounds
+/// are taken back instead.
+const PLACE_RETRIES: u32 = 3;
 
 /// A buffer cell the command may insert.
 struct HoldBuf {
@@ -188,6 +197,36 @@ struct HKept {
     orig_nets: Vec<NetId>,
     /// The buffers of the round as they are in the design now.
     new: Vec<InstId>,
+}
+
+impl HKept {
+    /// The round without its moves on the endpoints `bad`: the buffers in front of them, and the
+    /// sizes of the buffers `theirs`, those in front of them as first made. The round has one
+    /// buffer and one net per insert, in the order of the inserts.
+    fn without(&self, bad: &BTreeSet<usize>, theirs: &BTreeSet<InstId>) -> HKept {
+        fn pick<T: Clone>(v: &[T], stays: &[bool]) -> Vec<T> {
+            let both = v.iter().zip(stays);
+            both.filter(|(_, s)| **s).map(|(x, _)| x.clone()).collect()
+        }
+        let stays: Vec<bool> = self
+            .moves
+            .inserts
+            .iter()
+            .map(|i| !bad.contains(&i.key))
+            .collect();
+        let mut sizes = self.moves.sizes.clone();
+        sizes.retain(|s| !theirs.contains(&s.plan.inst));
+        HKept {
+            moves: Moves {
+                inserts: pick(&self.moves.inserts, &stays),
+                sizes,
+            },
+            row: self.row,
+            orig_insts: pick(&self.orig_insts, &stays),
+            orig_nets: pick(&self.orig_nets, &stays),
+            new: Vec::new(),
+        }
+    }
 }
 
 /// Why an endpoint got no move.
@@ -943,6 +982,12 @@ struct HoldRun<'a> {
     tried: u64,
     good: Option<HJudged>,
     rejected: Option<HJudged>,
+    /// The endpoints that the last placement harmed.
+    harmed: Vec<usize>,
+    /// The endpoints whose moves are left out of the rounds after the prefix, when set: then
+    /// `judge` makes those rounds too, without these moves, and `tail` has them as made.
+    without: Option<BTreeSet<usize>>,
+    tail: Vec<HKept>,
 }
 
 struct HJudged {
@@ -982,8 +1027,38 @@ impl HoldRun<'_> {
             *commits += 1;
             self.cur += 1;
         }
+        // The rounds after the prefix without the moves on the endpoints left out. `cur` stays at
+        // the prefix, so the next judgement takes them back.
+        self.tail.clear();
+        if let Some(bad) = self.without.clone() {
+            let theirs = self.buffers_before(&bad);
+            for k in n..self.kept.len() {
+                let mut part = self.kept[k].without(&bad, &theirs);
+                if part.moves.len() > 0 {
+                    let moves = translate(&part.moves, &self.ri, &self.rn);
+                    let snap = cx.db.snapshot();
+                    let made = edit_hold(cx, hs, &snap, &moves, self.round)?;
+                    self.ri.extend(
+                        part.orig_insts
+                            .iter()
+                            .copied()
+                            .zip(made.insts.iter().copied()),
+                    );
+                    self.rn.extend(
+                        part.orig_nets
+                            .iter()
+                            .copied()
+                            .zip(made.nets.iter().copied()),
+                    );
+                    part.new = made.insts;
+                    *commits += 1;
+                }
+                self.tail.push(part);
+            }
+        }
         let changed: BTreeSet<InstId> = self.kept[..n]
             .iter()
+            .chain(&self.tail)
             .flat_map(|k| {
                 k.new.iter().copied().chain(
                     k.moves
@@ -1002,8 +1077,11 @@ impl HoldRun<'_> {
         let guard = tm.timing_ready(sc_timing::Scenario(0))?;
         let tr = guard.ready();
         let (figures, _) = read_figures(tr, 0.0)?;
-        let hold = hold_harm(self.hold0, &violators(tr, El::Early), self.ripple);
-        let setup = hold_harm(self.setup0, &violators(tr, El::Late), self.ripple);
+        let (early, late) = (violators(tr, El::Early), violators(tr, El::Late));
+        let hold = hold_harm(self.hold0, &early, self.ripple);
+        let setup = hold_harm(self.setup0, &late, self.ripple);
+        self.harmed = harmed(self.hold0, &early, self.ripple);
+        self.harmed.extend(harmed(self.setup0, &late, self.ripple));
         let bad = hold.endpoints > 0 || setup.endpoints > 0;
         let j = HJudged {
             prefix: n,
@@ -1013,13 +1091,82 @@ impl HoldRun<'_> {
             setup,
         };
         if bad {
-            if self.rejected.as_ref().is_none_or(|r| n < r.prefix) {
+            if self.without.is_none() && self.rejected.as_ref().is_none_or(|r| n < r.prefix) {
                 self.rejected = Some(j);
             }
         } else {
             self.good = Some(j);
         }
         Ok(!bad)
+    }
+
+    /// The buffers in front of the endpoints `bad`, as first made.
+    fn buffers_before(&self, bad: &BTreeSet<usize>) -> BTreeSet<InstId> {
+        self.kept
+            .iter()
+            .flat_map(|k| k.moves.inserts.iter().zip(&k.orig_insts))
+            .filter(|(i, _)| bad.contains(&i.key))
+            .map(|(_, &b)| b)
+            .collect()
+    }
+
+    /// After a placement of all rounds that did harm: takes back the moves on the harmed
+    /// endpoints alone, from the latest round they can keep on, and leaves every other move in.
+    /// Returns the harmed endpoints and the number of their moves taken back; the rounds in
+    /// `kept` are then those in the design. `None` when this does not end the harm (the harm is
+    /// on endpoints with no move, or more endpoints come up each time).
+    fn without_harmed(
+        &mut self,
+        cx: &mut Cx<'_>,
+        hs: &mut HierState,
+        timers: &mut Timing,
+        commits: &mut u32,
+    ) -> Result<Option<(usize, usize)>, Diagnostic> {
+        let paired = |k: &HKept| {
+            let n = k.moves.inserts.len();
+            k.orig_insts.len() == n && k.orig_nets.len() == n
+        };
+        if !self.kept.iter().all(paired) {
+            return Ok(None);
+        }
+        let moved: BTreeSet<usize> = self
+            .kept
+            .iter()
+            .flat_map(|k| k.moves.inserts.iter().map(|i| i.key))
+            .collect();
+        let mut bad = BTreeSet::new();
+        let mut ended = false;
+        for _ in 0..PLACE_RETRIES {
+            let before = bad.len();
+            bad.extend(self.harmed.iter().copied().filter(|k| moved.contains(k)));
+            if bad.len() == before {
+                break;
+            }
+            self.without = Some(bad.clone());
+            if self.judge(cx, hs, timers, commits, 0)? {
+                ended = true;
+                break;
+            }
+        }
+        if ended {
+            let k = self.kept.len();
+            let found = bisect_prefix(k, |n| self.judge(cx, hs, timers, commits, n))?;
+            // The bisection ends on the prefix it found, but for the empty one.
+            ended = found.settled
+                && (found.kept > 0
+                    || found.tried == 0
+                    || self.judge(cx, hs, timers, commits, 0)?);
+            if ended {
+                let count = |v: &[HKept]| v.iter().map(|k| k.moves.len()).sum::<usize>();
+                let all = count(self.kept);
+                self.kept.truncate(found.kept);
+                self.kept.append(&mut self.tail);
+                return Ok(Some((bad.len(), all - count(self.kept))));
+            }
+        }
+        self.without = None;
+        self.good = None;
+        Ok(None)
     }
 }
 
@@ -1819,9 +1966,19 @@ pub fn body(
             tried: 0,
             good: None,
             rejected: None,
+            harmed: Vec::new(),
+            without: None,
+            tail: Vec::new(),
         };
         let mut ok_all = run.judge(cx, &mut hs, &mut timers, commits, k)?;
-        if !ok_all {
+        let left_out = if ok_all {
+            None
+        } else {
+            run.without_harmed(cx, &mut hs, &mut timers, commits)?
+        };
+        if left_out.is_some() {
+            ok_all = true;
+        } else if !ok_all {
             let found = bisect_prefix(k, |n| run.judge(cx, &mut hs, &mut timers, commits, n))?;
             stays = if found.settled { found.kept } else { 0 };
             ok_all = stays > 0;
@@ -1844,6 +2001,23 @@ pub fn body(
             out.legalized = Some(j.fin.last.clone());
             out.after_placement = Some(j.figures.out());
             out.end = j.figures.out();
+        }
+        if let Some((endpoints, moves)) = left_out {
+            extra.placement_moves_left_out = moves as u64;
+            let worst = rejected
+                .as_ref()
+                .map_or((None, None), |r| (r.hold.worst_ps, r.setup.worst_ps));
+            cx.env.emit(Diagnostic::new(
+                HOLD_PLACEMENT_PART,
+                format!(
+                    "the placement of the changed cells of all {k} kept rounds took endpoints \
+                     below zero and below their slack at the start of the command (the worst \
+                     hold slack {:?} ps, the worst setup slack {:?} ps); {moves} moves on \
+                     {endpoints} endpoints are taken back and all other moves stay after \
+                     {tried} placements",
+                    worst.0, worst.1
+                ),
+            ));
         }
         if ok_all {
             if stays < k {

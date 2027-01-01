@@ -1,0 +1,4 @@
+subject = "fix(opt): the hold repair takes back only the moves on the endpoints that the placement harms"
+date = "2027-01-01"
+text = "When the placement of the new cells takes an endpoint below zero and below its slack at the start, the phase hold of optimize takes back the moves on that endpoint alone; before, it took back all later rounds with the repair of every other endpoint. On sky130 spi_host.default at nine target densities one run goes from -3 191 to -59 ps of total hold slack, one has 15 um2 more cell area, and seven are the same. A design whose placement harms no endpoint is the same."
+stages = ["cts", "routing"]

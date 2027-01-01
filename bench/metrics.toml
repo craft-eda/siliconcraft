@@ -5506,6 +5506,14 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "timing_gp.hold.placement_moves_left_out"
+stage = "placement"
+label = "timing_gp: hold moves left out after the placement"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "timing_gp.hold.hold_endpoints_left"
 stage = "placement"
 label = "timing_gp: hold hold endpoints left"
@@ -7249,6 +7257,14 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "timing_legal.hold.placement_moves_left_out"
+stage = "placement"
+label = "timing_legal: hold moves left out after the placement"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "timing_legal.hold.hold_endpoints_left"
 stage = "placement"
 label = "timing_legal: hold hold endpoints left"
@@ -8253,6 +8269,14 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "timing_cts.hold.placement_moves_left_out"
+stage = "cts"
+label = "timing_cts: hold moves left out after the placement"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "timing_cts.hold.hold_endpoints_left"
 stage = "cts"
 label = "timing_cts: hold hold endpoints left"
@@ -8792,6 +8816,14 @@ better = "none"
 key = "timing_hold.hold.harm_blocked"
 stage = "cts"
 label = "timing_hold: hold harm blocked"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_hold.hold.placement_moves_left_out"
+stage = "cts"
+label = "timing_hold: hold moves left out after the placement"
 unit = ""
 digits = 0
 better = "none"

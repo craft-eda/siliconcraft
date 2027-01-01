@@ -402,6 +402,67 @@ fn the_buffers_are_placed_with_legalize_changed() {
     call(&reg, &mut c, "place.check", json!({"require": "legal"})).unwrap();
 }
 
+/// Inputs `a` and `b`, each behind a `buf_1` in front of the data pin of a flop, and a chain of
+/// 60 buffers of no timing, which makes the core large enough for the new cells.
+fn two_groups() -> String {
+    let mut v = format!(
+        "module top (input clk, input a, input b, input c, output z);\n  \
+         wire wa, wb, qa, qb, n0;\n  assign n0 = c;\n  assign z = 1'b0;\n  \
+         {BUF} da (.A(a), .X(wa));\n  {BUF} db (.A(b), .X(wb));\n  \
+         {DFF} fa (.CLK(clk), .D(wa), .Q(qa));\n  {DFF} fb (.CLK(clk), .D(wb), .Q(qb));\n"
+    );
+    for i in 0..60 {
+        let n = i + 1;
+        writeln!(v, "  wire n{n};\n  {BUF} x{i} (.A(n{i}), .X(n{n}));").unwrap();
+    }
+    v.push_str("endmodule\n");
+    v
+}
+
+/// The run of the hold repair on `two_groups`, with the data of `a` late by `late` ns, so that its
+/// endpoint has little setup slack left after its buffers.
+fn two_groups_run(late: f64) -> (Value, Vec<(String, String)>) {
+    let dir = tempfile::tempdir().unwrap();
+    let extra = "set_input_transition 0.02 [get_ports b]\n\
+                 set_input_delay -max 0.1 -clock clk [get_ports b]\n\
+                 set_input_delay -min -1.5 -clock clk [get_ports b]\n";
+    let (reg, mut c) = start(dir.path(), &two_groups(), &sdc(10.0, late, -1.5, extra));
+    knob(&mut c, "wire.signal_r_kohm_per_um", KnobValue::Float(0.1));
+    knob(&mut c, "wire.signal_c_ff_per_um", KnobValue::Float(1.0));
+    let out = hold(
+        &reg,
+        &mut c,
+        1,
+        json!({"phases": ["hold"], "legalize_changed": true, "hold_max_rounds": 12}),
+    );
+    (out, SEEN.with(|s| s.borrow().clone()))
+}
+
+/// The placement of the buffers takes the setup slack of the endpoint of `a` below zero. Only
+/// moves on that endpoint are taken back: the endpoint of `b` keeps its whole repair, and the
+/// one of `a` the part that it can pay for.
+#[test]
+fn a_placement_that_harms_one_endpoint_takes_back_the_moves_on_it_alone() {
+    let (out, notes) = two_groups_run(8.4);
+    let of = |code: &str| notes.iter().filter(|n| n.0 == code).count();
+    assert_eq!(
+        (of("OPT0306"), of("OPT0066"), of("OPT0065")),
+        (1, 0, 0),
+        "{notes:?}"
+    );
+    assert_eq!(out["hold"]["placement_moves_left_out"], 1, "{out}");
+    assert_eq!(out["placement_kept_rounds"], out["kept_rounds"], "{out}");
+    assert_eq!(out["undone_rounds"].as_u64(), Some(1), "{out}");
+    assert_eq!(out["hold"]["hold_endpoints_left"], 1, "{out}");
+    assert!(f(&out["end"]["setup_wns_ps"]) >= 0.0, "{out}");
+    // The endpoint left is better than at its start, when both were about 1 300 ps below zero.
+    assert!(f(&out["start"]["hold_wns_ps"]) < -1200.0, "{out}");
+    assert!(f(&out["end"]["hold_wns_ps"]) > -300.0, "{out}");
+    let list = out["hold"]["inserted"].as_array().unwrap();
+    let on = |sink: &str| list.iter().filter(|b| b["sink_pin"] == sink).count();
+    assert!(on("fa/D") >= 1 && on("fb/D") > on("fa/D"), "{out}");
+}
+
 /// `max_rounds` of 0 is `OPT0067`.
 #[test]
 fn zero_rounds_is_an_error() {

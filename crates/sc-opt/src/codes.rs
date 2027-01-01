@@ -180,6 +180,9 @@ pub const HOLD_PLACEMENT_LOST: Code = Code::warning("OPT0065");
 /// The placement of the changed cells harmed the design; a prefix of the rounds of the hold
 /// repair stays.
 pub const HOLD_PLACEMENT_PREFIX: Code = Code::note("OPT0066");
+/// The placement of the changed cells harmed endpoints; their moves of the hold repair are taken
+/// back and the others stay.
+pub const HOLD_PLACEMENT_PART: Code = Code::note("OPT0306");
 /// `max_rounds` of the hold repair is 0.
 pub const HOLD_BAD_ROUNDS: Code = Code::error("OPT0067");
 /// A round of the hold repair was undone: hold endpoints got worse than at the start.
@@ -1052,12 +1055,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: HOLD_PLACEMENT_LOST,
         summary: "hold repair: no prefix of the rounds survives the placement",
-        explanation: "After the phase `hold` of `optimize` placed the buffers it inserted and the cells it resized, a setup endpoint or a hold endpoint was below zero and below its slack at the start of the command, and no prefix of the kept rounds placed without that, so the command took back all its commits. The message gives the count of the harmed endpoints of each kind, the worst slack among them and the placements made. Severity: warning.",
+        explanation: "After the phase `hold` of `optimize` placed the buffers it inserted and the cells it resized, a setup endpoint or a hold endpoint was below zero and below its slack at the start of the command, and neither the rounds without the moves on those endpoints nor a prefix of the kept rounds placed without that, so the command took back all its commits. The message gives the count of the harmed endpoints of each kind, the worst slack among them and the placements made. Severity: warning.",
     },
     CodeInfo {
         code: HOLD_PLACEMENT_PREFIX,
         summary: "hold repair: the placement did harm, a prefix of the rounds stays",
-        explanation: "After the phase `hold` of `optimize` placed the cells of all its kept rounds, a setup or hold endpoint was below zero and below its slack at the start of the command. The command took back the newest rounds by bisection over the prefixes and placed again, and kept the largest prefix whose placement does no harm. The message gives the rounds kept of the total and the placements made; the rows of the dropped rounds say `dropped_by_placement`. Severity: note.",
+        explanation: "After the phase `hold` of `optimize` placed the cells of all its kept rounds, a setup or hold endpoint was below zero and below its slack at the start of the command. To take back the moves on those endpoints alone (`OPT0306`) did not end it. The command took back the newest rounds by bisection over the prefixes and placed again, and kept the largest prefix whose placement does no harm. The message gives the rounds kept of the total and the placements made; the rows of the dropped rounds say `dropped_by_placement`. Severity: note.",
+    },
+    CodeInfo {
+        code: HOLD_PLACEMENT_PART,
+        summary: "hold repair: the moves on the endpoints harmed by the placement are taken back",
+        explanation: "After the phase `hold` of `optimize` placed the cells of all its kept rounds, a setup or hold endpoint was below zero and below its slack at the start of the command. The moves on those endpoints are taken back, from the latest round on that they can keep without harm, and every other move stays. When that does not end the harm, whole rounds are taken back (`OPT0066`). The message gives the worst slacks of the first placement, the moves taken back, their endpoints and the placements made. Severity: note.",
     },
     CodeInfo {
         code: HOLD_BAD_ROUNDS,
@@ -1424,6 +1432,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 187);
+        assert_eq!(CODES.len(), 188);
     }
 }
