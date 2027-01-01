@@ -88,6 +88,7 @@ pub(crate) fn input_at<'a>(
         model,
         knobs: kn,
         root_stage: false,
+        keep_port: None,
         keep_driver: false,
         crit: None,
     }

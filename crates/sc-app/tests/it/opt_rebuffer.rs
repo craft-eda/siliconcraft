@@ -1557,3 +1557,41 @@ fn the_bits_of_a_bus_port_keep_the_nets_of_their_names_and_the_text_has_one_driv
     let text = std::fs::read_to_string(&f).unwrap();
     assert!(!text.contains("assign z"), "{text}");
 }
+
+#[test]
+fn the_trees_keep_the_port_on_the_net_of_its_name_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let v = format!(
+        "module top (input clk, input a, output z);\n  wire q;\n  {BUF} d (.A(a), .X(z));\n  \
+         {DFF} f0 (.CLK(clk), .D(z), .Q(q));\nendmodule\n"
+    );
+    let s = sdc(
+        0.2,
+        "set_output_delay 0.0 -clock clk [get_ports z]\nset_load 0.5 [get_ports z]\n",
+    );
+    let (reg, mut c) = start(dir.path(), &v, &s, 0.02);
+    let out = reg
+        .command("optimize")
+        .unwrap()
+        .run_json(
+            &mut c,
+            json!({"phases": ["trees"], "trees_select": "stage"}),
+        )
+        .unwrap();
+    let _ = emitted(&mut c);
+    let d = c.db.snapshot().design;
+    assert!(
+        out["phases"][0]["trees"]["buffers"].as_u64().unwrap_or(0) >= 1,
+        "{out}"
+    );
+    assert_eq!(max_drivers(&d), 1);
+    let f = dir.path().join("trees.v");
+    call(
+        &reg,
+        &mut c,
+        "io.write_verilog",
+        json!({"out": f, "hierarchy": "stored"}),
+    )
+    .unwrap();
+    assert!(!std::fs::read_to_string(&f).unwrap().contains("assign z"));
+}

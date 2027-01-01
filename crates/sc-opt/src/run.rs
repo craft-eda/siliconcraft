@@ -289,6 +289,30 @@ pub fn build_net(input: &NetInput<'_>) -> Result<NetBuild, Diagnostic> {
     for &s in &input.segs.post {
         b.segment(s as usize)?;
     }
+    // A port keeps the net of its name: see `BufferPlan::swap_root_net`.
+    if let (Some(port), Some(Entry::Driver(driver))) =
+        (input.keep_port, input.segs.segs.first().map(|s| s.entry))
+    {
+        let seg = &input.segs.segs[0];
+        let moved: std::collections::BTreeSet<sc_core::id::PinId> =
+            b.plan.moves.iter().map(|m| m.pin).collect();
+        let stay_pins: Vec<sc_core::id::PinId> = seg
+            .sinks
+            .iter()
+            .copied()
+            .filter(|p| !moved.contains(p))
+            .collect();
+        let moved_ports: std::collections::BTreeSet<_> =
+            b.plan.port_moves.iter().map(|m| m.port).collect();
+        let stay_ports: Vec<_> = seg
+            .ports
+            .iter()
+            .map(|e| e.port)
+            .filter(|q| !moved_ports.contains(q))
+            .collect();
+        b.plan
+            .swap_root_net(seg.net, port, driver, &stay_pins, &stay_ports);
+    }
     Ok(NetBuild {
         plan: b.plan,
         notes: b.notes,

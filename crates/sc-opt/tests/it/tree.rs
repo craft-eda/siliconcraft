@@ -185,6 +185,7 @@ pub(crate) fn input_of<'a>(
         model,
         knobs: kn,
         root_stage: false,
+        keep_port: None,
         keep_driver: false,
         crit: None,
     }

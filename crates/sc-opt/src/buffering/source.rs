@@ -403,6 +403,28 @@ impl Source<'_> {
         })
     }
 
+    /// The output port of the top with the name and bit of the net of the root segment of
+    /// `job`, when the net has one segment in the top and a cell pin drives it.
+    fn keep_port_of(&self, job: &NetJob) -> Option<sc_core::id::PortId> {
+        use sc_core::names::NameLookup as _;
+        let d = self.design;
+        let [seg] = job.segs.segs.as_slice() else {
+            return None;
+        };
+        let Entry::Driver(p) = seg.entry else {
+            return None;
+        };
+        if d.top != Some(seg.module) || self.hier.is_cut_inst(*d.pins.inst.get(p.raw())) {
+            return None;
+        }
+        let (net, bit) = (d.net_name(seg.net), d.nets.bit_of(seg.net));
+        seg.ports.iter().map(|e| e.port).find(|&q| {
+            *d.ports.dir.get(q.raw()) == PortDir::Output
+                && d.name(*d.ports.name.get(q.raw())) == net
+                && d.ports.bit_of(q) == bit
+        })
+    }
+
     /// The input of the builder for `job`.
     #[allow(
         clippy::many_single_char_names,
@@ -591,6 +613,7 @@ impl Source<'_> {
             root_stage: self.root_stage,
             keep_driver: self.keep_through && t.timer().is_shared_through(job.flat),
             crit: job.crit,
+            keep_port: self.keep_port_of(job),
         })
     }
 }

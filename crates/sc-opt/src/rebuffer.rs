@@ -540,61 +540,6 @@ fn strip_of(case: &Case<'_>, strip: &Strip<'_>) -> Result<RemovePlan, Diagnostic
     }
 }
 
-/// The port `port` of the root net `root` moves to the new net `k` of a buffer: the buffer takes
-/// the root net instead, so `port` stays on the net of its name, and what stayed on the root net
-/// (the driver pin `driver`, the pins `stay_pins`, the ports `stay_ports` and the inputs of the
-/// first buffers) goes to the new net. Without such a move the plan is left as it is.
-fn swap_root_net(
-    plan: &mut BufferPlan,
-    root: NetId,
-    port: PortId,
-    driver: PinId,
-    stay_pins: &[PinId],
-    stay_ports: &[PortId],
-) {
-    let Some(at) = plan.port_moves.iter().position(|m| m.port == port) else {
-        return;
-    };
-    let NetRef::New(k) = plan.port_moves.remove(at).to else {
-        return;
-    };
-    let (old, new) = (NetRef::Existing(root), NetRef::New(k));
-    let flip = |r: NetRef| {
-        if r == new {
-            old
-        } else if r == old {
-            new
-        } else {
-            r
-        }
-    };
-    for b in &mut plan.buffers {
-        b.input = flip(b.input);
-        b.output = flip(b.output);
-    }
-    // What was behind the buffer is on the root net now: no move.
-    plan.moves.retain_mut(|m| {
-        m.to = flip(m.to);
-        m.to != old
-    });
-    plan.port_moves.retain_mut(|m| {
-        m.to = flip(m.to);
-        m.to != old
-    });
-    plan.moves.push(PinMove {
-        pin: driver,
-        to: new,
-    });
-    for &pin in stay_pins {
-        plan.moves.push(PinMove { pin, to: new });
-    }
-    for &q in stay_ports {
-        if q != port {
-            plan.port_moves.push(PortMove { port: q, to: new });
-        }
-    }
-}
-
 /// A solution of the dynamic program as the edit that builds it and as a tree of stages. The
 /// leaves that stay on the root net need no move; a buffer gets one new net, the same index as
 /// the buffer.
@@ -688,14 +633,7 @@ fn lower(sol: &Solution, case: &Case<'_>) -> (BufferPlan, StageTree, Vec<SinkLim
         }
     }
     if let Some((port, driver)) = case.keep_port {
-        swap_root_net(
-            &mut plan,
-            case.root_net,
-            port,
-            driver,
-            &stay_pins,
-            &stay_ports,
-        );
+        plan.swap_root_net(case.root_net, port, driver, &stay_pins, &stay_ports);
     }
     let mut root = case.root.clone();
     root.sinks = root_sinks;

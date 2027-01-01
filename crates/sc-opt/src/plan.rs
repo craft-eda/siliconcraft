@@ -88,6 +88,63 @@ pub struct BufferPlan {
     pub port_moves: Vec<PortMove>,
 }
 
+impl BufferPlan {
+    /// The port `port` of the root net `root` moves to the new net `k` of a buffer: the buffer takes
+    /// the root net instead, so `port` stays on the net of its name, and what stayed on the root net
+    /// (the driver pin `driver`, the pins `stay_pins`, the ports `stay_ports` and the inputs of the
+    /// first buffers) goes to the new net. Without such a move the plan is left as it is.
+    pub fn swap_root_net(
+        &mut self,
+        root: NetId,
+        port: PortId,
+        driver: PinId,
+        stay_pins: &[PinId],
+        stay_ports: &[PortId],
+    ) {
+        let Some(at) = self.port_moves.iter().position(|m| m.port == port) else {
+            return;
+        };
+        let NetRef::New(k) = self.port_moves.remove(at).to else {
+            return;
+        };
+        let (old, new) = (NetRef::Existing(root), NetRef::New(k));
+        let flip = |r: NetRef| {
+            if r == new {
+                old
+            } else if r == old {
+                new
+            } else {
+                r
+            }
+        };
+        for b in &mut self.buffers {
+            b.input = flip(b.input);
+            b.output = flip(b.output);
+        }
+        // What was behind the buffer is on the root net now: no move.
+        self.moves.retain_mut(|m| {
+            m.to = flip(m.to);
+            m.to != old
+        });
+        self.port_moves.retain_mut(|m| {
+            m.to = flip(m.to);
+            m.to != old
+        });
+        self.moves.push(PinMove {
+            pin: driver,
+            to: new,
+        });
+        for &pin in stay_pins {
+            self.moves.push(PinMove { pin, to: new });
+        }
+        for &q in stay_ports {
+            if q != port {
+                self.port_moves.push(PortMove { port: q, to: new });
+            }
+        }
+    }
+}
+
 /// A resize: the instance changes to another cell of the same function.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResizePlan {

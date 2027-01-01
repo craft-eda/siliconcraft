@@ -419,6 +419,7 @@ pub fn build_with(m: &Sky, net: &Net, bufs: &[BufferCell], drv: usize) -> (f64, 
         model: m,
         knobs: knobs(net.step),
         root_stage: false,
+        keep_port: None,
         keep_driver: false,
         crit: None,
     };

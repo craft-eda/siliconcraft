@@ -66,6 +66,11 @@ pub struct NetInput<'a> {
     /// A net that the step model of the remap prices as a tree (`opt.buffer.timing_trees`):
     /// the tree it gets is built for the required times of its sinks. `None` for any other net.
     pub crit: Option<CritNet>,
+    /// The output port of the top that has the name and bit of the net of the root segment, for
+    /// a net of one segment in the top with a cell pin as its driver: the port keeps that net, so
+    /// when a buffer drives it the driver and the loads that stay move to the net of the buffer
+    /// (`BufferPlan::swap_root_net`).
+    pub keep_port: Option<sc_core::id::PortId>,
 }
 
 /// The tree of a net that the step model prices as an ideal buffer tree: the gain regime of
