@@ -230,6 +230,9 @@ pub struct RebufferOut {
     /// Roots (not ports) whose old stage carries more than the capacitance limit of the driver
     /// (the limit of the net: the Liberty `max_capacitance` of the output pin or the constraint).
     pub over_cap_drivers: u64,
+    /// The rebuilds of the timer the command's edits made (a moved output port of the top that
+    /// does not keep the net of its name is one; a pin move is none).
+    pub timer_rebuilds: u64,
     /// The levels, from the last to the first.
     pub levels: Vec<LevelRow>,
     /// The ten largest gains.
@@ -350,6 +353,8 @@ struct Prepared {
     root_net: NetId,
     root: RootInfo,
     walk: Walk,
+    /// The output port of the top that has the name of the root net, with the driver pin.
+    keep_port: Option<(PortId, PinId)>,
     leaves: Vec<LeafData>,
     bufs: Vec<BufData>,
     latch: bool,
@@ -628,11 +633,26 @@ fn prepare(env: &Env<'_>, flat: u32, inner: bool) -> Result<Prepared, Why> {
         });
     }
     let size = size_in(env, &job, &root);
+    let keep_port = match root.id {
+        RootId::Pin(driver) => {
+            let net = d.net_name(root_net);
+            out_ports
+                .iter()
+                .copied()
+                .find(|&q| {
+                    let (name, alt) = d.port_names(q.raw());
+                    name == net || alt.is_some_and(|a| a == net)
+                })
+                .map(|q| (q, driver))
+        }
+        RootId::Port(_) => None,
+    };
     Ok(Prepared {
         job,
         root_net,
         root,
         walk: w,
+        keep_port,
         leaves,
         bufs,
         latch,
@@ -1188,6 +1208,7 @@ fn body(
     let committed = DesignPlacement::of(ctx.db.id(), &snap0);
     let (tm_view, notes) = timers.placed(ctx.db, &committed, cfg, &ctx.env.job)?;
     let tm = tm_view.timer();
+    let rebuilds_at_start = tm.incr_stats().rebuilds;
     for n in notes {
         ctx.env.emit(n);
     }
@@ -1315,6 +1336,7 @@ fn body(
             crit_slacks: &[],
             root_stage: false,
             keep_through: true,
+            movable_ports: true,
             dont_touch: &marks,
         };
         let env = Env {
@@ -1472,6 +1494,7 @@ fn body(
                 crit_slacks: &[],
                 root_stage: false,
                 keep_through: true,
+                movable_ports: true,
                 dont_touch: &marks,
             };
             let env = Env {
@@ -1651,6 +1674,7 @@ fn body(
                         old_limits,
                         sizing,
                         per_site_ps: setup.per_site_ps,
+                        keep_port: p.keep_port,
                     };
                     let over_cap = p.root.port.is_none()
                         && model
@@ -1910,6 +1934,18 @@ fn body(
     diffs.sort_by(f64::total_cmp);
     out.model_diff_worst_ps = diffs.last().copied().unwrap_or(0.0);
     out.model_diff_median_ps = diffs.get(diffs.len() / 2).copied().unwrap_or(0.0);
+    out.timer_rebuilds = timers
+        .placed(
+            ctx.db,
+            &DesignPlacement::of(ctx.db.id(), &ctx.db.snapshot()),
+            cfg,
+            &ctx.env.job,
+        )?
+        .0
+        .timer()
+        .incr_stats()
+        .rebuilds
+        - rebuilds_at_start;
     end_notes(ctx, &out, &first, dp_sinks);
     if setup.failing_only && out.not_failing > 0 {
         ctx.env.emit(Diagnostic::new(
@@ -2229,7 +2265,7 @@ fn record(ctx: &mut Cx<'_>, name: &str, o: &RebufferOut) {
     } else {
         format!("{name}.rebuffer")
     };
-    let rows: [(&str, f64); 22] = [
+    let rows: [(&str, f64); 23] = [
         ("roots", o.roots as f64),
         ("rebuffered", o.rebuffered as f64),
         ("kept", o.kept as f64),
@@ -2252,6 +2288,7 @@ fn record(ctx: &mut Cx<'_>, name: &str, o: &RebufferOut) {
         ("dp_diff_sum_ps", o.dp_diff_sum_ps),
         ("latch_leaves", o.latch_leaves as f64),
         ("over_cap_drivers", o.over_cap_drivers as f64),
+        ("timer_rebuilds", o.timer_rebuilds as f64),
     ];
     for (name, v) in rows {
         ctx.env.events.metric(None, &format!("{prefix}.{name}"), v);

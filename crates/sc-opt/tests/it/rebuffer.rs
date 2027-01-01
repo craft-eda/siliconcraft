@@ -289,6 +289,7 @@ fn case<'a>(s: &'a Setup, model: &'a Lin, slack_old: f64) -> Case<'a> {
         old_limits: Vec::new(),
         sizing: None,
         per_site_ps: 0.0,
+        keep_port: None,
     }
 }
 

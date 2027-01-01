@@ -104,6 +104,11 @@ pub struct Source<'a> {
     pub root_stage: bool,
     /// The driver of a net that an exception names stays on it (`NetInput::keep_driver`).
     pub keep_through: bool,
+    /// An output port of the top with a place is a sink of the trees (bound to the net of its
+    /// cluster): on the committed placement only. On a trial placement and on the logical
+    /// topology the I/O pins are not the ones the design ends with, so the port is a load that
+    /// stays (`Fixed`).
+    pub movable_ports: bool,
     /// The objects `set_dont_touch` marks.
     pub dont_touch: &'a sc_db::dont_touch::DontTouch,
 }
@@ -480,7 +485,9 @@ impl Source<'_> {
                         // A port on a net that an exception names with more than one load stays:
                         // a load that moves to another net leaves the exception.
                         let named = self.keep_through && t.timer().is_shared_through(job.flat);
-                        if let (Some(at), Some(v), false) = (placed, vertex, named) {
+                        if let (Some(at), Some(v), true, false) =
+                            (placed, vertex, self.movable_ports, named)
+                        {
                             term = Some(Term {
                                 src: Src::Port(pe.port),
                                 at,

@@ -50,7 +50,7 @@ use sc_buffer::tree::{BufStage, Load, RootStage, StageTree, TreeEval, TreeSink, 
 use sc_buffer::vg::{Extra, Node, Out, Recover, Shape, Solution, Source, Vg};
 use sc_buffer::{BufferCell, BuildKnobs, Src, StageModel, Term};
 use sc_core::geom::Point;
-use sc_core::id::{InstId, LibCellId, ModuleId, NetId, PinId};
+use sc_core::id::{InstId, LibCellId, ModuleId, NetId, PinId, PortId};
 use sc_db::InstOrigin;
 use sc_steiner::Lut;
 
@@ -239,6 +239,12 @@ pub struct Case<'a> {
     /// over the unit width): a tree wider than the old one competes only when it gains at least
     /// this much required time per site it adds. 0 sets no bound.
     pub per_site_ps: f64,
+    /// The output port of the top that has the name of the root net, with the driver pin of the
+    /// root: a port keeps the net of its name (a net written under the name of a port it is not
+    /// on would be the port's signal in the text), so when that port ends behind a buffer, the
+    /// buffer takes the root net and the driver and the loads that stay with it move to the new
+    /// net of that buffer (`lower`).
+    pub keep_port: Option<(PortId, PinId)>,
 }
 
 /// What a sink of the stage of the driver demands of the driver cell.
@@ -534,6 +540,61 @@ fn strip_of(case: &Case<'_>, strip: &Strip<'_>) -> Result<RemovePlan, Diagnostic
     }
 }
 
+/// The port `port` of the root net `root` moves to the new net `k` of a buffer: the buffer takes
+/// the root net instead, so `port` stays on the net of its name, and what stayed on the root net
+/// (the driver pin `driver`, the pins `stay_pins`, the ports `stay_ports` and the inputs of the
+/// first buffers) goes to the new net. Without such a move the plan is left as it is.
+fn swap_root_net(
+    plan: &mut BufferPlan,
+    root: NetId,
+    port: PortId,
+    driver: PinId,
+    stay_pins: &[PinId],
+    stay_ports: &[PortId],
+) {
+    let Some(at) = plan.port_moves.iter().position(|m| m.port == port) else {
+        return;
+    };
+    let NetRef::New(k) = plan.port_moves.remove(at).to else {
+        return;
+    };
+    let (old, new) = (NetRef::Existing(root), NetRef::New(k));
+    let flip = |r: NetRef| {
+        if r == new {
+            old
+        } else if r == old {
+            new
+        } else {
+            r
+        }
+    };
+    for b in &mut plan.buffers {
+        b.input = flip(b.input);
+        b.output = flip(b.output);
+    }
+    // What was behind the buffer is on the root net now: no move.
+    plan.moves.retain_mut(|m| {
+        m.to = flip(m.to);
+        m.to != old
+    });
+    plan.port_moves.retain_mut(|m| {
+        m.to = flip(m.to);
+        m.to != old
+    });
+    plan.moves.push(PinMove {
+        pin: driver,
+        to: new,
+    });
+    for &pin in stay_pins {
+        plan.moves.push(PinMove { pin, to: new });
+    }
+    for &q in stay_ports {
+        if q != port {
+            plan.port_moves.push(PortMove { port: q, to: new });
+        }
+    }
+}
+
 /// A solution of the dynamic program as the edit that builds it and as a tree of stages. The
 /// leaves that stay on the root net need no move; a buffer gets one new net, the same index as
 /// the buffer.
@@ -545,6 +606,9 @@ fn lower(sol: &Solution, case: &Case<'_>) -> (BufferPlan, StageTree, Vec<SinkLim
     let mut bufs: Vec<BufStage> = Vec::new();
     let mut root_sinks: Vec<TreeSink> = Vec::new();
     let mut root_limits: Vec<SinkLimit> = Vec::new();
+    // The pins and ports that stay on the root net.
+    let mut stay_pins: Vec<PinId> = Vec::new();
+    let mut stay_ports: Vec<PortId> = Vec::new();
     let mut stack: Vec<(u32, Option<u32>)> = vec![(sol.root, None)];
     while let Some((n, dest)) = stack.pop() {
         let mut put = |bufs: &mut Vec<BufStage>, s: TreeSink, lim: SinkLimit| match dest {
@@ -578,6 +642,8 @@ fn lower(sol: &Solution, case: &Case<'_>) -> (BufferPlan, StageTree, Vec<SinkLim
                         port,
                         to: NetRef::New(d),
                     }),
+                    (None, Src::Pin(pin)) => stay_pins.push(pin),
+                    (None, Src::Port(port)) => stay_ports.push(port),
                     _ => {}
                 }
             }
@@ -620,6 +686,16 @@ fn lower(sol: &Solution, case: &Case<'_>) -> (BufferPlan, StageTree, Vec<SinkLim
                 stack.push((child, Some(j)));
             }
         }
+    }
+    if let Some((port, driver)) = case.keep_port {
+        swap_root_net(
+            &mut plan,
+            case.root_net,
+            port,
+            driver,
+            &stay_pins,
+            &stay_ports,
+        );
     }
     let mut root = case.root.clone();
     root.sinks = root_sinks;

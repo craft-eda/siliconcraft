@@ -72,8 +72,8 @@ use sc_kernel::try_map_costed;
 use sc_steiner::Lut;
 
 use crate::codes::{
-    DP_FALLBACK, DP_SINKS, DRIVER_SLEW, FIXED_PORTS, LARGE_EXPOSURE, LARGE_SINK, NO_PROGRESS,
-    PUNCHED,
+    DP_FALLBACK, DP_SINKS, DRIVER_SLEW, FIXED_PORTS, LARGE_EXPOSURE, LARGE_PORT, LARGE_SINK,
+    NO_PROGRESS, PUNCHED,
 };
 use crate::plan::{BufferPlan, NetRef, NewBuffer, PinMove, PortMove, Punch};
 use crate::segment::{Entry, Link};
@@ -1884,6 +1884,16 @@ impl Builder<'_> {
                         )
                     };
                     self.notes.push(note);
+                } else if let Src::Port(q) = t.src {
+                    self.notes.push(Diagnostic::new(
+                        LARGE_PORT,
+                        format!(
+                            "output port {q} of net `{}` has a load of {} fF, above the largest \
+                             capacitance limit of the allowed buffers, {cap_max} fF; it goes alone \
+                             behind `{}`",
+                            input.net_name, t.cap_ff, input.buffers[self.big].name
+                        ),
+                    ));
                 }
                 terms[i] = self.buffer_for(seg.module, &[&t], Some(self.big))?;
             }

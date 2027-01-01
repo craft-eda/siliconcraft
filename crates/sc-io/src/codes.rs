@@ -335,6 +335,8 @@ pub const VLG0224: Code = Code::note("VLG0224");
 pub const VLG0225: Code = Code::error("VLG0225");
 /// A compiled cell whose record is not consistent.
 pub const VLG0226: Code = Code::error("VLG0226");
+/// A net with the name of a port that is not bound to it.
+pub const VLG0227: Code = Code::error("VLG0227");
 
 /// A design that cannot be written as a stream: not flat, or an unplaced instance.
 pub const GDS0008: Code = Code::error("GDS0008");
@@ -1296,6 +1298,15 @@ pub const CODES: &[CodeInfo] = &[
                       build. Build the library again. Severity: error.",
     },
     CodeInfo {
+        code: VLG0227,
+        summary: "net has the name of a port it is not on",
+        explanation: "A net of a module has the name (and bit) of a port of that module that is \
+                      bound to another net. In Verilog a name is one signal, so the text would \
+                      make the net and the port one signal and join their drivers. The message \
+                      names the net and the port. Name the net differently, or bind the port to \
+                      the net of its name. Severity: error.",
+    },
+    CodeInfo {
         code: GDS0008,
         summary: "design cannot be written as a stream",
         explanation: "The design has no library set, no top module, a module besides the top \
@@ -1353,6 +1364,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 156);
+        assert_eq!(CODES.len(), 157);
     }
 }

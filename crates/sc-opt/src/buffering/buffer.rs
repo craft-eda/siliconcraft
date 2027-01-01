@@ -1071,6 +1071,7 @@ fn stale(
                 crit_slacks: &[],
                 root_stage: true,
                 keep_through: true,
+                movable_ports: false,
                 dont_touch: &marks,
             };
             let inputs = rd.driver_inputs();
@@ -1604,6 +1605,7 @@ fn trees(
         crit_slacks: if crit_nets.is_empty() { &[] } else { &late },
         root_stage: t.select == Select::Stage && !armed(TreesFault::StageNoRoot),
         keep_through: !armed(TreesFault::ThroughDriverMoves),
+        movable_ports: st.overlay.is_none() && !logical,
         dont_touch: &marks,
     };
     let ix = tm.drc_index();

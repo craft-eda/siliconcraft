@@ -45,6 +45,8 @@ pub const SKIP_MULTI: Code = Code::note("OPT0013");
 pub const MODE_DRC: Code = Code::note("OPT0014");
 /// Logical topology: sinks are taken at the driver.
 pub const LOGICAL: Code = Code::note("OPT0015");
+/// A top output port has a load above every buffer limit.
+pub const LARGE_PORT: Code = Code::warning("OPT0110");
 /// A sink is too large for any buffer.
 pub const LARGE_SINK: Code = Code::warning("OPT0016");
 /// A net is above `opt.buffer.dp_sinks`.
@@ -610,6 +612,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The input capacitance of the pin alone is above the capacitance limit of every allowed buffer. The pin is put alone behind the largest allowed buffer. The message names the pin, its capacitance and the largest limit. Severity: warning.",
     },
     CodeInfo {
+        code: LARGE_PORT,
+        summary: "port load larger than any buffer can drive",
+        explanation: "The `set_load` of an output port of the top is above the capacitance limit of every allowed buffer. The port is put alone behind the largest allowed buffer, which then breaks its own limit; only a larger driver or a smaller load removes that. The message names the port, its load and the largest limit. Severity: warning.",
+    },
+    CodeInfo {
         code: LARGE_EXPOSURE,
         summary: "load behind an instance pin larger than any buffer can drive",
         explanation: "A pin of an instance in a module leads to a net of a child module, and the load that the child's part of the net leaves on its input side (its pin capacitances, the wire and the buffers the tree builds there) is above the capacitance limit of every allowed buffer. The pin is put alone behind the largest allowed buffer. The message names the pin, the net and the exposed load. Severity: warning.",
@@ -1132,7 +1139,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: REBUFFER_OUT_PORT,
         summary: "net keeps its output port",
-        explanation: "`rebuffer` leaves the net of a root as it is when that net carries an output port that cannot move to another net: a port of a module that is not the top (a boundary that stays on its net, with a load behind it that the model of the tree does not hold), or a port of the top on a net that a constraint names (a `-through`, `-from` or `-to` list of an exception, `set_load`, a limit or an ideal network on the net: the port would leave what names the net). Any other output port of the top is a sink of the tree like a pin. The message gives the count and names the first net. Severity: note.",
+        explanation: "`rebuffer` leaves the net of a root as it is when that net carries an output port that cannot move to another net: a port of a module that is not the top (a boundary that stays on its net, with a load behind it that the model of the tree does not hold), or a port of the top on a net that a constraint names (a `-through` list of an exception, for one: the timer takes no other constraint that names a net of a port, and the port would leave what names it). Any other output port of the top is a sink of the tree like a pin. The message gives the count and names the first net. Severity: note.",
     },
     CodeInfo {
         code: REBUFFER_PORT_UNPLACED,
@@ -1439,6 +1446,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 188);
+        assert_eq!(CODES.len(), 189);
     }
 }

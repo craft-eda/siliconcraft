@@ -94,13 +94,12 @@ endmodule
 # CHECK-NEXT:   wire sc_hfn10;
 # CHECK-NEXT:   wire sc_hfn11;
 # CHECK-NEXT:   wire sc_hfn12;
-# CHECK-NEXT:   assign z = sc_hfn12;
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_2 d (
 # CHECK-NEXT:     .A(a),
-# CHECK-NEXT:     .Y(z)
+# CHECK-NEXT:     .Y(sc_hfn12)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g0 (
-# CHECK-NEXT:     .A(z),
+# CHECK-NEXT:     .A(sc_hfn12),
 # CHECK-NEXT:     .X(sc_hfn0)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__buf_2 g1 (
@@ -149,7 +148,7 @@ endmodule
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g12 (
 # CHECK-NEXT:     .A(sc_hfn11),
-# CHECK-NEXT:     .X(sc_hfn12)
+# CHECK-NEXT:     .X(z)
 # CHECK-NEXT:   );
 # CHECK-NEXT: endmodule
 # CHECK-NEXT: // diag TIM0304: 1 arcs of kind MinPulseWidth are not timed

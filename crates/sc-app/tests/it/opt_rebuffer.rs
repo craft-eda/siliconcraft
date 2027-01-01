@@ -55,6 +55,17 @@ fn knob(c: &mut Ctx, k: &str, v: KnobValue) {
 /// A placed design: the netlist `v`, the constraints `s`, a floorplan of utilisation `util` and
 /// the global placement.
 fn start(dir: &Path, v: &str, s: &str, util: f64) -> (std::sync::Arc<sc_app::Registry>, Ctx) {
+    start_pins(dir, v, s, util, "even")
+}
+
+/// [`start`] with the I/O pins `pins` (`even` or `none`: no pin has a place).
+fn start_pins(
+    dir: &Path,
+    v: &str,
+    s: &str,
+    util: f64,
+    pins: &str,
+) -> (std::sync::Arc<sc_app::Registry>, Ctx) {
     let reg = registry();
     let mut c = ctx(&reg, None, true);
     knob(&mut c, "timing.wire", KnobValue::Str("steiner".into()));
@@ -75,7 +86,7 @@ fn start(dir: &Path, v: &str, s: &str, util: f64) -> (std::sync::Arc<sc_app::Reg
         "floorplan.init",
         json!({"utilisation": util, "aspect_ratio": 1.0, "core_margin_um": 2.0,
                "site": "unithd", "io_layers_horizontal": ["met3"],
-               "io_layers_vertical": ["met2"], "pins": "even"}),
+               "io_layers_vertical": ["met2"], "pins": pins}),
     )
     .unwrap();
     call(&reg, &mut c, "place.global", json!({"init": "center"})).unwrap();
@@ -1321,6 +1332,8 @@ fn a_far_output_port_gets_a_buffer_and_keeps_its_load_and_required_time() {
     // The timer still has the load and the output delay of the port: a finite, better slack.
     let after = slack(&reg, &mut c, "z");
     assert!(after.is_finite() && after > before, "{before} {after}");
+    // The port keeps the net of its name, so the driver pin moves, not the port: no rebuild.
+    assert_eq!(out["timer_rebuilds"], 0, "{out}");
     // A second run puts no further buffer in front of the same port.
     let again = rebuffer(&reg, &mut c, 1);
     assert_eq!(again["buffers_in"], 0, "{again}");
@@ -1352,10 +1365,57 @@ fn a_port_behind_a_buffer_survives_the_hold_repair_and_a_verilog_round_trip() {
     )
     .unwrap();
     let text = std::fs::read_to_string(&v).unwrap();
-    assert!(text.contains("assign z ="), "{text}");
+    // The port keeps the net of its name: no alias for it, and the text has one driver per net.
+    assert!(!text.contains("assign z"), "{text}");
     let mut c2 = ctx(&reg, None, true);
     call(&reg, &mut c2, "io.read_verilog", json!({"files": [v]})).unwrap();
-    assert_eq!(port_driver(&c2.db.snapshot().design, "z"), "d");
+    let d2 = c2.db.snapshot().design;
+    assert_eq!(port_driver(&d2, "z"), "d");
+    for (i, dd) in [&d, &d2].into_iter().enumerate() {
+        assert_eq!(max_drivers(dd), 1, "design {i}");
+        // The function is the one of `d` alone: an inverter, then buffers.
+        assert!(chain_inverts(dd, "z"), "design {i}");
+    }
+}
+
+/// The most drivers (output pins of cells) on any net.
+fn max_drivers(d: &Design) -> usize {
+    let mut n: std::collections::BTreeMap<u32, usize> = std::collections::BTreeMap::new();
+    for p in (0..d.pins.len()).map(PinId::new) {
+        if d.pins.is_alive(p) && matches!(d.name(*d.pins.port.get(p.raw())), "X" | "Y" | "Q") {
+            if let Some(net) = *d.pins.net.get(p.raw()) {
+                *n.entry(net.raw()).or_default() += 1;
+            }
+        }
+    }
+    n.values().copied().max().unwrap_or(0)
+}
+
+/// Whether the cells between the port `name` and its source invert an odd number of times
+/// (`inv` cells invert, `buf` cells do not).
+fn chain_inverts(d: &Design, name: &str) -> bool {
+    let port = (0..d.ports.len())
+        .map(sc_core::id::PortId::new)
+        .find(|&p| d.ports.is_alive(p) && d.name(*d.ports.name.get(p.raw())) == name)
+        .unwrap();
+    let mut net = d.ports.net_of(port).unwrap();
+    let mut odd = false;
+    loop {
+        let drv = (0..d.pins.len())
+            .map(PinId::new)
+            .find(|&p| {
+                d.pins.is_alive(p)
+                    && *d.pins.net.get(p.raw()) == Some(net)
+                    && matches!(d.name(*d.pins.port.get(p.raw())), "X" | "Y" | "Q")
+            })
+            .unwrap();
+        let i = *d.pins.inst.get(drv.raw());
+        odd ^= cell_of(d, i).contains("__inv_");
+        match *d.pins.net.get(pin_of(d, i, "A").raw()) {
+            Some(n) if d.inst_name(i) != "d" => net = n,
+            _ => return odd,
+        }
+    }
 }
 
 #[test]
@@ -1380,4 +1440,115 @@ fn a_constraint_that_names_the_net_of_a_port_keeps_the_port_on_it() {
         assert_eq!(out["buffers_in"], 0, "{extra}: {out}");
         assert_eq!(port_driver(&d, "z"), "d");
     }
+}
+
+/// The required time in ps at the port `z` of the worst setup path.
+fn port_required(reg: &sc_app::Registry, c: &mut Ctx) -> f64 {
+    let o = call(
+        reg,
+        c,
+        "timing.paths",
+        json!({"check": "setup", "count": 1, "endpoint": "z"}),
+    )
+    .unwrap();
+    let _ = emitted(c);
+    o["paths"][0]["required"].as_f64().unwrap()
+}
+
+#[test]
+fn a_moved_port_keeps_its_required_time_of_the_period_less_delay_and_uncertainty() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = sdc(
+        0.2,
+        "set_clock_uncertainty 0.01 [get_clocks clk]\n\
+         set_output_delay 0.05 -clock clk [get_ports z]\n\
+         set_load 0.5 [get_ports z]\n",
+    );
+    let (reg, mut c) = start(dir.path(), &with_output_port(), &s, 0.02);
+    // Period 200 ps less the output delay 50 ps less the uncertainty 10 ps.
+    let before = port_required(&reg, &mut c);
+    assert!((before - 140.0).abs() < 1e-6, "{before}");
+    let out = rebuffer(&reg, &mut c, 1);
+    assert!(out["buffers_in"].as_u64().unwrap() >= 1, "{out}");
+    let d = c.db.snapshot().design;
+    assert_eq!(port_driver(&d, "z"), "d");
+    let after = port_required(&reg, &mut c);
+    assert!((after - 140.0).abs() < 1e-6, "{after}");
+}
+
+#[test]
+fn a_second_port_on_a_net_moves_with_at_most_one_rebuild_of_the_timer_per_level() {
+    let dir = tempfile::tempdir().unwrap();
+    let v = format!(
+        "module top (input clk, input a, output z, output w);\n  wire q;\n  {BUF} d (.A(a), .X(z));\n  \
+         assign w = z;\n  {DFF} f0 (.CLK(clk), .D(z), .Q(q));\nendmodule\n"
+    );
+    let s = sdc(
+        0.2,
+        "set_output_delay 0.0 -clock clk [get_ports {z w}]\nset_load 0.5 [get_ports {z w}]\n",
+    );
+    let (reg, mut c) = start(dir.path(), &v, &s, 0.02);
+    let out = rebuffer(&reg, &mut c, 1);
+    assert!(out["buffers_in"].as_u64().unwrap() >= 1, "{out}");
+    let levels = out["levels"].as_array().unwrap().len() as u64;
+    assert!(out["timer_rebuilds"].as_u64().unwrap() <= levels, "{out}");
+    let d = c.db.snapshot().design;
+    assert_eq!(max_drivers(&d), 1);
+    assert_eq!(port_driver(&d, "z"), "d");
+    assert_eq!(port_driver(&d, "w"), "d");
+}
+
+#[test]
+fn a_net_with_a_top_port_that_has_no_place_is_left_with_its_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start_pins(
+        dir.path(),
+        &with_output_port(),
+        &far_port_sdc(),
+        0.02,
+        "none",
+    );
+    let out = rebuffer(&reg, &mut c, 1);
+    let m = codes(&mut c);
+    assert_eq!(out["skipped"]["port_unplaced"], 1, "{out}");
+    assert_eq!(out["buffers_in"], 0, "{out}");
+    let note = m.iter().find(|(code, _)| code == "OPT0101").unwrap();
+    assert!(
+        note.1
+            .starts_with("1 nets drive an output port of the top with no place, such as `z`"),
+        "{m:?}"
+    );
+}
+
+/// `d` drives the port `z` alone.
+fn port_only() -> String {
+    format!("module top (input clk, input a, output z);\n  {BUF} d (.A(a), .X(z));\nendmodule\n")
+}
+
+#[test]
+fn a_net_a_through_list_names_keeps_its_port_also_when_it_has_no_other_load() {
+    // The net has one load: `is_shared_through` is false, only the name of the net holds.
+    let dir = tempfile::tempdir().unwrap();
+    let s = format!(
+        "{}set_multicycle_path 2 -through [get_nets z]\n",
+        far_port_sdc()
+    );
+    let (reg, mut c) = start(dir.path(), &port_only(), &s, 0.02);
+    let out = rebuffer(&reg, &mut c, 1);
+    assert_eq!(out["skipped"]["output_port"], 1, "{out}");
+    assert_eq!(out["buffers_in"], 0, "{out}");
+}
+
+#[test]
+fn pins_of_a_through_list_that_cover_the_net_keep_its_port_without_naming_the_net() {
+    // `is_shared_through` holds (the driver and every load are in a list), `named_nets` does not.
+    let dir = tempfile::tempdir().unwrap();
+    let s = format!(
+        "{}set_multicycle_path 2 -through [get_pins {{d/X f0/D}}] -through [get_ports z]\n",
+        far_port_sdc()
+    );
+    let (reg, mut c) = start(dir.path(), &with_output_port(), &s, 0.02);
+    let out = rebuffer(&reg, &mut c, 1);
+    assert_eq!(out["skipped"]["output_port"], 1, "{out}");
+    assert_eq!(out["buffers_in"], 0, "{out}");
 }

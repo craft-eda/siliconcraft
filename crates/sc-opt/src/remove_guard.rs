@@ -11,6 +11,7 @@
 //! timing. A query it cannot resolve refuses the scope (`OPT0116`). Each buffer, pin or net found
 //! is recorded with the command and its line. Commands that name ports only (I/O delays, driving
 //! cells, input transitions) cannot name a removable buffer, because a net with a port stays.
+//! The nets of the output ports of the top are found as well, for the repairs that move a port.
 //! `set_dont_touch` is not read here: the marks of the timer (`sc_timing::ctx::dont_touch_marks`) keep
 //! those trees, as in every other move.
 //!
@@ -137,6 +138,17 @@ pub fn guard(
         }
         if let Some((_, z)) = crate::edit::buffer_nets(d, libs, i) {
             net_by_name.insert(flat.net(z.raw()), z);
+        }
+    }
+    // The nets of the output ports of the top: a repair that binds a port to another net asks
+    // whether a constraint names the net it leaves.
+    for p in (0..d.ports.len()).map(sc_core::id::PortId::new) {
+        if d.ports.is_alive(p)
+            && d.top == Some(*d.ports.module.get(p.raw()))
+            && *d.ports.dir.get(p.raw()) == sc_db::PortDir::Output
+            && let Some(n) = d.ports.net_of(p)
+        {
+            net_by_name.insert(flat.net(n.raw()), n);
         }
     }
     for n in named {

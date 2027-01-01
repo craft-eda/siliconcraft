@@ -37,7 +37,9 @@ use sc_db::{BusKind, Design, MasterRef, PortDir};
 
 use super::constructs::CONSTRUCTS;
 use super::scan::ends_escaped;
-use crate::codes::{VLG0201, VLG0202, VLG0203, VLG0204, VLG0205, VLG0206, VLG0207, VLG0208};
+use crate::codes::{
+    VLG0201, VLG0202, VLG0203, VLG0204, VLG0205, VLG0206, VLG0207, VLG0208, VLG0227,
+};
 use crate::coverage::lookup;
 
 /// The Supported rows of [`sc_verilog::CONSTRUCTS`] that the writer emits.
@@ -568,7 +570,27 @@ fn write_module(d: &Design, all: &[Rows], m: ModuleId, rows: &Rows, out: &mut St
         let n = NetId::new(i);
         let name = v.net_name(n);
         let bit = d.nets.bit_of(n);
-        if is_const_name(&name) || v.port_keys.contains(&(&name, bit)) {
+        if is_const_name(&name) {
+            continue;
+        }
+        if v.port_keys.contains(&(&name, bit)) {
+            // The net of a port's name is the port's own: a port bound elsewhere would be
+            // joined with it by the text.
+            let on_port = v.ports.iter().any(|g| {
+                g.name == &*name
+                    && g.rows
+                        .iter()
+                        .any(|&p| d.ports.bit_of(p) == bit && d.ports.net_of(p) == Some(n))
+            });
+            if !on_port {
+                return Err(Diagnostic::new(
+                    VLG0227,
+                    format!(
+                        "net `{name}` of module `{}` has the name of the port `{name}`, which is bound to another net",
+                        v.name
+                    ),
+                ));
+            }
             continue;
         }
         let _ = match bit {
@@ -839,7 +861,7 @@ mod tests {
     use crate::verilog::scan::{Kind, scan};
     use crate::verilog::{
         Assign, Conns, Decl, Expr, Netlist, Sel, VLG0201, VLG0202, VLG0203, VLG0204, VLG0205,
-        VLG0206, VLG0207, VLG0208, load, read,
+        VLG0206, VLG0207, VLG0208, VLG0227, load, read,
     };
 
     /// Two modules with buses in both directions, a part-select, concatenations with a
@@ -1202,6 +1224,29 @@ endmodule";
         let _ = t.commit("clear");
         let err = write(&db.snapshot().design).unwrap_err();
         assert_eq!(err.code().as_str(), VLG0207.as_str());
+    }
+
+    #[test]
+    fn a_net_with_the_name_of_a_port_it_is_not_on_is_rejected() {
+        let mut db = load_db(
+            "module m (input a, output y); NAND2 g (.A(a), .B(a), .Y(y)); endmodule",
+            None,
+        );
+        let d = db.snapshot().design;
+        let port = (0..d.ports.len())
+            .map(sc_core::id::PortId::new)
+            .find(|&p| d.name(*d.ports.name.get(p.raw())) == "y")
+            .unwrap();
+        let own = d.ports.net_of(port).unwrap();
+        assert_eq!(d.net_name(own), "y");
+        let module = *d.nets.parent.get(own.raw());
+        // The port is bound to a net of another name; the net `y` stays with the driver.
+        let mut t = db.begin();
+        let n = t.add_net(sc_db::ROOT_SCOPE, "n", module).unwrap();
+        t.connect_port(port, Some(n)).unwrap();
+        let _ = t.commit("move the port");
+        let err = write(&db.snapshot().design).unwrap_err();
+        assert_eq!(err.code().as_str(), VLG0227.as_str(), "{}", err.message);
     }
 
     /// `top` instantiates `leaf`, whose port `x` has the bits `0..4` with the range `(msb, lsb)`;
