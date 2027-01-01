@@ -21,6 +21,7 @@ use sc_frontend::exchange::model::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::vhdl::integer_width;
 use crate::{Failure, Finding, Source, Unsupported};
 use shape::Shape;
 
@@ -118,8 +119,8 @@ fn adapt_within(
     Ok(a.ex)
 }
 
-/// A byte offset of the exchange.
-fn offset(n: usize) -> Result<u32, String> {
+/// A byte offset in 32 bits.
+pub(crate) fn offset(n: usize) -> Result<u32, String> {
     u32::try_from(n).map_err(|_| format!("byte offset {n} does not fit in 32 bits"))
 }
 
@@ -349,7 +350,7 @@ impl<'a> Adapter<'a> {
         if name.starts_with("std.standard.") || !self.noted.insert(name.to_owned()) {
             return;
         }
-        let bits = shape::integer_width(0, i64::try_from(literals).unwrap_or(i64::MAX) - 1).0;
+        let bits = integer_width(0, i64::try_from(literals).unwrap_or(i64::MAX) - 1).0;
         let short = name.rsplit('.').next().unwrap_or(name);
         let span = self.span(du.unit.declarations[declaration.index()].span);
         self.ex.diags.push(SlangDiag {

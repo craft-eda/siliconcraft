@@ -1,23 +1,16 @@
 //! The exchange types of the VHDL types, and the values of constants as bits.
 
 use downto::design::{
-    ArrayValue, BaseType, Bounds, DesignUnit, Elements, IndexRange, Range, Resolution, TypeId,
-    TypeKind, Value,
+    ArrayValue, BaseType, Bounds, DesignUnit, Elements, IndexRange, Resolution, TypeId, TypeKind,
+    Value,
 };
 use sc_frontend::exchange::model::{Field, Type};
 use std::rc::Rc;
 
 use super::Adapter;
 use super::expr::MAX_WIDTH;
+use crate::vhdl::{Class, Dim, base_name, integer_width, is_signed, static_range};
 
-/// The position numbers of `std_ulogic` that have the value 0 or 1 of a driven bit.
-pub(super) const LOGIC_ZERO: u8 = 2;
-/// See [`LOGIC_ZERO`].
-pub(super) const LOGIC_ONE: u8 = 3;
-/// The position numbers of the weak values `'L'` and `'H'`.
-pub(super) const LOGIC_WEAK: [u8; 2] = [6, 7];
-/// The position number of the don't-care value `'-'`.
-pub(super) const LOGIC_ANY: u8 = 8;
 /// The bits of the literals of `std_ulogic` by position: `U X 0 1 Z W L H -`.
 const LOGIC_BITS: [Bit; 9] = [
     Bit::X,
@@ -30,71 +23,6 @@ const LOGIC_BITS: [Bit; 9] = [
     Bit::One,
     Bit::X,
 ];
-
-/// The class of a scalar type.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Class {
-    /// `std_ulogic` and its subtypes, one four-state bit.
-    Logic,
-    /// `bit`, one two-state bit.
-    Bit,
-    /// `boolean`, one two-state bit.
-    Boolean,
-    /// Any other enumeration, by position number.
-    Enum,
-    /// An integer type.
-    Integer,
-}
-
-/// The bounds and the number of elements of one array dimension; the bounds of an enumeration
-/// index are position numbers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Dim {
-    pub(super) left: i32,
-    pub(super) right: i32,
-    pub(super) len: u32,
-}
-
-impl Dim {
-    /// `len - 1 downto 0`, for a value whose bounds nothing reads.
-    pub(super) fn down(len: u32) -> Self {
-        Self {
-            left: i32::try_from(len).unwrap_or(i32::MAX).saturating_sub(1),
-            right: 0,
-            len,
-        }
-    }
-
-    /// `1 to len`.
-    pub(super) fn up(len: u32) -> Self {
-        Self {
-            left: 1,
-            right: i32::try_from(len).unwrap_or(i32::MAX),
-            len,
-        }
-    }
-
-    pub(super) fn of(range: &Range) -> Result<Self, String> {
-        use downto::design::Direction::{Downto, To};
-        let bound = |b| i32::try_from(b).map_err(|_| format!("index bound {b} above 32 bits"));
-        let len = match range.direction {
-            To => i128::from(range.right) - i128::from(range.left) + 1,
-            Downto => i128::from(range.left) - i128::from(range.right) + 1,
-        };
-        Ok(Self {
-            left: bound(range.left)?,
-            right: bound(range.right)?,
-            len: u32::try_from(len.max(0)).map_err(|_| "array above 32 bits".to_owned())?,
-        })
-    }
-
-    /// The distance of index `i` from the left bound.
-    pub(super) fn position(&self, i: i64) -> Option<u32> {
-        let (l, r) = (i64::from(self.left), i64::from(self.right));
-        let ok = self.len > 0 && i >= l.min(r) && i <= l.max(r);
-        ok.then(|| u32::try_from(i.abs_diff(l)).ok()).flatten()
-    }
-}
 
 /// How the exchange holds the values of a VHDL subtype.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -157,17 +85,6 @@ pub(super) enum Bit {
     One,
     X,
     Z,
-}
-
-/// The least width that holds every integer of `min..=max`, and whether it is signed: unsigned
-/// when no value is negative.
-pub(super) fn integer_width(min: i64, max: i64) -> (u32, bool) {
-    let magnitude = |v: i64| 64 - if v < 0 { !v } else { v }.leading_zeros();
-    if min >= 0 {
-        (magnitude(max).max(1), false)
-    } else {
-        (magnitude(min).max(magnitude(max)) + 1, true)
-    }
 }
 
 /// The low `width` bits of `v` in two's complement, the most significant first.
@@ -327,7 +244,7 @@ impl Adapter<'_> {
                 self.enumeration(du, ty.base, literals.len(), range)?
             }
             TypeKind::Integer { range } => {
-                let (low, high) = static_range(range)?;
+                let (low, high, _) = static_range(range)?;
                 let (width, signed) = integer_width(low, high);
                 Shape::integer(width, signed)
             }
@@ -399,12 +316,7 @@ impl Adapter<'_> {
         range: &Bounds,
     ) -> Result<Shape, String> {
         let name = base_name(du, base);
-        let class = match name.as_str() {
-            "ieee.std_logic_1164.std_ulogic" => Class::Logic,
-            "std.standard.bit" => Class::Bit,
-            "std.standard.boolean" => Class::Boolean,
-            _ => Class::Enum,
-        };
+        let class = Class::of_enumeration(&name);
         if class != Class::Enum {
             return Ok(Shape::Scalar {
                 class,
@@ -412,7 +324,7 @@ impl Adapter<'_> {
                 signed: false,
             });
         }
-        let (low, high) = static_range(range)?;
+        let (low, high, _) = static_range(range)?;
         let (width, signed) = integer_width(low, high);
         self.note_encoding(du, base, &name, literals);
         Ok(Shape::Scalar {
@@ -458,10 +370,7 @@ impl Adapter<'_> {
             }
             return Ok(Shape::Vector {
                 elem: *class,
-                signed: matches!(
-                    base_name(du, base).as_str(),
-                    "ieee.numeric_std.unresolved_signed" | "ieee.numeric_bit.signed"
-                ),
+                signed: is_signed(&base_name(du, base)),
                 dim: *dim,
             });
         }
@@ -476,21 +385,6 @@ impl Adapter<'_> {
             shape = self.array_of(shape, dim);
         }
         Ok(shape)
-    }
-}
-
-fn static_range(range: &Bounds) -> Result<(i64, i64), String> {
-    match range {
-        Bounds::Static(r) => Ok((r.left.min(r.right), r.left.max(r.right))),
-        Bounds::Dynamic(_) => Err("scalar type with a range that is not static".to_owned()),
-    }
-}
-
-fn base_name(du: &DesignUnit, base: BaseType) -> String {
-    match base {
-        BaseType::Declared(d) => du.unit.expanded_name(d),
-        BaseType::UniversalInteger => "universal integer".to_owned(),
-        BaseType::UniversalReal => "universal real".to_owned(),
     }
 }
 
@@ -511,22 +405,6 @@ pub(super) fn standard_resolution(du: &DesignUnit, resolution: &Resolution) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn an_integer_range_takes_the_least_width_that_holds_it() {
-        for ((min, max), want) in [
-            ((0, 0), (1, false)),
-            ((0, 7), (3, false)),
-            ((0, 8), (4, false)),
-            ((0, i64::from(i32::MAX)), (31, false)),
-            ((i64::from(i32::MIN), i64::from(i32::MAX)), (32, true)),
-            ((-4, 3), (3, true)),
-            ((-5, 3), (4, true)),
-            ((-1, 8), (5, true)),
-        ] {
-            assert_eq!(integer_width(min, max), want, "{min} to {max}");
-        }
-    }
 
     #[test]
     fn hex_has_no_leading_zeros_and_splits_the_masks() {

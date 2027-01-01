@@ -8,6 +8,7 @@
 mod adapter;
 mod guard;
 mod regions;
+mod vhdl;
 
 use downto::SourceId;
 pub use downto::api::{Diagnostic, Severity};

@@ -22,7 +22,7 @@ const DIRECTIVES: [[&str; 3]; 6] = [
 
 /// A directive, with its row in [`DIRECTIVES`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Directive {
+enum Directive {
     /// The start of a region.
     Off(usize),
     /// The end of a region.
@@ -30,7 +30,7 @@ pub(crate) enum Directive {
 }
 
 /// The directive in the text of a comment: its first two words, in any case.
-pub(crate) fn directive(comment: &str) -> Option<Directive> {
+fn directive(comment: &str) -> Option<Directive> {
     let mut words = comment
         .get(2..)?
         .split_whitespace()
@@ -45,6 +45,28 @@ pub(crate) fn directive(comment: &str) -> Option<Directive> {
             word if word == *on => Some(Directive::On(row)),
             _ => None,
         })
+}
+
+/// The comments that switch the text after them off. `downto` reads that text, so what it declares
+/// and drives would be in the design.
+pub(crate) fn unskipped(source: &Source<'_>) -> Vec<Unsupported> {
+    let mut found = Vec::new();
+    let lexed = downto::lex(downto::Source {
+        id: SourceId(0),
+        text: source.text,
+    });
+    for token in lexed.tokens {
+        let range = token.span.range;
+        let text = source.text.get(range.clone()).unwrap_or_default();
+        if token.kind == Kind::Comment && matches!(directive(text), Some(Directive::Off(_))) {
+            found.push(Unsupported {
+                construct: "translate_off directive: not in downto".to_owned(),
+                path: source.path.into(),
+                range: range.start..range.start + text.trim_end().len(),
+            });
+        }
+    }
+    found
 }
 
 /// The text of `source` with a space for each byte of a region, its two directives included. Line
