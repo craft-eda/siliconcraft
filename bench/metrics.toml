@@ -16768,6 +16768,15 @@ better = "lower"
 change = { pct = 5 }
 
 [[metric]]
+key = "rebuffer_coarse.timer_rebuilds"
+stage = "placement"
+label = "rebuffer_coarse: timer rebuilds"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
 key = "rebuffer_final.roots"
 stage = "placement"
 label = "rebuffer_final: roots"
@@ -16944,6 +16953,15 @@ better = "none"
 key = "rebuffer_final.over_cap_drivers"
 stage = "placement"
 label = "rebuffer_final: drivers over their capacitance limit"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "rebuffer_final.timer_rebuilds"
+stage = "placement"
+label = "rebuffer_final: timer rebuilds"
 unit = ""
 digits = 0
 better = "lower"
