@@ -139,7 +139,9 @@ impl Body<'_, '_> {
             // A register without an asynchronous branch changes at an event alone.
             let is_level = match &item.kind {
                 ItemKind::Register { asynchronous, .. } => !asynchronous.is_empty(),
-                _ => true,
+                ItemKind::Assign { .. } | ItemKind::Latch { .. } | ItemKind::Tristate { .. } => {
+                    true
+                }
             };
             if !is_level {
                 continue;
@@ -175,9 +177,21 @@ impl Body<'_, '_> {
     }
 
     fn survey_signal(&mut self, signal: &Signal) {
-        let Driven::Object(object) = signal.signal else {
-            // The item that drives it is refused.
-            return;
+        let object = match signal.signal {
+            Driven::Object(object) => object,
+            Driven::Global(global) => {
+                // An item that drives it is refused.
+                let is_port =
+                    |s: &Source| matches!(s, Source::Block { .. } | Source::Instance { .. });
+                if signal.sources.iter().any(is_port) {
+                    let at = self.place(self.du.unit.globals[global.index()].span);
+                    self.log
+                        .report(at, "signal outside the unit that a port map drives");
+                }
+                return;
+            }
+            // Its item alone drives it.
+            Driven::State(_) => return,
         };
         let object = self.word.object(self.du, object);
         let (name, at) = (object.name.clone(), self.place(object.span));
@@ -185,12 +199,22 @@ impl Body<'_, '_> {
             self.log
                 .report(at, format!("signal `{name}` that is forced"));
         }
-        let is_driven = signal.sources.iter().any(|source| {
-            let Source::Item(item) = source else {
-                return false;
-            };
-            matches!(self.word.items[item.index()].kind, ItemKind::Assign { .. })
-        });
+        let (mut is_driven, mut is_open) = (false, false);
+        for source in &signal.sources {
+            match source {
+                Source::Item(item) => {
+                    let kind = &self.word.items[item.index()].kind;
+                    is_driven |= matches!(kind, ItemKind::Assign { .. });
+                }
+                Source::External { by, .. } => {
+                    let text = format!("signal `{name}` that `{by}` drives by an external name");
+                    self.log.report(at, text);
+                }
+                Source::Unknown => is_open = true,
+                // The process, the block or the instance is refused.
+                Source::Process(_) | Source::Block { .. } | Source::Instance { .. } => {}
+            }
+        }
         if object.init.is_some() && is_driven {
             let text = format!(
                 "the initial value of signal `{name}` has no effect where the signal is driven"
@@ -198,7 +222,7 @@ impl Body<'_, '_> {
             self.log.note(NoteKind::Ignored, at, text);
         }
         // With a refusal that is the cause.
-        if signal.sources.contains(&Source::Unknown) && self.word.refusals.is_empty() {
+        if is_open && self.word.refusals.is_empty() {
             let text = format!("signal `{name}` with a source that is not known");
             self.log.report(at, text);
         }

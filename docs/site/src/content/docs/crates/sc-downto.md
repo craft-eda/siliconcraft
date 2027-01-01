@@ -115,7 +115,10 @@ The lowering refuses two uses that `exchange` maps: a concurrent assignment to a
 | Variable that is read before it is assigned | `reg` or `latch` with the name `p<N>$<variable>`, where N is the number of process statements before its process in the order of elaboration |
 | Array in a register | `reg` of an array type; a write at an index that is not static is `array_inject`, and with an index outside the array it changes nothing. A record with an array in it is a register for each element |
 | Index that is not static | `array_get`, or a shift for an element of a vector |
+| Slice whose bounds depend on values and whose width does not, such as `a(i + 7 downto i)` | `shiftx` from the lowest bit of the slice |
 | Predefined operators, `std_logic_1164`, `numeric_std`, `numeric_bit` | Ops, with the meaning of the package body |
+
+The width of a slice is static when its bounds are sums with the same terms: `+`, `-`, and `*` by a static number, in any order. A part that both bounds have can be of any length. What is left of them can have fewer than 1024 operations. An element outside the array is an error in VHDL (IEEE 1076-2008, 8.5), so its bits are undefined.
 
 An op has the place of its expression in the sources of the caller. An expression in a bundled package has that of the call.
 
@@ -144,12 +147,13 @@ In the order of elaboration the processes of a block, with their variables, come
 - three-state drivers
 - registers with several clocks, with an asynchronous value that is not constant, and with branches that set and clear the same bit
 - latches that keep a part of their value while they are open, as after an assignment at an index that is not static
-- instances, blocks with ports, `inout` ports, drivers of signals of a package
+- instances, blocks with ports, `inout` ports, drivers of signals of a package, signals that an external name drives
 - every refusal of the word stage of `downto`, with its code (`DT0700` and up) and its reason
 - signals with several drivers, with a resolution function of the user, forced signals, the attributes `keep` and `foreign`
 - a comparison of two values with the same metavalue at one place and a driven element at another, and one of a weak value with a driven element; the zeros that `resize` or a shift brings in count as driven too
 - a case with a choice of `'L'` or `'H'` without that of `'0'` or `'1'`
-- slices with bounds that are not static, read or assigned, `**` but for a power of two, predefined `sla` and `sra`, an integer divided by a `signed`, aggregates of arrays of several dimensions
+- slices whose width depends on values or whose bounds are two different sums of 1024 operations or more, an index or a slice of a slice with bounds that are not static, and assignments to such a slice
+- `**` but for a power of two, predefined `sla` and `sra`, an integer divided by a `signed`, aggregates of arrays of several dimensions
 - the types that `exchange` refuses
 
 Design page: [RTL frontend](/design/frontend-and-synthesis/rtl-frontend/).

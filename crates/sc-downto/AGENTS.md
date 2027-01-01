@@ -7,7 +7,7 @@ Layer 2, see `xtask/layers.toml`; same-layer exception: `sc-frontend`, for the e
 - `downto` is a git dependency pinned to a rev in the workspace `Cargo.toml`. It brings its own STD and IEEE packages as text in the binary (notice in `THIRD-PARTY-NOTICES`).
 - Has no codes. A finding carries the diagnostic of `downto` with its `DT` code, and an unsupported use has its construct in words.
 - Use only the public API of `downto`. A gap in it is work in `downto`, not a copy of its code here.
-- Test: `./dev cargo nextest run -p sc-downto`. `differential.rs` reads the recorded cases of `sc-frontend`; a new case there has to be listed in it. `machine.rs` runs a module step by step; `state.rs` has steps written by hand and `clocked.rs` generated processes against an execution that `downto` computes.
+- Test: `./dev cargo nextest run -p sc-downto`. `differential.rs` reads the recorded cases of `sc-frontend`; a new case there has to be listed in it. `machine.rs` runs a module step by step; `state.rs` has steps written by hand and `clocked.rs` generated processes against an execution that `downto` computes; `slice.rs` does this for generated slices.
 
 | Module of `src/adapter/` | Maps |
 | --- | --- |
@@ -28,6 +28,7 @@ Layer 2, see `xtask/layers.toml`; same-layer exception: `sc-frontend`, for the e
 | `emit` | ops with places and constant folding, and the static elements of constants |
 | `state` | registers, latches, variables that keep their value, and the names of their bits |
 | `update` | a value with one part replaced |
+| `slice` | slices with bounds that depend on values |
 | `expr`, `cases` | names, constants, aggregates, conversions, `select`, `case` |
 | `ops`, `packages` | predefined operators, operations of the IEEE packages |
 
@@ -50,6 +51,7 @@ Layer 2, see `xtask/layers.toml`; same-layer exception: `sc-frontend`, for the e
 - No two stores of a module have one name (`WRD0121`). `Body::store_names` names every signal and variable that stores before the first op, so take a name from there.
 - A bit of a register has one asynchronous value. A branch sets a bit only where no branch before it keeps the bit, and a branch that keeps a bit is in the data. A branch with a bit that is neither constant nor kept is refused, and so is a bit that two branches give two values.
 - The index of a write has all its bits (`update`), so an index outside the array changes nothing. That of a read is cut to the width of the array: its result is free there.
+- The width of a slice comes from the terms of its bounds alone (`Body::difference`), never from the subtype of the target. Terms that do not cancel are refused. The form of a start, such as `8 * i`, is not looked at here: `sc_word::affine` has it for the passes.
 - An array in a store stays one from its register to its reads: `Ops::rows` looks through the cast of a cast, `Ops::mux` chooses between arrays when an arm is one, and `settle` drops the casts that meet when the placeholders are replaced. A record with an array in it has a register and a placeholder for each of its elements (`state::parts`).
 - `Ops::cells` has the static elements of a value, for the rules of IEEE 1076-2008 16.8.2.4. Only `Ops::constant`, which takes a static value of the report, and a move of such constants make a static one. Any other constant counts as driven: the initial value of a signal (`Ops::driven`), what the hardware chooses (`Ops::mux`), a number (`Ops::bits`) and the value of a fold. So a constant of `'0'`, `'1'`, `'L'` and `'H'` without a mark has the value of its bits, and a comparison of it with a static weak value is refused. A metavalue has no bits, so its meaning is in the mark alone: make one only with `Ops::constant`. Do not read the bits of a constant as static elements. An operation that the rules call an error is refused, and a comparison that the rules decide gets a `NoteKind::Comparison`.
 - A `'Z'` must not get to a signal as an undefined bit: `Copied` says of each expression what of it a signal gets, and `no_off` refuses. A new operation that can give an element of an operand back counts as one that copies.
