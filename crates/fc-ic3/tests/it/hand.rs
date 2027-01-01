@@ -287,3 +287,41 @@ fn a_lift_that_drops_the_assumptions_is_caught_by_the_self_check() {
     let caught = std::panic::catch_unwind(|| run(&ts, &bad).is_err());
     assert!(caught.is_err(), "the self-check of the lift must panic");
 }
+
+/// For the comparison by hand with rIC3: writes models to `$FC_IC3_MODELS`.
+#[test]
+#[ignore = "writes files for a comparison by hand"]
+fn write_models_for_the_comparison() {
+    let Ok(dir) = std::env::var("FC_IC3_MODELS") else {
+        return;
+    };
+    let mut models: Vec<(String, Ts)> = Vec::new();
+    let (mut b, bits) = counter(7, false);
+    let bad = equals(&mut b, &bits, 127);
+    b.safety(bad);
+    models.push(("counter7_fails.aag".into(), build(b)));
+    let mut b = TsBuilder::new(0, 6);
+    let bits: Vec<Lit> = (0..6).map(|i| b.reg(i)).collect();
+    let at40 = equals(&mut b, &bits, 40);
+    let mut carry = Lit::TRUE;
+    for (i, &bit) in bits.iter().enumerate() {
+        let inc = b.xor(bit, carry);
+        carry = b.and(bit, carry);
+        let next = b.mux(at40, bit, inc);
+        b.set_next(i as u32, next);
+    }
+    let bad = equals(&mut b, &bits, 50);
+    b.safety(bad);
+    models.push(("saturating6_holds.aag".into(), build(b)));
+    for seed in [2_u64, 7, 11, 40, 91] {
+        let g = fc_oracle::generate(seed);
+        if !g.ts.safety().is_empty() && g.ts.init_is_cube() {
+            models.push((format!("gen{seed}.aag"), g.ts));
+        }
+    }
+    for (name, t) in models {
+        let aig = t.to_aig().unwrap();
+        let bytes = sc_aiger::write(&aig, sc_aiger::Format::Ascii).unwrap();
+        std::fs::write(std::path::Path::new(&dir).join(name), bytes).unwrap();
+    }
+}
