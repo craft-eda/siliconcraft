@@ -1080,3 +1080,75 @@ fn a_flow_runs_the_phase_trees_of_optimize_alone() {
         "{out}"
     );
 }
+
+/// `d` drives the output port `z` and `n` inverters.
+fn port_fan(n: usize) -> String {
+    let mut v = String::from("module top (input clk, input a, input b, input p, output z);\n");
+    writeln!(v, "  {BUF} d (.A(a), .X(z));").unwrap();
+    for i in 0..n {
+        writeln!(v, "  wire y{i};\n  {INV} s{i} (.A(z), .Y(y{i}));").unwrap();
+    }
+    v.push_str("endmodule\n");
+    v
+}
+
+/// The net of the port `z` and the instance that drives it.
+fn port_net(d: &Design) -> (NetId, String) {
+    let p = (0..d.ports.len())
+        .map(sc_core::id::PortId::new)
+        .find(|&p| d.ports.is_alive(p) && d.name(*d.ports.name.get(p.raw())) == "z")
+        .unwrap();
+    let net = d.ports.net_of(p).unwrap();
+    let drv = driver_of(d, net).map_or_else(String::new, |i| d.inst_name(i).to_string());
+    (net, drv)
+}
+
+#[test]
+fn a_port_load_above_every_buffer_limit_is_noted_and_goes_behind_the_largest_buffer() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = setup_with(
+        dir.path(),
+        &port_fan(2),
+        THRESHOLD,
+        "set_output_delay 0.0 -clock clk [get_ports z]\nset_load 50.0 [get_ports z]\n",
+    );
+    place(&reg, &mut c);
+    let _ = emitted(&mut c);
+    let out = stage(&reg, &mut c, 1);
+    assert!(out["nets_buffered"].as_u64().unwrap() >= 1, "{out}");
+    let notes = emitted(&mut c);
+    let n = notes
+        .iter()
+        .find(|d| d.code().as_str() == "OPT0110")
+        .unwrap_or_else(|| panic!("{notes:?}"));
+    assert!(
+        n.message.contains("net `z`") && n.message.contains("50000"),
+        "{}",
+        n.message
+    );
+    // The port keeps the net of its name and a buffer of the tree drives it.
+    let (_, drv) = port_net(&c.db.snapshot().design);
+    assert_ne!(drv, "d");
+}
+
+#[test]
+fn the_trial_and_the_logical_trees_leave_an_output_port_on_its_net() {
+    // `buffer` (the trial placement) and `logical_trees` have no committed placement: the port
+    // stays on its net, driven by its own driver, while the tree is built behind it.
+    for pass in ["buffer", "logical_trees"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (reg, mut c) = setup_with(
+            dir.path(),
+            &port_fan(200),
+            THRESHOLD,
+            "set_output_delay 0.0 -clock clk [get_ports z]\nset_load 0.5 [get_ports z]\n",
+        );
+        set_knob(&mut c, "opt.buffers", names(&[B1]));
+        let before = port_net(&c.db.snapshot().design);
+        assert_eq!(before.1, "d");
+        let out = run(&reg, &mut c, pass, 1);
+        assert!(out["nets_buffered"].as_u64().unwrap() >= 1, "{pass}: {out}");
+        let after = port_net(&c.db.snapshot().design);
+        assert_eq!(before, after, "{pass}: the port moved: {out}");
+    }
+}

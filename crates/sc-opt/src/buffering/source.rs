@@ -83,6 +83,10 @@ impl NetJob {
 }
 
 /// What a net is read from.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one independent switch per way the callers read a net"
+)]
 pub struct Source<'a> {
     /// The timer, its forward pass up to date for every read.
     pub timer: Ready<'a>,
