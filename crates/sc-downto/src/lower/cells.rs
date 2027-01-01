@@ -13,7 +13,7 @@ use downto::word::WordUnit;
 use sc_api::diag::{Diagnostic, Location};
 use sc_core::id::LibCellId;
 use sc_core::names::split_bus_bit;
-use sc_frontend::cells::{BlackBoxes, CellPort, Cells, Dir, Library, Standing};
+use sc_frontend::cells::{BlackBox, BlackBoxes, CellPort, Cells, Dir, Library, Standing};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -92,17 +92,25 @@ impl<'a> Boxes<'a> {
         })
     }
 
-    /// The names of the entries for the generics `generics` of `module`.
-    fn parameters(&self, module: &str, generics: &[(String, String)]) -> Vec<(String, String)> {
-        let entries = self.library.black_boxes.iter();
-        let entries = entries.filter(|b| b.module == module);
-        let names = entries.flat_map(|b| b.parameters.iter().map(|(n, _)| n).chain(&b.ignore));
-        let names = names.map(String::as_str);
-        let of = |(name, value): &(String, String)| {
-            let name = spelled(name, names.clone()).map_or_else(|| plain(name).0, str::to_owned);
-            (name, value.clone())
-        };
-        generics.iter().map(of).collect()
+    /// The cell of the entry of `module` that fits the generics of `of`. `names` has them with the
+    /// names of all entries. An entry that fits `names` comes first, and then one that fits with
+    /// names that are its own without case.
+    fn cell_of(
+        &mut self,
+        of: &Standin<'_, 'a>,
+        module: &str,
+        names: &[(String, String)],
+        at: &Location,
+    ) -> Result<Option<&'a str>, Diagnostic> {
+        let pairs = texts(names);
+        let mut all = self.library.black_boxes.iter();
+        if all.any(|b| b.matches(module, &pairs)) {
+            return self.entries.cell_of(module, &pairs, of.is_top, at);
+        }
+        self.entries.cell_by(module, &pairs, of.is_top, at, |b| {
+            let own = renamed(&of.generics, std::iter::once(b));
+            b.matches(module, &texts(&own))
+        })
     }
 
     /// The port `name` as the cell spells it: the name of a pin, or that of a bus of them.
@@ -142,6 +150,24 @@ fn spelled<'n>(name: &str, all: impl Iterator<Item = &'n str> + Clone) -> Option
     found
 }
 
+/// The generics with the names of the parameters of `entries`, and those that none has as they are.
+fn renamed<'b>(
+    generics: &[(String, String)],
+    entries: impl Iterator<Item = &'b BlackBox> + Clone,
+) -> Vec<(String, String)> {
+    let names = entries.flat_map(|b| b.parameters.iter().map(|(n, _)| n).chain(&b.ignore));
+    let names = names.map(String::as_str);
+    let of = |(name, value): &(String, String)| {
+        let name = spelled(name, names.clone()).map_or_else(|| plain(name).0, str::to_owned);
+        (name, value.clone())
+    };
+    generics.iter().map(of).collect()
+}
+
+fn texts(pairs: &[(String, String)]) -> Vec<(&str, &str)> {
+    pairs.iter().map(|(n, v)| (&**n, &**v)).collect()
+}
+
 fn location(at: Place<'_>) -> Location {
     Location::Span {
         file: at.path.to_string(),
@@ -155,10 +181,10 @@ impl<'a> Build<'a> {
     pub(super) fn cell(&mut self, of: Standin<'_, 'a>) -> R<Interface> {
         let entry = self.boxes.entry(of.name);
         let module = entry.map_or_else(|| plain(of.name).0, str::to_owned);
-        let generics = self.boxes.parameters(&module, &of.generics);
-        let pairs: Vec<_> = generics.iter().map(|(n, v)| (&**n, &**v)).collect();
         let at = location(of.at);
-        let cell = match self.boxes.entries.cell_of(&module, &pairs, of.is_top, &at) {
+        let entries = self.boxes.library.black_boxes.iter();
+        let generics = renamed(&of.generics, entries.filter(|b| b.module == module));
+        let cell = match self.boxes.cell_of(&of, &module, &generics, &at) {
             Ok(Some(cell)) => cell.to_owned(),
             Ok(None) if !generics.is_empty() => {
                 let given: Vec<_> = generics.iter().map(|(n, v)| format!("{n}={v}")).collect();

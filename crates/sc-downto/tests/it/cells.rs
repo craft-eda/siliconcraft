@@ -245,6 +245,40 @@ fn a_component_that_no_entry_fits_is_an_error() {
     );
 }
 
+/// The names of the parameters of an entry are its own, so another entry with another case of a
+/// name does not hide it. An entry with the name as `downto` gives it comes first.
+#[test]
+fn each_entry_has_its_own_case_of_a_name() {
+    let of = |name: &str, value: &str, cell: &str| entry("ram", &[(name, value)], &[], cell);
+    let ram = "component ram is generic (w : natural); port (clk : in std_ulogic;
+        a : in std_ulogic_vector(1 downto 0); q : out std_ulogic_vector(1 downto 0));
+        end component;";
+    let text = |value: u32| {
+        let body = format!("y <= clk; u : ram generic map ({value}) port map (clk, a, q);");
+        top(PORTS, ram, &body)
+    };
+    let two = [of("w", "3", "RAM_8x2"), of("W", "2", "RAM_16x2")];
+    for (value, cell) in [(3, "RAM_8x2"), (2, "RAM_16x2")] {
+        let found = built(&text(value), &two);
+        assert_eq!(lines(&found)[0], format!("library \"{cell}\" {{"));
+        assert_eq!(found.unused.len(), 1, "{value}");
+    }
+    let same = [of("W", "3", "RAM_16x2"), of("w", "3", "RAM_8x2")];
+    let found = built(&text(3), &same);
+    assert_eq!(lines(&found)[0], "library \"RAM_8x2\" {");
+    assert_eq!(found.unused.len(), 1);
+    assert_eq!(
+        refused(&text(4), &two),
+        [
+            "RTL0266 u: module `ram` is a black box, but no black-box entry matches its parameters: \
+             w=4"
+        ]
+    );
+    // Only the case of an extended identifier counts (15.4.3).
+    let is_extended = text(2).replace("generic (w ", "generic (\\w\\ ");
+    assert!(refused(&is_extended, &two)[0].starts_with("RTL0266 u: "));
+}
+
 /// The text of a value is that of a literal of its type.
 #[test]
 fn a_generic_of_each_type_has_a_text() {
