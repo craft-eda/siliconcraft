@@ -1,0 +1,469 @@
+//! The ops of one module, and what is known of the constants in them.
+//!
+//! An op that constant operands decide is its value ([`sc_word::fold::decide`]), and a part of a
+//! concatenation is a part of one of its operands where it lies in one.
+
+use sc_api::diag::Diagnostic;
+use sc_word::fold::{Decided, Operand, decide};
+use sc_word::{Bits, OpId, OpKind, OpSpec, Pred, SrcSpan, Ty, ValueId, WModuleId, WordIr};
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use super::{R, Stop};
+use crate::vhdl::{LOGIC_ONE, LOGIC_WEAK, LOGIC_ZERO};
+
+/// A cell that the hardware drives: `'0'`, `'1'` or a value that may be either.
+pub(super) const DRIVEN: u8 = 9;
+
+/// The most operands that a part is followed through. A chain of parts of parts is as long as the
+/// source makes it.
+const LOOK: usize = 64;
+
+/// The widest constant that a part is cut from while the ops are made. The bits of an operand are
+/// copied for that, so many parts of a wide table would cost the square of it.
+const CUT: u32 = 1 << 12;
+
+/// Whether a cell is a metavalue (IEEE 1076-2008 16.8.2.3).
+pub(super) fn is_meta(cell: u8) -> bool {
+    !is_plain(cell) && !LOGIC_WEAK.contains(&cell)
+}
+
+/// Whether a cell is `'0'`, `'1'` or driven.
+pub(super) fn is_plain(cell: u8) -> bool {
+    [LOGIC_ZERO, LOGIC_ONE, DRIVEN].contains(&cell)
+}
+
+/// Whether a static cell is 1 in the hardware (IEEE 1076-2008 16.8.2.4.2).
+pub(super) fn is_one(cell: u8) -> bool {
+    cell == LOGIC_ONE || cell == LOGIC_WEAK[1]
+}
+
+/// A place in the sources of the caller.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Place<'a> {
+    pub(super) path: &'a std::sync::Arc<str>,
+    pub(super) start: u32,
+    pub(super) end: u32,
+}
+
+/// Adds ops to one module.
+pub(super) struct Ops<'b> {
+    pub(super) ir: &'b mut WordIr,
+    pub(super) m: WModuleId,
+    /// The error of the Word IR that ends the lowering.
+    pub(super) fault: &'b mut Option<Diagnostic>,
+    /// The cells of a constant that has others than `'0'` and `'1'`, the lowest first.
+    odd: BTreeMap<ValueId, Rc<[u8]>>,
+    /// The lowest bit of each operand of a concatenation, from the last operand on.
+    offsets: BTreeMap<ValueId, Rc<[u32]>>,
+}
+
+impl<'b> Ops<'b> {
+    pub(super) fn new(ir: &'b mut WordIr, m: WModuleId, fault: &'b mut Option<Diagnostic>) -> Self {
+        Self {
+            ir,
+            m,
+            fault,
+            odd: BTreeMap::new(),
+            offsets: BTreeMap::new(),
+        }
+    }
+
+    /// The value of `result`; an error ends the lowering.
+    pub(super) fn done<T>(&mut self, result: Result<T, Diagnostic>) -> R<T> {
+        result.map_err(|d| {
+            self.fault.get_or_insert(d);
+            Stop
+        })
+    }
+
+    pub(super) fn op(&mut self, spec: OpSpec<'_>, at: Place<'_>) -> R<OpId> {
+        let span = SrcSpan {
+            file: at.path,
+            start: at.start,
+            end: at.end,
+        };
+        let op = self.ir.add_op(self.m, spec, None, Some(span));
+        self.done(op)
+    }
+
+    pub(super) fn value(&mut self, spec: OpSpec<'_>, at: Place<'_>) -> R<ValueId> {
+        let op = self.op(spec, at)?;
+        Ok(ValueId::new(self.ir.op_results(op).start))
+    }
+
+    pub(super) fn width(&self, v: ValueId) -> u32 {
+        self.ir.value_width(v)
+    }
+
+    /// The value that constant operands make of an op. An op that moves cells keeps a constant
+    /// with a weak value as an operand, because the bits do not hold it.
+    fn decided(
+        &mut self,
+        kind: OpKind,
+        attr: [u32; 2],
+        width: u32,
+        args: &[ValueId],
+        at: Place<'_>,
+    ) -> R<Option<ValueId>> {
+        let moves = matches!(
+            kind,
+            OpKind::Concat | OpKind::Extract | OpKind::Replicate | OpKind::Sext | OpKind::Zext
+        );
+        let constant = |v: &ValueId| {
+            let op = self.ir.value_op(*v);
+            let is_const = self.ir.op_kind(op) == OpKind::Const;
+            (is_const && !(moves && self.odd.contains_key(v))).then(|| self.ir.const_bits(op))
+        };
+        let constants: Vec<Option<Bits>> = args.iter().map(constant).collect();
+        if constants.iter().all(Option::is_none) {
+            return Ok(None);
+        }
+        let operands: Vec<Operand<'_>> = constants
+            .iter()
+            .map(|c| c.as_ref().map_or(Operand::Opaque, Operand::Const))
+            .collect();
+        match decide(kind, attr, width, &operands) {
+            None => Ok(None),
+            Some((_, Decided::Arg(i))) => Ok(args.get(i).copied()),
+            Some((_, Decided::Const(bits))) => self.value(OpSpec::Const(&bits), at).map(Some),
+        }
+    }
+
+    /// An op with a list of operands.
+    pub(super) fn nary(&mut self, kind: OpKind, args: &[ValueId], at: Place<'_>) -> R<ValueId> {
+        let widths = args.iter().map(|a| self.width(*a));
+        let width = match kind {
+            OpKind::XorR | OpKind::AndR | OpKind::OrR => 1,
+            OpKind::Concat => widths.fold(0, u32::saturating_add),
+            _ => widths.max().unwrap_or(0),
+        };
+        match self.decided(kind, [0, 0], width, args, at)? {
+            Some(value) => Ok(value),
+            None => self.value(OpSpec::Nary { kind, args }, at),
+        }
+    }
+
+    pub(super) fn not(&mut self, a: ValueId, at: Place<'_>) -> R<ValueId> {
+        self.nary(OpKind::Not, &[a], at)
+    }
+
+    pub(super) fn mux(&mut self, sel: ValueId, [t, f]: [ValueId; 2], at: Place<'_>) -> R<ValueId> {
+        if t == f {
+            return Ok(t);
+        }
+        let width = self.width(t);
+        match self.decided(OpKind::Mux, [0, 0], width, &[sel, t, f], at)? {
+            Some(value) => Ok(value),
+            None => self.value(OpSpec::Mux { sel, t, f }, at),
+        }
+    }
+
+    pub(super) fn icmp(&mut self, pred: Pred, [a, b]: [ValueId; 2], at: Place<'_>) -> R<ValueId> {
+        match self.decided(OpKind::Icmp, [pred.code().into(), 0], 1, &[a, b], at)? {
+            Some(value) => Ok(value),
+            None => self.value(OpSpec::Icmp { pred, a, b }, at),
+        }
+    }
+
+    /// The values side by side, the most significant first.
+    pub(super) fn concat(&mut self, args: &[ValueId], at: Place<'_>) -> R<ValueId> {
+        if let [one] = args {
+            return Ok(*one);
+        }
+        let value = self.nary(OpKind::Concat, args, at)?;
+        if self.ir.op_kind(self.ir.value_op(value)) == OpKind::Concat {
+            let mut low = 0;
+            let offsets = args.iter().rev().map(|a| {
+                let here = low;
+                low += self.ir.value_width(*a);
+                here
+            });
+            let offsets = offsets.collect();
+            self.offsets.insert(value, offsets);
+        }
+        Ok(value)
+    }
+
+    /// The `width` bits of `a` from bit `low` up.
+    pub(super) fn extract(
+        &mut self,
+        mut a: ValueId,
+        mut low: u32,
+        width: u32,
+        at: Place<'_>,
+    ) -> R<ValueId> {
+        for _ in 0..LOOK {
+            if low == 0 && width == self.width(a) {
+                return Ok(a);
+            }
+            let op = self.ir.value_op(a);
+            if self.ir.op_kind(op) == OpKind::Extract {
+                low += self.ir.op_attr(op)[0];
+                a = self.ir.op_args(op)[0];
+                continue;
+            }
+            let Some(offsets) = self.offsets.get(&a) else {
+                break;
+            };
+            let i = offsets.partition_point(|o| *o <= low) - 1;
+            let end = offsets.get(i + 1).copied();
+            if end.is_some_and(|end| low + width > end) {
+                break;
+            }
+            low -= offsets[i];
+            let args = self.ir.op_args(op);
+            a = args[args.len() - 1 - i];
+        }
+        if low == 0 && width == self.width(a) {
+            return Ok(a);
+        }
+        let decided = if self.width(a) <= CUT {
+            self.decided(OpKind::Extract, [low, 0], width, &[a], at)?
+        } else {
+            None
+        };
+        match decided {
+            Some(value) => Ok(value),
+            None => self.value(OpSpec::Extract { a, low, width }, at),
+        }
+    }
+
+    pub(super) fn replicate(&mut self, a: ValueId, count: u32, at: Place<'_>) -> R<ValueId> {
+        if count == 1 {
+            return Ok(a);
+        }
+        let width = self.width(a).saturating_mul(count);
+        match self.decided(OpKind::Replicate, [count, 0], width, &[a], at)? {
+            Some(value) => Ok(value),
+            None => self.value(OpSpec::Replicate { a, count }, at),
+        }
+    }
+
+    /// `a` with `width` bits: its low bits, or extended by its sign or by zeros.
+    pub(super) fn resize(
+        &mut self,
+        a: ValueId,
+        width: u32,
+        signed: bool,
+        at: Place<'_>,
+    ) -> R<ValueId> {
+        let own = self.width(a);
+        if width <= own {
+            return self.extract(a, 0, width, at);
+        }
+        let kind = if signed { OpKind::Sext } else { OpKind::Zext };
+        match self.decided(kind, [0, 0], width, &[a], at)? {
+            Some(value) => Ok(value),
+            None => self.value(OpSpec::Ext { kind, a, width }, at),
+        }
+    }
+
+    /// `a` shifted by `amount`, an unsigned number of any width. The op takes an amount of the
+    /// width of `a`, so the high bits of a wider one are tested here.
+    pub(super) fn shift(
+        &mut self,
+        kind: OpKind,
+        a: ValueId,
+        amount: ValueId,
+        at: Place<'_>,
+    ) -> R<ValueId> {
+        let (wa, wb) = (self.width(a), self.width(amount));
+        let low = self.resize(amount, wa, false, at)?;
+        let shifted = self.nary(kind, &[a, low], at)?;
+        if wb <= wa {
+            return Ok(shifted);
+        }
+        let high = self.extract(amount, wa, wb - wa, at)?;
+        let is_out = self.nary(OpKind::OrR, &[high], at)?;
+        let fill = if kind == OpKind::ShrS {
+            let sign = self.extract(a, wa - 1, 1, at)?;
+            self.replicate(sign, wa, at)?
+        } else {
+            self.number(0, wa, at)?
+        };
+        self.mux(is_out, [fill, shifted], at)
+    }
+
+    /// The word `a` as an array of elements of `elem` bits.
+    pub(super) fn rows(&mut self, a: ValueId, elem: u32, at: Place<'_>) -> R<ValueId> {
+        let to = Ty::Array {
+            len: self.width(a) / elem,
+            elem,
+        };
+        self.value(OpSpec::Bitcast { a, to }, at)
+    }
+
+    /// The element at `index` of `a`, which is made of elements of `elem` bits. An index past the
+    /// last one gives an undefined value.
+    pub(super) fn element(
+        &mut self,
+        a: ValueId,
+        elem: u32,
+        index: ValueId,
+        at: Place<'_>,
+    ) -> R<ValueId> {
+        if elem == 1 {
+            let spec = OpSpec::Shiftx {
+                a,
+                start: index,
+                width: 1,
+            };
+            return self.value(spec, at);
+        }
+        let a = self.rows(a, elem, at)?;
+        self.value(OpSpec::ArrayGet { a, i: index }, at)
+    }
+
+    /// The bits of a constant, and nothing for any other value.
+    pub(super) fn known(&self, v: ValueId) -> Option<Bits> {
+        let op = self.ir.value_op(v);
+        (self.ir.op_kind(op) == OpKind::Const).then(|| self.ir.const_bits(op))
+    }
+
+    pub(super) fn undef(&mut self, width: u32, at: Place<'_>) -> R<ValueId> {
+        self.value(OpSpec::Undef { width }, at)
+    }
+
+    /// The low `width` bits of `v` in two's complement.
+    pub(super) fn number(&mut self, v: i64, width: u32, at: Place<'_>) -> R<ValueId> {
+        self.bits(width, |i| (v >> i.min(63)) & 1 == 1, at)
+    }
+
+    pub(super) fn bits(
+        &mut self,
+        width: u32,
+        bit: impl Fn(u32) -> bool,
+        at: Place<'_>,
+    ) -> R<ValueId> {
+        let mut words = vec![0u32; width.div_ceil(32) as usize];
+        for i in (0..width).filter(|i| bit(*i)) {
+            words[(i / 32) as usize] |= 1 << (i % 32);
+        }
+        let bits = Bits::from_words(width, &words);
+        let bits = self.done(bits)?;
+        self.value(OpSpec::Const(&bits), at)
+    }
+
+    /// The constant of these cells, the lowest first, of which there is at least one. A metavalue
+    /// is undefined (IEEE 1076-2008 16.8.2.4.9).
+    pub(super) fn constant(&mut self, cells: &[u8], at: Place<'_>) -> R<ValueId> {
+        self.runs(cells, true, at)
+    }
+
+    fn runs(&mut self, cells: &[u8], is_static: bool, at: Place<'_>) -> R<ValueId> {
+        let mut parts = Vec::new();
+        for run in cells.chunk_by(|a, b| is_meta(*a) == is_meta(*b)) {
+            let width = u32::try_from(run.len()).map_err(|_| Stop)?;
+            let value = if is_meta(run[0]) {
+                self.undef(width, at)?
+            } else {
+                self.bits(width, |i| is_one(run[i as usize]), at)?
+            };
+            if is_static && !run.iter().all(|c| is_plain(*c)) {
+                self.odd.insert(value, run.into());
+            }
+            parts.push(value);
+        }
+        parts.reverse();
+        self.concat(&parts, at)
+    }
+
+    /// The bits of a signal that these cells are the value of. A reader of a signal sees what the
+    /// hardware has, so no cell is static there.
+    pub(super) fn driven(&mut self, cells: &[u8], at: Place<'_>) -> R<ValueId> {
+        self.runs(cells, false, at)
+    }
+
+    /// Whether a value of the module can have a cell that its bits do not hold.
+    pub(super) fn has_odd(&self) -> bool {
+        !self.odd.is_empty()
+    }
+
+    /// The bits of `v` with `'0'` for `'L'` and `'1'` for `'H'` (IEEE 1076-2008 16.8.2.4.2), as an
+    /// operation that computes reads them. `cells` are those of `v`, without a metavalue.
+    pub(super) fn strong(&mut self, v: ValueId, cells: &[u8], at: Place<'_>) -> R<ValueId> {
+        let mut parts = Vec::new();
+        let mut low = 0;
+        for run in cells.chunk_by(|a, b| is_plain(*a) == is_plain(*b)) {
+            let width = u32::try_from(run.len()).map_err(|_| Stop)?;
+            parts.push(if is_plain(run[0]) {
+                self.extract(v, low, width, at)?
+            } else {
+                self.bits(width, |i| is_one(run[i as usize]), at)?
+            });
+            low += width;
+        }
+        parts.reverse();
+        self.concat(&parts, at)
+    }
+
+    /// The cells of `v`, the lowest first. Each is that of the constant that an op moved there, or
+    /// [`DRIVEN`].
+    pub(super) fn cells(&self, v: ValueId) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.width(v) as usize);
+        // The parts that are left, the lowest on top.
+        let mut todo = vec![(v, 0, self.width(v))];
+        while let Some((v, low, width)) = todo.pop() {
+            if let Some(odd) = self.odd.get(&v) {
+                out.extend_from_slice(&odd[low as usize..(low + width) as usize]);
+                continue;
+            }
+            let op = self.ir.value_op(v);
+            let args = self.ir.op_args(op);
+            match self.ir.op_kind(op) {
+                OpKind::Const => {
+                    let bits = self.ir.const_bits(op);
+                    out.extend(
+                        (low..low + width).map(
+                            |i| {
+                                if bits.bit(i) { LOGIC_ONE } else { LOGIC_ZERO }
+                            },
+                        ),
+                    );
+                }
+                OpKind::Extract => todo.push((args[0], low + self.ir.op_attr(op)[0], width)),
+                OpKind::Concat => {
+                    let mut parts = Vec::new();
+                    let (mut at, end) = (0, low + width);
+                    for &arg in args.iter().rev() {
+                        let next = at + self.width(arg);
+                        let (from, to) = (low.max(at), end.min(next));
+                        if from < to {
+                            parts.push((arg, from - at, to - from));
+                        }
+                        at = next;
+                    }
+                    todo.extend(parts.into_iter().rev());
+                }
+                OpKind::Replicate | OpKind::Sext | OpKind::Zext => {
+                    let (a, own) = (args[0], self.width(args[0]));
+                    let mut parts = Vec::new();
+                    let (mut at, end) = (low, low + width);
+                    while at < end {
+                        let (inner, run) = match self.ir.op_kind(op) {
+                            OpKind::Replicate => (at % own, (own - at % own).min(end - at)),
+                            _ if at < own => (at, own.min(end) - at),
+                            OpKind::Sext => (own - 1, 1),
+                            _ => break,
+                        };
+                        parts.push((a, inner, run));
+                        at += run;
+                    }
+                    if at < end {
+                        // The zeros of an extension are above all else.
+                        let zeros = (end - at) as usize;
+                        if parts.is_empty() {
+                            out.extend(std::iter::repeat_n(LOGIC_ZERO, zeros));
+                        } else {
+                            todo.push((v, at, end - at));
+                        }
+                    }
+                    todo.extend(parts.into_iter().rev());
+                }
+                _ => out.extend(std::iter::repeat_n(DRIVEN, width as usize)),
+            }
+        }
+        out
+    }
+}

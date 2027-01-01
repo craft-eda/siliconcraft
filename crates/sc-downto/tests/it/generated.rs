@@ -1,0 +1,586 @@
+//! Generated functions: the circuit of a call against the values that `downto` computes for the
+//! same call with constants. `downto` executes the body for a constant, and the word stage turns
+//! it into the expressions that are lowered here.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::many_single_char_names,
+    reason = "test code"
+)]
+
+use std::fmt::Write as _;
+
+use crate::meaning::{Case, In, Out, Package, Path, bits, direct};
+
+/// What the generated functions use. `f0` to `fn` are beside them.
+const DECLARATIONS: &str = "
+    subtype word is unsigned(3 downto 0);
+    subtype back is unsigned(0 to 3);
+    subtype num is signed(3 downto 0);
+    subtype vec is std_ulogic_vector(3 downto 0);
+    subtype small is natural range 0 to 15;
+    type colour is (red, green, blue, black, white);
+    type words is array (0 to 3) of word;
+    type falls is array (3 downto 0) of word;
+    type grid is array (natural range <>) of vec;
+    type pair is record w : word; flag : boolean; c : colour; end record;
+    function w4(x : unsigned) return unsigned is variable y : word := x; begin return y; end;
+    function b4(x : unsigned) return unsigned is variable y : back := x; begin return y; end;
+    function v4(x : std_ulogic_vector) return std_ulogic_vector is variable y : vec := x;
+    begin return y; end;
+    function pick(c : boolean; x, y : unsigned) return unsigned is
+      variable p : word := x; variable q : word := y;
+    begin if c then return p; end if; return q; end;
+    function at(x : unsigned; i : natural) return std_ulogic is
+      alias y : unsigned(x'length - 1 downto 0) is x;
+    begin return y(i mod x'length); end;
+    function first(x : std_ulogic_vector) return std_ulogic is begin return x(x'left); end;
+    function bit_of(c : boolean) return std_ulogic is
+    begin if c then return '1'; else return '0'; end if; end;
+    function turned(x : std_ulogic_vector) return std_ulogic_vector is
+      variable y : std_ulogic_vector(x'reverse_range);
+    begin for i in x'range loop y(i) := x(i); end loop; return y; end;
+    function row(x : grid; i : natural) return std_ulogic_vector is
+    begin return x(x'low + i mod x'length); end;
+    function ones(x : std_ulogic_vector) return natural is variable n : natural := 0;
+    begin for i in x'range loop if x(i) = '1' then n := n + 1; end if; end loop; return n; end;
+";
+
+/// A generator of text with a state of its own (`SplitMix64`).
+struct Gen {
+    state: u64,
+}
+
+impl Gen {
+    fn below(&mut self, n: u64) -> u64 {
+        self.state = self.state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        (z ^ (z >> 31)) % n
+    }
+
+    fn one(&mut self, of: &[&str]) -> String {
+        let len = u64::try_from(of.len()).unwrap();
+        of[usize::try_from(self.below(len)).unwrap()].to_owned()
+    }
+
+    fn literal(&mut self, width: u32) -> String {
+        (0..width).map(|_| self.one(&["0", "1"])).collect()
+    }
+
+    fn word(&mut self, d: u32) -> String {
+        if d == 0 {
+            let literal = self.literal(4);
+            let places = self.one(&["word'(3 => q(0), 0 => '1', others => q(2))", "xs(2)"]);
+            return match self.below(8) {
+                0 => format!("word'(\"{literal}\")"),
+                1 => places,
+                n => [
+                    "w",
+                    "unsigned(v)",
+                    "r.w",
+                    "xs(1)",
+                    "ys(n mod 4)",
+                    "xs(n mod 4)",
+                ][usize::try_from(n - 2).unwrap()]
+                .to_owned(),
+            };
+        }
+        let d = d - 1;
+        match self.below(14) {
+            0 | 1 => {
+                let op = self.one(&["+", "-", "and", "or", "xor", "nand", "xnor"]);
+                format!("({} {op} {})", self.word(d), self.word(d))
+            }
+            2 => {
+                let op = self.one(&["/", "rem", "mod"]);
+                format!("({} {op} ({} or \"0001\"))", self.word(d), self.word(d))
+            }
+            3 => {
+                let f = self.one(&["shift_left", "shift_right", "rotate_left", "rotate_right"]);
+                format!("{f}({}, {})", self.word(d), self.small(d))
+            }
+            4 => {
+                let f = self.one(&["minimum", "maximum"]);
+                format!("{f}({}, {})", self.word(d), self.word(d))
+            }
+            5 => format!("pick({}, {}, {})", self.test(d), self.word(d), self.word(d)),
+            6 => {
+                let low = self.below(5);
+                let e = format!("({} * {})", self.word(d), self.word(d));
+                format!("resize({e}, 8)({} downto {low})", low + 3)
+            }
+            7 => {
+                let ((a, b), op) = ((self.word(d), self.word(d)), self.one(&["", "not "]));
+                format!(
+                    "word'({op}{a}(1 downto 0) & {b}(3 downto 2))",
+                    a = name(&a),
+                    b = name(&b)
+                )
+            }
+            8 => format!("resize({}, 4)", self.small_word(d)),
+            9 => format!("to_unsigned({}, 4)", self.small(d)),
+            10 => format!("unsigned({})", self.num(d)),
+            11 => {
+                let op = self.one(&["+", "-", "*"]);
+                format!("resize({} {op} {}, 4)", self.word(d), self.small(0))
+            }
+            12 => format!("unsigned({})", self.vec(d)),
+            _ => {
+                let n = self.small(0);
+                format!(
+                    "word'(b4({})(0 to 1) & w4({})(3 downto 2))",
+                    self.word(d),
+                    {
+                        let e = self.word(d);
+                        format!("{e} srl ({n} mod 3)")
+                    }
+                )
+            }
+        }
+    }
+
+    /// An `unsigned` of another length.
+    fn small_word(&mut self, d: u32) -> String {
+        let (a, b) = (self.word(d), self.word(d));
+        match self.below(3) {
+            0 => format!("(\"0\" & {a} & {b})"),
+            1 => format!("resize({a}, 3)"),
+            _ => format!("({a} * to_unsigned({}, 2))", self.small(0)),
+        }
+    }
+
+    fn num(&mut self, d: u32) -> String {
+        if d == 0 {
+            return self.one(&[
+                "s",
+                "num'(\"1000\")",
+                "signed(w)",
+                "num'(\"0111\")",
+                "(s + 1)",
+            ]);
+        }
+        let d = d - 1;
+        match self.below(8) {
+            0 | 1 => {
+                let op = self.one(&["+", "-", "and", "or", "xor"]);
+                format!("({} {op} {})", self.num(d), self.num(d))
+            }
+            2 => {
+                let op = self.one(&["/", "rem"]);
+                format!("({} {op} ({} or \"0001\"))", self.num(d), self.num(d))
+            }
+            3 => format!("(-{})", self.num(d)),
+            4 => format!("(abs {})", self.num(d)),
+            5 => {
+                let f = self.one(&["shift_left", "shift_right", "rotate_left"]);
+                format!("{f}({}, {})", self.num(d), self.small(d))
+            }
+            6 => format!("resize({} * {}, 4)", self.num(d), self.num(d)),
+            _ => format!("resize(signed({}), 4)", self.small_word(d)),
+        }
+    }
+
+    fn vec(&mut self, d: u32) -> String {
+        if d == 0 {
+            return self.one(&[
+                "v",
+                "std_ulogic_vector(w)",
+                "vec'(0 => q(1), others => q(3))",
+            ]);
+        }
+        let d = d - 1;
+        match self.below(7) {
+            0 => {
+                let op = self.one(&["and", "or", "nor", "xor"]);
+                format!("({} {op} {})", self.vec(d), self.vec(d))
+            }
+            1 => {
+                let op = self.one(&["sll", "srl", "rol", "ror"]);
+                format!("({} {op} {})", self.vec(d), self.small(d))
+            }
+            2 => format!("std_ulogic_vector({})", self.word(d)),
+            3 => format!("turned(vec'({}))", self.vec(d)),
+            4 => format!(
+                "row(grid'({}, {}, {}), {})",
+                self.vec(d),
+                self.vec(d),
+                self.vec(d),
+                self.small(d)
+            ),
+            5 => format!("({} and {})", self.bit(d), self.vec(d)),
+            _ => format!(
+                "vec'({}, {}, {}, {})",
+                self.bit(d),
+                self.bit(0),
+                self.bit(d),
+                self.bit(0)
+            ),
+        }
+    }
+
+    fn bit(&mut self, d: u32) -> String {
+        if d == 0 {
+            return self.one(&[
+                "q(5)",
+                "w(0)",
+                "s(3)",
+                "v(2)",
+                "bit_of(true)",
+                "bit_of(false)",
+                "q(n mod 8)",
+            ]);
+        }
+        let d = d - 1;
+        match self.below(6) {
+            0 => format!("bit_of({})", self.test(d)),
+            1 => format!("at(word'({}), {})", self.word(d), self.small(d)),
+            2 => {
+                let op = self.one(&["and", "or", "xor", "nand"]);
+                format!("({op} {})", self.vec(d))
+            }
+            3 => format!("first(vec'({}))", self.vec(d)),
+            4 => {
+                let op = self.one(&["and", "xnor", "?=", "?/=", "?<"]);
+                format!("({} {op} {})", self.bit(d), self.bit(d))
+            }
+            _ => format!("(not {})", self.bit(d)),
+        }
+    }
+
+    /// An integer from 0 to 15.
+    fn small(&mut self, d: u32) -> String {
+        if d == 0 {
+            let n = self.below(6).to_string();
+            return self.one(&["n", "to_integer(w)", "colour'pos(c)", "ones(v)", &n]);
+        }
+        let d = d - 1;
+        match self.below(6) {
+            0 => {
+                let op = self.one(&["+", "-", "*"]);
+                format!("(({} {op} {}) mod 16)", self.small(d), self.small(d))
+            }
+            1 => {
+                let op = self.one(&["mod", "rem", "/"]);
+                format!("({} {op} ({} + 1))", self.small(d), self.small(d))
+            }
+            2 => format!("(to_integer({}) mod 9)", self.num(d)),
+            3 => format!("(abs (to_integer({}) rem 7))", self.num(d)),
+            4 => format!("to_integer({})", self.word(d)),
+            _ => format!("minimum({}, {})", self.small(d), self.small(d)),
+        }
+    }
+
+    fn colour(&mut self) -> String {
+        self.one(&["c", "red", "blue", "white", "r.c", "colour'val(n mod 5)"])
+    }
+
+    fn test(&mut self, d: u32) -> String {
+        let op = self.one(&["=", "/=", "<", "<=", ">", ">="]);
+        if d == 0 {
+            return match self.below(5) {
+                0 => format!("(c {op} {})", self.colour()),
+                1 => "r.flag".to_owned(),
+                2 => "std_match(v, \"1--0\")".to_owned(),
+                3 => "(xs = words(ys) or r = (w, true, c))".to_owned(),
+                _ => format!("(n {op} {})", self.below(16)),
+            };
+        }
+        let d = d - 1;
+        match self.below(7) {
+            0 => format!("({} {op} {})", self.word(d), self.word(d)),
+            1 => format!("({} {op} {})", self.num(d), self.num(d)),
+            2 => format!("({} {op} {})", self.vec(d), self.vec(d)),
+            3 => format!("({} {op} {})", self.small(d), self.small(d)),
+            4 => format!("({} {op} {})", self.num(d), self.small(d)),
+            5 => {
+                let op = self.one(&["and", "or", "xor", "nor"]);
+                format!("({} {op} {})", self.test(d), self.test(d))
+            }
+            _ => format!("({} = '1')", self.bit(d)),
+        }
+    }
+
+    fn statements(&mut self, count: u64, d: u32) -> String {
+        (0..count).map(|_| self.statement(d)).collect()
+    }
+
+    fn statement(&mut self, d: u32) -> String {
+        const E: u32 = 2;
+        let simple = self.below(if d == 0 { 9 } else { 14 });
+        match simple {
+            0 => format!("w := {};\n", self.word(E)),
+            1 => format!("s := {};\n", self.num(E)),
+            2 => format!("v := {};\n", self.vec(E)),
+            3 => format!("n := {};\n", self.small(E)),
+            4 => format!("c := {};\n", self.colour()),
+            5 => format!("xs({}) := {};\n", self.below(4), self.word(E)),
+            6 => format!(
+                "ys := ({}, 1 => {}, others => w);\n",
+                "3 => w",
+                self.word(1)
+            ),
+            7 => format!(
+                "r := (w => {}, c => {}, flag => {});\n",
+                self.word(1),
+                self.colour(),
+                self.test(1)
+            ),
+            8 => format!(
+                "v({} downto 0) := v4({})(3 downto {});\n",
+                self.below(1) + 1,
+                self.vec(1),
+                2
+            ),
+            9 | 10 => {
+                let (c, e) = (self.test(E), self.test(1));
+                let bodies = [(); 3].map(|()| self.statements(2, d - 1));
+                let [x, y, z] = bodies;
+                format!("if {c} then\n{x}elsif {e} then\n{y}else\n{z}end if;\n")
+            }
+            11 => {
+                let bodies = [(); 4].map(|()| self.statements(1, d - 1));
+                let [a, b, c, e] = bodies;
+                match self.below(4) {
+                    0 => format!(
+                        "case n is when 0 | 3 =>\n{a}when 5 to 9 =>\n{b}when 12 downto 11 =>\n{c}\
+                         when others =>\n{e}end case;\n"
+                    ),
+                    1 => format!(
+                        "case c is when red | white =>\n{a}when green =>\n{b}when blue =>\n{c}\
+                         when black =>\n{e}end case;\n"
+                    ),
+                    2 => format!(
+                        "case v is when \"0000\" | \"1111\" =>\n{a}when \"1X11\" =>\n{b}\
+                         when \"0110\" =>\n{c}when others =>\n{e}end case;\n"
+                    ),
+                    _ => format!(
+                        "case? v is when \"1--0\" =>\n{a}when \"0-1-\" =>\n{b}\
+                         when \"1--1\" =>\n{c}when others =>\n{e}end case?;\n"
+                    ),
+                }
+            }
+            12 => {
+                let body = self.statements(1, d - 1);
+                let (next, exit) = (self.test(1), self.test(1));
+                format!(
+                    "for i in 0 to 3 loop\nnext when {next};\n{body}w(i) := {};\n\
+                     exit when {exit};\nend loop;\n",
+                    self.bit(1)
+                )
+            }
+            _ => format!(
+                "if {} then res := result(w, s, v, n, c, r.flag); return res; end if;\n",
+                self.test(1)
+            ),
+        }
+    }
+
+    fn function(&mut self, name: &str) -> String {
+        let body = self.statements(6, 2);
+        format!(
+            "function {name}(q : std_ulogic_vector(7 downto 0)) return std_ulogic_vector is
+               variable w : word := unsigned(q(3 downto 0)); variable s : num := signed(q(7 downto 4));
+               variable v : vec := q(5 downto 2); variable n : small := to_integer(unsigned(q(6 downto 3)));
+               variable c : colour := colour'val(to_integer(unsigned(q(2 downto 1))));
+               variable xs : words := (w, not w, unsigned(v), unsigned(s));
+               variable ys : falls := (w, unsigned(s), w + 1, w xor unsigned(v));
+               variable r : pair := (w, q(0) = '1', c);
+               variable res : std_ulogic_vector(19 downto 0);
+               function result(w : word; s : num; v : vec; n : small; c : colour; f : boolean) return std_ulogic_vector is
+               begin return std_ulogic_vector(w) & std_ulogic_vector(s) & v
+                   & std_ulogic_vector(to_unsigned(n, 4)) & std_ulogic_vector(to_unsigned(colour'pos(c), 3))
+                   & bit_of(f); end;
+             begin\n{body}res := result(w + r.w, s, v xor std_ulogic_vector(xs(3) + ys(0)), n, c, r.flag);
+             return res; end;\n"
+        )
+    }
+}
+
+/// A name can be sliced where an expression cannot.
+fn name(e: &str) -> String {
+    format!("w4({e})")
+}
+
+/// Checks the functions of `seeds`.
+fn check(seeds: std::ops::Range<u64>) {
+    const WIDTH: u32 = 20;
+    for seed in seeds {
+        let mut gen_ = Gen { state: seed };
+        let mut declarations = DECLARATIONS.to_owned();
+        let _ = writeln!(declarations, "-- seed {seed}\n{}", gen_.function("f"));
+        let mut values: Vec<u64> = (0..24).map(|_| gen_.below(256)).collect();
+        values.extend([0, 255]);
+        values.sort_unstable();
+        values.dedup();
+        Case {
+            package: Package::Std,
+            declarations,
+            results: vec![("f(a)".to_owned(), Out::Vector, WIDTH)],
+            a: In::Vector(8),
+            b: In::Logic,
+            range: None,
+            values: [values, vec![0]],
+            paths: &[Path::Word],
+        }
+        .run();
+    }
+}
+
+#[test]
+fn a_generated_function_gives_the_values_of_its_execution() {
+    check(0..60);
+}
+
+/// The bits of the signals in a generated network.
+const BITS: usize = 12;
+
+const TYPES: &str = "
+    subtype falls is std_ulogic_vector(11 downto 0);
+    subtype rises is std_ulogic_vector(3 to 14);
+    type rows is array (0 to 2) of std_ulogic_vector(3 downto 0);
+    type backs is array (2 downto 0) of std_ulogic_vector(1 to 4);
+    type pairs is array (0 to 1) of std_ulogic_vector(2 downto 0);
+    type fields is record a : std_ulogic_vector(0 to 4); b : std_ulogic; c : pairs; end record;
+";
+
+/// A vector or an element in a signal: its name, its left index, if that is the greater end, and
+/// its length.
+type Part = (String, usize, bool, usize);
+
+/// The parts of a signal `s` of the type `ty`, the leftmost first.
+fn parts(s: &str, ty: &str) -> Vec<Part> {
+    let part = |suffix: &str, left, down, len| (format!("{s}{suffix}"), left, down, len);
+    match ty {
+        "falls" => vec![part("", 11, true, 12)],
+        "rises" => vec![part("", 3, false, 12)],
+        "rows" => ["(0)", "(1)", "(2)"].map(|i| part(i, 3, true, 4)).to_vec(),
+        "backs" => ["(2)", "(1)", "(0)"].map(|i| part(i, 1, false, 4)).to_vec(),
+        _ => vec![
+            part(".a", 0, false, 5),
+            part(".b", 0, false, 1),
+            part(".c(0)", 2, true, 3),
+            part(".c(1)", 2, true, 3),
+        ],
+    }
+}
+
+/// The name of `len` elements from the place `at` of a signal, when they are in one part.
+fn run(parts: &[Part], mut at: usize, len: usize) -> Option<String> {
+    let (name, left, down, all) = parts.iter().find(|p| {
+        let is_here = at < p.3;
+        if !is_here {
+            at -= p.3;
+        }
+        is_here
+    })?;
+    if at + len > *all {
+        return None;
+    }
+    if *all == 1 {
+        return Some(name.clone());
+    }
+    let index = |i: usize| if *down { left - i } else { left + i };
+    let to = if *down { "downto" } else { "to" };
+    Some(if len == 1 {
+        format!("{name}({})", index(at))
+    } else {
+        format!("{name}({} {to} {})", index(at), index(at + len - 1))
+    })
+}
+
+/// A network of signals of several types, each driven in runs from parts of the one before it and
+/// of its own, with its value computed beside it.
+fn network(seed: u64) {
+    let mut gen_ = Gen { state: seed };
+    let mut pick = |n: usize| usize::try_from(gen_.below(n as u64)).unwrap();
+    let inputs: Vec<(u64, u64)> = (0..16).map(|i| (pick(1 << BITS) as u64, i % 2)).collect();
+    // The places of a signal from the left, for each pair of inputs.
+    let mut before: Vec<Vec<bool>> = (inputs.iter())
+        .map(|(a, _)| (0..BITS).map(|i| a >> (BITS - 1 - i) & 1 == 1).collect())
+        .collect();
+    let mut last = parts("a", "falls");
+    let (mut signals, mut text) = (String::new(), String::new());
+    for layer in 0..5 {
+        let ty = ["falls", "rises", "rows", "backs", "fields"][pick(5)];
+        let _ = writeln!(signals, "signal s{layer} : {ty};");
+        let own = parts(&format!("s{layer}"), ty);
+        let mut now = vec![vec![false; BITS]; inputs.len()];
+        // The runs from one end or from the other, so a run reads those that stand after it too.
+        let mut runs = Vec::new();
+        let mut at = 0;
+        while at < BITS {
+            let len = 1 + pick(4);
+            if run(&own, at, len).is_some() {
+                runs.push((at, len));
+                at += len;
+            }
+        }
+        if pick(2) == 0 {
+            runs.reverse();
+        }
+        let mut done = [false; BITS];
+        for (at, len) in runs {
+            let mut source = || loop {
+                let from = pick(BITS);
+                let of_own = pick(3) == 0;
+                let parts = if of_own { &own } else { &last };
+                if of_own && !(from..from + len).all(|i| done.get(i) == Some(&true)) {
+                    continue;
+                }
+                if let Some(name) = run(parts, from, len) {
+                    return (name, of_own, from, pick(2) == 0);
+                }
+            };
+            let (x, y) = (source(), source());
+            let chooses = pick(2) == 0;
+            let term = |s: &(String, bool, usize, bool)| {
+                format!("{}{}", if s.3 { "not " } else { "" }, s.0)
+            };
+            let target = run(&own, at, len).unwrap();
+            let _ = if chooses {
+                let (x, y) = (term(&x), term(&y));
+                writeln!(text, "{target} <= {x} when b = '1' else {y};")
+            } else {
+                writeln!(text, "{target} <= {};", term(&x))
+            };
+            for (case, now) in now.iter_mut().enumerate() {
+                let (_, of_own, from, inverts) = if chooses && inputs[case].1 == 0 {
+                    &y
+                } else {
+                    &x
+                };
+                for i in 0..len {
+                    let of = if *of_own { &*now } else { &before[case] };
+                    let value = of[from + i] != *inverts;
+                    now[at + i] = value;
+                }
+            }
+            done[at..at + len].fill(true);
+        }
+        (last, before) = (own, now);
+    }
+    let all: Vec<_> = last.iter().map(|p| p.0.as_str()).collect();
+    let text = format!(
+        "library ieee; use ieee.std_logic_1164.all;
+         entity top is port (a : in std_ulogic_vector(11 downto 0); b : in std_ulogic;
+           y : out std_ulogic_vector(11 downto 0)); end;
+         architecture rtl of top is {TYPES} {signals} begin
+         {text} y <= {}; end;",
+        all.join(" & ")
+    );
+    let ir = direct(&text);
+    for (&(a, b), want) in inputs.iter().zip(before) {
+        let got = bits(&ir, [("a", a), ("b", b)]);
+        let want: Vec<_> = want.into_iter().rev().map(Some).collect();
+        assert_eq!(got, want, "seed {seed}, a = {a}, b = {b}:\n{text}");
+    }
+}
+
+#[test]
+fn a_generated_network_of_parts_of_signals_connects_each_bit() {
+    for seed in 0..60 {
+        network(seed);
+    }
+}

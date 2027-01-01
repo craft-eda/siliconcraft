@@ -1,0 +1,198 @@
+//! What a unit has beside its expressions that has no form here.
+
+use downto::design::{
+    Attributed, InstanceId, Mode, Part, ProcessOrigin, RegionId, RegionKind, Segment,
+};
+use downto::word::{Driven, Item, ItemKind, Rule, Signal, Source};
+
+use super::shape;
+use super::unit::Body;
+use crate::vhdl::integer_width;
+use crate::{LINKAGE, NoteKind};
+
+impl Body<'_, '_> {
+    /// Reports every construct of the unit that is not lowered, and notes what is left out.
+    pub(super) fn survey(&mut self) {
+        let unit = &self.du.unit;
+        for part in &unit.pending {
+            // The attributes of other declarations than those of the unit are pending always.
+            if *part != Part::Attributes {
+                let text = format!("{}: not in downto", part.word());
+                self.log.report(self.home, text);
+            }
+        }
+        for part in &self.word.pending {
+            let text = format!("{}: not in downto", part.word());
+            self.log.report(self.home, text);
+        }
+        for (name, literals, span) in shape::enumerations(self.du) {
+            let bits = integer_width(0, i64::try_from(literals).unwrap_or(i64::MAX) - 1).0;
+            let short = name.rsplit('.').next().unwrap_or(&name);
+            let text = format!(
+                "enumeration type `{short}` uses binary encoding ({bits} bits, {literals} literals)"
+            );
+            self.log.note(NoteKind::Encoding, self.place(span), text);
+        }
+        self.survey_ports();
+        self.survey_regions();
+        self.survey_attributes();
+        for (i, instance) in unit.instances.iter().enumerate() {
+            let text = format!(
+                "instance `{}`",
+                self.instance(InstanceId(super::unit::id(i)))
+            );
+            self.log.report(self.place(instance.span), text);
+        }
+        for refusal in &self.word.refusals {
+            let why = match refusal.unknown {
+                Some(unknown) => format!(": {}", self.explanation(unknown)),
+                None => String::new(),
+            };
+            let text = format!("{} ({}){why}", refusal.message, refusal.reason.code());
+            self.log.report(self.place(refusal.span), text);
+        }
+        for process in &self.word.processes {
+            for span in &process.assertions {
+                let text = "an assertion or report statement has no effect on the logic";
+                self.log.note(NoteKind::Ignored, self.place(*span), text);
+            }
+        }
+        for process in &unit.processes {
+            if process.origin == ProcessOrigin::Psl {
+                self.log.report(self.place(process.span), "PSL directive");
+            }
+        }
+        for item in &self.word.items {
+            self.survey_item(item);
+        }
+        for signal in &self.word.signals {
+            self.survey_signal(signal);
+        }
+    }
+
+    fn survey_ports(&mut self) {
+        let unit = &self.du.unit;
+        for port in &unit.ports {
+            let what = match port.mode {
+                Mode::In | Mode::Out | Mode::Buffer => continue,
+                Mode::Inout => "port of mode inout",
+                Mode::Linkage => LINKAGE,
+            };
+            let at = self.place(unit.objects[port.object.index()].span);
+            self.log.report(at, what);
+        }
+    }
+
+    fn survey_regions(&mut self) {
+        for region in &self.du.unit.regions {
+            let at = self.place(region.span);
+            if let Some(unknown) = region.undeclared {
+                self.log.report(at, self.explanation(unknown));
+            }
+            match &region.kind {
+                RegionKind::Block { guard, ports, .. } => {
+                    if guard.is_some() {
+                        self.log.report(at, "guarded block");
+                    }
+                    if !ports.is_empty() {
+                        self.log.report(at, "block with ports");
+                    }
+                }
+                RegionKind::Unknown(unknown) => self.log.report(at, self.explanation(*unknown)),
+                RegionKind::DesignEntity
+                | RegionKind::ForGenerate { .. }
+                | RegionKind::Alternative { .. } => {}
+            }
+        }
+    }
+
+    /// `keep` changes what may be done to the logic, and `foreign` puts other logic in its place.
+    /// On a type or a component they say nothing about the logic of this unit, and `downto` refuses
+    /// the call of a foreign subprogram.
+    fn survey_attributes(&mut self) {
+        let unit = &self.du.unit;
+        for attribute in &unit.attributes {
+            let path = &unit.declarations[attribute.declaration.index()].path;
+            let Some(Segment::Name { name, .. }) = path.last() else {
+                continue;
+            };
+            let is_here = !matches!(attribute.of, Attributed::Declaration(_));
+            // The attributes of the bundled packages have no place.
+            let Some(at) = self.log.place(self.du.span(attribute.span)) else {
+                continue;
+            };
+            if is_here && matches!(name.as_str(), "keep" | "foreign") {
+                self.log.report(at, format!("attribute `{name}`"));
+            } else {
+                let text = format!("the attribute `{name}` has no effect on the logic");
+                self.log.note(NoteKind::Ignored, at, text);
+            }
+        }
+    }
+
+    fn survey_item(&mut self, item: &Item) {
+        let at = self.item_place(item);
+        let what = match &item.kind {
+            ItemKind::Assign { .. } => match item.target.of {
+                Driven::Object(_) => None,
+                Driven::Global(_) => Some("assignment to a signal outside the unit"),
+                Driven::State(_) => Some("variable that keeps its value"),
+            },
+            ItemKind::Register { .. } => Some("register"),
+            ItemKind::Latch { .. } => Some("latch"),
+            ItemKind::Tristate { .. } => Some("three-state driver"),
+        };
+        if let Some(what) = what {
+            self.log.report(at, what);
+        }
+        if item.delay.is_some() {
+            let text = "the delay of an assignment has no effect on the logic";
+            self.log.note(NoteKind::Ignored, at, text);
+        }
+    }
+
+    fn survey_signal(&mut self, signal: &Signal) {
+        let Driven::Object(object) = signal.signal else {
+            // The item that drives it is refused.
+            return;
+        };
+        let object = self.word.object(self.du, object);
+        let (name, at) = (object.name.clone(), self.place(object.span));
+        if signal.forced.driving || signal.forced.effective {
+            self.log
+                .report(at, format!("signal `{name}` that is forced"));
+        }
+        // With a refusal that is the cause.
+        if signal.sources.contains(&Source::Unknown) && self.word.refusals.is_empty() {
+            let text = format!("signal `{name}` with a source that is not known");
+            self.log.report(at, text);
+        }
+        let mut rules = vec![&signal.resolution];
+        while let Some(rule) = rules.pop() {
+            match rule {
+                // `downto` refuses the signal, and the refusal is reported.
+                Rule::Unresolved | Rule::Resolved | Rule::Refused(_) => {}
+                Rule::Function { .. } => {
+                    let text = format!("signal `{name}` with a resolution function of the user");
+                    self.log.report(at, text);
+                }
+                Rule::Elements(rule) => rules.push(rule),
+                Rule::Fields(fields) => rules.extend(fields),
+            }
+        }
+    }
+
+    /// The label of an instance with those of the blocks around it.
+    fn instance(&self, id: InstanceId) -> String {
+        let unit = &self.du.unit;
+        let instance = &unit.instances[id.index()];
+        let mut names = vec![instance.label.to_string()];
+        let mut at: Option<RegionId> = Some(instance.region);
+        while let Some(region) = at.map(|r| &unit.regions[r.index()]) {
+            names.extend(region.label.as_ref().map(ToString::to_string));
+            at = region.parent;
+        }
+        names.reverse();
+        names.join(".")
+    }
+}
