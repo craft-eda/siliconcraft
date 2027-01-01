@@ -3,10 +3,13 @@
 use crate::Failure;
 
 /// The stack of the frontend thread, the size that `sc-equiv-rtl` gives its reader of nested
-/// input. `downto` limits the nesting of the text, but it recurses over chains of declarations
-/// that have no limit: about 500 packages that each instantiate the next need more than the
-/// 2 MiB of a thread of the standard library. The system commits the pages that are used only.
+/// input. It holds [`MAX_NESTING`] levels of declarations; the 2 MiB of a thread of the standard
+/// library hold 512. The system commits the pages that are used only.
 const STACK_BYTES: usize = 256 << 20;
+
+/// How deep types and package instances may nest. `downto` recurses once for each level and needs
+/// 2 MiB for 512 levels, so this many need a sixteenth of [`STACK_BYTES`].
+pub(crate) const MAX_NESTING: u32 = 1 << 12;
 
 /// Runs `work` on a thread of its own with a stack of [`STACK_BYTES`] and waits for it. A panic
 /// in it is a [`Failure::Internal`] with the text of the panic. An overflow of the stack is no

@@ -1,7 +1,8 @@
-//! The statements and attributes that the design leaves out, found in the syntax tree.
+//! What the design leaves out, found in the syntax tree: attributes and the directives in
+//! comments.
 //!
-//! `downto` lists processes and attributes as pending for every unit, whether or not the unit
-//! has any. The syntax tree of the design entity says which there are.
+//! `downto` lists attributes as pending for every unit, whether or not the unit has any. The
+//! syntax tree of the design entity says which there are.
 
 use downto::design::{RegionKind, SourceSpan, SpanId};
 use downto::{Kind, SourceId, SyntaxKind, SyntaxNode};
@@ -88,17 +89,9 @@ impl Adapter<'_> {
         node.map(|n| (at.file, n))
     }
 
-    /// The first byte of each instance and region of the unit, in order.
+    /// The first byte of each region of the unit, in order.
     fn places(&self) -> Places {
         let du = self.du();
-        let mut instances: Vec<(u32, usize)> = du
-            .unit
-            .instances
-            .iter()
-            .map(|i| du.span(i.span))
-            .map(|at| (at.file, at.start))
-            .collect();
-        instances.sort_unstable();
         let mut regions: Vec<(u32, usize, usize)> = (0..)
             .zip(&du.unit.regions)
             .map(|(i, r)| (i, du.span(r.span)))
@@ -106,43 +99,8 @@ impl Adapter<'_> {
             .collect();
         regions.sort_unstable();
         Places {
-            instances,
             regions,
             blocks: BTreeMap::new(),
-        }
-    }
-
-    /// Reports the processes and the procedure calls, and records the assertions and the PSL
-    /// that are left out.
-    pub(super) fn scan_statements(&mut self) {
-        let mut places = self.places();
-        for (file, root) in self.unit_nodes() {
-            for node in root.descendants() {
-                let found = match node.kind() {
-                    SyntaxKind::ProcessStatement => Found::Missing("process statement"),
-                    SyntaxKind::ConcurrentProcedureCall => {
-                        Found::Missing("concurrent procedure call")
-                    }
-                    SyntaxKind::AmbiguousInstantiationOrCall
-                        if !places.has_instance(file, &node.text_range()) =>
-                    {
-                        Found::Missing("concurrent procedure call")
-                    }
-                    SyntaxKind::ConcurrentAssertion => {
-                        Found::Ignored("concurrent", "concurrent assertion")
-                    }
-                    SyntaxKind::PslDirective | SyntaxKind::PslDeclaration => {
-                        Found::Ignored("verification", "psl directive")
-                    }
-                    SyntaxKind::DisconnectionSpecification => {
-                        Found::Missing("disconnection specification")
-                    }
-                    _ => continue,
-                };
-                if self.elaborated(&mut places, file, &node, &root) {
-                    self.found(file, &node, found);
-                }
-            }
         }
     }
 
@@ -266,7 +224,6 @@ impl Adapter<'_> {
 
 /// Where the parts of a unit start: the index of the file in the design and the byte.
 struct Places {
-    instances: Vec<(u32, usize)>,
     /// With the index of the region.
     regions: Vec<(u32, usize, usize)>,
     /// The parts of generate statements that were looked at, each with whether it has a block.
@@ -274,13 +231,6 @@ struct Places {
 }
 
 impl Places {
-    fn has_instance(&self, file: u32, range: &Range<usize>) -> bool {
-        let first = self.instances.partition_point(|i| *i < (file, range.start));
-        self.instances
-            .get(first)
-            .is_some_and(|i| *i < (file, range.end))
-    }
-
     fn regions_in(&self, file: u32, range: &Range<usize>) -> &[(u32, usize, usize)] {
         let place = |start| self.regions.partition_point(|r| (r.0, r.1) < (file, start));
         let (first, end) = (place(range.start), place(range.end));

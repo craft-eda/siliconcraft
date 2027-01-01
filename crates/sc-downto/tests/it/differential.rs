@@ -1,7 +1,7 @@
 //! The exchange of the adapter against the recorded exchange of the GHDL worker, for the VHDL
 //! cases of `sc-frontend`.
 //!
-//! `downto` gives no processes yet. A case without a process is compared whole, and its Word IR
+//! The adapter maps no process statement. A case without one is compared whole, and its Word IR
 //! too. Any other case has to be refused at each process. Then its processes are replaced by
 //! blanks, which moves nothing, and the rest is compared with the rest of the recording.
 
@@ -144,7 +144,7 @@ fn a_process_is_refused_at_its_place() {
         };
         let refused: Vec<_> = all
             .iter()
-            .filter(|u| u.construct == "process statement: not in downto")
+            .filter(|u| u.construct == "process statement")
             .map(|u| u.range.clone())
             .collect();
         assert_eq!(refused, places, "{name}: {all:#?}");

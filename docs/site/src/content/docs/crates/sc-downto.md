@@ -35,7 +35,7 @@ Both return a `Failure` when there is no result:
 | `Adapter` | The exchange breaks a rule of its format, a fault of this crate. Only `exchange` gives it. |
 | `Internal` | The frontend panicked, a fault of `downto` or of this crate; the text of the panic is in it. Or the system gave no thread to run it on. |
 
-Both run on a thread of their own with a stack of 256 MiB, so they need no deep stack of the caller, and a panic in them does not reach the caller. The panic hook of the process still runs. A source that overflows this stack ends the process: `downto` limits the nesting of expressions and statements, but not the length of a chain of declarations that each use the one before. There is no limit on the work of a call as a whole.
+Both run on a thread of their own with a stack of 256 MiB, so they need no deep stack of the caller, and a panic in them does not reach the caller. The panic hook of the process still runs. `downto` limits the nesting of expressions and statements, and the crate sets the limit of nested types and package instances to 4096 levels, which fit this stack. A deeper one has the warning `DT0408` and no value. There is no limit on the work of a call as a whole.
 
 No command uses the crate. VHDL designs are read through `sc-ghdl` and `sc-frontend`. It has no codes.
 
@@ -72,14 +72,15 @@ The bits of the exchange have no `'-'`, `'L'` or `'H'`, so `exchange` follows th
 - Shifts, rotations by a static number, `resize` and concatenations keep the elements, so an `'H'` stays an `'H'`. After a shift by a number that is not static every element is unknown when the operand has a metavalue or a weak value.
 - A signal or port carries only 0, 1, x and z. A `'-'` that is assigned to a signal is an x for each reader of the signal, and an `'H'` is a 1.
 
-Delays, concurrent assertions, PSL and attributes other than `keep` have no effect on the logic. Each use is a construct record that the lowering reports as ignored.
+Delays, concurrent assertions and attributes other than `keep` have no effect on the logic. Each use is a construct record that the lowering reports as ignored.
 
 ## What is unsupported
 
-`downto` does not give these parts of a design yet: processes, concurrent procedure calls, user subprograms, attributes, port maps in parts or with a conversion of the port, aggregates of several dimensions. Processes, calls and the attribute `keep` are found in the syntax tree. A directive such as `synthesis translate_off` in a comment is refused too when the option `translate_off` is off, because `downto` reads the text after it.
+`downto` marks the attributes of a design as incomplete, so the attribute `keep` is found in the syntax tree. PSL is an error of `downto` (`DT0108`). A directive such as `synthesis translate_off` in a comment is refused too when the option `translate_off` is off, because `downto` reads the text after it.
 
 `exchange` does not map these:
 
+- process statements, concurrent procedure calls, calls of user subprograms, and port maps in parts or with a conversion of the port
 - ports of mode `linkage`, which have no direction in the standard, each refused at its declaration, also in a component or a block; `inout` ports with an actual of another type; `inout` ports of a block
 - generics of a component without a design entity, and such a component with the name of a design entity of the design
 - guarded blocks and signals, postponed assignments, waveforms of several elements or `null`

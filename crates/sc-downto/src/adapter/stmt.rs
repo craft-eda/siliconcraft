@@ -15,8 +15,16 @@ use super::{Adapter, R, Stop, index};
 
 impl Adapter<'_> {
     pub(super) fn process(&mut self, process: &Process) -> R<()> {
-        if process.origin != ProcessOrigin::Assignment {
-            return self.refuse(process.span, "process statement or concurrent call");
+        match process.origin {
+            ProcessOrigin::Assignment => {}
+            // `Adapter::unit` has recorded it.
+            ProcessOrigin::Assertion => return Ok(()),
+            // `downto` reports each one as an error.
+            ProcessOrigin::Psl => return self.refuse(process.span, "PSL directive"),
+            ProcessOrigin::Process => return self.refuse(process.span, "process statement"),
+            ProcessOrigin::Call => {
+                return self.refuse(process.span, "concurrent procedure call");
+            }
         }
         if process.postponed {
             return self.refuse(process.span, "postponed assignment");

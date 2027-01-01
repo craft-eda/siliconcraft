@@ -115,7 +115,8 @@ impl Adapter<'_> {
                 ObjectKind::Constant
                 | ObjectKind::Variable { shared: false }
                 | ObjectKind::LoopParameter
-                | ObjectKind::Parameter => Ok(()),
+                | ObjectKind::Parameter
+                | ObjectKind::Bound => Ok(()),
             };
             self.close(&done);
         }
