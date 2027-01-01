@@ -43,9 +43,9 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::codes::{
     REBUFFER_AREA_BOUND, REBUFFER_DISAGREE, REBUFFER_DONE, REBUFFER_NO_SITES, REBUFFER_NOT_FAILING,
-    REBUFFER_OUT_PORT, REBUFFER_PORT_NO_DRIVE, REBUFFER_PORT_UNPLACED, REBUFFER_RESIZED,
-    SKIP_BUFFER_SITES, SKIP_CLOCK, SKIP_CONSTANT, SKIP_FIXED, SKIP_GUARDED, SKIP_IDEAL, SKIP_MULTI,
-    SKIP_NO_VERTEX, SKIP_PORT_ENTRY, SKIP_SEGMENTS, SKIP_SHAPE, SKIP_TRISTATE,
+    REBUFFER_OUT_PORT, REBUFFER_PORT_NO_DRIVE, REBUFFER_RESIZED, SKIP_BUFFER_SITES, SKIP_CLOCK,
+    SKIP_CONSTANT, SKIP_FIXED, SKIP_GUARDED, SKIP_IDEAL, SKIP_MULTI, SKIP_NO_VERTEX,
+    SKIP_PORT_ENTRY, SKIP_SEGMENTS, SKIP_SHAPE, SKIP_TRISTATE,
 };
 use crate::engine::moves::swappable;
 use crate::rebuffer::{
@@ -137,8 +137,6 @@ pub struct RebufferSkipped {
     pub no_required: u64,
     /// Roots whose net has an output port that stays on it (`OPT0099`).
     pub output_port: u64,
-    /// Roots whose net drives an output port of the top with no place (`OPT0101`).
-    pub port_unplaced: u64,
     /// Input ports without a driving cell (`OPT0098`).
     pub port_no_drive: u64,
 }
@@ -255,8 +253,6 @@ enum Why {
     TreeNet,
     /// The net of the root carries an output port of a module that is not the top; the net.
     OutPort(NetId),
-    /// The net of the root carries an output port of the top that has no place; the net.
-    PortUnplaced(NetId),
     /// The input port has no driving cell.
     PortNoDrive(PortId),
     /// A buffer or a net of the tree is `set_dont_touch`: the marked objects.
@@ -603,7 +599,7 @@ fn prepare(env: &Env<'_>, flat: u32, inner: bool) -> Result<Prepared, Why> {
             break;
         }
         let (at, load) = tm.top_port(q, env.at).ok_or(Why::NoVertex)?;
-        let at = at.ok_or(Why::PortUnplaced(root_net))?;
+        let at = at.ok_or_else(|| unplaced("an output port of the top"))?;
         let v = tm.timer().port_vertex(q).ok_or(Why::NoVertex)?;
         leaves.push(LeafData {
             src: Src::Port(q),
@@ -2083,12 +2079,6 @@ fn count_skip(
                 .entry("output_port")
                 .or_insert_with(|| net_name(d, *n));
         }
-        Why::PortUnplaced(n) => {
-            s.port_unplaced += 1;
-            first
-                .entry("port_unplaced")
-                .or_insert_with(|| net_name(d, *n));
-        }
         Why::PortNoDrive(p) => {
             s.port_no_drive += 1;
             first
@@ -2182,17 +2172,6 @@ fn end_notes(
             ),
         ));
     }
-    if s.port_unplaced > 0 {
-        ctx.env.emit(Diagnostic::new(
-            REBUFFER_PORT_UNPLACED,
-            format!(
-                "{} nets drive an output port of the top with no place, such as `{}`; they are \
-                 not rebuffered",
-                s.port_unplaced,
-                named("port_unplaced")
-            ),
-        ));
-    }
     if s.no_sites > 0 {
         ctx.env.emit(Diagnostic::new(
             REBUFFER_NO_SITES,
@@ -2233,7 +2212,6 @@ fn end_notes(
         + s.no_vertex
         + s.no_required
         + s.output_port
-        + s.port_unplaced
         + s.port_no_drive
         + s.no_sites;
     ctx.env.emit(Diagnostic::new(

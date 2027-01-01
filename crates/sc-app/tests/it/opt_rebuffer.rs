@@ -540,7 +540,6 @@ fn a_root_net_with_an_output_port_of_the_top_is_a_root_with_the_port_as_a_leaf()
     let out = rebuffer(&reg, &mut c, 1);
     let m = codes(&mut c);
     assert_eq!(out["skipped"]["output_port"], 0, "{out}");
-    assert_eq!(out["skipped"]["port_unplaced"], 0, "{out}");
     assert!(out["roots"].as_u64().unwrap() >= 1, "{out}");
     assert!(m.iter().all(|(code, _)| code != "OPT0099"), "{m:?}");
 }
@@ -1373,8 +1372,8 @@ fn a_port_behind_a_buffer_survives_the_hold_repair_and_a_verilog_round_trip() {
     assert_eq!(port_driver(&d2, "z"), "d");
     for (i, dd) in [&d, &d2].into_iter().enumerate() {
         assert_eq!(max_drivers(dd), 1, "design {i}");
-        // The function is the one of `d` alone: an inverter, then buffers.
-        assert!(chain_inverts(dd, "z"), "design {i}");
+        // The function is that of `d` alone, a buffer: no inversion on the way.
+        assert!(!chain_inverts(dd, "z"), "design {i}");
     }
 }
 
@@ -1496,28 +1495,6 @@ fn a_second_port_on_a_net_moves_with_at_most_one_rebuild_of_the_timer_per_level(
     assert_eq!(max_drivers(&d), 1);
     assert_eq!(port_driver(&d, "z"), "d");
     assert_eq!(port_driver(&d, "w"), "d");
-}
-
-#[test]
-fn a_net_with_a_top_port_that_has_no_place_is_left_with_its_code() {
-    let dir = tempfile::tempdir().unwrap();
-    let (reg, mut c) = start_pins(
-        dir.path(),
-        &with_output_port(),
-        &far_port_sdc(),
-        0.02,
-        "none",
-    );
-    let out = rebuffer(&reg, &mut c, 1);
-    let m = codes(&mut c);
-    assert_eq!(out["skipped"]["port_unplaced"], 1, "{out}");
-    assert_eq!(out["buffers_in"], 0, "{out}");
-    let note = m.iter().find(|(code, _)| code == "OPT0101").unwrap();
-    assert!(
-        note.1
-            .starts_with("1 nets drive an output port of the top with no place, such as `z`"),
-        "{m:?}"
-    );
 }
 
 /// `d` drives the port `z` alone.

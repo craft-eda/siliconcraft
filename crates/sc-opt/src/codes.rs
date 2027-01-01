@@ -320,8 +320,6 @@ pub const REBUFFER_DONE: Code = Code::note("OPT0097");
 pub const REBUFFER_PORT_NO_DRIVE: Code = Code::note("OPT0098");
 /// `rebuffer` skipped a root whose net has an output port that stays on it.
 pub const REBUFFER_OUT_PORT: Code = Code::note("OPT0099");
-/// `rebuffer` skipped a root whose net drives an output port of the top with no place.
-pub const REBUFFER_PORT_UNPLACED: Code = Code::note("OPT0101");
 /// The tree rules of `rebuffer` and the removal planner disagree.
 pub const REBUFFER_DISAGREE: Code = Code::error("OPT0100");
 /// A net left out of `rebuffer`: more than one segment, or a segment with a pin of a lower
@@ -1142,11 +1140,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "`rebuffer` leaves the net of a root as it is when that net carries an output port that cannot move to another net: a port of a module that is not the top (a boundary that stays on its net, with a load behind it that the model of the tree does not hold), or a port of the top on a net that a constraint names (a `-through` list of an exception, for one: the timer takes no other constraint that names a net of a port, and the port would leave what names it). Any other output port of the top is a sink of the tree like a pin. The message gives the count and names the first net. Severity: note.",
     },
     CodeInfo {
-        code: REBUFFER_PORT_UNPLACED,
-        summary: "net drives an output port with no place",
-        explanation: "`rebuffer` leaves the net of a root as it is when that net carries an output port of the top that has no I/O pin on the committed placement: a sink with no place has no wire in the model of the tree. Place the I/O pins before the step. The message gives the count and names the first net. Severity: note.",
-    },
-    CodeInfo {
         code: REBUFFER_DISAGREE,
         summary: "rebuffer tree and removal planner disagree",
         explanation: "`rebuffer` filters the buffers of a tree by the rules of the removal of every buffer, and then asks the removal planner for the strip of exactly those buffers. The planner kept the tree or a buffer of it, so the two rule sets differ. The message names the root and the reason the planner gave. The command takes back all its commits. Severity: error.",
@@ -1446,6 +1439,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 189);
+        assert_eq!(CODES.len(), 188);
     }
 }
