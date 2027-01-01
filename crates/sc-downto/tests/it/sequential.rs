@@ -552,6 +552,85 @@ fn what_keep_does_not_hold_is_noted() {
     assert!(all.contains(&none("v")), "{all:?}");
 }
 
+/// A package and a subprogram have no register, so `keep` of what they declare has one note for
+/// each name, however often a unit uses it.
+#[test]
+fn keep_in_a_package_or_a_subprogram_is_noted_once() {
+    let package = |value: &str| {
+        format!(
+            "library ieee; use ieee.std_logic_1164.all;
+             package p is signal s, t : std_ulogic; attribute keep : string;
+               attribute keep of s, t : signal is {value};
+               function f (x : std_ulogic) return std_ulogic; end;
+             package body p is function f (x : std_ulogic) return std_ulogic is
+               variable v : std_ulogic; attribute keep of v : variable is {value};
+               begin v := not x; return v; end; end;\n"
+        )
+    };
+    let leaf = "library ieee; use ieee.std_logic_1164.all;
+        entity leaf is port (a : in std_ulogic; y : out std_ulogic); end;
+        architecture rtl of leaf is
+          function g (x : std_ulogic) return std_ulogic is
+            variable u, w : std_ulogic; attribute keep : boolean;
+            attribute keep of all : variable is true;
+          begin u := x; w := u; return w; end;
+          component other is port (a : in std_ulogic); end component;
+          attribute hint : string; attribute hint of other : component is \"keep\";
+        begin y <= work.p.f(g(a)) xor g(work.p.f(a)); end;
+        architecture old of leaf is
+          function g (x : std_ulogic) return std_ulogic is
+            variable v : std_ulogic; attribute keep : boolean; attribute keep of v : variable is true;
+          begin v := x; return v; end;
+        begin y <= g(a); end;
+        architecture last of leaf is begin y <= work.p.f(a); end;\n";
+    let body =
+        "u : entity work.leaf(rtl) port map (e, y); v : entity work.leaf(last) port map (r, q(0));
+        q(3 downto 1) <= d(3 downto 1); w <= work.p.f(work.p.f(c));";
+    let ports = format!("{PORTS}; w : out std_ulogic");
+    let of_keep = |value: &str| -> Vec<String> {
+        let text = format!("{}{leaf}{}", package(value), top(&ports, "", body));
+        let all = notes(&text, &run("top", &text).notes);
+        all.into_iter().filter(|n| n.contains("`keep`")).collect()
+    };
+    let note = |what: &str, place: &str| {
+        format!(
+            "Ignored: the attribute `keep` of {what} in a {place} has no effect on the logic @ keep"
+        )
+    };
+    let in_leaf = note("every variable", "subprogram");
+    assert_eq!(
+        of_keep("\"true\""),
+        [
+            note("`s`", "package"),
+            note("`t`", "package"),
+            note("`v`", "subprogram"),
+            in_leaf.clone(),
+        ]
+    );
+    for value in ["\"false\"", "\"NO\"", "\"0\""] {
+        assert_eq!(of_keep(value), std::slice::from_ref(&in_leaf), "{value}");
+    }
+    // A package in an architecture, and an instance of a generic one, have signals of the unit.
+    let of = "signal s : std_ulogic; attribute keep : boolean; attribute keep of s : signal is true; end;";
+    let generic = format!(
+        "library ieee; use ieee.std_logic_1164.all; package g is generic (n : natural); {of}\n"
+    );
+    for (before, package) in [
+        ("", format!("package p is {of}")),
+        (
+            &generic,
+            "package p is new work.g generic map (1);".to_owned(),
+        ),
+    ] {
+        let text = format!("{before}{}", top(PORTS, &package, "q <= d; y <= e;"));
+        let all = notes(&text, &run("top", &text).notes);
+        let of_keep: Vec<_> = all.iter().filter(|n| n.contains("`keep`")).collect();
+        let want =
+            "Ignored: no register or latch holds `s`, so its attribute `keep` has no effect @ keep";
+        assert_eq!(of_keep, [want], "{text}");
+    }
+}
+
 /// Two modules of one entity beside entities with the names of its copies. An extended identifier
 /// is another name.
 #[test]

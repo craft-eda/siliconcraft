@@ -123,7 +123,7 @@ The lowering refuses two uses that `exchange` maps: a concurrent assignment to a
 | Array in a register | `reg` of an array type; a write at an index that is not static is `array_inject`, and with an index outside the array it changes nothing. A record with an array in it is a register for each element |
 | Index that is not static | `array_get`, or a shift for an element of a vector |
 | Predefined operators, `std_logic_1164`, `numeric_std`, `numeric_bit` | Ops, with the meaning of the package body |
-| Attribute `keep` of a signal or variable | The flag `keep` on each register and latch that holds a part of it, also when nothing reads it. Where no register or latch of the module holds a part, it has no effect there (note) |
+| Attribute `keep` of a signal or variable | The flag `keep` on each register and latch that holds a part of it, also when nothing reads it. Where no register or latch of the module holds a part, it has no effect there (note). What a package or a subprogram declares has no register or latch: one note for each name |
 
 An op has the place of its expression in the sources of the caller. An expression in a bundled package has that of the call.
 
@@ -158,7 +158,7 @@ Two things stand for a library cell, by the rules and the code of the other read
 | Component without a design entity | The cell of the entry of `black_boxes` that has the values of its generics, or the cell of its name when it has no generics and no entry |
 | Entity that an entry of `black_boxes` names | The cell of the entry. What is in the entity is not lowered |
 
-- A name is first looked for as `downto` gives it, and then without case when one name fits. So it is for cells, entries, generics and pins. The case of an extended identifier counts.
+- A name is first looked for as `downto` gives it, and then without case when one name fits. So it is for cells, entries, generics and pins. The case of an extended identifier counts. Each entry has its own case of the names of generics; an entry that fits with equal names comes before one that fits without case.
 - A generic has its value as the text of a literal: `8`, `true`, `1.5`, `"0101"`, and a physical value as the number of its primary unit, such as `1000000 fs`.
 - A port is the pin of its name, or the pins `p[0]` to `p[n]`; it has the type of one bit or of an array of bits. A null array has no pin.
 - A component with generics and without an entry is refused, since a cell has none. So is one that has the name of a module of the design.

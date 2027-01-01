@@ -17,6 +17,7 @@ mod expr;
 mod inst;
 mod nets;
 mod ops;
+mod outside;
 mod packages;
 mod shape;
 mod state;
@@ -29,6 +30,7 @@ use downto::word::WordUnit;
 use sc_api::diag::Diagnostic;
 use sc_core::copy_name::module_names;
 use sc_word::{WModuleId, WordIr};
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use crate::{Failure, Library, Note, NoteKind, Source, Unsupported, regions};
@@ -71,6 +73,8 @@ struct Log<'a> {
     sources: u32,
     unsupported: Vec<Unsupported>,
     notes: Vec<Note>,
+    /// The file and the byte of each attribute `keep` of an object of a unit.
+    kept: BTreeSet<(u32, usize)>,
 }
 
 impl<'a> Log<'a> {
@@ -101,6 +105,12 @@ impl<'a> Log<'a> {
             range: at.start as usize..at.end as usize,
         });
     }
+}
+
+/// Whether the text of the value of an attribute says no, as `false`, `"false"` or 0.
+fn says_no(text: &str) -> bool {
+    let text = text.trim_matches(['"', '\'']).to_lowercase();
+    matches!(text.as_str(), "false" | "no" | "0")
 }
 
 /// What becomes of a unit.
@@ -167,6 +177,7 @@ pub(crate) fn lower(
             sources: u32::try_from(sources.len()).unwrap_or(u32::MAX),
             unsupported: sources.iter().flat_map(regions::unskipped).collect(),
             notes: Vec::new(),
+            kept: BTreeSet::new(),
         },
         boxes,
         is_short: false,
@@ -183,6 +194,7 @@ pub(crate) fn lower(
         };
         build.units.push(made.ok().map(Rc::new));
     }
+    build.note_outside(sources, &roles);
     let Log {
         mut unsupported,
         mut notes,

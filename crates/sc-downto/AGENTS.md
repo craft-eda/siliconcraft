@@ -23,6 +23,7 @@ Layer 2, see `xtask/layers.toml`; same-layer exception: `sc-frontend`, for the e
 | --- | --- |
 | `unit` | one unit to one module: the order of the work, ports, the place of each expression |
 | `survey` | what a unit has that is refused: refusals of `downto`, three-state items, attributes |
+| `outside` | `keep` of what packages and subprograms declare, found in the syntax tree |
 | `inst` | instances and blocks with ports: the signals of the ports, port maps as drivers, the `inst` ops |
 | `cells` | components and entities that stand for a library cell, through `sc_frontend::cells` |
 | `shape` | types to flat bits, values to cells, the packed parts of a port |

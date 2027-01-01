@@ -5,8 +5,8 @@ use downto::design::{
 };
 use downto::word::{Driven, Item, ItemKind, Rule, Signal, Source};
 
-use super::shape;
 use super::unit::Body;
+use super::{says_no, shape};
 use crate::vhdl::{integer_width, literal};
 use crate::{LINKAGE, NoteKind};
 
@@ -114,6 +114,10 @@ impl Body<'_, '_> {
             let Some(at) = self.log.place(self.du.span(attribute.span)) else {
                 continue;
             };
+            if let ("keep", Attributed::Object(_)) = (name.as_str(), attribute.of) {
+                let span = self.du.span(attribute.span);
+                self.log.kept.insert((span.file, span.start));
+            }
             match (name.as_str(), attribute.of) {
                 ("keep", Attributed::Object(object)) if !is_off(unit, attribute) => {
                     self.kept.insert(object, (at, 0));
@@ -217,13 +221,10 @@ impl Body<'_, '_> {
     }
 }
 
-/// Whether the value of an attribute says no, as `false`, `"false"` or 0.
+/// Whether the value of an attribute says no.
 fn is_off(unit: &Unit, attribute: &Attribute) -> bool {
     let (Known::Known(ty), Known::Known(value)) = (attribute.ty, &attribute.value) else {
         return false;
     };
-    literal(unit, value, ty).is_some_and(|text| {
-        let text = text.trim_matches(['"', '\'']).to_lowercase();
-        matches!(text.as_str(), "false" | "no" | "0")
-    })
+    literal(unit, value, ty).is_some_and(|text| says_no(&text))
 }
