@@ -289,6 +289,12 @@ pub enum Action {
         /// rows out of the machine with it. A failing command is a note.
         #[arg(long, value_name = "COMMAND")]
         after_row: Option<String>,
+        /// A shell command that runs beside the flow after each design ends (`SC_ROWS_DIR` is
+        /// the run folder, `SC_ROWS_DESIGN` the design): the nightly copies the run folder of
+        /// the design to the private bucket with it, so a lost machine leaves the logs of the
+        /// designs it finished. A failing command is counted and shown at the end.
+        #[arg(long, value_name = "COMMAND")]
+        after_design: Option<String>,
         /// A shell command for the snapshots of a design that is running, so a machine that is
         /// lost goes on after the last long step of the design: the harness calls it as
         /// `COMMAND put DESIGN FOLDER` beside the flow after a step when enough wall time has
@@ -554,6 +560,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             from_dir,
             no_repair,
             after_row,
+            after_design,
             snapshots,
             snapshot_every,
             resume,
@@ -601,6 +608,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 variants: variant_ids,
                 to: stages,
                 after_row: after_row.clone(),
+                after_design: after_design.clone(),
                 snapshots: snapshots
                     .as_deref()
                     .map(|c| pnr::snapshot_hook(c, *snapshot_every)),
@@ -726,6 +734,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 from_dir: None,
                 to: std::collections::BTreeMap::new(),
                 after_row: None,
+                after_design: None,
                 snapshots: None,
                 resume: false,
                 front: pnr::FrontMode::Off,

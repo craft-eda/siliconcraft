@@ -4,6 +4,7 @@
 
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -43,15 +44,30 @@ fn kill_group(leader: u32) {
 /// # Errors
 /// The process cannot start or its output cannot be read.
 pub fn run_limited(mut cmd: Command, out: &Path, err: &Path, limit: Duration) -> Result<Output> {
-    use std::os::unix::process::CommandExt as _;
     let stdout =
         std::fs::File::create(out).with_context(|| format!("cannot create {}", out.display()))?;
     let stderr =
         std::fs::File::create(err).with_context(|| format!("cannot create {}", err.display()))?;
-    let mut child = cmd
-        .stdin(Stdio::null())
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::from(stdout))
-        .stderr(Stdio::from(stderr))
+        .stderr(Stdio::from(stderr));
+    let exit = run_group(cmd, limit, None)?;
+    Ok(Output {
+        exit,
+        stdout: String::from_utf8_lossy(&std::fs::read(out)?).into_owned(),
+        stderr: String::from_utf8_lossy(&std::fs::read(err)?).into_owned(),
+    })
+}
+
+/// Runs `cmd` in its own process group with the standard streams it is given, and stops it after
+/// `limit`, or as soon as `stop` is set. The group is killed in every case. `TimedOut` is both
+/// the limit and the stop.
+///
+/// # Errors
+/// The process cannot start.
+pub fn run_group(mut cmd: Command, limit: Duration, stop: Option<&AtomicBool>) -> Result<Exit> {
+    use std::os::unix::process::CommandExt as _;
+    let mut child = cmd
         .process_group(0)
         .spawn()
         .with_context(|| format!("cannot start {}", cmd.get_program().to_string_lossy()))?;
@@ -62,7 +78,7 @@ pub fn run_limited(mut cmd: Command, out: &Path, err: &Path, limit: Duration) ->
         if let Some(status) = child.try_wait()? {
             break Exit::Done(status.code());
         }
-        if start.elapsed() >= limit {
+        if start.elapsed() >= limit || stop.is_some_and(|s| s.load(Ordering::SeqCst)) {
             kill_group(leader);
             child.wait()?;
             break Exit::TimedOut;
@@ -70,11 +86,7 @@ pub fn run_limited(mut cmd: Command, out: &Path, err: &Path, limit: Duration) ->
         std::thread::sleep(Duration::from_millis(50));
     };
     kill_group(leader);
-    Ok(Output {
-        exit,
-        stdout: String::from_utf8_lossy(&std::fs::read(out)?).into_owned(),
-        stderr: String::from_utf8_lossy(&std::fs::read(err)?).into_owned(),
-    })
+    Ok(exit)
 }
 
 /// One rIC3 portfolio run on `aig` within `limit`; `None` when the limit passed.

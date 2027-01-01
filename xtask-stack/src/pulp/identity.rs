@@ -898,6 +898,7 @@ fn options(variant: &str, ps: u64, threads: u32, logs: &Path) -> pnr::Options {
         from_dir: None,
         to: std::collections::BTreeMap::new(),
         after_row: None,
+        after_design: None,
         snapshots: None,
         resume: false,
         front: pnr::FrontMode::FrontAt,

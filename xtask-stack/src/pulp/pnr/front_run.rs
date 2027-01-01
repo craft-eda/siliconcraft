@@ -1722,6 +1722,7 @@ pub(super) mod tests {
             from_dir: None,
             to: std::collections::BTreeMap::new(),
             after_row: None,
+            after_design: None,
             snapshots: None,
             resume: false,
             front,

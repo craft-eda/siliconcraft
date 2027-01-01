@@ -33,6 +33,8 @@ const CHUNK: &str = "16Mi";
 const CONCURRENCY: &str = "4";
 /// The suffixes of the files that are compressed before the upload.
 const TEXT_SUFFIXES: [&str; 2] = [".log", ".json"];
+/// The default name of the index file.
+const INDEX: &str = "index.tsv";
 /// The suffix of a compressed file.
 const ZSTD_SUFFIX: &str = ".zst";
 
@@ -47,6 +49,17 @@ pub struct Options {
     /// Together with `--sweep` a sweep must meet both.
     #[arg(long = "target", value_name = "TARGET")]
     pub target: Vec<String>,
+    /// Only this design of each selected sweep (the folder `<sweep>/<design>/`), with the files
+    /// that lie directly in the sweep folder (the log of the sweep, `rows.jsonl`); repeatable. It
+    /// is the partial copy of the nightly hook `--after-design`: no `index.tsv` is written (the
+    /// final copy of the whole run writes it) and a design with no folder is a note.
+    #[arg(long = "design", value_name = "ID")]
+    pub design: Vec<String>,
+    /// The name of the index file below the run prefix; default `index.tsv`. The nightly names it
+    /// by run and attempt, so each VM's index lists the files of its own sweep folder and none
+    /// overwrites the index of an earlier attempt.
+    #[arg(long, value_name = "NAME", default_value = INDEX)]
+    pub index: String,
     /// The name of the run below `nightly/`. Default: the oldest UTC stamp of the selected
     /// sweeps.
     #[arg(long, value_name = "STAMP")]
@@ -86,7 +99,10 @@ pub struct Upload {
     pub bytes: u64,
     /// The bytes of the original file.
     pub original_bytes: u64,
-    pub compressed: bool,
+    /// `abs` is a file of the temporary folder (a compressed file or the copy of a file that is
+    /// still written), sent from there with the sweep's staged folder and not by name from the
+    /// sweep folder.
+    pub staged: bool,
 }
 
 /// `YYYYMMDDTHHMMSSZ-<target>`, as the writers name a sweep.
@@ -207,16 +223,48 @@ fn walk(dir: &Path, rel: &str, out: &mut Vec<Entry>) -> Result<()> {
     Ok(())
 }
 
-/// Every regular file below the sweeps, in path order.
+/// Every regular file below the sweeps, in path order. With `designs` only the files that lie
+/// directly in a sweep folder and those below the folders of the named designs; a named design
+/// that a sweep has no folder for is a note.
 ///
 /// # Errors
 /// A folder that cannot be read.
-pub fn entries(sweeps: &[Sweep]) -> Result<Vec<Entry>> {
+pub fn entries(sweeps: &[Sweep], designs: &[String]) -> Result<Vec<Entry>> {
     let mut out = Vec::new();
     for s in sweeps {
-        walk(&s.dir, &s.id.clone(), &mut out)?;
+        if designs.is_empty() {
+            walk(&s.dir, &s.id.clone(), &mut out)?;
+            continue;
+        }
+        for (name, path) in children(&s.dir)? {
+            if path.is_dir() {
+                if designs.contains(&name) {
+                    walk(&path, &format!("{}/{name}", s.id), &mut out)?;
+                }
+            } else {
+                walk_file(&path, &format!("{}/{name}", s.id), &mut out)?;
+            }
+        }
+        for d in designs {
+            if !s.dir.join(d).is_dir() {
+                println!("note: the sweep {} has no folder for the design {d}", s.id);
+            }
+        }
     }
     Ok(out)
+}
+
+fn walk_file(path: &Path, rel: &str, out: &mut Vec<Entry>) -> Result<()> {
+    let md = std::fs::symlink_metadata(path)
+        .with_context(|| format!("cannot read {}", path.display()))?;
+    if md.is_file() {
+        out.push(Entry {
+            path: rel.to_owned(),
+            abs: path.to_owned(),
+            bytes: md.len(),
+        });
+    }
+    Ok(())
 }
 
 /// Whether a file is compressed before the upload: a `.log` or a `.json` file.
@@ -248,7 +296,25 @@ pub fn stage(entries: &[Entry], dir: &Path) -> Result<Vec<Upload>> {
                 abs,
                 bytes,
                 original_bytes: e.bytes,
-                compressed: true,
+                staged: true,
+            });
+        } else if e.path.matches('/').count() == 1 {
+            // A plain file that lies directly in the sweep folder (`rows.jsonl`, `sweep-head.json`)
+            // is written while the sweep runs: send a copy, so the bytes sent are the bytes
+            // indexed.
+            let abs = dir.join(&e.path);
+            if let Some(parent) = abs.parent() {
+                std::fs::create_dir_all(parent)
+                    .with_context(|| format!("cannot make {}", parent.display()))?;
+            }
+            let bytes = std::fs::copy(&e.abs, &abs)
+                .with_context(|| format!("cannot copy {}", e.abs.display()))?;
+            out.push(Upload {
+                path: e.path.clone(),
+                abs,
+                bytes,
+                original_bytes: bytes,
+                staged: true,
             });
         } else {
             out.push(Upload {
@@ -256,7 +322,7 @@ pub fn stage(entries: &[Entry], dir: &Path) -> Result<Vec<Upload>> {
                 abs: e.abs.clone(),
                 bytes: e.bytes,
                 original_bytes: e.bytes,
-                compressed: false,
+                staged: false,
             });
         }
     }
@@ -342,6 +408,9 @@ pub fn rclone_args(src: &str, dest: &str, files_from: Option<&str>) -> Vec<Strin
         CHUNK,
         "--s3-upload-concurrency",
         CONCURRENCY,
+        // An object that the bucket has with the same hash is left as it is: the final copy of
+        // the run does not send again what the hooks of the designs sent.
+        "--checksum",
         "--stats-one-line",
         "--stats",
         "60s",
@@ -361,7 +430,7 @@ fn plain_list(s: &Sweep, uploads: &[Upload]) -> Option<String> {
     let head = format!("{}/", s.id);
     let list: String = uploads
         .iter()
-        .filter(|u| !u.compressed)
+        .filter(|u| !u.staged)
         .filter_map(|u| u.path.strip_prefix(&head))
         .fold(String::new(), |mut t, p| {
             t.push_str(p);
@@ -524,6 +593,29 @@ pub fn probe(o: &ProbeOptions) -> Result<()> {
     Ok(())
 }
 
+/// The name of the index file to write: none for a copy of chosen designs, else the checked
+/// `--index`.
+///
+/// # Errors
+/// A name with a character other than a letter, a digit, `.`, `-` or `_`, or a path.
+pub fn index_name(o: &Options) -> Result<Option<String>> {
+    if !o.design.is_empty() {
+        return Ok(None);
+    }
+    let ok = !o.index.is_empty()
+        && !o.index.starts_with('.')
+        && o.index
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    if !ok {
+        bail!(
+            "the index name `{}` may hold only letters, digits, `.`, `-` and `_`",
+            o.index
+        );
+    }
+    Ok(Some(o.index.clone()))
+}
+
 /// Runs the command.
 ///
 /// # Errors
@@ -535,7 +627,9 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
         None => default_stamp(&sweeps)?,
     };
     check_stamp(&stamp)?;
-    let entries = entries(&sweeps)?;
+    // The name of the index is checked before any file is compressed or copied.
+    let index = index_name(o)?;
+    let entries = entries(&sweeps, &o.design)?;
     // The compressed copies and the lists live here until the end of the run. The dry run makes
     // them too: the sizes it prints are those of the compressed files.
     let tmp = tempfile::tempdir().context("cannot make a temporary folder")?;
@@ -567,11 +661,16 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
             r2.rclone(&rclone_args(src, &dest, None))?;
         }
     }
-    // The index goes last: a run with an index.tsv was uploaded completely.
+    let Some(index) = index else {
+        // A partial copy: only the copy of a whole sweep folder has an index.
+        print!("{}", totals(&stamp, &uploads));
+        return Ok(());
+    };
+    // The index goes last: an index lists files that were all uploaded before it.
     let index_dir = tmp.path().join("index");
     std::fs::create_dir_all(&index_dir).context("cannot make a temporary folder")?;
-    std::fs::write(index_dir.join("index.tsv"), index_text(&uploads)?)
-        .context("cannot write index.tsv")?;
+    std::fs::write(index_dir.join(&index), index_text(&uploads)?)
+        .with_context(|| format!("cannot write {index}"))?;
     let src = index_dir
         .to_str()
         .context("a temporary path that is not UTF-8")?;
@@ -649,7 +748,7 @@ mod tests {
     /// The uploads of the sweep `id` of `tree`, staged in `stage_dir`.
     fn staged(root: &Path, stage_dir: &Path, id: &str) -> Vec<Upload> {
         let s = sweeps(root, &[id.to_owned()], &[]).unwrap();
-        stage(&entries(&s).unwrap(), stage_dir).unwrap()
+        stage(&entries(&s, &[]).unwrap(), stage_dir).unwrap()
     }
 
     #[test]
@@ -752,7 +851,13 @@ mod tests {
         let u = staged(d.path(), t.path(), "20261114T070000Z-sky130");
         let got: Vec<(String, u64, bool)> = u
             .iter()
-            .map(|u| (key("20261114T070000Z", u), u.original_bytes, u.compressed))
+            .map(|u| {
+                (
+                    key("20261114T070000Z", u),
+                    u.original_bytes,
+                    u.path.ends_with(ZSTD_SUFFIX),
+                )
+            })
             .collect();
         let p = "nightly/20261114T070000Z/20261114T070000Z-sky130";
         assert_eq!(
@@ -856,7 +961,7 @@ mod tests {
         let s = sweeps(d.path(), &[id.to_owned()], &[]).unwrap();
         assert_eq!(
             plain_list(&s[0], &u).unwrap(),
-            "rows.jsonl\nspi_host.default/placed.def\n"
+            "spi_host.default/placed.def\n"
         );
         // A sweep with text files only has no plain files.
         let id = "20261114T070500Z-elaborate";
@@ -889,6 +994,7 @@ mod tests {
                 "16Mi",
                 "--s3-upload-concurrency",
                 "4",
+                "--checksum",
                 "--stats-one-line",
                 "--stats",
                 "60s"
@@ -896,6 +1002,128 @@ mod tests {
         );
         let b = rclone_args("/x/out", "p", Some("/t/list"));
         assert_eq!(b[b.len() - 2..], ["--files-from", "/t/list"]);
+    }
+
+    fn options(design: &[&str], index: &str) -> Options {
+        Options {
+            sweep: Vec::new(),
+            target: Vec::new(),
+            design: design.iter().map(|s| (*s).to_owned()).collect(),
+            index: index.to_owned(),
+            stamp: None,
+            dry_run: true,
+            optional: false,
+        }
+    }
+
+    #[test]
+    fn only_a_copy_of_whole_sweeps_writes_an_index_and_its_name_is_checked() {
+        assert_eq!(
+            index_name(&options(&[], "index.tsv")).unwrap().as_deref(),
+            Some("index.tsv")
+        );
+        assert_eq!(
+            index_name(&options(&[], "index-12-1-2.tsv"))
+                .unwrap()
+                .as_deref(),
+            Some("index-12-1-2.tsv")
+        );
+        assert_eq!(
+            index_name(&options(&["a.default"], "index.tsv")).unwrap(),
+            None
+        );
+        for bad in ["", "../x", "a/b", ".hidden", "a b"] {
+            assert!(index_name(&options(&[], bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_file_of_the_sweep_folder_is_sent_from_a_copy_and_not_from_the_live_file() {
+        let d = tempfile::tempdir().unwrap();
+        let sw = "20261114T070000Z-sc-pnr-sky130";
+        let f = d.path().join("out/corpus").join(sw);
+        std::fs::create_dir_all(f.join("a.default")).unwrap();
+        std::fs::write(f.join("rows.jsonl"), "row\n").unwrap();
+        std::fs::write(f.join("a.default/placed.def"), "DESIGN x ;\n").unwrap();
+        let s = sweeps(d.path(), &[], &["sc-pnr".to_owned()]).unwrap();
+        let stage_dir = d.path().join("stage");
+        let up = stage(&entries(&s, &[]).unwrap(), &stage_dir).unwrap();
+        let rows = up.iter().find(|u| u.path.ends_with("/rows.jsonl")).unwrap();
+        assert!(rows.abs.starts_with(&stage_dir), "{:?}", rows.abs);
+        // The file grows after the copy: the copy and its index line stay as they were.
+        std::fs::write(f.join("rows.jsonl"), "row\nrow2\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&rows.abs).unwrap(), "row\n");
+        assert_eq!(rows.bytes, 4);
+        // A file inside a design folder is not copied; the list of plain files names it, and
+        // not the staged rows file.
+        let def = up.iter().find(|u| u.path.ends_with("placed.def")).unwrap();
+        assert!(!def.abs.starts_with(&stage_dir));
+        let list = plain_list(&s[0], &up).unwrap();
+        assert_eq!(list, "a.default/placed.def\n");
+    }
+
+    #[test]
+    fn a_design_selection_takes_its_folder_and_the_files_of_the_sweep_only() {
+        let d = tempfile::tempdir().unwrap();
+        let sw = "20261114T070000Z-sc-pnr-sky130";
+        for f in [
+            "pnr.log",
+            "rows.jsonl",
+            "a.default/run-x/x.log",
+            "a.default/run-y/checkpoints/y.sckpt",
+            "b.default/run-x/x.log",
+            "ab.default/run-x/x.log",
+        ] {
+            let p = d.path().join("out/corpus").join(sw).join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "t").unwrap();
+        }
+        let s = sweeps(d.path(), &[], &["sc-pnr".to_owned()]).unwrap();
+        let paths = |designs: &[&str]| -> Vec<String> {
+            let designs: Vec<String> = designs.iter().map(|s| (*s).to_owned()).collect();
+            entries(&s, &designs)
+                .unwrap()
+                .into_iter()
+                .map(|e| e.path.replace(sw, "S"))
+                .collect()
+        };
+        assert_eq!(
+            paths(&["a.default"]),
+            [
+                "S/a.default/run-x/x.log",
+                "S/a.default/run-y/checkpoints/y.sckpt",
+                "S/pnr.log",
+                "S/rows.jsonl"
+            ]
+        );
+        // A name that only starts like another design does not match it; a missing design is
+        // a note and the sweep files still go.
+        assert_eq!(paths(&["nope"]), ["S/pnr.log", "S/rows.jsonl"]);
+        assert_eq!(paths(&[]).len(), 6);
+    }
+
+    #[test]
+    fn the_keys_of_a_partial_copy_are_those_of_the_whole_run() {
+        let d = tempfile::tempdir().unwrap();
+        let sw = "20261114T070000Z-sc-pnr-sky130";
+        let p = d.path().join("out/corpus").join(sw);
+        std::fs::create_dir_all(p.join("a.default")).unwrap();
+        std::fs::write(p.join("a.default/s.log"), "t").unwrap();
+        std::fs::write(p.join("pnr.log"), "t").unwrap();
+        let s = sweeps(d.path(), &[], &["sc-pnr".to_owned()]).unwrap();
+        let stage_dir = d.path().join("stage");
+        let keys = |designs: &[String]| -> Vec<String> {
+            let up = stage(&entries(&s, designs).unwrap(), &stage_dir).unwrap();
+            let stamp = default_stamp(&s).unwrap();
+            up.iter().map(|u| key(&stamp, u)).collect()
+        };
+        let all = keys(&[]);
+        let part = keys(&["a.default".to_owned()]);
+        assert_eq!(all, part);
+        assert_eq!(
+            part[0],
+            format!("nightly/20261114T070000Z/{sw}/a.default/s.log.zst")
+        );
     }
 
     /// A store in memory behind the arguments of `rclone` (`copyto` and `deletefile`). `fail_on`

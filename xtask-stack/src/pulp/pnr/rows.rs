@@ -11,10 +11,14 @@
 use std::io::Write as _;
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
 use super::{Row, Sweep};
+use crate::sec::proc;
 
 /// The head of a sweep: its result file without rows.
 pub(crate) const HEAD: &str = "sweep-head.json";
@@ -122,6 +126,204 @@ pub(crate) fn hook_note(failed: usize, total: usize) -> Option<String> {
     (failed > 0).then(|| {
         format!(
             "--after-row failed for {failed} of {total} rows: those rows were not copied out of the machine"
+        )
+    })
+}
+
+/// The wall time one design hook may take (`--after-design`); a hook past it is killed with its
+/// process group and counted as failed.
+pub(crate) const DESIGN_HOOK_LIMIT: Duration = Duration::from_mins(20);
+
+/// The time the end of the sweep waits for the queue of design hooks after the result file and
+/// its summary are written; the hooks that are left are dropped with a note. Short, because it
+/// runs inside the time limit of the step that runs the sweep.
+pub(crate) const DESIGN_HOOK_FINISH: Duration = Duration::from_mins(5);
+
+/// The sleep between two looks at a running hook.
+const POLL: Duration = Duration::from_millis(20);
+
+#[derive(Default)]
+struct HookState {
+    submitted: AtomicUsize,
+    failed: AtomicUsize,
+    ran: AtomicUsize,
+    stop: AtomicBool,
+}
+
+/// The design hooks (`--after-design`) of a sweep: one worker thread takes the designs from a
+/// queue in the order they ended and runs the command for each, one at a time, so the work beside
+/// the flow is one command and the last copy is the freshest. Each hook has a wall-time limit.
+pub(crate) struct DesignHooks {
+    tx: Option<mpsc::Sender<String>>,
+    worker: Option<std::thread::JoinHandle<()>>,
+    state: Arc<HookState>,
+}
+
+/// A sweep that ends early (an error, a panic) stops the running hook and the queue, so no hook
+/// outlives it.
+impl Drop for DesignHooks {
+    fn drop(&mut self) {
+        drop(self.tx.take());
+        self.state.stop.store(true, Ordering::SeqCst);
+        if let Some(w) = self.worker.take() {
+            let _ = w.join();
+        }
+    }
+}
+
+impl DesignHooks {
+    /// Starts the worker for `command`, run in `cwd` with `dir` as `SC_ROWS_DIR`.
+    pub(crate) fn start(command: &str, cwd: &Path, dir: &Path, limit: Duration) -> Self {
+        let (tx, rx) = mpsc::channel::<String>();
+        let state = Arc::new(HookState::default());
+        let (cmd, cwd, dir, st) = (
+            command.to_owned(),
+            cwd.to_owned(),
+            dir.to_owned(),
+            Arc::clone(&state),
+        );
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "one worker of a command of the harness; the order of the hooks is the queue order"
+        )]
+        let worker = std::thread::spawn(move || {
+            for design in rx {
+                if st.stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                let ok = run_bounded(&cmd, &cwd, &dir, &design, limit, &st.stop);
+                st.ran.fetch_add(1, Ordering::SeqCst);
+                if !ok {
+                    st.failed.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        });
+        Self {
+            tx: Some(tx),
+            worker: Some(worker),
+            state,
+        }
+    }
+
+    /// Queues the design that just ended.
+    pub(crate) fn submit(&self, design: &str) {
+        if let Some(tx) = &self.tx {
+            self.state.submitted.fetch_add(1, Ordering::SeqCst);
+            let _ = tx.send(design.to_owned());
+        }
+    }
+
+    /// Waits at most `wait` for the queue, then stops the running hook (its process group is
+    /// killed) and drops the designs that are left. Returns the note for the summary when a hook
+    /// failed or was dropped.
+    pub(crate) fn finish(mut self, wait: Duration) -> Option<String> {
+        drop(self.tx.take());
+        #[allow(clippy::disallowed_methods, reason = "a time limit, not a result")]
+        let t0 = std::time::Instant::now();
+        if let Some(w) = self.worker.take() {
+            while !w.is_finished() && t0.elapsed() < wait {
+                std::thread::sleep(POLL);
+            }
+            self.state.stop.store(true, Ordering::SeqCst);
+            let _ = w.join();
+        }
+        let total = self.state.submitted.load(Ordering::SeqCst);
+        let ran = self.state.ran.load(Ordering::SeqCst);
+        design_hook_note(self.state.failed.load(Ordering::SeqCst), total - ran, total)
+    }
+}
+
+/// Runs `command` for `design` (`SC_ROWS_DESIGN`) in its own process group (`proc::run_group`);
+/// past `limit` or with `stop` set the group is killed and the hook failed.
+fn run_bounded(
+    command: &str,
+    cwd: &Path,
+    dir: &Path,
+    design: &str,
+    limit: Duration,
+    stop: &AtomicBool,
+) -> bool {
+    let mut c = Command::new("sh");
+    c.arg("-c")
+        .arg(command)
+        .current_dir(cwd)
+        .env("SC_ROWS_DIR", dir)
+        .env("SC_ROWS_DESIGN", design);
+    match proc::run_group(c, limit, Some(stop)) {
+        Ok(proc::Exit::Done(Some(0))) => true,
+        Ok(proc::Exit::Done(code)) => {
+            println!("note: --after-design for {design} ended with {code:?}");
+            false
+        }
+        Ok(proc::Exit::TimedOut) => {
+            println!(
+                "note: --after-design for {design} passed its limit or was stopped; its process group is killed"
+            );
+            false
+        }
+        Err(e) => {
+            println!("note: --after-design did not start: {e:#}");
+            false
+        }
+    }
+}
+
+/// What happens to a row that a design just finished, in this order: the row is appended to
+/// `rows.jsonl` of `logs`; the row hook (`--after-row`) runs and is counted in `counts`
+/// (total, failed); the design is queued for the design hook. Returns whether the row reached the
+/// bucket (no row hook, or it succeeded), which decides whether the snapshot of the design is
+/// dropped.
+pub(crate) fn row_done(
+    row: &Row,
+    logs: &Path,
+    root: &Path,
+    after_row_command: Option<&str>,
+    design_hooks: Option<&DesignHooks>,
+    counts: (&AtomicUsize, &AtomicUsize),
+) -> bool {
+    if let Err(e) = append_row(logs, row) {
+        println!("note: the row of {} is not written: {e:#}", row.design_id);
+    }
+    let mut stored = true;
+    if let Some(cmd) = after_row_command {
+        counts.0.fetch_add(1, Ordering::SeqCst);
+        if !after_row(cmd, root, logs) {
+            counts.1.fetch_add(1, Ordering::SeqCst);
+            stored = false;
+        }
+    }
+    if let Some(h) = design_hooks {
+        h.submit(&row.design_id);
+    }
+    stored
+}
+
+/// The end of a sweep: `write` makes the result file and its summary, and only then the queue of
+/// design hooks is waited for (`wait`, see [`DESIGN_HOOK_FINISH`]); a hook that failed or was
+/// dropped is a warning and a line in the job summary, never an error. The queue is waited for
+/// whether `write` failed or not.
+///
+/// # Errors
+/// The error of `write`.
+pub(crate) fn write_then_finish<T>(
+    design_hooks: Option<DesignHooks>,
+    wait: Duration,
+    write: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let written = write();
+    if let Some(n) = design_hooks.and_then(|h| h.finish(wait)) {
+        show_hook_note(&n);
+    }
+    written
+}
+
+/// The note of the summary when `failed` of `total` design hooks failed and `dropped` did not
+/// run: the run folders of those designs were not copied out of the machine while it ran.
+/// `None` when all ran and none failed.
+pub(crate) fn design_hook_note(failed: usize, dropped: usize, total: usize) -> Option<String> {
+    (failed + dropped > 0).then(|| {
+        format!(
+            "--after-design failed for {failed} and did not run for {dropped} of {total} designs: their run folders were not copied out of the machine while it ran"
         )
     })
 }
@@ -321,6 +523,186 @@ mod tests {
             planned
         );
         assert_eq!(unfinished(&planned, &all), Vec::<String>::new());
+    }
+
+    #[test]
+    fn design_hooks_run_one_at_a_time_in_the_order_the_designs_ended() {
+        let t = tempfile::tempdir().unwrap();
+        // A second hook running beside the first would interleave `start` and `end` lines.
+        let h = DesignHooks::start(
+            "echo \"start $SC_ROWS_DESIGN $SC_ROWS_DIR\" >> order.txt; sleep 0.05; echo \"end $SC_ROWS_DESIGN\" >> order.txt",
+            t.path(),
+            Path::new("/run/x"),
+            Duration::from_secs(30),
+        );
+        for d in ["c", "a", "b"] {
+            h.submit(d);
+        }
+        assert_eq!(h.finish(Duration::from_secs(30)), None);
+        assert_eq!(
+            std::fs::read_to_string(t.path().join("order.txt")).unwrap(),
+            "start c /run/x\nend c\nstart a /run/x\nend a\nstart b /run/x\nend b\n"
+        );
+    }
+
+    #[test]
+    fn a_design_hook_past_its_limit_is_killed_with_its_children_and_counted() {
+        let t = tempfile::tempdir().unwrap();
+        let h = DesignHooks::start(
+            "(sleep 3; touch child-done) & sleep 3; touch done",
+            t.path(),
+            Path::new("/run/x"),
+            Duration::from_millis(100),
+        );
+        h.submit("d");
+        let n = h.finish(Duration::from_secs(30)).unwrap();
+        assert!(
+            n.contains("failed for 1 and did not run for 0 of 1 designs"),
+            "{n}"
+        );
+        std::thread::sleep(Duration::from_millis(3300));
+        assert!(!t.path().join("done").exists());
+        assert!(!t.path().join("child-done").exists());
+    }
+
+    #[test]
+    fn the_end_of_the_sweep_drops_the_hooks_left_in_the_queue() {
+        let t = tempfile::tempdir().unwrap();
+        let h = DesignHooks::start(
+            "touch started; sleep 60",
+            t.path(),
+            Path::new("/run/x"),
+            Duration::from_secs(120),
+        );
+        for d in ["a", "b", "c"] {
+            h.submit(d);
+        }
+        // The first hook runs; the wait is bounded by a count of looks, not by time.
+        for _ in 0..500 {
+            if t.path().join("started").exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(t.path().join("started").exists());
+        // No time to wait: the running hook is stopped and the others never start.
+        let n = h.finish(Duration::ZERO).unwrap();
+        assert!(
+            n.contains("failed for 1 and did not run for 2 of 3 designs"),
+            "{n}"
+        );
+    }
+
+    #[test]
+    fn dropping_the_hooks_kills_the_running_hook() {
+        let t = tempfile::tempdir().unwrap();
+        let h = DesignHooks::start(
+            "(sleep 3; touch child-done) & touch started; sleep 3; touch done",
+            t.path(),
+            Path::new("/run/x"),
+            Duration::from_secs(120),
+        );
+        h.submit("a");
+        for _ in 0..500 {
+            if t.path().join("started").exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(t.path().join("started").exists());
+        drop(h);
+        std::thread::sleep(Duration::from_millis(3300));
+        assert!(!t.path().join("done").exists());
+        assert!(!t.path().join("child-done").exists());
+    }
+
+    /// The layout of a line of `rows.jsonl` that the step `Build the demo page` of
+    /// `.github/workflows/bench-nightly.yml` reads with `grep` and `sed`: the fields `design_id`,
+    /// `cells_estimate` and `status` open the row, and `kept_step` is a top-level field with no
+    /// space after the colon.
+    #[test]
+    fn a_row_line_has_the_layout_the_demo_step_greps() {
+        let mut r = Row::blank("ibex.minimal", 7);
+        r.kept_step = Some("place_check".to_owned());
+        let line = serde_json::to_string(&r).unwrap();
+        assert!(
+            line.starts_with(r#"{"design_id":"ibex.minimal","cells_estimate":7,"status":"ok""#),
+            "{line}"
+        );
+        assert!(line.contains(r#""kept_step":"place_check""#), "{line}");
+    }
+
+    #[test]
+    fn a_row_is_written_then_the_row_hook_runs_then_the_design_is_queued() {
+        let t = tempfile::tempdir().unwrap();
+        let logs = t.path().join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        // Both hooks read `rows.jsonl`: the design hook must find its design's row there.
+        let design = DesignHooks::start(
+            "grep -q \"\\\"design_id\\\":\\\"$SC_ROWS_DESIGN\\\"\" \"$SC_ROWS_DIR/rows.jsonl\" && echo \"$SC_ROWS_DESIGN\" >> \"$SC_ROWS_DIR/design-hook.txt\"",
+            t.path(),
+            &logs,
+            Duration::from_secs(30),
+        );
+        let (total, failed) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        for id in ["a", "b"] {
+            let stored = row_done(
+                &row(id),
+                &logs,
+                t.path(),
+                Some("grep -q . \"$SC_ROWS_DIR/rows.jsonl\""),
+                Some(&design),
+                (&total, &failed),
+            );
+            assert!(stored);
+        }
+        assert_eq!(design.finish(Duration::from_secs(30)), None);
+        assert_eq!(total.load(Ordering::SeqCst), 2);
+        assert_eq!(failed.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            std::fs::read_to_string(logs.join("design-hook.txt")).unwrap(),
+            "a\nb\n"
+        );
+    }
+
+    #[test]
+    fn the_queue_is_waited_for_after_the_result_is_written_and_even_when_writing_fails() {
+        for fail in [false, true] {
+            let t = tempfile::tempdir().unwrap();
+            // The hook waits for `go`, which the write creates after the result file: a queue
+            // that is waited for before the write would see the limit of the wait first.
+            let h = DesignHooks::start(
+                "while [ ! -f go ]; do sleep 0.02; done; test -f result.json && echo after > seen.txt",
+                t.path(),
+                t.path(),
+                Duration::from_secs(60),
+            );
+            h.submit("a");
+            let dir = t.path().to_owned();
+            let r = write_then_finish(Some(h), Duration::from_secs(3), || {
+                std::fs::write(dir.join("result.json"), "{}").unwrap();
+                std::fs::write(dir.join("go"), "").unwrap();
+                if fail {
+                    anyhow::bail!("write failed")
+                }
+                Ok(())
+            });
+            assert_eq!(r.is_err(), fail);
+            assert_eq!(
+                std::fs::read_to_string(t.path().join("seen.txt")).unwrap(),
+                "after\n"
+            );
+        }
+    }
+
+    #[test]
+    fn the_design_hook_note_names_failed_and_dropped() {
+        assert_eq!(design_hook_note(0, 0, 3), None);
+        let n = design_hook_note(1, 2, 5).unwrap();
+        assert!(
+            n.contains("failed for 1 and did not run for 2 of 5 designs"),
+            "{n}"
+        );
     }
 
     #[test]

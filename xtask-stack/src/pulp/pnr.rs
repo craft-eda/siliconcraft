@@ -1382,6 +1382,10 @@ pub(crate) struct Options {
     /// A shell command that runs after each row is written to `rows.jsonl` of the run folder
     /// (`--after-row`): it takes the rows out of the machine. Its failure is a note.
     pub after_row: Option<String>,
+    /// A shell command that runs beside the flow after each design ends (`--after-design`), with
+    /// `SC_ROWS_DESIGN` the design id: it takes the run folder out of the machine. Its failure is
+    /// a note.
+    pub after_design: Option<String>,
     /// The command of the snapshots of a design that is running (`--snapshots`, see
     /// [`snapshot`]): it is called with `put`, `get` or `drop`, the design and a folder.
     pub snapshots: Option<snapshot::Hook>,
@@ -4069,6 +4073,58 @@ fn clean_kept(dir: &Path, keep: &[&str]) {
     let _ = std::fs::remove_dir_all(dir.join("out"));
 }
 
+/// The clean-up of a variant that failed or timed out. Every `run-<step>` folder stays, so the
+/// `config.lock`, `stream.jsonl`, `events.jsonl`, `trace.log`, `metrics.parquet`, `report/` and the
+/// logs of every step that ran are kept; in each of them `work/` is deleted, and `checkpoints/`
+/// is deleted except in the folders of `failed`, of the step before `failed` in `all` and of the
+/// steps in `extra` (the last step that finished, the step a limit stopped and the steps of
+/// `--keep-steps`, where they differ from those two). `out/` is deleted as in [`clean_kept`].
+/// So a failed design costs the text of all its steps and the checkpoints of at most
+/// `2 + extra` of them.
+fn clean_failed(dir: &Path, all: &[&str], failed: &str, extra: &[&str]) {
+    let before = all
+        .iter()
+        .position(|s| *s == failed)
+        .and_then(|i| i.checked_sub(1))
+        .map(|i| all[i]);
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some(step) = name.strip_prefix("run-") {
+            let _ = std::fs::remove_dir_all(entry.path().join("work"));
+            if step != failed && Some(step) != before && !extra.contains(&step) {
+                let _ = std::fs::remove_dir_all(entry.path().join("checkpoints"));
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir.join("out"));
+}
+
+/// The step that a variant failed at, when its clean-up is [`clean_failed`]: the step of a
+/// failure (a timeout and an error alike), or, when the two runs of the determinism check differ,
+/// the first step whose checkpoints differ (`mismatch_step`, else the last step). A failing measurement step is no failure (`power_failed`): the variant finished
+/// and is cleaned like one that passed.
+fn failed_at<'a>(
+    failure: Option<&'a Failure>,
+    determinism_mismatch: bool,
+    mismatch_step: Option<&'a str>,
+    all: &[&'a str],
+) -> Option<&'a str> {
+    failure.map(|f| f.0.as_str()).or_else(|| {
+        determinism_mismatch
+            .then(|| mismatch_step.or_else(|| all.last().copied()))
+            .flatten()
+    })
+}
+
+/// The clean-up of the kept run folder of a variant: [`clean_failed`] when it failed, else
+/// [`clean_kept`].
+fn clean_variant(dir: &Path, all: &[&str], failed: Option<&str>, keep: &[&str]) {
+    match failed {
+        Some(step) => clean_failed(dir, all, step, keep),
+        None => clean_kept(dir, keep),
+    }
+}
+
 /// The runs of a variant: `(threads, folder)`; 1 thread, then `threads` when it is more than 1,
 /// or only `threads` unless `compare`.
 fn run_dirs(work: &Path, threads: u32, compare: bool) -> Vec<(u32, PathBuf)> {
@@ -4191,6 +4247,9 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
     let determinism_mismatch = two_runs
         .then(|| compare_runs(&all, &outcomes[0], &dirs[0].1, &outcomes[1], &dirs[1].1))
         .flatten();
+    let mismatch_step = determinism_mismatch
+        .as_ref()
+        .and_then(|_| checkpoint_mismatch(&all, &dirs[0].1, &dirs[dirs.len() - 1].1));
     let kept = outcomes.len() - 1;
     let kept_step = outcomes[kept].last_ok.clone();
     for name in KEPT_OUTPUTS {
@@ -4218,7 +4277,15 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         &dirs[kept].1,
         &all,
     );
-    clean_kept(&dirs[kept].1, &keep);
+    // A design that failed keeps the text of all its steps (`clean_failed`); one that passed
+    // keeps the last step.
+    let failed = failed_at(
+        outcomes[kept].failure.as_ref(),
+        determinism_mismatch.is_some(),
+        mismatch_step.as_deref(),
+        &all,
+    );
+    clean_variant(&dirs[kept].1, &all, failed, &keep);
     if !two_runs {
         // Nothing to compare against; the run folder cleaned above is the only one.
     } else if let Some(reason) = &determinism_mismatch {
@@ -4835,20 +4902,24 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let sink = std::sync::Mutex::new(());
     let hooks = std::sync::atomic::AtomicUsize::new(0);
     let hooks_failed = std::sync::atomic::AtomicUsize::new(0);
+    // The hooks of the designs run one at a time on a worker thread, so the flow does not wait for
+    // a copy; the queue is waited for at the end of the sweep, after the result file is written
+    // (`rows::DESIGN_HOOK_LIMIT` for each hook, `rows::DESIGN_HOOK_FINISH` for the queue).
+    let design_hooks = o
+        .after_design
+        .as_deref()
+        .map(|c| rows::DesignHooks::start(c, root, &logs, rows::DESIGN_HOOK_LIMIT));
     let on_done = |d: &front_run::Done| {
         let _g = sink.lock();
         for row in &d.rows {
-            if let Err(e) = rows::append_row(&logs, row) {
-                println!("note: the row of {} is not written: {e:#}", row.design_id);
-            }
-            let mut stored = true;
-            if let Some(cmd) = &o.after_row {
-                hooks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                if !rows::after_row(cmd, root, &logs) {
-                    hooks_failed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    stored = false;
-                }
-            }
+            let stored = rows::row_done(
+                row,
+                &logs,
+                root,
+                o.after_row.as_deref(),
+                design_hooks.as_ref(),
+                (&hooks, &hooks_failed),
+            );
             // The row is out of the machine: the snapshot of the design is of no use any more.
             // A row that did not get out keeps it, for the next attempt.
             if stored && let Some(h) = &o.snapshots {
@@ -4939,30 +5010,35 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     // An explicit folder of logs belongs to one run (the identity check), so the result file goes
     // into it and runs at the same time never meet in the shared scratch folder.
     let out_dir = out_dir.map(|d| if o.logs.is_some() { logs.clone() } else { d });
-    if let Some(dir) = out_dir {
-        sweep.carry_issues(&dir);
-        let path = sweep.write(&dir)?;
-        println!(
-            "wrote {}",
-            path.strip_prefix(root).unwrap_or(&path).display()
-        );
-        if let Some(out) = &o.summary {
-            summary::write(
-                root,
-                out,
-                &sweep.target_id,
-                &path,
-                &pairs(&sweep),
-                &[
-                    sweep.notes(),
-                    hook_note.into_iter().collect(),
-                    snapshot_note.into_iter().collect(),
-                ]
-                .concat(),
-                |t| Ok(pairs(&Sweep::parse(t)?)),
-            )?;
+    // The result file and its summary are written first; then the queue of design hooks is waited
+    // for, a bounded time (`rows::write_then_finish`).
+    rows::write_then_finish(design_hooks, rows::DESIGN_HOOK_FINISH, || {
+        if let Some(dir) = out_dir {
+            sweep.carry_issues(&dir);
+            let path = sweep.write(&dir)?;
+            println!(
+                "wrote {}",
+                path.strip_prefix(root).unwrap_or(&path).display()
+            );
+            if let Some(out) = &o.summary {
+                summary::write(
+                    root,
+                    out,
+                    &sweep.target_id,
+                    &path,
+                    &pairs(&sweep),
+                    &[
+                        sweep.notes(),
+                        hook_note.into_iter().collect(),
+                        snapshot_note.into_iter().collect(),
+                    ]
+                    .concat(),
+                    |t| Ok(pairs(&Sweep::parse(t)?)),
+                )?;
+            }
         }
-    }
+        Ok(())
+    })?;
     if o.front == FrontMode::FrontAt {
         print!("{}", front_run::front_at_report(&sweep.rows));
     }
@@ -5256,6 +5332,7 @@ mod tests {
             from_dir: None,
             to: BTreeMap::new(),
             after_row: None,
+            after_design: None,
             snapshots: None,
             resume: false,
             front: FrontMode::Off,
@@ -6930,6 +7007,7 @@ mod tests {
             from_dir: None,
             to: BTreeMap::new(),
             after_row: None,
+            after_design: None,
             snapshots: None,
             resume: false,
             front: FrontMode::Off,
@@ -8202,6 +8280,7 @@ mod tests {
             from_dir: None,
             to: BTreeMap::new(),
             after_row: None,
+            after_design: None,
             snapshots: None,
             resume: false,
             front: FrontMode::Off,
@@ -8275,6 +8354,7 @@ mod tests {
             from_dir: None,
             to: BTreeMap::new(),
             after_row: None,
+            after_design: None,
             snapshots: None,
             resume: false,
             front: FrontMode::Off,
@@ -8584,6 +8664,7 @@ mod tests {
             from_dir: None,
             to: BTreeMap::new(),
             after_row: None,
+            after_design: None,
             snapshots: None,
             resume: false,
             front: FrontMode::Off,
@@ -8735,6 +8816,7 @@ mod tests {
             from_dir: None,
             to: BTreeMap::new(),
             after_row: None,
+            after_design: None,
             snapshots: None,
             resume: false,
             front: FrontMode::Off,
@@ -9422,6 +9504,113 @@ mod tests {
     }
 
     #[test]
+    fn clean_failed_keeps_every_step_folder_and_the_checkpoints_of_the_last_two_steps() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let all = ["global", "legalize", "detailed", "place_check"];
+        for step in all {
+            let r = dir.join(format!("run-{step}"));
+            std::fs::create_dir_all(r.join("checkpoints")).unwrap();
+            std::fs::write(r.join("checkpoints").join(format!("{step}.sckpt")), "c").unwrap();
+            std::fs::write(r.join("config.lock"), "l").unwrap();
+            std::fs::write(r.join("stream.jsonl"), "s").unwrap();
+        }
+        std::fs::create_dir_all(dir.join("out")).unwrap();
+        clean_failed(dir, &all, "detailed", &["global"]);
+        for step in all {
+            let r = dir.join(format!("run-{step}"));
+            assert!(r.join("config.lock").is_file(), "{step}");
+            assert!(r.join("stream.jsonl").is_file(), "{step}");
+        }
+        let ckpt = |s: &str| dir.join(format!("run-{s}/checkpoints")).exists();
+        // The failing step and the one before it, and a step asked for; no other.
+        assert!(ckpt("global"));
+        assert!(ckpt("legalize"));
+        assert!(ckpt("detailed"));
+        assert!(!ckpt("place_check"));
+        assert!(!dir.join("out").exists());
+    }
+
+    /// A folder of the steps `all`, each with a `checkpoints/` and a `work/`.
+    fn step_folders(dir: &Path, all: &[&str]) {
+        for step in all {
+            let r = dir.join(format!("run-{step}"));
+            std::fs::create_dir_all(r.join("checkpoints")).unwrap();
+            std::fs::create_dir_all(r.join("work")).unwrap();
+            std::fs::write(r.join("stream.jsonl"), "s").unwrap();
+        }
+        std::fs::create_dir_all(dir.join("out")).unwrap();
+    }
+
+    fn failure(step: &str, status: Status) -> Failure {
+        (step.to_owned(), status, Some("e".to_owned()), None)
+    }
+
+    #[test]
+    fn a_timeout_an_error_and_a_determinism_mismatch_keep_the_text_of_every_step() {
+        type Case<'a> = (Option<Failure>, bool, Option<&'a str>, &'a str, [bool; 4]);
+        let all = ["a", "b", "c", "d"];
+        let cases: [Case; 4] = [
+            (
+                Some(failure("c", Status::Timeout)),
+                false,
+                None,
+                "c",
+                [true, true, true, false],
+            ),
+            (
+                Some(failure("c", Status::Error)),
+                false,
+                None,
+                "c",
+                [true, true, true, false],
+            ),
+            // The runs differ at a step that no name is known for: the last step.
+            (None, true, None, "d", [true, false, true, true]),
+            // The runs differ at the checkpoint of `b`: its checkpoint and the one before stay.
+            (None, true, Some("b"), "b", [true, true, false, false]),
+        ];
+        for (f, mismatch, at_step, at, checkpoints) in cases {
+            let tmp = tempfile::tempdir().unwrap();
+            step_folders(tmp.path(), &all);
+            let step = failed_at(f.as_ref(), mismatch, at_step, &all);
+            assert_eq!(step, Some(at));
+            clean_variant(tmp.path(), &all, step, &["a"]);
+            for s in all {
+                assert!(tmp.path().join(format!("run-{s}/stream.jsonl")).is_file());
+                assert!(!tmp.path().join(format!("run-{s}/work")).exists());
+            }
+            // Only the failing step, the one before it and the extra step keep checkpoints.
+            let has = |s: &str| tmp.path().join(format!("run-{s}/checkpoints")).exists();
+            assert_eq!(all.map(has), checkpoints);
+            assert!(!tmp.path().join("out").exists());
+        }
+    }
+
+    #[test]
+    fn a_failing_measurement_step_is_cleaned_like_a_variant_that_passed() {
+        let all = ["a", "b", "power"];
+        let tmp = tempfile::tempdir().unwrap();
+        step_folders(tmp.path(), &all);
+        // `power_failed` leaves `failure` empty: the variant keeps the last finished step only.
+        let step = failed_at(None, false, None, &all);
+        assert_eq!(step, None);
+        clean_variant(tmp.path(), &all, step, &["b"]);
+        assert!(!tmp.path().join("run-a").exists());
+        assert!(tmp.path().join("run-b").exists());
+        assert!(!tmp.path().join("run-power").exists());
+    }
+
+    #[test]
+    fn clean_failed_of_the_first_step_keeps_its_folder_and_its_checkpoint() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::create_dir_all(dir.join("run-load/checkpoints")).unwrap();
+        clean_failed(dir, &["load", "read"], "load", &[]);
+        assert!(dir.join("run-load/checkpoints").exists());
+    }
+
+    #[test]
     fn clean_kept_with_no_step_to_keep_removes_everything() {
         // A run whose first step already failed has no `last_ok`; `run_variant` then calls
         // `clean_kept` with an empty keep string, which no step name ever equals.
@@ -9636,6 +9825,7 @@ mod tests {
             from_dir: None,
             to: BTreeMap::new(),
             after_row: None,
+            after_design: None,
             snapshots: None,
             resume: false,
             front: FrontMode::Off,
@@ -10241,6 +10431,7 @@ mod tests {
             from_dir: None,
             to: BTreeMap::new(),
             after_row: None,
+            after_design: None,
             snapshots: None,
             resume: false,
             front: FrontMode::Off,
@@ -10307,6 +10498,7 @@ mod tests {
             from_dir: None,
             to: BTreeMap::new(),
             after_row: None,
+            after_design: None,
             snapshots: None,
             resume: false,
             front: FrontMode::Off,

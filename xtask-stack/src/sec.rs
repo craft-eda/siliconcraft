@@ -39,7 +39,7 @@ mod clockcheck;
 mod induct;
 mod model;
 mod model_check;
-mod proc;
+pub(crate) mod proc;
 mod readcheck;
 mod sim;
 mod verdict;
