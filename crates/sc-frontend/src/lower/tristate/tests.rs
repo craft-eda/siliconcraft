@@ -544,6 +544,79 @@ fn tristate_drivers_of_disjoint_bits_are_fine() {
     assert_eq!(y, 0b1010);
 }
 
+/// The targets of one assignment: ranges `(high, low)` of one net, the first at the top.
+type Targets<'a> = &'a [(i64, i64)];
+
+/// `assign {y[r0], y[r1], ..} = e ? <bits of d> : 'z;` for each target list, with `y` and `d` of
+/// 4 bits.
+fn targets_driven(assigns: &[Targets<'_>]) -> Exchange {
+    let mut b = ExBuilder::new();
+    let (t1, t4) = (b.bits(1, false, true), b.bits(4, false, true));
+    let mut m = b.module("t");
+    let (e, d, y) = (m.input("e", t1), m.input("d", t4), m.output("y", t4));
+    let select = |m: &mut ModBuilder<'_>, v: u32, (msb, lsb): (i64, i64)| {
+        let ty = m.bits(u32::try_from(msb - lsb + 1).unwrap(), false, true);
+        let base = m.refv(v);
+        m.expr(Expr::Range {
+            base,
+            msb,
+            lsb,
+            left: 3,
+            right: 0,
+            elem: 1,
+            ty,
+            span: span(),
+        })
+    };
+    for ranges in assigns {
+        let width: i64 = ranges.iter().map(|(hi, lo)| hi - lo + 1).sum();
+        let ty = m.bits(u32::try_from(width).unwrap(), false, true);
+        let items = ranges.iter().map(|r| select(&mut m, d, *r)).collect();
+        let data = m.expr(Expr::Concat {
+            items,
+            ty,
+            span: span(),
+        });
+        let z = m.xconst(ty, "0", "0", &format!("{:x}", (1u32 << width) - 1));
+        let c = m.refv(e);
+        let rhs = m.cond(c, data, z);
+        let items = ranges.iter().map(|r| select(&mut m, y, *r)).collect();
+        let lhs = m.expr(Expr::Concat {
+            items,
+            ty,
+            span: span(),
+        });
+        m.assign(lhs, rhs);
+    }
+    m.done();
+    b.finish(&[0])
+}
+
+/// One assignment that drives the same bits twice is one `RTL0202`, whatever the place of the
+/// bits in the net and whatever else drives the net: nothing else is reported, and nothing
+/// overflows.
+#[test]
+fn an_assignment_that_drives_its_bits_twice_is_one_rtl0202() {
+    let cases: [(&[Targets<'_>], &str); 8] = [
+        (&[&[(3, 3), (3, 3)]], "[3:3]"),
+        (&[&[(1, 1), (1, 1)]], "[1:1]"),
+        (&[&[(3, 2), (3, 2)]], "[3:2]"),
+        (&[&[(1, 0), (1, 0)]], "[1:0]"),
+        (&[&[(3, 0), (3, 0)]], "[3:0]"),
+        (&[&[(3, 2), (3, 2)], &[(1, 0)]], "[3:2]"),
+        // Another driver of the same bits, before or after: no merge, and no second error.
+        (&[&[(3, 0)], &[(3, 0), (3, 0)]], "[3:0]"),
+        (&[&[(2, 1), (2, 1)], &[(2, 1)]], "[2:1]"),
+    ];
+    for (assigns, bits) in cases {
+        let d = errors(&targets_driven(assigns));
+        assert_eq!(d.len(), 1, "{assigns:?}: {d:#?}");
+        assert_eq!(d[0].code(), RTL0202, "{assigns:?}");
+        let start = format!("bits {bits} of `y` have more than one driver:");
+        assert!(d[0].message.starts_with(&start), "{}", d[0].message);
+    }
+}
+
 #[test]
 fn tristate_and_plain_driver_is_rtl0202() {
     // A tri-state driver and an ordinary driver of the same bits are an ordinary conflict.
