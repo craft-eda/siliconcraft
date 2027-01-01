@@ -1,6 +1,18 @@
 # Layer of every workspace crate (see AGENTS.md and docs). A crate may depend on crates
 # in lower layers, or on crates in its own layer listed under `same-layer`.
-# Crates not listed here (such as xtask) are tooling and are not checked.
+# Every workspace crate is listed here or in `[no-layer]`.
+
+# Workspace crates that have no layer, each with the reason.
+[no-layer]
+xtask = "repository tooling, the driver; depends on no platform crate"
+xtask-cloud = "repository tooling for the cloud runner"
+xtask-stack = "repository tooling that needs the platform crates"
+
+# The crate with the seeded rule mutations and the feature that turns them on; the feature may be
+# turned on by a dev-dependency only.
+[mutation]
+crate = "sc-equiv-model"
+feature = "mutation-controls"
 
 [layers]
 "sc-api" = 0
@@ -176,6 +188,8 @@
 [app]
 crate = "sc-app"
 command-layer = 4
+# A crate on the command layer must have a name that starts with one of these.
+command-prefixes = ["sc-cmd-"]
 pass-layers = [2, 3]
 # The places in `sc-app/src` (a file or a folder) that stay in `sc-app`.
 modules = [
@@ -234,7 +248,7 @@ commands = ["builtin.rs"]
 # The equivalence checker owns the meaning of its verdict and shares only plumbing, except for
 # names: `sc_core::reg_name` is used by `sc-equiv-search` (`regpair`) and by `sc-equiv-model`
 # (`is_instance`), and gives names only. Default
-# deny: a crate whose name matches `match` may use only what its own list names, and a crate
+# deny: a crate of `members` may use only what its own list names, and a crate
 # that no list names is forbidden. The lists are per crate, and an edge is judged where it is
 # reached: a crate that is allowed for one group crate is not allowed for another by that.
 # `sc-api` (diagnostics, knobs, json) is plumbing that every group crate but `sc-equiv-cert`
@@ -248,7 +262,20 @@ commands = ["builtin.rs"]
 # crates (`paths`). A `closed` crate depends on no workspace crate but those of its list, which
 # depend on none: `sc-lrat` is the formally proved checker of the proofs of the solver.
 [isolated.equiv]
-match = "sc-equiv*"
+# The crates of the group, by name. A workspace crate that starts with an entry of `prefixes`
+# and is in neither `members` nor `not-members` is an error: list it here (with an allow
+# list, or in `closed`). A crate with another name is not caught.
+members = [
+  "sc-equiv",
+  "sc-equiv-aig",
+  "sc-equiv-cert",
+  "sc-equiv-model",
+  "sc-equiv-net",
+  "sc-equiv-rtl",
+  "sc-equiv-search",
+  "sc-equiv-word",
+]
+prefixes = ["sc-equiv"]
 # Named for the message; every crate on `forbidden-layer` or above is forbidden as well, and
 # so is every crate that no list names.
 forbidden = ["sc-synth", "sc-libbuild", "sc-frontend", "sc-floorplan", "sc-place", "sc-io"]
@@ -257,6 +284,10 @@ dev-allow = ["sc-alloc-probe"]
 closed = { "sc-equiv-cert" = ["sc-lrat"] }
 # Group crates that may have a build script or a proc-macro target. None today.
 build-allow = []
+
+# Look-alikes (a name that starts with an entry of `prefixes`) that are deliberately outside the
+# group: crate name = "reason". None today.
+[isolated.equiv.not-members]
 
 # Per group crate: the crates outside the group that it may depend on directly. The group
 # crates a crate may use are limited by `same-layer` above.

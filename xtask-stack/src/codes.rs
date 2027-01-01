@@ -186,6 +186,54 @@ mod tests {
         }
     }
 
+    /// The crates of the equivalence group, which may raise only `EQV` codes. A test compares
+    /// the list with `members` of `[isolated.equiv]` in `xtask/layers.toml`.
+    const EQUIV_CRATES: [&str; 8] = [
+        "sc-equiv",
+        "sc-equiv-aig",
+        "sc-equiv-cert",
+        "sc-equiv-model",
+        "sc-equiv-net",
+        "sc-equiv-rtl",
+        "sc-equiv-search",
+        "sc-equiv-word",
+    ];
+
+    /// The members of `[isolated.equiv]` in `xtask/layers.toml`.
+    fn equiv_members() -> Vec<String> {
+        let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|e| panic!("{e}"));
+        let path = std::path::Path::new(&dir).join("../xtask/layers.toml");
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{e}"));
+        let table: toml::Table = toml::from_str(&text).unwrap_or_else(|e| panic!("{e}"));
+        let members = table["isolated"]["equiv"]["members"]
+            .as_array()
+            .unwrap_or_else(|| panic!("members of [isolated.equiv]"));
+        let mut v: Vec<String> = members
+            .iter()
+            .map(|m| m.as_str().unwrap_or_default().to_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn equiv_crates_are_the_members_of_the_isolated_group() {
+        let mut list: Vec<String> = EQUIV_CRATES.iter().map(|s| (*s).to_owned()).collect();
+        list.sort();
+        assert_eq!(
+            list,
+            equiv_members(),
+            "EQUIV_CRATES in xtask-stack/src/codes.rs and `members` of [isolated.equiv] in \
+             xtask/layers.toml must name the same crates"
+        );
+        // Every registered crate of the group is covered by the list.
+        for krate in registered() {
+            if equiv_members().iter().any(|m| m == krate.krate) {
+                assert!(EQUIV_CRATES.contains(&krate.krate), "{}", krate.krate);
+            }
+        }
+    }
+
     /// The `EQV` numbers a crate of the equivalence group may use, as an inclusive range.
     /// `sc-equiv-aig`, `sc-equiv-search` and `sc-equiv-cert` raise no codes and have no range.
     fn equiv_range(krate: &str) -> Option<(u32, u32)> {
@@ -202,8 +250,8 @@ mod tests {
     /// Why `code`, registered by `krate`, is not allowed, or `None` if it is.
     fn equiv_out_of_range(krate: &str, code: &str) -> Option<String> {
         let Some(number) = code.strip_prefix("EQV") else {
-            return krate
-                .starts_with("sc-equiv")
+            return EQUIV_CRATES
+                .contains(&krate)
                 .then(|| format!("{code} in {krate} does not have the prefix EQV"));
         };
         let Some((lo, hi)) = equiv_range(krate) else {
@@ -487,6 +535,15 @@ mod tests {
         assert!(equiv_out_of_range("sc-equiv-net", "EQV0399").is_some());
         assert!(equiv_out_of_range("sc-equiv-model", "WRD0300").is_some());
         assert!(equiv_out_of_range("sc-equiv-search", "EQV0001").is_some());
+        // A crate of the group may raise no other prefix, each one of them; another crate may.
+        for krate in EQUIV_CRATES {
+            let why = equiv_out_of_range(krate, "WRD0001");
+            assert!(
+                why.is_some_and(|w| w.contains("does not have the prefix EQV")),
+                "{krate}"
+            );
+        }
+        assert!(equiv_out_of_range("sc-word", "WRD0001").is_none());
         assert!(equiv_out_of_range("sc-equiv-cert", "EQV0001").is_some());
     }
 

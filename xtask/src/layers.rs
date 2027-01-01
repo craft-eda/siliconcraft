@@ -1,6 +1,6 @@
 //! Crate layering check: a crate depends only on lower layers. Isolated groups (the
-//! `sc-equiv*` crates) get more checks, default deny: the edges of each group crate against
-//! its own list (and of the crates it reaches against theirs), a scan of the sources for
+//! equivalence crates, listed in `[isolated.equiv]`) get more checks, default deny: the edges
+//! of each group crate against its own list (and of the crates it reaches against theirs), a scan of the sources for
 //! crate names, and a scan of the paths named in the partly allowed crates.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -23,11 +23,27 @@ struct Table {
     same_layer: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     isolated: BTreeMap<String, Isolated>,
+    /// Workspace crates that have no layer, each with the reason. Every other workspace crate
+    /// needs an entry in `layers`.
+    #[serde(default, rename = "no-layer")]
+    no_layer: BTreeMap<String, String>,
+    /// The crate with the seeded rule mutations and the feature that turns them on.
+    #[serde(default)]
+    mutation: Option<Mutation>,
     #[serde(default)]
     readers: Readers,
     /// The command layer and `sc-app` (see `roles.rs`).
     #[serde(default)]
     app: Option<roles::App>,
+}
+
+/// The crate with the seeded rule mutations and the feature that turns them on.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Mutation {
+    #[serde(rename = "crate")]
+    krate: String,
+    feature: String,
 }
 
 /// The crates that read or write a file format, and the crates that may use them as a normal
@@ -43,9 +59,17 @@ struct Readers {
 /// deny: a workspace crate that no list names is forbidden.
 #[derive(Deserialize)]
 struct Isolated {
-    /// The crate names of the group: an exact name, or a stem ending in `*` (see `in_group`).
-    #[serde(rename = "match")]
-    pattern: String,
+    /// The crates of the group, by name. Only a crate listed here is in the group.
+    members: Vec<String>,
+    /// A workspace crate whose name starts with one of these looks like a member: if it is in
+    /// neither `members` nor `not-members`, it is an error, so a new crate with such a name
+    /// cannot stay out of the group by being forgotten. A crate with another name is not
+    /// caught. Not a way to join the group.
+    prefixes: Vec<String>,
+    /// Look-alikes that are deliberately outside the group, each with the reason. An entry
+    /// must be a workspace crate, start with a prefix, not be a member and have a reason.
+    #[serde(default, rename = "not-members")]
+    not_members: BTreeMap<String, String>,
     /// Workspace crates that no group crate may reach, directly, through another crate or as a
     /// dev-dependency. Naming them only gives a clearer message: a crate that is not on an
     /// allow list is forbidden anyway.
@@ -102,18 +126,24 @@ struct PathRule {
 
 impl Isolated {
     fn in_group(&self, name: &str) -> bool {
-        match self.pattern.strip_suffix('*') {
-            // `sc-equiv*` is the crate `sc-equiv` and every crate whose name continues with a
-            // `-` segment, so `sc-equivx` is not in the group.
-            Some(stem) => {
-                let stem = stem.trim_end_matches('-');
-                name == stem
-                    || name
-                        .strip_prefix(stem)
-                        .is_some_and(|rest| rest.starts_with('-'))
-            }
-            None => name == self.pattern,
+        self.members.iter().any(|m| m == name)
+    }
+
+    /// The prefix of the group that `name` starts with, member or not.
+    fn look_alike_prefix(&self, name: &str) -> Option<&str> {
+        self.prefixes
+            .iter()
+            .map(String::as_str)
+            .find(|p| !p.is_empty() && name.starts_with(p))
+    }
+
+    /// The prefix of the group that `name` starts with, when the crate is neither a member nor
+    /// listed in `not-members`.
+    fn look_alike(&self, name: &str) -> Option<&str> {
+        if self.in_group(name) || self.not_members.contains_key(name) {
+            return None;
         }
+        self.look_alike_prefix(name)
     }
 
     /// Whether no group crate may reach `name`.
@@ -190,10 +220,6 @@ struct Dependency {
     features: Vec<String>,
 }
 
-/// The crate with the seeded rule mutations and the feature that turns them on.
-const MUTATION_CRATE: &str = "sc-equiv-model";
-const MUTATION_FEATURE: &str = "mutation-controls";
-
 pub fn check(root: &Path) -> Result<()> {
     let path = root.join("xtask/layers.toml");
     let text = std::fs::read_to_string(&path)
@@ -213,7 +239,10 @@ pub fn check(root: &Path) -> Result<()> {
     violations.extend(external_violations(&table, &meta));
     violations.extend(shared_external_violations(&table, &meta));
     violations.extend(library_names(&meta));
-    violations.extend(mutation_feature_violations(&meta));
+    violations.extend(mutation_config_violations(&table, &meta));
+    if let Some(m) = &table.mutation {
+        violations.extend(mutation_violations(m, &meta));
+    }
     violations.extend(scan_packages(root, &table, &meta));
     violations.extend(roles::violations(root, &table, &meta));
     for v in &violations {
@@ -239,13 +268,38 @@ fn violations(table: &Table, meta: &Metadata) -> Vec<String> {
             }
         }
     }
+    for (name, reason) in &table.no_layer {
+        let exists = meta
+            .packages
+            .iter()
+            .any(|p| &p.name == name && meta.workspace_members.contains(&p.id));
+        if !exists {
+            out.push(format!(
+                "{name} in [no-layer] is not a workspace crate; change xtask/layers.toml"
+            ));
+        }
+        if table.layers.contains_key(name) {
+            out.push(format!(
+                "{name} is in [no-layer] and also has a layer; change xtask/layers.toml"
+            ));
+        }
+        if reason.trim().is_empty() {
+            out.push(format!(
+                "{name} in [no-layer] has an empty reason; change xtask/layers.toml"
+            ));
+        }
+    }
     for pkg in &meta.packages {
         if !meta.workspace_members.contains(&pkg.id) {
             continue;
         }
         let Some(&layer) = table.layers.get(&pkg.name) else {
-            if pkg.name.starts_with("sc-") {
-                out.push(format!("{} has no layer in xtask/layers.toml", pkg.name));
+            if !table.no_layer.contains_key(&pkg.name) {
+                out.push(format!(
+                    "{} has no layer in xtask/layers.toml; give it one in [layers], or name it \
+                     with a reason in [no-layer]",
+                    pkg.name
+                ));
             }
             continue;
         };
@@ -318,6 +372,141 @@ fn isolated_violations(table: &Table, meta: &Metadata) -> Vec<String> {
     out
 }
 
+/// The empty lists of a group and the names of its table that are no workspace crate (one
+/// message for a crate, whatever number of tables name it).
+fn named_violations(
+    group: &str,
+    iso: &Isolated,
+    members: &BTreeMap<&str, &Package>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    if iso.members.is_empty() {
+        out.push(format!(
+            "[isolated.{group}] has an empty `members` list; change xtask/layers.toml"
+        ));
+    }
+    if iso.prefixes.is_empty() {
+        out.push(format!(
+            "[isolated.{group}] has an empty `prefixes` list, so no crate can look like a \
+             member; change xtask/layers.toml"
+        ));
+    }
+    if iso.prefixes.iter().any(String::is_empty) {
+        out.push(format!(
+            "[isolated.{group}] has an empty entry in `prefixes`; change xtask/layers.toml"
+        ));
+    }
+    // Every name the table gives, with the tables that name it. A name that is no workspace
+    // crate gets one message, whatever number of tables name it.
+    let mut named: BTreeMap<String, Vec<&'static str>> = BTreeMap::new();
+    let mut add = |name: &String, table: &'static str| {
+        let tables = named.entry(name.clone()).or_default();
+        if !tables.contains(&table) {
+            tables.push(table);
+        }
+    };
+    for n in &iso.members {
+        add(n, "`members`");
+    }
+    for n in &iso.forbidden {
+        add(n, "`forbidden`");
+    }
+    for n in &iso.dev_allow {
+        add(n, "`dev-allow`");
+    }
+    for n in iso.closed.keys().chain(iso.closed.values().flatten()) {
+        add(n, "`closed`");
+    }
+    for n in iso.allow.keys().chain(iso.allow.values().flatten()) {
+        add(n, "`allow`");
+    }
+    for n in iso.shared.keys().chain(iso.shared.values().flatten()) {
+        add(n, "`shared`");
+    }
+    for n in iso.paths.keys() {
+        add(n, "`paths`");
+    }
+    for n in iso.external.keys() {
+        add(n, "`external`");
+    }
+    for n in &iso.build_allow {
+        add(n, "`build-allow`");
+    }
+    for n in iso.not_members.keys() {
+        add(n, "`not-members`");
+    }
+    for (name, tables) in &named {
+        if !members.contains_key(name.as_str()) {
+            out.push(format!(
+                "{name} in [isolated.{group}] is not a workspace crate (named in {}); change \
+                 xtask/layers.toml",
+                tables.join(", ")
+            ));
+        }
+    }
+    out
+}
+
+/// The mistakes of the membership of a group: empty lists, a name that is no workspace crate,
+/// a group table that names a crate outside `members`, a bad `not-members` entry and a
+/// look-alike that is listed nowhere.
+fn membership_violations(
+    group: &str,
+    iso: &Isolated,
+    members: &BTreeMap<&str, &Package>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    out.extend(named_violations(group, iso, members));
+    // A group table that names a workspace crate outside `members`.
+    let group_keys = iso
+        .external
+        .keys()
+        .map(|k| (k, "external"))
+        .chain(iso.build_allow.iter().map(|k| (k, "build-allow")))
+        .chain(iso.allow.keys().map(|k| (k, "allow")))
+        .chain(iso.closed.keys().map(|k| (k, "closed")));
+    let mut stray: BTreeSet<&str> = BTreeSet::new();
+    for (krate, table) in group_keys {
+        if !iso.in_group(krate) && members.contains_key(krate.as_str()) {
+            stray.insert(krate);
+            out.push(format!(
+                "{krate} is named in [isolated.{group}] `{table}` but is not in its `members`; \
+                 list it in `members` or remove the entry in xtask/layers.toml"
+            ));
+        }
+    }
+    for (name, entry) in &iso.not_members {
+        let why = if iso.in_group(name) {
+            Some("is in `members`")
+        } else if iso.look_alike_prefix(name).is_none() {
+            Some("starts with none of `prefixes`")
+        } else if entry.trim().is_empty() {
+            Some("has an empty reason")
+        } else {
+            None
+        };
+        if let Some(why) = why.filter(|_| members.contains_key(name.as_str())) {
+            out.push(format!(
+                "{name} in [isolated.{group}] `not-members` {why}; change xtask/layers.toml"
+            ));
+        }
+    }
+    for name in members.keys() {
+        if stray.contains(name) {
+            continue;
+        }
+        if let Some(prefix) = iso.look_alike(name) {
+            out.push(format!(
+                "{name} starts with `{prefix}`, a prefix of [isolated.{group}], but is in \
+                 neither `members` nor `not-members`; in xtask/layers.toml list it in \
+                 `members` (with an allow list, or in `closed`), or in `not-members` with the \
+                 reason it is outside the group, or rename it"
+            ));
+        }
+    }
+    out
+}
+
 /// The mistakes of the table of a group: a name that is no workspace crate, and a crate that
 /// is forbidden and allowed at once.
 fn config_violations(
@@ -326,18 +515,7 @@ fn config_violations(
     members: &BTreeMap<&str, &Package>,
 ) -> Vec<String> {
     let mut out = Vec::new();
-    let named = iso
-        .forbidden
-        .iter()
-        .chain(&iso.dev_allow)
-        .chain(iso.closed.keys())
-        .chain(iso.closed.values().flatten())
-        .chain(iso.allow.keys())
-        .chain(iso.allow.values().flatten())
-        .chain(iso.shared.keys())
-        .chain(iso.shared.values().flatten())
-        .cloned()
-        .chain(iso.paths.keys().cloned());
+    out.extend(membership_violations(group, iso, members));
     for (krate, rule) in &iso.paths {
         for entry in &rule.allow {
             let bad = entry.is_empty()
@@ -349,20 +527,6 @@ fn config_violations(
                     "`{entry}` in [isolated.{group}.paths.{krate}] is not a path"
                 ));
             }
-        }
-    }
-    for krate in iso.external.keys().chain(&iso.build_allow) {
-        if !iso.in_group(krate) || !members.contains_key(krate.as_str()) {
-            out.push(format!(
-                "{krate} in [isolated.{group}] is not a crate of the group"
-            ));
-        }
-    }
-    for name in named {
-        if !members.contains_key(name.as_str()) {
-            out.push(format!(
-                "{name} in [isolated.{group}] is not a workspace crate"
-            ));
         }
     }
     let lists = iso.allow.iter().chain(&iso.shared);
@@ -469,8 +633,10 @@ fn closure(
                     ))
                 } else {
                     Some(format!(
-                        "[isolated.{group}] {} reaches {}, which is not on its allow list: {path}",
-                        root.name, next.name
+                        "[isolated.{group}] {} reaches {}, which is not on its allow list: {path}; if {} is \
+                         part of the checker add it to `members` of [isolated.{group}], else \
+                         add it to `allow` and `shared` in xtask/layers.toml",
+                        root.name, next.name, next.name
                     ))
                 }
             } else if iso.shared[&pkg.name].contains(&next.name) {
@@ -789,29 +955,30 @@ fn dependency_violations(
     out
 }
 
-/// The feature `mutation-controls` of `sc-equiv-model` may be turned on by a dev-dependency
+/// The mutation feature (`[mutation]` in `layers.toml`) of its crate may be turned on by a dev-dependency
 /// edge only. Refused: a normal or build edge that names it; a feature of another crate that
 /// forwards it (`dep/feature` or the weak `dep?/feature`, also through a renamed dependency);
-/// and a feature of `sc-equiv-model` itself, `default` included, that enables it directly or
+/// and a feature of that crate itself, `default` included, that enables it directly or
 /// through other features.
-fn mutation_feature_violations(meta: &Metadata) -> Vec<String> {
+fn mutation_violations(m: &Mutation, meta: &Metadata) -> Vec<String> {
+    let (mutation_crate, mutation_feature) = (m.krate.as_str(), m.feature.as_str());
     let mut out = Vec::new();
     for pkg in &meta.packages {
         for dep in &pkg.dependencies {
-            if dep.name == MUTATION_CRATE
+            if dep.name == mutation_crate
                 && dep.kind.as_deref() != Some("dev")
-                && dep.features.iter().any(|f| f == MUTATION_FEATURE)
+                && dep.features.iter().any(|f| f == mutation_feature)
             {
                 out.push(format!(
-                    "{} turns on {MUTATION_FEATURE} of {MUTATION_CRATE} through a {} \
+                    "{} turns on {mutation_feature} of {mutation_crate} through a {} \
                      dependency; only a dev-dependency may",
                     pkg.name,
                     dep.kind.as_deref().unwrap_or("normal"),
                 ));
             }
         }
-        if pkg.name == MUTATION_CRATE {
-            out.extend(own_feature_violations(pkg));
+        if pkg.name == mutation_crate {
+            out.extend(own_feature_violations(m, pkg));
             continue;
         }
         for (name, on) in &pkg.features {
@@ -821,11 +988,11 @@ fn mutation_feature_violations(meta: &Metadata) -> Vec<String> {
                 };
                 let dep = dep.strip_suffix('?').unwrap_or(dep);
                 let reaches = pkg.dependencies.iter().any(|d| {
-                    d.name == MUTATION_CRATE && d.rename.as_deref().unwrap_or(&d.name) == dep
+                    d.name == mutation_crate && d.rename.as_deref().unwrap_or(&d.name) == dep
                 });
-                if reaches && feature == MUTATION_FEATURE {
+                if reaches && feature == mutation_feature {
                     out.push(format!(
-                        "feature {name} of {} forwards {MUTATION_FEATURE} of {MUTATION_CRATE} \
+                        "feature {name} of {} forwards {mutation_feature} of {mutation_crate} \
                          ({item}); only a dev-dependency may turn it on",
                         pkg.name
                     ));
@@ -836,20 +1003,21 @@ fn mutation_feature_violations(meta: &Metadata) -> Vec<String> {
     out
 }
 
-/// The features of `sc-equiv-model` that turn `mutation-controls` on, other than the feature
+/// The features of the mutation crate that turn its mutation feature on, other than the feature
 /// itself.
-fn own_feature_violations(pkg: &Package) -> Vec<String> {
+fn own_feature_violations(m: &Mutation, pkg: &Package) -> Vec<String> {
+    let (mutation_crate, mutation_feature) = (m.krate.as_str(), m.feature.as_str());
     let mut out = Vec::new();
-    for name in pkg.features.keys().filter(|n| *n != MUTATION_FEATURE) {
+    for name in pkg.features.keys().filter(|n| *n != mutation_feature) {
         let mut seen = BTreeSet::new();
         let mut todo = vec![name.as_str()];
         while let Some(f) = todo.pop() {
             if !seen.insert(f) {
                 continue;
             }
-            if f == MUTATION_FEATURE {
+            if f == mutation_feature {
                 out.push(format!(
-                    "feature {name} of {MUTATION_CRATE} enables {MUTATION_FEATURE}; only a \
+                    "feature {name} of {mutation_crate} enables {mutation_feature}; only a \
                      dev-dependency may turn it on"
                 ));
                 break;
@@ -866,9 +1034,46 @@ fn own_feature_violations(pkg: &Package) -> Vec<String> {
     out
 }
 
+/// The `[mutation]` table must be there and name a workspace crate that has the feature, so
+/// the check cannot go quiet after a rename.
+fn mutation_config_violations(table: &Table, meta: &Metadata) -> Vec<String> {
+    let Some(m) = &table.mutation else {
+        return vec!["xtask/layers.toml has no [mutation] table".to_owned()];
+    };
+    let pkg = meta
+        .packages
+        .iter()
+        .find(|p| p.name == m.krate && meta.workspace_members.contains(&p.id));
+    match pkg {
+        None => vec![format!(
+            "{} in [mutation] is not a workspace crate; change xtask/layers.toml",
+            m.krate
+        )],
+        Some(p) if !p.features.contains_key(&m.feature) => vec![format!(
+            "{} in [mutation] has no feature {}; change xtask/layers.toml",
+            m.krate, m.feature
+        )],
+        Some(_) => Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const MUTATION_CRATE: &str = "sc-equiv-model";
+    const MUTATION_FEATURE: &str = "mutation-controls";
+
+    fn mutation_table() -> Mutation {
+        Mutation {
+            krate: MUTATION_CRATE.to_owned(),
+            feature: MUTATION_FEATURE.to_owned(),
+        }
+    }
+
+    fn mutation_feature_violations(meta: &Metadata) -> Vec<String> {
+        mutation_violations(&mutation_table(), meta)
+    }
 
     /// Packages with their dependencies. A dependency written `dev:name` is a
     /// dev-dependency, `build:name` a build dependency.
@@ -937,7 +1142,7 @@ mod tests {
 
     #[test]
     fn unlisted_platform_crate_is_a_violation() {
-        let t = table("");
+        let t = table("[no-layer]\nxtask = \"tooling\"\n");
         let m = meta(&[("sc-core", &[]), ("xtask", &[])]);
         assert_eq!(violations(&t, &m).len(), 1);
     }
@@ -1483,7 +1688,21 @@ mod tests {
             ..Default::default()
         });
         with_new.workspace_members.push("sc-equiv-new".to_owned());
+        // Not listed in `members`: a look-alike, refused by name.
         let v = isolated_violations(&t, &with_new);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(
+            v[0].contains("sc-equiv-new starts with `sc-equiv`"),
+            "{v:?}"
+        );
+        // Listed, but with no allow list.
+        let mut listed = real();
+        let iso = listed
+            .isolated
+            .get_mut("equiv")
+            .unwrap_or_else(|| panic!("equiv"));
+        iso.members.push("sc-equiv-new".to_owned());
+        let v = isolated_violations(&listed, &with_new);
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(v[0].contains("sc-equiv-new has no allow list"), "{v:?}");
         // A new crate outside the group, used by a group crate, is on no list.
@@ -3440,6 +3659,47 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_source_scan_of_a_fixture_group_follows_its_members() {
+        let t = fixture_group();
+        let m = meta(&[
+            ("fc-a", &[]),
+            ("craft-b", &["sc-api"]),
+            ("sc-api", &[]),
+            ("sc-io", &[]),
+        ]);
+        let members: Vec<&Package> = m.packages.iter().collect();
+        let idents: BTreeMap<String, String> = members
+            .iter()
+            .map(|p| (p.name.replace('-', "_"), p.name.clone()))
+            .collect();
+        let iso = &t.isolated["g"];
+        let run = |krate: &str, text: &str| {
+            let scope = scan::Scope::new(iso, krate, &idents);
+            let wrapped = format!("fn wrapped() {{ {text}\n}}");
+            scan::scan_rust(&scope, Path::new("src/a.rs"), "src/a.rs", &wrapped)
+        };
+        // A crate off the allow list, and a re-export out of the group.
+        let v = run("craft-b", "use sc_io::Foo;");
+        assert!(
+            v.iter()
+                .any(|s| s.contains("`sc_io` is not a crate that craft-b may use")),
+            "{v:?}"
+        );
+        let v = run("craft-b", "pub use sc_api::Diagnostic;");
+        assert!(
+            v.iter()
+                .any(|s| s.contains("is re-exported out of craft-b")),
+            "{v:?}"
+        );
+        // A member of the group is usable although its name shares no prefix.
+        let v = run("craft-b", "use fc_a::X;");
+        assert!(v.iter().all(|s| !s.contains("may use")), "{v:?}");
+        // A closed member names nothing else.
+        let v = run("fc-a", "use sc_api::X;");
+        assert!(v.iter().any(|s| s.contains("fc-a may use")), "{v:?}");
+    }
+
     // ---- the lists in the docs ----
 
     fn ticks(items: &[String]) -> String {
@@ -3509,7 +3769,7 @@ mod tests {
     }
 
     #[test]
-    fn in_group_matches_whole_name_segments() {
+    fn in_group_is_the_list_of_members() {
         let t = real();
         let iso = equiv(&t);
         for yes in ["sc-equiv", "sc-equiv-aig", "sc-equiv-model"] {
@@ -3524,10 +3784,299 @@ mod tests {
         ] {
             assert!(!iso.in_group(no), "{no}");
         }
-        let exact = table("[isolated.g]\nmatch = \"sc-equiv\"\n");
+        assert_eq!(iso.look_alike("sc-equivx"), Some("sc-equiv"));
+        assert_eq!(iso.look_alike("sc-equiv-aig"), None);
+        assert_eq!(iso.look_alike("sc-api"), None);
+        let exact = table("[isolated.g]\nmembers = [\"sc-equiv\"]\nprefixes = []\n");
         let iso = &exact.isolated["g"];
         assert!(iso.in_group("sc-equiv"));
         assert!(!iso.in_group("sc-equiv-aig"));
+    }
+
+    /// A group whose members share no prefix; the look-alike prefix is `fc-`.
+    fn fixture_group() -> Table {
+        table(
+            "[layers]\nfc-a = 1\ncraft-b = 1\nfc-new = 1\n\
+             [isolated.g]\nmembers = [\"fc-a\", \"craft-b\"]\nprefixes = [\"fc-\"]\n\
+             closed = { \"fc-a\" = [] }\n\
+             [isolated.g.allow]\n\"craft-b\" = [\"sc-api\"]\n\
+             [isolated.g.shared]\n\"sc-api\" = []\n",
+        )
+    }
+
+    fn fixture_found(pkgs: &[(&str, &[&str])]) -> Vec<String> {
+        isolated_violations(&fixture_group(), &meta(pkgs))
+    }
+
+    #[test]
+    fn a_group_without_a_common_prefix_is_judged_by_its_members() {
+        let ok = fixture_found(&[("fc-a", &[]), ("craft-b", &["sc-api"]), ("sc-api", &[])]);
+        assert_eq!(ok, Vec::<String>::new());
+        // `craft-b` is a member although it has no `fc-` prefix: it may not use `sc-io`.
+        let v = fixture_found(&[
+            ("fc-a", &[]),
+            ("craft-b", &["sc-api", "sc-io"]),
+            ("sc-api", &[]),
+            ("sc-io", &[]),
+        ]);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].contains("craft-b") && v[0].contains("sc-io"), "{v:?}");
+    }
+
+    #[test]
+    fn an_unlisted_look_alike_of_a_group_is_an_error() {
+        let v = fixture_found(&[
+            ("fc-a", &[]),
+            ("craft-b", &["sc-api"]),
+            ("fc-new", &["sc-io"]),
+            ("sc-api", &[]),
+            ("sc-io", &[]),
+        ]);
+        assert_eq!(v.len(), 1, "{v:?}");
+        for part in [
+            "fc-new",
+            "`fc-`",
+            "[isolated.g]",
+            "`members`",
+            "xtask/layers.toml",
+        ] {
+            assert!(v[0].contains(part), "{part}: {v:?}");
+        }
+    }
+
+    #[test]
+    fn a_listed_member_that_is_no_workspace_crate_is_an_error() {
+        let v = fixture_found(&[("fc-a", &[]), ("sc-api", &[])]);
+        assert!(
+            v.iter().any(|s| s.contains("craft-b")
+                && s.contains("`members`")
+                && s.contains("not a workspace crate")),
+            "{v:?}"
+        );
+    }
+
+    fn fixture_pkgs() -> Metadata {
+        meta(&[
+            ("fc-a", &[]),
+            ("craft-b", &["sc-api"]),
+            ("fc-new", &[]),
+            ("sc-api", &[]),
+        ])
+    }
+
+    fn fixture_with(edit: impl FnOnce(&mut Isolated)) -> Vec<String> {
+        let mut t = fixture_group();
+        edit(t.isolated.get_mut("g").unwrap_or_else(|| panic!("g")));
+        isolated_violations(&t, &fixture_pkgs())
+    }
+
+    #[test]
+    fn a_workspace_crate_that_left_the_members_but_kept_its_entries_is_an_error() {
+        // `craft-b` is a workspace crate with an `allow` entry; `fc-a` has a `closed` entry.
+        let v = fixture_with(|iso| iso.members.retain(|m| m != "craft-b"));
+        assert!(
+            v.iter().any(|s| s
+                .contains("craft-b is named in [isolated.g] `allow` but is not in its `members`")),
+            "{v:?}"
+        );
+        let v = fixture_with(|iso| iso.members.retain(|m| m != "fc-a"));
+        assert!(
+            v.iter().any(|s| s
+                .contains("fc-a is named in [isolated.g] `closed` but is not in its `members`")),
+            "{v:?}"
+        );
+        // A stray key is one message, not also a look-alike message (`fc-a` has the prefix).
+        assert_eq!(v.iter().filter(|s| s.contains("fc-a")).count(), 1, "{v:?}");
+        let v = fixture_with(|iso| {
+            iso.external.insert("craft-b".to_owned(), Vec::new());
+            iso.members.retain(|m| m != "craft-b");
+        });
+        assert!(v.iter().any(|s| s.contains("`external`")), "{v:?}");
+    }
+
+    #[test]
+    fn a_crate_that_is_missing_from_the_workspace_is_reported_once() {
+        let t = fixture_group();
+        let mut t = t;
+        let iso = t.isolated.get_mut("g").unwrap_or_else(|| panic!("g"));
+        iso.members.push("fc-gone".to_owned());
+        iso.allow.insert("fc-gone".to_owned(), Vec::new());
+        iso.external.insert("fc-gone".to_owned(), Vec::new());
+        iso.build_allow.push("fc-gone".to_owned());
+        let v = isolated_violations(&t, &fixture_pkgs());
+        let gone: Vec<&String> = v.iter().filter(|s| s.contains("fc-gone")).collect();
+        assert_eq!(gone.len(), 1, "{v:?}");
+        for part in [
+            "not a workspace crate",
+            "`members`",
+            "`allow`",
+            "`external`",
+        ] {
+            assert!(gone[0].contains(part), "{part}: {gone:?}");
+        }
+        // Also when the crate is not a member: one message, not a second "not in `members`".
+        let iso = t.isolated.get_mut("g").unwrap_or_else(|| panic!("g"));
+        iso.members.retain(|m| m != "fc-gone");
+        let v = isolated_violations(&t, &fixture_pkgs());
+        let gone: Vec<&String> = v.iter().filter(|s| s.contains("fc-gone")).collect();
+        assert_eq!(gone.len(), 1, "{v:?}");
+        assert!(gone[0].contains("not a workspace crate"), "{gone:?}");
+    }
+
+    #[test]
+    fn not_members_admit_a_look_alike_only_with_a_reason() {
+        let v = fixture_with(|iso| {
+            iso.not_members
+                .insert("fc-new".to_owned(), "a tool, not a checker".to_owned());
+        });
+        assert_eq!(v, Vec::<String>::new());
+        // The message of a look-alike names the table.
+        let v = fixture_with(|_| {});
+        assert!(
+            v.iter()
+                .any(|s| s.contains("fc-new") && s.contains("`not-members`")),
+            "{v:?}"
+        );
+        // Each refused entry.
+        let cases: [(&str, &str, &str); 4] = [
+            ("fc-a", "why", "is in `members`"),
+            ("sc-api", "why", "starts with none of `prefixes`"),
+            ("fc-new", "  ", "has an empty reason"),
+            ("fc-nope", "why", "is not a workspace crate"),
+        ];
+        for (name, reason, want) in cases {
+            let v = fixture_with(|iso| {
+                iso.not_members.insert(name.to_owned(), reason.to_owned());
+            });
+            assert!(
+                v.iter().any(|s| s.contains(name) && s.contains(want)),
+                "{name}: {v:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn empty_members_and_prefixes_are_errors() {
+        let v = fixture_with(|iso| iso.members.clear());
+        assert!(
+            v.iter().any(|s| s.contains("empty `members` list")),
+            "{v:?}"
+        );
+        let v = fixture_with(|iso| iso.prefixes.clear());
+        assert!(
+            v.iter().any(|s| s.contains("empty `prefixes` list")),
+            "{v:?}"
+        );
+        let v = fixture_with(|iso| iso.prefixes.push(String::new()));
+        assert!(
+            v.iter().any(|s| s.contains("empty entry in `prefixes`")),
+            "{v:?}"
+        );
+        // An empty entry matches no crate as a look-alike (it would match every name).
+        assert!(v.iter().all(|s| !s.contains("starts with ``")), "{v:?}");
+    }
+
+    #[test]
+    fn the_allow_list_message_says_where_to_add_a_crate() {
+        let t = real();
+        let v = found_one(&t, "sc-equiv-rtl", &["sc-timing"]);
+        for part in [
+            "add it to `members` of [isolated.equiv]",
+            "`allow` and `shared`",
+        ] {
+            assert!(v[0].contains(part), "{part}: {v:?}");
+        }
+    }
+
+    #[test]
+    fn every_workspace_crate_has_a_layer_or_a_reason() {
+        let t = table("[layers]\nsc-core = 0\n[no-layer]\nxtask = \"tooling\"\n");
+        let ok = meta(&[("sc-core", &[]), ("xtask", &[])]);
+        assert_eq!(violations(&t, &ok), Vec::<String>::new());
+        // A crate without `sc-` in its name is not exempt.
+        let v = violations(
+            &t,
+            &meta(&[("sc-core", &[]), ("xtask", &[]), ("fc-x", &[])]),
+        );
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(
+            v[0].contains("fc-x has no layer") && v[0].contains("[no-layer]"),
+            "{v:?}"
+        );
+        // A bad entry: no such crate, a layer too, an empty reason.
+        let t = table(
+            "[layers]\nsc-core = 0\n[no-layer]\nxtask = \"\"\nsc-core = \"x\"\ngone = \"x\"\n",
+        );
+        let v = violations(&t, &meta(&[("sc-core", &[]), ("xtask", &[])]));
+        for part in [
+            "gone in [no-layer] is not a workspace crate",
+            "sc-core is in [no-layer] and also",
+            "xtask in [no-layer] has an empty reason",
+        ] {
+            assert!(v.iter().any(|s| s.contains(part)), "{part}: {v:?}");
+        }
+    }
+
+    #[test]
+    fn the_mutation_table_must_name_a_workspace_crate_with_the_feature() {
+        let mut t = table("[mutation]\ncrate = \"m\"\nfeature = \"f\"\n");
+        let mut m = meta(&[("m", &[])]);
+        assert!(mutation_config_violations(&t, &m)[0].contains("no feature f"));
+        m.packages[0].features.insert("f".to_owned(), Vec::new());
+        assert_eq!(mutation_config_violations(&t, &m), Vec::<String>::new());
+        let v = mutation_config_violations(&t, &meta(&[("other", &[])]));
+        assert!(
+            v[0].contains("m in [mutation] is not a workspace crate"),
+            "{v:?}"
+        );
+        t.mutation = None;
+        assert!(mutation_config_violations(&t, &m)[0].contains("no [mutation] table"));
+    }
+
+    #[test]
+    fn the_real_mutation_table_and_no_layer_table_match_the_workspace() {
+        let t = real();
+        let m = t.mutation.as_ref().unwrap_or_else(|| panic!("[mutation]"));
+        assert_eq!(
+            (m.krate.as_str(), m.feature.as_str()),
+            (MUTATION_CRATE, MUTATION_FEATURE)
+        );
+    }
+
+    #[test]
+    fn empty_command_prefixes_are_errors() {
+        for (list, want) in [("[]", "is empty"), ("[\"\"]", "has an empty entry")] {
+            let src = format!(
+                "[app]\ncrate = \"sc-app\"\ncommand-layer = 4\ncommand-prefixes = {list}\n\
+                 pass-layers = [2]\nmodules = []\ncommands = []\n"
+            );
+            let v = roles::violations(Path::new("."), &table(&src), &meta(&[]));
+            assert!(
+                v.iter()
+                    .any(|s| s.contains("command-prefixes") && s.contains(want)),
+                "{list}: {v:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn command_crates_are_named_by_the_prefixes_of_the_table() {
+        let src = "[layers]\nfc-cmd-x = 4\ncraft-cmd-y = 4\nother-z = 4\n\
+                   [app]\ncrate = \"sc-app\"\ncommand-layer = 4\n\
+                   command-prefixes = [\"fc-cmd-\", \"craft-cmd-\"]\n\
+                   pass-layers = [2]\nmodules = []\ncommands = []\n";
+        let t = table(src);
+        let m = meta(&[("fc-cmd-x", &[]), ("craft-cmd-y", &[]), ("other-z", &[])]);
+        let v = roles::violations(Path::new("."), &t, &m);
+        assert_eq!(v.len(), 1, "{v:?}");
+        for part in [
+            "other-z",
+            "command-prefixes",
+            "fc-cmd-, craft-cmd-",
+            "xtask/layers.toml",
+        ] {
+            assert!(v[0].contains(part), "{part}: {v:?}");
+        }
     }
 
     #[test]
