@@ -10,7 +10,7 @@
 //! The driver is Algorithm 1 (p. 48). The cells are sorted by their global x (line 1), with
 //! the object index as the tie break. The pass runs in both directions and the better result
 //! is kept (p. 49: "the cells can be sorted according to increasing or decreasing position,
-//! and both sorting approaches can be tried out"): see [`Sweep`].
+//! and both sorting approaches can be tried out"): see `Sweep`.
 //! Each cell is tried in the rows from the one nearest to its y, then upward, then downward
 //! (p. 49). For each row the lower bound of the cost is the cost of the vertical movement alone;
 //! a direction stops when the bound is not below the best cost found (p. 49: "if the lower
@@ -153,7 +153,7 @@ pub struct LgStats {
     pub fallbacks: u64,
     /// The window scope: the tiles of the last pass (the tasks that ran in parallel).
     pub tiles: u64,
-    /// The result is that of the pass in decreasing order of x ([`Sweep`]). Never set by the
+    /// The result is that of the pass in decreasing order of x (`Sweep`). Never set by the
     /// window scope, which runs one pass in each window.
     pub leftward: bool,
 }
@@ -878,7 +878,7 @@ fn abacus_place(
     Ok(placed)
 }
 
-/// The largest movement that doubles the score of a result of [`Sweep`], in row heights: the
+/// The largest movement that doubles the score of a result of `Sweep`, in row heights: the
 /// constant of the score of the ICCAD 2017 contest on the legalisation of cells of several
 /// heights, as H. Li, W.-K. Chow, G. Chen, E. F. Y. Young, B. Yu, "Routability-Driven and
 /// Fence-Aware Legalization for Mixed-Cell-Height Circuits", DAC 2018, Eq. 10 and section 4,
@@ -1059,7 +1059,7 @@ impl Sweep<'_> {
 /// other is `PLC0602`. Every other movable cell is placed on a site of a row, in the
 /// orientation of the row, by Abacus; a cell of several rows takes the same sites in each of
 /// its rows (module comment). The pass runs in both orders of x and the better result is kept
-/// ([`Sweep`]); each pass is serial and the choice is exact, so the result depends only on the
+/// (`Sweep`); each pass is serial and the choice is exact, so the result depends only on the
 /// input. Work units are charged every [`LG_CHARGE_BATCH`] cells.
 ///
 /// # Errors
