@@ -35,7 +35,8 @@ pub(super) struct Stores {
     held: Option<Val>,
     /// For each region, which block of its `for` generate statement it is.
     ordinals: Vec<usize>,
-    /// For each process, how many process statements are before it. A concurrent statement has no
+    /// For each process, how many process statements are before it in the order of elaboration,
+    /// where the processes of a block come before the blocks in it. A concurrent statement has no
     /// variable that stores.
     statements: Vec<usize>,
     /// The name of each signal and variable that stores, with no step to a part of it.
@@ -156,7 +157,8 @@ impl<'a> Body<'_, 'a> {
 
     /// A signal has the labels of the blocks around it before its name, and a variable the number
     /// of its process. A label can read as another one or as such a number, so of several stores
-    /// with one name the first declaration has it, and each other one that of a copy.
+    /// with one name the first in the order of elaboration has it, and each other one that of a
+    /// copy.
     fn store_names(&self) -> BTreeMap<ObjectId, String> {
         let mut own: BTreeMap<ObjectId, String> = BTreeMap::new();
         for item in &self.word.items {
