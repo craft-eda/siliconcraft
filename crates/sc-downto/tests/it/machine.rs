@@ -62,6 +62,18 @@ impl<'a> Machine<'a> {
         self.free.insert(v, bits);
     }
 
+    /// Sets an input to `bits`, the lowest first.
+    pub(crate) fn set_bits(&mut self, name: &str, bits: &[bool]) {
+        let v = self.inputs[name];
+        assert_eq!(bits.len(), self.ir.value_width(v) as usize);
+        let mut words = vec![0u32; bits.len().div_ceil(32)];
+        for (i, _) in bits.iter().enumerate().filter(|(_, bit)| **bit) {
+            words[i / 32] |= 1 << (i % 32);
+        }
+        let bits = Bits::from_words(self.ir.value_width(v), &words).unwrap();
+        self.free.insert(v, bits);
+    }
+
     fn value(&self, v: ValueId) -> &Val {
         let at = self.values.binary_search_by_key(&v, |(v, _)| *v);
         &self.values[at.unwrap()].1

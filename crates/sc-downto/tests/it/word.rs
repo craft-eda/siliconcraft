@@ -871,7 +871,7 @@ fn an_operation_without_a_form_is_named_at_its_place() {
         (
             "",
             "v <= a(to_integer(u) downto 0) & a(3 downto to_integer(u) + 1);",
-            "slice with bounds that are not static @ a(to_integer(u) downto 0)",
+            "slice whose width depends on values @ a(to_integer(u) downto 0)",
         ),
         (
             "",
@@ -1033,7 +1033,7 @@ fn a_value_with_one_of_several_index_ranges_is_taken_by_position() {
             machine.set(name, value);
         }
         machine.step();
-        let want = [a, 6, b, (a & 12) | (b & 3)][usize::try_from(s).unwrap()];
+        let want = [a, 6, b, (a & 0b1100) | (b & 0b0011)][usize::try_from(s).unwrap()];
         for (name, value) in [
             ("q", want),
             ("up", want),

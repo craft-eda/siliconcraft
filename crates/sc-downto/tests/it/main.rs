@@ -14,6 +14,7 @@ mod render;
 mod scaling;
 #[path = "../../../sc-astli/tests/it/sim.rs"]
 mod sim;
+mod slice;
 mod state;
 mod unsupported;
 mod word;

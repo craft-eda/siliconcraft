@@ -10,7 +10,7 @@ use super::emit::Place;
 use super::expr::{Node, Val};
 use super::shape::{Entry, Shape};
 use super::unit::Body;
-use crate::vhdl::{Dim, integer_width};
+use crate::vhdl::Dim;
 
 /// A level between the whole value and the part: the value there and where the next one is in it.
 struct Level {
@@ -118,15 +118,7 @@ impl Body<'_, '_> {
         if dim.len == 0 || width == 0 {
             return self.refuse(at, "index into an array without bits");
         }
-        // With these bits every value of the index and every bound is another number, so the
-        // distance of an index outside the array is that of no element.
-        let (left, right) = (i64::from(dim.left), i64::from(dim.right));
-        let (low, high) = (left.min(right), left.max(right));
-        let is_signed = index.shape.is_signed() || low < 0;
-        let low = if is_signed { low.min(-1) } else { low };
-        let own = index.shape.width() + u32::from(is_signed && !index.shape.is_signed());
-        let bits = own.max(integer_width(low, high).0);
-        let place = self.distance(index, outer.shape.origin(dim), bits, at)?;
+        let place = self.place_in(&outer.shape, dim, index, at)?;
         let word = self.word_of(&outer, at)?;
         let one = self.ops.element(word, width, place, at)?;
         let inner = self.val(one, element);
