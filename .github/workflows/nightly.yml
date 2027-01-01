@@ -107,7 +107,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: nix develop -c cargo xtask cache --gcroots --synth
-      - id: full
+      # `cargo xtask bot push-base` looks for the name of this step.
+      - name: Full check
+        id: full
         run: nix develop -c cargo xtask ci --full --no-test-cache
       # Safety net: merges pushed with `[skip ci]` do not run the publish job of ci.yml, and this
       # run builds the docs of the whole workspace.
