@@ -9,6 +9,7 @@
 //! have no order, so the last row is not the worst.
 
 use sc_core::geom::Dbu;
+use sc_core::mask::Mask;
 use sc_db::library::{
     RoutingSpacingTable, RoutingTableKind, SpanAllowance, SpanLengthTable, SpanRowEol,
 };
@@ -27,6 +28,31 @@ pub struct Tables {
     pub(crate) runs: Vec<Dbu>,
     /// True when one of them has `EXCEPTEOL`.
     pub(crate) except_eol: bool,
+    /// True when one of them has `SAMEMASK` or `MASK`.
+    pub(crate) masked: bool,
+}
+
+/// The pairs of masks a table is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ForMasks {
+    /// Every pair, masks known or not.
+    All,
+    /// `SAMEMASK`: two shapes of one mask.
+    Same,
+    /// `MASK n`: two shapes of mask `n`.
+    Number(u32),
+}
+
+impl ForMasks {
+    fn holds(self, [a, b]: [Mask; 2]) -> bool {
+        match self {
+            ForMasks::All => true,
+            ForMasks::Same => a.is_some() && a == b,
+            ForMasks::Number(n) => [a, b]
+                .iter()
+                .all(|m| m.is_some_and(|m| u32::from(m.get()) == n)),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -34,6 +60,7 @@ struct Table {
     /// Whether the table is for gaps along x and along y.
     axes: [bool; 2],
     except_eol: Option<i64>,
+    masks: ForMasks,
     form: Form,
 }
 
@@ -219,7 +246,7 @@ fn span(s: &SpanLengthTable) -> (Form, Vec<Dbu>, Vec<Dbu>) {
 }
 
 impl Tables {
-    /// Compiles `tables`, which have no mask clause and no fault, for a layer whose preferred
+    /// Compiles `tables`, which have no fault, for a layer whose preferred
     /// direction is the x axis (`Some(Axis::X)`), the y axis or unknown. `None` for no table.
     pub(crate) fn new(tables: &[&RoutingSpacingTable], direction: Option<Axis>) -> Option<Tables> {
         if tables.is_empty() {
@@ -246,9 +273,15 @@ impl Tables {
                     }
                 }),
             };
+            let masks = match &t.kind {
+                RoutingTableKind::TwoWidths { mask: Some(n), .. } => ForMasks::Number(*n),
+                _ if t.same_mask => ForMasks::Same,
+                _ => ForMasks::All,
+            };
             list.push(Table {
                 axes,
                 except_eol: t.except_eol.map(v),
+                masks,
                 form,
             });
         }
@@ -264,6 +297,7 @@ impl Tables {
         runs.dedup();
         Some(Tables {
             except_eol: list.iter().any(|t| t.except_eol.is_some()),
+            masked: list.iter().any(|t| t.masks != ForMasks::All),
             list,
             largest,
             maxxy_reach: reach,
@@ -275,7 +309,7 @@ impl Tables {
     /// allowance holds at that gap adds nothing.
     pub(crate) fn apply(&self, q: &SpacingPair, out: &mut Required) {
         for t in &self.list {
-            if !t.axes[q.axis as usize] {
+            if !t.axes[q.axis as usize] || !t.masks.holds(q.mask) {
                 continue;
             }
             match &t.form {

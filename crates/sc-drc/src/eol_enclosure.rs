@@ -15,17 +15,18 @@
 //!   least `n` long in the direction of the line end, and carries no cut (of the class and the
 //!   side of the rule) closer than `d` to the cut.
 //!
-//! Shapes carry no mask, so a rule with `MASK` holds for all metal. Every rule is a condition of
-//! its own.
+//! A rule with `MASK` is for a line end of that mask; where the masks are not read it holds for
+//! all metal. Every rule is a condition of its own.
 
 use sc_core::geom::{Dbu, Point, Rect};
 use sc_db::library::{EnclosureSide, EolEnclosure, EolEnclosureNeed, LayerKind};
 
 use crate::check::{axis, grow, overlaps, owns};
 use crate::engine::Engine;
+use crate::lef58::sliver;
 use crate::poly::{Dir, Edge};
 use crate::rules::{Axis, Tech};
-use crate::shape::Owner;
+use crate::shape::{Owner, number_bit};
 use crate::violation::{Measure, Rule, Violation};
 
 /// The largest enclosure a rule can ask.
@@ -345,6 +346,15 @@ impl Engine {
             };
             for r in &rules {
                 if e.len() >= i64::from(r.eol_width) || found >= most(r) {
+                    continue;
+                }
+                // `MASK n`: the metal that ends here is of that mask.
+                if let Some(n) = r.mask
+                    && self.tech.layers[l].masks > 1
+                    && self.masks_at(layer, self.polys[p as usize].owner, sliver(&e))
+                        & number_bit(n)
+                        == 0
+                {
                     continue;
                 }
                 let front = self.front(layer, p, &e, look(r));

@@ -300,6 +300,7 @@ impl WindowGraph {
                     (c.lib.into(), c.rect),
                     (lib.into(), rect),
                     false,
+                    false,
                     || false,
                     // As in the marks of a via site: the metal in the end is not known.
                     |_| [i64::MAX; 4],

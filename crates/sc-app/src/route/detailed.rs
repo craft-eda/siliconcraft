@@ -36,7 +36,9 @@ use sc_route::{RouteDetailedKnobs, RoutePinAccessKnobs};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::check::{RuleCount, check_design, layer_name, rule_counts, tally, violations_text};
+use super::check::{
+    Masks, RuleCount, check_design, layer_name, rule_counts, tally, violations_text,
+};
 use super::pin_access::{Built, build, inst_name};
 use sc_route::groute::{GROUTE, Groute};
 
@@ -691,6 +693,7 @@ fn access_shapes(input: &DetailedInput, out: &mut Vec<Shape>) {
                         },
                     },
                     class: Class::Routed,
+                    mask: None,
                 });
             }
         }
@@ -1118,7 +1121,7 @@ pub(super) fn prepare(
             .with_payload(serde_json::json!({ "nets": with_pins })),
         );
     }
-    let (mut tech, notes) = Tech::new(
+    let (mut tech, notes) = Tech::ignoring_masks(
         libs.layers(),
         libs.layer_rules(),
         libs.dbu_per_micron(),
@@ -1140,6 +1143,8 @@ pub(super) fn prepare(
     for x in diags {
         ctx.env.emit(x);
     }
+    // The router reads no masks.
+    sc_drc::shape::clear_masks(&mut shapes);
     pin_metal_of(&mut input, &shapes);
     access_shapes(&input, &mut shapes);
     Ok(Prepared {
@@ -1394,7 +1399,7 @@ route.detailed -label detailed
             layers: layer_totals,
         } = commit(ctx, &libs, &input, &r, None)?;
         // What the rule engine says of the result.
-        let (_, _, _, violations) = check_design(ctx, Scope::Routed)?;
+        let (_, _, _, violations) = check_design(ctx, Scope::Routed, Masks::Ignore)?;
         let snap = ctx.db.snapshot();
         let d = &snap.design;
         if let Some(path) = &p.violations_out {

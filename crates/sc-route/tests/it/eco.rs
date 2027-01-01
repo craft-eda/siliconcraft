@@ -85,6 +85,7 @@ fn pin_shape(owner: u32, x: i32, y: i32) -> Shape {
         owner: Owner::Net(owner),
         rect: rect(x - 50, y - 50, x + 50, y + 50),
         class: Class::Fixed,
+        mask: None,
     }
 }
 
@@ -713,6 +714,7 @@ fn an_eco_checks_again_only_the_tiles_around_the_metal_it_changed() {
                 owner: Owner::Obstruction(0),
                 rect: rect(x, y, x + 40, y + 40),
                 class: Class::Fixed,
+                mask: None,
             });
         }
     }

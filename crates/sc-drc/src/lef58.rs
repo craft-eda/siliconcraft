@@ -18,7 +18,7 @@ use crate::check::{axis, between, clip, grow, overlaps, owns, pair};
 use crate::engine::{Engine, Poly};
 use crate::poly::{self, Dir, Edge};
 use crate::rules::{Eol, NO_METAL, Overhang, Tech, largest};
-use crate::shape::Owner;
+use crate::shape::{Masks, Owner};
 use crate::violation::{Measure, Rule, Violation};
 
 /// A rectangle from two points in any order.
@@ -28,7 +28,7 @@ fn span(a: Point, b: Point) -> Rect {
 
 /// The sliver one unit inside the polygon along edge `e`: the area the reference checker uses
 /// to ask what an edge faces.
-fn sliver(e: &Edge) -> Rect {
+pub(crate) fn sliver(e: &Edge) -> Rect {
     let (lo, hi) = e.ends();
     match e.dir {
         Dir::E => Rect::new(
@@ -272,9 +272,9 @@ impl Engine {
         }
     }
 
-    /// Whether the `PARALLELEDGE` clause of `r` holds at edge `e`; `route` becomes true when
-    /// the parallel edge has a part in the scope.
-    fn parallel_ok(&self, layer: u16, e: &Edge, r: &Eol, route: &mut bool) -> bool {
+    /// Whether the `PARALLELEDGE` clause of `r` holds at edge `e` of metal of the masks
+    /// `mine`; `route` becomes true when the parallel edge has a part in the scope.
+    fn parallel_ok(&self, layer: u16, e: &Edge, r: &Eol, mine: Masks, route: &mut bool) -> bool {
         let Some((_, _, two)) = r.parallel else {
             return true;
         };
@@ -290,6 +290,13 @@ impl Engine {
                 let p = self.edge_at(at);
                 if p.dir != want || !overlaps(q, sliver(&p)) {
                     continue;
+                }
+                if r.parallel_same_mask {
+                    let owner = self.polys[at.0 as usize].owner;
+                    let beside = clip(q, sliver(&p)).map_or(0, |c| self.masks_at(layer, owner, c));
+                    if beside & mine == 0 {
+                        continue;
+                    }
                 }
                 found = true;
                 if !*route && !p.fixed {
@@ -322,8 +329,17 @@ impl Engine {
             return;
         }
         let poly = &self.polys[at.0 as usize];
+        let mine = if r.same_mask || r.parallel_same_mask {
+            self.masks_at(layer, poly.owner, sliver(&e))
+        } else {
+            0
+        };
+        // Against a line end of unknown mask the clause says nothing.
+        if (r.same_mask || r.parallel_same_mask) && mine == 0 {
+            return;
+        }
         let mut route = !e.fixed && self.active_in(layer, poly.owner, sliver(&e));
-        if !self.parallel_ok(layer, &e, r, &mut route) {
+        if !self.parallel_ok(layer, &e, r, mine, &mut route) {
             return;
         }
         let (prev, next) = self.neighbours(at);
@@ -355,6 +371,12 @@ impl Engine {
                 continue;
             }
             let owner = self.polys[other.0 as usize].owner;
+            if r.same_mask {
+                let faced = clip(q, sliver(&o)).map_or(0, |c| self.masks_at(layer, owner, c));
+                if faced & mine == 0 {
+                    continue;
+                }
+            }
             let mut has_route = route;
             if !has_route
                 && !o.fixed
@@ -511,7 +533,9 @@ impl Engine {
         let c = e.b;
         for r in &self.tech.layers[layer as usize].corner_spacing {
             let CornerKind::Convex {
-                only, except_eol, ..
+                only,
+                except_eol,
+                same_mask,
             } = &r.corner
             else {
                 continue;
@@ -558,6 +582,11 @@ impl Engine {
                 let Some(other_corner) = self.corner_at(layer, other, cand) else {
                     continue;
                 };
+                if *same_mask
+                    && self.masks_near(layer, owner, c) & self.masks_near(layer, other, cand) == 0
+                {
+                    continue;
+                }
                 if let Some(x) = except_eol {
                     let w = x.eol_width;
                     if self.corner_end_on_eol(at, w) || self.corner_on_eol(other_corner, w) {
@@ -782,9 +811,16 @@ impl Engine {
     }
 
     /// The spacing tables of cut classes for a pair of cuts with a gap.
-    pub(crate) fn cut_tables(&self, l: usize, a: Rect, b: Rect, same: bool) -> bool {
+    pub(crate) fn cut_tables(
+        &self,
+        l: usize,
+        a: Rect,
+        b: Rect,
+        same: bool,
+        same_mask: bool,
+    ) -> bool {
         self.tech
-            .cut_tables_hit(l, a, b, same, || self.same_metal(l, a, b))
+            .cut_tables_hit(l, a, b, same, same_mask, || self.same_metal(l, a, b))
     }
 
     /// The maximal rectangles of routing layer `nb` that hold cut `c` and are metal of its
@@ -923,6 +959,16 @@ impl Engine {
     }
 }
 
+/// Whether table `t` of `all` is for a pair of cuts that is of one mask (`same_mask`) or not:
+/// see [`Tech::cut_tables_hit`].
+fn table_for_masks(all: &[CutSpacingTable], t: &CutSpacingTable, same_mask: bool) -> bool {
+    let replaced = same_mask
+        && all
+            .iter()
+            .any(|x| x.same_mask && x.same.is_some() == t.same.is_some());
+    t.same_mask == replaced
+}
+
 /// True when `a` covers `b`: every point of `b` is in `a`.
 fn covers(a: Rect, b: Rect) -> bool {
     a.lo.x <= b.lo.x && a.lo.y <= b.lo.y && a.hi.x >= b.hi.x && a.hi.y >= b.hi.y
@@ -963,21 +1009,28 @@ fn clause_edges(
 
 impl Tech {
     /// True when two cuts `a` and `b` of cut layer `l`, of one owner (`same`) or of two, break
-    /// a spacing table of cut classes. `same_metal` tells, only when a table asks, whether the
-    /// two cuts sit in one metal shape. The checker and the router share this test.
+    /// a spacing table of cut classes. `same_mask` is true when both cuts are known to be of one
+    /// mask, and `same_metal` tells, only when a table asks, whether the two cuts sit in one
+    /// metal shape. The checker and the router share this test.
+    ///
+    /// For two cuts of one mask the `SAMEMASK` tables take the place of the others of their kind
+    /// (with or without `SAMENET` / `SAMEMETAL`): the reference gives the tables without the
+    /// keyword to cuts of different masks (LEF/DEF 5.8 of November 2024, Layer (Cut)).
     pub fn cut_tables_hit(
         &self,
         l: usize,
         a: Rect,
         b: Rect,
         same: bool,
+        same_mask: bool,
         same_metal: impl Fn() -> bool,
     ) -> bool {
-        let tables = &self.layers[l].cut_tables;
-        let has = |k: CutSameKind| tables.iter().any(|t| t.same == Some(k));
+        let all = &self.layers[l].cut_tables;
+        let tables = || all.iter().filter(|t| table_for_masks(all, t, same_mask));
+        let has = |k: CutSameKind| tables().any(|t| t.same == Some(k));
         let c1 = self.cut_class(l, a);
         let c2 = self.cut_class(l, b);
-        tables.iter().any(|t| {
+        tables().any(|t| {
             match t.same {
                 Some(CutSameKind::Net) => {
                     if !same {
@@ -1037,6 +1090,7 @@ impl Tech {
         (la, a): (usize, Rect),
         (lb, b): (usize, Rect),
         same: bool,
+        same_mask: bool,
         same_metal: impl Fn() -> bool,
         overhang: impl Fn(EnclosureSide) -> Overhang,
     ) -> bool {
@@ -1049,36 +1103,39 @@ impl Tech {
             return false;
         };
         let (c1, c2) = (self.cut_class(hi, a), self.cut_class(lo, b));
-        t.cut_below_tables.iter().any(|t| {
-            let applies = match t.same {
-                None => !same,
-                Some(CutSameKind::Metal) => same && same_metal(),
-                Some(_) => same,
-            };
-            if !applies {
-                return false;
-            }
-            if t.same.is_some() {
-                if t.layer.as_ref().is_some_and(|l| l.no_stack) {
-                    if overlaps(a, b) {
-                        return true;
-                    }
-                } else if covers(a, b) || covers(b, a) {
+        let all = &t.cut_below_tables;
+        all.iter()
+            .filter(|t| table_for_masks(all, t, same_mask))
+            .any(|t| {
+                let applies = match t.same {
+                    None => !same,
+                    Some(CutSameKind::Metal) => same && same_metal(),
+                    Some(_) => same,
+                };
+                if !applies {
                     return false;
                 }
-            }
-            let edges = t.layer.as_ref().and_then(|l| {
-                let of = |side| {
-                    if self.unknown_enclosure {
-                        [i64::MAX; 4]
-                    } else {
-                        overhang(side)
+                if t.same.is_some() {
+                    if t.layer.as_ref().is_some_and(|l| l.no_stack) {
+                        if overlaps(a, b) {
+                            return true;
+                        }
+                    } else if covers(a, b) || covers(b, a) {
+                        return false;
                     }
-                };
-                clause_edges(l, of)
-            });
-            Self::table_hit(t, a, c1, b, c2, Sides::Two(edges))
-        })
+                }
+                let edges = t.layer.as_ref().and_then(|l| {
+                    let of = |side| {
+                        if self.unknown_enclosure {
+                            [i64::MAX; 4]
+                        } else {
+                            overhang(side)
+                        }
+                    };
+                    clause_edges(l, of)
+                });
+                Self::table_hit(t, a, c1, b, c2, Sides::Two(edges))
+            })
     }
 
     /// The other cut layers that have a `LAYER` spacing table with cut layer `l`: the one below
@@ -1116,7 +1173,7 @@ impl Tech {
     #[must_use]
     #[doc(hidden)]
     pub fn cut_pair_violates(&self, l: usize, a: Rect, b: Rect) -> bool {
-        self.cut_tables_hit(l, a, b, true, || true)
+        self.cut_tables_hit(l, a, b, true, false, || true)
     }
 
     /// True when two cuts `a` and `b` of one net on cut layer `l`, joined by one metal shape,
@@ -1142,7 +1199,7 @@ impl Tech {
             self.own_cuts_clash(la, a, b)
         } else {
             // The metal the route will have is not known: a clause is taken as met.
-            self.cut_layers_hit((la, a), (lb, b), true, || true, |_| [i64::MAX; 4])
+            self.cut_layers_hit((la, a), (lb, b), true, false, || true, |_| [i64::MAX; 4])
         }
     }
 

@@ -54,12 +54,14 @@ One code per rule kind. The meaning of each comes from the LEF/DEF reference [@l
 | `DRC0019` | Minimum cut | `MINIMUMCUT`: a cut on metal at least as wide as the rule, with `FROMABOVE`, `FROMBELOW`, `LENGTH` | The space between the wide metal and the cut |
 | `DRC0020` | Right way on grid | `LEF58_RIGHTWAYONGRIDONLY`: a regular wire in the preferred direction whose centre line is not on a track | The wire |
 | `DRC0021` | Cut join | An obstruction cut on the metal of two owners | The cut |
+| `DRC0025` | No mask | A shape without a mask on a layer with several masks ([Masks](#masks)) | The shape |
+| `DRC0026` | Mask of the track | `LEF58_RIGHTWAYONGRIDONLY CHECKMASK`: a wire of another mask than its track | The wire |
 
 `DRC0018` takes its rules from the widest metal rectangle of the owner that holds the cut (the rules of the largest `WIDTH` at most its width; none, no rule) and holds when any rectangle that holds the cut meets one of them, as the reference checker does [@openroad-drt-gc].
 
 `DRC0015` takes the last row whose `WIDTH` is below the width of the rectangle that has the corner. A rectangle not wider than the first `WIDTH` has no row and no violation [@lefdef58nov24].
 
-A stored rule without a check gives the note `DRC0101` naming the layer and the statement. The rules with that note are the density rules, `MAXWIDTH`, `ENCLOSURE` with `EXCEPTEXTRACUT` or `LENGTH`, `MINSTEP` with a corner kind or a length sum, `LEF58_ENCLOSURE` with `EOL` or without a class, `LEF58_WIDTHTABLE`, `LEF58_RIGHTWAYONGRIDONLY` with `CHECKMASK` (the mask part; the on-track part is checked) or on a layer that is no routing layer, a routing `LEF58_SPACINGTABLE` table with `SAMEMASK` or `MASK` (one note per layer and form), `LEF58_PITCH` and `MINSIZE`, and the cut `LAYER` tables of the forms listed under [Spacing between two cut layers](#spacing-between-two-cut-layers). `LEF58_RIGHTWAYONGRIDONLY`, the routing tables, `LEF58_PITCH` and `MINSIZE` are also not in the shape checks of the reference checker [@openroad-drt-gc], so the gate has no list to compare them with. Shapes of the checker have no mask, so three more notes name mask data: the `MASK` count of a layer, a cut class table with `SAMEMASK` (not checked) and the mask clause of a `LEF58_EOLKEEPOUT` rule (the rule is checked on wires of every mask, which is stricter). A `LEF58_LINEENDGAP` condition with `MASK`, an `EXCEPTLINEENDGAP` without a condition that can hold, and `RIGHTWAYONLY` or `WRONGWAYONLY` on a layer without a direction have this note too; in each case the keep-out applies. A new rule adds a field to `LayerTech`, fills it in `Tech::new` and adds its check in `check.rs` or `lef58.rs`, and the queries read the same field.
+A stored rule without a check gives the note `DRC0101` naming the layer and the statement. The rules with that note are the density rules, `MAXWIDTH`, `ENCLOSURE` with `EXCEPTEXTRACUT` or `LENGTH`, `MINSTEP` with a corner kind or a length sum, `LEF58_ENCLOSURE` with `EOL` or without a class, `LEF58_WIDTHTABLE`, `LEF58_RIGHTWAYONGRIDONLY` on a layer that is no routing layer, `CHECKMASK` of that rule for wires wider than the default width, a keep-out with both `TWOSIDES` and `SAMEMASK` (its mask part), `LEF58_PITCH` and `MINSIZE`, and the cut `LAYER` tables of the forms listed under [Spacing between two cut layers](#spacing-between-two-cut-layers). `LEF58_RIGHTWAYONGRIDONLY`, the routing tables, `LEF58_PITCH` and `MINSIZE` are also not in the shape checks of the reference checker [@openroad-drt-gc], so the gate has no list to compare them with. An `EXCEPTLINEENDGAP` without a condition that can hold, and `RIGHTWAYONLY` or `WRONGWAYONLY` on a layer without a direction have this note too; in each case the keep-out applies. A technology that ignores masks ([Masks](#masks)) and a layer with one mask also name every mask clause. A new rule adds a field to `LayerTech`, fills it in `Tech::new` and adds its check in `check.rs` or `lef58.rs`, and the queries read the same field.
 
 `DRC0021` reads an obstruction shape as a cut only when it has the size of a cut of the layer: the width and length of one of its `LEF58_CUTCLASS` classes, in either orientation, or on a layer without classes its `WIDTH` on both sides (the minimum width of a cut, and in most technologies the only legal size [@lefdef58nov24]). An abstract blocks a cut layer with rectangles of other sizes, such as one over a whole cell or a keep-out at a pin, and wires of different nets may pass below and above those. A layer with neither classes nor `WIDTH` has no cut size, so no shape of it is read as a cut. The reference checker has no such rule.
 
@@ -77,6 +79,50 @@ An owner is a net, the obstructions of an instance, a routing blockage, an uncon
 
 **Decision: the scope is a required parameter.** Evidence: on a sky130 design the pairs of two cell shapes are the library's matter and the reference checker leaves out every fixed pair, while a check of the power grid needs them in. Neither is a safe default. Revisit when: a flow always asks for the same value.
 
+## Masks
+
+The checker decides whether a masked layout is legal. `Tech::new` reads the masks of the shapes; `route.check` and the DRC markers of the viewer use it. The detailed router, pin access, the antenna repair and the ECO route use `Tech::ignoring_masks`: they give their wires no mask, so they read none, their violation counts have no mask kind, and their notes say which clauses they do not judge. A layer is checked by mask when it has several (`MASK` of the layer).
+
+- **Every shape needs a mask** (`DRC0025`): regular and special wires, via rectangles, cell pins and obstructions, in the scope of the check. Routing blockages, and cut obstructions that are not of a cut size, are keep-outs and not metal. The database keeps no `MASK` of `PINS`, so I/O pin shapes are not reported; the note `DRC0110` counts them. A via has the masks of its own `MASK viaMaskNum`; with several cuts the digit is that of the bottom-most, then left-most cut, and the others keep their distance to it in the via definition [@lefdef58nov24]. A cut without a mask in a definition stays without one.
+- **Nothing is guessed.** A mask clause is judged only when the masks it asks about are known. Against a shape without a mask a `SAMEMASK` part says nothing; the shape has its own violation.
+- **Plain rules hold for every pair.** A rule without a mask clause holds whatever the masks are. A `SAMEMASK` routing table adds its spacing for two shapes of one mask, and the larger value counts. The cut tables differ: the reference gives the tables without `SAMEMASK` to cuts of different masks, so for two cuts of one mask the `SAMEMASK` tables take the place of the others of their kind (with or without `SAMENET` and `SAMEMETAL`) [@lefdef58nov24].
+- **Same-mask metal is the union per mask.** Same-mask spacing is measured between the unions of the touching shapes of one owner and one mask, so a polygon of two masks also has its parts of one mask checked against each other, also across metal of the other mask.
+- **Line ends and corners are those of the polygon**, and their mask is that of the metal behind the edge or at the corner.
+
+**Decision: touching shapes of one net may differ in mask.** The reference gives a mask to each shape, not to a net or a polygon: DEF `MASK maskNum` "specifies which mask for double or triple patterning lithography to use for the next wire or RECT" in a routing path, so consecutive wires of one path can differ, and it states no rule against that [@lefdef58nov24]. No statement of the LEF syntax forbids the overlap of two masks. Revisit when: a technology states a rule for it, such as where two masks may meet or how much they must overlap.
+
+| Clause | Reading |
+|---|---|
+| `SPACINGTABLE ... SAMEMASK` (routing) | Between two shapes of one mask |
+| `TWOWIDTHS MASK n` | Between two shapes of mask `n` |
+| `SAMEMASK` of a cut class table, with and without `LAYER` | Between two cuts of one mask number, also across two cut layers |
+| `SAMEMASK` of `ENDOFLINE` | The edge faced has metal of the mask of the line end |
+| `PARALLELSAMEMASK` | Only a parallel edge of metal of the mask of the line end counts |
+| `CONVEXCORNER SAMEMASK` | The metal at the two corners shares a mask |
+| Keep-out `MASK n` | Line ends of mask `n` |
+| Keep-out `SAMEMASK`, `DIFFMASK`, `MASK n SAMEMASK` | The metal in the window has the mask of the line end, or another one |
+| Keep-out `TWOSIDES` | Only when metal of another mask lies on both sides, beyond both ends of the edge; that metal is reported. Metal straight ahead is on no side |
+| `LINEENDGAP MASK n` | Both line ends are of mask `n` |
+| `AREA MASK n` | For polygons with metal of mask `n`; a polygon of two masks needs the larger area |
+| `ENCLOSUREWITHEOL MASK n` | The metal that ends beyond the cut is of mask `n` |
+| `METALMASK n` of `ADJACENTCUTS` | A side is short only when its metal is of mask `n` |
+| `CHECKMASK` | A wire of at most the default width has the mask of its track (`TrackPattern::mask_at`). The reference lets a wider wire take the other mask where that blocks fewer tracks, which is not judged. Tracks without a mask say nothing (`DRC0111`) |
+
+**Limits.** The DEF reader does not keep `MASKSHIFT` of components (it notes the loss), so the checker reads the masks of the LEF for a shifted instance. The plain `LEF58_SPACING ... SAMEMASK` statements are not read by the LEF reader, so their spacing is not checked.
+
+**Cost.** A stored shape is 32 bytes with or without masks: the mask takes the padding. On a layer with one mask no new work is done. On a layer with several, the mask pass runs only with a same-mask table, and builds a union only for the polygons of more than one mask.
+
+Evidence for a design without masks: `route.check` on the routed Ibex of `bench/reference/ibex-routed` (sky130, 1 272 498 shapes), the tree with mask checks and the one before back to back on one 16-core batch slot, two rounds of 30 s per point, load average 18 to 40:
+
+| Threads, scope | Wall before | Wall with mask checks | CPU before | CPU with | Peak RSS before | Peak RSS with |
+|---|---|---|---|---|---|---|
+| 16, `routed` | 0.72, 0.72 s | 0.71, 0.73 s | 9.8 s | 9.8 s | 942, 936 MB | 974, 969 MB |
+| 16, `all` | 1.03, 1.01 s | 1.06, 1.07 s | 13.8 s | 14.0 s | 1548, 1453 MB | 1587, 1495 MB |
+| 1, `routed` | 9.09, 9.25 s | 9.12, 8.99 s | 9.1 s | 9.0 s | 267, 268 MB | 267, 266 MB |
+| 1, `all` | 12.9, 13.2 s | 12.9, 12.9 s | 12.9 s | 12.8 s | 307, 307 MB | 314, 309 MB |
+
+The memory of one thread, and so of the data, is the same; at 16 threads the peak is about 35 MB higher, a difference that one thread does not show. Revisit when: a design with masked layers measures the mask pass.
+
 ## Area rules
 
 A polygon needs the largest area of `AREA` and of every `LEF58_AREA` rule that applies to it [@lefdef58nov24, pp. 607 to 608], reported once with that value. One function answers it (`LayerTech::required_area` in `area.rs`). An exception frees a polygon from its rule alone:
@@ -92,7 +138,7 @@ A polygon needs the largest area of `AREA` and of every `LEF58_AREA` rule that a
 
 `RECTWIDTH w` rules are for rectangles, by the shorter side. When one holds the side, the rules of the smallest such `w` apply in place of every other rule, `AREA` included, as the reference says.
 
-Shapes carry no mask. With `MASK` rules a polygon may be on any of the masks the rules name, so each mask is evaluated with its rules and those without `MASK`, and the largest value counts. It can report a polygon that is legal on its own mask; the note `DRC0107` names each such layer. The area of a polygon is checked when one of its shapes is in the scope (see **Scope** above), so a via pad that lies wholly inside a small cell pin is checked together with the pin.
+A `MASK` rule is for the polygons with metal of its mask. Where the masks are not read ([Masks](#masks)), a polygon may be on any of the masks the rules name, so each mask is evaluated with its rules and those without `MASK`, and the largest value counts; the note `DRC0107` names each such layer. The area of a polygon is checked when one of its shapes is in the scope (see **Scope** above), so a via pad that lies wholly inside a small cell pin is checked together with the pin.
 
 The router does not read the exceptions: `Tech::min_area` is the largest value of `AREA` and of every rule, and a polygon of that area breaks none. It can add metal that an exception would not ask for. Pin placement does the same with its own query (`PinTech::min_area`), and so refuses a `size_um` below that value.
 
@@ -109,7 +155,7 @@ The line end spacing is the gap to the nearest metal whose projection overlaps t
 | `CUTWITHIN w` | Only with another cut, on the layer below or above, on the same polygon, closer than `w` edge to edge |
 | `EXCEPTNOCUTINOTHERMETALLENGTH d n` | Not when the metal in front is nearer than `d`, at least `n` long along the direction of the line end, and no cut of it (of the class and side of the rule) is closer than `d` to the cut |
 | `CUTCLASS`, `FROMABOVE`, `FROMBELOW` | The rule holds for the cuts of that class and that side |
-| `MASK` | Shapes carry no mask, so the rule holds for all metal (`DRC0108`) |
+| `MASK` | The metal that ends beyond the cut is of that mask. Where the masks are not read, all metal (`DRC0108`) |
 
 Each rule is a condition of its own, and one violation per cut gives the largest enclosure asked and the one found. A cut and an edge that are both fixed are not reported.
 
@@ -143,7 +189,7 @@ An edge of the neighbour with both corners in the window is one violation, and i
 
 The wire of a corner is every maximal rectangle of its polygon that holds it, and an exception about the wire holds only when it holds for each.
 
-**Not modelled.** Metal of the own polygon of the line end is never judged, with `EXCEPTSAMEMETAL` or without it, so a rule without the clause is weaker than the reference there. `CLASS` (with `OTHERENDEOL`) and `FORWARDGAP` lose the rule, and `EXTRAFORWARDKEEPOUT` its extra window, each with a note of the reader. The mask clauses are not applied, which is stricter.
+**Not modelled.** Metal of the own polygon of the line end is never judged, with `EXCEPTSAMEMETAL` or without it, so a rule without the clause is weaker than the reference there. `CLASS` (with `OTHERENDEOL`) and `FORWARDGAP` lose the rule, and `EXTRAFORWARDKEEPOUT` its extra window, each with a note of the reader. The mask clauses are read as [Masks](#masks) says; where the masks are not read they are not applied, which is stricter.
 
 **Reach.** The violation is owned by the lower left corner of its marker. What the clauses read (the other side, the metal in front, cuts, the neighbour of the neighbour) lies within a distance of it that is part of the halo and of the reach of an edit of the layer, so a tile or a repair that sees the marker sees it too.
 
@@ -189,7 +235,7 @@ On one net the reference says of `LAYER secondLayerName`: "This cut spacing is i
 
 A check of shapes to which a route still adds metal cannot know the overhang, so it takes both clauses as met and reads the run length only: the marks and the own cuts of the router and pin access (`Tech::unknown_enclosure`). That is never looser than the check of the final metal.
 
-A table is not checked, with a `DRC0101` note that names the reason, when its second layer is not the cut layer below, or when it has `CENTERANDEDGE`, `SAMEVIA`, `SAMEMASK` or `ALL` on a layer with cut classes. `NOSTACK` without `SAMENET` or `SAMEMETAL` has a note and the spacing of its table holds. `HORIZONTAL`, `VERTICAL` and `MAXXY` are read for `LAYER` tables only; a table of one layer measures both directions and the distance.
+A table is not checked, with a `DRC0101` note that names the reason, when its second layer is not the cut layer below, or when it has `CENTERANDEDGE`, `SAMEVIA` or `ALL` on a layer with cut classes (or `SAMEMASK` where the masks are not read). `NOSTACK` without `SAMENET` or `SAMEMETAL` has a note and the spacing of its table holds. `HORIZONTAL`, `VERTICAL` and `MAXXY` are read for `LAYER` tables only; a table of one layer measures both directions and the distance.
 
 **Owner and reach.** The violation is on the upper layer and owned by the lower left corner of its rectangle, so each pair is reported once. The largest spacing of the tables is part of the halo of both cut layers, and a check by layers takes the upper layer with an edit of the lower one (`Tech::cut_partners`) or of the metal next to either, which the clauses read. The metal that decides a clause holds the upper cut, so an edit of it has the cut inside the box of a polygon it changed, within the reach of the edit from the owner. Two fixed cuts are not reported. A library without such a table costs one test per cut layer and region.
 
@@ -210,7 +256,7 @@ Where the text leaves room, the check takes these readings:
 | `ANYCUT` | The enclosure of the cut or of any counted cut |
 | `EXCEPTSAMEMETAL` | A cut that shares a metal shape with the checked cut is neither counted nor asked; the others count once for each shared metal. The metal is that of the side of the clause, or of either side |
 | `METALWIDTH` | The widest metal that holds the cut, on the side that is short, is at most the value |
-| `METALMASK` | Routed metal has no mask, so the rule holds for every mask (`DRC0109`) |
+| `METALMASK` | A side is short only when its metal is of that mask. Where the masks are not read, every mask (`DRC0109`) |
 | `PRL` | A cut is adjacent when, along a direction looked at, the run length is above `prl` and the gap across is below `cutWithin`; the spacing is measured the same way. A cut in line with the checked cut in a direction looked at (`HORIZONTAL`: in one row) is neither counted nor asked |
 
 A rule with another clause of `ADJACENTCUTS`, or `CENTERTOCENTER` with `PRL`, is lost at the reader with a note that names it (`LEF0003`), and so is every other form of `LEF58_SPACING` on a cut layer.
@@ -233,7 +279,7 @@ A rule with another clause of `ADJACENTCUTS`, or `CENTERTOCENTER` with `PRL`, is
 
 **Decision: stricter where the reference is silent.** Besides the direction rule above, the edge length condition of the two `PARALLELRUNLENGTH` directions [@lefdef58nov24, p. 849] is not implemented: it takes the first column, and spacings do not decrease along a row, so ignoring it asks for no less. The reference checker has no check of these tables to compare with. Revisit when: a library's own checker or a reference result shows a pair that is legal and reported.
 
-A table with `SAMEMASK` or `MASK` is not checked, because the checker does not read the masks of shapes.
+A table with `SAMEMASK` or `MASK` applies to the pairs of shapes that meet its clause ([Masks](#masks)); a query with an unknown mask leaves it out, and a technology that ignores masks does not check it.
 
 **Decision: the worst cases of a span length table are computed once, and the facing edges are looked up only for a pair that is too close.** A query with an unknown span length reads them from `Tables`, per `EXCEPTEOL`, column and row of the known shape, and does not go over the rows; the answers are the same (`the_query_reads_the_tables_as_a_naive_reading_does`). The checker first asks with unknown edges, which ask for no less, and then looks up the edge at the point of a side nearest to the other shape, which keeps the query inside the local engine of its window.
 

@@ -185,7 +185,7 @@ need = "Full via and shape detail for routing and extraction"
 reference = "odb lefin"
 status = "in-progress"
 issues = [35]
-note = "Vias (fixed and generated, polygons as rectangles), via rules, via resistance, the layer routing rules and the pin and obstruction polygons (as rectangles) are in .sclib; the mask count of a layer, the masks of pin, obstruction and fixed via shapes, `FIXEDMASK`, the layer mask shift property and the mask clauses of the rules read are in .sclib; the floorplan chooses track masks from the pin masks, and nothing places, routes or checks by the rest"
+note = "Vias (fixed and generated, polygons as rectangles), via rules, via resistance, the layer routing rules and the pin and obstruction polygons (as rectangles) are in .sclib; the mask count of a layer, the masks of pin, obstruction and fixed via shapes, `FIXEDMASK`, the layer mask shift property and the mask clauses of the rules read are in .sclib; the floorplan chooses track masks from the pin masks, `route.check` checks by them, and nothing places or routes by them"
 
 [[capability]]
 guide = "preparing/design-rules#routing-rules-from-the-technology"
@@ -230,7 +230,7 @@ need = "Routed shapes exchange"
 reference = "odb defin/defout"
 status = "done"
 issues = [149]
-note = "NETS and SPECIALNETS wiring, VIAS and GCELLGRID are read into the route tables and written back; read, write, read gives an equal design, with special vias as VIA statements or as path points. The masks of wires, rectangles and vias (MASK) are kept; nothing routes, checks or draws by them. A gzip-compressed DEF is read as it is, found by content"
+note = "NETS and SPECIALNETS wiring, VIAS and GCELLGRID are read into the route tables and written back; read, write, read gives an equal design, with special vias as VIA statements or as path points. The masks of wires, rectangles and vias (MASK) are kept; `route.check` checks by them, and nothing routes or draws by them. A gzip-compressed DEF is read as it is, found by content"
 
 [[capability]]
 guide = "preparing/reading-the-design#gate-level-verilog"
@@ -1726,7 +1726,7 @@ need = "Spacing, width, via, cut rules"
 reference = "drt (internal DRC engine)"
 status = "in-progress"
 issues = [82, 35]
-note = "`route.check` checks shorts, width, spacing (the LEF58 routing spacing tables without a mask clause included, which the detailed router keeps), end of line (spacing, and the keep-out with its limits and exceptions, which the detailed router marks and pin access reads), cut (the tables between two cut layers included, with their clauses on the metal about a cut; the adjacent cut rules, classic and of `LEF58_SPACING`, which the detailed router meets), enclosure, area, step and the supported LEF58 rules, in full, by tiles or by region after edits. A cut of a cell obstruction takes the net of the metal it lands on, so the rail cuts of cells are enclosed by their supply pin and equal cuts of one net are one."
+note = "`route.check` checks the masks of a layer with several (a shape without a mask, the mask clauses of the spacing tables, end of line, corner, keep-out, area, line end enclosure and adjacent cut rules, and the mask of a wire against its track), which the detailed router neither assigns nor judges; shorts, width, spacing (the LEF58 routing spacing tables included, which the detailed router keeps without their mask clauses), end of line (spacing, and the keep-out with its limits and exceptions, which the detailed router marks and pin access reads), cut (the tables between two cut layers included, with their clauses on the metal about a cut; the adjacent cut rules, classic and of `LEF58_SPACING`, which the detailed router meets), enclosure, area, step and the supported LEF58 rules, in full, by tiles or by region after edits. A cut of a cell obstruction takes the net of the metal it lands on, so the rail cuts of cells are enclosed by their supply pin and equal cuts of one net are one."
 
 [[capability]]
 guide = "routing/antenna#antenna-check"

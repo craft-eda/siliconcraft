@@ -448,6 +448,7 @@ fn wire_shape(kit: &Kit<'_>, w: &RoutedWire, id: u32) -> Shape {
             },
         },
         class: Class::Routed,
+        mask: None,
     }
 }
 
@@ -636,6 +637,7 @@ fn via_shapes(input: &DetailedInput, v: &RoutedVia, id: u32, out: &mut Vec<Shape
             owner: Owner::Net(id),
             rect: moved(p.rect, v.at),
             class: Class::Routed,
+            mask: None,
         });
     }
 }
@@ -7443,6 +7445,7 @@ mod tests {
                 owner: Owner::Net(net),
                 rect: rect(x0, y0, x1, y1),
                 class: Class::Routed,
+                mask: None,
             }
         }
 
@@ -7598,6 +7601,7 @@ mod tests {
                     owner: Owner::Net(n),
                     rect: r,
                     class: Class::Routed,
+                    mask: None,
                 };
                 let base = vec![
                     shape(1, 1, rect(0, 20, 60, 80)),
@@ -8488,6 +8492,7 @@ mod queue_tests {
             owner: Owner::Blockage(1),
             rect: rect(x - 50, y - 50, x + 50, y + 50),
             class: Class::Fixed,
+            mask: None,
         }
     }
 
@@ -8582,6 +8587,7 @@ mod queue_tests {
             owner: Owner::Blockage(0),
             rect: rect(1900, 300, 2100, 900),
             class: Class::Fixed,
+            mask: None,
         };
         (vec![a, b], vec![z])
     }
@@ -8638,6 +8644,7 @@ mod queue_tests {
             owner: Owner::Net(7),
             rect: rect(3600, 600, 3800, 700),
             class: Class::Fixed,
+            mask: None,
         };
         let area = rect(0, 0, 4000, 1200);
         let phase = row_of(RipUp::NearDrc);
@@ -8675,6 +8682,7 @@ mod queue_tests {
             owner: Owner::Net(7),
             rect: rect(3600, 600, 3800, 700),
             class: Class::Fixed,
+            mask: None,
         };
         let area = rect(0, 0, 4000, 1200);
         let phase = row_of(RipUp::Drc);
@@ -8714,6 +8722,7 @@ mod queue_tests {
             owner: Owner::Net(7),
             rect: rect(3600, 600, 3800, 700),
             class: Class::Fixed,
+            mask: None,
         };
         let area = rect(0, 0, 4000, 1200);
         let phase = row_of(RipUp::Drc);
@@ -8770,6 +8779,7 @@ mod queue_tests {
             owner: Owner::Net(net),
             rect: rect(x0, y0, x1, y1),
             class: Class::Routed,
+            mask: None,
         };
         let marker = |r: Rect, a, b| Violation {
             layer: 0,
@@ -8859,6 +8869,7 @@ mod queue_tests {
             owner: Owner::Blockage(1),
             rect: rect(3450, 1000, 3550, 1200),
             class: Class::Fixed,
+            mask: None,
         });
         let phase = row_of(RipUp::Drc);
         let area = rect(0, 0, 4000, 1200);
@@ -9044,12 +9055,14 @@ mod queue_tests {
                 owner: Owner::Net(1),
                 rect: metal,
                 class: Class::Routed,
+                mask: None,
             },
             Shape {
                 layer: 0,
                 owner: Owner::Net(2),
                 rect: rect(2300, 500, 2700, 600),
                 class: Class::Routed,
+                mask: None,
             },
         ];
         let held = Held::new(vec![HeldNet {
@@ -9126,6 +9139,7 @@ mod queue_tests {
             owner: Owner::Net(net),
             rect: r,
             class: Class::Routed,
+            mask: None,
         };
         let shapes = vec![
             on(1, rect(300, 500, 700, 600)),
@@ -9165,6 +9179,7 @@ mod queue_tests {
             owner: Owner::Blockage(0),
             rect: rect(3300, 500, 3700, 600),
             class: Class::Fixed,
+            mask: None,
         };
         let mut with = shapes.clone();
         with.push(block);
@@ -9181,6 +9196,7 @@ mod queue_tests {
                 owner: Owner::Blockage(0),
                 rect: rect(300, 500, 700, 600),
                 class: Class::Fixed,
+                mask: None,
             },
         ];
         for movable in [None, Some(&[1u32][..])] {
@@ -9204,6 +9220,7 @@ mod queue_tests {
             owner,
             rect: rect(0, 500, 4000, 700),
             class,
+            mask: None,
         };
         // A crossing costs a short at the price 0 and a fixed shape one factor of it.
         clip_priced(&[a], &[z], &row_of(RipUp::All), &[true], (0, 1))
@@ -9225,6 +9242,7 @@ mod queue_tests {
             owner: Owner::Blockage(0),
             rect: rect(0, 500, 4000, 700),
             class: Class::Fixed,
+            mask: None,
         };
         let c = clip_in(
             &[a],
@@ -9296,6 +9314,7 @@ mod queue_tests {
             owner: Owner::Net(net),
             rect: r,
             class,
+            mask: None,
         };
         let marks_of = |shapes: Vec<Shape>, movable: Option<&[u32]>| {
             let (e, _) = Engine::build(Arc::clone(&tech), shapes, Scope::All).unwrap();
@@ -9340,6 +9359,7 @@ mod queue_tests {
                 owner: Owner::Obstruction(0),
                 rect: rect(300, 500, 700, 600),
                 class: Class::Fixed,
+                mask: None,
             }];
             v.extend(net);
             v
@@ -9403,6 +9423,7 @@ mod queue_tests {
             owner: Owner::Net(net),
             rect: r,
             class: Class::Routed,
+            mask: None,
         };
         // The marker (a short of nets 1 and 2) is at x 1000..1100, y 500..600 on layer 0.
         let shapes = vec![
@@ -9501,6 +9522,7 @@ mod queue_tests {
             owner: Owner::Blockage(1),
             rect: rect(x0, 0, x1, 1200),
             class: Class::Fixed,
+            mask: None,
         }
     }
 
@@ -9528,12 +9550,14 @@ mod queue_tests {
                 owner: Owner::Blockage(0),
                 rect: rect(1900, 300, 2100, 700),
                 class: Class::Fixed,
+                mask: None,
             },
             Shape {
                 layer: 0,
                 owner: Owner::Blockage(1),
                 rect: rect(1900, 1000, 2100, 1200),
                 class: Class::Fixed,
+                mask: None,
             },
         ];
         let phase = row_of(RipUp::NearDrc);
@@ -9609,6 +9633,7 @@ mod queue_tests {
             owner: Owner::Pin(0, 0),
             rect: rect(1900, 0, 2100, 800),
             class: Class::Fixed,
+            mask: None,
         };
         (vec![detour, stuck(2), stuck(3)], vec![low])
     }
@@ -9679,6 +9704,7 @@ mod queue_tests {
             owner,
             rect: r,
             class: Class::Fixed,
+            mask: None,
         };
         let fixed = [
             shape(2, Owner::Blockage(0), rect(260, 500, 340, 700)),
@@ -9719,6 +9745,7 @@ mod queue_tests {
             owner: Owner::Blockage(1),
             rect: rect(450, 450, 550, 550),
             class: Class::Fixed,
+            mask: None,
         };
         let row = row_of(RipUp::Drc);
         let c = clip(&[spec], &[block], &row, rect(0, 0, 4000, 1200));
@@ -9740,6 +9767,7 @@ mod queue_tests {
             owner: Owner::Blockage(1),
             rect: rect(450, 450, 550, 550),
             class: Class::Fixed,
+            mask: None,
         };
         let row = row_of(RipUp::Drc);
         let area = rect(0, 0, 4000, 1200);
@@ -9809,12 +9837,14 @@ mod queue_tests {
             owner: Owner::Blockage(0),
             rect: rect(1900, 450, 2100, 650),
             class: Class::Fixed,
+            mask: None,
         };
         let wire = |x0: i32| Shape {
             layer: 0,
             owner: Owner::Net(7),
             rect: rect(x0, 450, 3000, 550),
             class: Class::Routed,
+            mask: None,
         };
         let (mut e, _) =
             Engine::build(Arc::clone(&tech), vec![z, wire(2200)], Scope::Routed).unwrap();
@@ -9851,12 +9881,14 @@ mod queue_tests {
                 owner: Owner::Blockage(0),
                 rect: rect(1900, 300, 2100, 700),
                 class: Class::Fixed,
+                mask: None,
             },
             Shape {
                 layer: 0,
                 owner: Owner::Blockage(1),
                 rect: rect(1900, 1000, 2100, 1200),
                 class: Class::Fixed,
+                mask: None,
             },
         ];
         let phase = row_of(RipUp::NearDrc);
@@ -9907,6 +9939,7 @@ mod queue_tests {
             owner: Owner::Blockage(0),
             rect: rect(0, 450, 120, 550),
             class: Class::Fixed,
+            mask: None,
         };
         let phase = row_of(RipUp::NearDrc);
         let win = rect(100, 0, 4000, 1200);
@@ -10040,6 +10073,7 @@ mod recheck_tests {
             owner: Owner::Net(net),
             rect: r,
             class: Class::Routed,
+            mask: None,
         }
     }
 

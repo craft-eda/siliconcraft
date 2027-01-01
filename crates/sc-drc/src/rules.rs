@@ -24,17 +24,24 @@
 //!   `LEF58_AREA` rules in `area.rs`.
 //! - The `LEF58_*` property rules (LEF/DEF 5.8): their types live in the library and the clauses
 //!   the checker reads are listed in `Tech::new`; another clause gives the note.
+//!
+//! Masks: [`Tech::new`] reads them. A mask clause is exact on a layer with several masks
+//! ([`Tech::masks_of`] above 1): it holds for the shapes whose masks are known to meet it, and
+//! says nothing about a shape without a mask, which is a violation of its own. A clause on a
+//! layer with one mask, and every clause of [`Tech::ignoring_masks`] (the router, which gives
+//! its wires no mask), keeps the reading without masks and its note.
 
 use std::collections::BTreeSet;
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Dbu, Rect};
+use sc_core::mask::Mask;
 use sc_db::library::{
     AdjacentCuts, AreaRule, CornerKind, CornerSpacing, CutClass, CutClassRef, CutEnclosure,
     CutEnclosureKind, CutSameKind, CutSpacing, CutSpacingTable, Direction, EnclosureSide,
-    EolEnclosure, EolKeepOut, EolLength, KeepOutLineEnd, Layer, LayerKind, LayerRules, LineEndGap,
-    MinimumCut, RangeThen, RightWayOnGridOnly, RoutingSpacingTable, RoutingTableKind, SpacingRule,
-    SpacingTable, area_dbu2,
+    EolEnclosure, EolKeepOut, EolLength, KeepOutLineEnd, KeepOutMask, Layer, LayerKind, LayerRules,
+    LineEndGap, MinimumCut, RangeThen, RightWayOnGridOnly, RoutingSpacingTable, RoutingTableKind,
+    SpacingRule, SpacingTable, area_dbu2,
 };
 
 use crate::adjacent::AdjacentRule;
@@ -106,6 +113,9 @@ pub struct SpacingPair {
     pub gap: Option<i64>,
     /// True when the shapes have different owners (the `RANGE` rules apply only then).
     pub different: bool,
+    /// The mask of each shape. A table with `SAMEMASK` or `MASK` applies only when both are
+    /// known and meet its clause, so an unknown mask (`None`) is never guessed.
+    pub mask: [Mask; 2],
 }
 
 impl SpacingPair {
@@ -121,6 +131,7 @@ impl SpacingPair {
             run: None,
             gap: None,
             different: true,
+            mask: [None, None],
         }
     }
 }
@@ -203,6 +214,10 @@ pub struct Eol {
     pub end_to_end: Option<EndToEnd>,
     /// `MAXLENGTH` or `MINLENGTH`: length, true for the first, and `TWOSIDES`.
     pub length: Option<(Dbu, bool, bool)>,
+    /// `SAMEMASK`: only against an edge of the mask of the line end.
+    pub same_mask: bool,
+    /// `PARALLELSAMEMASK`: only a parallel edge of the mask of the line end counts.
+    pub parallel_same_mask: bool,
 }
 
 /// `ENDTOEND` of an end-of-line rule.
@@ -297,6 +312,9 @@ pub struct LayerTech {
     pub name: String,
     /// Its kind.
     pub kind: LayerKind,
+    /// The number of masks the checks read on the layer: 1 for a layer with one mask and for a
+    /// technology that ignores masks.
+    pub masks: u8,
     /// Its default wire width (LEF `WIDTH` of a routing layer, the cut size of a cut layer).
     pub width: Dbu,
     /// `WIDTH` (routing layer) or `MINWIDTH`, the larger: the minimum width.
@@ -415,6 +433,7 @@ fn unchecked_layer_table(
     c: &CutSpacingTable,
     kind: LayerKind,
     below: Option<usize>,
+    exact: bool,
 ) -> Option<&'static str> {
     let second = c.layer.as_ref()?;
     if kind != LayerKind::Cut || below != Some(second.layer.index()) {
@@ -423,7 +442,7 @@ fn unchecked_layer_table(
         Some("LEF58_SPACINGTABLE LAYER CENTERANDEDGE")
     } else if c.same == Some(CutSameKind::Via) {
         Some("LEF58_SPACINGTABLE LAYER SAMEVIA")
-    } else if c.same_mask {
+    } else if c.same_mask && !exact {
         Some("LEF58_SPACINGTABLE LAYER SAMEMASK")
     } else {
         None
@@ -467,23 +486,58 @@ pub struct Tech {
     /// ([`Tech::wants_supply_nets`]). A net that is not here is taken as a signal net, which is
     /// stricter. Empty after [`Tech::new`].
     pub supply_nets: BTreeSet<u32>,
+    /// Shapes, by layer and rectangle, whose mask the design database does not keep
+    /// ([`crate::extract::io_pin_shapes`]): having none is no violation of theirs. Empty after
+    /// [`Tech::new`].
+    pub mask_unrecorded: BTreeSet<(u16, Rect)>,
 }
 
 impl Tech {
     /// Compiles the rules of `layers` (the library layers) from `rules` (one entry per layer,
     /// or none) with `dbu_per_um` DBU per micron and the manufacturing grid `grid`. Returns
-    /// the notes `DRC0101` for the stored rules that are not checked, in layer order.
+    /// the notes `DRC0101` for the stored rules that are not checked, in layer order. The
+    /// checks of this technology read the masks of the shapes.
     #[must_use]
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one arm per stored rule, in the order of the rule model"
-    )]
     pub fn new(
         layers: &[Layer],
         rules: &[LayerRules],
         dbu_per_um: u32,
         grid: Dbu,
     ) -> (Tech, Vec<Diagnostic>) {
+        Self::compile(layers, rules, dbu_per_um, grid, true)
+    }
+
+    /// [`Tech::new`] without masks: for a router, which gives its wires none. No rule asks for
+    /// a mask, a mask clause holds for every mask or is not checked, and the notes say so.
+    #[must_use]
+    pub fn ignoring_masks(
+        layers: &[Layer],
+        rules: &[LayerRules],
+        dbu_per_um: u32,
+        grid: Dbu,
+    ) -> (Tech, Vec<Diagnostic>) {
+        Self::compile(layers, rules, dbu_per_um, grid, false)
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one arm per stored rule, in the order of the rule model"
+    )]
+    fn compile(
+        layers: &[Layer],
+        rules: &[LayerRules],
+        dbu_per_um: u32,
+        grid: Dbu,
+        read_masks: bool,
+    ) -> (Tech, Vec<Diagnostic>) {
+        // The masks the checks read on a layer.
+        let masks_on = |i: usize| -> u8 {
+            let n = layers
+                .get(i)
+                .filter(|_| read_masks)
+                .map_or(1, Layer::mask_count);
+            u8::try_from(n.max(1)).unwrap_or(u8::MAX)
+        };
         let mut notes = Vec::new();
         let mut out = Vec::with_capacity(layers.len());
         let empty = LayerRules::default();
@@ -496,18 +550,19 @@ impl Tech {
                 }
             };
             let routing = l.kind == LayerKind::Routing;
-            // Shapes have no mask here.
-            if l.masks.is_some() {
+            let masks = masks_on(i);
+            let exact = masks > 1;
+            if l.masks.is_some() && !read_masks {
                 skip("MASK (the masks of the layer)");
             }
-            if r.eol_keepout.iter().any(|k| k.mask.is_some()) {
+            if !exact && r.eol_keepout.iter().any(|k| k.mask.is_some()) {
                 // The rule is checked, on wires of every mask.
                 skip("LEF58_EOLKEEPOUT MASK, DIFFMASK or SAMEMASK (the mask part)");
             }
             let line_end_gaps: Vec<LineEndGap> = r
                 .line_end_gaps
                 .iter()
-                .filter(|g| g.mask.is_none())
+                .filter(|g| exact || g.mask.is_none())
                 .cloned()
                 .collect();
             if line_end_gaps.len() < r.line_end_gaps.len() {
@@ -521,6 +576,21 @@ impl Tech {
                 skip("LEF58_EOLKEEPOUT EXCEPTLINEENDGAP (no LEF58_LINEENDGAP holds on the layer)");
             }
             let mut eol_keepout = r.eol_keepout.clone();
+            // `TWOSIDES` asks for other masks beside the line end and `SAMEMASK` for the same
+            // one: the reference does not say what both mean together.
+            for k in eol_keepout.iter_mut().filter(|_| exact) {
+                if matches!(
+                    k.mask,
+                    Some(KeepOutMask::Number {
+                        two_sides: true,
+                        same_mask: true,
+                        ..
+                    })
+                ) {
+                    skip("LEF58_EOLKEEPOUT MASK with TWOSIDES and SAMEMASK (the mask part)");
+                    k.mask = None;
+                }
+            }
             // Without a direction no edge is in the preferred one: the rule takes both.
             if l.direction.is_none() && eol_keepout.iter().any(|k| k.clauses.way.is_some()) {
                 skip("LEF58_EOLKEEPOUT RIGHTWAYONLY or WRONGWAYONLY (a layer without DIRECTION)");
@@ -531,6 +601,7 @@ impl Tech {
             let mut t = LayerTech {
                 name: l.name.clone(),
                 kind: l.kind,
+                masks,
                 width: l.width,
                 min_width: None,
                 min_area: r.area_um2.and_then(|a| area_dbu2(a, dbu_per_um)),
@@ -594,7 +665,7 @@ impl Tech {
                         st.same_mask,
                     ),
                 };
-                if masked {
+                if masked && !exact {
                     skip(form[1]);
                 } else if !routing || st.fault().is_some() {
                     skip(form[0]);
@@ -612,7 +683,7 @@ impl Tech {
                         && p.min_length.is_none()
                         && !p.same_metal
                         && !p.non_eol_corner_only
-                        && !p.parallel_same_mask
+                        && (exact || !p.parallel_same_mask)
                 });
                 let plain_end = e.end_to_end.as_ref().is_none_or(|t| {
                     t.cut_space.is_none()
@@ -622,7 +693,7 @@ impl Tech {
                 if e.exact_width
                     || e.opposite_width.is_some()
                     || e.wrong_dir_within.is_some()
-                    || e.same_mask
+                    || (e.same_mask && !exact)
                     || e.enclose_cut.is_some()
                     || !plain_par
                     || !plain_end
@@ -646,11 +717,13 @@ impl Tech {
                         EolLength::Max(v) => (*v, true, false),
                         EolLength::Min { length, two_sides } => (*length, false, *two_sides),
                     }),
+                    same_mask: e.same_mask,
+                    parallel_same_mask: par.is_some_and(|p| p.parallel_same_mask),
                 });
             }
             for c in &r.corner_spacing {
                 let plain = match &c.corner {
-                    CornerKind::Convex { same_mask, .. } => !*same_mask,
+                    CornerKind::Convex { same_mask, .. } => exact || !*same_mask,
                     CornerKind::Concave { .. } => false,
                 };
                 if plain && c.except_same.is_none() {
@@ -663,7 +736,7 @@ impl Tech {
             let cut_below = (0..i).rev().find(|&k| layers[k].kind == LayerKind::Cut);
             for c in &r.cut_spacing_tables {
                 if let Some(second) = &c.layer {
-                    if let Some(why) = unchecked_layer_table(c, l.kind, cut_below) {
+                    if let Some(why) = unchecked_layer_table(c, l.kind, cut_below, exact) {
                         skip(why);
                         continue;
                     }
@@ -679,7 +752,7 @@ impl Tech {
                     t.cut_below_tables.push(c.clone());
                 } else if c.center_and_edge.is_some() || c.same == Some(CutSameKind::Via) {
                     skip("LEF58_SPACINGTABLE clause");
-                } else if c.same_mask {
+                } else if c.same_mask && !exact {
                     skip("LEF58_SPACINGTABLE CUTCLASS with SAMEMASK");
                 } else {
                     t.cut_tables.push(c.clone());
@@ -705,10 +778,20 @@ impl Tech {
             } else if !r.adjacent_cuts.is_empty() {
                 skip("LEF58_SPACING ADJACENTCUTS on a layer that is no cut layer");
             }
-            if t.adjacent
-                .iter()
-                .any(|a| a.rule.enclosure.is_some_and(|e| e.mask.is_some()))
-            {
+            // `METALMASK` is a clause about the routing layers beside the cut layer.
+            let beside_exact = |side: Option<EnclosureSide>| {
+                let below = (0..i).rev().find(|&k| layers[k].kind == LayerKind::Routing);
+                let above = (i + 1..layers.len()).find(|&k| layers[k].kind == LayerKind::Routing);
+                [(EnclosureSide::Below, below), (EnclosureSide::Above, above)]
+                    .into_iter()
+                    .filter(|(s, _)| side.is_none_or(|x| x == *s))
+                    .all(|(_, k)| k.is_none_or(|k| masks_on(k) > 1))
+            };
+            if t.adjacent.iter().any(|a| {
+                a.rule
+                    .enclosure
+                    .is_some_and(|e| e.mask.is_some() && !beside_exact(e.side))
+            }) {
                 notes.push(Diagnostic::new(
                     ADJACENT_MASK_UNKNOWN,
                     format!(
@@ -721,7 +804,13 @@ impl Tech {
                 skip("LEF58_WIDTHTABLE");
             }
             if r.right_way_on_grid_only.is_some_and(|g| g.check_mask) && routing {
-                skip("LEF58_RIGHTWAYONGRIDONLY CHECKMASK (the mask part)");
+                skip(if exact {
+                    // The reference lets a wider wire take the other mask where that blocks
+                    // fewer tracks, which the checker does not judge.
+                    "LEF58_RIGHTWAYONGRIDONLY CHECKMASK (wires wider than the default width)"
+                } else {
+                    "LEF58_RIGHTWAYONGRIDONLY CHECKMASK (the mask part)"
+                });
             }
             if r.right_way_on_grid_only.is_some() && !routing {
                 skip("LEF58_RIGHTWAYONGRIDONLY on a layer that is no routing layer");
@@ -771,6 +860,8 @@ impl Tech {
                         end_prl: None,
                         end_to_end: None,
                         length: None,
+                        same_mask: false,
+                        parallel_same_mask: false,
                     }),
                     SpacingRule::Cut {
                         center_to_center,
@@ -863,7 +954,7 @@ impl Tech {
                     _ => skip("LEF58_AREA"),
                 }
             }
-            if t.area_rules.iter().any(|a| a.1.mask.is_some()) {
+            if !exact && t.area_rules.iter().any(|a| a.1.mask.is_some()) {
                 notes.push(Diagnostic::new(
                     AREA_MASK_UNKNOWN,
                     format!(
@@ -877,7 +968,7 @@ impl Tech {
             } else if !r.eol_enclosures.is_empty() {
                 skip("LEF58_ENCLOSUREWITHEOL on a layer that is no routing layer");
             }
-            if t.eol_enclosure.iter().any(|e| e.mask.is_some()) {
+            if !exact && t.eol_enclosure.iter().any(|e| e.mask.is_some()) {
                 notes.push(Diagnostic::new(
                     ENCLOSURE_MASK_UNKNOWN,
                     format!(
@@ -967,6 +1058,7 @@ impl Tech {
                 layers: out,
                 unknown_enclosure: false,
                 supply_nets: BTreeSet::new(),
+                mask_unrecorded: BTreeSet::new(),
             },
             notes,
         )
@@ -979,6 +1071,13 @@ impl Tech {
     #[must_use]
     pub fn layer(&self, l: usize) -> &LayerTech {
         &self.layers[l]
+    }
+
+    /// The number of masks the checks read on layer `l`: 1 for a layer with one mask and when
+    /// masks are ignored.
+    #[must_use]
+    pub fn masks_of(&self, l: usize) -> u8 {
+        self.layers.get(l).map_or(1, |t| t.masks)
     }
 
     /// The minimum width of a routing layer.

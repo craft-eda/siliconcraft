@@ -680,6 +680,8 @@ fn their_name(r: Rule) -> &'static str {
         Rule::RightWayOnGrid => "(right way on grid: not checked by the reference)",
         Rule::CutJoin => "(obstruction cut on two nets: not checked by the reference)",
         Rule::LineEndEnclosure => "(line end enclosure: not checked by the reference)",
+        Rule::NoMask => "(shape without a mask: not checked by the reference)",
+        Rule::TrackMask => "(mask of the track: not checked by the reference)",
     }
 }
 

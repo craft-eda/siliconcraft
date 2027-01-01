@@ -278,6 +278,7 @@ fn store(t: &Tt, nets: &[HandNet], extra: &[Shape]) -> Store {
                 owner,
                 rect: w.rect,
                 class: Class::Routed,
+                mask: None,
             });
         }
         for v in &n.vias {
@@ -287,6 +288,7 @@ fn store(t: &Tt, nets: &[HandNet], extra: &[Shape]) -> Store {
                     owner,
                     rect: r,
                     class: Class::Routed,
+                    mask: None,
                 });
             }
         }
@@ -296,6 +298,7 @@ fn store(t: &Tt, nets: &[HandNet], extra: &[Shape]) -> Store {
                 owner,
                 rect: p.shape.1,
                 class: Class::Fixed,
+                mask: None,
             });
         }
     }
@@ -327,6 +330,7 @@ fn wall(owner: Owner, class: Class) -> Shape {
         owner,
         rect: rect(0, 0, 100, 10_100),
         class,
+        mask: None,
     }
 }
 
@@ -457,6 +461,7 @@ fn a_blocked_best_position_takes_the_next_one_towards_the_gate() {
         owner: Owner::Net(99),
         rect: rect(0, 3_800, 100, 4_300),
         class: Class::Routed,
+        mask: None,
     };
     let out = run(&t, vec![column(5, 10_000)], &[block]);
     let r = &out.nets[0];
@@ -475,6 +480,7 @@ fn a_gate_that_no_position_can_serve_is_left_with_no_legal_place() {
         owner: Owner::Net(99),
         rect: rect(0, 0, 100, 10_100),
         class: Class::Routed,
+        mask: None,
     };
     let out = run(&t, vec![column(5, 10_000)], &[wall]);
     let r = &out.nets[0];
@@ -813,6 +819,7 @@ fn a_partial_hop_tries_further_along_the_wire_when_the_nearest_position_is_block
         owner: Owner::Net(99),
         rect: rect(0, 10_000, 100, 10_400),
         class: Class::Routed,
+        mask: None,
     };
     let out = run(&t, vec![n], &[block]);
     let r = &out.nets[0];
@@ -1135,6 +1142,7 @@ fn walls_at(step: i32, n: i32) -> Vec<Shape> {
             owner: Owner::Net(99),
             rect: rect(step * k, 0, step * k + 100, 10_100),
             class: Class::Routed,
+            mask: None,
         })
         .collect()
 }

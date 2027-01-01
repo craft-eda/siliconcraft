@@ -126,7 +126,7 @@ pub fn class_of(r: Rule) -> usize {
         Rule::MinArea | Rule::MinEnclosedArea => 2,
         Rule::MinWidth | Rule::MinStep | Rule::RectOnly => 3,
         Rule::Enclosure | Rule::CutClassEnclosure | Rule::MinimumCut | Rule::LineEndEnclosure => 4,
-        Rule::OffGrid | Rule::RightWayOnGrid => 5,
+        Rule::OffGrid | Rule::RightWayOnGrid | Rule::NoMask | Rule::TrackMask => 5,
     }
 }
 

@@ -157,6 +157,7 @@ fn shapes_of(i: &DetailedInput, r: &DetailedResult) -> Vec<Shape> {
                     w.a.y.max(w.b.y) + hw,
                 ),
                 class: Class::Routed,
+                mask: None,
             });
         }
         for v in &route.vias {
@@ -175,6 +176,7 @@ fn shapes_of(i: &DetailedInput, r: &DetailedResult) -> Vec<Shape> {
                         },
                     },
                     class: Class::Routed,
+                    mask: None,
                 });
             }
         }
@@ -265,6 +267,7 @@ fn a_wire_keeps_off_a_fixed_shape_of_another_owner_not_its_own() {
         owner,
         rect: rect(700, 450, 1300, 550),
         class: Class::Fixed,
+        mask: None,
     };
     let i = input(1, vec![net(1, vec![term(100, 500, 0), term(1900, 500, 0)])]);
     let t = tech(|_| {});
@@ -640,6 +643,7 @@ fn a_violation_no_route_can_clear_stops_the_repair_on_the_best_state() {
         owner: Owner::Blockage(0),
         rect: rect(1750, 450, 1950, 550),
         class: Class::Fixed,
+        mask: None,
     };
     let i = input(
         1,
@@ -678,6 +682,7 @@ fn stuck() -> (DetailedInput, Tech, Store, Shape, DetailedOptions) {
         owner: Owner::Blockage(0),
         rect: rect(1750, 450, 1950, 550),
         class: Class::Fixed,
+        mask: None,
     };
     let i = input(
         1,
@@ -1261,6 +1266,7 @@ fn access_store_with(t: &Tech, i: &DetailedInput, fixed: Vec<Shape>) -> Store {
                         },
                     },
                     class: Class::Routed,
+                    mask: None,
                 });
             }
         }
@@ -1527,6 +1533,7 @@ fn a_point_whose_via_meets_the_metal_of_another_net_is_priced_and_never_banned()
         owner: Owner::Net(9),
         rect: rect(250, 450, 350, 750),
         class: Class::Routed,
+        mask: None,
     };
     let e = access_store_with(&t, &i, vec![metal]);
     let r = pass(&i, &e, &options());
@@ -1701,6 +1708,7 @@ fn pad_block(x: i32, y: i32) -> Shape {
         owner: Owner::Blockage(0),
         rect: rect(x - 50, y - 60, x + 50, y + 60),
         class: Class::Fixed,
+        mask: None,
     }
 }
 
@@ -1917,6 +1925,7 @@ fn the_repair_returns_the_best_state_and_the_routes_have_what_it_counts() {
         owner: Owner::Blockage(0),
         rect: rect(1750, 450, 1950, 550),
         class: Class::Fixed,
+        mask: None,
     };
     let i = input(
         1,
@@ -1977,6 +1986,7 @@ fn the_repair_ends_after_the_last_row_it_is_given_and_a_clean_state_ends_it_earl
         owner: Owner::Blockage(0),
         rect: rect(1750, 450, 1950, 550),
         class: Class::Fixed,
+        mask: None,
     };
     let i = input(
         1,
@@ -2022,6 +2032,7 @@ fn a_via_dropped_onto_a_small_planar_pin_gets_a_stub_for_the_minimum_area() {
         owner: Owner::Net(1),
         rect: rect(880, 480, 920, 520),
         class: Class::Fixed,
+        mask: None,
     };
     let e = store_of(t.clone(), vec![pin]);
     let r = pass(&i, &e, &options());
@@ -2143,6 +2154,7 @@ fn the_repair_counts_its_clips_and_the_ones_it_refused() {
         owner: Owner::Blockage(0),
         rect: rect(1750, 450, 1950, 550),
         class: Class::Fixed,
+        mask: None,
     };
     let i = input(
         1,
@@ -2368,6 +2380,7 @@ fn strip_short() -> (DetailedInput, Tech, Store) {
         owner: Owner::Blockage(0),
         rect: rect(6000, 6000, 7000, 7000),
         class: Class::Fixed,
+        mask: None,
     };
     let i = input(
         4,
@@ -2390,6 +2403,7 @@ fn the_repair_counts_a_short_in_the_strip_between_the_die_edge_and_the_fixed_sha
         owner: Owner::Blockage(0),
         rect: rect(6000, 6000, 7000, 7000),
         class: Class::Fixed,
+        mask: None,
     };
     let first = pass(&i, &e, &cheap(0));
     let checked = rules_with(&t, &i, &first, vec![block]);
@@ -2510,6 +2524,7 @@ fn a_run_resumed_in_the_flows_of_few_violations_equals_the_run_that_saved_it() {
         owner: Owner::Blockage(0),
         rect: rect(1750, 450, 1950, 550),
         class: Class::Fixed,
+        mask: None,
     };
     let i = input(
         1,
@@ -2795,6 +2810,7 @@ fn rules_of_the_pins(t: &Tech, i: &DetailedInput) -> Vec<(Rule, u16, Rect)> {
                 owner: Owner::Net(n.id),
                 rect: rect(q.at.x - hw, q.at.y - hw, q.at.x + hw, q.at.y + hw),
                 class: Class::Routed,
+                mask: None,
             }
         })
     });
@@ -3025,6 +3041,7 @@ fn a_via_up_from_a_small_cell_pin_gets_a_patch_for_the_minimum_area() {
         owner: Owner::Net(1),
         rect: small,
         class: Class::Fixed,
+        mask: None,
     };
     let e = store_of(t.clone(), vec![pin]);
     let r = pass(&i, &e, &options());
@@ -3163,6 +3180,7 @@ fn line_end_held_away(rule: sc_db::library::EolKeepOut) {
         owner: Owner::Net(99),
         rect: rect(500, 450, 950, 550),
         class: Class::Fixed,
+        mask: None,
     }];
     let t = tech(|r| r[0].eol_keepout.push(rule));
     let broken = |r: &DetailedResult| {
@@ -3271,6 +3289,7 @@ fn other_cut(layer: u16, x: i32, y: i32) -> Shape {
         owner: Owner::Net(99),
         rect: rect(x - 30, y - 30, x + 30, y + 30),
         class: Class::Fixed,
+        mask: None,
     }
 }
 

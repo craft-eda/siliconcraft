@@ -10,6 +10,12 @@
 //! track), a segment of no length, a rectangle segment and special wiring are not checked: the
 //! rule says "right way", the preferred direction. A via is allowed off the tracks.
 //!
+//! `CHECKMASK`, on a layer with several masks: a wire of at most the default width of the layer
+//! that is on a track must be of the mask of the track ([`TrackPattern::mask_at`]). The
+//! reference lets a wider wire take the other mask where that blocks fewer tracks, which is not
+//! judged. A wire without a mask is `DRC0025` of the shapes, and a track without one says
+//! nothing (`DRC0111`).
+//!
 //! Work: one parallel pass over the segment table in fixed chunks, the violations joined in
 //! chunk order, so the result is the same at any thread count. Memory: one violation per
 //! off-track wire.
@@ -17,13 +23,14 @@
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Dbu, Point, Rect};
 use sc_core::id::LayerId;
+use sc_core::mask::Mask;
 use sc_db::library::LayerKind;
 use sc_db::tables::TrackDir;
 use sc_db::tracks::{TrackPattern, Tracks, tracks_of};
 use sc_db::{Design, LibSet, RouteKind, Seg, SegForm, seg_rect};
 use sc_kernel::try_map;
 
-use crate::codes::RIGHT_WAY_NO_TRACKS;
+use crate::codes::{RIGHT_WAY_NO_TRACKS, TRACKS_WITHOUT_MASK};
 use crate::rules::Tech;
 use crate::shape::Owner;
 use crate::violation::{Rule, Violation, canonical};
@@ -36,6 +43,8 @@ const GRAIN: usize = 4096;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OnGrid {
     layers: Vec<Option<(bool, Vec<TrackPattern>)>>,
+    /// Per layer with `CHECKMASK` and several masks: the mask count and the default width.
+    masks: Vec<Option<(u32, Dbu)>>,
 }
 
 /// A regular wire: layer, owner, the two end points of the centre line and the rectangle.
@@ -51,6 +60,8 @@ pub struct Wire {
     pub b: Point,
     /// The metal of the wire.
     pub rect: Rect,
+    /// Its mask.
+    pub mask: Mask,
 }
 
 impl OnGrid {
@@ -58,7 +69,18 @@ impl OnGrid {
     /// preferred direction (`None`: the layer has no rule).
     #[must_use]
     pub fn new(layers: Vec<Option<(bool, Vec<TrackPattern>)>>) -> OnGrid {
-        OnGrid { layers }
+        OnGrid {
+            layers,
+            masks: Vec::new(),
+        }
+    }
+
+    /// This, comparing the mask of a wire with that of its track (`CHECKMASK`): per layer the
+    /// mask count and the default width, `None` for a layer without the clause.
+    #[must_use]
+    pub fn with_masks(mut self, masks: Vec<Option<(u32, Dbu)>>) -> OnGrid {
+        self.masks = masks;
+        self
     }
 
     /// The tracks of the design for the layers of `tech` with the rule, and a note
@@ -67,6 +89,7 @@ impl OnGrid {
     pub fn of_design(d: &Design, libs: &LibSet, tech: &Tech) -> (OnGrid, Vec<Diagnostic>) {
         let mut notes = Vec::new();
         let mut layers = Vec::with_capacity(tech.layers.len());
+        let mut masks = vec![None; tech.layers.len()];
         for (i, lt) in tech.layers.iter().enumerate() {
             let (Some(layer), true) = (
                 libs.layers().get(i),
@@ -97,10 +120,22 @@ impl OnGrid {
                 ));
                 layers.push(None);
             } else {
+                if lt.right_way_on_grid.is_some_and(|g| g.check_mask) && lt.masks > 1 {
+                    masks[i] = Some((u32::from(lt.masks), lt.width));
+                    if patterns.iter().any(|p| p.mask.is_none()) {
+                        notes.push(Diagnostic::new(
+                            TRACKS_WITHOUT_MASK,
+                            format!(
+                                "layer `{}` checks the mask of a wire against its track and has tracks without a mask",
+                                lt.name
+                            ),
+                        ));
+                    }
+                }
                 layers.push(Some((lt.horizontal, patterns)));
             }
         }
-        (OnGrid { layers }, notes)
+        (OnGrid { layers, masks }, notes)
     }
 
     /// True when no layer has the rule.
@@ -111,14 +146,17 @@ impl OnGrid {
 
     /// True when `c` is on a track of one of `patterns`.
     fn on_track(patterns: &[TrackPattern], c: Dbu) -> bool {
+        patterns.iter().any(|p| Self::holds(p, c))
+    }
+
+    /// True when `c` is a track of `p`.
+    fn holds(p: &TrackPattern, c: Dbu) -> bool {
         let c = i64::from(c);
-        patterns.iter().any(|p| {
-            let s = i64::from(p.start);
-            if p.count <= 1 || p.step <= 0 {
-                return c == s;
-            }
-            c >= s && c <= p.last() && (c - s) % i64::from(p.step) == 0
-        })
+        let s = i64::from(p.start);
+        if p.count <= 1 || p.step <= 0 {
+            return c == s;
+        }
+        c >= s && c <= p.last() && (c - s) % i64::from(p.step) == 0
     }
 
     /// The violations of `wires`, sorted.
@@ -140,13 +178,43 @@ impl OnGrid {
             return None;
         }
         let c = if *horizontal { w.a.y } else { w.a.x };
-        (!Self::on_track(patterns, c)).then_some(Violation {
+        let rule = if !Self::on_track(patterns, c) {
+            Rule::RightWayOnGrid
+        } else if self.wrong_mask(w, *horizontal, patterns, c) {
+            Rule::TrackMask
+        } else {
+            return None;
+        };
+        Some(Violation {
             layer: w.layer,
             rect: w.rect,
-            rule: Rule::RightWayOnGrid,
+            rule,
             owners: [Some(w.owner), None],
             measure: None,
         })
+    }
+
+    /// True when `w`, on the track at `c`, is of the default width and of a mask that no track
+    /// there has, while one has a mask.
+    fn wrong_mask(&self, w: &Wire, horizontal: bool, patterns: &[TrackPattern], c: Dbu) -> bool {
+        let Some(&Some((count, width))) = self.masks.get(usize::from(w.layer)) else {
+            return false;
+        };
+        let across = if horizontal {
+            w.rect.height()
+        } else {
+            w.rect.width()
+        };
+        if w.mask.is_none() || across > i64::from(width) {
+            return false;
+        }
+        let mut masked = false;
+        let same = patterns.iter().filter(|p| Self::holds(p, c)).any(|p| {
+            let m = p.mask_at(c, count);
+            masked |= m.is_some();
+            m == w.mask
+        });
+        masked && !same
     }
 
     /// The violations of the regular path segments of `d`, sorted.
@@ -186,7 +254,7 @@ impl OnGrid {
                 let width = *g.width.get(r);
                 let half = width / 2;
                 let seg = Seg {
-                    mask: None,
+                    mask: *g.mask.get(r),
                     net: *g.net.get(r),
                     layer: *g.layer.get(r),
                     a: *g.a.get(r),
@@ -208,6 +276,7 @@ impl OnGrid {
                     a: seg.a,
                     b: seg.b,
                     rect,
+                    mask: seg.mask,
                 };
                 v.extend(self.one(&wire));
             }

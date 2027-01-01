@@ -59,6 +59,7 @@ fn two_fixed_shapes_are_checked_only_in_the_scope_all() {
         owner: Owner::Net(net),
         rect: rect(x0, 0, x0 + 1000, 100),
         class: Class::Fixed,
+        mask: None,
     };
     let s = [pin(1, 0), pin(2, 500)];
     assert_eq!(check_in(&t, &s, Scope::Routed), []);

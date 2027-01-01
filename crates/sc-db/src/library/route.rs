@@ -948,7 +948,7 @@ fn unhonoured_in(r: &LayerRules) -> Vec<&'static str> {
 }
 
 /// True when the layer has a routing spacing table of the kind `is` with a `SAMEMASK` or
-/// `MASK` clause, which the rule checker does not check.
+/// `MASK` clause, which the router does not honour.
 fn has_masked_table(r: &LayerRules, is: fn(&RoutingTableKind) -> bool) -> bool {
     r.routing_spacing_tables.iter().any(|t| {
         is(&t.kind)
@@ -957,7 +957,7 @@ fn has_masked_table(r: &LayerRules, is: fn(&RoutingTableKind) -> bool) -> bool {
 }
 
 /// The stored property, size, cut and antenna rules of a layer, by name: none of them is used
-/// by the router or the rule checker of the routing design yet.
+/// by the router yet.
 fn unused_in(r: &LayerRules) -> Vec<&'static str> {
     [
         ("MINSIZE", !r.min_size.is_empty()),
