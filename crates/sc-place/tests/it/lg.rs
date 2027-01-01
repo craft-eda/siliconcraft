@@ -1882,6 +1882,96 @@ fn rails_that_do_not_give_the_rows_are_plc0610_and_a_master_without_rails_stays_
     assert!(!sc_place::lg::places(&m, obj(&m, "m")) && sc_place::lg::places(&m, obj(&m, "s")));
 }
 
+/// `common::rails`, then the master of one row and width `width` gets the supply pin shapes
+/// `power` and `ground` (y ranges over the whole width).
+fn one_row_rails(
+    lib: &mut sc_db::library::model::Library,
+    width: i32,
+    power: (i32, i32),
+    ground: (i32, i32),
+) {
+    common::rails(lib, 4, &|w| w == 6);
+    let mut seen = false;
+    for m in lib
+        .masters
+        .iter_mut()
+        .filter(|m| m.size.x == width && m.size.y == 4)
+    {
+        seen = true;
+        for (name, y) in [("p1", power), ("p2", ground)] {
+            let pin = m.pins.iter_mut().find(|p| p.name == name).unwrap();
+            let mut shape = pin.shapes[0];
+            shape.rect =
+                sc_core::geom::Rect::new(Point { x: 0, y: y.0 }, Point { x: width, y: y.1 });
+            pin.shapes = vec![shape];
+        }
+    }
+    assert!(seen, "no master of one row and width {width}");
+}
+
+#[test]
+fn a_cell_of_one_row_with_one_supply_on_both_edges_gives_no_vote_for_the_rail_of_the_rows() {
+    use sc_db::library::model::PinUse;
+    let cells = [
+        ("s", 4, 4, 9, 0),
+        ("b", 2, 4, 0, 0),
+        ("c", 8, 4, 20, 4),
+        ("d", 4, 8, 9, 3),
+        ("e", 6, 8, 15, 2),
+    ];
+    // The master of `b` has power over its whole height (a cell that only ends a row) and
+    // ground on no edge: it says nothing on the rail of the rows. The other cells of one row
+    // have ground at the lower edge, so the cells of two rows are placed on rows of their rail.
+    let (m, _) = model(&mixed_with(&cells, 4, 30, |lib| {
+        one_row_rails(lib, 2, (0, 4), (1, 3));
+    }));
+    assert_eq!(m.rows.rail, Some(PinUse::Ground));
+    assert_eq!(m.objs.fit[obj(&m, "d")], sc_place::RowFit::Plain);
+    assert_eq!(m.objs.fit[obj(&m, "e")], sc_place::RowFit::Flipped);
+    let (pos, orient, _) = legalize(&m, &m.objs.at, Scope::All, &Job::new(None)).unwrap();
+    assert_rails(&m, &pos, &orient);
+    assert_eq!(at(&m, &pos, "d").1 % 8, 0, "ground at the lower edge");
+    assert_eq!(at(&m, &pos, "e").1 % 8, 4, "power at the lower edge");
+    // The same with ground on both edges, and with power and ground on each edge.
+    for (power, ground) in [((1, 3), (0, 4)), ((0, 4), (0, 4))] {
+        let (m, _) = model(&mixed_with(&cells, 4, 30, |lib| {
+            one_row_rails(lib, 2, power, ground);
+        }));
+        assert_eq!(m.rows.rail, Some(PinUse::Ground), "{power:?} {ground:?}");
+    }
+    // Two masters with one rail on each edge that disagree: no rail, no majority (`s` and `c`
+    // have ground at the lower edge, `b` power).
+    let (m, _) = model(&mixed_with(&cells, 4, 30, |lib| {
+        one_row_rails(lib, 2, (-1, 1), (3, 5));
+    }));
+    assert_eq!(m.rows.rail, None);
+    assert_eq!(m.objs.fit[obj(&m, "d")], sc_place::RowFit::Unknown);
+    let e = legalize(&m, &m.objs.at, Scope::All, &Job::new(None)).unwrap_err();
+    assert_eq!(e.code().as_str(), "PLC0610");
+    assert!(e.message.contains("`d` is 2 rows tall"), "{}", e.message);
+    assert!(
+        e.message.contains("do not give the rail of the rows")
+            && e.message.contains("2 such cells in all"),
+        "{}",
+        e.message
+    );
+    // No cell of one row with one rail on each edge: nothing gives the rail.
+    let (m, _) = model(&mixed_with(
+        &[("b", 2, 4, 0, 0), ("d", 4, 8, 9, 3)],
+        4,
+        30,
+        |lib| one_row_rails(lib, 2, (0, 4), (1, 3)),
+    ));
+    assert_eq!(m.rows.rail, None);
+    let e = legalize(&m, &m.objs.at, Scope::All, &Job::new(None)).unwrap_err();
+    assert_eq!(e.code().as_str(), "PLC0610");
+    assert!(
+        e.message.contains("do not give the rail of the rows"),
+        "{}",
+        e.message
+    );
+}
+
 #[test]
 fn mixed_heights_are_legal_in_every_scope_and_the_same_on_a_second_run() {
     let config = Config {

@@ -106,7 +106,8 @@ pub struct ObjTable {
 /// Mixed-Cell-Height Standard Cells", ASP-DAC 2017; H. Li et al., "Routability-Driven and
 /// Fence-Aware Legalization for Mixed-Cell-Height Circuits", DAC 2018, section 2). The rail of a
 /// master edge is the use (power or ground) of the supply pin whose shape lies on that edge; the
-/// rail of a row is that of the cells of one row of its site ([`RowModel::rail`]).
+/// rail of a row is that of the cells of one row of its site with unlike rails on their two
+/// edges ([`RowModel::rail`]).
 #[derive(Copy, Clone, Eq, PartialEq, Debug, Default)]
 pub enum RowFit {
     /// Not a cell of the rows: a block, a pad, cover or ring, a block instance or a port, and
@@ -189,7 +190,11 @@ fn edge_rails(master: &sc_db::library::Master) -> (Edge, Edge) {
 }
 
 /// The supply at the lower edge of a row that is not flipped: the lower rail of the core cells
-/// of one row of `site`, when at least one has a rail and all that have one agree.
+/// of one row of `site` that have one supply on the lower edge and the other on the upper
+/// edge, when there is at least one and they all agree. A master with the same supply on both
+/// edges, or with both supplies on an edge, says nothing on the rail (a cell that only ends a
+/// row may have one supply shape over its whole height) and is left out; it does not end the
+/// derivation. Masters that disagree give no rail: there is no majority and no default.
 fn row_rail(libs: &sc_db::LibSet, site: &str, row_h: Dbu) -> Option<PinUse> {
     let site = libs.site(site)?;
     let mut rail = None;
@@ -201,7 +206,10 @@ fn row_rail(libs: &sc_db::LibSet, site: &str, row_h: Dbu) -> Option<PinUse> {
         let (Edge::Rail(low), Edge::Rail(high)) = edge_rails(m) else {
             continue;
         };
-        if low == high || rail.is_some_and(|r| r != low) {
+        if low == high {
+            continue;
+        }
+        if rail.is_some_and(|r| r != low) {
             return None;
         }
         rail = Some(low);
@@ -297,7 +305,8 @@ pub struct RowModel {
     pub rows: Vec<Segment>,
     /// The supply (power or ground) at the lower edge of a row that is not flipped about the x
     /// axis, from the supply pin shapes of the core cells of one row of the row site. `None`
-    /// when no such cell has a supply pin shape on its lower and upper edge, or they disagree.
+    /// when no such cell has one supply on its lower edge and the other on its upper edge, or
+    /// those that have disagree.
     pub rail: Option<PinUse>,
 }
 
