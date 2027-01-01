@@ -203,12 +203,7 @@ fn driver_key(g: &Graph, tm: &sc_timing::Timer, f: u32) -> Option<u32> {
 
 /// The flat net of the pin or port that `key` names now.
 fn net_of_key(tm: &sc_timing::Timer, key: u32) -> Option<u32> {
-    let v = if (key & PORT_KEY_BIT) != 0 {
-        VertexId(tm.port_vertex(sc_core::id::PortId::new(key & !PORT_KEY_BIT))?)
-    } else {
-        tm.pin_vertex(sc_core::id::PinId::new(key))?
-    };
-    tm.vertex_net(v)
+    tm.vertex_net(tm.key_vertex(key)?)
 }
 
 #[inline]
