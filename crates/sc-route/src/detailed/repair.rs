@@ -45,7 +45,8 @@
 //!
 //! **Stop.** No violation left, or the last row of the table (`iterations`, at most row 64). The
 //! state with the fewest violations is kept and restored at the end. A cancel of the job stops
-//! the repair at its next check (before each clip, plan, claim and check window of a colour):
+//! the repair at its next check (before each clip, plan, claim and check window of a colour, and
+//! inside a clip every 1024 nodes of a search, see `SearchWork::watch`):
 //! the iteration it stops is dropped and the end is that of the last row, with the state of the
 //! fewest violations of the iterations that ended (`RepairStop::Cancelled`). A cancel before the
 //! first iteration ended has no state to keep and stays `KRN0003`.
@@ -2271,6 +2272,7 @@ fn route_plans(
     row: &Row,
     every: bool,
     row0: Option<initdr::Row0<'_>>,
+    job: &Job,
 ) -> Window {
     if plans.is_empty() {
         return route_plans_in(
@@ -2293,7 +2295,10 @@ fn route_plans(
         reason = "the busy time of a window goes to a metric and never to a result"
     )]
     let t0 = std::time::Instant::now();
-    let mut probe = Probe::default();
+    let mut probe = Probe {
+        job: Some(job.clone()),
+        ..Probe::default()
+    };
     let mut out = route_plans_in(
         kit, input, pins, guides, prices, engine, w, plans, row, every, row0, &mut probe,
     );
@@ -2320,6 +2325,8 @@ fn route_plans(
 struct Probe {
     ctr: Counters,
     sig: u64,
+    /// The job whose cancel ends the searches of the window.
+    job: Option<Job>,
 }
 
 /// What a window saw: its area, the shapes around it (the sum of their hashes, so the order does
@@ -2595,6 +2602,9 @@ fn route_plans_in(
     }
     let nodes = graph.total_nodes();
     let mut search = Search::new(nodes, nl, size);
+    if let Some(job) = &probe.job {
+        search.watch(job);
+    }
     let base = graph.marks.clone();
     let mut router = Router {
         kit,
@@ -3207,6 +3217,10 @@ pub(super) fn run_queue(
     // The marks of the graph: the base and the members but the one searched.
     let mut clip_marks = ClipMarks::new(members.len());
     while let Some(entry) = queue.pop_front() {
+        if search.aborted() {
+            // A cancel ended a search: the clip is dropped with its iteration.
+            break;
+        }
         let i = entry.net;
         if !entry.route {
             // A check: the violations of the net now, if the clip did not change since the last
@@ -4644,9 +4658,13 @@ impl Repair<'_> {
                                         map: &clip_map,
                                         me: mine[i] as usize,
                                     }),
+                                    job,
                                 ))
                             },
                         )?;
+                        // A cancel inside a window ended its searches: what the windows hold
+                        // is no result.
+                        job.check()?;
                         let mut slots: Vec<Option<Window>> =
                             (0..mine.len()).map(|_| None).collect();
                         for (&i, r) in idx.iter().zip(got) {
@@ -7796,6 +7814,13 @@ mod queue_tests {
         after: Vec<Metal>,
         before: usize,
         now: usize,
+        /// The nodes the searches of the clip took from their queues.
+        pops: u64,
+    }
+
+    thread_local! {
+        /// The job the next clip of this thread watches for a cancel.
+        static WATCH: std::cell::RefCell<Option<sc_kernel::Job>> = const { std::cell::RefCell::new(None) };
     }
 
     /// Runs the queue of a clip over `specs` with the fixed shapes `fixed`, counting over `area`.
@@ -7964,6 +7989,11 @@ mod queue_tests {
             &crate::detailed::held::Held::default(),
         );
         let mut search = Search::new(graph.n_nodes as usize, 2, size);
+        WATCH.with_borrow(|j| {
+            if let Some(j) = j {
+                search.watch(j);
+            }
+        });
         let base = graph.marks.clone();
         let mut router = Router {
             kit: &kit,
@@ -8044,6 +8074,7 @@ mod queue_tests {
             row,
             area,
         );
+        let pops = search.ctr.pops;
         let after: Vec<Metal> = out
             .0
             .iter()
@@ -8059,6 +8090,7 @@ mod queue_tests {
             after,
             before,
             now,
+            pops,
         }
     }
 
@@ -9320,6 +9352,42 @@ mod queue_tests {
         let c = clip(&[spec], &[block], &row, rect(0, 0, 4000, 1200));
         assert_eq!(c.before, 1);
         assert_eq!(c.out.4, row.maze_end_iter, "{}", c.out.4);
+    }
+
+    #[test]
+    fn a_cancel_inside_a_clip_ends_its_searches_and_leaves_the_old_metal() {
+        let spec = Spec {
+            net: 0,
+            terms: vec![t(500, 500, 0), t(1500, 500, 0)],
+            wires: vec![h(0, 500, 1500, 500)],
+            vias: Vec::new(),
+            blind: false,
+        };
+        let block = Shape {
+            layer: 0,
+            owner: Owner::Blockage(1),
+            rect: rect(450, 450, 550, 550),
+            class: Class::Fixed,
+        };
+        let row = row_of(RipUp::Drc);
+        let area = rect(0, 0, 4000, 1200);
+        let free = clip(std::slice::from_ref(&spec), &[block], &row, area);
+        assert!(free.pops > 0, "the search of the free run takes nodes");
+        // The cancel is there when the first search starts: no node is taken, the net keeps its
+        // metal and the clip does not go on to the next tries of the row.
+        let job = sc_kernel::Job::new(None);
+        job.cancel();
+        WATCH.with_borrow_mut(|w| *w = Some(job));
+        let cut = clip(&[spec], &[block], &row, area);
+        WATCH.with_borrow_mut(|w| *w = None);
+        assert_eq!(cut.pops, 0);
+        assert!(cut.out.0.iter().all(Option::is_none), "no route is written");
+        assert!(
+            free.out.4 > 1 && cut.out.4 <= 1,
+            "{} against {}",
+            cut.out.4,
+            free.out.4
+        );
     }
 
     #[test]

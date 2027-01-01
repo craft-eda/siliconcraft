@@ -841,6 +841,9 @@ impl Marks {
 
 /// What the units of an iteration share.
 struct MazeEnv<'a> {
+    /// A cancel of the job ends a unit before its next net (the iteration then ends in the
+    /// error of its charge).
+    job: &'a Job,
     live: &'a Live,
     ctx: &'a DpCtx<'a>,
     units: &'a MazeUnits,
@@ -1250,6 +1253,11 @@ impl PatternRouter {
         let mut ready: Vec<Option<Spec>> = Vec::new();
         let mut changed: FxHashMap<u32, i64> = FxHashMap::default();
         for (idx, &k) in nets.iter().enumerate() {
+            if env.job.is_cancelled() {
+                // The nets before this one are done and in the store; the phase ends in the
+                // error of the charge that follows.
+                break;
+            }
             let r = &rip[k as usize];
             if spec_on && idx % window == 0 {
                 let end = (idx + window).min(nets.len());
@@ -1382,6 +1390,7 @@ impl PatternRouter {
             };
             let search = env.live.phase("search");
             let outs = try_map_costed(&pending, work, |i, _| {
+                env.job.check()?;
                 Ok(self.maze_unit(rip, &pending[i..=i], env, false, 1))
             })?;
             drop(search);
@@ -1463,6 +1472,7 @@ impl PatternRouter {
                         .sum::<u64>()
                 };
                 let outs = try_map_costed(&phase.units, work, |_, u| {
+                    env.job.check()?;
                     Ok(self.maze_unit(rip, nets(u), env, true, window))
                 })?;
                 // The chain of a unit that looks ahead is its windows and its searches made at
@@ -1696,6 +1706,7 @@ impl PatternRouter {
                 let units = units.clone().with_cache(&ctx)?;
                 drop(cache_phase);
                 let env = MazeEnv {
+                    job,
                     live,
                     ctx: &ctx,
                     units: &units,

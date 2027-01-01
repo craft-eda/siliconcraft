@@ -1226,6 +1226,7 @@ pub(super) fn release_at_end() -> Release<'static> {
 
 impl Drop for Search {
     fn drop(&mut self) {
+        self.work.watch(None);
         POOL.give(std::mem::take(&mut self.work));
     }
 }
@@ -1252,6 +1253,17 @@ pub(super) struct Search {
 }
 
 impl Search {
+    /// Ends the searches of this window soon after `job` is cancelled (see
+    /// [`SearchWork::watch`]).
+    pub(super) fn watch(&mut self, job: &sc_kernel::Job) {
+        self.work.watch(Some(job.clone()));
+    }
+
+    /// True when a cancel ended a search of this window: what the window holds is not a result.
+    pub(super) fn aborted(&self) -> bool {
+        self.work.aborted()
+    }
+
     /// The bytes of the search records the work holds.
     pub(super) fn record_bytes(&self) -> u64 {
         self.work.record_bytes()

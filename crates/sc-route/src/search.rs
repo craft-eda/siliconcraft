@@ -201,7 +201,16 @@ pub struct SearchWork {
     pub pops: u64,
     /// Nodes put in the queue since the work was made.
     pub pushes: u64,
+    /// The job whose cancel ends a search ([`SearchWork::watch`]).
+    cancel: Option<sc_kernel::Job>,
+    /// Set when a cancel ended the last search; cleared by [`SearchWork::watch`].
+    aborted: bool,
 }
+
+/// A search looks at its job's cancel every this many nodes taken from the queue, and before its
+/// first node: one relaxed load per 1024 nodes, so a run that is not cancelled pays nothing
+/// measurable, and a cancel is seen within this many nodes of the search it meets.
+pub const CANCEL_POPS: u64 = 1024;
 
 impl SearchWork {
     /// A work that holds records for `n` nodes, for tests of whoever keeps it.
@@ -211,6 +220,21 @@ impl SearchWork {
             recs: vec![FRESH; n],
             ..SearchWork::default()
         }
+    }
+
+    /// Makes the searches that follow end at once, with no answer, after `job` is cancelled (at
+    /// most [`CANCEL_POPS`] nodes later); `None` stops watching. The cancel never reaches a
+    /// result: the caller checks the job after the work and drops it.
+    pub fn watch(&mut self, job: Option<sc_kernel::Job>) {
+        self.cancel = job;
+        self.aborted = false;
+    }
+
+    /// True when a cancel ended a search since [`SearchWork::watch`]: the answers since are not
+    /// answers of the graph.
+    #[must_use]
+    pub fn aborted(&self) -> bool {
+        self.aborted
     }
 
     /// The bytes of the records held.
@@ -277,6 +301,18 @@ impl SearchWork {
                 self.pushes += pushes;
                 return None;
             }
+            if pops.is_multiple_of(CANCEL_POPS)
+                && self
+                    .cancel
+                    .as_ref()
+                    .is_some_and(sc_kernel::Job::is_cancelled)
+            {
+                self.aborted = true;
+                self.pops += pops;
+                self.pushes += pushes;
+                return None;
+            }
+            let r = &mut self.recs[v];
             r.epoch = closed;
             pops += 1;
             let g = r.g;
@@ -437,7 +473,7 @@ impl SearchWork {
 #[cfg(test)]
 #[allow(clippy::many_single_char_names, reason = "test code")]
 mod tests {
-    use super::{CLOSED, EPOCH_MAX, Found, Rec, SearchGraph, SearchWork};
+    use super::{CANCEL_POPS, CLOSED, EPOCH_MAX, Found, Rec, SearchGraph, SearchWork};
 
     /// A graph from an edge list with stops and a heuristic per node.
     struct List {
@@ -464,6 +500,75 @@ mod tests {
                 f(u, c, self.h[u as usize]);
             }
         }
+    }
+
+    /// A line of `n` nodes, each with an edge to the next at cost 1 and no stop, so a search
+    /// takes every node from the queue; `job` is cancelled when the `at`-th node is expanded.
+    struct Line<'a> {
+        n: u32,
+        seen: std::cell::Cell<u64>,
+        at: u64,
+        job: &'a sc_kernel::Job,
+    }
+
+    impl SearchGraph for Line<'_> {
+        fn nodes(&self) -> usize {
+            self.n as usize
+        }
+        fn ring(&self) -> usize {
+            16
+        }
+        fn heuristic(&self, _v: u32) -> u64 {
+            0
+        }
+        fn stop(&self, _v: u32, _back: &[u32]) -> Option<u64> {
+            None
+        }
+        fn edges(&self, v: u32, _back: &[u32], mut f: impl FnMut(u32, u64, u64)) {
+            self.seen.set(self.seen.get() + 1);
+            if self.seen.get() == self.at {
+                self.job.cancel();
+            }
+            if v + 1 < self.n {
+                f(v + 1, 1, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_cancel_in_the_middle_of_a_search_ends_it_at_the_next_look_of_the_interval() {
+        let job = sc_kernel::Job::new(None);
+        let g = Line {
+            n: 100_000,
+            seen: std::cell::Cell::new(0),
+            at: 3000,
+            job: &job,
+        };
+        let mut w = SearchWork::default();
+        w.watch(Some(job.clone()));
+        assert_eq!(w.run(&g, [(0, 0)]), None);
+        assert!(w.aborted());
+        // The cancel came while the 3000th node was expanded: the next look is at 3 intervals.
+        assert_eq!(w.pops, 3 * CANCEL_POPS);
+        // A search that starts after the cancel takes no node.
+        assert_eq!(w.run(&g, [(0, 0)]), None);
+        assert_eq!(w.pops, 3 * CANCEL_POPS);
+    }
+
+    #[test]
+    fn a_search_that_is_not_cancelled_takes_every_node_and_is_not_aborted() {
+        let job = sc_kernel::Job::new(None);
+        let g = Line {
+            n: 5000,
+            seen: std::cell::Cell::new(0),
+            at: u64::MAX,
+            job: &job,
+        };
+        let mut w = SearchWork::default();
+        w.watch(Some(job.clone()));
+        assert_eq!(w.run(&g, [(0, 0)]), None);
+        assert!(!w.aborted());
+        assert_eq!(w.pops, 5000);
     }
 
     /// The least cost from `src` to each node, by relaxing every edge until nothing changes:
