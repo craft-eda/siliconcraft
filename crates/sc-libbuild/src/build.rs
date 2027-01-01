@@ -647,11 +647,16 @@ fn import(
     physical::cell_sites(lefs, dbu, &mut sites, ctx);
     let route = crate::route::route(tech_lef, tech_path, dbu, &layers, ctx);
     note_cell_lef_vias(lefs, ctx);
-    let mut masters = physical::masters(lefs, dbu, &layers, &sites, ctx);
+    let (mut masters, router_only) = physical::masters_of(lefs, dbu, &layers, &sites, ctx);
     let fixed_mask = crate::masks::fixed_mask(tech_lef, lefs);
     let mask_shift = crate::masks::library_shifts((tech_path, tech_lef), lefs, &layers, ctx);
     crate::masks::unmasked(lefs, fixed_mask, &mask_shift, &layers, ctx);
     merge::check(libs, lefs, ctx);
+    let extra = sc_db::library::LibraryExtra {
+        wrong_way_widths: physical::wrong_way_widths(tech_lef, tech_path, dbu, &layers, ctx),
+        // The cells are in the order of their names from here on.
+        router_only: router_only_of(&masters, router_only),
+    };
     let from_liberty = if let Some(&first) = libs.first() {
         liberty_data(first, libs, vt, &mut masters, ctx)?
     } else {
@@ -691,6 +696,7 @@ fn import(
         fixed_mask,
         mask_shift,
         rcx_rules,
+        extra,
     };
     crate::masks::rules(&library, tech_lef, tech_path, ctx);
     let fit_summary = fit::apply(&mut library, knobs, ctx);
@@ -701,6 +707,23 @@ fn import(
     library.families = families;
     library.footprints = footprints;
     Some((library, fit_summary))
+}
+
+/// The obstructions for the router only, by the place of their cell in `masters`.
+fn router_only_of(
+    masters: &[Master],
+    by_name: Vec<(String, Vec<u32>)>,
+) -> Vec<(sc_core::id::LibCellId, Vec<u32>)> {
+    let place = |name: &String| masters.binary_search_by(|m| m.name.cmp(name)).ok();
+    let mut out: Vec<_> = by_name
+        .into_iter()
+        .filter_map(|(name, list)| {
+            let i = u32::try_from(place(&name)?).ok()?;
+            Some((sc_core::id::LibCellId::new(i), list))
+        })
+        .collect();
+    out.sort_unstable();
+    out
 }
 
 fn io_error(path: &Path, what: &str, e: &std::io::Error) -> Diagnostic {

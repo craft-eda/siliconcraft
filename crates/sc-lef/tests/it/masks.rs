@@ -100,7 +100,7 @@ fn a_bad_layer_mask_shift_is_an_error() {
 }
 
 #[test]
-fn shapes_keep_their_mask_and_the_spacing_override_of_their_obstruction_layer() {
+fn shapes_keep_their_mask_and_the_spacing_of_their_obstruction_layer() {
     let src = "VERSION 5.8 ;\nVIA v\n LAYER c ;\n RECT MASK 2 0 0 1 1 ;\n RECT 2 0 3 1 ;\n \
                POLYGON MASK 1 0 0 1 0 1 1 ;\nEND v\nMACRO m\n OBS\n  LAYER a SPACING 0.1 ;\n  \
                RECT 0 0 1 1 ;\n  POLYGON 0 0 1 0 1 1 ;\n  LAYER b ;\n  RECT 0 0 1 1 ;\n  LAYER a \
@@ -110,13 +110,9 @@ fn shapes_keep_their_mask_and_the_spacing_override_of_their_obstruction_layer() 
     let masks: Vec<_> = l.rects.iter().map(|r| r.mask).collect();
     assert_eq!(masks, [Some(2), None]);
     assert_eq!(l.polygons[0].mask, Some(1));
-    let over: Vec<_> = lef.macros[0]
-        .obs
-        .iter()
-        .map(|s| s.spacing_override)
-        .collect();
-    assert_eq!(over, [true, false, false]);
-    assert!(lef.macros[0].obs_polygons[0].spacing_override);
+    let over: Vec<_> = lef.macros[0].obs.iter().map(|s| s.spacing).collect();
+    assert_eq!(over, [Some(0.1), None, None]);
+    assert_eq!(lef.macros[0].obs_polygons[0].spacing, Some(0.1));
 }
 
 fn routing(property: &str, value: &str) -> String {

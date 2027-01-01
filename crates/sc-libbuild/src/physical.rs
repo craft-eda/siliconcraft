@@ -729,14 +729,15 @@ pub(crate) fn cell_sites(
 ///
 /// Electrical fields keep their defaults. Each cell LEF's own `DATABASE MICRONS` must divide
 /// `dbu` (`LB0006`).
-pub(crate) fn masters(
+pub(crate) fn masters_of(
     lefs: &[(&str, &Lef)],
     dbu: DbuPerMicron,
     layers: &[Layer],
     sites: &[Site],
     ctx: &mut Ctx,
-) -> Vec<Master> {
+) -> Masters {
     let mut out: Vec<Master> = Vec::new();
+    let mut router_only = Vec::new();
     let mut seen: HashSet<&str> = HashSet::new();
     for &(file, lef) in lefs {
         if let Some(m) = lef
@@ -762,12 +763,56 @@ pub(crate) fn masters(
                 );
                 continue;
             }
-            out.push(master(m, file, dbu, layers, sites, ctx));
+            let (master, none) = master(m, file, dbu, layers, sites, ctx);
+            if !none.is_empty() {
+                router_only.push((master.name.clone(), none));
+            }
+            out.push(master);
         }
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
+    (out, router_only)
+}
+
+/// The widths of `LEF58_MINWIDTH ... WRONGDIRECTION` that are more than the width of their layer.
+pub(crate) fn wrong_way_widths(
+    tech: &Lef,
+    file: &str,
+    dbu: DbuPerMicron,
+    layers: &[Layer],
+    ctx: &mut Ctx,
+) -> Vec<(LayerId, Dbu)> {
+    let mut out = Vec::new();
+    for (i, l) in layers.iter().enumerate() {
+        let src = tech.layers.iter().find(|s| s.name == l.name);
+        let Some((src, width)) = src.and_then(|s| Some((s, s.rules.wrong_way_min_width?))) else {
+            continue;
+        };
+        let width = conv(dbu, width, file, src.span, "LEF58_MINWIDTH", ctx);
+        if width > l.width
+            && let Ok(i) = u32::try_from(i)
+        {
+            out.push((LayerId::new(i), width));
+        }
+    }
     out
 }
+
+/// The cells of [`masters_of`] alone.
+#[cfg(test)]
+pub(crate) fn masters(
+    lefs: &[(&str, &Lef)],
+    dbu: DbuPerMicron,
+    layers: &[Layer],
+    sites: &[Site],
+    ctx: &mut Ctx,
+) -> Vec<Master> {
+    masters_of(lefs, dbu, layers, sites, ctx).0
+}
+
+/// The cells by name, and for those that have any the places in their obstructions of the ones with
+/// the spacing 0.
+pub(crate) type Masters = (Vec<Master>, Vec<(String, Vec<u32>)>);
 
 /// The origin and the structure of a macro (LEF/DEF 6.0 p23, Macro): `ORIGIN` shifts the
 /// geometry, which `Geo` already did, and the first `FOREIGN` gives the structure name, the
@@ -846,7 +891,7 @@ fn master(
     layers: &[Layer],
     sites: &[Site],
     ctx: &mut Ctx,
-) -> Master {
+) -> (Master, Vec<u32>) {
     let geo = Geo {
         dbu,
         layers,
@@ -957,15 +1002,26 @@ fn master(
     }
     pins.sort_by(|a, b| a.name.cmp(&b.name));
     let owner = format!("macro {} OBS", m.name);
-    let mut obstructions: Vec<Shape> = m
-        .obs
-        .iter()
-        .filter_map(|s| geo.shape(s, &owner, ctx))
-        .collect();
-    for poly in &m.obs_polygons {
-        obstructions.extend(geo.polygon(poly, &owner, true, ctx));
+    let mut obstructions: Vec<Shape> = Vec::with_capacity(m.obs.len());
+    let mut router_only = Vec::new();
+    let mut add = |shapes: &mut dyn Iterator<Item = Shape>, spacing: Option<f64>| {
+        let from = obstructions.len();
+        obstructions.extend(shapes);
+        // A shape that others may touch is no metal: it keeps the router out.
+        if spacing == Some(0.0) {
+            router_only.extend((from..obstructions.len()).filter_map(|i| u32::try_from(i).ok()));
+        }
+    };
+    for s in &m.obs {
+        add(&mut geo.shape(s, &owner, ctx).into_iter(), s.spacing);
     }
-    Master {
+    for poly in &m.obs_polygons {
+        add(
+            &mut geo.polygon(poly, &owner, true, ctx).into_iter(),
+            poly.spacing,
+        );
+    }
+    let master = Master {
         name: m.name.clone(),
         class,
         size,
@@ -995,7 +1051,8 @@ fn master(
         low_power: sc_db::library::MasterLowPower::default(),
         fixed_mask: m.fixed_mask,
         mask_shift: mask_shift(m, file, layers, ctx),
-    }
+    };
+    (master, router_only)
 }
 
 #[cfg(test)]

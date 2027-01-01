@@ -46,6 +46,7 @@ fn one_cell_libs() -> sc_db::LibSet {
         fixed_mask: false,
         mask_shift: Vec::new(),
         rcx_rules: None,
+        extra: sc_db::library::LibraryExtra::default(),
         route: RouteRules::default(),
         name: "t".into(),
         dbu_per_micron: 1000,

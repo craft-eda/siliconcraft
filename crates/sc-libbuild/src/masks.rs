@@ -175,8 +175,8 @@ pub(crate) fn unmasked(
                 let rects = p.shapes.iter().map(|s| (&s.layer, s.mask, s.span));
                 rects.chain(p.polygons.iter().map(|s| (&s.layer, s.mask, s.span)))
             });
-            let obs = m.obs.iter().filter(|s| !s.spacing_override);
-            let obs_polygons = m.obs_polygons.iter().filter(|s| !s.spacing_override);
+            let obs = m.obs.iter().filter(|s| s.spacing.is_none());
+            let obs_polygons = m.obs_polygons.iter().filter(|s| s.spacing.is_none());
             let shapes = pins
                 .chain(obs.map(|s| (&s.layer, s.mask, s.span)))
                 .chain(obs_polygons.map(|s| (&s.layer, s.mask, s.span)));

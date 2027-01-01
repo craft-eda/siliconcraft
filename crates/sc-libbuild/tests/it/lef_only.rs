@@ -181,3 +181,56 @@ fn tables_that_do_not_fit_the_routing_layers_are_refused_with_their_own_codes() 
         "{e:#?}"
     );
 }
+
+/// Breaks when the library loses which obstructions are for the router only or the width of wires
+/// against the direction, or takes another shape for one.
+#[test]
+fn the_library_keeps_what_the_extraction_needs_of_the_lef() {
+    let d = Path::new(env!("CARGO_TARGET_TMPDIR")).join("lef_only/extra");
+    std::fs::create_dir_all(&d).unwrap();
+    let text = std::fs::read_to_string(lef("two_mask_tech.lef")).unwrap();
+    let text = text
+        .replacen(
+            "PROPERTYDEFINITIONS\n",
+            "PROPERTYDEFINITIONS\n  LAYER LEF58_MINWIDTH STRING ;\n",
+            1,
+        )
+        .replace(
+            "END m3\n",
+            "  PROPERTY LEF58_MINWIDTH \"MINWIDTH 0.3 WRONGDIRECTION ;\" ;\nEND m3\n",
+        );
+    let tech = d.join("tech.lef");
+    std::fs::write(&tech, text).unwrap();
+    let cells = d.join("cells.lef");
+    std::fs::write(
+        &cells,
+        "VERSION 5.8 ;\nMACRO late\n CLASS CORE ;\n SIZE 1 BY 1 ;\n OBS\n  LAYER m3 ;\n   RECT 0 0 1 0.2 ;\n  LAYER m3 SPACING 0 ;\n   RECT 0 0 1 1 ;\n   RECT 0 0 1 0.5 ;\n  LAYER m3 SPACING 0.1 ;\n   RECT 0 0.4 1 0.6 ;\n  LAYER m2 EXCEPTPGNET SPACING 0 ;\n   RECT 0 0 1 1 ;\n END\nEND late\nMACRO early\n CLASS CORE ;\n SIZE 1 BY 1 ;\nEND early\nEND LIBRARY\n",
+    )
+    .unwrap();
+    let built = build_files_multi(
+        &[],
+        &tech,
+        &[cells],
+        &d.join("out.sclib"),
+        &FitKnobs::default(),
+        &TechRc::default(),
+        &[],
+        "test",
+    )
+    .unwrap_or_else(|d| panic!("{d:#?}"));
+    let lib = decode(&built.bytes).unwrap().0;
+    assert_eq!(lib, built.library);
+    let m3 = lib.layers.iter().position(|l| l.name == "m3").unwrap();
+    let id = |i: usize| u32::try_from(i).unwrap();
+    assert_eq!(
+        lib.extra.wrong_way_widths,
+        [(sc_core::id::LayerId::new(id(m3)), 300)]
+    );
+    // The cells are in the order of their names.
+    let late = lib.masters.iter().position(|m| m.name == "late").unwrap();
+    assert_eq!(late, 1);
+    assert_eq!(
+        lib.extra.router_only,
+        [(sc_core::id::LibCellId::new(1), vec![1, 2, 4])]
+    );
+}

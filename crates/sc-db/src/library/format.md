@@ -16,7 +16,7 @@ All integers are little-endian.
 | 76 | body length | 8 |
 | 84 | metadata length | 4 |
 | 88 | metadata (postcard) | metadata length |
-| after | body (postcard of `Library`) | body length |
+| after | body (postcard of `Library`, then that of `LibraryExtra` if it has anything) | body length |
 
 The body is the postcard encoding of `Library`. The metadata block holds the tool
 version and the input paths. It is outside the body hash, so the same output built by another
@@ -198,6 +198,12 @@ section counts, tables and rows; floats by their bits) and the lookup index is b
 load. `Library::rcx_rules` returns them with no further parsing. `validate` rejects tables
 whose metal count differs from the number of routing layers, a table of a metal outside
 `1..=layer_count` and a row value that is not finite.
+
+`Library.extra` has the parts that few technology files give: for a routing layer the width of a wire
+against its direction where that is more than the default width, and for a cell which of its
+obstructions are for the router only. It is no field of the encoding of `Library`: it follows it in the
+body, and a library with nothing of it has no byte for it. `validate` checks that its layers, cells and
+obstructions exist and ascend.
 
 # Routing spacing tables
 

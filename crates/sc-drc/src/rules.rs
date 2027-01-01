@@ -369,7 +369,7 @@ pub struct LayerTech {
     pub right_way_on_grid: Option<RightWayOnGridOnly>,
     /// The layer has a rule for wires against its direction that this checker does not
     /// check: a `LEF58_WIDTHTABLE` with `WRONGDIRECTION` or a `LEF58_SPACING` with
-    /// `WRONGDIRECTION`.
+    /// `WRONGDIRECTION`, or a width of its own for such wires ([`Tech::wrong_way_widths`]).
     pub wrong_direction_rules: bool,
     /// The `MINIMUMCUT` rules.
     pub minimum_cut: Vec<MinimumCut>,
@@ -493,6 +493,16 @@ pub struct Tech {
 }
 
 impl Tech {
+    /// Marks the layers of `libs` on which a wire against the direction has another default width:
+    /// a wire of the width of the layer is too narrow there.
+    pub fn wrong_way_widths(&mut self, libs: &sc_db::LibSet) {
+        for (i, l) in (0..).zip(&mut self.layers) {
+            let id = sc_core::id::LayerId::new(i);
+            l.wrong_direction_rules |=
+                l.kind == LayerKind::Routing && libs.wire_width(id, !l.horizontal) != l.width;
+        }
+    }
+
     /// Compiles the rules of `layers` (the library layers) from `rules` (one entry per layer,
     /// or none) with `dbu_per_um` DBU per micron and the manufacturing grid `grid`. Returns
     /// the notes `DRC0101` for the stored rules that are not checked, in layer order. The

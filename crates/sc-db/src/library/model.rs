@@ -66,6 +66,39 @@ pub struct Library {
     /// of the kit, given to the build as an input and covered by its input hash. `None` for a
     /// library built without them. Read it with [`Library::rcx_rules`].
     pub rcx_rules: Option<Arc<sc_rcx_rules::Rules>>,
+    /// What only some technologies have. It is stored after the rest of the body, and a library
+    /// with nothing of it has no byte for it.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub extra: LibraryExtra,
+}
+
+/// Parts of a library that few technology files give. An empty one takes no byte in a file.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct LibraryExtra {
+    /// `LEF58_MINWIDTH` with `WRONGDIRECTION`: the width of a wire against the direction of its
+    /// layer that gives no width of its own, for the layers where it is more than the default
+    /// width; ascending.
+    pub wrong_way_widths: Vec<(LayerId, Dbu)>,
+    /// The obstructions of a cell with the spacing 0, by cell, as places in
+    /// [`Master::obstructions`]; both ascending. They keep the router out and are no metal.
+    pub router_only: Vec<(LibCellId, Vec<u32>)>,
+}
+
+impl LibraryExtra {
+    /// Whether there is nothing.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The obstructions of `cell` that are for the router only, as places in its list.
+    #[must_use]
+    pub fn router_only(&self, cell: LibCellId) -> &[u32] {
+        self.router_only
+            .binary_search_by_key(&cell, |c| c.0)
+            .map_or(&[], |i| &self.router_only[i].1)
+    }
 }
 
 impl Library {

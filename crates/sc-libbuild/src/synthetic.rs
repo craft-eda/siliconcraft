@@ -410,6 +410,7 @@ pub fn build_synthetic(
         fixed_mask: false,
         mask_shift: Vec::new(),
         rcx_rules: None,
+        extra: sc_db::library::LibraryExtra::default(),
     };
     let meta = Meta {
         tool_version: tool_version.to_owned(),

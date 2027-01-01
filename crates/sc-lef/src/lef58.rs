@@ -313,9 +313,8 @@ impl Reader<'_> {
             // So has `SPACING`.
             "SPACING" if on == On::Cut => None,
             "SPACING" | "EOLKEEPOUT" | "CORNERSPACING" | "WIDTHTABLE" | "PITCH"
-            | "RIGHTWAYONGRIDONLY" | "RECTONLY" | "AREA" | "ENCLOSUREWITHEOL" | "LINEENDGAP" => {
-                Some(On::Routing)
-            }
+            | "RIGHTWAYONGRIDONLY" | "RECTONLY" | "AREA" | "ENCLOSUREWITHEOL" | "LINEENDGAP"
+            | "MINWIDTH" => Some(On::Routing),
             _ => Some(On::Cut),
         };
         if want.is_some_and(|w| w != on) {
@@ -425,6 +424,7 @@ impl Reader<'_> {
             "RECTONLY" => self.p_rect_only(c, rules),
             "AREA" => self.p_area(c, rules),
             "ENCLOSUREWITHEOL" => self.p_eol_enclosure(c, rules, own_name),
+            "MINWIDTH" => self.p_min_width(c, rules),
             "CUTCLASS" => self.p_cut_class(c, rules),
             "SPACINGTABLE" => self.p_cut_table(c, rules, own_name),
             spacing::CTX => self.p_routing_table(c, rules),
@@ -1191,6 +1191,33 @@ impl Reader<'_> {
             return Err(bad("`LEF58_RIGHTWAYONGRIDONLY` is given twice", c.span).into());
         }
         r.right_way_on_grid_only = Some(RightWayOnGridOnly { check_mask });
+        Ok(())
+    }
+
+    /// `MINWIDTH minWidth [WRONGDIRECTION] ;` (`lefTechLayerMinWidthParser.cpp`). Without
+    /// `WRONGDIRECTION` the rule is lost.
+    fn p_min_width(&self, c: &mut Cur<'_>, r: &mut Rules) -> Result<(), Fail> {
+        const CTX: &str = "LEF58_MINWIDTH";
+        self.first58(c, CTX, "MINWIDTH")?;
+        let width = self.c_num(c)?;
+        if c.done() {
+            return Err(Self::lost_fail(
+                "LEF58_MINWIDTH RIGHT DIRECTION",
+                "MINWIDTH",
+                c.span,
+            ));
+        }
+        if !self.c_eat(c, "WRONGDIRECTION") {
+            return Err(self.stray58(c, CTX));
+        }
+        self.end58(c, CTX)?;
+        if r.wrong_way_min_width.is_some() {
+            return Err(bad("`LEF58_MINWIDTH` is given twice for a direction", c.span).into());
+        }
+        if width <= 0.0 {
+            return Err(bad("the width of `MINWIDTH` is not positive", c.span).into());
+        }
+        r.wrong_way_min_width = Some(width);
         Ok(())
     }
 

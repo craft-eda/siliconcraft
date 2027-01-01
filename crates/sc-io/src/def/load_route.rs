@@ -972,7 +972,7 @@ impl<'a> Loader<'a> {
                                     Some(v) => v,
                                     None => match rule {
                                         Some(r) => self.rule_width(r, walk.layer, *span)?,
-                                        None => self.libs.layers()[walk.layer.index()].width,
+                                        None => self.libs.wire_width(walk.layer, q.y == p.y),
                                     },
                                 };
                                 plan.segs.push((
@@ -1829,6 +1829,42 @@ mod tests {
         stripped.nets = Some(Vec::new());
         stripped.conns = Vec::new();
         assert_eq!(def, stripped);
+    }
+
+    /// Breaks when a wire against the direction of its layer gets the width of the layer although the
+    /// technology has another one for it, when a wire along the direction or under a rule gets that
+    /// one, or when the writer takes another width for granted than the reader gives.
+    #[test]
+    fn a_wire_against_the_direction_has_its_own_default_width() {
+        let m1 = LayerId::new(0);
+        let wide = || {
+            let mut set = crate::def::load::tests::libs();
+            let mut lib = (*set.libs[0].library).clone();
+            lib.extra.wrong_way_widths = vec![(m1, 280)];
+            set.libs[0].library = std::sync::Arc::new(lib);
+            let mut db = sc_db::Db::new();
+            let mut t = db.begin();
+            t.set_libs(set).unwrap();
+            let _ = t.commit("libs");
+            db
+        };
+        let src = body(
+            "NONDEFAULTRULES 1 ;\n - rule + LAYER M1 WIDTH 50 ;\nEND NONDEFAULTRULES\nNETS 2 ;\n - n + ROUTED M1 ( 0 0 ) ( 1000 0 ) NEW M1 ( 0 0 ) ( 0 1000 ) NEW M2 ( 0 0 ) ( 0 1000 ) ;\n - r + NONDEFAULTRULE rule + ROUTED M1 ( 0 2000 ) ( 0 3000 ) ;\nEND NETS\n",
+        );
+        let widths = |db: &mut sc_db::Db| {
+            let mut txn = db.begin();
+            load(&mut parse(&src), opts(), &mut txn).unwrap();
+            let g = &txn.design().segs;
+            let found: Vec<i32> = (0..g.len()).map(|r| *g.width.get(r)).collect();
+            let _ = txn.commit("def");
+            found
+        };
+        // The layers run along x and are 140 units wide.
+        assert_eq!(widths(&mut db_with_libs()), [140, 140, 140, 100]);
+        let mut db = wide();
+        assert_eq!(widths(&mut db), [140, 280, 140, 100]);
+        let libs = db.snapshot().design.libs.clone().unwrap();
+        assert_eq!([true, false].map(|x| libs.wire_width(m1, x)), [140, 280]);
     }
 
     /// The wire widths of a net under a non-default rule: the rule, `TAPER` the default of the

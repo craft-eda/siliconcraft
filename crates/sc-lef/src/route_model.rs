@@ -70,6 +70,9 @@ pub struct LayerRules {
     pub right_way_on_grid_only: Option<RightWayOnGridOnly>,
     /// `LEF58_RECTONLY`.
     pub rect_only: Option<RectOnly>,
+    /// `LEF58_MINWIDTH` with `WRONGDIRECTION`: the least width of a wire against the direction of
+    /// the layer.
+    pub wrong_way_min_width: Option<f64>,
     /// A `LEF58_SPACING` clause with `WRONGDIRECTION` was in the file. The rule itself is
     /// lost (note `LEF0003`); the flag tells a router that wires against the direction of
     /// the layer that the layer has such a rule.

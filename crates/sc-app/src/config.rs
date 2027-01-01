@@ -1303,6 +1303,7 @@ mod tests {
             fixed_mask: false,
             mask_shift: Vec::new(),
             rcx_rules: None,
+            extra: sc_db::library::LibraryExtra::default(),
             route: sc_db::library::RouteRules::default(),
             name: "t".into(),
             dbu_per_micron: 1000,

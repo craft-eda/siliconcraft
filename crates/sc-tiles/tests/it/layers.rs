@@ -206,6 +206,7 @@ fn libset_full(dbu: u32, block: bool, io: bool) -> LibSet {
         fixed_mask: false,
         mask_shift: Vec::new(),
         rcx_rules: None,
+        extra: sc_db::library::LibraryExtra::default(),
         route,
         name: "t".into(),
         dbu_per_micron: dbu,

@@ -288,6 +288,42 @@ impl LibSet {
         self.libs.first().and_then(|l| l.library.rcx_rules())
     }
 
+    /// The width of a wire on `layer` that gives none: the width of the layer, or the larger one that
+    /// the technology has for a wire against the direction of the layer (`along_x` tells whether
+    /// the wire runs along x).
+    #[must_use]
+    pub fn wire_width(&self, layer: LayerId, along_x: bool) -> Dbu {
+        let Some(l) = self.layers().get(layer.index()) else {
+            return 0;
+        };
+        let against = match l.direction {
+            Some(crate::library::Direction::Horizontal) => !along_x,
+            Some(crate::library::Direction::Vertical) => along_x,
+            _ => false,
+        };
+        let wide = self.libs.first().filter(|_| against).and_then(|f| {
+            let list = &f.library.extra.wrong_way_widths;
+            let i = list.binary_search_by_key(&layer, |w| w.0).ok()?;
+            Some(list[i].1)
+        });
+        wide.unwrap_or(l.width)
+    }
+
+    /// The obstructions of `cell` that are for the router only, as places in
+    /// [`Master::obstructions`], ascending.
+    #[must_use]
+    pub fn router_only(&self, cell: LibCellId) -> &[u32] {
+        let mut rest = cell.raw();
+        for l in &self.libs {
+            let n = u32::try_from(l.library.masters.len()).unwrap_or(u32::MAX);
+            if rest < n {
+                return l.library.extra.router_only(LibCellId::new(rest));
+            }
+            rest -= n;
+        }
+        &[]
+    }
+
     /// The layers. A [`LayerId`] is an index into this list.
     #[must_use]
     pub fn layers(&self) -> &[Layer] {
@@ -473,6 +509,7 @@ pub(crate) mod testlib {
             fixed_mask: false,
             mask_shift: Vec::new(),
             rcx_rules: None,
+            extra: crate::library::LibraryExtra::default(),
             route: crate::library::RouteRules::default(),
             name: name.to_owned(),
             dbu_per_micron: 1000,

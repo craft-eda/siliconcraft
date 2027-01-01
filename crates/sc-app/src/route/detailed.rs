@@ -1127,6 +1127,7 @@ pub(super) fn prepare(
         libs.dbu_per_micron(),
         libs.manufacturing_grid(),
     );
+    tech.wrong_way_widths(libs);
     for n in notes {
         ctx.env.emit(n);
     }

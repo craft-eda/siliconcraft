@@ -284,6 +284,25 @@ fn corner_spacing_reads_both_corners() {
     );
 }
 
+/// Breaks when the width against the direction is lost, the one along it is taken for it, or its loss
+/// is not said.
+#[test]
+fn the_width_of_wires_against_the_direction() {
+    let (r, d) = routing(
+        "LEF58_MINWIDTH",
+        "MINWIDTH 0.05 ; MINWIDTH 0.1 WRONGDIRECTION ;",
+    );
+    assert_eq!(r.wrong_way_min_width, Some(0.1));
+    let lost: Vec<_> = d
+        .iter()
+        .filter(|d| d.message.contains("MINWIDTH"))
+        .collect();
+    assert_eq!(lost.len(), 1, "{d:?}");
+    assert_eq!(lost[0].code().as_str(), "LEF0003");
+    let (r, _) = routing("LEF58_MINWIDTH", "MINWIDTH 0.05 ;");
+    assert_eq!(r.wrong_way_min_width, None);
+}
+
 #[test]
 fn width_table_pitch_on_grid_and_rect_only() {
     let (r, d) = routing(

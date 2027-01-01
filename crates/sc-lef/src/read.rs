@@ -108,8 +108,8 @@ enum Frame {
     },
     Obs {
         layer: Option<String>,
-        /// The current `LAYER` has a `SPACING` clause.
-        spacing: bool,
+        /// The value of the `SPACING` clause of the current `LAYER`.
+        spacing: Option<f64>,
         start: usize,
     },
     Via(Via),
@@ -744,7 +744,7 @@ impl<'a> Reader<'a> {
             }
             _ => Frame::Obs {
                 layer: None,
-                spacing: false,
+                spacing: None,
                 start,
             },
         };
@@ -1572,7 +1572,7 @@ impl<'a> Reader<'a> {
             layer,
             points,
             mask,
-            spacing_override: self.spacing_override(),
+            spacing: self.obs_spacing(),
             span,
         };
         let depth = self.stack.len();
@@ -1623,7 +1623,7 @@ impl<'a> Reader<'a> {
             layer,
             rect,
             mask,
-            spacing_override: self.spacing_override(),
+            spacing: self.obs_spacing(),
             span,
         };
         let depth = self.stack.len();
@@ -1639,8 +1639,11 @@ impl<'a> Reader<'a> {
 }
 
 impl Reader<'_> {
-    fn spacing_override(&self) -> bool {
-        matches!(self.stack.last(), Some(Frame::Obs { spacing: true, .. }))
+    fn obs_spacing(&self) -> Option<f64> {
+        match self.stack.last() {
+            Some(Frame::Obs { spacing, .. }) => *spacing,
+            _ => None,
+        }
     }
 
     /// `LAYER name [clauses] ;` inside `PORT` or `OBS`. A clause that changes the geometry is
@@ -1654,7 +1657,7 @@ impl Reader<'_> {
             *layer = Some(v);
         }
         if let Some(Frame::Obs { spacing, .. }) = self.stack.last_mut() {
-            *spacing = false;
+            *spacing = None;
         }
         let clause_ctx = if ctx == "PORT" {
             "PORT LAYER"
@@ -1691,14 +1694,16 @@ impl Reader<'_> {
                 return Ok(());
             }
             if ctx == "OBS" && matches!(row.name, "SPACING" | "DESIGNRULEWIDTH") {
-                // The value follows; the library keeps no spacing of an obstruction.
+                // The value follows. The library keeps whether a spacing is 0, no other value.
                 let name = row.name;
                 let value = rest
                     .next()
                     .ok_or_else(|| bad(format!("`{name}` needs a value"), t.span()))?;
-                self.float(*value)?;
-                if let Some(Frame::Obs { spacing, .. }) = self.stack.last_mut() {
-                    *spacing |= name == "SPACING";
+                let value = self.float(*value)?;
+                if let Some(Frame::Obs { spacing, .. }) = self.stack.last_mut()
+                    && name == "SPACING"
+                {
+                    *spacing = Some(value);
                 }
             }
             self.tally

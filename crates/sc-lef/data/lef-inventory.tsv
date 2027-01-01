@@ -591,6 +591,9 @@ FROMBELOW	LEF58_ENCLOSUREWITHEOL	5.8	LEF/DEF 5.8 (November 2024) p639, Layer (Ro
 ENCLOSURE	LEF58_ENCLOSUREWITHEOL	5.8	LEF/DEF 5.8 (November 2024) p639, Layer (Routing); LEF/DEF 6.0 (November 2024) p640, Layer (Routing)	
 EXCEPTLINEENDSPACING	LEF58_ENCLOSUREWITHEOL	5.8	LEF/DEF 5.8 (November 2024) p639, Layer (Routing); LEF/DEF 6.0 (November 2024) p640, Layer (Routing)	
 ENCLOSURESPACING	LEF58_ENCLOSUREWITHEOL	5.8	LEF/DEF 5.8 (November 2024) p639, Layer (Routing); LEF/DEF 6.0 (November 2024) p640, Layer (Routing)	
+MINWIDTH	LEF58_MINWIDTH	extra	grammar of the OpenROAD odb parser lefTechLayerMinWidthParser.cpp at the pinned commit; no published reference defines it	
+WRONGDIRECTION	LEF58_MINWIDTH	extra	grammar of the OpenROAD odb parser lefTechLayerMinWidthParser.cpp at the pinned commit; no published reference defines it	
+MINWIDTH	LEF58_MINWIDTH RIGHT DIRECTION	extra	grammar of the OpenROAD odb parser lefTechLayerMinWidthParser.cpp at the pinned commit; no published reference defines it	the statement without WRONGDIRECTION
 RECTONLY	LEF58_RECTONLY	5.8	LEF/DEF 5.8 p373, Layer (Routing)	
 EXCEPTNONCOREPINS	LEF58_RECTONLY	extra	grammar of the OpenROAD odb parser lefTechLayerRectOnlyParser.cpp at the pinned commit; no published reference defines it	
 TYPE	LEF58_TYPE	5.8	LEF/DEF 5.8 p312, Layer (Masterslice or Overlap)	

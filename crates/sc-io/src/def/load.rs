@@ -2070,6 +2070,7 @@ pub(in crate::def) mod tests {
             fixed_mask: false,
             mask_shift: Vec::new(),
             rcx_rules: None,
+            extra: sc_db::library::LibraryExtra::default(),
             route: sc_db::library::RouteRules {
                 vias: vec![sc_db::library::ViaDef {
                     name: "VIA12".to_owned(),

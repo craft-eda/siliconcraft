@@ -892,7 +892,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DEF0217,
         summary: "wire width cannot be written in DEF 5.8",
-        explanation: "A regular wire is not as wide as the default width of its layer. DEF 5.8 gives such a width only through a non-default rule, which the writer does not write; DEF 6.0 writes `WIDTH`. The message names the net. Write DEF 6.0. Severity: error.",
+        explanation: "A regular wire is not as wide as the default width of its layer and direction. DEF 5.8 gives such a width only through a non-default rule, which the writer does not write; DEF 6.0 writes `WIDTH`. The message names the net. Write DEF 6.0. Severity: error.",
     },
     CodeInfo {
         code: DEF0218,

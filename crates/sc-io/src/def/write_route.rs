@@ -159,7 +159,8 @@ impl Writer<'_> {
             let st = status(r.status);
             match r.form {
                 SegForm::Path => {
-                    let default = self.libs.layers()[r.layer.index()].width;
+                    // What the reader gives a wire without a width.
+                    let default = self.libs.wire_width(r.layer, r.a.y == r.b.y);
                     let width = if r.width == default {
                         String::new()
                     } else if self.six {

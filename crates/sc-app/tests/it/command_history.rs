@@ -713,6 +713,7 @@ fn tiny_library(path: &std::path::Path) {
         fixed_mask: false,
         mask_shift: Vec::new(),
         rcx_rules: None,
+        extra: sc_db::library::LibraryExtra::default(),
         name: "fixture".into(),
         dbu_per_micron: 1000,
         manufacturing_grid: 1,
