@@ -350,6 +350,19 @@ Wires of non-default widths are given masks as default wires; the router makes n
 
 **Cost.** One mask per line of a window on a masked layer, and one more pass over the shapes with a mask in the marks. A design without masked layers keeps its routes byte for byte.
 
+**Own metal.** The marks ask nothing of a net about its own metal, and no patch fills a notch between two of its shapes. A same-mask spacing wider than the notch between two via pads and the wire that joins them therefore stays a violation of that net. Revisit when: a technology has such a spacing.
+
+**Evidence.** Ibex placed on sky130 by our flow, `route.global` on tiles of 6.9 um over `met1` to `met5`, `route.detailed` with default knobs, one 16-slot batch host with a load average of 10 to 27 from other jobs, runs back to back. The two-mask variants are the public kit with `MASK 2` added to `met1` and `met2`, invented `SPACINGTABLE PARALLELRUNLENGTH SAMEMASK` values, and the tracks of `floorplan.tracks`. "Without the rules" is a build whose router reads no mask and still writes the masks of the tracks. Violations are those of `route.check` on the routed design.
+
+| Run | Violations without the rules | Violations with them | Wall at 8 threads | CPU | Peak RSS |
+|---|---|---|---|---|---|
+| The kit as it is, before and with masks in the router | 0 | 0 | 43.8, 44.6 s and 44.3, 45.3 s | 288, 291 s and 290, 295 s | 1.4 GB both |
+| Two masks, no same-mask table | 0 | 0 | 47.3 s and 48.8 s | 312 and 321 s | 1.4 GB both |
+| Same-mask spacing 0.15 um on both layers | 5 768 | 7 | 45.4 s and 63.5 s | 299 and 399 s | 1.4 GB both |
+| 0.28 um on `met1`, 0.40 um on `met2` | 64 447 | 10 886 | 47 s and 4 514 s | 309 and 9 793 s | 1.4 and 6.0 GB |
+
+The kit as it is gives the same DEF and violation files, byte for byte, before and with masks in the router, and at 1 and 8 threads (273 s and 274 s, 0.48 GB at 1 thread). The variant of 0.15 um gives the same DEF at 1 and 8 threads (362 s at 1). Its 7 violations and 9 353 of the 10 886 of the last row are between shapes of one net. The last row also ends by the stall rule: its spacing is wider than the notches that pads and wires of one net make on these pitches, and the repair spends its rows on them.
+
 ## The rule checker (sc-drc)
 
 The router asks [`sc-drc`](/design/routing/rule-checker/) for rule values during the search and for violations of a region after each pass; there is no second implementation of a rule. It also runs alone, as `route.check`, and its page has its rules, windows and gate.
