@@ -356,7 +356,8 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EQV0319,
         summary: "clock port not found or not one bit",
-        explanation: "The port named as the clock is not an input port of the top module, or \
+        explanation: "The port named as the clock is not an input port of the top module or a \
+                      bit of one (`port[2]`, where bit 0 is the least significant bit), or \
                       it is not one bit wide. The message names the port and the reason. \
                       Severity: error.",
     },

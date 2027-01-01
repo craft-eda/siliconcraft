@@ -922,3 +922,72 @@ fn a_multiplexer_of_clocks_with_a_held_selector_is_a_wire() {
         assert_eq!(status, RunStatus::Different, "{:?}", r.diagnostics);
     }
 }
+
+const TAG: Gold = Gold {
+    name: "net_clk_tag",
+    clocks: &["clk_i", "tag_i[2]"],
+    resets: &[],
+};
+
+const TAG_NET: &str = "module net_clk_tag (clk_i, tag_i, q_o);
+  input clk_i;
+  input [2:0] tag_i;
+  output q_o;
+  wire op, sent, d;
+  sky130_fd_sc_hd__dfxtp_1 \\u_client/op_q_reg (.CLK(tag_i[2]), .D(tag_i[1]), .Q(op));
+  sky130_fd_sc_hd__mux2_1 m0 (.A0(sent), .A1(tag_i[0]), .S(op), .X(d));
+  sky130_fd_sc_hd__dfxtp_1 \\u_client/out_o_reg (.CLK(tag_i[2]), .D(d), .Q(sent));
+  sky130_fd_sc_hd__dfxtp_1 q_o_reg (.CLK(clk_i), .D(sent), .Q(q_o));
+endmodule
+";
+
+/// A clock that is a member of a struct port is named by its bit. The other members stay data, also between
+/// the edges of the clock.
+#[test]
+fn a_clock_is_a_bit_of_a_port() {
+    let (clocks, _, verdict) = equivalent(&TAG, TAG_NET);
+    assert_eq!(
+        clocks,
+        "a step is any set of these clock edges, in every order: posedge clk_i, posedge tag_i[2]"
+    );
+    assert!(
+        verdict.contains(r#""edge":"posedge tag_i[2]""#),
+        "{verdict}"
+    );
+    // The members in each other's place, a flop on the other clock, and one on the other edge.
+    for (from, to) in [
+        (".D(tag_i[1])", ".D(tag_i[0])"),
+        (".A1(tag_i[0])", ".A1(tag_i[1])"),
+        ("out_o_reg (.CLK(tag_i[2])", "out_o_reg (.CLK(clk_i)"),
+        ("op_q_reg (.CLK(tag_i[2])", "op_q_reg (.CLK(not_clk)"),
+    ] {
+        assert!(TAG_NET.contains(from));
+        let inverter =
+            "  wire not_clk;\n  sky130_fd_sc_hd__inv_1 u0 (.A(tag_i[2]), .Y(not_clk));\nendmodule";
+        let wrong = TAG_NET.replace(from, to).replace("endmodule", inverter);
+        let (edges, wave) = different(&TAG, &wrong);
+        assert!(edges.contains("posedge tag_i[2]"), "{edges}");
+        assert!(wave.contains("in.tag_i[0]"), "{wave}");
+    }
+}
+
+/// The port as a whole is no clock, and the refusal names the bit that the run lacks.
+#[test]
+fn a_bit_of_a_port_that_clocks_a_register_has_to_be_named() {
+    for (port, code, text) in [
+        ("tag_i", "EQV0319", "the clock port `tag_i` has width 3"),
+        ("tag_i[1]", "EQV0317", "the input port `tag_i[2]`"),
+        ("tag_i[3]", "EQV0319", "no input port `tag_i[3]`"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut j = job(d.path(), &TAG, TAG_NET);
+        let ClockSpec::Several(ports) = &mut j.clock else {
+            panic!("a list of clocks");
+        };
+        ports[1].port = port.to_owned();
+        let r = run_netlist(&j, &no_runner(), &FakeMeter::open());
+        assert_eq!(r.verdict.status(), RunStatus::Refused);
+        let found = message(&r, code);
+        assert!(found.contains(text), "{found}");
+    }
+}

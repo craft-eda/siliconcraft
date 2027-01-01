@@ -643,18 +643,20 @@ fn flip(e: Edge) -> Edge {
     }
 }
 
-/// The input port of the top that the one-bit signal `s` comes from through wiring, inverters and clock gates.
-fn port_behind<'a>(
-    flat: &'a Flat,
-    driver: &HashMap<SigId, usize>,
-    mut s: SigId,
-) -> Option<&'a str> {
+/// The input port of the top, or the bit of one, that the one-bit signal `s` comes from through wiring, inverters
+/// and clock gates, as a run names it ([`crate::clock_bits`]).
+fn port_behind(flat: &Flat, driver: &HashMap<SigId, usize>, mut s: SigId) -> Option<String> {
     let fm = &flat.module;
     let mut b = 0;
     // A chain is no longer than the design, and a cycle ends here too.
     for _ in 0..=fm.sigs.len() {
         if let Some((name, _)) = flat.inputs.iter().find(|i| i.1 == s) {
-            return Some(name);
+            let is_bit = flat.width(s) > 1;
+            return Some(if is_bit {
+                format!("{name}[{b}]")
+            } else {
+                name.clone()
+            });
         }
         (s, b) = if let Some(g) = fm.clock_gates.iter().find(|g| g.gclk == s) {
             (g.clk, 0)
@@ -875,7 +877,7 @@ pub(crate) fn trace(
             format!("{label} is not clocked by a clock of the run or a clock gated from it");
         if let Some(port) = port_behind(flat, &driver, clk) {
             text.push_str(": the run does not name the input port `");
-            text.push_str(port);
+            text.push_str(&port);
             text.push_str("` that clocks it");
         } else {
             text.push_str(": no input port clocks it, but a register, logic or a constant does");

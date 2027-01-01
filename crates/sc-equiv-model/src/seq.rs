@@ -1288,7 +1288,10 @@ pub(crate) fn clock_nets_of(
                 if w != 1 {
                     diags.push(Diagnostic::new(
                         EQV0319,
-                        format!("the clock port `{port}` has width {w}, but a clock is one bit"),
+                        format!(
+                            "the clock port `{port}` has width {w}, but a clock is one bit: name the \
+                             bit, for example `{port}[0]`"
+                        ),
                     ));
                 }
                 let sig = flat.top_map[p.sig.index()];

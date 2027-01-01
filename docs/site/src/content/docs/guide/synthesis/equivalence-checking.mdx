@@ -122,6 +122,12 @@ knob set equiv.resets {rst_an low rst_bn low}
 
 A clock that the design uses and the run does not name stops the check with `EQV0317`, which names the port.
 
+A clock can be one bit of a wider port, such as a member of a packed struct. Name the bit by its position from the least significant one, as the message does:
+
+```tcl
+knob set equiv.clock {clk_i posedge {tag_i[2]} posedge}
+```
+
 The result holds for every order of the clock edges. The check uses no frequency and no relation between the clocks, so a netlist that is right only for a known relation is undecided. It assumes that each clock runs during the reset: `equiv.reset_steps` is the number of edges that each one has at least while the resets are active. The note `EQV0041` says how many the design needs. When it asks for more than the knob has, set the knob to that number if your system resets that long.
 
 For a difference, `equiv/cex/b<i>.clocks` in `-out_dir` lists the clock edges of each step, and the waveform `b<i>.vcd` beside it shows them.

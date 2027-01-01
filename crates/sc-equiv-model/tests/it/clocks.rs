@@ -778,3 +778,87 @@ fn a_vector_of_clocks_is_no_clock() {
     assert_eq!(found[0].0, "EQV0317", "{found:?}");
     assert!(found[0].1.contains("does not name the input port `d`"));
 }
+
+/// A top whose clock is bit `clk` of the input `tag` of three bits, with the other bits as data. The register on
+/// it reads bit `d`.
+fn tagged(clk: u32, d: u32) -> Model {
+    let mut b = B::new("top");
+    let (tag, _) = (b.input("tag", 3), b.input("rst", 1));
+    let bit = |b: &mut B, lo| b.node(Op::Slice { lo, width: 1 }, &[tag], 1);
+    let (clk, d) = (bit(&mut b, clk), bit(&mut b, d));
+    let (r, q) = b.reg(clk, d, 1);
+    b.0.regs[r].name = RegName::parse("q").unwrap();
+    b.output("y", q);
+    model(vec![b.0])
+}
+
+fn split(gold: &Model, imp: &Model, spec: &MiterSpec) -> [Model; 2] {
+    let [mut g, mut i] = [gold.clone(), imp.clone()];
+    sc_equiv_model::clock_bits::split([&mut g, &mut i], &spec.clock);
+    [g, i]
+}
+
+/// The run names the clock by its bit. The other bits are inputs of the step.
+#[test]
+fn a_clock_is_a_bit_of_an_input_port() {
+    let m = tagged(2, 0);
+    let spec = list(&[("tag[2]", true, true)]);
+    // Without the cut there is no such port, and the port as a whole is no clock.
+    assert_eq!(step(&m, &m, &spec).unwrap_err()[0].0, "EQV0319");
+    let d = step(&m, &m, &list(&[("tag", true, true)])).unwrap_err();
+    assert_eq!(d[0].0, "EQV0319");
+    assert!(d[0].1.contains("for example `tag[0]`"), "{}", d[0].1);
+    let [g, i] = split(&m, &m, &spec);
+    let names: Vec<String> = { g.modules[0].ports.iter().map(|p| p.name.key()) }.collect();
+    assert_eq!(names, ["tag[0]", "tag[1]", "tag[2]", "rst", "y"]);
+    let s = step(&g, &i, &spec).unwrap();
+    let events: Vec<String> = s.clocks.events.iter().map(ToString::to_string).collect();
+    assert_eq!(events, ["posedge tag[2]"]);
+    for data in ["tag[0]", "tag[1]", "rst"] {
+        input_index(&s.aig, data);
+    }
+    // Another bit is not the clock: the message names the bit that is.
+    let other = list(&[("tag[1]", true, true)]);
+    let [g, i] = split(&m, &m, &other);
+    let d = step(&g, &i, &other).unwrap_err();
+    assert_eq!(d[0].0, "EQV0317");
+    assert!(d[0].1.contains("the input port `tag[2]`"), "{}", d[0].1);
+    // Also when the port is not cut.
+    let d = step(&m, &m, &list(&[("rst", true, true)])).unwrap_err();
+    assert_eq!(d[0].0, "EQV0317");
+    assert!(d[0].1.contains("the input port `tag[2]`"), "{}", d[0].1);
+}
+
+/// What `split` leaves alone: a text that is no bit of an input port of both designs, and a port with the name.
+#[test]
+fn a_port_is_cut_in_both_designs_or_in_none() {
+    let m = tagged(2, 0);
+    for no_bit in [
+        "tag[3]", "tag[02]", "tag[+2]", "tag[]", "tag", "rst[1]", "y[0]", "[2]",
+    ] {
+        let [g, i] = split(&m, &m, &list(&[(no_bit, true, true)]));
+        assert_eq!((&g, &i), (&m, &m), "{no_bit}");
+    }
+    let whole = top(&[On::A(Edge::Pos)], None);
+    let spec = list(&[("tag[2]", true, true)]);
+    assert_eq!(split(&m, &whole, &spec), [m.clone(), whole]);
+    // An element of an array of ports has the name of a bit.
+    let mut named = m.clone();
+    let sig = named.modules[0].ports[1].sig;
+    for name in ["tag[2]", "tag[0]"] {
+        let mut b = B::new("top");
+        b.input(name, 1);
+        named.modules[0].ports[1] = b.0.ports[0].clone();
+        named.modules[0].ports[1].sig = sig;
+        assert_eq!(
+            split(&m, &named, &spec),
+            [m.clone(), named.clone()],
+            "{name}"
+        );
+        assert_eq!(
+            split(&named, &m, &spec),
+            [named.clone(), m.clone()],
+            "{name}"
+        );
+    }
+}

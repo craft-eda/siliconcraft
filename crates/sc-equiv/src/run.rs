@@ -1121,10 +1121,18 @@ fn read_record(st: &mut State, rp: &Path) -> Option<()> {
     Some(())
 }
 
-/// Reads and maps both designs. `None` after a refusal (already recorded).
+/// Reads and maps both designs, with the input ports cut that have a clock of the run as one of their bits
+/// (`sc_equiv_model::clock_bits`). `None` after a refusal (already recorded).
 ///
 /// `rules` are the rules of the RTL mapping.
 fn load(cx: &Ctx<'_>, st: &mut State, rules: Rules) -> Option<(Model, Model)> {
+    let (mut gold, mut imp) = load_whole(cx, st, rules)?;
+    sc_equiv_model::clock_bits::split([&mut gold, &mut imp], cx.p.clock);
+    Some((gold, imp))
+}
+
+/// Reads and maps both designs with their ports as they are.
+fn load_whole(cx: &Ctx<'_>, st: &mut State, rules: Rules) -> Option<(Model, Model)> {
     let job = cx.p;
     st.input_hashes.push(("ast".to_owned(), hash(job.ast_json)));
     st.input_hashes

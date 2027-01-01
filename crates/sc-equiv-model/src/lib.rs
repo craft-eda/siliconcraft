@@ -2,6 +2,7 @@
 
 pub mod blast;
 pub mod cells;
+pub mod clock_bits;
 pub mod clock_gate;
 pub mod codes;
 pub mod content;
