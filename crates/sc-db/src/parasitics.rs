@@ -269,7 +269,7 @@ pub fn to_bytes(list: &[Arc<Parasitics>]) -> Result<Vec<u8>, postcard::Error> {
 /// byte with the length of the list, then for each RC corner its name with the number of its
 /// networks, then each network with its net. One pass in parallel measures the encoding of each
 /// piece; a range is made by encoding again the pieces that overlap it. A network of more than
-/// [`BLOCK`] entries is cut into pieces of that many, so the work for a range does not grow with
+/// `BLOCK` entries is cut into pieces of that many, so the work for a range does not grow with
 /// the largest network.
 pub struct Encoder<'a> {
     pieces: Vec<Piece<'a>>,
