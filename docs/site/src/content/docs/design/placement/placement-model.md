@@ -33,6 +33,7 @@ title: Placement model
 | `PLC0103` | lower edge not on a row boundary, or not on a site of its row | Type 2, without its upper edge test for a tall object; the site test is ours |
 | `PLC0104` | overlap with positive area, between objects or with a hard placement blockage | Type 3; two fixed objects are not compared, ours |
 | `PLC0105` | orientation not the row's | ours |
+| `PLC0116` | a cell of an even number of rows on a row of the other supply rail | ours, the rail rule of [@li18, section 2] |
 
 An object taller than a row (our reading of Type 2 for it): its lower edge is on a row boundary, and its upper edge may be inside a row, where the script asks for a boundary, because a macro of a kit has the size of its LEF (the FakeRAM2.0 views of ASAP7 are 84.0 um tall on rows of 0.27 um) and the rows are ours; cells are kept out of that row by the overlap test; every row it touches exists and holds it between its ends; its left edge is on a site of its bottom row; and it takes the orientation of its bottom row. The macros of bigblue3 are whole rows tall (rows are 12 high). A cell shorter than a row is not tested at its upper edge. The width and height of an object follow the orientation given to the checker. A movable object that is outside the rows gets `PLC0102` only.
 

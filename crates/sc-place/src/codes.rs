@@ -72,6 +72,8 @@ pub const WIRE_SUMMARY: Code = Code::note("PLC0113");
 pub const WIRE_RATIO: Code = Code::note("PLC0114");
 /// `place.check` has no routing layer range, so it gives no wire ratio.
 pub const NO_WIRE_RATIO: Code = Code::note("PLC0115");
+/// A cell of an even number of rows starts on a row whose supply rail is not its own.
+pub const RAIL: Code = Code::error("PLC0116");
 
 /// A filler or decap master cannot fill the rows.
 pub const FILL_MASTER: Code = Code::error("PLC1001");
@@ -105,6 +107,10 @@ pub const WINDOW_PARAMS: Code = Code::error("PLC0607");
 pub const WINDOW_FALLBACK: Code = Code::note("PLC0608");
 /// The cells that are not named are not legal.
 pub const WINDOW_NOT_LEGAL: Code = Code::error("PLC0609");
+/// The rows a cell of several rows may start on cannot be derived from its supply rails.
+pub const NO_ROW_FIT: Code = Code::error("PLC0610");
+/// A movable cell of several rows fits nowhere.
+pub const NO_STACKED_ROWS: Code = Code::error("PLC0611");
 
 /// The bin count of the spectral transforms is not a power of two in range.
 pub const BAD_BINS: Code = Code::error("PLC0301");
@@ -202,14 +208,14 @@ pub const NOT_UNIFORM: Code = Code::error("PLC0906");
 
 /// A kind of violation: its code and the name used in metrics (`place.violations.<name>`).
 pub struct Kind {
-    /// The code, `PLC0101` to `PLC0105`.
+    /// The code, `PLC0101` to `PLC0105` or `PLC0116`.
     pub code: Code,
     /// The metric name.
     pub name: &'static str,
 }
 
 /// The kinds of violation of the checker, in the order of the codes.
-pub static KINDS: [Kind; 5] = [
+pub static KINDS: [Kind; 6] = [
     Kind {
         code: FIXED_MOVED,
         name: "fixed_moved",
@@ -229,6 +235,10 @@ pub static KINDS: [Kind; 5] = [
     Kind {
         code: ORIENTATION,
         name: "orientation",
+    },
+    Kind {
+        code: RAIL,
+        name: "rail",
     },
 ];
 
@@ -343,7 +353,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: NOT_LEGAL_YET,
         summary: "placement not legal yet",
-        explanation: "`place.check` ran with `require: report` on a placement with violations, as for an intermediate placement before legalisation. The message gives the count of each kind of violation that was found (and `tap_far`, the cells too far from a tap, when the tap check ran), and a lower bound where the overlap search stopped at its pair cap. The step succeeds. With `require: legal` the same violations are the errors `PLC0101` to `PLC0105`. Severity: note.",
+        explanation: "`place.check` ran with `require: report` on a placement with violations, as for an intermediate placement before legalisation. The message gives the count of each kind of violation that was found (and `tap_far`, the cells too far from a tap, when the tap check ran), and a lower bound where the overlap search stopped at its pair cap. The step succeeds. With `require: legal` the same violations are the errors `PLC0101` to `PLC0105` and `PLC0116`. Severity: note.",
+    },
+    CodeInfo {
+        code: RAIL,
+        summary: "cell of an even number of rows is on a row of the other supply rail",
+        explanation: "A movable cell whose height is an even number of rows has the same supply rail (power or ground) at its lower and upper edge, so it fits every second row only. The cell starts on a row whose lower rail is the other one. The rail of a cell edge is the use of the supply pin whose shape lies on that edge; the rail of a row is that of the core cells of one row of the row site, turned with the row orientation. A cell whose rails cannot be derived is not tested. The report gives the count and the first ten names. Severity: error.",
     },
     CodeInfo {
         code: NO_LIBRARY_SET,
@@ -442,8 +457,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: MULTI_ROW_NOT_LEGAL,
-        summary: "movable object taller than a row is not legal",
-        explanation: "A movable object taller than a row is not on a row boundary and a site, not inside the rows, or overlaps a fixed object, a blockage or another such object. Row legalisation keeps a legal one as an obstacle and does not move it. The message names the object and its location. Legalise such objects before this step. Severity: error.",
+        summary: "movable object taller than a row that the run does not place is not legal",
+        explanation: "A movable object taller than a row that the legalisation run does not place is not on a row boundary and a site of rows of its orientation and supply rail, not inside the rows, or overlaps a fixed object, a blockage or another such object. Legalisation never places a block, a master whose height is not a whole number of rows, or a master without a supply pin shape on its lower and its upper edge (its rows cannot be read from it), and the scopes `illegal` and `changed` and the placement of named cells do not place a cell of several rows outside their scope. It keeps a legal one as an obstacle. The message names the object and its location. Legalise such objects before this step: a block by the macro legalisation of `place.global`, a cell of several rows by `place.legalize` with scope `all`. Severity: error.",
     },
     CodeInfo {
         code: ROWS_OVERLAP,
@@ -471,6 +486,16 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "Scope `changed` of `place.legalize` places the named cells and the cells in a window around them, and leaves every other cell where it is, so the placement is legal only when the cells that are not named are legal. The check of the result found a violation. The message gives the count of each kind and the first one. Nothing is committed. Legalise the design with another scope first. Severity: error.",
     },
     CodeInfo {
+        code: NO_ROW_FIT,
+        summary: "rows of a cell of several rows cannot be derived from its supply rails",
+        explanation: "Legalisation must place a movable standard cell of several rows that has supply pin shapes on its lower and upper edge, and the rows it may start on could not be derived from them. An edge must have supply pin shapes of one kind, power or ground, not both. A cell of an even number of rows needs the same rail on both edges and fits the rows with that rail at their lower edge; which rows those are comes from the core cells of one row of the row site, and none of them has one rail on each edge, or they disagree. A cell of an odd number of rows needs unlike rails on its two edges. Nothing is placed on a guessed row. The message names the cell and its height in rows. Give the supply pins of the LEF macros their shapes and `USE POWER` or `USE GROUND`. Severity: error.",
+    },
+    CodeInfo {
+        code: NO_STACKED_ROWS,
+        summary: "movable cell of several rows fits nowhere",
+        explanation: "Legalisation found no place for a movable standard cell of several rows. Such a cell needs as many row positions as it has rows, one above the other at one row height, on one site grid, the lowest a row that its supply rails fit (a cell of an even number of rows fits every second row only), with enough sites that all of them share and that the cells placed before it can leave free. A design with room for its area can still have no such place: the only rows of its rail are the last rows of the core, or fixed objects and blockages leave no run of sites common to its rows. The message names the cell, its width in DBU and its rows. Add rows (an even number of them when the cell needs one rail), lower the utilisation or remove obstacles. Severity: error.",
+    },
+    CodeInfo {
         code: WINDOW_DEFAULTS,
         summary: "window legalisation took a default",
         explanation: "A size of the window of the window scope was not set, so the published default applies: half width 10 um, 1 row above and below, weight 4 for a changed cell, and a limit on the move equal to the half width. The message lists the values taken. Set them to silence the note. Severity: note.",
@@ -478,7 +503,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WINDOW_PARAMS,
         summary: "window legalisation parameters are wrong",
-        explanation: "Scope `changed` of `place.legalize` needs the instance names of the changed cells in `cells`, each a movable cell of the design that is not taller than a row, and its sizes must be a positive length (`window_um`, `limit_um`), a weight of 1 or more and at most 64 rows (`window_rows`). The message names the parameter. Severity: error.",
+        explanation: "Scope `changed` of `place.legalize` needs the instance names of the changed cells in `cells`, each a movable cell of the design (one row tall, or a standard cell of a whole number of rows), and its sizes must be a positive length (`window_um`, `limit_um`), a weight of 1 or more and at most 64 rows (`window_rows`). The message names the parameter. Severity: error.",
     },
     CodeInfo {
         code: BAD_BINS,
@@ -751,7 +776,9 @@ mod tests {
         let codes: Vec<&str> = KINDS.iter().map(|k| k.code.as_str()).collect();
         assert_eq!(
             codes,
-            ["PLC0101", "PLC0102", "PLC0103", "PLC0104", "PLC0105"]
+            [
+                "PLC0101", "PLC0102", "PLC0103", "PLC0104", "PLC0105", "PLC0116"
+            ]
         );
         for k in &KINDS {
             assert_eq!(k.code.severity(), Some(sc_api::diag::Severity::Error));

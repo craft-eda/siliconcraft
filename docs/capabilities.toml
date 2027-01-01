@@ -111,8 +111,9 @@ guide = "floorplanning/die-rows-and-tracks#mixed-height-rows-and-multi-row-cells
 name = "Mixed-height rows and multi-row cells in the data model"
 need = "Cells that span several rows"
 reference = "odb sites with row patterns, dpl"
-status = "planned"
+status = "in-progress"
 issues = [212]
+note = "A standard cell of a whole number of rows is a cell of the placement model, with the rows its supply rails fit read from the supply pin shapes of the library. All rows have one height."
 
 [[capability]]
 guide = "preparing/power-intent#power-domains-in-the-database"
@@ -1118,8 +1119,9 @@ guide = "placement/legalisation-and-detailed-placement#mixed-height-cells"
 name = "Mixed-height legalisation"
 need = "Legalise multi-row cells"
 reference = "dpl"
-status = "planned"
+status = "done"
 issues = [212]
+note = "`place.legalize` places movable standard cells of a whole number of rows in every scope, on the rows their supply rails fit, and `place.check` tests the rail. Detailed placement does not move them."
 
 [[capability]]
 guide = "placement/legalisation-and-detailed-placement#spacing-padding-and-neighbours"

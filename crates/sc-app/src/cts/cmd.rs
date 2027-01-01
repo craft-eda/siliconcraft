@@ -285,17 +285,12 @@ pub(super) fn place_clock_cells(
             held: &held,
             window: sc_place::Window::proposed(model.dbu_per_um.max(1)),
         };
-        match sc_place::legalize(model, &pos, scope, &env.job) {
-            Ok((p2, mut o2, stats)) => {
+        // From the orientations the first call left: a clock cell keeps the one of its row, and
+        // a clock cell of several rows is a legal obstacle of the window.
+        match sc_place::legalize_from(model, &pos, &orient, scope, None, &env.job) {
+            Ok((p2, o2, stats)) => {
                 for d in stats.notes() {
                     env.emit(d);
-                }
-                // The window takes its orientations from the model; the clock cells keep the
-                // ones of their rows.
-                for i in 0..n {
-                    if only[i] {
-                        o2[i] = orient[i];
-                    }
                 }
                 legal_or_why(model, only, p2, o2)
             }

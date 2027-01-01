@@ -38,6 +38,30 @@
 //! is the same with the cells to place given by the caller, for an edit that adds or changes
 //! cells and must leave the others where they are. That cut is ours; the paper does not
 //! describe it.
+//!
+//! Cells of several rows. A movable standard cell whose height is a whole number of rows (two
+//! or more) is placed in the same pass, in the same order by x. It is the extension of Abacus
+//! to cells of mixed heights (C.-H. Wang, Y.-Y. Wu, J. Chen, Y.-W. Chang, S.-Y. Kuo, W. Zhu,
+//! G. Fan, "An Effective Legalization Algorithm for Mixed-Cell-Height Standard Cells",
+//! ASP-DAC 2017, pp. 450-455): cells are legalised from left to right, each cell is tried in
+//! the rows around it, and a cell of several rows takes the same sites in each of its rows. Of
+//! that method only the case in which a cell of several rows is never part of a cluster is
+//! built here (the case the authors name as the one in which the row placement stays optimal):
+//! once placed such a cell is a wall. It ends the segments it lies in and a new segment starts
+//! behind it (`Run::split`); the cells already in those segments give way to the left by
+//! `PlaceRow` with the row ended at the wall (`abacus::Row::end_at`), and the free sites left
+//! of a wall stay in their segment, where later cells still take them. The cells of one row
+//! on both sides of it are placed by Abacus, and a design without such cells has no wall and no
+//! split. The cost of a place `x` is the growth of Eq. 1 in the same form as for a cell of
+//! one row: `e (dx^2 + dy^2)` of the cell plus what the cells of its rows lose by giving way.
+//! The first term grows and the second falls with `x` between the site nearest the global x
+//! and the first site right of the last cluster of every row, so the best site between the two
+//! is found by a ternary search on the site index (`TallSearch::settle`); this search is
+//! ours. A cell of an even number of rows starts only on the rows its supply rails fit
+//! ([`RowFit`]); one whose rows cannot be derived from its rails is `PLC0610`. Blocks, masters
+//! whose height is not a whole number of rows and masters without a supply pin shape on their
+//! lower and upper edge (the macros of a Bookshelf design) are not placed: a legal one is an
+//! obstacle, any other is `PLC0602`.
 
 mod abacus;
 mod free;
@@ -52,8 +76,8 @@ use sc_core::geom::{Orient, Point};
 use sc_kernel::Job;
 
 use crate::check::{check, violating_objects};
-use crate::codes::{ILLEGAL_RESULT, MULTI_ROW_NOT_LEGAL, NO_SEGMENT};
-use crate::model::PlaceModel;
+use crate::codes::{ILLEGAL_RESULT, MULTI_ROW_NOT_LEGAL, NO_ROW_FIT, NO_SEGMENT, NO_STACKED_ROWS};
+use crate::model::{PlaceModel, RowFit, Segment};
 
 use abacus::Row;
 use segments::{Blk, Layout, check_rows};
@@ -65,7 +89,8 @@ pub const LG_CHARGE_BATCH: u64 = 4096;
 /// Which cells [`legalize`] places.
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
 pub enum Scope<'a> {
-    /// Every movable cell that is not taller than a row.
+    /// Every movable cell: the cells of one row and the standard cells of a whole number of
+    /// rows. A movable block is not placed.
     All,
     /// Only the cells that `check` reports; the others stay where they are and are obstacles.
     /// An overlap reports both cells of the pair, so a legal cell that a new cell lands on is
@@ -165,8 +190,8 @@ fn blk(x: i64, y: i64, w: i64, h: i64) -> Blk {
     }
 }
 
-/// The multi-row objects: each one that is legal becomes an obstacle, the first that is not is
-/// the error.
+/// The multi-row objects that stay (`placed` is false for them): each one that is legal becomes
+/// an obstacle, the first that is not is the error. `orient` is the orientation each has.
 #[allow(
     clippy::many_single_char_names,
     clippy::needless_range_loop,
@@ -175,18 +200,20 @@ fn blk(x: i64, y: i64, w: i64, h: i64) -> Blk {
 fn multi_row_obstacles(
     m: &PlaceModel,
     start: &[Point],
+    orient: &[Orient],
     base: &Layout,
     row_h: i64,
+    placed: &dyn Fn(usize) -> bool,
 ) -> Result<Vec<Blk>, Diagnostic> {
     let objs = &m.objs;
     // Items that pass the row rules: (x0, x1, y0, y1, object).
     let mut ok: Vec<(i64, i64, i64, i64, usize)> = Vec::new();
     let mut bad: Vec<usize> = Vec::new();
     for i in 0..objs.len() {
-        if !is_tall(m, i) {
+        if !is_tall(m, i) || placed(i) {
             continue;
         }
-        let o = objs.orient[i];
+        let o = orient[i];
         let (w, h) = objs.size(i, o);
         let (w, h) = (i64::from(w), i64::from(h));
         let (x, y) = (i64::from(start[i].x), i64::from(start[i].y));
@@ -200,7 +227,8 @@ fn multi_row_obstacles(
         match seg {
             Some(s)
                 if (x - i64::from(s.x_lo)).rem_euclid(i64::from(s.site_w)) == 0
-                    && s.orient == o =>
+                    && s.orient == o
+                    && (objs.fit[i] == RowFit::Unknown || objs.fit[i].allows(s.orient)) =>
             {
                 ok.push((x, x + w, y, y + h, i));
             }
@@ -238,7 +266,7 @@ fn multi_row_obstacles(
         return Err(Diagnostic::new(
             MULTI_ROW_NOT_LEGAL,
             format!(
-                "object `{}` is taller than a row and is not legal at ({}, {}): it must sit on a row boundary and a site of rows of its orientation, inside the rows, clear of fixed objects, blockages and other tall objects ({} such objects in all); legalise it first",
+                "object `{}` is taller than a row, is not placed by this run and is not legal at ({}, {}): it must sit on a row boundary and a site of rows of its orientation and supply rail, inside the rows, clear of fixed objects, blockages and other tall objects ({} such objects in all); legalise it first",
                 objs.name[i],
                 start[i].x,
                 start[i].y,
@@ -250,11 +278,92 @@ fn multi_row_obstacles(
 }
 
 /// True for a movable object that is taller than a row in the north orientation. Such an object
-/// cannot be turned into a cell of a row: it is an obstacle when it is legal where it is, else
-/// an error. Any other movable object is a cell, whatever orientation it has in the snapshot,
-/// because a placed cell takes the orientation of its row.
+/// cannot be turned into a cell of one row: it is a cell of several rows ([`tall_rows`]), or an
+/// object that is an obstacle when it is legal where it is and else an error. Any other movable
+/// object is a cell of one row, whatever orientation it has in the snapshot, because a placed
+/// cell takes the orientation of its row.
 fn is_tall(m: &PlaceModel, i: usize) -> bool {
     m.objs.movable[i] && i64::from(m.objs.h[i]) > i64::from(m.rows.height)
+}
+
+/// The number of rows of a tall object that legalisation places: a movable standard cell (not a
+/// block) whose height in the north orientation is a whole number of rows, two or more, and
+/// whose master has a supply pin shape on its lower and upper edge ([`RowFit`]). `None` for
+/// every other object.
+fn tall_rows(m: &PlaceModel, i: usize) -> Option<i64> {
+    let (h, row_h) = (i64::from(m.objs.h[i]), i64::from(m.rows.height));
+    (is_tall(m, i) && m.objs.fit[i] != RowFit::NotCell && row_h > 0 && h % row_h == 0)
+        .then(|| h / row_h)
+}
+
+/// True for a movable object that legalisation places: a cell of one row, or a standard cell of
+/// a whole number of rows with supply rails on its edges. False for a fixed object and for any
+/// other movable object taller than a row (a block).
+#[must_use]
+pub fn places(m: &PlaceModel, i: usize) -> bool {
+    m.objs.movable[i] && (!is_tall(m, i) || tall_rows(m, i).is_some())
+}
+
+/// The segments of a run of Algorithm 1 and their cells. The segments of a row position are a
+/// list by x that grows when a cell of several rows is placed ([`Run::split`]); the list of a
+/// position is sized by its own segments.
+struct Run {
+    /// The row state of each segment; a new segment is added at the end.
+    rows: Vec<Row>,
+    /// The row position (`y`), orientation and site of each segment. The x range is in `rows`.
+    seg: Vec<Segment>,
+    /// Per row position, its segments by x.
+    levels: Vec<Vec<usize>>,
+    /// The lower edge of each row position.
+    ys: Vec<i64>,
+}
+
+impl Run {
+    fn new(layout: &Layout) -> Run {
+        Run {
+            rows: layout
+                .segs
+                .iter()
+                .map(|s| Row::new(i64::from(s.x_lo), i64::from(s.x_hi), i64::from(s.site_w)))
+                .collect(),
+            seg: layout.segs.clone(),
+            levels: layout
+                .levels
+                .iter()
+                .map(|l| (l.lo..l.hi).collect())
+                .collect(),
+            ys: layout.levels.iter().map(|l| l.y).collect(),
+        }
+    }
+
+    /// The first x of segment `j` that no cell takes: the end of its last cluster. A wall at
+    /// or right of it pushes no cell.
+    fn front(&self, j: usize) -> i64 {
+        let r = &self.rows[j];
+        r.clusters.last().map_or(r.x_lo, |c| c.x + c.w)
+    }
+
+    /// The first x a wall can take in segment `j`: the cells of the segment, pushed to its
+    /// start, end there.
+    fn packed(&self, j: usize) -> i64 {
+        self.rows[j].x_lo + self.rows[j].used
+    }
+
+    /// Ends segment `j` of row position `k` at `x` and starts a new segment at `x + w`: a cell
+    /// of several rows at `[x, x + w)` is a wall between them. The cells of `j` give way to
+    /// the left; `x` is at or right of [`Run::packed`].
+    fn split(&mut self, k: usize, j: usize, x: i64, w: i64) {
+        let old_hi = self.rows[j].x_hi;
+        self.rows[j].end_at(x);
+        if old_hi > x + w {
+            let id = self.rows.len();
+            self.rows.push(Row::new(x + w, old_hi, self.rows[j].pitch));
+            self.seg.push(self.seg[j]);
+            let rows = &self.rows;
+            let at = self.levels[k].partition_point(|&r| rows[r].x_lo < x + w);
+            self.levels[k].insert(at, id);
+        }
+    }
 }
 
 /// The squared Euclidean movement of a cell of weight `e`: `e (dx^2 + dy^2)`, the term of the cell
@@ -266,8 +375,7 @@ fn cost(e: i64, dx: i64, dy: i64) -> i128 {
 /// The state of the search of one cell: the best row found so far.
 struct Search<'a> {
     m: &'a PlaceModel,
-    layout: &'a Layout,
-    rows: &'a [Row],
+    st: &'a Run,
     obj: usize,
     xp: i64,
     yp: i64,
@@ -285,7 +393,7 @@ impl Search<'_> {
 
     /// The width the cell takes in segment `j`, in whole sites, if the cell fits the row.
     fn width_in(&self, j: usize) -> Option<i64> {
-        let s = self.layout.segs[j];
+        let s = self.st.seg[j];
         let (w, h) = self.m.objs.size(self.obj, s.orient);
         if i64::from(h) > self.row_h {
             return None;
@@ -296,7 +404,7 @@ impl Search<'_> {
 
     fn try_seg(&mut self, j: usize, w: i64, dy: i64) {
         // The growth of Eq. 1 over the row holds the horizontal movement of the cell itself.
-        if let Some(growth) = self.rows[j].trial(self.xp, w, self.weight) {
+        if let Some(growth) = self.st.rows[j].trial(self.xp, w, self.weight) {
             let c = growth + cost(self.weight, 0, dy);
             if self.best.is_none_or(|(b, _, _)| c < b) {
                 self.best = Some((c, j, w));
@@ -306,13 +414,13 @@ impl Search<'_> {
 
     /// The segments of level `k`, from the one nearest in x outward on both sides.
     fn level(&mut self, k: usize) {
-        let l = self.layout.levels[k];
-        let dy = l.y - self.yp;
-        let p =
-            l.lo + self.layout.segs[l.lo..l.hi].partition_point(|s| i64::from(s.x_lo) <= self.xp);
+        let st = self.st;
+        let ids = &st.levels[k];
+        let dy = st.ys[k] - self.yp;
+        let p = ids.partition_point(|&j| st.rows[j].x_lo <= self.xp);
         // To the right: the bound grows with x_lo.
-        for j in p..l.hi {
-            let dx = i64::from(self.layout.segs[j].x_lo) - self.xp;
+        for &j in &ids[p..] {
+            let dx = st.rows[j].x_lo - self.xp;
             if self.beaten(cost(self.weight, dx.max(0), dy)) {
                 break;
             }
@@ -321,9 +429,9 @@ impl Search<'_> {
             }
         }
         // To the left: the bound grows as x_hi - w falls.
-        for j in (l.lo..p).rev() {
+        for &j in ids[..p].iter().rev() {
             let Some(w) = self.width_in(j) else { continue };
-            let dx = self.xp - (i64::from(self.layout.segs[j].x_hi) - w);
+            let dx = self.xp - (st.rows[j].x_hi - w);
             if self.beaten(cost(self.weight, dx.max(0), dy)) {
                 break;
             }
@@ -333,36 +441,301 @@ impl Search<'_> {
 
     /// Algorithm 1 lines 4 to 10 with the stopping rule of p. 49.
     fn run(mut self) -> Option<(usize, i64)> {
-        let layout = self.layout;
-        let levels = &layout.levels;
-        let up = levels.partition_point(|l| l.y < self.yp);
-        // The nearest position; below wins a tie.
-        let near = match (up.checked_sub(1), levels.get(up)) {
-            (Some(d), Some(u)) => {
-                if self.yp - levels[d].y <= u.y - self.yp {
-                    d
-                } else {
-                    up
-                }
-            }
-            (Some(d), None) => d,
-            (None, Some(_)) => up,
-            (None, None) => return None,
-        };
+        let ys = &self.st.ys;
+        let near = nearest_level(ys, self.yp)?;
         self.level(near);
-        for (k, l) in levels.iter().enumerate().skip(near + 1) {
-            if self.beaten(cost(self.weight, 0, l.y - self.yp)) {
+        for (k, &y) in ys.iter().enumerate().skip(near + 1) {
+            if self.beaten(cost(self.weight, 0, y - self.yp)) {
                 break;
             }
             self.level(k);
         }
-        for (k, l) in levels.iter().enumerate().take(near).rev() {
-            if self.beaten(cost(self.weight, 0, l.y - self.yp)) {
+        for (k, &y) in ys.iter().enumerate().take(near).rev() {
+            if self.beaten(cost(self.weight, 0, y - self.yp)) {
                 break;
             }
             self.level(k);
         }
         self.best.map(|(_, j, w)| (j, w))
+    }
+}
+
+/// The row position nearest to `yp`; below wins a tie. `None` without rows.
+fn nearest_level(ys: &[i64], yp: i64) -> Option<usize> {
+    let up = ys.partition_point(|&y| y < yp);
+    match (up.checked_sub(1), ys.get(up)) {
+        (Some(d), Some(&u)) => Some(if yp - ys[d] <= u - yp { d } else { up }),
+        (Some(d), None) => Some(d),
+        (None, Some(_)) => Some(up),
+        (None, None) => None,
+    }
+}
+
+/// The place found for a cell of several rows: the cost, the left edge, the row position of
+/// its lower edge, the segment it takes in each of its rows and its width in whole sites.
+struct TallPlace {
+    cost: i128,
+    x: i64,
+    level: usize,
+    segs: Vec<usize>,
+    w: i64,
+}
+
+/// The search of the place of one cell of `n` rows: `n` row positions in a row and a site that
+/// their segments share (see the module comment). The row positions are tried in the order of
+/// [`Search::run`] with the same stopping rule; within a position the segments of the lower row
+/// from the nearest in x outward, and for each the segments of the rows above that share sites
+/// with it, nearest first.
+struct TallSearch<'a> {
+    m: &'a PlaceModel,
+    st: &'a Run,
+    obj: usize,
+    xp: i64,
+    yp: i64,
+    row_h: i64,
+    weight: i64,
+    /// The number of rows of the cell.
+    n: usize,
+    best: Option<TallPlace>,
+    /// The segments of the rows below the one in work.
+    path: Vec<usize>,
+}
+
+/// The sites a wall may take in the segments chosen so far: `[packed, end - w]` with every cell
+/// of those segments pushed to the left, and from `front` on no cell is pushed.
+#[derive(Copy, Clone)]
+struct Span {
+    packed: i64,
+    front: i64,
+    end: i64,
+}
+
+/// What does not change while the rows of one lower segment are searched: the row position of
+/// the lower row, the width of the cell there, the vertical movement and the site grid.
+#[derive(Copy, Clone)]
+struct Lower {
+    level: usize,
+    w: i64,
+    dy: i64,
+    pitch: i64,
+    x0: i64,
+}
+
+impl TallSearch<'_> {
+    fn beaten(&self, bound: i128) -> bool {
+        self.best.as_ref().is_some_and(|b| bound >= b.cost)
+    }
+
+    /// The width the cell takes on segment `j` as its lower row, in whole sites: `None` when
+    /// the rails of the cell do not fit the row or the cell is not `n` rows tall there.
+    fn width_on(&self, j: usize) -> Option<i64> {
+        let s = self.st.seg[j];
+        if !self.m.objs.fit[self.obj].allows(s.orient) {
+            return None;
+        }
+        let (w, h) = self.m.objs.size(self.obj, s.orient);
+        if i64::from(h) != i64::try_from(self.n).ok()? * self.row_h {
+            return None;
+        }
+        let pitch = i64::from(s.site_w);
+        Some((i64::from(w) + pitch - 1).div_euclid(pitch) * pitch)
+    }
+
+    /// The cost of the wall at `x` in the segments of `path`: the movement of the cell plus
+    /// what the cells of its rows lose by giving way.
+    fn price(&self, x: i64, dy: i64) -> Option<i128> {
+        let mut c = cost(self.weight, x - self.xp, dy);
+        for &j in &self.path {
+            c += self.st.rows[j].end_trial(x)?;
+        }
+        Some(c)
+    }
+
+    /// The best site of the wall in the segments of `path`, which share the sites of `span`.
+    /// Between the site nearest the global x and the first site that pushes no cell the
+    /// movement of the cell grows and the loss of the pushed cells falls, so the least sum is
+    /// found by a ternary search on the site index; a tie takes the site nearer the global x.
+    fn settle(&mut self, lo: Lower, span: Span) {
+        let Lower {
+            level,
+            w,
+            dy,
+            pitch,
+            x0,
+        } = lo;
+        let up = |v: i64| x0 + (v - x0 + pitch - 1).div_euclid(pitch) * pitch;
+        let first = up(span.packed);
+        let last = x0 + (span.end - w - x0).div_euclid(pitch) * pitch;
+        if first > last {
+            return;
+        }
+        // The nearest site; a tie goes right, as for a cluster.
+        let near = x0 + (2 * (self.xp - x0) + pitch).div_euclid(2 * pitch) * pitch;
+        let from = near.clamp(first, last);
+        if self.beaten(cost(self.weight, from - self.xp, dy)) {
+            return;
+        }
+        let to = near.clamp(up(span.front).min(last), last).max(from);
+        let at = |t: i64| from + t * pitch;
+        let (mut a, mut b) = (0_i64, (to - from) / pitch);
+        while b - a > 2 {
+            let third = (b - a) / 3;
+            let (m1, m2) = (a + third, b - third);
+            let (Some(c1), Some(c2)) = (self.price(at(m1), dy), self.price(at(m2), dy)) else {
+                return;
+            };
+            if c1 <= c2 {
+                b = m2;
+            } else {
+                a = m1;
+            }
+        }
+        for t in a..=b {
+            let x = at(t);
+            let Some(c) = self.price(x, dy) else { return };
+            if self.best.as_ref().is_none_or(|best| c < best.cost) {
+                self.best = Some(TallPlace {
+                    cost: c,
+                    x,
+                    level,
+                    segs: self.path.clone(),
+                    w,
+                });
+            }
+        }
+    }
+
+    /// The rows above the lower one: row `i` of the cell, with `span` the sites the segments
+    /// of the rows below share.
+    fn climb(&mut self, lo: Lower, i: usize, span: Span) {
+        if i == self.n {
+            self.settle(lo, span);
+            return;
+        }
+        let st = self.st;
+        let ids = &st.levels[lo.level + i];
+        let p = ids.partition_point(|&j| st.rows[j].x_lo <= self.xp);
+        // To the right, then to the left, each while the segment shares sites with the span.
+        for &j in &ids[p..] {
+            let r = &st.rows[j];
+            if r.x_lo >= span.end {
+                break;
+            }
+            let dx = st.packed(j).max(span.packed) - self.xp;
+            if self.beaten(cost(self.weight, dx.max(0), lo.dy)) {
+                break;
+            }
+            self.above(lo, i, j, span);
+        }
+        for &j in ids[..p].iter().rev() {
+            let r = &st.rows[j];
+            if r.x_hi <= span.packed {
+                break;
+            }
+            let dx = self.xp - (r.x_hi.min(span.end) - lo.w);
+            if self.beaten(cost(self.weight, dx.max(0), lo.dy)) {
+                break;
+            }
+            self.above(lo, i, j, span);
+        }
+    }
+
+    /// Segment `j` as row `i` of the cell.
+    fn above(&mut self, lo: Lower, i: usize, j: usize, span: Span) {
+        let st = self.st;
+        let r = &st.rows[j];
+        // The rows of the cell share one site grid.
+        if r.pitch != lo.pitch || (r.x_lo - lo.x0).rem_euclid(lo.pitch) != 0 {
+            return;
+        }
+        let span = Span {
+            packed: span.packed.max(st.packed(j)),
+            front: span.front.max(st.front(j)),
+            end: span.end.min(r.x_hi),
+        };
+        if span.end - span.packed < lo.w {
+            return;
+        }
+        self.path.push(j);
+        self.climb(lo, i + 1, span);
+        self.path.pop();
+    }
+
+    /// Segment `j` of row position `k` as the lower row of the cell.
+    fn lower(&mut self, k: usize, j: usize, w: i64, dy: i64) {
+        let st = self.st;
+        let r = &st.rows[j];
+        let span = Span {
+            packed: st.packed(j),
+            front: st.front(j),
+            end: r.x_hi,
+        };
+        if span.end - span.packed < w {
+            return;
+        }
+        let lo = Lower {
+            level: k,
+            w,
+            dy,
+            pitch: r.pitch,
+            x0: r.x_lo,
+        };
+        self.path.clear();
+        self.path.push(j);
+        self.climb(lo, 1, span);
+    }
+
+    /// The segments of row position `k` as the lower row, nearest in x first.
+    fn level(&mut self, k: usize) {
+        let st = self.st;
+        // The row positions above must follow at one row height each.
+        if k + self.n > st.ys.len() {
+            return;
+        }
+        let stacked = (1..self.n)
+            .all(|i| i64::try_from(i).is_ok_and(|d| st.ys[k + i] == st.ys[k] + d * self.row_h));
+        if !stacked {
+            return;
+        }
+        let ids = &st.levels[k];
+        let dy = st.ys[k] - self.yp;
+        let p = ids.partition_point(|&j| st.rows[j].x_lo <= self.xp);
+        for &j in &ids[p..] {
+            let dx = st.packed(j) - self.xp;
+            if self.beaten(cost(self.weight, dx.max(0), dy)) {
+                break;
+            }
+            if let Some(w) = self.width_on(j) {
+                self.lower(k, j, w, dy);
+            }
+        }
+        for &j in ids[..p].iter().rev() {
+            let Some(w) = self.width_on(j) else { continue };
+            let dx = self.xp - (st.rows[j].x_hi - w);
+            if self.beaten(cost(self.weight, dx.max(0), dy)) {
+                break;
+            }
+            self.lower(k, j, w, dy);
+        }
+    }
+
+    fn run(mut self) -> Option<TallPlace> {
+        let ys = &self.st.ys;
+        let near = nearest_level(ys, self.yp)?;
+        self.level(near);
+        for (k, &y) in ys.iter().enumerate().skip(near + 1) {
+            if self.beaten(cost(self.weight, 0, y - self.yp)) {
+                break;
+            }
+            self.level(k);
+        }
+        for (k, &y) in ys.iter().enumerate().take(near).rev() {
+            if self.beaten(cost(self.weight, 0, y - self.yp)) {
+                break;
+            }
+            self.level(k);
+        }
+        self.best
     }
 }
 
@@ -377,6 +750,8 @@ struct Placed {
     orient: Orient,
     /// The width it takes in whole sites.
     w: i64,
+    /// The number of rows it takes, from `y` upward.
+    rows: i64,
 }
 
 /// Why [`abacus_place`] stopped.
@@ -404,35 +779,64 @@ fn abacus_place(
     job: Option<&Job>,
     mut failed: Option<&mut Vec<usize>>,
 ) -> Result<Vec<Placed>, PlaceErr> {
-    let mut rows: Vec<Row> = layout
-        .segs
-        .iter()
-        .map(|s| Row::new(i64::from(s.x_lo), i64::from(s.x_hi), i64::from(s.site_w)))
-        .collect();
+    let mut st = Run::new(layout);
+    // The cells of several rows, placed for good as they are found.
+    let mut walls: Vec<Placed> = Vec::new();
     let mut pending = 0_u64;
     for &i in todo {
         let (xp, yp) = (i64::from(start[i].x), i64::from(start[i].y));
         let e = weight(i);
-        let found = Search {
-            m,
-            layout,
-            rows: &rows,
-            obj: i,
-            xp,
-            yp,
-            row_h,
-            weight: e,
-            best: None,
-        }
-        .run();
-        let Some((j, occupied)) = found else {
+        let done = if let Some(n) = tall_rows(m, i) {
+            let found = TallSearch {
+                m,
+                st: &st,
+                obj: i,
+                xp,
+                yp,
+                row_h,
+                weight: e,
+                n: usize::try_from(n).unwrap_or(usize::MAX),
+                best: None,
+                path: Vec::new(),
+            }
+            .run();
+            found.map(|t| {
+                let s = st.seg[t.segs[0]];
+                for (d, &j) in t.segs.iter().enumerate() {
+                    st.split(t.level + d, j, t.x, t.w);
+                }
+                walls.push(Placed {
+                    obj: i,
+                    x: t.x,
+                    y: s.y,
+                    orient: s.orient,
+                    w: t.w,
+                    rows: n,
+                });
+            })
+        } else {
+            let found = Search {
+                m,
+                st: &st,
+                obj: i,
+                xp,
+                yp,
+                row_h,
+                weight: e,
+                best: None,
+            }
+            .run();
+            found.map(|(j, occupied)| {
+                st.rows[j].commit(u32::try_from(i).unwrap_or(u32::MAX), xp, occupied, e);
+            })
+        };
+        if done.is_none() {
             if let Some(f) = failed.as_deref_mut() {
                 f.push(i);
                 continue;
             }
             return Err(PlaceErr::NoFit(i));
-        };
-        rows[j].commit(u32::try_from(i).unwrap_or(u32::MAX), xp, occupied, e);
+        }
         pending += 1;
         if pending == LG_CHARGE_BATCH
             && let Some(job) = job
@@ -449,8 +853,9 @@ fn abacus_place(
             .map_err(|d| PlaceErr::Job(Box::new(d)))?;
     }
     let mut placed: Vec<Placed> = Vec::with_capacity(todo.len());
-    for (j, row) in rows.iter().enumerate() {
-        let s = layout.segs[j];
+    placed.append(&mut walls);
+    for (j, row) in st.rows.iter().enumerate() {
+        let s = st.seg[j];
         let widths: Vec<i64> = row.cells.iter().map(|c| c.1).collect();
         for (k, (obj, x)) in row.positions().into_iter().enumerate() {
             placed.push(Placed {
@@ -459,6 +864,7 @@ fn abacus_place(
                 y: s.y,
                 orient: s.orient,
                 w: widths[k],
+                rows: 1,
             });
         }
     }
@@ -471,17 +877,20 @@ fn abacus_place(
 /// object) and returns the positions and orientations of all objects and the movement.
 ///
 /// Fixed objects, and with [`Scope::Illegal`] the cells that are legal and with [`Scope::Only`]
-/// the cells without a flag, keep their place. A
-/// movable object taller than a row that is legal (on a row boundary and a site, inside the
-/// rows, clear of fixed objects, blockages and other tall objects) is an obstacle and keeps its
-/// place; any other is `PLC0602`. Every other movable cell is placed on a site of a row, in the
-/// orientation of the row, by Abacus. The work is serial, so the result depends only on the
-/// input. Work units are charged every [`LG_CHARGE_BATCH`] cells.
+/// the cells without a flag, keep their place. A movable object taller than a row that the run
+/// does not place (a block, or a cell of several rows outside the scope) is an obstacle and
+/// keeps its place when it is legal (on a row boundary and a site of rows of its orientation
+/// and rail, inside the rows, clear of fixed objects, blockages and other such objects); any
+/// other is `PLC0602`. Every other movable cell is placed on a site of a row, in the
+/// orientation of the row, by Abacus; a cell of several rows takes the same sites in each of
+/// its rows (module comment). The work is serial, so the result depends only on the input.
+/// Work units are charged every [`LG_CHARGE_BATCH`] cells.
 ///
 /// # Errors
-/// `PLC0601` for a cell that fits no segment (naming it and its width), `PLC0602` for a tall
-/// object that is not legal, `KRN0003` when `job` is cancelled and `KRN0002` when its budget is
-/// spent.
+/// `PLC0601` for a cell of one row that fits no segment (naming it and its width), `PLC0611`
+/// for a cell of several rows that fits nowhere, `PLC0610` for one whose rows cannot be derived
+/// from its supply rails, `PLC0602` for a tall object the run does not place that is not
+/// legal, `KRN0003` when `job` is cancelled and `KRN0002` when its budget is spent.
 ///
 /// # Panics
 /// Panics when `start` does not have one entry per object, or the flags of [`Scope::Only`] or
@@ -506,14 +915,35 @@ pub fn legalize(
 /// # Panics
 /// As [`legalize`], and when `weights` does not have one entry per object or has an entry
 /// below 1.
+pub fn legalize_weighted(
+    m: &PlaceModel,
+    start: &[Point],
+    scope: Scope<'_>,
+    weights: Option<&[i64]>,
+    job: &Job,
+) -> Result<(Vec<Point>, Vec<Orient>, LgStats), Diagnostic> {
+    legalize_from(m, start, &m.objs.orient, scope, weights, job)
+}
+
+/// [`legalize_weighted`] from the orientations `orient0` (one per object) in place of those of
+/// the model: the second step of a caller that has already turned cells to their rows (a first
+/// call placed them, and the model still has their old orientations). A cell that stays is
+/// judged and sized by `orient0`, and keeps it.
+///
+/// # Errors
+/// As [`legalize`].
+///
+/// # Panics
+/// As [`legalize_weighted`], and when `orient0` does not have one entry per object.
 #[allow(
     clippy::too_many_lines,
     clippy::many_single_char_names,
     reason = "one pass per step of Algorithm 1, kept in order; coordinates"
 )]
-pub fn legalize_weighted(
+pub fn legalize_from(
     m: &PlaceModel,
     start: &[Point],
+    orient0: &[Orient],
     scope: Scope<'_>,
     weights: Option<&[i64]>,
     job: &Job,
@@ -537,45 +967,30 @@ pub fn legalize_weighted(
             }
         })
         .collect();
-    let mut orient = objs.orient.clone();
-    // Tall objects that stay cut the segments.
-    let tall = multi_row_obstacles(m, start, &base, row_h)?;
-    let layout = base.cut(row_h, &tall)?;
-    if let Scope::Window {
-        changed,
-        held,
-        window,
-    } = scope
-    {
-        assert!(
-            changed.len() == objs.len() && held.len() == objs.len(),
-            "one flag per object"
-        );
-        let flags = window::Flags { changed, held };
-        return window::run(m, start, &layout, flags, window, pos, orient, job);
-    }
-
-    let singles: Vec<usize> = (0..objs.len())
-        .filter(|&i| objs.movable[i] && !is_tall(m, i))
-        .collect();
+    let mut orient = orient0.to_vec();
+    // The cells the scope names; `None` for every cell.
     let placed_cells = match scope {
         Scope::All => None,
         // The cells that `check` does not report stay: each is inside a segment, on a site, in
         // the orientation of its row and clear of every other object.
         Scope::Illegal => Some(std::borrow::Cow::Owned(violating_objects(
-            m,
-            start,
-            &objs.orient,
+            m, start, orient0,
         ))),
         // As `Illegal`, and the held objects stay whatever `check` says of them.
         Scope::IllegalHolding(held) => {
-            let mut flagged = violating_objects(m, start, &objs.orient);
+            let mut flagged = violating_objects(m, start, orient0);
             for (f, &h) in flagged.iter_mut().zip(held) {
                 *f &= !h;
             }
             Some(std::borrow::Cow::Owned(flagged))
         }
-        Scope::Window { .. } => unreachable!("the window scope returns above"),
+        Scope::Window { changed, held, .. } => {
+            assert!(
+                changed.len() == objs.len() && held.len() == objs.len(),
+                "one flag per object"
+            );
+            Some(std::borrow::Cow::Borrowed(changed))
+        }
         Scope::Only(cells) => {
             assert!(cells.len() == objs.len(), "one flag per object");
             Some(std::borrow::Cow::Borrowed(cells))
@@ -588,6 +1003,37 @@ pub fn legalize_weighted(
             Some(std::borrow::Cow::Borrowed(cells))
         }
     };
+    // The cells of several rows that this run places: every one, or the named ones.
+    let walls: Vec<usize> = (0..objs.len())
+        .filter(|&i| tall_rows(m, i).is_some() && placed_cells.as_ref().is_none_or(|f| f[i]))
+        .collect();
+    no_row_fit(m, &walls)?;
+    let is_wall = |i: usize| walls.binary_search(&i).is_ok();
+    // Tall objects that stay cut the segments.
+    let tall = multi_row_obstacles(m, start, orient0, &base, row_h, &is_wall)?;
+    let layout = base.cut(row_h, &tall)?;
+    if let Scope::Window {
+        changed,
+        held,
+        window,
+    } = scope
+    {
+        let flags = window::Flags { changed, held };
+        if walls.is_empty() {
+            return window::run(m, start, &layout, flags, window, pos, orient, job);
+        }
+        let step = WallStep {
+            m,
+            start,
+            layout: &layout,
+            walls: &walls,
+        };
+        return step.run(flags, window, pos, orient, job);
+    }
+
+    let singles: Vec<usize> = (0..objs.len())
+        .filter(|&i| objs.movable[i] && !is_tall(m, i))
+        .collect();
     // With `Over` only the kept cells are obstacles; the others are not seen.
     let seen = |i: usize| match scope {
         Scope::Over { kept, .. } => kept[i],
@@ -604,7 +1050,7 @@ pub fn legalize_weighted(
             let blocks: Vec<Blk> = kept
                 .iter()
                 .map(|&i| {
-                    let (w, h) = objs.size(i, objs.orient[i]);
+                    let (w, h) = objs.size(i, orient0[i]);
                     blk(
                         i64::from(start[i].x),
                         i64::from(start[i].y),
@@ -624,6 +1070,7 @@ pub fn legalize_weighted(
             (layout.cut(row_h, &blocks)?, todo)
         }
     };
+    todo.extend_from_slice(&walls);
     job.check()?;
 
     // Algorithm 1 line 1: by x, then by object.
@@ -633,18 +1080,9 @@ pub fn legalize_weighted(
     let placed = match abacus_place(m, &layout, &todo, start, &weight, row_h, Some(job), None) {
         Ok(p) => p,
         Err(PlaceErr::Job(d)) => return Err(*d),
-        Err(PlaceErr::NoFit(i)) => {
-            let (w, _) = objs.size(i, Orient::N);
-            return Err(Diagnostic::new(
-                NO_SEGMENT,
-                format!(
-                    "cell `{}` of width {w} fits in no row segment: every segment is narrower than the cell or has too few free sites left",
-                    objs.name[i]
-                ),
-            ));
-        }
+        Err(PlaceErr::NoFit(i)) => return Err(no_segment(m, i)),
     };
-    let taken: Vec<(usize, i64)> = placed.iter().map(|p| (p.obj, p.w)).collect();
+    let taken: Vec<(usize, i64, i64)> = placed.iter().map(|p| (p.obj, p.w, p.rows)).collect();
 
     // Algorithm 2 lines 14 to 21: cell positions from cluster positions.
     let mut stats = LgStats::default();
@@ -678,22 +1116,200 @@ pub fn legalize_weighted(
     // caller's (legal by its precondition) and every placed cell is checked against the segments
     // they leave, so the check costs the placed cells, not the design.
     match scope {
-        Scope::Only(_) | Scope::Over { .. } => verify_placed(&layout, &taken, &pos)?,
+        Scope::Only(_) | Scope::Over { .. } => {
+            verify_placed(&layout, row_h, &taken, &pos, &fits(m))?;
+        }
         Scope::All | Scope::Illegal | Scope::IllegalHolding(_) => verify(m, &pos, &orient)?,
         Scope::Window { .. } => unreachable!("the window scope returns above"),
     }
     Ok((pos, orient, stats))
 }
 
+/// The error for the cell `i`, which fits nowhere: `PLC0601` for a cell of one row, `PLC0611`
+/// for a cell of several rows.
+fn no_segment(m: &PlaceModel, i: usize) -> Diagnostic {
+    let (w, _) = m.objs.size(i, Orient::N);
+    match tall_rows(m, i) {
+        Some(n) => Diagnostic::new(
+            NO_STACKED_ROWS,
+            format!(
+                "cell `{}` of width {w} and {n} rows fits nowhere: no {n} stacked rows that its supply rails fit share enough sites that the cells placed before it can leave free",
+                m.objs.name[i]
+            ),
+        ),
+        None => Diagnostic::new(
+            NO_SEGMENT,
+            format!(
+                "cell `{}` of width {w} fits in no row segment: every segment is narrower than the cell or has too few free sites left",
+                m.objs.name[i]
+            ),
+        ),
+    }
+}
+
+/// `PLC0610` when one of the cells of several rows `walls` (sorted by object) has rows that
+/// cannot be derived; it names the first.
+fn no_row_fit(m: &PlaceModel, walls: &[usize]) -> Result<(), Diagnostic> {
+    let unknown = |i: &&usize| m.objs.fit[**i] == RowFit::Unknown;
+    let Some(&i) = walls.iter().find(unknown) else {
+        return Ok(());
+    };
+    let n = walls.iter().filter(unknown).count();
+    let rows = tall_rows(m, i).unwrap_or(0);
+    // The rail of the rows is asked for only by a cell of an even number of rows.
+    let why = if rows % 2 == 0 && m.rows.rail.is_none() {
+        "the core cells of one row of the row site do not give the rail of the rows (none has one rail on each edge, or they disagree)"
+    } else {
+        "its lower and upper edge do not have the rails of a cell of that many rows (power and ground on one edge, or the wrong pair of rails)"
+    };
+    Err(Diagnostic::new(
+        NO_ROW_FIT,
+        format!(
+            "cell `{}` is {rows} rows tall and the rows it may start on cannot be derived from its supply rails: {why} ({n} such cells in all)",
+            m.objs.name[i]
+        ),
+    ))
+}
+
+/// The window scope with cells of several rows among the changed cells (`walls`, sorted by
+/// object). They are placed first, over the cells of one row that may move: only the tall
+/// objects that stay, the fixed objects and the held cells are obstacles. Each then is a wall
+/// for the window, and every cell of one row under it joins the changed cells, so the window
+/// moves it away with the weight and the limit of a changed cell.
+///
+/// The placement of the walls is serial and sized by them (an edit); the search of the cells
+/// under them is one parallel scan of the objects, as the window makes for its index.
+struct WallStep<'a> {
+    m: &'a PlaceModel,
+    start: &'a [Point],
+    /// The rows cut by the tall objects that stay.
+    layout: &'a Layout,
+    /// The changed cells of several rows, sorted by object.
+    walls: &'a [usize],
+}
+
+impl WallStep<'_> {
+    /// Places the walls, then runs the window on the rows they leave. `pos` and `orient` are
+    /// the state `legalize` has built.
+    fn run(
+        self,
+        flags: window::Flags,
+        win: Window,
+        mut pos: Vec<Point>,
+        mut orient: Vec<Orient>,
+        job: &Job,
+    ) -> Result<(Vec<Point>, Vec<Orient>, LgStats), Diagnostic> {
+        let WallStep {
+            m,
+            start,
+            layout,
+            walls,
+        } = self;
+        let row_h = i64::from(m.rows.height);
+        win.check()?;
+        let objs = &m.objs;
+        let box_of = |i: usize, at: Point, o: Orient| {
+            let (w, h) = objs.size(i, o);
+            blk(i64::from(at.x), i64::from(at.y), i64::from(w), i64::from(h))
+        };
+        // The held cells that are not named stay under any wall.
+        let held: Vec<Blk> = window::scan(objs.len(), |i| {
+            (flags.held[i] && !flags.changed[i] && objs.movable[i] && !is_tall(m, i))
+                .then(|| box_of(i, start[i], orient[i]))
+        });
+        let free = layout.cut(row_h, &held)?;
+        let mut todo = walls.to_vec();
+        todo.sort_unstable_by_key(|&i| (start[i].x, i));
+        let weight = |_: usize| i64::from(win.weight);
+        let placed = match abacus_place(m, &free, &todo, start, &weight, row_h, Some(job), None) {
+            Ok(p) => p,
+            Err(PlaceErr::Job(d)) => return Err(*d),
+            Err(PlaceErr::NoFit(i)) => return Err(no_segment(m, i)),
+        };
+        let taken: Vec<(usize, i64, i64)> = placed.iter().map(|p| (p.obj, p.w, p.rows)).collect();
+        // The walls by x, and the widest: a cell of one row is under a wall when their boxes meet.
+        let mut boxes: Vec<Blk> = Vec::with_capacity(placed.len());
+        for p in &placed {
+            pos[p.obj] = Point {
+                x: i32::try_from(p.x).unwrap_or(start[p.obj].x),
+                y: p.y,
+            };
+            orient[p.obj] = p.orient;
+            boxes.push(blk(p.x, i64::from(p.y), p.w, p.rows * row_h));
+        }
+        verify_placed(&free, row_h, &taken, &pos, &fits(m))?;
+        boxes.sort_unstable_by_key(|b| (b.x0, b.y0));
+        let widest = boxes.iter().map(|b| b.x1 - b.x0).max().unwrap_or(0);
+        let under: Vec<usize> = window::scan(objs.len(), |i| {
+            if !objs.movable[i] || flags.changed[i] || flags.held[i] || is_tall(m, i) {
+                return None;
+            }
+            let c = box_of(i, start[i], orient[i]);
+            let first = boxes.partition_point(|b| b.x0 + widest <= c.x0);
+            boxes[first..]
+                .iter()
+                .take_while(|b| b.x0 < c.x1)
+                .any(|b| b.x1 > c.x0 && b.y0 < c.y1 && c.y0 < b.y1)
+                .then_some(i)
+        });
+        let mut changed = flags.changed.to_vec();
+        for &i in &under {
+            changed[i] = true;
+        }
+        let walled = layout.cut(row_h, &boxes)?;
+        let flags = window::Flags {
+            changed: &changed,
+            held: flags.held,
+        };
+        let (pos, orient, mut stats) =
+            window::run(m, start, &walled, flags, win, pos, orient, job)?;
+        // The walls join the statistics of the cells the window placed, in object order.
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "counts and distances for reporting"
+        )]
+        {
+            let mut total = stats.mean_disp * stats.cells as f64;
+            for &i in walls {
+                let dx = f64::from(pos[i].x) - f64::from(start[i].x);
+                let dy = f64::from(pos[i].y) - f64::from(start[i].y);
+                let d = (dx * dx + dy * dy).sqrt();
+                total += d;
+                stats.max_disp = stats.max_disp.max(d);
+                stats.cells += 1;
+                stats.moved += u64::from(d > 0.0);
+            }
+            stats.mean_disp = total / stats.cells as f64;
+        }
+        Ok((pos, orient, stats))
+    }
+}
+
+/// Whether object `i` may start on a row of orientation `o`, by its supply rails.
+fn fits(m: &PlaceModel) -> impl Fn(usize, Orient) -> bool {
+    |i, o| m.objs.fit[i].allows(o)
+}
+
 /// Checks the cells that [`Scope::Only`] placed: each lies inside one free segment of `layout` (the
-/// rows cut by every cell that stayed) on a site, and no two of them overlap. Sorted by (y, x, object).
+/// rows cut by every cell that stayed) on a site in every row it takes, its lowest row is one
+/// that `fits` it, and no two of them overlap. `taken` holds the object, its width and its
+/// number of rows. Sorted by (y, x, object).
 ///
 /// # Errors
 /// `PLC0604` naming the first cell that breaks it; it guards against an error in the engine.
-fn verify_placed(layout: &Layout, taken: &[(usize, i64)], pos: &[Point]) -> Result<(), Diagnostic> {
+fn verify_placed(
+    layout: &Layout,
+    row_h: i64,
+    taken: &[(usize, i64, i64)],
+    pos: &[Point],
+    fits: &dyn Fn(usize, Orient) -> bool,
+) -> Result<(), Diagnostic> {
+    // One entry per row a cell takes.
     let mut v: Vec<(i64, i64, i64, usize)> = taken
         .iter()
-        .map(|&(i, w)| (i64::from(pos[i].y), i64::from(pos[i].x), w, i))
+        .flat_map(|&(i, w, rows)| {
+            (0..rows).map(move |r| (i64::from(pos[i].y) + r * row_h, i64::from(pos[i].x), w, i))
+        })
         .collect();
     v.sort_unstable();
     let bad = |i: usize, why: &str| {
@@ -709,6 +1325,9 @@ fn verify_placed(layout: &Layout, taken: &[(usize, i64)], pos: &[Point]) -> Resu
         let s = layout.segs[j];
         if (x - i64::from(s.x_lo)).rem_euclid(i64::from(s.site_w)) != 0 {
             return Err(bad(i, "is off the sites of its row"));
+        }
+        if y == i64::from(pos[i].y) && !fits(i, s.orient) {
+            return Err(bad(i, "starts on a row of the other supply rail"));
         }
         if let Some(&(py, px, pw, _)) = k.checked_sub(1).map(|p| &v[p])
             && py == y
@@ -762,15 +1381,16 @@ mod tests {
     #[test]
     fn the_check_of_placed_cells_finds_what_is_not_legal() {
         let l = layout();
-        assert!(verify_placed(&l, &[(0, 4), (1, 4)], &[at(0), at(4)]).is_ok());
-        let e = verify_placed(&l, &[(0, 4), (1, 4)], &[at(0), at(2)]).unwrap_err();
+        let any = |_: usize, _: Orient| true;
+        assert!(verify_placed(&l, 4, &[(0, 4, 1), (1, 4, 1)], &[at(0), at(4)], &any).is_ok());
+        let e = verify_placed(&l, 4, &[(0, 4, 1), (1, 4, 1)], &[at(0), at(2)], &any).unwrap_err();
         assert_eq!(e.code().as_str(), "PLC0604");
         assert!(
             e.message.contains("placed object 1 overlaps"),
             "{}",
             e.message
         );
-        let e = verify_placed(&l, &[(0, 4)], &[at(18)]).unwrap_err();
+        let e = verify_placed(&l, 4, &[(0, 4, 1)], &[at(18)], &any).unwrap_err();
         assert!(
             e.message.contains("outside every free segment"),
             "{}",
@@ -780,7 +1400,11 @@ mod tests {
             site_w: 2,
             ..l.segs[0]
         }]);
-        let e = verify_placed(&coarse, &[(0, 4)], &[at(1)]).unwrap_err();
+        let e = verify_placed(&coarse, 4, &[(0, 4, 1)], &[at(1)], &any).unwrap_err();
         assert!(e.message.contains("off the sites"), "{}", e.message);
+        // A cell on a row its rails do not fit.
+        let none = |_: usize, _: Orient| false;
+        let e = verify_placed(&l, 4, &[(0, 4, 1)], &[at(0)], &none).unwrap_err();
+        assert!(e.message.contains("other supply rail"), "{}", e.message);
     }
 }

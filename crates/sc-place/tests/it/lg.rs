@@ -180,7 +180,11 @@ fn turned(p: &Parts, ys: &[i32], orients: &[Orient], count: u32) -> Db {
 
 /// [`turned`] with another site pitch and row origin.
 fn turned_with(p: &Parts, ys: &[i32], orients: &[Orient], count: u32, pitch: i32, x0: i32) -> Db {
-    let mut db = design(p);
+    turn_rows(design(p), ys, orients, count, pitch, x0)
+}
+
+/// `db` with its rows (one per entry of `ys`) replaced by rows of the orientations `orients`.
+fn turn_rows(mut db: Db, ys: &[i32], orients: &[Orient], count: u32, pitch: i32, x0: i32) -> Db {
     let mut t = db.begin();
     for (i, &o) in orients.iter().enumerate() {
         t.delete_row(sc_core::id::RowId::new(u32::try_from(i).unwrap()))
@@ -1517,4 +1521,516 @@ fn window_scope_site_pitch_and_north_south_rows() {
         }
         same_at_threads(&m, &start, &changed, w);
     }
+}
+
+/// A design of standard cells of mixed heights: the nodes `(name, width, height, x, y)` on
+/// `rows` rows of height 4 and `sites` sites of pitch 1 from x 0, north and flipped south in
+/// turn from the bottom. Every master has supply rails (`common::rails`); a cell of two rows
+/// of width 6 has power at its lower edge (it fits the flipped rows), any other ground.
+fn mixed(cells: &[(&str, i32, i32, i32, i32)], rows: i32, sites: u32) -> Db {
+    mixed_with(cells, rows, sites, |lib| {
+        common::rails(lib, 4, &|w| w == 6);
+    })
+}
+
+/// Three nets through every node: the pin `p0` of a design net and the two pins that
+/// `common::rails` makes the supply pins.
+fn three_nets(names: &[&str]) -> String {
+    let pins: Vec<(&str, f64, f64)> = names.iter().map(|&n| (n, 0.0, 0.0)).collect();
+    nets_text(&[&pins, &pins, &pins])
+}
+
+/// [`mixed`] with another edit of the library.
+fn mixed_with(
+    cells: &[(&str, i32, i32, i32, i32)],
+    rows: i32,
+    sites: u32,
+    tweak: impl FnOnce(&mut sc_db::library::model::Library),
+) -> Db {
+    let n: Vec<(&str, i32, i32, bool)> = cells.iter().map(|c| (c.0, c.1, c.2, false)).collect();
+    let p: Vec<(&str, i32, i32, bool)> = cells.iter().map(|c| (c.0, c.3, c.4, false)).collect();
+    let names: Vec<&str> = cells.iter().map(|c| c.0).collect();
+    let parts = Parts {
+        nodes: nodes(&n),
+        nets: three_nets(&names),
+        pl: pl(&p),
+        scl: scl(&(0..rows)
+            .map(|r| (r * 4, 4, 1, 0, sites))
+            .collect::<Vec<_>>()),
+    };
+    let db = common::load_db(&parts, tweak);
+    let ys: Vec<i32> = (0..rows).map(|r| r * 4).collect();
+    let orients: Vec<Orient> = (0..rows)
+        .map(|r| if r % 2 == 1 { Orient::FS } else { Orient::N })
+        .collect();
+    turn_rows(db, &ys, &orients, sites, 1, 0)
+}
+
+/// `db` with the movable objects of `m` committed at `pos` and `orient`.
+fn committed(mut db: Db, m: &PlaceModel, pos: &[Point], orient: &[Orient]) -> Db {
+    let mut t = db.begin();
+    for i in 0..m.objs.len() {
+        if let (sc_place::ObjSrc::Inst(id), true) = (m.objs.src[i], m.objs.movable[i]) {
+            t.place(id, pos[i], orient[i], sc_db::PlaceStatus::Placed)
+                .unwrap();
+        }
+    }
+    let _ = t.commit("placed");
+    db
+}
+
+/// Every cell of several rows of `m` starts on a row its rails fit and has its orientation.
+fn assert_rails(m: &PlaceModel, pos: &[Point], orient: &[Orient]) {
+    for i in 0..m.objs.len() {
+        if !m.objs.movable[i] || m.objs.h[i] <= 4 {
+            continue;
+        }
+        let flipped = (pos[i].y / 4) % 2 == 1;
+        assert_eq!(pos[i].y % 4, 0, "{}", m.objs.name[i]);
+        assert_eq!(
+            orient[i],
+            if flipped { Orient::FS } else { Orient::N },
+            "{}",
+            m.objs.name[i]
+        );
+        match m.objs.fit[i] {
+            sc_place::RowFit::Plain => assert!(!flipped, "{}", m.objs.name[i]),
+            sc_place::RowFit::Flipped => assert!(flipped, "{}", m.objs.name[i]),
+            sc_place::RowFit::Any => {}
+            f => panic!("{} has fit {f:?}", m.objs.name[i]),
+        }
+    }
+}
+
+#[test]
+fn the_rows_of_a_cell_of_several_rows_come_from_its_supply_rails() {
+    use sc_place::RowFit;
+    let db = mixed(
+        &[
+            ("s", 4, 4, 0, 0),
+            ("d", 4, 8, 0, 0),
+            ("e", 6, 8, 0, 0),
+            ("t", 4, 12, 0, 0),
+        ],
+        4,
+        30,
+    );
+    let (m, _) = model(&db);
+    assert_eq!(m.rows.rail, Some(sc_db::library::model::PinUse::Ground));
+    assert_eq!(m.objs.fit[obj(&m, "s")], RowFit::Any);
+    assert_eq!(m.objs.fit[obj(&m, "d")], RowFit::Plain);
+    assert_eq!(m.objs.fit[obj(&m, "e")], RowFit::Flipped);
+    assert_eq!(
+        m.objs.fit[obj(&m, "t")],
+        RowFit::Any,
+        "three rows: flipped with its row"
+    );
+    assert!(RowFit::Plain.allows(Orient::N) && !RowFit::Plain.allows(Orient::FS));
+    assert!(RowFit::Flipped.allows(Orient::FS) && !RowFit::Flipped.allows(Orient::N));
+    // Power and ground on one edge: a cell of the rows whose rows cannot be read, never a
+    // block (a block would stay where it is without a word).
+    let both = |lib: &mut sc_db::library::model::Library| {
+        common::rails(lib, 4, &|w| w == 6);
+        for m in lib.masters.iter_mut().filter(|m| m.size.y == 8) {
+            let ground = m.pins.iter().find(|p| p.name == "p2").unwrap().shapes[0];
+            let power = m.pins.iter_mut().find(|p| p.name == "p1").unwrap();
+            power.shapes.push(ground);
+        }
+    };
+    let (m, _) = model(&mixed_with(
+        &[("s", 4, 4, 0, 0), ("d", 4, 8, 0, 0)],
+        4,
+        30,
+        both,
+    ));
+    assert_eq!(m.objs.fit[obj(&m, "d")], RowFit::Unknown);
+    let e = legalize(&m, &m.objs.at, Scope::All, &Job::new(None)).unwrap_err();
+    assert_eq!(e.code().as_str(), "PLC0610");
+    assert!(
+        e.message.contains("power and ground on one edge"),
+        "{}",
+        e.message
+    );
+    // A tall master without supply pins is not a cell of the rows (a Bookshelf macro), and
+    // without supply pins on the cells of one row the rail of the rows is not known.
+    let (m, _) = model(&design(&tall_design((8, 0))));
+    assert_eq!(m.rows.rail, None);
+    assert_eq!(m.objs.fit[obj(&m, "m")], RowFit::NotCell);
+    assert_eq!(m.objs.fit[obj(&m, "s")], RowFit::Any);
+}
+
+#[test]
+fn a_cell_of_two_rows_takes_rows_of_its_rail_and_the_cells_before_it_give_way() {
+    // Four rows (N, FS, N, FS) of 30 sites, cells in the order of x'.
+    // `a` (one row) at x' = 8 in row 0 is placed first, at 8.
+    // `d` (4 by 8, ground at its lower edge) wants (9, 3). Row 1 is nearest but flipped, so it
+    // starts on row 0 (dy 3) or row 2 (dy 5). Rows 2 and 3 are empty: x = 9, cost 5^2 = 25.
+    // On rows 0 and 1 the wall at x ends row 0 there and `a` gives way to x - 4:
+    //   x = 9: 0 + 9 for `d`, (5 - 8)^2 = 9 for `a`: 18
+    //   x = 10: 1 + 9, (6 - 8)^2 = 4: 14      x = 11: 4 + 9, 1: 14      x = 12: 9 + 9, 0: 18
+    // The first of the two least wins: `d` at (10, 0) and `a` at 6.
+    // `b` (one row) wants (13, 4), under `d`: the wall ended its segment at 10 and started one
+    // at 14, where it lands (cost 1, against 7^2 left of the wall).
+    // `e` (6 by 8, power at its lower edge) wants (14, 9): only row 1 fits it with a row above
+    // it (row 3 is the last). In row 1 right of `d` the cell `b` cannot give way (its segment
+    // starts at 14), so `e` is at 18: cost 4^2 + 5^2.
+    let db = mixed(
+        &[
+            ("a", 4, 4, 8, 0),
+            ("d", 4, 8, 9, 3),
+            ("b", 4, 4, 13, 4),
+            ("e", 6, 8, 14, 9),
+        ],
+        4,
+        30,
+    );
+    let (m, _) = model(&db);
+    let (pos, orient, stats) = run(&m, Scope::All);
+    assert_eq!(at(&m, &pos, "a"), (6, 0));
+    assert_eq!(at(&m, &pos, "d"), (10, 0));
+    assert_eq!(at(&m, &pos, "b"), (14, 4));
+    assert_eq!(at(&m, &pos, "e"), (18, 4));
+    assert_eq!(orient[obj(&m, "d")], Orient::N);
+    assert_eq!(orient[obj(&m, "e")], Orient::FS);
+    assert_eq!(stats.cells, 4);
+    assert_legal(&m, &pos, &orient);
+    assert_rails(&m, &pos, &orient);
+}
+
+#[test]
+fn a_cell_of_three_rows_takes_any_row_and_the_orientation_of_its_lower_row() {
+    // `t` is 4 by 12 at (5, 5): row 1 (y 4, flipped) is nearest and rows 1 to 3 are free.
+    let db = mixed(&[("t", 4, 12, 5, 5), ("s", 4, 4, 5, 4)], 4, 30);
+    let (m, _) = model(&db);
+    let (pos, orient, _) = run(&m, Scope::All);
+    assert_eq!(at(&m, &pos, "t"), (5, 4));
+    assert_eq!(orient[obj(&m, "t")], Orient::FS);
+    // `s` has the same x' and the higher index: the wall is placed first and cuts row 1 into
+    // [0, 5) and [9, 30). Both sides cost 4^2; the right one is tried first and kept.
+    assert_eq!(at(&m, &pos, "s"), (9, 4));
+    assert_legal(&m, &pos, &orient);
+    assert_rails(&m, &pos, &orient);
+}
+
+#[test]
+fn every_scope_places_cells_of_several_rows() {
+    // A legal start, committed: two rows of cells of one row around `d`, `e` and `t`.
+    let mut cells: Vec<(String, i32, i32, i32, i32)> = (0..24)
+        .map(|i| (format!("c{i}"), 4, 4, 5 * (i % 6) + 2, 4 * (i / 6)))
+        .collect();
+    cells.push(("d".to_owned(), 4, 8, 11, 0));
+    cells.push(("e".to_owned(), 6, 8, 20, 4));
+    cells.push(("t".to_owned(), 4, 12, 3, 4));
+    let named: Vec<(&str, i32, i32, i32, i32)> = cells
+        .iter()
+        .map(|c| (c.0.as_str(), c.1, c.2, c.3, c.4))
+        .collect();
+    let db = mixed(&named, 4, 40);
+    let (m0, _) = model(&db);
+    let (pos, orient, stats) = run(&m0, Scope::All);
+    assert_eq!(stats.cells, 27);
+    assert_legal(&m0, &pos, &orient);
+    assert_rails(&m0, &pos, &orient);
+    let (m, _) = model(&committed(mixed(&named, 4, 40), &m0, &pos, &orient));
+    assert_legal(&m, &m.objs.at, &m.objs.orient);
+    let (d, e) = (obj(&m, "d"), obj(&m, "e"));
+
+    // `illegal`: nothing is reported, so nothing moves.
+    let (p, _, st) = run(&m, Scope::Illegal);
+    assert_eq!((p == m.objs.at, st.cells), (true, 0));
+    // `illegal` with `d` moved off its row and onto `e`: both are placed, the others stay.
+    let mut start = m.objs.at.clone();
+    start[d] = Point {
+        x: start[e].x + 1,
+        y: start[e].y + 1,
+    };
+    let (p, o, st) = legalize(&m, &start, Scope::Illegal, &Job::new(None)).unwrap();
+    assert_legal(&m, &p, &o);
+    assert_rails(&m, &p, &o);
+    assert!(st.cells >= 2, "{st:?}");
+    // `Only`: `d` alone is placed from a place on other cells, and no other cell moves.
+    let mut only = none(&m);
+    only[d] = true;
+    let mut start = m.objs.at.clone();
+    start[d].x += 3;
+    start[d].y += 5;
+    let (p, o, st) = legalize(&m, &start, Scope::Only(&only), &Job::new(None)).unwrap();
+    assert_eq!(st.cells, 1);
+    for (i, (now, before)) in p.iter().zip(&m.objs.at).enumerate() {
+        assert!(i == d || now == before, "{}", m.objs.name[i]);
+    }
+    assert_legal(&m, &p, &o);
+    assert_rails(&m, &p, &o);
+    // The window: `d` and `e` are named and moved onto cells of one row; they take the
+    // nearest sites of their rails and the cells under them give way.
+    let mut changed = none(&m);
+    changed[d] = true;
+    changed[e] = true;
+    let mut start = m.objs.at.clone();
+    start[d].x += 2;
+    start[e].x -= 3;
+    let w = win(12, 1, 4, 24);
+    let (p, o, st) = window_run(&m, &start, &changed, &none(&m), w);
+    assert_legal(&m, &p, &o);
+    assert_rails(&m, &p, &o);
+    assert!(
+        st.cells > 2,
+        "the cells under the walls are placed too: {st:?}"
+    );
+    assert!(
+        (p[d].x - start[d].x).abs() <= 4 && p[d].y == start[d].y,
+        "{:?}",
+        p[d]
+    );
+    same_at_threads(&m, &start, &changed, w);
+    // A held cell under a named cell of two rows stays, and the named cell goes beside it.
+    let under = (0..m.objs.len())
+        .filter(|&i| m.objs.movable[i] && m.objs.h[i] == 4 && m.objs.at[i].y == m.objs.at[d].y)
+        .min_by_key(|&i| ((m.objs.at[i].x - m.objs.at[d].x).abs(), i))
+        .unwrap();
+    let mut held = none(&m);
+    held[under] = true;
+    let mut one = none(&m);
+    one[d] = true;
+    let mut from = m.objs.at.clone();
+    from[d].x = m.objs.at[under].x;
+    let (p, o, _) = window_run(&m, &from, &one, &held, w);
+    assert_eq!(p[under], m.objs.at[under]);
+    assert_ne!(p[d], from[d]);
+    assert_legal(&m, &p, &o);
+    assert_rails(&m, &p, &o);
+}
+
+#[test]
+fn cells_of_several_rows_without_room_are_plc0611() {
+    // Two rows of 14 sites hold three cells of 4 by 8, not four (`s` gives the library its
+    // cell of one row and is last in the order).
+    let db = mixed(
+        &[
+            ("d0", 4, 8, 0, 0),
+            ("d1", 4, 8, 1, 0),
+            ("d2", 4, 8, 2, 0),
+            ("d3", 4, 8, 2, 0),
+            ("s", 4, 4, 3, 4),
+        ],
+        2,
+        14,
+    );
+    let (m, _) = model(&db);
+    let e = legalize(&m, &m.objs.at, Scope::All, &Job::new(None)).unwrap_err();
+    assert_eq!(e.code().as_str(), "PLC0611");
+    assert!(
+        e.message.contains("`d3` of width 4 and 2 rows"),
+        "{}",
+        e.message
+    );
+    // A cell of two rows with power at its lower edge has no row on two rows (N, FS): the
+    // flipped row is the last.
+    let db = mixed(&[("e", 6, 8, 0, 0), ("s", 4, 4, 0, 0)], 2, 10);
+    let (m, _) = model(&db);
+    let e = legalize(&m, &m.objs.at, Scope::All, &Job::new(None)).unwrap_err();
+    assert_eq!(e.code().as_str(), "PLC0611");
+    assert!(
+        e.message.contains("`e` of width 6 and 2 rows"),
+        "{}",
+        e.message
+    );
+}
+
+#[test]
+fn rails_that_do_not_give_the_rows_are_plc0610_and_a_master_without_rails_stays_plc0602() {
+    // Every master has supply rails but the cells of one row, so the rail of the rows is not
+    // known and the rows of the cell of two rows cannot be derived.
+    let strip = |lib: &mut sc_db::library::model::Library| {
+        common::rails(lib, 4, &|_| false);
+        for m in lib.masters.iter_mut().filter(|m| m.size.y == 4) {
+            for p in &mut m.pins {
+                p.use_ = sc_db::library::model::PinUse::Signal;
+            }
+        }
+    };
+    let cells = |m_at: (i32, i32)| {
+        [
+            ("m", 4, 8, m_at.0, m_at.1),
+            ("s", 4, 4, 9, 0),
+            ("t", 4, 4, 9, 4),
+        ]
+    };
+    let (m, _) = model(&mixed_with(&cells((3, 2)), 2, 30, strip));
+    assert_eq!(m.rows.rail, None);
+    assert_eq!(m.objs.fit[obj(&m, "m")], sc_place::RowFit::Unknown);
+    let e = legalize(&m, &m.objs.at, Scope::All, &Job::new(None)).unwrap_err();
+    assert_eq!(e.code().as_str(), "PLC0610");
+    assert!(e.message.contains("`m` is 2 rows tall"), "{}", e.message);
+    assert!(
+        e.message.contains("do not give the rail of the rows"),
+        "{}",
+        e.message
+    );
+    // Legal where it is and not named: it is an obstacle, and its rows are not asked for.
+    let (m, _) = model(&mixed_with(&cells((8, 0)), 2, 30, strip));
+    let mut only = none(&m);
+    only[obj(&m, "s")] = true;
+    let (pos, ..) = legalize(&m, &m.objs.at, Scope::Only(&only), &Job::new(None)).unwrap();
+    assert_eq!(at(&m, &pos, "m"), (8, 0));
+    assert_eq!(at(&m, &pos, "s"), (12, 0));
+    // The same master without supply pins is not a cell of the rows: no scope places it.
+    let (m, _) = model(&mixed_with(&cells((3, 2)), 2, 30, |_| {}));
+    assert_eq!(m.objs.fit[obj(&m, "m")], sc_place::RowFit::NotCell);
+    let e = legalize(&m, &m.objs.at, Scope::All, &Job::new(None)).unwrap_err();
+    assert_eq!(e.code().as_str(), "PLC0602");
+    assert!(!sc_place::lg::places(&m, obj(&m, "m")) && sc_place::lg::places(&m, obj(&m, "s")));
+}
+
+#[test]
+fn mixed_heights_are_legal_in_every_scope_and_the_same_on_a_second_run() {
+    let config = Config {
+        cases: 48,
+        ..Config::default()
+    };
+    let mut runner =
+        TestRunner::new_with_rng(config, TestRng::deterministic_rng(RngAlgorithm::ChaCha));
+    let strategy = (
+        prop::collection::vec((1..4i32, -4..70i32, -3..30i32), 4..40),
+        prop::collection::vec((0..3usize, -4..70i32, -3..30i32), 1..9),
+    );
+    let walls = std::cell::Cell::new(0_usize);
+    runner
+        .run(&strategy, |(singles, talls)| {
+            let names: Vec<String> = (0..singles.len())
+                .map(|i| format!("c{i}"))
+                .chain((0..talls.len()).map(|i| format!("w{i}")))
+                .collect();
+            let mut cells: Vec<(&str, i32, i32, i32, i32)> = Vec::new();
+            for (k, &(w, x, y)) in singles.iter().enumerate() {
+                cells.push((names[k].as_str(), 2 * w, 4, x, y));
+            }
+            for (k, &(kind, x, y)) in talls.iter().enumerate() {
+                let (w, h) = [(4, 8), (6, 8), (4, 12)][kind];
+                cells.push((names[singles.len() + k].as_str(), w, h, x, y));
+            }
+            let fail = |e: sc_api::diag::Diagnostic| TestCaseError::fail(format!("{e:?}"));
+            let (m, _) = model(&mixed(&cells, 8, 70));
+            walls.set(walls.get() + talls.len());
+            let (pos, orient, stats) =
+                legalize(&m, &m.objs.at, Scope::All, &Job::new(None)).map_err(fail)?;
+            prop_assert!(check(&m, &pos, &orient).is_legal());
+            prop_assert_eq!(stats.cells as usize, cells.len());
+            assert_rails(&m, &pos, &orient);
+            let again = legalize(&m, &m.objs.at, Scope::All, &Job::new(None)).map_err(fail)?;
+            prop_assert!(again.0 == pos && again.1 == orient);
+            let (pi, oi, _) =
+                legalize(&m, &m.objs.at, Scope::Illegal, &Job::new(None)).map_err(fail)?;
+            prop_assert!(check(&m, &pi, &oi).is_legal());
+            // From the legal placement: every third cell picked and moved, cells of several
+            // rows among them, with the window and with `Only`.
+            let (m2, _) = model(&committed(mixed(&cells, 8, 70), &m, &pos, &orient));
+            let mut start = m2.objs.at.clone();
+            let mut picked = vec![false; m2.objs.len()];
+            for i in (0..m2.objs.len()).filter(|i| m2.objs.movable[*i] && i % 3 == 0) {
+                picked[i] = true;
+                start[i].x += (i as i32 * 5) % 9 - 4;
+                start[i].y += ((i as i32) % 3 - 1) * 4;
+            }
+            let held = vec![false; m2.objs.len()];
+            for scope in [
+                Scope::Window {
+                    changed: &picked,
+                    held: &held,
+                    window: win(24, 1, 4, 48),
+                },
+                Scope::Only(&picked),
+            ] {
+                let (p, o, _) = legalize(&m2, &start, scope, &Job::new(None)).map_err(fail)?;
+                let r = check(&m2, &p, &o);
+                prop_assert!(r.is_legal(), "{scope:?}: {r:?}");
+                assert_rails(&m2, &p, &o);
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert!(walls.get() > 100, "{}", walls.get());
+}
+
+#[test]
+fn a_cell_of_two_rows_on_a_row_of_the_other_rail_is_plc0116() {
+    // `d` has ground at its lower edge and starts on row 1 (flipped: power at its lower edge).
+    let db = mixed(&[("d", 4, 8, 4, 4), ("s", 4, 4, 0, 0)], 4, 30);
+    let (m, _) = model(&db);
+    let d = obj(&m, "d");
+    let (mut pos, mut orient) = common::start(&m);
+    orient[d] = Orient::FS;
+    let r = check(&m, &pos, &orient);
+    let codes: Vec<&str> = r.violations.iter().map(|v| v.code.as_str()).collect();
+    assert_eq!(codes, ["PLC0116"]);
+    assert!(
+        r.violations[0].first[0].contains("d starts on the row at y 4 (FS)"),
+        "{:?}",
+        r.violations[0].first
+    );
+    assert!(sc_place::check::violating_objects(&m, &pos, &orient)[d]);
+    // One row up its rails fit.
+    pos[d].y = 8;
+    orient[d] = Orient::N;
+    assert_legal(&m, &pos, &orient);
+}
+
+/// A design of `n` cells spread at random over `rows` rows of `sites` sites: every seventh
+/// cell is 4 by 8 (ground or, every second of them of width 6, power at its lower edge), the
+/// others are one row tall and 2, 4 or 6 wide. A fixed sequence (a linear congruential
+/// generator), so the design is the same on every run.
+fn spread(n: usize, rows: i32, sites: u32) -> Db {
+    let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    let mut next = |below: u32| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((state >> 33) % u64::from(below)) as i32
+    };
+    let names: Vec<String> = (0..n).map(|i| format!("c{i}")).collect();
+    let cells: Vec<(&str, i32, i32, i32, i32)> = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let (w, h) = match i % 14 {
+                0 => (4, 8),
+                7 => (6, 8),
+                _ => (2 + 2 * next(3), 4),
+            };
+            (name.as_str(), w, h, next(sites), next(rows as u32 * 4))
+        })
+        .collect();
+    mixed(&cells, rows, sites)
+}
+
+#[test]
+fn a_seventh_of_the_cells_two_rows_tall_stay_near_their_places() {
+    // 20 000 cells at 77 % of 100 rows of 1200 sites, 2857 of them two rows tall.
+    let (m, _) = model(&spread(20_000, 100, 1200));
+    let (pos, orient, stats) = run(&m, Scope::All);
+    assert_legal(&m, &pos, &orient);
+    assert_rails(&m, &pos, &orient);
+    assert_eq!(stats.cells, 20_000);
+    // The mean movement in row heights: 0.812 for the cells of one row and 1.317 for the
+    // cells of two rows (largest 11.6); the bounds leave a fifth.
+    let mean = |tall: bool| {
+        let d: Vec<f64> = (0..m.objs.len())
+            .filter(|&i| m.objs.movable[i] && (m.objs.h[i] > 4) == tall)
+            .map(|i| {
+                let dx = f64::from(pos[i].x - m.objs.at[i].x);
+                let dy = f64::from(pos[i].y - m.objs.at[i].y);
+                dx.hypot(dy) / 4.0
+            })
+            .collect();
+        d.iter().sum::<f64>() / d.len() as f64
+    };
+    let (one, two) = (mean(false), mean(true));
+    assert!(
+        one < 1.0 && two < 1.6,
+        "mean movement {one:.3} rows (one row), {two:.3} rows (two rows), largest {:.1} rows",
+        stats.max_disp / 4.0
+    );
+    // The same bits on a second run.
+    let again = run(&m, Scope::All);
+    assert!(again.0 == pos && again.1 == orient);
 }

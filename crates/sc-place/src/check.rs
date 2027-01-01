@@ -16,6 +16,10 @@
 //! starts on a row boundary, every row it covers exists and contains it, it sits on a site of its
 //! bottom row and takes the orientation of that row. It may end inside a row, as a macro of a kit
 //! has the size of its LEF; the overlap test then keeps cells out of that part of the row.
+//!
+//! A cell of an even number of rows fits every second row only, the rows with its supply rail
+//! at their lower edge ([`RowFit`], with the sources); one that starts on another row is
+//! `PLC0116`. A cell whose rails cannot be derived is not tested.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, BinaryHeap};
@@ -24,8 +28,8 @@ use std::ops::Bound::Included;
 use sc_api::diag::Code;
 use sc_core::geom::{Orient, Point};
 
-use crate::codes::{FIXED_MOVED, KINDS, OFF_GRID, ORIENTATION, OUTSIDE_ROWS, OVERLAP};
-use crate::model::PlaceModel;
+use crate::codes::{FIXED_MOVED, KINDS, OFF_GRID, ORIENTATION, OUTSIDE_ROWS, OVERLAP, RAIL};
+use crate::model::{PlaceModel, RowFit};
 
 /// How many names a violation keeps.
 pub const NAMES_KEPT: usize = 10;
@@ -285,7 +289,8 @@ fn check_flagged(
         (i64::from(w), i64::from(h))
     };
 
-    let (mut moved, mut outside, mut grid, mut turned) = (
+    let (mut moved, mut outside, mut grid, mut turned, mut rail) = (
+        Fold::default(),
         Fold::default(),
         Fold::default(),
         Fold::default(),
@@ -357,6 +362,18 @@ fn check_flagged(
                 )
             });
         }
+        if let Some(row) = row
+            && matches!(objs.fit[i], RowFit::Plain | RowFit::Flipped)
+            && !objs.fit[i].allows(row.orient)
+        {
+            flags[i] = true;
+            rail.add(|| {
+                format!(
+                    "{} starts on the row at y {} ({:?}), whose lower supply rail is not the one of the cell",
+                    objs.name[i], s.y, row.orient
+                )
+            });
+        }
     }
 
     // Overlap.
@@ -414,6 +431,7 @@ fn check_flagged(
     grid.finish(OFF_GRID, false, &mut violations);
     overlap.finish(OVERLAP, truncated, &mut violations);
     turned.finish(ORIENTATION, false, &mut violations);
+    rail.finish(RAIL, false, &mut violations);
     (CheckReport { violations }, reads)
 }
 

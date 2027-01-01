@@ -111,8 +111,16 @@ The design page [Legalisation](/design/placement/legalisation/) has the method a
 
 ### Mixed-height cells
 
-<GuideSection id="mixed-height-cells">
-Cells of several row heights.
+<GuideSection id="mixed-height-cells" written>
+A library can hold standard cells that are two or more rows tall, such as flops, clock gates and level shifters. `place.legalize` places them with the cells of one row, in every scope, and no extra option is needed. Such a cell takes the same sites in each of its rows, and the cells of one row go round it.
+
+A cell of an even number of rows has the same supply rail at its lower and upper edge, so it fits every second row only. The tool reads the rails from the supply pins of the cell library: each cell needs its power and ground pins with their shapes and their use. A cell of an odd number of rows fits every row and is flipped with it.
+
+Read the result as for any legalisation: `place.lg.disp.mean` and `place.lg.disp.max` cover the tall cells too, and `place.check -require legal` fails when a tall cell is on a row of the other rail. Tall cells need the same free sites in several rows at once, so they move farther than small cells where the placement is dense. Detailed placement leaves them where legalisation put them.
+
+A movable macro block is not a cell of the rows: `place.global` legalises it, and `place.legalize` keeps it in place.
+
+The command reference [place.legalize](/reference/commands/place-legalize/) lists the scopes, and the design page [Legalisation](/design/placement/legalisation/) has the method.
 </GuideSection>
 
 ### Gaps and rules

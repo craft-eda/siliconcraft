@@ -89,7 +89,7 @@ pub struct WireRatioOut {
 /// One kind of violation, folded.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ViolationOut {
-    /// The code, `PLC0101` to `PLC0105`.
+    /// The code, `PLC0101` to `PLC0105` or `PLC0116`.
     pub code: String,
     /// How many were found. A lower bound when `truncated`.
     pub count: u64,
@@ -367,8 +367,8 @@ impl Command<Ctx> for PlaceCheckCmd {
         .with_plain_strings(&["min_layer", "max_layer"])
         .with_description(
             "Measures the half-perimeter wirelength of the committed placement and checks its legality.\n\n\
-            `require` is `legal` or `report`. With `legal`, each kind of violation is one error with its count and the first names, so an illegal placement fails the step: a fixed object that moved (`PLC0101`), a movable object outside the rows (`PLC0102`), not on a row or a site (`PLC0103`), an overlap (`PLC0104`) and a wrong orientation (`PLC0105`). With `report`, an illegal placement raises one note `PLC0107` with the count of each kind, and the step succeeds.\n\n\
-            An overlap count cut short at the pair cap is a note (`PLC0106`) in both modes. The metrics are `place.hpwl.dbu`, `place.hpwl.um`, `place.violations.<kind>` for `fixed_moved`, `outside_rows`, `off_grid`, `overlap` and `orientation`, and `place.violations.truncated`.\n\n\
+            `require` is `legal` or `report`. With `legal`, each kind of violation is one error with its count and the first names, so an illegal placement fails the step: a fixed object that moved (`PLC0101`), a movable object outside the rows (`PLC0102`), not on a row or a site (`PLC0103`), an overlap (`PLC0104`), a wrong orientation (`PLC0105`) and a cell of an even number of rows on a row of the other supply rail (`PLC0116`). With `report`, an illegal placement raises one note `PLC0107` with the count of each kind, and the step succeeds.\n\n\
+            An overlap count cut short at the pair cap is a note (`PLC0106`) in both modes. The metrics are `place.hpwl.dbu`, `place.hpwl.um`, `place.violations.<kind>` for `fixed_moved`, `outside_rows`, `off_grid`, `overlap`, `orientation` and `rail`, and `place.violations.truncated`.\n\n\
             With `require_filled`, every row site must be covered by exactly one placed instance: an uncovered site is `PLC0108` and a site covered twice `PLC0109`, each with the count and the first locations. Every standard cell must have a well tap cell in its row or an adjacent row at most the tap distance away horizontally between the cell centres, else `PLC0110`. The distance is the one `floorplan.tapcells` recorded in the design; `tap_distance_um` replaces it (for taps that came from a read DEF), and a distance that is not positive is `PLC0111`. With neither, no tap check is made, and the note `PLC0112` says so when the design has tap cells. The row check is an error in both modes; the tap check follows `require`: with `report` its count joins the note `PLC0107` and the step succeeds. Both add the metrics `place.row_gaps` and `place.row_double` (with `require_filled`) and `place.tap_far` (with a tap distance).\n\n\
             The wire of the placement is also summarised: the note `PLC0113` and the metrics `place.hpwl.m`, `place.hpwl.m_per_mm2` (metres of wire per square millimetre of core), `place.hpwl.mean_net_um` (the mean over the nets with two pins or more) and `place.utilisation_with_taps` (the area of every instance over the core area). With `tile_um`, `min_layer` and `max_layer`, the wire ratio is the HPWL over the usable routing capacity, the free track length of the capacity that `route.global` works on (blockers taken out, the knobs `route.estimate.coarsen` and `route.estimate.reserve_*` applied): `place.wire_ratio` for all wire, `place.wire_ratio.h` for the widths of the net boxes over the horizontal layers and `place.wire_ratio.v` for the heights over the vertical layers, with `place.capacity.usable_um` and `place.capacity.raw_um` (the track length inside the core before blockers and reserve), in the note `PLC0114`. Without the three params the note `PLC0115` says there is no wire ratio.\n\n\
             It changes no design state. A design the placement model cannot read, for example one without rows, is an error.",
@@ -407,7 +407,7 @@ place.check -require legal -label check
             ),
         ]})
         .with_see_also(&["place.legalize", "place.detailed", "io.read_placed_def"])
-        .with_diagnostics(&["PLC0101", "PLC0102", "PLC0103", "PLC0104", "PLC0105", "PLC0106", "PLC0107", "PLC0108", "PLC0109", "PLC0110", "PLC0111", "PLC0112", "PLC0113", "PLC0114", "PLC0115", "PLC0016", "PLC0018", "PLC0001"])
+        .with_diagnostics(&["PLC0101", "PLC0102", "PLC0103", "PLC0104", "PLC0105", "PLC0106", "PLC0107", "PLC0108", "PLC0109", "PLC0110", "PLC0111", "PLC0112", "PLC0113", "PLC0114", "PLC0115", "PLC0116", "PLC0016", "PLC0018", "PLC0001"])
         .with_summary(&["place.hpwl.dbu", "place.violations.truncated"])
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Floorplan], &[], &[])
     }
@@ -647,6 +647,7 @@ mod tests {
             "outside_rows",
             "off_grid",
             "overlap",
+            "rail",
             "truncated",
         ] {
             assert_eq!(
@@ -655,8 +656,8 @@ mod tests {
                 "{kind}"
             );
         }
-        // The four of the wire summary come with the eight of the checks.
-        assert_eq!(m.len(), 12);
+        // The four of the wire summary come with the nine of the checks.
+        assert_eq!(m.len(), 13);
         // The violation is one folded error with its count.
         assert_eq!(diags.len(), 1);
         assert_eq!(diags[0].code().as_str(), "PLC0105");
@@ -780,7 +781,7 @@ mod tests {
         assert_eq!(diags[0].message, "placement not legal yet: orientation 1");
         assert_eq!(metric(&m, "place.hpwl.dbu"), 53.0);
         assert_eq!(metric(&m, "place.violations.orientation"), 1.0);
-        assert_eq!(m.len(), 12);
+        assert_eq!(m.len(), 13);
 
         // Legal mode on the same placement fails with the error and no summary note.
         let (mut ctx2, _dir2) = loaded(&reg);

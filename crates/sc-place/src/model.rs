@@ -93,6 +93,144 @@ pub struct ObjTable {
     pub at: Vec<Point>,
     /// The orientation in the snapshot.
     pub orient: Vec<Orient>,
+    /// Which rows the object may start on, from its master. See [`RowFit`].
+    pub fit: Vec<RowFit>,
+}
+
+/// Which rows a cell may start on (the row of its lower edge), from its master and the supply
+/// rails of the rows.
+///
+/// A cell of an odd number of rows is flipped with its row and its rails fit every row; a cell
+/// of an even number of rows has the same rail at its lower and upper edge, so it fits every
+/// second row only (C.-H. Wang et al., "An Effective Legalization Algorithm for
+/// Mixed-Cell-Height Standard Cells", ASP-DAC 2017; H. Li et al., "Routability-Driven and
+/// Fence-Aware Legalization for Mixed-Cell-Height Circuits", DAC 2018, section 2). The rail of a
+/// master edge is the use (power or ground) of the supply pin whose shape lies on that edge; the
+/// rail of a row is that of the cells of one row of its site ([`RowModel::rail`]).
+#[derive(Copy, Clone, Eq, PartialEq, Debug, Default)]
+pub enum RowFit {
+    /// Not a cell of the rows: a block, a pad, cover or ring, a block instance or a port, and
+    /// a master taller than a row that is not a whole number of rows tall or has no supply pin
+    /// shape on its lower or its upper edge (a macro of a Bookshelf design, a LEF macro
+    /// without supply pins). Legalisation does not place one that is taller than a row.
+    #[default]
+    NotCell,
+    /// Any row, in the orientation of the row: a cell of one row, and a cell of an odd number
+    /// of rows with one rail at its lower edge and the other at its upper edge.
+    Any,
+    /// A cell of an even number of rows whose lower rail is that of a row that is not flipped
+    /// about the x axis (`N`, `FN`): it starts on such rows only.
+    Plain,
+    /// A cell of an even number of rows whose lower rail is that of a flipped row (`FS`, `S`):
+    /// it starts on such rows only.
+    Flipped,
+    /// A cell of several rows with supply pin shapes on both edges whose rows cannot be
+    /// derived: power and ground on one edge, an even number of rows with unlike rails on the
+    /// two edges, an odd number with the same rail on both, or an even number while the cells
+    /// of one row do not give the rail of the rows ([`RowModel::rail`] is `None`).
+    Unknown,
+}
+
+impl RowFit {
+    /// True when a cell with this fit may start on a row of orientation `row`.
+    #[must_use]
+    pub fn allows(self, row: Orient) -> bool {
+        match self {
+            RowFit::NotCell | RowFit::Any => true,
+            RowFit::Plain => !flipped(row),
+            RowFit::Flipped => flipped(row),
+            RowFit::Unknown => false,
+        }
+    }
+}
+
+/// True for an orientation that is flipped about the x axis: the lower edge of the master is the
+/// upper edge of the placed cell.
+#[must_use]
+pub fn flipped(o: Orient) -> bool {
+    matches!(o, Orient::S | Orient::FS)
+}
+
+/// The supply of one edge of a master.
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+enum Edge {
+    /// No supply pin shape lies on the edge.
+    Bare,
+    /// The supply pins with a shape on the edge are of this one kind (power or ground).
+    Rail(PinUse),
+    /// Power and ground pins both have a shape on the edge.
+    Both,
+}
+
+/// The supply of the lower and of the upper edge of `master`, from the supply pins (power or
+/// ground) with a shape that lies on the edge.
+fn edge_rails(master: &sc_db::library::Master) -> (Edge, Edge) {
+    let h = master.size.y;
+    let mut low: [bool; 2] = [false; 2];
+    let mut high: [bool; 2] = [false; 2];
+    for p in &master.pins {
+        let k = match p.use_ {
+            PinUse::Power => 0,
+            PinUse::Ground => 1,
+            _ => continue,
+        };
+        for s in &p.shapes {
+            low[k] |= s.rect.lo.y <= 0 && s.rect.hi.y > 0;
+            high[k] |= s.rect.lo.y < h && s.rect.hi.y >= h;
+        }
+    }
+    let one = |e: [bool; 2]| match e {
+        [true, false] => Edge::Rail(PinUse::Power),
+        [false, true] => Edge::Rail(PinUse::Ground),
+        [true, true] => Edge::Both,
+        [false, false] => Edge::Bare,
+    };
+    (one(low), one(high))
+}
+
+/// The supply at the lower edge of a row that is not flipped: the lower rail of the core cells
+/// of one row of `site`, when at least one has a rail and all that have one agree.
+fn row_rail(libs: &sc_db::LibSet, site: &str, row_h: Dbu) -> Option<PinUse> {
+    let site = libs.site(site)?;
+    let mut rail = None;
+    for c in 0..libs.cell_count() {
+        let m = libs.master(LibCellId::new(c));
+        if m.class != MasterClass::Core || m.site != Some(site) || m.size.y != row_h {
+            continue;
+        }
+        let (Edge::Rail(low), Edge::Rail(high)) = edge_rails(m) else {
+            continue;
+        };
+        if low == high || rail.is_some_and(|r| r != low) {
+            return None;
+        }
+        rail = Some(low);
+    }
+    rail
+}
+
+/// The [`RowFit`] of an instance of `master` on rows of height `row_h` with the rail `rail`.
+fn row_fit(master: &sc_db::library::Master, row_h: Dbu, rail: Option<PinUse>) -> RowFit {
+    if master.class == MasterClass::Block || fixed_class(master.class) {
+        return RowFit::NotCell;
+    }
+    let h = master.size.y;
+    if row_h <= 0 || h <= row_h {
+        return RowFit::Any;
+    }
+    let (low, high) = match edge_rails(master) {
+        (Edge::Bare, _) | (_, Edge::Bare) => return RowFit::NotCell,
+        _ if h % row_h != 0 => return RowFit::NotCell,
+        (Edge::Rail(low), Edge::Rail(high)) => (low, high),
+        // Power and ground on one edge: a cell of the rows whose rows cannot be read.
+        _ => return RowFit::Unknown,
+    };
+    match ((h / row_h) % 2 == 0, low == high, rail) {
+        (false, false, _) => RowFit::Any,
+        (true, true, Some(rail)) if low == rail => RowFit::Plain,
+        (true, true, Some(_)) => RowFit::Flipped,
+        _ => RowFit::Unknown,
+    }
 }
 
 impl ObjTable {
@@ -157,6 +295,10 @@ pub struct RowModel {
     pub segments: Vec<Segment>,
     /// The rows themselves, in (y, x) order.
     pub rows: Vec<Segment>,
+    /// The supply (power or ground) at the lower edge of a row that is not flipped about the x
+    /// axis, from the supply pin shapes of the core cells of one row of the row site. `None`
+    /// when no such cell has a supply pin shape on its lower and upper edge, or they disagree.
+    pub rail: Option<PinUse>,
 }
 
 /// The placement model. See the module docs.
@@ -209,6 +351,8 @@ struct Rows {
     list: Vec<Segment>,
     height: Dbu,
     site_w: Dbu,
+    /// See [`RowModel::rail`].
+    rail: Option<PinUse>,
 }
 
 /// A row as the model reads it: from the design's row table or from an overlay.
@@ -327,17 +471,19 @@ fn read_rows(snap: &Snapshot, input: Vec<RowIn>) -> Result<Rows, Diagnostic> {
             orient,
         });
     }
-    let Some((_, _, height, site_w)) = first else {
+    let Some((site, _, height, site_w)) = first else {
         return Err(Diagnostic::new(
             NO_ROWS,
             "the design has no placement row with a site",
         ));
     };
     rows.sort_by_key(|s| (s.y, s.x_lo));
+    let rail = d.libs.as_ref().and_then(|l| row_rail(l, &site, height));
     Ok(Rows {
         list: rows,
         height,
         site_w,
+        rail,
     })
 }
 
@@ -627,6 +773,7 @@ impl PlaceModel {
                 objs.signal_pins.push(to_u32(frame.pins.len()));
                 objs.at.push(at);
                 objs.orient.push(o);
+                objs.fit.push(RowFit::NotCell);
                 continue;
             }
             let MasterRef::LibCell(cell) = *d.insts.master.get(i) else {
@@ -684,6 +831,11 @@ impl PlaceModel {
             objs.signal_pins.push(signal_pins(m));
             objs.at.push(at);
             objs.orient.push(o);
+            objs.fit.push(if point {
+                RowFit::NotCell
+            } else {
+                row_fit(m, rows.height, rows.rail)
+            });
         }
         if let Some((first, n)) = unplaced {
             return Err(Diagnostic::new(
@@ -760,6 +912,7 @@ impl PlaceModel {
             objs.signal_pins.push(0);
             objs.at.push(io.at);
             objs.orient.push(io.orient);
+            objs.fit.push(RowFit::NotCell);
         }
         if skipped > 0 {
             notes.push(Diagnostic::new(
@@ -935,6 +1088,7 @@ impl PlaceModel {
                     site_w: rows.site_w,
                     segments,
                     rows: rows.list,
+                    rail: rows.rail,
                 },
                 region,
                 dbu_per_um: libs.map_or(0, |l| l.dbu_per_micron()),
@@ -1002,6 +1156,7 @@ impl PlaceModel {
             self.objs.h[obj] = h;
             self.objs.multi_row[obj] = self.objs.movable[obj] && height > self.rows.height;
             self.objs.signal_pins[obj] = signal_pins(master);
+            self.objs.fit[obj] = row_fit(master, self.rows.height, self.rows.rail);
             self.objs.at[obj] = Point {
                 x: *design.insts.x.get(inst.raw()),
                 y: *design.insts.y.get(inst.raw()),
@@ -1140,6 +1295,9 @@ impl PlaceModel {
             table.signal_pins.insert(k, signal_pins(master));
             table.at.insert(k, at);
             table.orient.insert(k, orient);
+            table
+                .fit
+                .insert(k, row_fit(master, self.rows.height, self.rows.rail));
             let first = to_u32(self.pin_c2.len());
             let row: Vec<u32> = (0..slots.len()).map(|s| first + to_u32(s)).collect();
             for (c2, pin) in slots {
@@ -1183,6 +1341,7 @@ impl PlaceModel {
             t.signal_pins.remove(k);
             t.at.remove(k);
             t.orient.remove(k);
+            t.fit.remove(k);
             let (lo, hi) = (
                 self.obj_pins.offsets[k] as usize,
                 self.obj_pins.offsets[k + 1] as usize,

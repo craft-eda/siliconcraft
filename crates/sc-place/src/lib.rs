@@ -51,9 +51,13 @@ pub use gp::{
     global_routable, global_with, wa,
 };
 pub use hpwl::{HpwlSplit, HpwlSum, hpwl, hpwl_f64, hpwl_per_net, hpwl_split};
-pub use lg::{FreeSites, LG_CHARGE_BATCH, LgStats, Scope, Window, legalize, legalize_weighted};
+pub use lg::{
+    FreeSites, LG_CHARGE_BATCH, LgStats, Scope, Window, legalize, legalize_from, legalize_weighted,
+};
 pub use mixed::{MixedStats, MlgStats};
-pub use model::{ObjSrc, ObjTable, PinOrigin, PinRef, PlaceModel, PortPins, RowModel, Segment};
+pub use model::{
+    ObjSrc, ObjTable, PinOrigin, PinRef, PlaceModel, PortPins, RowFit, RowModel, Segment,
+};
 pub use source::{ModelPlacement, ModelSource, SharedView};
 pub use weights::{
     MomentumWeights, NetWeigher, criticality, incident_weight, momentum, rank, slack_threshold,

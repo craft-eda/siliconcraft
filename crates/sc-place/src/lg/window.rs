@@ -55,7 +55,7 @@ use crate::codes::{ILLEGAL_RESULT, NO_SEGMENT, WINDOW_PARAMS};
 use crate::model::{PlaceModel, Segment};
 
 use super::segments::{Layout, cut_one};
-use super::{LgStats, PlaceErr, Placed, Scope, abacus_place, is_tall, legalize};
+use super::{LgStats, PlaceErr, Placed, Scope, abacus_place, is_tall, legalize_from};
 
 /// The size of a window and the limit of a move.
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
@@ -180,7 +180,7 @@ enum Item {
 }
 
 /// `f(i)` for the `i` in `0..n` that give a value, in order, by chunks in parallel.
-fn scan<R: Send>(n: usize, f: impl Fn(usize) -> Option<R> + Sync) -> Vec<R> {
+pub(super) fn scan<R: Send>(n: usize, f: impl Fn(usize) -> Option<R> + Sync) -> Vec<R> {
     let parts: Vec<Vec<R>> = map_range(n.div_ceil(SCAN_CHUNK), |c| {
         (c * SCAN_CHUNK..((c + 1) * SCAN_CHUNK).min(n))
             .filter_map(&f)
@@ -880,14 +880,9 @@ pub(super) fn run(
             pos[i] = start[i];
             only[i] = true;
         }
-        let (fpos, mut forient, _) = legalize(m, &pos, Scope::Only(&only), job)?;
-        // `legalize` starts from the orientations of the model: the cells the pass placed keep
-        // the orientation of their new row.
-        for (i, o) in forient.iter_mut().enumerate() {
-            if !only[i] {
-                *o = orient[i];
-            }
-        }
+        // From the orientations the pass left: a cell it placed keeps the orientation of its
+        // new row, and a cell of several rows placed before the pass is a legal obstacle.
+        let (fpos, forient, _) = legalize_from(m, &pos, &orient, Scope::Only(&only), None, job)?;
         touched.extend(bad.iter().copied());
         touched.sort_unstable();
         touched.dedup();

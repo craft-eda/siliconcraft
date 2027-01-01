@@ -29,6 +29,9 @@ use super::synth_check::{call, ctx, emitted, registry};
 use super::timing_driven::generated;
 
 const BUF: &str = "sky130_fd_sc_hd__buf_1";
+/// A cell of two rows of the library, with ground at its lower and upper edge: the level
+/// shifter has the pins `A` and `X` of a buffer.
+const TALL: &str = "sky130_fd_sc_hd__lpflow_lsbuf_lh_isowell_tap_1";
 
 /// The generated design of 1500 cells, placed and legalised at `utilisation`, with a clock tree
 /// when `tree`; a context on a fork of its database.
@@ -93,10 +96,15 @@ fn driver(d: &Design, pin: PinId) -> InstId {
 /// What a repair does for a hold fix: a buffer on a new net between the net of `sink` and
 /// `sink`, marked as inserted and placed at `where_` (not on a site).
 fn insert(c: &mut Ctx, name: &str, sink_of: usize, where_: Point) -> InstId {
+    insert_cell(c, BUF, name, sink_of, where_)
+}
+
+/// [`insert`] with an instance of `master` (pins `A` and `X`).
+fn insert_cell(c: &mut Ctx, master: &str, name: &str, sink_of: usize, where_: Point) -> InstId {
     let snap = c.db.snapshot();
     let d = &snap.design;
     let sink = d_pin(d, sink_of);
-    let cell = d.libs.as_deref().unwrap().cell(BUF).unwrap();
+    let cell = d.libs.as_deref().unwrap().cell(master).unwrap();
     let top = d.top.unwrap();
     let old: NetId = d.pins.net.get(sink.raw()).unwrap();
     let mut t = c.db.begin();
@@ -531,4 +539,90 @@ fn a_buffer_in_a_blockage_moves_out() {
     assert_eq!(out.moved, 1);
     // It went to the edge of the blockage, not far: the nearest free place.
     assert!(out.max_move_dbu <= i64::from(8 * dbu + 2 * row), "{out:?}");
+}
+
+/// The orientation of the row whose lower edge is `y`.
+fn row_orient(d: &Design, y: i32) -> Orient {
+    (0..d.rows.len())
+        .find(|&r| *d.rows.alive.get(r) && d.rows.origin.get(r).y == y)
+        .map(|r| *d.rows.orient.get(r))
+        .unwrap()
+}
+
+/// A cell of two rows inserted the way a repair inserts a cell, at a midpoint that is on no
+/// site and on other cells: the placement of the changed cells puts it on two rows whose supply
+/// rail is its own (ground at the lower edge: a row that is not flipped), the cells of one row
+/// under it give way, and the design is legal with no fallback. Then every scope of
+/// `place.legalize` and `optimize` at the stage `legal` leave it legal. The same at 1 and 8
+/// threads.
+#[test]
+fn a_cell_of_two_rows_inserted_by_an_edit_is_placed_on_rows_of_its_rail() {
+    let go = |threads: usize| {
+        let (reg, mut c) = start(0.6, false);
+        let (k, mid, row) = {
+            let snap = c.db.snapshot();
+            let d = &snap.design;
+            let k = pick(d);
+            (k, midpoint(d, k), units(d).2)
+        };
+        let b = insert_cell(&mut c, TALL, "shift0", k, mid);
+        assert_ne!(violations(&reg, &mut c), json!([]));
+        let (r, notes, after) = place_at(&mut c, &[b].into(), threads);
+        (reg, c, r.unwrap(), notes, after, b, mid, row)
+    };
+    let (reg, mut c, out, notes, after, b, mid, row) = go(1);
+    assert_eq!(violations(&reg, &mut c), json!([]));
+    assert!(!codes(&notes).contains(&"OPT0056"), "{notes:?}");
+    assert_eq!(out.cells, 1);
+    let bi = b.raw() as usize;
+    let (bx, by, bo, _) = after[bi];
+    {
+        let snap = c.db.snapshot();
+        let d = &snap.design;
+        let libs = d.libs.as_deref().unwrap();
+        assert_eq!(libs.master(libs.cell(TALL).unwrap()).size.y, 2 * row);
+        // Ground at its lower edge: a row that is not flipped, and its orientation.
+        assert_eq!((row_orient(d, by), bo), (Orient::N, Orient::N));
+        // It stays near the point it was put at: the cells under it moved, not the cell.
+        assert!(
+            (bx - mid.x).abs() <= 5000 && (by - mid.y).abs() <= 2 * row,
+            "{bx} {by} {mid:?}"
+        );
+    }
+    assert!(out.neighbours_moved > 0, "{out:?}");
+    let (_, _, out8, _, after8, ..) = go(8);
+    assert_eq!(after, after8);
+    assert_eq!(out.neighbours_moved, out8.neighbours_moved);
+
+    // Moved onto other cells again, the three scopes of `place.legalize` each end legal.
+    for scope in ["changed", "illegal", "all"] {
+        let mut t = c.db.begin();
+        t.place(
+            b,
+            Point {
+                x: bx + 1300,
+                y: by + row + 7,
+            },
+            Orient::N,
+            PlaceStatus::Placed,
+        )
+        .unwrap();
+        let _ = t.commit("moved");
+        assert_ne!(violations(&reg, &mut c), json!([]), "{scope}");
+        let mut params = json!({"scope": scope});
+        if scope == "changed" {
+            params["cells"] = json!(["shift0"]);
+        }
+        call(&reg, &mut c, "place.legalize", params).unwrap_or_else(|e| panic!("{scope}: {e:?}"));
+        assert_eq!(violations(&reg, &mut c), json!([]), "{scope}");
+        let snap = c.db.snapshot();
+        let d = &snap.design;
+        let at = at(d, b);
+        assert_eq!(row_orient(d, at.y), Orient::N, "{scope}");
+        assert_eq!(*d.insts.orient.get(b.raw()), Orient::N, "{scope}");
+    }
+    // The stage `legal` of `optimize` runs on the design with the cell of two rows and ends
+    // legal.
+    call(&reg, &mut c, "optimize", json!({"stage": "legal"})).unwrap();
+    assert_eq!(violations(&reg, &mut c), json!([]));
 }

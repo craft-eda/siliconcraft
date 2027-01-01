@@ -116,6 +116,48 @@ pub fn load_db(parts: &Parts, tweak: impl FnOnce(&mut Library)) -> Db {
     db
 }
 
+/// Turns the synthetic library of a Bookshelf design into one of standard cells of mixed
+/// heights on rows of height `row_h`: in every master a whole number of rows tall the pin `p1`
+/// becomes the power pin and `p2` the ground pin, with shapes on the row boundaries of the
+/// cell, ground and power in turn from the lower edge. A master of an even number of rows
+/// starts with power when `power_low(width)` holds, so it fits the flipped rows; every other
+/// master starts with ground. The loader takes only the pins `p<i>` of the nets, so every node
+/// must be on three nets ([`nets`]) for its master to have the two pins.
+pub fn rails(lib: &mut Library, row_h: i32, power_low: &dyn Fn(i32) -> bool) {
+    use sc_core::geom::Rect;
+    use sc_db::library::model::{PinUse, Shape};
+    assert!(lib.masters.iter().any(|m| m.size.y == row_h), "row height");
+    for m in &mut lib.masters {
+        if m.size.y % row_h != 0 || m.size.y == 0 {
+            continue;
+        }
+        let (rows, width) = (m.size.y / row_h, m.size.x);
+        let first_power = rows % 2 == 0 && power_low(width);
+        for (name, use_, power) in [("p1", PinUse::Power, true), ("p2", PinUse::Ground, false)] {
+            let pin = m.pins.iter_mut().find(|p| p.name == name).unwrap();
+            let layer = pin.shapes[0].layer;
+            pin.use_ = use_;
+            pin.shapes = (0..=rows)
+                .filter(|k| (k % 2 == 0) == (power == first_power))
+                .map(|k| Shape {
+                    layer,
+                    rect: Rect::new(
+                        Point {
+                            x: 0,
+                            y: k * row_h - 1,
+                        },
+                        Point {
+                            x: width,
+                            y: k * row_h + 1,
+                        },
+                    ),
+                    mask: None,
+                })
+                .collect();
+        }
+    }
+}
+
 /// A design with the default library.
 pub fn design(parts: &Parts) -> Db {
     load_db(parts, |_| {})

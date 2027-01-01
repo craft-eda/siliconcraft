@@ -35,6 +35,10 @@
 //!   `s_c = sum e(i) (x'(i) - w_before(i))^2` beside `q_c`, so its part of Eq. 1 at `x_c` is
 //!   `e_c x_c^2 - 2 x_c q_c + s_c` and the price is the value of the merged cluster less the
 //!   values of the clusters it took in: the work of the merge, no walk over the cells.
+//! - A row can be ended at a site before its end ([`Row::end_at`]), for a cell of several rows
+//!   that stands there as a wall (see [`crate::lg`]): the last cluster is limited to the new
+//!   end by lines 34 and 35 and collapsed by lines 36 to 41, which is `PlaceRow` with the end
+//!   moved, and [`Row::end_trial`] gives its price the same way.
 
 /// A cluster of abutting cells (p. 50, Table 3).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -158,7 +162,21 @@ impl Row {
             _ => Cluster::new(xp, w, e),
         };
         cur.place(self.x_lo, self.x_hi, self.pitch);
-        // Collapse (Algorithm 2 lines 32 to 41).
+        let (cur, top, before) = self.collapse(cur, top, before, self.x_hi);
+        let growth = cur.value() - before;
+        Some((cur, top, growth))
+    }
+
+    /// Collapse (Algorithm 2 lines 32 to 41) of the cluster `cur`, placed in a row that ends
+    /// at `x_hi`, into the clusters below `top` while they overlap. Returns the cluster, the
+    /// clusters that stay below it and `before` plus the values of the clusters it took in.
+    fn collapse(
+        &self,
+        mut cur: Cluster,
+        mut top: usize,
+        mut before: i128,
+        x_hi: i64,
+    ) -> (Cluster, usize, i128) {
         while top > 0 {
             let p = self.clusters[top - 1];
             if p.x + p.w <= cur.x {
@@ -167,12 +185,46 @@ impl Row {
             before += p.value();
             let mut merged = p;
             merged.absorb(&cur);
-            merged.place(self.x_lo, self.x_hi, self.pitch);
+            merged.place(self.x_lo, x_hi, self.pitch);
             cur = merged;
             top -= 1;
         }
-        let growth = cur.value() - before;
-        Some((cur, top, growth))
+        (cur, top, before)
+    }
+
+    /// The row ended at `x_hi` (on a site, not beyond the end it has): the last cluster limited
+    /// to the new end (Algorithm 2 lines 34 and 35) and collapsed, the clusters that stay below
+    /// it and the growth of Eq. 1 over the row. No cluster when none reaches beyond `x_hi`;
+    /// `None` when the cells of the row do not fit before `x_hi`.
+    fn end_plan(&self, x_hi: i64) -> Option<(Option<Cluster>, usize, i128)> {
+        if self.used > x_hi - self.x_lo {
+            return None;
+        }
+        let n = self.clusters.len();
+        let Some(last) = self.clusters.last().filter(|l| l.x + l.w > x_hi) else {
+            return Some((None, n, 0));
+        };
+        let mut cur = *last;
+        cur.place(self.x_lo, x_hi, self.pitch);
+        let (cur, top, before) = self.collapse(cur, n - 1, last.value(), x_hi);
+        Some((Some(cur), top, cur.value() - before))
+    }
+
+    /// The growth of Eq. 1 over the row when it ends at `x_hi` and its cells give way to the
+    /// left, if they fit. The row does not change.
+    pub fn end_trial(&self, x_hi: i64) -> Option<i128> {
+        self.end_plan(x_hi).map(|(_, _, g)| g)
+    }
+
+    /// Ends the row at `x_hi` for good: a wall stands there. The cells must fit before it.
+    pub fn end_at(&mut self, x_hi: i64) {
+        if let Some((c, top, _)) = self.end_plan(x_hi) {
+            if let Some(c) = c {
+                self.clusters.truncate(top);
+                self.clusters.push(c);
+            }
+            self.x_hi = x_hi;
+        }
     }
 
     /// The growth of Eq. 1 over the row with a new last cell of width `w`, weight `e` and global
