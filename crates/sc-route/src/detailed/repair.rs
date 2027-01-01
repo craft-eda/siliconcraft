@@ -39,7 +39,8 @@
 //!    A net is routed at most `maze_end_iter` times in a clip. A net whose search finds no path keeps its old metal.
 //! 5. A clip keeps its final state. It is written back when the violations it holds are no more
 //!    than at its start (at most five times as many in an `All` row), counted over the clip grown
-//!    by the safe distance; else its old metal stays.
+//!    by the safe distance; else the best state it reached is, when that holds fewer violations
+//!    than the start, and without one its old metal stays.
 //! 6. The regions of the check whose shapes changed are checked again; the others keep their
 //!    violations.
 //!
@@ -2348,8 +2349,8 @@ fn try_edit(
 }
 
 /// Routes the plans of a clip one net at a time and keeps the final state when the clip has no
-/// more violations than at its start (at most five times as many in an `All` row), else the old
-/// metal of every plan.
+/// more violations than at its start (at most five times as many in an `All` row), else the best
+/// state on the way when it has fewer than the start, else the old metal of every plan.
 ///
 /// This is the per-net queue of `TritonRoute-WXL` (A. B. Kahng, L. Wang, B. Xu, IEEE TCAD 2022,
 /// Alg. 11 and 12) with the rip-up modes and the write-back of its implementation in `OpenROAD`
@@ -3108,8 +3109,12 @@ fn empty_order(
 /// first iteration of the repair), where its count at the start is 1, as in the reference.
 ///
 /// The clip keeps its final state: it is written back when `strategy::written_back` says its
-/// count is no worse than at the start, else it is refused; with `first` (the first iteration of
-/// the reference, which has no old metal to go back to) it is written back whatever it ends with.
+/// count is no worse than at the start. Else it goes back to its best state, the first with the
+/// fewest violations while every member has its metal in the clip, when that has fewer than the
+/// start (a departure from the reference, which drops the work of such a clip), and is refused
+/// without one. Going back costs the members routed after the best state. With `first` (the first
+/// iteration of the reference, which has no old metal to go back to) it is written back whatever
+/// it ends with.
 #[allow(clippy::too_many_arguments, reason = "the inputs of one window")]
 pub(super) fn run_queue(
     kit: &Kit<'_>,
@@ -3331,6 +3336,10 @@ pub(super) fn run_queue(
     let mut failed = 0u64;
     // The marks of the graph: the base and the members but the one searched.
     let mut clip_marks = ClipMarks::new(members.len());
+    // The best state on the way: the fewest violations with every member in the clip, below the
+    // count at the start, and what the members routed after it had in it.
+    let mut best: Option<usize> = None;
+    let mut since: std::collections::BTreeMap<usize, Before> = std::collections::BTreeMap::new();
     while let Some(entry) = queue.pop_front() {
         if search.aborted() {
             // A cancel ended a search: the clip is dropped with its iteration.
@@ -3649,10 +3658,17 @@ pub(super) fn run_queue(
         search.ctr.marks_ns += ns_since(t0);
         if out.kept && same.is_none() {
             present[i] = true;
-            current[i] = (wires, vias);
-            access[i] = now;
+            let metal = std::mem::replace(&mut current[i], (wires, vias));
+            let points = std::mem::replace(&mut access[i], now);
+            if best.is_some() {
+                since.entry(i).or_insert((metal, points, changed[i]));
+            }
             changed[i] = true;
             clip_marks.changed(i);
+            if viol.len() < best.unwrap_or(init) && present.iter().all(|&p| p) {
+                best = Some(viol.len());
+                since.clear();
+            }
         }
         let t0 = lap();
         mark_objects(
@@ -3694,14 +3710,22 @@ pub(super) fn run_queue(
     for &t in tries.iter().filter(|&&t| t > 0) {
         search.ctr.tries.add(u64::from(t));
     }
-    let stat = ClipStat {
+    let mut stat = ClipStat {
         searched: tries.iter().filter(|&&t| t > 0).count() as u64,
         init,
         after,
         ..ClipStat::default()
     };
     if !first && !strategy::written_back(row, after, init) {
-        return (none, searches, true, failed, most(&tries), stat);
+        let Some(count) = best else {
+            return (none, searches, true, failed, most(&tries), stat);
+        };
+        stat.after = count;
+        for (i, (metal, points, moved)) in since {
+            current[i] = metal;
+            access[i] = points;
+            changed[i] = moved;
+        }
     }
     let out: Vec<Routed> = current
         .into_iter()
@@ -3711,6 +3735,10 @@ pub(super) fn run_queue(
         .collect();
     (out, searches, false, failed, most(&tries), stat)
 }
+
+/// What a member of a clip had in the best state of the clip: its metal, its access points and
+/// whether the clip had routed it.
+type Before = (Metal, Vec<(u32, Terminal)>, bool);
 
 /// The widths of the layer of a marker within which a net with a shape on that layer starts
 /// empty in a `NearDrc` row (`getRipUpNetsFromMarker` of the reference: twice the layer width).
@@ -9607,6 +9635,70 @@ mod queue_tests {
             "an All clip with two violations from one was refused"
         );
         assert!(all.out.0[0].is_some(), "the detour was not routed again");
+    }
+
+    #[test]
+    fn a_clip_that_ends_worse_goes_back_to_its_best_state() {
+        // Net 1 loses its short in the first route. Net 2 then leaves its one short for a route
+        // over three walls, so the clip ends with three violations from two; the state
+        // between the two routes has one.
+        let first = Spec {
+            net: 1,
+            terms: vec![t(100, 100, 1), t(100, 1100, 1)],
+            wires: vec![
+                v(1, 300, 100, 1100),
+                h(0, 100, 300, 100),
+                h(0, 100, 300, 1100),
+            ],
+            vias: vec![
+                via_at(100, 100),
+                via_at(300, 100),
+                via_at(300, 1100),
+                via_at(100, 1100),
+            ],
+            blind: false,
+        };
+        let second = Spec {
+            net: 2,
+            terms: vec![t(700, 500, 0), t(3500, 500, 0)],
+            wires: vec![
+                h(0, 700, 3500, 1100),
+                v(1, 700, 500, 1100),
+                v(1, 3500, 500, 1100),
+            ],
+            vias: vec![
+                via_at(700, 500),
+                via_at(700, 1100),
+                via_at(3500, 1100),
+                via_at(3500, 500),
+            ],
+            blind: false,
+        };
+        let shape = |layer, owner, r| Shape {
+            layer,
+            owner,
+            rect: r,
+            class: Class::Fixed,
+        };
+        let fixed = [
+            shape(2, Owner::Blockage(0), rect(260, 500, 340, 700)),
+            shape(0, Owner::Blockage(1), rect(1260, 1060, 1340, 1140)),
+            shape(0, Owner::Pin(0, 0), rect(1900, 0, 2100, 800)),
+            shape(0, Owner::Pin(0, 1), rect(2300, 0, 2500, 800)),
+            shape(0, Owner::Pin(0, 2), rect(2700, 0, 2900, 800)),
+        ];
+        let once = Row {
+            maze_end_iter: 1,
+            ..row_of(RipUp::Drc)
+        };
+        let old = second.wires.clone();
+        let c = clip_priced(&[first, second], &fixed, &once, &[], (1, 1));
+        assert!(!c.out.2, "the clip was refused");
+        assert_eq!((c.before, c.now), (2, 1));
+        assert_eq!((c.out.5.init, c.out.5.after), (2, 1));
+        assert!(c.out.0[0].is_some(), "the better route was dropped");
+        assert!(c.out.0[1].is_none(), "the worse route was kept");
+        assert_eq!(c.after[1].0, old);
     }
 
     #[test]
