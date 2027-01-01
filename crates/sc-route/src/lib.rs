@@ -35,6 +35,7 @@ pub mod guide_tree;
 pub mod host;
 pub mod instantgr;
 pub mod knobs;
+pub mod masks;
 pub mod maze;
 pub mod negotiate;
 pub mod nthu;
