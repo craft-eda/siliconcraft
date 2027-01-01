@@ -30,6 +30,7 @@ fn spec() -> StubSpec {
         hold_ns: Some(0.05),
         clk_to_out_ns: Some(0.8),
         through: Vec::new(),
+        reads: Vec::new(),
     }
 }
 
@@ -108,6 +109,89 @@ fn the_pins_are_the_ports_bit_by_bit() {
     assert!(v.lib.contains("\"0.1\""));
     // 8 * 16 stored bits at 0.5 um2 and 1000 um2: at least that area, and the LEF is not smaller.
     assert!(v.summary.contains("128 bits"), "{}", v.summary);
+}
+
+/// The inputs that an output reads in the same step go into the view as the attribute that the loop
+/// check of the equivalence check reads, and a wrong entry is refused.
+#[test]
+fn the_inputs_that_an_output_reads_are_in_the_view() {
+    let entry = |outputs: &[&str], inputs: &[&str]| StubReads {
+        outputs: outputs.iter().map(|s| (*s).to_owned()).collect(),
+        inputs: inputs.iter().map(|s| (*s).to_owned()).collect(),
+    };
+    let ports = [
+        port("clk_i", PortDir::In, 1),
+        port("rst_ni", PortDir::In, 1),
+        port("d_i", PortDir::In, 8),
+        port("free_o", PortDir::Out, 4),
+        port("q_o", PortDir::Out, 1),
+        port("any_o", PortDir::Out, 1),
+    ];
+    let with = |reads: Vec<StubReads>| {
+        let s = StubSpec {
+            bits: Vec::new(),
+            per_bit_um2: 0.0,
+            clock: None,
+            setup_ns: None,
+            hold_ns: None,
+            clk_to_out_ns: None,
+            reads,
+            ..spec()
+        };
+        make(&s, &ports)
+    };
+    assert!(!with(Vec::new()).unwrap().lib.contains("sc_comb_inputs"));
+    let lib = with(vec![
+        entry(&["free_o"], &[]),
+        entry(&["q_o"], &["rst_ni", "d_i"]),
+    ])
+    .unwrap()
+    .lib;
+    let (read, diags) = sc_liberty::read(lib.as_bytes(), "t.lib").unwrap();
+    assert!(
+        !diags.iter().any(|d| d.message.contains("sc_comb_inputs")),
+        "{diags:?}"
+    );
+    let cell = &read.cells[0];
+    let of = |n: &str| {
+        let p = cell.pins.iter().chain(cell.buses.iter().map(|b| &b.attrs));
+        let p = p.into_iter().find(|p| p.name == n).unwrap();
+        p.comb_inputs.as_ref().map(|v| v.value.clone())
+    };
+    assert_eq!(of("free_o").as_deref(), Some(""));
+    assert_eq!(of("q_o").as_deref(), Some("rst_ni d_i"));
+    assert_eq!(of("any_o"), None);
+
+    let error = |r: Vec<StubReads>| with(r).unwrap_err().to_string();
+    for (reads, want) in [
+        (vec![entry(&[], &["d_i"])], "names no output"),
+        (
+            vec![entry(&["d_i"], &[])],
+            "`d_i`, which is not an output port",
+        ),
+        (
+            vec![entry(&["q_o"], &["any_o"])],
+            "`any_o`, which is not an input port",
+        ),
+        (
+            vec![entry(&["q_o"], &[]), entry(&["q_o"], &[])],
+            "the output `q_o` twice",
+        ),
+    ] {
+        let e = error(reads);
+        assert!(e.contains(want), "{e}");
+    }
+    let arc = StubSpec {
+        through: vec![StubArc {
+            from: "rst_ni".to_owned(),
+            to: "q_o".to_owned(),
+            delay_ns: 1.0,
+        }],
+        reads: vec![entry(&["q_o"], &["d_i"])],
+        ..spec()
+    };
+    let e = make(&arc, &[&ports[..], &[port("a_i", PortDir::In, 4)]].concat()).unwrap_err();
+    assert!(e.to_string().contains("lacks `rst_ni`"), "{e}");
 }
 
 #[test]

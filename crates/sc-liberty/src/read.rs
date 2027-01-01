@@ -10,18 +10,18 @@ use crate::codes::{
 use crate::constructs;
 use crate::include::Includes;
 use crate::model::{
-    BaseCurves, Bus, BusKind, BusType, CcsnStage, Cell, CellAreaDef, CompactCcs, CompactCcsPower,
-    CompactLutTemplate, CurrentVector, CurveY, DcCurrent, DcCurrentTemplate, DynamicCurrent,
-    GateLeakage, Include, IndexList, InputVoltage, InternalPower, IntrinsicCapacitance,
-    IntrinsicParasitic, IntrinsicResistance, LeakageCurrent, LeakageGroup, LeakagePgCurrent,
-    Library, LutValues, MinPeriod, MinPulseWidth, OcvArc, OcvDerate, OcvDerateFactors,
-    OcvDerateType, OcvPath, OcvRf, OcvStat, OcvTable, OcvTableTemplate, OcvVariable,
-    OperatingConditions, OutputCurrent, OutputCurrentTemplate, OutputVoltage, PadSlots, PgCurrent,
-    PgCurrentTemplate, PgPin, Pin, PinThresholds, PowerRail, PowerSupply, ReceiverCapacitance,
-    ReceiverTable, ReceiverTables, RetentionCondition, SdfEdges, Seq, SeqKind, SigmaType,
-    SignalType, SwitchingGroup, Table, TableKind, Template, TestCell, TestPin, Thresholds, Timing,
-    TotalCapacitance, VectorGroup, VoltageMap, VoltageStateRange, VoltageStateRangeList, WireLoad,
-    WireLoadRange, WireLoadSelection, locate,
+    BaseCurves, Bus, BusKind, BusType, COMB_INPUTS, CcsnStage, Cell, CellAreaDef, CompactCcs,
+    CompactCcsPower, CompactLutTemplate, CurrentVector, CurveY, DcCurrent, DcCurrentTemplate,
+    DynamicCurrent, GateLeakage, Include, IndexList, InputVoltage, InternalPower,
+    IntrinsicCapacitance, IntrinsicParasitic, IntrinsicResistance, LeakageCurrent, LeakageGroup,
+    LeakagePgCurrent, Library, LutValues, MinPeriod, MinPulseWidth, OcvArc, OcvDerate,
+    OcvDerateFactors, OcvDerateType, OcvPath, OcvRf, OcvStat, OcvTable, OcvTableTemplate,
+    OcvVariable, OperatingConditions, OutputCurrent, OutputCurrentTemplate, OutputVoltage,
+    PadSlots, PgCurrent, PgCurrentTemplate, PgPin, Pin, PinThresholds, PowerRail, PowerSupply,
+    ReceiverCapacitance, ReceiverTable, ReceiverTables, RetentionCondition, SdfEdges, Seq, SeqKind,
+    SigmaType, SignalType, SwitchingGroup, Table, TableKind, Template, TestCell, TestPin,
+    Thresholds, Timing, TotalCapacitance, VectorGroup, VoltageMap, VoltageStateRange,
+    VoltageStateRangeList, WireLoad, WireLoadRange, WireLoadSelection, locate,
 };
 use crate::scan::{Event, Scanner, Value, ValueKind};
 use sc_format::coverage::{Support, Tally};
@@ -1930,6 +1930,7 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
         function: None,
         signal_type: None,
         three_state: None,
+        comb_inputs: None,
         is_pad: false,
         drive_current: None,
         related_power_pin: None,
@@ -3349,6 +3350,28 @@ impl Reader {
         }
     }
 
+    /// Reads [`COMB_INPUTS`], the one user-defined attribute that is ours, into the open `pin` or
+    /// `bus` group. False in any other group.
+    fn comb_inputs(&mut self, stmt: &Stmt<'_, '_>, span: Span) -> bool {
+        let slot = match self.stack.last_mut() {
+            Some(Frame::Pin(p)) => &mut p.comb_inputs,
+            Some(Frame::Bus(b)) if b.kind == BusKind::Bus => &mut b.attrs.comb_inputs,
+            _ => return false,
+        };
+        let read = match simple(stmt).and_then(spanned) {
+            Ok(_) if slot.is_some() => Err(Problem::bad("given twice in one group")),
+            Ok(v) => {
+                *slot = Some(v);
+                Ok(())
+            }
+            Err(e) => Err(e),
+        };
+        if let Err(p) = read {
+            self.problem(COMB_INPUTS, p, span);
+        }
+        true
+    }
+
     fn statement(&mut self, name: &[u8], stmt: &Stmt<'_, '_>, span: Span) {
         let name = String::from_utf8_lossy(name);
         let at = self.local(span);
@@ -3425,6 +3448,9 @@ impl Reader {
         let ctx = top.context();
         match constructs::find(ctx, &name).map(|c| c.support) {
             None if self.defines.iter().any(|(a, g)| a == &*name && g == ctx) => {
+                if name == COMB_INPUTS && self.comb_inputs(stmt, span) {
+                    return;
+                }
                 self.tally
                     .ignored(LIB0005, ctx, &name, at, "user-defined attribute lost");
             }
@@ -4006,6 +4032,40 @@ library (tiny) {
                 .any(|d| d.code() == LIB0006 && d.message.contains("`flag`")),
             "{d:?}"
         );
+    }
+
+    #[test]
+    fn the_inputs_of_a_stub_output_are_read_where_the_file_defines_the_attribute() {
+        let src = "library (l) { delay_model : table_lookup; define (sc_comb_inputs, pin, string); \
+            define (sc_comb_inputs, bus, string); \
+            type (t) { base_type : array; data_type : bit; bit_width : 2; bit_from : 1; bit_to : 0; } \
+            cell (c) { pin (y) { direction : output; sc_comb_inputs : \"a b\"; } \
+            bus (q) { bus_type : t; direction : output; sc_comb_inputs : \"\"; } \
+            pin (z) { direction : output; } } }";
+        let (lib, d) = read(src.as_bytes(), "t.lib").unwrap();
+        // `define` itself is ignored with a note, the attribute is not.
+        assert!(!d.iter().any(|d| d.message.contains(COMB_INPUTS)), "{d:?}");
+        let c = &lib.cells[0];
+        let of = |p: &Pin| p.comb_inputs.as_ref().map(|v| v.value.clone());
+        assert_eq!(of(&c.pins[0]).as_deref(), Some("a b"));
+        assert_eq!(of(&c.pins[1]), None);
+        assert_eq!(of(&c.buses[0].attrs).as_deref(), Some(""));
+        // Twice in one group, and without the `define`.
+        let twice = src.replace("\"a b\";", "\"a b\"; sc_comb_inputs : \"a\";");
+        let d = read(twice.as_bytes(), "t.lib").unwrap_err();
+        assert!(d.iter().any(|d| d.code() == LIB0007), "{d:?}");
+        let (lib, d) = read(
+            src.replace("define (sc_comb_inputs, pin, string);", "")
+                .as_bytes(),
+            "t.lib",
+        )
+        .unwrap();
+        assert!(
+            d.iter()
+                .any(|d| d.code() == LIB0006 && d.message.contains(COMB_INPUTS)),
+            "{d:?}"
+        );
+        assert_eq!(of(&lib.cells[0].pins[0]), None);
     }
 
     #[test]

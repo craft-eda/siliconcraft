@@ -10,9 +10,11 @@
 //! the same input gives the same bytes. The views are for synthesis and the first
 //! placement; they have no supply rings and no blockages.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use anyhow::{Context, Result, bail};
+use sc_liberty::COMB_INPUTS;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -78,6 +80,24 @@ pub struct StubSpec {
     /// and its enable to the pad), each positive unate with a fixed delay.
     #[serde(default)]
     pub through: Vec<StubArc>,
+    /// The inputs that outputs read in the same step, as the source of the module has it. It is
+    /// no timing: the view gives it as the attribute `sc_comb_inputs` of the output, which the loop
+    /// check of the equivalence check reads. An output that no entry names has no such attribute
+    /// and counts as reading every input, unless its timing says otherwise.
+    #[serde(default)]
+    pub reads: Vec<StubReads>,
+}
+
+/// Outputs of a stub that read the same inputs in the same step.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StubReads {
+    /// The output ports.
+    pub outputs: Vec<String>,
+    /// The input ports that they read without a clock edge in between (through logic, a
+    /// transparent latch or an asynchronous set or reset); empty for a constant and for a
+    /// register without such a reset.
+    pub inputs: Vec<String>,
 }
 
 /// A combinational arc of a stub.
@@ -289,6 +309,45 @@ fn capacity(len: i64, step: i64, offset: i64, margin: i64) -> i64 {
     }
 }
 
+/// Checks the entries `reads` of `spec` against the ports.
+///
+/// # Errors
+/// An entry without an output, a name that is no output or no input port, an output given twice,
+/// or an arc of `through` to an output that starts at a port its entry does not name.
+fn check_reads(cell: &str, spec: &StubSpec, ports: &[StubPort]) -> Result<()> {
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let is = |n: &str, dir: PortDir| ports.iter().any(|q| q.name == n && q.dir == dir);
+    for r in &spec.reads {
+        if r.outputs.is_empty() {
+            bail!("{cell}: an entry of `reads` names no output");
+        }
+        for i in &r.inputs {
+            if !is(i, PortDir::In) {
+                bail!("{cell}: `reads` names `{i}`, which is not an input port");
+            }
+        }
+        for o in &r.outputs {
+            if !is(o, PortDir::Out) {
+                bail!("{cell}: `reads` names `{o}`, which is not an output port");
+            }
+            if !seen.insert(o) {
+                bail!("{cell}: `reads` names the output `{o}` twice");
+            }
+            if let Some(a) = spec
+                .through
+                .iter()
+                .find(|a| a.to == *o && is(&a.from, PortDir::In) && !r.inputs.contains(&a.from))
+            {
+                bail!(
+                    "{cell}: `reads` of `{o}` lacks `{}`, from which an arc goes to it",
+                    a.from
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Generates the views of the cell `cell` for a module with `ports` and the parameter set
 /// `params`.
 ///
@@ -355,6 +414,7 @@ pub fn generate_stub(
             );
         }
     }
+    check_reads(cell, spec, ports)?;
     let bits = spec.stored_bits(params, ports)?;
     let area_um2 = spec.fixed_um2 + spec.per_bit_um2 * bits as f64;
     // The pins in order: inputs, outputs, inouts, bit by bit.
@@ -607,6 +667,11 @@ fn lib_text(
     o.attr("variable_1", "total_output_net_capacitance");
     o.line(&format!("index_1 (\"{loads}\") ;"));
     o.close();
+    if !spec.reads.is_empty() {
+        for group in ["pin", "bus"] {
+            o.line(&format!("define ({COMB_INPUTS}, {group}, string) ;"));
+        }
+    }
     let mut widths: Vec<u32> = ports.iter().map(|q| q.width).filter(|w| *w > 1).collect();
     widths.sort_unstable();
     widths.dedup();
@@ -715,6 +780,9 @@ fn lib_text(
                     o.attr("capacitance", &clock_cap);
                 }
                 _ => o.attr("capacitance", &cap),
+            }
+            if let Some(r) = spec.reads.iter().find(|r| r.outputs.contains(&q.name)) {
+                o.attr(COMB_INPUTS, &format!("\"{}\"", r.inputs.join(" ")));
             }
         };
         if q.width == 1 {
