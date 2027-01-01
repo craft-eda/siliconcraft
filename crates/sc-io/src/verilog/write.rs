@@ -566,6 +566,8 @@ fn write_module(d: &Design, all: &[Rows], m: ModuleId, rows: &Rows, out: &mut St
         };
     }
     let mut declared: HashSet<String> = HashSet::new();
+    // The nets with the name of a port that is bound to another net.
+    let mut off_port: Vec<NetId> = Vec::new();
     for &i in &rows.nets {
         let n = NetId::new(i);
         let name = v.net_name(n);
@@ -574,8 +576,6 @@ fn write_module(d: &Design, all: &[Rows], m: ModuleId, rows: &Rows, out: &mut St
             continue;
         }
         if v.port_keys.contains(&(&name, bit)) {
-            // The net of a port's name is the port's own: a port bound elsewhere would be
-            // joined with it by the text.
             let on_port = v.ports.iter().any(|g| {
                 g.name == &*name
                     && g.rows
@@ -583,13 +583,7 @@ fn write_module(d: &Design, all: &[Rows], m: ModuleId, rows: &Rows, out: &mut St
                         .any(|&p| d.ports.bit_of(p) == bit && d.ports.net_of(p) == Some(n))
             });
             if !on_port {
-                return Err(Diagnostic::new(
-                    VLG0227,
-                    format!(
-                        "net `{name}` of module `{}` has the name of the port `{name}`, which is bound to another net",
-                        v.name
-                    ),
-                ));
+                off_port.push(n);
             }
             continue;
         }
@@ -604,6 +598,7 @@ fn write_module(d: &Design, all: &[Rows], m: ModuleId, rows: &Rows, out: &mut St
             Some(_) => Ok(()),
         };
     }
+    refuse_joined(&v, rows, &off_port)?;
     for &i in &rows.nets {
         let n = NetId::new(i);
         if is_const_name(&v.net_name(n)) {
@@ -644,6 +639,41 @@ fn write_module(d: &Design, all: &[Rows], m: ModuleId, rows: &Rows, out: &mut St
     }
     out.push_str(&insts);
     out.push_str("endmodule\n");
+    Ok(())
+}
+
+/// Refuses the first net of `off_port` (nets with the name of a port that is bound to another
+/// net) that has a pin, a port or a constant: the text would join it with the port. A net with
+/// none of them carries no signal and is left out of the text (the net of an output port that
+/// took the net of a tie cell is one).
+fn refuse_joined(v: &ModView<'_>, rows: &Rows, off_port: &[NetId]) -> Res<()> {
+    if off_port.is_empty() {
+        return Ok(());
+    }
+    let d = v.d;
+    let mut used: HashSet<NetId> = HashSet::new();
+    for &i in &rows.insts {
+        used.extend(
+            d.pins_of(InstId::new(i))
+                .into_iter()
+                .filter_map(|p| *d.pins.net.get(p.raw())),
+        );
+    }
+    for g in &v.ports {
+        used.extend(g.rows.iter().filter_map(|&p| d.ports.net_of(p)));
+    }
+    for &n in off_port {
+        if used.contains(&n) || d.nets.constant_of(n).is_some() {
+            let name = v.net_name(n);
+            return Err(Diagnostic::new(
+                VLG0227,
+                format!(
+                    "net `{name}` of module `{}` has the name of the port `{name}`, which is bound to another net",
+                    v.name
+                ),
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -1247,6 +1277,30 @@ endmodule";
         let _ = t.commit("move the port");
         let err = write(&db.snapshot().design).unwrap_err();
         assert_eq!(err.code().as_str(), VLG0227.as_str(), "{}", err.message);
+    }
+
+    #[test]
+    fn an_idle_net_with_the_name_of_a_port_it_is_not_on_is_left_out() {
+        let mut db = load_db(
+            "module m (input a, output y); wire n; NAND2 g (.A(a), .B(a), .Y(n)); endmodule",
+            None,
+        );
+        let d = db.snapshot().design;
+        let port = (0..d.ports.len())
+            .map(sc_core::id::PortId::new)
+            .find(|&p| d.name(*d.ports.name.get(p.raw())) == "y")
+            .unwrap();
+        let n = (0..d.nets.len())
+            .map(NetId::new)
+            .find(|&n| d.net_name(n) == "n")
+            .unwrap();
+        // The port goes to the net of the driver; nothing is left on the net `y`.
+        let mut t = db.begin();
+        t.connect_port(port, Some(n)).unwrap();
+        let _ = t.commit("move the port");
+        let text = write(&db.snapshot().design).unwrap();
+        assert_eq!(text.matches("assign y = n;").count(), 1, "{text}");
+        assert_eq!(text.matches(".Y(n)").count(), 1, "{text}");
     }
 
     /// `top` instantiates `leaf`, whose port `x` has the bits `0..4` with the range `(msb, lsb)`;

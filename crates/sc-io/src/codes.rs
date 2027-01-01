@@ -1301,7 +1301,8 @@ pub const CODES: &[CodeInfo] = &[
         code: VLG0227,
         summary: "net has the name of a port it is not on",
         explanation: "A net of a module has the name (and bit) of a port of that module that is \
-                      bound to another net. In Verilog a name is one signal, so the text would \
+                      bound to another net, and the net has a pin, a port or a constant of its \
+                      own. In Verilog a name is one signal, so the text would \
                       make the net and the port one signal and join their drivers. The message \
                       names the net and the port. Name the net differently, or bind the port to \
                       the net of its name. Severity: error.",
