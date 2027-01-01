@@ -5254,6 +5254,7 @@ dependencies = [
  "sc-place",
  "sc-power",
  "sc-power-intent",
+ "sc-rckit",
  "sc-rcx-rules",
  "sc-replay",
  "sc-route",
@@ -6222,6 +6223,16 @@ dependencies = [
  "sc-sat",
  "sc-sim",
  "tracing",
+]
+
+[[package]]
+name = "sc-rckit"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+ "sc-rckit",
+ "sc-rcmodel",
+ "serde_json",
 ]
 
 [[package]]
@@ -8964,6 +8975,7 @@ dependencies = [
  "sc-libbuild",
  "sc-liberty",
  "sc-logic",
+ "sc-rckit",
  "sc-rcx-rules",
  "sc-route",
  "sc-routefmt",

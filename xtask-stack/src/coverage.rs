@@ -98,6 +98,18 @@ pub const FORMATS: &[Format] = &[
         edition: "OpenROAD 6556255d",
     },
     Format {
+        name: "Interconnect model file",
+        table: sc_rckit::CONSTRUCTS,
+        inventory: sc_rckit::INVENTORY,
+        page: "interconnect-model.md",
+        title: "Interconnect model file coverage",
+        source: "sc_rckit::CONSTRUCTS",
+        versions: sc_rckit::VERSIONS,
+        writes: sc_rckit::WRITES,
+        reference: "The format is defined by this project; the design page has the layout. Rows cite the reading function of `sc-rcmodel`.",
+        edition: "version 1",
+    },
+    Format {
         name: "Bookshelf",
         table: sc_bookshelf::CONSTRUCTS,
         inventory: sc_bookshelf::INVENTORY,

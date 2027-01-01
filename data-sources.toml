@@ -670,6 +670,7 @@ except = [
   "crates/sc-bookshelf/data/bookshelf-inventory.tsv",
   "crates/sc-spef/data/spef-inventory.tsv",
   "crates/sc-rcx-rules/data/rcx-inventory.tsv",
+  "crates/sc-rckit/data/model-inventory.tsv",
   "crates/sc-gds/data/*",
   "crates/sc-routefmt/data/*",
   "crates/sc-frontend/data/*",
@@ -700,6 +701,13 @@ origin = "generated"
 licence = "Apache-2.0"
 source = "keyword names of the rules reader of OpenRCX (BSD-3-Clause, nix/openroad-rev.nix); names only"
 how = "listed from the reader, checked by `cargo xtask coverage`"
+
+[[data]]
+path = "crates/sc-rckit/data/model-inventory.tsv"
+origin = "written"
+licence = "Apache-2.0"
+source = "the keys of the interconnect model file, a format that this project defines"
+how = "written with the reader; checked by `cargo xtask coverage` and a test of the crate"
 
 [[data]]
 path = "crates/sc-rcmodel/tests/data/made-up.json"

@@ -35,6 +35,7 @@
 "sc-tclcore" = 1
 "sc-upf" = 2
 "sc-rcmodel" = 0
+"sc-rckit" = 1
 "sc-rcx-rules" = 1
 "sc-wave" = 1
 "sc-kernel" = 2
@@ -288,8 +289,9 @@ build-allow = []
 "sc-db" = ["sc-api", "sc-core", "sc-mmap", "sc-rcx-rules"]
 # The extraction tables the library stores (`Library::rcx_rules`); the reader crate is a leaf.
 "sc-rcx-rules" = ["sc-api", "sc-format"]
-# The file and its rule know nothing of this tool.
+# The file and its rule know nothing of this tool; `sc-rckit` makes diagnostics of its faults.
 "sc-rcmodel" = []
+"sc-rckit" = ["sc-api", "sc-rcmodel"]
 "sc-kernel" = ["sc-api", "sc-core", "sc-db"]
 "sc-worker" = ["sc-api", "sc-kernel"]
 "sc-slang" = ["sc-api", "sc-worker"]
