@@ -254,4 +254,5 @@ Black-box and sub-module instances on both Gold and Impl are keyed by `sc_core::
 7. [Names, record and simulation](/design/equivalence-check/search/): the parts that only suggest.
 8. [Traces](/design/equivalence-check/traces/): the bounded search, the trace format and the x rate.
 9. [Certificates](/design/equivalence-check/certificates/): the file formats, the checker that decides and the checkers that the tests compare.
-10. [Equivalence tools](/design/equivalence-check/tools/): the pinned tools.
+10. [LRAT checker](/design/equivalence-check/lrat/): the formally proved checker of the proofs of the solver.
+11. [Equivalence tools](/design/equivalence-check/tools/): the pinned tools.

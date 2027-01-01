@@ -3,6 +3,7 @@ exclude = [
   ".claude/**",
   "target/**",
   "**/node_modules/**",
+  "**/.lake/**",
   ".scratch/**",
   "out/**",
   "bench/corpus/rtl-bench.toml",

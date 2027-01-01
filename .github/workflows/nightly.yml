@@ -135,6 +135,11 @@ jobs:
       # The manifests of both corpora match their packages.
       - if: ${{ !cancelled() }}
         run: nix develop .#synth -c cargo xtask bench corpus manifest --check
+      # The formal proof of `sc-lrat`: the translation of its source is current, and Lean accepts the
+      # theorems. Without Aeneas in the store, its build takes about half an hour.
+      - if: ${{ !cancelled() }}
+        timeout-minutes: 60
+        run: nix develop .#proof -c sh -c 'cargo xtask lrat extract && cargo xtask lrat prove'
 
   # The write token never reaches a VM: the site is pushed from a hosted runner.
   publish:

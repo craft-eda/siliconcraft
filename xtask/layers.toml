@@ -10,6 +10,7 @@
 "sc-format" = 0
 "sc-testdata" = 0
 "sc-lit" = 0
+"sc-lrat" = 0
 "sc-bdd" = 0
 "sc-db" = 1
 "sc-def" = 1
