@@ -1,0 +1,4 @@
+subject = "feat(synth): a table of rows of slots is one array register of slots"
+date = "2027-01-01"
+text = "Synthesis finds the write enable of each slot of a register table with rows and slots, and cuts a register whose parts hold under different conditions, so more flops are clock gated and their hold multiplexers go. On cva6.narrow the standard cells of the placed design take about 2.2 % less area at the densities 0.57, 0.60 and 0.63, and the setup timing is met. The first setup repair starts from a lower slack, because the choice of the serial adders changes with the netlist."
+stages = ["synth", "placement", "cts", "routing"]
