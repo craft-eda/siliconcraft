@@ -10,6 +10,8 @@
 
 use std::fmt::Write as _;
 
+use sc_downto::{Failure, Options, Source, Unsupported, word};
+
 use crate::meaning::{Case, In, Out, Package, Path, bits, direct};
 
 /// What the generated functions use. `f0` to `fn` are beside them.
@@ -678,6 +680,178 @@ fn a_generated_choice_of_weak_constants_is_that_of_the_strong_ones() {
             assert_eq!(found, want, "seed {seed}, a = {a}:\n{weak}");
         }
     }
+}
+
+/// A variable or a signal that is compared once, and what it is for each value of `a`.
+struct Compared {
+    text: String,
+    /// The elements of the left side, from the left.
+    values: Vec<String>,
+    /// Those of the right side.
+    literal: String,
+    is_equal: bool,
+}
+
+/// A comparison of `x` with a constant of any elements. `x` is a variable that an input chooses
+/// between constants, or a signal that has its initial value in the bits that nothing drives.
+fn compared(seed: u64) -> Compared {
+    let mut gen_ = Gen { state: seed };
+    let few = ["0", "1", "L", "H", "L", "H", "0", "1", "X", "-"];
+    // Few of them have a metavalue.
+    let kinds = if gen_.below(4) == 0 { 10 } else { 8 };
+    let literal =
+        |gen_: &mut Gen, n: usize| -> String { (0..n).map(|_| gen_.one(&few[..kinds])).collect() };
+    let bit = |a: usize, i: usize| if a >> i & 1 == 1 { "1" } else { "0" };
+    let first = literal(&mut gen_, 2);
+    // Most of the time the bits are the same.
+    let near = |gen_: &mut Gen, of: &str| -> String {
+        let other = |c: char| match c {
+            '0' => "L".to_owned(),
+            'L' => "0".to_owned(),
+            '1' => "H".to_owned(),
+            'H' => "1".to_owned(),
+            c => c.to_string(),
+        };
+        let all = of.chars();
+        all.map(|c| match gen_.below(6) {
+            0..=2 => c.to_string(),
+            3 | 4 => other(c),
+            _ => gen_.one(&few[..kinds]),
+        })
+        .collect()
+    };
+    let second = near(&mut gen_, &first);
+    let right = near(&mut gen_, &first);
+    let (i, j) = (gen_.below(2), gen_.below(2));
+    let (at, other) = (usize::from(i == 0), usize::try_from(j).unwrap());
+    // `value` with the element with index `i` from `part`.
+    let with = |value: &str, part: &str| -> String {
+        let mut all: Vec<&str> = value.split("").filter(|c| !c.is_empty()).collect();
+        all[at] = part;
+        all.concat()
+    };
+    let part = &second[..1];
+    let (init, body, values): (_, _, Vec<String>) = match gen_.below(7) {
+        0 => (
+            "",
+            format!("if a(0) then x := \"{first}\"; else x := \"{second}\"; end if;"),
+            (0..4).map(|a| [&second, &first][a & 1].clone()).collect(),
+        ),
+        1 => (
+            "",
+            format!("x := \"{first}\"; if a(0) then x := \"{second}\"; end if;"),
+            (0..4).map(|a| [&first, &second][a & 1].clone()).collect(),
+        ),
+        2 => (
+            "",
+            format!("x := \"{first}\"; if a(0) then x({i}) := '{part}'; end if;"),
+            (0..4)
+                .map(|a| {
+                    if a & 1 == 1 {
+                        with(&first, part)
+                    } else {
+                        first.clone()
+                    }
+                })
+                .collect(),
+        ),
+        3 => (
+            "",
+            format!("x := \"{first}\"; x({i}) := a({j});"),
+            (0..4).map(|a| with(&first, bit(a, other))).collect(),
+        ),
+        4 => (
+            "",
+            format!(
+                "case a is when \"01\" => x := \"{first}\"; when \"10\" => x := \"{second}\";
+                 when others => x := \"{first}\"; end case;"
+            ),
+            (0..4)
+                .map(|a| {
+                    if a == 2 {
+                        second.clone()
+                    } else {
+                        first.clone()
+                    }
+                })
+                .collect(),
+        ),
+        5 => (first.as_str(), String::new(), vec![first.clone(); 4]),
+        _ => (
+            first.as_str(),
+            format!("s({i}) <= a({j});"),
+            (0..4).map(|a| with(&first, bit(a, other))).collect(),
+        ),
+    };
+    let is_equal = gen_.below(2) == 0;
+    let relation = if is_equal { "=" } else { "/=" };
+    let (signal, process) = if init.is_empty() {
+        (
+            String::new(),
+            format!("{body} q := x {relation} \"{right}\";"),
+        )
+    } else {
+        (body, format!("q := s {relation} \"{right}\";"))
+    };
+    let init = if init.is_empty() { "00" } else { init };
+    let text = format!(
+        "library ieee; use ieee.std_logic_1164.all;
+         entity top is port (a : in std_ulogic_vector(1 downto 0); b : in std_ulogic;
+           z : out std_ulogic); end;
+         architecture rtl of top is signal s : std_ulogic_vector(1 downto 0) := \"{init}\"; begin
+           {signal}
+           process (all) variable x : std_ulogic_vector(1 downto 0); variable q : boolean; begin
+             {process} if q then z <= '1'; else z <= '0'; end if;
+           end process; end;"
+    );
+    Compared {
+        text,
+        values,
+        literal: right,
+        is_equal,
+    }
+}
+
+/// A comparison has the value that an execution gives, or the one of the bits of the hardware
+/// where that is another one (IEEE 1076-2008 16.8.2.4.2), or it is refused. A metavalue that the
+/// hardware chooses can be any bit.
+#[test]
+fn a_generated_comparison_with_a_weak_value_has_its_value_or_is_refused() {
+    let hardware = |s: &str| s.replace('L', "0").replace('H', "1");
+    let mut known = 0;
+    for seed in 0..60 {
+        let case = compared(seed);
+        let source = Source {
+            library: "work",
+            path: "top.vhd",
+            text: &case.text,
+        };
+        let ir = match word(&[source], "work", "top", Options::default()) {
+            Ok(found) => found.ir,
+            Err(Failure::Unsupported(all)) => {
+                let is_comparison = |u: &Unsupported| u.construct.starts_with("comparison ");
+                assert!(all.iter().all(is_comparison), "{}\n{all:#?}", case.text);
+                continue;
+            }
+            Err(e) => panic!("{}\n{e:#?}", case.text),
+        };
+        known += 1;
+        for (a, value) in (0..).zip(&case.values) {
+            if value.contains(['X', '-']) {
+                continue;
+            }
+            let run = (*value == case.literal) == case.is_equal;
+            let bits_of = (hardware(value) == hardware(&case.literal)) == case.is_equal;
+            let found = bits(&ir, [("a", a), ("b", 0)]);
+            assert!(
+                found == [Some(run)] || found == [Some(bits_of)],
+                "seed {seed}, a = {a}, {found:?}:\n{}",
+                case.text
+            );
+        }
+    }
+    // Not all are refused.
+    assert!(known > 10, "{known}");
 }
 
 /// A chain of signals of other types that hold the same number, each by conversions of the one

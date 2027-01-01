@@ -496,6 +496,107 @@ fn a_choice_of_a_weak_or_a_strong_value_has_the_value_of_both() {
     }
 }
 
+/// A weak value is not compared with one that the hardware has, not even where every branch gives
+/// the same constant: there is one value for `'H'` and `'1'` then, and it is no static one
+/// (IEEE 1076-2008 16.8.2.4.2). The answer would be a guess.
+#[test]
+fn a_weak_value_is_not_compared_with_one_of_the_hardware() {
+    let one = "std_ulogic";
+    let two = "std_ulogic_vector(1 downto 0)";
+    for (ty, choice, test) in [
+        (one, "if a then x := 'H'; else x := 'H'; end if;", "x = 'H'"),
+        (one, "if a then x := 'H'; else x := '1'; end if;", "x = 'H'"),
+        (one, "if a then x := '1'; else x := '1'; end if;", "x = 'H'"),
+        (
+            one,
+            "if a then x := 'L'; else x := '0'; end if;",
+            "x /= 'L'",
+        ),
+        (one, "x := 'H'; if a then x := 'H'; end if;", "x = 'H'"),
+        (
+            one,
+            "case a is when '1' => x := 'L'; when others => x := '0'; end case;",
+            "'L' = x",
+        ),
+        (
+            two,
+            "if a then x := \"H0\"; else x := \"10\"; end if;",
+            "x = \"H0\"",
+        ),
+        (
+            two,
+            "if a then x := \"H0\"; else x := \"10\"; end if;",
+            "(x & b) = \"H00\"",
+        ),
+        // Both branches have the same value of the report.
+        (
+            "std_ulogic; variable y : std_ulogic",
+            "y := 'H'; if a then x := y; else x := y; end if;",
+            "x = 'H'",
+        ),
+        // A part of a constant that the hardware has, and one beside a static one.
+        (
+            two,
+            "if a then x := \"H0\"; else x := \"10\"; end if;",
+            "x(1) = 'H'",
+        ),
+        (
+            two,
+            "if a then x := \"H0\"; else x := \"10\"; end if;",
+            "(x & '0') = \"H00\"",
+        ),
+        // The operation makes the constant, from one that the hardware has.
+        (
+            two,
+            "if a then x := \"01\"; else x := \"01\"; end if;",
+            "not x = \"H0\"",
+        ),
+    ] {
+        let text = top(
+            "a, b : in std_ulogic; q : out std_ulogic",
+            "",
+            &format!(
+                "process (all) variable x : {ty};
+                 begin {choice} if {test} then q <= '1'; else q <= '0'; end if; end process;"
+            ),
+        );
+        let want = format!("comparison with a metavalue, 'L' or 'H' @ {test}");
+        assert_eq!(refused(&text, "top"), [want], "{text}");
+    }
+    for (init, test) in [("'H'", "s = 'H'"), ("'0'", "s /= 'L'"), ("'L'", "s = 'L'")] {
+        let text = top(
+            "q : out std_ulogic",
+            &format!("signal s : std_ulogic := {init};"),
+            &format!("q <= '1' when {test} else '0';"),
+        );
+        let want = format!("comparison with a metavalue, 'L' or 'H' @ {test}");
+        assert_eq!(refused(&text, "top"), [want], "{text}");
+    }
+}
+
+/// A static element stays one where it is a part of a value with driven ones, so `=` compares it
+/// as the value of the type that it is.
+#[test]
+fn a_part_of_a_static_part_is_static() {
+    for test in ["x(0) = 'H'", "x(1) /= '0'", "x(1 downto 0) = \"0H\""] {
+        let text = top(
+            "a, b : in std_ulogic; q : out std_ulogic",
+            "",
+            &format!(
+                "process (all) variable x : std_ulogic_vector(3 downto 0);
+                 begin x := b & a & \"01\"; if {test} then q <= '1'; else q <= '0'; end if;
+                 end process;"
+            ),
+        );
+        let found = run("top", &text);
+        assert_eq!(
+            bits(&found.ir, [("a", 1), ("b", 0)]),
+            [Some(false)],
+            "{text}"
+        );
+    }
+}
+
 /// Only the part that an assignment copies must be without a `'Z'`.
 #[test]
 fn a_part_beside_an_element_that_is_off_has_its_value() {

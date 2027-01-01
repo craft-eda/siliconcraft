@@ -12,7 +12,7 @@ use std::rc::Rc;
 use super::{R, Stop};
 use crate::vhdl::{LOGIC_ONE, LOGIC_WEAK, LOGIC_ZERO};
 
-/// A cell that the hardware drives: `'0'`, `'1'` or a value that may be either.
+/// A cell that the hardware drives: `'0'` or `'1'`, whether or not it is known which.
 pub(super) const DRIVEN: u8 = 9;
 
 /// The most operands that a part is followed through. A chain of parts of parts is as long as the
@@ -28,7 +28,7 @@ pub(super) fn is_meta(cell: u8) -> bool {
     !is_plain(cell) && !LOGIC_WEAK.contains(&cell)
 }
 
-/// Whether a cell is `'0'`, `'1'` or driven.
+/// Whether the bit of a cell says all of it: it is `'0'`, `'1'` or driven.
 pub(super) fn is_plain(cell: u8) -> bool {
     [LOGIC_ZERO, LOGIC_ONE, DRIVEN].contains(&cell)
 }
@@ -47,6 +47,11 @@ pub(super) fn strong(cell: u8) -> u8 {
     }
 }
 
+/// The cell of a static bit.
+fn cell_of(bit: bool) -> u8 {
+    if bit { LOGIC_ONE } else { LOGIC_ZERO }
+}
+
 /// A place in the sources of the caller.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Place<'a> {
@@ -61,8 +66,11 @@ pub(super) struct Ops<'b> {
     pub(super) m: WModuleId,
     /// The error of the Word IR that ends the lowering.
     pub(super) fault: &'b mut Option<Diagnostic>,
-    /// The cells of a constant that has others than `'0'` and `'1'`, the lowest first.
-    odd: BTreeMap<ValueId, Rc<[u8]>>,
+    /// The cells of each constant that is a static value of the report, the lowest first. Any
+    /// other constant is what the hardware has, so a value without an entry is driven.
+    fixed: BTreeMap<ValueId, Rc<[u8]>>,
+    /// Whether one of them has a cell that its bit does not say.
+    has_odd: bool,
     /// The lowest bit of each operand of a concatenation, from the last operand on.
     offsets: BTreeMap<ValueId, Rc<[u32]>>,
 }
@@ -73,7 +81,8 @@ impl<'b> Ops<'b> {
             ir,
             m,
             fault,
-            odd: BTreeMap::new(),
+            fixed: BTreeMap::new(),
+            has_odd: false,
             offsets: BTreeMap::new(),
         }
     }
@@ -105,10 +114,9 @@ impl<'b> Ops<'b> {
         self.ir.value_width(v)
     }
 
-    /// The value that constant operands make of an op. An op that moves cells keeps a constant
-    /// with a weak value as an operand, because the bits do not hold it. Any other op but
-    /// [`Ops::mux`] gets operands without such cells (`Body::operand`) or gives one bit that says
-    /// how they compare, so its value has none.
+    /// The value that constant operands make of an op. It is static only where the op moves the
+    /// cells of static constants, and driven after any other op. A constant whose bits do not
+    /// say its cells stays an operand of a move.
     fn decided(
         &mut self,
         kind: OpKind,
@@ -121,11 +129,7 @@ impl<'b> Ops<'b> {
             kind,
             OpKind::Concat | OpKind::Extract | OpKind::Replicate | OpKind::Sext | OpKind::Zext
         );
-        let constant = |v: &ValueId| {
-            let op = self.ir.value_op(*v);
-            let is_const = self.ir.op_kind(op) == OpKind::Const;
-            (is_const && !(moves && self.odd.contains_key(v))).then(|| self.ir.const_bits(op))
-        };
+        let constant = |v: &ValueId| self.known(*v).filter(|_| !(moves && self.is_odd(*v)));
         let constants: Vec<Option<Bits>> = args.iter().map(constant).collect();
         if constants.iter().all(Option::is_none) {
             return Ok(None);
@@ -134,11 +138,22 @@ impl<'b> Ops<'b> {
             .iter()
             .map(|c| c.as_ref().map_or(Operand::Opaque, Operand::Const))
             .collect();
-        match decide(kind, attr, width, &operands) {
-            None => Ok(None),
-            Some((_, Decided::Arg(i))) => Ok(args.get(i).copied()),
-            Some((_, Decided::Const(bits))) => self.value(OpSpec::Const(&bits), at).map(Some),
+        let value = match decide(kind, attr, width, &operands) {
+            None => return Ok(None),
+            Some((_, Decided::Arg(i))) => args[i],
+            Some((_, Decided::Const(bits))) => {
+                let value = self.value(OpSpec::Const(&bits), at)?;
+                if moves && args.iter().all(|a| self.fixed.contains_key(a)) {
+                    let cells = (0..width).map(|i| cell_of(bits.bit(i))).collect();
+                    self.fixed.insert(value, cells);
+                }
+                value
+            }
+        };
+        if moves {
+            return Ok(Some(value));
         }
+        self.of_hardware(value, at).map(Some)
     }
 
     /// An op with a list of operands.
@@ -159,19 +174,14 @@ impl<'b> Ops<'b> {
         self.nary(OpKind::Not, &[a], at)
     }
 
-    pub(super) fn mux(
-        &mut self,
-        sel: ValueId,
-        [mut t, mut f]: [ValueId; 2],
-        at: Place<'_>,
-    ) -> R<ValueId> {
-        if self.known(sel).is_none() {
-            // The hardware chooses, so the value has the bits of the arms and no static element:
-            // `'H'` and `'1'` are the same there.
-            (t, f) = (self.unmarked(t, at)?, self.unmarked(f, at)?);
+    pub(super) fn mux(&mut self, sel: ValueId, [t, f]: [ValueId; 2], at: Place<'_>) -> R<ValueId> {
+        if let Some(sel) = self.known(sel) {
+            return Ok(if sel.bit(0) { t } else { f });
         }
+        // The hardware chooses, so the value has the bits of the arms and no static element:
+        // `'H'` and `'1'` are the same there.
         if t == f {
-            return Ok(t);
+            return self.of_hardware(t, at);
         }
         let width = self.width(t);
         match self.decided(OpKind::Mux, [0, 0], width, &[sel, t, f], at)? {
@@ -180,9 +190,9 @@ impl<'b> Ops<'b> {
         }
     }
 
-    /// The bits of `v` as a constant without static elements, if it is one.
-    fn unmarked(&mut self, v: ValueId, at: Place<'_>) -> R<ValueId> {
-        match self.known(v).filter(|_| self.odd.contains_key(&v)) {
+    /// A constant with the bits of `v` that is not static, if `v` is one that is.
+    fn of_hardware(&mut self, v: ValueId, at: Place<'_>) -> R<ValueId> {
+        match self.known(v).filter(|_| self.fixed.contains_key(&v)) {
             Some(bits) => self.value(OpSpec::Const(&bits), at),
             None => Ok(v),
         }
@@ -374,8 +384,8 @@ impl<'b> Ops<'b> {
         self.value(OpSpec::Const(&bits), at)
     }
 
-    /// The constant of these cells, the lowest first, of which there is at least one. A metavalue
-    /// is undefined (IEEE 1076-2008 16.8.2.4.9).
+    /// The constant of these cells of a static value, the lowest first, of which there is at least
+    /// one. A metavalue is undefined (IEEE 1076-2008 16.8.2.4.9).
     pub(super) fn constant(&mut self, cells: &[u8], at: Place<'_>) -> R<ValueId> {
         self.runs(cells, true, at)
     }
@@ -389,8 +399,9 @@ impl<'b> Ops<'b> {
             } else {
                 self.bits(width, |i| is_one(run[i as usize]), at)?
             };
-            if is_static && !run.iter().all(|c| is_plain(*c)) {
-                self.odd.insert(value, run.into());
+            if is_static {
+                self.has_odd |= !run.iter().all(|c| is_plain(*c));
+                self.fixed.insert(value, run.into());
             }
             parts.push(value);
         }
@@ -406,7 +417,12 @@ impl<'b> Ops<'b> {
 
     /// Whether a value of the module can have a cell that its bits do not hold.
     pub(super) fn has_odd(&self) -> bool {
-        !self.odd.is_empty()
+        self.has_odd
+    }
+
+    /// Whether `v` is a static constant with such a cell.
+    fn is_odd(&self, v: ValueId) -> bool {
+        self.has_odd && (self.fixed.get(&v)).is_some_and(|c| !c.iter().all(|c| is_plain(*c)))
     }
 
     /// `v` with other static cells. `cells` are those of `v`, and `new` gives the one in place of
@@ -435,30 +451,20 @@ impl<'b> Ops<'b> {
         self.concat(&parts, at)
     }
 
-    /// The cells of `v`, the lowest first. Each is that of the constant that an op moved there, or
-    /// [`DRIVEN`].
+    /// The cells of `v`, the lowest first. Each is that of the static constant that an op moved
+    /// there, or [`DRIVEN`].
     pub(super) fn cells(&self, v: ValueId) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.width(v) as usize);
         // The parts that are left, the lowest on top.
         let mut todo = vec![(v, 0, self.width(v))];
         while let Some((v, low, width)) = todo.pop() {
-            if let Some(odd) = self.odd.get(&v) {
-                out.extend_from_slice(&odd[low as usize..(low + width) as usize]);
+            if let Some(cells) = self.fixed.get(&v) {
+                out.extend_from_slice(&cells[low as usize..(low + width) as usize]);
                 continue;
             }
             let op = self.ir.value_op(v);
             let args = self.ir.op_args(op);
             match self.ir.op_kind(op) {
-                OpKind::Const => {
-                    let bits = self.ir.const_bits(op);
-                    out.extend(
-                        (low..low + width).map(
-                            |i| {
-                                if bits.bit(i) { LOGIC_ONE } else { LOGIC_ZERO }
-                            },
-                        ),
-                    );
-                }
                 OpKind::Extract => todo.push((args[0], low + self.ir.op_attr(op)[0], width)),
                 OpKind::Concat => {
                     let mut parts = Vec::new();
@@ -491,7 +497,7 @@ impl<'b> Ops<'b> {
                         // The zeros of an extension are above all else.
                         let zeros = (end - at) as usize;
                         if parts.is_empty() {
-                            out.extend(std::iter::repeat_n(LOGIC_ZERO, zeros));
+                            out.extend(std::iter::repeat_n(DRIVEN, zeros));
                         } else {
                             todo.push((v, at, end - at));
                         }
