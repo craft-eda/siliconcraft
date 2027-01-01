@@ -2249,6 +2249,10 @@ pub(crate) struct FloorplanRecord {
     /// The target density of both global placements (`place.global.target_density`), from the
     /// kit (`place_density` in `bench/reference/synth.toml`).
     pub place_density: f64,
+    /// The target density of the trial placement of the synthesis, a knob of the step
+    /// `synthesize` (the buffering kit); none: the step has no knob. Not part of the file.
+    #[serde(skip)]
+    pub trial_density: Option<f64>,
     pub io_layers_horizontal: Vec<String>,
     pub io_layers_vertical: Vec<String>,
     /// The `--set` arguments of the run (`NAME=VALUE`), all knobs of the flow steps.
@@ -2363,6 +2367,7 @@ impl FloorplanRecord {
             core_margin_um: FLOORPLAN_CORE_MARGIN_UM,
             site: site.to_owned(),
             place_density,
+            trial_density: None,
             io_layers_horizontal: io_layers.horizontal.clone(),
             io_layers_vertical: io_layers.vertical.clone(),
             extra_sets: extra_sets.to_vec(),
@@ -2468,6 +2473,11 @@ fn back_steps_with(
             serde_json::json!({})
         };
         text += &crate::corpus::step_text(path, command, &params)?;
+        if path == super::synth::SYNTHESIZE
+            && let Some(d) = fp.trial_density
+        {
+            text += &super::synth::synthesize_knobs(d)?;
+        }
         if command == "timing.drc" {
             text += DRC_NO_WIRE_KNOBS;
         }
@@ -3143,6 +3153,7 @@ fn variant_floorplan(env: &Env, v: &Variant) -> Result<FloorplanRecord> {
         env.tracks,
     );
     fp.utilisation = super::utilisation::Utilisations::builtin()?.of(&v.id, FLOORPLAN_UTILISATION);
+    fp.trial_density = Some(env.buffering_kit.place_density);
     fp.pdn = env.pdn.cloned();
     fp.rcx_rules = env
         .o
@@ -3297,7 +3308,7 @@ fn prepare(env: &Env, v: &Variant, period: Option<&super::rtl_bench::Period>) ->
         inputs.libs.black_boxes.as_ref(),
     )?;
     let flow = work.join("flow.toml");
-    std::fs::write(&flow, flow_text)?;
+    std::fs::write(&flow, &flow_text)?;
     let mut sets = set_args_with(
         &v.id,
         &inputs.job.knobs,
@@ -3307,6 +3318,8 @@ fn prepare(env: &Env, v: &Variant, period: Option<&super::rtl_bench::Period>) ->
     )?;
     sets.extend(super::scan::flow_sets(fp.scan_ports.as_ref()));
     let sets = if split { without_dont_use(sets) } else { sets };
+    // The `--set` of the user are not here: they are added per run and may override a step knob.
+    super::synth::no_set_overrides_a_step_knob(&sets, &flow_text)?;
     std::fs::write(work.join("sets.txt"), super::synth::sets_text(&sets))?;
     Ok(Prepared {
         work,
@@ -5916,9 +5929,10 @@ mod tests {
             ..Variant::default()
         };
         let sets = set_args(&v, &[], &kit, &BTreeMap::new()).unwrap();
-        // The trial placement of the stage `buffer` takes the density of the global placements.
+        // The density of the trial placement is a knob of the step `synthesize`: a `--set` of it
+        // would replace the knobs of the global placements too.
         assert!(
-            sets.contains(&"place.global.target_density=0.6".to_owned()),
+            !sets.iter().any(|s| s.contains("target_density")),
             "{sets:?}"
         );
         assert!(
@@ -6724,6 +6738,66 @@ mod tests {
         let reg = sc_app::Registry::standard(&sc_cmd_base::BuildId::from_parts("0", None, false))
             .unwrap();
         sc_app::flow::Flow::parse(&text, "flow.toml", &reg).unwrap();
+    }
+
+    /// The value of the knob `name` that the step `path` of the flow `text` reads when it runs
+    /// with `sets`: a `--set` reaches every step and wins over the knob of the step.
+    fn effective_knob(text: &str, sets: &[String], path: &str, name: &str) -> Option<f64> {
+        let mut it = sets.iter();
+        let mut set = None;
+        while let Some(f) = it.next() {
+            if f == "--set"
+                && let Some((n, v)) = it.next().and_then(|kv| kv.split_once('='))
+                && n == name
+            {
+                set = v.parse::<f64>().ok();
+            }
+        }
+        let flow: toml::Table = toml::from_str(text).unwrap();
+        let own = flow["step"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["path"].as_str() == Some(path))
+            .and_then(|s| s.get("knobs")?.get(name)?.as_float());
+        set.or(own)
+    }
+
+    /// The target density that each placement of `cva6.default` on sky130 really gets, with the
+    /// `--set` arguments the harness gives (the kit knobs of `set_args_with`): the hand
+    /// floorplan gives 0.35 to both global placements, and the trial placement of the synthesis
+    /// keeps the 0.6 of the kit.
+    #[test]
+    fn the_density_of_a_hand_floorplan_reaches_its_placements() {
+        let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("..");
+        let mut fp = hand_fp(&root);
+        fp.trial_density = Some(0.6);
+        let kit = BufferingKit {
+            buffers: vec!["b".into()],
+            site: "unithd".into(),
+            io_layers: crate::pulp::kit::IoLayers::default(),
+            wire: None,
+            tap: None,
+            reference: None,
+            tie_cells: std::collections::BTreeMap::new(),
+            place_density: 0.6,
+        };
+        let text = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), None, None).unwrap();
+        let sets = set_args_with("cva6.default", &[], &[], &kit, &BTreeMap::new()).unwrap();
+        let density = "place.global.target_density";
+        for path in ["global_first", "global"] {
+            assert_eq!(
+                effective_knob(&text, &sets, path, density),
+                Some(0.35),
+                "{path}"
+            );
+        }
+        assert_eq!(
+            effective_knob(&text, &sets, super::super::synth::SYNTHESIZE, density),
+            Some(0.6)
+        );
+        // The harness adds no `--set` that a step knob of the flow contradicts.
+        super::super::synth::no_set_overrides_a_step_knob(&sets, &text).unwrap();
     }
 
     /// A record without a hand floorplan keeps the utilisation die, the harness pin method and

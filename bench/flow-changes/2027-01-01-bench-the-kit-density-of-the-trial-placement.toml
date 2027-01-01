@@ -1,0 +1,4 @@
+subject = "fix(bench): the kit density of the trial placement is a knob of the synthesis step"
+date = "2027-01-01"
+text = "The kit target density of the trial placement of the synthesis (0.6 on sky130) was a --set of the flow, which also replaced the step knobs of both global placements. It is now a knob of the step synthesize, so a hand floorplan keeps its own values: cva6.default on sky130 places at 0.35 on global_first and global (it ran at 0.6 before). Every other design has no step knobs on its placements, so its flow and its netlist are the same."
+stages = ["placement", "cts", "routing"]

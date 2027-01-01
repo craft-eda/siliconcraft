@@ -701,7 +701,15 @@ fn back_steps(
     mode: Buffering,
     signoff: bool,
 ) -> Result<String> {
-    back_steps_with(&Constraints::one(sdc), equiv, mode, signoff, None, None)
+    back_steps_with(
+        &Constraints::one(sdc),
+        equiv,
+        mode,
+        signoff,
+        None,
+        None,
+        None,
+    )
 }
 
 /// The parameters of the one `synthesize` step of the flows, and nothing else: no window. The
@@ -736,6 +744,18 @@ pub(crate) fn synthesize_params(
     p
 }
 
+/// The knob of the target density of the trial placement that the stage `buffer` of the step
+/// `synthesize` runs.
+pub(crate) const TRIAL_DENSITY_KNOB: &str = "place.global.target_density";
+
+/// The `knobs = ...` line of the step `synthesize`: the target density of its trial placement,
+/// the value of the kit. It is a step knob and not a `--set`, which reaches the steps of every
+/// placement of a flow too and overrides their own knobs.
+pub(crate) fn synthesize_knobs(density: f64) -> Result<String> {
+    let knobs = toml::Value::try_from(BTreeMap::from([(TRIAL_DENSITY_KNOB, density)]))?;
+    Ok(format!("knobs = {knobs}\n"))
+}
+
 /// The `[[step]]` texts after the front steps; `cons` are the constraint files of the variant
 /// (the stage `map` requires the fact `constraints`). With `signoff`, the stage `buffer` writes its trial
 /// placement to `SIGNOFF_DIR/design.def`. With `scan` (the file of the shift mode) the steps of
@@ -747,6 +767,7 @@ fn back_steps_with(
     signoff: bool,
     scan: Option<&Path>,
     enable: Option<&super::scan::ScanPorts>,
+    trial_density: Option<f64>,
 ) -> Result<String> {
     let mut text = String::new();
     let mut list = back_steps_scan(mode, scan.is_some());
@@ -767,6 +788,11 @@ fn back_steps_with(
             serde_json::json!({})
         };
         text += &crate::corpus::step_text(path, command, &params)?;
+        if path == SYNTHESIZE
+            && let Some(d) = trial_density
+        {
+            text += &synthesize_knobs(d)?;
+        }
         if path == super::scan::TIMING_SHIFT {
             text += DRC_KNOBS;
         }
@@ -1797,6 +1823,59 @@ pub(crate) fn last_wins(sets: Vec<String>) -> Vec<String> {
     out
 }
 
+/// Fails when a `--set` of the harness names a knob that a step of the flow text sets to another
+/// value. A `--set` overrides the knob of every step, so it would silently replace what the
+/// flow says for that step (a hand floorplan gives step knobs of its placements). `sets` are the
+/// arguments the harness adds (`--set`, `NAME=VALUE` pairs), not those of the user, who may
+/// override a step knob on purpose.
+///
+/// # Errors
+/// The flow text is not TOML, a `--set` has no `NAME=VALUE`, or a step knob has another value.
+pub(crate) fn no_set_overrides_a_step_knob(sets: &[String], flow_text: &str) -> Result<()> {
+    let flow: toml::Table = toml::from_str(flow_text).context("the flow text is not TOML")?;
+    let steps = flow
+        .get("step")
+        .and_then(toml::Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    // Integer and float spell the same number for a knob.
+    let number = |v: &toml::Value| {
+        let int = || v.as_integer().and_then(|i| i32::try_from(i).ok());
+        v.as_float().or_else(|| int().map(f64::from))
+    };
+    let same = |a: &toml::Value, b: &toml::Value| {
+        a == b || matches!((number(a), number(b)), (Some(x), Some(y)) if x.total_cmp(&y).is_eq())
+    };
+    let mut it = sets.iter();
+    while let Some(flag) = it.next() {
+        if flag != "--set" {
+            continue;
+        }
+        let Some(kv) = it.next() else { break };
+        let (name, value) = kv
+            .split_once('=')
+            .with_context(|| format!("`--set {kv}` of the harness has no value"))?;
+        let given: Option<toml::Value> = toml::from_str::<toml::Table>(&format!("v = {value}"))
+            .ok()
+            .and_then(|mut t| t.remove("v"));
+        for step in steps {
+            let Some(own) = step.get("knobs").and_then(|k| k.get(name)) else {
+                continue;
+            };
+            if given.as_ref().is_some_and(|g| same(g, own)) {
+                continue;
+            }
+            let path = step
+                .get("path")
+                .and_then(toml::Value::as_str)
+                .unwrap_or("?");
+            bail!(
+                "the harness adds `--set {name}={value}`, which would override the knob {name} = {own} of the step `{path}` of the flow: a `--set` reaches every step; give the harness value as a step knob of the steps that read it"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// What a sweep gives the function that makes the inputs of a variant ([`variant_inputs`]).
 pub(crate) struct InputEnv<'a> {
     pub root: &'a Path,
@@ -2076,6 +2155,8 @@ fn prepare(
     )?;
     sets.extend(thread_set(env.o.threads));
     sets.extend(super::scan::flow_sets(scan_ports.as_ref()));
+    // What the harness adds; the `--set` of the user come after it and may override.
+    let harness_sets = sets.clone();
     for x in env
         .o
         .extra_sets
@@ -2102,6 +2183,7 @@ fn prepare(
         env.o.signoff,
         scan.then_some(shift_sdc.as_path()),
         enable.as_ref(),
+        stage.map(|k| k.place_density),
     )?;
     let flow = flow_text_with(
         &job,
@@ -2109,6 +2191,7 @@ fn prepare(
         &(super::scan::note(scan, lifted) + &block_text(v)? + &back),
         libs.black_boxes.as_ref(),
     )?;
+    no_set_overrides_a_step_knob(&harness_sets, &flow)?;
     std::fs::write(work.join("flow.toml"), flow)?;
     std::fs::write(work.join("sets.txt"), sets_text(&sets))?;
     Ok((work, sets, libs))
@@ -3137,7 +3220,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
                 "unresolved": [{"pattern": "u/*/SR", "reason": "inside the pad"}],
             })
         );
-        let text = back_steps_with(&cons, None, Buffering::Off, false, None, None).unwrap();
+        let text = back_steps_with(&cons, None, Buffering::Off, false, None, None, None).unwrap();
         assert!(text.contains("files = [\"/s.tcl\", \"/c.sdc\"]"), "{text}");
         // A timed flow ends with the summary of the timer, before the netlist check.
         assert!(text.contains("path = \"timing_summary\""), "{text}");
@@ -3202,6 +3285,52 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         assert!(got.contains(&"run.threads=4".to_owned()));
         // Pairs stay pairs.
         assert!(got.chunks(2).all(|c| c[0] == "--set"), "{got:?}");
+    }
+
+    /// A `--set` of the harness that a step knob of the flow contradicts fails; the same value,
+    /// another knob and another step are fine.
+    #[test]
+    fn a_harness_set_may_not_override_a_step_knob_of_the_flow() {
+        let flow = "[[step]]\npath = \"a\"\ncommand = \"x\"\nparams = {}\nknobs = { \"place.global.target_density\" = 0.35, \"m.list\" = [\"q\"] }\n\n[[step]]\npath = \"b\"\ncommand = \"y\"\nparams = {}\n";
+        let set = |kv: &str| vec!["--set".to_owned(), kv.to_owned()];
+        let e = no_set_overrides_a_step_knob(&set("place.global.target_density=0.6"), flow)
+            .unwrap_err()
+            .to_string();
+        for part in [
+            "--set place.global.target_density=0.6",
+            "place.global.target_density = 0.35",
+            "the step `a`",
+        ] {
+            assert!(e.contains(part), "{part}: {e}");
+        }
+        // The same value, as an integer or a list, is no override.
+        no_set_overrides_a_step_knob(&set("place.global.target_density=0.35"), flow).unwrap();
+        no_set_overrides_a_step_knob(&set("m.list=[\"q\"]"), flow).unwrap();
+        assert!(no_set_overrides_a_step_knob(&set("m.list=[\"r\"]"), flow).is_err());
+        no_set_overrides_a_step_knob(&set("other.knob=1"), flow).unwrap();
+        assert!(no_set_overrides_a_step_knob(&set("noequals"), flow).is_err());
+    }
+
+    /// The trial placement of the synthesis reads the kit density as a knob of the step
+    /// `synthesize`, and the flow has no other step with it.
+    #[test]
+    fn the_kit_density_is_a_knob_of_the_synthesize_step() {
+        let cons = Constraints::one(Path::new("/c.sdc"));
+        let text =
+            back_steps_with(&cons, None, Buffering::Full, false, None, None, Some(0.6)).unwrap();
+        let flow: toml::Table = toml::from_str(&text).unwrap();
+        let with: Vec<(&str, f64)> = flow["step"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|s| {
+                let d = s.get("knobs")?.get(TRIAL_DENSITY_KNOB)?.as_float()?;
+                Some((s["path"].as_str().unwrap(), d))
+            })
+            .collect();
+        assert_eq!(with, [(SYNTHESIZE, 0.6)], "{text}");
+        let none = back_steps_with(&cons, None, Buffering::Full, false, None, None, None).unwrap();
+        assert!(!none.contains(TRIAL_DENSITY_KNOB), "{none}");
     }
 
     /// The flow drives the tool as a user does: one plain `synthesize` step, no window and no
@@ -3384,10 +3513,14 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             r#"synth.wire.site=["s"]"#,
             r#"synth.wire.io_layers_horizontal=["h"]"#,
             r#"synth.wire.io_layers_vertical=["v"]"#,
-            "place.global.target_density=0.6",
         ] {
             assert!(sets.contains(&k.to_owned()), "{k}: {sets:?}");
         }
+        // The density is a knob of the step `synthesize`, never a `--set`.
+        assert!(
+            !sets.iter().any(|s| s.contains("target_density")),
+            "{sets:?}"
+        );
         // No wire model for the whole flow: a `--set` would replace the knob of every step.
         assert!(
             !sets.iter().any(|s| s.starts_with("timing.wire")),
@@ -4286,6 +4419,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
                 scan_enable: Some("test_en_i".to_owned()),
                 ..crate::pulp::scan::ScanPorts::default()
             }),
+            None,
         )
         .unwrap();
         for c in ["dft.check", "synthesize", "io.write_stil", "dft.report"] {
@@ -4293,7 +4427,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         }
         assert!(on.contains("files = [\"/w/shift.sdc\"]"), "{on}");
         assert!(on.contains("scan_enable = \"test_en_i\""), "{on}");
-        let off = back_steps_with(&cons, None, Buffering::Full, false, None, None).unwrap();
+        let off = back_steps_with(&cons, None, Buffering::Full, false, None, None, None).unwrap();
         assert!(!off.contains("dft."), "{off}");
         assert!(!off.contains("shift"), "{off}");
         // Without the knob the step list is the one of the flow.

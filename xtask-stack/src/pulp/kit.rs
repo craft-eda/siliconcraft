@@ -1355,20 +1355,10 @@ impl BufferingKit {
         })
     }
 
-    /// The `--set` arguments of the knobs, with the target density of the trial placement.
+    /// The `--set` arguments of the knobs of the kit. The target density of the trial placement
+    /// is not among them: a `--set` of it reaches every placement of a flow that has them, so it
+    /// goes to the step `synthesize` as a step knob (`synth::synthesize_knobs`).
     pub(crate) fn sets(&self) -> Result<Vec<String>> {
-        let mut out = self.sets_without_density()?;
-        out.extend([
-            "--set".to_owned(),
-            format!("place.global.target_density={:?}", self.place_density),
-        ]);
-        Ok(out)
-    }
-
-    /// The `--set` arguments of the knobs without the density. A `--set` of the density also
-    /// reaches the global placements of a flow that has them, so a flow whose own placement is
-    /// a pinned input takes this form.
-    pub(crate) fn sets_without_density(&self) -> Result<Vec<String>> {
         let one = |name: &str, v: String| ["--set".to_owned(), format!("{name}={v}")];
         let mut out = Vec::new();
         out.extend(one("opt.buffers", serde_json::to_string(&self.buffers)?));
@@ -2603,13 +2593,11 @@ mod tests {
         );
         assert_eq!(sets[3], r#"synth.wire.site=["unithd"]"#);
         assert_eq!(c.place_density, 0.6);
-        let plain = c.sets_without_density().unwrap();
+        // The density is a step knob of the synthesis, never a `--set`.
         assert!(
-            plain.iter().all(|a| !a.contains("target_density")),
-            "{plain:?}"
+            sets.iter().all(|a| !a.contains("target_density")),
+            "{sets:?}"
         );
-        assert_eq!(sets[..plain.len()], plain[..]);
-        assert_eq!(sets.last().unwrap(), "place.global.target_density=0.6");
         assert_eq!(sets[5], r#"synth.wire.io_layers_horizontal=["met3"]"#);
         assert_eq!(sets[7], r#"synth.wire.io_layers_vertical=["met2","met4"]"#);
         // The wire RC of the flow: the setRC of the reference platform (met1 for signal nets,
@@ -2630,7 +2618,7 @@ mod tests {
             sets.iter()
                 .all(|s| !s.starts_with("wire.signal_layer_range"))
         );
-        assert_eq!(sets.len(), 16, "{sets:?}");
+        assert_eq!(sets.len(), 14, "{sets:?}");
         // With the tap cells of the kit the trial floorplan has them too, as in the corpus
         // placement flow; sky130 has no end cap.
         let c = BufferingKit {
@@ -2775,9 +2763,11 @@ mod tests {
         assert_eq!(e.via_rc.len(), 9);
         assert_eq!(e.via_rc[8].resistance_kohm, 6.30E-03);
         assert_eq!(c.place_density, 0.7);
-        assert_eq!(
-            c.sets().unwrap().last().unwrap(),
-            "place.global.target_density=0.7"
+        assert!(
+            c.sets()
+                .unwrap()
+                .iter()
+                .all(|a| !a.contains("target_density"))
         );
         // The stage `buffer` takes the resistance and the clock row of the `set_wire_rc`
         // estimate of the same file; the capacitance of signal wires is the table of the kit by
