@@ -3,6 +3,7 @@
 //! table are the crate `sc-def`.
 
 mod annotate;
+mod fit;
 pub mod load;
 mod load_route;
 mod use_record;

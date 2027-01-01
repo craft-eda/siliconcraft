@@ -686,6 +686,7 @@ impl<'a> Loader<'a> {
                 }
             }
         }
+        self.tracks_fit();
         if let Some(txn) = build.as_deref_mut() {
             // The read makes the whole netlist: its calls are counted, not logged one by one.
             txn.bulk();

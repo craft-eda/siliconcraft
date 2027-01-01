@@ -1598,7 +1598,8 @@ END SCANCHAINS
     }
 
     /// Writes, reads and loads; returns the text and the new database. The read and the load
-    /// give no note but the one for a region without `TYPE`.
+    /// give no note but the one for a region without `TYPE`, and the warning about tracks that are not
+    /// on the pitch of the made-up library.
     fn round(db: &Db, v: Version) -> (String, Db) {
         let text = written(db, v);
         let (mut def, mut diags) =
@@ -1613,7 +1614,8 @@ END SCANCHAINS
             diags.iter().all(|d| d.code() != DEF0008),
             "{diags:#?}\n{text}"
         );
-        let unexpected: Vec<_> = diags.iter().filter(|d| d.code() != DEF0013).collect();
+        let known = [DEF0013, crate::codes::DEF0154];
+        let unexpected: Vec<_> = diags.iter().filter(|d| !known.contains(d.code())).collect();
         assert!(unexpected.is_empty(), "{unexpected:#?}\n{text}");
         (text, db2)
     }
