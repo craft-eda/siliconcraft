@@ -1622,6 +1622,7 @@ name = "fc-oracle"
 version = "0.0.0"
 dependencies = [
  "fc-ts",
+ "sc-aiger",
 ]
 
 [[package]]

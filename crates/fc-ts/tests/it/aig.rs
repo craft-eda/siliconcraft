@@ -82,7 +82,12 @@ fn an_older_file_reads_its_outputs_as_bad_states() {
 fn outputs_are_ignored_when_bad_states_exist() {
     let aig = sc_aiger::read(b"aag 1 0 1 1 0 1\n2 3\n2\n3\n", "t.aag").expect("reads");
     let (ts, notes) = Ts::from_aig(&aig).expect("converts");
-    assert!(notes.is_empty());
+    assert_eq!(notes.len(), 1);
+    assert_eq!(
+        notes[0].code().as_str(),
+        "FCT0012",
+        "the output is dropped, with a note"
+    );
     assert_eq!(ts.safety().len(), 1);
     assert_eq!(ts.safety()[0].raw(), 3);
 }
@@ -157,4 +162,25 @@ fn positions_and_reset_follow_the_file() {
         replay(&ts, Target::Safety(0), &trace(&[T, F], &[&[T]], None)),
         Err(fc_ts::ReplayError::NotBad)
     );
+}
+
+#[test]
+fn outputs_beside_justice_are_dropped_with_a_note() {
+    // A latch that toggles, one output, one justice property {latch}; no bad states.
+    let aig = sc_aiger::read(b"aag 1 0 1 1 0 0 0 1\n2 3\n2\n1\n2\n", "t.aag").expect("reads");
+    let (ts, notes) = Ts::from_aig(&aig).expect("converts");
+    assert_eq!(ts.safety().len(), 0, "the output is not a bad state");
+    assert_eq!(ts.num_justice(), 1);
+    assert_eq!(
+        notes.iter().map(|d| d.code().as_str()).collect::<Vec<_>>(),
+        ["FCT0012"]
+    );
+}
+
+#[test]
+fn every_reset_form_and_the_positions() {
+    // Three latches: reset 0 (no field), reset 1, uninitialised (the literal itself).
+    let aig = sc_aiger::read(b"aag 3 0 3 0 0 1\n2 2\n4 4 1\n6 6 6\n2\n", "t.aag").expect("reads");
+    let (ts, _) = Ts::from_aig(&aig).expect("converts");
+    assert_eq!(ts.reg_inits(), &[Init::Zero, Init::One, Init::Free]);
 }

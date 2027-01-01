@@ -365,3 +365,120 @@ fn over_the_limits_is_an_error_not_an_answer() {
     // The limit is on the registers and inputs as given, so the boundary is accepted.
     assert!(check(&ts(TsBuilder::new(10, 16)), &Limits::default()).is_ok());
 }
+
+#[test]
+fn a_lasso_beside_an_unrelated_counter_closes_on_the_cone() {
+    // r toggles and is the justice property; a 3-bit counter beside it never repeats a state
+    // within 8 cycles and is read by nothing. The loop r: 0 1 0 has a period of 2 but the whole
+    // state is not repeated after 2 cycles. It closes on the cone only.
+    let mut b = TsBuilder::new(0, 4);
+    let r = b.reg(0);
+    b.set_next(0, !r);
+    let c: Vec<Lit> = (1..4).map(|i| b.reg(i)).collect();
+    let mut carry = Lit::TRUE;
+    for (i, &x) in c.iter().enumerate() {
+        let n = b.xor(x, carry);
+        carry = b.and(x, carry);
+        b.set_next(1 + i as u32, n);
+    }
+    b.justice(&[r]);
+    let t = ts(b);
+    // The search proves the failure; its loop is over the whole state.
+    assert!(matches!(live(&t).as_slice(), [LiveVerdict::Fails { .. }]));
+    // A loop of two cycles on the register of the cone: both checkers take it, although the
+    // counter beside it is in another state after two cycles.
+    let trace = fc_ts::Trace {
+        reg_ids: vec![0],
+        init: vec![false],
+        input_ids: vec![],
+        inputs: vec![vec![], vec![]],
+        loop_start: Some(0),
+    };
+    assert_eq!(replay(&t, Target::Justice(0), &trace), Ok(()));
+    assert!(fc_oracle::is_counterexample(&t, Target::Justice(0), &trace));
+    let full = trace.extend(&t);
+    assert_eq!(full.reg_ids, [0, 1, 2, 3]);
+    assert_eq!(replay(&t, Target::Justice(0), &full), Ok(()));
+    assert!(fc_oracle::is_counterexample(&t, Target::Justice(0), &full));
+}
+
+#[test]
+fn a_register_of_the_cone_that_does_not_close_is_refused_by_both_checkers() {
+    // A 2-bit counter is the justice property (its high bit); a loop of two cycles from 0 does
+    // not close because the counter needs four.
+    let mut b = TsBuilder::new(0, 2);
+    let (lo, hi) = (b.reg(0), b.reg(1));
+    b.set_next(0, !lo);
+    let n = b.xor(hi, lo);
+    b.set_next(1, n);
+    b.justice(&[hi]);
+    let t = ts(b);
+    let bad = fc_ts::Trace::full(vec![false, false], vec![vec![], vec![]], Some(0));
+    assert_eq!(
+        replay(&t, Target::Justice(0), &bad),
+        Err(fc_ts::ReplayError::LoopNotClosed)
+    );
+    assert!(!fc_oracle::is_counterexample(&t, Target::Justice(0), &bad));
+}
+
+#[test]
+fn a_trace_that_leaves_out_a_register_of_the_cone_is_refused_by_both_checkers() {
+    let mut b = TsBuilder::new(0, 2);
+    let (x, y) = (b.reg(0), b.reg(1));
+    b.set_init(0, Init::One);
+    b.set_init(1, Init::One);
+    b.set_next(0, x);
+    b.set_next(1, y);
+    let both = b.and(x, y);
+    b.safety(both);
+    let t = ts(b);
+    let ok = fc_ts::Trace::full(vec![true, true], vec![vec![]], None);
+    assert_eq!(replay(&t, Target::Safety(0), &ok), Ok(()));
+    assert!(fc_oracle::is_counterexample(&t, Target::Safety(0), &ok));
+    let mut short = ok.clone();
+    short.reg_ids.pop();
+    short.init.pop();
+    assert_eq!(
+        replay(&t, Target::Safety(0), &short),
+        Err(fc_ts::ReplayError::MissingReg { reg: 1 })
+    );
+    assert!(!fc_oracle::is_counterexample(&t, Target::Safety(0), &short));
+}
+
+#[test]
+fn the_search_never_takes_more_than_the_hard_caps_whatever_the_limits_say() {
+    // 32 inputs: `1u32 << 32` would wrap to 1 and the search would try one input vector.
+    let mut b = TsBuilder::new(32, 0);
+    let x = b.input(31);
+    b.safety(x);
+    let t = ts(b);
+    let wide = Limits {
+        max_state_bits: 64,
+        max_input_bits: 64,
+        max_edges: u64::MAX,
+    };
+    assert!(matches!(
+        check(&t, &wide),
+        Err(OracleError::TooManyInputBits { bits: 32, .. })
+    ));
+    let mut b = TsBuilder::new(0, 40);
+    b.safety(Lit::FALSE);
+    let t = ts(b);
+    assert!(matches!(
+        check(&t, &wide),
+        Err(OracleError::TooManyStateBits { bits: 40, .. })
+    ));
+}
+
+#[test]
+fn the_checker_refuses_more_than_31_inputs_and_registers() {
+    let mut b = TsBuilder::new(32, 0);
+    let x = b.input(0);
+    b.safety(x);
+    let t = ts(b);
+    let mut row = vec![false; 32];
+    row[0] = true;
+    let trace = fc_ts::Trace::full(vec![], vec![row], None);
+    assert_eq!(replay(&t, Target::Safety(0), &trace), Ok(()));
+    assert!(!fc_oracle::is_counterexample(&t, Target::Safety(0), &trace));
+}

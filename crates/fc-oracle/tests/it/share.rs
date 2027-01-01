@@ -73,7 +73,7 @@ fn the_fault_of_a_shaped_family_decides_the_verdict() {
         e.0 += u32::from(faulty);
         e.1 += 1;
     }
-    assert_eq!(seen.len(), 6);
+    assert_eq!(seen.len(), 7);
     assert!(
         seen.values().all(|&(f, n)| f > 20 && n - f > 20),
         "{seen:?}"

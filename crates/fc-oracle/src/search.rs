@@ -28,16 +28,19 @@ pub(crate) struct Search<'a> {
 
 impl<'a> Search<'a> {
     pub(crate) fn run(m: &'a Model, limits: &Limits) -> Result<Report, OracleError> {
-        if m.n_reg as u32 > limits.max_state_bits {
+        // The hard caps hold whatever the limits say: `1 << 32` wraps.
+        let max_state = limits.max_state_bits.min(crate::HARD_STATE_BITS);
+        let max_input = limits.max_input_bits.min(crate::HARD_INPUT_BITS);
+        if m.n_reg as u32 > max_state {
             return Err(OracleError::TooManyStateBits {
                 bits: m.n_reg as u32,
-                max: limits.max_state_bits,
+                max: max_state,
             });
         }
-        if m.n_in as u32 > limits.max_input_bits {
+        if m.n_in as u32 > max_input {
             return Err(OracleError::TooManyInputBits {
                 bits: m.n_in as u32,
-                max: limits.max_input_bits,
+                max: max_input,
             });
         }
         let total: usize = m.justice.iter().map(Vec::len).sum::<usize>() + m.fairness.len();
@@ -116,11 +119,11 @@ impl<'a> Search<'a> {
     }
 
     fn trace(&self, root: u32, inputs: &[u32], loop_start: Option<usize>) -> Trace {
-        Trace {
-            init: self.bits(root),
-            inputs: inputs.iter().map(|&i| self.row(i)).collect(),
+        Trace::full(
+            self.bits(root),
+            inputs.iter().map(|&i| self.row(i)).collect(),
             loop_start,
-        }
+        )
     }
 
     fn edges(&self, s: u32, v: &mut Vec<bool>) -> Vec<Edge> {

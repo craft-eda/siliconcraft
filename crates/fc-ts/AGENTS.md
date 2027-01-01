@@ -13,10 +13,11 @@ Layer 2, see `xtask/layers.toml`. The transition system that the engines of Form
 - Node ids: 0 the constant, then inputs, registers, ANDs; an AND reads lower ids, larger literal first. Arrays by node have `num_nodes()` entries.
 - A `Ts` is valid by construction (`TsBuilder::build`, `Ts::from_aig`); nothing else makes one. Malformed input is a diagnostic, never a panic, and no allocation follows a count of the input (`tests/alloc.rs`).
 - An initial literal reads constants, ANDs and registers without an initial literal only.
-- `replay` decides by evaluation alone. Each rule of it has a test in `tests/it/replay.rs`.
-- The cone costs in proportion to its size: no array is as long as the design.
+- `replay` decides by evaluation alone, over the cone of the property. A loop closes on the registers of the cone only. A trace lists its registers and inputs; one that omits a register or input of the cone is refused. Each rule of it has a test in `tests/it/replay.rs`.
+- The cone costs in proportion to its size, except one stamp array of `ConeWork` sized by the design and made once: reuse a `ConeWork` (or a `Replayer`) for many cones. Node ids and register or input indices are different numbers.
+- Names are collected and sorted once (`Names::from_entries`); the check of literal initial values is one forward pass.
 
 ## Recurring mistakes
 
-- Do not let a property read `Trace.init` as free values only: it is the whole initial state, and replay refuses a fixed register that differs.
-- A new rule of the replay or the cone needs a test that fails without it (see the mutations in the commit message).
+- Do not let a property read `Trace.init` as free values only: it gives the listed registers, and replay refuses a fixed cone register that differs.
+- A new rule of the replay or the cone needs a test that fails without it: prove it by breaking the rule on purpose and seeing the test fail.

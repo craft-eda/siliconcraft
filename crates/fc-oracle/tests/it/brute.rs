@@ -24,11 +24,11 @@ fn each_trace(ts: &Ts, max: usize, mut f: impl FnMut(&Trace)) {
             seq.clear();
             seq.resize(len, 0);
             loop {
-                let t = Trace {
-                    init: bits(nr, init),
-                    inputs: seq.iter().map(|&v| bits(ni, v)).collect(),
-                    loop_start: None,
-                };
+                let t = Trace::full(
+                    bits(nr, init),
+                    seq.iter().map(|&v| bits(ni, v)).collect(),
+                    None,
+                );
                 f(&t);
                 let mut i = 0;
                 while i < len {

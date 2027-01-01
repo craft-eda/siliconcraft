@@ -1,10 +1,15 @@
 //! The transition system and its builder.
 
 use crate::Lit;
-use crate::codes::{FCT0001, FCT0005, FCT0007};
+use crate::codes::{FCT0001, FCT0005, FCT0007, FCT0011};
 use sc_api::diag::Diagnostic;
 
 /// The value of a register before the first cycle.
+///
+/// With `Zero`, `One` and `Free` only, the initial states are a cube: each register is fixed
+/// or free on its own. With an `Init::Lit` they are **not** a cube: the register depends on the
+/// initial values of others, so a set of initial states may not be read register by register.
+/// [`Ts::init_is_cube`] tells which case a system is.
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
 pub enum Init {
     /// 0.
@@ -57,6 +62,22 @@ pub struct Names {
 }
 
 impl Names {
+    /// The names of `entries`: sorted once by `(kind, index)`; of two names for one item the
+    /// last one stays.
+    #[must_use]
+    pub fn from_entries(mut entries: Vec<(NameKind, u32, String)>) -> Names {
+        // A stable sort keeps the order of equal keys, so the last of them is the last of a run.
+        entries.sort_by_key(|e| (e.0, e.1));
+        let mut out: Vec<(NameKind, u32, String)> = Vec::with_capacity(entries.len());
+        for e in entries {
+            match out.last_mut() {
+                Some(l) if (l.0, l.1) == (e.0, e.1) => *l = e,
+                _ => out.push(e),
+            }
+        }
+        Names { entries: out }
+    }
+
     /// The name of item `index` of `kind`.
     #[must_use]
     pub fn get(&self, kind: NameKind, index: u32) -> Option<&str> {
@@ -69,17 +90,6 @@ impl Names {
     /// All names, sorted by `(kind, index)`.
     pub fn iter(&self) -> impl Iterator<Item = (NameKind, u32, &str)> {
         self.entries.iter().map(|(k, i, s)| (*k, *i, s.as_str()))
-    }
-
-    /// Sets a name; a second name for the same item replaces the first.
-    pub fn set(&mut self, kind: NameKind, index: u32, name: String) {
-        match self
-            .entries
-            .binary_search_by(|(k, i, _)| (*k, *i).cmp(&(kind, index)))
-        {
-            Ok(p) => self.entries[p].2 = name,
-            Err(p) => self.entries.insert(p, (kind, index, name)),
-        }
     }
 }
 
@@ -202,15 +212,22 @@ impl Ts {
         len32(self.justice_off.len().saturating_sub(1))
     }
 
-    /// The literals of justice property `k`, or an empty slice for an index out of range. The
-    /// property fails when a fair path makes all of them true infinitely often.
+    /// The literals of justice property `k`, or `None` for an index out of range (a property
+    /// with an empty set is `Some(&[])`). The property fails when a fair path makes all of them
+    /// true infinitely often.
     #[must_use]
-    pub fn justice(&self, k: u32) -> &[Lit] {
+    pub fn justice(&self, k: u32) -> Option<&[Lit]> {
         let k = k as usize;
         match (self.justice_off.get(k), self.justice_off.get(k + 1)) {
-            (Some(&a), Some(&b)) => &self.justice_lits[a as usize..b as usize],
-            _ => &[],
+            (Some(&a), Some(&b)) => Some(&self.justice_lits[a as usize..b as usize]),
+            _ => None,
         }
+    }
+
+    /// Whether the initial states are a cube: no register has an initial literal.
+    #[must_use]
+    pub fn init_is_cube(&self) -> bool {
+        !self.reg_init.iter().any(|i| matches!(i, Init::Lit(_)))
     }
 
     /// The fairness literals: each must be true infinitely often on a path that counts for a
@@ -237,6 +254,7 @@ fn len32(n: usize) -> u32 {
 #[derive(Clone, Debug)]
 pub struct TsBuilder {
     ts: Ts,
+    names: Vec<(NameKind, u32, String)>,
     errors: Vec<Diagnostic>,
 }
 
@@ -258,6 +276,7 @@ impl TsBuilder {
                 justice_off: vec![0],
                 ..Ts::default()
             },
+            names: Vec::new(),
             errors: Vec::new(),
         };
         if too_large {
@@ -384,7 +403,7 @@ impl TsBuilder {
 
     /// Sets a name beside the arrays.
     pub fn name(&mut self, kind: NameKind, index: u32, name: &str) {
-        self.ts.names.set(kind, index, name.to_owned());
+        self.names.push((kind, index, name.to_owned()));
     }
 
     /// The system, or the diagnostics of the first misuses.
@@ -392,51 +411,72 @@ impl TsBuilder {
     /// # Errors
     ///
     /// `FCT0001` for a literal of no node, `FCT0005` for an initial literal that is not valid,
-    /// `FCT0007` for a system too large.
+    /// `FCT0007` for a system too large, `FCT0011` for a name of an item that does not exist.
     pub fn build(mut self) -> Result<Ts, Vec<Diagnostic>> {
         self.check_inits();
+        self.check_names();
         if self.errors.is_empty() {
+            self.ts.names = Names::from_entries(std::mem::take(&mut self.names));
             Ok(self.ts)
         } else {
             Err(self.errors)
         }
     }
 
+    fn check_names(&mut self) {
+        let t = &self.ts;
+        let count = |k: NameKind| -> usize {
+            match k {
+                NameKind::Input => t.num_inputs as usize,
+                NameKind::Reg => t.reg_next.len(),
+                NameKind::Assumption => t.assumptions.len(),
+                NameKind::Safety => t.safety.len(),
+                NameKind::Justice => t.num_justice() as usize,
+                NameKind::Fairness => t.fairness.len(),
+            }
+        };
+        let bad: Vec<(NameKind, u32)> = self
+            .names
+            .iter()
+            .filter(|(k, i, _)| *i as usize >= count(*k))
+            .map(|(k, i, _)| (*k, *i))
+            .collect();
+        for (k, i) in bad {
+            self.error(Diagnostic::new(
+                FCT0011,
+                format!("a name for {k:?} {i}, which does not exist"),
+            ));
+        }
+    }
+
     /// The cone of an initial literal holds no input and no register with an initial literal.
+    /// One forward pass over the nodes: a node is *tainted* when it is an input, a register with
+    /// an initial literal, or an AND of a tainted node.
     fn check_inits(&mut self) {
         let ts = &self.ts;
-        let mut bad: Vec<(u32, String)> = Vec::new();
+        if !ts.reg_init.iter().any(|i| matches!(i, Init::Lit(_))) {
+            return;
+        }
+        let first_reg = 1 + ts.num_inputs as usize;
+        let first_and = first_reg + ts.reg_next.len();
+        let mut tainted = vec![false; first_and + ts.ands.len()];
+        tainted[1..first_reg].fill(true);
+        for (r, init) in ts.reg_init.iter().enumerate() {
+            tainted[first_reg + r] = matches!(init, Init::Lit(_));
+        }
+        for (k, f) in ts.ands.iter().enumerate() {
+            tainted[first_and + k] = tainted[f[0].node() as usize] || tainted[f[1].node() as usize];
+        }
+        let mut bad: Vec<(usize, String)> = Vec::new();
         for (r, init) in ts.reg_init.iter().enumerate() {
             let Init::Lit(l) = *init else { continue };
             if !ts.has_lit(l) {
-                bad.push((r as u32, format!("literal {} names no node", l.raw())));
-                continue;
-            }
-            let mut seen = std::collections::HashSet::new();
-            let mut stack = vec![l.node()];
-            while let Some(n) = stack.pop() {
-                if !seen.insert(n) {
-                    continue;
-                }
-                match ts.kind(n) {
-                    Some(NodeKind::Input(_)) => {
-                        bad.push((r as u32, "its cone holds an input".to_owned()));
-                        break;
-                    }
-                    Some(NodeKind::Reg(q)) if matches!(ts.reg_init[q as usize], Init::Lit(_)) => {
-                        bad.push((
-                            r as u32,
-                            format!("its cone holds register {q}, which has an initial literal"),
-                        ));
-                        break;
-                    }
-                    Some(NodeKind::And) => {
-                        if let Some(f) = ts.and_fanins(n) {
-                            stack.extend(f.iter().map(|x| x.node()));
-                        }
-                    }
-                    _ => {}
-                }
+                bad.push((r, format!("literal {} names no node", l.raw())));
+            } else if tainted[l.node() as usize] {
+                bad.push((
+                    r,
+                    "its cone holds an input or a register with an initial literal".to_owned(),
+                ));
             }
         }
         for (r, why) in bad {
@@ -445,5 +485,90 @@ impl TsBuilder {
                 format!("initial literal of register {r}: {why}"),
             ));
         }
+    }
+
+    /// A builder that starts as `ts` with `extra_inputs` inputs and `extra_regs` registers
+    /// more, for monitors, counters and other logic over the signals of `ts`.
+    ///
+    /// The new inputs are the inputs `ts.num_inputs()..` and the new registers the registers
+    /// `ts.num_regs()..`; a new register starts at `Zero` with next literal 0 until it is set.
+    /// Registers come before the ANDs in the order of the ids, so adding registers moves the
+    /// ids of the ANDs: the [`Remap`] gives every literal of `ts` in the new numbering (`lit`),
+    /// and the logic of `ts` is already copied. Names, assumptions and properties are kept.
+    #[must_use]
+    pub fn extending(ts: &Ts, extra_inputs: u32, extra_regs: u32) -> (TsBuilder, Remap) {
+        let remap = Remap {
+            inputs: ts.num_inputs,
+            regs: ts.num_regs(),
+            extra_inputs,
+            extra_regs,
+        };
+        let mut b = TsBuilder::new(ts.num_inputs + extra_inputs, ts.num_regs() + extra_regs);
+        for &[x, y] in &ts.ands {
+            b.and(remap.lit(x), remap.lit(y));
+        }
+        for r in 0..ts.num_regs() {
+            b.set_next(r, remap.lit(ts.reg_next[r as usize]));
+            b.set_init(
+                r,
+                match ts.reg_init[r as usize] {
+                    Init::Lit(l) => Init::Lit(remap.lit(l)),
+                    other => other,
+                },
+            );
+        }
+        for &l in &ts.assumptions {
+            b.assume(remap.lit(l));
+        }
+        for &l in &ts.safety {
+            b.safety(remap.lit(l));
+        }
+        for k in 0..ts.num_justice() {
+            let lits: Vec<Lit> = ts
+                .justice(k)
+                .unwrap_or(&[])
+                .iter()
+                .map(|&l| remap.lit(l))
+                .collect();
+            b.justice(&lits);
+        }
+        for &l in &ts.fairness {
+            b.fairness(remap.lit(l));
+        }
+        b.names = ts
+            .names
+            .iter()
+            .map(|(k, i, n)| (k, i, n.to_owned()))
+            .collect();
+        (b, remap)
+    }
+}
+
+/// The move of the ids when [`TsBuilder::extending`] adds inputs and registers.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct Remap {
+    inputs: u32,
+    regs: u32,
+    extra_inputs: u32,
+    extra_regs: u32,
+}
+
+impl Remap {
+    /// The node of an old node.
+    #[must_use]
+    pub fn node(&self, node: u32) -> u32 {
+        if node <= self.inputs {
+            node
+        } else if node <= self.inputs + self.regs {
+            node + self.extra_inputs
+        } else {
+            node + self.extra_inputs + self.extra_regs
+        }
+    }
+
+    /// The literal of an old literal.
+    #[must_use]
+    pub fn lit(&self, lit: Lit) -> Lit {
+        Lit::new(self.node(lit.node()), lit.is_compl())
     }
 }

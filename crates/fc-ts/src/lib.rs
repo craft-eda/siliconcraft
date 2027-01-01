@@ -2,19 +2,31 @@
 //!
 //! One [`Ts`] per design, read-only: and-inverter nodes with complemented literals, inputs,
 //! registers (next literal, initial value), assumptions, safety properties (a bad literal)
-//! and liveness properties (justice sets and fairness, as AIGER 1.9 (Biere, Heljanko, Wieringa, 2011)). Names are in
+//! and liveness properties (justice sets and fairness, as AIGER 1.9). Names are in
 //! [`Names`], beside the arrays.
 //!
 //! - Built with [`TsBuilder`] or from a parsed `sc_aiger::Aig` ([`Ts::from_aig`]).
-//! - [`Cone`]: the cone of influence of a set of properties, as sorted id lists with a dense
-//!   local index; its cost follows the cone.
-//! - [`Trace`] and [`replay`]: a counterexample and the decision, by evaluation alone, whether
-//!   it is one.
+//! - [`Cone`], [`ConeWork`]: the cone of influence of a set of properties (the assumptions, the
+//!   fairness literals and the initial literals included) as one sorted list of node ids with
+//!   offsets for inputs, registers and ANDs. A [`ConeWork`] is reused for many cones: its mark
+//!   is stamped with an epoch, the cone of the assumptions is computed once, and
+//!   [`ConeWork::local`] is a constant-time lookup. Node ids and register or input indices are
+//!   different numbers: the methods say which.
+//! - [`Trace`] and [`replay`] ([`Replayer`] for many traces): a counterexample and the decision,
+//!   by evaluation alone, whether it is one. A trace lists the registers and inputs it gives
+//!   values for; replay evaluates the cone only and refuses a trace that leaves out a register
+//!   or an input of the cone. [`Trace::extend`] adds the rest with allowed values.
 //! - [`Outcome`], [`Proof`]: the answer of an engine and its evidence, the same for every engine.
 //!
 //! # Semantics
 //!
-//! As AIGER 1.9 ("AIGER 1.9 and Beyond", FMV Technical Report 11/2, JKU Linz, 2011).
+//! As AIGER 1.9 ("AIGER 1.9 and Beyond", FMV Technical Report 11/2, JKU Linz, 2011): reset is 0,
+//! 1 or uninitialised (section 1), a constraint holds from the first cycle up to and including
+//! the bad cycle (section 3), a justice witness is an infinite path with every justice and
+//! fairness literal true infinitely often, and the fairness literals are shared by all justice
+//! properties and do not apply to safety properties (section 4). The report does not say what
+//! outputs mean beside bad or justice properties; here they are bad states only when there is
+//! neither a bad nor a justice property (section 2), and are dropped with a note otherwise.
 //!
 //! - A *cycle* has a state (the registers) and the inputs. It is *allowed* when every assumption
 //!   (an AIGER invariant constraint) is true in it. A path is a run of allowed cycles from an
@@ -25,7 +37,12 @@
 //! - A justice property fails when an infinite path of allowed cycles makes every literal of
 //!   its set true infinitely often and every fairness literal true infinitely often. A finite
 //!   prefix that cannot be extended (a state with no allowed successor) is no such path. A
-//!   trace of such a path is a lasso.
+//!   trace of such a path is a lasso. It closes on the registers of the cone of the property:
+//!   what the property cannot read may be in another state when the loop comes round (the
+//!   continuation exists, because the loop is then repeated on the cone, and the values of the
+//!   rest need not repeat).
+//! - With a literal initial value ([`Init::Lit`]) the initial states are not a cube: the value
+//!   of one register follows others.
 //! - When no initial state has an allowed cycle, every property holds (vacuous); the oracle
 //!   reports it.
 //!
@@ -55,9 +72,9 @@ mod trace;
 mod ts;
 
 pub use codes::CODES;
-pub use cone::{Cone, Roots};
-pub use eval::lit_value;
+pub use cone::{Cone, ConeWork, Roots};
+pub use eval::{ShapeError, lit_value};
 pub use lit::Lit;
 pub use outcome::{Invariant, KInduction, Outcome, Proof};
-pub use trace::{ReplayError, Target, Trace, replay};
-pub use ts::{Init, NameKind, Names, NodeKind, Ts, TsBuilder};
+pub use trace::{ReplayError, Replayer, Target, Trace, replay};
+pub use ts::{Init, NameKind, Names, NodeKind, Remap, Ts, TsBuilder};
