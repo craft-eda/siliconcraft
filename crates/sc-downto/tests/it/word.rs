@@ -496,6 +496,9 @@ fn a_choice_of_a_weak_or_a_strong_value_has_the_value_of_both() {
     }
 }
 
+const WEAK: &str = "comparison of 'L' or 'H' with an element that counts as driven, as every \
+                    result of a signal, a choice or an operation does";
+
 /// A weak value is not compared with one that the hardware has, not even where every branch gives
 /// the same constant: there is one value for `'H'` and `'1'` then, and it is no static one
 /// (IEEE 1076-2008 16.8.2.4.2). The answer would be a guess.
@@ -545,6 +548,17 @@ fn a_weak_value_is_not_compared_with_one_of_the_hardware() {
             "if a then x := \"H0\"; else x := \"10\"; end if;",
             "(x & '0') = \"H00\"",
         ),
+        // The zeros that an operation brings in.
+        (
+            two,
+            "x := std_ulogic_vector(resize(unsigned'(0 => b), 2));",
+            "x(1) = 'L'",
+        ),
+        (
+            two,
+            "x := std_ulogic_vector(shift_left(unsigned'(b & b), 1));",
+            "x(0) = 'L'",
+        ),
         // The operation makes the constant, from one that the hardware has.
         (
             two,
@@ -560,7 +574,7 @@ fn a_weak_value_is_not_compared_with_one_of_the_hardware() {
                  begin {choice} if {test} then q <= '1'; else q <= '0'; end if; end process;"
             ),
         );
-        let want = format!("comparison with a metavalue, 'L' or 'H' @ {test}");
+        let want = format!("{WEAK} @ {test}");
         assert_eq!(refused(&text, "top"), [want], "{text}");
     }
     for (init, test) in [("'H'", "s = 'H'"), ("'0'", "s /= 'L'"), ("'L'", "s = 'L'")] {
@@ -569,7 +583,7 @@ fn a_weak_value_is_not_compared_with_one_of_the_hardware() {
             &format!("signal s : std_ulogic := {init};"),
             &format!("q <= '1' when {test} else '0';"),
         );
-        let want = format!("comparison with a metavalue, 'L' or 'H' @ {test}");
+        let want = format!("{WEAK} @ {test}");
         assert_eq!(refused(&text, "top"), [want], "{text}");
     }
 }
@@ -825,7 +839,8 @@ fn an_operation_without_a_form_is_named_at_its_place() {
         (
             "",
             "q <= '1' when a = \"1L00\" else '0';",
-            "comparison with a metavalue, 'L' or 'H' @ a = \"1L00\"",
+            "comparison of 'L' or 'H' with an element that counts as driven, as every result of a \
+             signal, a choice or an operation does @ a = \"1L00\"",
         ),
         (
             "",

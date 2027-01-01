@@ -134,7 +134,7 @@ A division by a constant 0 has an undefined result (note). The wait before the f
 - instances, blocks with ports, `inout` ports, drivers of signals of a package
 - every refusal of the word stage of `downto`, with its code (`DT0700` and up) and its reason
 - signals with several drivers, with a resolution function of the user, forced signals, the attributes `keep` and `foreign`
-- a comparison of two values with the same metavalue at one place and a driven element at another, and one of a weak value with a driven element
+- a comparison of two values with the same metavalue at one place and a driven element at another, and one of a weak value with a driven element; the zeros that `resize` or a shift brings in count as driven too
 - a case with a choice of `'L'` or `'H'` without that of `'0'` or `'1'`
 - slices with bounds that are not static, `**` but for a power of two, predefined `sla` and `sra`, an integer divided by a `signed`, aggregates of arrays of several dimensions
 - the types that `exchange` refuses
