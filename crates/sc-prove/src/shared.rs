@@ -190,6 +190,9 @@ const LOW: u64 = 10;
 /// search where most of a design waits: a multiply-add of 53 bits has 60000 gates.
 const NEAR: usize = 1 << 16;
 
+/// The part of a large cone that is taken instead. A design with many units that wait has a share for each.
+const NEAR_PART: usize = 8;
+
 /// The nodes of the first side with the values of one of them that are taken too: the top bit of a
 /// product agrees with several nodes on nearly every pattern.
 const ALIKE: usize = 8;
@@ -2241,7 +2244,8 @@ impl<'a> Run<'a> {
         let open = |&n: &u32| self.open[n as usize] && !self.is_replaced(n);
         let mut now: Vec<u32> = live.iter().copied().filter(open).collect();
         let mut out = Vec::new();
-        while !now.is_empty() && out.len() < NEAR {
+        let most = NEAR.max(self.cone.len() / NEAR_PART);
+        while !now.is_empty() && out.len() < most {
             let mut next = Vec::new();
             for n in now {
                 if std::mem::replace(&mut seen[n as usize], true) || self.is_replaced(n) {
@@ -2445,7 +2449,48 @@ fn join_labels(a: u32, b: u32, (up, size): (&mut [u32], &mut [u32]), cap: u32) -
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, reason = "tests")]
+
     use super::*;
+
+    /// The nodes over an open pair that are searched for words grow with the cone: in a design with many
+    /// units the top of each word is near some pair.
+    #[test]
+    fn a_large_cone_has_more_nodes_near_its_open_pairs() {
+        let taken = |gates: usize| {
+            let mut c = Cone::new(2, gates);
+            let x = [0, 1].map(|i| c.leaf(i).unwrap());
+            c.second_side();
+            let mut l = c.and(x[0], x[1]).unwrap();
+            let open = l.node();
+            for k in 1..gates {
+                l = c.and(!l, x[k % 2]).unwrap();
+            }
+            let goals = [Goal::Equal(x[0], l)];
+            let opts = ProveOpts {
+                sim_words: 1,
+                budget: Budget::conflicts(1),
+                escalation: 0,
+                members: 1,
+                local: true,
+                seed: 1,
+            };
+            let task = Task {
+                cone: &c,
+                goals: &goals,
+                hints: &[],
+                opts: &opts,
+                stop_at_open: false,
+                words: &[],
+            };
+            let (shared, job) = (SharedOpts::default(), Job::default());
+            let mut run = Run::new(&task, &shared, &job).unwrap();
+            run.open[open as usize] = true;
+            run.near_open(&[open]).len()
+        };
+        assert_eq!(taken(2 * NEAR), NEAR);
+        assert_eq!(taken(NEAR_PART * NEAR * 2), 2 * NEAR);
+    }
 
     #[test]
     fn words_share_a_word_of_the_round_when_they_fix_no_leaf_in_common() {
