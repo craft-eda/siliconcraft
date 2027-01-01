@@ -317,6 +317,26 @@ pub fn array_name_of_flat(name: &str, w: u32) -> Option<String> {
     Some(parts.join(","))
 }
 
+/// The name of the array register of `rows * slots` elements of `w` bits that an array register of
+/// `rows` rows of `slots * w` bits is made when each row is read as `slots` elements: the
+/// names of the slots of each row (`element_name` of the name of the row at the bits of the slot,
+/// slot 0 the lowest bits),
+/// row after row, joined as the pieces of one name. Element `r * slots + s` of the result is
+/// slot `s` of row `r`, and its name is the name of that slot in the register before. `None`
+/// when a name is missing (the name does not name all the bits).
+#[must_use]
+pub fn slot_array_name(name: &str, rows: u32, slots: u32, w: u32) -> Option<String> {
+    let row_bits = slots.checked_mul(w)?;
+    let mut parts = Vec::with_capacity((rows as usize).saturating_mul(slots as usize));
+    for r in 0..rows {
+        let row = array_element_name(name, rows, row_bits, r)?;
+        for s in 0..slots {
+            parts.push(element_name(&row, s.checked_mul(w)?, w)?);
+        }
+    }
+    Some(parts.join(","))
+}
+
 /// The boxes of the names with one prefix and one number of selectors.
 #[derive(Default)]
 struct Bucket {
@@ -403,6 +423,29 @@ mod tests {
             Some("m[3][1:0]")
         );
         assert_eq!(array_element_name("m[0:3][1:0]", 4, 2, 4), None);
+    }
+
+    #[test]
+    fn a_slot_keeps_the_names_of_its_bits_when_a_table_is_flattened() {
+        // Every bit of the flat array has the name that the same bit of the table had, for the
+        // orders of the rows and of the slots in both directions.
+        for name in [
+            "m[0:3][0:1][3:0]",
+            "m[3:0][1:0][3:0]",
+            "m[0:3][1:0][0:3]",
+            "m[3:0][0:1][0:3]",
+        ] {
+            let flat = slot_array_name(name, 4, 2, 4).unwrap();
+            for k in 0..8u32 {
+                // The names that the split of the row register gave the bits of the slot.
+                let row = array_element_name(name, 4, 8, k / 2).unwrap();
+                let at = ((k % 2) * 4) as usize;
+                let want = names(&row, 8)[at..at + 4].to_vec();
+                let element = array_element_name(&flat, 8, 4, k).unwrap();
+                assert_eq!(names(&element, 4), want, "{name} -> {flat}, {k}");
+            }
+        }
+        assert_eq!(slot_array_name("m[0:3][0:1]", 4, 2, 4), None);
     }
 
     #[test]

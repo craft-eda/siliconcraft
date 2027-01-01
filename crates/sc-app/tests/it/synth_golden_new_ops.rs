@@ -416,3 +416,39 @@ fn a_tristate_conflict_is_refined_by_a_record_and_a_dropped_record_is_syn1715() 
         "module top: the free value of anchor 0 has no record of its refinement"
     );
 }
+
+/// A table of 4 rows of 2 slots with a nested write and a write of a whole row, read by the row
+/// and by the slot.
+const SLOTS: &str = "sc.word 1
+module \"top\" {
+  %0 = input \"clk\" : i1
+  %1 = input \"we\" : i1
+  %2 = input \"r\" : i2
+  %3 = input \"s\" : i1
+  %4 = input \"d\" : i4
+  %5 = input \"x\" : i8
+  %6 = input \"ra\" : i2
+  %7 = input \"sa\" : i1
+  %8 = reg \"m[0:3][0:1][3:0]\" %0, %17 en %1 : !array<4 x i8>
+  %9 = array_get %8, %2 : i8 anchor 0
+  %10 = bitcast %9 : !array<2 x i4>
+  %11 = array_inject %10, %3, %4 : !array<2 x i4>
+  %12 = bitcast %11 : i8
+  %13 = array_inject %8, %2, %12 : !array<4 x i8>
+  %14 = array_get %8, %6 : i8 anchor 1
+  %15 = bitcast %14 : !array<2 x i4>
+  %16 = array_get %15, %7 : i4 anchor 2
+  %17 = array_inject %13, %6, %5 : !array<4 x i8>
+  output \"o\" %16
+}
+";
+
+/// A table of slots that the stage `lower` flattened is proved equal to its frozen copy, which
+/// runs the same passes under the record of the stage.
+#[test]
+fn a_flattened_table_is_proved_equal_through_synth_check() {
+    let reg = registry();
+    let mut c = design(&reg, SLOTS, SLOTS);
+    flow(&reg, &mut c);
+    check(&reg, &mut c).unwrap_or_else(|e| panic!("{e:?}"));
+}

@@ -118,8 +118,8 @@ siliconcraft run out/mac/full.tcl --run-dir out/mac/full 2>&1
        0            0         0     0      7 375
     4 more loops in the run record
 note[SYN0005]: pass retype_array_reg was not compared with its input
+note[SYN0005]: pass flatten_array_reg was not compared with its input
 note[SYN0005]: pass csa_merge was not compared with its input
-note[SYN0005]: pass lower was not compared with its input
 note[SYN0130]: module mac: 28 register bits keep their enable on the flop for clock gating, and no library flop carries it, so the mapping builds it as logic in front of the data pin (q[0], q[1], q[2], q[3], q[4], ...)
 note[SYN0903]: `equiv.resets` is empty: no register is claimed to hold its reset value
 note[TIM0304]: 12 arcs of kind NonSeqSetupRising are not timed
@@ -167,7 +167,7 @@ note[TIM0436]: 27 nets have a driver waveform read below the first load point of
 note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
 note[OPT0172]: 10 buffers have another `cell_footprint` than the data family and are kept out of the list (first: sky130_fd_sc_hd__clkbuf_1, sky130_fd_sc_hd__clkbuf_16, sky130_fd_sc_hd__clkbuf_2)
 note[OPT0130]: repaired 0 nets over 0 levels: 0 buffers, 0 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 0 -> 0, capacitance 0 -> 0, fanout 0 -> 0 (counted as `timing.drc` counts, with no fanout check of a driver with no limit, the transition limits scaled by 1 and the capacitance limits by 1)
-note: 39 more SYN0005 in the run record
+note: 40 more SYN0005 in the run record
 note: 15 more TIM0304 in the run record
 note: 1 more TIM0307 in the run record
 note: 3 more TIM0110 in the run record
@@ -535,8 +535,8 @@ siliconcraft run out/mac/hold.tcl --run-dir out/mac/hold 2>&1
        0      1    1.072     0.00      5 341
     3 more loops in the run record
 note[SYN0005]: pass retype_array_reg was not compared with its input
+note[SYN0005]: pass flatten_array_reg was not compared with its input
 note[SYN0005]: pass csa_merge was not compared with its input
-note[SYN0005]: pass lower was not compared with its input
 note[SYN0130]: module mac: 28 register bits keep their enable on the flop for clock gating, and no library flop carries it, so the mapping builds it as logic in front of the data pin (q[0], q[1], q[2], q[3], q[4], ...)
 note[SYN0903]: `equiv.resets` is empty: no register is claimed to hold its reset value
 note[TIM0304]: 12 arcs of kind NonSeqSetupRising are not timed
@@ -568,7 +568,7 @@ note[TIM0436]: 18 nets have a driver waveform read below the first load point of
 note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
 note[OPT0088]: 1 nets need more than one stage of `sky130_fd_sc_hd__buf_16`; the 1 of the largest load: `rst_n`: 52 sinks, 188.552 fF, the pin load 188.55200000000005 fF is above the limit 57.232 fF
 note[OPT0005]: net `rst_n`: 4 buffers in 1 levels, 8.764 fF of pin load left on the driver
-note: 69 more SYN0005 in the run record
+note: 70 more SYN0005 in the run record
 note: 12 more TIM0304 in the run record
 note: 1 more TIM0307 in the run record
 note: 2 more TIM0110 in the run record
@@ -691,8 +691,8 @@ siliconcraft run out/mac/hard.tcl --run-dir out/mac/hard 2>&1
        4      0   −0.026    −0.03      8 587   regions 1 · replaced 41 · created 61 · resized 21
     3 more loops in the run record
 note[SYN0005]: pass retype_array_reg was not compared with its input
+note[SYN0005]: pass flatten_array_reg was not compared with its input
 note[SYN0005]: pass csa_merge was not compared with its input
-note[SYN0005]: pass lower was not compared with its input
 note[SYN0130]: module mac: 28 register bits keep their enable on the flop for clock gating, and no library flop carries it, so the mapping builds it as logic in front of the data pin (q[0], q[1], q[2], q[3], q[4], ...)
 note[SYN0903]: `equiv.resets` is empty: no register is claimed to hold its reset value
 note[TIM0304]: 12 arcs of kind NonSeqSetupRising are not timed
@@ -732,7 +732,7 @@ note[TIM0436]: 26 nets have a driver waveform read below the first load point of
 note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
 note[OPT0088]: 1 nets need more than one stage of `sky130_fd_sc_hd__buf_16`; the 1 of the largest load: `rst_n`: 52 sinks, 188.552 fF, the pin load 188.55200000000005 fF is above the limit 57.232 fF
 note[OPT0005]: net `rst_n`: 4 buffers in 1 levels, 8.764 fF of pin load left on the driver
-note: 39 more SYN0005 in the run record
+note: 40 more SYN0005 in the run record
 note: 12 more TIM0304 in the run record
 note: 1 more TIM0307 in the run record
 note: 2 more TIM0110 in the run record

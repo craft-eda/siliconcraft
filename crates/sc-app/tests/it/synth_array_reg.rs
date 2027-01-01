@@ -280,3 +280,95 @@ fn the_flop_of_a_packed_array_element_keeps_the_name_of_its_bits() {
         );
     }
 }
+
+/// A packed table of 4 rows of 2 slots of 4 bits (`logic [3:0][1:0][3:0] mem_q`).
+const PACKED_TABLE: &str = "sc.word 1
+module \"top\" {
+  %0 = input \"clk\" : i1
+  %1 = input \"rst_n\" : i1
+  %2 = input \"we\" : i1
+  %3 = input \"wr\" : i2
+  %4 = input \"ws\" : i1
+  %5 = input \"d\" : i4
+  %6 = input \"rr\" : i2
+  %7 = input \"rs\" : i1
+  %8 = not %1 : i1
+  %9 = const 0x0 : i32
+  %10 = reg \"mem_q[3:0][1:0][3:0]\" %0, %20 en %2 rst async %8, %9 : i32
+  %11 = bitcast %10 : !array<4 x i8>
+  %12 = array_get %11, %6 : i8 anchor 0
+  %13 = bitcast %12 : !array<2 x i4>
+  %14 = array_get %13, %7 : i4 anchor 1
+  %15 = array_get %11, %3 : i8 anchor 2
+  %16 = bitcast %15 : !array<2 x i4>
+  %17 = array_inject %16, %4, %5 : !array<2 x i4>
+  %18 = bitcast %17 : i8
+  %19 = array_inject %11, %3, %18 : !array<4 x i8>
+  %20 = bitcast %19 : i32
+  output \"o\" %14
+}
+";
+
+/// The packed table through `lower` under `knob` (a switch) and a plan without the pass `skip`,
+/// then the rest of the flow and `synth.check`: the golden side runs the passes the stage ran
+/// and no others, so no record is left over (`SYN1717`) and no free value lacks one.
+fn packed_table_checked(knob: Option<(&str, bool)>, skip: Option<&str>) {
+    use sc_api::knob::{KnobValue, KnobValues};
+    let word = sc_synth::host::WordText::read(PACKED_TABLE, "case")
+        .unwrap()
+        .ir;
+    let reg = crate::synth_check::registry();
+    let mut c = sc_kernel::Ctx::new(sc_db::Db::new());
+    let mut knobs = KnobValues::new();
+    for k in reg.knobs() {
+        knobs.insert(k.name.clone(), k.default.clone());
+    }
+    knobs.insert("run.self_check".into(), KnobValue::Bool(true));
+    if let Some((name, on)) = knob {
+        knobs.insert(name.into(), KnobValue::Bool(on));
+    }
+    c.env.knobs = knobs;
+    let top = word.modules()[0];
+    let mut t = c.db.begin();
+    t.set_libs(crate::synth_check::sky130().clone()).unwrap();
+    t.set_extension(std::sync::Arc::new(word.golden())).unwrap();
+    t.set_extension(std::sync::Arc::new(word)).unwrap();
+    t.set_extension(std::sync::Arc::new(sc_synth::Tops::new(&[top.raw()])))
+        .unwrap();
+    let _ = t.commit("setup");
+    if let Some(skip) = skip {
+        let mut plan = sc_cmd_synth::PIPELINES
+            .iter()
+            .find(|p| p.command == "synthesize" && p.stage == "lower")
+            .unwrap()
+            .default_plan();
+        plan.passes.retain(|p| p.name != skip);
+        c.env.pipeline = Some(std::sync::Arc::new(plan));
+        crate::synth_check::stage(&reg, &mut c, "lower", json!({})).unwrap();
+        c.env.pipeline = None;
+        crate::synth_check::call(
+            &reg,
+            &mut c,
+            "synthesize",
+            json!({"from": "dce", "to": "map"}),
+        )
+        .unwrap();
+    } else {
+        crate::synth_check::call(
+            &reg,
+            &mut c,
+            "synthesize",
+            json!({"from": "lower", "to": "map"}),
+        )
+        .unwrap();
+    }
+    let out = crate::synth_check::call(&reg, &mut c, "synth.check", json!({})).unwrap();
+    crate::synth_check::proved(out);
+}
+
+#[test]
+fn a_packed_table_passes_synth_check_in_every_form_of_the_stage() {
+    packed_table_checked(None, None);
+    packed_table_checked(Some(("synth.word.retype_array_reg", false)), None);
+    packed_table_checked(None, Some("flatten_array_reg"));
+}

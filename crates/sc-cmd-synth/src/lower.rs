@@ -15,13 +15,13 @@ use sc_pass::{run_pass, run_pass_at, run_transition};
 use sc_synth::codes::{SYN0001, SYN0109, SYN0110};
 use sc_synth::pins::{meet_notes, port_meet_bits};
 use sc_synth::{
-    BoundaryPins, CsaMerge, CsaRecord, CsaRefinement, DatapathKnobs, DontUse, ExpandArrayGet,
-    ExpandMul, ExpandRefinement, ExpandShiftx, FfExtract, FlattenArrayReg, Inline,
-    InlineRefinement, Lower, LowerOpts, LowerRefinement, MatchLib, MemoryMap, MemoryMapRefinement,
-    MemoryShare, PortConstants, Predecode, PropagationRefinement, RefineUndef, RetypeArrayReg,
-    RetypeRefinement, SplitHoldRuns, SplitRefinement, Sroa, SroaRefinement, TOPS, Tops,
-    WordPassKnobs, WordRefinement, WordSubject, applied_in, blocks_in, has_unknown, pin_rows,
-    registers_of, tops_in, word_ids_of,
+    ArrayRecord, BoundaryPins, CsaMerge, CsaRecord, CsaRefinement, DatapathKnobs, DontUse,
+    ExpandArrayGet, ExpandMul, ExpandRefinement, ExpandShiftx, FfExtract, FlattenArrayReg,
+    FlattenRefinement, Inline, InlineRefinement, Lower, LowerOpts, LowerRefinement, MatchLib,
+    MemoryMap, MemoryMapRefinement, MemoryShare, PortConstants, Predecode, PropagationRefinement,
+    RefineUndef, RetypeArrayReg, RetypeRefinement, SplitHoldRuns, SplitRefinement, Sroa,
+    SroaRefinement, TOPS, Tops, WordPassKnobs, WordRefinement, WordSubject, applied_in, blocks_in,
+    has_unknown, pin_rows, registers_of, tops_in, word_ids_of,
 };
 use sc_word::{UNDEF_RECORDS, UndefRecord, UndefRecords, WORD, WordIr};
 use schemars::JsonSchema;
@@ -426,7 +426,12 @@ impl Command<Ctx> for LowerCmd {
                 regions: design.dp_regions.clone(),
                 onehot_conflicts: 0,
             };
-            let ran = run_pass(&mut ctx.env, &mut retype, &mut subject, &RetypeRefinement)?;
+            let ran = run_pass(
+                &mut ctx.env,
+                &mut retype,
+                &mut subject,
+                &RetypeRefinement::default(),
+            )?;
             if !ran.skipped {
                 expanded = Some(subject.ir);
             }
@@ -438,8 +443,18 @@ impl Command<Ctx> for LowerCmd {
                 regions: design.dp_regions.clone(),
                 onehot_conflicts: 0,
             };
-            let ran = run_pass(&mut ctx.env, &mut flatten, &mut subject, &WordRefinement)?;
+            let check = FlattenRefinement::default();
+            let ran = run_pass(&mut ctx.env, &mut flatten, &mut subject, &check);
+            for d in check.take_rest() {
+                ctx.env.emit(d);
+            }
+            let ran = ran?;
             if !ran.skipped {
+                ctx.env.events.metric(
+                    None,
+                    "synth.flatten_array_reg.row_check.undecided",
+                    f64::from(check.take_undecided()),
+                );
                 expanded = Some(subject.ir);
             }
         }
@@ -718,7 +733,12 @@ impl Command<Ctx> for LowerCmd {
         // SAT comparison of the propagation follows the knob.
         let report = sc_bit::verify_with(&subject.ir, &subject.regions, subject.libs.as_deref());
         refuse(ctx, report.diags, SYN0001)?;
-        let mut tops_rec = tops_record(design, &subject.ir, word, &kept, &keep).with_csa(csa_rec);
+        let mut tops_rec = tops_record(design, &subject.ir, word, &kept, &keep)
+            .with_csa(csa_rec)
+            .with_arrays(ArrayRecord {
+                retype: plan.has(RetypeArrayReg::META.name),
+                flatten: plan.has(FlattenArrayReg::META.name),
+            });
         if !keep.is_empty() {
             let bits = port_meet_bits(&subject.ir, &tops_before, &keep);
             ctx.env.events.metric(

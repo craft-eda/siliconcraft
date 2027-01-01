@@ -5,7 +5,7 @@
 //! parts (a slot of a table whose `valid` field a flush clears while its `target` field holds,
 //! a wide register written by halves) keeps the hold of each part in its data, because no one
 //! enable carries them all, and the clock gating finds no enable for it. The pass cuts such a
-//! register at the boundaries of its data and gives each run its own register, so [`ff_extract`]
+//! register at the boundaries of its data and gives each run its own register, so `ff_extract`
 //! takes the enable of each run, as it does for a register of one word.
 //!
 //! The data is read through `extract` and `concat` into pieces. The condition of a piece is the

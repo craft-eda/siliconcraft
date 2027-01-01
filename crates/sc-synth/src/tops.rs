@@ -23,6 +23,11 @@ pub static TOPS: ExtensionDef = ExtensionDef {
             doc: "The Word IR module of each boundary in effect that the stage `lower` applied; the later passes and `synth.check` read this set, not the markers; strictly ascending.",
         },
         SectionDoc {
+            name: "tops.arrays",
+            kind: ElemKind::U32,
+            doc: "Which of the passes that give array registers a new form the stage `lower` ran: one row (no row in a design that holds none), 1 for `retype_array_reg` plus 2 for `flatten_array_reg`. `synth.check` reads it to run the same passes on the golden side.",
+        },
+        SectionDoc {
             name: "tops.copied",
             kind: ElemKind::U32,
             doc: "Whether the stage `lower` made the copy of the instances into the top (every instance but those of the blocks): one row with the value 1, no row in a design that holds none. `synth.check` and the golden side read it to make the same copy.",
@@ -62,10 +67,33 @@ pub struct Tops {
     module: Column<u32>,
     applied: Column<u32>,
     copied: Column<u32>,
+    arrays: Column<u32>,
     csa: Column<u32>,
     pin_module: Column<u32>,
     pin_code: Column<u32>,
     pin_files: Column<u32>,
+}
+
+/// Which of the passes on the array registers the stage `lower` ran (see [`Tops::arrays`]).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct ArrayRecord {
+    /// `retype_array_reg` was in the pipeline of the stage.
+    pub retype: bool,
+    /// `flatten_array_reg` was in the pipeline of the stage.
+    pub flatten: bool,
+}
+
+impl ArrayRecord {
+    fn code(self) -> u32 {
+        u32::from(self.retype) + 2 * u32::from(self.flatten)
+    }
+
+    fn of_code(c: u32) -> Option<ArrayRecord> {
+        (c <= 3).then_some(ArrayRecord {
+            retype: c & 1 != 0,
+            flatten: c & 2 != 0,
+        })
+    }
 }
 
 /// What the stage `lower` did with the pass `csa_merge` (see [`Tops::csa`]).
@@ -137,6 +165,7 @@ impl Tops {
         let mut s = self.clone();
         s.copied = Column::default();
         s.csa = Column::default();
+        s.arrays = Column::default();
         s.applied = Column::default();
         s.pin_module = Column::default();
         s.pin_code = Column::default();
@@ -162,6 +191,15 @@ impl Tops {
         let mut s = self.clone();
         s.csa = Column::default();
         s.csa.push(rec.code());
+        s
+    }
+
+    /// `self` with the record of which passes on the array registers the stage `lower` ran.
+    #[must_use]
+    pub fn with_arrays(&self, rec: ArrayRecord) -> Tops {
+        let mut s = self.clone();
+        s.arrays = Column::default();
+        s.arrays.push(rec.code());
         s
     }
 
@@ -208,6 +246,16 @@ impl Tops {
             .collect()
     }
 
+    /// Which passes on the array registers the stage `lower` ran, `None` when no record is held
+    /// (the stage did not run: no pass ran).
+    #[must_use]
+    pub fn arrays(&self) -> Option<ArrayRecord> {
+        self.arrays
+            .iter()
+            .next()
+            .and_then(|c| ArrayRecord::of_code(*c))
+    }
+
     /// What the stage `lower` did with the pass `csa_merge`, `None` when no record is held.
     #[must_use]
     pub fn csa(&self) -> Option<CsaRecord> {
@@ -238,6 +286,7 @@ fn load(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
         module: r.column("tops.module", Some::<u32>)?,
         applied: r.column("tops.applied", Some::<u32>)?,
         copied: r.column("tops.copied", Some::<u32>)?,
+        arrays: r.column("tops.arrays", Some::<u32>)?,
         csa: r.column("tops.csa", Some::<u32>)?,
         pin_module: r.column("tops.pin_module", Some::<u32>)?,
         pin_code: r.column("tops.pin_code", Some::<u32>)?,
@@ -256,6 +305,9 @@ fn load(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
     }
     if s.csa.len() > 1 || s.csa.iter().any(|&v| CsaRecord::of_code(v).is_none()) {
         return Err(r.malformed("tops.csa", "no row, or one row from 0 to 7"));
+    }
+    if s.arrays.len() > 1 || s.arrays.iter().any(|&v| ArrayRecord::of_code(v).is_none()) {
+        return Err(r.malformed("tops.arrays", "no row, or one row from 0 to 3"));
     }
     if s.copied.len() > 1 || s.copied.iter().any(|&v| v != 1) {
         return Err(r.malformed("tops.copied", "no row, or one row with the value 1"));
@@ -277,6 +329,7 @@ impl Extension for Tops {
     fn sections(&self) -> Result<Vec<RawSection<'_>>, CheckpointError> {
         Ok(vec![
             RawSection::pod("tops.applied", ElemKind::U32, &self.applied),
+            RawSection::pod("tops.arrays", ElemKind::U32, &self.arrays),
             RawSection::pod("tops.copied", ElemKind::U32, &self.copied),
             RawSection::pod("tops.csa", ElemKind::U32, &self.csa),
             RawSection::pod("tops.module", ElemKind::U32, &self.module),
@@ -294,6 +347,8 @@ impl Extension for Tops {
                 && self.applied.iter().eq(o.applied.iter())
                 && self.copied.len() == o.copied.len()
                 && self.copied.iter().eq(o.copied.iter())
+                && self.arrays.len() == o.arrays.len()
+                && self.arrays.iter().eq(o.arrays.iter())
                 && self.csa.len() == o.csa.len()
                 && self.csa.iter().eq(o.csa.iter())
                 && self.pin_module.len() == o.pin_module.len()
@@ -542,6 +597,39 @@ mod tests {
                 "DB0106",
                 "{rows:?}"
             );
+        }
+    }
+
+    /// The record of the passes on the array registers is no row or one row from 0 to 3, and
+    /// each value is its own pair of flags.
+    #[test]
+    fn the_array_record_loads_only_as_no_row_or_one_code_from_0_to_3() {
+        assert_eq!(round_trip_with(|_| {}).unwrap().arrays(), None);
+        for code in 0..4u32 {
+            let tops = round_trip_with(|t| {
+                t.arrays.push(code);
+            })
+            .unwrap();
+            let rec = tops.arrays().unwrap();
+            assert_eq!(
+                (u32::from(rec.retype), u32::from(rec.flatten)),
+                (code & 1, code >> 1),
+                "{code}"
+            );
+            assert_eq!(tops.with_arrays(rec).arrays(), Some(rec));
+        }
+        for rows in [&[4][..], &[0, 1][..]] {
+            let Err(err) = round_trip_with(|t| {
+                for &r in rows {
+                    t.arrays.push(r);
+                }
+            }) else {
+                panic!("{rows:?} loaded");
+            };
+            let sc_db::checkpoint::CheckpointError::Malformed { what } = &err else {
+                panic!("{err:?}");
+            };
+            assert!(what.contains("tops.arrays"), "{what}");
         }
     }
 }

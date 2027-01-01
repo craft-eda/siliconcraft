@@ -127,13 +127,17 @@ fn retyped_grids(before: &WordIr, after: &WordIr) -> std::collections::BTreeMap<
                     sc_word::Ty::Array { elem: e2, .. } => *e2,
                     sc_word::Ty::Int(w) => *w,
                 };
-                if w == elem || w == 0 || !total.is_multiple_of(w) {
+                if w == elem || w == 0 || !total.is_multiple_of(w) || !elem.is_multiple_of(w) {
                     continue;
                 }
-                // The same name with another grid, or the name of an element of the grid
-                // (`flatten_array_reg` and `sroa` after it).
-                let first = sc_word::array_element_name(&name, total / w, w, 0);
-                if (*n == name && matches!(t, sc_word::Ty::Array { .. }))
+                // The name of the grid, or the name of an element of it (`flatten_array_reg`
+                // and `sroa` after it): the slots keep the names they had in their row.
+                let len = total / elem;
+                let first = sc_word::slot_array_name(&name, len, elem / w, w)
+                    .and_then(|c| sc_word::array_element_name(&c, total / w, w, 0));
+                let composite = sc_word::slot_array_name(&name, len, elem / w, w);
+                if (composite.as_deref() == Some(n.as_str())
+                    && matches!(t, sc_word::Ty::Array { .. }))
                     || first.as_deref() == Some(n.as_str())
                 {
                     out.insert(name.clone(), w);

@@ -14,13 +14,18 @@
 //! of a row cannot be told apart. The pass takes the read out of the write:
 //!
 //! - the register of `N` rows of `S * W` bits becomes the register of `N * S` elements of `W`
-//!   bits with the same name (the name names the same bits; `array_element_name` gives the slot
-//!   `s` of row `r` as the element `r * S + s`), the data and the reset value as the same bits in
-//!   the new type;
+//!   bits (the data and the reset value are the same bits in the new type). Its name is
+//!   `sc_word::slot_array_name`: element `r * S + s` has the name that slot `s` of row `r` had as
+//!   part of the name of its row, so a flop keeps the name of the RTL index that writes it. The
+//!   names of a row list its slots in the order of the RTL and its bits from the most significant,
+//!   so the name of the old register cannot be used for the new one;
 //! - the nested write is `array_inject(A', {i, s}, w)` on the new array, the flat index being the
 //!   concatenation of the row index and the slot index (`N` and `S` are powers of two);
-//! - a write of a whole row (no read of the row inside it) is `S` injects at `{i, s'}` with the
-//!   slot `s'` of the row value;
+//! - a write of a whole row (no read of the row inside it) is one `array_create` of the `N * S`
+//!   elements: element `r * S + s` is the slot `s` of the row value where `i == r` and the old
+//!   element elsewhere, `N` compares and `N * S` multiplexers. `S` writes at `{i, s'}` would each
+//!   be expanded by `sroa` over every element, `N * S * S` multiplexers. A row value that is a
+//!   bare free value is not written this way (its `S` slot reads would be `S` readers of it);
 //! - the read of a slot of a row, `array_get(bitcast(array_get(A, i)), s)`, is the element
 //!   `array_get(A', {i, s})`, which is the written value itself when `A'` is `array_inject(B,
 //!   {i, s}, x)` (the second field of a struct reads the first);
@@ -41,9 +46,14 @@
 //! register is then judged on its own in parallel, in time linear in the ops of its web. The
 //! serial part adds the ops of the plans in module and register order and makes one
 //! `replace_uses_map`, `kill_unread_among` and reorder of each module that has a plan: edit-sized,
-//! linear in the ops added, and no loop over the rows (the elements are made by `sroa`). The
-//! result does not depend on the thread count. Peak memory is the readers table of the modules
-//! in flight and the plans.
+//! linear in the ops added; a write of a whole row adds `N * S` ops, and the elements are made
+//! by `sroa`. The result does not depend on the thread count. Peak memory is the readers table
+//! of the modules in flight and the plans.
+//!
+//! The check is `FlattenRefinement`: the names by structure, `WordRefinement`, and the exact row
+//! check of `row_check/arrays.rs` (the next state of every row against the slots of the new
+//! register, and every value the pass replaced, by SAT under `sat.inproc_conflicts`); the golden
+//! side of `synth.check` runs the same pass and the same check.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -51,10 +61,14 @@ use std::sync::Arc;
 use sc_api::diag::Diagnostic;
 use sc_kernel::{Env, try_map_costed};
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
-use sc_word::{Bits, OpId, OpKind, OpSpec, Reset, ResetKind, Ty, ValueId, WModuleId, WordIr};
+use sc_word::{
+    Bits, OpId, OpKind, OpSpec, Reset, ResetKind, Ty, ValueId, WModuleId, WordIr,
+    array_element_name, element_name, slot_array_name,
+};
 
 use crate::retype_array_reg::{add_like, result};
-use crate::word::WordSubject;
+use crate::row_check::{ArrayCheck, ArrayEvidence, ArrayReg, Regroup, ReplacedValue, RowHooks};
+use crate::word::{Renames, WordSubject, refine};
 
 /// A test-only fault of the pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,6 +85,9 @@ pub enum FlattenFault {
     FirstSlotOnly,
     /// The reset value of the new register is zero.
     ResetValue,
+    /// A slot written with the value `0xA5A5A5A5` (cut to its width) is written as 0. Random
+    /// patterns do not reach it in a 32-bit slot; only the proof does.
+    RareValue,
 }
 
 impl FlattenFault {
@@ -82,6 +99,7 @@ impl FlattenFault {
         FlattenFault::ForwardAnyIndex,
         FlattenFault::FirstSlotOnly,
         FlattenFault::ResetValue,
+        FlattenFault::RareValue,
     ];
 
     /// The name after `flatten_array_reg.` in a `MUTATE:` line.
@@ -94,6 +112,7 @@ impl FlattenFault {
             FlattenFault::ForwardAnyIndex => "forward_any_index",
             FlattenFault::FirstSlotOnly => "first_slot_only",
             FlattenFault::ResetValue => "reset_value",
+            FlattenFault::RareValue => "rare_value",
         }
     }
 
@@ -131,7 +150,7 @@ enum Ref {
 enum Node {
     Mux {
         like: OpId,
-        sel: ValueId,
+        sel: Ref,
         t: Ref,
         f: Ref,
     },
@@ -179,6 +198,16 @@ enum Node {
         like: OpId,
         args: Vec<Ref>,
     },
+    /// `a == b`.
+    Eq {
+        like: OpId,
+        a: Ref,
+        b: Ref,
+    },
+    ArrayCreate {
+        like: OpId,
+        elems: Vec<Ref>,
+    },
 }
 
 /// The ops that read each value: the op and the position of the operand.
@@ -197,6 +226,10 @@ struct Plan {
     module: WModuleId,
     reg: OpId,
     name: String,
+    /// The name of the new register: the names of the slots, row after row.
+    new_name: String,
+    rows: u32,
+    slots: u32,
     len: u32,
     elem: u32,
     enable: bool,
@@ -487,7 +520,7 @@ impl Judge<'_> {
                 let (t, f) = (self.memo[&args[1]], self.memo[&args[2]]);
                 Some(self.push(Node::Mux {
                     like: op,
-                    sel: args[0],
+                    sel: Ref::Old(args[0]),
                     t,
                     f,
                 }))
@@ -525,39 +558,100 @@ impl Judge<'_> {
             }
             let i = self.flat_index(op, n.i, Some(n.s), 0);
             self.nested += 1;
+            let mut v = Ref::Old(n.w);
+            if self.fault == Some(FlattenFault::RareValue) {
+                let width = self.elem;
+                let tag = self.push(Node::Konst {
+                    like: op,
+                    width,
+                    value: 0xA5A5_A5A5u64 & (u64::MAX >> (64 - width.min(32))),
+                });
+                let zero = self.push(Node::Konst {
+                    like: op,
+                    width,
+                    value: 0,
+                });
+                let hit = self.push(Node::Eq {
+                    like: op,
+                    a: v,
+                    b: tag,
+                });
+                v = self.push(Node::Mux {
+                    like: op,
+                    sel: hit,
+                    t: zero,
+                    f: v,
+                });
+            }
             return Some(self.push(Node::Inject {
                 like: op,
                 a: base,
                 i,
-                v: Ref::Old(n.w),
+                v,
             }));
         }
-        // A write of a whole row: one write for each slot.
-        if !self.in_range(args[1], self.rows) {
+        // A write of a whole row: the new array, each element the slot of the row value where
+        // its row is the index and the old element elsewhere. `rows * slots` multiplexers and
+        // `rows` compares, whatever the number of slots.
+        if !self.in_range(args[1], self.rows) || self.is_free_op(args[2]) {
             return None;
         }
-        let mut a = base;
-        let count = if self.fault == Some(FlattenFault::FirstSlotOnly) {
-            1
-        } else {
-            self.slots
-        };
-        for s in 0..count {
-            let i = self.flat_index(op, args[1], None, s);
-            let x = self.push(Node::Extract {
+        let row = self.fit(op, args[1], self.row_bits);
+        let total = self.rows * self.slots;
+        let mut elems = Vec::with_capacity(total as usize);
+        let slot_values: Vec<Ref> = (0..self.slots)
+            .map(|s| {
+                self.push(Node::Extract {
+                    like: op,
+                    a: Ref::Old(args[2]),
+                    low: s * self.elem,
+                    width: self.elem,
+                })
+            })
+            .collect();
+        for r in 0..self.rows {
+            let at = self.push(Node::Konst {
                 like: op,
-                a: Ref::Old(args[2]),
-                low: s * self.elem,
-                width: self.elem,
+                width: self.row_bits,
+                value: u64::from(r),
             });
-            a = self.push(Node::Inject {
+            let hit = self.push(Node::Eq {
                 like: op,
-                a,
-                i,
-                v: x,
+                a: row,
+                b: at,
             });
+            for s in 0..self.slots {
+                let k = r * self.slots + s;
+                let old = self.push(Node::Konst {
+                    like: op,
+                    width: self.row_bits + self.slot_bits,
+                    value: u64::from(k),
+                });
+                let old = self.push(Node::Get {
+                    like: op,
+                    a: base,
+                    i: old,
+                });
+                let new = slot_values[s as usize];
+                let first_only = self.fault == Some(FlattenFault::FirstSlotOnly) && s > 0;
+                elems.push(if first_only {
+                    old
+                } else {
+                    self.push(Node::Mux {
+                        like: op,
+                        sel: hit,
+                        t: new,
+                        f: old,
+                    })
+                });
+            }
         }
-        Some(a)
+        Some(self.push(Node::ArrayCreate { like: op, elems }))
+    }
+
+    /// Whether `v` is a bare free value, which two readers would share.
+    fn is_free_op(&self, v: ValueId) -> bool {
+        self.ir.op_kind(op_of(self.ir, v)) == OpKind::Undef
     }
 
     /// The array `v` seen as rows again.
@@ -669,8 +763,10 @@ impl Judge<'_> {
         let Ref::New(k) = base else { return None };
         match &self.nodes[k as usize] {
             Node::Inject { i: wi, v, .. }
-                if *wi == i || self.fault == Some(FlattenFault::ForwardAnyIndex) =>
+                if (*wi == i || self.fault == Some(FlattenFault::ForwardAnyIndex))
+                    && !matches!(*v, Ref::Old(u) if self.is_free_op(u)) =>
             {
+                // A bare free value keeps one reader: the write stays and the read reads it.
                 Some(*v)
             }
             _ => None,
@@ -769,10 +865,15 @@ fn plan_reg(ir: &WordIr, c: &Cand, fault: Option<FlattenFault>) -> Option<Plan> 
     if shape.reset.is_some() {
         dead.push(op_of(ir, rargs[2 + usize::from(shape.enable) + 1]));
     }
+    let name = ir.str(sc_word::StrId::new(ir.op_attr(c.reg)[1])).to_owned();
+    let new_name = slot_array_name(&name, rows, slots, elem)?;
     Some(Plan {
         module: c.module,
         reg: c.reg,
-        name: ir.str(sc_word::StrId::new(ir.op_attr(c.reg)[1])).to_owned(),
+        name,
+        new_name,
+        rows,
+        slots,
         len,
         elem,
         enable: shape.enable,
@@ -837,7 +938,7 @@ fn add_node(
             m,
             *like,
             OpSpec::Mux {
-                sel: *sel,
+                sel: value(*sel),
                 t: value(*t),
                 f: value(*f),
             },
@@ -886,53 +987,15 @@ fn add_node(
             let bits = Bits::from_u64(*width, *value)?;
             add_like(ir, m, *like, OpSpec::Const(&bits))?
         }
-        Node::Extract {
-            like,
-            a,
-            low,
-            width,
-        } => add_like(
-            ir,
-            m,
-            *like,
-            OpSpec::Extract {
-                a: value(*a),
-                low: *low,
-                width: *width,
-            },
-        )?,
-        Node::Zext { like, a, width } => add_like(
-            ir,
-            m,
-            *like,
-            OpSpec::Ext {
-                kind: OpKind::Zext,
-                a: value(*a),
-                width: *width,
-            },
-        )?,
-        Node::Concat { like, args } => {
-            let vs: Vec<ValueId> = args.iter().map(|a| value(*a)).collect();
-            add_like(
-                ir,
-                m,
-                *like,
-                OpSpec::Nary {
-                    kind: OpKind::Concat,
-                    args: &vs,
-                },
-            )?
-        }
+        _ => return add_bit_node(ir, m, node, value),
     })
 }
 
 /// Adds the ops of the plans of one module.
-fn apply_module(
-    ir: &mut WordIr,
-    plans: &[&Plan],
-) -> Result<(BTreeMap<ValueId, ValueId>, Vec<OpId>), Diagnostic> {
+fn apply_module(ir: &mut WordIr, plans: &[&Plan]) -> Result<Applied, Diagnostic> {
     let mut map: BTreeMap<ValueId, ValueId> = BTreeMap::new();
     let mut cands: Vec<OpId> = Vec::new();
+    let mut regs: Vec<OpId> = Vec::new();
     for plan in plans {
         let m = plan.module;
         let args = ir.op_args(plan.reg);
@@ -972,7 +1035,7 @@ fn apply_module(
             m,
             plan.reg,
             OpSpec::Reg {
-                name: &plan.name,
+                name: &plan.new_name,
                 clk: args[0],
                 d: result(ir, placeholder),
                 en: plan.enable.then(|| args[2]),
@@ -985,6 +1048,7 @@ fn apply_module(
         if let Some(anchor) = ir.op_anchor(plan.reg) {
             ir.set_op_anchor(reg, Some(anchor))?;
         }
+        regs.push(reg);
         let qa = result(ir, reg);
         let mut made: Vec<ValueId> = Vec::with_capacity(plan.nodes.len());
         let value = |r: Ref, made: &[ValueId]| match r {
@@ -1020,7 +1084,54 @@ fn apply_module(
             (*old, end)
         })
         .collect();
-    Ok((ends, cands))
+    Ok(Applied {
+        replaced: ends,
+        dead: cands,
+        regs,
+    })
+}
+
+/// What the ops of a module added: the replaced values, the ops that may go and the new registers,
+/// in the order of the plans.
+struct Applied {
+    replaced: BTreeMap<ValueId, ValueId>,
+    dead: Vec<OpId>,
+    regs: Vec<OpId>,
+}
+
+/// A register that the pass made, as the check reads it.
+#[derive(Clone, Debug)]
+pub struct FlatReg {
+    /// The module, in the input and in the result (the same number).
+    pub module: WModuleId,
+    /// The name of the module.
+    pub module_name: String,
+    /// The register before.
+    pub old: OpId,
+    /// The register after (its number after the reorder of the module).
+    pub new: OpId,
+    /// The name of the register before and after.
+    pub old_name: String,
+    /// The name of the register after.
+    pub new_name: String,
+    /// The rows before, the slots of a row and the width of a slot.
+    pub rows: u32,
+    /// The slots of a row.
+    pub slots: u32,
+    /// The width of a slot.
+    pub w: u32,
+}
+
+/// What `flatten_array_reg` says about its result: the registers that it made, where the values of
+/// each module went and the new names.
+#[derive(Clone, Debug, Default)]
+pub struct FlattenEvidence {
+    /// The renames of the registers, by module name.
+    pub renames: Renames,
+    /// The registers that the pass made, in module and register order.
+    pub regs: Vec<FlatReg>,
+    /// What the exact check reads: the registers and the replaced values.
+    pub checked: ArrayEvidence,
 }
 
 /// The pass `flatten_array_reg`.
@@ -1053,13 +1164,17 @@ impl FlattenArrayReg {
 }
 
 impl Pass<WordSubject> for FlattenArrayReg {
-    type Evidence = ();
+    type Evidence = FlattenEvidence;
 
     fn meta(&self) -> PassMeta {
         Self::META
     }
 
-    fn run(&mut self, subject: &mut WordSubject, _env: &mut Env) -> Result<(), Diagnostic> {
+    fn run(
+        &mut self,
+        subject: &mut WordSubject,
+        _env: &mut Env,
+    ) -> Result<FlattenEvidence, Diagnostic> {
         self.counts = FlattenCounts::default();
         let fault = self.fault;
         let ir = &subject.ir;
@@ -1080,30 +1195,234 @@ impl Pass<WordSubject> for FlattenArrayReg {
             |_, c| Ok(plan_reg(ir, c, fault)),
         )?;
         let plans: Vec<Plan> = judged.into_iter().flatten().collect();
+        let mut evidence = FlattenEvidence::default();
         if plans.is_empty() {
-            return Ok(());
+            return Ok(evidence);
         }
         let mut out = subject.ir.clone();
         let mut counts = FlattenCounts::default();
         for of_m in plans.chunk_by(|a, b| a.module == b.module) {
             let m = of_m[0].module;
             let refs: Vec<&Plan> = of_m.iter().collect();
-            let (map, cands) = apply_module(&mut out, &refs)?;
-            out.replace_uses_map(&map)?;
-            let mut cands = cands;
+            let applied = apply_module(&mut out, &refs)?;
+            out.replace_uses_map(&applied.replaced)?;
+            let mut cands = applied.dead;
             cands.sort_unstable();
             cands.dedup();
             out.kill_unread_among(m, cands)?;
             let order = out.topological_order(m);
-            out.reorder_module(m, &order)?;
-            for p in of_m {
+            let remap = out.reorder_module(m, &order)?;
+            let module_name = out.module_name(m).to_owned();
+            for (old, new) in &applied.replaced {
+                evidence.checked.pairs.push(ReplacedValue {
+                    module: m,
+                    old: *old,
+                    new: remap.after(*new),
+                });
+            }
+            for (p, new) in of_m.iter().zip(&applied.regs) {
                 counts.regs += 1;
                 counts.elements += p.len;
                 counts.nested_writes += p.nested;
+                evidence
+                    .renames
+                    .entry(module_name.clone())
+                    .or_default()
+                    .insert(p.name.clone(), p.new_name.clone());
+                evidence.checked.regs.push(ArrayReg {
+                    module: m,
+                    module_name: module_name.clone(),
+                    old: p.reg,
+                    new: remap.after_op(*new),
+                    name: p.name.clone(),
+                    n: p.rows * p.slots,
+                    w: p.elem,
+                    how: Regroup::Slots(p.slots),
+                });
+                evidence.regs.push(FlatReg {
+                    module: m,
+                    module_name: module_name.clone(),
+                    old: p.reg,
+                    new: remap.after_op(*new),
+                    old_name: p.name.clone(),
+                    new_name: p.new_name.clone(),
+                    rows: p.rows,
+                    slots: p.slots,
+                    w: p.elem,
+                });
             }
+            evidence.checked.remaps.insert(m.raw(), remap);
         }
         subject.ir = out;
         self.counts = counts;
-        Ok(())
+        Ok(evidence)
     }
+}
+
+/// The self-check of the pass. By structure, the names: the register after is named by the names
+/// of the slots of the register before, and element `r * S + s` of it has the name that slot `s`
+/// of row `r` had. Then [`crate::WordRefinement`] with the register paired under its new name.
+#[derive(Debug, Default)]
+pub struct FlattenRefinement {
+    check: ArrayCheck,
+}
+
+impl FlattenRefinement {
+    /// A check with the hooks of the row check (tests only).
+    #[must_use]
+    pub fn with_hooks(hooks: RowHooks) -> FlattenRefinement {
+        FlattenRefinement {
+            check: ArrayCheck::with_hooks(hooks),
+        }
+    }
+
+    /// The warnings of the last run (`SYN1702`).
+    pub fn take_rest(&self) -> Vec<Diagnostic> {
+        self.check.take_rest()
+    }
+
+    /// The units of the last run that the budget left open.
+    pub fn take_undecided(&self) -> u32 {
+        self.check.take_undecided()
+    }
+
+    fn names_wrong(after: &WordSubject, reg: &FlatReg) -> Option<String> {
+        let a = &after.ir;
+        let ty = a
+            .ops_of(reg.module)
+            .into_iter()
+            .filter(|o| a.op_kind(*o) == OpKind::Reg)
+            .find(|o| a.str(sc_word::StrId::new(a.op_attr(*o)[1])) == reg.new_name)
+            .map(|o| a.value_ty(result(a, o)));
+        let want = Ty::array(reg.rows.checked_mul(reg.slots)?, reg.w);
+        if ty != want {
+            return Some(format!(
+                "module {}: register {:?} is not an array of {} elements of {} bits",
+                reg.module_name,
+                reg.new_name,
+                u64::from(reg.rows) * u64::from(reg.slots),
+                reg.w
+            ));
+        }
+        let (n, slots) = (reg.rows * reg.slots, reg.slots);
+        for k in 0..n {
+            let row = array_element_name(&reg.old_name, reg.rows, slots * reg.w, k / slots);
+            let slot = row.and_then(|r| element_name(&r, (k % slots) * reg.w, reg.w));
+            let got = array_element_name(&reg.new_name, n, reg.w, k);
+            if slot.is_none() || slot != got {
+                return Some(format!(
+                    "module {}: element {k} of register {:?} is named {got:?}, and slot {} of row {} of {:?} is {slot:?}",
+                    reg.module_name,
+                    reg.new_name,
+                    k % slots,
+                    k / slots,
+                    reg.old_name
+                ));
+            }
+        }
+        None
+    }
+}
+
+impl sc_pass::Check<WordSubject> for FlattenRefinement {
+    type Evidence = FlattenEvidence;
+
+    fn check(
+        &self,
+        before: &WordSubject,
+        after: &WordSubject,
+        evidence: &FlattenEvidence,
+        env: &Env,
+        patterns: u32,
+    ) -> Result<Vec<sc_pass::Mismatch>, Diagnostic> {
+        let mut found: Vec<sc_pass::Mismatch> = evidence
+            .regs
+            .iter()
+            .filter_map(|r| Self::names_wrong(after, r).map(|what| (r, what)))
+            .map(|(r, what)| sc_pass::Mismatch {
+                unit: r.module_name.clone(),
+                what,
+                pattern: 0,
+                before: String::new(),
+                after: String::new(),
+            })
+            .collect();
+        found.extend(refine(
+            before,
+            after,
+            &evidence.renames,
+            &BTreeMap::new(),
+            env,
+            patterns,
+        )?);
+        if found.is_empty() {
+            self.check
+                .run((&before.ir, &after.ir), &evidence.checked, env)?;
+        }
+        Ok(found)
+    }
+}
+
+/// [`add_node`] for the ops on bits and arrays of elements: extract, extension, `concat`,
+/// compare and `array_create`.
+fn add_bit_node(
+    ir: &mut WordIr,
+    m: WModuleId,
+    node: &Node,
+    value: &dyn Fn(Ref) -> ValueId,
+) -> Result<OpId, Diagnostic> {
+    Ok(match node {
+        Node::Extract {
+            like,
+            a,
+            low,
+            width,
+        } => add_like(
+            ir,
+            m,
+            *like,
+            OpSpec::Extract {
+                a: value(*a),
+                low: *low,
+                width: *width,
+            },
+        )?,
+        Node::Zext { like, a, width } => add_like(
+            ir,
+            m,
+            *like,
+            OpSpec::Ext {
+                kind: OpKind::Zext,
+                a: value(*a),
+                width: *width,
+            },
+        )?,
+        Node::Eq { like, a, b } => add_like(
+            ir,
+            m,
+            *like,
+            OpSpec::Icmp {
+                pred: sc_word::Pred::Eq,
+                a: value(*a),
+                b: value(*b),
+            },
+        )?,
+        Node::ArrayCreate { like, elems } => {
+            let vs: Vec<ValueId> = elems.iter().map(|a| value(*a)).collect();
+            add_like(ir, m, *like, OpSpec::ArrayCreate { args: &vs })?
+        }
+        Node::Concat { like, args } => {
+            let vs: Vec<ValueId> = args.iter().map(|a| value(*a)).collect();
+            add_like(
+                ir,
+                m,
+                *like,
+                OpSpec::Nary {
+                    kind: OpKind::Concat,
+                    args: &vs,
+                },
+            )?
+        }
+        _ => unreachable!("the other nodes are made by `add_node`"),
+    })
 }

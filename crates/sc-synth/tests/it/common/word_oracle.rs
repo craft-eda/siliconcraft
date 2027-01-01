@@ -199,15 +199,20 @@ fn flat_rows(ir: &WordIr, r: OpId) -> Option<(Vec<String>, u32)> {
     let name = ir.str(StrId::new(ir.op_attr(r)[1])).to_owned();
     let w = GRIDS.with(|g| g.borrow().get(&name).copied())?;
     let total = ir.value_width(value(ir, r));
-    if let sc_word::Ty::Array { elem, .. } = ir.value_ty(value(ir, r)) {
+    if let sc_word::Ty::Array { .. } = ir.value_ty(value(ir, r)) {
         // An array register that a pass regrouped (`flatten_array_reg`): modelled by the
         // elements of the grid, named as the array register of that grid names them.
-        if elem == w || !total.is_multiple_of(w) {
+        let sc_word::Ty::Array { len, elem } = ir.value_ty(value(ir, r)) else {
+            return None;
+        };
+        if elem == w || !elem.is_multiple_of(w) {
             return None;
         }
+        // The slots carry the names they had as bits of their row.
+        let composite = sc_word::slot_array_name(&name, len, elem / w, w)?;
         let names = (0..total / w)
             .map(|k| {
-                sc_word::array_element_name(&name, total / w, w, k)
+                sc_word::array_element_name(&composite, total / w, w, k)
                     .map(|n| sanitise(&n))
                     .unwrap_or_default()
             })

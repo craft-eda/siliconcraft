@@ -962,3 +962,143 @@ module \"top\" {
         &lower_text(&text.replace("  %1 = undef : i2 anchor 0\n", ""))
     ));
 }
+
+/// A design that records which passes on the array registers the stage `lower` ran.
+fn design_arrays(rec: Option<sc_synth::ArrayRecord>) -> Design {
+    let mut db = Db::new();
+    if let Some(rec) = rec {
+        let mut t = db.begin();
+        t.set_extension(Arc::new(sc_synth::Tops::new(&[]).with_arrays(rec)))
+            .unwrap();
+        let _ = t.commit("arrays");
+    }
+    db.snapshot().design.clone()
+}
+
+/// A table of 4 rows of 2 slots of 4 bits, one nested write.
+const TABLE: &str = "sc.word 1
+module \"top\" {
+  %0 = input \"clk\" : i1
+  %1 = input \"r\" : i2
+  %2 = input \"s\" : i1
+  %3 = input \"d\" : i4
+  %4 = reg \"m[3:0][0:1][3:0]\" %0, %9 : !array<4 x i8>
+  %5 = array_get %4, %1 : i8 anchor 0
+  %6 = bitcast %5 : !array<2 x i4>
+  %7 = array_inject %6, %2, %3 : !array<2 x i4>
+  %8 = bitcast %7 : i8
+  %9 = array_inject %4, %1, %8 : !array<4 x i8>
+  %10 = array_get %4, %1 : i8 anchor 1
+  output \"o\" %10
+}
+";
+
+/// The registers of the golden Word IR of `TABLE` under the record `rec` and the faults.
+fn table_regs(
+    rec: Option<sc_synth::ArrayRecord>,
+    faults: GoldenFaults,
+) -> Result<Vec<String>, String> {
+    let ir = frozen(TABLE);
+    match golden_word_with(&ir, &design_arrays(rec), &Job::default(), faults) {
+        Ok(Some(g)) => Ok(g
+            .ir
+            .modules()
+            .into_iter()
+            .flat_map(|m| g.ir.ops_of(m))
+            .filter(|o| g.ir.op_kind(*o) == OpKind::Reg)
+            .map(|o| g.ir.str(sc_word::StrId::new(g.ir.op_attr(o)[1])).to_owned())
+            .collect()),
+        Ok(None) => Ok(Vec::new()),
+        Err(d) => Err(format!("{}: {}", d[0].code().as_str(), d[0].message)),
+    }
+}
+
+#[test]
+fn the_golden_side_runs_the_passes_on_array_registers_that_the_stage_ran() {
+    let none = table_regs(None, GoldenFaults::default()).unwrap();
+    let retype_only = table_regs(
+        Some(sc_synth::ArrayRecord {
+            retype: true,
+            flatten: false,
+        }),
+        GoldenFaults::default(),
+    )
+    .unwrap();
+    let both = table_regs(
+        Some(sc_synth::ArrayRecord {
+            retype: true,
+            flatten: true,
+        }),
+        GoldenFaults::default(),
+    )
+    .unwrap();
+    // Four rows, and eight slots. The names of the rows and of the slots are the bits of the
+    // register, so the slot keeps the name of its index.
+    assert_eq!(none.len(), 4, "{none:?}");
+    assert_eq!(retype_only, none);
+    assert_eq!(both.len(), 8, "{both:?}");
+    assert!(both.contains(&"m[3][0][3:0]".to_owned()), "{both:?}");
+}
+
+#[test]
+fn a_fault_of_flatten_array_reg_is_caught_on_the_golden_side() {
+    let rec = Some(sc_synth::ArrayRecord {
+        retype: false,
+        flatten: true,
+    });
+    let faults = GoldenFaults {
+        flatten: Some(sc_synth::FlattenFault::SlotMajor),
+        ..GoldenFaults::default()
+    };
+    let err = table_regs(rec, faults).unwrap_err();
+    assert!(err.starts_with("SYN0002"), "{err}");
+}
+
+#[test]
+fn a_fault_of_retype_array_reg_is_caught_on_the_golden_side() {
+    let dir = format!("{}/tests/passes/retype_array_reg", crate::manifest_dir());
+    let text: String = std::fs::read_to_string(format!(
+        "{dir}/a_packed_array_read_by_a_computed_select_and_written_by_elements.sw"
+    ))
+    .unwrap()
+    .lines()
+    .filter(|l| !l.starts_with("# "))
+    .collect::<Vec<_>>()
+    .join("\n");
+    let ir = frozen(&(text + "\n"));
+    let rec = Some(sc_synth::ArrayRecord {
+        retype: true,
+        flatten: false,
+    });
+    let clean = golden_word_with(
+        &ir,
+        &design_arrays(rec),
+        &Job::default(),
+        GoldenFaults::default(),
+    );
+    assert!(clean.is_ok(), "{clean:?}");
+    let faults = GoldenFaults {
+        retype: Some(sc_synth::RetypeFault::ConcatOrder),
+        ..GoldenFaults::default()
+    };
+    let err = golden_word_with(&ir, &design_arrays(rec), &Job::default(), faults).unwrap_err();
+    assert_eq!(err[0].code().as_str(), "SYN0002", "{}", err[0].message);
+}
+
+#[test]
+fn the_row_check_of_flatten_array_reg_runs_on_the_golden_side() {
+    // With no conflicts to spend every unit stays open: the check asked them all.
+    let ir = frozen(TABLE);
+    let rec = Some(sc_synth::ArrayRecord {
+        retype: false,
+        flatten: true,
+    });
+    let faults = GoldenFaults {
+        conflicts: Some(0),
+        ..GoldenFaults::default()
+    };
+    let g = golden_word_with(&ir, &design_arrays(rec), &Job::default(), faults)
+        .unwrap()
+        .unwrap();
+    assert!(g.open > 0, "{}", g.open);
+}

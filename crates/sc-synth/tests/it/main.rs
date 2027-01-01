@@ -32,6 +32,7 @@ mod expand_array_get;
 mod expand_shiftx;
 mod ff_extract;
 mod flat_sweep;
+mod flatten_array_reg;
 mod golden_word;
 mod gvn;
 mod holds_kinds;

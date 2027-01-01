@@ -37,7 +37,7 @@ module "top" {
 # CHECK-NEXT:   %6 = concat %4, %5 : i3
 # CHECK-NEXT:   %7 = array_get %9, %6 : i4 anchor 1
 # CHECK-NEXT:   %8 = not %7 : i4
-# CHECK-NEXT:   %9 = reg "m[3:0][0:1][3:0]" %0, %12 en %1 : !array<8 x i4>
+# CHECK-NEXT:   %9 = reg "m[3][1][3:0],m[3][0][3:0],m[2][1][3:0],m[2][0][3:0],m[1][1][3:0],m[1][0][3:0],m[0][1][3:0],m[0][0][3:0]" %0, %12 en %1 : !array<8 x i4>
 # CHECK-NEXT:   %10 = concat %2, %3 : i3
 # CHECK-NEXT:   %11 = array_inject %9, %10, %7 : !array<8 x i4>
 # CHECK-NEXT:   %12 = array_inject %11, %10, %8 : !array<8 x i4>

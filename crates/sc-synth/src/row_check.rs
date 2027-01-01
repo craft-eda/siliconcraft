@@ -102,7 +102,9 @@ use crate::codes::{SYN1701, SYN1702, SYN1703, SYN1705, SYN1712, SYN1713, SYN1724
 use crate::sroa::{Remap, SroaEvidence, WebEvidence};
 use crate::word::WordSubject;
 
+mod arrays;
 mod memory;
+pub use arrays::{ArrayCheck, ArrayEvidence, ArrayReg, Regroup, ReplacedValue};
 pub use memory::MemoryMapRefinement;
 
 /// A hook of the tests of the check.
@@ -301,6 +303,14 @@ struct Rows {
     /// The output of the array register that `memory_map` made for a memory (raw value after) to
     /// the raw id of the memory, its rows and their width: the rows of the memory before.
     arr_after: BTreeMap<u32, (u32, u32, u32)>,
+    /// The check of `flatten_array_reg`: the register before (raw id) to the slots of each of its
+    /// rows. A row before is the `concat` of the inputs of its slots, which the side after
+    /// reads as the elements of the register after (`arr_after`).
+    regroup: BTreeMap<u32, u32>,
+    /// The check of `retype_array_reg`: the flat register before (raw value of its output) to the
+    /// raw id of the register, its elements and their width, as the side after has them in
+    /// `arr_after`. The value before is the `concat` of the inputs of the elements.
+    flat_old: BTreeMap<u32, (u32, u32, u32)>,
     /// The check of `memory_map`: the reads that the pass made to merge a write with its row
     /// (raw value after). Each is one free input `g<value>` and the array it reads is never
     /// made; every other read is copied like any other op.
@@ -455,6 +465,27 @@ impl<'a> Side<'a> {
     }
 
     fn row_input(&mut self, reg: u32, k: u32, w: u32) -> Result<ValueId, Diagnostic> {
+        if !self.after
+            && let Some(slots) = self.rows.regroup.get(&reg).copied()
+            && slots > 0
+            && w.is_multiple_of(slots)
+        {
+            // A row before is its slots, the last one the most significant: the same inputs as
+            // the elements of the register after.
+            let part = w / slots;
+            let mut parts = Vec::with_capacity(slots as usize);
+            for s in (0..slots).rev() {
+                parts.push(self.input(&format!("r{reg}_{}", k * slots + s), part)?);
+            }
+            return if parts.len() == 1 {
+                Ok(parts[0])
+            } else {
+                self.add(OpSpec::Nary {
+                    kind: OpKind::Concat,
+                    args: &parts,
+                })
+            };
+        }
         self.input(&format!("r{reg}_{k}"), w)
     }
 
@@ -499,6 +530,16 @@ impl<'a> Side<'a> {
                 }
                 return self.add(OpSpec::ArrayCreate { args: &elems });
             }
+        } else if let Some((reg, n, w)) = self.rows.flat_old.get(&raw).copied() {
+            // A flat register before is its elements joined, the last one the most significant.
+            let mut parts = Vec::with_capacity(n as usize);
+            for k in (0..n).rev() {
+                parts.push(self.row_input(reg, k, w)?);
+            }
+            return self.add(OpSpec::Nary {
+                kind: OpKind::Concat,
+                args: &parts,
+            });
         } else if let Some((reg, n, w)) = self.rows.old.get(&raw).copied() {
             let mut elems = Vec::with_capacity(n as usize);
             for k in 0..n {
@@ -1618,7 +1659,12 @@ impl<'a> Side<'a> {
         let args = self.src.op_args(op);
         match kind {
             OpKind::Reg => {
-                let Some((reg, n, elem)) = self.rows.old.get(&arr.raw()).copied() else {
+                let known = if self.after {
+                    self.rows.arr_after.get(&arr.raw())
+                } else {
+                    self.rows.old.get(&arr.raw())
+                };
+                let Some((reg, n, elem)) = known.copied() else {
                     return Err(self.refuse(&format!(
                         "{op} (reg) makes an array that is no register of the web"
                     )));

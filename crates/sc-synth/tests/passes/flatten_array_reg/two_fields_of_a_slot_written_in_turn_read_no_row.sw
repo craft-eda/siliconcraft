@@ -58,7 +58,7 @@ module "top" {
 # CHECK-NEXT:   %15 = array_inject %14, %7, %13 : !array<8 x i4>
 # CHECK-NEXT:   %16 = bitcast %15 : !array<4 x i8>
 # CHECK-NEXT:   %17 = array_get %16, %5 : i8 anchor 6
-# CHECK-NEXT:   %18 = reg "m[3:0][0:1][3:0]" %0, %19 en %1 : !array<8 x i4>
+# CHECK-NEXT:   %18 = reg "m[3][1][3:0],m[3][0][3:0],m[2][1][3:0],m[2][0][3:0],m[1][1][3:0],m[1][0][3:0],m[0][1][3:0],m[0][0][3:0]" %0, %19 en %1 : !array<8 x i4>
 # CHECK-NEXT:   %19 = mux %1, %15, %18 : !array<8 x i4>
 # CHECK-NEXT:   %20 = concat %5, %6 : i3
 # CHECK-NEXT:   %21 = array_get %14, %20 : i4 anchor 5

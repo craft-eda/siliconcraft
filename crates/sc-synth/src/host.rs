@@ -94,11 +94,11 @@ use crate::uniquify::UniquifyFault;
 use crate::word::{WordRefinement, WordSubject};
 use crate::{
     Canonicalize, CsaFault, CsaMerge, CsaRefinement, ExpandArrayGet, ExpandFault, ExpandMul,
-    ExpandRefinement, ExpandShiftx, FlattenArrayReg, FlattenFault, Gvn, MarkArrayReads, MarkFault,
-    MemoryMap, MemoryMapFault, MemoryMapRefinement, MemoryShare, MemoryShareFault, MulFault,
-    Predecode, PredecodeFault, RefineFault, RefineUndef, ResourceShare, RetypeArrayReg,
-    RetypeFault, RetypeRefinement, ShareFault, ShiftxFault, SplitFault, SplitHoldRuns,
-    SplitRefinement, Sroa, SroaFault, SroaRefinement, WidthReduce,
+    ExpandRefinement, ExpandShiftx, FlattenArrayReg, FlattenFault, FlattenRefinement, Gvn,
+    MarkArrayReads, MarkFault, MemoryMap, MemoryMapFault, MemoryMapRefinement, MemoryShare,
+    MemoryShareFault, MulFault, Predecode, PredecodeFault, RefineFault, RefineUndef, ResourceShare,
+    RetypeArrayReg, RetypeFault, RetypeRefinement, ShareFault, ShiftxFault, SplitFault,
+    SplitHoldRuns, SplitRefinement, Sroa, SroaFault, SroaRefinement, WidthReduce,
 };
 use sc_db::constraints::Constraints;
 
@@ -1154,8 +1154,10 @@ fn word_segment(
                 }
                 ran?
             }
-            WordPass::RetypeArrayReg(p) => run_pass(env, p, subject, &RetypeRefinement)?,
-            WordPass::FlattenArrayReg(p) => run_pass(env, p, subject, &WordRefinement)?,
+            WordPass::RetypeArrayReg(p) => run_pass(env, p, subject, &RetypeRefinement::default())?,
+            WordPass::FlattenArrayReg(p) => {
+                run_pass(env, p, subject, &FlattenRefinement::default())?
+            }
             WordPass::SplitHoldRuns(p) => run_pass(env, p, subject, &SplitRefinement)?,
             WordPass::Sroa(p) => {
                 p.cfg.evidence = true;

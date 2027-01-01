@@ -64,6 +64,7 @@ use sc_word::{
     WordIr, array_name_of_flat,
 };
 
+use crate::row_check::{ArrayCheck, ArrayEvidence, ArrayReg, Regroup, ReplacedValue};
 use crate::sroa::Uses;
 use crate::word::{Renames, WordSubject, refine};
 
@@ -562,9 +563,10 @@ fn apply_module(
     ir: &mut WordIr,
     plans: &[&Plan],
     fault: Option<RetypeFault>,
-) -> Result<(BTreeMap<ValueId, ValueId>, Vec<OpId>), Diagnostic> {
+) -> Result<Applied, Diagnostic> {
     let mut map: BTreeMap<ValueId, ValueId> = BTreeMap::new();
     let mut cands: Vec<OpId> = Vec::new();
+    let mut regs: Vec<OpId> = Vec::new();
     let mut indices: BTreeMap<(u32, u32), ValueId> = BTreeMap::new();
     for plan in plans {
         let m = plan.module;
@@ -608,6 +610,7 @@ fn apply_module(
         if let Some(anchor) = ir.op_anchor(plan.reg) {
             ir.set_op_anchor(reg, Some(anchor))?;
         }
+        regs.push(reg);
         let qa = result(ir, reg);
         let mut made: Vec<ValueId> = Vec::with_capacity(plan.nodes.len());
         let value = |r: Ref, made: &[ValueId]| match r {
@@ -648,7 +651,23 @@ fn apply_module(
         cands.extend(plan.extracts.iter().map(|(op, _)| *op));
         cands.extend(plan.casts.iter().copied());
     }
-    Ok((map, cands))
+    Ok(Applied { map, cands, regs })
+}
+
+/// What the ops of a module added: the replaced values, the ops that may go and the new registers.
+struct Applied {
+    map: BTreeMap<ValueId, ValueId>,
+    cands: Vec<OpId>,
+    regs: Vec<OpId>,
+}
+
+/// What `retype_array_reg` says about its result: the new names and what the exact check reads.
+#[derive(Clone, Debug, Default)]
+pub struct RetypeEvidence {
+    /// The renames of the registers, by module name.
+    pub renames: Renames,
+    /// The registers that the pass made, the values it replaced and where the values went.
+    pub checked: ArrayEvidence,
 }
 
 /// The pass `retype_array_reg`.
@@ -682,13 +701,17 @@ impl RetypeArrayReg {
 }
 
 impl Pass<WordSubject> for RetypeArrayReg {
-    type Evidence = Renames;
+    type Evidence = RetypeEvidence;
 
     fn meta(&self) -> PassMeta {
         Self::META
     }
 
-    fn run(&mut self, subject: &mut WordSubject, _env: &mut Env) -> Result<Renames, Diagnostic> {
+    fn run(
+        &mut self,
+        subject: &mut WordSubject,
+        _env: &mut Env,
+    ) -> Result<RetypeEvidence, Diagnostic> {
         self.counts = RetypeCounts::default();
         let fault = self.fault;
         let ir = &subject.ir;
@@ -729,25 +752,47 @@ impl Pass<WordSubject> for RetypeArrayReg {
         )?;
         let plans: Vec<Plan> = judged.into_iter().flatten().collect();
         if plans.is_empty() {
-            return Ok(Renames::new());
+            return Ok(RetypeEvidence::default());
         }
-        let mut renames = Renames::new();
+        let mut evidence = RetypeEvidence::default();
         let mut out = subject.ir.clone();
         let mut counts = RetypeCounts::default();
         // The plans are in module order (the candidates come module by module).
         for of_m in plans.chunk_by(|a, b| a.module == b.module) {
             let m = of_m[0].module;
             let of_m: Vec<&Plan> = of_m.iter().collect();
-            let (map, cands) = apply_module(&mut out, &of_m, fault)?;
-            out.replace_uses_map(&map)?;
-            let mut cands = cands;
+            let applied = apply_module(&mut out, &of_m, fault)?;
+            out.replace_uses_map(&applied.map)?;
+            let mut cands = applied.cands;
             cands.sort_unstable();
             cands.dedup();
             out.kill_unread_among(m, cands)?;
             let order = out.topological_order(m);
-            out.reorder_module(m, &order)?;
+            let remap = out.reorder_module(m, &order)?;
+            let module_name = out.module_name(m).to_owned();
+            for (old, new) in &applied.map {
+                evidence.checked.pairs.push(ReplacedValue {
+                    module: m,
+                    old: *old,
+                    new: remap.after(*new),
+                });
+            }
+            for (p, new) in of_m.iter().zip(&applied.regs) {
+                evidence.checked.regs.push(ArrayReg {
+                    module: m,
+                    module_name: module_name.clone(),
+                    old: p.reg,
+                    new: remap.after_op(*new),
+                    name: p.name.clone(),
+                    n: p.len,
+                    w: p.elem,
+                    how: Regroup::Flat,
+                });
+            }
+            evidence.checked.remaps.insert(m.raw(), remap);
             for p in of_m {
-                renames
+                evidence
+                    .renames
                     .entry(out.module_name(m).to_owned())
                     .or_default()
                     .insert(p.name.clone(), p.new_name.clone());
@@ -757,23 +802,37 @@ impl Pass<WordSubject> for RetypeArrayReg {
         }
         subject.ir = out;
         self.counts = counts;
-        Ok(renames)
+        Ok(evidence)
     }
 }
 
 /// The self-check of the pass: [`crate::WordRefinement`] with the registers paired under their
 /// new names.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct RetypeRefinement;
+#[derive(Debug, Default)]
+pub struct RetypeRefinement {
+    check: ArrayCheck,
+}
+
+impl RetypeRefinement {
+    /// The warnings of the last run (`SYN1702`).
+    pub fn take_rest(&self) -> Vec<Diagnostic> {
+        self.check.take_rest()
+    }
+
+    /// The units of the last run that the budget left open.
+    pub fn take_undecided(&self) -> u32 {
+        self.check.take_undecided()
+    }
+}
 
 impl sc_pass::Check<WordSubject> for RetypeRefinement {
-    type Evidence = Renames;
+    type Evidence = RetypeEvidence;
 
     fn check(
         &self,
         before: &WordSubject,
         after: &WordSubject,
-        renames: &Renames,
+        evidence: &RetypeEvidence,
         env: &Env,
         patterns: u32,
     ) -> Result<Vec<sc_pass::Mismatch>, Diagnostic> {
@@ -792,6 +851,7 @@ impl sc_pass::Check<WordSubject> for RetypeRefinement {
                 ));
             }
         }
+        let renames = &evidence.renames;
         let mut found = names_wrong(before, after, renames);
         found.extend(refine(
             before,
@@ -801,6 +861,10 @@ impl sc_pass::Check<WordSubject> for RetypeRefinement {
             env,
             patterns,
         )?);
+        if found.is_empty() {
+            self.check
+                .run((&before.ir, &after.ir), &evidence.checked, env)?;
+        }
         Ok(found)
     }
 }

@@ -131,7 +131,9 @@ pub use ff_extract::{
 };
 pub use ff_extract::{SplitCounts, SplitFault, SplitHoldRuns, SplitRefinement};
 pub use flatten::flatten_design;
-pub use flatten_array_reg::{FlattenArrayReg, FlattenCounts, FlattenFault};
+pub use flatten_array_reg::{
+    FlatReg, FlattenArrayReg, FlattenCounts, FlattenEvidence, FlattenFault, FlattenRefinement,
+};
 pub use gvn::{Gvn, NumberingCounts, gvn};
 pub use inline::PinFault;
 pub use inline_check::InlineRefinement;
@@ -183,8 +185,13 @@ pub use progress::{CheckProgress, LiveProgress};
 pub use refine_undef::{RefineCounts, RefineFault, RefineUndef};
 pub use relax_record::{RELAX_AREA, RelaxRecord, Room};
 pub use resource_share::{ExclusiveCounts, ResourceShare, ShareFault, ShareOpts, resource_share};
-pub use retype_array_reg::{RetypeArrayReg, RetypeCounts, RetypeFault, RetypeRefinement};
-pub use row_check::{MemoryMapRefinement, RowHooks, SroaRefinement};
+pub use retype_array_reg::{
+    RetypeArrayReg, RetypeCounts, RetypeEvidence, RetypeFault, RetypeRefinement,
+};
+pub use row_check::{
+    ArrayCheck, ArrayEvidence, ArrayReg, MemoryMapRefinement, Regroup, ReplacedValue, RowHooks,
+    SroaRefinement,
+};
 pub use sc_logic::{LateParams, LateStats};
 pub use scan_pass::{Scan, ScanPorts, ScanSelect};
 #[cfg(feature = "testing")]
@@ -204,8 +211,8 @@ pub use strash::{Strash, StrashFault, StrashReport};
 pub use techmap::{Techmap, TechmapFault, TechmapRefinement, techmap_codes};
 pub use timing::{LitNets, ModuleNets, NetShape, NetWire, NoWire, WireModel, region_times};
 pub use tops::{
-    CsaRecord, TOPS, Tops, applied_in, blocks_in, is_module_of, pin_rows, pins_in, sealed_in,
-    word_ids_of,
+    ArrayRecord, CsaRecord, TOPS, Tops, applied_in, blocks_in, is_module_of, pin_rows, pins_in,
+    sealed_in, word_ids_of,
 };
 pub use uniquify::{
     Uniquify, UniquifyFault, UniquifyRefinement, UnitRefusal, block_units, needs_copies,

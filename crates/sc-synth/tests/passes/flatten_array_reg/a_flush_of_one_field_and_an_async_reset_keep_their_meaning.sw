@@ -53,6 +53,6 @@ module "top" {
 # CHECK-NEXT:   %18 = bitcast %21 : !array<4 x i8>
 # CHECK-NEXT:   %19 = array_get %18, %6 : i8 anchor 1
 # CHECK-NEXT:   %20 = const 0x5a5a5a5a : !array<8 x i4>
-# CHECK-NEXT:   %21 = reg "m[3:0][0:1][3:0]" %0, %22 rst async %1, %20 : !array<8 x i4>
+# CHECK-NEXT:   %21 = reg "m[3][1][3:0],m[3][0][3:0],m[2][1][3:0],m[2][0][3:0],m[1][1][3:0],m[1][0][3:0],m[0][1][3:0],m[0][0][3:0]" %0, %22 rst async %1, %20 : !array<8 x i4>
 # CHECK-NEXT:   %22 = bitcast %17 : !array<8 x i4>
 # CHECK-NEXT: }

@@ -5,8 +5,12 @@
 //! extract at a computed start (`shiftx`). `lower` refuses them, so the golden side takes them
 //! apart first, through the mechanical forms that the netlist side starts from:
 //!
-//! 1. `memory_map` and `sroa`, run through `sc_pass::run_pass` with their evidence and their
-//!    row checks (`MemoryMapRefinement`, `SroaRefinement`: SAT against `sc-equiv-word`);
+//! 1. `memory_map`, `retype_array_reg`, `flatten_array_reg` and `sroa`, run through
+//!    `sc_pass::run_pass` with their evidence and their row checks (`MemoryMapRefinement`,
+//!    `RetypeRefinement`, `FlattenRefinement`, `SroaRefinement`: SAT against `sc-equiv-word`).
+//!    `retype_array_reg` and `flatten_array_reg` run only if the stage `lower` ran them
+//!    (`Tops::arrays`), so the reads that the netlist side no longer has are gone here too, and
+//!    a stage that did not run them leaves no record without a free value;
 //! 2. `expand_array_get` and `expand_shiftx` in their golden configuration
 //!    ([`ExpandCfg::for_golden`], [`ShiftxCfg::for_golden`]): every op is its `mech` form (a
 //!    constant index through the `TermBuilder` fold, the same constructor the netlist side
@@ -54,11 +58,11 @@ use sc_word::{
 use crate::codes::{SYN1715, SYN1716, SYN1717, SYN1720};
 use crate::expand_array_get::{ExpandArrayGet, ExpandCfg, ExpandFault};
 use crate::expand_shiftx::{ExpandShiftx, ShiftxCfg};
-use crate::flatten_array_reg::FlattenArrayReg;
+use crate::flatten_array_reg::{FlattenArrayReg, FlattenFault, FlattenRefinement};
 use crate::golden_check::GoldenExpandRefinement;
 use crate::host::host_env;
 use crate::memory_map::{MemoryMap, MemoryMapCfg, MemoryMapFault};
-use crate::retype_array_reg::{RetypeArrayReg, RetypeRefinement};
+use crate::retype_array_reg::{RetypeArrayReg, RetypeFault, RetypeRefinement};
 use crate::row_check::{MemoryMapRefinement, SroaRefinement};
 use crate::sroa::{Sroa, SroaCfg};
 use crate::word::WordSubject;
@@ -69,6 +73,10 @@ use crate::word::WordSubject;
 pub struct GoldenFaults {
     /// A fault of `memory_map`.
     pub memory_map: Option<MemoryMapFault>,
+    /// A fault of `retype_array_reg`.
+    pub retype: Option<RetypeFault>,
+    /// A fault of `flatten_array_reg`.
+    pub flatten: Option<FlattenFault>,
     /// A fault of `expand_array_get`.
     pub expand: Option<ExpandFault>,
     /// The conflict budget of the checks of the passes (`sat.inproc_conflicts`); the default
@@ -283,19 +291,35 @@ fn expand(
     *open += u64::from(check.take_undecided());
     notes.extend(row_open(check.take_rest()));
     ran.map_err(one)?;
-    // The array registers that the stage `lower` makes of flat registers and of tables of rows
-    // (`retype_array_reg`, `flatten_array_reg`): their reads that the netlist side no longer has
-    // are gone on this side too, so no free value of such a read is left without a record.
-    let mut pass = RetypeArrayReg::default();
-    run_pass(&mut env, &mut pass, &mut subject, &RetypeRefinement).map_err(one)?;
-    let mut pass = FlattenArrayReg::default();
-    run_pass(
-        &mut env,
-        &mut pass,
-        &mut subject,
-        &crate::word::WordRefinement,
-    )
-    .map_err(one)?;
+    // The passes on the array registers that the stage `lower` ran (`Tops::arrays`), so the reads
+    // that the netlist side no longer has are gone on this side too and leave no free value
+    // without a record. A design the stage did not lower ran none.
+    let ran = design
+        .ext::<crate::Tops>(&crate::TOPS)
+        .and_then(crate::Tops::arrays)
+        .unwrap_or_default();
+    if ran.retype {
+        let mut pass = RetypeArrayReg {
+            fault: faults.retype,
+            ..RetypeArrayReg::default()
+        };
+        let check = RetypeRefinement::default();
+        let ran = run_pass(&mut env, &mut pass, &mut subject, &check);
+        *open += u64::from(check.take_undecided());
+        notes.extend(row_open(check.take_rest()));
+        ran.map_err(one)?;
+    }
+    if ran.flatten {
+        let mut pass = FlattenArrayReg {
+            fault: faults.flatten,
+            ..FlattenArrayReg::default()
+        };
+        let check = FlattenRefinement::default();
+        let ran = run_pass(&mut env, &mut pass, &mut subject, &check);
+        *open += u64::from(check.take_undecided());
+        notes.extend(row_open(check.take_rest()));
+        ran.map_err(one)?;
+    }
     let check = SroaRefinement::default();
     let mut pass = Sroa::with(SroaCfg {
         fault: None,
