@@ -186,7 +186,8 @@ const JOINT_OPTIONS: &[(&str, &str)] = &[
     ("delay_calc", "timing.delay_calc"),
 ];
 
-/// The options of `recover_area` and the knobs they set: `max_passes`
+/// The options of `recover_area` and the knobs they set, besides `legalize` (a boolean: the step
+/// keeps the placement legal, so a cell takes only a member that fits its footprint): `max_passes`
 /// (`opt.recovery.max_passes`), `setup_margin` and `ripple_ps` (`opt.repair_timing.*`), `max_fanout`
 /// (`opt.max_fanout`), `slew_margin` and `cap_margin` (`opt.buffer.*`), `wire` and `delay_calc`
 /// (`timing.wire`, `timing.delay_calc`).
@@ -464,11 +465,11 @@ fn run_call(
             run_pass(env, &mut pass, subject, &NoCheck)?;
             outs.extend(pass.out);
         }
-        Call::RecoverArea(knobs) => {
+        Call::RecoverArea(legalize, knobs) => {
             for (k, v) in knobs {
                 env.knobs.insert(k.clone(), v.clone());
             }
-            run_pass(env, &mut RecoverArea::default(), subject, &NoCheck)?;
+            run_pass(env, &mut RecoverArea::keeping(*legalize), subject, &NoCheck)?;
         }
         Call::SizeSetup(legalize, knobs) => size_pass(env, subject, (*legalize, false), knobs)?,
         Call::SizeBand(legalize, knobs) => size_pass(env, subject, (*legalize, true), knobs)?,
@@ -520,8 +521,9 @@ enum Call {
     RemapTiming(Vec<(String, KnobValue)>),
     /// `restructure_timing`: the knobs of its options.
     RestructureTiming(Vec<(String, KnobValue)>),
-    /// `recover_area`: the knobs of its options.
-    RecoverArea(Vec<(String, KnobValue)>),
+    /// `recover_area`: the `legalize` flag (the step keeps the placement legal, so a cell takes
+    /// only a member that fits its footprint) and the knobs of its options.
+    RecoverArea(bool, Vec<(String, KnobValue)>),
     /// `size_setup`: the knobs of its options.
     SizeSetup(bool, Vec<(String, KnobValue)>),
     /// `size_band`: whether it places its cells and the knobs of its options.
@@ -730,16 +732,7 @@ fn calls_of(parsed: &Pipeline, pipeline: &str, defs: &[KnobDef]) -> Result<Vec<C
             }
             Item::Pass(p) if p.name == RecoverArea::META.name => {
                 let (legalize, knobs) = read_options(p, "recover_area", RECOVER_OPTIONS, defs)?;
-                if legalize {
-                    return Err(Diagnostic::new(
-                        SYN1504,
-                        format!(
-                            "column {}: `recover_area` places no cell; a smaller cell stays at the place of the cell it replaces, for a later legalisation",
-                            p.column
-                        ),
-                    ));
-                }
-                calls.push(Call::RecoverArea(knobs));
+                calls.push(Call::RecoverArea(legalize, knobs));
             }
             Item::Pass(p) if p.name == SizeSetup::META.name => calls.push(size_call(p, defs)?),
             Item::Pass(p) if p.name == SizeBand::META.name => calls.push(band_call(p, defs)?),

@@ -66,6 +66,19 @@
 //!
 //! The passes end when one accepts no step, or at `opt.recovery.max_passes`.
 //!
+//! Placement: the pass places no cell, a smaller cell stands where the cell it replaces stood.
+//! In a step that must leave a legal placement legal (`legalize`, `legalize_changed` of
+//! `optimize`) a step therefore takes only a member that fits the footprint of its cell
+//! ([`in_footprint`]: the same site and height, no wider, the same supplies on its lower and
+//! upper edges), because a member of less area may be wider or taller. The step of a cell is
+//! then the nearest smaller member that fits, and the note `OPT0307` counts the cells whose
+//! nearest smaller member was passed over and those with no member that fits. The other choice,
+//! to place the changed cells on free sites as the sizing passes do (`size.rs`, `place_kept`),
+//! moves cells after the timer judged the steps, so its result has to be judged again and is
+//! taken back whole when the moves cost slack; the footprint rule keeps every step it takes
+//! and needs no placement model. Without `legalize` every member is offered and a later
+//! legalisation places the cells.
+//!
 //! Hold: a smaller cell is slower, so the delay of the cell itself never lowers a hold slack,
 //! but its smaller input pins speed up the stage in front of it. `Timer::evaluate` gives the
 //! setup side of a cone only, so hold is judged on the timer after the sync of the pass: an
@@ -115,8 +128,8 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::codes::{
-    RECOVERY_PART_UNDONE, RECOVERY_PASS_LIMIT, RECOVERY_SUMMARY, RECOVERY_UNDO_FAILED,
-    RECOVERY_UNTIMED,
+    RECOVERY_FOOTPRINT, RECOVERY_PART_UNDONE, RECOVERY_PASS_LIMIT, RECOVERY_SUMMARY,
+    RECOVERY_UNDO_FAILED, RECOVERY_UNTIMED,
 };
 use crate::engine::drv::net::{TrialNet, stage_trial};
 use crate::engine::vt::VtMap;
@@ -179,6 +192,16 @@ pub struct Held {
     pub dont_touch: u64,
 }
 
+/// What the footprint rule of a step that keeps the placement legal did at the start.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Footprint {
+    /// The cells whose nearest member of less area does not fit their footprint and was
+    /// passed over.
+    pub passed_over: u64,
+    /// The cells of them with no smaller member that fits: they stay as they are.
+    pub no_member: u64,
+}
+
 /// One pass.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, JsonSchema)]
 pub struct RecoverPass {
@@ -218,6 +241,8 @@ pub struct RecoverOut {
     pub candidates: u64,
     /// The candidates the guards hold.
     pub held: Held,
+    /// With `legalize`: the candidates the footprint rule changed the step of.
+    pub footprint: Footprint,
     /// The passes.
     pub passes: Vec<RecoverPass>,
     /// The cells that ended smaller than they started.
@@ -236,9 +261,22 @@ pub struct RecoverOut {
 pub struct RecoverArea {
     /// What the last run did.
     pub out: RecoverOut,
+    /// Whether the step must leave a legal placement legal (`legalize_changed` of `optimize`):
+    /// the pass places no cell, so a step takes only a member that fits the footprint of its
+    /// cell.
+    pub legalize: bool,
 }
 
 impl RecoverArea {
+    /// The pass that keeps a legal placement legal when `legalize` is set.
+    #[must_use]
+    pub fn keeping(legalize: bool) -> RecoverArea {
+        RecoverArea {
+            legalize,
+            ..RecoverArea::default()
+        }
+    }
+
     /// The description of the pass. Its check is exempt: a resize keeps the function of the
     /// cell, and `run.self_check` runs the independent check of every edit (`OPT0004`).
     pub const META: PassMeta = PassMeta::new(
@@ -259,8 +297,8 @@ impl RecoverArea {
         "kernel.backend.sta",
     ])
     .with_codes(&[
-        "OPT0004", "OPT0090", "OPT0174", "OPT0175", "OPT0176", "OPT0177", "OPT0178", "DB0225",
-        "TIM0108", "TIM0401", "APP1426", "KRN0002", "KRN0003",
+        "OPT0004", "OPT0090", "OPT0174", "OPT0175", "OPT0176", "OPT0177", "OPT0178", "OPT0307",
+        "DB0225", "TIM0108", "TIM0401", "APP1426", "KRN0002", "KRN0003",
     ])
     .with_phases(&[
         "recover",
@@ -302,7 +340,7 @@ impl Pass<NetlistSubject> for RecoverArea {
             db: subject.db_mut(),
             env,
         };
-        let r = body(&mut cx, &mut an);
+        let r = body(&mut cx, &mut an, self.legalize);
         let r = match r {
             Ok(o) => an.release(cx.db, start, &mut []).map(|()| o),
             Err(mut e) => {
@@ -346,6 +384,7 @@ pub(crate) struct Faults {
     hold_floor_moves: bool,
     rules_by_count: bool,
     no_evidence: bool,
+    any_footprint: bool,
 }
 
 impl Faults {
@@ -370,6 +409,7 @@ impl Faults {
             hold_floor_moves: armed(RecoverFault::HoldFloorMoves),
             rules_by_count: armed(RecoverFault::RulesByCount),
             no_evidence: armed(RecoverFault::NoEvidence),
+            any_footprint: armed(RecoverFault::AnyFootprint),
         }
     }
 }
@@ -386,15 +426,18 @@ pub fn next_smaller(
     vt: &VtMap,
     cell: LibCellId,
 ) -> Option<LibCellId> {
-    next_smaller_with(libs, sizes, vt, cell, false)
+    next_smaller_with(libs, sizes, vt, cell, false, false)
 }
 
+/// [`next_smaller`] with the test fault `smallest` of [`step_of`], and with `footprint` among
+/// the members that fit the footprint of `cell` only ([`in_footprint`]).
 fn next_smaller_with(
     libs: &LibSet,
     sizes: &Sizes,
     vt: &VtMap,
     cell: LibCellId,
     smallest: bool,
+    footprint: bool,
 ) -> Option<LibCellId> {
     let m = libs.master(cell);
     let own = Member {
@@ -402,17 +445,32 @@ fn next_smaller_with(
         class: vt.class(cell),
         family: m.liberty_footprint.as_deref(),
     };
-    let smaller = sizes.smaller(cell).map(|c| Member {
-        cell: c,
-        class: vt.class(c),
-        family: libs.master(c).liberty_footprint.as_deref(),
-    });
+    let smaller = sizes
+        .smaller(cell)
+        .filter(|&c| !footprint || in_footprint(libs, cell, c))
+        .map(|c| Member {
+            cell: c,
+            class: vt.class(c),
+            family: libs.master(c).liberty_footprint.as_deref(),
+        });
     step_of(
         &own,
         crate::edit::buffer_pins(m).is_some(),
         smaller,
         smallest,
     )
+}
+
+/// Whether an instance of `to` is legal wherever an instance of `from` is, in its place and
+/// orientation: the same site and height, a width that is no larger, and the same supply on its
+/// lower and on its upper edge (`sc_place::same_row_fit`). Those are the tests of the placement
+/// check that read the master (inside the rows, on a site, on a row boundary, the rail of a
+/// cell of several rows, no overlap). The relation is transitive, so a step of several sizes
+/// that fits each member before it fits the cell.
+#[must_use]
+pub fn in_footprint(libs: &LibSet, from: LibCellId, to: LibCellId) -> bool {
+    let (a, b) = (libs.master(from), libs.master(to));
+    a.site == b.site && b.size.x <= a.size.x && sc_place::same_row_fit(a, b)
 }
 
 /// The step up of `cell`: the member of its size family with the least area strictly above
@@ -539,20 +597,25 @@ enum Hold {
     HoldCell,
 }
 
+/// A cell whose nearest member of less area the footprint rule passed over: the cell, its
+/// master, that member, and whether a smaller member that fits is left.
+type PassedOver = (InstId, LibCellId, LibCellId, bool);
+
 /// The candidates of one block of the instance table, with the cells the guards that need no
-/// timer hold: a fixed place and the origin of the hold repair.
+/// timer hold (a fixed place and the origin of the hold repair) and, with `footprint`, the
+/// free cells whose nearest member of less area does not fit their footprint, in instance
+/// order. They stay among the free cells: the guards that read the timer come first.
 fn scan_block(
     snap: &Snapshot,
     libs: &LibSet,
-    sizes: &Sizes,
-    vt: &VtMap,
-    faults: Faults,
+    run: (&Sizes, &VtMap, Faults, bool),
     block: u32,
-) -> (Vec<InstId>, Vec<Hold>) {
+) -> (Vec<InstId>, Vec<Hold>, Vec<PassedOver>) {
+    let (sizes, vt, faults, footprint) = run;
     let d = &snap.design;
     let lo = block.saturating_mul(BLOCK);
     let hi = d.insts.len().min(lo.saturating_add(BLOCK));
-    let (mut free, mut held) = (Vec::new(), Vec::new());
+    let (mut free, mut held, mut passed) = (Vec::new(), Vec::new(), Vec::new());
     for i in (lo..hi).map(InstId::new) {
         if !d.insts.is_alive(i) {
             continue;
@@ -560,18 +623,25 @@ fn scan_block(
         let MasterRef::LibCell(cur) = *d.insts.master.get(i.raw()) else {
             continue;
         };
-        if next_smaller_with(libs, sizes, vt, cur, faults.smallest_member).is_none() {
+        let Some(any) = next_smaller_with(libs, sizes, vt, cur, faults.smallest_member, false)
+        else {
             continue;
-        }
+        };
         if *d.insts.status.get(i.raw()) == PlaceStatus::Fixed && !faults.fixed_goes {
             held.push(Hold::Fixed);
         } else if d.insts.origin_of(i) == InstOrigin::Hold {
             held.push(Hold::HoldCell);
+        } else if footprint {
+            let fit = next_smaller_with(libs, sizes, vt, cur, faults.smallest_member, true);
+            if fit != Some(any) {
+                passed.push((i, cur, any, fit.is_some()));
+            }
+            free.push(i);
         } else {
             free.push(i);
         }
     }
-    (free, held)
+    (free, held, passed)
 }
 
 /// What the design-rule trial of a step reads.
@@ -784,6 +854,9 @@ pub(crate) struct Run<'a> {
     pub(crate) max_passes: u32,
     pub(crate) check: bool,
     pub(crate) faults: Faults,
+    /// Whether a step takes only a member that fits the footprint of its cell
+    /// ([`in_footprint`]): the area recovery of a step that keeps the placement legal.
+    pub(crate) footprint: bool,
     pub(crate) timing: &'a mut Timing,
 }
 
@@ -955,7 +1028,7 @@ pub(crate) fn timer_key(env: &Env) -> Result<(TimingKey, Rules), Diagnostic> {
     Ok((key, rules))
 }
 
-fn body(cx: &mut Cx<'_>, an: &mut Analyses) -> Result<RecoverOut, Diagnostic> {
+fn body(cx: &mut Cx<'_>, an: &mut Analyses, legalize: bool) -> Result<RecoverOut, Diagnostic> {
     let _phase = cx.env.live.phase("recover");
     let rk = OptRepairTimingKnobs::from_values(&cx.env.knobs)?;
     let ck = OptRecoveryKnobs::from_values(&cx.env.knobs)?;
@@ -994,6 +1067,7 @@ fn body(cx: &mut Cx<'_>, an: &mut Analyses) -> Result<RecoverOut, Diagnostic> {
         max_passes: u32::try_from(ck.max_passes).unwrap_or(1),
         check,
         faults,
+        footprint: legalize && !faults.any_footprint,
         timing: &mut timing,
     };
     let r = passes(cx, an, &mut run, hs.as_deref_mut(), &snap0, &libs0);
@@ -1018,22 +1092,20 @@ fn candidates(
     let _p = cx.env.live.phase("candidates");
     let d = &snap.design;
     let blocks = d.insts.len().div_ceil(BLOCK) as usize;
-    let (sizes, vt, faults) = (&run.sizes, &run.vt, run.faults);
+    let faults = run.faults;
+    let scan = (&run.sizes, &run.vt, faults, run.footprint);
     let parts = sc_kernel::map_range(blocks, |b| {
-        scan_block(
-            snap,
-            libs,
-            sizes,
-            vt,
-            faults,
-            u32::try_from(b).unwrap_or(u32::MAX),
-        )
+        scan_block(snap, libs, scan, u32::try_from(b).unwrap_or(u32::MAX))
     });
     let mut free: Vec<InstId> = Vec::new();
-    for (f, h) in parts {
+    // In instance order: the blocks are, and so is each block.
+    let mut passed: Vec<PassedOver> = Vec::new();
+    let mut first: Option<PassedOver> = None;
+    for (f, h, p) in parts {
         out.candidates += (f.len() + h.len()) as u64;
         out.held.fixed += h.iter().filter(|x| **x == Hold::Fixed).count() as u64;
         out.held.hold += h.iter().filter(|x| **x == Hold::HoldCell).count() as u64;
+        passed.extend(p);
         free.extend(f);
     }
     // The guards that read the timer: the clock network and the marks of the constraints.
@@ -1057,9 +1129,31 @@ fn candidates(
         } else if marks.inst(i) && !faults.marked_goes {
             out.held.dont_touch += 1;
             blocked.add(Object::Inst(i), Fix::Resize);
+        } else if let Ok(k) = passed.binary_search_by_key(&i, |p| p.0) {
+            // The footprint rule, after every guard: a cell a guard holds is not counted.
+            out.footprint.passed_over += 1;
+            first = first.or(Some(passed[k]));
+            if passed[k].3 {
+                cands.push(i);
+            } else {
+                out.footprint.no_member += 1;
+            }
         } else {
             cands.push(i);
         }
+    }
+    if let Some((inst, from, to, _)) = first {
+        cx.env.emit(Diagnostic::new(
+            RECOVERY_FOOTPRINT,
+            format!(
+                "the area recovery places no cell and the step keeps the placement legal: for {} cells the nearest member of less area does not fit the footprint of the cell (another site or height, wider, or another supply on its lower or upper edge) and was passed over; {} of them have no smaller member that fits and stay as they are (first: `{}`, `{}` not to `{}`)",
+                out.footprint.passed_over,
+                out.footprint.no_member,
+                d.inst_name(inst),
+                libs.master(from).name,
+                libs.master(to).name,
+            ),
+        ));
     }
     Ok(cands)
 }
@@ -1097,8 +1191,14 @@ fn sizes_below(libs: &LibSet, run: &Run<'_>, cur: LibCellId, most: u8) -> Vec<Li
     let mut out = Vec::new();
     let mut c = cur;
     while out.len() < usize::from(most) {
-        let Some(t) = next_smaller_with(libs, &run.sizes, &run.vt, c, run.faults.smallest_member)
-        else {
+        let Some(t) = next_smaller_with(
+            libs,
+            &run.sizes,
+            &run.vt,
+            c,
+            run.faults.smallest_member,
+            run.footprint,
+        ) else {
             break;
         };
         out.push(t);
@@ -1909,7 +2009,7 @@ fn passes(
         let snap = cx.db.snapshot();
         cands.retain(|&i| {
             matches!(*snap.design.insts.master.get(i.raw()), MasterRef::LibCell(c)
-                if next_smaller_with(libs, &run.sizes, &run.vt, c, run.faults.smallest_member).is_some())
+                if next_smaller_with(libs, &run.sizes, &run.vt, c, run.faults.smallest_member, run.footprint).is_some())
         });
     }
     let snap = cx.db.snapshot();

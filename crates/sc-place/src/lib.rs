@@ -57,6 +57,7 @@ pub use lg::{
 pub use mixed::{MixedStats, MlgStats};
 pub use model::{
     ObjSrc, ObjTable, PinOrigin, PinRef, PlaceModel, PortPins, RowFit, RowModel, Segment,
+    same_row_fit,
 };
 pub use source::{ModelPlacement, ModelSource, SharedView};
 pub use weights::{

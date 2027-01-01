@@ -241,6 +241,19 @@ fn row_fit(master: &sc_db::library::Master, row_h: Dbu, rail: Option<PinUse>) ->
     }
 }
 
+/// True when an instance of `b` may start on every row an instance of `a` may, on rows of any
+/// height and rail: the two masters have one height and the same supply on their lower edges
+/// and on their upper edges, so their [`RowFit`] is the same whatever the rows are. So `b` in
+/// the place and orientation of a legal `a` is on its rows and on its rail; its width is not
+/// read here. It is a sufficient test: two cells of one row with unlike supply shapes fit the
+/// same rows too and are refused.
+#[must_use]
+pub fn same_row_fit(a: &sc_db::library::Master, b: &sc_db::library::Master) -> bool {
+    let not_cell =
+        |m: &sc_db::library::Master| m.class == MasterClass::Block || fixed_class(m.class);
+    a.size.y == b.size.y && not_cell(a) == not_cell(b) && edge_rails(a) == edge_rails(b)
+}
+
 impl ObjTable {
     /// The width and height of object `i` in orientation `o`: swapped for a sideways one.
     #[must_use]
