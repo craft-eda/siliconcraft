@@ -172,6 +172,10 @@ pub enum Mutation {
     TypeQueryReadsValue,
     /// A variable that a constant drives reads 0 in the reset branch of a clocked block. Mapping level.
     ResetReadsUndriven,
+    /// An input of the top is a constant for a reset value that follows it. Mapping level.
+    ResetFollowsInput,
+    /// A reset value that follows an input port is a constant when the first instance of the module connects one. Mapping level.
+    ResetReadsOneInstance,
     /// An item of a `case` covers a value of the selector although a constant bit of the extended selector differs from it. Mapping level.
     CoverIgnoresExtension,
     /// An x or z bit of a select of a parameter is a 0 in a pattern, not a wildcard. Mapping level.

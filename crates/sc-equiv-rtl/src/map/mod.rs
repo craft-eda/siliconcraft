@@ -22,6 +22,7 @@ pub mod init;
 pub mod proc_comb;
 pub mod proc_ff;
 pub mod proc_loop;
+mod reset;
 pub mod stream;
 pub mod subprog;
 pub mod tristate;

@@ -533,6 +533,57 @@ fn async_reset_non_constant_value_is_eqv0126() {
     let d = err("ff_rst_nonconst");
     assert_eq!(d[0].code(), EQV0126, "{}", msgs(&d));
     assert!(d[0].message.contains("`q`") && d[0].message.contains("not a constant"));
+    // The register, what the value follows, and the line of the block.
+    assert!(
+        d[0].message
+            .contains("(it follows `r` of module `ff_rst_nonconst`)")
+            && d[0].message.ends_with("ff_rst_nonconst.sv:9:3"),
+        "{}",
+        msgs(&d)
+    );
+}
+
+/// A reset value that an input port brings is a constant when every instance connects one. Each instance has
+/// its own.
+#[test]
+fn a_reset_value_from_a_tied_input_port_is_a_constant() {
+    let rows = crate::map_stream::table("ff_rst_port", &Rules::exact());
+    assert_eq!(rows, Ok(24));
+}
+
+fn map_with_mutation(name: &str, mutation: Mutation) -> Result<Model, Vec<Diagnostic>> {
+    let (ast, _) = read(&bytes(name)).unwrap();
+    sc_equiv_rtl::map::map(&ast, name, None, &Rules::mutated(mutation))
+}
+
+/// One instance ties the port and another one does not. A simulator loads the value at the edges only, a
+/// flip-flop with an asynchronous load follows it as long as the reset is active.
+#[test]
+fn a_reset_value_from_an_input_port_that_varies_is_eqv0126() {
+    let d = err("ff_rst_port_varies");
+    assert_eq!(d.len(), 1, "{}", msgs(&d));
+    assert_eq!(d[0].code(), EQV0126, "{}", msgs(&d));
+    assert!(
+        d[0].message.starts_with(
+            "the reset branch assigns bit 2 of `q` a value that is not a constant (it follows \
+             `start` of module `ff_rst_port_varies`) at "
+        ) && d[0].message.ends_with("ff_rst_port_varies.sv:9:3"),
+        "{}",
+        msgs(&d)
+    );
+}
+
+#[test]
+fn mutation_reset_follows_input_is_caught() {
+    for name in ["ff_rst_port_varies", "ff_rst_nonconst"] {
+        assert!(map_with_mutation(name, Mutation::ResetFollowsInput).is_ok());
+    }
+}
+
+#[test]
+fn mutation_reset_reads_one_instance_is_caught() {
+    assert!(map_with_mutation("ff_rst_port_varies", Mutation::ResetReadsOneInstance).is_ok());
+    assert!(map_with_mutation("ff_rst_nonconst", Mutation::ResetReadsOneInstance).is_err());
 }
 
 /// A variable that a constant drives has one value (10.3.2), so it is a constant reset value.

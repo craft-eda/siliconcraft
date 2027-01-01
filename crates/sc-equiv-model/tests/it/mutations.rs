@@ -568,6 +568,8 @@ fn place(m: Mutation) -> Place {
         | Mutation::ChainAppliedInReverse
         | Mutation::TypeQueryReadsValue
         | Mutation::ResetReadsUndriven
+        | Mutation::ResetFollowsInput
+        | Mutation::ResetReadsOneInstance
         | Mutation::CoverIgnoresExtension
         | Mutation::ParameterXReadsZero
         | Mutation::CallDropsWrites
@@ -848,6 +850,14 @@ const MAPPING_LEVEL: &[(Mutation, &str)] = &[
         "mutation_reset_reads_undriven_is_caught",
     ),
     (
+        Mutation::ResetFollowsInput,
+        "mutation_reset_follows_input_is_caught",
+    ),
+    (
+        Mutation::ResetReadsOneInstance,
+        "mutation_reset_reads_one_instance_is_caught",
+    ),
+    (
         Mutation::CoverIgnoresExtension,
         "mutation_cover_ignores_extension_is_caught",
     ),
@@ -1029,7 +1039,7 @@ fn every_mutation_is_in_exactly_one_list() {
         .collect();
     let proof: Vec<String> = PROOF_LEVEL.iter().map(|(m, _)| format!("{m:?}")).collect();
     let declared = declared_variants();
-    assert_eq!(declared.len(), 79, "the variants read: {declared:?}");
+    assert_eq!(declared.len(), 81, "the variants read: {declared:?}");
     for v in &declared {
         let all = model.iter().chain(&mapping).chain(&proof);
         let n = all.filter(|x| *x == v).count();

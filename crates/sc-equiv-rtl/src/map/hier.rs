@@ -70,7 +70,7 @@ use crate::iface_refs::is_interface;
 use crate::map::expr::{ExprCtx, LvPart, map_expr, name_piece};
 use crate::map::stream::{self, Wiring};
 use crate::map::{
-    MapOptions, array, cells, iface, init, proc_comb, proc_ff, proc_loop, subprog, tristate,
+    MapOptions, array, cells, iface, init, proc_comb, proc_ff, proc_loop, reset, subprog, tristate,
 };
 
 /// The slang kinds this module maps, as `Supported` rows (context: the enum, name: the value).
@@ -439,6 +439,8 @@ pub struct BodyMap<'a> {
     /// The variables that several plain `always` blocks on a clock edge write, with those that are
     /// mapped so far. Their registers are made when the variable is joined.
     pub(super) shared: BTreeMap<NodeId, Vec<proc_ff::Writer>>,
+    /// The registers whose reset value is a signal of this body.
+    pub(super) loaded: Vec<reset::Loaded>,
 }
 
 /// A continuous assignment that drives a piece: the `Assignment` node and the path of its
@@ -510,6 +512,7 @@ impl<'a> BodyMap<'a> {
             strengths: BTreeMap::new(),
             outer: BTreeSet::new(),
             shared: BTreeMap::new(),
+            loaded: Vec::new(),
         }
     }
 
@@ -2975,6 +2978,19 @@ fn join_modules(
     modules
 }
 
+/// For each body the number of bodies that instantiate it. Each list of children then names a body once.
+fn parent_counts(infos: &mut [BodyInfo]) -> Vec<usize> {
+    let mut parents = vec![0usize; infos.len()];
+    for info in infos {
+        info.children.sort_unstable();
+        info.children.dedup();
+        for c in &info.children {
+            parents[*c] += 1;
+        }
+    }
+    parents
+}
+
 fn map_design_inner(
     ast: &Ast,
     top: &str,
@@ -2995,16 +3011,7 @@ fn map_design_inner(
     // Parents first: a body is mapped after every body that instantiates it, so the
     // definedness of its inputs is final.
     let n = d.bms.len();
-    let mut parents = vec![0usize; n];
-    for info in &mut d.infos {
-        info.children.sort_unstable();
-        info.children.dedup();
-    }
-    for info in &d.infos {
-        for c in &info.children {
-            parents[*c] += 1;
-        }
-    }
+    let mut parents = parent_counts(&mut d.infos);
     let mut ready: BinaryHeap<Reverse<usize>> =
         (0..n).filter(|i| parents[*i] == 0).map(Reverse).collect();
     let mut modules: Vec<Option<Module>> = (0..n).map(|_| None).collect();
@@ -3018,6 +3025,7 @@ fn map_design_inner(
     let mut notes = Vec::new();
     let mut converts = false;
     let mut bodies = BTreeMap::new();
+    let mut loaded = BTreeMap::new();
     let no_cells = CellLib::default();
     let mut binder = Binder::new(cells.unwrap_or(&no_cells), n, EQV0149);
     while let Some(Reverse(i)) = ready.pop() {
@@ -3047,6 +3055,9 @@ fn map_design_inner(
         }
         crate::map::compact::run(&mut module)?;
         modules[i] = Some(module);
+        if !bm.loaded.is_empty() {
+            loaded.insert(i, bm.loaded);
+        }
         mapped += 1;
         for c in d.infos[i].children.clone() {
             parents[c] -= 1;
@@ -3062,6 +3073,8 @@ fn map_design_inner(
         )));
     }
     let modules = join_modules(modules, binder.modules(), records, &mut bodies);
+    // The bodies, not the modules of the cells: a cell with a clear and a preset has a value that varies.
+    reset::check(&modules[..n], 0, &loaded, rules)?;
     let cuts = crate::map::floats::check(&bodies)?;
     #[cfg(feature = "mutation-controls")]
     let cuts = if rules.mutation() == Some(sc_equiv_model::rules::Mutation::ConversionKeepsDrive) {

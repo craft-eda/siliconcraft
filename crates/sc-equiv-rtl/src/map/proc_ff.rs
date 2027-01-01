@@ -26,7 +26,8 @@
 //!   folding. A register bit that `A` assigns a constant on every path gets that constant as its
 //!   asynchronous reset value; two arms that assign equal constants are one constant, and the
 //!   path of a `unique` or `priority` construct that matches no item is a don't-care. A bit `A`
-//!   assigns on some paths only, or with a value that is not a constant, is `EQV0126`. A bit `A`
+//!   assigns on some paths only is `EQV0126`. A value that is not a constant here stays a signal, and
+//!   `map::reset` refuses it unless it is a constant in the whole design (`EQV0126`). A bit `A`
 //!   does not assign has no reset and holds while the reset is active: its register enable is the
 //!   inactive reset. `B` gives the next value. Declarations may stand in front of the `if`: they
 //!   are part of each pass, so an initial value is assigned in front of `A` and in front of `B`
@@ -48,7 +49,7 @@
 //!   A blocking write, another clock edge, a reset in the event list and a third block on the same
 //!   bit stay `EQV0112`.
 //! - The model state: a register is created for each run of consecutive written bits of a
-//!   variable that share the reset class (reset to a constant, or held during reset). The output
+//!   variable that share the reset class (with a reset value, or held during reset). The output
 //!   of a register is never marked defined: a register without a reset starts at a free value
 //!   (rule "free start" of the semantics page), and so does a register with a reset until the
 //!   first reset acts. A two-state variable starts at 0 (6.8, Table 6-7), recorded as the
@@ -84,6 +85,7 @@ use crate::codes::{
 use crate::map::expr::{ExprCtx, LvPart};
 use crate::map::hier::BodyMap;
 use crate::map::proc_comb::{Assign, Lowered, lower_stmts, lower_stmts_after, lower_stmts_held};
+use crate::map::reset::Loaded;
 
 /// The slang kinds this module maps, as `Supported` rows (context: the enum, name: the value).
 pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
@@ -439,6 +441,9 @@ enum Class {
     None,
     /// Loaded with the constant by the asynchronous reset.
     Reset(Bit4),
+    /// Loaded by the asynchronous reset with the bit of the reset branch ([`Plan::reset`]), which is a
+    /// constant only in the whole design, if at all ([`crate::map::reset`]).
+    Load,
     /// Written by the clocked branch only: holds while the reset is active.
     Hold,
     /// Written, no asynchronous reset in the block.
@@ -448,7 +453,7 @@ enum Class {
 fn same_class(a: Class, b: Class) -> bool {
     matches!(
         (a, b),
-        (Class::Reset(_), Class::Reset(_))
+        (Class::Reset(_) | Class::Load, Class::Reset(_) | Class::Load)
             | (Class::Hold, Class::Hold)
             | (Class::Plain, Class::Plain)
     )
@@ -457,6 +462,7 @@ fn same_class(a: Class, b: Class) -> bool {
 /// The asynchronous reset of a block: its signal, level, the declarations in front of the `if`,
 /// and the reset branch.
 struct Reset<'a> {
+    block: &'a Node,
     sig: SigId,
     level: Level,
     decls: Vec<&'a Node>,
@@ -469,7 +475,7 @@ struct Reset<'a> {
 ///
 /// `EQV0121` for an event list that is not a clock edge or a clock edge and one reset edge,
 /// `EQV0154` for a reset `if` that is missing or does not match its edge; `EQV0126` for a reset branch that assigns a bit on
-/// some paths only or a value that is not a constant; `EQV0101` for a statement the lowering
+/// some paths only; `EQV0101` for a statement the lowering
 /// does not read, `EQV0112` for a bit with another driver,
 /// and the errors of [`crate::map::proc_comb::lower_stmts`].
 pub fn map_block(bm: &mut BodyMap<'_>, block: &Node) -> Result<(), Vec<Diagnostic>> {
@@ -499,6 +505,7 @@ pub fn map_block(bm: &mut BodyMap<'_>, block: &Node) -> Result<(), Vec<Diagnosti
                 let plan = Plan {
                     sym: *sym,
                     cur: st.cur,
+                    reset: None,
                     classes: cls
                         .map(|w| if *w { Class::Plain } else { Class::None })
                         .collect(),
@@ -534,6 +541,7 @@ pub fn map_block(bm: &mut BodyMap<'_>, block: &Node) -> Result<(), Vec<Diagnosti
                 Level::Low
             };
             let reset = Reset {
+                block,
                 sig: rst,
                 level,
                 decls,
@@ -627,14 +635,14 @@ fn async_block(
     branch.extend(reset.branch);
     let a = lower_stmts(&mut bm.ctx, &branch, mode)?;
     let mut folder = Folder::new(&bm.ctx, first_node, &a);
-    let mut resets: BTreeMap<NodeId, Vec<Option<Bit4>>> = BTreeMap::new();
+    let mut resets: BTreeMap<NodeId, (SigId, Vec<Class>)> = BTreeMap::new();
     for (sym, st) in &a.syms {
         if is_automatic(ast, *sym)? {
             continue;
         }
         let name = ast.node(*sym).map_err(one)?.name.clone();
         let cur = folder.fold(&bm.ctx, st.cur);
-        let mut per = vec![None; st.written.len()];
+        let mut per = vec![Class::None; st.written.len()];
         #[allow(
             clippy::needless_range_loop,
             reason = "b indexes three masks and names the bit"
@@ -653,20 +661,12 @@ fn async_block(
                 )));
             }
             per[b] = match cur.get(b) {
-                Some(Fold::Const(v)) => Some(*v),
-                Some(Fold::Dc) => Some(Bit4::X),
-                _ => {
-                    return Err(one(Diagnostic::new(
-                        EQV0126,
-                        format!(
-                            "the reset branch assigns bit {b} of `{name}` a value that is not a \
-                             constant"
-                        ),
-                    )));
-                }
+                Some(Fold::Const(v)) => Class::Reset(*v),
+                Some(Fold::Dc) => Class::Reset(Bit4::X),
+                _ => Class::Load,
             };
         }
-        resets.insert(*sym, per);
+        resets.insert(*sym, (st.cur, per));
     }
     // The clocked branch: the next value, an unassigned bit holds.
     let mut tail: Vec<&Node> = reset.decls.clone();
@@ -694,27 +694,34 @@ fn async_block(
                 ))
             })?,
         };
-        let width = bst.map_or_else(|| resets[&sym].len(), |st| st.written.len());
+        let width = bst.map_or_else(|| resets[&sym].1.len(), |st| st.written.len());
         let classes = (0..width)
             .map(|i| {
-                let rv = resets.get(&sym).and_then(|r| r.get(i)).copied().flatten();
+                let loads = resets.get(&sym).and_then(|r| r.1.get(i)).copied();
                 let written = bst.is_some_and(|st| st.written[i]);
-                match rv {
-                    Some(v) => Class::Reset(v),
-                    None if written => Class::Hold,
-                    None => Class::None,
+                match loads {
+                    Some(c @ (Class::Reset(_) | Class::Load)) => c,
+                    _ if written => Class::Hold,
+                    _ => Class::None,
                 }
             })
             .collect();
-        plans.push(Plan { sym, cur, classes });
+        plans.push(Plan {
+            sym,
+            cur,
+            reset: resets.get(&sym).map(|r| r.0),
+            classes,
+        });
     }
     build(bm, &plans, Some(reset), clk, edge)
 }
 
-/// The registers of one variable: the next value and the class of each bit.
+/// The registers of one variable: the next value, the value that the reset branch leaves, and the class of
+/// each bit.
 struct Plan {
     sym: NodeId,
     cur: SigId,
+    reset: Option<SigId>,
     classes: Vec<Class>,
 }
 
@@ -864,7 +871,12 @@ pub(super) fn settle_shared(bm: &mut BodyMap<'_>, sym: NodeId, writers: &[Writer
         ));
         build(
             bm,
-            &[Plan { sym, cur, classes }],
+            &[Plan {
+                sym,
+                cur,
+                reset: None,
+                classes,
+            }],
             None,
             first.clk,
             first.edge,
@@ -980,6 +992,7 @@ fn build(
     for Plan {
         sym,
         cur,
+        reset: loads,
         classes: cls,
     } in plans
     {
@@ -1069,16 +1082,16 @@ fn build(
             let mut en = None;
             let mut async_rst = None;
             match (cls[lo], reset) {
-                (Class::Reset(_), Some(r)) => {
-                    let bits: Vec<Bit4> = (lo..hi)
-                        .map(|i| match cls[i] {
-                            Class::Reset(v) => v,
-                            _ => Bit4::X,
-                        })
-                        .collect();
-                    // `Reg::async_rst` holds the value as a signal; the constant folded from
-                    // the reset branch is wrapped in a constant signal.
-                    let v = bm.ctx.emit(Op::Const(Bits4::new(bits)), &[], w)?;
+                (Class::Reset(_) | Class::Load, Some(r)) => {
+                    let v = reset_value(&mut bm.ctx, &cls[lo..hi], *loads, lo)?;
+                    if cls[lo..hi].contains(&Class::Load) {
+                        bm.loaded.push(Loaded {
+                            reg: bm.ctx.module.regs.len(),
+                            name: node.name.clone(),
+                            lo,
+                            place: crate::ast::at_payload(r.block),
+                        });
+                    }
                     async_rst = Some((r.sig, r.level, v));
                 }
                 (Class::Hold, Some(r)) => {
@@ -1121,6 +1134,38 @@ fn build(
         }
     }
     Ok(())
+}
+
+/// The signal of the reset value of a register, whose bits have the classes `of` and start at bit `lo` of the
+/// variable: a constant, or for the bits of [`Class::Load`] those of `loads`.
+fn reset_value(ctx: &mut ExprCtx<'_>, of: &[Class], loads: Option<SigId>, lo: usize) -> R<SigId> {
+    let mut parts = Vec::new();
+    let mut at = 0;
+    for run in of.chunk_by(|a, b| (*a == Class::Load) == (*b == Class::Load)) {
+        let w = as_u32(run.len());
+        parts.push(match loads {
+            Some(s) if run[0] == Class::Load => {
+                let op = Op::Slice {
+                    lo: as_u32(lo + at),
+                    width: w,
+                };
+                ctx.emit(op, &[s], w)?
+            }
+            _ => {
+                let bits = run.iter().map(|c| match c {
+                    Class::Reset(v) => *v,
+                    _ => Bit4::X,
+                });
+                ctx.emit(Op::Const(Bits4::new(bits.collect())), &[], w)?
+            }
+        });
+        at += run.len();
+    }
+    if let [whole] = parts[..] {
+        return Ok(whole);
+    }
+    parts.reverse();
+    ctx.emit(Op::Concat, &parts, as_u32(of.len()))
 }
 
 // ---- constant folding of the reset branch ---------------------------------------------------

@@ -235,6 +235,8 @@ Every mutation is in exactly one of two lists. A model-level mutation is a fault
 | `ChainAppliedInReverse` (mapping) | The operators of a chain of binary operators are applied in reverse order. | mapping-level: `mutation_chain_applied_in_reverse_is_caught` in `sc-equiv-rtl` |
 | `TypeQueryReadsValue` (mapping) | The argument of `$bits` and the array query functions is a read of its value. | mapping-level: `mutation_type_query_reads_value_is_caught` in `sc-equiv-rtl` |
 | `ResetReadsUndriven` (mapping) | A variable that a constant drives reads 0 in the reset branch of a clocked block. | mapping-level: `mutation_reset_reads_undriven_is_caught` in `sc-equiv-rtl` |
+| `ResetFollowsInput` (mapping) | An input of the top is a constant for a reset value that follows it. | mapping-level: `mutation_reset_follows_input_is_caught` in `sc-equiv-rtl` |
+| `ResetReadsOneInstance` (mapping) | A reset value that follows an input port is a constant when the first instance of the module connects one. | mapping-level: `mutation_reset_reads_one_instance_is_caught` in `sc-equiv-rtl` |
 | `CoverIgnoresExtension` (mapping) | An item of a `case` covers a value of the selector although a constant bit of the extended selector differs from it. | mapping-level: `mutation_cover_ignores_extension_is_caught` in `sc-equiv-rtl` |
 | `ParameterXReadsZero` (mapping) | An x or z bit of a select of a parameter is a 0 in a pattern, not a wildcard. | mapping-level: `mutation_parameter_x_reads_zero_is_caught` in `sc-equiv-rtl` |
 | `CallDropsWrites` (mapping) | A call that is a statement leaves the variables of the module as they were. | mapping-level: `mutation_call_drops_writes_is_caught` in `sc-equiv-rtl` |

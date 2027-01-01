@@ -432,7 +432,8 @@ pub struct Reg {
     /// A synchronous reset (1 bit) and the value it loads.
     pub sync_rst: Option<(SigId, Bits4)>,
     /// An asynchronous reset (1 bit), its active level and the signal of the value it loads (as
-    /// wide as `q`). Usually a constant, but a library cell with both `clear` and `preset`
+    /// wide as `q`). Usually a constant: in the RTL one of the module or of every instance of it (`map::reset` of
+    /// `sc-equiv-rtl` refuses any other). But a library cell with both `clear` and `preset`
     /// computes it from the two controls and the cell's Liberty `clear_preset_var1`/`var2`
     /// attributes (`cells::functional_module`), because the value depends on which control is
     /// active, not on `d` or `q`: a self-reference through `q` would make the merge of

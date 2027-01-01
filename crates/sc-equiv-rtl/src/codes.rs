@@ -384,9 +384,11 @@ pub const CODES: &[CodeInfo] = &[
         code: EQV0126,
         summary: "reset branch with a partial or non-constant assignment",
         explanation: "The reset branch of a clocked block assigns a register bit on some \
-                      paths only, or assigns a value that is not a constant (a variable that \
-                      a constant drives is one). The model \
-                      resets a register to a constant. Assign a constant to the register \
+                      paths only, or assigns a value that is not a constant. A variable that \
+                      a constant drives is a constant, and an input port is one when every \
+                      instance of the module connects a constant. The model \
+                      resets a register to a constant. The message names what the value \
+                      follows. Assign a constant to the register \
                       on every path of the reset branch. Severity: error.",
     },
     CodeInfo {
