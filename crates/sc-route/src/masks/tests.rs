@@ -28,7 +28,7 @@ fn masks() -> WireMasks {
             2,
             true,
             vec![(100, m(1)), (300, m(2)), (500, m(1))],
-            vec![(320, m(1)), (140, m(2)), (180, m(2)), (180, m(1))],
+            vec![(320, m(1)), (140, m(2)), (280, m(2)), (280, m(1))],
             vec![((50, 300), m(1))],
         ),
     ])
@@ -43,7 +43,7 @@ fn a_line_has_the_mask_of_its_track_its_pin_or_the_nearest_track() {
     assert_eq!(w.line(2, 320), m(1));
     assert_eq!(w.line(2, 140), m(2));
     // Pins of two masks on one line say nothing: the nearest track.
-    assert_eq!(w.line(2, 180), m(1));
+    assert_eq!(w.line(2, 280), m(2));
     assert_eq!(w.line(2, 260), m(2));
     // A tie takes the lower track.
     assert_eq!(w.line(2, 200), m(1));

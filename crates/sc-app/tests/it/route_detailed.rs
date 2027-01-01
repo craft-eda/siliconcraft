@@ -830,8 +830,8 @@ fn track_mask(d: &sc_db::Design, layer: sc_core::id::LayerId, across: i32) -> Op
         .map(std::num::NonZeroU8::get)
 }
 
-/// The number of regular wires of `met1` and `met2` per mask, each on a track of its mask in the
-/// preferred direction.
+/// The number of regular wires of `met1` and `met2` per mask, each with the mask of the track of
+/// its line.
 fn wires_by_mask(d: &sc_db::Design) -> [u32; 2] {
     let libs = d.libs.as_deref().unwrap();
     let mut count = [0; 2];
@@ -854,10 +854,14 @@ fn wires_by_mask(d: &sc_db::Design) -> [u32; 2] {
             (a.x.min(b.x), a.x.max(b.x))
         };
         assert!(mask.is_some(), "a wire of {} at {a:?} has no mask", l.name);
-        if across.0 == across.1
-            && let Some(want) = track_mask(d, layer, across.0)
-        {
-            assert_eq!(mask, Some(want), "the wire of {} at {a:?}", l.name);
+        // The line of the wire, that of its lower end for a wrong-way one. A wire in the
+        // preferred direction lies on a track (`CHECKMASK`).
+        let want = track_mask(d, layer, across.0);
+        if across.0 == across.1 {
+            assert!(want.is_some(), "{} at {a:?} is off the tracks", l.name);
+        }
+        if want.is_some() {
+            assert_eq!(mask, want, "the wire of {} at {a:?}", l.name);
         }
         count[usize::from(mask.unwrap() - 1)] += 1;
     }
