@@ -1224,7 +1224,10 @@ fn a_script_cancelled_in_a_step_that_ends_well_leaves_the_design_in_the_checkpoi
     assert!(file.exists(), "no checkpoint of the cancelled step");
     let events = std::fs::read_to_string(dir.path().join("a/events.jsonl")).unwrap();
     assert!(events.contains("APP1334"), "{events}");
-    assert!(events.contains("checkpoints/t.cancels.sckpt"), "{events}");
+    assert!(
+        events.contains("`t.cancels.sckpt` in the folder `checkpoints`"),
+        "{events}"
+    );
     // It loads and holds the design the step ended with.
     let mut got = Vec::new();
     let r = run_script(registry(), dir.path(), Some("b"), |s| {

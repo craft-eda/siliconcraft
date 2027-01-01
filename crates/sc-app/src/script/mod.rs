@@ -646,7 +646,7 @@ impl ScriptRun {
             let note = Diagnostic::new(
                 codes::SCRIPT_CANCEL_SAVED,
                 format!(
-                    "the run was cancelled in step `{name}`, which kept its result; the design is saved as `checkpoints/{name}.sckpt` of the run folder"
+                    "the run was cancelled in step `{name}`, which kept its result; the design is saved as `{name}.sckpt` in the folder `checkpoints` of the run"
                 ),
             );
             self.run_note(note).map_err(fail)?;

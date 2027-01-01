@@ -524,7 +524,7 @@ fn input_of(
             let q = p.raw();
             let i: InstId = *d.pins.inst.get(q);
             let name = d.names.get(d.pins.port.get(q).raw());
-            let pin_name = || format!("{}/{name}", d.inst_name(i));
+            let pin_name = || sc_core::hier_name::object(&d.inst_name(i), name);
             let Some(&k) = entry.get(&i.raw()) else {
                 real += 1;
                 missing.add(pin_name);
