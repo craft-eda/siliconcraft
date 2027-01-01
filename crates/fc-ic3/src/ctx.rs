@@ -66,7 +66,7 @@ impl Ctx {
         let mut init = Vec::new();
         let mut reg_of = Vec::new();
         let mut has_lit_init = false;
-        for &n in cone.regs() {
+        for &n in cone.reg_nodes() {
             let Some(NodeKind::Reg(r)) = ts.kind(n) else {
                 return None;
             };
@@ -84,14 +84,14 @@ impl Ctx {
             });
         }
         let mut gates = Vec::new();
-        for &n in cone.ands() {
+        for &n in cone.and_nodes() {
             let [a, b] = ts.and_fanins(n)?;
             gates.push((Lit::pos(Var(n)), sat_lit(a), sat_lit(b)));
         }
         let assumptions: Vec<Lit> = ts.assumptions().iter().map(|&l| sat_lit(l)).collect();
         let bad = sat_lit(*ts.safety().get(property as usize)?);
         let mut ctx = Self {
-            inputs: cone.inputs().iter().map(|&n| Var(n)).collect(),
+            inputs: cone.input_nodes().iter().map(|&n| Var(n)).collect(),
             num_vars: cone.nodes().last().map_or(1, |&n| n + 1),
             cone,
             regs,
@@ -114,7 +114,7 @@ impl Ctx {
 
     /// The local index of a register variable.
     pub(crate) fn reg_index(&self, v: Var) -> Option<usize> {
-        self.cone.local_reg(v.0).map(|i| i as usize)
+        self.cone.reg_nodes().binary_search(&v.0).ok()
     }
 
     /// The register of the system (its index in the system) of a register variable.
@@ -232,8 +232,8 @@ impl Ctx {
             }
             seen[loc] = true;
             out.push(v);
-            if let Some(g) = self.cone.local_and(v.0) {
-                let (_, a, b) = self.gates[g as usize];
+            if let Ok(g) = self.cone.and_nodes().binary_search(&v.0) {
+                let (_, a, b) = self.gates[g];
                 stack.push(a.var());
                 stack.push(b.var());
             }

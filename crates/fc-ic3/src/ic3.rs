@@ -122,7 +122,8 @@ impl<S: SatSolver + 'static> Ic3<S> {
             job.clone(),
             cfg.limits,
         ));
-        let inf_solver = FrameSolver::new(&ctx, &sh, Base::Plain, Vec::new());
+        let assume = cfg.fault != Some(Fault::TransitionWithoutAssumptions);
+        let inf_solver = FrameSolver::with_assumptions(&ctx, &sh, Base::Plain, Vec::new(), assume);
         let init_check = FrameSolver::new(&ctx, &sh, Base::InitOnly, Vec::new());
         let lift = Lifter::new(&ctx, &sh);
         Ok(Self {
@@ -173,7 +174,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
         let nl = self.solvers.len();
         let base = if nl == 0 { Base::Init } else { Base::Plain };
         let clauses = self.inf_clauses.clone();
-        let assume = !(nl > 0 && self.fault(Fault::TransitionWithoutAssumptions));
+        let assume = !self.fault(Fault::TransitionWithoutAssumptions);
         self.solvers
             .push(FrameSolver::with_assumptions(&self.ctx, &self.sh, base, clauses, assume));
         self.frame.extend();
@@ -301,27 +302,47 @@ impl<S: SatSolver + 'static> Ic3<S> {
         // Fixed values first; an initial literal reads registers that are not one, so the second
         // pass has the right values.
         for _ in 0..2 {
-            for (i, f) in self.ts.forced_init(&init).into_iter().enumerate() {
+            let Ok(forced) = self.ts.forced_init(&init) else {
+                panic!("the initial state has one value for each register");
+            };
+            for (i, f) in forced.into_iter().enumerate() {
                 if let Some(v) = f {
                     init[i] = v;
                 }
             }
         }
-        let n_in = self.ts.num_inputs() as usize;
+        let reg_ids: Vec<u32> = self
+            .ctx
+            .regs
+            .iter()
+            .filter_map(|&r| self.ctx.system_reg(r))
+            .collect();
+        let init = reg_ids.iter().map(|&r| init[r as usize]).collect();
+        let input_ids: Vec<u32> = self
+            .ctx
+            .inputs
+            .iter()
+            .filter_map(|&v| match self.ts.kind(v.0) {
+                Some(NodeKind::Input(i)) => Some(i),
+                _ => None,
+            })
+            .collect();
         let inputs = inputs_seq
             .iter()
             .map(|lits| {
-                let mut row = vec![false; n_in];
-                for l in lits {
-                    if let Some(NodeKind::Input(i)) = self.ts.kind(l.var().0) {
-                        row[i as usize] = !l.is_neg();
-                    }
-                }
-                row
+                input_ids
+                    .iter()
+                    .map(|&i| {
+                        let node = self.ts.input_node(i);
+                        lits.iter().any(|l| l.var().0 == node && !l.is_neg())
+                    })
+                    .collect()
             })
             .collect();
         Ok(Trace {
+            reg_ids,
             init,
+            input_ids,
             inputs,
             loop_start: None,
         })

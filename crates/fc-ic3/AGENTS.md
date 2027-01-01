@@ -22,7 +22,9 @@ Layer 3, see `xtask/layers.toml`. The IC3 / PDR engine for the safety properties
 - A `Fails` has gone through `fc_ts::replay`; a `Holds` has gone through `check_invariant` (three queries on fresh solvers, no code of the engine). A refusal is an `Ic3Error`, an error of the engine, never an outcome.
 - A lemma is a cube with no initial state. The test is `Ic3::intersects_init`: a look at the fixed initial values, and a query when an initial value is a literal (`Init::Lit`). Do not call `Ctx::cube_subsume_init` alone.
 - Every lift keeps the assumptions in its target. `Config::self_check` checks each lift by a fresh query; the tests run with it on.
-- A `Fault` is a planted mistake for the tests in `tests/it/faults.rs`: each one must make a test fail. A new rule of the algorithm gets a fault and a test.
+- A `Fault` is a planted mistake for the tests in `tests/it/faults.rs`: each one must make a test fail. The eight of the toy engine in `fc-oracle/tests/it/ic3.rs` are here (`NoInitCheckInMic`, `GeneraliseWithoutRelativeCheck`, `GeneraliseAtWrongFrame`, `LiftIgnoresAssumptions`, `TransitionWithoutAssumptions`, `BadWithoutAssumptions`, `PushWithoutCheck`, `EarlyConvergence`), and `LemmaInFrameAbove`. A new rule of the algorithm gets a fault and a test. Every test run has a bound on its work (`common::bounds`); no answer on a small system is a failure, except for a fault.
+- A trace lists the registers and inputs of the cone of the property (`Trace::extend` fills in the rest).
+- `witness` makes the system of a certificate for certifaiger, as rIC3 does; the tests check it with the oracle. `examples/compare.rs` is for hand use with `SC_RIC3` and `SC_EQUIV_TOOLS`; CI does not run it.
 - The frames of the lemmas are delta frames. Frame 0 holds only the cubes that the initial values exclude, and no solver above 0 has a clause of it.
 
 ## Recurring mistakes

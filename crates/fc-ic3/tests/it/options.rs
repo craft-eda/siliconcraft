@@ -19,11 +19,12 @@ fn the_options_agree_with_the_oracle() {
         (
             "solver renewed at once",
             Config {
-                limits: Limits { renew_after: 1, ..Limits::default() },
+                limits: Limits { renew_after: 1, ..crate::common::bounds() },
                 ..cfg()
             },
         ),
         ("seed 7", Config { seed: 7, ..cfg() }),
+        ("seed 99", Config { seed: 99, ..cfg() }),
     ];
     for (name, c) in variants {
         let (holds, fails) = sweep(0..400, &c);
@@ -41,7 +42,7 @@ fn a_limit_of_queries_gives_unknown_with_a_sound_bound() {
         for k in 0..g.ts.safety().len() {
             let c = Config {
                 property: k as u32,
-                limits: Limits { max_queries: Some(30), ..Limits::default() },
+                limits: Limits { max_queries: Some(30), ..crate::common::bounds() },
                 ..cfg()
             };
             let (out, r) = run(&g.ts, &c).unwrap();
@@ -66,7 +67,7 @@ fn a_limit_of_frames_stops_at_the_bound() {
         for k in 0..g.ts.safety().len() {
             let c = Config {
                 property: k as u32,
-                limits: Limits { max_frames: Some(2), ..Limits::default() },
+                limits: Limits { max_frames: Some(2), ..crate::common::bounds() },
                 ..cfg()
             };
             let (out, _) = run(&g.ts, &c).unwrap();
@@ -91,7 +92,7 @@ fn a_limit_of_conflicts_is_a_limit_of_work() {
             continue;
         }
         let c = Config {
-            limits: Limits { max_conflicts: Some(0), conflicts_per_query: Some(0), ..Limits::default() },
+            limits: Limits { max_conflicts: Some(0), conflicts_per_query: Some(0), ..crate::common::bounds() },
             ..cfg()
         };
         let (out, _) = run(&g.ts, &c).unwrap();

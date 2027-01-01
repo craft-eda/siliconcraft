@@ -165,7 +165,7 @@ impl<S: sc_sat::SatSolver + 'static> Ic3<S> {
         for i in begin..=frame {
             self.solvers[i].add_clause(&clause);
         }
-        if self.fault(Fault::WrongFrame) && frame + 1 < self.solvers.len() {
+        if self.fault(Fault::LemmaInFrameAbove) && frame + 1 < self.solvers.len() {
             // A planted mistake: the lemma is taken for a fact of the frame above.
             self.solvers[frame + 1].add_clause(&clause);
         }

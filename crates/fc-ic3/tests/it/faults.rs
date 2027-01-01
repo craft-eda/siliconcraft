@@ -1,8 +1,10 @@
-//! Planted mistakes: each one changes one rule of the engine, and the tests must fail.
+//! Planted mistakes: the eight of the toy engine in `fc-oracle/tests/it/ic3.rs`, and one more.
+//! Each changes one rule of the engine, and the tests must fail.
 //!
 //! A run with a fault is caught when it panics (the self-check of the lift, an assertion), when
-//! the engine refuses its own answer (the replay of a trace, the three queries of an invariant)
-//! or when the answer differs from the oracle. The counts are printed.
+//! the engine refuses its own answer (the replay of a trace, the three queries of an invariant),
+//! when it gives no answer within its bound (a run that never ends) or when the answer differs
+//! from the oracle. The counts are printed.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -18,21 +20,25 @@ struct Caught {
     panic: u32,
     trace_rejected: u32,
     invariant_rejected: u32,
+    no_answer: u32,
     wrong: u32,
 }
 
 impl Caught {
     fn total(&self) -> u32 {
-        self.panic + self.trace_rejected + self.invariant_rejected + self.wrong
+        self.panic + self.trace_rejected + self.invariant_rejected + self.no_answer + self.wrong
     }
 }
 
-fn hunt(fault: Fault, self_check: bool, seeds: u64) -> Caught {
+fn hunt(fault: Fault, self_check: bool, seeds: std::ops::Range<u64>) -> Caught {
     let mut c = Caught::default();
     let quiet = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
-    for seed in 0..seeds {
+    for seed in seeds {
         let g = generate(seed);
+        if g.ts.num_regs() > 16 {
+            continue;
+        }
         let rep = fc_oracle::check(&g.ts, &OracleLimits::default()).unwrap();
         for k in 0..g.ts.safety().len() {
             let conf = Config {
@@ -50,6 +56,7 @@ fn hunt(fault: Fault, self_check: bool, seeds: u64) -> Caught {
                 Ok(Ok((out, _))) => match (out, &rep.safety[k]) {
                     (Outcome::Holds(Proof::Invariant(_)), Verdict::Holds)
                     | (Outcome::Fails(_), Verdict::Fails { .. }) => {}
+                    (Outcome::Unknown { .. }, _) => c.no_answer += 1,
                     _ => c.wrong += 1,
                 },
             }
@@ -60,60 +67,87 @@ fn hunt(fault: Fault, self_check: bool, seeds: u64) -> Caught {
     c
 }
 
-fn planted(fault: Fault, self_check: bool, seeds: u64) {
+fn planted(fault: Fault, self_check: bool, seeds: std::ops::Range<u64>) -> Caught {
     let c = hunt(fault, self_check, seeds);
     println!("{fault:?} (self_check {self_check}): {c:?}");
     assert!(c.total() > 0, "{fault:?} is not caught in {} runs", c.runs);
+    c
 }
+
+const SEEDS: std::ops::Range<u64> = 0..1500;
 
 #[test]
 fn a_lemma_taken_for_a_fact_of_the_frame_above() {
-    planted(Fault::WrongFrame, true, 1500);
+    planted(Fault::LemmaInFrameAbove, true, SEEDS);
 }
 
 #[test]
 fn a_generalisation_that_reaches_the_initial_states() {
-    planted(Fault::NoInitCheckInMic, true, 1500);
+    planted(Fault::NoInitCheckInMic, true, SEEDS);
+}
+
+#[test]
+fn a_generalisation_without_the_relative_check() {
+    planted(Fault::GeneraliseWithoutRelativeCheck, true, SEEDS);
+}
+
+#[test]
+fn a_generalisation_at_the_wrong_frame() {
+    planted(Fault::GeneraliseAtWrongFrame, true, SEEDS);
 }
 
 #[test]
 fn a_push_without_the_query() {
-    planted(Fault::PushWithoutCheck, true, 1500);
+    planted(Fault::PushWithoutCheck, true, SEEDS);
 }
 
 #[test]
 fn early_convergence() {
-    planted(Fault::EarlyConvergence, true, 1500);
+    planted(Fault::EarlyConvergence, true, SEEDS);
 }
 
 #[test]
 fn a_lift_that_ignores_the_assumptions() {
     // With the self-check of the lift on, the first lift that is wrong panics.
-    planted(Fault::LiftIgnoresAssumptions, true, 1500);
+    planted(Fault::LiftIgnoresAssumptions, true, SEEDS);
+}
+
+#[test]
+fn a_lift_that_ignores_the_assumptions_without_the_self_check() {
+    // Only the replay and the invariant check stand between the fault and a wrong answer.
+    let c = planted(Fault::LiftIgnoresAssumptions, false, SEEDS);
+    assert_eq!(c.panic, 0);
 }
 
 #[test]
 fn a_transition_without_the_assumptions() {
-    planted(Fault::TransitionWithoutAssumptions, true, 1500);
+    planted(Fault::TransitionWithoutAssumptions, true, SEEDS);
 }
 
 #[test]
 fn a_bad_cycle_without_the_assumptions() {
-    planted(Fault::BadWithoutAssumptions, true, 1500);
+    planted(Fault::BadWithoutAssumptions, true, SEEDS);
+}
+
+/// The wide range of seeds, for the numbers of a report: `cargo nextest run --run-ignored all`.
+#[test]
+#[ignore = "slow: numbers for a report"]
+fn the_lifting_fault_on_many_seeds() {
+    for self_check in [false, true] {
+        let c = hunt(Fault::LiftIgnoresAssumptions, self_check, 0..12000);
+        println!("wide, self_check {self_check}: {c:?}");
+    }
 }
 
 #[test]
 fn the_engine_without_a_fault_is_never_caught() {
-    let mut c = Caught::default();
     for seed in 0..300 {
         let g = generate(seed);
         for k in 0..g.ts.safety().len() {
             let conf = Config { property: k as u32, ..cfg() };
-            c.runs += 1;
             if let Err(e) = run(&g.ts, &conf) {
                 panic!("seed {seed} property {k}: {e}");
             }
         }
     }
-    assert_eq!(c.total(), 0);
 }

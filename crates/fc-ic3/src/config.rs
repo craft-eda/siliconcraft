@@ -42,8 +42,13 @@ pub struct Config {
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
-    /// A relative induction query on the solver of the wrong frame.
-    WrongFrame,
+    /// A lemma is taken for a fact of the frame above it as well.
+    LemmaInFrameAbove,
+    /// The generalisation drops a literal without the relative induction query.
+    GeneraliseWithoutRelativeCheck,
+    /// The relative induction query of the generalisation is asked of frame 1, whatever the
+    /// frame of the lemma.
+    GeneraliseAtWrongFrame,
     /// The generalisation does not check for the initial states.
     NoInitCheckInMic,
     /// A lemma is pushed to the next frame without the query.
@@ -52,7 +57,7 @@ pub enum Fault {
     EarlyConvergence,
     /// Lifting a predecessor does not keep the assumptions.
     LiftIgnoresAssumptions,
-    /// The solvers of the frames above 0 have no assumptions.
+    /// No solver has the assumptions of the system.
     TransitionWithoutAssumptions,
     /// The query for a bad state has no assumptions.
     BadWithoutAssumptions,

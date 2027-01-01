@@ -65,6 +65,15 @@ impl<S: SatSolver + 'static> Ic3<S> {
         self.intersects_init(cube)
     }
 
+    /// The frame that the generalisation asks, unless a planted mistake asks frame 1.
+    fn query_frame(&self, frame: usize) -> usize {
+        if self.fault(Fault::GeneraliseAtWrongFrame) {
+            1
+        } else {
+            frame
+        }
+    }
+
     fn down(
         &mut self,
         frame: usize,
@@ -88,10 +97,14 @@ impl<S: SatSolver + 'static> Ic3<S> {
                 return Ok(None);
             }
             self.statistic.num_down_sat += 1;
-            if self.blocked(frame, &cube, true, constraint.to_vec())? {
-                return Ok(Some(self.solvers[frame - 1].inductive_core()));
+            if self.fault(Fault::GeneraliseWithoutRelativeCheck) {
+                return Ok(Some(cube));
             }
-            let solver = &self.solvers[frame - 1];
+            let qf = self.query_frame(frame);
+            if self.blocked(qf, &cube, true, constraint.to_vec())? {
+                return Ok(Some(self.solvers[qf - 1].inductive_core()));
+            }
+            let solver = &self.solvers[qf - 1];
             let mut ret = false;
             let mut cube_new = Vec::new();
             for &lit in &cube {
@@ -137,15 +150,19 @@ impl<S: SatSolver + 'static> Ic3<S> {
                 return Ok(None);
             }
             self.statistic.num_down_sat += 1;
-            if self.blocked(frame, &cube, true, Vec::new())? {
-                return Ok(Some(self.solvers[frame - 1].inductive_core()));
+            if self.fault(Fault::GeneraliseWithoutRelativeCheck) {
+                return Ok(Some(cube));
+            }
+            let qf = self.query_frame(frame);
+            if self.blocked(qf, &cube, true, Vec::new())? {
+                return Ok(Some(self.solvers[qf - 1].inductive_core()));
             }
             for lit in &cube {
-                if keep.contains(lit) && !self.solvers[frame - 1].sat_value(*lit) {
+                if keep.contains(lit) && !self.solvers[qf - 1].sat_value(*lit) {
                     return Ok(None);
                 }
             }
-            let (model, _) = self.get_pred(frame, false)?;
+            let (model, _) = self.get_pred(qf, false)?;
             let cex_set: BTreeSet<Lit> = model.iter().copied().collect();
             if ctg < parameter.max
                 && frame > 1

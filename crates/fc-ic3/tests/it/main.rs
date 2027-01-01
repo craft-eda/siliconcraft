@@ -12,6 +12,7 @@
     reason = "test helpers: a failed expectation is the failure; the counts are tiny"
 )]
 
+mod aiger;
 mod common;
 mod faults;
 mod hand;

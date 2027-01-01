@@ -168,3 +168,55 @@ pub fn check_invariant<S: SatSolver>(
     }
     Ok(())
 }
+
+/// The witness system of a certificate for `certifaiger` (Yu, Biere and Heljanko), as rIC3
+/// writes it (`Ic3::proof`): the system itself, with one property that is true in a cycle
+/// where the bad literal is true, or an assumption is false, or the invariant is false. The
+/// model is `ts` and the witness is this system; the witness has the property `0` only.
+///
+/// `Proof` of the system: when the invariant is right, no allowed reachable cycle makes this
+/// property true.
+///
+/// # Errors
+///
+/// A diagnostic when `ts` has no such property, a clause is over something that is not a
+/// register, or the system cannot be built (an initial value that is a literal has no AIGER
+/// form).
+pub fn witness(ts: &Ts, property: u32, inv: &Invariant) -> Result<Ts, Diagnostic> {
+    use fc_ts::TsBuilder;
+    let err = |m: &str| Diagnostic::new(fc_ts::codes::FCT0001, m.to_owned());
+    let bad = *ts
+        .safety()
+        .get(property as usize)
+        .ok_or_else(|| err("no such property"))?;
+    let mut b = TsBuilder::new(ts.num_inputs(), ts.num_regs());
+    for node in 1 + ts.num_inputs() + ts.num_regs()..ts.num_nodes() {
+        if let Some([x, y]) = ts.and_fanins(node) {
+            b.and(x, y);
+        }
+    }
+    for r in 0..ts.num_regs() {
+        b.set_next(r, ts.reg_nexts()[r as usize]);
+        b.set_init(r, ts.reg_inits()[r as usize]);
+    }
+    for &a in ts.assumptions() {
+        b.assume(a);
+    }
+    let mut any = bad;
+    for &a in ts.assumptions() {
+        any = b.or(any, !a);
+    }
+    for clause in &inv.clauses {
+        let mut cube = fc_ts::Lit::TRUE;
+        for &l in clause {
+            if !matches!(ts.kind(l.node()), Some(NodeKind::Reg(_))) {
+                return Err(err("a clause is over something that is not a register"));
+            }
+            cube = b.and(cube, !l);
+        }
+        any = b.or(any, cube);
+    }
+    b.safety(any);
+    b.build()
+        .map_err(|ds| ds.into_iter().next().unwrap_or_else(|| err("bad witness")))
+}

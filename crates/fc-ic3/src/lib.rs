@@ -33,7 +33,7 @@ mod propagate;
 mod solver;
 mod utils;
 
-pub use certify::{InvariantError, check_invariant};
+pub use certify::{InvariantError, check_invariant, witness};
 pub use config::{Config, Fault, Limits};
 pub use ic3::{Ic3, Ic3Error, Report, check};
 pub use utils::Statistic;

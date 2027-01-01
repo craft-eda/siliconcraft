@@ -1,7 +1,7 @@
 //! Running the engine and comparing with the oracle.
 
-use fc_ic3::{Config, Ic3Error, Report, check};
-use fc_oracle::{Limits, Verdict};
+use fc_ic3::{Config, Ic3Error, Limits, Report, check};
+use fc_oracle::{Limits as OracleLimits, Verdict};
 use fc_ts::{Outcome, Proof, Target, Ts, replay};
 use sc_kernel::Job;
 use sc_sat::BatSolver;
@@ -10,7 +10,17 @@ use sc_sat::BatSolver;
 pub(crate) fn cfg() -> Config {
     Config {
         self_check: true,
+        limits: bounds(),
         ..Config::default()
+    }
+}
+
+/// Every run has a bound on its work: no answer on a small system is a failure.
+pub(crate) fn bounds() -> Limits {
+    Limits {
+        max_queries: Some(20_000),
+        max_frames: Some(60),
+        ..Limits::default()
     }
 }
 
@@ -21,7 +31,7 @@ pub(crate) fn run(ts: &Ts, cfg: &Config) -> Result<(Outcome, Report), Ic3Error> 
 /// The answer of the engine for property `k` compared with the oracle: `Ok(true)` holds,
 /// `Ok(false)` fails, `Err` a disagreement or an engine error.
 pub(crate) fn agree(ts: &Ts, k: u32, cfg: &Config) -> Result<bool, String> {
-    let rep = fc_oracle::check(ts, &Limits::default()).map_err(|e| format!("{e:?}"))?;
+    let rep = fc_oracle::check(ts, &OracleLimits::default()).map_err(|e| format!("{e:?}"))?;
     let want = &rep.safety[k as usize];
     let cfg = Config {
         property: k,
@@ -38,6 +48,7 @@ pub(crate) fn agree(ts: &Ts, k: u32, cfg: &Config) -> Result<bool, String> {
             }
             Ok(false)
         }
+        (Outcome::Unknown { bound }, _) => Err(format!("no answer (bound {bound:?})")),
         (o, v) => Err(format!("engine {o:?}, oracle {v:?}")),
     }
 }

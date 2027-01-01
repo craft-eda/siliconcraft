@@ -97,6 +97,7 @@ fn bad_depends_on_two_inputs_at_cycle_zero() {
     let (out, _) = run(&ts, &cfg()).unwrap();
     let Outcome::Fails(t) = out else { panic!("fails") };
     assert_eq!(t.cycles(), 1);
+    assert_eq!(t.input_ids, vec![0, 1]);
     assert_eq!(t.inputs[0], vec![true, true]);
 }
 
@@ -234,8 +235,12 @@ fn registers_outside_the_cone_still_give_a_full_trace() {
     let ts = build(b);
     let (out, _) = run(&ts, &cfg()).unwrap();
     let Outcome::Fails(t) = out else { panic!("fails") };
-    assert_eq!(t.init.len(), 3);
-    assert!(t.init[1]);
+    // The trace lists the cone (register 0, input 0); `extend` gives the rest allowed values.
+    assert_eq!(t.reg_ids, vec![0]);
+    assert_eq!(t.input_ids, vec![0]);
+    let full = t.extend(&ts);
+    assert_eq!(full.init, vec![false, true, false]);
+    assert_eq!(fc_ts::replay(&ts, fc_ts::Target::Safety(0), &full), Ok(()));
 }
 
 /// The register `q` must be 1 in every allowed cycle, and it becomes 0 after one cycle, so no
