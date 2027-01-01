@@ -29,7 +29,7 @@ Layer 2, see `xtask/layers.toml`; same-layer exception: `sc-frontend`, for the e
 | `expr`, `cases` | names, constants, aggregates, conversions, `select`, `case` |
 | `ops`, `packages` | predefined operators, operations of the IEEE packages |
 
-`src/vhdl.rs` has the facts that both ways use: logic values, index ranges, the operators by name.
+`src/vhdl.rs` has the facts that both ways use: logic values, index ranges, the names of blocks, the operators by name.
 
 ## Invariants
 
