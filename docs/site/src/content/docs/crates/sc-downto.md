@@ -118,7 +118,7 @@ The lowering refuses two uses that `exchange` maps: a concurrent assignment to a
 | Slice whose bounds depend on values and whose width does not, such as `a(i + 7 downto i)` | `shiftx` from the lowest bit of the slice |
 | Predefined operators, `std_logic_1164`, `numeric_std`, `numeric_bit` | Ops, with the meaning of the package body |
 
-The width of a slice is static when its bounds are sums with the same terms: `+`, `-`, and `*` by a static number, in any order. A part that both bounds have can be of any length. What is left of them can have up to 1024 operations. An element outside the array is an error in VHDL (IEEE 1076-2008, 8.5), so its bits are undefined.
+The width of a slice is static when its bounds are sums with the same terms: `+`, `-`, and `*` by a static number, in any order. A part that both bounds have can be of any length. What is left of them can have fewer than 1024 operations. An element outside the array is an error in VHDL (IEEE 1076-2008, 8.5), so its bits are undefined.
 
 An op has the place of its expression in the sources of the caller. An expression in a bundled package has that of the call.
 
@@ -152,7 +152,7 @@ In the order of elaboration the processes of a block, with their variables, come
 - signals with several drivers, with a resolution function of the user, forced signals, the attributes `keep` and `foreign`
 - a comparison of two values with the same metavalue at one place and a driven element at another, and one of a weak value with a driven element; the zeros that `resize` or a shift brings in count as driven too
 - a case with a choice of `'L'` or `'H'` without that of `'0'` or `'1'`
-- slices whose width depends on values or whose bounds are two different sums of more than 1024 operations, an index or a slice of a slice with bounds that are not static, and assignments to such a slice
+- slices whose width depends on values or whose bounds are two different sums of 1024 operations or more, an index or a slice of a slice with bounds that are not static, and assignments to such a slice
 - `**` but for a power of two, predefined `sla` and `sra`, an integer divided by a `signed`, aggregates of arrays of several dimensions
 - the types that `exchange` refuses
 

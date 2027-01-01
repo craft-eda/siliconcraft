@@ -337,8 +337,7 @@ fn a_slice_without_a_form_is_refused() {
     );
 }
 
-/// An index with few bits: the first bit of a row has a larger number than the row. The third
-/// slice starts at a multiple of a length that is no power of two.
+/// An index with few bits: the first bit of a row has a larger number than the row.
 #[test]
 fn a_slice_of_rows_starts_at_the_bit_of_its_first_row() {
     for (count, row, len, times, last) in [
