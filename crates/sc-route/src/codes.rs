@@ -1,7 +1,7 @@
 //! The diagnostic codes of this crate. Range: `RTE0001` to `RTE0008` the routing estimate
 //! (`RTE0006` is retired and never reused), `RTE0009` to `RTE0011` rip-up and reroute,
 //! `RTE0012` to `RTE0018` pin access (`RTE0019` is retired and never reused), `RTE0020` to
-//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0038` wrong-way wiring, `RTE0037` and `RTE0039` are retired and never reused, `RTE0040` a clip too large, `RTE0041` the stop of the repair, `RTE0042` the layers of the row detail, `RTE0043` saved rows of the repair, `RTE0045` and `RTE0046` the wire and demand against the usable capacity, `RTE0047` to `RTE0049` the congestion estimator providers, `RTE0050` the reserve asked for on the layer of the pin accesses, `RTE0051` a repair stopped by a cancel, `RTE0052` a guide that does not join the pins of its net, `RTE0055` to `RTE0059`, `RTE0079` and `RTE0080` the antenna repair, `RTE0081` to `RTE0083` the setup repair on the routed design, `RTE0084` supply nets left to the power grid, `RTE0060` to `RTE0062` ECO routing, `RTE0063` to `RTE0073` the antenna diodes. `RTE0030` is retired and never reused.
+//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0038` wrong-way wiring, `RTE0037` and `RTE0039` are retired and never reused, `RTE0040` a clip too large, `RTE0041` the stop of the repair, `RTE0042` the layers of the row detail, `RTE0043` saved rows of the repair, `RTE0045` and `RTE0046` the wire and demand against the usable capacity, `RTE0047` to `RTE0049` the congestion estimator providers, `RTE0050` the reserve asked for on the layer of the pin accesses, `RTE0051` a repair stopped by a cancel, `RTE0052` a guide that does not join the pins of its net, `RTE0055` to `RTE0059`, `RTE0079` and `RTE0080` the antenna repair, `RTE0081` to `RTE0083` the setup repair on the routed design, `RTE0084` supply nets left to the power grid, `RTE0085` a repair stopped by its stall rule, `RTE0060` to `RTE0062` ECO routing, `RTE0063` to `RTE0073` the antenna diodes. `RTE0030` is retired and never reused.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -141,6 +141,8 @@ pub const SETUP_ROUND_BACK: Code = Code::warning("RTE0082");
 pub const SETUP_ROUNDS_PARAM: Code = Code::error("RTE0083");
 /// Supply nets with I/O pins are left to the power grid and get no route.
 pub const SUPPLY_NOT_ROUTED: Code = Code::note("RTE0084");
+/// The repair of the detailed route stopped on its stall rule.
+pub const REPAIR_STALL: Code = Code::warning("RTE0085");
 /// `route.eco` on a design with no regular wiring.
 pub const ECO_NO_WIRING: Code = Code::error("RTE0060");
 /// `route.eco` on wiring it cannot read as the metal of a net.
@@ -388,6 +390,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A net the design records as power or ground (a supply net of the power grid, or a net with a `USE POWER` or `USE GROUND` of the DEF file on the net or on one of its I/O pins) belongs to the power grid, not to the signal router. `route.detailed` gives the net no route, and its metal stays an obstacle for the other nets. Its I/O pins are connected by the special wiring of the power grid; a design without special wiring leaves them unconnected, and they are not counted as open. A signal pin of a cell on such a net cannot be connected: the net counts as open (`RTE0023`). The message gives the count of such nets with an I/O pin. Severity: note.",
     },
     CodeInfo {
+        code: REPAIR_STALL,
+        summary: "the repair of the detailed route made no progress over a block of rows",
+        explanation: "The repair of `route.detailed` (or of `route.eco`) stopped on its stall rule, a rule of ours and not of the published router. A block is the rows from one row that rips up every net to the row before the next. After the last row of a block, the least count of violations of all rows so far was at least `route.detailed.stall_violations` and fell by less than `route.detailed.stall_share` of the least count at the end of the block before. More rows are unlikely to route the design. The message gives the row, the least count, the count at the end of the block before and the two knobs. The state with the fewest violations is kept. Set `route.detailed.stall_violations` to 0 to run the whole table. Severity: warning.",
+    },
+    CodeInfo {
         code: LOOPS_LEFT,
         summary: "nets keep a loop in their wiring",
         explanation: "After `route.detailed` or `route.eco`, the routes kept hold nets with a loop: two points joined by more than one way. The repair takes out the metal that only closes a loop, after each iteration. A net stays as it is when the check cannot judge it (its pins are not joined in the graph of its wires and vias, or taking the metal away would open the net by its shapes), and in the last iteration a removal that would leave more violations than before is taken back. The wiring is as valid as the rule check says; the loops are extra metal and extra capacitance. The message gives the count and the first three nets. Severity: warning.",
@@ -395,7 +402,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: REPAIR_STOP,
         summary: "the repair of the detailed route stopped",
-        explanation: "The repair of `route.detailed` ended before it was clean. The message names the rule that stopped it (`iterations`: the last row of the table of the repair that runs is done; `settled`: an ECO has no changed net open and no more violations than the design had before the change, and some are left; `open`: an ECO has no violation left but a changed net is still open, and the rows from 3 on, which run only at violations, do not route it again), the level of effort, the last iteration and the violations of that iteration. The state with the fewest violations is kept. A higher `effort` runs more rows; a lower one stops sooner. Severity: note.",
+        explanation: "The repair of `route.detailed` ended before it was clean. The message names the rule that stopped it (`iterations`: the last row of the table of the repair that runs is done; `settled`: an ECO has no changed net open and no more violations than the design had before the change, and some are left; `open`: an ECO has no violation left but a changed net is still open, and the rows from 3 on, which run only at violations, do not route it again; `stall`: no progress over a block of rows, see `RTE0085`), the level of effort, the last iteration and the violations of that iteration. The state with the fewest violations is kept. A higher `effort` runs more rows; a lower one stops sooner. Severity: note.",
     },
     CodeInfo {
         code: LAYERS_CUT,

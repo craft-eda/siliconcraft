@@ -84,6 +84,7 @@ pub(super) fn options() -> DetailedOptions {
         access_points: true,
         access_cost: 0,
         repair_access: false,
+        stall: crate::detailed::stall::StallRule::OFF,
         iterations: 0,
     }
 }

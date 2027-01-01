@@ -146,13 +146,37 @@ pub(super) fn last_row_of(level: Effort, k: &RouteDetailedKnobs, v: &KnobValues)
     }
 }
 
+/// The stall rule of the repair from the knobs.
+pub(super) fn stall_of(k: &RouteDetailedKnobs) -> sc_route::detailed::stall::StallRule {
+    sc_route::detailed::stall::StallRule {
+        violations: u64::try_from(k.stall_violations).unwrap_or(0),
+        share: k.stall_share,
+    }
+}
+
+/// The warning of a repair that the stall rule stopped: the row, the two counts and the knobs.
+pub(super) fn stall_note(
+    r: &RepairReport,
+    rule: &sc_route::detailed::stall::StallRule,
+) -> Option<Diagnostic> {
+    let s = r.stall?;
+    Some(Diagnostic::new(
+        sc_route::codes::REPAIR_STALL,
+        format!(
+            "the repair stopped after row {} because the least count of violations, {}, fell by less than {} of the {} at the end of the block before (`route.detailed.stall_violations` {}, `route.detailed.stall_share` {})",
+            s.row, s.best, rule.share, s.before, rule.violations, rule.share
+        ),
+    ))
+}
+
 /// Why the repair stopped.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct StopOut {
     /// The rule: `clean`, `iterations` (the last row of the table that
     /// runs is done), `settled` (`route.eco`: no changed net is open and no more violations than
-    /// before the change), `open` (`route.eco`: no violation is left but a changed net is still open)
-    /// or `cancelled` (a cancel stopped it; the best state of the iterations that ended is
+    /// before the change), `open` (`route.eco`: no violation is left but a changed net is still open),
+    /// `stall` (no progress over a block of rows, `route.detailed.stall_violations`) or
+    /// `cancelled` (a cancel stopped it; the best state of the iterations that ended is
     /// kept).
     pub rule: String,
     /// The last iteration that ran; 0 is row 0, the first routes.
@@ -1194,7 +1218,7 @@ route.detailed -label detailed
         .with_diagnostics(&[
             "GRD0001", "GRD0002", "GRD0014", "GRD0017", "RTE0012", "RTE0013", "RTE0014",
             "RTE0015", "RTE0016", "RTE0017", "RTE0018", "RTE0020", "RTE0021",
-            "RTE0022", "RTE0023", "RTE0024", "RTE0025", "RTE0041", "RTE0042", "RTE0043", "RTE0044", "RTE0051", "RTE0078", "PLC0001", "IO0002", "KRN0002", "KRN0003",
+            "RTE0022", "RTE0023", "RTE0024", "RTE0025", "RTE0041", "RTE0042", "RTE0043", "RTE0044", "RTE0051", "RTE0078", "RTE0085", "PLC0001", "IO0002", "KRN0002", "KRN0003",
             "DRC0020", "DRC0021", "DRC0090", "DRC0101", "DRC0102", "DRC0103", "DRC0104", "DRC0105", "DRC0106",
         ])
         .with_summary(&[
@@ -1269,6 +1293,7 @@ route.detailed -label detailed
             access_cost: clamp(knobs.access_cost),
             repair_access: knobs.repair_access,
             iterations: last_row,
+            stall: stall_of(&knobs),
         };
         let units = sc_route::RowUnits {
             dbu_per_um: libs.dbu_per_micron(),
@@ -1334,6 +1359,9 @@ route.detailed -label detailed
                 ),
             ));
         } else if r.repair.stop != RepairStop::Clean {
+            if let Some(n) = stall_note(&r.repair, &o.stall) {
+                ctx.env.emit(n);
+            }
             ctx.env.emit(Diagnostic::new(
                 REPAIR_STOP,
                 format!(

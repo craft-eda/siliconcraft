@@ -665,6 +665,11 @@ const ROUTE_DETAILED_ITER: Kind = Kind {
             class: StopClass::GaveUp,
         },
         Stop {
+            code: "stall",
+            text: "no progress over a block of rows",
+            class: StopClass::GaveUp,
+        },
+        Stop {
             code: "cancelled",
             text: "cancelled; the best state of the iterations that ended is kept",
             class: StopClass::GaveUp,

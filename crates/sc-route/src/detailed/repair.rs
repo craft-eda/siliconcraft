@@ -43,7 +43,9 @@
 //! 6. The regions of the check whose shapes changed are checked again; the others keep their
 //!    violations.
 //!
-//! **Stop.** No violation left, or the last row of the table (`iterations`, at most row 64). The
+//! **Stop.** No violation left, or the last row of the table (`iterations`, at most row 64), or
+//! no progress over a block of rows (`stall.rs`, checked before each row from the counts of the
+//! rows before it). The
 //! state with the fewest violations is kept and restored at the end. A cancel of the job stops
 //! the repair at its next check (before each clip, plan, claim and check window of a colour, and
 //! inside a clip every 1024 nodes of a search, see `SearchWork::watch`):
@@ -220,6 +222,9 @@ pub enum RepairStop {
     /// An ECO has no violation of its own left, but a changed net is still open and no row
     /// is left that routes it again.
     Open,
+    /// No progress over a block of rows (`route.detailed.stall_violations`,
+    /// `route.detailed.stall_share`, [`super::stall`]); the best state is kept.
+    Stall,
 }
 
 impl RepairStop {
@@ -232,6 +237,7 @@ impl RepairStop {
             Self::Iterations => "iterations",
             Self::Cancelled => "cancelled",
             Self::Open => "open",
+            Self::Stall => "stall",
         }
     }
 }
@@ -278,6 +284,8 @@ pub struct RepairReport {
     pub busy_ns: Vec<u64>,
     /// The last iteration that ran.
     pub stop_iteration: u32,
+    /// The figures of the stall rule when it stopped the repair.
+    pub stall: Option<super::stall::Stall>,
     /// The counters of the iterations.
     pub search: Counters,
     /// The counters of each iteration, indexed like `iterations` (rows that were not run by this
@@ -4246,6 +4254,14 @@ impl Repair<'_> {
                 let Some(row) = strategy::row_of(k) else {
                     break;
                 };
+                // The stall rule reads the counts of the rows before this one, which a resumed
+                // run has from its file, so it stops at the row of the run that saved it.
+                let counts: Vec<u64> = report.iterations.iter().map(|i| i.violations).collect();
+                if let Some(s) = super::stall::check(&counts, &o.stall) {
+                    report.stop = RepairStop::Stall;
+                    report.stall = Some(s);
+                    break;
+                }
                 #[allow(
                     clippy::disallowed_methods,
                     reason = "the wall time of an iteration goes to a metric and never to a result"
@@ -6648,6 +6664,7 @@ mod tests {
             access_points: true,
             access_cost: 0,
             repair_access: false,
+            stall: crate::detailed::stall::StallRule::OFF,
             iterations: 7,
         }
     }

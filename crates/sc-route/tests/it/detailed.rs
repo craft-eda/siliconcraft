@@ -15,6 +15,7 @@ use sc_drc::{Class, Engine, Owner, Partition, Rule, Scope, Shape, Store, Tech};
 use sc_kernel::Job;
 use sc_route::access::{AccessVia, Piece};
 use sc_route::detailed::repair::{RepairIter, RepairStop};
+use sc_route::detailed::stall::StallRule;
 use sc_route::detailed::strategy::{RipUp, TABLE};
 use sc_route::detailed::{
     DetailedInput, DetailedLayer, DetailedNet, DetailedOptions, DetailedResult, RoutedNet,
@@ -95,6 +96,7 @@ pub(crate) fn options() -> DetailedOptions {
         access_points: true,
         access_cost: 0,
         repair_access: true,
+        stall: sc_route::detailed::stall::StallRule::OFF,
         iterations: 0,
     }
 }
@@ -666,6 +668,79 @@ fn a_violation_no_route_can_clear_stops_the_repair_on_the_best_state() {
     );
     // The routes returned are those of the best state.
     assert_eq!(rules_with(&t, &i, &r, vec![block]).len() as u64, least);
+}
+
+/// A pin under a blockage, so that every row leaves violations, and the options that stop on any
+/// stall: the floor 1 and a share of 1, which a best count above 0 never reaches.
+fn stuck() -> (DetailedInput, Tech, Store, Shape, DetailedOptions) {
+    let block = Shape {
+        layer: 0,
+        owner: Owner::Blockage(0),
+        rect: rect(1750, 450, 1950, 550),
+        class: Class::Fixed,
+    };
+    let i = input(
+        1,
+        vec![
+            net(1, vec![term(100, 500, 0), term(1900, 500, 0)]),
+            net(2, vec![term(700, 500, 0), term(1300, 500, 0)]),
+        ],
+    );
+    let t = tech(|_| {});
+    let e = store_of(t.clone(), vec![block]);
+    let o = DetailedOptions {
+        stall: StallRule {
+            violations: 1,
+            share: 1.0,
+        },
+        ..cheap(40)
+    };
+    (i, t, e, block, o)
+}
+
+#[test]
+fn a_stalled_repair_stops_at_the_end_of_a_block_and_keeps_its_best_state() {
+    let (i, t, e, block, o) = stuck();
+    let r = pass(&i, &e, &o);
+    let rep = &r.repair;
+    assert_eq!(rep.stop, RepairStop::Stall, "{rep:?}");
+    let s = rep.stall.expect("the figures of the stall");
+    assert_eq!(s.row, 24);
+    assert_eq!(rep.stop_iteration, 24);
+    assert_eq!(rep.iterations.len(), 25, "rows 0 to 24 ran and no more");
+    let counts: Vec<u64> = rep.iterations.iter().map(|x| x.violations).collect();
+    assert_eq!(s.best, *counts.iter().min().unwrap());
+    assert_eq!(s.before, *counts[..=16].iter().min().unwrap());
+    assert!(s.best > 0);
+    // The state kept is the best one, as for every other end.
+    assert_eq!(rep.iterations[rep.best as usize].violations, s.best);
+    assert_eq!(rules_with(&t, &i, &r, vec![block]).len() as u64, s.best);
+    // Off, the same run goes on to its last row.
+    let off = DetailedOptions {
+        stall: StallRule::OFF,
+        ..o
+    };
+    let all = pass(&i, &e, &off);
+    assert_eq!(all.repair.stop, RepairStop::Iterations);
+    assert_eq!(all.repair.iterations.len(), 41);
+    assert_eq!(all.repair.stall, None);
+}
+
+#[test]
+fn a_run_resumed_at_the_end_of_a_block_stops_where_the_run_that_saved_it_stopped() {
+    let (i, _, e, _, o) = stuck();
+    let (full, files) = saving(&i, &e, &o, 1);
+    assert_eq!(full.2, RepairStop::Stall);
+    assert_eq!(files.len(), 25, "a file after each of the rows 0 to 24");
+    let violations = |x: &Outcome| x.4.iter().map(|r| r.violations).collect::<Vec<_>>();
+    // From the file of row 24 no row runs; from an earlier file the rows run up to row 24.
+    for (k, rows_run) in [(24u32, 0usize), (22, 2)] {
+        let (got, seen) = resumed(&i, &e, &o, &files[k as usize].1, k + 1, 1).unwrap();
+        assert_eq!(seen.len(), 1 + rows_run, "rows reported, after {k}");
+        assert_eq!((got.2, got.3), (full.2, full.3), "stop and best, after {k}");
+        assert_eq!(got.0, full.0, "routes, after {k}");
+        assert_eq!(violations(&got), violations(&full), "violations, after {k}");
+    }
 }
 
 /// 120 random two-pin nets on eight layers, with a spacing rule on the first.

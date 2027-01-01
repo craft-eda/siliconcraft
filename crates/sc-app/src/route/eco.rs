@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use super::check::{RuleCount, check_design, rule_counts, tally, violations_text};
 use super::detailed::{
     PHASES, Prepared, Replace, StopOut, commit, effort_of, emit_iteration, last_row_of, prepare,
-    stop_of,
+    stall_note, stall_of, stop_of,
 };
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
@@ -248,7 +248,7 @@ route.eco -label eco
         )]})
         .with_see_also(&["route.detailed", "route.check", "route.global"])
         .with_diagnostics(&[
-            "RTE0023", "RTE0041", "RTE0078", "RTE0060", "RTE0061", "RTE0062", "RTE0012", "RTE0013",
+            "RTE0023", "RTE0041", "RTE0078", "RTE0085", "RTE0060", "RTE0061", "RTE0062", "RTE0012", "RTE0013",
             "RTE0014", "RTE0020", "RTE0021", "RTE0022", "RTE0024", "IO0002", "KRN0002", "KRN0003",
             "DRC0090",
         ])
@@ -509,7 +509,9 @@ pub(super) fn run_held(
     }
     let stop = stop_of(&r.result.repair);
     if r.result.repair.stop != RepairStop::Clean {
-        ctx.env.emit(stop_note(effort, &stop));
+        for n in stop_notes(effort, &stop, &r.result.repair, &o.stall) {
+            ctx.env.emit(n);
+        }
     }
     // What was found.
     let gone = gone_nets(&wiring, &input, &unaccessed);
@@ -614,6 +616,7 @@ fn detailed_options(
         access_cost: clamp(knobs.access_cost),
         repair_access: knobs.repair_access,
         iterations: last_row_of(effort, knobs, values),
+        stall: stall_of(knobs),
     }
 }
 
@@ -765,9 +768,16 @@ fn eco_inputs(d: &Design) -> Result<EcoInputs<'_>, Diagnostic> {
     Ok(EcoInputs { g, libs, wiring })
 }
 
-/// The note of a repair that stopped before it was clean.
-fn stop_note(effort: sc_route::detailed::Effort, stop: &StopOut) -> Diagnostic {
-    Diagnostic::new(
+/// The notes of a repair that stopped before it was clean: the warning of the stall rule when
+/// it ended the repair, then the stop.
+fn stop_notes(
+    effort: sc_route::detailed::Effort,
+    stop: &StopOut,
+    repair: &sc_route::detailed::repair::RepairReport,
+    rule: &sc_route::detailed::stall::StallRule,
+) -> Vec<Diagnostic> {
+    let stall = stall_note(repair, rule);
+    let stopped = Diagnostic::new(
         REPAIR_STOP,
         format!(
             "the repair stopped at iteration {} by the rule `{}` at effort `{}` with {} violations",
@@ -776,7 +786,8 @@ fn stop_note(effort: sc_route::detailed::Effort, stop: &StopOut) -> Diagnostic {
             effort.name(),
             stop.violations
         ),
-    )
+    );
+    stall.into_iter().chain([stopped]).collect()
 }
 
 /// Writes the violations to `path` when a file is asked for, notes their count per rule and

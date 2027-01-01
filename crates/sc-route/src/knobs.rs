@@ -264,5 +264,16 @@ sc_api::knobs! {
         /// `save_rows` wrote after the row before it. The earlier rows do not run again, and the rows from here on give the routes and the counts of the run that
         /// saved the file, at any thread count. 0 runs from row 0.
         start_row: i64 = 0, range(0, 64), proposed, experimental, semantic;
+        /// The stall rule of the repair: after the last row of a block of rows (the rows from
+        /// one row that rips up every net to the row before the next), the repair stops when
+        /// the least count of violations so far is at least this value and fell by less than
+        /// `route.detailed.stall_share` of the least count at the end of the block before.
+        /// 0 switches the rule off. The detailed router of the reference flow has no such
+        /// rule. Proposed: our own value, see the detailed routing page.
+        stall_violations: i64 = 1000, range(0, 1_000_000_000), proposed, experimental, semantic;
+        /// The share of the least count at the end of the block before by which the least
+        /// count must fall over a block for the repair to go on (`route.detailed.stall_violations`).
+        /// Proposed: our own value, see the detailed routing page.
+        stall_share: f64 = 0.05, range(0.0, 1.0), proposed, experimental, semantic;
     }
 }

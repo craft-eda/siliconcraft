@@ -1,0 +1,4 @@
+subject = "feat(route): detailed routing stops a repair that makes no progress over a block of rows"
+date = "2027-01-01"
+text = "route.detailed ends the repair after a block of rows whose least violation count is at least route.detailed.stall_violations and fell by less than route.detailed.stall_share of the count at the end of the block before; the state kept is the best one, so only the rows run and the route time change, and a design that is not routed stops after row 32 instead of row 64."
+stages = ["routing"]

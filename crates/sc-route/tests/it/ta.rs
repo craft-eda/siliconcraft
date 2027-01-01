@@ -86,6 +86,7 @@ fn options() -> DetailedOptions {
         access_points: true,
         access_cost: 0,
         repair_access: false,
+        stall: sc_route::detailed::stall::StallRule::OFF,
         iterations: 0,
     }
 }

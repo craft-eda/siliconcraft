@@ -37,6 +37,7 @@ pub(crate) mod pins;
 pub(crate) mod prep;
 pub mod repair;
 pub mod saved;
+pub mod stall;
 pub mod strategy;
 pub(crate) mod window;
 
@@ -168,6 +169,8 @@ pub struct DetailedOptions {
     /// The last row of the table of the repair that runs (`strategy::TABLE`); 0 runs row 0
     /// only.
     pub iterations: u32,
+    /// The stall rule (`stall::StallRule`); `StallRule::OFF` runs the whole table.
+    pub stall: stall::StallRule,
 }
 
 /// How much the repair spends before it stops.
