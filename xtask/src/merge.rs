@@ -3,15 +3,15 @@
 //! The work happens in a dedicated worktree (git config `sc.mergeWorktree`, default
 //! `<main checkout>/.claude/worktrees/merge`), so its `target/` stays warm between merges. The
 //! branches are cherry-picked on `origin/main` one after the other; a branch that conflicts is
-//! dropped from the batch. `cargo xtask ci --quick` (the cheap checks, clippy of the
+//! dropped from the batch. `cargo xtask ci --quick` (the cheap checks, clippy and rustdoc of the
 //! workspace, the tests of the changed crates) runs once over the stack. On a failure
 //! the batch is halved until the failing branches are found (the test-result cache makes the
 //! reruns cheap); they are dropped and the rest lands. If `origin/main` did not move, the head
 //! commit gets `[skip ci]` (the tree is the tested tree; left out when the batch changes docs
 //! inputs, so the GitHub run publishes the docs site) and is pushed; otherwise the stack is
 //! rebuilt on the new `origin/main`. When every branch still picks cleanly, the stack gets only
-//! `cargo xtask ci --recheck` (clippy of the workspace and the cheap checks, no tests) and is
-//! pushed; a branch that conflicts is dropped, and a failing recheck sends the batch through the
+//! `cargo xtask ci --recheck` (clippy and rustdoc of the workspace and the cheap checks, no
+//! tests) and is pushed; a branch that conflicts is dropped, and a failing recheck sends the batch through the
 //! quick gate again. This is bounded by a number of rebuilds.
 //!
 //! One merge runs at a time per user and host. The run takes two exclusive `File::lock`s on a
