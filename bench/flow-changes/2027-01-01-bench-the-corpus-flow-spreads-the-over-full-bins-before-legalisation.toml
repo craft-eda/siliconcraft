@@ -1,0 +1,4 @@
+subject = "feat(bench): the corpus flow spreads the over-full bins before legalisation"
+date = "2027-01-01"
+text = "A global placement with the incremental start (step `respread`) runs between the placed optimisation and legalisation. It spreads the bins that the optimisation left over-full and keeps the other cells near where they are. On ibex.minimal ASAP7 at 700 ps the achieved period after the placement steps is 9 to 14 ps shorter at five periods and the largest move of legalisation falls from 5.4 um to 0.8 um; on cv32e40p.default ASAP7 at 1000 ps it is 1 to 4 ps shorter at four of five periods. The designs that meet their period still meet it. The wirelength after placement is 1 to 9 percent shorter."
+stages = ["placement", "cts", "routing"]
