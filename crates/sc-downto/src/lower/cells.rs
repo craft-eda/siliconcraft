@@ -17,6 +17,7 @@ use sc_frontend::cells::{BlackBoxes, CellPort, Cells, Dir, Library, Standing};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use super::drivers::Sides;
 use super::emit::Place;
 use super::inst::{Formal, Interface};
 use super::shape::{self, Entry, Shape};
@@ -142,7 +143,7 @@ fn spelled<'n>(name: &str, all: impl Iterator<Item = &'n str> + Clone) -> Option
     found
 }
 
-fn location(at: Place<'_>) -> Location {
+pub(super) fn location(at: Place<'_>) -> Location {
     Location::Span {
         file: at.path.to_string(),
         start: at.start.into(),
@@ -201,8 +202,9 @@ impl<'a> Build<'a> {
             let dir = match formal.mode {
                 Mode::In => Dir::In,
                 Mode::Out | Mode::Buffer => Dir::Out,
-                Mode::Inout | Mode::Linkage => {
-                    self.log.report(at, without_direction(formal.mode));
+                Mode::Inout => Dir::InOut,
+                Mode::Linkage => {
+                    self.log.report(at, LINKAGE);
                     is_bad = true;
                     continue;
                 }
@@ -229,6 +231,8 @@ impl<'a> Build<'a> {
             Ok(made) => Ok(Interface {
                 module: made.word,
                 ports: formals,
+                is_cell: true,
+                sides: Sides::default(),
             }),
             Err(d) => {
                 boxes.errors.push(d);
@@ -371,6 +375,7 @@ impl<'a> Log<'a> {
             Ok(Formal {
                 name: name.to_owned(),
                 mode,
+                declared: None,
                 shape,
                 default,
             })
@@ -382,15 +387,6 @@ impl<'a> Log<'a> {
                 Err(Stop)
             }
         }
-    }
-}
-
-/// The refusal of a mode that is neither in nor out.
-pub(super) fn without_direction(mode: Mode) -> &'static str {
-    if mode == Mode::Linkage {
-        LINKAGE
-    } else {
-        "port of mode inout"
     }
 }
 

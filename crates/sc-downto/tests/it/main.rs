@@ -1,10 +1,12 @@
 //! Integration tests of `sc-downto`: elaboration and the exchange through the linked `downto`
 //! library.
 
+mod buses;
 mod cells;
 mod clocked;
 mod deep;
 mod differential;
+mod drivers;
 mod elaborate;
 mod exchange;
 mod generated;
@@ -16,6 +18,7 @@ mod libs;
 mod machine;
 mod meaning;
 mod options;
+mod pads;
 mod render;
 mod scaling;
 mod sequential;
@@ -23,4 +26,5 @@ mod sequential;
 mod sim;
 mod state;
 mod unsupported;
+mod wires;
 mod word;

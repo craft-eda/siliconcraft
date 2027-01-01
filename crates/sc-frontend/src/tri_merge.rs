@@ -131,7 +131,7 @@ pub fn merge(
     }
     // The first driver never differs from the chain where it is enabled.
     let mut clashes = Vec::with_capacity(init.len());
-    for d in drivers.iter().skip(1) {
+    for d in drivers.iter().copied().skip(1) {
         clashes.push(differs(d, chain, width, emit)?);
     }
     let clash = if let [one] = clashes.as_slice() {
@@ -169,7 +169,7 @@ pub fn merge(
 
 /// The bits, `width` of them, on which driver `d` is enabled and differs from `chain`.
 fn differs(
-    d: &Driver,
+    d: Driver,
     chain: ValueId,
     width: u32,
     emit: &mut dyn FnMut(OpSpec<'_>) -> Result<ValueId, Diagnostic>,
@@ -305,7 +305,8 @@ pub struct Site<'a> {
 
 impl Site<'_> {
     /// The words with the place: `<what> at <file>:<start>..<end>`.
-    fn words(&self) -> String {
+    #[must_use]
+    pub fn words(&self) -> String {
         match &self.at {
             Location::Span { file, start, end } => {
                 format!("{} at {file}:{start}..{end}", self.what)

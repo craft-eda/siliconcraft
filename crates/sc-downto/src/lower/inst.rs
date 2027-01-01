@@ -12,17 +12,20 @@ use downto::design::{
     RegionKind, Segment, Selector, SpanId, TypeId, Value,
 };
 use downto::word::{Assignment, Associated, Expr, ExprKind, Refused, WordUnit};
-use sc_word::{OpSpec, ValueId, WModuleId};
+use sc_frontend::pads::input_partly_on_pad;
+use sc_word::{OpId, OpSpec, ValueId, WModuleId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use super::cells::{Standin, without_direction};
+use super::cells::Standin;
+use super::drivers::Sides;
 use super::emit::Place;
 use super::expr::Node;
 use super::nets::{Net, Part};
 use super::shape::{Entry, Shape};
 use super::unit::{Body, explanation, id};
 use super::{Build, Log, R, Stop};
+use crate::LINKAGE;
 use crate::vhdl::{ordinals, prefix};
 
 /// The type of an expression whose type nothing looks at. It is in no table.
@@ -35,14 +38,21 @@ const NOTHING: u32 = u32::MAX;
 pub(super) struct Interface {
     pub(super) module: WModuleId,
     /// The ports in the order of the port clause. The packed parts of those of one direction are
-    /// the inputs or the outputs of the module, in order.
+    /// the inputs, the outputs or the `inout` ports of the module, in order.
     pub(super) ports: Vec<Formal>,
+    /// Whether it is a library cell.
+    pub(super) is_cell: bool,
+    /// What the values at the inputs and the outputs can be.
+    pub(super) sides: Sides,
 }
 
 /// A port of a module.
 pub(super) struct Formal {
     pub(super) name: String,
+    /// The mode that the port has in the module: one on a pad wire is `inout`.
     pub(super) mode: Mode,
+    /// The mode of its declaration in words if that is another.
+    pub(super) declared: Option<&'static str>,
     pub(super) shape: Rc<Shape>,
     /// The cells of the default value of its declaration.
     pub(super) default: Option<Vec<u8>>,
@@ -59,6 +69,10 @@ pub(super) struct Links<'a> {
 pub(super) struct Tie<'a> {
     pub(super) to: End,
     pub(super) from: ExprId,
+    /// The signal of the port.
+    pub(super) port: ObjectId,
+    /// Whether the two are one wire, and neither drives the other.
+    pub(super) is_inout: bool,
     pub(super) at: Place<'a>,
     /// What `to` is, once the names have their values; `None` if that has a report.
     pub(super) part: Option<Part>,
@@ -221,9 +235,9 @@ impl<'a> Linker<'_, 'a> {
         let mut all = Vec::with_capacity(ports.len());
         for port in ports {
             let object = &objects[port.object.index()];
-            if !is_output(port.mode) && port.mode != Mode::In {
+            if port.mode == Mode::Linkage {
                 let at = self.place(object.span).unwrap_or(at);
-                self.log().report(at, without_direction(port.mode));
+                self.log().report(at, LINKAGE);
             }
             all.push(Port {
                 object: port.object,
@@ -370,7 +384,7 @@ impl<'a> Linker<'_, 'a> {
                     };
                     (to, actual)
                 }
-                Mode::Out | Mode::Buffer => {
+                Mode::Out | Mode::Buffer | Mode::Inout => {
                     let of_actual = self.word.exprs[actual.index()].ty;
                     let from = self.part(port.object, &connection.part, span);
                     (
@@ -384,11 +398,13 @@ impl<'a> Linker<'_, 'a> {
                     continue;
                 }
                 // Reported at the port.
-                Mode::Inout | Mode::Linkage => continue,
+                Mode::Linkage => continue,
             };
             self.links.ties.push(Tie {
                 to,
                 from,
+                port: port.object,
+                is_inout: port.mode == Mode::Inout,
                 at,
                 part: None,
             });
@@ -573,13 +589,28 @@ impl<'a> Body<'_, 'a> {
     /// Finds what each association drives.
     pub(super) fn ends(&mut self) {
         let mut ties = std::mem::take(&mut self.links.ties);
+        let placed = std::mem::take(&mut self.links.placed);
         for tie in &mut ties {
-            tie.part = self.end(tie).ok();
+            tie.part = self.end(tie, &placed).ok();
         }
         self.links.ties = ties;
+        self.links.placed = placed;
     }
 
-    fn end(&mut self, tie: &Tie<'a>) -> R<Part> {
+    fn end(&mut self, tie: &Tie<'a>, placed: &[Placed<'a>]) -> R<Part> {
+        if tie.is_inout {
+            let from = self.made[tie.from.index()].as_ref();
+            let is_name = from.is_some_and(|val| {
+                let node = val.as_ref().map(|val| val.node);
+                matches!(node, Ok(Node::Net { .. } | Node::Null))
+            });
+            if !is_name {
+                return self.refuse(
+                    tie.at,
+                    "conversion of a port of mode inout that changes bits",
+                );
+            }
+        }
         let (object, low, shape) = match &tie.to {
             End::Port { object, part } => {
                 let net = self.net(*object, tie.at)?;
@@ -593,6 +624,10 @@ impl<'a> Body<'_, 'a> {
                 match val.map(|val| (val.node, val.shape)) {
                     Some((Node::Net { object, low }, shape)) => (object, low, shape),
                     Some((Node::Null, shape)) => (NOTHING, 0, shape),
+                    _ if tie.is_inout => {
+                        self.no_name(tie, placed);
+                        return Err(Stop);
+                    }
                     _ => {
                         let text = "actual of an output that is not the static name of a signal";
                         return self.refuse(tie.at, text);
@@ -604,8 +639,9 @@ impl<'a> Body<'_, 'a> {
     }
 
     /// Makes the instances, when the signals that they read have their values.
-    pub(super) fn instances(&mut self) -> R<()> {
-        for placed in std::mem::take(&mut self.links.placed) {
+    pub(super) fn instances(&mut self) -> R<Vec<(Placed<'a>, OpId)>> {
+        let mut all = Vec::with_capacity(self.links.placed.len());
+        for mut placed in std::mem::take(&mut self.links.placed) {
             let at = placed.at;
             let mut args = Vec::new();
             for (object, port) in placed.ports(|mode| mode == Mode::In) {
@@ -613,7 +649,18 @@ impl<'a> Body<'_, 'a> {
                     let text = format!("port `{}` of which a part has no actual", port.name);
                     return self.refuse(at, text);
                 }
+                let on_wire = self.wires.loads(object);
+                if on_wire > 0 && on_wire < port.shape.width() {
+                    let error = input_partly_on_pad(&port.name, &placed.name);
+                    self.pad_error(at, error);
+                    return Err(Stop);
+                }
                 for leaf in port.shape.leaves() {
+                    if on_wire > 0 {
+                        // The pin is a load of the wire, and the operand has no value.
+                        args.push(self.ops.undef(leaf.width, at)?);
+                        continue;
+                    }
                     args.push(self.read(object, leaf.low, leaf.width, at)?);
                 }
             }
@@ -624,9 +671,10 @@ impl<'a> Body<'_, 'a> {
             };
             let op = self.ops.op(spec, at)?;
             let results = self.ops.ir.op_results(op).map(ValueId::new);
-            self.replaced
-                .extend(placed.outputs.into_iter().zip(results));
+            let outputs = std::mem::take(&mut placed.outputs);
+            self.replaced.extend(outputs.into_iter().zip(results));
+            all.push((placed, op));
         }
-        Ok(())
+        Ok(all)
     }
 }

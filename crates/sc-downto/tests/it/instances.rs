@@ -818,9 +818,7 @@ fn a_port_map_without_a_form_is_refused_at_its_place() {
         library ieee; use ieee.std_logic_1164.all;
         entity wide is port (a : in std_ulogic_vector(2 downto 0);
           y : out std_ulogic_vector(2 downto 0)); end;
-        architecture rtl of wide is begin y <= a; end;
-        library ieee; use ieee.std_logic_1164.all;
-        entity pad is port (p : inout std_logic); end; architecture rtl of pad is begin end;";
+        architecture rtl of wide is begin y <= a; end;";
     let function = "function f (x : std_ulogic) return std_ulogic is begin return not x; end;";
     refused_with(
         leaf,
@@ -838,7 +836,8 @@ fn a_port_map_without_a_form_is_refused_at_its_place() {
             (
                 "signal s : std_logic;",
                 "l : entity work.leaf port map (a => clk, y => s); s <= a(0); q <= s;",
-                "signal `s` with several drivers @ s",
+                "signal `s` with several drivers, of which one is always on: the \
+                 assignment at top.vhd:820..830 and the port map at top.vhd:816..817 @ s",
             ),
             (
                 "",
@@ -861,14 +860,9 @@ fn a_port_map_without_a_form_is_refused_at_its_place() {
                 "attribute `keep` @ keep",
             ),
             (
-                "signal s : std_logic;",
-                "l : entity work.pad port map (s);",
-                "port of mode inout @ p",
-            ),
-            (
                 "",
                 "b : block port (p : inout std_ulogic); port map (p => q); begin end block;",
-                "port of mode inout @ p",
+                "port of mode inout of a block that is on no pad wire @ p",
             ),
             (
                 "",
@@ -889,7 +883,7 @@ fn a_port_map_without_a_form_is_refused_at_its_place() {
 fn every_unit_of_one_run_is_reported() {
     let leaf = "library ieee; use ieee.std_logic_1164.all;
         entity leaf is port (a : in std_ulogic; y : out std_ulogic); end;
-        architecture rtl of leaf is begin y <= a when a = '1' else 'Z'; end;
+        architecture rtl of leaf is begin y <= a and 'X'; end;
         library ieee; use ieee.std_logic_1164.all; use ieee.numeric_std.all;
         entity power is port (a : in unsigned(3 downto 0); y : out std_ulogic); end;
         architecture rtl of power is begin y <= '1' when 5 ** to_integer(a) = 5 else '0'; end;";
@@ -907,7 +901,7 @@ fn every_unit_of_one_run_is_reported() {
     assert_eq!(
         refused(&text, "top"),
         [
-            "three-state driver @ y <= a when a = '1' else 'Z';",
+            "operation on a metavalue @ a and 'X'",
             "exponentiation that is not static @ 5 ** to_integer(a)",
             "call of a user subprogram @ q",
             "call of a user subprogram @ v(1)",

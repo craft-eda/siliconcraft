@@ -438,6 +438,20 @@ pub(super) enum Entry {
     Bad(String),
 }
 
+impl Entry {
+    /// Whether the values are packed bits, the left one the most significant.
+    pub(super) fn is_vector(&self) -> bool {
+        let of = |shape: &Shape| matches!(shape, Shape::Vector { .. });
+        match self {
+            Self::Known(shape) => of(shape),
+            Self::Open { elem, signed, .. } => {
+                array(elem, *signed, Dim::down(1)).is_ok_and(|shape| of(&shape))
+            }
+            Self::Bad(_) => false,
+        }
+    }
+}
+
 /// The shapes of the types of a unit, by [`TypeId`]. A type stands after those it is made of.
 pub(super) fn table(du: &DesignUnit, word: &WordUnit) -> Vec<Entry> {
     let count = du.unit.types.len() + word.types.len();

@@ -720,16 +720,6 @@ fn a_construct_without_a_form_is_named_at_its_place() {
     check_refused(&[
         (
             "",
-            "q <= a(0) when clk else 'Z';",
-            "three-state driver @ q <= a(0) when clk else 'Z';",
-        ),
-        (
-            "",
-            "b : block (clk = '1') begin q <= a(0); end block;",
-            "guarded block @ b",
-        ),
-        (
-            "",
             "process begin wait for 1 ns; q <= a(0); end process;",
             "the process waits for a time (DT0707) @ wait for 1 ns;",
         ),
@@ -750,7 +740,8 @@ fn a_construct_without_a_form_is_named_at_its_place() {
         (
             "signal s : std_logic;",
             "s <= clk; s <= a(0); q <= s;",
-            "signal `s` with several drivers @ s",
+            "signal `s` with several drivers, of which one is always on: the assignment at \
+             top.vhd:361..370 and the assignment at top.vhd:371..381 @ s",
         ),
         (
             "signal s, t : std_ulogic;",
@@ -806,7 +797,6 @@ fn an_operation_without_a_form_is_named_at_its_place() {
             "choice of 'L' or 'H' without that of '0' or '1' \
              @ with a(0) select q <= '1' when 'H', '0' when others;",
         ),
-        ("", "q <= 'Z';", "'Z' where no three-state driver is @ 'Z'"),
         (
             "",
             "v <= to_x01z(a(3 downto 1) & 'Z');",
@@ -925,7 +915,6 @@ fn a_package_instance_beyond_the_limit_is_refused() {
 #[test]
 fn a_port_without_a_direction_or_bits_is_refused() {
     for (port, want) in [
-        ("p : inout std_ulogic", "port of mode inout @ p"),
         ("p : linkage std_ulogic", "port of mode linkage @ p"),
         ("p : in real", "signal `p`: floating type @ p"),
         ("p : in time", "signal `p`: physical type @ p"),

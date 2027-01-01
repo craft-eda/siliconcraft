@@ -34,7 +34,7 @@ pub(super) struct Stores {
     /// The value that the store in hand keeps.
     held: Option<Val>,
     /// For each region, which block of its `for` generate statement it is.
-    ordinals: Vec<usize>,
+    pub(super) ordinals: Vec<usize>,
     /// For each process, how many process statements are before it in the order of elaboration,
     /// where the processes of a block come before the blocks in it. A concurrent statement has no
     /// variable that stores.
@@ -110,6 +110,14 @@ impl Stores {
     }
 }
 
+/// Whether an item is a register or latch.
+pub(super) fn is_store(item: &Item) -> bool {
+    matches!(
+        item.kind,
+        ItemKind::Register { .. } | ItemKind::Latch { .. }
+    )
+}
+
 /// The expressions that an item uses, and what of each becomes that of a signal.
 pub(super) fn used(item: &Item) -> Vec<(ExprId, Copied)> {
     use Copied::{Nothing, Whole};
@@ -129,9 +137,9 @@ pub(super) fn used(item: &Item) -> Vec<(ExprId, Copied)> {
             let clocks = clocks.flat_map(|c| [(c.edge.clock, Nothing), (c.data, Whole)]);
             arms.chain(clocks).collect()
         }
-        ItemKind::Latch { enable, data, .. } => vec![(*enable, Nothing), (*data, Whole)],
-        // Refused.
-        ItemKind::Tristate { .. } => Vec::new(),
+        ItemKind::Latch { enable, data, .. } | ItemKind::Tristate { enable, data, .. } => {
+            vec![(*enable, Nothing), (*data, Whole)]
+        }
     }
 }
 
@@ -162,10 +170,7 @@ impl<'a> Body<'_, 'a> {
     fn name_cells(&mut self) {
         let mut own: BTreeMap<ObjectId, String> = BTreeMap::new();
         for item in &self.word.items {
-            if !matches!(
-                item.kind,
-                ItemKind::Register { .. } | ItemKind::Latch { .. }
-            ) {
+            if !is_store(item) {
                 continue;
             }
             let (id, process) = match item.target.of {

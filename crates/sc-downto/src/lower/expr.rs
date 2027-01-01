@@ -93,6 +93,23 @@ pub(super) fn of_operands(unit: &Unit, kind: &ExprKind, copied: Copied) -> Copie
     }
 }
 
+/// Whether an expression only moves its operands to places that are static, so that a static
+/// element of its value is known to be one of theirs.
+pub(super) fn is_move(kind: &ExprKind) -> bool {
+    matches!(
+        kind,
+        ExprKind::Design(
+            DesignKind::Convert(_)
+                | DesignKind::Qualify(_)
+                | DesignKind::Aggregate(_)
+                | DesignKind::Call(Call {
+                    callee: Callee::Operation(Operation::Binary(BinaryOp::Concat)),
+                    ..
+                })
+        )
+    )
+}
+
 /// Whether the result of a call can have a static element of an operand as it is.
 fn copies(unit: &Unit, call: &Call) -> bool {
     match &call.callee {
@@ -238,7 +255,7 @@ impl<'a> Body<'_, 'a> {
     }
 
     fn design(&mut self, id: ExprId, expr: &Expr, kind: &DesignKind, at: Place<'a>) -> R<Val> {
-        let copied = self.copied[id.index()];
+        let copied = self.copied(id.index());
         let val = match kind {
             DesignKind::Value(value) => self.constant(value, expr.ty, at)?,
             DesignKind::Object(object) => self.object(*object, at)?,
@@ -287,7 +304,8 @@ impl<'a> Body<'_, 'a> {
                 return self.refuse(at, why);
             }
         };
-        if copied == Copied::Whole {
+        // What an assignment has as its value is looked at there.
+        if self.copied[id.index()] == Copied::Whole {
             self.no_off(&val, at)?;
         }
         Ok(val)

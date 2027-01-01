@@ -417,11 +417,8 @@ fn an_entity_can_stand_for_a_cell() {
         ]
     );
     // Without an entry it is an entity like any other.
-    assert!(
-        refused(&text, &[])
-            .iter()
-            .any(|r| r.starts_with("'Z' where no three-state"))
-    );
+    let found = built(&text, &[]);
+    assert!(found.ir.modules().iter().all(|m| !found.ir.is_library(*m)));
     let of_top = top("a : in std_ulogic; y : out std_ulogic", "", "y <= a;");
     let all = refused(&of_top, &[entry("TOP", &[], &[], "leaf")]);
     assert!(

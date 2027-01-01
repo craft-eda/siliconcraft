@@ -12,6 +12,7 @@
 
 mod cases;
 mod cells;
+mod drivers;
 mod emit;
 mod expr;
 mod inst;
@@ -23,12 +24,14 @@ mod state;
 mod survey;
 mod unit;
 mod update;
+mod wires;
 
 use downto::design::{Design, SourceSpan};
 use downto::word::WordUnit;
-use sc_api::diag::Diagnostic;
+use sc_api::diag::{Diagnostic, Location};
 use sc_core::copy_name::module_names;
 use sc_word::{WModuleId, WordIr};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use crate::{Failure, Library, Note, NoteKind, Source, Unsupported, regions};
@@ -49,6 +52,7 @@ pub(crate) struct Lowered {
     pub(crate) parameter_sets: Vec<(String, String)>,
     pub(crate) notes: Vec<Note>,
     pub(crate) unused: Vec<Diagnostic>,
+    pub(crate) pads: Vec<Diagnostic>,
 }
 
 /// What the units share while they are built.
@@ -62,6 +66,8 @@ struct Build<'a> {
     /// The module of each unit so far; `None` for one whose ports have an error or that nothing
     /// needs.
     units: Vec<Option<Rc<Interface>>>,
+    /// For each module with such ones, the output that has the enable of each three-state output.
+    enables: BTreeMap<u32, Vec<Option<u32>>>,
 }
 
 /// What is found in the sources.
@@ -71,6 +77,9 @@ struct Log<'a> {
     sources: u32,
     unsupported: Vec<Unsupported>,
     notes: Vec<Note>,
+    /// The notes of the ports on pad wires, and the errors of what may not be on one.
+    pads: Vec<Diagnostic>,
+    pad_errors: Vec<Diagnostic>,
 }
 
 impl<'a> Log<'a> {
@@ -145,6 +154,19 @@ fn roles(design: &Design, boxes: &Boxes<'_>) -> (Vec<Role>, Vec<(String, String)
     (roles, links)
 }
 
+/// Puts diagnostics in the order of the sources, each once: a unit can have several modules.
+fn in_order(all: &mut Vec<Diagnostic>) {
+    let key = |d: &Diagnostic| {
+        let at = match d.locations.first() {
+            Some(Location::Span { file, start, end }) => Some((file.clone(), *start, *end)),
+            _ => None,
+        };
+        (at, d.message.clone())
+    };
+    all.sort_by_cached_key(key);
+    all.dedup_by_key(|d| key(d));
+}
+
 /// The Word IR of `design`, which has no error, with the words of its units. The id of a source
 /// is its position in `sources`.
 pub(crate) fn lower(
@@ -167,18 +189,19 @@ pub(crate) fn lower(
             sources: u32::try_from(sources.len()).unwrap_or(u32::MAX),
             unsupported: sources.iter().flat_map(regions::unskipped).collect(),
             notes: Vec::new(),
+            pads: Vec::new(),
+            pad_errors: Vec::new(),
         },
         boxes,
         is_short: false,
         units: Vec::with_capacity(design.units.len()),
+        enables: BTreeMap::new(),
     };
     for (i, ((du, word), role)) in design.units.iter().zip(units).zip(&roles).enumerate() {
+        let is_top = design.top.is_some_and(|top| top.index() == i);
         let made = match role {
-            Role::Module(name) => unit::build(&mut build, du, word, name),
-            Role::Cell => {
-                let is_top = design.top.is_some_and(|top| top.index() == i);
-                build.entity(du, &word, is_top)
-            }
+            Role::Module(name) => unit::build(&mut build, du, word, (name, is_top)),
+            Role::Cell => build.entity(du, &word, is_top),
             Role::Unused => Err(Stop),
         };
         build.units.push(made.ok().map(Rc::new));
@@ -186,8 +209,12 @@ pub(crate) fn lower(
     let Log {
         mut unsupported,
         mut notes,
+        mut pads,
+        mut pad_errors,
         ..
     } = build.log;
+    in_order(&mut pads);
+    in_order(&mut pad_errors);
     if !unsupported.is_empty() {
         unsupported.sort_by(|a, b| {
             let key = |u: &'_ Unsupported| (u.path.clone(), u.range.start, u.range.end);
@@ -198,6 +225,9 @@ pub(crate) fn lower(
     }
     if !build.boxes.errors.is_empty() {
         return Err(Failure::Cells(build.boxes.errors));
+    }
+    if !pad_errors.is_empty() {
+        return Err(Failure::Pads(pad_errors));
     }
     if let Some(fault) = build.fault {
         return Err(Failure::Word(fault));
@@ -221,5 +251,6 @@ pub(crate) fn lower(
         parameter_sets,
         notes,
         unused: build.boxes.unused(),
+        pads,
     })
 }
