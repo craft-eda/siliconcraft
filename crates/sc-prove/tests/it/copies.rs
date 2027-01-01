@@ -169,6 +169,7 @@ fn many_equal_units_take_the_conflicts_of_one() {
             check_on(&c, &goals, &out, &sampled(&c));
         }
         assert_eq!(out.stats.copies as usize, goals.len() - base.1.len());
+        assert_eq!(out.stats.asked as usize, goals.len());
         // A checker asks a solver about neighbours together, so the steps of a unit are not spread over the proof.
         let (first, second) = (
             base.0.split() - n - 1,

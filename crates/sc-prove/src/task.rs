@@ -362,7 +362,7 @@ pub struct Stats {
     /// The words that were asked as questions of their own ([`Task::words`]).
     pub words_alone: u32,
     /// The goals that were answered as copies of other goals ([`prove_shared`](crate::prove_shared) only). The
-    /// other counts are about the goals that were asked, and [`Outcome::proof`] has the steps of both.
+    /// counts of the work are about the others, and [`Outcome::proof`] has the steps of both.
     pub copies: u32,
 }
 

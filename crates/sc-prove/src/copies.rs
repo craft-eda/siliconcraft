@@ -494,6 +494,7 @@ impl Copies {
             })?;
         out.proof = proof;
         out.stats.copies = number(self.of.iter().flatten().count());
+        out.stats.asked = number(goals.len());
         self.ask_rest(task, out, to, ask)
     }
 
