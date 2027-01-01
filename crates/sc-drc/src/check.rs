@@ -960,7 +960,7 @@ impl Engine {
 
     /// The cuts of cut layer `layer` that meet `q` and have the adjacent cuts of a rule among
     /// the cuts of the engine: the polygon, the cut and the rules, by index into
-    /// [`Tech::adjacent_rules`]. A router marks around them.
+    /// `Tech::adjacent_rules`. A router marks around them.
     #[must_use]
     pub fn adjacent_qualified(&self, layer: u16, q: Rect) -> Vec<(u32, Rect, Vec<usize>)> {
         let l = usize::from(layer);
