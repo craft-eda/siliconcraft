@@ -288,40 +288,6 @@ fn a_slice_starts_at_any_integer() {
     }
 }
 
-/// A slice that always starts at a multiple of its length is an element of an array of such slices.
-/// For any other one the synthesis looks at the start itself.
-#[test]
-fn a_slice_that_starts_at_a_multiple_of_its_length_is_a_row() {
-    let ports = "a : in std_ulogic_vector(31 downto 0); b : in std_ulogic_vector(4 to 35);
-        k : in unsigned(1 downto 0); q : out std_ulogic_vector(7 downto 0)";
-    let reads = |slice: &str| {
-        let text = top(ports, "", &format!("q <= {slice};"));
-        let all = ops(&run("top", &text).ir).into_iter();
-        let all = all.filter(|op| op.contains("array_get") || op.contains("shiftx"));
-        all.map(|op| op.split(' ').nth(2).unwrap().to_owned())
-            .collect::<Vec<String>>()
-    };
-    let row = "a(to_integer(k) * 8 + 7 downto to_integer(k) * 8)";
-    assert_eq!(reads(row), ["array_get"]);
-    assert_eq!(
-        reads("a((4 - to_integer(k)) * 8 - 1 downto 24 - to_integer(k) * 8)"),
-        ["array_get"]
-    );
-    assert_eq!(
-        reads("b(to_integer(k) * 8 + 4 to to_integer(k) * 8 + 11)"),
-        ["array_get"]
-    );
-    // The array starts at 4.
-    assert_eq!(
-        reads("b(to_integer(k) * 8 + 8 to to_integer(k) * 8 + 15)"),
-        ["shiftx"]
-    );
-    assert_eq!(
-        reads("a(to_integer(k) * 4 + 7 downto to_integer(k) * 4)"),
-        ["shiftx"]
-    );
-}
-
 #[test]
 fn a_slice_without_a_form_is_refused() {
     let ports = "a : in std_ulogic_vector(7 downto 0); b : in std_ulogic_vector(0 to 7);
@@ -479,22 +445,40 @@ fn a_slice_of_all_or_no_elements_has_no_index() {
     );
 }
 
-/// Bounds of many terms cost one walk, and past the limit the slice is refused.
+/// What both bounds have is not looked at, however long it is. Two sums of their own are looked at
+/// up to a limit.
 #[test]
-fn bounds_of_many_terms_are_compared_once() {
-    let text = |terms: usize| {
-        let sum = vec!["i"; terms].join(" + ");
+fn bounds_with_a_long_sum_in_common_have_a_width() {
+    let text = |count: usize, next: &str, other: &str| {
         top(
-            "a : in std_ulogic_vector(7 downto 0); i : in natural range 0 to 7;
-             q : out std_ulogic_vector(3 downto 0)",
+            &format!(
+                "a : in std_ulogic_vector(7 downto 0); i : in natural range 0 to 7;
+                 q : out std_ulogic_vector({} downto 0)",
+                4 * count - 1
+            ),
             "",
-            &format!("q <= a({sum} + 3 downto {sum});"),
+            &format!(
+                "process (a, i) variable b, c : integer; begin b := i; c := i;
+                   for n in 0 to {} loop
+                     q(4 * n + 3 downto 4 * n) <= a({other} + 3 downto b);
+                     b := {next}; c := 4 + c;
+                   end loop;
+                 end process;",
+                count - 1
+            ),
         )
     };
-    run("top", &text(20));
-    let all = refused(&text(4000), "top");
-    assert!(
-        all[0].starts_with("slice whose width depends on values"),
-        "{all:?}"
+    let shifts = |text: &str| {
+        let all = ops(&run("top", text).ir);
+        all.iter().filter(|op| op.contains("shiftx")).count()
+    };
+    assert_eq!(shifts(&text(64, "b + 4", "b")), 64);
+    assert_eq!(shifts(&text(1000, "b + 4", "b")), 1000);
+    assert_eq!(shifts(&text(16, "b + b", "b")), 16);
+    assert_eq!(shifts(&text(64, "b + 4", "c")), 64);
+    // The item stops at the first one.
+    assert_eq!(
+        refused(&text(1000, "b + 4", "c"), "top"),
+        ["slice with bounds of too many terms @ a(c + 3 downto b)"]
     );
 }

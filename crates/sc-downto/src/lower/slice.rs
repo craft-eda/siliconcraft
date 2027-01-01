@@ -1,9 +1,9 @@
 //! Slices whose bounds depend on values, with a width that does not.
 
 use downto::design::{
-    BinaryOp, Callee, Direction, DynamicRange, ExprId, Operation, Range, UnaryOp,
+    BinaryOp, Callee, Direction, DynamicRange, ExprId, ExprKind as DesignKind, Operation, Range,
+    UnaryOp,
 };
-use downto::design::{Call, ExprKind as DesignKind};
 use sc_word::OpSpec;
 use std::collections::BTreeMap;
 
@@ -14,27 +14,18 @@ use super::shape::Shape;
 use super::unit::{Body, design_kind};
 use crate::vhdl::Dim;
 
-/// The most operands that [`Body::sum`] looks at.
-const LOOK: usize = 256;
+/// The most sums and products that [`Body::difference`] takes apart for one slice. Without it, a
+/// unit with many slices that each have two long sums of their own would cost the product of both.
+const LOOK: usize = 1024;
 
-/// A sum: how often each expression is in it, and the constant.
+/// The operands of a sum with the number that each is multiplied by.
+type Terms = [Option<(ExprId, i64)>; 2];
+
+/// Expressions that are added up: how often each one is in the sum, and the numbers in it.
+#[derive(Default)]
 struct Sum {
-    times: BTreeMap<usize, i64>,
+    times: BTreeMap<ExprId, i64>,
     constant: i64,
-}
-
-impl Sum {
-    fn add(&mut self, id: ExprId, times: i64) -> Option<()> {
-        let count = self.times.entry(id.index()).or_insert(0);
-        *count = count.checked_add(times)?;
-        Some(())
-    }
-
-    /// Whether the sum less `base` is a multiple of `by`, whatever values the expressions have.
-    fn is_multiple(&self, by: i64, base: i64) -> bool {
-        let mut times = self.times.values();
-        times.all(|n| n % by == 0) && (self.constant % by - base % by) % by == 0
-    }
 }
 
 impl Body<'_, '_> {
@@ -68,11 +59,7 @@ impl Body<'_, '_> {
             Direction::To => (right, left),
             Direction::Downto => (left, right),
         };
-        // What both bounds have as often drops out of their distance.
-        let span = self.sum(&[(high, 1), (low, -1)], at);
-        let Some(span) = span.filter(|s| s.times.values().all(|n| *n == 0)) else {
-            return self.refuse(at, "slice whose width depends on values");
-        };
+        let span = self.difference(high, low, at)?;
         let (Some(dim), Some(element)) = (val.shape.dim(), val.shape.element()) else {
             return self.refuse(at, "slice of a value that is no array");
         };
@@ -80,7 +67,7 @@ impl Body<'_, '_> {
             self.no_off(val, at)?;
         }
         // A slice without elements is no error, wherever it is.
-        let len = span.constant.saturating_add(1).max(0);
+        let len = span.saturating_add(1).max(0);
         let len = match u32::try_from(len) {
             Ok(len) if len <= dim.len => len,
             _ => return self.refuse(at, "slice that is longer than the array"),
@@ -105,76 +92,83 @@ impl Body<'_, '_> {
         if len == dim.len || shape.width() == 0 {
             return Ok(loose(Val::new(val.node, shape)));
         }
-        let (lowest, id) = match &*val.shape {
-            Shape::Vector { .. } => (&to, right),
-            _ => (&from, left),
+        let lowest = match &*val.shape {
+            Shape::Vector { .. } => &to,
+            _ => &from,
         };
         let place = self.place_in(&val.shape, dim, lowest, at)?;
-        let (base, _) = val.shape.origin(dim);
-        let is_row = len.is_power_of_two()
-            && dim.len.is_multiple_of(len)
-            && self
-                .sum(&[(id, 1)], at)
-                .is_some_and(|s| s.is_multiple(len.into(), base));
-        let word = self.word_of(val, at)?;
-        let width = shape.width();
-        let part = if is_row {
-            // The array is one of such slices, and the start has the place of one of them above
-            // its zeros. The synthesis makes less logic of it than of a shift.
-            let zeros = len.ilog2();
-            let count = self.ops.width(place) - zeros;
-            let place = self.ops.extract(place, zeros, count, at)?;
-            self.ops.element(word, width, place, at)?
-        } else {
-            let a = word;
-            let start = self.ops.times(place, element.width(), at)?;
-            self.ops.value(OpSpec::Shiftx { a, start, width }, at)?
-        };
+        let start = self.ops.times(place, element.width(), at)?;
+        let (a, width) = (self.word_of(val, at)?, shape.width());
+        let part = self.ops.value(OpSpec::Shiftx { a, start, width }, at)?;
         Ok(loose(self.val(part, shape)))
     }
 
-    /// The sum of integer expressions, each as often as it says. An integer never wraps
-    /// (IEEE 1076-2008 5.2.3.1), so it is that of their operands.
-    fn sum(&mut self, of: &[(ExprId, i64)], at: Place<'_>) -> Option<Sum> {
-        let mut sum = Sum {
-            times: BTreeMap::new(),
-            constant: 0,
-        };
-        let word = self.word;
-        let mut todo = of.to_vec();
+    /// `high - low`, when it does not depend on values. An integer never wraps
+    /// (IEEE 1076-2008 5.2.3.1), so a sum is that of its operands.
+    ///
+    /// Operands stand before their users, so the last expression of the sum is taken apart first.
+    /// All uses of an expression have met then, and what both bounds use as often is gone before
+    /// it is looked at.
+    fn difference(&mut self, high: ExprId, low: ExprId, at: Place<'_>) -> R<i64> {
+        const LIMIT: &str = "slice with bounds of too many terms";
+        let mut sum = Sum::default();
+        let all = [(high, 1), (low, -1)].map(Some);
+        if self.add(&mut sum, all, 1, at).is_none() {
+            return self.refuse(at, LIMIT);
+        }
         for _ in 0..LOOK {
-            let Some((id, times)) = todo.pop() else {
-                return Some(sum);
+            let Some((id, times)) = sum.times.pop_last() else {
+                return Ok(sum.constant);
             };
+            let Some(terms) = self.terms(id, at) else {
+                return self.refuse(at, "slice whose width depends on values");
+            };
+            if self.add(&mut sum, terms, times, at).is_none() {
+                break;
+            }
+        }
+        self.refuse(at, LIMIT)
+    }
+
+    /// Adds `terms`, all of them `times` as often, to `sum`. `None` if a count has too many bits.
+    fn add(&mut self, sum: &mut Sum, terms: Terms, times: i64, at: Place<'_>) -> Option<()> {
+        for (id, by) in terms.into_iter().flatten() {
+            let times = times.checked_mul(by)?;
             if let Some(number) = self.number(id, at) {
                 sum.constant = sum.constant.checked_add(number.checked_mul(times)?)?;
                 continue;
             }
-            match design_kind(&word.exprs[id.index()].kind) {
-                Some(DesignKind::Convert(a) | DesignKind::Qualify(a)) => todo.push((*a, times)),
-                Some(DesignKind::Call(call)) => match (&call.callee, operands(call)) {
-                    (Callee::Operation(Operation::Binary(BinaryOp::Add)), [Some(a), Some(b)]) => {
-                        todo.extend([(a, times), (b, times)]);
-                    }
-                    (Callee::Operation(Operation::Binary(BinaryOp::Sub)), [Some(a), Some(b)]) => {
-                        todo.extend([(a, times), (b, times.checked_neg()?)]);
-                    }
-                    (Callee::Operation(Operation::Binary(BinaryOp::Mul)), [Some(a), Some(b)]) => {
-                        match (self.number(a, at), self.number(b, at)) {
-                            (Some(by), _) => todo.push((b, times.checked_mul(by)?)),
-                            (_, Some(by)) => todo.push((a, times.checked_mul(by)?)),
-                            _ => sum.add(id, times)?,
-                        }
-                    }
-                    (Callee::Operation(Operation::Unary(UnaryOp::Minus)), [Some(a), None]) => {
-                        todo.push((a, times.checked_neg()?));
-                    }
-                    _ => sum.add(id, times)?,
-                },
-                _ => sum.add(id, times)?,
-            }
+            let count = sum.times.get(&id).copied().unwrap_or(0);
+            match count.checked_add(times)? {
+                0 => sum.times.remove(&id),
+                count => sum.times.insert(id, count),
+            };
         }
-        None
+        Some(())
+    }
+
+    /// What an integer expression is the sum of, and `None` if it is none.
+    fn terms(&mut self, id: ExprId, at: Place<'_>) -> Option<Terms> {
+        let call = match design_kind(&self.word.exprs[id.index()].kind)? {
+            DesignKind::Convert(a) | DesignKind::Qualify(a) => return Some([Some((*a, 1)), None]),
+            DesignKind::Call(call) => call,
+            _ => return None,
+        };
+        let operand = |i: usize| call.arguments.get(i).copied().flatten();
+        let (a, b) = (operand(0)?, operand(1));
+        let Callee::Operation(operation) = &call.callee else {
+            return None;
+        };
+        Some(match (operation, b) {
+            (Operation::Unary(UnaryOp::Minus), None) => [Some((a, -1)), None],
+            (Operation::Binary(BinaryOp::Add), Some(b)) => [Some((a, 1)), Some((b, 1))],
+            (Operation::Binary(BinaryOp::Sub), Some(b)) => [Some((a, 1)), Some((b, -1))],
+            (Operation::Binary(BinaryOp::Mul), Some(b)) => match self.number(a, at) {
+                Some(by) => [Some((b, by)), None],
+                None => [Some((a, self.number(b, at)?)), None],
+            },
+            _ => return None,
+        })
     }
 
     /// The number that an integer expression is, also as the value of a signal that nothing drives.
@@ -192,9 +186,4 @@ impl Body<'_, '_> {
             _ => None,
         }
     }
-}
-
-fn operands(call: &Call) -> [Option<ExprId>; 2] {
-    let operand = |i: usize| call.arguments.get(i).copied().flatten();
-    [operand(0), operand(1)]
 }
