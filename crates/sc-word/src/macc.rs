@@ -90,9 +90,9 @@ impl WordIr {
             .collect()
     }
 
-    /// The words of the terms of a `macc` op (flags and shift of each term), empty when the
-    /// attribute is not a valid range of the pool.
-    pub(crate) fn macc_words(&self, op: OpId) -> Vec<u32> {
+    /// The words in the constant pool of a `const` op (its value) or a `macc` op (the flags and
+    /// the shift of each term), empty when the attribute is not a valid range of the pool.
+    pub(crate) fn pool_words(&self, op: OpId) -> Vec<u32> {
         let [start, count] = self.op_attr(op);
         let end = u64::from(start) + u64::from(count);
         if end > u64::from(self.consts_words.len()) {

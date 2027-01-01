@@ -240,7 +240,7 @@ impl ValueKey {
         // The attribute range is a place in the constant pool and is not part of the key.
         if kind == OpKind::Macc {
             attr = [0, 0];
-            bits = ir.macc_words(op);
+            bits = ir.pool_words(op);
         }
         let args: Vec<u32> = ir.op_args(op).into_iter().map(number).collect();
         let mut key = ValueKey::of_parts_faulty(kind, attr, width, region, args, bits, fault);

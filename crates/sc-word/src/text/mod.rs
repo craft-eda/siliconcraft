@@ -93,6 +93,6 @@ pub(crate) fn pred_from_text(s: &str) -> Option<Pred> {
 }
 
 #[cfg(test)]
-mod roundtrip_tests;
+pub(crate) mod roundtrip_tests;
 #[cfg(test)]
 mod tests;

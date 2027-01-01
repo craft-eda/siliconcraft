@@ -115,12 +115,12 @@ const WIDTHS: &[u32] = &[1, 2, 31, 32, 33, 63, 64, 65, 127, 128, 129, 1000, 4097
 const PREFIXES: &[&str] = &["q", "a\\,b", "\\[1\\]x", "x\\\\y", "e\\.f", "g[2].c"];
 
 #[derive(Debug)]
-struct Plan {
-    width: u32,
-    name: String,
-    words: Vec<u32>,
-    start: u32,
-    len: u32,
+pub(crate) struct Plan {
+    pub(crate) width: u32,
+    pub(crate) name: String,
+    pub(crate) words: Vec<u32>,
+    pub(crate) start: u32,
+    pub(crate) len: u32,
 }
 
 fn konst(
@@ -155,7 +155,7 @@ fn reg_name(prefix: &str, i: usize, width: u32) -> String {
 /// A module of `plan.width` bits that holds every kind of op, a callee module, a library
 /// cell and instances of both. Every result is read by an output, so nothing is dead.
 #[allow(clippy::too_many_lines, reason = "one block per op family")]
-fn all_ops(ir: &mut WordIr, plan: &Plan) {
+pub(crate) fn all_ops(ir: &mut WordIr, plan: &Plan) {
     let (w, n) = (plan.width, plan.name.as_str());
     let file = format!("f{n}.sv");
     let span = SrcSpan {
@@ -635,7 +635,7 @@ fn all_ops(ir: &mut WordIr, plan: &Plan) {
     }
 }
 
-fn plan() -> impl Strategy<Value = Plan> {
+pub(crate) fn plan() -> impl Strategy<Value = Plan> {
     (
         proptest::sample::select(WIDTHS),
         "[a-z\"\\\u{a}\u{1}\u{7f}\u{e9} ]{0,6}",

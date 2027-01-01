@@ -885,15 +885,6 @@ fn resolve_wires(
 
 // ----- build -----
 
-/// Appends `words` to the constant pool and gives the range as the attribute.
-fn push_pool(ir: &mut WordIr, words: &[u32]) -> [u32; 2] {
-    let start = ir.consts_words.len();
-    for w in words {
-        ir.consts_words.push(*w);
-    }
-    [start, ir.consts_words.len() - start]
-}
-
 /// Builds the IR. The tree resolved without errors, so every lookup succeeds.
 fn build(
     ast: &Ast<'_>,
@@ -934,8 +925,8 @@ fn build(
                     ports[slot] += 1;
                     [ir.intern(s), index | if *vector { PORT_VECTOR } else { 0 }]
                 }
-                Extra::Hex(_) => push_pool(&mut ir, r.bits.as_ref().map_or(&[][..], Bits::words)),
-                Extra::Macc(words) => push_pool(&mut ir, words),
+                Extra::Hex(_) => ir.push_pool(r.bits.as_ref().map_or(&[][..], Bits::words)),
+                Extra::Macc(words) => ir.push_pool(words),
                 Extra::Pred(p) => [u32::from(p.code()), 0],
                 Extra::Num(n) => [*n, 0],
                 Extra::Seq(name, f) => [*f, ir.intern(name)],

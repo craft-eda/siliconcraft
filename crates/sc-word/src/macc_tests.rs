@@ -1235,7 +1235,7 @@ fn two_maccs_that_differ_in_a_sign_an_extension_or_a_shift_are_not_equal() {
     }
     // The same terms at another place of the pool are equal.
     let (mut c, _, _, op) = module(4, 2, base);
-    let words = c.macc_words(op);
+    let words = c.pool_words(op);
     c.set_macc_words_unchecked(op, &words);
     assert!(a.content_eq(&c));
 }
