@@ -788,7 +788,7 @@ fn pass(
     let (rules_after, opens, rerouted) = match &ran {
         Some(r) => r.figures,
         None if changed => (
-            check_design(ctx, Scope::Routed, Masks::Ignore)?.3.len() as u64,
+            check_design(ctx, Scope::Routed, Masks::Router)?.3.len() as u64,
             0,
             0,
         ),
@@ -1007,7 +1007,7 @@ fn rounds(
     let (libs, start) = start_of(ctx)?;
     let mut counts = antenna_counts(ctx)?;
     let violations_before: u64 = counts.iter().sum();
-    let rules_before = check_design(ctx, Scope::Routed, Masks::Ignore)?.3.len() as u64;
+    let rules_before = check_design(ctx, Scope::Routed, Masks::Router)?.3.len() as u64;
     let mut rules = rules_before;
     let mut out = RepairAntennasOut::at_start(violations_before, rules_before, &start);
     // The figures of the design after the last round kept.

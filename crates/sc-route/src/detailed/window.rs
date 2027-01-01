@@ -950,14 +950,18 @@ impl Router<'_> {
     fn mark_wire(&mut self, l: usize, a: Point, b: Point, me: u32) {
         let r = self.layer_rect(l, a, b);
         let kit = self.kit;
-        self.graph.mark_metal(kit, l, r, me);
+        let mask = kit.masks.wire(kit.layers[l].lib, a, b);
+        self.graph.mark_metal_of(kit, l, r, mask, me);
     }
 
     fn mark_pair_via(&mut self, l: usize, at: Point, me: u32) {
         let kit = self.kit;
         let p = kit.pairs[l];
-        self.graph.mark_metal(kit, l, moved(p.bottom, at), me);
-        self.graph.mark_metal(kit, l + 1, moved(p.top, at), me);
+        let pad = |l: usize| kit.masks.pad(kit.layers[l].lib, at);
+        self.graph
+            .mark_metal_of(kit, l, moved(p.bottom, at), pad(l), me);
+        self.graph
+            .mark_metal_of(kit, l + 1, moved(p.top, at), pad(l + 1), me);
         self.graph.mark_cut(kit, l, moved(p.cut, at), me);
     }
 }
@@ -1074,6 +1078,13 @@ pub(super) fn mark_engine(
             let owner = mark(p);
             graph.mark_metal(kit, l, piece.rect, owner);
         }
+        // The maximal rectangles have no mask: the shapes with one ask what their mask asks.
+        if kit.masks.reads(info.lib) {
+            for (p, rect, mask) in engine.masked_shapes(info.lib, q) {
+                let owner = mark(p);
+                graph.mark_metal_of(kit, l, rect, mask, owner);
+            }
+        }
         if let Some(pair) = kit.pairs.get(l) {
             for (p, _, piece) in engine.maxrects(pair.cut_lib, q) {
                 let owner = mark(p);
@@ -1108,6 +1119,12 @@ pub(super) fn mark_engine(
         for (p, _, piece) in engine.maxrects(lib, q) {
             let owner = mark(p);
             graph.mark_pins(kit, lib, piece.rect, owner, cut);
+        }
+        if kit.masks.reads(lib) {
+            for (p, rect, mask) in engine.masked_shapes(lib, q) {
+                let owner = mark(p);
+                graph.mark_pins_of(kit, lib, rect, mask, owner, cut);
+            }
         }
     }
 }
@@ -2001,9 +2018,15 @@ pub(super) fn fix_line_ends(
                 })
             };
             let have = rect_of(a, c);
-            let need = kit
-                .tech
-                .line_end_metal(lib, usize::from(cut_lib), cut, have, along, &near);
+            let need = kit.tech.line_end_metal_of(
+                lib,
+                usize::from(cut_lib),
+                cut,
+                have,
+                along,
+                &near,
+                kit.masks.pad(info.lib, v.at),
+            );
             let n = turn(need).0;
             if need == have {
                 continue;
@@ -2531,6 +2554,7 @@ mod tests {
             pitch: 1,
             tech: &tech,
             extent: 0,
+            masks: &crate::masks::NO_MASKS,
         };
         // Along the line to x = 900 and back: the wire reaches 900, which a later path may join.
         let pts = [at(100, 5), at(300, 5), at(900, 5), at(300, 5)];
@@ -2559,6 +2583,7 @@ mod tests {
             pitch: 1,
             tech: &tech,
             extent: 0,
+            masks: &crate::masks::NO_MASKS,
         };
         let pts = [
             at(310, 100),
@@ -2586,6 +2611,7 @@ mod tests {
             pitch: 1,
             tech: &tech,
             extent: 0,
+            masks: &crate::masks::NO_MASKS,
         };
         let (wires, _) = segments(&kit, &[at(100, 5), at(100, 50), at(400, 50)]);
         assert_eq!(wires.len(), 2);
@@ -2752,6 +2778,7 @@ mod tests {
                 pitch: 200,
                 tech: &self.tech,
                 extent: 0,
+                masks: &crate::masks::NO_MASKS,
             }
         }
     }
@@ -3003,6 +3030,7 @@ mod tests {
                 off_grid: false,
                 bottom: None,
                 cut: Some(PinPad {
+                    mask: None,
                     lib: 1,
                     rect: rect(670, y - 30, 730, y + 30),
                 }),
@@ -4138,6 +4166,7 @@ mod tests {
                 ],
             }],
             nets: Vec::new(),
+            masks: crate::masks::WireMasks::default(),
         };
         let net = DetailedNet {
             id: 1,

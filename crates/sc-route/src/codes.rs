@@ -143,6 +143,12 @@ pub const SETUP_ROUNDS_PARAM: Code = Code::error("RTE0083");
 pub const SUPPLY_NOT_ROUTED: Code = Code::note("RTE0084");
 /// The repair of the detailed route stopped on its stall rule.
 pub const REPAIR_STALL: Code = Code::warning("RTE0085");
+/// A routing layer with several masks whose tracks have none: the router gives no mask there.
+pub const LAYER_NOT_MASKED: Code = Code::warning("RTE0086");
+/// The antenna repair gives its hops masks and does not judge their mask rules.
+pub const HOP_MASKS_UNJUDGED: Code = Code::note("RTE0087");
+/// `route.eco` gave nets whose wiring it keeps the masks of their lines.
+pub const ECO_MASKS_GIVEN: Code = Code::note("RTE0088");
 /// `route.eco` on a design with no regular wiring.
 pub const ECO_NO_WIRING: Code = Code::error("RTE0060");
 /// `route.eco` on wiring it cannot read as the metal of a net.
@@ -393,6 +399,21 @@ pub const CODES: &[CodeInfo] = &[
         code: REPAIR_STALL,
         summary: "the repair of the detailed route made no progress over a block of rows",
         explanation: "The repair of `route.detailed` (or of `route.eco`) stopped on its stall rule, a rule of ours and not of the published router. A block is the rows from one row that rips up every net to the row before the next. After the last row of a block, the least count of violations of all rows so far was at least `route.detailed.stall_violations` and fell by less than `route.detailed.stall_share` of the least count at the end of the block before. More rows are unlikely to route the design. The message gives the row, the least count, the count at the end of the block before and the two knobs. The state with the fewest violations is kept. Set `route.detailed.stall_violations` to 0 to run the whole table. Severity: warning.",
+    },
+    CodeInfo {
+        code: LAYER_NOT_MASKED,
+        summary: "a layer with several masks gets none, because not all its tracks have one",
+        explanation: "The detailed router gives a wire the mask of its track, so a routing layer with several masks (`MASK` of the technology LEF) gets masks only when all its tracks in the preferred direction have one. This layer has tracks without a mask (or only the default tracks, which have none). The router gives its wires no mask there and reads the mask rules of the layer for every mask, so `route.check` reports those wires (`DRC0025`). Give the tracks masks with `floorplan.tracks`, or with `MASK` of `TRACKS` in the DEF file. Severity: warning.",
+    },
+    CodeInfo {
+        code: HOP_MASKS_UNJUDGED,
+        summary: "the antenna repair does not judge the mask rules of its hops",
+        explanation: "`route.antenna` gives the wires and vias of a hop the masks of their lines, and keeps the mask of the wire it splits. Its legality check of a hop reads no masks: a rule that holds for one mask only is not judged there. `route.eco` and `route.check` judge the result. Severity: note.",
+    },
+    CodeInfo {
+        code: ECO_MASKS_GIVEN,
+        summary: "ECO routing gave kept wiring its masks",
+        explanation: "On a layer whose tracks have masks, a wire has the mask of its line. `route.eco` found nets whose wiring it keeps but whose wires or vias have no mask or another one, and wrote them again with the same shapes and the masks of their lines. The message gives the count of nets. Severity: note.",
     },
     CodeInfo {
         code: LOOPS_LEFT,

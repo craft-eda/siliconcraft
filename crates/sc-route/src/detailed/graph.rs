@@ -16,6 +16,11 @@
 //! mark each. Marks are only added in the first pass, so the rule is a pure function of the set
 //! of shapes and does not depend on their order.
 //!
+//! **Masks.** On a layer with masks each line has one ([`crate::masks`]), so the search state
+//! does not change: what a mark asks of a line depends on the mask of the line and of the metal,
+//! and a spacing table or a keep-out for one mask marks only the lines it holds for. The
+//! queries are those of `sc-drc`. Metal given without a mask asks nothing of a mask clause.
+//!
 //! **Memory.** 16 bytes per node for the marks and 16 per line and coordinate for the tables,
 //! plus the search record per node.
 
@@ -32,8 +37,11 @@ use std::cell::Cell;
 use std::ops::Range;
 
 use sc_core::geom::{Point, Rect};
+use sc_core::mask::Mask;
 use sc_drc::Tech;
 use sc_drc::rules::{Axis, FacingEdge, Required, SpacingPair};
+
+use crate::masks::WireMasks;
 
 /// The most nodes of a window: node indexes of a search stay below 2^31, and the arrays
 /// of a window stay small enough to allocate per thread.
@@ -105,6 +113,8 @@ pub(crate) struct Kit<'a> {
     pub pitch: i64,
     /// The rules.
     pub tech: &'a Tech,
+    /// The masks of the wires and via pads.
+    pub masks: &'a WireMasks,
     /// The reach of a via of the input from its origin: the access vias that a window chooses
     /// extend this far beyond its edge.
     pub extent: i32,
@@ -154,6 +164,8 @@ impl Kit<'_> {
 pub(super) struct Grid {
     /// The kept tracks across the wires.
     pub lines: Vec<i32>,
+    /// The mask of each line; empty on a layer without masks.
+    pub line_mask: Vec<Mask>,
     /// The coordinates along the wires.
     pub coords: Vec<i32>,
     /// The cost position of each line and coordinate.
@@ -544,6 +556,25 @@ pub(super) struct LayerUse {
     pub coords: Vec<i32>,
 }
 
+impl Grid {
+    /// The mask of line `i`.
+    #[inline]
+    pub fn mask_of(&self, i: usize) -> Mask {
+        self.line_mask.get(i).copied().flatten()
+    }
+
+    /// The masks the lines have, once each; one unknown mask on a layer without masks.
+    fn mask_values(&self) -> Vec<Mask> {
+        let mut v = self.line_mask.clone();
+        v.sort_unstable();
+        v.dedup();
+        if v.is_empty() {
+            v.push(None);
+        }
+        v
+    }
+}
+
 fn nearest(sorted: &[i32], v: i32) -> u32 {
     sorted.partition_point(|&x| x < v) as u32
 }
@@ -591,8 +622,14 @@ impl WindowGraph {
                 .iter()
                 .map(|&o| !o || (info.wrong_way && !kit.on_grid(l)))
                 .collect();
+            let line_mask = if kit.masks.reads(info.lib) {
+                lines.iter().map(|&t| kit.masks.line(info.lib, t)).collect()
+            } else {
+                Vec::new()
+            };
             grids.push(Grid {
                 lines,
+                line_mask,
                 off_track,
                 usable,
                 ..Grid::default()
@@ -937,11 +974,17 @@ impl WindowGraph {
         }
     }
 
-    /// Marks what metal `rect` on layer `l` of `owner` does to wires and vias around it.
-    #[allow(clippy::too_many_lines, reason = "wire steps, then the two via pads")]
+    /// [`WindowGraph::mark_metal_of`] for metal of no known mask.
     pub fn mark_metal(&mut self, kit: &Kit<'_>, l: usize, rect: Rect, owner: u32) {
+        self.mark_metal_of(kit, l, rect, None, owner);
+    }
+
+    /// Marks what metal `rect` of the mask `mask` on layer `l` of `owner` does to wires and
+    /// vias around it.
+    #[allow(clippy::too_many_lines, reason = "wire steps, then the two via pads")]
+    pub fn mark_metal_of(&mut self, kit: &Kit<'_>, l: usize, rect: Rect, mask: Mask, owner: u32) {
         let info = &kit.layers[l];
-        self.mark_pins(kit, info.lib, rect, owner, false);
+        self.mark_pins_of(kit, info.lib, rect, mask, owner, false);
         let (rw, rh) = (rect.width(), rect.height());
         let (r_along, r_across) = if info.horizontal { (rw, rh) } else { (rh, rw) };
         let rmin = r_along.min(r_across);
@@ -955,106 +998,116 @@ impl WindowGraph {
         let hw = info.width / 2;
         let side = kit.tech.classic_spacing(lib, w, rmin, r_along, true) as i32;
         let end = kit.tech.classic_spacing(lib, w, rmin, 0, true) as i32;
-        // A wire of the grid beside `rect` and in front of it; neither has a known length. The
-        // end of the wire is a line end, its side is not known to be one; each side of `rect`
-        // is read as a whole edge.
-        let wire = Beside {
-            edge: [
-                [FacingEdge::Unknown, line_end(r_along)],
-                [line_end(w), line_end(r_across)],
-            ],
-            width: [w, rmin],
-            across: [Some(w), Some(r_across)],
-            along: [None, None],
-            run: [Some(r_along), Some(w.min(r_across))],
-        };
-        let keep = Keep {
-            classic: [side, end],
-            tables: table_gaps(kit.tech, lib, info.horizontal, &wire),
-        };
-        let [side, end] = keep.most();
-        // The room at the line ends: of `rect`, and of a wire that ends beside it.
-        let room = LineEndRoom::of(kit.tech, lib, r_across, w);
-        let (near, far) = room.map_or((side, end), |r| (side.max(r.beside), end.max(r.along)));
-        // Wire steps.
-        {
-            let g = &self.grids[l];
-            let (nl, nc) = (g.lines.len(), g.coords.len());
-            if nc >= 2 && nl > 0 {
-                let i0 = g.lines.partition_point(|&t| t + hw + near <= al);
-                let i1 = g.lines.partition_point(|&t| t - hw - near < ah);
-                let c0 = g
-                    .coords
-                    .partition_point(|&v| v + hw + far <= bl)
-                    .saturating_sub(1);
-                let c1 = g.coords.partition_point(|&v| v - hw - far < bh).min(nc - 1);
-                let base = g.base as usize;
-                for i in i0..i1 {
-                    let t = g.lines[i];
-                    let short = t + hw >= al && t - hw <= ah;
-                    let row = base + i * nc;
-                    let gap_across = (al - (t + hw)).max(t - hw - ah);
-                    for c in c0..c1 {
-                        let (p, q) = (g.coords[c], g.coords[c + 1]);
-                        let gap_along = (bl - (q + hw)).max(p - hw - bh);
-                        let spacing = gap_across < side
-                            && gap_along < end
-                            && keep.holds(gap_across, gap_along);
-                        if !spacing && !room.is_some_and(|r| r.holds(gap_across, gap_along)) {
+        // What a wire is asked depends on the mask of its line, so the lines of each mask are
+        // marked in turn.
+        for line_mask in self.grids[l].mask_values() {
+            // A wire of the grid beside `rect` and in front of it; neither has a known length.
+            // The end of the wire is a line end, its side is not known to be one; each side of
+            // `rect` is read as a whole edge.
+            let wire = Beside {
+                edge: [
+                    [FacingEdge::Unknown, line_end(r_along)],
+                    [line_end(w), line_end(r_across)],
+                ],
+                width: [w, rmin],
+                across: [Some(w), Some(r_across)],
+                along: [None, None],
+                run: [Some(r_along), Some(w.min(r_across))],
+                mask: [line_mask, mask],
+            };
+            let keep = Keep {
+                classic: [side, end],
+                tables: table_gaps(kit.tech, lib, info.horizontal, &wire),
+            };
+            let [side, end] = keep.most();
+            // The room at the line ends: of `rect`, and of a wire that ends beside it.
+            let room = LineEndRoom::of(kit.tech, lib, (r_across, mask), (w, line_mask));
+            let (near, far) = room.map_or((side, end), |r| (side.max(r.beside), end.max(r.along)));
+            // Wire steps.
+            {
+                let g = &self.grids[l];
+                let (nl, nc) = (g.lines.len(), g.coords.len());
+                if nc >= 2 && nl > 0 {
+                    let i0 = g.lines.partition_point(|&t| t + hw + near <= al);
+                    let i1 = g.lines.partition_point(|&t| t - hw - near < ah);
+                    let c0 = g
+                        .coords
+                        .partition_point(|&v| v + hw + far <= bl)
+                        .saturating_sub(1);
+                    let c1 = g.coords.partition_point(|&v| v - hw - far < bh).min(nc - 1);
+                    let base = g.base as usize;
+                    for i in i0..i1 {
+                        if self.grids[l].mask_of(i) != line_mask {
                             continue;
                         }
-                        self.marks.put(slot(WIRE_SPACE, row + c), owner);
-                        if short && q + hw >= bl && p - hw <= bh {
-                            self.marks.put(slot(WIRE_SHORT, row + c), owner);
+                        let t = self.grids[l].lines[i];
+                        let short = t + hw >= al && t - hw <= ah;
+                        let row = base + i * nc;
+                        let gap_across = (al - (t + hw)).max(t - hw - ah);
+                        for c in c0..c1 {
+                            let g = &self.grids[l];
+                            let (p, q) = (g.coords[c], g.coords[c + 1]);
+                            let gap_along = (bl - (q + hw)).max(p - hw - bh);
+                            let spacing = gap_across < side
+                                && gap_along < end
+                                && keep.holds(gap_across, gap_along);
+                            if !spacing && !room.is_some_and(|r| r.holds(gap_across, gap_along)) {
+                                continue;
+                            }
+                            self.marks.put(slot(WIRE_SPACE, row + c), owner);
+                            if short && q + hw >= bl && p - hw <= bh {
+                                self.marks.put(slot(WIRE_SHORT, row + c), owner);
+                            }
                         }
                     }
                 }
             }
+            // A via pad as long as the line end enclosures make it (`Tech::line_end_metal`);
+            // the pad itself without such a rule.
+            let ended = |cut_lib: u16, cut: Rect, pad: Rect| {
+                kit.tech.line_end_metal_of(
+                    lib,
+                    usize::from(cut_lib),
+                    cut,
+                    pad,
+                    Axis::along(info.horizontal),
+                    &|_| false,
+                    line_mask,
+                )
+            };
+            // The pad of the via above, whose site is on this layer.
+            if let Some(p) = kit.pairs.get(l) {
+                let g = &self.grids[l];
+                mark_sites(
+                    g,
+                    info.horizontal,
+                    (rect, mask),
+                    (ended(p.cut_lib, p.cut, p.bottom), line_mask),
+                    kit.tech,
+                    lib,
+                    &mut self.marks,
+                    owner,
+                    None,
+                );
+            }
+            // The pad of the via below, whose site is on the layer below.
+            if l > 0 {
+                let p = kit.pairs[l - 1];
+                let g = &self.grids[l];
+                mark_sites(
+                    g,
+                    info.horizontal,
+                    (rect, mask),
+                    (ended(p.cut_lib, p.cut, p.top), line_mask),
+                    kit.tech,
+                    lib,
+                    &mut self.marks,
+                    owner,
+                    Some(&self.grids[l - 1]),
+                );
+            }
         }
-        // A via pad as long as the line end enclosures make it (`Tech::line_end_metal`); the pad
-        // itself without such a rule.
-        let ended = |cut_lib: u16, cut: Rect, pad: Rect| {
-            kit.tech.line_end_metal(
-                lib,
-                usize::from(cut_lib),
-                cut,
-                pad,
-                Axis::along(info.horizontal),
-                &|_| false,
-            )
-        };
-        // The pad of the via above, whose site is on this layer.
-        if let Some(p) = kit.pairs.get(l) {
-            let g = &self.grids[l];
-            mark_sites(
-                g,
-                info.horizontal,
-                rect,
-                ended(p.cut_lib, p.cut, p.bottom),
-                kit.tech,
-                lib,
-                &mut self.marks,
-                owner,
-                None,
-            );
-        }
-        // The pad of the via below, whose site is on the layer below.
-        if l > 0 {
-            let p = kit.pairs[l - 1];
-            let g = &self.grids[l];
-            mark_sites(
-                g,
-                info.horizontal,
-                rect,
-                ended(p.cut_lib, p.cut, p.top),
-                kit.tech,
-                lib,
-                &mut self.marks,
-                owner,
-                Some(&self.grids[l - 1]),
-            );
-        }
-        self.mark_ww(kit, l, rect, owner);
+        self.mark_ww(kit, l, rect, mask, owner);
     }
 
     /// The metal of the wrong-way step at (`i`, `c`) of layer `l` as (low, high) across the
@@ -1111,7 +1164,7 @@ impl WindowGraph {
     /// too close to. The step is the metal of the wire width from its lower line to its upper;
     /// beside it the spacing is read at the longest run it can have (its own length), beyond its
     /// ends at no run, the pessimism of `TritonRoute` (IEEE TCAD 2021, section V-A).
-    fn mark_ww(&mut self, kit: &Kit<'_>, l: usize, rect: Rect, owner: u32) {
+    fn mark_ww(&mut self, kit: &Kit<'_>, l: usize, rect: Rect, mask: Mask, owner: u32) {
         if self.marks.ww.get(l).is_none_or(|m| m.short.is_empty()) {
             return;
         }
@@ -1147,6 +1200,8 @@ impl WindowGraph {
                 across: [None, Some(r_across)],
                 along: [Some(w), None],
                 run: [Some(w), Some(r_across)],
+                // A step takes the mask of its lower line, as the wire it becomes does.
+                mask: [self.grids[l].mask_of(i), mask],
             };
             let keep = Keep {
                 classic: [end, side],
@@ -1338,6 +1393,8 @@ pub(crate) struct Beside {
     /// The edge of each shape that faces the other: across a gap across the wires, and across
     /// a gap along them.
     pub edge: [[FacingEdge; 2]; 2],
+    /// The mask of each shape.
+    pub mask: [Mask; 2],
 }
 
 /// A whole edge of a shape, `length` long, between two convex corners.
@@ -1558,6 +1615,7 @@ pub(crate) fn table_gaps<'t>(
             span,
             run,
             edge,
+            mask: b.mask,
             ..SpacingPair::unknown(axis, b.width[0], b.width[1])
         }
     };
@@ -1622,8 +1680,8 @@ pub(crate) fn pad_gaps(
     tech: &Tech,
     lib: usize,
     horizontal: bool,
-    pad: Rect,
-    rect: Rect,
+    (pad, pad_mask): (Rect, Mask),
+    (rect, mask): (Rect, Mask),
 ) -> PadGaps<'_> {
     let pw = pad.width().min(pad.height());
     let rw = rect.width().min(rect.height());
@@ -1645,6 +1703,7 @@ pub(crate) fn pad_gaps(
         across: [Some(pad_across), Some(across)],
         along: [None, None],
         run: [Some(along), Some(pad_across.min(across))],
+        mask: [pad_mask, mask],
     };
     PadGaps {
         keep: Keep {
@@ -1664,11 +1723,12 @@ struct LineEndRoom {
 }
 
 impl LineEndRoom {
-    /// The larger of the rooms of two ends, `a` and `b` wide, on library layer `lib`.
-    fn of(tech: &Tech, lib: usize, a: i64, b: i64) -> Option<LineEndRoom> {
-        [a, b]
+    /// The larger of the rooms of two ends on library layer `lib`, each by its width and mask;
+    /// the other shape of each is the one of the other end.
+    fn of(tech: &Tech, lib: usize, a: (i64, Mask), b: (i64, Mask)) -> Option<LineEndRoom> {
+        [(a, b), (b, a)]
             .into_iter()
-            .filter_map(|x| tech.line_end_clear(lib, x))
+            .filter_map(|((w, mine), (_, other))| tech.line_end_clear_of(lib, w, mine, other))
             .reduce(|x, y| (x.0.max(y.0), x.1.max(y.1)))
             .map(|(along, beside)| LineEndRoom { along, beside })
     }
@@ -1688,18 +1748,18 @@ impl LineEndRoom {
 fn mark_sites(
     g: &Grid,
     horizontal: bool,
-    rect: Rect,
-    pad: Rect,
+    (rect, mask): (Rect, Mask),
+    (pad, line_mask): (Rect, Mask),
     tech: &Tech,
     lib: usize,
     marks: &mut Marks,
     owner: u32,
     below: Option<&Grid>,
 ) {
-    let gaps = pad_gaps(tech, lib, horizontal, pad, rect);
+    let gaps = pad_gaps(tech, lib, horizontal, (pad, line_mask), (rect, mask));
     let (sx, sy) = gaps.most();
     let across = |r: Rect| if horizontal { r.height() } else { r.width() };
-    let room = LineEndRoom::of(tech, lib, across(rect), across(pad));
+    let room = LineEndRoom::of(tech, lib, (across(rect), mask), (across(pad), line_mask));
     let (rx, ry) = room.map_or((sx, sy), |r| {
         if horizontal {
             (sx.max(r.along), sy.max(r.beside))
@@ -1722,6 +1782,11 @@ fn mark_sites(
     let c1 = g.coords.partition_point(|&v| v < b1);
     let nc = g.coords.len();
     for i in i0..i1 {
+        // The pad takes the mask of its line: the lines of the other masks have a turn of
+        // their own.
+        if g.mask_of(i) != line_mask {
+            continue;
+        }
         for c in c0..c1 {
             let (x, y) = if horizontal {
                 (g.coords[c], g.lines[i])
@@ -1756,6 +1821,9 @@ fn mark_sites(
         }
     }
 }
+
+#[cfg(test)]
+mod mask_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1912,6 +1980,7 @@ mod tests {
             pitch: 200,
             tech: &t,
             extent: 0,
+            masks: &crate::masks::NO_MASKS,
         };
         let uses: Vec<LayerUse> = (0..2)
             .map(|l| LayerUse {
@@ -1956,6 +2025,7 @@ mod tests {
             pitch: 200,
             tech: &t,
             extent: 0,
+            masks: &crate::masks::NO_MASKS,
         };
         // A point at (350, 550) on `m1` (horizontal): its row 550 on `m1` and its column 350 on `m2`.
         let uses = vec![
