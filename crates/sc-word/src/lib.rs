@@ -20,6 +20,7 @@ pub mod fold;
 pub mod fuzz;
 pub mod guards;
 pub mod ids;
+pub mod import;
 pub mod ir;
 pub mod knobs;
 pub(crate) mod macc;
@@ -52,6 +53,7 @@ pub use fold::{
     array_get_folds,
 };
 pub use ids::{MAX_WIDTH, NONE, OpId, StrId, ValueId, WModuleId};
+pub use import::{ImportError, NameClash, Take};
 pub use ir::{Probes, RegShape, Role, WordIr};
 pub use knobs::WordKnobs;
 pub use numbering::{
@@ -79,6 +81,8 @@ mod attach_tests;
 mod eval_care_tests;
 #[cfg(test)]
 mod eval_tests;
+#[cfg(test)]
+mod import_tests;
 #[cfg(test)]
 mod macc_tests;
 #[cfg(test)]

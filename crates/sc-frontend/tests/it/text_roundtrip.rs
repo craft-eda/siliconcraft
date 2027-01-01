@@ -16,7 +16,7 @@ use sc_db::Db;
 use sc_frontend::exchange::read;
 use sc_frontend::lower::{LowerOptions, lower};
 use sc_word::text::structurally_equal;
-use sc_word::{WordIr, parse, print};
+use sc_word::{Take, WordIr, parse, print};
 
 fn dir() -> PathBuf {
     Path::new(crate::manifest_dir()).join("tests")
@@ -91,6 +91,44 @@ fn the_goldens_read_and_print_back_byte_identical() {
         n += 1;
     }
     assert!(n >= 90, "only {n} goldens");
+}
+
+/// The import of a golden is the golden: alone, and beside a module that shifts every row, where
+/// the golden is the rest of the text.
+#[test]
+fn the_goldens_import_byte_identical() {
+    let all = |ir: &WordIr| ir.modules().into_iter().map(|m| (m, Take::Copy)).collect();
+    let (pad, _) = read_text(
+        "sc.word 1\nmodule \"~pad\" {\n  %0 = input \"~a\" : i9\n  %1 = const 0x155 : i9\n  \
+         %2 = add %0, %1 : i9 loc \"~.sv\" 1..2\n  output \"~y\" %2\n}\n",
+        "pad",
+    );
+    let pad_text = print(&pad, &Db::new().snapshot().design);
+    let mut n = 0;
+    for path in files("word", "word")
+        .into_iter()
+        .chain(files("word/built", "word"))
+        .chain(files("vhdl_word", "word"))
+    {
+        let what = path.display().to_string();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let (ir, db) = read_text(&text, &what);
+        let mut alone = WordIr::new();
+        alone.import(&ir, &all(&ir), |r| r).unwrap();
+        assert!(alone.content_eq(&ir), "{what}: the import differs");
+        assert_eq!(print(&alone, &db.snapshot().design), text, "{what}");
+        // No golden has a region, whose line would come before the modules.
+        let modules = text.strip_prefix("sc.word 1\n").unwrap();
+        let mut beside = pad.clone();
+        beside.import(&ir, &all(&ir), |r| r).unwrap();
+        assert_eq!(
+            print(&beside, &db.snapshot().design),
+            format!("{pad_text}{modules}"),
+            "{what}: beside another module"
+        );
+        n += 1;
+    }
+    assert!(n >= 160, "only {n} goldens");
 }
 
 #[test]
