@@ -2,7 +2,8 @@
 //!
 //! A net with a stored network (`route.extract`, `io.read_spef`) in the first RC corner of the
 //! design is written from it when the timer uses it: its nodes, resistors and capacitances to
-//! ground. Every other net has the tree and the unit RC of the Steiner wire model
+//! ground. With `timing.wire = table` a net without one has its network of the global route, as the
+//! timer. Every other net has the tree and the unit RC of the Steiner wire model
 //! (`timing.wire = steiner`), as the timing engine design says (section 5): every node of a
 //! tree is a SPEF node, a Steiner point is an internal node, each edge is one resistor and its
 //! capacitance is split equally between its two nodes. A stored network that the timer cannot use
@@ -14,6 +15,7 @@
 //! record of one net.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
@@ -63,8 +65,11 @@ pub(crate) struct SpefWritten {
     pub nets: u64,
     /// The nets written from the stored network the timer uses.
     pub stored: u64,
-    /// The nets written as the Steiner estimate of the timer: the nets without a stored network.
+    /// The nets written as the estimate of the timer: the nets without a stored network.
     pub estimated: u64,
+    /// The nets of `estimated` written from their network of the global route (`timing.wire = table`);
+    /// the others have their Steiner tree.
+    pub routed: u64,
     /// The nets of `stored` that the timer times with the estimate, because it cannot use their
     /// stored network (`TIM0423`).
     pub unusable: u64,
@@ -141,9 +146,13 @@ struct Records {
     unit: (UnitRcOut, UnitRcOut),
 }
 
-/// The SPEF records of the nets of `t` that are not written from a stored network, one task per
-/// net.
-fn records(t: &Timer, at: &dyn sc_db::PlacementView) -> Result<Records, Diagnostic> {
+/// The SPEF records of the nets of `t` that are written from neither a stored network nor one of
+/// `routed`, which are in net order, one task per net.
+fn records(
+    t: &Timer,
+    at: &dyn sc_db::PlacementView,
+    routed: &[(u32, Arc<sc_db::RcNet>)],
+) -> Result<Records, Diagnostic> {
     let p = t.net_parasitics(at)?.ok_or_else(|| {
         Diagnostic::new(INVARIANT, "the timer of `io.write_spef` has no wire model")
     })?;
@@ -152,7 +161,8 @@ fn records(t: &Timer, at: &dyn sc_db::PlacementView) -> Result<Records, Diagnost
         &p.nets,
         |n| (n.pins.len() + n.rc.len()) as u64,
         |_, n| -> Result<Option<Estimated>, Diagnostic> {
-            if n.source != RcState::Estimated {
+            let has_route = routed.binary_search_by_key(&n.net, |r| r.0).is_ok();
+            if n.source != RcState::Estimated || has_route {
                 return Ok(None);
             }
             Ok(Some(estimate(t, at, &um, n)?))
@@ -272,9 +282,9 @@ impl Command<Ctx> for WriteSpefCmd {
         )
         .with_keeps_power_intent()
         .with_description(
-            "Writes the wires of the timer as SPEF to `path`. A net with a stored network (`route.extract`, `io.read_spef`) in the first RC corner of the design is written from it: its nodes, resistors (a loop of resistors included) and capacitances to ground. Every other net that the Steiner wire model times has its Steiner tree and the unit RC, whatever `timing.wire` says (a SPEF file holds wires). A stored network that the timer cannot use (`TIM0423`) is written as it is stored, although the timer times that net with the estimate (`APP1437` gives their number). The output counts the nets of each source (`stored`, `estimated`) and those of `stored` that the timer has a wire for but times with the estimate (`unusable`); a net that is not timed is not in `unusable`.\n\n\
+            "Writes the wires of the timer as SPEF to `path`. A net with a stored network (`route.extract`, `io.read_spef`) in the first RC corner of the design is written from it: its nodes, resistors (a loop of resistors included) and capacitances to ground. Every other net that has a wire model is written with the estimate the timer uses: with `timing.wire = table` the network of the global route, where the table has one for the net, and else its Steiner tree and the unit RC, also for `timing.wire = none` (a SPEF file holds wires). A stored network that the timer cannot use (`TIM0423`) is written as it is stored, although the timer times that net with the estimate (`APP1437` gives their number). The output counts the nets of each source (`stored`, `estimated`, and in `routed` those of `estimated` from the global route) and those of `stored` that the timer has a wire for but times with the estimate (`unusable`); a net that is not timed is not in `unusable`.\n\n\
             Every pin of a net is a node, every Steiner point an internal node `<net>:<n>`, every tree edge one resistor, and the wire capacitance of an edge is split equally between its two nodes. With the resistance per segment of the layers (no `wire.signal_r_kohm_per_um`) a resistor holds the wire of its tree edge and the via stacks on it (a bend, a branch off a wire of the other direction), the driver has one more resistor, the stack from the pin to its wires, and each sink one more, the stack down to the pin, from an internal node at the place of the pin in the tree (numbered after the Steiner points) to the pin. A sink stub (`wire.signal_c_sink_ff`) is on that last resistor, its capacitance split the same way. Pin capacitances are not written: a reader takes them from the library. Nets of the clock network, which the timer keeps ideal, and nets without a driver or without a sink are not written from the estimate; a stored network is written for every net that has one. A port of a stored net that no single node without a pin stands for (the timer reads a port the same way) is in `*CONN` and names no node; `ports_without_node` counts them. Capacitances are in fF, resistances in kOhm, and every number is the exact value the timer uses. A net that is a bus bit is written as its bus name, brackets escaped, followed by the bit.\n\n\
-            The output gives the counts and the unit RC of each direction (the value of the layers or the explicit value; with a kit table of the wire capacitance by net length, `wire.signal_c_table`, each signal net has the capacitance of the table at its own length, which its capacitors carry; the resistance given is the rate per um of the layer of each direction, without the via stacks; with `wire.signal_c_slope_ff` each signal net has the rise of the capacitance with the wire density over the box of its pins, which its capacitors carry, while the unit RC given is the rate without it), and so do the metrics `io.spef.nets`, `io.spef.stored`, `io.spef.estimated`, `io.spef.resistors`, `io.spef.capacitors`, `io.spef.r_kohm_per_um.horizontal|vertical` and `io.spef.c_ff_per_um.horizontal|vertical`.\n\n\
+            The output gives the counts and the unit RC of each direction (the value of the layers or the explicit value; with a kit table of the wire capacitance by net length, `wire.signal_c_table`, each signal net has the capacitance of the table at its own length, which its capacitors carry; the resistance given is the rate per um of the layer of each direction, without the via stacks; with `wire.signal_c_slope_ff` each signal net has the rise of the capacitance with the wire density over the box of its pins, which its capacitors carry, while the unit RC given is the rate without it), and so do the metrics `io.spef.nets`, `io.spef.stored`, `io.spef.estimated`, `io.spef.routed`, `io.spef.resistors`, `io.spef.capacitors`, `io.spef.r_kohm_per_um.horizontal|vertical` and `io.spef.c_ff_per_um.horizontal|vertical`.\n\n\
             The design must have constraints (the clock network, whose nets have no wires, comes from them) and be placed; a pin without a location is `TIM0401`. The command changes nothing in the design and provides the fact `parasitics`; any later move invalidates it.",
         )
         .with_examples(const { &[
@@ -340,21 +350,31 @@ io.write_spef -path out/help/flat.spef -label spef
             .first()
             .and_then(|c| d.parasitics.iter().find(|p| p.rc_corner == c.rc))
             .map(|p| &**p);
-        let rec = records(&t, &sc_db::DesignPlacement::new(&snap))?;
+        let at = sc_db::DesignPlacement::new(&snap);
+        let routed = t.route_networks(&at)?;
+        let rec = records(&t, &at, &routed)?;
         let mut ports: BTreeMap<String, SpefDir> = BTreeMap::new();
         let mut nets: Vec<(NetId, SpefNet)> = Vec::with_capacity(rec.estimated.len());
         let (mut resistors, mut capacitors) = (0_u64, 0_u64);
-        let estimated = rec.estimated.len() as u64;
+        let estimated = (rec.estimated.len() + routed.len()) as u64;
         for e in rec.estimated {
             ports.extend(e.ports);
             resistors += e.net.res.len() as u64;
             capacitors += e.net.caps.len() as u64;
             nets.push((e.key, e.net));
         }
-        let (mut stored_nets, mut ports_without_node) = (0_u64, 0_u64);
-        if let Some(stored) = stored {
-            // The stored networks the timer uses (and those it does not time): ports and pins
-            // of each net from the design, one task per net.
+        // The stored networks the timer uses (and those it does not time), and the networks of the
+        // global route.
+        let mut used: Vec<(NetId, &sc_db::RcNet)> = stored
+            .into_iter()
+            .flat_map(|s| s.iter().map(|(n, rc)| (n, &**rc)))
+            .collect();
+        let stored_nets = used.len() as u64;
+        used.extend(routed.iter().map(|(n, rc)| (key_of(t.graph(), *n), &**rc)));
+        used.sort_by_key(|(n, _)| *n);
+        let mut ports_without_node = 0_u64;
+        if !used.is_empty() {
+            // Ports and pins of each net from the design, one task per net.
             let pins = d.net_pins();
             let mut port_nets: BTreeMap<u32, Vec<sc_core::id::PortId>> = BTreeMap::new();
             if let Some(top) = d.top {
@@ -365,8 +385,6 @@ io.write_spef -path out/help/flat.spef -label spef
                     }
                 }
             }
-            let used: Vec<(NetId, &sc_db::RcNet)> =
-                stored.iter().map(|(n, rc)| (n, &**rc)).collect();
             let made = try_map_costed(
                 &used,
                 |(_, rc)| (rc.nodes.len() + rc.res.len()) as u64,
@@ -380,7 +398,6 @@ io.write_spef -path out/help/flat.spef -label spef
                 ports_without_node += w.ports_without_node;
                 resistors += w.net.res.len() as u64;
                 capacitors += w.net.caps.len() as u64;
-                stored_nets += 1;
                 nets.push((net, w.net));
             }
             nets.sort_by_key(|(n, _)| *n);
@@ -400,6 +417,7 @@ io.write_spef -path out/help/flat.spef -label spef
             nets: nets.len() as u64,
             stored: stored_nets,
             estimated,
+            routed: routed.len() as u64,
             unusable,
             ports_without_node,
             resistors,
@@ -424,6 +442,7 @@ io.write_spef -path out/help/flat.spef -label spef
             ("io.spef.nets", out.nets as f64),
             ("io.spef.stored", out.stored as f64),
             ("io.spef.estimated", out.estimated as f64),
+            ("io.spef.routed", out.routed as f64),
             ("io.spef.resistors", out.resistors as f64),
             ("io.spef.capacitors", out.capacitors as f64),
             (
