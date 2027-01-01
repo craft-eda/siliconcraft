@@ -1,0 +1,497 @@
+//! Components and entities that stand for library cells.
+
+#![allow(clippy::unwrap_used, reason = "test code")]
+
+use sc_api::diag::{Diagnostic, Location};
+use sc_db::LibSet;
+use sc_downto::{BlackBox, Elaborated, Failure, Library, Options, Source, word};
+
+use crate::libs::{cell, entry, library};
+use crate::word::{HEAD, print, top};
+
+/// The cells, sorted by name, each with its pins sorted by name.
+fn libs() -> LibSet {
+    library(vec![
+        cell("AND2x2_ASAP7_75t_R", "A:i B:i VDD:v Y:o"),
+        cell("INVX1", "A:i Y:o"),
+        cell("INVx1", "A:i Y:o"),
+        cell("RAM_16x2", "A[0]:i A[1]:i CLK:c Q[0]:o Q[1]:o"),
+        cell("RAM_8x2", "A[0]:i A[1]:i CLK:c Q[0]:o Q[1]:o"),
+        cell("leaf", "A:i Y:o"),
+        cell("leaf_1", "A:i Y:o"),
+    ])
+}
+
+fn run(text: &str, black_boxes: &[BlackBox]) -> Result<Elaborated, Failure> {
+    let source = Source {
+        library: "work",
+        path: "top.vhd",
+        text,
+    };
+    let libs = libs();
+    let options = Options {
+        library: Library {
+            libs: Some(&libs),
+            black_boxes,
+        },
+        ..Options::default()
+    };
+    word(&[source], "work", "top", options)
+}
+
+fn built(text: &str, black_boxes: &[BlackBox]) -> Elaborated {
+    run(text, black_boxes).unwrap_or_else(|e| panic!("{text}\n{e:#?}"))
+}
+
+/// The instances and the library modules, without their places.
+fn lines(found: &Elaborated) -> Vec<String> {
+    let text = print(&found.ir);
+    let mut out = Vec::new();
+    let mut is_library = false;
+    for line in text.lines() {
+        is_library = line.starts_with("library") || (is_library && line != "}");
+        if is_library || line.contains(" = inst ") || line.contains("  inst ") {
+            out.push(line.split(" loc ").next().unwrap().trim().to_owned());
+        }
+    }
+    out
+}
+
+fn say(text: &str, d: &Diagnostic) -> String {
+    let at = match d.locations.first() {
+        Some(Location::Span { start, end, .. }) => {
+            let at = |offset: u64| usize::try_from(offset).unwrap();
+            &text[at(*start)..at(*end)]
+        }
+        _ => "-",
+    };
+    format!("{} {at}: {}", d.code().as_str(), d.message)
+}
+
+/// The errors of the cells, or the refusals: each with the text of the place.
+fn refused(text: &str, black_boxes: &[BlackBox]) -> Vec<String> {
+    match run(text, black_boxes) {
+        Err(Failure::Cells(all)) => all.iter().map(|d| say(text, d)).collect(),
+        Err(Failure::Unsupported(all)) => all
+            .iter()
+            .map(|u| format!("{} @ {}", u.construct, &text[u.range.clone()]))
+            .collect(),
+        Err(e) => panic!("{text}\n{e:#?}"),
+        Ok(found) => panic!("{text}\n{}", print(&found.ir)),
+    }
+}
+
+const PORTS: &str = "clk : in std_ulogic; a : in std_ulogic_vector(1 downto 0);
+    q : out std_ulogic_vector(1 downto 0); y : out std_ulogic";
+
+const AND: [&str; 5] = [
+    "library \"AND2x2_ASAP7_75t_R\" {",
+    "%0 = input \"A\" : i1",
+    "%1 = input \"B\" : i1",
+    "%2 = output \"Y\" : i1",
+    "%3 = inst \"AND2x2_ASAP7_75t_R\" \"u\" (%2, %1) : i1",
+];
+
+/// The names of VHDL have no case, and those of the cells have.
+#[test]
+fn a_component_is_the_cell_of_its_name_without_case() {
+    for name in [
+        "and2x2_asap7_75t_r",
+        "AND2X2_ASAP7_75T_R",
+        "\\AND2x2_ASAP7_75t_R\\",
+    ] {
+        let text = top(
+            PORTS,
+            &format!(
+                "component {name} is port (a, b : in std_ulogic; y : out std_ulogic); end component;"
+            ),
+            &format!("q <= a; u : {name} port map (y => y, b => clk, a => a(0));"),
+        );
+        let found = built(&text, &[]);
+        let all = lines(&found);
+        assert_eq!(all[..4], AND[..4], "{name}");
+        assert!(
+            all[4].contains("= inst \"AND2x2_ASAP7_75t_R\" \"u\" ("),
+            "{all:?}"
+        );
+        assert_eq!(found.unused, []);
+    }
+    for (name, pin) in [
+        ("invx1", "a"),
+        ("\\invx1\\", "a"),
+        ("\\AND2X2_ASAP7_75t_R\\", "a"),
+        ("nothing", "a"),
+    ] {
+        let text = top(
+            PORTS,
+            &format!(
+                "component {name} is port ({pin} : in std_ulogic; y : out std_ulogic); end component;"
+            ),
+            &format!("q <= a; u : {name} port map (a(0), y);"),
+        );
+        let name = name.trim_matches('\\');
+        assert_eq!(
+            refused(&text, &[]),
+            [format!(
+                "RTL0267 u: black box `{name}` as cell `{name}`: the loaded library set has no such cell"
+            )]
+        );
+    }
+    for name in ["INVx1", "INVX1"] {
+        let text = top(
+            PORTS,
+            &format!(
+                "component \\{name}\\ is port (\\A\\ : in std_ulogic; y : out std_ulogic); end component;"
+            ),
+            &format!("q <= a; u : \\{name}\\ port map (a(0), y);"),
+        );
+        assert_eq!(
+            lines(&built(&text, &[]))[0],
+            format!("library \"{name}\" {{")
+        );
+    }
+}
+
+/// A component of a memory whose generics say which cell it is.
+const RAM: &str = "component ram is
+    generic (depth : natural := 8; init : std_ulogic_vector(3 downto 0) := \"1010\"; trace : boolean := false);
+    port (clk : in std_ulogic; a : in std_ulogic_vector(1 downto 0) := \"01\";
+      q : out std_ulogic_vector(1 downto 0)); end component;";
+
+fn rams() -> Vec<BlackBox> {
+    let of = |depth: &str, init: &str, cell: &str| {
+        entry("RAM", &[("DEPTH", depth), ("init", init)], &["Trace"], cell)
+    };
+    vec![
+        of("8", "\"1010\"", "RAM_8x2"),
+        of("16", "\"1010\"", "RAM_16x2"),
+        of("8", "\"0000\"", "RAM_16x2"),
+    ]
+}
+
+#[test]
+fn the_generics_of_a_component_choose_the_cell() {
+    for (map, cell, unused) in [
+        ("", "RAM_8x2", 2),
+        ("generic map (depth => 8, trace => true)", "RAM_8x2", 2),
+        ("generic map (16)", "RAM_16x2", 2),
+        ("generic map (init => \"0000\")", "RAM_16x2", 2),
+    ] {
+        let text = top(
+            PORTS,
+            RAM,
+            &format!("y <= clk; u : ram {map} port map (clk, a, q);"),
+        );
+        let found = built(&text, &rams());
+        assert_eq!(
+            lines(&found),
+            [
+                format!("library \"{cell}\" {{"),
+                "%0 = input \"CLK\" : i1".to_owned(),
+                "%1 = input \"A\" : i2".to_owned(),
+                "%2 = output \"Q\" : i2".to_owned(),
+                format!("%2 = inst \"{cell}\" \"u\" (%0, %1) : i2"),
+            ]
+        );
+        assert_eq!(found.unused.len(), unused);
+        assert_eq!(found.unused[0].code().as_str(), "RTL0268");
+    }
+    // Two cells of one component in one unit, one with an open port.
+    let text = top(
+        "clk : in std_ulogic; q, r : out std_ulogic_vector(1 downto 0)",
+        RAM,
+        "u : ram port map (clk => clk, q => q); v : ram generic map (16) port map (clk, \"10\", r);",
+    );
+    let found = built(&text, &rams());
+    let all = lines(&found);
+    assert!(
+        all.contains(&"%3 = inst \"RAM_8x2\" \"u\" (%0, %2) : i2".to_owned()),
+        "{all:?}"
+    );
+    let ir = print(&found.ir);
+    assert!(ir.contains("const 0x1 : i2"), "{ir}");
+    assert_eq!(found.unused.len(), 1);
+}
+
+#[test]
+fn a_component_that_no_entry_fits_is_an_error() {
+    let text = top(
+        PORTS,
+        RAM,
+        "y <= clk; u : ram generic map (4) port map (clk, a, q);",
+    );
+    assert_eq!(
+        refused(&text, &rams()),
+        [
+            "RTL0266 u: module `RAM` is a black box, but no black-box entry matches its parameters: \
+             DEPTH=4, init=\"1010\", Trace=false"
+        ]
+    );
+    let mut two = rams();
+    two.push(entry(
+        "RAM",
+        &[("DEPTH", "4")],
+        &["init", "Trace"],
+        "RAM_8x2",
+    ));
+    two.push(entry("RAM", &[], &["DEPTH", "init", "Trace"], "RAM_16x2"));
+    assert!(refused(&text, &two)[0].starts_with("RTL0270 u: module `RAM`"));
+    assert_eq!(
+        refused(&text, &[]),
+        [
+            "component `ram` with the generics depth=4, init=\"1010\", trace=false, which the library \
+             cell of its name has not, and without an entry of the black boxes @ u"
+        ]
+    );
+}
+
+/// The text of a value is that of a literal of its type.
+#[test]
+fn a_generic_of_each_type_has_a_text() {
+    for (ty, value, want) in [
+        ("integer", "-3", "-3"),
+        ("boolean", "true", "true"),
+        ("std_ulogic", "'X'", "'X'"),
+        ("bit_vector(0 to 2)", "\"011\"", "\"011\""),
+        ("string", "\"a b\"", "\"a b\""),
+        ("real", "1.5", "1.5"),
+        ("time", "2 ns", "2000000 fs"),
+        ("severity_level", "warning", "warning"),
+    ] {
+        let text = top(
+            PORTS,
+            &format!("component c is generic (g : {ty}); port (a : in std_ulogic); end component;"),
+            &format!("q <= a; y <= clk; u : c generic map ({value}) port map (clk);"),
+        );
+        assert_eq!(
+            refused(&text, &[]),
+            [format!(
+                "component `c` with the generics g={want}, which the library cell of its name has \
+                 not, and without an entry of the black boxes @ u"
+            )]
+        );
+    }
+    for (declarations, generic, map, want) in [
+        (
+            "",
+            "type t",
+            "t => bit",
+            "generic type, `t`, of a black box @ t",
+        ),
+        (
+            "function f (x : bit) return bit is begin return x; end;",
+            "function g (x : bit) return bit",
+            "g => f",
+            "generic subprogram, `g`, of a black box @ g",
+        ),
+        (
+            "type pair is record x, y : bit; end record;",
+            "p : pair",
+            "p => ('1', '0')",
+            "generic without a value as text, `p`, of a black box @ p",
+        ),
+    ] {
+        let text = top(
+            PORTS,
+            &format!(
+                "{declarations} component c is generic ({generic}); port (a : in std_ulogic); end component;"
+            ),
+            &format!("q <= a; y <= clk; u : c generic map ({map}) port map (clk);"),
+        );
+        assert_eq!(refused(&text, &[]), [want]);
+    }
+}
+
+/// Bit `k` of a port is the pin `k`, which a range that rises or an array of something else does
+/// not say.
+#[test]
+fn a_port_without_the_order_of_the_pins_is_refused() {
+    let box_of = |port: &str, actual: &str| {
+        let text = top(
+            PORTS,
+            &format!(
+                "type pair is record x, y : std_ulogic; end record;
+                 type rows is array (1 downto 0) of std_ulogic_vector(0 downto 0);
+                 signal p : pair; signal r : rows; signal n : natural range 0 to 3;
+                 component ram is port (clk : in std_ulogic; a : in {port};
+                   q : out std_ulogic_vector(1 downto 0)); end component;"
+            ),
+            &format!(
+                "p <= (clk, clk); r <= (a(0 downto 0), a(1 downto 1)); n <= 1; y <= clk;
+                 u : ram port map (clk, {actual}, q);"
+            ),
+        );
+        refused(&text, &[entry("ram", &[], &[], "RAM_8x2")])
+    };
+    for (port, actual, want) in [
+        ("std_ulogic_vector(0 to 1)", "a", "is declared [0:1]"),
+        ("std_ulogic_vector(2 downto 1)", "a", "is declared [2:1]"),
+        ("pair", "p", "is a record"),
+        ("rows", "r", "is an array of other elements than bits"),
+        ("natural range 0 to 3", "n", "is a number or an enumeration"),
+    ] {
+        let all = refused_starts(&box_of(port, actual));
+        assert!(
+            all[0].starts_with("RTL0271") && all[0].contains(want),
+            "{all:?}"
+        );
+    }
+    for (port, actual) in [
+        ("std_ulogic", "clk"),
+        ("std_ulogic_vector(2 downto 0)", "a & clk"),
+    ] {
+        let all = refused_starts(&box_of(port, actual));
+        assert!(all[0].starts_with("RTL0267"), "{all:?}");
+    }
+}
+
+fn refused_starts(all: &[String]) -> Vec<String> {
+    assert_eq!(all.len(), 1, "{all:?}");
+    all.to_vec()
+}
+
+#[test]
+fn a_port_with_a_null_range_has_no_pin() {
+    let text = top(
+        PORTS,
+        "component and2x2_asap7_75t_r is port (n : in std_ulogic_vector(-1 downto 0);
+           a, b : in std_ulogic; y : out std_ulogic); end component;",
+        "q <= a; u : and2x2_asap7_75t_r port map (\"\", a(0), a(1), y);",
+    );
+    let found = built(&text, &[]);
+    assert_eq!(lines(&found)[..4], AND[..4]);
+}
+
+const ENTITY: &str = "library ieee; use ieee.std_logic_1164.all;
+    entity deep is port (a : in std_ulogic; y : out std_ulogic); end;
+    architecture rtl of deep is begin process (a) begin
+      if rising_edge(a) then y <= '1'; end if; end process; end;
+    library ieee; use ieee.std_logic_1164.all;
+    entity ram is generic (depth : natural := 8);
+      port (clk : in std_ulogic; a : in std_ulogic_vector(1 downto 0); q : out std_ulogic_vector(1 downto 0)); end;
+    architecture sim of ram is begin u : entity work.deep port map (a(0), q(0)); q(1) <= 'Z'; end;";
+
+/// An entity that an entry names is not looked into, and neither are those below it.
+#[test]
+fn an_entity_can_stand_for_a_cell() {
+    let boxes = [
+        entry("ram", &[("depth", "8")], &[], "RAM_8x2"),
+        entry("ram", &[("depth", "16")], &[], "RAM_16x2"),
+    ];
+    let text = format!(
+        "{ENTITY}\n{}",
+        top(
+            PORTS,
+            "signal s : std_ulogic_vector(1 downto 0);",
+            "y <= s(0); u : entity work.ram port map (clk, a, s);
+             v : entity work.ram generic map (16) port map (clk, s, q);"
+        )
+    );
+    let found = built(&text, &boxes);
+    let names: Vec<_> = (found.ir.modules().iter())
+        .map(|m| (found.ir.module_name(*m), found.ir.is_library(*m)))
+        .collect();
+    assert_eq!(
+        names,
+        [("RAM_8x2", true), ("RAM_16x2", true), ("top", false)]
+    );
+    assert_eq!(found.unused, []);
+    assert_eq!(found.parameter_sets, []);
+    // The entry of the same spelling is the one, whatever else there is.
+    let mut more = boxes.to_vec();
+    more.push(entry("RAM", &[], &["depth"], "leaf"));
+    assert_eq!(built(&text, &more).unused.len(), 1);
+    let text = format!(
+        "{ENTITY}\n{}",
+        top(
+            PORTS,
+            "",
+            "y <= clk; u : entity work.ram generic map (4) port map (clk, a, q);"
+        )
+    );
+    assert_eq!(
+        refused(&text, &boxes),
+        [
+            "RTL0266 ram: module `ram` is a black box, but no black-box entry matches its parameters: \
+             depth=4"
+        ]
+    );
+    // Without an entry it is an entity like any other.
+    assert!(
+        refused(&text, &[])
+            .iter()
+            .any(|r| r.starts_with("register @"))
+    );
+    let of_top = top("a : in std_ulogic; y : out std_ulogic", "", "y <= a;");
+    let all = refused(&of_top, &[entry("TOP", &[], &[], "leaf")]);
+    assert!(
+        all[0].starts_with("RTL0269 top: module `TOP` is a black box and a top module"),
+        "{all:?}"
+    );
+}
+
+/// A name of the Word IR is one module.
+#[test]
+fn a_cell_and_a_unit_do_not_share_a_name() {
+    let leaf = "library ieee; use ieee.std_logic_1164.all;
+        entity leaf is generic (n : natural := 0); port (a : in std_ulogic; y : out std_ulogic); end;
+        architecture rtl of leaf is begin y <= a when n = 0 else not a; end;";
+    let text = format!(
+        "{leaf}\n{}",
+        top(
+            PORTS,
+            "signal s : std_ulogic;",
+            "q <= a; u : entity work.leaf port map (clk, s);
+             v : entity work.leaf generic map (1) port map (s, y);"
+        )
+    );
+    let found = built(&text, &[]);
+    assert_eq!(
+        found.parameter_sets,
+        [("leaf_2".to_owned(), "leaf".to_owned())],
+        "`leaf_1` is a cell"
+    );
+    let text = format!(
+        "{leaf}\n{}",
+        top(
+            PORTS,
+            "signal s : std_ulogic;
+             component c is port (a : in std_ulogic; y : out std_ulogic); end component;",
+            "q <= a; u : entity work.leaf port map (clk, s); v : c port map (s, y);"
+        )
+    );
+    assert_eq!(
+        refused(&text, &[entry("c", &[], &[], "leaf")]),
+        ["component `c` as the cell `leaf` in a design that has a design entity of this name @ v"]
+    );
+}
+
+/// Two components for one cell have one library module, or an error when their ports differ.
+#[test]
+fn the_ports_of_a_cell_are_those_of_every_component_for_it() {
+    let of = |second: &str| {
+        top(
+            PORTS,
+            &format!(
+                "signal s : std_ulogic;
+                 component c is port (a, b : in std_ulogic; y : out std_ulogic); end component;
+                 component d is port ({second}); end component;"
+            ),
+            "q <= a; u : c port map (a => a(0), b => a(1), y => s);
+             v : d port map (b => s, a => clk, y => y);",
+        )
+    };
+    let boxes = ["c", "d"].map(|n| entry(n, &[], &[], "AND2x2_ASAP7_75t_R"));
+    let same = of("a, b : in std_ulogic; y : out std_ulogic");
+    let all = lines(&built(&same, &boxes));
+    assert_eq!(all.len(), 6, "{all:?}");
+    let other = of("b, a : in std_ulogic; y : out std_ulogic");
+    assert_eq!(
+        refused(&other, &boxes),
+        [
+            "RTL0267 v: black box `d` as cell `AND2x2_ASAP7_75t_R`: another black box or an instance \
+             names this cell with other ports"
+        ]
+    );
+    assert!(HEAD.contains("ieee"));
+}

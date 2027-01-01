@@ -203,6 +203,12 @@ impl Body<'_, '_> {
             return self.refuse(at, "reduction of a value that is no vector");
         };
         let shape = Rc::new(Shape::bit(*elem));
+        if matches!(a.node, Node::Null) {
+            // `and` of no element is '1', and `or` and `xor` are '0' (IEEE 1076-2008 9.2.2).
+            let value = (op == OpKind::AndR) != inverted;
+            let word = self.ops.number(value.into(), 1, at)?;
+            return Ok(self.val(word, shape));
+        }
         let word = self.operand(a, at)?;
         let mut word = self.ops.nary(op, &[word], at)?;
         if inverted {
@@ -359,11 +365,13 @@ impl Body<'_, '_> {
         match (&*a.shape, &*b.shape) {
             (Shape::Scalar(_), Shape::Scalar(_)) => self.compare(relation, a, b, at),
             (Shape::Vector { dim: l, .. }, Shape::Vector { dim: r, .. }) => {
+                // A null array is less than any other one.
+                if l.len == 0 || r.len == 0 {
+                    let [a, b] = [l, r].map(|dim| Val::integer(dim.len.into()));
+                    return self.compare(relation, &a, &b, at);
+                }
                 if l.len != r.len {
                     return self.refuse(at, "order of arrays of different length");
-                }
-                if l.len == 0 {
-                    return self.refuse(at, "order of null arrays");
                 }
                 let (a, b) = (self.word_of(a, at)?, self.word_of(b, at)?);
                 self.ops.icmp(relation.pred(false), [a, b], at)

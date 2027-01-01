@@ -1,13 +1,15 @@
 //! What a unit has beside its expressions that has no form here.
 
 use downto::design::{
-    Attributed, InstanceId, Mode, Part, ProcessOrigin, RegionId, RegionKind, Segment, StmtKind,
+    Attribute, Attributed, Known, Mode, Part, ProcessOrigin, RegionKind, Segment, StmtKind, Unit,
 };
 use downto::word::{Driven, Item, ItemKind, Rule, Signal, Source};
 
+use std::collections::BTreeSet;
+
 use super::shape;
 use super::unit::Body;
-use crate::vhdl::integer_width;
+use crate::vhdl::{integer_width, literal};
 use crate::{LINKAGE, NoteKind};
 
 impl Body<'_, '_> {
@@ -36,13 +38,6 @@ impl Body<'_, '_> {
         self.survey_ports();
         self.survey_regions();
         self.survey_attributes();
-        for (i, instance) in unit.instances.iter().enumerate() {
-            let text = format!(
-                "instance `{}`",
-                self.instance(InstanceId(super::unit::id(i)))
-            );
-            self.log.report(self.place(instance.span), text);
-        }
         for refusal in &self.word.refusals {
             let why = match refusal.unknown {
                 Some(unknown) => format!(": {}", self.explanation(unknown)),
@@ -92,12 +87,9 @@ impl Body<'_, '_> {
                 self.log.report(at, self.explanation(unknown));
             }
             match &region.kind {
-                RegionKind::Block { guard, ports, .. } => {
+                RegionKind::Block { guard, .. } => {
                     if guard.is_some() {
                         self.log.report(at, "guarded block");
-                    }
-                    if !ports.is_empty() {
-                        self.log.report(at, "block with ports");
                     }
                 }
                 RegionKind::Unknown(unknown) => self.log.report(at, self.explanation(*unknown)),
@@ -108,7 +100,8 @@ impl Body<'_, '_> {
         }
     }
 
-    /// `keep` changes what may be done to the logic, and `foreign` puts other logic in its place.
+    /// `keep` is for the register or latch that holds the object, and `foreign` puts other logic in
+    /// the place of the unit.
     /// On a type or a component they say nothing about the logic of this unit, and `downto` refuses
     /// the call of a foreign subprogram.
     fn survey_attributes(&mut self) {
@@ -123,11 +116,45 @@ impl Body<'_, '_> {
             let Some(at) = self.log.place(self.du.span(attribute.span)) else {
                 continue;
             };
-            if is_here && matches!(name.as_str(), "keep" | "foreign") {
-                self.log.report(at, format!("attribute `{name}`"));
-            } else {
-                let text = format!("the attribute `{name}` has no effect on the logic");
-                self.log.note(NoteKind::Ignored, at, text);
+            match (name.as_str(), attribute.of) {
+                ("keep", Attributed::Object(object)) if !is_off(unit, attribute) => {
+                    self.kept.insert(object.0, at);
+                }
+                ("keep", Attributed::Object(_)) => {}
+                ("keep" | "foreign", _) if is_here => {
+                    self.log.report(at, format!("attribute `{name}`"));
+                }
+                _ => {
+                    let text = format!("the attribute `{name}` has no effect on the logic");
+                    self.log.note(NoteKind::Ignored, at, text);
+                }
+            }
+        }
+        self.survey_kept();
+    }
+
+    /// Notes each signal or variable with the attribute `keep` that no register or latch holds.
+    fn survey_kept(&mut self) {
+        let mut held = BTreeSet::new();
+        for item in &self.word.items {
+            if matches!(
+                item.kind,
+                ItemKind::Register { .. } | ItemKind::Latch { .. }
+            ) {
+                held.extend(match item.target.of {
+                    Driven::Object(object) => Some(object.0),
+                    Driven::State(state) => Some(self.word.states[state.index()].variable.0),
+                    Driven::Global(_) => None,
+                });
+            }
+        }
+        for (object, at) in &self.kept {
+            if !held.contains(object) {
+                let name = &self.du.unit.objects[*object as usize].name;
+                let text = format!(
+                    "no register or latch holds `{name}`, so its attribute `keep` has no effect"
+                );
+                self.log.note(NoteKind::Ignored, *at, text);
             }
         }
     }
@@ -185,11 +212,12 @@ impl Body<'_, '_> {
             self.log
                 .report(at, format!("signal `{name}` that is forced"));
         }
-        let is_driven = signal.sources.iter().any(|source| {
-            let Source::Item(item) = source else {
-                return false;
-            };
-            matches!(self.word.items[item.index()].kind, ItemKind::Assign { .. })
+        let is_driven = signal.sources.iter().any(|source| match source {
+            Source::Item(item) => {
+                matches!(self.word.items[item.index()].kind, ItemKind::Assign { .. })
+            }
+            Source::Block { .. } | Source::Instance { .. } => true,
+            Source::Process(_) | Source::Unknown => false,
         });
         if object.init.is_some() && is_driven {
             let text = format!(
@@ -216,18 +244,15 @@ impl Body<'_, '_> {
             }
         }
     }
+}
 
-    /// The label of an instance with those of the blocks around it.
-    fn instance(&self, id: InstanceId) -> String {
-        let unit = &self.du.unit;
-        let instance = &unit.instances[id.index()];
-        let mut names = vec![instance.label.to_string()];
-        let mut at: Option<RegionId> = Some(instance.region);
-        while let Some(region) = at.map(|r| &unit.regions[r.index()]) {
-            names.extend(region.label.as_ref().map(ToString::to_string));
-            at = region.parent;
-        }
-        names.reverse();
-        names.join(".")
-    }
+/// Whether the value of an attribute says no, as `false`, `"false"` or 0.
+fn is_off(unit: &Unit, attribute: &Attribute) -> bool {
+    let (Known::Known(ty), Known::Known(value)) = (attribute.ty, &attribute.value) else {
+        return false;
+    };
+    literal(unit, value, ty).is_some_and(|text| {
+        let text = text.trim_matches(['"', '\'']).to_lowercase();
+        matches!(text.as_str(), "false" | "no" | "0")
+    })
 }

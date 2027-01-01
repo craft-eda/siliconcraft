@@ -14,7 +14,8 @@ use std::path::Path;
 use crate::meaning::bits;
 use crate::sim::{Difference, compare};
 
-const HEAD: &str = "library ieee; use ieee.std_logic_1164.all; use ieee.numeric_std.all;\n";
+pub(crate) const HEAD: &str =
+    "library ieee; use ieee.std_logic_1164.all; use ieee.numeric_std.all;\n";
 
 fn try_run(name: &str, text: &str) -> Result<Elaborated, Failure> {
     let path = format!("{name}.vhd");
@@ -27,7 +28,7 @@ fn try_run(name: &str, text: &str) -> Result<Elaborated, Failure> {
 }
 
 /// The Word IR of `text`, which the verifier accepts.
-fn run(name: &str, text: &str) -> Elaborated {
+pub(crate) fn run(name: &str, text: &str) -> Elaborated {
     let found = try_run(name, text).unwrap_or_else(|e| panic!("{text}\n{e:#?}"));
     let regions = sc_db::Design::new().dp_regions.clone();
     let report = sc_word::verify(&found.ir, &regions, &VerifyOptions::structural(0));
@@ -38,7 +39,7 @@ fn run(name: &str, text: &str) -> Elaborated {
     found
 }
 
-fn print(ir: &WordIr) -> String {
+pub(crate) fn print(ir: &WordIr) -> String {
     sc_word::print(ir, &sc_db::Design::new())
 }
 
@@ -52,26 +53,26 @@ fn ops(ir: &WordIr) -> Vec<String> {
 }
 
 /// An entity with these ports and this architecture.
-fn top(ports: &str, declarations: &str, body: &str) -> String {
+pub(crate) fn top(ports: &str, declarations: &str, body: &str) -> String {
     format!(
         "{HEAD}entity top is port ({ports}); end;
          architecture rtl of top is {declarations} begin {body} end;"
     )
 }
 
-fn of_frontend(path: &str) -> String {
+pub(crate) fn of_frontend(path: &str) -> String {
     let dir = std::env::var_os("CARGO_MANIFEST_DIR").expect("the test runs under cargo");
     let path = Path::new(&dir).join("../sc-frontend/tests").join(path);
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
-fn golden(name: &str) -> WordIr {
+pub(crate) fn golden(name: &str) -> WordIr {
     let text = of_frontend(&format!("vhdl_word/{name}.word"));
     let mut db = sc_db::Db::new();
     sc_word::parse(&text, name, &mut db.begin()).unwrap().0
 }
 
-fn same(golden: &WordIr, found: &WordIr) {
+pub(crate) fn same(golden: &WordIr, found: &WordIr) {
     let last = |ir: &WordIr| *ir.modules().last().unwrap();
     let all = compare(golden, last(golden), found, last(found));
     assert!(all.compared > 0);
@@ -396,7 +397,7 @@ fn what_the_hardware_cannot_have_has_a_note() {
     }
 }
 
-fn notes(text: &str, notes: &[Note]) -> Vec<String> {
+pub(crate) fn notes(text: &str, notes: &[Note]) -> Vec<String> {
     let of = |n: &Note| format!("{:?}: {} @ {}", n.kind, n.message, &text[n.range.clone()]);
     notes.iter().map(of).collect()
 }
@@ -666,7 +667,7 @@ fn a_signal_in_another_subtype_has_the_same_number() {
 }
 
 /// What is refused, each as the construct and the text at its place.
-fn refused(text: &str, name: &str) -> Vec<String> {
+pub(crate) fn refused(text: &str, name: &str) -> Vec<String> {
     match try_run(name, text) {
         Err(Failure::Unsupported(all)) => all
             .iter()
@@ -680,7 +681,7 @@ fn refused(text: &str, name: &str) -> Vec<String> {
     }
 }
 
-const PORTS: &str = "clk : in std_ulogic; a : in std_ulogic_vector(3 downto 0);
+pub(crate) const PORTS: &str = "clk : in std_ulogic; a : in std_ulogic_vector(3 downto 0);
     u : in unsigned(3 downto 0); i : in integer range -4 to 3; q : out std_ulogic;
     v : out std_ulogic_vector(3 downto 0); k : out integer";
 
@@ -705,7 +706,7 @@ const PARTS: &str = "type pair is record x, y : std_ulogic_vector; end record;
     signal t : pair(x(2 downto 0), y(0 downto 0));";
 
 /// Checks for each architecture that the construct is refused at the place.
-fn check_refused(all: &[(&str, &str, &str)]) {
+pub(crate) fn check_refused(all: &[(&str, &str, &str)]) {
     for (declarations, body, want) in all {
         let text = top(PORTS, declarations, body);
         let all = refused(&text, "top");
@@ -732,21 +733,6 @@ fn a_construct_without_a_form_is_named_at_its_place() {
             "three-state driver @ q <= a(0) when clk else 'Z';",
         ),
         (
-            "component c is port (x : in std_ulogic); end component;",
-            "l : c port map (x => clk);",
-            "instance `l` @ l",
-        ),
-        (
-            "component c is port (x : in std_ulogic); end component;",
-            "g : for n in 0 to 0 generate l : c port map (x => clk); end generate;",
-            "instance `g.l` @ l",
-        ),
-        (
-            "",
-            "b : block port (x : in std_ulogic); port map (x => clk); begin end block;",
-            "block with ports @ b",
-        ),
-        (
             "",
             "b : block (clk = '1') begin q <= a(0); end block;",
             "guarded block @ b",
@@ -755,11 +741,6 @@ fn a_construct_without_a_form_is_named_at_its_place() {
             "",
             "process begin wait for 1 ns; q <= a(0); end process;",
             "the process waits for a time (DT0707) @ wait for 1 ns;",
-        ),
-        (
-            "attribute keep : boolean; signal s : std_ulogic; attribute keep of s : signal is true;",
-            "s <= clk;",
-            "attribute `keep` @ keep",
         ),
         (
             "function f (x : std_ulogic) return std_ulogic; attribute foreign of f \

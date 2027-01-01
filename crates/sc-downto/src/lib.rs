@@ -19,9 +19,11 @@ use downto::design::Design;
 pub use downto::design::Mode;
 use downto::word::WordLimits;
 use sc_api::diag::Diagnostic as WordFault;
+pub use sc_frontend::cells::{BlackBox, Library};
 use sc_frontend::exchange::Exchange;
 pub use sc_frontend::ghdl::VhdlStd;
 use sc_word::{WModuleId, WordIr};
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -37,8 +39,8 @@ pub struct Source<'a> {
 }
 
 /// How the sources are read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Options {
+#[derive(Clone, Copy, Debug)]
+pub struct Options<'a> {
     /// The VHDL language standard. `downto` reads only [`VhdlStd::Vhdl2008`], the default; another
     /// one is a [`Failure::Request`].
     pub std: VhdlStd,
@@ -50,14 +52,23 @@ pub struct Options {
     /// `translate_on`. Every place in the sources stays as it is. Off by default. When it is on, a
     /// directive without its other half is a [`Failure::Unsupported`].
     pub translate_off: bool,
+    /// The values of generic constants of the top entity, by name: of a scalar type a literal as
+    /// the attribute `value` reads it (IEEE 1076-2008 16.2.2), of a string or bit vector its
+    /// characters without quotes. A name or value that does not fit is a [`Failure::Request`].
+    pub generics: &'a [(String, String)],
+    /// The cells that components without a design entity and entities of the sources can stand
+    /// for. Only [`word`] reads it.
+    pub library: Library<'a>,
 }
 
-impl Default for Options {
+impl Default for Options<'_> {
     fn default() -> Self {
         Self {
             std: VhdlStd::Vhdl2008,
             relaxed: true,
             translate_off: false,
+            generics: &[],
+            library: Library::default(),
         }
     }
 }
@@ -104,10 +115,15 @@ pub struct Elaborated {
     pub ir: WordIr,
     /// The module of the top entity.
     pub top: WModuleId,
+    /// `(module, entity)` for each module that is not the first of its entity, sorted: the entity
+    /// with other values of its generics, other subtypes of its ports or another architecture.
+    pub parameter_sets: Vec<(String, String)>,
     /// The warnings and notes of `downto`.
     pub findings: Vec<Finding>,
     /// What the lowering found, in the order of the sources.
     pub notes: Vec<Note>,
+    /// A warning for each entry of the black boxes that names nothing of the design.
+    pub unused: Vec<WordFault>,
 }
 
 /// A remark on how a construct is lowered.
@@ -152,6 +168,9 @@ pub enum Failure {
     /// left out in silence. [`elaborate`] gives it only for a port of mode `linkage` of
     /// the top unit and for a directive of [`Options::translate_off`] without its other half.
     Unsupported(Vec<Unsupported>),
+    /// Components or entities that stand for a library cell have none or do not fit it: the errors
+    /// of [`sc_frontend::cells`].
+    Cells(Vec<WordFault>),
     /// A fault of this crate: its exchange breaks a rule of the format, or a part of the design has
     /// no result and no reason.
     Adapter(String),
@@ -191,10 +210,10 @@ pub fn elaborate(
     sources: &[Source<'_>],
     library: &str,
     entity: &str,
-    options: Options,
+    options: Options<'_>,
 ) -> Result<Top, Failure> {
     read(sources, options, |sources| {
-        let (design, findings) = design(sources, library, entity, options.relaxed)?;
+        let (design, findings) = design(sources, library, entity, options)?;
         let Some(top) = design.top else {
             return Err(Failure::Sources(findings));
         };
@@ -245,10 +264,10 @@ pub fn exchange(
     sources: &[Source<'_>],
     library: &str,
     entity: &str,
-    options: Options,
+    options: Options<'_>,
 ) -> Result<Exchange, Failure> {
     read(sources, options, |sources| {
-        let (design, findings) = design(sources, library, entity, options.relaxed)?;
+        let (design, findings) = design(sources, library, entity, options)?;
         adapter::adapt(&design, sources, &findings)
     })
 }
@@ -259,13 +278,14 @@ pub fn exchange(
 /// # Errors
 ///
 /// As for [`elaborate`]; [`Failure::Unsupported`] when `downto` refuses a part of the design or
-/// the design uses a construct that is not lowered, and [`Failure::Word`] when the Word IR refuses
-/// an op.
+/// the design uses a construct that is not lowered, [`Failure::Cells`] when a component or an entity
+/// that stands for a library cell does not fit it, and [`Failure::Word`] when the Word IR refuses an
+/// op.
 pub fn word(
     sources: &[Source<'_>],
     library: &str,
     entity: &str,
-    options: Options,
+    options: Options<'_>,
 ) -> Result<Elaborated, Failure> {
     read(sources, options, |sources| {
         for source in sources {
@@ -273,7 +293,7 @@ pub fn word(
                 .map_err(|e| Failure::Request(format!("{}: {e}", source.path)))?;
         }
         let report = session(sources, options.relaxed)?
-            .word(&ElabRequest::new(library, entity), WordLimits::default())
+            .word(&request(library, entity, options)?, WordLimits::default())
             .map_err(Failure::Request)?;
         let mut diagnostics = report.diagnostics;
         if (diagnostics.iter()).any(|(_, d)| d.severity == Severity::Error) {
@@ -284,12 +304,14 @@ pub fn word(
         if report.design.top.is_none() {
             return Err(Failure::Sources(findings));
         }
-        let lowered = lower::lower(&report.design, &report.units, sources)?;
+        let lowered = lower::lower(&report.design, report.units, sources, options.library)?;
         Ok(Elaborated {
             ir: lowered.ir,
             top: lowered.top,
+            parameter_sets: lowered.parameter_sets,
             findings,
             notes: lowered.notes,
+            unused: lowered.unused,
         })
     })
 }
@@ -297,7 +319,7 @@ pub fn word(
 /// Runs `work` in [`guard::run`] on the sources as `options` says to read them.
 fn read<T: Send>(
     sources: &[Source<'_>],
-    options: Options,
+    options: Options<'_>,
     work: impl FnOnce(&[Source<'_>]) -> Result<T, Failure> + Send,
 ) -> Result<T, Failure> {
     let year = match options.std {
@@ -340,12 +362,33 @@ fn design(
     sources: &[Source<'_>],
     library: &str,
     entity: &str,
-    relaxed: bool,
+    options: Options<'_>,
 ) -> Result<(Design, Vec<Finding>), Failure> {
-    let report = session(sources, relaxed)?
-        .design(&ElabRequest::new(library, entity))
+    let report = session(sources, options.relaxed)?
+        .design(&request(library, entity, options)?)
         .map_err(Failure::Request)?;
     Ok((report.design, without_error(report.diagnostics)?))
+}
+
+/// What to elaborate: the entity with the generics of the options.
+fn request(library: &str, entity: &str, options: Options<'_>) -> Result<ElabRequest, Failure> {
+    // `downto` takes the first of two values for one generic, and the other one would be lost.
+    let mut names = BTreeSet::new();
+    for (name, _) in options.generics {
+        let is_extended = name.starts_with('\\');
+        let folded = if is_extended {
+            name.clone()
+        } else {
+            name.to_lowercase()
+        };
+        if !names.insert(folded) {
+            return Err(Failure::Request(format!("generic {name} has two values")));
+        }
+    }
+    Ok(ElabRequest {
+        generics: options.generics.to_vec(),
+        ..ElabRequest::new(library, entity)
+    })
 }
 
 /// A session of `downto` with the sources. The file id of a source is its position.

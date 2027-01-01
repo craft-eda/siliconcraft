@@ -234,7 +234,7 @@ impl<'a> Adapter<'a> {
             }
         }
         self.scan_attributes();
-        self.ordinals = structure::ordinals(&du.unit.regions);
+        self.ordinals = crate::vhdl::ordinals(&du.unit.regions);
         self.params();
         self.objects();
         self.blocks();
@@ -405,7 +405,8 @@ mod tests {
                    signal m : mem := (others => 7); begin q <= a and a and a; end;",
         };
         let sources = [source];
-        let (design, findings) = crate::design(&sources, "work", "top", true).unwrap();
+        let (design, findings) =
+            crate::design(&sources, "work", "top", crate::Options::default()).unwrap();
         let run = |limit| adapt_within(&design, &sources, &findings, limit);
         assert!(run(20).is_ok());
         let Err(Failure::Unsupported(all)) = run(5) else {

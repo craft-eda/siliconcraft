@@ -4,13 +4,14 @@ use downto::design::{
     DesignUnit, ExprId, Init, Known, Mode, ObjectId, ObjectKind, SpanId, UnknownId,
 };
 use downto::word::{Driven, ExprKind, Item, WordUnit};
-use sc_word::{OpSpec, ValueId, WModuleId};
+use sc_word::{OpSpec, ValueId};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use super::emit::{Ops, Place};
 use super::expr::{Copied, Val, of_operands};
-use super::nets::{Hole, Net, Run, assignment};
+use super::inst::{End, Formal, Interface, Links, is_output, link};
+use super::nets::{Hole, Net, Part, Run, assignment};
 use super::shape::{self, Entry, Leaf, Shape};
 use super::{Build, Log, R, Stop};
 
@@ -19,7 +20,9 @@ pub(super) struct Body<'b, 'a> {
     pub(super) log: &'b mut Log<'a>,
     pub(super) ops: Ops<'b>,
     pub(super) du: &'a DesignUnit,
-    pub(super) word: &'a WordUnit,
+    pub(super) word: &'b WordUnit,
+    /// What the port maps add to the words.
+    pub(super) links: Links<'a>,
     /// The place of the entity, for what has none of its own.
     pub(super) home: Place<'a>,
     /// The shape of each type.
@@ -28,7 +31,8 @@ pub(super) struct Body<'b, 'a> {
     pub(super) places: Vec<Option<Place<'a>>>,
     /// What of the value of each expression becomes that of a signal as it is.
     pub(super) copied: Vec<Copied>,
-    /// The signal or port of each object; `None` for any other object.
+    /// The signal or port of each object; `None` for any other object. The ports of the instances
+    /// follow.
     pub(super) nets: Vec<Result<Option<Net<'a>>, String>>,
     /// The value of each expression that is built.
     pub(super) made: Vec<Option<R<Val>>>,
@@ -36,16 +40,24 @@ pub(super) struct Body<'b, 'a> {
     pub(super) constants: BTreeMap<(bool, u32), Val>,
     /// What each placeholder stands for.
     pub(super) replaced: BTreeMap<ValueId, ValueId>,
+    /// The signals and variables with the attribute `keep`. The register or latch that holds one
+    /// has the keep flag.
+    pub(super) kept: BTreeMap<u32, Place<'a>>,
 }
 
-/// Builds the module of `du`. An error is in the log or is the fault of the build.
+/// Builds the module `name` of `du`. An error is in the log or is the fault of the build. With an
+/// error inside the unit its instances still have the ports, so that they are looked at too.
 pub(super) fn build<'a>(
     build: &mut Build<'a>,
     du: &'a DesignUnit,
-    word: &'a WordUnit,
-) -> R<WModuleId> {
+    mut word: WordUnit,
+    name: &str,
+) -> R<Interface> {
     let home = build.log.place(du.span(du.unit.entity_span)).ok_or(Stop)?;
-    let m = match build.ir.add_module(du.unit.entity.as_str()) {
+    let mut types = shape::table(du, &word);
+    let links = link(build, du, &mut word, &mut types, home);
+    let word = &word;
+    let m = match build.ir.add_module(name) {
         Ok(m) => m,
         Err(fault) => {
             build.fault.get_or_insert(fault);
@@ -57,29 +69,44 @@ pub(super) fn build<'a>(
         ops: Ops::new(&mut build.ir, m, &mut build.fault),
         du,
         word,
+        links,
         home,
-        types: shape::table(du, word),
+        types,
         places: vec![None; word.exprs.len()],
         copied: vec![Copied::Nothing; word.exprs.len()],
         nets: Vec::new(),
         made: word.exprs.iter().map(|_| None).collect(),
         constants: BTreeMap::new(),
         replaced: BTreeMap::new(),
+        kept: BTreeMap::new(),
     };
     body.survey();
     body.declare();
-    let inputs = body.inputs();
-    body.need();
-    let holes = body.targets()?;
-    body.exprs();
-    let items = body.items(&holes);
-    let outputs = body.outputs();
-    inputs.and(items).and(outputs)?;
-    body.settle()?;
-    Ok(m)
+    let ports = body.formals();
+    let done = body.make();
+    build.is_short |= done.is_err();
+    Ok(Interface {
+        module: m,
+        ports: ports?,
+    })
 }
 
 impl<'a> Body<'_, 'a> {
+    /// Makes the ops.
+    fn make(&mut self) -> R<()> {
+        self.declare_instances()?;
+        let inputs = self.inputs();
+        self.need();
+        let holes = self.targets()?;
+        self.exprs();
+        let items = self.items(&holes);
+        let ties = self.ties(&holes[self.word.items.len()..]);
+        inputs.and(items).and(ties)?;
+        self.instances()?;
+        self.outputs()?;
+        self.settle()
+    }
+
     /// Reports that `construct` at `at` has no form, and gives up the part in hand.
     pub(super) fn refuse<T>(&mut self, at: Place<'_>, construct: impl Into<String>) -> R<T> {
         self.log.report(at, construct);
@@ -103,18 +130,13 @@ impl<'a> Body<'_, 'a> {
 
     /// Why something is not known, in the words of `downto`.
     pub(super) fn explanation(&self, id: UnknownId) -> String {
-        let why = &self.du.explanations[id.index()].message;
-        let what = &self.du.unit.unknowns[id.index()].what;
-        if why.contains(what) {
-            why.clone()
-        } else {
-            format!("{what}: {why}")
-        }
+        explanation(self.du, id)
     }
 
     /// The signals and ports. One without a shape is refused where it is used.
     fn declare(&mut self) {
-        for object in &self.du.unit.objects {
+        let anonymous = self.word.anonymous.iter().map(|a| &a.object);
+        for object in self.du.unit.objects.iter().chain(anonymous) {
             let net = match &object.kind {
                 ObjectKind::Port { .. } | ObjectKind::Signal { .. } => self.declared(object),
                 _ => Ok(None),
@@ -142,7 +164,8 @@ impl<'a> Body<'_, 'a> {
             Some(Init::Value(Known::Unknown(u))) => return Err(self.explanation(*u)),
             Some(Init::Expr(_)) => return Err(format!("signal `{name}`: initial value")),
         };
-        Ok(Some(Net::new(shape, self.place(object.span), initial)))
+        let at = self.place(object.span);
+        Ok(Some(Net::new(name.to_string(), shape, at, initial)))
     }
 
     fn inputs(&mut self) -> R<()> {
@@ -161,11 +184,9 @@ impl<'a> Body<'_, 'a> {
         )
     }
 
-    /// The ports that the unit drives. `buffer` differs from `out` only in what the source may do
-    /// with it (IEEE 1076-2008 6.5.2).
+    /// The ports that the unit drives.
     fn outputs(&mut self) -> R<()> {
-        let is_out = |mode| matches!(mode, Mode::Out | Mode::Buffer);
-        self.ports(is_out, |body, object, name, leaf, at| {
+        self.ports(is_output, |body, object, name, leaf, at| {
             let value = body.read(object.0, leaf.low, leaf.width, at)?;
             body.ops.op(OpSpec::Output { name, value }, at)
         })
@@ -208,6 +229,13 @@ impl<'a> Body<'_, 'a> {
                 self.copied[data.index()] = Copied::Whole;
             }
         }
+        for tie in &self.links.ties {
+            self.places[tie.from.index()].get_or_insert(tie.at);
+            self.copied[tie.from.index()] = Copied::Whole;
+            if let End::Actual(actual) = tie.to {
+                self.places[actual.index()].get_or_insert(tie.at);
+            }
+        }
         let mut operands = Vec::new();
         for (i, expr) in self.word.exprs.iter().enumerate().rev() {
             let Some(user) = self.places[i] else {
@@ -230,7 +258,7 @@ impl<'a> Body<'_, 'a> {
         }
     }
 
-    /// What the items drive: the placeholders for each item, by its position.
+    /// What the items and then the associations of the port maps drive: the placeholders of each.
     fn targets(&mut self) -> R<Vec<Vec<Hole>>> {
         let mut assigns: BTreeMap<u32, Vec<ExprId>> = BTreeMap::new();
         for (i, item) in self.word.items.iter().enumerate() {
@@ -255,8 +283,29 @@ impl<'a> Body<'_, 'a> {
             }
         }
         self.names();
+        self.ends();
+        let count = self.word.items.len() + self.links.ties.len();
+        for (tie, item) in self.links.ties.iter().zip(self.word.items.len()..) {
+            let Some(Part { object, low, shape }) = &tie.part else {
+                continue;
+            };
+            if let Some(Ok(Some(net))) = self.nets.get_mut(*object as usize) {
+                let width = shape.width();
+                net.drive(Run {
+                    low: *low,
+                    width,
+                    item,
+                });
+                assigns.entry(*object).or_default().push(tie.from);
+            }
+        }
+        for placed in &self.links.placed {
+            for (object, _) in placed.ports(is_output) {
+                assigns.entry(object).or_default().push(placed.inputs);
+            }
+        }
         let cyclic = self.cyclic(&assigns);
-        self.close_nets(&cyclic)
+        self.close_nets(&cyclic, count)
     }
 
     /// Puts the value of each item in the place of what it drives.
@@ -273,14 +322,62 @@ impl<'a> Body<'_, 'a> {
     }
 
     fn item(&mut self, item: &Item, data: ExprId, holes: &[Hole], at: Place<'a>) -> R<()> {
-        let val = self.get(data)?;
         let shape = self.typed(item.ty, None, at)?;
-        let val = self.fit_to(&val, &shape, at)?;
+        self.put(data, &shape, holes, at)
+    }
+
+    /// Puts the value of each association of a port map in the place of what it drives.
+    fn ties(&mut self, holes: &[Vec<Hole>]) -> R<()> {
+        let mut done = Ok(());
+        let ties = std::mem::take(&mut self.links.ties);
+        for (tie, holes) in ties.iter().zip(holes) {
+            let put = match &tie.part {
+                Some(part) => self.put(tie.from, &part.shape, holes, tie.at),
+                None => Err(Stop),
+            };
+            done = done.and(put);
+        }
+        done
+    }
+
+    /// The ports as an instance of the module sees them.
+    fn formals(&mut self) -> R<Vec<Formal>> {
+        let unit = &self.du.unit;
+        let mut all = Vec::with_capacity(unit.ports.len());
+        for port in &unit.ports {
+            let object = &unit.objects[port.object.index()];
+            let at = self.place(object.span);
+            let net = self.net(port.object, at)?;
+            all.push(Formal {
+                name: object.name.to_string(),
+                mode: port.mode,
+                shape: Rc::clone(&net.shape),
+                default: object.init.is_some().then(|| net.initial.clone()),
+            });
+        }
+        Ok(all)
+    }
+
+    /// Puts the value of `data` in the place of `holes`, as a value of `shape`.
+    fn put(&mut self, data: ExprId, shape: &Rc<Shape>, holes: &[Hole], at: Place<'a>) -> R<()> {
+        let val = self.get(data)?;
+        let val = self.fit_to(&val, shape, at)?;
         if holes.is_empty() {
             return Ok(());
         }
-        let value = self.sized(&val, &shape, at)?;
+        let value = self.sized(&val, shape, at)?;
         self.fill(holes, value, at)
+    }
+}
+
+/// Why something is not known, in the words of `downto`.
+pub(super) fn explanation(du: &DesignUnit, id: UnknownId) -> String {
+    let why = &du.explanations[id.index()].message;
+    let what = &du.unit.unknowns[id.index()].what;
+    if why.contains(what) {
+        why.clone()
+    } else {
+        format!("{what}: {why}")
     }
 }
 

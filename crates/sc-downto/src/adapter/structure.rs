@@ -2,17 +2,18 @@
 //! instances.
 
 use downto::design::{
-    Binding, Connection, GenericKind, Init, Instance, Known, Mode, ObjectId, ObjectKind, Region,
-    RegionId, RegionKind, Segment, SpanId, TypeKind, Value,
+    Binding, Connection, GenericKind, Init, Instance, Known, Mode, ObjectId, ObjectKind, RegionId,
+    RegionKind, Segment, SpanId, TypeKind, Value,
 };
 use sc_frontend::exchange::model::{Assign, Inst, ParamValue, Port, PortDir, Var, VarKind};
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use super::expr::Val;
-use super::shape::{Shape, positions, standard_resolution};
+use super::shape::{Shape, standard_resolution};
 use super::{Adapter, R, Stop, index};
 use crate::LINKAGE;
+use crate::vhdl::{literal, prefix};
 
 /// The port of a callee as the port map sees it.
 struct Formal {
@@ -33,45 +34,20 @@ impl Adapter<'_> {
             };
             let object = &du.unit.objects[object.index()];
             let value = match (&object.init, object.ty.known()) {
-                (Some(Init::Value(Known::Known(value))), Some(ty)) => {
-                    self.value_text(value, ty.index())
-                }
+                (Some(Init::Value(Known::Known(value))), Some(ty)) => literal(&du.unit, value, *ty)
+                    .unwrap_or_else(|| {
+                        let is_array = matches!(
+                            (value, &du.unit.types[ty.index()].kind),
+                            (Value::Array(_), TypeKind::Array { .. })
+                        );
+                        if is_array { "<array>" } else { "<value>" }.to_owned()
+                    }),
                 _ => "<value>".to_owned(),
             };
             self.module.params.push(ParamValue {
                 name: generic.name.to_string(),
                 value,
             });
-        }
-    }
-
-    fn value_text(&self, value: &Value, ty: usize) -> String {
-        let unit = &self.du().unit;
-        let literal = |ty: usize, p: i64| match &unit.types[ty].kind {
-            TypeKind::Enumeration { literals, .. } => usize::try_from(p)
-                .ok()
-                .and_then(|p| literals.get(p))
-                .map(ToString::to_string),
-            _ => None,
-        };
-        match (value, &unit.types[ty].kind) {
-            (Value::Integer(p), TypeKind::Integer { .. }) => p.to_string(),
-            (Value::Integer(p), TypeKind::Enumeration { .. }) => {
-                literal(ty, *p).unwrap_or_else(|| "<value>".to_owned())
-            }
-            (Value::Array(_), TypeKind::Array { element, .. }) => {
-                let text = positions(value).and_then(|elements| {
-                    elements
-                        .iter()
-                        .map(|&p| {
-                            let name = literal(element.index(), p)?;
-                            Some(name.strip_prefix('\'')?.strip_suffix('\'')?.to_owned())
-                        })
-                        .collect::<Option<String>>()
-                });
-                text.map_or_else(|| "<array>".to_owned(), |t| format!("\"{t}\""))
-            }
-            _ => "<value>".to_owned(),
         }
     }
 
@@ -207,25 +183,9 @@ impl Adapter<'_> {
         self.reference(var, shape, span)
     }
 
-    /// The names of the blocks around a declaration of `region`, each followed by `$`.
+    /// The names of the blocks around a declaration of `region`.
     fn prefix(&self, region: RegionId) -> String {
-        let regions = &self.du().unit.regions;
-        let mut names = Vec::new();
-        let mut at = Some(region);
-        while let Some(id) = at {
-            let r = &regions[id.index()];
-            if let Some(label) = &r.label {
-                names.push(match r.kind {
-                    RegionKind::ForGenerate { .. } => {
-                        let ordinal = self.ordinals[id.index()];
-                        format!("{label}_{ordinal}$")
-                    }
-                    _ => format!("{label}$"),
-                });
-            }
-            at = r.parent;
-        }
-        names.into_iter().rev().collect()
+        prefix(&self.du().unit.regions, &self.ordinals, region)
     }
 
     /// The port maps of the block statements.
@@ -439,25 +399,4 @@ impl Adapter<'_> {
         let net = self.again(&net);
         self.node(&net, span).map(Some)
     }
-}
-
-/// How many blocks of the same `for` generate statement are before each region.
-pub(super) fn ordinals(regions: &[Region]) -> Vec<usize> {
-    let mut seen = BTreeMap::new();
-    regions
-        .iter()
-        .map(|r| {
-            if !matches!(r.kind, RegionKind::ForGenerate { .. }) {
-                return 0;
-            }
-            let count = seen
-                .entry((
-                    r.parent.map(RegionId::index),
-                    r.label.as_ref().map(ToString::to_string),
-                ))
-                .or_insert(0);
-            *count += 1;
-            *count - 1
-        })
-        .collect()
 }

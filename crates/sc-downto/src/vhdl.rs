@@ -1,7 +1,11 @@
 //! Facts of VHDL that do not depend on the form that the design is mapped to: the values of the
 //! logic type, the classes and index ranges of types, and the operators by name.
 
-use downto::design::{BaseType, Bounds, DesignUnit, Range};
+use downto::design::{
+    BaseType, Bounds, DesignUnit, Elements, Range, Region, RegionId, RegionKind, TypeId, TypeKind,
+    Unit, Value,
+};
+use std::collections::BTreeMap;
 
 /// The position numbers of `std_ulogic` that have the value 0 or 1 of a driven bit.
 pub(crate) const LOGIC_ZERO: u8 = 2;
@@ -128,6 +132,89 @@ pub(crate) fn base_name(du: &DesignUnit, base: BaseType) -> String {
         BaseType::UniversalInteger => "universal integer".to_owned(),
         BaseType::UniversalReal => "universal real".to_owned(),
     }
+}
+
+/// The position numbers of a scalar value or of the elements of an array of scalars.
+pub(crate) fn positions(value: &Value) -> Option<Vec<i64>> {
+    match value {
+        Value::Integer(p) => Some(vec![*p]),
+        Value::Array(a) => match &a.elements {
+            Elements::Positions(p) => Some(p.iter().map(|&p| i64::from(p)).collect()),
+            Elements::Integers(p) => Some(p.clone()),
+            Elements::Values(v) => v
+                .iter()
+                .map(|v| match v {
+                    Value::Integer(p) => Some(*p),
+                    _ => None,
+                })
+                .collect(),
+            Elements::Reals(_) => None,
+        },
+        _ => None,
+    }
+}
+
+/// The literal of an integer, an enumeration or a string that has the value `value` of the type
+/// `ty`; `None` for a value of another type.
+pub(crate) fn literal(unit: &Unit, value: &Value, ty: TypeId) -> Option<String> {
+    let of_enumeration = |ty: TypeId, p: i64| match &unit.types.get(ty.index())?.kind {
+        TypeKind::Enumeration { literals, .. } => literals.get(usize::try_from(p).ok()?),
+        _ => None,
+    };
+    match (value, &unit.types.get(ty.index())?.kind) {
+        (Value::Integer(p), TypeKind::Integer { .. }) => Some(p.to_string()),
+        (Value::Integer(p), TypeKind::Enumeration { .. }) => {
+            of_enumeration(ty, *p).map(ToString::to_string)
+        }
+        (Value::Array(_), TypeKind::Array { element, .. }) => {
+            let character = |p: &i64| {
+                let name = of_enumeration(*element, *p)?.as_str();
+                name.strip_prefix('\'')?.strip_suffix('\'')
+            };
+            let text: Option<String> = positions(value)?.iter().map(character).collect();
+            text.map(|t| format!("\"{t}\""))
+        }
+        _ => None,
+    }
+}
+
+/// How many blocks of the same `for` generate statement are before each region.
+pub(crate) fn ordinals(regions: &[Region]) -> Vec<usize> {
+    let mut seen = BTreeMap::new();
+    regions
+        .iter()
+        .map(|r| {
+            if !matches!(r.kind, RegionKind::ForGenerate { .. }) {
+                return 0;
+            }
+            let count = seen
+                .entry((
+                    r.parent.map(RegionId::index),
+                    r.label.as_ref().map(ToString::to_string),
+                ))
+                .or_insert(0);
+            *count += 1;
+            *count - 1
+        })
+        .collect()
+}
+
+/// The names of the blocks around a declaration of `region`, each followed by `$`; a block of a
+/// `for` generate statement with its place in `ordinals`.
+pub(crate) fn prefix(regions: &[Region], ordinals: &[usize], region: RegionId) -> String {
+    let mut names = Vec::new();
+    let mut at = Some(region);
+    while let Some(id) = at {
+        let r = &regions[id.index()];
+        if let Some(label) = &r.label {
+            names.push(match r.kind {
+                RegionKind::ForGenerate { .. } => format!("{label}_{}$", ordinals[id.index()]),
+                _ => format!("{label}$"),
+            });
+        }
+        at = r.parent;
+    }
+    names.into_iter().rev().collect()
 }
 
 /// An ordinary relation.

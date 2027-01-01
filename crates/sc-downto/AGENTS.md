@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Layer 2, see `xtask/layers.toml`; same-layer exception: `sc-frontend`, for the exchange model and its check. Links the VHDL library `downto` in-process and runs it for one top entity. `elaborate()` returns the names of the top unit and its ports with their modes (`Top`, `Port`). `exchange()` returns the design as an exchange, from the `design` stage (`src/adapter/`). `word()` returns it as Word IR, from the `word` stage and without an exchange (`src/lower/`). All take `Options`: the language standard, the relaxed rules and the regions to skip (`src/regions.rs`). All return the reason that there is no result (`Failure`). All run in `guard::run`, on a thread of their own with a stack of 256 MiB, and a panic there is a `Failure::Internal`. No command and no other crate uses it; VHDL is read through `sc-ghdl`.
+Layer 2, see `xtask/layers.toml`; same-layer exception: `sc-frontend`, for the exchange model and its check. Links the VHDL library `downto` in-process and runs it for one top entity. `elaborate()` returns the names of the top unit and its ports with their modes (`Top`, `Port`). `exchange()` returns the design as an exchange, from the `design` stage (`src/adapter/`). `word()` returns it as Word IR, from the `word` stage and without an exchange (`src/lower/`). All take `Options`: the language standard, the relaxed rules, the regions to skip (`src/regions.rs`), the generics of the top and, for `word()`, the library cells and black boxes. All return the reason that there is no result (`Failure`). All run in `guard::run`, on a thread of their own with a stack of 256 MiB, and a panic there is a `Failure::Internal`. No command and no other crate uses it; VHDL is read through `sc-ghdl`.
 
 - `downto` is a git dependency pinned to a rev in the workspace `Cargo.toml`. It brings its own STD and IEEE packages as text in the binary (notice in `THIRD-PARTY-NOTICES`).
 - Has no codes. A finding carries the diagnostic of `downto` with its `DT` code, and an unsupported use has its construct in words.
@@ -22,7 +22,9 @@ Layer 2, see `xtask/layers.toml`; same-layer exception: `sc-frontend`, for the e
 | Module of `src/lower/` | Maps |
 | --- | --- |
 | `unit` | one unit to one module: the order of the work, ports, the place of each expression |
-| `survey` | what a unit has that is refused: refusals of `downto`, items of other kinds, instances, attributes |
+| `survey` | what a unit has that is refused: refusals of `downto`, items of other kinds, attributes |
+| `inst` | instances and blocks with ports: the signals of the ports, port maps as drivers, the `inst` ops |
+| `cells` | components and entities that stand for a library cell, through `sc_frontend::cells` |
 | `shape` | types to flat bits, values to cells, the packed parts of a port |
 | `nets` | signals: drivers, placeholders, undriven bits, the one replacement in the end |
 | `emit` | ops with places and constant folding, and the static elements of constants |
@@ -44,6 +46,10 @@ Layer 2, see `xtask/layers.toml`; same-layer exception: `sc-frontend`, for the e
 - `lower` takes what `downto` refuses from the report, never from its severity: a refusal is a warning there. A refusal, an unknown that is used and an item that is not an assignment are each an `Unsupported` with construct and place. `survey` lists them before an op is made, and a part that stops says why first (`Stop`).
 - `lower` builds the expressions of a unit in the order of `downto`, operands first, in one loop. Do not recurse over expressions or signals: a chain of them is as long as the source makes it (`word.rs`).
 - A signal is read through `Body::read` and driven through `Hole`s. The placeholders are replaced once, in `settle`. A signal that is in a cycle with itself is cut where its parts are read, so a ripple chain through one vector is no combinational cycle.
+- A port of an instance is a signal (`Net`) after those of the unit and the anonymous ones, and an association of a port map is a `Tie`, one more driver. Do not add a second way to drive or read a port: conversions, parts, several drivers and undriven bits follow the rules for assignments.
+- The outputs of an `inst` are placeholders until its inputs have values. What an instance drives counts as made from all that it reads (`Placed::inputs`), so a path back through an instance is cut like any other cycle.
+- A unit with an error still gives its `Interface`, so one run reports the port maps above it too. `Build::is_short` says that something is missing, and then there is no Word IR.
+- The register or latch that holds an object of `Body::kept` must call `set_op_keep`.
 - `Ops::cells` has the static elements of a value, for the rules of IEEE 1076-2008 16.8.2.4. Only `Ops::constant`, which takes a static value of the report, and a move of such constants make a static one. Any other constant counts as driven: the initial value of a signal (`Ops::driven`), what the hardware chooses (`Ops::mux`), a number (`Ops::bits`) and the value of a fold. So a constant of `'0'`, `'1'`, `'L'` and `'H'` without a mark has the value of its bits, and a comparison of it with a static weak value is refused. A metavalue has no bits, so its meaning is in the mark alone: make one only with `Ops::constant`. Do not read the bits of a constant as static elements. An operation that the rules call an error is refused, and a comparison that the rules decide gets a `NoteKind::Comparison`.
 - A `'Z'` must not get to a signal as an undefined bit: `Copied` says of each expression what of it a signal gets, and `no_off` refuses. A new operation that can give an element of an operand back counts as one that copies.
 - `Body::names` runs before the signals have values, so it makes no op.
