@@ -36,6 +36,9 @@ use crate::wire::shape::Shape;
 use crate::wire::unit_rc::UnitRc;
 use sc_db::PlacementView;
 
+/// The bit that tells a port key from a pin key in [`Timer::vertex_key`].
+const PORT_KEY_BIT: u32 = 0x8000_0000;
+
 /// The wire of a stage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StageWire {
@@ -283,8 +286,22 @@ impl Timer {
         }
         // Ports are numbered after the pins: a port keeps its key when pins are added.
         match self.src.as_netlist() {
-            Some(nl) if p.0 >= nl.pin_base() => Some(0x8000_0000 + (p.0 - nl.pin_base())),
+            Some(nl) if p.0 >= nl.pin_base() => Some(PORT_KEY_BIT + (p.0 - nl.pin_base())),
             _ => Some(p.0),
+        }
+    }
+
+    /// The vertex that `key` (from [`Timer::vertex_key`]) names now; `None` when the pin or port
+    /// has no vertex. A vertex ID is valid only until the next sync or full update, which may
+    /// renumber the graph; a caller that holds a vertex across one holds its key and reads it
+    /// back here.
+    #[must_use]
+    pub fn key_vertex(&self, key: u32) -> Option<VertexId> {
+        if key & PORT_KEY_BIT != 0 {
+            self.port_vertex(PortId::new(key & !PORT_KEY_BIT))
+                .map(VertexId)
+        } else {
+            self.pin_vertex(PinId::new(key))
         }
     }
 

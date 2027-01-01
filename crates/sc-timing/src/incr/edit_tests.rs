@@ -365,6 +365,38 @@ fn renumbered_endpoints_follow_the_levels() {
     assert_ne!(seen[0], seen[1], "the order of the endpoints changed");
 }
 
+/// A renumbering gives the pins other vertex IDs: the ID a caller held names another pin (or
+/// none) afterwards, and the key of `Timer::vertex_key` finds the pin again through
+/// `Timer::key_vertex`, for a pin of a cell and for a port.
+#[test]
+fn a_vertex_key_finds_its_pin_after_a_renumbering() {
+    let (mut db, _) = chain();
+    let mut t = timer(&db, &knobs(0.0, 0.01));
+    let held: Vec<(&str, crate::VertexId, u32)> = ["f1/D", "g3/A", "out0", "in0"]
+        .into_iter()
+        .map(|n| {
+            let v = t.vertex(n).unwrap();
+            (n, v, t.vertex_key(v).unwrap())
+        })
+        .collect();
+    remove_buf(&mut db, "g2");
+    t.sync_db(&db, &Job::new(None)).unwrap();
+    assert_eq!(t.incr_stats().renumbers, 1);
+    let mut moved = 0;
+    for (name, old, key) in held {
+        let now = t.key_vertex(key).unwrap();
+        assert_eq!(t.name(now), name, "the key of {name}");
+        assert_eq!(Some(now), t.vertex(name));
+        // The held ID is no longer the pin.
+        let stale = (old.0 as usize) >= t.graph().vertices() || t.name(old) != name;
+        moved += usize::from(stale);
+    }
+    assert!(moved > 0, "the renumbering moved none of the pins");
+    // A key that names nothing.
+    assert_eq!(t.key_vertex(0x7fff_fff0), None);
+    assert_eq!(t.key_vertex(0x8000_fff0), None);
+}
+
 /// A renumbering puts the I/O delays in the order of a resolution, inputs first: the
 /// bidirectional port `io` (with an input and an output delay) and the input `in1` after it
 /// are on level 0, so an order by port alone would put the output delay of `io` before the

@@ -123,7 +123,9 @@ pub enum Move {
 pub struct Delta {
     /// The endpoints whose setup slack changes, in the order of `Graph::key`, with the change
     /// by edge at the endpoint (new minus old, `-0.0` written as `0.0`; the worst over the
-    /// tags of the endpoint, as `Timer::slack`).
+    /// tags of the endpoint, as `Timer::slack`). The IDs are those of the timer when the move was
+    /// evaluated: a sync or a full update may renumber the graph, so a caller that reads them
+    /// after one holds `Timer::vertex_key` of each and reads it back with `Timer::key_vertex`.
     pub endpoints: Vec<(VertexId, [f64; 2])>,
     /// The change of the worst setup slack over the timed endpoints the cone reached: the
     /// worst after minus the worst before. It is the change of the design's WNS when the
