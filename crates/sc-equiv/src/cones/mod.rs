@@ -1533,6 +1533,7 @@ fn count_conflicts(run: &Run<'_>, out: &mut Outcome) {
         let c = &w.conflicts;
         let mut push = |of: &str, n| out.counts.push((format!("{name}-{of}"), n));
         push("claims", w.claims);
+        push("copies", w.copies);
         push("charged", c.sum(true));
         push("not-charged", c.sum(false));
         push("spots", w.spots[0]);

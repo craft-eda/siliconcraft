@@ -61,6 +61,7 @@ use sc_sat::{BatSolver, Budget, Ladder, SatSolver};
 use crate::adders::{Adders, Bits, Chain, Logic, MAX_WORDS};
 use crate::classes::Classes;
 use crate::cone::{Cone, Lit};
+use crate::copies::Copies;
 use crate::hash::{Key, Shape, shape};
 use crate::local::{Fanouts, Merges, local_match};
 use crate::patterns::{Patterns, keyed};
@@ -78,6 +79,7 @@ use crate::word::{Block, Reading};
 mod alone;
 
 use alone::Alone;
+pub(crate) use alone::{keep_words, words_that_hold};
 
 /// The carries inside a word that are asked. Each is a task of its own, and a wide word has hundreds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,7 +169,7 @@ const ROOTS: u32 = 2;
 const ROOT_RUNGS: u8 = 5;
 
 /// What `l` stands for at the end of `to`. The way to it is made shorter.
-fn end(to: &mut [Lit], l: Lit) -> Lit {
+pub(crate) fn end(to: &mut [Lit], l: Lit) -> Lit {
     let mut n = l;
     loop {
         let up = to[n.node() as usize].flip(n.is_compl());
@@ -413,10 +415,10 @@ impl Packed {
 type Tables = Mutex<Vec<Vec<u32>>>;
 
 /// The logic of some literals, read through merges, as a cone of its own.
-struct Copied {
-    cone: Cone,
+pub(crate) struct Copied {
+    pub(crate) cone: Cone,
     /// Per node of the cone, the node of the whole cone.
-    from: Vec<u32>,
+    pub(crate) from: Vec<u32>,
     /// Per leaf of the cone, the leaf of the whole cone.
     leaves: Vec<u32>,
 }
@@ -424,7 +426,7 @@ struct Copied {
 impl Copied {
     /// Copies the logic of `roots` from `cone`, each literal read through `canon`. `at` is a clear
     /// table of the nodes of `cone`; it holds the copy of each node afterwards ([`Copied::clear`]).
-    fn new(
+    pub(crate) fn new(
         cone: &Cone,
         canon: impl Fn(Lit) -> Lit,
         roots: impl Iterator<Item = u32>,
@@ -478,7 +480,7 @@ impl Copied {
     }
 
     /// Clears what the copy wrote in the table.
-    fn clear(&self, at: &mut [u32]) {
+    pub(crate) fn clear(&self, at: &mut [u32]) {
         for &n in &self.from {
             at[n as usize] = 0;
         }
@@ -492,7 +494,7 @@ impl Copied {
 
     /// The assignment `v` of the leaves of the copy for a cone of `leaves` leaves. The others are
     /// 0: the logic does not read them.
-    fn assignment(&self, v: &Assignment, leaves: u32) -> Assignment {
+    pub(crate) fn assignment(&self, v: &Assignment, leaves: u32) -> Assignment {
         let mut out = vec![false; leaves as usize];
         for (&i, x) in self.leaves.iter().zip(v.iter()) {
             out[i as usize] = x;
@@ -625,6 +627,15 @@ pub fn prove_shared_so_far(
     shared: &SharedOpts,
     job: &Job,
 ) -> Result<Outcome, Stopped> {
+    let all = |t: &Task<'_>| prove_all(t, shared, job);
+    match Copies::find(task) {
+        Some(copies) => copies.ask(task, job, all),
+        None => all(task),
+    }
+}
+
+/// Decides the goals of `task`, each by a search.
+fn prove_all(task: &Task<'_>, shared: &SharedOpts, job: &Job) -> Result<Outcome, Stopped> {
     let mut left = task.opts.escalation;
     let none = || vec![Verdict::Open(Cause::NotAsked); task.goals.len()];
     let stopped = |verdicts| move |why: ProveError| Stopped { why, verdicts };
@@ -684,6 +695,32 @@ pub fn prove_shared_so_far(
             stats: second.stats,
         },
     );
+    Ok(out)
+}
+
+/// Whether each goal holds, a goal on a cone of its own, by one call with the budget of a call and nothing else. So
+/// a checker can answer it with one call too.
+pub(crate) fn prove_directly(
+    goals: &[(&Copied, Goal)],
+    (opts, job): (&ProveOpts, &Job),
+) -> Result<Vec<bool>, ProveError> {
+    let one = |_: usize, (copy, goal): &(&Copied, Goal)| {
+        let mut solver = BatSolver::new();
+        let child = job.child(job.remaining());
+        let mark = vec![true; copy.cone.len()];
+        let sim = LazySim::new(&copy.cone);
+        let first = vec![0; copy.leaves.len()];
+        let limits = (u64::MAX, CONST0_MISS_TASK);
+        let with = (opts, &*mark, &sim);
+        let mut p = Pass::part(&copy.cone, with, first, (&mut solver, &child), limits);
+        let v = p.decide(*goal, opts.budget, true);
+        Ok((v, child.progress().done))
+    };
+    let mut out = Vec::with_capacity(goals.len());
+    for (v, work) in sc_kernel::try_map(goals, one)? {
+        job.charge(work)?;
+        out.push(matches!(v?, Verdict::Proved { .. }));
+    }
     Ok(out)
 }
 

@@ -30,6 +30,7 @@ mod algebra;
 mod classes;
 mod cnf;
 pub mod cone;
+mod copies;
 mod hash;
 pub mod linear;
 pub mod local;

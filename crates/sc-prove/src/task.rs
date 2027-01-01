@@ -118,6 +118,11 @@ pub struct Assignment {
 }
 
 impl Assignment {
+    /// Where the bits are: one place for all clones.
+    pub(crate) fn address(&self) -> *const u64 {
+        self.words.as_ptr()
+    }
+
     /// The number of leaves.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -356,6 +361,9 @@ pub struct Stats {
     pub spots: [u32; 2],
     /// The words that were asked as questions of their own ([`Task::words`]).
     pub words_alone: u32,
+    /// The goals that were answered as copies of other goals ([`prove_shared`](crate::prove_shared) only). The
+    /// other counts are about the goals that were asked, and [`Outcome::proof`] has the steps of both.
+    pub copies: u32,
 }
 
 /// The answer to a [`Task`].

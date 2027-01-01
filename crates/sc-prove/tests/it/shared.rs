@@ -227,11 +227,14 @@ fn hints_are_asked_in_tasks_and_never_believed() {
     assert!(proved > 0 && refuted > 600, "{proved} {refuted}");
 }
 
-/// `lanes` parities of `n` leaves, as chains up and, of ANDs, down.
+/// `lanes` parities of `n` leaves, as chains up and, of ANDs, down. Each has the complement of another of its
+/// leaves, so none is a copy of another one.
 fn parities(lanes: u32, n: u32) -> (Cone, Vec<Goal>) {
     let mut c = Cone::new(lanes * n, 0);
     let x: Vec<Lit> = (0..lanes * n).map(|i| c.leaf(i).unwrap()).collect();
-    let lanes: Vec<&[Lit]> = x.chunks(n as usize).collect();
+    let lanes: Vec<Vec<Lit>> = { x.chunks(n as usize).zip(1..) }
+        .map(|(x, k)| (0..).zip(x).map(|(i, l)| l.flip(i == k)).collect())
+        .collect();
     let up: Vec<Lit> = lanes
         .iter()
         .map(|x| x[1..].iter().fold(x[0], |a, &l| c.xor(a, l).unwrap()))
