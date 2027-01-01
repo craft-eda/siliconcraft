@@ -1381,10 +1381,11 @@ fn a_port_behind_a_buffer_survives_the_hold_repair_and_a_verilog_round_trip() {
 fn max_drivers(d: &Design) -> usize {
     let mut n: std::collections::BTreeMap<u32, usize> = std::collections::BTreeMap::new();
     for p in (0..d.pins.len()).map(PinId::new) {
-        if d.pins.is_alive(p) && matches!(d.name(*d.pins.port.get(p.raw())), "X" | "Y" | "Q") {
-            if let Some(net) = *d.pins.net.get(p.raw()) {
-                *n.entry(net.raw()).or_default() += 1;
-            }
+        if d.pins.is_alive(p)
+            && matches!(d.name(*d.pins.port.get(p.raw())), "X" | "Y" | "Q")
+            && let Some(net) = *d.pins.net.get(p.raw())
+        {
+            *n.entry(net.raw()).or_default() += 1;
         }
     }
     n.values().copied().max().unwrap_or(0)
