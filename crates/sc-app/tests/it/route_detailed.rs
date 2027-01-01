@@ -10,6 +10,10 @@ use serde_json::json;
 use crate::timing_driven::{new_ctx, run, sclib, standard};
 
 pub(crate) fn placed() -> sc_kernel::Ctx {
+    placed_with(sclib(&standard()))
+}
+
+fn placed_with(lib: &str) -> sc_kernel::Ctx {
     let reg = standard();
     let mut ctx = new_ctx();
     for d in sc_route::RouteEstimateKnobs::defs()
@@ -29,7 +33,7 @@ pub(crate) fn placed() -> sc_kernel::Ctx {
         &reg,
         "lib.load",
         &mut ctx,
-        json!({"corner": "tt", "sclib": [sclib(&reg)]}),
+        json!({"corner": "tt", "sclib": [lib]}),
     )
     .unwrap();
     let def =
@@ -46,8 +50,12 @@ pub(crate) fn placed() -> sc_kernel::Ctx {
 }
 
 fn routed() -> (sc_kernel::Ctx, serde_json::Value) {
+    routed_with(sclib(&standard()))
+}
+
+fn routed_with(lib: &str) -> (sc_kernel::Ctx, serde_json::Value) {
     let reg = standard();
-    let mut ctx = placed();
+    let mut ctx = placed_with(lib);
     run(
         &reg,
         "route.global",
@@ -660,4 +668,88 @@ fn the_saved_rows_knobs_and_files_must_go_together() {
     assert!(refused(&[], json!({"rows_out": "x.bin"})).contains("save_rows"));
     assert!(refused(&[("route.detailed.start_row", Int(3))], json!({})).contains("rows_in"));
     assert!(refused(&[], json!({"rows_in": "x.bin"})).contains("start_row"));
+}
+
+/// The sky130 library with two masks on `met1` and `met2`, built in `dir`.
+fn two_mask_sclib(dir: &std::path::Path) -> String {
+    let hd = sc_testdata::sky130_hd();
+    let tlef = std::fs::read_to_string(hd.join("sky130_fd_sc_hd__nom.tlef")).unwrap();
+    let mut masked = String::new();
+    let mut layers = 0;
+    for line in tlef.lines() {
+        masked.push_str(line);
+        masked.push('\n');
+        if matches!(line.trim(), "LAYER met1" | "LAYER met2") && !line.starts_with(' ') {
+            masked.push_str("  MASK 2 ;\n");
+            layers += 1;
+        }
+    }
+    assert_eq!(layers, 2);
+    let tech = dir.join("two_mask.tlef");
+    std::fs::write(&tech, masked).unwrap();
+    let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "lef"))
+        .map(|p| p.display().to_string())
+        .collect();
+    cells.sort();
+    let out = dir.join("two_mask.sclib").display().to_string();
+    let p = json!({
+        "liberty": hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
+        "tech_lef": tech,
+        "cell_lefs": cells,
+        "out": out,
+    });
+    run(&standard(), "lib.build", &mut new_ctx(), p).unwrap();
+    out
+}
+
+/// The router gives no masks and does not read them: its route and its count are those without
+/// masks, and only `route.check` reports the shapes without one.
+#[test]
+fn masks_leave_the_route_alone_and_only_route_check_asks_for_them() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let lib = two_mask_sclib(dir.path());
+    let finish = |(mut ctx, out): (sc_kernel::Ctx, serde_json::Value), name: &str| {
+        let def = dir.path().join(name);
+        run(
+            &reg,
+            "io.write_def",
+            &mut ctx,
+            json!({"out": def.display().to_string(), "def_version": "5.8"}),
+        )
+        .unwrap();
+        let check = run(
+            &reg,
+            "route.check",
+            &mut ctx,
+            json!({"require": "report", "scope": "routed"}),
+        )
+        .unwrap();
+        (std::fs::read_to_string(&def).unwrap(), out, check)
+    };
+    let (def, out, check) = finish(routed(), "plain.def");
+    let (masked_def, masked_out, masked_check) = finish(routed_with(&lib), "masked.def");
+    assert_eq!(def, masked_def);
+    assert_eq!(out["violations"], masked_out["violations"]);
+    assert_eq!(check["violations"], out["violations"], "{check}");
+    let count = |c: &serde_json::Value, code: &str| {
+        c["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["code"] == code)
+            .map_or(0, |r| r["count"].as_u64().unwrap())
+    };
+    let unmasked = count(&masked_check, "DRC0025");
+    assert!(unmasked > 0, "{masked_check}");
+    assert_eq!(
+        masked_check["violations"].as_u64().unwrap(),
+        check["violations"].as_u64().unwrap() + unmasked,
+        "{masked_check}"
+    );
+    assert!(masked_check["rules"][0]["layers"].is_object());
+    assert_eq!(count(&check, "DRC0025"), 0);
 }

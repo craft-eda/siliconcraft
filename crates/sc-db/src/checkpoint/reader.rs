@@ -1692,6 +1692,92 @@ mod tests {
         }
     }
 
+    /// Track masks have their own optional sections: none without a mask, and a round trip
+    /// keeps both forms; crafted values are refused.
+    #[test]
+    fn track_masks_round_trip_and_are_checked() {
+        use crate::checkpoint::sections::all_sections;
+        use crate::tables::TrackDir;
+        use crate::tracks::{TrackMask, TrackPattern};
+        use sc_core::id::LayerId;
+        let plain = floorplan_db();
+        let names = |secs: &[RawSection<'_>]| -> Vec<&str> {
+            secs.iter()
+                .map(|s| s.name)
+                .filter(|n| n.contains("mask") && n.starts_with("tracks"))
+                .collect()
+        };
+        let snap = plain.snapshot();
+        let secs = all_sections(&snap.design, plain.names_column()).unwrap();
+        assert_eq!(names(&secs), [] as [&str; 0]);
+
+        let mut db = floorplan_db();
+        let mut t = db.begin();
+        for (first, same) in [(3, false), (2, true)] {
+            let pattern = TrackPattern {
+                start: 7,
+                count: 3,
+                step: 11,
+                mask: Some(TrackMask {
+                    first: std::num::NonZeroU8::new(first).unwrap(),
+                    same,
+                }),
+            };
+            t.add_track_pattern(LayerId::new(1), TrackDir::Y, &pattern)
+                .unwrap();
+        }
+        let _ = t.commit("masks");
+        let snap = db.snapshot();
+        let secs = || all_sections(&snap.design, db.names_column()).unwrap();
+        assert_eq!(names(&secs()), ["tracks.mask", "tracks.same_mask"]);
+        let tmp = dir();
+        let path = tmp.path().join("m.sccp");
+        let written =
+            write_sections(&secs(), hash(), "t", FactSet::new(), db.high_water(), &path).unwrap();
+        let (back, _) = read_owned(&written.file, &SectionRegistry::core()).unwrap();
+        let back = back.snapshot();
+        assert!(back.design.content_eq(&snap.design));
+        assert_eq!(
+            back.design.tracks.mask.get(2),
+            snap.design.tracks.mask.get(2)
+        );
+        assert_eq!(
+            back.design.tracks.mask.get(3),
+            snap.design.tracks.mask.get(3)
+        );
+
+        let cases: Vec<(&str, Vec<RawSection<'_>>)> = vec![
+            (
+                "is not allowed",
+                mutated(secs(), "tracks.same_mask", bytes_at(2, vec![2])),
+            ),
+            (
+                "is set on a pattern without a mask",
+                mutated(secs(), "tracks.same_mask", bytes_at(0, vec![1])),
+            ),
+            (
+                "has no mask in any row",
+                mutated(
+                    mutated(secs(), "tracks.mask", bytes_at(0, vec![0; 4])),
+                    "tracks.same_mask",
+                    bytes_at(0, vec![0; 4]),
+                ),
+            ),
+        ];
+        for (k, (why, secs)) in cases.into_iter().enumerate() {
+            let path = tmp.path().join(format!("m{k}.sccp"));
+            let written =
+                write_sections(&secs, hash(), "t", FactSet::new(), db.high_water(), &path).unwrap();
+            let err = read_owned(&written.file, &SectionRegistry::core())
+                .err()
+                .unwrap_or_else(|| panic!("{k} loaded"));
+            let CheckpointError::Malformed { what } = &err else {
+                panic!("{k}: {err:?}");
+            };
+            assert!(what.contains(why), "{k}: {what}");
+        }
+    }
+
     #[test]
     fn floorplan_round_trip_checkpoint() {
         use sc_core::geom::{Orient, Point, Rect};

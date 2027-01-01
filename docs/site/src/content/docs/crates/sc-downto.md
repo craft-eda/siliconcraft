@@ -116,6 +116,11 @@ The lowering refuses two uses that `exchange` maps: a concurrent assignment to a
 | Signal | No op: a read gives the value of what drives it, and its initial value has no effect (note). Bits that nothing drives keep the initial value, and are undefined without one (note) |
 | Types | Flat bits with the widths of `exchange`. A null array has none. In an array of bits the element on the left is the highest; in any other array it is the lowest, as is the first element of a record |
 | Process or assignment without a clock | Expressions: `if` is a `mux`; a `case` with several alternatives is a `onehot_mux` |
+| Process with a clock | `reg`, with `not` on the clock for a falling edge. An enable is a `mux` with the value of the register; a synchronous reset is a `mux` of the data |
+| Asynchronous set and reset | `rst async` with the constant value. The bits that other branches set are registers of their own |
+| Level without an assignment on every path | `latch` |
+| Variable that is read before it is assigned | `reg` or `latch` with the name `p<N>$<variable>`, where N is the number of process statements before its process |
+| Array in a register | `reg` of an array type; a write at an index that is not static is `array_inject`, and with an index outside the array it changes nothing. A record with an array in it is a register for each element |
 | Index that is not static | `array_get`, or a shift for an element of a vector |
 | Predefined operators, `std_logic_1164`, `numeric_std`, `numeric_bit` | Ops, with the meaning of the package body |
 | Attribute `keep` of a signal or variable | For the register or latch that holds it. On any other it has no effect (note) |
@@ -134,9 +139,13 @@ A static metavalue has the meaning that IEEE 1076-2008, 16.8.2.4 gives it:
 
 An operation on null arrays has the value that the standard or the package body gives: a reduction (9.2.2), an order (9.2.3), and in `numeric_std` a null result, false for a relation and true for `/=`.
 
-A static `'L'` or `'H'` is a value of its own for `=`, and 0 or 1 in every operation that computes. A value that the hardware chooses, such as `'H'` in one branch of an `if` and `'1'` in the other, has the bits 0 and 1 only. So has a signal with a weak initial value that nothing drives. A comparison of such a value with `'L'` or `'H'` is refused, also where every branch gives the same constant.
+A static `'L'` or `'H'` is a value of its own for `=`, and 0 or 1 in every operation that computes. A value that the hardware chooses, such as `'H'` in one branch of an `if` and `'1'` in the other, has the bits 0 and 1 only. So has a signal with a weak initial value that nothing drives. A comparison of such a value with `'L'` or `'H'` is refused, unless another element decides it, also where every branch gives the same constant of `'0'`, `'1'`, `'L'` and `'H'`.
 
 A division by a constant 0 has an undefined result (note). The wait before the first run of a process has no effect (note).
+
+A register or latch starts unknown, so a given initial value of one has no effect (note). One that no path assigns keeps its initial value and is a constant. A metavalue as an asynchronous value is 0 (note). A clock that the design drives has a note: simulation orders it after the signal that it is made from, by delta cycles, and the logic does not.
+
+The name of a register or latch lists the declared bits that it holds, with the labels of the blocks around the declaration before it, as `exchange` names them: `gen_0$q[7:0]`. A label can read as another block or as the number of a process, such as a block `gen_0` beside the first block of a generate statement `gen`. Of two stores with one name the first declaration keeps it, and the other one is a copy: `gen_0$q_1[7:0]`.
 
 ### Library cells
 
@@ -158,16 +167,18 @@ Two things stand for a library cell, by the rules and the code of the other read
 
 `word` refuses, with the construct and its place:
 
-- registers, latches, three-state drivers and variables that keep their value
+- three-state drivers
+- registers with several clocks, with an asynchronous value that is not constant, and with branches that set and clear the same bit
+- latches that keep a part of their value while they are open, as after an assignment at an index that is not static
 - `inout` ports, also of components and blocks; drivers of signals of a package
 - a user function as the conversion of a port map, an instance that `downto` does not bind
 - generic types, subprograms and packages of a component or entity that stands for a library cell
 - every refusal of the word stage of `downto`, with its code (`DT0700` and up) and its reason
 - signals with several drivers, with a resolution function of the user, forced signals, the attribute `foreign`, and `keep` of anything but a signal or a variable
-- a comparison of two values with the same metavalue at one place and a driven element at another, and one of a weak value with a driven element
+- a comparison of two values with the same metavalue at one place and a driven element at another, and one of a weak value with a driven element; the zeros that `resize` or a shift brings in count as driven too
 - a case with a choice of `'L'` or `'H'` without that of `'0'` or `'1'`
 - `?=` and the other matching relations of null arrays, a null array as the selector of a `case`
-- slices with bounds that are not static, `**` but for a power of two, predefined `sla` and `sra`, an integer divided by a `signed`, aggregates of arrays of several dimensions
+- slices with bounds that are not static, read or assigned, `**` but for a power of two, predefined `sla` and `sra`, an integer divided by a `signed`, aggregates of arrays of several dimensions
 - the types that `exchange` refuses
 
 Design page: [RTL frontend](/design/frontend-and-synthesis/rtl-frontend/).

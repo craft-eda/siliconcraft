@@ -26,6 +26,6 @@ pub use migrate::{Migration, migrate};
 pub use reader::{Reader, read, read_owned};
 pub use sections::{
     CORNER_SECTIONS, MODE_SECTIONS, OPTIONAL_GROUPS, PARASITICS_SECTIONS, RawSection,
-    SCENARIO_SECTIONS, SECTIONS, SectionDoc,
+    SCENARIO_SECTIONS, SECTIONS, SectionDoc, TRACK_MASK_SECTIONS,
 };
 pub use writer::{FirstWriteError, OwnedCheckpoint, Written, state_seed, write, write_noclobber};

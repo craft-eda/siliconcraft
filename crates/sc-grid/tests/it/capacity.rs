@@ -31,7 +31,12 @@ fn grid(x1: i32, y1: i32, tile: i32) -> TileGrid {
 }
 
 fn pat(start: i32, count: u32, step: i32) -> TrackPattern {
-    TrackPattern { start, count, step }
+    TrackPattern {
+        start,
+        count,
+        step,
+        mask: None,
+    }
 }
 
 fn horizontal(patterns: Vec<TrackPattern>, bloat: i32) -> TrackLayer {

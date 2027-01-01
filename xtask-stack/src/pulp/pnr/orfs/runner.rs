@@ -1174,13 +1174,12 @@ impl OrfsRun {
         let top = &cfg.top;
         // The settings: `make vars` writes every resolved variable (`flow/util/generate-vars.sh`;
         // `PRESERVE_PATHS` keeps the paths under `WORK_HOME` as they are).
-        let vars_out = Command::new(&make)
+        let mut vars_cmd = Command::new(&make);
+        vars_cmd
             .args(&make_argv(&make, &flow, &config, BASE, &["vars"])[1..])
             .current_dir(&out)
-            .env("PRESERVE_PATHS", "1")
-            .env_remove("MAKEFLAGS")
-            .env_remove("MFLAGS")
-            .env_remove("MAKELEVEL")
+            .env("PRESERVE_PATHS", "1");
+        let vars_out = crate::pulp::proc::tool_env(&mut vars_cmd)
             .output()
             .context("cannot run make vars")?;
         if !vars_out.status.success() {

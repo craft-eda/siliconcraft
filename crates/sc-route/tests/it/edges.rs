@@ -128,6 +128,7 @@ fn a_pattern_leg_and_a_maze_step_cost_the_same_on_an_edge_next_to_a_short_tile()
             start: 5,
             count: if horizontal { 10 } else { 25 },
             step: 10,
+            mask: None,
         }],
         bloat: 0,
     };

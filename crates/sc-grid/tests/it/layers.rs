@@ -74,7 +74,12 @@ fn area(w: i32, h: i32) -> Rect {
 }
 
 fn pat(start: i32, count: u32, step: i32) -> TrackPattern {
-    TrackPattern { start, count, step }
+    TrackPattern {
+        start,
+        count,
+        step,
+        mask: None,
+    }
 }
 
 #[test]

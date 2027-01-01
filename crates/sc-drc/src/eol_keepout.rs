@@ -37,20 +37,26 @@
 //! across, the two corners of that edge are not judged by the window; the pair breaks the rule
 //! when the gap is below `x`.
 //!
-//! Shapes carry no mask: the mask clauses of the rule are not applied, and a line end gap
-//! condition with `MASK` is never met.
+//! The mask clauses, on a layer with several masks: `MASK n` judges the line ends of mask `n`,
+//! `SAMEMASK` and `DIFFMASK` the metal of the mask of the line end or of another one, and
+//! `MASK n SAMEMASK` both. `TWOSIDES` asks for metal of a mask other than `n` on each side of
+//! the line end, beyond either end of the edge, and only that metal is reported; metal straight
+//! ahead is on no side. A line end gap condition with `MASK n` asks both line ends to be of
+//! mask `n`. A line end of unknown mask meets no clause. Where the masks are not read, the
+//! clauses are not applied and a line end gap condition with `MASK` is never met.
 
 use sc_core::geom::{Dbu, Point, Rect};
 use sc_db::library::{
-    EnclosureSide, EolKeepOut, KeepOutEdge, KeepOutLineEnd, KeepOutWay, LineEndGap,
+    EnclosureSide, EolKeepOut, KeepOutEdge, KeepOutLineEnd, KeepOutMask, KeepOutWay, LineEndGap,
 };
 
-use crate::check::{between, grow, overlaps};
+use crate::check::{between, clip, grow, overlaps};
 use crate::engine::Engine;
 use crate::eol_enclosure::{Seen, seen, unseen};
+use crate::lef58::sliver;
 use crate::poly::{Dir, Edge};
 use crate::rules::{LayerTech, Tech};
-use crate::shape::Owner;
+use crate::shape::{Masks, Owner, number_bit};
 use crate::violation::{Rule, Violation};
 
 /// Whether the rule reads more than its window: it has a clause beyond `EXTENSION`,
@@ -166,6 +172,70 @@ pub(crate) fn rooms(rules: &[EolKeepOut]) -> Vec<Room> {
         .collect()
 }
 
+/// The mask clause of a keep-out rule on a line end of the masks `mine`.
+#[derive(Clone, Copy)]
+struct Clause {
+    mask: Option<KeepOutMask>,
+    mine: Masks,
+}
+
+impl Clause {
+    /// True when the clause judges metal of the masks `other`.
+    fn admits(self, other: Masks) -> bool {
+        match self.mask {
+            None => true,
+            Some(KeepOutMask::Same) => other & self.mine != 0,
+            Some(KeepOutMask::Different) => other & !self.mine != 0,
+            Some(KeepOutMask::Number {
+                mask,
+                two_sides,
+                same_mask,
+            }) => {
+                if same_mask {
+                    other & number_bit(mask) != 0
+                } else {
+                    !two_sides || other & !number_bit(mask) != 0
+                }
+            }
+        }
+    }
+
+    fn two_sides(self) -> bool {
+        matches!(
+            self.mask,
+            Some(KeepOutMask::Number {
+                two_sides: true,
+                ..
+            })
+        )
+    }
+
+    /// With `TWOSIDES`: keeps the metal beside the line end, and none unless both sides have
+    /// some.
+    fn both_sides(self, end: &End, found: &mut Vec<(Rect, Owner)>) {
+        if !self.two_sides() {
+            return;
+        }
+        // `Some(true)` beyond the upper end of the edge.
+        let side = |r: Rect| {
+            let t = seen(end.edge.dir, r).t;
+            if t.1 <= end.t.0 {
+                Some(false)
+            } else if t.0 >= end.t.1 {
+                Some(true)
+            } else {
+                None
+            }
+        };
+        let has = |s: bool| found.iter().any(|f| side(f.0) == Some(s));
+        if has(false) && has(true) {
+            found.retain(|f| side(f.0).is_some());
+        } else {
+            found.clear();
+        }
+    }
+}
+
 /// A line end under check: its polygon, its edge, and the edge as seen from itself.
 #[derive(Clone, Copy)]
 struct End {
@@ -228,16 +298,28 @@ impl Engine {
             _ => {}
         }
         let end = End::new(at.0, e);
+        let owner = self.polys[at.0 as usize].owner;
+        let mask = r.mask.filter(|_| t.masks > 1);
+        let mine = mask.map_or(0, |_| self.masks_at(layer, owner, sliver(&e)));
+        let triggers = match mask {
+            Some(KeepOutMask::Number { mask: n, .. }) => mine & number_bit(n) != 0,
+            Some(KeepOutMask::Same | KeepOutMask::Different) => mine != 0,
+            None => true,
+        };
+        if !triggers {
+            return;
+        }
+        let clause = Clause { mask, mine };
         let q = end.window(
             (-i64::from(r.backward), i64::from(r.forward)),
             (end.t.0 - i64::from(r.side), end.t.1 + i64::from(r.side)),
         );
         if r.corner_only {
-            self.keepout_corners(layer, &end, q, r, out);
+            self.keepout_corners(layer, &end, (q, clause), r, out);
             return;
         }
-        let owner = self.polys[at.0 as usize].owner;
         let bands = Self::bands(&end, q, r);
+        let mut found: Vec<(Rect, Owner)> = Vec::new();
         for (p, _, m) in self.maxrects(layer, q) {
             if p == at.0
                 || (e.fixed && m.fixed)
@@ -246,13 +328,17 @@ impl Engine {
             {
                 continue;
             }
-            out.push(Self::violation(
-                layer,
-                &end,
-                q,
-                m.rect,
-                (owner, self.polys[p as usize].owner),
-            ));
+            let other = self.polys[p as usize].owner;
+            if clause.mask.is_some()
+                && !clip(q, m.rect).is_some_and(|c| clause.admits(self.masks_at(layer, other, c)))
+            {
+                continue;
+            }
+            found.push((m.rect, other));
+        }
+        clause.both_sides(&end, &mut found);
+        for (rect, other) in found {
+            out.push(Self::violation(layer, &end, q, rect, (owner, other)));
         }
     }
 
@@ -294,11 +380,15 @@ impl Engine {
         &self,
         layer: u16,
         end: &End,
-        q: Rect,
+        (q, clause): (Rect, Clause),
         r: &EolKeepOut,
         out: &mut Vec<Violation>,
     ) {
         let owner = self.polys[end.poly as usize].owner;
+        let admitted = |other: u32, c: Point| {
+            clause.mask.is_none()
+                || clause.admits(self.masks_near(layer, self.polys[other as usize].owner, c))
+        };
         let inside = |p: Point| q.lo.x < p.x && p.x < q.hi.x && q.lo.y < p.y && p.y < q.hi.y;
         // What holds for the line end itself, asked once and only when it matters.
         let mut applies = None;
@@ -311,6 +401,10 @@ impl Engine {
         for &(p, f, gap) in &aligned {
             let exact = r.clauses.exact_aligned.map_or(0, i64::from);
             if gap >= exact || (end.edge.fixed && f.fixed) || !applies(self) {
+                continue;
+            }
+            // Metal straight ahead is on no side of the line end.
+            if clause.two_sides() || !(admitted(p, f.a) || admitted(p, f.b)) {
                 continue;
             }
             if self.excepted(layer, end, q, r, p, f.a) && self.excepted(layer, end, q, r, p, f.b) {
@@ -338,6 +432,7 @@ impl Engine {
             let (a, b) = o.ends();
             let keep = |c: Point| {
                 inside(c)
+                    && admitted(other.0, c)
                     && !aligned
                         .iter()
                         .any(|x| x.0 == other.0 && (x.1.a == c || x.1.b == c))
@@ -361,17 +456,14 @@ impl Engine {
                 .iter()
                 .any(|&(p, e)| p == poly && e.lo != e.hi && (e.lo == c || e.hi == c))
         };
-        for &(poly, corners) in &found {
-            if corners.lo == corners.hi && on_edge(poly, corners.lo) {
-                continue;
-            }
-            out.push(Self::violation(
-                layer,
-                end,
-                q,
-                corners,
-                (owner, self.polys[poly as usize].owner),
-            ));
+        let mut shown: Vec<(Rect, Owner)> = found
+            .iter()
+            .filter(|&&(poly, corners)| corners.lo != corners.hi || !on_edge(poly, corners.lo))
+            .map(|&(poly, corners)| (corners, self.polys[poly as usize].owner))
+            .collect();
+        clause.both_sides(end, &mut shown);
+        for (corners, other) in shown {
+            out.push(Self::violation(layer, end, q, corners, (owner, other)));
         }
     }
 
@@ -591,12 +683,20 @@ impl Engine {
     /// Whether `end` meets a `LEF58_LINEENDGAP` condition of the layer.
     fn line_end_gap(&self, layer: u16, end: &End) -> bool {
         let t: &LayerTech = &self.tech.layers[layer as usize];
+        // `MASK n`: both line ends are of that mask.
+        let of_mask = |poly: u32, e: &Edge, n: Option<u32>| {
+            n.is_none_or(|n| {
+                let owner = self.polys[poly as usize].owner;
+                self.masks_at(layer, owner, sliver(e)) & number_bit(n) != 0
+            })
+        };
         t.line_end_gaps.iter().any(|g| {
             end.edge.len() < i64::from(g.width)
+                && of_mask(end.poly, &end.edge, g.mask)
                 && self
                     .aligned(layer, end, i64::from(g.gap))
                     .iter()
-                    .any(|x| x.2 == i64::from(g.gap))
+                    .any(|x| x.2 == i64::from(g.gap) && of_mask(x.0, &x.1, g.mask))
         })
     }
 }

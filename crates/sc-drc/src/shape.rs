@@ -7,6 +7,7 @@
 //! [`Scope`]).
 
 use sc_core::geom::{Dbu, Rect};
+use sc_core::mask::Mask;
 
 /// Who a shape belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -83,6 +84,37 @@ pub struct Shape {
     pub rect: Rect,
     /// What made it.
     pub class: Class,
+    /// Its mask; `None` when the source gives none, which is not mask 1. It is the last field,
+    /// so shapes sort by it only when they are equal otherwise. It takes the padding of the
+    /// struct: a shape is 32 bytes with or without it.
+    pub mask: Mask,
+}
+
+const _: () = assert!(std::mem::size_of::<Shape>() == 32);
+
+/// A set of masks, one bit per mask number; 0 for no known mask. A mask number above 31 shares
+/// the last bit (no layer has that many).
+pub type Masks = u32;
+
+/// The set that holds `m` only, or nothing.
+#[must_use]
+pub fn mask_bit(m: Mask) -> Masks {
+    m.map_or(0, |m| 1 << m.get().min(31))
+}
+
+/// The set that holds the mask number `n` of a rule clause.
+#[must_use]
+pub fn number_bit(n: u32) -> Masks {
+    1 << n.min(31)
+}
+
+/// Takes the masks off `shapes`, in parallel: for a caller that does not read masks.
+pub fn clear_masks(shapes: &mut [Shape]) {
+    sc_kernel::for_chunks_mut(shapes, 1 << 16, |_, chunk| {
+        for s in chunk {
+            s.mask = None;
+        }
+    });
 }
 
 /// A rectangle from four coordinates.

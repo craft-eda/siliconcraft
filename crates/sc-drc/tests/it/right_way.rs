@@ -22,7 +22,12 @@ const M2: u16 = 2;
 /// M1 is horizontal with tracks at y = 100, 300, 500 (3 tracks, step 200); M2 is vertical with
 /// tracks at x = 50 and 250.
 fn grid() -> OnGrid {
-    let p = |start, count, step| TrackPattern { start, count, step };
+    let p = |start, count, step| TrackPattern {
+        start,
+        count,
+        step,
+        mask: None,
+    };
     OnGrid::new(vec![
         Some((true, vec![p(100, 3, 200)])),
         None,
@@ -37,6 +42,7 @@ fn h(y: i32, x0: i32, x1: i32) -> Wire {
         a: Point { x: x0, y },
         b: Point { x: x1, y },
         rect: rect(x0 - 50, y - 50, x1 + 50, y + 50),
+        mask: None,
     }
 }
 
@@ -73,6 +79,7 @@ fn a_wire_against_the_preferred_direction_is_not_checked() {
         a: Point { x: 130, y: 100 },
         b: Point { x: 130, y: 160 },
         rect: rect(80, 50, 180, 210),
+        mask: None,
     };
     assert_eq!(g.check(&[jog]), []);
 }
@@ -92,6 +99,7 @@ fn a_vertical_layer_reads_the_x_of_its_wires() {
         a: Point { x, y: 0 },
         b: Point { x, y: 600 },
         rect: rect(x - 50, -50, x + 50, 650),
+        mask: None,
     };
     assert_eq!(g.check(&[v(50), v(250)]), []);
     let bad = g.check(&[v(150)]);

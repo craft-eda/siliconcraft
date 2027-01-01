@@ -57,11 +57,15 @@ pub enum Rule {
     CutLayerSpacing,
     /// `SPACING ... ADJACENTCUTS`, classic or `LEF58_SPACING`.
     AdjacentCutSpacing,
+    /// A shape without a mask on a layer with several masks.
+    NoMask,
+    /// A wire of another mask than its track (`CHECKMASK`).
+    TrackMask,
 }
 
 impl Rule {
     /// Every rule kind, in code order.
-    pub const ALL: [Rule; 24] = [
+    pub const ALL: [Rule; 26] = [
         Rule::Short,
         Rule::CutShort,
         Rule::MinWidth,
@@ -86,6 +90,8 @@ impl Rule {
         Rule::LineEndEnclosure,
         Rule::CutLayerSpacing,
         Rule::AdjacentCutSpacing,
+        Rule::NoMask,
+        Rule::TrackMask,
     ];
 
     /// The diagnostic code.
@@ -116,6 +122,8 @@ impl Rule {
             Rule::LineEndEnclosure => codes::LINE_END_ENCLOSURE,
             Rule::CutLayerSpacing => codes::CUT_LAYER_SPACING,
             Rule::AdjacentCutSpacing => codes::ADJACENT_CUT_SPACING,
+            Rule::NoMask => codes::NO_MASK,
+            Rule::TrackMask => codes::TRACK_MASK,
         }
     }
 
@@ -147,6 +155,8 @@ impl Rule {
             Rule::LineEndEnclosure => "LineEndEnclosure",
             Rule::CutLayerSpacing => "CutLayerSpacing",
             Rule::AdjacentCutSpacing => "AdjacentCutSpacing",
+            Rule::NoMask => "NoMask",
+            Rule::TrackMask => "TrackMask",
         }
     }
 
@@ -178,6 +188,8 @@ impl Rule {
             Rule::LineEndEnclosure => "line_end_enclosure",
             Rule::CutLayerSpacing => "cut_layer_spacing",
             Rule::AdjacentCutSpacing => "adjacent_cut_spacing",
+            Rule::NoMask => "no_mask",
+            Rule::TrackMask => "track_mask",
         }
     }
 }

@@ -8,9 +8,9 @@ use std::fmt::Write as _;
 
 use sc_downto::{Options, Source, word};
 
-use crate::flat::{Flat, to_text};
 use crate::generated::Gen;
 use crate::instances::pattern;
+use crate::machine::{Machine, to_text};
 use crate::word::{HEAD, print};
 
 /// The types that are not in a package of the standard.
@@ -1077,8 +1077,8 @@ fn check(seed: u64) {
     };
     let found = word(&[source], "work", "top", Options::default())
         .unwrap_or_else(|e| panic!("seed {seed}\n{text}\n{e:#?}"));
-    let flat = Flat::new(&found.ir);
-    let widths = flat.inputs(found.top);
+    let mut machine = Machine::new(&found.ir);
+    let widths: Vec<u32> = machine.inputs().iter().map(|i| i.1).collect();
     for round in 0..16 {
         let inputs = pattern(round, &widths);
         // The left element is the most significant bit.
@@ -1086,7 +1086,7 @@ fn check(seed: u64) {
         let bits: Vec<bool> = texts.concat().chars().map(|c| c == '1').collect();
         let want = run(&units, units.len() - 1, Shape::default(), 5, &bits);
         let want: String = want.iter().map(|b| if *b { '1' } else { '0' }).collect();
-        let got = flat.run(found.top, &inputs);
+        let got = machine.run(&inputs);
         let got: String = got.iter().map(to_text).collect();
         assert_eq!(
             got,

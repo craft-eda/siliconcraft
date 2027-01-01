@@ -33,6 +33,20 @@ pub struct TrackRuleParam {
     pub y_offset_um: f64,
     /// The distance between horizontal tracks, above 0.
     pub y_pitch_um: f64,
+    /// The mask of the first vertical track (DEF `TRACKS MASK`), from 1, on a layer with
+    /// several masks. Not given: chosen from the cell pins (note `FLP0176`).
+    #[serde(default)]
+    pub x_mask: Option<u32>,
+    /// Every vertical track has `x_mask` (DEF `SAMEMASK`); by default they cycle through the
+    /// masks of the layer.
+    #[serde(default)]
+    pub x_same_mask: bool,
+    /// As `x_mask`, for the horizontal tracks.
+    #[serde(default)]
+    pub y_mask: Option<u32>,
+    /// As `x_same_mask`, for the horizontal tracks.
+    #[serde(default)]
+    pub y_same_mask: bool,
 }
 
 /// The rules of the `tracks` parameter of a floorplan command.
@@ -45,6 +59,10 @@ pub(crate) fn to_rules(p: Option<&[TrackRuleParam]>) -> Option<Vec<TrackRuleUm>>
                 x_pitch_um: r.x_pitch_um,
                 y_offset_um: r.y_offset_um,
                 y_pitch_um: r.y_pitch_um,
+                x_mask: r.x_mask,
+                x_same_mask: r.x_same_mask,
+                y_mask: r.y_mask,
+                y_same_mask: r.y_same_mask,
             })
             .collect()
     })
@@ -168,6 +186,12 @@ pub struct PatternOut {
     pub count: u32,
     /// The distance between tracks in DBU.
     pub step: i32,
+    /// The mask of the first track; not given for tracks without a mask.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mask: Option<u8>,
+    /// Every track has `mask`; not given when the tracks cycle through the masks.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub same_mask: bool,
 }
 
 /// The output of `floorplan.tracks`.
@@ -198,6 +222,8 @@ pub(crate) fn patterns_out(libs: &sc_db::LibSet, planned: &[PlannedTracks]) -> V
             start: p.pattern.start,
             count: p.pattern.count,
             step: p.pattern.step,
+            mask: p.pattern.mask.map(|m| m.first.get()),
+            same_mask: p.pattern.mask.is_some_and(|m| m.same),
         })
         .collect()
 }
@@ -222,6 +248,7 @@ impl Command<Ctx> for TracksCmd {
         .with_description(
             "Makes the routing tracks of the layers that `tracks` names over the die, and removes the tracks those layers had. A rule gives a routing layer an offset and a pitch per axis in microns; several rules may name one layer and each adds its tracks. Without `tracks`, every routing layer takes its pitch and offset of the technology LEF (note `FLP0045`) and all tracks are replaced.\n\n\
             Per axis an offset of 0 is one pitch. The first track is the die's lower edge plus the offset, and there are (die side - offset) / pitch + 1 tracks; the first moves one pitch in when half the layer width reaches below the die, and the last is dropped when half the width reaches past it. An offset past the die side gives the layer no tracks (`FLP0048`). This is the rule of the reference floorplanner. A pattern equal to one already made for the layer and direction is made once.\n\n\
+            On a layer with several masks every track gets a mask. A rule may give `x_mask` and `y_mask`, the mask of its first track, and `x_same_mask` and `y_same_mask`, which keep that mask on every track instead of cycling (DEF `TRACKS MASK maskNum [SAMEMASK]`). Without them the mask of the first track is chosen so that the tracks agree with the masks of the cell pins on them, in the rows of the design as they are (note `FLP0176`); when none agrees it is `FLP0175`, several patterns along one axis are `FLP0177`, and a mask the layer does not have is `FLP0174`.\n\n\
             A name that is not a routing layer is `FLP0046`; an empty list, a negative offset, a pitch of 0 or less or a value that is not a whole number of DBU is `FLP0047`; a design without a die is `FLP0049`. The note `FLP0160` and the metrics `floorplan.raw_capacity_um` and `floorplan.raw_capacity.<layer>_um` give the raw routing capacity of each routing layer with tracks: the tracks inside the core times the core length along them, the core area over the track pitch. It is the capacity before blockers and the reserve of the global router. A failed check changes nothing.",
         )
         .with_examples(const { &[Example::script(
@@ -240,7 +267,7 @@ floorplan.tracks -tracks {{layer met2 x_offset_um 0.23 x_pitch_um 0.92 y_offset_
 ",
         )]})
         .with_see_also(&["floorplan.init", "place.congestion"])
-        .with_diagnostics(&["FLP0009", "FLP0045", "FLP0046", "FLP0047", "FLP0048", "FLP0049", "FLP0160"])
+        .with_diagnostics(&["FLP0009", "FLP0045", "FLP0046", "FLP0047", "FLP0048", "FLP0049", "FLP0160", "FLP0174", "FLP0175", "FLP0176", "FLP0177"])
         .with_undoable(true)
         .with_plain_strings(&["tracks[].layer"])
         .with_facts(&[Fact::Library, Fact::Floorplan], &[], &[Fact::GlobalRouted])

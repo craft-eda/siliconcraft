@@ -6,8 +6,8 @@
 use sc_downto::{Elaborated, Failure, Options, Source, word};
 use sc_word::{Bits, OpKind, StrId, WordIr};
 
-use crate::flat::{Flat, to_text};
 use crate::generated::Gen;
+use crate::machine::{Machine, to_text};
 use crate::word::{
     HEAD, PORTS, check_refused, golden, notes, of_frontend, print, refused, run, same, top,
 };
@@ -33,18 +33,14 @@ pub(crate) fn pattern(round: u64, widths: &[u32]) -> Vec<Bits> {
 /// Checks that the last modules of the two have the same ports, and the same outputs for 64
 /// patterns.
 fn check_equal(found: &WordIr, want: &WordIr) {
-    let (x, y) = (Flat::new(found), Flat::new(want));
-    let last = |ir: &WordIr| *ir.modules().last().unwrap();
-    let (m, n) = (last(found), last(want));
-    for kind in [OpKind::Input, OpKind::Output] {
-        assert_eq!(x.names(m, kind), y.names(n, kind));
-    }
-    let widths = x.inputs(m);
-    assert_eq!(widths, y.inputs(n));
+    let (mut x, mut y) = (Machine::new(found), Machine::new(want));
+    assert_eq!(x.inputs(), y.inputs());
+    assert_eq!(x.outputs(), y.outputs());
+    let widths: Vec<u32> = x.inputs().iter().map(|i| i.1).collect();
     for round in 0..64 {
         let inputs = pattern(round, &widths);
         let texts = |bits: Vec<Bits>| bits.iter().map(to_text).collect::<Vec<_>>();
-        let (got, want) = (texts(x.run(m, &inputs)), texts(y.run(n, &inputs)));
+        let (got, want) = (texts(x.run(&inputs)), texts(y.run(&inputs)));
         assert_eq!(got, want, "{:?}\n{}", texts(inputs), print(found));
     }
 }
@@ -60,7 +56,7 @@ fn check(units: &str, ports: &str, all: &[(&str, &str, &str)]) {
 }
 
 /// The modules by name with the instances in each: the name and the module.
-fn tree(ir: &WordIr) -> Vec<String> {
+pub(crate) fn tree(ir: &WordIr) -> Vec<String> {
     let of = |m: sc_word::WModuleId| {
         let name = |op: sc_word::OpId, at: usize| ir.str(StrId::new(ir.op_attr(op)[at])).to_owned();
         let ops = ir.ops_of(m).into_iter();
@@ -427,10 +423,14 @@ fn a_null_array_has_no_bits() {
         )
     );
     let ir = run("top", &text).ir;
-    let flat = Flat::new(&ir);
-    let m = ir.modules()[0];
-    assert_eq!(flat.names(m, OpKind::Input), ["b"]);
-    assert_eq!(flat.names(m, OpKind::Output), ["z"]);
+    let names = |kind: OpKind| -> Vec<&str> {
+        let ops = ir.ops_of(ir.modules()[0]).into_iter();
+        ops.filter(|op| ir.op_kind(*op) == kind)
+            .map(|op| ir.str(StrId::new(ir.op_attr(op)[0])))
+            .collect()
+    };
+    assert_eq!(names(OpKind::Input), ["b"]);
+    assert_eq!(names(OpKind::Output), ["z"]);
 }
 
 /// What `downto` computes for constants is the reference.
@@ -648,14 +648,8 @@ fn a_copy_has_a_name_of_its_own() {
     names.sort_unstable();
     assert_eq!(names, ["leaf", "leaf_1", "leaf_2", "leaf_3", "top"]);
     assert_eq!(found.parameter_sets.len(), 1);
-    let flat = Flat::new(&found.ir);
-    assert_eq!(
-        flat.run(found.top, &[])
-            .iter()
-            .map(to_text)
-            .collect::<Vec<_>>(),
-        ["1110"]
-    );
+    let outputs = Machine::new(&found.ir).run(&[]);
+    assert_eq!(outputs.iter().map(to_text).collect::<Vec<_>>(), ["1110"]);
 }
 
 /// The names are those of the path through the exchange.
@@ -895,8 +889,7 @@ fn a_port_map_without_a_form_is_refused_at_its_place() {
 fn every_unit_of_one_run_is_reported() {
     let leaf = "library ieee; use ieee.std_logic_1164.all;
         entity leaf is port (a : in std_ulogic; y : out std_ulogic); end;
-        architecture rtl of leaf is begin process (a) begin
-          if rising_edge(a) then y <= '1'; end if; end process; end;
+        architecture rtl of leaf is begin y <= a when a = '1' else 'Z'; end;
         library ieee; use ieee.std_logic_1164.all; use ieee.numeric_std.all;
         entity power is port (a : in unsigned(3 downto 0); y : out std_ulogic); end;
         architecture rtl of power is begin y <= '1' when 5 ** to_integer(a) = 5 else '0'; end;";
@@ -914,7 +907,7 @@ fn every_unit_of_one_run_is_reported() {
     assert_eq!(
         refused(&text, "top"),
         [
-            "register @ y <= '1';",
+            "three-state driver @ y <= a when a = '1' else 'Z';",
             "exponentiation that is not static @ 5 ** to_integer(a)",
             "call of a user subprogram @ q",
             "call of a user subprogram @ v(1)",

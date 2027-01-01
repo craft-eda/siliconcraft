@@ -14,25 +14,31 @@
 //! `RECTWIDTH` rules are for rectangles only, by the shorter side: the rules of the smallest
 //! `rectWidth` that holds it apply in place of every other rule, `AREA` included.
 //!
-//! Shapes carry no mask here, so with `MASK` rules the polygon may be on any of the masks they
-//! name: each mask is evaluated (its rules and those without `MASK`) and the largest counts.
+//! A `MASK` rule is for the polygons with metal of its mask; a polygon with metal of several
+//! takes the largest. Where the masks are not read, the polygon may be on any of the masks the
+//! rules name: each mask is evaluated (its rules and those without `MASK`) and the largest
+//! counts.
 
 use sc_db::library::AreaRule;
 
 use crate::poly::{Edge, Geom};
 use crate::rules::LayerTech;
+use crate::shape::{Masks, number_bit};
 
 impl LayerTech {
-    /// The area a polygon of this layer with the geometry `g` needs, in DBU squared.
+    /// The area a polygon of this layer with the geometry `g` needs, in DBU squared. `masks`
+    /// are the masks of its shapes, or `None` when they are not read.
     #[must_use]
-    pub fn required_area(&self, g: &Geom) -> Option<i64> {
+    pub fn required_area(&self, g: &Geom, masks: Option<Masks>) -> Option<i64> {
         if self.area_rules.is_empty() {
             return self.min_area;
         }
         let mut masked = false;
         let mut out = None;
         for (_, r) in &self.area_rules {
-            if r.mask.is_some() {
+            if let Some(n) = r.mask
+                && masks.is_none_or(|m| m & number_bit(n) != 0)
+            {
                 masked = true;
                 out = out.max(self.area_on(r.mask, g));
             }

@@ -18,7 +18,7 @@ use sc_api::diag::Diagnostic;
 use sc_core::id::DpRegionId;
 
 use crate::attach::{Member, MemberOf};
-use crate::codes::{WRD0103, WRD0106};
+use crate::codes::{WRD0103, WRD0166, WRD0167};
 use crate::ids::{NONE, OpId, StrId, ValueId, WModuleId};
 use crate::ir::{AttrForm, PORT_VECTOR, WordIr, attr_form};
 use crate::op::OpKind;
@@ -32,8 +32,9 @@ pub enum Take {
     Copy,
     /// This module of the importing value: the instances in the copied modules call it, and the
     /// module of the source is not copied. It has the same ports: the names and widths of the
-    /// inputs, of the outputs and of the `inout` ports, each in order. Which inputs an output reads
-    /// is not compared.
+    /// inputs, of the outputs and of the `inout` ports, each in order. Nothing else is compared:
+    /// not the name of the module, not whether a one-bit port is declared with a range (`[0:0]`),
+    /// and not which inputs an output reads.
     Use(WModuleId),
 }
 
@@ -110,15 +111,16 @@ impl WordIr {
     /// value for each tag of `from`, the same one when both are of one design.
     ///
     /// `from` is a value that passes the verifier, working or golden. The cost is linear in the
-    /// copied modules and the number of modules of this value, with one lookup in the string pool
-    /// per name; the rest of `from` is not read.
+    /// copied modules, in the ports of the two modules of each [`Take::Use`] and in the number of
+    /// modules of this value; the rest of `from` is not read.
     ///
     /// # Errors
     /// [`ImportError::Names`] when a live module of this value, or another module to copy, has
     /// the name of a module to copy. [`ImportError::Invalid`] with `WRD0003` when this value is
-    /// golden, `WRD0103` when a module of `modules` is missing or dead, when the callee of an
-    /// instance is not in `modules`, or when an op or a wire names something that is not live in
-    /// its module, and `WRD0106` when a module and the one to use for it have different ports.
+    /// golden, `WRD0103` when a module of `modules` is missing or dead, or when an op or
+    /// a wire names something that is not live in its module, `WRD0166` when the callee of an
+    /// instance is not in `modules`, and `WRD0167` when a module and the one to use for it have
+    /// different ports.
     /// A failing call changes nothing.
     pub fn import(
         &mut self,
@@ -202,16 +204,13 @@ impl WordIr {
 
     /// The modules of `sources` whose name a live module of this value or an earlier source has.
     fn name_clashes(&self, from: &WordIr, sources: &[Source]) -> Vec<NameClash> {
-        // The names as strings of this value: one that is not in the pool is free.
-        let wanted: BTreeSet<u32> = sources
-            .iter()
-            .filter_map(|s| self.intern.get(from.module_name(s.module)).copied())
-            .collect();
+        // By the text and not by the row: a string pool may have a string twice.
+        let wanted: BTreeSet<&str> = sources.iter().map(|s| from.module_name(s.module)).collect();
         let mut taken: BTreeMap<&str, Option<WModuleId>> = BTreeMap::new();
         for m in self.modules() {
-            let name = *self.modules_name.get(m.raw());
-            if wanted.contains(&name) {
-                taken.entry(self.module_name(m)).or_insert(Some(m));
+            let name = self.module_name(m);
+            if wanted.contains(name) {
+                taken.entry(name).or_insert(Some(m));
             }
         }
         let mut out = Vec::new();
@@ -419,11 +418,12 @@ impl Source {
             if from.op_kind(op) == OpKind::Inst {
                 let [callee, inst] = from.op_attr(op);
                 if !modules.contains_key(&WModuleId::new(callee)) {
-                    return Err(missing(format!(
+                    let message = format!(
                         "instance {:?} of module {name:?} calls {}, which the import neither copies nor replaces",
                         from.str(StrId::new(inst)),
                         WModuleId::new(callee),
-                    )));
+                    );
+                    return Err(Diagnostic::new(WRD0166, message));
                 }
             }
         }
@@ -447,7 +447,7 @@ impl Source {
     }
 }
 
-/// `WRD0106` unless module `m` of `from` and module `to` of `ir` have the same ports: an
+/// `WRD0167` unless module `m` of `from` and module `to` of `ir` have the same ports: an
 /// instance of the one is an instance of the other then, operand by operand and result by
 /// result.
 fn same_ports(from: &WordIr, m: WModuleId, ir: &WordIr, to: WModuleId) -> Result<(), Diagnostic> {
@@ -468,7 +468,7 @@ fn same_ports(from: &WordIr, m: WModuleId, ir: &WordIr, to: WModuleId) -> Result
             .position(|(a, b)| a != b)
             .unwrap_or(want.len().min(have.len()));
         return Err(Diagnostic::new(
-            WRD0106,
+            WRD0167,
             format!(
                 "module {:?} cannot stand for module {:?}: {kind} port {k} is {} and not {}",
                 ir.module_name(to),

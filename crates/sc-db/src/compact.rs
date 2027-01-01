@@ -148,6 +148,7 @@ fn compact_floorplan(
             *t.start.get(i),
             *t.count.get(i),
             *t.step.get(i),
+            *t.mask.get(i),
         );
     }
     for i in (0..old.io_pins.len()).filter(|&i| xm[i as usize].is_some()) {
@@ -668,7 +669,19 @@ mod tests {
         let r1 = t.add_row("r1", "core", pt(0, 1), Orient::FS, 2, pt(1, 0));
         t.delete_row(r0).unwrap();
         let k0 = t.add_track(LayerId::new(1), TrackDir::X, 0, 1, 1).unwrap();
-        let k1 = t.add_track(LayerId::new(2), TrackDir::Y, 3, 4, 5).unwrap();
+        let mask = Some(crate::tracks::TrackMask {
+            first: std::num::NonZeroU8::MIN,
+            same: true,
+        });
+        let pattern = crate::tracks::TrackPattern {
+            start: 3,
+            count: 4,
+            step: 5,
+            mask,
+        };
+        let k1 = t
+            .add_track_pattern(LayerId::new(2), TrackDir::Y, &pattern)
+            .unwrap();
         t.delete_track(k0).unwrap();
         let x0 = t.add_io_pin(pa).unwrap();
         let x1 = t.add_io_pin(pb).unwrap();
@@ -701,6 +714,7 @@ mod tests {
         assert_eq!(*d.tracks.dir.get(0), TrackDir::Y);
         assert_eq!(*d.tracks.count.get(0), 4);
         assert_eq!(*d.tracks.step.get(0), 5);
+        assert_eq!(*d.tracks.mask.get(0), mask);
         assert_eq!(d.io_pins.len(), 1);
         let new_port = remap.ports[pb.index()].unwrap();
         assert_eq!(*d.io_pins.port.get(0), new_port);

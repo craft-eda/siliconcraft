@@ -9,19 +9,31 @@
 //! unconnected power or ground pin to the floating power or ground owner, any
 //! other unconnected pin to itself. A cell master pin without a pin row is unconnected.
 //!
+//! Masks: a segment has the mask of its row and a cell shape that of its master. A via has the
+//! masks that its own `MASK viaMaskNum` gives (DEF "Vias"; the masks of the definition alone
+//! give a placed via none): the digit of a layer is the mask of its one rectangle there; with
+//! several, it is the mask of the bottom-most then left-most one, and the others keep their
+//! distance to it in the definition. An I/O pin has no mask here: the database does not keep
+//! `MASK` of `PINS` ([`io_pin_shapes`]).
+//!
 //! Work: one parallel pass per table in fixed chunks, each chunk listing its shapes in row
 //! order; the lists are joined in chunk order, so the shape list is the same at any thread
-//! count. Memory: 28 bytes per shape.
+//! count. Memory: 32 bytes per shape.
+
+use std::collections::BTreeSet;
+use std::num::NonZeroU8;
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Point, Rect, place_rect, turn_rect};
-use sc_db::library::{PinUse, Shape as LibShape};
+use sc_core::mask::{Mask, ViaMask};
+use sc_db::library::{Layer, LayerKind, PinUse, Shape as LibShape};
 use sc_db::{
     BlockageKind, Design, LibSet, MasterRef, PlaceStatus, RouteKind, Seg, SegForm, ViaRef, seg_rect,
 };
 use sc_kernel::try_map;
 
 use crate::codes::{SHAPE_OUT_OF_RANGE, VIA_WITHOUT_SHAPES};
+use crate::rules::Tech;
 use crate::shape::{Class, Owner, Shape};
 
 /// The rows per task.
@@ -85,6 +97,125 @@ pub fn via_shapes(d: &Design, libs: &LibSet) -> (Vec<ViaShapes>, Vec<ViaShapes>)
         .map(|i| t.shapes_of(i).map(|s| keep(&s)))
         .collect();
     (lib, design)
+}
+
+fn mask_of(m: Option<u32>) -> Mask {
+    m.and_then(|m| NonZeroU8::new(u8::try_from(m).ok()?))
+}
+
+/// The masks of the rectangles of each via definition, in the order of [`via_shapes`].
+struct ViaDefMasks {
+    lib: Vec<Vec<Mask>>,
+    design: Vec<Vec<Mask>>,
+}
+
+impl ViaDefMasks {
+    fn new(d: &Design, libs: &LibSet) -> ViaDefMasks {
+        let keep = |shapes: &[LibShape]| -> Vec<Mask> {
+            shapes
+                .iter()
+                .filter(|s| layer16(s.layer.index()).is_some())
+                .map(|s| mask_of(s.mask))
+                .collect()
+        };
+        let t = &d.via_defs;
+        ViaDefMasks {
+            lib: libs.vias().iter().map(|v| keep(&v.shapes)).collect(),
+            design: (0..t.len())
+                .map(|i| t.shapes_of(i).map_or_else(Vec::new, |s| keep(&s)))
+                .collect(),
+        }
+    }
+
+    fn of(&self, via: ViaRef) -> &[Mask] {
+        let list = match via {
+            ViaRef::Lib(i) => self.lib.get(i as usize),
+            ViaRef::Design(id) => self.design.get(id.raw() as usize),
+        };
+        list.map_or(&[], Vec::as_slice)
+    }
+}
+
+/// The mask of each rectangle of one placed via: `placed` its rectangles, `def` the masks of
+/// its definition, `given` the masks of the via itself.
+fn via_masks(
+    layers: &[Layer],
+    placed: &[(u16, Option<Rect>)],
+    def: &[Mask],
+    given: ViaMask,
+) -> Vec<Mask> {
+    let cut = placed.iter().map(|p| usize::from(p.0)).find(|&l| {
+        layers
+            .get(l)
+            .is_some_and(|layer| layer.kind == LayerKind::Cut)
+    });
+    let digit = |l: usize| match cut {
+        Some(c) if l == c => given.cut(),
+        Some(c) if l < c => given.bottom(),
+        Some(_) => given.top(),
+        None => None,
+    };
+    placed
+        .iter()
+        .enumerate()
+        .map(|(k, &(layer, _))| {
+            let l = usize::from(layer);
+            let first = digit(l)?;
+            let mine = || placed.iter().enumerate().filter(|(_, p)| p.0 == layer);
+            if mine().count() == 1 {
+                return Some(first);
+            }
+            // The bottom-most, then left-most rectangle of the layer.
+            let anchor = mine()
+                .filter_map(|(i, p)| Some((i, p.1?)))
+                .min_by_key(|(i, r)| (r.lo.y, r.lo.x, *i))?
+                .0;
+            if anchor == k {
+                return Some(first);
+            }
+            let (a, m) = (def.get(anchor).copied()??, def.get(k).copied()??);
+            let n = i64::from(layers.get(l)?.mask_count().max(1));
+            let mask = (i64::from(m.get()) - i64::from(a.get()) + i64::from(first.get()) - 1)
+                .rem_euclid(n)
+                + 1;
+            NonZeroU8::new(u8::try_from(mask).ok()?)
+        })
+        .collect()
+}
+
+/// The layer, rectangle and owner of I/O pin `r`, when it has a shape. `bad` is called when the
+/// shape leaves the coordinate range.
+fn io_pin_shape(d: &Design, r: u32, bad: impl FnOnce()) -> Option<(u16, Rect, Owner)> {
+    let io = &d.io_pins;
+    if !*io.alive.get(r) || *io.status.get(r) == PlaceStatus::Unplaced {
+        return None;
+    }
+    let shape = *io.shape.get(r);
+    let layer = io.layer_of(sc_core::id::IoPinId::new(r))?;
+    if shape.width() <= 0 || shape.height() <= 0 {
+        return None;
+    }
+    let layer = layer16(layer.index())?;
+    let Some(rect) = turn_rect(shape, *io.orient.get(r), *io.at.get(r)) else {
+        bad();
+        return None;
+    };
+    let owner = match d.ports.net_of(*io.port.get(r)) {
+        Some(n) => Owner::Net(n.raw()),
+        None => Owner::Pin(u32::MAX, r),
+    };
+    Some((layer, rect, owner))
+}
+
+/// The layer and rectangle of every I/O pin shape on a layer of `tech` with several masks:
+/// what [`Tech::mask_unrecorded`] holds.
+#[must_use]
+pub fn io_pin_shapes(d: &Design, tech: &Tech) -> BTreeSet<(u16, Rect)> {
+    (0..d.io_pins.len())
+        .filter_map(|r| io_pin_shape(d, r, || {}))
+        .filter(|(l, _, _)| tech.masks_of(usize::from(*l)) > 1)
+        .map(|(l, r, _)| (l, r))
+        .collect()
 }
 
 /// The rectangle of a route segment row with the DEF extension rules: an extension the file
@@ -163,6 +294,7 @@ pub fn shapes_where(
             layer,
             owner: Owner::Net(g.net.get(r).raw()),
             rect,
+            mask: *g.mask.get(r),
             class: if kind == RouteKind::Special {
                 Class::Special
             } else {
@@ -173,6 +305,11 @@ pub fn shapes_where(
     // Vias.
     let (lib_vias, design_vias) = via_shapes(d, libs);
     let w = &d.vias;
+    let def_masks = libs
+        .layers()
+        .iter()
+        .any(|l| l.mask_count() > 1)
+        .then(|| ViaDefMasks::new(d, libs));
     let shapes_of = |r: u32| -> Option<&Vec<(u16, Rect)>> {
         match *w.via.get(r) {
             ViaRef::Lib(i) => lib_vias.get(i as usize)?.as_ref(),
@@ -191,13 +328,22 @@ pub fn shapes_where(
             Class::Routed
         };
         let owner = Owner::Net(w.net.get(r).raw());
-        for &(layer, rect) in list {
+        let given = *w.mask.get(r);
+        let masks = def_masks.as_ref().filter(|_| !given.is_none()).map(|m| {
+            let placed: Vec<(u16, Option<Rect>)> = list
+                .iter()
+                .map(|&(l, q)| (l, turn_rect(q, o, at)))
+                .collect();
+            via_masks(libs.layers(), &placed, m.of(*w.via.get(r)), given)
+        });
+        for (k, &(layer, rect)) in list.iter().enumerate() {
             match turn_rect(rect, o, at) {
                 Some(q) => v.push(Shape {
                     layer,
                     owner,
                     rect: q,
                     class,
+                    mask: masks.as_ref().and_then(|m| m.get(k).copied().flatten()),
                 }),
                 None => bad.push(format!("via {r}")),
             }
@@ -253,6 +399,7 @@ pub fn shapes_where(
                     owner,
                     rect,
                     class: Class::Fixed,
+                    mask: mask_of(s.mask),
                 });
             }
         }
@@ -268,39 +415,22 @@ pub fn shapes_where(
                 owner: Owner::Obstruction(r),
                 rect,
                 class: Class::Fixed,
+                mask: mask_of(s.mask),
             });
         }
     })?);
     // I/O pins.
-    let io = &d.io_pins;
-    add(pass(io.len(), keep, |r, v, bad| {
-        if !*io.alive.get(r) || *io.status.get(r) == PlaceStatus::Unplaced {
-            return;
+    add(pass(d.io_pins.len(), keep, |r, v, bad| {
+        if let Some((layer, rect, owner)) = io_pin_shape(d, r, || bad.push(format!("I/O pin {r}")))
+        {
+            v.push(Shape {
+                layer,
+                owner,
+                rect,
+                class: Class::Fixed,
+                mask: None,
+            });
         }
-        let shape = *io.shape.get(r);
-        let Some(layer) = io.layer_of(sc_core::id::IoPinId::new(r)) else {
-            return;
-        };
-        if shape.width() <= 0 || shape.height() <= 0 {
-            return;
-        }
-        let Some(layer) = layer16(layer.index()) else {
-            return;
-        };
-        let Some(rect) = turn_rect(shape, *io.orient.get(r), *io.at.get(r)) else {
-            bad.push(format!("I/O pin {r}"));
-            return;
-        };
-        let owner = match d.ports.net_of(*io.port.get(r)) {
-            Some(n) => Owner::Net(n.raw()),
-            None => Owner::Pin(u32::MAX, r),
-        };
-        v.push(Shape {
-            layer,
-            owner,
-            rect,
-            class: Class::Fixed,
-        });
     })?);
     // Routing blockages.
     let b = &d.blockages;
@@ -319,6 +449,7 @@ pub fn shapes_where(
             owner: Owner::Blockage(r),
             rect: *b.rect.get(r),
             class: Class::Fixed,
+            mask: None,
         });
     })?);
     let mut out = lists
@@ -346,4 +477,73 @@ pub fn shapes_where(
         ));
     }
     Ok((out, diags))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn layers() -> Vec<Layer> {
+        [LayerKind::Routing, LayerKind::Cut, LayerKind::Routing]
+            .into_iter()
+            .map(|kind| Layer {
+                masks: Some(3),
+                name: String::new(),
+                kind,
+                direction: None,
+                pitch: Point { x: 0, y: 0 },
+                offset: Point { x: 0, y: 0 },
+                width: 10,
+                r_kohm_per_um: None,
+                c_ff_per_um: None,
+                via_r_kohm: None,
+            })
+            .collect()
+    }
+
+    fn at(layer: u16, x: i32, y: i32) -> (u16, Option<Rect>) {
+        let r = Rect::new(
+            Point { x, y },
+            Point {
+                x: x + 10,
+                y: y + 10,
+            },
+        );
+        (layer, Some(r))
+    }
+
+    fn numbers(m: &[Mask]) -> Vec<u8> {
+        m.iter().map(|m| m.map_or(0, NonZeroU8::get)).collect()
+    }
+
+    #[test]
+    fn the_digits_of_a_via_are_for_its_bottom_cut_and_top_layer() {
+        let placed = [at(0, 0, 0), at(1, 0, 0), at(2, 0, 0)];
+        let def = [None; 3];
+        let of = |text| {
+            numbers(&via_masks(
+                &layers(),
+                &placed,
+                &def,
+                ViaMask::from_hex(text).unwrap(),
+            ))
+        };
+        assert_eq!(of("123"), [3, 2, 1]);
+        assert_eq!(of("013"), [3, 1, 0]);
+        assert_eq!(of("200"), [0, 0, 2]);
+    }
+
+    #[test]
+    fn the_cuts_of_an_array_keep_their_distance_to_the_lower_left_one() {
+        // Four cuts, the upper left one first: the lower left one is the third.
+        let placed = [at(1, 0, 20), at(1, 20, 20), at(1, 0, 0), at(1, 20, 0)];
+        let def: Vec<Mask> = [3, 1, 2, 3].into_iter().map(NonZeroU8::new).collect();
+        let got = via_masks(&layers(), &placed, &def, ViaMask::from_hex("010").unwrap());
+        // The lower left cut is mask 1 instead of 2: every cut moves back by one of three.
+        assert_eq!(numbers(&got), [2, 3, 1, 2]);
+        // Without masks in the definition only the lower left cut has one.
+        let bare = [None; 4];
+        let got = via_masks(&layers(), &placed, &bare, ViaMask::from_hex("010").unwrap());
+        assert_eq!(numbers(&got), [0, 0, 1, 0]);
+    }
 }

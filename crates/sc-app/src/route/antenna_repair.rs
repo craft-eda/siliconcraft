@@ -358,7 +358,7 @@ pub(super) fn run_with(
     for n in notes {
         ctx.env.emit(n);
     }
-    let (mut tech, notes) = Tech::new(
+    let (mut tech, notes) = Tech::ignoring_masks(
         libs.layers(),
         libs.layer_rules(),
         libs.dbu_per_micron(),
@@ -432,10 +432,12 @@ fn build_store(
             .find(|s| s.pins.iter().any(|p| p == pin))
             .map(|s| s.net.raw())
     };
-    let (shapes, diags) = sc_drc::extract::shapes_of(d, libs, &supply)?;
+    let (mut shapes, diags) = sc_drc::extract::shapes_of(d, libs, &supply)?;
     for x in diags {
         ctx.env.emit(x);
     }
+    // The repair reads no masks.
+    sc_drc::shape::clear_masks(&mut shapes);
     job.charge(shapes.len() as u64)?;
     Store::build(tech.clone(), shapes, sc_drc::Scope::Routed)
 }

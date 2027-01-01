@@ -343,6 +343,16 @@ pub const CHANNEL_NO_RAILS: Code = Code::note("FLP0171");
 pub const STRAP_NO_VIA_FITS: Code = Code::note("FLP0172");
 /// The file of a trial placement has no tracks on a layer whose LEF gives no default rule (warning).
 pub const TRIAL_NO_TRACKS: Code = Code::warning("FLP0173");
+/// The mask of a track rule is not one the layer has.
+pub const BAD_TRACK_MASK: Code = Code::error("FLP0174");
+/// No first mask of the tracks of a layer agrees with the cell pins.
+pub const NO_TRACK_MASK: Code = Code::error("FLP0175");
+/// The first track masks chosen from the cell pins.
+pub const CHOSEN_TRACK_MASKS: Code = Code::note("FLP0176");
+/// Several track patterns of a layer with several masks and no mask given.
+pub const TRACK_MASK_PATTERNS: Code = Code::error("FLP0177");
+/// The file of a trial placement has no tracks on a layer whose masks cannot be chosen (warning).
+pub const TRIAL_NO_TRACK_MASK: Code = Code::warning("FLP0178");
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -1164,5 +1174,30 @@ pub const CODES: &[CodeInfo] = &[
         code: TRIAL_NO_TRACKS,
         summary: "the file of a trial placement has no tracks on a layer",
         explanation: "The DEF file of the trial placement (`def_out` of the stage `buffer`) gets the default tracks of each routing layer, from its LEF pitch and offset. A layer whose LEF offset is below 0 or whose LEF pitch is below 0 has no default rule: `floorplan.init` needs `tracks` for it (`FLP0047`), and the stage takes none. The file is written without tracks on that layer; a tool that routes on it must make them. The message names the layer, the value and its amount. Severity: warning.",
+    },
+    CodeInfo {
+        code: BAD_TRACK_MASK,
+        summary: "the mask of a track rule is not valid",
+        explanation: "A track rule gives `x_mask` or `y_mask` of 0 or above the number of masks of its layer (the `MASK` statement of the technology LEF, one mask without it), or `x_same_mask` or `y_same_mask` without the mask, or two rules give the same tracks of a layer different masks. The message names the layer. Severity: error.",
+    },
+    CodeInfo {
+        code: NO_TRACK_MASK,
+        summary: "no first track mask agrees with the cell pins",
+        explanation: "The tracks of a layer with several masks cycle through them, and the floorplan chooses the mask of the first track so that every cell pin shape that is centred on a track has the mask of that track, at every row and site where the cell can be. No choice does: the site width or the row height does not hold a whole number of mask cycles, flipped rows reverse the order, or two cells disagree. Every cell of the library set with a site of the rows counts, and no cell mask is shifted. The message names the layer, the axis and the first cells that disagree. Change the die, the core margin or the pitch, or give the masks in the track rules (`x_mask`, `y_mask`). Severity: error.",
+    },
+    CodeInfo {
+        code: CHOSEN_TRACK_MASKS,
+        summary: "the first track masks chosen by the floorplan",
+        explanation: "The track rules give no mask on a layer with several masks, so the floorplan chose the mask of the first track of each axis and the tracks cycle through the masks from there. The note lists each layer, axis and mask, and says when no cell pin lies on the tracks, so that any mask agrees and mask 1 is taken. Severity: note.",
+    },
+    CodeInfo {
+        code: TRACK_MASK_PATTERNS,
+        summary: "several track patterns of a layer with several masks need masks",
+        explanation: "A layer with several masks has more than one track pattern along an axis and a rule among them gives no mask. The floorplan chooses a mask for one pattern only: with several it would have to order the masks across them. Give `x_mask` or `y_mask` (with `x_same_mask` or `y_same_mask` where a pattern keeps one mask) in every rule of the layer. Severity: error.",
+    },
+    CodeInfo {
+        code: TRIAL_NO_TRACK_MASK,
+        summary: "the file of a trial placement has no tracks on a layer for its masks",
+        explanation: "The DEF file of the trial placement (`def_out` of the stage `buffer`) gets the default tracks of each routing layer, with masks chosen from the cell pins on a layer with several masks. On the layer named here no first mask agrees (`FLP0175`), so the file is written without tracks on that layer and axis; a tool that routes on it must make them. The message gives the reason. Severity: warning.",
     },
 ];

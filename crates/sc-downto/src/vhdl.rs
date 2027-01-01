@@ -79,6 +79,16 @@ impl Dim {
         })
     }
 
+    /// The index at a distance from the left bound.
+    pub(crate) fn index(&self, position: u32) -> i64 {
+        let (left, position) = (i64::from(self.left), i64::from(position));
+        if self.left <= self.right {
+            left + position
+        } else {
+            left - position
+        }
+    }
+
     /// The distance of index `i` from the left bound.
     pub(crate) fn position(&self, i: i64) -> Option<u32> {
         let (l, r) = (i64::from(self.left), i64::from(self.right));

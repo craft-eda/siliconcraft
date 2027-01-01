@@ -62,12 +62,12 @@ impl Gen {
         (z ^ (z >> 31)) % n
     }
 
-    fn one(&mut self, of: &[&str]) -> String {
+    pub(crate) fn one(&mut self, of: &[&str]) -> String {
         let len = u64::try_from(of.len()).unwrap();
         of[usize::try_from(self.below(len)).unwrap()].to_owned()
     }
 
-    fn literal(&mut self, width: u32) -> String {
+    pub(crate) fn literal(&mut self, width: u32) -> String {
         (0..width).map(|_| self.one(&["0", "1"])).collect()
     }
 

@@ -5,8 +5,6 @@ use downto::design::{
 };
 use downto::word::{Driven, Item, ItemKind, Rule, Signal, Source};
 
-use std::collections::BTreeSet;
-
 use super::shape;
 use super::unit::Body;
 use crate::vhdl::{integer_width, literal};
@@ -118,7 +116,7 @@ impl Body<'_, '_> {
             };
             match (name.as_str(), attribute.of) {
                 ("keep", Attributed::Object(object)) if !is_off(unit, attribute) => {
-                    self.kept.insert(object.0, at);
+                    self.kept.insert(object, (at, 0));
                 }
                 ("keep", Attributed::Object(_)) => {}
                 ("keep" | "foreign", _) if is_here => {
@@ -130,40 +128,18 @@ impl Body<'_, '_> {
                 }
             }
         }
-        self.survey_kept();
-    }
-
-    /// Notes each signal or variable with the attribute `keep` that no register or latch holds.
-    fn survey_kept(&mut self) {
-        let mut held = BTreeSet::new();
-        for item in &self.word.items {
-            if matches!(
-                item.kind,
-                ItemKind::Register { .. } | ItemKind::Latch { .. }
-            ) {
-                held.extend(match item.target.of {
-                    Driven::Object(object) => Some(object.0),
-                    Driven::State(state) => Some(self.word.states[state.index()].variable.0),
-                    Driven::Global(_) => None,
-                });
-            }
-        }
-        for (object, at) in &self.kept {
-            if !held.contains(object) {
-                let name = &self.du.unit.objects[*object as usize].name;
-                let text = format!(
-                    "no register or latch holds `{name}`, so its attribute `keep` has no effect"
-                );
-                self.log.note(NoteKind::Ignored, *at, text);
-            }
-        }
     }
 
     /// A process that waits first does not drive its signals until the first event.
     fn survey_waits(&mut self) {
         let unit = &self.du.unit;
         for item in &self.word.items {
-            if !matches!(item.kind, ItemKind::Assign { .. }) {
+            // A register without an asynchronous branch changes at an event alone.
+            let is_level = match &item.kind {
+                ItemKind::Register { asynchronous, .. } => !asynchronous.is_empty(),
+                _ => true,
+            };
+            if !is_level {
                 continue;
             }
             let Some([first, _, ..]) =
@@ -182,18 +158,13 @@ impl Body<'_, '_> {
 
     fn survey_item(&mut self, item: &Item) {
         let at = self.item_place(item);
-        let what = match &item.kind {
-            ItemKind::Assign { .. } => match item.target.of {
-                Driven::Object(_) => None,
-                Driven::Global(_) => Some("assignment to a signal outside the unit"),
-                Driven::State(_) => Some("variable that keeps its value"),
-            },
-            ItemKind::Register { .. } => Some("register"),
-            ItemKind::Latch { .. } => Some("latch"),
-            ItemKind::Tristate { .. } => Some("three-state driver"),
-        };
-        if let Some(what) = what {
-            self.log.report(at, what);
+        match &item.kind {
+            _ if matches!(item.target.of, Driven::Global(_)) => {
+                self.log
+                    .report(at, "assignment to a signal outside the unit");
+            }
+            ItemKind::Assign { .. } | ItemKind::Register { .. } | ItemKind::Latch { .. } => {}
+            ItemKind::Tristate { .. } => self.log.report(at, "three-state driver"),
         }
         if item.delay.is_some() {
             let text = "the delay of an assignment has no effect on the logic";

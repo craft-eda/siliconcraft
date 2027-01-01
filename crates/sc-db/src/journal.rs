@@ -235,6 +235,8 @@ pub enum Op {
         count: u32,
         /// The distance between tracks.
         step: Dbu,
+        /// The mask data.
+        mask: Option<crate::tracks::TrackMask>,
         /// The new track pattern.
         id: TrackId,
     },
@@ -1441,6 +1443,7 @@ pub(crate) mod invalidation_tests {
                     start: 0,
                     count: 1,
                     step: 1,
+                    mask: None,
                     id: track,
                 },
                 d!(floorplan: true, all_placement: true),

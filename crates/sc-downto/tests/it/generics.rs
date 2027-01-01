@@ -5,7 +5,7 @@
 use sc_downto::{Elaborated, Failure, Options, Source, elaborate, exchange, word};
 use sc_word::Bits;
 
-use crate::flat::{Flat, to_text};
+use crate::machine::{Machine, to_text};
 use crate::word::{HEAD, print};
 
 fn text() -> String {
@@ -57,13 +57,10 @@ fn run(generics: &[(&str, &str)]) -> Result<Elaborated, Failure> {
 /// The outputs when the input is 0.
 fn values(generics: &[(&str, &str)]) -> Vec<String> {
     let found = run(generics).unwrap_or_else(|e| panic!("{generics:?}\n{e:#?}"));
-    let flat = Flat::new(&found.ir);
-    let inputs: Vec<Bits> = flat
-        .inputs(found.top)
-        .iter()
-        .map(|w| Bits::zero(*w))
-        .collect();
-    flat.run(found.top, &inputs).iter().map(to_text).collect()
+    let mut machine = Machine::new(&found.ir);
+    let inputs = machine.inputs().into_iter();
+    let inputs: Vec<Bits> = inputs.map(|(_, width)| Bits::zero(width)).collect();
+    machine.run(&inputs).iter().map(to_text).collect()
 }
 
 #[test]

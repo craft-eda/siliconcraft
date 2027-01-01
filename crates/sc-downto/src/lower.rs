@@ -19,8 +19,10 @@ mod nets;
 mod ops;
 mod packages;
 mod shape;
+mod state;
 mod survey;
 mod unit;
+mod update;
 
 use downto::design::{Design, SourceSpan};
 use downto::word::WordUnit;
@@ -114,23 +116,20 @@ enum Role {
 /// The role of each unit, and the links between the modules of one entity.
 fn roles(design: &Design, boxes: &Boxes<'_>) -> (Vec<Role>, Vec<(String, String)>) {
     let mut roles: Vec<Role> = design.units.iter().map(|_| Role::Unused).collect();
-    let mut used = vec![false; design.units.len()];
-    if let Some(top) = design.top {
-        used[top.index()] = true;
-    }
-    // From the top down.
+    let mut is_seen = vec![false; design.units.len()];
+    // In the order of elaboration, so the first one of an entity has its name.
     let mut modules = Vec::new();
-    for (i, du) in design.units.iter().enumerate().rev() {
-        if !used[i] {
+    let mut next: Vec<usize> = design.top.iter().map(|top| top.index()).collect();
+    while let Some(i) = next.pop() {
+        if std::mem::replace(&mut is_seen[i], true) {
             continue;
         }
+        let du = &design.units[i];
         if boxes.has(du.unit.entity.as_str()) {
             roles[i] = Role::Cell;
             continue;
         }
-        for child in &du.children {
-            used[child.index()] = true;
-        }
+        next.extend(du.children.iter().rev().map(|child| child.index()));
         modules.push(i);
     }
     let of = |i: &usize| {

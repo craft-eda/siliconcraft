@@ -30,6 +30,8 @@ mod local_ci;
 mod lsf;
 mod merge;
 mod names;
+#[allow(clippy::must_use_candidate, clippy::missing_errors_doc)]
+pub mod prose;
 mod ratchet;
 mod release;
 mod runner;
@@ -119,13 +121,13 @@ pub enum Command {
         /// Select by the changed files (the default).
         #[arg(long, conflicts_with_all = ["full", "light", "quick", "recheck"])]
         affected: bool,
-        /// The merge gate: the light steps, clippy of the whole workspace, and the
+        /// The merge gate: the light steps, clippy and rustdoc of the whole workspace, and the
         /// tests of the changed crates only (no dependents). A workspace-wide change
         /// (`Cargo.lock`, the toolchain, ...) does not widen the tests either: the nightly
         /// `--full` run is the net.
         #[arg(long, conflicts_with_all = ["full", "light", "recheck"])]
         quick: bool,
-        /// The light steps and clippy of the whole workspace, no tests: what `merge` runs after
+        /// The light steps, clippy and rustdoc of the whole workspace, no tests: what `merge` runs after
         /// a clean rebase onto a moved `origin/main`.
         #[arg(long, conflicts_with_all = ["full", "light", "base"])]
         recheck: bool,
@@ -133,7 +135,7 @@ pub enum Command {
         #[arg(long, conflicts_with_all = ["light", "quick", "recheck"])]
         full: bool,
         /// Run only the steps that build no workspace crate (formatting, dependency policy,
-        /// layers, ratchets, lint table, repository text checks): the pull request check.
+        /// layers, ratchets, lint table, repository text checks, docs prose): the pull request check.
         #[arg(long)]
         light: bool,
         /// The base of the change: the merge base with this ref (default `origin/main`).

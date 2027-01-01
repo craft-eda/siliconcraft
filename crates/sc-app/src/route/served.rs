@@ -734,7 +734,8 @@ pub fn build(
         )));
     };
     step("Checking the rules");
-    let c = super::check::check_of(d, scope.scope(), job).map_err(classify)?;
+    let c = super::check::check_of(d, scope.scope(), super::check::Masks::Check, job)
+        .map_err(classify)?;
     step("Indexing the markers");
     DrcModel::new(
         scope,
@@ -773,7 +774,7 @@ pub fn model_for(ctx: &sc_kernel::Ctx, scope: ScopeParam) -> Result<Arc<DrcModel
         .libs
         .as_deref()
         .map_or(BIN_UM, |l| bin_dbu(l.dbu_per_micron()));
-    let c = super::check::check_of(d, scope.scope(), &ctx.env.job)?;
+    let c = super::check::check_of(d, scope.scope(), super::check::Masks::Check, &ctx.env.job)?;
     DrcModel::new(scope, (c.shapes, c.polygons, c.windows), c.violations, bin).map(Arc::new)
 }
 

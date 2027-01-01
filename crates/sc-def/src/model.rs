@@ -158,6 +158,10 @@ pub struct Tracks {
     pub count: u32,
     /// `STEP space`.
     pub step: i32,
+    /// `MASK maskNum` of the first track, as written: the loader checks it against the layers.
+    pub mask: Option<Spanned<u32>>,
+    /// `SAMEMASK`, which follows `MASK maskNum`.
+    pub same_mask: bool,
     /// `LAYER`, the layers that use the tracks.
     pub layers: Vec<Spanned<String>>,
 }

@@ -46,7 +46,7 @@ pub fn run(root: &Path, action: Action, cli: &Command) -> Result<()> {
     match action {
         Action::Generate => Ok(()),
         Action::Build => {
-            crate::prose::check(root)?;
+            xtask::prose::check(root)?;
             cmd::run(
                 "pnpm",
                 &[

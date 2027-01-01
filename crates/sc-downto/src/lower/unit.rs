@@ -13,6 +13,7 @@ use super::expr::{Copied, Val, of_operands};
 use super::inst::{End, Formal, Interface, Links, is_output, link};
 use super::nets::{Hole, Net, Part, Run, assignment};
 use super::shape::{self, Entry, Leaf, Shape};
+use super::state::{Stores, used};
 use super::{Build, Log, R, Stop};
 
 /// A unit in the making.
@@ -40,9 +41,10 @@ pub(super) struct Body<'b, 'a> {
     pub(super) constants: BTreeMap<(bool, u32), Val>,
     /// What each placeholder stands for.
     pub(super) replaced: BTreeMap<ValueId, ValueId>,
-    /// The signals and variables with the attribute `keep`. The register or latch that holds one
-    /// has the keep flag.
-    pub(super) kept: BTreeMap<u32, Place<'a>>,
+    /// The signals and variables with the attribute `keep`, each with the place of the attribute
+    /// and how many of its bits are in a register or latch, which has the flag.
+    pub(super) kept: BTreeMap<ObjectId, (Place<'a>, u32)>,
+    pub(super) stores: Stores,
 }
 
 /// Builds the module `name` of `du`. An error is in the log or is the fault of the build. With an
@@ -79,6 +81,7 @@ pub(super) fn build<'a>(
         constants: BTreeMap::new(),
         replaced: BTreeMap::new(),
         kept: BTreeMap::new(),
+        stores: Stores::new(du, word),
     };
     body.survey();
     body.declare();
@@ -95,13 +98,15 @@ impl<'a> Body<'_, 'a> {
     /// Makes the ops.
     fn make(&mut self) -> R<()> {
         self.declare_instances()?;
+        self.declare_states();
         let inputs = self.inputs();
         self.need();
         let holes = self.targets()?;
         self.exprs();
         let items = self.items(&holes);
         let ties = self.ties(&holes[self.word.items.len()..]);
-        inputs.and(items).and(ties)?;
+        let stores = self.stores(&holes);
+        inputs.and(items).and(ties).and(stores)?;
         self.instances()?;
         self.outputs()?;
         self.settle()
@@ -165,7 +170,7 @@ impl<'a> Body<'_, 'a> {
             Some(Init::Expr(_)) => return Err(format!("signal `{name}`: initial value")),
         };
         let at = self.place(object.span);
-        Ok(Some(Net::new(name.to_string(), shape, at, initial)))
+        Ok(Some(Net::new(name.as_str(), shape, at, initial)))
     }
 
     fn inputs(&mut self) -> R<()> {
@@ -223,10 +228,11 @@ impl<'a> Body<'_, 'a> {
     /// it is inlined from, or that of its user. A user stands after its operands.
     fn need(&mut self) {
         for item in &self.word.items {
-            if let Some((_, data)) = assignment(item) {
-                let at = self.item_place(item);
-                self.places[data.index()].get_or_insert(at);
-                self.copied[data.index()] = Copied::Whole;
+            let at = self.item_place(item);
+            for (expr, copied) in used(item) {
+                self.places[expr.index()].get_or_insert(at);
+                let of = &mut self.copied[expr.index()];
+                *of = copied.max(*of);
             }
         }
         for tie in &self.links.ties {
@@ -262,8 +268,10 @@ impl<'a> Body<'_, 'a> {
     fn targets(&mut self) -> R<Vec<Vec<Hole>>> {
         let mut assigns: BTreeMap<u32, Vec<ExprId>> = BTreeMap::new();
         for (i, item) in self.word.items.iter().enumerate() {
-            let Driven::Object(object) = item.target.of else {
-                continue;
+            let object = match item.target.of {
+                Driven::Object(object) => object,
+                Driven::State(state) => ObjectId(self.stores.net(state)),
+                Driven::Global(_) => continue,
             };
             let at = self.item_place(item);
             let Ok(net) = self.net(object, at) else {
@@ -278,7 +286,7 @@ impl<'a> Body<'_, 'a> {
                 width: shape.width(),
                 item: i,
             });
-            if let Some((_, data)) = assignment(item) {
+            if let Some(data) = assignment(item) {
                 assigns.entry(object.0).or_default().push(data);
             }
         }
@@ -308,16 +316,29 @@ impl<'a> Body<'_, 'a> {
         self.close_nets(&cyclic, count)
     }
 
-    /// Puts the value of each item in the place of what it drives.
+    /// Puts the value of each assignment in the place of what it drives.
     fn items(&mut self, holes: &[Vec<Hole>]) -> R<()> {
         let mut done = Ok(());
         for (item, holes) in self.word.items.iter().zip(holes) {
-            let Some((_, data)) = assignment(item) else {
-                continue;
-            };
-            let at = self.item_place(item);
-            done = done.and(self.item(item, data, holes, at));
+            if let Some(data) = assignment(item) {
+                let at = self.item_place(item);
+                done = done.and(self.item(item, data, holes, at));
+            }
         }
+        done
+    }
+
+    /// Puts the value of each register and latch in the place of what it drives. They come after
+    /// the assignments and the port maps, so that a signal with a constant as its value is one in
+    /// an asynchronous branch.
+    fn stores(&mut self, holes: &[Vec<Hole>]) -> R<()> {
+        let mut done = Ok(());
+        for (item, holes) in self.word.items.iter().zip(holes) {
+            if assignment(item).is_none() {
+                done = done.and(self.store(item, holes));
+            }
+        }
+        self.note_kept();
         done
     }
 

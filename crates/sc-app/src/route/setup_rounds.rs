@@ -18,7 +18,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::antenna_rounds::{is_eco_refusal, route_eco_step, totals};
-use super::check::check_design;
+use super::check::{Masks, check_design};
 use super::extract::{ExtractCmd, ExtractParams};
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
@@ -226,7 +226,7 @@ impl Steps for Real<'_> {
     }
 
     fn rules(&mut self, ctx: &mut Ctx) -> Result<u64, Diagnostic> {
-        Ok(check_design(ctx, Scope::Routed)?.3.len() as u64)
+        Ok(check_design(ctx, Scope::Routed, Masks::Ignore)?.3.len() as u64)
     }
 
     fn round(&mut self, ctx: &mut Ctx, allowed: u64) -> Result<Ran, Diagnostic> {

@@ -438,6 +438,7 @@ fn a_window_sees_the_metal_that_an_exception_reads_far_from_the_marker() {
         owner: Owner::Net(1),
         layer: M1,
         rect: rect(0, 0, 100, 1000),
+        mask: None,
     };
     // Metal 900 to the other side decides about the exception.
     let t = limited(|c| c.except_no_opposite_side = Some((50, 900, 250)));

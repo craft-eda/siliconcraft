@@ -420,7 +420,7 @@ fn an_entity_can_stand_for_a_cell() {
     assert!(
         refused(&text, &[])
             .iter()
-            .any(|r| r.starts_with("register @"))
+            .any(|r| r.starts_with("'Z' where no three-state"))
     );
     let of_top = top("a : in std_ulogic; y : out std_ulogic", "", "y <= a;");
     let all = refused(&of_top, &[entry("TOP", &[], &[], "leaf")]);
@@ -494,4 +494,32 @@ fn the_ports_of_a_cell_are_those_of_every_component_for_it() {
         ]
     );
     assert!(HEAD.contains("ieee"));
+}
+
+/// Registers before and after a black box: each reads what stands before it.
+#[test]
+fn a_cell_stands_between_two_registers() {
+    let text = top(
+        PORTS,
+        "component RAM_8x2 is port (a : in std_ulogic_vector(1 downto 0); clk : in std_ulogic;
+           q : out std_ulogic_vector(1 downto 0)); end component;
+         signal s, t : std_ulogic_vector(1 downto 0);",
+        "process (clk) begin if rising_edge(clk) then s <= a; q <= t; end if; end process;
+         u : RAM_8x2 port map (clk => clk, q => t, a => s); y <= t(0);",
+    );
+    let lines = crate::word::ops(&built(&text, &[]).ir);
+    let of_top = lines.iter().position(|l| l.contains("\"clk\"")).unwrap();
+    assert_eq!(
+        lines[of_top..],
+        [
+            "%0 = input \"clk\" : i1",
+            "%1 = input \"a\" : i2",
+            "%2 = extract %5, 0 : i1",
+            "%3 = reg \"q[1:0]\" %0, %5 : i2",
+            "%4 = reg \"s[1:0]\" %0, %1 : i2",
+            "%5 = inst \"RAM_8x2\" \"u\" (%4, %0) : i2",
+            "output \"q\" %3",
+            "output \"y\" %2"
+        ]
+    );
 }

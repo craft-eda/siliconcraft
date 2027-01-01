@@ -128,6 +128,7 @@ fn fixed(layer: u16, owner: Owner, class: Class, r: (i32, i32, i32, i32)) -> Sha
         owner,
         rect: rect(r.0, r.1, r.2, r.3),
         class,
+        mask: None,
     }
 }
 

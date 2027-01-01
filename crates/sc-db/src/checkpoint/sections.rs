@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
+use std::num::NonZeroU8;
 
 use rayon::prelude::*;
 use std::sync::Arc;
@@ -32,6 +33,7 @@ use crate::tables::{
     PortDir, PortTable, RegionKind, RegionRectTable, RegionTable, RowTable, ScopeTable, SegTable,
     TrackDir, TrackTable, is_normalised,
 };
+use crate::tracks::TrackMask;
 
 #[path = "route_sections.rs"]
 mod route;
@@ -125,6 +127,22 @@ pub const PARASITICS_SECTIONS: &[SectionDoc] = &[sd(
     "The RC networks: a format byte (1), then the postcard encoding of the list of RC corners in ascending name order, each with its name and its networks by net ID in ascending order (nodes with an optional pin ID, a point and an optional layer, resistors, ground capacitances and coupling capacitors, in kOhm and fF). Written only when the design stores a network. The reader checks the format byte and the canonical form, that each RC corner is the RC corner of a corner of the design and is listed once, that it has a network, that each net is live, that each pin is a live pin of its net, that each layer is a layer of the library set, that every node index is in range, that there is one ground capacitance per node, and that every resistance and capacitance is a finite number of at least 0 (and not negative zero).",
 )];
 
+/// The optional sections of the mask data of the track patterns, written only when some pattern
+/// has a mask, so a checkpoint without track masks has the bytes and the hash it had before
+/// them.
+pub const TRACK_MASK_SECTIONS: &[SectionDoc] = &[
+    sd(
+        "tracks.mask",
+        ElemKind::U8,
+        "The mask of the first track of each pattern (DEF TRACKS MASK), from 1; 0 for tracks without a mask. Written only when some pattern has a mask, with tracks.same_mask. The reader checks one row per pattern and that some row is not 0.",
+    ),
+    sd(
+        "tracks.same_mask",
+        ElemKind::U8,
+        "1 when every track of the pattern has the mask of the first one (DEF SAMEMASK), 0 when the tracks cycle through the masks of the layer. The reader checks that it is 0 or 1, and 0 for a pattern without a mask.",
+    ),
+];
+
 /// The groups of optional sections. A group is all there or none, and is written only when
 /// the design needs it.
 pub const OPTIONAL_GROUPS: &[&[SectionDoc]] = &[
@@ -132,6 +150,7 @@ pub const OPTIONAL_GROUPS: &[&[SectionDoc]] = &[
     MODE_SECTIONS,
     SCENARIO_SECTIONS,
     PARASITICS_SECTIONS,
+    TRACK_MASK_SECTIONS,
 ];
 
 /// Every section, sorted by name.
@@ -1318,6 +1337,61 @@ fn mode_sections(d: &Design) -> Result<Vec<RawSection<'static>>, CheckpointError
         .collect())
 }
 
+/// The `tracks.mask` and `tracks.same_mask` sections: none for a design whose track patterns
+/// have no mask. The track table holds a few patterns per layer, so the copy is small.
+fn track_mask_sections(d: &Design) -> Vec<RawSection<'static>> {
+    let masks = &d.tracks.mask;
+    if masks.iter().all(Option::is_none) {
+        return Vec::new();
+    }
+    let first = masks.iter().map(|m| m.map_or(0, |m| m.first.get()));
+    let same = masks.iter().map(|m| u8::from(m.is_some_and(|m| m.same)));
+    vec![
+        owned("tracks.mask", ElemKind::U8, first.collect()),
+        owned("tracks.same_mask", ElemKind::U8, same.collect()),
+    ]
+}
+
+/// The mask data of `len` track patterns, all without a mask when the sections are absent.
+fn load_track_masks(r: &Reader, len: u32) -> Result<Column<Option<TrackMask>>, CheckpointError> {
+    let mut out = Column::default();
+    let stored = r
+        .manifest()
+        .sections
+        .iter()
+        .any(|s| s.name == "tracks.mask");
+    if !stored {
+        for _ in 0..len {
+            out.push(None);
+        }
+        return Ok(out);
+    }
+    let first = load(r, "tracks.mask", Some::<u8>)?;
+    let same = load(r, "tracks.same_mask", flag)?;
+    table_len(&[
+        ("tracks.layer", len),
+        ("tracks.mask", first.len()),
+        ("tracks.same_mask", same.len()),
+    ])?;
+    let mut any = false;
+    for (&first, &same) in first.iter().zip(same.iter()) {
+        let mask = NonZeroU8::new(first).map(|first| TrackMask { first, same });
+        if mask.is_none() && same {
+            return Err(bad(
+                "tracks.same_mask",
+                "is set on a pattern without a mask",
+            ));
+        }
+        any |= mask.is_some();
+        out.push(mask);
+    }
+    // Without a mask the writer leaves the sections out.
+    if !any {
+        return Err(bad("tracks.mask", "has no mask in any row"));
+    }
+    Ok(out)
+}
+
 /// The `para.record` section: none for a design that stores no RC network. Its chunks are
 /// encoded as the writer asks for them ([`crate::parasitics::Encoder`]).
 fn parasitics_sections(d: &Design) -> Result<Vec<RawSection<'_>>, CheckpointError> {
@@ -1417,6 +1491,7 @@ pub(crate) fn all_sections<'a>(
     out.extend(mode_sections(d)?);
     out.extend(scenario_sections(d, names)?);
     out.extend(parasitics_sections(d)?);
+    out.extend(track_mask_sections(d));
     for (key, ext) in &d.extensions {
         let def = ext.def();
         if def.name != *key {
@@ -3430,8 +3505,10 @@ fn load_floorplan(r: &Reader) -> Result<Floorplan, CheckpointError> {
         }
         _ => return Err(bad("design.die", "does not have 0 or 2 rows")),
     };
+    let layer = load(r, "tracks.layer", move |v: u32| Some(LayerId::new(v)))?;
     let tracks = TrackTable {
-        layer: load(r, "tracks.layer", move |v: u32| Some(LayerId::new(v)))?,
+        mask: load_track_masks(r, layer.len())?,
+        layer,
         dir: load(r, "tracks.dir", track_dir_from_code)?,
         start: load(r, "tracks.start", Some::<i32>)?,
         count: load(r, "tracks.count", Some::<u32>)?,

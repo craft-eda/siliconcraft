@@ -42,6 +42,7 @@ pub fn tile_cap(nx: i32, ny: i32, layers: usize, blocked: &[Vec<Rect>]) -> Capac
                     start: 5,
                     count: u32::try_from(side / 10).unwrap(),
                     step: 10,
+                    mask: None,
                 }],
                 bloat: 0,
             }

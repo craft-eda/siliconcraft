@@ -23,6 +23,7 @@ mod eol_enclosure;
 mod eol_keepout;
 mod index;
 mod lef58;
+mod masks;
 mod measure;
 mod right_way;
 mod rules;

@@ -51,6 +51,10 @@ pub const LINE_END_ENCLOSURE: Code = Code::error("DRC0022");
 pub const CUT_LAYER_SPACING: Code = Code::error("DRC0023");
 /// An adjacent cut spacing.
 pub const ADJACENT_CUT_SPACING: Code = Code::error("DRC0024");
+/// A shape without a mask on a layer with several masks.
+pub const NO_MASK: Code = Code::error("DRC0025");
+/// A wire of another mask than its track on a layer with `CHECKMASK`.
+pub const TRACK_MASK: Code = Code::error("DRC0026");
 /// The counts of a check that reports instead of failing.
 pub const REPORT: Code = Code::note("DRC0090");
 /// A stored rule that the checker does not check.
@@ -101,6 +105,10 @@ pub const AREA_MASK_UNKNOWN: Code = Code::note("DRC0107");
 pub const ENCLOSURE_MASK_UNKNOWN: Code = Code::note("DRC0108");
 /// `METALMASK` of an adjacent cut rule is not read off the metal.
 pub const ADJACENT_MASK_UNKNOWN: Code = Code::note("DRC0109");
+/// I/O pin shapes on a layer with several masks: the database keeps no mask of theirs.
+pub const IO_PIN_MASK_UNKNOWN: Code = Code::note("DRC0110");
+/// `CHECKMASK` on a layer whose tracks have no mask.
+pub const TRACKS_WITHOUT_MASK: Code = Code::note("DRC0111");
 /// A check of a design without a library set.
 pub const NO_LIBRARY: Code = Code::error("DRC0105");
 
@@ -204,7 +212,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RIGHT_WAY_ON_GRID,
         summary: "wire in the preferred direction off the tracks",
-        explanation: "A regular wire segment of a layer with `LEF58_RIGHTWAYONGRIDONLY` runs in the preferred direction of the layer and its centre line is not on a track of the layer (the `TRACKS` of the design, else the default track rule of the floorplan). A segment against the preferred direction, a segment of no length, a rectangle segment, special wiring and vias are not checked. The rectangle is the wire. With `CHECKMASK` the on-track part is checked and the mask part is not (`DRC0101`). Severity: error.",
+        explanation: "A regular wire segment of a layer with `LEF58_RIGHTWAYONGRIDONLY` runs in the preferred direction of the layer and its centre line is not on a track of the layer (the `TRACKS` of the design, else the default track rule of the floorplan). A segment against the preferred direction, a segment of no length, a rectangle segment, special wiring and vias are not checked. The rectangle is the wire. The mask part of `CHECKMASK` is `DRC0026`. Severity: error.",
     },
     CodeInfo {
         code: CUT_JOIN,
@@ -225,6 +233,16 @@ pub const CODES: &[CodeInfo] = &[
         code: ADJACENT_CUT_SPACING,
         summary: "spacing of a cut with adjacent cuts",
         explanation: "A cut that has at least the number of adjacent cuts of an `ADJACENTCUTS` rule of its layer, the classic `SPACING` statement or `LEF58_SPACING`, is closer to another cut than the spacing of the rule. The clauses `ENCLOSURE`, `CUTCLASS`, `PRL` and `EXCEPTSAMEPGNET` narrow which cuts it holds for. The violation is on the cut layer and its rectangle is the one between the two cuts; between two fixed cuts that routed cuts make adjacent, it is the one between the first cut and a routed adjacent cut. It has no measure. Severity: error.",
+    },
+    CodeInfo {
+        code: NO_MASK,
+        summary: "shape without a mask on a layer with several masks",
+        explanation: "A layer has several masks (`MASK` of the layer) and a shape on it has none: a regular or special wire, a via rectangle (the digit of its `MASK` for the layer is 0 or left out), a pin or an obstruction of a cell. A routing blockage, and a shape of a cut obstruction that is not of the size of a cut, are keep-outs and not reported; neither are I/O pins (`DRC0110`). A rule with a mask clause says nothing about such a shape. The rectangle is the shape. The detailed router gives no masks and does not count this kind. Severity: error.",
+    },
+    CodeInfo {
+        code: TRACK_MASK,
+        summary: "wire of another mask than its track",
+        explanation: "A regular wire of the default width, in the preferred direction of a layer with `LEF58_RIGHTWAYONGRIDONLY CHECKMASK`, lies on a track with another mask than its own. A wire without a mask is `DRC0025`, a wire off the tracks `DRC0020`. The rectangle is the wire. Severity: error.",
     },
     CodeInfo {
         code: REPORT,
@@ -259,17 +277,27 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: AREA_MASK_UNKNOWN,
         summary: "area rules with a mask checked as the strictest mask",
-        explanation: "A layer has `LEF58_AREA` rules with `MASK`. The shapes of the checker and the router carry no mask, so a polygon may be on any of the masks: each mask is evaluated with its rules and the largest area counts. No rule is dropped; a polygon that is legal on its own mask only may be reported. The message names the layer. Severity: note.",
+        explanation: "A layer has `LEF58_AREA` rules with `MASK`, and masks are not read for it: the detailed router and pin access give their shapes none, and a layer with one mask has no other to tell apart. A polygon may be on any of the masks: each mask is evaluated with its rules and the largest area counts. No rule is dropped; a polygon that is legal on its own mask only may be reported. The message names the layer. Severity: note.",
     },
     CodeInfo {
         code: ENCLOSURE_MASK_UNKNOWN,
         summary: "line end enclosure rules with a mask checked on every mask",
-        explanation: "A layer has `LEF58_ENCLOSUREWITHEOL` rules with `MASK`. The shapes of the checker and the router carry no mask, so each such rule holds for metal of every mask. No rule is dropped; metal that is legal on its own mask only may be reported. The message names the layer. Severity: note.",
+        explanation: "A layer has `LEF58_ENCLOSUREWITHEOL` rules with `MASK`, and masks are not read for it: the detailed router and pin access give their shapes none, and a layer with one mask has no other to tell apart. Each such rule holds for metal of every mask. No rule is dropped; metal that is legal on its own mask only may be reported. The message names the layer. Severity: note.",
     },
     CodeInfo {
         code: ADJACENT_MASK_UNKNOWN,
         summary: "adjacent cut rules of a mask held for every mask",
-        explanation: "A layer has an `ADJACENTCUTS` rule with `METALMASK`. Routed metal has no mask here, so the rule holds whatever the mask of the metal is, which is stricter than the reference. The message names the layer. Severity: note.",
+        explanation: "A layer has an `ADJACENTCUTS` rule with `METALMASK`, and the masks of the metal beside it are not read: the detailed router and pin access give their shapes none, and a layer with one mask has no other to tell apart. The rule holds whatever the mask of the metal is, which is stricter than the reference. The message names the layer. Severity: note.",
+    },
+    CodeInfo {
+        code: IO_PIN_MASK_UNKNOWN,
+        summary: "I/O pin shapes without a recorded mask",
+        explanation: "The design has I/O pin shapes on a layer with several masks. The database keeps no `MASK` of `PINS`, so these shapes are checked as shapes without a mask and are not reported as `DRC0025`: no same-mask rule holds against them. The message gives the number of shapes. Severity: note.",
+    },
+    CodeInfo {
+        code: TRACKS_WITHOUT_MASK,
+        summary: "tracks without a mask on a layer that checks the mask of a wire",
+        explanation: "A layer with `LEF58_RIGHTWAYONGRIDONLY CHECKMASK` and several masks has tracks without `MASK`, so a wire on one of them has no mask to compare with and `DRC0026` is not checked there. The message names the layer. Severity: note.",
     },
     CodeInfo {
         code: ANTENNA_PARTIAL_AREA,

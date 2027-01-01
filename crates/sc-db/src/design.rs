@@ -465,6 +465,7 @@ impl Design {
             && col_eq_live(&at.start, &bt.start, &at.alive)
             && col_eq_live(&at.count, &bt.count, &at.alive)
             && col_eq_live(&at.step, &bt.step, &at.alive)
+            && col_eq_live(&at.mask, &bt.mask, &at.alive)
             && col_eq(&ac.alive, &bc.alive)
             && col_eq_live(&ac.port, &bc.port, &ac.alive)
             && col_eq_live(&ac.layer, &bc.layer, &ac.alive)
@@ -749,7 +750,7 @@ mod tests {
         d.buses.push(top, bus_name, 3, 0, BusKind::Port);
         d.top = Some(top);
         d.die = Some(Rect::new(Point { x: 0, y: 0 }, Point { x: 50, y: 60 }));
-        d.tracks.push(LayerId::new(1), TrackDir::X, 5, 6, 7);
+        d.tracks.push(LayerId::new(1), TrackDir::X, 5, 6, 7, None);
         let pin = d.io_pins.push(PortId::new(0));
         d.io_pins.layer.set(pin.raw(), 2);
         d.io_pins.shape.set(
@@ -1060,9 +1061,19 @@ mod tests {
             ("tracks.count", Box::new(|d| d.tracks.count.set(0, 7))),
             ("tracks.step", Box::new(|d| d.tracks.step.set(0, 8))),
             (
+                "tracks.mask",
+                Box::new(|d| {
+                    let mask = crate::tracks::TrackMask {
+                        first: std::num::NonZeroU8::MIN,
+                        same: false,
+                    };
+                    d.tracks.mask.set(0, Some(mask));
+                }),
+            ),
+            (
                 "tracks.len",
                 Box::new(|d| {
-                    d.tracks.push(LayerId::new(0), TrackDir::X, 0, 1, 1);
+                    d.tracks.push(LayerId::new(0), TrackDir::X, 0, 1, 1, None);
                 }),
             ),
             (

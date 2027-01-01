@@ -32,6 +32,10 @@ impl Relation {
     }
 }
 
+/// Why a comparison with a weak value has no result.
+const WEAK: &str = "comparison of 'L' or 'H' with an element that counts as driven, as every \
+                    result of a signal, a choice or an operation does";
+
 /// How the elements at one place of two values compare.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pair {
@@ -472,6 +476,9 @@ impl Body<'_, '_> {
                 "comparison of two values with the same metavalue in them",
             );
         }
+        if pairs.contains(&Pair::Unknown) {
+            return self.refuse(at, WEAK);
+        }
         self.masked(relation, [(x, &cells_a), (y, &cells_b)], &pairs, at)
     }
 
@@ -484,9 +491,6 @@ impl Body<'_, '_> {
         pairs: &[Pair],
         at: Place<'_>,
     ) -> R<Val> {
-        if pairs.contains(&Pair::Unknown) {
-            return self.refuse(at, "comparison with a metavalue, 'L' or 'H'");
-        }
         if !pairs.contains(&Pair::Bits) {
             return Ok(self.decided(relation == Relation::Eq, false, at));
         }
@@ -527,6 +531,9 @@ impl Body<'_, '_> {
         let pairs: Vec<Pair> = (cells_a.iter().zip(&cells_b))
             .map(|(x, y)| match_pair(*x, *y))
             .collect();
+        if pairs.contains(&Pair::Unknown) {
+            return self.refuse(at, "matching relation with a metavalue other than '-'");
+        }
         self.masked(relation, [(x, &cells_a), (y, &cells_b)], &pairs, at)
     }
 

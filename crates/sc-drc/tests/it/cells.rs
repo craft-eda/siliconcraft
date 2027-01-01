@@ -19,6 +19,7 @@ fn cell(layer: u16, owner: Owner, x0: i32, y0: i32, x1: i32, y1: i32) -> Shape {
         owner,
         rect: rect(x0, y0, x1, y1),
         class: Class::Fixed,
+        mask: None,
     }
 }
 

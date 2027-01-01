@@ -20,6 +20,7 @@ use sc_api::diag::Diagnostic;
 use sc_core::id::{InstId, ModuleId};
 use sc_db::{Db, MasterRef, PlaceStatus, PlacementOverlay};
 use sc_def::Version;
+use sc_floorplan::tracks::masks::{SiteRow, assign_or_leave_out};
 use sc_io::def::SpecialViaForm;
 use sc_opt::codes::TRIAL_DEF_UNPLACED;
 
@@ -48,8 +49,20 @@ pub fn write_trial_def(
     if let Some(libs) = t.design().libs.clone() {
         let rules = sc_floorplan::tracks::trial_rules(&libs);
         notes.extend(rules.notes);
-        let (planned, plan_notes) = sc_floorplan::tracks::plan(&libs, ov.die(), &rules.rules);
+        let (mut planned, plan_notes) = sc_floorplan::tracks::plan(&libs, ov.die(), &rules.rules);
         notes.extend(plan_notes);
+        let rows: Vec<SiteRow<'_>> = ov
+            .rows()
+            .iter()
+            .map(|r| SiteRow {
+                site: &r.site,
+                origin: r.origin,
+                orient: r.orient,
+                count: r.count,
+                step: r.step,
+            })
+            .collect();
+        notes.extend(assign_or_leave_out(&libs, &rows, &mut planned));
         sc_floorplan::tracks::add_tracks(&mut t, &planned)?;
     }
     for p in ov.io() {

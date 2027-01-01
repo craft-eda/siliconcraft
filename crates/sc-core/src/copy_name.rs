@@ -28,36 +28,47 @@ pub fn fresh_copy_name(module: &str, next: &mut u32, taken: impl Fn(&str) -> boo
     }
 }
 
+/// `names` with a name of its own for each: the first of several equal ones has it, and the
+/// others are copies of it. A copy has neither one of `names` nor one that `is_taken` refuses.
+pub fn distinct_names(names: &[&str], is_taken: impl Fn(&str) -> bool) -> Vec<String> {
+    let bases: BTreeSet<&str> = names.iter().copied().collect();
+    let mut copies: BTreeSet<String> = BTreeSet::new();
+    let mut cursor: BTreeMap<&str, u32> = BTreeMap::new();
+    let mut out = Vec::with_capacity(names.len());
+    for &base in names {
+        out.push(match cursor.get_mut(base) {
+            None => {
+                cursor.insert(base, 1);
+                base.to_owned()
+            }
+            Some(next) => {
+                let name = fresh_copy_name(base, next, |n| {
+                    bases.contains(n) || copies.contains(n) || is_taken(n)
+                });
+                copies.insert(name.clone());
+                name
+            }
+        });
+    }
+    out
+}
+
 /// The names of the modules that a frontend makes, and `(module, first)` for each that is not the
 /// first of its definition, sorted. A module is given by what tells its definition from the others
-/// and by the name of that definition. The first module of a name has it; the others are copies
-/// of it, none with the name of a definition or one that `is_taken` refuses.
+/// and by the name of that definition. The names are those of [`distinct_names`].
 pub fn module_names<K: Ord>(
     modules: &[(K, &str)],
     is_taken: impl Fn(&str) -> bool,
 ) -> (Vec<String>, Vec<(String, String)>) {
-    let bases: BTreeSet<&str> = modules.iter().map(|(_, base)| *base).collect();
-    let mut given: BTreeSet<String> = BTreeSet::new();
-    let mut cursor: BTreeMap<&str, u32> = BTreeMap::new();
+    let bases: Vec<&str> = modules.iter().map(|(_, base)| *base).collect();
+    let names = distinct_names(&bases, is_taken);
     let mut first: BTreeMap<&K, usize> = BTreeMap::new();
-    let mut names: Vec<String> = Vec::with_capacity(modules.len());
     let mut links = Vec::new();
-    for (i, (definition, base)) in modules.iter().enumerate() {
-        let name = match cursor.get_mut(base) {
-            None => {
-                cursor.insert(base, 1);
-                (*base).to_owned()
-            }
-            Some(next) => fresh_copy_name(base, next, |n| {
-                bases.contains(n) || given.contains(n) || is_taken(n)
-            }),
-        };
+    for (i, (definition, _)) in modules.iter().enumerate() {
         let first = *first.entry(definition).or_insert(i);
         if first != i {
-            links.push((name.clone(), names[first].clone()));
+            links.push((names[i].clone(), names[first].clone()));
         }
-        given.insert(name.clone());
-        names.push(name);
     }
     links.sort();
     (names, links)

@@ -15,8 +15,8 @@ use anyhow::{Context, Result};
 use crate::affected::{self, Selection};
 use crate::citimes::{self, Kind};
 use crate::{
-    cache, cmd, conflict, examples, layers, lints, names, ratchet, stack, testcache, trailers,
-    vendor, workflows, workspace_root,
+    cache, cmd, conflict, examples, layers, lints, names, prose, ratchet, stack, testcache,
+    trailers, vendor, workflows, workspace_root,
 };
 
 /// The fixed seed of property tests in CI.
@@ -33,11 +33,11 @@ pub enum Mode {
     /// Only the steps that build no workspace crate (`Step::light`): the pull request check on a
     /// hosted runner.
     Light,
-    /// The merge gate: the light steps, clippy of the whole workspace and the tests
+    /// The merge gate: the light steps, clippy and rustdoc of the whole workspace and the tests
     /// of the changed crates only (no dependents). A workspace-wide change (`Cargo.lock`, the
     /// toolchain, ...) does not widen the tests; the nightly full run is the net.
     Quick { base: Option<String> },
-    /// The light steps and clippy of the whole workspace, no tests: what the merge runs after a
+    /// The light steps, clippy and rustdoc of the whole workspace, no tests: what the merge runs after a
     /// clean rebase onto a moved `origin/main`.
     Recheck,
 }
@@ -126,7 +126,7 @@ fn selection(root: &Path, mode: &Mode) -> Result<Selection> {
             let sel = affected::quick_select(&ws, &changed);
             let list: Vec<&str> = sel.tested.iter().map(String::as_str).collect();
             eprintln!(
-                "ci: quick: clippy of the whole workspace, testing {} changed crate(s): {}",
+                "ci: quick: clippy and rustdoc of the whole workspace, testing {} changed crate(s): {}",
                 list.len(),
                 list.join(" ")
             );
@@ -196,6 +196,7 @@ enum Step {
     Coverage,
     Lints,
     RepoText,
+    Prose,
     Guide,
     Help,
     ViewBench,
@@ -204,7 +205,7 @@ enum Step {
 }
 
 impl Step {
-    const ALL: [Self; 19] = [
+    const ALL: [Self; 20] = [
         Self::Taplo,
         Self::Rustfmt,
         Self::Clippy,
@@ -219,6 +220,7 @@ impl Step {
         Self::Coverage,
         Self::Lints,
         Self::RepoText,
+        Self::Prose,
         Self::Guide,
         Self::Help,
         Self::ViewBench,
@@ -258,14 +260,17 @@ fn light_steps() -> Vec<Step> {
 
 /// The steps of a mode, in order. The quick gate leaves out what the nightly run covers; the
 /// recheck is the quick gate without the tests, so a rechecked tree never fails the next gate on
-/// a lint.
+/// a lint. Both run rustdoc over the workspace: a link in a crate that did not change breaks
+/// when the item it names changes, and the docs build of the push reads the changed crates only.
 fn steps_for(mode: &Mode) -> Vec<Step> {
     let all = Step::ALL.into_iter();
     match mode {
         Mode::Light => light_steps(),
-        Mode::Recheck => all.filter(|s| s.light() || *s == Step::Clippy).collect(),
+        Mode::Recheck => all
+            .filter(|s| s.light() || matches!(s, Step::Clippy | Step::Rustdoc))
+            .collect(),
         Mode::Quick { .. } => all
-            .filter(|s| s.light() || matches!(s, Step::Clippy | Step::Tests))
+            .filter(|s| s.light() || matches!(s, Step::Clippy | Step::Rustdoc | Step::Tests))
             .collect(),
         Mode::Full | Mode::Affected { .. } => all.collect(),
     }
@@ -282,7 +287,7 @@ fn run_steps(mode: &Mode, test_cache: bool) -> Result<()> {
             Selection::default()
         }
         Mode::Recheck => {
-            eprintln!("ci: recheck, clippy of the whole workspace and the light steps");
+            eprintln!("ci: recheck, clippy and rustdoc of the whole workspace and the light steps");
             Selection::default()
         }
         _ => selection(&root, mode)?,
@@ -380,6 +385,7 @@ fn run_step(
         Step::RepoText => citimes::step("repository text checks", Kind::Other, || {
             repo_text_checks(root)
         }),
+        Step::Prose => citimes::step("docs prose", Kind::Other, || prose::check_sources(root)),
         Step::Coverage
         | Step::Guide
         | Step::Help
@@ -719,20 +725,22 @@ mod tests {
         assert_eq!(
             light_steps(),
             [
-                Taplo, Rustfmt, Machete, Deny, Layers, Ratchet, Lints, RepoText
+                Taplo, Rustfmt, Machete, Deny, Layers, Ratchet, Lints, RepoText, Prose
             ]
         );
         assert_eq!(
             steps_for(&Mode::Recheck),
             [
-                Taplo, Rustfmt, Clippy, Machete, Deny, Layers, Ratchet, Lints, RepoText
+                Taplo, Rustfmt, Clippy, Rustdoc, Machete, Deny, Layers, Ratchet, Lints, RepoText,
+                Prose
             ]
         );
         let quick = steps_for(&Mode::Quick { base: None });
         assert_eq!(
             quick,
             [
-                Taplo, Rustfmt, Clippy, Machete, Tests, Deny, Layers, Ratchet, Lints, RepoText
+                Taplo, Rustfmt, Clippy, Rustdoc, Machete, Tests, Deny, Layers, Ratchet, Lints,
+                RepoText, Prose
             ]
         );
         assert_eq!(steps_for(&Mode::Full), Step::ALL);
