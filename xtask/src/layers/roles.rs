@@ -35,6 +35,9 @@ pub(super) struct App {
     /// The layer of the command crates.
     #[serde(rename = "command-layer")]
     pub command_layer: u8,
+    /// The prefixes that the name of a command crate starts with.
+    #[serde(rename = "command-prefixes")]
+    pub command_prefixes: Vec<String>,
     /// The layers of the crates that may hold passes and subjects.
     #[serde(rename = "pass-layers")]
     pub pass_layers: Vec<u8>,
@@ -461,16 +464,33 @@ pub(super) fn violations(root: &Path, table: &Table, meta: &Metadata) -> Vec<Str
         return Vec::new();
     };
     let mut out = Vec::new();
+    if app.command_prefixes.is_empty() {
+        out.push(
+            "`command-prefixes` of [app] in xtask/layers.toml is empty; every crate on the \
+             command layer would be refused"
+                .to_owned(),
+        );
+    }
+    if app.command_prefixes.iter().any(String::is_empty) {
+        out.push(
+            "`command-prefixes` of [app] in xtask/layers.toml has an empty entry, which every \
+             name starts with"
+                .to_owned(),
+        );
+    }
     let members: Vec<&Package> = meta
         .packages
         .iter()
         .filter(|p| meta.workspace_members.contains(&p.id))
         .collect();
     for (name, layer) in &table.layers {
-        if *layer == app.command_layer && !name.starts_with("sc-cmd-") {
+        if *layer == app.command_layer && !app.command_prefixes.iter().any(|p| name.starts_with(p))
+        {
             out.push(format!(
-                "{name} is on the command layer ({}) but is not named `sc-cmd-*`",
-                app.command_layer
+                "{name} is on the command layer ({}) but its name starts with none of \
+                 `command-prefixes` ({}) of [app] in xtask/layers.toml",
+                app.command_layer,
+                app.command_prefixes.join(", ")
             ));
         }
     }
