@@ -604,15 +604,15 @@ note[PIN0037]: max_move_um is not given: a pin may move any distance
     3 of 114 rows; all of them are in the run record
 note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `ra_reg[0]/CLK`, `ra_reg[1]/CLK`, `ra_reg[2]/CLK`, `ra_reg[3]/CLK`, `ra_reg[4]/CLK`, `ra_reg[5]/CLK`, `ra_reg[6]/CLK`, `ra_reg[7]/CLK`, `ra_reg[8]/CLK`, `ra_reg[9]/CLK`
 note[TIM0452]: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
-✓ legalize  place.lg.disp.max 5 181.19  place.hpwl.dbu 9 412 480
-✓ detailed  place.dp.gain.dbu 211 802.50  place.hpwl.dbu 9 200 677.50
+✓ legalize  place.lg.disp.max 4 727.09  place.hpwl.dbu 9 291 105
+✓ detailed  place.dp.gain.dbu 154 172.50  place.hpwl.dbu 9 136 932.50
 ✓ hold.before
-note[APP1316]: before: hold WNS -3 ps, TNS -19 ps, 7 failing
-✓ hold  optimize   WNS −0.003 → 0.092 ns   TNS −0.02 → 0.00 ns   violators 7 → 0   area +0.49 %   1 iteration · stopped: no endpoint violates hold
+note[APP1316]: before: hold WNS -5 ps, TNS -33 ps, 7 failing
+✓ hold  optimize   WNS −0.005 → 0.092 ns   TNS −0.03 → 0.00 ns   violators 7 → 0   area +0.49 %   1 iteration · stopped: no endpoint violates hold
     iter   accepted   WNS ns   TNS ns   violators   area µm²   moves
-       0          0   −0.003    −0.02           7      5 356
+       0          0   −0.005    −0.03           7      5 356
        1          7    0.092     0.00           0      5 383   buffer 7
-note[OPT0044]: 7 of 7 cells the repair inserted or resized moved to the nearest free sites: median 2.0 um, largest 4.8 um (`g397`)
+note[OPT0044]: 7 of 7 cells the repair inserted or resized moved to the nearest free sites: median 2.7 um, largest 5.0 um (`g401`)
 ✓ hold.after
 note[APP1316]: after: hold WNS 92 ps, TNS 0 ps, 0 failing
 50 repeated diagnostics not shown; all are in the run record

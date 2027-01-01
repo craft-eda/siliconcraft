@@ -98,11 +98,11 @@ impl Command<Ctx> for PlaceLegalizeCmd {
             &[],
         )
         .with_description(
-            "Moves every movable cell to a site of a row, in the orientation of the row, with no overlap. It uses Abacus (Spindler, Schlichtmann, Johannes, ISPD 2008): cells are taken in order of x and each goes to the row segment where its own squared movement is least. A standard cell of several rows is placed in the same pass (the mixed-height extension of Abacus, Wang et al., ASP-DAC 2017, with such a cell never in a cluster): it takes the same sites in each of its rows, right of the cells placed before it, and the cells of one row are placed around it. A cell of an even number of rows starts only on the rows whose supply rail is its own, read from the supply pin shapes of the LEF macros (`PLC0610` when the rails of a cell do not give its rows). A master taller than a row without supply pin shapes on its lower and upper edge is a block to this command. The scopes `all` and `illegal` are serial; `changed` runs in parallel strips; the result depends only on the input at any thread count.\n\n\
+            "Moves every movable cell to a site of a row, in the orientation of the row, with no overlap. It uses Abacus (Spindler, Schlichtmann, Johannes, ISPD 2008): cells are taken in order of x and each goes to the row segment where its own squared movement is least. The scopes `all` and `illegal` run the pass in increasing and in decreasing order of x (the paper names both, p. 49) and keep the result of the decreasing order when its score of movement is lower by more than 0.5 %: the sum of the movements times one plus the largest movement over 100 row heights (the score of Li et al., DAC 2018, Eq. 10), so a crowded spot is emptied to the side its free room is on. A standard cell of several rows is placed in the same pass (the mixed-height extension of Abacus, Wang et al., ASP-DAC 2017, with such a cell never in a cluster): it takes the same sites in each of its rows, right of the cells placed before it, and the cells of one row are placed around it. A cell of an even number of rows starts only on the rows whose supply rail is its own, read from the supply pin shapes of the LEF macros (`PLC0610` when the rails of a cell do not give its rows). A master taller than a row without supply pin shapes on its lower and upper edge is a block to this command. In the scopes `all` and `illegal` each pass is serial and the two run side by side; `changed` runs in parallel strips; the result depends only on the input at any thread count.\n\n\
             `scope` is `all` (every movable cell), `changed` (the cells named in `cells` and the movable cells of one row within a window around them, by Abacus with a larger weight for the named cells; a named cell of several rows is placed first, on the nearest sites free of fixed objects, held cells and other cells of several rows, and the cells of one row under it are placed as named cells; every other cell stays, and the repeaters and gates of a live clock tree stay unless named; the cells not named must be legal, and the whole result is checked (`PLC0609`); `window_um`, `window_rows`, `weight` and `limit_um` size it, and a note gives the values that were not set) or `illegal` (only the cells that are not legal; the legal ones, and the repeaters and gates of a live clock tree, stay as obstacles, and a cell that overlaps one of those moves). A movable block that is already legal stays and splits the segments, as does a legal cell of several rows outside the scope. Any other such object is `PLC0602`. A cell of one row that fits no segment is `PLC0601`, a cell of several rows that fits nowhere `PLC0611`.\n\n\
             With `place.lg.timing` (off by default) and scope `all`, a timer at the global positions (the Steiner wire model whatever `timing.wire` says; the other `timing.*` and `wire.*` knobs apply) gives every cell the Abacus weight `1 + c`, `c` the worst slack of the pins of the cell over the worst slack (0 for a slack of 0 or more): inside a cluster a critical cell moves less and its neighbours more. Without constraints every weight is 1 with the note `PLC0809`, with connected ports that have no placed I/O pin with `PLC0810`; a timer that sees no negative slack gives `PLC0811`, one with no constrained endpoint `PLC0813`. The other scopes do not read the knob (`PLC0812`).\n\n\
             Movable cells are committed with status `Placed`. The result is checked before it is committed (`PLC0604`). A failed run changes nothing.\n\n\
-            The metrics are `place.lg.disp.mean` and `place.lg.disp.max` (database units) and `place.hpwl.dbu`.",
+            The metrics are `place.lg.disp.mean` and `place.lg.disp.max` (database units), `place.lg.decreasing` (1 when the result is that of the pass in decreasing order of x, else 0) and `place.hpwl.dbu`.",
         )
         .with_examples(const { &[
             Example::script(
@@ -250,6 +250,7 @@ place.legalize -scope all -label legalize
         let mut metric = |name: &str, v: f64| ctx.env.events.metric(None, name, v);
         metric("place.lg.disp.mean", stats.mean_disp);
         metric("place.lg.disp.max", stats.max_disp);
+        metric("place.lg.decreasing", f64::from(u8::from(stats.leftward)));
         metric("place.hpwl.dbu", wire.dbu());
         Ok(PlaceLegalized {
             cells: stats.cells,
@@ -589,7 +590,9 @@ mod tests {
             metric(&m, "place.hpwl.dbu"),
             out["hpwl_dbu"].as_f64().unwrap()
         );
-        assert_eq!(m.len(), 3);
+        // Both orders of x give the same places here, so the increasing one is kept.
+        assert_eq!(metric(&m, "place.lg.decreasing"), 0.0);
+        assert_eq!(m.len(), 4);
         // The result passes the checker; every movable cell is placed, a5 is north.
         let after = run(&reg, "place.check", &mut ctx, json!({"require": "legal"})).unwrap();
         assert_eq!(after["violations"], json!([]));

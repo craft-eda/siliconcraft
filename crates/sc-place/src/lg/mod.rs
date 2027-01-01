@@ -7,9 +7,10 @@
 //! - `abacus`: the clusters of one row, p. 49 Eqs. 1 to 5 and p. 50 Algorithm 2.
 //! - `segments`: the free runs of the rows (the subrows of p. 48, section 2).
 //!
-//! The driver is Algorithm 1 (p. 48). The cells are sorted by their global x (line 1), in
-//! increasing order only (p. 49 notes that both directions can be tried and differ by about
-//! 0.5 % in total movement; one direction is used), with the object index as the tie break.
+//! The driver is Algorithm 1 (p. 48). The cells are sorted by their global x (line 1), with
+//! the object index as the tie break. The pass runs in both directions and the better result
+//! is kept (p. 49: "the cells can be sorted according to increasing or decreasing position,
+//! and both sorting approaches can be tried out"): see [`Sweep`].
 //! Each cell is tried in the rows from the one nearest to its y, then upward, then downward
 //! (p. 49). For each row the lower bound of the cost is the cost of the vertical movement alone;
 //! a direction stops when the bound is not below the best cost found (p. 49: "if the lower
@@ -65,6 +66,7 @@
 
 mod abacus;
 mod free;
+pub mod hooks;
 mod segments;
 mod window;
 
@@ -151,6 +153,9 @@ pub struct LgStats {
     pub fallbacks: u64,
     /// The window scope: the tiles of the last pass (the tasks that ran in parallel).
     pub tiles: u64,
+    /// The result is that of the pass in decreasing order of x ([`Sweep`]). Never set by the
+    /// window scope, which runs one pass in each window.
+    pub leftward: bool,
 }
 
 impl LgStats {
@@ -873,6 +878,176 @@ fn abacus_place(
     Ok(placed)
 }
 
+/// The largest movement that doubles the score of a result of [`Sweep`], in row heights: the
+/// constant of the score of the ICCAD 2017 contest on the legalisation of cells of several
+/// heights, as H. Li, W.-K. Chow, G. Chen, E. F. Y. Young, B. Yu, "Routability-Driven and
+/// Fence-Aware Legalization for Mixed-Cell-Height Circuits", DAC 2018, Eq. 10 and section 4,
+/// give it (`1 + max d / 100`, movement in row heights, section 2).
+const SCORE_ROWS: i64 = 100;
+
+/// The result of the pass in decreasing order is kept when its score is lower by more than one
+/// part in this many. The paper measures about 0.5 % between the total movements of the two
+/// orders on its benchmarks (p. 49), so a difference of that size is what two orders give on
+/// any design; the use of it as a margin is ours (design page, Evidence).
+const SCORE_MARGIN: i128 = 200;
+
+/// Algorithm 1 in both orders of x, the better result kept (p. 49 of the paper: "the cells can
+/// be sorted according to increasing or decreasing position, and both sorting approaches can
+/// be tried out"; which result to keep is not stated there).
+///
+/// A pass in increasing order hands the cells that a crowded spot cannot hold to the right:
+/// a cell joins the end of a cluster, the clusters before it give way to the left as far as
+/// their cost allows, and what is over goes on to the cells behind. When the free room lies
+/// on the left of the crowded spot, the pass reaches the right end of the rows with cells
+/// left over and throws them back across the spot, far from their places. The pass in
+/// decreasing order is the same pass on the rows mirrored in x ([`Sweep::left`]); it hands
+/// its overflow to the left.
+///
+/// The result of the decreasing order is kept when its score is the smaller one by more than
+/// 0.5 % ([`SCORE_MARGIN`]); any other case keeps the increasing order. The score is the one that Li et al. (see [`SCORE_ROWS`]) take from the contest for the average
+/// and the largest movement together: the sum of the movements times one plus the largest
+/// movement over 100 row heights, with the movement `|dx| + |dy|` from the global place (their
+/// Eq. 1). Two things differ from their Eq. 10: the sum is over all placed cells with the
+/// weight `e(i)` of each, not a mean of the means per cell height, and the terms for
+/// wirelength and pin access are left out. The value of Eq. 1 of Abacus alone is not the
+/// test: on rows of cells of one row with an over-full block at the right edge the pass in
+/// increasing order has the smaller sum of squares and leaves cells thrown across the block
+/// (design page, Evidence). The score is an exact integer, so the choice depends only on the
+/// input. A run whose pass in increasing order finds no place for a cell ends with that
+/// error, as one pass does; when only the pass in decreasing order fails, the other is kept.
+///
+/// The two passes are independent and run in parallel (two tasks; each is serial, as
+/// Algorithm 1 is). Memory: two times the state of one pass (its segments and clusters), the
+/// mirrored segments and one copy of the positions (one entry per object) for the mirrored
+/// places. Work units are those of one pass: the
+/// pass in increasing order charges the job and sees a cancel, the other one neither, so a
+/// budget stops a run at the same cell on every run and a cancelled run ends when both tasks
+/// have ended.
+struct Sweep<'a> {
+    m: &'a PlaceModel,
+    layout: &'a Layout,
+    start: &'a [Point],
+    weights: Option<&'a [i64]>,
+    row_h: i64,
+}
+
+impl Sweep<'_> {
+    fn weight(&self, i: usize) -> i64 {
+        self.weights.map_or(1, |w| w[i])
+    }
+
+    /// The pass in increasing order of x (Algorithm 1 line 1: by x, then by object).
+    fn right(&self, todo: &[usize], job: &Job) -> Result<Vec<Placed>, PlaceErr> {
+        let mut todo = todo.to_vec();
+        todo.sort_unstable_by_key(|&i| (self.start[i].x, i));
+        let weight = |i: usize| self.weight(i);
+        abacus_place(
+            self.m,
+            self.layout,
+            &todo,
+            self.start,
+            &weight,
+            self.row_h,
+            Some(job),
+            None,
+        )
+    }
+
+    /// The pass in decreasing order of x: the pass in increasing order on the rows and the
+    /// places mirrored in x (`x -> pivot - x`, `pivot` the sum of the two ends of the rows, so
+    /// the mirrored rows cover the same range), with the places turned back. A cell of width
+    /// `w` (in whole sites) at `x` is at `pivot - x - w` in the mirror. A segment starts and
+    /// ends on a site and widths are whole sites, so a site of the mirror is a site of the row.
+    fn left(&self, todo: &[usize]) -> Result<Vec<Placed>, PlaceErr> {
+        let segs = &self.layout.segs;
+        let (Some(lo), Some(hi), Some(pitch)) = (
+            segs.iter().map(|s| i64::from(s.x_lo)).min(),
+            segs.iter().map(|s| i64::from(s.x_hi)).max(),
+            segs.first().map(|s| i64::from(s.site_w).max(1)),
+        ) else {
+            return Err(PlaceErr::NoFit(todo.first().copied().unwrap_or(0)));
+        };
+        let pivot = lo + hi;
+        let turn = |x: i64| i32::try_from(pivot - x).unwrap_or(0);
+        let mut mirrored: Vec<Segment> = segs
+            .iter()
+            .map(|s| Segment {
+                x_lo: turn(i64::from(s.x_hi)),
+                x_hi: turn(i64::from(s.x_lo)),
+                ..*s
+            })
+            .collect();
+        mirrored.sort_unstable_by_key(|s| (s.y, s.x_lo));
+        let layout = Layout::new(mirrored);
+        // A place far outside the rows is limited to the range of a coordinate; the pass then
+        // sees it nearer than it is, which can only make this pass worse, never wrong.
+        let mut start = self.start.to_vec();
+        for &i in todo {
+            let (w, _) = self.m.objs.size(i, Orient::N);
+            let w = (i64::from(w) + pitch - 1).div_euclid(pitch) * pitch;
+            let x = pivot - i64::from(self.start[i].x) - w;
+            start[i].x =
+                i32::try_from(x.clamp(i64::from(i32::MIN), i64::from(i32::MAX))).unwrap_or(0);
+        }
+        let mut todo = todo.to_vec();
+        todo.sort_unstable_by_key(|&i| (start[i].x, i));
+        let weight = |i: usize| self.weight(i);
+        let mut placed = abacus_place(
+            self.m, &layout, &todo, &start, &weight, self.row_h, None, None,
+        )?;
+        for p in &mut placed {
+            p.x = pivot - p.x - p.w;
+        }
+        Ok(placed)
+    }
+
+    /// The score of a result, less is better: `(D + max d(i)) sum e(i) d(i)` over the placed
+    /// cells, with `d(i) = |dx(i)| + |dy(i)|` at the real places and `D` = [`SCORE_ROWS`] row
+    /// heights. An exact integer.
+    fn score(&self, placed: &[Placed]) -> i128 {
+        let (mut largest, mut sum) = (0_i64, 0_i128);
+        for p in placed {
+            let at = self.start[p.obj];
+            let d = (p.x - i64::from(at.x)).abs() + (i64::from(p.y) - i64::from(at.y)).abs();
+            largest = largest.max(d);
+            sum += i128::from(self.weight(p.obj)) * i128::from(d);
+        }
+        (i128::from(SCORE_ROWS) * i128::from(self.row_h) + i128::from(largest)) * sum
+    }
+
+    /// Both passes over the cells `todo`; the better result and whether it is that of the pass
+    /// in decreasing order.
+    fn best(&self, todo: &[usize], job: &Job) -> Result<(Vec<Placed>, bool), PlaceErr> {
+        if todo.is_empty() || hooks::one_direction() {
+            return self.right(todo, job).map(|p| (p, false));
+        }
+        let both = sc_kernel::try_map(&[false, true], |_, &left| {
+            Ok(if left {
+                self.left(todo)
+            } else {
+                self.right(todo, job)
+            })
+        })
+        .map_err(|d| PlaceErr::Job(Box::new(d)))?;
+        let mut both = both.into_iter();
+        let (Some(right), Some(left)) = (both.next(), both.next()) else {
+            unreachable!("one result per pass");
+        };
+        match (right, left) {
+            (Err(PlaceErr::Job(d)), _) => Err(PlaceErr::Job(d)),
+            (Ok(r), Ok(l)) => {
+                if self.score(&l) * SCORE_MARGIN < self.score(&r) * (SCORE_MARGIN - 1) {
+                    Ok((l, true))
+                } else {
+                    Ok((r, false))
+                }
+            }
+            (Ok(r), Err(_)) => Ok((r, false)),
+            (Err(e), _) => Err(e),
+        }
+    }
+}
+
 /// Legalises the cells of `m` from the global positions `start` (one lower-left corner per
 /// object) and returns the positions and orientations of all objects and the movement.
 ///
@@ -883,8 +1058,9 @@ fn abacus_place(
 /// and rail, inside the rows, clear of fixed objects, blockages and other such objects); any
 /// other is `PLC0602`. Every other movable cell is placed on a site of a row, in the
 /// orientation of the row, by Abacus; a cell of several rows takes the same sites in each of
-/// its rows (module comment). The work is serial, so the result depends only on the input.
-/// Work units are charged every [`LG_CHARGE_BATCH`] cells.
+/// its rows (module comment). The pass runs in both orders of x and the better result is kept
+/// ([`Sweep`]); each pass is serial and the choice is exact, so the result depends only on the
+/// input. Work units are charged every [`LG_CHARGE_BATCH`] cells.
 ///
 /// # Errors
 /// `PLC0601` for a cell of one row that fits no segment (naming it and its width), `PLC0611`
@@ -1073,11 +1249,15 @@ pub fn legalize_from(
     todo.extend_from_slice(&walls);
     job.check()?;
 
-    // Algorithm 1 line 1: by x, then by object.
-    todo.sort_unstable_by_key(|&i| (start[i].x, i));
-
-    let weight = |i: usize| weights.map_or(1, |w| w[i]);
-    let placed = match abacus_place(m, &layout, &todo, start, &weight, row_h, Some(job), None) {
+    // Algorithm 1 in both orders of x, the better result kept.
+    let sweep = Sweep {
+        m,
+        layout: &layout,
+        start,
+        weights,
+        row_h,
+    };
+    let (placed, leftward) = match sweep.best(&todo, job) {
         Ok(p) => p,
         Err(PlaceErr::Job(d)) => return Err(*d),
         Err(PlaceErr::NoFit(i)) => return Err(no_segment(m, i)),
@@ -1085,7 +1265,10 @@ pub fn legalize_from(
     let taken: Vec<(usize, i64, i64)> = placed.iter().map(|p| (p.obj, p.w, p.rows)).collect();
 
     // Algorithm 2 lines 14 to 21: cell positions from cluster positions.
-    let mut stats = LgStats::default();
+    let mut stats = LgStats {
+        leftward,
+        ..LgStats::default()
+    };
     let mut total = 0.0_f64;
     for p in &placed {
         let (i, x, y) = (p.obj, p.x, p.y);

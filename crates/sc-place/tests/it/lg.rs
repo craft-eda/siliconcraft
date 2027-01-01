@@ -1661,7 +1661,8 @@ fn the_rows_of_a_cell_of_several_rows_come_from_its_supply_rails() {
 
 #[test]
 fn a_cell_of_two_rows_takes_rows_of_its_rail_and_the_cells_before_it_give_way() {
-    // Four rows (N, FS, N, FS) of 30 sites, cells in the order of x'.
+    // Four rows (N, FS, N, FS) of 30 sites, cells in the order of x': the pass in increasing
+    // order alone (the fault `lg.one_direction`), which the hand example follows.
     // `a` (one row) at x' = 8 in row 0 is placed first, at 8.
     // `d` (4 by 8, ground at its lower edge) wants (9, 3). Row 1 is nearest but flipped, so it
     // starts on row 0 (dy 3) or row 2 (dy 5). Rows 2 and 3 are empty: x = 9, cost 5^2 = 25.
@@ -1685,7 +1686,7 @@ fn a_cell_of_two_rows_takes_rows_of_its_rail_and_the_cells_before_it_give_way() 
         30,
     );
     let (m, _) = model(&db);
-    let (pos, orient, stats) = run(&m, Scope::All);
+    let (pos, orient, stats) = one_direction(&m);
     assert_eq!(at(&m, &pos, "a"), (6, 0));
     assert_eq!(at(&m, &pos, "d"), (10, 0));
     assert_eq!(at(&m, &pos, "b"), (14, 4));
@@ -2101,8 +2102,10 @@ fn a_seventh_of_the_cells_two_rows_tall_stay_near_their_places() {
     assert_legal(&m, &pos, &orient);
     assert_rails(&m, &pos, &orient);
     assert_eq!(stats.cells, 20_000);
-    // The mean movement in row heights: 0.812 for the cells of one row and 1.317 for the
-    // cells of two rows (largest 11.6); the bounds leave a fifth.
+    // The decreasing order has the lower score by more than the margin and is kept.
+    assert!(stats.leftward);
+    // The mean movement in row heights: 0.817 for the cells of one row and 1.316 for the
+    // cells of two rows (largest 11.8); the bounds leave a fifth.
     let mean = |tall: bool| {
         let d: Vec<f64> = (0..m.objs.len())
             .filter(|&i| m.objs.movable[i] && (m.objs.h[i] > 4) == tall)
@@ -2123,4 +2126,198 @@ fn a_seventh_of_the_cells_two_rows_tall_stay_near_their_places() {
     // The same bits on a second run.
     let again = run(&m, Scope::All);
     assert!(again.0 == pos && again.1 == orient);
+}
+
+/// A placement as a global placement leaves it, on `rows` rows (an even number) of `sites`
+/// sites: each pair of rows is filled from the left with columns, a cell of 4 by 8 (`tall` in
+/// a hundred columns) or 6 sites of cells of one row in each row (widths 2, 4 and 6), with 0 to
+/// `gap` free sites before a column; then every cell is moved by up to `jitter` sites in x and
+/// 2 units in y, so the cells overlap. A fixed sequence (a linear congruential generator).
+fn crowded(rows: i32, sites: i32, tall: u32, gap: u32, jitter: u32) -> Db {
+    crowded_with(rows, sites, tall, gap, jitter, |x, _| x)
+}
+
+/// [`crowded`] with the x of every cell taken through `warp(x, y)` before it is moved, which
+/// makes a part of the rows over-full.
+fn crowded_with(
+    rows: i32,
+    sites: i32,
+    tall: u32,
+    gap: u32,
+    jitter: u32,
+    warp: impl Fn(i32, i32) -> i32,
+) -> Db {
+    let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    let mut next = |below: u32| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((state >> 33) % u64::from(below)) as i32
+    };
+    let mut cells: Vec<(String, i32, i32, i32, i32)> = Vec::new();
+    for pair in 0..rows / 2 {
+        let y = pair * 8;
+        let mut x = 0;
+        loop {
+            x += next(gap + 1);
+            if x + 6 > sites {
+                break;
+            }
+            if next(100) < tall as i32 {
+                cells.push((String::new(), 4, 8, x, y));
+                x += 4;
+            } else {
+                for row in 0..2 {
+                    let mut at = x;
+                    for w in [[6, 0, 0], [4, 2, 0], [2, 4, 0], [2, 2, 2]][next(4) as usize] {
+                        if w > 0 {
+                            cells.push((String::new(), w, 4, at, y + 4 * row));
+                            at += w;
+                        }
+                    }
+                }
+                x += 6;
+            }
+        }
+    }
+    let spread = 2 * jitter + 1;
+    for (i, c) in cells.iter_mut().enumerate() {
+        c.0 = format!("c{i}");
+        c.3 = (warp(c.3, c.4) + next(spread) - jitter as i32).clamp(0, sites - c.1);
+        c.4 = (c.4 + next(5) - 2).clamp(0, rows * 4 - c.2);
+    }
+    let named: Vec<(&str, i32, i32, i32, i32)> = cells
+        .iter()
+        .map(|c| (c.0.as_str(), c.1, c.2, c.3, c.4))
+        .collect();
+    mixed(&named, rows, sites as u32)
+}
+
+/// The movement of the cells of one row (`tall` false) or of two rows, in sites: the mean and
+/// the number of cells that moved more than 16 and more than 100 sites.
+fn movement(m: &PlaceModel, pos: &[Point], tall: bool) -> (f64, usize, usize) {
+    let d: Vec<f64> = (0..m.objs.len())
+        .filter(|&i| m.objs.movable[i] && (m.objs.h[i] > 4) == tall)
+        .map(|i| f64::from(pos[i].x - m.objs.at[i].x).hypot(f64::from(pos[i].y - m.objs.at[i].y)))
+        .collect();
+    (
+        d.iter().sum::<f64>() / d.len() as f64,
+        d.iter().filter(|&&v| v > 16.0).count(),
+        d.iter().filter(|&&v| v > 100.0).count(),
+    )
+}
+
+/// `Scope::All` with one pass in increasing order of x only (the fault `lg.one_direction`).
+fn one_direction(m: &PlaceModel) -> (Vec<Point>, Vec<Orient>, sc_place::LgStats) {
+    let _armed = sc_place::lg::hooks::arm_one_direction();
+    run(m, Scope::All)
+}
+
+#[test]
+fn the_pass_runs_in_both_orders_of_x_and_the_better_result_is_kept() {
+    // One row of 20 sites with a fixed block at 8 to 12: the segments [0, 8) and [12, 20).
+    // Increasing order: `a` (x' = 9) goes right of the block to 12 (3^2, against 5^2 at 4). `b`
+    // (10) beside it pushes nothing (the segment starts at 12) and lands at 16: 6^2 = 36, the
+    // same as 4 left of the block; the right side is tried first and kept. `c` (11) finds the
+    // right segment full and goes to 4. Movements 3, 6 and 7.
+    // Decreasing order: `c` goes to 12 (1^2, against 7^2 at 4). `b` beside it on the left has
+    // no room there; in the left segment it is at 4 (6^2 = 36). In the right segment `c` gives
+    // way to 16 and `b` takes 12: (16 - 11)^2 - 1 + 2^2 = 28, which wins. `a` finds the right
+    // segment full and goes to 4. Movements 5, 2 and 5.
+    // The score (100 row heights of 4, plus the largest movement, times the sum): 407 times 16
+    // against 405 times 12, so the decreasing order is kept.
+    let p = parts(
+        &[("a", 4, 9, 0), ("b", 4, 10, 0), ("c", 4, 11, 0)],
+        &[("fx", 4, 4, 8, 0)],
+        &[(0, 20)],
+    );
+    let (m, _) = model(&design(&p));
+    let (pos, orient, stats) = run(&m, Scope::All);
+    assert_eq!(at(&m, &pos, "a"), (4, 0));
+    assert_eq!(at(&m, &pos, "b"), (12, 0));
+    assert_eq!(at(&m, &pos, "c"), (16, 0));
+    assert!(stats.leftward);
+    assert_legal(&m, &pos, &orient);
+    let (pos, _, stats) = one_direction(&m);
+    assert_eq!(at(&m, &pos, "a"), (12, 0));
+    assert_eq!(at(&m, &pos, "b"), (16, 0));
+    assert_eq!(at(&m, &pos, "c"), (4, 0));
+    assert!(!stats.leftward);
+    // The same cells mirrored in x: the increasing order is the better one and is kept.
+    let p = parts(
+        &[("a", 4, 5, 0), ("b", 4, 6, 0), ("c", 4, 7, 0)],
+        &[("fx", 4, 4, 8, 0)],
+        &[(0, 20)],
+    );
+    let (m, _) = model(&design(&p));
+    let (pos, _, stats) = run(&m, Scope::All);
+    assert_eq!(at(&m, &pos, "a"), (0, 0));
+    assert_eq!(at(&m, &pos, "b"), (4, 0));
+    assert_eq!(at(&m, &pos, "c"), (12, 0));
+    assert!(!stats.leftward);
+    assert_eq!(one_direction(&m).0, pos);
+}
+
+#[test]
+fn an_over_full_block_is_emptied_towards_the_free_room() {
+    // 60 rows of 1200 sites, 83 % full. In the lower 40 rows the cells are moved together in
+    // x: the left quarter of the cells is spread over 45 % of the row and the rest is pressed
+    // into the next 52 %, which is 1.19 times full there, with 3 % free at the right edge; the
+    // upper 20 rows stay even. The free room is on the left of the block.
+    let (rows, sites) = (60, 1200);
+    let press = |x: i32, y: i32| {
+        if y >= 40 * 4 {
+            return x;
+        }
+        let (cut, to, end) = (sites * 25 / 100, sites * 45 / 100, sites * 97 / 100);
+        if x < cut {
+            x * to / cut
+        } else {
+            to + (x - cut) * (end - to) / (sites - cut)
+        }
+    };
+    let mirrored = |x: i32, y: i32| sites - press(sites - x, y);
+    // `tall` in a hundred columns are cells of two rows: 60 (half of the cell area, 13 760
+    // cells, 3685 of two rows) and 0 (20 657 cells of one row).
+    for tall in [60, 0] {
+        // The block at the right edge. One pass in increasing order throws its last cells
+        // back across the block: the largest movement is 715.5 sites (329 cells of one row
+        // and 134 of two rows over 100 sites, mean 37.5 and 40.9) with cells of two rows, and
+        // 157.5 sites (18 cells over 100, mean 20.3) without.
+        let (m, _) = model(&crowded_with(rows, sites, tall, 2, 3, press));
+        let (pos, _, stats) = one_direction(&m);
+        let far = movement(&m, &pos, false).2 + movement(&m, &pos, true).2;
+        if tall > 0 {
+            assert!(stats.max_disp > 600.0 && far > 400, "{stats:?} {far}");
+        } else {
+            assert!(stats.max_disp > 140.0 && far == 18, "{stats:?} {far}");
+        }
+        // Both orders: the decreasing one is kept, and no cell moves 100 sites. The largest
+        // movement is 72.8 sites (mean 24.5 and 25.1) and 72.0 sites (mean 21.1).
+        let (pos, orient, stats) = run(&m, Scope::All);
+        assert_legal(&m, &pos, &orient);
+        assert_rails(&m, &pos, &orient);
+        let (one, two) = (movement(&m, &pos, false), movement(&m, &pos, true));
+        assert!(stats.leftward && stats.max_disp < 80.0, "{stats:?}");
+        assert!(one.0 < 26.0 && one.2 == 0 && two.2 == 0, "{one:?} {two:?}");
+        assert!(tall == 0 || two.0 < 27.0, "{two:?}");
+        // The same at 1, 8 and 16 threads.
+        for t in [1, 8, 16] {
+            let r = sc_kernel::run_at(t, || run(&m, Scope::All)).unwrap();
+            assert!(r.0 == pos && r.1 == orient && r.2 == stats, "{t} threads");
+        }
+
+        // The same rows mirrored in x, the free room on the right: the increasing order is
+        // kept, with the largest movement 72.7 and 71.1 sites.
+        let (m, _) = model(&crowded_with(rows, sites, tall, 2, 3, mirrored));
+        let (pos, orient, stats) = run(&m, Scope::All);
+        assert_legal(&m, &pos, &orient);
+        assert!(!stats.leftward && stats.max_disp < 80.0, "{stats:?}");
+        assert_eq!(one_direction(&m).0, pos);
+    }
+    // Even rows: the increasing order is kept.
+    let (m, _) = model(&crowded(rows, sites, 60, 2, 3));
+    let (pos, _, stats) = run(&m, Scope::All);
+    assert!(!stats.leftward && stats.max_disp < 16.0, "{stats:?}");
+    assert_eq!(one_direction(&m).0, pos);
 }
