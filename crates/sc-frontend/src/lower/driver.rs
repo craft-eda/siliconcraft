@@ -27,6 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use sc_api::diag::{Code, Diagnostic};
 use sc_word::{Bits, OpId, OpSpec, SrcSpan, ValueId};
 
+use super::expr::support::emit_op;
 use super::expr::{expr, parse_hex};
 use super::lvalue::{Written, written};
 use super::name::Layouts;
@@ -34,10 +35,11 @@ use super::proc::ProcUnit;
 use super::tristate;
 use super::{Cx, Reads, file_path, location};
 use crate::codes::{
-    RTL0202, RTL0203, RTL0217, RTL0230, RTL0245, RTL0246, RTL0247, RTL0248, RTL0249, RTL0252,
-    RTL0261, RTL0265, RTL0277, WIDTH_RULE,
+    RTL0202, RTL0203, RTL0217, RTL0230, RTL0245, RTL0246, RTL0248, RTL0249, RTL0252, RTL0261,
+    RTL0265, RTL0277, WIDTH_RULE,
 };
 use crate::exchange::model::{ConvKind, Exchange, Expr, Module, PortDir, Span, Type, Var, VarKind};
+use crate::tri_merge;
 
 /// What drives some bits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,7 +121,7 @@ struct Piece {
     merge: Option<u32>,
     /// The enable and the data of each driver of its merge, by position in `Merge::units`;
     /// `None` until that driver has driven the piece.
-    parts: Vec<Option<(ValueId, ValueId)>>,
+    parts: Vec<Option<tri_merge::Driver>>,
 }
 
 /// Several tri-state drivers of the same bits of a net, merged into one value.
@@ -142,7 +144,7 @@ pub(crate) struct OutConn {
     /// Whether the output is driven by a tri-state driver inside the instance.
     pub tri: bool,
     /// The output of the callee that is the enable of that driver, if it has one
-    /// (`lower::tristate`).
+    /// (`tri_merge`).
     pub en: Option<u32>,
     /// The input ports that the data of the output reads through continuous assignments of
     /// the callee: the name of each and its connection, an expression of the module. For a
@@ -907,35 +909,23 @@ impl<'a> Drivers<'a> {
     /// Finds the tri-state drivers that write exactly the same bits of a `wire` or `tri` net
     /// (IEEE 1800-2023 6.6.1) and keeps one write of each such group in `writes`, so that the
     /// group is one writer of its bits. A group with a tri-state output of an instance is
-    /// `RTL0246` when the instance does not give the enable (`lower::tristate`).
+    /// `RTL0246` when the instance does not give the enable (`tri_merge`).
     fn group_tristate(
         &mut self,
         cx: &Cx<'_>,
         writes: &mut Vec<(u32, u32, u32, u32)>,
         errors: &mut Vec<Diagnostic>,
     ) {
-        let mut by_range: BTreeMap<(u32, u32, u32), Vec<u32>> = BTreeMap::new();
-        // The ranges that one unit writes twice, with that unit: an ordinary conflict, no group.
-        let mut twice: BTreeMap<(u32, u32, u32), u32> = BTreeMap::new();
-        for &(var, lo, hi, unit) in writes.iter() {
+        let groups = tri_merge::groups(writes.iter().copied().filter(|&(var, _, _, unit)| {
             let kind = cx.md.vars.get(var as usize).map(|v| v.kind);
-            if self.units[unit as usize].tri && matches!(kind, Some(VarKind::Wire | VarKind::Tri)) {
-                let members = by_range.entry((var, lo, hi)).or_default();
-                if members.contains(&unit) {
-                    twice.insert((var, lo, hi), unit);
-                } else {
-                    members.push(unit);
-                }
-            }
-        }
+            self.units[unit as usize].tri && matches!(kind, Some(VarKind::Wire | VarKind::Tri))
+        }));
         let mut drop: BTreeSet<(u32, u32, u32, u32)> = BTreeSet::new();
-        for ((var, lo, hi), members) in by_range {
-            if let Some(u) = twice.get(&(var, lo, hi)) {
-                errors.push(self.overlap(cx, var, (lo, hi), *u, *u));
+        for g in groups {
+            let (var, lo, hi, members) = (g.net, g.lo, g.hi, g.drivers);
+            if let Some(u) = g.twice {
+                errors.push(self.overlap(cx, var, (lo, hi), u, u));
                 drop.extend(members.iter().map(|m| (var, lo, hi, *m)));
-                continue;
-            }
-            if members.len() < 2 {
                 continue;
             }
             drop.extend(members[1..].iter().map(|u| (var, lo, hi, *u)));
@@ -1304,26 +1294,16 @@ impl<'a> Drivers<'a> {
             .vars
             .get(var as usize)
             .map_or("?", |v| v.name.as_str());
-        let (ua, ub) = (&self.units[a as usize], &self.units[b as usize]);
-        Diagnostic::new(
-            code,
-            format!(
-                "bits [{}:{}] of `{name}` have more than one tri-state driver: {} at {} and {} at {}",
-                bits.1 - 1,
-                bits.0,
-                ua.what,
-                at(cx, &ua.span),
-                ub.what,
-                at(cx, &ub.span)
-            ),
-        )
-        .at(location(cx.ex, &ua.span))
-        .at(location(cx.ex, &ub.span))
-        .with_payload(serde_json::json!({
-            "variable": name,
-            "low": bits.0,
-            "high": bits.1,
-        }))
+        tri_merge::conflict(code, name, bits, [self.site(cx, a), self.site(cx, b)])
+    }
+
+    /// Unit `u` as a driver in a diagnostic.
+    fn site(&self, cx: &Cx<'_>, u: u32) -> tri_merge::Site<'_> {
+        let un = &self.units[u as usize];
+        tri_merge::Site {
+            what: &un.what,
+            at: location(cx.ex, &un.span),
+        }
     }
 
     /// Cuts every variable that is written at the ends of its writes and gives the pieces
@@ -1768,8 +1748,8 @@ impl Drivers<'_> {
             }
         }
         if piece.parts.iter().all(Option::is_some) {
-            let parts: Vec<(ValueId, ValueId)> = piece.parts.iter().flatten().copied().collect();
-            let v = tristate::merge(cx, &parts, span)?;
+            let parts: Vec<tri_merge::Driver> = piece.parts.iter().flatten().copied().collect();
+            let v = tri_merge::merge(&parts, width, &mut |spec| emit_op(cx, spec, span))?;
             if let Some(Some(st)) = self.vars.get_mut(var as usize) {
                 st.pieces[k].value = Some(v);
             }
@@ -1785,33 +1765,8 @@ impl Drivers<'_> {
                 .vars
                 .get(m.var as usize)
                 .map_or("?", |v| v.name.as_str());
-            let drivers: Vec<String> = m
-                .units
-                .iter()
-                .map(|u| {
-                    let un = &self.units[*u as usize];
-                    format!("{} at {}", un.what, at(cx, &un.span))
-                })
-                .collect();
-            let mut d = Diagnostic::new(
-                RTL0247,
-                format!(
-                    "bits [{}:{}] of `{name}` have {} tri-state drivers; the enabled drivers give their data, and they are a free value when no driver is enabled or two enabled drivers differ: {}",
-                    m.hi - 1,
-                    m.lo,
-                    m.units.len(),
-                    drivers.join(", ")
-                ),
-            );
-            for u in &m.units {
-                d = d.at(location(cx.ex, &self.units[*u as usize].span));
-            }
-            let d = d.with_payload(serde_json::json!({
-                "variable": name,
-                "low": m.lo,
-                "high": m.hi,
-                "drivers": m.units.len(),
-            }));
+            let sites: Vec<_> = m.units.iter().map(|u| self.site(cx, *u)).collect();
+            let d = tri_merge::merged(name, (m.lo, m.hi), &sites);
             cx.diags.push(d);
         }
     }
