@@ -835,8 +835,8 @@ fn an_operation_without_a_form_is_named_at_its_place() {
         (
             "signal s : signed(4 to 7);",
             "s <= signed(a); q <= shift_right(s, to_integer(u))(5);",
-            "part of a value whose index range depends on values \
-             @ shift_right(s, to_integer(u))(5)",
+            "an index into a value with an index range that is not known is not lowered by this \
+             version of the stage (DT0700) @ shift_right(s, to_integer(u))(5)",
         ),
         (
             PARTS,
@@ -852,7 +852,7 @@ fn an_operation_without_a_form_is_named_at_its_place() {
         (
             "",
             "v <= a(to_integer(u) downto 0) & a(3 downto to_integer(u) + 1);",
-            "slice with bounds that are not static @ a(to_integer(u) downto 0)",
+            "slice whose width depends on values @ a(to_integer(u) downto 0)",
         ),
         (
             "",
@@ -932,6 +932,161 @@ fn a_port_without_a_direction_or_bits_is_refused() {
     ] {
         let text = top(port, "", "");
         assert_eq!(refused(&text, "top"), [want]);
+    }
+}
+
+/// An object that an external name denotes is in another unit (IEEE 1076-2008 8.7). The value of a
+/// constant is known here, and a signal has its other side there.
+#[test]
+fn a_signal_with_an_external_name_is_refused_on_both_sides() {
+    let leaf = format!(
+        "{HEAD}entity leaf is port (d : in std_ulogic; q : out std_ulogic); end;
+         architecture rtl of leaf is
+           signal s, t : std_ulogic;
+           constant c : std_ulogic_vector(3 downto 0) := \"1010\";
+         begin t <= d; q <= s xor t; end;\n"
+    );
+    let all = |body: &str| {
+        let ports = "d, e : in std_ulogic; q : out std_ulogic";
+        refused(&format!("{leaf}{}", top(ports, "", body)), "top")
+    };
+    let instance = "u : entity work.leaf port map (d => d, q => q);";
+    assert_eq!(
+        all(&format!(
+            "{instance} << signal .top.u.s : std_ulogic >> <= e;"
+        )),
+        [
+            "signal `s` that `:top` drives by an external name @ s",
+            "assignment to a signal outside the unit \
+             @ << signal .top.u.s : std_ulogic >> <= e;",
+        ]
+    );
+    assert_eq!(
+        all("u : entity work.leaf port map (d => d, q => open);
+             q <= << signal .top.u.t : std_ulogic >>;"),
+        ["signal or variable declared outside the unit @ << signal .top.u.t : std_ulogic >>",]
+    );
+    // The port map of another instance drives it.
+    assert_eq!(
+        all(&format!(
+            "{instance} v : entity work.leaf
+               port map (d => e, q => << signal .top.u.s : std_ulogic >>);"
+        )),
+        [
+            "signal `s` that `:top` drives by an external name @ s",
+            "signal or variable declared outside the unit @ << signal .top.u.s : std_ulogic >>",
+        ]
+    );
+    // So does that of a block.
+    assert_eq!(
+        all(&format!(
+            "{instance} b : block port (p : out std_ulogic);
+               port map (p => << signal .top.u.s : std_ulogic >>); begin p <= e; end block;"
+        )),
+        [
+            "signal `s` that `:top` drives by an external name @ s",
+            "signal or variable declared outside the unit @ << signal .top.u.s : std_ulogic >>",
+        ]
+    );
+}
+
+/// A signal of a package is refused where a port map drives it, once.
+#[test]
+fn a_signal_of_a_package_as_an_actual_is_refused() {
+    let text = |actual: &str| {
+        format!(
+            "{HEAD}package p is type r is record v : std_ulogic_vector(1 downto 0); end record; signal s : r; end;
+             {HEAD}entity leaf is port (d : in std_ulogic; q : out std_ulogic); end;
+             architecture rtl of leaf is begin q <= not d; end;\n{}",
+            top(
+                "d : in std_ulogic; q : out std_ulogic",
+                "",
+                &format!("q <= d; u : entity work.leaf port map (d => d, q => {actual});"),
+            )
+        )
+    };
+    let want = "signal or variable declared outside the unit @ work.p.s.v(1)";
+    assert_eq!(refused(&text("work.p.s.v(1)"), "top"), [want]);
+    // In the unit it has its name.
+    let inner = text("x.s.v(1)").replace(
+        "of top is  begin",
+        "of top is package x is signal s : work.p.r; end; begin",
+    );
+    assert_eq!(
+        refused(&inner, "top"),
+        ["signal `s` of a package @ x.s.v(1)"]
+    );
+}
+
+/// An external name can denote a signal of the unit itself, in a block before it. Such a one is a
+/// signal as any other (IEEE 1076-2008 8.7).
+#[test]
+fn an_external_name_of_a_signal_of_the_unit_is_that_signal() {
+    let text = format!(
+        "{HEAD}entity leaf is port (d : in std_ulogic; q : out std_ulogic); end;
+         architecture rtl of leaf is begin q <= not d; end;\n{}",
+        top(
+            "d : in std_ulogic; q : out std_ulogic",
+            "",
+            "b : block signal s : std_ulogic; begin q <= s; end block;
+             u : entity work.leaf port map (d => d, q => << signal .top.b.s : std_ulogic >>);",
+        )
+    );
+    let found = run("top", &text);
+    let mut machine = crate::machine::Machine::new(&found.ir);
+    for d in [0, 1] {
+        machine.set("d", d);
+        machine.step();
+        assert_eq!(machine.get("q"), 1 - d);
+    }
+}
+
+/// The values of a function with an open result can have different index ranges. Its users take the
+/// elements by position, from the left (IEEE 1076-2008 9.2, 9.3.6, 10.6.2.1).
+#[test]
+fn a_value_with_one_of_several_index_ranges_is_taken_by_position() {
+    let text = top(
+        "a : in std_ulogic_vector(3 downto 0); b : in std_ulogic_vector(0 to 3);
+         s : in std_ulogic_vector(1 downto 0); k : in natural range 1 to 4;
+         q, sum, both : out std_ulogic_vector(3 downto 0); up : out std_ulogic_vector(0 to 3);
+         wide : out std_ulogic_vector(5 downto 0); is_six, bit_of : out std_ulogic",
+        "function f (a, b, s : std_ulogic_vector) return std_ulogic_vector is begin
+           case s is
+             when \"00\" => return a;
+             when \"01\" => return \"0110\";
+             when \"10\" => return b;
+             when others => return a(3 downto 2) & b(2 to 3);
+           end case;
+         end;",
+        "q <= f(a, b, s); up <= f(a, b, s); wide <= '1' & f(a, b, s) & '0';
+         sum <= std_ulogic_vector(unsigned(f(a, b, s)) + 1); both <= f(a, b, s) and a;
+         is_six <= '1' when f(a, b, s) = \"0110\" else '0'; bit_of <= \"and\"(a, b)(k);",
+    );
+    let found = run("top", &text);
+    let mut machine = crate::machine::Machine::new(&found.ir);
+    for (a, b, s, k) in (0..1024).map(|i| (i % 16, i / 16 % 16, i / 256, (i * 7 + i / 5) % 4 + 1)) {
+        for (name, value) in [("a", a), ("b", b), ("s", s), ("k", k)] {
+            machine.set(name, value);
+        }
+        machine.step();
+        let want = [a, 6, b, (a & 0b1100) | (b & 0b0011)][usize::try_from(s).unwrap()];
+        for (name, value) in [
+            ("q", want),
+            ("up", want),
+            ("wide", 32 | want << 1),
+            ("sum", (want + 1) % 16),
+            ("both", want & a),
+            ("is_six", u64::from(want == 6)),
+            // The result of `and` has the index range `1 to 4`, by the body of the package.
+            ("bit_of", (a & b) >> (4 - k) & 1),
+        ] {
+            assert_eq!(
+                machine.get(name),
+                value,
+                "{name}: {a} {b} {s} {k}\n{:#?}",
+                ops(&found.ir)
+            );
+        }
     }
 }
 

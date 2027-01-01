@@ -161,10 +161,26 @@ impl<'a> Machine<'a> {
         self.outputs.iter().map(|(name, _)| &**name).collect()
     }
 
-    pub(crate) fn set(&mut self, name: &str, value: u64) {
+    fn input(&self, name: &str) -> ValueId {
         let of = |(n, v): &(String, ValueId)| (n == name).then_some(*v);
-        let v = self.inputs.iter().find_map(of).expect("an input");
+        self.inputs.iter().find_map(of).expect("an input")
+    }
+
+    pub(crate) fn set(&mut self, name: &str, value: u64) {
+        let v = self.input(name);
         let bits = Bits::from_u64(self.ir.value_width(v), value).unwrap();
+        self.nodes[0].set(v, bits);
+    }
+
+    /// Sets an input to `bits`, the lowest first.
+    pub(crate) fn set_bits(&mut self, name: &str, bits: &[bool]) {
+        let v = self.input(name);
+        assert_eq!(bits.len(), self.ir.value_width(v) as usize);
+        let mut words = vec![0u32; bits.len().div_ceil(32)];
+        for (i, _) in bits.iter().enumerate().filter(|(_, bit)| **bit) {
+            words[i / 32] |= 1 << (i % 32);
+        }
+        let bits = Bits::from_words(self.ir.value_width(v), &words).unwrap();
         self.nodes[0].set(v, bits);
     }
 

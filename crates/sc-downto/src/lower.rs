@@ -20,6 +20,7 @@ mod ops;
 mod outside;
 mod packages;
 mod shape;
+mod slice;
 mod state;
 mod survey;
 mod unit;
