@@ -18,10 +18,18 @@
 //!
 //! [`tracks_of`] is the tracks of a layer in one direction: the design's track patterns (DEF
 //! `TRACKS`, or those a floorplan step made) in table order, else the default rule over the die.
+//!
+//! A pattern of a layer with several masks may carry mask data, the `MASK maskNum [SAMEMASK]`
+//! of DEF `TRACKS`. [`TrackPattern::mask_of`] and [`TrackPattern::mask_at`] are the one answer
+//! to "the mask of this track". A pattern without mask data, and the default rule, give no mask.
+//!
 //! The track table holds a few patterns per layer; a query reads the table once.
+
+use std::num::NonZeroU8;
 
 use sc_core::geom::{Dbu, Rect};
 use sc_core::id::{LayerId, TrackId};
+use sc_core::mask::Mask;
 
 use crate::design::Design;
 use crate::library::Layer;
@@ -36,9 +44,68 @@ pub struct TrackPattern {
     pub count: u32,
     /// The distance between tracks; at least 1 when `count` is above 1.
     pub step: Dbu,
+    /// The mask data; `None` for tracks without a mask, which is not mask 1.
+    pub mask: Option<TrackMask>,
+}
+
+/// The mask data of a track pattern: DEF `MASK maskNum [SAMEMASK]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TrackMask {
+    /// The mask of the first track, from 1.
+    pub first: NonZeroU8,
+    /// `SAMEMASK`: every track has `first`. Without it the tracks cycle through the masks of
+    /// the layer from `first` on.
+    pub same: bool,
+}
+
+impl TrackMask {
+    /// The first mask of cycling tracks whose track `k` has the mask `mask`, on a layer of
+    /// `masks` masks; `None` when the layer has no mask `mask`.
+    #[must_use]
+    pub fn first_for(k: i64, mask: u32, masks: u32) -> Option<NonZeroU8> {
+        if mask == 0 || mask > masks {
+            return None;
+        }
+        let n = i64::from(masks);
+        let first = (i64::from(mask) - 1 - k.rem_euclid(n)).rem_euclid(n) + 1;
+        NonZeroU8::new(u8::try_from(first).ok()?)
+    }
 }
 
 impl TrackPattern {
+    /// The mask of track `k`, counted from 0, on a layer of `masks` masks. `None` for a
+    /// pattern without mask data, for `k` past the last track and for a first mask the layer
+    /// does not have.
+    #[must_use]
+    pub fn mask_of(&self, k: u32, masks: u32) -> Mask {
+        let m = self.mask?;
+        let first = u32::from(m.first.get());
+        if k >= self.count || first > masks {
+            return None;
+        }
+        if m.same {
+            return Some(m.first);
+        }
+        let mask = (u64::from(first - 1) + u64::from(k)) % u64::from(masks) + 1;
+        NonZeroU8::new(u8::try_from(mask).ok()?)
+    }
+
+    /// The mask of the track at `position`, as [`TrackPattern::mask_of`]; `None` also when the
+    /// pattern has no track there.
+    #[must_use]
+    pub fn mask_at(&self, position: Dbu, masks: u32) -> Mask {
+        let from = i64::from(position) - i64::from(self.start);
+        let step = i64::from(self.step);
+        let k = if from == 0 {
+            0
+        } else if step > 0 && from > 0 && from % step == 0 {
+            u32::try_from(from / step).ok()?
+        } else {
+            return None;
+        };
+        self.mask_of(k, masks)
+    }
+
     /// The position of the last track, `start` for a pattern of at most one track.
     #[must_use]
     pub fn last(&self) -> i64 {
@@ -143,6 +210,7 @@ fn axis(lo: i64, hi: i64, offset: i64, pitch: i64, half: i64) -> Option<TrackPat
         start: Dbu::try_from(origin).ok()?,
         count: u32::try_from(count).ok()?,
         step: Dbu::try_from(pitch).ok()?,
+        mask: None,
     })
 }
 
@@ -198,6 +266,7 @@ pub fn design_tracks(d: &Design, layer: LayerId, dir: TrackDir) -> Vec<TrackPatt
             start: *t.start.get(r),
             count: *t.count.get(r),
             step: *t.step.get(r),
+            mask: *t.mask.get(r),
         })
         .collect()
 }

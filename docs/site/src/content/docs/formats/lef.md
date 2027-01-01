@@ -19,7 +19,7 @@ A `POLYGON` of a pin port or an obstruction [@lefdef60, p. 49] is read and store
 
 ## Masks
 
-The library keeps the mask data of the LEF files [@lefdef58wn, pp. 9 to 11]. Nothing places, routes or checks by it yet. Design page: [Masks and spacing of cell shapes](/design/library-and-delay/cell-shape-masks/).
+The library keeps the mask data of the LEF files [@lefdef58wn, pp. 9 to 11]. The floorplan chooses the [track masks](/design/floorplan/routing-tracks/) from the pin masks; nothing places, routes or checks by the rest yet. Design page: [Masks and spacing of cell shapes](/design/library-and-delay/cell-shape-masks/).
 
 | LEF | Library field |
 |---|---|

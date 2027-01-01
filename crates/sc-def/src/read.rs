@@ -1276,13 +1276,33 @@ impl<'a> Reader<'a> {
         self.meet("TRACKS", "DO");
         self.meet("TRACKS", "STEP");
         let mut layers = Vec::new();
+        let mut mask = None;
+        let mut same_mask = false;
         while let Some(t) = c.next() {
             let kw = String::from_utf8_lossy(c.text(t)).into_owned();
             let at = c.span_from(t);
             match self.classify("TRACKS", &kw, at) {
+                Class::Supported if kw == "MASK" => {
+                    if mask.is_some() {
+                        return Err(bad("`MASK` is given twice", t.span()));
+                    }
+                    let n = c.peek().map_or(span, Tok::span);
+                    mask = Some(Spanned {
+                        value: c.uint("a mask number")?,
+                        span: n,
+                    });
+                    if let Some(s) = c.peek().filter(|&s| c.is(s, "SAMEMASK")) {
+                        c.next();
+                        let at = c.span_from(s);
+                        self.classify("TRACKS", "SAMEMASK", at);
+                        same_mask = true;
+                    }
+                }
+                Class::Supported if kw == "SAMEMASK" => {
+                    return Err(bad("`SAMEMASK` must follow `MASK maskNum`", t.span()));
+                }
                 Class::Supported => {
-                    // `LAYER` is the only supported option; it takes the layer names up to the
-                    // next option keyword.
+                    // `LAYER` takes the layer names up to the next option keyword.
                     while let Some(n) = c.peek() {
                         let w = String::from_utf8_lossy(c.text(n)).into_owned();
                         if constructs::find("TRACKS", &w).is_some() {
@@ -1307,6 +1327,8 @@ impl<'a> Reader<'a> {
             start,
             count,
             step,
+            mask,
+            same_mask,
             layers,
         })
     }
@@ -2612,6 +2634,67 @@ GROUPS 1 ;
  - g1 u1 u2* + REGION r1 ;
 END GROUPS
 ";
+
+    #[test]
+    fn track_masks_are_read() {
+        let (d, diags) = ok(&def(
+            "TRACKS X 0 DO 3 STEP 5 LAYER M1 ;\nTRACKS X 0 DO 3 STEP 5 MASK 2 LAYER M1 ;\nTRACKS Y 0 DO 3 STEP 5 MASK 3 SAMEMASK LAYER M1 M2 ;\nTRACKS Y 0 DO 3 STEP 5 MASK 0 LAYER M1 ;\n",
+        ));
+        assert!(diags.is_empty(), "{diags:#?}");
+        let got: Vec<(Option<u32>, bool, usize)> = d
+            .tracks
+            .iter()
+            .map(|t| {
+                (
+                    t.mask.as_ref().map(|m| m.value),
+                    t.same_mask,
+                    t.layers.len(),
+                )
+            })
+            .collect();
+        // The mask count is the loader's to check, 0 included.
+        assert_eq!(
+            got,
+            [
+                (None, false, 1),
+                (Some(2), false, 1),
+                (Some(3), true, 2),
+                (Some(0), false, 1)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_track_mask_out_of_its_place_is_an_error() {
+        for (rest, why) in [
+            ("SAMEMASK LAYER M1", "`SAMEMASK` must follow `MASK maskNum`"),
+            (
+                "MASK 1 LAYER M1 SAMEMASK",
+                "`SAMEMASK` must follow `MASK maskNum`",
+            ),
+            ("MASK 1 MASK 2 LAYER M1", "`MASK` is given twice"),
+        ] {
+            let d = err(&def(&format!("TRACKS X 0 DO 3 STEP 5 {rest} ;\n")));
+            let e = with_code(&d, &DEF0005);
+            assert_eq!(e.len(), 1, "{rest}: {d:#?}");
+            assert_eq!(e[0].message, why, "{rest}");
+        }
+        for rest in ["MASK -1 LAYER M1", "MASK LAYER M1"] {
+            let d = err(&def(&format!("TRACKS X 0 DO 3 STEP 5 {rest} ;\n")));
+            assert_eq!(with_code(&d, &DEF0005).len(), 1, "{rest}: {d:#?}");
+        }
+    }
+
+    /// `MASK` and `SAMEMASK` of `TRACKS` are new in 5.8.
+    #[test]
+    fn track_masks_in_a_5_7_file_are_a_warning() {
+        let src = def("TRACKS X 0 DO 3 STEP 5 MASK 1 SAMEMASK LAYER M1 ;\n")
+            .replace("VERSION 5.8", "VERSION 5.7");
+        let (d, diags) = ok(&src);
+        assert!(d.tracks[0].same_mask);
+        assert_eq!(folded(&diags, &DEF0008, "MASK"), 1);
+        assert_eq!(folded(&diags, &DEF0008, "SAMEMASK"), 1);
+    }
 
     #[test]
     fn reads_every_supported_section() {
@@ -4046,8 +4129,8 @@ END NETS
             "TRACKS Y 560 DO 72 STEP 1120 MASK 1 SAMEMASK LAYER M1 M2 WIDTH 2400 ;\n",
         ));
         assert_eq!(d.tracks[0].layers.len(), 2);
-        assert_eq!(folded(&diags, &DEF0003, "MASK"), 1);
-        assert_eq!(folded(&diags, &DEF0003, "SAMEMASK"), 1);
+        assert_eq!(d.tracks[0].mask.as_ref().map(|m| m.value), Some(1));
+        assert!(d.tracks[0].same_mask);
         assert_eq!(folded(&diags, &DEF0003, "WIDTH"), 1);
     }
 

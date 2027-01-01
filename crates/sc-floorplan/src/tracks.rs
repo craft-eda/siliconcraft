@@ -14,18 +14,25 @@
 //! equal to one already made for the layer and direction is made once (our convention: the
 //! reference adds it again, the same tracks twice).
 //!
+//! On a layer with several masks a rule may give the mask of its first track; [`masks`] chooses
+//! it from the cell pins where it does not.
+//!
 //! Work: a few rules per layer, each O(1), so planning is serial and does not grow with the
 //! design. Memory: one pattern (12 bytes plus layer and direction) per rule and axis.
+
+use std::num::NonZeroU8;
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Dbu, Rect};
 use sc_core::id::{LayerId, TrackId};
 use sc_core::units::DbuPerMicron;
 use sc_db::library::{Layer, LayerKind};
-use sc_db::tracks::{Made, TrackPattern, TrackRule, make_tracks};
+use sc_db::tracks::{Made, TrackMask, TrackPattern, TrackRule, make_tracks};
 use sc_db::{Design, LibSet, TrackDir};
 
 use crate::codes;
+
+pub mod masks;
 
 /// A track rule of a step, in microns.
 #[derive(Clone, Debug, PartialEq)]
@@ -42,13 +49,31 @@ pub struct TrackRuleUm {
     pub y_offset_um: f64,
     /// The distance between horizontal tracks, above 0.
     pub y_pitch_um: f64,
+    /// The mask of the first vertical track (DEF `MASK`), on a layer with several masks;
+    /// `None` leaves the choice to [`masks`].
+    pub x_mask: Option<u32>,
+    /// Every vertical track has `x_mask` (DEF `SAMEMASK`) instead of cycling through the masks.
+    pub x_same_mask: bool,
+    /// As `x_mask`, for the horizontal tracks.
+    pub y_mask: Option<u32>,
+    /// As `x_same_mask`, for the horizontal tracks.
+    pub y_same_mask: bool,
+}
+
+/// The mask data that a rule gives its vertical and its horizontal tracks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RuleMasks {
+    /// The vertical (`X`) tracks.
+    pub x: Option<TrackMask>,
+    /// The horizontal (`Y`) tracks.
+    pub y: Option<TrackMask>,
 }
 
 /// The rules of a step in DBU, each with the width of its layer, and the note of the default.
 #[derive(Clone, Debug)]
 pub struct Rules {
     /// The rules in the order given (the default: library order).
-    pub rules: Vec<(TrackRule, Dbu)>,
+    pub rules: Vec<(TrackRule, Dbu, RuleMasks)>,
     /// `FLP0045` when the rules are the default; `FLP0048` for a routing layer the default
     /// leaves out (no LEF pitch).
     pub notes: Vec<Diagnostic>,
@@ -115,6 +140,40 @@ fn check(rule: &TrackRule, layer: &str, from: &str, dbu: u32) -> Result<(), Diag
     Ok(())
 }
 
+/// The mask data of one axis of a rule (`FLP0174`).
+fn track_mask(
+    l: &Layer,
+    from: &str,
+    axis: &str,
+    mask: Option<u32>,
+    same: bool,
+) -> Result<Option<TrackMask>, Diagnostic> {
+    let bad = |what: String| {
+        Diagnostic::new(
+            codes::BAD_TRACK_MASK,
+            format!("the track rule of {} ({from}) {what}", l.name),
+        )
+    };
+    let Some(mask) = mask else {
+        return if same {
+            Err(bad(format!("has {axis}_same_mask without {axis}_mask")))
+        } else {
+            Ok(None)
+        };
+    };
+    let first = u8::try_from(mask)
+        .ok()
+        .filter(|&m| u32::from(m) <= l.mask_count())
+        .and_then(NonZeroU8::new)
+        .ok_or_else(|| {
+            bad(format!(
+                "has {axis}_mask = {mask}; the layer has {} mask(s)",
+                l.mask_count()
+            ))
+        })?;
+    Ok(Some(TrackMask { first, same }))
+}
+
 /// The default rule of every routing layer, from its LEF pitch and offset, and the layers that
 /// have none because a LEF value is out of range, each with the `FLP0047` of that value.
 fn defaults(libs: &LibSet) -> (Rules, Vec<(String, Diagnostic)>) {
@@ -155,7 +214,7 @@ fn defaults(libs: &LibSet) -> (Rules, Vec<(String, Diagnostic)>) {
             "{} x {}/{} y {}/{}",
             l.name, rule.x_offset, rule.x_pitch, rule.y_offset, rule.y_pitch
         ));
-        rules.push((rule, l.width));
+        rules.push((rule, l.width, RuleMasks::default()));
     }
     notes.insert(
         0,
@@ -247,7 +306,11 @@ pub fn rules(libs: &LibSet, given: Option<&[TrackRuleUm]>) -> Result<Rules, Diag
             y_pitch: conv("y_pitch_um", r.y_pitch_um)?,
         };
         check(&rule, &r.layer, &from, dbu)?;
-        rules.push((rule, l.width));
+        let masks = RuleMasks {
+            x: track_mask(l, &from, "x", r.x_mask, r.x_same_mask)?,
+            y: track_mask(l, &from, "y", r.y_mask, r.y_same_mask)?,
+        };
+        rules.push((rule, l.width, masks));
     }
     Ok(Rules {
         rules,
@@ -271,7 +334,9 @@ pub fn pin_layer_defaults(libs: &LibSet, pins: &sc_pins::PinRequest) -> Rules {
                 .enumerate()
                 .find(|(_, l)| l.kind == LayerKind::Routing && &l.name == name)?;
             let rule = TrackRule::of_layer(LayerId::new(u32::try_from(i).ok()?), l);
-            rule.bad_value().is_none().then_some((rule, l.width))
+            rule.bad_value()
+                .is_none()
+                .then_some((rule, l.width, RuleMasks::default()))
         })
         .collect();
     Rules {
@@ -286,7 +351,7 @@ pub fn pin_layer_defaults(libs: &LibSet, pins: &sc_pins::PinRequest) -> Rules {
 pub fn plan(
     libs: &LibSet,
     die: Rect,
-    rules: &[(TrackRule, Dbu)],
+    rules: &[(TrackRule, Dbu, RuleMasks)],
 ) -> (Vec<PlannedTracks>, Vec<Diagnostic>) {
     let name = |id: LayerId| {
         libs.layers()
@@ -298,15 +363,17 @@ pub fn plan(
     let mut x: Vec<(LayerId, TrackPattern)> = Vec::new();
     let mut y: Vec<(LayerId, TrackPattern)> = Vec::new();
     let mut notes = Vec::new();
-    for (rule, width) in rules {
+    for (rule, width, masks) in rules {
         if !order.contains(&rule.layer) {
             order.push(rule.layer);
         }
         match make_tracks(die, rule, *width) {
             Made::Tracks { x: px, y: py } => {
-                for (axis, p, list) in [("x", px, &mut x), ("y", py, &mut y)] {
+                let axes = [("x", px, masks.x, &mut x), ("y", py, masks.y, &mut y)];
+                for (axis, p, mask, list) in axes {
                     match p {
                         Some(p) => {
+                            let p = TrackPattern { mask, ..p };
                             if !list.contains(&(rule.layer, p)) {
                                 list.push((rule.layer, p));
                             }
@@ -381,7 +448,8 @@ pub struct Replace {
 /// per layer.
 ///
 /// # Errors
-/// `FLP0009` without a library set, `FLP0049` without a die, and the errors of [`rules`].
+/// `FLP0009` without a library set, `FLP0049` without a die, the errors of [`rules`] and those
+/// of [`masks::assign_all`].
 pub fn replace(d: &Design, given: Option<&[TrackRuleUm]>) -> Result<Replace, Diagnostic> {
     let libs = d
         .libs
@@ -398,7 +466,10 @@ pub fn replace(d: &Design, given: Option<&[TrackRuleUm]>) -> Result<Replace, Dia
         })?;
     let r = rules(libs, given)?;
     let (add, plan_notes) = plan(libs, die, &r.rules);
-    let mut named: Vec<LayerId> = r.rules.iter().map(|(t, _)| t.layer).collect();
+    let mut add = add;
+    let rows = design_rows(d);
+    let mask_note = masks::assign_all(libs, &rows, &mut add)?;
+    let mut named: Vec<LayerId> = r.rules.iter().map(|(t, ..)| t.layer).collect();
     named.sort_unstable();
     named.dedup();
     let t = &d.tracks;
@@ -408,7 +479,23 @@ pub fn replace(d: &Design, given: Option<&[TrackRuleUm]>) -> Result<Replace, Dia
         .collect();
     let mut notes = r.notes;
     notes.extend(plan_notes);
+    notes.extend(mask_note);
     Ok(Replace { delete, add, notes })
+}
+
+/// The live rows of a design, as the masks read them.
+fn design_rows(d: &Design) -> Vec<masks::SiteRow<'_>> {
+    let t = &d.rows;
+    (0..t.len())
+        .filter(|&i| *t.alive.get(i))
+        .map(|i| masks::SiteRow {
+            site: d.names.get(t.site.get(i).raw()),
+            origin: *t.origin.get(i),
+            orient: *t.orient.get(i),
+            count: *t.count.get(i),
+            step: *t.step.get(i),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -420,13 +507,7 @@ mod tests;
 /// The errors of `Txn::add_track`.
 pub fn add_tracks(t: &mut sc_db::Txn<'_>, planned: &[PlannedTracks]) -> Result<(), sc_db::DbError> {
     for p in planned {
-        t.add_track(
-            p.layer,
-            p.dir,
-            p.pattern.start,
-            p.pattern.count,
-            p.pattern.step,
-        )?;
+        t.add_track_pattern(p.layer, p.dir, &p.pattern)?;
     }
     Ok(())
 }

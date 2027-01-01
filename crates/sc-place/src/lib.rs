@@ -55,9 +55,7 @@ pub use lg::{
     FreeSites, LG_CHARGE_BATCH, LgStats, Scope, Window, legalize, legalize_from, legalize_weighted,
 };
 pub use mixed::{MixedStats, MlgStats};
-pub use model::{
-    ObjSrc, ObjTable, PinOrigin, PinRef, PlaceModel, PortPins, RowModel, Segment,
-};
+pub use model::{ObjSrc, ObjTable, PinOrigin, PinRef, PlaceModel, PortPins, RowModel, Segment};
 pub use sc_db::row_fit::{RowFit, same_row_fit};
 pub use source::{ModelPlacement, ModelSource, SharedView};
 pub use weights::{

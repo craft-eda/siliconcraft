@@ -4,7 +4,7 @@ title: Masks and spacing of cell shapes
 
 ## Decision
 
-The compiled library keeps the mask data of the LEF files: the mask count of each layer, the mask of each pin, obstruction and fixed via shape, `FIXEDMASK`, the layer mask shift statements and the mask clauses of the rules it reads [@lefdef60, p. 49; @lefdef58wn, pp. 9 to 11]. The fields are listed on the [LEF page](/formats/lef/#masks) and in the library format of `sc-db`. Nothing places, routes, checks or colours by them; the router warning `DB0041` and the checker note `DRC0101` name what a technology holds and they do not honour.
+The compiled library keeps the mask data of the LEF files: the mask count of each layer, the mask of each pin, obstruction and fixed via shape, `FIXEDMASK`, the layer mask shift statements and the mask clauses of the rules it reads [@lefdef60, p. 49; @lefdef58wn, pp. 9 to 11]. The fields are listed on the [LEF page](/formats/lef/#masks) and in the library format of `sc-db`. The floorplan reads the masks of the pins to choose the masks of the [routing tracks](/design/floorplan/routing-tracks/). Nothing places, routes, checks or colours by the rest; the router warning `DB0041` and the checker note `DRC0101` name what a technology holds and they do not honour.
 
 - **A field of the shape.** `Shape::mask` is part of every library shape, not a side list by index, so a shape and its mask cannot come apart when shapes are copied, sorted or filtered.
 - **No mask is a value.** A shape without `MASK` is `None`. It is not mask 1: the reference leaves the mask of such a shape open, so a later colouring step must still choose it.
@@ -30,5 +30,5 @@ A tool of the flow reads masks: a mask-aware pin access, a router that colours, 
 | Point | Interface |
 |---|---|
 | Masks of routed wires and vias | `Seg::mask` and `Via::mask`, read from the DEF and checked against `Layer::mask_count` ([Route segments](/design/platform/route-segments/)) |
-| Masks of tracks | The same mask numbers against `Layer::mask_count` |
+| Masks of tracks | `TrackPattern::mask_of` of [Routing tracks](/design/floorplan/routing-tracks/), with the same mask numbers against `Layer::mask_count` |
 | Same-mask checks and colouring | `Shape::mask` with `None` as the value to choose; `fixed_mask` and `mask_shift` say what may move |

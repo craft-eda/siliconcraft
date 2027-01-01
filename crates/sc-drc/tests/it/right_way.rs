@@ -22,7 +22,12 @@ const M2: u16 = 2;
 /// M1 is horizontal with tracks at y = 100, 300, 500 (3 tracks, step 200); M2 is vertical with
 /// tracks at x = 50 and 250.
 fn grid() -> OnGrid {
-    let p = |start, count, step| TrackPattern { start, count, step };
+    let p = |start, count, step| TrackPattern {
+        start,
+        count,
+        step,
+        mask: None,
+    };
     OnGrid::new(vec![
         Some((true, vec![p(100, 3, 200)])),
         None,

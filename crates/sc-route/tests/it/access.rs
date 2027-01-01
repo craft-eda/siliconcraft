@@ -40,6 +40,7 @@ fn tracks(start: i32, step: i32) -> Vec<TrackPattern> {
         start: start - 100 * step,
         count: 1000,
         step,
+        mask: None,
     }]
 }
 
@@ -488,6 +489,7 @@ fn tracks_stop_where_their_pattern_ends() {
         start: 50,
         count: 5,
         step: 100,
+        mask: None,
     };
     i.layers[usize::from(M1)].x_tracks = vec![few];
     let res = run(&i, Selection::Sat);

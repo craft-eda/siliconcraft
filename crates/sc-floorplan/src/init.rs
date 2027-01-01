@@ -319,6 +319,24 @@ fn plan_scope(
         })?;
         (geo, planned, track_notes, rules)
     };
+    let mut planned = planned;
+    let mask_note = match scope {
+        Scope::Committed => {
+            let rows: Vec<tracks::masks::SiteRow<'_>> = geo
+                .rows
+                .iter()
+                .map(|r| tracks::masks::SiteRow {
+                    site: &r.site,
+                    origin: r.origin,
+                    orient: r.orient,
+                    count: r.count,
+                    step: r.step,
+                })
+                .collect();
+            tracks::masks::assign_all(libs, &rows, &mut planned)?
+        }
+        Scope::Flat => None,
+    };
     let fixed_pads = check_pads(d, libs, top, scope, geo.die, geo.core)?;
     let placed = if p.macros.is_some() {
         place_macros(&areas.blocks, &geo, site, p.macros)?
@@ -329,6 +347,7 @@ fn plan_scope(
     if scope == Scope::Committed {
         notes.extend(track_rules.notes);
         notes.extend(track_notes);
+        notes.extend(mask_note);
     }
     let boundary = match rules.boundary {
         PinBoundary::Die => geo.die,
@@ -870,7 +889,7 @@ fn all_pin_layers_have_rules(
 ) -> bool {
     pins.vertical.iter().chain(&pins.horizontal).all(|name| {
         routing_layer_id(libs, name)
-            .is_some_and(|id| track_rules.rules.iter().any(|(r, _)| r.layer == id))
+            .is_some_and(|id| track_rules.rules.iter().any(|(r, ..)| r.layer == id))
     })
 }
 
@@ -898,7 +917,7 @@ fn pad_limited_seed(
     let mut inv_x = 0.0_f64;
     for name in &pins.vertical {
         if let Some(id) = routing_layer_id(libs, name)
-            && let Some((r, _)) = track_rules.rules.iter().find(|(r, _)| r.layer == id)
+            && let Some((r, ..)) = track_rules.rules.iter().find(|(r, ..)| r.layer == id)
             && r.x_pitch > 0
         {
             inv_x += 1.0 / (f64::from(r.x_pitch) * spacing);
@@ -907,7 +926,7 @@ fn pad_limited_seed(
     let mut inv_y = 0.0_f64;
     for name in &pins.horizontal {
         if let Some(id) = routing_layer_id(libs, name)
-            && let Some((r, _)) = track_rules.rules.iter().find(|(r, _)| r.layer == id)
+            && let Some((r, ..)) = track_rules.rules.iter().find(|(r, ..)| r.layer == id)
             && r.y_pitch > 0
         {
             inv_y += 1.0 / (f64::from(r.y_pitch) * spacing);
