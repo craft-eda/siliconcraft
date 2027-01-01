@@ -86,7 +86,7 @@ const columns = stage.columns.filter((c) => rows.some((r) => rowValue(r, c.key) 
       </thead>
       <tbody>
         {rows.map((r) => (
-          <tr class={r.status === "ok" ? undefined : "bench-fail"}>
+          <tr class={stageState(stage.id, r) === "ok" ? undefined : "bench-fail"}>
             <th scope="row"><code>{r.design_id}</code></th>
             <td>
               {stageState(stage.id, r) === "ok" ? "ok" : failureText(r)}
