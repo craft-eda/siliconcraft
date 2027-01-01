@@ -450,6 +450,10 @@ fn a_placement_that_harms_one_endpoint_takes_back_the_moves_on_it_alone() {
         (1, 0, 0),
         "{notes:?}"
     );
+    let note = &notes.iter().find(|n| n.0 == "OPT0306").unwrap().1;
+    let slack = f(&out["hold"]["placement_setup_worst_ps"]);
+    let named = format!("(the worst: setup endpoint `fa/D`, {slack:.1} ps)");
+    assert!(slack < 0.0 && note.contains(&named), "{note}");
     assert_eq!(out["hold"]["placement_moves_left_out"], 1, "{out}");
     assert_eq!(out["placement_kept_rounds"], out["kept_rounds"], "{out}");
     assert_eq!(out["undone_rounds"].as_u64(), Some(1), "{out}");

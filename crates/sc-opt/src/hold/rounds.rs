@@ -961,6 +961,43 @@ fn harmed(base: &[(usize, f64)], now: &[(usize, f64)], ripple: f64) -> Vec<usize
         .collect()
 }
 
+/// The endpoint of the lowest slack among `harmed` (keys), the first by key among equals: its kind,
+/// its pin and its slack. `hold` and `setup` are the harm and the violators of each side. Empty
+/// when no endpoint was harmed.
+fn worst_harmed(
+    tr: TimingReady<'_>,
+    d: &sc_db::Design,
+    harmed: &[usize],
+    hold: (HoldHarm, &[(usize, f64)]),
+    setup: (HoldHarm, &[(usize, f64)]),
+) -> String {
+    let keys: BTreeSet<usize> = harmed.iter().copied().collect();
+    let low = |kind: &'static str, (harm, all): (HoldHarm, &[(usize, f64)])| {
+        let w = harm.worst_ps?;
+        all.iter()
+            .filter(|(k, s)| keys.contains(k) && s.total_cmp(&w).is_eq())
+            .map(|&(k, _)| (kind, k, w))
+            .min_by_key(|x| x.1)
+    };
+    let worst = [low("hold", hold), low("setup", setup)]
+        .into_iter()
+        .flatten()
+        .min_by(|a, b| a.2.total_cmp(&b.2));
+    let Some((kind, key, slack)) = worst else {
+        return String::new();
+    };
+    let t = tr.timer();
+    let pin = u32::try_from(key)
+        .ok()
+        .and_then(|k| t.key_vertex(k))
+        .and_then(|v| t.vertex_pin(v));
+    let at = pin.map_or_else(
+        || "at a port".to_owned(),
+        |p| format!("`{}`", pin_name(d, p)),
+    );
+    format!("{kind} endpoint {at}, {slack:.1} ps")
+}
+
 /// The hold figures are strictly better: the total negative slack, then the worst slack.
 fn hold_better(new: &Fp, old: &Fp) -> bool {
     let w = |f: &Fp| f.hold_wns.unwrap_or(i64::MAX);
@@ -997,6 +1034,8 @@ struct HJudged {
     figures: Fp,
     hold: HoldHarm,
     setup: HoldHarm,
+    /// The harmed endpoint of the lowest slack: its kind, pin and slack; empty with no harm.
+    worst: String,
 }
 
 impl HoldRun<'_> {
@@ -1084,12 +1123,20 @@ impl HoldRun<'_> {
         self.harmed = harmed(self.hold0, &early, self.ripple);
         self.harmed.extend(harmed(self.setup0, &late, self.ripple));
         let bad = hold.endpoints > 0 || setup.endpoints > 0;
+        let worst = worst_harmed(
+            tr,
+            &snap.design,
+            &self.harmed,
+            (hold, &early),
+            (setup, &late),
+        );
         let j = HJudged {
             prefix: n,
             fin,
             figures,
             hold,
             setup,
+            worst,
         };
         if bad {
             if self.without.is_none() && self.rejected.as_ref().is_none_or(|r| n < r.prefix) {
@@ -1985,6 +2032,8 @@ pub fn body(
             ok_all = stays > 0;
         }
         let (tried, good, rejected) = (run.tried, run.good.take(), run.rejected.take());
+        // The worst harm of the smallest prefix that was rejected.
+        let worst = rejected.as_ref().map_or("", |r| r.worst.as_str());
         out.placements_tried = tried;
         out.placement_kept_rounds = Some(stays as u64);
         if let Some(r) = rejected.as_ref() {
@@ -2005,18 +2054,14 @@ pub fn body(
         }
         if let Some((endpoints, moves)) = left_out {
             extra.placement_moves_left_out = moves as u64;
-            let worst = rejected
-                .as_ref()
-                .map_or((None, None), |r| (r.hold.worst_ps, r.setup.worst_ps));
             cx.env.emit(Diagnostic::new(
                 HOLD_PLACEMENT_PART,
                 format!(
                     "the placement of the changed cells of all {k} kept rounds took endpoints \
-                     below zero and below their slack at the start of the command (the worst \
-                     hold slack {:?} ps, the worst setup slack {:?} ps); {moves} moves on \
+                     below zero and below their slack at the start of the command (the worst: \
+                     {worst}); {moves} moves on \
                      {endpoints} endpoints are taken back and all other moves stay after \
-                     {tried} placements",
-                    worst.0, worst.1
+                     {tried} placements"
                 ),
             ));
         }
@@ -2036,7 +2081,8 @@ pub fn body(
                     format!(
                         "the placement of the changed cells of all {k} kept rounds was worse \
                          than the start of the command; the first {stays} rounds stay after \
-                         {tried} placements"
+                         {tried} placements (the worst endpoint of the smallest prefix \
+                         rejected: {worst})"
                     ),
                 ));
             }
@@ -2047,7 +2093,8 @@ pub fn body(
                     "after the placement of the changed cells no prefix of the {k} kept rounds \
                      survives it ({} hold endpoints, the worst at {:?} ps, and {} setup endpoints, \
                      the worst at {:?} ps, below zero and below their slack at the start, after \
-                     {tried} placements): all commits are taken back",
+                     {tried} placements; the worst endpoint of the smallest prefix: {worst}): all \
+                     commits are taken back",
                     out.placement_hold_endpoints,
                     out.placement_hold_worst_ps,
                     extra.placement_setup_endpoints,
