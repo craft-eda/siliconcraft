@@ -530,7 +530,7 @@ fn a_module_with_other_ports_cannot_stand_for_another() {
         let Err(ImportError::Invalid(d)) = e else {
             panic!("{to}: {e:?}");
         };
-        assert_eq!(d.code().as_str(), "WRD0106");
+        assert_eq!(d.code().as_str(), "WRD0167");
         assert!(d.message.contains(want), "{}", d.message);
         assert!(ir.content_eq(&before));
     }
@@ -587,6 +587,23 @@ fn a_name_that_is_taken_is_an_error_and_nothing_changes() {
     assert_eq!(got, [clash("u", 0, Some(4))]);
 }
 
+/// A string pool may have a string twice, as a checkpoint gives it: the name of a module is its
+/// text and not its row.
+#[test]
+fn a_name_is_taken_by_its_text() {
+    let mut ir = WordIr::new();
+    ir.intern("m");
+    let again = ir.strings.push("m".into());
+    let m = ir.add_module("x").unwrap();
+    ir.modules_name.set(m.raw(), again);
+    let mut from = WordIr::new();
+    from.add_module("m").unwrap();
+    let Err(ImportError::Names(got)) = ir.import(&from, &all(&from), |r| r) else {
+        panic!("the import worked");
+    };
+    assert_eq!(got, [clash("m", 0, Some(0))]);
+}
+
 /// Two modules of the source with one name, which no reader makes.
 #[test]
 fn two_modules_of_the_source_with_one_name_are_an_error() {
@@ -638,7 +655,7 @@ fn a_call_that_does_not_fit_changes_nothing() {
         (
             &half,
             &[(top, Take::Copy)],
-            "WRD0103",
+            "WRD0166",
             "instance \"u0\" of module \"top\" calls wmod#0, which the import neither copies nor replaces",
         ),
         (
@@ -656,7 +673,7 @@ fn a_call_that_does_not_fit_changes_nothing() {
         (
             &half,
             &[(sub, Take::Use(WModuleId::new(0)))],
-            "WRD0106",
+            "WRD0167",
             "input port 0 is none",
         ),
     ];
