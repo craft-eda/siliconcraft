@@ -10,6 +10,8 @@
 //!   is `1 - u` for a uniform `u` in `[0, 1)`, so the logarithm is finite. `ln`, `cos`, `sin`
 //!   and `sqrt` are `libm`, so the bits do not depend on the platform maths library.
 //! - [`Init::Current`]: the committed lower-left corners of the snapshot.
+//! - [`Init::Incremental`]: the same positions, as the start of a run that keeps the placement
+//!   and spreads only what is over-full ([`crate::gp::nesterov`], "The incremental start").
 //!
 //! In both cases the centre of the object is the point that the noise moves, and every object
 //! is then clamped into the region (ours: global placement keeps objects inside the region).
@@ -28,6 +30,8 @@ pub enum Init {
     Center,
     /// The committed positions.
     Current,
+    /// The committed positions, kept where their bins are not over-full.
+    Incremental,
 }
 
 /// One pair of independent standard normal deviates (BM58 Eq. 1).

@@ -55,7 +55,7 @@ use crate::gp::AfterMacros;
 use crate::gp::filler;
 use crate::gp::init::Init;
 use crate::gp::nesterov::{
-    Descent, GpResult, Hits, Phase, budget_iters, descend, max_iters_warning, setup,
+    Descent, First, GpResult, Hits, Phase, budget_iters, descend, max_iters_warning, setup,
     work_budget_note, work_per_iter,
 };
 use crate::gp::rows::RowTrack;
@@ -218,7 +218,7 @@ pub(crate) fn run_with(
                 pass: false,
                 stop: f64::NEG_INFINITY,
                 max_iters: knobs.filler_iters,
-                lambda: Some(mgp.lambda),
+                lambda: First::Given(mgp.lambda),
                 buffer: 0,
                 prefix: "place.global.filler",
                 per_iter,
@@ -260,7 +260,7 @@ pub(crate) fn run_with(
                 pass: false,
                 stop: knobs.cgp_overflow_stop,
                 max_iters: cgp_max,
-                lambda: Some(mgp.lambda),
+                lambda: First::Given(mgp.lambda),
                 buffer,
                 prefix: "place.global.cgp",
                 per_iter,
@@ -379,7 +379,7 @@ fn mgp<'a>(
             pass: false,
             stop: knobs.overflow_stop,
             max_iters: mgp_max,
-            lambda: None,
+            lambda: First::Balanced,
             buffer: 0,
             prefix: "place.global",
             per_iter,
@@ -493,6 +493,7 @@ fn macro_box(m: &PlaceModel, obj: usize, px: f64, py: f64) -> Option<Rect> {
 /// A phase with no variable: nothing ran.
 fn idle(tau: f64, lambda: f64) -> Descent {
     Descent {
+        first: None,
         iters: 0,
         tau,
         backtracks: Vec::new(),

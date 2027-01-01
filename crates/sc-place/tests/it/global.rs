@@ -17,8 +17,8 @@ use common::{Parts, design, model, nets, nodes, obj, pl, scl, synthetic, synthet
 use sc_api::diag::Diagnostic;
 use sc_kernel::{Env, Job, Rng, TaskKey};
 use sc_place::codes::{
-    BAD_SOLVER_KNOB, BAD_WEIGHTS, MAX_BACKTRACKS, MAX_ITERS, NO_DBU_PER_UM, NON_FINITE_STATE,
-    START_SPREAD, WORK_BUDGET,
+    BAD_SOLVER_KNOB, BAD_WEIGHTS, INCREMENTAL_MACRO, INCREMENTAL_START, MAX_BACKTRACKS, MAX_ITERS,
+    NO_DBU_PER_UM, NON_FINITE_STATE, START_SPREAD, WORK_BUDGET,
 };
 use sc_place::gp::density::Density;
 use sc_place::gp::filler::{plan, scatter};
@@ -392,6 +392,314 @@ fn a_start_at_the_stop_moves_nothing_and_says_so() {
     let (r, diags, _, _) = run(&m, Init::Center, &k, None);
     assert_eq!(r.unwrap().iters, 0);
     assert!(diags.is_empty(), "{diags:?}");
+}
+
+/// `m` with every movable object committed where `r` has it, rounded to DBU.
+fn committed(m: &PlaceModel, r: &GpResult) -> PlaceModel {
+    let mut p = m.clone();
+    for i in 0..p.objs.len() {
+        if p.objs.movable[i] {
+            p.objs.at[i].x = sc_kernel::round_dbu(r.x[i]).unwrap();
+            p.objs.at[i].y = sc_kernel::round_dbu(r.y[i]).unwrap();
+        }
+    }
+    p
+}
+
+/// The Manhattan distance of each movable object of `m` from its committed place to `r`.
+fn moves(m: &PlaceModel, r: &GpResult) -> Vec<(usize, f64)> {
+    (0..m.objs.len())
+        .filter(|&i| m.objs.movable[i])
+        .map(|i| {
+            let d = (r.x[i] - f64::from(m.objs.at[i].x)).abs()
+                + (r.y[i] - f64::from(m.objs.at[i].y)).abs();
+            (i, d)
+        })
+        .collect()
+}
+
+fn mean(v: impl Iterator<Item = f64>) -> f64 {
+    let v: Vec<f64> = v.collect();
+    v.iter().sum::<f64>() / v.len().max(1) as f64
+}
+
+/// A spread placement of 2000 cells at the target density 1, stopped at the overflow `stop`.
+fn spread(stop: f64) -> PlaceModel {
+    let m = synth(2000);
+    let k = GlobalKnobs {
+        overflow_stop: stop,
+        ..GlobalKnobs::default()
+    };
+    let (r, _, _, _) = run(&m, Init::Center, &k, None);
+    committed(&m, &r.unwrap())
+}
+
+#[test]
+fn an_incremental_start_keeps_a_spread_placement() {
+    // A placement a little above the stop: the incremental start reaches the stop in a few
+    // iterations and no cell goes far; the plain start from the same positions takes its first
+    // penalty factor from every force, lets the wirelength pull the cells together and moves
+    // them many times as far.
+    let p = spread(0.13);
+    let k = GlobalKnobs::default();
+    let (r, diags, _, _) = run(&p, Init::Incremental, &k, None);
+    let r = r.unwrap();
+    assert!(r.tau <= k.overflow_stop, "{}", r.tau);
+    let note = diags
+        .iter()
+        .find(|d| d.code() == INCREMENTAL_START)
+        .unwrap();
+    assert!(
+        note.message
+            .starts_with("incremental start at overflow 0.1"),
+        "{}",
+        note.message
+    );
+    assert!(
+        note.message
+            .contains("cells in bins that are not over-full; cells moved "),
+        "{}",
+        note.message
+    );
+    let kept = moves(&p, &r);
+    let (rc, _, _, _) = run(&p, Init::Current, &k, None);
+    let rc = rc.unwrap();
+    let plain = moves(&p, &rc);
+    let (kept_mean, plain_mean) = (
+        mean(kept.iter().map(|m| m.1)),
+        mean(plain.iter().map(|m| m.1)),
+    );
+    let kept_max = kept.iter().map(|m| m.1).fold(0.0, f64::max);
+    assert!(r.iters * 2 <= rc.iters, "{} and {}", r.iters, rc.iters);
+    assert!(
+        kept_mean * 4.0 <= plain_mean,
+        "{kept_mean} and {plain_mean}"
+    );
+    // The bound on the movement: the cells are 4 DBU high and 2 to 6 wide. No cell goes further
+    // than four rows, and the mean is under one row.
+    assert!(kept_mean <= 4.0, "{kept_mean}");
+    assert!(kept_max <= 16.0, "{kept_max}");
+}
+
+#[test]
+fn an_incremental_start_at_the_stop_moves_nothing() {
+    let p = spread(0.08);
+    let k = GlobalKnobs::default();
+    let (r, diags, _, _) = run(&p, Init::Incremental, &k, None);
+    let r = r.unwrap();
+    assert_eq!(r.iters, 0);
+    assert!(moves(&p, &r).iter().all(|m| m.1 == 0.0));
+    let codes: Vec<_> = diags.iter().map(Diagnostic::code).collect();
+    assert_eq!(codes, [START_SPREAD, INCREMENTAL_START]);
+    assert!(
+        diags[1]
+            .message
+            .ends_with("no cell moved; cells moved 0.0 DBU on average and at most 0.0 DBU"),
+        "{}",
+        diags[1].message
+    );
+    assert!(
+        diags[1]
+            .message
+            .contains("0 iterations of the fillers alone, 0 of the cells to overflow 0.0"),
+        "{}",
+        diags[1].message
+    );
+}
+
+#[test]
+fn an_incremental_start_spreads_an_over_full_block() {
+    // The cells of the middle of a spread placement are pulled to half their distance from the
+    // centre of the region: the block there is four times as dense. The incremental start
+    // spreads it to the stop, and the cells far from it stay near where they are.
+    let mut p = spread(0.1);
+    let (cx, cy) = (
+        f64::from(p.region.lo.x + p.region.hi.x) / 2.0,
+        f64::from(p.region.lo.y + p.region.hi.y) / 2.0,
+    );
+    let (w, h) = (p.region.width() as f64, p.region.height() as f64);
+    let within = |m: &PlaceModel, i: usize, share: f64| {
+        (f64::from(m.objs.at[i].x) - cx).abs() <= share * w
+            && (f64::from(m.objs.at[i].y) - cy).abs() <= share * h
+    };
+    let before = p.clone();
+    let mut block = Vec::new();
+    for i in 0..p.objs.len() {
+        if p.objs.movable[i] && within(&before, i, 0.15) {
+            let x = cx + (f64::from(p.objs.at[i].x) - cx) / 2.0;
+            let y = cy + (f64::from(p.objs.at[i].y) - cy) / 2.0;
+            p.objs.at[i].x = sc_kernel::round_dbu(x).unwrap();
+            p.objs.at[i].y = sc_kernel::round_dbu(y).unwrap();
+            block.push(i);
+        }
+    }
+    assert!(block.len() > 100, "{}", block.len());
+    let k = GlobalKnobs::default();
+    // The overflow of the start: no iteration of the cells.
+    let k0 = GlobalKnobs { max_iters: 0, ..k };
+    let tau0 = run(&p, Init::Incremental, &k0, None).0.unwrap().tau;
+    assert!(tau0 > 1.5 * k.overflow_stop, "{tau0}");
+    let (r, diags, _, _) = run(&p, Init::Incremental, &k, None);
+    let r = r.unwrap();
+    assert!(r.tau <= k.overflow_stop, "{}", r.tau);
+    assert!(diags.iter().any(|d| d.code() == INCREMENTAL_START));
+    let all = moves(&p, &r);
+    let inside = mean(all.iter().filter(|m| block.contains(&m.0)).map(|m| m.1));
+    let far: Vec<f64> = all
+        .iter()
+        .filter(|m| !within(&before, m.0, 0.35))
+        .map(|m| m.1)
+        .collect();
+    let far_mean = mean(far.iter().copied());
+    assert!(far.len() > 100, "{}", far.len());
+    assert!(inside >= 3.0 * far_mean, "{inside} and {far_mean}");
+    // The block is spread: its cells are further apart than at the start.
+    let span = |x: &dyn Fn(usize) -> f64| {
+        let v: Vec<f64> = block.iter().map(|&i| x(i)).collect();
+        v.iter().copied().fold(f64::MIN, f64::max) - v.iter().copied().fold(f64::MAX, f64::min)
+    };
+    let (sx0, sx1) = (span(&|i| f64::from(p.objs.at[i].x)), span(&|i| r.x[i]));
+    assert!(sx1 > 1.2 * sx0, "{sx0} and {sx1}");
+}
+
+/// A design of 1500 cells of one row and 300 objects of two rows, the tall ones as standard
+/// cells (`RowFit::Any`), spread at the target density 1 to the overflow `stop`. The spread
+/// placement comes from the one phase with every object as a cell of one row in the model; the
+/// tall flags are put back after it.
+fn spread_tall(stop: f64) -> (PlaceModel, Vec<usize>) {
+    let mut m = model(&design(&common::synthetic_mixed(1500, 300, 5))).0;
+    let tall: Vec<usize> = (0..m.objs.len()).filter(|&i| m.objs.multi_row[i]).collect();
+    assert_eq!(tall.len(), 300);
+    for &i in &tall {
+        m.objs.multi_row[i] = false;
+    }
+    let k = GlobalKnobs {
+        overflow_stop: stop,
+        ..GlobalKnobs::default()
+    };
+    let (r, _, _, _) = run(&m, Init::Center, &k, None);
+    let mut p = committed(&m, &r.unwrap());
+    for &i in &tall {
+        p.objs.multi_row[i] = true;
+        p.objs.fit[i] = sc_place::RowFit::Any;
+    }
+    (p, tall)
+}
+
+#[test]
+fn an_incremental_start_refuses_a_movable_block() {
+    let mut m = model(&design(&common::synthetic_mixed(200, 2, 5))).0;
+    let tall: Vec<usize> = (0..m.objs.len()).filter(|&i| m.objs.multi_row[i]).collect();
+    assert_eq!(tall.len(), 2);
+    for &i in &tall {
+        m.objs.fit[i] = sc_place::RowFit::NotCell;
+    }
+    let (r, _, _, _) = run(&m, Init::Incremental, &GlobalKnobs::default(), None);
+    let e = r.unwrap_err();
+    assert_eq!(e.code(), INCREMENTAL_MACRO);
+    assert_eq!(
+        e.message,
+        "`init` is `incremental` and the design has 2 movable blocks taller than a row"
+    );
+    // The same objects as standard cells of two rows are placed.
+    for &i in &tall {
+        m.objs.fit[i] = sc_place::RowFit::Any;
+    }
+    let (r, diags, _, _) = run(&m, Init::Incremental, &GlobalKnobs::default(), None);
+    assert!(r.unwrap().mixed.is_none());
+    assert!(diags.iter().any(|d| d.code() == INCREMENTAL_START));
+}
+
+#[test]
+fn an_incremental_start_keeps_spread_cells_of_two_rows() {
+    let (p, tall) = spread_tall(0.13);
+    let k = GlobalKnobs::default();
+    let (r, diags, _, _) = run(&p, Init::Incremental, &k, None);
+    let r = r.unwrap();
+    assert!(r.mixed.is_none());
+    assert!(r.tau <= k.overflow_stop, "{}", r.tau);
+    assert!(diags.iter().any(|d| d.code() == INCREMENTAL_START));
+    let all = moves(&p, &r);
+    let tall_moves: Vec<f64> = all
+        .iter()
+        .filter(|m| tall.contains(&m.0))
+        .map(|m| m.1)
+        .collect();
+    let (all_mean, tall_mean) = (
+        mean(all.iter().map(|m| m.1)),
+        mean(tall_moves.iter().copied()),
+    );
+    let max = all.iter().map(|m| m.1).fold(0.0, f64::max);
+    assert!(all_mean <= 4.0, "{all_mean}");
+    assert!(tall_mean <= 4.0, "{tall_mean}");
+    assert!(max <= 16.0, "{max}");
+}
+
+#[test]
+fn an_incremental_start_spreads_a_block_of_cells_of_two_rows() {
+    let (mut p, tall) = spread_tall(0.1);
+    let (cx, cy) = (
+        f64::from(p.region.lo.x + p.region.hi.x) / 2.0,
+        f64::from(p.region.lo.y + p.region.hi.y) / 2.0,
+    );
+    let (w, h) = (p.region.width() as f64, p.region.height() as f64);
+    let within = |m: &PlaceModel, i: usize, share: f64| {
+        (f64::from(m.objs.at[i].x) - cx).abs() <= share * w
+            && (f64::from(m.objs.at[i].y) - cy).abs() <= share * h
+    };
+    let before = p.clone();
+    let mut block = Vec::new();
+    for i in 0..p.objs.len() {
+        if p.objs.movable[i] && within(&before, i, 0.15) {
+            let x = cx + (f64::from(p.objs.at[i].x) - cx) / 2.0;
+            let y = cy + (f64::from(p.objs.at[i].y) - cy) / 2.0;
+            p.objs.at[i].x = sc_kernel::round_dbu(x).unwrap();
+            p.objs.at[i].y = sc_kernel::round_dbu(y).unwrap();
+            block.push(i);
+        }
+    }
+    let tall_in: Vec<usize> = block.iter().copied().filter(|i| tall.contains(i)).collect();
+    assert!(tall_in.len() >= 10, "{}", tall_in.len());
+    let k = GlobalKnobs::default();
+    let k0 = GlobalKnobs { max_iters: 0, ..k };
+    let tau0 = run(&p, Init::Incremental, &k0, None).0.unwrap().tau;
+    assert!(tau0 > 1.5 * k.overflow_stop, "{tau0}");
+    let (r, _, _, _) = run(&p, Init::Incremental, &k, None);
+    let r = r.unwrap();
+    assert!(r.mixed.is_none());
+    assert!(r.tau <= k.overflow_stop, "{}", r.tau);
+    let all = moves(&p, &r);
+    let inside_tall = mean(all.iter().filter(|m| tall_in.contains(&m.0)).map(|m| m.1));
+    let far: Vec<&(usize, f64)> = all.iter().filter(|m| !within(&before, m.0, 0.35)).collect();
+    let far_mean = mean(far.iter().map(|m| m.1));
+    let far_tall = mean(far.iter().filter(|m| tall.contains(&m.0)).map(|m| m.1));
+    assert!(far.len() > 100, "{}", far.len());
+    assert!(
+        inside_tall >= 3.0 * far_mean,
+        "{inside_tall} and {far_mean}"
+    );
+    assert!(
+        inside_tall >= 3.0 * far_tall,
+        "{inside_tall} and {far_tall}"
+    );
+}
+
+#[test]
+fn the_bin_of_a_point_is_the_bin_of_the_maps() {
+    // The centre of every bin is in that bin (the order of the maps, `x` first), and a point
+    // outside the grid gives the nearest bin.
+    let m = synth(300);
+    let k = GlobalKnobs::default();
+    let d = Density::new(&m, &plan(&m, &k).unwrap(), &k).unwrap();
+    let n = d.bins();
+    assert!(n >= 4, "{n}");
+    for b in 0..n * n {
+        let (x, y) = d.bin_centre(b);
+        assert_eq!(d.bin_at(x, y), b);
+    }
+    let (x1, y0) = (d.bin_centre(n * n - 1).0, d.bin_centre(0).1);
+    assert_eq!(d.bin_at(x1 + 1e9, y0 - 1e9), (n - 1) * n);
+    assert_eq!(d.bin_at(-1e9, 1e9), n - 1);
 }
 
 /// The peak density of a run that stops at once (`max_iters` 0) is the largest bin of a density

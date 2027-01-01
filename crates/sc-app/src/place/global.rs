@@ -40,6 +40,9 @@ pub enum GlobalInit {
     Center,
     /// The committed positions.
     Current,
+    /// The committed positions, kept where their bins are not over-full: the start for a
+    /// placement that was spread before and then changed where it stands.
+    Incremental,
 }
 
 /// The parameters of `place.global`.
@@ -140,7 +143,7 @@ impl Command<Ctx> for PlaceGlobalCmd {
         )
         .with_description(
             "Places the movable standard cells by minimising a smooth wirelength plus a density penalty (ePlace, Lu et al., ACM TODAES 2015) with Nesterov's method. A design with a movable object taller than a row, a macro, is placed in mixed size (ePlace-MS, Lu et al., IEEE TCAD 2015): the macros are legalised by annealing and then fixed while the standard cells are placed again.\n\n\
-            `init` is `center` (every cell at the centre of the region with a little noise) or `current` (the committed positions). A run from committed positions that are at the stop already moves nothing (`PLC0420`): a placement whose result is placed again, with the I/O pins placed in between, stops early (`place.global.overflow_stop` 0.5). The run stops when the density overflow is at most `place.global.overflow_stop`, or after `place.global.max_iters` iterations (`PLC0401`).\n\n\
+            `init` is `center` (every cell at the centre of the region with a little noise), `current` (the committed positions) or `incremental` (the committed positions of a placement that was spread before and then changed where it stands, as by `optimize`: the cells in bins that are not over-full stay near where they are, and the over-full bins are spread). With `incremental` the fillers fill the whole whitespace and the cells keep their sizes, so `place.global.target_density` and the routability passes are not read; the fillers first move alone for `place.global.filler_iters` iterations, and the first penalty factor balances the wirelength and the density force of the cells in bins that are not over-full (`PLC0421` gives the overflow of the start, the iterations and how far the cells moved; a movable standard cell of several rows is placed like any cell, and a design with a movable block, an object taller than a row that is no standard cell, is `PLC0422`). A run from committed positions that are at the stop already moves nothing (`PLC0420`): a placement whose result is placed again, with the I/O pins placed in between, stops early (`place.global.overflow_stop` 0.5). The run stops when the density overflow is at most `place.global.overflow_stop`, or after `place.global.max_iters` iterations (`PLC0401`).\n\n\
             A design with a movable object taller than a row is placed in mixed size: every object is placed to `place.global.overflow_stop`, the macros are legalised by simulated annealing with the knobs `place.mlg.*` (`PLC0502` if macros still overlap, `PLC0503` for a macro that cannot sit on the rows), `place.global.filler_iters` iterations place the fillers alone, and the standard cells are placed again with the macros fixed, to `place.global.cgp_overflow_stop` (`PLC0504` at the iteration limit). The macros are committed on rows and sites. Their metrics are `place.mlg.*`, `place.global.filler.*` and `place.global.cgp.*`.\n\n\
             The metrics `place.global.hpwl`, `place.global.overflow`, `place.global.lambda` and `place.global.backtracks` carry the iteration number. `place.global.work` is the work of the solver in work units, and `place.hpwl.dbu` is the wirelength of the committed positions.\n\n\
             With `place.timing.enabled` the nets are weighted by timing criticality (DREAMPlace 4.0, Liao et al., DATE 2022 and IEEE TCAD 2023). From the first iteration that starts at a density overflow of at most `place.timing.start_overflow` (and not before iteration `place.timing.start_iter`) on, every `place.timing.interval` iterations, the placement is timed with the Steiner wire model (whatever `timing.wire` says; the `timing.*` and `wire.*` knobs apply), and the log weight of each net moves by a velocity that mixes the old velocity (`place.timing.alpha`) and the criticality of the net: only the worst share of the constrained nets (`place.timing.net_share`) is critical, from 0 at the slack of the best net outside the share to 1 at the worst slack. A weight stops at `place.timing.weight_max`. The metrics `place.timing.wns`, `place.timing.tns`, `place.timing.weighted`, `place.timing.capped`, `place.timing.critical`, `place.timing.threshold` and `place.timing.rank` (the mean weight of the nets with criticality 0.9 or more over that of the nets with criticality 0.45 to 0.55) carry the iteration (in mixed size the second phase uses `place.timing.cgp.` instead of `place.timing.`, and the schedule restarts there). `place.timing.work` is the work of the timer, which `place.global.work` and the work budget include. A design with no constraints is placed without weights and gives the note `PLC0807`; `PLC0802`, `PLC0803` (no phase reached `start_iter`), `PLC0805` (no iteration from there on started at `start_overflow`) and `PLC0806` (every update saw a worst setup slack of zero or more) warn when no weight can change, and `PLC0804` notes that a `timing.wire` set to `none` is not used. The timer reads the `timing` and `wire` knobs of the step. A port with no I/O pin has no place for the timer: the run stops with `TIM0401`, so the pins are placed first (`floorplan.place_pins`). With `place.routability.enabled` too, every inflation round times again at the positions it starts from.\n\n\
@@ -183,7 +186,7 @@ place.global -init center -label global
         ]})
         .with_plain_strings(&["min_layer", "max_layer"])
         .with_see_also(&["place.legalize", "place.check", "floorplan.init"])
-        .with_diagnostics(&["PLC0401", "PLC0420", "PLC0402", "PLC0403", "PLC0409", "PLC0410", "PLC0412", "PLC0413", "PLC0416", "PLC0417", "PLC0904", "PLC0905", "PLC0906", "PLC0502", "PLC0503", "PLC0504", "PLC0802", "PLC0803", "PLC0804", "PLC0805", "PLC0806", "PLC0807", "KRN0002", "KRN0003"])
+        .with_diagnostics(&["PLC0401", "PLC0420", "PLC0421", "PLC0422", "PLC0402", "PLC0403", "PLC0409", "PLC0410", "PLC0412", "PLC0413", "PLC0416", "PLC0417", "PLC0904", "PLC0905", "PLC0906", "PLC0502", "PLC0503", "PLC0504", "PLC0802", "PLC0803", "PLC0804", "PLC0805", "PLC0806", "PLC0807", "KRN0002", "KRN0003"])
         .with_phases(&["model", "density", "global", "commit"])
         .with_optional_phases(&["timer", "mlg", "filler", "cgp", "congestion.estimate.rudy", "congestion.estimate.pattern", "congestion.estimate.global"])
         .with_progress(&[
@@ -240,11 +243,8 @@ place.global -init center -label global
         } else {
             None
         };
+        let init = start_of(p.init, &mut knobs);
         default_routability(ctx, &p, &snap, &model, &mut knobs);
-        let init = match p.init {
-            GlobalInit::Center => Init::Center,
-            GlobalInit::Current => Init::Current,
-        };
         let dynamic = weigher.as_mut().map(|w| w as &mut dyn NetWeigher);
         let routable = knobs.routability.rounds_for(knobs.overflow_stop);
         let tiles_given = p.tile_um.is_some() && p.min_layer.is_some() && p.max_layer.is_some();
@@ -386,6 +386,19 @@ fn congestion_overflow(
         frac_bits: DEMAND_FRAC_BITS,
     };
     Ok(overflow_stats(cap, demand, model.dbu_per_um).overflow_um)
+}
+
+/// The start of the engine for the param `init`. An incremental start takes no routability pass
+/// and no target density (`PLC0421`): `knobs` become those of `GlobalKnobs::incremental`.
+fn start_of(init: GlobalInit, knobs: &mut sc_place::knobs::GlobalKnobs) -> Init {
+    match init {
+        GlobalInit::Center => Init::Center,
+        GlobalInit::Current => Init::Current,
+        GlobalInit::Incremental => {
+            *knobs = knobs.incremental();
+            Init::Incremental
+        }
+    }
 }
 
 /// The blockers of the capacity of the params, built once: the layers from `min_layer` to
@@ -793,6 +806,54 @@ mod tests {
         let e = super::capacity(&snap, &model, &p, &mut env).unwrap_err();
         assert_eq!(e.code().as_str(), "PLC0413");
         assert!(e.message.contains("no library"), "{}", e.message);
+    }
+
+    #[test]
+    fn incremental_start_reads_no_routability_knob_and_says_what_it_did() {
+        // With the passes asked for and no grid in the step, a start from `center` is `PLC0410`
+        // (the test above). The incremental start does not read the knob: it runs, and the
+        // tiny design, spread as loaded, stays where it is.
+        let reg = standard();
+        let (mut ctx, _dir) = loaded(&reg);
+        ctx.env.knobs.insert(
+            "place.routability.enabled".into(),
+            sc_api::knob::KnobValue::Bool(true),
+        );
+        ctx.env.knobs.mark_given("place.routability.enabled");
+        let before = ctx.db.snapshot();
+        let _ = ctx.env.events.take_sorted();
+        let out = run(
+            &reg,
+            "place.global",
+            &mut ctx,
+            json!({"init": "incremental"}),
+        )
+        .unwrap();
+        assert_eq!(out["iters"], 0);
+        let (d, _) = ctx.env.events.take_sorted();
+        let codes: Vec<String> = d
+            .iter()
+            .map(|(_, _, d)| d.code().as_str().to_owned())
+            .collect();
+        assert!(codes.iter().any(|c| c == "PLC0421"), "{codes:?}");
+        assert!(!codes.iter().any(|c| c == "PLC0419"), "{codes:?}");
+        let note = &d
+            .iter()
+            .find(|(_, _, d)| d.code().as_str() == "PLC0421")
+            .unwrap()
+            .2;
+        assert!(
+            note.message
+                .ends_with("no cell moved; cells moved 0.0 DBU on average and at most 0.0 DBU"),
+            "{}",
+            note.message
+        );
+        let after = ctx.db.snapshot();
+        let (d0, d1) = (&before.design, &after.design);
+        for i in 0..d0.insts.len() {
+            assert_eq!(d0.insts.x.get(i), d1.insts.x.get(i));
+            assert_eq!(d0.insts.y.get(i), d1.insts.y.get(i));
+        }
     }
 
     #[test]

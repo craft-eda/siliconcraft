@@ -1045,6 +1045,15 @@ issues = [190, 494]
 note = "`place.global`"
 
 [[capability]]
+guide = "placement/global-placement#incremental-placement"
+name = "Incremental start of global placement"
+need = "Spread the over-full regions of a placement that was changed in place, and keep the other cells"
+reference = "gpl `-incremental`"
+status = "done"
+issues = []
+note = "`place.global` with `init = \"incremental\"`: the fillers fill the whole whitespace, the cells keep their sizes, and the cells in bins that are not over-full stay near where they are. Standard cells of several rows are placed as cells; a design with a movable block is refused."
+
+[[capability]]
 guide = "placement/legalisation-and-detailed-placement#legalisation"
 name = "Legalisation (Abacus)"
 need = "Row and site legalisation"

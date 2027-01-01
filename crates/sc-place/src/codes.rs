@@ -162,6 +162,10 @@ pub const DENSITY_DEFAULT: Code = Code::note("PLC0418");
 pub const ROUTABILITY_DEFAULT_OFF: Code = Code::note("PLC0419");
 /// Global placement from the committed positions had nothing to do.
 pub const START_SPREAD: Code = Code::note("PLC0420");
+/// What the incremental start of a global placement did.
+pub const INCREMENTAL_START: Code = Code::note("PLC0421");
+/// An incremental start was asked for a design with a movable block.
+pub const INCREMENTAL_MACRO: Code = Code::error("PLC0422");
 
 /// A knob of mixed-size placement is out of range.
 pub const BAD_MIXED_KNOB: Code = Code::error("PLC0501");
@@ -543,7 +547,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: START_SPREAD,
         summary: "global placement started at its stop and moved nothing",
-        explanation: "Global placement started from the committed positions (`init` is `current`), whose density overflow is already at most `place.global.overflow_stop`, so it ran no iteration: no cell moved, whatever changed since the placement before (I/O pins, net weights). To place again with the new pins, stop the placement before the pins early (`place.global.overflow_stop` 0.5 for that call), or start with `init` `center`. The message gives the overflow and the stop. Severity: note.",
+        explanation: "Global placement started from the committed positions (`init` is `current` or `incremental`), whose density overflow is already at most `place.global.overflow_stop`, so it ran no iteration: no cell moved, whatever changed since the placement before (I/O pins, net weights). To place again with the new pins, stop the placement before the pins early (`place.global.overflow_stop` 0.5 for that call), or start with `init` `center`. The message gives the overflow and the stop. Severity: note.",
+    },
+    CodeInfo {
+        code: INCREMENTAL_START,
+        summary: "what the incremental start of global placement did",
+        explanation: "Global placement started from the committed positions with `init` `incremental`. The fillers fill the whole whitespace (density 1) and the cells keep their sizes, so `place.global.target_density` and the routability passes of `place.routability` are not read. The message gives the density overflow of the committed positions, the stop, the iterations of the fillers alone and of the cells, how many cells gave the first penalty factor (the cells in bins that are not over-full, or all cells when those have no wirelength force or no density force), and the mean and the largest distance a cell moved in DBU. A movable standard cell of several rows is placed like any cell, with its area as its charge. With an overflow at or below `place.global.overflow_stop` no cell moved. Severity: note.",
+    },
+    CodeInfo {
+        code: INCREMENTAL_MACRO,
+        summary: "an incremental start cannot place a movable block",
+        explanation: "`place.global` was started with `init` `incremental` on a design that has a movable object taller than a row that is not a standard cell (a block, such as a memory macro). Mixed-size placement legalises such objects by annealing, which does not keep a placement. A movable standard cell of several rows is not refused: it is placed like any cell. Nothing is placed. The message gives the number of movable blocks. Fix the blocks first (`floorplan.place_macros`, or a first `place.global` and then status fixed), or start with `init` `current`. Severity: error.",
     },
     CodeInfo {
         code: MAX_BACKTRACKS,
