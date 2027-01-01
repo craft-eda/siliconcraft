@@ -5,14 +5,15 @@
 //! of its item. An expression with that value can be shared by several stores, so each of them
 //! makes it for itself.
 
-use downto::design::{DesignUnit, ExprId, ProcessOrigin, TypeId};
+use downto::design::{DesignUnit, ExprId, ObjectId, ProcessOrigin, TypeId};
 use downto::word::{
     Arm, Clock, Driven, Edge, EdgeDirection, ExprKind, Initial, Item, ItemKind, StateId, WordUnit,
 };
+use sc_core::copy_name::fresh_copy_name;
 use sc_word::{
     Bits, NameStep, OpKind, OpSpec, Reset, ResetKind, ValueId, name_of_bits, quote_name,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use super::emit::{Leaf, Place, is_meta};
@@ -37,6 +38,8 @@ pub(super) struct Stores {
     /// For each process, how many process statements are before it. A concurrent statement has no
     /// variable that stores.
     statements: Vec<usize>,
+    /// The name of each signal and variable that stores, with no step to a part of it.
+    names: BTreeMap<ObjectId, String>,
 }
 
 /// What an asynchronous branch does with a bit.
@@ -91,6 +94,7 @@ impl Stores {
                     Some(before)
                 })
                 .collect(),
+            names: BTreeMap::new(),
         }
     }
 
@@ -131,8 +135,9 @@ pub(super) fn used(item: &Item) -> Vec<(ExprId, Copied)> {
 }
 
 impl<'a> Body<'_, 'a> {
-    /// Adds the nets of the states.
+    /// Adds the nets of the states, and names what stores.
     pub(super) fn declare_states(&mut self) {
+        self.stores.names = self.store_names();
         self.stores.first = id(self.nets.len());
         for state in &self.word.states {
             let name = self.word.object(self.du, state.variable).name.as_str();
@@ -147,6 +152,52 @@ impl<'a> Body<'_, 'a> {
             };
             self.nets.push(net);
         }
+    }
+
+    /// A signal has the labels of the blocks around it before its name, and a variable the number
+    /// of its process. A label can read as another one or as such a number, so of several stores
+    /// with one name the first declaration has it, and each other one that of a copy.
+    fn store_names(&self) -> BTreeMap<ObjectId, String> {
+        let mut own: BTreeMap<ObjectId, String> = BTreeMap::new();
+        for item in &self.word.items {
+            if !matches!(
+                item.kind,
+                ItemKind::Register { .. } | ItemKind::Latch { .. }
+            ) {
+                continue;
+            }
+            let (id, process) = match item.target.of {
+                Driven::Object(object) => (object, None),
+                Driven::State(state) => {
+                    let state = &self.word.states[state.index()];
+                    (state.variable, Some(state.process))
+                }
+                Driven::Global(_) => continue,
+            };
+            own.entry(id).or_insert_with(|| {
+                let of = self.word.object(self.du, id);
+                if let Some(process) = process {
+                    let number = self.stores.statements[process.index()];
+                    return format!("p{number}${}", of.name);
+                }
+                let blocks = prefix(&self.du.unit.regions, &self.stores.ordinals, of.region);
+                format!("{blocks}{}", of.name)
+            });
+        }
+        let mut taken: BTreeSet<String> = own.values().cloned().collect();
+        let mut copies: BTreeMap<String, u32> = BTreeMap::new();
+        for name in own.values_mut() {
+            match copies.get_mut(name) {
+                None => {
+                    copies.insert(name.clone(), 1);
+                }
+                Some(next) => {
+                    *name = fresh_copy_name(name, next, |n| taken.contains(n));
+                    taken.insert(name.clone());
+                }
+            }
+        }
+        own
     }
 
     /// The lowest bit of each register of an item but the first one.
@@ -317,7 +368,7 @@ impl<'a> Body<'_, 'a> {
     fn hold(&mut self, roots: &[ExprId], held: Val) -> Vec<usize> {
         self.stores.held = Some(held);
         let mut found = Vec::new();
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen = BTreeSet::new();
         let mut operands = roots.to_vec();
         while let Some(expr) = operands.pop() {
             if self.stores.is_held(expr.index()) && seen.insert(expr.index()) {
@@ -546,21 +597,15 @@ impl<'a> Body<'_, 'a> {
         elem: Option<u32>,
         at: Place<'_>,
     ) -> R<String> {
-        let (base, object, part) = match item.target.of {
-            Driven::Object(object) => {
-                let of = self.word.object(self.du, object);
-                let blocks = prefix(&self.du.unit.regions, &self.stores.ordinals, of.region);
-                (format!("{blocks}{}", of.name), of, &item.target.part)
-            }
+        let (id, part) = match item.target.of {
+            Driven::Object(object) => (object, &item.target.part),
             Driven::State(state) => {
                 let state = &self.word.states[state.index()];
-                let of = self.word.object(self.du, state.variable);
-                let process = self.stores.statements.get(state.process.index());
-                let name = format!("p{}${}", process.ok_or(Stop)?, of.name);
-                (name, of, &state.part)
+                (state.variable, &state.part)
             }
             Driven::Global(_) => return Err(Stop),
         };
+        let object = self.word.object(self.du, id);
         let whole = object.ty.known().and_then(|ty| self.types.get(ty.index()));
         let Some((first, whole)) = whole.and_then(|whole| match whole {
             Entry::Known(whole) => Some((whole.part(part)?.0 + low, whole)),
@@ -570,6 +615,7 @@ impl<'a> Body<'_, 'a> {
             return self.refuse(at, text);
         };
         // A comma is quoted with the steps.
+        let base = self.stores.names.get(&id).ok_or(Stop)?;
         let quoted = base.split(',').map(|text| {
             let mut out = String::new();
             quote_name(text, &mut out);

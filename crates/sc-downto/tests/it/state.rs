@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
 use sc_downto::NoteKind;
+use sc_word::WordIr;
 use std::fmt::Write as _;
 
 use crate::machine::Machine;
@@ -174,6 +175,32 @@ fn a_branch_sets_some_rows_of_a_memory_and_keeps_the_others() {
             (&[("c", 1)], &[("q", 0b00_01_11)]),
             (&[("c", 0), ("r", 0), ("a", 2), ("d", 1)], &[]),
             (&[("c", 1)], &[("q", 0b01_01_11)]),
+        ],
+    );
+}
+
+/// A branch that sets a part of a row cuts the array inside that row. The value comes through a
+/// signal with a constant as its value.
+#[test]
+fn a_branch_sets_a_part_of_a_row() {
+    check(
+        "c, r, s : in std_ulogic; a : in natural range 0 to 1;
+         d : in std_ulogic_vector(2 downto 0); q : out std_ulogic_vector(5 downto 0)",
+        "type rows is array (0 to 1) of std_ulogic_vector(2 downto 0);
+         signal m : rows; signal one : std_ulogic_vector(1 downto 0);",
+        "one <= \"01\";
+         process (c, r, s, one) begin if r then m(0) <= \"110\"; elsif s then m(1)(2 downto 1) <= one(0) & '1';
+           elsif rising_edge(c) then m(a) <= d; end if; end process;
+         q <= m(1) & m(0);",
+        &[
+            (&[("r", 1), ("s", 1)], &[("q", 0b000_110)]),
+            (&[("r", 0)], &[("q", 0b110_110)]),
+            (&[("c", 1), ("a", 1), ("d", 1)], &[("q", 0b110_110)]),
+            (&[("c", 0), ("s", 0)], &[("q", 0b110_110)]),
+            (&[("c", 1)], &[("q", 0b001_110)]),
+            (&[("s", 1)], &[("q", 0b111_110)]),
+            (&[("c", 0), ("s", 0), ("a", 0)], &[("q", 0b111_110)]),
+            (&[("c", 1)], &[("q", 0b111_001)]),
         ],
     );
 }
@@ -524,6 +551,14 @@ fn the_recorded_state_machine_has_the_same_steps() {
     assert!((20..380).contains(&busy), "{busy}");
 }
 
+/// The names of the registers and latches in their order.
+fn stores(ir: &WordIr) -> Vec<String> {
+    let all = ops(ir).into_iter();
+    let all = all.filter(|op| op.contains("reg \"") || op.contains("latch \""));
+    all.filter_map(|op| Some(op.split_once('"')?.1.split_once("\" ")?.0.to_owned()))
+        .collect()
+}
+
 /// A variable that stores has the number of its process before its name.
 #[test]
 fn a_store_has_the_declared_name_of_its_bits() {
@@ -541,11 +576,7 @@ fn a_store_has_the_declared_name_of_its_bits() {
          end generate;",
     );
     let found = run("top", &text);
-    let mut names: Vec<String> = ops(&found.ir)
-        .iter()
-        .filter(|op| op.contains("reg \"") || op.contains("latch \""))
-        .filter_map(|op| Some(op.split_once('"')?.1.split_once("\" ")?.0.to_owned()))
-        .collect();
+    let mut names = stores(&found.ir);
     names.sort();
     assert_eq!(
         names,
@@ -556,6 +587,110 @@ fn a_store_has_the_declared_name_of_its_bits() {
             "g_0$n[5]",
             "p0$v[3:0]",
             "q[0:3]",
+        ]
+    );
+}
+
+/// A label can read as the number of a process or of a generated block. The first declaration has
+/// the name then, and the others that of a copy that nothing else has.
+#[test]
+fn two_stores_with_the_same_name_get_names_of_their_own() {
+    let process = |target: &str, value: &str| {
+        format!(
+            "process (c) begin if rising_edge(c) then {target} <= {value}; end if; end process;"
+        )
+    };
+    let variable = "process (c) variable v : std_ulogic; begin
+        if rising_edge(c) then q(0) <= v; v := d; end if; end process;";
+    let signal = |label: &str, rest: &str, q: u32, value: &str| {
+        format!(
+            "{label} signal v : std_ulogic; {rest} begin {} q({q}) <= v;",
+            process("v", value)
+        )
+    };
+    let generated = signal("g : for i in 3 to 3 generate", "", 0, "d");
+    for (body, names) in [
+        (
+            format!(
+                "{variable} {} end block;",
+                signal("p0 : block", "", 1, "not d")
+            ),
+            ["p0$v", "p0$v_1", "q[0]"].as_slice(),
+        ),
+        (
+            format!(
+                "{} end block; {variable}",
+                signal("p1 : block", "", 1, "not d")
+            ),
+            &["p0$v", "p1$v", "q[0]"],
+        ),
+        (
+            format!(
+                "{generated} end generate; {} end block;",
+                signal("g_0 : block", "", 1, "not d")
+            ),
+            &["g_0$v", "g_0$v_1"],
+        ),
+        (
+            format!(
+                "{generated} end generate;
+                 {} {} q(2) <= v_1; end block;",
+                signal("g_0 : block", "signal v_1 : std_ulogic;", 1, "not d"),
+                process("v_1", "d")
+            ),
+            &["g_0$v", "g_0$v_1", "g_0$v_2"],
+        ),
+        // One that is no store needs no name.
+        (
+            format!(
+                "{generated} end generate; g_0 : block signal v : std_ulogic; begin v <= d; q(1) <= v; end block;"
+            ),
+            &["g_0$v"],
+        ),
+    ] {
+        let text = top(
+            "c, d : in std_ulogic; q : out std_ulogic_vector(2 downto 0)",
+            "",
+            &body,
+        );
+        let found = run("top", &text);
+        let mut all = stores(&found.ir);
+        all.sort();
+        assert_eq!(all, names, "{text}");
+        let mut machine = Machine::new(&found.ir);
+        machine.set("d", 1);
+        machine.step();
+        machine.set("c", 1);
+        machine.step();
+        machine.set("c", 0);
+        machine.step();
+        machine.set("c", 1);
+        machine.step();
+        let bits = machine.bits("q");
+        assert_eq!(bits[0], Some(true), "{text}");
+        let is_inverted = body.contains("not d");
+        assert_eq!(bits[1], Some(!is_inverted), "{text}");
+    }
+}
+
+/// An element of a record port is a port of its own, and an extended identifier keeps its
+/// backslashes, so the two never have one name.
+#[test]
+fn a_port_that_is_named_as_an_element_of_another_has_its_own_name() {
+    let text = "package pack is type pair is record a, b : ieee.std_logic_1164.std_ulogic; end record; end;
+         library ieee; use ieee.std_logic_1164.all; use work.pack.all;
+         entity top is port (r : in pair; \\r.a\\ : in std_ulogic; q : out pair; \\q.a\\ : out std_ulogic); end;
+         architecture rtl of top is begin q.a <= \\r.a\\; q.b <= r.b; \\q.a\\ <= r.a; end;";
+    let found = run("top", &format!("library ieee;\n{text}"));
+    assert_eq!(
+        ops(&found.ir),
+        [
+            r#"%0 = input "r.a" : i1"#,
+            r#"%1 = input "r.b" : i1"#,
+            r#"%2 = input "\\r.a\\" : i1"#,
+            r#"output "q.a" %2"#,
+            r#"output "q.b" %1"#,
+            r#"output "\\q.a\\" %0"#,
         ]
     );
 }
@@ -571,6 +706,15 @@ fn a_store_without_a_form_is_refused() {
         (
             "process (c, r, s) begin if r then q <= s; elsif rising_edge(c) then q <= d; end if;
              end process;",
+            "asynchronous value that is not constant",
+        ),
+        // The bits of the register itself, but not each in its place.
+        (
+            "b : block signal v : std_ulogic_vector(1 downto 0); begin
+               process (c, r, v) begin if r then v <= v(0) & v(1);
+                 elsif rising_edge(c) then v <= d & e; end if; end process;
+               q <= v(1) xor v(0);
+             end block;",
             "asynchronous value that is not constant",
         ),
         (
@@ -865,6 +1009,35 @@ fn the_wait_before_the_first_run_of_an_asynchronous_branch_is_noted() {
         let text = "the wait before the first run of a process has no effect on the logic";
         assert!(notes.iter().all(|n| n.message == text), "{notes:#?}");
     }
+}
+
+/// The array stays one also where only the last choice has a part of it replaced.
+#[test]
+fn a_memory_that_is_cleared_is_an_array() {
+    let text = top(
+        "c, r : in std_ulogic; a : in natural range 0 to 3; d : in std_ulogic_vector(1 downto 0);
+         q : out std_ulogic_vector(1 downto 0)",
+        "type rows is array (0 to 3) of std_ulogic_vector(1 downto 0); signal m : rows;",
+        "process (c) begin if rising_edge(c) then
+           if r then m <= (others => \"10\"); else m(a) <= d; end if; end if; end process;
+         q <= m(a);",
+    );
+    assert_eq!(
+        ops(&run("top", &text).ir),
+        [
+            "%0 = input \"c\" : i1",
+            "%1 = input \"r\" : i1",
+            "%2 = input \"a\" : i2",
+            "%3 = input \"d\" : i2",
+            "%4 = const 0xaa : i8",
+            "%5 = array_get %9, %2 : i2",
+            "%6 = array_inject %9, %2, %3 : !array<4 x i2>",
+            "%7 = bitcast %4 : !array<4 x i2>",
+            "%8 = mux %1, %7, %6 : !array<4 x i2>",
+            "%9 = reg \"m[0:3][1:0]\" %0, %8 : !array<4 x i2>",
+            "output \"q\" %5",
+        ]
+    );
 }
 
 /// A case with an array of several rows is a choice of arrays, so the memory is never one word.
