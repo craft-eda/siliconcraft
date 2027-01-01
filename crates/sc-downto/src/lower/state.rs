@@ -35,7 +35,8 @@ pub(super) struct Stores {
     held: Option<Val>,
     /// For each region, which block of its `for` generate statement it is.
     ordinals: Vec<usize>,
-    /// For each process, how many process statements are before it. A concurrent statement has no
+    /// For each process, how many process statements are before it in the order of elaboration,
+    /// where the processes of a block come before the blocks in it. A concurrent statement has no
     /// variable that stores.
     statements: Vec<usize>,
     /// The name of each signal and variable that stores, with no step to a part of it.
