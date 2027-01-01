@@ -2019,13 +2019,12 @@ pub(super) fn fix_line_ends(
             };
             let have = rect_of(a, c);
             let need = kit.tech.line_end_metal_of(
-                lib,
+                (lib, kit.masks.pad(info.lib, v.at)),
                 usize::from(cut_lib),
                 cut,
                 have,
                 along,
                 &near,
-                kit.masks.pad(info.lib, v.at),
             );
             let n = turn(need).0;
             if need == have {

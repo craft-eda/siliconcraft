@@ -1066,13 +1066,12 @@ impl WindowGraph {
             // the pad itself without such a rule.
             let ended = |cut_lib: u16, cut: Rect, pad: Rect| {
                 kit.tech.line_end_metal_of(
-                    lib,
+                    (lib, line_mask),
                     usize::from(cut_lib),
                     cut,
                     pad,
                     Axis::along(info.horizontal),
                     &|_| false,
-                    line_mask,
                 )
             };
             // The pad of the via above, whose site is on this layer.

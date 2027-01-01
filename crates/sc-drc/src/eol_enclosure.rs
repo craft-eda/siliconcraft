@@ -202,25 +202,20 @@ impl Tech {
         along: Axis,
         near: &dyn Fn(Dbu) -> bool,
     ) -> Rect {
-        self.line_end_metal_of(metal, cut_layer, cut, have, along, near, None)
+        self.line_end_metal_of((metal, None), cut_layer, cut, have, along, near)
     }
 
-    /// [`Tech::line_end_metal`] for metal of the mask `mask`: on a layer whose masks are read
+    /// [`Tech::line_end_metal`] for metal of the routing layer `metal` and of the mask `mask`: on a layer whose masks are read
     /// and with a known mask, a `MASK n` rule counts only for mask `n`, as in the check.
     #[must_use]
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "what line_end_metal takes and the mask"
-    )]
     pub fn line_end_metal_of(
         &self,
-        metal: usize,
+        (metal, mask): (usize, Mask),
         cut_layer: usize,
         cut: Rect,
         have: Rect,
         along: Axis,
         near: &dyn Fn(Dbu) -> bool,
-        mask: Mask,
     ) -> Rect {
         if self
             .layers

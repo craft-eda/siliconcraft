@@ -916,13 +916,12 @@ fn the_line_end_enclosure_of_one_mask_lengthens_metal_of_that_mask() {
     let (cut, have) = (rect(0, 0, 100, 100), rect(-20, 0, 120, 100));
     let grown = |mask| {
         t.line_end_metal_of(
-            usize::from(M1),
+            (usize::from(M1), NonZeroU8::new(mask)),
             usize::from(V1),
             cut,
             have,
             Axis::X,
             &|_| false,
-            NonZeroU8::new(mask),
         )
     };
     assert_eq!(grown(1), have);
