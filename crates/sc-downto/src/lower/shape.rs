@@ -128,6 +128,16 @@ impl Shape {
         }
     }
 
+    /// The index of the element in the lowest bits of an array with the range `dim`, and whether
+    /// the indexes go up from there.
+    pub(super) fn origin(&self, dim: Dim) -> (i64, bool) {
+        let (left, right) = (i64::from(dim.left), i64::from(dim.right));
+        match self {
+            Self::Vector { .. } => (right, left > right),
+            _ => (left, left < right),
+        }
+    }
+
     /// The lowest bit and the shape of the element at `index`.
     pub(super) fn at(&self, index: i64) -> Option<(u32, Rc<Self>)> {
         let place = self.dim()?.position(index)?;

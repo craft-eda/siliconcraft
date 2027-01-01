@@ -1,7 +1,8 @@
 //! Facts of VHDL that do not depend on the form that the design is mapped to: the values of the
 //! logic type, the classes and index ranges of types, and the operators by name.
 
-use downto::design::{BaseType, Bounds, DesignUnit, Range};
+use downto::design::{BaseType, Bounds, DesignUnit, Range, Region, RegionId, RegionKind};
+use std::collections::BTreeMap;
 
 /// The position numbers of `std_ulogic` that have the value 0 or 1 of a driven bit.
 pub(crate) const LOGIC_ZERO: u8 = 2;
@@ -75,6 +76,16 @@ impl Dim {
         })
     }
 
+    /// The index at a distance from the left bound.
+    pub(crate) fn index(&self, position: u32) -> i64 {
+        let (left, position) = (i64::from(self.left), i64::from(position));
+        if self.left <= self.right {
+            left + position
+        } else {
+            left - position
+        }
+    }
+
     /// The distance of index `i` from the left bound.
     pub(crate) fn position(&self, i: i64) -> Option<u32> {
         let (l, r) = (i64::from(self.left), i64::from(self.right));
@@ -128,6 +139,45 @@ pub(crate) fn base_name(du: &DesignUnit, base: BaseType) -> String {
         BaseType::UniversalInteger => "universal integer".to_owned(),
         BaseType::UniversalReal => "universal real".to_owned(),
     }
+}
+
+/// How many blocks of the same `for` generate statement are before each region.
+pub(crate) fn ordinals(regions: &[Region]) -> Vec<usize> {
+    let mut seen = BTreeMap::new();
+    regions
+        .iter()
+        .map(|r| {
+            if !matches!(r.kind, RegionKind::ForGenerate { .. }) {
+                return 0;
+            }
+            let count = seen
+                .entry((
+                    r.parent.map(RegionId::index),
+                    r.label.as_ref().map(ToString::to_string),
+                ))
+                .or_insert(0);
+            *count += 1;
+            *count - 1
+        })
+        .collect()
+}
+
+/// The names of the blocks around a declaration of `region`, each followed by `$`; a block of a
+/// `for` generate statement with its place in `ordinals`.
+pub(crate) fn prefix(regions: &[Region], ordinals: &[usize], region: RegionId) -> String {
+    let mut names = Vec::new();
+    let mut at = Some(region);
+    while let Some(id) = at {
+        let r = &regions[id.index()];
+        if let Some(label) = &r.label {
+            names.push(match r.kind {
+                RegionKind::ForGenerate { .. } => format!("{label}_{}$", ordinals[id.index()]),
+                _ => format!("{label}$"),
+            });
+        }
+        at = r.parent;
+    }
+    names.into_iter().rev().collect()
 }
 
 /// An ordinary relation.

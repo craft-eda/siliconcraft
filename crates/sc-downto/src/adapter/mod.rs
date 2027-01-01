@@ -234,7 +234,7 @@ impl<'a> Adapter<'a> {
             }
         }
         self.scan_attributes();
-        self.ordinals = structure::ordinals(&du.unit.regions);
+        self.ordinals = crate::vhdl::ordinals(&du.unit.regions);
         self.params();
         self.objects();
         self.blocks();

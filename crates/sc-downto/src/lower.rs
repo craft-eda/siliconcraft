@@ -15,8 +15,10 @@ mod nets;
 mod ops;
 mod packages;
 mod shape;
+mod state;
 mod survey;
 mod unit;
+mod update;
 
 use downto::design::{Design, SourceSpan};
 use downto::word::WordUnit;

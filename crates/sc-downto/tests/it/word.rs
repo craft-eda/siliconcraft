@@ -6,8 +6,7 @@
 
 use sc_downto::{Elaborated, Failure, Note, NoteKind, Options, Source, exchange, word};
 use sc_frontend::lower::{LowerOptions, lower};
-use sc_word::{OpKind, ValueId, VerifyOptions, WordIr};
-use std::collections::BTreeMap;
+use sc_word::{VerifyOptions, WordIr};
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -27,7 +26,7 @@ fn try_run(name: &str, text: &str) -> Result<Elaborated, Failure> {
 }
 
 /// The Word IR of `text`, which the verifier accepts.
-fn run(name: &str, text: &str) -> Elaborated {
+pub(crate) fn run(name: &str, text: &str) -> Elaborated {
     let found = try_run(name, text).unwrap_or_else(|e| panic!("{text}\n{e:#?}"));
     let regions = sc_db::Design::new().dp_regions.clone();
     let report = sc_word::verify(&found.ir, &regions, &VerifyOptions::structural(0));
@@ -43,7 +42,7 @@ fn print(ir: &WordIr) -> String {
 }
 
 /// The ops of the one module without their places.
-fn ops(ir: &WordIr) -> Vec<String> {
+pub(crate) fn ops(ir: &WordIr) -> Vec<String> {
     let text = print(ir);
     text.lines()
         .filter(|l| l.starts_with("  "))
@@ -52,20 +51,20 @@ fn ops(ir: &WordIr) -> Vec<String> {
 }
 
 /// An entity with these ports and this architecture.
-fn top(ports: &str, declarations: &str, body: &str) -> String {
+pub(crate) fn top(ports: &str, declarations: &str, body: &str) -> String {
     format!(
         "{HEAD}entity top is port ({ports}); end;
          architecture rtl of top is {declarations} begin {body} end;"
     )
 }
 
-fn of_frontend(path: &str) -> String {
+pub(crate) fn of_frontend(path: &str) -> String {
     let dir = std::env::var_os("CARGO_MANIFEST_DIR").expect("the test runs under cargo");
     let path = Path::new(&dir).join("../sc-frontend/tests").join(path);
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
-fn golden(name: &str) -> WordIr {
+pub(crate) fn golden(name: &str) -> WordIr {
     let text = of_frontend(&format!("vhdl_word/{name}.word"));
     let mut db = sc_db::Db::new();
     sc_word::parse(&text, name, &mut db.begin()).unwrap().0
@@ -87,12 +86,37 @@ fn a_recorded_case_has_the_same_outputs() {
     for name in [
         "alu_numeric_std",
         "case_match",
+        "counter",
+        "for_generate",
         "ignored_assert_after",
         "subprograms",
     ] {
         let found = run(name, &of_frontend(&format!("vhdl/{name}.vhd")));
         same(&golden(name), &found.ir);
     }
+}
+
+/// The rule for the signals that a concurrent assignment waits for goes into the expressions of an
+/// indexed name, but not into those in the prefix of a selected name (IEEE 1076-2008 10.2), so
+/// `downto` refuses `rdata <= mem(i).data;`. With a signal for the element the rest is compared.
+#[test]
+fn the_recorded_memory_of_records_has_the_same_outputs() {
+    let name = "records_arrays";
+    let text = of_frontend(&format!("vhdl/{name}.vhd"));
+    let read = "rdata <= mem(to_integer(unsigned(raddr))).data;";
+    let all = refused(&text, name);
+    let want = "the process does not wait for raddr (DT0713) @ unsigned(raddr)";
+    assert_eq!(all, [want]);
+    let text = text
+        .replace(
+            read,
+            "row <= mem(to_integer(unsigned(raddr))); rdata <= row.data;",
+        )
+        .replace(
+            "signal mem : mem_t;",
+            "signal mem : mem_t; signal row : entry_t;",
+        );
+    same(&golden(name), &run(name, &text).ir);
 }
 
 /// The names and the values are those of the path through the exchange.
@@ -136,43 +160,6 @@ fn both_paths_give_the_same_ports_and_values() {
         let ex = lower(&ex, &LowerOptions::defaults(), None).unwrap();
         same(&ex.ir, &run("top", &text).ir);
     }
-}
-
-/// The registers of `for_generate` are refused. With a wire in the place of each, on both sides,
-/// the rest is compared.
-#[test]
-fn a_recorded_case_with_registers_has_the_same_logic_around_them() {
-    let name = "for_generate";
-    let text = of_frontend("vhdl/for_generate.vhd");
-    assert_eq!(refused(&text, name), ["register @ pipe(i + 1) <= pipe(i);"]);
-    let (from, to) = (
-        text.find("    process (clk)").unwrap(),
-        text.find("  end generate gen_pipe").unwrap(),
-    );
-    let wires = format!(
-        "{}    pipe(i + 1) <= pipe(i);\n{}",
-        &text[..from],
-        &text[to..]
-    );
-    let mut golden = golden(name);
-    let m = *golden.modules().last().unwrap();
-    // In the order of the ops, so the data of a register is no register any more.
-    let mut wires_of: BTreeMap<ValueId, ValueId> = BTreeMap::new();
-    for op in golden.ops_of(m) {
-        if golden.op_kind(op) == OpKind::Reg {
-            let data = golden.op_args(op)[1];
-            let data = *wires_of.get(&data).unwrap_or(&data);
-            let value = ValueId::new(golden.op_results(op).start);
-            wires_of.insert(value, data);
-        }
-    }
-    assert_eq!(wires_of.len(), 3);
-    golden.replace_uses_map(&wires_of).unwrap();
-    let regs = golden.ops_of(m).into_iter();
-    let regs = regs.filter(|op| golden.op_kind(*op) == OpKind::Reg);
-    let regs = regs.collect();
-    golden.kill_unread_among(m, regs).unwrap();
-    same(&golden, &run(name, &wires).ir);
 }
 
 #[test]
@@ -496,6 +483,9 @@ fn a_choice_of_a_weak_or_a_strong_value_has_the_value_of_both() {
     }
 }
 
+const WEAK: &str = "comparison of 'L' or 'H' with an element that counts as driven, as every \
+                    result of a signal, a choice or an operation does";
+
 /// A weak value is not compared with one that the hardware has, not even where every branch gives
 /// the same constant: there is one value for `'H'` and `'1'` then, and it is no static one
 /// (IEEE 1076-2008 16.8.2.4.2). The answer would be a guess.
@@ -545,6 +535,17 @@ fn a_weak_value_is_not_compared_with_one_of_the_hardware() {
             "if a then x := \"H0\"; else x := \"10\"; end if;",
             "(x & '0') = \"H00\"",
         ),
+        // The zeros that an operation brings in.
+        (
+            two,
+            "x := std_ulogic_vector(resize(unsigned'(0 => b), 2));",
+            "x(1) = 'L'",
+        ),
+        (
+            two,
+            "x := std_ulogic_vector(shift_left(unsigned'(b & b), 1));",
+            "x(0) = 'L'",
+        ),
         // The operation makes the constant, from one that the hardware has.
         (
             two,
@@ -560,7 +561,7 @@ fn a_weak_value_is_not_compared_with_one_of_the_hardware() {
                  begin {choice} if {test} then q <= '1'; else q <= '0'; end if; end process;"
             ),
         );
-        let want = format!("comparison with a metavalue, 'L' or 'H' @ {test}");
+        let want = format!("{WEAK} @ {test}");
         assert_eq!(refused(&text, "top"), [want], "{text}");
     }
     for (init, test) in [("'H'", "s = 'H'"), ("'0'", "s /= 'L'"), ("'L'", "s = 'L'")] {
@@ -569,7 +570,7 @@ fn a_weak_value_is_not_compared_with_one_of_the_hardware() {
             &format!("signal s : std_ulogic := {init};"),
             &format!("q <= '1' when {test} else '0';"),
         );
-        let want = format!("comparison with a metavalue, 'L' or 'H' @ {test}");
+        let want = format!("{WEAK} @ {test}");
         assert_eq!(refused(&text, "top"), [want], "{text}");
     }
 }
@@ -666,7 +667,7 @@ fn a_signal_in_another_subtype_has_the_same_number() {
 }
 
 /// What is refused, each as the construct and the text at its place.
-fn refused(text: &str, name: &str) -> Vec<String> {
+pub(crate) fn refused(text: &str, name: &str) -> Vec<String> {
     match try_run(name, text) {
         Err(Failure::Unsupported(all)) => all
             .iter()
@@ -716,16 +717,6 @@ fn check_refused(all: &[(&str, &str, &str)]) {
 #[test]
 fn a_construct_without_a_form_is_named_at_its_place() {
     check_refused(&[
-        (
-            "",
-            "process (clk) begin if rising_edge(clk) then q <= a(0); end if; end process;",
-            "register @ q <= a(0);",
-        ),
-        (
-            "",
-            "process (all) begin if clk then q <= a(0); end if; end process;",
-            "latch @ q <= a(0);",
-        ),
         (
             "",
             "q <= a(0) when clk else 'Z';",
@@ -825,7 +816,8 @@ fn an_operation_without_a_form_is_named_at_its_place() {
         (
             "",
             "q <= '1' when a = \"1L00\" else '0';",
-            "comparison with a metavalue, 'L' or 'H' @ a = \"1L00\"",
+            "comparison of 'L' or 'H' with an element that counts as driven, as every result of a \
+             signal, a choice or an operation does @ a = \"1L00\"",
         ),
         (
             "",
@@ -968,13 +960,14 @@ fn every_use_of_one_run_is_reported() {
     let text = top(
         PORTS,
         "signal s : std_ulogic;",
-        "process (clk) begin if rising_edge(clk) then s <= a(0); end if; end process;
+        "process (clk) begin if rising_edge(clk) then s <= a(0);
+           elsif falling_edge(clk) then s <= a(1); end if; end process;
          k <= 3 ** to_integer(u); v <= a and \"1X00\"; q <= s;",
     );
     assert_eq!(
         refused(&text, "top"),
         [
-            "register @ s <= a(0);",
+            "register with several clocks @ s <= a(0);",
             "exponentiation that is not static @ 3 ** to_integer(u)",
             "operation on a metavalue @ a and \"1X00\"",
         ]
