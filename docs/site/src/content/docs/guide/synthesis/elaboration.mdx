@@ -247,7 +247,7 @@ note[SYN0005]: pass width_reduce was not compared with its input
 note[SYN0005]: pass gvn was not compared with its input
 note[RTL0415]: the macro SYNTHESIS is defined as 1, as read_slang does; defines in effect: SYNTHESIS=1
 note[RTL0414]: text between a start and an end comment is skipped, as read_slang does (--translate-off-format of slang: pragma, synopsys, synthesis or xilinx, then translate_off or synthesis_off): 0 regions skipped, an included file once for each inclusion
-note[RTL0247]: bits [3:0] of `shared` have 2 tri-state drivers; the enabled drivers give their data, and they are a free value when no driver is enabled or two enabled drivers differ: the continuous assignment at out/rtl/bus.sv:236..259, the continuous assignment at out/rtl/bus.sv:270..293
+note[RTL0247]: bits [3:0] of `shared` have 2 tri-state drivers; the enabled drivers give their data, and a bit is a free value when no driver is enabled or two enabled drivers differ in it: the continuous assignment at out/rtl/bus.sv:236..259, the continuous assignment at out/rtl/bus.sv:270..293
   --> out/rtl/bus.sv:10:10
    |
 10 |   assign shared = sel_a ? a : 'z;
