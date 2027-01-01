@@ -313,7 +313,7 @@ The secret `BOT_APP_KEY` is required. Three more secrets enable the buckets of C
 - `R2_ACCOUNT_ID`: the account that owns the buckets `siliconcraft-public` and `siliconcraft-ci`.
 - `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`: an object read and write key for these two buckets.
 
-The domain `data.craft-eda.org` serves `siliconcraft-public` to anyone, which is how the docs build and the gate read the result files without a secret. The lifecycle rule of `siliconcraft-ci` and the lock on the prefix `results/` of `siliconcraft-public` are set in the bucket rules, not in this repository.
+The domain `data.craft-eda.org` serves `siliconcraft-public` to anyone, which is how the docs build and the gate read the result files without a secret. The lifecycle rule of `siliconcraft-ci` (objects are deleted 30 days after they are written, so the run folders of a nightly can be read for 30 days) and the lock on the prefix `results/` of `siliconcraft-public` are set in the bucket rules, not in this repository.
 
 ### Running it by hand
 
