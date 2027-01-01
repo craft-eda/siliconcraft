@@ -10,6 +10,7 @@
 //!   local index; its cost follows the cone.
 //! - [`Trace`] and [`replay`]: a counterexample and the decision, by evaluation alone, whether
 //!   it is one.
+//! - [`Outcome`], [`Proof`]: the answer of an engine and its evidence, the same for every engine.
 //!
 //! # Semantics
 //!
@@ -49,6 +50,7 @@ pub mod codes;
 mod cone;
 mod eval;
 mod lit;
+mod outcome;
 mod trace;
 mod ts;
 
@@ -56,5 +58,6 @@ pub use codes::CODES;
 pub use cone::{Cone, Roots};
 pub use eval::lit_value;
 pub use lit::Lit;
+pub use outcome::{Invariant, KInduction, Outcome, Proof};
 pub use trace::{ReplayError, Target, Trace, replay};
 pub use ts::{Init, NameKind, Names, NodeKind, Ts, TsBuilder};
