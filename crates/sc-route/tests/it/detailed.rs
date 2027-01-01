@@ -2708,22 +2708,52 @@ fn spacing_tables() -> Tech {
     })
 }
 
+/// The violations that the metal on the pins alone has: no route of `i` can have fewer, since each
+/// net puts metal of the wire width on its pins.
+fn rules_of_the_pins(t: &Tech, i: &DetailedInput) -> Vec<(Rule, u16, Rect)> {
+    let pads = i.nets.iter().flat_map(|n| {
+        n.terminals.iter().map(|q| {
+            let l = &i.layers[usize::from(q.layer)];
+            let hw = l.width / 2;
+            Shape {
+                layer: l.lib,
+                owner: Owner::Net(n.id),
+                rect: rect(q.at.x - hw, q.at.y - hw, q.at.x + hw, q.at.y + hw),
+                class: Class::Routed,
+            }
+        })
+    });
+    let (e, _) = Engine::build(t.clone(), pads.collect(), Scope::Routed).unwrap();
+    sc_drc::check_full(&e, Partition::Adaptive)
+        .unwrap()
+        .into_iter()
+        .filter(|v| matches!(v.rule, Rule::Short | Rule::MetalSpacing))
+        .map(|v| (v.rule, v.layer, v.rect))
+        .collect()
+}
+
+/// The pins of nets 14 and 54 are 200 apart on one track, so the metal on them is 100 apart where
+/// the tables need 150, and three pairs of nets have a pin at one place. The routes have these
+/// violations and no other.
 #[test]
 fn routing_keeps_the_spacing_tables() {
     let (mut i, _) = scatter();
-    i.nets.truncate(30);
+    i.nets.truncate(60);
     let t = spacing_tables();
-    let spacing = |routed: &Tech| {
+    let left = |routed: &Tech| {
         let r = pass(&i, &store_of(routed.clone(), Vec::new()), &cheap(30));
         assert_eq!(r.opens, Vec::<u32>::new());
-        rules_of(&t, &i, &r)
-            .into_iter()
-            .filter(|v| v.0 == Rule::MetalSpacing)
-            .count()
+        let mut v = rules_of(&t, &i, &r);
+        v.sort_by_key(|v| format!("{v:?}"));
+        v
     };
-    assert_eq!(spacing(&t), 0);
-    // A router that does not read the tables leaves violations of them.
-    assert!(spacing(&tech(|_| {})) > 0);
+    let mut least = rules_of_the_pins(&t, &i);
+    least.sort_by_key(|v| format!("{v:?}"));
+    let spacing = |v: &[(Rule, u16, Rect)]| v.iter().filter(|x| x.0 == Rule::MetalSpacing).count();
+    assert_eq!((least.len(), spacing(&least)), (4, 1), "{least:?}");
+    assert_eq!(left(&t), least);
+    // A router that does not read the tables leaves more violations of them.
+    assert!(spacing(&left(&tech(|_| {}))) > 1);
 }
 
 /// Plain spacing 100 and the tables `tables` on every routing layer.
