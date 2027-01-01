@@ -803,3 +803,153 @@ fn the_tiled_check_of_masked_shapes_equals_the_check_of_one_engine() {
         assert_eq!(tiled.violations, whole, "{parts} windows");
     }
 }
+
+// --- The router's queries -----------------------------------------------------------------
+
+/// `reading_masks` reads the layers it is given: on the others a mask asks for nothing, as in
+/// `ignoring_masks`, and the note says that the masks of the layer are not read.
+#[test]
+fn a_router_reads_masks_on_the_layers_it_gives_them_only() {
+    let table = || RoutingSpacingTable {
+        wrong_direction: false,
+        same_mask: true,
+        except_eol: None,
+        kind: prl_300(),
+    };
+    let r = rules(|r| {
+        r[usize::from(M1)].routing_spacing_tables = vec![table()];
+        r[usize::from(M2)].routing_spacing_tables = vec![table()];
+    });
+    let (t, notes) = Tech::reading_masks(&two_masks(), &r, 1000, 0, &|l| l == usize::from(M1));
+    assert_eq!(
+        [
+            t.masks_of(usize::from(M1)),
+            t.masks_of(usize::from(V1)),
+            t.masks_of(usize::from(M2))
+        ],
+        [2, 1, 1]
+    );
+    let said: Vec<&str> = notes.iter().map(|n| n.message.as_str()).collect();
+    assert!(said.iter().all(|m| !m.contains("`m1`")), "{said:?}");
+    assert!(
+        said.iter()
+            .any(|m| m.contains("`m2`") && m.contains("MASK (the masks of the layer)")),
+        "{said:?}"
+    );
+    for (layer, marked) in [(M1, true), (M2, false)] {
+        let shapes = [
+            of(1, wire(layer, 1, 0, 0, 1000, 100)),
+            of(1, wire(layer, 2, 0, 300, 1000, 400)),
+        ];
+        assert_eq!(spaced(&t, &shapes), marked, "layer {layer}");
+    }
+}
+
+/// The room at a line end of a rule with a mask clause is that of the masks it judges.
+#[test]
+fn the_room_at_a_line_end_follows_the_mask_clause_of_its_rule() {
+    let room = |mask: Option<KeepOutMask>| {
+        tech(|r| {
+            r[usize::from(M1)].eol_keepout = vec![EolKeepOut {
+                eol_width: 120,
+                forward: 200,
+                side: 30,
+                backward: 0,
+                corner_only: false,
+                except_within: None,
+                mask,
+                clauses: KeepOutClauses {
+                    exact_aligned: Some(200),
+                    ..KeepOutClauses::default()
+                },
+            }];
+        })
+    };
+    let m = NonZeroU8::new;
+    let has = |t: &Tech, end, other| {
+        t.line_end_clear_of(usize::from(M1), 100, end, other)
+            .is_some()
+    };
+    let pairs = [(m(1), m(1)), (m(1), m(2)), (m(2), m(1)), (m(1), None)];
+    let judged = |mask| {
+        let t = room(mask);
+        pairs.map(|(a, b)| has(&t, a, b))
+    };
+    assert_eq!(judged(None), [true; 4]);
+    assert_eq!(judged(Some(KeepOutMask::Same)), [true, false, false, false]);
+    assert_eq!(
+        judged(Some(KeepOutMask::Different)),
+        [false, true, true, false]
+    );
+    assert_eq!(
+        judged(Some(KeepOutMask::Number {
+            mask: 2,
+            two_sides: false,
+            same_mask: false
+        })),
+        [false, false, true, false]
+    );
+    // A technology that reads no masks keeps the room for every pair.
+    let r = rules(|r| {
+        r[usize::from(M1)]
+            .eol_keepout
+            .clone_from(&room(Some(KeepOutMask::Same)).layers[usize::from(M1)].eol_keepout);
+    });
+    let router = Tech::ignoring_masks(&two_masks(), &r, 1000, 0).0;
+    assert!(has(&router, m(1), m(2)));
+}
+
+/// A line end enclosure of `MASK 2` makes the metal of that mask longer only.
+#[test]
+fn the_line_end_enclosure_of_one_mask_lengthens_metal_of_that_mask() {
+    let t = tech(|r| {
+        r[usize::from(M1)].eol_enclosures = vec![EolEnclosure {
+            eol_width: 120,
+            mask: Some(2),
+            cut_within: None,
+            except_no_cut: None,
+            cut_class: None,
+            side: None,
+            need: EolEnclosureNeed::Spacings(vec![(0, 100)]),
+        }];
+    });
+    let (cut, have) = (rect(0, 0, 100, 100), rect(-20, 0, 120, 100));
+    let grown = |mask| {
+        t.line_end_metal_of(
+            usize::from(M1),
+            usize::from(V1),
+            cut,
+            have,
+            Axis::X,
+            &|_| false,
+            NonZeroU8::new(mask),
+        )
+    };
+    assert_eq!(grown(1), have);
+    assert_eq!(grown(2), rect(-100, 0, 200, 100));
+}
+
+/// The shapes with a mask of the polygons in a region: the maximal rectangles carry none.
+#[test]
+fn the_masked_shapes_of_a_region_are_those_with_a_mask() {
+    let t = tech(|_| {});
+    let shapes = [
+        m1(1, 1, 0, 0, 500, 100),
+        m1(2, 1, 500, 0, 1000, 100),
+        m1(0, 2, 0, 500, 500, 600),
+        m1(1, 3, 5000, 0, 5500, 100),
+    ];
+    let (e, _) = Engine::build(t, shapes.to_vec(), Scope::Routed).unwrap();
+    let got: Vec<(Rect, Option<u8>)> = e
+        .masked_shapes(M1, rect(0, 0, 2000, 2000))
+        .into_iter()
+        .map(|(_, r, m)| (r, m.map(NonZeroU8::get)))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (rect(0, 0, 500, 100), Some(1)),
+            (rect(500, 0, 1000, 100), Some(2))
+        ]
+    );
+}

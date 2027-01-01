@@ -28,8 +28,9 @@
 //! Masks: [`Tech::new`] reads them. A mask clause is exact on a layer with several masks
 //! ([`Tech::masks_of`] above 1): it holds for the shapes whose masks are known to meet it, and
 //! says nothing about a shape without a mask, which is a violation of its own. A clause on a
-//! layer with one mask, and every clause of [`Tech::ignoring_masks`] (the router, which gives
-//! its wires no mask), keeps the reading without masks and its note.
+//! layer with one mask, and every clause on a layer whose masks are not read
+//! ([`Tech::ignoring_masks`], and the layers that [`Tech::reading_masks`] leaves out), keeps the
+//! reading without masks and its note.
 
 use std::collections::BTreeSet;
 
@@ -504,11 +505,26 @@ impl Tech {
         dbu_per_um: u32,
         grid: Dbu,
     ) -> (Tech, Vec<Diagnostic>) {
-        Self::compile(layers, rules, dbu_per_um, grid, true)
+        Self::compile(layers, rules, dbu_per_um, grid, &|_| true)
     }
 
-    /// [`Tech::new`] without masks: for a router, which gives its wires none. No rule asks for
-    /// a mask, a mask clause holds for every mask or is not checked, and the notes say so.
+    /// [`Tech::new`] with masks read only on the library layers that `read` accepts, for a
+    /// router that gives its wires masks there. Every other layer is as in
+    /// [`Tech::ignoring_masks`].
+    #[must_use]
+    pub fn reading_masks(
+        layers: &[Layer],
+        rules: &[LayerRules],
+        dbu_per_um: u32,
+        grid: Dbu,
+        read: &dyn Fn(usize) -> bool,
+    ) -> (Tech, Vec<Diagnostic>) {
+        Self::compile(layers, rules, dbu_per_um, grid, read)
+    }
+
+    /// [`Tech::new`] without masks: for a caller that gives its wires none, such as pin access
+    /// and the antenna repair. No rule asks for a mask, a mask clause holds for every mask or
+    /// is not checked, and the notes say so.
     #[must_use]
     pub fn ignoring_masks(
         layers: &[Layer],
@@ -516,7 +532,7 @@ impl Tech {
         dbu_per_um: u32,
         grid: Dbu,
     ) -> (Tech, Vec<Diagnostic>) {
-        Self::compile(layers, rules, dbu_per_um, grid, false)
+        Self::compile(layers, rules, dbu_per_um, grid, &|_| false)
     }
 
     #[allow(
@@ -528,13 +544,13 @@ impl Tech {
         rules: &[LayerRules],
         dbu_per_um: u32,
         grid: Dbu,
-        read_masks: bool,
+        read_masks: &dyn Fn(usize) -> bool,
     ) -> (Tech, Vec<Diagnostic>) {
         // The masks the checks read on a layer.
         let masks_on = |i: usize| -> u8 {
             let n = layers
                 .get(i)
-                .filter(|_| read_masks)
+                .filter(|_| read_masks(i))
                 .map_or(1, Layer::mask_count);
             u8::try_from(n.max(1)).unwrap_or(u8::MAX)
         };
@@ -552,7 +568,7 @@ impl Tech {
             let routing = l.kind == LayerKind::Routing;
             let masks = masks_on(i);
             let exact = masks > 1;
-            if l.masks.is_some() && !read_masks {
+            if l.masks.is_some() && !read_masks(i) {
                 skip("MASK (the masks of the layer)");
             }
             if !exact && r.eol_keepout.iter().any(|k| k.mask.is_some()) {

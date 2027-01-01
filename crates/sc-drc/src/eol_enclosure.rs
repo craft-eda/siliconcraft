@@ -19,6 +19,7 @@
 //! all metal. Every rule is a condition of its own.
 
 use sc_core::geom::{Dbu, Point, Rect};
+use sc_core::mask::Mask;
 use sc_db::library::{EnclosureSide, EolEnclosure, EolEnclosureNeed, LayerKind};
 
 use crate::check::{axis, grow, overlaps, owns};
@@ -201,6 +202,26 @@ impl Tech {
         along: Axis,
         near: &dyn Fn(Dbu) -> bool,
     ) -> Rect {
+        self.line_end_metal_of(metal, cut_layer, cut, have, along, near, None)
+    }
+
+    /// [`Tech::line_end_metal`] for metal of the mask `mask`: on a layer whose masks are read
+    /// and with a known mask, a `MASK n` rule counts only for mask `n`, as in the check.
+    #[must_use]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "what line_end_metal takes and the mask"
+    )]
+    pub fn line_end_metal_of(
+        &self,
+        metal: usize,
+        cut_layer: usize,
+        cut: Rect,
+        have: Rect,
+        along: Axis,
+        near: &dyn Fn(Dbu) -> bool,
+        mask: Mask,
+    ) -> Rect {
         if self
             .layers
             .get(metal)
@@ -226,7 +247,14 @@ impl Tech {
         let beside = i64::from(c.lo.y - h.lo.y).min(i64::from(h.hi.y - c.hi.y));
         let (mut lo, mut hi) = (i64::from(h.lo.x), i64::from(h.hi.x));
         let mut length = 0;
+        let masked = self.masks_of(metal) > 1;
         for r in self.line_end_rules(metal, cut_layer, cut) {
+            if masked
+                && let (Some(n), Some(m)) = (r.mask, mask)
+                && u32::from(m.get()) != n
+            {
+                continue;
+            }
             if r.cut_within.is_some_and(|w| !near(w)) {
                 continue;
             }
