@@ -48,12 +48,8 @@ const HIDDEN_ROUNDS: usize = 3;
 /// The gates between the logic of the open goals and a gate over it that is searched too, at most.
 const ABOVE: u8 = 6;
 
-/// The chains of one group of sums that are linked, and those of a round for a small logic.
-const MAX_WORDS: usize = 64;
-
-/// The nodes of the logic for each chain of a round. The logic of a product or a sum with a word of its own
-/// has more, so a design with many equal units has a place for each.
-const WORD_NODES: usize = 1 << 10;
+/// The chains of one group of sums that are linked, and those of a round when few pairs are open.
+pub(crate) const MAX_WORDS: usize = 64;
 
 /// The bits of the shortest and of the longest chain.
 const MIN_BITS: usize = 4;
@@ -387,6 +383,8 @@ pub(crate) struct Adders<'a> {
     members: BTreeMap<u32, Vec<u32>>,
     /// See [`Adders::with`].
     strict: bool,
+    /// The chains of a round at most, [`MAX_WORDS`] as it is made.
+    pub(crate) places: usize,
 }
 
 /// The bits of a word from the lowest, as the literals of the two sides.
@@ -526,6 +524,7 @@ impl<'a> Adders<'a> {
             class,
             members,
             strict,
+            places: MAX_WORDS,
         })
     }
 
@@ -581,7 +580,7 @@ impl<'a> Adders<'a> {
         // The longest first, and of two of one length the one with the later start.
         let rank = |c: &Sums| std::cmp::Reverse((c.len(), first.rank[c[0].0 as usize]));
         chains.sort_by_key(rank);
-        chains.truncate(self.most());
+        chains.truncate(self.places);
         if self.strict {
             self.below_open(&next, &mut chains);
         }
@@ -596,11 +595,6 @@ impl<'a> Adders<'a> {
         }
         out.retain(|c: &Chain| is_all && !c.inner.is_empty() || c.bits.iter().any(|[x, y]| x != y));
         out
-    }
-
-    /// The words of a round at most.
-    fn most(&self) -> usize {
-        MAX_WORDS.max(self.logic.cone.len() / WORD_NODES)
     }
 
     /// For each of the sums `of` of the first side, those of them that read its carry, with the carry.
@@ -659,7 +653,7 @@ impl<'a> Adders<'a> {
         let is_known = |c: &Sums| c.windows(2).all(|w| before.get(&w[1].0) == Some(&w[0].0));
         let new = self.down(next, |n| !self.logic.has(n, 1));
         let new = new.into_iter().filter(|c| !is_known(c));
-        let left = self.most() - chains.len();
+        let left = self.places - chains.len();
         chains.extend(new.take(left));
     }
 
@@ -699,7 +693,7 @@ impl<'a> Adders<'a> {
         let mut done: BTreeSet<u32> = BTreeSet::new();
         let mut out = Vec::new();
         for &n in order.iter().rev().filter(|&&n| is_top(n)) {
-            if out.len() == self.most() {
+            if out.len() == self.places {
                 break;
             }
             let of = (0..best.len()).find(|&k| best[k][&n].0 >= MIN_BITS);
@@ -1264,9 +1258,8 @@ mod tests {
 
     use super::*;
 
-    /// A design of many equal units has a place for the word of each: when the longest ones are not proved,
-    /// they would take the places of all others in every round. `more` gates are in the logic and in no sum.
-    fn words_of(units: u32, more: u32) -> usize {
+    /// The number of words with `places` places, in a design of `units` units with a word each.
+    fn words_of(units: u32, places: usize) -> usize {
         const W: u32 = 4;
         let mut c = Cone::new(2 * W * units, 0);
         let l: Vec<Lit> = (0..2 * W * units).map(|i| c.leaf(i).unwrap()).collect();
@@ -1296,21 +1289,20 @@ mod tests {
                 roots.push(k.node());
             }
         }
-        let mut last = l[0];
-        for k in 0..more as usize {
-            last = c.and(!last, l[k % l.len()]).unwrap();
-        }
-        roots.push(last.node());
         let logic = Logic::new(&c, &vec![true; c.len()], |l| l, roots.into_iter());
-        let adders = Adders::new(&logic, (1, &[]), &|_| 0).unwrap();
+        let mut adders = Adders::new(&logic, (1, &[]), &|_| 0).unwrap();
+        adders.places = places;
         adders.words(Carries::None).len()
     }
 
+    /// The bound on the chains of a group is none on those of the design.
     #[test]
-    fn a_large_design_has_a_place_for_the_word_of_each_unit() {
-        let places = u32::try_from(MAX_WORDS).unwrap();
-        let nodes = u32::try_from(WORD_NODES).unwrap();
-        assert_eq!(words_of(places + 9, 0), MAX_WORDS);
-        assert_eq!(words_of(places + 9, (places + 9) * nodes), MAX_WORDS + 9);
+    fn each_unit_has_a_word_when_there_are_places() {
+        let units = MAX_WORDS + 9;
+        let of = |places| words_of(u32::try_from(units).unwrap(), places);
+        assert_eq!(
+            [MAX_WORDS, units, 2 * units].map(of),
+            [MAX_WORDS, units, units]
+        );
     }
 }

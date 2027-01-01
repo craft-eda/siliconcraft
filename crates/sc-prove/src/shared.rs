@@ -58,7 +58,7 @@ use hashbrown::HashTable;
 use sc_kernel::{Job, csr_from_pairs, map_range, sort_by_key, threads, try_map_costed};
 use sc_sat::{BatSolver, Budget, Ladder, SatSolver};
 
-use crate::adders::{Adders, Bits, Chain, Logic};
+use crate::adders::{Adders, Bits, Chain, Logic, MAX_WORDS};
 use crate::classes::Classes;
 use crate::cone::{Cone, Lit};
 use crate::hash::{Key, Shape, shape};
@@ -206,6 +206,10 @@ const NEAR: usize = 1 << 16;
 /// The nodes for each open pair, when there are many pairs. A design with many equal units has as many pairs
 /// in each, and the top bits of a word are some levels over its first open pair.
 const NEAR_PAIR: usize = 64;
+
+/// The open pairs for each word of a round, when there are many pairs: a multiply-add of 24 bits has 28 for
+/// its three words.
+const WORD_PAIRS: usize = 8;
 
 /// The nodes of the first side with the values of one of them that are taken too: the top bit of a
 /// product agrees with several nodes on nearly every pattern.
@@ -2011,7 +2015,8 @@ impl<'a> Run<'a> {
             let same = |n: u32| self.digest[logic.from[n as usize] as usize];
             let strict = read_as == ReadAs::Given;
             let patterns = (self.opts.seed, &self.shown[..]);
-            let adders = Adders::with(&logic, patterns, &same, strict)?;
+            let mut adders = Adders::with(&logic, patterns, &same, strict)?;
+            adders.places = word_places(self.open_pairs(live));
             // The words of the given logic have many bits that are merged by now.
             let is_known = |bit: &[Lit; 2]| {
                 let of = |l: Lit| Lit::new(logic.from[l.node() as usize], l.is_compl());
@@ -2411,6 +2416,12 @@ impl<'a> Run<'a> {
     }
 }
 
+/// The words of a round when `pairs` pairs are open. The words that stay open can be the longest, and come first
+/// in every round, so a design with many equal units needs a place for each word.
+fn word_places(pairs: usize) -> usize {
+    MAX_WORDS.max(pairs / WORD_PAIRS)
+}
+
 /// The calls of `budget` conflicts that fit in the allowance of `ladder`.
 fn calls(ladder: &Ladder, budget: Budget) -> u64 {
     ladder.left() / budget.conflicts.unwrap_or(1).max(1)
@@ -2482,6 +2493,13 @@ mod tests {
     #![allow(clippy::unwrap_used, reason = "tests")]
 
     use super::*;
+
+    #[test]
+    fn the_words_of_a_round_grow_with_the_open_pairs() {
+        assert_eq!([0, 28].map(word_places), [MAX_WORDS; 2]);
+        // 128 units with three words.
+        assert!(word_places(128 * 28) >= 128 * 3);
+    }
 
     /// The nodes that are searched for words grow with the open pairs: in a design with many units each pair
     /// has the logic over it.
