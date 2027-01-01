@@ -262,9 +262,9 @@ Each pattern is one layer in one direction: the first track (`start`, in databas
 ### Give tracks their masks
 
 <GuideSection id="give-tracks-their-masks" written>
-On a layer that the technology LEF makes with two or three masks, every track gets a mask. `floorplan.init` and `floorplan.tracks` choose the mask of the first track so that the tracks agree with the masks of the cell pins, and the note `FLP0176` lists the choice. The other tracks cycle through the masks.
+On a layer that the technology LEF makes with two or three masks, every track gets a mask. `floorplan.init` and `floorplan.tracks` choose the mask of the first track so that the tracks agree with the masks of the cell pins, and a note lists the choice. The other tracks cycle through the masks.
 
-To set the masks yourself, add `x_mask` or `y_mask` to a rule, and `x_same_mask true` or `y_same_mask true` to keep that mask on every track. This is also the way out when no first mask fits (`FLP0175`), if you know that the pins may differ from the tracks; else change the core margin, the die or the pitch. The [routing tracks design page](/design/floorplan/routing-tracks/) says which pins count.
+To set the masks yourself, add `x_mask` or `y_mask` to a rule, and `x_same_mask true` or `y_same_mask true` to keep that mask on every track. This is also the way out when the step stops because no first mask fits, if you know that the pins may differ from the tracks; else change the core margin, the die or the pitch. The [routing tracks design page](/design/floorplan/routing-tracks/) says which pins count.
 </GuideSection>
 
 ## Sizing from the netlist
