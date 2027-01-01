@@ -7,7 +7,7 @@ Layer 2, see `xtask/layers.toml`; same-layer exception: `sc-frontend`, for the e
 - `downto` is a git dependency pinned to a rev in the workspace `Cargo.toml`. It brings its own STD and IEEE packages as text in the binary (notice in `THIRD-PARTY-NOTICES`).
 - Has no codes. A finding carries the diagnostic of `downto` with its `DT` code, and an unsupported use has its construct in words.
 - Use only the public API of `downto`. A gap in it is work in `downto`, not a copy of its code here.
-- Test: `./dev cargo nextest run -p sc-downto`. `differential.rs` reads the recorded cases of `sc-frontend`; a new case there has to be listed in it.
+- Test: `./dev cargo nextest run -p sc-downto`. `differential.rs` reads the recorded cases of `sc-frontend`; a new case there has to be listed in it. `machine.rs` runs a module step by step; `state.rs` has steps written by hand and `clocked.rs` generated processes against an execution that `downto` computes.
 
 | Module of `src/adapter/` | Maps |
 | --- | --- |
@@ -22,10 +22,12 @@ Layer 2, see `xtask/layers.toml`; same-layer exception: `sc-frontend`, for the e
 | Module of `src/lower/` | Maps |
 | --- | --- |
 | `unit` | one unit to one module: the order of the work, ports, the place of each expression |
-| `survey` | what a unit has that is refused: refusals of `downto`, items of other kinds, instances, attributes |
+| `survey` | what a unit has that is refused: refusals of `downto`, three-state items, instances, attributes |
 | `shape` | types to flat bits, values to cells, the packed parts of a port |
 | `nets` | signals: drivers, placeholders, undriven bits, the one replacement in the end |
 | `emit` | ops with places and constant folding, and the static elements of constants |
+| `state` | registers, latches, variables that keep their value, and the names of their bits |
+| `update` | a value with one part replaced |
 | `expr`, `cases` | names, constants, aggregates, conversions, `select`, `case` |
 | `ops`, `packages` | predefined operators, operations of the IEEE packages |
 
@@ -41,9 +43,13 @@ Layer 2, see `xtask/layers.toml`; same-layer exception: `sc-frontend`, for the e
 - An operator of an IEEE package means what the body of the package computes, width and index range included (`Dim::up`, `Dim::down`, `Val::ranged`). `meaning.rs` checks each one against constants that `downto` evaluates; add a case with each new operator.
 - An expression of the exchange has one parent, so an operand that is used twice goes through `Adapter::once` and each further use through `Adapter::again`. Never map an operand a second time: the work would double at each level (`scaling.rs`).
 - `Val::logic` has the constant `std_ulogic` elements of a value, which its bits cannot hold. An operation that drops them must not give a value that a comparison could read as driven: `Adapter::call` marks such a result with `MAYBE` for a metavalue in an operand, and a comparison with `MAYBE` is refused. It does not do so for a weak value, so an operation that copies elements (a shift, a rotation, `resize`) sets `logic` itself.
-- `lower` takes what `downto` refuses from the report, never from its severity: a refusal is a warning there. A refusal, an unknown that is used and an item that is not an assignment are each an `Unsupported` with construct and place. `survey` lists them before an op is made, and a part that stops says why first (`Stop`).
+- `lower` takes what `downto` refuses from the report, never from its severity: a refusal is a warning there. A refusal, an unknown that is used and an item without a form are each an `Unsupported` with construct and place. `survey` lists them before an op is made, and a part that stops says why first (`Stop`).
 - `lower` builds the expressions of a unit in the order of `downto`, operands first, in one loop. Do not recurse over expressions or signals: a chain of them is as long as the source makes it (`word.rs`).
 - A signal is read through `Body::read` and driven through `Hole`s. The placeholders are replaced once, in `settle`. A signal that is in a cycle with itself is cut where its parts are read, so a ripple chain through one vector is no combinational cycle.
+- A state has a net after those of the objects (`Stores::net`) and is read and driven like a signal. The value that a store keeps (`hold` in `downto`) is the placeholders of its own item. Several stores can share an expression with it, so `Body::exprs` leaves these out and each store makes them for itself (`Body::hold`).
+- A bit of a register has one asynchronous value. A branch sets a bit only where no branch before it keeps the bit, and a branch that keeps a bit is in the data. A branch with a bit that is neither constant nor kept is refused, and so is a bit that two branches give two values.
+- The index of a write has all its bits (`update`), so an index outside the array changes nothing. That of a read is cut to the width of the array: its result is free there.
+- An array in a store stays one from its register to its reads: `Ops::rows` looks through the cast of a cast, `Ops::mux` chooses between arrays when an arm is one, and `settle` drops the casts that meet when the placeholders are replaced. A record with an array in it has a register and a placeholder for each of its elements (`state::parts`).
 - `Ops::cells` has the static elements of a value, for the rules of IEEE 1076-2008 16.8.2.4. Only `Ops::constant`, which takes a static value of the report, and a move of such constants make a static one. Any other constant counts as driven: the initial value of a signal (`Ops::driven`), what the hardware chooses (`Ops::mux`), a number (`Ops::bits`) and the value of a fold. So a constant of `'0'`, `'1'`, `'L'` and `'H'` without a mark has the value of its bits, and a comparison of it with a static weak value is refused. A metavalue has no bits, so its meaning is in the mark alone: make one only with `Ops::constant`. Do not read the bits of a constant as static elements. An operation that the rules call an error is refused, and a comparison that the rules decide gets a `NoteKind::Comparison`.
 - A `'Z'` must not get to a signal as an undefined bit: `Copied` says of each expression what of it a signal gets, and `no_off` refuses. A new operation that can give an element of an operand back counts as one that copies.
 - `Body::names` runs before the signals have values, so it makes no op.

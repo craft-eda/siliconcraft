@@ -49,12 +49,12 @@ const DECLARATIONS: &str = "
 ";
 
 /// A generator of text with a state of its own (`SplitMix64`).
-struct Gen {
-    state: u64,
+pub(crate) struct Gen {
+    pub(crate) state: u64,
 }
 
 impl Gen {
-    fn below(&mut self, n: u64) -> u64 {
+    pub(crate) fn below(&mut self, n: u64) -> u64 {
         self.state = self.state.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.state;
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -62,12 +62,12 @@ impl Gen {
         (z ^ (z >> 31)) % n
     }
 
-    fn one(&mut self, of: &[&str]) -> String {
+    pub(crate) fn one(&mut self, of: &[&str]) -> String {
         let len = u64::try_from(of.len()).unwrap();
         of[usize::try_from(self.below(len)).unwrap()].to_owned()
     }
 
-    fn literal(&mut self, width: u32) -> String {
+    pub(crate) fn literal(&mut self, width: u32) -> String {
         (0..width).map(|_| self.one(&["0", "1"])).collect()
     }
 

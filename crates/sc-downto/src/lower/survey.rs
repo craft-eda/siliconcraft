@@ -136,7 +136,12 @@ impl Body<'_, '_> {
     fn survey_waits(&mut self) {
         let unit = &self.du.unit;
         for item in &self.word.items {
-            if !matches!(item.kind, ItemKind::Assign { .. }) {
+            // A register without an asynchronous branch changes at an event alone.
+            let is_level = match &item.kind {
+                ItemKind::Register { asynchronous, .. } => !asynchronous.is_empty(),
+                _ => true,
+            };
+            if !is_level {
                 continue;
             }
             let Some([first, _, ..]) =
@@ -155,18 +160,13 @@ impl Body<'_, '_> {
 
     fn survey_item(&mut self, item: &Item) {
         let at = self.item_place(item);
-        let what = match &item.kind {
-            ItemKind::Assign { .. } => match item.target.of {
-                Driven::Object(_) => None,
-                Driven::Global(_) => Some("assignment to a signal outside the unit"),
-                Driven::State(_) => Some("variable that keeps its value"),
-            },
-            ItemKind::Register { .. } => Some("register"),
-            ItemKind::Latch { .. } => Some("latch"),
-            ItemKind::Tristate { .. } => Some("three-state driver"),
-        };
-        if let Some(what) = what {
-            self.log.report(at, what);
+        match &item.kind {
+            _ if matches!(item.target.of, Driven::Global(_)) => {
+                self.log
+                    .report(at, "assignment to a signal outside the unit");
+            }
+            ItemKind::Assign { .. } | ItemKind::Register { .. } | ItemKind::Latch { .. } => {}
+            ItemKind::Tristate { .. } => self.log.report(at, "three-state driver"),
         }
         if item.delay.is_some() {
             let text = "the delay of an assignment has no effect on the logic";

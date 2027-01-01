@@ -129,13 +129,15 @@ pub enum NoteKind {
     /// The encoding of an enumeration type.
     Encoding,
     /// A construct that is not hardware and is left out: a delay, an assertion, an attribute, the
-    /// initial value of a signal that is driven, or the wait before the first run of a process.
+    /// initial value of a signal that is driven or of a register, the wait before the first run of
+    /// a process, or the delta cycles of a clock that the design drives.
     Ignored,
-    /// A signal is read and has bits that nothing drives and that have no initial value.
+    /// A signal or variable has bits that nothing drives and that have no initial value.
     Undriven,
     /// A static metavalue decides a comparison (IEEE 1076-2008 16.8.2.4.4).
     Comparison,
-    /// A function of a package gives a number for a static metavalue.
+    /// A static metavalue becomes a number: the result of a function of a package, or the
+    /// asynchronous value of a register.
     Metavalue,
     /// A division by a constant 0, whose result is undefined.
     Division,

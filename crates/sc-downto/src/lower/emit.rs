@@ -38,6 +38,15 @@ pub(super) fn is_one(cell: u8) -> bool {
     cell == LOGIC_ONE || cell == LOGIC_WEAK[1]
 }
 
+/// A run of bits of a value that no move made.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Leaf {
+    /// `None` for zeros.
+    pub(super) of: Option<ValueId>,
+    pub(super) low: u32,
+    pub(super) width: u32,
+}
+
 /// The strong value of a weak one (IEEE 1076-2008 16.8.2.4.2).
 pub(super) fn strong(cell: u8) -> u8 {
     match cell {
@@ -182,6 +191,12 @@ impl<'b> Ops<'b> {
         // `'H'` and `'1'` are the same there.
         if t == f {
             return self.of_hardware(t, at);
+        }
+        if let Some(elem) = self.view(t).or_else(|| self.view(f)) {
+            // The choice of arrays stays one, so that a store of the array is one too.
+            let (t, f) = (self.rows(t, elem, at)?, self.rows(f, elem, at)?);
+            let array = self.value(OpSpec::Mux { sel, t, f }, at)?;
+            return self.flat(array, at);
         }
         let width = self.width(t);
         match self.decided(OpKind::Mux, [0, 0], width, &[sel, t, f], at)? {
@@ -330,7 +345,82 @@ impl<'b> Ops<'b> {
             len: self.width(a) / elem,
             elem,
         };
+        let op = self.ir.value_op(a);
+        match self.ir.op_kind(op) {
+            OpKind::Bitcast if self.ir.value_ty(self.ir.op_args(op)[0]) == to => {
+                Ok(self.ir.op_args(op)[0])
+            }
+            _ => self.value(OpSpec::Bitcast { a, to }, at),
+        }
+    }
+
+    /// The bits of an array as a word.
+    pub(super) fn flat(&mut self, a: ValueId, at: Place<'_>) -> R<ValueId> {
+        let to = Ty::Int(self.width(a));
         self.value(OpSpec::Bitcast { a, to }, at)
+    }
+
+    /// The casts of a cast back to the first type, each with the value that it gives back.
+    pub(super) fn casts(&self) -> BTreeMap<ValueId, ValueId> {
+        let source = |v: ValueId| {
+            let op = self.ir.value_op(v);
+            (self.ir.op_kind(op) == OpKind::Bitcast).then(|| self.ir.op_args(op)[0])
+        };
+        let ops = self.ir.ops_of(self.m).into_iter();
+        let casts = ops.filter(|op| self.ir.op_kind(*op) == OpKind::Bitcast);
+        let values = casts.map(|op| ValueId::new(self.ir.op_results(op).start));
+        values
+            .filter_map(|v| {
+                let first = source(source(v)?)?;
+                (self.ir.value_ty(first) == self.ir.value_ty(v)).then_some((v, first))
+            })
+            .collect()
+    }
+
+    /// The width of the elements when `v` has the bits of an array with elements of several bits.
+    pub(super) fn view(&self, v: ValueId) -> Option<u32> {
+        let op = self.ir.value_op(v);
+        if self.ir.op_kind(op) != OpKind::Bitcast {
+            return None;
+        }
+        match self.ir.value_ty(self.ir.op_args(op)[0]) {
+            Ty::Array { elem, .. } if elem > 1 => Some(elem),
+            _ => None,
+        }
+    }
+
+    /// The word `a`, made of elements of `elem` bits, with `v` in the place of the one at `index`.
+    /// An index past the last one changes nothing.
+    pub(super) fn inject(
+        &mut self,
+        a: ValueId,
+        elem: u32,
+        (index, v): (ValueId, ValueId),
+        at: Place<'_>,
+    ) -> R<ValueId> {
+        let a = self.rows(a, elem, at)?;
+        let array = self.value(OpSpec::ArrayInject { a, i: index, v }, at)?;
+        self.flat(array, at)
+    }
+
+    /// The word `a` with `v` in the place of its bits from bit `low` up.
+    pub(super) fn replace(
+        &mut self,
+        a: ValueId,
+        low: u32,
+        v: ValueId,
+        at: Place<'_>,
+    ) -> R<ValueId> {
+        let (all, end) = (self.width(a), low + self.width(v));
+        let mut parts = Vec::with_capacity(3);
+        if end < all {
+            parts.push(self.extract(a, end, all - end, at)?);
+        }
+        parts.push(v);
+        if low > 0 {
+            parts.push(self.extract(a, 0, low, at)?);
+        }
+        self.concat(&parts, at)
     }
 
     /// The element at `index` of `a`, which is made of elements of `elem` bits. An index past the
@@ -375,13 +465,16 @@ impl<'b> Ops<'b> {
         bit: impl Fn(u32) -> bool,
         at: Place<'_>,
     ) -> R<ValueId> {
+        let bits = self.pack(width, bit)?;
+        self.value(OpSpec::Const(&bits), at)
+    }
+
+    pub(super) fn pack(&mut self, width: u32, bit: impl Fn(u32) -> bool) -> R<Bits> {
         let mut words = vec![0u32; width.div_ceil(32) as usize];
         for i in (0..width).filter(|i| bit(*i)) {
             words[(i / 32) as usize] |= 1 << (i % 32);
         }
-        let bits = Bits::from_words(width, &words);
-        let bits = self.done(bits)?;
-        self.value(OpSpec::Const(&bits), at)
+        self.done(Bits::from_words(width, &words))
     }
 
     /// The constant of these cells of a static value, the lowest first, of which there is at least
@@ -455,57 +548,87 @@ impl<'b> Ops<'b> {
     /// there, or [`DRIVEN`].
     pub(super) fn cells(&self, v: ValueId) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.width(v) as usize);
-        // The parts that are left, the lowest on top.
-        let mut todo = vec![(v, 0, self.width(v))];
-        while let Some((v, low, width)) = todo.pop() {
-            if let Some(cells) = self.fixed.get(&v) {
-                out.extend_from_slice(&cells[low as usize..(low + width) as usize]);
+        for Leaf { of, low, width } in self.leaves(v, |v| v) {
+            match of.and_then(|v| self.fixed.get(&v)) {
+                Some(cells) => out.extend_from_slice(&cells[low as usize..(low + width) as usize]),
+                None => out.extend(std::iter::repeat_n(DRIVEN, width as usize)),
+            }
+        }
+        out
+    }
+
+    /// Whether `v` is a static value without bits, such as `'X'`.
+    pub(super) fn is_undefined(&self, v: ValueId) -> bool {
+        self.ir.op_kind(self.ir.value_op(v)) == OpKind::Undef && self.fixed.contains_key(&v)
+    }
+
+    /// The bits that the moves in `v` bring there, the lowest first. `next` gives what stands for
+    /// a value, which is the value itself if nothing does.
+    pub(super) fn leaves(&self, v: ValueId, next: impl Fn(ValueId) -> ValueId) -> Vec<Leaf> {
+        let mut out = Vec::new();
+        // The parts that are left, the lowest on top, each with how many values it was followed
+        // through that another one stands for. A signal can have a part of itself as its value.
+        let whole = Leaf {
+            of: Some(v),
+            low: 0,
+            width: self.width(v),
+        };
+        let mut todo = vec![(whole, 0)];
+        while let Some((leaf, depth)) = todo.pop() {
+            let Leaf { of, low, width } = leaf;
+            let Some(v) = of.filter(|v| !self.fixed.contains_key(v)) else {
+                out.push(leaf);
+                continue;
+            };
+            let other = next(v);
+            if other != v && depth < LOOK {
+                let of = Some(other);
+                todo.push((Leaf { of, ..leaf }, depth + 1));
                 continue;
             }
             let op = self.ir.value_op(v);
             let args = self.ir.op_args(op);
+            let mut parts = Vec::new();
             match self.ir.op_kind(op) {
-                OpKind::Extract => todo.push((args[0], low + self.ir.op_attr(op)[0], width)),
+                OpKind::Extract => parts.push(Leaf {
+                    of: Some(args[0]),
+                    low: low + self.ir.op_attr(op)[0],
+                    width,
+                }),
                 OpKind::Concat => {
-                    let mut parts = Vec::new();
                     let (mut at, end) = (0, low + width);
                     for &arg in args.iter().rev() {
-                        let next = at + self.width(arg);
-                        let (from, to) = (low.max(at), end.min(next));
+                        let top = at + self.width(arg);
+                        let (from, to) = (low.max(at), end.min(top));
                         if from < to {
-                            parts.push((arg, from - at, to - from));
+                            parts.push(Leaf {
+                                of: Some(arg),
+                                low: from - at,
+                                width: to - from,
+                            });
                         }
-                        at = next;
+                        at = top;
                     }
-                    todo.extend(parts.into_iter().rev());
                 }
-                OpKind::Replicate | OpKind::Sext | OpKind::Zext => {
+                kind @ (OpKind::Replicate | OpKind::Sext | OpKind::Zext) => {
                     let (a, own) = (args[0], self.width(args[0]));
-                    let mut parts = Vec::new();
                     let (mut at, end) = (low, low + width);
                     while at < end {
-                        let (inner, run) = match self.ir.op_kind(op) {
-                            OpKind::Replicate => (at % own, (own - at % own).min(end - at)),
-                            _ if at < own => (at, own.min(end) - at),
-                            OpKind::Sext => (own - 1, 1),
-                            _ => break,
+                        let (of, low, width) = match kind {
+                            OpKind::Replicate => {
+                                (Some(a), at % own, (own - at % own).min(end - at))
+                            }
+                            _ if at < own => (Some(a), at, own.min(end) - at),
+                            OpKind::Sext => (Some(a), own - 1, 1),
+                            _ => (None, 0, end - at),
                         };
-                        parts.push((a, inner, run));
-                        at += run;
+                        parts.push(Leaf { of, low, width });
+                        at += width;
                     }
-                    if at < end {
-                        // The zeros of an extension are above all else.
-                        let zeros = (end - at) as usize;
-                        if parts.is_empty() {
-                            out.extend(std::iter::repeat_n(DRIVEN, zeros));
-                        } else {
-                            todo.push((v, at, end - at));
-                        }
-                    }
-                    todo.extend(parts.into_iter().rev());
                 }
-                _ => out.extend(std::iter::repeat_n(DRIVEN, width as usize)),
+                _ => out.push(leaf),
             }
+            todo.extend(parts.into_iter().rev().map(|part| (part, depth)));
         }
         out
     }

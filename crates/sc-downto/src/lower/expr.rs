@@ -130,7 +130,11 @@ impl<'a> Body<'_, 'a> {
     /// there. It makes no op, as the signals have no values yet.
     pub(super) fn names(&mut self) {
         for (i, expr) in self.word.exprs.iter().enumerate() {
-            let (Some(at), Some(kind)) = (self.places[i], design_kind(&expr.kind)) else {
+            if self.places[i].is_some() && matches!(expr.kind, ExprKind::State(_)) {
+                self.name(i);
+                continue;
+            }
+            let (Some(_), Some(kind)) = (self.places[i], design_kind(&expr.kind)) else {
                 continue;
             };
             let prefix = match kind {
@@ -176,28 +180,35 @@ impl<'a> Body<'_, 'a> {
                     self.made_or_make(*index);
                 }
             }
-            let val = self.design(ExprId(super::unit::id(i)), expr, kind, at);
-            if let Ok(Val {
-                node: Node::Net { object, low },
-                shape,
-                ..
-            }) = &val
-                && let Some(Ok(Some(net))) = self.nets.get_mut(*object as usize)
-            {
-                net.cut(*low, shape.width());
-            }
-            self.made[i] = Some(val);
+            self.name(i);
         }
     }
 
-    /// Makes the values that are left, each after its operands.
+    /// Makes the value of expression `i`, a part of a signal, and cuts the signal there.
+    fn name(&mut self, i: usize) {
+        self.made_or_make(ExprId(super::unit::id(i)));
+        if let Some(Ok(Val {
+            node: Node::Net { object, low },
+            shape,
+            ..
+        })) = &self.made[i]
+            && let Some(Ok(Some(net))) = self.nets.get_mut(*object as usize)
+        {
+            net.cut(*low, shape.width());
+        }
+    }
+
+    /// Makes the values that are left, each after its operands, but for those with the value that
+    /// a store keeps. Each store makes them for itself.
     pub(super) fn exprs(&mut self) {
         for i in 0..self.word.exprs.len() {
-            self.made_or_make(ExprId(super::unit::id(i)));
+            if !self.stores.is_held(i) {
+                self.made_or_make(ExprId(super::unit::id(i)));
+            }
         }
     }
 
-    fn made_or_make(&mut self, id: ExprId) {
+    pub(super) fn made_or_make(&mut self, id: ExprId) {
         let i = id.index();
         let (Some(at), None) = (self.places[i], &self.made[i]) else {
             return;
@@ -211,9 +222,11 @@ impl<'a> Body<'_, 'a> {
                 selector,
                 alternatives,
             } => self.case((*matching, *selector), alternatives, expr.ty, at),
-            ExprKind::State(_) => self.refuse(at, "variable that keeps its value"),
-            ExprKind::Hold => self.refuse(at, "value that a register keeps"),
-            ExprKind::Update { .. } => self.refuse(at, "assignment to a part of a variable"),
+            ExprKind::State(state) => self.state(*state, at),
+            ExprKind::Hold => self.held(expr.ty, at),
+            ExprKind::Update { base, part, value } => {
+                self.update((*base, part, *value), expr.ty, at)
+            }
         };
         self.made[i] = Some(val);
     }
@@ -399,7 +412,7 @@ impl<'a> Body<'_, 'a> {
     }
 
     /// The bits of `val` from bit `low` up as a value of `shape`.
-    fn sub(&mut self, val: &Val, low: u32, shape: Rc<Shape>, at: Place<'_>) -> R<Val> {
+    pub(super) fn sub(&mut self, val: &Val, low: u32, shape: Rc<Shape>, at: Place<'_>) -> R<Val> {
         if shape.width() == 0 {
             return Ok(Val::new(Node::Null, shape));
         }
@@ -413,7 +426,7 @@ impl<'a> Body<'_, 'a> {
     }
 
     /// Refuses an index into a value whose index range is not known.
-    fn firm(&mut self, val: &Val, at: Place<'_>) -> R<()> {
+    pub(super) fn firm(&mut self, val: &Val, at: Place<'_>) -> R<()> {
         if val.loose {
             let text = "part of a value whose index range depends on values";
             return self.refuse(at, text);
@@ -442,21 +455,30 @@ impl<'a> Body<'_, 'a> {
         }
         // The distance from the element in the lowest bits. An index outside the array is an
         // error (IEEE 1076-2008 8.4), so the bits above those of the last place say nothing.
-        let (left, right) = (i64::from(dim.left), i64::from(dim.right));
-        let (base, is_up) = match &*val.shape {
-            Shape::Vector { .. } => (right, left > right),
-            _ => (left, left < right),
-        };
         let bits = integer_width(0, i64::from(dim.len) - 1).0;
-        let mut place = self.fit(index, bits, at)?;
-        if base & ((1 << bits) - 1) != 0 || !is_up {
-            let base = self.ops.number(base, bits, at)?;
-            let sides = if is_up { [place, base] } else { [base, place] };
-            place = self.ops.nary(sc_word::OpKind::Sub, &sides, at)?;
-        }
+        let place = self.distance(index, val.shape.origin(dim), bits, at)?;
         let all = self.word_of(val, at)?;
         let v = self.ops.element(all, width, place, at)?;
         Ok(self.val(v, element))
+    }
+
+    /// The low `bits` bits of the distance of `index` from the element in the lowest bits, which
+    /// [`Shape::origin`] gives.
+    pub(super) fn distance(
+        &mut self,
+        index: &Val,
+        (base, is_up): (i64, bool),
+        bits: u32,
+        at: Place<'_>,
+    ) -> R<ValueId> {
+        let index = self.fit(index, bits, at)?;
+        let is_zero = (0..bits).all(|i| (base >> i.min(63)) & 1 == 0);
+        if is_zero && is_up {
+            return Ok(index);
+        }
+        let base = self.ops.number(base, bits, at)?;
+        let sides = if is_up { [index, base] } else { [base, index] };
+        self.ops.nary(sc_word::OpKind::Sub, &sides, at)
     }
 
     fn slice(&mut self, val: &Val, range: &Range, at: Place<'_>) -> R<Val> {

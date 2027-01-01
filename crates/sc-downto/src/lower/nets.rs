@@ -36,11 +36,13 @@ pub(super) struct Run {
 pub(super) struct Hole {
     low: u32,
     width: u32,
-    placeholder: ValueId,
+    pub(super) placeholder: ValueId,
 }
 
 /// A signal or port.
 pub(super) struct Net<'a> {
+    /// How a message names it.
+    pub(super) name: &'a str,
     pub(super) shape: Rc<Shape>,
     pub(super) at: Place<'a>,
     /// The bits that nothing drives keep these, the lowest first.
@@ -55,8 +57,9 @@ pub(super) struct Net<'a> {
 }
 
 impl<'a> Net<'a> {
-    pub(super) fn new(shape: Rc<Shape>, at: Place<'a>, initial: Vec<u8>) -> Self {
+    pub(super) fn new(name: &'a str, shape: Rc<Shape>, at: Place<'a>, initial: Vec<u8>) -> Self {
         Self {
+            name,
             shape,
             at,
             initial,
@@ -102,6 +105,7 @@ impl<'a> Body<'_, 'a> {
                 ExprKind::Design(DesignKind::Object(o)) if o.index() < self.nets.len() => {
                     arcs.push(id(exprs) + o.0);
                 }
+                // A store drives a state, and ends a cycle.
                 kind => kind.operands(&mut operands),
             }
             arcs.extend(operands.iter().map(|e| e.0));
@@ -125,7 +129,7 @@ impl<'a> Body<'_, 'a> {
             let Ok(Some(net)) = &mut self.nets[object] else {
                 continue;
             };
-            let (width, at) = (net.shape.width(), net.at);
+            let (width, at, name) = (net.shape.width(), net.at, net.name);
             let mut drivers = std::mem::take(&mut net.drivers);
             drivers.sort_unstable();
             let cuts = std::mem::take(&mut net.cuts);
@@ -151,8 +155,17 @@ impl<'a> Body<'_, 'a> {
                 }
                 end = run.low + run.width;
                 let mut low = run.low;
-                let inner = cuts.range(run.low + 1..end).copied().filter(|_| is_cut);
-                for next in inner.chain([end]) {
+                // A store ends every cycle, and has a value for each of its registers.
+                let item = &self.word.items[run.item];
+                let inner: Vec<u32> = if assignment(item).is_none() {
+                    let starts = self.starts(item).into_iter();
+                    starts.map(|low| run.low + low).collect()
+                } else if is_cut {
+                    cuts.range(run.low + 1..end).copied().collect()
+                } else {
+                    Vec::new()
+                };
+                for next in inner.into_iter().chain([end]) {
                     let width = next - low;
                     let placeholder = self.ops.undef(width, at)?;
                     pieces.push(Piece {
@@ -176,7 +189,6 @@ impl<'a> Body<'_, 'a> {
                 });
             }
             if is_several {
-                let name = &self.du.unit.objects[object].name;
                 let text = format!("signal `{name}` with several drivers");
                 self.log.report(at, text);
             }
@@ -237,7 +249,7 @@ impl<'a> Body<'_, 'a> {
 
     /// What a placeholder stands for, if that is known by now. A longer chain of names than this is
     /// left to [`Body::settle`].
-    fn settled(&self, mut value: ValueId) -> ValueId {
+    pub(super) fn settled(&self, mut value: ValueId) -> ValueId {
         const CHAIN: usize = 64;
         for _ in 0..CHAIN {
             match self.replaced.get(&value) {
@@ -253,10 +265,9 @@ impl<'a> Body<'_, 'a> {
         let Some(Ok(Some(net))) = self.nets.get(object as usize) else {
             return Err(Stop);
         };
-        let at = net.at;
+        let (at, name) = (net.at, net.name);
         let cells = net.initial[from as usize..to as usize].to_vec();
         if cells.iter().any(|c| is_meta(*c)) {
-            let name = &self.du.unit.objects[object as usize].name;
             let text = format!("signal `{name}` is read and has bits that nothing drives");
             self.log.note(NoteKind::Undriven, at, text);
         }
@@ -276,26 +287,15 @@ impl<'a> Body<'_, 'a> {
     /// Replaces the placeholders and drops what nothing reads in the end.
     pub(super) fn settle(&mut self) -> R<()> {
         // A placeholder can stand for another one: the signal is a second name of that signal.
-        let mut settled: BTreeMap<ValueId, ValueId> = BTreeMap::new();
-        for &start in self.replaced.keys() {
-            let mut path = Vec::new();
-            let mut at = start;
-            let last = loop {
-                if let Some(last) = settled.get(&at) {
-                    break *last;
-                }
-                let Some(next) = self.replaced.get(&at) else {
-                    break at;
-                };
-                path.push(at);
-                at = *next;
-                if path.len() > self.replaced.len() {
-                    return self.refuse_loop(at);
-                }
-            };
-            settled.extend(path.into_iter().map(|p| (p, last)));
-        }
+        let settled = match ends(&self.replaced) {
+            Ok(settled) => settled,
+            Err(placeholder) => return self.refuse_loop(placeholder),
+        };
         let done = self.ops.ir.replace_uses_map(&settled);
+        self.ops.done(done)?;
+        // The store of an array is read as a word, and its elements as those of an array again.
+        let casts = ends(&self.ops.casts()).map_err(|_| Stop)?;
+        let done = self.ops.ir.replace_uses_map(&casts);
         self.ops.done(done)?;
         let m = self.ops.m;
         let ops = self.ops.ir.ops_of(m).into_iter();
@@ -319,10 +319,35 @@ impl<'a> Body<'_, 'a> {
     }
 }
 
-/// The signal and the data of an item that is an assignment.
-pub(super) fn assignment(item: &Item) -> Option<(ObjectId, ExprId)> {
+/// The last value of the chain from each key of `map`, or a key of a chain without an end.
+fn ends(map: &BTreeMap<ValueId, ValueId>) -> Result<BTreeMap<ValueId, ValueId>, ValueId> {
+    let mut ends: BTreeMap<ValueId, ValueId> = BTreeMap::new();
+    for &start in map.keys() {
+        let mut path = Vec::new();
+        let mut at = start;
+        let last = loop {
+            if let Some(last) = ends.get(&at) {
+                break *last;
+            }
+            let Some(next) = map.get(&at) else {
+                break at;
+            };
+            path.push(at);
+            at = *next;
+            if path.len() > map.len() {
+                return Err(at);
+            }
+        };
+        ends.extend(path.into_iter().map(|p| (p, last)));
+    }
+    Ok(ends)
+}
+
+/// The data of an item that is an assignment to a signal or state of the unit.
+pub(super) fn assignment(item: &Item) -> Option<ExprId> {
     match (&item.target.of, &item.kind) {
-        (Driven::Object(object), ItemKind::Assign { data }) => Some((*object, *data)),
+        (Driven::Global(_), _) => None,
+        (_, ItemKind::Assign { data }) => Some(*data),
         _ => None,
     }
 }

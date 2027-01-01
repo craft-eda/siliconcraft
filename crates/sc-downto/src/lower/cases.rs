@@ -1,7 +1,8 @@
 //! The value of the alternative that a selector chooses (IEEE 1076-2008 10.9).
 //!
 //! An ordinary case of several alternatives is one `onehot_mux`: its choices differ, so at most
-//! one of them is met. Any other one is a chain of `mux` ops.
+//! one of them is met. Any other one, and one that gives an array with a part replaced, is a chain
+//! of `mux` ops.
 
 use downto::design::{Choice, Direction, ExprId, TypeId, Value};
 use downto::word::Alternative;
@@ -47,7 +48,9 @@ impl Body<'_, '_> {
             words.push(self.sized(val, &shape, at)?);
         }
         let is_known = hits.iter().any(|h| self.ops.known(*h).is_some());
-        let word = if is_exact && !is_known && hits.len() > 1 {
+        // The op has no form for arrays, and a store of an array wants one value of that type.
+        let is_array = words.iter().any(|w| self.ops.view(*w).is_some());
+        let word = if is_exact && !is_known && !is_array && hits.len() > 1 {
             let any = self.ops.nary(OpKind::Or, &hits, at)?;
             let mut select = vec![self.ops.not(any, at)?];
             select.extend(hits.iter().rev());
