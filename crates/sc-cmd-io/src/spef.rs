@@ -27,7 +27,7 @@ use sc_core::names::bus_bit_readings;
 use sc_db::library::model::PinDirection;
 use sc_db::{Design, MasterRef, PortDir, RcNet, RcNode};
 use sc_format::IO0002;
-use sc_kernel::Ctx;
+use sc_kernel::{Ctx, try_map_costed};
 use sc_spef::{SpefCap, SpefConn, SpefDir, SpefNet, SpefNode, SpefPartner};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -655,13 +655,99 @@ fn pin_dir(d: PinDirection) -> SpefDir {
 }
 
 /// The SPEF net of a stored network, with what the header and the counts need.
-pub(crate) struct WrittenNet {
+pub struct WrittenNet {
     /// The net.
     pub net: SpefNet,
     /// The ports of the net with their direction, for the header.
     pub ports: Vec<(String, SpefDir)>,
     /// The ports of the net that no node of the network stands for.
     pub ports_without_node: u64,
+}
+
+/// The SPEF nets of `nets`, which are in net order, one task per net.
+///
+/// A coupling capacitor of a network ([`RcNet::couple`]) is written in both nets, as their
+/// networks have it, with the node of the other net as its partner. The networks of the database
+/// have none; those of `sc_extract::Extraction::coupled` do.
+///
+/// # Errors
+/// `TIM0001` when a capacitor names a net that is not in `nets` or a node that it lacks.
+pub fn spef_nets(d: &Design, nets: &[(NetId, &RcNet)]) -> Result<Vec<WrittenNet>, Diagnostic> {
+    // Ports and pins of each net from the design.
+    let pins = d.net_pins();
+    let mut port_nets: BTreeMap<u32, Vec<PortId>> = BTreeMap::new();
+    if let Some(top) = d.top {
+        for q in d.module_ports(top) {
+            let id = PortId::new(q);
+            if let Some(n) = d.ports.net_of(id) {
+                port_nets.entry(n.raw()).or_default().push(id);
+            }
+        }
+    }
+    let cost = |rc: &RcNet| (rc.nodes.len() + rc.res.len() + rc.couple.len()) as u64;
+    let made = try_map_costed(
+        nets,
+        |(_, rc)| cost(rc),
+        |_, &(net, rc)| {
+            let on_net = port_nets.get(&net.raw()).map_or(&[][..], Vec::as_slice);
+            Ok(spef_net(d, net, rc, on_net, pins.row(net.index())))
+        },
+    )?;
+    // The partners need the names of the nodes of the other nets, so they come second.
+    let coupled = try_map_costed(
+        nets,
+        |(_, rc)| rc.couple.len() as u64,
+        |i, &(net, rc)| {
+            rc.couple
+                .iter()
+                .map(|&(node, other, there, ff)| {
+                    let a = made[i].1.get(node as usize);
+                    let b = nets
+                        .binary_search_by_key(&other, |n| n.0)
+                        .ok()
+                        .and_then(|k| Some((&made[k].0.net, made[k].1.get(there as usize)?)));
+                    let (Some(a), Some((other, b))) = (a, b) else {
+                        return Err(Diagnostic::new(
+                            sc_timing::codes::INVARIANT,
+                            format!(
+                                "net {} has a coupling capacitor to a node that is not in the networks to write",
+                                d.net_name(net)
+                            ),
+                        ));
+                    };
+                    Ok(SpefCap {
+                        a: a.clone(),
+                        b: Some(partner(other, b)),
+                        ff,
+                    })
+                })
+                .collect::<Result<Vec<SpefCap>, Diagnostic>>()
+        },
+    )?;
+    Ok(made
+        .into_iter()
+        .zip(coupled)
+        .map(|((mut w, _), caps)| {
+            w.net.caps.extend(caps);
+            w
+        })
+        .collect())
+}
+
+/// The node `node` of `net` as the partner of a coupling capacitor.
+fn partner(net: &SpefNet, node: &SpefNode) -> SpefPartner {
+    match node {
+        SpefNode::Port(name) => SpefPartner::Port(name.clone()),
+        SpefNode::Pin { inst, pin } => SpefPartner::Pin {
+            inst: inst.clone(),
+            pin: pin.clone(),
+        },
+        SpefNode::Internal(n) => SpefPartner::Node {
+            net: net.name.clone(),
+            bit: net.bit,
+            n: *n,
+        },
+    }
 }
 
 /// The first entry of `by` (sorted by key, then node) with the key `key`.
@@ -678,7 +764,8 @@ fn only_of<K: Ord + Copy>(by: &[(K, u32)], key: K) -> Option<u32> {
     by.get(i + 1).is_none_or(|e| e.0 != key).then_some(here.1)
 }
 
-/// The SPEF net of the stored network `rc` of `net`.
+/// The SPEF net of the network `rc` of `net` without its coupling capacitors, and the names of
+/// its nodes.
 ///
 /// The ports of the net come first in `*CONN`, then its pins in pin order. A pin is the first
 /// node with that pin (a second node of a pin becomes an internal node); a port is the only
@@ -690,13 +777,13 @@ fn only_of<K: Ord + Copy>(by: &[(K, u32)], key: K) -> Option<u32> {
     clippy::too_many_lines,
     reason = "ports, pins, internal nodes, capacitors and resistors of one net in order"
 )]
-pub(crate) fn spef_net(
+fn spef_net(
     d: &Design,
     net: NetId,
     rc: &RcNet,
     ports: &[PortId],
     pins_of_net: &[PinId],
-) -> WrittenNet {
+) -> (WrittenNet, Vec<SpefNode>) {
     let um = f64::from(d.libs.as_ref().map_or(1000, |l| l.dbu_per_micron()));
     let mut by_pin: Vec<(u32, u32)> = Vec::new();
     let mut by_at: Vec<((i32, i32), u32)> = Vec::new();
@@ -797,7 +884,7 @@ pub(crate) fn spef_net(
         .iter()
         .map(|&(a, b, r)| (nodes[a as usize].clone(), nodes[b as usize].clone(), r))
         .collect();
-    WrittenNet {
+    let written = WrittenNet {
         net: SpefNet {
             name: d.net_name(net).to_string(),
             bit: d.nets.bit_of(net),
@@ -808,7 +895,8 @@ pub(crate) fn spef_net(
         },
         ports: header,
         ports_without_node: without,
-    }
+    };
+    (written, nodes)
 }
 
 /// The text of a SPEF file: the file, read by position, or the text of a gzip file in a mapped

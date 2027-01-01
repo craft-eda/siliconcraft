@@ -374,25 +374,7 @@ io.write_spef -path out/help/flat.spef -label spef
         used.sort_by_key(|(n, _)| *n);
         let mut ports_without_node = 0_u64;
         if !used.is_empty() {
-            // Ports and pins of each net from the design, one task per net.
-            let pins = d.net_pins();
-            let mut port_nets: BTreeMap<u32, Vec<sc_core::id::PortId>> = BTreeMap::new();
-            if let Some(top) = d.top {
-                for q in d.module_ports(top) {
-                    let id = sc_core::id::PortId::new(q);
-                    if let Some(n) = d.ports.net_of(id) {
-                        port_nets.entry(n.raw()).or_default().push(id);
-                    }
-                }
-            }
-            let made = try_map_costed(
-                &used,
-                |(_, rc)| (rc.nodes.len() + rc.res.len()) as u64,
-                |_, &(net, rc)| {
-                    let on_net = port_nets.get(&net.raw()).map_or(&[][..], Vec::as_slice);
-                    Ok(crate::spef_net(d, net, rc, on_net, pins.row(net.index())))
-                },
-            )?;
+            let made = crate::spef_nets(d, &used)?;
             for (&(net, _), w) in used.iter().zip(made) {
                 ports.extend(w.ports);
                 ports_without_node += w.ports_without_node;
