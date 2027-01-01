@@ -5327,3 +5327,9 @@ authors = ["Fabio Somenzi"]
 title = "CUDD: CU Decision Diagram Package, release 3.0.0"
 year = 2015
 note = "C source as packaged by nixpkgs (cudd-3.0.0.tar.gz); BSD-3-Clause, Regents of the University of Colorado. The BDD core is ported to crates/sc-bdd."
+
+[pdr-fmcad11]
+authors = ["Niklas Een", "Alan Mishchenko", "Robert Brayton"]
+title = "Efficient Implementation of Property Directed Reachability"
+venue = "Formal Methods in Computer-Aided Design (FMCAD 2011)"
+year = 2011

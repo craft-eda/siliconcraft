@@ -1,0 +1,117 @@
+//! The options and the limits.
+//!
+//! The options and their defaults are those of `IC3Config` in `src/ic3/mod.rs` of rIC3
+//! (BSD-3-Clause, see `LICENSE-RIC3`). The limits are ours: they count work, never time.
+
+/// The options of the engine. `Default` has the defaults of rIC3.
+#[allow(clippy::struct_excessive_bools, reason = "one switch for each option of rIC3")]
+#[derive(Clone, Debug, PartialEq)]
+pub struct Config {
+    /// Dynamic generalisation: the depth of the counterexample to generalisation search follows
+    /// the activity of the successor obligation.
+    pub dynamic: bool,
+    /// Counterexample to generalisation.
+    pub ctg: bool,
+    /// The most counterexamples to generalisation blocked before a literal is kept.
+    pub ctg_max: usize,
+    /// How many times a counterexample to generalisation may try to block its own predecessors.
+    pub ctg_limit: usize,
+    /// Counterexample to propagation.
+    pub ctp: bool,
+    /// Drop an obligation that has been tried more than 20 times (off with `dynamic`).
+    pub drop_po: bool,
+    /// Order the literals of a cube so that those of the parent lemma are dropped last.
+    pub parent_lemma: bool,
+    /// The seed of the random choices.
+    pub seed: u64,
+    /// Which property of the system to check.
+    pub property: u32,
+    /// The limits of the run.
+    pub limits: Limits,
+    /// Check every lift by a fresh query: every state of the lifted cube, with the inputs of the
+    /// model, is allowed and goes into the target. It panics on a lift that is wrong. Off in
+    /// production runs, on in the tests.
+    pub self_check: bool,
+    /// A planted mistake, for the tests that show the tests can fail.
+    #[doc(hidden)]
+    pub fault: Option<Fault>,
+}
+
+/// A mistake of the engine that a test can switch on. Each one changes one rule of the
+/// algorithm; a result of a run with a fault is not to be used.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// A relative induction query on the solver of the wrong frame.
+    WrongFrame,
+    /// The generalisation does not check for the initial states.
+    NoInitCheckInMic,
+    /// A lemma is pushed to the next frame without the query.
+    PushWithoutCheck,
+    /// Propagation says the frames converged when one lemma is left in a frame.
+    EarlyConvergence,
+    /// Lifting a predecessor does not keep the assumptions.
+    LiftIgnoresAssumptions,
+    /// The solvers of the frames above 0 have no assumptions.
+    TransitionWithoutAssumptions,
+    /// The query for a bad state has no assumptions.
+    BadWithoutAssumptions,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            dynamic: false,
+            ctg: true,
+            ctg_max: 3,
+            ctg_limit: 1,
+            ctp: false,
+            drop_po: true,
+            parent_lemma: true,
+            seed: 0,
+            property: 0,
+            limits: Limits::default(),
+            self_check: false,
+            fault: None,
+        }
+    }
+}
+
+impl Config {
+    /// The defaults with `dynamic` on and `drop_po` off, as rIC3 does for `--dynamic`.
+    #[must_use]
+    pub fn dynamic() -> Self {
+        Self {
+            dynamic: true,
+            drop_po: false,
+            ..Self::default()
+        }
+    }
+}
+
+/// What the run may spend. The run stops with `Unknown` at a limit. No limit reads a clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// The most SAT calls.
+    pub max_queries: Option<u64>,
+    /// The most conflicts over all calls.
+    pub max_conflicts: Option<u64>,
+    /// The most conflicts of one call (its `Budget`).
+    pub conflicts_per_query: Option<u64>,
+    /// The highest frame: the run stops when the blocking phase of this frame is done.
+    pub max_frames: Option<usize>,
+    /// A solver is built again after this many temporary clauses (activation literals).
+    pub renew_after: u32,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_queries: None,
+            max_conflicts: None,
+            conflicts_per_query: None,
+            max_frames: None,
+            renew_after: 1000,
+        }
+    }
+}

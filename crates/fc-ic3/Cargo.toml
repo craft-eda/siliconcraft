@@ -1,0 +1,19 @@
+[package]
+name = "fc-ic3"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+fc-ts = { path = "../fc-ts" }
+sc-api = { path = "../sc-api" }
+sc-kernel = { path = "../sc-kernel" }
+sc-sat = { path = "../sc-sat" }
+
+[dev-dependencies]
+fc-oracle = { path = "../fc-oracle" }
+sc-aiger = { path = "../sc-aiger" }

@@ -8,6 +8,7 @@ default-members = [
   "xtask",
   "xtask-cloud",
   "xtask-stack",
+  "crates/fc-ic3",
   "crates/fc-oracle",
   "crates/fc-ts",
   "crates/sc-aiger",
