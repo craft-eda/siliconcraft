@@ -25,10 +25,15 @@
 //! is not modelled, so this only keeps the loop check from seeing a path through a memory where
 //! the view has none.
 //!
+//! A stub view may say it itself: the attribute [`sc_liberty::COMB_INPUTS`] of an output pin or bus
+//! without a `function` names the input pins and buses that it reads in the same step, none when it
+//! is empty. It counts before the timing groups. A list with a name that is no input pin or bus of
+//! the cell says nothing, as a missing one.
+//!
 //! Cost: one pass over the pins of the library, `O(size of the functions)`. A lookup is
 //! `O(1)`; an instance clones an `Arc`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use sc_equiv_model::ir::CellTarget;
@@ -78,6 +83,7 @@ fn target_of(lib: &Library, cell: &Cell) -> CellTarget {
     } else {
         BTreeMap::new()
     };
+    stated_inputs(cell, &mut table);
     // A flip-flop with a model is no black box and never uses the target.
     if cell.clock_gating_integrated_cell.is_none() {
         let clocks: Vec<String> = cell
@@ -204,6 +210,30 @@ fn edge_only_outputs(lib: &Library, cell: &Cell) -> BTreeMap<String, Vec<String>
     table
 }
 
+/// The outputs without a function whose view states the inputs that they read
+/// ([`sc_liberty::COMB_INPUTS`]): the list replaces what the timing groups say.
+fn stated_inputs(cell: &Cell, table: &mut BTreeMap<String, Vec<String>>) {
+    let stated = |p: &sc_liberty::Pin| p.comb_inputs.is_some() && p.function.is_none();
+    let pins = || cell.pins.iter().chain(cell.buses.iter().map(|b| &b.attrs));
+    if !pins().any(stated) {
+        return;
+    }
+    let inputs: HashSet<&str> = pins()
+        .filter(|p| is_dir(p.direction.as_deref(), "input"))
+        .map(|p| p.name.as_str())
+        .collect();
+    for p in pins().filter(|p| stated(p) && is_dir(p.direction.as_deref(), "output")) {
+        let Some(list) = &p.comb_inputs else { continue };
+        let names: BTreeSet<&str> = list.value.split_whitespace().collect();
+        if names.iter().all(|n| inputs.contains(n)) {
+            let names = names.into_iter().map(str::to_owned).collect();
+            table.insert(p.name.clone(), names);
+        } else {
+            table.remove(&p.name);
+        }
+    }
+}
+
 /// Whether the member pins `names` (`d[7:0]`, `d[3]`) name every bit `0` to `width - 1`. A name
 /// that does not parse names nothing. The ranges are sorted and merged: no allocation by a count
 /// read from the file.
@@ -300,6 +330,32 @@ mod tests {
              }} }}"
         ));
         assert_eq!(t.deps, None);
+    }
+
+    #[test]
+    fn an_output_reads_the_inputs_that_its_view_states() {
+        let view = |list: &str| {
+            deps(&format!(
+                "library (l) {{ {TYPE} define (sc_comb_inputs, pin, string);
+                 define (sc_comb_inputs, bus, string);
+                 cell (MEM) {{
+                   pin (ext) {{ direction : input; }}
+                   bus (a) {{ bus_type : d; direction : input; }}
+                   bus (none) {{ bus_type : d; direction : output; sc_comb_inputs : \"\"; }}
+                   pin (some) {{ direction : output; sc_comb_inputs : \"{list}\"; }}
+                   pin (every) {{ direction : output; }}
+                 }} }}"
+            ))
+            .deps
+            .expect("a table")
+        };
+        let t = view("ext a");
+        assert_eq!(t.get("none"), Some(&Vec::new()));
+        assert_eq!(t.get("some"), Some(&vec!["a".to_owned(), "ext".to_owned()]));
+        assert_eq!(t.get("every"), None);
+        // A name that is no input of the cell, or an output: the list says nothing.
+        assert_eq!(view("ext b").get("some"), None);
+        assert_eq!(view("none").get("some"), None);
     }
 
     #[test]

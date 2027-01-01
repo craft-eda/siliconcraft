@@ -22,6 +22,14 @@ const EXPECTED: &[(&str, &str)] = &[
         "unsupported-construct: astli does not lower a `z` to hardware",
     ),
     (
+        "comb_read_order",
+        "unsupported-construct: astli does not lower a write to bits that an index picks where no clock holds the rest to hardware",
+    ),
+    (
+        "comb_unassigned",
+        "unsupported-construct: astli does not lower a write to bits that an index picks where no clock holds the rest to hardware",
+    ),
+    (
         "cond_unknown_compound",
         "looser: 8 bits from cond_unknown_compound: port y_and [0]",
     ),

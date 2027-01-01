@@ -58,7 +58,7 @@ use hashbrown::HashTable;
 use sc_kernel::{Job, csr_from_pairs, map_range, sort_by_key, threads, try_map_costed};
 use sc_sat::{BatSolver, Budget, Ladder, SatSolver};
 
-use crate::adders::{Adders, Bits, Chain, Logic};
+use crate::adders::{Adders, Bits, Chain, Logic, MAX_WORDS};
 use crate::classes::Classes;
 use crate::cone::{Cone, Lit};
 use crate::hash::{Key, Shape, shape};
@@ -79,6 +79,20 @@ mod alone;
 
 use alone::Alone;
 
+/// The carries inside a word that are asked. Each is a task of its own, and a wide word has hundreds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Carries {
+    /// None.
+    None,
+    /// Those that an open goal still reads once the bits of their word are merged, of the words that are
+    /// asked anyway. The top carry of a product that selects what is over it is one, and a word that nothing
+    /// but its bits reads has none. So these cost little.
+    Read,
+    /// All, also those of words whose bits are merged already. A wide word can cost many times more: it is for
+    /// claims that are worth much effort.
+    All,
+}
+
 /// How [`prove_shared`] cuts its work. The numbers bound a task; none depends on the thread
 /// count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,10 +101,9 @@ pub struct SharedOpts {
     pub pairs: u32,
     /// The conflicts after which a task leaves the rest of its nodes to the next round.
     pub conflicts: u64,
-    /// Whether the carries inside a word that no sweep merged are proved as the top bits of the
-    /// words below them. Each is a task of its own, so a wide word can cost many times more: it is
-    /// for claims that are worth much effort.
-    pub carries: bool,
+    /// The carries inside a word that no sweep merged and that are proved as the top bits of the
+    /// words below them.
+    pub carries: Carries,
     /// The conflicts that are left for hard pairs once a goal is refuted, and then what is over an open pair
     /// gets few calls. `u64::MAX` for no bound. For a caller whose goals are all needed: a refuted one says that
     /// the rest is not worth a long search.
@@ -116,7 +129,7 @@ impl Default for SharedOpts {
         SharedOpts {
             pairs: 64,
             conflicts: 20_000,
-            carries: false,
+            carries: Carries::None,
             refuted: u64::MAX,
             copied: false,
             small: 0,
@@ -189,6 +202,14 @@ const LOW: u64 = 10;
 /// The nodes over open pairs that are taken into the search for words. A bound on the cost of the
 /// search where most of a design waits: a multiply-add of 53 bits has 60000 gates.
 const NEAR: usize = 1 << 16;
+
+/// The nodes for each open pair, when there are many pairs. A design with many equal units has as many pairs
+/// in each, and the top bits of a word are some levels over its first open pair.
+const NEAR_PAIR: usize = 64;
+
+/// The open pairs for each word of a round, when there are many pairs: a multiply-add of 24 bits has 28 for
+/// its three words.
+const WORD_PAIRS: usize = 8;
 
 /// The nodes of the first side with the values of one of them that are taken too: the top bit of a
 /// product agrees with several nodes on nearly every pattern.
@@ -1994,15 +2015,17 @@ impl<'a> Run<'a> {
             let same = |n: u32| self.digest[logic.from[n as usize] as usize];
             let strict = read_as == ReadAs::Given;
             let patterns = (self.opts.seed, &self.shown[..]);
-            let adders = Adders::with(&logic, patterns, &same, strict)?;
+            let mut adders = Adders::with(&logic, patterns, &same, strict)?;
+            adders.places = word_places(self.open_pairs(live));
             // The words of the given logic have many bits that are merged by now.
             let is_known = |bit: &[Lit; 2]| {
                 let of = |l: Lit| Lit::new(logic.from[l.node() as usize], l.is_compl());
                 let [a, b] = bit.map(|l| self.canon(of(l)));
                 a == b
             };
+            let is_all = self.shared.carries == Carries::All;
             let is_open = |c: &Chain| {
-                let carries = c.inner.iter().filter_map(|w| w.last());
+                let carries = c.inner.iter().filter(|_| is_all).filter_map(|w| w.last());
                 !c.bits.iter().chain(carries).all(is_known)
             };
             let (words, inner): (Vec<Bits>, Vec<Vec<Bits>>) = { adders.words(self.shared.carries) }
@@ -2044,12 +2067,7 @@ impl<'a> Run<'a> {
                 // The carries that the sweep did not merge either. They rest on the merges from
                 // before the word: after them the two sides are one node a bit, and the logic that
                 // shows why the carries are equal is gone.
-                inner.retain(|w| {
-                    let [a, b] = w[w.len() - 1]
-                        .map(|l| self.canon(Lit::new(logic.from[l.node() as usize], false)));
-                    a.node() != b.node()
-                });
-                let ask = std::mem::take(&mut inner);
+                let ask = self.open_carries(std::mem::take(&mut inner), &logic.from);
                 if ask.is_empty() {
                     break;
                 }
@@ -2068,6 +2086,20 @@ impl<'a> Run<'a> {
             }
         }
         Ok(rounds)
+    }
+
+    /// Those of `words`, which end at a carry, whose carries are two nodes still, and with [`Carries::Read`] only
+    /// where an open goal reads one of them. `from` is the node of the cone for each node of the words.
+    fn open_carries(&mut self, mut words: Vec<Bits>, from: &[u32]) -> Vec<Bits> {
+        let ask = self.shared.carries == Carries::Read && !words.is_empty();
+        let read = ask.then(|| self.read_by_open());
+        words.retain(|w| {
+            let of = |l: Lit| self.canon(Lit::new(from[l.node() as usize], false));
+            let [a, b] = w[w.len() - 1].map(|l| of(l).node());
+            let is_read = |r: &Vec<bool>| r[a as usize] || r[b as usize];
+            a != b && read.as_ref().is_none_or(is_read)
+        });
+        words
     }
 
     /// Proves `words`, each in a task. Of a word that ends at a `carry` only the last bit is new, and
@@ -2241,7 +2273,8 @@ impl<'a> Run<'a> {
         let open = |&n: &u32| self.open[n as usize] && !self.is_replaced(n);
         let mut now: Vec<u32> = live.iter().copied().filter(open).collect();
         let mut out = Vec::new();
-        while !now.is_empty() && out.len() < NEAR {
+        let most = NEAR.max(now.len() * NEAR_PAIR);
+        while !now.is_empty() && out.len() < most {
             let mut next = Vec::new();
             for n in now {
                 if std::mem::replace(&mut seen[n as usize], true) || self.is_replaced(n) {
@@ -2260,13 +2293,8 @@ impl<'a> Run<'a> {
         out
     }
 
-    /// Leaves in `live` only what an open goal still reads. Once a node is merged with one of the first side
-    /// nothing under it matters, and its pairs can be hard: the first stages of a fast carry agree with
-    /// the last one by the range of a word only. A node that was taken out and is read again, because
-    /// another one was merged with it, comes back and is asked again.
-    ///
-    /// One serial step for each gate that is read. It runs before a round of calls.
-    fn drop_unread(&mut self, live: &mut Vec<u32>) {
+    /// Per node whether it is a gate of the second side that an open goal reads through the merges.
+    fn read_by_open(&mut self) -> Vec<bool> {
         self.settle_goals();
         let mut used = vec![false; self.cone.len()];
         let open = self.goals.iter().zip(&self.verdicts);
@@ -2280,6 +2308,17 @@ impl<'a> Run<'a> {
                 stack.extend(self.cone.fanins(n).map(|l| self.canon(l).node()));
             }
         }
+        used
+    }
+
+    /// Leaves in `live` only what an open goal still reads. Once a node is merged with one of the first side
+    /// nothing under it matters, and its pairs can be hard: the first stages of a fast carry agree with
+    /// the last one by the range of a word only. A node that was taken out and is read again, because
+    /// another one was merged with it, comes back and is asked again.
+    ///
+    /// One serial step for each gate that is read. It runs before a round of calls.
+    fn drop_unread(&mut self, live: &mut Vec<u32>) {
+        let used = self.read_by_open();
         let was = std::mem::take(&mut self.unread);
         let (back, mut unread): (Vec<u32>, Vec<u32>) =
             was.into_iter().partition(|&n| used[n as usize]);
@@ -2377,6 +2416,12 @@ impl<'a> Run<'a> {
     }
 }
 
+/// The words of a round when `pairs` pairs are open. The words that stay open can be the longest, and come first
+/// in every round, so a design with many equal units needs a place for each word.
+fn word_places(pairs: usize) -> usize {
+    MAX_WORDS.max(pairs / WORD_PAIRS)
+}
+
 /// The calls of `budget` conflicts that fit in the allowance of `ladder`.
 fn calls(ladder: &Ladder, budget: Budget) -> u64 {
     ladder.left() / budget.conflicts.unwrap_or(1).max(1)
@@ -2445,7 +2490,63 @@ fn join_labels(a: u32, b: u32, (up, size): (&mut [u32], &mut [u32]), cap: u32) -
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, reason = "tests")]
+
     use super::*;
+
+    #[test]
+    fn the_words_of_a_round_grow_with_the_open_pairs() {
+        assert_eq!([0, 28].map(word_places), [MAX_WORDS; 2]);
+        // 128 units with three words.
+        assert!(word_places(128 * 28) >= 128 * 3);
+    }
+
+    /// The nodes that are searched for words grow with the open pairs: in a design with many units each pair
+    /// has the logic over it.
+    #[test]
+    fn many_open_pairs_have_more_nodes_near_them() {
+        const LEVELS: usize = 2 * NEAR_PAIR;
+        let taken = |pairs: usize| {
+            let leaves = node(pairs + 1);
+            let mut c = Cone::new(leaves, pairs * LEVELS);
+            let x: Vec<Lit> = (0..leaves).map(|i| c.leaf(i).unwrap()).collect();
+            c.second_side();
+            let (mut open, mut goals) = (Vec::new(), Vec::new());
+            for k in 0..pairs {
+                let mut l = c.and(x[k], x[k + 1]).unwrap();
+                open.push(l.node());
+                for i in 1..LEVELS {
+                    l = c.and(!l, x[k + i % 2]).unwrap();
+                }
+                goals.push(Goal::Equal(x[k], l));
+            }
+            let opts = ProveOpts {
+                sim_words: 1,
+                budget: Budget::conflicts(1),
+                escalation: 0,
+                members: 1,
+                local: true,
+                seed: 1,
+            };
+            let task = Task {
+                cone: &c,
+                goals: &goals,
+                hints: &[],
+                opts: &opts,
+                stop_at_open: false,
+                words: &[],
+            };
+            let (shared, job) = (SharedOpts::default(), Job::default());
+            let mut run = Run::new(&task, &shared, &job).unwrap();
+            for &n in &open {
+                run.open[n as usize] = true;
+            }
+            run.near_open(&open).len()
+        };
+        let many = 4 * NEAR / NEAR_PAIR;
+        assert_eq!(taken(1), LEVELS);
+        assert_eq!(taken(many), many * NEAR_PAIR);
+    }
 
     #[test]
     fn words_share_a_word_of_the_round_when_they_fix_no_leaf_in_common() {

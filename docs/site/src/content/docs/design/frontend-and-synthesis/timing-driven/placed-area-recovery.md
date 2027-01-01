@@ -9,7 +9,9 @@ The setup repair makes cells larger, and it sizes a cell for the path it works o
 
 **On by default.** `opt.recovery.enabled` is on. In the measurement the cell area at the end of the setup steps is lower with the phase in every pair of runs, at met and at missed targets, and the worst slack of a missed point is no worse in the median (see Evidence). The known cost is run time and slack: the phase is the largest part of the setup steps at a missed point (see Evidence), and a design that meets its timing gives its slack above `opt.repair_timing.setup_margin` away for area. That cost is accepted for the area. A flow that wants to keep slack raises the margin. With the knob off, the result of `optimize` is the one without the phase.
 
-**Where it runs.** It is the last phase of the preset of every stage of `optimize` unless `opt.recovery.enabled` is off, and it runs when `phases` names it. It runs after `setup`, `restructure` and `hold`, so it reads the timing they leave. A design with no timed setup endpoint is left as it is (`OPT0178`). A smaller cell stays at the place of the cell it replaces.
+**Where it runs.** It is the last phase of the preset of every stage of `optimize` unless `opt.recovery.enabled` is off, and it runs when `phases` names it. It runs after `setup`, `restructure` and `hold`, so it reads the timing they leave. A design with no timed setup endpoint is left as it is (`OPT0178`).
+
+**Placement.** The phase places no cell: a smaller cell stays at the place of the cell it replaces. At a stage that must stay legal (`legalize_changed`, the default on a legal placement) a cell therefore takes only a member that fits its footprint: the same site and height, a width that is no larger, and the same supply on its lower and on its upper edge. Those are the tests of the legality check that read the master. A member of less area is not always such a member: the area is that of the Liberty cell and the footprint that of the LEF macro, and a family can have a member of less area that is wider or that is two rows tall. The step of a cell is then the nearest smaller member that fits. `OPT0307` counts the cells whose nearest member of less area was passed over and those with no smaller member that fits. The other choice is to place the changed cells on free sites, as the sizing passes of `setup` do. It was not taken: the moves come after the timer judged the steps, so the placed result has to be judged again and is taken back whole when the moves cost slack, and it builds the placement model of the design. The footprint rule keeps every step it takes, needs no placement, and changes nothing in a library where the footprint shrinks with the area (see Evidence). At a stage that is not legal every member is offered, and the legalisation after the command places the cells.
 
 **A pass.** The published basis is the greedy sizing step of TILOS [@fishburn85] run downwards: where the slack allows, a cell takes a smaller size. The recovery step of the published resizer walks the drivers with slack one size down in the same way [@openroad-rsz-source], and an area recovery under required times is the last step of a delay-optimal mapping [@chen04]. The steps of a pass are applied together and judged together, as the moves of an iteration of a discrete sizer are [@coudert97], and a set that is worse is searched by halving [@hwang72].
 
@@ -148,6 +150,17 @@ Paired, the head against main of the same period, median and range of the five p
 
 The cell area and the worst slack at the end are the same to the last bit at 1, 8 and 16 threads in each arm. On one thread the head is 1.2 times as fast as main: that is the work it saves. The rest is the levels of the cones on the pool. One thread is busy for 21 % of the wall time at 16 threads: the levels below the bound, the transactions and the order of the steps.
 
+**The footprint rule on the open kits.** `cargo xtask bench corpus pnr --kit K --variant ibex.minimal --stop-after legalize_new --threads 16` from RTL, with and without the rule, one run each (ASAP7 with `--cpu-limit 36000`, because the kit has no stage budgets). The figures are those of the phase `recovery` of the legal-stage `optimize`.
+
+| Kit, period | Rule | Cells taken down | Size steps | Cell area before, um2 | Cell area after, um2 | Worst setup slack after, ps | Passed over (`OPT0307`) | Cells moved by the legalisation after |
+|---|---|---|---|---|---|---|---|---|
+| ASAP7, 1000 ps | off | 185 | 248 | 1972.339 | 1967.454 | -133.614 | | 0 |
+| ASAP7, 1000 ps | on | 185 | 248 | 1972.339 | 1967.454 | -133.614 | 0 | 0 |
+| sky130, 13000 ps | off | 8 | 8 | 99983.392 | 99972.131 | 13.365 | | 0 |
+| sky130, 13000 ps | on | 8 | 8 | 99983.392 | 99972.131 | 13.365 | 0 | 0 |
+
+In both kits the footprint shrinks with the area within a family, so the rule passes over no member and the result is the same. The rule is for a library where a member of less area is wider or taller; the cases `a_step_that_keeps_the_placement_legal_*` of `sc-opt` show it on such a library.
+
 ## Revisit when
 
 The phase stays on while, on the measurement above, the cell area is lower with it at every point, a met point stays met, and the worst slack of a missed point is no worse in the median. A design class where one of these fails turns it off for that class or by default.
@@ -158,6 +171,7 @@ The known costs are the open items:
 - **The cost of a refused step.** Most cones of a missed point belong to steps the slack refuses, and a refused step computes most of its cone before an endpoint refuses it. A test in front of the cone (a cell on the worst path of an endpoint at its floor) would refuse such a step without one.
 - **The number of sizes.** A cell asks for more than one size only after a kept step that left room for two more losses. A measured loss of area or of passes on a library with many sizes per family moves that rule or its bound of four.
 - **Slack given away.** A met design ends near the margin. A flow whose later steps need the slack back (legalisation, the clock tree, routing) sets `opt.repair_timing.setup_margin`; a measured loss at the end of such a flow would move the default of the margin, not of the phase.
+- **Members that do not fit.** At a legal stage a cell with no smaller member that fits its footprint keeps its size. A library where `OPT0307` counts a large share of the candidates loses that area; placing the changed cells on free sites and judging the placed result would take it, at the cost named under Placement.
 - **Sequential cells and Vt classes.** Sequential cells are never sized and no cell changes its Vt class, so the phase recovers no leakage by a swap to a higher Vt. Both need their own judge: a sequential cell changes the clock network and its own setup and hold checks, and a Vt swap needs a leakage figure.
 
 ## Extension points
@@ -167,4 +181,5 @@ The known costs are the open items:
 | The judge of a step | `sc_opt::remap::downsize_set_room_on` on a `FitTimer` | A routed timer, a timer with a clock tree, a slack-per-path filter in front of the evaluation |
 | The cone of a step or a set | `sc_timing::Timer::evaluate_resizes` with its stop | A cone that reads the timer and writes into a store of its own, so that several run at once |
 | The next cell of a step | `next_smaller` on the size family and the Vt class, `sizes_for` for the number of sizes | A swap to a higher Vt class, another rule for the number of sizes |
+| The footprint of a step at a legal stage | `in_footprint` on the two masters | Placing the changed cells on free sites (`place_cells` of the repair steps) and judging the placed result |
 | The order of the steps | the topological order of the candidates | An order by area gained per slack spent |

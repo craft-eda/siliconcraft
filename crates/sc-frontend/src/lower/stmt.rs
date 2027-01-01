@@ -48,6 +48,7 @@ use super::expr::support::{
 use super::expr::{BitSel, Extent, Level, static_window, unknown_cond};
 use super::lvalue::{Target, assigned_constant, targets};
 use super::name::Layouts;
+use super::order::{Early, Order, Path, Picks};
 use super::state::{
     Cond, Ctl, Seg, State, exclusive, implied, meet_opt, merge2, onehot, write_map,
 };
@@ -253,6 +254,8 @@ pub(crate) struct Done {
     pub ext_reads: BTreeSet<u32>,
     /// The reads of local variables that were not assigned.
     pub undef: Vec<Undef>,
+    /// The variables that were read before they were assigned, when [`Exec::order`] was set.
+    pub early: Vec<Early>,
     /// The writes outside their variable, which do nothing: variable and place.
     pub outside_writes: Vec<(u32, Span)>,
     /// The writes of which only some bits were inside the variable: variable and place.
@@ -341,6 +344,8 @@ struct SelFrame {
     results: Vec<State>,
     next: usize,
     merge: Merge,
+    /// The selection and the paths that reach it, for [`Order`].
+    at: Option<(u32, Path)>,
     span: Span,
 }
 
@@ -415,6 +420,12 @@ struct Env<'a> {
     local_x: bool,
     /// Reads of the variables of `Cx::known` are their constants.
     subst: bool,
+    /// What the reads are reported to, and whether they are in the statement of the procedure
+    /// itself, not in a subroutine.
+    order: Option<&'a mut Order>,
+    named: bool,
+    /// The bits that the selects above the next read can use of it.
+    picks: Option<Picks>,
 }
 
 fn var_at<'m>(cx: &Cx<'m>, var: u32) -> R<&'m crate::exchange::model::Var> {
@@ -440,9 +451,18 @@ fn four_state(cx: &Cx<'_>, var: u32) -> bool {
 }
 
 impl Env<'_> {
-    /// The value of bits `[a, b)` of `var` that the state does not hold: a local variable reads
-    /// its default, any other variable reads outside the procedure.
-    fn outside(&mut self, cx: &mut Cx<'_>, var: u32, a: u32, b: u32, span: &Span) -> R<ValueId> {
+    /// The value of bits `[a, b)` of `var` that the state holds only where `assigned` is true: a
+    /// local variable reads its default, any other variable reads outside the procedure. `used`
+    /// has the ranges of `var` that the read needs, `None` for all bits.
+    fn outside(
+        &mut self,
+        cx: &mut Cx<'_>,
+        var: u32,
+        (a, b): (u32, u32),
+        assigned: Cond,
+        used: Option<&[(u32, u32)]>,
+        span: &Span,
+    ) -> R<ValueId> {
         if var_at(cx, var)?.kind == VarKind::Local {
             self.undef.push(Undef {
                 var,
@@ -458,6 +478,19 @@ impl Env<'_> {
             }
         } else {
             self.ext_reads.insert(var);
+            if let Some(o) = self.order.as_mut().filter(|o| o.tracks(var)) {
+                let paths = (self.st.live, assigned);
+                match used {
+                    None => o.read(cx, var, (a, b), paths, self.named, span),
+                    Some(ranges) => {
+                        let from = ranges.partition_point(|r| r.1 <= a);
+                        for r in ranges[from..].iter().take_while(|r| r.0 < b) {
+                            let bits = (r.0.max(a), r.1.min(b));
+                            o.read(cx, var, bits, paths, self.named, span);
+                        }
+                    }
+                }
+            }
             self.ext.read(cx, var, a, b - a, span)
         }
     }
@@ -465,6 +498,7 @@ impl Env<'_> {
 
 impl Reads for Env<'_> {
     fn read(&mut self, cx: &mut Cx<'_>, var: u32, lo: u32, width: u32, span: &Span) -> R<ValueId> {
+        let picks = self.picks.take();
         if self.subst
             && lo == 0
             && let Some(k) = cx.known.get(&var).copied()
@@ -474,6 +508,10 @@ impl Reads for Env<'_> {
         }
         let hi = lo + width;
         let st = self.st;
+        let used = picks
+            .filter(|_| self.order.as_ref().is_some_and(|o| o.tracks(var)))
+            .and_then(|p| p.ranges(lo));
+        let used = used.as_deref();
         let segs: Vec<Seg> = st.cur.overlap(var, lo, hi);
         let mut parts: Vec<ValueId> = Vec::new();
         let mut pos = lo;
@@ -481,7 +519,7 @@ impl Reads for Env<'_> {
         for s in &segs {
             let (a, b) = (s.lo.max(lo), s.hi.min(hi));
             if pos < a {
-                parts.push(self.outside(cx, var, pos, a, span)?);
+                parts.push(self.outside(cx, var, (pos, a), Cond::Never, used, span)?);
             }
             let v = extract_value(cx, s.value, a - s.lo, b - a, span)?;
             // Bits that were assigned under the paths that are live now, or under paths that
@@ -494,16 +532,16 @@ impl Reads for Env<'_> {
             };
             parts.push(match asg {
                 Cond::Always => v,
-                Cond::Never => self.outside(cx, var, a, b, span)?,
+                Cond::Never => self.outside(cx, var, (a, b), asg, used, span)?,
                 Cond::Val(c) => {
-                    let o = self.outside(cx, var, a, b, span)?;
+                    let o = self.outside(cx, var, (a, b), asg, used, span)?;
                     emit_op(cx, OpSpec::Mux { sel: c, t: v, f: o }, span)?
                 }
             });
             pos = b;
         }
         if pos < hi {
-            parts.push(self.outside(cx, var, pos, hi, span)?);
+            parts.push(self.outside(cx, var, (pos, hi), Cond::Never, used, span)?);
         }
         parts.reverse();
         match parts.as_slice() {
@@ -526,6 +564,14 @@ impl Reads for Env<'_> {
 
     fn effect(&mut self, node: u32) -> Option<ValueId> {
         self.fx.get(&node).copied()
+    }
+
+    fn wants_picks(&self) -> bool {
+        self.order.is_some() && self.picks.is_none()
+    }
+
+    fn picks(&mut self, picks: Picks) {
+        self.picks = Some(picks);
     }
 }
 
@@ -678,6 +724,8 @@ pub(crate) struct Exec<'e> {
     value_mode: bool,
     /// Whether the procedure is clocked: bits that it does not write hold their value.
     pub(crate) clocked: bool,
+    /// Finds the reads before an assignment; set for a combinational procedure.
+    pub(crate) order: Option<Order>,
     out: Option<ValueId>,
 }
 
@@ -709,6 +757,7 @@ impl<'e> Exec<'e> {
             limit,
             value_mode,
             clocked: false,
+            order: None,
             out: None,
         }
     }
@@ -741,6 +790,7 @@ impl<'e> Exec<'e> {
             st: self.st,
             ext_reads: self.ext_reads,
             undef: self.undef,
+            early: self.order.map_or_else(Vec::new, Order::finish),
             outside_writes: self.outside_writes,
             partial_writes: self.partial_writes,
             iters: self.iters,
@@ -857,6 +907,9 @@ impl<'e> Exec<'e> {
             undef: &mut self.undef,
             local_x: false,
             subst: false,
+            order: self.order.as_mut(),
+            named: self.frames.is_empty(),
+            picks: None,
         }
     }
 
@@ -1162,6 +1215,7 @@ impl<'e> Exec<'e> {
             &mut self.st.cur
         };
         write_map(cx, map, var, range, value, guard, span)?;
+        self.note_write(cx, var, range, guard, nonblocking, span);
         if !nonblocking {
             let whole = range == (0, self.var_width(cx, var)?);
             match const_of(cx, value) {
@@ -1174,6 +1228,21 @@ impl<'e> Exec<'e> {
             }
         }
         Ok(())
+    }
+
+    /// Tells [`Order`] of an assignment of bits `bits` of `var` on the paths of `guard`.
+    fn note_write(
+        &mut self,
+        cx: &Cx<'_>,
+        var: u32,
+        bits: (u32, u32),
+        guard: Cond,
+        nonblocking: bool,
+        span: &Span,
+    ) {
+        if let Some(o) = &mut self.order {
+            o.assign(cx, var, bits, guard, nonblocking, span);
+        }
     }
 
     fn check_writable(&self, cx: &Cx<'_>, var: u32, span: &Span) -> R<()> {
@@ -1393,6 +1462,7 @@ impl<'e> Exec<'e> {
                         &mut self.st.cur
                     };
                     write_map(cx, map, var, (at, at + width), value, guard, span)?;
+                    self.note_write(cx, var, (at, at + width), guard, nonblocking, span);
                     if !nonblocking {
                         self.st.ctl.remove(var);
                     }
@@ -1489,6 +1559,9 @@ impl<'e> Exec<'e> {
                 span,
             );
         }
+        // No report to `order`: another assignment gave every live path these bits and settled the
+        // reads before it. Without one a nonblocking write here reads its own variable, which is a
+        // combinational cycle (`WRD0104`).
         let map = if nonblocking {
             &mut self.st.nba
         } else {
@@ -1588,6 +1661,7 @@ impl<'e> Exec<'e> {
             let part = extract_value(cx, cur, a - lo, reach, span)?;
             let guard = self.st.live.and(hit, cx, span)?;
             write_map(cx, &mut self.st.cur, var, (a, a + reach), part, guard, span)?;
+            self.note_write(cx, var, (a, a + reach), guard, false, span);
             for n in (0..at.len()).rev() {
                 at[n] += 1;
                 if at[n] < places[n].1 {
@@ -1611,6 +1685,8 @@ impl<'e> Exec<'e> {
     ) -> R<ValueId> {
         let cur = {
             let mut env = self.env();
+            // The bits that an assignment leaves alone are no read of the source.
+            env.order = None;
             env.read(cx, var, lo, w, span)?
         };
         if !nonblocking {
@@ -1810,6 +1886,13 @@ impl<'e> Exec<'e> {
             &mut self.st.cur
         };
         write_bits(cx, map, var, rlo, &per_bit, guard, span)?;
+        if self.order.as_ref().is_some_and(|o| o.tracks(var)) {
+            for (b, (_, hit)) in (rlo..).zip(&per_bit) {
+                if *hit != Cond::Never {
+                    self.note_write(cx, var, (b, b + 1), guard, nonblocking, span);
+                }
+            }
+        }
         if !nonblocking {
             self.st.ctl.remove(var);
         }
@@ -1855,6 +1938,7 @@ impl<'e> Exec<'e> {
                 &mut self.st.cur
             };
             write_map(cx, map, var, (lo, hi), sub, guard, span)?;
+            self.note_write(cx, var, (lo, hi), guard, nonblocking, span);
         }
         if !nonblocking {
             self.st.ctl.remove(var);
@@ -1882,6 +1966,11 @@ impl<'e> Exec<'e> {
                 f.next += 1;
                 let body = f.entries[k].1;
                 self.st = f.base.fork();
+                if let (Some(o), Some(at)) = (&mut self.order, &f.at) {
+                    let hit = f.entries[k].0;
+                    let before = if hit == Cond::Always { k } else { 0 };
+                    o.enter(at, k, hit, f.entries[..before].iter().map(|e| e.0));
+                }
                 self.tasks.push(Task::SelNext);
                 self.tasks.push(Task::SelDone);
                 if let Some(b) = body {
@@ -2577,6 +2666,7 @@ impl<'e> Exec<'e> {
             results: Vec::new(),
             next: 0,
             merge,
+            at: self.order.as_mut().map(Order::selection),
             span,
         });
         self.tasks.push(Task::SelMerge);
@@ -2592,9 +2682,13 @@ impl<'e> Exec<'e> {
             entries,
             mut results,
             merge,
+            at,
             span,
             ..
         } = f;
+        if let (Some(o), Some(at)) = (&mut self.order, at) {
+            o.leave(at);
+        }
         if results.is_empty() {
             self.st = base;
             return Ok(());

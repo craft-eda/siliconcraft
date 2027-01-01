@@ -91,10 +91,10 @@ siliconcraft run out/cts/report.tcl --run-dir out/cts-report --print-output 2>ou
       "inverters": 0,
       "owned": 1,
       "nets": 2,
-      "wire_dbu": 84604,
-      "max_path_dbu": 33753,
-      "min_path_dbu": 25931,
-      "steiner_wire_dbu": 63805,
+      "wire_dbu": 79901,
+      "max_path_dbu": 32059,
+      "min_path_dbu": 25953,
+      "steiner_wire_dbu": 60745,
       "repeater_area_um2": 13.7632,
       "latency": [
         {
@@ -102,18 +102,18 @@ siliconcraft run out/cts/report.tcl --run-dir out/cts-report --print-output 2>ou
           "propagated": true,
           "sinks": 8,
           "rise": {
-            "min_latency": 363.6728754420115,
+            "min_latency": 363.2668820041596,
             "min_pin": "count_reg[4]/CLK",
-            "max_latency": 363.8152948425864,
-            "max_pin": "count_reg[3]/CLK",
-            "skew": 0.14241940057490865
+            "max_latency": 363.38327070165076,
+            "max_pin": "count_reg[0]/CLK",
+            "skew": 0.11638869749117475
           },
           "fall": {
-            "min_latency": 367.8882570542383,
+            "min_latency": 367.54825145126557,
             "min_pin": "count_reg[4]/CLK",
-            "max_latency": 368.0206691914361,
-            "max_pin": "count_reg[3]/CLK",
-            "skew": 0.13241213719783218
+            "max_latency": 367.6564414675807,
+            "max_pin": "count_reg[0]/CLK",
+            "skew": 0.10819001631512037
           }
         }
       ]
@@ -151,12 +151,12 @@ siliconcraft run out/cts/report.tcl --run-dir out/cts-report --print-output 2>ou
     }
   ],
   "buffer_levels": 2,
-  "insertion_delay_max_ps": 368.0206691914361,
+  "insertion_delay_max_ps": 367.6564414675807,
   "attribution": [
     {
       "clock": "clk",
-      "latest_pin": "count_reg[3]/CLK",
-      "latency_ps": 363.8152948425864,
+      "latest_pin": "count_reg[0]/CLK",
+      "latency_ps": 363.38327070165076,
       "start_ps": 0.0,
       "roles": [
         {
@@ -171,7 +171,7 @@ siliconcraft run out/cts/report.tcl --run-dir out/cts-report --print-output 2>ou
           "cells": 1,
           "area_um2": 13.7632,
           "stages": 1,
-          "latency_ps": 139.48123657152283
+          "latency_ps": 139.04921243058718
         },
         {
           "role": "line",
@@ -246,38 +246,38 @@ siliconcraft run out/cts/skew.tcl --run-dir out/cts-skew --print-output 2>out/ct
     {
       "clock": "clk",
       "rise": {
-        "min_latency": 363.6728754420115,
+        "min_latency": 363.2668820041596,
         "min_pin": "count_reg[4]/CLK",
-        "max_latency": 363.8152948425864,
-        "max_pin": "count_reg[3]/CLK",
-        "skew": 0.14241940057490865
+        "max_latency": 363.38327070165076,
+        "max_pin": "count_reg[0]/CLK",
+        "skew": 0.11638869749117475
       },
       "fall": {
-        "min_latency": 367.8882570542383,
+        "min_latency": 367.54825145126557,
         "min_pin": "count_reg[4]/CLK",
-        "max_latency": 368.0206691914361,
-        "max_pin": "count_reg[3]/CLK",
-        "skew": 0.13241213719783218
+        "max_latency": 367.6564414675807,
+        "max_pin": "count_reg[0]/CLK",
+        "skew": 0.10819001631512037
       },
       "setup": {
-        "launch": "count_reg[3]/CLK",
+        "launch": "count_reg[0]/CLK",
         "launch_edge": "rise",
         "capture": "count_reg[4]/CLK",
         "capture_edge": "rise",
-        "launch_latency": 363.8152948425864,
-        "capture_latency": 363.6728754420115,
+        "launch_latency": 363.38327070165076,
+        "capture_latency": 363.2668820041596,
         "uncertainty": 0.0,
-        "skew": 0.14241940057490865
+        "skew": 0.11638869749117475
       },
       "hold": {
-        "launch": "count_reg[3]/CLK",
+        "launch": "count_reg[0]/CLK",
         "launch_edge": "rise",
         "capture": "count_reg[4]/CLK",
         "capture_edge": "rise",
-        "launch_latency": 363.8152948425864,
-        "capture_latency": 363.6728754420115,
+        "launch_latency": 363.38327070165076,
+        "capture_latency": 363.2668820041596,
         "uncertainty": 0.0,
-        "skew": 0.14241940057490865
+        "skew": 0.11638869749117475
       }
     }
   ]

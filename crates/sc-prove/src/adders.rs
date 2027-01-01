@@ -25,7 +25,7 @@ use sc_kernel::{map_range, sort_by_key};
 use crate::ProveError;
 use crate::cone::{Cone, Lit};
 use crate::patterns::{Patterns, keyed};
-use crate::shared::Word;
+use crate::shared::{Carries, Word};
 use crate::sim::Sim;
 use crate::word::Output;
 
@@ -48,8 +48,10 @@ const HIDDEN_ROUNDS: usize = 3;
 /// The gates between the logic of the open goals and a gate over it that is searched too, at most.
 const ABOVE: u8 = 6;
 
-/// The chains of one round, and the bits of the shortest and of the longest one.
-const MAX_WORDS: usize = 64;
+/// The chains of one group of sums that are linked, and those of a round when few pairs are open.
+pub(crate) const MAX_WORDS: usize = 64;
+
+/// The bits of the shortest and of the longest chain.
 const MIN_BITS: usize = 4;
 const MAX_BITS: usize = 256;
 
@@ -381,6 +383,8 @@ pub(crate) struct Adders<'a> {
     members: BTreeMap<u32, Vec<u32>>,
     /// See [`Adders::with`].
     strict: bool,
+    /// The chains of a round at most, [`MAX_WORDS`] as it is made.
+    pub(crate) places: usize,
 }
 
 /// The bits of a word from the lowest, as the literals of the two sides.
@@ -520,6 +524,7 @@ impl<'a> Adders<'a> {
             class,
             members,
             strict,
+            places: MAX_WORDS,
         })
     }
 
@@ -527,8 +532,9 @@ impl<'a> Adders<'a> {
     ///
     /// Each bit comes with a literal of the second side that has its values. The complements of the
     /// bits are such that a carry goes from bit to bit with one sign. Words whose bits are all
-    /// merged are left out, but for those with an open carry inside, which `carries` asks for.
-    pub(crate) fn words(&self, carries: bool) -> Vec<Chain> {
+    /// merged are left out, but for those with an open carry inside with [`Carries::All`].
+    pub(crate) fn words(&self, carries: Carries) -> Vec<Chain> {
+        let is_all = carries == Carries::All;
         let first = &self.sides[0];
         let partners = |n: u32| {
             let all = self.members.get(&self.class[n as usize].0).into_iter();
@@ -554,7 +560,7 @@ impl<'a> Adders<'a> {
             });
             let mut own = own.map(|&c| first.facts[c as usize].out.node());
             let open = |c: u32| partners(c).any(|m| m != c);
-            !self.logic.has(n, 1) || (carries || next[&n].is_empty()) && own.any(open)
+            !self.logic.has(n, 1) || (is_all || next[&n].is_empty()) && own.any(open)
         };
         let open = order.iter().filter(|&&n| is_open(n));
         let open: Vec<u32> = open.copied().collect();
@@ -562,40 +568,19 @@ impl<'a> Adders<'a> {
         order.retain(|&n| open.contains(&end(&mut group, n)));
         // The last sum first, so what follows a sum is known.
         order.sort_by_key(|&n| std::cmp::Reverse(first.rank[n as usize]));
-        let mut used = vec![false; self.logic.cone.len()];
-        // Per sum, the length of the longest chain from it, the next sum and the carry between.
-        let mut best: Vec<(usize, Option<(u32, u32)>)> = vec![(0, None); used.len()];
-        let mut chains: Vec<Sums> = Vec::new();
-        for _ in 0..MAX_WORDS {
-            let mut top = (0, 0);
-            for &n in order.iter().filter(|&&n| !used[n as usize]) {
-                let mut b = (1, None);
-                for &(m, c) in &next[&n] {
-                    let l = best[m as usize].0 + 1;
-                    if !used[m as usize] && l > b.0 {
-                        b = (l, Some((m, c)));
-                    }
-                }
-                if b.0 > top.0 {
-                    top = (b.0, n);
-                }
-                best[n as usize] = b;
-            }
-            if top.0 < MIN_BITS {
-                break;
-            }
-            let (mut chain, mut n) = (Vec::new(), top.1);
-            loop {
-                used[n as usize] = true;
-                let link = best[n as usize].1;
-                chain.push((n, link.map(|l| l.1)));
-                match link {
-                    Some((m, _)) if chain.len() < MAX_BITS - 1 => n = m,
-                    _ => break,
-                }
-            }
-            chains.push(chain);
+        // Sums that no carry links are in no word together, so each group is searched by itself: a design
+        // with many equal units has as many groups.
+        let mut groups: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        for &n in &order {
+            groups.entry(end(&mut group, n)).or_default().push(n);
         }
+        let groups: Vec<Vec<u32>> = groups.into_values().collect();
+        let chains = map_range(groups.len(), |i| longest(&groups[i], &next));
+        let mut chains: Vec<Sums> = chains.into_iter().flatten().collect();
+        // The longest first, and of two of one length the one with the later start.
+        let rank = |c: &Sums| std::cmp::Reverse((c.len(), first.rank[c[0].0 as usize]));
+        chains.sort_by_key(rank);
+        chains.truncate(self.places);
         if self.strict {
             self.below_open(&next, &mut chains);
         }
@@ -603,12 +588,12 @@ impl<'a> Adders<'a> {
         for chain in chains {
             let (bits, open) = self.bits(&chain, partners);
             // A carry inside the chain that is not merged is the top bit of the word below it.
-            let open = open.into_iter().filter(|_| carries);
+            let open = open.into_iter().filter(|_| carries != Carries::None);
             let open = open.filter(|(i, _)| (MIN_BITS..=bits.len() + 1).contains(&(i + 1)));
             let inner = open.map(|(i, c)| [&bits[..i], &[c]].concat()).collect();
             out.push(Chain { bits, inner });
         }
-        out.retain(|c: &Chain| !c.inner.is_empty() || c.bits.iter().any(|[x, y]| x != y));
+        out.retain(|c: &Chain| is_all && !c.inner.is_empty() || c.bits.iter().any(|[x, y]| x != y));
         out
     }
 
@@ -668,7 +653,7 @@ impl<'a> Adders<'a> {
         let is_known = |c: &Sums| c.windows(2).all(|w| before.get(&w[1].0) == Some(&w[0].0));
         let new = self.down(next, |n| !self.logic.has(n, 1));
         let new = new.into_iter().filter(|c| !is_known(c));
-        let left = MAX_WORDS - chains.len();
+        let left = self.places - chains.len();
         chains.extend(new.take(left));
     }
 
@@ -708,7 +693,7 @@ impl<'a> Adders<'a> {
         let mut done: BTreeSet<u32> = BTreeSet::new();
         let mut out = Vec::new();
         for &n in order.iter().rev().filter(|&&n| is_top(n)) {
-            if out.len() == MAX_WORDS {
+            if out.len() == self.places {
                 break;
             }
             let of = (0..best.len()).find(|&k| best[k][&n].0 >= MIN_BITS);
@@ -885,6 +870,46 @@ impl<'a> Adders<'a> {
         }
         (bits, carries)
     }
+}
+
+/// The chains of sums of one group of sums that are linked, the longest first, at most [`MAX_WORDS`]. A sum is
+/// in one chain only. `order` has the last sum first, and `next` what follows each.
+fn longest(order: &[u32], next: &Links) -> Vec<Sums> {
+    let mut used: BTreeSet<u32> = BTreeSet::new();
+    // Per sum, the length of the longest chain from it, the next sum and the carry between.
+    let mut best: BTreeMap<u32, (usize, Option<(u32, u32)>)> = BTreeMap::new();
+    let mut chains: Vec<Sums> = Vec::new();
+    while chains.len() < MAX_WORDS {
+        let mut top = (0, 0);
+        for &n in order.iter().filter(|n| !used.contains(n)) {
+            let mut b = (1, None);
+            for &(m, c) in &next[&n] {
+                let l = best.get(&m).map_or(0, |b| b.0) + 1;
+                if l > b.0 && !used.contains(&m) {
+                    b = (l, Some((m, c)));
+                }
+            }
+            if b.0 > top.0 {
+                top = (b.0, n);
+            }
+            best.insert(n, b);
+        }
+        if top.0 < MIN_BITS {
+            break;
+        }
+        let (mut chain, mut n) = (Vec::new(), top.1);
+        loop {
+            used.insert(n);
+            let link = best[&n].1;
+            chain.push((n, link.map(|l| l.1)));
+            match link {
+                Some((m, _)) if chain.len() < MAX_BITS - 1 => n = m,
+                _ => break,
+            }
+        }
+        chains.push(chain);
+    }
+    chains
 }
 
 /// The lowest node of the group of `n`. The way to it is made shorter.
@@ -1225,4 +1250,59 @@ fn values(
         });
     }
     Ok((nodes, majority))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "tests")]
+
+    use super::*;
+
+    /// The number of words with `places` places, in a design of `units` units with a word each.
+    fn words_of(units: u32, places: usize) -> usize {
+        const W: u32 = 4;
+        let mut c = Cone::new(2 * W * units, 0);
+        let l: Vec<Lit> = (0..2 * W * units).map(|i| c.leaf(i).unwrap()).collect();
+        let mut roots = Vec::new();
+        for side in 0..2 {
+            if side == 1 {
+                c.second_side();
+            }
+            for x in l.chunks(2 * W as usize) {
+                let (x, y) = x.split_at(W as usize);
+                let mut k = Lit::FALSE;
+                for (&a, &b) in x.iter().zip(y) {
+                    let p = c.xor(a, b).unwrap();
+                    roots.push(c.xor(p, k).unwrap().node());
+                    // The carry in other gates on each side.
+                    let (g, t) = (
+                        c.and(a, b).unwrap(),
+                        if side == 0 {
+                            p
+                        } else {
+                            !c.and(!a, !b).unwrap()
+                        },
+                    );
+                    let t = c.and(t, k).unwrap();
+                    k = !c.and(!g, !t).unwrap();
+                }
+                roots.push(k.node());
+            }
+        }
+        let logic = Logic::new(&c, &vec![true; c.len()], |l| l, roots.into_iter());
+        let mut adders = Adders::new(&logic, (1, &[]), &|_| 0).unwrap();
+        adders.places = places;
+        adders.words(Carries::None).len()
+    }
+
+    /// The bound on the chains of a group is none on those of the design.
+    #[test]
+    fn each_unit_has_a_word_when_there_are_places() {
+        let units = MAX_WORDS + 9;
+        let of = |places| words_of(u32::try_from(units).unwrap(), places);
+        assert_eq!(
+            [MAX_WORDS, units, 2 * units].map(of),
+            [MAX_WORDS, units, units]
+        );
+    }
 }

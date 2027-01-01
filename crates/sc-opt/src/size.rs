@@ -721,6 +721,7 @@ fn body(
         max_passes: u32::try_from(if band { sk.band_passes } else { sk.max_passes }).unwrap_or(1),
         check,
         faults: crate::recover::Faults::default(),
+        footprint: false,
         timing: &mut timing,
     };
     let mode = if band {

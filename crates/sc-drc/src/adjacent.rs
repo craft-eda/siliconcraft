@@ -1,44 +1,44 @@
 //! The adjacent cut rules: `SPACING cutSpacing ... ADJACENTCUTS {2|3|4} WITHIN cutWithin` of a
 //! cut layer, the classic statement and the `LEF58_SPACING` property (LEF/DEF 5.8 of November
-//! 2024, Layer (Cut)). One query for the checker and the router: [`Tech::adjacent_qualifies`]
-//! (the cut has enough adjacent cuts) and [`Tech::adjacent_too_close`] (the spacing it then
+//! 2024, Layer (Cut)). One query for the checker and the router: `Tech::adjacent_qualifies`
+//! (the cut has enough adjacent cuts) and `Tech::adjacent_too_close` (the spacing it then
 //! asks of another cut).
 //!
 //! The readings of the text, each in one place:
-//! - Adjacent ([`Tech::adjacent_neighbour`]): "A cut is considered adjacent if it is within
+//! - Adjacent (`Tech::adjacent_neighbour`): "A cut is considered adjacent if it is within
 //!   distance of another cut in any direction (including a 45-degree angle)", and the statement
 //!   applies when the cut has that many cuts "less than cutWithin distance" away: the Euclidean
 //!   distance, edge to edge or centre to centre with `CENTERTOCENTER`, strictly below. Cuts of
 //!   one net and of two count alike.
-//! - The spacing ([`Tech::adjacent_too_close`]): "A cut that is within .25 um of three other
+//! - The spacing (`Tech::adjacent_too_close`): "A cut that is within .25 um of three other
 //!   cuts requires spacing that is greater than or equal to 0.22 um": the cut with enough
 //!   adjacent cuts asks `cutSpacing` of every other cut of the rule, adjacent or not. The other
 //!   cut needs no adjacent cuts of its own.
-//! - `EXCEPTSAMEPGNET` ([`Tech::adjacent_candidate`]): "the ADJACENTCUTS rule does not apply
+//! - `EXCEPTSAMEPGNET` (`Tech::adjacent_candidate`): "the ADJACENTCUTS rule does not apply
 //!   between cuts, if they are on the same net, and are on a power or ground net": such a cut is
 //!   neither counted nor asked.
 //! - `SAMENET` of the classic statement ("the cutSpacing value only applies to same-net cuts"):
 //!   only cuts of the net are counted and asked.
-//! - `CUTCLASS` ([`Tech::adjacent_candidate`]): the cut is of the class, and so are the counted
+//! - `CUTCLASS` (`Tech::adjacent_candidate`): the cut is of the class, and so are the counted
 //!   and asked cuts unless `TO ALL` ("applies between cuts of className to cuts of any cut
 //!   classes").
-//! - `EXCEPTSAMEMETAL` ([`Tech::adjacent_candidate`], [`Tech::adjacent_qualifies`]): "multiple
+//! - `EXCEPTSAMEMETAL` (`Tech::adjacent_candidate`, `Tech::adjacent_qualifies`): "multiple
 //!   neighbor cuts sharing the same metal ... would count only as one individual neighbor cut,
 //!   and each of the same-metal cuts is considered separately for the adjacent rule as if the
 //!   remaining same-metal cuts did not exist": a cut that shares metal with the checked cut is
 //!   neither counted nor asked, and the others count once for each metal. The metal is that of
 //!   the side of the clause, or of either side without one.
-//! - `ENCLOSURE` ([`Tech::adjacent_short`]): "applies only if the checking cut has enclosure
+//! - `ENCLOSURE` (`Tech::adjacent_short`): "applies only if the checking cut has enclosure
 //!   less than enclosure on any one side in the preferred routing direction on the above and
 //!   below metal layers": one short side of either metal is enough, along the preferred
 //!   direction of that metal. The overhang is the one of `LEF58_ENCLOSURE` (the farthest the
 //!   metal of the net that holds the cut reaches past the edge). `ANYCUT` asks the checked cut
 //!   and the counted ones.
-//! - `METALWIDTH` ([`Tech::adjacent_short`]): "a wire containing a cut on which the enclosure
+//! - `METALWIDTH` (`Tech::adjacent_short`): "a wire containing a cut on which the enclosure
 //!   condition is applied has a width less than or equal to maxWidth": the width of the widest
 //!   metal that holds the cut on the side that is short.
 //! - `METALMASK` holds for every mask (`DRC0109`).
-//! - `PRL` ([`Tech::adjacent_beside`]): "If cuts have PRL greater than prl in one direction and
+//! - `PRL` (`Tech::adjacent_beside`): "If cuts have PRL greater than prl in one direction and
 //!   fulfill the WITHIN condition in the other direction ... The applied cutSpacing is also
 //!   measured in the other direction", and "perfectly aligned neighbor cuts in both directions
 //!   or in the given HORIZONTAL or VERTICAL direction are excluded": the run length along a
@@ -222,7 +222,7 @@ impl Tech {
     }
 
     /// Whether the rule applies to cut `a` of `cuts`, which hold every cut within
-    /// [`Tech::adjacent_reach`] of it: the adjacent cuts when it has enough of them and meets
+    /// `Tech::adjacent_reach` of it: the adjacent cuts when it has enough of them and meets
     /// the enclosure condition, `None` otherwise.
     pub fn adjacent_qualifies(
         &self,

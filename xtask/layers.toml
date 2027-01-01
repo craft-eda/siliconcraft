@@ -404,6 +404,7 @@ why = "no equivalence crate reads the database: it gets the Liberty parse model 
 allow = [
   "Adder",
   "Budget",
+  "Carries",
   "Cause",
   "Cone",
   "ConeError",
@@ -425,7 +426,7 @@ allow = [
   "prove_shared",
   "prove_shared_so_far",
 ]
-why = "the check of one cone at a time asks the shared engine about graphs it built itself; the parts of the engine that synthesis uses (linear forms, patterns) are not part of the question; the answers of a stopped run (`prove_shared_so_far`) only name the claims that are open; `Conflicts` and `Spent` are counts for the report; `add_low_sums` adds definitions to such a graph and changes no claim; the proof list only goes to the certificate, which the checker repeats"
+why = "the check of one cone at a time asks the shared engine about graphs it built itself; the parts of the engine that synthesis uses (linear forms, patterns) are not part of the question; the answers of a stopped run (`prove_shared_so_far`) only name the claims that are open; `Carries` is an option of `SharedOpts`; `Conflicts` and `Spent` are counts for the report; `add_low_sums` adds definitions to such a graph and changes no claim; the proof list only goes to the certificate, which the checker repeats"
 
 [isolated.equiv.paths.sc-sat]
 allow = [

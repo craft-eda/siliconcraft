@@ -301,14 +301,14 @@ path = "crates/sc-opt/tests/libs/*.lib"
 origin = "copied"
 licence = "Apache-2.0"
 source = "excerpt of sky130_fd_sc_hd__tt_025C_1v80.lib (fossi-foundation/skywater-pdk-libs-sky130_fd_sc_hd at the commit of nix/sky130.nix, Apache-2.0)"
-how = "17 cells cut out; max_transition 0.75 added on the nand2 inputs (file header); sky130_pad.lib is six of them and sc_test_pad_io, a copy of ebufn_2 with the pin Z bidirectional; sky130_or.lib is the cells buf_1, inv_1, nand2_1 and or2_1, cut out unchanged; sky130_and3.lib is two of them (buf_1, inv_1) and the cell and3_1, cut out unchanged; sky130_xor.lib is the cells buf_1, inv_1, nand2_1, xor2_1 and ha_1, cut out unchanged; sky130_xor_ha.lib is that file with the cell ha_2, cut out unchanged; sky130_families.lib adds two copies of buf_1 (another cell_footprint, none); sky130_nofamily.lib has no cell_footprint on the buffers; sky130_fanout.lib adds max_fanout on the output of inv_1 and inv_2; sky130_fa.lib is the cells buf_1, inv_1, nand2_1, fa_1, nor2_1 and xor2_1, cut out unchanged"
+how = "17 cells cut out; max_transition 0.75 added on the nand2 inputs (file header); sky130_pad.lib is six of them and sc_test_pad_io, a copy of ebufn_2 with the pin Z bidirectional; sky130_or.lib is the cells buf_1, inv_1, nand2_1 and or2_1, cut out unchanged; sky130_and3.lib is two of them (buf_1, inv_1) and the cell and3_1, cut out unchanged; sky130_xor.lib is the cells buf_1, inv_1, nand2_1, xor2_1 and ha_1, cut out unchanged; sky130_xor_ha.lib is that file with the cell ha_2, cut out unchanged; sky130_families.lib adds two copies of buf_1 (another cell_footprint, none); sky130_nofamily.lib has no cell_footprint on the buffers; sky130_fanout.lib adds max_fanout on the output of inv_1 and inv_2; sky130_fa.lib is the cells buf_1, inv_1, nand2_1, fa_1, nor2_1 and xor2_1, cut out unchanged; sky130_footprints.lib is the cells buf_1, buf_2, inv_1 and inv_4, cut out unchanged, and four copies with another name and area (sc_test_wide_1 of buf_1, sc_test_tall_1 of inv_1, sc_test_rail_g and sc_test_rail_p of nand2_1; file header)"
 
 [[data]]
 path = "crates/sc-opt/tests/libs/*.{lef,tlef}"
 origin = "copied"
 licence = "Apache-2.0"
 source = "per-cell LEF files and the nominal tech LEF of sky130_fd_sc_hd (same upstream and commit as the Liberty excerpt, Apache-2.0)"
-how = "copied unmodified, except sc_test_pad_io.lef (ebufn_2 with the macro renamed and the pin Z set INOUT) and sc_test_dly_1.lef and sc_test_nofp_1.lef (buf_1 with the macro renamed)"
+how = "copied unmodified, except sc_test_pad_io.lef (ebufn_2 with the macro renamed and the pin Z set INOUT) and sc_test_dly_1.lef and sc_test_nofp_1.lef (buf_1 with the macro renamed), sc_test_wide_1.lef (buf_4 with the macro renamed), sc_test_tall_1.lef and sc_test_rail_g.lef (inv_1 and nand2_1 with the macro renamed, the height two rows and a ground shape added on the upper edge) and sc_test_rail_p.lef (nand2_1 with the macro renamed, the height two rows, the power shapes on the lower and upper edge and the ground shapes in the middle)"
 
 [[data]]
 path = "crates/sc-cmd-timing/tests/libs/*.lib"

@@ -42,6 +42,10 @@ The reader reads the groups of the three CCS characterization guides into the pa
 
 The reader reads the `ocv_table_template`, `ocv_derate` and `ocv_derate_factors` groups, the 40 variation tables of a timing group (each name gives its statistic, its arc and its rise or fall) and the `sigma_type` of a table. A required part that is missing is `LIB0018`. A template with `variable_2` equal to `variable_1` is `LIB0024`. A `sigma_type` in a constraint table is an error (`LIB0004`) [@liberty-ug1, p. 704; @liberty-rm, p. 360]. The `timing_based_variation` groups with their `va_parameters` and the third variable of an `lu_table_template` are ignored with a note (`LIB0005`); a variation table that takes its axes from a template with three variables is not shape-checked.
 
+## User-defined attributes
+
+An attribute that the file declares with `define (name, group, type)` is ignored with a note (`LIB0005`) in that group and unknown (`LIB0006`) in any other. One such name is ours: `sc_comb_inputs` of an output `pin` or `bus`, a string with the names of the input pins and buses that the output reads in the same step, separated by white space. The stub views of the corpus have it. The equivalence check reads it ([memory black boxes](/design/equivalence-check/netlist/#memory-black-boxes)); the library build does not store it.
+
 ## include_file
 
 An `include_file (name);` statement in a `library` or `cell` group is read as if the statements of the file stood at that place [@liberty-ug1, p. 31]. The reader opens no file: the caller gives a resolver (`read_with`). A read without a resolver that meets the statement is `LIB0022`. The statements of an included file must balance, so a file cannot close a group of the including file. The reference does not allow `include_file` inside an included file [@liberty-ug1, p. 31]; an `include_file` inside an included file is `LIB0026`. The limits of one read:

@@ -421,7 +421,7 @@ title = "Routability-Driven and Fence-Aware Legalization for Mixed-Cell-Height C
 venue = "DAC"
 year = 2018
 doi = "10.1145/3195970.3196107"
-summary = "Legalises cells of mixed heights one at a time by insertion in a window with the displacement measured from the global positions, then lowers the largest and the mean displacement by a matching and by a flow on fixed rows and order. Its problem statement gives the supply rail rule that `place.legalize` and `place.check` apply: a cell of an even number of rows goes on alternate rows with aligned rails, and a cell of an odd number of rows on any row, flipped. The insertion method, the fences and the routability terms are not implemented."
+summary = "Legalises cells of mixed heights one at a time by insertion in a window with the displacement measured from the global positions, then lowers the largest and the mean displacement by a matching and by a flow on fixed rows and order. Its problem statement gives the supply rail rule that `place.legalize` and `place.check` apply: a cell of an even number of rows goes on alternate rows with aligned rails, and a cell of an odd number of rows on any row, flipped. Its score of a result, the average movement times one plus the largest movement over 100 row heights (the score of the ICCAD 2017 contest), is what `place.legalize` compares the two orders of its pass by. The insertion method, the fences and the routability terms are not implemented."
 
 [ren07]
 authors = ["Haoxing Ren", "David Z. Pan", "Charles J. Alpert", "Paul G. Villarrubia", "Gi-Joon Nam"]

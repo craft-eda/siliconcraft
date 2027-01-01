@@ -32,6 +32,7 @@ use crate::codes::{
 use crate::exchange::model::{Exchange, Inst, Module, PortDir, Span, Type, VarKind};
 use crate::fold::Fold;
 use crate::pads;
+use crate::tri_merge::{self, export_enables};
 
 /// One port of a callee, as an instance sees it.
 #[derive(Clone, Debug)]
@@ -57,7 +58,7 @@ struct CPort {
     /// instances of the module drive is a tri-state net.
     tri: bool,
     /// Whether the module exports the enable of that output as one more output port
-    /// (`tristate::EN_SUFFIX`), so that instances can merge it with other drivers of a net.
+    /// (`tri_merge::EN_SUFFIX`), so that instances can merge it with other drivers of a net.
     en: Option<u32>,
     /// Why an output that is tri-state has no exported enable.
     why: Option<String>,
@@ -77,7 +78,7 @@ struct Callee {
     /// Per `output` op of the module, in order: whether a tri-state driver drives it.
     tri_out: Vec<bool>,
     /// Per `output` op of the module, in order: the position of the output that exports its
-    /// enable (`tristate::EN_SUFFIX`), if it does.
+    /// enable (`tri_merge::EN_SUFFIX`), if it does.
     exports: Vec<Option<u32>>,
 }
 
@@ -687,7 +688,7 @@ impl Run<'_, '_> {
                     format!(
                         "a port named `{}{}` already exists in its module",
                         name.as_deref().unwrap_or(""),
-                        tristate::EN_SUFFIX
+                        tri_merge::EN_SUFFIX
                     )
                 } else {
                     "it is not driven by one tri-state driver or one instance output that has an enable"
@@ -896,75 +897,6 @@ fn tri_outputs(ir: &WordIr, m: WModuleId, below: &BTreeMap<u32, Vec<bool>>) -> V
             )
         })
         .collect()
-}
-
-/// The outputs that export an enable (name and output position) and the tri-state outputs that
-/// were skipped because the name of the enable port is taken.
-type Exported = (Vec<(String, u32)>, BTreeSet<String>);
-
-/// Adds to module `m` an output `<name>#en` for each tri-state output `name` of `tri` whose
-/// value has an enable (`tristate::enable_of`; `below` is the exports of the callees), after the
-/// existing outputs. A name that a port of the module already has is skipped. Returns the name
-/// and the output position of each new port, and the outputs that were skipped for the name.
-fn export_enables(
-    ir: &mut WordIr,
-    m: WModuleId,
-    tri: &BTreeSet<String>,
-    below: &BTreeMap<u32, Vec<Option<u32>>>,
-) -> Result<Exported, Diagnostic> {
-    use sc_word::OpKind;
-    let ports: Vec<_> = ir
-        .ops_of(m)
-        .into_iter()
-        .filter(|o| matches!(ir.op_kind(*o), OpKind::Output | OpKind::Input))
-        .collect();
-    // WRD0105: port names are unique across inputs and outputs.
-    let names: BTreeSet<String> = ports
-        .iter()
-        .map(|o| ir.str(sc_word::StrId::new(ir.op_attr(*o)[0])).to_owned())
-        .collect();
-    let mut at = u32::try_from(
-        ports
-            .iter()
-            .filter(|o| ir.op_kind(**o) == OpKind::Output)
-            .count(),
-    )
-    .unwrap_or(u32::MAX);
-    let mut found: Vec<(String, ValueId)> = Vec::new();
-    let mut taken = BTreeSet::new();
-    for o in ports.iter().filter(|o| ir.op_kind(**o) == OpKind::Output) {
-        let name = ir.str(sc_word::StrId::new(ir.op_attr(*o)[0])).to_owned();
-        if !tri.contains(&name) {
-            continue;
-        }
-        if names.contains(&format!("{name}{}", tristate::EN_SUFFIX)) {
-            taken.insert(name);
-            continue;
-        }
-        let en = ir
-            .op_args(*o)
-            .first()
-            .and_then(|v| tristate::enable_of(ir, *v, below));
-        if let Some(en) = en {
-            found.push((name, en));
-        }
-    }
-    let mut out = Vec::new();
-    for (name, en) in found {
-        let port = format!("{name}{}", tristate::EN_SUFFIX);
-        ir.add_op(
-            m,
-            OpSpec::Output {
-                name: &port,
-                value: en,
-            },
-            None,
-            None,
-        )?;
-        out.push((name, at));
-        at += 1;
-    }
-    Ok((out, taken))
 }
 
 /// The callee module of an instance, when it is in range and lowered.

@@ -187,6 +187,7 @@ fn recover_fault_of(name: &str) -> Option<RecoverFault> {
         "recover.hold_floor_moves" => RecoverFault::HoldFloorMoves,
         "recover.rules_by_count" => RecoverFault::RulesByCount,
         "recover.no_evidence" => RecoverFault::NoEvidence,
+        "recover.any_footprint" => RecoverFault::AnyFootprint,
         _ => return None,
     })
 }
@@ -668,4 +669,26 @@ pub(crate) fn print_with(
         let _ = writeln!(printed, "// diag {}: {}", d.code().as_str(), d.message);
     }
     printed
+}
+
+/// The legality of the placement (`sc_place::check`) after a run of `run` on `case_input`, with
+/// the fault named `fault` (a `MUTATE:` name) armed; an empty `run` reads the placement of the
+/// input. For the tests of a pass that must leave a legal placement legal.
+pub(crate) fn legality_after(
+    run: &str,
+    case_input: &str,
+    path: &str,
+    base: &std::path::Path,
+    fault: Option<&str>,
+) -> sc_place::CheckReport {
+    let mut text = NetlistText::read(case_input, path, base).unwrap();
+    if !run.is_empty() {
+        let fault = fault.map(|f| fault_of(f).unwrap());
+        if let Err(f) = execute(run, &mut text, fault, None) {
+            panic!("error {}: {}", f.code, f.message);
+        }
+    }
+    let snap = text.db().snapshot();
+    let (model, _) = sc_place::PlaceModel::build(&snap, &sc_kernel::Job::new(None)).unwrap();
+    sc_place::check(&model, &model.objs.at, &model.objs.orient)
 }

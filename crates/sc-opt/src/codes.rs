@@ -351,6 +351,9 @@ pub const RECOVERY_PART_UNDONE: Code = Code::note("OPT0176");
 pub const RECOVERY_UNDO_FAILED: Code = Code::error("OPT0177");
 /// The area recovery found no timed setup endpoint.
 pub const RECOVERY_UNTIMED: Code = Code::note("OPT0178");
+/// The area recovery passed over members of less area that do not fit the footprint of their
+/// cell, in a step that keeps the placement legal.
+pub const RECOVERY_FOOTPRINT: Code = Code::note("OPT0307");
 /// One pass of the setup sizing.
 pub const SIZING_PASS: Code = Code::note("OPT0247");
 /// The summary of the setup sizing.
@@ -1343,6 +1346,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The pass `recover_area` takes cells down in size under the required times of the setup endpoints. The design has no timed setup endpoint (no clock, or no constrained path), so there is no required time to recover under, and the pass changed nothing. Constrain the design first. Severity: note.",
     },
     CodeInfo {
+        code: RECOVERY_FOOTPRINT,
+        summary: "area recovery passed over members that do not fit the footprint",
+        explanation: "The pass `recover_area` places no cell: a smaller cell stands where the cell it replaces stood. In a step that keeps the placement legal (`legalize_changed` of `optimize`) it therefore takes only a member of the size family that fits the footprint of the cell: the same site and height, a width that is no larger and the same supply on its lower and on its upper edge. In this library a member of less area can be wider, taller or on other rows, so for some cells the nearest member of less area was passed over and the nearest one that fits was offered instead. The message gives the number of those cells at the start of the pass, how many of them have no smaller member that fits and stay as they are, and the first such cell with its cell type and the member passed over. To offer every member, run `optimize` without `legalize_changed` and legalise afterwards. Severity: note.",
+    },
+    CodeInfo {
         code: PHASE_PARAM_UNUSED,
         summary: "optimize parameter of a phase that does not run",
         explanation: "`optimize` was given `unbuffer_scope` without the phase `unbuffer`, or `trees_select` without the phase `trees`, so the value would change nothing. The message names the parameter and its phase. Name the phase in `phases`, or leave the parameter out. Severity: error.",
@@ -1439,6 +1447,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 189);
+        assert_eq!(CODES.len(), 190);
     }
 }

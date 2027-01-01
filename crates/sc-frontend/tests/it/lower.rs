@@ -22,7 +22,7 @@ use sc_frontend::lower::{LowerOptions, lower};
 use sc_word::{VerifyOptions, print, verify};
 
 /// The recorded cases: the files of `tests/exchange`, which `cargo xtask frontend record` writes.
-const RECORDED: [&str; 232] = [
+const RECORDED: [&str; 234] = [
     "array_names_2d",
     "array_names_asc",
     "array_names_desc",
@@ -49,6 +49,8 @@ const RECORDED: [&str; 232] = [
     "cg_sync",
     "clog2_runtime",
     "comb_if_case",
+    "comb_read_order",
+    "comb_unassigned",
     "concat_repl",
     "cond_const_arms",
     "cond_dead_arm",
@@ -347,7 +349,7 @@ const NO_GOLDEN: [(&str, &str); 78] = [
     ("unsupported_rows", "RTL0302"),
 ];
 
-fn dir() -> PathBuf {
+pub(crate) fn dir() -> PathBuf {
     Path::new(crate::manifest_dir()).join("tests")
 }
 
@@ -524,7 +526,7 @@ fn built_cases_lower_to_golden() {
 }
 
 /// The recorded exchange of `name`.
-fn recorded(name: &str) -> Exchange {
+pub(crate) fn recorded(name: &str) -> Exchange {
     let bytes = std::fs::read(dir().join(format!("exchange/{name}.json"))).unwrap();
     read(&bytes).unwrap_or_else(|d| panic!("{name}: {d:?}"))
 }
@@ -1013,6 +1015,46 @@ fn bits_that_nothing_reads_are_no_latch() {
     assert_eq!(ops.len(), 2, "{ops:#?}");
     assert!(ops[0].contains("held"), "{ops:#?}");
     assert!(ops[1].contains("part"), "{ops:#?}");
+}
+
+/// Bits that a combinational procedure owns and assigns on no path are undriven (IEEE 1800-2023
+/// 6.8): x for a four-state type, 0 for a two-state type, the initial value where the variable has
+/// one. Only `hold`, which a path assigns, is a latch. The other bits of `mix` keep their drivers.
+#[test]
+fn bits_that_a_combinational_procedure_never_assigns_are_undriven() {
+    let case = "comb_unassigned";
+    let (ops, warned) = latches(case);
+    assert_eq!(
+        warned,
+        [
+            "this combinational procedure does not assign bits [0:0], [2:2] of `h` on every path, so they become a latch"
+        ]
+    );
+    assert_eq!(ops.len(), 2, "{ops:#?}");
+    assert!(ops[0].contains("= latch \"h[0]\" "), "{ops:#?}");
+    assert!(ops[1].contains("= latch \"h[2]\" "), "{ops:#?}");
+
+    // Nothing reads `unread`. A write with a computed index reads the old value of its element, with
+    // `idle` (bits 1 and 4 of `resps`) and `none` (bits 1 and 3 of `h`).
+    let ex = recorded(case);
+    let l = lower(&ex, &LowerOptions::defaults(), None).unwrap_or_else(|d| panic!("{d:#?}"));
+    let mut undriven: Vec<String> = l
+        .diags
+        .iter()
+        .filter(|d| d.code().as_str() == "RTL0203")
+        .map(|d| d.message.clone())
+        .collect();
+    undriven.sort();
+    assert_eq!(
+        undriven,
+        [
+            "bits [1:1], [3:3] of `h` are read and never driven; they read as don't care, as x is (IEEE 1800-2023 6.8, Table 6-7)",
+            "bits [1:1], [3:3] of `pairs` are read and never driven; they read as 0 (IEEE 1800-2023 6.8, Table 6-7)",
+            "bits [2:1], [5:4] of `resps` are read and never driven; they read as don't care, as x is (IEEE 1800-2023 6.8, Table 6-7)",
+            "bits [3:3] of `mix` are read and never driven; they read as don't care, as x is (IEEE 1800-2023 6.8, Table 6-7)",
+            "bits [3:3] of `start` are read and never driven; they read as the initial value of the variable (IEEE 1800-2023 6.8)",
+        ]
+    );
 }
 
 #[test]
@@ -1523,17 +1565,20 @@ fn partial_comb_write_of_packed_array_with_dynamic_index_lowers() {
         &VerifyOptions::structural(0),
     );
     assert!(report.diags.is_empty(), "{:#?}", report.diags);
-    let rtl0204: Vec<_> = lowered
+    // No write names the other bits of an element, so nothing drives them and they are no latch.
+    let warned: Vec<_> = lowered
         .diags
         .iter()
-        .filter(|d| d.code().as_str() == "RTL0204")
+        .filter(|d| matches!(d.code().as_str(), "RTL0203" | "RTL0204"))
+        .map(|d| (d.code().as_str(), d.message.as_str()))
         .collect();
-    assert_eq!(rtl0204.len(), 1, "{:?}", lowered.diags);
-    assert!(
-        rtl0204[0]
-            .message
-            .contains("bits [0:0], [7:3], [13:10] of `out`"),
-        "{}",
-        rtl0204[0].message
+    assert_eq!(
+        warned,
+        [(
+            "RTL0203",
+            "bits [0:0], [7:3], [13:10] of `out` are read and never driven; they read as z, which is a don't care here (IEEE 1800-2023 6.6)"
+        )]
     );
+    let text = print(&lowered.ir, &Design::new());
+    assert!(!text.contains("= latch "), "{text}");
 }

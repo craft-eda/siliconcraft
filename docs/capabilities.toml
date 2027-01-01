@@ -1051,7 +1051,7 @@ need = "Row and site legalisation"
 reference = "dpl"
 status = "done"
 issues = [187, 1188, 1537]
-note = "`place.legalize` legalises all cells, only the illegal ones, or the changed ones and their neighbours, by Abacus in parallel strips. With `place.lg.timing` (off by default) Abacus weights each cell by its timing criticality."
+note = "`place.legalize` legalises all cells, only the illegal ones, or the changed ones and their neighbours, by Abacus in parallel strips. The pass over all cells runs in both orders of x and keeps the order that moves the cells less by a clear margin. With `place.lg.timing` (off by default) Abacus weights each cell by its timing criticality."
 
 [[capability]]
 guide = "placement/legalisation-and-detailed-placement#detailed-placement"

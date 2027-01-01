@@ -348,6 +348,7 @@ fn body(cx: &mut Cx<'_>, an: &mut Analyses, legalize: bool) -> Result<JointOut, 
         max_passes: u32::try_from(sk.joint_passes).unwrap_or(1),
         check,
         faults: crate::recover::Faults::default(),
+        footprint: false,
         timing: &mut timing,
     };
     let cfg = Cfg {

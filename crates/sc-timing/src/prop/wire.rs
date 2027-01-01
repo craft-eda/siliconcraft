@@ -16,6 +16,7 @@
 
 use sc_api::diag::Diagnostic;
 use sc_core::id::NetId;
+use sc_db::RcNet;
 use std::sync::Arc;
 
 use sc_kernel::try_map;
@@ -29,7 +30,7 @@ use crate::graph::{Graph, NONE};
 use crate::para::estimator::Models;
 use crate::para::{
     self, BufPiece, BufReq, BufTable, BufWireKind, Estimator, NetSpec, ParaEnv, Placed, WireCtx,
-    net_parasitics,
+    net_parasitics, wire_of_rc,
 };
 use crate::source::{Names, PinKind, SrcPin, TimingSource};
 use crate::types::{El, Rf, VertexId};
@@ -561,6 +562,29 @@ pub fn parasitics(w: &WireIn<'_>) -> Result<Vec<NetParasitics>, Diagnostic> {
         net_parasitics(&env, n, &spec, pins).map(Some)
     })?;
     Ok(built.into_iter().flatten().collect())
+}
+
+/// The networks of the global route that the wire models of `timing.wire = table` are made from, by net
+/// in net order: of the nets without a stored network that the table serves
+/// ([`table_or`](crate::para::table_or) takes the same). Empty for another wire model.
+///
+/// # Errors
+/// None of its own; those of the parallel map.
+pub fn route_networks(w: &WireIn<'_>) -> Result<Vec<(u32, Arc<RcNet>)>, Diagnostic> {
+    let env = w.env();
+    let Some(table) = env.table else {
+        return Ok(Vec::new());
+    };
+    let nets: Vec<u32> =
+        (0..u32::try_from(w.graph.nets.driver.len()).unwrap_or(u32::MAX)).collect();
+    let found = try_map(&nets, |_, &n| {
+        let of = spec_written(w, n).filter(|s| s.stored.is_none() && table.applies(s.clock_unit));
+        Ok(of.and_then(|spec| {
+            let net = table.network(key_of(w.graph, n), &spec.pins)?;
+            wire_of_rc(&spec, &net).is_ok().then_some((n, net))
+        }))
+    })?;
+    Ok(found.into_iter().flatten().collect())
 }
 
 /// The capacitance sink vertex `s` puts on its net by edge at the sinks, in fF: the input

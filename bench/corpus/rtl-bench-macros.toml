@@ -9,7 +9,10 @@
 # parameter set, whose pins are the ports bit by bit. What is here is our choice, per module,
 # with a reason: the size (`fixed_um2` + `per_bit_um2` times the stored bits, the bits being
 # the product of the `bits` factors), the clock and the fixed setup, hold and clock-to-output
-# values (a module without a clock has no timing arc), and the leakage.
+# values (a module without a clock has no timing arc), and the leakage. `reads` states which inputs an
+# output reads in the same step, from the source of the module; the view gives it to the loop check
+# of the equivalence check, which takes an output without timing and without an entry to read
+# every input.
 #
 # `ignore_parameters` of a module names parameters that do not change what the cell is; they make
 # no cell of their own and the `black_boxes` entry matches any value of them. The type parameters
@@ -517,6 +520,145 @@ fixed_um2 = 50000.0
 per_bit_um2 = 0.0
 bits = []
 leakage_mw = 0.0
+# The inputs that each output of the model reads without a clock edge in between, read from the source
+# as a synthesis read has it (`SYNTHESIS` defined): `ast.sv` and the modules of its folder. An
+# asynchronous reset counts as an input of the register, a clock that only triggers a register does not.
+reads = [
+  # Constants: `ast_dft.sv` and the assignments in `ast.sv` (`ast2pad_*` are 1'bz).
+  { outputs = [
+    "usb_io_pu_cal_o",
+    "obs_ctrl_o",
+    "ast2padmux_o",
+    "mux_iob_sel_o",
+    "ast2pad_t0_ao",
+    "ast2pad_t1_ao",
+    "flash_bist_en_o",
+    "dpram_rmf_o",
+    "dpram_rml_o",
+    "spram_rm_o",
+    "sprgf_rm_o",
+    "sprom_rm_o",
+    "dft_scan_md_o",
+    "scan_shift_en_o",
+    "scan_reset_no",
+  ], inputs = [
+  ] },
+  # Registers with the reset of their clock domain. `tl_o` has one term with an input,
+  # `tl_i.a_valid & busy_i` of `tlul_adapter_reg`, and `ast_reg_top` ties `busy_i` to 0.
+  { outputs = [
+    "tl_o",
+    "ast_init_done_o",
+  ], inputs = [
+    "rst_ast_tlul_ni",
+  ] },
+  { outputs = [
+    "adc_d_o",
+    "adc_d_val_o",
+  ], inputs = [
+    "rst_ast_adc_ni",
+  ] },
+  { outputs = [
+    "rng_val_o",
+    "rng_b_o",
+  ], inputs = [
+    "rst_ast_rng_ni",
+  ] },
+  { outputs = [
+    "entropy_req_o",
+  ], inputs = [
+    "rst_ast_es_ni",
+  ] },
+  { outputs = [
+    "alert_req_o",
+  ], inputs = [
+    "rst_ast_alert_ni",
+  ] },
+  # Power good signals and the regulators (`rglts_pdm_3p3v.sv`): logic of the supplies and of
+  # registers that the supplies reset.
+  { outputs = [
+    "ast_pwst_o",
+  ], inputs = [
+    "vcc_supp_i",
+    "vcaon_supp_i",
+    "vcmain_supp_i",
+    "vioa_supp_i",
+    "viob_supp_i",
+  ] },
+  { outputs = [
+    "ast_pwst_h_o",
+  ], inputs = [
+    "por_ni",
+    "vcc_supp_i",
+    "vcaon_supp_i",
+    "vcmain_supp_i",
+    "vioa_supp_i",
+    "viob_supp_i",
+  ] },
+  { outputs = [
+    "flash_power_down_h_o",
+  ], inputs = [
+    "vcc_supp_i",
+    "vcaon_supp_i",
+  ] },
+  { outputs = [
+    "flash_power_ready_h_o",
+  ], inputs = [
+    "vcc_supp_i",
+  ] },
+  { outputs = [
+    "otp_power_seq_h_o",
+  ], inputs = [
+    "vcc_supp_i",
+    "vcaon_supp_i",
+    "otp_power_seq_i",
+  ] },
+  # Clocks (`ast_clks_byp.sv`, `gfr_clk_mux2.sv`): the gated oscillator, which has no input in a
+  # synthesis read, or the gated external clock; registers that the supplies reset hold the enables.
+  { outputs = [
+    "clk_src_sys_o",
+    "clk_src_aon_o",
+    "clk_src_io_o",
+    "clk_src_usb_o",
+  ], inputs = [
+    "clk_ast_ext_i",
+    "vcc_supp_i",
+    "vcaon_supp_i",
+  ] },
+  # The enable of an oscillator resets the register of its valid signal (`sys_clk.sv`).
+  { outputs = [
+    "clk_src_sys_val_o",
+  ], inputs = [
+    "clk_src_sys_en_i",
+    "vcc_supp_i",
+    "vcaon_supp_i",
+    "vcmain_supp_i",
+  ] },
+  { outputs = [
+    "clk_src_io_val_o",
+  ], inputs = [
+    "clk_src_io_en_i",
+    "vcc_supp_i",
+    "vcaon_supp_i",
+    "vcmain_supp_i",
+  ] },
+  { outputs = [
+    "clk_src_usb_val_o",
+  ], inputs = [
+    "clk_src_usb_en_i",
+    "vcc_supp_i",
+    "vcaon_supp_i",
+    "vcmain_supp_i",
+  ] },
+  { outputs = [
+    "clk_src_aon_val_o",
+    "clk_src_io_48m_o",
+    "all_clk_byp_ack_o",
+    "io_clk_byp_ack_o",
+  ], inputs = [
+    "vcc_supp_i",
+    "vcaon_supp_i",
+  ] },
+]
 
 [[variant.module]]
 module = "prim_usb_diff_rx"

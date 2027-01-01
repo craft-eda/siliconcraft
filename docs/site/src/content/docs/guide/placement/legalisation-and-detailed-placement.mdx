@@ -96,13 +96,13 @@ note[TIM0452]: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff`
 note[TIM0436]: 27 nets have a driver waveform read below the first load point of the library and continued linearly; first: ra[0], ra[1], ra[2]
 note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
 note[APP1316]: place.lg.timing false: 0 cells weighted, HPWL 15242160 dbu, WNS -583 ps, TNS -6523 ps
-✓ lg2  place.lg.disp.max 4 690.48  place.hpwl.dbu 15 258 187.50
+✓ lg2  place.lg.disp.max 4 557.38  place.hpwl.dbu 15 345 280
 ✓ sum2
-note[APP1316]: place.lg.timing true: 598 cells weighted, HPWL 15258188 dbu, WNS -581 ps, TNS -6516 ps
+note[APP1316]: place.lg.timing true: 598 cells weighted, HPWL 15345280 dbu, WNS -576 ps, TNS -6637 ps
 20 repeated diagnostics not shown; all are in the run record
 ```
 
-598 cells carry a weight above 1, and the result is almost the same: the wire is 0.1 percent shorter (15.367 against 15.376 mm), the total negative slack is -6510 ps in place of -6556 ps, and the worst slack is -582 ps in both runs. The weights act only where cells compete for the same space in a row, and the placement of this unit leaves little of that to decide. Read the notes of such a run before you trust a knob: constraints without placed pins, or a timer that sees no negative slack, leave every weight at 1.
+598 cells carry a weight above 1, and the result is close: the wire is 0.7 percent longer (15.345 against 15.242 mm), the total negative slack is -6637 ps in place of -6523 ps, and the worst slack is -576 ps against -583 ps. The weights act only where cells compete for the same space in a row, and the placement of this unit leaves little of that to decide. Read the notes of such a run before you trust a knob: constraints without placed pins, or a timer that sees no negative slack, leave every weight at 1.
 
 The weights are off by default because on the designs that were measured they did not win; the design page below has the numbers.
 

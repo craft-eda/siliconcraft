@@ -166,6 +166,68 @@ fn rewritable(kind: OpKind) -> bool {
     )
 }
 
+/// What the two attribute words of an op hold: which of them is a row of another table. A copy
+/// or a comparison of ops of two values goes by it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum AttrForm {
+    /// Numbers, or nothing: they mean the same in every value.
+    Numbers,
+    /// The name of a port, a string; then its index and the vector mark.
+    Port,
+    /// The flags; then the name, a string.
+    Named,
+    /// The callee, a module; then the name, a string.
+    Inst,
+    /// A range of the constant pool.
+    Pool,
+}
+
+/// The form of the attribute of a kind. A new kind is placed here, so there is no other arm.
+pub(crate) fn attr_form(kind: OpKind) -> AttrForm {
+    match kind {
+        OpKind::Input | OpKind::Output => AttrForm::Port,
+        OpKind::Const | OpKind::Macc => AttrForm::Pool,
+        OpKind::Inst => AttrForm::Inst,
+        OpKind::Reg | OpKind::Latch | OpKind::ClockGate | OpKind::Memory => AttrForm::Named,
+        OpKind::Undef
+        | OpKind::Freeze
+        | OpKind::Add
+        | OpKind::Sub
+        | OpKind::Mul
+        | OpKind::DivU
+        | OpKind::DivS
+        | OpKind::ModU
+        | OpKind::ModS
+        | OpKind::Neg
+        | OpKind::And
+        | OpKind::Or
+        | OpKind::Xor
+        | OpKind::Not
+        | OpKind::AndR
+        | OpKind::OrR
+        | OpKind::XorR
+        | OpKind::Icmp
+        | OpKind::Shl
+        | OpKind::ShrU
+        | OpKind::ShrS
+        | OpKind::Extract
+        | OpKind::Concat
+        | OpKind::Replicate
+        | OpKind::Zext
+        | OpKind::Sext
+        | OpKind::Shiftx
+        | OpKind::Mux
+        | OpKind::OnehotMux
+        | OpKind::Tristate
+        | OpKind::ArrayCreate
+        | OpKind::ArrayGet
+        | OpKind::ArrayInject
+        | OpKind::Bitcast
+        | OpKind::ReadPort
+        | OpKind::WritePort => AttrForm::Numbers,
+    }
+}
+
 /// The kinds whose operands may be arrays. Every other kind reads integers only.
 pub(crate) fn takes_arrays(kind: OpKind) -> bool {
     matches!(
@@ -399,14 +461,19 @@ impl WordIr {
     /// `WRD0003` on a golden value.
     pub fn add_module(&mut self, name: &str) -> Result<WModuleId, Diagnostic> {
         self.check_editable()?;
+        Ok(self.push_module(name, false))
+    }
+
+    /// Adds the row of a module, a library module or not.
+    pub(crate) fn push_module(&mut self, name: &str, library: bool) -> WModuleId {
         let n = self.intern(name);
         let id = self.modules_name.push(n);
         self.modules_alive.push(true);
-        self.modules_library.push(false);
+        self.modules_library.push(library);
         Arc::make_mut(&mut self.ports).push(Vec::new());
         Arc::make_mut(&mut self.mod_ops).push(Arc::new(Vec::new()));
         Arc::make_mut(&mut self.wires.by_module).push(crate::attach::ModWires::default());
-        Ok(WModuleId::new(id))
+        WModuleId::new(id)
     }
 
     /// Adds a library module: the ports of a cell of a library and no body. Its name is the
@@ -417,9 +484,8 @@ impl WordIr {
     /// # Errors
     /// `WRD0003` on a golden value.
     pub fn add_library_module(&mut self, name: &str) -> Result<WModuleId, Diagnostic> {
-        let m = self.add_module(name)?;
-        self.modules_library.set(m.raw(), true);
-        Ok(m)
+        self.check_editable()?;
+        Ok(self.push_module(name, true))
     }
 
     /// Whether `m` is a library module.
@@ -933,23 +999,21 @@ impl WordIr {
                 let index = u32::try_from(same).unwrap_or(NONE);
                 [self.intern(name), index]
             }
-            Attr::Const(bits) => {
-                let start = self.consts_words.len();
-                for w in bits.words() {
-                    self.consts_words.push(*w);
-                }
-                [start, self.consts_words.len() - start]
-            }
+            Attr::Const(bits) => self.push_pool(bits.words()),
             Attr::Inst(callee, name) => [callee.raw(), self.intern(name)],
             Attr::Seq(flags, name) => [flags, self.intern(name)],
-            Attr::Macc(words) => {
-                let start = self.consts_words.len();
-                for w in words {
-                    self.consts_words.push(w);
-                }
-                [start, self.consts_words.len() - start]
-            }
+            Attr::Macc(words) => self.push_pool(&words),
         }
+    }
+
+    /// Appends `words` to the constant pool and gives their range, the attribute of a constant
+    /// or a macc.
+    pub(crate) fn push_pool(&mut self, words: &[u32]) -> [u32; 2] {
+        let start = self.consts_words.len();
+        for w in words {
+            self.consts_words.push(*w);
+        }
+        [start, self.consts_words.len() - start]
     }
 
     /// Turns the live op `op` into the `macc` that `spec` describes, keeping its `OpId`, its
@@ -1078,7 +1142,7 @@ impl WordIr {
     }
 
     /// The live port ops of a module of the given kind, in port order.
-    fn port_ops(&self, m: WModuleId, kind: OpKind) -> Vec<OpId> {
+    pub(crate) fn port_ops(&self, m: WModuleId, kind: OpKind) -> Vec<OpId> {
         self.ports[m.index()]
             .iter()
             .copied()
@@ -1122,7 +1186,7 @@ impl WordIr {
 
     /// The width of an output port: the width of its driver, or of its own result in a library
     /// module.
-    fn port_width(&self, output: OpId) -> u32 {
+    pub(crate) fn port_width(&self, output: OpId) -> u32 {
         if self.is_library(self.op_module(output)) {
             self.value_width(ValueId::new(self.op_results(output).start))
         } else {
@@ -2227,22 +2291,19 @@ impl WordIr {
             return true;
         }
         let kind = self.op_kind(op);
-        let attr_eq = match kind {
-            OpKind::Input | OpKind::Output => {
-                let (a, b) = (self.op_attr(op), o.op_attr(op));
-                a[1] == b[1] && self.str(StrId::new(a[0])) == o.str(StrId::new(b[0]))
-            }
-            OpKind::Const => self.const_bits(op) == o.const_bits(op),
-            // The attribute of a macc is a place in the constant pool: compare the terms.
-            OpKind::Macc => self.macc_words(op) == o.macc_words(op),
-            OpKind::Inst | OpKind::Reg | OpKind::Latch | OpKind::ClockGate => {
-                let (a, b) = (self.op_attr(op), o.op_attr(op));
-                a[0] == b[0] && self.str(StrId::new(a[1])) == o.str(StrId::new(b[1]))
-            }
-            _ => self.op_attr(op) == o.op_attr(op),
+        if kind != o.op_kind(op) {
+            return false;
+        }
+        let (a, b) = (self.op_attr(op), o.op_attr(op));
+        let same_text = |a: u32, b: u32| self.str(StrId::new(a)) == o.str(StrId::new(b));
+        let attr_eq = match attr_form(kind) {
+            AttrForm::Port => a[1] == b[1] && same_text(a[0], b[0]),
+            AttrForm::Named | AttrForm::Inst => a[0] == b[0] && same_text(a[1], b[1]),
+            // A place in the pool: compare what is there.
+            AttrForm::Pool => self.pool_words(op) == o.pool_words(op),
+            AttrForm::Numbers => a == b,
         };
-        kind == o.op_kind(op)
-            && attr_eq
+        attr_eq
             && self.op_module(op) == o.op_module(op)
             && self.op_dp_region(op) == o.op_dp_region(op)
             && self.op_anchor(op) == o.op_anchor(op)

@@ -25,6 +25,8 @@
 //!   tree for a read and one select per element for a write, and an array above
 //!   `frontend.array_warn_bits` is `RTL0212` (`lower::array`). A conditional with a z arm is a
 //!   tri-state driver, `word.tristate` (`lower::tristate`).
+//! - Shared by the readers: [`pads`] has the nets that go through pads of a library cell, and
+//!   [`tri_merge`] the merge of several tri-state drivers of one net.
 #![allow(
     unreachable_pub,
     reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
@@ -47,6 +49,7 @@ pub mod pads;
 pub mod rtl;
 pub mod sandbox;
 pub mod slang;
+pub mod tri_merge;
 pub mod vhdl_constructs;
 
 pub use codes::CODES;

@@ -806,6 +806,10 @@ pub enum RecoverFault {
     /// A part that is worse is halved with no look at what got worse: the endpoints, nets
     /// and hold endpoints the timer names are not read (`recover.no_evidence`).
     NoEvidence,
+    /// A step that must keep the placement legal takes a member that does not fit the
+    /// footprint of its cell: wider, of another height or of other rows
+    /// (`recover.any_footprint`).
+    AnyFootprint,
 }
 
 /// A fault of the setup sizing (pass `size_setup`).
@@ -1350,6 +1354,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "recover.hold_floor_moves",
     "recover.rules_by_count",
     "recover.no_evidence",
+    "recover.any_footprint",
     "size.no_gain_filter",
     "size.rank_by_gain",
     "size.cone_unchecked",
@@ -1557,7 +1562,7 @@ mod bit_tests {
             ),
             (
                 Fault::Recover(RecoverFault::SmallestMember),
-                Fault::Recover(RecoverFault::NoEvidence),
+                Fault::Recover(RecoverFault::AnyFootprint),
             ),
             (
                 Fault::RemapUnit(RemapUnitFault::Unseeded),
@@ -1726,7 +1731,7 @@ impl JointFault {
 
 #[cfg(feature = "testing")]
 impl RecoverFault {
-    /// The number of variants: the last one plus one. A variant added after `NoEvidence`
+    /// The number of variants: the last one plus one. A variant added after `AnyFootprint`
     /// changes this line.
-    const COUNT: u8 = RecoverFault::NoEvidence as u8 + 1;
+    const COUNT: u8 = RecoverFault::AnyFootprint as u8 + 1;
 }

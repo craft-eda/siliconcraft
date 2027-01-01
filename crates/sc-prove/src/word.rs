@@ -1191,6 +1191,7 @@ mod tests {
     use sc_sat::BatSolver;
 
     use super::*;
+    use crate::shared::Carries;
 
     /// The bits of each operand, and the leaves.
     const N: usize = 12;
@@ -1245,7 +1246,7 @@ mod tests {
     /// Runs `f` on a block over the longest word of the logic, with no pattern but the random ones.
     fn with_block<T>(logic: &Logic, f: impl FnOnce(&mut Block<'_, '_>, &Bits) -> T) -> T {
         let adders = Adders::new(logic, (1, &[]), &|_| 0).unwrap();
-        let words = adders.words(true);
+        let words = adders.words(Carries::All);
         let (mut solver, job) = (BatSolver::new(), Job::default());
         let read = Reading::same(logic);
         f(
@@ -1312,7 +1313,7 @@ mod tests {
             let (c, goals) = adders(wrong);
             let logic = logic(&c, &goals);
             let adders = Adders::new(&logic, (1, &[]), &|_| 0).unwrap();
-            let inner = adders.words(true).swap_remove(0).inner;
+            let inner = adders.words(Carries::All).swap_remove(0).inner;
             assert!(inner.len() + 4 >= N, "{}", inner.len());
             let v = rare(&logic);
             let value = |l: Lit| v[l.node() as usize] ^ l.is_compl();
@@ -1334,7 +1335,7 @@ mod tests {
 
     /// The words of two adders whose sums are merged, and so are the gates with the same fanins. The
     /// carries inside are not, and the last one only with `top`.
-    fn merged_sums(carries: bool, top: bool) -> Vec<crate::adders::Chain> {
+    fn merged_sums(carries: Carries, top: bool) -> Vec<crate::adders::Chain> {
         let (c, goals) = adders(None);
         let gate = |n: u32| (c.is_xor(n), c.fanins(n));
         // The carry out is the last gate of the first side.
@@ -1362,13 +1363,14 @@ mod tests {
     /// asks for those, and one with an open carry out always is.
     #[test]
     fn a_chain_with_an_open_carry_alone_is_a_word() {
-        assert_eq!(merged_sums(false, true).len(), 0);
+        assert_eq!(merged_sums(Carries::None, true).len(), 0);
+        assert_eq!(merged_sums(Carries::Read, true).len(), 0);
         assert!(
-            merged_sums(true, true)
+            merged_sums(Carries::All, true)
                 .iter()
                 .any(|w| w.inner.len() + 4 >= N)
         );
-        let words = merged_sums(false, false);
+        let words = merged_sums(Carries::None, false);
         assert!(
             words
                 .iter()

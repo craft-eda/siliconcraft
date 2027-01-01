@@ -9,7 +9,8 @@
 
 use sc_kernel::{Job, map_range, run_at};
 use sc_prove::{
-    Cone, Goal, Hint, Lit, Outcome, ProveOpts, SharedOpts, Task, Verdict, prove, prove_shared,
+    Carries, Cone, Goal, Hint, Lit, Outcome, ProveOpts, SharedOpts, Task, Verdict, prove,
+    prove_shared,
 };
 use sc_sat::{BatSolver, Budget};
 
@@ -207,7 +208,11 @@ fn configs(r: &mut Rng) -> (ProveOpts, SharedOpts) {
     let shared = SharedOpts {
         pairs: [1, 1, 2, 4, 64][r.below(5)],
         conflicts: [0, 1, 5, 20_000][r.below(4)],
-        carries: r.flip(),
+        carries: if r.flip() {
+            [Carries::All, Carries::Read][(opts.seed / 16 % 2) as usize]
+        } else {
+            Carries::None
+        },
         refuted: [0, 50, u64::MAX][r.below(3)],
         copied: r.flip(),
         // From the seed and not a draw: a call has 1024 times the first budget at most, so with a budget of

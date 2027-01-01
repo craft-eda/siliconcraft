@@ -21,6 +21,7 @@ use crate::codes::{
     DEF0134, DEF0135, DEF0136, DEF0137, DEF0138, DEF0139, DEF0140, DEF0141, DEF0142, DEF0151,
     DEF0152, DEF0153,
 };
+use crate::def::fit;
 use crate::def::load::{Bail, Loader, NetKey, Plan, Step, key};
 use crate::def::model::{
     Def, DefOrient, DefTrackDir, Name, NameBit, Pt, Wire, WireItem, WireStatus,
@@ -545,6 +546,7 @@ impl<'a> Loader<'a> {
             );
             plan.defs.push(entry);
         }
+        self.via_cuts(&plan.defs);
         for (i, v) in self.libs.vias().iter().enumerate() {
             let Ok(i) = u32::try_from(i) else { break };
             by_name.entry(v.name.clone()).or_insert(ViaInfo {
@@ -555,6 +557,25 @@ impl<'a> Loader<'a> {
             });
         }
         if bad { Err(Bail) } else { Ok(by_name) }
+    }
+
+    /// Compares the cuts of the vias of the file with those of the technology LEF.
+    fn via_cuts(&mut self, defs: &[PlanDef]) {
+        let spans: HashMap<&str, Span> = (self.def.vias.iter())
+            .map(|v| (v.name.value.as_str(), v.name.span))
+            .collect();
+        let cuts: Vec<_> = defs
+            .iter()
+            .filter_map(|d| {
+                let layer = d.layers[1];
+                let mut of: Vec<_> = (d.rects.iter().filter(|s| s.layer == layer))
+                    .map(|s| fit::size(s.rect))
+                    .collect();
+                of.extend(d.params.iter().map(|p| fit::cut(p.cut_size)));
+                Some((d.name.as_str(), *spans.get(d.name.as_str())?, layer, of))
+            })
+            .collect();
+        self.cuts_fit(&cuts);
     }
 
     /// Checks the via definitions and the gcell grid of the file, before the database changes.

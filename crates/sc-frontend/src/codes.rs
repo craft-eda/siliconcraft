@@ -266,6 +266,8 @@ pub const RTL0282: Code = Code::error("RTL0282");
 pub const RTL0283: Code = Code::error("RTL0283");
 /// An input port that is a variable is not connected and reads the default value of its type.
 pub const RTL0284: Code = Code::note("RTL0284");
+/// A combinational procedure reads bits before it assigns them.
+pub const RTL0285: Code = Code::warning("RTL0285");
 /// A construct is ignored, folded per construct.
 pub const RTL0301: Code = Code::note("RTL0301");
 /// A construct is not supported, folded per construct.
@@ -741,7 +743,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RTL0208,
         summary: "event list misses a variable that the body reads",
-        explanation: "An `always` procedure with a level-sensitive event list (no `posedge` or `negedge`) reads a variable that its list does not name. The procedure is lowered as combinational logic, so the missing name does not change the result, but a simulation would not run the body when that variable changes, and simulation and synthesis would differ. The message names the variables. Add them to the list, or write `@*` or `always_comb`. Severity: warning.",
+        explanation: "An `always` procedure with a level-sensitive event list (no `posedge` or `negedge`) reads a variable that its list does not name. The procedure is lowered as combinational logic, so the missing name does not change the result, but a simulation would not run the body when that variable changes, and simulation and synthesis would differ. The message names the variables. Add them to the list, or write `@*` or `always_comb`. A variable that the body reads only before it assigns it is `RTL0285` instead, because a name in the list does not help there. Severity: warning.",
     },
     CodeInfo {
         code: RTL0209,
@@ -1097,6 +1099,11 @@ pub const CODES: &[CodeInfo] = &[
         code: RTL0284,
         summary: "input port not connected, reads its default value",
         explanation: "An instance leaves an input port of its module open, and the port is a variable (`input var`). Such a port holds the default initial value of its type (IEEE 1800-2023, 23.3.3.2 and Table 6-7): 0 for two-state bits, and the initial value of a struct member that declares one. Four-state bits have no default value and are reported by `RTL0216`. The message names the instance, the port and the module. Connect the port if the default value is not intended. Severity: note.",
+    },
+    CodeInfo {
+        code: RTL0285,
+        summary: "combinational procedure reads bits before it assigns them",
+        explanation: "A combinational procedure (`always_comb`, `always_latch`, or an `always` with an implicit or level-sensitive event list) reads bits of a variable on a path where it has not assigned them, and assigns them later on that path. In simulation the statements run in order, so the read sees the value that the previous run of the procedure left (IEEE 1800-2023 10.4.1), and the assignment does not run the procedure again: the implicit sensitivity leaves out what the procedure writes (9.2.2.2.1), and an event control does not wait while the body runs (9.4.2). The lowered logic has no previous run: the read gets the value that is assigned later. So simulation and the logic can differ, and the procedure does not describe combinational logic (9.2.2.2). A nonblocking assignment takes effect after the body (10.4.2), so it comes after every read; it is no case where the event list has the variable, because the new value runs the procedure again. There is one warning for each procedure and variable. The message names the variable and the bits, and the locations are the first such read and its assignment. Move the assignment in front of the read, or give the bits a default value at the top of the procedure. Severity: warning.",
     },
     CodeInfo {
         code: RTL0301,
@@ -1542,6 +1549,7 @@ mod tests {
             (RTL0282, "error"),
             (RTL0283, "error"),
             (RTL0284, "note"),
+            (RTL0285, "warning"),
             (SLANG_ERROR, "error"),
             (SLANG_WARNING, "warning"),
             (SLANG_NOTE, "note"),

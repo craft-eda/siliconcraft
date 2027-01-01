@@ -5958,6 +5958,22 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "timing_gp.recovery.footprint.passed_over"
+stage = "placement"
+label = "timing_gp: recovery cells whose nearest smaller member does not fit"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.recovery.footprint.no_member"
+stage = "placement"
+label = "timing_gp: recovery cells with no smaller member that fits"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "legalize.cells"
 stage = "placement"
 label = "legalize: cells"
@@ -7448,6 +7464,22 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "timing_legal.recovery.footprint.passed_over"
+stage = "placement"
+label = "timing_legal: recovery cells whose nearest smaller member does not fit"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.recovery.footprint.no_member"
+stage = "placement"
+label = "timing_legal: recovery cells with no smaller member that fits"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "legalize_new.cells"
 stage = "placement"
 label = "legalize_new: cells"
@@ -8573,6 +8605,22 @@ better = "none"
 key = "timing_cts.recovery.left_out"
 stage = "cts"
 label = "timing_cts: recovery steps left out"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.recovery.footprint.passed_over"
+stage = "cts"
+label = "timing_cts: recovery cells whose nearest smaller member does not fit"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.recovery.footprint.no_member"
+stage = "cts"
+label = "timing_cts: recovery cells with no smaller member that fits"
 unit = ""
 digits = 0
 better = "none"

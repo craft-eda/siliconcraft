@@ -7,8 +7,8 @@
 
 use sc_kernel::{Job, map_range, run_at};
 use sc_prove::{
-    Cone, Goal, Lit, MEMBER_TRIES, Outcome, Output, ProveOpts, Rule, SharedOpts, Task, Verdict,
-    prove_shared,
+    Carries, Cone, Goal, Lit, MEMBER_TRIES, Outcome, Output, ProveOpts, Rule, SharedOpts, Task,
+    Verdict, WordProof, prove_shared,
 };
 use sc_sat::Budget;
 
@@ -581,10 +581,10 @@ fn the_carries_inside_a_word_are_proved_on_demand() {
     let archs = [arch("adbns"), arch("adkns")];
     let (cone, goals, _) = pair(shape(12, 24, 24, false), archs, Fault::None);
     let opts = opts(10, 2000);
-    let words = |carries| {
+    let words = |goals: &[Goal], carries| {
         let task = Task {
             cone: &cone,
-            goals: &goals,
+            goals,
             hints: &[],
             opts: &opts,
             stop_at_open: false,
@@ -600,9 +600,23 @@ fn the_carries_inside_a_word_are_proved_on_demand() {
             (out, job.progress().done)
         };
         let out = at(1);
-        assert!(out == at(4), "carries: {carries}");
+        assert!(out == at(4), "carries: {carries:?}");
         assert!(!out.0.verdicts.iter().any(Verdict::is_open));
-        out.0.proof.words.len()
+        out.0.proof.words
     };
-    assert!(words(true) > words(false) + 4);
+    let none = words(&goals, Carries::None);
+    let all = words(&goals, Carries::All);
+    assert!(all.len() > none.len() + 4);
+    // No goal reads a carry by itself, so none is needed.
+    assert_eq!(words(&goals, Carries::Read), none);
+    // A goal about one carry needs that one, and not all.
+    let inner = all.iter().find(|w| !none.contains(w)).unwrap();
+    let carry = inner.bits[inner.bits.len() - 1];
+    let mut more = goals.clone();
+    more.push(Goal::Equal(carry[0], carry[1]));
+    let ends_there = |w: &WordProof| w.bits.last() == Some(&carry);
+    assert!(!words(&more, Carries::None).iter().any(ends_there));
+    let read = words(&more, Carries::Read);
+    assert!(read.iter().any(ends_there));
+    assert!(read.len() + 4 < all.len(), "{}", read.len());
 }

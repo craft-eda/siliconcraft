@@ -26,7 +26,7 @@ use sc_word::{WModuleId, WordIr};
 use crate::{Failure, Note, NoteKind, Source, Unsupported, regions};
 use emit::Place;
 
-/// The part in hand has no form, and [`Build::unsupported`] or [`Build::fault`] says why.
+/// The part in hand has no form, and [`Log::unsupported`] or [`Build::fault`] says why.
 #[derive(Clone, Copy, Debug)]
 struct Stop;
 

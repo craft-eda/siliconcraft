@@ -193,6 +193,12 @@ impl WordIr {
                 ),
             ));
         }
+        Ok(self.push_inout(m, name, width))
+    }
+
+    /// Adds the row of an `inout` port and gives its index. `width` is the stored word: the
+    /// width and the vector mark.
+    pub(crate) fn push_inout(&mut self, m: WModuleId, name: &str, width: u32) -> u32 {
         let n = self.intern(name);
         let row = self.wires.inout_module.push(m.raw());
         self.wires.inout_name.push(n);
@@ -200,7 +206,7 @@ impl WordIr {
         let by = Arc::make_mut(&mut self.wires.by_module);
         let list = &mut by[m.index()].inouts;
         list.push(row);
-        Ok(u32::try_from(list.len() - 1).unwrap_or(0))
+        u32::try_from(list.len() - 1).unwrap_or(0)
     }
 
     /// Marks the one-bit `inout` port `index` of module `m` as declared with a range, as
@@ -388,6 +394,11 @@ impl WordIr {
                 ));
             }
         }
+        Ok(self.push_attach(m, name, members))
+    }
+
+    /// Adds the rows of an entry of the attach list and gives its index.
+    pub(crate) fn push_attach(&mut self, m: WModuleId, name: &str, members: &[Member]) -> u32 {
         let n = self.intern(name);
         let start = self.wires.member_a.len();
         for mem in members {
@@ -408,7 +419,7 @@ impl WordIr {
             .push([start, u32::try_from(members.len()).unwrap_or(0)]);
         let by = Arc::make_mut(&mut self.wires.by_module);
         by[m.index()].entries.push(row);
-        Ok(u32::try_from(by[m.index()].entries.len() - 1).unwrap_or(0))
+        u32::try_from(by[m.index()].entries.len() - 1).unwrap_or(0)
     }
 
     /// The attach list of a module, in creation order.

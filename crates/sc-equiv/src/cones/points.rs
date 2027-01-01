@@ -23,8 +23,8 @@ use sc_equiv_cert::cones::file::Section;
 use sc_equiv_model::step::Step;
 use sc_kernel::{Job, map_range};
 use sc_prove::{
-    Budget, Cone, Conflicts, Goal, MEMBER_TRIES, Proof, ProveError, ProveOpts, SharedOpts, Task,
-    Verdict, add_low_sums, prove_shared_so_far,
+    Budget, Carries, Cone, Conflicts, Goal, MEMBER_TRIES, Proof, ProveError, ProveOpts, SharedOpts,
+    Task, Verdict, add_low_sums, prove_shared_so_far,
 };
 
 use super::certify;
@@ -333,8 +333,8 @@ pub(super) struct Effort {
     /// The claims that the allowance of the repeated calls grows with, at most.
     pub(super) most: usize,
     pub(super) seed: u64,
-    /// Whether the carries inside a word are asked ([`SharedOpts::carries`]).
-    pub(super) carries: bool,
+    /// The carries inside a word that are asked ([`SharedOpts::carries`]).
+    pub(super) carries: Carries,
     /// The conflicts for what is hard once a claim fails, in those of a first call ([`REFUTED`]);
     /// `u64::MAX` for no bound.
     pub(super) refuted: u64,
@@ -1008,7 +1008,7 @@ mod tests {
             again: 1,
             most: usize::MAX,
             seed: 1,
-            carries: false,
+            carries: Carries::None,
             refuted: REFUTED,
             copied: false,
         };
@@ -1059,7 +1059,7 @@ mod tests {
                 again: 1000,
                 most: usize::MAX,
                 seed: 1,
-                carries: false,
+                carries: Carries::None,
                 refuted,
                 copied: false,
             };

@@ -823,6 +823,12 @@ impl SignalType {
     }
 }
 
+/// The attribute of an output pin or bus that our stub views give (`cargo xtask bench corpus`): the
+/// inputs that the output reads in the same step. It is no attribute of Liberty: a file that uses
+/// it defines it (`define (sc_comb_inputs, pin, string);`), and one that does not has an unknown
+/// attribute.
+pub const COMB_INPUTS: &str = "sc_comb_inputs";
+
 /// A pin.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pin {
@@ -862,6 +868,9 @@ pub struct Pin {
     pub signal_type: Option<Spanned<SignalType>>,
     /// `three_state`.
     pub three_state: Option<Spanned<String>>,
+    /// [`COMB_INPUTS`]: the input pins and buses that the output reads in the same step,
+    /// separated by white space; empty for an output that reads none.
+    pub comb_inputs: Option<Spanned<String>>,
     /// `is_pad`: the pin is the pad (Reference Manual R-2020.09, p255).
     pub is_pad: bool,
     /// `drive_current`, in the current unit of the file (Reference Manual R-2020.09, p238).

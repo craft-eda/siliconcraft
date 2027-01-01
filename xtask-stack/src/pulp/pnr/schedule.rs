@@ -335,8 +335,16 @@ mod tests {
         assert_eq!(job(false, Some(t), 1.0).reserve_mib(t), t);
     }
 
-    /// Runs `jobs` with bodies that sleep and count what runs at once and the memory reserved.
-    fn trace(jobs: &[Job], total: u64, max_jobs: usize) -> (Vec<usize>, usize, u64, Vec<u32>) {
+    /// Runs `jobs` with bodies that sleep and count what runs at once and the memory reserved. The
+    /// jobs below `meet` wait for each other before they sleep, so they run at once on a busy host
+    /// too; the schedule must start them together.
+    fn trace(
+        jobs: &[Job],
+        total: u64,
+        max_jobs: usize,
+        meet: usize,
+    ) -> (Vec<usize>, usize, u64, Vec<u32>) {
+        let gate = std::sync::Barrier::new(meet);
         let now = AtomicUsize::new(0);
         let most = AtomicUsize::new(0);
         let mem = AtomicU64::new(0);
@@ -355,6 +363,9 @@ mod tests {
                 let m = mem.fetch_add(jobs[i].reserve_mib(total), Ordering::SeqCst)
                     + jobs[i].reserve_mib(total);
                 most_mem.fetch_max(m, Ordering::SeqCst);
+                if i < meet {
+                    gate.wait();
+                }
                 std::thread::sleep(Duration::from_millis(20 + 5 * i as u64));
                 now.fetch_sub(1, Ordering::SeqCst);
                 mem.fetch_sub(jobs[i].reserve_mib(total), Ordering::SeqCst);
@@ -383,12 +394,12 @@ mod tests {
         let big = job(false, Some(20_000), 1.0);
         let jobs = vec![big.clone(), big.clone(), big.clone(), big];
         let total = 56 * 1024;
-        let (_, most, mem, _) = trace(&jobs, total, 3);
+        let (_, most, mem, _) = trace(&jobs, total, 3, 0);
         assert!(most <= 2, "{most} ran at once");
         assert!(mem <= total, "{mem} MiB reserved");
         // Small ones: the job bound.
         let small: Vec<Job> = (0..8).map(|_| job(false, Some(2000), 1.0)).collect();
-        let (_, most, _, _) = trace(&small, total, 3);
+        let (_, most, _, _) = trace(&small, total, 3, 3);
         assert_eq!(most, 3);
     }
 
@@ -401,7 +412,7 @@ mod tests {
             job(false, Some(1000), 4.0),
             job(true, Some(1000), 1.0),
         ];
-        let (starts, _, _, beside) = trace(&jobs, 56 * 1024, 3);
+        let (starts, _, _, beside) = trace(&jobs, 56 * 1024, 3, 0);
         // Order: lone 0 and 4, then the record-less one, then the long one.
         assert_eq!(starts[..2], [0, 4]);
         assert_eq!(beside[0], 0);
@@ -415,7 +426,7 @@ mod tests {
         let jobs: Vec<Job> = (0..6)
             .map(|i| job(false, Some(1000), 100.0 - f64::from(i)))
             .collect();
-        let (starts, most, _, beside) = trace(&jobs, 56 * 1024, 3);
+        let (starts, most, _, beside) = trace(&jobs, 56 * 1024, 3, 3);
         let mut first = starts[..3].to_vec();
         first.sort_unstable();
         assert_eq!(first, [0, 1, 2]);
