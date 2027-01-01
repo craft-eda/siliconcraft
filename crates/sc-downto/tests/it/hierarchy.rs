@@ -1,12 +1,17 @@
 //! Generated hierarchies against a model of them that knows nothing of bits in words: a value is
 //! the list of its elements from the left, an association pairs two lists, and a unit is a list
-//! of assignments and instances.
+//! of assignments, instances, registers and latches.
+//!
+//! A simulation of VHDL orders two events by delta cycles and the logic does not. So that both
+//! give the same, a clock or reset that an instance gets has each input of the top at most once,
+//! and what has a clock of its own reads only values that no register makes ([`Maker::only_stable`]).
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, reason = "test code")]
 
 use std::fmt::Write as _;
 
 use sc_downto::{Options, Source, word};
+use sc_word::Bits;
 
 use crate::generated::Gen;
 use crate::instances::pattern;
@@ -218,22 +223,63 @@ struct Signal {
     /// Whether each bit has its value.
     ready: Vec<bool>,
     is_input: bool,
+    /// Whether no register or latch has a part in each bit.
+    stable: Vec<bool>,
+    /// Whether a process stores it, so its value is there from the start.
+    is_store: bool,
+}
+
+/// When a store takes its data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum When {
+    /// At the edge of the clock to this value.
+    Edge(bool),
+    /// While the clock has this value.
+    Level(bool),
+}
+
+/// A register or latch with the bits that it drives.
+#[derive(Clone, Debug)]
+struct Store {
+    to: Vec<Sink>,
+    when: When,
+    enable: Logic,
+    data: Vec<Logic>,
+    /// What the asynchronous reset gives each bit; it keeps the others.
+    reset: Vec<Option<Logic>>,
+}
+
+/// The ports `c`, `r`, `g` and `h` that each unit of a design with registers has: a clock, a
+/// reset, and a gate for each of them.
+const CONTROLS: [&str; 4] = ["c", "r", "g", "h"];
+
+/// What an instance gets for a control.
+#[derive(Clone, Copy, Debug)]
+enum Control {
+    /// That of the unit around it.
+    Same,
+    Const(bool),
+    Not,
+    And,
+    Or,
 }
 
 #[derive(Clone, Debug)]
 enum Step {
     Assign(usize, usize, Logic),
+    Store(Store),
     Unit {
         of: usize,
         shape: Shape,
         k: (bool, u32),
+        controls: [Control; 4],
         inputs: Vec<Logic>,
         outputs: Vec<Sink>,
     },
 }
 
 /// The generics that say what the ports are.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Shape {
     width: usize,
     low: i64,
@@ -248,8 +294,13 @@ struct Unit {
     /// For the entity with a width of its ports: whether each of them falls.
     sized: Option<[bool; 3]>,
     ports: Ports,
-    signals: usize,
+    /// The length of each signal.
+    signals: Vec<usize>,
     steps: Vec<Step>,
+    /// The inputs that must not depend on a register.
+    stable: Vec<String>,
+    /// Whether each output is a register, so an input can depend on all of them.
+    is_moore: bool,
 }
 
 impl Unit {
@@ -277,54 +328,151 @@ impl Unit {
     }
 }
 
-/// The outputs of a unit for its inputs.
-fn run(units: &[Unit], of: usize, shape: Shape, k: u32, inputs: &[bool]) -> Vec<bool> {
-    let unit = &units[of];
-    if unit.sized.is_some() {
-        let (a, b) = inputs.split_at(shape.width);
-        let of = |i: usize| a[(i + k as usize) % shape.width] != (b[i] && (k >> 2) & 1 == 1);
-        return (0..shape.width).map(of).collect();
-    }
-    let mut signals = vec![Vec::new(); unit.signals];
-    let mut rest = inputs;
-    for (signal, (_, is_input, ty, _)) in signals.iter_mut().zip(&unit.ports) {
-        let (own, next) = rest.split_at(if *is_input { ty.len() } else { 0 });
-        *signal = own.to_vec();
-        rest = next;
-    }
-    let set = |signals: &mut Vec<Vec<bool>>, s: usize, i: usize, value: bool| {
-        if signals[s].len() <= i {
-            signals[s].resize(i + 1, false);
-        }
-        signals[s][i] = value;
-    };
-    for step in &unit.steps {
-        match step {
-            Step::Assign(s, i, logic) => {
-                let value = logic.value(&signals, k);
-                set(&mut signals, *s, *i, value);
-            }
+/// A unit in its place in the hierarchy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Place {
+    of: usize,
+    k: u32,
+    shape: Shape,
+    signals: Vec<Vec<bool>>,
+    controls: [bool; 4],
+    /// The clock at the last step.
+    clock: Option<bool>,
+    /// A place for each instance, in the order of the steps.
+    below: Vec<Place>,
+}
+
+impl Place {
+    fn new(units: &[Unit], of: usize, shape: Shape, k: u32) -> Self {
+        let below = units[of].steps.iter().filter_map(|step| match step {
             Step::Unit {
                 of,
                 shape,
                 k: (is_sum, c),
-                inputs,
-                outputs,
+                ..
             } => {
-                let inputs: Vec<bool> = inputs.iter().map(|l| l.value(&signals, k)).collect();
                 let inner = if *is_sum { (k + c) % 8 } else { *c };
-                let values = run(units, *of, *shape, inner, &inputs);
-                assert_eq!(values.len(), outputs.len());
-                for (to, value) in outputs.iter().zip(values) {
-                    if let Some((s, i)) = to {
-                        set(&mut signals, *s, *i, value);
+                Some(Self::new(units, *of, *shape, inner))
+            }
+            _ => None,
+        });
+        Self {
+            of,
+            k,
+            shape,
+            signals: units[of].signals.iter().map(|n| vec![false; *n]).collect(),
+            controls: [false; 4],
+            clock: None,
+            below: below.collect(),
+        }
+    }
+
+    /// The outputs for the inputs, when the signals that a step reads have their values.
+    fn follow(&mut self, units: &[Unit], controls: [bool; 4], inputs: &[bool]) -> Vec<bool> {
+        let (unit, k) = (&units[self.of], self.k);
+        self.controls = controls;
+        let of_control = |i: usize, control: Control| {
+            // The gates stand after the clock and the reset.
+            let (given, gate) = (controls[i], controls.get(i + 2) == Some(&true));
+            match control {
+                Control::Same => given,
+                Control::Const(value) => value,
+                Control::Not => !given,
+                Control::And => given && gate,
+                Control::Or => given || gate,
+            }
+        };
+        if unit.sized.is_some() {
+            let (a, b) = inputs.split_at(self.shape.width);
+            let of =
+                |i: usize| a[(i + k as usize) % self.shape.width] != (b[i] && (k >> 2) & 1 == 1);
+            return (0..self.shape.width).map(of).collect();
+        }
+        let mut rest = inputs;
+        for (signal, (_, is_input, ..)) in self.signals.iter_mut().zip(&unit.ports) {
+            if *is_input {
+                let (own, next) = rest.split_at(signal.len());
+                signal.copy_from_slice(own);
+                rest = next;
+            }
+        }
+        let mut below = self.below.iter_mut();
+        for step in &unit.steps {
+            match step {
+                Step::Assign(s, i, logic) => self.signals[*s][*i] = logic.value(&self.signals, k),
+                Step::Store(_) => {}
+                Step::Unit {
+                    controls: inner,
+                    inputs,
+                    outputs,
+                    ..
+                } => {
+                    let given = std::array::from_fn(|i| of_control(i, inner[i]));
+                    let inputs: Vec<bool> =
+                        (inputs.iter()).map(|l| l.value(&self.signals, k)).collect();
+                    let values = below.next().unwrap().follow(units, given, &inputs);
+                    assert_eq!(values.len(), outputs.len());
+                    for (to, value) in outputs.iter().zip(values) {
+                        if let Some((s, i)) = to {
+                            self.signals[*s][*i] = value;
+                        }
                     }
                 }
             }
         }
+        let outputs = unit.ports.iter().zip(&self.signals).filter(|(p, _)| !p.1);
+        outputs.flat_map(|(_, s)| s.clone()).collect()
     }
-    let outputs = unit.ports.iter().zip(signals).filter(|(p, _)| !p.1);
-    outputs.flat_map(|(_, s)| s).collect()
+
+    /// Lets every register and latch take what the signals say now.
+    fn store(&mut self, units: &[Unit]) {
+        let [clock, reset, ..] = self.controls;
+        let before = self.clock.replace(clock);
+        let mut next = Vec::new();
+        for step in &units[self.of].steps {
+            let Step::Store(store) = step else {
+                continue;
+            };
+            let value = |logic: &Logic| logic.value(&self.signals, self.k);
+            let is_open = match store.when {
+                When::Edge(to) => before == Some(!to) && clock == to,
+                When::Level(level) => clock == level,
+            };
+            let is_reset = reset && !store.reset.is_empty();
+            for (i, to) in store.to.iter().enumerate() {
+                let new = if is_reset {
+                    store.reset[i].as_ref().map(value)
+                } else {
+                    (is_open && value(&store.enable)).then(|| value(&store.data[i]))
+                };
+                if let (Some(to), Some(new)) = (to, new) {
+                    next.push((*to, new));
+                }
+            }
+        }
+        for ((s, i), new) in next {
+            self.signals[s][i] = new;
+        }
+        for place in &mut self.below {
+            place.store(units);
+        }
+    }
+
+    /// The outputs after a step to these inputs.
+    fn step(&mut self, units: &[Unit], controls: [bool; 4], inputs: &[bool]) -> Vec<bool> {
+        for _ in 0..100 {
+            let before = self.clone();
+            let outputs = self.follow(units, controls, inputs);
+            if *self != before {
+                continue;
+            }
+            self.store(units);
+            if *self == before {
+                return outputs;
+            }
+        }
+        panic!("the model does not settle");
+    }
 }
 
 /// A unit in the making.
@@ -335,6 +483,16 @@ struct Maker<'g> {
     statements: Vec<String>,
     /// How many names there are.
     names: usize,
+    /// Whether the design has registers and latches.
+    is_clocked: bool,
+    /// Whether what is read now must not depend on a register.
+    only_stable: bool,
+    /// Whether what an output drives now depends on no register.
+    makes_stable: bool,
+    /// The names of the clocks and resets that an instance makes.
+    wires: Vec<String>,
+    /// The variables among the signals.
+    hidden: Vec<usize>,
 }
 
 /// An association: the formal, and the actual or `open`.
@@ -371,10 +529,17 @@ impl Maker<'_> {
         self.signals.push(Signal {
             name,
             ready: vec![false; ty.len()],
+            stable: vec![false; ty.len()],
             ty,
             is_input: false,
+            is_store: false,
         });
         self.signals.len() - 1
+    }
+
+    /// Whether the bits of a signal can be read now.
+    fn can_read(&self, signal: &Signal, mut bits: std::ops::Range<usize>) -> bool {
+        bits.all(|i| signal.ready[i] && (signal.stable[i] || !self.only_stable))
     }
 
     /// A bit that has its value, as `std_ulogic` text.
@@ -384,7 +549,7 @@ impl Maker<'_> {
             let signal = &self.signals[s];
             let i = self.random.below(signal.ready.len().try_into().unwrap());
             let i = usize::try_from(i).unwrap();
-            if signal.ready[i] {
+            if self.can_read(signal, i..i + 1) {
                 let (name, kind) = signal.ty.bits(&signal.name).swap_remove(i);
                 let text = if kind == Kind::Bits {
                     format!("to_stdulogic({name})")
@@ -398,9 +563,24 @@ impl Maker<'_> {
         (Ty::Bit(Kind::Plain).literal(&[b]), Logic::Const(b))
     }
 
+    /// Such a bit as a condition. A literal alone does not say its type.
+    fn condition(&mut self) -> (String, Logic) {
+        let (text, logic) = self.bit();
+        let text = match text.strip_prefix('\'') {
+            Some(_) => format!("std_ulogic'({text})"),
+            None => text,
+        };
+        (format!("{text} = '1'"), logic)
+    }
+
     fn logic(&mut self) -> (String, Logic) {
         let ((left, a), (right, b)) = (self.bit(), self.bit());
-        let (word, op) = [("and", '&'), ("or", '|'), ("xor", '^')][self.pick(3)];
+        let (word, op) = match self.pick(3) {
+            // A change in a register gets through an `xor`.
+            0 if !self.is_clocked => ("and", '&'),
+            1 => ("or", '|'),
+            _ => ("xor", '^'),
+        };
         let k = u32::try_from(self.pick(3)).unwrap();
         let two = Logic::Two(op, Box::new(a), Box::new(b));
         if self.one_in(2) {
@@ -435,10 +615,7 @@ impl Maker<'_> {
             }
             for (name, range, low) in vectors {
                 for from in 0..=range.len - len {
-                    if signal.ready[low + from..low + from + len]
-                        .iter()
-                        .all(|r| *r)
-                    {
+                    if self.can_read(signal, low + from..low + from + len) {
                         let text = if range.len == len {
                             name.clone()
                         } else {
@@ -467,7 +644,7 @@ impl Maker<'_> {
         let all: Vec<usize> = (0..self.signals.len())
             .filter(|s| {
                 let signal = &self.signals[*s];
-                is_like(&signal.ty) && signal.ready.iter().all(|r| *r)
+                is_like(&signal.ty) && self.can_read(signal, 0..signal.ready.len())
             })
             .collect();
         if all.is_empty() {
@@ -653,17 +830,28 @@ impl Maker<'_> {
         // Only after the whole port map has its value, but nothing reads it before the next one.
         for (s, i) in &bits {
             self.signals[*s].ready[*i] = true;
+            self.signals[*s].stable[*i] = self.makes_stable;
         }
         map.push((formal, actual));
         bits.into_iter().map(Some).collect()
     }
 
-    /// The port map of `ports`, with what the inputs are made of and what the outputs drive.
-    fn port_map(&mut self, ports: &Ports) -> (String, Vec<Logic>, Vec<Sink>) {
+    /// The port map of `ports` after the associations `first`, with what the inputs are made of
+    /// and what the outputs drive. The inputs `stable` depend on no register.
+    fn port_map(
+        &mut self,
+        ports: &Ports,
+        first: &[(&str, String)],
+        stable: &[String],
+        is_moore: bool,
+    ) -> (String, Vec<Logic>, Vec<Sink>) {
         let mut groups: Vec<Map> = Vec::new();
         let (mut inputs, mut outputs) = (Vec::new(), Vec::new());
-        // The inputs first, so that none of them reads an output.
+        // The inputs first, so that none of them reads an output, or the other way round.
+        let of_outputs = is_moore.then(|| self.outputs(ports, &mut outputs));
+        let outer = self.only_stable;
         for (name, _, ty, default) in ports.iter().filter(|p| p.1) {
+            self.only_stable = outer || stable.contains(name);
             let mut map = Vec::new();
             match default {
                 Some(bits) if self.one_in(2) => {
@@ -676,16 +864,8 @@ impl Maker<'_> {
             }
             groups.push(map);
         }
-        for (name, _, ty, _) in ports.iter().filter(|p| !p.1) {
-            let mut map = Vec::new();
-            if self.one_in(8) {
-                map.push((name.clone(), "open".to_owned()));
-                outputs.extend(vec![None; ty.len()]);
-            } else {
-                outputs.extend(self.output(name, ty, &mut map));
-            }
-            groups.push(map);
-        }
+        self.only_stable = outer;
+        groups.extend(of_outputs.unwrap_or_else(|| self.outputs(ports, &mut outputs)));
         // By position when every port has one actual, or by name in any order.
         let by_kind = ports
             .iter()
@@ -700,9 +880,13 @@ impl Maker<'_> {
                 let i = by_kind.clone().position(|p| p.0 == port.0).unwrap();
                 groups[i][0].1.clone()
             };
-            ports.iter().map(of).collect::<Vec<_>>().join(", ")
+            let all = first.iter().map(|(_, actual)| actual.clone());
+            all.chain(ports.iter().map(of))
+                .collect::<Vec<_>>()
+                .join(", ")
         } else {
-            let mut all = Vec::new();
+            let all = first.iter().map(|(formal, a)| format!("{formal} => {a}"));
+            let mut all: Vec<String> = all.collect();
             while !groups.is_empty() {
                 let i = self.pick(groups.len());
                 let mut group = groups.swap_remove(i);
@@ -716,17 +900,242 @@ impl Maker<'_> {
         (text, inputs, outputs)
     }
 
-    fn clause(ports: &Ports) -> String {
+    /// The associations of the outputs, with what they drive.
+    fn outputs(&mut self, ports: &Ports, outputs: &mut Vec<Sink>) -> Vec<Map> {
+        let mut groups = Vec::new();
+        for (name, _, ty, _) in ports.iter().filter(|p| !p.1) {
+            let mut map = Vec::new();
+            if self.one_in(8) {
+                map.push((name.clone(), "open".to_owned()));
+                outputs.extend(vec![None; ty.len()]);
+            } else {
+                outputs.extend(self.output(name, ty, &mut map));
+            }
+            groups.push(map);
+        }
+        groups
+    }
+
+    /// The ports after the inputs `first` of one bit. Every store starts with zeros.
+    fn clause(&self, first: &[&str], ports: &Ports) -> String {
         let of = |(name, is_input, ty, default): &(String, bool, Ty, Option<Vec<bool>>)| {
             let mode = if *is_input { "in" } else { "out" };
-            let default = default.as_ref().map(|b| format!(" := {}", ty.literal(b)));
+            let zeros = (self.is_clocked && !is_input).then(|| vec![false; ty.len()]);
+            let default = default.as_ref().or(zeros.as_ref());
+            let default = default.map(|b| format!(" := {}", ty.literal(b)));
             format!(
                 "{name} : {mode} {}{}",
                 ty.text(),
                 default.unwrap_or_default()
             )
         };
-        ports.iter().map(of).collect::<Vec<_>>().join("; ")
+        let all = first.iter().map(|name| format!("{name} : in std_ulogic"));
+        all.chain(ports.iter().map(of))
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
+    /// What an instance gets for the controls, with the actuals, and whether its clock is another
+    /// one than that of the unit.
+    fn controls(&mut self) -> ([Control; 4], Vec<(&'static str, String)>, bool) {
+        let mut controls = [Control::Same; 4];
+        let mut actuals = CONTROLS.map(|name| (name, name.to_owned())).to_vec();
+        for (i, gate) in [(0, 2), (1, 3)] {
+            let (name, with) = (CONTROLS[i], CONTROLS[gate]);
+            let (control, text) = match self.pick(6) {
+                0 if i == 0 => (Control::Not, format!("not {name}")),
+                1 => (Control::And, format!("{name} and {with}")),
+                2 => (Control::Or, format!("{name} or {with}")),
+                _ => continue,
+            };
+            controls[i] = control;
+            actuals[i].1 = text;
+            if matches!(control, Control::Not) {
+                continue;
+            }
+            // Below it the gate is a constant, so no path has it twice.
+            let b = self.one_in(2);
+            controls[gate] = Control::Const(b);
+            actuals[gate].1 = format!("'{}'", u8::from(b));
+            if self.one_in(2) {
+                let (s, label) = (self.name("w"), self.name("u"));
+                let is_and = matches!(control, Control::And);
+                self.wires.push(s.clone());
+                self.statements.push(format!(
+                    "{label} : entity work.gate generic map ({is_and}) port map ({name}, {with}, {s});"
+                ));
+                actuals[i].1 = s;
+            }
+        }
+        let is_other = !matches!(controls[0], Control::Same);
+        (controls, actuals, is_other)
+    }
+
+    /// The bits of an asynchronous reset for some of the parts of `name`, as assignments.
+    fn reset(&mut self, name: &str, ty: &Ty) -> (String, Vec<Option<Logic>>) {
+        let parts = if self.one_in(2) {
+            self.parts(name, ty)
+        } else {
+            vec![(name.to_owned(), ty.clone())]
+        };
+        let (mut text, mut all) = (String::new(), Vec::new());
+        for (i, (name, ty)) in parts.iter().enumerate() {
+            if i > 0 && self.one_in(3) {
+                all.extend(vec![None; ty.len()]);
+                continue;
+            }
+            if let Ty::Vector(kind, range) = ty
+                && self.one_in(2)
+            {
+                let mut bits = Vec::new();
+                for place in 0..range.len {
+                    let k = u32::try_from(self.pick(3)).unwrap();
+                    let bit = match kind {
+                        Kind::Bits => format!("to_bit(bit_of(k, {k}))"),
+                        _ => format!("bit_of(k, {k})"),
+                    };
+                    bits.push(format!("{} => {bit}", range.at(place)));
+                    all.push(Some(Logic::Generic(k)));
+                }
+                // A slice has the bounds of the aggregate.
+                let _ = write!(text, "{name} <= ({}); ", bits.join(", "));
+                continue;
+            }
+            let bits = self.bits(ty.len());
+            let _ = write!(text, "{name} <= {}; ", ty.literal(&bits));
+            all.extend(bits.into_iter().map(|b| Some(Logic::Const(b))));
+        }
+        (text, all)
+    }
+
+    /// The process that gives signal `s` its value at an edge.
+    fn register(&mut self, s: usize) {
+        let (name, ty) = (self.signals[s].name.clone(), self.signals[s].ty.clone());
+        let to: Vec<Sink> = (0..ty.len()).map(|i| Some((s, i))).collect();
+        let (enable_text, enable) = if self.one_in(2) {
+            self.condition()
+        } else {
+            ("true".to_owned(), Logic::Const(true))
+        };
+        let (mut declaration, mut body) = (String::new(), String::new());
+        let mut data = Vec::new();
+        let is_rising = !self.one_in(3);
+        let when = When::Edge(is_rising);
+        let store = |to, data, reset| {
+            let enable = enable.clone();
+            Step::Store(Store {
+                to,
+                when,
+                enable,
+                data,
+                reset,
+            })
+        };
+        match &ty {
+            // A variable before it, so the signal is a step later.
+            _ if self.one_in(5) => {
+                let (text, bits) = self.actual(&ty);
+                let v = self.declare(ty.clone());
+                "v".clone_into(&mut self.signals[v].name);
+                self.hidden.push(v);
+                let zeros = ty.literal(&vec![false; ty.len()]);
+                declaration = format!("variable v : {} := {zeros};", ty.text());
+                body = format!("{name} <= v; v := {text};");
+                data = (0..ty.len()).map(|i| Logic::Bit(v, i)).collect();
+                let of_v = (0..ty.len()).map(|i| Some((v, i))).collect();
+                self.steps.push(store(of_v, bits, Vec::new()));
+            }
+            // A write to one of the first two rows.
+            Ty::Rows(range) if self.one_in(2) => {
+                let (index, which) = self.condition();
+                let (text, row) = self.actual(&Ty::Vector(Kind::Plain, ROW_RANGE));
+                let at = |place| range.at(place);
+                body = format!(
+                    "if {index} then {name}({}) <= {text}; else {name}({}) <= {text}; end if;",
+                    at(1),
+                    at(0)
+                );
+                if range.is_down || self.one_in(2) {
+                    let sign = if range.is_down { '-' } else { '+' };
+                    body = format!("{name}({} {sign} boolean'pos({index})) <= {text};", at(0));
+                }
+                for i in 0..ty.len() {
+                    let own = Logic::Bit(s, i);
+                    let is_row = match i / ROW {
+                        0 => Logic::Not(Box::new(which.clone())),
+                        1 => which.clone(),
+                        _ => Logic::Const(false),
+                    };
+                    let two = |op, a, b| Logic::Two(op, Box::new(a), Box::new(b));
+                    let keeps = Logic::Not(Box::new(is_row.clone()));
+                    data.push(two(
+                        '|',
+                        two('&', is_row, row[i % ROW].clone()),
+                        two('&', keeps, own),
+                    ));
+                }
+            }
+            _ => {
+                let is_plain = matches!(ty, Ty::Bit(_) | Ty::Vector(..));
+                let parts = if self.one_in(3) || !is_plain {
+                    self.parts(&name, &ty)
+                } else {
+                    vec![(name.clone(), ty.clone())]
+                };
+                for (name, ty) in parts {
+                    let (text, bits) = self.actual(&ty);
+                    let _ = write!(body, "{name} <= {text}; ");
+                    data.extend(bits);
+                }
+            }
+        }
+        // A variable has no value in the branch of the reset, so it keeps its own there.
+        let (reset_text, reset) = if declaration.is_empty() && self.one_in(2) {
+            self.reset(&name, &ty)
+        } else {
+            (String::new(), Vec::new())
+        };
+        self.steps.push(store(to, data, reset));
+        let edge = if is_rising {
+            "rising_edge"
+        } else {
+            "falling_edge"
+        };
+        let body = format!("if {enable_text} then {body} end if;");
+        let label = self.name("p");
+        self.statements.push(if reset_text.is_empty() {
+            format!(
+                "{label} : process (c) {declaration} begin if {edge}(c) then {body} end if; end process;"
+            )
+        } else {
+            format!(
+                "{label} : process (c, r) begin if r = '1' then {reset_text}
+    elsif {edge}(c) then {body} end if; end process;"
+            )
+        });
+    }
+
+    /// A latch of what has its value, so that no path goes around it.
+    fn latch(&mut self) {
+        let ty = random_ty(self, false);
+        let (text, data) = self.actual(&ty);
+        let s = self.declare(ty);
+        let level = self.one_in(2);
+        let signal = &mut self.signals[s];
+        signal.ready.fill(true);
+        signal.is_store = true;
+        let name = signal.name.clone();
+        self.steps.push(Step::Store(Store {
+            to: (0..data.len()).map(|i| Some((s, i))).collect(),
+            when: When::Level(level),
+            enable: Logic::Const(true),
+            data,
+            reset: Vec::new(),
+        }));
+        self.statements.push(format!(
+            "process (all) begin if c = '{}' then {name} <= {text}; end if; end process;",
+            u8::from(level)
+        ));
     }
 
     fn instance(&mut self, units: &[Unit]) {
@@ -749,18 +1158,28 @@ impl Maker<'_> {
             generics.push(format!("lo => {}", shape.low));
         }
         let generics = generics.join(", ");
+        let has_controls = self.is_clocked && unit.sized.is_none();
+        let (controls, first, is_other) = if has_controls {
+            self.controls()
+        } else {
+            ([Control::Same; 4], Vec::new(), false)
+        };
+        self.only_stable = is_other || (self.is_clocked && !has_controls && self.one_in(2));
+        self.makes_stable = self.only_stable && !has_controls;
+        let is_moore = unit.is_moore && self.one_in(2);
         let label = self.name("u");
         let text = if unit.sized.is_none() && self.one_in(3) {
             // A component with its ports in another order.
             let by = self.pick(ports.len());
             ports.rotate_left(by);
-            let clause = Self::clause(&ports);
+            let names: Vec<&str> = first.iter().map(|f| f.0).collect();
+            let clause = self.clause(&names, &ports);
             let component = format!(
                 "component {} is generic (k : natural); port ({clause}); end component;",
                 unit.name
             );
-            let (map, inputs, outputs) = self.port_map(&ports);
-            self.push(units, of, shape, k, (&ports, inputs, outputs));
+            let (map, inputs, outputs) = self.port_map(&ports, &first, &unit.stable, is_moore);
+            self.push(units, (of, shape, k, controls), (&ports, inputs, outputs));
             // The block has the declaration of its own.
             format!(
                 "b{label} : block {component} begin {label} : {} generic map ({generics}) \
@@ -768,14 +1187,15 @@ impl Maker<'_> {
                 unit.name
             )
         } else {
-            let (map, inputs, outputs) = self.port_map(&ports);
-            self.push(units, of, shape, k, (&ports, inputs, outputs));
+            let (map, inputs, outputs) = self.port_map(&ports, &first, &unit.stable, is_moore);
+            self.push(units, (of, shape, k, controls), (&ports, inputs, outputs));
             format!(
                 "{label} : entity work.{} generic map ({generics}) port map ({map});",
                 unit.name
             )
         };
         self.statements.push(text);
+        (self.only_stable, self.makes_stable) = (false, false);
     }
 
     /// Adds the step of an instance whose ports `ports` are in another order than those of the
@@ -783,9 +1203,7 @@ impl Maker<'_> {
     fn push(
         &mut self,
         units: &[Unit],
-        of: usize,
-        shape: Shape,
-        k: (bool, u32),
+        (of, shape, k, controls): (usize, Shape, (bool, u32), [Control; 4]),
         (ports, inputs, outputs): (&Ports, Vec<Logic>, Vec<Sink>),
     ) {
         let (mut ins, mut outs) = (inputs.as_slice(), outputs.as_slice());
@@ -809,6 +1227,7 @@ impl Maker<'_> {
             of,
             shape,
             k,
+            controls,
             inputs: inputs.collect(),
             outputs: outputs.collect(),
         });
@@ -817,7 +1236,19 @@ impl Maker<'_> {
     /// A block whose ports are made like those of an instance, with assignments in it.
     fn block(&mut self) {
         let ports = random_ports(self, 2, 2, false);
-        let (map, inputs, outputs) = self.port_map(&ports);
+        // Its clock is that of the unit, or a port of it with the other edge.
+        let is_store = self.is_clocked && self.one_in(2);
+        let has_clock = is_store && self.one_in(2);
+        let first = if has_clock {
+            vec![("bc", "not c".to_owned())]
+        } else {
+            Vec::new()
+        };
+        self.only_stable = has_clock || (self.is_clocked && !is_store && self.one_in(2));
+        self.makes_stable = self.only_stable && !is_store;
+        let (map, inputs, outputs) = self.port_map(&ports, &first, &[], false);
+        (self.only_stable, self.makes_stable) = (false, false);
+        let mut data = Vec::new();
         let mut body = String::new();
         let mut names = Vec::new();
         for (name, is_input, ty, _) in &ports {
@@ -825,7 +1256,7 @@ impl Maker<'_> {
                 names.extend(ty.bits(name));
             }
         }
-        let mut next = outputs.into_iter();
+        let mut next = outputs.iter().copied();
         for (name, _, ty, _) in ports.iter().filter(|p| !p.1) {
             for (bit, kind) in ty.bits(name) {
                 let i = self.pick(names.len());
@@ -837,14 +1268,29 @@ impl Maker<'_> {
                     _ => from.clone(),
                 };
                 let _ = write!(body, "{bit} <= not {value}; ");
-                if let Some(Some((s, i2))) = next.next() {
-                    let logic = Logic::Not(Box::new(inputs[i].clone()));
+                let logic = Logic::Not(Box::new(inputs[i].clone()));
+                if is_store {
+                    data.push(logic);
+                } else if let Some(Some((s, i2))) = next.next() {
                     self.steps.push(Step::Assign(s, i2, logic));
                 }
             }
         }
+        if is_store {
+            self.steps.push(Step::Store(Store {
+                to: outputs,
+                when: When::Edge(!has_clock),
+                enable: Logic::Const(true),
+                data,
+                reset: Vec::new(),
+            }));
+            let clock = if has_clock { "bc" } else { "c" };
+            body = format!(
+                "process ({clock}) begin if rising_edge({clock}) then {body} end if; end process;"
+            );
+        }
         let label = self.name("b");
-        let clause = Self::clause(&ports);
+        let clause = self.clause(if has_clock { &["bc"] } else { &[] }, &ports);
         self.statements.push(format!(
             "{label} : block port ({clause}); port map ({map}); begin {body} end block;"
         ));
@@ -874,6 +1320,7 @@ impl Maker<'_> {
                 of,
                 shape: Shape { width: ROW, low: 2 },
                 k: (false, u32::try_from(row + 3).unwrap()),
+                controls: [Control::Same; 4],
                 inputs: before.chain(others.iter().cloned()).collect(),
                 outputs: (0..ROW).map(|i| Some((s, (row + 1) * ROW + i))).collect(),
             });
@@ -910,26 +1357,31 @@ impl Maker<'_> {
     }
 }
 
+/// A random type; that of a port of a top is a plain vector.
+fn random_ty(maker: &mut Maker<'_>, is_top: bool) -> Ty {
+    let len = maker.pick(5) + 1;
+    let range = maker.range(len);
+    let several = Range {
+        len: maker.pick(2) + 2,
+        ..range
+    };
+    let kind = [Kind::Plain, Kind::Unsigned, Kind::Signed, Kind::Bits][maker.pick(4)];
+    match maker.pick(8) {
+        _ if is_top => Ty::Vector(Kind::Plain, range),
+        0 => Ty::Bit([Kind::Plain, Kind::Bits][maker.pick(2)]),
+        1 => Ty::Rows(several),
+        2 => Ty::Pair,
+        3 => Ty::Pairs(several),
+        _ => Ty::Vector(kind, range),
+    }
+}
+
 /// Inputs and outputs of random types, in any order. Those of a top are plain vectors.
 fn random_ports(maker: &mut Maker<'_>, inputs: usize, outputs: usize, is_top: bool) -> Ports {
     let mut ports = Vec::new();
     for i in 0..inputs + outputs {
         let is_input = i < inputs;
-        let len = maker.pick(5) + 1;
-        let range = maker.range(len);
-        let several = Range {
-            len: maker.pick(2) + 2,
-            ..range
-        };
-        let kind = [Kind::Plain, Kind::Unsigned, Kind::Signed, Kind::Bits][maker.pick(4)];
-        let ty = match maker.pick(8) {
-            _ if is_top => Ty::Vector(Kind::Plain, range),
-            0 => Ty::Bit([Kind::Plain, Kind::Bits][maker.pick(2)]),
-            1 => Ty::Rows(several),
-            2 => Ty::Pair,
-            3 => Ty::Pairs(several),
-            _ => Ty::Vector(kind, range),
-        };
+        let ty = random_ty(maker, is_top);
         let has_default = is_input && !is_top && maker.one_in(3);
         let default = has_default.then(|| maker.bits(ty.len()));
         let name = if is_input { "i" } else { "o" };
@@ -947,23 +1399,61 @@ const BIT_OF: &str = "function bit_of(k, i : natural) return std_ulogic is
     begin if (k / 2 ** i) mod 2 = 1 then return '1'; end if; return '0'; end;";
 
 /// A unit with its text. A unit of no other ones is a leaf.
-fn unit(random: &mut Gen, name: &str, below: &[Unit], is_top: bool) -> (Unit, String) {
+fn unit(
+    random: &mut Gen,
+    name: &str,
+    below: &[Unit],
+    (is_top, is_clocked): (bool, bool),
+) -> (Unit, String) {
     let mut maker = Maker {
         random,
         signals: Vec::new(),
         steps: Vec::new(),
         statements: Vec::new(),
         names: 0,
+        is_clocked,
+        only_stable: false,
+        makes_stable: false,
+        wires: Vec::new(),
+        hidden: Vec::new(),
     };
-    let (inputs, outputs) = if is_top { (4, 3) } else { (2, 2) };
+    let (inputs, outputs) = match (is_top, is_clocked) {
+        (true, true) => (4, 8),
+        (true, false) => (4, 3),
+        (false, _) => (2, 2),
+    };
     let ports = random_ports(&mut maker, inputs, outputs, is_top);
-    for (name, is_input, ty, _) in &ports {
+    let is_moore = is_clocked && !is_top && maker.one_in(2);
+    let mut stable = Vec::new();
+    let mut registers = Vec::new();
+    for (i, (name, is_input, ty, _)) in ports.iter().enumerate() {
+        let is_stable = *is_input && is_clocked && (is_top || maker.one_in(3));
+        if is_stable {
+            stable.push(name.clone());
+        }
+        if is_moore && !is_input {
+            registers.push(i);
+        }
         maker.signals.push(Signal {
             name: name.clone(),
             ty: ty.clone(),
-            ready: vec![*is_input; ty.len()],
+            ready: vec![*is_input || is_moore; ty.len()],
             is_input: *is_input,
+            stable: vec![is_stable; ty.len()],
+            is_store: false,
         });
+    }
+    if is_clocked {
+        for _ in 0..=maker.pick(3) {
+            let ty = random_ty(&mut maker, false);
+            let s = maker.declare(ty);
+            maker.signals[s].ready.fill(true);
+            maker.signals[s].is_store = true;
+            registers.push(s);
+        }
+        if maker.one_in(3) {
+            maker.latch();
+        }
     }
     if !below.is_empty() {
         for _ in 0..maker.pick(3) + 3 {
@@ -975,16 +1465,30 @@ fn unit(random: &mut Gen, name: &str, below: &[Unit], is_top: bool) -> (Unit, St
         }
     }
     maker.finish(ports.len());
+    for s in registers {
+        maker.register(s);
+    }
     let mut body = String::new();
     while !maker.statements.is_empty() {
         let i = maker.pick(maker.statements.len());
         let _ = writeln!(body, "  {}", maker.statements.swap_remove(i));
     }
     let mut signals = String::new();
-    for signal in &maker.signals[ports.len()..] {
-        let _ = writeln!(signals, "  signal {} : {};", signal.name, signal.ty.text());
+    for (s, signal) in maker.signals.iter().enumerate().skip(ports.len()) {
+        if maker.hidden.contains(&s) {
+            continue;
+        }
+        let _ = write!(signals, "  signal {} : {}", signal.name, signal.ty.text());
+        if signal.is_store {
+            let zeros = vec![false; signal.ready.len()];
+            let _ = write!(signals, " := {}", signal.ty.literal(&zeros));
+        }
+        signals.push_str(";\n");
     }
-    let clause = Maker::clause(&ports);
+    for name in &maker.wires {
+        let _ = writeln!(signals, "  signal {name} : std_ulogic;");
+    }
+    let clause = maker.clause(if is_clocked { &CONTROLS } else { &[] }, &ports);
     let text = format!(
         "{HEAD}entity {name} is generic (k : natural := 5); port ({clause}); end;
 architecture rtl of {name} is {BIT_OF}
@@ -995,8 +1499,10 @@ architecture rtl of {name} is {BIT_OF}
         name: name.to_owned(),
         sized: None,
         ports,
-        signals: maker.signals.len(),
+        signals: maker.signals.iter().map(|s| s.ready.len()).collect(),
         steps: maker.steps,
+        stable,
+        is_moore,
     };
     (unit, text)
 }
@@ -1036,16 +1542,27 @@ end;\n",
         name: name.to_owned(),
         sized: Some(falls),
         ports: Vec::new(),
-        signals: 0,
+        signals: Vec::new(),
         steps: Vec::new(),
+        stable: Vec::new(),
+        is_moore: false,
     };
     (unit, text)
 }
 
+/// Makes a clock or a reset of a control and its gate.
+const GATE: &str = "entity gate is generic (is_and : boolean);
+  port (a, b : in std_ulogic; y : out std_ulogic); end;
+architecture rtl of gate is begin
+  g : if is_and generate y <= a and b; else generate y <= a or b; end generate; end;";
+
 /// A design of leaves, units of them, and the top `top`, which is the last unit.
-fn design(seed: u64) -> (Vec<Unit>, String) {
+fn design(seed: u64, is_clocked: bool) -> (Vec<Unit>, String) {
     let mut random = Gen { state: seed };
     let mut text = format!("{HEAD}{TYPES}\n");
+    if is_clocked {
+        let _ = writeln!(text, "{HEAD}{GATE}");
+    }
     let mut units = Vec::new();
     let mut add = |(unit, own): (Unit, String), units: &mut Vec<Unit>| {
         text.push_str(&own);
@@ -1055,21 +1572,23 @@ fn design(seed: u64) -> (Vec<Unit>, String) {
     add(sized(&mut random, "sized1"), &mut units);
     for i in 0..3 {
         add(
-            unit(&mut random, &format!("leaf{i}"), &[], false),
+            unit(&mut random, &format!("leaf{i}"), &[], (false, is_clocked)),
             &mut units,
         );
     }
     for i in 0..2 {
-        let made = unit(&mut random, &format!("mid{i}"), &units, false);
+        let made = unit(&mut random, &format!("mid{i}"), &units, (false, is_clocked));
         add(made, &mut units);
     }
-    let made = unit(&mut random, "top", &units, true);
+    let made = unit(&mut random, "top", &units, (true, is_clocked));
     add(made, &mut units);
     (units, text)
 }
 
-fn check(seed: u64) {
-    let (units, text) = design(seed);
+/// Runs the Word IR of a design beside its model. One control moves at a time, and the other
+/// inputs at once.
+fn check(seed: u64, is_clocked: bool) {
+    let (units, text) = design(seed, is_clocked);
     let source = Source {
         library: "work",
         path: "top.vhd",
@@ -1078,20 +1597,40 @@ fn check(seed: u64) {
     let found = word(&[source], "work", "top", Options::default())
         .unwrap_or_else(|e| panic!("seed {seed}\n{text}\n{e:#?}"));
     let mut machine = Machine::new(&found.ir);
+    let mut model = Place::new(&units, units.len() - 1, Shape::default(), 5);
     let widths: Vec<u32> = machine.inputs().iter().map(|i| i.1).collect();
-    for round in 0..16 {
-        let inputs = pattern(round, &widths);
+    let controls = if is_clocked { CONTROLS.len() } else { 0 };
+    let values = widths[controls..].iter().map(|w| *w as usize).sum();
+    model.step(&units, [false; 4], &vec![false; values]);
+    let mut random = Gen { state: seed };
+    let mut now = pattern(0, &widths);
+    for round in 0..if is_clocked { 120 } else { 16 } {
+        let new = pattern(round, &widths);
+        let control = match random.below(16) {
+            _ if !is_clocked => None,
+            // A reset is short.
+            0..8 if now[1].bit(0) => Some(1),
+            0..8 => Some(0),
+            i @ (8..11) => Some(usize::try_from(i - 7).unwrap()),
+            _ => None,
+        };
+        match control {
+            Some(i) => now[i] = Bits::from_u64(1, u64::from(!now[i].bit(0))).unwrap(),
+            None => now[controls..].clone_from_slice(&new[controls..]),
+        }
         // The left element is the most significant bit.
-        let texts: Vec<String> = inputs.iter().map(to_text).collect();
+        let texts: Vec<String> = now.iter().map(to_text).collect();
         let bits: Vec<bool> = texts.concat().chars().map(|c| c == '1').collect();
-        let want = run(&units, units.len() - 1, Shape::default(), 5, &bits);
+        let (first, rest) = bits.split_at(controls);
+        let first = first.try_into().unwrap_or_default();
+        let want = model.step(&units, first, rest);
         let want: String = want.iter().map(|b| if *b { '1' } else { '0' }).collect();
-        let got = machine.run(&inputs);
+        let got = machine.run(&now);
         let got: String = got.iter().map(to_text).collect();
         assert_eq!(
             got,
             want,
-            "seed {seed}, inputs {texts:?}\n{text}\n{}",
+            "seed {seed}, round {round}, inputs {texts:?}\n{text}\n{}",
             print(&found.ir)
         );
     }
@@ -1100,6 +1639,13 @@ fn check(seed: u64) {
 #[test]
 fn a_generated_hierarchy_has_the_outputs_of_its_model() {
     for seed in 0..150 {
-        check(seed);
+        check(seed, false);
+    }
+}
+
+#[test]
+fn a_generated_hierarchy_with_registers_has_the_outputs_of_its_model() {
+    for seed in 0..100 {
+        check(seed, true);
     }
 }
