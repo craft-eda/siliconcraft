@@ -8,7 +8,8 @@
 //! - `always_comb`, and `always` with an implicit or a level-sensitive event list, are
 //!   combinational: a range that is not assigned on every path becomes a `latch` whose
 //!   enable is the condition under which it was assigned, with the warning `RTL0204`; a latch
-//!   that nothing reads takes its assigned value with no warning (`Drivers::resolve`).
+//!   that nothing reads takes its assigned value with no warning (`Drivers::resolve`). A range
+//!   that no path assigns is no latch: it is undriven (`Drivers::unassigned`).
 //!   `always_latch` makes the same latches without the warning. A level-sensitive list that
 //!   misses a variable that the body reads gives `RTL0208`.
 //! - `always_ff`, and `always` with edge events, make registers. One event is the clock,
@@ -1163,12 +1164,14 @@ fn comb(
     let mut latched: BTreeMap<u32, Latched> = BTreeMap::new();
     for &(var, lo, hi) in ivs {
         // Neighbours that are assigned on the same paths are one range, so that bits written
-        // one by one are one latch.
-        let mut runs: Vec<(u32, u32, Option<Cond>, Vec<ValueId>)> = Vec::new();
+        // one by one are one latch. Bits that no path assigns hold nothing: no latch, but the
+        // value of bits that nothing drives.
+        let mut runs: Vec<(u32, u32, Cond, Vec<ValueId>)> = Vec::new();
         for (a, b, seg) in pieces(&done.st.cur, var, lo, hi) {
-            let (v, asg) = match seg {
-                Some(s) => (cut(cx, &s, a, b, &span)?, Some(s.asg)),
-                None => (op(cx, OpSpec::Undef { width: b - a }, &span)?, None),
+            let asg = seg.map_or(Cond::Never, |s| s.asg);
+            let v = match seg {
+                Some(s) if asg != Cond::Never => cut(cx, &s, a, b, &span)?,
+                _ => d.unassigned(cx, var, (a, b), &span)?,
             };
             match runs.last_mut() {
                 Some(r) if r.2 == asg => {
@@ -1181,10 +1184,10 @@ fn comb(
         let mut parts: Vec<ValueId> = Vec::new();
         for (a, b, asg, vals) in runs {
             let v = concat(cx, &vals, &span)?;
-            if asg == Some(Cond::Always) {
+            if matches!(asg, Cond::Always | Cond::Never) {
                 parts.push(v);
             } else {
-                let en = asg.unwrap_or(Cond::Never).value(cx, &span)?;
+                let en = asg.value(cx, &span)?;
                 let name = seq_name(cx, d, var, a, b)?;
                 let q = op(
                     cx,

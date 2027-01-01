@@ -18,8 +18,9 @@
 //! `kill_ops`, so its cost is linear in the module. A chain that comes back to itself without
 //! an op is `RTL0217`. A piece that nothing drives takes the default of IEEE 1800-2023 Table
 //! 6-7: the initial value of its variable if it has one, else 0 for a two-state type and
-//! `word.undef` for a four-state type, with one `RTL0203` warning per variable. A real
-//! combinational cycle stays in the IR for the verifier (`WRD0104`).
+//! `word.undef` for a four-state type, with one `RTL0203` warning per variable. Bits that a
+//! combinational procedure owns and assigns on no path take the same default
+//! ([`Drivers::unassigned`]). A real combinational cycle stays in the IR for the verifier (`WRD0104`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -228,6 +229,23 @@ pub(crate) struct Drivers<'a> {
     const_merges: Vec<ConstMerge>,
     /// The latches of combinational procedures, decided in `resolve` (`Drivers::latch`).
     latches: Vec<Latch>,
+    /// The bits that a combinational procedure owns and assigns on no path
+    /// (`Drivers::unassigned`): variable, low, high, each range inside one piece.
+    unassigned: BitRanges,
+    /// The reads of pieces that a combinational procedure drives, for the warning about the
+    /// bits of `unassigned`: one entry for each `extract` or whole piece that a read takes.
+    reads: Vec<BitRead>,
+}
+
+/// Ranges of bits of variables: variable, low, high.
+type BitRanges = Vec<(u32, u32, u32)>;
+
+/// One read of bits `[lo, hi)` of a variable.
+struct BitRead {
+    var: u32,
+    lo: u32,
+    hi: u32,
+    span: Span,
 }
 
 /// The latches that one combinational procedure infers for one variable, with their warning.
@@ -548,6 +566,8 @@ impl<'a> Drivers<'a> {
             const_inputs: BTreeMap::new(),
             const_merges: Vec::new(),
             latches: Vec::new(),
+            unassigned: Vec::new(),
+            reads: Vec::new(),
         };
         let mut errors: Vec<Diagnostic> = Vec::new();
         // (variable, low, high, unit)
@@ -1441,11 +1461,12 @@ impl<'a> Drivers<'a> {
         let has_init = default_init(&cx.md.vars[var as usize]).is_some();
         let mut parts: Vec<ValueId> = Vec::with_capacity(covered.len());
         for k in covered {
-            let (plo, phi, undriven_four) = {
+            let (plo, phi, undriven_four, owner) = {
                 let p = &self.vars[var as usize]
                     .as_ref()
                     .map_or(&[][..], |s| &s.pieces[..])[k];
-                (p.lo, p.hi, p.owner.is_none() && p.four && !has_init)
+                let undriven = p.owner.is_none() && p.four && !has_init;
+                (p.lo, p.hi, undriven, p.owner)
             };
             self.unknown |= undriven_four;
             // Bits that nothing drives need no placeholder: their value is the default.
@@ -1458,6 +1479,19 @@ impl<'a> Drivers<'a> {
                 self.piece_placeholder(cx, var, k, span)?
             };
             let (a, b) = (plo.max(lo), phi.min(hi));
+            if owner.is_some_and(|u| {
+                matches!(
+                    self.units[u as usize].kind,
+                    DriverKind::Comb | DriverKind::Latch
+                )
+            }) {
+                self.reads.push(BitRead {
+                    var,
+                    lo: a,
+                    hi: b,
+                    span: *span,
+                });
+            }
             if a == plo && b == phi {
                 parts.push(ph);
             } else {
@@ -1873,6 +1907,85 @@ impl Drivers<'_> {
         Ok(ValueId::new(cx.ir.op_results(op).start))
     }
 
+    /// The value of bits `[lo, hi)` of `var`, which the combinational procedure that owns them
+    /// assigns on no path: what bits that nothing drives read as (`default_value`), for each
+    /// piece. The procedure is their only writer (a second one is `RTL0202`), so nothing else
+    /// drives them. `resolve` warns about the ones that something reads.
+    ///
+    /// # Errors
+    /// The errors of the initial value and of the ops.
+    pub(crate) fn unassigned(
+        &mut self,
+        cx: &mut Cx<'_>,
+        var: u32,
+        (lo, hi): (u32, u32),
+        span: &Span,
+    ) -> Result<ValueId, Diagnostic> {
+        let st = self.state(cx, var)?;
+        let first = st.pieces.partition_point(|p| p.hi <= lo);
+        let covered: Vec<(u32, u32, bool)> = st.pieces[first..]
+            .iter()
+            .take_while(|p| p.lo < hi)
+            .map(|p| (p.lo.max(lo), p.hi.min(hi), p.four))
+            .collect();
+        let mut parts: Vec<ValueId> = Vec::with_capacity(covered.len());
+        for (a, b, four) in covered {
+            parts.push(self.default_value(cx, var, a, b, four, span)?);
+            self.unassigned.push((var, a, b));
+        }
+        parts.reverse();
+        if let [one] = parts.as_slice() {
+            return Ok(*one);
+        }
+        let op = cx.ir.add_op(
+            cx.m,
+            OpSpec::Nary {
+                kind: sc_word::OpKind::Concat,
+                args: &parts,
+            },
+            None,
+            Some(src(cx.ex, span)),
+        )?;
+        Ok(ValueId::new(cx.ir.op_results(op).start))
+    }
+
+    /// The bits of `unassigned` that something reads, as ascending ranges, and the place of the
+    /// first read of each of their variables. The cost is that of two sorts, one walk over both
+    /// lists and one search for each read.
+    fn read_unassigned(&mut self) -> (BitRanges, BTreeMap<u32, Span>) {
+        let mut first: BTreeMap<u32, Span> = BTreeMap::new();
+        if self.unassigned.is_empty() {
+            return (Vec::new(), first);
+        }
+        // The bits that are read, as disjoint ranges.
+        let mut all: BitRanges = self.reads.iter().map(|r| (r.var, r.lo, r.hi)).collect();
+        all.sort_unstable();
+        let mut read: BitRanges = Vec::new();
+        for (var, lo, hi) in all {
+            match read.last_mut() {
+                Some((v, _, h)) if *v == var && lo <= *h => *h = (*h).max(hi),
+                _ => read.push((var, lo, hi)),
+            }
+        }
+        self.unassigned.sort_unstable();
+        let mut out: BitRanges = Vec::new();
+        let mut at = 0;
+        for &(var, lo, hi) in &self.unassigned {
+            while read.get(at).is_some_and(|r| (r.0, r.2) <= (var, lo)) {
+                at += 1;
+            }
+            let overlap = read[at..].iter().take_while(|r| (r.0, r.1) < (var, hi));
+            out.extend(overlap.map(|r| (var, r.1.max(lo), r.2.min(hi))));
+        }
+        for r in &self.reads {
+            let k = out.partition_point(|&(var, _, hi)| (var, hi) <= (r.var, r.lo));
+            if out.get(k).is_some_and(|o| (o.0, o.1) < (r.var, r.hi)) {
+                first.entry(r.var).or_insert(r.span);
+            }
+        }
+        (out, first)
+    }
+
     /// Records the latches `ops` (value, enabled value) that a combinational procedure infers
     /// for bits `ranges` of `var`, and their warning `RTL0204`; `resolve` decides them.
     pub(crate) fn latch(
@@ -1953,6 +2066,17 @@ impl Drivers<'_> {
             });
             u.ranges.push((p.lo, p.hi));
         }
+        let (ranges, first) = self.read_unassigned();
+        for (var, lo, hi) in ranges {
+            let u = undriven.entry(var).or_insert_with(|| {
+                order.push(var);
+                Undriven {
+                    ranges: Vec::new(),
+                    first: first.get(&var).copied().unwrap_or(cx.md.span),
+                }
+            });
+            u.ranges.push((lo, hi));
+        }
         for var in &order {
             cx.diags
                 .push(self.undriven_warning(cx, *var, &undriven[var]));
@@ -2024,9 +2148,11 @@ impl Drivers<'_> {
         // What each range reads as, and the ranges that read alike, in order of appearance.
         let mut groups: Vec<(&str, Vec<String>)> = Vec::new();
         for r in &u.ranges {
-            let four = self.vars[var as usize]
-                .as_ref()
-                .is_some_and(|st| st.pieces.iter().any(|p| (p.lo, p.hi) == *r && p.four));
+            let four = self.vars[var as usize].as_ref().is_some_and(|st| {
+                // The piece that holds the range.
+                let k = st.pieces.partition_point(|p| p.hi <= r.0);
+                st.pieces.get(k).is_some_and(|p| p.four)
+            });
             let label = if default_init(v).is_some() {
                 "the initial value of the variable (IEEE 1800-2023 6.8)"
             } else if is_net(v.kind) {
