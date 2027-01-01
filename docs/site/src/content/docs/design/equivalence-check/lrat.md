@@ -22,6 +22,8 @@ flowchart LR
   lean --> thm["Theorems.lean"]
 ```
 
+The [certificate checker](/design/equivalence-check/certificates/#which-checker-decides) gives it the clauses of each question and the proof of CaDiCaL.
+
 ## What is proved
 
 | Theorem | Says |

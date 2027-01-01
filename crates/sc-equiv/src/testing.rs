@@ -27,7 +27,7 @@ pub struct FakeRunner {
 }
 
 /// The solver of the certificate checker in this process: our proof engine on the CNF, without a proof
-/// for lrat-trim. It is for tests of what the checker asks, never for a proof.
+/// for `sc-lrat`. It is for tests of what the checker asks, never for a proof.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct EngineSolver;
 

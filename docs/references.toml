@@ -1163,14 +1163,6 @@ url = "https://algs4.cs.princeton.edu/15uf/"
 title = "slice - Rust"
 url = "https://doc.rust-lang.org/std/primitive.slice.html#method.sort_unstable_by"
 
-[rustix-115]
-title = "rustix 1.1.5"
-url = "https://docs.rs/crate/rustix/1.1.5"
-
-[posix-mkfifo]
-title = "mkfifo"
-url = "https://pubs.opengroup.org/onlinepubs/9799919799/utilities/mkfifo.html"
-
 [kukimoto98]
 authors = ["Yuji Kukimoto", "Robert K. Brayton", "Prashant Sawkar"]
 title = "Delay-Optimal Technology Mapping by DAG Covering"

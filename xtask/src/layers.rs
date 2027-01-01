@@ -66,9 +66,10 @@ struct Isolated {
     /// crate that may be used through `sc-check` is not allowed for a group crate by that.
     #[serde(default)]
     shared: BTreeMap<String, Vec<String>>,
-    /// Crates of the group that depend on no workspace crate.
+    /// Crates of the group that depend on no workspace crate but the ones listed here, which
+    /// depend on none.
     #[serde(default)]
-    closed: Vec<String>,
+    closed: BTreeMap<String, Vec<String>>,
     /// Group crates that may have a build script or a proc-macro target.
     #[serde(default, rename = "build-allow")]
     build_allow: Vec<String>,
@@ -125,8 +126,8 @@ impl Isolated {
 
     /// The workspace crates outside the group that `krate` names in its sources and manifest.
     fn nameable(&self, krate: &str) -> Vec<&str> {
-        if self.closed.iter().any(|c| c == krate) {
-            return Vec::new();
+        if let Some(allowed) = self.closed.get(krate) {
+            return allowed.iter().map(String::as_str).collect();
         }
         self.allow
             .get(krate)
@@ -329,7 +330,8 @@ fn config_violations(
         .forbidden
         .iter()
         .chain(&iso.dev_allow)
-        .chain(&iso.closed)
+        .chain(iso.closed.keys())
+        .chain(iso.closed.values().flatten())
         .chain(iso.allow.keys())
         .chain(iso.allow.values().flatten())
         .chain(iso.shared.keys())
@@ -406,8 +408,8 @@ fn closure(
     root: &Package,
     out: &mut Vec<String>,
 ) {
-    let closed = iso.closed.contains(&root.name);
-    if !closed && !iso.allow.contains_key(&root.name) {
+    let closed = iso.closed.get(&root.name);
+    if closed.is_none() && !iso.allow.contains_key(&root.name) {
         out.push(format!(
             "[isolated.{group}] {} has no allow list: a crate that no list names may use no \
              workspace crate",
@@ -442,11 +444,13 @@ fn closure(
                 .map_or_else(String::new, |k| format!(" ({k})"));
             let path = format!("{} -> {}{kind}", chain.join(" -> "), next.name);
             let in_group = iso.in_group(&next.name);
-            let message = if closed {
-                Some(format!(
-                    "[isolated.{group}] {} is closed but reaches workspace crate {}: {path}",
-                    root.name, next.name
-                ))
+            let message = if let Some(allowed) = closed {
+                (!is_root || !allowed.contains(&next.name)).then(|| {
+                    format!(
+                        "[isolated.{group}] {} is closed but reaches workspace crate {}: {path}",
+                        root.name, next.name
+                    )
+                })
             } else if iso.is_forbidden(layers, &next.name) {
                 Some(format!(
                     "[isolated.{group}] {} reaches {}, which is forbidden to the group: {path}",
@@ -960,7 +964,7 @@ mod tests {
     /// The crates of the group: the open ones and the closed ones.
     fn group_crates(t: &Table) -> Vec<String> {
         let mut v = open_crates(t);
-        v.extend(equiv(t).closed.iter().cloned());
+        v.extend(equiv(t).closed.keys().cloned());
         v
     }
 
@@ -1048,7 +1052,7 @@ mod tests {
             deps.extend(
                 group_crates(&t)
                     .into_iter()
-                    .filter(|g| *g != name && !iso.closed.contains(g)),
+                    .filter(|g| *g != name && !iso.closed.contains_key(g)),
             );
             let extra = [(name.clone(), deps)];
             assert_eq!(found(&t, &extra), Vec::<String>::new(), "{name}");
@@ -1420,7 +1424,16 @@ mod tests {
             assert_eq!(v.len(), 1, "{dep}: {v:?}");
             assert!(v[0].contains("sc-equiv-cert is closed"), "{v:?}");
         }
-        assert_eq!(found_one(&t, "sc-equiv-cert", &[]), Vec::<String>::new());
+        for deps in [&[][..], &["sc-lrat"]] {
+            assert_eq!(found_one(&t, "sc-equiv-cert", deps), Vec::<String>::new());
+        }
+        // The crate that it may use has to stay without a workspace crate.
+        let extra = [
+            one("sc-equiv-cert", &["sc-lrat"]),
+            one("sc-lrat", &["sc-core"]),
+        ];
+        let v = found(&t, &extra);
+        assert!(v.iter().any(|v| v.contains("sc-lrat -> sc-core")), "{v:?}");
     }
 
     #[test]
@@ -3263,10 +3276,7 @@ mod tests {
                 &["flussab", "flussab-aiger", "vcd", "serde_json"],
             ),
             one("sc-equiv-rtl", &["serde", "serde_json"]),
-            one(
-                "sc-equiv-cert",
-                &["rustc-hash", "rustix", "serde_json", "tempfile"],
-            ),
+            one("sc-equiv-cert", &["rustc-hash", "serde_json", "tempfile"]),
         ]
     }
 
@@ -3301,7 +3311,7 @@ mod tests {
         }
         // A listed crate the package lacks is reported.
         let v = external_violations(&t, &world(&t, &[]));
-        assert_eq!(v.len(), 13, "{v:?}");
+        assert_eq!(v.len(), 12, "{v:?}");
         assert!(
             v.iter().all(|m| m.contains("does not depend on it")),
             "{v:?}"
@@ -3459,16 +3469,12 @@ mod tests {
             let line = format!("Outside the group it may use: {}.", ticks(list));
             assert!(agents.contains(&line), "{krate}/AGENTS.md lacks: {line}");
         }
-        for krate in &iso.closed {
-            assert!(
-                page.contains(&format!("| `{krate}` | nothing |")),
-                "{krate}"
-            );
+        for (krate, list) in &iso.closed {
+            let row = format!("| `{krate}` | {} |", ticks(list));
+            assert!(page.contains(&row), "the design page lacks {row}");
             let agents = read_repo(&format!("crates/{krate}/AGENTS.md"));
-            assert!(
-                agents.contains("uses no workspace crate"),
-                "{krate}/AGENTS.md"
-            );
+            let line = format!("uses no workspace crate but {},", ticks(list));
+            assert!(agents.contains(&line), "{krate}/AGENTS.md lacks: {line}");
         }
         let externals: Vec<String> = iso
             .external

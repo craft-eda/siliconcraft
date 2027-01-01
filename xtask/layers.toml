@@ -241,7 +241,8 @@ commands = ["builtin.rs"]
 # each crate outside the group that it reaches against the `shared` list of that crate; a
 # crate of the group is not entered, its own list judges it), the scan of every Rust file of
 # every group package for crate names, and the scan of the paths named in the partly allowed
-# crates (`paths`). A `closed` crate depends on no workspace crate.
+# crates (`paths`). A `closed` crate depends on no workspace crate but those of its list, which
+# depend on none: `sc-lrat` is the formally proved checker of the proofs of the solver.
 [isolated.equiv]
 match = "sc-equiv*"
 # Named for the message; every crate on `forbidden-layer` or above is forbidden as well, and
@@ -249,7 +250,7 @@ match = "sc-equiv*"
 forbidden = ["sc-synth", "sc-libbuild", "sc-frontend", "sc-floorplan", "sc-place", "sc-io"]
 forbidden-layer = 4
 dev-allow = ["sc-alloc-probe"]
-closed = ["sc-equiv-cert"]
+closed = { "sc-equiv-cert" = ["sc-lrat"] }
 # Group crates that may have a build script or a proc-macro target. None today.
 build-allow = []
 
@@ -274,7 +275,7 @@ build-allow = []
 "sc-equiv" = ["blake3", "serde_json", "tempfile"]
 "sc-equiv-aig" = ["flussab", "flussab-aiger", "vcd", "serde_json"]
 "sc-equiv-rtl" = ["serde", "serde_json"]
-"sc-equiv-cert" = ["rustc-hash", "rustix", "serde_json", "tempfile"]
+"sc-equiv-cert" = ["rustc-hash", "serde_json", "tempfile"]
 
 # Per crate outside the group: what it may depend on (normal and build edges), as seen from
 # the group. `sc-db` is reached through the crates that use it (`sc-kernel`, `sc-word`). `sc-sim`, the shared simulation kernel, is on the `allow` list of
@@ -299,6 +300,7 @@ build-allow = []
 "sc-prove" = ["sc-api", "sc-kernel", "sc-sat", "sc-sim"]
 "sc-sim" = ["sc-core", "sc-kernel"]
 "sc-alloc-probe" = []
+"sc-lrat" = []
 "sc-text" = ["sc-core"]
 "sc-format" = ["sc-api"]
 "sc-lef" = ["sc-api", "sc-format", "sc-text"]
