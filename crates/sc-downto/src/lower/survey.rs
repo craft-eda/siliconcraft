@@ -1,7 +1,7 @@
 //! What a unit has beside its expressions that has no form here.
 
 use downto::design::{
-    Attributed, InstanceId, Mode, Part, ProcessOrigin, RegionId, RegionKind, Segment,
+    Attributed, InstanceId, Mode, Part, ProcessOrigin, RegionId, RegionKind, Segment, StmtKind,
 };
 use downto::word::{Driven, Item, ItemKind, Rule, Signal, Source};
 
@@ -57,7 +57,9 @@ impl Body<'_, '_> {
                 self.log.note(NoteKind::Ignored, self.place(*span), text);
             }
         }
+        self.survey_waits();
         for process in &unit.processes {
+            // `downto` has an error for PSL, so no source gets here with it.
             if process.origin == ProcessOrigin::Psl {
                 self.log.report(self.place(process.span), "PSL directive");
             }
@@ -130,6 +132,27 @@ impl Body<'_, '_> {
         }
     }
 
+    /// A process that waits first does not drive its signals until the first event.
+    fn survey_waits(&mut self) {
+        let unit = &self.du.unit;
+        for item in &self.word.items {
+            if !matches!(item.kind, ItemKind::Assign { .. }) {
+                continue;
+            }
+            let Some([first, _, ..]) =
+                (unit.processes.get(item.process.index())).map(|process| process.body.as_slice())
+            else {
+                continue;
+            };
+            let first = &unit.stmts[first.index()];
+            if matches!(first.kind, StmtKind::Wait { .. }) {
+                let text = "the wait before the first run of a process has no effect on the logic";
+                self.log
+                    .note(NoteKind::Ignored, self.place(first.span), text);
+            }
+        }
+    }
+
     fn survey_item(&mut self, item: &Item) {
         let at = self.item_place(item);
         let what = match &item.kind {
@@ -161,6 +184,18 @@ impl Body<'_, '_> {
         if signal.forced.driving || signal.forced.effective {
             self.log
                 .report(at, format!("signal `{name}` that is forced"));
+        }
+        let is_driven = signal.sources.iter().any(|source| {
+            let Source::Item(item) = source else {
+                return false;
+            };
+            matches!(self.word.items[item.index()].kind, ItemKind::Assign { .. })
+        });
+        if object.init.is_some() && is_driven {
+            let text = format!(
+                "the initial value of signal `{name}` has no effect where the signal is driven"
+            );
+            self.log.note(NoteKind::Ignored, at, text);
         }
         // With a refusal that is the cause.
         if signal.sources.contains(&Source::Unknown) && self.word.refusals.is_empty() {

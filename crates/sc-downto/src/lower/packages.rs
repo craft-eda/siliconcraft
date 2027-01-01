@@ -5,13 +5,16 @@ use downto::design::{DeclarationId, Segment, TypeId, UnaryOp};
 use sc_word::{MAX_WIDTH, OpKind, ValueId};
 use std::rc::Rc;
 
-use super::emit::{Place, is_meta};
+use super::emit::{Place, is_meta, strong};
 use super::expr::{Node, Val};
 use super::ops::Logic;
 use super::shape::Shape;
 use super::unit::{Body, boolean};
 use super::{R, Stop};
-use crate::vhdl::{Dim, Numeric, Quotient, Relation, Shift, relation};
+use crate::NoteKind;
+use crate::vhdl::{
+    Dim, LOGIC_OFF, LOGIC_UNKNOWN, LOGIC_UNSET, Numeric, Quotient, Relation, Shift, relation,
+};
 
 /// The logical operator that an operator symbol names.
 fn logic(name: &str) -> Option<Logic> {
@@ -152,25 +155,35 @@ impl Body<'_, '_> {
 
     /// The bits of `a` in the type of the result of the conversion `name`.
     fn same_bits(&mut self, name: &str, a: &Val, ty: TypeId, at: Place<'_>) -> R<Val> {
-        // These give `'X'` for a metavalue, and a metavalue stays one (IEEE 1076-2008
-        // 16.8.2.4.8).
-        let is_x01 = matches!(name, "to_x01" | "to_x01z" | "to_ux01");
+        // What these keep of the metavalues; they give `'X'` for any other one.
+        let kept = match name {
+            "to_x01" => Some(None),
+            "to_x01z" => Some(Some(LOGIC_OFF)),
+            "to_ux01" => Some(Some(LOGIC_UNSET)),
+            _ => None,
+        };
         let is_copy = matches!(
             name,
             "to_stdulogic" | "to_stdlogicvector" | "to_stdulogicvector"
         );
         let has_meta = (self.odd_cells(a)).is_some_and(|c| c.iter().any(|c| is_meta(*c)));
-        if has_meta && !is_x01 && !is_copy {
+        if has_meta && kept.is_none() && !is_copy {
             return self.refuse(at, "strength conversion of a constant metavalue");
         }
-        let val = if is_copy {
-            a.clone()
-        } else {
-            self.strengthened(a, at)?
+        let val = match kept {
+            _ if is_copy => a.clone(),
+            None => self.mapped(a, strong, at)?,
+            Some(kept) => {
+                let new = |c: u8| match c {
+                    _ if is_meta(c) && kept != Some(c) => LOGIC_UNKNOWN,
+                    _ => strong(c),
+                };
+                self.mapped(a, new, at)?
+            }
         };
         let shape = self.typed(ty, val.shape.dim(), at)?;
         let val = self.fit_to(&val, &shape, at)?;
-        Ok(if is_x01 { up(val) } else { down(val) })
+        Ok(if kept.is_some() { up(val) } else { down(val) })
     }
 
     fn numeric(
@@ -231,7 +244,11 @@ impl Body<'_, '_> {
             ("to_integer", [a]) => {
                 let (width, signed) = vector(a).ok_or(Stop)?;
                 let has_meta = (self.odd_cells(a)).is_some_and(|c| c.iter().any(|c| is_meta(*c)));
-                // The body of the package gives 0 for these.
+                // The body of the package gives 0 for these, with a warning for a metavalue.
+                if has_meta {
+                    let text = "`to_integer` of a value with a metavalue is 0";
+                    self.log.note(NoteKind::Metavalue, at, text);
+                }
                 if width == 0 || has_meta {
                     return Ok(Some(Val::integer(0)));
                 }
@@ -399,6 +416,7 @@ impl Body<'_, '_> {
         let holds = |v: &Val| v.shape.width() + u32::from(signed && !v.shape.is_signed());
         let width = holds(a).max(holds(b));
         let (x, y) = (self.fit(a, width, at)?, self.fit(b, width, at)?);
+        self.divisor(y, at);
         let mut word = self.ops.nary(kind, &[x, y], at)?;
         if signed && op == Quotient::Mod {
             word = self.modulus(word, y, at)?;

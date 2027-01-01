@@ -1217,3 +1217,30 @@ fn a_power_of_two_and_a_test_for_a_metavalue() {
         check_direct(&[("is_x(a)", Out::Condition, 1)], a, Logic);
     }
 }
+
+/// A strength conversion gives `'X'` for a metavalue, but `to_x01z` keeps a `'Z'` and `to_ux01`
+/// a `'U'`, and a weak value beside one is a strong one.
+#[test]
+fn a_strength_conversion_maps_each_element() {
+    let vector = |e: &str| format!("std_ulogic_vector'({e})");
+    let mut results = Vec::new();
+    for f in ["to_x01", "to_x01z", "to_ux01"] {
+        let of = |e: &str| format!("{f}({})", vector(e));
+        for (i, one) in [(1, "'1'"), (1, "'0'"), (2, "'1'"), (3, "'0'")] {
+            for rest in ["\"H-\"", "\"LZ\"", "\"1U\"", "\"HW\""] {
+                let e = format!("{}({i}) = {one}", of(&format!("b & {rest}")));
+                results.push((e, Out::Condition, 1));
+            }
+        }
+        // Another metavalue than the operand has.
+        for (from, to) in [('-', '-'), ('W', 'W'), ('Z', 'Z'), ('U', 'U'), ('-', 'Z')] {
+            let changes = !(f == "to_x01z" && from == 'Z' || f == "to_ux01" && from == 'U');
+            if changes || from != to {
+                let other = vector(&format!("b & '{to}'"));
+                let e = format!("{} = {other}", of(&format!("b & '{from}'")));
+                results.push((e, Out::Condition, 1));
+            }
+        }
+    }
+    check_compared(results, &[Path::Word]);
+}

@@ -4,7 +4,7 @@ use downto::design::{BaseType, BinaryOp, Call, Callee, ExprId, Operation, TypeId
 use sc_word::{OpKind, Pred, ValueId};
 use std::rc::Rc;
 
-use super::emit::{DRIVEN, Place, is_meta, is_one, is_plain};
+use super::emit::{DRIVEN, Place, is_meta, is_one};
 use super::expr::{Node, Val};
 use super::shape::{Entry, Shape};
 use super::unit::{Body, boolean};
@@ -743,6 +743,9 @@ impl Body<'_, '_> {
             }
         };
         let (x, y) = (self.fit(a, width, at)?, self.fit(b, width, at)?);
+        if matches!(op, BinaryOp::Div | BinaryOp::Mod | BinaryOp::Rem) {
+            self.divisor(y, at);
+        }
         let word = self.ops.nary(kind, &[x, y], at)?;
         let word = if op == BinaryOp::Mod && (sa || sb) {
             self.modulus(word, y, at)?
@@ -759,6 +762,19 @@ impl Body<'_, '_> {
         };
         let word = self.ops.extract(word, 0, own, at)?;
         Ok(self.val(word, Rc::new(Shape::integer(own, false))))
+    }
+
+    /// Notes a divisor that is always 0, which is an error of the VHDL design (IEEE 1076-2008
+    /// 9.2.7).
+    pub(super) fn divisor(&mut self, b: ValueId, at: Place<'_>) {
+        if self
+            .ops
+            .known(b)
+            .is_some_and(|b| b.words().iter().all(|w| *w == 0))
+        {
+            let text = "the result of a division by 0 is undefined";
+            self.log.note(NoteKind::Division, at, text);
+        }
     }
 
     /// `a mod b` from `a rem b`: it has the sign of `b` (IEEE 1076-2008 9.2.7).
@@ -782,16 +798,16 @@ impl Body<'_, '_> {
         self.decided(is_x, is_x, at)
     }
 
-    /// The same bits, a weak value as the strong one.
-    pub(super) fn strengthened(&mut self, val: &Val, at: Place<'_>) -> R<Val> {
+    /// `val` with the static elements that `new` gives for its own.
+    pub(super) fn mapped(&mut self, val: &Val, new: impl Fn(u8) -> u8, at: Place<'_>) -> R<Val> {
         let Some(cells) = self.odd_cells(val) else {
             return Ok(val.clone());
         };
         let word = self.word_of(val, at)?;
-        if cells.iter().all(|c| is_plain(*c) || !is_meta(*c)) {
-            let word = self.ops.strong(word, &cells, at)?;
-            return Ok(Val::new(Node::Word(word), Rc::clone(&val.shape)));
-        }
-        Ok(val.clone())
+        let word = self.ops.mapped(word, &cells, new, at)?;
+        Ok(Val {
+            node: Node::Word(word),
+            ..val.clone()
+        })
     }
 }

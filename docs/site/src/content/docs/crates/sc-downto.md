@@ -106,8 +106,8 @@ The lowering refuses two uses that `exchange` maps: a concurrent assignment to a
 | Design entity with its generics | One module with the name of the entity, after those it instantiates |
 | Port of mode `in`; `out` or `buffer` | `input`; `output` |
 | Port of a record or of an array of vectors | One port for each packed part, with `.field` and `[index]` in the name |
-| Signal | No op: a read gives the value of what drives it. Bits that nothing drives keep the initial value, and are undefined without one (note) |
-| Types | Flat bits with the widths of `exchange`; the element on the left is the highest |
+| Signal | No op: a read gives the value of what drives it, and its initial value has no effect (note). Bits that nothing drives keep the initial value, and are undefined without one (note) |
+| Types | Flat bits with the widths of `exchange`. In an array of bits the element on the left is the highest; in any other array it is the lowest, as is the first element of a record |
 | Process or assignment without a clock | Expressions: `if` is a `mux`; a `case` with several alternatives is a `onehot_mux` |
 | Index that is not static | `array_get`, or a shift for an element of a vector |
 | Predefined operators, `std_logic_1164`, `numeric_std`, `numeric_bit` | Ops, with the meaning of the package body |
@@ -120,8 +120,13 @@ A static metavalue has the meaning that IEEE 1076-2008, 16.8.2.4 gives it:
 - An order, a logical, arithmetic or shift operation of one and a value that is not static is refused.
 - A choice with one never occurs.
 - Concatenations, conversions, slices, `resize` and static shifts keep it.
-- Assigned to a signal it is an undefined value. `'Z'` is refused where no three-state driver is.
+- Assigned to a signal it is an undefined value. A `'Z'` that gets to a signal where no three-state driver is, also through a choice, an index or `to_x01z`, is refused.
+- `to_x01` and its kind give `'X'` for one; `to_x01z` keeps `'Z'` and `to_ux01` keeps `'U'`. `to_integer` gives 0 for a vector with one (note).
 - In `?=`, `?/=`, `std_match` and `case?` a `'-'` matches any value.
+
+A static `'L'` or `'H'` is a value of its own for `=`, and 0 or 1 in every operation that computes. A value that the hardware chooses, such as `'H'` in one branch of an `if` and `'1'` in the other, has the bits 0 and 1 only.
+
+A division by a constant 0 has an undefined result (note). The wait before the first run of a process has no effect (note).
 
 `word` refuses, with the construct and its place:
 

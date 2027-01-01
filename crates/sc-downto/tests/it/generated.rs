@@ -584,3 +584,170 @@ fn a_generated_network_of_parts_of_signals_connects_each_bit() {
         network(seed);
     }
 }
+
+/// Statements on variables that an input chooses between constants, with the weak values or with
+/// the strong ones in their places.
+fn chosen(seed: u64, is_weak: bool) -> String {
+    let mut gen_ = Gen { state: seed };
+    let literal = |gen_: &mut Gen, width: u32| -> String {
+        let weak = (0..width).map(|_| gen_.one(&["0", "1", "L", "H"]));
+        let text: String = weak.collect();
+        if is_weak {
+            text
+        } else {
+            text.replace('L', "0").replace('H', "1")
+        }
+    };
+    let mut body = String::new();
+    for _ in 0..3 {
+        for x in ["x", "y"] {
+            let (k, n) = (gen_.below(6), gen_.below(5));
+            let [first, second] = [(); 2].map(|()| literal(&mut gen_, 4));
+            let _ = match n {
+                0 => writeln!(
+                    body,
+                    "case a({k}) is when '1' => {x} := \"{first}\"; when others => \
+                     {x} := \"{second}\"; end case;"
+                ),
+                1 => writeln!(
+                    body,
+                    "if a({k}) then {x}(2 downto 1) := \"{}\"; end if;",
+                    &first[..2]
+                ),
+                2 => writeln!(
+                    body,
+                    "{x} := \"{first}\" when a({k}) else \"{second}\" when b else a(3 downto 0);"
+                ),
+                _ => writeln!(
+                    body,
+                    "if a({k}) then {x} := \"{first}\"; else {x} := \"{second}\"; end if;"
+                ),
+            };
+        }
+        let plain: String = (0..4).map(|_| gen_.one(&["0", "1"])).collect();
+        let masked = literal(&mut gen_, 4).replacen(['0', 'L'], "-", 1);
+        let (i, j, k) = (gen_.below(4), gen_.below(4), gen_.below(8));
+        for test in [
+            "x = y".to_owned(),
+            format!("x = \"{plain}\""),
+            format!("x({i}) = y({j})"),
+            format!("(x & a) /= (\"{plain}\" & a)"),
+            "x(3 downto 2) & y(1 downto 0) = a(5 downto 2)".to_owned(),
+            format!("std_match(x, \"{masked}\")"),
+            "unsigned(x) < unsigned(y)".to_owned(),
+            format!("signed(x) + signed(y) = {}", i64::try_from(k).unwrap() - 4),
+            format!("(x({i}) ?= y({j})) = '1'"),
+        ] {
+            if gen_.below(2) == 0 {
+                let _ = writeln!(
+                    body,
+                    "if {test} then q := q xor (q(2 downto 0) & '1'); end if;"
+                );
+            }
+        }
+        let _ = writeln!(
+            body,
+            "case x is when \"{plain}\" => q(0) := not q(0); when others => q := q(0) & q(3 downto 1);
+             end case;
+             q := q xor (to_x01(x) and y);"
+        );
+    }
+    format!(
+        "library ieee; use ieee.std_logic_1164.all; use ieee.numeric_std.all;
+         entity top is port (a : in std_ulogic_vector(7 downto 0); b : in std_ulogic;
+           z : out std_ulogic_vector(3 downto 0)); end;
+         architecture rtl of top is begin
+           process (all) variable x, y, q : std_ulogic_vector(3 downto 0); begin
+             x := a(7 downto 4); y := a(3 downto 0); q := \"0101\";
+             {body} z <= q;
+           end process; end;"
+    )
+}
+
+/// A value that the hardware chooses is the strong one of a weak constant (IEEE 1076-2008
+/// 16.8.2.4.2). The test of the generated functions compares strong constants
+/// with an execution.
+#[test]
+fn a_generated_choice_of_weak_constants_is_that_of_the_strong_ones() {
+    for seed in 0..60 {
+        let (weak, strong) = (chosen(seed, true), chosen(seed, false));
+        let (found, want) = (direct(&weak), direct(&strong));
+        for a in 0..256 {
+            let inputs = [("a", a), ("b", (a ^ a >> 3) & 1)];
+            let (found, want) = (bits(&found, inputs), bits(&want, inputs));
+            assert_eq!(found, want, "seed {seed}, a = {a}:\n{weak}");
+        }
+    }
+}
+
+/// A chain of signals of other types that hold the same number, each by conversions of the one
+/// before it.
+fn carried(seed: u64) -> String {
+    let mut gen_ = Gen { state: seed };
+    let (mut declarations, mut body) = (String::new(), String::new());
+    // The number that the last signal holds.
+    let mut number = gen_.one(&["n", "integer(n)", "natural(n)", "natural'(n)"]);
+    for i in 0..6 {
+        let s = format!("s{i}");
+        let (ty, name, value, read) = match gen_.below(8) {
+            0 => ("natural range 0 to 15", s.clone(), number, s),
+            1 => ("integer", s.clone(), number, s),
+            2 => ("integer range -20 to 15", s.clone(), number, s),
+            3 => ("field", format!("{s}.x"), number, format!("{s}.x")),
+            4 => ("numbers", format!("{s}(2)"), number, format!("{s}(2)")),
+            5 => (
+                "unsigned(3 downto 0)",
+                s.clone(),
+                format!("to_unsigned({number}, 4)"),
+                format!("to_integer({s})"),
+            ),
+            6 => (
+                "signed(0 to 6)",
+                s.clone(),
+                format!("to_signed({number}, 7)"),
+                format!("to_integer({s}(2 to 6))"),
+            ),
+            _ => (
+                "std_ulogic_vector(1 to 4)",
+                s.clone(),
+                format!("std_ulogic_vector(to_unsigned({number}, 4))"),
+                format!("to_integer(unsigned({s}))"),
+            ),
+        };
+        let _ = writeln!(declarations, "signal s{i} : {ty};");
+        let _ = writeln!(body, "{name} <= {value};");
+        number = match gen_.below(6) {
+            0 => read,
+            1 => format!("integer({read})"),
+            2 => format!("natural({read})"),
+            3 => format!("natural'({read})"),
+            4 => format!("integer'(natural({read}))"),
+            _ => format!("(integer({read}) + 3 - 3)"),
+        };
+    }
+    format!(
+        "library ieee; use ieee.std_logic_1164.all; use ieee.numeric_std.all;
+         entity top is port (n : in natural range 0 to 15; b : in std_ulogic;
+           z : out unsigned(3 downto 0)); end;
+         architecture rtl of top is
+           type field is record e : bit; x : natural range 0 to 31; end record;
+           type numbers is array (1 to 2) of integer range -1 to 15;
+           {declarations} begin {body} z <= to_unsigned({number}, 4); end;"
+    )
+}
+
+#[test]
+fn a_generated_chain_of_conversions_of_signals_keeps_the_number() {
+    for seed in 0..60 {
+        let text = carried(seed);
+        let ir = direct(&text);
+        for n in 0..16 {
+            let want: Vec<_> = (0..4).map(|i| Some(n >> i & 1 == 1)).collect();
+            assert_eq!(
+                bits(&ir, [("n", n), ("b", 0)]),
+                want,
+                "seed {seed}:\n{text}"
+            );
+        }
+    }
+}

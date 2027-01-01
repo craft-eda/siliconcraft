@@ -38,6 +38,15 @@ pub(super) fn is_one(cell: u8) -> bool {
     cell == LOGIC_ONE || cell == LOGIC_WEAK[1]
 }
 
+/// The strong value of a weak one (IEEE 1076-2008 16.8.2.4.2).
+pub(super) fn strong(cell: u8) -> u8 {
+    match cell {
+        _ if cell == LOGIC_WEAK[0] => LOGIC_ZERO,
+        _ if cell == LOGIC_WEAK[1] => LOGIC_ONE,
+        _ => cell,
+    }
+}
+
 /// A place in the sources of the caller.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Place<'a> {
@@ -97,7 +106,9 @@ impl<'b> Ops<'b> {
     }
 
     /// The value that constant operands make of an op. An op that moves cells keeps a constant
-    /// with a weak value as an operand, because the bits do not hold it.
+    /// with a weak value as an operand, because the bits do not hold it. Any other op but
+    /// [`Ops::mux`] gets operands without such cells (`Body::operand`) or gives one bit that says
+    /// how they compare, so its value has none.
     fn decided(
         &mut self,
         kind: OpKind,
@@ -148,7 +159,17 @@ impl<'b> Ops<'b> {
         self.nary(OpKind::Not, &[a], at)
     }
 
-    pub(super) fn mux(&mut self, sel: ValueId, [t, f]: [ValueId; 2], at: Place<'_>) -> R<ValueId> {
+    pub(super) fn mux(
+        &mut self,
+        sel: ValueId,
+        [mut t, mut f]: [ValueId; 2],
+        at: Place<'_>,
+    ) -> R<ValueId> {
+        if self.known(sel).is_none() {
+            // The hardware chooses, so the value has the bits of the arms and no static element:
+            // `'H'` and `'1'` are the same there.
+            (t, f) = (self.unmarked(t, at)?, self.unmarked(f, at)?);
+        }
         if t == f {
             return Ok(t);
         }
@@ -156,6 +177,14 @@ impl<'b> Ops<'b> {
         match self.decided(OpKind::Mux, [0, 0], width, &[sel, t, f], at)? {
             Some(value) => Ok(value),
             None => self.value(OpSpec::Mux { sel, t, f }, at),
+        }
+    }
+
+    /// The bits of `v` as a constant without static elements, if it is one.
+    fn unmarked(&mut self, v: ValueId, at: Place<'_>) -> R<ValueId> {
+        match self.known(v).filter(|_| self.odd.contains_key(&v)) {
+            Some(bits) => self.value(OpSpec::Const(&bits), at),
+            None => Ok(v),
         }
     }
 
@@ -380,17 +409,25 @@ impl<'b> Ops<'b> {
         !self.odd.is_empty()
     }
 
-    /// The bits of `v` with `'0'` for `'L'` and `'1'` for `'H'` (IEEE 1076-2008 16.8.2.4.2), as an
-    /// operation that computes reads them. `cells` are those of `v`, without a metavalue.
-    pub(super) fn strong(&mut self, v: ValueId, cells: &[u8], at: Place<'_>) -> R<ValueId> {
+    /// `v` with other static cells. `cells` are those of `v`, and `new` gives the one in place of
+    /// each that is not driven.
+    pub(super) fn mapped(
+        &mut self,
+        v: ValueId,
+        cells: &[u8],
+        new: impl Fn(u8) -> u8,
+        at: Place<'_>,
+    ) -> R<ValueId> {
+        let to = |c: u8| if c == DRIVEN { c } else { new(c) };
         let mut parts = Vec::new();
         let mut low = 0;
-        for run in cells.chunk_by(|a, b| is_plain(*a) == is_plain(*b)) {
+        for run in cells.chunk_by(|a, b| (to(*a) == *a) == (to(*b) == *b)) {
             let width = u32::try_from(run.len()).map_err(|_| Stop)?;
-            parts.push(if is_plain(run[0]) {
+            parts.push(if to(run[0]) == run[0] {
                 self.extract(v, low, width, at)?
             } else {
-                self.bits(width, |i| is_one(run[i as usize]), at)?
+                let cells: Vec<u8> = run.iter().map(|c| to(*c)).collect();
+                self.constant(&cells, at)?
             });
             low += width;
         }

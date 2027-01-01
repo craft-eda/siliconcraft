@@ -1,21 +1,18 @@
 //! The values of expressions: constants, names, aggregates, conversions and choices by conditions.
 
 use downto::design::{
-    Association, BinaryOp, Bounds, Callee, Choice, ExprId, ExprKind as DesignKind, Init, Known,
-    ObjectId, ObjectKind, Operation, Range, Segment, TypeId, TypeKind, UnaryOp, Unit, Value,
+    Association, BinaryOp, Bounds, Call, Callee, Choice, ExprId, ExprKind as DesignKind, Init,
+    Known, ObjectId, ObjectKind, Operation, Range, Segment, TypeId, TypeKind, UnaryOp, Unit, Value,
 };
 use downto::word::{Arm, Expr, ExprKind};
 use sc_word::ValueId;
 use std::rc::Rc;
 
-use super::emit::{Place, is_meta};
+use super::emit::{Place, is_meta, strong};
 use super::shape::{Entry, Shape, array};
 use super::unit::{Body, design_kind};
 use super::{R, Stop};
-use crate::vhdl::{Class, Dim, integer_width};
-
-/// The position number of `'Z'`.
-const LOGIC_OFF: u8 = 4;
+use crate::vhdl::{Class, Dim, LOGIC_OFF, integer_width};
 
 /// The value of an expression.
 #[derive(Clone, Debug)]
@@ -71,21 +68,33 @@ impl Val {
     }
 }
 
-/// Whether the value of an expression of this kind can have a cell of the value of an operand as
-/// it is. A part of a value is looked at itself, so it does not count.
-pub(super) fn copies(unit: &Unit, kind: &ExprKind) -> bool {
-    let call = match kind {
-        ExprKind::Design(DesignKind::Call(call)) => call,
+/// What of a value becomes that of a signal as it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Copied {
+    Nothing,
+    /// A part of it, which the user of the value looks at.
+    Part,
+    Whole,
+}
+
+/// What of the operands of an expression becomes that of a signal when `copied` of its value does.
+pub(super) fn of_operands(unit: &Unit, kind: &ExprKind, copied: Copied) -> Copied {
+    match kind {
+        _ if copied == Copied::Nothing => Copied::Nothing,
+        ExprKind::State(_) | ExprKind::Hold => Copied::Nothing,
+        ExprKind::Design(DesignKind::Call(call)) if !copies(unit, call) => Copied::Nothing,
         ExprKind::Design(
             DesignKind::Index { .. } | DesignKind::Slice { .. } | DesignKind::Field { .. },
-        )
-        | ExprKind::State(_)
-        | ExprKind::Hold => return false,
-        ExprKind::Design(_)
-        | ExprKind::Case { .. }
-        | ExprKind::Select { .. }
-        | ExprKind::Update { .. } => return true,
-    };
+        ) => Copied::Part,
+        ExprKind::Design(_) => copied,
+        // The hardware chooses, so no element of the result is static and a user of a part cannot
+        // look at it.
+        ExprKind::Case { .. } | ExprKind::Select { .. } | ExprKind::Update { .. } => Copied::Whole,
+    }
+}
+
+/// Whether the result of a call can have a static element of an operand as it is.
+fn copies(unit: &Unit, call: &Call) -> bool {
     match &call.callee {
         Callee::Operation(Operation::Binary(op)) => !matches!(
             op,
@@ -97,7 +106,7 @@ pub(super) fn copies(unit: &Unit, kind: &ExprKind) -> bool {
             let Some(Segment::Name { name, .. }) = path.last() else {
                 return true;
             };
-            // They look at a metavalue and give none of it back, or `'X'` for `'Z'`.
+            // They give a condition, a number, or `'X'` for a `'Z'`.
             !matches!(
                 name.as_str(),
                 "\"=\""
@@ -108,7 +117,6 @@ pub(super) fn copies(unit: &Unit, kind: &ExprKind) -> bool {
                     | "is_x"
                     | "std_match"
                     | "to_x01"
-                    | "to_x01z"
                     | "to_ux01"
                     | "to_integer"
             )
@@ -119,7 +127,7 @@ pub(super) fn copies(unit: &Unit, kind: &ExprKind) -> bool {
 
 impl<'a> Body<'_, 'a> {
     /// Makes the value of every expression that is a part of a signal, and cuts the signals
-    /// there. It makes no op.
+    /// there. It makes no op, as the signals have no values yet.
     pub(super) fn names(&mut self) {
         for (i, expr) in self.word.exprs.iter().enumerate() {
             let (Some(at), Some(kind)) = (self.places[i], design_kind(&expr.kind)) else {
@@ -138,8 +146,16 @@ impl<'a> Body<'_, 'a> {
                 _ => continue,
             };
             let is_part = prefix.is_none_or(|p| {
-                let made = &self.made[p.index()];
-                matches!(made, Some(Ok(val)) if matches!(val.node, Node::Net { .. }))
+                let Some(Ok(val)) = &self.made[p.index()] else {
+                    return false;
+                };
+                // A subtype with more or less bits takes an op.
+                let is_other = matches!(kind, DesignKind::Convert(_) | DesignKind::Qualify(_))
+                    && matches!(
+                        self.types.get(expr.ty.index()),
+                        Some(Entry::Known(shape)) if shape.width() != val.shape.width()
+                    );
+                matches!(val.node, Node::Net { .. }) && !is_other
             });
             let is_static = match kind {
                 DesignKind::Index { indexes, .. } => indexes.iter().all(|i| {
@@ -209,7 +225,7 @@ impl<'a> Body<'_, 'a> {
     }
 
     fn design(&mut self, id: ExprId, expr: &Expr, kind: &DesignKind, at: Place<'a>) -> R<Val> {
-        let is_copied = self.is_copied[id.index()];
+        let copied = self.copied[id.index()];
         let val = match kind {
             DesignKind::Value(value) => self.constant(value, expr.ty, at)?,
             DesignKind::Object(object) => self.object(*object, at)?,
@@ -221,7 +237,7 @@ impl<'a> Body<'_, 'a> {
                 let mut val = self.get(*prefix)?;
                 for index in indexes {
                     let index = self.get(*index)?;
-                    if is_copied && !matches!(index.node, Node::Number(_)) {
+                    if copied > Copied::Nothing && !matches!(index.node, Node::Number(_)) {
                         self.no_off(&val, at)?;
                     }
                     val = self.index(&val, &index, at)?;
@@ -258,7 +274,7 @@ impl<'a> Body<'_, 'a> {
                 return self.refuse(at, why);
             }
         };
-        if is_copied {
+        if copied == Copied::Whole {
             self.no_off(&val, at)?;
         }
         Ok(val)
@@ -521,7 +537,7 @@ impl<'a> Body<'_, 'a> {
             Some(cells) if cells.iter().any(|c| is_meta(*c)) => {
                 self.refuse(at, "operation on a metavalue")
             }
-            Some(cells) => self.ops.strong(word, &cells, at),
+            Some(cells) => self.ops.mapped(word, &cells, strong, at),
         }
     }
 

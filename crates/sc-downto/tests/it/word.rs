@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
+use crate::meaning::bits;
 use crate::sim::{Difference, compare};
 
 const HEAD: &str = "library ieee; use ieee.std_logic_1164.all; use ieee.numeric_std.all;\n";
@@ -336,9 +337,63 @@ fn bits_that_nothing_drives_have_the_initial_value() {
         notes(&text, &found.notes),
         [
             "Undriven: signal `z` is read and has bits that nothing drives @ z",
+            "Ignored: the initial value of signal `s` has no effect where the signal is driven @ s",
             "Undriven: signal `t` is read and has bits that nothing drives @ t",
         ]
     );
+}
+
+/// A result that the source leaves to a default of a package or of nobody has a note.
+#[test]
+fn what_the_hardware_cannot_have_has_a_note() {
+    for (declarations, body, want) in [
+        (
+            "",
+            "k <= to_integer(unsigned'(\"1X\" & a));",
+            "Metavalue: `to_integer` of a value with a metavalue is 0 \
+             @ to_integer(unsigned'(\"1X\" & a))",
+        ),
+        (
+            "",
+            "k <= to_integer(u / 0);",
+            "Division: the result of a division by 0 is undefined @ u / 0",
+        ),
+        (
+            "constant z : unsigned(1 downto 0) := \"00\";",
+            "k <= to_integer(u mod z);",
+            "Division: the result of a division by 0 is undefined @ u mod z",
+        ),
+        (
+            "",
+            "k <= i rem 0;",
+            "Division: the result of a division by 0 is undefined @ i rem 0",
+        ),
+        (
+            "",
+            "k <= i / 0;",
+            "Division: the result of a division by 0 is undefined @ i / 0",
+        ),
+        (
+            "signal s : integer range 0 to 7 := 3;",
+            "s <= i; k <= s;",
+            "Ignored: the initial value of signal `s` has no effect where the signal is driven @ s",
+        ),
+        (
+            "",
+            "process begin wait on i; k <= i; end process;",
+            "Ignored: the wait before the first run of a process has no effect on the logic \
+             @ wait on i;",
+        ),
+    ] {
+        let text = top(
+            "a : in unsigned(1 downto 0); u : in unsigned(3 downto 0);
+             i : in integer range 0 to 7; k : out integer",
+            declarations,
+            body,
+        );
+        let found = run("top", &text);
+        assert_eq!(notes(&text, &found.notes), [want], "{text}");
+    }
 }
 
 fn notes(text: &str, notes: &[Note]) -> Vec<String> {
@@ -399,6 +454,116 @@ fn an_assigned_metavalue_is_undefined() {
     );
 }
 
+/// A weak value is the strong one in the hardware (IEEE 1076-2008 16.8.2.4.2), so a choice
+/// between the two is that value, whatever the constants of the source are.
+#[test]
+fn a_choice_of_a_weak_or_a_strong_value_has_the_value_of_both() {
+    let one = "std_ulogic";
+    let two = "std_ulogic_vector(1 downto 0)";
+    for (ty, yes, no, test) in [
+        (one, "'H'", "'1'", "x = '1'"),
+        (one, "'1'", "'H'", "x = '1'"),
+        (one, "'L'", "'0'", "x = '0'"),
+        (one, "'0'", "'L'", "x /= '1'"),
+        (one, "'H'", "'H'", "x = '1'"),
+        (two, "\"1H\"", "\"H1\"", "x = \"11\""),
+        (two, "\"LH\"", "\"01\"", "x(1) = '0' and x(0) = '1'"),
+        (two, "\"L1\"", "\"0H\"", "(x & a) = (\"01\" & a)"),
+    ] {
+        for choice in [
+            format!("if a then x := {yes}; else x := {no}; end if;"),
+            format!("case a is when '1' => x := {yes}; when others => x := {no}; end case;"),
+            format!(
+                "if a then x := {yes}; else x := {no}; end if;
+                 if b then x := {no}; end if;"
+            ),
+        ] {
+            let text = top(
+                "a, b : in std_ulogic; q : out std_ulogic_vector(0 to 1)",
+                "",
+                &format!(
+                    "process (all) variable x : {ty}; begin {choice}
+                       q <= \"01\"; if {test} then q(0) <= '1'; end if;
+                     end process;"
+                ),
+            );
+            let found = run("top", &text);
+            for (a, b) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+                let got = bits(&found.ir, [("a", a), ("b", b)]);
+                assert_eq!(got, [Some(true); 2], "a = {a}, b = {b}: {text}");
+            }
+        }
+    }
+}
+
+/// Only the part that an assignment copies must be without a `'Z'`.
+#[test]
+fn a_part_beside_an_element_that_is_off_has_its_value() {
+    for part in ["x(1)", "x(2 downto 1)(1)", "to_x01z(x)(2)"] {
+        let text = top(
+            "a, b : in std_ulogic; q : out std_ulogic",
+            "",
+            &format!(
+                "process (all) variable x : std_ulogic_vector(2 downto 0);
+                 begin x := b & a & 'Z'; q <= {part}; end process;"
+            ),
+        );
+        let found = run("top", &text);
+        for (a, b) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            let got = bits(&found.ir, [("a", a), ("b", b)]);
+            assert_eq!(got, [Some(a == 1)], "a = {a}, b = {b}: {text}");
+        }
+    }
+}
+
+/// A conversion to another subtype of a scalar can need more or less bits than the signal has.
+#[test]
+fn a_signal_in_another_subtype_has_the_same_number() {
+    let ports = "i : in integer range 0 to 7; n : in integer range -8 to 7; k : out integer;
+                 m : out integer range -8 to 7";
+    let plain = top(ports, "", "k <= i + 1; m <= n;");
+    for (declarations, body) in [
+        (
+            "signal s : integer range 0 to 7;",
+            "s <= i; k <= integer(s) + 1; m <= n;",
+        ),
+        (
+            "signal s : integer range 0 to 7;",
+            "s <= i; k <= natural'(s) + 1; m <= n;",
+        ),
+        (
+            "signal s : integer range 0 to 7;",
+            "s <= i; k <= natural(s) + 1; m <= integer(n);",
+        ),
+        (
+            "type r is record x : integer range 0 to 7; end record; signal s : r;",
+            "s.x <= i; k <= integer(s.x) + 1; m <= n;",
+        ),
+        (
+            "signal s : integer;",
+            "s <= n; k <= i + 1; m <= integer'(integer(s));",
+        ),
+    ] {
+        same(
+            &run("top", &plain).ir,
+            &run("top", &top(ports, declarations, body)).ir,
+        );
+    }
+    let text = top(
+        "i : in integer range 0 to 7; k : out integer",
+        "",
+        "k <= integer(i);",
+    );
+    assert_eq!(
+        ops(&run("top", &text).ir),
+        [
+            "%0 = input \"i\" : i3",
+            "%1 = zext %0 : i32",
+            "output \"k\" %1"
+        ]
+    );
+}
+
 /// What is refused, each as the construct and the text at its place.
 fn refused(text: &str, name: &str) -> Vec<String> {
     match try_run(name, text) {
@@ -417,6 +582,26 @@ fn refused(text: &str, name: &str) -> Vec<String> {
 const PORTS: &str = "clk : in std_ulogic; a : in std_ulogic_vector(3 downto 0);
     u : in unsigned(3 downto 0); i : in integer range -4 to 3; q : out std_ulogic;
     v : out std_ulogic_vector(3 downto 0); k : out integer";
+
+/// Signals with a resolution function of the user, for the whole, the elements of an array and
+/// those of a record.
+const USER: &str = "function one (x : std_ulogic_vector) return std_ulogic is
+      begin for i in x'range loop if x(i) = '1' then return '1'; end if; end loop; return '0'; end;
+    type pair is record x, y : std_ulogic; end record;
+    signal s : one std_ulogic; signal t : (one) std_ulogic_vector(3 downto 0);
+    signal r : (x one, y one) pair;";
+
+/// A constant that needs a file.
+const UNKNOWN: &str = "type numbers is file of integer;
+    impure function first return integer is
+      file f : numbers open read_mode is \"none\"; variable n : integer;
+    begin read(f, n); return n; end;
+    constant n : integer := first;";
+
+/// Two signals of one type with as many bits in all, in elements of other lengths.
+const PARTS: &str = "type pair is record x, y : std_ulogic_vector; end record;
+    signal s : pair(x(0 downto 0), y(2 downto 0));
+    signal t : pair(x(2 downto 0), y(0 downto 0));";
 
 /// Checks for each architecture that the construct is refused at the place.
 fn check_refused(all: &[(&str, &str, &str)]) {
@@ -474,11 +659,6 @@ fn a_construct_without_a_form_is_named_at_its_place() {
             "attribute keep : boolean; signal s : std_ulogic; attribute keep of s : signal is true;",
             "s <= clk;",
             "attribute `keep` @ keep",
-        ),
-        (
-            "",
-            "process (clk) begin q <= force clk; end process; q <= a(0);",
-            "signal `q` that is forced @ q",
         ),
         (
             "function f (x : std_ulogic) return std_ulogic; attribute foreign of f \
@@ -555,6 +735,48 @@ fn an_operation_without_a_form_is_named_at_its_place() {
         ("", "q <= 'Z';", "'Z' where no three-state driver is @ 'Z'"),
         (
             "",
+            "v <= to_x01z(a(3 downto 1) & 'Z');",
+            "'Z' where no three-state driver is @ 'Z'",
+        ),
+        (
+            "",
+            "process (all) variable x : std_ulogic_vector(1 downto 0);
+             begin
+               if clk then x := \"Z0\"; else x := \"01\"; end if;
+               q <= to_x01z(x)(1);
+             end process;",
+            "'Z' where no three-state driver is @ \"Z0\"",
+        ),
+        (
+            "constant t : std_ulogic_vector(0 to 3) := \"0Z10\";",
+            "q <= t(to_integer(u(1 downto 0)));",
+            "'Z' where no three-state driver is @ t(to_integer(u(1 downto 0)))",
+        ),
+        (
+            "type rows is array (0 to 1) of std_ulogic_vector(1 downto 0);
+             constant t : rows := (\"Z0\", \"01\");",
+            "q <= t(to_integer(u(0 downto 0)))(1);",
+            "'Z' where no three-state driver is @ t(to_integer(u(0 downto 0)))(1)",
+        ),
+        (
+            "signal s : signed(4 to 7);",
+            "s <= signed(a); q <= shift_right(s, to_integer(u))(5);",
+            "part of a value whose index range depends on values \
+             @ shift_right(s, to_integer(u))(5)",
+        ),
+        (
+            PARTS,
+            "s <= (a(0 downto 0), a(3 downto 1)); t <= s;",
+            "value of another composite type @ s",
+        ),
+        (
+            PARTS,
+            "s <= (a(0 downto 0), a(3 downto 1)); t <= (a(2 downto 0), a(3 downto 3));
+             q <= '1' when s = t else '0';",
+            "equality of values of different composite types @ s = t",
+        ),
+        (
+            "",
             "v <= a(to_integer(u) downto 0) & a(3 downto to_integer(u) + 1);",
             "slice with bounds that are not static @ a(to_integer(u) downto 0)",
         ),
@@ -565,6 +787,65 @@ fn an_operation_without_a_form_is_named_at_its_place() {
              its direction (DT0712) @ a'event",
         ),
     ]);
+}
+
+#[test]
+fn a_signal_or_block_whose_drivers_are_not_plain_is_named_at_its_place() {
+    check_refused(&[
+        (
+            "",
+            "process (clk) begin q <= force out clk; end process; q <= a(0);",
+            "signal `q` that is forced @ q",
+        ),
+        (
+            "",
+            "process (clk) begin q <= force in clk; end process; q <= a(0);",
+            "signal `q` that is forced @ q",
+        ),
+        (
+            USER,
+            "s <= clk; q <= s;",
+            "signal `s` with a resolution function of the user @ s",
+        ),
+        (
+            USER,
+            "t <= a; v <= t;",
+            "signal `t` with a resolution function of the user @ t",
+        ),
+        (
+            USER,
+            "r.x <= clk; r.y <= a(0); q <= r.x;",
+            "signal `r` with a resolution function of the user @ r",
+        ),
+        (
+            UNKNOWN,
+            "g : if n > 2 generate q <= '1'; else generate q <= clk; end generate;",
+            "what generate statement g generates is not evaluated (file) (in work.top(rtl)) @ g",
+        ),
+        (
+            UNKNOWN,
+            "g : if n > 2 generate q <= '1'; else generate q <= clk; end generate;",
+            "signal `q` with a source that is not known @ q",
+        ),
+    ]);
+}
+
+/// `downto` elaborates no more package instances than 65536 in a unit.
+#[test]
+fn a_package_instance_beyond_the_limit_is_refused() {
+    let text = format!(
+        "package p is generic (n : natural); constant k : natural := n; end; {}",
+        top(
+            PORTS,
+            "",
+            "g : for i in 0 to 65536 generate package x is new work.p generic map (n => i);
+             begin end generate;",
+        )
+    );
+    let all = refused(&text, "top");
+    let want = "what package instance x and any after it declare is beyond the limit of 65536 \
+                package instances in a design unit (in work.top(rtl)) @ g";
+    assert!(all.iter().any(|f| f == want), "{all:#?}");
 }
 
 #[test]

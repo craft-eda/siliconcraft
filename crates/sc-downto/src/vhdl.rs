@@ -9,6 +9,12 @@ pub(crate) const LOGIC_ZERO: u8 = 2;
 pub(crate) const LOGIC_ONE: u8 = 3;
 /// The position numbers of the weak values `'L'` and `'H'`.
 pub(crate) const LOGIC_WEAK: [u8; 2] = [6, 7];
+/// The position number of `'U'`.
+pub(crate) const LOGIC_UNSET: u8 = 0;
+/// The position number of `'X'`.
+pub(crate) const LOGIC_UNKNOWN: u8 = 1;
+/// The position number of `'Z'`.
+pub(crate) const LOGIC_OFF: u8 = 4;
 /// The position number of the don't-care value `'-'`.
 pub(crate) const LOGIC_ANY: u8 = 8;
 

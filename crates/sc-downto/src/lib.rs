@@ -128,12 +128,17 @@ pub struct Note {
 pub enum NoteKind {
     /// The encoding of an enumeration type.
     Encoding,
-    /// A construct that is not hardware and is left out: a delay, an assertion or an attribute.
+    /// A construct that is not hardware and is left out: a delay, an assertion, an attribute, the
+    /// initial value of a signal that is driven, or the wait before the first run of a process.
     Ignored,
     /// A signal is read and has bits that nothing drives and that have no initial value.
     Undriven,
     /// A static metavalue decides a comparison (IEEE 1076-2008 16.8.2.4.4).
     Comparison,
+    /// A function of a package gives a number for a static metavalue.
+    Metavalue,
+    /// A division by a constant 0, whose result is undefined.
+    Division,
 }
 
 /// Why there is no result.

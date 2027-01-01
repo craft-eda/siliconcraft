@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use super::emit::{Ops, Place};
-use super::expr::Val;
+use super::expr::{Copied, Val, of_operands};
 use super::nets::{Hole, Net, Run, assignment};
 use super::shape::{self, Entry, Leaf, Shape};
 use super::{Build, Log, R, Stop};
@@ -26,8 +26,8 @@ pub(super) struct Body<'b, 'a> {
     pub(super) types: Vec<Entry>,
     /// The place of each expression that an item needs.
     pub(super) places: Vec<Option<Place<'a>>>,
-    /// Whether the value of an expression can become that of a signal as it is.
-    pub(super) is_copied: Vec<bool>,
+    /// What of the value of each expression becomes that of a signal as it is.
+    pub(super) copied: Vec<Copied>,
     /// The signal or port of each object; `None` for any other object.
     pub(super) nets: Vec<Result<Option<Net<'a>>, String>>,
     /// The value of each expression that is built.
@@ -60,7 +60,7 @@ pub(super) fn build<'a>(
         home,
         types: shape::table(du, word),
         places: vec![None; word.exprs.len()],
-        is_copied: vec![false; word.exprs.len()],
+        copied: vec![Copied::Nothing; word.exprs.len()],
         nets: Vec::new(),
         made: word.exprs.iter().map(|_| None).collect(),
         constants: BTreeMap::new(),
@@ -205,7 +205,7 @@ impl<'a> Body<'_, 'a> {
             if let Some((_, data)) = assignment(item) {
                 let at = self.item_place(item);
                 self.places[data.index()].get_or_insert(at);
-                self.is_copied[data.index()] = true;
+                self.copied[data.index()] = Copied::Whole;
             }
         }
         let mut operands = Vec::new();
@@ -222,10 +222,10 @@ impl<'a> Body<'_, 'a> {
             for operand in &operands {
                 self.places[operand.index()].get_or_insert(at);
             }
-            if self.is_copied[i] && super::expr::copies(&self.du.unit, &expr.kind) {
-                for operand in &operands {
-                    self.is_copied[operand.index()] = true;
-                }
+            let copied = of_operands(&self.du.unit, &expr.kind, self.copied[i]);
+            for operand in &operands {
+                let of = &mut self.copied[operand.index()];
+                *of = copied.max(*of);
             }
         }
     }
