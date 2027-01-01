@@ -82,11 +82,11 @@ pub(crate) fn fair() -> Ts {
 }
 
 pub(crate) fn trace(init: &[bool], inputs: &[&[bool]], loop_start: Option<usize>) -> fc_ts::Trace {
-    fc_ts::Trace {
-        init: init.to_vec(),
-        inputs: inputs.iter().map(|r| r.to_vec()).collect(),
+    fc_ts::Trace::full(
+        init.to_vec(),
+        inputs.iter().map(|r| r.to_vec()).collect(),
         loop_start,
-    }
+    )
 }
 
 pub(crate) const F: bool = false;

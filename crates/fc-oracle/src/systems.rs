@@ -28,10 +28,24 @@ pub enum Family {
     RandomLive,
     /// A counter with justice on a count and fairness on the enable.
     CounterLive,
+    /// A counter that assumptions cut in the middle (a dead end at a count), with several
+    /// assumptions and several properties on both sides of the cut.
+    Cut,
+    /// A chain of registers that only an assumption reads: its length is the depth of the
+    /// failure, and a stuck first register makes the property hold.
+    AssumeReg,
+    /// A counter that starts at one of two counts (a free register) next to registers with a
+    /// literal initial value; the depth of a failure follows the choice.
+    FreeInit,
+    /// Random sparse logic in a chain, a few steps deep, with assumptions over middle registers.
+    Pipeline,
+    /// The same with more assumptions, so that many states have no allowed cycle and a
+    /// predecessor that is widened over a register may leave the allowed states.
+    PipelineDense,
 }
 
 /// All families, in the order that `seed % ALL.len()` picks.
-pub const ALL: [Family; 9] = [
+pub const ALL: [Family; 14] = [
     Family::Random,
     Family::Counter,
     Family::Shift,
@@ -41,6 +55,11 @@ pub const ALL: [Family; 9] = [
     Family::Saturating,
     Family::RandomLive,
     Family::CounterLive,
+    Family::Cut,
+    Family::AssumeReg,
+    Family::FreeInit,
+    Family::Pipeline,
+    Family::PipelineDense,
 ];
 
 /// A generated system.
@@ -55,7 +74,7 @@ pub struct Generated {
     pub faulty: Option<bool>,
 }
 
-/// The system of `seed`: the family is `ALL[seed % 9]`.
+/// The system of `seed`: the family is `ALL[seed % 14]`.
 ///
 /// # Panics
 ///
@@ -73,7 +92,11 @@ pub fn generate(seed: u64) -> Generated {
 /// Only if the generator builds a system that the builder refuses, which is a bug here.
 #[must_use]
 pub fn generate_family(family: Family, rng: &mut Rng) -> Generated {
-    let mut b = Gen { rng, faulty: None };
+    let mut b = Gen {
+        rng,
+        faulty: None,
+        dense: false,
+    };
     let ts = match family {
         Family::Random => b.random(false),
         Family::Counter => b.counter(false),
@@ -84,6 +107,11 @@ pub fn generate_family(family: Family, rng: &mut Rng) -> Generated {
         Family::Saturating => b.saturating(),
         Family::RandomLive => b.random(true),
         Family::CounterLive => b.counter(true),
+        Family::Cut => b.cut(),
+        Family::AssumeReg => b.assume_reg(),
+        Family::FreeInit => b.free_init(),
+        Family::Pipeline => b.pipeline(),
+        Family::PipelineDense => b.pipeline_dense(),
     };
     Generated {
         ts,
@@ -95,6 +123,7 @@ pub fn generate_family(family: Family, rng: &mut Rng) -> Generated {
 struct Gen<'r> {
     rng: &'r mut Rng,
     faulty: Option<bool>,
+    dense: bool,
 }
 
 fn finish(b: TsBuilder) -> Ts {
@@ -390,6 +419,159 @@ impl Gen<'_> {
         b.set_next(n, flag);
         let bad = if fault { top } else { b.and(top, flag) };
         b.safety(bad);
+        finish(b)
+    }
+
+    fn cut(&mut self) -> Ts {
+        let n = self.rng.range(3, 4);
+        let full = 1u32 << n;
+        let has_en = self.rng.chance(50);
+        let mut b = TsBuilder::new(u32::from(has_en), n + 1);
+        let c: Vec<Lit> = (0..n).map(|r| b.reg(r)).collect();
+        let aux = b.reg(n);
+        let en = if has_en { b.input(0) } else { Lit::TRUE };
+        let up = inc(&mut b, &c, Lit::TRUE);
+        let next = mux_vec(&mut b, en, &up, &c);
+        for (r, &x) in next.iter().enumerate() {
+            b.set_next(r as u32, x);
+        }
+        // The auxiliary register is free at the start and keeps its value.
+        b.set_init(n, Init::Free);
+        b.set_next(n, aux);
+        let cut = self.rng.range(2, full - 2);
+        let at_cut = eq_const(&mut b, &c, cut);
+        b.assume(!at_cut);
+        if self.rng.chance(50) {
+            // A second cut, later or earlier, only when the auxiliary register is set.
+            let second = self.rng.range(1, full - 1);
+            let hit = eq_const(&mut b, &c, second);
+            let both = b.and(hit, aux);
+            b.assume(!both);
+        }
+        if self.rng.chance(40) {
+            // An assumption that is always true: it must not change a verdict.
+            let x = b.or(aux, !aux);
+            b.assume(x);
+        }
+        for _ in 0..self.rng.range(1, 3) {
+            let k = self.rng.range(1, full - 1);
+            let mut bad = eq_const(&mut b, &c, k);
+            if self.rng.chance(30) {
+                bad = b.and(bad, aux);
+            }
+            b.safety(bad);
+        }
+        finish(b)
+    }
+
+    fn assume_reg(&mut self) -> Ts {
+        let len = self.rng.range(1, 4);
+        let stuck = self.rng.chance(50);
+        self.faulty = Some(!stuck);
+        let mut b = TsBuilder::new(2, len + 1);
+        let (x, y) = (b.input(0), b.input(1));
+        let a: Vec<Lit> = (0..len).map(|i| b.reg(i)).collect();
+        let r = b.reg(len);
+        for i in 0..len {
+            b.set_init(i, Init::One);
+        }
+        b.set_next(0, if stuck { a[0] } else { y });
+        for i in 1..len as usize {
+            b.set_next(i as u32, a[i - 1]);
+        }
+        b.set_next(len, x);
+        let forbidden = b.and(a[len as usize - 1], x);
+        b.assume(!forbidden);
+        b.safety(r);
+        finish(b)
+    }
+
+    fn free_init(&mut self) -> Ts {
+        let n = self.rng.range(2, 4);
+        let full = 1u32 << n;
+        let flip = self.rng.chance(50);
+        // c: n bits, top bit free; d starts as the top bit (or its complement); e as the opposite.
+        let mut b = TsBuilder::new(0, n + 2);
+        let c: Vec<Lit> = (0..n).map(|r| b.reg(r)).collect();
+        let (d, e) = (b.reg(n), b.reg(n + 1));
+        let top = c[n as usize - 1];
+        b.set_init(n - 1, Init::Free);
+        b.set_init(n, Init::Lit(top.not_if(flip)));
+        b.set_init(n + 1, Init::Lit(top.not_if(!flip)));
+        let next = inc(&mut b, &c, Lit::TRUE);
+        for (r, &x) in next.iter().enumerate() {
+            b.set_next(r as u32, x);
+        }
+        b.set_next(n, d);
+        b.set_next(n + 1, e);
+        let (k1, k2) = (self.rng.range(1, full - 1), self.rng.range(1, full - 1));
+        let hit1 = eq_const(&mut b, &c, k1);
+        let hit2 = eq_const(&mut b, &c, k2);
+        let p1 = b.and(hit1, !d);
+        let p2 = b.and(hit2, d);
+        let p3 = b.and(d, e);
+        b.safety(p1);
+        b.safety(p2);
+        b.safety(p3);
+        finish(b)
+    }
+
+    fn pipeline_dense(&mut self) -> Ts {
+        self.dense = true;
+        self.pipeline()
+    }
+
+    fn pipeline(&mut self) -> Ts {
+        let n = self.rng.range(4, 8);
+        let ni = self.rng.range(1, 2);
+        let mut b = TsBuilder::new(ni, n);
+        let x: Vec<Lit> = (0..ni).map(|i| b.input(i)).collect();
+        let r: Vec<Lit> = (0..n).map(|i| b.reg(i)).collect();
+        let first = self.pick(&x);
+        b.set_next(0, first);
+        for i in 1..n as usize {
+            let prev = r[i - 1].not_if(self.rng.chance(10));
+            let next = match self.rng.below(4) {
+                0 => {
+                    let u = self.pick(&x);
+                    b.and(prev, u)
+                }
+                1 => b.or(prev, r[i]),
+                _ => prev,
+            };
+            b.set_next(i as u32, next);
+        }
+        for i in 0..n {
+            let init = match self.rng.below(10) {
+                0 => Init::Free,
+                1 => Init::One,
+                2 if i > 0 => Init::Lit(r[0]),
+                _ => Init::Zero,
+            };
+            b.set_init(i, init);
+        }
+        let assumptions = if self.dense {
+            self.rng.range(2, 4)
+        } else {
+            self.rng.range(1, 2)
+        };
+        for _ in 0..assumptions {
+            let (p, q) = (self.rng.below(n), self.rng.below(n));
+            if p != q {
+                let both = b.and(r[p as usize], r[q as usize]);
+                b.assume(!both);
+            }
+        }
+        for _ in 0..self.rng.range(1, 2) {
+            let last = r[n as usize - 1];
+            let other = r[self.rng.below(n) as usize];
+            let bad = if self.rng.chance(50) {
+                last
+            } else {
+                b.and(last, other.not_if(self.rng.chance(50)))
+            };
+            b.safety(bad);
+        }
         finish(b)
     }
 }

@@ -10,3 +10,4 @@ workspace = true
 
 [dependencies]
 fc-ts = { path = "../fc-ts" }
+sc-aiger = { path = "../sc-aiger" }

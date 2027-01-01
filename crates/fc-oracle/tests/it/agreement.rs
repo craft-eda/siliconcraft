@@ -71,7 +71,7 @@ fn oracle_traces_replay_and_have_the_minimal_shape() {
 /// A changed copy of a trace: one bit flipped, a cycle cut or added, the loop start moved.
 fn corrupt(t: &Trace, rng: &mut Rng) -> Trace {
     let mut c = t.clone();
-    match rng.below(7) {
+    match rng.below(10) {
         0 if !c.init.is_empty() => {
             let i = rng.below(c.init.len() as u32) as usize;
             c.init[i] = !c.init[i];
@@ -100,11 +100,26 @@ fn corrupt(t: &Trace, rng: &mut Rng) -> Trace {
             };
         }
         5 => c.loop_start = None,
-        _ => {
+        6 => {
             if let Some(row) = c.inputs.first_mut() {
                 row.push(false);
             }
         }
+        7 if !c.reg_ids.is_empty() => {
+            // Leave one register out of the listing.
+            let i = rng.below(c.reg_ids.len() as u32) as usize;
+            c.reg_ids.remove(i);
+            c.init.remove(i);
+        }
+        8 if !c.input_ids.is_empty() => {
+            let i = rng.below(c.input_ids.len() as u32) as usize;
+            c.input_ids.remove(i);
+            for row in &mut c.inputs {
+                row.remove(i);
+            }
+        }
+        9 if c.reg_ids.len() > 1 => c.reg_ids.swap(0, 1),
+        _ => {}
     }
     c
 }
@@ -156,13 +171,13 @@ fn replay_and_the_oracle_checker_agree_on_random_traces() {
         let (ni, nr) = (g.ts.num_inputs(), g.ts.num_regs());
         for _ in 0..8 {
             let cycles = rng.range(1, 6) as usize;
-            let t = Trace {
-                init: (0..nr).map(|_| rng.chance(50)).collect(),
-                inputs: (0..cycles)
+            let t = Trace::full(
+                (0..nr).map(|_| rng.chance(50)).collect(),
+                (0..cycles)
                     .map(|_| (0..ni).map(|_| rng.chance(50)).collect())
                     .collect(),
-                loop_start: None,
-            };
+                None,
+            );
             let lasso = Trace {
                 loop_start: Some(rng.below(cycles as u32) as usize),
                 ..t.clone()

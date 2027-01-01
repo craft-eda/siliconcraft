@@ -9,7 +9,11 @@
 //!   a trace; for each justice property [`LiveVerdict::Holds`] or a lasso, found by a search of a
 //!   strongly connected component of the reachable graph that holds all justice and fairness
 //!   literals. Systems over [`Limits`] are refused with an [`OracleError`], never answered.
+//! - [`check_aig`]: the same search on a parsed AIGER model, with a reading of its own, to check
+//!   `fc_ts::Ts::from_aig` and `to_aig`.
 //! - [`Checker`], [`is_counterexample`]: a second trace checker, written apart from `fc_ts::replay`.
+//!   A loop closes on the registers of the cone of the property.
+//! - [`mutant`]: wrong readings of a system, to measure what a generator can tell apart.
 //! - [`generate`]: a seeded generator of small systems ([`Family`]).
 //! - [`transform`]: rewrites that must not change a verdict.
 //!
@@ -37,6 +41,7 @@
 )]
 
 mod model;
+pub mod mutant;
 mod rng;
 mod search;
 pub mod systems;
@@ -47,7 +52,16 @@ use fc_ts::{Target, Trace, Ts};
 pub use rng::Rng;
 pub use systems::{Family, Generated, generate};
 
-/// What the search may take on.
+/// The most registers the search takes whatever [`Limits`] says: the states are an array of
+/// `2^bits` entries and a state is a `u32`.
+pub const HARD_STATE_BITS: u32 = 24;
+/// The most inputs the search takes whatever [`Limits`] says: each state tries `2^bits` inputs.
+pub const HARD_INPUT_BITS: u32 = 20;
+/// The most registers or inputs a [`Checker`] takes: a state or an input vector is a `u32`.
+pub const CHECKER_BITS: usize = 31;
+
+/// What the search may take on. The hard caps [`HARD_STATE_BITS`] and [`HARD_INPUT_BITS`] hold
+/// whatever these say.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct Limits {
     /// The most registers.
@@ -97,6 +111,9 @@ pub enum OracleError {
         /// The literals.
         lits: u32,
     },
+    /// An AIGER model that [`check_aig`] cannot read: a literal nothing defines, a cycle of
+    /// gates, or more than 64 inputs or latches or 4096 gates.
+    BadAig,
 }
 
 /// The answer for a safety property.
@@ -150,70 +167,122 @@ pub fn check(ts: &Ts, limits: &Limits) -> Result<Report, OracleError> {
     search::Search::run(&m, limits)
 }
 
+/// Searches an AIGER model directly, with a reading of its own (not `fc_ts::Ts::from_aig`), so
+/// that the import can be compared with it. Inputs, latches, bad states, constraints, justice
+/// properties and fairness literals keep their positions; the traces of the report are in the
+/// same positions.
+///
+/// # Errors
+///
+/// [`OracleError`] when the model is over `limits` or cannot be read.
+pub fn check_aig(aig: &sc_aiger::Aig, limits: &Limits) -> Result<Report, OracleError> {
+    let m = model::Model::from_aig(aig)?;
+    search::Search::run(&m, limits)
+}
+
 /// The second trace checker, written apart from `fc_ts::replay`: it first computes the state of
-/// every cycle, then tests the rules. It keeps the flattened system, so many traces of one
-/// system cost one set-up.
+/// every cycle, then tests the rules. It keeps the flattened system, so many traces cost one
+/// set-up. It refuses a system with more than [`CHECKER_BITS`] registers or inputs.
 pub struct Checker {
     m: model::Model,
-    initial: Vec<u32>,
 }
 
 impl Checker {
-    /// A checker for `ts`. At most 24 registers are supported; a trace of a larger system is refused.
+    /// A checker for `ts`.
     #[must_use]
     pub fn new(ts: &Ts) -> Checker {
-        let m = model::Model::new(ts);
-        let initial = if m.n_reg <= 24 {
-            m.initial_states()
-        } else {
-            Vec::new()
-        };
-        Checker { m, initial }
+        Checker {
+            m: model::Model::new(ts),
+        }
     }
 
-    /// Whether `trace` is a counterexample of `target`.
+    /// Whether `trace` is a counterexample of `target`: the rules of `fc_ts::replay`, with the
+    /// loop closed on the registers of the cone of the property.
     #[must_use]
     pub fn is_counterexample(&self, target: Target, trace: &Trace) -> bool {
         let m = &self.m;
+        if m.n_reg > CHECKER_BITS || m.n_in > CHECKER_BITS {
+            return false;
+        }
+        let Some(cone) = m.cone(target) else {
+            return false;
+        };
         let cycles = trace.inputs.len();
+        let increasing = |v: &[u32], count: usize| {
+            v.windows(2).all(|w| w[0] < w[1]) && v.iter().all(|&i| (i as usize) < count)
+        };
         if cycles == 0
-            || trace.init.len() != m.n_reg
-            || trace.inputs.iter().any(|r| r.len() != m.n_in)
+            || trace.reg_ids.len() != trace.init.len()
+            || trace
+                .inputs
+                .iter()
+                .any(|r| r.len() != trace.input_ids.len())
+            || !increasing(&trace.reg_ids, m.n_reg)
+            || !increasing(&trace.input_ids, m.n_in)
         {
             return false;
         }
-        let pack = |bits: &[bool]| {
-            bits.iter()
-                .enumerate()
-                .fold(0u32, |a, (i, &b)| a | u32::from(b) << i)
-        };
-        let s0 = pack(&trace.init);
-        if self.initial.binary_search(&s0).is_err() {
+        match (target, trace.loop_start) {
+            (Target::Safety(_), None) => {}
+            (Target::Justice(_), Some(l)) if l < cycles => {}
+            _ => return false,
+        }
+        let mut listed_regs = 0u32;
+        let mut s0 = 0u32;
+        for (&r, &v) in trace.reg_ids.iter().zip(&trace.init) {
+            listed_regs |= 1 << r;
+            s0 |= u32::from(v) << r;
+        }
+        let mut listed_inputs = 0u32;
+        for &i in &trace.input_ids {
+            listed_inputs |= 1 << i;
+        }
+        let mut cone_regs = 0u32;
+        for (r, &c) in cone.regs.iter().enumerate() {
+            cone_regs |= u32::from(c) << r;
+        }
+        let cone_inputs = cone
+            .inputs
+            .iter()
+            .enumerate()
+            .fold(0u32, |a, (i, &c)| a | u32::from(c) << i);
+        if cone_regs & !listed_regs != 0 || cone_inputs & !listed_inputs != 0 {
             return false;
         }
         let mut states = vec![s0];
         let mut frames: Vec<Vec<bool>> = Vec::new();
         for (t, row) in trace.inputs.iter().enumerate() {
+            let mut mask = 0u32;
+            for (&i, &v) in trace.input_ids.iter().zip(row) {
+                mask |= u32::from(v) << i;
+            }
             let mut v = Vec::new();
-            m.frame(states[t], pack(row), &mut v);
+            m.frame(states[t], mask, &mut v);
             states.push(m.next_state(&v));
             frames.push(v);
+        }
+        for r in (0..m.n_reg).filter(|&r| cone.regs[r]) {
+            let bit = s0 >> r & 1 == 1;
+            let ok = match m.init_rule(r) {
+                (fc_ts::Init::Zero, _) => !bit,
+                (fc_ts::Init::One, _) => bit,
+                (fc_ts::Init::Free, _) => true,
+                (fc_ts::Init::Lit(_), Some(l)) => model::Model::val(&frames[0], l) == bit,
+                (fc_ts::Init::Lit(_), None) => false,
+            };
+            if !ok {
+                return false;
+            }
         }
         if !frames.iter().all(|v| m.allowed(v)) {
             return false;
         }
         match (target, trace.loop_start) {
-            (Target::Safety(k), None) => m
-                .bad
-                .get(k as usize)
-                .is_some_and(|&b| model::Model::val(&frames[cycles - 1], b)),
+            (Target::Safety(k), None) => model::Model::val(&frames[cycles - 1], m.bad[k as usize]),
             (Target::Justice(k), Some(l)) => {
-                let Some(j) = m.justice.get(k as usize) else {
-                    return false;
-                };
-                l < cycles
-                    && states[cycles] == states[l]
-                    && j.iter()
+                (states[cycles] ^ states[l]) & cone_regs == 0
+                    && m.justice[k as usize]
+                        .iter()
                         .chain(&m.fairness)
                         .all(|&lit| frames[l..].iter().any(|v| model::Model::val(v, lit)))
             }

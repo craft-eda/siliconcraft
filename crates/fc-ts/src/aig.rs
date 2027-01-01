@@ -1,7 +1,7 @@
 //! The bridge to AIGER: a parsed model becomes a [`Ts`], a [`Ts`] becomes a model.
 
-use crate::codes::{FCT0002, FCT0003, FCT0004, FCT0006, FCT0007, FCT0008, FCT0009};
-use crate::{Init, Lit, NameKind, Ts};
+use crate::codes::{FCT0002, FCT0003, FCT0004, FCT0006, FCT0007, FCT0008, FCT0009, FCT0012};
+use crate::{Init, Lit, NameKind, Names, Ts};
 use sc_aiger::{Aig, AigAnd, AigLatch, Reset, SymKind, Symbol};
 use sc_api::diag::Diagnostic;
 use std::collections::HashMap;
@@ -38,8 +38,11 @@ impl Ts {
     /// numbering (the cost is linear in the file, never in `max_var`).
     ///
     /// When the model has no bad-state and no justice property but has outputs, the outputs
-    /// are the bad-state properties (AIGER 1.9, "AIGER 1.9 and Beyond", section on the
-    /// compatibility with the older format) and the second result holds a note `FCT0006`.
+    /// are the bad-state properties: in the old format a bad state was listed as an output
+    /// (AIGER 1.9 and Beyond, section 2). The second result then holds a note `FCT0006`. The
+    /// report does not say what an output means beside bad-state or justice properties; this
+    /// crate drops them, with a note `FCT0012`. Constraints are section 3 of the report,
+    /// justice and fairness section 4, the reset of a latch section 1.
     ///
     /// # Errors
     ///
@@ -166,6 +169,7 @@ impl Ts {
             let l = lit_of(&mut errs, f, "a fairness constraint");
             ts.fairness.push(l);
         }
+        let mut names = Vec::new();
         for s in &aig.symbols {
             let (kind, count) = match s.kind {
                 SymKind::Input => (Some(NameKind::Input), aig.inputs.len()),
@@ -185,8 +189,18 @@ impl Ts {
                     format!("symbol {} names item {} of {count}", s.name, s.pos),
                 ));
             } else if let Some(kind) = kind {
-                ts.names.set(kind, s.pos, s.name.clone());
+                names.push((kind, s.pos, s.name.clone()));
             }
+        }
+        ts.names = Names::from_entries(names);
+        if !outputs_are_bad && !aig.outputs.is_empty() {
+            notes.push(Diagnostic::new(
+                FCT0012,
+                format!(
+                    "{} outputs are dropped: the model has other properties",
+                    aig.outputs.len()
+                ),
+            ));
         }
         if errs.0.is_empty() {
             Ok((ts, notes))
@@ -260,7 +274,13 @@ impl Ts {
             bad: self.safety.iter().map(|&l| lit(l)).collect(),
             constraints: self.assumptions.iter().map(|&l| lit(l)).collect(),
             justice: (0..self.num_justice())
-                .map(|k| self.justice(k).iter().map(|&l| lit(l)).collect())
+                .map(|k| {
+                    self.justice(k)
+                        .unwrap_or(&[])
+                        .iter()
+                        .map(|&l| lit(l))
+                        .collect()
+                })
                 .collect(),
             fairness: self.fairness.iter().map(|&l| lit(l)).collect(),
             ands,

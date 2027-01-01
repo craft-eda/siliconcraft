@@ -22,6 +22,10 @@ pub const FCT0008: Code = Code::error("FCT0008");
 pub const FCT0009: Code = Code::error("FCT0009");
 /// A property index is out of range.
 pub const FCT0010: Code = Code::error("FCT0010");
+/// A name is given to an item that does not exist.
+pub const FCT0011: Code = Code::error("FCT0011");
+/// Outputs are dropped.
+pub const FCT0012: Code = Code::note("FCT0012");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -53,12 +57,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: FCT0006,
         summary: "outputs read as bad states",
-        explanation: "The model has outputs and no bad-state and no justice property, so its outputs are the bad-state properties, as AIGER 1.9 defines for a file of the older form. Severity: note.",
+        explanation: "The model has outputs and no bad-state and no justice property, so its outputs are the bad-state properties: in the older form of the format a bad state was listed as an output (AIGER 1.9 and Beyond, section 2). Severity: note.",
     },
     CodeInfo {
         code: FCT0007,
         summary: "system too large",
-        explanation: "The inputs, latches and gates do not fit the 2^31 nodes that a literal can name. Severity: error.",
+        explanation: "The inputs, latches and gates do not fit the 2^30 nodes that a system may have. Severity: error.",
     },
     CodeInfo {
         code: FCT0008,
@@ -73,7 +77,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: FCT0010,
         summary: "property index out of range",
-        explanation: "A cone or a replay names a safety or justice property that the system does not have. Severity: error.",
+        explanation: "A cone names a safety or justice property that the system does not have. Severity: error.",
+    },
+    CodeInfo {
+        code: FCT0011,
+        summary: "name names no item",
+        explanation: "A name is set for an input, register, assumption, property or fairness literal whose index is not below the count of its kind. Severity: error.",
+    },
+    CodeInfo {
+        code: FCT0012,
+        summary: "outputs dropped",
+        explanation: "The model has outputs and also bad-state or justice properties. Outputs are not properties then, and the system has none of them. Severity: note.",
     },
 ];
 

@@ -80,11 +80,11 @@ proptest! {
         match Ts::from_aig(&a) {
             Ok((ts, _)) => {
                 let mut v = Vec::new();
-                ts.eval(&vec![false; ts.num_regs() as usize], &vec![false; ts.num_inputs() as usize], &mut v);
+                ts.eval(&vec![false; ts.num_regs() as usize], &vec![false; ts.num_inputs() as usize], &mut v).unwrap();
                 prop_assert_eq!(v.len() as u32, ts.num_nodes());
                 prop_assert!(ts.safety().iter().all(|l| ts.has_lit(*l)));
                 prop_assert!(ts.reg_nexts().iter().all(|l| ts.has_lit(*l)));
-                prop_assert!((0..ts.num_justice()).all(|k| ts.justice(k).iter().all(|l| ts.has_lit(*l))));
+                prop_assert!((0..ts.num_justice()).all(|k| ts.justice(k).unwrap().iter().all(|l| ts.has_lit(*l))));
             }
             Err(ds) => {
                 prop_assert!(!ds.is_empty() && ds.len() <= 16);

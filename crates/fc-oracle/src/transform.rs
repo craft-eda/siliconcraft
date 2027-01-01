@@ -74,7 +74,12 @@ fn copy_props(b: &mut TsBuilder, ts: &Ts, at: &[Lit]) {
         b.safety(tr(at, l));
     }
     for k in 0..ts.num_justice() {
-        let lits: Vec<Lit> = ts.justice(k).iter().map(|&l| tr(at, l)).collect();
+        let lits: Vec<Lit> = ts
+            .justice(k)
+            .unwrap_or(&[])
+            .iter()
+            .map(|&l| tr(at, l))
+            .collect();
         b.justice(&lits);
     }
     for &l in ts.fairness() {
@@ -137,15 +142,10 @@ pub fn invert_registers(ts: &Ts, rng: &mut Rng, percent: u32) -> Ts {
 )]
 pub fn add_unused(ts: &Ts, rng: &mut Rng, extra_inputs: u32, extra_regs: u32) -> Ts {
     let (ni, nr) = (ts.num_inputs(), ts.num_regs());
-    let mut b = TsBuilder::new(ni + extra_inputs, nr + extra_regs);
-    let map = Map {
-        inputs: (0..ni).collect(),
-        regs: (0..nr).map(|r| (r, false)).collect(),
-    };
-    let at = copy_logic(&mut b, ts, &map);
-    copy_regs(&mut b, ts, &map, &at);
-    copy_props(&mut b, ts, &at);
-    let mut pool: Vec<Lit> = at.iter().skip(1).copied().collect();
+    let (mut b, map) = TsBuilder::extending(ts, extra_inputs, extra_regs);
+    let mut pool: Vec<Lit> = (1..ts.num_nodes())
+        .map(|n| Lit::new(map.node(n), false))
+        .collect();
     pool.extend((0..extra_inputs).map(|i| b.input(ni + i)));
     pool.extend((0..extra_regs).map(|r| b.reg(nr + r)));
     for r in 0..extra_regs {

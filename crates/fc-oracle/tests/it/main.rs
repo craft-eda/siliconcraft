@@ -1,6 +1,7 @@
 //! One test binary for the crate.
 
 #![allow(
+    clippy::too_many_lines,
     clippy::expect_used,
     clippy::unwrap_used,
     clippy::cast_possible_truncation,
@@ -11,7 +12,10 @@
 )]
 
 mod agreement;
+mod aiger;
 mod brute;
+mod classes;
 mod hand;
+mod ic3;
 mod invariance;
 mod share;
