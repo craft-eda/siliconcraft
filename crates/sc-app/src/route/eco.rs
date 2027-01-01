@@ -21,7 +21,7 @@ use sc_kernel::Ctx;
 use sc_route::RouteDetailedKnobs;
 use sc_route::antenna::HeldHops;
 use sc_route::codes::REPAIR_STOP;
-use sc_route::codes::{ECO_BAD_WIRING, ECO_NO_WIRING, ECO_SUMMARY, NO_GUIDES, OPEN_NETS};
+use sc_route::codes::{ECO_BAD_WIRING, ECO_NO_WIRING, ECO_SUMMARY, NO_GUIDES};
 use sc_route::detailed::eco::{Why, route_eco};
 use sc_route::detailed::held::{Held, HeldNet};
 use sc_route::detailed::repair::RepairStop;
@@ -515,9 +515,9 @@ pub(super) fn run_held(
     let gone = gone_nets(&wiring, &input, &unaccessed);
     ctx.env.emit(summary_note(d, &input, &r, &gone));
     let open_count = (r.result.opens.len() + unaccessed.len()) as u64;
-    if open_count > 0 || missing > 0 {
+    if open_count > 0 || missing.count > 0 {
         ctx.env
-            .emit(open_note(d, &input, &r, &unaccessed, open_count, missing));
+            .emit(open_note(d, &input, &r, &unaccessed, open_count, &missing));
     }
     if let Some(n) = super::detailed::loops_note(
         |row| super::detailed::net_row_name(d, row),
@@ -681,20 +681,13 @@ fn open_note(
     r: &sc_route::detailed::eco::EcoResult,
     unaccessed: &[u32],
     open_count: u64,
-    missing: u64,
+    missing: &super::detailed::Missing,
 ) -> Diagnostic {
     let rows = unaccessed
         .iter()
         .copied()
         .chain(r.result.opens.iter().map(|&k| input.nets[k as usize].id));
-    let names: Vec<String> = rows.take(5).map(|row| net_name(d, row)).collect();
-    Diagnostic::new(
-        OPEN_NETS,
-        format!(
-            "{open_count} nets open, {missing} pins without access; first: {}",
-            names.join(", ")
-        ),
-    )
+    super::detailed::open_nets_note(d, rows, open_count, missing)
 }
 
 /// The rows of the wiring that go: those of the nets written again and of the nets gone.

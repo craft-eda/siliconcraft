@@ -215,6 +215,51 @@ pub(super) fn net_row_name(d: &Design, row: u32) -> String {
     sc_io::def::write::net_name(d, NetId::new(row)).unwrap_or_else(|_| format!("net#{row}"))
 }
 
+/// The pins with a net and no access: their count and the names of the first of them.
+#[derive(Debug, Default)]
+pub(super) struct Missing {
+    pub count: u64,
+    first: Vec<String>,
+}
+
+/// How many names of open nets or pins the note of `RTE0023` gives.
+const OPEN_FIRST: usize = 5;
+
+impl Missing {
+    /// Counts one pin; `name` is made only while the first names are not full.
+    fn add(&mut self, name: impl FnOnce() -> String) {
+        self.count += 1;
+        if self.first.len() < OPEN_FIRST {
+            self.first.push(name());
+        }
+    }
+}
+
+/// The note `RTE0023` of the nets left open and the pins without access. It names the first open
+/// nets, or the first pins without access when no net is open.
+pub(super) fn open_nets_note(
+    d: &Design,
+    open_rows: impl Iterator<Item = u32>,
+    open_count: u64,
+    missing: &Missing,
+) -> Diagnostic {
+    let mut names: Vec<String> = open_rows
+        .take(OPEN_FIRST)
+        .map(|row| net_row_name(d, row))
+        .collect();
+    if names.is_empty() {
+        names.clone_from(&missing.first);
+    }
+    Diagnostic::new(
+        OPEN_NETS,
+        format!(
+            "{open_count} nets open, {} pins without access; first: {}",
+            missing.count,
+            names.join(", ")
+        ),
+    )
+}
+
 /// The output of `route.detailed`.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct RouteDetailedOut {
@@ -307,7 +352,7 @@ fn input_of(
     built: &Built,
     access: &AccessResult,
     supply: &BTreeSet<u32>,
-) -> Result<(DetailedInput, u64, Vec<u32>), Diagnostic> {
+) -> Result<(DetailedInput, Missing, Vec<u32>), Diagnostic> {
     let mut layers = Vec::with_capacity(g.grid.layers.len());
     let mut route_of: BTreeMap<u16, u8> = BTreeMap::new();
     for (k, l) in g.grid.layers.iter().enumerate() {
@@ -450,15 +495,18 @@ fn input_of(
     let mut nets = Vec::new();
     // A port on a net with no placed I/O pin has no access either.
     let placed_ports: std::collections::BTreeSet<u32> = built.io_port.values().copied().collect();
-    let mut missing = (0..d.ports.len())
-        .filter(|&p| {
-            *d.ports.alive.get(p)
-                && !placed_ports.contains(&p)
-                && d.ports
-                    .net_of(sc_core::id::PortId::new(p))
-                    .is_some_and(|n| !supply.contains(&n.raw()))
-        })
-        .count() as u64;
+    let mut missing = Missing::default();
+    for p in 0..d.ports.len() {
+        if *d.ports.alive.get(p)
+            && !placed_ports.contains(&p)
+            && let Some(n) = d
+                .ports
+                .net_of(sc_core::id::PortId::new(p))
+                .filter(|n| !supply.contains(&n.raw()))
+        {
+            missing.add(|| format!("the port of net {}", net_row_name(d, n.raw())));
+        }
+    }
     let mut unaccessed: Vec<u32> = Vec::new();
     for row in 0..d.nets.len() {
         if supply.contains(&row) {
@@ -475,17 +523,18 @@ fn input_of(
         for &p in net_pins.row(row as usize) {
             let q = p.raw();
             let i: InstId = *d.pins.inst.get(q);
+            let name = d.names.get(d.pins.port.get(q).raw());
+            let pin_name = || format!("{}/{name}", d.inst_name(i));
             let Some(&k) = entry.get(&i.raw()) else {
                 real += 1;
-                missing += 1;
+                missing.add(pin_name);
                 continue;
             };
             let sc_db::MasterRef::LibCell(c) = *d.insts.master.get(i.raw()) else {
                 real += 1;
-                missing += 1;
+                missing.add(pin_name);
                 continue;
             };
-            let name = d.names.get(d.pins.port.get(q).raw());
             let master = libs.master(c);
             let Some(pin) = master
                 .pins
@@ -493,7 +542,7 @@ fn input_of(
                 .position(|mp| mp.name.as_str() == name.as_ref())
             else {
                 real += 1;
-                missing += 1;
+                missing.add(pin_name);
                 continue;
             };
             if matches!(master.pins[pin].use_, PinUse::Power | PinUse::Ground) {
@@ -502,14 +551,14 @@ fn input_of(
             real += 1;
             match terminal(k, u16::try_from(pin).unwrap_or(u16::MAX)) {
                 Some(t) => terminals.push(t),
-                None => missing += 1,
+                None => missing.add(pin_name),
             }
         }
         for &k in io_of_net.get(&row).map_or(&[][..], Vec::as_slice) {
             real += 1;
             match terminal(k, 0) {
                 Some(t) => terminals.push(t),
-                None => missing += 1,
+                None => missing.add(|| format!("an I/O pin of net {}", net_row_name(d, row))),
             }
         }
         // A net with two pins or more and fewer than two with access cannot be connected: it is
@@ -978,7 +1027,7 @@ pub(super) fn commit(
 pub(super) struct Prepared {
     pub input: DetailedInput,
     /// The pins with a net and no access.
-    pub missing: u64,
+    pub missing: Missing,
     /// The nets with two pins or more of which fewer than two have access.
     pub unaccessed: Vec<u32>,
     /// The pairs of chosen access points that conflict.
@@ -1297,25 +1346,12 @@ route.detailed -label detailed
             ));
         }
         let open_count = (r.opens.len() + unaccessed.len()) as u64;
-        if open_count > 0 || missing > 0 {
+        if open_count > 0 || missing.count > 0 {
             let rows = unaccessed
                 .iter()
                 .copied()
                 .chain(r.opens.iter().map(|&k| input.nets[k as usize].id));
-            let first: Vec<String> = rows
-                .take(5)
-                .map(|row| {
-                    sc_io::def::write::net_name(d, NetId::new(row))
-                        .unwrap_or_else(|_| format!("net#{row}"))
-                })
-                .collect();
-            ctx.env.emit(Diagnostic::new(
-                OPEN_NETS,
-                format!(
-                    "{open_count} nets open, {missing} pins without access; first: {}",
-                    first.join(", ")
-                ),
-            ));
+            ctx.env.emit(open_nets_note(d, rows, open_count, &missing));
         }
         if let Some(n) = loops_note(|row| net_row_name(d, row), &input, &r.loops_left) {
             ctx.env.emit(n);
@@ -1400,7 +1436,7 @@ route.detailed -label detailed
                 ("route.detailed.vias", n_vias),
                 ("route.detailed.wire_dbu", length),
                 ("route.detailed.opens", open_count),
-                ("route.detailed.pins_without_access", missing),
+                ("route.detailed.pins_without_access", missing.count),
                 ("route.detailed.access_conflicts", access_conflicts),
                 ("route.detailed.violations", violations.len() as u64),
                 ("route.detailed.loops", r.loops_left.len() as u64),
@@ -1452,7 +1488,7 @@ route.detailed -label detailed
             vias: n_vias,
             wire_dbu: length,
             opens: open_count,
-            pins_without_access: missing,
+            pins_without_access: missing.count,
             access_conflicts,
             violations: violations.len() as u64,
             loops: r.loops_left.len() as u64,
@@ -1617,6 +1653,31 @@ mod pass_tests {
         assert_eq!(
             n.message,
             "4 nets keep a loop in their wiring; first: n8, n9, n11"
+        );
+    }
+}
+
+#[cfg(test)]
+mod open_note_tests {
+    use super::*;
+
+    fn missing(names: &[&str]) -> Missing {
+        let mut m = Missing::default();
+        for n in names {
+            m.add(|| (*n).to_owned());
+        }
+        m
+    }
+
+    #[test]
+    fn only_pins_without_access_are_named_when_no_net_is_open() {
+        let d = Design::new();
+        let m = missing(&["u1/A", "u2/B", "u3/C", "u4/D", "u5/E", "u6/F", "u7/G"]);
+        let n = open_nets_note(&d, std::iter::empty(), 0, &m);
+        assert_eq!(n.code().as_str(), "RTE0023");
+        assert_eq!(
+            n.message,
+            "0 nets open, 7 pins without access; first: u1/A, u2/B, u3/C, u4/D, u5/E"
         );
     }
 }
