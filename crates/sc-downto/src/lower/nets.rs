@@ -2,13 +2,14 @@
 
 use downto::design::{ExprId, ExprKind as DesignKind, ObjectId};
 use downto::word::{Driven, ExprKind, Item, ItemKind};
+use sc_core::scc::tarjan;
 use sc_word::ValueId;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use super::emit::{Place, is_meta};
 use super::shape::Shape;
-use super::unit::Body;
+use super::unit::{Body, id};
 use super::{R, Stop};
 use crate::NoteKind;
 
@@ -88,68 +89,32 @@ impl<'a> Net<'a> {
 
 impl<'a> Body<'_, 'a> {
     /// The signals that depend on themselves through items without a store, when every signal is
-    /// taken whole. The graph has the expressions and the signals as nodes and each is visited
-    /// once (Tarjan 1972, with a stack of its own).
+    /// taken whole.
     pub(super) fn cyclic(&self, assigns: &BTreeMap<u32, Vec<ExprId>>) -> BTreeSet<u32> {
-        const NEW: u32 = u32::MAX;
+        // The nodes are the expressions and then the signals; each has an arc to what it reads.
         let exprs = self.word.exprs.len();
-        let count = exprs + self.nets.len();
-        let (mut index, mut low) = (vec![NEW; count], vec![0u32; count]);
-        let mut on_stack = vec![false; count];
-        let (mut stack, mut out, mut next) = (Vec::new(), BTreeSet::new(), 0u32);
-        let after = |node: usize| -> Vec<usize> {
-            let Some(object) = node.checked_sub(exprs) else {
-                let kind = &self.word.exprs[node].kind;
-                if let ExprKind::Design(DesignKind::Object(o)) = kind {
-                    return vec![exprs + o.index()];
+        let mut arcs = Vec::new();
+        let mut starts = vec![0];
+        let mut operands = Vec::new();
+        for expr in &self.word.exprs {
+            operands.clear();
+            match &expr.kind {
+                ExprKind::Design(DesignKind::Object(o)) if o.index() < self.nets.len() => {
+                    arcs.push(id(exprs) + o.0);
                 }
-                let mut operands = Vec::new();
-                kind.operands(&mut operands);
-                return operands.iter().map(|e| e.index()).collect();
-            };
-            let data = u32::try_from(object).ok().and_then(|o| assigns.get(&o));
-            data.into_iter().flatten().map(|e| e.index()).collect()
-        };
-        for root in assigns.keys().map(|net| exprs + *net as usize) {
-            if index[root] != NEW {
-                continue;
+                kind => kind.operands(&mut operands),
             }
-            // A node with the nodes after it that are left.
-            let mut path: Vec<(usize, Vec<usize>)> = vec![(root, after(root))];
-            (index[root], low[root], on_stack[root]) = (next, next, true);
-            next += 1;
-            stack.push(root);
-            while let Some((node, left)) = path.last_mut() {
-                let node = *node;
-                let Some(to) = left.pop() else {
-                    path.pop();
-                    if let Some((above, _)) = path.last() {
-                        low[*above] = low[*above].min(low[node]);
-                    }
-                    if low[node] == index[node] {
-                        let from = stack.iter().rposition(|n| *n == node).unwrap_or(0);
-                        let part = stack.split_off(from);
-                        for n in &part {
-                            on_stack[*n] = false;
-                        }
-                        if part.len() > 1 {
-                            let nets = part.iter().filter_map(|n| n.checked_sub(exprs));
-                            out.extend(nets.filter_map(|n| u32::try_from(n).ok()));
-                        }
-                    }
-                    continue;
-                };
-                if index[to] == NEW {
-                    (index[to], low[to], on_stack[to]) = (next, next, true);
-                    next += 1;
-                    stack.push(to);
-                    path.push((to, after(to)));
-                } else if on_stack[to] {
-                    low[node] = low[node].min(index[to]);
-                }
-            }
+            arcs.extend(operands.iter().map(|e| e.0));
+            starts.push(arcs.len());
         }
-        out
+        for net in 0..self.nets.len() {
+            arcs.extend(assigns.get(&id(net)).into_iter().flatten().map(|e| e.0));
+            starts.push(arcs.len());
+        }
+        let row = |node: usize| &arcs[starts[node]..starts[node + 1]];
+        let parts = tarjan(exprs + self.nets.len(), row);
+        let cycles = parts.iter().filter(|part| part.len() > 1).flatten();
+        cycles.filter_map(|n| n.checked_sub(id(exprs))).collect()
     }
 
     /// Gives every driven bit a placeholder and lists them for each item. A signal in `cyclic` is
