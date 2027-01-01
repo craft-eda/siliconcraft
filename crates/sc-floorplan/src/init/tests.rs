@@ -24,7 +24,7 @@ pub(super) fn site(name: &str, class: SiteClass) -> Site {
     site_sized(name, class, 10, 10)
 }
 
-pub(super) fn site_sized(name: &str, class: SiteClass, width: i32, height: i32) -> Site {
+pub(crate) fn site_sized(name: &str, class: SiteClass, width: i32, height: i32) -> Site {
     Site {
         name: name.into(),
         class,
@@ -53,7 +53,7 @@ pub(crate) fn layer(
     }
 }
 
-pub(super) fn master(name: &str, class: MasterClass, size: Point) -> Master {
+pub(crate) fn master(name: &str, class: MasterClass, size: Point) -> Master {
     Master {
         fixed_mask: false,
         mask_shift: Vec::new(),
@@ -160,7 +160,7 @@ pub(super) fn design_with(
 }
 
 /// A design with the library set `libs`, as [`design`].
-pub(super) fn design_of(libs: LibSet, master: &str, cells: usize, ports: usize) -> Db {
+pub(crate) fn design_of(libs: LibSet, master: &str, cells: usize, ports: usize) -> Db {
     let mut db = Db::new();
     let cell = libs.cell(master).unwrap();
     let mut t = db.begin();
@@ -188,7 +188,7 @@ pub(crate) fn unit() -> Vec<Site> {
     vec![site("unit", SiteClass::Core)]
 }
 
-pub(super) fn params() -> InitParams {
+pub(crate) fn params() -> InitParams {
     InitParams {
         die_um: None,
         core_um: None,
@@ -210,17 +210,21 @@ pub(super) fn params() -> InitParams {
 }
 
 /// The rule of a test layer as its LEF gives it: offset 0 (one pitch), pitch 10 DBU.
-pub(super) fn lef_rule(layer: &str) -> TrackRuleUm {
+pub(crate) fn lef_rule(layer: &str) -> TrackRuleUm {
     TrackRuleUm {
         layer: layer.into(),
         x_offset_um: 0.0,
         x_pitch_um: 0.01,
         y_offset_um: 0.0,
         y_pitch_um: 0.01,
+        x_mask: None,
+        x_same_mask: false,
+        y_mask: None,
+        y_same_mask: false,
     }
 }
 
-pub(super) fn plan(db: &Db, p: &InitParams) -> Result<Plan, sc_api::diag::Diagnostic> {
+pub(crate) fn plan(db: &Db, p: &InitParams) -> Result<Plan, sc_api::diag::Diagnostic> {
     init(&db.snapshot(), p)
 }
 
@@ -1245,7 +1249,12 @@ fn the_plan_has_the_tracks_of_the_rules_and_the_pins_sit_on_them() {
         .iter()
         .map(|t| (t.layer.raw(), t.dir, t.pattern))
         .collect();
-    let pat = |start, count, step| TrackPattern { start, count, step };
+    let pat = |start, count, step| TrackPattern {
+        start,
+        count,
+        step,
+        mask: None,
+    };
     assert_eq!(
         got,
         [

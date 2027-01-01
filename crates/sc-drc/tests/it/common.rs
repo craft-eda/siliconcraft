@@ -40,6 +40,7 @@ pub fn wire(layer: u16, net: u32, x0: i32, y0: i32, x1: i32, y1: i32) -> Shape {
         owner: Owner::Net(net),
         rect: rect(x0, y0, x1, y1),
         class: Class::Routed,
+        mask: None,
     }
 }
 

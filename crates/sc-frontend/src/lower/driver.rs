@@ -701,7 +701,7 @@ impl<'a> Drivers<'a> {
         }
         let same = self.overlaps(cx, &writes, errors);
         self.group_constants(&same);
-        self.cut(&writes);
+        self.cut(&all, &writes);
         // A plan with errors drives every piece as a single driver would, so that pass 2 reports
         // its own errors and not those of a merge that will not happen.
         if errors.is_empty() {
@@ -1306,22 +1306,18 @@ impl<'a> Drivers<'a> {
         }
     }
 
-    /// Cuts every variable that is written at the ends of its writes and gives the pieces
-    /// their owners. The writes are sorted and do not overlap.
-    fn cut(&mut self, writes: &[(u32, u32, u32, u32)]) {
-        let mut i = 0;
-        while i < writes.len() {
-            let var = writes[i].0;
-            let mut j = i;
-            while j < writes.len() && writes[j].0 == var {
-                j += 1;
-            }
-            if let Some(Some(st)) = self.vars.get_mut(var as usize) {
+    /// Cuts every variable that is written at the ends of its writes `all`, and gives the pieces
+    /// their owners from `writes`, those that are left of the groups of tri-state drivers. Both
+    /// are sorted. Pass 2 drives every write, also one that the plan refused and left out of
+    /// `writes`, so each of them starts and ends at a piece.
+    fn cut(&mut self, all: &[(u32, u32, u32, u32)], writes: &[(u32, u32, u32, u32)]) {
+        for of_var in all.chunk_by(|a, b| a.0 == b.0) {
+            if let Some(Some(st)) = self.vars.get_mut(of_var[0].0 as usize) {
                 let mut bounds: Vec<u32> = st
                     .pieces
                     .iter()
                     .map(|p| p.lo)
-                    .chain(writes[i..j].iter().flat_map(|w| [w.1, w.2]))
+                    .chain(of_var.iter().flat_map(|w| [w.1, w.2]))
                     .collect();
                 bounds.push(st.total);
                 bounds.sort_unstable();
@@ -1345,14 +1341,15 @@ impl<'a> Drivers<'a> {
                         parts: Vec::new(),
                     });
                 }
-                for w in &writes[i..j] {
-                    let first = st.pieces.partition_point(|p| p.hi <= w.1);
-                    for p in st.pieces[first..].iter_mut().take_while(|p| p.lo < w.2) {
-                        p.owner = Some(w.3);
-                    }
+            }
+        }
+        for w in writes {
+            if let Some(Some(st)) = self.vars.get_mut(w.0 as usize) {
+                let first = st.pieces.partition_point(|p| p.hi <= w.1);
+                for p in st.pieces[first..].iter_mut().take_while(|p| p.lo < w.2) {
+                    p.owner = Some(w.3);
                 }
             }
-            i = j;
         }
     }
 

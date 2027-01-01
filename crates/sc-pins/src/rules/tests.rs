@@ -64,6 +64,7 @@ fn lef(layers: &[Layer]) -> impl Fn(LayerId, TrackDir) -> Vec<TrackPattern> + '_
                 start: offset,
                 count: 1_000_000,
                 step: pitch,
+                mask: None,
             }]
         } else {
             Vec::new()
@@ -275,11 +276,13 @@ fn each_track_pattern_of_a_layer_gives_its_own_slots() {
                     start: 5,
                     count: 3,
                     step: 10,
+                    mask: None,
                 },
                 TrackPattern {
                     start: 40,
                     count: 2,
                     step: 20,
+                    mask: None,
                 },
             ]
         } else {

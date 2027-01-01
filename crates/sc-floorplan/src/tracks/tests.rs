@@ -33,6 +33,10 @@ fn rule(layer: &str, xo: f64, xp: f64, yo: f64, yp: f64) -> TrackRuleUm {
         x_pitch_um: xp,
         y_offset_um: yo,
         y_pitch_um: yp,
+        x_mask: None,
+        x_same_mask: false,
+        y_mask: None,
+        y_same_mask: false,
     }
 }
 
@@ -42,7 +46,12 @@ fn err(given: &[TrackRuleUm]) -> (String, String) {
 }
 
 fn pat(start: i32, count: u32, step: i32) -> TrackPattern {
-    TrackPattern { start, count, step }
+    TrackPattern {
+        start,
+        count,
+        step,
+        mask: None,
+    }
 }
 
 #[test]
@@ -54,7 +63,7 @@ fn without_rules_every_routing_layer_takes_its_lef_pitch_and_offset() {
     let got: Vec<(u32, i32, i32, i32, i32, i32)> = r
         .rules
         .iter()
-        .map(|(t, w)| {
+        .map(|(t, w, _)| {
             (
                 t.layer.raw(),
                 t.x_offset,
@@ -112,7 +121,7 @@ fn the_trial_rules_leave_out_a_layer_with_a_negative_lef_offset() {
     let mut lib = library(unit(), Vec::new());
     lib.layers[1].offset = p(-270, -270);
     let r = trial_rules(&libset_of(lib));
-    let layers: Vec<u32> = r.rules.iter().map(|(t, _)| t.layer.raw()).collect();
+    let layers: Vec<u32> = r.rules.iter().map(|(t, ..)| t.layer.raw()).collect();
     assert_eq!(layers, [0]);
     let notes: Vec<&str> = r.notes.iter().map(|n| n.code().as_str()).collect();
     assert_eq!(notes, ["FLP0045", "FLP0173"]);
@@ -140,7 +149,7 @@ fn given_rules_are_checked_and_converted() {
     let got: Vec<(u32, i32, i32, i32, i32)> = r
         .rules
         .iter()
-        .map(|(t, _)| (t.layer.raw(), t.x_offset, t.x_pitch, t.y_offset, t.y_pitch))
+        .map(|(t, ..)| (t.layer.raw(), t.x_offset, t.x_pitch, t.y_offset, t.y_pitch))
         .collect();
     assert_eq!(got, [(1, 5, 20, 0, 10), (0, 0, 10, 3, 40)]);
 }

@@ -170,6 +170,7 @@ impl AccessRules for DrcRules {
                     } else {
                         Class::Fixed
                     },
+                    mask: None,
                 }
             })
             .collect();

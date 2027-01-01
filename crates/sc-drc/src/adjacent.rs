@@ -37,7 +37,10 @@
 //! - `METALWIDTH` (`Tech::adjacent_short`): "a wire containing a cut on which the enclosure
 //!   condition is applied has a width less than or equal to maxWidth": the width of the widest
 //!   metal that holds the cut on the side that is short.
-//! - `METALMASK` holds for every mask (`DRC0109`).
+//! - `METALMASK n` ("applies only if the wire containing the cut on which the enclosure
+//!   condition is applied belongs to metalMaskNum"): a side is short only when its metal is
+//!   known to be of mask `n`. Where the masks of that layer are not read, it holds for every
+//!   mask (`DRC0109`).
 //! - `PRL` (`Tech::adjacent_beside`): "If cuts have PRL greater than prl in one direction and
 //!   fulfill the WITHIN condition in the other direction ... The applied cutSpacing is also
 //!   measured in the other direction", and "perfectly aligned neighbor cuts in both directions
@@ -53,6 +56,7 @@ use sc_db::library::{AdjacentCuts, EnclosureSide};
 
 use crate::check::axis;
 use crate::rules::{CutRule, NO_METAL, Overhang, Tech};
+use crate::shape::{Masks, number_bit};
 
 /// An adjacent cut rule of a cut layer.
 #[derive(Clone, Debug, PartialEq)]
@@ -74,6 +78,8 @@ pub trait CutFacts {
     /// The metal of cut `i` on the routing layer on `side`: how far it reaches past each edge
     /// and the width of the widest shape that holds the cut, `None` without one.
     fn metal(&self, side: EnclosureSide, i: usize) -> (Overhang, Option<i64>);
+    /// The known masks of the metal of cut `i` on the routing layer on `side`.
+    fn metal_masks(&self, side: EnclosureSide, i: usize) -> Masks;
 }
 
 impl Tech {
@@ -206,8 +212,16 @@ impl Tech {
         [(EnclosureSide::Below, below), (EnclosureSide::Above, above)]
             .into_iter()
             .filter(|(s, _)| e.side.is_none_or(|x| x == *s))
-            .filter_map(|(s, m)| Some((s, self.layers.get(m?)?.horizontal)))
-            .any(|(s, horizontal)| {
+            .filter_map(|(s, m)| Some((s, self.layers.get(m?)?)))
+            .any(|(s, metal)| {
+                // `METALMASK`, on a routing layer whose masks are read.
+                if let Some(n) = e.mask
+                    && metal.masks > 1
+                    && facts.metal_masks(s, i) & number_bit(n) == 0
+                {
+                    return false;
+                }
+                let horizontal = metal.horizontal;
                 let (over, width) = facts.metal(s, i);
                 // Without metal there is no width to be too wide.
                 if let (Some(most), Some(w)) = (e.width, width)
@@ -289,6 +303,10 @@ impl CutFacts for ViaFacts<'_> {
 
     fn share_metal(&self, _: EnclosureSide, _: usize, _: usize) -> bool {
         true
+    }
+
+    fn metal_masks(&self, _: EnclosureSide, _: usize) -> Masks {
+        0
     }
 
     fn metal(&self, side: EnclosureSide, i: usize) -> (Overhang, Option<i64>) {

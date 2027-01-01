@@ -111,6 +111,8 @@ pub const DEF0153: Code = Code::error("DEF0153");
 pub const DEF0154: Code = Code::warning("DEF0154");
 /// Vias of the file have cuts of a size that the technology LEF does not have (warning).
 pub const DEF0155: Code = Code::warning("DEF0155");
+/// A `TRACKS` mask of 0 or above the mask count of one of its layers.
+pub const DEF0156: Code = Code::error("DEF0156");
 
 /// A DEF `VIAS` entry that the database cannot hold.
 pub const DEF0139: Code = Code::error("DEF0139");
@@ -807,6 +809,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "Vias of the `VIAS` section have a cut of a size that no via, generate rule or cut class of the technology LEF has on that cut layer. The file is then often from another metal stack with the same layer names. One warning per cut layer with the number of vias, the first one with its size, and the sizes of the LEF. A cut may be turned, and the metal of the vias is not compared, because flows make vias with more metal on purpose. A layer without a cut size in the LEF is not compared. Build the library with the technology LEF of the design. Severity: warning.",
     },
     CodeInfo {
+        code: DEF0156,
+        summary: "DEF track mask that the layer does not have",
+        explanation: "A `TRACKS` statement has a `MASK` of 0 or above the number of masks of one of its layers. A layer has the number of masks of its `MASK` statement in the technology LEF, and one mask without the statement. The message names the mask, the layer and its count. Read the DEF with the technology LEF it was made with. Severity: error.",
+    },
+    CodeInfo {
         code: DEF0139,
         summary: "DEF via definition that cannot be stored",
         explanation: "A `VIAS` entry has shapes on other than three layers, layers that are not a cut layer between two routing or masterslice layers, a name that is given twice, or a value the database rejects. The message names the via. Severity: error.",
@@ -1379,6 +1386,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 159);
+        assert_eq!(CODES.len(), 160);
     }
 }

@@ -212,6 +212,7 @@ fn the_spacing_is_in_tracks_of_the_layer() {
             start: 0,
             count: 11,
             step: 10,
+            mask: None,
         }]
     };
     let geo = crate::resolve(
@@ -234,6 +235,7 @@ fn a_pin_inside_the_corner_keep_out_is_pin0027() {
             start: 0,
             count: 11,
             step: 10,
+            mask: None,
         }]
     };
     let geo = crate::resolve(

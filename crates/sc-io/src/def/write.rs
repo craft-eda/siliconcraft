@@ -104,6 +104,8 @@ pub const WRITTEN: &[(&str, &str)] = &[
     ("TRACKS", "Y"),
     ("TRACKS", "DO"),
     ("TRACKS", "STEP"),
+    ("TRACKS", "MASK"),
+    ("TRACKS", "SAMEMASK"),
     ("TRACKS", "LAYER"),
     ("COMPONENTS", "PLACED"),
     ("COMPONENTS", "FIXED"),
@@ -824,9 +826,13 @@ impl Writer<'_> {
                 TrackDir::Y => "Y",
             };
             let layer = self.layer_name(t.layer.get(i).raw(), "a track row", Pos::TrackLayer)?;
+            let mask = t.mask.get(i).map_or(String::new(), |m| {
+                let same = if m.same { " SAMEMASK" } else { "" };
+                format!(" MASK {}{same}", m.first)
+            });
             let _ = writeln!(
                 out,
-                "TRACKS {dir} {} DO {n} STEP {} LAYER {layer} ;",
+                "TRACKS {dir} {} DO {n} STEP {}{mask} LAYER {layer} ;",
                 t.start.get(i),
                 t.step.get(i)
             );
@@ -1301,6 +1307,7 @@ ROW rv core 5000 0 W DO 1 BY 3 STEP 0 1360 ;
 ROW r3 core 0 6000 E ;
 TRACKS X 100 DO 50 STEP 340 LAYER M1 ;
 TRACKS Y 170 DO 20 STEP 340 LAYER M1 M2 ;
+TRACKS X 200 DO 5 STEP 340 MASK 2 SAMEMASK LAYER M2 ;
 GCELLGRID X 0 DO 4 STEP 10000 ;
 GCELLGRID Y 0 DO 3 STEP 10000 ;
 VIAS 2 ;
@@ -1672,7 +1679,11 @@ END SCANCHAINS
         // The structure survived, not only the equality: this is not an empty design.
         let d = design(&db2);
         assert_eq!(d.rows.len(), 4);
-        assert_eq!(d.tracks.len(), 3);
+        assert_eq!(d.tracks.len(), 4);
+        assert!(
+            text.contains("DO 5 STEP 680 MASK 2 SAMEMASK LAYER M2 ;"),
+            "{text}"
+        );
         assert_eq!(d.blockages.len(), 6);
         assert_eq!(d.regions.len(), 3);
         assert_eq!(d.groups.len(), 4);

@@ -83,6 +83,7 @@ pub(crate) fn geometry() -> PinRules {
             start: 0,
             count: 11,
             step: 10,
+            mask: None,
         }]
     };
     resolve(&tech(&layers()), &request(), &tracks).unwrap()

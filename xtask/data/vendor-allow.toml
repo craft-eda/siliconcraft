@@ -83,7 +83,7 @@ word = "dc_shell"
 reason = "The value that an OpenTitan constraint file tests for a program name; the file's own text"
 
 [[allow]]
-path = "xtask-stack/src/prose.rs"
+path = "xtask/src/prose.rs"
 word = "calibre"
 reason = "Test input that shows the vendor rule of the prose check firing"
 

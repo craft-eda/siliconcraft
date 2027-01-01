@@ -819,6 +819,7 @@ impl Planner<'_, '_> {
             owner: Owner::Net(self.net),
             rect,
             class: Class::Routed,
+            mask: None,
         }
     }
 

@@ -30,7 +30,7 @@ use sc_route::groute::{GROUTE, Groute};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::check::{RuleCount, check_design, rule_counts, tally, violations_text};
+use super::check::{Masks, RuleCount, check_design, rule_counts, tally, violations_text};
 use super::detailed::{
     PHASES, Prepared, Replace, StopOut, commit, effort_of, emit_iteration, last_row_of, prepare,
     stall_note, stall_of, stop_of,
@@ -530,7 +530,7 @@ pub(super) fn run_held(
     }
     let replace = replace_of(&input, &r, &wiring, &gone);
     let done = commit(ctx, &libs, &input, &r.result, Some(&replace))?;
-    let (_, _, _, violations) = check_design(ctx, Scope::Routed)?;
+    let (_, _, _, violations) = check_design(ctx, Scope::Routed, Masks::Ignore)?;
     let rules = report_violations(ctx, &libs, p.violations_out.as_deref(), &violations)?;
     // The hops a released net keeps: the shapes of the hops that went are no violation of a hold.
     let (held_now, left) = held_after(&libs, &input, hops, &r.report.held_released);

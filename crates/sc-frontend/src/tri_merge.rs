@@ -189,8 +189,8 @@ type Exported = (Vec<(String, u32)>, BTreeSet<String>);
 /// value has an enable: it is a `tristate` op, or the output of an instance whose module exports
 /// one. `below` holds, per module (by raw id), the position of the enable port of each output of
 /// the module. The new ports come after the existing outputs, and a name that a port of the
-/// module already has is skipped. Returns the name and the output position of each new port, and
-/// the outputs that were skipped for the name.
+/// module already has, an `inout` port too, is skipped. Returns the name and the output position
+/// of each new port, and the outputs that were skipped for the name.
 ///
 /// # Errors
 /// The errors of the ops.
@@ -205,10 +205,12 @@ pub fn export_enables(
         .into_iter()
         .filter(|o| matches!(ir.op_kind(*o), OpKind::Output | OpKind::Input))
         .collect();
-    // WRD0105: port names are unique across inputs and outputs.
+    // WRD0105: port names are unique across inputs, outputs and `inout` ports.
     let names: BTreeSet<String> = ports
         .iter()
-        .map(|o| ir.str(StrId::new(ir.op_attr(*o)[0])).to_owned())
+        .map(|o| ir.str(StrId::new(ir.op_attr(*o)[0])))
+        .chain(ir.inout_ports(m).iter().map(|p| p.name))
+        .map(str::to_owned)
         .collect();
     let mut at = u32::try_from(
         ports

@@ -120,6 +120,11 @@ fn drivers_of_the_same_bits_are_a_group() {
         (4, 0, 1, 6),
         (4, 0, 1, 8),
         (4, 0, 1, 6),
+        // Two drivers that each write their bits twice: the last of them is named.
+        (5, 0, 1, 2),
+        (5, 0, 1, 2),
+        (5, 0, 1, 9),
+        (5, 0, 1, 9),
     ];
     let group = |net, hi, drivers: &[u32], twice| Group {
         net,
@@ -134,6 +139,7 @@ fn drivers_of_the_same_bits_are_a_group() {
             group(1, 4, &[2, 7], None),
             group(3, 1, &[5], Some(5)),
             group(4, 1, &[6, 8], Some(6)),
+            group(5, 1, &[2, 9], Some(9)),
         ]
     );
 }
@@ -188,19 +194,36 @@ fn a_module_exports_the_enable_of_a_tristate_output() {
     };
     let inst = ir.add_op(up, inst, None, None).unwrap();
     let out = ValueId::new(ir.op_results(inst).start);
-    for (name, value) in [("z", out), ("plain", args[1])] {
+    // The second output has its enable at position 3, which is not the one after it.
+    let second = ValueId::new(out.raw() + 1);
+    for (name, value) in [("z", out), ("plain", args[1]), ("z2", second)] {
         ir.add_op(up, OpSpec::Output { name, value }, None, None)
             .unwrap();
     }
-    let tri = BTreeSet::from(["z".to_owned(), "plain".to_owned()]);
+    let tri = BTreeSet::from(["z".to_owned(), "plain".to_owned(), "z2".to_owned()]);
     let none = export_enables(&mut ir, up, &tri, &BTreeMap::new()).unwrap();
     assert_eq!(none, (Vec::new(), BTreeSet::new()));
     let below = BTreeMap::from([(m.raw(), vec![Some(2), Some(3), None, None])]);
     let (ports, _) = export_enables(&mut ir, up, &tri, &below).unwrap();
-    assert_eq!(ports, [("z".to_owned(), 2)]);
-    let last = *ir.ops_of(up).last().unwrap();
-    assert_eq!(name(&ir, last), "z#en");
-    assert_eq!(ir.op_args(last), [ValueId::new(out.raw() + 2)]);
+    assert_eq!(ports, [("z".to_owned(), 3), ("z2".to_owned(), 4)]);
+    let ops = ir.ops_of(up);
+    for (op, port, en) in [(ops.len() - 2, "z#en", 2), (ops.len() - 1, "z2#en", 3)] {
+        assert_eq!(name(&ir, ops[op]), port);
+        assert_eq!(ir.op_args(ops[op]), [ValueId::new(out.raw() + en)]);
+    }
+}
+
+/// The name of an `inout` port is taken like that of an input or an output: a second port of
+/// that name is `WRD0105`.
+#[test]
+fn an_inout_port_named_like_the_enable_port_blocks_the_export() {
+    let (mut ir, m, ..) = bus(2, 4);
+    ir.add_inout(m, "y#en", 1).unwrap();
+    let before = ir.clone();
+    let tri = BTreeSet::from(["y".to_owned()]);
+    let got = export_enables(&mut ir, m, &tri, &BTreeMap::new()).unwrap();
+    assert_eq!(got, (Vec::new(), tri));
+    assert!(ir.content_eq(&before));
 }
 
 #[test]

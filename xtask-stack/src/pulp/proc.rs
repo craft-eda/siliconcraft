@@ -65,12 +65,26 @@ pub(crate) const HPWL_PROC: &str = r#"proc sc_report {step} {
 }
 "#;
 
+/// The terminal type of a program that runs Yosys. Yosys drives `yosys-abc` through a pipe and
+/// waits for its answer. With `TERM` set to `dumb` (the shell of a batch job), to nothing or to an
+/// unknown name, and with no `TERM`, both wait for ever (Yosys 0.70); with `xterm`, `vt100`,
+/// `linux` and `tmux-256color` they do not. So the terminal of the caller is not passed on.
+const TERM: &str = "xterm";
+
+/// Sets the environment of a program that runs Yosys or the ORFS Makefile: [`TERM`], and no
+/// `make` variable of the caller, so a `make` that runs this command passes nothing on.
+pub(crate) fn tool_env(cmd: &mut Command) -> &mut Command {
+    cmd.env("TERM", TERM)
+        .env_remove("MAKEFLAGS")
+        .env_remove("MFLAGS")
+        .env_remove("MAKELEVEL")
+}
+
 /// Runs `argv` under the hidden `bench corpus measure` in `work`, with its log as `<name>.log`
 /// and its measurement as `<name>.measure.json` in `logs`. Reused instead of calling
 /// `proctree::measure_tree` in this process: its reported CPU time and peak memory are those of
 /// every child the calling process ever waited for, so the measured run needs a fresh process.
-/// The `make` variables of the environment are removed, so a `make` that runs this command
-/// passes nothing to the ORFS Makefile.
+/// The environment is that of [`tool_env`].
 pub(crate) fn measure(
     exe: &Path,
     work: &Path,
@@ -83,8 +97,8 @@ pub(crate) fn measure(
     let log = logs.join(format!("{name}.log"));
     let out = logs.join(format!("{name}.measure.json"));
     let cap_kib = mem_cap_gib * 1024 * 1024;
-    let st = Command::new(exe)
-        .args(["bench", "corpus", "measure", "--timeout"])
+    let mut cmd = Command::new(exe);
+    cmd.args(["bench", "corpus", "measure", "--timeout"])
         .arg(timeout_s.to_string())
         .arg("--cap-kib")
         .arg(cap_kib.to_string())
@@ -94,10 +108,8 @@ pub(crate) fn measure(
         .arg(&out)
         .arg("--")
         .args(argv)
-        .current_dir(work)
-        .env_remove("MAKEFLAGS")
-        .env_remove("MFLAGS")
-        .env_remove("MAKELEVEL")
+        .current_dir(work);
+    let st = tool_env(&mut cmd)
         .status()
         .context("cannot start `bench corpus measure`")?;
     let m: crate::pulp::proctree::Measured = std::fs::read_to_string(&out)
@@ -129,8 +141,7 @@ pub(crate) fn parse_metric(log: &str, tag: &str) -> Option<(u64, f64)> {
 
 /// Runs `yosys -q -p <script>` and returns the standard output.
 pub(crate) fn yosys(bin: &Path, args: &[&str]) -> Result<String> {
-    let out = Command::new(bin)
-        .args(args)
+    let out = tool_env(Command::new(bin).args(args))
         .output()
         .with_context(|| format!("cannot run {}", bin.display()))?;
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -147,6 +158,22 @@ pub(crate) fn yosys(bin: &Path, args: &[&str]) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A program that runs Yosys gets a terminal type with which `yosys-abc` answers, and not
+    /// the one of the caller, and no `make` variable.
+    #[test]
+    fn a_tool_does_not_get_the_terminal_or_the_make_variables_of_the_caller() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = dir.path().join("env");
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "env > \"$0\""]).arg(&env);
+        cmd.env("TERM", "dumb").env("MAKEFLAGS", "-j9");
+        assert!(tool_env(&mut cmd).status().unwrap().success());
+        let text = std::fs::read_to_string(&env).unwrap();
+        let has = |p: &str| text.lines().any(|l| l.starts_with(p));
+        assert!(text.lines().any(|l| l == "TERM=xterm"), "{text}");
+        assert!(!has("MAKEFLAGS=") && !has("MAKELEVEL="), "{text}");
+    }
 
     #[test]
     fn a_memory_cap_above_the_available_memory_is_refused() {

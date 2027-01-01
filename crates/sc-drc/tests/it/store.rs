@@ -68,6 +68,7 @@ pub fn layout(n: u32) -> Vec<Shape> {
                 owner: Owner::Obstruction(next(7) as u32),
                 rect: rect(x0, y0, x0 + 100 + next(20) * 50, y0 + 200),
                 class: Class::Fixed,
+                mask: None,
             }),
             _ => s.push(wire(0, net, x0, y0, x0 + 300, y0 + 300)),
         }
@@ -305,12 +306,14 @@ fn a_local_engine_without_a_shape_does_not_see_it_and_sees_every_other() {
         owner: Owner::Net(1),
         rect: rect(0, 0, 400, 100),
         class: Class::Routed,
+        mask: None,
     };
     let b = Shape {
         layer: 0,
         owner: Owner::Net(2),
         rect: rect(450, 0, 850, 100),
         class: Class::Routed,
+        mask: None,
     };
     let s = Store::build(rules(), vec![a, b], Scope::Routed).unwrap();
     let q = rect(-500, -500, 1500, 500);

@@ -754,7 +754,9 @@ mod tests {
             Point { x: 1, y: 0 },
         );
         design.die = Some(Rect::new(Point { x: 0, y: 0 }, Point { x: 40, y: 30 }));
-        design.tracks.push(LayerId::new(1), TrackDir::Y, 2, 3, 4);
+        design
+            .tracks
+            .push(LayerId::new(1), TrackDir::Y, 2, 3, 4, None);
         let pin = design.io_pins.push(PortId::new(0));
         design.io_pins.layer.set(pin.raw(), 2);
         design.io_pins.shape.set(

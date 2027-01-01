@@ -47,8 +47,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("UNITS", ""; "DISTANCE", "MICRONS");
     Supported("ROW", ""; "DO", "BY", "STEP");
     Ignored("ROW", "row properties are lost"; "PROPERTY");
-    Supported("TRACKS", ""; "X", "Y", "DO", "STEP", "LAYER");
-    Ignored("TRACKS", "track mask assignments are lost"; "MASK", "SAMEMASK");
+    Supported("TRACKS", ""; "X", "Y", "DO", "STEP", "LAYER", "MASK", "SAMEMASK");
     Ignored("TRACKS", "track data is lost"; "PROPERTY", "WIDTH", "NDR");
     Supported("GCELLGRID", ""; "X", "Y", "DO", "STEP");
     Supported("COMPONENTS", ""; "PLACED", "FIXED", "UNPLACED", "COVER");

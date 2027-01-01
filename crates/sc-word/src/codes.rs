@@ -114,6 +114,10 @@ pub const WRD0163: Code = Code::error("WRD0163");
 pub const WRD0164: Code = Code::error("WRD0164");
 /// A frozen copy holds a `word.macc`.
 pub const WRD0165: Code = Code::error("WRD0165");
+/// An import does not say what stands for the callee of an instance.
+pub const WRD0166: Code = Code::error("WRD0166");
+/// A module of an import and the module to use for it have different ports.
+pub const WRD0167: Code = Code::error("WRD0167");
 /// A syntax error in the text form.
 pub const WRD0201: Code = Code::error("WRD0201");
 /// A name in the text form is not defined.
@@ -404,6 +408,16 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A frozen copy (the golden value that `elaborate` keeps for the equivalence check) holds the ops that `elaborate` makes, and `word.macc` is made by passes after it. The message names the op. Severity: error.",
     },
     CodeInfo {
+        code: WRD0166,
+        summary: "import without the callee of an instance",
+        explanation: "An import of modules from another Word IR says for each module what stands for it in the value that imports it: a copy or a module that is there already. An instance in a copied module calls a module that has no such entry, so the copy of the instance would call nothing. The message names the instance, its module and the callee. Add the callee to the modules of the import. Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0167,
+        summary: "module of an import cannot stand for another",
+        explanation: "An import of modules from another Word IR uses a module that is there already in place of a module of the source, and the two have different ports. The instances in the copied modules call the one in place of the other, so the inputs, the outputs and the `inout` ports have the same names and widths in the same order. The message names the two modules and the first port that differs. Severity: error.",
+    },
+    CodeInfo {
         code: WRD0122,
         summary: "reset under the enable without an enable",
         explanation: "A `word.reg` has a synchronous reset that acts only while the enable is 1 (`rst sync_en`), and no enable, or an asynchronous reset. Such a reset needs an enable to act under; a register without one has a plain synchronous reset (`rst sync`). The message names the flags. Severity: error.",
@@ -535,6 +549,6 @@ mod tests {
                 c.code.as_str()
             );
         }
-        assert_eq!(seen.len(), 65);
+        assert_eq!(seen.len(), 67);
     }
 }

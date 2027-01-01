@@ -1215,6 +1215,7 @@ impl WindowGraph {
                         (lib, cut),
                         (other, rect),
                         false,
+                        false,
                         || false,
                         |_| [i64::MAX; 4],
                     ) {
@@ -2443,6 +2444,7 @@ mod tests {
             owner: Owner::Net(owner),
             rect,
             class: Class::Routed,
+            mask: None,
         };
         let (e, _) = Engine::build(tech, vec![shape(1, a), shape(2, b)], Scope::Routed).unwrap();
         sc_drc::check_full(&e, Partition::Adaptive)

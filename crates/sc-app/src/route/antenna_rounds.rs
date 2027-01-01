@@ -25,7 +25,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::antenna_repair::{AntennaRepairOut, AntennaRepairParams, run_with};
-use super::check::{RequireParam, check_design, layer_name};
+use super::check::{Masks, RequireParam, check_design, layer_name};
 use super::diodes::{DiodesCmd, DiodesOut, DiodesParams, FillersParam};
 use super::eco::{self, RouteEcoParams, run_held};
 use sc_route::antenna::{Conflicts, HeldHops, Options, join_held};
@@ -787,7 +787,11 @@ fn pass(
     let changed = jumpers.hops > 0 || diodes.diodes > 0;
     let (rules_after, opens, rerouted) = match &ran {
         Some(r) => r.figures,
-        None if changed => (check_design(ctx, Scope::Routed)?.3.len() as u64, 0, 0),
+        None if changed => (
+            check_design(ctx, Scope::Routed, Masks::Ignore)?.3.len() as u64,
+            0,
+            0,
+        ),
         None => (before.rules, 0, 0),
     };
     let after = antenna_counts(ctx)?;
@@ -1003,7 +1007,7 @@ fn rounds(
     let (libs, start) = start_of(ctx)?;
     let mut counts = antenna_counts(ctx)?;
     let violations_before: u64 = counts.iter().sum();
-    let rules_before = check_design(ctx, Scope::Routed)?.3.len() as u64;
+    let rules_before = check_design(ctx, Scope::Routed, Masks::Ignore)?.3.len() as u64;
     let mut rules = rules_before;
     let mut out = RepairAntennasOut::at_start(violations_before, rules_before, &start);
     // The figures of the design after the last round kept.

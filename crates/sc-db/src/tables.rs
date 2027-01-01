@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use crate::tracks::TrackMask;
 use sc_core::geom::{Dbu, Orient, Point, Rect};
 use sc_core::id::{
     BlockageId, BusId, DpRegionId, GroupId, InstId, IoPinId, LayerId, LibCellId, ModuleId, NameId,
@@ -875,6 +876,8 @@ pub struct TrackTable {
     pub count: Column<u32>,
     /// The distance between tracks.
     pub step: Column<Dbu>,
+    /// The mask data of each pattern, if any.
+    pub mask: Column<Option<TrackMask>>,
     /// False for deleted rows.
     pub alive: Column<bool>,
 }
@@ -900,19 +903,21 @@ impl TrackTable {
         start: Dbu,
         count: u32,
         step: Dbu,
+        mask: Option<TrackMask>,
     ) -> TrackId {
         let id = TrackId::new(self.layer.push(layer));
         self.dir.push(dir);
         self.start.push(start);
         self.count.push(count);
         self.step.push(step);
+        self.mask.push(mask);
         self.alive.push(true);
         id
     }
 
     /// Appends a dead padding row.
     pub(crate) fn push_tombstone(&mut self) -> TrackId {
-        let id = self.push(LayerId::new(0), TrackDir::X, 0, 0, 0);
+        let id = self.push(LayerId::new(0), TrackDir::X, 0, 0, 0, None);
         self.kill(id);
         id
     }

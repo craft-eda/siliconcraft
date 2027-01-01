@@ -346,6 +346,7 @@ fn routed_metal_in_the_engine_marks_a_pin_node_on_the_layers_below_the_range_and
         owner: Owner::Net(owner),
         rect: r,
         class,
+        mask: None,
     };
     // Metal of net 7 on the layer below the range, touching the bottom pad.
     assert_eq!(

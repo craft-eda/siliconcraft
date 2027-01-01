@@ -1,8 +1,11 @@
+use std::num::NonZeroU8;
+
 use sc_core::geom::{Point, Rect};
 use sc_core::id::{LayerId, TrackId};
 
 use super::{
-    BadValue, Made, TrackPattern, TrackRule, Tracks, design_tracks, make_tracks, tracks_of,
+    BadValue, Made, TrackMask, TrackPattern, TrackRule, Tracks, design_tracks, make_tracks,
+    tracks_of,
 };
 use crate::design::Design;
 use crate::library::{Direction, Layer, LayerKind};
@@ -23,7 +26,12 @@ fn rule(xo: i32, xp: i32, yo: i32, yp: i32) -> TrackRule {
 }
 
 fn pat(start: i32, count: u32, step: i32) -> TrackPattern {
-    TrackPattern { start, count, step }
+    TrackPattern {
+        start,
+        count,
+        step,
+        mask: None,
+    }
 }
 
 fn layer(pitch: i32, offset: i32, width: i32) -> Layer {
@@ -235,12 +243,12 @@ fn the_design_patterns_come_first_and_in_table_order() {
         tracks_of(&d, id, &l, TrackDir::Y, area),
         Tracks::Default(vec![pat(170, 10, 340)])
     );
-    d.tracks.push(id, TrackDir::Y, 9, 3, 7);
-    d.tracks.push(LayerId::new(1), TrackDir::Y, 1, 1, 1);
-    d.tracks.push(id, TrackDir::X, 2, 2, 2);
-    let dead = d.tracks.push(id, TrackDir::Y, 5, 5, 5);
+    d.tracks.push(id, TrackDir::Y, 9, 3, 7, None);
+    d.tracks.push(LayerId::new(1), TrackDir::Y, 1, 1, 1, None);
+    d.tracks.push(id, TrackDir::X, 2, 2, 2, None);
+    let dead = d.tracks.push(id, TrackDir::Y, 5, 5, 5, None);
     d.tracks.kill(dead);
-    d.tracks.push(id, TrackDir::Y, 4, 4, 4);
+    d.tracks.push(id, TrackDir::Y, 4, 4, 4, None);
     assert_eq!(
         design_tracks(&d, id, TrackDir::Y),
         vec![pat(9, 3, 7), pat(4, 4, 4)]
@@ -268,4 +276,74 @@ fn a_default_rule_out_of_range_is_said() {
             value: -270
         }))
     );
+}
+
+fn masked(first: u8, same: bool) -> TrackPattern {
+    TrackPattern {
+        mask: Some(TrackMask {
+            first: NonZeroU8::new(first).unwrap(),
+            same,
+        }),
+        ..pat(10, 7, 5)
+    }
+}
+
+fn masks_of(p: &TrackPattern, n: u32) -> Vec<u8> {
+    (0..8)
+        .map(|k| p.mask_of(k, n).map_or(0, NonZeroU8::get))
+        .collect()
+}
+
+#[test]
+fn the_masks_of_the_tracks_cycle_from_the_first_or_stay() {
+    // Seven tracks; there is no eighth.
+    assert_eq!(masks_of(&masked(2, false), 2), [2, 1, 2, 1, 2, 1, 2, 0]);
+    assert_eq!(masks_of(&masked(2, false), 3), [2, 3, 1, 2, 3, 1, 2, 0]);
+    assert_eq!(masks_of(&masked(3, false), 3), [3, 1, 2, 3, 1, 2, 3, 0]);
+    assert_eq!(masks_of(&masked(2, true), 3), [2, 2, 2, 2, 2, 2, 2, 0]);
+    // A first mask the layer does not have, and no mask data.
+    assert_eq!(masks_of(&masked(3, false), 2), [0; 8]);
+    assert_eq!(masks_of(&pat(10, 7, 5), 2), [0; 8]);
+}
+
+#[test]
+fn the_mask_at_a_position_is_that_of_the_track_there() {
+    let p = masked(2, false);
+    let at = |x| p.mask_at(x, 3).map_or(0, NonZeroU8::get);
+    assert_eq!([5, 10, 12, 15, 20, 40, 45].map(at), [0, 2, 0, 3, 1, 2, 0]);
+    // One track without a step.
+    let lone = TrackPattern {
+        count: 1,
+        step: 0,
+        ..p
+    };
+    assert_eq!(lone.mask_at(10, 3), lone.mask_of(0, 3));
+    assert_eq!(lone.mask_at(11, 3), None);
+}
+
+#[test]
+fn the_first_mask_that_gives_a_track_its_mask() {
+    for masks in [2, 3] {
+        for k in -7..7 {
+            for mask in 1..=masks {
+                let first = TrackMask::first_for(k, mask, masks).unwrap();
+                // Track k of the lattice, as a track of a pattern that starts at k mod masks.
+                let p = masked(first.get(), false);
+                let k = u32::try_from(k.rem_euclid(i64::from(masks))).unwrap();
+                assert_eq!(p.mask_of(k, masks).map(|m| u32::from(m.get())), Some(mask));
+            }
+        }
+    }
+    assert_eq!(TrackMask::first_for(0, 3, 2), None);
+    assert_eq!(TrackMask::first_for(0, 0, 2), None);
+}
+
+#[test]
+fn the_design_tracks_keep_their_masks() {
+    let mut d = Design::new();
+    let id = LayerId::new(0);
+    let p = masked(2, true);
+    d.tracks
+        .push(id, TrackDir::Y, p.start, p.count, p.step, p.mask);
+    assert_eq!(design_tracks(&d, id, TrackDir::Y), vec![p]);
 }

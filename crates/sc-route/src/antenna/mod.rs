@@ -386,6 +386,7 @@ fn shapes_of(net: u32, r: &NetResult) -> (Vec<Shape>, Vec<Shape>) {
         owner,
         rect,
         class: Class::Routed,
+        mask: None,
     };
     let remove: Vec<Shape> = r.removed_shapes.iter().map(|&(l, q)| mk(l, q)).collect();
     let mut add: Vec<Shape> = Vec::new();

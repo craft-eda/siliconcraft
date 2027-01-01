@@ -11,12 +11,14 @@
 //! the span of the item.
 
 use std::collections::HashMap;
+use std::num::NonZeroU8;
 use std::sync::Arc;
 
 use sc_api::diag::{Code, Diagnostic};
 use sc_core::geom::{Orient, Point, Rect};
 use sc_core::hier_name;
 use sc_core::id::{InstId, LayerId, LibCellId, ModuleId, NameId, NetId, PortId, RegionId};
+use sc_db::tracks::{TrackMask, TrackPattern};
 use sc_db::{
     BlockageKind, DbError, Design, LibSet, MasterRef, PlaceStatus, PortDir, RegionKind, TrackDir,
     Txn,
@@ -26,7 +28,7 @@ use crate::Span;
 use crate::codes::{
     DEF0101, DEF0105, DEF0106, DEF0107, DEF0108, DEF0109, DEF0110, DEF0111, DEF0112, DEF0113,
     DEF0114, DEF0119, DEF0120, DEF0121, DEF0124, DEF0125, DEF0126, DEF0127, DEF0132, DEF0133,
-    DEF0146,
+    DEF0146, DEF0156,
 };
 use crate::def::annotate::Annotation;
 use crate::def::load_route::{Routed, Wiring};
@@ -37,6 +39,7 @@ use crate::def::model::{
 use crate::def::use_record::{DEF_USE, DefUse, UseClass};
 use crate::folds::Folds;
 use crate::glob::Pattern;
+use sc_def::Tracks;
 use sc_def::codes::{DEF0002, DEF0005, DEF0006, DEF0010};
 use sc_def::{CompName, NetBatch};
 use sc_format::Spanned;
@@ -557,6 +560,32 @@ impl<'a> Loader<'a> {
         }
     }
 
+    /// The mask data of the `TRACKS` statement `t` on `layer`; `DEF0156` for a mask of 0 or
+    /// above the mask count of the layer.
+    fn track_mask(&mut self, t: &Tracks, layer: LayerId) -> Step<Option<TrackMask>> {
+        let Some(mask) = &t.mask else {
+            return Ok(None);
+        };
+        let l = &self.libs.layers()[layer.index()];
+        let first = u8::try_from(mask.value)
+            .ok()
+            .filter(|&m| u32::from(m) <= l.mask_count())
+            .and_then(NonZeroU8::new);
+        if let Some(first) = first {
+            return Ok(Some(TrackMask {
+                first,
+                same: t.same_mask,
+            }));
+        }
+        let msg = format!(
+            "TRACKS mask {} on layer `{}`, which has {} mask(s)",
+            mask.value,
+            l.name,
+            l.mask_count()
+        );
+        self.fail(DEF0156, mask.span, msg)
+    }
+
     /// The placement of a component or pin in library units.
     pub(super) fn at(&mut self, p: Placement, ctx: &str, span: Span, note: bool) -> Step<At> {
         let (pt, o, status, cover) = match p {
@@ -675,7 +704,10 @@ impl<'a> Loader<'a> {
         }
         for t in &def.tracks {
             for l in &t.layers {
-                keep!(self.layer(&l.value, l.span));
+                match self.layer(&l.value, l.span) {
+                    Ok(layer) => keep!(self.track_mask(t, layer)),
+                    Err(_) => bad = true,
+                }
             }
             if let Some(l) = t.layers.first() {
                 let (start, step) = (self.scale(t.start, l.span), self.scale(t.step, l.span));
@@ -1720,7 +1752,13 @@ impl Loader<'_> {
                 let layer = self.layer(&l.value, l.span)?;
                 let start = self.scale(t.start, l.span)?;
                 let step = self.scale(t.step, l.span)?;
-                let r = txn.add_track(layer, dir, start, t.count, step);
+                let pattern = TrackPattern {
+                    start,
+                    count: t.count,
+                    step,
+                    mask: self.track_mask(t, layer)?,
+                };
+                let r = txn.add_track_pattern(layer, dir, &pattern);
                 self.db(r, l.span)?;
             }
         }
@@ -2011,8 +2049,13 @@ pub(in crate::def) mod tests {
     /// pin), `DECAP` (a supply pin only), `FILL` (class `CoreSpacer`, no pin) and `TAPCELL`
     /// (class `CoreWelltap`, a supply pin).
     pub(in crate::def) fn libs() -> LibSet {
+        libs_with_masks(Some(2))
+    }
+
+    /// [`libs`] with `masks` on every layer.
+    pub(in crate::def) fn libs_with_masks(masks: Option<u32>) -> LibSet {
         let layer = |n: &str| Layer {
-            masks: Some(2),
+            masks,
             name: n.to_owned(),
             kind: LayerKind::Routing,
             direction: Some(Direction::Horizontal),
@@ -2597,6 +2640,84 @@ pub(in crate::def) mod tests {
         assert_eq!(codes(&load_err(&body(rest2))), ["DEF0126"]);
         let rest3 = "COMPONENTS 1 ;\n - u1 BUF ;\nEND COMPONENTS\nGROUPS 1 ;\n - g1 u1 + REGION nowhere ;\nEND GROUPS\n";
         assert_eq!(codes(&load_err(&body(rest3))), ["DEF0125"]);
+    }
+
+    /// Loads `rows` on layers of `masks` masks.
+    fn load_masked(masks: Option<u32>, rows: &str) -> Result<Db, Vec<Diagnostic>> {
+        let mut db = Db::new();
+        let mut txn = db.begin();
+        txn.set_libs(libs_with_masks(masks)).unwrap();
+        load(&mut parse(&body(rows)), opts(), &mut txn)?;
+        let _ = txn.commit("def");
+        Ok(db)
+    }
+
+    fn masks_of(db: &Db) -> Vec<Option<(u8, bool)>> {
+        let d = db.snapshot().design;
+        d.tracks
+            .mask
+            .iter()
+            .map(|m| m.map(|m| (m.first.get(), m.same)))
+            .collect()
+    }
+
+    /// Both forms of `TRACKS ... MASK` on three masks come back as written, in 5.8 and 6.0,
+    /// with the database units doubled.
+    #[test]
+    fn track_masks_round_trip() {
+        let rows = "TRACKS X 10 DO 20 STEP 340 MASK 2 LAYER M1 ;\nTRACKS Y 170 DO 5 STEP 340 MASK 3 SAMEMASK LAYER M1 M2 ;\nTRACKS X 5 DO 4 STEP 340 LAYER M2 ;\n";
+        let db = load_masked(Some(3), rows).unwrap_or_else(|d| panic!("{d:#?}"));
+        assert_eq!(
+            masks_of(&db),
+            [Some((2, false)), Some((3, true)), Some((3, true)), None]
+        );
+        for v in [crate::def::Version::V5_8, crate::def::Version::V6_0] {
+            let text = crate::def::write(&db.snapshot().design, v, None)
+                .unwrap_or_else(|d| panic!("{d:#?}"))
+                .text;
+            let lines: Vec<&str> = text.lines().filter(|l| l.starts_with("TRACKS")).collect();
+            assert_eq!(
+                lines,
+                [
+                    "TRACKS X 20 DO 20 STEP 680 MASK 2 LAYER M1 ;",
+                    "TRACKS Y 340 DO 5 STEP 680 MASK 3 SAMEMASK LAYER M1 ;",
+                    "TRACKS Y 340 DO 5 STEP 680 MASK 3 SAMEMASK LAYER M2 ;",
+                    "TRACKS X 10 DO 4 STEP 680 LAYER M2 ;",
+                ]
+            );
+            let mut back = Db::new();
+            let mut txn = back.begin();
+            txn.set_libs(libs_with_masks(Some(3))).unwrap();
+            load(&mut parse(&text), opts(), &mut txn).unwrap_or_else(|d| panic!("{d:#?}\n{text}"));
+            let _ = txn.commit("def");
+            assert!(
+                back.snapshot().design.content_eq(&db.snapshot().design),
+                "{text}"
+            );
+            assert_eq!(masks_of(&back), masks_of(&db));
+        }
+    }
+
+    #[test]
+    fn a_track_mask_the_layer_does_not_have_is_an_error() {
+        let rows = |m: &str| format!("TRACKS X 0 DO 2 STEP 340 MASK {m} LAYER M1 ;\n");
+        for (masks, m, count) in [
+            (Some(3), "0", 3),
+            (Some(3), "4", 3),
+            (Some(2), "3", 2),
+            (None, "2", 1),
+            (Some(3), "300", 3),
+        ] {
+            let d = load_masked(masks, &rows(m)).err().unwrap();
+            assert_eq!(codes(&d), ["DEF0156"], "{m}");
+            assert_eq!(
+                d[0].message,
+                format!("TRACKS mask {m} on layer `M1`, which has {count} mask(s)")
+            );
+        }
+        // A layer without the `MASK` statement has one mask.
+        let db = load_masked(None, &rows("1")).unwrap_or_else(|d| panic!("{d:#?}"));
+        assert_eq!(masks_of(&db), [Some((1, false))]);
     }
 
     #[test]

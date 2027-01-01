@@ -16,30 +16,31 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 
 use sc_core::geom::{Point, Rect};
+use sc_core::mask::Mask;
 use sc_db::library::EnclosureSide;
 
 use crate::adjacent::CutFacts;
 use crate::engine::{Engine, Poly};
 use crate::poly::{self, Dir, Edge, Piece};
 use crate::rules::{Axis, FacingEdge, Overhang, Side, SpacingPair};
-use crate::shape::{Class, Owner};
+use crate::shape::{Class, Masks, Owner, mask_bit};
 use crate::violation::{Measure, Rule, Violation};
 use sc_db::library::LayerKind;
 
 /// A maximal rectangle with its polygon.
 #[derive(Clone, Copy)]
-struct Mr {
-    poly: u32,
-    k: u32,
-    owner: Owner,
-    piece: Piece,
+pub(crate) struct Mr {
+    pub(crate) poly: u32,
+    pub(crate) k: u32,
+    pub(crate) owner: Owner,
+    pub(crate) piece: Piece,
 }
 
 impl Mr {
-    fn width(&self) -> i64 {
+    pub(crate) fn width(&self) -> i64 {
         self.piece.rect.width().min(self.piece.rect.height())
     }
-    fn id(&self) -> (u32, u32) {
+    pub(crate) fn id(&self) -> (u32, u32) {
         (self.poly, self.k)
     }
 }
@@ -104,6 +105,104 @@ pub(crate) fn axis(a0: i32, a1: i32, b0: i32, b1: i32) -> (i64, i64) {
     ((lo - hi).max(0), hi - lo)
 }
 
+/// Marks in `sides` (bottom, top, left, right) the sides of `m` that the boundary edge `e`
+/// lies on, as the reference checker reads it for a pair with the run length `prl`.
+pub(crate) fn marker_sides(e: &Edge, m: Rect, prl: i64, sides: &mut [bool; 4]) {
+    // The reference checker reads an edge by its start and end, not by its lower and upper
+    // end.
+    let (lo, hi) = (e.a, e.b);
+    let [fb, ft, fl, fr] = sides;
+    if prl <= 0 {
+        match e.dir {
+            Dir::W if lo.y == m.lo.y => *fb = true,
+            Dir::E if lo.y == m.hi.y => *ft = true,
+            Dir::N if lo.x == m.lo.x => *fl = true,
+            Dir::S if lo.x == m.hi.x => *fr = true,
+            _ => {}
+        }
+    } else {
+        match e.dir {
+            Dir::W if lo.y >= m.lo.y && lo.y < m.hi.y && lo.x > m.lo.x && hi.x < m.hi.x => {
+                *fb = true;
+            }
+            Dir::E if lo.y > m.lo.y && lo.y <= m.hi.y && hi.x > m.lo.x && lo.x < m.hi.x => {
+                *ft = true;
+            }
+            Dir::N if lo.x >= m.lo.x && lo.x < m.hi.x && hi.y > m.lo.y && lo.y < m.hi.y => {
+                *fl = true;
+            }
+            Dir::S if lo.x > m.lo.x && lo.x <= m.hi.x && lo.y > m.lo.y && hi.y < m.hi.y => {
+                *fr = true;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// True when the sides found are the two that `kind` asks for (0 along y, 1 along x, 2 either).
+pub(crate) fn faced([fb, ft, fl, fr]: [bool; 4], kind: u8) -> bool {
+    ((kind == 0 || kind == 2) && fb && ft) || ((kind == 1 || kind == 2) && fl && fr)
+}
+
+/// The side of a rectangle towards another across a gap, for [`FacingSide::line_end`].
+pub(crate) struct FacingSide {
+    axis: Axis,
+    dir: Dir,
+    at: i32,
+    lo: i32,
+    hi: i32,
+    /// The point of the side nearest to the other rectangle.
+    pub(crate) near: Point,
+}
+
+impl FacingSide {
+    /// The side of `r` towards `other` across a gap along `axis`.
+    pub(crate) fn new(r: Rect, other: Rect, axis: Axis) -> FacingSide {
+        // The side of `r` towards `other`, its direction on a boundary (the polygon on its
+        // left) and the extent of the side.
+        let (dir, at, lo, hi) = match axis {
+            Axis::X if r.hi.x <= other.lo.x => (Dir::N, r.hi.x, r.lo.y, r.hi.y),
+            Axis::X => (Dir::S, r.lo.x, r.lo.y, r.hi.y),
+            Axis::Y if r.hi.y <= other.lo.y => (Dir::W, r.hi.y, r.lo.x, r.hi.x),
+            Axis::Y => (Dir::E, r.lo.y, r.lo.x, r.hi.x),
+        };
+        let near = match axis {
+            Axis::X => Point {
+                x: at,
+                y: other.lo.y.clamp(lo, hi),
+            },
+            Axis::Y => Point {
+                x: other.lo.x.clamp(lo, hi),
+                y: at,
+            },
+        };
+        FacingSide {
+            axis,
+            dir,
+            at,
+            lo,
+            hi,
+            near,
+        }
+    }
+
+    /// The line end that `e` is when it holds the whole side.
+    pub(crate) fn line_end(&self, e: &Edge) -> Option<FacingEdge> {
+        let (a, b) = e.ends();
+        let (line, from, to) = match self.axis {
+            Axis::X => (a.x, a.y, b.y),
+            Axis::Y => (a.y, a.x, b.x),
+        };
+        (e.dir == self.dir
+            && line == self.at
+            && from <= self.lo
+            && to >= self.hi
+            && e.convex_a
+            && e.convex_b)
+            .then(|| FacingEdge::LineEnd(e.len()))
+    }
+}
+
 /// The extent of `r` along `axis`.
 fn extent(r: Rect, axis: Axis) -> i64 {
     match axis {
@@ -159,6 +258,24 @@ pub(crate) fn pair(owners: (Owner, Owner)) -> [Option<Owner>; 2] {
 }
 
 impl Engine {
+    /// The masks of the shapes of `owner` on `layer` that share area with `r`.
+    pub(crate) fn masks_at(&self, layer: u16, owner: Owner, r: Rect) -> Masks {
+        let mut out = 0;
+        self.for_shapes(layer, r, |s| {
+            let s = self.shapes[s as usize];
+            if s.owner == owner && overlaps(s.rect, r) {
+                out |= mask_bit(s.mask);
+            }
+            ControlFlow::Continue(())
+        });
+        out
+    }
+
+    /// [`Engine::masks_at`] of the metal about the point `p`, such as a corner.
+    pub(crate) fn masks_near(&self, layer: u16, owner: Owner, p: Point) -> Masks {
+        self.masks_at(layer, owner, grow(Rect { lo: p, hi: p }, 1))
+    }
+
     /// Every violation whose owning point lies in `region` (half open), sorted.
     #[must_use]
     pub fn check_region(&self, region: Rect) -> Vec<Violation> {
@@ -229,7 +346,10 @@ impl Engine {
                     }
                 }
                 LayerKind::Cut => self.check_cut(layer, region, &mut out),
-                _ => {}
+                _ => continue,
+            }
+            if t.masks > 1 {
+                self.unmasked(layer, region, &mut out);
             }
         }
         crate::violation::canonical(&mut out);
@@ -250,7 +370,7 @@ impl Engine {
     }
 
     /// The pairs of `mrs` closer than `halo` in both directions, each once.
-    fn pairs(mrs: &mut [Mr], halo: i64, mut f: impl FnMut(&Mr, &Mr)) {
+    pub(crate) fn pairs(mrs: &mut [Mr], halo: i64, mut f: impl FnMut(&Mr, &Mr)) {
         mrs.sort_by_key(|m| (m.piece.rect.lo.x, m.id()));
         for i in 0..mrs.len() {
             let a = mrs[i];
@@ -294,6 +414,13 @@ impl Engine {
         let mut polys: Vec<u32> = mrs.iter().map(|m| m.poly).collect();
         polys.sort_unstable();
         polys.dedup();
+        if self.tech.layers[l]
+            .tables
+            .as_ref()
+            .is_some_and(|x| x.masked)
+        {
+            self.same_mask_spacing(layer, region, &polys, q, out);
+        }
         for p in polys {
             let poly = &self.polys[p as usize];
             if local {
@@ -387,7 +514,7 @@ impl Engine {
 
     /// The reference checker's "has route": the part of `m` within its width of `marker` is
     /// not all fixed.
-    fn has_route(&self, layer: u16, m: &Mr, marker: Rect) -> bool {
+    pub(crate) fn has_route(&self, layer: u16, m: &Mr, marker: Rect) -> bool {
         let Some(wr) = clip(grow(marker, m.width()), m.piece.rect) else {
             return false;
         };
@@ -397,44 +524,16 @@ impl Engine {
     /// The reference checker's true-edge condition: the sides of `marker` that face the two
     /// shapes are edges of their polygons.
     fn has_poly_edge(&self, layer: u16, a: &Mr, b: &Mr, marker: Rect, kind: u8, prl: i64) -> bool {
-        let (mut fb, mut ft, mut fl, mut fr) = (false, false, false, false);
+        let mut sides = [false; 4];
         self.for_edges(layer, marker, |p, li, k| {
             let o = self.polys[p as usize].owner;
             if o != a.owner && o != b.owner {
                 return;
             }
             let e = self.polys[p as usize].geom.loops[li as usize][k as usize];
-            // The reference checker reads an edge by its start and end, not by its lower and upper
-            // end.
-            let (lo, hi) = (e.a, e.b);
-            let m = marker;
-            if prl <= 0 {
-                match e.dir {
-                    Dir::W if lo.y == m.lo.y => fb = true,
-                    Dir::E if lo.y == m.hi.y => ft = true,
-                    Dir::N if lo.x == m.lo.x => fl = true,
-                    Dir::S if lo.x == m.hi.x => fr = true,
-                    _ => {}
-                }
-            } else {
-                match e.dir {
-                    Dir::W if lo.y >= m.lo.y && lo.y < m.hi.y && lo.x > m.lo.x && hi.x < m.hi.x => {
-                        fb = true;
-                    }
-                    Dir::E if lo.y > m.lo.y && lo.y <= m.hi.y && hi.x > m.lo.x && lo.x < m.hi.x => {
-                        ft = true;
-                    }
-                    Dir::N if lo.x >= m.lo.x && lo.x < m.hi.x && hi.y > m.lo.y && lo.y < m.hi.y => {
-                        fl = true;
-                    }
-                    Dir::S if lo.x > m.lo.x && lo.x <= m.hi.x && lo.y > m.lo.y && hi.y < m.hi.y => {
-                        fr = true;
-                    }
-                    _ => {}
-                }
-            }
+            marker_sides(&e, marker, prl, &mut sides);
         });
-        ((kind == 0 || kind == 2) && fb && ft) || ((kind == 1 || kind == 2) && fl && fr)
+        faced(sides, kind)
     }
 
     fn metal_pair(&self, layer: u16, a: &Mr, b: &Mr) -> Option<Violation> {
@@ -492,7 +591,13 @@ impl Engine {
             });
         }
         let prl = px.max(py);
-        let measure = self.too_close(layer, a, b, [(dx, px), (dy, py)])?;
+        let measure = self.too_close(
+            layer,
+            (a, b),
+            [(dx, px), (dy, py)],
+            None,
+            &|m, other, axis| self.facing_edge(layer, m, other, axis),
+        )?;
         let kind = if prl <= 0 { 2 } else { u8::from(dx != 0) };
         if !self.has_poly_edge(layer, a, b, marker, kind, prl) {
             return None;
@@ -526,7 +631,16 @@ impl Engine {
 
     /// The measure of the spacing violation between `a` and `b`, which are apart: `gaps` holds
     /// per axis the gap and the overlap. Each axis with a gap is asked about on its own.
-    fn too_close(&self, layer: u16, a: &Mr, b: &Mr, gaps: [(i64, i64); 2]) -> Option<Measure> {
+    /// `mask` is the mask both are known to be of; `facing` gives the edge of one towards the
+    /// other.
+    pub(crate) fn too_close(
+        &self,
+        layer: u16,
+        (a, b): (&Mr, &Mr),
+        gaps: [(i64, i64); 2],
+        mask: Mask,
+        facing: &dyn Fn(&Mr, &Mr, Axis) -> FacingEdge,
+    ) -> Option<Measure> {
         let l = layer as usize;
         let t = &self.tech.layers[l];
         let [(dx, px), (dy, py)] = gaps;
@@ -556,6 +670,7 @@ impl Engine {
                 run: Some(overlap),
                 gap: Some(along),
                 different,
+                mask: [mask, mask],
             };
             let mut r = self.tech.spacing(l, &q);
             // Unknown edges ask for no less than any edge, so the edges of the polygons are
@@ -563,10 +678,7 @@ impl Engine {
             if (distance2 < r.euclid * r.euclid || along < r.maxxy)
                 && t.tables.as_ref().is_some_and(|x| x.except_eol)
             {
-                q.edge = [
-                    self.facing_edge(layer, a, b, axis),
-                    self.facing_edge(layer, b, a, axis),
-                ];
+                q.edge = [facing(a, b, axis), facing(b, a, axis)];
                 r = self.tech.spacing(l, &q);
             }
             if distance2 < r.euclid * r.euclid {
@@ -585,42 +697,22 @@ impl Engine {
     /// The edge of the rectangle of `m` that faces `other` across a gap along `axis`, as an
     /// edge of its polygon.
     fn facing_edge(&self, layer: u16, m: &Mr, other: &Mr, axis: Axis) -> FacingEdge {
-        let r = m.piece.rect;
-        // The side of `r` towards `other`, its direction on a boundary (the polygon on its
-        // left) and the extent of the side.
-        let (dir, at, lo, hi) = match axis {
-            Axis::X if r.hi.x <= other.piece.rect.lo.x => (Dir::N, r.hi.x, r.lo.y, r.hi.y),
-            Axis::X => (Dir::S, r.lo.x, r.lo.y, r.hi.y),
-            Axis::Y if r.hi.y <= other.piece.rect.lo.y => (Dir::W, r.hi.y, r.lo.x, r.hi.x),
-            Axis::Y => (Dir::E, r.lo.y, r.lo.x, r.hi.x),
-        };
+        let side = FacingSide::new(m.piece.rect, other.piece.rect, axis);
         // The edge holds the whole side, so it holds the point of the side nearest to `other`.
         // A query along the side would leave a local engine for a long shape, and the window
         // would be built again.
-        let near = match axis {
-            Axis::X => Point {
-                x: at,
-                y: other.piece.rect.lo.y.clamp(lo, hi),
-            },
-            Axis::Y => Point {
-                x: other.piece.rect.lo.x.clamp(lo, hi),
-                y: at,
-            },
+        let point = Rect {
+            lo: side.near,
+            hi: side.near,
         };
-        let point = Rect { lo: near, hi: near };
         let mut found = FacingEdge::NoLineEnd;
         self.for_edges(layer, point, |p, li, k| {
             if p != m.poly {
                 return;
             }
             let e = self.polys[p as usize].geom.loops[li as usize][k as usize];
-            let (a, b) = e.ends();
-            let (line, from, to) = match axis {
-                Axis::X => (a.x, a.y, b.y),
-                Axis::Y => (a.y, a.x, b.x),
-            };
-            if e.dir == dir && line == at && from <= lo && to >= hi && e.convex_a && e.convex_b {
-                found = FacingEdge::LineEnd(e.len());
+            if let Some(x) = side.line_end(&e) {
+                found = x;
             }
         });
         found
@@ -711,7 +803,12 @@ impl Engine {
         }
         // The polygon has a shape in the scope (`active`), also when that shape lies wholly on
         // fixed ones and every edge is fixed.
-        if let Some(a) = t.required_area(&p.geom)
+        let masks = (t.masks > 1).then(|| {
+            p.shapes
+                .iter()
+                .fold(0, |m, &s| m | mask_bit(self.shapes[s as usize].mask))
+        });
+        if let Some(a) = t.required_area(&p.geom, masks)
             && p.geom.area < a
         {
             push(
@@ -831,6 +928,8 @@ impl Engine {
                     continue;
                 }
                 let same = self.one_net((l, a), (below, b));
+                let same_mask = self.tech.layers[l].masks > 1
+                    && self.masks_at(layer, a.owner, ra) & self.masks_at(nb, b.owner, rb) != 0;
                 let overhang = |side| {
                     let net = self.cut_net(l, ra, a.owner);
                     self.cut_overhang(l, side, ra, a.owner, net)
@@ -839,6 +938,7 @@ impl Engine {
                     (l, ra),
                     (below, rb),
                     same,
+                    same_mask,
                     || self.same_metal(l, ra, rb),
                     overhang,
                 ) {
@@ -1004,7 +1104,7 @@ impl Engine {
     /// Whether an obstruction shape of a cut layer is a cut: it has the size of a cut class of
     /// the layer, or, on a layer without classes, the cut size of the layer (`WIDTH`) on both
     /// sides. Any other rectangle blocks the layer. With no size known, no shape is one.
-    fn is_real_cut(&self, l: usize, r: Rect) -> bool {
+    pub(crate) fn is_real_cut(&self, l: usize, r: Rect) -> bool {
         let t = &self.tech.layers[l];
         if t.cut_classes.is_empty() {
             let width = i64::from(t.width);
@@ -1104,7 +1204,9 @@ impl Engine {
                     });
                 }
             }
-            if self.cut_tables(l, ra, rb, same) {
+            let same_mask = self.tech.layers[l].masks > 1
+                && self.masks_at(layer, a.owner, ra) & self.masks_at(layer, b.owner, rb) != 0;
+            if self.cut_tables(l, ra, rb, same, same_mask) {
                 out.push(Violation {
                     layer,
                     rect: marker,
@@ -1202,6 +1304,23 @@ impl CutFacts for EngineFacts<'_> {
                 Some(Owner::FloatingPower | Owner::FloatingGround) => true,
                 _ => false,
             }
+    }
+
+    fn metal_masks(&self, side: EnclosureSide, i: usize) -> Masks {
+        let (c, owner) = (self.cuts[i].piece.rect, self.cuts[i].owner);
+        let (below, above) = self.engine.tech.cut_neighbours(self.l);
+        let nb = match side {
+            EnclosureSide::Below => below,
+            EnclosureSide::Above => above,
+        };
+        let Some(Ok(nb)) = nb.map(u16::try_from) else {
+            return 0;
+        };
+        // The metal that holds the cut is its owner's or, for an obstruction cut, its net's.
+        let net = self.net(i).filter(|&n| n != owner);
+        std::iter::once(owner)
+            .chain(net)
+            .fold(0, |m, o| m | self.engine.masks_at(nb, o, c))
     }
 
     fn share_metal(&self, side: EnclosureSide, i: usize, j: usize) -> bool {

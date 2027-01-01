@@ -29,6 +29,7 @@ use crate::tables::{
     BlockageKind, BusKind, InstOrigin, MasterRef, NO_BIT, NO_GROUP, NO_LAYER, PlaceStatus, PortDir,
     RegionKind, TrackDir, canonical_place, canonical_step, is_normalised,
 };
+use crate::tracks::TrackPattern;
 
 /// A pending set of changes. It works on a copy of the design, so readers never see it.
 ///
@@ -1555,11 +1556,39 @@ impl<'a> Txn<'a> {
         count: u32,
         step: Dbu,
     ) -> Result<TrackId, DbError> {
+        let pattern = TrackPattern {
+            start,
+            count,
+            step,
+            mask: None,
+        };
+        self.add_track_pattern(layer, dir, &pattern)
+    }
+
+    /// Adds the tracks of `pattern` on `layer`, with its mask data.
+    ///
+    /// # Errors
+    /// As [`Txn::add_track`].
+    pub fn add_track_pattern(
+        &mut self,
+        layer: LayerId,
+        dir: TrackDir,
+        pattern: &TrackPattern,
+    ) -> Result<TrackId, DbError> {
+        let TrackPattern {
+            start,
+            count,
+            step,
+            mask,
+        } = *pattern;
         self.check_layer(layer)?;
         while self.design.tracks.len() < self.db.hwm.tracks {
             self.design.tracks.push_tombstone();
         }
-        let id = self.design.tracks.push(layer, dir, start, count, step);
+        let id = self
+            .design
+            .tracks
+            .push(layer, dir, start, count, step, mask);
         self.db.hwm.tracks = id.raw() + 1;
         self.ops.push(Op::AddTrack {
             layer,
@@ -1567,6 +1596,7 @@ impl<'a> Txn<'a> {
             start,
             count,
             step,
+            mask,
             id,
         });
         Ok(id)
