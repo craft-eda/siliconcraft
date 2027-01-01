@@ -121,6 +121,7 @@ endmodule
 # CHECK-NEXT: endmodule
 # CHECK: // diag OPT0164: round 1 of the restructuring made no edit: every one of 1 regions has the cells its cover gives; the rounds end
 # CHECK: // diag OPT0146: 1 roots with a slack of 0 or more keep their trees: only failing roots are rebuffered
-# CHECK-NEXT: // diag OPT0262: repair round 1 after the restructuring built the buffer trees of the roots below slack 0 again before its repair: 1 roots got a new tree, 3 buffers out, 1 in, 0 drivers resized, buffer area +3.754 um2
+# CHECK-NEXT: // diag OPT0090: `opt.restructure` left net `y0` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK: // diag OPT0262: repair round 1 after the restructuring built the buffer trees of the roots below slack 0 again before its repair: 1 roots got a new tree, 3 buffers out, 1 in, 0 drivers resized, buffer area +3.754 um2
 # CHECK: // diag OPT0256: repair round 1 after the restructuring built the buffer trees of the roots below slack 0 again and ran the design-rule repair and the setup repair again: worst slack -992.665 -> -233.760 ps, total negative slack -8297.020 -> -1705.273 ps, area 63.811 -> 82.579 um2; the round is kept
 # CHECK: // diag OPT0257: repair round 2 after the restructuring ran the design-rule repair and the setup repair again: worst slack -233.760 -> -233.760 ps, total negative slack -1705.273 -> -1705.273 ps, area 82.579 -> 82.579 um2; not better: the round is taken back and the repair rounds end

@@ -642,5 +642,52 @@ endmodule
 # CHECK-NEXT: // diag TIM0452: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 # CHECK-NEXT: // diag OPT0010: 1 nets driven from the clock network are not rebuffered
 # CHECK-NEXT: // diag OPT0098: 2 input ports have no driving cell, such as `a`; their nets are not rebuffered
-# CHECK-NEXT: // diag OPT0099: 48 nets drive an output port, such as `ys0`; they are not rebuffered
 # CHECK-NEXT: // diag OPT0097: 2 roots rebuffered, 0 kept, 0 trees above `opt.buffer.dp_sinks` = 64 (0 of them rebuffered), 51 nets left out for other reasons; 0 buffers out, 2 in; largest gains in the slack frame: `wc` 242.3 ps, `ws` 226.5 ps
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `ys0` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `ys1` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `ys2` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `ys3` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `ys4` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `ys5` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `ys6` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `ys7` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `ys8` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `ys9` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `ys10` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `ys11` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `ys12` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `ys13` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `ys14` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `ys15` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `ys16` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `ys17` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `ys18` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `ys19` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `ys20` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `ys21` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `ys22` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `ys23` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `yc0` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `yc1` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `yc2` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `yc3` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `yc4` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `yc5` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `yc6` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `yc7` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `yc8` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `yc9` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `yc10` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `yc11` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `yc12` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `yc13` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `yc14` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `yc15` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `yc16` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `yc17` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `yc18` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `yc19` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `yc20` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `yc21` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `yc22` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
+# CHECK-NEXT: // diag OPT0090: `rebuffer` left net `yc23` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no buffer was made
