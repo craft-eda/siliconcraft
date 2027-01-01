@@ -462,6 +462,22 @@ sc_api::knobs! {
 }
 
 sc_api::knobs! {
+    /// Knobs of the pass `expand_booth`.
+    pub struct ExpandBoothKnobs in "synth.word.expand_booth" {
+        /// Write a product of two factors that are no constants as the rows of its radix-4
+        /// Booth digits (MacSorley 1961), plain terms of a `macc`, where the choice of
+        /// `min_saved_stages` takes it. Off, the pass changes nothing and the lowering keeps
+        /// the AND rows of each product.
+        rows: bool = false, any, proposed, experimental, semantic;
+        /// The fewest stages of the Dadda tree of its sum (Dadda 1965) that a product must
+        /// save to be written as Booth rows: the stages of the height with the AND rows minus
+        /// the stages of the height with the digits and the row of their signs. 0 takes every
+        /// product.
+        min_saved_stages: i64 = 1, range(0, 16), proposed, experimental, semantic;
+    }
+}
+
+sc_api::knobs! {
     /// Knobs of the clock gate insertion.
     pub struct ClockGateKnobs in "synth.clock_gating" {
         /// Insert clock gates in front of registers that share a clock and an enable. On, the
@@ -546,6 +562,7 @@ pub fn dev_knob_defs() -> Vec<sc_api::knob::KnobDef> {
     v.extend(ExpandArrayGetKnobs::defs());
     v.extend(ExpandShiftxKnobs::defs());
     v.extend(CsaMergeKnobs::defs());
+    v.extend(ExpandBoothKnobs::defs());
     v.extend(RunSelfCheck::defs().into_iter().map(|mut d| {
         d.default = KnobValue::Bool(true);
         d
@@ -570,6 +587,7 @@ mod tests {
         v.extend(ExpandArrayGetKnobs::defs());
         v.extend(ExpandShiftxKnobs::defs());
         v.extend(CsaMergeKnobs::defs());
+        v.extend(ExpandBoothKnobs::defs());
         v
     }
 

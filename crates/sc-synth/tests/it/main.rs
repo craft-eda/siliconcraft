@@ -29,6 +29,7 @@ mod delay;
 mod equiv_record;
 mod exact;
 mod expand_array_get;
+mod expand_booth;
 mod expand_shiftx;
 mod ff_extract;
 mod flat_sweep;

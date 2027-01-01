@@ -36,6 +36,7 @@ pub mod datapath;
 pub mod equiv_record;
 pub mod exact;
 pub mod expand_array_get;
+pub mod expand_booth;
 pub mod expand_mul;
 pub mod expand_shiftx;
 pub mod ff_extract;
@@ -121,6 +122,7 @@ pub use expand_array_get::{
     ExpandArrayGet, ExpandCfg, ExpandCounts, ExpandEvidence, ExpandFault, ExpandRefinement,
     MechOpts, MechShape, mech,
 };
+pub use expand_booth::{BoothCfg, BoothCounts, BoothFault, ExpandBooth, expand_booth};
 pub use expand_mul::{ExpandMul, MulCounts, MulFault};
 pub use expand_shiftx::{ExpandShiftx, ShiftxCfg, ShiftxFault};
 pub use expand_xor::{ExpandXor, ExpandXorFault, ExpandXorReport};
@@ -141,8 +143,8 @@ pub use inline_pass::{BoundaryPins, Inline, InlineOut, PlanRegions, boundary_pin
 pub use insert_ties::{InsertTies, TieFault, TieKnobs, TiesReport};
 pub use knobs::{
     ClockGateKnobs, CsaMergeKnobs, DatapathKnobs, DftKnobs, EquivPortKnobs, ExpandArrayGetKnobs,
-    ExpandShiftxKnobs, LogicOptKnobs, MapKnobs, RunSelfCheck, SynthKnobs, WireTrialKnobs,
-    WordPassKnobs, dev_knob_defs, self_check_on,
+    ExpandBoothKnobs, ExpandShiftxKnobs, LogicOptKnobs, MapKnobs, RunSelfCheck, SynthKnobs,
+    WireTrialKnobs, WordPassKnobs, dev_knob_defs, self_check_on,
 };
 pub use legalize_dff::{
     DffFault, DffReport, HoldEvidence, LegalizeDff, LegalizeRefinement, carriers_of,

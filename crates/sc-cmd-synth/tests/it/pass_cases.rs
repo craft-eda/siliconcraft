@@ -428,6 +428,13 @@ const FAULT_ENUMS: &[FaultEnum] = &[
         pass: "expand_mul",
     },
     FaultEnum {
+        name: "BoothFault",
+        file: "crates/sc-synth/src/expand_booth.rs",
+        group: "expand_booth",
+        prefix: "",
+        pass: "expand_booth",
+    },
+    FaultEnum {
         name: "PredecodeFault",
         file: "crates/sc-synth/src/predecode.rs",
         group: "predecode",
