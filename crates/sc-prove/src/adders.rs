@@ -25,7 +25,7 @@ use sc_kernel::{map_range, sort_by_key};
 use crate::ProveError;
 use crate::cone::{Cone, Lit};
 use crate::patterns::{Patterns, keyed};
-use crate::shared::Word;
+use crate::shared::{Carries, Word};
 use crate::sim::Sim;
 use crate::word::Output;
 
@@ -533,8 +533,9 @@ impl<'a> Adders<'a> {
     ///
     /// Each bit comes with a literal of the second side that has its values. The complements of the
     /// bits are such that a carry goes from bit to bit with one sign. Words whose bits are all
-    /// merged are left out, but for those with an open carry inside, which `carries` asks for.
-    pub(crate) fn words(&self, carries: bool) -> Vec<Chain> {
+    /// merged are left out, but for those with an open carry inside with [`Carries::All`].
+    pub(crate) fn words(&self, carries: Carries) -> Vec<Chain> {
+        let is_all = carries == Carries::All;
         let first = &self.sides[0];
         let partners = |n: u32| {
             let all = self.members.get(&self.class[n as usize].0).into_iter();
@@ -560,7 +561,7 @@ impl<'a> Adders<'a> {
             });
             let mut own = own.map(|&c| first.facts[c as usize].out.node());
             let open = |c: u32| partners(c).any(|m| m != c);
-            !self.logic.has(n, 1) || (carries || next[&n].is_empty()) && own.any(open)
+            !self.logic.has(n, 1) || (is_all || next[&n].is_empty()) && own.any(open)
         };
         let open = order.iter().filter(|&&n| is_open(n));
         let open: Vec<u32> = open.copied().collect();
@@ -588,12 +589,12 @@ impl<'a> Adders<'a> {
         for chain in chains {
             let (bits, open) = self.bits(&chain, partners);
             // A carry inside the chain that is not merged is the top bit of the word below it.
-            let open = open.into_iter().filter(|_| carries);
+            let open = open.into_iter().filter(|_| carries != Carries::None);
             let open = open.filter(|(i, _)| (MIN_BITS..=bits.len() + 1).contains(&(i + 1)));
             let inner = open.map(|(i, c)| [&bits[..i], &[c]].concat()).collect();
             out.push(Chain { bits, inner });
         }
-        out.retain(|c: &Chain| !c.inner.is_empty() || c.bits.iter().any(|[x, y]| x != y));
+        out.retain(|c: &Chain| is_all && !c.inner.is_empty() || c.bits.iter().any(|[x, y]| x != y));
         out
     }
 
@@ -1302,7 +1303,7 @@ mod tests {
         roots.push(last.node());
         let logic = Logic::new(&c, &vec![true; c.len()], |l| l, roots.into_iter());
         let adders = Adders::new(&logic, (1, &[]), &|_| 0).unwrap();
-        adders.words(false).len()
+        adders.words(Carries::None).len()
     }
 
     #[test]

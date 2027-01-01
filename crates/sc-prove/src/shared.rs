@@ -84,11 +84,12 @@ use alone::Alone;
 pub enum Carries {
     /// None.
     None,
-    /// Those that an open goal still reads once the bits of the word are merged. The top carry of a product
-    /// that selects what is over it is one, and a word that nothing but its bits reads has none. So these
-    /// cost little.
+    /// Those that an open goal still reads once the bits of their word are merged, of the words that are
+    /// asked anyway. The top carry of a product that selects what is over it is one, and a word that nothing
+    /// but its bits reads has none. So these cost little.
     Read,
-    /// All. A wide word can cost many times more: it is for claims that are worth much effort.
+    /// All, also those of words whose bits are merged already. A wide word can cost many times more: it is for
+    /// claims that are worth much effort.
     All,
 }
 
@@ -202,8 +203,9 @@ const LOW: u64 = 10;
 /// search where most of a design waits: a multiply-add of 53 bits has 60000 gates.
 const NEAR: usize = 1 << 16;
 
-/// The part of a large cone that is taken instead. A design with many units that wait has a share for each.
-const NEAR_PART: usize = 8;
+/// The nodes for each open pair, when there are many pairs. A design with many equal units has as many pairs
+/// in each, and the top bits of a word are some levels over its first open pair.
+const NEAR_PAIR: usize = 64;
 
 /// The nodes of the first side with the values of one of them that are taken too: the top bit of a
 /// product agrees with several nodes on nearly every pattern.
@@ -2016,16 +2018,16 @@ impl<'a> Run<'a> {
                 let [a, b] = bit.map(|l| self.canon(of(l)));
                 a == b
             };
+            let is_all = self.shared.carries == Carries::All;
             let is_open = |c: &Chain| {
-                let carries = c.inner.iter().filter_map(|w| w.last());
+                let carries = c.inner.iter().filter(|_| is_all).filter_map(|w| w.last());
                 !c.bits.iter().chain(carries).all(is_known)
             };
-            let (words, inner): (Vec<Bits>, Vec<Vec<Bits>>) =
-                { adders.words(self.shared.carries != Carries::None) }
-                    .into_iter()
-                    .filter(is_open)
-                    .map(|c| (c.bits, c.inner))
-                    .unzip();
+            let (words, inner): (Vec<Bits>, Vec<Vec<Bits>>) = { adders.words(self.shared.carries) }
+                .into_iter()
+                .filter(is_open)
+                .map(|c| (c.bits, c.inner))
+                .unzip();
             let (mut found, cex) =
                 self.prove_words(&words, (&adders, &read, from), after, false)?;
             // The carries inside the words that hold.
@@ -2266,7 +2268,7 @@ impl<'a> Run<'a> {
         let open = |&n: &u32| self.open[n as usize] && !self.is_replaced(n);
         let mut now: Vec<u32> = live.iter().copied().filter(open).collect();
         let mut out = Vec::new();
-        let most = NEAR.max(self.cone.len() / NEAR_PART);
+        let most = NEAR.max(now.len() * NEAR_PAIR);
         while !now.is_empty() && out.len() < most {
             let mut next = Vec::new();
             for n in now {
@@ -2481,20 +2483,25 @@ mod tests {
 
     use super::*;
 
-    /// The nodes over an open pair that are searched for words grow with the cone: in a design with many
-    /// units the top of each word is near some pair.
+    /// The nodes that are searched for words grow with the open pairs: in a design with many units each pair
+    /// has the logic over it.
     #[test]
-    fn a_large_cone_has_more_nodes_near_its_open_pairs() {
-        let taken = |gates: usize| {
-            let mut c = Cone::new(2, gates);
-            let x = [0, 1].map(|i| c.leaf(i).unwrap());
+    fn many_open_pairs_have_more_nodes_near_them() {
+        const LEVELS: usize = 2 * NEAR_PAIR;
+        let taken = |pairs: usize| {
+            let leaves = node(pairs + 1);
+            let mut c = Cone::new(leaves, pairs * LEVELS);
+            let x: Vec<Lit> = (0..leaves).map(|i| c.leaf(i).unwrap()).collect();
             c.second_side();
-            let mut l = c.and(x[0], x[1]).unwrap();
-            let open = l.node();
-            for k in 1..gates {
-                l = c.and(!l, x[k % 2]).unwrap();
+            let (mut open, mut goals) = (Vec::new(), Vec::new());
+            for k in 0..pairs {
+                let mut l = c.and(x[k], x[k + 1]).unwrap();
+                open.push(l.node());
+                for i in 1..LEVELS {
+                    l = c.and(!l, x[k + i % 2]).unwrap();
+                }
+                goals.push(Goal::Equal(x[k], l));
             }
-            let goals = [Goal::Equal(x[0], l)];
             let opts = ProveOpts {
                 sim_words: 1,
                 budget: Budget::conflicts(1),
@@ -2513,11 +2520,14 @@ mod tests {
             };
             let (shared, job) = (SharedOpts::default(), Job::default());
             let mut run = Run::new(&task, &shared, &job).unwrap();
-            run.open[open as usize] = true;
-            run.near_open(&[open]).len()
+            for &n in &open {
+                run.open[n as usize] = true;
+            }
+            run.near_open(&open).len()
         };
-        assert_eq!(taken(2 * NEAR), NEAR);
-        assert_eq!(taken(NEAR_PART * NEAR * 2), 2 * NEAR);
+        let many = 4 * NEAR / NEAR_PAIR;
+        assert_eq!(taken(1), LEVELS);
+        assert_eq!(taken(many), many * NEAR_PAIR);
     }
 
     #[test]
