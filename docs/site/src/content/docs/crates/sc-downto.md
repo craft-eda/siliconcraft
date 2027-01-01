@@ -112,7 +112,7 @@ The lowering refuses two uses that `exchange` maps: a concurrent assignment to a
 | Process with a clock | `reg`, with `not` on the clock for a falling edge. An enable is a `mux` with the value of the register; a synchronous reset is a `mux` of the data |
 | Asynchronous set and reset | `rst async` with the constant value. The bits that other branches set are registers of their own |
 | Level without an assignment on every path | `latch` |
-| Variable that is read before it is assigned | `reg` or `latch` with the name `p<N>$<variable>`, where N is the number of process statements before its process |
+| Variable that is read before it is assigned | `reg` or `latch` with the name `p<N>$<variable>`, where N is the number of process statements before its process in the order of elaboration |
 | Array in a register | `reg` of an array type; a write at an index that is not static is `array_inject`, and with an index outside the array it changes nothing. A record with an array in it is a register for each element |
 | Index that is not static | `array_get`, or a shift for an element of a vector |
 | Predefined operators, `std_logic_1164`, `numeric_std`, `numeric_bit` | Ops, with the meaning of the package body |
@@ -135,7 +135,9 @@ A division by a constant 0 has an undefined result (note). The wait before the f
 
 A register or latch starts unknown, so a given initial value of one has no effect (note). One that no path assigns keeps its initial value and is a constant. A metavalue as an asynchronous value is 0 (note). A clock that the design drives has a note: simulation orders it after the signal that it is made from, by delta cycles, and the logic does not.
 
-The name of a register or latch lists the declared bits that it holds, with the labels of the blocks around the declaration before it, as `exchange` names them: `gen_0$q[7:0]`. A label can read as another block or as the number of a process, such as a block `gen_0` beside the first block of a generate statement `gen`. Of two stores with one name the first declaration keeps it, and the other one is a copy: `gen_0$q_1[7:0]`.
+The name of a register or latch lists the declared bits that it holds, with the labels of the blocks around the declaration before it, as `exchange` names them: `gen_0$q[7:0]`. A label can read as another block or as the number of a process, such as a block `gen_0` beside the first block of a generate statement `gen`. Of two stores with one name the first in the order of elaboration keeps it, and the other one is a copy: `gen_0$q_1[7:0]`.
+
+In the order of elaboration the processes of a block, with their variables, come before the blocks in it, wherever they are in the text.
 
 `word` refuses, with the construct and its place:
 

@@ -591,8 +591,8 @@ fn a_store_has_the_declared_name_of_its_bits() {
     );
 }
 
-/// A label can read as the number of a process or of a generated block. The first declaration has
-/// the name then, and the others that of a copy that nothing else has.
+/// A label can read as the number of a process or of a generated block. The first one in
+/// the order of elaboration has the name then, and the others that of a copy that nothing else has.
 #[test]
 fn two_stores_with_the_same_name_get_names_of_their_own() {
     let process = |target: &str, value: &str| {
