@@ -1189,6 +1189,7 @@ impl Timer {
         // Which clocks are propagated; their members get wire models.
         let clock_modes = crate::prop::clock::ClockModes::new(&res, &knobs.clocks);
         clk.propagated = clock_modes.members(&clk, &res, nv);
+        clk.timed = clock_modes.timed(&clk, &clk.propagated);
         diags.extend(crate::prop::clock::mode_notes(
             &res,
             &clk,
@@ -2800,7 +2801,7 @@ impl Timer {
     pub fn arrival_stored(&mut self, v: VertexId, sc: Scenario) -> Result<PerTag, Diagnostic> {
         let s = self.one_scenario(sc)?;
         self.with_scenario(s, |t| {
-            if t.clk.is_ideal(v) {
+            if t.clk.is_member(v) {
                 return Ok(t.clock_pin_arrival(v));
             }
             Ok(t.per_tag(v, &t.sv[t.cur].vals.arrival))
@@ -2870,7 +2871,7 @@ impl Timer {
         let s = self.one_scenario(sc)?;
         self.with_scenario(s, |t| {
             t.forward_to(v)?;
-            if t.clk.is_ideal(v) {
+            if t.clk.is_member(v) {
                 return Ok(t.clock_pin_arrival(v));
             }
             Ok(t.per_tag(v, &t.sv[t.cur].vals.arrival))

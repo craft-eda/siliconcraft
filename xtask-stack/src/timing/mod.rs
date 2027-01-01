@@ -132,12 +132,6 @@ pub struct Limits {
     /// The endpoints that the references time and `siliconcraft` does not correlate, with the kind `siliconcraft`
     /// gives them.
     pub reference_only: Vec<RefOnly>,
-    /// The endpoints both timers time and read differently before placement, a known
-    /// divergence of the timer with its kind. They are left out of the maximum and must be
-    /// exactly the endpoints beyond the limit in force (`pre_max_abs_ps` in a plain run, the
-    /// `setup_max_abs_ps` or `hold_max_abs_ps` of the corner in a run with corners), each
-    /// within [`known_tolerance`] of its measured delta.
-    pub known_divergence: Vec<Divergence>,
     pub pre_max_abs_ps: f64,
     pub spef_median_abs_ps: f64,
     pub openroad_median_abs_ps: f64,
@@ -160,8 +154,6 @@ struct RawLimits {
     endpoints: Option<usize>,
     #[serde(default)]
     reference_only: Vec<RefOnly>,
-    #[serde(default)]
-    known_divergence: Vec<Divergence>,
     pre_max_abs_ps: Option<f64>,
     spef_median_abs_ps: Option<f64>,
     openroad_median_abs_ps: Option<f64>,
@@ -199,43 +191,11 @@ impl TryFrom<RawLimits> for Limits {
                 "{name}: missing `{key}` (only `to_measure` leaves out the numbers)"
             ));
         }
-        if let Some(d) = r
-            .known_divergence
-            .iter()
-            .find(|d| !DIVERGENCE_KINDS.contains(&d.kind.as_str()))
-        {
-            return Err(format!(
-                "{name}: known divergence of `{}` has the kind `{}`, one of {}",
-                d.endpoint,
-                d.kind,
-                DIVERGENCE_KINDS.join(", ")
-            ));
-        }
-        if let Some(d) = r
-            .known_divergence
-            .iter()
-            .find(|d| !DIVERGENCE_SIDES.contains(&d.side.as_str()))
-        {
-            return Err(format!(
-                "{name}: known divergence of `{}` has the side `{}`, one of {}",
-                d.endpoint,
-                d.side,
-                DIVERGENCE_SIDES.join(", ")
-            ));
-        }
-        if let Some(d) = r.known_divergence.iter().find(|d| d.measured_ps.is_empty()) {
-            return Err(format!(
-                "{name}: known divergence of `{}` has no `measured_ps` (the delta of each run, by \
-                 `plain` or the corner name)",
-                d.endpoint
-            ));
-        }
         Ok(Self {
             name: r.name,
             to_measure: r.to_measure,
             endpoints: r.endpoints.unwrap_or(0),
             reference_only: r.reference_only,
-            known_divergence: r.known_divergence,
             pre_max_abs_ps: r.pre_max_abs_ps.unwrap_or(0.0),
             spef_median_abs_ps: r.spef_median_abs_ps.unwrap_or(0.0),
             openroad_median_abs_ps: r.openroad_median_abs_ps.unwrap_or(0.0),
@@ -248,95 +208,31 @@ impl TryFrom<RawLimits> for Limits {
     }
 }
 
-/// An endpoint on which the timer and `OpenSTA` differ by more than 1 ps before placement, by a
-/// known cause.
-#[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
-pub struct Divergence {
-    pub endpoint: String,
-    /// One of [`DIVERGENCE_KINDS`].
-    pub kind: String,
-    /// The check that differs: `setup` (also in a plain run) or `hold` (runs with corners).
-    #[serde(default = "setup_side")]
-    pub side: String,
-    /// The measured delta (timer minus `OpenSTA`, ps) of each run that lists the endpoint:
-    /// `plain` for a run without corners, the corner name for a run with corners. A run
-    /// must stay within [`known_tolerance`] of it. Required: an entry without it is refused by
-    /// name when the limits are read.
-    #[serde(default)]
-    pub measured_ps: BTreeMap<String, f64>,
-}
-
-/// The sides of a known divergence.
-const DIVERGENCE_SIDES: [&str; 2] = ["setup", "hold"];
-
-/// The key of a run without corners in `measured_ps`.
-const PLAIN: &str = "plain";
-
-/// The tolerance of a known divergence around its measured delta: the larger of
-/// [`KNOWN_TOL_ABS_PS`] and [`KNOWN_TOL_REL`] of the measured value. A divergence of a known
-/// cause moves with the delay numbers (a library, a constraint file), so a fixed band would
-/// either fail on a pin change or let a second cause hide in a large delta; a tenth of the value
-/// is far below the size of the divergence (seconds of a clock period) and above the noise of
-/// the last digit.
-pub fn known_tolerance(measured: f64) -> f64 {
-    KNOWN_TOL_ABS_PS.max(KNOWN_TOL_REL * measured.abs())
-}
-
-const KNOWN_TOL_ABS_PS: f64 = 1.0;
-const KNOWN_TOL_REL: f64 = 0.1;
-
-fn setup_side() -> String {
-    "setup".to_owned()
-}
-
-/// The endpoints of the known divergences of a design, by check.
+/// The limits a run reads while it prints the pairs beyond them.
 #[derive(Debug, Default, Clone)]
-struct Known {
-    setup: BTreeSet<String>,
-    hold: BTreeSet<String>,
-    /// The limit of the plain run, `pre_max_abs_ps`: a pair beyond it is a divergence.
-    pre_limit: f64,
+struct Bounds {
+    /// The limit of the plain run before placement, `pre_max_abs_ps`.
+    pre: f64,
     /// The limits of the corners.
     corners: BTreeMap<String, CornerLimits>,
 }
 
-impl Known {
-    /// The known divergences of design `name` in the limits file.
+impl Bounds {
+    /// The limits of design `name` in the limits file.
     fn in_file(f: &LimitsFile, name: &str) -> Self {
         // A design without limits fails the gate before any number is read; the limit is 0 then.
         f.design
             .iter()
             .find(|l| l.name == name)
-            .map_or_else(Self::default, Self::of)
-    }
-
-    fn of(l: &Limits) -> Self {
-        let mut k = Self {
-            pre_limit: l.pre_max_abs_ps,
-            corners: l.corners.clone(),
-            ..Self::default()
-        };
-        for d in &l.known_divergence {
-            if d.side == "hold" {
-                k.hold.insert(d.endpoint.clone());
-            } else {
-                k.setup.insert(d.endpoint.clone());
-            }
-        }
-        k
+            .map_or_else(Self::default, |l| Self {
+                pre: l.pre_max_abs_ps,
+                corners: l.corners.clone(),
+            })
     }
 }
 
 /// The kind of a reference-only endpoint that `siliconcraft` does not check at all.
 const NO_CHECK: &str = "no_check";
-
-/// The kinds of a known divergence: a construct on which the timer reads the constraints
-/// differently from `OpenSTA`, and the endpoints it changes.
-/// `generated_clock_launch`: a generated clock on a register output also carries the data that
-/// the register launches with its master clock, so a path through it is timed from the master
-/// edge as well as from the generated clock (`cons/clocks.rs`, `keep_clock_paths`).
-const DIVERGENCE_KINDS: [&str; 1] = ["generated_clock_launch"];
 
 /// The refusal of a design whose limits are not measured, `None` when they are.
 fn not_measured(l: &Limits) -> Option<String> {
@@ -593,9 +489,6 @@ pub struct CornerResult {
     pub name: String,
     pub setup: Side,
     pub hold: Side,
-    /// The listed known divergences beyond the limit of this corner, with the delta in ps.
-    pub known_setup: Vec<(String, f64)>,
-    pub known_hold: Vec<(String, f64)>,
 }
 
 /// The numbers of one design.
@@ -608,9 +501,6 @@ pub struct Results {
     pub reference_only: Vec<(String, Vec<String>)>,
     pub pre_max_abs_ps: f64,
     pub pre_median_abs_ps: f64,
-    /// The listed known divergences that are beyond the limit before placement, with the delta
-    /// in ps (a plain run).
-    pub known_beyond: Vec<(String, f64)>,
     /// With corners: the pre-placement comparison of each corner, in the order of `--corner`.
     pub corners: Vec<CornerResult>,
     pub spef_rho: f64,
@@ -623,42 +513,6 @@ pub struct Results {
     pub elmore_p99_rel: f64,
 }
 
-/// The known divergences of `side` that run `key` (`plain` or a corner name) saw beyond its
-/// limit, `seen`, against the listed ones: a listed one that agrees now, and one that is off its
-/// measured delta by more than [`known_tolerance`], are failures. An unlisted one is in the
-/// maximum, which the limit fails.
-fn check_known(l: &Limits, side: &str, key: &str, seen: &[(String, f64)], bad: &mut Vec<String>) {
-    let at = if key == PLAIN {
-        String::new()
-    } else {
-        format!(" at corner `{key}`")
-    };
-    for d in l.known_divergence.iter().filter(|d| d.side == side) {
-        let Some((_, delta)) = seen.iter().find(|(n, _)| *n == d.endpoint) else {
-            bad.push(format!(
-                "`{}` is listed as a known {side} divergence and agrees with OpenSTA within the \
-                 limit now{at}",
-                d.endpoint
-            ));
-            continue;
-        };
-        let Some(&want) = d.measured_ps.get(key) else {
-            bad.push(format!(
-                "`{}` has no `measured_ps` for `{key}`: it differs by {delta:.4} ps",
-                d.endpoint
-            ));
-            continue;
-        };
-        if (delta - want).abs() > known_tolerance(want) {
-            bad.push(format!(
-                "known {side} divergence `{}`{at} is {delta:.4} ps, measured {want}, beyond {}",
-                d.endpoint,
-                known_tolerance(want)
-            ));
-        }
-    }
-}
-
 /// The endpoint checks of `r` against `l`, as failure lines: the count of correlation
 /// endpoints, and in each reference run the endpoints only the reference times, which must be
 /// exactly the listed ones, each with the kind `siliconcraft` gives it.
@@ -669,13 +523,6 @@ pub fn check_endpoints(r: &Results, l: &Limits) -> Vec<String> {
             "sc has {} correlation endpoints, {} expected",
             r.endpoints, l.endpoints
         ));
-    }
-    if r.corners.is_empty() {
-        check_known(l, "setup", PLAIN, &r.known_beyond, &mut bad);
-    }
-    for c in &r.corners {
-        check_known(l, "setup", &c.name, &c.known_setup, &mut bad);
-        check_known(l, "hold", &c.name, &c.known_hold, &mut bad);
     }
     let listed: BTreeMap<&str, &str> = l
         .reference_only
@@ -1122,13 +969,6 @@ fn only_in_sc(d: &GateDesign, name: &str, m: &Matched) -> Result<()> {
     )
 }
 
-/// Prints the known divergences of one side of one corner with their deltas.
-fn print_known(corner: &str, side: &str, known: &[(String, f64)]) {
-    for (n, delta) in known {
-        println!("    known {side} divergence at corner {corner} {n}: sc - OpenSTA {delta:.4} ps");
-    }
-}
-
 /// Fails when the run of `OpenSTA` printed warnings or errors.
 fn no_diagnostics(d: &GateDesign, sta: &ToolOut) -> Result<()> {
     if sta.diagnostics.is_empty() {
@@ -1147,36 +987,9 @@ fn no_diagnostics(d: &GateDesign, sta: &ToolOut) -> Result<()> {
     )
 }
 
-/// `m` without the pairs of the known divergences, and the known ones that differ by more than
-/// `limit` ps (the limit in force) with their delta.
-fn split_known(m: Matched, known: &BTreeSet<String>, limit: f64) -> (Matched, Vec<(String, f64)>) {
-    let beyond = m
-        .pairs
-        .iter()
-        .filter(|(n, a, b)| known.contains(n) && (a - b).abs() > limit)
-        .map(|(n, a, b)| (n.clone(), a - b))
-        .collect();
-    let rest = Matched {
-        pairs: m
-            .pairs
-            .into_iter()
-            .filter(|(n, _, _)| !known.contains(n))
-            .collect(),
-        only_a: m.only_a,
-        only_b: m.only_b,
-    };
-    (rest, beyond)
-}
-
-/// The differences of one side of one corner, with the endpoints only one tool times; the
-/// known divergences are left out and returned with their deltas beyond `limit`.
-fn side_of(
-    sc: &BTreeMap<String, f64>,
-    sta: &BTreeMap<String, f64>,
-    known: &BTreeSet<String>,
-    limit: f64,
-) -> (Side, Matched, Vec<(String, f64)>) {
-    let (m, beyond) = split_known(match_by_name(sc, sta), known, limit);
+/// The differences of one side of one corner, with the endpoints only one tool times.
+fn side_of(sc: &BTreeMap<String, f64>, sta: &BTreeMap<String, f64>) -> (Side, Matched) {
+    let m = match_by_name(sc, sta);
     let err = m.abs_errors();
     let side = Side {
         max_abs_ps: err.iter().copied().fold(0.0, f64::max),
@@ -1185,14 +998,14 @@ fn side_of(
         only_sc: m.only_a.len(),
         only_sta: m.only_b.len(),
     };
-    (side, m, beyond)
+    (side, m)
 }
 
 /// The correlation of one design in a run with corners: before placement, `siliconcraft` against
 /// `OpenSTA` with every corner library read, setup and hold of each corner by name (the
 /// scenario of `siliconcraft` and `report_checks -corner` of `OpenSTA`). The placed flow is not run: the
 /// Steiner wire model does not work with a scenario in a corner other than the first (`TIM0805`).
-fn design_corners(t: &Tools, d: &GateDesign, known: &Known) -> Result<Results> {
+fn design_corners(t: &Tools, d: &GateDesign, bounds: &Bounds) -> Result<Results> {
     let (work, _) = prepare(t, d)?;
     let out = work.join("out");
     let ours_v = out.join("netlist.v");
@@ -1233,15 +1046,10 @@ fn design_corners(t: &Tools, d: &GateDesign, known: &Known) -> Result<Results> {
                     .with_context(|| format!("cannot read {}", f.display()))?,
             )
         };
-        let Some(cl) = known.corners.get(name) else {
+        let Some(cl) = bounds.corners.get(name) else {
             bail!("{}: no limits for corner `{name}` in {LIMITS}", d.name);
         };
-        let (setup, m, known_setup) = side_of(
-            &pre.slack,
-            &read("setup")?,
-            &known.setup,
-            cl.setup_max_abs_ps,
-        );
+        let (setup, m) = side_of(&pre.slack, &read("setup")?);
         only_in_sc(d, name, &m)?;
         if r.corners.is_empty() {
             r.endpoints = pre.slack.len();
@@ -1259,22 +1067,17 @@ fn design_corners(t: &Tools, d: &GateDesign, known: &Known) -> Result<Results> {
             setup.max_abs_ps, setup.median_abs_ps, setup.endpoints, setup.only_sc, setup.only_sta
         );
         print_beyond(&m, cl.setup_max_abs_ps);
-        print_known(name, "setup", &known_setup);
-        let (hold, m, known_hold) =
-            side_of(&pre.hold, &read("hold")?, &known.hold, cl.hold_max_abs_ps);
+        let (hold, m) = side_of(&pre.hold, &read("hold")?);
         println!(
             "  corner {name}: hold: max |delta| {:.4} ps, median {:.4} ps over {} endpoints; {} \
              only in sc, {} only in OpenSTA",
             hold.max_abs_ps, hold.median_abs_ps, hold.endpoints, hold.only_sc, hold.only_sta
         );
         print_beyond(&m, cl.hold_max_abs_ps);
-        print_known(name, "hold", &known_hold);
         r.corners.push(CornerResult {
             name: c.name.clone(),
             setup,
             hold,
-            known_setup,
-            known_hold,
         });
     }
     Ok(r)
@@ -1307,7 +1110,7 @@ fn within_limits(limits: &LimitsFile, d: &GateDesign, r: &Results, corners: bool
     clippy::many_single_char_names,
     reason = "one block per comparison, in the order of the report; m is each match"
 )]
-fn design(t: &Tools, d: &GateDesign, known: &Known) -> Result<Results> {
+fn design(t: &Tools, d: &GateDesign, bounds: &Bounds) -> Result<Results> {
     let (work, sdc) = prepare(t, d)?;
     let out = work.join("out");
     let pre = sc_endpoints(&out.join("pre/paths.json"))?;
@@ -1468,25 +1271,17 @@ fn design(t: &Tools, d: &GateDesign, known: &Known) -> Result<Results> {
     };
 
     // 1. Before placement.
-    let (m, known_beyond) = split_known(
-        match_by_name(&pre.slack, &sta_pre.slack),
-        &known.setup,
-        known.pre_limit,
-    );
+    let m = match_by_name(&pre.slack, &sta_pre.slack);
     need(&m, "OpenSTA without parasitics")?;
     r.reference_only
         .push(("OpenSTA without parasitics".to_owned(), m.only_b.clone()));
-    for (n, delta) in &known_beyond {
-        println!("    known divergence {n}: sc - OpenSTA {delta:.4} ps");
-    }
-    r.known_beyond = known_beyond;
     let err = m.abs_errors();
     r.pre_max_abs_ps = err.iter().copied().fold(0.0, f64::max);
     r.pre_median_abs_ps = median(&err).unwrap_or(f64::NAN);
     let over: Vec<&(String, f64, f64)> = m
         .pairs
         .iter()
-        .filter(|(_, a, b)| (a - b).abs() > known.pre_limit)
+        .filter(|(_, a, b)| (a - b).abs() > bounds.pre)
         .collect();
     println!(
         "  pre-placement (no wires): max |delta| {:.4} ps, median {:.4} ps, {} of {} \
@@ -1495,7 +1290,7 @@ fn design(t: &Tools, d: &GateDesign, known: &Known) -> Result<Results> {
         r.pre_median_abs_ps,
         over.len(),
         m.pairs.len(),
-        known.pre_limit
+        bounds.pre
     );
     for (n, a, b) in over.iter().take(5) {
         println!("    {n}: sc {a:.4}, OpenSTA {b:.4}");
@@ -1691,11 +1486,11 @@ pub fn run(
         .collect::<Result<_>>()?;
     let mut failed = Vec::new();
     for d in &selected {
-        let known = Known::in_file(&limits, &d.name);
+        let bounds = Bounds::in_file(&limits, &d.name);
         let r = if t.corners.is_empty() {
-            design(&t, d, &known)?
+            design(&t, d, &bounds)?
         } else {
-            design_corners(&t, d, &known)?
+            design_corners(&t, d, &bounds)?
         };
         if !set.is_empty() {
             println!("  limits not checked: knobs set ({})", set.join(", "));
@@ -1743,10 +1538,6 @@ mod tests {
         assert_eq!(not_measured(&limits()), None);
     }
 
-    fn measured(keys: &[&str], v: f64) -> BTreeMap<String, f64> {
-        keys.iter().map(|k| ((*k).to_owned(), v)).collect()
-    }
-
     fn limits() -> Limits {
         Limits {
             to_measure: false,
@@ -1756,20 +1547,6 @@ mod tests {
                 endpoint: "g/GATE".to_owned(),
                 kind: "clock_gate".to_owned(),
             }],
-            known_divergence: vec![
-                Divergence {
-                    endpoint: "o[0]".to_owned(),
-                    kind: "generated_clock_launch".to_owned(),
-                    side: "setup".to_owned(),
-                    measured_ps: measured(&["plain", "ss", "ff", "tt"], -2000.0),
-                },
-                Divergence {
-                    endpoint: "d/D".to_owned(),
-                    kind: "generated_clock_launch".to_owned(),
-                    side: "hold".to_owned(),
-                    measured_ps: measured(&["ss", "ff", "tt"], 500.0),
-                },
-            ],
             pre_max_abs_ps: 1.0,
             spef_median_abs_ps: 2.0,
             openroad_median_abs_ps: 10.0,
@@ -1790,7 +1567,6 @@ mod tests {
             reference_only: vec![("OpenSTA".to_owned(), vec!["g/GATE".to_owned()])],
             pre_max_abs_ps: 0.5,
             pre_median_abs_ps: 0.1,
-            known_beyond: vec![("o[0]".to_owned(), -2000.0)],
             corners: Vec::new(),
             spef_rho: 0.99,
             spef_median_abs_ps: 1.0,
@@ -1919,156 +1695,20 @@ mod tests {
         assert!(bad[0].contains("listed as no_check"), "{bad:?}");
     }
 
-    /// A known divergence is reported and left out of the maximum, and the gate still fails on
-    /// a divergence that is not listed, a listed one that is gone and an unknown kind.
+    /// Every endpoint that both tools time counts in the largest difference, and the ones that
+    /// only one of them times are counted apart.
     #[test]
-    fn known_divergences_are_exact() {
-        let known: BTreeSet<String> = ["o[0]".to_owned()].into_iter().collect();
-        let sc: BTreeMap<String, f64> = [("o[0]", -900.0), ("o[1]", 5.0), ("r/D", 1.0)]
-            .into_iter()
-            .map(|(n, v)| (n.to_owned(), v))
-            .collect();
-        let sta: BTreeMap<String, f64> = [("o[0]", 1200.0), ("o[1]", 5.0), ("r/D", 3.0)]
-            .into_iter()
-            .map(|(n, v)| (n.to_owned(), v))
-            .collect();
-        let (rest, beyond) = split_known(match_by_name(&sc, &sta), &known, 1.0);
-        assert_eq!(beyond, [("o[0]".to_owned(), -2100.0)]);
-        assert_eq!(rest.abs_errors(), [0.0, 2.0]);
-        let l = limits();
-        assert_eq!(check_endpoints(&good(), &l), Vec::<String>::new());
-        let gone = Results {
-            known_beyond: Vec::new(),
-            ..good()
+    fn every_matched_endpoint_counts_in_the_largest_difference() {
+        let slacks = |l: &[(&str, f64)]| -> BTreeMap<String, f64> {
+            l.iter().map(|&(n, v)| (n.to_owned(), v)).collect()
         };
-        let bad = check_endpoints(&gone, &l);
-        assert_eq!(bad.len(), 1, "{bad:?}");
-        assert!(
-            bad[0].contains("`o[0]` is listed as a known setup divergence"),
-            "{bad:?}"
-        );
-        let e = toml::from_str::<LimitsFile>(
-            "[[design]]\nname = \"d\"\nto_measure = true\n[[design.known_divergence]]\n\
-             endpoint = \"o\"\nkind = \"whatever\"\nmeasured_ps = { plain = 1.0 }\n",
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(e.contains("one of generated_clock_launch"), "{e}");
-    }
-
-    fn parse_divergence(extra: &str) -> String {
-        toml::from_str::<LimitsFile>(&format!(
-            "[[design]]\nname = \"d\"\nto_measure = true\n[[design.known_divergence]]\n\
-             endpoint = \"o\"\nkind = \"generated_clock_launch\"\n{extra}\n"
-        ))
-        .map_or_else(|e| e.to_string(), |_| "ok".to_owned())
-    }
-
-    /// The side is `setup` or `hold`, and every entry holds a measured delta.
-    #[test]
-    fn a_known_divergence_has_a_valid_side_and_a_measured_delta() {
-        let e = parse_divergence("side = \"hlod\"\nmeasured_ps = { plain = 1.0 }");
-        assert!(e.contains("side `hlod`, one of setup, hold"), "{e}");
-        assert!(e.contains("`o`"), "{e}");
-        let e = parse_divergence("side = \"hold\"");
-        assert!(e.contains("no `measured_ps`"), "{e}");
-        assert_eq!(
-            parse_divergence("side = \"hold\"\nmeasured_ps = { ss = 1.0 }"),
-            "ok"
-        );
-    }
-
-    /// A listed divergence is held to its measured delta, in a plain run and at each corner and
-    /// side: a delta off by more than the larger of 1 ps and a tenth of the value fails, one
-    /// inside does not, and a corner without a measured value fails.
-    #[test]
-    fn a_known_divergence_stays_within_its_measured_delta() {
-        let l = limits();
-        // Plain run: -2000 measured, tolerance 200.
-        let ok = Results {
-            known_beyond: vec![("o[0]".to_owned(), -2150.0)],
-            ..good()
-        };
-        assert_eq!(check_endpoints(&ok, &l), Vec::<String>::new());
-        let off = Results {
-            known_beyond: vec![("o[0]".to_owned(), -2250.0)],
-            ..good()
-        };
-        let bad = check_endpoints(&off, &l);
-        assert_eq!(bad.len(), 1, "{bad:?}");
-        assert!(
-            bad[0].contains("`o[0]`") && bad[0].contains("-2250.0000"),
-            "{bad:?}"
-        );
-        assert!(bad[0].contains("measured -2000"), "{bad:?}");
-        // Per corner and side.
-        let with = |setup: f64, hold: f64| {
-            let mut c = corner("ss", 0.5, 0.5);
-            c.known_setup = vec![("o[0]".to_owned(), setup)];
-            c.known_hold = vec![("d/D".to_owned(), hold)];
-            Results {
-                corners: vec![c],
-                ..good()
-            }
-        };
-        assert_eq!(
-            check_endpoints(&with(-2100.0, 520.0), &l),
-            Vec::<String>::new()
-        );
-        let bad = check_endpoints(&with(-2300.0, 520.0), &l);
-        assert_eq!(bad.len(), 1, "{bad:?}");
-        assert!(
-            bad[0].contains("known setup divergence `o[0]` at corner `ss`"),
-            "{bad:?}"
-        );
-        let bad = check_endpoints(&with(-2100.0, 600.0), &l);
-        assert_eq!(bad.len(), 1, "{bad:?}");
-        assert!(
-            bad[0].contains("known hold divergence `d/D` at corner `ss`"),
-            "{bad:?}"
-        );
-        // A listed one that agrees at a corner fails there, per side.
-        let mut c = corner("ss", 0.5, 0.5);
-        c.known_hold = Vec::new();
-        let bad = check_endpoints(
-            &Results {
-                corners: vec![c],
-                ..good()
-            },
-            &l,
-        );
-        assert_eq!(bad.len(), 1, "{bad:?}");
-        assert!(
-            bad[0].contains("`d/D` is listed as a known hold divergence")
-                && bad[0].contains("corner `ss`"),
-            "{bad:?}"
-        );
-        // A corner without a measured value.
-        let mut l2 = limits();
-        l2.known_divergence[0].measured_ps.remove("ss");
-        let bad = check_endpoints(&with(-2100.0, 520.0), &l2);
-        assert_eq!(bad.len(), 1, "{bad:?}");
-        assert!(bad[0].contains("no `measured_ps` for `ss`"), "{bad:?}");
-        // The tolerance rule.
-        assert_eq!(known_tolerance(-2000.0), 200.0);
-        assert_eq!(known_tolerance(3.0), 1.0);
-    }
-
-    /// The threshold of a divergence is the limit in force, not 1 ps: with a limit of 0.5 a
-    /// pair 0.7 ps apart is beyond it, and with 1.0 it is not.
-    #[test]
-    fn the_divergence_threshold_is_the_limit_in_force() {
-        let known: BTreeSet<String> = ["o[0]".to_owned()].into_iter().collect();
-        let one =
-            |sc: f64| -> BTreeMap<String, f64> { [("o[0]".to_owned(), sc)].into_iter().collect() };
-        let m = || match_by_name(&one(10.7), &one(10.0));
-        let (_, beyond) = split_known(m(), &known, 0.5);
-        assert_eq!(beyond.len(), 1);
-        assert!((beyond[0].1 - 0.7).abs() < 1e-9, "{beyond:?}");
-        assert_eq!(split_known(m(), &known, 1.0).1.len(), 0);
-        // The same in a corner side, which also returns the list.
-        let (_, _, beyond) = side_of(&one(10.7), &one(10.0), &known, 0.5);
-        assert_eq!(beyond.len(), 1);
+        let sc = slacks(&[("o[0]", -900.0), ("o[1]", 5.0), ("r/D", 1.0), ("x/D", 0.0)]);
+        let sta = slacks(&[("o[0]", 1200.0), ("o[1]", 5.0), ("r/D", 3.0)]);
+        let (side, m) = side_of(&sc, &sta);
+        assert_eq!(side.max_abs_ps, 2100.0);
+        assert_eq!(side.median_abs_ps, 2.0);
+        assert_eq!((side.endpoints, side.only_sc, side.only_sta), (3, 1, 0));
+        assert_eq!(m.only_a, ["x/D"]);
     }
 
     #[test]
@@ -2280,8 +1920,6 @@ mod tests {
             name: name.to_owned(),
             setup: side(setup),
             hold: side(hold),
-            known_setup: vec![("o[0]".to_owned(), -2000.0)],
-            known_hold: vec![("d/D".to_owned(), 500.0)],
         }
     }
 

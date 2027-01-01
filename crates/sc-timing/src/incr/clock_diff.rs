@@ -1,5 +1,5 @@
 //! The clock times of a timer: the comparison with a fresh build (`Timer::check_full`) and the
-//! refresh after an edit of a net of a propagated clock.
+//! refresh after an edit of a net that the clock pre-pass reads (`ClockNet::timed`).
 //!
 //! The clock times (`prop::clock::ClockTimes`) are a function of the graph, the clocks, the
 //! loads and wire models of the nets of the network and the library, and of no data value. After
@@ -15,7 +15,7 @@
 //! | Reader | Reads | Mark |
 //! |---|---|---|
 //! | `fwd::compute_vertex`, member | `member_slew(v)`, `found[v]` | forward pass of `v` |
-//! | `fwd::compute_vertex`, start | `start(v)` | forward pass of `v` |
+//! | `fwd::compute_vertex`, start | `start(v)`, `found[v]` | forward pass of `v` |
 //! | `fwd::launch` | `arrival(u)`, `clock_slew(u)` | forward pass of the end of each cut cell arc out of `u` |
 //! | `fwd::timer_slews`, clock input behind a register | `clock_slew(u)` | with the waveform model, forward pass of the sinks of the net behind that end |
 //! | `checks::flop::required_at` | `network(ck)`, `clock_slew(ck)` | check again the endpoint of each check arc out of `ck` |
@@ -25,12 +25,14 @@
 //! | `source_latency` | `insertion`, `prop_clock` | stale, `FullCause::ClockInsertion` |
 //! | `checks::network_latency` at a pin, ideal | the latency annotation of the pin | the rule of the table, for the pin (`incr/annot_sync.rs`) |
 //!
-//! The notes of the clock times are made again by `Timer::mark_nets` for every edit of a net of
-//! a propagated clock: the pins of such a net are not marked there, and a fallback of the wire
+//! The notes of the clock times are made again by `Timer::mark_nets` for every edit of a net that
+//! the pre-pass reads: the pins of such a net are not marked there, and a fallback of the wire
 //! model or of what the pass found changes the notes through no other mark.
 //!
 //! Cost: one refresh is one pre-pass over the clock network of the scenario and a comparison of
-//! its entries, not a propagation over the cone of the edit.
+//! its entries, not a propagation over the cone of the edit. With ideal clocks alone the
+//! pre-pass and the comparison take only the members on the way to a pin where a clock starts
+//! as data, and those pins; an edit of any other net of an ideal clock runs none.
 //!
 //! Work and memory: the pre-pass of the scenario and its second copy of the arrays (65 bytes
 //! per entry) live together during a refresh; the comparison is a parallel compaction over the
@@ -195,6 +197,21 @@ impl Timer {
                 &(cb.reach.len(), cb.starts.len()),
             ));
         }
+        // The members the pass times for an ideal clock, by their counterparts.
+        let mut data: Vec<_> = (cb.to_data.iter())
+            .map(|&(w, c, pol)| {
+                let v = self.graph.counterpart(&full.graph, w.0);
+                (VertexId(v.unwrap_or(NONE)), c, pol)
+            })
+            .collect();
+        data.sort_unstable();
+        if ca.to_data != data {
+            return Some(both(
+                "the members that lead to a start of a clock as data",
+                &ca.to_data,
+                &data,
+            ));
+        }
         if (a.lat.len(), a.st_lat.len()) != (b.lat.len(), b.st_lat.len()) {
             return Some(both(
                 "the number of clock times",
@@ -311,18 +328,9 @@ impl Timer {
                 })
                 .collect()
         };
-        for (what, x, y) in [
-            ("what the clock pass found", &a.found, &b.found),
-            (
-                "what the clock pass counted for the data pass",
-                &a.counted_by_data,
-                &b.counted_by_data,
-            ),
-        ] {
-            let (fx, fy) = (found(x, self, false), found(y, full, true));
-            if fx != fy {
-                return Some(both(what, &fx, &fy));
-            }
+        let (fx, fy) = (found(&a.found, self, false), found(&b.found, full, true));
+        if fx != fy {
+            return Some(both("what the clock pass found", &fx, &fy));
         }
         None
     }
@@ -464,7 +472,7 @@ impl Timer {
     }
 
     /// Brings the clock times of every scenario that is not stale up to date after a sync that
-    /// edited a net of the network of a propagated clock (`Timer::clock_dirty`): the pre-pass
+    /// edited a net that the pre-pass reads (`Timer::clock_dirty`): the pre-pass
     /// runs again, the entries are compared with the old ones, and the readers of the entries
     /// that changed are marked ([`ClockMarks`]). A scenario that is stale keeps its clock times
     /// out of date: its next full update, or the next read of the clock alone, runs the pre-pass.
@@ -482,7 +490,9 @@ impl Timer {
             if self.sv[s].stale || self.sv[s].clock_times == ClockTimesState::Current {
                 continue;
             }
-            if self.sv[s].clock_unread {
+            // With ideal clocks alone the pre-pass is as small as the way of the clocks to the
+            // pins where they start as data, so each edit takes its own.
+            if self.sv[s].clock_unread && !self.sv[s].ct.lat.is_empty() {
                 // A second edit of the clock network with no value read since the refresh: a
                 // pre-pass for each edit would cost more than the full update at the next read.
                 self.sv[s].stale = true;

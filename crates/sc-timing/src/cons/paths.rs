@@ -909,7 +909,7 @@ pub fn through_clock_pins(r: &Resolved, clk: &super::clocks::ClockNet) -> Vec<Di
             .through
             .iter()
             .flat_map(|t| &t.objects)
-            .find(|(_, pins)| !pins.is_empty() && pins.iter().all(|&v| clk.is_ideal(v)));
+            .find(|(_, pins)| !pins.is_empty() && pins.iter().all(|&v| clk.is_member(v)));
         if let Some((what, _)) = hit {
             out.push(
                 Diagnostic::new(

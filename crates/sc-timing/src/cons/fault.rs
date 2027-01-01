@@ -127,6 +127,8 @@ mod imp {
         PatchMarksLostAtManyThreads,
         /// The marks go to the first scenario only.
         PatchFirstScenarioOnly,
+        /// An edit of a net that the clock pre-pass reads leaves the clock times as they are.
+        ClockNetUnmarked,
         /// A member whose clock time changed is not marked for the forward pass.
         ClockNoMember,
         /// A pin where a clock starts as data and whose clock time changed is not marked.

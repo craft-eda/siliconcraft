@@ -43,6 +43,7 @@ use crate::checks::flop::{CheckEnv, required_at};
 use crate::checks::latch::{Seeds, behind, changed, initial};
 use crate::codes::{CACHE_MISMATCH, GRAPH_MISMATCH, INCR_MISMATCH};
 use crate::cons::Resolved;
+use crate::cons::fault::fault;
 use crate::delay::{ArcModel, DelayCalc, calc};
 use crate::graph::{ArcKind, NONE, Values};
 use crate::knobs::{TimingKnobs, WireKnobs};
@@ -2065,11 +2066,12 @@ impl Timer {
             }
             let driver = self.graph.nets.driver[n as usize];
             // A net of the ideal clock network has no wire model, and its pins have the ideal
-            // clock arrival whatever the net: nothing on it changes. A net of the network of a
-            // propagated clock changes the clock times behind it: they are out of date, and
+            // clock arrival whatever the net: nothing on it changes. A net that the clock
+            // pre-pass reads (of a propagated clock, or on the way of an ideal one to a pin where
+            // it starts as data) changes the clock times behind it: they are out of date, and
             // the sync refreshes them once its edits are in (`Timer::settle_clock_times`): the
             // pre-pass runs again, and the readers of the entries that changed are marked.
-            if driver != NONE && self.clk.is_propagated(VertexId(driver)) {
+            if driver != NONE && self.clk.is_timed(VertexId(driver)) && !fault!(ClockNetUnmarked) {
                 // Counted once for the sync, and only when a scenario has values to keep.
                 if !self.clock_dirty && self.sv.iter().any(|st| !st.stale) {
                     self.stats.clock_updates += 1;
@@ -2085,7 +2087,7 @@ impl Timer {
                     }
                 }
             }
-            if driver != NONE && self.clk.is_ideal(VertexId(driver)) {
+            if driver != NONE && self.clk.is_member(VertexId(driver)) {
                 continue;
             }
             if driver != NONE {
@@ -3108,6 +3110,14 @@ impl Timer {
 
     fn put_para(p: Estimator) {
         PARAS.with(|m| m.borrow_mut().insert(p.id(), p));
+    }
+
+    /// Tests: what the estimator kept for the syncs of this timer did so far.
+    pub(crate) fn para_stats(&self) -> crate::para::estimator::ParaStats {
+        let p = self.take_para();
+        let s = p.stats();
+        Self::put_para(p);
+        s
     }
 
     /// Tests: [`Timer::from_db`] on the committed placement of `db`; the estimator is kept for

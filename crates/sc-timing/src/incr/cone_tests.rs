@@ -629,7 +629,8 @@ fn cone_stats_count_disagreement() {
         ConeStats {
             evaluated: 1,
             disagreed: 0,
-            truncated: 0
+            truncated: 0,
+            clock_held: 0
         }
     );
     // The statistic survives the next sync, and an evaluated move that is not the one
@@ -657,7 +658,8 @@ fn cone_stats_count_disagreement() {
         ConeStats {
             evaluated: 1,
             disagreed: 0,
-            truncated: 0
+            truncated: 0,
+            clock_held: 0
         }
     );
     // Two evaluated moves committed together have no single prediction: nothing is counted.
@@ -865,6 +867,7 @@ fn stats(evaluated: u64, disagreed: u64) -> ConeStats {
         evaluated,
         disagreed,
         truncated: 0,
+        clock_held: 0,
     }
 }
 
@@ -1163,7 +1166,8 @@ fn cone_stats_count_the_truncated_samples() {
         ConeStats {
             evaluated: 1,
             disagreed: 0,
-            truncated: 1
+            truncated: 1,
+            clock_held: 0
         }
     );
 }

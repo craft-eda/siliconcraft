@@ -847,7 +847,7 @@ fn clock_ideal_and_constant_nets_are_never_offered() {
     }
     assert!(names.iter().any(|x| x == "n_o2"), "{names:?}");
 
-    // A generated clock on a register output: its net reaches a clock pin and carries data.
+    // A generated clock on a register output: its net reaches a clock pin.
     let mut db = design_db_in(
         gain_libs(),
         &[
@@ -889,7 +889,9 @@ fn clock_ideal_and_constant_nets_are_never_offered() {
     let names: Vec<String> = t.buffered_nets().iter().map(|&n| t.net_name(n)).collect();
     assert!(t.clock_net().is_member(t.vertex("u_g/Q").unwrap()));
     assert!(!names.iter().any(|x| x == "n_gc"), "{names:?}");
-    assert!(names.iter().any(|x| x == "n_d2"), "{names:?}");
+    // The net behind the inverter leads to a data pin and is in the network up to there.
+    assert!(!names.iter().any(|x| x == "n_d2"), "{names:?}");
+    assert!(names.iter().any(|x| x == "n_o"), "{names:?}");
 }
 
 /// In gain mode a selected net's driver takes the fit at its actual gain with no ideal tree:
@@ -1468,8 +1470,8 @@ fn no_net_selected_times_setup_as_the_model_off() {
 
 /// The latencies of a full timer with the buffered-net model on are those of the timer of the
 /// clock network, which has no model, bit for bit: the model selects data nets, never a net of
-/// the clock network, and no clock value reads a data net. On buffers and a generated clock whose
-/// net also carries data. Mutation: drop the member test of `offered`, and a clock net takes a
+/// the clock network, and no clock value reads a data net. On buffers and a generated
+/// clock on a register output. Mutation: drop the member test of `offered`, and a clock net takes a
 /// row in the full timer.
 #[test]
 fn the_model_leaves_the_latencies_of_the_clock_network_timer() {
@@ -1503,7 +1505,7 @@ fn the_model_leaves_the_latencies_of_the_clock_network_timer() {
     let job = Job::new(None);
     for (name, mut db, sdc, selected) in [
         ("mixed", mixed_design(), format!("{HEAD}{SDC}"), "n_o2"),
-        ("generated", generated, gen_sdc, "n_d2"),
+        ("generated", generated, gen_sdc, "n_o"),
     ] {
         let mut x = db.begin();
         x.add_constraints("t.sdc", "default", parse(&sdc).cmds)

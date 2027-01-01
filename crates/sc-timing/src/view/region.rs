@@ -294,7 +294,7 @@ impl Reads<'_> {
     /// The latest late arrival at `v` over its tags, edges and scenarios; NaN without one, and
     /// for a pin of the ideal clock network, which carries no data.
     fn arrival(&mut self, v: u32) -> Result<f64, Diagnostic> {
-        if self.timer.clock_net().is_ideal(VertexId(v)) {
+        if self.timer.clock_net().is_member(VertexId(v)) {
             return Ok(f64::NAN);
         }
         let mut best = f64::NAN;
@@ -362,7 +362,7 @@ impl Reads<'_> {
                     }
                     if let Some(v) = self.pin_vertex(p)
                         && v != driver
-                        && !self.timer.clock_net().is_ideal(VertexId(v))
+                        && !self.timer.clock_net().is_member(VertexId(v))
                     {
                         out.insert(v);
                     }
@@ -376,7 +376,7 @@ impl Reads<'_> {
                     .pin_of(g.vertex_src[s as usize])
                     .and_then(|p| t.leaf_inst(p))
                     .is_some_and(|i| *t.d.insts.parent.get(i.raw()) == module);
-                if !local && !self.timer.clock_net().is_ideal(VertexId(s)) {
+                if !local && !self.timer.clock_net().is_member(VertexId(s)) {
                     out.insert(s);
                 }
             }

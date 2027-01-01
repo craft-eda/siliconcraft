@@ -193,6 +193,7 @@ impl Timer {
         };
         let reach = order(&mut self.clk.reach);
         let starts = order(&mut self.clk.starts);
+        order(&mut self.clk.to_data);
         // The state of every scenario: the arrays by vertex, the tables by endpoint, the
         // frontier and the propagated clock values.
         let remap = |set: &BTreeSet<(u32, u32)>| -> BTreeSet<(u32, u32)> {
@@ -258,15 +259,14 @@ impl Timer {
                 ct.st_prop = starts.iter().map(|&i| ct.st_prop[i]).collect();
             }
             ct.found = rekey(std::mem::take(&mut ct.found), new_of);
-            ct.counted_by_data = rekey(std::mem::take(&mut ct.counted_by_data), new_of);
         }
         for v in &mut self.modes.pins {
             *v = vid(new_of, *v);
         }
         self.modes.pins.sort_unstable();
         self.clk.propagated = permute_bits(&self.clk.propagated, old_of);
+        self.clk.timed = permute_bits(&self.clk.timed, old_of);
         self.clk.members = permute_bits(&self.clk.members, old_of);
-        self.clk.launches = permute_bits(&self.clk.launches, old_of);
         self.clk.ideal_net = permute_bits(&self.clk.ideal_net, old_of);
 
         for (v, _) in &mut self.case_pins {

@@ -9,15 +9,7 @@
 # 10 percent above the value a run measured, which is next to it. Errors are in ps; `net_*` and
 # `elmore_*` are relative errors of our wires against the trees of OpenROAD, per net.
 #
-# `known_divergence` lists endpoints on which the timer reads the constraints differently from
-# `OpenSTA` by a known cause (`kind`, `generated_clock_launch`; `side`, `setup` (default) or `hold`).
-# They are printed and left out of the maximum. In each run the listed endpoints of a side must be
-# exactly those beyond the limit in force of that run (`pre_max_abs_ps`, or the limit of the corner
-# and side), and each delta (timer minus `OpenSTA`, ps) must stay within the larger of 1 ps and
-# 10 percent of its `measured_ps` (the key `plain` for a run without corners, the corner name for a
-# run with corners). So a listed entry that agrees again fails, and so does one whose delta moved:
-# a second cause cannot hide in a divergence of seconds. A `reference_only` endpoint of the kind
-# `no_check` is one that the timer does not check.
+# A `reference_only` endpoint of the kind `no_check` is one that the timer does not check.
 #
 # A run with corners (`--corner ss --corner ff`) checks the endpoints and, per corner, the largest
 # difference of the setup and the hold slack before placement (`setup_max_abs_ps`,
@@ -62,59 +54,6 @@ net_c_median_rel = 0.0114     # proposed; measured 0.0103
 net_c_p99_rel = 0.2237        # proposed; measured 0.2033
 elmore_median_rel = 0.0179    # proposed; measured 0.0162
 elmore_p99_rel = 0.6406       # proposed; measured 0.5823
-
-# Known divergence of the timer, not of the setup: the generated clock `clk_slow` sits on a
-# register output (the divider flop) that also drives the select of the output multiplexers.
-# `OpenSTA` times the path from the clock source only; the timer also launches the data of the
-# register with its master clock `clk_sl` through the same pins and captures it at the tightest
-# edge of `slink_tx_clk`, so these outputs differ by more than 1 ps. They are left out of
-# `pre_max_abs_ps` and must stay the endpoints beyond 1 ps. The divergence is #2170.
-[[design.known_divergence]]
-endpoint = "slink_o[0]"
-kind = "generated_clock_launch"
-measured_ps = { plain = -2154.7309, ss = -2732.2857, ff = -1917.4358 }
-
-[[design.known_divergence]]
-endpoint = "slink_o[1]"
-kind = "generated_clock_launch"
-measured_ps = { plain = -2154.7309, ss = -2732.2857, ff = -1917.4358 }
-
-[[design.known_divergence]]
-endpoint = "slink_o[2]"
-kind = "generated_clock_launch"
-measured_ps = { plain = -2154.7309, ss = -2732.2857, ff = -1917.4358 }
-
-[[design.known_divergence]]
-endpoint = "slink_o[3]"
-kind = "generated_clock_launch"
-measured_ps = { plain = -2154.7309, ss = -2732.2857, ff = -1917.4358 }
-
-[[design.known_divergence]]
-endpoint = "slink_o[4]"
-kind = "generated_clock_launch"
-measured_ps = { plain = -2154.7309, ss = -2732.2857, ff = -1917.4358 }
-
-[[design.known_divergence]]
-endpoint = "slink_o[5]"
-kind = "generated_clock_launch"
-measured_ps = { plain = -2154.7309, ss = -2732.2857, ff = -1917.4358 }
-
-[[design.known_divergence]]
-endpoint = "slink_o[6]"
-kind = "generated_clock_launch"
-measured_ps = { plain = -2154.7309, ss = -2732.2857, ff = -1917.4358 }
-
-[[design.known_divergence]]
-endpoint = "slink_o[7]"
-kind = "generated_clock_launch"
-measured_ps = { plain = -2154.7309, ss = -2732.2857, ff = -1917.4358 }
-
-[[design.known_divergence]]
-endpoint = "i_slink.gen_phy_channels[0].i_slink_phys_layer.i_serial_link_physical_tx.clk_slow$_DFFE_PN0P_/D"
-kind = "generated_clock_launch"
-measured_ps = { ss = 582.3339, ff = 154.9608 }
-side = "hold"                                                                                                # the divider flop itself; only the hold check of a run with corners differs
-
 
 [design.corners.ss]
 setup_max_abs_ps = 1.0

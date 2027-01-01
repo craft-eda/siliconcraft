@@ -4,9 +4,10 @@
 //! net connections and the combinational arcs of cells (buffers, inverters, gates, muxes and the
 //! clock to gated clock arc of a clock gate) to the clock pins of registers, latches and clock
 //! gates.
-//! The network is ideal (spec section 4): the arrival of a clock at a register is the edge time
-//! plus the latency the constraints give, not a propagated delay. Every pin the trace passes
-//! is a member of the network and carries no data arrival.
+//! At a clock pin an ideal clock arrives at the edge time plus the latency the constraints give,
+//! not with a propagated delay. Every pin the trace passes is a member of the network and carries
+//! no data arrival. The members on the way to a pin where a clock starts as data are listed
+//! ([`ClockNet::to_data`]), since the delay to such a pin is timed for an ideal clock too.
 //!
 //! The polarity of a clock at a pin is [`Rf::Rise`] when a rising edge at the source is a
 //! rising edge at the pin and [`Rf::Fall`] when the path inverts it. A non-unate arc gives both
@@ -43,6 +44,9 @@ use crate::types::{ArcId, ClockId, Rf, VertexId};
 
 /// How many names a folded note lists.
 const NAMED: usize = 3;
+
+/// A vertex with a clock that reaches it and the polarity of the clock there.
+pub type Entry = (VertexId, ClockId, Rf);
 
 /// A set of vertices.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -132,24 +136,29 @@ pub struct ClockNet {
     pub members: BitSet,
     /// The pins where a clock stops being a clock: a pin that is not a clock pin and leads to
     /// none, such as a data pin, a pin with a check, the input of a gate that leads to no clock
-    /// pin, or an output port. The clock is data from there: it launches at the ideal arrival
-    /// of the clock. Sorted like `pins`, with the same polarity.
+    /// pin, or an output port. The clock is data from there: it launches at its edge plus the
+    /// delay of the network up to the pin (`prop::clock::ClockView::start`). Sorted like `pins`,
+    /// with the same polarity.
     pub starts: Vec<(VertexId, ClockId, Rf)>,
+    /// The entries of `reach` from which the clock goes on to a pin where it starts as data
+    /// (`starts`), in the order of `reach`: all that the clock pre-pass times for an ideal clock.
+    /// Empty when no clock starts as data.
+    pub to_data: Vec<(VertexId, ClockId, Rf)>,
     /// Every member with the clock and the polarity that reach it, sorted like `pins`.
     pub reach: Vec<(VertexId, ClockId, Rf)>,
-    /// The members that also carry data: the members of the network of a generated clock on
-    /// register outputs between its pins and its first clock pins (its pins and the buffers
-    /// between), which carry the data that the register launches with its master.
-    pub launches: BitSet,
     /// The vertices of the ideal data networks of `set_ideal_network` (module `cons::ideal`).
     /// An arc with both ends in the set has delay 0 and slew 0, and its net has no wire model;
     /// a net with an ideal driver must be skipped by design-rule checks and by the cap of
     /// high-fanout nets (neither exists in the timer yet; they call `in_ideal_net`).
     pub ideal_net: BitSet,
-    /// The members of the network of the clocks the clock pre-pass times
-    /// (`prop::clock::ClockModes::members`): their nets have a wire model. Set by the timer
-    /// after the trace; empty when every clock is ideal.
+    /// The members of the network of the clocks the clock pre-pass times in full, and the pins
+    /// where they start as data (`prop::clock::ClockModes::members`): their nets have a wire
+    /// model. Set by the timer after the trace; empty when every clock is ideal.
     pub propagated: BitSet,
+    /// The pins whose net the clock pre-pass reads (`prop::clock::ClockModes::timed`), so that an
+    /// edit of it changes the clock times: `propagated`, and for an ideal clock `to_data` and
+    /// `starts`. Set by the timer after the trace.
+    pub timed: BitSet,
 }
 
 impl ClockNet {
@@ -165,9 +174,9 @@ impl ClockNet {
     pub fn same(&self, other: &ClockNet) -> bool {
         self.pins == other.pins
             && self.starts == other.starts
+            && self.to_data == other.to_data
             && self.reach == other.reach
             && self.members.same(&other.members)
-            && self.launches.same(&other.launches)
             && self.ideal_net.same(&other.ideal_net)
     }
 
@@ -195,24 +204,32 @@ impl ClockNet {
         &self.starts[lo..hi]
     }
 
+    /// Whether some clock goes on from member `v` to a pin where it starts as data
+    /// ([`ClockNet::to_data`]).
+    #[must_use]
+    pub fn leads_to_data(&self, v: VertexId) -> bool {
+        let i = self.to_data.partition_point(|p| p.0 < v);
+        self.to_data.get(i).is_some_and(|p| p.0 == v)
+    }
+
     /// Whether `v` is a member of the network.
     #[must_use]
     pub fn is_member(&self, v: VertexId) -> bool {
         self.members.contains(v)
     }
 
-    /// Whether `v` is a member of the network of a clock the clock pre-pass times, so its
+    /// Whether `v` is a pin of the network of a clock the clock pre-pass times in full, so its
     /// net has a wire model.
     #[must_use]
     pub fn is_propagated(&self, v: VertexId) -> bool {
         self.propagated.contains(v)
     }
 
-    /// Whether `v` is a member of the network that carries no data arrival: every member but
-    /// the [`ClockNet::launches`].
+    /// Whether the clock pre-pass reads the net of `v`, so an edit of the net changes the clock
+    /// times.
     #[must_use]
-    pub fn is_ideal(&self, v: VertexId) -> bool {
-        self.members.contains(v) && !self.launches.contains(v)
+    pub fn is_timed(&self, v: VertexId) -> bool {
+        self.timed.contains(v)
     }
 }
 
@@ -364,19 +381,11 @@ pub fn trace(
                 .rev()
                 .map(|v| (v.0, c, Rf::Rise)),
         );
-        let on_register = res.clocks[ci].generated.is_some()
-            && res.clocks[ci]
-                .sources
-                .iter()
-                .any(|v| register_output(g, lib, v.0));
         let mut t = Found::new(n);
         trace_from(g, lib, kinds, &defined, &sense, &mut stack, &mut t);
         keep_gate_paths(&mut t, &res.clocks[ci].sources, n);
-        if on_register {
-            keep_clock_paths(g, &mut main, t, &res.clocks[ci].sources);
-        } else {
-            main.merge(t);
-        }
+        t.to_data = leads_to_data(&t);
+        main.merge(t);
     }
     let (mut net, mut diags) = finish(g, lib, res, names, kinds, main, diags);
     let (ideal, notes) = super::ideal::trace(g, lib, res, names);
@@ -391,13 +400,13 @@ struct Found {
     pins: BTreeSet<(VertexId, ClockId, Rf)>,
     starts: BTreeSet<(VertexId, ClockId, Rf)>,
     seen: BTreeSet<(u32, ClockId, Rf)>,
+    /// The entries that lead to a start ([`ClockNet::to_data`]), one clock after the other.
+    to_data: Vec<Entry>,
     non_unate: BTreeSet<ArcId>,
     /// The steps of the trace of the current clock: from a member to the next vertex.
     links: Vec<(u32, u32)>,
     /// The steps of `links` through a cell that is not a buffer, an inverter or a clock gate.
     gate_links: BTreeSet<(u32, u32)>,
-    /// The pins of generated clocks on register outputs that also carry data.
-    launches: BitSet,
 }
 
 impl Found {
@@ -407,10 +416,10 @@ impl Found {
             pins: BTreeSet::new(),
             starts: BTreeSet::new(),
             seen: BTreeSet::new(),
+            to_data: Vec::new(),
             non_unate: BTreeSet::new(),
             links: Vec::new(),
             gate_links: BTreeSet::new(),
-            launches: BitSet::new(n),
         }
     }
 
@@ -424,6 +433,7 @@ impl Found {
         self.pins.extend(t.pins);
         self.starts.extend(t.starts);
         self.seen.extend(t.seen);
+        self.to_data.extend(t.to_data);
         self.non_unate.extend(t.non_unate);
     }
 }
@@ -505,6 +515,33 @@ fn keep_gate_paths(t: &mut Found, sources: &[VertexId], n: usize) {
     t.gate_links.clear();
 }
 
+/// The members in the trace `t` of one clock with a way to a pin where the clock starts as data,
+/// over the steps of the trace, in the order of `seen`. Nothing is done for a clock with no such
+/// pin. Work: a sort of the steps of the trace and a walk back over those that lead to a start.
+fn leads_to_data(t: &Found) -> Vec<Entry> {
+    if t.starts.is_empty() {
+        return Vec::new();
+    }
+    let mut back: Vec<(u32, u32)> = t.links.iter().map(|&(from, to)| (to, from)).collect();
+    back.sort_unstable();
+    back.dedup();
+    let mut leads: BTreeSet<u32> = BTreeSet::new();
+    let mut todo: Vec<u32> = t.starts.iter().map(|s| s.0.0).collect();
+    while let Some(v) = todo.pop() {
+        let lo = back.partition_point(|b| b.0 < v);
+        for &(_, from) in back[lo..].iter().take_while(|b| b.0 == v) {
+            if leads.insert(from) {
+                todo.push(from);
+            }
+        }
+    }
+    t.seen
+        .iter()
+        .filter(|e| leads.contains(&e.0) && t.members.contains(VertexId(e.0)))
+        .map(|&(v, c, pol)| (VertexId(v), c, pol))
+        .collect()
+}
+
 /// The vertices that reach a clock pin: every clock pin of a register, latch or clock gate
 /// (the rule of `trace_from`: an enabled check arc or clock edge arc leaves it) and every
 /// vertex with a path to one over net arcs and cell arcs, disabled and cut arcs included
@@ -540,105 +577,6 @@ pub fn reaches_clock_pin(g: &Graph, lib: &PackedLib) -> BitSet {
         }
     });
     BitSet { words }
-}
-
-/// Whether vertex `v` is the output of a register: a clock-to-output arc ends at it.
-fn register_output(g: &Graph, lib: &PackedLib, v: u32) -> bool {
-    g.fanin.row(v as usize).iter().any(|a| {
-        let ai = a.0 as usize;
-        g.arcs.cut[ai]
-            && match g.arcs.kind[ai] {
-                ArcKind::Cell(m) => matches!(
-                    lib_kind(g, lib, m),
-                    Some((LibArcKind::RisingEdge | LibArcKind::FallingEdge, ..))
-                ),
-                _ => false,
-            }
-    })
-}
-
-/// Merges the trace `t` of a generated clock on register outputs `sources` into `main`.
-///
-/// Between the sources and the first clock pins (the part that a clock-to-output arc of the
-/// register also drives), the trace keeps only the paths that lead to a clock pin: elsewhere
-/// the output is data that the register launches with its master (a toggle divider feeds its
-/// own output back to its data pin), so the clock does not start as data there, and every
-/// kept member of that part but a clock pin carries that data too (`ClockNet::launches`), so a
-/// buffer between the output and the feedback passes it on. Behind a clock pin (through a clock
-/// gate) the network is an ordinary one: all of it is kept, with no data, and a pin where the
-/// clock starts as data there is a start (`TIM0274`), as with a clock defined on a port.
-fn keep_clock_paths(g: &Graph, main: &mut Found, t: Found, sources: &[VertexId]) {
-    let clock_pins: BTreeSet<u32> = t.pins.iter().map(|p| p.0.0).collect();
-    let mut back: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
-    let mut ahead: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
-    for &(from, to) in &t.links {
-        back.entry(to).or_default().push(from);
-        ahead.entry(from).or_default().push(to);
-    }
-    // The vertices from which a clock pin can be reached.
-    let mut leads: BTreeSet<u32> = BTreeSet::new();
-    let mut todo: Vec<u32> = clock_pins.iter().copied().collect();
-    while let Some(v) = todo.pop() {
-        if leads.insert(v) {
-            todo.extend(back.get(&v).into_iter().flatten().copied());
-        }
-    }
-    // The vertices behind a clock pin, the clock pins among them.
-    let mut behind: BTreeSet<u32> = BTreeSet::new();
-    let mut todo: Vec<u32> = clock_pins.iter().copied().collect();
-    while let Some(v) = todo.pop() {
-        if behind.insert(v) {
-            todo.extend(ahead.get(&v).into_iter().flatten().copied());
-        }
-    }
-    // The vertices between the sources and the first clock pins.
-    let mut before: BTreeSet<u32> = BTreeSet::new();
-    let mut todo: Vec<u32> = sources.iter().map(|v| v.0).collect();
-    while let Some(v) = todo.pop() {
-        if before.insert(v) && !clock_pins.contains(&v) {
-            todo.extend(ahead.get(&v).into_iter().flatten().copied());
-        }
-    }
-    // The clock is at the pins it is defined on, whether or not a clock pin is behind them: a
-    // divider that only drives a pad is the master of the clock of the pad, which reads it
-    // there (`generate`).
-    let kept: BTreeSet<u32> = leads
-        .union(&behind)
-        .copied()
-        .chain(sources.iter().map(|v| v.0))
-        .collect();
-    for &v in &kept {
-        if t.members.contains(VertexId(v)) {
-            main.members.insert(VertexId(v));
-            if before.contains(&v) && !behind.contains(&v) {
-                main.launches.insert(VertexId(v));
-            }
-        }
-    }
-    main.pins.extend(t.pins.iter().copied());
-    // A start behind a clock pin stays a start; one that the register output reaches is data.
-    let starts: Vec<(VertexId, ClockId, Rf)> = t
-        .starts
-        .iter()
-        .copied()
-        .filter(|s| {
-            back.get(&s.0.0)
-                .is_some_and(|us| us.iter().any(|u| behind.contains(u)))
-        })
-        .collect();
-    let started: BTreeSet<u32> = starts.iter().map(|s| s.0.0).collect();
-    main.starts.extend(starts);
-    main.seen.extend(
-        t.seen
-            .iter()
-            .copied()
-            .filter(|e| kept.contains(&e.0) || started.contains(&e.0)),
-    );
-    // A non-unate arc counts only when the network keeps its output.
-    main.non_unate.extend(t.non_unate.into_iter().filter(|a| {
-        let to = g.arcs.to[a.0 as usize];
-        kept.contains(&to) || started.contains(&to)
-    }));
 }
 
 /// Faults of a derivation: one the SDC reader refuses, so only constraints built in memory
@@ -1062,10 +1000,11 @@ fn finish(
         pins,
         starts,
         seen,
+        mut to_data,
         non_unate,
-        launches,
         ..
     } = f;
+    to_data.sort_unstable();
     let mut warned: BTreeSet<(VertexId, ClockId)> = BTreeSet::new();
     for &(v, c, _) in &starts {
         let port = matches!(kinds[v.0 as usize], PinKind::OutPort | PinKind::InOutPort);
@@ -1102,7 +1041,7 @@ fn finish(
             ),
         ));
     }
-    diags.extend(gating_note(g, lib, names, &members, &launches, &seen));
+    diags.extend(gating_note(g, lib, names, &members, &seen));
     let reach: Vec<(VertexId, ClockId, Rf)> = seen
         .iter()
         .filter(|&&(v, ..)| members.contains(VertexId(v)))
@@ -1113,10 +1052,11 @@ fn finish(
             pins: pins.into_iter().collect(),
             members,
             starts: starts.into_iter().collect(),
+            to_data,
             reach,
-            launches,
             ideal_net: BitSet::default(),
             propagated: BitSet::default(),
+            timed: BitSet::default(),
         },
         diags,
     )
@@ -1140,14 +1080,12 @@ fn passes(g: &Graph, lib: &PackedLib, a: ArcId) -> Option<u32> {
 
 /// The note on the pins that gate a clock (`TIM0514`): the inputs outside the network of a cell
 /// that is not a clock gate, whose output the clock reaches through another input, in vertex
-/// order. A pin whose net arcs are all disabled (a tied pin) carries no data and is left out,
-/// and so is a gate output that carries data (`launches`).
+/// order. A pin whose net arcs are all disabled (a tied pin) carries no data and is left out.
 fn gating_note(
     g: &Graph,
     lib: &PackedLib,
     names: &dyn Names,
     members: &BitSet,
-    launches: &BitSet,
     seen: &BTreeSet<(u32, ClockId, Rf)>,
 ) -> Option<Diagnostic> {
     let from = |a: &ArcId| VertexId(g.arcs.from[a.0 as usize]);
@@ -1159,7 +1097,7 @@ fn gating_note(
     let mut last = None;
     for &(m, ..) in seen {
         let mid = VertexId(m);
-        if last == Some(m) || !members.contains(mid) || launches.contains(mid) {
+        if last == Some(m) || !members.contains(mid) {
             continue;
         }
         last = Some(m);

@@ -157,22 +157,6 @@ impl WireCtx {
             )
         }
     }
-
-    /// Whether a signal net can have another unit RC than a net of the clock network that
-    /// takes the signal estimate: a table by length, a detour factor other than 1, via stacks
-    /// or a sink stub, or another clock unit.
-    #[must_use]
-    pub fn signal_differs_from_clock(&self) -> bool {
-        self.c_table.is_some()
-            || self.detour.as_ref().is_some_and(|d| {
-                d.rows
-                    .iter()
-                    .any(|r| r.factor.to_bits() != 1.0_f64.to_bits())
-            })
-            || self.density.is_some()
-            || self.table.is_some()
-            || !matches!(&self.clock_unit, Ok(u) if *u == self.unit)
-    }
 }
 
 /// What the estimator reads besides the spec of a net.

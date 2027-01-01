@@ -1019,7 +1019,7 @@ impl Timer {
         let mut seen = false;
         let mut untimed = false;
         let mut unslewed = 0;
-        let ideal = self.clk.is_ideal(v);
+        let ideal = self.clk.is_member(v);
         for rf in Rf::ALL {
             let mut value = slews.slew(p as usize)[rf.idx()];
             // A pin of the ideal clock network has the ideal slew 0.
