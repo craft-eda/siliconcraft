@@ -1344,7 +1344,7 @@ fn a_port_behind_a_buffer_survives_the_hold_repair_and_a_verilog_round_trip() {
     assert_eq!(port_driver(&d, "z"), "d");
     // Written and read again, the port is bound to the net of its last buffer.
     let v = dir.path().join("out.v");
-    call(&reg, &mut c, "io.write_verilog", json!({"out": v})).unwrap();
+    call(&reg, &mut c, "io.write_verilog", json!({"out": v, "hierarchy": "stored"})).unwrap();
     let text = std::fs::read_to_string(&v).unwrap();
     assert!(text.contains("assign z ="), "{text}");
     let mut c2 = ctx(&reg, None, true);
@@ -1354,18 +1354,23 @@ fn a_port_behind_a_buffer_survives_the_hold_repair_and_a_verilog_round_trip() {
 
 #[test]
 fn a_constraint_that_names_the_net_of_a_port_keeps_the_port_on_it() {
-    // A `-through` list, a limit and a load on the net all name it.
+    // A `-through` list and `set_dont_touch` are the constructs that name a net; a limit, a load
+    // or a `-from`/`-to` list on a net is refused by the timer (`TIM0216`, `TIM0211`).
     for extra in [
         "set_multicycle_path 2 -through [get_nets z]\n",
-        "set_max_capacitance 5.0 [get_nets z]\n",
-        "set_load 0.1 [get_nets z]\n",
+        "set_dont_touch [get_nets z]\n",
     ] {
         let dir = tempfile::tempdir().unwrap();
         let s = format!("{}{extra}", far_port_sdc());
         let (reg, mut c) = start(dir.path(), &with_output_port(), &s, 0.02);
         let out = rebuffer(&reg, &mut c, 1);
         let d = c.db.snapshot().design;
-        assert_eq!(out["skipped"]["output_port"], 1, "{extra}: {out}");
+        let skipped = &out["skipped"];
+        assert_eq!(
+            skipped["output_port"].as_u64().unwrap() + skipped["dont_touch"].as_u64().unwrap(),
+            1,
+            "{extra}: {out}"
+        );
         assert_eq!(out["buffers_in"], 0, "{extra}: {out}");
         assert_eq!(port_driver(&d, "z"), "d");
     }
