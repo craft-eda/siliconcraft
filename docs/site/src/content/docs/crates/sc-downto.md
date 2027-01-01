@@ -135,7 +135,7 @@ A division by a constant 0 has an undefined result (note). The wait before the f
 
 A register or latch starts unknown, so a given initial value of one has no effect (note). One that no path assigns keeps its initial value and is a constant. A metavalue as an asynchronous value is 0 (note). A clock that the design drives has a note: simulation orders it after the signal that it is made from, by delta cycles, and the logic does not.
 
-The name of a register or latch lists the declared bits that it holds, with the labels of the blocks around the declaration before it, as `exchange` names them: `gen_0$q[7:0]`.
+The name of a register or latch lists the declared bits that it holds, with the labels of the blocks around the declaration before it, as `exchange` names them: `gen_0$q[7:0]`. A label can read as another block or as the number of a process, such as a block `gen_0` beside the first block of a generate statement `gen`. Of two stores with one name the first declaration keeps it, and the other one is a copy: `gen_0$q_1[7:0]`.
 
 `word` refuses, with the construct and its place:
 
