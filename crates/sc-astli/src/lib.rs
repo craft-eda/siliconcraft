@@ -14,8 +14,7 @@ mod skip;
 
 use astli_ir::Modules;
 use sc_api::diag::Diagnostic;
-use sc_db::LibSet;
-use sc_frontend::cells::BlackBox;
+pub use sc_frontend::cells::Library;
 use sc_frontend::rtl::Rtl;
 use sc_word::{WModuleId, WordIr};
 
@@ -41,19 +40,6 @@ pub struct Options {
     /// ([`SLANG_SETTINGS`](sc_frontend::exchange::bundle::SLANG_SETTINGS)), unless the sources
     /// come with a define of that name. It is the knob `frontend.synthesis_define`.
     pub synthesis_define: bool,
-}
-
-/// The cells that modules of the sources can stand for.
-///
-/// An instance of a module that no source declares is the cell of that name, and so is an
-/// instance of an `extern` module (IEEE 1800-2023, 23.5). A module that an entry of the black
-/// boxes names, whether it is `extern`, empty or a model, is the cell of the entry.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Library<'a> {
-    /// The loaded library set.
-    pub libs: Option<&'a LibSet>,
-    /// The `black_boxes` of `elaborate`.
-    pub black_boxes: &'a [BlackBox],
 }
 
 /// How much a [`Finding`] matters.
@@ -155,7 +141,10 @@ pub struct Elaborated {
 }
 
 /// Elaborates `rtl`, read as `options` say, from `tops` and gives the Word IR of what they build,
-/// with the cells of `library`.
+/// with the cells of `library`. An instance of a module that no source declares is the cell of
+/// that name, and so is an instance of an `extern` module (IEEE 1800-2023, 23.5). A module that
+/// an entry of the black boxes names, whether it is `extern`, empty or a model, is the cell of
+/// the entry.
 ///
 /// The sources are one compilation unit or one each, as `Rtl::unit` says. The result does not
 /// depend on the number of threads.

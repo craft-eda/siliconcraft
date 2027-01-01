@@ -1,4 +1,4 @@
-//! The modules of the RTL that stand for library cells, for every reader of `SystemVerilog`.
+//! The modules of the RTL that stand for library cells, for every reader that gives Word IR.
 //!
 //! A module stands for a cell when an entry of the `black_boxes` of `elaborate` names it
 //! ([`BlackBoxes`]). [`Cells`] holds the library modules of the Word IR: one per cell, with the
@@ -52,6 +52,15 @@ impl BlackBox {
                 .iter()
                 .all(|(n, v)| !ignored(n) && parameters.contains(&(n.as_str(), v.as_str())))
     }
+}
+
+/// The cells that modules of the sources can stand for.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Library<'a> {
+    /// The loaded library set.
+    pub libs: Option<&'a LibSet>,
+    /// The `black_boxes` of `elaborate`.
+    pub black_boxes: &'a [BlackBox],
 }
 
 /// The black-box entries of a run, and which of them matched a module.
