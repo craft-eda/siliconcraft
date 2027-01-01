@@ -79,6 +79,19 @@ mod alone;
 
 use alone::Alone;
 
+/// The carries inside a word that are asked. Each is a task of its own, and a wide word has hundreds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Carries {
+    /// None.
+    None,
+    /// Those that an open goal still reads once the bits of the word are merged. The top carry of a product
+    /// that selects what is over it is one, and a word that nothing but its bits reads has none. So these
+    /// cost little.
+    Read,
+    /// All. A wide word can cost many times more: it is for claims that are worth much effort.
+    All,
+}
+
 /// How [`prove_shared`] cuts its work. The numbers bound a task; none depends on the thread
 /// count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,10 +100,9 @@ pub struct SharedOpts {
     pub pairs: u32,
     /// The conflicts after which a task leaves the rest of its nodes to the next round.
     pub conflicts: u64,
-    /// Whether the carries inside a word that no sweep merged are proved as the top bits of the
-    /// words below them. Each is a task of its own, so a wide word can cost many times more: it is
-    /// for claims that are worth much effort.
-    pub carries: bool,
+    /// The carries inside a word that no sweep merged and that are proved as the top bits of the
+    /// words below them.
+    pub carries: Carries,
     /// The conflicts that are left for hard pairs once a goal is refuted, and then what is over an open pair
     /// gets few calls. `u64::MAX` for no bound. For a caller whose goals are all needed: a refuted one says that
     /// the rest is not worth a long search.
@@ -116,7 +128,7 @@ impl Default for SharedOpts {
         SharedOpts {
             pairs: 64,
             conflicts: 20_000,
-            carries: false,
+            carries: Carries::None,
             refuted: u64::MAX,
             copied: false,
             small: 0,
@@ -2008,11 +2020,12 @@ impl<'a> Run<'a> {
                 let carries = c.inner.iter().filter_map(|w| w.last());
                 !c.bits.iter().chain(carries).all(is_known)
             };
-            let (words, inner): (Vec<Bits>, Vec<Vec<Bits>>) = { adders.words(self.shared.carries) }
-                .into_iter()
-                .filter(is_open)
-                .map(|c| (c.bits, c.inner))
-                .unzip();
+            let (words, inner): (Vec<Bits>, Vec<Vec<Bits>>) =
+                { adders.words(self.shared.carries != Carries::None) }
+                    .into_iter()
+                    .filter(is_open)
+                    .map(|c| (c.bits, c.inner))
+                    .unzip();
             let (mut found, cex) =
                 self.prove_words(&words, (&adders, &read, from), after, false)?;
             // The carries inside the words that hold.
@@ -2047,12 +2060,7 @@ impl<'a> Run<'a> {
                 // The carries that the sweep did not merge either. They rest on the merges from
                 // before the word: after them the two sides are one node a bit, and the logic that
                 // shows why the carries are equal is gone.
-                inner.retain(|w| {
-                    let [a, b] = w[w.len() - 1]
-                        .map(|l| self.canon(Lit::new(logic.from[l.node() as usize], false)));
-                    a.node() != b.node()
-                });
-                let ask = std::mem::take(&mut inner);
+                let ask = self.open_carries(std::mem::take(&mut inner), &logic.from);
                 if ask.is_empty() {
                     break;
                 }
@@ -2071,6 +2079,20 @@ impl<'a> Run<'a> {
             }
         }
         Ok(rounds)
+    }
+
+    /// Those of `words`, which end at a carry, whose carries are two nodes still, and with [`Carries::Read`] only
+    /// where an open goal reads one of them. `from` is the node of the cone for each node of the words.
+    fn open_carries(&mut self, mut words: Vec<Bits>, from: &[u32]) -> Vec<Bits> {
+        let ask = self.shared.carries == Carries::Read && !words.is_empty();
+        let read = ask.then(|| self.read_by_open());
+        words.retain(|w| {
+            let of = |l: Lit| self.canon(Lit::new(from[l.node() as usize], false));
+            let [a, b] = w[w.len() - 1].map(|l| of(l).node());
+            let is_read = |r: &Vec<bool>| r[a as usize] || r[b as usize];
+            a != b && read.as_ref().is_none_or(is_read)
+        });
+        words
     }
 
     /// Proves `words`, each in a task. Of a word that ends at a `carry` only the last bit is new, and
@@ -2264,13 +2286,8 @@ impl<'a> Run<'a> {
         out
     }
 
-    /// Leaves in `live` only what an open goal still reads. Once a node is merged with one of the first side
-    /// nothing under it matters, and its pairs can be hard: the first stages of a fast carry agree with
-    /// the last one by the range of a word only. A node that was taken out and is read again, because
-    /// another one was merged with it, comes back and is asked again.
-    ///
-    /// One serial step for each gate that is read. It runs before a round of calls.
-    fn drop_unread(&mut self, live: &mut Vec<u32>) {
+    /// Per node whether it is a gate of the second side that an open goal reads through the merges.
+    fn read_by_open(&mut self) -> Vec<bool> {
         self.settle_goals();
         let mut used = vec![false; self.cone.len()];
         let open = self.goals.iter().zip(&self.verdicts);
@@ -2284,6 +2301,17 @@ impl<'a> Run<'a> {
                 stack.extend(self.cone.fanins(n).map(|l| self.canon(l).node()));
             }
         }
+        used
+    }
+
+    /// Leaves in `live` only what an open goal still reads. Once a node is merged with one of the first side
+    /// nothing under it matters, and its pairs can be hard: the first stages of a fast carry agree with
+    /// the last one by the range of a word only. A node that was taken out and is read again, because
+    /// another one was merged with it, comes back and is asked again.
+    ///
+    /// One serial step for each gate that is read. It runs before a round of calls.
+    fn drop_unread(&mut self, live: &mut Vec<u32>) {
+        let used = self.read_by_open();
         let was = std::mem::take(&mut self.unread);
         let (back, mut unread): (Vec<u32>, Vec<u32>) =
             was.into_iter().partition(|&n| used[n as usize]);

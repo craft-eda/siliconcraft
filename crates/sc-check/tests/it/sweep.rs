@@ -1032,7 +1032,7 @@ fn the_shared_check_gives_the_verdicts_of_the_check_at_any_thread_count() {
         let small = SharedOpts {
             pairs: 16,
             conflicts: 100,
-            carries: false,
+            carries: sc_prove::Carries::None,
             ..SharedOpts::default()
         };
         let shared = determinism_check(|| {

@@ -70,7 +70,7 @@ use sc_equiv_model::miter::{Cover, RegBitRef};
 use sc_equiv_model::step::Step;
 use sc_equiv_search::record::Record;
 use sc_kernel::Job;
-use sc_prove::{Conflicts, Spent};
+use sc_prove::{Carries, Conflicts, Spent};
 
 use base::Base;
 use facts::{Candidate, Fact};
@@ -1190,7 +1190,7 @@ impl Run<'_> {
         let facts = !self.map.facts().is_empty();
         let effort = Effort {
             again: 0,
-            carries: true,
+            carries: Carries::All,
             ..self.effort
         };
         for part in points::parts(self.step, &points).into_iter().take(PARTS) {
@@ -1351,7 +1351,7 @@ impl Run<'_> {
 /// none without a chosen value, else whether one names a signal of the implementation.
 fn passes_of(effort: &Effort, choices: Option<bool>) -> Vec<(bool, Effort)> {
     let free = Effort {
-        carries: true,
+        carries: Carries::All,
         ..*effort
     };
     let more = Effort {
@@ -1570,7 +1570,7 @@ fn attempt<'a>(
         again: 1,
         most: usize::MAX,
         seed: cfg.seed,
-        carries: false,
+        carries: Carries::Read,
         refuted: points::REFUTED,
         copied: false,
     };
@@ -2037,7 +2037,7 @@ mod tests {
             again: 1,
             most: usize::MAX,
             seed: 1,
-            carries: false,
+            carries: Carries::None,
             refuted: points::REFUTED,
             copied: false,
         };

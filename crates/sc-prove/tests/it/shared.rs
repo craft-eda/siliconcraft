@@ -9,8 +9,8 @@ use std::collections::HashSet;
 
 use sc_kernel::{Job, run_at};
 use sc_prove::{
-    Cause, Cone, Goal, Hint, Lit, MEMBER_TRIES, Outcome, ProveOpts, Rule, SharedOpts, Spent, Task,
-    Verdict, prove_shared,
+    Carries, Cause, Cone, Goal, Hint, Lit, MEMBER_TRIES, Outcome, ProveOpts, Rule, SharedOpts,
+    Spent, Task, Verdict, prove_shared,
 };
 use sc_sat::Budget;
 
@@ -21,7 +21,7 @@ use crate::steps::check;
 const SMALL: SharedOpts = SharedOpts {
     pairs: 4,
     conflicts: 100,
-    carries: false,
+    carries: Carries::None,
     refuted: u64::MAX,
     copied: false,
     small: 0,
@@ -290,7 +290,7 @@ fn the_outcome_is_the_same_at_any_thread_count() {
     let shared = SharedOpts {
         pairs: 32,
         conflicts: 500,
-        carries: false,
+        carries: Carries::None,
         refuted: u64::MAX,
         copied: false,
         small: 0,
@@ -554,7 +554,7 @@ fn a_task_without_conflicts_still_asks_one_pair() {
     let shared = SharedOpts {
         pairs: 4,
         conflicts: 0,
-        carries: false,
+        carries: Carries::None,
         refuted: u64::MAX,
         copied: false,
         small: 0,
