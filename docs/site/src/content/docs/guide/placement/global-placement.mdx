@@ -350,8 +350,38 @@ How long a run takes and where it starts.
 
 ### Incremental placement
 
-<GuideSection id="incremental-placement">
-Starting from an earlier placement.
+<GuideSection id="incremental-placement" written>
+`-init incremental` is the start for a placement that was spread before and then changed where it stands. The usual case is the placed `optimize`: it grows cells and adds buffers in place, so some regions end up with more cell area than they have room for. Legalisation would then push those cells far. An incremental run spreads the over-full regions first and keeps every other cell near where it is.
+
+The start differs from `-init current` in three ways. The fillers fill the whole free area, so a cell cannot move without pushing a filler. The fillers settle alone before a cell moves. The first penalty comes from the cells in regions that are not over-full, so the wirelength does not pull a spread placement together. The cells keep their true sizes: `place.global.target_density` and the routability passes are not read. A standard cell of several rows is placed like any cell. A design with a movable macro block is refused.
+
+This script starts an incremental run from the placement of the unit:
+
+```tcl write title="out/mac/incremental.tcl"
+checkpoint.load out/mac/solver/checkpoints/pinned.sckpt
+set r [place.global -init incremental -label again -knobs {place.timing.enabled false}]
+puts "incremental: [dict get $r iters] iterations, HPWL [expr {round([dict get $r hpwl_dbu])}] dbu"
+```
+
+```sh run
+siliconcraft run out/mac/incremental.tcl --run-dir out/mac/incremental 2>&1
+```
+
+```text out
+✓ again  place.global   overflow 0.205 → 0.098   HPWL 12.87 → 12.78 mm   26 iterations · stopped: overflow at its target
+    iter   overflow   HPWL mm   density pen.
+       0      0.205     12.87        2.5e−10
+      26      0.098     12.78        8.7e−10
+    2 of 27 rows; all of them are in the run record
+note[PLC0421]: incremental start at overflow 0.2053 (overflow_stop 0.1): 20 iterations of the fillers alone, 26 of the cells to overflow 0.0983, first penalty factor from 182 cells in bins that are not over-full; cells moved 2136.3 DBU on average and at most 7913.3 DBU
+note[APP1316]: incremental: 26 iterations, HPWL 12778530 dbu
+```
+
+The placement of the checkpoint stopped at an overflow of 0.1 under the default target of 0.6. The incremental run counts the overflow at density 1: the cell area that is above the room of its bin. By that measure the placement starts at 0.205. The fillers settle for 20 iterations, and the cells then reach 0.098 in 26 iterations.
+
+The note of the start says how far the cells went: 2.1 micrometres on average and 7.9 at most, in a core of 122 micrometres. The wirelength moves from 12.87 mm to 12.78 mm. A run with `-init current` from a placement above its stop would place it again instead, over many more iterations.
+
+In a flow, run it between the placed `optimize` and `place.legalize`. The design page [Global placement](/design/placement/global-placement/) has the method and the measurements.
 </GuideSection>
 
 ### Coarse placement

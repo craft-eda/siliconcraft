@@ -64,6 +64,42 @@
 //! without movable macros is one phase over the movable objects and the fillers; the mixed-size
 //! flow ([`crate::mixed`]) runs three phases on the same state.
 //!
+//! # The incremental start
+//!
+//! [`Init::Incremental`] is for a placement that was spread before and then changed where it
+//! stands (cells resized, buffers added): it keeps the cells of the bins that are not over-full
+//! near where they are and spreads the rest. It is the start of cGP after macro legalisation
+//! (ePlaceMS15 section VIII, pp. 10 and 11), which also goes on from a placement whose density
+//! changed in places, with the parts of it that need no state of the run before:
+//!
+//! 1. The knobs are those of [`GlobalKnobs::incremental`]: the fillers fill the whole whitespace
+//!    (target density 1) and the cells keep their sizes. A filler then stands wherever no cell
+//!    does, so a cell cannot move without pushing a filler: the fillers hold the placement, and
+//!    only a bin with more cell area than it has room pushes cells out (ours; at the target
+//!    density of the placement before, the whitespace the fillers leave lets the wirelength pull
+//!    the cells together first, measured on the design page `global-placement`).
+//! 2. The stop test comes before the first step (ePlace15 Algorithm 3, line 12): committed
+//!    positions at or below `overflow_stop` are returned as they are (`PLC0420`).
+//! 3. The fillers, scattered at random, move alone for `filler_iters` iterations with the cells
+//!    fixed (the filler-only placement of ePlaceMS15 section VIII, p. 10), so that they stand in
+//!    the whitespace before a cell feels them.
+//! 4. The first penalty factor is ePlace15 Eq. 35 taken over the cells whose centre is in a bin
+//!    that is not over-full (`Solver::spread_lambda`; ours). cGP takes the last penalty factor
+//!    of mGP; a later command has none, and Eq. 35 over every variable is too low here, because
+//!    the density force of the over-full bins is the larger part of its denominator: the
+//!    wirelength then pulls the spread cells together before the penalty grows back. Over the
+//!    cells that should stay, the ratio is the factor at which their two forces are in balance.
+//!    When those cells have no wirelength force or no density force, Eq. 35 over all variables
+//!    is taken, and the note says so. `lambda0_scale` scales the factor as it does at any start.
+//!
+//! Then the method runs as from any start, with the net weights of the weigher. No routability
+//! pass runs. A movable standard cell of several rows is a cell here: it is a variable of the
+//! one phase, and at density 1 its charge is its area (below 1 the other starts scale the charge
+//! of every movable object taller than a row by `rho_t`, the rule of a macro, and legalise it by
+//! annealing). A design with a movable block (an object taller than a row that is no standard
+//! cell, [`RowFit::NotCell`]) is refused (`PLC0422`): macro legalisation by annealing keeps no
+//! placement. The note `PLC0421` gives what the start did.
+//!
 //! # Bits
 //!
 //! The wirelength and density terms do not depend on the thread count. Vector updates write
@@ -72,11 +108,12 @@
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Rect;
+use sc_db::row_fit::RowFit;
 use sc_kernel::{Env, GRAIN, Job, TaskKey, for_chunks_mut, tree_reduce};
 
 use crate::codes::{
-    BAD_WEIGHTS, MAX_BACKTRACKS, MAX_ITERS, NO_DBU_PER_UM, NON_FINITE_STATE,
-    ROUTABILITY_UNSUPPORTED, START_SPREAD, WORK_BUDGET,
+    BAD_WEIGHTS, INCREMENTAL_MACRO, INCREMENTAL_START, MAX_BACKTRACKS, MAX_ITERS, NO_DBU_PER_UM,
+    NON_FINITE_STATE, ROUTABILITY_UNSUPPORTED, START_SPREAD, WORK_BUDGET,
 };
 use crate::gp::density::Density;
 use crate::gp::init::{Init, bounds, start};
@@ -267,6 +304,15 @@ fn inner_tracked(
 ) -> Result<GpResult, Diagnostic> {
     knobs.check_solver()?;
     knobs.check_density()?;
+    let incremental = init == Init::Incremental;
+    let kept;
+    let knobs = if incremental {
+        kept = knobs.incremental();
+        &kept
+    } else {
+        knobs
+    };
+    let route = route.filter(|_| !incremental);
     let resolved = resolve_density(m, knobs, env);
     let knobs = &resolved;
     let n = m.objs.len();
@@ -290,9 +336,43 @@ fn inner_tracked(
             ));
         }
     }
-    if (0..n).any(|i| m.objs.movable[i] && m.objs.multi_row[i]) {
+    let macros = (0..n)
+        .filter(|&i| m.objs.movable[i] && m.objs.multi_row[i])
+        .count();
+    if incremental {
+        // A standard cell of several rows spreads like any cell (at density 1 its charge is its
+        // area); only a block cannot be kept.
+        let blocks = (0..n)
+            .filter(|&i| {
+                m.objs.movable[i] && m.objs.multi_row[i] && m.objs.fit[i] == RowFit::NotCell
+            })
+            .count();
+        if blocks > 0 {
+            return Err(Diagnostic::new(
+                INCREMENTAL_MACRO,
+                format!(
+                    "`init` is `incremental` and the design has {blocks} movable blocks taller than a row"
+                ),
+            ));
+        }
+    } else if macros > 0 {
         return crate::mixed::run_with(m, init, knobs, weigher, after_macros, track, env);
     }
+    flat(m, init, knobs, weigher, route, track, env)
+}
+
+/// The run of a design without a movable macro: one phase over the movable objects and the
+/// fillers, after the filler-only placement of an incremental start. `knobs` are resolved.
+fn flat(
+    m: &PlaceModel,
+    init: Init,
+    knobs: &GlobalKnobs,
+    weigher: Option<&mut dyn NetWeigher>,
+    route: Option<&mut Route<'_>>,
+    track: &RowTrack,
+    env: &mut Env,
+) -> Result<GpResult, Diagnostic> {
+    let incremental = init == Init::Incremental;
     let job = env.job.clone();
     job.check()?;
     let snapshot = GpState::new(m, 0);
@@ -317,11 +397,41 @@ fn inner_tracked(
     let per_iter = work_per_iter(m, s.st.x.len(), s.density.bins());
     let cap = budget_iters(knobs.work_budget, per_iter);
     let max_iters = knobs.max_iters.min(cap);
-    job.set_total(per_iter.saturating_mul(u64::try_from(max_iters).unwrap_or(u64::MAX)));
+    // The filler-only iterations of an incremental start count against the work budget.
+    let fill_max = if incremental {
+        knobs.filler_iters.min(cap)
+    } else {
+        0
+    };
+    job.set_total(
+        per_iter
+            .saturating_mul(u64::try_from(max_iters.saturating_add(fill_max)).unwrap_or(u64::MAX)),
+    );
+    let mut hits = Hits::default();
+    let mut kept = None;
+    if incremental {
+        let from = (s.st.x.clone(), s.st.y.clone());
+        let (next, tau0, fill) = settle_fillers(s, per_iter, fill_max, knobs, env)?;
+        s = next;
+        if let Some(f) = &fill {
+            hits.add(f, 0);
+        }
+        kept = Some(Kept {
+            from,
+            tau0,
+            fill: fill.map_or(0, |f| f.iters),
+        });
+    }
+    let fill = kept.as_ref().map_or(0, |k| k.fill);
+    let max_iters = max_iters.min(cap.saturating_sub(fill));
     let phase = Phase {
         stop: knobs.overflow_stop,
         max_iters,
-        lambda: None,
+        lambda: if incremental {
+            First::Spread
+        } else {
+            First::Balanced
+        },
         buffer: 0,
         prefix: "place.global",
         per_iter,
@@ -337,28 +447,115 @@ fn inner_tracked(
         descend(&mut s, &phase, &mut weigher, knobs, env)?
     };
     track.finish(&env.live, d.tau, knobs.overflow_stop, cap < knobs.max_iters);
-    let mut hits = Hits::default();
-    hits.add(&d, 0);
+    hits.add(&d, fill);
     hits.emit(knobs, env);
-    if d.iters == 0 && init == Init::Current && d.tau <= knobs.overflow_stop {
+    if d.iters == 0 && init != Init::Center && d.tau <= knobs.overflow_stop {
         env.emit(start_spread_note(d.tau, knobs));
     }
-    if d.tau > knobs.overflow_stop {
-        env.emit(if cap < knobs.max_iters {
-            work_budget_note(
-                "global placement",
-                "overflow_stop",
-                d.iters,
-                d.tau,
-                knobs.overflow_stop,
-                knobs,
-            )
-        } else {
-            max_iters_warning(d.iters, d.tau, knobs)
-        });
+    if let Some(k) = &kept {
+        env.emit(incremental_note(&s, k, &d, knobs));
     }
-    let work = per_iter.saturating_mul(u64::try_from(d.iters).unwrap_or(u64::MAX));
+    if d.tau > knobs.overflow_stop {
+        env.emit(above_stop_note(cap, &d, knobs));
+    }
+    // The iterations of the result are those of the cells; the work has the fillers too.
+    let work = per_iter.saturating_mul(u64::try_from(d.iters + fill).unwrap_or(u64::MAX));
     Ok(s.result(d.iters, d.tau, d.backtracks, None, work))
+}
+
+/// The filler-only placement of an incremental start (module docs, step 3): when the overflow of
+/// the start is above the stop, the fillers move alone for `filler_iters` iterations with every
+/// cell fixed, at most `max_iters` of them (the work budget). Returns the solver over the same
+/// variables, the overflow of the start and the descent of the fillers, if they ran.
+fn settle_fillers<'a>(
+    mut s: Solver<'a>,
+    per_iter: u64,
+    max_iters: usize,
+    knobs: &GlobalKnobs,
+    env: &mut Env,
+) -> Result<(Solver<'a>, f64, Option<Descent>), Diagnostic> {
+    let v = s.positions();
+    let tau = s.charge(&v)?;
+    let fillers: Vec<usize> = s.st.fillers.clone().collect();
+    if tau <= knobs.overflow_stop || fillers.is_empty() || max_iters == 0 {
+        return Ok((s, tau, None));
+    }
+    let all = s.live.clone();
+    let mut f = s.relive(fillers);
+    let _p = env.live.phase("filler");
+    let d = descend(
+        &mut f,
+        &Phase {
+            stop: f64::NEG_INFINITY,
+            max_iters,
+            // A filler has no net, so the factor only scales a gradient whose step the
+            // steplength prediction normalises (as in `crate::mixed`).
+            lambda: First::Given(1.0),
+            buffer: 0,
+            prefix: "place.global.filler",
+            per_iter,
+            iter_base: 0,
+            pass: false,
+            rows: None,
+        },
+        &mut None,
+        knobs,
+        env,
+    )?;
+    Ok((f.relive(all), tau, Some(d)))
+}
+
+/// The start of an incremental run, for its note.
+struct Kept {
+    /// The positions of the start, `x` and `y` of every object and filler.
+    from: (Vec<f64>, Vec<f64>),
+    /// The overflow of the start.
+    tau0: f64,
+    /// The filler-only iterations run.
+    fill: usize,
+}
+
+/// The note of a run that ended above its stop: `PLC0408` when the work budget cut it, else the
+/// warning `PLC0401`.
+fn above_stop_note(cap: usize, d: &Descent, knobs: &GlobalKnobs) -> Diagnostic {
+    if cap < knobs.max_iters {
+        work_budget_note(
+            "global placement",
+            "overflow_stop",
+            d.iters,
+            d.tau,
+            knobs.overflow_stop,
+            knobs,
+        )
+    } else {
+        max_iters_warning(d.iters, d.tau, knobs)
+    }
+}
+
+/// The note `PLC0421` of an incremental start `kept`, with the descent `d` of the cells.
+fn incremental_note(s: &Solver<'_>, kept: &Kept, d: &Descent, knobs: &GlobalKnobs) -> Diagnostic {
+    let (from, tau0, fill) = ((&kept.from.0, &kept.from.1), kept.tau0, kept.fill);
+    // One pass over the movable objects, once per run.
+    let (mut sum, mut max) = (0.0_f64, 0.0_f64);
+    for &i in &s.st.movable {
+        let dist = (s.st.x[i] - from.0[i]).abs() + (s.st.y[i] - from.1[i]).abs();
+        sum += dist;
+        max = max.max(dist);
+    }
+    #[allow(clippy::cast_precision_loss, reason = "a count far below 2^53")]
+    let mean = sum / s.st.movable.len().max(1) as f64;
+    let first = match d.first {
+        _ if d.iters == 0 => "no cell moved".to_owned(),
+        Some(n) => format!("first penalty factor from {n} cells in bins that are not over-full"),
+        None => "first penalty factor from all cells (the cells in bins that are not over-full have no wirelength force or no density force)".to_owned(),
+    };
+    Diagnostic::new(
+        INCREMENTAL_START,
+        format!(
+            "incremental start at overflow {tau0:.4} (overflow_stop {}): {fill} iterations of the fillers alone, {} of the cells to overflow {:.4}, {first}; cells moved {mean:.1} DBU on average and at most {max:.1} DBU",
+            knobs.overflow_stop, d.iters, d.tau
+        ),
+    )
 }
 
 /// The fillers, the density model and the start of a run: the solver over the movable objects
@@ -390,8 +587,8 @@ pub(crate) struct Phase<'p> {
     pub(crate) stop: f64,
     /// The most iterations.
     pub(crate) max_iters: usize,
-    /// The first penalty factor; `None` for ePlace15 Eq. 35.
-    pub(crate) lambda: Option<f64>,
+    /// The first penalty factor.
+    pub(crate) lambda: First,
     /// The buffering iterations at the start, in which `lambda` is multiplied by
     /// `lambda_boost` instead of `mu` (ePlaceMS15 section VIII).
     pub(crate) buffer: usize,
@@ -409,8 +606,24 @@ pub(crate) struct Phase<'p> {
     pub(crate) rows: Option<RowPlan<'p>>,
 }
 
+/// The first penalty factor of a [`Phase`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum First {
+    /// ePlace15 Eq. 35 over the variables, times `lambda0_scale`.
+    Balanced,
+    /// This value (the last one of the phase before, ePlaceMS15 section VIII).
+    Given(f64),
+    /// Eq. 35 over the cells in bins that are not over-full ([`Solver::spread_lambda`]), for an
+    /// incremental start; Eq. 35 over the variables when those cells have no wirelength force or
+    /// no density force. Times `lambda0_scale` in both cases.
+    Spread,
+}
+
 /// What a [`Phase`] did.
 pub(crate) struct Descent {
+    /// The cells that gave the first penalty factor of a [`First::Spread`] phase; `None` for
+    /// another phase, for a resumed one and when Eq. 35 over the variables was taken.
+    pub(crate) first: Option<usize>,
     pub(crate) iters: usize,
     pub(crate) tau: f64,
     pub(crate) backtracks: Vec<u32>,
@@ -531,6 +744,7 @@ pub(crate) fn descend_with(
 
     let mut weights: Option<Vec<f64>>;
     let mut out = Descent {
+        first: None,
         iters: 0,
         tau: 0.0,
         backtracks: Vec::new(),
@@ -566,9 +780,17 @@ pub(crate) fn descend_with(
         tau = s.charge(&v)?;
         gam = gamma_scaled(tau, w_b, knobs.gamma_scale);
         s.wire(gam, weights.as_deref())?;
-        lambda = phase
-            .lambda
-            .unwrap_or_else(|| lambda0(&s.gw, &s.gn) * knobs.lambda0_scale);
+        lambda = match phase.lambda {
+            First::Given(l) => l,
+            First::Balanced => lambda0(&s.gw, &s.gn) * knobs.lambda0_scale,
+            First::Spread => match s.spread_lambda() {
+                Some((l, cells)) => {
+                    out.first = Some(cells);
+                    l * knobs.lambda0_scale
+                }
+                None => lambda0(&s.gw, &s.gn) * knobs.lambda0_scale,
+            },
+        };
         finite(lambda, 0, "the penalty factor")?;
         g_v = s.precondition(lambda);
         s.check_gradient(&g_v, 0)?;
@@ -994,6 +1216,36 @@ impl<'a> Solver<'a> {
         self.live.len()
     }
 
+    /// The first penalty factor of an incremental start and the number of cells it is taken
+    /// over: ePlace15 Eq. 35 over the objects among the variables whose centre is in a bin with
+    /// a density of fixed and movable charge of at most 1 (the fillers left out), from the
+    /// gradients of the last evaluation. `None` when those cells have no wirelength force or no
+    /// density force.
+    ///
+    /// One serial pass over the variables, once per run (an iteration makes several such
+    /// passes), summed in variable order, so the bits do not depend on the thread count.
+    fn spread_lambda(&self) -> Option<(f64, usize)> {
+        let fixed = self.density.fixed_density();
+        let movable = self.density.movable_density();
+        let first_filler = self.st.fillers.start;
+        let (mut wire, mut dens, mut cells) = (0.0_f64, 0.0_f64, 0_usize);
+        for (k, &i) in self.live.iter().enumerate() {
+            if i >= first_filler {
+                continue;
+            }
+            let (w, h) = self.density.size(i);
+            let b = self
+                .density
+                .bin_at(self.st.x[i] + w / 2.0, self.st.y[i] + h / 2.0);
+            if fixed[b] + movable[b] <= 1.0 {
+                wire += self.gw[k][0].abs() + self.gw[k][1].abs();
+                dens += self.gn[k][0].abs() + self.gn[k][1].abs();
+                cells += 1;
+            }
+        }
+        (wire > 0.0 && dens > 0.0).then(|| (wire / dens, cells))
+    }
+
     /// The variables as the state holds them.
     fn positions(&self) -> Vec<[f64; 2]> {
         self.live
@@ -1376,7 +1628,7 @@ mod tests {
         let phase = Phase {
             stop: -1.0,
             max_iters: 50,
-            lambda: None,
+            lambda: First::Balanced,
             buffer: 0,
             prefix: "place.global",
             per_iter: 1,
@@ -1424,7 +1676,7 @@ mod tests {
         let phase = Phase {
             stop: -1.0,
             max_iters: 50,
-            lambda: None,
+            lambda: First::Balanced,
             buffer: 0,
             prefix: "place.global",
             per_iter: 1,

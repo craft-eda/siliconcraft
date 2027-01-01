@@ -5974,6 +5974,65 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "respread.cells"
+stage = "placement"
+label = "respread: cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "respread.macros"
+stage = "placement"
+label = "respread: macros"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "respread.iters"
+stage = "placement"
+label = "respread: iters"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "respread.overflow"
+stage = "placement"
+label = "respread: overflow"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "respread.hpwl_dbu"
+stage = "placement"
+label = "respread: hpwl"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "respread.peak_density"
+stage = "placement"
+label = "respread: peak bin density"
+unit = ""
+digits = 3
+better = "lower"
+change = { abs = 0.01 }
+
+[[metric]]
+key = "respread.congestion_overflow"
+stage = "placement"
+label = "respread: congestion overflow"
+unit = "um"
+digits = 1
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
 key = "legalize.cells"
 stage = "placement"
 label = "legalize: cells"

@@ -69,8 +69,8 @@ use crate::rewrite::{RoundView, Sized, drivers_of, in_tree_regime, size_by_gain,
 pub(crate) const CONE_LIMIT: u32 = 100_000;
 
 /// The codes of a move that the timer cannot judge: the move is refused, the run goes on.
-pub(crate) const UNJUDGEABLE: [&str; 7] = [
-    "TIM0604", "TIM0605", "TIM0606", "TIM0607", "TIM0611", "TIM0612", "TIM0806",
+pub(crate) const UNJUDGEABLE: [&str; 8] = [
+    "TIM0604", "TIM0605", "TIM0606", "TIM0607", "TIM0611", "TIM0612", "TIM0615", "TIM0806",
 ];
 
 /// The change of the setup slack that the downsizing moves of a pass have taken so far, by

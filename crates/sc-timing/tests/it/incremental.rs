@@ -758,7 +758,7 @@ fn run_edits(cells: usize, edits: &[Edit], seed: u64, setup: Setup, every: usize
         assert_eq!(t.resolved().clocks[2].period, 4000.0);
         assert_eq!(t.resolved().clocks[3].period, 4000.0);
         let q = t.vertex("div/Q").unwrap();
-        assert!(t.clock_net().is_member(q) && !t.clock_net().is_ideal(q));
+        assert!(t.clock_net().is_member(q));
         assert_eq!(t.resolved().groups.len(), 1);
         // The registers of each clock: one flop in 40 on `gclk` and on `rdiv`, and the flops
         // on `clk` (the rest of the flops, and the divider).
@@ -769,9 +769,18 @@ fn run_edits(cells: usize, edits: &[Edit], seed: u64, setup: Setup, every: usize
         assert_eq!(ex[3].from.pins.len(), cells / 10 - cells / 20 + 1);
         // The two tie outputs, and the nets of the gates that read them and that they hold constant.
         assert!(t.graph().nets.tie.iter().filter(|&&x| x).count() >= 2);
+        // The divider `rdiv` also drives the plain gates that drew its net, if any did: its clock
+        // starts as data there, and no other clock does.
+        let stops: Vec<&str> = notes
+            .iter()
+            .filter(|n| n.code().as_str() == "TIM0274")
+            .map(|n| n.message.as_str())
+            .collect();
         assert!(
-            notes.iter().all(|n| n.code().as_str() != "TIM0274"),
-            "{notes:?}"
+            stops
+                .iter()
+                .all(|m| m.starts_with("clock `rdiv` stops at pin")),
+            "{stops:?}"
         );
     }
     if extra == Extra::Exceptions {
@@ -2445,6 +2454,21 @@ fn bigger(d: &Design, libs: &LibSet, inst: InstId) -> Option<sc_timing::Move> {
     Some(sc_timing::Move::Resize { inst, to })
 }
 
+/// The vertices behind a pin where a clock is data, that pin included.
+fn behind_starts(t: &Timer) -> std::collections::BTreeSet<VertexId> {
+    let g = t.graph();
+    let mut out = std::collections::BTreeSet::new();
+    let mut todo: Vec<VertexId> = t.clock_net().starts.iter().map(|s| s.0).collect();
+    while let Some(v) = todo.pop() {
+        if out.insert(v) {
+            todo.extend(
+                (g.fanout.row(v.0 as usize).iter()).map(|a| VertexId(g.arcs.to[a.0 as usize])),
+            );
+        }
+    }
+    out
+}
+
 /// Commits `mv`, a resize.
 fn commit_resize(d: &mut Design, mv: &sc_timing::Move) {
     let sc_timing::Move::Resize { inst, to } = mv else {
@@ -2472,7 +2496,7 @@ fn evaluate_matches_commit_with_exceptions_and_generated_clocks() {
         "{} clocks",
         t.resolved().clocks.len()
     );
-    let (mut compared, mut moved) = (0, 0);
+    let (mut compared, mut moved, mut refused, mut held) = (0, 0, 0, 0);
     let mut names = std::collections::BTreeSet::new();
     for inst in d.insts.clone().into_iter().step_by(3) {
         let Some(mv) = bigger(&d, &libs, inst) else {
@@ -2480,20 +2504,32 @@ fn evaluate_matches_commit_with_exceptions_and_generated_clocks() {
         };
         let before = setups(&mut t);
         let state_before = state(&mut t);
-        let delta = t
-            .evaluate_db(&d.db, &mv, u32::MAX, &Job::new(None))
-            .unwrap();
+        let delta = match t.evaluate_db(&d.db, &mv, u32::MAX, &Job::new(None)) {
+            Ok(delta) => delta,
+            // A cell on the way of the divider clock to the gates that read it as data.
+            Err(e) => {
+                assert_eq!(e.code().as_str(), "TIM0615", "{mv:?}: {}", e.message);
+                assert!(state(&mut t) == state_before, "{mv:?} changed the state");
+                refused += 1;
+                continue;
+            }
+        };
         assert!(state(&mut t) == state_before, "{mv:?} changed the state");
         assert!(!delta.truncated);
         commit_resize(&mut d, &mv);
         t.sync_db(&d.db, &Job::new(None)).unwrap();
         t.update(&Job::new(None)).unwrap();
         let after = setups(&mut t);
-        assert_eq!(
-            delta_bits(&delta),
-            setup_changes(&t, &before, &after),
-            "{mv:?}"
-        );
+        let (mut cone, mut real) = (delta_bits(&delta), setup_changes(&t, &before, &after));
+        if delta.clock_held {
+            // A register that loads the net of the divider clock: what is behind a pin where the
+            // clock is data is held.
+            held += 1;
+            let behind = behind_starts(&t);
+            cone.retain(|e| !behind.contains(&e.0));
+            real.retain(|e| !behind.contains(&e.0));
+        }
+        assert_eq!(cone, real, "{mv:?}");
         assert_eq!(t.incr_stats().rebuilds, 0);
         compared += 1;
         moved += usize::from(!delta.endpoints.is_empty());
@@ -2506,6 +2542,8 @@ fn evaluate_matches_commit_with_exceptions_and_generated_clocks() {
         compared >= 30 && moved >= 15,
         "{compared} compared, {moved} moved"
     );
+    // The registers on the net of the divider clock are judged, with the clock as data held.
+    assert_eq!((refused, held), (0, 1));
     // Endpoints of the generated clock `gclk` (every twentieth flop, which the multicycle
     // moves) and of the divider clock were reached.
     let flops = |f: &dyn Fn(u32) -> bool| {

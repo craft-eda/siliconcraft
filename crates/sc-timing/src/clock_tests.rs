@@ -22,8 +22,8 @@ use crate::knobs::TimingKnobs;
 use crate::prop::tags::Origin;
 use crate::timer::Timer;
 use crate::timer::tests::{
-    HEAD, SC, at, ckq_d, ckq_s, close, close2, design, design_db, hold, inv_d, inv_s, knobs, late,
-    only, setup, timer, timer_with,
+    HEAD, SC, at, ckq_d, ckq_s, close, close2, design, design_db, hold, inv_d, inv_s, knobs, only,
+    setup, timer, timer_with,
 };
 use crate::types::{ClockId, El, Rf};
 
@@ -988,10 +988,11 @@ fn a_source_the_master_reaches_as_data_is_tim0271() {
 }
 
 /// A toggle divider: `u_div/Q` is the generated clock and feeds its own `D` through an
-/// inverter. The feedback is data that the master launches at `u_div/CK` through the clock to
-/// output arc; the generated clock does not start as data at `D` and gives no `TIM0274`.
+/// inverter. No data of the master passes the pin of a clock, as in the reference timer: the
+/// feedback is the generated clock, which starts as data at `D` (`TIM0274`) behind the delay of
+/// the inverter.
 #[test]
-fn a_toggle_divider_feedback_is_master_data() {
+fn a_toggle_divider_feedback_is_timed_from_the_generated_clock() {
     let snap = design(
         &[
             (
@@ -1019,36 +1020,32 @@ fn a_toggle_divider_feedback_is_master_data() {
              [get_pins u_div/Q]\n"
         ),
     );
+    let n = only(&diags, CLOCK_AT_DATA.as_str());
     assert!(
-        !codes(&diags).contains(&CLOCK_AT_DATA.as_str()),
-        "{diags:?}"
+        n.message.contains("clock `div` stops at pin `u_div/D`"),
+        "{}",
+        n.message
     );
+    // The inverter is in the clock network; the data pin is where the clock is data.
     let a = at(&mut t, "u_dinv/A");
-    assert!(!t.clock_net().is_member(a));
+    assert!(t.clock_net().is_member(a));
     let ck = at(&mut t, "u_ff/CK");
     assert_eq!(t.clock_net().pins_at(ck), [(ck, ClockId(1), Rf::Rise)]);
-    // `u_div/Q` drives `u_dinv/A` (2 fF) and `u_ff/CK` (1 fF); the inverter drives `D` (1.5).
-    let (qr, qf) = (ckq_d(true, 0.0, 3.0), ckq_d(false, 0.0, 3.0));
-    let (sr, sf) = (ckq_s(true, 3.0), ckq_s(false, 3.0));
-    let (dr, df) = (qf + inv_d(true, sf, 1.5), qr + inv_d(false, sr, 1.5));
-    let (dsr, dsf) = (inv_s(true, sf, 1.5), inv_s(false, sr, 1.5));
     let d = at(&mut t, "u_div/D");
     let arr = t.arrival(d, SC).unwrap();
-    assert_eq!(arr.len(), 1);
-    assert_eq!(
-        t.tags(crate::types::Scenario(0))
-            .unwrap()
-            .get(arr[0].0)
-            .unwrap()
-            .clock,
-        ClockId(0)
-    );
+    let tags = t.tags(crate::types::Scenario(0)).unwrap();
+    let clocks: Vec<ClockId> = arr.iter().map(|a| tags.get(a.0).unwrap().clock).collect();
+    assert!(clocks.contains(&ClockId(1)) && !clocks.contains(&ClockId(0)));
+    // `div` has edges at 0 and 1000, both on an edge of `clk`: the next one is 1000 later. It
+    // leaves `u_div/Q` with the slew of the clock-to-output arc at the load of `u_dinv/A` (2 fF)
+    // and `u_ff/CK` (1 fF), and the inverter that drives `D` (1.5 fF) delays it.
+    let (qr, qf) = (ckq_s(true, 3.0), ckq_s(false, 3.0));
     let s = t.slack(d, SC, El::Late).unwrap().unwrap();
     close2(
         s,
         [
-            1000.0 - setup(true, dsr, 0.0) - dr,
-            1000.0 - setup(false, dsf, 0.0) - df,
+            1000.0 - inv_d(true, qf, 1.5) - setup(true, inv_s(true, qf, 1.5), 0.0),
+            1000.0 - inv_d(false, qr, 1.5) - setup(false, inv_s(false, qr, 1.5), 0.0),
         ],
     );
 }
@@ -1118,47 +1115,31 @@ fn buffered_toggle() -> sc_db::Db {
     )
 }
 
-/// Every kept pin of a generated clock on a register output carries the data the register
-/// launches: through the buffer the feedback still reaches `u_div/D`, from the formulas.
+/// The same behind a buffer that also drives the clock pin of a register.
 #[test]
-fn a_buffered_toggle_divider_keeps_its_feedback() {
+fn a_buffered_toggle_divider_times_its_feedback_from_the_generated_clock() {
     let db = buffered_toggle();
     let (mut t, diags) = timer(&db.snapshot(), TOGGLE_SDC);
-    assert!(
-        !codes(&diags).contains(&CLOCK_AT_DATA.as_str()),
-        "{diags:?}"
-    );
+    assert!(codes(&diags).contains(&CLOCK_AT_DATA.as_str()), "{diags:?}");
     let ck = at(&mut t, "u_ff/CK");
     assert_eq!(t.clock_net().pins_at(ck), [(ck, ClockId(1), Rf::Rise)]);
-    // u_div/Q drives u_b1/A (2 fF); u_b1 drives u_b2/A (2); u_b2 drives u_ff/CK (1) and u_fb/A
-    // (2); u_fb drives u_div/D (1.5).
-    let (q, qs) = (
-        [ckq_d(true, 0.0, 2.0), ckq_d(false, 0.0, 2.0)],
-        [ckq_s(true, 2.0), ckq_s(false, 2.0)],
-    );
-    let inv = |a: [f64; 2], s: [f64; 2], c: f64| {
-        (
-            [a[1] + inv_d(true, s[1], c), a[0] + inv_d(false, s[0], c)],
-            [inv_s(true, s[1], c), inv_s(false, s[0], c)],
-        )
-    };
-    let (a1, s1) = inv(q, qs, 2.0);
-    let (a2, s2) = inv(a1, s1, 3.0);
-    let (a3, s3) = inv(a2, s2, 1.5);
     let d = at(&mut t, "u_div/D");
     let s = t.slack(d, SC, El::Late).unwrap().unwrap();
-    close2(
-        s,
-        [
-            1000.0 - setup(true, s3[0], 0.0) - a3[0],
-            1000.0 - setup(false, s3[1], 0.0) - a3[1],
-        ],
-    );
-    // The buffer output is in the network and carries the data too; the clock pin does not.
+    // Three inverters from `u_div/Q`, with the loads `u_b1/A` (2 fF); `u_b2/A` (2 fF);
+    // `u_ff/CK` (1 fF) and `u_fb/A` (2 fF); `u_div/D` (1.5 fF). For each edge at `D` the edges
+    // before it alternate.
+    let want = [true, false].map(|rise| {
+        let mut slew = ckq_s(!rise, 2.0);
+        let mut at = 0.0;
+        for (edge, load) in [(rise, 2.0), (!rise, 3.0), (rise, 1.5)] {
+            at += inv_d(edge, slew, load);
+            slew = inv_s(edge, slew, load);
+        }
+        1000.0 - at - setup(rise, slew, 0.0)
+    });
+    close2(s, want);
     let y = at(&mut t, "u_b2/Y");
-    assert!(t.clock_net().is_member(y) && !t.clock_net().is_ideal(y));
-    assert!(t.clock_net().is_ideal(ck));
-    close2(late(&mut t, "u_b2/Y"), a2);
+    assert!(t.clock_net().is_member(y));
 }
 
 /// A local edit of the buffered divider: a sync with `timing.check_full` agrees with a fresh
@@ -1223,9 +1204,8 @@ fn a_buffered_toggle_divider_syncs_like_a_fresh_timer() {
     let got = t.slack(v, SC, El::Late).unwrap();
     assert!(got.is_some());
     assert_eq!(got, fresh(&db));
-    // A netlist edit that changes the kept network: `u_ff/CK` reads `u_b1`, so `u_b2` leaves
-    // the clock network and is only a data path to the feedback. The timer builds again, and
-    // `u_b2/Y` now carries data and no clock.
+    // A netlist edit that changes the clock network: `u_ff/CK` reads `u_b1`, so `u_b2` leads to
+    // no clock pin any more. The timer builds again.
     let snap = db.snapshot();
     let d = &snap.design;
     let pin_ck = (0..d.pins.len())
@@ -1242,8 +1222,6 @@ fn a_buffered_toggle_divider_syncs_like_a_fresh_timer() {
     let _ = x.commit("rewire");
     t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
     assert!(t.incr_stats().rebuilds > before);
-    let y = at(&mut t, "u_b2/Y");
-    assert!(!t.clock_net().is_member(y));
     let v = at(&mut t, "u_div/D");
     let got = t.slack(v, SC, El::Late).unwrap();
     assert!(got.is_some());
@@ -1362,10 +1340,10 @@ fn a_relation_that_cannot_be_exact_is_tim0282() {
     );
 }
 
-/// `TIM0276` names non-unate arcs of the final clock network only: a non-unate arc on the
-/// feedback of a divider, which the trace drops, is not reported.
+/// A non-unate arc on the feedback of a divider is in the network of the generated clock, so
+/// `TIM0276` names it: the clock reaches the data pin with both edges.
 #[test]
-fn a_dropped_non_unate_arc_is_not_tim0276() {
+fn a_non_unate_arc_on_the_feedback_of_a_divider_is_tim0276() {
     let snap = design(
         &[
             (
@@ -1387,14 +1365,13 @@ fn a_dropped_non_unate_arc_is_not_tim0276() {
     );
     let (_, diags) = timer(&snap, TOGGLE_SDC);
     assert!(
-        !codes(&diags).contains(&CLOCK_NON_UNATE.as_str()),
+        codes(&diags).contains(&CLOCK_NON_UNATE.as_str()),
         "{diags:?}"
     );
 }
 
 /// A generated clock on a register output behind a clock gate: the gate output is in the
-/// network of the clock, not between its source and a clock pin, so it carries no data of the
-/// register, and a clock that reaches a gate input there that leads to no clock pin starts as
+/// network of the clock and carries no data, and a clock that reaches a gate input there that leads to no clock pin starts as
 /// data (`TIM0274`), as it would from a clock defined on a port.
 #[test]
 fn a_clock_gate_behind_a_divider_is_an_ordinary_clock_network() {
@@ -1445,9 +1422,9 @@ fn a_clock_gate_behind_a_divider_is_an_ordinary_clock_network() {
          pin; the clock is timed as data from there"
     );
     let gclk = at(&mut t, "u_g/GCLK");
-    assert!(t.clock_net().is_ideal(gclk));
+    assert!(t.clock_net().is_member(gclk));
     let q = at(&mut t, "u_div/Q");
-    assert!(t.clock_net().is_member(q) && !t.clock_net().is_ideal(q));
+    assert!(t.clock_net().is_member(q));
     // The clock reaches `u_x/D` as data from `u_and/A`.
     let d = at(&mut t, "u_x/D");
     let arr = t.arrival(d, SC).unwrap();

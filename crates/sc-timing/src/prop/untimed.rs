@@ -120,7 +120,7 @@ impl<C: Fn(usize) -> [f64; 2]> Sweep<'_, C> {
         let env = self.env;
         let g = env.graph;
         let vid = VertexId(u32::try_from(v).unwrap_or(NONE));
-        if env.clk.is_ideal(vid) {
+        if env.clk.is_member(vid) {
             return None;
         }
         let t = timed(self.vals, v);
@@ -176,7 +176,10 @@ impl<C: Fn(usize) -> [f64; 2]> Sweep<'_, C> {
                             LibArcKind::Combinational => &Rf::ALL,
                             _ => &[],
                         }
-                    } else if env.clk.is_ideal(VertexId(u32::try_from(u).unwrap_or(NONE))) {
+                    } else if env
+                        .clk
+                        .is_member(VertexId(u32::try_from(u).unwrap_or(NONE)))
+                    {
                         &[]
                     } else {
                         &Rf::ALL

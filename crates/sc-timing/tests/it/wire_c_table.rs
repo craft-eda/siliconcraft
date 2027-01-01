@@ -161,7 +161,6 @@ fn a_kit_without_detour_factors_gets_the_note_and_the_knob_gives_them() {
         "{:?}",
         ctx.notes
     );
-    assert!(ctx.signal_differs_from_clock());
     let env = ctx.env(lut);
     assert_eq!(env.unit_at(false, 10.0, 16, None).unwrap(), ctx.unit);
     let u = env.unit_at(false, 10.0, 20, None).unwrap();

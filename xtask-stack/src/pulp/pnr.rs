@@ -317,6 +317,27 @@ fn with_step_dont_use(
     }
 }
 
+/// Adds the knobs that the net weights of a global placement read to the step knobs `t`: the
+/// timer knobs of `timer_line` (the knobs line of the timed steps) and the `place.timing` sets of
+/// the run ([`is_timing_set`]), which go to these steps only.
+fn weight_knobs(t: &mut toml::Table, timer_line: &str, fp: &FloorplanRecord) -> Result<()> {
+    let v: toml::Table = toml::from_str(timer_line).context("timer knobs")?;
+    if let Some(toml::Value::Table(k)) = v.get("knobs") {
+        for (a, b) in k {
+            t.insert(a.clone(), b.clone());
+        }
+    }
+    for x in fp.extra_sets.iter().filter(|x| is_timing_set(x)) {
+        let (name, value) = x
+            .split_once('=')
+            .with_context(|| format!("`--set {x}` has no value"))?;
+        let v: toml::Table = toml::from_str(&format!("v = {value}"))
+            .with_context(|| format!("`--set {x}`: the value is not TOML"))?;
+        t.insert(name.to_owned(), v["v"].clone());
+    }
+    Ok(())
+}
+
 /// `sets` without the `--set synth.dont_use=...` pair.
 fn without_dont_use(sets: Vec<String>) -> Vec<String> {
     let mut out = Vec::with_capacity(sets.len());
@@ -373,7 +394,8 @@ const DRC_NO_WIRE_KNOBS: &str =
 /// The buffers of the stage `buffer` stay through global placement: without them the placer pulls the sinks
 /// of the large nets together and the repair then adds them all back (measured on the sizing and
 /// buffering design page). The design rules are repaired on the second placement
-/// (the phase `design_rules` of `optimize`), legalisation places the
+/// (the phase `design_rules` of `optimize`), `respread` spreads the bins that the optimisation
+/// left over-full ([`RESPREAD`]), legalisation places the
 /// new buffers, detailed placement shortens the wires, and the rules are repaired again on that
 /// placement (`optimize_legal`: the moves of legalisation and of detailed placement break some
 /// stages again, and detailed placement does not see the rules), which puts the cells it inserted
@@ -382,7 +404,7 @@ const DRC_NO_WIRE_KNOBS: &str =
 /// `cts.build` requires: the contract of `optimize` is static and invalidates it, and
 /// on the placement `optimize_legal` leaves it places nothing. The clock tree adds buffers, so the
 /// last repair comes after it (`optimize_cts` of [`TIMING_STEPS`]).
-const PLACE_STEPS: [(&str, &str); 13] = [
+const PLACE_STEPS: [(&str, &str); 14] = [
     ("flatten", "design.flatten"),
     ("floorplan", "floorplan.init"),
     ("taps", "floorplan.tapcells"),
@@ -392,6 +414,7 @@ const PLACE_STEPS: [(&str, &str); 13] = [
     ("global", "place.global"),
     ("pins_again", "floorplan.place_pins"),
     (optimize_record::GLOBAL, OPTIMIZE),
+    (RESPREAD, "place.global"),
     ("legalize", "place.legalize"),
     ("detailed", "place.detailed"),
     (optimize_record::LEGAL, OPTIMIZE),
@@ -481,6 +504,19 @@ const FIRST_PLACEMENT_MACRO_KNOBS: [(&str, f64); 1] = [("place.global.cgp_overfl
 /// so it goes on from overflow 0.5 instead of from the centre (about 40 % fewer iterations,
 /// measured on the pin assignment design page).
 const SECOND_PLACEMENT_INIT: &str = "current";
+
+/// The global placement between the placed optimisation and legalisation: `place.global` with
+/// the incremental start ([`RESPREAD_INIT`]). `optimize_global` grows cells and adds buffers
+/// where they stand, which leaves bins over-full; this step spreads those and keeps the cells of
+/// the other bins near where they are, so legalisation moves no cell far (measured on the global
+/// placement design page). It takes the knobs of the net weights of the second placement
+/// ([`weight_knobs`]) and no density or routability knob: the incremental start reads neither. A
+/// hand floorplan gives it no step knobs. The mixed-size flow has none (the start refuses a
+/// movable block), and a run without `optimize_global` has none.
+const RESPREAD: &str = "respread";
+
+/// The start of [`RESPREAD`].
+const RESPREAD_INIT: &str = "incremental";
 
 /// The clock tree steps, between detailed placement and the final check, for a kit with clock
 /// tree data (`CtsKit`). `cts.build` places its own buffers and legalises the illegal cells, which
@@ -712,6 +748,10 @@ fn place_steps(
             v.retain(|(p, _)| *p != step);
         }
     }
+    // Without the optimisation of the placement nothing is over-full: no `respread`.
+    if !timing.contains(&optimize_record::GLOBAL) {
+        v.retain(|(p, _)| *p != RESPREAD);
+    }
     // Right before the repair of the first placement, after `rebuffer_final` where the flow has
     // it: a kit with clock tree data only, since the trial tree is the one `cts.build` makes.
     if cts {
@@ -733,7 +773,7 @@ fn place_steps(
         v.splice(at..at, macro_steps.iter().copied());
     }
     if macros == MacroFlow::Mixed {
-        v.retain(|(p, _)| *p != "taps");
+        v.retain(|(p, _)| *p != "taps" && *p != RESPREAD);
         let at = v
             .iter()
             .position(|(p, _)| *p == "legalize")
@@ -2587,6 +2627,7 @@ fn back_steps_with(
                     "require": if fp.macros.is_some() && own { "report" } else { "clean" }
                 })
             }
+            "place.global" if path == RESPREAD => serde_json::json!({ "init": RESPREAD_INIT }),
             "place.global" => {
                 let init = if path == "global" {
                     SECOND_PLACEMENT_INIT
@@ -2785,22 +2826,18 @@ fn back_steps_with(
             if path == "global"
                 && let Some(t) = knobs.as_table_mut()
             {
-                let v: toml::Table = toml::from_str(timer_line).context("timer knobs")?;
-                if let Some(toml::Value::Table(k)) = v.get("knobs") {
-                    for (a, b) in k {
-                        t.insert(a.clone(), b.clone());
-                    }
-                }
-                for x in fp.extra_sets.iter().filter(|x| is_timing_set(x)) {
-                    let (name, value) = x
-                        .split_once('=')
-                        .with_context(|| format!("`--set {x}` has no value"))?;
-                    let v: toml::Table = toml::from_str(&format!("v = {value}"))
-                        .with_context(|| format!("`--set {x}`: the value is not TOML"))?;
-                    t.insert(name.to_owned(), v["v"].clone());
-                }
+                weight_knobs(t, timer_line, fp)?;
             }
             let _ = writeln!(one, "knobs = {knobs}");
+        }
+        // The net weights of `respread` read the same timer and the same `place.timing` sets as
+        // those of the second placement. A hand floorplan gives the step no knobs.
+        if path == RESPREAD {
+            let mut t = toml::Table::new();
+            weight_knobs(&mut t, knobs, fp)?;
+            if !t.is_empty() {
+                let _ = writeln!(one, "knobs = {}", toml::Value::Table(t));
+            }
         }
         // The checks count the wire ratio against the capacity that `groute` works on, so they
         // take the same reserve.
@@ -6125,7 +6162,7 @@ mod tests {
             Some(k) => {
                 matches!(
                     s["path"].as_str(),
-                    Some("global_first" | "global" | "gate_arrivals")
+                    Some("global_first" | "global" | "respread" | "gate_arrivals")
                 ) || (s["command"].as_str() == Some("timing.drc")
                     && k.len() == 2
                     && k.get("timing.delay_calc").and_then(toml::Value::as_str)
@@ -6419,8 +6456,8 @@ mod tests {
         let at = |c: &str| text.find(&format!("command = \"{c}\"")).unwrap();
         assert!(at("floorplan.init") < at("floorplan.tapcells"), "{text}");
         assert!(at("floorplan.tapcells") < at("place.global"), "{text}");
-        // The pins between a first and a second global placement.
-        let second = text.rfind("command = \"place.global\"").unwrap();
+        // The pins between a first and a second global placement; the third is `respread`.
+        let second = text.find("path = \"global\"").unwrap();
         assert!(at("place.global") < at("floorplan.place_pins"), "{text}");
         assert!(at("floorplan.place_pins") < second, "{text}");
         let again = text.rfind("command = \"floorplan.place_pins\"").unwrap();
@@ -7178,6 +7215,13 @@ mod tests {
             for other in TIMING_STEPS {
                 assert_eq!(v.contains(&other), other == pick, "{pick}: {v:?}");
             }
+            // The step that spreads what the optimisation of the placement over-fills follows
+            // that optimisation, and a run without it has none.
+            assert_eq!(
+                v.contains(&"respread"),
+                pick == optimize_record::GLOBAL,
+                "{pick}: {v:?}"
+            );
         }
         let none = steps_timed(
             true,
@@ -7197,9 +7241,9 @@ mod tests {
             "{none:?}"
         );
         assert!(none.contains(&"timing_route"), "{none:?}");
-        // The three plain `optimize` steps and the trial tree of the gates, which needs the
-        // first.
-        assert_eq!(none.len() + 4, steps(true, true).len());
+        // The three plain `optimize` steps, and the trial tree of the gates and `respread`,
+        // which need the first.
+        assert_eq!(none.len() + 5, steps(true, true).len());
         // A kit without clock tree data has the two placement steps only.
         let no_cts = steps_timed(
             false,
@@ -7415,6 +7459,7 @@ mod tests {
                 "pins_again",
                 "gate_arrivals",
                 "optimize_global",
+                "respread",
                 "legalize",
                 "detailed",
                 "optimize_legal",
@@ -8104,6 +8149,7 @@ mod tests {
             [
                 ("drc_after", "none"),
                 ("global", "steiner"),
+                ("respread", "steiner"),
                 ("legalize", "steiner"),
                 ("detailed", "steiner"),
                 ("drc", "steiner"),
@@ -8111,6 +8157,26 @@ mod tests {
             ],
             "{text}"
         );
+        // The step between the optimisation of the placement and legalisation spreads the
+        // over-full bins from an incremental start, with no density or routability knob.
+        let respread = text
+            .split("[[step]]")
+            .find(|s| s.contains("path = \"respread\""))
+            .unwrap();
+        assert!(
+            respread.contains("command = \"place.global\"")
+                && respread.contains("params = { init = \"incremental\" }"),
+            "{respread}"
+        );
+        assert!(
+            !respread.contains("target_density") && !respread.contains("place.routability"),
+            "{respread}"
+        );
+        let order: Vec<usize> = ["optimize_global", "respread", "legalize"]
+            .iter()
+            .map(|p| text.find(&format!("path = \"{p}\"")).unwrap())
+            .collect();
+        assert!(order[0] < order[1] && order[1] < order[2], "{text}");
         // The flow has one `synthesize` step, which has the one area map and the one `uniquify`.
         assert_eq!(
             text.matches("command = \"synthesize\"").count(),

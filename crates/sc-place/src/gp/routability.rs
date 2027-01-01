@@ -141,7 +141,7 @@ use sc_kernel::{Env, GRAIN, Job, for_chunks_mut, tree_reduce};
 
 use crate::codes::{ROUTABILITY_ESTIMATOR, ROUTABILITY_ROUNDS, ROUTABILITY_WIRE_RATIO};
 use crate::gp::density::Density;
-use crate::gp::nesterov::{Descent, Phase, Resume, Solver, descend_with};
+use crate::gp::nesterov::{Descent, First, Phase, Resume, Solver, descend_with};
 use crate::knobs::{GlobalKnobs, RoutabilityKnobs};
 use crate::model::PlaceModel;
 use crate::rudy::ModelView;
@@ -1121,7 +1121,7 @@ pub(crate) fn run(
         let phase = Phase {
             stop: knobs.overflow_stop,
             max_iters: at + base.max_iters.saturating_sub(tally.total),
-            lambda: None,
+            lambda: First::Balanced,
             buffer: 0,
             prefix: base.prefix,
             per_iter: base.per_iter,
@@ -1373,6 +1373,7 @@ pub(crate) fn run(
         ));
     }
     let out = Descent {
+        first: None,
         iters: tally.total,
         tau: last.tau,
         backtracks: std::mem::take(&mut tally.backtracks),

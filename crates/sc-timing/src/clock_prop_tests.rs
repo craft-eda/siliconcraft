@@ -638,7 +638,7 @@ fn clock_nets_get_a_wire_in_propagated_mode() {
         .filter(|&i| {
             let d = w.graph().nets.driver[i];
             d != crate::graph::NONE
-                && w.clock_net().is_ideal(crate::types::VertexId(d))
+                && w.clock_net().is_member(crate::types::VertexId(d))
                 && w.wire.as_ref().unwrap().nets[i].is_some()
         })
         .count();
@@ -648,7 +648,7 @@ fn clock_nets_get_a_wire_in_propagated_mode() {
         .filter(|&x| {
             let d = i.graph().nets.driver[x];
             d != crate::graph::NONE
-                && i.clock_net().is_ideal(crate::types::VertexId(d))
+                && i.clock_net().is_member(crate::types::VertexId(d))
                 && i.wire.as_ref().unwrap().nets[x].is_some()
         })
         .count();
@@ -2586,4 +2586,820 @@ fn a_placement_only_sync_settles_the_latches_for_the_refresh() {
     t.sync(&db, &ov, &mut para, &job).unwrap();
     let s = t.incr_stats();
     assert_eq!((s.rebuilds, s.clock_refreshes), (0, 1), "{s:?}");
+}
+
+// An ideal clock that starts as data (`prop::clock::time_starts`): the delay from its source to
+// that pin is timed, over the members on the way there alone; the rest of its network keeps the
+// values of the constraints.
+
+/// `clk -> u_i1 -> n1 -> {u_ff2/D, the port mon}`; `clk` clocks `u_ff1` and `u_ff2` directly,
+/// and `u_ff3` behind `u_i3`.
+const DATA_INSTS: Insts<'static> = &[
+    ("u_i1", "INV", &[("A", "n_clk"), ("Y", "n1")]),
+    ("u_i3", "INV", &[("A", "n_clk"), ("Y", "n3")]),
+    (
+        "u_ff1",
+        "DFF",
+        &[("CK", "n_clk"), ("D", "n_d"), ("Q", "n_q")],
+    ),
+    (
+        "u_ff2",
+        "DFF",
+        &[("CK", "n_clk"), ("D", "n1"), ("Q", "n_o")],
+    ),
+    ("u_ff3", "DFF", &[("CK", "n3"), ("D", "n_q"), ("Q", "n_q3")]),
+];
+
+const DATA_PORTS: Ports<'static> = &[
+    ("clk", PortDir::Input, "n_clk"),
+    ("din", PortDir::Input, "n_d"),
+    ("dout", PortDir::Output, "n_o"),
+    ("mon", PortDir::Output, "n1"),
+];
+
+/// The arrival `[rise, fall]` at `name` for `el`, each edge from the one tag that has it, and the
+/// slew.
+fn data_at(t: &mut Timer, name: &str, el: El) -> ([f64; 2], [f64; 2]) {
+    let v = at(t, name);
+    let arr = t.arrival(v, SC).unwrap();
+    let one = Rf::ALL.map(|rf| {
+        let x: Vec<f64> = (arr.iter())
+            .map(|(_, a)| a[el.idx()][rf.idx()])
+            .filter(|x| !x.is_nan())
+            .collect();
+        assert_eq!(x.len(), 1, "{name}: {arr:?}");
+        x[0]
+    });
+    (one, t.slew(v, SC).unwrap()[el.idx()])
+}
+
+/// Behind an inverter an ideal clock is late by the delay of the inverter at the slew of the
+/// clock port and the load of its net, at the data pin and at the output port alike, and has the
+/// slew of the inverter. The source latency counts and the network latency does not; the clock
+/// pins of the same clock have both, no delay and slew 0.
+#[test]
+fn an_ideal_clock_as_data_counts_the_delay_from_its_source() {
+    let snap = design(DATA_INSTS, DATA_PORTS);
+    for (extra, source, network) in [
+        ("", 0.0, 0.0),
+        (
+            "set_clock_latency 100 [get_clocks clk]\n\
+             set_clock_latency -source 30 [get_clocks clk]\n",
+            30.0,
+            100.0,
+        ),
+    ] {
+        let (mut t, d) = timer(&snap, &format!("{HEAD}{CLK_SLEW}{extra}"));
+        assert!(codes(&d).contains(&"TIM0274"), "{d:?}");
+        // `u_i1` drives `u_ff2/D` (1.5 fF); the fall of the clock at 500 rises behind it.
+        let want = [
+            500.0 + source + inv_d(true, S0, 1.5),
+            source + inv_d(false, S0, 1.5),
+        ];
+        let slew = [inv_s(true, S0, 1.5), inv_s(false, S0, 1.5)];
+        for el in El::ALL {
+            for pin in ["u_ff2/D", "mon"] {
+                let (a, s) = data_at(&mut t, pin, el);
+                close2(a, want);
+                close2(s, slew);
+            }
+            for ck in ["u_ff1/CK", "u_ff2/CK", "u_ff3/CK"] {
+                let v = at(&mut t, ck);
+                let edge = if ck == "u_ff3/CK" { Rf::Fall } else { Rf::Rise };
+                close(clock_at(&mut t, ck, edge, el), source + network);
+                close2(t.slew(v, SC).unwrap()[el.idx()], [0.0, 0.0]);
+            }
+        }
+        // The clock is not propagated: no query of a propagated clock has a value.
+        let sinks = t
+            .clock_latency(crate::types::Scenario(0), &sc_kernel::Job::new(None))
+            .unwrap();
+        assert!(sinks.iter().all(|s| !s.propagated), "{sinks:?}");
+        assert!(t.sv[0].ct.lat.is_empty() && t.sv[0].ct.prop.is_empty());
+    }
+}
+
+/// A network latency on the very pin where an ideal clock starts as data takes the place of the
+/// timed delay there and nowhere else; the slew stays the timed one.
+#[test]
+fn a_latency_on_the_pin_takes_the_place_of_the_timed_delay() {
+    let (mut t, _) = timer(
+        &design(DATA_INSTS, DATA_PORTS),
+        &format!("{HEAD}{CLK_SLEW}set_clock_latency 70 [get_pins u_ff2/D]\n"),
+    );
+    let (a, s) = data_at(&mut t, "u_ff2/D", El::Late);
+    close2(a, [570.0, 70.0]);
+    close2(s, [inv_s(true, S0, 1.5), inv_s(false, S0, 1.5)]);
+    let (a, _) = data_at(&mut t, "mon", El::Late);
+    close2(a, [500.0 + inv_d(true, S0, 1.5), inv_d(false, S0, 1.5)]);
+}
+
+/// The generated clock `div` on the output of the divider `u_div`, which drives the inverter
+/// `u_b` to the port `sck` and the clock pin of `u_ff`.
+const GEN_INSTS: Insts<'static> = &[
+    (
+        "u_div",
+        "DFF",
+        &[("CK", "n_clk"), ("D", "n_din"), ("Q", "n_div")],
+    ),
+    ("u_b", "INV", &[("A", "n_div"), ("Y", "n_b")]),
+    (
+        "u_ff",
+        "DFF",
+        &[("CK", "n_div"), ("D", "n_din"), ("Q", "n_o")],
+    ),
+];
+
+const GEN_PORTS: Ports<'static> = &[
+    ("clk", PortDir::Input, "n_clk"),
+    ("din", PortDir::Input, "n_din"),
+    ("dout", PortDir::Output, "n_o"),
+    ("sck", PortDir::Output, "n_b"),
+];
+
+/// A generated clock on a register output leaves its pin at its own edge with the slew of the
+/// clock-to-output arc, and is late behind the inverter by the delay at that slew. The delay of
+/// the clock-to-output arc is not in its arrival. The register on it keeps the ideal arrival.
+#[test]
+fn a_generated_clock_as_data_has_the_slew_of_the_clock_to_output_arc() {
+    let (mut t, _) = timer(&design(GEN_INSTS, GEN_PORTS), &format!("{HEAD}{DIV_SDC}"));
+    // `u_div/Q` drives `u_b/A` (2 fF) and `u_ff/CK` (1 fF). `div` rises at 0 and falls at 1000.
+    let (qr, qf) = (ckq_s(true, 3.0), ckq_s(false, 3.0));
+    for el in El::ALL {
+        let (a, s) = data_at(&mut t, "sck", el);
+        close2(a, [1000.0 + inv_d(true, qf, 0.0), inv_d(false, qr, 0.0)]);
+        close2(s, [inv_s(true, qf, 0.0), inv_s(false, qr, 0.0)]);
+        close(clock_at(&mut t, "u_ff/CK", Rf::Rise, el), 0.0);
+    }
+}
+
+/// The pre-pass times the members on the way to a start and no other, and a design whose ideal
+/// clocks never start as data has no clock times, no such member and no net to mark.
+#[test]
+fn only_the_way_to_a_start_is_timed() {
+    let names = |t: &Timer, v: &[crate::types::VertexId]| -> Vec<String> {
+        let mut n: Vec<String> = v
+            .iter()
+            .map(|v| t.src.names().pin(t.graph.vertex_src[v.0 as usize]))
+            .collect();
+        n.sort();
+        n
+    };
+    let (mut t, _) = timer(&design(DATA_INSTS, DATA_PORTS), HEAD);
+    t.update(&sc_kernel::Job::new(None)).unwrap();
+    let way: Vec<_> = t.clock_net().to_data.iter().map(|e| e.0).collect();
+    assert_eq!(names(&t, &way), ["clk", "u_i1/A", "u_i1/Y"]);
+    let read: Vec<_> = (0..u32::try_from(t.graph.vertices()).unwrap())
+        .map(crate::types::VertexId)
+        .filter(|&v| t.clock_net().is_timed(v))
+        .collect();
+    assert_eq!(t.clock_net().propagated.count(), 0);
+    assert_eq!(
+        names(&t, &read),
+        ["clk", "mon", "u_ff2/D", "u_i1/A", "u_i1/Y"]
+    );
+    let (mut t, _) = timer(&tree(), HEAD);
+    t.update(&sc_kernel::Job::new(None)).unwrap();
+    assert_eq!(t.clock_net().to_data, []);
+    assert_eq!(t.clock_net().timed.count(), 0);
+    assert!(!t.sv[0].ct.active());
+}
+
+/// An ideal clock that shares its buffers with a propagated one starts as data at its own timed
+/// delay, and the propagated clock has the delays and slews it has alone, bit for bit.
+#[test]
+fn an_ideal_clock_beside_a_propagated_one_leaves_it_as_it_is() {
+    let sdc = format!("{HEAD}{CLK_SLEW}set_propagated_clock [get_clocks clk]\n");
+    let snap = design(DATA_INSTS, DATA_PORTS);
+    let (mut alone, _) = timer(&snap, &sdc);
+    let (mut both, _) = timer(
+        &snap,
+        &format!(
+            "{sdc}create_clock -add -name other -period 3000 -waveform {{100 1600}} \
+             [get_ports clk]\n"
+        ),
+    );
+    let job = sc_kernel::Job::new(None);
+    let lat = |t: &mut Timer| -> Vec<_> {
+        t.update(&job).unwrap();
+        let (clk, ct) = (t.clock_net(), &t.sv[0].ct);
+        (clk.reach.iter().zip(ct.lat.iter().zip(&ct.slew)))
+            .filter(|(e, _)| e.1 == crate::types::ClockId(0))
+            .map(|(e, (l, s))| {
+                let bits = |x: &crate::prop::Arr| x.map(|r| r.map(f64::to_bits));
+                (*e, bits(l), bits(s))
+            })
+            .collect()
+    };
+    assert_eq!(lat(&mut alone), lat(&mut both));
+    let v = at(&mut both, "u_ff2/D");
+    let arr = both.arrival(v, SC).unwrap();
+    let rises: Vec<f64> = arr
+        .iter()
+        .map(|(_, a)| a[El::Late.idx()][Rf::Rise.idx()])
+        .filter(|x| !x.is_nan())
+        .collect();
+    let d = inv_d(true, S0, 1.5);
+    assert_eq!(rises.len(), 2, "{arr:?}");
+    close(rises.iter().copied().fold(f64::NAN, f64::min), 500.0 + d);
+    close(rises.iter().copied().fold(f64::NAN, f64::max), 1600.0 + d);
+}
+
+/// The libraries of the edits: `INV2`, `DFF2`, a flop with four times the pin capacitances, and
+/// `DFF3`, one with the capacitances of `DFF` and another delay.
+fn libs_data() -> sc_db::LibSet {
+    crate::timer::tests::libs_edit(|l| {
+        for (of, name) in [("INV", "INV2"), ("DFF", "DFF2"), ("DFF", "DFF3")] {
+            let k = l.masters.iter().position(|m| m.name == of).unwrap();
+            let mut m = l.masters[k].clone();
+            m.name = name.to_owned();
+            if name == "DFF3" {
+                slower_output(&mut m);
+                let at = l.masters.partition_point(|x| x.name.as_str() < name);
+                l.masters.insert(at, m);
+                continue;
+            }
+            for p in &mut m.pins {
+                p.cap_ff *= 4.0;
+                p.rise_cap_ff = p.rise_cap_ff.map(|c| c * 4.0);
+                p.fall_cap_ff = p.fall_cap_ff.map(|c| c * 4.0);
+            }
+            let at = l.masters.partition_point(|x| x.name.as_str() < name);
+            l.masters.insert(at, m);
+        }
+    })
+}
+
+/// Gives the clock-to-output arcs of `m` a delay 11 ps longer.
+fn slower_output(m: &mut sc_db::library::Master) {
+    use crate::timer::tests::delay_table;
+    for a in &mut m.arcs {
+        if a.kind != sc_db::library::ArcKind::RisingEdge {
+            continue;
+        }
+        let mut t = (*a.tables).clone();
+        t.cell_rise = Some(delay_table(|s, c| ckq_d(true, s, c) + 11.0));
+        t.cell_fall = Some(delay_table(|s, c| ckq_d(false, s, c) + 11.0));
+        a.tables = std::sync::Arc::new(t);
+    }
+}
+
+/// What `mon` (or any pin) sees, as bits.
+fn pin_bits(t: &mut Timer, name: &str) -> Vec<u64> {
+    let v = at(t, name);
+    let a = t.arrival(v, SC).unwrap();
+    let s = t.slew(v, SC).unwrap();
+    (a.iter().flat_map(|x| x.1.iter().flatten()))
+        .chain(s.iter().flatten())
+        .map(|x| x.to_bits())
+        .collect()
+}
+
+/// A resize of an inverter on the way to a start and a change of the load of its net are
+/// refreshed and marked, never run in full, and equal a fresh timer's (`timing.check_full`
+/// compares each sync too); so are two syncs with no read between them. Without the mark of the
+/// net the check fails.
+#[test]
+fn an_edit_on_the_way_to_a_start_equals_a_fresh_timer() {
+    type Edit = fn(&mut Rig);
+
+    let rig = || Rig::new(libs_data(), ROOT_INSTS, DATA_PORTS, "");
+    let edits: [(&str, Edit); 2] = [
+        ("resize", |r| r.resize("u_i1", "INV2")),
+        ("load", |r| r.resize("u_ff2", "DFF2")),
+    ];
+    for (name, edit) in edits {
+        let mut r = rig();
+        let before = pin_bits(&mut r.t, "mon");
+        edit(&mut r);
+        r.sync().unwrap();
+        let s = r.t.incr_stats();
+        assert_eq!(
+            (s.rebuilds, s.clock_updates, s.clock_refreshes),
+            (0, 1, 1),
+            "{name}: {s:?}"
+        );
+        r.assert_fresh();
+        let after = pin_bits(&mut r.t, "mon");
+        assert_ne!(after, before, "{name}: the edit changes nothing");
+        assert_eq!(after, pin_bits(&mut r.fresh(), "mon"), "{name}");
+        let by = r.t.incr_stats().full_by_cause;
+        assert_eq!(by[FullCause::NetEdit as usize], 0, "{name}: {by:?}");
+
+        let mut r = rig();
+        edit(&mut r);
+        let _on = set(Fault::ClockNetUnmarked);
+        let e = r.sync().expect_err(name);
+        assert!(e.starts_with("TIM0601"), "{name}: {e}");
+    }
+    let mut r = Rig::with(libs_data(), ROOT_INSTS, DATA_PORTS, "", false);
+    for (_, edit) in edits {
+        edit(&mut r);
+        r.sync().unwrap();
+        assert!(!r.t.sv[0].stale);
+    }
+    r.assert_fresh();
+    assert_eq!(r.t.incr_stats().clock_refreshes, 2);
+}
+
+/// An edit on a net of the ideal clock that leads to no start runs no pre-pass.
+#[test]
+fn an_edit_on_an_ideal_clock_net_off_the_way_is_free() {
+    let mut r = Rig::new(libs_data(), DATA_INSTS, DATA_PORTS, "");
+    r.resize("u_ff3", "DFF2");
+    r.sync().unwrap();
+    let s = r.t.incr_stats();
+    assert_eq!(
+        (s.rebuilds, s.clock_updates, s.clock_refreshes),
+        (0, 0, 0),
+        "{s:?}"
+    );
+    r.assert_fresh();
+}
+
+/// A resize of the divider changes the slew its generated clock leaves with.
+#[test]
+fn a_resize_behind_a_generated_clock_as_data_equals_a_fresh_timer() {
+    let mut r = Rig::new(libs_data(), GEN_INSTS, GEN_PORTS, DIV_SDC);
+    let before = pin_bits(&mut r.t, "sck");
+    r.resize("u_ff", "DFF2");
+    r.sync().unwrap();
+    r.resize("u_b", "INV2");
+    r.sync().unwrap();
+    r.assert_fresh();
+    let s = r.t.incr_stats();
+    assert_eq!((s.rebuilds, s.clock_refreshes), (0, 2), "{s:?}");
+    assert_ne!(pin_bits(&mut r.t, "sck"), before);
+    let mut f = r.fresh();
+    assert_eq!(pin_bits(&mut r.t, "sck"), pin_bits(&mut f, "sck"));
+}
+
+/// The start of an ideal clock whose delay moves and whose slew does not is marked by its own
+/// rule (`ClockNoStart`).
+#[test]
+fn a_start_of_an_ideal_clock_that_moves_alone_is_marked() {
+    const WAY: Insts<'static> = &[
+        ("u_i1", "INV", &[("A", "n_clk"), ("Y", "n1")]),
+        ("u_i2", "INV", &[("A", "n1"), ("Y", "n2")]),
+        (
+            "u_ff2",
+            "DFF",
+            &[("CK", "n_clk"), ("D", "n2"), ("Q", "n_o")],
+        ),
+    ];
+    const WAY_PORTS: Ports<'static> = &[
+        ("clk", PortDir::Input, "n_clk"),
+        ("dout", PortDir::Output, "n_o"),
+    ];
+    let mk = || Rig::build(libs_flat_slew(), WAY, WAY_PORTS, "", true, "none");
+    the_hook_is_needed(&mk, "INV2", Fault::ClockNoStart);
+}
+
+/// The times at the starts are bit-identical at 1, 8 and 16 threads, after a build and after an
+/// edit.
+#[test]
+fn the_starts_of_ideal_clocks_are_bit_identical_at_1_8_16_threads() {
+    let run = |threads| {
+        sc_kernel::run_at(threads, || {
+            let mut r = Rig::new(libs_data(), ROOT_INSTS, DATA_PORTS, "");
+            let mut out = pin_bits(&mut r.t, "u_ff2/D");
+            r.resize("u_i1", "INV2");
+            r.sync().unwrap();
+            out.extend(pin_bits(&mut r.t, "mon"));
+            (out, r.t.incr_stats())
+        })
+        .unwrap()
+    };
+    let one = run(1);
+    assert_eq!(one, run(8));
+    assert_eq!(one, run(16));
+}
+
+/// The cone of a move does not run the pre-pass: a buffer on a net on the way to a start is
+/// refused with `TIM0615`; on any other net of the ideal clock with `TIM0606`, as before.
+#[test]
+fn a_move_on_the_way_to_a_start_is_refused() {
+    let mut r = Rig::new(libs_data(), DATA_INSTS, DATA_PORTS, "");
+    let snap = r.db.snapshot();
+    let d = &snap.design;
+    let job = sc_kernel::Job::new(None);
+    for (net, code) in [("n1", "TIM0615"), ("n3", "TIM0606")] {
+        let id = (0..d.nets.len())
+            .map(sc_core::id::NetId::new)
+            .find(|&n| d.net_name(n) == net)
+            .unwrap();
+        let mv = crate::incr::cone::Move::Buffer {
+            net: id,
+            cell: d.libs.as_ref().unwrap().cell("INV").unwrap(),
+            sinks: Vec::new(),
+            at: sc_core::geom::Point { x: 0, y: 0 },
+        };
+        let e = r.t.evaluate_here(&mv, 1000, &job).unwrap_err();
+        assert_eq!(e.code().as_str(), code, "{net}: {}", e.message);
+        assert!(e.message.contains(&format!("net `{net}`")), "{}", e.message);
+    }
+}
+
+/// A topology edit in the data that renumbers the vertices in place keeps the members on the way
+/// to a start with their pins: an edit on the way after it still equals a fresh timer's.
+#[test]
+fn a_renumbering_keeps_the_way_to_a_start() {
+    let mut r = Rig::build(
+        libs_data(),
+        ROOT_INSTS,
+        DATA_PORTS,
+        "set_input_delay 0 -clock clk [get_ports din]\n",
+        true,
+        "none",
+    );
+    let k = TimingKnobs {
+        check_full: true,
+        level_spare: 0.0,
+        overflow_rebuild: 0.0,
+        ..knobs()
+    };
+    let job = sc_kernel::Job::new(None);
+    r.t = Timer::from_db_committed(&r.db, &k, &crate::knobs::WireKnobs::default(), &job)
+        .unwrap()
+        .0;
+    r.t.update(&job).unwrap();
+    let way = |t: &Timer| -> Vec<u32> { t.clock_net().to_data.iter().map(|e| e.0.0).collect() };
+    let before = way(&r.t);
+    // Two inverters on the data input: pins past the last slot of their levels.
+    let snap = r.db.snapshot();
+    let d = &snap.design;
+    let inv = d.libs.as_ref().unwrap().cell("INV").unwrap();
+    let mut nets: std::collections::BTreeMap<&str, sc_core::id::NetId> = (0..d.nets.len())
+        .map(sc_core::id::NetId::new)
+        .filter(|&n| d.net_name(n) == "n_d")
+        .map(|n| ("n_d", n))
+        .collect();
+    let top = d.top.unwrap();
+    let mut x = r.db.begin();
+    for n in ["n_c1", "n_c2"] {
+        nets.insert(n, x.add_net(sc_db::ROOT_SCOPE, n, top).unwrap());
+    }
+    for (name, a, y) in [("u_c1", "n_d", "n_c1"), ("u_c2", "n_c1", "n_c2")] {
+        let i = x
+            .add_inst(sc_db::ROOT_SCOPE, name, top, sc_db::MasterRef::LibCell(inv))
+            .unwrap();
+        for (p, n) in [("A", a), ("Y", y)] {
+            let pin = x.add_pin(i, p).unwrap();
+            x.connect(pin, Some(nets[n])).unwrap();
+        }
+    }
+    let _ = x.commit("chain");
+    r.sync().unwrap();
+    let s = r.t.incr_stats();
+    assert_eq!((s.rebuilds, s.renumbers), (0, 1), "{s:?}");
+    assert_ne!(way(&r.t), before, "no pin on the way changed its vertex");
+    r.resize("u_i1", "INV2");
+    r.sync().unwrap();
+    assert_eq!(r.t.incr_stats().clock_refreshes, 1);
+    let mut f = r.fresh();
+    assert_eq!(pin_bits(&mut r.t, "mon"), pin_bits(&mut f, "mon"));
+}
+
+/// The clock network timer has no wire for an ideal clock, also on the way to a start, and gives
+/// the latencies of the full timer.
+#[test]
+fn the_clock_network_timer_has_no_wire_of_an_ideal_clock() {
+    let (full, only, c) = both_latencies(DATA_INSTS, DATA_PORTS, &format!("{HEAD}{CLK_SLEW}"));
+    assert_eq!(latency_bits(&full), latency_bits(&only));
+    let c = c.timer_for_tests();
+    assert!(c.wire.as_ref().unwrap().nets.iter().all(Option::is_none));
+}
+
+/// A clock defined on a gate input is data at the output of the gate when no clock pin is behind
+/// it, and the load of the net of that output delays it: a change of that load is refreshed, for
+/// an ideal and for a propagated clock.
+#[test]
+fn a_start_at_a_gate_output_follows_the_load_of_its_own_net() {
+    const GATE: Insts<'static> = &[
+        ("u_m", "OR2", &[("A", "n_clk"), ("B", "n_d"), ("Y", "n_m")]),
+        (
+            "u_ff2",
+            "DFF",
+            &[("CK", "n_clk"), ("D", "n_m"), ("Q", "n_o")],
+        ),
+    ];
+    for prop in ["", "set_propagated_clock [get_clocks c2]\n"] {
+        let sdc = format!("create_clock -name c2 -period 1000 [get_pins u_m/A]\n{prop}");
+        // The net of the start is data: with wires it has its wire, also for an ideal clock.
+        let mut r = Rig::build(libs_data(), GATE, PORTS, &sdc, true, "steiner");
+        let wired = pin_bits(&mut r.t, "u_m/Y");
+        r.place("u_ff2", 180_000);
+        r.sync().unwrap();
+        assert_eq!(r.t.incr_stats().clock_refreshes, 1, "{prop}");
+        r.assert_fresh();
+        assert_ne!(pin_bits(&mut r.t, "u_m/Y"), wired, "{prop}");
+
+        let mut r = Rig::build(libs_data(), GATE, PORTS, &sdc, true, "none");
+        let y = at(&mut r.t, "u_m/Y");
+        assert_ne!(pin_bits(&mut r.t, "u_m/Y"), wired, "{prop}");
+        let starts = r.t.clock_net().starts_at(y);
+        assert_eq!(starts, [(y, crate::types::ClockId(1), Rf::Rise)]);
+        let before = pin_bits(&mut r.t, "u_m/Y");
+        r.resize("u_ff2", "DFF2");
+        r.sync().unwrap();
+        assert_eq!(r.t.incr_stats().clock_refreshes, 1, "{prop}");
+        r.assert_fresh();
+        assert_ne!(pin_bits(&mut r.t, "u_m/Y"), before, "{prop}");
+    }
+}
+
+/// The setup slack by edge of every timed endpoint, by name.
+fn slacks_of(t: &mut Timer) -> std::collections::BTreeMap<String, [f64; 2]> {
+    let eps: Vec<crate::types::VertexId> = (t.endpoints().iter().enumerate())
+        .filter(|&(i, _)| t.is_constrained(i))
+        .map(|(_, e)| e.vertex)
+        .collect();
+    (eps.into_iter())
+        .filter_map(|v| {
+            let s = t.slack(v, SC, El::Late).unwrap()?;
+            Some((t.name(v), s))
+        })
+        .collect()
+}
+
+/// Per endpoint the change of its setup slack by edge: what the cone says and what the commit does.
+type Changes = std::collections::BTreeMap<String, ([f64; 2], [f64; 2])>;
+
+/// The resize of `inst` to `cell` in `r`, evaluated and then committed: the answer, and per
+/// endpoint whose slack the cone or the commit changes the two changes (cone, commit).
+fn judged(r: &mut Rig, inst: &str, cell: &str) -> (crate::incr::cone::Delta, Changes) {
+    let job = sc_kernel::Job::new(None);
+    let to = {
+        let snap = r.db.snapshot();
+        snap.design.libs.as_ref().unwrap().cell(cell).unwrap()
+    };
+    let mv = crate::incr::cone::Move::Resize {
+        inst: inst_named(&r.db, inst),
+        to,
+    };
+    let before = slacks_of(&mut r.t);
+    let d = r.t.evaluate_here(&mv, 1000, &job).unwrap();
+    assert_eq!(slacks_of(&mut r.t), before, "the cone changed the timer");
+    let mut out: Changes = (d.endpoints.iter())
+        .map(|&(v, x)| (r.t.name(v), (x, [0.0; 2])))
+        .collect();
+    r.resize(inst, cell);
+    r.sync().unwrap();
+    r.t.update(&job).unwrap();
+    for (n, s) in slacks_of(&mut r.t) {
+        let old = before[&n];
+        let real = [0, 1].map(|k| {
+            if s[k].is_finite() {
+                s[k] - old[k] + 0.0
+            } else {
+                0.0
+            }
+        });
+        if real != [0.0; 2] || out.contains_key(&n) {
+            out.entry(n).or_insert(([0.0; 2], [0.0; 2])).1 = real;
+        }
+    }
+    (d, out)
+}
+
+/// [`DATA_INSTS`] behind an inverter `u_r`, so the load of the net of the registers has a driver
+/// that it slows.
+const ROOT_INSTS: Insts<'static> = &[
+    ("u_r", "INV", &[("A", "n_clk"), ("Y", "n_r")]),
+    ("u_i1", "INV", &[("A", "n_r"), ("Y", "n1")]),
+    ("u_i3", "INV", &[("A", "n_r"), ("Y", "n3")]),
+    ("u_ff1", "DFF", &[("CK", "n_r"), ("D", "n_d"), ("Q", "n_q")]),
+    ("u_ff2", "DFF", &[("CK", "n_r"), ("D", "n1"), ("Q", "n_o")]),
+    ("u_ff3", "DFF", &[("CK", "n3"), ("D", "n_q"), ("Q", "n_q3")]),
+];
+
+const DATA_OUT: &str = "set_output_delay 0 -clock clk [get_ports {mon dout}]\n\
+                        set_input_delay 0 -clock clk [get_ports din]\n";
+
+/// A register on the net that also leads to a pin where its clock is data, resized to a cell that
+/// puts the same load on that net: the cone gives the commit bit for bit, with and without wires.
+#[test]
+fn a_register_on_the_way_with_the_same_clock_pin_is_evaluated_exactly() {
+    for wire in ["none", "steiner"] {
+        let mut r = Rig::build(libs_data(), ROOT_INSTS, DATA_PORTS, DATA_OUT, true, wire);
+        let (d, got) = judged(&mut r, "u_ff1", "DFF3");
+        assert!(!d.clock_held && !d.truncated, "{wire}: {d:?}");
+        assert!(got.contains_key("u_ff3/D"), "{wire}: {got:?}");
+        for (n, (cone, real)) in &got {
+            assert_eq!(
+                cone.map(f64::to_bits),
+                real.map(f64::to_bits),
+                "{wire}: {n}"
+            );
+        }
+        let s = r.t.cone_stats();
+        assert_eq!(
+            (s.evaluated, s.disagreed, s.clock_held),
+            (1, 0, 0),
+            "{wire}: {s:?}"
+        );
+    }
+}
+
+/// The same with a cell that loads the net more: the answer says that the clock as data is held.
+/// Every endpoint but those behind a start has the change of the commit bit for bit; the driver of
+/// the net is slower in the commit, so the starts move there and the cone does not show it. The
+/// sample is counted apart and is no disagreement.
+#[test]
+fn a_register_on_the_way_with_another_clock_pin_holds_the_clock_as_data() {
+    let mut r = Rig::new(libs_data(), ROOT_INSTS, DATA_PORTS, DATA_OUT);
+    let (d, got) = judged(&mut r, "u_ff1", "DFF2");
+    assert!(d.clock_held && !d.truncated, "{d:?}");
+    let starts = ["mon", "u_ff2/D"];
+    let mut moved = 0;
+    for (n, (cone, real)) in &got {
+        if starts.contains(&n.as_str()) {
+            assert_eq!(*cone, [0.0; 2], "{n} is behind a start and is held");
+            moved += usize::from(*real != [0.0; 2]);
+        } else {
+            assert_eq!(cone.map(f64::to_bits), real.map(f64::to_bits), "{n}");
+        }
+    }
+    assert_eq!(moved, 2, "the commit moves no start: {got:?}");
+    assert!(got.keys().any(|n| !starts.contains(&n.as_str())), "{got:?}");
+    let s = r.t.cone_stats();
+    assert_eq!((s.evaluated, s.disagreed, s.clock_held), (1, 0, 1), "{s:?}");
+}
+
+/// `u_ff1` and the clock as data behind `u_i1` meet in the gate `u_g`, ahead of `u_ff2`.
+const JOIN: Insts<'static> = &[
+    ("u_r", "INV", &[("A", "n_clk"), ("Y", "n_r")]),
+    ("u_i1", "INV", &[("A", "n_r"), ("Y", "n1")]),
+    ("u_ff1", "DFF", &[("CK", "n_r"), ("D", "n_d"), ("Q", "n_q")]),
+    ("u_g", "OR2", &[("A", "n_q"), ("B", "n1"), ("Y", "n_g")]),
+    ("u_ff2", "DFF", &[("CK", "n_r"), ("D", "n_g"), ("Q", "n_o")]),
+];
+
+/// A commit that differs from a held answer at an endpoint the cone reached is no disagreement:
+/// `u_g` joins the register with the clock as data, so the endpoint behind it has both.
+#[test]
+fn a_held_answer_is_never_a_disagreement() {
+    let mut r = Rig::new(
+        libs_data(),
+        JOIN,
+        PORTS,
+        "set_input_delay 0 -clock clk [get_ports din]\n",
+    );
+    // The clock rises at `n1` half a period before the registers are clocked, so the start sets
+    // the slack of the rise.
+    let (d, got) = judged(&mut r, "u_ff1", "DFF2");
+    assert!(d.clock_held, "{d:?}");
+    assert!(
+        got.get("u_ff2/D").is_some_and(|(cone, real)| cone != real),
+        "{got:?}"
+    );
+    let s = r.t.cone_stats();
+    assert_eq!((s.evaluated, s.disagreed, s.clock_held), (1, 0, 1), "{s:?}");
+}
+
+/// A cell of the way itself stays refused: the inverter the clock passes, the register whose data
+/// pin it is data at, and the divider that drives a generated clock.
+#[test]
+fn a_cell_of_the_way_is_refused() {
+    let job = sc_kernel::Job::new(None);
+    for (insts, ports, sdc, inst, cell) in [
+        (DATA_INSTS, DATA_PORTS, "", "u_i1", "INV2"),
+        (DATA_INSTS, DATA_PORTS, "", "u_ff2", "DFF2"),
+        (GEN_INSTS, GEN_PORTS, DIV_SDC, "u_div", "DFF2"),
+    ] {
+        let mut r = Rig::new(libs_data(), insts, ports, sdc);
+        let to = {
+            let snap = r.db.snapshot();
+            snap.design.libs.as_ref().unwrap().cell(cell).unwrap()
+        };
+        let mv = crate::incr::cone::Move::Resize {
+            inst: inst_named(&r.db, inst),
+            to,
+        };
+        let e = r.t.evaluate_here(&mv, 1000, &job).unwrap_err();
+        assert_eq!(e.code().as_str(), "TIM0615", "{inst}: {}", e.message);
+        assert!(
+            e.message.contains(&format!("instance `{inst}`")),
+            "{}",
+            e.message
+        );
+    }
+}
+
+/// An instance of [`Insts`]: its name, its cell and its pins with their nets.
+type Inst = (
+    &'static str,
+    &'static str,
+    &'static [(&'static str, &'static str)],
+);
+
+/// `n` registers on the net of the clock port, each on data nets of its own, and with `way` an
+/// inverter from that net to an output port. Every check is off.
+fn star(n: usize, way: bool, wire: &str) -> Rig {
+    let text = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+    let mut insts: Vec<Inst> = (0..n)
+        .map(|i| {
+            let pins: &'static [(&str, &str)] = Box::leak(Box::new([
+                ("CK", "n_clk"),
+                ("D", text(format!("d{i}"))),
+                ("Q", text(format!("q{i}"))),
+            ]));
+            (text(format!("f{i}")), "DFF", pins)
+        })
+        .collect();
+    let mut ports = vec![
+        ("clk", PortDir::Input, "n_clk"),
+        ("din", PortDir::Input, "d0"),
+        ("dout", PortDir::Output, "q0"),
+    ];
+    if way {
+        insts.push(("u_i1", "INV", &[("A", "n_clk"), ("Y", "n1")]));
+        ports.push(("mon", PortDir::Output, "n1"));
+    }
+    Rig::build(libs_data(), &insts, &ports, "", false, wire)
+}
+
+/// What the sync of a resize of register `f0` of [`star`] and the update after it did: the
+/// statistics of the timer, and the wire models the estimator built and gave from its entries.
+fn work_of_a_resize(r: &mut Rig) -> (crate::incr::IncrStats, (u64, u64)) {
+    let p0 = r.t.para_stats();
+    r.resize("f0", "DFF2");
+    r.sync().unwrap();
+    r.t.update(&sc_kernel::Job::new(None)).unwrap();
+    let p = r.t.para_stats();
+    let wires = (
+        p.nets_rebuilt - p0.nets_rebuilt,
+        p.nets_reused - p0.nets_reused,
+    );
+    (r.t.incr_stats(), wires)
+}
+
+/// The sync of a resize of one register on the net of an ideal clock that is data nowhere does the
+/// same work whatever the number of registers on the net: no pre-pass, no wire model of the
+/// net, the vertices and endpoints of the one register. With an inverter from the net to a port
+/// it runs the pre-pass once, over the way to that port, and asks for no wire model more.
+#[test]
+fn a_resize_on_an_ideal_clock_net_without_a_start_costs_no_clock_work() {
+    let (few, wires) = work_of_a_resize(&mut star(20, false, "steiner"));
+    assert_eq!(
+        (
+            few.rebuilds,
+            few.clock_updates,
+            few.clock_refreshes,
+            few.clock_marks
+        ),
+        (0, 0, 0, 0),
+        "{few:?}"
+    );
+    // The net of its data pin has another load; the net of its output is as it was.
+    assert_eq!(wires.0, 1, "{wires:?}");
+    assert!(few.forward > 0 && few.forward < 10, "{few:?}");
+    assert_eq!(
+        work_of_a_resize(&mut star(200, false, "steiner")),
+        (few, wires)
+    );
+    let way = work_of_a_resize(&mut star(20, true, "steiner"));
+    assert_eq!(
+        (way.0.clock_updates, way.0.clock_refreshes),
+        (1, 1),
+        "{way:?}"
+    );
+    assert_eq!(way.1, wires, "the clock net has a wire model");
+    assert_eq!(work_of_a_resize(&mut star(200, true, "steiner")), way);
+}
+
+/// With Steiner wires the nets of an ideal clock have none, also on the way to a start: the clock
+/// starts as data with the bits it has without wires, and the data behind it has its wires.
+/// Moving a register that loads the root net changes no clock time.
+#[test]
+fn the_way_of_an_ideal_clock_has_no_wires() {
+    let build = |wire| Rig::build(libs_data(), JOIN, PORTS, "", true, wire);
+    let (mut bare, mut wired) = (build("none"), build("steiner"));
+    let start = pin_bits(&mut bare.t, "u_g/B");
+    assert_eq!(pin_bits(&mut wired.t, "u_g/B"), start);
+    for data in ["u_g/Y", "u_ff2/D"] {
+        assert_ne!(
+            pin_bits(&mut wired.t, data),
+            pin_bits(&mut bare.t, data),
+            "{data}"
+        );
+    }
+    let nets = &wired.t.wire.as_ref().unwrap().nets;
+    let modelled: Vec<String> = (nets.iter().enumerate())
+        .filter(|(_, m)| m.is_some())
+        .map(|(n, _)| wired.t.src.names().net(wired.t.graph.nets.name_id[n]))
+        .collect();
+    for clock in ["n_clk", "n_r", "n1"] {
+        assert!(!modelled.contains(&clock.to_owned()), "{modelled:?}");
+    }
+    assert!(modelled.contains(&"n_g".to_owned()), "{modelled:?}");
+    let times = |t: &Timer| format!("{:?}", t.sv[0].ct);
+    let before = times(&wired.t);
+    wired.place("u_ff1", 190_000);
+    wired.sync().unwrap();
+    assert_eq!(times(&wired.t), before);
+    let s = wired.t.incr_stats();
+    assert_eq!((s.rebuilds, s.clock_marks), (0, 0), "{s:?}");
+    assert_eq!(pin_bits(&mut wired.t, "u_g/B"), start);
+    wired.assert_fresh();
 }

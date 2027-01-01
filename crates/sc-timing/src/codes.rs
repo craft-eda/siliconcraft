@@ -386,6 +386,8 @@ pub const BUFFERED_BUFFER_MOVE: Code = Code::error("TIM0612");
 pub const DERIVED_MISMATCH: Code = Code::error("TIM0613");
 /// The clock times of an incrementally updated timer differ from those of a fresh build.
 pub const CLOCK_MISMATCH: Code = Code::error("TIM0614");
+/// A move touches a net of an ideal clock on the way to a pin where the clock is data.
+pub const MOVE_CLOCK_AS_DATA: Code = Code::error("TIM0615");
 
 /// A report directory or one of its files cannot be written.
 pub const REPORT_DIR: Code = Code::error("TIM0701");
@@ -1513,9 +1515,10 @@ pub const CODES: &[CodeInfo] = &[
                       a data pin or an asynchronous pin of a register, the data pin of a latch, \
                       a pin with a check, or the input of a gate that leads to no clock pin. \
                       The clock stops being a clock there: from that pin on it is data that \
-                      launches at the ideal clock arrival (edge time plus latency, slew 0) and \
-                      is timed through the logic behind it. The message names the clock and \
-                      the pin. Severity: warning.",
+                      launches at the edge of the clock plus its source latency and the delay \
+                      of the cells and nets from its source to the pin (an ideal clock too; its \
+                      network latency is for clock pins only), and is timed through the logic \
+                      behind it. The message names the clock and the pin. Severity: warning.",
     },
     CodeInfo {
         code: CLOCK_NON_UNATE,
@@ -2165,6 +2168,19 @@ pub const CODES: &[CodeInfo] = &[
                       Severity: error.",
     },
     CodeInfo {
+        code: MOVE_CLOCK_AS_DATA,
+        summary: "move on the way of an ideal clock to a pin where it is data",
+        explanation: "Where an ideal clock is used as data (`TIM0274`, or an output port) the \
+                      clock pre-pass times the cells and nets from the source of the clock to \
+                      that pin. The cone of a move does not run the pre-pass, so it cannot give \
+                      the effect of a move on one of these nets: a `Resize` of an instance with \
+                      a pin on the way (it drives such a net, the clock goes on behind it, or \
+                      the clock is data there) or a `Buffer` on such a net. Commit the move and \
+                      read the timer instead. Nothing is changed. A cell that only loads such a \
+                      net, such as a register with its clock pin on it, is evaluated with the \
+                      times of the clock as data held (`Delta::clock_held`). Severity: error.",
+    },
+    CodeInfo {
         code: EVAL_PLACEMENT,
         summary: "move evaluated at a placement the timer is not at",
         explanation: "With a wire model (`timing.wire = steiner`), `Timer::evaluate` builds the wire models of the nets a move touches at the \
@@ -2498,16 +2514,17 @@ mod tests {
                 "TIM0508", "TIM0509", "TIM0510", "TIM0511", "TIM0512", "TIM0513", "TIM0514",
                 "TIM0515", "TIM0516", "TIM0601", "TIM0602", "TIM0603", "TIM0604", "TIM0605",
                 "TIM0606", "TIM0607", "TIM0609", "TIM0610", "TIM0611", "TIM0612", "TIM0613",
-                "TIM0614", "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706",
-                "TIM0707", "TIM0708", "TIM0709", "TIM0710", "TIM0711", "TIM0712", "TIM0713",
-                "TIM0714", "TIM0715", "TIM0716", "TIM0719", "TIM0720", "TIM0721", "TIM0722",
-                "TIM0723", "TIM0724", "TIM0725", "TIM0726", "TIM0727", "TIM0728", "TIM0729",
-                "TIM0801", "TIM0802", "TIM0803", "TIM0804", "TIM0805", "TIM0806", "TIM0807",
-                "TIM0808", "TIM0809", "TIM0810", "TIM0811", "TIM0812", "TIM0813", "TIM0814",
-                "TIM0815", "TIM0816", "TIM0817", "TIM0818", "TIM0819", "TIM0820", "TIM0821",
-                "TIM0822", "TIM0823", "TIM0824", "TIM0825", "TIM0826", "TIM0827", "TIM0828",
-                "TIM0829", "TIM0830", "TIM0832", "TIM0833", "TIM0835", "TIM0836", "TIM0837",
-                "TIM0838", "TIM0839", "TIM0840", "TIM0841", "TIM0843", "TIM0844", "TIM0845"
+                "TIM0614", "TIM0615", "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705",
+                "TIM0706", "TIM0707", "TIM0708", "TIM0709", "TIM0710", "TIM0711", "TIM0712",
+                "TIM0713", "TIM0714", "TIM0715", "TIM0716", "TIM0719", "TIM0720", "TIM0721",
+                "TIM0722", "TIM0723", "TIM0724", "TIM0725", "TIM0726", "TIM0727", "TIM0728",
+                "TIM0729", "TIM0801", "TIM0802", "TIM0803", "TIM0804", "TIM0805", "TIM0806",
+                "TIM0807", "TIM0808", "TIM0809", "TIM0810", "TIM0811", "TIM0812", "TIM0813",
+                "TIM0814", "TIM0815", "TIM0816", "TIM0817", "TIM0818", "TIM0819", "TIM0820",
+                "TIM0821", "TIM0822", "TIM0823", "TIM0824", "TIM0825", "TIM0826", "TIM0827",
+                "TIM0828", "TIM0829", "TIM0830", "TIM0832", "TIM0833", "TIM0835", "TIM0836",
+                "TIM0837", "TIM0838", "TIM0839", "TIM0840", "TIM0841", "TIM0843", "TIM0844",
+                "TIM0845"
             ]
         );
     }

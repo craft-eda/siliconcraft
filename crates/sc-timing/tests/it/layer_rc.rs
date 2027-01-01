@@ -118,8 +118,8 @@ struct Toggle {
 }
 
 /// A toggle divider behind two inverters, placed 15 um apart: `u_div/QN -> u_b1 -> u_b2 ->
-/// {u_ff/CLK, u_fb -> u_div/D}`. The nets of `u_b1` and `u_b2` carry the data of the register
-/// and are in the clock network; the feedback net is a signal net.
+/// {u_ff/CLK, u_fb -> u_div/D}`. The nets from `u_div/QN` to the pins `u_ff/CLK` and
+/// `u_div/D` are in the network of the generated clock; `n_o` is a signal net.
 fn toggle(libs: &LibSet, generated: bool) -> Toggle {
     let dbu = f64::from(libs.libs[0].library.dbu_per_micron);
     let pt = |x: f64, y: f64| Point {
@@ -216,7 +216,12 @@ fn timer_with(
     generated: bool,
     w: &WireKnobs,
 ) -> Result<(Timer, sc_db::Snapshot), sc_api::diag::Diagnostic> {
-    timer_knobs(libs, generated, &knobs(), w)
+    let k = TimingKnobs {
+        // The nets of an ideal clock have no wire model.
+        clocks: if generated { "propagated" } else { "ideal" }.to_owned(),
+        ..knobs()
+    };
+    timer_knobs(libs, generated, &k, w)
 }
 
 /// [`timer_with`] with the timing knobs `k`.
@@ -471,7 +476,7 @@ fn the_clock_range_changes_the_clock_nets_only() {
             assert_eq!(x, y, "{}", split.net_name(x.net));
         }
     }
-    // The feedback net is a signal net; the nets behind the divider are clock nets.
+    // The net of `u_ff` is a signal net; the nets of the generated clock are clock nets.
     assert!(clock >= 2 && signal >= 1, "{clock} {signal}");
     // The estimate of a clock net moves the arrival behind it.
     let v = split.vertex("u_b2/Y").unwrap();
@@ -513,7 +518,7 @@ fn explicit_rc_is_the_unit_rc_of_each_kind_of_net() {
         assert_eq!((p.unit.h, p.unit.v), (SIGNAL, SIGNAL));
         let clock = p.clock_unit.unwrap();
         assert_eq!((clock.h, clock.v), (CLOCK, CLOCK));
-        // The trees follow: the feedback net is a signal net, `n_b1` a clock-member net.
+        // The trees follow: `n_o` is a signal net, `n_b1` a net of the clock.
         let (mut sig, mut clk) = (0, 0);
         for n in &p.nets {
             let sinks = n.pins.len() - 1;
@@ -630,74 +635,28 @@ fn a_bad_clock_estimate_fails_only_when_a_clock_net_needs_it() {
     assert_eq!(p.clock_unit, None);
 }
 
+/// No move puts a buffer on the net of a generated clock that feeds a data pin.
 #[test]
-fn a_buffer_on_a_clock_net_with_another_unit_rc_is_tim0606() {
+fn a_buffer_on_the_net_of_a_generated_clock_as_data_is_tim0615() {
     use sc_core::geom::Point;
     let libs = with_rc();
-    let buf = libs.cell("BUFx2_ASAP7_75t_R").unwrap();
-    let mv = |d: &Toggle| sc_timing::Move::Buffer {
+    let d = toggle(libs, true);
+    let (mut t, _) =
+        crate::from_db(&d.db, &knobs(), &WireKnobs::default(), &Job::new(None)).unwrap();
+    t.update(&Job::new(None)).unwrap();
+    let mv = sc_timing::Move::Buffer {
         net: d.n_div,
-        cell: buf,
+        cell: libs.cell("BUFx2_ASAP7_75t_R").unwrap(),
         sinks: vec![d.sink],
         at: Point { x: 100_000, y: 0 },
     };
-    let run = |w: &WireKnobs| {
-        let d = toggle(libs, true);
-        let (mut t, _) = crate::from_db(&d.db, &knobs(), w, &Job::new(None)).unwrap();
-        t.update(&Job::new(None)).unwrap();
-        t.evaluate_db(&d.db, &mv(&d), u32::MAX, &Job::new(None))
-    };
-    // The same RC for both kinds, and no detour factor on the signal nets: the move is
-    // evaluated.
-    let rate = WireKnobs {
-        signal_r_kohm_per_um: SIGNAL.0,
-        signal_c_ff_per_um: SIGNAL.1,
-        ..WireKnobs::default()
-    };
-    let same = WireKnobs {
-        signal_detour_by_sinks: vec!["1:1".to_owned()],
-        ..rate.clone()
-    };
-    run(&same).unwrap();
-    // Another clock RC: the cone would time the new nets with the signal RC.
-    let split = WireKnobs {
-        clock_layer_range: range(&["M1", "M8"]),
-        ..same.clone()
-    };
-    let e = run(&split).err().unwrap();
-    assert_eq!(e.code().as_str(), "TIM0606");
-    // The detour factors of the kit on the signal nets: the clock net has none.
-    let detoured = rate;
-    let d = run(&detoured).err().unwrap();
-    assert_eq!(d.code().as_str(), "TIM0606");
-    assert!(
-        d.message.contains("wire.signal_detour_by_sinks"),
-        "{}",
-        d.message
+    let e = t
+        .evaluate_db(&d.db, &mv, u32::MAX, &Job::new(None))
+        .unwrap_err();
+    assert_eq!(e.code().as_str(), "TIM0615");
+    assert_eq!(
+        e.message,
+        "net `n_div` is on the way of an ideal clock to a pin where it is data, which the cone of \
+         a move does not time"
     );
-    assert!(
-        e.message.contains("`n_div`") && e.message.contains("wire.clock_layer_range"),
-        "{}",
-        e.message
-    );
-    // The via stacks of the resistance per segment are on the signal nets only.
-    let stacks = WireKnobs {
-        signal_layer_range: range(&["M1", "M3"]),
-        signal_detour_by_sinks: vec!["1:1".to_owned()],
-        ..WireKnobs::default()
-    };
-    let s = run(&stacks).err().unwrap();
-    assert_eq!(s.code().as_str(), "TIM0606");
-    assert!(s.message.contains("have via stacks"), "{}", s.message);
-    // An explicit clock RC that differs from the signal one too.
-    let e = run(&explicit()).err().unwrap();
-    assert_eq!(e.code().as_str(), "TIM0606");
-    // The same explicit RC for both kinds of net, and no detour factor, is evaluated.
-    let equal = WireKnobs {
-        clock_r_kohm_per_um: SIGNAL.0,
-        clock_c_ff_per_um: SIGNAL.1,
-        signal_detour_by_sinks: vec!["1:1".to_owned()],
-        ..explicit()
-    };
-    run(&equal).unwrap();
 }

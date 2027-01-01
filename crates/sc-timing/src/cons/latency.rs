@@ -165,6 +165,16 @@ pub(crate) fn lookup(res: &Resolved, pin: Option<VertexId>, clock: ClockId, rf: 
 }
 
 impl Resolved {
+    /// The network latency given to the pin `pin` itself for `clock`, edge `rf` and kind `el`:
+    /// the annotation of the design, then the last matching row of the constraints on the pin;
+    /// `None` without either (a latency on the clock does not count).
+    #[must_use]
+    pub fn own_latency(&self, pin: VertexId, clock: ClockId, rf: Rf, el: El) -> Option<f64> {
+        let ix = &self.lat_index;
+        ix.annotation(pin, clock, rf, el)
+            .or_else(|| ix.pin_row(&self.latency, pin, clock, rf, el))
+    }
+
     /// The network latency of `clock` in ps for edge `rf` at `pin` and kind `el` as the
     /// constraints give it, with the annotations of the design left out: the last matching
     /// row on the pin, then the last matching row on the clock, then 0.

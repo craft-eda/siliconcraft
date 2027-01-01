@@ -1,0 +1,4 @@
+subject = "fix(timing): a clock that is used as data starts with the delay of its network"
+date = "2027-01-01"
+text = "The data of a register ends at the pin of a generated clock defined on its output, and an ideal clock that is used as data (at a data pin or an output port) starts there with the delay and the slew of the cells from its source, not at its ideal arrival. The slack of the paths behind such a pin changes; on serial_link.default these are the eight outputs and the divider register."
+stages = ["synth", "placement", "routing"]

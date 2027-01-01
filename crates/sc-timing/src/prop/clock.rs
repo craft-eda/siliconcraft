@@ -1,4 +1,5 @@
-//! The clock pre-pass: the arrivals and slews of propagated clocks.
+//! The clock pre-pass: the arrivals and slews of propagated clocks, and of every clock where it
+//! starts as data.
 //!
 //! A clock is ideal or propagated. An ideal clock reaches its clock pins at the edge time plus
 //! the latency the constraints give, with slew 0. A propagated clock is timed through the
@@ -17,10 +18,22 @@
 //! masters: a generated clock of generation `k` (its master chain is `k` long) runs after all
 //! of generation `k - 1`, since its source pin is a register output behind a cut arc.
 //!
+//! Where an ideal clock starts as data (`ClockNet::starts`) the cells between its source and the
+//! pin are real and delay it. Its wires are not: the tree of an ideal clock is not built, and one
+//! net may span every register. So a cell arc on the way sees the pin load of its net, and a net
+//! arc has no delay and passes the slew on, as without a wire model. The network latency of the constraints, which
+//! stands for the tree to the clock pins, does not apply. A second walk (`time_starts`) times
+//! these pins, over the members on the way to them alone (`ClockNet::to_data`), after the
+//! propagated clocks. Its values at the members are dropped: the clock pins, the latencies and
+//! the skews of an ideal clock stay those of the constraints. The delay counts from the source of
+//! the clock, with the slew the source has: that of the input port, or of the clock-to-output
+//! arc of the register at the ideal slew of its clock pin (`Pass::source_slew`).
+//!
 //! The values sit in dense arrays, one entry per entry of `ClockNet::reach` (and of
 //! `ClockNet::starts`): the network latency and the slew, early and late, rise and fall at the
-//! pin, 64 bytes an entry, plus a flag. A design whose clocks are all ideal has empty arrays,
-//! and every reader then takes the ideal values of the constraints.
+//! pin, 64 bytes an entry, plus a flag. A design whose clocks are all ideal has no array over
+//! `reach`, and one with no start of a clock as data has none at all; every reader of a clock
+//! pin then takes the ideal values of the constraints.
 //!
 //! The slew of a pin of the network is one value per analysis kind and edge, the merge over
 //! the arcs from the members before it (late the largest, early the smallest), as in the data
@@ -39,11 +52,12 @@ use sc_db::constraints::IoDir;
 use sc_db::library::ArcKind as LibArcKind;
 use sc_kernel::{GRAIN, Job, for_chunks_mut, try_map};
 
-use super::fwd::{VFallbacks, eval_cell, net_eval, port_start};
+use super::fwd::{InKind, VFallbacks, eval_cell, ideal_arc, net_eval, port_start};
 use super::{Arr, Env, NAN_ARR, VOut, merge_into, out_edges};
 use crate::checks::{first_edge, has_own_source_latency, network_latency, source_latency};
-use crate::cons::clocks::{BitSet, ClockNet};
+use crate::cons::clocks::{BitSet, ClockNet, Entry};
 use crate::cons::{IoDelay, Resolved, Target};
+use crate::delay::{ArcOut, ArcRec};
 use crate::graph::{ArcKind, Graph, NONE};
 use crate::source::PinKind;
 use crate::types::{ClockId, El, Rf, VertexId};
@@ -111,7 +125,13 @@ impl ClockModes {
         self.pins.binary_search(&v).is_ok()
     }
 
-    /// The clocks the pre-pass computes: the propagated clocks and the clocks that reach a
+    /// Whether the delay of clock `c` to the pins where it starts as data is timed apart from its
+    /// network ([`time_starts`]): it is not propagated from its sources.
+    fn ideal(&self, c: ClockId) -> bool {
+        self.clock.get(c.0 as usize) == Some(&false)
+    }
+
+    /// The clocks the pre-pass computes in full: the propagated clocks and the clocks that reach a
     /// propagated pin. Empty of `true` when every clock is ideal.
     #[must_use]
     pub fn involved(&self, clk: &ClockNet) -> Vec<bool> {
@@ -128,13 +148,19 @@ impl ClockModes {
         out
     }
 
-    /// The members of the network of the clocks the pre-pass computes: their nets get a wire
-    /// model. One bit per vertex.
+    /// The pins of the network of the clocks the pre-pass computes in full: the members, and the
+    /// pins where these clocks start as data (an output pin of a gate among them drives the net
+    /// that loads its own arc). Their nets have a wire model. One bit per vertex.
     #[must_use]
     pub fn members(&self, clk: &ClockNet, res: &Resolved, n: usize) -> BitSet {
         let involved = self.involved(clk);
         let mut out = BitSet::new(n);
         for &(v, c, _) in &clk.reach {
+            if involved.get(c.0 as usize).copied().unwrap_or(false) {
+                out.insert(v);
+            }
+        }
+        for &(v, c, _) in &clk.starts {
             if involved.get(c.0 as usize).copied().unwrap_or(false) {
                 out.insert(v);
             }
@@ -152,6 +178,20 @@ impl ClockModes {
         }
         out
     }
+
+    /// The pins whose net the pre-pass reads, so that an edit of it changes the clock times:
+    /// `propagated` ([`ClockModes::members`]), the members of an ideal clock on the way to a pin
+    /// where it starts as data, and those pins. One bit per vertex.
+    #[must_use]
+    pub fn timed(&self, clk: &ClockNet, propagated: &BitSet) -> BitSet {
+        let mut out = propagated.clone();
+        for &(v, c, _) in clk.to_data.iter().chain(&clk.starts) {
+            if self.ideal(c) {
+                out.insert(v);
+            }
+        }
+        out
+    }
 }
 
 /// What the pre-pass found at one member: the fallbacks of the wire model, as the data pass
@@ -164,9 +204,9 @@ pub struct Found {
 
 /// The propagated clock values of a design.
 ///
-/// Memory: 65 bytes per entry of `ClockNet::reach` and of `ClockNet::starts` when a clock is
-/// propagated (latency and slew `[el][rf]` and a flag), none when all clocks are ideal; one
-/// optional insertion per clock; the notes of the members that have some.
+/// Memory: 65 bytes per entry of `ClockNet::reach` when a clock is propagated (latency and slew
+/// `[el][rf]` and a flag), none when all clocks are ideal; the same per entry of
+/// `ClockNet::starts`; one optional insertion per clock; the notes of the members that have some.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ClockTimes {
     /// The network latency `[el][pin edge]` of each entry of `ClockNet::reach`, in ps; NaN
@@ -177,11 +217,13 @@ pub struct ClockTimes {
     /// Whether each entry of `ClockNet::reach` is propagated; an entry that is not takes the
     /// ideal latency.
     pub prop: Vec<bool>,
-    /// The same for each entry of `ClockNet::starts`.
+    /// The delay from the source of the clock to the pin of each entry of `ClockNet::starts`,
+    /// `[el][pin edge]`, for ideal clocks too.
     pub st_lat: Vec<Arr>,
     /// The slew of each entry of `ClockNet::starts`.
     pub st_slew: Vec<Arr>,
-    /// Whether each entry of `ClockNet::starts` is propagated.
+    /// Whether each entry of `ClockNet::starts` is propagated; false for an ideal clock, whose
+    /// delay and slew there are timed all the same.
     pub st_prop: Vec<bool>,
     /// Per clock: for a generated clock whose master is propagated to its source pins, the
     /// propagated delay of the master from its source to the pins of the generated clock,
@@ -191,25 +233,23 @@ pub struct ClockTimes {
     /// Per clock: propagated from its sources. The network latency of the constraints on such
     /// a clock is ignored everywhere, also at ports.
     pub prop_clock: Vec<bool>,
-    /// What the pass found at each member, for the notes; members with nothing are left out.
+    /// What the pass found at each member, for the notes; members with nothing are left out. The
+    /// source pins of a generated clock have what the clock-to-output arcs to them gave. A start
+    /// has an entry only for an ideal clock: the data pass finds the fallbacks of the last net
+    /// itself when the member before the pin has a propagated slew.
     pub found: BTreeMap<u32, Found>,
-    /// What the pass found on the clock-to-output arcs of the source pins of generated clocks,
-    /// by source pin. The data pass computes those queries again and counts them itself, so only
-    /// a timer with no data pass reads this (`skew::ClockNetworkTimer`). A start has no entry:
-    /// its value feeds no clock latency.
-    pub counted_by_data: BTreeMap<u32, Found>,
 }
 
 impl ClockTimes {
-    /// Adds `f` to what vertex `v` has in [`ClockTimes::counted_by_data`].
-    fn count_by_data(&mut self, v: u32, f: Found) {
+    /// Adds `f` to what vertex `v` has in [`ClockTimes::found`].
+    fn record(&mut self, v: u32, f: Found) {
         if f != Found::default() {
-            let e = self.counted_by_data.entry(v).or_default();
+            let e = self.found.entry(v).or_default();
             e.fallbacks.extend(f.fallbacks);
         }
     }
 
-    /// Whether the pre-pass computed anything: some clock is propagated.
+    /// Whether the pre-pass computed anything: some clock is propagated or starts as data.
     #[must_use]
     pub fn active(&self) -> bool {
         !self.lat.is_empty() || !self.st_lat.is_empty()
@@ -393,8 +433,13 @@ impl ClockView<'_> {
         (edge, t)
     }
 
-    /// The arrival and slew where a clock starts as data at `pin` (`ClockNet::starts`): the
-    /// propagated values there, or the ideal arrival with slew 0.
+    /// The arrival and slew where a clock starts as data at `pin` (`ClockNet::starts`): the edge
+    /// time plus the source latency plus the delay of the network from the source of the clock
+    /// to the pin, and the slew there, as the pre-pass timed them. This holds for an ideal clock
+    /// too: its network latency stands for the tree to the clock pins and is not added here. A
+    /// network latency that `set_clock_latency` or an annotation gives this very pin takes the
+    /// place of the delay of an ideal clock and keeps the slew. NaN where the pre-pass found no
+    /// arrival at the edge.
     #[must_use]
     pub fn start(
         &self,
@@ -404,20 +449,19 @@ impl ClockView<'_> {
         pin_edge: Rf,
         el: El,
     ) -> (Rf, f64, f64) {
-        if let Some(i) = self.start_entry(pin, clock, pol)
-            && self.ct.st_prop[i]
-        {
-            let edge = pol_edge(pol, pin_edge);
-            let t = first_edge(&self.res.clocks[clock.0 as usize], edge)
-                + self.source_latency(clock, edge, el)
-                + self.ct.st_lat[i][el.idx()][pin_edge.idx()];
-            return (edge, t, self.ct.st_slew[i][el.idx()][pin_edge.idx()]);
-        }
         let edge = pol_edge(pol, pin_edge);
+        let Some(i) = self.start_entry(pin, clock, pol) else {
+            return (edge, f64::NAN, f64::NAN);
+        };
+        let own = if self.ct.st_prop[i] {
+            None
+        } else {
+            self.res.own_latency(pin, clock, pin_edge, el)
+        };
         let t = first_edge(&self.res.clocks[clock.0 as usize], edge)
             + self.source_latency(clock, edge, el)
-            + network_latency(self.res, Some(pin), clock, pin_edge, el);
-        (edge, t, 0.0)
+            + own.unwrap_or(self.ct.st_lat[i][el.idx()][pin_edge.idx()]);
+        (edge, t, self.ct.st_slew[i][el.idx()][pin_edge.idx()])
     }
 
     /// The slew `[el][rf]` of member `v`: the merge over its propagated entries; `None` when
@@ -505,7 +549,8 @@ impl ClockView<'_> {
 }
 
 /// What one vertex of the pre-pass gives: the latency, slew and flag of each of its entries
-/// (index in `reach`, or in `starts` for the second list) and what it found.
+/// (index in the list of members of the walk, or in `starts` for the second list) and what it
+/// found.
 #[derive(Clone, Debug, Default)]
 struct VClock {
     entries: Vec<(usize, bool, Arr, Arr)>,
@@ -513,14 +558,36 @@ struct VClock {
     found: Found,
 }
 
-/// The read-only inputs of the pre-pass.
+/// The read-only inputs of a walk of the pre-pass: the propagated clocks, or the ideal clocks on
+/// the way to where they start as data.
 struct Pass<'a> {
     env: &'a Env<'a>,
     modes: &'a ClockModes,
+    /// The clocks of the walk.
     involved: &'a [bool],
     generation: &'a [u32],
     /// The slews at the pins of generated clocks, by `(clock, pin)`.
     seeds: &'a BTreeMap<(u32, u32), Arr>,
+    /// What the walk of the ideal clocks reads besides; `None` in that of the propagated ones.
+    ideal: Option<Ideal<'a>>,
+}
+
+/// What the walk of the ideal clocks reads besides the inputs of both walks.
+struct Ideal<'a> {
+    /// The clock as the registers see it, for the slew behind a clock-to-output arc.
+    clocks: ClockView<'a>,
+    /// The environment without the wire models: how the nets of an ideal clock are read.
+    lumped: Env<'a>,
+}
+
+/// The members of a walk, sorted, with the values found so far: latency, slew, and whether each
+/// is propagated (empty: none is).
+#[derive(Clone, Copy)]
+struct Store<'a> {
+    list: &'a [Entry],
+    lat: &'a [Arr],
+    slew: &'a [Arr],
+    prop: &'a [bool],
 }
 
 /// The entries of `list` (sorted by vertex) at vertex `v`.
@@ -534,17 +601,32 @@ impl Pass<'_> {
         self.involved.get(i).copied().unwrap_or(false) && self.generation[i] == generation
     }
 
-    /// The slew of member `u` in `ct` for the clocks of `generation`: the merge over its
+    /// The environment that gives the nets of the clock network of the walk.
+    fn net_env(&self) -> &Env<'_> {
+        self.ideal.as_ref().map_or(self.env, |i| &i.lumped)
+    }
+
+    /// The environment that gives the net vertex `v` drives: that of the clock network for a
+    /// member; a start that is the output of a gate drives a data net, which has its wires.
+    fn out_env(&self, v: VertexId) -> &Env<'_> {
+        if self.env.clk.is_member(v) {
+            self.net_env()
+        } else {
+            self.env
+        }
+    }
+
+    /// The slew of member `u` in `st` for the clocks of `generation`: the merge over its
     /// computed entries.
-    fn slew_at(&self, ct: &ClockTimes, u: VertexId, generation: u32) -> Option<Arr> {
-        let reach = &self.env.clk.reach;
+    fn slew_at(&self, st: Store<'_>, u: VertexId, generation: u32) -> Option<Arr> {
+        let reach = st.list;
         let mut s = NAN_ARR;
         let mut any = false;
         for i in range_at(reach, u) {
             if !self.ours(reach[i].1, generation) {
                 continue;
             }
-            let x = &ct.slew[i];
+            let x = &st.slew[i];
             if x.iter().flatten().all(|y| y.is_nan()) {
                 continue;
             }
@@ -561,12 +643,13 @@ impl Pass<'_> {
     /// The slew a clock has at its own source pin `v`: the slew a generated clock is seeded
     /// with by its master, the input slew of a port (its driving cell or input transition,
     /// without the delay of the driving cell, which an input delay gets and a clock source does
-    /// not), else 0 (`TIM0288`).
-    fn source_slew(&self, v: u32, c: ClockId) -> Arr {
+    /// not), for an ideal clock on a register output the slew of its clock-to-output arcs at the
+    /// slew the clock pin of the register has, else 0 (`TIM0288` for a propagated clock).
+    fn source_slew(&self, v: u32, c: ClockId, fallbacks: &mut VFallbacks) -> Arr {
         if let Some(s) = self.seeds.get(&(c.0, v)) {
             return *s;
         }
-        let env = self.env;
+        let env = self.out_env(VertexId(v));
         if matches!(
             env.info[v as usize].kind,
             PinKind::InPort | PinKind::InOutPort
@@ -583,16 +666,57 @@ impl Pass<'_> {
             }
             return s;
         }
+        if let Some(Ideal { clocks: cv, .. }) = &self.ideal {
+            let mut s = NAN_ARR;
+            let mut scratch = VOut::new();
+            for (u, rec, pin_edge) in edge_arcs(env, v as usize) {
+                if env.clk.pins_at(u).is_empty() {
+                    continue;
+                }
+                for el in El::ALL {
+                    let (s_in, _) = cv.clock_slew(u, el, pin_edge);
+                    for &out_rf in out_edges(rec.sense, pin_edge) {
+                        if let Some(r) =
+                            eval_cell(env, rec, v as usize, s_in, el, out_rf, &mut scratch)
+                        {
+                            merge_into(el, &mut s[el.idx()][out_rf.idx()], r.slew);
+                        }
+                    }
+                }
+            }
+            if s.iter().flatten().any(|x| !x.is_nan()) {
+                fallbacks.extend(scratch.fallbacks);
+                return s;
+            }
+        }
         [[0.0; 2]; 2]
     }
 
+    /// The input slew of a driver at vertex `w` for the waveform of its sinks, as the walk reads
+    /// it: the slew of a member of `st`, and behind a clock-to-output arc, in the walk of the
+    /// ideal clocks, the slew of the clock pin.
+    fn in_slew(
+        &self,
+        st: Store<'_>,
+        generation: u32,
+        (kind, w, el, rf): (InKind, usize, El, Rf),
+    ) -> f64 {
+        let w = VertexId(u32::try_from(w).unwrap_or(NONE));
+        match (kind, &self.ideal) {
+            (InKind::Clock, Some(i)) => i.clocks.clock_slew(w, el, rf).0,
+            _ => self
+                .slew_at(st, w, generation)
+                .map_or(f64::NAN, |s| s[el.idx()][rf.idx()]),
+        }
+    }
+
     /// The entries of vertex `v` for the clocks of `generation`, reading the lower levels of
-    /// `ct`.
+    /// `st`.
     #[allow(
         clippy::too_many_lines,
         reason = "the arcs into the vertex, then the entries"
     )]
-    fn vertex(&self, ct: &ClockTimes, v: u32, generation: u32) -> VClock {
+    fn vertex(&self, st: Store<'_>, v: u32, generation: u32) -> VClock {
         let env = self.env;
         let g = env.graph;
         let clk = env.clk;
@@ -610,9 +734,12 @@ impl Pass<'_> {
                 continue;
             }
             let u = g.arcs.from[ai];
-            let Some(us) = self.slew_at(ct, VertexId(u), generation) else {
+            let Some(us) = self.slew_at(st, VertexId(u), generation) else {
                 continue;
             };
+            // An arc of an ideal data network (`set_ideal_network`) has no delay, as in the data
+            // pass.
+            let free = self.ideal.is_some() && ideal_arc(env, u as usize, vi);
             let mut ad = [[[f64::NAN; 2]; 2]; 2];
             match g.arcs.kind[ai] {
                 ArcKind::Check(_) => continue,
@@ -627,24 +754,23 @@ impl Pass<'_> {
                             if !s_in.is_finite() {
                                 continue;
                             }
-                            let (d, s, fb) = net_eval(
-                                env,
-                                n.0,
-                                sink,
-                                u as usize,
-                                vi,
-                                el,
-                                rf,
-                                s_in,
-                                &|_, w, el, rf| {
-                                    self.slew_at(
-                                        ct,
-                                        VertexId(u32::try_from(w).unwrap_or(NONE)),
-                                        generation,
-                                    )
-                                    .map_or(f64::NAN, |s| s[el.idx()][rf.idx()])
-                                },
-                            );
+                            let (d, s, fb) = if free {
+                                (0.0, 0.0, None)
+                            } else {
+                                net_eval(
+                                    self.net_env(),
+                                    n.0,
+                                    sink,
+                                    u as usize,
+                                    vi,
+                                    el,
+                                    rf,
+                                    s_in,
+                                    &|kind, w, el, rf| {
+                                        self.in_slew(st, generation, (kind, w, el, rf))
+                                    },
+                                )
+                            };
                             ad[el.idx()][rf.idx()][rf.idx()] = d;
                             merge_into(el, &mut slew[el.idx()][rf.idx()], s);
                             if let Some(f) = fb {
@@ -665,9 +791,16 @@ impl Pass<'_> {
                                 continue;
                             }
                             for &out_rf in out_edges(rec.sense, in_rf) {
-                                let Some(r) =
+                                let r = if free {
+                                    Some(ArcOut {
+                                        delay: 0.0,
+                                        slew: 0.0,
+                                    })
+                                } else {
+                                    let env = self.out_env(vid);
                                     eval_cell(env, rec, vi, s_in, el, out_rf, &mut scratch)
-                                else {
+                                };
+                                let Some(r) = r else {
                                     continue;
                                 };
                                 ad[el.idx()][in_rf.idx()][out_rf.idx()] = r.delay;
@@ -680,29 +813,31 @@ impl Pass<'_> {
             arcs.push((VertexId(u), ad));
         }
         out.found.fallbacks.extend(scratch.fallbacks);
+        let mut at_source: VFallbacks = Vec::new();
         // The latency of one entry `(v, c, pol)` over the arcs, and whether a propagated entry
         // reaches it.
-        let entry = |c: ClockId, pol: Rf| -> (bool, Arr, Arr) {
+        let mut entry = |c: ClockId, pol: Rf| -> (bool, Arr, Arr) {
             let i = c.0 as usize;
             if env.res.clocks[i].sources.contains(&vid) {
                 let prop = self.modes.clock[i] || self.modes.at_pin(vid);
-                return (prop, [[0.0; 2]; 2], self.source_slew(v, c));
+                let s = self.source_slew(v, c, &mut at_source);
+                return (prop, [[0.0; 2]; 2], s);
             }
             let mut lat = NAN_ARR;
             let mut prop_in = false;
             for (u, ad) in &arcs {
-                for iu in range_at(&clk.reach, *u) {
-                    let (_, cu, pol_u) = clk.reach[iu];
+                for iu in range_at(st.list, *u) {
+                    let (_, cu, pol_u) = st.list[iu];
                     if cu != c {
                         continue;
                     }
-                    prop_in |= ct.prop[iu];
+                    prop_in |= st.prop.get(iu) == Some(&true);
                     for el in El::ALL {
                         for pin_rf in Rf::ALL {
                             let src = pol_edge(pol, pin_rf);
                             let in_rf = pol_edge(pol_u, src);
                             let d = ad[el.idx()][in_rf.idx()][pin_rf.idx()];
-                            let x = ct.lat[iu][el.idx()][in_rf.idx()];
+                            let x = st.lat[iu][el.idx()][in_rf.idx()];
                             if d.is_finite() && x.is_finite() {
                                 merge_into(el, &mut lat[el.idx()][pin_rf.idx()], x + d);
                             }
@@ -715,8 +850,8 @@ impl Pass<'_> {
             let prop = self.modes.clock[i] || prop_in || self.modes.at_pin(vid);
             (prop, lat, slew)
         };
-        for i in range_at(&clk.reach, vid) {
-            let (_, c, pol) = clk.reach[i];
+        for i in range_at(st.list, vid) {
+            let (_, c, pol) = st.list[i];
             if self.ours(c, generation) {
                 let (p, l, s) = entry(c, pol);
                 out.entries.push((i, p, l, s));
@@ -729,12 +864,50 @@ impl Pass<'_> {
                 out.starts.push((i, p, l, s));
             }
         }
-        if !clk.is_member(vid) {
-            // The data pass computes a start itself and counts what it finds.
+        out.found.fallbacks.extend(at_source);
+        if !clk.is_member(vid) && self.ideal.is_none() {
+            // The data pass computes a start behind a propagated member itself and counts what
+            // it finds.
             out.found = Found::default();
         }
         out
     }
+
+    /// [`Pass::vertex`] for the vertices `verts` of one level, in parallel, in their order.
+    fn level(&self, st: Store<'_>, verts: &[u32], generation: u32, grain: usize) -> Vec<VClock> {
+        let mut outs: Vec<VClock> = vec![VClock::default(); verts.len()];
+        for_chunks_mut(&mut outs, grain, |start, chunk| {
+            for (k, o) in chunk.iter_mut().enumerate() {
+                *o = self.vertex(st, verts[start + k], generation);
+            }
+        });
+        outs
+    }
+}
+
+/// The enabled clock-to-output arcs into vertex `v`: the clock pin, the arc and the edge of the
+/// clock pin that it times.
+fn edge_arcs<'a>(
+    env: &'a Env<'_>,
+    v: usize,
+) -> impl Iterator<Item = (VertexId, &'a ArcRec, Rf)> + 'a {
+    let g = env.graph;
+    g.fanin.row(v).iter().filter_map(move |a| {
+        let ai = a.0 as usize;
+        if g.arcs.disabled[ai] || !g.arcs.cut[ai] {
+            return None;
+        }
+        let ArcKind::Cell(m) = g.arcs.kind[ai] else {
+            return None;
+        };
+        let rec = env.rec(m)?;
+        let pin_edge = match rec.kind {
+            LibArcKind::RisingEdge => Rf::Rise,
+            LibArcKind::FallingEdge => Rf::Fall,
+            _ => return None,
+        };
+        Some((VertexId(g.arcs.from[ai]), rec, pin_edge))
+    })
 }
 
 /// The generation of each clock: 0 for a clock that is not generated or has no master, the
@@ -767,7 +940,6 @@ fn seed_generated(
     ct: &mut ClockTimes,
     seeds: &mut BTreeMap<(u32, u32), Arr>,
 ) {
-    let g = env.graph;
     let clk = env.clk;
     for (ci, c) in env.res.clocks.iter().enumerate() {
         if gens[ci] != generation {
@@ -810,21 +982,7 @@ fn seed_generated(
                     }
                 }
             }
-            for &a in g.fanin.row(v.0 as usize) {
-                let ai = a.0 as usize;
-                if g.arcs.disabled[ai] || !g.arcs.cut[ai] {
-                    continue;
-                }
-                let ArcKind::Cell(mo) = g.arcs.kind[ai] else {
-                    continue;
-                };
-                let Some(rec) = env.rec(mo) else { continue };
-                let pin_edge = match rec.kind {
-                    LibArcKind::RisingEdge => Rf::Rise,
-                    LibArcKind::FallingEdge => Rf::Fall,
-                    _ => continue,
-                };
-                let u = VertexId(g.arcs.from[ai]);
+            for (u, rec, pin_edge) in edge_arcs(env, v.0 as usize) {
                 for i in range_at(&clk.reach, u) {
                     let (_, cm, _) = clk.reach[i];
                     if cm != m || ct.slew[i].iter().flatten().all(|x| x.is_nan()) {
@@ -851,7 +1009,7 @@ fn seed_generated(
                 }
             }
             arcs.fallbacks = scratch.fallbacks;
-            ct.count_by_data(v.0, arcs);
+            ct.record(v.0, arcs);
             if found {
                 any = true;
                 seeds.insert((u32::try_from(ci).unwrap_or(NONE), v.0), slew);
@@ -867,8 +1025,9 @@ fn seed_generated(
 
 /// The clock pre-pass: the propagated latency and slew of every entry of `env.clk.reach` and
 /// `env.clk.starts` of the clocks that `modes` makes propagated (or that reach a propagated
-/// pin), level by level (see the module comment). Empty values when every clock is ideal.
-/// One charge of `job` per level with its vertices.
+/// pin), level by level, and of every entry of `env.clk.starts` of the other clocks
+/// (`time_starts`; see the module comment). Empty values when every clock is ideal and none
+/// starts as data. One charge of `job` per level with its vertices.
 ///
 /// Memory: the arrays of [`ClockTimes`] and, for one level, one record per vertex.
 ///
@@ -884,26 +1043,22 @@ pub fn pre_pass(
     let g = env.graph;
     let involved = modes.involved(clk);
     let nc = env.res.clocks.len();
-    if !involved.iter().any(|&b| b) {
-        return Ok(ClockTimes {
-            insertion: vec![None; nc],
-            prop_clock: modes.clock.clone(),
-            ..ClockTimes::default()
-        });
-    }
-    let gens = generations(env.res);
     let mut ct = ClockTimes {
-        lat: vec![NAN_ARR; clk.reach.len()],
-        slew: vec![NAN_ARR; clk.reach.len()],
-        prop: vec![false; clk.reach.len()],
         st_lat: vec![NAN_ARR; clk.starts.len()],
         st_slew: vec![NAN_ARR; clk.starts.len()],
         st_prop: vec![false; clk.starts.len()],
         insertion: vec![None; nc],
         prop_clock: modes.clock.clone(),
-        found: BTreeMap::new(),
-        counted_by_data: BTreeMap::new(),
+        ..ClockTimes::default()
     };
+    if !involved.iter().any(|&b| b) {
+        time_starts(env, modes, &BTreeMap::new(), grain, job, &mut ct)?;
+        return Ok(ct);
+    }
+    ct.lat = vec![NAN_ARR; clk.reach.len()];
+    ct.slew = vec![NAN_ARR; clk.reach.len()];
+    ct.prop = vec![false; clk.reach.len()];
+    let gens = generations(env.res);
     // The vertices of the pass by generation, level and source pin.
     let mut work: Vec<(u32, (u32, crate::source::SrcPin, bool), u32)> = clk
         .reach
@@ -935,16 +1090,15 @@ pub fn pre_pass(
             involved: &involved,
             generation: &gens,
             seeds: &seeds,
+            ideal: None,
         };
-        let mut outs: Vec<VClock> = vec![VClock::default(); verts.len()];
-        {
-            let ct_ref = &ct;
-            for_chunks_mut(&mut outs, grain, |start, chunk| {
-                for (k, o) in chunk.iter_mut().enumerate() {
-                    *o = pass.vertex(ct_ref, verts[start + k], generation);
-                }
-            });
-        }
+        let st = Store {
+            list: &clk.reach,
+            lat: &ct.lat,
+            slew: &ct.slew,
+            prop: &ct.prop,
+        };
+        let outs = pass.level(st, &verts, generation, grain);
         // The barrier: the values in the order of the level.
         for (k, o) in outs.into_iter().enumerate() {
             for (i, p, l, s) in o.entries {
@@ -968,12 +1122,94 @@ pub fn pre_pass(
         seeded += 1;
         seed_generated(env, &involved, &gens, seeded, &mut ct, &mut seeds);
     }
+    time_starts(env, modes, &seeds, grain, job, &mut ct)?;
     Ok(ct)
 }
 
-/// The nets the pre-pass reads a wire model of, ascending: those driven by a member of the
-/// network of the propagated clocks (`ClockNet::propagated`). A clock stops being a clock at a
-/// pin that drives no net (a data, check or gate input, an output port), so no other net is read:
+/// The delay and slew of every entry of `env.clk.starts` that `ct` has no propagated value for,
+/// over the members on the way there (`ClockNet::to_data`) of the clocks that are not propagated
+/// from their sources, level by level as [`pre_pass`]. The clocks run together: none reads the
+/// delay of another, since a generated clock counts from its own pins. The values at the members
+/// are dropped at the end. Nothing is done when there is no such entry.
+///
+/// Memory: 64 bytes per entry of `to_data` while it runs.
+///
+/// # Errors
+/// `KRN0002` or `KRN0003` from the job.
+fn time_starts(
+    env: &Env<'_>,
+    modes: &ClockModes,
+    seeds: &BTreeMap<(u32, u32), Arr>,
+    grain: usize,
+    job: &Job,
+    ct: &mut ClockTimes,
+) -> Result<(), Diagnostic> {
+    let (clk, g) = (env.clk, env.graph);
+    let mut work: Vec<((u32, crate::source::SrcPin, bool), u32)> = (clk.starts.iter())
+        .zip(&ct.st_prop)
+        .filter(|&(e, &prop)| !prop && modes.ideal(e.1))
+        .map(|(e, _)| (g.key(e.0.0), e.0.0))
+        .collect();
+    if work.is_empty() {
+        return Ok(());
+    }
+    work.extend(
+        (clk.to_data.iter())
+            .filter(|e| modes.ideal(e.1))
+            .map(|e| (g.key(e.0.0), e.0.0)),
+    );
+    work.sort_unstable();
+    work.dedup();
+    let nc = env.res.clocks.len();
+    let ours: Vec<bool> = modes.clock.iter().map(|&p| !p).collect();
+    let one_generation = vec![0; nc];
+    let mut lat = vec![NAN_ARR; clk.to_data.len()];
+    let mut slew = vec![NAN_ARR; clk.to_data.len()];
+    for level in work.chunk_by(|a, b| a.0.0 == b.0.0) {
+        let verts: Vec<u32> = level.iter().map(|w| w.1).collect();
+        job.charge(verts.len() as u64)?;
+        let pass = Pass {
+            env,
+            modes,
+            involved: &ours,
+            generation: &one_generation,
+            seeds,
+            ideal: Some(Ideal {
+                clocks: ClockView {
+                    res: env.res,
+                    clk,
+                    ct,
+                },
+                lumped: Env { wire: None, ..*env },
+            }),
+        };
+        let st = Store {
+            list: &clk.to_data,
+            lat: &lat,
+            slew: &slew,
+            prop: &[],
+        };
+        let found = pass.level(st, &verts, 0, grain);
+        for (&v, o) in verts.iter().zip(found) {
+            for (i, _, l, s) in o.entries {
+                lat[i] = l;
+                slew[i] = s;
+            }
+            for (i, _, l, s) in o.starts {
+                if !ct.st_prop[i] {
+                    ct.st_lat[i] = l;
+                    ct.st_slew[i] = s;
+                }
+            }
+            ct.record(v, o.found);
+        }
+    }
+    Ok(())
+}
+
+/// The nets the pre-pass reads a wire model of, ascending: those driven by a pin of
+/// `ClockNet::propagated`, and the data nets driven by a pin where an ideal clock starts as data.
+/// No other net is read:
 /// the load of a member comes from the sinks of its own net, whatever they are, and no clock
 /// value depends on a data net. One test of a bit per net, in parallel in units of [`GRAIN`]
 /// nets, then a concatenation of the units in net order.
@@ -988,7 +1224,8 @@ pub fn network_nets(g: &Graph, clk: &ClockNet) -> Result<Vec<u32>, Diagnostic> {
         Ok((lo..nn.min(lo.saturating_add(grain)))
             .filter(|&n| {
                 let d = g.nets.driver[n as usize];
-                d != NONE && clk.is_propagated(VertexId(d))
+                let v = VertexId(d);
+                d != NONE && (clk.is_propagated(v) || (clk.is_timed(v) && !clk.is_member(v)))
             })
             .collect::<Vec<u32>>())
     })?;

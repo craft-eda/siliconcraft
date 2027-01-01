@@ -359,7 +359,6 @@ fn the_sky130_kit_takes_the_resistance_of_its_lowest_layers_and_the_sink_stub() 
     let clock = ctx.clock_unit.clone().unwrap();
     assert_eq!(clock.sink_c, 0.0);
     assert_eq!(clock.h, ctx.unit.h);
-    assert!(ctx.signal_differs_from_clock());
     let lut = sc_steiner::Lut::load().unwrap();
     let env = ctx.env(lut);
     // A net of one sink: the rate of the layer times the detour factor, the stub unchanged.
