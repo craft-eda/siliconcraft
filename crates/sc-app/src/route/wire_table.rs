@@ -202,6 +202,7 @@ fn layer_rates(
                 width_um,
                 r_kohm_per_um,
                 via_up_kohm,
+                via_c: expect.via_cap(metal, i == 0),
             })
         })
         .collect()
@@ -262,7 +263,7 @@ pub fn inputs(
         nominal,
         supply,
     } = crate::route::map::physical_tracks_of(snap, g, inputs, job).map_err(|e| e.message)?;
-    let expect = Rates::new(data, lib_layers, dbu)?;
+    let expect = Rates::new(data, (lib_layers, libs.vias()), dbu)?;
     let positions: Vec<usize> = g
         .grid
         .layers
@@ -401,6 +402,23 @@ struct Core {
     positions: Vec<usize>,
     /// The layers of the route with their direction and length in it.
     mix: Vec<(usize, bool, f64)>,
+    /// What the wire data lacks for the layers of the route.
+    notes: Vec<Diagnostic>,
+}
+
+/// The layers of the route of `inp` without their part of the capacitance of a via (`TIM0462`).
+fn via_notes(inp: &Inputs, layers: &[sc_db::library::model::Layer]) -> Vec<Diagnostic> {
+    let metals: Vec<usize> = inp.layers.iter().map(|l| l.metal).collect();
+    let lacks = inp.expect.lacks_via_cap(&metals);
+    let names: Vec<&str> = layers
+        .iter()
+        .zip(&inp.metal_of_layer)
+        .filter(|(_, m)| m.is_some_and(|m| lacks.contains(&usize::from(m))))
+        .map(|(l, _)| l.name.as_str())
+        .collect();
+    sc_timing::wire::unit_rc::no_stack_c(&names)
+        .into_iter()
+        .collect()
 }
 
 /// The field and the networks of the route `g` of `snap` under the wire data `data`.
@@ -452,7 +470,9 @@ fn core_of(snap: &Snapshot, g: &Groute, data: WireData<'_>, job: &Job) -> Result
             (l, inp.rg.horizontal(l), len as f64)
         })
         .collect();
+    let layers = snap.design.libs.as_ref().map_or(&[][..], |l| l.layers());
     Ok(Core {
+        notes: via_notes(&inp, layers),
         field: Arc::new(field),
         layers: [usize::from(h), usize::from(v)],
         nets,
@@ -480,7 +500,9 @@ pub fn table(
         .ok_or("the design has no global route")?;
     let c = core_of(snap, g, data, job)?;
     Ok(Arc::new(
-        TableWire::new(c.field, c.layers, clock, c.nets).with_layer_mix(c.mix),
+        TableWire::new(c.field, c.layers, clock, c.nets)
+            .with_layer_mix(c.mix)
+            .with_notes(c.notes),
     ))
 }
 
@@ -517,6 +539,7 @@ pub fn table_with_source(
     Ok(Arc::new(
         TableWire::new(c.field, c.layers, clock, c.nets)
             .with_layer_mix(c.mix)
+            .with_notes(c.notes)
             .with_source(Arc::new(source)),
     ))
 }
@@ -726,6 +749,7 @@ pub fn pattern_table(
     Ok(Arc::new(
         TableWire::new(c.field, c.layers, clock, c.nets)
             .with_layer_mix(c.mix)
+            .with_notes(c.notes)
             .with_source(Arc::new(source)),
     ))
 }

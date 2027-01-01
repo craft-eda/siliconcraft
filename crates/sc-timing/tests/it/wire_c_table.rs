@@ -262,6 +262,17 @@ fn the_asap7_kit_takes_its_table_and_its_detour_factors() {
     );
 }
 
+/// The made-up file for fine layers, without the ends of the lowest one.
+fn fine_model(names: &[&str]) -> Vec<u8> {
+    let mut content = sc_rckit::testing::fine(names);
+    let ends = format!("{} with", names[0]);
+    for (_, set) in &mut content.capacitance {
+        set.patterns
+            .retain(|p| !(p.per_box && p.pattern.starts_with(&ends)));
+    }
+    sc_rckit::testing::bytes(content)
+}
+
 /// A library with a model takes the resistance and the capacitance of the same two layers, no table
 /// of a kit and no value of a knob.
 ///
@@ -287,7 +298,7 @@ fn a_library_with_a_model_has_one_source() {
         .map(|l| l.name.clone())
         .collect();
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-    let bytes = sc_rckit::testing::bytes(sc_rckit::testing::fine(&refs));
+    let bytes = fine_model(&refs);
     let choices = RcChoices {
         corner: "test".to_owned(),
         temp_c: 25.0,
@@ -316,12 +327,36 @@ fn a_library_with_a_model_has_one_source() {
     assert_ne!(ctx.unit.h, ctx.unit.v);
     let clock = ctx.clock_unit.unwrap();
     assert_eq!((clock.h, clock.v), (ctx.unit.h, ctx.unit.v));
-    // Only the note about the detour factors can be there: the table and the slope are not used.
+    // The table and the slope are not used.
     let codes: Vec<&str> = ctx.notes.iter().map(|n| n.code().as_str()).collect();
     assert!(
         !codes.contains(&"TIM0442") && !codes.contains(&"TIM0452"),
         "{codes:?}"
     );
+    // The stacks have the ends and landings of the model, and the clock has none. The file has no ends
+    // for the lowest layer, which is said.
+    let lib = &set.libs[0].library;
+    let (rc, dbu) = (
+        lib.rc_model.as_ref().unwrap(),
+        f64::from(lib.dbu_per_micron),
+    );
+    let stack = rc.stack(&lib.layers, dbu).unwrap();
+    let all = stack.stacks(rc, &lib.layers, &lib.route.vias, dbu).unwrap();
+    let on = |rate: f64| {
+        layers
+            .iter()
+            .filter(|l| routing(l))
+            .position(|l| l.r_kohm_per_um == Some(rate))
+            .unwrap()
+    };
+    let [h, v] = [ctx.unit.h.0, ctx.unit.v.0].map(on);
+    let via = ctx.unit.via;
+    assert_eq!(via.pin_c, [h, v].map(|m| all.stack(0, m, [false, true])));
+    assert_eq!(via.bend_c, all.stack(h, v, [true; 2]));
+    assert!(via.bend_c >= 2.0 * sc_rckit::testing::END && via.pin_c[1] > via.bend_c);
+    assert_eq!((clock.via.pin_c, clock.via.bend_c), ([0.0; 2], 0.0));
+    let note = ctx.notes.iter().find(|n| n.code().as_str() == "TIM0462");
+    assert!(note.unwrap().message.contains(&names[0]), "{note:?}");
 
     let given = WireKnobs {
         signal_r_kohm_per_um: 0.01,
@@ -337,4 +372,50 @@ fn a_library_with_a_model_has_one_source() {
         "{}",
         e.message
     );
+}
+
+/// Breaks when a model that leaves out the layer of the pins gives every via stack 0, or does not say what is
+/// missing.
+#[test]
+fn a_model_without_the_layer_of_the_pins_keeps_the_rest_of_the_stacks() {
+    use sc_db::library::{LayerKind, RcChoices, RcModel};
+    let mut set = crate::layer_rc::with_rc().clone();
+    let mut lib = (*set.libs[0].library).clone();
+    let routing = |l: &&sc_db::library::Layer| l.kind == LayerKind::Routing;
+    let names: Vec<String> = lib
+        .layers
+        .iter()
+        .filter(routing)
+        .map(|l| l.name.clone())
+        .collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let choices = RcChoices {
+        corner: "test".to_owned(),
+        temp_c: 25.0,
+        track_fill: 0.5,
+        nominal_resistance: Vec::new(),
+        layers: names
+            .iter()
+            .map(|n| (*n != names[0]).then(|| n.clone()))
+            .collect(),
+    };
+    let bytes = sc_rckit::testing::bytes(sc_rckit::testing::fine(&refs));
+    lib.rc_model = Some(std::sync::Arc::new(
+        RcModel::new("m", bytes, choices).unwrap(),
+    ));
+    for l in &mut lib.layers {
+        if l.kind == LayerKind::Routing && l.name != names[0] {
+            (l.r_kohm_per_um, l.c_ff_per_um) = (Some(0.01), Some(0.1));
+        }
+    }
+    set.libs[0].library = std::sync::Arc::new(lib);
+    let ctx = wire_ctx(&set, &TimingKnobs::default(), &WireKnobs::default()).unwrap();
+    let via = ctx.unit.via;
+    let least = sc_rckit::testing::END;
+    assert!(via.bend_c >= 2.0 * least, "{via:?}");
+    assert!(via.end_c.iter().all(|c| *c >= least), "{via:?}");
+    assert!(via.pin_c.iter().all(|c| *c >= least), "{via:?}");
+    let note = ctx.notes.iter().find(|n| n.code().as_str() == "TIM0462");
+    let text = &note.unwrap().message;
+    assert!(text.contains(&format!(": {};", names[0])), "{text}");
 }

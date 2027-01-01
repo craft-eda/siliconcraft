@@ -129,6 +129,8 @@ pub const NO_CUT_LAYER: Code = Code::warning("TIM0459");
 pub const TABLE_NO_SOURCE: Code = Code::error("TIM0460");
 /// A wire knob gives a value and the library has a model of its wires.
 pub const WIRE_RC_AND_MODEL: Code = Code::error("TIM0461");
+/// The model of the wires lacks a number for the capacitance of the via stacks of signal wires.
+pub const NO_STACK_C: Code = Code::warning("TIM0462");
 
 /// The design has no top module.
 pub const NO_TOP: Code = Code::error("TIM0102");
@@ -1405,6 +1407,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The library was built with `rc_model`, so the resistance and capacitance of its wires come from that model only, and a knob of the namespace `wire` gives another value: an explicit resistance or capacitance of signal or clock wires, the rise of the capacitance with the wire density, or the stub of a sink pin. The message names the knobs. Leave them unset, or use a library without a model. The layer ranges and the detour factors are no wire data and stay allowed. Severity: error.",
     },
     CodeInfo {
+        code: NO_STACK_C,
+        summary: "via stack of signal wires without a part of its capacitance",
+        explanation: "The library was built with `rc_model`, and the estimate of signal wires has the ends of the wires and the landings at each via from that model. The model leaves out a layer of the stacks (that of the pins, for example), has no number for the end of a wire of a layer, or does not say what the layer and the next one are to each other, so this part counts 0 and the estimate is low. The message names the layers. Severity: warning.",
+    },
+    CodeInfo {
         code: LAYER_NO_RC,
         summary: "routing layer without resistance, capacitance or direction",
         explanation: "The unit resistance and capacitance of a direction are the mean over the \
@@ -2517,21 +2524,21 @@ mod tests {
                 "TIM0435", "TIM0436", "TIM0437", "TIM0438", "TIM0439", "TIM0440", "TIM0441",
                 "TIM0442", "TIM0443", "TIM0448", "TIM0449", "TIM0450", "TIM0451", "TIM0452",
                 "TIM0453", "TIM0454", "TIM0455", "TIM0456", "TIM0457", "TIM0458", "TIM0459",
-                "TIM0460", "TIM0461", "TIM0501", "TIM0503", "TIM0504", "TIM0505", "TIM0506",
-                "TIM0507", "TIM0508", "TIM0509", "TIM0510", "TIM0511", "TIM0512", "TIM0513",
-                "TIM0514", "TIM0515", "TIM0516", "TIM0601", "TIM0602", "TIM0603", "TIM0604",
-                "TIM0605", "TIM0606", "TIM0607", "TIM0609", "TIM0610", "TIM0611", "TIM0612",
-                "TIM0613", "TIM0614", "TIM0615", "TIM0701", "TIM0702", "TIM0703", "TIM0704",
-                "TIM0705", "TIM0706", "TIM0707", "TIM0708", "TIM0709", "TIM0710", "TIM0711",
-                "TIM0712", "TIM0713", "TIM0714", "TIM0715", "TIM0716", "TIM0719", "TIM0720",
-                "TIM0721", "TIM0722", "TIM0723", "TIM0724", "TIM0725", "TIM0726", "TIM0727",
-                "TIM0728", "TIM0729", "TIM0801", "TIM0802", "TIM0803", "TIM0804", "TIM0805",
-                "TIM0806", "TIM0807", "TIM0808", "TIM0809", "TIM0810", "TIM0811", "TIM0812",
-                "TIM0813", "TIM0814", "TIM0815", "TIM0816", "TIM0817", "TIM0818", "TIM0819",
-                "TIM0820", "TIM0821", "TIM0822", "TIM0823", "TIM0824", "TIM0825", "TIM0826",
-                "TIM0827", "TIM0828", "TIM0829", "TIM0830", "TIM0832", "TIM0833", "TIM0835",
-                "TIM0836", "TIM0837", "TIM0838", "TIM0839", "TIM0840", "TIM0841", "TIM0843",
-                "TIM0844", "TIM0845"
+                "TIM0460", "TIM0461", "TIM0462", "TIM0501", "TIM0503", "TIM0504", "TIM0505",
+                "TIM0506", "TIM0507", "TIM0508", "TIM0509", "TIM0510", "TIM0511", "TIM0512",
+                "TIM0513", "TIM0514", "TIM0515", "TIM0516", "TIM0601", "TIM0602", "TIM0603",
+                "TIM0604", "TIM0605", "TIM0606", "TIM0607", "TIM0609", "TIM0610", "TIM0611",
+                "TIM0612", "TIM0613", "TIM0614", "TIM0615", "TIM0701", "TIM0702", "TIM0703",
+                "TIM0704", "TIM0705", "TIM0706", "TIM0707", "TIM0708", "TIM0709", "TIM0710",
+                "TIM0711", "TIM0712", "TIM0713", "TIM0714", "TIM0715", "TIM0716", "TIM0719",
+                "TIM0720", "TIM0721", "TIM0722", "TIM0723", "TIM0724", "TIM0725", "TIM0726",
+                "TIM0727", "TIM0728", "TIM0729", "TIM0801", "TIM0802", "TIM0803", "TIM0804",
+                "TIM0805", "TIM0806", "TIM0807", "TIM0808", "TIM0809", "TIM0810", "TIM0811",
+                "TIM0812", "TIM0813", "TIM0814", "TIM0815", "TIM0816", "TIM0817", "TIM0818",
+                "TIM0819", "TIM0820", "TIM0821", "TIM0822", "TIM0823", "TIM0824", "TIM0825",
+                "TIM0826", "TIM0827", "TIM0828", "TIM0829", "TIM0830", "TIM0832", "TIM0833",
+                "TIM0835", "TIM0836", "TIM0837", "TIM0838", "TIM0839", "TIM0840", "TIM0841",
+                "TIM0843", "TIM0844", "TIM0845"
             ]
         );
     }

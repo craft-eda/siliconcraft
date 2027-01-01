@@ -4,12 +4,14 @@ use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 use sc_rckit::Corner;
-use sc_rckit::expected::{Design, Tracks};
+use sc_rckit::expected::{Design, NoMean, Tracks};
 use sc_rckit::metals::{Break, Metal, metals};
+use sc_rckit::vias::Stacks;
 use serde::{Deserialize, Serialize};
 
 use super::format::LibraryError;
 use super::model::{Direction, Layer, LayerKind, Library, LibraryExtra};
+use super::route::ViaDef;
 
 /// The choices of the build that the file does not have.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -190,6 +192,45 @@ impl RcModel {
 }
 
 impl RcStack {
+    /// The capacitance of the via stacks between the metals, at the track fill of the build. The pads
+    /// are those of the first default via between two metals, or of the first via, and as long as
+    /// a wire is wide where there is none.
+    ///
+    /// # Errors
+    /// The metal and the question that the model has no answer for.
+    pub fn stacks(
+        &self,
+        rc: &RcModel,
+        layers: &[Layer],
+        vias: &[ViaDef],
+        dbu: f64,
+    ) -> Result<Stacks, (usize, NoMean)> {
+        let mut pads: Vec<[f64; 2]> = self.tracks.iter().map(|t| [t.width; 2]).collect();
+        for (i, l) in layers.iter().enumerate() {
+            let Some(m) = self.metal_of_layer.get(i).copied().flatten() else {
+                continue;
+            };
+            for (up, pad) in pads[m].iter_mut().enumerate() {
+                let here = |v: &&ViaDef| [v.top, v.bottom][up].index() == i;
+                let of = vias.iter().filter(here);
+                let Some(v) = of.clone().find(|v| v.default).or(of.clone().next()) else {
+                    continue;
+                };
+                let metal = v.shapes.iter().filter(|s| s.layer.index() == i);
+                let Some(r) = metal.map(|s| s.rect).reduce(|a, b| a.union(&b)) else {
+                    continue;
+                };
+                let (from, to) = if l.direction == Some(Direction::Horizontal) {
+                    (r.lo.x, r.hi.x)
+                } else {
+                    (r.lo.y, r.hi.y)
+                };
+                *pad = (f64::from(to) - f64::from(from)) / dbu;
+            }
+        }
+        Stacks::new(&self.design(rc), &pads, rc.choices.track_fill)
+    }
+
     /// The metals with their default wires in the model `rc`.
     #[must_use]
     pub fn design<'a>(&'a self, rc: &'a RcModel) -> Design<'a> {

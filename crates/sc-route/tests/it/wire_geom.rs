@@ -41,6 +41,7 @@ fn field() -> (TileGrid, RateField) {
             r_kohm_per_um: 0.001,
             via_up_kohm: 0.01,
             via_down_kohm: 0.02,
+            via_c: sc_grid::rates::ViaCap::default(),
         },
         LayerRate {
             metal: 3,
@@ -48,6 +49,7 @@ fn field() -> (TileGrid, RateField) {
             r_kohm_per_um: 0.002,
             via_up_kohm: 0.0,
             via_down_kohm: 0.0,
+            via_c: sc_grid::rates::ViaCap::default(),
         },
     ];
     let tiles = grid.len();

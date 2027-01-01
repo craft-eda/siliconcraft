@@ -5,7 +5,8 @@
 //!
 //! - [`Corner::read`] reads a file and makes one corner of it ready.
 //! - [`metals::metals`] finds the metals of a design in it.
-//! - [`expected`] has the mean resistance and capacitance of wires, from how full the tracks are.
+//! - [`expected`] has the mean resistance and capacitance of wires, and [`vias`] the capacitance of via
+//!   stacks, from how full the tracks are.
 //!
 //! Lengths are um as the design has them, capacitances fF, resistances kOhm. The same question has the same
 //! answer on every thread.
@@ -17,6 +18,7 @@ pub mod expected;
 pub mod metals;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod vias;
 
 pub use codes::CODES;
 pub use constructs::{CONSTRUCTS, INVENTORY, VERSIONS, WRITES};

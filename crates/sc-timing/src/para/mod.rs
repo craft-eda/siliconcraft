@@ -408,8 +408,10 @@ pub fn wire_ctx(
     let (rh, rv, via) = if let Some(r) = r_given {
         (r, r, NO_VIA)
     } else {
-        let (s, warnings) = segment_r(&first.layers, signal_range, SIGNAL_RANGE)?;
+        let (mut s, warnings) = segment_r(&first.layers, signal_range, SIGNAL_RANGE)?;
         notes.extend(warnings);
+        let knob = (signal_range, SIGNAL_RANGE);
+        notes.extend(crate::wire::unit_rc::stack_c(&first, knob, &mut s.via)?);
         (s.h, s.v, s.via)
     };
     let mut unit = UnitRc {
@@ -965,7 +967,10 @@ pub fn bounded_wire(
     // down to the sink pin, each stack the larger of the two directions.
     #[allow(clippy::cast_precision_loss, reason = "a count of sinks")]
     let sinks = spec.pins.len().saturating_sub(1) as f64;
-    let c_wire = c * strips.length() + unit.sink_c * sinks;
+    // A stack at each pin and two bends for each sink, as many as the strip tree can have.
+    let c_via =
+        unit.via.pin_c[0].max(unit.via.pin_c[1]) * (sinks + 1.0) + 2.0 * unit.via.bend_c * sinks;
+    let c_wire = c * strips.length() + unit.sink_c * sinks + c_via;
     let r_via = 2.0 * unit.via.pin[0].max(unit.via.pin[1]) + 2.0 * unit.via.bend;
     let r_path = r * (strips.path_along + strips.path_across) + r_via;
     let mut pi = [Pi::lumped(0.0); 2];

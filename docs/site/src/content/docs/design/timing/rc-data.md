@@ -44,9 +44,19 @@ Before the detailed route the neighbours of a wire are not known, only how full 
 - The wires that cross on the next layer below and above have the default width and the spacing that gives the covered share: pitch over fill, less the width. A layer with no fill has no wires. Signal wires count only on a layer that runs across the wire, supply wires on every layer.
 - Both sides of the wire are asked at once, as in the extraction, so the coupling to one side knows the gap on the other.
 
-Left out: the ends of wires, the pads of vias, neighbours of another width, and wires of the net itself beside each other. The masks of wires are not known before the route and are given as none. A layer whose data needs a mask has no answer then, and the build says so.
+Left out: neighbours of another width, the metal of the cells, and wires of the net itself beside each other. The masks of wires are not known before the route and are given as none. A layer whose data needs a mask has no answer then, and the build says so. A factor between two masks counts as 1.
 
 The rate at a fill is read between nine equal steps of the fill below and above. The table of a layer is made once for each command, so a tile costs a few multiplications.
+
+## Vias in the estimate
+
+A wire that ends at a via has more capacitance than its length gives, and a stack that passes a layer has a landing there. For a short net that is most of its capacitance. The estimate takes it from the same model (`sc_rckit::vias`), at the track fill of the build:
+
+- the **end of a wire** on a via is the capacitance of an end of the layer and half of the pad of the default via along the layer;
+- a **landing** is the whole pad and two ends;
+- at each **cut** the metals below and above are one conductor, and each loses what the other one takes from it: the overlap as plates, and a quarter of the rest of a full crossing for each of the two that is a wire. The extraction knows the shapes and needs no such rule ([own metal](/design/timing/extraction/)).
+
+The Steiner estimate has a stack at each pin, at each bend and at each branch. A wire that goes on past a pin or a branch has no end there. The estimate from the global route has the ends of each run and the stacks between the runs and to the pins. Both are 0 for a library without a model, and the rates by length that a repair plans with have none of it, as they have no resistance of vias. A layer without a number for its ends, and the layer of the pins when the map leaves it out, counts 0 with the warning `TIM0462`, in both estimates.
 
 ## No mixing
 
@@ -81,4 +91,4 @@ The library holds the bytes of the file with the corner, the temperature, the fi
 ## What would change this
 
 - A kit whose corners must be one library: the corner would become a choice of the command.
-- A measured error of the expected value that the ends of wires or the pads of vias explain.
+- A measured error of the estimate that the metal of the cells explains.

@@ -13,7 +13,8 @@
 //! one it then has.
 
 use sc_rcmodel::rule::{
-    Around, Beside, First, Lack, LayerId, Prepared, Rule, Scratch, Second, Third, Wire,
+    Around, At, Beside, First, Lack, LayerId, PerUm, Prepared, Rule, Scratch, Second, Stop, Third,
+    Wire,
 };
 
 use crate::Corner;
@@ -165,6 +166,43 @@ impl Design<'_> {
     pub fn capacitance(&self, i: usize, neighbour: f64, cover: [f64; 2]) -> Result<f64, NoMean> {
         let of = self.by_pair(i, &[cover])?;
         Ok(of.iter().map(|c| dot(&weights(neighbour), c)).sum())
+    }
+
+    /// The capacitance of a default wire of metal `i` (from 0) without neighbours, under and over the wires
+    /// of the next metals on the share `fill` of their tracks; a side without an answer is empty.
+    pub(crate) fn lone(&self, i: usize, fill: f64) -> Result<PerUm, Lack> {
+        let side = |k| self.crossing(i, k, fill).unwrap_or(First::Nothing);
+        let wire = drawn(&self.metals[i], self.tracks[i], [TRACKS; 2]);
+        let (mut ready, mut scratch) = (Prepared::default(), Scratch::default());
+        let rule = self.corner.rule();
+        rule.prepare(&wire, &mut ready)?;
+        rule.per_um(
+            &mut ready,
+            &planes(rule, wire.layer, [side(0), side(1)]),
+            1.0,
+            &mut scratch,
+        )
+    }
+
+    /// The capacitance of an end of a long default wire of metal `i` (from 0), with nothing but plates around it.
+    pub(crate) fn lone_end(&self, i: usize) -> Result<f64, Lack> {
+        let wire = drawn(&self.metals[i], self.tracks[i], [TRACKS; 2]);
+        let (mut ready, mut scratch) = (Prepared::default(), Scratch::default());
+        let rule = self.corner.rule();
+        rule.prepare(&wire, &mut ready)?;
+        let around = planes(rule, wire.layer, [First::Nothing; 2]);
+        rule.per_um(&mut ready, &around, 1.0, &mut scratch)?;
+        let stop = Stop {
+            at: At::End,
+            width: wire.width,
+            run: f64::INFINITY,
+            ahead: None,
+            metal: &[],
+            stops: [false; 2],
+        };
+        Ok(rule
+            .end(&mut ready, wire.mask, &stop, &mut scratch)?
+            .total())
     }
 
     /// The mean resistance in kOhm/um of a wire of metal `i` (from 0) at a temperature in degrees
