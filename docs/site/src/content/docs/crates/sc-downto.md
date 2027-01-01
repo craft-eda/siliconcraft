@@ -129,7 +129,7 @@ A static metavalue has the meaning that IEEE 1076-2008, 16.8.2.4 gives it:
 - `to_x01` and its kind give `'X'` for one; `to_x01z` keeps `'Z'` and `to_ux01` keeps `'U'`. `to_integer` gives 0 for a vector with one (note).
 - In `?=`, `?/=`, `std_match` and `case?` a `'-'` matches any value.
 
-A static `'L'` or `'H'` is a value of its own for `=`, and 0 or 1 in every operation that computes. A value that the hardware chooses, such as `'H'` in one branch of an `if` and `'1'` in the other, has the bits 0 and 1 only. So has a signal with a weak initial value that nothing drives. A comparison of such a value with `'L'` or `'H'` is refused, also where every branch gives the same constant.
+A static `'L'` or `'H'` is a value of its own for `=`, and 0 or 1 in every operation that computes. A value that the hardware chooses, such as `'H'` in one branch of an `if` and `'1'` in the other, has the bits 0 and 1 only. So has a signal with a weak initial value that nothing drives. A comparison of such a value with `'L'` or `'H'` is refused, unless another element decides it, also where every branch gives the same constant of `'0'`, `'1'`, `'L'` and `'H'`.
 
 A division by a constant 0 has an undefined result (note). The wait before the first run of a process has no effect (note).
 
