@@ -2642,6 +2642,23 @@ impl Timer {
         }))
     }
 
+    /// The networks of the global route that this timer times its nets with, by net in net order, when
+    /// its wires are those of `timing.wire = table`; empty for other wires. [`Timer::net_parasitics`]
+    /// gives the trees of these nets too, which the timer does not use.
+    ///
+    /// # Errors
+    /// `STN0001` when the tables of the Steiner builder are damaged.
+    pub fn route_networks(
+        &self,
+        placement: &dyn PlacementView,
+    ) -> Result<Vec<(u32, Arc<sc_db::RcNet>)>, Diagnostic> {
+        let Some(ctx) = &self.wire_ctx else {
+            return Ok(Vec::new());
+        };
+        let lut = Lut::load()?;
+        crate::prop::wire::route_networks(&self.wire_in(ctx, lut, Placed::of(placement)))
+    }
+
     /// What the wire model of this timer reads, with the unit RCs `ctx` and the positions `at`.
     pub(crate) fn wire_in<'a>(
         &'a self,

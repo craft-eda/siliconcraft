@@ -799,6 +799,127 @@ fn read_spef(text: &str) -> Vec<ReadNet> {
     nets
 }
 
+/// A table that has a star from the first pin for every net of the design, with values of its own.
+struct Stars;
+
+impl sc_timing::TableSource for Stars {
+    fn table(
+        &self,
+        snap: &sc_db::Snapshot,
+        _: &TimingKnobs,
+        _: &sc_kernel::Job,
+    ) -> Result<std::sync::Arc<sc_timing::para::TableWire>, Diagnostic> {
+        use sc_grid::rates::{LayerOcc, LayerRate, RateField};
+        let nets = crate::wire_table::pins_of(&snap.design)
+            .into_iter()
+            .zip(1_u32..)
+            .map(|(pins, n)| {
+                let node = |p: &crate::wire_table::PinAt| sc_db::RcNode {
+                    pin: p.pin,
+                    at: sc_core::geom::Point {
+                        x: i32::try_from(p.x).unwrap(),
+                        y: i32::try_from(p.y).unwrap(),
+                    },
+                    layer: None,
+                };
+                let count = u32::try_from(pins.len()).unwrap();
+                let star = sc_db::RcNet {
+                    nodes: pins.iter().map(node).collect(),
+                    res: (1..count).map(|k| (0, k, 0.5 * f64::from(n + k))).collect(),
+                    gnd: (0..count)
+                        .map(|k| 3.0 * f64::from(n) + f64::from(k))
+                        .collect(),
+                    couple: Vec::new(),
+                };
+                (count > 1).then(|| std::sync::Arc::new(star))
+            })
+            .collect();
+        let grid = sc_grid::tiles::TileGrid::from_edges(&[0, 500_000], &[0, 500_000])?;
+        let layer = |metal| LayerRate {
+            metal,
+            width_um: 0.14,
+            r_kohm_per_um: 0.001,
+            via_up_kohm: 0.0,
+            via_down_kohm: 0.0,
+        };
+        let occ = || LayerOcc {
+            signal: vec![1.0],
+            supply: vec![0.0],
+            tracks: vec![10.0],
+        };
+        let layers = vec![layer(2), layer(3)];
+        // No length of a wire is used, so the rates can be those of no table.
+        let rules = sc_rcx_rules::Rules::from_tables(
+            3,
+            false,
+            sc_rcx_rules::SectionCounts::default(),
+            Vec::new(),
+        );
+        let metal = |horizontal| sc_rcx_rules::MetalGeom {
+            width_um: 0.14,
+            pitch_um: 0.34,
+            horizontal,
+        };
+        let rates = sc_rcx_rules::Expect::new(&rules, &[metal(false), metal(true), metal(false)]);
+        let field = RateField::build(&grid, &rates, &layers, &[occ(), occ()], &[]);
+        let field = std::sync::Arc::new(field);
+        Ok(std::sync::Arc::new(sc_timing::para::TableWire::new(
+            field,
+            [0, 1],
+            false,
+            nets,
+        )))
+    }
+}
+
+/// With `timing.wire = table` the file has the networks that the timer times, not its trees.
+///
+/// Breaks when a net is written from its tree, or when the slacks with the file read back are others
+/// than those of the estimate that was written.
+#[test]
+fn write_spef_writes_the_networks_of_the_global_route() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = spef_session(&reg, dir.path(), true);
+    // Paths from the ports to the ports, so that every net is on one.
+    let sdc = dir.path().join("io.sdc");
+    let text = "set_input_delay 1 -clock vclk [all_inputs]\n\
+         set_output_delay 1 -clock vclk [all_outputs]\n";
+    std::fs::write(&sdc, text).unwrap();
+    run(&reg, "io.read_sdc", &mut ctx, json!({ "files": [sdc] })).unwrap();
+    let wire = |ctx: &mut Ctx, v: &str| {
+        let v = KnobValue::Str(v.to_owned());
+        ctx.env.knobs.insert("timing.wire".to_owned(), v);
+    };
+    wire(&mut ctx, "table");
+    let source = std::sync::Arc::new(sc_timing::TableSources(std::sync::Arc::new(Stars)));
+    ctx.env.job.set_source(Some(source));
+    let path = dir.path().join("top.spef").display().to_string();
+    let p = json!({ "path": path });
+    let out = run(&reg, "io.write_spef", &mut ctx, p).unwrap();
+    assert_eq!((&out["estimated"], &out["routed"]), (&json!(7), &json!(7)));
+    let text = std::fs::read_to_string(&path).unwrap();
+    // The stars have whole numbers of fF; the trees have none.
+    let read = read_spef(&text);
+    assert_eq!(read.len(), 7);
+    for n in &read {
+        assert!(
+            n.total >= 3.0 && n.total.fract() == 0.0,
+            "{} {}",
+            n.name,
+            n.total
+        );
+        assert_eq!(n.res.len() + 1, n.conns.len(), "{}", n.name);
+    }
+    let summary = |ctx: &mut Ctx| run(&reg, "timing.summary", ctx, json!({})).unwrap();
+    let estimated = summary(&mut ctx);
+    wire(&mut ctx, "steiner");
+    assert_ne!(summary(&mut ctx), estimated);
+    let p = json!({ "file": path });
+    run(&reg, "io.read_spef", &mut ctx, p).unwrap();
+    assert_eq!(summary(&mut ctx), estimated);
+}
+
 #[allow(
     clippy::many_single_char_names,
     reason = "short names of the hand check"
@@ -885,6 +1006,7 @@ fn write_spef_matches_timer_trees() {
         ("io.spef.nets", 7.0),
         ("io.spef.stored", 0.0),
         ("io.spef.estimated", 7.0),
+        ("io.spef.routed", 0.0),
         ("io.spef.resistors", res as f64),
         ("io.spef.capacitors", caps as f64),
         ("io.spef.r_kohm_per_um.horizontal", p.unit.h.0),
@@ -894,7 +1016,7 @@ fn write_spef_matches_timer_trees() {
     ] {
         assert_eq!(metric(&m, name).to_bits(), want.to_bits(), "{name}");
     }
-    assert_eq!(m.len(), 9, "{m:?}");
+    assert_eq!(m.len(), 10, "{m:?}");
     assert_eq!(out["stored"], 0);
     assert_eq!(out["estimated"], 7);
     assert_eq!(out["unusable"], 0);
