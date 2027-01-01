@@ -523,12 +523,24 @@ fn trial(o: &Options, name: &str, table: Option<&Arc<TableWire>>, job: &Job) -> 
             }
         };
         eval_s += t0.elapsed().as_secs_f64();
-        let before: Vec<f64> = delta
+        // A sync can renumber the graph, so the endpoints are held by key and read back after it.
+        let keys: Vec<u32> = delta
             .endpoints
             .iter()
-            .filter_map(|(v, _)| timer.slack(*v, sc, El::Late).ok().flatten())
-            .map(|s| s[0].min(s[1]))
+            .filter_map(|(v, _)| timer.vertex_key(*v))
             .collect();
+        let late_slacks = |timer: &mut Timer| -> Vec<f64> {
+            let mut out = Vec::new();
+            for &k in &keys {
+                if let Some(v) = timer.key_vertex(k)
+                    && let Ok(Some(s)) = timer.slack(v, sc, El::Late)
+                {
+                    out.push(s[0].min(s[1]));
+                }
+            }
+            out
+        };
+        let before = late_slacks(&mut timer);
         insert_buffer(&mut db, cell, pin, &format!("trial{k}"), at)?;
         {
             let snap = db.snapshot();
@@ -538,12 +550,7 @@ fn trial(o: &Options, name: &str, table: Option<&Arc<TableWire>>, job: &Job) -> 
                 .map_err(|e| anyhow!("{}", e.message))?;
         }
         timer.update(job).map_err(|e| anyhow!("{}", e.message))?;
-        let after: Vec<f64> = delta
-            .endpoints
-            .iter()
-            .filter_map(|(v, _)| timer.slack(*v, sc, El::Late).ok().flatten())
-            .map(|s| s[0].min(s[1]))
-            .collect();
+        let after = late_slacks(&mut timer);
         let worst = |v: &[f64]| v.iter().copied().fold(f64::INFINITY, f64::min);
         if before.is_empty() || !worst(&before).is_finite() || !worst(&after).is_finite() {
             *skipped.entry("no finite endpoint".to_owned()).or_insert(0) += 1;
