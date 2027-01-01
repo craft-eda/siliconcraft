@@ -54,13 +54,10 @@ fn every_statement_of_one_run_is_reported() {
          q <= a(n downto 0);",
         &[
             (
-                "process statement: not in downto",
-                "p1 : process (c) begin f <= c; end process;",
-            ),
-            (
                 "integer `mod` with an operand that can be negative",
                 "i mod j",
             ),
+            ("process statement", "p1"),
             ("slice with bounds that are not static", "a(n downto 0)"),
         ],
     );
@@ -145,8 +142,8 @@ fn a_guarded_block_and_a_concurrent_call_are_refused() {
            run(d);
          end;",
         &[
-            ("concurrent procedure call: not in downto", "run(d);"),
             ("guarded block", "b"),
+            ("concurrent procedure call", "run(d);"),
         ],
     );
 }
@@ -167,10 +164,8 @@ fn a_process_in_a_generate_statement_counts_where_the_statement_has_a_block() {
              end;"
         )
     };
-    let what = "process statement: not in downto";
-    let p = (what, "p : process (c) begin end process;");
-    let q = (what, "q : process (c) begin end process;");
-    let r = (what, "r : process (c) begin end process;");
+    let what = "process statement";
+    let (p, q, r) = ((what, "p"), (what, "q"), (what, "r"));
     refused(&text(1), &[p, q]);
     refused(&text(2), &[p, r]);
     let none = format!("{HEAD}{}", text(0));
@@ -198,7 +193,7 @@ fn the_attribute_keep_is_refused_because_it_changes_the_logic() {
 }
 
 #[test]
-fn a_user_function_and_parts_of_a_port_map_are_refused_with_the_reason_of_downto() {
+fn a_user_function_and_parts_of_a_port_map_are_refused() {
     refused(
         "entity leaf is port (x : in std_ulogic_vector(1 downto 0)); end;
          architecture rtl of leaf is begin end;
@@ -208,15 +203,8 @@ fn a_user_function_and_parts_of_a_port_map_are_refused_with_the_reason_of_downto
            function flip(x : std_ulogic) return std_ulogic is begin return not x; end function;
          begin q <= flip(c); u : entity work.leaf port map (x(0) => c, x(1) => c); end;",
         &[
-            (
-                "subprogram flip is not lowered (in work.top(rtl))",
-                "flip(c)",
-            ),
-            (
-                "the actual of port x of instance u is not lowered where the parts of the port or \
-                 a conversion of it are associated (in work.top(rtl))",
-                "x(0)",
-            ),
+            ("call of a user subprogram", "flip(c)"),
+            ("port associated in parts or converted", "u"),
         ],
     );
 }

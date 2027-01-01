@@ -16,12 +16,12 @@ Layer 2, see `xtask/layers.toml`; same-layer exception: `sc-frontend`, for the e
 | `expr` | names, constants, aggregates, conversions |
 | `ops` | predefined operators |
 | `packages` | operations of the IEEE packages |
-| `stmt` | concurrent assignments |
-| `scan` | what `downto` leaves out, found in the syntax tree |
+| `stmt` | concurrent assignments; refuses processes |
+| `scan` | attributes and directives, found in the syntax tree |
 
 ## Invariants
 
-- A public function that calls `downto` or the adapter does all of it inside `guard::run`: a panic of the frontend must not reach the caller, and `downto` recurses over chains of declarations without a limit (`deep.rs`).
+- A public function that calls `downto` or the adapter does all of it inside `guard::run`: a panic of the frontend must not reach the caller, and `downto` recurses once for each level of nested declarations. `guard::MAX_NESTING` is the limit, and the stack holds it (`deep.rs`).
 - The id of a source in `downto` and the file id in the exchange are its position in the slice of the caller.
 - `regions::skip` keeps the length and the line ends of a source, so a place in what `downto` read is a place in the text of the caller. The spellings of the directives are one table there, which `scan` uses too.
 - An error of `downto` is never dropped: a design with one gives `Failure::Sources` with every finding. Warnings and notes of a good design are in `Top::findings` or in the diagnostics of the exchange.

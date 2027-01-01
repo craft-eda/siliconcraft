@@ -247,6 +247,7 @@ fn design(
 ) -> Result<(Design, Vec<Finding>), Failure> {
     let mut session = Session::default();
     session.set_strict(!relaxed);
+    session.set_max_nesting(guard::MAX_NESTING);
     for (i, source) in sources.iter().enumerate() {
         let id = u32::try_from(i)
             .ok()

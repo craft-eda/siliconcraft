@@ -15,7 +15,7 @@ mod structure;
 
 use downto::SyntaxNode;
 use downto::api::Severity;
-use downto::design::{BaseType, Design, DesignUnit, ObjectId, Part, SpanId, TypeId};
+use downto::design::{BaseType, Design, DesignUnit, ObjectId, Part, ProcessOrigin, SpanId, TypeId};
 use sc_frontend::exchange::model::{
     ConstructUse, DiagSeverity, Exchange, Expr, FORMAT, Module, SlangDiag, Span, SrcFile, VERSION,
 };
@@ -211,6 +211,12 @@ impl<'a> Adapter<'a> {
         let span = self.span(du.unit.entity_span);
         self.module = empty_module(span);
         self.module.def = du.unit.entity.to_string();
+        for process in &du.unit.processes {
+            if process.origin == ProcessOrigin::Assertion {
+                let span = self.span(process.span);
+                self.ignore("concurrent", "concurrent assertion", span);
+            }
+        }
         for (unknown, why) in du.unit.unknowns.iter().zip(&du.explanations) {
             let text = if why.message.contains(&unknown.what) {
                 why.message.clone()
@@ -220,19 +226,13 @@ impl<'a> Adapter<'a> {
             self.report(unknown.span, text);
         }
         for part in &du.unit.pending {
-            match part {
-                Part::Processes => self.scan_statements(),
-                // A call of a user subprogram has an unknown callee, so each use is reported.
-                Part::Subprograms => {}
-                Part::Attributes => self.scan_attributes(),
-                Part::PortDefaults | Part::DeclaredObjects | Part::Regions | Part::Instances => {
-                    self.report(
-                        du.unit.entity_span,
-                        format!("{}: not in downto", part.word()),
-                    );
-                }
+            // `scan_attributes` finds the attributes.
+            if *part != Part::Attributes {
+                let text = format!("{}: not in downto", part.word());
+                self.report(du.unit.entity_span, text);
             }
         }
+        self.scan_attributes();
         self.ordinals = structure::ordinals(&du.unit.regions);
         self.params();
         self.objects();
