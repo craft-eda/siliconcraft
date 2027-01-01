@@ -1169,3 +1169,76 @@ fn a_command_named_like_a_core_function_is_app0037() {
     assert_eq!(e.code().as_str(), "APP0037");
     assert!(e.message.contains("`checkpoint.save`"), "{}", e.message);
 }
+
+/// A command that is cancelled while it runs and ends well all the same, as `route.detailed`
+/// does with its best state.
+struct CancelsInside(CancelHandle);
+
+impl Command<Ctx> for CancelsInside {
+    type Params = NoParams;
+    type Output = ();
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "t.cancels",
+            "A test command.",
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &[],
+            &[],
+        )
+        .with_stub_help()
+    }
+
+    fn run(&self, _: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
+        self.0.request();
+        Ok(())
+    }
+}
+
+#[test]
+fn a_script_cancelled_in_a_step_that_ends_well_leaves_the_design_in_the_checkpoints() {
+    let dir = tempfile::tempdir().unwrap();
+    let cancel = CancelHandle::default();
+    let c = cancel.clone();
+    let reg = registry_with(move |r| r.add(Box::new(CancelsInside(c))));
+    let mut want = Vec::new();
+    let r = execute_script(
+        reg,
+        invocation(dir.path(), Some(dir.path().join("a"))),
+        &mut Rust(|s: &mut Script<'_>| {
+            s.call("t.grow", &[int("n", 50), label("grow")])?;
+            s.call("t.cancels", &[])?;
+            want = x_of(s.run.db());
+            // The script goes on and meets the cancel.
+            s.call("t.grow", &[int("n", 1)])?;
+            Ok(())
+        }),
+        Vec::new(),
+        Vec::new(),
+        cancel,
+    )
+    .unwrap();
+    assert_eq!(r.error.unwrap().code(), "APP1317");
+    let file = dir.path().join("a/checkpoints/t.cancels.sckpt");
+    assert!(file.exists(), "no checkpoint of the cancelled step");
+    let events = std::fs::read_to_string(dir.path().join("a/events.jsonl")).unwrap();
+    assert!(events.contains("APP1334"), "{events}");
+    assert!(events.contains("checkpoints/t.cancels.sckpt"), "{events}");
+    // It loads and holds the design the step ended with.
+    let mut got = Vec::new();
+    let r = run_script(registry(), dir.path(), Some("b"), |s| {
+        s.run.checkpoint_load(&file, None)?;
+        got = x_of(s.run.db());
+        Ok(())
+    });
+    assert_eq!(r.error, None);
+    assert_eq!(got.len(), 50);
+    assert_eq!(got, want);
+    // A run that is not cancelled writes no checkpoint of its steps.
+    run_script(registry(), dir.path(), Some("c"), |s| {
+        s.call("t.grow", &[int("n", 5), label("grow")]).map(drop)
+    });
+    let saved = std::fs::read_dir(dir.path().join("c/checkpoints")).map_or(0, Iterator::count);
+    assert_eq!(saved, 0);
+}

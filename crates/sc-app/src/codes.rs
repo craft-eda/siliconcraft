@@ -437,6 +437,8 @@ pub const SCRIPT_GLOB_LIMIT: Code = Code::error("APP1331");
 pub const SCRIPT_GLOB_NONE: Code = Code::error("APP1332");
 /// `--library-folder` is given without a flow script.
 pub const SCRIPT_FOLDER_NO_SCRIPT: Code = Code::error("APP1333");
+/// A flow script run was cancelled in a step that kept its result; its design is saved.
+pub const SCRIPT_CANCEL_SAVED: Code = Code::note("APP1334");
 
 /// The run directory is in use.
 pub(crate) const RUN_DIR_IN_USE: Code = Code::error("APP0501");
@@ -1654,6 +1656,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SCRIPT_FOLDER_NO_SCRIPT,
         summary: "a library folder is given without a flow script",
         explanation: "`--library-folder` of `siliconcraft run` names a folder that `source` and `glob` of a flow script may read. The run has a TOML flow or no flow, and neither reads files that way, so the option has no effect. Leave the option out, or run a flow script. Severity: error.",
+    },
+    CodeInfo {
+        code: SCRIPT_CANCEL_SAVED,
+        summary: "a cancelled flow script run saved its design",
+        explanation: "The run of a flow script was cancelled while a step ran, and the step ended well with the result it had reached (as `route.detailed` does with its best state). The script makes no more calls, so the design in memory is written to the checkpoints of the run folder under the path of that step, as the run of a TOML flow stores the step. Load it with `checkpoint.load`. Severity: note.",
     },
     CodeInfo {
         code: SCRIPT_PRINT,

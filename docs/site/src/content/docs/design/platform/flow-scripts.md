@@ -85,7 +85,7 @@ A failed command is a script error with the diagnostic code, the message and the
 
 A step whose events a sink refuses still ran: the design in memory is its output, and the step is in the report and in `config.lock`. The call then returns the error of the sink.
 
-Some errors are fatal: a cancelled run (`APP1317`, for example after Ctrl-C), the call limit (`APP1309`) and a lost design (`APP1314`). `ScriptError::fatal` says so, and a front end does not let the script catch them. The core also refuses every later call with the same error, so a script that catches them anyway makes no more calls.
+Some errors are fatal: a cancelled run (`APP1317`, for example after Ctrl-C), the call limit (`APP1309`) and a lost design (`APP1314`). `ScriptError::fatal` says so, and a front end does not let the script catch them. The core also refuses every later call with the same error, so a script that catches them anyway makes no more calls. A call whose step ends well while the cancel is asked for (a step that keeps what it reached, like `route.detailed`) saves the design in memory as the checkpoint of its step path in the run folder (`checkpoints/<step>.sckpt`, the note `APP1334` names the file), as the run of a TOML flow stores such a step; no other call of a script writes a checkpoint, and `checkpoint.load` reads it.
 
 The core counts calls: commands, `checkpoint.save` and `checkpoint.load`. More than the limit of the run is the fatal `APP1309`; the limit is one million calls unless the caller sets another, which stops a script that loops without end. A front end adds its own limits (recursion, memory), each with its own code.
 

@@ -9,7 +9,8 @@
 //! One script is one run ([`ScriptRun`]): one run id, one session, no child process, no
 //! journal and no step cache. Every call is a checked step through the one step entry point
 //! of the session, so it gets the step span, the phases, the policy, the contracts and the
-//! record of a flow step. No checkpoint is written between calls; `checkpoint.save` and
+//! record of a flow step. No checkpoint is written between calls, except the one of a step that
+//! ends well while a cancel is asked for (`APP1334`); `checkpoint.save` and
 //! `checkpoint.load` are the only resume. A failed call puts the design back as it was before
 //! the call, so the front end can catch the error and go on.
 
@@ -634,6 +635,21 @@ impl ScriptRun {
                 diagnostic: d,
                 recorded: true,
             });
+        }
+        if self.cancel.requested() {
+            // A step that ended well while a cancel was asked for kept what it reached, and the
+            // script makes no more calls: the design goes to the checkpoints of the run, as the
+            // run of a TOML flow stores the step.
+            self.session
+                .script_save(&mut self.checkpoints, &path)
+                .map_err(fail)?;
+            let note = Diagnostic::new(
+                codes::SCRIPT_CANCEL_SAVED,
+                format!(
+                    "the run was cancelled in step `{name}`, which kept its result; the design is saved as `checkpoints/{name}.sckpt` of the run folder"
+                ),
+            );
+            self.run_note(note).map_err(fail)?;
         }
         let output = done.output.unwrap_or(serde_json::Value::Null);
         let value = Value::from_json(&output).map_err(|d| fail(d.with_step(Some(name.clone()))));
