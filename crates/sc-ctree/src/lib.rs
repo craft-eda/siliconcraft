@@ -14,6 +14,7 @@
 pub mod adopt;
 pub mod codes;
 mod hook;
+mod lead;
 pub mod netlist;
 pub mod record;
 pub mod remove;

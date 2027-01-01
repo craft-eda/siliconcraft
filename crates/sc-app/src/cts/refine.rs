@@ -227,6 +227,16 @@ fn forests(
                     let cap = leaf.map_or(0.0, |l| l.cap_ff);
                     let mp = master_pin(d, p);
                     match (role, mp) {
+                        // A gate that the clock enters through several pins has the tree below
+                        // it under one of them. Another one is a load of its net: the clock
+                        // does not end there, so it has no latency of its own.
+                        (Role::Gate, Some((_, ix, inst))) if !below.contains_key(&p.raw()) => {
+                            let pin = match *d.insts.master.get(inst.raw()) {
+                                MasterRef::LibCell(c) => u16::try_from(ix).ok().map(|ix| (c, ix)),
+                                MasterRef::Module(_) => None,
+                            };
+                            (Kind::Leaf { cap_ff: cap, pin }, at, None, None)
+                        }
                         (r, Some((m, ix, inst))) if r.is_repeater() || r == Role::Gate => {
                             let MasterRef::LibCell(cell) = *d.insts.master.get(inst.raw()) else {
                                 return Err(Diagnostic::new(INTERNAL, "a clock cell is a module"));

@@ -75,9 +75,9 @@ siliconcraft run out/cts/generated.tcl --run-dir out/cts-clocks-generated --prin
       ],
       "parent_gate": null,
       "builder": "adopted",
-      "levels": 1,
-      "sinks": 1,
-      "gates": 1,
+      "levels": 0,
+      "sinks": 2,
+      "gates": 0,
       "buffers": 0,
       "inverters": 0,
       "owned": 0,
@@ -88,7 +88,7 @@ siliconcraft run out/cts/generated.tcl --run-dir out/cts-clocks-generated --prin
       "latency": []
     }
   ],
-  "buffer_levels": 1,
+  "buffer_levels": 0,
   "insertion_delay_max_ps": null
 }
 ```
@@ -106,7 +106,7 @@ The other two constraints work in the timer, not in the tree builder:
 ## Clock roots and sinks
 
 <GuideSection id="clock-roots-and-sinks" written>
-A clock starts at the pin or port named in `create_clock`. The tree follows its net through buffers and inverters; every other load ends the tree. A register clock pin is a sink, and a clock gate (or any other gate) is a gate whose output starts a tree of its own. `cts.adopt` does this trace and counts what it finds, on the design of the section above with its two clocks:
+A clock starts at the pin or port named in `create_clock`. The tree follows its net through buffers and inverters; every other load ends the tree. A register clock pin is a sink. A clock gate starts a tree of its own at its output, and so does any other gate that leads to a register clock pin. A gate that leads to none is a sink: the clock is data from there on. `cts.adopt` does this trace and counts what it finds, on the design of the section above with its two clocks:
 
 ```tcl write title="out/cts/roots.tcl"
 checkpoint.load out/cts-clocks-placed/checkpoints/placed.sckpt
@@ -119,15 +119,15 @@ siliconcraft run out/cts/roots.tcl --run-dir out/cts-roots --print-output 2>out/
 
 ```json out
 {
-  "trees": 4,
-  "nodes": 16,
+  "trees": 3,
+  "nodes": 14,
   "sinks": 10,
-  "gates": 2,
+  "gates": 1,
   "repeaters": 0
 }
 ```
 
-Four trees: the clock `clk` from its port to the clock gate, the tree below the clock gate with the eight counter registers, and two trees of `clk_div2`, one from its source pin and one below the gate that its net drives. `nodes` counts the pins of all trees, `sinks` the pins where a tree ends, `gates` the cells whose output starts another tree and `repeaters` the buffers and inverters the trace passed. A design that came from another tool has its buffers counted here: with `cts.adopt` they are in the record, and `cts.remove` can take them out ([The clock tree record](/guide/clock-tree/building-trees/#the-clock-tree-record)).
+Three trees: the clock `clk` from its port to the clock gate, the tree below the clock gate with the eight counter registers, and the tree of `clk_div2` from its source pin. The net of `clk_div2` only feeds logic, so its two sinks are no register clock pins. `nodes` counts the pins of all trees, `sinks` the pins where a tree ends, `gates` the cells whose output starts another tree and `repeaters` the buffers and inverters the trace passed. A design that came from another tool has its buffers counted here: with `cts.adopt` they are in the record, and `cts.remove` can take them out ([The clock tree record](/guide/clock-tree/building-trees/#the-clock-tree-record)).
 
 A clock with no source object (a virtual clock), or a clock on an output port, has no tree and gets a note. A design with no clock that has a source cannot be adopted. If a register is on no tree, `cts.check` counts it as `unclocked` and warns with `CTS0008`: name its clock in the constraints.
 </GuideSection>
