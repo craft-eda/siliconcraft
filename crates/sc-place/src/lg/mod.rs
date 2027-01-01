@@ -79,7 +79,8 @@ use sc_kernel::Job;
 
 use crate::check::{check, violating_objects};
 use crate::codes::{ILLEGAL_RESULT, MULTI_ROW_NOT_LEGAL, NO_ROW_FIT, NO_SEGMENT, NO_STACKED_ROWS};
-use crate::model::{PlaceModel, RowFit, Segment};
+use crate::model::{PlaceModel, Segment};
+use sc_db::row_fit::RowFit;
 
 use abacus::Row;
 use segments::{Blk, Layout, check_rows};

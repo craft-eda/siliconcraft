@@ -29,7 +29,8 @@ use sc_api::diag::Code;
 use sc_core::geom::{Orient, Point};
 
 use crate::codes::{FIXED_MOVED, KINDS, OFF_GRID, ORIENTATION, OUTSIDE_ROWS, OVERLAP, RAIL};
-use crate::model::{PlaceModel, RowFit};
+use crate::model::PlaceModel;
+use sc_db::row_fit::RowFit;
 
 /// How many names a violation keeps.
 pub const NAMES_KEPT: usize = 10;

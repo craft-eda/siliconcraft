@@ -56,9 +56,9 @@ pub use lg::{
 };
 pub use mixed::{MixedStats, MlgStats};
 pub use model::{
-    ObjSrc, ObjTable, PinOrigin, PinRef, PlaceModel, PortPins, RowFit, RowModel, Segment,
-    same_row_fit,
+    ObjSrc, ObjTable, PinOrigin, PinRef, PlaceModel, PortPins, RowModel, Segment,
 };
+pub use sc_db::row_fit::{RowFit, same_row_fit};
 pub use source::{ModelPlacement, ModelSource, SharedView};
 pub use weights::{
     MomentumWeights, NetWeigher, criticality, incident_weight, momentum, rank, slack_threshold,
