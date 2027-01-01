@@ -1,0 +1,52 @@
+# RUN: netlist(recover_buffers{max_fanout=2})
+# MUTATE: recover_buffers.fanout_unchecked
+sc.netlist 1
+liberty ../../libs/sky130.lib
+tech_lef ../../libs/sky130.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_4.lef
+wire_rc 0.001 1.0
+sdc create_clock -name clk -period 10 [get_ports clk]
+sdc set_input_transition 0.02 [get_ports a]
+sdc set_input_delay 0.1 -clock clk [get_ports a]
+sdc set_output_delay 0.1 -clock clk [get_ports {z0 z1 z2}]
+die 0 0 100000 100000
+pin clk 0 10000
+pin a 0 50000
+pin z0 100000 40000
+pin z1 100000 50000
+pin z2 100000 60000
+place i0 20000 50000
+place b 40000 50000
+place l0 60000 40000
+place l1 60000 50000
+place l2 60000 60000
+module top (clk, a, z0, z1, z2);
+  input clk, a;
+  output z0, z1, z2;
+  wire n1, n2;
+  sky130_fd_sc_hd__inv_2 i0 (.A(a), .Y(n1));
+  sky130_fd_sc_hd__buf_1 b (.A(n1), .X(n2));
+  sky130_fd_sc_hd__inv_1 l0 (.A(n2), .Y(z0));
+  sky130_fd_sc_hd__inv_1 l1 (.A(n2), .Y(z1));
+  sky130_fd_sc_hd__inv_1 l2 (.A(n2), .Y(z2));
+endmodule
+# CHECK: module top (clk, a, z0, z1, z2);
+# CHECK: sky130_fd_sc_hd__buf_1 b (
+# CHECK-NOT: OPT0309
+# CHECK: the filter of the last pass held back 1 (slack below the margin 0, fanout 1, not timed 0)

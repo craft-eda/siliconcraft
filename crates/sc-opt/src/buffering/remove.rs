@@ -64,8 +64,18 @@ pub fn inserted(snap: &Snapshot) -> Result<Vec<InstId>, Diagnostic> {
 /// The removal plan of `set`, trees in parallel. Under `Scope::All` every tree must be taken
 /// out: the buffers that stay were left out of the set by `group_with`.
 pub fn plan(hier: &Hier<'_>, set: &[InstId], scope: Scope<'_>) -> Result<RemovePlan, Diagnostic> {
-    let routed = remove::routed_nets(hier.design);
-    let g = remove::group_with(hier, set, &routed, scope, sc_db::InstOrigin::Repair);
+    plan_routed(hier, set, scope, &remove::routed_nets(hier.design))
+}
+
+/// [`plan`] with the routed nets of the design given (`remove::routed_nets`), for a caller that
+/// plans many sets on one design: the list is one pass over the route tables.
+pub fn plan_routed(
+    hier: &Hier<'_>,
+    set: &[InstId],
+    scope: Scope<'_>,
+    routed: &BTreeSet<NetId>,
+) -> Result<RemovePlan, Diagnostic> {
+    let g = remove::group_with(hier, set, routed, scope, sc_db::InstOrigin::Repair);
     let ks: Vec<usize> = (0..g.trees()).collect();
     let r = try_map(&ks, |_, &k| Ok(g.tree(k)))?;
     debug_assert!(

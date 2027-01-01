@@ -1577,7 +1577,7 @@ need = "Downsize and swap to high Vt on slack; recover area and power only while
 reference = "rsz repair_timing -recover_power"
 status = "in-progress"
 issues = [206]
-note = "The phase `recovery` of `optimize` takes cells one size down per pass while the design rules of their nets hold and every setup endpoint keeps the margin of the setup repair; a part of a pass that the placed timer judges worse is taken back. It is on by default as the last phase of every preset (`opt.recovery.enabled`) and runs when `phases` names it. A design that meets its timing gives its slack above the margin away for area. No swap to a higher Vt, no leakage figure, sequential cells stay as they are."
+note = "The phase `recovery` of `optimize` takes cells one size down per pass while the design rules of their nets hold and every setup endpoint keeps the margin of the setup repair; a part of a pass that the placed timer judges worse is taken back. Before that it takes out the plain buffers whose removal leaves the setup figures, the design rules around them and the hold endpoints no worse on the placed timer (`opt.recovery.buffers`, on by default); buffers on the clock network, marked or named by a constraint stay. It is on by default as the last phase of every preset (`opt.recovery.enabled`) and runs when `phases` names it. A design that meets its timing gives its slack above the margin away for area. No swap to a higher Vt, no leakage figure, sequential cells stay as they are."
 
 [[capability]]
 guide = "placement/buffering-and-repair#restructuring-and-relocation"

@@ -1,0 +1,56 @@
+# RUN: netlist(recover_buffers{max_passes=1})
+# MUTATE: recover_buffers.no_pass_limit
+sc.netlist 1
+liberty ../../libs/sky130.lib
+tech_lef ../../libs/sky130.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_4.lef
+wire_rc 0.001 1.0
+sdc create_clock -name clk -period 10 [get_ports clk]
+sdc set_input_transition 0.02 [get_ports {a c}]
+sdc set_input_delay 0.1 -clock clk [get_ports {a c}]
+sdc set_output_delay 0.1 -clock clk [get_ports z]
+sdc set_output_delay 9.9 -clock clk [get_ports y]
+die 0 0 100000 100000
+pin clk 0 10000
+pin a 0 50000
+pin z 100000 50000
+pin c 0 70000
+pin y 100000 70000
+place i0 20000 50000
+place b 40000 50000
+place i1 60000 50000
+place j0 20000 70000
+place e 40000 70000
+place j1 60000 70000
+module top (clk, a, c, y, z);
+  input clk, a, c;
+  output y, z;
+  wire n1, n2, m1, m2;
+  sky130_fd_sc_hd__inv_2 i0 (.A(a), .Y(n1));
+  sky130_fd_sc_hd__buf_1 b (.A(n1), .X(n2));
+  sky130_fd_sc_hd__inv_1 i1 (.A(n2), .Y(z));
+  sky130_fd_sc_hd__inv_2 j0 (.A(c), .Y(m1));
+  sky130_fd_sc_hd__buf_1 e (.A(m1), .X(m2));
+  sky130_fd_sc_hd__inv_1 j1 (.A(m2), .Y(y));
+endmodule
+# CHECK: module top (clk, a, c, y, z);
+# CHECK-NOT: sky130_fd_sc_hd__buf_1 b (
+# CHECK: sky130_fd_sc_hd__buf_1 e (
+# CHECK: // diag OPT0312: the buffer recovery stopped at `opt.recovery.max_passes` = 1 passes and the last pass still took 1 buffers out; a higher limit may take more
+# CHECK: // diag OPT0308: the buffer recovery took 1 buffers out in 1 passes and 1 commits

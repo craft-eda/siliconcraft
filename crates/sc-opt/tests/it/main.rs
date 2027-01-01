@@ -39,6 +39,7 @@ mod punch;
 mod rebuffer;
 mod rebuffer_driver;
 mod rebuffer_faults_threads;
+mod recover_buffers_threads;
 mod recover_footprint;
 mod recover_threads;
 #[path = "../support/relax_host.rs"]

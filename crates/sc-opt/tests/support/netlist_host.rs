@@ -22,8 +22,8 @@ use sc_lit::{Case, Failure, Outcome};
 use sc_opt::RepairDesign;
 use sc_opt::hooks::{
     BandFault, DrvFault, EditFault, EngineFault, Fault, HoldFault, JointFault, LogicalFault,
-    RebufferFault, RecoverFault, RemapFault, RemapUnitFault, RemoveFault, RestructureFault,
-    SizeFault, TreesFault, TrialFault, arm, arm_remap,
+    RebufferFault, RecoverBuffersFault, RecoverFault, RemapFault, RemapUnitFault, RemoveFault,
+    RestructureFault, SizeFault, TreesFault, TrialFault, arm, arm_remap,
 };
 use sc_pass::{NoCheck, run_pass};
 
@@ -221,6 +221,25 @@ fn sizing_fault_of(name: &str) -> Option<Fault> {
         .or_else(|| size_fault_of(name).map(Fault::from))
         .or_else(|| band_fault_of(name).map(Fault::from))
         .or_else(|| joint_fault_of(name).map(Fault::from))
+        .or_else(|| recover_buffers_fault_of(name).map(Fault::from))
+}
+
+/// The fault of the buffer recovery that a `MUTATE:` name is.
+fn recover_buffers_fault_of(name: &str) -> Option<RecoverBuffersFault> {
+    Some(match name {
+        "recover_buffers.none_goes" => RecoverBuffersFault::NoneGoes,
+        "recover_buffers.slack_unchecked" => RecoverBuffersFault::SlackUnchecked,
+        "recover_buffers.rules_unchecked" => RecoverBuffersFault::RulesUnchecked,
+        "recover_buffers.clock_goes" => RecoverBuffersFault::ClockGoes,
+        "recover_buffers.marked_goes" => RecoverBuffersFault::MarkedGoes,
+        "recover_buffers.keep_worse" => RecoverBuffersFault::KeepWorse,
+        "recover_buffers.no_margin" => RecoverBuffersFault::NoMargin,
+        "recover_buffers.hold_unchecked" => RecoverBuffersFault::HoldUnchecked,
+        "recover_buffers.no_pass_limit" => RecoverBuffersFault::NoPassLimit,
+        "recover_buffers.fanout_unchecked" => RecoverBuffersFault::FanoutUnchecked,
+        "recover_buffers.named_input_goes" => RecoverBuffersFault::NamedInputGoes,
+        _ => return None,
+    })
 }
 
 fn joint_fault_of(name: &str) -> Option<JointFault> {

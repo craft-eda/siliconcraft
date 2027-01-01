@@ -123,8 +123,93 @@ pub fn guard(
         )
     })?;
     drop(t);
+    let cands = Cands {
+        snap,
+        libs,
+        set,
+        inputs: false,
+    };
+    name_objects(&mut g, &cands, &cx.env.job, named, &mut lines)?;
+    Ok(g)
+}
+
+/// [`guard`] read from `timer`, a timer of `snap` that the caller already has (its clock
+/// network and its resolver are those of the clock network timer), so no second timer is
+/// built and no note of a build is raised again. With `inputs` the nets on the input pins of
+/// the candidates are looked up as well ([`Guard::named_nets`] then holds them too): a caller
+/// that joins the loads of a buffer to its input net asks whether a constraint names that net.
+///
+/// # Errors
+/// `OPT0116` for a query the resolver cannot answer; an error of the source.
+pub fn guard_on(
+    timer: &sc_timing::Timer,
+    job: &sc_kernel::Job,
+    snap: &Snapshot,
+    libs: &LibSet,
+    set: &[InstId],
+    inputs: bool,
+) -> Result<Guard, Diagnostic> {
+    let d = &snap.design;
+    let mut g = Guard::default();
+    for &i in set {
+        for p in d.pins_of(i) {
+            let on = timer
+                .pin_vertex(p)
+                .is_some_and(|v| timer.clock_net().is_member(v));
+            if let (true, Some(n)) = (on, *d.pins.net.get(p.raw())) {
+                g.clock_nets.insert(n);
+            }
+        }
+    }
+    if d.constraints.cmds.is_empty() {
+        return Ok(g);
+    }
+    let mut lines = Lines::new(&d.constraints.files);
+    let named = timer.named_objects(snap).map_err(|u| {
+        Diagnostic::new(
+            QUERY_UNSUPPORTED,
+            format!(
+                "`{}` ({}) has a query that the resolver of the timer cannot answer: {}; the \
+                 removal of a buffer cannot tell which buffers it names",
+                u.command,
+                lines.place(u.file, u.at),
+                u.message
+            ),
+        )
+    })?;
+    let cands = Cands {
+        snap,
+        libs,
+        set,
+        inputs,
+    };
+    name_objects(&mut g, &cands, job, named, &mut lines)?;
+    Ok(g)
+}
+
+/// The candidates of a guard: the design, the library, the buffers (ascending) and whether
+/// the nets on their input pins are looked up as well.
+struct Cands<'a> {
+    snap: &'a Snapshot,
+    libs: &'a LibSet,
+    set: &'a [InstId],
+    inputs: bool,
+}
+
+/// Records in `g` the candidates `c` and the nets that the commands `named` name: the nets
+/// the candidates drive, with `Cands::inputs` the nets on their input pins, and the nets of
+/// the output ports of the top.
+fn name_objects(
+    g: &mut Guard,
+    c: &Cands<'_>,
+    job: &sc_kernel::Job,
+    named: Vec<sc_timing::cons::named::NamedBy>,
+    lines: &mut Lines<'_>,
+) -> Result<(), Diagnostic> {
+    let (snap, libs, set, inputs) = (c.snap, c.libs, c.set, c.inputs);
+    let d = &snap.design;
     // The flat names of the candidates and of the nets they drive.
-    let src = sc_timing::source::netlist::NetlistSource::new_with_job(snap, &cx.env.job)?;
+    let src = sc_timing::source::netlist::NetlistSource::new_with_job(snap, job)?;
     let objects = src.objects();
     let flat = TimingSource::names(&src);
     let mut inst_by_name: BTreeMap<String, InstId> = BTreeMap::new();
@@ -136,8 +221,11 @@ pub fn guard(
                 inst_by_name.insert(inst.to_owned(), i);
             }
         }
-        if let Some((_, z)) = crate::edit::buffer_nets(d, libs, i) {
+        if let Some((a, z)) = crate::edit::buffer_nets(d, libs, i) {
             net_by_name.insert(flat.net(z.raw()), z);
+            if inputs {
+                net_by_name.insert(flat.net(a.raw()), a);
+            }
         }
     }
     // The nets of the output ports of the top: a repair that binds a port to another net asks
@@ -175,5 +263,5 @@ pub fn guard(
             }
         }
     }
-    Ok(g)
+    Ok(())
 }
