@@ -29,6 +29,11 @@ fn run(reg: &Registry, c: &mut Ctx, id: &str, p: serde_json::Value) -> serde_jso
 /// A session with the library and the two-level netlist, uniquified, the copy `leaf_1`
 /// (instance `k`) kept as a block.
 fn session(reg: &Registry, dir: &std::path::Path) -> Ctx {
+    let tlef = sc_testdata::sky130_hd().join("sky130_fd_sc_hd__nom.tlef");
+    session_on(reg, dir, &tlef)
+}
+
+fn session_on(reg: &Registry, dir: &std::path::Path, tlef: &std::path::Path) -> Ctx {
     let hd = sc_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
@@ -52,7 +57,7 @@ fn session(reg: &Registry, dir: &std::path::Path) -> Ctx {
     let lib = dir.join("hd.sclib").display().to_string();
     let p = json!({
         "liberty": hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
-        "tech_lef": hd.join("sky130_fd_sc_hd__nom.tlef"),
+        "tech_lef": tlef,
         "cell_lefs": cells,
         "out": lib,
     });
@@ -134,4 +139,49 @@ fn kept_modules_are_expanded_and_a_cell_without_a_place_is_refused() {
     assert!(e.message.contains("`k/g`"), "{}", e.message);
     assert!(!std::path::Path::new(&out).exists());
     assert_eq!(seed(&c).unwrap(), before);
+}
+
+/// A technology LEF may put the grid of a layer at a negative offset, as the one of ASAP7 does for
+/// `M2`. The layer then has no default tracks, and the file is written without them.
+#[test]
+fn a_layer_with_a_negative_lef_offset_gets_no_tracks_and_the_file_is_written() {
+    let reg = Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let hd = sc_testdata::sky130_hd();
+    let lef = std::fs::read_to_string(hd.join("sky130_fd_sc_hd__nom.tlef")).unwrap();
+    let at = lef.find("\nLAYER met4\n").unwrap();
+    let (head, tail) = lef.split_at(at);
+    let old = tail
+        .lines()
+        .find(|l| l.trim().starts_with("OFFSET"))
+        .unwrap();
+    let tlef = dir.path().join("t.tlef");
+    std::fs::write(
+        &tlef,
+        format!("{head}{}", tail.replacen(old, "  OFFSET -0.27 ;", 1)),
+    )
+    .unwrap();
+    let mut c = session_on(&reg, dir.path(), &tlef);
+    let ov = overlay(&mut c);
+    let out = dir.path().join("t.def").display().to_string();
+    let notes = write_trial_def(&c.db, &ov, &out).unwrap();
+    let codes: Vec<&str> = notes.iter().map(|n| n.code().as_str()).collect();
+    assert_eq!(codes, ["FLP0045", "FLP0173"], "{notes:?}");
+    assert!(notes[1].message.contains("no tracks on met4"), "{notes:?}");
+    let text = std::fs::read_to_string(&out).unwrap();
+    let tracks = |layer: &str| {
+        let end = format!("LAYER {layer} ;");
+        text.lines()
+            .filter(|l| l.starts_with("TRACKS") && l.ends_with(&end))
+            .count()
+    };
+    assert_eq!(
+        (tracks("met3"), tracks("met4"), tracks("met5")),
+        (2, 0, 2),
+        "{text}"
+    );
+    assert!(
+        text.contains("- k/g sky130_fd_sc_hd__inv_1 + PLACED"),
+        "{text}"
+    );
 }

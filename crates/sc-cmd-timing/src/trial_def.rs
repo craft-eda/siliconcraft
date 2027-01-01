@@ -11,7 +11,7 @@
 //! each cell to its flat cell named `path/local`. The existing writer
 //! (`sc_cmd_io::def_file::write_def_file`) writes it as DEF 5.8. Nothing is committed and the
 //! fork is dropped. The routing tracks are those `floorplan.init` makes on the trial die without
-//! track rules.
+//! track rules; a layer whose LEF gives no default rule gets none (`FLP0173`).
 //!
 //! Serial and linear in the design (one flatten, one text), once per command. Memory: the flat
 //! cells and nets that flatten adds to the fork, and the DEF text.
@@ -29,7 +29,7 @@ use sc_cmd_io::def_file::write_def_file;
 /// notes of the track rules and of the writer. `db` is not changed.
 ///
 /// # Errors
-/// `OPT0038` for a cell without a trial place, the track rule errors (`FLP0047`), the errors of
+/// `OPT0038` for a cell without a trial place, the errors of
 /// the database calls and of `flatten` (`DB*`), and those of the DEF writer and the file
 /// (`DEF*`, `IO0002`).
 pub fn write_trial_def(
@@ -46,7 +46,7 @@ pub fn write_trial_def(
     }
     // The tracks of `floorplan.init` without track rules, on the trial die.
     if let Some(libs) = t.design().libs.clone() {
-        let rules = sc_floorplan::tracks::rules(&libs, None)?;
+        let rules = sc_floorplan::tracks::trial_rules(&libs);
         notes.extend(rules.notes);
         let (planned, plan_notes) = sc_floorplan::tracks::plan(&libs, ov.die(), &rules.rules);
         notes.extend(plan_notes);

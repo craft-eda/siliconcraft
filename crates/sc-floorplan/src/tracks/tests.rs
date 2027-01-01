@@ -6,7 +6,7 @@ use sc_db::TrackDir;
 use sc_db::library::{Direction, LayerKind};
 use sc_db::tracks::TrackPattern;
 
-use super::{PlannedTracks, TrackRuleUm, of_layer, plan, replace, rules};
+use super::{PlannedTracks, TrackRuleUm, of_layer, plan, replace, rules, trial_rules};
 use crate::init::tests::{design_on, layer, library, libset_of, unit};
 
 fn p(x: i32, y: i32) -> Point {
@@ -105,6 +105,25 @@ fn a_negative_lef_offset_needs_rules() {
         e.message,
         "the track rule of met2 (the LEF pitch and offset; give `tracks`) has x_offset = -0.27 um; it must be 0 or more"
     );
+}
+
+#[test]
+fn the_trial_rules_leave_out_a_layer_with_a_negative_lef_offset() {
+    let mut lib = library(unit(), Vec::new());
+    lib.layers[1].offset = p(-270, -270);
+    let r = trial_rules(&libset_of(lib));
+    let layers: Vec<u32> = r.rules.iter().map(|(t, _)| t.layer.raw()).collect();
+    assert_eq!(layers, [0]);
+    let notes: Vec<&str> = r.notes.iter().map(|n| n.code().as_str()).collect();
+    assert_eq!(notes, ["FLP0045", "FLP0173"]);
+    assert_eq!(
+        r.notes[1].message,
+        "the trial placement file has no tracks on met2: the track rule of met2 (the LEF pitch and offset; give `tracks`) has x_offset = -0.27 um; it must be 0 or more"
+    );
+    // With every LEF value in range the rules are those of `floorplan.init`.
+    let (a, b) = (trial_rules(&libs()), rules(&libs(), None).unwrap());
+    assert_eq!(a.rules, b.rules);
+    assert_eq!(a.notes, b.notes);
 }
 
 #[test]

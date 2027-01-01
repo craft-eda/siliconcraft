@@ -115,6 +115,78 @@ fn check(rule: &TrackRule, layer: &str, from: &str, dbu: u32) -> Result<(), Diag
     Ok(())
 }
 
+/// The default rule of every routing layer, from its LEF pitch and offset, and the layers that
+/// have none because a LEF value is out of range, each with the `FLP0047` of that value.
+fn defaults(libs: &LibSet) -> (Rules, Vec<(String, Diagnostic)>) {
+    let layers = libs.layers();
+    let dbu = libs.dbu_per_micron();
+    let mut refused = Vec::new();
+    let mut rules = Vec::new();
+    let mut listed = Vec::new();
+    let mut notes = Vec::new();
+    for (i, l) in layers.iter().enumerate() {
+        if l.kind != LayerKind::Routing {
+            continue;
+        }
+        let Ok(id) = u32::try_from(i).map(LayerId::new) else {
+            continue;
+        };
+        if l.pitch.x == 0 || l.pitch.y == 0 {
+            notes.push(Diagnostic::new(
+                codes::NO_LAYER_TRACKS,
+                format!(
+                    "routing layer {} has the LEF pitch {} by {} DBU, so the default rule makes no tracks on it",
+                    l.name, l.pitch.x, l.pitch.y
+                ),
+            ));
+            continue;
+        }
+        let rule = TrackRule::of_layer(id, l);
+        if let Err(e) = check(
+            &rule,
+            &l.name,
+            "the LEF pitch and offset; give `tracks`",
+            dbu,
+        ) {
+            refused.push((l.name.clone(), e));
+            continue;
+        }
+        listed.push(format!(
+            "{} x {}/{} y {}/{}",
+            l.name, rule.x_offset, rule.x_pitch, rule.y_offset, rule.y_pitch
+        ));
+        rules.push((rule, l.width));
+    }
+    notes.insert(
+        0,
+        Diagnostic::new(
+            codes::DEFAULT_TRACKS,
+            format!(
+                "tracks is not given: every routing layer takes tracks from its LEF pitch and offset (offset/pitch in DBU), the rule of the reference floorplanner: {}",
+                listed.join(", ")
+            ),
+        ),
+    );
+    (Rules { rules, notes }, refused)
+}
+
+/// The default rules for the file of a trial placement, which takes no rules: a layer whose LEF
+/// pitch or offset is out of range is left out with the warning `FLP0173`.
+#[must_use]
+pub fn trial_rules(libs: &LibSet) -> Rules {
+    let (mut out, refused) = defaults(libs);
+    out.notes.extend(refused.into_iter().map(|(layer, e)| {
+        Diagnostic::new(
+            codes::TRIAL_NO_TRACKS,
+            format!(
+                "the trial placement file has no tracks on {layer}: {}",
+                e.message
+            ),
+        )
+    }));
+    out
+}
+
 /// The rules of a step: `given` checked and in DBU, or the default of every routing layer.
 ///
 /// # Errors
@@ -125,50 +197,11 @@ pub fn rules(libs: &LibSet, given: Option<&[TrackRuleUm]>) -> Result<Rules, Diag
     let layers = libs.layers();
     let dbu = libs.dbu_per_micron();
     let Some(given) = given else {
-        let mut rules = Vec::new();
-        let mut listed = Vec::new();
-        let mut notes = Vec::new();
-        for (i, l) in layers.iter().enumerate() {
-            if l.kind != LayerKind::Routing {
-                continue;
-            }
-            let Ok(id) = u32::try_from(i).map(LayerId::new) else {
-                continue;
-            };
-            if l.pitch.x == 0 || l.pitch.y == 0 {
-                notes.push(Diagnostic::new(
-                    codes::NO_LAYER_TRACKS,
-                    format!(
-                        "routing layer {} has the LEF pitch {} by {} DBU, so the default rule makes no tracks on it",
-                        l.name, l.pitch.x, l.pitch.y
-                    ),
-                ));
-                continue;
-            }
-            let rule = TrackRule::of_layer(id, l);
-            check(
-                &rule,
-                &l.name,
-                "the LEF pitch and offset; give `tracks`",
-                dbu,
-            )?;
-            listed.push(format!(
-                "{} x {}/{} y {}/{}",
-                l.name, rule.x_offset, rule.x_pitch, rule.y_offset, rule.y_pitch
-            ));
-            rules.push((rule, l.width));
-        }
-        notes.insert(
-            0,
-            Diagnostic::new(
-                codes::DEFAULT_TRACKS,
-                format!(
-                    "tracks is not given: every routing layer takes tracks from its LEF pitch and offset (offset/pitch in DBU), the rule of the reference floorplanner: {}",
-                    listed.join(", ")
-                ),
-            ),
-        );
-        return Ok(Rules { rules, notes });
+        let (out, refused) = defaults(libs);
+        return match refused.into_iter().next() {
+            Some((_, e)) => Err(e),
+            None => Ok(out),
+        };
     };
     if given.is_empty() {
         return Err(Diagnostic::new(

@@ -341,6 +341,8 @@ pub const STRAP_NO_CROSSING: Code = Code::note("FLP0170");
 pub const CHANNEL_NO_RAILS: Code = Code::note("FLP0171");
 /// Strap pieces overlap their net only where no via fits and are not made (note).
 pub const STRAP_NO_VIA_FITS: Code = Code::note("FLP0172");
+/// The file of a trial placement has no tracks on a layer whose LEF gives no default rule (warning).
+pub const TRIAL_NO_TRACKS: Code = Code::warning("FLP0173");
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -1157,5 +1159,10 @@ pub const CODES: &[CodeInfo] = &[
         code: STRAP_NO_VIA_FITS,
         summary: "strap pieces overlap their net only where no via fits",
         explanation: "A strap that blockages, macro shapes and macro pins cut into pieces can leave a piece whose every overlap with a rail, a strap of another direction, a ring band or a pin of a macro of its net is too small for one cut of the via rule with its enclosures (for example a piece that ends just inside a pin of a macro). No via can join it to the grid, so it would be a floating shape (`FLP0030`) with missing vias (`FLP0029`); it is not made. The message gives the number of such pieces and the first one. Severity: note.",
+    },
+    CodeInfo {
+        code: TRIAL_NO_TRACKS,
+        summary: "the file of a trial placement has no tracks on a layer",
+        explanation: "The DEF file of the trial placement (`def_out` of the stage `buffer`) gets the default tracks of each routing layer, from its LEF pitch and offset. A layer whose LEF offset is below 0 or whose LEF pitch is below 0 has no default rule: `floorplan.init` needs `tracks` for it (`FLP0047`), and the stage takes none. The file is written without tracks on that layer; a tool that routes on it must make them. The message names the layer, the value and its amount. Severity: warning.",
     },
 ];
