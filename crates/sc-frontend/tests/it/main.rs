@@ -5,6 +5,7 @@ mod fixtures;
 mod fold;
 mod lower;
 mod manifest;
+mod read_order;
 mod slang;
 mod text_roundtrip;
 mod vhdl;

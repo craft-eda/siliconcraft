@@ -24,6 +24,7 @@ use sc_word::fold::{Decided, Operand, decide_operands, fold_constants};
 use sc_word::{Bits, OpId, OpKind, OpSpec, Pred, SrcSpan, ValueId};
 
 use super::array::{self, Geom, Index};
+use super::order::Picks;
 use super::{Cx, Reads, file_path, location, needed_error};
 use crate::codes::{
     CALL_ARGS, RANGE_SELECT, RTL0201, RTL0213, RTL0223, RTL0224, RTL0252, RTL0255, RTL0257,
@@ -2128,6 +2129,68 @@ enum Plan {
     Kids(Vec<u32>),
 }
 
+/// The bits that the chain of selects `i` can read of the constant window at its root; `None`
+/// when the root is no variable. A select of more than one element with a computed start, or one
+/// that sticks out of its base, counts as all of the base.
+fn picks(cx: &Cx<'_>, i: u32) -> R<Option<Picks>> {
+    let e = node(cx, i)?;
+    let mut p = Picks {
+        lo: 0,
+        width: flat_info(cx, expr_ty(e), span_of(e))?.width,
+        levels: Vec::new(),
+    };
+    let mut cur = i;
+    loop {
+        if cur != i && window(cx, cur)?.is_some() {
+            return Ok(Some(p));
+        }
+        let e = node(cx, cur)?;
+        cur = match e {
+            Expr::Member { base, lo, .. } => {
+                p.lo = p.lo.saturating_add(*lo);
+                *base
+            }
+            Expr::Field {
+                base, index, span, ..
+            } => {
+                let at = u32::try_from(field_offset(cx, *base, *index, span)?)
+                    .map_err(|_| range_err(cx, span))?;
+                p.lo = p.lo.saturating_add(at);
+                *base
+            }
+            _ => {
+                let Some(s) = sel_of(cx, e)? else {
+                    return Ok(None);
+                };
+                let count = s.left.abs_diff(s.right).saturating_add(1);
+                let inside = match s.start {
+                    Start::Const(Some(first)) => {
+                        match const_seg(first, s.n, s.elem, s.left, s.right) {
+                            Some((0, at, len)) if len == u64::from(s.n) * u64::from(s.elem) => {
+                                u32::try_from(at).ok().map(|at| (at, None))
+                            }
+                            _ => None,
+                        }
+                    }
+                    Start::Dyn(_) if s.n == 1 => Some((0, Some((count, s.elem)))),
+                    Start::Const(None) | Start::Dyn(_) => None,
+                };
+                if let Some((at, level)) = inside {
+                    p.lo = p.lo.saturating_add(at);
+                    p.levels.extend(level);
+                } else {
+                    p = Picks {
+                        lo: 0,
+                        width: count.saturating_mul(s.elem),
+                        levels: Vec::new(),
+                    };
+                }
+                s.base
+            }
+        };
+    }
+}
+
 /// Lowers expression `e` of the module of `cx`, reading variables through `rd`.
 ///
 /// # Errors
@@ -2326,6 +2389,12 @@ fn select_plan(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32, e: &Expr) -> R<Plan>
             return Err(range_err(cx, span));
         }
         return Ok(Plan::Read(rd.read(cx, w.var, lo, t.width, span)?));
+    }
+    // The base is lowered first, so the next read is the one at the root of this chain.
+    if rd.wants_picks()
+        && let Some(p) = picks(cx, i)?
+    {
+        rd.picks(p);
     }
     if let Expr::Member { base, .. } | Expr::Field { base, .. } = e {
         return Ok(Plan::Kids(vec![*base]));

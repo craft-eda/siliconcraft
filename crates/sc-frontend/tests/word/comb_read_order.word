@@ -1,0 +1,325 @@
+sc.word 1
+module "comb_read_order" {
+  %0 = input "clk" : i1 loc "comb_read_order.sv" 443..446
+  %1 = input "a" : i4 loc "comb_read_order.sv" 471..472
+  %2 = input "b" : i4 loc "comb_read_order.sv" 497..498
+  %3 = input "c" : i1 loc "comb_read_order.sv" 523..524
+  %4 = input "d" : i1 loc "comb_read_order.sv" 549..550
+  %5 = input "i" : i2 loc "comb_read_order.sv" 575..576
+  %6 = extract %2, 0 : i2 loc "comb_read_order.sv" 3790..3796
+  %7 = extract %2, 0 : i2 loc "comb_read_order.sv" 6007..6013
+  %8 = const 0x0 : i3 loc "comb_read_order.sv" 859..863
+  %9 = icmp eq %1, %11 : i1 loc "comb_read_order.sv" 865..880
+  %10 = concat %8, %9 : i4 loc "comb_read_order.sv" 858..881
+  %11 = add %1, %2 : i4 loc "comb_read_order.sv" 900..905
+  %12 = latch "o[4][3:0]" %3, %13 : i4 loc "comb_read_order.sv" 1320..1406
+  %13 = latch "early_latch[3:0]" %3, %1 : i4 loc "comb_read_order.sv" 1320..1406
+  %14 = extract %1, 0 : i2 loc "comb_read_order.sv" 1672..1678
+  %15 = extract %18, 2 : i2 loc "comb_read_order.sv" 1692..1707
+  %16 = concat %15, %14 : i4 loc "comb_read_order.sv" 1691..1725
+  %17 = extract %2, 0 : i2 loc "comb_read_order.sv" 1749..1755
+  %18 = concat %17, %14 : i4 loc "comb_read_order.sv" 1632..1762
+  %19 = mux %3, %1, %2 : i4 loc "comb_read_order.sv" 1876..1886
+  %20 = extract %27, 3 : i1 loc "comb_read_order.sv" 2067..2082
+  %21 = extract %1, 0 : i1 loc "comb_read_order.sv" 2106..2110
+  %22 = extract %27, 2 : i1 loc "comb_read_order.sv" 2067..2082
+  %23 = extract %1, 1 : i1 loc "comb_read_order.sv" 2106..2110
+  %24 = extract %1, 2 : i1 loc "comb_read_order.sv" 2106..2110
+  %25 = extract %1, 3 : i1 loc "comb_read_order.sv" 2106..2110
+  %26 = concat %21, %23, %22, %20 : i4 loc "comb_read_order.sv" 2001..2119
+  %27 = concat %25, %24, %23, %21 : i4 loc "comb_read_order.sv" 2001..2119
+  %28 = extract %1, 0 : i2 loc "comb_read_order.sv" 2228..2234
+  %29 = const 0x0 : i3 loc "comb_read_order.sv" 2248..2252
+  %30 = extract %36, 2 : i2 loc "comb_read_order.sv" 2254..2266
+  %31 = concat %30, %28 : i4 loc "comb_read_order.sv" 2254..2266
+  %32 = zext %5 : i7 loc "comb_read_order.sv" 2254..2269
+  %33 = shiftx %31, %32 : i1 loc "comb_read_order.sv" 2254..2269
+  %34 = concat %29, %33 : i4 loc "comb_read_order.sv" 2247..2270
+  %35 = extract %2, 0 : i2 loc "comb_read_order.sv" 2296..2302
+  %36 = concat %35, %28 : i4 loc "comb_read_order.sv" 2186..2309
+  %37 = const 0x0 : i4 loc "comb_read_order.sv" 2395..2397
+  %38 = const 0x1 : i1 loc "comb_read_order.sv" 2420..2424
+  %39 = zext %5 : i58 loc "comb_read_order.sv" 2403..2417
+  %40 = const 0x0 : i58 loc "comb_read_order.sv" 2403..2417
+  %41 = add %39, %40 : i58 loc "comb_read_order.sv" 2403..2417
+  %42 = const 0x24 : i58 loc "comb_read_order.sv" 2403..2417
+  %43 = add %41, %42 : i58 loc "comb_read_order.sv" 2403..2417
+  %44 = const 0x24 : i58 loc "comb_read_order.sv" 2403..2424
+  %45 = icmp eq %43, %44 : i1 loc "comb_read_order.sv" 2403..2424
+  %46 = const 0x25 : i58 loc "comb_read_order.sv" 2403..2424
+  %47 = icmp eq %43, %46 : i1 loc "comb_read_order.sv" 2403..2424
+  %48 = const 0x26 : i58 loc "comb_read_order.sv" 2403..2424
+  %49 = icmp eq %43, %48 : i1 loc "comb_read_order.sv" 2403..2424
+  %50 = const 0x27 : i58 loc "comb_read_order.sv" 2403..2424
+  %51 = icmp eq %43, %50 : i1 loc "comb_read_order.sv" 2403..2424
+  %52 = extract %37, 0 : i1 loc "comb_read_order.sv" 2403..2424
+  %53 = mux %45, %38, %52 : i1 loc "comb_read_order.sv" 2403..2424
+  %54 = extract %37, 1 : i1 loc "comb_read_order.sv" 2403..2424
+  %55 = mux %47, %38, %54 : i1 loc "comb_read_order.sv" 2403..2424
+  %56 = extract %37, 2 : i1 loc "comb_read_order.sv" 2403..2424
+  %57 = mux %49, %38, %56 : i1 loc "comb_read_order.sv" 2403..2424
+  %58 = extract %37, 3 : i1 loc "comb_read_order.sv" 2403..2424
+  %59 = mux %51, %38, %58 : i1 loc "comb_read_order.sv" 2403..2424
+  %60 = concat %59, %57, %55, %53 : i4 loc "comb_read_order.sv" 2403..2424
+  %61 = extract %1, 0 : i2 loc "comb_read_order.sv" 2575..2581
+  %62 = extract %1, 0 : i2 loc "comb_read_order.sv" 2575..2581
+  %63 = extract %1, 0 : i2 loc "comb_read_order.sv" 2575..2581
+  %64 = extract %1, 0 : i2 loc "comb_read_order.sv" 2575..2581
+  %65 = extract %89, 2 : i2 loc "comb_read_order.sv" 2596..2607
+  %66 = extract %90, 2 : i2 loc "comb_read_order.sv" 2596..2607
+  %67 = extract %91, 2 : i2 loc "comb_read_order.sv" 2596..2607
+  %68 = extract %92, 2 : i2 loc "comb_read_order.sv" 2596..2607
+  %69 = concat %68, %64, %67, %63, %66, %62, %65, %61 : i16 loc "comb_read_order.sv" 2596..2607
+  %70 = bitcast %69 : !array<4 x i4> loc "comb_read_order.sv" 2596..2610
+  %71 = zext %5 : i34 loc "comb_read_order.sv" 2596..2610
+  %72 = array_get %70, %71 : i4 loc "comb_read_order.sv" 2596..2610
+  %73 = extract %72, 0 : i2 loc "comb_read_order.sv" 2596..2613
+  %74 = extract %89, 2 : i2 loc "comb_read_order.sv" 2615..2626
+  %75 = extract %90, 2 : i2 loc "comb_read_order.sv" 2615..2626
+  %76 = extract %91, 2 : i2 loc "comb_read_order.sv" 2615..2626
+  %77 = extract %92, 2 : i2 loc "comb_read_order.sv" 2615..2626
+  %78 = concat %77, %64, %76, %63, %75, %62, %74, %61 : i16 loc "comb_read_order.sv" 2615..2626
+  %79 = bitcast %78 : !array<4 x i4> loc "comb_read_order.sv" 2615..2629
+  %80 = zext %5 : i34 loc "comb_read_order.sv" 2615..2629
+  %81 = array_get %79, %80 : i4 loc "comb_read_order.sv" 2615..2629
+  %82 = extract %81, 2 : i2 loc "comb_read_order.sv" 2615..2632
+  %83 = concat %73, %82 : i4 loc "comb_read_order.sv" 2595..2633
+  %84 = extract %2, 0 : i2 loc "comb_read_order.sv" 2687..2693
+  %85 = extract %2, 0 : i2 loc "comb_read_order.sv" 2687..2693
+  %86 = extract %2, 0 : i2 loc "comb_read_order.sv" 2687..2693
+  %87 = extract %2, 0 : i2 loc "comb_read_order.sv" 2687..2693
+  %88 = concat %87, %64, %86, %63, %85, %62, %84, %61 : i16 loc "comb_read_order.sv" 2505..2700
+  %89 = extract %88, 0 : i4 loc "comb_read_order.sv" 2505..2700
+  %90 = extract %88, 4 : i4 loc "comb_read_order.sv" 2505..2700
+  %91 = extract %88, 8 : i4 loc "comb_read_order.sv" 2505..2700
+  %92 = extract %88, 12 : i4 loc "comb_read_order.sv" 2505..2700
+  %93 = extract %1, 0 : i2 loc "comb_read_order.sv" 2868..2874
+  %94 = zext %5 : i34 loc "comb_read_order.sv" 2846..2862
+  %95 = concat %126, %125, %124, %123 : i16 loc "comb_read_order.sv" 2846..2874
+  %96 = bitcast %95 : !array<4 x i4> loc "comb_read_order.sv" 2846..2874
+  %97 = array_get %96, %94 : i4 loc "comb_read_order.sv" 2846..2874
+  %98 = extract %97, 0 : i2 loc "comb_read_order.sv" 2846..2874
+  %99 = concat %93, %98 : i4 loc "comb_read_order.sv" 2846..2874
+  %100 = array_inject %96, %94, %99 : !array<4 x i4> loc "comb_read_order.sv" 2846..2874
+  %101 = bitcast %100 : i16 loc "comb_read_order.sv" 2846..2874
+  %102 = const 0x0 : i34 loc "comb_read_order.sv" 2846..2874
+  %103 = icmp eq %94, %102 : i1 loc "comb_read_order.sv" 2846..2874
+  %104 = const 0x1 : i34 loc "comb_read_order.sv" 2846..2874
+  %105 = icmp eq %94, %104 : i1 loc "comb_read_order.sv" 2846..2874
+  %106 = const 0x2 : i34 loc "comb_read_order.sv" 2846..2874
+  %107 = icmp eq %94, %106 : i1 loc "comb_read_order.sv" 2846..2874
+  %108 = const 0x3 : i34 loc "comb_read_order.sv" 2846..2874
+  %109 = icmp eq %94, %108 : i1 loc "comb_read_order.sv" 2846..2874
+  %110 = extract %101, 2 : i2 loc "comb_read_order.sv" 2846..2874
+  %111 = extract %101, 6 : i2 loc "comb_read_order.sv" 2846..2874
+  %112 = extract %101, 10 : i2 loc "comb_read_order.sv" 2846..2874
+  %113 = extract %101, 14 : i2 loc "comb_read_order.sv" 2846..2874
+  %114 = undef : i2 loc "comb_read_order.sv" 2794..2881
+  %115 = undef : i2 loc "comb_read_order.sv" 2794..2881
+  %116 = undef : i2 loc "comb_read_order.sv" 2794..2881
+  %117 = undef : i2 loc "comb_read_order.sv" 2794..2881
+  %118 = latch "early_element[0][3:2]" %103, %110 : i2 loc "comb_read_order.sv" 2794..2881
+  %119 = latch "early_element[1][3:2]" %105, %111 : i2 loc "comb_read_order.sv" 2794..2881
+  %120 = latch "early_element[2][3:2]" %107, %112 : i2 loc "comb_read_order.sv" 2794..2881
+  %121 = latch "early_element[3][3:2]" %109, %113 : i2 loc "comb_read_order.sv" 2794..2881
+  %122 = concat %121, %117, %120, %116, %119, %115, %118, %114 : i16 loc "comb_read_order.sv" 2794..2881
+  %123 = extract %122, 0 : i4 loc "comb_read_order.sv" 2794..2881
+  %124 = extract %122, 4 : i4 loc "comb_read_order.sv" 2794..2881
+  %125 = extract %122, 8 : i4 loc "comb_read_order.sv" 2794..2881
+  %126 = extract %122, 12 : i4 loc "comb_read_order.sv" 2794..2881
+  %127 = extract %132, 0 : i2 loc "comb_read_order.sv" 3004..3018
+  %128 = extract %132, 2 : i2 loc "comb_read_order.sv" 3037..3051
+  %129 = extract %1, 0 : i2 loc "comb_read_order.sv" 3074..3080
+  %130 = extract %2, 0 : i2 loc "comb_read_order.sv" 3103..3109
+  %131 = concat %128, %127 : i4 loc "comb_read_order.sv" 2969..3116
+  %132 = concat %129, %130 : i4 loc "comb_read_order.sv" 2969..3116
+  %133 = const 0x0 : i3 loc "comb_read_order.sv" 3221..3225
+  %134 = extract %151, 2 : i1 loc "comb_read_order.sv" 3227..3239
+  %135 = concat %133, %134 : i4 loc "comb_read_order.sv" 3220..3240
+  %136 = zext %5 : i58 loc "comb_read_order.sv" 3246..3258
+  %137 = const 0x0 : i58 loc "comb_read_order.sv" 3246..3258
+  %138 = add %136, %137 : i58 loc "comb_read_order.sv" 3246..3258
+  %139 = const 0x0 : i58 loc "comb_read_order.sv" 3246..3262
+  %140 = icmp eq %138, %139 : i1 loc "comb_read_order.sv" 3246..3262
+  %141 = const 0x1 : i58 loc "comb_read_order.sv" 3246..3262
+  %142 = icmp eq %138, %141 : i1 loc "comb_read_order.sv" 3246..3262
+  %143 = const 0x2 : i58 loc "comb_read_order.sv" 3246..3262
+  %144 = icmp eq %138, %143 : i1 loc "comb_read_order.sv" 3246..3262
+  %145 = const 0x3 : i58 loc "comb_read_order.sv" 3246..3262
+  %146 = icmp eq %138, %145 : i1 loc "comb_read_order.sv" 3246..3262
+  %147 = latch "early_bit[0]" %140, %3 : i1 loc "comb_read_order.sv" 3190..3269
+  %148 = latch "early_bit[1]" %142, %3 : i1 loc "comb_read_order.sv" 3190..3269
+  %149 = latch "early_bit[2]" %144, %3 : i1 loc "comb_read_order.sv" 3190..3269
+  %150 = latch "early_bit[3]" %146, %3 : i1 loc "comb_read_order.sv" 3190..3269
+  %151 = concat %150, %149, %148, %147 : i4 loc "comb_read_order.sv" 3190..3269
+  %152 = extract %170, 4 : i4 loc "comb_read_order.sv" 3385..3401
+  %153 = extract %1, 0 : i2 loc "comb_read_order.sv" 3429..3435
+  %154 = const 0x0 : i2 loc "comb_read_order.sv" 3407..3435
+  %155 = icmp eq %5, %154 : i1 loc "comb_read_order.sv" 3407..3435
+  %156 = const 0x1 : i2 loc "comb_read_order.sv" 3407..3435
+  %157 = icmp eq %5, %156 : i1 loc "comb_read_order.sv" 3407..3435
+  %158 = const 0x2 : i2 loc "comb_read_order.sv" 3407..3435
+  %159 = icmp eq %5, %158 : i1 loc "comb_read_order.sv" 3407..3435
+  %160 = const 0x3 : i2 loc "comb_read_order.sv" 3407..3435
+  %161 = icmp eq %5, %160 : i1 loc "comb_read_order.sv" 3407..3435
+  %162 = undef : i2 loc "comb_read_order.sv" 3355..3442
+  %163 = undef : i2 loc "comb_read_order.sv" 3355..3442
+  %164 = undef : i2 loc "comb_read_order.sv" 3355..3442
+  %165 = undef : i2 loc "comb_read_order.sv" 3355..3442
+  %166 = latch "early_group[1:0]" %155, %153 : i2 loc "comb_read_order.sv" 3355..3442
+  %167 = latch "early_group[5:4]" %157, %153 : i2 loc "comb_read_order.sv" 3355..3442
+  %168 = latch "early_group[9:8]" %159, %153 : i2 loc "comb_read_order.sv" 3355..3442
+  %169 = latch "early_group[13:12]" %161, %153 : i2 loc "comb_read_order.sv" 3355..3442
+  %170 = concat %165, %169, %164, %168, %163, %167, %162, %166 : i16 loc "comb_read_order.sv" 3355..3442
+  %171 = xor %177, %178 : i4 loc "comb_read_order.sv" 3565..3598
+  %172 = undef : i4 loc "comb_read_order.sv" 3535..3635
+  %173 = undef : i4 loc "comb_read_order.sv" 3535..3635
+  %174 = undef : i4 loc "comb_read_order.sv" 3535..3635
+  %175 = concat %174, %173, %172 : i12 loc "comb_read_order.sv" 3535..3635
+  %176 = concat %175, %1 : i16 loc "comb_read_order.sv" 3535..3635
+  %177 = extract %176, 0 : i4 loc "comb_read_order.sv" 3535..3635
+  %178 = extract %176, 4 : i4 loc "comb_read_order.sv" 3535..3635
+  %179 = concat %6, %180 : i4 loc "comb_read_order.sv" 3830..3842
+  %180 = extract %1, 0 : i2 loc "comb_read_order.sv" 3868..3874
+  %181 = add %2, %1 : i4 loc "comb_read_order.sv" 4360..4375
+  %182 = latch "early_held[3:0]" %3, %1 : i4 loc "comb_read_order.sv" 4745..4819
+  %183 = add %2, %1 : i4 loc "comb_read_order.sv" 5170..5191
+  %184 = extract %1, 0 : i2 loc "comb_read_order.sv" 5711..5717
+  %185 = const 0x0 : i2 loc "comb_read_order.sv" 5732..5736
+  %186 = concat %185, %184 : i4 loc "comb_read_order.sv" 5731..5753
+  %187 = const 0x0 : i4 loc "comb_read_order.sv" 5845..5857
+  %188 = const 0x0 : i3 loc "comb_read_order.sv" 5949..5953
+  %189 = undef : i3 loc "comb_read_order.sv" 5955..5971
+  %190 = extract %189, 0 : i1 loc "comb_read_order.sv" 5955..5971
+  %191 = concat %188, %190 : i4 loc "comb_read_order.sv" 5948..5972
+  %192 = const 0x0 : i2 loc "comb_read_order.sv" 6048..6052
+  %193 = concat %192, %7 : i4 loc "comb_read_order.sv" 6047..6070
+  %194 = mux %3, %1, %195 : i4 loc "comb_read_order.sv" 6247..6256
+  %195 = latch "fine_hold[3:0]" %3, %1 : i4 loc "comb_read_order.sv" 6191..6263
+  %196 = mux %3, %1, %198 : i4 loc "comb_read_order.sv" 6410..6420
+  %197 = mux %3, %2, %1 : i4 loc "comb_read_order.sv" 6426..6448
+  %198 = latch "fine_again[3:0]" %3, %197 : i4 loc "comb_read_order.sv" 6353..6454
+  %199 = const 0x0 : i4 loc "comb_read_order.sv" 6487..6489
+  %200 = mux %3, %202, %199 : i4 loc "comb_read_order.sv" 6495..6548
+  %201 = not %3 : i1 loc "comb_read_order.sv" 6495..6548
+  %202 = latch "fine_branch[3:0]" %201, %1 : i4 loc "comb_read_order.sv" 6457..6554
+  %203 = const 0x0 : i4 loc "comb_read_order.sv" 6587..6589
+  %204 = mux %3, %206, %203 : i4 loc "comb_read_order.sv" 6595..6619
+  %205 = not %3 : i1 loc "comb_read_order.sv" 6628..6630
+  %206 = latch "fine_not[3:0]" %205, %1 : i4 loc "comb_read_order.sv" 6557..6651
+  %207 = undef : i4 loc "comb_read_order.sv" 7071..7081
+  %208 = const 0x0 : i4 loc "comb_read_order.sv" 7254..7256
+  %209 = not %3 : i1 loc "comb_read_order.sv" 7262..7323
+  %210 = mux %3, %211, %208 : i4 loc "comb_read_order.sv" 7262..7323
+  %211 = latch "fine_return[3:0]" %209, %1 : i4 loc "comb_read_order.sv" 7361..7386
+  %212 = const 0x0 : i4 loc "comb_read_order.sv" 7419..7421
+  %213 = const 0x0 : i2 loc "comb_read_order.sv" 7427..7535
+  %214 = icmp eq %5, %213 : i1 loc "comb_read_order.sv" 7427..7535
+  %215 = const 0x1 : i2 loc "comb_read_order.sv" 7427..7535
+  %216 = icmp eq %5, %215 : i1 loc "comb_read_order.sv" 7427..7535
+  %217 = or %214, %216 : i1 loc "comb_read_order.sv" 7427..7535
+  %218 = not %217 : i1 loc "comb_read_order.sv" 7427..7535
+  %219 = concat %218, %216, %214 : i3 loc "comb_read_order.sv" 7427..7535
+  %220 = onehot_mux %219, %223, %212, %212 : i4 loc "comb_read_order.sv" 7427..7535
+  %221 = not %214 : i1 loc "comb_read_order.sv" 7427..7535
+  %222 = onehot_mux %219, %1, %1, %2 : i4 loc "comb_read_order.sv" 7427..7535
+  %223 = latch "fine_case[3:0]" %221, %222 : i4 loc "comb_read_order.sv" 7389..7541
+  %224 = const 0x0 : i2 loc "comb_read_order.sv" 7622..7626
+  %225 = extract %1, 1 : i2 loc "comb_read_order.sv" 7628..7644
+  %226 = concat %224, %225 : i4 loc "comb_read_order.sv" 7621..7645
+  %227 = extract %2, 2 : i1 loc "comb_read_order.sv" 7691..7704
+  %228 = const 0x1 : i1 loc "comb_read_order.sv" 7717..7721
+  %229 = extract %226, 0 : i3 loc "comb_read_order.sv" 7706..7721
+  %230 = extract %226, 0 : i3 loc "comb_read_order.sv" 7687..7722
+  %231 = mux %227, %229, %230 : i3 loc "comb_read_order.sv" 7687..7722
+  %232 = extract %226, 3 : i1 loc "comb_read_order.sv" 7687..7722
+  %233 = mux %227, %228, %232 : i1 loc "comb_read_order.sv" 7687..7722
+  %234 = concat %233, %231 : i4 loc "comb_read_order.sv" 7544..7728
+  %235 = mux %3, %2, %236 : i4 loc "comb_read_order.sv" 7859..7904
+  %236 = latch "fine_else[3:0]" %3, %1 : i4 loc "comb_read_order.sv" 7837..7936
+  %237 = not %3 : i1 loc "comb_read_order.sv" 8070..8084
+  %238 = mux %237, %239, %2 : i4 loc "comb_read_order.sv" 8089..8106
+  %239 = latch "fine_live[3:0]" %3, %1 : i4 loc "comb_read_order.sv" 8124..8189
+  %240 = extract %1, 0 : i2 loc "comb_read_order.sv" 8364..8370
+  %241 = extract %1, 0 : i2 loc "comb_read_order.sv" 8364..8370
+  %242 = extract %1, 0 : i2 loc "comb_read_order.sv" 8364..8370
+  %243 = extract %1, 0 : i2 loc "comb_read_order.sv" 8364..8370
+  %244 = const 0x0 : i2 loc "comb_read_order.sv" 8385..8389
+  %245 = extract %260, 2 : i2 loc "comb_read_order.sv" 8391..8401
+  %246 = extract %261, 2 : i2 loc "comb_read_order.sv" 8391..8401
+  %247 = extract %262, 2 : i2 loc "comb_read_order.sv" 8391..8401
+  %248 = extract %263, 2 : i2 loc "comb_read_order.sv" 8391..8401
+  %249 = concat %248, %243, %247, %242, %246, %241, %245, %240 : i16 loc "comb_read_order.sv" 8391..8401
+  %250 = bitcast %249 : !array<4 x i4> loc "comb_read_order.sv" 8391..8404
+  %251 = zext %5 : i34 loc "comb_read_order.sv" 8391..8404
+  %252 = array_get %250, %251 : i4 loc "comb_read_order.sv" 8391..8404
+  %253 = extract %252, 0 : i2 loc "comb_read_order.sv" 8391..8407
+  %254 = concat %244, %253 : i4 loc "comb_read_order.sv" 8384..8408
+  %255 = extract %2, 0 : i2 loc "comb_read_order.sv" 8461..8467
+  %256 = extract %2, 0 : i2 loc "comb_read_order.sv" 8461..8467
+  %257 = extract %2, 0 : i2 loc "comb_read_order.sv" 8461..8467
+  %258 = extract %2, 0 : i2 loc "comb_read_order.sv" 8461..8467
+  %259 = concat %258, %243, %257, %242, %256, %241, %255, %240 : i16 loc "comb_read_order.sv" 8295..8474
+  %260 = extract %259, 0 : i4 loc "comb_read_order.sv" 8295..8474
+  %261 = extract %259, 4 : i4 loc "comb_read_order.sv" 8295..8474
+  %262 = extract %259, 8 : i4 loc "comb_read_order.sv" 8295..8474
+  %263 = extract %259, 12 : i4 loc "comb_read_order.sv" 8295..8474
+  %264 = replicate %3, 4 : i4 loc "comb_read_order.sv" 8505..8527
+  %265 = and %1, %264 : i4 loc "comb_read_order.sv" 8501..8527
+  %266 = reg "o[35][3:0]" %0, %267 : i4 loc "comb_read_order.sv" 8559..8643
+  %267 = reg "fine_clocked[3:0]" %0, %1 : i4 loc "comb_read_order.sv" 8559..8643
+  %268 = const 0x0 : i4 loc "comb_read_order.sv" 8676..8678
+  %269 = extract %1, 1 : i1 loc "comb_read_order.sv" 8688..8699
+  %270 = mux %269, %274, %268 : i4 loc "comb_read_order.sv" 8684..8718
+  %271 = extract %1, 1 : i1 loc "comb_read_order.sv" 8729..8740
+  %272 = or %271, %4 : i1 loc "comb_read_order.sv" 8729..8745
+  %273 = not %272 : i1 loc "comb_read_order.sv" 8727..8746
+  %274 = latch "fine_and[3:0]" %273, %1 : i4 loc "comb_read_order.sv" 8646..8767
+  output "o[0]" %10 loc "comb_read_order.sv" 601..606
+  output "o[1]" %1 loc "comb_read_order.sv" 601..606
+  output "o[2]" %1 loc "comb_read_order.sv" 601..606
+  output "o[3]" %1 loc "comb_read_order.sv" 601..606
+  output "o[4]" %12 loc "comb_read_order.sv" 601..606
+  output "o[5]" %16 loc "comb_read_order.sv" 601..606
+  output "o[6]" %19 loc "comb_read_order.sv" 601..606
+  output "o[7]" %26 loc "comb_read_order.sv" 601..606
+  output "o[8]" %34 loc "comb_read_order.sv" 601..606
+  output "o[9]" %60 loc "comb_read_order.sv" 601..606
+  output "o[10]" %83 loc "comb_read_order.sv" 601..606
+  output "o[11]" %124 loc "comb_read_order.sv" 601..606
+  output "o[12]" %1 loc "comb_read_order.sv" 601..606
+  output "o[13]" %1 loc "comb_read_order.sv" 601..606
+  output "o[14]" %181 loc "comb_read_order.sv" 601..606
+  output "o[15]" %182 loc "comb_read_order.sv" 601..606
+  output "o[16]" %1 loc "comb_read_order.sv" 601..606
+  output "o[17]" %1 loc "comb_read_order.sv" 601..606
+  output "o[18]" %183 loc "comb_read_order.sv" 601..606
+  output "o[19]" %186 loc "comb_read_order.sv" 601..606
+  output "o[20]" %187 loc "comb_read_order.sv" 601..606
+  output "o[21]" %191 loc "comb_read_order.sv" 601..606
+  output "o[22]" %193 loc "comb_read_order.sv" 601..606
+  output "o[23]" %194 loc "comb_read_order.sv" 601..606
+  output "o[24]" %200 loc "comb_read_order.sv" 601..606
+  output "o[25]" %204 loc "comb_read_order.sv" 601..606
+  output "o[26]" %1 loc "comb_read_order.sv" 601..606
+  output "o[27]" %1 loc "comb_read_order.sv" 601..606
+  output "o[28]" %1 loc "comb_read_order.sv" 601..606
+  output "o[29]" %207 loc "comb_read_order.sv" 601..606
+  output "o[30]" %2 loc "comb_read_order.sv" 601..606
+  output "o[31]" %210 loc "comb_read_order.sv" 601..606
+  output "o[32]" %220 loc "comb_read_order.sv" 601..606
+  output "o[33]" %234 loc "comb_read_order.sv" 601..606
+  output "o[34]" %265 loc "comb_read_order.sv" 601..606
+  output "o[35]" %266 loc "comb_read_order.sv" 601..606
+  output "o[36]" %270 loc "comb_read_order.sv" 601..606
+  output "o[37]" %1 loc "comb_read_order.sv" 601..606
+  output "o[38]" %131 loc "comb_read_order.sv" 601..606
+  output "o[39]" %135 loc "comb_read_order.sv" 601..606
+  output "o[40]" %179 loc "comb_read_order.sv" 601..606
+  output "o[41]" %254 loc "comb_read_order.sv" 601..606
+  output "o[42]" %196 loc "comb_read_order.sv" 601..606
+  output "o[43]" %152 loc "comb_read_order.sv" 601..606
+  output "o[44]" %171 loc "comb_read_order.sv" 601..606
+  output "o[45]" %235 loc "comb_read_order.sv" 601..606
+  output "o[46]" %238 loc "comb_read_order.sv" 601..606
+}

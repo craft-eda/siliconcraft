@@ -22,7 +22,7 @@ use sc_frontend::lower::{LowerOptions, lower};
 use sc_word::{VerifyOptions, print, verify};
 
 /// The recorded cases: the files of `tests/exchange`, which `cargo xtask frontend record` writes.
-const RECORDED: [&str; 233] = [
+const RECORDED: [&str; 234] = [
     "array_names_2d",
     "array_names_asc",
     "array_names_desc",
@@ -49,6 +49,7 @@ const RECORDED: [&str; 233] = [
     "cg_sync",
     "clog2_runtime",
     "comb_if_case",
+    "comb_read_order",
     "comb_unassigned",
     "concat_repl",
     "cond_const_arms",
@@ -348,7 +349,7 @@ const NO_GOLDEN: [(&str, &str); 78] = [
     ("unsupported_rows", "RTL0302"),
 ];
 
-fn dir() -> PathBuf {
+pub(crate) fn dir() -> PathBuf {
     Path::new(crate::manifest_dir()).join("tests")
 }
 
@@ -525,7 +526,7 @@ fn built_cases_lower_to_golden() {
 }
 
 /// The recorded exchange of `name`.
-fn recorded(name: &str) -> Exchange {
+pub(crate) fn recorded(name: &str) -> Exchange {
     let bytes = std::fs::read(dir().join(format!("exchange/{name}.json"))).unwrap();
     read(&bytes).unwrap_or_else(|d| panic!("{name}: {d:?}"))
 }

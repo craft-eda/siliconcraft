@@ -11,7 +11,8 @@
 //!   that nothing reads takes its assigned value with no warning (`Drivers::resolve`). A range
 //!   that no path assigns is no latch: it is undriven (`Drivers::unassigned`).
 //!   `always_latch` makes the same latches without the warning. A level-sensitive list that
-//!   misses a variable that the body reads gives `RTL0208`.
+//!   misses a variable that the body reads gives `RTL0208`, and bits that are read before the
+//!   body assigns them give `RTL0285` (`order`).
 //! - `always_ff`, and `always` with edge events, make registers. One event is the clock,
 //!   the event whose signal the outer `if` of the body does not test. A second event is an
 //!   asynchronous reset: the outer `if` tests it with the polarity of its edge, its first
@@ -32,18 +33,20 @@ use sc_api::diag::Diagnostic;
 use sc_word::fold::{Decided, Operand, decide_operands, fold_constants};
 use sc_word::{Bits, OpKind, OpSpec, Reset, ResetKind, ValueId, ValueRank};
 
-use super::driver::{DriverKind, Drivers};
+use super::driver::{self, DriverKind, Drivers};
 use super::expr::support::{expr_kids, expr_node, kval, static_hit, static_range_hit, value_width};
 use super::expr::unknown_cond;
 use super::expr::{array_of, expr, flat_view};
 use super::lvalue::{Written, written};
 use super::name::Layouts;
+use super::order::{Early, Order, Rerun};
 use super::state::{Cond, Seg, VarMap};
-use super::stmt::{Exec, Undef};
+use super::stmt::{Done, Exec, Undef};
 use super::{Cx, KnownVal};
 use crate::codes::{
     RTL0204, RTL0205, RTL0206, RTL0207, RTL0208, RTL0215, RTL0218, RTL0219, RTL0220, RTL0235,
-    RTL0240, RTL0241, RTL0242, RTL0243, RTL0244, RTL0252, RTL0258, RTL0260, RTL0262, WIDTH_RULE,
+    RTL0240, RTL0241, RTL0242, RTL0243, RTL0244, RTL0252, RTL0258, RTL0260, RTL0262, RTL0285,
+    WIDTH_RULE,
 };
 use crate::exchange::model::{
     BinOp, CaseItem, CaseKind, Edge, Event, Expr, Proc, ProcKind, Span, Stmt, Timing, Type,
@@ -1120,6 +1123,62 @@ pub(crate) fn lower_proc(
     }
 }
 
+/// The warnings for the variables that a combinational procedure reads before it assigns them.
+fn early_reads(cx: &mut Cx<'_>, early: &[Early]) {
+    for e in early {
+        let name = var_name(cx, e.var);
+        let text: Vec<String> = e
+            .ranges
+            .iter()
+            .map(|(lo, hi)| format!("[{}:{lo}]", hi - 1))
+            .collect();
+        let d = Diagnostic::new(
+            RTL0285,
+            format!(
+                "this combinational procedure reads bits {} of `{name}` before it assigns them, the first at {} with the assignment at {}; simulation reads the value of the previous run of the procedure (IEEE 1800-2023 10.4.1), the logic has the value assigned later; move the assignment in front of the read",
+                text.join(", "),
+                driver::at(cx, &e.read),
+                driver::at(cx, &e.assign),
+            ),
+        )
+        .at(super::location(cx.ex, &e.read))
+        .at(super::location(cx.ex, &e.assign))
+        .with_payload(serde_json::json!({
+            "variable": name,
+            "ranges": e.ranges.iter().map(|r| [r.0, r.1]).collect::<Vec<_>>(),
+        }));
+        cx.diags.push(d);
+    }
+}
+
+/// The warning for the variables that the body reads and its level-sensitive event list does not
+/// name.
+fn unlisted_reads(cx: &mut Cx<'_>, listed: &BTreeSet<u32>, done: &Done, span: &Span) {
+    // A name in the list does not help a variable that is only read too early: `RTL0285` tells
+    // what does.
+    let early: BTreeSet<u32> = done.early.iter().filter(|e| e.all).map(|e| e.var).collect();
+    let names: Vec<String> = done
+        .ext_reads
+        .iter()
+        .filter(|v| !listed.contains(v) && !early.contains(v))
+        .map(|v| var_name(cx, *v))
+        .collect();
+    if names.is_empty() {
+        return;
+    }
+    let list: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
+    let diag = Diagnostic::new(
+        RTL0208,
+        format!(
+            "the event list of this `always` does not name {}, which the body reads; it is lowered as combinational logic",
+            list.join(", ")
+        ),
+    )
+    .at(super::location(cx.ex, span))
+    .with_payload(serde_json::json!({ "missing": names }));
+    cx.diags.push(diag);
+}
+
 /// The latched bits of one variable, and each latch with the value where it is enabled.
 type Latched = (Vec<(u32, u32)>, Vec<(ValueId, ValueId)>);
 
@@ -1133,33 +1192,21 @@ fn comb(
 ) -> R<()> {
     let span = p.span;
     let limit = cx.opts.unroll_limit;
+    let rerun = match (&listed, p.kind) {
+        (Some(_), _) => Rerun::Listed,
+        (None, ProcKind::Always) => Rerun::Named,
+        (None, _) => Rerun::Never,
+    };
     let mut ex = Exec::new(&mut *d, layouts, limit, false);
+    ex.order = Some(Order::new(ivs.iter().map(|i| i.0).collect(), rerun));
     ex.run(cx, p.body)?;
     let done = ex.finish();
     cx.fold.peak_run(done.iters, done.calls);
     undefined_reads(cx, &done.undef);
+    early_reads(cx, &done.early);
     outside_writes(cx, &done.outside_writes, &done.partial_writes);
-    if let Some(listed) = listed {
-        let missing: Vec<u32> = done
-            .ext_reads
-            .iter()
-            .filter(|v| !listed.contains(v))
-            .copied()
-            .collect();
-        if !missing.is_empty() {
-            let names: Vec<String> = missing.iter().map(|v| var_name(cx, *v)).collect();
-            let list: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
-            let diag = Diagnostic::new(
-                RTL0208,
-                format!(
-                    "the event list of this `always` does not name {}, which the body reads; it is lowered as combinational logic",
-                    list.join(", ")
-                ),
-            )
-            .at(super::location(cx.ex, &span))
-            .with_payload(serde_json::json!({ "missing": names }));
-            cx.diags.push(diag);
-        }
+    if let Some(listed) = &listed {
+        unlisted_reads(cx, listed, &done, &span);
     }
     let mut latched: BTreeMap<u32, Latched> = BTreeMap::new();
     for &(var, lo, hi) in ivs {

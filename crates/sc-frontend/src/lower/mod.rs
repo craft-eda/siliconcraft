@@ -12,7 +12,8 @@
 //! depth of an expression never reaches the call stack; a variable is read through the `Reads`
 //! trait, which the drivers implement. A procedure is one driver of the bits it writes
 //! (`proc`): `stmt` runs its statements on a `state` by symbolic execution and `proc` makes the
-//! logic, latches and registers of the final values. An unpacked array or struct is one flat
+//! logic, latches and registers of the final values; `order` finds the reads of a combinational
+//! procedure that come in front of its assignment of the same bits. An unpacked array or struct is one flat
 //! value of its leaves, and `array` reads and sizes the elements with a computed index;
 //! `tristate` makes the driver of a conditional with a z arm.
 
@@ -40,6 +41,7 @@ pub(crate) mod expr;
 mod lvalue;
 mod module;
 mod name;
+mod order;
 mod proc;
 #[cfg(test)]
 mod select_tests;
@@ -161,6 +163,15 @@ pub(crate) trait Reads {
     fn effect(&mut self, _node: u32) -> Option<ValueId> {
         None
     }
+
+    /// Whether the reader wants [`Reads::picks`] for the next read. The default is `false`.
+    fn wants_picks(&self) -> bool {
+        false
+    }
+
+    /// The bits that the selects above the next read can use of it: a select with a computed
+    /// index reads its whole base.
+    fn picks(&mut self, _picks: order::Picks) {}
 }
 
 /// The location of a span of the exchange.

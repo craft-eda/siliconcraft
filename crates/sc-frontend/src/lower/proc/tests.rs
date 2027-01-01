@@ -11,6 +11,7 @@
     reason = "one test per rule, with operands a, b and c"
 )]
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 
 use sc_api::diag::{Diagnostic, Severity};
@@ -20,9 +21,9 @@ use sc_word::{OpKind, Report, VerifyOptions};
 use super::super::eval::{Built, Dc, OPTS, Storage, eval_state, signed};
 use super::super::{LowerOptions, Lowered, lower};
 use crate::codes::{
-    JUMP_OUTSIDE, RTL0202, RTL0204, RTL0205, RTL0206, RTL0207, RTL0208, RTL0209, RTL0210, RTL0211,
-    RTL0215, RTL0218, RTL0219, RTL0220, RTL0234, RTL0235, RTL0236, RTL0237, RTL0238, RTL0239,
-    RTL0240, RTL0241, RTL0242, RTL0243, RTL0244, RTL0262, RTL0301,
+    JUMP_OUTSIDE, RTL0202, RTL0203, RTL0204, RTL0205, RTL0206, RTL0207, RTL0208, RTL0209, RTL0210,
+    RTL0211, RTL0215, RTL0218, RTL0219, RTL0220, RTL0234, RTL0235, RTL0236, RTL0237, RTL0238,
+    RTL0239, RTL0240, RTL0241, RTL0242, RTL0243, RTL0244, RTL0262, RTL0285, RTL0301,
 };
 use crate::exchange::build::{ExBuilder, ModBuilder, span};
 use crate::exchange::model::{
@@ -33,6 +34,7 @@ use crate::exchange::model::{
 mod case_cover;
 mod case_merge;
 mod loop_writes;
+mod order;
 mod reset;
 mod shared;
 
@@ -4757,10 +4759,48 @@ struct Sim {
     t: u8,
     pending: Vec<(V, u8)>,
     steps: u32,
+    /// Whether the run has assigned `y` and `z`, has read them before that, and has assigned them
+    /// after such a read.
+    assigned: [bool; 2],
+    early: Cell<[bool; 2]>,
+    stale: [bool; 2],
 }
 
 impl Sim {
+    /// The start of a run on the inputs `a`, `b` and `c` with the old values of `y` and `z`.
+    fn new((a, b, c): (u8, u8, bool), (y, z): (u8, u8)) -> Sim {
+        Sim {
+            a,
+            b,
+            c,
+            y,
+            z,
+            i: 0,
+            x: 0,
+            j: 0,
+            t: 0,
+            pending: Vec::new(),
+            steps: 0,
+            assigned: [false; 2],
+            early: Cell::new([false; 2]),
+            stale: [false; 2],
+        }
+    }
+
+    /// Applies the nonblocking assignments.
+    fn settle(&mut self) {
+        for (v, x) in std::mem::take(&mut self.pending) {
+            self.set(v, x);
+        }
+    }
+
     fn get(&self, v: V) -> u8 {
+        if matches!(v, V::Y | V::Z) {
+            let k = usize::from(v == V::Z);
+            let mut early = self.early.get();
+            early[k] |= !self.assigned[k];
+            self.early.set(early);
+        }
         match v {
             V::A => self.a,
             V::B => self.b,
@@ -4774,6 +4814,11 @@ impl Sim {
     }
 
     fn set(&mut self, v: V, x: u8) {
+        if matches!(v, V::Y | V::Z) {
+            let k = usize::from(v == V::Z);
+            self.stale[k] |= self.early.get()[k];
+            self.assigned[k] = true;
+        }
         match v {
             V::Y => self.y = x,
             V::Z => self.z = x,
@@ -4802,11 +4847,9 @@ impl Sim {
             }
             Ex::Not(x) => !self.ex(x) & 15,
             Ex::Cond(c, l, r) => {
-                if self.cn(c) {
-                    self.ex(l)
-                } else {
-                    self.ex(r)
-                }
+                // Both are read, as by the operands of a mux.
+                let (l, r) = (self.ex(l), self.ex(r));
+                if self.cn(c) { l } else { r }
             }
         }
     }
@@ -4965,19 +5008,8 @@ fn random_programs_match_a_reference() {
         for _ in 0..24 {
             let (a, b, c) = (rng.small(16), rng.small(16), rng.below(2) == 1);
             let (y0, z0) = (rng.small(16), rng.small(16));
-            let mut sim = Sim {
-                a,
-                b,
-                c,
-                y: if comb { 0 } else { y0 },
-                z: if comb { 0 } else { z0 },
-                i: 0,
-                x: 0,
-                j: 0,
-                t: 0,
-                pending: Vec::new(),
-                steps: 0,
-            };
+            let old = if comb { (0, 0) } else { (y0, z0) };
+            let mut sim = Sim::new((a, b, c), old);
             let ins = [
                 ("a", u128::from(a)),
                 ("b", u128::from(b)),
@@ -4986,10 +5018,7 @@ fn random_programs_match_a_reference() {
             let Some(_) = sim.st(&st, &func) else {
                 break;
             };
-            let pending = std::mem::take(&mut sim.pending);
-            for (v, x) in pending {
-                sim.set(v, x);
-            }
+            sim.settle();
             checked += 1;
             if comb {
                 let out = run(&l, &ins);
@@ -5886,6 +5915,8 @@ fn pin_entry(out: &mut String, name: &str, ex: &Exchange) {
             out,
             "== {name} err {:?}",
             d.iter()
+                // The digest pins the IR; the reads before an assignment are in `order`.
+                .filter(|d| *d.code() != RTL0285)
                 .map(|d| (d.code().as_str().to_owned(), d.message.clone()))
                 .collect::<Vec<_>>()
         )
