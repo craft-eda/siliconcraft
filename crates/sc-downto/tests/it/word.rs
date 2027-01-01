@@ -954,7 +954,6 @@ fn a_port_without_a_direction_or_bits_is_refused() {
     }
 }
 
-/// One run reports the uses of every unit and every statement, in the order of the source.
 /// An object that an external name denotes is in another unit (IEEE 1076-2008 8.7). The value of a
 /// constant is known here, and a signal has its other side there.
 #[test]
@@ -1054,6 +1053,7 @@ fn a_value_with_one_of_several_index_ranges_is_taken_by_position() {
     }
 }
 
+/// One run reports the uses of every unit and every statement, in the order of the source.
 #[test]
 fn every_use_of_one_run_is_reported() {
     let text = top(
