@@ -232,13 +232,16 @@ Revisit when: a design of many macros or long polygons (every window along a rai
 | | | | Non-sufficient metal | 1 | 0 | 0 |
 | | | | `LEF58` end of line | 19 | 0 | 0 |
 | | | | End-of-line keep-out | 710 | 0 | 0 |
-| | | | Corner spacing | 41 | 0 | 0 |
+| | | | Corner spacing | 24 | 0 | 17 |
 | | | | Rect only | 159 | 0 | 0 |
 | | | | Cut class spacing | 4 | 0 | 0 |
-| ASAP7 fixture, seed 2 | | 1 500 | All 12 kinds | 22 819 | 0 | 0 |
-| ASAP7 fixture, seed 3 | | 1 500 | All kinds but keep-out, with 4 cut class enclosures | 13 277 | 0 | 0 |
-| | | | End-of-line keep-out | 9 823 | 7 | 0 |
-| ASAP7 fixture, seed 4 | | 1 500 | All 12 kinds | 22 495 | 0 | 0 |
+| ASAP7 fixture, seed 2 | | 1 500 | Corner spacing | 420 | 0 | 264 |
+| | | | The 11 other kinds | 21 901 | 0 | 0 |
+| ASAP7 fixture, seed 3 | | 1 500 | Corner spacing | 420 | 0 | 244 |
+| | | | Cut class enclosure | 0 | 0 | 4 |
+| | | | The 11 other kinds | 22 178 | 0 | 0 |
+| ASAP7 fixture, seed 4 | | 1 500 | Corner spacing | 429 | 0 | 281 |
+| | | | The 11 other kinds | 21 584 | 0 | 0 |
 | ASAP7 power grid of the kit, ibex.minimal, `floorplan.pdn`, written to DEF | 549 744 | 0 | | 0 | 0 | 0 |
 | sky130 power grid of the kit, ibex.minimal, same | 79 000 | 0 | | 0 | 0 | 0 |
 | Ibex, ORFS routed, sky130 | 1 589 742 | 0 | Non-sufficient metal | 0 | 0 | 7 |
@@ -250,9 +253,14 @@ Revisit when: a design of many macros or long polygons (every window along a rai
 | | | | Minimum width | 518 | 0 | 1 |
 | | | | Non-sufficient metal | 1 | 0 | 7 |
 
-The 7 ours-only markers of seed 3 lie on `M5` around one via pad, near (3688, 152) DBU, in a dense pile of injected shapes. The reference checker reports them when it sees the same shapes alone: a cut of the DEF that keeps only the wiring within 300 DBU of them gives 292 violations in both checkers, 215 of them keep-out, with all 7 among them. So the reference checker's list for these shapes depends on what else is in the design. The exact cause in its workers is not known. Changing `GCELLGRID` alone does not remove them.
+Two differences on the ASAP7 fixture are departures of ours, not worker edges:
 
-Theirs-only violations come from the reference checker's own windows. Its workers read the shapes in a box 7 GCells wide and bloated, and a shape outside the box is not in the polygon that the worker merges, which makes false necks and false edges in a band along the box edge. The 7 markers of the clean Ibex all lie in one row at `y` near 237 900 DBU, the edge of the worker box from 241 500 DBU. Evidence: the same DEF with only the `GCELLGRID` lines changed to a step of 7500 keeps our 0 and moves the reference checker's list to 13 other places. Ours has no such band since polygons are built before the windows.
+- *Corner spacing.* The reference checker applies the first row of a `LEF58_CORNERSPACING` table also to metal that is not wider than the `WIDTH` of that row. The LEF reference applies a row to wider metal only [@lefdef58nov24], and so do we (`DRC0015`). Evidence: with the first `WIDTH` of the tables on `M2` and above raised to 0.020 µm in a copy of the technology LEF, the seed 2 list of the reference stays at 22 819 violations, and ours loses 361 corner violations, which move from matched to theirs only; no other kind changes. The routed fixture with no injected shape has no violation in either checker.
+- *Cut class enclosure.* The 4 markers of seed 3 are cuts that the widest rectangle of their metal does not enclose and another one does. The pinned commit of OpenROAD measures the widest rectangle only; later commits (f0c95c851, 09e522b0f) take any, which `DRC0018` follows.
+
+An obstruction cut on the metal of two nets (`DRC0021`, one on each of the seeds 2 to 4) is not checked by the reference and is not in the table.
+
+The theirs-only violations on Ibex come from the reference checker's own windows. Its workers read the shapes in a box 7 GCells wide and bloated, and a shape outside the box is not in the polygon that the worker merges, which makes false necks and false edges in a band along the box edge. The 7 markers of the clean Ibex all lie in one row at `y` near 237 900 DBU, the edge of the worker box from 241 500 DBU. Evidence: the same DEF with only the `GCELLGRID` lines changed to a step of 7500 keeps our 0 and moves the reference checker's list to 13 other places. Ours has no such band since polygons are built before the windows.
 
 | Design, 8 threads | Ours, extract to check | Reference, check | Load average |
 |---|---|---|---|
