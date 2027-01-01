@@ -222,14 +222,14 @@ note[APP1316]: before: WNS -556 ps, TNS -6470 ps
 note[OPT0010]: 2 nets driven from the clock network are not rebuffered
 note[OPT0098]: 26 input ports have no driving cell, such as `rst_n`; their nets are not rebuffered
 note[OPT0140]: 66 drivers got another cell with their buffer tree, such as `g417`
-note[OPT0097]: 120 roots rebuffered, 691 kept, 0 trees above `opt.buffer.dp_sinks` = 64 (0 of them rebuffered), 56 nets left out for other reasons; 1 buffers out, 63 in; largest gains in the slack frame: `n287` 499.5 ps, `qn4` 227.8 ps, `qn10` 226.3 ps, `qn21` 220.3 ps, `qn7` 215.5 ps, `qn14` 213.9 ps, `qn5` 210.5 ps, `qn16` 209.6 ps, `qn15` 208.3 ps, `qn22` 207.1 ps
-✓ legalize  place.lg.disp.max 8 951.42  place.hpwl.dbu 15 567 972.50
+note[OPT0097]: 124 roots rebuffered, 715 kept, 0 trees above `opt.buffer.dp_sinks` = 64 (0 of them rebuffered), 28 nets left out for other reasons; 1 buffers out, 67 in; largest gains in the slack frame: `n287` 499.5 ps, `qn4` 227.8 ps, `qn10` 226.3 ps, `qn21` 220.3 ps, `qn7` 215.5 ps, `qn14` 213.9 ps, `qn5` 210.5 ps, `qn16` 209.6 ps, `qn15` 208.3 ps, `qn22` 207.1 ps
+✓ legalize  place.lg.disp.max 8 951.42  place.hpwl.dbu 15 576 952.50
 ✓ wns.after
-note[APP1316]: after: WNS -220 ps, TNS -1229 ps
+note[APP1316]: after: WNS -220 ps, TNS -1228 ps
 27 repeated diagnostics not shown; all are in the run record
 ```
 
-The step rebuilt 119 trees (`OPT0097`) and kept 693. The result is better. The worst slack rises from -695 ps to -313 ps and the TNS from -7435 ps to -2311 ps, and the legaliser moves a cell up to 6.5 micrometres to make room for the new buffers. This does not hold for every design: run it as above and keep it only if the slack gets better. In a session, `undo` takes the step back.
+The step rebuilt 124 trees (`OPT0097`) and kept 715. The result is better. The worst slack rises from -695 ps to -313 ps and the TNS from -7435 ps to -2311 ps, and the legaliser moves a cell up to 6.5 micrometres to make room for the new buffers. This does not hold for every design: run it as above and keep it only if the slack gets better. In a session, `undo` takes the step back.
 
 The design page [Buffering and repair](/design/frontend-and-synthesis/timing-driven/sizing-and-buffering/) has the methods and the measurements.
 </GuideSection>
@@ -567,7 +567,7 @@ note[TIM0425]: 2684 arcs and output edges have no CCS current waveform in the li
 note[TIM0436]: 18 nets have a driver waveform read below the first load point of the library and continued linearly; first: ra[3], ra[4], ra[5]
 note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
 note[OPT0088]: 1 nets need more than one stage of `sky130_fd_sc_hd__buf_16`; the 1 of the largest load: `rst_n`: 52 sinks, 188.552 fF, the pin load 188.55200000000005 fF is above the limit 57.232 fF
-note[OPT0005]: net `rst_n`: 4 buffers in 1 levels, 8.764 fF left on the driver
+note[OPT0005]: net `rst_n`: 4 buffers in 1 levels, 8.764 fF of pin load left on the driver
 note: 69 more SYN0005 in the run record
 note: 12 more TIM0304 in the run record
 note: 1 more TIM0307 in the run record
@@ -731,7 +731,7 @@ note[TIM0425]: 2684 arcs and output edges have no CCS current waveform in the li
 note[TIM0436]: 26 nets have a driver waveform read below the first load point of the library and continued linearly; first: ra[0], ra[1], ra[2]
 note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
 note[OPT0088]: 1 nets need more than one stage of `sky130_fd_sc_hd__buf_16`; the 1 of the largest load: `rst_n`: 52 sinks, 188.552 fF, the pin load 188.55200000000005 fF is above the limit 57.232 fF
-note[OPT0005]: net `rst_n`: 4 buffers in 1 levels, 8.764 fF left on the driver
+note[OPT0005]: net `rst_n`: 4 buffers in 1 levels, 8.764 fF of pin load left on the driver
 note: 39 more SYN0005 in the run record
 note: 12 more TIM0304 in the run record
 note: 1 more TIM0307 in the run record
