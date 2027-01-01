@@ -1,0 +1,98 @@
+# RUN: bit(legalize_dff{flops=["plain"], gating=true, holds=4})
+# MUTATE: legalize_dff.hold_below_min_width
+sc.bit 1
+module "top" {
+  %1 = input "clk" 0
+  %2 = input "s" 0
+  %3 = input "t" 0
+  %4 = input "x" 0
+  %5 = input "x" 1
+  %6 = input "x" 2
+  %7 = input "x" 3
+  %8 = input "x" 4
+  %9 = input "x" 5
+  %10 = input "x" 6
+  %11 = and %2, %32
+  %12 = and ~%2, %4
+  %13 = and ~%11, ~%12
+  %14 = and %2, %33
+  %15 = and ~%2, %5
+  %16 = and ~%14, ~%15
+  %17 = and %2, %34
+  %18 = and ~%2, %6
+  %19 = and ~%17, ~%18
+  %20 = and %2, %35
+  %21 = and ~%2, %7
+  %22 = and ~%20, ~%21
+  %23 = and %3, %36
+  %24 = and ~%3, %8
+  %25 = and ~%23, ~%24
+  %26 = and %3, %37
+  %27 = and ~%3, %9
+  %28 = and ~%26, ~%27
+  %29 = and %3, %38
+  %30 = and ~%3, %10
+  %31 = and ~%29, ~%30
+  %32 = dff "q[0]" clk %1 d ~%13
+  %33 = dff "q[1]" clk %1 d ~%16
+  %34 = dff "q[2]" clk %1 d ~%19
+  %35 = dff "q[3]" clk %1 d ~%22
+  %36 = dff "q[4]" clk %1 d ~%25
+  %37 = dff "q[5]" clk %1 d ~%28
+  %38 = dff "q[6]" clk %1 d ~%31
+  output "q" 0 %32
+  output "q" 1 %33
+  output "q" 2 %34
+  output "q" 3 %35
+  output "q" 4 %36
+  output "q" 5 %37
+  output "q" 6 %38
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "top" {
+# CHECK-NEXT:   %1 = input "clk" 0
+# CHECK-NEXT:   %2 = input "s" 0
+# CHECK-NEXT:   %3 = input "t" 0
+# CHECK-NEXT:   %4 = input "x" 0
+# CHECK-NEXT:   %5 = input "x" 1
+# CHECK-NEXT:   %6 = input "x" 2
+# CHECK-NEXT:   %7 = input "x" 3
+# CHECK-NEXT:   %8 = input "x" 4
+# CHECK-NEXT:   %9 = input "x" 5
+# CHECK-NEXT:   %10 = input "x" 6
+# CHECK-NEXT:   %11 = and %2, %32
+# CHECK-NEXT:   %12 = and ~%2, %4
+# CHECK-NEXT:   %13 = and ~%11, ~%12
+# CHECK-NEXT:   %14 = and %2, %33
+# CHECK-NEXT:   %15 = and ~%2, %5
+# CHECK-NEXT:   %16 = and ~%14, ~%15
+# CHECK-NEXT:   %17 = and %2, %34
+# CHECK-NEXT:   %18 = and ~%2, %6
+# CHECK-NEXT:   %19 = and ~%17, ~%18
+# CHECK-NEXT:   %20 = and %2, %35
+# CHECK-NEXT:   %21 = and ~%2, %7
+# CHECK-NEXT:   %22 = and ~%20, ~%21
+# CHECK-NEXT:   %23 = and %3, %36
+# CHECK-NEXT:   %24 = and ~%3, %8
+# CHECK-NEXT:   %25 = and ~%23, ~%24
+# CHECK-NEXT:   %26 = and %3, %37
+# CHECK-NEXT:   %27 = and ~%3, %9
+# CHECK-NEXT:   %28 = and ~%26, ~%27
+# CHECK-NEXT:   %29 = and %3, %38
+# CHECK-NEXT:   %30 = and ~%3, %10
+# CHECK-NEXT:   %31 = and ~%29, ~%30
+# CHECK-NEXT:   %32 = dff "q[0]" clk %1 d %4 en ~%2
+# CHECK-NEXT:   %33 = dff "q[1]" clk %1 d %5 en ~%2
+# CHECK-NEXT:   %34 = dff "q[2]" clk %1 d %6 en ~%2
+# CHECK-NEXT:   %35 = dff "q[3]" clk %1 d %7 en ~%2
+# CHECK-NEXT:   %36 = dff "q[4]" clk %1 d ~%25
+# CHECK-NEXT:   %37 = dff "q[5]" clk %1 d ~%28
+# CHECK-NEXT:   %38 = dff "q[6]" clk %1 d ~%31
+# CHECK-NEXT:   output "q" 0 %32
+# CHECK-NEXT:   output "q" 1 %33
+# CHECK-NEXT:   output "q" 2 %34
+# CHECK-NEXT:   output "q" 3 %35
+# CHECK-NEXT:   output "q" 4 %36
+# CHECK-NEXT:   output "q" 5 %37
+# CHECK-NEXT:   output "q" 6 %38
+# CHECK-NEXT: }

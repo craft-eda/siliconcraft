@@ -18,7 +18,7 @@ use sc_kernel::determinism_check;
 use sc_pass::run_pass;
 use sc_synth::host::host_env;
 use sc_synth::{
-    BitSubject, Carriers, DffFault, FlopKind, LegalizeDff, LegalizeRefinement,
+    BitSubject, Carriers, DffFault, FlopKind, HoldEvidence, LegalizeDff, LegalizeRefinement,
     legalize_dff::illegal_controls,
 };
 
@@ -174,9 +174,9 @@ fn legalized_quick(ir: BitIr, carriers: Carriers) -> BitIr {
     );
     run_pass(
         &mut env,
-        &mut LegalizeDff::new(carriers),
+        &mut LegalizeDff::new(carriers.clone()),
         &mut s,
-        &sc_pass::NoCheck,
+        &LegalizeRefinement::new(carriers),
     )
     .unwrap();
     s.ir
@@ -238,4 +238,156 @@ fn the_check_of_the_runner_refuses_a_dropped_hold() {
     )
     .unwrap_err();
     assert_eq!(e.code().as_str(), "SYN0002", "{}", e.message);
+}
+
+/// `n` flops `q_b = rare ? q_b : x_b`, with `rare` the AND of `wide` inputs (a condition that a
+/// random pattern hits with probability `2^-wide`), and a second wide AND `other`.
+fn rare_holds(n: usize, wide: usize) -> (BitIr, Lit) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let clk = ir.add_input(m, "clk", 0).unwrap();
+    let inputs: Vec<Lit> = (0..2 * wide)
+        .map(|i| ir.add_input(m, "r", i as u32).unwrap())
+        .collect();
+    let all = |ir: &mut BitIr, ls: &[Lit]| {
+        ls.iter()
+            .fold(Lit::TRUE, |a, l| ir.and(m, a, *l, None).unwrap())
+    };
+    let rare = all(&mut ir, &inputs[..wide]);
+    let other = all(&mut ir, &inputs[wide..]);
+    for b in 0..n {
+        let x = ir.add_input(m, "x", b as u32).unwrap();
+        let (seq, q) = ir
+            .dff(
+                m,
+                DffSpec {
+                    clk,
+                    d: x,
+                    en: None,
+                    async_ctrl: None,
+                    sync_ctrl: None,
+                },
+                &format!("q{b}"),
+                None,
+            )
+            .unwrap();
+        let hold = ir.and(m, rare, q, None).unwrap();
+        let load = ir.and(m, rare.not(), x, None).unwrap();
+        let d = ir.and(m, hold.not(), load.not(), None).unwrap().not();
+        ir.set_seq_data(seq, d).unwrap();
+        ir.add_output(m, "o", b as u32, q).unwrap();
+    }
+    (ir, other)
+}
+
+fn subject(ir: BitIr) -> BitSubject {
+    BitSubject {
+        ir,
+        regions: DpRegionTable::default(),
+        libs: None,
+        tops: vec![],
+        kept: vec![],
+    }
+}
+
+/// The comparison on patterns does not see an error behind a condition that no pattern hits; the
+/// exact proof of the flops that took their holds does. The result is corrupted so that the new
+/// enable is also open when a second wide AND is 1, and the corrupted flop differs from the
+/// input only when both wide ANDs are 1 (probability `2^-80` on a pattern).
+#[test]
+fn an_error_behind_a_rare_condition_is_found_by_the_exact_proof() {
+    use sc_pass::{Check, Pass};
+    let carriers = Carriers::new(vec![FlopKind::default()]).with_clock_gate();
+    let (ir, other) = rare_holds(4, 40);
+    let before = subject(ir);
+    let mut after = before.clone();
+    let mut pass = LegalizeDff::new(carriers.clone()).with_holds(2);
+    let mut env = host_env("test");
+    let evidence = pass.run(&mut after, &mut env).unwrap();
+    assert_eq!(evidence.flops.len(), 4);
+    assert_eq!(pass.report.holds, 4);
+    let check = LegalizeRefinement::new(carriers);
+    // As the pass made it, the result is exact.
+    let ok = check.check(&before, &after, &evidence, &env, 256).unwrap();
+    assert!(ok.is_empty(), "{ok:?}");
+    // The planted error: the enable is open when `other` is 1 too.
+    let mut bad = after.clone();
+    let seq = evidence.flops[1];
+    let info = bad.ir.seq_info(seq);
+    let (m, _) = bad.ir.seq_live(seq).unwrap();
+    let closed = bad
+        .ir
+        .and(m, info.en.unwrap().not(), other.not(), None)
+        .unwrap();
+    bad.ir
+        .set_dff_controls(&[(seq, info.clk.unwrap(), Some(closed.not()))])
+        .unwrap();
+    // On patterns alone nothing shows it.
+    let none = HoldEvidence::default();
+    let blind = check.check(&before, &bad, &none, &env, 256).unwrap();
+    assert!(blind.is_empty(), "{blind:?}");
+    // The proof finds it, and names the flop.
+    let found = check.check(&before, &bad, &evidence, &env, 256).unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].what, "q1");
+}
+
+/// A gate at the bound of the walk is a leaf wherever it is read, so the result is exact at every
+/// bound, and the flops that met it are counted.
+#[test]
+fn a_small_bound_of_the_walk_leaves_the_result_exact() {
+    let carriers = Carriers::new(vec![FlopKind::default()]).with_clock_gate();
+    // Two flops with three stages each: `s1 ? q : (s2 ? q : (s3 ? q : x))`.
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let clk = ir.add_input(m, "clk", 0).unwrap();
+    let s: Vec<Lit> = (0..3).map(|i| ir.add_input(m, "s", i).unwrap()).collect();
+    for b in 0..2u32 {
+        let x = ir.add_input(m, "x", b).unwrap();
+        let (seq, q) = ir
+            .dff(
+                m,
+                DffSpec {
+                    clk,
+                    d: x,
+                    en: None,
+                    async_ctrl: None,
+                    sync_ctrl: None,
+                },
+                &format!("q{b}"),
+                None,
+            )
+            .unwrap();
+        let mut cur = x;
+        for sel in s.iter().rev() {
+            let on = ir.and(m, *sel, q, None).unwrap();
+            let off = ir.and(m, sel.not(), cur, None).unwrap();
+            cur = ir.and(m, on.not(), off.not(), None).unwrap().not();
+        }
+        ir.set_seq_data(seq, cur).unwrap();
+        ir.add_output(m, "o", b, q).unwrap();
+    }
+    let mut last = None;
+    for bound in [1usize, 2, 3, 4, 5, 6, 8, 100] {
+        let mut st = subject(ir.clone());
+        let mut pass = LegalizeDff::new(carriers.clone())
+            .with_holds(2)
+            .with_visit_bound(bound);
+        run_pass(
+            &mut host_env("test"),
+            &mut pass,
+            &mut st,
+            &LegalizeRefinement::new(carriers.clone()),
+        )
+        .unwrap();
+        if bound == 100 {
+            assert_eq!((pass.report.holds, pass.report.holds_capped), (2, 0));
+        }
+        if bound <= 2 {
+            assert_eq!(pass.report.holds_capped, pass.report.holds, "bound {bound}");
+        }
+        // More bound never finds fewer holds.
+        assert!(last.is_none_or(|l| pass.report.holds >= l), "bound {bound}");
+        last = Some(pass.report.holds);
+    }
 }

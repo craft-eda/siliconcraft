@@ -243,13 +243,11 @@ fn legalize_step(ctx: &mut Ctx, subject: &mut BitSubject) -> Result<bool, Diagno
     if gate_knobs.data_holds {
         pass = pass.with_holds(u32::try_from(gate_knobs.min_width).unwrap_or(u32::MAX));
     }
-    run_pass(
-        &mut ctx.env,
-        &mut pass,
-        subject,
-        &LegalizeRefinement::new(carriers),
-    )
-    .map(|_| ())?;
+    let check = LegalizeRefinement::new(carriers);
+    run_pass(&mut ctx.env, &mut pass, subject, &check)?;
+    for d in check.take_open() {
+        ctx.env.emit(d);
+    }
     Ok(pass.report.enables + pass.report.resets + pass.report.holds > 0)
 }
 
@@ -413,7 +411,7 @@ impl Command<Ctx> for RemoveUnreadCmd {
             "SYN0001", "SYN0002", "SYN0005", "SYN0006", "SYN0601", "SYN0602", "SYN0603", "SYN0604",
             "SYN0605", "SYN0606", "SYN0607", "SYN0608", "SYN0901", "SYN0902", "SYN0903", "SYN0904", "SYN0905", "SYN0906", "SYN0907", "SYN0908",
             "SYN0909", "SYN0910", "SYN0911", "SYN0912", "SYN0913", "SYN0914", "SYN0915", "SYN0132", "SYN0133", "SYN1721", "SYN1722", "SYN1723", "WRD0140",
-            "SYN0130", "SYN0139", "SYN0916", "SYN0948", "SYN1101", "SYN1102", "SYN1103", "SYN1119", "SYN1123", "SYN1124", "SYN1125", "SYN1120", "SYN1121", "SYN0110", "SYN1116", "APP1002",
+            "SYN0130", "SYN0139", "SYN0145", "SYN0916", "SYN0948", "SYN1101", "SYN1102", "SYN1103", "SYN1119", "SYN1123", "SYN1124", "SYN1125", "SYN1120", "SYN1121", "SYN0110", "SYN1116", "APP1002",
         ])
         .with_undoable(true)
         .with_cancellable(true)
