@@ -1084,6 +1084,8 @@ fn build(
             match (cls[lo], reset) {
                 (Class::Reset(_) | Class::Load, Some(r)) => {
                     let v = reset_value(&mut bm.ctx, &cls[lo..hi], *loads, lo)?;
+                    let reads = loads.map(|s| (bm.ctx.module.regs.len(), s));
+                    bm.reset_reads.extend(reads);
                     if cls[lo..hi].contains(&Class::Load) {
                         bm.loaded.push(Loaded {
                             reg: bm.ctx.module.regs.len(),

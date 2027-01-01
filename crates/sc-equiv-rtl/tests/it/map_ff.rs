@@ -21,7 +21,9 @@ use sc_equiv_model::ir::{Bit4, Bits4, Dir, Edge, Level, Model, Module, Op, SigId
 use sc_equiv_model::rules::{Mutation, Rules};
 use sc_equiv_model::seq::{ClockSpec, clock_nets_with, one_clock};
 use sc_equiv_model::verify::verify;
-use sc_equiv_rtl::codes::{EQV0101, EQV0112, EQV0121, EQV0126, EQV0154, EQV0155, EQV0156};
+use sc_equiv_rtl::codes::{
+    EQV0101, EQV0112, EQV0121, EQV0122, EQV0126, EQV0154, EQV0155, EQV0156, EQV0191,
+};
 use sc_equiv_rtl::json::read;
 use sc_equiv_rtl::map::proc_ff::SUPPORTED;
 
@@ -584,6 +586,16 @@ fn mutation_reset_follows_input_is_caught() {
 fn mutation_reset_reads_one_instance_is_caught() {
     assert!(map_with_mutation("ff_rst_port_varies", Mutation::ResetReadsOneInstance).is_ok());
     assert!(map_with_mutation("ff_rst_nonconst", Mutation::ResetReadsOneInstance).is_err());
+}
+
+/// A reset branch reads what it loads: a variable that only it reads is no unread variable. Dropped it would be a
+/// reset value of x, which every reset value of the netlist agrees with.
+#[test]
+fn a_variable_that_only_a_reset_branch_reads_is_read() {
+    let d = err("ff_rst_init");
+    assert_eq!(d[0].code(), EQV0191, "{}", msgs(&d));
+    let d = err("ff_rst_latch");
+    assert_eq!(d[0].code(), EQV0122, "{}", msgs(&d));
 }
 
 /// A variable that a constant drives has one value (10.3.2), so it is a constant reset value.

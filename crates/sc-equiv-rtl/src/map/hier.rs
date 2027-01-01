@@ -441,6 +441,9 @@ pub struct BodyMap<'a> {
     pub(super) shared: BTreeMap<NodeId, Vec<proc_ff::Writer>>,
     /// The registers whose reset value is a signal of this body.
     pub(super) loaded: Vec<reset::Loaded>,
+    /// For each register with an asynchronous reset the signal that the reset branch assigns to its variable: what
+    /// the branch reads, also where the reset value is folded to a constant.
+    pub(super) reset_reads: Vec<(usize, SigId)>,
 }
 
 /// A continuous assignment that drives a piece: the `Assignment` node and the path of its
@@ -513,6 +516,7 @@ impl<'a> BodyMap<'a> {
             outer: BTreeSet::new(),
             shared: BTreeMap::new(),
             loaded: Vec::new(),
+            reset_reads: Vec::new(),
         }
     }
 
@@ -591,6 +595,11 @@ impl<'a> BodyMap<'a> {
                 d.extend(r.async_rst.iter().map(|(s, _, _)| *s));
             }
         }
+        for (r, s) in &self.reset_reads {
+            if let Some(d) = m.regs.get(*r).and_then(|r| deps.get_mut(r.q.index())) {
+                d.push(*s);
+            }
+        }
         for l in &m.latches {
             if let Some(d) = deps.get_mut(l.q.index()) {
                 d.extend([l.en, l.d]);
@@ -665,6 +674,7 @@ impl<'a> BodyMap<'a> {
             read.extend(r.sync_rst.iter().map(|(s, _)| *s));
             read.extend(r.async_rst.iter().map(|(s, _, _)| *s));
         }
+        read.extend(self.reset_reads.iter().map(|(_, s)| *s));
         for l in &m.latches {
             read.extend([l.en, l.d]);
         }
