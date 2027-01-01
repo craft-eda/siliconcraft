@@ -692,6 +692,24 @@ struct Compared {
     is_equal: bool,
 }
 
+/// Elements that most of the time have the same bits as those of `like`, each weak or strong.
+fn near(gen_: &mut Gen, like: &str, few: &[&str]) -> String {
+    let other = |c: char| match c {
+        '0' => 'L',
+        'L' => '0',
+        '1' => 'H',
+        'H' => '1',
+        c => c,
+    };
+    let all = like.chars();
+    all.map(|c| match gen_.below(6) {
+        0..=2 => c.to_string(),
+        3 | 4 => other(c).to_string(),
+        _ => gen_.one(few),
+    })
+    .collect()
+}
+
 /// A comparison of `x` with a constant of any elements. `x` is a variable that an input chooses
 /// between constants, or a signal that has its initial value in the bits that nothing drives.
 fn compared(seed: u64) -> Compared {
@@ -703,25 +721,8 @@ fn compared(seed: u64) -> Compared {
         |gen_: &mut Gen, n: usize| -> String { (0..n).map(|_| gen_.one(&few[..kinds])).collect() };
     let bit = |a: usize, i: usize| if a >> i & 1 == 1 { "1" } else { "0" };
     let first = literal(&mut gen_, 2);
-    // Most of the time the bits are the same.
-    let near = |gen_: &mut Gen, of: &str| -> String {
-        let other = |c: char| match c {
-            '0' => "L".to_owned(),
-            'L' => "0".to_owned(),
-            '1' => "H".to_owned(),
-            'H' => "1".to_owned(),
-            c => c.to_string(),
-        };
-        let all = of.chars();
-        all.map(|c| match gen_.below(6) {
-            0..=2 => c.to_string(),
-            3 | 4 => other(c),
-            _ => gen_.one(&few[..kinds]),
-        })
-        .collect()
-    };
-    let second = near(&mut gen_, &first);
-    let right = near(&mut gen_, &first);
+    let second = near(&mut gen_, &first, &few[..kinds]);
+    let right = near(&mut gen_, &first, &few[..kinds]);
     let (i, j) = (gen_.below(2), gen_.below(2));
     let (at, other) = (usize::from(i == 0), usize::try_from(j).unwrap());
     // `value` with the element with index `i` from `part`.
@@ -746,13 +747,7 @@ fn compared(seed: u64) -> Compared {
             "",
             format!("x := \"{first}\"; if a(0) then x({i}) := '{part}'; end if;"),
             (0..4)
-                .map(|a| {
-                    if a & 1 == 1 {
-                        with(&first, part)
-                    } else {
-                        first.clone()
-                    }
-                })
+                .map(|a| [&first, &with(&first, part)][a & 1].clone())
                 .collect(),
         ),
         3 => (
@@ -766,15 +761,7 @@ fn compared(seed: u64) -> Compared {
                 "case a is when \"01\" => x := \"{first}\"; when \"10\" => x := \"{second}\";
                  when others => x := \"{first}\"; end case;"
             ),
-            (0..4)
-                .map(|a| {
-                    if a == 2 {
-                        second.clone()
-                    } else {
-                        first.clone()
-                    }
-                })
-                .collect(),
+            [&first, &first, &second, &first].map(Clone::clone).to_vec(),
         ),
         5 => (first.as_str(), String::new(), vec![first.clone(); 4]),
         _ => (
