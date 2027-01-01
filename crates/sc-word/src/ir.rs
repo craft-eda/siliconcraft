@@ -2235,7 +2235,7 @@ impl WordIr {
             OpKind::Const => self.const_bits(op) == o.const_bits(op),
             // The attribute of a macc is a place in the constant pool: compare the terms.
             OpKind::Macc => self.macc_words(op) == o.macc_words(op),
-            OpKind::Inst | OpKind::Reg | OpKind::Latch | OpKind::ClockGate => {
+            OpKind::Inst | OpKind::Reg | OpKind::Latch | OpKind::ClockGate | OpKind::Memory => {
                 let (a, b) = (self.op_attr(op), o.op_attr(op));
                 a[0] == b[0] && self.str(StrId::new(a[1])) == o.str(StrId::new(b[1]))
             }

@@ -147,7 +147,7 @@ impl WordIr {
                         let callee = module_map.get(a[0] as usize).copied().unwrap_or(NONE);
                         [callee, out.intern(self.str(StrId::new(a[1])))]
                     }
-                    OpKind::Reg | OpKind::Latch | OpKind::ClockGate => {
+                    OpKind::Reg | OpKind::Latch | OpKind::ClockGate | OpKind::Memory => {
                         let a = self.op_attr(op);
                         [a[0], out.intern(self.str(StrId::new(a[1])))]
                     }
@@ -405,6 +405,38 @@ mod tests {
         with_dead.modules_alive.set(dead.raw(), false);
         assert_eq!(with_dead.modules().len(), 1);
         assert!(structurally_equal(&clean, &with_dead));
+    }
+
+    const MEMORY: &str = "sc.word 1\nmodule \"m\" {\n  %0 = input \"a\" : i1\n  %1 = memory \"ram[0:1][3:0]\" : !array<2 x i4>\n  %2 = read_port %1, %0 : i4\n  output \"q\" %2\n}\n";
+
+    /// The name of a memory is compared by its text: two texts that differ only in it put the
+    /// two names in the same row of their string pools.
+    #[test]
+    fn a_memory_with_another_name_is_seen() {
+        let a = read(MEMORY);
+        let b = read(&MEMORY.replace("\"ram[", "\"rom["));
+        assert!(!a.content_eq(&b));
+        assert!(!structurally_equal(&a, &b));
+        assert!(a.content_eq(&read(MEMORY)));
+    }
+
+    /// The copy gives a memory its name, also when a killed op left strings in the pool that
+    /// the copy does not have.
+    #[test]
+    fn compacting_keeps_the_name_of_a_memory() {
+        let mut ir = WordIr::new();
+        let m = ir.add_module("m").unwrap();
+        let memory = |name| OpSpec::Memory {
+            name,
+            rows: 2,
+            width: 4,
+        };
+        let dead = ir.add_op(m, memory("old[0:1][3:0]"), None, None).unwrap();
+        ir.add_op(m, memory("ram[0:1][3:0]"), None, None).unwrap();
+        ir.kill_op(dead).unwrap();
+        let copy = ir.compacted().unwrap();
+        let [_, name] = copy.op_attr(OpId::new(0));
+        assert_eq!(copy.str(StrId::new(name)), "ram[0:1][3:0]");
     }
 
     /// The role is not in the text, so a golden copy equals the working value.
