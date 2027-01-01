@@ -10,8 +10,9 @@ use sc_frontend::exchange::model::{
 };
 
 use super::expr::{Node, Val};
-use super::shape::{Class, LOGIC_ANY, LOGIC_ONE, LOGIC_WEAK, LOGIC_ZERO, Shape};
+use super::shape::Shape;
 use super::{Adapter, R, Stop, index};
+use crate::vhdl::{Class, Dim, LOGIC_ANY, LOGIC_ONE, LOGIC_WEAK, LOGIC_ZERO};
 
 impl Adapter<'_> {
     pub(super) fn process(&mut self, process: &Process) -> R<()> {
@@ -219,7 +220,7 @@ impl Adapter<'_> {
                         if matching || shape == logic {
                             return self.refuse(span, "range of std_ulogic as a choice");
                         }
-                        let dim = super::shape::Dim::of(range).or_else(|e| self.refuse(span, e))?;
+                        let dim = Dim::of(range).or_else(|e| self.refuse(span, e))?;
                         if dim.len > 0 {
                             let (low, high) = (dim.left.min(dim.right), dim.left.max(dim.right));
                             let mut bound = |v: i32| {

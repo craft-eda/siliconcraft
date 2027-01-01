@@ -5,39 +5,18 @@
 //! syntax tree of the design entity says which there are.
 
 use downto::design::{RegionKind, SourceSpan, SpanId};
-use downto::{Kind, SourceId, SyntaxKind, SyntaxNode};
+use downto::{SyntaxKind, SyntaxNode};
 use std::collections::BTreeMap;
 use std::ops::Range;
 
 use super::Adapter;
-use crate::regions::{Directive, directive};
+use crate::regions;
 
 impl Adapter<'_> {
-    /// Reports the comments that switch the text after them off: `downto` reads that text, so
-    /// what it declares and drives would be in the design.
+    /// Reports the directives that switch text off.
     pub(super) fn scan_directives(&mut self) {
-        for (i, source) in self.sources.iter().enumerate() {
-            let lexed = downto::lex(downto::Source {
-                id: SourceId(super::index(i)),
-                text: source.text,
-            });
-            for token in lexed.tokens {
-                if token.kind != Kind::Comment {
-                    continue;
-                }
-                let text = source
-                    .text
-                    .get(token.span.range.clone())
-                    .unwrap_or_default();
-                if let Some(Directive::Off(_)) = directive(text) {
-                    let start = token.span.range.start;
-                    self.report_at(
-                        &source.path.into(),
-                        start..start + text.trim_end().len(),
-                        "translate_off directive: not in downto".to_owned(),
-                    );
-                }
-            }
+        for found in self.sources.iter().flat_map(regions::unskipped) {
+            self.report_at(&found.path, found.range, found.construct);
         }
     }
 

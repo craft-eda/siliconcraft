@@ -5,17 +5,10 @@ use downto::design::{self, DeclarationId, ExprId, Segment, SpanId, TypeKind, Una
 use sc_frontend::exchange::model::{BinOp, UnaryOp as XUnary};
 
 use super::expr::{MAX_WIDTH, MAYBE, Node, Val};
-use super::ops::{Logic, Relation, Shift, resized};
-use super::shape::{Class, Dim, LOGIC_ZERO, Shape};
+use super::ops::{Logic, resized};
+use super::shape::Shape;
 use super::{Adapter, R, Stop};
-
-/// The operators that divide.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Quotient {
-    Div,
-    Rem,
-    Mod,
-}
+use crate::vhdl::{Class, Dim, LOGIC_ZERO, Numeric, Quotient, Relation, Shift, relation};
 
 /// The logical operator that an operator symbol names.
 fn logic(name: &str) -> Option<Logic> {
@@ -42,38 +35,12 @@ fn reduction(name: &str) -> Option<XUnary> {
     })
 }
 
-/// The relation of an operator symbol, and whether it is a matching one.
-fn relation(name: &str) -> Option<(Relation, bool)> {
-    let symbol = name.strip_prefix('"')?.strip_suffix('"')?;
-    let (matching, symbol) = symbol
-        .strip_prefix('?')
-        .map_or((false, symbol), |s| (true, s));
-    let relation = match symbol {
-        "=" => Relation::Eq,
-        "/=" => Relation::Ne,
-        "<" => Relation::Lt,
-        "<=" => Relation::Le,
-        ">" => Relation::Gt,
-        ">=" => Relation::Ge,
-        _ => return None,
-    };
-    Some((relation, matching))
-}
-
 /// The length and sign of a vector.
 fn vector(val: &Val) -> Option<(u32, bool)> {
     match val.shape {
         Shape::Vector { dim, signed, .. } => Some((dim.len, signed)),
         _ => None,
     }
-}
-
-/// Which package an operation of `numeric_std` or `numeric_bit` is of. `numeric_bit` has the
-/// same operations on `bit`; only the differences ask for it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Numeric {
-    Std,
-    Bit,
 }
 
 /// `1 to n`, the index range of most results of `std_logic_1164`.

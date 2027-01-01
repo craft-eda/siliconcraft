@@ -5,12 +5,13 @@ description: The VHDL library downto, linked in-process.
 
 Layer 2. It depends on `sc-frontend` of the same layer, whose exchange it writes.
 
-`sc-downto` links the VHDL library `downto` and runs its `design` stage on VHDL-2008 sources for one top entity.
+`sc-downto` links the VHDL library `downto` and runs it on VHDL-2008 sources for one top entity.
 
 - `elaborate` returns the library, entity and architecture of the top unit, its ports with their modes, and the warnings and notes (`Top`).
 - `exchange` returns the whole design as the exchange that [sc-frontend](/crates/sc-frontend/) lowers to Word IR. It has the conventions of the GHDL worker ([sc-ghdl](/crates/sc-ghdl/)): types, names, encodings and the notes on them.
+- `word` returns the whole design as Word IR, without an exchange (`Elaborated`), with the findings of `downto` and the notes of the lowering.
 
-Both take `Options`:
+All take `Options`:
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -23,19 +24,20 @@ A region is the text from `-- synthesis translate_off` to `-- synthesis translat
 - The region has spaces in the place of its text, so every line, column and byte offset stays as it is.
 - Any other directive in a region is skipped text: a second start does not nest.
 - A start without its end, or an end without a start, is refused as `Unsupported` at the directive.
-- The words in a string literal or inside a longer comment are no directive. A block comment such as `/* pragma translate_off */` starts no region, and `exchange` refuses it.
+- The words in a string literal or inside a longer comment are no directive. A block comment such as `/* pragma translate_off */` starts no region, and `exchange` and `word` refuse it.
 
-Both return a `Failure` when there is no result:
+All return a `Failure` when there is no result:
 
 | `Failure` | Meaning |
 | --- | --- |
 | `Request` | The top entity or a source does not fit the request, or the language standard is not VHDL-2008. |
 | `Sources` | The sources have errors; every diagnostic of `downto` is in it. |
 | `Unsupported` | The design uses constructs that are not mapped; every use is in it, with its file and byte range. `elaborate` gives it only for a port of mode `linkage` of the top unit and for a directive without its other half. |
-| `Adapter` | The exchange breaks a rule of its format, a fault of this crate. Only `exchange` gives it. |
+| `Adapter` | The exchange breaks a rule of its format, or the lowering has no result and no reason; a fault of this crate. |
+| `Word` | The Word IR refuses an op, for example one that is too wide; its diagnostic is in it. Only `word` gives it. |
 | `Internal` | The frontend panicked, a fault of `downto` or of this crate; the text of the panic is in it. Or the system gave no thread to run it on. |
 
-Both run on a thread of their own with a stack of 256 MiB, so they need no deep stack of the caller, and a panic in them does not reach the caller. The panic hook of the process still runs. `downto` limits the nesting of expressions and statements, and the crate sets the limit of nested types and package instances to 4096 levels, which fit this stack. A deeper one has the warning `DT0408` and no value. There is no limit on the work of a call as a whole.
+All run on a thread of their own with a stack of 256 MiB, so they need no deep stack of the caller, and a panic in them does not reach the caller. The panic hook of the process still runs. `downto` limits the nesting of expressions and statements, and the crate sets the limit of nested types and package instances to 4096 levels, which fit this stack. A deeper one has the warning `DT0408` and no value. There is no limit on the work of a call as a whole.
 
 No command uses the crate. VHDL designs are read through `sc-ghdl` and `sc-frontend`. It has no codes.
 
@@ -94,5 +96,47 @@ Delays, concurrent assertions and attributes other than `keep` have no effect on
 - expressions nested deeper than 256 levels and modules for which more than 4194304 expressions are made
 
 The lowering refuses two uses that `exchange` maps: a concurrent assignment to an element at a computed index (`RTL0229`), and `'Z'` in a conditional or selected assignment (`RTL0201`), since a procedure is no tri-state driver.
+
+## What `word` maps
+
+`word` starts from the word stage of `downto`, in which each part of a signal has one item that drives it: an assignment, a register, a latch or a three-state driver. Variables, loops, conditions and calls of user subprograms are gone there; the value of an item is one expression.
+
+| VHDL | Word IR |
+| --- | --- |
+| Design entity with its generics | One module with the name of the entity, after those it instantiates |
+| Port of mode `in`; `out` or `buffer` | `input`; `output` |
+| Port of a record or of an array of vectors | One port for each packed part, with `.field` and `[index]` in the name |
+| Signal | No op: a read gives the value of what drives it, and its initial value has no effect (note). Bits that nothing drives keep the initial value, and are undefined without one (note) |
+| Types | Flat bits with the widths of `exchange`. In an array of bits the element on the left is the highest; in any other array it is the lowest, as is the first element of a record |
+| Process or assignment without a clock | Expressions: `if` is a `mux`; a `case` with several alternatives is a `onehot_mux` |
+| Index that is not static | `array_get`, or a shift for an element of a vector |
+| Predefined operators, `std_logic_1164`, `numeric_std`, `numeric_bit` | Ops, with the meaning of the package body |
+
+An op has the place of its expression in the sources of the caller. An expression in a bundled package has that of the call.
+
+A static metavalue has the meaning that IEEE 1076-2008, 16.8.2.4 gives it:
+
+- `=` with one is false and `/=` is true, whatever the other elements are. The comparison has a note (`NoteKind::Comparison`).
+- An order, a logical, arithmetic or shift operation of one and a value that is not static is refused.
+- A choice with one never occurs.
+- Concatenations, conversions, slices, `resize` and static shifts keep it.
+- Assigned to a signal it is an undefined value. A `'Z'` that gets to a signal where no three-state driver is, also through a choice, an index or `to_x01z`, is refused.
+- `to_x01` and its kind give `'X'` for one; `to_x01z` keeps `'Z'` and `to_ux01` keeps `'U'`. `to_integer` gives 0 for a vector with one (note).
+- In `?=`, `?/=`, `std_match` and `case?` a `'-'` matches any value.
+
+A static `'L'` or `'H'` is a value of its own for `=`, and 0 or 1 in every operation that computes. A value that the hardware chooses, such as `'H'` in one branch of an `if` and `'1'` in the other, has the bits 0 and 1 only. So has a signal with a weak initial value that nothing drives. A comparison of such a value with `'L'` or `'H'` is refused, unless another element decides it, also where every branch gives the same constant of `'0'`, `'1'`, `'L'` and `'H'`.
+
+A division by a constant 0 has an undefined result (note). The wait before the first run of a process has no effect (note).
+
+`word` refuses, with the construct and its place:
+
+- registers, latches, three-state drivers and variables that keep their value
+- instances, blocks with ports, `inout` ports, drivers of signals of a package
+- every refusal of the word stage of `downto`, with its code (`DT0700` and up) and its reason
+- signals with several drivers, with a resolution function of the user, forced signals, the attributes `keep` and `foreign`
+- a comparison of two values with the same metavalue at one place and a driven element at another, and one of a weak value with a driven element
+- a case with a choice of `'L'` or `'H'` without that of `'0'` or `'1'`
+- slices with bounds that are not static, `**` but for a power of two, predefined `sla` and `sra`, an integer divided by a `signed`, aggregates of arrays of several dimensions
+- the types that `exchange` refuses
 
 Design page: [RTL frontend](/design/frontend-and-synthesis/rtl-frontend/).

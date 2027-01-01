@@ -2,20 +2,26 @@
 //!
 //! [`elaborate`] analyses VHDL-2008 sources (IEEE Std 1076-2008), elaborates one top entity
 //! with the `design` stage of `downto` and returns the name and the ports of the top unit.
-//! [`exchange`] gives the whole design as the exchange that `sc-frontend` lowers to Word IR.
-//! Both run on a thread of their own, and a panic there is a [`Failure::Internal`].
+//! [`exchange`] gives the whole design as the exchange that `sc-frontend` lowers to Word IR, and
+//! [`word`] gives its Word IR from the `word` stage of `downto`. All run on a thread of their own,
+//! and a panic there is a [`Failure::Internal`].
 
 mod adapter;
 mod guard;
+mod lower;
 mod regions;
+mod vhdl;
 
 use downto::SourceId;
 pub use downto::api::{Diagnostic, Severity};
 use downto::api::{ElabRequest, FIRST_BUNDLED_FILE, Session};
 use downto::design::Design;
 pub use downto::design::Mode;
+use downto::word::WordLimits;
+use sc_api::diag::Diagnostic as WordFault;
 use sc_frontend::exchange::Exchange;
 pub use sc_frontend::ghdl::VhdlStd;
+use sc_word::{WModuleId, WordIr};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -91,19 +97,66 @@ pub struct Top {
     pub findings: Vec<Finding>,
 }
 
-/// Why there is no top unit.
+/// The Word IR of an elaborated design.
+#[derive(Debug)]
+pub struct Elaborated {
+    /// One module for each unit of the design, a unit after those it instantiates.
+    pub ir: WordIr,
+    /// The module of the top entity.
+    pub top: WModuleId,
+    /// The warnings and notes of `downto`.
+    pub findings: Vec<Finding>,
+    /// What the lowering found, in the order of the sources.
+    pub notes: Vec<Note>,
+}
+
+/// A remark on how a construct is lowered.
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Note {
+    /// What it is about.
+    pub kind: NoteKind,
+    /// The remark in words.
+    pub message: String,
+    /// The path of the file, one of the caller's.
+    pub path: Arc<str>,
+    /// The bytes of the construct in the text of the file.
+    pub range: Range<usize>,
+}
+
+/// What a [`Note`] is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum NoteKind {
+    /// The encoding of an enumeration type.
+    Encoding,
+    /// A construct that is not hardware and is left out: a delay, an assertion, an attribute, the
+    /// initial value of a signal that is driven, or the wait before the first run of a process.
+    Ignored,
+    /// A signal is read and has bits that nothing drives and that have no initial value.
+    Undriven,
+    /// A static metavalue decides a comparison (IEEE 1076-2008 16.8.2.4.4).
+    Comparison,
+    /// A function of a package gives a number for a static metavalue.
+    Metavalue,
+    /// A division by a constant 0, whose result is undefined.
+    Division,
+}
+
+/// Why there is no result.
+#[derive(Clone, Debug, PartialEq)]
 pub enum Failure {
     /// The request does not fit the sources, for example a top entity that is not there.
     Request(String),
     /// The sources have errors: every diagnostic, warnings and notes included.
     Sources(Vec<Finding>),
-    /// The sources use constructs that have no place in the exchange yet: every use, so that
-    /// nothing is left out in silence. [`elaborate`] gives it only for a port of mode `linkage` of
+    /// The sources use constructs that have no form in the result: every use, so that nothing is
+    /// left out in silence. [`elaborate`] gives it only for a port of mode `linkage` of
     /// the top unit and for a directive of [`Options::translate_off`] without its other half.
     Unsupported(Vec<Unsupported>),
-    /// A fault of the adapter: its exchange breaks a rule of the format.
+    /// A fault of this crate: its exchange breaks a rule of the format, or a part of the design has
+    /// no result and no reason.
     Adapter(String),
+    /// The Word IR refuses an op, for example one that is too wide.
+    Word(WordFault),
     /// A fault inside the frontend, with the text of its panic, or no thread to run it on. It says
     /// nothing about the sources.
     Internal(String),
@@ -122,6 +175,9 @@ pub struct Unsupported {
 
 /// The refusal of a port that has no direction (IEEE 1076-2008 6.5.2).
 const LINKAGE: &str = "port of mode linkage";
+
+/// How the codes of the warnings begin that say what the word stage of `downto` refuses.
+const REFUSAL: &str = "DT07";
 
 /// Elaborates the entity `entity` of `library` from `sources`.
 ///
@@ -197,6 +253,47 @@ pub fn exchange(
     })
 }
 
+/// The Word IR of the design under the entity `entity` of `library`, from the word stage of
+/// `downto` and without an exchange.
+///
+/// # Errors
+///
+/// As for [`elaborate`]; [`Failure::Unsupported`] when `downto` refuses a part of the design or
+/// the design uses a construct that is not lowered, and [`Failure::Word`] when the Word IR refuses
+/// an op.
+pub fn word(
+    sources: &[Source<'_>],
+    library: &str,
+    entity: &str,
+    options: Options,
+) -> Result<Elaborated, Failure> {
+    read(sources, options, |sources| {
+        for source in sources {
+            adapter::offset(source.text.len())
+                .map_err(|e| Failure::Request(format!("{}: {e}", source.path)))?;
+        }
+        let report = session(sources, options.relaxed)?
+            .word(&ElabRequest::new(library, entity), WordLimits::default())
+            .map_err(Failure::Request)?;
+        let mut diagnostics = report.diagnostics;
+        if (diagnostics.iter()).any(|(_, d)| d.severity == Severity::Error) {
+            // With an error the word stage refuses every process for that reason.
+            diagnostics.retain(|(_, d)| !d.code.starts_with(REFUSAL));
+        }
+        let findings = without_error(diagnostics)?;
+        if report.design.top.is_none() {
+            return Err(Failure::Sources(findings));
+        }
+        let lowered = lower::lower(&report.design, &report.units, sources)?;
+        Ok(Elaborated {
+            ir: lowered.ir,
+            top: lowered.top,
+            findings,
+            notes: lowered.notes,
+        })
+    })
+}
+
 /// Runs `work` in [`guard::run`] on the sources as `options` says to read them.
 fn read<T: Send>(
     sources: &[Source<'_>],
@@ -245,6 +342,14 @@ fn design(
     entity: &str,
     relaxed: bool,
 ) -> Result<(Design, Vec<Finding>), Failure> {
+    let report = session(sources, relaxed)?
+        .design(&ElabRequest::new(library, entity))
+        .map_err(Failure::Request)?;
+    Ok((report.design, without_error(report.diagnostics)?))
+}
+
+/// A session of `downto` with the sources. The file id of a source is its position.
+fn session(sources: &[Source<'_>], relaxed: bool) -> Result<Session, Failure> {
     let mut session = Session::default();
     session.set_strict(!relaxed);
     session.set_max_nesting(guard::MAX_NESTING);
@@ -255,11 +360,12 @@ fn design(
             .ok_or_else(|| Failure::Request("too many source files".to_owned()))?;
         session.set_file(SourceId(id), source.path, source.library, source.text);
     }
-    let report = session
-        .design(&ElabRequest::new(library, entity))
-        .map_err(Failure::Request)?;
-    let findings: Vec<Finding> = report
-        .diagnostics
+    Ok(session)
+}
+
+/// The diagnostics of a report, which has no error among them.
+fn without_error(diagnostics: Vec<(Arc<str>, Diagnostic)>) -> Result<Vec<Finding>, Failure> {
+    let findings: Vec<Finding> = diagnostics
         .into_iter()
         .map(|(path, diagnostic)| Finding { path, diagnostic })
         .collect();
@@ -269,5 +375,5 @@ fn design(
     if failed {
         return Err(Failure::Sources(findings));
     }
-    Ok((report.design, findings))
+    Ok(findings)
 }

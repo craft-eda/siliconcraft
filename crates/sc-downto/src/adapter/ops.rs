@@ -6,8 +6,9 @@ use downto::design::{
 use sc_frontend::exchange::model::{BinOp, Expr, UnaryOp as XUnary};
 
 use super::expr::{DRIVEN, MAYBE, Node, Val, all_logic};
-use super::shape::{Class, Dim, LOGIC_ANY, LOGIC_ONE, LOGIC_WEAK, LOGIC_ZERO, Shape, part};
+use super::shape::{Shape, part};
 use super::{Adapter, Mark, R, Stop};
+use crate::vhdl::{Class, Dim, LOGIC_ANY, LOGIC_ONE, LOGIC_WEAK, LOGIC_ZERO, Relation, Shift};
 
 /// Why a comparison is refused.
 const UNSURE: &str = "comparison with a value that can be a metavalue";
@@ -18,17 +19,6 @@ const MAX_LEAVES: usize = 4096;
 /// A logical operator: the operation and whether its result is inverted.
 pub(super) type Logic = (BinOp, bool);
 
-/// An ordinary relation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Relation {
-    Eq,
-    Ne,
-    Lt,
-    Le,
-    Gt,
-    Ge,
-}
-
 impl Relation {
     fn op(self) -> BinOp {
         match self {
@@ -38,31 +28,6 @@ impl Relation {
             Self::Le => BinOp::Le,
             Self::Gt => BinOp::Gt,
             Self::Ge => BinOp::Ge,
-        }
-    }
-}
-
-/// A shift or rotation. A negative number of places shifts the other way.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Shift {
-    Left,
-    Right,
-    /// To the left; the other way it is [`Shift::RightSigned`].
-    LeftSigned,
-    /// To the right with copies of the sign bit; the other way it is [`Shift::Left`].
-    RightSigned,
-    RotateLeft,
-    RotateRight,
-}
-
-impl Shift {
-    fn reversed(self) -> Self {
-        match self {
-            Self::Left => Self::Right,
-            Self::Right | Self::RightSigned => Self::Left,
-            Self::LeftSigned => Self::RightSigned,
-            Self::RotateLeft => Self::RotateRight,
-            Self::RotateRight => Self::RotateLeft,
         }
     }
 }

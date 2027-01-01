@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Layer 2, see `xtask/layers.toml`; same-layer exception: `sc-frontend`, for the exchange model and its check. Links the VHDL library `downto` in-process and runs its `design` stage for one top entity. `elaborate()` returns the names of the top unit and its ports with their modes (`Top`, `Port`). `exchange()` returns the design as an exchange (`src/adapter/`). Both take `Options`: the language standard, the relaxed rules and the regions to skip (`src/regions.rs`). Both return the reason that there is no result (`Failure`). Both run in `guard::run`, on a thread of their own with a stack of 256 MiB, and a panic there is a `Failure::Internal`. No command and no other crate uses it; VHDL is read through `sc-ghdl`.
+Layer 2, see `xtask/layers.toml`; same-layer exception: `sc-frontend`, for the exchange model and its check. Links the VHDL library `downto` in-process and runs it for one top entity. `elaborate()` returns the names of the top unit and its ports with their modes (`Top`, `Port`). `exchange()` returns the design as an exchange, from the `design` stage (`src/adapter/`). `word()` returns it as Word IR, from the `word` stage and without an exchange (`src/lower/`). All take `Options`: the language standard, the relaxed rules and the regions to skip (`src/regions.rs`). All return the reason that there is no result (`Failure`). All run in `guard::run`, on a thread of their own with a stack of 256 MiB, and a panic there is a `Failure::Internal`. No command and no other crate uses it; VHDL is read through `sc-ghdl`.
 
 - `downto` is a git dependency pinned to a rev in the workspace `Cargo.toml`. It brings its own STD and IEEE packages as text in the binary (notice in `THIRD-PARTY-NOTICES`).
 - Has no codes. A finding carries the diagnostic of `downto` with its `DT` code, and an unsupported use has its construct in words.
@@ -19,6 +19,18 @@ Layer 2, see `xtask/layers.toml`; same-layer exception: `sc-frontend`, for the e
 | `stmt` | concurrent assignments; refuses processes |
 | `scan` | attributes and directives, found in the syntax tree |
 
+| Module of `src/lower/` | Maps |
+| --- | --- |
+| `unit` | one unit to one module: the order of the work, ports, the place of each expression |
+| `survey` | what a unit has that is refused: refusals of `downto`, items of other kinds, instances, attributes |
+| `shape` | types to flat bits, values to cells, the packed parts of a port |
+| `nets` | signals: drivers, placeholders, undriven bits, the one replacement in the end |
+| `emit` | ops with places and constant folding, and the static elements of constants |
+| `expr`, `cases` | names, constants, aggregates, conversions, `select`, `case` |
+| `ops`, `packages` | predefined operators, operations of the IEEE packages |
+
+`src/vhdl.rs` has the facts that both ways use: logic values, index ranges, the operators by name.
+
 ## Invariants
 
 - A public function that calls `downto` or the adapter does all of it inside `guard::run`: a panic of the frontend must not reach the caller, and `downto` recurses once for each level of nested declarations. `guard::MAX_NESTING` is the limit, and the stack holds it (`deep.rs`).
@@ -29,4 +41,11 @@ Layer 2, see `xtask/layers.toml`; same-layer exception: `sc-frontend`, for the e
 - An operator of an IEEE package means what the body of the package computes, width and index range included (`Dim::up`, `Dim::down`, `Val::ranged`). `meaning.rs` checks each one against constants that `downto` evaluates; add a case with each new operator.
 - An expression of the exchange has one parent, so an operand that is used twice goes through `Adapter::once` and each further use through `Adapter::again`. Never map an operand a second time: the work would double at each level (`scaling.rs`).
 - `Val::logic` has the constant `std_ulogic` elements of a value, which its bits cannot hold. An operation that drops them must not give a value that a comparison could read as driven: `Adapter::call` marks such a result with `MAYBE` for a metavalue in an operand, and a comparison with `MAYBE` is refused. It does not do so for a weak value, so an operation that copies elements (a shift, a rotation, `resize`) sets `logic` itself.
+- `lower` takes what `downto` refuses from the report, never from its severity: a refusal is a warning there. A refusal, an unknown that is used and an item that is not an assignment are each an `Unsupported` with construct and place. `survey` lists them before an op is made, and a part that stops says why first (`Stop`).
+- `lower` builds the expressions of a unit in the order of `downto`, operands first, in one loop. Do not recurse over expressions or signals: a chain of them is as long as the source makes it (`word.rs`).
+- A signal is read through `Body::read` and driven through `Hole`s. The placeholders are replaced once, in `settle`. A signal that is in a cycle with itself is cut where its parts are read, so a ripple chain through one vector is no combinational cycle.
+- `Ops::cells` has the static elements of a value, for the rules of IEEE 1076-2008 16.8.2.4. Only `Ops::constant`, which takes a static value of the report, and a move of such constants make a static one. Any other constant counts as driven: the initial value of a signal (`Ops::driven`), what the hardware chooses (`Ops::mux`), a number (`Ops::bits`) and the value of a fold. So a constant of `'0'`, `'1'`, `'L'` and `'H'` without a mark has the value of its bits, and a comparison of it with a static weak value is refused. A metavalue has no bits, so its meaning is in the mark alone: make one only with `Ops::constant`. Do not read the bits of a constant as static elements. An operation that the rules call an error is refused, and a comparison that the rules decide gets a `NoteKind::Comparison`.
+- A `'Z'` must not get to a signal as an undefined bit: `Copied` says of each expression what of it a signal gets, and `no_off` refuses. A new operation that can give an element of an operand back counts as one that copies.
+- `Body::names` runs before the signals have values, so it makes no op.
+- The ports have the names of the exchange, so that the two ways give modules that pair by name.
 - The adapter looks at each source once and searches in sorted tables. A search of the whole file or unit for each item is quadratic.

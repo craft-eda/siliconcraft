@@ -6,14 +6,14 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use sc_downto::{Options, Source, exchange};
+use sc_downto::{Options, Source, exchange, word};
 use sc_frontend::lower::{LowerOptions, lower};
 use sc_word::{Bits, OpKind, StrId, ValueId, WordIr, eval_comb};
 use std::fmt::Write as _;
 
 /// The type of an input, with its width.
 #[derive(Clone, Copy, Debug)]
-enum In {
+pub(crate) enum In {
     Unsigned(u32),
     Signed(u32),
     Vector(u32),
@@ -28,7 +28,7 @@ use In::{BitVector, Boolean, Integer, Logic, Natural, Signed, Unsigned, Vector};
 
 /// The package that gives `unsigned` and `signed`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Package {
+pub(crate) enum Package {
     Std,
     Bit,
 }
@@ -123,7 +123,7 @@ impl In {
 
 /// How a result becomes `w` bits of `std_ulogic_vector`.
 #[derive(Clone, Copy, Debug)]
-enum Out {
+pub(crate) enum Out {
     /// `unsigned` or `signed`.
     Number,
     Vector,
@@ -151,6 +151,25 @@ impl Out {
     }
 }
 
+/// How the sources become Word IR.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Path {
+    Exchange,
+    /// From the word stage of `downto`.
+    Word,
+}
+
+const BOTH: &[Path] = &[Path::Exchange, Path::Word];
+
+impl Path {
+    fn lower(self, text: &str) -> WordIr {
+        match self {
+            Self::Exchange => lowered(text),
+            Self::Word => direct(text),
+        }
+    }
+}
+
 fn lowered(text: &str) -> WordIr {
     let source = Source {
         library: "work",
@@ -164,9 +183,20 @@ fn lowered(text: &str) -> WordIr {
         .ir
 }
 
+pub(crate) fn direct(text: &str) -> WordIr {
+    let source = Source {
+        library: "work",
+        path: "top.vhd",
+        text,
+    };
+    word(&[source], "work", "top", Options::default())
+        .unwrap_or_else(|e| panic!("{text}\n{e:#?}"))
+        .ir
+}
+
 /// The bits of output `y`, bit 0 first, with the inputs at `inputs`; `None` for a bit that is
 /// not known.
-fn bits(ir: &WordIr, inputs: [(&str, u64); 2]) -> Vec<Option<bool>> {
+pub(crate) fn bits(ir: &WordIr, inputs: [(&str, u64); 2]) -> Vec<Option<bool>> {
     let m = *ir.modules().last().unwrap();
     let name = |op| ir.str(StrId::new(ir.op_attr(op)[0]));
     let mut free = Vec::new();
@@ -191,15 +221,18 @@ fn bits(ir: &WordIr, inputs: [(&str, u64); 2]) -> Vec<Option<bool>> {
 }
 
 /// Expressions of `a` and `b` and the values that they are checked for.
-struct Case {
-    package: Package,
+pub(crate) struct Case {
+    pub(crate) package: Package,
+    /// What the architecture declares.
+    pub(crate) declarations: String,
     /// Each expression with the width of its result.
-    results: Vec<(String, Out, u32)>,
-    a: In,
-    b: In,
+    pub(crate) results: Vec<(String, Out, u32)>,
+    pub(crate) a: In,
+    pub(crate) b: In,
     /// The index range of `a`, where it is not `n - 1 downto 0`.
-    range: Option<&'static str>,
-    values: [Vec<u64>; 2],
+    pub(crate) range: Option<&'static str>,
+    pub(crate) values: [Vec<u64>; 2],
+    pub(crate) paths: &'static [Path],
 }
 
 impl Case {
@@ -215,18 +248,22 @@ impl Case {
     }
 
     /// Compares the circuit with the constants for all pairs of values.
-    fn run(&self) {
+    pub(crate) fn run(&self) {
         let (package, a, b) = (self.package, self.a, self.b);
+        let declarations = &self.declarations;
         let head = package.head();
         let (ta, tb) = (a.name(self.range), b.name(None));
         let width: u32 = self.results.iter().map(|r| r.2).sum();
-        let circuit = lowered(&format!(
+        let circuit = format!(
             "{head}entity top is port (a : in {ta}; b : in {tb};
              y : out std_ulogic_vector({} downto 0)); end;
-             architecture rtl of top is begin {} end;",
+             architecture rtl of top is {declarations} begin {} end;",
             width - 1,
             self.assignments(0)
-        ));
+        );
+        let circuits: Vec<_> = (self.paths.iter())
+            .map(|path| (path, path.lower(&circuit)))
+            .collect();
         let mut pairs = Vec::new();
         let mut blocks = String::new();
         for &i in &self.values[0] {
@@ -245,22 +282,24 @@ impl Case {
         }
         let table = lowered(&format!(
             "{head}entity top is port (y : out std_ulogic_vector({} downto 0)); end;
-             architecture rtl of top is begin {blocks} end;",
+             architecture rtl of top is {declarations} begin {blocks} end;",
             pairs.len() * width as usize - 1
         ));
         let table = bits(&table, [("", 0); 2]);
         assert!(table.iter().all(Option::is_some), "a constant is not known");
         for ((i, j), want) in pairs.into_iter().zip(table.chunks(width as usize)) {
-            let got = bits(&circuit, [("a", i), ("b", j)]);
-            let mut low = 0;
-            for (e, _, width) in &self.results {
-                let part = low..low + *width as usize;
-                low = part.end;
-                assert_eq!(
-                    got[part.clone()],
-                    want[part],
-                    "{package:?}: {e} with a : {ta} = {i} and b : {tb} = {j}"
-                );
+            for (path, circuit) in &circuits {
+                let got = bits(circuit, [("a", i), ("b", j)]);
+                let mut low = 0;
+                for (e, _, width) in &self.results {
+                    let part = low..low + *width as usize;
+                    low = part.end;
+                    assert_eq!(
+                        got[part.clone()],
+                        want[part],
+                        "{path:?}: {package:?}: {e} with a : {ta} = {i} and b : {tb} = {j}"
+                    );
+                }
             }
         }
     }
@@ -275,11 +314,13 @@ fn check(e: &str, a: In, b: In, out: Out, width: u32, divides: bool) {
     }
     Case {
         package: Package::Std,
+        declarations: String::new(),
         results: vec![(e.to_owned(), out, width)],
         a,
         b,
         range: None,
         values,
+        paths: BOTH,
     }
     .run();
 }
@@ -589,11 +630,13 @@ fn check_numbers(results: &[(String, Out, u32)], a: In, b: In) {
             values[1].retain(|&j| j >= from);
             Case {
                 package,
+                declarations: String::new(),
                 results,
                 a,
                 b,
                 range: None,
                 values,
+                paths: BOTH,
             }
             .run();
         }
@@ -712,11 +755,13 @@ fn every_shift_by_any_number_of_places() {
         for (a, out) in [(Vector(n), Out::Vector), (BitVector(n), Out::BitVector)] {
             Case {
                 package: Package::Std,
+                declarations: String::new(),
                 results: shifts(&["sll", "srl", "rol", "ror"], out),
                 a,
                 b: Logic,
                 range: None,
                 values: [a.all(), vec![0]],
+                paths: BOTH,
             }
             .run();
         }
@@ -774,11 +819,13 @@ fn check_parts(package: Package, calls: &[(&str, Indexes)], a: In, b: In) {
         }
         Case {
             package,
+            declarations: String::new(),
             results,
             a,
             b,
             range: Some(range),
             values: [vec![1, 3, 4, 6], vec![0, b.all().pop().unwrap()]],
+            paths: BOTH,
         }
         .run();
     }
@@ -923,7 +970,6 @@ fn a_metavalue_beside_a_driven_bit_is_compared_as_the_value_it_is() {
         e("a ?= \"1-0\"", a, Out::Logic);
     }
     let a = Vector(3);
-    e("(a(2 downto 1) & '-') = (b & \"1-\")", a, Out::Condition);
     e("(a & '-') = (a & 'Z')", a, Out::Condition);
     e("std_match(a & '-', \"1-01\")", a, Out::Condition);
     e("std_match(a & b, \"-1-0\")", a, Out::Condition);
@@ -933,6 +979,23 @@ fn a_metavalue_beside_a_driven_bit_is_compared_as_the_value_it_is() {
     e("(a & 'L') = (b & \"00H\")", a, Out::Condition);
     e("unsigned(a & '-') = 3", a, Out::Condition);
     e("unsigned(a & '-') /= 3", a, Out::Condition);
+    // The values of the type are equal, and by IEEE 1076-2008 16.8.2.4.4 the relation is false.
+    // The word path refuses it.
+    Case {
+        package: Package::Std,
+        declarations: String::new(),
+        results: vec![(
+            "(a(2 downto 1) & '-') = (b & \"1-\")".to_owned(),
+            Out::Condition,
+            1,
+        )],
+        a,
+        b: Logic,
+        range: None,
+        values: [a.all(), Logic.all()],
+        paths: &[Path::Exchange],
+    }
+    .run();
 }
 
 /// The conditions that `call` of `value`, which has the bit `b` in it, equals its result for
@@ -950,14 +1013,16 @@ fn compared(ty: &str, value: &str, call: &dyn Fn(&str) -> String) -> [(String, O
     [one.clone(), format!("to_x01({one})")].map(|c| (format!("{e} = {c}"), Out::Condition, 1))
 }
 
-fn check_compared(results: Vec<(String, Out, u32)>) {
+fn check_compared(results: Vec<(String, Out, u32)>, paths: &'static [Path]) {
     Case {
         package: Package::Std,
+        declarations: String::new(),
         results,
         a: Logic,
         b: Logic,
         range: None,
         values: [vec![0], Logic.all()],
+        paths,
     }
     .run();
 }
@@ -989,7 +1054,25 @@ fn a_moved_weak_value_or_metavalue_is_compared_as_the_value_it_is() {
         let results = calls
             .iter()
             .flat_map(|(ty, call)| compared(ty, value, &|a| call.replace('@', a)));
-        check_compared(results.collect());
+        // Two equal metavalues are refused on the word path, see above.
+        let paths = if value.contains('-') {
+            &[Path::Exchange][..]
+        } else {
+            BOTH
+        };
+        check_compared(results.collect(), paths);
+    }
+    // A `'-'` matches any value, so the match says where the driven bit is.
+    for value in ["'-' & b & '-'", "\"--\" & b"] {
+        let results = calls.iter().flat_map(|(ty, call)| {
+            ['0', '1'].map(|bit| {
+                let of = |value: &str| call.replace('@', &format!("{ty}'({value})"));
+                let other = value.replace('b', "'1'").replace('-', &bit.to_string());
+                let e = format!("std_match({}, {})", of(value), of(&other));
+                (e, Out::Condition, 1)
+            })
+        });
+        check_compared(results.collect(), BOTH);
     }
 }
 
@@ -1050,6 +1133,114 @@ fn the_result_for_a_weak_value_has_no_weak_value() {
             Out::Condition,
             1,
         ));
-        check_compared(results);
+        check_compared(results, BOTH);
     }
+}
+
+/// Checks expressions of two values that only the word path maps, for every value of both.
+fn check_direct(results: &[(&str, Out, u32)], a: In, b: In) {
+    let divides = results
+        .iter()
+        .any(|r| r.0.contains("mod") || r.0.contains("rem"));
+    let mut values = [a.all(), b.all()];
+    if divides {
+        values[1].retain(|&j| j != 0);
+    }
+    Case {
+        package: Package::Std,
+        declarations: String::new(),
+        results: results
+            .iter()
+            .map(|(e, out, width)| ((*e).to_owned(), *out, *width))
+            .collect(),
+        a,
+        b,
+        range: None,
+        values,
+        paths: &[Path::Word],
+    }
+    .run();
+}
+
+/// A negative count shifts the other way, whatever its size is.
+#[test]
+fn a_shift_by_a_number_of_either_sign() {
+    for (a, out) in [
+        (Unsigned(4), Out::Number),
+        (Signed(4), Out::Number),
+        (Vector(4), Out::Vector),
+        (BitVector(4), Out::BitVector),
+    ] {
+        let numeric = matches!(out, Out::Number);
+        let mut results = vec![("a sll b", out, 4), ("a srl b", out, 4)];
+        if numeric {
+            results.extend([("a sla b", out, 4), ("a sra b", out, 4)]);
+        }
+        check_direct(&results, a, Integer(5));
+    }
+}
+
+#[test]
+fn a_rotation_by_a_number_that_is_not_static() {
+    for n in [3, 4] {
+        for (a, out) in [(Unsigned(n), Out::Number), (Signed(n), Out::Number)] {
+            let results = [
+                ("rotate_left(a, b)", out, n),
+                ("rotate_right(a, b)", out, n),
+                ("a rol b", out, n),
+                ("a ror b", out, n),
+            ];
+            check_direct(&results, a, Natural(4));
+        }
+        for (a, out) in [(Vector(n), Out::Vector), (BitVector(n), Out::BitVector)] {
+            check_direct(&[("a rol b", out, n), ("a ror b", out, n)], a, Integer(4));
+        }
+    }
+}
+
+/// `mod` has the sign of the right operand and `rem` that of the left (IEEE 1076-2008, 9.2.7).
+#[test]
+fn the_modulus_has_the_sign_of_the_divisor() {
+    let integer = [("a mod b", Out::Integer, 6), ("a rem b", Out::Integer, 6)];
+    check_direct(&integer, Integer(4), Integer(4));
+    check_direct(&integer, Integer(4), Natural(3));
+    check_direct(&integer, Natural(3), Integer(4));
+    for (n, m) in [(4, 4), (3, 4), (4, 3)] {
+        check_direct(&[("a mod b", Out::Number, m)], Signed(n), Signed(m));
+    }
+}
+
+#[test]
+fn a_power_of_two_and_a_test_for_a_metavalue() {
+    check_direct(&[("2 ** b", Out::Integer, 17)], Logic, Natural(4));
+    for a in [Vector(3), Unsigned(3), Signed(3), Logic] {
+        check_direct(&[("is_x(a)", Out::Condition, 1)], a, Logic);
+    }
+}
+
+/// A strength conversion gives `'X'` for a metavalue, but `to_x01z` keeps a `'Z'` and `to_ux01`
+/// a `'U'`, and a weak value beside one is a strong one.
+#[test]
+fn a_strength_conversion_maps_each_element() {
+    let vector = |e: &str| format!("std_ulogic_vector'({e})");
+    let mut results = Vec::new();
+    for f in ["to_x01", "to_x01z", "to_ux01"] {
+        let of = |e: &str| format!("{f}({})", vector(e));
+        for (i, one) in [(1, "'1'"), (1, "'0'"), (2, "'1'"), (3, "'0'")] {
+            for rest in ["\"H-\"", "\"LZ\"", "\"1U\"", "\"HW\""] {
+                let e = format!("{}({i}) = {one}", of(&format!("b & {rest}")));
+                results.push((e, Out::Condition, 1));
+            }
+        }
+        // Another metavalue than the operand has.
+        for (from, to) in [('-', '-'), ('W', 'W'), ('Z', 'Z'), ('U', 'U'), ('-', 'Z')] {
+            let changes = !(f == "to_x01z" && from == 'Z' || f == "to_ux01" && from == 'U');
+            if changes || from != to {
+                let other = vector(&format!("b & '{to}'"));
+                let e = format!("{} = {other}", of(&format!("b & '{from}'")));
+                results.push((e, Out::Condition, 1));
+            }
+        }
+    }
+    check_compared(results, &[Path::Word]);
 }
