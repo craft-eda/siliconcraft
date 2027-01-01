@@ -631,14 +631,13 @@ fn prepare(env: &Env<'_>, flat: u32, inner: bool) -> Result<Prepared, Why> {
     let size = size_in(env, &job, &root);
     let keep_port = match root.id {
         RootId::Pin(driver) => {
-            let net = d.net_name(root_net);
+            // The port of the same name and bit as the net: the text writes that net as the port.
+            use sc_core::names::NameLookup as _;
+            let (net, bit) = (d.net_name(root_net), d.nets.bit_of(root_net));
             out_ports
                 .iter()
                 .copied()
-                .find(|&q| {
-                    let (name, alt) = d.port_names(q.raw());
-                    name == net || alt.is_some_and(|a| a == net)
-                })
+                .find(|&q| d.name(*d.ports.name.get(q.raw())) == net && d.ports.bit_of(q) == bit)
                 .map(|q| (q, driver))
         }
         RootId::Port(_) => None,

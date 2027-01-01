@@ -1529,3 +1529,31 @@ fn pins_of_a_through_list_that_cover_the_net_keep_its_port_without_naming_the_ne
     assert_eq!(out["skipped"]["output_port"], 1, "{out}");
     assert_eq!(out["buffers_in"], 0, "{out}");
 }
+
+#[test]
+fn the_bits_of_a_bus_port_keep_the_nets_of_their_names_and_the_text_has_one_driver_per_net() {
+    let dir = tempfile::tempdir().unwrap();
+    let v = format!(
+        "module top (input clk, input a, output [1:0] z);\n  {BUF} d0 (.A(a), .X(z[0]));\n  \
+         {BUF} d1 (.A(a), .X(z[1]));\nendmodule\n"
+    );
+    let s = sdc(
+        0.2,
+        "set_output_delay 0.0 -clock clk [get_ports {z[0] z[1]}]\nset_load 0.5 [get_ports {z[0] z[1]}]\n",
+    );
+    let (reg, mut c) = start(dir.path(), &v, &s, 0.02);
+    let out = rebuffer(&reg, &mut c, 1);
+    assert!(out["buffers_in"].as_u64().unwrap() >= 1, "{out}");
+    assert_eq!(max_drivers(&c.db.snapshot().design), 1);
+    // The writer refuses a net that has the name of a port it is not on (`VLG0227`).
+    let f = dir.path().join("bus.v");
+    call(
+        &reg,
+        &mut c,
+        "io.write_verilog",
+        json!({"out": f, "hierarchy": "stored"}),
+    )
+    .unwrap();
+    let text = std::fs::read_to_string(&f).unwrap();
+    assert!(!text.contains("assign z"), "{text}");
+}
