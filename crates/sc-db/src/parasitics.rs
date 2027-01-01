@@ -268,12 +268,17 @@ pub fn to_bytes(list: &[Arc<Parasitics>]) -> Result<Vec<u8>, postcard::Error> {
 /// The postcard encoding of the list is the concatenation of independent pieces: the format
 /// byte with the length of the list, then for each RC corner its name with the number of its
 /// networks, then each network with its net. One pass in parallel measures the encoding of each
-/// network; a range is made by encoding again the pieces that overlap it.
+/// piece; a range is made by encoding again the pieces that overlap it. A network of more than
+/// [`BLOCK`] entries is cut into pieces of that many, so the work for a range does not grow with
+/// the largest network.
 pub struct Encoder<'a> {
     pieces: Vec<Piece<'a>>,
     /// The offset of each piece in the bytes, and the length of the bytes last.
     starts: Vec<u64>,
 }
+
+/// The most entries of a network that are one piece of an [`Encoder`].
+const BLOCK: usize = 1024;
 
 /// A piece of the bytes of [`Encoder`].
 enum Piece<'a> {
@@ -281,6 +286,47 @@ enum Piece<'a> {
     Head(Vec<u8>),
     /// One network with its net.
     Net(NetId, &'a RcNet),
+    /// Entries of a list of a large network, without the length of the list.
+    Nodes(&'a [RcNode]),
+    /// The same of its resistors.
+    Res(&'a [(u32, u32, f64)]),
+    /// The same of its capacitances to ground.
+    Gnd(&'a [f64]),
+    /// The same of its coupling capacitors.
+    Couple(&'a [(u32, NetId, u32, f64)]),
+}
+
+/// The encoding of entries one after the other.
+fn entries<T: Serialize>(list: &[T]) -> Result<Vec<u8>, postcard::Error> {
+    list.iter()
+        .try_fold(Vec::new(), |out, x| postcard::to_extend(x, out))
+}
+
+/// Adds the pieces of the network `rc` of `net`.
+fn net_pieces<'a>(
+    net: NetId,
+    rc: &'a RcNet,
+    out: &mut Vec<Piece<'a>>,
+) -> Result<(), postcard::Error> {
+    let RcNet {
+        nodes,
+        res,
+        gnd,
+        couple,
+    } = rc;
+    if nodes.len() + res.len() + gnd.len() + couple.len() <= BLOCK {
+        out.push(Piece::Net(net, rc));
+        return Ok(());
+    }
+    out.push(Piece::Head(postcard::to_stdvec(&(net, nodes.len()))?));
+    out.extend(nodes.chunks(BLOCK).map(Piece::Nodes));
+    out.push(Piece::Head(postcard::to_stdvec(&res.len())?));
+    out.extend(res.chunks(BLOCK).map(Piece::Res));
+    out.push(Piece::Head(postcard::to_stdvec(&gnd.len())?));
+    out.extend(gnd.chunks(BLOCK).map(Piece::Gnd));
+    out.push(Piece::Head(postcard::to_stdvec(&couple.len())?));
+    out.extend(couple.chunks(BLOCK).map(Piece::Couple));
+    Ok(())
 }
 
 impl Piece<'_> {
@@ -288,6 +334,10 @@ impl Piece<'_> {
         Ok(match self {
             Piece::Head(b) => std::borrow::Cow::Borrowed(b.as_slice()),
             Piece::Net(n, rc) => std::borrow::Cow::Owned(postcard::to_stdvec(&(*n, *rc))?),
+            Piece::Nodes(l) => std::borrow::Cow::Owned(entries(l)?),
+            Piece::Res(l) => std::borrow::Cow::Owned(entries(l)?),
+            Piece::Gnd(l) => std::borrow::Cow::Owned(entries(l)?),
+            Piece::Couple(l) => std::borrow::Cow::Owned(entries(l)?),
         })
     }
 }
@@ -309,7 +359,9 @@ impl<'a> Encoder<'a> {
                 &p.rc_corner,
                 nets.len(),
             ))?));
-            pieces.extend(nets.into_iter().map(|(n, r)| Piece::Net(n, r)));
+            for (n, r) in nets {
+                net_pieces(n, r, &mut pieces)?;
+            }
         }
         let lens = pieces
             .par_iter()
@@ -1307,5 +1359,46 @@ mod tests {
             Some(new_pin)
         );
         assert_eq!(f.u1.index(), f.u1.index());
+    }
+
+    /// Breaks when a large network is one piece again: each range of the checkpoint then encodes
+    /// all of it, and the time is the square of its size. Breaks also when its pieces are not the
+    /// bytes of the whole.
+    #[test]
+    fn a_large_network_is_encoded_in_small_pieces() {
+        let n = 40 * u32::try_from(BLOCK).unwrap() + 7;
+        let large = RcNet {
+            nodes: (0..n)
+                .map(|i| node(None, i32::try_from(i).unwrap() * 1000))
+                .collect(),
+            res: (1..n).map(|i| (i - 1, i, 1.0 / f64::from(i))).collect(),
+            gnd: (0..n).map(|i| 0.25 * f64::from(i)).collect(),
+            couple: vec![(3, NetId::new(1), 4, 0.5); BLOCK + 1],
+        };
+        let of = |i, rc| (NetId::new(i), Arc::new(rc));
+        let nets = [
+            of(0, net_rc(None, None)),
+            of(1, large),
+            of(300, net_rc(None, None)),
+        ];
+        let list = [
+            Arc::new(Parasitics::from_nets("a", nets.clone())),
+            Arc::new(Parasitics::from_nets("b", nets)),
+        ];
+        let whole = to_bytes(&list).unwrap();
+        let enc = Encoder::new(&list).unwrap();
+        assert_eq!(enc.len(), whole.len() as u64);
+        let mut got = Vec::new();
+        for lo in (0..enc.len()).step_by(10_007) {
+            got.extend(enc.bytes(lo..lo + 10_007).unwrap());
+        }
+        assert!(got == whole, "the ranges are not the bytes of the whole");
+        // 32 bytes for an entry: two indices, a net and a number, or a pin, a place and a layer.
+        let longest = enc.starts.windows(2).map(|w| w[1] - w[0]).max().unwrap();
+        assert!(longest <= 32 * BLOCK as u64, "a piece of {longest} bytes");
+        assert!(
+            whole.len() > 50 * 32 * BLOCK,
+            "the network is too small to tell"
+        );
     }
 }
