@@ -1822,7 +1822,7 @@ need = "Signoff-grade extraction"
 reference = "rcx"
 status = "in-progress"
 issues = [85]
-note = "`route.extract` builds an RC network per routed net from the extraction tables of the library (an OpenRCX rules file given to `lib.build`, or a file given to the command); coupling is added to the ground capacitance, so there are no coupling capacitors."
+note = "`route.extract` builds an RC network per routed net from the extraction tables of the library (an OpenRCX rules file given to `lib.build`, or a file given to the command); coupling is added to the ground capacitance, so there are no coupling capacitors. With a neighbourhood model (in the library from `lib.build` `rc_model`, or the file `model`) the command also writes the coupling per pair of nets and a SPEF file with coupling capacitors; the database stores them added to ground."
 
 [[capability]]
 guide = "timing/extraction#reduction-and-read-back"

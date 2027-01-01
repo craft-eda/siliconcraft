@@ -12107,6 +12107,38 @@ unit = ""
 digits = 0
 better = "none"
 
+[[metric]]
+key = "extract.model.coupling_ff"
+stage = "routing"
+label = "extract with a model: coupling to other nets in fF"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "extract.model.length_um"
+stage = "routing"
+label = "extract with a model: wire length in um"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "extract.model.no_cap_um"
+stage = "routing"
+label = "extract with a model: wire without a capacitance in um"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "extract.model.no_res_um"
+stage = "routing"
+label = "extract with a model: wire with the resistance of the library in um"
+unit = ""
+digits = 0
+better = "none"
+
 
 [[metric]]
 key = "antenna.layers.*.violations"
@@ -19516,6 +19548,38 @@ better = "none"
 key = "extract_pre_antenna.ground_ff"
 stage = "routing"
 label = "extract: capacitance to ground in fF"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "extract_pre_antenna.model.coupling_ff"
+stage = "routing"
+label = "extract with a model: coupling to other nets in fF"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "extract_pre_antenna.model.length_um"
+stage = "routing"
+label = "extract with a model: wire length in um"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "extract_pre_antenna.model.no_cap_um"
+stage = "routing"
+label = "extract with a model: wire without a capacitance in um"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "extract_pre_antenna.model.no_res_um"
+stage = "routing"
+label = "extract with a model: wire with the resistance of the library in um"
 unit = ""
 digits = 0
 better = "none"

@@ -13,6 +13,11 @@
 //! resistance and capacitance of a wire, and the boxes of the neighbours and of the metal
 //! above and below it, use that metal, so a wire is its width longer than its centre line.
 //!
+//! [`extract_model`] takes both from a [`WireModel`] instead, which is asked for the whole
+//! neighbourhood of a piece and gives the coupling to each neighbour: see `model.rs` for the
+//! interface, `around.rs` for the cuts and `coupled.rs` for the result. The nets, nodes and
+//! joints are the same. What follows on capacitance is about the tables.
+//!
 //! Units are kOhm and fF. Coupling capacitance is added to the capacitance to ground
 //! ([`COUPLING_FOLDED`]), so the networks have no coupling capacitors.
 //!
@@ -41,17 +46,23 @@
 //! diagonal pass (a few per wire, for the whole design before the net pass), plus per thread the
 //! working set of the net it extracts, so at most the threads times the largest net.
 
+mod around;
 mod cap;
+mod cells;
 pub mod codes;
+mod coupled;
 mod diag;
+mod file_model;
+pub mod model;
 mod network;
 pub mod probe;
+mod strips;
 pub mod terms;
 
 use std::collections::BTreeMap;
 
 use rstar::RTree;
-use sc_api::diag::Diagnostic;
+use sc_api::diag::{Code, Diagnostic};
 use sc_core::geom::{Rect, turn_rect};
 use sc_core::id::{IoPinId, LayerId, NetId, PinId, SegId, ViaId};
 use sc_db::{Design, RcNet, RouteKind, Snapshot};
@@ -59,6 +70,14 @@ use sc_kernel::{Job, csr_from_pairs, try_map, try_map_costed};
 use sc_rcx_rules::{Context, Rules};
 
 pub use codes::CODES;
+pub use coupled::{
+    CoupledNet, Coupling, Couplings, Coverage, Extraction, Keep, PairCap, net_label,
+};
+pub use file_model::FileModel;
+pub use model::{
+    Ahead, Around, Beyond, LayerCap, Line, Mean, Near, Neighbour, NoAnswer, Pad, Past, Scratch,
+    Shape, Tip, ViaCut, WireCap, WireEnd, WireModel,
+};
 pub use terms::{Group, Terms};
 
 /// True: the coupling capacitance between wires is added to the capacitance to ground, and
@@ -78,6 +97,10 @@ pub(crate) struct LayerTech {
     /// The resistance per um of the rules file (`RESOVER`) at the default width.
     pub res_rules: Option<f64>,
     pub width: i32,
+    /// The direction of the layer, true for along x.
+    pub along_x: Option<bool>,
+    /// The number of masks.
+    pub masks: u32,
     pub via_r: Option<f64>,
     /// The size of a cell of the context grid of the layer along x and along y, in database
     /// units: the pitch across the tracks and the default width along them.
@@ -86,13 +109,28 @@ pub(crate) struct LayerTech {
     /// and on y, in database units.
     pub pitch: i64,
     pub offset: (i64, i64),
+    /// What the end of a wire does, from a wire model, or why there is no number.
+    pub end: Result<LayerEnd, &'static str>,
     /// How far a neighbour on this layer pairs with a wire: `cc_model` tracks of the pitch
     /// (`ccThreshold`, `extCC.cpp:695-696`), the largest spacing of the tables for a layer
     /// without a pitch (`EXT0115`).
     pub window: i64,
 }
 
+/// The supply net of a cell pin without a net, by the name of the pin.
+pub type SupplyOf<'a> = dyn Fn(&str) -> Option<NetId> + Sync + 'a;
+
+/// How a wire of a layer acts past its end, in database units (see [`Past`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct LayerEnd {
+    pub reach: i64,
+    pub least_gap: i64,
+    /// The model takes metal past an end as such, so it is no neighbour.
+    pub front: bool,
+}
+
 /// The layers and the largest spacing of the tables.
+#[derive(Default)]
 pub(crate) struct Tech {
     pub layers: Vec<LayerTech>,
     /// The metals that have a layer and the position of the layer, by metal number.
@@ -104,6 +142,72 @@ pub(crate) struct Tech {
     pub origin: (i64, i64),
     /// What the grids could not take from the library: layer, code and text.
     pub notes: Vec<Diagnostic>,
+    /// The database units per um.
+    pub dbu: f64,
+}
+
+impl Tech {
+    /// What is said about the coverage of a layer.
+    fn cover_notes(&self, slot: usize, c: &around::Cover, diags: &mut Vec<Diagnostic>) {
+        if c.no_cap > 0 || c.no_res > 0 {
+            #[allow(clippy::cast_precision_loss, reason = "a length is far below 2^53")]
+            let part = |v: i64| {
+                format!(
+                    "{} um ({:.2} %)",
+                    self.um(v),
+                    100.0 * v as f64 / c.length.max(v).max(1) as f64
+                )
+            };
+            diags.push(Diagnostic::new(
+            codes::EXT0121,
+            format!(
+                "layer {}: of {} um of wire the model has no capacitance for {} and no resistance for {}",
+                self.layers[slot].name,
+                self.um(c.length),
+                part(c.no_cap),
+                part(c.no_res)
+            ),
+        ));
+        }
+        if c.least_gap > 0 {
+            diags.push(Diagnostic::new(
+            codes::EXT0125,
+            format!(
+                "layer {}: {} um of {} um of wire have a neighbour past its end that is nearly in line with them; it is taken at the least gap of the layer there",
+                self.layers[slot].name,
+                self.um(c.least_gap),
+                self.um(c.length)
+            ),
+        ));
+        }
+        for (len, code, what) in [
+            (
+                c.close,
+                codes::EXT0126,
+                "metal closer than the smallest spacing beside it; the metal is taken at that spacing",
+            ),
+            (
+                c.either,
+                codes::EXT0127,
+                "a shape of a cell without a mask beside, below or above it, on a layer with several; as a neighbour it is taken on the other mask than the wire, and below or above on the one that the next shape along the wire does not have",
+            ),
+        ] {
+            if len > 0 {
+                let text = format!(
+                    "layer {}: {} um of {} um of wire have {what}",
+                    self.layers[slot].name,
+                    self.um(len),
+                    self.um(c.length)
+                );
+                diags.push(Diagnostic::new(code, text));
+            }
+        }
+    }
+
+    /// A length in database units as um.
+    pub(crate) fn um(&self, v: i64) -> f64 {
+        um(v, self.dbu)
+    }
 }
 
 /// The cell of the context grid of a layer along x and along y: the pitch across the tracks and
@@ -159,6 +263,16 @@ pub(crate) enum IssueKind {
     Split,
     Clamped,
     Supply,
+    ModelNoCap,
+    ModelNoRes,
+    ModelNoVia,
+    ModelNoEnd,
+    /// The model knows an end, and not what metal ahead of it does.
+    ModelNoFront,
+    /// The model has no capacitance for the cuts of a via.
+    ModelNoCut,
+    ModelPlateBelow,
+    ModelPlateAbove,
 }
 
 /// A problem found while extracting one net.
@@ -169,6 +283,9 @@ pub(crate) struct Issue {
     what: String,
     /// More about the first occurrence (a pin name, a count); not part of the fold key.
     detail: String,
+    /// The length of wire it is about in database units, or the number of wire ends, summed by
+    /// the fold; 0 for none.
+    length: i64,
 }
 
 impl Issue {
@@ -177,6 +294,7 @@ impl Issue {
             kind,
             what,
             detail: String::new(),
+            length: 0,
         }
     }
 
@@ -184,13 +302,171 @@ impl Issue {
         self.detail = detail;
         self
     }
+
+    pub(crate) fn with_length(mut self, length: i64) -> Self {
+        self.length = length;
+        self
+    }
 }
 
-/// The result of one net.
-struct NetOut {
-    rc: Option<RcNet>,
-    terms: Terms,
+/// The result of one net: `T` is what its source of capacitance gives beside the network.
+struct NetOut<T> {
+    rc: Option<(RcNet, T)>,
     issues: Vec<Issue>,
+}
+
+/// The networks of the nets with what their source gives, and the diagnostics.
+type Folded<T> = (Vec<(NetId, RcNet, T)>, Vec<Diagnostic>);
+
+/// The parts of a [`LayerTech`] that the library gives alone; the source of the capacitance adds
+/// its own.
+fn layer_tech(l: &sc_db::library::model::Layer, metal: Option<u8>) -> LayerTech {
+    use sc_db::library::model::Direction;
+    LayerTech {
+        name: l.name.clone(),
+        metal,
+        r_per_um: l.r_kohm_per_um,
+        res_rules: None,
+        width: l.width,
+        along_x: match l.direction {
+            Some(Direction::Horizontal) => Some(true),
+            Some(Direction::Vertical) => Some(false),
+            _ => None,
+        },
+        masks: l.mask_count(),
+        via_r: l.via_r_kohm,
+        grid: (1, 1),
+        pitch: match l.direction {
+            Some(Direction::Horizontal) => i64::from(l.pitch.y),
+            Some(Direction::Vertical) => i64::from(l.pitch.x),
+            _ => i64::from(l.pitch.x.min(l.pitch.y)),
+        },
+        offset: (i64::from(l.offset.x), i64::from(l.offset.y)),
+        end: Err("the tables have no number for it"),
+        window: 0,
+    }
+}
+
+/// The numbered metals and the positions of their layers, by metal number.
+fn metals_of(layers: &[LayerTech]) -> Vec<(u8, usize)> {
+    let mut metals: Vec<(u8, usize)> = layers
+        .iter()
+        .enumerate()
+        .filter_map(|(i, l)| Some((l.metal?, i)))
+        .collect();
+    metals.sort_unstable();
+    metals
+}
+
+/// What the extraction from a wire model needs of the layers: no table, and the reach of the
+/// model as the window of the neighbours.
+fn model_tech(
+    d: &Design,
+    of: &ModelOf<'_>,
+    metal_of: &dyn Fn(LayerId) -> Option<u8>,
+) -> Result<Tech, Diagnostic> {
+    let (model, libs) = (of.model, libs_of(d)?);
+    // The layers of two corners differ in their values alone.
+    let values = of.libs.unwrap_or(libs).layers();
+    let dbu = f64::from(libs.dbu_per_micron());
+    let mut layers = Vec::with_capacity(libs.layers().len());
+    for (i, l) in libs.layers().iter().enumerate() {
+        let metal = u32::try_from(i)
+            .ok()
+            .and_then(|i| metal_of(LayerId::new(i)));
+        let mut t = layer_tech(l, metal);
+        if let Some(v) = values.get(i) {
+            (t.r_per_um, t.via_r) = (v.r_kohm_per_um, v.via_r_kohm);
+        }
+        if let Some(m) = metal {
+            let reach = model.reach_um(m);
+            // A coordinate is 32 bits wide, so a longer reach is no length of a design.
+            if !(0.0..=1e6).contains(&reach) {
+                return Err(Diagnostic::new(
+                    codes::EXT0003,
+                    format!(
+                        "the wire model gives a reach of {reach} um for metal {m} (layer {}); it must be from 0 to 1000000 um",
+                        l.name
+                    ),
+                ));
+            }
+            #[allow(clippy::cast_possible_truncation, reason = "checked above")]
+            let reach = (reach * dbu).round() as i64;
+            t.window = reach;
+            t.end = past_of(model, m, dbu);
+        }
+        layers.push(t);
+    }
+    let metals = metals_of(&layers);
+    Ok(Tech {
+        notes: same_direction(&metals, &layers),
+        metals,
+        layers,
+        far_um: 0.0,
+        narrowest: BTreeMap::new(),
+        origin: (0, 0),
+        dbu,
+    })
+}
+
+/// A note for each two metals in a row with the same direction: the one is not across the other, so
+/// the metal behind it is taken as a plate (see `around.rs`).
+fn same_direction(metals: &[(u8, usize)], layers: &[LayerTech]) -> Vec<Diagnostic> {
+    metals
+        .windows(2)
+        .map(|w| [&layers[w[0].1], &layers[w[1].1]])
+        .filter(|[a, b]| a.along_x == b.along_x)
+        .map(|[a, b]| {
+            Diagnostic::new(
+                codes::EXT0129,
+                format!(
+                    "the layers {} and {} have the same direction; where they lie in a row, the metal two layers away from a wire is taken as a solid plate",
+                    a.name, b.name
+                ),
+            )
+        })
+        .collect()
+}
+
+/// What the model says about a wire of `metal` past its end.
+fn past_of(model: &dyn WireModel, metal: u8, dbu: f64) -> Result<LayerEnd, &'static str> {
+    let end = model.past(metal).map_err(|e| e.reason)?;
+    let is_length = |um: f64| (0.0..=1e6).contains(&um);
+    if !is_length(end.reach_um) || !is_length(end.least_gap_um) {
+        return Err(model::BAD_VALUE);
+    }
+    #[allow(clippy::cast_possible_truncation, reason = "checked above")]
+    let [reach, least_gap] = [end.reach_um, end.least_gap_um].map(|um| (um * dbu).round() as i64);
+    Ok(LayerEnd {
+        reach,
+        least_gap,
+        front: model.front_reach(metal).iter().all(|r| *r > 0.0),
+    })
+}
+
+/// The libraries of the design.
+fn libs_of(d: &Design) -> Result<&sc_db::LibSet, Diagnostic> {
+    d.libs.as_deref().ok_or_else(|| {
+        Diagnostic::new(
+            codes::EXT0001,
+            "no library set is loaded, so the layers and the database unit are not known",
+        )
+    })
+}
+
+/// Checks that a database unit is 1 nm, the unit of the grids and lengths of the tables.
+fn check_unit(d: &Design) -> Result<(), Diagnostic> {
+    let libs = libs_of(d)?;
+    if libs.dbu_per_micron() == 1000 {
+        return Ok(());
+    }
+    Err(Diagnostic::new(
+        codes::EXT0002,
+        format!(
+            "the library has {} database units per micron; the tables need 1000",
+            libs.dbu_per_micron()
+        ),
+    ))
 }
 
 fn tech_of(d: &Design, rules: &Rules, metal_of: &dyn Fn(LayerId) -> Option<u8>) -> Option<Tech> {
@@ -217,24 +493,13 @@ fn tech_of(d: &Design, rules: &Rules, metal_of: &dyn Fn(LayerId) -> Option<u8>) 
                 ));
             }
             LayerTech {
-                name: l.name.clone(),
-                metal,
-                r_per_um: l.r_kohm_per_um,
                 res_rules,
-                width: l.width,
-                via_r: l.via_r_kohm,
                 grid: if metal.is_some() {
                     grid_of(l, &mut notes)
                 } else {
                     (1, 1)
                 },
-                pitch: match l.direction {
-                    Some(sc_db::library::model::Direction::Horizontal) => i64::from(l.pitch.y),
-                    Some(sc_db::library::model::Direction::Vertical) => i64::from(l.pitch.x),
-                    _ => i64::from(l.pitch.x.min(l.pitch.y)),
-                },
-                offset: (i64::from(l.offset.x), i64::from(l.offset.y)),
-                window: 0,
+                ..layer_tech(l, metal)
             }
         })
         .collect();
@@ -250,12 +515,7 @@ fn tech_of(d: &Design, rules: &Rules, metal_of: &dyn Fn(LayerId) -> Option<u8>) 
             ));
         }
     }
-    let mut metals: Vec<(u8, usize)> = layers
-        .iter()
-        .enumerate()
-        .filter_map(|(i, l)| Some((l.metal?, i)))
-        .collect();
-    metals.sort_unstable();
+    let metals = metals_of(&layers);
     let far_um = rules.far_um();
     let mut narrowest: BTreeMap<(u8, Context), f64> = BTreeMap::new();
     for t in rules
@@ -289,6 +549,7 @@ fn tech_of(d: &Design, rules: &Rules, metal_of: &dyn Fn(LayerId) -> Option<u8>) 
             .die
             .map_or((0, 0), |r| (i64::from(r.lo.x), i64::from(r.lo.y))),
         notes,
+        dbu: f64::from(libs.dbu_per_micron()),
     })
 }
 
@@ -398,39 +659,52 @@ fn neighbour_index(d: &Design, tech: &Tech) -> Result<cap::Index, Diagnostic> {
     Ok(index)
 }
 
-/// Folds the results of the nets, in net order, into the networks, the terms and the diagnostics.
-fn fold_outs(d: &Design, nets: &[NetId], outs: Vec<NetOut>, tech: &Tech) -> ExtractedTerms {
+/// Folds the results of the nets, in net order, into the networks with what their source gives
+/// and the diagnostics.
+fn fold_outs<T>(d: &Design, nets: &[NetId], outs: Vec<NetOut<T>>) -> Folded<T> {
+    /// The occurrences of one kind of issue: the first net and its place, the number of nets,
+    /// the first detail and the length.
+    struct Fold {
+        order: usize,
+        net: NetId,
+        count: u32,
+        detail: String,
+        length: i64,
+    }
     let mut out = Vec::new();
-    let mut all_terms = Vec::new();
-    let mut folded: BTreeMap<(IssueKind, String), (usize, NetId, u32, String)> = BTreeMap::new();
+    let mut folded: BTreeMap<(IssueKind, String), Fold> = BTreeMap::new();
     for (order, (net, o)) in nets.iter().zip(outs).enumerate() {
         for issue in o.issues {
-            let e =
-                folded
-                    .entry((issue.kind, issue.what))
-                    .or_insert((order, *net, 0, issue.detail));
-            e.2 += 1;
+            let e = folded
+                .entry((issue.kind, issue.what))
+                .or_insert_with(|| Fold {
+                    order,
+                    net: *net,
+                    count: 0,
+                    detail: issue.detail,
+                    length: 0,
+                });
+            e.count += 1;
+            e.length += issue.length;
         }
-        if let Some(rc) = o.rc {
-            out.push((*net, rc));
-            all_terms.push((*net, o.terms));
+        if let Some((rc, more)) = o.rc {
+            out.push((*net, rc, more));
         }
     }
     let mut diags: Vec<(usize, Diagnostic)> = folded
         .into_iter()
-        .map(|((kind, what), (order, net, count, detail))| {
-            let issue = Issue { kind, what, detail };
-            (order, diagnostic(d, &issue, net, count))
+        .map(|((kind, what), f)| {
+            let issue = Issue {
+                kind,
+                what,
+                detail: f.detail,
+                length: f.length,
+            };
+            (f.order, diagnostic(d, &issue, f.net, f.count))
         })
         .collect();
     diags.sort_by_key(|(order, _)| *order);
-    let mut diags: Vec<Diagnostic> = diags.into_iter().map(|(_, x)| x).collect();
-    diags.extend(tech.notes.iter().cloned());
-    diags.push(Diagnostic::new(
-        codes::EXT0108,
-        "coupling capacitance is added to the capacitance to ground; the networks have no coupling capacitors",
-    ));
-    ((out, diags), all_terms)
+    (out, diags.into_iter().map(|(_, x)| x).collect())
 }
 
 /// Extracts the RC networks of all routed nets of `snap`.
@@ -479,50 +753,212 @@ pub fn extract_probed(
     probe: Option<&probe::Probe<'_>>,
 ) -> Result<ExtractedTerms, Diagnostic> {
     let d = &snap.design;
-    let Some(libs) = d.libs.as_ref() else {
-        return Err(Diagnostic::new(
-            codes::EXT0001,
-            "no library set is loaded, so the layers and the database unit are not known",
-        ));
-    };
-    if libs.dbu_per_micron() != 1000 {
-        return Err(Diagnostic::new(
-            codes::EXT0002,
-            format!(
-                "the library has {} database units per micron; the tables need 1000",
-                libs.dbu_per_micron()
-            ),
-        ));
-    }
+    check_unit(d)?;
     let tech = tech_of(d, rules, metal_of)
         .ok_or_else(|| Diagnostic::new(codes::EXT0001, "no library set"))?;
     job.check()?;
-
-    let n_nets = d.nets.len() as usize;
-    let by = by_net(d, n_nets)?;
-    let nets = by.nets.clone();
-
+    let by = by_net(d, d.nets.len() as usize)?;
     let index = neighbour_index(d, &tech)?;
-
-    let (lib_vias, design_vias) = sc_drc::extract::via_shapes(d, libs);
-    let via_tables = network::ViaTables {
-        lib: lib_vias,
-        design: design_vias,
-    };
     // The diagonal capacitance of every wire, by the net that has it.
-    let diag = diag::pass(&tech, rules, &index, n_nets)?;
+    let diag = diag::pass(&tech, rules, &index, d.nets.len() as usize)?;
+    let (made, mut diags) = each_net(d, &tech, &by, None, job, |net, g, issues| {
+        let mut terms = Terms::default();
+        let gnd = cap::node_caps(
+            diag.row(net.index()),
+            g,
+            net,
+            &tech,
+            rules,
+            &index,
+            &mut terms,
+            issues,
+            probe,
+        );
+        (gnd, terms)
+    })?;
+    let mut out = Vec::with_capacity(made.len());
+    let mut all_terms = Vec::with_capacity(made.len());
+    for (net, rc, terms) in made {
+        out.push((net, rc));
+        all_terms.push((net, terms));
+    }
+    diags.extend(tech.notes);
+    diags.push(Diagnostic::new(
+        codes::EXT0108,
+        "coupling capacitance is added to the capacitance to ground; the networks have no coupling capacitors",
+    ));
+    Ok(((out, diags), all_terms))
+}
+
+/// What an extraction takes its values from.
+#[derive(Clone, Copy)]
+pub struct ModelOf<'a> {
+    /// The model of the wires.
+    pub model: &'a dyn WireModel,
+    /// The temperature of the resistance in degrees Celsius.
+    pub temp_c: f64,
+    /// The library set of the corner that the networks are for, whose resistances stand in for what the model
+    /// lacks; `None` for that of the design.
+    pub libs: Option<&'a sc_db::LibSet>,
+}
+
+impl<'a> ModelOf<'a> {
+    /// `model` at `temp_c` with the library set of the design.
+    #[must_use]
+    pub fn new(model: &'a dyn WireModel, temp_c: f64) -> Self {
+        let libs = None;
+        Self {
+            model,
+            temp_c,
+            libs,
+        }
+    }
+}
+
+/// Extracts the RC networks of all routed nets of `snap` with the resistance and capacitance of
+/// `model`, at `temp_c` degrees Celsius.
+///
+/// The nets, the nodes, the connectivity, the layer numbers of `metal_of` and the order of the
+/// result are those of [`extract`]. Each wire is cut where its neighbours change, with the
+/// crossing wires as means over windows, and the coupling is kept per pair of nets, supply nets
+/// included: `around.rs` has the rules, [`Extraction`] the forms of the result. Unlike [`extract`]
+/// it counts the pads of the vias, in the capacitance of their net and around other wires, and
+/// each spot of metal of a net once (`strips.rs`). The metal of placed cells is beside and across the
+/// wires as well: the pins of other nets, and the obstructions as ground (`cells.rs`). The pins of a
+/// net are not in its capacitance, which a library gives for them, nor is routed metal inside one; they
+/// shield its wires like its own metal. The shape of an I/O pin is routed metal of its net, because no
+/// library has its capacitance. Routing blockages are not neighbours.
+///
+/// `supply` gives the supply net of a pin that has no net, by the name of the pin: a cell without logic has no
+/// pins in the netlist, and its rails are those of the net all the same. A pin without either is ground.
+///
+/// `keep` says what of the couplings the result has; every value is the same either way.
+///
+/// A piece without an answer has no capacitance (`EXT0118`), or takes the resistance of the
+/// library (`EXT0119`, `EXT0120`); its length is in [`Extraction::coverage`] and, by layer, in
+/// `EXT0121`.
+///
+/// # Errors
+/// `EXT0001` without a library set, `EXT0003` for a reach of the model that is not a length, and
+/// the diagnostic of the job. Any database unit is taken.
+pub fn extract_model(
+    snap: &Snapshot,
+    of: &ModelOf<'_>,
+    metal_of: &dyn Fn(LayerId) -> Option<u8>,
+    supply: &SupplyOf,
+    keep: Keep,
+    job: &Job,
+) -> Result<Extraction, Diagnostic> {
+    let d = &snap.design;
+    let (model, temp_c) = (of.model, of.temp_c);
+    let tech = model_tech(d, of, metal_of)?;
+    job.check()?;
+    let by = by_net(d, d.nets.len() as usize)?;
+    let metal = network::ViaMetal::new(d, libs_of(d)?);
+    let mut strips = strips::Strips::new(d, &tech, &metal)?;
+    let cells = cells::Cells::new(d, libs_of(d)?, &tech, supply)?;
+    strips.lengthen(model, &cells, &tech)?;
+    job.check()?;
+    let idle = std::sync::Mutex::default();
+    let run = model::ModelRun {
+        model,
+        temp_c,
+        idle: &idle,
+    };
+    let of_model = network::OfModel {
+        run,
+        metal: &metal,
+        vias: of.libs.unwrap_or(libs_of(d)?).vias(),
+    };
+    let (made, more) = each_net(d, &tech, &by, Some(of_model), job, |net, g, issues| {
+        let caps = around::net_caps(&run, g, net, &tech, (&strips, &cells), issues);
+        let couplings = Couplings::new(caps.couplings, g.nodes.len(), keep);
+        (caps.gnd, (couplings, caps.cover, caps.below))
+    })?;
+    let mut diags = tech.notes.clone();
+    diags.extend(more);
+    let mut cover: BTreeMap<usize, around::Cover> = BTreeMap::new();
+    let mut nets = Vec::with_capacity(made.len());
+    let mut all = around::Below::default();
+    let mut lowest = None;
+    for (net, rc, (couplings, of_net, below)) in made {
+        all.nets += below.nets;
+        all.sum += below.sum;
+        if below.worst < all.worst {
+            all.worst = below.worst;
+            lowest = Some(net);
+        }
+        for (slot, c) in of_net {
+            cover.entry(slot).or_default().add(&c);
+        }
+        nets.push(CoupledNet { net, rc, couplings });
+    }
+    let mut coverage = Vec::with_capacity(cover.len());
+    if let Some(net) = lowest {
+        diags.push(Diagnostic::new(
+            codes::EXT0123,
+            format!(
+                "the ends of wires take more from {} couplings than the wires have: {:.6} fF in all, {:.6} fF at most, of net {}; they are 0 and ground has the difference",
+                all.nets,
+                -all.sum,
+                -all.worst,
+                d.net_name(net)
+            ),
+        ));
+    }
+    for (slot, c) in cover {
+        tech.cover_notes(slot, &c, &mut diags);
+        coverage.push(Coverage {
+            layer: LayerId::new(u32::try_from(slot).unwrap_or(u32::MAX)),
+            length_um: tech.um(c.length),
+            no_cap_um: tech.um(c.no_cap),
+            no_res_um: tech.um(c.no_res),
+            least_gap_um: tech.um(c.least_gap),
+        });
+    }
+    for (slot, n) in &cells.left_out {
+        diags.push(Diagnostic::new(
+            codes::EXT0128,
+            format!(
+                "layer {}: {n} obstruction shapes of placed cells have the spacing 0, so they are for the router only and no metal",
+                tech.layers[*slot].name
+            ),
+        ));
+    }
+    Ok(Extraction {
+        nets,
+        coverage,
+        diags,
+    })
+}
+
+/// A length in database units as um.
+fn um(v: i64, dbu: f64) -> f64 {
+    #[allow(clippy::cast_precision_loss, reason = "a length is far below 2^53")]
+    let v = v as f64;
+    v / dbu
+}
+
+/// The networks of all routed nets, one task per net: the graph from the shapes, the capacitance
+/// of its nodes and more from `caps`.
+fn each_net<T: Send>(
+    d: &Design,
+    tech: &Tech,
+    by: &ByNet,
+    model: Option<network::OfModel<'_>>,
+    job: &Job,
+    caps: impl Fn(NetId, &mut network::Graph, &mut Vec<Issue>) -> (Vec<f64>, T) + Sync,
+) -> Result<Folded<T>, Diagnostic> {
+    let (lib, design) = sc_drc::extract::via_shapes(d, libs_of(d)?);
     let shared = NetShared {
         d,
-        tech: &tech,
-        rules,
-        index: &index,
-        via_tables: &via_tables,
-        by: &by,
-        diag: &diag,
-        probe,
+        tech,
+        via_tables: &network::ViaTables { lib, design },
+        by,
+        model,
     };
     let outs = try_map_costed(
-        &nets,
+        &by.nets,
         |n| {
             let i = n.index();
             (by.segs.row(i).len() + by.vias.row(i).len() + by.pins.row(i).len()) as u64
@@ -530,23 +966,25 @@ pub fn extract_probed(
         |_, &net| {
             let i = net.index();
             job.charge((by.segs.row(i).len() + by.vias.row(i).len() + 1) as u64)?;
-            Ok(net_out(&shared, net))
+            Ok(net_out(&shared, net, &caps))
         },
     )?;
-
-    Ok(fold_outs(d, &nets, outs, &tech))
+    Ok(fold_outs(d, &by.nets, outs))
 }
 
 /// What the work of one net reads, shared by all the nets.
 struct NetShared<'a> {
     d: &'a Design,
     tech: &'a Tech,
-    rules: &'a Rules,
-    index: &'a cap::Index,
     via_tables: &'a network::ViaTables,
     by: &'a ByNet,
-    diag: &'a sc_db::Csr<diag::DiagEntry>,
-    probe: Option<&'a probe::Probe<'a>>,
+    model: Option<network::OfModel<'a>>,
+}
+
+/// The shape of an I/O pin as it is placed.
+pub(crate) fn port_rect(d: &Design, io: u32) -> Option<Rect> {
+    let (shape, at) = (*d.io_pins.shape.get(io), *d.io_pins.at.get(io));
+    turn_rect(shape, *d.io_pins.orient.get(io), at)
 }
 
 /// The pins of the ports of a net, with a note for each that has no point.
@@ -558,8 +996,7 @@ fn port_pins(d: &Design, ios: &[u32], issues: &mut Vec<Issue>) -> Vec<network::P
         match d.port_point_in(port, &[io]) {
             Ok(point) => {
                 let at = *d.io_pins.at.get(io);
-                let rect = turn_rect(*d.io_pins.shape.get(io), *d.io_pins.orient.get(io), at)
-                    .unwrap_or(Rect { lo: at, hi: at });
+                let rect = port_rect(d, io).unwrap_or(Rect { lo: at, hi: at });
                 ports.push(network::PortPin {
                     name,
                     point,
@@ -590,12 +1027,17 @@ fn merge_issues(issues: &mut Vec<Issue>) {
             }
             b.detail.push_str(&a.detail);
         }
+        b.length += a.length;
         true
     });
 }
 
-/// The network, the terms and the issues of one net.
-fn net_out(sh: &NetShared<'_>, net: NetId) -> NetOut {
+/// The network of one net, what `caps` gives with it, and the issues.
+fn net_out<T>(
+    sh: &NetShared<'_>,
+    net: NetId,
+    caps: &impl Fn(NetId, &mut network::Graph, &mut Vec<Issue>) -> (Vec<f64>, T),
+) -> NetOut<T> {
     let (d, by) = (sh.d, sh.by);
     let i = net.index();
     let mut issues = Vec::new();
@@ -608,11 +1050,7 @@ fn net_out(sh: &NetShared<'_>, net: NetId) -> NetOut {
     };
     if let Some(why) = supply {
         issues.push(Issue::new(IssueKind::Supply, why.to_string()));
-        return NetOut {
-            rc: None,
-            terms: Terms::default(),
-            issues,
-        };
+        return NetOut { rc: None, issues };
     }
     let ports = port_pins(d, by.ios.row(i), &mut issues);
     let shapes = network::NetShapes {
@@ -623,29 +1061,20 @@ fn net_out(sh: &NetShared<'_>, net: NetId) -> NetOut {
         vias: by.vias.row(i),
         pins: by.pins.row(i),
         ports: &ports,
+        model: sh.model,
     };
-    let mut terms = Terms::default();
-    let rc = network::build(&shapes, &mut issues).map(|g| {
-        let gnd = cap::node_caps(
-            sh.diag.row(i),
-            &g,
-            net,
-            sh.tech,
-            sh.rules,
-            sh.index,
-            &mut terms,
-            &mut issues,
-            sh.probe,
-        );
-        RcNet {
+    let rc = network::build(&shapes, &mut issues).map(|mut g| {
+        let (gnd, more) = caps(net, &mut g, &mut issues);
+        let rc = RcNet {
             nodes: g.nodes,
             res: g.res,
             gnd,
             couple: Vec::new(),
-        }
+        };
+        (rc, more)
     });
     merge_issues(&mut issues);
-    NetOut { rc, terms, issues }
+    NetOut { rc, issues }
 }
 
 /// True when every shape of the net is special wiring (DEF `SPECIALNETS`): the supply grid.
@@ -657,6 +1086,63 @@ fn special_only(d: &Design, segs: &[SegId], vias: &[ViaId]) -> bool {
             .all(|v| *d.vias.kind.get(v.raw()) == RouteKind::Special)
 }
 
+/// The code and the text of an issue of a wire model about the nets `who`.
+fn of_model(issue: &Issue, who: &str, dbu: f64) -> (Code, String) {
+    let what = &issue.what;
+    match issue.kind {
+        IssueKind::ModelNoCap => (
+            codes::EXT0118,
+            format!(
+                "{who}: layer {what}; {} um of wire get no capacitance, the first with {}",
+                um(issue.length, dbu),
+                issue.detail
+            ),
+        ),
+        IssueKind::ModelNoRes => (
+            codes::EXT0119,
+            format!(
+                "{who}: layer {what}; {} um of wire take the resistance of the library, the first with {}",
+                um(issue.length, dbu),
+                issue.detail
+            ),
+        ),
+        IssueKind::ModelNoVia => (
+            codes::EXT0120,
+            format!("{who}: {what}; it takes the resistance of the library"),
+        ),
+        IssueKind::ModelNoCut => (
+            codes::EXT0131,
+            format!("{who}: {what}; its cuts add no capacitance"),
+        ),
+        IssueKind::ModelNoFront => (
+            codes::EXT0133,
+            format!(
+                "{who}: layer {what}; {} ends of wires are taken as if nothing were ahead of them",
+                issue.length
+            ),
+        ),
+        IssueKind::ModelPlateBelow | IssueKind::ModelPlateAbove => (
+            codes::EXT0130,
+            format!(
+                "{who}: layer {what}; for {} um of wire the metal two metals {} it is a solid plate",
+                um(issue.length, dbu),
+                if issue.kind == IssueKind::ModelPlateBelow {
+                    "below"
+                } else {
+                    "above"
+                }
+            ),
+        ),
+        _ => (
+            codes::EXT0124,
+            format!(
+                "{who}: layer {what}; {} ends of wires add no capacitance, and the wires beside others on it act only as far as they are drawn",
+                issue.length
+            ),
+        ),
+    }
+}
+
 fn diagnostic(d: &Design, issue: &Issue, net: NetId, count: u32) -> Diagnostic {
     let name = d.net_name(net);
     let who = if count > 1 {
@@ -665,6 +1151,10 @@ fn diagnostic(d: &Design, issue: &Issue, net: NetId, count: u32) -> Diagnostic {
         format!("net {name}")
     };
     let what = &issue.what;
+    let dbu = d
+        .libs
+        .as_ref()
+        .map_or(1000.0, |l| f64::from(l.dbu_per_micron()));
     let (code, text) = match issue.kind {
         IssueKind::NoMetal => (
             codes::EXT0101,
@@ -724,6 +1214,14 @@ fn diagnostic(d: &Design, issue: &Issue, net: NetId, count: u32) -> Diagnostic {
             codes::EXT0112,
             format!("{who}: a net with {what} is not extracted"),
         ),
+        IssueKind::ModelNoCap
+        | IssueKind::ModelNoRes
+        | IssueKind::ModelNoVia
+        | IssueKind::ModelNoEnd
+        | IssueKind::ModelNoFront
+        | IssueKind::ModelNoCut
+        | IssueKind::ModelPlateBelow
+        | IssueKind::ModelPlateAbove => of_model(issue, &who, dbu),
     };
     Diagnostic::new(code, text)
 }

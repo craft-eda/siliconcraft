@@ -17,7 +17,7 @@ The resistance and capacitance of wires and vias come from one file, the interco
 | `layer_map` | `LEF=name` for a routing layer with another name in the file, `LEF=` for a layer that is not in it. Optional. |
 | `nominal_resistance` | The wire layers and vias of the file that are taken at their nominal resistance although `temp_c` is another temperature. Optional, see below. |
 
-The first four have no default, and a value out of range is `LB0179`. A library is one corner at one temperature, so a flow with several corners has several libraries, as it has for the delays, all from the one file. Their layers differ in the resistance and the capacitance alone, which the database takes for two libraries with a model and for no others (`DB0211`). The estimate before the detailed route takes the wires of the first corner for every corner.
+The first four have no default, and a value out of range is `LB0179`. A library is one corner at one temperature, so a flow with several corners has several libraries, as it has for the delays, all from the one file. Their layers differ in the resistance and the capacitance alone, which the database takes for two libraries with a model and for no others (`DB0211`). The estimate before the detailed route takes the wires of the first corner for every corner. `route.extract` takes the model in the library of the corner that reads the RC corner; two corners with one RC corner and different models are `APP1494`.
 
 `temp_c` is for the resistance only: the capacitance does not change with the temperature, and no voltage enters the model file or its lookup. The Liberty files of the build have a temperature of their own (`nom_temperature`, or that of their default operating conditions). When it is not `temp_c`, the build warns with both values (`LB0184`) and goes on, because some signoff corners pair different ones on purpose. A Liberty file without a temperature is not compared.
 
@@ -62,6 +62,7 @@ The Steiner estimate has a stack at each pin, at each bend and at each branch. A
 
 - `rc_model` together with `layer_rc`, `via_rc` or `rcx_rules` is `LB0178`. Values of the technology LEF are replaced, never added to, and the build says for how many layers (`LB0182`).
 - A routing layer that the file does not have and the map does not leave out is `LB0180`. A layer without an answer for its own default wire, or a cut layer without an answer for any of its vias, is `LB0181`. A single via definition without an answer has no resistance, with the warning `LB0183`, and a cut layer without a via definition has none, with the warning `LB0185`. A layer that the map leaves out has no values at all, so a reader that needs it stops with its own diagnostic.
+- On a library with a model, `rules`, `terms`, `model`, `model_corner`, `temp_c` and `layer_map` of `route.extract` and `rules` of `route.repair_setup` are refused (`APP1493`), and so are the knobs that give wire values (`TIM0461`).
 
 ## A resistance without temperature coefficients
 

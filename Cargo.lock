@@ -5865,6 +5865,8 @@ dependencies = [
  "sc-db",
  "sc-drc",
  "sc-kernel",
+ "sc-rckit",
+ "sc-rcmodel",
  "sc-rcx-rules",
 ]
 

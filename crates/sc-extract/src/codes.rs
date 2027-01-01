@@ -6,6 +6,10 @@ use sc_api::diag::{Code, CodeInfo};
 pub const EXT0001: Code = Code::error("EXT0001");
 /// The library has other than 1000 database units per micron.
 pub const EXT0002: Code = Code::error("EXT0002");
+/// The reach of a wire model is not a length.
+pub const EXT0003: Code = Code::error("EXT0003");
+/// A layer of the design is not in the model file.
+pub const EXT0004: Code = Code::error("EXT0004");
 /// A layer of a wire has no metal number.
 pub const EXT0101: Code = Code::warning("EXT0101");
 /// No pattern table row for the neighbourhood of a wire piece.
@@ -28,6 +32,38 @@ pub const EXT0110: Code = Code::warning("EXT0110");
 pub const EXT0111: Code = Code::note("EXT0111");
 /// A power or ground net is not extracted.
 pub const EXT0112: Code = Code::note("EXT0112");
+/// A wire model has no capacitance for a piece of wire.
+pub const EXT0118: Code = Code::warning("EXT0118");
+/// A wire model has no resistance for a piece of wire.
+pub const EXT0119: Code = Code::warning("EXT0119");
+/// A wire model has no resistance for a via.
+pub const EXT0120: Code = Code::warning("EXT0120");
+/// The part of the wire of a layer that a wire model does not cover.
+pub const EXT0121: Code = Code::warning("EXT0121");
+/// The next metal of the design is not the next layer of the model file.
+pub const EXT0122: Code = Code::warning("EXT0122");
+/// Nets that the ends of a wire took below 0.
+pub const EXT0123: Code = Code::note("EXT0123");
+/// A wire model has no number for the ends of the wires of a layer.
+pub const EXT0124: Code = Code::warning("EXT0124");
+/// Neighbours past their ends that are taken at the least gap of the layer.
+pub const EXT0125: Code = Code::note("EXT0125");
+/// Wires with a shape of a cell beside them that is closer than the smallest spacing.
+pub const EXT0126: Code = Code::note("EXT0126");
+/// Wires with a shape of a cell around them that has no mask on a layer with several.
+pub const EXT0127: Code = Code::note("EXT0127");
+/// Obstructions of cells that are for the router only and count as no metal.
+pub const EXT0128: Code = Code::note("EXT0128");
+/// Two metals in a row with the same direction.
+pub const EXT0129: Code = Code::note("EXT0129");
+/// Metal two layers away that is taken as a solid plate because the model does not know it.
+pub const EXT0130: Code = Code::note("EXT0130");
+/// A wire model has no capacitance for the cuts of a via.
+pub const EXT0131: Code = Code::note("EXT0131");
+/// The couplings of the nodes were not kept.
+pub const EXT0132: Code = Code::error("EXT0132");
+/// A wire model does not know metal ahead of the end of a wire.
+pub const EXT0133: Code = Code::note("EXT0133");
 /// A pin or I/O pin has no shape.
 pub const EXT0113: Code = Code::warning("EXT0113");
 /// A metal layer has no horizontal or vertical preferred direction.
@@ -137,5 +173,95 @@ pub const CODES: &[CodeInfo] = &[
         code: EXT0112,
         summary: "power or ground net not extracted",
         explanation: "A net with a power or ground pin of a cell, or with special wiring only, is the supply grid, which is not a signal wire: it is not extracted and has no network. Its shapes still count as neighbours of the wires of other nets. The message names the net (the first one and how many more). Severity: note.",
+    },
+    CodeInfo {
+        code: EXT0003,
+        summary: "reach of the wire model is not a length",
+        explanation: "A wire model says how far a wire beside another one is its neighbour, per metal, and the value is negative, not a number or larger than any design, so the neighbours cannot be searched. The message names the metal, its layer and the value. Severity: error.",
+    },
+    CodeInfo {
+        code: EXT0118,
+        summary: "no capacitance in the wire model",
+        explanation: "The wire model has no answer for the neighbourhood of some pieces of wire: a width, a gap, a mask or a crossing pattern outside what it was made for, or a layer without a metal number. The pieces get no capacitance to ground and no coupling from their own side, so the capacitance of the net is too low. The message names the net (the first one and how many more), the layer, the reason of the model, the length of these pieces and the width and gaps of the first. Severity: warning.",
+    },
+    CodeInfo {
+        code: EXT0119,
+        summary: "no resistance in the wire model",
+        explanation: "The wire model has no resistance for some pieces of wire. They take the resistance per micron of the library, scaled by the default width over the width of the wire, or 0 with `EXT0104` when the library has none. The message names the net (the first one and how many more), the layer, the reason of the model, the length of these pieces and the width and gaps of the first. Severity: warning.",
+    },
+    CodeInfo {
+        code: EXT0120,
+        summary: "no via resistance in the wire model",
+        explanation: "The wire model has no resistance for the cuts of a via. The via takes the resistance of the library, or 0 with `EXT0105` when the library has none. The message names the net (the first one and how many more), the via and the reason of the model. Severity: warning.",
+    },
+    CodeInfo {
+        code: EXT0121,
+        summary: "wire that the model does not cover",
+        explanation: "A part of the wire of a layer has no answer in the wire model (`EXT0118`, `EXT0119`). The message names the layer, the length of the wires of the extracted nets on it, and the length and the share without a capacitance and without a resistance. Severity: warning.",
+    },
+    CodeInfo {
+        code: EXT0004,
+        summary: "layer of the design not in the model file",
+        explanation: "The wire layers of an interconnect model file are matched to the routing layers of the design by name, never by position, and the file has no layer of a name that is needed. The message gives the names that are missing and those that the file has. Give the name in the file for the layer (`layer_map` of `route.extract`), or use the model file of the technology. Severity: error.",
+    },
+    CodeInfo {
+        code: EXT0122,
+        summary: "next metal is another one in the model file",
+        explanation: "The tables of crossing wires of an interconnect model file are for the next routing layer of the file, and the next metal of the design is another layer. The design leaves out a layer that the file has between the two, the order of the layers differs, or a property of the layer is not modelled in the file. Pieces of wire with crossing wires on that side have no answer (`EXT0118`). The message names the layer, the side and both next layers. Severity: warning.",
+    },
+    CodeInfo {
+        code: EXT0123,
+        summary: "an end takes more from a net than its wire has to it",
+        explanation: "Near the end of a wire some metal gets less than the same length of an endless wire would give it, so a wire model gives an end a capacitance below 0 to it. That is added to what the wire has to the same net. Where the sum is still below 0 the net gets nothing and ground the difference, so the total stays. The message gives the number of such sums of a net to another one, all of them together and the largest with the net of its wire. Only what is left after all pieces and ends of a net is judged. A large one is an error of the model. Severity: note.",
+    },
+    CodeInfo {
+        code: EXT0124,
+        summary: "no number for wire ends in the model",
+        explanation: "The end of a wire has more capacitance than its length gives, and a neighbour acts a little past its end. The wire model has no numbers for that on a layer, or numbers that are not usable. The ends of the wires of the layer add nothing, and the wires beside others act only as far as they are drawn, so the capacitance is a little too low, most for short nets. The message names the net (the first one and how many more), the layer, the reason of the model and the number of ends. Severity: warning.",
+    },
+    CodeInfo {
+        code: EXT0125,
+        summary: "neighbour past its end taken at the least gap",
+        explanation: "With a wire model a neighbour acts a little past the end of its metal. A wire that ends before another one begins can be nearly in line with it, closer to its side than the smallest spacing, and the model has no answer for such a gap. The part past the end is then taken at the smallest spacing of the layer. This is an assumption that no solve backs. Metal that is drawn this close beside a wire is `EXT0126`. The message names the layer, the length of wire beside such parts and the length of all its wires. Severity: note.",
+    },
+    CodeInfo {
+        code: EXT0126,
+        summary: "metal closer to a wire than the smallest spacing",
+        explanation: "A wire model has no value for a gap below the smallest spacing of the layer. Metal of another net, of the net itself or of a cell is closer to a wire here, as where a cell has an obstruction around its pin, or where a route breaks the rule. It is taken at the smallest spacing, so the coupling to it is too low. The message gives the layer and the length of wire. Check the design rules when wires are long. Severity: note.",
+    },
+    CodeInfo {
+        code: EXT0127,
+        summary: "shape of a cell without a mask around a wire",
+        explanation: "A pin or obstruction of a placed cell has no mask on a layer with several, and a wire model needs one. As a neighbour of a wire with a mask it is taken on the other one of the first two masks, below or above it on the one that the next shape along the wire does not have. The message gives the layer of the wire and the length of wire with such a shape beside, below or above it. Give the shapes a mask in the LEF file. Severity: note.",
+    },
+    CodeInfo {
+        code: EXT0128,
+        summary: "obstructions for the router only",
+        explanation: "An obstruction of a cell with the spacing 0 (`LAYER ... SPACING 0` in `OBS`) may be touched by other shapes, so it stands for no metal and only keeps the router out. The extraction with a wire model leaves these shapes out. The message gives the layer and the number of placed shapes. Severity: note.",
+    },
+    CodeInfo {
+        code: EXT0129,
+        summary: "two metals in a row with the same direction",
+        explanation: "A wire model takes the metal next to a wire as crossing wires and gives the coupling to the wires behind them. Two routing layers in a row have the same direction here, so the one does not cross the other. For a wire whose next two metals on a side include such a pair, the second one is taken as a solid plate there, without a coupling to its wires. The message names the two layers. Severity: note.",
+    },
+    CodeInfo {
+        code: EXT0130,
+        summary: "metal two layers away taken as a solid plate",
+        explanation: "The model file does not say how much of a plate the wires two layers away from a wire are, for all layers, or for the layer in the message with the reason and the length of wire. They are taken as a solid plate there, which is too much where the layer is sparse, and the capacitance goes to ground instead of to the nets of these wires. Use a model file with its second layers. Severity: note.",
+    },
+    CodeInfo {
+        code: EXT0131,
+        summary: "no capacitance for the cuts of a via in the model",
+        explanation: "The cuts of a via have capacitance to what is around them, in addition to that of the two pads. The wire model has numbers for the cuts of some vias and none for this one, so its cuts add nothing. The value is small for each via, so it counts most for short nets. The message names the net (the first one and how many more), the via and the reason. Severity: note.",
+    },
+    CodeInfo {
+        code: EXT0132,
+        summary: "couplings by node that the extraction did not keep",
+        explanation: "An extraction with a wire model keeps the couplings of a net as sums by other net and by node, unless a SPEF file is asked for, because a supply net can have very many of them. Something needs each coupling with its node. Run `route.extract` with the parameter `spef`. Severity: error.",
+    },
+    CodeInfo {
+        code: EXT0133,
+        summary: "metal ahead of an end of a wire not in the model",
+        explanation: "The end of a wire has a coupling to metal of its own layer ahead of it. The model file has no patterns for that, or one of them has no result, so the end is taken as if nothing were ahead of it. It keeps its other capacitance. What is missing is the coupling of an end close to other metal, which counts most for short nets. The message names the net (the first one and how many more), the layer, the reason of the model and the number of ends. Use a model file with these patterns. Severity: note.",
     },
 ];

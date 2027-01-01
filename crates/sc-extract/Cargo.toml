@@ -16,7 +16,12 @@ sc-core = { path = "../sc-core" }
 sc-db = { path = "../sc-db" }
 sc-drc = { path = "../sc-drc" }
 sc-kernel = { path = "../sc-kernel" }
+sc-rckit = { path = "../sc-rckit" }
+sc-rcmodel = { path = "../sc-rcmodel" }
 sc-rcx-rules = { path = "../sc-rcx-rules" }
+
+[dev-dependencies]
+sc-rckit = { path = "../sc-rckit", features = ["testing"] }
 
 [[test]]
 name = "it"

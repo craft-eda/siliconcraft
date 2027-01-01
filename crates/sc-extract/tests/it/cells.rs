@@ -1,0 +1,275 @@
+//! The pins and obstructions of placed cells around the wires, with the closed wire model of
+//! `model.rs`.
+
+use sc_core::geom::{Orient, Point, Rect};
+use sc_core::id::{LibCellId, NetId};
+use sc_db::library::{Library, PinUse, Shape};
+use sc_db::{MasterRef, PlaceStatus};
+use sc_extract::Extraction;
+
+use crate::common::*;
+use crate::model::{Closed, END, G_DOWN, G_UP, RHO, SIDE, UP, close, codes, go, ground, to};
+
+/// The cell `MAC`, after the others.
+const MAC: LibCellId = LibCellId::new(3);
+
+fn shape(layer: sc_core::id::LayerId, (x0, y0): (i32, i32), (x1, y1): (i32, i32)) -> Shape {
+    Shape {
+        mask: None,
+        layer,
+        rect: Rect {
+            lo: pt(x0, y0),
+            hi: pt(x1, y1),
+        },
+    }
+}
+
+/// Adds a cell of 4 by 2 um: the pin `a` on m1 from side to side at 0.5 to 0.64 um, an obstruction
+/// beside it at 1.5 to 1.64 um, one on m2 across both, and one on all of m1 for the router only.
+fn add_cell(lib: &mut Library) {
+    let pin = Rect {
+        lo: pt(0, 500),
+        hi: pt(4_000, 640),
+    };
+    let mut m = master("MAC", "a", PinUse::Signal, pin, 2);
+    m.size = pt(4_000, 2_000);
+    m.obstructions = vec![
+        shape(M1, (0, 1_500), (4_000, 1_640)),
+        shape(M1, (0, 0), (4_000, 2_000)),
+        shape(M2, (1_000, 0), (1_140, 2_000)),
+    ];
+    lib.masters.push(m);
+    lib.extra.router_only = vec![(MAC, vec![1])];
+}
+
+/// The cell at `at`, its pin on a net of its own or on that of the wire, and a wire on m1 of 4 um
+/// at the height `y`.
+fn placed(w: &mut World, at: Point, o: Orient, y: i32, own: bool) -> [NetId; 2] {
+    let top = w.top;
+    w.route(["a", "x"], |t, [a, x]| {
+        let inst = t
+            .add_inst(sc_db::ROOT_SCOPE, "u", top, MasterRef::LibCell(MAC))
+            .unwrap();
+        t.place(inst, at, o, PlaceStatus::Placed).unwrap();
+        let p = t.add_pin(inst, "a").unwrap();
+        t.connect(p, Some(if own { a } else { x })).unwrap();
+        let seg = wire(a, M1, pt(at.x + 70, y), pt(at.x + 3_930, y), 140);
+        t.add_seg(seg).unwrap();
+    })
+}
+
+fn res(e: &Extraction) -> f64 {
+    e.nets[0].rc.res.iter().map(|r| r.2).sum()
+}
+
+/// Breaks when the metal of a cell is not seen beside or across a wire, goes to the wrong net, does
+/// not follow the cell, or when a shape for the router only counts. The resistance of a wire does
+/// not depend on a cell: the model here doubles it for a neighbour on the left.
+#[test]
+fn pins_and_obstructions_are_metal_around_a_wire() {
+    let at = pt(20_000, 30_000);
+    // Turned upside down the pin is above the wire and the obstruction below.
+    for (o, up) in [
+        (Orient::N, true),
+        (Orient::FN, true),
+        (Orient::S, false),
+        (Orient::FS, false),
+    ] {
+        let mut w = World::with_library(add_cell);
+        // 0.2 um to the pin and 0.52 um to the obstruction.
+        let y = at.y + if up { 910 } else { 1_090 };
+        let [a, x] = placed(&mut w, at, o, y, false);
+        let e = go(&w, &Closed::default());
+        // The coupling to the right counts twice in this model.
+        let (pin, blocked) = if up { (1.0, 2.0) } else { (2.0, 1.0) };
+        close(to(&e, a, x), 4.0 * pin * SIDE / 0.2);
+        let behind = 4.0 * (G_DOWN + G_UP);
+        let beside = 4.0 * blocked * SIDE / 0.52;
+        // 0.14 um of the wire are under the obstruction on m2.
+        close(ground(&e, a), behind + beside + 0.14 * UP);
+        close(res(&e), 4.0 * RHO / 0.14 * 1.25);
+        assert_eq!(codes(&e), ["EXT0128"], "{o:?}");
+        assert!(
+            e.diags[0].message.starts_with("layer m1: 1 obstruction"),
+            "{}",
+            e.diags[0].message
+        );
+    }
+}
+
+/// Breaks when the pin of the net itself does not shield its wire, or adds capacitance: the library has
+/// it.
+#[test]
+fn a_pin_of_the_net_itself_shields_and_adds_nothing() {
+    let mut w = World::with_library(add_cell);
+    let at = pt(20_000, 30_000);
+    let [a, _] = placed(&mut w, at, Orient::N, at.y + 910, true);
+    let m = Closed::default();
+    let e = go(&w, &m);
+    assert!(
+        e.nets[0].couplings.by_node().unwrap().is_empty(),
+        "{:?}",
+        e.nets[0].couplings.by_node().unwrap()
+    );
+    let beside = 4.0 * 2.0 * SIDE / 0.52;
+    close(ground(&e, a), 4.0 * (G_DOWN + G_UP) + beside + 0.14 * UP);
+    let asked = m.asked.lock().unwrap();
+    assert!(!asked.is_empty());
+    for (line, _) in asked.iter() {
+        assert!(line.left.is_some_and(|n| (n.gap_um - 0.2).abs() < 1e-9));
+    }
+}
+
+/// Breaks when routed metal inside a pin of its net counts, when what sticks out of the pin does not, or
+/// when an end that lies in a pin has its capacitance.
+#[test]
+fn metal_inside_the_own_pin_is_that_of_the_cell() {
+    let at = pt(20_000, 30_000);
+    let ends = || Closed {
+        end: Some(Ok((END, 0.0))),
+        ..Closed::default()
+    };
+    // The pin is 0.14 um wide, its middle at 0.57 um.
+    for (y, out) in [(570, 0.0), (605, 0.25), (640, 0.5), (710, 1.0)] {
+        let mut w = World::with_library(add_cell);
+        let [a, _] = placed(&mut w, at, Orient::N, at.y + y, true);
+        let e = go(&w, &ends());
+        // The obstruction on the right is the only neighbour, and the pin touches the wire.
+        let gap = (1_500.0 - f64::from(y) - 70.0) / 1_000.0;
+        let right = if gap <= 1.0 { 2.0 * SIDE / gap } else { 0.0 };
+        let whole = 4.0 * (G_DOWN + G_UP + right) + 0.14 * UP + 2.0 * END;
+        close(ground(&e, a), out * whole);
+    }
+}
+
+/// Breaks when a shape without a mask leaves a wire without an answer, or is taken on the mask of
+/// the wire, or nothing says so.
+#[test]
+fn a_shape_without_a_mask_is_on_the_other_one() {
+    let mut w = World::with_library(|lib| {
+        add_cell(lib);
+        for l in &mut lib.layers {
+            l.masks = Some(2);
+        }
+    });
+    let at = pt(20_000, 30_000);
+    let top = w.top;
+    w.route(["a"], |t, [a]| {
+        let inst = t
+            .add_inst(sc_db::ROOT_SCOPE, "u", top, MasterRef::LibCell(MAC))
+            .unwrap();
+        t.place(inst, at, Orient::N, PlaceStatus::Placed).unwrap();
+        let mut seg = wire(
+            a,
+            M1,
+            pt(at.x + 70, at.y + 910),
+            pt(at.x + 3_930, at.y + 910),
+            140,
+        );
+        seg.mask = std::num::NonZero::new(2);
+        t.add_seg(seg).unwrap();
+    });
+    let m = Closed::default();
+    let e = go(&w, &m);
+    let asked = m.asked.lock().unwrap();
+    for (line, around) in asked.iter() {
+        assert_eq!(line.mask, 2);
+        let masks = [line.left, line.right].map(|n| n.unwrap().mask);
+        assert_eq!(masks, [1, 1]);
+        // It is for the model to choose one.
+        assert!(around.next[1].iter().all(|n| n.mask == u8::MAX));
+    }
+    assert!(asked.iter().any(|q| !q.1.next[1].is_empty()));
+    assert_eq!(codes(&e), ["EXT0127", "EXT0128"]);
+    assert!(
+        e.diags[0].message.starts_with("layer m1: 4 um of 4 um"),
+        "{}",
+        e.diags[0].message
+    );
+}
+
+/// Breaks when a shape closer than any two wires is asked for as it is, or nothing says so.
+#[test]
+fn a_shape_too_close_is_taken_at_the_least_spacing() {
+    let mut w = World::with_library(add_cell);
+    let at = pt(20_000, 30_000);
+    // 0.05 um from the pin.
+    let [a, x] = placed(&mut w, at, Orient::N, at.y + 760, false);
+    let m = Closed {
+        least_um: 0.1,
+        ..Closed::default()
+    };
+    let e = go(&w, &m);
+    close(to(&e, a, x), 4.0 * SIDE / 0.1);
+    assert_eq!(codes(&e), ["EXT0126", "EXT0128"]);
+}
+
+/// Breaks when a wire that stops at the edge of a pin of its net has an end there: the pin goes on from it.
+#[test]
+fn a_pin_goes_on_from_the_end_of_its_wire() {
+    for (gap, count) in [(0, 1.0), (10, 2.0)] {
+        let mut w = World::with_library(add_cell);
+        let (top, at) = (w.top, pt(20_000, 30_000));
+        let [a] = w.route(["a"], |t, [a]| {
+            let inst = t
+                .add_inst(sc_db::ROOT_SCOPE, "u", top, MasterRef::LibCell(MAC))
+                .unwrap();
+            t.place(inst, at, Orient::N, PlaceStatus::Placed).unwrap();
+            let p = t.add_pin(inst, "a").unwrap();
+            t.connect(p, Some(a)).unwrap();
+            // The pin begins at the side of the cell.
+            let y = at.y + 570;
+            let (from, to) = (pt(at.x - 2_000, y), pt(at.x - 70 - gap, y));
+            t.add_seg(wire(a, M1, from, to, 140)).unwrap();
+        });
+        let m = Closed {
+            end: Some(Ok((END, 0.0))),
+            ..Closed::default()
+        };
+        let length = 2.07 - f64::from(gap) / 1_000.0;
+        close(
+            ground(&go(&w, &m), a),
+            length * (G_DOWN + G_UP) + count * END,
+        );
+    }
+}
+
+/// Breaks when the rail of a cell that is not in the netlist is ground although the caller knows its supply net, or when
+/// a pin of another name gets that net.
+#[test]
+fn a_pin_without_a_net_has_the_supply_net_of_its_name() {
+    let mut w = World::with_library(add_cell);
+    let (at, top) = (pt(20_000, 30_000), w.top);
+    let [a, vdd] = w.route(["a", "vdd"], |t, [a, _]| {
+        let inst = t
+            .add_inst(sc_db::ROOT_SCOPE, "u", top, MasterRef::LibCell(MAC))
+            .unwrap();
+        t.place(inst, at, Orient::N, PlaceStatus::Placed).unwrap();
+        // 0.2 um from the pin, 0.52 um from the obstruction.
+        let y = at.y + 910;
+        t.add_seg(wire(a, M1, pt(at.x + 70, y), pt(at.x + 3_930, y), 140))
+            .unwrap();
+    });
+    let run = |name: &'static str| {
+        let m = Closed::default();
+        let supply = move |pin: &str| (pin == name).then_some(vdd);
+        let keep = sc_extract::Keep::Nodes;
+        let job = sc_kernel::Job::new(None);
+        sc_extract::extract_model(
+            &w.db.snapshot(),
+            &sc_extract::ModelOf::new(&m, 25.0),
+            &metal_of,
+            &supply,
+            keep,
+            &job,
+        )
+        .unwrap()
+    };
+    let (named, other) = (run("a"), run("b"));
+    let rail = 4.0 * SIDE / 0.2;
+    let rest = 4.0 * (G_DOWN + G_UP) + 4.0 * 2.0 * SIDE / 0.52 + 0.14 * UP;
+    close(to(&named, a, vdd), rail);
+    close(ground(&named, a), rest);
+    close(to(&other, a, vdd), 0.0);
+    close(ground(&other, a), rest + rail);
+}
