@@ -109,6 +109,57 @@ fn a_register_reads_what_an_instance_makes_of_it() {
     );
 }
 
+/// A slice of a register whose bounds depend on values is an actual, and one of a signal is what
+/// a register in an instance takes.
+#[test]
+fn a_slice_that_moves_goes_from_a_register_to_an_instance() {
+    let signals =
+        "signal s, t, n : std_ulogic_vector(3 downto 0); signal w : std_ulogic_vector(0 to 9);
+        type rows is array (0 to 3) of std_ulogic_vector(3 downto 0); signal m : rows;";
+    let wide = "process (c, r) begin if r = '1' then w <= \"1001110101\";
+        elsif rising_edge(c) then w <= w(4 to 9) & d; end if; end process;
+        process (c) begin if rising_edge(c) then m(i) <= d; end if; end process;";
+    let taken = "t <= w(0 to 3) when i = 0 else w(2 to 5) when i = 1 else w(4 to 7) when i = 2 else w(6 to 9);";
+    check(
+        UNITS,
+        &[
+            (
+                signals,
+                &format!("{wide} u : entity work.add port map (w(2 * i to 2 * i + 3), d, q, y);"),
+                &format!(
+                    "{wide} {taken} q <= std_ulogic_vector(unsigned(t) + unsigned(d)); y <= t(3) xor d(0);"
+                ),
+            ),
+            // The data and the enable of a register in an instance.
+            (
+                signals,
+                &format!(
+                    "{wide} f : entity work.reg port map (c, r, w(i), not w(i + i to i + i + 3), s);
+                     q <= s; y <= '0';"
+                ),
+                &format!(
+                    "{wide} {taken} n <= not t; q <= s; y <= '0';
+                     process (c, r) begin if r = '1' then s <= \"0110\"; elsif rising_edge(c) then
+                       if w(i) = '1' then s <= n; end if; end if; end process;"
+                ),
+            ),
+            // A row of an array in a register, and a slice of one.
+            (
+                signals,
+                &format!(
+                    "{wide} u : entity work.add port map (a => m(i), s(3 downto 2) => m(1)(i mod 2 + 1 downto i mod 2),
+                       s(1 downto 0) => \"01\", y => q, z => y);"
+                ),
+                &format!(
+                    "{wide} t <= m(0) when i = 0 else m(1) when i = 1 else m(2) when i = 2 else m(3);
+                     n <= m(1)(1 downto 0) & \"01\" when i = 0 or i = 2 else m(1)(2 downto 1) & \"01\";
+                     q <= std_ulogic_vector(unsigned(t) + unsigned(n)); y <= t(3) xor n(0);"
+                ),
+            ),
+        ],
+    );
+}
+
 /// A cycle that no register breaks stays one, for the check of the Word IR.
 #[test]
 fn a_cycle_of_logic_through_an_instance_is_found() {

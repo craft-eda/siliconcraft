@@ -257,6 +257,84 @@ fn an_actual_can_be_an_expression() {
     );
 }
 
+/// A slice whose bounds depend on values is an expression too, as its name is not static (IEEE
+/// 1076-2008 6.5.6.3, 8.1).
+#[test]
+fn an_actual_can_be_a_slice_that_moves() {
+    let units = "library ieee; use ieee.std_logic_1164.all;
+        package p is type r is record b : std_ulogic; v : std_ulogic_vector(3 downto 0); end record;
+          type rows is array (natural range <>) of std_ulogic_vector(3 downto 0); end;
+        library ieee; use ieee.std_logic_1164.all; use work.p.all;
+        entity part is port (a : in std_ulogic_vector(3 downto 0); m : in rows(0 to 1); c : in std_ulogic;
+          y : out std_ulogic_vector(3 downto 0); z : out std_ulogic_vector(0 to 3)); end;
+        architecture rtl of part is begin y <= a xor (c & c & c & c); z <= m(0) and not m(1); end;";
+    let ports = "a : in std_ulogic_vector(15 downto 0); up : in std_ulogic_vector(0 to 7);
+        i : in natural range 0 to 3; n : in std_ulogic_vector(1 downto 0);
+        y : out std_ulogic_vector(3 downto 0); z : out std_ulogic_vector(0 to 3)";
+    let uses = "signal m : work.p.rows(0 to 3); signal s : work.p.r; signal t, t0, t1 : std_ulogic_vector(3 downto 0); signal t2 : std_ulogic;";
+    let rows =
+        "m <= (a(3 downto 0), up(0 to 3), a(7 downto 4), a(11 downto 8)); s <= (a(i), up(4 to 7));";
+    let plain = |t: &str, c: &str, t0: &str, t1: &str| {
+        format!(
+            "{rows} t <= {t}; t0 <= {t0}; t1 <= {t1}; t2 <= {c}; y <= t xor (t2 & t2 & t2 & t2); z <= t0 and not t1;"
+        )
+    };
+    let number = "to_integer(unsigned(n))";
+    let at = |of: &str, step: u32, text: &dyn Fn(u32) -> String| {
+        let all = (0..3).map(|k| format!("{} when {of} = {k} else ", text(k * step)));
+        all.collect::<String>() + &text(3 * step)
+    };
+    let down = |low: u32| format!("a({} downto {low})", low + 3);
+    let to = |left: u32| format!("up({left} to {})", left + 3);
+    let row = |k: u32| format!("m({})", k.min(2));
+    let after = |k: u32| format!("m({})", k.min(2) + 1);
+    let all = [
+        (
+            "u : entity work.part port map (a => a(4 * i + 3 downto 4 * i), m => m(1 to 2), c => up(i), y => y, z => z);".to_owned(),
+            plain(&at("i", 4, &down), &at("i", 1, &|k| format!("up({k})")), "m(1)", "m(2)"),
+        ),
+        // The same as part of an expression, in a conversion and with a formal part.
+        (
+            format!("u : entity work.part port map (a => not a({number} + 3 downto {number}), m(0) => up(i to i + 3),
+               m(1) => std_ulogic_vector(unsigned(a(3 * i + 4 downto 3 * i + 1))), c => s.v(i), y => y, z => z);"),
+            plain(
+                &at(number, 1, &|k| format!("not {}", down(k))),
+                &at("i", 1, &|k| format!("up({})", 7 - k)),
+                &at("i", 1, &to),
+                &at("i", 3, &|k| down(k + 1)),
+            ),
+        ),
+        // A slice of rows, into a block.
+        (
+            "b : block port (a : in std_ulogic_vector(0 to 3); m : in work.p.rows(1 downto 0));
+               port map (a => a(i + 3 downto i), m => m(minimum(i, 2) to minimum(i, 2) + 1)); begin
+               y <= a; z <= m(1) and not m(0); end block;".to_owned(),
+            plain(&at("i", 1, &down), "'0'", &at("i", 1, &row), &at("i", 1, &after)),
+        ),
+    ];
+    for (body, plain) in all {
+        check(units, ports, &[(uses, &format!("{rows} {body}"), &plain)]);
+    }
+    // The name of an output has to be static, so a slice that moves is an error of the source.
+    let text = format!(
+        "{units}\n{}",
+        top(
+            ports,
+            uses,
+            "u : entity work.part port map (a => t, m => m(0 to 1), c => '0', y => t(i downto i), z => z);"
+        )
+    );
+    let source = Source {
+        library: "work",
+        path: "top.vhd",
+        text: &text,
+    };
+    let Failure::Sources(all) = failed(word(&[source], "work", "top", Options::default())) else {
+        panic!("{text}");
+    };
+    assert!(all[0].diagnostic.message.contains("static"), "{all:?}");
+}
+
 #[test]
 fn a_conversion_is_between_the_port_and_the_actual() {
     let leaf = "library ieee; use ieee.std_logic_1164.all; use ieee.numeric_std.all;

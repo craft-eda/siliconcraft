@@ -214,6 +214,25 @@ fn the_generics_of_a_component_choose_the_cell() {
 }
 
 #[test]
+fn a_slice_that_moves_goes_to_the_pins_of_a_cell() {
+    let text = top(
+        "clk : in std_ulogic; a : in std_ulogic_vector(7 downto 0); i : in natural range 0 to 3;
+         q : out std_ulogic_vector(1 downto 0)",
+        RAM,
+        "u : ram port map (clk, a(2 * i + 1 downto 2 * i), q);",
+    );
+    let found = built(&text, &rams());
+    let ir = print(&found.ir);
+    let shift = ir.lines().find(|line| line.contains(" = shiftx ")).unwrap();
+    assert!(shift.contains(" : i2"), "{ir}");
+    let value = shift.trim().split(" = ").next().unwrap();
+    assert!(
+        ir.contains(&format!("inst \"RAM_8x2\" \"u\" (%0, {value}) : i2")),
+        "{ir}"
+    );
+}
+
+#[test]
 fn a_component_that_no_entry_fits_is_an_error() {
     let text = top(
         PORTS,
