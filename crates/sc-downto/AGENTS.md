@@ -7,7 +7,7 @@ Layer 2, see `xtask/layers.toml`; same-layer exception: `sc-frontend`, for the e
 - `downto` is a git dependency pinned to a rev in the workspace `Cargo.toml`. It brings its own STD and IEEE packages as text in the binary (notice in `THIRD-PARTY-NOTICES`).
 - Has no codes. A finding carries the diagnostic of `downto` with its `DT` code, and an unsupported use has its construct in words.
 - Use only the public API of `downto`. A gap in it is work in `downto`, not a copy of its code here.
-- Test: `./dev cargo nextest run -p sc-downto`. `differential.rs` reads the recorded cases of `sc-frontend`; a new case there has to be listed in it. `machine.rs` runs a module step by step; `state.rs` has steps written by hand and `clocked.rs` generated processes against an execution that `downto` computes.
+- Test: `./dev cargo nextest run -p sc-downto`. `differential.rs` reads the recorded cases of `sc-frontend`; a new case there has to be listed in it. `machine.rs` runs a hierarchy of modules step by step; `state.rs` has steps written by hand, `sequential.rs` registers with instances beside the same without them, `clocked.rs` generated processes against an execution that `downto` computes, and `hierarchy.rs` generated hierarchies against a model of them.
 
 | Module of `src/adapter/` | Maps |
 | --- | --- |
