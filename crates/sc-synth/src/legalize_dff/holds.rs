@@ -213,6 +213,10 @@ fn flip(l: Lit, c: bool) -> Lit {
     if c { l.not() } else { l }
 }
 
+#[allow(
+    clippy::many_single_char_names,
+    reason = "the select, the arms, the operands and their conditions read best as single letters"
+)]
 impl<'a> Walk<'a> {
     fn new(ir: &'a BitIr, q: Lit, rules: Rules) -> Walk<'a> {
         Walk {
@@ -336,6 +340,10 @@ struct Arena {
     table: Map<[Hl; 2], u32>,
 }
 
+#[allow(
+    clippy::many_single_char_names,
+    reason = "the select, the arms, the operands and their conditions read best as single letters"
+)]
 impl Arena {
     fn and(&mut self, a: Hl, b: Hl) -> Hl {
         if a == Hl::FALSE || b == Hl::FALSE || a == b.not() {
@@ -464,6 +472,10 @@ struct Build<'w, 'a> {
     dm: Map<u32, Option<Hl>>,
 }
 
+#[allow(
+    clippy::many_single_char_names,
+    reason = "the select, the arms, the operands and their conditions read best as single letters"
+)]
 impl<'w, 'a> Build<'w, 'a> {
     fn new(walk: &'w Walk<'a>) -> Build<'w, 'a> {
         Build {
