@@ -107,6 +107,10 @@ pub const DEF0151: Code = Code::warning("DEF0151");
 pub const DEF0152: Code = Code::error("DEF0152");
 /// A fixed via of the file has a mask on some of its cuts only.
 pub const DEF0153: Code = Code::error("DEF0153");
+/// The tracks of a layer have another distance than its pitch in the technology LEF (warning).
+pub const DEF0154: Code = Code::warning("DEF0154");
+/// Vias of the file have cuts of a size that the technology LEF does not have (warning).
+pub const DEF0155: Code = Code::warning("DEF0155");
 
 /// A DEF `VIAS` entry that the database cannot hold.
 pub const DEF0139: Code = Code::error("DEF0139");
@@ -793,6 +797,16 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A fixed via of `VIAS` gives a `MASK` to some of its cut rectangles and none to others. The cuts of a fixed via are all with a mask or all without one (LEF/DEF 6.0, Vias). The message names the via. The same fault in the technology LEF is `LB0172`. Severity: error.",
     },
     CodeInfo {
+        code: DEF0154,
+        summary: "DEF tracks not on the pitch of the technology LEF",
+        explanation: "The tracks of a routing layer along its direction (`TRACKS`) have another distance than the `PITCH` of the layer in the technology LEF. Metal stacks of one process often have the same layer names with other widths and pitches, so this can be the only sign that the library was built with the LEF of another stack; the widths, the vias and the extraction of the layer are then wrong too. Several patterns on a layer count together, as those of two masks, and the distance is the one that most tracks have to the next, so a layer with a wider gap in each cell row fits. One warning per layer with both values. Some flows use other tracks on purpose; else build the library with the technology LEF of the design. Severity: warning.",
+    },
+    CodeInfo {
+        code: DEF0155,
+        summary: "DEF vias with cuts that the technology LEF does not have",
+        explanation: "Vias of the `VIAS` section have a cut of a size that no via, generate rule or cut class of the technology LEF has on that cut layer. The file is then often from another metal stack with the same layer names. One warning per cut layer with the number of vias, the first one with its size, and the sizes of the LEF. A cut may be turned, and the metal of the vias is not compared, because flows make vias with more metal on purpose. A layer without a cut size in the LEF is not compared. Build the library with the technology LEF of the design. Severity: warning.",
+    },
+    CodeInfo {
         code: DEF0139,
         summary: "DEF via definition that cannot be stored",
         explanation: "A `VIAS` entry has shapes on other than three layers, layers that are not a cut layer between two routing or masterslice layers, a name that is given twice, or a value the database rejects. The message names the via. Severity: error.",
@@ -1365,6 +1379,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 157);
+        assert_eq!(CODES.len(), 159);
     }
 }
