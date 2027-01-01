@@ -74,7 +74,7 @@ Some crates are used in part. For these `xtask/layers.toml` (`[isolated.equiv.pa
 - `sc-bit`: no path at all.
 - `sc-sim`: `Counter`, `Edge`, `Flow`, `Id`, `Init`, `Input`, `Role`, `Schedule`, `Seq`, `Spec`, `Stimulus`, `Tick`, `Values`, `mix`, `run`, `words_for`.
 - `sc-db`: no path at all.
-- `sc-prove`: `Adder`, `Budget`, `Cause`, `Cone`, `ConeError`, `Goal`, `Linear`, `Lit`, `MEMBER_TRIES`, `Output`, `Proof`, `ProveError`, `ProveOpts`, `Rule`, `SharedOpts`, `Task`, `Verdict`, `prove_shared`, `prove_shared_so_far`. Only `sc-equiv` may use it: the crates that give the designs their meaning do not depend on a proof engine.
+- `sc-prove`: `Adder`, `Budget`, `Cause`, `Cone`, `ConeError`, `Conflicts`, `Goal`, `Linear`, `Lit`, `MEMBER_TRIES`, `Output`, `Proof`, `ProveError`, `ProveOpts`, `Rule`, `SharedOpts`, `Spent`, `Task`, `Verdict`, `add_low_sums`, `prove_shared`, `prove_shared_so_far`. Only `sc-equiv` may use it: the crates that give the designs their meaning do not depend on a proof engine.
 - `sc-sat`: `BatSolver`, `Budget`, `Lit`, `Model`, `SatKnobs`, `SatResult`, `SatSolver`, `SatStats`, `Var`, `batsat_backend`, `knobs`, `solver`, `types`.
 - `sc-kernel`: `Job`, `Progress`, `Rng`, `TaskKey`, `for_chunks_mut`, `guard`, `job`, `map_range`, `rng`, `run_at`, `try_map`, `try_map_costed`.
 - `sc-format`: `Span`, `Spanned`, `span`.
