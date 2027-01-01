@@ -541,22 +541,61 @@ fn the_best_pass_is_the_lowest_routing_cost_and_the_wire_breaks_a_tie() {
     let low_cost_high_rc = Verdict {
         cost: 5,
         hpwl: 90.0,
-        rc: 2.0,
+        rc: 1.15,
     };
     let high_cost_low_rc = Verdict {
         cost: 9,
         hpwl: 10.0,
         rc: 1.0,
     };
-    assert!(low_cost_high_rc.beats(&high_cost_low_rc));
-    assert!(!high_cost_low_rc.beats(&low_cost_high_rc));
+    assert!(low_cost_high_rc.beats(&high_cost_low_rc, 1.0));
+    assert!(!high_cost_low_rc.beats(&low_cost_high_rc, 1.0));
     let tie = Verdict {
         hpwl: 80.0,
         ..low_cost_high_rc
     };
-    assert!(tie.beats(&low_cost_high_rc));
-    assert!(!low_cost_high_rc.beats(&tie));
-    assert!(!tie.beats(&tie));
+    assert!(tie.beats(&low_cost_high_rc, 1.0));
+    assert!(!low_cost_high_rc.beats(&tie, 1.0));
+    assert!(!tie.beats(&tie, 1.0));
+}
+
+/// The pass kept of a list of (cost, RC), from 1, chosen as the passes come.
+fn kept_of(passes: &[(u64, f64)]) -> usize {
+    let mut low = f64::INFINITY;
+    let mut kept: Option<(usize, Verdict)> = None;
+    for (i, &(cost, rc)) in passes.iter().enumerate() {
+        let v = Verdict {
+            cost,
+            hpwl: 1.0,
+            rc,
+        };
+        low = low.min(rc);
+        if kept.as_ref().is_none_or(|(_, k)| v.beats(k, low)) {
+            kept = Some((i + 1, v));
+        }
+    }
+    kept.unwrap().0
+}
+
+#[test]
+fn a_pass_far_above_the_lowest_rc_is_not_kept_for_its_cost() {
+    // The passes of cva6.default on sky130: the first one, with no cell inflated, has the lowest
+    // cost by 0.01 to 5 percent and an RC 50 to 60 percent above the last one (#2192).
+    assert_eq!(
+        kept_of(&[(31_066, 6.138), (31_319, 4.528), (31_070, 3.783)]),
+        3
+    );
+    assert_eq!(
+        kept_of(&[(30_331, 5.463), (33_322, 4.385), (31_790, 3.603)]),
+        3
+    );
+    // The passes of cva6.narrow: the second one is 6 percent above the lowest RC and stays.
+    assert_eq!(
+        kept_of(&[(67_742, 4.871), (67_448, 3.756), (70_689, 3.551)]),
+        2
+    );
+    // A later pass of a low cost and a far RC does not replace a near one.
+    assert_eq!(kept_of(&[(9, 1.0), (5, 1.3)]), 1);
 }
 
 #[test]

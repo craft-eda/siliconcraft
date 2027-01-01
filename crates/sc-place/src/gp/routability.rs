@@ -24,7 +24,8 @@
 //! 3. The pass is judged by its routing cost ([`Verdict`]): the wire cost of Xplace-Route (TCAD,
 //!    Eq. 26b), the demand above the capacity of every edge of every layer times the wire width
 //!    of the layer. The pass of the lowest cost, the shorter wire on a tie, is the best pass and
-//!    its state ([`Inflation`]) is kept: it is the placement just measured.
+//!    its state ([`Inflation`]) is kept: it is the placement just measured. A pass with an RC
+//!    above [`RC_NEAR`] times the lowest RC so far is never the best one.
 //! 4. The next state comes from the momentum rule with deflation (Differentiable Net-Moving and
 //!    Local Congestion Mitigation, section III-B, Eq. 11 and 12): the congestion of the cell is
 //!    `C = max(0, u - 1)` of the tile of its centre (Xplace-Route, Eq. 23), the step is
@@ -88,7 +89,9 @@
 //! - The best pass is judged by the routing cost, the stall rule counts the gain of RC (`gpl`,
 //!   and `RePlAce` on p. 9). The cost does not stall the passes: it is flat for the first
 //!   passes of a design with a few hot spots and moves by a few percent when the solver runs
-//!   again (design page). RC also stops the passes at `target_rc`.
+//!   again (design page). RC also stops the passes at `target_rc`, and bounds the choice by the
+//!   cost ([`RC_NEAR`], ours): a design that spends its budget in a few passes has passes of
+//!   nearly one cost, and the cost alone can keep the first one, before any cell is inflated.
 //! - `gpl` rounds the sides to whole units; we keep them real. A removed filler has size 0
 //!   instead of leaving the variable list, so the vectors of a paused state stay valid; it has no
 //!   charge and no force.
@@ -550,7 +553,12 @@ impl Measured {
     }
 }
 
-/// The verdict of a measured pass: the routing cost first, the HPWL to break ties, RC reported.
+/// The largest RC of the pass kept, as a multiple of the lowest RC of the passes so far. Ours: on
+/// the corpus every value from 1.1 to 1.3 gives the same passes (design page, "Best pass").
+pub const RC_NEAR: f64 = 1.2;
+
+/// The verdict of a measured pass: the routing cost first, the HPWL to break ties, among the
+/// passes with an RC near the lowest one.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Verdict {
     /// The routing cost of the map (module docs, step 3), in DBU squared (a length of wire times
@@ -563,11 +571,19 @@ pub struct Verdict {
 }
 
 impl Verdict {
-    /// Whether `self` is a better pass than `other`: a lower cost, or the same cost and a
-    /// shorter wire.
+    /// Whether the pass is kept in place of `kept`, with `rc_low` the lowest RC of the passes so
+    /// far, this one included: a lower cost, or the same cost and a shorter wire. A pass with an
+    /// RC above [`RC_NEAR`] times `rc_low` is not kept, and gives way to one that is not.
     #[must_use]
-    pub fn beats(&self, other: &Verdict) -> bool {
-        self.cost < other.cost || (self.cost == other.cost && self.hpwl < other.hpwl)
+    pub fn beats(&self, kept: &Verdict, rc_low: f64) -> bool {
+        let near = |v: &Verdict| v.rc <= RC_NEAR * rc_low;
+        match (near(self), near(kept)) {
+            (false, _) => false,
+            (true, false) => true,
+            (true, true) => {
+                self.cost < kept.cost || (self.cost == kept.cost && self.hpwl < kept.hpwl)
+            }
+        }
     }
 }
 
@@ -1150,9 +1166,10 @@ pub(crate) fn run(
         #[allow(clippy::cast_precision_loss, reason = "an area below 2^53")]
         let cap_pass = k.pass_area * m.region.area() as f64;
         let mut st = Inflation::start(n, plan_fillers, s.density.target());
-        // The pass number, the state and the verdict of the best pass by routing cost.
+        // The pass number, the state and the verdict of the best pass (`Verdict::beats`).
         let mut best: Option<(usize, Inflation, Verdict)> = None;
         let mut best_resume: Option<Resume> = None;
+        let mut rc_low = f64::INFINITY;
         let mut rc_ref = f64::INFINITY;
         let mut no_gain = 0;
         let onward: Option<Resume>;
@@ -1188,8 +1205,9 @@ pub(crate) fn run(
                 onward = Some(state);
                 break;
             }
-            // The state of the placement just measured, kept when its routing cost is lower.
-            if best.as_ref().is_none_or(|b| verdict.beats(&b.2)) {
+            // The state of the placement just measured, kept when it is the better pass.
+            rc_low = rc_low.min(rc);
+            if best.as_ref().is_none_or(|b| verdict.beats(&b.2, rc_low)) {
                 best = Some((pass, st.clone(), verdict));
                 best_resume = Some(state.clone());
             }

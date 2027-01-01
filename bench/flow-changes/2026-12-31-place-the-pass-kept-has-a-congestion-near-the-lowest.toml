@@ -1,0 +1,4 @@
+subject = "fix(place): the routability passes keep no pass far above the lowest congestion"
+date = "2026-12-31"
+text = "The routability passes of place.global keep the pass of the lowest routing cost among those with a congestion RC of at most 1.2 times the lowest one; the lowest cost alone could keep the first pass, which has no inflated cell, on a design that spends its area budget in a few passes. On sky130 cva6.default with map.tied_pins off keeps pass 3 of 3 in place of pass 1 and the overflow after global routing falls from 720 491 to 10 556 um. With the defaults cva6.default keeps pass 3 as before (49 868 um). ibex.minimal, serial_link.default and spi_host.default at nine target densities, and cva6.narrow, keep the same pass."
+stages = ["placement", "cts", "routing"]
