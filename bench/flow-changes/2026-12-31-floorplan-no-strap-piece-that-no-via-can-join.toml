@@ -1,0 +1,4 @@
+subject = "fix(floorplan): no strap piece is made that no via can join to the grid"
+date = "2026-12-31"
+text = "floorplan.pdn no longer makes a strap piece whose every overlap with the shapes of its net is too small for a via: the piece would float. On sky130 cva6.narrow 22 pieces at the edges of the memory macros are left out, and its flow passes pdn_check, where it stopped before the placement."
+stages = ["placement", "cts", "routing"]

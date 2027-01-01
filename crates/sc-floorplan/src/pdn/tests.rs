@@ -3283,6 +3283,47 @@ fn a_strap_piece_that_touches_nothing_of_its_net_is_not_made() {
 }
 
 #[test]
+fn a_strap_piece_that_meets_its_net_only_where_no_via_fits_is_not_made() {
+    // The rails are built in two parts, up to x 400 and from x 2000 on. The VDD strap at x 370
+    // to 470 overlaps the first part by 30 DBU only, where no cut of 50 fits; the VDD straps on
+    // the second part are joined as ever.
+    let mut db = design(1);
+    apply_supply(&mut db, &supplies());
+    let mut v = straps_pattern("v", "m2", Axis::Vertical);
+    if let PatternSpec::Straps { offset_um, .. } = &mut v.spec {
+        *offset_um = 0.42;
+    }
+    let mut left = strategy("rails", "rails");
+    left.region_um = Some([0.0, 0.0, 0.4, 4.0]);
+    let mut right = strategy("rails2", "rails");
+    right.region_um = Some([2.0, 0.0, 5.0, 4.0]);
+    apply_plan(
+        &mut db,
+        &[rails_pattern(), v],
+        &[left, right, strategy("straps", "v")],
+    );
+    let b = build(&db.snapshot(), &[]).unwrap();
+    let note = b.notes.iter().find(|n| code(n) == "FLP0172").unwrap();
+    assert_eq!(
+        note.message,
+        "1 strap pieces overlap their net only where no via fits and are not made, the first: net `VDD` on `m2` from (420, -100) to (420, 4100)"
+    );
+    assert!(
+        b.notes.iter().all(|n| code(n) != "FLP0042"),
+        "{:?}",
+        b.notes
+    );
+    apply_build(&mut db, &b);
+    assert!(
+        m2_straps(&db).iter().all(|s| s.1 != 420),
+        "{:?}",
+        m2_straps(&db)
+    );
+    let rep = check(&db.snapshot()).unwrap();
+    assert_eq!(rep.missing, 0, "{rep:?}");
+}
+
+#[test]
 fn a_stack_next_to_a_macro_pin_keeps_the_spacing_of_the_layer() {
     // Straps on `m3` over the rails on `m1`: the stack has a pad on `m2`, which no wire of the
     // grid covers. A signal pin of a macro on `m2` stands 55 DBU from the pad of the stack at

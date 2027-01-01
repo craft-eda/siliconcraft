@@ -1468,6 +1468,8 @@ pub fn build_replace(
     let mut misfit: Option<String> = None;
     let mut channel_count = 0u64;
     let mut orphan_count = 0u64;
+    let mut small_count = 0u64;
+    let mut small_first: Option<String> = None;
     let mut channel_first: Option<String> = None;
 
     drop(plan_phase);
@@ -1911,6 +1913,12 @@ pub fn build_replace(
                 .collect();
             // Whether each shape of `crossing` runs along x.
             let mut crossing_wide: Vec<bool> = vec![true; crossing.len()];
+            // The layer of each shape of `crossing`.
+            let mut crossing_layer: Vec<u32> = store
+                .iter()
+                .filter(|sh| sh.rail && nets.contains(&sh.net))
+                .map(|sh| sh.layer)
+                .collect();
             // The lines of the horizontal straps above this layer, by net index: what feeds a
             // repair strap.
             let mut feeds: Vec<Feed> = Vec::new();
@@ -1952,6 +1960,7 @@ pub fn build_replace(
                         }
                         crossing.push((n, line));
                         crossing_wide.push(oaxis == Axis::Horizontal);
+                        crossing_layer.push(olayer);
                     }
                 }
             }
@@ -2153,45 +2162,88 @@ pub fn build_replace(
             }
             // A strap piece that touches nothing of its net (no rail, no strap of the other
             // direction, no ring band, no pin of a macro, no shape of the net on its own layer) can get no via and
-            // would float: it is not made.
+            // would float: it is not made. The same holds for a piece that overlaps them only
+            // where no via fits, unless that is so for every strap: then the width of the
+            // pattern is at fault, the straps stay and each crossing is counted (`FLP0042`).
             if let PatternKind::Straps {
                 layer: strap_layer, ..
             } = pattern.kind
             {
-                let mut others: Vec<(NetId, Rect, bool)> = crossing
+                let mut others: Vec<(NetId, Rect, bool, u32)> = crossing
                     .iter()
                     .zip(&crossing_wide)
-                    .map(|(c, w)| (c.0, c.1, *w))
+                    .zip(&crossing_layer)
+                    .map(|((c, w), l)| (c.0, c.1, *w, *l))
                     .collect();
                 others.extend(
                     store
                         .iter()
                         .filter(|sh| !sh.rail && sh.layer != strap_layer && nets.contains(&sh.net))
-                        .map(|sh| (sh.net, sh.rect, sh.wide)),
+                        .map(|sh| (sh.net, sh.rect, sh.wide, sh.layer)),
                 );
                 // The pins of macros on other layers: the strategy of the macro pins makes the
                 // vias to them.
                 others.extend(
                     obst.iter()
                         .filter(|o| o.pin && o.layer != strap_layer && nets.contains(&o.net))
-                        .map(|o| (o.net, o.rect, o.rect.width() >= o.rect.height())),
+                        .map(|o| {
+                            let wide = o.rect.width() >= o.rect.height();
+                            (o.net, o.rect, wide, o.layer)
+                        }),
                 );
                 if !others.is_empty() {
                     let ix = Index::new(others.iter().enumerate().map(|(k, o)| (o.1, k)));
-                    let before = made.len();
-                    made.retain(|(_, g)| {
-                        seg_rect(g).is_none_or(|r| {
-                            ix.query(&r, |a, b| overlap(a, b).is_some())
-                                .into_iter()
-                                .any(|k| {
-                                    others[k].0 == g.net
-                                        && (!data.connects.is_empty()
-                                            || seg_wide(g, &r) != others[k].2)
-                                })
-                                || hit_own(strap_layer, &r, g.net)
-                        })
+                    let mut small: Vec<(usize, Seg)> = Vec::new();
+                    made.retain(|(net_ix, g)| {
+                        let Some(r) = seg_rect(g) else {
+                            return true;
+                        };
+                        if hit_own(strap_layer, &r, g.net) {
+                            return true;
+                        }
+                        let wide = seg_wide(g, &r);
+                        let mut touches = false;
+                        for k in ix.query(&r, |a, b| overlap(a, b).is_some()) {
+                            let (n, rect, across, on_layer) = others[k];
+                            if n != g.net || (data.connects.is_empty() && wide == across) {
+                                continue;
+                            }
+                            touches = true;
+                            // An error of the stack is raised where the vias are made.
+                            let found = meet(
+                                *net_ix,
+                                g.net,
+                                (r, strap_layer, wide),
+                                (rect, on_layer, None, across),
+                                false,
+                            );
+                            if !matches!(found, Ok(Some(Met::Skipped(_)))) {
+                                return true;
+                            }
+                        }
+                        if touches {
+                            small.push((*net_ix, *g));
+                        } else {
+                            orphan_count += 1;
+                        }
+                        false
                     });
-                    orphan_count += (before - made.len()) as u64;
+                    if made.is_empty() {
+                        made = small;
+                    } else if let Some((net_ix, g)) = small.first() {
+                        small_count += small.len() as u64;
+                        small_first.get_or_insert_with(|| {
+                            format!(
+                                "net `{}` on `{}` from ({}, {}) to ({}, {})",
+                                s.nets[*net_ix],
+                                layer_name(libs, strap_layer),
+                                g.a.x,
+                                g.a.y,
+                                g.b.x,
+                                g.b.y
+                            )
+                        });
+                    }
                 }
             }
         }
@@ -2521,6 +2573,12 @@ pub fn build_replace(
         plan.notes.push(Diagnostic::new(
             codes::STRAP_NO_CROSSING,
             format!("{orphan_count} strap pieces touch no shape of their net and are not made"),
+        ));
+    }
+    if let Some(first) = small_first {
+        plan.notes.push(Diagnostic::new(
+            codes::STRAP_NO_VIA_FITS,
+            format!("{small_count} strap pieces overlap their net only where no via fits and are not made, the first: {first}"),
         ));
     }
     if let Some(first) = channel_first {

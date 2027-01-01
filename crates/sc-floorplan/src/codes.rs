@@ -339,6 +339,8 @@ pub const CHANNEL_NO_STRAP: Code = Code::warning("FLP0169");
 pub const STRAP_NO_CROSSING: Code = Code::note("FLP0170");
 /// A vertical strap strategy is built before the rails: no repair straps are made.
 pub const CHANNEL_NO_RAILS: Code = Code::note("FLP0171");
+/// Strap pieces overlap their net only where no via fits and are not made (note).
+pub const STRAP_NO_VIA_FITS: Code = Code::note("FLP0172");
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -1150,5 +1152,10 @@ pub const CODES: &[CodeInfo] = &[
         code: CHANNEL_NO_RAILS,
         summary: "straps built before the rails get no repair straps",
         explanation: "The repair of channels (`FLP0169`) works from the rails that exist when the vertical straps are built. A strategy of vertical straps that is built while the plan has rails that are not built yet sees none, so it makes no repair strap for a gap between macros. The message names the strategy. Build the rails first. Severity: note.",
+    },
+    CodeInfo {
+        code: STRAP_NO_VIA_FITS,
+        summary: "strap pieces overlap their net only where no via fits",
+        explanation: "A strap that blockages, macro shapes and macro pins cut into pieces can leave a piece whose every overlap with a rail, a strap of another direction, a ring band or a pin of a macro of its net is too small for one cut of the via rule with its enclosures (for example a piece that ends just inside a pin of a macro). No via can join it to the grid, so it would be a floating shape (`FLP0030`) with missing vias (`FLP0029`); it is not made. The message gives the number of such pieces and the first one. Severity: note.",
     },
 ];
