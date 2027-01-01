@@ -1272,7 +1272,7 @@ fn port_driver(d: &Design, name: &str) -> String {
         .find(|&p| d.ports.is_alive(p) && d.name(*d.ports.name.get(p.raw())) == name)
         .unwrap_or_else(|| panic!("no port {name}"));
     assert_eq!(*d.ports.dir.get(port.raw()), sc_db::PortDir::Output);
-    let mut net = d.ports.net_of(port).expect("the port is bound");
+    let mut net = d.ports.net_of(port).unwrap();
     loop {
         let drv = (0..d.pins.len())
             .map(PinId::new)
@@ -1281,7 +1281,7 @@ fn port_driver(d: &Design, name: &str) -> String {
                     && *d.pins.net.get(p.raw()) == Some(net)
                     && matches!(d.name(*d.pins.port.get(p.raw())), "X" | "Y" | "Q")
             })
-            .expect("a driver");
+            .unwrap();
         let i = *d.pins.inst.get(drv.raw());
         let n = d.inst_name(i).to_string();
         if n.starts_with('g') && cell_of(d, i).contains("__buf_") {
@@ -1344,7 +1344,13 @@ fn a_port_behind_a_buffer_survives_the_hold_repair_and_a_verilog_round_trip() {
     assert_eq!(port_driver(&d, "z"), "d");
     // Written and read again, the port is bound to the net of its last buffer.
     let v = dir.path().join("out.v");
-    call(&reg, &mut c, "io.write_verilog", json!({"out": v, "hierarchy": "stored"})).unwrap();
+    call(
+        &reg,
+        &mut c,
+        "io.write_verilog",
+        json!({"out": v, "hierarchy": "stored"}),
+    )
+    .unwrap();
     let text = std::fs::read_to_string(&v).unwrap();
     assert!(text.contains("assign z ="), "{text}");
     let mut c2 = ctx(&reg, None, true);

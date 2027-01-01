@@ -34,8 +34,22 @@ fn ports() -> Ports {
     t.connect_port(i, Some(net_in)).unwrap();
     let o = t.add_port(top, "o", None, PortDir::Output).unwrap();
     t.connect_port(o, Some(n)).unwrap();
-    inst(&w.libs, &mut t, top, "d", "INV1", &[("A", net_in), ("Y", n)]);
-    inst(&w.libs, &mut t, top, "e", "INV1", &[("A", net_in), ("Y", m)]);
+    inst(
+        &w.libs,
+        &mut t,
+        top,
+        "d",
+        "INV1",
+        &[("A", net_in), ("Y", n)],
+    );
+    inst(
+        &w.libs,
+        &mut t,
+        top,
+        "e",
+        "INV1",
+        &[("A", net_in), ("Y", m)],
+    );
     let _ = t.commit("ports");
     Ports { w, n, m, o, i }
 }
