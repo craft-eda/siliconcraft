@@ -23,6 +23,7 @@ sc-text = { path = "../sc-text" }
 serde_json = { workspace = true }
 
 [dev-dependencies]
+sc-rckit = { path = "../sc-rckit", features = ["testing"] }
 sc-api = { path = "../sc-api", features = ["testing"] }
 sc-alloc-probe = { path = "../sc-alloc-probe" }
 sc-io = { path = "../sc-io" }

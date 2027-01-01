@@ -17,6 +17,7 @@ sc-format = { path = "../sc-format" }
 sc-bookshelf = { path = "../sc-bookshelf" }
 sc-io = { path = "../sc-io" }
 sc-lef = { path = "../sc-lef" }
+sc-rckit = { path = "../sc-rckit" }
 sc-rcx-rules = { path = "../sc-rcx-rules" }
 sc-liberty = { path = "../sc-liberty" }
 sc-text = { path = "../sc-text" }
@@ -33,6 +34,8 @@ serde_json = { workspace = true }
 testing = ["sc-liberty/testing"]
 
 [dev-dependencies]
+sc-rckit = { path = "../sc-rckit", features = ["testing"] }
+sc-rcmodel = { path = "../sc-rcmodel" }
 sc-io = { path = "../sc-io" }
 sc-testdata = { path = "../sc-testdata" }
 sc-liberty = { path = "../sc-liberty", features = ["testing"] }

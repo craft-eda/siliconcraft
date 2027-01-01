@@ -18,6 +18,7 @@ mod pin_access;
 mod read_guides;
 pub mod served;
 mod setup_rounds;
+mod table_model;
 pub mod wire_table;
 
 pub use antenna_rounds::{

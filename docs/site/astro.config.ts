@@ -223,6 +223,7 @@ export default defineConfig({
                 "design/timing/constraint-resolution",
                 "design/timing/steiner-trees",
                 "design/timing/extraction",
+                "design/timing/rc-data",
                 "design/timing/incremental-timing",
                 "design/timing/corners-and-modes",
                 "design/timing/timing-speed",

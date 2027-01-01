@@ -119,6 +119,7 @@ fn the_lef_has_no_layer_rc_and_the_parameter_gives_it() {
             resistance_kohm: 0.0172,
         }],
         rcx: None,
+        model: None,
     };
     let b = with_rc(&p).unwrap();
     assert_eq!(m2(&b), (Some(0.0297127), Some(0.174942)));
@@ -133,6 +134,7 @@ fn the_lef_has_no_layer_rc_and_the_parameter_gives_it() {
         layers: vec![rc("M1", 0.07, 0.0001), rc("M2", 0.03, 0.174942)],
         vias: p.vias.clone(),
         rcx: None,
+        model: None,
     };
     assert_ne!(with_rc(&p2).unwrap().input_hash, b.input_hash);
 }
@@ -143,6 +145,7 @@ fn a_parameter_layer_the_lef_lacks_is_lb0075() {
         layers: vec![rc("M12", 0.01, 0.1)],
         vias: vec![],
         rcx: None,
+        model: None,
     })
     .unwrap_err();
     let d = e.iter().find(|d| d.code().as_str() == "LB0075").unwrap();

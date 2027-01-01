@@ -66,8 +66,14 @@ pub struct Library {
     /// of the kit, given to the build as an input and covered by its input hash. `None` for a
     /// library built without them. Read it with [`Library::rcx_rules`].
     pub rcx_rules: Option<Arc<sc_rcx_rules::Rules>>,
-    /// What only some technologies have. It is stored after the rest of the body, and a library
-    /// with nothing of it has no byte for it.
+    /// The model of the wires and vias: the one source of their resistance and capacitance,
+    /// which the values of [`Library::layers`] and of the vias come from too. `None` for a library
+    /// built without one. It is stored after the rest of the body, so such a library has no byte
+    /// for it.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub rc_model: Option<Arc<super::RcModel>>,
+    /// What only some technologies have. It is stored like [`Library::rc_model`].
     #[serde(skip)]
     #[schemars(skip)]
     pub extra: LibraryExtra,

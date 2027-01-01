@@ -57,12 +57,30 @@ impl Corner {
 /// The most cell names one `DB0210` message lists.
 const MISSING_SHOWN: usize = 10;
 
+/// Whether two sets have the same layers, but for the values that the model of each gives them.
+fn same_layers(a: &LibSet, b: &LibSet) -> bool {
+    if a.rc_model().is_none() || b.rc_model().is_none() {
+        return a.layers() == b.layers();
+    }
+    let drawn = |l: &crate::library::Layer| crate::library::Layer {
+        r_kohm_per_um: None,
+        c_ff_per_um: None,
+        via_r_kohm: None,
+        ..l.clone()
+    };
+    a.layers()
+        .iter()
+        .map(drawn)
+        .eq(b.layers().iter().map(drawn))
+}
+
 /// Matches the cells of `other` to those of `base` by name, for the corner `corner`.
 ///
 /// Returns the map (see [`Corner::map`]) and the diagnostics, in cell order of `base`:
 /// `DB0210` (note) for a cell of `base` that `other` lacks, `DB0208` for a shared cell with
 /// other pins, `DB0209` for a shared cell with other timing arcs (from, to, sense, timing
-/// type), `DB0211` once when the database unit, layers or sites differ.
+/// type), `DB0211` once when the database unit, layers or sites differ. The resistance and the capacitance of the
+/// layers can differ when both sets have a model of the wires: they are those of its corner and temperature.
 #[must_use]
 pub fn match_cells(
     base: &LibSet,
@@ -71,7 +89,7 @@ pub fn match_cells(
 ) -> (Arc<[Option<LibCellId>]>, Vec<Diagnostic>) {
     let mut diags = Vec::new();
     let dbu = |s: &LibSet| s.libs.first().map(|l| l.library.dbu_per_micron);
-    if dbu(base) != dbu(other) || base.layers() != other.layers() || base.sites() != other.sites() {
+    if dbu(base) != dbu(other) || !same_layers(base, other) || base.sites() != other.sites() {
         diags.push(Diagnostic::new(
             DB0211,
             format!(
@@ -576,6 +594,34 @@ mod tests {
             .add_corner("ss", "ss", lib_file(tmp.path(), "ss", &["AND"]))
             .unwrap_err();
         assert_eq!(Diagnostic::from(e).code().as_str(), "DB0212");
+    }
+
+    /// Breaks when the libraries of two temperatures cannot be two corners, or when the values of layers can
+    /// differ without a model that gives them, or their shapes with one.
+    #[test]
+    fn layers_differ_in_the_values_of_their_models_alone() {
+        use crate::libset::testlib::model;
+        let set = |temp_c: Option<f64>, r: f64, width: i32| {
+            let mut l = tiny("l", &["AND"], &["met1"]);
+            l.layers[0].r_kohm_per_um = Some(r);
+            l.layers[0].width = width;
+            l.rc_model = temp_c.map(|t| model(&["met1"], t));
+            let lib = crate::libset::LoadedLib {
+                path: "l".to_owned(),
+                digest: [0; 32],
+                library: std::sync::Arc::new(l),
+            };
+            LibSet::from_libraries("c", vec![lib]).unwrap()
+        };
+        let refused = |a: &LibSet, b: &LibSet| {
+            let (_, diags) = match_cells(a, b, "ss");
+            diags.iter().any(|d| d.code().as_str() == "DB0211")
+        };
+        let base = set(Some(25.0), 0.001, 140);
+        assert!(!refused(&base, &set(Some(85.0), 0.002, 140)));
+        assert!(refused(&base, &set(Some(85.0), 0.002, 200)));
+        assert!(refused(&base, &set(None, 0.002, 140)));
+        assert!(refused(&set(None, 0.001, 140), &set(None, 0.002, 140)));
     }
 
     #[test]

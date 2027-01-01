@@ -88,6 +88,7 @@ fn sky130_inv_power_reads() {
 const SMALL: &str = r#"library (p) {
   delay_model : table_lookup;
   nom_voltage : 0.7;
+  nom_temperature : -40;
   leakage_power_unit : "100pW";
   power_lut_template (pt) { variable_1 : input_transition_time; index_1 ("1, 2"); }
   cell (c) {
@@ -109,6 +110,7 @@ const SMALL: &str = r#"library (p) {
 fn power_attributes_are_read_with_their_text() {
     let (lib, diags) = read(SMALL);
     assert_eq!(lib.nom_voltage.as_ref().unwrap().value.value, 0.7);
+    assert_eq!(lib.nom_temperature.as_ref().unwrap().value.value, -40.0);
     let u = &lib.leakage_power_unit.as_ref().unwrap().value;
     assert_eq!((u.0.text.as_ref(), u.1.as_str()), ("100", "pW"));
     let tpl = &lib.templates[0];
@@ -184,6 +186,7 @@ fn bad_power_values_have_their_own_codes() {
         ("leakage_power_unit : \"nW\";", "LIB0007"),
         ("leakage_power_unit : \"1 nW\";", "LIB0007"),
         ("nom_voltage : high;", "LIB0007"),
+        ("nom_temperature : high;", "LIB0007"),
         ("cell (c) { cell_leakage_power : x; }", "LIB0007"),
         ("cell (c) { leakage_power () { when : \"A\"; } }", "LIB0015"),
         (
@@ -252,6 +255,7 @@ fn power_constructs_are_supported() {
     use sc_format::coverage::Support;
     for (ctx, name) in [
         ("library", "nom_voltage"),
+        ("library", "nom_temperature"),
         ("library", "leakage_power_unit"),
         ("library", "default_cell_leakage_power"),
         ("library", "power_lut_template"),

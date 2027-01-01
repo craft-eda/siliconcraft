@@ -107,7 +107,7 @@
 "sc-api" = ["sc-core"]
 "sc-text" = ["sc-core"]
 "sc-format" = ["sc-api"]
-"sc-db" = ["sc-mmap", "sc-rcx-rules"]
+"sc-db" = ["sc-mmap", "sc-rckit", "sc-rcx-rules"]
 "sc-def" = ["sc-mmap"]
 "sc-word" = ["sc-db", "sc-irtext"]
 "sc-bit" = ["sc-aiger", "sc-db", "sc-irtext"]
@@ -286,7 +286,7 @@ build-allow = []
 "sc-api" = ["sc-core"]
 "sc-core" = []
 "sc-mmap" = []
-"sc-db" = ["sc-api", "sc-core", "sc-mmap", "sc-rcx-rules"]
+"sc-db" = ["sc-api", "sc-core", "sc-mmap", "sc-rckit", "sc-rcx-rules"]
 # The extraction tables the library stores (`Library::rcx_rules`); the reader crate is a leaf.
 "sc-rcx-rules" = ["sc-api", "sc-format"]
 # The file and its rule know nothing of this tool; `sc-rckit` makes diagnostics of its faults.

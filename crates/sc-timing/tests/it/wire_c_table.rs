@@ -261,3 +261,80 @@ fn the_asap7_kit_takes_its_table_and_its_detour_factors() {
         ctx.unit
     );
 }
+
+/// A library with a model takes the resistance and the capacitance of the same two layers, no table
+/// of a kit and no value of a knob.
+///
+/// Breaks when the mean of the layers, a fitted table or a knob reaches the estimate.
+#[test]
+fn a_library_with_a_model_has_one_source() {
+    use sc_db::library::{LayerKind, RcChoices, RcModel};
+    let mut set = crate::layer_rc::with_rc().clone();
+    let mut lib = (*set.libs[0].library).clone();
+    // The kit has a table by net length, so the model must take its place.
+    let tk = TimingKnobs::default();
+    assert!(
+        wire_ctx(&set, &tk, &WireKnobs::default())
+            .unwrap()
+            .c_table
+            .is_some()
+    );
+    let routing = |l: &sc_db::library::Layer| l.kind == LayerKind::Routing;
+    let names: Vec<String> = lib
+        .layers
+        .iter()
+        .filter(|l| routing(l))
+        .map(|l| l.name.clone())
+        .collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let bytes = sc_rckit::testing::bytes(sc_rckit::testing::fine(&refs));
+    let choices = RcChoices {
+        corner: "test".to_owned(),
+        temp_c: 25.0,
+        track_fill: 0.5,
+        nominal_resistance: Vec::new(),
+        layers: names.iter().cloned().map(Some).collect(),
+    };
+    let rc = RcModel::new("m", bytes, choices).unwrap();
+    lib.rc_model = Some(std::sync::Arc::new(rc));
+    // Made up, and all different.
+    for (i, l) in (1_u32..).zip(lib.layers.iter_mut().filter(|l| routing(l))) {
+        l.r_kohm_per_um = Some(0.01 * f64::from(i));
+        l.c_ff_per_um = Some(0.1 * f64::from(i));
+    }
+    let layers = lib.layers.clone();
+    set.libs[0].library = std::sync::Arc::new(lib);
+    let ctx = wire_ctx(&set, &tk, &WireKnobs::default()).unwrap();
+    assert!(ctx.c_table.is_none());
+    for (r, c) in [ctx.unit.h, ctx.unit.v] {
+        let l = layers
+            .iter()
+            .find(|l| l.r_kohm_per_um == Some(r) && routing(l))
+            .unwrap();
+        assert_eq!(l.c_ff_per_um, Some(c), "{}", l.name);
+    }
+    assert_ne!(ctx.unit.h, ctx.unit.v);
+    let clock = ctx.clock_unit.unwrap();
+    assert_eq!((clock.h, clock.v), (ctx.unit.h, ctx.unit.v));
+    // Only the note about the detour factors can be there: the table and the slope are not used.
+    let codes: Vec<&str> = ctx.notes.iter().map(|n| n.code().as_str()).collect();
+    assert!(
+        !codes.contains(&"TIM0442") && !codes.contains(&"TIM0452"),
+        "{codes:?}"
+    );
+
+    let given = WireKnobs {
+        signal_r_kohm_per_um: 0.01,
+        clock_c_ff_per_um: 0.2,
+        signal_c_slope_ff: 0.0,
+        signal_c_sink_ff: 0.1,
+        ..WireKnobs::default()
+    };
+    let e = wire_ctx(&set, &tk, &given).unwrap_err();
+    assert_eq!(e.code().as_str(), "TIM0461");
+    assert!(
+        e.message.ends_with("wire.signal_r_kohm_per_um, wire.clock_c_ff_per_um, wire.signal_c_slope_ff, wire.signal_c_sink_ff"),
+        "{}",
+        e.message
+    );
+}

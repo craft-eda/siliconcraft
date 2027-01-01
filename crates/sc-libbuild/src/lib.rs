@@ -22,6 +22,7 @@ pub mod netlist_text;
 mod pads;
 mod physical;
 mod power;
+mod rc_model;
 mod route;
 pub mod scan;
 mod synthetic;
@@ -37,6 +38,7 @@ pub use build::{
 pub use driver_fit::{FitFail, fit_tables};
 pub use fit::{FitKnobs, FitSummary};
 pub use knobs::{LibFitKnobs, LibSyntheticKnobs};
+pub use rc_model::RcModelInput;
 pub use sc_format::IO0002;
 pub use synthetic::{
     SyntheticKind, SyntheticKnobs, SyntheticMaster, SyntheticPin, SyntheticSource, build_synthetic,

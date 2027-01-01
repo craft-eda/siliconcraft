@@ -640,12 +640,22 @@ fn import(
 ) -> Option<(Library, FitSummary)> {
     let (dbu, grid, mut layers, mut sites) = physical::tech_with(tech_lef, tech_path, rc, ctx)?;
     rc.apply(&mut layers, ctx);
+    if rc.model.is_some() {
+        crate::rc_model::clear(&mut layers, ctx);
+    }
     let rcx_rules = rc.rcx_tables(&layers, ctx);
     if rc.rcx.is_some() && rcx_rules.is_none() {
         return None;
     }
     physical::cell_sites(lefs, dbu, &mut sites, ctx);
-    let route = crate::route::route(tech_lef, tech_path, dbu, &layers, ctx);
+    let mut route = crate::route::route(tech_lef, tech_path, dbu, &layers, ctx);
+    let rc_model = match &rc.model {
+        Some(m) => {
+            m.temperatures(libs, ctx);
+            Some(m.apply(&mut layers, &mut route, f64::from(dbu.get()), ctx)?)
+        }
+        None => None,
+    };
     note_cell_lef_vias(lefs, ctx);
     let (mut masters, router_only) = physical::masters_of(lefs, dbu, &layers, &sites, ctx);
     let fixed_mask = crate::masks::fixed_mask(tech_lef, lefs);
@@ -696,6 +706,7 @@ fn import(
         fixed_mask,
         mask_shift,
         rcx_rules,
+        rc_model,
         extra,
     };
     crate::masks::rules(&library, tech_lef, tech_path, ctx);

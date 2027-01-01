@@ -1,8 +1,8 @@
 //! The wire rate field: the expected capacitance per um of a wire on each routing layer in each
 //! tile, from how full the tracks of the tiles are.
 //!
-//! [`RateField::build`] applies the model of [`sc_rcx_rules::Expect`] to the occupancy of every
-//! tile: the signal tracks and the supply and blocked tracks of each layer. A wire in a tile
+//! [`RateField::build`] applies a model ([`WireRates`]: [`sc_rcx_rules::Expect`] for the extraction
+//! tables, or the model of a library) to the occupancy of every tile: the signal tracks and the supply and blocked tracks of each layer. A wire in a tile
 //! then costs its length times the rate of its layer there; the field is the one place that
 //! knows the model, so a net sum over a global route and the estimate of the timer read the
 //! same numbers.
@@ -20,6 +20,46 @@ use sc_kernel::for_chunks_mut;
 use sc_rcx_rules::{Expect, Fill};
 
 use crate::tiles::{Tile, TileGrid};
+
+/// The source of the expected capacitance: what a wire of a metal (from 1) has in expectation from
+/// how full the layers around it are.
+pub trait WireRates: Sync {
+    /// The number of metals.
+    fn metal_count(&self) -> usize;
+
+    /// The capacitance per um in fF of a wire of `metal` whose other tracks are occupied with
+    /// probability `neighbour`, with the layers filled as `fills` (index `metal - 1`).
+    fn rate(&self, metal: usize, neighbour: f64, fills: &[Fill]) -> f64;
+
+    /// What a wire of `metal` has more as the source of each metal above it, `(metal, rate)`, on
+    /// wires of at least [`WireRates::source_overlap_um`]. Only the extraction tables have it.
+    fn diag_as_source(&self, _metal: usize, _fills: &[Fill]) -> Vec<(usize, f64)> {
+        Vec::new()
+    }
+
+    /// The length in um from which a wire of `metal` has that term.
+    fn source_overlap_um(&self, _metal: usize) -> f64 {
+        0.0
+    }
+}
+
+impl WireRates for Expect {
+    fn metal_count(&self) -> usize {
+        Expect::metal_count(self)
+    }
+
+    fn rate(&self, metal: usize, neighbour: f64, fills: &[Fill]) -> f64 {
+        Expect::rate(self, metal, neighbour, fills)
+    }
+
+    fn diag_as_source(&self, metal: usize, fills: &[Fill]) -> Vec<(usize, f64)> {
+        Expect::diag_as_source(self, metal, fills)
+    }
+
+    fn source_overlap_um(&self, metal: usize) -> f64 {
+        Expect::source_overlap_um(self, metal)
+    }
+}
 
 /// The tiles per task of the build.
 const TILE_GRAIN: usize = 1 << 10;
@@ -104,7 +144,7 @@ impl RateField {
     #[must_use]
     pub fn build(
         grid: &TileGrid,
-        expect: &Expect,
+        expect: &dyn WireRates,
         layers: &[LayerRate],
         occ: &[LayerOcc],
         laws: &[LengthLaw],
@@ -183,6 +223,12 @@ impl RateField {
             src,
             source_min_um,
         }
+    }
+
+    /// The first layer with a tile whose rate is no number, as an index of the field: its wire data has no answer.
+    #[must_use]
+    pub fn without_rate(&self) -> Option<usize> {
+        self.c.iter().position(|l| l.iter().any(|c| !c.is_finite()))
     }
 
     /// The grid of the field.

@@ -4,9 +4,9 @@
     reason = "exact float checks; test helpers unwrap"
 )]
 
-use sc_grid::rates::{LayerOcc, LayerRate, RateField};
+use sc_grid::rates::{LayerOcc, LayerRate, RateField, WireRates};
 use sc_grid::tiles::TileGrid;
-use sc_rcx_rules::{Expect, MetalGeom};
+use sc_rcx_rules::{Expect, Fill, MetalGeom};
 
 const SKY130HD: &[u8] = include_bytes!("../../../sc-rcx-rules/data/sky130hd-rcx_patterns.rules");
 
@@ -127,4 +127,30 @@ fn a_pad_is_a_length_at_the_rate_of_its_tile_and_stacks_add_their_cuts() {
     assert_eq!(f.stack_kohm(1, 1), 0.0);
     // The pin stack is the cut below the first layer and the cuts up to the layer.
     assert!(close(f.pin_stack_kohm(0), 0.02) && close(f.pin_stack_kohm(1), 0.03));
+}
+
+/// Breaks when a rate that is no number gets into a field without a word.
+#[test]
+fn a_layer_without_a_rate_is_found() {
+    struct Lacks(usize);
+    impl WireRates for Lacks {
+        fn metal_count(&self) -> usize {
+            3
+        }
+        fn rate(&self, metal: usize, _: f64, _: &[Fill]) -> f64 {
+            if metal == self.0 { f64::NAN } else { 0.1 }
+        }
+    }
+    let of = field();
+    let occ = vec![
+        LayerOcc {
+            signal: vec![1.0; of.grid().len()],
+            supply: vec![0.0; of.grid().len()],
+            tracks: vec![10.0; of.grid().len()],
+        };
+        2
+    ];
+    let made = |metal| RateField::build(of.grid(), &Lacks(metal), of.layers(), &occ, &[]);
+    assert_eq!(made(1).without_rate(), None);
+    assert_eq!(made(3).without_rate(), Some(1));
 }

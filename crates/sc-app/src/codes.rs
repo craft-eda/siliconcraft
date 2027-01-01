@@ -356,7 +356,7 @@ pub const EXTRACT_NO_RULES: Code = Code::error("APP1481");
 pub const WIRE_TABLE_NO_RULES: Code = Code::error("APP1482");
 /// `timing.wire = table` on a design with no stored global route and no grid inputs.
 pub const WIRE_TABLE_NO_GRID: Code = Code::error("APP1483");
-/// A layer of the wire table has no metal number or no geometry in the extraction tables.
+/// A layer of the wire table has no metal number or no wire data.
 pub const WIRE_TABLE_NO_METAL: Code = Code::error("APP1484");
 /// A layer of the wire table has no resistance per um.
 pub const WIRE_TABLE_NO_WIRE_R: Code = Code::error("APP1485");
@@ -1240,7 +1240,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WIRE_TABLE_NO_RULES,
         summary: "timing.wire = table and the library has no extraction tables",
-        explanation: "`timing.wire = table` estimates the wires from the extraction pattern tables of the loaded library. The library was built without them. Build it with the `rcx_rules` parameter of `lib.build` (the OpenRCX rules file of the technology), or time with `timing.wire = steiner`. Severity: error.",
+        explanation: "`timing.wire = table` estimates the wires from the extraction pattern tables of the loaded library. The library was built without them. Build it with the `rcx_rules` parameter of `lib.build` (the OpenRCX rules file of the technology) or with `rc_model` (an interconnect model file), or time with `timing.wire = steiner`. Severity: error.",
     },
     CodeInfo {
         code: WIRE_TABLE_NO_GRID,
@@ -1249,8 +1249,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: WIRE_TABLE_NO_METAL,
-        summary: "a layer of the wire table has no metal number or no geometry in the tables",
-        explanation: "The estimate from the extraction tables numbers the routing layers of the library from the bottom and reads the width of each layer from the tables. A layer of the global route is no routing layer of the library, or the tables have no row for its metal. The message names the layer. Use the rules file of the technology of the library. Severity: error.",
+        summary: "a layer of the wire table has no metal number or no wire data",
+        explanation: "The estimate from the extraction tables numbers the routing layers of the library from the bottom and reads the width of each layer from the tables. A layer of the global route is no routing layer of the library, the tables have no row for its metal, or the model of the library leaves the layer out. The message names the layer. Use the rules file or the model of the technology of the library. Severity: error.",
     },
     CodeInfo {
         code: WIRE_TABLE_NO_WIRE_R,

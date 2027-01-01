@@ -32,6 +32,7 @@ The extraction pattern tables of the technology (an OpenRCX rules file, `rcx_pat
 - A library set takes the tables of its first library, as it takes the layers.
 - The bench kits (`bench/reference/synth.toml`) name the file: sky130 uses the file stored in the repository, ASAP7 and the multi-Vt ASAP7 kit read the `rcx_patterns.rules` of the platform of the reference flow scripts from `SC_ORFS` at the library build (the file is not copied into the repository; its 10 metals are the 10 routing layers of the LEF, the pad layer included), and ICsprout55 has no file: its library stores no tables, `route.extract` is not run for it, and the timer times a routed design on its wire estimate from the layer RC of the technology LEF.
 - `route.extract` takes the tables from the library; its parameter `rules` names a file that replaces them, and with neither the call is `APP1481`.
+- A library built with `rc_model` stores an interconnect model file instead of tables (`Library::rc_model`), and the two exclude each other (`LB0178`). Both hashes cover the bytes of the file, the corner, the temperature, the track fill and the layer names. The stored form follows the rest of the body, so a library without a model has no byte for it. [Wire data from one file](/design/timing/rc-data/) has the rules.
 
 ## Evidence
 

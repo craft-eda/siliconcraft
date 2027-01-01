@@ -96,6 +96,41 @@ pub fn segment_r(
     range: Option<(&str, &str)>,
     knob: &str,
 ) -> Result<(SegmentR, Vec<Diagnostic>), Diagnostic> {
+    let (pin, [h, v]) = segment_layers(layers, range, knob)?;
+    let rate = |i: usize| {
+        layers[i].r_kohm_per_um.ok_or_else(|| {
+            Diagnostic::new(
+                SEGMENT_LAYER_NO_R,
+                format!(
+                    "routing layer `{}`, the lowest {} layer of the signal wires, has no \
+                     resistance per micron",
+                    layers[i].name,
+                    if i == h { "horizontal" } else { "vertical" }
+                ),
+            )
+        })
+    };
+    let (via, warnings) = stacks(layers, pin, h, v);
+    Ok((
+        SegmentR {
+            h: rate(h)?,
+            v: rate(v)?,
+            via,
+        },
+        warnings,
+    ))
+}
+
+/// The positions in `layers` of the pin layer and of the layers of the horizontal and the vertical
+/// wires ([`segment_r`]).
+///
+/// # Errors
+/// `TIM0416` and `TIM0417` for the range; `TIM0458` when the layers in use lack a direction.
+fn segment_layers(
+    layers: &[Layer],
+    range: Option<(&str, &str)>,
+    knob: &str,
+) -> Result<(usize, [usize; 2]), Diagnostic> {
     // The positions of the routing layers in `layers`, from the lowest.
     let routing: Vec<usize> = (0..layers.len())
         .filter(|&i| layers[i].kind == LayerKind::Routing)
@@ -135,29 +170,33 @@ pub fn segment_r(
         of(Direction::Horizontal, "horizontal")?,
         of(Direction::Vertical, "vertical")?,
     );
-    let rate = |i: usize| {
-        layers[i].r_kohm_per_um.ok_or_else(|| {
+    Ok((routing.first().copied().unwrap_or(h.min(v)), [h, v]))
+}
+
+/// The capacitance per um of the horizontal and the vertical wires on the layers of [`segment_r`].
+/// For a library whose layers have the values of a model, so that the resistance and the
+/// capacitance of a wire are those of one layer.
+///
+/// # Errors
+/// As [`segment_r`] for the layers; `TIM0403` for a layer without a capacitance.
+pub fn segment_c(
+    layers: &[Layer],
+    range: Option<(&str, &str)>,
+    knob: &str,
+) -> Result<(f64, f64), Diagnostic> {
+    let (_, in_use) = segment_layers(layers, range, knob)?;
+    let [h, v] = in_use.map(|i| {
+        layers[i].c_ff_per_um.ok_or_else(|| {
             Diagnostic::new(
-                SEGMENT_LAYER_NO_R,
+                LAYER_NO_RC,
                 format!(
-                    "routing layer `{}`, the lowest {} layer of the signal wires, has no \
-                     resistance per micron",
-                    layers[i].name,
-                    if i == h { "horizontal" } else { "vertical" }
+                    "routing layer `{}` has no capacitance per micron",
+                    layers[i].name
                 ),
             )
         })
-    };
-    let pin = routing.first().copied().unwrap_or(h.min(v));
-    let (via, warnings) = stacks(layers, pin, h, v);
-    Ok((
-        SegmentR {
-            h: rate(h)?,
-            v: rate(v)?,
-            via,
-        },
-        warnings,
-    ))
+    });
+    Ok((h?, v?))
 }
 
 /// The via stacks between the positions `pin`, `h` and `v` of `layers` (the pin layer and the

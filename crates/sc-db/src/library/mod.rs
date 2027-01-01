@@ -4,6 +4,7 @@ pub mod format;
 pub mod intern;
 pub mod io;
 pub mod model;
+mod rc_model;
 pub mod route;
 pub mod rules;
 pub mod table;
@@ -30,6 +31,7 @@ pub use model::{
     WaveAbsent, WaveSource, WireLoad, WireLoadRange, WireLoadSelection, WireLoads, cofactor_bits,
     ideal_tree_stages,
 };
+pub use rc_model::{RcChoices, RcModel, RcStack};
 pub use route::{
     CutSpacing, Enclosure, EnclosureSide, LayerRules, MAX_VIA_CUTS, MinEnclosedArea, MinStep,
     MinStepKind, ParallelEdge, RangeThen, RouteRules, Spacing, SpacingRule, SpacingTable,

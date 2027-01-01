@@ -1587,10 +1587,7 @@ impl Library {
     fn body(&self, out: Vec<u8>) -> Result<Vec<u8>, LibraryError> {
         let out =
             postcard::to_extend(self, out).map_err(|e| LibraryError::Decode(e.to_string()))?;
-        if self.extra.is_empty() {
-            return Ok(out);
-        }
-        postcard::to_extend(&self.extra, out).map_err(|e| LibraryError::Decode(e.to_string()))
+        super::rc_model::add_tail(self, out)
     }
 
     /// Checks every rule a well-formed library obeys.
@@ -1634,6 +1631,12 @@ impl Library {
         }
         check_wire_loads(&self.wire_loads)?;
         self.check_rcx()?;
+        if let Some(rc) = &self.rc_model {
+            rc.validate(&self.layers)?;
+            if self.rcx_rules.is_some() {
+                return Err(invalid("rc_model: the library has extraction tables too"));
+            }
+        }
         self.check_extra()?;
         opt_num(self.nom_voltage_v, format_args!("nom_voltage_v"))?;
         if let Some(u) = &self.source_units {
@@ -1864,9 +1867,7 @@ pub fn decode(bytes: &[u8]) -> Result<(Library, [u8; 32], Meta), LibraryError> {
     // another library layout.
     let (mut lib, rest): (Library, _) =
         postcard::take_from_bytes(body).map_err(|_| LibraryError::Layout)?;
-    if !rest.is_empty() {
-        lib.extra = postcard::from_bytes(rest).map_err(|_| LibraryError::Layout)?;
-    }
+    super::rc_model::read_tail(&mut lib, rest)?;
     lib.validate()?;
     let again = lib.body(Vec::new())?;
     let meta_again = postcard::to_stdvec(&meta).map_err(|e| LibraryError::Decode(e.to_string()))?;
@@ -2100,6 +2101,7 @@ mod tests {
             fixed_mask: false,
             mask_shift: Vec::new(),
             rcx_rules: None,
+            rc_model: None,
             extra: crate::library::LibraryExtra::default(),
             route: crate::library::RouteRules::default(),
             name: "test".into(),
@@ -4397,14 +4399,69 @@ mod tests {
         }
     }
 
+    /// Breaks when a library without a model has a byte for it, or the model does not come back, is
+    /// left out of the identity or is not checked against the layers.
+    #[test]
+    fn a_model_of_the_wires_is_behind_the_rest() {
+        use crate::library::{RcChoices, RcModel};
+        let mut l = lib();
+        let name = l
+            .layers
+            .iter()
+            .find(|x| x.kind == LayerKind::Routing)
+            .unwrap()
+            .name
+            .clone();
+        let content = sc_rckit::testing::content(&[&name], sc_rckit::testing::Second::Plates);
+        let file = sc_rckit::testing::bytes(content);
+        let of = |temp_c: f64, track_fill: f64, layers: &[&str]| {
+            let choices = RcChoices {
+                corner: "test".to_owned(),
+                temp_c,
+                track_fill,
+                nominal_resistance: Vec::new(),
+                layers: layers.iter().map(|n| Some((*n).to_owned())).collect(),
+            };
+            Some(std::sync::Arc::new(
+                RcModel::new("m", file.clone(), choices).unwrap(),
+            ))
+        };
+        let plain = l.body(Vec::new()).unwrap();
+        assert_eq!(plain, postcard::to_stdvec(&l).unwrap());
+        let digest = l.digest().unwrap();
+        l.rc_model = of(25.0, 0.5, &[&name]);
+        assert!(l.body(Vec::new()).unwrap().starts_with(&plain));
+        assert_ne!(l.digest().unwrap(), digest);
+        let bytes = encode(&l, [7; 32], &meta()).unwrap();
+        assert_eq!(decode(&bytes).unwrap().0, l);
+        for (want, bad) in [
+            ("temperature", of(f64::INFINITY, 0.5, &[&name])),
+            ("track fill", of(25.0, 1.5, &[&name])),
+            ("not one layer name", of(25.0, 0.5, &[])),
+            ("no layer other", of(25.0, 0.5, &["other"])),
+        ] {
+            l.rc_model = bad;
+            let e = l.validate().unwrap_err().to_string();
+            assert!(e.contains("rc_model") && e.contains(want), "{want}: {e}");
+        }
+        // Two sources of the same data.
+        l.rc_model = of(25.0, 0.5, &[&name]);
+        l.rcx_rules = Some(std::sync::Arc::new(sc_rcx_rules::Rules::from_tables(
+            1,
+            false,
+            sc_rcx_rules::SectionCounts::default(),
+            vec![],
+        )));
+        let e = l.validate().unwrap_err().to_string();
+        assert!(e.contains("extraction tables too"), "{e}");
+    }
+
     /// Breaks when the rare parts of a library do not come back, or wrong ones are accepted.
     #[test]
     fn the_rare_parts_round_trip_and_are_validated() {
         use crate::library::LibraryExtra;
         type Edit = fn(&mut LibraryExtra);
         let mut l = lib();
-        let plain = l.body(Vec::new()).unwrap();
-        assert_eq!(plain, postcard::to_stdvec(&l).unwrap());
         let layer = l
             .layers
             .iter()

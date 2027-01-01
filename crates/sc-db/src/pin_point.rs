@@ -228,6 +228,7 @@ mod tests {
             fixed_mask: false,
             mask_shift: Vec::new(),
             rcx_rules: None,
+            rc_model: None,
             extra: crate::library::LibraryExtra::default(),
             route: RouteRules::default(),
             name: "t".into(),

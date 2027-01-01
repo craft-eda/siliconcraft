@@ -169,6 +169,15 @@ This block shows the form of the options with made-up file names and values and 
 
 The extraction tables of the technology (the OpenRCX rules file) are technology data too. Give the file to `lib.build` with `-rcx_rules` and the library stores it, so `route.extract` and the steps that extract take them from the loaded library. The build checks that the number of routing layers of the LEF equals the number of metals of the file (`LB0175`). A library without tables is allowed; the steps that need them say so (`APP1481`).
 
+If you have an interconnect model file of the kit, give that instead of `-layer_rc`, `-via_rc` and `-rcx_rules`. It is then the one source of wire resistance and capacitance, for the estimate before routing as well as for the extraction:
+
+```tcl
+lib.build -liberty corner.lib -tech_lef tech.lef -cell_lefs $cell_lefs -out out/corner.sclib \
+    -rc_model {file kit.fmodel corner typical temp_c 25 track_fill 0.5}
+```
+
+One file has all corners of the kit, and a library is for one of them at one temperature. `track_fill` is the share of the routing tracks that the estimate takes as occupied before there is a placement or a route. None of the four has a default. This block is not run either, because the example kit has no such file. The build refuses a second source (`LB0178`) and a layer without a value in the file (`LB0180`, `LB0181`). A file can lack the temperature coefficients of a layer; then it has a resistance at one temperature only, and `nominal_resistance` in `-rc_model` names the layers that you accept at that value, with a warning (`RCM0303`). After the build the `wire.*` knobs that give a resistance or capacitance are refused too (`TIM0461`). The design page [Wire data from one file](/design/timing/rc-data/) lists who reads what.
+
 Which layers the estimate uses is a choice of the flow, not of the library. By default the timer takes the mean over all routing layers. The knob `wire.signal_layer_range` names the lowest and the highest layer that signal nets use, `wire.clock_layer_range` the same for the nets of the clock network:
 
 ```tcl

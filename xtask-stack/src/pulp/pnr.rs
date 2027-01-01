@@ -2333,8 +2333,8 @@ pub(crate) struct FloorplanRecord {
     /// The ports that the table of the variant names (`bench/corpus/scan.toml`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scan_ports: Option<super::scan::ScanPorts>,
-    /// The extraction rules file of the kit: it is in the library of the kit (`rcx_rules` of
-    /// `lib.build`) and the steps read it from there. none: the kit has no tables and the
+    /// The wire model or the extraction rules file of the kit: it is in the library of the kit
+    /// (`rc_model` or `rcx_rules` of `lib.build`) and the steps read it from there. none: the kit has no tables and the
     /// routed design is timed on the estimate of its wires.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rcx_rules: Option<PathBuf>,
@@ -3196,12 +3196,12 @@ fn variant_floorplan(env: &Env, v: &Variant) -> Result<FloorplanRecord> {
     fp.utilisation = super::utilisation::Utilisations::builtin()?.of(&v.id, FLOORPLAN_UTILISATION);
     fp.trial_density = Some(env.buffering_kit.place_density);
     fp.pdn = env.pdn.cloned();
-    fp.rcx_rules = env
-        .o
-        .kit
-        .facts()
-        .rcx_rules
+    let facts = env.o.kit.facts();
+    fp.rcx_rules = facts
+        .rc_model
         .as_ref()
+        .map(|m| &m.file)
+        .or(facts.rcx_rules.as_ref())
         .filter(|_| env.route.is_some())
         .map(|r| env.root.join(r));
     fp.front = env.o.front.measures();
