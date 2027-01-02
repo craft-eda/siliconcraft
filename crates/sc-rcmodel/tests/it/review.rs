@@ -1,6 +1,9 @@
 //! Files that are accepted or refused for what they say, and questions with sizes that mean nothing.
 
-use sc_rcmodel::rule::{Ahead, AroundCut, At, Covers, Lack, Prepared, Rule, Side, Stop, Wire};
+use sc_rcmodel::rule::{
+    Ahead, Around, AroundCut, At, Covers, First, Lack, Prepared, Rule, Scratch, Second, Shape,
+    Side, Stop, Third, Wire,
+};
 use sc_rcmodel::{Code, Kit, Limits, RCM0106, RCM0107, RCM0108, RCM0201};
 use serde_json::{Value, json};
 
@@ -404,5 +407,62 @@ fn a_stop_has_sizes() {
         (0.1, 2.0, f64::NAN),
     ] {
         has_no_size(ask(width, run, gap));
+    }
+}
+
+/// Breaks when a kind of metal ahead that was solved up to a shorter distance than the others is used. The charge of one kind
+/// is taken over that of another, and would grow without limit where the shorter one ends.
+#[test]
+fn metal_ahead_has_one_last_distance() {
+    let ask = |v: &Value, metal: &[Shape]| {
+        let kit = read(v).unwrap();
+        let rule = Rule::new(&kit, Some("typical")).unwrap();
+        let wire = Wire {
+            mask: Some(1),
+            ..plain(&rule, "m3")
+        };
+        let (mut p, mut scratch) = (Prepared::default(), Scratch::default());
+        rule.prepare(&wire, &mut p).unwrap();
+        let around = Around {
+            first: [First::Nothing; 2],
+            second: [Second::Share(1.0); 2],
+            third: [Third::NoLayer; 2],
+        };
+        rule.per_um(&mut p, &around, 2.0, &mut scratch).unwrap();
+        let stop = Stop {
+            at: At::End,
+            width: 0.1,
+            run: 2.0,
+            ahead: None,
+            metal,
+            stops: [false; 2],
+        };
+        let found = rule.end(&mut p, wire.mask, &stop, &mut scratch);
+        found.map(|_| ()).map_err(|e| e.kind.word())
+    };
+    let pad = [Shape {
+        across: [-0.05, 0.05],
+        along: [2.15, 2.4],
+        mask: Some(2),
+    }];
+    assert_eq!(ask(&file(), &pad), Ok(()));
+    for name in [
+        ["alone, its end", "a pad ahead"],
+        ["two beside", "a pad ahead"],
+        ["alone, its end", "a wire ahead"],
+        ["two beside", "a wire ahead"],
+        ["alone, its end", "a wire across"],
+        ["two beside", "a wire across"],
+    ] {
+        let mut v = file();
+        let record = named(&mut v, &name);
+        let points = record["axes"][0]["points"].as_array_mut().unwrap();
+        assert_eq!(points.len(), 3);
+        points.pop();
+        for charges in record["charge"].as_object_mut().unwrap().values_mut() {
+            charges.as_array_mut().unwrap().pop();
+        }
+        assert_eq!(ask(&v, &pad), Err("absent"), "{name:?}");
+        assert_eq!(ask(&v, &[]), Ok(()), "{name:?}");
     }
 }

@@ -348,8 +348,25 @@ impl Front {
             };
             Ok((case, first, c.ahead))
         };
-        let last = of(Kind::Across, Beside::None)?;
-        let last = last.last().map_or(0.0, |a| a.0.distance);
+        let last = |kind, beside| -> Result<f64, Lack> {
+            let all = of(kind, beside)?;
+            Ok(all.last().map_or(0.0, |a| a.0.distance))
+        };
+        let furthest = last(Kind::Across, Beside::None)?;
+        // One charge is taken over another, and both end at twice this distance.
+        for (kind, beside) in [
+            (Kind::Across, Beside::Stop),
+            (Kind::Pad, Beside::None),
+            (Kind::Pad, Beside::Pass),
+            (Kind::Wire, Beside::None),
+            (Kind::Wire, Beside::Stop),
+        ] {
+            if !same(last(kind, beside)?, furthest) {
+                return Err(absent(
+                    "the patterns for metal ahead of an end have not one last distance",
+                ));
+            }
+        }
         let (pad, first, of_pad) = case(Kind::Pad, Beside::None)?;
         let (across, _, of_across) = case(Kind::Across, Beside::None)?;
         let (wire, ..) = case(Kind::Wire, Beside::None)?;
@@ -377,7 +394,7 @@ impl Front {
             side: (side * side - shifted.distance * shifted.distance)
                 .max(0.0)
                 .sqrt(),
-            reach: END * last,
+            reach: END * furthest,
             pad: between(pad, Kind::Pad, Beside::Pass)?,
             across: between(across, Kind::Across, Beside::Stop)?,
             wire: between(wire, Kind::Wire, Beside::Stop)?,
