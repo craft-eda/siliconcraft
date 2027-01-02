@@ -18,9 +18,9 @@ use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
 use sc_core::dsu::Dsu;
-use sc_core::geom::{Point, Rect, place_rect};
+use sc_core::geom::{Orient, Point, Rect, place_rect};
 use sc_core::id::{IoPinId, LibCellId, NetId, PinId, PortId};
-use sc_db::library::{LayerKind, Master};
+use sc_db::library::{LayerKind, Master, MasterPin};
 use sc_db::{Design, LibSet, MasterRef, PlaceStatus};
 use sc_kernel::try_map;
 
@@ -52,13 +52,14 @@ fn master_of<'a>(d: &Design, libs: &'a LibSet, inst: u32) -> Option<&'a Master> 
     }
 }
 
-/// The nets with a pin that must be joined, ascending.
-fn nets_to_check(d: &Design, libs: &LibSet) -> Result<Vec<u32>, Diagnostic> {
+/// The nets with a pin that is `wanted`, ascending.
+pub(crate) fn nets_with(
+    d: &Design,
+    libs: &LibSet,
+    wanted: impl Fn(&MasterPin) -> bool + Sync,
+) -> Result<Vec<u32>, Diagnostic> {
     let joined: Vec<bool> = (0..libs.cell_count())
-        .map(|c| {
-            let m = libs.master(LibCellId::new(c));
-            m.pins.iter().any(|p| !p.must_join_ports.is_empty())
-        })
+        .map(|c| libs.master(LibCellId::new(c)).pins.iter().any(&wanted))
         .collect();
     if !joined.iter().any(|&j| j) {
         return Ok(Vec::new());
@@ -89,7 +90,7 @@ fn nets_to_check(d: &Design, libs: &LibSet) -> Result<Vec<u32>, Diagnostic> {
             let name = d.names.get(d.pins.port.get(q).raw());
             if m.pins
                 .iter()
-                .any(|p| !p.must_join_ports.is_empty() && p.name.as_str() == name.as_ref())
+                .any(|p| wanted(p) && p.name.as_str() == name.as_ref())
             {
                 out.push(net.raw());
             }
@@ -102,29 +103,49 @@ fn nets_to_check(d: &Design, libs: &LibSet) -> Result<Vec<u32>, Diagnostic> {
     Ok(nets)
 }
 
-/// The terminals of the instance pin `pin`.
-fn pin_terminals(d: &Design, libs: &LibSet, pin: PinId, out: &mut Vec<Terminal>) {
-    let q = pin.raw();
-    let inst = d.pins.inst.get(q).raw();
-    let Some(m) = master_of(d, libs, inst) else {
-        return;
-    };
-    let name = d.names.get(d.pins.port.get(q).raw());
-    let Some(mp) = m.pins.iter().find(|p| p.name.as_str() == name.as_ref()) else {
-        return;
-    };
-    let t = &d.insts;
-    let at = Point {
-        x: *t.x.get(inst),
-        y: *t.y.get(inst),
-    };
-    let o = *t.orient.get(inst);
-    let place = |s: &sc_db::library::Shape| {
+/// The library pin of an instance pin and how its shapes are placed.
+pub(crate) struct PlacedPin<'a> {
+    pub(crate) mp: &'a MasterPin,
+    size: Point,
+    orient: Orient,
+    at: Point,
+}
+
+impl PlacedPin<'_> {
+    /// `s` on its layer in the design.
+    pub(crate) fn place(&self, s: &sc_db::library::Shape) -> Option<(u16, Rect)> {
         Some((
             u16::try_from(s.layer.index()).ok()?,
-            place_rect(s.rect, m.size, o, at)?,
+            place_rect(s.rect, self.size, self.orient, self.at)?,
         ))
+    }
+}
+
+/// The instance pin `pin`.
+pub(crate) fn placed_pin<'a>(d: &Design, libs: &'a LibSet, pin: PinId) -> Option<PlacedPin<'a>> {
+    let q = pin.raw();
+    let inst = d.pins.inst.get(q).raw();
+    let m = master_of(d, libs, inst)?;
+    let name = d.names.get(d.pins.port.get(q).raw());
+    let mp = m.pins.iter().find(|p| p.name.as_str() == name.as_ref())?;
+    let t = &d.insts;
+    Some(PlacedPin {
+        mp,
+        size: m.size,
+        orient: *t.orient.get(inst),
+        at: Point {
+            x: *t.x.get(inst),
+            y: *t.y.get(inst),
+        },
+    })
+}
+
+/// The terminals of the instance pin `pin`.
+fn pin_terminals(d: &Design, libs: &LibSet, pin: PinId, out: &mut Vec<Terminal>) {
+    let Some(p) = placed_pin(d, libs, pin) else {
+        return;
     };
+    let (mp, place) = (p.mp, |s: &sc_db::library::Shape| p.place(s));
     // A port without a shape is marked at the first shape of its pin.
     let first = mp.shapes.first().and_then(place);
     for group in mp.ports() {
@@ -254,10 +275,28 @@ pub fn open_ports(
     libs: &LibSet,
     shapes: &[Shape],
 ) -> Result<Vec<Violation>, Diagnostic> {
-    let nets = nets_to_check(d, libs)?;
+    let nets = nets_with(d, libs, |p| !p.must_join_ports.is_empty())?;
     if nets.is_empty() {
         return Ok(Vec::new());
     }
+    let (routed, io) = metal_of(d, &nets, shapes)?;
+    let net_pins = d.net_pins();
+    let found = try_map(&nets, |k, &net| {
+        let row = NetId::new(net).index();
+        Ok(open_of(d, libs, net, net_pins.row(row), &io[k], &routed[k]))
+    })?;
+    Ok(found.into_iter().flatten().collect())
+}
+
+/// Per net of a list its shapes of one kind, by layer.
+pub(crate) type PerNet = Vec<Vec<(u16, Rect)>>;
+
+/// The routed metal of each net of `nets` (ascending) among `shapes`, and its I/O pins.
+pub(crate) fn metal_of(
+    d: &Design,
+    nets: &[u32],
+    shapes: &[Shape],
+) -> Result<(PerNet, Vec<Vec<u32>>), Diagnostic> {
     let chunks: Vec<&[Shape]> = shapes.chunks(GRAIN as usize).collect();
     let parts = try_map(&chunks, |_, chunk| {
         let mut out = Vec::new();
@@ -271,7 +310,7 @@ pub fn open_ports(
         }
         Ok(out)
     })?;
-    let mut routed: Vec<Vec<(u16, Rect)>> = vec![Vec::new(); nets.len()];
+    let mut routed: PerNet = vec![Vec::new(); nets.len()];
     for (k, shape) in parts.into_iter().flatten() {
         routed[k].push(shape);
     }
@@ -285,10 +324,5 @@ pub fn open_ports(
             io[k].push(r);
         }
     }
-    let net_pins = d.net_pins();
-    let found = try_map(&nets, |k, &net| {
-        let row = NetId::new(net).index();
-        Ok(open_of(d, libs, net, net_pins.row(row), &io[k], &routed[k]))
-    })?;
-    Ok(found.into_iter().flatten().collect())
+    Ok((routed, io))
 }
