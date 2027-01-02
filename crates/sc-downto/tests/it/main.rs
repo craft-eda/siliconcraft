@@ -27,6 +27,7 @@ mod sim;
 mod slice;
 mod state;
 mod strengths;
+mod tables;
 mod unsupported;
 mod wires;
 mod word;

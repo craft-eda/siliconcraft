@@ -94,3 +94,46 @@ fn the_time_for_many_design_units_of_one_file_is_near_that_of_downto() {
     assert_eq!(found.ir.modules().len(), count + 1);
     assert!(whole < 4 * of_downto, "{whole:?} and {of_downto:?}");
 }
+
+/// The sets of metavalues of a table are made once, for its reads and for the writes to it. To make
+/// them for each op takes more than five times as long as the same design without a metavalue.
+#[test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the test measures time and no result depends on it"
+)]
+fn the_time_for_a_table_with_metavalues_is_near_that_of_one_without() {
+    let rows: Vec<String> = (0..8192u32)
+        .map(|i| format!("\"{:032b}\"", i.wrapping_mul(0x9e37_79b9)))
+        .collect();
+    let rows = rows.join(", ");
+    let reads =
+        "for j in 0 to 2047 loop q(j) <= '1' when k((i + j) mod 8192) = a else '0'; end loop;";
+    let writes = "v := (others => (others => '0')); v(0) := k(0);
+         for j in 0 to 2047 loop v((i + 3 * j) mod 8192) := a; end loop;
+         q <= (others => '0'); if v(i) = b then q(0) <= '1'; end if;";
+    for body in [reads, writes] {
+        let time = |rows: &str| {
+            let text = format!(
+                "{HEAD}entity top is port (a, b : in std_ulogic_vector(31 downto 0);
+                   i : in natural range 0 to 8191; q : out std_ulogic_vector(2047 downto 0)); end;
+                 architecture rtl of top is
+                   type table is array (0 to 8191) of std_ulogic_vector(31 downto 0);
+                   constant k : table := ({rows});
+                 begin process (all) is variable v : table; begin {body} end process; end;"
+            );
+            let source = Source {
+                library: "work",
+                path: "top.vhd",
+                text: &text,
+            };
+            let start = Instant::now();
+            let found = word(&[source], "work", "top", Options::default());
+            assert!(found.is_ok(), "{body}");
+            start.elapsed()
+        };
+        let plain = time(&rows);
+        let with = time(&rows.replace("\"0", "\"-"));
+        assert!(with < 4 * plain, "{with:?} and {plain:?}: {body}");
+    }
+}

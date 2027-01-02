@@ -161,6 +161,14 @@ impl Body<'_, '_> {
         if has_meta && kept.is_none() && !is_copy {
             return self.refuse(at, "strength conversion of a constant metavalue");
         }
+        if !is_copy {
+            let same: &[u8] = match kept {
+                None => &[],
+                Some(None) => &[LOGIC_UNKNOWN],
+                Some(Some(own)) => &[LOGIC_UNKNOWN, own],
+            };
+            self.no_choice("strength conversion of", a, same, at)?;
+        }
         let val = match kept {
             _ if is_copy => a.clone(),
             None => self.mapped(a, strong, at)?,
@@ -255,8 +263,9 @@ impl Body<'_, '_> {
                 if width == 0 || has_meta {
                     return Ok(Some(Val::integer(0)));
                 }
-                let word = self.operand(a, at)?;
+                let (word, meta) = (self.operand(a, at)?, self.has_meta_now(&[a], at)?);
                 let word = self.ops.only(word, 0, at)?;
+                let word = self.verdict(word, (meta, false), at)?;
                 self.val(word, Rc::new(Shape::integer(width, signed)))
             }
             ("to_unsigned" | "to_signed", [a, n]) => {
@@ -269,12 +278,15 @@ impl Body<'_, '_> {
                 self.val(word, shape)
             }
             ("std_match", [_, _]) if has_null(args) => self.decided(false, false, at),
-            ("std_match", [a, b]) => self.matching(true, [a, b], at)?,
+            ("std_match", [a, b]) => self.matching((true, true), [a, b], at)?,
             ("to_01" | "to_x01" | "to_x01z" | "to_ux01", [a, ..]) => {
                 self.same_bits(name, a, ty, at)?
             }
             _ => return Ok(None),
         };
+        if name == "\"abs\"" || arithmetic.contains(&name) {
+            return self.summed(args, val, at).map(Some);
+        }
         Ok(Some(val))
     }
 
@@ -458,7 +470,8 @@ impl Body<'_, '_> {
         let mut vals = vals.map(Clone::clone);
         if matching && package == Numeric::Std {
             vals = self.at_length([&vals[0], &vals[1]], lengths, at)?;
-            let is_odd = vals.iter().any(|v| self.odd_cells(v).is_some());
+            let is_odd = vals.iter().any(|v| self.odd_cells(v).is_some())
+                || vals.iter().any(|v| self.has_choice(v));
             if is_odd && is_equality {
                 let width = lengths[0].max(lengths[1]);
                 if lengths[0] != lengths[1] {
@@ -468,7 +481,7 @@ impl Body<'_, '_> {
                     ];
                 }
                 let [a, b] = &vals;
-                return self.matching(relation == Relation::Eq, [a, b], at);
+                return self.matching((relation == Relation::Eq, false), [a, b], at);
             }
         } else if is_equality {
             let odd = vals.iter().filter_map(|v| self.odd_cells(v));
@@ -477,7 +490,14 @@ impl Body<'_, '_> {
                 return Ok(self.decided(relation == Relation::Ne, true, at));
             }
         }
+        if matching {
+            for val in &vals {
+                self.no_choice("order of", val, &[], at)?;
+            }
+        }
+        let bad = self.has_meta_now(&[&vals[0], &vals[1]], at)?;
         let word = self.compare(relation, &vals[0], &vals[1], at)?;
+        let word = self.verdict(word, (bad, relation == Relation::Ne), at)?;
         Ok(self.val(word, boolean()))
     }
 

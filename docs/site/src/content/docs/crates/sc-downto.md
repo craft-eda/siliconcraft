@@ -92,7 +92,15 @@ A static metavalue has the meaning that IEEE 1076-2008, 16.8.2.4 gives it:
 - Concatenations, conversions, slices, `resize` and static shifts keep it.
 - Assigned to a signal it is an undefined value, but for `'Z'`, which turns the driver off. A `'Z'` that gets to a signal in another way, such as through an index that is not static, a register or `to_x01z`, is refused.
 - `to_x01` and its kind give `'X'` for one; `to_x01z` keeps `'Z'` and `to_ux01` keeps `'U'`. `to_integer` gives 0 for a vector with one (note).
-- In `?=`, `?/=`, `std_match` and `case?` a `'-'` matches any value.
+- In `?=`, `?/=`, `std_match` and a choice of `case?` a `'-'` matches any value.
+
+A metavalue that the hardware chooses has the same meaning. It comes from a table at an index that is not static, such as `k(n)` of `("1-", "00")`, from a slice of it with moving bounds, from a function with several returns, or from a variable that has one in some branches, as after `v := (others => '-'); case s is when "00" => v := a; when others => null; end case;`. Assigned to a signal it is an undefined bit (16.8.2.4.9). In a variable it is not free: it stays a metavalue for the operations that read the variable. Where an operation looks at it, `word` adds the logic that says for each bit whether it is a metavalue now:
+
+- `=` is false and `/=` is true while one is chosen, as an order of `numeric_std` is false and `to_integer` is 0.
+- In `std_match`, `?=` and `?/=` a chosen `'-'` matches any value. In `std_match` each other metavalue matches only a `'-'`.
+- `is_x` and `??` have their value for each element of the table. A plain `case` takes `others`.
+- A selector of `case?` with a `'-'` is an error (10.9), so which alternative it takes is free. With another metavalue only a choice with `'-'` at that place matches.
+- A logical operation keeps a metavalue that the other operand does not decide. An arithmetic one gives `'X'` in every element.
 
 An operation on null arrays has the value that the standard or the package body gives: a reduction (9.2.2), an order (9.2.3), and in `numeric_std` a null result, false for a relation and true for `/=`.
 
@@ -122,7 +130,7 @@ A signal that is assigned to another one as it is keeps its `'Z'`, also through 
 
 An operation that gives `'0'`, `'1'` or `'X'` for every operand is a driver of its own, which is always on and never weak: a logical or arithmetic operation, a conversion to a number or to `bit`, and `to_x01`, `to_ux01` and `to_01`, also in a port map. `to_x01z` keeps a `'Z'` and makes a weak value a strong one.
 
-The word of a bus that is off is a free value. So one that goes on to a signal with no other driver, or that a register or latch stores, gives a free value where VHDL has `'Z'`. The hardware has no answer to the question whether it is off: `is_x` and a `case` with a choice of `'Z'` take the bus as driven, and have a note when it can be off (`NoteKind::Comparison`).
+The word of a bus that is off is a free value. So one that goes on to a signal with no other driver, or that a register or latch stores, gives a free value where VHDL has `'Z'`. The hardware has no answer to the question whether it is off: `is_x` and a `case` with a choice of `'Z'` take the bus as driven, and have a note when it can be off (`NoteKind::Comparison`). A `'Z'` of a table is no such one: `is_x` has its value, as for each other metavalue that the hardware chooses.
 
 A module that another one instantiates has one more output `<port>#en` for each output that a three-state driver drives, after its declared outputs. It is the enable, and an instance of the module can be one of several drivers through it. An output whose parts have several enables, or whose data can be `'Z'`, has none. An instance with such an output is refused where the signal has another driver.
 
@@ -167,6 +175,7 @@ Two things stand for a library cell, by the rules and the code of the other read
 - every refusal of the word stage of `downto`, with its code (`DT0700` and up) and its reason
 - signals with a resolution function of the user, forced signals, the attribute `foreign`, and `keep` of anything but a signal or a variable
 - a comparison of two values with the same metavalue at one place and a driven element at another, and one of a weak value with a driven element; the zeros that `resize` or a shift brings in count as driven too
+- for a metavalue that the hardware chooses: a predefined order and the relations `?<` to `?>=`, `minimum` and `maximum`, `?=` where it can be another one than `'-'`, `to_x01` and its kind where they change it, a choice with a metavalue in the plain `case`, and a comparison of two values that can have the same metavalue at one place, unless the hardware chooses both and each place can have only one kind of metavalue
 - a case with a choice of `'L'` or `'H'` without that of `'0'` or `'1'`
 - `?=` and the other matching relations of null arrays, a null array as the selector of a `case`
 - slices whose width depends on values or whose bounds are two different sums of 1024 operations or more, an index or a slice of a slice with bounds that are not static, and assignments to such a slice
