@@ -1687,10 +1687,16 @@ fn check_buildable_library(kit: &str, library: &str) -> Result<()> {
 /// Builds the compiled libraries of `kit` with `siliconcraft` and returns its files.
 pub(crate) fn prepare(root: &Path, kit: Kit, sc: &Path) -> Result<KitFiles> {
     let text = std::fs::read_to_string(root.join(CONFIG)).with_context(|| CONFIG.to_owned())?;
-    match &kit.facts().library {
+    let files = match &kit.facts().library {
         Some(name) => prepare_library(root, kit, sc, &text, name),
         None => prepare_entry(root, kit, sc, &text),
+    }?;
+    if kit.rc_model().is_some() {
+        for sclib in &files.sclibs {
+            answers_all(&std::fs::read(sclib)?).with_context(|| sclib.display().to_string())?;
+        }
     }
+    Ok(files)
 }
 
 /// The files of a kit whose data is a library table of `bench/reference/synth.toml`.
@@ -1804,6 +1810,44 @@ fn prepare_entry(root: &Path, kit: Kit, sc: &Path, text: &str) -> Result<KitFile
         }
         Ok(files)
     })
+}
+
+/// Checks that the wire model of the library with the bytes `bytes` has an answer for every kind of wire, end and cut that
+/// its layers and vias allow. A flow would only find those that its nets have, and count them as 0.
+///
+/// # Errors
+/// The library has no model, or one without an answer; the message has the first of them.
+fn answers_all(bytes: &[u8]) -> Result<()> {
+    const SHOWN: usize = 8;
+    let (library, digest, _) = craft_db::library::decode(bytes)?;
+    let loaded = craft_db::LoadedLib {
+        path: library.name.clone(),
+        digest,
+        library: std::sync::Arc::new(library),
+    };
+    let libs = craft_db::LibSet::from_libraries("kit", vec![loaded])?;
+    let rc = libs
+        .rc_model()
+        .context("the library has no model of its wires")?;
+    let open = sc_extract::unanswered(&libs, rc).map_err(|d| anyhow::anyhow!("{d:?}"))?;
+    if open.is_empty() {
+        return Ok(());
+    }
+    let text: Vec<String> = open
+        .iter()
+        .take(SHOWN)
+        .map(|u| {
+            format!(
+                "{} ({} times, first {}): {}",
+                u.what, u.count, u.first, u.reason
+            )
+        })
+        .collect();
+    bail!(
+        "the wire model has no answer for {} kinds of questions:\n{}",
+        open.len(),
+        text.join("\n")
+    );
 }
 
 /// Checks the cells that the entry names against the Liberty files of the kit: the driving cell
@@ -2137,6 +2181,47 @@ mod tests {
         // The rows alone: the extraction tables of ASAP7 are a file of `SC_ORFS`.
         let asap7 = tech_rc_of(&rc_row_args(&text, Kit::ASAP7).unwrap()).unwrap();
         assert!(!asap7.layers.is_empty() && !asap7.vias.is_empty());
+    }
+
+    /// Breaks when the model file of a kit has no value for a wire, an end or a cut that the technology LEF of the kit
+    /// allows, or when a layer of it is not found in the file.
+    #[test]
+    fn the_wire_models_of_the_kits_answer_all_that_their_layers_allow() {
+        let text = std::fs::read_to_string(crate::workspace_root().join(CONFIG)).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut asked = Vec::new();
+        for kit in Kit::all() {
+            let Ok(kit) = kit.with_model() else { continue };
+            // The default shell does not have the files of the reference flow scripts.
+            let var = &kit.facts().lef_env;
+            let Ok(lefs) = env_dir(var) else {
+                assert_eq!(var, "SC_ORFS");
+                println!("skipped: {}, {var} is not set", kit.id());
+                continue;
+            };
+            let tech = if kit.facts().library.is_some() {
+                let (platform, [tech, _]) = kit.platform_files().unwrap();
+                lefs.join("flow/platforms").join(platform).join(tech)
+            } else {
+                lefs.join(entry(&text, kit.entry_name()).unwrap().tech_lef)
+            };
+            // The layers and the vias are those of the kit library also without a Liberty file.
+            let built = sc_libbuild::build_files_multi(
+                &[],
+                &tech,
+                &[],
+                &dir.path().join("kit.sclib"),
+                &sc_libbuild::FitKnobs::default(),
+                &tech_rc(&text, kit).unwrap(),
+                &[],
+                "test",
+            );
+            let built = built.unwrap_or_else(|d| panic!("{}: {d:#?}", kit.id()));
+            answers_all(&built.bytes).unwrap_or_else(|e| panic!("{}: {e}", kit.id()));
+            asked.push(kit.id());
+        }
+        asked.retain(|id| *id != "sky130");
+        assert_eq!(asked, ["asap7", "asap7-mvt", "ics55"]);
     }
 
     #[test]
