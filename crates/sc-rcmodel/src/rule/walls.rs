@@ -1,7 +1,5 @@
 //! What a cut adds to the two metals that it joins: section 7 of the rule.
 
-use std::cmp::Ordering;
-
 use super::lack::{Lack, Marks, Where, Word, absent, range, size};
 use super::solid::{Of, Solid, same};
 
@@ -178,7 +176,11 @@ impl AskedCut<'_> {
         if all_gaps.flatten().any(|g| g.is_nan()) {
             return Err(size("a gap that is not a number"));
         }
-        let plain = || self.between(&self.of(Counts::All)?);
+        let plain = || {
+            let [near, far] = parted(&self.of(Counts::All)?)?;
+            self.between(extremes(&near)?.0, extremes(&far)?.0)
+                .map(|[a, b]| a + b)
+        };
         let mut marks = Marks::default();
         let Some(pin) = self.around.pin else {
             return Ok((plain()?, marks));
@@ -199,31 +201,18 @@ impl AskedCut<'_> {
         Ok((adds, marks))
     }
 
-    /// The patterns with this, by width and length of the pin and then by gap.
+    /// The patterns with this.
     fn of(&self, counts: Counts) -> Result<Vec<&Walls>, Lack> {
         let here = self.all.iter().filter(|w| w.place.counts == counts);
-        let mut found: Vec<&Walls> = here.copied().collect();
-        let by = |w: &Walls| {
-            let p = &w.place;
-            [p.width, p.past, p.gaps[0] + p.gaps[1]]
-        };
-        found.sort_by(|a, b| {
-            let (a, b) = (by(a), by(b));
-            let order = a.iter().zip(&b).map(|(a, b)| a.total_cmp(b));
-            order.fold(Ordering::Equal, Ordering::then)
-        });
+        let found: Vec<&Walls> = here.copied().collect();
         if found.is_empty() {
             return Err(absent("no patterns for this cut"));
         }
         Ok(found)
     }
 
-    /// Between close neighbours and far ones.
-    fn between(&self, one: &[&Walls]) -> Result<f64, Lack> {
-        let [near, .., far] = one else {
-            let why = "no pattern for this cut with its neighbours further away";
-            return Err(absent(why));
-        };
+    /// The parts of a pattern between close neighbours and of one between far ones, which make the value together.
+    fn between(&self, near: &Walls, far: &Walls) -> Result<[f64; 2], Lack> {
         let of = |gaps: &[[f64; 2]; 2], i: usize| -> f64 {
             let least = self.least[i];
             let wide = least + far.place.gaps[i] - near.place.gaps[i];
@@ -235,65 +224,228 @@ impl AskedCut<'_> {
         let ahead = [0, 1].map(|i| AHEAD[usize::from(pin[i])] * of(&self.around.ahead, i));
         // The ends and the sides take the same charge.
         let close = sides + (ahead[0] + ahead[1]) * (1.0 - sides);
-        let (near, far) = (near.adds?, far.adds?);
-        Ok(far + close * (near - far))
+        Ok([close * near.adds?, (1.0 - close) * far.adds?])
     }
 
     /// On a pin.
     fn on(&self, pin: &Pin, marks: &mut Marks) -> Result<f64, Lack> {
         let counts = [Counts::NotBelow, Counts::NotAbove][usize::from(pin.above)];
-        let found = self.of(counts)?;
-        let (narrow, wide) = ends(&found, |w| w.place.width);
-        let one = self.as_wide(narrow, pin, marks)?;
-        let Some(wide) = wide else { return Ok(one) };
-        let other = self.as_wide(wide, pin, marks)?;
-        let over = |found: &[&Walls]| 1.0 / found[0].place.width;
-        let wider = part(1.0 / pin.acts_wide(self.side), over(narrow), over(wide));
-        Ok(one + wider * (other - one))
+        let [near, far] = parted(&self.of(counts)?)?;
+        let (near, far) = (Forms::new(&near)?, Forms::new(&far)?);
+        let uneven = absent("a pin has more sizes at one of the gaps than at the other");
+        if near.narrow.long.is_some() != far.narrow.long.is_some() {
+            return Err(uneven);
+        }
+        let (mut out, narrow) = self.as_wide([&near.narrow, &far.narrow], pin, marks)?;
+        match (&near.wide, &far.wide) {
+            (None, None) => {}
+            (Some(near), Some(far)) => {
+                let (other, wide) = self.as_wide([near, far], pin, marks)?;
+                let acts = 1.0 / pin.acts_wide(self.side);
+                for (i, out) in out.iter_mut().enumerate() {
+                    *out += part(acts, 1.0 / narrow[i], 1.0 / wide[i]) * (other[i] - *out);
+                }
+            }
+            _ => return Err(uneven),
+        }
+        Ok(out[0] + out[1])
     }
 
-    /// On a pin as wide as in these patterns.
-    fn as_wide(&self, found: &[&Walls], pin: &Pin, marks: &mut Marks) -> Result<f64, Lack> {
-        let (short, long) = ends(found, |w| w.place.past);
-        let stops = self.between(short)?;
-        let Some(long) = long else {
+    /// On a pin as wide as in these patterns, which are between close neighbours and between far ones: the part of each, and
+    /// the width in silicon of a pin this long there.
+    fn as_wide(
+        &self,
+        both: [&Lengths; 2],
+        pin: &Pin,
+        marks: &mut Marks,
+    ) -> Result<([f64; 2], [f64; 2]), Lack> {
+        let short = both.map(|l| l.short);
+        let mut out = self.between(short[0], short[1])?;
+        let mut width = short.map(|w| w.place.width);
+        let [Some(near), Some(far)] = both.map(|l| l.long) else {
             let side = [Where::Below, Where::Above][usize::from(pin.above)];
             marks.add(Word::Replaced, side);
-            return Ok(stops);
+            return Ok((out, width));
         };
-        let goes_on = self.between(long)?;
-        let [x, y] = short[0].size;
-        let whole = long[0].place.past.min(GOES_ON * x.min(y));
-        let from = short[0].place.past;
-        if from <= 0.0 || from >= whole {
-            return Err(range("a pin that ends and one that goes on are the same"));
+        let goes_on = self.between(near, far)?;
+        for (i, long) in [near, far].into_iter().enumerate() {
+            let (from, whole) = (reached(short[i]), reached(long));
+            if from <= 0.0 || from >= whole {
+                return Err(range("a pin that ends and one that goes on are the same"));
+            }
+            let at = |x: f64| part(x.max(from).ln(), from.ln(), whole.ln());
+            let more = f64::midpoint(at(pin.past[0]), at(pin.past[1]));
+            out[i] += more * (goes_on[i] - out[i]);
+            width[i] += more * (long.place.width - width[i]);
         }
-        let at = |x: f64| part(x.max(from).ln(), from.ln(), whole.ln());
-        let more = f64::midpoint(at(pin.past[0]), at(pin.past[1]));
-        Ok(stops + more * (goes_on - stops))
+        Ok((out, width))
     }
 }
 
-/// Of sorted patterns those with the least value and those with the largest, if that is another one.
-fn ends<'a, 'b>(
-    found: &'b [&'a Walls],
-    of: impl Fn(&Walls) -> f64,
-) -> (&'b [&'a Walls], Option<&'b [&'a Walls]>) {
-    let (least, most) = match found {
-        [first, .., last] => (of(first), of(last)),
-        _ => return (found, None),
-    };
-    let first = found.partition_point(|w| same(of(w), least));
-    let second = found.partition_point(|w| of(w) < most && !same(of(w), most));
-    (
-        &found[..first],
-        (first < found.len()).then(|| &found[second..]),
-    )
+/// How far a pin goes past the cut, as far as that counts.
+fn reached(w: &Walls) -> f64 {
+    let [x, y] = w.size;
+    w.place.past.min(GOES_ON * x.min(y))
+}
+
+/// A pin with one width as it is drawn: the pattern where it ends, and the one where it goes on.
+struct Lengths<'a> {
+    short: &'a Walls,
+    long: Option<&'a Walls>,
+}
+
+/// The patterns of a pin at one gap. The same width as it is drawn can be another one in silicon for another gap and for
+/// another length, so the widths are sorted for each gap and each length by itself.
+struct Forms<'a> {
+    narrow: Lengths<'a>,
+    wide: Option<Lengths<'a>>,
+}
+
+impl<'a> Forms<'a> {
+    fn new(found: &[&'a Walls]) -> Result<Self, Lack> {
+        let (short, long) = halves(found, reached);
+        let (narrow, wide) = extremes(&short)?;
+        let (narrow_long, wide_long) = match extremes(&long) {
+            Ok((a, b)) => (Some(a), b),
+            Err(_) => (None, None),
+        };
+        let wide = match (wide, wide_long) {
+            (None, None) => None,
+            (Some(short), Some(long)) => Some(Lengths {
+                short,
+                long: Some(long),
+            }),
+            _ => {
+                return Err(absent(
+                    "a pin has more widths at one of its lengths than at the other",
+                ));
+            }
+        };
+        let narrow = Lengths {
+            short: narrow,
+            long: narrow_long,
+        };
+        Ok(Self { narrow, wide })
+    }
+}
+
+/// The patterns between close neighbours and those between far ones.
+fn parted<'a>(found: &[&'a Walls]) -> Result<[Vec<&'a Walls>; 2], Lack> {
+    let (near, far) = halves(found, |w| w.place.gaps[0] + w.place.gaps[1]);
+    if far.is_empty() {
+        let why = "no pattern for this cut with its neighbours further away";
+        return Err(absent(why));
+    }
+    Ok([near, far])
+}
+
+/// Patterns on both sides of the middle between the least and the largest of a size. All are on the first side when they have
+/// one size.
+fn halves<'a>(found: &[&'a Walls], of: impl Fn(&Walls) -> f64) -> (Vec<&'a Walls>, Vec<&'a Walls>) {
+    let all = || found.iter().map(|w| of(w));
+    let least = all().fold(f64::INFINITY, f64::min);
+    let most = all().fold(f64::NEG_INFINITY, f64::max);
+    let middle = f64::midpoint(least, most);
+    let is_one = same(least, most);
+    found.iter().partition(|w| is_one || of(w) < middle)
+}
+
+/// The narrowest pattern, and the widest one when that is another width. Of several the first counts.
+fn extremes<'a>(found: &[&'a Walls]) -> Result<(&'a Walls, Option<&'a Walls>), Lack> {
+    let width = |w: &Walls| w.place.width;
+    let least = found.iter().map(|w| width(w)).fold(f64::INFINITY, f64::min);
+    let most = found.iter().map(|w| width(w)).fold(0.0, f64::max);
+    let first = |x: f64| found.iter().copied().find(|w| same(width(w), x));
+    let narrow = first(least).ok_or(absent("no patterns for this cut"))?;
+    Ok((narrow, first(most).filter(|_| !same(least, most))))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pattern of a pin below: its gaps, its width, how far it goes past the cut, and what the cut adds.
+    fn walls(gap: f64, width: f64, past: f64, adds: f64) -> Walls {
+        Walls {
+            size: [0.1; 2],
+            place: Place {
+                counts: Counts::NotBelow,
+                gaps: [gap; 2],
+                past,
+                width,
+            },
+            adds: Ok(adds),
+        }
+    }
+
+    /// What a cut of these patterns adds on a pin.
+    fn adds(all: &[Walls], gap: f64, width: f64, past: f64) -> Result<(f64, Marks), Lack> {
+        let around = AroundCut {
+            gaps: [[gap; 2]; 2],
+            ahead: [[f64::INFINITY; 2]; 2],
+            pin: Some(Pin {
+                above: false,
+                covers: 1.0,
+                frame: 1.0,
+                width,
+                past: [past; 2],
+            }),
+        };
+        let asked = AskedCut {
+            all: all.iter().collect(),
+            least: [0.1; 2],
+            around: &around,
+            side: 0.1,
+        };
+        asked.adds()
+    }
+
+    /// Breaks when the patterns of one drawn pin are torn apart because its width in silicon is another one at another gap or
+    /// at another length, so that one of them stands for all.
+    #[test]
+    fn a_pin_has_its_own_width_at_each_gap_and_length() {
+        // No two that belong together have one width, and some that do not have.
+        let all = [
+            walls(0.5, 0.2, 0.06, 3.0),
+            walls(0.1, 0.2, 0.05, 15.0),
+            walls(0.1, 0.1, 0.05, 9.0),
+            walls(0.5, 0.4, 0.06, 1.0),
+            walls(0.1, 0.11, f64::INFINITY, 7.0),
+            walls(0.1, 0.4, f64::INFINITY, 13.0),
+            walls(0.5, 0.15, f64::INFINITY, 2.0),
+            walls(0.5, 0.2, f64::INFINITY, 0.5),
+        ];
+        for (gap, width, past, wanted) in [
+            (0.1, 0.1, 0.05, 9.0),
+            (0.1, 9.0, 0.05, 15.0),
+            (0.1, 0.1, 1.0, 7.0),
+            (0.1, 9.0, 1.0, 13.0),
+            (0.5, 0.1, 0.06, 3.0),
+            (0.5, 9.0, 0.06, 1.0),
+            (0.5, 0.1, 1.0, 2.0),
+            (0.5, 9.0, 1.0, 0.5),
+        ] {
+            let (found, marks) = adds(&all, gap, width, past).unwrap();
+            assert!((found - wanted).abs() < 1e-12, "{found} {wanted}");
+            assert!(marks.is_empty());
+        }
+        // One of them gone is a lack, and no other one takes its place.
+        for i in 0..all.len() {
+            let mut all = all.clone();
+            all[i].place.counts = Counts::NotAbove;
+            assert!(adds(&all, 0.3, 0.15, 0.1).is_err(), "{i}");
+        }
+    }
+
+    /// Breaks when a wire that ends before the far side of the cut, which is a length below 0, finds no pattern, or when nobody
+    /// is told that it stands for the pin.
+    #[test]
+    fn a_wire_that_ends_stands_for_a_pin() {
+        let all = [walls(0.1, 0.1, -0.01, 9.0), walls(0.5, 0.12, -0.02, 3.0)];
+        let (found, marks) = adds(&all, 0.1, 0.1, 1.0).unwrap();
+        assert!((found - 9.0).abs() < 1e-12, "{found}");
+        assert!(marks.has(Word::Replaced, Where::Below));
+    }
 
     /// Breaks when a straight pin acts with another width than its own, a corner with that of its arms, or a little more metal
     /// makes a jump.

@@ -217,5 +217,10 @@
 {"id": 216, "answer": {"fF": 21.3}, "on the way": {}},
 {"id": 217, "answer": {"fF": {"none": "size", "why": "outside the sizes of this capacitor"}}, "on the way": {}},
 {"id": 218, "answer": {"fF": {"none": "absent", "why": "no such corner"}, "marks": []}, "on the way": {}},
-{"id": 219, "answer": {"fF": 0.00588910545267, "marks": []}, "on the way": {}}
+{"id": 219, "answer": {"fF": 0.00588910545267, "marks": []}, "on the way": {}},
+{"id": 220, "answer": {"fF": 0.00321875, "marks": []}, "on the way": {}},
+{"id": 221, "answer": {"fF": 0.0172013888889, "marks": []}, "on the way": {}},
+{"id": 222, "answer": {"fF": 0.0130638694473, "marks": []}, "on the way": {}},
+{"id": 223, "answer": {"fF": 0.00762512185806, "marks": []}, "on the way": {}},
+{"id": 224, "answer": {"fF": 0.010682474225, "marks": []}, "on the way": {}}
 ]}
