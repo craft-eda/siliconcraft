@@ -336,8 +336,8 @@ fn the_vectors_of_an_array_are_merged_apart() {
     assert_eq!(
         notes,
         [
-            "bits [1:0] of `r[1]` have 2 tri-state drivers",
             "bits [1:0] of `r[0]` have 2 tri-state drivers",
+            "bits [1:0] of `r[1]` have 2 tri-state drivers",
         ]
     );
 }
