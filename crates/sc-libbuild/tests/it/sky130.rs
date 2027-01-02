@@ -559,7 +559,7 @@ fn sky130_thresholds_and_units_are_read() {
 /// and with the line end enclosure rules of the layer rules (again empty on every sky130 layer),
 /// and with the adjacent cut rules of the layer rules (again empty on every sky130 layer), and
 /// with the ports of pins that must be joined (an empty list on every sky130 pin).
-const SKY130_BODY_DIGEST: &str = "9fbc16d9cebcd50f5194489ae3b17d3e39fe37abf41c80d4702c31f7b09e5bbf";
+const SKY130_BODY_DIGEST: &str = "146daa38a635cd1da929191451a881ba3beea587fb23c95d044941cba724b8ce";
 
 #[test]
 fn sky130_body_digest_is_pinned() {

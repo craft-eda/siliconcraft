@@ -935,6 +935,7 @@ fn master(
             if same {
                 pins[first].shapes.extend(shapes);
                 ports[first].0 |= p.must_join;
+                pins[first].via_in_pin_only |= p.via_in_pin_only;
                 ports[first].1.extend(groups);
                 pins[first].antenna.merge(antenna);
                 ctx.fold(
@@ -957,6 +958,7 @@ fn master(
         ports.push((p.must_join, groups));
         pins.push(MasterPin {
             must_join_ports: Vec::new(),
+            via_in_pin_only: p.via_in_pin_only,
             name: p.name.clone(),
             direction: pin_direction(p, &m.name, file, ctx),
             use_: pin_use(p, &m.name, file, ctx),
@@ -1417,6 +1419,30 @@ END met2
         assert_eq!(y.shapes[0].rect.lo.x, 0);
         let got: Vec<i32> = y.ports().map(|p| p[0].rect.lo.x).collect();
         assert_eq!(got, [0, 400]);
+    }
+
+    #[test]
+    fn via_in_pin_only_is_kept_and_a_pin_given_again_keeps_it() {
+        let pin = |name: &str, property: &str, x: &str| {
+            format!(
+                " PIN {name}\n DIRECTION OUTPUT ;\n USE SIGNAL ;\n {property}\n PORT\n LAYER met1 ;\n \
+                 RECT {x} 0 0.9 0.2 ;\n END\n END {name}\n"
+            )
+        };
+        let property = "PROPERTY LEF58_VIAINPINONLY \"VIAINPINONLY ;\" ;";
+        let src = macro_lef(&format!(
+            "{}{}{}",
+            pin("A", "", "0"),
+            pin("Y", "", "0.4"),
+            pin("Y", property, "0.6")
+        ));
+        let (masters, _) = build(&src);
+        let [a, y] = masters[0].pins.as_slice() else {
+            panic!("two pins");
+        };
+        assert!(!a.via_in_pin_only);
+        assert!(y.via_in_pin_only);
+        assert_eq!(y.shapes.len(), 2);
     }
 
     #[test]

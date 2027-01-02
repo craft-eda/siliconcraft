@@ -975,6 +975,7 @@ use sc_db::{LibSet, LoadedLib};
 fn pin(name: &str, direction: PinDirection, use_: PinUse) -> MasterPin {
     MasterPin {
         must_join_ports: Vec::new(),
+        via_in_pin_only: false,
         name: name.to_owned(),
         direction,
         use_,

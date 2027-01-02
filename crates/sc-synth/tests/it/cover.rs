@@ -93,6 +93,7 @@ fn sky_lib() -> &'static MatchLib {
 fn pin(name: &str, dir: PinDirection, function: Option<Function>) -> MasterPin {
     MasterPin {
         must_join_ports: Vec::new(),
+        via_in_pin_only: false,
         name: name.into(),
         direction: dir,
         use_: PinUse::Signal,

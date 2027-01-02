@@ -69,6 +69,7 @@ pub fn layer(name: &str, kind: LayerKind, dir: Option<Direction>, r: Option<f64>
 fn master(name: &str, pin_name: &str, use_: PinUse, rect: Rect, footprint: u32) -> Master {
     let pin = MasterPin {
         must_join_ports: Vec::new(),
+        via_in_pin_only: false,
         name: pin_name.into(),
         direction: PinDirection::Input,
         use_,

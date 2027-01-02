@@ -1938,6 +1938,7 @@ mod tests {
     fn pin(name: &str, dir: PinDirection, function: Option<Function>) -> MasterPin {
         MasterPin {
             must_join_ports: Vec::new(),
+            via_in_pin_only: false,
             name: name.into(),
             direction: dir,
             use_: PinUse::Signal,
@@ -4708,7 +4709,8 @@ mod tests {
     /// The hashes changed with the supply pin (`pg_pin`) of the leakage states and of the
     /// internal power groups, and with `LeakageState` as a record of its own, and with the SDF
     /// conditions of the arcs and the pulse and period groups of the pins, and with the driver
-    /// waveforms of the arcs, with the mask data and with the ports of pins that must be joined.
+    /// waveforms of the arcs, with the mask data, with the ports of pins that must be joined and
+    /// with `VIAINPINONLY` of a pin.
     /// The format version stays 1 before the first
     /// release candidate.
     #[test]
@@ -4717,11 +4719,11 @@ mod tests {
         let body = &bytes[bytes.len() - body_len(&bytes)..];
         assert_eq!(
             blake3::hash(body).to_hex().as_str(),
-            "d3ebed623da31d5b95f1b487fdafa6ea4324be319f0491f906aaeddee7ae8460"
+            "43c9f4f2137ff4e050b8133725f7b2848ae686081ebef289301ac5b74cecdb1a"
         );
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            "7e4754e1f9bc6c62007afc8e82e61a797a23c2c717b1e9f6cae3b247eba1ddb7"
+            "401d1094a036a9a52e6dab5d2e0a8c0fd9c5d3d90272c81ebd0e4f986fc27b2d"
         );
     }
 

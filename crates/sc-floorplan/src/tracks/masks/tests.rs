@@ -24,6 +24,7 @@ fn p(x: i32, y: i32) -> Point {
 fn pin(name: &str, layer: u32, rect: (i32, i32, i32, i32), mask: u32) -> MasterPin {
     MasterPin {
         must_join_ports: Vec::new(),
+        via_in_pin_only: false,
         name: name.into(),
         direction: PinDirection::Input,
         use_: PinUse::Signal,

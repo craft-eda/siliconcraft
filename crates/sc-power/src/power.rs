@@ -1723,6 +1723,7 @@ mod tests {
     fn pin(direction: PinDirection, use_: PinUse) -> MasterPin {
         MasterPin {
             must_join_ports: Vec::new(),
+            via_in_pin_only: false,
             name: "P".into(),
             direction,
             use_,

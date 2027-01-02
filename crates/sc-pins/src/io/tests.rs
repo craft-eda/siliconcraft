@@ -15,6 +15,7 @@ use crate::fixture::ports;
 fn pin(name: &str, use_: PinUse, pad: Option<PinPad>) -> MasterPin {
     MasterPin {
         must_join_ports: Vec::new(),
+        via_in_pin_only: false,
         name: name.to_owned(),
         direction: PinDirection::Inout,
         use_,
