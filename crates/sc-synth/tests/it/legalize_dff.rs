@@ -391,3 +391,230 @@ fn a_small_bound_of_the_walk_leaves_the_result_exact() {
         last = Some(pass.report.holds);
     }
 }
+
+/// `n` flops `q_b = en ? (s ? q_b : x_b) : q_b` where `s` and `en` are parities of `wide`
+/// inputs each: the next state before and after the rule are equal, and the solver has to see
+/// that through the parities.
+fn parity_holds(n: usize, wide: usize) -> BitIr {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let clk = ir.add_input(m, "clk", 0).unwrap();
+    let ins: Vec<Lit> = (0..2 * wide)
+        .map(|i| ir.add_input(m, "p", i as u32).unwrap())
+        .collect();
+    let parity = |ir: &mut BitIr, ls: &[Lit]| {
+        ls.iter()
+            .fold(Lit::FALSE, |a, l| ir.xor(m, a, *l, None).unwrap())
+    };
+    let s = parity(&mut ir, &ins[..wide]);
+    let en = parity(&mut ir, &ins[wide..]);
+    for b in 0..n {
+        let x = ir.add_input(m, "x", b as u32).unwrap();
+        let (seq, q) = ir
+            .dff(
+                m,
+                DffSpec {
+                    clk,
+                    d: x,
+                    en: Some(en),
+                    async_ctrl: None,
+                    sync_ctrl: None,
+                },
+                &format!("q{b}"),
+                None,
+            )
+            .unwrap();
+        let on = ir.and(m, s, q, None).unwrap();
+        let off = ir.and(m, s.not(), x, None).unwrap();
+        let d = ir.and(m, on.not(), off.not(), None).unwrap().not();
+        ir.set_seq_data(seq, d).unwrap();
+        ir.add_output(m, "o", b as u32, q).unwrap();
+    }
+    ir
+}
+
+/// A proof that the conflict budget leaves open is the warning `SYN0145` with its count, never a
+/// mismatch and never a proved flop; with the default budget every flop is proved.
+#[test]
+fn an_open_proof_is_the_warning_syn0145_with_its_count() {
+    use sc_pass::{Check, Pass};
+    let carriers = Carriers::new(vec![FlopKind::default()]).with_clock_gate();
+    let before = subject(parity_holds(4, 24));
+    let mut after = before.clone();
+    let mut pass = LegalizeDff::new(carriers.clone()).with_holds(2);
+    let mut env = host_env("test");
+    let evidence = pass.run(&mut after, &mut env).unwrap();
+    assert_eq!(evidence.flops.len(), 4);
+    let check = LegalizeRefinement::new(carriers);
+    // Budget 1: the proofs stay open.
+    env.knobs.insert(
+        "sat.inproc_conflicts".to_owned(),
+        sc_api::knob::KnobValue::Int(1),
+    );
+    let found = check.check(&before, &after, &evidence, &env, 64).unwrap();
+    assert!(found.is_empty(), "{found:?}");
+    let open = check.take_open();
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert_eq!(open[0].code().as_str(), "SYN0145");
+    assert_eq!(open[0].payload["open"], 4, "{:?}", open[0]);
+    assert!(open[0].message.contains("q0"), "{}", open[0].message);
+    // The default budget decides them all.
+    env.knobs.insert(
+        "sat.inproc_conflicts".to_owned(),
+        sc_api::knob::KnobValue::Int(100_000),
+    );
+    let found = check.check(&before, &after, &evidence, &env, 64).unwrap();
+    assert!(found.is_empty(), "{found:?}");
+    assert_eq!(check.take_open().len(), 0);
+}
+
+/// `q = a ? (deep chain of `n` stages over q) : x` for two flops; each stage is
+/// `s_i ? q : next`. The chain is `n` levels deep and shared nothing.
+fn chain_flops(n: usize, flip_arms: bool) -> BitIr {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let clk = ir.add_input(m, "clk", 0).unwrap();
+    let s: Vec<Lit> = (0..n)
+        .map(|i| ir.add_input(m, "s", i as u32).unwrap())
+        .collect();
+    for b in 0..2u32 {
+        let x = ir.add_input(m, "x", b).unwrap();
+        let (seq, q) = ir
+            .dff(
+                m,
+                DffSpec {
+                    clk,
+                    d: x,
+                    en: None,
+                    async_ctrl: None,
+                    sync_ctrl: None,
+                },
+                &format!("q{b}"),
+                None,
+            )
+            .unwrap();
+        let mut cur = x;
+        for sel in s.iter().rev() {
+            // `sel ? q : cur`, or with the arms written the other way round.
+            let (sel, t, f) = if flip_arms {
+                (sel.not(), cur, q)
+            } else {
+                (*sel, q, cur)
+            };
+            let on = ir.and(m, sel, t, None).unwrap();
+            let off = ir.and(m, sel.not(), f, None).unwrap();
+            cur = ir.and(m, on.not(), off.not(), None).unwrap().not();
+        }
+        ir.set_seq_data(seq, cur).unwrap();
+        ir.add_output(m, "o", b, q).unwrap();
+    }
+    ir
+}
+
+/// The flops that take their holds do not depend on the order of the arms of a multiplexer, at
+/// the bound or away from it, and a flop whose hold is cut by the bound is counted.
+#[test]
+fn the_bound_does_not_depend_on_the_order_of_the_arms() {
+    let carriers = Carriers::new(vec![FlopKind::default()]).with_clock_gate();
+    for bound in [1usize, 2, 3, 5, 8, 13, 40, 200] {
+        let mut res = Vec::new();
+        for flip in [false, true] {
+            let mut st = subject(chain_flops(12, flip));
+            let mut pass = LegalizeDff::new(carriers.clone())
+                .with_holds(2)
+                .with_visit_bound(bound);
+            run_pass(
+                &mut host_env("test"),
+                &mut pass,
+                &mut st,
+                &LegalizeRefinement::new(carriers.clone()),
+            )
+            .unwrap();
+            res.push((pass.report.holds, pass.report.holds_capped));
+        }
+        assert_eq!(res[0], res[1], "bound {bound}");
+        // A bound below the 12 stages cuts the chain: the flops are counted as capped, with
+        // their hold or without it.
+        if bound < 12 {
+            assert_eq!(res[0].1, 2, "bound {bound}");
+        } else {
+            assert_eq!(res[0], (2, 0), "bound {bound}");
+        }
+    }
+}
+
+/// A chain of 4000 stages is read in a thread with a stack of 2 MB.
+#[test]
+fn a_chain_of_four_thousand_stages_needs_no_deep_stack() {
+    let carriers = Carriers::new(vec![FlopKind::default()]).with_clock_gate();
+    let t = std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || {
+            let mut st = subject(chain_flops(1200, false));
+            let mut env = host_env("test");
+            env.knobs.insert(
+                "run.self_check".to_owned(),
+                sc_api::knob::KnobValue::Bool(false),
+            );
+            let mut pass = LegalizeDff::new(carriers.clone()).with_holds(2);
+            run_pass(
+                &mut env,
+                &mut pass,
+                &mut st,
+                &LegalizeRefinement::new(carriers),
+            )
+            .unwrap();
+            pass.report.holds
+        })
+        .unwrap();
+    assert_eq!(t.join().unwrap(), 2);
+}
+
+/// Flops on the falling clock edge keep their holds in the data (clock gating gives them no gate),
+/// and the fault takes them.
+#[test]
+fn a_flop_on_the_falling_edge_takes_no_hold() {
+    let carriers = Carriers::new(vec![FlopKind::default()]).with_clock_gate();
+    let build = || {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("top");
+        let clk = ir.add_input(m, "clk", 0).unwrap();
+        let s = ir.add_input(m, "s", 0).unwrap();
+        for b in 0..2u32 {
+            let x = ir.add_input(m, "x", b).unwrap();
+            let (seq, q) = ir
+                .dff(
+                    m,
+                    DffSpec {
+                        clk: clk.not(),
+                        d: x,
+                        en: None,
+                        async_ctrl: None,
+                        sync_ctrl: None,
+                    },
+                    &format!("q{b}"),
+                    None,
+                )
+                .unwrap();
+            let on = ir.and(m, s, q, None).unwrap();
+            let off = ir.and(m, s.not(), x, None).unwrap();
+            let d = ir.and(m, on.not(), off.not(), None).unwrap().not();
+            ir.set_seq_data(seq, d).unwrap();
+            ir.add_output(m, "o", b, q).unwrap();
+        }
+        ir
+    };
+    for (fault, holds) in [(None, 0), (Some(DffFault::HoldFallingTaken), 2)] {
+        let mut st = subject(build());
+        let mut pass = LegalizeDff::new(carriers.clone()).with_holds(2);
+        pass.fault = fault;
+        run_pass(
+            &mut host_env("test"),
+            &mut pass,
+            &mut st,
+            &LegalizeRefinement::new(carriers.clone()),
+        )
+        .unwrap();
+        assert_eq!(pass.report.holds, holds, "{fault:?}");
+    }
+}

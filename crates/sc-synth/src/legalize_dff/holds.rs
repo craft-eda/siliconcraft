@@ -45,21 +45,26 @@
 //! after; elsewhere `d(root)` is the old data and the old enable stays. The walk reads gates and
 //! adds none.
 //!
-//! The bound. The walk visits at most `MAX_GATES` AND gates of one flop. A gate that would be
-//! the next one is a leaf wherever it appears in that flop (it is not memoised, so it meets the
-//! bound again and gives the same answer), so the graph has no gate that is a multiplexer in
-//! one place and a leaf in another and a stage of a shared chain is never rewritten in one
-//! branch and left in another. A leaf is always exact (it keeps its hold in the data), so the
-//! bound loses a hold at worst, and never gives a wrong result. The bound is a count of visited
-//! gates, not a depth: a deep chain of shared stages (the flush of a table row below the write
-//! of each field) is visited once. It is 4096 because the cones of the tables measured
-//! (`cva6.narrow`, a scoreboard of 2344 flops) are far below it and the bound is also the work
-//! of a flop that holds nothing, which reads its cone up to the bound before it is left
-//! alone: that work is the bound times the flops, in parallel. `DffReport::holds_capped` counts
-//! the flops with a hold whose walk met the bound.
+//! The bound. The walk reads at most `MAX_GATES` AND gates of one flop, by levels from the
+//! root: the gates at the distance `k` from the root are read when the gates at the distances
+//! up to `k` are at most the bound, so the set read is the same whatever the order of the arms
+//! of a multiplexer, and a level that would pass the bound is left out whole. Every gate that
+//! is not read is a leaf wherever it appears in that flop, so no gate is a multiplexer in one
+//! place and a leaf in another, and a stage of a shared chain is never rewritten in one branch
+//! and left in another. A leaf is always exact (it keeps its hold in the data), so the bound
+//! loses a hold at worst and never gives a wrong result. The walk and the build of the graphs
+//! run on explicit stacks, so a chain of thousands of stages needs no deep call stack. The
+//! bound is a count of gates, not a depth: a deep chain of shared stages costs its gates once.
+//! It is 4096 because the cones of the tables measured (`cva6.narrow`, a scoreboard of 2344
+//! flops) are far below it, and it is also the work of a flop that holds nothing, which reads
+//! its cone up to the bound before it is left alone: that work is the bound times the flops,
+//! in parallel. `DffReport::holds_capped` counts the flops whose walk met the bound, with a
+//! hold or without (a flop whose hold the bound cut off is among them).
 //!
 //! Which flops. The rule runs only with a clock gate as the carrier of the enable (the clock
-//! gating is on), on flops with a clock and no synchronous control, with or without an enable,
+//! gating is on), on flops with a clock on the rising edge (clock gating gives a flop on the
+//! falling edge no gate, so its enable would come back as logic in front of the data) and no
+//! synchronous control, with or without an enable,
 //! and only for a group of at least `min_width` flops that get the same new enable: the same
 //! module, clock, old enable and hold condition `h`. The condition is the group key, not the
 //! shape of the data: each flop builds `h` in a local arena of hashed ANDs (constants folded,
@@ -77,28 +82,27 @@
 //! the clock gate (its setup is at the gate, not at the flop); the rule does not weigh that
 //! against the data path it shortens.
 //!
-//! Cost and parallel work. The first scan reads the flops in chunks of `CHUNK` element rows in
-//! parallel and returns the key of each flop that has a hold (module, clock, enable, `h`); the
-//! keys are sorted with the kernel's parallel sort and the groups counted in one pass. The
-//! second step plans the flops of the groups in waves of `PLAN_WAVE` tasks of `PLAN_CHUNK` flops
-//! in parallel (the walk again, the data `d` and `h` as local graphs) and applies the plans
-//! serially in element order (the Bit IR is one arena whose node IDs follow creation order): the
-//! condition and the enable of a group are built once (a map from key to enable literal), the
-//! data of each flop is built from its own plan. The serial part is the edit itself, the nodes
-//! of the new data of each flop that changes (proportional to the nodes of its graph to `q`) and
-//! one condition for each group, never a walk. Time: the walk of each flop is at most `MAX_GATES`
-//! gates, twice (scan and plan); the serial build is the new gates. Memory: a key for each flop
-//! with a hold (its `h` graph, two words for each gate and four more) in the scan, and for the
-//! plans of one wave at most `PLAN_WAVE * PLAN_CHUNK` flops each with a graph of at most two
-//! words for each gate it visits, so peak memory is that wave, not the design. The gates the
-//! rule makes (`h`, the new enable and the new data) carry no datapath region.
-//!
-//! Exactness of the result is also checked by the SAT check of [`super::LegalizeRefinement`]:
-//! the next state of each flop the rule changed, before and after, proved equal.
+//! Cost and parallel work. The scan reads the flops in chunks of `CHUNK` element rows in
+//! parallel and keeps, for each flop that has a hold, the 128-bit digest of its key (module,
+//! clock, enable, `h`) and its row: 24 bytes for a flop whatever the size of `h`. The digests
+//! are sorted with the kernel's parallel sort and the runs of one digest of at least
+//! `min_width` flops are compared by their exact keys (the keys are made again, in parallel by
+//! run), so a collision never merges two groups. The flops of the groups are then planned in
+//! waves of `PLAN_WAVE` tasks of `PLAN_CHUNK` flops in parallel (the walk again, `h` and the new
+//! data as local graphs) and the plans are applied serially in element order (the Bit IR is one
+//! arena whose node IDs follow creation order): the condition and the enable of a group are
+//! built once (a map from key to enable literal), the data of each flop from its own plan. The
+//! serial part is the edit itself, the gates of the new data of each flop that changes
+//! (proportional to the gates of its graph up to `q`) and one condition for each group, never
+//! a walk. Time: the walk of each flop is at most `MAX_GATES` gates, three times for a flop in
+//! a kept group (scan, exact compare, plan). Memory: the scan keeps 24 bytes for each flop with
+//! a hold; the plans of one wave are at most `PLAN_WAVE * PLAN_CHUNK` flops, each with a graph
+//! of at most two words for each gate it reads, so the peak is that wave and not the design.
+//! The gates the rule makes (`h`, the new enable and the new data) carry no datapath region.
 
-use std::collections::{BTreeMap, HashMap};
-use std::hash::{BuildHasherDefault, Hasher};
+use std::collections::BTreeMap;
 
+use rustc_hash::{FxHashMap, FxHashSet};
 use sc_api::diag::Diagnostic;
 use sc_bit::hash::HashTable;
 use sc_bit::{BModuleId, BitIr, Lit, NodeKind, SeqId};
@@ -111,8 +115,8 @@ use crate::prefix::GateSink;
 
 /// The most AND gates that the walk of one flop visits.
 pub(super) const MAX_GATES: usize = 4096;
-/// The depth of the old tree walk (the fault `HoldDepthLimited`).
-const OLD_DEPTH: u32 = 8;
+/// The levels of the old tree walk (the fault `HoldDepthLimited`).
+const OLD_DEPTH: usize = 8;
 /// The multiplexers of the old tree walk (the fault `HoldDepthLimited`).
 const OLD_GATES: usize = 32;
 /// Flops planned by one task.
@@ -120,31 +124,7 @@ const PLAN_CHUNK: usize = 64;
 /// Tasks planned before the plans are applied.
 const PLAN_WAVE: usize = 64;
 
-/// A fast hasher for the lookup tables of the walk (never iterated).
-#[derive(Default)]
-struct Fx(u64);
-
-impl Hasher for Fx {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-
-    fn write(&mut self, bytes: &[u8]) {
-        for b in bytes {
-            self.write_u64(u64::from(*b));
-        }
-    }
-
-    fn write_u32(&mut self, v: u32) {
-        self.write_u64(u64::from(v));
-    }
-
-    fn write_u64(&mut self, v: u64) {
-        self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95);
-    }
-}
-
-type Map<K, V> = HashMap<K, V, BuildHasherDefault<Fx>>;
+type Map<K, V> = FxHashMap<K, V>;
 
 /// What the walk reads and the fault of the run.
 #[derive(Clone, Copy, Debug)]
@@ -190,22 +170,10 @@ pub(crate) fn root_hold(ir: &BitIr, d: Lit, q: Lit) -> bool {
 /// What a gate of the data is, when it leads to a hold.
 #[derive(Clone, Copy, Debug)]
 enum Entry {
-    /// No hold below, or a gate that the bound cut.
-    Leaf,
     /// `s ? t : f`.
     Mux(Lit, Lit, Lit),
     /// `sel ? arm : k`, with the constant arm `k` (1 when `high`): an AND.
     And { sel: Lit, arm: Lit, high: bool },
-}
-
-/// The memoised walk of the data of one flop.
-struct Walk<'a> {
-    ir: &'a BitIr,
-    q: Lit,
-    rules: Rules,
-    memo: Map<u32, Entry>,
-    /// A gate was left as a leaf because of the bound.
-    capped: bool,
 }
 
 /// `l` with the complement `c` applied.
@@ -213,92 +181,127 @@ fn flip(l: Lit, c: bool) -> Lit {
     if c { l.not() } else { l }
 }
 
+/// The memoised walk of the data of one flop: the gates it reaches that lead to a hold, in post
+/// order (a gate after the gates it reads).
+struct Walk<'a> {
+    ir: &'a BitIr,
+    q: Lit,
+    rules: Rules,
+    memo: Map<u32, Entry>,
+    order: Vec<Lit>,
+    /// A level of gates was left as leaves because of the bound.
+    capped: bool,
+}
+
 #[allow(
     clippy::many_single_char_names,
     reason = "the select, the arms, the operands and their conditions read best as single letters"
 )]
 impl<'a> Walk<'a> {
-    fn new(ir: &'a BitIr, q: Lit, rules: Rules) -> Walk<'a> {
-        Walk {
+    /// The walk of the data `root` of the flop output `q`.
+    ///
+    /// Two passes, both iterative (a chain of a thousand stages costs no stack). The first finds
+    /// the gates to read, level by level from the root: the gates at the distance `k` are read
+    /// when the gates of the distances up to `k` are at most the bound, so the set is the same
+    /// whatever the order of the arms, and every gate of a level that would pass the bound is a
+    /// leaf (so is each gate below it). The second reads them from the leaves up.
+    fn new(ir: &'a BitIr, q: Lit, root: Lit, rules: Rules) -> Walk<'a> {
+        let mut w = Walk {
             ir,
             q,
             rules,
             memo: Map::default(),
+            order: Vec::new(),
             capped: false,
+        };
+        let mut seen: FxHashSet<u32> = FxHashSet::default();
+        let mut gates: Vec<Lit> = Vec::new();
+        let mut level = vec![root];
+        let mut depth = 0usize;
+        while !level.is_empty() {
+            level.retain(|l| *l != q && ir.node_kind(l.node()) == NodeKind::And);
+            level.sort_unstable_by_key(|l| l.raw());
+            level.dedup();
+            level.retain(|l| !seen.contains(&l.raw()));
+            let over = gates.len() + level.len() > rules.bound;
+            let old = rules.fault == Some(DffFault::HoldDepthLimited)
+                && (depth >= OLD_DEPTH || gates.len() + level.len() > OLD_GATES);
+            if over || old {
+                w.capped |= over;
+                break;
+            }
+            let mut next = Vec::new();
+            for &l in &level {
+                seen.insert(l.raw());
+                gates.push(l);
+                next.extend(w.kids(l));
+            }
+            level = next;
+            depth += 1;
         }
+        w.read(&gates, &seen);
+        w
     }
 
-    /// Whether `l` reaches a hold. The answer for a gate is the same wherever it is read.
-    fn has(&mut self, l: Lit, depth: u32) -> bool {
-        if l == self.q {
-            return true;
-        }
-        if let Some(e) = self.memo.get(&l.raw()) {
-            return !matches!(e, Entry::Leaf);
-        }
-        if self.ir.node_kind(l.node()) != NodeKind::And {
-            return false;
-        }
-        let fault = self.rules.fault;
-        if fault == Some(DffFault::HoldDepthLimited)
-            && (depth >= OLD_DEPTH || self.memo.len() >= OLD_GATES)
-        {
-            return false;
-        }
-        if self.memo.len() >= self.rules.bound {
-            self.capped = true;
-            return false;
-        }
-        self.memo.insert(l.raw(), Entry::Leaf);
-        if let Some((s, t, f)) = as_mux(self.ir, l) {
-            let a = self.has(t, depth + 1);
-            let b = self.has(f, depth + 1);
-            if a || b {
-                self.memo.insert(l.raw(), Entry::Mux(s, t, f));
-            }
-            return a || b;
-        }
-        if fault == Some(DffFault::HoldAndNotRead) {
-            return false;
+    /// The literals a gate reads for the walk: the arms of a multiplexer, else both operands
+    /// (complemented as the gate is).
+    fn kids(&self, l: Lit) -> [Lit; 2] {
+        if let Some((_, t, f)) = as_mux(self.ir, l) {
+            return [t, f];
         }
         let c = l.is_compl();
         let [x, y] = self.ir.fanins(l.node());
-        let (ax, ay) = (flip(x, c), flip(y, c));
-        let hx = self.has(ax, depth + 1);
-        let hy = self.has(ay, depth + 1);
-        let both = hx && hy && fault == Some(DffFault::HoldAndBothHold);
-        if hx != hy || both {
-            let (sel, arm) = if hx { (y, ax) } else { (x, ay) };
-            let high = c != (fault == Some(DffFault::HoldAndConstFlipped));
-            self.memo.insert(l.raw(), Entry::And { sel, arm, high });
-            return true;
-        }
-        false
+        [flip(x, c), flip(y, c)]
     }
 
-    /// The entry of `l`: `None` for the hold.
-    fn entry(&self, l: Lit) -> Option<Entry> {
-        if l == self.q {
-            None
-        } else {
-            Some(self.memo.get(&l.raw()).copied().unwrap_or(Entry::Leaf))
+    /// Reads the `gates` from the leaves up: an entry for each that leads to a hold.
+    fn read(&mut self, gates: &[Lit], seen: &FxHashSet<u32>) {
+        let fault = self.rules.fault;
+        let mut done: FxHashSet<u32> = FxHashSet::default();
+        let mut stack: Vec<(Lit, bool)> = Vec::new();
+        for &g in gates {
+            stack.push((g, false));
+            while let Some((l, expanded)) = stack.pop() {
+                if done.contains(&l.raw()) {
+                    continue;
+                }
+                if !expanded {
+                    stack.push((l, true));
+                    for k in self.kids(l) {
+                        if seen.contains(&k.raw()) && !done.contains(&k.raw()) {
+                            stack.push((k, false));
+                        }
+                    }
+                    continue;
+                }
+                done.insert(l.raw());
+                let entry = if let Some((s, t, f)) = as_mux(self.ir, l) {
+                    (self.has(t) || self.has(f)).then_some(Entry::Mux(s, t, f))
+                } else if fault == Some(DffFault::HoldAndNotRead) {
+                    None
+                } else {
+                    let c = l.is_compl();
+                    let [x, y] = self.ir.fanins(l.node());
+                    let (ax, ay) = (flip(x, c), flip(y, c));
+                    let (hx, hy) = (self.has(ax), self.has(ay));
+                    let both = hx && hy && fault == Some(DffFault::HoldAndBothHold);
+                    (hx != hy || both).then(|| {
+                        let (sel, arm) = if hx { (y, ax) } else { (x, ay) };
+                        let high = c != (fault == Some(DffFault::HoldAndConstFlipped));
+                        Entry::And { sel, arm, high }
+                    })
+                };
+                if let Some(e) = entry {
+                    self.memo.insert(l.raw(), e);
+                    self.order.push(l);
+                }
+            }
         }
     }
 
-    /// Whether every leaf below `l` is a hold.
-    fn all_hold(&self, l: Lit, seen: &mut Map<u32, bool>) -> bool {
-        let Some(e) = self.entry(l) else {
-            return true;
-        };
-        if let Some(r) = seen.get(&l.raw()) {
-            return *r;
-        }
-        let r = match e {
-            Entry::Mux(_, t, f) => self.all_hold(t, seen) && self.all_hold(f, seen),
-            Entry::Leaf | Entry::And { .. } => false,
-        };
-        seen.insert(l.raw(), r);
-        r
+    /// Whether `l` reaches a hold.
+    fn has(&self, l: Lit) -> bool {
+        l == self.q || self.memo.contains_key(&l.raw())
     }
 }
 
@@ -464,83 +467,97 @@ impl Arena {
     }
 }
 
-/// The hold condition and the data of a walk, built in an arena.
-struct Build<'w, 'a> {
-    walk: &'w Walk<'a>,
+/// The hold condition and the data of a walk, built in an arena from the leaves up.
+struct Built {
     arena: Arena,
-    hm: Map<u32, Hl>,
-    dm: Map<u32, Option<Hl>>,
+    /// The condition that the data chooses a hold.
+    h: Hl,
+    /// The data with the holds out: `None` where every leaf is a hold.
+    d: Option<Hl>,
+    /// Whether every leaf below the root is a hold.
+    all_hold: bool,
 }
 
 #[allow(
     clippy::many_single_char_names,
     reason = "the select, the arms, the operands and their conditions read best as single letters"
 )]
-impl<'w, 'a> Build<'w, 'a> {
-    fn new(walk: &'w Walk<'a>) -> Build<'w, 'a> {
-        Build {
-            walk,
-            arena: Arena::default(),
-            hm: Map::default(),
-            dm: Map::default(),
-        }
-    }
-
-    /// The condition that `l` chooses a hold.
-    fn h(&mut self, l: Lit) -> Hl {
-        let Some(e) = self.walk.entry(l) else {
-            return Hl::TRUE;
+fn build(walk: &Walk<'_>, root: Lit, want_d: bool) -> Built {
+    let q = walk.q;
+    let mut arena = Arena::default();
+    let mut hm: Map<u32, Hl> = Map::default();
+    let mut dm: Map<u32, Option<Hl>> = Map::default();
+    let mut am: Map<u32, bool> = Map::default();
+    for &l in &walk.order {
+        let Some(e) = walk.memo.get(&l.raw()).copied() else {
+            continue;
         };
-        if let Some(r) = self.hm.get(&l.raw()) {
-            return *r;
-        }
-        let r = match e {
-            Entry::Leaf => Hl::FALSE,
+        let hval = |hm: &Map<u32, Hl>, l: Lit| {
+            if l == q {
+                Hl::TRUE
+            } else {
+                hm.get(&l.raw()).copied().unwrap_or(Hl::FALSE)
+            }
+        };
+        let dval = |dm: &Map<u32, Option<Hl>>, l: Lit| {
+            if l == q {
+                None
+            } else {
+                dm.get(&l.raw()).copied().unwrap_or(Some(Hl::of(l)))
+            }
+        };
+        let aval = |am: &Map<u32, bool>, l: Lit| l == q || am.get(&l.raw()).copied() == Some(true);
+        match e {
             Entry::Mux(s, t, f) => {
-                let (a, b) = (self.h(t), self.h(f));
-                self.arena.mux(Hl::of(s), a, b)
+                let (a, b) = (hval(&hm, t), hval(&hm, f));
+                hm.insert(l.raw(), arena.mux(Hl::of(s), a, b));
+                am.insert(l.raw(), aval(&am, t) && aval(&am, f));
+                if want_d {
+                    let r = match (dval(&dm, t), dval(&dm, f)) {
+                        (None, None) => None,
+                        (Some(x), None) | (None, Some(x)) => Some(x),
+                        (Some(x), Some(y)) => Some(arena.mux(Hl::of(s), x, y)),
+                    };
+                    dm.insert(l.raw(), r);
+                }
             }
-            Entry::And { sel, arm, .. } => {
-                let a = self.h(arm);
-                self.arena.and(Hl::of(sel), a)
+            Entry::And { sel, arm, high } => {
+                let a = hval(&hm, arm);
+                hm.insert(l.raw(), arena.and(Hl::of(sel), a));
+                am.insert(l.raw(), false);
+                if want_d {
+                    let r = match dval(&dm, arm) {
+                        None => {
+                            if high {
+                                Hl::TRUE
+                            } else {
+                                Hl::FALSE
+                            }
+                        }
+                        Some(x) if high => arena.and(Hl::of(sel), x.not()).not(),
+                        Some(x) => arena.and(Hl::of(sel), x),
+                    };
+                    dm.insert(l.raw(), Some(r));
+                }
             }
-        };
-        self.hm.insert(l.raw(), r);
-        r
-    }
-
-    /// The data with the holds taken out: `None` where every leaf is a hold.
-    fn d(&mut self, l: Lit) -> Option<Hl> {
-        let e = self.walk.entry(l)?;
-        if let Some(r) = self.dm.get(&l.raw()) {
-            return *r;
         }
-        let r = match e {
-            Entry::Leaf => Some(Hl::of(l)),
-            Entry::Mux(s, t, f) => match (self.d(t), self.d(f)) {
-                (None, None) => None,
-                (Some(x), None) | (None, Some(x)) => Some(x),
-                (Some(x), Some(y)) => Some(self.arena.mux(Hl::of(s), x, y)),
-            },
-            Entry::And { sel, arm, high } => Some(match self.d(arm) {
-                None => {
-                    if high {
-                        Hl::TRUE
-                    } else {
-                        Hl::FALSE
-                    }
-                }
-                Some(x) => {
-                    if high {
-                        self.arena.and(Hl::of(sel), x.not()).not()
-                    } else {
-                        self.arena.and(Hl::of(sel), x)
-                    }
-                }
-            }),
-        };
-        self.dm.insert(l.raw(), r);
-        r
+    }
+    let h = if root == q {
+        Hl::TRUE
+    } else {
+        hm.get(&root.raw()).copied().unwrap_or(Hl::FALSE)
+    };
+    let d = if root == q {
+        None
+    } else {
+        dm.get(&root.raw()).copied().unwrap_or(Some(Hl::of(root)))
+    };
+    let all_hold = root == q || am.get(&root.raw()).copied() == Some(true);
+    Built {
+        arena,
+        h,
+        d,
+        all_hold,
     }
 }
 
@@ -554,61 +571,69 @@ struct Analysis {
     h: Hl,
     /// The data with the holds out (only when asked for).
     d: Option<Hl>,
-    /// The walk met the bound.
-    capped: bool,
     /// The form of the root, for the fault that groups by shape.
     shape: u64,
 }
 
 /// The walk of the data of the flop `seq`, when the rule may take its holds; `want_d` also
-/// builds the new data.
+/// builds the new data. The second value is whether the walk met the bound.
 fn analyse(
     ir: &BitIr,
     carriers: &Carriers,
     seq: SeqId,
     rules: Rules,
     want_d: bool,
-) -> Option<Analysis> {
-    let (module, node) = ir.seq_live(seq)?;
+) -> (Option<Analysis>, bool) {
+    let Some((module, node)) = ir.seq_live(seq) else {
+        return (None, false);
+    };
     if ir.node_kind(node) != NodeKind::Dff {
-        return None;
+        return (None, false);
     }
     let info = ir.seq_info(seq);
     let sync_ok = info.sync_ctrl.is_none() || rules.fault == Some(DffFault::HoldSyncTaken);
     let en_ok = info.en.is_some() || rules.fault != Some(DffFault::HoldEnableRequired);
-    let clk = info.clk?;
-    if !sync_ok || !en_ok || !enable_stays(carriers, &info) {
-        return None;
+    let Some(clk) = info.clk else {
+        return (None, false);
+    };
+    // The clock gating gives a flop on the falling edge no gate: its enable would come back as
+    // logic in front of the data.
+    let edge_ok = !clk.is_compl() || rules.fault == Some(DffFault::HoldFallingTaken);
+    if !sync_ok || !en_ok || !edge_ok || !enable_stays(carriers, &info) {
+        return (None, false);
     }
     let q = Lit::new(node, false);
     if info.data == q {
-        return None;
+        return (None, false);
     }
-    let mut walk = Walk::new(ir, q, rules);
-    if !walk.has(info.data, 0) || walk.all_hold(info.data, &mut Map::default()) {
-        return None;
+    let walk = Walk::new(ir, q, info.data, rules);
+    let capped = walk.capped;
+    if !walk.has(info.data) {
+        return (None, capped);
     }
-    let shape = match walk.entry(info.data) {
+    let shape = match walk.memo.get(&info.data.raw()) {
         Some(Entry::Mux(..)) => 1,
         _ => 2,
     };
-    let capped = walk.capped;
-    let mut b = Build::new(&walk);
-    let h = b.h(info.data);
-    if h == Hl::TRUE || h == Hl::FALSE {
-        return None;
+    let b = build(&walk, info.data, want_d);
+    if b.all_hold || b.h == Hl::TRUE || b.h == Hl::FALSE {
+        return (None, capped);
     }
-    let d = if want_d { Some(b.d(info.data)?) } else { None };
-    Some(Analysis {
-        module,
-        clk,
-        en: info.en,
-        arena: b.arena,
-        h,
-        d,
+    if want_d && b.d.is_none() {
+        return (None, capped);
+    }
+    (
+        Some(Analysis {
+            module,
+            clk,
+            en: info.en,
+            arena: b.arena,
+            h: b.h,
+            d: b.d,
+            shape,
+        }),
         capped,
-        shape,
-    })
+    )
 }
 
 /// The key of the group of a flop: module, clock, enable (`u64::MAX` for none), then the graph
@@ -626,14 +651,38 @@ fn key(a: &Analysis, fault: Option<DffFault>) -> Vec<u64> {
     k
 }
 
+/// The digest of a key: the sort key of the scan, so a key is not kept for each flop.
+fn digest(key: &[u64]) -> u128 {
+    let mut h = blake3::Hasher::new();
+    for w in key {
+        h.update(&w.to_le_bytes());
+    }
+    let mut out = [0u8; 16];
+    out.copy_from_slice(&h.finalize().as_bytes()[..16]);
+    u128::from_le_bytes(out)
+}
+
+/// What the scan found.
+#[derive(Debug, Default)]
+pub(super) struct Selected {
+    /// The flops whose holds the rule takes, in element order.
+    pub flops: Vec<SeqId>,
+    /// The flops whose walk met the bound, whether or not they have a hold.
+    pub capped: u64,
+}
+
 /// The flops whose holds the rule takes, in element order: the flops of the groups of at least
 /// `min_width` flops (any group with the fault `HoldBelowMinWidth`).
+///
+/// The scan keeps a digest of the key of each flop that has a hold (24 bytes with its row); the
+/// flops with one digest are then compared by their keys, so two groups never merge by a
+/// collision.
 pub(super) fn select(
     ir: &BitIr,
     carriers: &Carriers,
     min_width: u32,
     rules: Rules,
-) -> Result<Vec<SeqId>, Diagnostic> {
+) -> Result<Selected, Diagnostic> {
     let total = ir.seq_count();
     let starts: Vec<u32> = (0..total).step_by(CHUNK).collect();
     let found = try_map(&starts, |_, &lo| {
@@ -641,25 +690,50 @@ pub(super) fn select(
             .saturating_add(u32::try_from(CHUNK).unwrap_or(u32::MAX))
             .min(total);
         let mut out = Vec::new();
+        let mut capped = 0u64;
         for row in lo..hi {
             let seq = SeqId::new(row);
-            if let Some(a) = analyse(ir, carriers, seq, rules, false) {
-                out.push((key(&a, rules.fault), seq));
+            let (a, c) = analyse(ir, carriers, seq, rules, false);
+            capped += u64::from(c);
+            if let Some(a) = a {
+                out.push((digest(&key(&a, rules.fault)), seq));
+            }
+        }
+        Ok((out, capped))
+    })?;
+    let mut capped = 0;
+    let mut keyed: Vec<(u128, SeqId)> = Vec::new();
+    for (chunk, c) in found {
+        capped += c;
+        keyed.extend(chunk);
+    }
+    sort_by(&mut keyed, Ord::cmp);
+    let min = usize::try_from(min_width).unwrap_or(usize::MAX);
+    let wide = |n: usize| n >= min || rules.fault == Some(DffFault::HoldBelowMinWidth);
+    let runs: Vec<&[(u128, SeqId)]> = keyed
+        .chunk_by(|a, b| a.0 == b.0)
+        .filter(|g| wide(g.len()))
+        .collect();
+    // The flops of one digest with their exact keys: a collision would split the run here.
+    let exact = try_map(&runs, |_, run| {
+        let mut with_key: Vec<(Vec<u64>, SeqId)> = Vec::with_capacity(run.len());
+        for (_, seq) in *run {
+            if let (Some(a), _) = analyse(ir, carriers, *seq, rules, false) {
+                with_key.push((key(&a, rules.fault), *seq));
+            }
+        }
+        with_key.sort();
+        let mut out = Vec::new();
+        for g in with_key.chunk_by(|a, b| a.0 == b.0) {
+            if wide(g.len()) {
+                out.extend(g.iter().map(|(_, s)| *s));
             }
         }
         Ok(out)
     })?;
-    let mut keyed: Vec<(Vec<u64>, SeqId)> = found.into_iter().flatten().collect();
-    sort_by(&mut keyed, Ord::cmp);
-    let min = usize::try_from(min_width).unwrap_or(usize::MAX);
-    let mut out = Vec::new();
-    for group in keyed.chunk_by(|a, b| a.0 == b.0) {
-        if group.len() >= min || rules.fault == Some(DffFault::HoldBelowMinWidth) {
-            out.extend(group.iter().map(|(_, s)| *s));
-        }
-    }
-    out.sort_unstable();
-    Ok(out)
+    let mut flops: Vec<SeqId> = exact.into_iter().flatten().collect();
+    flops.sort_unstable();
+    Ok(Selected { flops, capped })
 }
 
 /// What `apply` did.
@@ -667,8 +741,6 @@ pub(super) fn select(
 pub(super) struct Applied {
     /// The flops changed, in element order.
     pub flops: Vec<SeqId>,
-    /// Of them, the flops whose walk met the bound.
-    pub capped: u64,
 }
 
 /// One flop to change: its key, and the graphs of its condition and its data.
@@ -697,7 +769,7 @@ pub(super) fn apply(
             try_map(wave, |_, chunk| {
                 let mut out = Vec::new();
                 for &seq in *chunk {
-                    let Some(a) = analyse(ir, carriers, seq, rules, true) else {
+                    let (Some(a), _) = analyse(ir, carriers, seq, rules, true) else {
                         continue;
                     };
                     let Some(d) = a.d else {
@@ -745,7 +817,6 @@ pub(super) fn apply(
             ir.set_seq_data(plan.seq, d)?;
             controls.push((plan.seq, plan.a.clk, Some(en)));
             applied.flops.push(plan.seq);
-            applied.capped += u64::from(plan.a.capped);
         }
     }
     ir.set_dff_controls(&controls)?;

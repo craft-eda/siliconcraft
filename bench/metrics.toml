@@ -475,6 +475,22 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "sweep.holds_taken"
+stage = "synth"
+label = "sweep: flops that took their holds into the enable"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep.holds_capped"
+stage = "synth"
+label = "sweep: flops whose hold walk met its bound"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "sweep.gates_removed"
 stage = "synth"
 label = "sweep: gates removed"
@@ -558,6 +574,22 @@ better = "none"
 key = "sweep_flat.hold_reset_other"
 stage = "synth"
 label = "sweep_flat (old files): register bits with another reset"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep_flat.holds_taken"
+stage = "synth"
+label = "sweep_flat (old files): flops that took their holds into the enable"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep_flat.holds_capped"
+stage = "synth"
+label = "sweep_flat (old files): flops whose hold walk met its bound"
 unit = ""
 digits = 0
 better = "none"

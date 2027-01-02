@@ -647,7 +647,7 @@ need = "Keep the enable and the synchronous reset or set of a register on its fl
 reference = "Yosys dfflegalize"
 status = "done"
 issues = [1760]
-note = "The lowering keeps every enable and every synchronous control to a constant on the flop; the pass `legalize_dff` of stage `dce` folds the ones that no usable flop carries into the data, exactly and in parallel, and keeps every enable when clock gating is on; then it also takes the holds that stay in the data of a flop, with or without an enable (a slice of a register that holds while another loads, a table written by entry and field), into the enable, for groups wide enough for a clock gate; the result is proved exactly by SAT for each flop the rule changes."
+note = "The lowering keeps every enable and every synchronous control to a constant on the flop; the pass `legalize_dff` of stage `dce` folds the ones that no usable flop carries into the data, exactly and in parallel, and keeps every enable when clock gating is on; then it also takes the holds that stay in the data of a flop, with or without an enable (a slice of a register that holds while another loads, a table written by entry and field), into the enable, for groups wide enough for a clock gate; with `run.self_check` the result is proved exactly by SAT for each flop the rule changes."
 
 [[capability]]
 guide = "synthesis/mapping#multi-output-cells"

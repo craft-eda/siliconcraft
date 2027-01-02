@@ -16,10 +16,10 @@ use sc_pass::run_pass;
 use sc_sat::{Budget, SatKnobs};
 use sc_synth::codes::{SYN0110, SYN0602, SYN0608};
 use sc_synth::{
-    BitRefinement, BitSubject, ClockGateKnobs, Dce, DontUse, EQUIV_RECORD, EquivPortKnobs,
-    EquivRecord, HoldInputs, LegalizeDff, LegalizeRefinement, MatchLib, RecordKind, RecordRow,
-    RelationKind, RelationRow, SEQ_RELATIONS, Scorr, SeqConstprop, SeqRelations, SynthKnobs, TOPS,
-    Tops, applied_in, pins_in, sealed_in, tops_in,
+    BitRefinement, BitSubject, ClockGateKnobs, Dce, DffReport, DontUse, EQUIV_RECORD,
+    EquivPortKnobs, EquivRecord, HoldInputs, LegalizeDff, LegalizeRefinement, MatchLib, RecordKind,
+    RecordRow, RelationKind, RelationRow, SEQ_RELATIONS, Scorr, SeqConstprop, SeqRelations,
+    SynthKnobs, TOPS, Tops, applied_in, pins_in, sealed_in, tops_in,
 };
 use sc_word::{WORD, WordIr};
 use schemars::JsonSchema;
@@ -61,6 +61,12 @@ pub(crate) struct UnreadRemoval {
     /// The AND and XOR gates removed, which fed only unread nodes, in every module (also in a
     /// module that lost no register bit).
     pub gates_removed: u32,
+    /// The flops whose holds in the data became part of their enable (`legalize_dff`, the rule
+    /// `holds`).
+    pub holds_taken: u32,
+    /// The flops whose walk of that rule met its bound (`MAX_GATES`) and left gates as leaves,
+    /// whether or not they took a hold.
+    pub holds_capped: u32,
     /// The register bits of the design before.
     pub registers_before: u32,
     /// The register correspondence of `synth.scorr`.
@@ -224,8 +230,8 @@ struct HoldCounts {
 /// The pass `legalize_dff`: the controls that no usable flop of the library carries go into the
 /// data. With `synth.clock_gating.enable` on every enable stays on its flop.
 ///
-/// Whether it changed a flop.
-fn legalize_step(ctx: &mut Ctx, subject: &mut BitSubject) -> Result<bool, Diagnostic> {
+/// What it did (`DffReport`).
+fn legalize_step(ctx: &mut Ctx, subject: &mut BitSubject) -> Result<DffReport, Diagnostic> {
     let Some(libs) = subject.libs.clone() else {
         return Err(Diagnostic::new(
             SYN0110,
@@ -248,7 +254,7 @@ fn legalize_step(ctx: &mut Ctx, subject: &mut BitSubject) -> Result<bool, Diagno
     for d in check.take_open() {
         ctx.env.emit(d);
     }
-    Ok(pass.report.enables + pass.report.resets + pass.report.holds > 0)
+    Ok(pass.report)
 }
 
 /// The hold step: the facts, the proof and the rewrite of `subject`, through the pass runner.
@@ -469,7 +475,12 @@ impl Command<Ctx> for RemoveUnreadCmd {
             Scorr::META.name,
             Dce::META.name,
         ]);
-        let legalized = plan.has(LegalizeDff::META.name) && legalize_step(ctx, &mut subject)?;
+        let folded_report = if plan.has(LegalizeDff::META.name) {
+            legalize_step(ctx, &mut subject)?
+        } else {
+            DffReport::default()
+        };
+        let legalized = folded_report.enables + folded_report.resets + folded_report.holds > 0;
         let held = if plan.has(SeqConstprop::META.name)
             && SynthKnobs::from_values(&ctx.env.knobs)?.seq_constprop
         {
@@ -528,6 +539,8 @@ impl Command<Ctx> for RemoveUnreadCmd {
             hold_reset_other: held.other,
             gates_removed: pass.removed.iter().map(|r| r.gates).sum(),
             seq,
+            holds_taken: u32::try_from(folded_report.holds).unwrap_or(u32::MAX),
+            holds_capped: u32::try_from(folded_report.holds_capped).unwrap_or(u32::MAX),
             registers_before: registers(bit),
             registers_after: registers(&subject.ir),
         };
@@ -540,6 +553,8 @@ impl Command<Ctx> for RemoveUnreadCmd {
             ("hold_reset_none", out.hold_reset_none),
             ("hold_reset_other", out.hold_reset_other),
             ("gates_removed", out.gates_removed),
+            ("holds_taken", out.holds_taken),
+            ("holds_capped", out.holds_capped),
         ] {
             ctx.env
                 .events

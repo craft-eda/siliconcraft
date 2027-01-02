@@ -120,11 +120,13 @@ pub enum DffFault {
     HoldAndConstFlipped,
     /// The group of a flop is also keyed by the form of its data.
     HoldGroupByShape,
+    /// The holds of a flop on the falling clock edge are taken too.
+    HoldFallingTaken,
 }
 
 impl DffFault {
     /// Every fault, in a fixed order.
-    pub const ALL: [DffFault; 20] = [
+    pub const ALL: [DffFault; 21] = [
         DffFault::HoldDropped,
         DffFault::ResetDropped,
         DffFault::ResetValueFlipped,
@@ -145,6 +147,7 @@ impl DffFault {
         DffFault::HoldAndBothHold,
         DffFault::HoldAndConstFlipped,
         DffFault::HoldGroupByShape,
+        DffFault::HoldFallingTaken,
     ];
 
     /// The name of the fault as the `MUTATE:` line of a case writes it after `legalize_dff.`.
@@ -171,6 +174,7 @@ impl DffFault {
             DffFault::HoldAndBothHold => "hold_and_both_hold",
             DffFault::HoldAndConstFlipped => "hold_and_const_flipped",
             DffFault::HoldGroupByShape => "hold_group_by_shape",
+            DffFault::HoldFallingTaken => "hold_falling_taken",
         }
     }
 
@@ -194,7 +198,8 @@ pub struct DffReport {
     pub gated: u64,
     /// Flops whose holds in the data became part of their enable (the rule `holds`).
     pub holds: u64,
-    /// Of them, the flops whose walk met the bound of the rule and left a gate as a leaf.
+    /// The flops whose walk of the rule met its bound and left gates as leaves, whether or not
+    /// they took a hold.
     pub holds_capped: u64,
 }
 
@@ -489,11 +494,11 @@ impl Pass<BitSubject> for LegalizeDff {
                 bound: self.bound,
                 fault,
             };
-            let seqs = holds::select(&subject.ir, &carriers, min_width, rules)?;
+            let selected = holds::select(&subject.ir, &carriers, min_width, rules)?;
             env.job.check()?;
-            let applied = holds::apply(&mut subject.ir, &carriers, &seqs, rules)?;
+            let applied = holds::apply(&mut subject.ir, &carriers, &selected.flops, rules)?;
             self.report.holds = applied.flops.len() as u64;
-            self.report.holds_capped = applied.capped;
+            self.report.holds_capped = selected.capped;
             evidence.flops = applied.flops;
         }
         let total = subject.ir.seq_count();
