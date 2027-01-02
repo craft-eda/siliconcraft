@@ -13,7 +13,7 @@ problem have no satisfying assignment. The theorem is in `lean/ScLrat/Theorems.l
 `lean/ScLrat/Spec.lean` defines each word in it, and this command checks both against the source:
 
 ```sh
-./dev .#proof cargo xtask lrat prove
+./dev .#proof cargo xtask proof prove sc-lrat
 ```
 
 The proved part ends at the functions of `src/proved.rs`. `src/reader.rs`, which reads the binary LRAT

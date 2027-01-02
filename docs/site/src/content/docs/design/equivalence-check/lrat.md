@@ -10,7 +10,7 @@ theorem refuted_sound {F A c} (h : Run F A c) (r : proved.Checker.is_refuted c =
     Unsatisfiable F
 ```
 
-In words: when the checker says that the problem is refuted, the clauses that it was given as the problem have no satisfying assignment. The theorem is in `crates/sc-lrat/lean/ScLrat/Theorems.lean`, `Spec.lean` beside it defines each word in it, and `./dev .#proof cargo xtask lrat prove` checks both. The proved part ends at the functions of `crates/sc-lrat/src/proved.rs`. The reader of the format (`reader.rs`) is not proved.
+In words: when the checker says that the problem is refuted, the clauses that it was given as the problem have no satisfying assignment. The theorem is in `crates/sc-lrat/lean/ScLrat/Theorems.lean`, `Spec.lean` beside it defines each word in it, and `./dev .#proof cargo xtask proof prove sc-lrat` checks both. The proved part ends at the functions of `crates/sc-lrat/src/proved.rs`. The reader of the format (`reader.rs`) is not proved.
 
 ```mermaid
 flowchart LR
@@ -98,9 +98,9 @@ What would change these decisions: a solver setting that needs RAT steps and sav
 `lean/ScLrat/Proved.lean` is the translation of the source. Two checks tie them together:
 
 - `cargo xtask ci`, also with `--light` and `--quick`, compares the blake3 digests in `lean/proved.b3` with the source, the translation, each file of the proof and the pins. It needs no tool. A change of one of them without a new proof fails.
-- The nightly run translates the source again and compares (`cargo xtask lrat extract`), and lets Lean check the theorems (`cargo xtask lrat prove`).
+- The nightly run translates the source again and compares (`cargo xtask proof extract sc-lrat`), and lets Lean check the theorems (`cargo xtask proof prove sc-lrat`).
 
-`./dev .#proof cargo xtask lrat prove --write` translates, proves, and writes the digests only when the proof holds. The first run builds Aeneas and Charon from source and fetches Mathlib as built by its project; later ones take about a minute.
+`./dev .#proof cargo xtask proof prove --write sc-lrat` translates, proves, and writes the digests only when the proof holds. The first run builds Aeneas and Charon from source and fetches Mathlib as built by its project; later ones take about a minute.
 
 ## Tests
 

@@ -324,7 +324,7 @@
           # Yosys and rIC3 are set above; the other reference tools stay in the `ref` shell.
           SC_EQUIV_TOOLS = "${self.packages.${pkgs.stdenv.hostPlatform.system}.equiv-tools}/equiv-tools.json";
         });
-        # The default shell plus the tools of `cargo xtask lrat`: Aeneas with Charon (built from source,
+        # The default shell plus the tools of `cargo xtask proof`: Aeneas with Charon (built from source,
         # about half an hour) and the Lean of its library. Linux on x86-64 only.
         proof = default.overrideAttrs (_: {
           SC_AENEAS = self.packages.${pkgs.stdenv.hostPlatform.system}.aeneas;
