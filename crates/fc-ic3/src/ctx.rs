@@ -19,6 +19,11 @@ pub(crate) fn ts_lit(l: Lit) -> fc_ts::Lit {
     fc_ts::Lit::new(l.var().0, l.is_neg())
 }
 
+/// `reg_of` of a state variable that is not a register of the system.
+pub(crate) const NOT_A_REGISTER: u32 = u32::MAX;
+/// `gate_of` of a variable that is not the output of a gate.
+pub(crate) const NO_GATE: u32 = u32::MAX;
+
 /// The initial value of a register.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InitVal {
@@ -29,23 +34,26 @@ pub(crate) enum InitVal {
 }
 
 /// The cone of the property: what the solvers load.
+#[derive(Clone)]
 pub(crate) struct Ctx {
-    cone: Cone,
     /// The registers of the cone (nodes), sorted.
     pub(crate) regs: Vec<Var>,
     /// The next-state literal of each register of `regs`.
-    next: Vec<Lit>,
-    init: Vec<InitVal>,
-    /// The register index of each register of `regs` in the system.
-    reg_of: Vec<u32>,
-    /// The AND gates of the cone in topological order.
-    gates: Vec<(Lit, Lit, Lit)>,
+    pub(crate) next: Vec<Lit>,
+    pub(crate) init: Vec<InitVal>,
+    /// The register index of each register of `regs` in the system (`NOT_A_REGISTER` for an
+    /// internal signal).
+    pub(crate) reg_of: Vec<u32>,
+    /// The AND gates of the cone in topological order (copies of internal signals at the end).
+    pub(crate) gates: Vec<(Lit, Lit, Lit)>,
+    /// The index in `gates` of the gate with this output, or `NO_GATE`.
+    pub(crate) gate_of: Vec<u32>,
     pub(crate) inputs: Vec<Var>,
     pub(crate) assumptions: Vec<Lit>,
     pub(crate) bad: Lit,
     pub(crate) num_vars: u32,
-    /// Whether an initial value is a literal: the cube test for the initial states is then not
-    /// a syntactic one.
+    /// Whether an initial value is a literal or the state has internal signals: the cube test
+    /// for the initial states is then not a syntactic one.
     pub(crate) has_lit_init: bool,
     /// The variables in the cone of the assumptions, through the gates, sorted.
     assume_cone: Vec<Var>,
@@ -93,11 +101,11 @@ impl Ctx {
         let mut ctx = Self {
             inputs: cone.input_nodes().iter().map(|&n| Var(n)).collect(),
             num_vars: cone.nodes().last().map_or(1, |&n| n + 1),
-            cone,
             regs,
             next,
             init,
             reg_of,
+            gate_of: Vec::new(),
             gates,
             assumptions,
             bad,
@@ -108,18 +116,24 @@ impl Ctx {
             .num_vars
             .max(ctx.bad.var().0 + 1)
             .max(ctx.assumptions.iter().map(|l| l.var().0 + 1).max().unwrap_or(1));
+        ctx.gate_of = vec![NO_GATE; ctx.num_vars as usize];
+        for (i, &(out, _, _)) in ctx.gates.iter().enumerate() {
+            ctx.gate_of[out.var().0 as usize] = i as u32;
+        }
         ctx.assume_cone = ctx.cone_of(ctx.assumptions.iter().map(|l| l.var()));
         Some(ctx)
     }
 
     /// The local index of a register variable.
     pub(crate) fn reg_index(&self, v: Var) -> Option<usize> {
-        self.cone.reg_nodes().binary_search(&v.0).ok()
+        self.regs.binary_search(&v).ok()
     }
 
     /// The register of the system (its index in the system) of a register variable.
     pub(crate) fn system_reg(&self, v: Var) -> Option<u32> {
-        self.reg_index(v).map(|i| self.reg_of[i])
+        self.reg_index(v)
+            .map(|i| self.reg_of[i])
+            .filter(|&r| r != NOT_A_REGISTER)
     }
 
     pub(crate) fn num_regs(&self) -> usize {
@@ -217,23 +231,22 @@ impl Ctx {
         vars
     }
 
-    fn cone_of(&self, roots: impl IntoIterator<Item = Var>) -> Vec<Var> {
-        let nodes = self.cone.nodes();
-        let mut seen = vec![false; nodes.len()];
+    pub(crate) fn cone_of(&self, roots: impl IntoIterator<Item = Var>) -> Vec<Var> {
+        let mut seen = vec![false; self.num_vars as usize];
         let mut stack: Vec<Var> = roots.into_iter().collect();
         let mut out = Vec::new();
         while let Some(v) = stack.pop() {
-            let Some(loc) = self.cone.local(v.0) else {
+            let Some(s) = seen.get_mut(v.0 as usize) else {
                 continue;
             };
-            let loc = loc as usize;
-            if seen[loc] {
+            if *s {
                 continue;
             }
-            seen[loc] = true;
+            *s = true;
             out.push(v);
-            if let Ok(g) = self.cone.and_nodes().binary_search(&v.0) {
-                let (_, a, b) = self.gates[g];
+            let g = self.gate_of[v.0 as usize];
+            if g != NO_GATE {
+                let (_, a, b) = self.gates[g as usize];
                 stack.push(a.var());
                 stack.push(b.var());
             }

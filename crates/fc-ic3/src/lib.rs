@@ -31,6 +31,8 @@ mod mic;
 mod proofoblig;
 mod propagate;
 mod solver;
+#[allow(dead_code, reason = "the options that use the unrolling come in the next changes")]
+mod unroll;
 mod utils;
 
 pub use certify::{InvariantError, check_invariant, witness};
