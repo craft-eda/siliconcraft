@@ -138,13 +138,14 @@ A static metavalue has the meaning that IEEE 1076-2008, 16.8.2.4 gives it:
 - Concatenations, conversions, slices, `resize` and static shifts keep it.
 - Assigned to a signal it is an undefined value. A `'Z'` that gets to a signal where no three-state driver is, also through a choice, an index or `to_x01z`, is refused.
 - `to_x01` and its kind give `'X'` for one; `to_x01z` keeps `'Z'` and `to_ux01` keeps `'U'`. `to_integer` gives 0 for a vector with one (note).
-- In `?=`, `?/=`, `std_match` and `case?` a `'-'` matches any value.
+- In `?=`, `?/=`, `std_match` and a choice of `case?` a `'-'` matches any value.
 
-A metavalue that the hardware chooses has the same meaning. It comes from a table at an index that is not static, such as `k(n)` of `("1-", "00")`, from a slice of it with moving bounds, or from a function with several returns. It is an undefined bit only as the value of an assignment (16.8.2.4.9). Where an operation looks at it, `word` adds the logic that says for each bit whether it is a metavalue now:
+A metavalue that the hardware chooses has the same meaning. It comes from a table at an index that is not static, such as `k(n)` of `("1-", "00")`, from a slice of it with moving bounds, from a function with several returns, or from a variable that has one in some branches, as after `v := (others => '-'); case s is when "00" => v := a; when others => null; end case;`. Assigned to a signal it is an undefined bit (16.8.2.4.9). In a variable it is not free: it stays a metavalue for the operations that read the variable. Where an operation looks at it, `word` adds the logic that says for each bit whether it is a metavalue now:
 
 - `=` is false and `/=` is true while one is chosen, as an order of `numeric_std` is false and `to_integer` is 0.
-- In `std_match`, `?=`, `?/=` and `case?` a chosen `'-'` matches any value. In `std_match` each other metavalue matches nothing.
+- In `std_match`, `?=` and `?/=` a chosen `'-'` matches any value. In `std_match` each other metavalue matches only a `'-'`.
 - `is_x` and `??` have their value for each element of the table. A plain `case` takes `others`.
+- A selector of `case?` with a `'-'` is an error (10.9), so which alternative it takes is free. With another metavalue only a choice with `'-'` at that place matches.
 - A logical operation keeps a metavalue that the other operand does not decide. An arithmetic one gives `'X'` in every element.
 
 An operation on null arrays has the value that the standard or the package body gives: a reduction (9.2.2), an order (9.2.3), and in `numeric_std` a null result, false for a relation and true for `/=`.
