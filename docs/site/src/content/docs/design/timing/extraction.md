@@ -122,7 +122,7 @@ The result is the same at 1 and at 8 threads.
 
 - Only the nearest wire on each side is in the question. What lies beyond the third layer below and above is a plate or nothing, as the model has it.
 - The walls of the cuts of a via are one number in the model. They go to the metal around in the parts that the wires and pads at the via have theirs, which is an estimate. With tables they have no capacitance.
-- The length of metal on the next layer counts, and metal past the reach of the model is not seen. A row of shapes that touch and go on there is taken as shorter than it is, as the rails of cells.
+- The length of metal on the next layer counts, and metal past the reach of the model is not seen. A row of shapes that touch and go on there is taken as shorter than it is, as the rails of cells. Against the same extraction that follows such metal for 20 um, this is 0.01 % of a net on average and 0.2 % for the worst net of a routed sky130 block.
 - A neighbour that ends where the wire does counts as one that goes on past it. Two short pads beside each other have another coupling than that.
 - That a neighbour past its end acts at the smallest spacing when it lies closer to the line of the wire is an assumption. No measurement backs it.
 - `folded` and `pairs` do not add up to the same capacitance of a net, because a pair has the mean of two views.
