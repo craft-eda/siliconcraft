@@ -73,7 +73,7 @@ fn a_shift_gives_what_its_operand_has() {
         "std_logic_vector(shift_left(unsigned'(\"LLLL\"), n))",
         "std_logic_vector(shift_right(signed'(\"HHHH\"), n))",
         "std_logic_vector'(\"HLHL\") ror n",
-        "d0(3 downto 1) & (std_logic_vector'(\"H\") rol n)",
+        "d0(3 downto 2) & (std_logic_vector'(\"HL\") srl to_integer(unsigned'(unsigned(d1(1 downto 0)) & \"00\")))",
         "std_logic_vector(maximum(unsigned'(\"HLHL\"), unsigned(d0)))",
         "std_logic_vector(minimum(unsigned(d0), unsigned'(\"HLHL\")))",
     ] {
