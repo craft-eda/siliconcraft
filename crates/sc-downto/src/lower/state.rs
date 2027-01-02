@@ -20,6 +20,7 @@ use super::emit::{Leaf, Place, is_meta};
 use super::expr::{Copied, Node, Val};
 use super::nets::{Hole, Net};
 use super::shape::{Entry, Shape};
+use super::trace::WEAK;
 use super::unit::{Body, id};
 use super::{R, Stop};
 use crate::NoteKind;
@@ -48,8 +49,8 @@ pub(super) struct Stores {
 enum Forced {
     /// It keeps the bit.
     Hold,
-    /// It sets or clears it; `None` for a metavalue.
-    To(Option<bool>),
+    /// It sets or clears it; `None` for a metavalue. The value is that of a weak one.
+    To(Option<bool>, Option<ValueId>),
 }
 
 /// The asynchronous branches of a register, with the bits of the register in each, the lowest
@@ -482,14 +483,15 @@ impl<'a> Body<'_, 'a> {
         let mut constants: BTreeMap<ValueId, Option<Bits>> = BTreeMap::new();
         for Leaf { of, low, width } in self.ops.leaves(value, |v| self.settled(v)) {
             let Some(v) = of else {
-                out.extend((0..width).map(|_| Forced::To(Some(false))));
+                out.extend((0..width).map(|_| Forced::To(Some(false), None)));
                 continue;
             };
             let constant = constants.entry(v).or_insert_with(|| self.ops.known(v));
             if let Some(bits) = constant {
-                out.extend((low..low + width).map(|i| Forced::To(Some(bits.bit(i)))));
+                let weak = (self.ops.traits(v) & WEAK != 0).then_some(v);
+                out.extend((low..low + width).map(|i| Forced::To(Some(bits.bit(i)), weak)));
             } else if self.ops.is_undefined(v) {
-                out.extend((0..width).map(|_| Forced::To(None)));
+                out.extend((0..width).map(|_| Forced::To(None, None)));
             } else if (0..width).all(|i| own.get(out.len() + i as usize) == Some(&(of, low + i))) {
                 out.extend((0..width).map(|_| Forced::Hold));
             } else {
@@ -533,6 +535,14 @@ impl<'a> Body<'_, 'a> {
                     None => OpSpec::Const(bits),
                 };
                 let value = self.ops.value(spec, at)?;
+                let bits = low as usize..(low + width) as usize;
+                let mut of_bits = branches.forced.iter().flat_map(|f| &f[bits.clone()]);
+                if let Some(weak) = of_bits.find_map(|forced| match forced {
+                    Forced::To(_, weak) => *weak,
+                    Forced::Hold => None,
+                }) {
+                    self.ops.hide(value, WEAK, weak);
+                }
                 let kind = ResetKind::Async;
                 Some(Reset {
                     kind,
@@ -605,7 +615,7 @@ impl<'a> Body<'_, 'a> {
             let mut bit = None;
             let mut is_forced = false;
             for forced in &branches.forced {
-                let Forced::To(to) = forced[i] else {
+                let Forced::To(to, _) = forced[i] else {
                     continue;
                 };
                 is_forced = true;

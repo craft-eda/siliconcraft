@@ -299,7 +299,7 @@ route.antenna -require report -label antenna
         )]})
         .with_see_also(&["route.antenna_check", "route.check"])
         .with_diagnostics(&[
-            "RTE0058", "RTE0059", "RTE0055", "RTE0056", "RTE0057", "DRC0102", "DRC0103", "DRC0104",
+            "RTE0058", "RTE0059", "RTE0055", "RTE0056", "RTE0057", "RTE0087", "DRC0102", "DRC0103", "DRC0104",
             "DRC0105", "DRC0210", "DRC0211", "DRC0212", "DRC0213", "DRC0214", "DRC0215",
             "DRC0216", "DRC0217", "IO0002", "KRN0002", "KRN0003",
         ])
@@ -408,7 +408,21 @@ pub(super) fn run_with(
     // The commit, after every check that can fail: one transaction, nets in order; none
     // when there is no hop.
     if out.hops > 0 {
-        commit_hops(ctx, &outcome)?;
+        let masked = super::masks::masked_tracks(d, libs)?;
+        if !masked.is_empty() {
+            ctx.env.emit(Diagnostic::new(
+                sc_route::codes::HOP_MASKS_UNJUDGED,
+                format!(
+                    "the legality check of the {} hops reads no masks; their wires and vias get the masks of their lines",
+                    out.hops
+                ),
+            ));
+        }
+        commit_hops(
+            ctx,
+            &outcome,
+            &super::masks::of_tracks(&masked, |_| Default::default()),
+        )?;
     }
     Ok((out, outcome.held()))
 }
@@ -580,17 +594,38 @@ fn left_message(libs: &LibSet, out: &AntennaRepairOut, left_rows: &[LeftRow]) ->
 }
 
 /// The commit: one transaction, nets in order.
-fn commit_hops(ctx: &mut Ctx, outcome: &sc_route::antenna::Outcome) -> Result<(), Diagnostic> {
+fn commit_hops(
+    ctx: &mut Ctx,
+    outcome: &sc_route::antenna::Outcome,
+    masks: &sc_route::masks::WireMasks,
+) -> Result<(), Diagnostic> {
     let _p = ctx.env.live.phase("commit");
+    let snap = ctx.db.snapshot();
+    let d = &snap.design;
+    let lib_vias = d.libs.clone();
     let mut t = ctx.db.begin();
     for r in &outcome.nets {
         let net = NetId::new(r.net);
+        // A piece of a wire that is split keeps its mask.
+        let kept = |layer: u16, a: sc_core::geom::Point, b: sc_core::geom::Point| {
+            let within = |p: sc_core::geom::Point, q: sc_core::geom::Point, x: i32, y: i32| {
+                p.x.min(q.x) <= x && x <= p.x.max(q.x) && p.y.min(q.y) <= y && y <= p.y.max(q.y)
+            };
+            r.removed
+                .iter()
+                .filter(|&&row| d.segs.layer.get(row).index() == usize::from(layer))
+                .find(|&&row| {
+                    let (p, q) = (*d.segs.a.get(row), *d.segs.b.get(row));
+                    within(p, q, a.x, a.y) && within(p, q, b.x, b.y)
+                })
+                .and_then(|&row| *d.segs.mask.get(row))
+        };
         for &row in &r.removed {
             t.delete_seg(SegId::new(row)).map_err(Diagnostic::from)?;
         }
         for w in &r.wires {
             t.add_seg(Seg {
-                mask: None,
+                mask: kept(w.layer, w.a, w.b).or_else(|| masks.wire(w.layer, w.a, w.b)),
                 net,
                 layer: LayerId::new(u32::from(w.layer)),
                 a: w.a,
@@ -606,8 +641,15 @@ fn commit_hops(ctx: &mut Ctx, outcome: &sc_route::antenna::Outcome) -> Result<()
             .map_err(Diagnostic::from)?;
         }
         for v in &r.vias {
+            let mask = lib_vias
+                .as_ref()
+                .and_then(|l| l.vias().get(v.lib as usize))
+                .map_or(sc_core::mask::ViaMask::NONE, |x| {
+                    let lib = |l: LayerId| u16::try_from(l.index()).unwrap_or(u16::MAX);
+                    masks.via(lib(x.bottom), lib(x.top), v.at)
+                });
             t.add_via(Via {
-                mask: sc_core::mask::ViaMask::NONE,
+                mask,
                 net,
                 via: ViaRef::Lib(v.lib),
                 at: v.at,

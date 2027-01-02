@@ -1461,6 +1461,31 @@ pub enum ArcKind {
     ThreeStateDisable,
 }
 
+impl ArcKind {
+    /// Whether the arc starts at a clock pin: a clock-to-output arc, or a setup, hold, recovery
+    /// or removal check, whose related pin is the clock.
+    #[must_use]
+    pub fn leaves_clock_pin(self) -> bool {
+        matches!(self, ArcKind::RisingEdge | ArcKind::FallingEdge) || self.is_clock_check()
+    }
+
+    /// Whether the arc is a check of a pin against a clock: setup, hold, recovery or removal.
+    #[must_use]
+    pub fn is_clock_check(self) -> bool {
+        matches!(
+            self,
+            ArcKind::SetupRising
+                | ArcKind::SetupFalling
+                | ArcKind::HoldRising
+                | ArcKind::HoldFalling
+                | ArcKind::RecoveryRising
+                | ArcKind::RecoveryFalling
+                | ArcKind::RemovalRising
+                | ArcKind::RemovalFalling
+        )
+    }
+}
+
 /// The unateness of an arc.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sense {
@@ -1840,6 +1865,54 @@ impl Master {
         let s = self.seq.as_ref().filter(|s| s.kind == SeqKind::ClockGate)?;
         let g = s.clock_gate?;
         ((g.clock, g.out) == (from, to)).then_some(ClockPass::GateInput)
+    }
+
+    /// Whether pin `pin` (its index in [`Master::pins`]) is a clock pin, as the timer has it: a
+    /// clock-to-output arc or a setup, hold, recovery or removal check leaves it. The clock pin
+    /// of a clock gate is one without arcs too.
+    #[must_use]
+    pub fn is_clock_pin(&self, pin: u16) -> bool {
+        let gate = self.seq.as_ref().and_then(|s| s.clock_gate);
+        gate.is_some_and(|g| g.clock == pin)
+            || self
+                .arcs
+                .iter()
+                .any(|a| a.from == pin && a.kind.leaves_clock_pin())
+    }
+
+    /// The output pins a clock at pin `pin` goes on to through the cell, as the timer follows it,
+    /// ascending: those of its combinational arcs. None where the clock stops: at a pin of a
+    /// latch, and at a pin that is no clock pin and has a check or an arc of another kind
+    /// (asynchronous, three-state).
+    #[must_use]
+    pub fn clock_goes_to(&self, pin: u16) -> Vec<u16> {
+        if self.seq.as_ref().is_some_and(|s| s.kind == SeqKind::Latch) {
+            return Vec::new();
+        }
+        // A clock pin passes the clock on over its combinational arcs whatever else is there.
+        let clock_pin = self.is_clock_pin(pin);
+        if !clock_pin
+            && self
+                .arcs
+                .iter()
+                .any(|a| a.to == pin && a.kind.is_clock_check())
+        {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for a in self.arcs.iter().filter(|a| a.from == pin) {
+            match a.kind {
+                ArcKind::Combinational => out.push(a.to),
+                // The timer does not time these.
+                ArcKind::NonSeqSetupRising | ArcKind::NonSeqHoldRising | ArcKind::MinPulseWidth => {
+                }
+                _ if clock_pin => {}
+                _ => return Vec::new(),
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     /// Where pin `pin` (its index in [`Master::pins`]) is when the cell sits at `at`, the

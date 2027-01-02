@@ -635,6 +635,8 @@ fn input_of(
             vias: built.input.vias.clone(),
             nets,
             held: sc_route::detailed::held::Held::default(),
+            // Filled with the shapes of the design, once they are read.
+            masks: sc_route::masks::WireMasks::default(),
         },
         missing,
         unaccessed,
@@ -693,7 +695,7 @@ fn access_shapes(input: &DetailedInput, out: &mut Vec<Shape>) {
                         },
                     },
                     class: Class::Routed,
-                    mask: None,
+                    mask: input.masks.pad(p.layer, t.at),
                 });
             }
         }
@@ -969,14 +971,9 @@ pub(super) fn commit(
         let net = NetId::new(n.id);
         for w in &route.wires {
             let l = &input.layers[usize::from(w.layer)];
-            t.add_seg(Seg::wire(
-                net,
-                LayerId::new(u32::from(l.lib)),
-                w.a,
-                w.b,
-                l.width,
-            ))
-            .map_err(Diagnostic::from)?;
+            let mut seg = Seg::wire(net, LayerId::new(u32::from(l.lib)), w.a, w.b, l.width);
+            seg.mask = input.masks.wire(l.lib, w.a, w.b);
+            t.add_seg(seg).map_err(Diagnostic::from)?;
             n_wires += 1;
             let len = u64::from((w.a.x - w.b.x).unsigned_abs() + (w.a.y - w.b.y).unsigned_abs());
             length += len;
@@ -1017,7 +1014,10 @@ pub(super) fn commit(
                 x
             };
             t.add_via(Via {
-                mask: sc_core::mask::ViaMask::NONE,
+                mask: {
+                    let a = &input.vias[k];
+                    input.masks.via(a.bottom, a.top, v.at)
+                },
                 net,
                 via,
                 at: v.at,
@@ -1121,12 +1121,11 @@ pub(super) fn prepare(
             .with_payload(serde_json::json!({ "nets": with_pins })),
         );
     }
-    let (mut tech, notes) = Tech::ignoring_masks(
-        libs.layers(),
-        libs.layer_rules(),
-        libs.dbu_per_micron(),
-        libs.manufacturing_grid(),
-    );
+    let masked = super::masks::masked_tracks(d, libs)?;
+    for n in super::masks::unmasked_layers(libs, &input, &masked) {
+        ctx.env.emit(n);
+    }
+    let (mut tech, notes) = super::masks::router_tech(libs, &masked);
     for n in notes {
         ctx.env.emit(n);
     }
@@ -1143,8 +1142,8 @@ pub(super) fn prepare(
     for x in diags {
         ctx.env.emit(x);
     }
-    // The router reads no masks.
-    sc_drc::shape::clear_masks(&mut shapes);
+    super::masks::clear_unread(&mut shapes, &masked);
+    input.masks = super::masks::wire_masks(&input, &shapes, &masked);
     pin_metal_of(&mut input, &shapes);
     access_shapes(&input, &mut shapes);
     Ok(Prepared {
@@ -1226,7 +1225,7 @@ route.detailed -label detailed
         .with_diagnostics(&[
             "GRD0001", "GRD0002", "GRD0014", "GRD0017", "RTE0012", "RTE0013", "RTE0014",
             "RTE0015", "RTE0016", "RTE0017", "RTE0018", "RTE0020", "RTE0021",
-            "RTE0022", "RTE0023", "RTE0024", "RTE0025", "RTE0041", "RTE0042", "RTE0043", "RTE0044", "RTE0051", "RTE0078", "RTE0085", "PLC0001", "IO0002", "KRN0002", "KRN0003",
+            "RTE0022", "RTE0023", "RTE0024", "RTE0025", "RTE0041", "RTE0042", "RTE0043", "RTE0044", "RTE0051", "RTE0078", "RTE0085", "RTE0086", "PLC0001", "IO0002", "KRN0002", "KRN0003",
             "DRC0020", "DRC0021", "DRC0090", "DRC0101", "DRC0102", "DRC0103", "DRC0104", "DRC0105", "DRC0106", "DRC0022", "DRC0108", "DRC0023", "DRC0109", "DRC0024",
         ])
         .with_summary(&[
@@ -1399,7 +1398,7 @@ route.detailed -label detailed
             layers: layer_totals,
         } = commit(ctx, &libs, &input, &r, None)?;
         // What the rule engine says of the result.
-        let (_, _, _, violations) = check_design(ctx, Scope::Routed, Masks::Ignore)?;
+        let (_, _, _, violations) = check_design(ctx, Scope::Routed, Masks::Router)?;
         let snap = ctx.db.snapshot();
         let d = &snap.design;
         if let Some(path) = &p.violations_out {

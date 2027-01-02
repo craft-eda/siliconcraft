@@ -26,6 +26,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use sc_api::diag::Diagnostic;
 use sc_core::dsu::Dsu;
 use sc_core::geom::{Point, Rect};
+use sc_core::mask::Mask;
 use sc_kernel::{for_chunks_mut, for_ranges_mut, map_range, sort_by_key, try_map};
 
 use crate::codes::POLYGON_TOO_LARGE;
@@ -790,6 +791,27 @@ impl Engine {
     pub fn maxrects(&self, layer: u16, q: Rect) -> Vec<(u32, u32, Piece)> {
         let mut out = Vec::new();
         self.for_maxrects(layer, q, |p, k, m| out.push((p, k, m)));
+        out
+    }
+
+    /// The shapes with a mask on `layer` that meet `q`, of the polygons with a maximal
+    /// rectangle there: polygon, rectangle and mask, in polygon and shape order. The maximal
+    /// rectangles of a polygon have no mask; a caller that marks by mask reads these too.
+    #[must_use]
+    pub fn masked_shapes(&self, layer: u16, q: Rect) -> Vec<(u32, Rect, Mask)> {
+        let mut polys: Vec<u32> = Vec::new();
+        self.for_maxrects(layer, q, |p, _, _| polys.push(p));
+        polys.sort_unstable();
+        polys.dedup();
+        let mut out = Vec::new();
+        for p in polys {
+            for &s in &self.polys[p as usize].shapes {
+                let s = &self.shapes[s as usize];
+                if s.mask.is_some() && crate::index::meets(s.rect, q) {
+                    out.push((p, s.rect, s.mask));
+                }
+            }
+        }
         out
     }
 

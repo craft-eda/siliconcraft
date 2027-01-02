@@ -293,7 +293,7 @@ impl<'a> Body<'_, 'a> {
             let (from, to) = (low.max(piece.low), end.min(piece.low + piece.width));
             let value = match piece.value {
                 Some(value) => {
-                    let value = self.settled(value);
+                    let value = self.renamed(value);
                     self.ops.extract(value, from - piece.low, to - from, at)?
                 }
                 None => self.undriven(object, from, to)?,
@@ -307,13 +307,29 @@ impl<'a> Body<'_, 'a> {
         Ok(value)
     }
 
-    /// What a placeholder stands for, if that is known by now. A longer chain of names than this is
-    /// left to [`Body::settle`].
-    pub(super) fn settled(&self, mut value: ValueId) -> ValueId {
+    /// What a placeholder stands for, if that is known by now, also one of
+    /// [`Ops::only`](super::emit::Ops::only). A longer chain of names than this is left to
+    /// [`Body::settle`].
+    pub(super) fn settled(&self, value: ValueId) -> ValueId {
+        self.followed(value, true)
+    }
+
+    /// As [`Body::settled`], but a placeholder of [`Ops::only`](super::emit::Ops::only) stands for
+    /// itself, since the instances of the module have to see it.
+    fn renamed(&self, value: ValueId) -> ValueId {
+        self.followed(value, false)
+    }
+
+    fn followed(&self, mut value: ValueId, strips: bool) -> ValueId {
         const CHAIN: usize = 64;
         for _ in 0..CHAIN {
-            match self.replaced.get(&value) {
-                Some(next) => value = *next,
+            let target = self.ops.stripped(value);
+            let next = match target {
+                Some(_) if !strips => None,
+                _ => self.replaced.get(&value).copied().or(target),
+            };
+            match next {
+                Some(next) => value = next,
                 None => break,
             }
         }
@@ -374,11 +390,20 @@ impl<'a> Body<'_, 'a> {
         self.ops.done(done)
     }
 
-    /// Refuses the signals that drive only each other; `placeholder` is of one of them.
+    /// Refuses the signals that drive only each other; `placeholder` is in the chain of them.
     pub(super) fn refuse_loop<T>(&mut self, placeholder: ValueId) -> R<T> {
-        let is_it = |net: &&Net<'_>| net.pieces.iter().any(|p| p.value == Some(placeholder));
         let nets = self.nets.iter().filter_map(|n| n.as_ref().ok()?.as_ref());
-        let at = nets.clone().find(is_it).map_or(self.home, |net| net.at);
+        let pieces = nets.flat_map(|net| net.pieces.iter().map(|p| (p.value, net.at)));
+        let of_signals: BTreeMap<Option<ValueId>, Place<'_>> = pieces.collect();
+        // A conversion between two signals has a placeholder too.
+        let mut at = Some(placeholder);
+        for _ in 0..self.replaced.len() {
+            if of_signals.contains_key(&at) {
+                break;
+            }
+            at = at.and_then(|v| self.replaced.get(&v).copied());
+        }
+        let at = of_signals.get(&at).copied().unwrap_or(self.home);
         self.refuse(at, "signal that is driven by nothing but itself")
     }
 }

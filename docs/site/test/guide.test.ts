@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { markdownToHtml } from "satteri";
 import {
   type CapabilityData,
@@ -232,8 +232,14 @@ test("front matter gives the title and the order", () => {
   assert.throws(() => frontMatter("title: T\n", "p.mdx"), /p\.mdx: no front matter/);
 });
 
+const fixtures: string[] = [];
+after(() => {
+  for (const dir of fixtures) rmSync(dir, { recursive: true, force: true });
+});
+
 function fixture(): string {
   const dir = mkdtempSync(join(tmpdir(), "guide-"));
+  fixtures.push(dir);
   const w = (rel: string, title: string, order: number) => {
     const file = join(dir, rel);
     mkdirSync(join(file, ".."), { recursive: true });

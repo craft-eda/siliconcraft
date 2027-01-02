@@ -14,7 +14,7 @@ use super::expr::{Node, Val};
 use super::shape::Shape;
 use super::unit::Body;
 use super::{R, Stop};
-use crate::vhdl::{Class, LOGIC_ANY, Relation, integer_width};
+use crate::vhdl::{Class, LOGIC_ANY, LOGIC_OFF, Relation, integer_width};
 
 /// How the alternatives are merged.
 struct Chosen {
@@ -142,6 +142,16 @@ impl Body<'_, '_> {
         }
         if let Some(others) = others {
             of.push((Vec::new(), others));
+        }
+        if alternatives.iter().flat_map(|a| &a.choices).any(|choice| {
+            let Choice::Value(value) = choice else {
+                return false;
+            };
+            let cells = selector.shape.cells(value);
+            cells.is_ok_and(|cells| cells.contains(&LOGIC_OFF))
+        }) {
+            let text = "a choice with 'Z' never occurs, also for this selector, which can be 'Z'";
+            self.ask(word, at, text);
         }
         let Some((_, last)) = of.pop() else {
             return self.refuse(at, "case without a choice that can occur");

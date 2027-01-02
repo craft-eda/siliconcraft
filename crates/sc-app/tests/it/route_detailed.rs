@@ -672,16 +672,28 @@ fn the_saved_rows_knobs_and_files_must_go_together() {
 
 /// The sky130 library with two masks on `met1` and `met2`, built in `dir`.
 fn two_mask_sclib(dir: &std::path::Path) -> String {
+    two_mask_sclib_with(dir, "")
+}
+
+/// [`two_mask_sclib`] with the lines `rules` added to both layers.
+fn two_mask_sclib_with(dir: &std::path::Path, rules: &str) -> String {
     let hd = sc_testdata::sky130_hd();
     let tlef = std::fs::read_to_string(hd.join("sky130_fd_sc_hd__nom.tlef")).unwrap();
     let mut masked = String::new();
     let mut layers = 0;
+    // The properties go after the `TYPE` of the layer.
+    let mut pending = false;
     for line in tlef.lines() {
         masked.push_str(line);
         masked.push('\n');
         if matches!(line.trim(), "LAYER met1" | "LAYER met2") && !line.starts_with(' ') {
             masked.push_str("  MASK 2 ;\n");
+            pending = true;
             layers += 1;
+        }
+        if pending && line.trim_start().starts_with("TYPE ") {
+            masked.push_str(rules);
+            pending = false;
         }
     }
     assert_eq!(layers, 2);
@@ -705,8 +717,9 @@ fn two_mask_sclib(dir: &std::path::Path) -> String {
     out
 }
 
-/// The router gives no masks and does not read them: its route and its count are those without
-/// masks, and only `route.check` reports the shapes without one.
+/// Without masks on its tracks the router gives no masks and does not read them, and says so per
+/// layer: its route and its count are those without masks, and only `route.check` reports the
+/// shapes without one.
 #[test]
 fn masks_leave_the_route_alone_and_only_route_check_asks_for_them() {
     let reg = standard();
@@ -731,7 +744,23 @@ fn masks_leave_the_route_alone_and_only_route_check_asks_for_them() {
         (std::fs::read_to_string(&def).unwrap(), out, check)
     };
     let (def, out, check) = finish(routed(), "plain.def");
-    let (masked_def, masked_out, masked_check) = finish(routed_with(&lib), "masked.def");
+    let (mut masked_ctx, masked_out) = routed_with(&lib);
+    let (said, _) = masked_ctx.env.events.take_sorted();
+    let unmasked_layers: Vec<&str> = said
+        .iter()
+        .filter(|d| d.2.code().as_str() == "RTE0086")
+        .map(|d| d.2.message.as_str())
+        .collect();
+    assert_eq!(unmasked_layers.len(), 2, "{said:?}");
+    assert!(
+        unmasked_layers[0].contains("`met1` has 2 masks"),
+        "{said:?}"
+    );
+    assert!(
+        unmasked_layers[1].contains("`met2` has 2 masks"),
+        "{said:?}"
+    );
+    let (masked_def, masked_out, masked_check) = finish((masked_ctx, masked_out), "masked.def");
     assert_eq!(def, masked_def);
     assert_eq!(out["violations"], masked_out["violations"]);
     assert_eq!(check["violations"], out["violations"], "{check}");
@@ -752,4 +781,198 @@ fn masks_leave_the_route_alone_and_only_route_check_asks_for_them() {
     );
     assert!(masked_check["rules"][0]["layers"].is_object());
     assert_eq!(count(&check, "DRC0025"), 0);
+}
+
+/// A same-mask spacing above the gap of two neighbouring tracks, and wires of the default width
+/// bound to the mask of their track (`DRC0026`). Invented values.
+const MASK_RULES: &str = "  PROPERTY LEF58_SPACINGTABLE \"SPACINGTABLE PARALLELRUNLENGTH SAMEMASK 0 WIDTH 0 0.28 ;\" ;\n  PROPERTY LEF58_RIGHTWAYONGRIDONLY \"RIGHTWAYONGRIDONLY CHECKMASK ;\" ;\n";
+
+/// Placed, with the tracks of the floorplan (which have masks) and a global route, then routed.
+fn routed_on_masked_tracks(lib: &str, threads: usize) -> (sc_kernel::Ctx, serde_json::Value) {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()
+        .unwrap()
+        .install(|| {
+            let reg = standard();
+            let mut ctx = placed_with(lib);
+            run(&reg, "floorplan.tracks", &mut ctx, json!({})).unwrap();
+            run(
+                &reg,
+                "route.global",
+                &mut ctx,
+                json!({"tile_um": 6.9, "min_layer": "met1", "max_layer": "met5"}),
+            )
+            .unwrap();
+            let _ = ctx.env.events.take_sorted();
+            let out = run(&reg, "route.detailed", &mut ctx, json!({})).unwrap();
+            (ctx, out)
+        })
+}
+
+/// The mask of the track of `layer` at `across`, as the design stores it.
+fn track_mask(d: &sc_db::Design, layer: sc_core::id::LayerId, across: i32) -> Option<u8> {
+    let libs = d.libs.as_deref().unwrap();
+    let l = &libs.layers()[layer.index()];
+    let dir = if l.direction == Some(sc_db::library::Direction::Horizontal) {
+        sc_db::TrackDir::Y
+    } else {
+        sc_db::TrackDir::X
+    };
+    let die = d.die.unwrap();
+    let sc_db::tracks::Tracks::Design(patterns) = sc_db::tracks::tracks_of(d, layer, l, dir, die)
+    else {
+        panic!("no tracks")
+    };
+    patterns
+        .iter()
+        .find_map(|p| p.mask_at(across, 2))
+        .map(std::num::NonZeroU8::get)
+}
+
+/// The number of regular wires of `met1` and `met2` per mask, each with the mask of the track of
+/// its line.
+fn wires_by_mask(d: &sc_db::Design) -> [u32; 2] {
+    let libs = d.libs.as_deref().unwrap();
+    let mut count = [0; 2];
+    for r in 0..d.segs.len() {
+        if !*d.segs.alive.get(r) || *d.segs.kind.get(r) != RouteKind::Regular {
+            continue;
+        }
+        let layer = *d.segs.layer.get(r);
+        let l = &libs.layers()[layer.index()];
+        let mask = d.segs.mask.get(r).map(std::num::NonZeroU8::get);
+        if !matches!(l.name.as_str(), "met1" | "met2") {
+            assert_eq!(mask, None, "{} has one mask", l.name);
+            continue;
+        }
+        let (a, b) = (*d.segs.a.get(r), *d.segs.b.get(r));
+        let horizontal = l.direction == Some(sc_db::library::Direction::Horizontal);
+        let across = if horizontal {
+            (a.y.min(b.y), a.y.max(b.y))
+        } else {
+            (a.x.min(b.x), a.x.max(b.x))
+        };
+        assert!(mask.is_some(), "a wire of {} at {a:?} has no mask", l.name);
+        // The line of the wire, that of its lower end for a wrong-way one. A wire in the
+        // preferred direction lies on a track (`CHECKMASK`).
+        let want = track_mask(d, layer, across.0);
+        if across.0 == across.1 {
+            assert!(want.is_some(), "{} at {a:?} is off the tracks", l.name);
+        }
+        if want.is_some() {
+            assert_eq!(mask, want, "the wire of {} at {a:?}", l.name);
+        }
+        count[usize::from(mask.unwrap() - 1)] += 1;
+    }
+    count
+}
+
+fn def_of(ctx: &mut sc_kernel::Ctx, path: &std::path::Path) -> String {
+    run(
+        &standard(),
+        "io.write_def",
+        ctx,
+        json!({"out": path.display().to_string(), "def_version": "5.8"}),
+    )
+    .unwrap();
+    std::fs::read_to_string(path).unwrap()
+}
+
+#[test]
+fn wires_on_masked_tracks_take_their_masks_and_keep_the_mask_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = two_mask_sclib_with(dir.path(), MASK_RULES);
+    let (mut ctx, out) = routed_on_masked_tracks(&lib, 1);
+    let (said, _) = ctx.env.events.take_sorted();
+    assert!(
+        said.iter().all(|d| d.2.code().as_str() != "RTE0086"),
+        "{said:?}"
+    );
+    assert_eq!(out["opens"].as_u64(), Some(0), "{out}");
+    assert_eq!(out["violations"].as_u64(), Some(0), "{out}");
+    let check = run(
+        &standard(),
+        "route.check",
+        &mut ctx,
+        json!({"require": "report", "scope": "routed"}),
+    )
+    .unwrap();
+    assert_eq!(check["violations"].as_u64(), Some(0), "{check}");
+    let snap = ctx.db.snapshot();
+    let count = wires_by_mask(&snap.design);
+    assert!(count[0] > 0 && count[1] > 0, "{count:?}");
+    // Every via has a mask on the layers with masks, and none on its cut.
+    let d = &snap.design;
+    let libs = d.libs.as_deref().unwrap();
+    let mut vias = 0;
+    for r in 0..d.vias.len() {
+        if !*d.vias.alive.get(r) {
+            continue;
+        }
+        let sc_db::ViaRef::Lib(v) = *d.vias.via.get(r) else {
+            continue;
+        };
+        let v = &libs.vias()[v as usize];
+        let name = |l: sc_core::id::LayerId| libs.layers()[l.index()].name.as_str();
+        let mask = *d.vias.mask.get(r);
+        let two = |n: &str| matches!(n, "met1" | "met2");
+        assert_eq!(mask.bottom().is_some(), two(name(v.bottom)), "{}", v.name);
+        assert_eq!(mask.top().is_some(), two(name(v.top)), "{}", v.name);
+        assert_eq!(mask.cut(), None, "{}", v.name);
+        vias += 1;
+    }
+    assert!(vias > 0);
+    let one = def_of(&mut ctx, &dir.path().join("one.def"));
+    assert!(one.contains(" MASK 2 "), "no mask in the DEF file");
+    let (mut many, _) = routed_on_masked_tracks(&lib, 8);
+    assert_eq!(one, def_of(&mut many, &dir.path().join("many.def")));
+}
+
+/// `route.eco` gives kept wiring without masks the masks of its lines, says so, and leaves
+/// wiring that has them as it is.
+#[test]
+fn eco_routing_gives_kept_wiring_its_masks() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = two_mask_sclib_with(dir.path(), MASK_RULES);
+    let (mut ctx, _) = routed_on_masked_tracks(&lib, 4);
+    let routed = def_of(&mut ctx, &dir.path().join("routed.def"));
+    let eco = |ctx: &mut sc_kernel::Ctx| {
+        let _ = ctx.env.events.take_sorted();
+        run(&standard(), "route.eco", ctx, json!({})).unwrap();
+        let (said, _) = ctx.env.events.take_sorted();
+        said.into_iter()
+            .filter(|d| d.2.code().as_str() == "RTE0088")
+            .map(|d| d.2.message)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(eco(&mut ctx), Vec::<String>::new());
+    assert_eq!(routed, def_of(&mut ctx, &dir.path().join("kept.def")));
+    // The same wiring without masks on its wires.
+    let snap = ctx.db.snapshot();
+    let d = &snap.design;
+    let mut t = ctx.db.begin();
+    for r in 0..d.segs.len() {
+        if *d.segs.alive.get(r) && d.segs.mask.get(r).is_some() {
+            let mut seg = sc_db::Seg::wire(
+                *d.segs.net.get(r),
+                *d.segs.layer.get(r),
+                *d.segs.a.get(r),
+                *d.segs.b.get(r),
+                *d.segs.width.get(r),
+            );
+            seg.mask = None;
+            t.delete_seg(sc_core::id::SegId::new(r)).unwrap();
+            t.add_seg(seg).unwrap();
+        }
+    }
+    let _ = t.commit("strip masks");
+    let said = eco(&mut ctx);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].ends_with("nets with kept wiring got the masks of their lines"),
+        "{said:?}"
+    );
+    let count = wires_by_mask(&ctx.db.snapshot().design);
+    assert!(count[0] > 0 && count[1] > 0, "{count:?}");
 }

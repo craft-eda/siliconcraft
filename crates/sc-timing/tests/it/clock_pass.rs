@@ -107,3 +107,40 @@ fn the_three_users_read_the_pass_rule_on_asap7() {
     let seen = check(&asap7());
     assert!(seen[..3].iter().all(|&n| n > 0), "{seen:?}");
 }
+
+/// Where a clock at a pin is and where it goes on to by `Master::is_clock_pin` and
+/// `Master::clock_goes_to`, by hand from the arcs of the library: a clock pin of a register, a
+/// latch and a clock gate, a data pin and a data arc of a latch, which end it, the data and the
+/// enable of a three-state buffer, an asynchronous pin, a mux select and a cell of two outputs.
+#[test]
+fn the_pins_of_a_clock_on_sky130() {
+    let set = crate::common::sky130();
+    let at = |cell: &str, pin: &str| {
+        let m = set.master(set.cell(&format!("sky130_fd_sc_hd__{cell}")).unwrap());
+        let ix = m.pins.iter().position(|p| p.name == pin).unwrap();
+        let ix = u16::try_from(ix).unwrap();
+        let to: Vec<&str> = m
+            .clock_goes_to(ix)
+            .into_iter()
+            .map(|o| m.pins[usize::from(o)].name.as_str())
+            .collect();
+        (m.is_clock_pin(ix), to.join(" "))
+    };
+    for (cell, pin, clock_pin, to) in [
+        ("dfrtp_1", "CLK", true, ""),
+        ("dfrtp_1", "D", false, ""),
+        ("dfrtp_1", "RESET_B", false, ""),
+        ("dlxtp_1", "GATE", true, ""),
+        ("dlxtp_1", "D", false, ""),
+        ("dlclkp_1", "CLK", true, "GCLK"),
+        ("dlclkp_1", "GATE", false, ""),
+        ("ebufn_1", "A", false, "Z"),
+        ("ebufn_1", "TE_B", false, ""),
+        ("mux2_1", "S", false, "X"),
+        ("ha_1", "A", false, "COUT SUM"),
+        ("buf_1", "A", false, "X"),
+        ("nand2_1", "Y", false, ""),
+    ] {
+        assert_eq!(at(cell, pin), (clock_pin, to.to_owned()), "{cell}/{pin}");
+    }
+}

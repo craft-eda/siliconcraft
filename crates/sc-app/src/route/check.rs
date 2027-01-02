@@ -143,8 +143,9 @@ pub(crate) enum Masks {
     /// `route.check`: a shape without a mask on a layer with several is a violation, and the
     /// mask clauses of the rules are checked.
     Check,
-    /// The judge of the detailed router, which gives its wires no mask (`Tech::ignoring_masks`).
-    Ignore,
+    /// The judge of the detailed router, which reads masks on the layers where it gives its
+    /// wires one (`super::masks`) and on no other.
+    Router,
 }
 
 /// The shapes, polygons and windows checked and the violations of the design under `scope`.
@@ -175,16 +176,19 @@ pub(crate) fn check_of(
             "the design has no library set",
         ));
     };
-    let compile = match masks {
-        Masks::Check => Tech::new,
-        Masks::Ignore => Tech::ignoring_masks,
+    let masked = match masks {
+        Masks::Check => None,
+        Masks::Router => Some(super::masks::masked_tracks(d, libs)?),
     };
-    let (tech, tech_notes) = compile(
-        libs.layers(),
-        libs.layer_rules(),
-        libs.dbu_per_micron(),
-        libs.manufacturing_grid(),
-    );
+    let (tech, tech_notes) = match &masked {
+        None => Tech::new(
+            libs.layers(),
+            libs.layer_rules(),
+            libs.dbu_per_micron(),
+            libs.manufacturing_grid(),
+        ),
+        Some(m) => super::masks::router_tech(libs, m),
+    };
     notes.extend(tech_notes);
     let supplies = sc_floorplan::pdn::supply::supply_pins(d)?;
     let mut tech = tech;
@@ -210,8 +214,9 @@ pub(crate) fn check_of(
                 ),
             ));
         }
-    } else {
-        sc_drc::shape::clear_masks(&mut shapes);
+    }
+    if let Some(m) = &masked {
+        super::masks::clear_unread(&mut shapes, m);
     }
     let (on_grid, grid_notes) = sc_drc::OnGrid::of_design(d, libs, &tech);
     notes.extend(grid_notes);

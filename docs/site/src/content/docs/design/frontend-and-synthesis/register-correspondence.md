@@ -131,7 +131,22 @@ Cost of the step `sweep` (`cargo xtask bench corpus synth`, sky130, `run.self_ch
 | `redmule.default` (`14.6M` nodes) | 8 | 31.6 -> 18.3 | 147.0 s, 410.8 s, 4269 MiB | 675014, 1 / 1, 1, 0 | 79634 regs, 2727219 gates removed |
 | `redmule.default` (`14.6M` nodes) | 1 | 17.3 -> 33.8 | 609.8 s, 396.6 s, 4197 MiB | 675014, 1 / 1, 1, 0 | identical `sweep.log` |
 
-On `redmule.default` (14,645,554 Bit IR nodes, 762,112 flops), parallel efficiency at 8 threads under concurrent host load (`31.6 -> 18.3`) is 34.9% (410.8 s CPU / (147.0 s * 8)), with total CPU overhead vs 1 thread (`396.6 s` CPU, `4197 MiB`) of +3.6% and RSS +1.7%. In the `sweep` step (`147.0 s` wall), `golden_lower` takes `73.1 s` wall (`297.3 s` CPU, `17.8 s` single-thread), `golden_propagate` `9.6 s` (`9.5 s` single-thread), `rewrite_check` `8.7 s` (`7.6 s` single-thread), `golden_inline` `3.8 s`, and `unread` / `unread_check` `3.8 s` combined, while `BaseSim` filters `675,014` candidates down to `2` SAT solver calls (`seq.calls = 2`, 1 induction round). Memory of `dependents` and sparse `sc_logic::window::Marks` sets stays bounded by the touched support rather than module size.
+On `redmule.default` (14,645,554 Bit IR nodes, 762,112 flops), parallel efficiency at 8 threads under concurrent host load (`31.6 -> 18.3`) is 34.9% (410.8 s CPU / (147.0 s * 8)), with total CPU overhead vs 1 thread (`396.6 s` CPU, `4197 MiB`) of +3.6% and RSS +1.7%. `BaseSim` filters the `675,014` candidates down to `2` solver calls in 1 induction round. Memory of `dependents` and sparse `sc_logic::window::Marks` sets stays bounded by the touched support rather than module size.
+
+**Decision: the golden side is built in this step and again in `synth.check`.** The golden side (the lowering, propagation and inlining of the frozen Word IR, the phases `golden_lower`, `golden_propagate` and `golden_inline`) is the same input for both, and sharing it would save one build. Measured at commit `fc23f0a762` (corpus flow to the end of synthesis, sky130, 8 threads, `run.self_check` off; CPU time; the share is the build of this step over `synthesize` and `synth.check`):
+
+| Variant | `synthesize` | `synth.check` | Golden side here | Golden side in the check | Share |
+|---|---|---|---|---|---|
+| `ibex.minimal` | 24.3 s | 3.2 s | 0.78 s | 0.81 s | 2.8 % |
+| `cv32e40p.default` | 38.1 s | 3.5 s | 0.75 s | 0.79 s | 1.8 % |
+| `ibex.full` | 328.7 s | 110.1 s | 2.17 s | 2.41 s | 0.5 % |
+| `cvfpu.full` | 416.4 s | 129.5 s | 6.66 s | 6.91 s | 1.2 % |
+| `cva6.default` | 708.5 s | 99.6 s | 20.8 s | 22.0 s | 2.6 % |
+| `redmule.default` | 8613.4 s | 517.2 s | 88.9 s | 95.2 s | 1.0 % |
+
+A shared value would save at most 3 % and would tie the check of the result to a value that an earlier step made. The flow of the corpus runs each command in a process of its own, where a value in memory saves nothing. The builds do not set the peak memory of the flow (on `redmule.default` 4.5 GiB during the build in the check, 14.3 GiB in `synthesize`). Every variant had candidates (410 to 675,040), so a build only when there are some saves nothing either. A share above 5 % on a design of the corpus would change this.
+
+On flat `ibex.full` the whole stage takes 8.5 s wall and 37.0 s CPU at a peak of 354 MiB: 2.2 s CPU are the golden side, about 0.3 s the hold step and the unread registers, and the rest, about 34 s, is the simulation, the base case and the induction, which have no phases of their own (51,881 constant and 9,039 merge candidates, 16 constants and 61 merges applied, 13 rounds, 3,321 solver calls). On `redmule.default` the stage takes 44.9 s wall and 118.6 s CPU, three quarters of it the golden side.
 
 The check uses the pass's representatives, so a flat design in which a register is merged into another in one instance and into a third in another passes the comparison. The base is asked on the golden side before any substitution, in the pass and in the check, so the figures above are the relations that hold from step `N` on in gold itself.
 

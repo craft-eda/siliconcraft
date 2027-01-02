@@ -1,0 +1,4 @@
+subject = "fix(cts): a gate that leads to no clock pin ends the clock tree"
+date = "2027-01-01"
+text = "The clock tree record takes the input of a plain gate or mux that leads to no clock pin as a sink, as the timer does (decision D15), so cts.build puts no clock buffers on the data nets behind it and cts.refine no longer fails there with CTS0101 or CTS0017. Designs whose clock nets have no such gate do not change."
+stages = ["cts", "routing"]

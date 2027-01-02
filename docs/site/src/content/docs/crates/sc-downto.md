@@ -57,7 +57,7 @@ No command uses the crate. VHDL designs are read through `sc-ghdl` and `sc-front
 | Port of mode `in`; `out` or `buffer`; `inout` | `input`; `output`; `inout` (below) |
 | Port of a record or of an array of vectors | One port for each packed part, with `.field` and `[index]` in the name |
 | Signal | No op: a read gives the value of what drives it, and its initial value has no effect (note). Bits that nothing drives keep the initial value, and are undefined without one (note) |
-| Assignment with `'Z'` in some branches | `tristate` with the condition of the other branches, one for each part with a condition of its own. `'Z'` alone is a driver that is never on |
+| Assignment with `'Z'` in some branches | `tristate` with the condition of the other branches, one for each part with a condition of its own. A driver with `'Z'` alone in each branch is never on |
 | Signal with several drivers | One value from all of them (below) |
 | Guarded assignment | To a signal of kind `bus` a `tristate` with the guard; to a signal without a kind a `latch` |
 | Types | Flat bits (below). A null array has none. In an array of bits the element on the left is the highest; in any other array it is the lowest, as is the first element of a record |
@@ -116,9 +116,13 @@ A bit of a signal has the resolved value of its drivers, which are the assignmen
 | A driver that is never on | It is left out. A signal with only such drivers is a `tristate` that is off, and a read of it gives an undefined value |
 | Drivers that are always on with the same value | That value (note). It is the same when it is made of the same bits of signals, or is the same constant |
 | A driver that is always on beside one with another value or beside a three-state driver | Refused, with both places |
-| One of several drivers that can be `'L'` or `'H'` | Refused at that driver, since the Word IR has no strength. This is the pull of an open-drain bus |
+| One of several drivers that can be `'L'` or `'H'` | Refused at that driver, with the place of the weak value, since the Word IR has no strength. This is the pull of an open-drain bus |
 
-A signal that is assigned to another one as it is keeps its `'Z'`, also through parts, choices and the ports of instances. So a bus that is assigned to a driver of another bus is a driver of that one, and the data of one of several drivers can not be a bus that is off: then the driver is refused.
+A signal that is assigned to another one as it is keeps its `'Z'`, also through parts, choices, shifts, rotations and the ports of instances. So a bus that is assigned to a driver of another bus is a driver of that one, and the data of one of several drivers can not be a bus that is off: then the driver is refused. A weak value moves the same way, and a register or latch that stores one is weak too.
+
+An operation that gives `'0'`, `'1'` or `'X'` for every operand is a driver of its own, which is always on and never weak: a logical or arithmetic operation, a conversion to a number or to `bit`, and `to_x01`, `to_ux01` and `to_01`, also in a port map. `to_x01z` keeps a `'Z'` and makes a weak value a strong one.
+
+The word of a bus that is off is a free value. So one that goes on to a signal with no other driver, or that a register or latch stores, gives a free value where VHDL has `'Z'`. The hardware has no answer to the question whether it is off: `is_x` and a `case` with a choice of `'Z'` take the bus as driven, and have a note when it can be off (`NoteKind::Comparison`).
 
 A module that another one instantiates has one more output `<port>#en` for each output that a three-state driver drives, after its declared outputs. It is the enable, and an instance of the module can be one of several drivers through it. An output whose parts have several enables, or whose data can be `'Z'`, has none. An instance with such an output is refused where the signal has another driver.
 

@@ -9,6 +9,7 @@ use super::emit::{Place, is_meta, strong};
 use super::expr::{Node, Val};
 use super::ops::Logic;
 use super::shape::Shape;
+use super::trace::OFF;
 use super::unit::{Body, boolean};
 use super::{R, Stop};
 use crate::NoteKind;
@@ -91,7 +92,7 @@ impl Body<'_, '_> {
     fn logic_operation(&mut self, name: &str, args: &[Val], at: Place<'_>) -> R<Option<Val>> {
         let val = match args {
             [a] if name == "\"not\"" => self.not(a, at)?,
-            [a] if name == "is_x" => self.is_x(a, at),
+            [a] if name == "is_x" => self.is_x(a, at)?,
             [a] => {
                 let Some(op) = logic(name) else {
                     return Ok(None);
@@ -171,6 +172,17 @@ impl Body<'_, '_> {
                 self.mapped(a, new, at)?
             }
         };
+        let val = if is_copy {
+            val
+        } else {
+            // A weak value becomes a strong one, and a `'Z'` an `'X'`, a '0' or itself.
+            let keeps = if kept == Some(Some(LOGIC_OFF)) {
+                OFF
+            } else {
+                0
+            };
+            self.only(&val, keeps, at)?
+        };
         let shape = self.typed(ty, val.shape.dim(), at)?;
         self.fit_to(&val, &shape, at)
     }
@@ -244,6 +256,7 @@ impl Body<'_, '_> {
                     return Ok(Some(Val::integer(0)));
                 }
                 let word = self.operand(a, at)?;
+                let word = self.ops.only(word, 0, at)?;
                 self.val(word, Rc::new(Shape::integer(width, signed)))
             }
             ("to_unsigned" | "to_signed", [a, n]) => {
@@ -345,7 +358,7 @@ impl Body<'_, '_> {
 
     /// A vector with `width` bits.
     fn widened(&mut self, val: &Val, width: u32, at: Place<'_>) -> R<Val> {
-        let word = self.fit(val, width, at)?;
+        let word = self.fit_elements(val, width, at)?;
         Ok(self.val(word, Rc::new(val.shape.resized(width))))
     }
 

@@ -164,11 +164,8 @@ fn the_mask_counts_and_clauses_that_nothing_honours_are_warned() {
     assert_eq!(
         mask,
         [
-            want("m1", "MASK"),
-            want("m1", "LEF58_EOLKEEPOUT MASK, DIFFMASK or SAMEMASK"),
             want("via1", "MASK"),
             want("via1", "LEF58_SPACINGTABLE CUTCLASS SAMEMASK"),
-            want("m2", "MASK"),
         ]
     );
 }
