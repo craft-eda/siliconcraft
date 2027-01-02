@@ -331,6 +331,14 @@ sc_api::knobs! {
         /// passes end earlier when one takes no cell. `OPT0175` says the cap ended passes
         /// that still took cells.
         max_passes: i64 = 16, range(1, 1000), proposed, experimental, semantic;
+        /// Whether the phase `recovery` first runs the pass `recover_buffers`: every plain
+        /// buffer that the removal may take (not on the clock network, not marked, not named
+        /// by a constraint, not fixed, not inserted by the hold repair), whose output has
+        /// slack and whose loads fit `opt.max_fanout` where that is set is taken out, and stays out when the placed timer is no worse without it
+        /// (the setup figures below `opt.repair_timing.setup_margin`, the design rules on the
+        /// nets around it, the hold endpoints). The area recovery that follows steps cells
+        /// down in size and removes none. At most `max_passes` passes.
+        buffers: bool = true, any, proposed, experimental, semantic;
     }
 }
 

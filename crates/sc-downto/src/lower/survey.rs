@@ -1,10 +1,12 @@
 //! What a unit has beside its expressions that has no form here.
 
 use downto::design::{
-    Attribute, Attributed, Known, Mode, Part, ProcessOrigin, RegionKind, Segment, StmtKind, Unit,
+    Attribute, Attributed, Known, Mode, ObjectKind, Part, ProcessOrigin, RegionKind, Segment,
+    SignalKind, StmtKind, Unit,
 };
 use downto::word::{Driven, Item, ItemKind, Rule, Signal, Source};
 
+use super::state::is_store;
 use super::unit::Body;
 use super::{says_no, shape};
 use crate::vhdl::{integer_width, literal};
@@ -68,13 +70,10 @@ impl Body<'_, '_> {
     fn survey_ports(&mut self) {
         let unit = &self.du.unit;
         for port in &unit.ports {
-            let what = match port.mode {
-                Mode::In | Mode::Out | Mode::Buffer => continue,
-                Mode::Inout => "port of mode inout",
-                Mode::Linkage => LINKAGE,
-            };
-            let at = self.place(unit.objects[port.object.index()].span);
-            self.log.report(at, what);
+            if port.mode == Mode::Linkage {
+                let at = self.place(unit.objects[port.object.index()].span);
+                self.log.report(at, LINKAGE);
+            }
         }
     }
 
@@ -85,13 +84,10 @@ impl Body<'_, '_> {
                 self.log.report(at, self.explanation(unknown));
             }
             match &region.kind {
-                RegionKind::Block { guard, .. } => {
-                    if guard.is_some() {
-                        self.log.report(at, "guarded block");
-                    }
-                }
                 RegionKind::Unknown(unknown) => self.log.report(at, self.explanation(*unknown)),
-                RegionKind::DesignEntity
+                // The guard is in the conditions of the items.
+                RegionKind::Block { .. }
+                | RegionKind::DesignEntity
                 | RegionKind::ForGenerate { .. }
                 | RegionKind::Alternative { .. } => {}
             }
@@ -169,8 +165,10 @@ impl Body<'_, '_> {
                 self.log
                     .report(at, "assignment to a signal outside the unit");
             }
-            ItemKind::Assign { .. } | ItemKind::Register { .. } | ItemKind::Latch { .. } => {}
-            ItemKind::Tristate { .. } => self.log.report(at, "three-state driver"),
+            ItemKind::Assign { .. }
+            | ItemKind::Register { .. }
+            | ItemKind::Latch { .. }
+            | ItemKind::Tristate { .. } => {}
         }
         if item.delay.is_some() {
             let text = "the delay of an assignment has no effect on the logic";
@@ -185,6 +183,15 @@ impl Body<'_, '_> {
         };
         let object = self.word.object(self.du, object);
         let (name, at) = (object.name.clone(), self.place(object.span));
+        if let ObjectKind::Signal {
+            guarded: Some(kind),
+            ..
+        } = object.kind
+            && kind == SignalKind::Register
+        {
+            self.log
+                .report(at, format!("guarded signal `{name}` of kind register"));
+        }
         if signal.forced.driving || signal.forced.effective {
             self.log
                 .report(at, format!("signal `{name}` that is forced"));
@@ -193,8 +200,7 @@ impl Body<'_, '_> {
         for source in &signal.sources {
             match source {
                 Source::Item(item) => {
-                    let kind = &self.word.items[item.index()].kind;
-                    is_driven |= matches!(kind, ItemKind::Assign { .. });
+                    is_driven |= !is_store(&self.word.items[item.index()]);
                 }
                 Source::External { by, .. } => {
                     let text = format!("signal `{name}` that `{by}` drives by an external name");

@@ -182,4 +182,5 @@ endmodule
 # CHECK-NEXT: // diag TIM0210: 8 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y0, y1, y2, y3, y4, ...)
 # CHECK-NEXT: // diag TIM0501: 8 endpoints have no capture clock and are not timed; first: `y0`, `y4`, `y5`, `y6`, `y7`, `y1`, `y2`, `y3`
 # CHECK-NEXT: // diag OPT0165: the design has no worst setup slack on the placed timer: nothing is restructured
+# CHECK-NEXT: // diag OPT0310: the design has no timed setup endpoint, so there is nothing to judge the removal of a buffer by; nothing was changed
 # CHECK-NEXT: // diag OPT0178: the design has no timed setup endpoint, so there is no required time to recover area under; nothing was changed

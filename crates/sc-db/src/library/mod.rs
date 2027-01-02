@@ -35,7 +35,8 @@ pub use rc_model::{RcChoices, RcModel, RcStack};
 pub use route::{
     CutSpacing, Enclosure, EnclosureSide, LayerRules, MAX_VIA_CUTS, MinEnclosedArea, MinStep,
     MinStepKind, ParallelEdge, RangeThen, RouteRules, Spacing, SpacingRule, SpacingTable,
-    TwoWidthsRow, ViaDef, ViaParams, ViaRule, ViaRuleLayer, area_dbu2, unhonoured_rule_warnings,
+    TwoWidthsRow, ViaDef, ViaParams, ViaRule, ViaRuleLayer, area_dbu2, enclosure_choices,
+    unhonoured_rule_warnings,
 };
 pub use rules::{
     AdjacentCuts, AdjacentEnclosure, AdjacentPrl, AntennaFactor, AntennaRatio, AntennaRules,

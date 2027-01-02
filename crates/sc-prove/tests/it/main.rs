@@ -1,6 +1,7 @@
 //! Tests of the proof engine.
 
 mod carryless;
+mod copies;
 mod fuzz;
 mod gen_cones;
 mod gen_words;

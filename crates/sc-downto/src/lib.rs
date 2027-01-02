@@ -2,11 +2,9 @@
 //!
 //! [`elaborate`] analyses VHDL-2008 sources (IEEE Std 1076-2008), elaborates one top entity
 //! with the `design` stage of `downto` and returns the name and the ports of the top unit.
-//! [`exchange`] gives the whole design as the exchange that `sc-frontend` lowers to Word IR, and
-//! [`word`] gives its Word IR from the `word` stage of `downto`. All run on a thread of their own,
-//! and a panic there is a [`Failure::Internal`].
+//! [`word`] gives the Word IR of the whole design, from the `word` stage of `downto`. Both run on a
+//! thread of their own, and a panic there is a [`Failure::Internal`].
 
-mod adapter;
 mod guard;
 mod lower;
 mod regions;
@@ -15,12 +13,10 @@ mod vhdl;
 use downto::SourceId;
 pub use downto::api::{Diagnostic, Severity};
 use downto::api::{ElabRequest, FIRST_BUNDLED_FILE, Session};
-use downto::design::Design;
 pub use downto::design::Mode;
 use downto::word::WordLimits;
 use sc_api::diag::Diagnostic as WordFault;
 pub use sc_frontend::cells::{BlackBox, Library};
-use sc_frontend::exchange::Exchange;
 pub use sc_frontend::ghdl::VhdlStd;
 use sc_word::{WModuleId, WordIr};
 use std::collections::BTreeSet;
@@ -124,6 +120,9 @@ pub struct Elaborated {
     pub notes: Vec<Note>,
     /// A warning for each entry of the black boxes that names nothing of the design.
     pub unused: Vec<WordFault>,
+    /// A note for each port of mode `in` or `out` that is on a pad wire and so is an `inout` port
+    /// of its module.
+    pub pads: Vec<WordFault>,
 }
 
 /// A remark on how a construct is lowered.
@@ -150,7 +149,10 @@ pub enum NoteKind {
     Ignored,
     /// A signal or variable has bits that nothing drives and that have no initial value.
     Undriven,
-    /// A static metavalue decides a comparison (IEEE 1076-2008 16.8.2.4.4).
+    /// Several drivers of a signal have one value.
+    Merged,
+    /// A static metavalue decides a comparison (IEEE 1076-2008 16.8.2.4.4), or the source asks
+    /// whether a bus that can be off is `'Z'`, which the hardware takes as driven.
     Comparison,
     /// A static metavalue becomes a number: the result of a function of a package, or the
     /// asynchronous value of a register.
@@ -173,13 +175,13 @@ pub enum Failure {
     /// Components or entities that stand for a library cell have none or do not fit it: the errors
     /// of [`sc_frontend::cells`].
     Cells(Vec<WordFault>),
-    /// A fault of this crate: its exchange breaks a rule of the format, or a part of the design has
-    /// no result and no reason.
-    Adapter(String),
+    /// Logic or a part of a port is on a pad wire, or two pads are on one: the errors of
+    /// [`sc_frontend::pads`], in the order of the sources.
+    Pads(Vec<WordFault>),
     /// The Word IR refuses an op, for example one that is too wide.
     Word(WordFault),
-    /// A fault inside the frontend, with the text of its panic, or no thread to run it on. It says
-    /// nothing about the sources.
+    /// A fault of `downto` or of this crate, which says nothing about the sources: the text of a
+    /// panic, a part of the design without a result and without a reason, or no thread to run on.
     Internal(String),
 }
 
@@ -215,7 +217,10 @@ pub fn elaborate(
     options: Options<'_>,
 ) -> Result<Top, Failure> {
     read(sources, options, |sources| {
-        let (design, findings) = design(sources, library, entity, options)?;
+        let report = session(sources, options.relaxed)?
+            .design(&request(library, entity, options)?)
+            .map_err(Failure::Request)?;
+        let (design, findings) = (report.design, without_error(report.diagnostics)?);
         let Some(top) = design.top else {
             return Err(Failure::Sources(findings));
         };
@@ -254,35 +259,15 @@ pub fn elaborate(
     })
 }
 
-/// The exchange of the design under the entity `entity` of `library`, with the conventions of
-/// the GHDL worker. The file id of a source is its position in `sources`, and the warnings and
-/// notes of `downto` are the diagnostics of the exchange.
-///
-/// # Errors
-///
-/// As for [`elaborate`]; [`Failure::Unsupported`] when the design uses a construct that is not
-/// mapped, and [`Failure::Adapter`] when the exchange breaks a rule of its format.
-pub fn exchange(
-    sources: &[Source<'_>],
-    library: &str,
-    entity: &str,
-    options: Options<'_>,
-) -> Result<Exchange, Failure> {
-    read(sources, options, |sources| {
-        let (design, findings) = design(sources, library, entity, options)?;
-        adapter::adapt(&design, sources, &findings)
-    })
-}
-
 /// The Word IR of the design under the entity `entity` of `library`, from the word stage of
-/// `downto` and without an exchange.
+/// `downto`.
 ///
 /// # Errors
 ///
 /// As for [`elaborate`]; [`Failure::Unsupported`] when `downto` refuses a part of the design or
 /// the design uses a construct that is not lowered, [`Failure::Cells`] when a component or an entity
-/// that stands for a library cell does not fit it, and [`Failure::Word`] when the Word IR refuses an
-/// op.
+/// that stands for a library cell does not fit it, [`Failure::Pads`] when logic is on a pad wire,
+/// and [`Failure::Word`] when the Word IR refuses an op.
 pub fn word(
     sources: &[Source<'_>],
     library: &str,
@@ -291,8 +276,7 @@ pub fn word(
 ) -> Result<Elaborated, Failure> {
     read(sources, options, |sources| {
         for source in sources {
-            adapter::offset(source.text.len())
-                .map_err(|e| Failure::Request(format!("{}: {e}", source.path)))?;
+            check_length(source.path, source.text.len())?;
         }
         let report = session(sources, options.relaxed)?
             .word(&request(library, entity, options)?, WordLimits::default())
@@ -314,6 +298,7 @@ pub fn word(
             findings,
             notes: lowered.notes,
             unused: lowered.unused,
+            pads: lowered.pads,
         })
     })
 }
@@ -359,17 +344,14 @@ fn read<T: Send>(
     })
 }
 
-/// The design without an error, with its warnings and notes.
-fn design(
-    sources: &[Source<'_>],
-    library: &str,
-    entity: &str,
-    options: Options<'_>,
-) -> Result<(Design, Vec<Finding>), Failure> {
-    let report = session(sources, options.relaxed)?
-        .design(&request(library, entity, options)?)
-        .map_err(Failure::Request)?;
-    Ok((report.design, without_error(report.diagnostics)?))
+/// Refuses a source whose places do not fit in the 32 bits that a place of the Word IR has.
+fn check_length(path: &str, bytes: usize) -> Result<(), Failure> {
+    match u32::try_from(bytes) {
+        Ok(_) => Ok(()),
+        Err(_) => Err(Failure::Request(format!(
+            "{path}: a source of {bytes} bytes, more than 32 bits can count"
+        ))),
+    }
 }
 
 /// What to elaborate: the entity with the generics of the options.
@@ -421,4 +403,20 @@ fn without_error(diagnostics: Vec<(Arc<str>, Diagnostic)>) -> Result<Vec<Finding
         return Err(Failure::Sources(findings));
     }
     Ok(findings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Failure, check_length};
+
+    #[test]
+    fn a_source_whose_places_need_more_than_32_bits_is_refused() {
+        assert_eq!(check_length("top.vhd", 0xffff_ffff), Ok(()));
+        assert_eq!(
+            check_length("top.vhd", 0x1_0000_0000),
+            Err(Failure::Request(
+                "top.vhd: a source of 4294967296 bytes, more than 32 bits can count".to_owned()
+            ))
+        );
+    }
 }

@@ -1,7 +1,9 @@
 //! The options: the language standard, the relaxed rules and the regions that are skipped; and
 //! the refusal of ports of mode `linkage`.
 
-use sc_downto::{Failure, Library, Mode, Options, Severity, Source, VhdlStd, elaborate, exchange};
+use sc_downto::{Failure, Library, Mode, Options, Severity, Source, VhdlStd, elaborate, word};
+
+use crate::word::print;
 
 fn work(text: &str) -> Source<'_> {
     Source {
@@ -45,7 +47,7 @@ fn only_the_standard_of_2008_is_read() {
     )];
     assert_eq!(Options::default().std, VhdlStd::Vhdl2008);
     assert!(elaborate(&sources, "work", "top", Options::default()).is_ok());
-    assert!(exchange(&sources, "work", "top", Options::default()).is_ok());
+    assert!(word(&sources, "work", "top", Options::default()).is_ok());
     for (std, year) in [(VhdlStd::Vhdl1993, 1993), (VhdlStd::Vhdl2019, 2019)] {
         let options = Options {
             std,
@@ -57,7 +59,7 @@ fn only_the_standard_of_2008_is_read() {
         ));
         let top = elaborate(&sources, "work", "top", options);
         assert_eq!(top, Err(failure.clone()));
-        let design = exchange(&sources, "work", "top", options);
+        let design = word(&sources, "work", "top", options);
         assert_eq!(design.err(), Some(failure));
     }
 }
@@ -125,15 +127,15 @@ fn a_region_is_skipped_and_a_diagnostic_after_it_keeps_its_place() {
 }
 
 #[test]
-fn the_exchange_has_nothing_of_a_region() {
-    let run = |text: &str| exchange(&[work(text)], "work", "top", SKIP).unwrap();
-    let mapped = run(&with_region(REGION, "'0'"));
-    // Spaces in the place of the region give the same exchange, places included.
+fn the_word_ir_has_nothing_of_a_region() {
+    let run = |text: &str| print(&word(&[work(text)], "work", "top", SKIP).unwrap().ir);
+    let lowered = run(&with_region(REGION, "'0'"));
+    // Spaces in the place of the region give the same Word IR, places included.
     let blank: String = REGION
         .bytes()
         .map(|b| if b == b'\n' { '\n' } else { ' ' })
         .collect();
-    assert_eq!(mapped, run(&with_region(&blank, "'0'")));
+    assert_eq!(lowered, run(&with_region(&blank, "'0'")));
 }
 
 #[test]
@@ -145,7 +147,7 @@ fn the_text_of_a_region_is_read_when_the_option_is_off() {
     let text = with_region(good, "'0'");
     refused(
         &text,
-        exchange(&[work(&text)], "work", "top", Options::default()),
+        word(&[work(&text)], "work", "top", Options::default()),
         &[(
             "translate_off directive: not in downto",
             "-- pragma translate_off",
@@ -175,7 +177,7 @@ fn a_directive_without_its_other_half_is_refused_in_every_source() {
             ),
         ]
     );
-    let result = exchange(&[work(&text)], "work", "top", SKIP);
+    let result = word(&[work(&text)], "work", "top", SKIP);
     refused(
         &text,
         result,
@@ -191,7 +193,7 @@ fn a_directive_in_a_string_is_text_and_one_in_a_block_comment_is_refused() {
     let text = "entity top is port (q : out bit); end; architecture a of top is
                   constant s : string(1 to 23) := \"-- pragma translate_off\";
                 begin q <= '1'; end;";
-    let run = |text: &str| exchange(&[work(text)], "work", "top", SKIP);
+    let run = |text: &str| word(&[work(text)], "work", "top", SKIP);
     assert!(run(text).is_ok());
     let block = "/* pragma translate_off */";
     let text = format!("{block} {text}");
@@ -217,7 +219,7 @@ fn a_linkage_port_of_the_top_unit_is_refused_at_the_port() {
         elaborate(&[work(text)], "work", "top", options),
         &want,
     );
-    refused(text, exchange(&[work(text)], "work", "top", options), &want);
+    refused(text, word(&[work(text)], "work", "top", options), &want);
 }
 
 #[test]
@@ -237,8 +239,8 @@ fn a_linkage_port_below_the_top_unit_is_refused_at_the_port() {
     let options = Options::default();
     refused(
         text,
-        exchange(&[work(text)], "work", "top", options),
-        &[(what, "x1"), (what, "x3"), (what, "x2")],
+        word(&[work(text)], "work", "top", options),
+        &[(what, "x1"), (what, "x2"), (what, "x3")],
     );
     // `elaborate` gives only the ports of the top unit.
     let top = elaborate(&[work(text)], "work", "top", options).unwrap();

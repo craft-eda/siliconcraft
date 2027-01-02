@@ -105,6 +105,9 @@
           certifaiger = self.packages.${pkgs.stdenv.hostPlatform.system}.certifaiger;
           lrat-trim = self.packages.${pkgs.stdenv.hostPlatform.system}.lrat-trim;
         };
+        # Aeneas with Charon, and the Lean of its library: they check the proof of `crates/sc-lrat`.
+        aeneas = pkgs.callPackage ./nix/aeneas.nix { };
+        lean-aeneas = pkgs.callPackage ./nix/lean-aeneas.nix { };
         # The manifest of the pinned workers: the slang worker, the GHDL worker and `yosys-abc`.
         sc-workers = pkgs.callPackage ./nix/sc-workers.nix {
           sc-slang-worker = self.packages.${pkgs.stdenv.hostPlatform.system}.sc-slang-worker;
@@ -320,6 +323,12 @@
           # The equivalence tools (slang driver, certifaiger with CaDiCaL and lrat-trim); the
           # Yosys and rIC3 are set above; the other reference tools stay in the `ref` shell.
           SC_EQUIV_TOOLS = "${self.packages.${pkgs.stdenv.hostPlatform.system}.equiv-tools}/equiv-tools.json";
+        });
+        # The default shell plus the tools of `cargo xtask lrat`: Aeneas with Charon (built from source,
+        # about half an hour) and the Lean of its library. Linux on x86-64 only.
+        proof = default.overrideAttrs (_: {
+          SC_AENEAS = self.packages.${pkgs.stdenv.hostPlatform.system}.aeneas;
+          SC_AENEAS_LEAN = self.packages.${pkgs.stdenv.hostPlatform.system}.lean-aeneas;
         });
         # The synth shell plus the recorder of the README demo (`cargo xtask screenshots`): VHS
         # (MIT, with ttyd and a headless Chromium) records a scripted terminal session, ffmpeg

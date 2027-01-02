@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Layer 3, see `xtask/layers.toml`. The certificate stage: the checker of a proof by cones (`cones`), which decides, with `solver` (CaDiCaL and lrat-trim as processes) and the reader `aiger`; and two checkers of witness circuits that only tests use, the split checker (`check`) and the judge of the pinned certifaiger (`certifaiger`). It raises no codes; `sc-equiv` maps its results.
+Layer 3, see `xtask/layers.toml`. The certificate stage: the checker of a proof by cones (`cones`), which decides, with `solver` (CaDiCaL as a process, its proofs checked by `sc-lrat`) and the reader `aiger`; and two checkers of witness circuits that only tests use, the split checker (`check`) and the judge of the pinned certifaiger (`certifaiger`). It raises no codes; `sc-equiv` maps its results.
 
 ## Rules
 
@@ -21,11 +21,12 @@ Layer 3, see `xtask/layers.toml`. The certificate stage: the checker of a proof 
 
 ## Dependency rule
 
-- This crate uses no workspace crate, dev-dependencies included (`closed` in `xtask/layers.toml`). `cargo xtask layers` fails on any workspace crate in its dependencies, and on any mention of another workspace crate in its code. Only `sc_equiv_cert` may appear as a workspace crate name in its sources.
+- This crate uses no workspace crate but `sc-lrat`, the formally proved checker of the proofs of the solver, dev-dependencies included (`closed` in `xtask/layers.toml`). `cargo xtask layers` fails on any other workspace crate in its dependencies, and on any mention of one in its code.
 - Do not open `crates/sc-frontend`, `crates/sc-synth`, `crates/sc-word`, `crates/sc-bit`, `crates/sc-check`, `crates/sc-sat` or `workers/`; its briefs contain no frontend, Word IR, Bit IR or synthesis code.
 
 ## Tests
 
+- `tests/it/process.rs`: the solver as a process, with a script in place of CaDiCaL: what counts as an answer.
 - `./dev cargo nextest run -p sc-equiv-cert` (an in-process DPLL stands in for the solver).
 - `./dev .#synth cargo nextest run -p sc-equiv-cert agree --run-ignored only`: agreement with the pinned certifaiger, real tools.
 - `agree.rs` also checks the certificates of the hold-constant sign-off fixtures (`hold-*.{model,witness}.aig`, recorded once): both checkers must accept each.

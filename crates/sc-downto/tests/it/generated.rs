@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 
 use sc_downto::{Failure, Options, Source, Unsupported, word};
 
-use crate::meaning::{Case, In, Out, Package, Path, bits, direct};
+use crate::meaning::{Case, In, Out, Package, bits, direct};
 
 /// What the generated functions use. `f0` to `fn` are beside them.
 const DECLARATIONS: &str = "
@@ -424,7 +424,6 @@ fn check(seeds: std::ops::Range<u64>) {
             b: In::Logic,
             range: None,
             values: [values, vec![0]],
-            paths: &[Path::Word],
         }
         .run();
     }

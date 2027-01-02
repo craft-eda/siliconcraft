@@ -6,7 +6,7 @@
 //! 1. The claims about one step, as pairs of literals of a graph that the checker builds.
 //! 2. The sections of the certificate about one step: every step of the proof is checked
 //!    (`proof`), by structure, truth tables, sums over GF(2), sums modulo `2^w`, and `CaDiCaL` with
-//!    lrat-trim for the rest (`cnf`).
+//!    `sc-lrat` for the rest (`cnf`).
 //! 3. The graph is read into the classes of the section (`closed`). A pair that meets is proved.
 //! 4. The reset phase: the same for each step that is not decided by the claims of 1.
 //!
@@ -20,7 +20,7 @@
 //! makes the claims that this is so after the reset phase and that a step keeps it. A claim that nothing
 //! proves for every state is made again for the states in which these facts hold.
 //!
-//! What is trusted beside this module and the solver with lrat-trim: the two files of the design,
+//! What is trusted beside this module and `sc-lrat`: the two files of the design,
 //! which the encoder writes.
 //!
 //! Parallel: the steps, the words and the solver calls. Serial: reading the files, the classes, the

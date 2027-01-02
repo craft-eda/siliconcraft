@@ -1,5 +1,5 @@
-//! The equivalence check with the real pinned tools: the certificate checker with `CaDiCaL` and
-//! lrat-trim.
+//! The equivalence check with the real pinned tools: the certificate checker with
+//! `CaDiCaL`.
 //!
 //! These tests need the tool manifest of `nix develop .#synth` (or `.#ref`), so they are
 //! `#[ignore]`: they show as skipped everywhere else, never as passed. Run them with
@@ -205,7 +205,7 @@ fn run_facts(dir: &tempfile::TempDir, faults: &[Fault]) -> Report {
     run_netlist_with_faults(&j, &runner(), &meter, &Rules::exact(), faults)
 }
 
-/// The solver answers claims, and lrat-trim checks its proofs.
+/// The solver answers claims, and `sc-lrat` checks its proofs.
 #[test]
 #[ignore = "needs the pinned tools of nix develop .#synth"]
 fn accepts_a_certificate_with_a_fact_that_the_solver_decides() {

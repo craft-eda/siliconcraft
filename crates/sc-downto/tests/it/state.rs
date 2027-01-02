@@ -8,7 +8,7 @@ use sc_word::WordIr;
 use std::fmt::Write as _;
 
 use crate::machine::Machine;
-use crate::word::{golden, of_frontend, ops, refused, run, top};
+use crate::word::{ops, refused, run, top};
 
 /// One step: the inputs that change and the outputs after it.
 type Step<'a> = (&'a [(&'a str, u64)], &'a [(&'a str, u64)]);
@@ -525,30 +525,6 @@ fn a_memory_in_a_record_is_an_array() {
         registers[1].contains("reg \"s.m[0:3][1:0]\"") && registers[1].ends_with("!array<4 x i2>"),
         "{registers:?}"
     );
-}
-
-/// The next state of a state that the type does not have is free, so the states that the machine
-/// can have are compared.
-#[test]
-fn the_recorded_state_machine_has_the_same_steps() {
-    let name = "fsm_enum";
-    let found = run(name, &of_frontend(&format!("vhdl/{name}.vhd")));
-    let recorded = golden(name);
-    let (mut a, mut b) = (Machine::new(&recorded), Machine::new(&found.ir));
-    let mut busy = 0;
-    for step in 0..400u64 {
-        let x = step.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40;
-        for machine in [&mut a, &mut b] {
-            machine.set("rst", u64::from(x % 16 == 0));
-            machine.set("start", x >> 4 & 1);
-            machine.set("done", x >> 5 & 1);
-            machine.set("clk", step & 1);
-            machine.step();
-        }
-        assert_eq!(a.get("busy"), b.get("busy"), "step {step}");
-        busy += a.get("busy");
-    }
-    assert!((20..380).contains(&busy), "{busy}");
 }
 
 /// The names of the registers and latches in their order.

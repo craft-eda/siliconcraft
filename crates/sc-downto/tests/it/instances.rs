@@ -8,9 +8,7 @@ use sc_word::{Bits, OpKind, StrId, WordIr};
 
 use crate::generated::Gen;
 use crate::machine::{Machine, to_text};
-use crate::word::{
-    HEAD, PORTS, check_refused, golden, notes, of_frontend, print, refused, run, same, top,
-};
+use crate::word::{HEAD, PORTS, check_refused, notes, print, refused, run, top};
 
 /// A pattern for inputs of these widths: all zeros, all ones, or random bits.
 pub(crate) fn pattern(round: u64, widths: &[u32]) -> Vec<Bits> {
@@ -70,20 +68,6 @@ pub(crate) fn tree(ir: &WordIr) -> Vec<String> {
         format!("{} [{}]", ir.module_name(m), all.join(", "))
     };
     ir.modules().into_iter().map(of).collect()
-}
-
-#[test]
-fn the_recorded_hierarchy_has_the_same_outputs() {
-    let found = run("hierarchy", &of_frontend("vhdl/hierarchy.vhd"));
-    same(&golden("hierarchy"), &found.ir);
-    assert_eq!(
-        tree(&found.ir),
-        [
-            "adder_leaf []",
-            "hierarchy [u0: adder_leaf, u1: adder_leaf]"
-        ]
-    );
-    assert_eq!(found.parameter_sets, []);
 }
 
 /// Each output is of another input, so that two that are swapped give other values.
@@ -730,7 +714,8 @@ fn a_copy_has_a_name_of_its_own() {
     assert_eq!(outputs.iter().map(to_text).collect::<Vec<_>>(), ["1110"]);
 }
 
-/// The names are those of the path through the exchange.
+/// A name starts with the labels of the blocks around it. That of a `for` generate has the number
+/// of the iteration, from 0.
 #[test]
 fn an_instance_has_the_names_of_the_blocks_around_it() {
     let text = format!(
@@ -896,9 +881,7 @@ fn a_port_map_without_a_form_is_refused_at_its_place() {
         library ieee; use ieee.std_logic_1164.all;
         entity wide is port (a : in std_ulogic_vector(2 downto 0);
           y : out std_ulogic_vector(2 downto 0)); end;
-        architecture rtl of wide is begin y <= a; end;
-        library ieee; use ieee.std_logic_1164.all;
-        entity pad is port (p : inout std_logic); end; architecture rtl of pad is begin end;";
+        architecture rtl of wide is begin y <= a; end;";
     let function = "function f (x : std_ulogic) return std_ulogic is begin return not x; end;";
     refused_with(
         leaf,
@@ -916,7 +899,8 @@ fn a_port_map_without_a_form_is_refused_at_its_place() {
             (
                 "signal s : std_logic;",
                 "l : entity work.leaf port map (a => clk, y => s); s <= a(0); q <= s;",
-                "signal `s` with several drivers @ s",
+                "signal `s` with several drivers, of which one is always on: the \
+                 assignment at top.vhd:811..821 and the port map at top.vhd:807..808 @ s",
             ),
             (
                 "",
@@ -939,14 +923,9 @@ fn a_port_map_without_a_form_is_refused_at_its_place() {
                 "attribute `keep` @ keep",
             ),
             (
-                "signal s : std_logic;",
-                "l : entity work.pad port map (s);",
-                "port of mode inout @ p",
-            ),
-            (
                 "",
                 "b : block port (p : inout std_ulogic); port map (p => q); begin end block;",
-                "port of mode inout @ p",
+                "port of mode inout of a block that is on no pad wire @ p",
             ),
             (
                 "",
@@ -967,7 +946,7 @@ fn a_port_map_without_a_form_is_refused_at_its_place() {
 fn every_unit_of_one_run_is_reported() {
     let leaf = "library ieee; use ieee.std_logic_1164.all;
         entity leaf is port (a : in std_ulogic; y : out std_ulogic); end;
-        architecture rtl of leaf is begin y <= a when a = '1' else 'Z'; end;
+        architecture rtl of leaf is begin y <= a and 'X'; end;
         library ieee; use ieee.std_logic_1164.all; use ieee.numeric_std.all;
         entity power is port (a : in unsigned(3 downto 0); y : out std_ulogic); end;
         architecture rtl of power is begin y <= '1' when 5 ** to_integer(a) = 5 else '0'; end;";
@@ -985,7 +964,7 @@ fn every_unit_of_one_run_is_reported() {
     assert_eq!(
         refused(&text, "top"),
         [
-            "three-state driver @ y <= a when a = '1' else 'Z';",
+            "operation on a metavalue @ a and 'X'",
             "exponentiation that is not static @ 5 ** to_integer(a)",
             "call of a user subprogram @ q",
             "call of a user subprogram @ v(1)",

@@ -7,7 +7,7 @@ use sc_api::diag::Diagnostic;
 /// An external tool of this slice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Tool {
-    /// The pinned certifaiger. The solver and the proof checker are beside its script.
+    /// The pinned certifaiger. The solver is beside its script.
     Certifaiger,
 }
 

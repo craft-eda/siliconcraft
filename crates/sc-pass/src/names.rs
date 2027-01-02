@@ -83,6 +83,7 @@ pub const PASS_NAMES: &[&str] = &[
     "remove_buffers",
     "rebuffer",
     "repair_hold",
+    "recover_buffers",
     "recover_area",
     "size_setup",
     "size_band",

@@ -1,11 +1,10 @@
-//! Word IR from the word stage of `downto`: modules, ports, names, places, signals and the forms
-//! of expressions, what is refused, and the recorded Word IR of `sc-frontend` by simulation.
-//! `meaning.rs` checks the operators.
+//! Word IR from the word stage of `downto`: modules, ports, names, places, signals, the forms of
+//! expressions, and what is refused. `meaning.rs` checks the operators, and `differential.rs` has
+//! the recorded cases.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use sc_downto::{Elaborated, Failure, Note, NoteKind, Options, Source, exchange, word};
-use sc_frontend::lower::{LowerOptions, lower};
+use sc_downto::{Elaborated, Failure, Note, NoteKind, Options, Source, word};
 use sc_word::{VerifyOptions, WordIr};
 use std::fmt::Write as _;
 use std::path::Path;
@@ -16,7 +15,7 @@ use crate::sim::{Difference, compare};
 pub(crate) const HEAD: &str =
     "library ieee; use ieee.std_logic_1164.all; use ieee.numeric_std.all;\n";
 
-fn try_run(name: &str, text: &str) -> Result<Elaborated, Failure> {
+pub(crate) fn try_run(name: &str, text: &str) -> Result<Elaborated, Failure> {
     let path = format!("{name}.vhd");
     let source = Source {
         library: "work",
@@ -65,102 +64,23 @@ pub(crate) fn of_frontend(path: &str) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
-pub(crate) fn golden(name: &str) -> WordIr {
-    let text = of_frontend(&format!("vhdl_word/{name}.word"));
+/// The Word IR that `text` is the text of.
+pub(crate) fn parse(text: &str) -> WordIr {
     let mut db = sc_db::Db::new();
-    sc_word::parse(&text, name, &mut db.begin()).unwrap().0
+    sc_word::parse(text, "test.word", &mut db.begin())
+        .unwrap()
+        .0
 }
 
-pub(crate) fn same(golden: &WordIr, found: &WordIr) {
+pub(crate) fn same(want: &WordIr, found: &WordIr) {
     let last = |ir: &WordIr| *ir.modules().last().unwrap();
-    let all = compare(golden, last(golden), found, last(found));
+    let all = compare(want, last(want), found, last(found));
     assert!(all.compared > 0);
-    let want = Difference {
+    let equal = Difference {
         compared: all.compared,
         ..Difference::default()
     };
-    assert_eq!(all, want, "{}", print(found));
-}
-
-#[test]
-fn a_recorded_case_has_the_same_outputs() {
-    for name in [
-        "alu_numeric_std",
-        "case_match",
-        "counter",
-        "for_generate",
-        "ignored_assert_after",
-        "subprograms",
-    ] {
-        let found = run(name, &of_frontend(&format!("vhdl/{name}.vhd")));
-        same(&golden(name), &found.ir);
-    }
-}
-
-/// The rule for the signals that a concurrent assignment waits for goes into the expressions of an
-/// indexed name, but not into those in the prefix of a selected name (IEEE 1076-2008 10.2), so
-/// `downto` refuses `rdata <= mem(i).data;`. With a signal for the element the rest is compared.
-#[test]
-fn the_recorded_memory_of_records_has_the_same_outputs() {
-    let name = "records_arrays";
-    let text = of_frontend(&format!("vhdl/{name}.vhd"));
-    let read = "rdata <= mem(to_integer(unsigned(raddr))).data;";
-    let all = refused(&text, name);
-    let want = "the process does not wait for raddr (DT0713) @ unsigned(raddr)";
-    assert_eq!(all, [want]);
-    let text = text
-        .replace(
-            read,
-            "row <= mem(to_integer(unsigned(raddr))); rdata <= row.data;",
-        )
-        .replace(
-            "signal mem : mem_t;",
-            "signal mem : mem_t; signal row : entry_t;",
-        );
-    same(&golden(name), &run(name, &text).ir);
-}
-
-/// The names and the values are those of the path through the exchange.
-#[test]
-fn both_paths_give_the_same_ports_and_values() {
-    let package = "package p is
-           type pair is record x : std_ulogic; n : unsigned(3 downto 0); end record;
-           type pairs is array (1 downto 0) of pair;
-           type rows is array (1 to 3) of std_ulogic_vector(0 to 2);
-           type colour is (red, green, blue);
-         end;";
-    for (ports, body) in [
-        (
-            "a : in pairs; \\B c\\ : in rows; one : in std_ulogic_vector(5 to 5); q : out pairs;
-             r : out rows; o : buffer std_ulogic_vector(5 to 5)",
-            "q <= (a(0), a(1)); r <= (\\B c\\(3), \\B c\\(1), others => \"010\"); o <= not one;",
-        ),
-        (
-            "a, b : in pair; i : in natural range 1 to 3; r : in rows; e : in colour;
-             q : out boolean; v : out std_ulogic_vector(0 to 2); w : out std_ulogic; c : out colour",
-            "q <= a = b or e > red; v <= r(i); w <= r(2)(i - 1);
-             c <= blue when e = red else green when i = 2 else e;",
-        ),
-        (
-            "n : in integer range -5 to 4; u : in unsigned(2 downto 0); k : out integer range -9 to 9;
-             m : out natural; b : out bit_vector(0 to 3)",
-            "k <= n * 2 when u(0) else abs n; m <= to_integer(u) mod 3 + 4;
-             b <= \"0011\" when u > 5 else \"0110\";",
-        ),
-    ] {
-        let text = format!(
-            "{HEAD}{package} {HEAD}use work.p.all; entity top is port ({ports}); end;
-             architecture rtl of top is begin {body} end;"
-        );
-        let source = Source {
-            library: "work",
-            path: "top.vhd",
-            text: &text,
-        };
-        let ex = exchange(&[source], "work", "top", Options::default()).unwrap();
-        let ex = lower(&ex, &LowerOptions::defaults(), None).unwrap();
-        same(&ex.ir, &run("top", &text).ir);
-    }
+    assert_eq!(all, equal, "{}", print(found));
 }
 
 #[test]
@@ -720,16 +640,6 @@ fn a_construct_without_a_form_is_named_at_its_place() {
     check_refused(&[
         (
             "",
-            "q <= a(0) when clk else 'Z';",
-            "three-state driver @ q <= a(0) when clk else 'Z';",
-        ),
-        (
-            "",
-            "b : block (clk = '1') begin q <= a(0); end block;",
-            "guarded block @ b",
-        ),
-        (
-            "",
             "process begin wait for 1 ns; q <= a(0); end process;",
             "the process waits for a time (DT0707) @ wait for 1 ns;",
         ),
@@ -750,7 +660,8 @@ fn a_construct_without_a_form_is_named_at_its_place() {
         (
             "signal s : std_logic;",
             "s <= clk; s <= a(0); q <= s;",
-            "signal `s` with several drivers @ s",
+            "signal `s` with several drivers, of which one is always on: the assignment at \
+             top.vhd:361..370 and the assignment at top.vhd:371..381 @ s",
         ),
         (
             "signal s, t : std_ulogic;",
@@ -761,6 +672,12 @@ fn a_construct_without_a_form_is_named_at_its_place() {
             "type r is record x : real; end record; signal s, t : r;",
             "s <= t;",
             "a physical or floating-point value is not static (DT0706) @ t",
+        ),
+        (
+            "signal m : std_ulogic_vector(0 to 3);",
+            "m(to_integer(u)) <= a(0); q <= m(0);",
+            "a target with an index that is not static is not lowered by this version of the stage \
+             (DT0700) @ m(to_integer(u))",
         ),
     ]);
 }
@@ -806,7 +723,6 @@ fn an_operation_without_a_form_is_named_at_its_place() {
             "choice of 'L' or 'H' without that of '0' or '1' \
              @ with a(0) select q <= '1' when 'H', '0' when others;",
         ),
-        ("", "q <= 'Z';", "'Z' where no three-state driver is @ 'Z'"),
         (
             "",
             "v <= to_x01z(a(3 downto 1) & 'Z');",
@@ -859,6 +775,32 @@ fn an_operation_without_a_form_is_named_at_its_place() {
             "q <= '1' when a'event else '0';",
             "an event is used without the level that the signal has after it, which gives an edge \
              its direction (DT0712) @ a'event",
+        ),
+    ]);
+}
+
+#[test]
+fn a_function_or_an_array_without_a_mapping_is_named_at_its_place() {
+    check_refused(&[
+        (
+            "",
+            "k <= find_leftmost(u, '1');",
+            "subprogram numeric_std.find_leftmost @ find_leftmost(u, '1')",
+        ),
+        (
+            "",
+            "v <= ieee.numeric_std_unsigned.\"+\"(a, a);",
+            "subprogram numeric_std_unsigned.\"+\" @ ieee.numeric_std_unsigned.\"+\"(a, a)",
+        ),
+        (
+            "type t is array (std_ulogic) of bit; constant x : t := \"011111111\";",
+            "q <= to_stdulogic(x(clk));",
+            "array indexed by std_ulogic @ x(clk)",
+        ),
+        (
+            "type t is array (std_ulogic range <>) of std_ulogic; signal x : t('0' to '1');",
+            "x <= (a(0), a(1)); q <= x(clk);",
+            "signal `x`: array indexed by std_ulogic @ x(clk)",
         ),
     ]);
 }
@@ -925,7 +867,6 @@ fn a_package_instance_beyond_the_limit_is_refused() {
 #[test]
 fn a_port_without_a_direction_or_bits_is_refused() {
     for (port, want) in [
-        ("p : inout std_ulogic", "port of mode inout @ p"),
         ("p : linkage std_ulogic", "port of mode linkage @ p"),
         ("p : in real", "signal `p`: floating type @ p"),
         ("p : in time", "signal `p`: physical type @ p"),

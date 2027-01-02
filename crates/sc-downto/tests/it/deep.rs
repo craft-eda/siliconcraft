@@ -1,6 +1,6 @@
 //! Sources that need more stack than the thread of the caller has.
 
-use sc_downto::{Options, Source, elaborate, exchange};
+use sc_downto::{Options, Source, elaborate, word};
 use std::fmt::Write as _;
 
 /// The stack that the standard library gives a thread.
@@ -60,9 +60,9 @@ fn elaborate_does_not_need_the_stack_of_the_caller() {
 }
 
 #[test]
-fn exchange_does_not_need_the_stack_of_the_caller() {
+fn word_does_not_need_the_stack_of_the_caller() {
     on_a_small_stack(|sources| {
-        let exchange = exchange(sources, "work", "top", Options::default()).unwrap();
-        assert_eq!(exchange.modules.len(), 1);
+        let found = word(sources, "work", "top", Options::default()).unwrap();
+        assert_eq!(found.ir.modules().len(), 1);
     });
 }

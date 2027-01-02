@@ -115,40 +115,65 @@ impl Proof {
     }
 
     /// The proof with every node read through `f`.
-    pub(crate) fn map(mut self, f: impl Fn(u32) -> u32) -> Proof {
+    pub(crate) fn map(self, f: impl Fn(u32) -> u32) -> Proof {
         let lit = |l: Lit| Lit::new(f(l.node()), l.is_compl());
-        for s in &mut self.steps {
-            (s.a, s.b) = (lit(s.a), lit(s.b));
-            if let Rule::Hash(g) = &mut s.by {
-                *g = f(*g);
-            }
+        Proof {
+            steps: self.steps.into_iter().map(|s| s.map(&f)).collect(),
+            cuts: self.cuts.into_iter().map(|c| c.map(&f)).collect(),
+            parities: self.parities.into_iter().map(|p| p.map(&f)).collect(),
+            words: self.words.into_iter().map(|w| w.map(&f)).collect(),
+            gates: self.gates.into_iter().map(|g| g.map(lit)).collect(),
         }
-        for c in &mut self.cuts {
-            let [a, b] = &mut c.gates;
-            for n in c.points.iter_mut().chain(a).chain(b) {
-                *n = f(*n);
-            }
+    }
+}
+
+impl Step {
+    /// The step with every node read through `f`. The number of its entry stays.
+    pub(crate) fn map(mut self, f: &impl Fn(u32) -> u32) -> Step {
+        let lit = |l: Lit| Lit::new(f(l.node()), l.is_compl());
+        (self.a, self.b) = (lit(self.a), lit(self.b));
+        if let Rule::Hash(g) = &mut self.by {
+            *g = f(*g);
         }
-        for p in &mut self.parities {
-            for e in &mut p.gates {
-                *e = e.map(&f);
-            }
-            for l in p.rest.iter_mut().flatten() {
-                *l = lit(*l);
-            }
+        self
+    }
+}
+
+impl Cut {
+    /// The cut with every node read through `f`.
+    pub(crate) fn map(mut self, f: &impl Fn(u32) -> u32) -> Cut {
+        let [a, b] = &mut self.gates;
+        for n in self.points.iter_mut().chain(a).chain(b) {
+            *n = f(*n);
         }
-        for l in self.gates.iter_mut().flatten() {
+        self
+    }
+}
+
+impl Parity {
+    /// The equations and the rest with every node read through `f`.
+    pub(crate) fn map(mut self, f: &impl Fn(u32) -> u32) -> Parity {
+        for e in &mut self.gates {
+            *e = e.map(f);
+        }
+        for l in self.rest.iter_mut().flatten() {
+            *l = Lit::new(f(l.node()), l.is_compl());
+        }
+        self
+    }
+}
+
+impl WordProof {
+    /// The word with every node read through `f`.
+    pub(crate) fn map(mut self, f: &impl Fn(u32) -> u32) -> WordProof {
+        let lit = |l: Lit| Lit::new(f(l.node()), l.is_compl());
+        for l in self.bits.iter_mut().flatten() {
             *l = lit(*l);
         }
-        for w in &mut self.words {
-            for l in w.bits.iter_mut().flatten() {
-                *l = lit(*l);
-            }
-            for a in &mut w.adders {
-                a.out = lit(a.out);
-                a.of = a.of.map(lit);
-                a.gate = f(a.gate);
-            }
+        for a in &mut self.adders {
+            a.out = lit(a.out);
+            a.of = a.of.map(lit);
+            a.gate = f(a.gate);
         }
         self
     }

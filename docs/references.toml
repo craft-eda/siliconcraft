@@ -1163,14 +1163,6 @@ url = "https://algs4.cs.princeton.edu/15uf/"
 title = "slice - Rust"
 url = "https://doc.rust-lang.org/std/primitive.slice.html#method.sort_unstable_by"
 
-[rustix-115]
-title = "rustix 1.1.5"
-url = "https://docs.rs/crate/rustix/1.1.5"
-
-[posix-mkfifo]
-title = "mkfifo"
-url = "https://pubs.opengroup.org/onlinepubs/9799919799/utilities/mkfifo.html"
-
 [kukimoto98]
 authors = ["Yuji Kukimoto", "Robert K. Brayton", "Prashant Sawkar"]
 title = "Delay-Optimal Technology Mapping by DAG Covering"
@@ -2138,6 +2130,26 @@ pages = "21:1-21:12"
 doi = "10.4230/LIPIcs.SAT.2023.21"
 url = "https://cca.informatik.uni-freiburg.de/papers/PollittFleuryBiere-SAT23.pdf"
 summary = "Presents lrat-trim, a checker that trims an LRAT proof from CaDiCaL and verifies it faster than the solver finds it. The equivalence check runs it on the proof of every SAT instance, and counts an instance only when the solver says unsatisfiable and the checker prints VERIFIED."
+
+[aeneas22]
+authors = ["Son Ho", "Jonathan Protzenko"]
+title = "Aeneas: Rust verification by functional translation"
+venue = "Proceedings of the ACM on Programming Languages"
+volume = "6(ICFP)"
+pages = "711-741"
+year = 2022
+doi = "10.1145/3547647"
+url = "https://arxiv.org/abs/2206.07185"
+summary = "Describes Aeneas, which translates safe Rust to pure functions of a proof assistant, so that a proof never speaks about memory. The source of the LRAT checker is translated to Lean by it, and the soundness theorem is stated over the result."
+
+[cake-lpr21]
+authors = ["Yong Kiam Tan", "Marijn J. H. Heule", "Magnus O. Myreen"]
+title = "cake_lpr: Verified Propagation Redundancy Checking in CakeML"
+venue = "Tools and Algorithms for the Construction and Analysis of Systems (TACAS 2021), LNCS"
+pages = "223-241"
+year = 2021
+doi = "10.1007/978-3-030-72013-1_12"
+summary = "A checker for LRAT and for a stronger proof system, verified down to the machine code with the CakeML compiler. The LRAT checker of the equivalence check follows its approach of a small proved core, and trusts more tools than it does."
 
 [lrat-trim-repo]
 authors = ["Armin Biere"]

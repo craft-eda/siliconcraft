@@ -196,7 +196,7 @@ fn sum_of_products(r: &mut Rng) -> Case {
     }
 }
 
-fn configs(r: &mut Rng) -> (ProveOpts, SharedOpts) {
+pub(crate) fn configs(r: &mut Rng) -> (ProveOpts, SharedOpts) {
     let opts = ProveOpts {
         sim_words: 1,
         budget: Budget::conflicts([0, 1, 2, 3, 5, 1000][r.below(6)]),

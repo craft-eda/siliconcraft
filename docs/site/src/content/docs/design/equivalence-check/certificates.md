@@ -14,7 +14,7 @@ The equivalence check writes what it claims to files, and a checker that shares 
 | Split checker | `sc_equiv_cert::check` | An oracle of the tests: decides whether a witness circuit proves a model, one claim at a time. |
 | certifaiger | the pinned tool, unmodified | An oracle of the tests: decides the same question with code that is not ours. |
 
-The certificate checker runs CaDiCaL for each question to a solver, and lrat-trim checks its proof. Both are the binaries beside the pinned certifaiger ([Equivalence tools](/design/equivalence-check/tools/)), so all three checkers of proofs trust one solver and one proof checker. No knob chooses a checker.
+The certificate checker and the split checker run CaDiCaL for each question to a solver, the binary beside the pinned certifaiger ([Equivalence tools](/design/equivalence-check/tools/)), and the formally proved checker [sc-lrat](/design/equivalence-check/lrat/) checks its proof in the same process. certifaiger runs the same CaDiCaL with lrat-trim. No knob chooses a checker.
 
 The two oracles judge a witness circuit, a joint invariant of the whole design. The tests turn a register map that the certificate checker accepted into such a witness for small designs, so an error in the argument for claims of one step shows there ([The certificate](/design/equivalence-check/cones/#the-certificate), "certifaiger as the oracle").
 
@@ -25,7 +25,7 @@ The two oracles judge a witness circuit, a joint invariant of the whole design. 
 | Result | Code |
 |---|---|
 | The certificate is not accepted | `EQV0006` |
-| CaDiCaL or lrat-trim cannot start, or exits in a way that is not documented | `EQV0009` |
+| CaDiCaL cannot start, or exits in a way that is not documented | `EQV0009` |
 | Stopped at the hang guard `equiv.time_s` | `EQV0010` |
 | The log or the work folder cannot be written | `EQV0013` |
 | The caller cancelled the job | `EQV0015` |
@@ -137,7 +137,7 @@ At one million latches the front end alone (building the check circuit, 226 MB) 
 
 ## The split checker
 
-`sc_equiv_cert::check` decides the same obligations as certifaiger [@certifaiger-repo] [@yu-cav21] for a model and a witness without constraint, justice and fairness sections, split into one claim per latch or property. The tests and other crates use it (`tests/it/sweep_cert.rs` of `sc-logic` checks the merges of three sweeps with it); no equivalence run does. It uses the `CaDiCaL` and lrat-trim of the pinned certifaiger (the links in its `bin/` directory), so both checkers trust the same solver and proof checker.
+`sc_equiv_cert::check` decides the same obligations as certifaiger [@certifaiger-repo] [@yu-cav21] for a model and a witness without constraint, justice and fairness sections, split into one claim per latch or property. The tests and other crates use it (`tests/it/sweep_cert.rs` of `sc-logic` checks the merges of three sweeps with it); no equivalence run does. It uses the `CaDiCaL` of the pinned certifaiger (the link in its `bin/` directory) and checks the proofs with [sc-lrat](/design/equivalence-check/lrat/), not with lrat-trim, so the two checkers share no proof checker.
 
 The witness maps to the model by certifaiger's rules: its first `MAPPING <n>` comment and the `n` lines `<witness literal> <model literal>` after it, else the `=<n>` names of its inputs and latches, else its first inputs and latches are the model's, in order. A malformed `MAPPING` comment, a pair that is not a positive input or latch literal of each side, or a literal mapped twice is refused, and so is an intervention mapping (an `INTERVENTION ` comment or `<n>` in a name); certifaiger reads some of these differently, and our witnesses have none. A property is a bad state, or an output of a file without bad states. With `K` the witness latches that the mapping shares:
 
@@ -149,9 +149,9 @@ The witness maps to the model by certifaiger's rules: its first `MAPPING <n>` co
 | `Base` | per witness property: it holds when every witness latch has its reset value | SAT |
 | `Inductive` | per witness property: it holds after one step from a state where every property holds | SAT with the cut hypothesis |
 
-Each obligation of certifaiger is an implication with one antecedent and a conjunction of the claims as consequent; the antecedents of `Reset` and `Transition` constrain distinct variables of `K` and are always satisfiable. So an obligation holds exactly when every claim holds. `Liveness`, `Decrease`, `Closure` and `Consistent` hold for a model without justice and fairness and are not checked. A claim counts as holding only when `CaDiCaL` answers unsatisfiable (exit 20) and lrat-trim verifies its LRAT proof (exit 20) [@lrat17] [@lrat-trim23], as in certifaiger's script. The proof goes through a named pipe from the solver to lrat-trim, so it is never held in memory or on disk.
+Each obligation of certifaiger is an implication with one antecedent and a conjunction of the claims as consequent; the antecedents of `Reset` and `Transition` constrain distinct variables of `K` and are always satisfiable. So an obligation holds exactly when every claim holds. `Liveness`, `Decrease`, `Closure` and `Consistent` hold for a model without justice and fairness and are not checked. A claim counts as holding only when `CaDiCaL` answers unsatisfiable (exit 20) and sc-lrat refutes the clauses of the claim with its LRAT proof [@lrat17]. The proof goes through a pipe from the solver to the checker, so it is never held in memory or on disk.
 
-The process solver, which the certificate checker uses too, creates the proof pipe with `rustix` on Linux. Version 1.1.5 does not expose FIFO creation on macOS [@rustix-115], so macOS uses the system `/usr/bin/mkfifo -m 600` utility [@posix-mkfifo], passed arguments directly without a shell. The pipe permits only owner reads and writes; creation failure stops the check. This avoids another dependency for one platform call. A safe FIFO creation API in `rustix` would remove the utility call.
+The process solver, which the certificate checker uses too, starts CaDiCaL with a pipe as its standard error output and `/dev/fd/2` as the name of the proof, so the proof needs no file and no named pipe. The assignment of a satisfiable question goes to a file, so the process reads one pipe and neither side can wait for the other. The clauses of the question go to [sc-lrat](/design/equivalence-check/lrat/) from memory. The CNF file is for CaDiCaL only.
 
 Extensions beyond certifaiger, which are logic outside any machine proof:
 

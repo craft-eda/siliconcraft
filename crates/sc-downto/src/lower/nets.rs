@@ -7,8 +7,10 @@ use sc_word::ValueId;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use super::drivers::Shared;
 use super::emit::{Place, is_meta};
 use super::shape::Shape;
+use super::state::is_store;
 use super::unit::{Body, id};
 use super::{R, Stop};
 use crate::NoteKind;
@@ -41,8 +43,8 @@ pub(super) struct Part {
 /// A placeholder of a part of what an item drives: the lowest bit in the data of the item.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Hole {
-    low: u32,
-    width: u32,
+    pub(super) low: u32,
+    pub(super) width: u32,
     pub(super) placeholder: ValueId,
 }
 
@@ -140,9 +142,10 @@ impl<'a> Body<'_, 'a> {
         cycles.filter_map(|n| n.checked_sub(id(exprs))).collect()
     }
 
-    /// Gives every driven bit a placeholder and lists them for each of the `count` drivers. A
-    /// signal in `cyclic` is cut where the reads of it begin and end, so that only a cycle through
-    /// the same bits stays.
+    /// Gives every driven bit a placeholder and lists them for each of the `count` drivers. Bits
+    /// with several drivers have one for each of them, and one more for what they give. A signal in
+    /// `cyclic` is cut where the reads of it begin and end, so that only a cycle through the same
+    /// bits stays.
     pub(super) fn close_nets(&mut self, cyclic: &BTreeSet<u32>, count: usize) -> R<Vec<Vec<Hole>>> {
         let mut holes = vec![Vec::new(); count];
         for object in 0..self.nets.len() {
@@ -160,46 +163,55 @@ impl<'a> Body<'_, 'a> {
             }
             let mut end = 0;
             let mut pieces = Vec::with_capacity(drivers.len());
-            let mut is_several = false;
-            for run in drivers {
-                if run.low < end {
-                    is_several = true;
-                    continue;
-                }
-                if run.low > end {
+            let mut count = 0;
+            while let Some(first) = drivers.get(count) {
+                if first.low > end {
                     pieces.push(Piece {
                         low: end,
-                        width: run.low - end,
+                        width: first.low - end,
                         value: None,
                     });
                 }
-                end = run.low + run.width;
-                let mut low = run.low;
-                // A store ends every cycle, and has a value for each of its registers.
-                let item = self.word.items.get(run.item);
-                let inner: Vec<u32> = if let Some(store) = item.filter(|i| assignment(i).is_none())
-                {
-                    let starts = self.starts(store).into_iter();
-                    starts.map(|low| run.low + low).collect()
-                } else if is_cut {
-                    cuts.range(run.low + 1..end).copied().collect()
-                } else {
-                    Vec::new()
-                };
-                for next in inner.into_iter().chain([end]) {
-                    let width = next - low;
-                    let placeholder = self.ops.undef(width, at)?;
+                // The drivers from here on that overlap, each with one before it.
+                let from = count;
+                let low = first.low;
+                end = low;
+                let mut inner = BTreeSet::new();
+                while let Some(run) = drivers.get(count).filter(|r| count == from || r.low < end) {
+                    let to = run.low + run.width;
+                    inner.extend([run.low, to]);
+                    // A store ends every cycle, and has a value for each of its registers.
+                    let item = self.word.items.get(run.item);
+                    if let Some(store) = item.filter(|i| is_store(i)) {
+                        inner.extend(self.starts(store).into_iter().map(|low| run.low + low));
+                    } else if is_cut {
+                        inner.extend(cuts.range(run.low + 1..to));
+                    }
+                    end = end.max(to);
+                    count += 1;
+                }
+                let inner: Vec<u32> = inner.into_iter().collect();
+                let of: Vec<(u32, u32)> = inner.windows(2).map(|w| (w[0], w[1] - w[0])).collect();
+                let several = self.parts(&drivers[from..count], &of, (&mut holes, at))?;
+                for ((low, width), mut of) in of.into_iter().zip(several) {
+                    let value = if let [(_, one)] = &*of {
+                        *one
+                    } else {
+                        let placeholder = self.ops.undef(width, at)?;
+                        self.shared.push(Shared {
+                            object: id(object),
+                            low,
+                            width,
+                            placeholder,
+                            drivers: std::mem::take(&mut of),
+                        });
+                        placeholder
+                    };
                     pieces.push(Piece {
                         low,
                         width,
-                        value: Some(placeholder),
+                        value: Some(value),
                     });
-                    holes[run.item].push(Hole {
-                        low: low - run.low,
-                        width,
-                        placeholder,
-                    });
-                    low = next;
                 }
             }
             if end < width {
@@ -210,14 +222,40 @@ impl<'a> Body<'_, 'a> {
                 });
             }
             if let Ok(Some(net)) = &mut self.nets[object] {
-                if is_several {
-                    let text = format!("signal `{}` with several drivers", net.name);
-                    self.log.report(at, text);
-                }
                 net.pieces = pieces;
             }
         }
         Ok(holes)
+    }
+
+    /// Gives each of the drivers a placeholder for each of the parts `of` that it drives, and the
+    /// drivers of each part with theirs. The parts are in order and without a gap, and a driver
+    /// begins and ends with one.
+    fn parts(
+        &mut self,
+        drivers: &[Run],
+        of: &[(u32, u32)],
+        (holes, at): (&mut [Vec<Hole>], Place<'a>),
+    ) -> R<Vec<Vec<(usize, ValueId)>>> {
+        let mut all = vec![Vec::new(); of.len()];
+        for run in drivers {
+            let first = of.partition_point(|(low, _)| *low < run.low);
+            let end = of.partition_point(|(low, _)| *low < run.low + run.width);
+            for k in first..end {
+                let (low, width) = of[k];
+                let placeholder = self.ops.undef(width, at)?;
+                holes[run.item].push(Hole {
+                    low: low - run.low,
+                    width,
+                    placeholder,
+                });
+                all[k].push((run.item, placeholder));
+            }
+        }
+        for of in &mut all {
+            of.sort_unstable_by_key(|d| d.0);
+        }
+        Ok(all)
     }
 
     /// The signal `id`, or its refusal at the use `at`.
@@ -250,11 +288,12 @@ impl<'a> Body<'_, 'a> {
         let last = net.pieces.partition_point(|p| p.low < end);
         let pieces: Vec<Piece> = net.pieces[first..last].to_vec();
         let mut parts = Vec::with_capacity(pieces.len());
+        self.off_wires((object, low, width), at)?;
         for piece in pieces.into_iter().rev() {
             let (from, to) = (low.max(piece.low), end.min(piece.low + piece.width));
             let value = match piece.value {
                 Some(value) => {
-                    let value = self.settled(value);
+                    let value = self.renamed(value);
                     self.ops.extract(value, from - piece.low, to - from, at)?
                 }
                 None => self.undriven(object, from, to)?,
@@ -268,13 +307,29 @@ impl<'a> Body<'_, 'a> {
         Ok(value)
     }
 
-    /// What a placeholder stands for, if that is known by now. A longer chain of names than this is
-    /// left to [`Body::settle`].
-    pub(super) fn settled(&self, mut value: ValueId) -> ValueId {
+    /// What a placeholder stands for, if that is known by now, also one of
+    /// [`Ops::only`](super::emit::Ops::only). A longer chain of names than this is left to
+    /// [`Body::settle`].
+    pub(super) fn settled(&self, value: ValueId) -> ValueId {
+        self.followed(value, true)
+    }
+
+    /// As [`Body::settled`], but a placeholder of [`Ops::only`](super::emit::Ops::only) stands for
+    /// itself, since the instances of the module have to see it.
+    fn renamed(&self, value: ValueId) -> ValueId {
+        self.followed(value, false)
+    }
+
+    fn followed(&self, mut value: ValueId, strips: bool) -> ValueId {
         const CHAIN: usize = 64;
         for _ in 0..CHAIN {
-            match self.replaced.get(&value) {
-                Some(next) => value = *next,
+            let target = self.ops.stripped(value);
+            let next = match target {
+                Some(_) if !strips => None,
+                _ => self.replaced.get(&value).copied().or(target),
+            };
+            match next {
+                Some(next) => value = next,
                 None => break,
             }
         }
@@ -335,17 +390,28 @@ impl<'a> Body<'_, 'a> {
         self.ops.done(done)
     }
 
-    /// Refuses the signals that drive only each other; `placeholder` is of one of them.
-    fn refuse_loop(&mut self, placeholder: ValueId) -> R<()> {
-        let is_it = |net: &&Net<'_>| net.pieces.iter().any(|p| p.value == Some(placeholder));
+    /// Refuses the signals that drive only each other; `placeholder` is in the chain of them.
+    pub(super) fn refuse_loop<T>(&mut self, placeholder: ValueId) -> R<T> {
         let nets = self.nets.iter().filter_map(|n| n.as_ref().ok()?.as_ref());
-        let at = nets.clone().find(is_it).map_or(self.home, |net| net.at);
+        let pieces = nets.flat_map(|net| net.pieces.iter().map(|p| (p.value, net.at)));
+        let of_signals: BTreeMap<Option<ValueId>, Place<'_>> = pieces.collect();
+        // A conversion between two signals has a placeholder too.
+        let mut at = Some(placeholder);
+        for _ in 0..self.replaced.len() {
+            if of_signals.contains_key(&at) {
+                break;
+            }
+            at = at.and_then(|v| self.replaced.get(&v).copied());
+        }
+        let at = of_signals.get(&at).copied().unwrap_or(self.home);
         self.refuse(at, "signal that is driven by nothing but itself")
     }
 }
 
 /// The last value of the chain from each key of `map`, or a key of a chain without an end.
-fn ends(map: &BTreeMap<ValueId, ValueId>) -> Result<BTreeMap<ValueId, ValueId>, ValueId> {
+pub(super) fn ends(
+    map: &BTreeMap<ValueId, ValueId>,
+) -> Result<BTreeMap<ValueId, ValueId>, ValueId> {
     let mut ends: BTreeMap<ValueId, ValueId> = BTreeMap::new();
     for &start in map.keys() {
         let mut path = Vec::new();
@@ -368,11 +434,12 @@ fn ends(map: &BTreeMap<ValueId, ValueId>) -> Result<BTreeMap<ValueId, ValueId>, 
     Ok(ends)
 }
 
-/// The data of an item that is an assignment to a signal or state of the unit.
-pub(super) fn assignment(item: &Item) -> Option<ExprId> {
+/// What the value of an item that stores nothing depends on, for a signal or state of the unit.
+pub(super) fn assignment(item: &Item) -> Vec<ExprId> {
     match (&item.target.of, &item.kind) {
-        (Driven::Global(_), _) => None,
-        (_, ItemKind::Assign { data }) => Some(*data),
-        _ => None,
+        (Driven::Global(_), _) => Vec::new(),
+        (_, ItemKind::Assign { data }) => vec![*data],
+        (_, ItemKind::Tristate { enable, data, .. }) => vec![*enable, *data],
+        _ => Vec::new(),
     }
 }

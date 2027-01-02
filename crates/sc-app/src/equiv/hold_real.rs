@@ -1,6 +1,6 @@
 //! The hold-constant sign-off cases with the real pinned tools: the gold RTL `hold_*` of
 //! `sc-equiv-rtl` against the hand-written netlists of `sc-equiv/tests/hold`, with the own
-//! certificate checker and its solver (`CaDiCaL`, lrat-trim). Every case is `Equivalent` with every
+//! certificate checker and its solver (`CaDiCaL`). Every case is `Equivalent` with every
 //! output bit proved.
 //!
 //! Needs the tool manifest of `nix develop .#synth`, so it is `#[ignore]`:

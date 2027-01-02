@@ -87,6 +87,17 @@ pub struct ViaParams {
     pub pattern: Option<String>,
 }
 
+/// The ways the two routing layers of a generate rule take their `ENCLOSURE` pairs, as the x and
+/// y enclosure of (bottom, top). The direction of a pair is free for each layer (LEF/DEF
+/// reference, `VIARULE GENERATE`), so there are four, in the order (as written, as written),
+/// (as written, turned), (turned, as written), (turned, turned). Turned swaps x and y.
+#[must_use]
+pub fn enclosure_choices(bottom: (Dbu, Dbu), top: (Dbu, Dbu)) -> [(Point, Point); 4] {
+    let both = |e: (Dbu, Dbu)| [Point { x: e.0, y: e.1 }, Point { x: e.1, y: e.0 }];
+    let (b, t) = (both(bottom), both(top));
+    [(b[0], t[0]), (b[0], t[1]), (b[1], t[0]), (b[1], t[1])]
+}
+
 /// `v` square microns (an `AREA` of a layer) in DBU squared at `dbu_per_um` DBU per micron,
 /// rounded to the nearest unit; `None` when it is not a finite area of a layout.
 #[must_use]
@@ -1060,6 +1071,20 @@ pub fn unhonoured_rule_warnings(lib: &Library) -> Vec<Diagnostic> {
 mod tests {
     use super::super::rules::{AreaEdgeLength, EolEnclosureNeed, SpanLengthTable};
     use super::*;
+
+    #[test]
+    fn the_four_enclosure_choices_turn_each_layer_by_itself() {
+        let p = |x, y| Point { x, y };
+        assert_eq!(
+            enclosure_choices((1, 2), (3, 4)),
+            [
+                (p(1, 2), p(3, 4)),
+                (p(1, 2), p(4, 3)),
+                (p(2, 1), p(3, 4)),
+                (p(2, 1), p(4, 3)),
+            ]
+        );
+    }
 
     fn params() -> ViaParams {
         ViaParams {

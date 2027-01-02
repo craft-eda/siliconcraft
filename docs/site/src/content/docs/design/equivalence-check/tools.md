@@ -5,9 +5,9 @@ description: The pinned external tools of the equivalence check, how they are bu
 
 The equivalence check uses external tools as separate processes and never links them. Every tool is pinned to an exact revision with a source hash in `nix/`.
 
-- A check runs CaDiCaL and lrat-trim: the [certificate checker](/design/equivalence-check/certificates/#which-checker-decides) asks the solver, and lrat-trim checks its proof. It takes both from the `bin/` directory of the pinned certifaiger.
+- A check runs CaDiCaL: the [certificate checker](/design/equivalence-check/certificates/#which-checker-decides) asks it, and our [LRAT checker](/design/equivalence-check/lrat/) checks its proof in the same process. CaDiCaL is the one in the `bin/` directory of the pinned certifaiger.
 - The slang worker reads the golden RTL. It is the worker of the frontend ([Worker processes](/design/platform/worker-processes/#the-slang-worker)), run in a mode that writes the AST of slang.
-- The tests also run certifaiger itself, the independent oracle for witness circuits, and the plain slang driver, which the AST of the worker is compared with (`cargo xtask equiv control`).
+- The tests also run certifaiger itself with CaDiCaL and lrat-trim, the independent oracle for witness circuits, and the plain slang driver, which the AST of the worker is compared with (`cargo xtask equiv control`).
 
 ## Pinned tools
 
@@ -30,7 +30,7 @@ The scripts of certifaiger call coreutils, sed and bash through `PATH`. The pack
 
 lrat-trim prints `0.2.1-rc2` for `--version`, whatever the revision after the release; that is the version the manifest holds. The install checks of `lrat-trim` and `equiv-tools` fail if the label and the binary (lrat-trim, CaDiCaL) differ.
 
-CaDiCaL writes an LRAT proof for each obligation and lrat-trim checks it, so an answer of the SAT solver is never taken on trust.
+In certifaiger, CaDiCaL writes an LRAT proof for each obligation and lrat-trim checks it, so an answer of the SAT solver is never taken on trust.
 
 The install check of the package runs `check` on three pairs of files in `nix/certifaiger-test/`: a model with its witness (accepted), the same model with a forged witness that claims an invariant that does not hold (rejected), and a model with no latch, as the combinational cases of the check produce, with its witness (accepted). Rebuilding the `certifaiger` derivation (`nix build .#certifaiger --rebuild`, the aiger and runlim tools cached) takes 7 seconds on an AMD Ryzen 7 7700 (16 threads), including the install check.
 
@@ -51,6 +51,6 @@ The manifest is set in `nix develop .#synth` and in `nix develop .#ref`. The equ
 
 `sc-app` implements the `Runner` of `sc-equiv`: `ProcessRunner::from_env` reads the manifest and compares the blake3 digest of every tool binary. A missing variable, an unreadable manifest or a digest that differs is `EQV0008`. The digest is that of the `check` script of certifaiger; the tools beside it are fixed by the read-only store path that the script lives in.
 
-The solver of `sc-equiv-cert` (`solver.rs`) starts one CaDiCaL and one lrat-trim for each question, with a cleared environment plus `LC_ALL=C` and no standard input. CaDiCaL writes its LRAT proof to a named pipe and lrat-trim reads it from there, so no proof is in memory or on disk. An answer counts only when CaDiCaL exits with 20 and lrat-trim exits with 20. Each question gets the time that is left to the hang guard `equiv.time_s` as the limit of the solver. The number of questions that run at once is `equiv.jobs`.
+The solver of `sc-equiv-cert` (`solver.rs`) starts one CaDiCaL for each question, with a cleared environment plus `LC_ALL=C` and no standard input. CaDiCaL writes its LRAT proof to a pipe and the [LRAT checker](/design/equivalence-check/lrat/) reads it from there in the process of the check, so no proof is in memory or on disk. An answer counts only when CaDiCaL exits with 20 and the checker refuted the clauses of the question. Each question gets the time that is left to the hang guard `equiv.time_s` as the limit of the solver. The number of questions that run at once is `equiv.jobs`.
 
 `JobMeter` ends a run when the kernel job is cancelled (`KRN0003`).

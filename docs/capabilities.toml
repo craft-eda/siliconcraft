@@ -382,7 +382,7 @@ need = "Tri-state and inout handling"
 reference = "Yosys tribuf"
 status = "in-progress"
 issues = [198, 1318]
-note = "Merge of several drivers exists; two enabled drivers with different data give a free value that `refine_undef` refines and records. Logic that reads or drives an inout port is refused."
+note = "Merge of several drivers exists; a bit in which two enabled drivers differ is a free value that `refine_undef` refines and records, and the other bits keep their value. Logic that reads or drives an inout port is refused."
 
 [[capability]]
 guide = "synthesis/elaboration#other-source-languages"
@@ -847,7 +847,7 @@ reference = "none"
 status = "in-progress"
 issues = [579, 605]
 own = true
-note = "`sc-equiv-cert` makes the claims of the equivalence check itself and repeats each step of the proof, with CaDiCaL and lrat-trim for what needs a solver. certifaiger is the independent oracle of its tests."
+note = "`sc-equiv-cert` makes the claims of the equivalence check itself and repeats each step of the proof, with CaDiCaL for what needs a solver and a formally proved checker (`sc-lrat`) for its proofs. certifaiger is the independent oracle of its tests."
 
 [[capability]]
 guide = "synthesis/equivalence-checking#fuzzing-the-flow"
@@ -1577,7 +1577,7 @@ need = "Downsize and swap to high Vt on slack; recover area and power only while
 reference = "rsz repair_timing -recover_power"
 status = "in-progress"
 issues = [206]
-note = "The phase `recovery` of `optimize` takes cells one size down per pass while the design rules of their nets hold and every setup endpoint keeps the margin of the setup repair; a part of a pass that the placed timer judges worse is taken back. It is on by default as the last phase of every preset (`opt.recovery.enabled`) and runs when `phases` names it. A design that meets its timing gives its slack above the margin away for area. No swap to a higher Vt, no leakage figure, sequential cells stay as they are."
+note = "The phase `recovery` of `optimize` takes cells one size down per pass while the design rules of their nets hold and every setup endpoint keeps the margin of the setup repair; a part of a pass that the placed timer judges worse is taken back. Before that it takes out the plain buffers whose removal leaves the setup figures, the design rules around them and the hold endpoints no worse on the placed timer (`opt.recovery.buffers`, on by default); buffers on the clock network, marked or named by a constraint stay. It is on by default as the last phase of every preset (`opt.recovery.enabled`) and runs when `phases` names it. A design that meets its timing gives its slack above the margin away for area. No swap to a higher Vt, no leakage figure, sequential cells stay as they are."
 
 [[capability]]
 guide = "placement/buffering-and-repair#restructuring-and-relocation"

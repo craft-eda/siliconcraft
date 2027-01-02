@@ -3,7 +3,7 @@
 //!
 //! A reader of RTL gives the nets of a module by number, with what its ports, the pins of its
 //! instances and its assignments put on them. It reads neither the exchange nor anything else of
-//! slang: the lowering of the exchange (`lower::module::wires`) and `sc-astli` use it.
+//! slang: the lowering of the exchange (`lower::module::wires`), `sc-astli` and `sc-downto` use it.
 
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -5740,6 +5740,7 @@ version = "0.0.0"
 dependencies = [
  "downto",
  "sc-api",
+ "sc-astli",
  "sc-core",
  "sc-db",
  "sc-frontend",
@@ -5796,7 +5797,7 @@ name = "sc-equiv-cert"
 version = "0.0.0"
 dependencies = [
  "rustc-hash 2.1.3",
- "rustix 1.1.6",
+ "sc-lrat",
  "serde_json",
  "tempfile",
 ]
@@ -6077,6 +6078,10 @@ dependencies = [
  "sc-sat",
  "sc-sim",
 ]
+
+[[package]]
+name = "sc-lrat"
+version = "0.0.0"
 
 [[package]]
 name = "sc-macro"
