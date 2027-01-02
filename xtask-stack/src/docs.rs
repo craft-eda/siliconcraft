@@ -35,8 +35,12 @@ pub enum Action {
     Serve,
 }
 
-/// Astro sends usage data unless told not to.
-const NO_TELEMETRY: &[(&str, &str)] = &[("ASTRO_TELEMETRY_DISABLED", "1")];
+/// The environment of the tools of the site. Astro sends usage data unless told not to. Node
+/// keeps compiled code, about 100 MB, in a folder of the temp directory that nothing removes.
+const SITE_ENV: &[(&str, &str)] = &[
+    ("ASTRO_TELEMETRY_DISABLED", "1"),
+    ("NODE_DISABLE_COMPILE_CACHE", "1"),
+];
 
 pub fn run(root: &Path, action: Action, cli: &Command) -> Result<()> {
     generate(root, cli)?;
@@ -47,7 +51,7 @@ pub fn run(root: &Path, action: Action, cli: &Command) -> Result<()> {
         Action::Generate => Ok(()),
         Action::Build => {
             xtask::prose::check(root)?;
-            cmd::run(
+            cmd::run_with(
                 "pnpm",
                 &[
                     "--dir",
@@ -56,18 +60,20 @@ pub fn run(root: &Path, action: Action, cli: &Command) -> Result<()> {
                     "--frozen-lockfile",
                     "--prefer-offline",
                 ],
+                None,
+                SITE_ENV,
             )?;
-            cmd::run("pnpm", &["--dir", &site, "test"])?;
+            cmd::run_with("pnpm", &["--dir", &site, "test"], None, SITE_ENV)?;
             run_bounded(
                 "pnpm",
                 &["--dir", &site, "build"],
-                NO_TELEMETRY,
+                SITE_ENV,
                 &Bounds::site_build(),
             )?;
             check_file_sizes(&site_dir(root).join("dist"), MAX_SITE_FILE_BYTES)
         }
         Action::Serve => {
-            cmd::run(
+            cmd::run_with(
                 "pnpm",
                 &[
                     "--dir",
@@ -76,8 +82,10 @@ pub fn run(root: &Path, action: Action, cli: &Command) -> Result<()> {
                     "--frozen-lockfile",
                     "--prefer-offline",
                 ],
+                None,
+                SITE_ENV,
             )?;
-            cmd::run_with("pnpm", &["--dir", &site, "dev"], None, NO_TELEMETRY)
+            cmd::run_with("pnpm", &["--dir", &site, "dev"], None, SITE_ENV)
         }
     }
 }
