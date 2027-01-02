@@ -29,16 +29,17 @@ The tables hold netlist and placement data. Extensions hold the data of the laye
 4. [Extension sections](/design/platform/extension-sections/): how the word and bit levels store data in a design and in checkpoints.
 5. [Worker processes](/design/platform/worker-processes/): solvers and front ends as separate processes.
 6. [SAT solving](/design/platform/sat-solving/): the solver trait for equivalence checks and sweeping.
-7. [Accepted command recovery](/design/platform/command-recovery/): explicit recovery of data, journal and allocator identity.
-8. [Flat netlist and recorded hierarchy](/design/platform/hierarchy-record/): the flat view for floorplan, placement and timing, and the hierarchy kept in the design.
-9. [Content identity](/design/platform/content-identity/): when two modules are one content, so synthesis and its checks work once per distinct module.
-10. [Scheduled benchmark runs](/design/platform/scheduled-benchmarks/): the corpus benchmark on a spot VM, merged through pull requests.
-11. [Phase recording](/design/platform/phase-recording/): the time of every step phase from the span layer.
-12. [Flow scripts](/design/platform/flow-scripts/): a flow as a script that runs commands in one process, and the core its front ends share.
-13. [Crate layering](/design/platform/crate-layering/): which crates read file formats and which may depend on them.
-14. [Pass tests](/design/platform/pass-tests/): a pass tested on IR text, with CHECK lines, a function check and a mutation for each case.
-15. [Example kit](/design/platform/example-kit/): the files the user guide runs on, where each comes from and how the release builds them.
-16. [Build cache](/design/platform/build-cache/): the mbx cache of the dev shell, and builds of agent worktrees as batch jobs on a host pool.
+7. [Bit-vector solving](/design/platform/bit-vector-solving/): the solver for bit-vector formulas, with a checked proof of each unsatisfiable answer.
+8. [Accepted command recovery](/design/platform/command-recovery/): explicit recovery of data, journal and allocator identity.
+9. [Flat netlist and recorded hierarchy](/design/platform/hierarchy-record/): the flat view for floorplan, placement and timing, and the hierarchy kept in the design.
+10. [Content identity](/design/platform/content-identity/): when two modules are one content, so synthesis and its checks work once per distinct module.
+11. [Scheduled benchmark runs](/design/platform/scheduled-benchmarks/): the corpus benchmark on a spot VM, merged through pull requests.
+12. [Phase recording](/design/platform/phase-recording/): the time of every step phase from the span layer.
+13. [Flow scripts](/design/platform/flow-scripts/): a flow as a script that runs commands in one process, and the core its front ends share.
+14. [Crate layering](/design/platform/crate-layering/): which crates read file formats and which may depend on them.
+15. [Pass tests](/design/platform/pass-tests/): a pass tested on IR text, with CHECK lines, a function check and a mutation for each case.
+16. [Example kit](/design/platform/example-kit/): the files the user guide runs on, where each comes from and how the release builds them.
+17. [Build cache](/design/platform/build-cache/): the mbx cache of the dev shell, and builds of agent worktrees as batch jobs on a host pool.
 
 ## Allocator
 
