@@ -55,8 +55,8 @@ craft-text = { path = "../crates/craft-text" }
 craft-kernel = { path = "../crates/craft-kernel" }
 craft-logic = { path = "../crates/craft-logic" }
 sc-libbuild = { path = "../crates/sc-libbuild" }
-craft-rckit = { path = "../crates/craft-rckit" }
-craft-rcx-rules = { path = "../crates/craft-rcx-rules" }
+sc-rckit = { path = "../crates/sc-rckit" }
+sc-rcx-rules = { path = "../crates/sc-rcx-rules" }
 sc-route = { path = "../crates/sc-route" }
 sc-saif = { path = "../crates/sc-saif" }
 sc-sdc = { path = "../crates/sc-sdc" }

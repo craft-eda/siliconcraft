@@ -1058,14 +1058,14 @@ dependencies = [
  "craft-api",
  "craft-core",
  "craft-mmap",
- "craft-rckit",
- "craft-rcx-rules",
  "divan",
  "hashbrown 0.17.1",
  "libm",
  "postcard",
  "proptest",
  "rayon",
+ "sc-rckit",
+ "sc-rcx-rules",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -1226,6 +1226,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-lit"
+version = "0.0.0"
+
+[[package]]
 name = "craft-logic"
 version = "0.0.0"
 dependencies = [
@@ -1235,12 +1239,12 @@ dependencies = [
  "craft-core",
  "craft-db",
  "craft-kernel",
+ "craft-lit",
  "craft-logic",
  "craft-sat",
  "craft-sim",
  "datatest-stable",
  "fc-cert",
- "sc-lit",
 ]
 
 [[package]]
@@ -1322,38 +1326,6 @@ dependencies = [
  "egui",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
-]
-
-[[package]]
-name = "craft-rckit"
-version = "0.0.0"
-dependencies = [
- "craft-api",
- "craft-rckit",
- "craft-rcmodel",
- "serde_json",
-]
-
-[[package]]
-name = "craft-rcmodel"
-version = "0.0.0"
-dependencies = [
- "divan",
- "proptest",
- "serde",
- "serde_json",
- "sha2",
-]
-
-[[package]]
-name = "craft-rcx-rules"
-version = "0.0.0"
-dependencies = [
- "craft-api",
- "craft-format",
- "proptest",
- "schemars 1.2.3",
- "serde",
 ]
 
 [[package]]
@@ -5802,8 +5774,6 @@ dependencies = [
  "craft-mmap",
  "craft-model",
  "craft-pass",
- "craft-rckit",
- "craft-rcx-rules",
  "craft-sat",
  "craft-testdata",
  "craft-text",
@@ -5849,6 +5819,8 @@ dependencies = [
  "sc-place",
  "sc-power",
  "sc-power-intent",
+ "sc-rckit",
+ "sc-rcx-rules",
  "sc-replay",
  "sc-route",
  "sc-routefmt",
@@ -6037,6 +6009,7 @@ dependencies = [
  "craft-format",
  "craft-frontend",
  "craft-kernel",
+ "craft-lit",
  "craft-pass",
  "craft-sat",
  "craft-testdata",
@@ -6049,7 +6022,6 @@ dependencies = [
  "sc-cmd-timing",
  "sc-dft",
  "sc-libbuild",
- "sc-lit",
  "sc-netlist-logic",
  "sc-opt",
  "sc-stil",
@@ -6069,6 +6041,7 @@ dependencies = [
  "craft-core",
  "craft-db",
  "craft-kernel",
+ "craft-lit",
  "craft-pass",
  "craft-sat",
  "craft-testdata",
@@ -6082,7 +6055,6 @@ dependencies = [
  "sc-floorplan",
  "sc-io",
  "sc-libbuild",
- "sc-lit",
  "sc-opt",
  "sc-size",
  "sc-synth",
@@ -6197,11 +6169,11 @@ dependencies = [
  "craft-core",
  "craft-db",
  "craft-kernel",
- "craft-rckit",
- "craft-rcmodel",
- "craft-rcx-rules",
  "rstar",
  "sc-drc",
+ "sc-rckit",
+ "sc-rcmodel",
+ "sc-rcx-rules",
 ]
 
 [[package]]
@@ -6246,8 +6218,8 @@ dependencies = [
  "craft-core",
  "craft-db",
  "craft-kernel",
- "craft-rcx-rules",
  "libm",
+ "sc-rcx-rules",
 ]
 
 [[package]]
@@ -6284,9 +6256,6 @@ dependencies = [
  "craft-format",
  "craft-lef",
  "craft-liberty",
- "craft-rckit",
- "craft-rcmodel",
- "craft-rcx-rules",
  "craft-testdata",
  "craft-text",
  "craft-verilog",
@@ -6296,12 +6265,11 @@ dependencies = [
  "rayon",
  "sc-bookshelf",
  "sc-io",
+ "sc-rckit",
+ "sc-rcmodel",
+ "sc-rcx-rules",
  "serde_json",
 ]
-
-[[package]]
-name = "sc-lit"
-version = "0.0.0"
 
 [[package]]
 name = "sc-macro"
@@ -6336,6 +6304,7 @@ dependencies = [
  "craft-core",
  "craft-db",
  "craft-kernel",
+ "craft-lit",
  "craft-pass",
  "craft-sat",
  "craft-testdata",
@@ -6347,7 +6316,6 @@ dependencies = [
  "sc-floorplan",
  "sc-io",
  "sc-libbuild",
- "sc-lit",
  "sc-opt",
  "sc-pins",
  "sc-place",
@@ -6426,6 +6394,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-rckit"
+version = "0.0.0"
+dependencies = [
+ "craft-api",
+ "sc-rckit",
+ "sc-rcmodel",
+ "serde_json",
+]
+
+[[package]]
+name = "sc-rcmodel"
+version = "0.0.0"
+dependencies = [
+ "divan",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "sc-rcx-rules"
+version = "0.0.0"
+dependencies = [
+ "craft-api",
+ "craft-format",
+ "proptest",
+ "schemars 1.2.3",
+ "serde",
+]
+
+[[package]]
 name = "sc-render"
 version = "0.0.0"
 dependencies = [
@@ -6459,7 +6459,6 @@ dependencies = [
  "craft-core",
  "craft-db",
  "craft-kernel",
- "craft-rcx-rules",
  "craft-sat",
  "dary_heap",
  "libm",
@@ -6469,6 +6468,7 @@ dependencies = [
  "sc-drc",
  "sc-gpu",
  "sc-grid",
+ "sc-rcx-rules",
  "sc-steiner",
  "serde",
 ]
@@ -6593,6 +6593,7 @@ dependencies = [
  "craft-core",
  "craft-db",
  "craft-kernel",
+ "craft-lit",
  "craft-logic",
  "craft-pass",
  "craft-prove",
@@ -6610,7 +6611,6 @@ dependencies = [
  "sc-dft",
  "sc-io",
  "sc-libbuild",
- "sc-lit",
  "sc-power-intent",
  "sc-synth",
  "sc-timing",
@@ -6654,8 +6654,6 @@ dependencies = [
  "craft-core",
  "craft-db",
  "craft-kernel",
- "craft-rckit",
- "craft-rcx-rules",
  "craft-testdata",
  "craft-text",
  "craft-verilog",
@@ -6666,6 +6664,8 @@ dependencies = [
  "sc-grid",
  "sc-io",
  "sc-libbuild",
+ "sc-rckit",
+ "sc-rcx-rules",
  "sc-sdf",
  "sc-steiner",
  "serde_json",
@@ -9002,8 +9002,6 @@ dependencies = [
  "craft-lef",
  "craft-liberty",
  "craft-logic",
- "craft-rckit",
- "craft-rcx-rules",
  "craft-sat",
  "craft-tcl",
  "craft-testdata",
@@ -9035,6 +9033,8 @@ dependencies = [
  "sc-grid",
  "sc-io",
  "sc-libbuild",
+ "sc-rckit",
+ "sc-rcx-rules",
  "sc-route",
  "sc-routefmt",
  "sc-saif",

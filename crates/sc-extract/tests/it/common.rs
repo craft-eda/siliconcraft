@@ -13,8 +13,8 @@ use craft_db::library::{
 };
 use craft_db::{Db, LibSet, LoadedLib, Seg};
 use craft_kernel::Job;
-use craft_rcx_rules::Rules;
 use sc_extract::extract;
+use sc_rcx_rules::Rules;
 
 pub const M1: LayerId = LayerId::new(0);
 pub const V1: LayerId = LayerId::new(1);
@@ -38,8 +38,8 @@ pub fn pt(x: i32, y: i32) -> Point {
 }
 
 pub fn rules() -> Rules {
-    let data = include_bytes!("../../../craft-rcx-rules/data/sky130hd-rcx_patterns.rules");
-    craft_rcx_rules::read(data, "sky130hd").unwrap().0
+    let data = include_bytes!("../../../sc-rcx-rules/data/sky130hd-rcx_patterns.rules");
+    sc_rcx_rules::read(data, "sky130hd").unwrap().0
 }
 
 /// [`metal_of`] with the fourth metal.
@@ -395,13 +395,13 @@ pub fn far_um(rules: &Rules) -> f64 {
     rules
         .tables
         .iter()
-        .filter(|t| t.context != craft_rcx_rules::Context::ResOver)
+        .filter(|t| t.context != sc_rcx_rules::Context::ResOver)
         .flat_map(|t| t.rows.iter().map(|r| r.dist_um))
         .fold(0.0, f64::max)
 }
 
 /// The fringe and coupling of the side of a wire with no neighbour (the last row).
-pub fn side_c(rules: &Rules, metal: u8, ctx: craft_rcx_rules::Context, width_um: f64) -> f64 {
+pub fn side_c(rules: &Rules, metal: u8, ctx: sc_rcx_rules::Context, width_um: f64) -> f64 {
     let r = rules.lookup(metal, ctx, width_um, far_um(rules)).unwrap();
     r.fringe + r.coupling
 }

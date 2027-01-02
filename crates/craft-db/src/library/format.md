@@ -192,7 +192,7 @@ count of its layer; a fixed via with masks on some of its cuts only; a shift sta
 layer or with a layer out of range; and a macro shift list out of range or not ascending. It
 allocates nothing by a count of the file.
 
-`Library.rcx_rules` holds the extraction pattern tables of the technology (`craft_rcx_rules::Rules`,
+`Library.rcx_rules` holds the extraction pattern tables of the technology (`sc_rcx_rules::Rules`,
 the `OpenRCX` rules file read by the build), or `None`. The tables are stored as read (header,
 section counts, tables and rows; floats by their bits) and the lookup index is built again on
 load. `Library::rcx_rules` returns them with no further parsing. `validate` rejects tables

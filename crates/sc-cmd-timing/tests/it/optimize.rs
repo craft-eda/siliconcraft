@@ -58,7 +58,7 @@ fn run(
 ) {
     let path = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join(CASE);
     let file = std::fs::read_to_string(&path).unwrap();
-    let case = sc_lit::Case::parse(&file).unwrap();
+    let case = craft_lit::Case::parse(&file).unwrap();
     let base = path.parent().unwrap();
     let read = || NetlistText::read(&case.input, path.to_str().unwrap(), base).unwrap();
     let before = read().print().unwrap();

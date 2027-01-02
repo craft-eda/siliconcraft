@@ -41,7 +41,7 @@ craft-frontend = { path = "../craft-frontend", features = ["testing"] }
 sc-opt = { path = "../sc-opt", features = ["testing"] }
 sc-synth = { path = "../sc-synth", features = ["testing"] }
 sc-libbuild = { path = "../sc-libbuild" }
-sc-lit = { path = "../sc-lit" }
+craft-lit = { path = "../craft-lit" }
 craft-testdata = { path = "../craft-testdata" }
 datatest-stable = "0.3.3"
 tempfile = "3.27.0"

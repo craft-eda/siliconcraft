@@ -17,8 +17,8 @@ craft-format = { path = "../craft-format" }
 sc-bookshelf = { path = "../sc-bookshelf" }
 sc-io = { path = "../sc-io" }
 craft-lef = { path = "../craft-lef" }
-craft-rckit = { path = "../craft-rckit" }
-craft-rcx-rules = { path = "../craft-rcx-rules" }
+sc-rckit = { path = "../sc-rckit" }
+sc-rcx-rules = { path = "../sc-rcx-rules" }
 craft-liberty = { path = "../craft-liberty" }
 craft-text = { path = "../craft-text" }
 craft-verilog = { path = "../craft-verilog" }
@@ -34,8 +34,8 @@ serde_json = { workspace = true }
 testing = ["craft-liberty/testing"]
 
 [dev-dependencies]
-craft-rckit = { path = "../craft-rckit", features = ["testing"] }
-craft-rcmodel = { path = "../craft-rcmodel" }
+sc-rckit = { path = "../sc-rckit", features = ["testing"] }
+sc-rcmodel = { path = "../sc-rcmodel" }
 sc-io = { path = "../sc-io" }
 craft-testdata = { path = "../craft-testdata" }
 craft-liberty = { path = "../craft-liberty", features = ["testing"] }

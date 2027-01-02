@@ -172,7 +172,7 @@ fn judge(row: &[(usize, f64)], truth: &[(usize, f64)]) -> (usize, f64, f64, f64)
 /// extraction of every net that is not in `clock_nets`.
 fn truth_of(
     o: &Options,
-    rules: &craft_rcx_rules::Rules,
+    rules: &sc_rcx_rules::Rules,
     clock_nets: &BTreeSet<NetId>,
     job: &Job,
 ) -> Result<Vec<(usize, f64)>> {
@@ -235,7 +235,7 @@ fn in_pool<T: Send>(threads: usize, f: impl FnOnce() -> Result<T, String> + Send
 /// The extraction of every net of the design.
 fn extract_all(
     snap: &craft_db::Snapshot,
-    rules: &craft_rcx_rules::Rules,
+    rules: &sc_rcx_rules::Rules,
     job: &Job,
 ) -> Result<Vec<(NetId, craft_db::RcNet)>> {
     let g = snap
@@ -311,7 +311,7 @@ fn print_split(name: &str, rows: &[&Split]) {
 /// same over the nets the drop test takes (`every`).
 fn split(
     snap: &craft_db::Snapshot,
-    rules: &craft_rcx_rules::Rules,
+    rules: &sc_rcx_rules::Rules,
     clock_nets: &BTreeSet<NetId>,
     table: &TableWire,
     every: u32,
@@ -613,7 +613,7 @@ pub fn run(o: &Options) -> Result<()> {
     let snap = db.snapshot();
     let d = &snap.design;
     let bytes = std::fs::read(&o.rules)?;
-    let (rules, _) = craft_rcx_rules::read(&bytes, &o.rules.display().to_string())
+    let (rules, _) = sc_rcx_rules::read(&bytes, &o.rules.display().to_string())
         .map_err(|e| anyhow!("rules: {e:?}"))?;
     let clock_nets: BTreeSet<NetId> = sc_ctree::ClockTreeRecord::of(d)
         .map(sc_ctree::ClockTreeRecord::clock_nets)

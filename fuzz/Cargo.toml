@@ -27,8 +27,8 @@ craft-word = { path = "../crates/craft-word", features = ["testing"] }
 sc-spef = { path = "../crates/sc-spef" }
 sc-saif = { path = "../crates/sc-saif" }
 craft-wave = { path = "../crates/craft-wave" }
-craft-rcmodel = { path = "../crates/craft-rcmodel" }
-craft-rcx-rules = { path = "../crates/craft-rcx-rules" }
+sc-rcmodel = { path = "../crates/sc-rcmodel" }
+sc-rcx-rules = { path = "../crates/sc-rcx-rules" }
 sc-tiles = { path = "../crates/sc-tiles", default-features = false }
 
 [[bin]]

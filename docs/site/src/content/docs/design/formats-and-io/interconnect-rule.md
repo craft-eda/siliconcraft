@@ -527,11 +527,11 @@ The size of these errors is in the file `ACCURACY.md` of [craft-eda/open-tech](h
 
 ## In the code
 
-`craft_rcmodel::rule`. What depends on the file only is made once for a corner: curves with their slopes, ratios, reaches. What depends on a wire and its neighbours is made once for that wire, a pair of planes when it is first asked for. A piece then takes the weights, and one short curve for each term of its crossing wires. Metal by its rectangles is put in order once: with `Rule::next_metal` for all pieces of a wire in a window, else for each piece.
+`sc_rcmodel::rule`. What depends on the file only is made once for a corner: curves with their slopes, ratios, reaches. What depends on a wire and its neighbours is made once for that wire, a pair of planes when it is first asked for. A piece then takes the weights, and one short curve for each term of its crossing wires. Metal by its rectangles is put in order once: with `Rule::next_metal` for all pieces of a wire in a window, else for each piece.
 
 The functions named here are helps of this crate and no part of the rule; another reader need not have them. `Rule::plates`: the height between the metals of two layers, and `e0 / sum(t / permittivity)` over what is between them, the top linings of the lower one included, with `e0 = 0.0088541878128 fF/um`. `Rule::next_reach`, `Rule::second_reach`, `Rule::third_reach`, `Rule::end_reach` and `Rule::ahead_reach` say how far from a wire a caller has to look for metal, and `Around::needs_third` whether it has to look for the third layer.
 
-`cargo bench -p craft-rcmodel` measures a question on the made-up file.
+`cargo bench -p sc-rcmodel` measures a question on the made-up file.
 
 ## What would change it
 

@@ -21,9 +21,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use craft_core::geom::{Dbu, Rect};
 use craft_core::id::NetId;
 use craft_db::{Design, RouteKind, SegsByLayer};
-use craft_rcx_rules::{Context, Rules};
 use rstar::{AABB, RTree, RTreeObject};
 use sc_drc::extract::seg_rect_at;
+use sc_rcx_rules::{Context, Rules};
 
 use crate::diag::DiagEntry;
 use crate::network::{Graph, Wire};

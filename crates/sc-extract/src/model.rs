@@ -1,6 +1,6 @@
 //! The interface of a wire model that knows whole neighbourhoods.
 //!
-//! The pattern tables ([`craft_rcx_rules::Rules`]) look up each side of a wire alone and know only
+//! The pattern tables ([`sc_rcx_rules::Rules`]) look up each side of a wire alone and know only
 //! which metal is above and below. A [`WireModel`] is asked for a straight piece of wire with
 //! both neighbours and the wires that cross below and above at once, and gives the coupling to
 //! each of them. [`crate::extract_model`] cuts the wires, asks the model and shares the answers
@@ -13,7 +13,7 @@
 
 use std::sync::{Mutex, PoisonError};
 
-pub use craft_rcmodel::rule::Rect as Shape;
+pub use sc_rcmodel::rule::Rect as Shape;
 
 pub use crate::file_model::Scratch;
 

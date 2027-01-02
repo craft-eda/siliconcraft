@@ -3,10 +3,10 @@
 use std::sync::Arc;
 
 use craft_api::diag::Diagnostic;
-use craft_rckit::Corner;
-use craft_rckit::expected::{Design, NoMean, Tracks};
-use craft_rckit::metals::{Break, Metal, metals};
-use craft_rckit::vias::Stacks;
+use sc_rckit::Corner;
+use sc_rckit::expected::{Design, NoMean, Tracks};
+use sc_rckit::metals::{Break, Metal, metals};
+use sc_rckit::vias::Stacks;
 use serde::{Deserialize, Serialize};
 
 use super::format::LibraryError;

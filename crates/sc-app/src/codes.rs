@@ -1840,14 +1840,14 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[craft_wave::codes::CODES],
         },
         CrateCodes {
-            krate: "craft-rckit",
+            krate: "sc-rckit",
             about: "The reader of interconnect model files (`RCM`).",
-            codes: &[craft_rckit::CODES],
+            codes: &[sc_rckit::CODES],
         },
         CrateCodes {
-            krate: "craft-rcx-rules",
+            krate: "sc-rcx-rules",
             about: "The OpenRCX rules reader (`RCX`).",
-            codes: &[craft_rcx_rules::codes::CODES],
+            codes: &[sc_rcx_rules::codes::CODES],
         },
         CrateCodes {
             krate: "sc-extract",

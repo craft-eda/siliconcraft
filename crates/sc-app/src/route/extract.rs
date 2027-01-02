@@ -15,7 +15,7 @@ use craft_db::library::RcModel;
 use craft_db::library::model::LayerKind;
 use craft_format::IO0002;
 use craft_kernel::Ctx;
-use craft_rcx_rules::Rules;
+use sc_rcx_rules::Rules;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -295,7 +295,7 @@ fn model_layers(
 /// A model, the name in it of each metal from metal 1, the metal of each library layer and the
 /// temperature.
 struct ModelSource {
-    corner: std::sync::Arc<craft_rckit::Corner>,
+    corner: std::sync::Arc<sc_rckit::Corner>,
     names: Vec<String>,
     numbers: Vec<Option<u8>>,
     temp_c: f64,
@@ -309,7 +309,7 @@ impl ModelSource {
         let bytes = std::fs::read(path)
             .map_err(|e| Diagnostic::new(IO0002, format!("cannot read {path}: {e}")))?;
         let corner = p.model_corner.as_deref().unwrap_or_default();
-        let corner = craft_rckit::Corner::read(path, &bytes, corner, &[])?;
+        let corner = sc_rckit::Corner::read(path, &bytes, corner, &[])?;
         drop(bytes);
         let layers: Vec<(&str, bool)> = libs
             .layers()
@@ -533,7 +533,7 @@ pub(super) fn rules_of<'a>(
     if let Some(path) = file {
         let bytes = std::fs::read(path)
             .map_err(|e| Diagnostic::new(IO0002, format!("cannot read {path}: {e}")))?;
-        let (rules, notes) = match craft_rcx_rules::read(&bytes, path) {
+        let (rules, notes) = match sc_rcx_rules::read(&bytes, path) {
             Ok(r) => r,
             Err(d) => return Err(fail(ctx, d, "reading the OpenRCX rules")),
         };
@@ -646,7 +646,7 @@ impl Command<Ctx> for ExtractCmd {
 io.read_placed_def -def crates/sc-io/testdata/def/sky130_flat.def -label place
 route.global -tile_um 6.9 -min_layer met1 -max_layer met5 -label global
 route.detailed -label detailed
-route.extract -rules crates/craft-rcx-rules/data/sky130hd-rcx_patterns.rules -label extract
+route.extract -rules crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules -label extract
 ",
             ),
         ]})
@@ -738,7 +738,7 @@ mod tests {
         Rules::from_tables(
             count,
             false,
-            craft_rcx_rules::SectionCounts::default(),
+            sc_rcx_rules::SectionCounts::default(),
             Vec::new(),
         )
     }

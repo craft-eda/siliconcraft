@@ -1,7 +1,7 @@
 //! The pass tests on IR text for the passes of this crate: one test for each case file under
 //! `tests/passes/`, named by its path (`datatest-stable`, its own process because of the
 //! harness). The case format, the checker and the blessing are the ones of `sc-synth`
-//! (`sc-lit`; page "Writing pass tests"); only the hosts differ (`tests/support/`).
+//! (`craft-lit`; page "Writing pass tests"); only the hosts differ (`tests/support/`).
 //!
 //! A `.sw` case is a Word IR text whose `RUN:` line is `word(lower),bit(datapath)`
 //! (`run_datapath` of `tests/support/datapath_host.rs`): the lowering marks the adders and the pass chooses
@@ -47,10 +47,10 @@ mod late_cofactor_host;
 mod case_checks;
 
 use case_checks::{bit_same_function, failure, lib_set, read_failure};
+use craft_lit::{Case, Failure, Outcome, run_case};
 use datapath_host::run_datapath;
 use datatest_stable::Utf8Path;
 use late_cofactor_host::run_late;
-use sc_lit::{Case, Failure, Outcome, run_case};
 use sc_opt::hooks::{DatapathFault, Fault, LateCofactorFault, RelaxFault, TreeFault};
 use sc_synth::host::{BitText, WordText};
 

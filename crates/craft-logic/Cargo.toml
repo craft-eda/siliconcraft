@@ -21,7 +21,7 @@ craft-bit = { path = "../craft-bit" }
 craft-api = { path = "../craft-api" }
 craft-core = { path = "../craft-core" }
 craft-kernel = { path = "../craft-kernel" }
-sc-lit = { path = "../sc-lit" }
+craft-lit = { path = "../craft-lit" }
 craft-sat = { path = "../craft-sat" }
 craft-sim = { path = "../craft-sim" }
 

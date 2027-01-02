@@ -11,7 +11,7 @@ The ending of its name is `.fmodel`. No reader goes by it.
 
 A file discloses its process. Who may not give away the process may not give away the file. No file of a real technology is in this repository.
 
-`craft-rcmodel` has the types, the reader, the checks and the writer. It depends on no other crate of this project, so that a tool that makes such files can use its writer alone. Making the patterns needs a field solver and is not part of this project. `craft-rckit` turns faults of a file into diagnostics and makes one corner ready for the commands.
+`sc-rcmodel` has the types, the reader, the checks and the writer. It depends on no other crate of this project, so that a tool that makes such files can use its writer alone. Making the patterns needs a field solver and is not part of this project. `sc-rckit` turns faults of a file into diagnostics and makes one corner ready for the commands.
 
 ## Keys
 
@@ -240,9 +240,9 @@ Shapes of one group that touch are one conductor without a wall. Shapes of two g
 
 ## Evidence
 
-- `crates/craft-rcmodel/tests/data/made-up.json` is a small file with all parts of the format, in made-up numbers. The writer gives it back byte for byte.
+- `crates/sc-rcmodel/tests/data/made-up.json` is a small file with all parts of the format, in made-up numbers. The writer gives it back byte for byte.
 - The reader, the writer and the checks share one list of keys. Changed and cut files are property tests, and `cargo xtask fuzz rcmodel` looks further: the reader never panics, and an accepted file that is written and read again is the same.
-- Each key is a row in `craft_rckit::CONSTRUCTS`, compared with an inventory by `cargo xtask coverage`.
+- Each key is a row in `sc_rckit::CONSTRUCTS`, compared with an inventory by `cargo xtask coverage`.
 
 The reader is a tree of `serde_json` values with a visitor of its own: that library keeps the last of two equal keys, and the format has an error for them. Lists of numbers are kept apart from the tree, which takes less than half of its memory.
 

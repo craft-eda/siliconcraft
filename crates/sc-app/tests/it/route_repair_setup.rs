@@ -16,7 +16,7 @@ use crate::synth_check::{call, ctx, emitted, registry};
 
 const BUF: &str = "sky130_fd_sc_hd__buf_1";
 const DFF: &str = "sky130_fd_sc_hd__dfxtp_1";
-const RULES: &str = "../craft-rcx-rules/data/sky130hd-rcx_patterns.rules";
+const RULES: &str = "../sc-rcx-rules/data/sky130hd-rcx_patterns.rules";
 
 /// `d` (a `buf_1` behind input `a`) drives the data pins of `n` flops; the first one drives `z`.
 fn verilog(n: usize) -> String {

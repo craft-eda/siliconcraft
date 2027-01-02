@@ -3,7 +3,7 @@
 //! [`occupancy`] turns the demand of the stored wires and the free tracks of the grid into the
 //! occupancy of every tile and layer; [`sc_grid::rates::RateField::build`] gives the expected
 //! capacitance per um of each layer in each tile from it (the model of
-//! [`craft_rcx_rules::Expect`]); [`net_rcs`] then sums, per net, the length of each wire in each
+//! [`sc_rcx_rules::Expect`]); [`net_rcs`] then sums, per net, the length of each wire in each
 //! tile it crosses times the rate there.
 //!
 //! What a wire is: a stored wire runs from the centre of its first `GCell` to the centre of its

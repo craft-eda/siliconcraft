@@ -3722,15 +3722,14 @@ mod timing {
 /// The extraction tables on two layers of a grid that holds every cell of the test designs.
 fn table_field() -> std::sync::Arc<sc_grid::rates::RateField> {
     use sc_grid::rates::{LayerOcc, LayerRate, RateField};
-    const RULES: &[u8] =
-        include_bytes!("../../../craft-rcx-rules/data/sky130hd-rcx_patterns.rules");
-    let (rules, _) = craft_rcx_rules::read(RULES, "rcx_patterns.rules").unwrap();
-    let g = |w, p, h| craft_rcx_rules::MetalGeom {
+    const RULES: &[u8] = include_bytes!("../../../sc-rcx-rules/data/sky130hd-rcx_patterns.rules");
+    let (rules, _) = sc_rcx_rules::read(RULES, "rcx_patterns.rules").unwrap();
+    let g = |w, p, h| sc_rcx_rules::MetalGeom {
         width_um: w,
         pitch_um: p,
         horizontal: h,
     };
-    let e = craft_rcx_rules::Expect::new(
+    let e = sc_rcx_rules::Expect::new(
         &rules,
         &[
             g(0.17, 0.46, false),

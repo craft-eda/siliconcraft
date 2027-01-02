@@ -17,9 +17,9 @@ use craft_api::diag::Diagnostic;
 use craft_api::knob::{KnobDef, KnobValue, Knobs as _};
 use craft_db::Db;
 use craft_kernel::Ctx;
+use craft_lit::{Case, Failure, Outcome};
 use craft_pass::{NoCheck, run_pass};
 use sc_libbuild::netlist_text::NetlistText;
-use sc_lit::{Case, Failure, Outcome};
 use sc_opt::RepairDesign;
 use sc_opt::hooks::{
     BandFault, DrvFault, EditFault, EngineFault, Fault, HoldFault, JointFault, LogicalFault,

@@ -2,10 +2,10 @@
 //! model of the wires.
 
 use craft_db::library::{Direction, Layer, LayerKind, RcModel, ViaDef};
-use craft_rckit::expected::{Expected, NoMean};
-use craft_rckit::vias::Stacks;
-use craft_rcx_rules::{Expect, Fill, MetalGeom, Rules};
 use sc_grid::rates::{ViaCap, WireRates};
+use sc_rckit::expected::{Expected, NoMean};
+use sc_rckit::vias::Stacks;
+use sc_rcx_rules::{Expect, Fill, MetalGeom, Rules};
 
 /// The wire data of a library.
 #[derive(Clone, Copy)]
@@ -285,8 +285,8 @@ mod tests {
     fn rates(out: &[&str]) -> Rates {
         let names = ["m1", "m2", "m3"];
         let kept: Vec<&str> = names.into_iter().filter(|n| !out.contains(n)).collect();
-        let second = craft_rckit::testing::Second::Plates;
-        let bytes = craft_rckit::testing::bytes(craft_rckit::testing::content(&kept, second));
+        let second = sc_rckit::testing::Second::Plates;
+        let bytes = sc_rckit::testing::bytes(sc_rckit::testing::content(&kept, second));
         let choices = RcChoices {
             corner: "test".to_owned(),
             temp_c: 25.0,

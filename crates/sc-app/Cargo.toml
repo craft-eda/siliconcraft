@@ -58,8 +58,8 @@ sc-bundle = { path = "../sc-bundle" }
 sc-grid = { path = "../sc-grid" }
 sc-place = { path = "../sc-place" }
 sc-extract = { path = "../sc-extract" }
-craft-rckit = { path = "../craft-rckit" }
-craft-rcx-rules = { path = "../craft-rcx-rules" }
+sc-rckit = { path = "../sc-rckit" }
+sc-rcx-rules = { path = "../sc-rcx-rules" }
 sc-route = { path = "../sc-route" }
 craft-frontend = { path = "../craft-frontend" }
 craft-format = { path = "../craft-format" }
@@ -113,7 +113,7 @@ tracing-tracy = { version = "0.12.0", default-features = false, features = [
 [dev-dependencies]
 flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }
 sc-opt = { path = "../sc-opt", features = ["testing"] }
-craft-rckit = { path = "../craft-rckit", features = ["testing"] }
+sc-rckit = { path = "../sc-rckit", features = ["testing"] }
 # The random chips of `tests/it/pdn_ring.rs`, with the fixed seed of the run.
 proptest = "1.12.0"
 craft-alloc-probe = { path = "../craft-alloc-probe" }

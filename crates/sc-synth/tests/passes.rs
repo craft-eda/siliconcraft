@@ -2,7 +2,7 @@
 //! path (`datatest-stable`, its own process because of the harness). Page "Writing pass tests".
 //!
 //! A case file (`.sw` for the Word IR, `.sb` for the Bit IR, `.sn` for a netlist) holds a `RUN:` line, the input text
-//! and `CHECK` lines (`sc-lit`). A `.sw` case whose `RUN:` line has `lower` runs across IRs
+//! and `CHECK` lines (`craft-lit`). A `.sw` case whose `RUN:` line has `lower` runs across IRs
 //! (`sc_synth::host::run_text`, with the sky130 library set, built only for a case that needs
 //! it) and prints the Bit IR; a `.sb` case with `clock_gating` runs with the same library set, and
 //! one with `techmap` maps the Bit IR to a netlist of that library set (`run_techmap`) and prints
@@ -49,9 +49,9 @@ use case_checks::{
 };
 use std::fmt::Write as _;
 
+use craft_lit::{Case, Failure, Outcome, run_case};
 use datatest_stable::Utf8Path;
 use sc_libbuild::netlist_text::NetlistText;
-use sc_lit::{Case, Failure, Outcome, run_case};
 use sc_synth::host::{
     BitText, IrText, Mutation, WordText, run_netlist, run_techmap_with, run_text, run_word,
 };

@@ -412,19 +412,19 @@ fn without_a_resistance_table_the_library_resistance_is_used_with_a_note() {
             .unwrap();
     });
     // Tables for metal 1 over the substrate only.
-    let row = |dist_um, fringe| craft_rcx_rules::Row {
+    let row = |dist_um, fringe| sc_rcx_rules::Row {
         dist_um,
         coupling: 0.0,
         fringe,
         res: 0.0,
     };
-    let rules = craft_rcx_rules::Rules::from_tables(
+    let rules = sc_rcx_rules::Rules::from_tables(
         3,
         false,
-        craft_rcx_rules::SectionCounts::default(),
-        vec![craft_rcx_rules::Table {
+        sc_rcx_rules::SectionCounts::default(),
+        vec![sc_rcx_rules::Table {
             metal: 1,
-            context: craft_rcx_rules::Context::Over { below: 0 },
+            context: sc_rcx_rules::Context::Over { below: 0 },
             width_um: 0.14,
             rows: vec![row(0.34, 0.1), row(2.0, 0.05)],
         }],

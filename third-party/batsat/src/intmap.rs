@@ -284,21 +284,13 @@ pub trait Comparator<T: ?Sized> {
     where
         T: Sized,
     {
-        if self.ge(&rhs, &lhs) {
-            rhs
-        } else {
-            lhs
-        }
+        if self.ge(&rhs, &lhs) { rhs } else { lhs }
     }
     fn min(&self, lhs: T, rhs: T) -> T
     where
         T: Sized,
     {
-        if self.le(&lhs, &rhs) {
-            lhs
-        } else {
-            rhs
-        }
+        if self.le(&lhs, &rhs) { lhs } else { rhs }
     }
     fn le(&self, lhs: &T, rhs: &T) -> bool {
         match self.cmp(lhs, rhs) {

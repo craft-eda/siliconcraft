@@ -1,4 +1,4 @@
-//! Extraction from an interconnect model file, with the made-up one of `craft-rckit`.
+//! Extraction from an interconnect model file, with the made-up one of `sc-rckit`.
 //!
 //! The file has a layer below m1 and one above m3 that the design does not have, so a match by
 //! position would read other layers.
@@ -6,14 +6,14 @@
 use craft_core::geom::Rect;
 use craft_core::id::{LayerId, NetId};
 use craft_kernel::Job;
-use craft_rckit::Corner;
-use craft_rckit::expected::planes;
-use craft_rckit::testing::{
+use sc_extract::{AtCut, Extraction, FileModel, Lacks, WireModel as _, extract_model};
+use sc_rckit::Corner;
+use sc_rckit::expected::planes;
+use sc_rckit::testing::{
     self, ABOVE, BULK, CUT, CUT_ALONE, CUT_ON_PIN_ALONE, END, END_REACH, GROUND, LEAST, REACH,
     SIDE, Second, THICKNESS, VIA, corner, ready,
 };
-use craft_rcmodel::rule::{Around, At, First, Prepared, Rect as Shape, Scratch, Stop, Third, Wire};
-use sc_extract::{AtCut, Extraction, FileModel, Lacks, WireModel as _, extract_model};
+use sc_rcmodel::rule::{Around, At, First, Prepared, Rect as Shape, Scratch, Stop, Third, Wire};
 
 use crate::common::*;
 
@@ -371,8 +371,8 @@ fn wires_two_layers_away_are_a_share_of_a_plate() {
     let around = Around {
         second: [
             // The design does not use `sub`.
-            craft_rcmodel::rule::Second::NoLayer,
-            craft_rcmodel::rule::Second::Metal(&shapes),
+            sc_rcmodel::rule::Second::NoLayer,
+            sc_rcmodel::rule::Second::Metal(&shapes),
         ],
         third: [Third::NoLayer, Third::Share(0.0)],
         ..planes(rule, wire.layer, [First::Nothing; 2])
@@ -454,11 +454,11 @@ fn the_third_layer_shows_behind_the_others() {
     assert!(both > next && both < next + seen, "{both} {next}");
 }
 
-/// The made-up file of `craft-rcmodel`, whose layers have patterns of metal ahead of an end, for a design that is not
+/// The made-up file of `sc-rcmodel`, whose layers have patterns of metal ahead of an end, for a design that is not
 /// scaled.
 fn with_front() -> Corner {
     let here = std::env::var("CARGO_MANIFEST_DIR").unwrap();
-    let data = format!("{here}/../craft-rcmodel/tests/data/made-up.json");
+    let data = format!("{here}/../sc-rcmodel/tests/data/made-up.json");
     let text = std::fs::read_to_string(data).unwrap();
     let text = text.replace("\"drawn_scale\": 0.9", "\"drawn_scale\": 1");
     Corner::read("made-up.json", text.as_bytes(), "typical", &[]).unwrap()
@@ -569,7 +569,7 @@ fn metal_ahead_of_an_end_has_its_charge() {
     rule.prepare(&wire, &mut ready).unwrap();
     let on = planes(rule, wire.layer, [First::Nothing; 2]);
     rule.per_um(&mut ready, &on, 2.0, &mut scratch).unwrap();
-    let metal = [craft_rcmodel::rule::Shape {
+    let metal = [sc_rcmodel::rule::Shape {
         across: [-0.05, 0.05],
         along: [2.15, 2.4],
         mask: Some(1),
@@ -806,13 +806,13 @@ fn a_gap_that_the_process_closes_has_a_value() {
     let mut file = testing::content(&LAYERS, Second::Wires);
     for (name, metal) in file.geometry.iter_mut().flat_map(|g| &mut g.1.metals) {
         if name == "m2" {
-            metal.bias = vec![vec![craft_rcmodel::content::ByMasks {
+            metal.bias = vec![vec![sc_rcmodel::content::ByMasks {
                 pairs: None,
-                table: craft_rcmodel::content::Table::Number(0.01),
+                table: sc_rcmodel::content::Table::Number(0.01),
             }]];
         }
     }
-    let solved = craft_rcmodel::solved_for(&file, "drawn").unwrap();
+    let solved = sc_rcmodel::solved_for(&file, "drawn").unwrap();
     for set in &mut file.capacitance {
         set.1.solved_for.clone_from(&solved);
     }

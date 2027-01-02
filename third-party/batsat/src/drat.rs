@@ -1,7 +1,7 @@
 //! DRAT proofs
 
 use {
-    crate::{clause::ClauseIterable, Lit},
+    crate::{Lit, clause::ClauseIterable},
     std::{fmt, i32},
 };
 

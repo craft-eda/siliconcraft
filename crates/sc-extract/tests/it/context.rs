@@ -1,4 +1,4 @@
-use craft_rcx_rules::{Context, Row, Rules, SectionCounts, Table};
+use sc_rcx_rules::{Context, Row, Rules, SectionCounts, Table};
 
 use crate::common::*;
 
@@ -751,7 +751,7 @@ fn a_wide_target_is_in_its_lowest_track_only() {
 
 /// The terms of the net `a` of a world with a wire pair of one net, with the rows of the
 /// fixture rules looked up by `row(ctx, spacing)` for a wire of 0.14 um on metal 1.
-fn same_net_rows(rules: &Rules) -> impl Fn(Context, f64) -> craft_rcx_rules::Row + '_ {
+fn same_net_rows(rules: &Rules) -> impl Fn(Context, f64) -> sc_rcx_rules::Row + '_ {
     let far = far_um(rules);
     move |ctx, d| {
         let d = if d < 0.0 { far } else { d };
@@ -930,9 +930,9 @@ fn a_wire_between_full_tracks_has_the_capacitance_of_the_expected_rate_at_full_f
     });
     let rules = rules();
     let out = run(&w, &rules, &metal_of);
-    let expect = craft_rcx_rules::Expect::new(
+    let expect = sc_rcx_rules::Expect::new(
         &rules,
-        &[craft_rcx_rules::MetalGeom {
+        &[sc_rcx_rules::MetalGeom {
             width_um: 0.14,
             pitch_um: 0.34,
             horizontal: true,

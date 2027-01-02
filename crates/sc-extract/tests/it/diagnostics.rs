@@ -1,4 +1,4 @@
-use craft_rcx_rules::{Rules, SectionCounts};
+use sc_rcx_rules::{Rules, SectionCounts};
 
 use crate::common::*;
 

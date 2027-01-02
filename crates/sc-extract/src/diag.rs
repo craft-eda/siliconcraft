@@ -60,8 +60,8 @@ use craft_api::diag::Diagnostic;
 use craft_core::geom::{Dbu, Rect};
 use craft_db::Csr;
 use craft_kernel::{csr_from_pairs, sort_by_key, try_map, try_map_costed};
-use craft_rcx_rules::{Context, Rules};
 use rstar::{AABB, RTree};
+use sc_rcx_rules::{Context, Rules};
 
 use crate::cap::{Index, Shape, cover_runs};
 use crate::{CC_MODEL, Tech};
@@ -79,7 +79,7 @@ pub(crate) struct DiagEntry {
 }
 
 /// The largest coupling that is a capacitance of its own, in fF (`-coupling_threshold`).
-const COUPLE_FF: f64 = craft_rcx_rules::DIAG_COUPLE_FF;
+const COUPLE_FF: f64 = sc_rcx_rules::DIAG_COUPLE_FF;
 /// The metals above the wire that have diagonal tables (`_dgContextDepth`).
 const LEVELS: u8 = 3;
 /// The tracks tried on each side, in the order of `computeDiagOU`: 0, +1, -1, +2, -2, +3, -3.

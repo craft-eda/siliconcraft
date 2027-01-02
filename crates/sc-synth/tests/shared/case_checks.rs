@@ -24,6 +24,7 @@ use craft_api::diag::Diagnostic;
 use craft_bit::{BitIr, SeqPin, name_key};
 use craft_db::LibSet;
 use craft_kernel::Job;
+use craft_lit::Failure;
 use craft_pass::{Item, Pipeline};
 use craft_sat::{BatSolver, Budget};
 use craft_word::{Bits, Evaluator, OpKind, StrId, WordIr};
@@ -31,7 +32,6 @@ use sc_check::{
     CheckOpts, Cut, CutPoint, OutStatus, Patterns, check_comb, comb_cut, pair, simulate,
 };
 use sc_libbuild::netlist_text::NetlistText;
-use sc_lit::Failure;
 
 pub type Res<T> = Result<T, String>;
 

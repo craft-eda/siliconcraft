@@ -939,7 +939,7 @@ impl sc_timing::TableSource for AppTables {
 mod tests {
     use super::*;
     use craft_db::library::model::Layer;
-    use craft_rcx_rules::{Expect, MetalGeom, Rules};
+    use sc_rcx_rules::{Expect, MetalGeom, Rules};
 
     fn layer(name: &str, kind: LayerKind, r: Option<f64>, via: Option<f64>) -> Layer {
         Layer {
@@ -966,7 +966,7 @@ mod tests {
     }
 
     fn expect() -> Rates {
-        let rules = Rules::from_tables(2, false, craft_rcx_rules::SectionCounts::default(), vec![]);
+        let rules = Rules::from_tables(2, false, sc_rcx_rules::SectionCounts::default(), vec![]);
         let g = |horizontal| MetalGeom {
             width_um: 0.14,
             pitch_um: 0.34,

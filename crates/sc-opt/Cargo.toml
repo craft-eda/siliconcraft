@@ -39,7 +39,7 @@ testing = ["dep:sc-libbuild", "dep:craft-testdata", "sc-synth/testing"]
 [dev-dependencies]
 sc-io = { path = "../sc-io" }
 datatest-stable = "0.3.3"
-sc-lit = { path = "../sc-lit" }
+craft-lit = { path = "../craft-lit" }
 sc-synth = { path = "../sc-synth", features = ["testing"] }
 craft-word = { path = "../craft-word" }
 sc-libbuild = { path = "../sc-libbuild" }

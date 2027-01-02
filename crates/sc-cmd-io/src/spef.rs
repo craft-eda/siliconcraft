@@ -451,7 +451,7 @@ io.read_placed_def -def crates/sc-io/testdata/def/sky130_flat.def -label place
 io.read_sdc -files crates/sc-app/help/data/flat.sdc -label constraints
 route.global -tile_um 6.9 -min_layer met1 -max_layer met5 -label global
 route.detailed -label detailed
-route.extract -rules crates/craft-rcx-rules/data/sky130hd-rcx_patterns.rules -label extract
+route.extract -rules crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules -label extract
 io.write_spef -path out/help/extracted.spef -label spef
 io.read_spef -file out/help/extracted.spef -label read
 ",

@@ -16,12 +16,12 @@ craft-core = { path = "../craft-core" }
 craft-db = { path = "../craft-db" }
 sc-drc = { path = "../sc-drc" }
 craft-kernel = { path = "../craft-kernel" }
-craft-rckit = { path = "../craft-rckit" }
-craft-rcmodel = { path = "../craft-rcmodel" }
-craft-rcx-rules = { path = "../craft-rcx-rules" }
+sc-rckit = { path = "../sc-rckit" }
+sc-rcmodel = { path = "../sc-rcmodel" }
+sc-rcx-rules = { path = "../sc-rcx-rules" }
 
 [dev-dependencies]
-craft-rckit = { path = "../craft-rckit", features = ["testing"] }
+sc-rckit = { path = "../sc-rckit", features = ["testing"] }
 
 [[test]]
 name = "it"

@@ -3,7 +3,7 @@ title: craft-db
 description: The design database, checkpoints, compiled libraries and constraints.
 ---
 
-Layer 1. It may use `craft-mmap` and `craft-rcx-rules`, its same-layer exceptions.
+Layer 1. It may use `craft-mmap` and `sc-rcx-rules`, its same-layer exceptions.
 
 `craft-db` owns the design database:
 

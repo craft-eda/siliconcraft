@@ -4387,7 +4387,7 @@ mod tests {
 
     #[test]
     fn rcx_rules_round_trip_bit_for_bit_and_are_validated() {
-        use craft_rcx_rules::{Context, Row, Rules, SectionCounts, Table};
+        use sc_rcx_rules::{Context, Row, Rules, SectionCounts, Table};
         let row = |d: f64, c: f64| Row {
             dist_um: d,
             coupling: c,
@@ -4449,8 +4449,8 @@ mod tests {
             .unwrap()
             .name
             .clone();
-        let content = craft_rckit::testing::content(&[&name], craft_rckit::testing::Second::Plates);
-        let file = craft_rckit::testing::bytes(content);
+        let content = sc_rckit::testing::content(&[&name], sc_rckit::testing::Second::Plates);
+        let file = sc_rckit::testing::bytes(content);
         let of = |temp_c: f64, track_fill: f64, layers: &[&str]| {
             let choices = RcChoices {
                 corner: "test".to_owned(),
@@ -4483,10 +4483,10 @@ mod tests {
         }
         // Two sources of the same data.
         l.rc_model = of(25.0, 0.5, &[&name]);
-        l.rcx_rules = Some(std::sync::Arc::new(craft_rcx_rules::Rules::from_tables(
+        l.rcx_rules = Some(std::sync::Arc::new(sc_rcx_rules::Rules::from_tables(
             1,
             false,
-            craft_rcx_rules::SectionCounts::default(),
+            sc_rcx_rules::SectionCounts::default(),
             vec![],
         )));
         let e = l.validate().unwrap_err().to_string();

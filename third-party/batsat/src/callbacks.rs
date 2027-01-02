@@ -1,8 +1,8 @@
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use {
-    super::clause::{self, lbool, Lit},
     super::ClauseKind,
+    super::clause::{self, Lit, lbool},
     std::fmt,
 };
 

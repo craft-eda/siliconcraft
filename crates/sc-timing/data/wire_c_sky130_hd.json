@@ -1,7 +1,7 @@
 {
   "library": "sky130_fd_sc_hd",
   "unit": "detour: routed length over Steiner length by sink count; rows: fF per um of detoured Steiner length; data nets; clock: fF per um of Steiner length, clock nets",
-  "extraction": "bench corpus pnr routed to zero violations, route.extract with the OpenRCX rules of the sky130hd platform (crates/craft-rcx-rules/data/sky130hd-rcx_patterns.rules)",
+  "extraction": "bench corpus pnr routed to zero violations, route.extract with the OpenRCX rules of the sky130hd platform (crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules)",
   "detour": [
     {
       "sinks": 1,
@@ -256,7 +256,7 @@
     "nets": 1612.0,
     "steiner_um": 114066.94399999999,
     "extracted_c_ff": 23223.885943,
-    "extraction": "the clock nets of the corpus flow (bench corpus pnr), built at the commit of each run with the change of the resistance per segment, clock wires planned at the platform values, routed; route.extract with the OpenRCX rules of the sky130hd platform (crates/craft-rcx-rules/data/sky130hd-rcx_patterns.rules)",
+    "extraction": "the clock nets of the corpus flow (bench corpus pnr), built at the commit of each run with the change of the resistance per segment, clock wires planned at the platform values, routed; route.extract with the OpenRCX rules of the sky130hd platform (crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules)",
     "runs": [
       {
         "design": "ibex.minimal",

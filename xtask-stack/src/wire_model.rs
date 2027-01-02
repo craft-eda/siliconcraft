@@ -31,8 +31,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::Args;
 use craft_core::id::{LayerId, NetId, PinId};
 use craft_db::library::model::LayerKind;
-use craft_rcx_rules::{Expect, Fill};
 use sc_grid::rates::{LayerOcc, LayerRate, RateField};
+use sc_rcx_rules::{Expect, Fill};
 use sc_route::groute::{GROUTE, Groute};
 use sc_route::wire_geom::net_rcs_pins;
 use sc_route::wire_model::{NetRc, net_rcs};
@@ -66,7 +66,7 @@ pub struct Options {
 }
 
 /// The terms, the context law and the neighbour law of a layer in a tile.
-type TileLaws = (craft_rcx_rules::TermSums, [f64; 4], Vec<f64>);
+type TileLaws = (sc_rcx_rules::TermSums, [f64; 4], Vec<f64>);
 type Class = (String, Box<dyn Fn(&Row) -> bool>);
 type Arm = (&'static str, fn(&Row) -> Option<f64>);
 
@@ -198,7 +198,7 @@ impl<'a> Ctx<'a> {
     /// The model inputs of the design of `snap` (`sc_app::wire_table::inputs`).
     fn load(
         snap: &'a craft_db::Snapshot,
-        rules: &craft_rcx_rules::Rules,
+        rules: &sc_rcx_rules::Rules,
         job: &craft_kernel::Job,
     ) -> Result<Self> {
         let d = &snap.design;
@@ -251,7 +251,7 @@ impl<'a> Ctx<'a> {
 /// Metal numbers from the bottom: the routing layers of the library in order.
 fn metal_numbers(
     lib_layers: &[craft_db::library::model::Layer],
-    rules: &craft_rcx_rules::Rules,
+    rules: &sc_rcx_rules::Rules,
 ) -> Result<Vec<Option<u8>>> {
     let mut metal_of_layer: Vec<Option<u8>> = Vec::new();
     let mut next = 1_u8;
@@ -292,7 +292,7 @@ fn extract_design(
     o: &Options,
     ctx: &Ctx<'_>,
     snap: &craft_db::Snapshot,
-    rules: &craft_rcx_rules::Rules,
+    rules: &sc_rcx_rules::Rules,
     metal_of: &dyn Fn(LayerId) -> Option<u8>,
     job: &craft_kernel::Job,
 ) -> Result<Extraction> {
@@ -605,12 +605,12 @@ impl Detailed {
         for g in 0..4 {
             self.model_sums[cls].length[m][g] += um * law[g];
         }
-        for g in 0..craft_rcx_rules::GROUPS {
+        for g in 0..sc_rcx_rules::GROUPS {
             self.model_sums[cls].cap[m][g][0] += um * ts.fringe[g];
             self.model_sums[cls].cap[m][g][1] += um * ts.coupling[g];
         }
-        self.model_diag += um * ts.fringe[craft_rcx_rules::GROUPS - 1];
-        self.det_diag[net] += um * ts.fringe[craft_rcx_rules::GROUPS - 1];
+        self.model_diag += um * ts.fringe[sc_rcx_rules::GROUPS - 1];
+        self.det_diag[net] += um * ts.fringe[sc_rcx_rules::GROUPS - 1];
         {
             let fills = ctx.tile_fills(tile);
             let (re, w_real) = real_laws(w.ext_terms, cls, m);
@@ -894,7 +894,7 @@ pub fn run(o: &Options) -> Result<()> {
         status_kib("VmHWM:") / 1024
     );
     let bytes = std::fs::read(&o.rules)?;
-    let (rules, _) = craft_rcx_rules::read(&bytes, &o.rules.display().to_string())
+    let (rules, _) = sc_rcx_rules::read(&bytes, &o.rules.display().to_string())
         .map_err(|e| anyhow!("rules: {e:?}"))?;
     let libs = snap.design.libs.as_ref().context("no library")?;
     let metal_of_layer = metal_numbers(libs.layers(), &rules)?;

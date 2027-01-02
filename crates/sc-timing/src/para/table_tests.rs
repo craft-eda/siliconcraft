@@ -4,16 +4,16 @@ use std::sync::Arc;
 use craft_core::geom::Point;
 use craft_core::id::{NetId, PinId};
 use craft_db::{RcNet, RcNode};
-use craft_rcx_rules::{Expect, MetalGeom};
 use sc_grid::rates::{LayerOcc, LayerRate, RateField};
 use sc_grid::tiles::TileGrid;
+use sc_rcx_rules::{Expect, MetalGeom};
 use sc_steiner::{Lut, SteinerKnobs};
 
 use super::*;
 use crate::wire::NetPin;
 use crate::wire::unit_rc::{NO_VIA, UnitRc};
 
-const SKY130HD: &[u8] = include_bytes!("../../../craft-rcx-rules/data/sky130hd-rcx_patterns.rules");
+const SKY130HD: &[u8] = include_bytes!("../../../sc-rcx-rules/data/sky130hd-rcx_patterns.rules");
 
 fn pt(x: i32, y: i32) -> Point {
     Point { x, y }
@@ -21,7 +21,7 @@ fn pt(x: i32, y: i32) -> Point {
 
 /// Two layers (horizontal, vertical) on a grid of 3 by 3 tiles of 10 um.
 fn field() -> Arc<RateField> {
-    let (res, _) = craft_rcx_rules::read(SKY130HD, "rcx_patterns.rules").unwrap();
+    let (res, _) = sc_rcx_rules::read(SKY130HD, "rcx_patterns.rules").unwrap();
     let g = |wire, p, h| MetalGeom {
         width_um: wire,
         pitch_um: p,

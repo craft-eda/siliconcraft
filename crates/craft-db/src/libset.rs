@@ -288,7 +288,7 @@ impl LibSet {
     /// The extraction pattern tables of the technology: those of the first library, like
     /// [`LibSet::layers`]; `None` when it was built without them.
     #[must_use]
-    pub fn rcx_rules(&self) -> Option<&craft_rcx_rules::Rules> {
+    pub fn rcx_rules(&self) -> Option<&sc_rcx_rules::Rules> {
         self.libs.first().and_then(|l| l.library.rcx_rules())
     }
 
@@ -571,7 +571,7 @@ pub(crate) mod testlib {
 
     /// A model of the wires of `layers` at `temp_c`.
     pub(crate) fn model(layers: &[&str], temp_c: f64) -> std::sync::Arc<crate::library::RcModel> {
-        let content = craft_rckit::testing::content(layers, craft_rckit::testing::Second::Plates);
+        let content = sc_rckit::testing::content(layers, sc_rckit::testing::Second::Plates);
         let choices = crate::library::RcChoices {
             corner: "test".to_owned(),
             temp_c,
@@ -579,7 +579,7 @@ pub(crate) mod testlib {
             nominal_resistance: Vec::new(),
             layers: layers.iter().map(|n| Some((*n).to_owned())).collect(),
         };
-        let bytes = craft_rckit::testing::bytes(content);
+        let bytes = sc_rckit::testing::bytes(content);
         let model = crate::library::RcModel::new("m", bytes, choices).unwrap();
         std::sync::Arc::new(model)
     }

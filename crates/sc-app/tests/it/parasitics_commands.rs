@@ -16,7 +16,7 @@ use serde_json::json;
 
 use crate::timing_driven::{new_ctx, run, sclib, standard};
 
-const RULES: &str = "../craft-rcx-rules/data/sky130hd-rcx_patterns.rules";
+const RULES: &str = "../sc-rcx-rules/data/sky130hd-rcx_patterns.rules";
 
 fn path(rel: &str) -> String {
     Path::new(crate::manifest_dir())
@@ -37,7 +37,7 @@ fn sclib_with_tables(dir: &Path) -> String {
     let (mut lib, input_hash, meta) =
         craft_db::library::decode(&std::fs::read(sclib(&standard())).unwrap()).unwrap();
     let bytes = std::fs::read(path(RULES)).unwrap();
-    let (rules, _) = craft_rcx_rules::read(&bytes, "rules").unwrap();
+    let (rules, _) = sc_rcx_rules::read(&bytes, "rules").unwrap();
     lib.rcx_rules = Some(std::sync::Arc::new(rules));
     let file = dir.join("with_tables.sclib");
     let bytes = craft_db::library::encode(&lib, input_hash, &meta).unwrap();
@@ -1407,9 +1407,9 @@ fn route_extract_takes_a_model_file() {
     };
     let other: Vec<String> = names.iter().map(|n| format!("{n}_x")).collect();
     let refs: Vec<&str> = other.iter().map(String::as_str).collect();
-    let mut content = craft_rckit::testing::content(&refs, craft_rckit::testing::Second::Plates);
+    let mut content = sc_rckit::testing::content(&refs, sc_rckit::testing::Second::Plates);
     content.incomplete = Some("one layer has no ends".to_owned());
-    let bytes = craft_rckit::testing::bytes(content);
+    let bytes = sc_rckit::testing::bytes(content);
     std::fs::write(file("m.json"), bytes).unwrap();
     let map: Vec<String> = names.iter().map(|n| format!("{n}={n}_x")).collect();
 
@@ -1508,8 +1508,8 @@ fn sclib_with_model(dir: &Path, temp_c: f64) -> String {
         .filter(|l| l.kind == craft_db::library::model::LayerKind::Routing)
         .map(|l| l.name.as_str())
         .collect();
-    let content = craft_rckit::testing::content(&names, craft_rckit::testing::Second::Plates);
-    let bytes = craft_rckit::testing::bytes(content);
+    let content = sc_rckit::testing::content(&names, sc_rckit::testing::Second::Plates);
+    let bytes = sc_rckit::testing::bytes(content);
     std::fs::write(dir.join("kit.json"), bytes).unwrap();
     let hd = craft_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))

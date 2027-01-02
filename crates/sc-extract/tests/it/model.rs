@@ -1970,7 +1970,7 @@ fn metal_that_is_too_close_leaves_no_wire_without_an_answer() {
             .unwrap();
     });
     let names = ["m1", "m2", "m3"];
-    let (m, _) = sc_extract::FileModel::new(craft_rckit::testing::corner(&names), &names).unwrap();
+    let (m, _) = sc_extract::FileModel::new(sc_rckit::testing::corner(&names), &names).unwrap();
     let e = extract_model(
         &w.db.snapshot(),
         &sc_extract::ModelOf::new(&m, 25.0),
@@ -1984,7 +1984,7 @@ fn metal_that_is_too_close_leaves_no_wire_without_an_answer() {
     let c = e.coverage[0];
     // The two parts past the ends of `b`.
     close(c.no_cap_um, 0.0);
-    close(c.least_gap_um, 2.0 * craft_rckit::testing::END_REACH);
+    close(c.least_gap_um, 2.0 * sc_rckit::testing::END_REACH);
 }
 
 /// Breaks when what goes to metal of the net itself stays in the net, or when it goes to others.

@@ -4,7 +4,7 @@
 //!
 //! A case file (`.sn`) holds a `RUN:` line, a netlist text (`sc.netlist 1` with the library
 //! lines and, for timing, the `sdc`, `wire_rc`, `die`, `pin` and `place` lines) and `CHECK`
-//! lines (`sc-lit`, the grammar and the driver are shared with `sc-synth`). The `RUN:` line is
+//! lines (`craft-lit`, the grammar and the driver are shared with `sc-synth`). The `RUN:` line is
 //! `<command> [<knob>=<value> ...] [<json parameters>]`. The runner
 //!
 //! 1. reads the text into a database and sets every knob to its default, `run.self_check` on
@@ -35,9 +35,9 @@ use craft_api::diag::Diagnostic;
 use craft_api::knob::{KnobDef, KnobValue};
 use craft_db::Db;
 use craft_kernel::Ctx;
+use craft_lit::{Case, Failure, Outcome, run_case};
 use datatest_stable::Utf8Path;
 use sc_libbuild::netlist_text::NetlistText;
-use sc_lit::{Case, Failure, Outcome, run_case};
 
 /// The commands and knobs of the crates under test.
 #[derive(Default)]

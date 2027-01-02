@@ -22,7 +22,7 @@ OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWA
 use {
     crate::{
         interface::SolverInterface,
-        {lbool, Lit},
+        {Lit, lbool},
     },
     std::io::{self, BufRead},
 };
@@ -139,11 +139,7 @@ fn parse_int<R: BufRead>(input: &mut R) -> io::Result<i32> {
         input.consume(1);
         val = val * 10 + (ch - b'0') as i32;
     }
-    if neg {
-        Ok(-val)
-    } else {
-        Ok(val)
-    }
+    if neg { Ok(-val) } else { Ok(val) }
 }
 
 #[inline(always)]

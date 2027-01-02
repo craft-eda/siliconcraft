@@ -147,7 +147,7 @@ fn case_rows(base: &Path) -> Result<Vec<Row>, String> {
     let mut out = Vec::new();
     for f in files {
         let text = std::fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?;
-        let case = sc_lit::Case::parse(&text).map_err(|e| format!("{}: {e}", f.display()))?;
+        let case = craft_lit::Case::parse(&text).map_err(|e| format!("{}: {e}", f.display()))?;
         let Some(r) = case.reference else {
             return Err(format!("{}: no EXPECT-REF line", f.display()));
         };
@@ -175,7 +175,7 @@ pub fn read_aig(path: &Path) -> Result<Aig, String> {
     if path.extension().is_some_and(|e| e == "aag") {
         // A case file: the lines that are no directive are the ASCII AIGER text.
         let text = String::from_utf8(data).map_err(|e| format!("{}: {e}", path.display()))?;
-        let case = sc_lit::Case::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        let case = craft_lit::Case::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
         data = case.input.into_bytes();
     }
     craft_aiger::read(&data, &path.display().to_string()).map_err(|d| {
@@ -576,7 +576,7 @@ pub fn convert_to_cases(dir: &Path, pass: &str, run: &str, compare: &str) -> Res
         let aig = read_aig(&row.input)?;
         let ascii = craft_aiger::write(&aig, Format::Ascii).map_err(|d| d.message)?;
         let reference = format!("{}.ref.aig", row.name);
-        let line = sc_lit::Reference {
+        let line = craft_lit::Reference {
             tool: row.tool.clone(),
             command: row.command.clone(),
             commit: row.commit.clone(),

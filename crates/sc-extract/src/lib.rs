@@ -68,8 +68,8 @@ use craft_core::geom::{Rect, turn_rect};
 use craft_core::id::{IoPinId, LayerId, NetId, PinId, SegId, ViaId};
 use craft_db::{Design, RcNet, RouteKind, Snapshot};
 use craft_kernel::{Job, csr_from_pairs, try_map, try_map_costed};
-use craft_rcx_rules::{Context, Rules};
 use rstar::RTree;
+use sc_rcx_rules::{Context, Rules};
 
 pub use codes::CODES;
 pub use coupled::{

@@ -172,9 +172,9 @@ impl TechRc {
         &self,
         layers: &[Layer],
         ctx: &mut Ctx,
-    ) -> Option<Arc<craft_rcx_rules::Rules>> {
+    ) -> Option<Arc<sc_rcx_rules::Rules>> {
         let input = self.rcx.as_ref()?;
-        let (rules, notes) = match craft_rcx_rules::read(&input.bytes, &input.name) {
+        let (rules, notes) = match sc_rcx_rules::read(&input.bytes, &input.name) {
             Ok(r) => r,
             Err(ds) => {
                 for d in ds {

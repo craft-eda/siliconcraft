@@ -38,7 +38,7 @@ sc-cmd-timing = { path = ".", features = ["testing"] }
 sc-libbuild = { path = "../sc-libbuild" }
 sc-opt = { path = "../sc-opt", features = ["testing"] }
 craft-testdata = { path = "../craft-testdata" }
-sc-lit = { path = "../sc-lit" }
+craft-lit = { path = "../craft-lit" }
 sc-synth = { path = "../sc-synth", features = ["testing"] }
 datatest-stable = "0.3.3"
 serde_json = { workspace = true }

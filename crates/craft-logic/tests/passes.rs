@@ -33,6 +33,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use craft_kernel::Job;
+use craft_lit::{Case, Failure, Outcome, run_case};
 use craft_logic::balance::balance_net;
 use craft_logic::cofactor::cofactor_net;
 use craft_logic::inc::IncAig;
@@ -47,7 +48,6 @@ use craft_logic::{
 };
 use craft_sat::{BatSolver, Budget, Lit, SatResult, SatSolver, gates};
 use datatest_stable::Utf8Path;
-use sc_lit::{Case, Failure, Outcome, run_case};
 
 fn fail(code: &str, message: impl Into<String>) -> Failure {
     Failure {

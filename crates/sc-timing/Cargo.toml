@@ -23,14 +23,14 @@ craft-text = { path = "../craft-text" }
 serde_json = { workspace = true }
 
 [dev-dependencies]
-craft-rckit = { path = "../craft-rckit", features = ["testing"] }
+sc-rckit = { path = "../sc-rckit", features = ["testing"] }
 craft-api = { path = "../craft-api", features = ["testing"] }
 craft-alloc-probe = { path = "../craft-alloc-probe" }
 sc-io = { path = "../sc-io" }
 craft-testdata = { path = "../craft-testdata" }
 craft-verilog = { path = "../craft-verilog" }
 sc-libbuild = { path = "../sc-libbuild" }
-craft-rcx-rules = { path = "../craft-rcx-rules" }
+sc-rcx-rules = { path = "../sc-rcx-rules" }
 sc-sdf = { path = "../sc-sdf", features = ["testing"] }
 blake3 = "1.8.7"
 libm = { workspace = true }

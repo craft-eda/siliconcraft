@@ -65,7 +65,7 @@ pub struct Library {
     /// The extraction pattern tables (`OpenRCX` rules) of the technology: the RC technology data
     /// of the kit, given to the build as an input and covered by its input hash. `None` for a
     /// library built without them. Read it with [`Library::rcx_rules`].
-    pub rcx_rules: Option<Arc<craft_rcx_rules::Rules>>,
+    pub rcx_rules: Option<Arc<sc_rcx_rules::Rules>>,
     /// The model of the wires and vias: the one source of their resistance and capacitance,
     /// which the values of [`Library::layers`] and of the vias come from too. `None` for a library
     /// built without one. It is stored after the rest of the body, so such a library has no byte
@@ -111,7 +111,7 @@ impl Library {
     /// The extraction tables of the library, parsed once at build or load; `None` when the
     /// library was built without them.
     #[must_use]
-    pub fn rcx_rules(&self) -> Option<&craft_rcx_rules::Rules> {
+    pub fn rcx_rules(&self) -> Option<&sc_rcx_rules::Rules> {
         self.rcx_rules.as_deref()
     }
 }

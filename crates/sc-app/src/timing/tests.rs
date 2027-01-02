@@ -850,19 +850,18 @@ impl sc_timing::TableSource for Stars {
         };
         let layers = vec![layer(2), layer(3)];
         // No length of a wire is used, so the rates can be those of no table.
-        let rules = craft_rcx_rules::Rules::from_tables(
+        let rules = sc_rcx_rules::Rules::from_tables(
             3,
             false,
-            craft_rcx_rules::SectionCounts::default(),
+            sc_rcx_rules::SectionCounts::default(),
             Vec::new(),
         );
-        let metal = |horizontal| craft_rcx_rules::MetalGeom {
+        let metal = |horizontal| sc_rcx_rules::MetalGeom {
             width_um: 0.14,
             pitch_um: 0.34,
             horizontal,
         };
-        let rates =
-            craft_rcx_rules::Expect::new(&rules, &[metal(false), metal(true), metal(false)]);
+        let rates = sc_rcx_rules::Expect::new(&rules, &[metal(false), metal(true), metal(false)]);
         let field = RateField::build(&grid, &rates, &layers, &[occ(), occ()], &[]);
         let field = std::sync::Arc::new(field);
         Ok(std::sync::Arc::new(sc_timing::para::TableWire::new(
