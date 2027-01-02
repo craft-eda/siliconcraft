@@ -1,13 +1,15 @@
 //! Names and storage of the Word modules.
 //!
 //! [`name_modules`] gives each module of the exchange its Word module name: the definition
-//! name for the first module of a definition, and its copy `<def>_<k>` (`sc_core::copy_name`) for the others. [`Layouts`] gives
-//! the storage of a type, and the leaves of a variable: an unpacked array or struct is stored
-//! as one packed leaf per element or field, which is also how a port of such a type is split.
+//! name for the first module of a definition, and its copy `<def>_<k>` (`sc_core::copy_name`) for
+//! the others. [`Layouts`] gives the storage of a type, and the leaves of a variable: an unpacked
+//! array or struct is stored as one packed leaf per element or field, which is also how a port of
+//! such a type is split.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use sc_api::diag::Diagnostic;
+use sc_core::copy_name;
 use sc_word::MAX_WIDTH;
 
 use super::location;
@@ -33,39 +35,13 @@ pub(crate) struct Named {
 /// drive suffix), nor the name of a library cell that an instance names, nor already given.
 /// The names depend on the exchange and the library only, so they are stable.
 pub(crate) fn name_modules(ex: &Exchange, is_cell: &dyn Fn(&str) -> bool) -> Named {
-    let mut taken: BTreeSet<&str> = ex.modules.iter().map(|m| m.def.as_str()).collect();
-    for m in &ex.modules {
-        for i in &m.insts {
-            if let Some(cell) = &i.library_cell {
-                taken.insert(cell);
-            }
-        }
-    }
-    let mut given: BTreeSet<String> = BTreeSet::new();
-    // The names `<def>_1` up to the cursor are taken: a name stays taken once it is, so the
-    // search for the next one starts at the cursor and the total cost is linear in the names.
-    let mut cursor: BTreeMap<&str, u32> = BTreeMap::new();
-    let mut names = Vec::with_capacity(ex.modules.len());
-    let mut links = Vec::new();
-    for m in &ex.modules {
-        let def = m.def.as_str();
-        let name = match cursor.get_mut(def) {
-            None => {
-                cursor.insert(def, 1);
-                def.to_owned()
-            }
-            Some(next) => {
-                let n = sc_core::copy_name::fresh_copy_name(def, next, |n| {
-                    taken.contains(n) || given.contains(n) || is_cell(n)
-                });
-                links.push((n.clone(), def.to_owned()));
-                n
-            }
-        };
-        given.insert(name.clone());
-        names.push(name);
-    }
-    links.sort();
+    let instances = ex.modules.iter().flat_map(|m| &m.insts);
+    let cells: BTreeSet<&str> = instances
+        .filter_map(|i| i.library_cell.as_deref())
+        .collect();
+    let defs: Vec<(&str, &str)> = ex.modules.iter().map(|m| (&*m.def, &*m.def)).collect();
+    let (names, links) =
+        copy_name::module_names(&defs, |name| cells.contains(name) || is_cell(name));
     Named { names, links }
 }
 

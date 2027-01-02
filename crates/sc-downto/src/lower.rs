@@ -1,18 +1,23 @@
 //! From the word report of `downto` to Word IR.
 //!
-//! One unit of the design is one module. The units are in the order of the design, each after
-//! those it instantiates. Every unit is looked at whole, so one run reports every construct that
-//! has no form here, and then there is no Word IR.
+//! One unit of the design is one module, or the library cell that its entity stands for. The units
+//! are in the order of the design, each after those it instantiates. Every unit is looked at
+//! whole, so one run reports every construct that has no form here, and then there is no Word IR.
 //!
 //! In a unit, each part of a signal that an item drives has a placeholder first, so the
 //! expressions are built in the order of `downto`, each once and after its operands. The
 //! placeholders are replaced in the end, in one pass. Nothing here recurses over an expression.
+//! The ports of an instance are signals of the unit too, and its port map drives them or is driven
+//! by them.
 
 mod cases;
+mod cells;
 mod emit;
 mod expr;
+mod inst;
 mod nets;
 mod ops;
+mod outside;
 mod packages;
 mod shape;
 mod slice;
@@ -24,10 +29,15 @@ mod update;
 use downto::design::{Design, SourceSpan};
 use downto::word::WordUnit;
 use sc_api::diag::Diagnostic;
+use sc_core::copy_name::module_names;
 use sc_word::{WModuleId, WordIr};
+use std::collections::BTreeSet;
+use std::rc::Rc;
 
-use crate::{Failure, Note, NoteKind, Source, Unsupported, regions};
+use crate::{Failure, Library, Note, NoteKind, Source, Unsupported, regions};
+use cells::Boxes;
 use emit::Place;
+use inst::Interface;
 
 /// The part in hand has no form, and [`Log::unsupported`] or [`Build::fault`] says why.
 #[derive(Clone, Copy, Debug)]
@@ -39,7 +49,9 @@ type R<T> = Result<T, Stop>;
 pub(crate) struct Lowered {
     pub(crate) ir: WordIr,
     pub(crate) top: WModuleId,
+    pub(crate) parameter_sets: Vec<(String, String)>,
     pub(crate) notes: Vec<Note>,
+    pub(crate) unused: Vec<Diagnostic>,
 }
 
 /// What the units share while they are built.
@@ -47,6 +59,12 @@ struct Build<'a> {
     ir: WordIr,
     fault: Option<Diagnostic>,
     log: Log<'a>,
+    boxes: Boxes<'a>,
+    /// Whether something is left out. There is a report or a fault for it.
+    is_short: bool,
+    /// The module of each unit so far; `None` for one whose ports have an error or that nothing
+    /// needs.
+    units: Vec<Option<Rc<Interface>>>,
 }
 
 /// What is found in the sources.
@@ -56,6 +74,8 @@ struct Log<'a> {
     sources: u32,
     unsupported: Vec<Unsupported>,
     notes: Vec<Note>,
+    /// The file and the byte of each attribute `keep` of an object of a unit.
+    kept: BTreeSet<(u32, usize)>,
 }
 
 impl<'a> Log<'a> {
@@ -88,13 +108,68 @@ impl<'a> Log<'a> {
     }
 }
 
+/// Whether the text of the value of an attribute says no, as `false`, `"false"` or 0.
+fn says_no(text: &str) -> bool {
+    let text = text.trim_matches(['"', '\'']).to_lowercase();
+    matches!(text.as_str(), "false" | "no" | "0")
+}
+
+/// What becomes of a unit.
+enum Role {
+    /// The module of this name.
+    Module(String),
+    /// The library cell that an entry of the black boxes gives for the entity.
+    Cell,
+    /// Only units of the role [`Role::Cell`] instantiate it.
+    Unused,
+}
+
+/// The role of each unit, and the links between the modules of one entity.
+fn roles(design: &Design, boxes: &Boxes<'_>) -> (Vec<Role>, Vec<(String, String)>) {
+    let mut roles: Vec<Role> = design.units.iter().map(|_| Role::Unused).collect();
+    let mut is_seen = vec![false; design.units.len()];
+    // In the order of elaboration, so the first one of an entity has its name.
+    let mut modules = Vec::new();
+    let mut next: Vec<usize> = design.top.iter().map(|top| top.index()).collect();
+    while let Some(i) = next.pop() {
+        if std::mem::replace(&mut is_seen[i], true) {
+            continue;
+        }
+        let du = &design.units[i];
+        if boxes.has(du.unit.entity.as_str()) {
+            roles[i] = Role::Cell;
+            continue;
+        }
+        next.extend(du.children.iter().rev().map(|child| child.index()));
+        modules.push(i);
+    }
+    let of = |i: &usize| {
+        let unit = &design.units[*i].unit;
+        let entity = unit.entity.as_str();
+        ((unit.library.as_str(), entity), entity)
+    };
+    let all: Vec<_> = modules.iter().map(of).collect();
+    let (names, links) = module_names(&all, |name| boxes.is_cell(name));
+    for (i, name) in modules.into_iter().zip(names) {
+        roles[i] = Role::Module(name);
+    }
+    (roles, links)
+}
+
 /// The Word IR of `design`, which has no error, with the words of its units. The id of a source
 /// is its position in `sources`.
 pub(crate) fn lower(
     design: &Design,
-    units: &[WordUnit],
+    units: Vec<WordUnit>,
     sources: &[Source<'_>],
+    library: Library<'_>,
 ) -> Result<Lowered, Failure> {
+    let mut boxes = Boxes::new(library);
+    let (roles, parameter_sets) = roles(design, &boxes);
+    boxes.modules(roles.iter().filter_map(|role| match role {
+        Role::Module(name) => Some(name.as_str()),
+        _ => None,
+    }));
     let mut build = Build {
         ir: WordIr::new(),
         fault: None,
@@ -103,12 +178,24 @@ pub(crate) fn lower(
             sources: u32::try_from(sources.len()).unwrap_or(u32::MAX),
             unsupported: sources.iter().flat_map(regions::unskipped).collect(),
             notes: Vec::new(),
+            kept: BTreeSet::new(),
         },
+        boxes,
+        is_short: false,
+        units: Vec::with_capacity(design.units.len()),
     };
-    let mut modules = Vec::with_capacity(design.units.len());
-    for (du, word) in design.units.iter().zip(units) {
-        modules.push(unit::build(&mut build, du, word).ok());
+    for (i, ((du, word), role)) in design.units.iter().zip(units).zip(&roles).enumerate() {
+        let made = match role {
+            Role::Module(name) => unit::build(&mut build, du, word, name),
+            Role::Cell => {
+                let is_top = design.top.is_some_and(|top| top.index() == i);
+                build.entity(du, &word, is_top)
+            }
+            Role::Unused => Err(Stop),
+        };
+        build.units.push(made.ok().map(Rc::new));
     }
+    build.note_outside(sources, &roles);
     let Log {
         mut unsupported,
         mut notes,
@@ -122,11 +209,16 @@ pub(crate) fn lower(
         unsupported.dedup();
         return Err(Failure::Unsupported(unsupported));
     }
+    if !build.boxes.errors.is_empty() {
+        return Err(Failure::Cells(build.boxes.errors));
+    }
     if let Some(fault) = build.fault {
         return Err(Failure::Word(fault));
     }
-    let top = design.top.and_then(|top| *modules.get(top.index())?);
-    let Some(top) = top else {
+    let top = design
+        .top
+        .and_then(|top| build.units.swap_remove(top.index()));
+    let Some(top) = top.filter(|_| !build.is_short) else {
         return Err(Failure::Adapter(
             "a part of the design was given up without a report".to_owned(),
         ));
@@ -138,7 +230,9 @@ pub(crate) fn lower(
     notes.dedup();
     Ok(Lowered {
         ir: build.ir,
-        top,
+        top: top.module,
+        parameter_sets,
         notes,
+        unused: build.boxes.unused(),
     })
 }

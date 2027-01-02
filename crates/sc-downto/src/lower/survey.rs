@@ -1,13 +1,13 @@
 //! What a unit has beside its expressions that has no form here.
 
 use downto::design::{
-    Attributed, InstanceId, Mode, Part, ProcessOrigin, RegionId, RegionKind, Segment, StmtKind,
+    Attribute, Attributed, Known, Mode, Part, ProcessOrigin, RegionKind, Segment, StmtKind, Unit,
 };
 use downto::word::{Driven, Item, ItemKind, Rule, Signal, Source};
 
-use super::shape;
 use super::unit::Body;
-use crate::vhdl::integer_width;
+use super::{says_no, shape};
+use crate::vhdl::{integer_width, literal};
 use crate::{LINKAGE, NoteKind};
 
 impl Body<'_, '_> {
@@ -36,13 +36,6 @@ impl Body<'_, '_> {
         self.survey_ports();
         self.survey_regions();
         self.survey_attributes();
-        for (i, instance) in unit.instances.iter().enumerate() {
-            let text = format!(
-                "instance `{}`",
-                self.instance(InstanceId(super::unit::id(i)))
-            );
-            self.log.report(self.place(instance.span), text);
-        }
         for refusal in &self.word.refusals {
             let why = match refusal.unknown {
                 Some(unknown) => format!(": {}", self.explanation(unknown)),
@@ -92,12 +85,9 @@ impl Body<'_, '_> {
                 self.log.report(at, self.explanation(unknown));
             }
             match &region.kind {
-                RegionKind::Block { guard, ports, .. } => {
+                RegionKind::Block { guard, .. } => {
                     if guard.is_some() {
                         self.log.report(at, "guarded block");
-                    }
-                    if !ports.is_empty() {
-                        self.log.report(at, "block with ports");
                     }
                 }
                 RegionKind::Unknown(unknown) => self.log.report(at, self.explanation(*unknown)),
@@ -108,7 +98,8 @@ impl Body<'_, '_> {
         }
     }
 
-    /// `keep` changes what may be done to the logic, and `foreign` puts other logic in its place.
+    /// `keep` is for the register or latch that holds the object, and `foreign` puts other logic in
+    /// the place of the unit.
     /// On a type or a component they say nothing about the logic of this unit, and `downto` refuses
     /// the call of a foreign subprogram.
     fn survey_attributes(&mut self) {
@@ -123,11 +114,22 @@ impl Body<'_, '_> {
             let Some(at) = self.log.place(self.du.span(attribute.span)) else {
                 continue;
             };
-            if is_here && matches!(name.as_str(), "keep" | "foreign") {
-                self.log.report(at, format!("attribute `{name}`"));
-            } else {
-                let text = format!("the attribute `{name}` has no effect on the logic");
-                self.log.note(NoteKind::Ignored, at, text);
+            if let ("keep", Attributed::Object(_)) = (name.as_str(), attribute.of) {
+                let span = self.du.span(attribute.span);
+                self.log.kept.insert((span.file, span.start));
+            }
+            match (name.as_str(), attribute.of) {
+                ("keep", Attributed::Object(object)) if !is_off(unit, attribute) => {
+                    self.kept.insert(object, (at, 0));
+                }
+                ("keep", Attributed::Object(_)) => {}
+                ("keep" | "foreign", _) if is_here => {
+                    self.log.report(at, format!("attribute `{name}`"));
+                }
+                _ => {
+                    let text = format!("the attribute `{name}` has no effect on the logic");
+                    self.log.note(NoteKind::Ignored, at, text);
+                }
             }
         }
     }
@@ -177,21 +179,9 @@ impl Body<'_, '_> {
     }
 
     fn survey_signal(&mut self, signal: &Signal) {
-        let object = match signal.signal {
-            Driven::Object(object) => object,
-            Driven::Global(global) => {
-                // An item that drives it is refused.
-                let is_port =
-                    |s: &Source| matches!(s, Source::Block { .. } | Source::Instance { .. });
-                if signal.sources.iter().any(is_port) {
-                    let at = self.place(self.du.unit.globals[global.index()].span);
-                    self.log
-                        .report(at, "signal outside the unit that a port map drives");
-                }
-                return;
-            }
-            // Its item alone drives it.
-            Driven::State(_) => return,
+        // The item or the actual that drives another one is refused.
+        let Driven::Object(object) = signal.signal else {
+            return;
         };
         let object = self.word.object(self.du, object);
         let (name, at) = (object.name.clone(), self.place(object.span));
@@ -211,8 +201,9 @@ impl Body<'_, '_> {
                     self.log.report(at, text);
                 }
                 Source::Unknown => is_open = true,
-                // The process, the block or the instance is refused.
-                Source::Process(_) | Source::Block { .. } | Source::Instance { .. } => {}
+                Source::Block { .. } | Source::Instance { .. } => is_driven = true,
+                // The process is refused.
+                Source::Process(_) => {}
             }
         }
         if object.init.is_some() && is_driven {
@@ -240,18 +231,12 @@ impl Body<'_, '_> {
             }
         }
     }
+}
 
-    /// The label of an instance with those of the blocks around it.
-    fn instance(&self, id: InstanceId) -> String {
-        let unit = &self.du.unit;
-        let instance = &unit.instances[id.index()];
-        let mut names = vec![instance.label.to_string()];
-        let mut at: Option<RegionId> = Some(instance.region);
-        while let Some(region) = at.map(|r| &unit.regions[r.index()]) {
-            names.extend(region.label.as_ref().map(ToString::to_string));
-            at = region.parent;
-        }
-        names.reverse();
-        names.join(".")
-    }
+/// Whether the value of an attribute says no.
+fn is_off(unit: &Unit, attribute: &Attribute) -> bool {
+    let (Known::Known(ty), Known::Known(value)) = (attribute.ty, &attribute.value) else {
+        return false;
+    };
+    literal(unit, value, ty).is_some_and(|text| says_no(&text))
 }

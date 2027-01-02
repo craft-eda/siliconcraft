@@ -2,12 +2,12 @@
 
 ## Purpose
 
-Layer 2, see `xtask/layers.toml`; same-layer exception: `sc-frontend`, for the exchange model and its check. Links the VHDL library `downto` in-process and runs it for one top entity. `elaborate()` returns the names of the top unit and its ports with their modes (`Top`, `Port`). `exchange()` returns the design as an exchange, from the `design` stage (`src/adapter/`). `word()` returns it as Word IR, from the `word` stage and without an exchange (`src/lower/`). All take `Options`: the language standard, the relaxed rules and the regions to skip (`src/regions.rs`). All return the reason that there is no result (`Failure`). All run in `guard::run`, on a thread of their own with a stack of 256 MiB, and a panic there is a `Failure::Internal`. No command and no other crate uses it; VHDL is read through `sc-ghdl`.
+Layer 2, see `xtask/layers.toml`; same-layer exception: `sc-frontend`, for the exchange model and its check. Links the VHDL library `downto` in-process and runs it for one top entity. `elaborate()` returns the names of the top unit and its ports with their modes (`Top`, `Port`). `exchange()` returns the design as an exchange, from the `design` stage (`src/adapter/`). `word()` returns it as Word IR, from the `word` stage and without an exchange (`src/lower/`). All take `Options`: the language standard, the relaxed rules, the regions to skip (`src/regions.rs`), the generics of the top and, for `word()`, the library cells and black boxes. All return the reason that there is no result (`Failure`). All run in `guard::run`, on a thread of their own with a stack of 256 MiB, and a panic there is a `Failure::Internal`. No command and no other crate uses it; VHDL is read through `sc-ghdl`.
 
 - `downto` is a git dependency pinned to a rev in the workspace `Cargo.toml`. It brings its own STD and IEEE packages as text in the binary (notice in `THIRD-PARTY-NOTICES`).
 - Has no codes. A finding carries the diagnostic of `downto` with its `DT` code, and an unsupported use has its construct in words.
 - Use only the public API of `downto`. A gap in it is work in `downto`, not a copy of its code here.
-- Test: `./dev cargo nextest run -p sc-downto`. `differential.rs` reads the recorded cases of `sc-frontend`; a new case there has to be listed in it. `machine.rs` runs a module step by step; `state.rs` has steps written by hand and `clocked.rs` generated processes against an execution that `downto` computes; `slice.rs` does this for generated slices.
+- Test: `./dev cargo nextest run -p sc-downto`. `differential.rs` reads the recorded cases of `sc-frontend`; a new case there has to be listed in it. `machine.rs` runs a hierarchy of modules step by step; `state.rs` has steps written by hand, `sequential.rs` registers with instances beside the same without them, `clocked.rs` generated processes against an execution that `downto` computes, `slice.rs` generated slices the same way, and `hierarchy.rs` generated hierarchies against a model of them.
 
 | Module of `src/adapter/` | Maps |
 | --- | --- |
@@ -22,7 +22,10 @@ Layer 2, see `xtask/layers.toml`; same-layer exception: `sc-frontend`, for the e
 | Module of `src/lower/` | Maps |
 | --- | --- |
 | `unit` | one unit to one module: the order of the work, ports, the place of each expression |
-| `survey` | what a unit has that is refused: refusals of `downto`, three-state items, instances, attributes |
+| `survey` | what a unit has that is refused: refusals of `downto`, three-state items, attributes |
+| `outside` | `keep` of what packages and subprograms declare, found in the syntax tree |
+| `inst` | instances and blocks with ports: the signals of the ports, port maps as drivers, the `inst` ops |
+| `cells` | components and entities that stand for a library cell, through `sc_frontend::cells` |
 | `shape` | types to flat bits, values to cells, the packed parts of a port |
 | `nets` | signals: drivers, placeholders, undriven bits, the one replacement in the end |
 | `emit` | ops with places and constant folding, and the static elements of constants |
@@ -47,8 +50,13 @@ Layer 2, see `xtask/layers.toml`; same-layer exception: `sc-frontend`, for the e
 - `lower` takes what `downto` refuses from the report, never from its severity: a refusal is a warning there. A refusal, an unknown that is used and an item without a form are each an `Unsupported` with construct and place. `survey` lists them before an op is made, and a part that stops says why first (`Stop`).
 - `lower` builds the expressions of a unit in the order of `downto`, operands first, in one loop. Do not recurse over expressions or signals: a chain of them is as long as the source makes it (`word.rs`).
 - A signal is read through `Body::read` and driven through `Hole`s. The placeholders are replaced once, in `settle`. A signal that is in a cycle with itself is cut where its parts are read, so a ripple chain through one vector is no combinational cycle.
+- A port of an instance is a signal (`Net`) after those of the unit and the anonymous ones, and an association of a port map is a `Tie`, one more driver. Do not add a second way to drive or read a port: conversions, parts, several drivers and undriven bits follow the rules for assignments.
+- The outputs of an `inst` are placeholders until its inputs have values. What an instance drives counts as made from all that it reads (`Placed::inputs`), so a path back through an instance is cut like any other cycle.
+- A unit with an error still gives its `Interface`, so one run reports the port maps above it too. `Build::is_short` says that something is missing, and then there is no Word IR.
+- Each register and latch that holds a part of an object of `Body::kept` goes through `Body::keep`, which sets the flag and counts the bits. `note_kept` runs after the last of them and notes what none holds.
+- The stores of a unit are made after its assignments and port maps, so an asynchronous value that comes through a port of a block is a constant by then.
 - A state has a net after those of the objects (`Stores::net`) and is read and driven like a signal. The value that a store keeps (`hold` in `downto`) is the placeholders of its own item. Several stores can share an expression with it, so `Body::exprs` leaves these out and each store makes them for itself (`Body::hold`).
-- No two stores of a module have one name (`WRD0121`). `Body::store_names` names every signal and variable that stores before the first op, so take a name from there.
+- No two stores or instances of a module have one name (`WRD0121`). `Body::name_cells` names every signal and variable that stores and every instance before the first op, so take a name from `Stores::names` or `Placed::name`.
 - A bit of a register has one asynchronous value. A branch sets a bit only where no branch before it keeps the bit, and a branch that keeps a bit is in the data. A branch with a bit that is neither constant nor kept is refused, and so is a bit that two branches give two values.
 - The index of a write has all its bits (`update`), so an index outside the array changes nothing. That of a read is cut to the width of the array: its result is free there.
 - The width of a slice comes from the terms of its bounds alone (`Body::difference`), never from the subtype of the target. Terms that do not cancel are refused. The form of a start, such as `8 * i`, is not looked at here: `sc_word::affine` has it for the passes.

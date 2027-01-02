@@ -1,4 +1,4 @@
-//! The modules of the RTL that stand for library cells, for every reader of `SystemVerilog`.
+//! The modules of the RTL that stand for library cells, for every reader that gives Word IR.
 //!
 //! A module stands for a cell when an entry of the `black_boxes` of `elaborate` names it
 //! ([`BlackBoxes`]). [`Cells`] holds the library modules of the Word IR: one per cell, with the
@@ -54,6 +54,15 @@ impl BlackBox {
     }
 }
 
+/// The cells that modules of the sources can stand for.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Library<'a> {
+    /// The loaded library set.
+    pub libs: Option<&'a LibSet>,
+    /// The `black_boxes` of `elaborate`.
+    pub black_boxes: &'a [BlackBox],
+}
+
 /// The black-box entries of a run, and which of them matched a module.
 #[derive(Debug)]
 pub struct BlackBoxes<'a> {
@@ -84,12 +93,29 @@ impl<'a> BlackBoxes<'a> {
         is_top: bool,
         at: &Location,
     ) -> Result<Option<&'a str>, Diagnostic> {
+        self.cell_by(module, parameters, is_top, at, |b| {
+            b.matches(module, parameters)
+        })
+    }
+
+    /// [`Self::cell_of`] with a match rule of the caller, such as one for names without case.
+    ///
+    /// # Errors
+    /// As [`Self::cell_of`].
+    pub fn cell_by(
+        &mut self,
+        module: &str,
+        parameters: &[(&str, &str)],
+        is_top: bool,
+        at: &Location,
+        fits: impl Fn(&BlackBox) -> bool,
+    ) -> Result<Option<&'a str>, Diagnostic> {
         if !self.entries.iter().any(|b| b.module == module) {
             return Ok(None);
         }
         let mut cells: Vec<&str> = Vec::new();
         for (b, used) in self.entries.iter().zip(&mut self.used) {
-            if b.matches(module, parameters) {
+            if fits(b) {
                 *used = true;
                 if !cells.contains(&b.cell.as_str()) {
                     cells.push(&b.cell);

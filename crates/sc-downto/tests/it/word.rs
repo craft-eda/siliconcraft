@@ -13,7 +13,8 @@ use std::path::Path;
 use crate::meaning::bits;
 use crate::sim::{Difference, compare};
 
-const HEAD: &str = "library ieee; use ieee.std_logic_1164.all; use ieee.numeric_std.all;\n";
+pub(crate) const HEAD: &str =
+    "library ieee; use ieee.std_logic_1164.all; use ieee.numeric_std.all;\n";
 
 fn try_run(name: &str, text: &str) -> Result<Elaborated, Failure> {
     let path = format!("{name}.vhd");
@@ -37,7 +38,7 @@ pub(crate) fn run(name: &str, text: &str) -> Elaborated {
     found
 }
 
-fn print(ir: &WordIr) -> String {
+pub(crate) fn print(ir: &WordIr) -> String {
     sc_word::print(ir, &sc_db::Design::new())
 }
 
@@ -70,7 +71,7 @@ pub(crate) fn golden(name: &str) -> WordIr {
     sc_word::parse(&text, name, &mut db.begin()).unwrap().0
 }
 
-fn same(golden: &WordIr, found: &WordIr) {
+pub(crate) fn same(golden: &WordIr, found: &WordIr) {
     let last = |ir: &WordIr| *ir.modules().last().unwrap();
     let all = compare(golden, last(golden), found, last(found));
     assert!(all.compared > 0);
@@ -383,7 +384,7 @@ fn what_the_hardware_cannot_have_has_a_note() {
     }
 }
 
-fn notes(text: &str, notes: &[Note]) -> Vec<String> {
+pub(crate) fn notes(text: &str, notes: &[Note]) -> Vec<String> {
     let of = |n: &Note| format!("{:?}: {} @ {}", n.kind, n.message, &text[n.range.clone()]);
     notes.iter().map(of).collect()
 }
@@ -681,7 +682,7 @@ pub(crate) fn refused(text: &str, name: &str) -> Vec<String> {
     }
 }
 
-const PORTS: &str = "clk : in std_ulogic; a : in std_ulogic_vector(3 downto 0);
+pub(crate) const PORTS: &str = "clk : in std_ulogic; a : in std_ulogic_vector(3 downto 0);
     u : in unsigned(3 downto 0); i : in integer range -4 to 3; q : out std_ulogic;
     v : out std_ulogic_vector(3 downto 0); k : out integer";
 
@@ -706,7 +707,7 @@ const PARTS: &str = "type pair is record x, y : std_ulogic_vector; end record;
     signal t : pair(x(2 downto 0), y(0 downto 0));";
 
 /// Checks for each architecture that the construct is refused at the place.
-fn check_refused(all: &[(&str, &str, &str)]) {
+pub(crate) fn check_refused(all: &[(&str, &str, &str)]) {
     for (declarations, body, want) in all {
         let text = top(PORTS, declarations, body);
         let all = refused(&text, "top");
@@ -723,21 +724,6 @@ fn a_construct_without_a_form_is_named_at_its_place() {
             "three-state driver @ q <= a(0) when clk else 'Z';",
         ),
         (
-            "component c is port (x : in std_ulogic); end component;",
-            "l : c port map (x => clk);",
-            "instance `l` @ l",
-        ),
-        (
-            "component c is port (x : in std_ulogic); end component;",
-            "g : for n in 0 to 0 generate l : c port map (x => clk); end generate;",
-            "instance `g.l` @ l",
-        ),
-        (
-            "",
-            "b : block port (x : in std_ulogic); port map (x => clk); begin end block;",
-            "block with ports @ b",
-        ),
-        (
             "",
             "b : block (clk = '1') begin q <= a(0); end block;",
             "guarded block @ b",
@@ -746,11 +732,6 @@ fn a_construct_without_a_form_is_named_at_its_place() {
             "",
             "process begin wait for 1 ns; q <= a(0); end process;",
             "the process waits for a time (DT0707) @ wait for 1 ns;",
-        ),
-        (
-            "attribute keep : boolean; signal s : std_ulogic; attribute keep of s : signal is true;",
-            "s <= clk;",
-            "attribute `keep` @ keep",
         ),
         (
             "function f (x : std_ulogic) return std_ulogic; attribute foreign of f \
@@ -976,7 +957,6 @@ fn a_signal_with_an_external_name_is_refused_on_both_sides() {
         )),
         [
             "signal `s` that `:top` drives by an external name @ s",
-            "instance `u` @ u",
             "assignment to a signal outside the unit \
              @ << signal .top.u.s : std_ulogic >> <= e;",
         ]
@@ -984,10 +964,7 @@ fn a_signal_with_an_external_name_is_refused_on_both_sides() {
     assert_eq!(
         all("u : entity work.leaf port map (d => d, q => open);
              q <= << signal .top.u.t : std_ulogic >>;"),
-        [
-            "instance `u` @ u",
-            "signal or variable declared outside the unit @ << signal .top.u.t : std_ulogic >>",
-        ]
+        ["signal or variable declared outside the unit @ << signal .top.u.t : std_ulogic >>",]
     );
     // The port map of another instance drives it.
     assert_eq!(
@@ -997,11 +974,71 @@ fn a_signal_with_an_external_name_is_refused_on_both_sides() {
         )),
         [
             "signal `s` that `:top` drives by an external name @ s",
-            "instance `u` @ u",
-            "instance `v` @ v",
-            "signal outside the unit that a port map drives @ << signal .top.u.s : std_ulogic >>",
+            "signal or variable declared outside the unit @ << signal .top.u.s : std_ulogic >>",
         ]
     );
+    // So does that of a block.
+    assert_eq!(
+        all(&format!(
+            "{instance} b : block port (p : out std_ulogic);
+               port map (p => << signal .top.u.s : std_ulogic >>); begin p <= e; end block;"
+        )),
+        [
+            "signal `s` that `:top` drives by an external name @ s",
+            "signal or variable declared outside the unit @ << signal .top.u.s : std_ulogic >>",
+        ]
+    );
+}
+
+/// A signal of a package is refused where a port map drives it, once.
+#[test]
+fn a_signal_of_a_package_as_an_actual_is_refused() {
+    let text = |actual: &str| {
+        format!(
+            "{HEAD}package p is type r is record v : std_ulogic_vector(1 downto 0); end record; signal s : r; end;
+             {HEAD}entity leaf is port (d : in std_ulogic; q : out std_ulogic); end;
+             architecture rtl of leaf is begin q <= not d; end;\n{}",
+            top(
+                "d : in std_ulogic; q : out std_ulogic",
+                "",
+                &format!("q <= d; u : entity work.leaf port map (d => d, q => {actual});"),
+            )
+        )
+    };
+    let want = "signal or variable declared outside the unit @ work.p.s.v(1)";
+    assert_eq!(refused(&text("work.p.s.v(1)"), "top"), [want]);
+    // In the unit it has its name.
+    let inner = text("x.s.v(1)").replace(
+        "of top is  begin",
+        "of top is package x is signal s : work.p.r; end; begin",
+    );
+    assert_eq!(
+        refused(&inner, "top"),
+        ["signal `s` of a package @ x.s.v(1)"]
+    );
+}
+
+/// An external name can denote a signal of the unit itself, in a block before it. Such a one is a
+/// signal as any other (IEEE 1076-2008 8.7).
+#[test]
+fn an_external_name_of_a_signal_of_the_unit_is_that_signal() {
+    let text = format!(
+        "{HEAD}entity leaf is port (d : in std_ulogic; q : out std_ulogic); end;
+         architecture rtl of leaf is begin q <= not d; end;\n{}",
+        top(
+            "d : in std_ulogic; q : out std_ulogic",
+            "",
+            "b : block signal s : std_ulogic; begin q <= s; end block;
+             u : entity work.leaf port map (d => d, q => << signal .top.b.s : std_ulogic >>);",
+        )
+    );
+    let found = run("top", &text);
+    let mut machine = crate::machine::Machine::new(&found.ir);
+    for d in [0, 1] {
+        machine.set("d", d);
+        machine.step();
+        assert_eq!(machine.get("q"), 1 - d);
+    }
 }
 
 /// The values of a function with an open result can have different index ranges. Its users take the

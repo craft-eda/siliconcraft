@@ -6,9 +6,9 @@ use downto::design::{
 };
 use sc_frontend::exchange::model::{ConvKind, Expr, Type};
 
-use super::shape::{Bit, Shape, hex, integer_bits, packed_bits, part, positions};
+use super::shape::{Bit, Shape, hex, integer_bits, packed_bits, part};
 use super::{Adapter, R, Stop};
-use crate::vhdl::{Class, Dim, LOGIC_ONE, LOGIC_WEAK, LOGIC_ZERO, integer_width};
+use crate::vhdl::{Class, Dim, LOGIC_ONE, LOGIC_WEAK, LOGIC_ZERO, integer_width, positions};
 
 /// The deepest nesting of an expression that is mapped. The mapping recurses, so a deeper one
 /// could overflow the stack.

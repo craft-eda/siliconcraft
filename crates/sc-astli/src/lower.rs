@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use astli_ir::{Module, ModuleId, Modules};
 use rayon::prelude::*;
 use sc_api::diag::Diagnostic;
-use sc_core::copy_name::fresh_copy_name;
+use sc_core::copy_name::module_names;
 use sc_db::LibSet;
 use sc_frontend::cells::Cells;
 use sc_frontend::lower::sort_diags;
@@ -99,7 +99,7 @@ pub(crate) fn lower(
             .to_string()
     };
     let is_cell = |name: &str| libs.is_some_and(|libs| libs.cell(name).is_some());
-    let (names, parameter_sets) = module_names(&order, definition, is_cell);
+    let (names, parameter_sets) = names_of(&order, definition, is_cell);
     let mut build = Build {
         read,
         ir: WordIr::new(),
@@ -196,38 +196,16 @@ fn callees_first<'a>(
 }
 
 /// The Word module name of each module, and `(module, definition)` for those that are not named
-/// like their definition. The first module of a definition in the order of `astli`, from the top
-/// down, has its name; the others are copies of it (`sc_core::copy_name`), none with the name of
-/// a library cell.
-fn module_names(
+/// like their definition. The first module of a definition is that in the order of `astli`, from
+/// the top down.
+fn names_of(
     modules: &[ModuleId],
     definition: impl Fn(ModuleId) -> String,
     is_cell: impl Fn(&str) -> bool,
 ) -> (BTreeMap<ModuleId, String>, Vec<(String, String)>) {
-    let definitions: BTreeMap<ModuleId, String> =
-        modules.iter().map(|id| (*id, definition(*id))).collect();
-    let taken: BTreeSet<&str> = definitions.values().map(String::as_str).collect();
-    let mut given: BTreeSet<String> = BTreeSet::new();
-    let mut cursor: BTreeMap<&str, u32> = BTreeMap::new();
-    let mut names = BTreeMap::new();
-    let mut links = Vec::new();
-    for (id, definition) in &definitions {
-        let name = match cursor.get_mut(definition.as_str()) {
-            None => {
-                cursor.insert(definition, 1);
-                definition.clone()
-            }
-            Some(next) => {
-                let name = fresh_copy_name(definition, next, |n| {
-                    taken.contains(n) || given.contains(n) || is_cell(n)
-                });
-                links.push((name.clone(), definition.clone()));
-                name
-            }
-        };
-        given.insert(name.clone());
-        names.insert(*id, name);
-    }
-    links.sort();
-    (names, links)
+    let ids: BTreeSet<ModuleId> = modules.iter().copied().collect();
+    let definitions: Vec<String> = ids.iter().map(|id| definition(*id)).collect();
+    let all: Vec<_> = definitions.iter().map(|d| (d, d.as_str())).collect();
+    let (names, links) = module_names(&all, is_cell);
+    (ids.into_iter().zip(names).collect(), links)
 }
