@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Layer 2, see `xtask/layers.toml`; same-layer exceptions: `sc-frontend`, for the rules that the readers share (`cells`, `pads`, `tri_merge`), and `sc-astli` in tests only, for the same design in both languages. Links the VHDL library `downto` in-process and runs it for one top entity. `elaborate()` returns the names of the top unit and its ports with their modes (`Top`, `Port`), from the `design` stage. `word()` returns the design as Word IR, from the `word` stage (`src/lower/`). Both take `Options`: the language standard, the relaxed rules, the regions to skip (`src/regions.rs`), the generics of the top and, for `word()`, the library cells and black boxes. Both return the reason that there is no result (`Failure`), `word()` with the warnings of `downto` beside it (`Refused`). Both run in `guard::run`, on a thread of their own with a stack of 256 MiB, and a panic there is a `Failure::Internal`. `sc-cmd-synth` uses it in its module `downto`, which no command calls; VHDL is read through `sc-ghdl`.
+Layer 2, see `xtask/layers.toml`; same-layer exceptions: `sc-frontend`, for the rules that the readers share (`cells`, `pads`, `tri_merge`), and `sc-astli` in tests only, for the same design in both languages. Links the VHDL library `downto` in-process and runs it for one top entity. `elaborate()` returns the names of the top unit and its ports with their modes (`Top`, `Port`), from the `design` stage. `word()` returns the design as Word IR, from the `word` stage (`src/lower/`). Both take `Options`: the language standard, the relaxed rules, the regions to skip (`src/regions.rs`), the generics of the top and, for `word()`, the library cells and black boxes. Both return the reason that there is no result (`Failure`), `word()` with the warnings of `downto` beside it (`Refused`). `src/top.rs` finds the library of the top and the reason that `downto` does not start from it. Both run in `guard::run`, on a thread of their own with a stack of 256 MiB, and a panic there is a `Failure::Internal`. `sc-cmd-synth` uses it in its module `downto`, which no command calls; VHDL is read through `sc-ghdl`.
 
 - `downto` is a git dependency pinned to a rev in the workspace `Cargo.toml`. It brings its own STD and IEEE packages as text in the binary (notice in `THIRD-PARTY-NOTICES`).
 - Has no codes. A finding carries the diagnostic of `downto` with its `DT` code, and an unsupported use has its construct in words.
@@ -14,6 +14,7 @@ Layer 2, see `xtask/layers.toml`; same-layer exceptions: `sc-frontend`, for the 
 | `unit` | one unit to one module: the order of the work, ports, the place of each expression |
 | `survey` | what a unit has that is refused: refusals of `downto`, attributes |
 | `outside` | `keep` of what packages and subprograms declare, found in the syntax tree |
+| `choice` | the note on an entity with several architectures |
 | `inst` | instances and blocks with ports: the signals of the ports, port maps as drivers, the `inst` ops |
 | `cells` | components and entities that stand for a library cell, through `sc_frontend::cells` |
 | `shape` | types to flat bits, values to cells, the packed parts of a port |

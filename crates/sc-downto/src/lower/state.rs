@@ -238,7 +238,7 @@ impl<'a> Body<'_, 'a> {
                     "no register or latch holds `{name}`, so its attribute `keep` has no effect"
                 ),
             };
-            self.log.note(NoteKind::Ignored, at, text);
+            self.log.note_object(NoteKind::Ignored, at, text);
         }
     }
 
@@ -316,7 +316,7 @@ impl<'a> Body<'_, 'a> {
                 "the initial value of `{}` has no effect: a register or latch starts unknown",
                 self.called(item)
             );
-            self.log.note(NoteKind::Ignored, at, text);
+            self.log.note_object(NoteKind::Ignored, at, text);
         }
         self.fill(holes, value, at)
     }
@@ -333,7 +333,7 @@ impl<'a> Body<'_, 'a> {
         let cells = cells.or_else(|e| self.refuse(at, e))?;
         if cells.iter().any(|c| is_meta(*c)) {
             let text = format!("`{}` has bits that nothing changes", self.called(item));
-            self.log.note(NoteKind::Undriven, at, text);
+            self.log.note_object(NoteKind::Undriven, at, text);
         }
         self.ops.driven(&cells, at)
     }

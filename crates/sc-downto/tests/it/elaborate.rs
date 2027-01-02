@@ -120,3 +120,75 @@ fn a_top_entity_that_is_not_there_is_a_wrong_request() {
     };
     assert!(message.contains("timer"), "{message}");
 }
+
+/// Without a library the top is that of the only one that has an entity or a configuration of its
+/// name.
+#[test]
+fn a_top_without_a_library_is_the_one_of_its_name() {
+    let of = |library, text| Source {
+        library,
+        path: library,
+        text,
+    };
+    let both = "entity both is end; architecture a of both is begin end;";
+    let one = format!("package t is end; {both}");
+    let two = format!("entity t is end; architecture a of t is begin end; {both}");
+    let sources = [
+        of("one", &one),
+        of("two", &two),
+        of("ONE", "package p is end;"),
+    ];
+    let top = |library: Option<&str>, name: &str| {
+        let found = elaborate(&sources, library, name, Options::default());
+        found
+            .map(|top| top.library)
+            .map_err(|failure| match failure {
+                Failure::Request(why) => why,
+                other => panic!("{other:?}"),
+            })
+    };
+    assert_eq!(top(None, "T").as_deref(), Ok("two"));
+    assert_eq!(top(Some("one"), "both").as_deref(), Ok("one"));
+    for (library, name, why) in [
+        (
+            None,
+            "both",
+            "the top both is in several libraries: one, two; name it as `library.entity`",
+        ),
+        (
+            None,
+            "p",
+            "no entity or configuration p in the libraries one, two",
+        ),
+        (
+            Some("one"),
+            "t",
+            "one.t is neither an entity nor a configuration",
+        ),
+    ] {
+        assert_eq!(top(library, name).unwrap_err(), why);
+    }
+}
+
+/// The place of a top without an architecture is the name in its declaration, and the finding has
+/// the code of `downto`.
+#[test]
+fn a_top_without_an_architecture_is_an_error_at_its_name() {
+    let text = "library ieee; use ieee.std_logic_1164.all; -- entity
+         entity \\T\\ is end entity;";
+    let sources = [work("p.vhd", "package p is end;"), work("t.vhd", text)];
+    let found = elaborate(&sources, None, "\\T\\", Options::default());
+    let Err(Failure::Sources(all)) = found else {
+        panic!("{found:?}");
+    };
+    let [finding] = &*all else {
+        panic!("{all:?}");
+    };
+    let d = &finding.diagnostic;
+    assert_eq!((&*finding.path, d.code), ("t.vhd", "DT0430"));
+    assert_eq!(&text[d.span.range.clone()], "\\T\\");
+    assert_eq!(
+        d.message,
+        "entity work.\\T\\ has no architecture body (LRM 7.3.3, 14.5.4)"
+    );
+}

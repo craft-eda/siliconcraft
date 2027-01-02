@@ -15,7 +15,9 @@ use sc_db::LibSet;
 use sc_db::library::{ArcKind, FnVar, Function, Master, MasterPin, PinDirection, PinUse};
 use sc_word::{OpSpec, ValueId, WModuleId, WordIr};
 
-use crate::codes::{RTL0226, RTL0266, RTL0267, RTL0268, RTL0269, RTL0270, RTL0271, RTL0278};
+use crate::codes::{
+    RTL0226, RTL0266, RTL0267, RTL0268, RTL0269, RTL0270, RTL0271, RTL0278, VHDL_BLACK_BOX_LIBRARY,
+};
 
 /// A module definition of the RTL that stands for a library cell: each module of definition
 /// `module` whose parameters are exactly `parameters`, apart from those named in `ignore`, is
@@ -204,6 +206,22 @@ pub fn no_body(module: &str, instances: u32, at: Location) -> Diagnostic {
     )
     .at(at)
     .with_payload(serde_json::json!({ "module": module, "instances": instances }))
+}
+
+/// The error `RTL0465` for the entry of the entity `entity` of VHDL, of which each of `libraries`
+/// has one at the place beside it.
+#[must_use]
+pub fn several_libraries(entity: &str, libraries: &[(&str, Location)]) -> Diagnostic {
+    let names: Vec<&str> = libraries.iter().map(|(name, _)| *name).collect();
+    let message = format!(
+        "black-box entry `{entity}` names an entity of several libraries: {}; name it as `library.entity`",
+        names.join(", ")
+    );
+    let places = libraries.iter().map(|(_, at)| at.clone());
+    places.fold(
+        Diagnostic::new(VHDL_BLACK_BOX_LIBRARY, message),
+        Diagnostic::at,
+    )
 }
 
 /// The direction of a port of a cell.

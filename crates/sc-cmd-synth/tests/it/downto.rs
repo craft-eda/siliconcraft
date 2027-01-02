@@ -19,6 +19,7 @@ use sc_word::{WORD, WORD_GOLDEN, WordIr};
 use serde_json::{Value, json};
 
 use crate::collect::Collect;
+use crate::libs;
 
 /// A register of `n` bits with an asynchronous reset.
 const REG: &str = "library ieee;
@@ -397,6 +398,177 @@ end architecture;
     );
 }
 
+/// Equal notes of a construct are one with the number of uses. One that names a type or a signal is
+/// of that one, so each has its own, and only a place that two modules share is there once.
+#[test]
+fn equal_notes_of_different_objects_stay() {
+    let part = |name: &str| {
+        format!(
+            "library ieee;
+use ieee.std_logic_1164.all;
+entity {name} is
+  generic (n : integer := 0);
+  port (a : in std_ulogic; y, z, q : out std_ulogic);
+end entity;
+architecture rtl of {name} is
+  type state is (idle, busy, done);
+  signal now : state := idle;
+  signal s : std_ulogic;
+  signal m : std_logic;
+  signal r : std_ulogic := '0';
+  attribute keep : string;
+  attribute keep of m : signal is \"true\";
+begin
+  m <= a;
+  m <= a;
+  r <= m when rising_edge(a);
+  q <= r;
+  now <= busy after 1 ns when a = '1' else done after 1 ns;
+  y <= '1' when now = done else '0';
+  z <= s;
+end architecture;
+"
+        )
+    };
+    let (first, second) = (part("first"), part("second"));
+    let text = "library ieee;
+use ieee.std_logic_1164.all;
+entity t is
+  port (a : in std_ulogic; y, z, q : out std_ulogic_vector(2 downto 0));
+end entity;
+architecture rtl of t is
+begin
+  u : entity work.first port map (a, y(0), z(0), q(0));
+  v : entity work.second port map (a, y(1), z(1), q(1));
+  w : entity work.second generic map (1) port map (a, y(2), z(2), q(2));
+end architecture;
+";
+    let mut c = with(&[
+        ("work", "b.vhd", &first),
+        ("work", "a.vhd", &second),
+        ("work", "t.vhd", text),
+    ]);
+    run(&mut c, json!({"top": ["t"]})).unwrap();
+    let all = emitted(&mut c);
+    let of = |file: &str| {
+        let initial = "the initial value of signal `now` has no effect where the signal is driven";
+        [
+            said(
+                "RTL0430",
+                "enumeration type `state` uses binary encoding (2 bits, 3 literals)",
+                &[&format!("{file}: state")],
+            ),
+            said("RTL0301", initial, &[&format!("{file}: now")]),
+            said(
+                "RTL0455",
+                "signal `s` is read and has bits that nothing drives",
+                &[&format!("{file}: s")],
+            ),
+            said(
+                "RTL0456",
+                "bits [0:0] of signal `m` have 2 drivers with the same value",
+                &[&format!("{file}: m")],
+            ),
+            said(
+                "RTL0301",
+                "no register or latch holds `m`, so its attribute `keep` has no effect",
+                &[&format!("{file}: keep")],
+            ),
+            said(
+                "RTL0301",
+                "the initial value of `r` has no effect: a register or latch starts unknown",
+                &[&format!("{file}: r <= m when rising_edge(a);")],
+            ),
+        ]
+    };
+    let delay = said(
+        "RTL0301",
+        "the delay of an assignment has no effect on the logic (2 uses)",
+        &["b.vhd: now <= busy after 1 ns when a = '1' else done after 1 ns;"],
+    );
+    let mut want = of("b.vhd").to_vec();
+    want.push(delay);
+    want.extend(of("a.vhd"));
+    assert_eq!(shown(&c, &all), want);
+}
+
+/// A name that a skipped region declares is unknown, so a refused run says too that there are
+/// regions.
+#[test]
+fn a_refused_run_says_that_regions_are_skipped() {
+    let text = |statement: &str| {
+        format!(
+            "entity t is
+  port (a : in bit; y : out bit);
+end entity;
+architecture rtl of t is
+  -- synthesis translate_off
+  signal s : bit;
+  -- synthesis translate_on
+begin
+  {statement}
+end architecture;
+"
+        )
+    };
+    let skipped = said(
+        "RTL0459",
+        "text between a start and an end comment is skipped: 1 region skipped",
+        &[],
+    );
+    for (statement, code, message, place) in [
+        ("y <= s;", "RTL0448", "s is not declared", "t.vhd: s"),
+        (
+            "y <= a; process is begin wait for 1 ns; end process;",
+            "RTL0451",
+            "not supported: the process waits for a time (DT0707)",
+            "t.vhd: wait for 1 ns;",
+        ),
+    ] {
+        let mut c = with(&[("work", "t.vhd", &text(statement))]);
+        let all = refused(&mut c, json!({"top": ["t"]}));
+        assert_eq!(all, [said(code, message, &[place]), skipped.clone()]);
+    }
+}
+
+/// A further place in a package that comes with `downto` is a part of the message.
+#[test]
+fn a_further_place_in_a_bundled_file_is_named() {
+    let text = "library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+entity t is
+  port (y : out unsigned(3 downto 0));
+end entity;
+architecture rtl of t is
+  constant c : unsigned(3 downto 0) := \"1010\" / unsigned'(\"0000\");
+begin
+  y <= c;
+end architecture;
+";
+    let mut c = with(&[("work", "t.vhd", text)]);
+    let all = refused(&mut c, json!({"top": ["t"]}));
+    let at = &["t.vhd: \"1010\" / unsigned'(\"0000\")"][..];
+    assert_eq!(
+        all,
+        [
+            said(
+                "RTL0448",
+                "index 4 is outside the index range 3 downto 0, in the call of \"/\"; evaluation \
+                 stopped here (in `<ieee>/numeric_std-body.vhdl` of `downto`)",
+                at
+            ),
+            said(
+                "RTL0449",
+                "assertion violation of severity error: \"NUMERIC_STD.DIVMOD: DIV, MOD, or REM by \
+                 zero\", in the call of \"/\"; reported here (in \
+                 `<ieee>/numeric_std-body.vhdl` of `downto`)",
+                at
+            ),
+        ]
+    );
+}
+
 /// An error stops the run with each one, its code of `downto` and every place that it names, in the
 /// order of the sources.
 #[test]
@@ -658,6 +830,10 @@ fn the_parameters_of_the_command_are_checked() {
             json!({"top": ["reg"], "black_boxes": [{"module": "1", "cell": "X"}]}),
             "RTL0011",
         ),
+        (
+            json!({"top": ["reg"], "black_boxes": [{"module": "a.b.c", "cell": "X"}]}),
+            "RTL0011",
+        ),
     ] {
         assert_eq!(refused(&mut c, params)[0].0, code);
     }
@@ -749,8 +925,7 @@ end architecture;
         ("one", "one/t.vhd", &plain),
         ("two", "two/t.vhd", &inverted),
     ]);
-    let message = "the top `t` names no library, and the sources have several: one, two; name it \
-                   as `library.entity`";
+    let message = "the top t is in several libraries: one, two; name it as `library.entity`";
     assert_eq!(
         refused(&mut c, json!({"top": ["t"]})),
         [said("RTL0452", message, &[])]
@@ -759,6 +934,453 @@ end architecture;
     assert!(!word(&c).contains(" not %"), "{}", word(&c));
     run(&mut c, json!({"top": ["Two.T"]})).unwrap();
     assert!(word(&c).contains(" not %"), "{}", word(&c));
+}
+
+/// A top without a library is the unit of the only library that has an entity or a configuration of
+/// its name, whatever else has the name.
+#[test]
+fn a_top_without_a_library_is_found_in_the_one_that_has_it() {
+    let other = "package reg is end package;
+package top is end package;
+entity t is end entity;
+architecture rtl of t is begin end architecture;
+configuration setup of t is for rtl end for; end configuration;
+";
+    let sources = [
+        ("cells", "other.vhd", other),
+        ("lib", "reg.vhd", REG),
+        ("Lib", "more.vhd", "package more is end package;"),
+    ];
+    let mut c = with(&sources);
+    let message = "no entity or configuration top in the libraries cells, lib";
+    assert_eq!(
+        refused(&mut c, json!({"top": ["top"]})),
+        [said("RTL0452", message, &[])]
+    );
+    let message = "cells.top is neither an entity nor a configuration";
+    assert_eq!(
+        refused(&mut c, json!({"top": ["cells.top"]})),
+        [said("RTL0452", message, &[])]
+    );
+    for top in ["reg", "REG", "lib.reg", "setup", "cells.setup"] {
+        run(&mut c, json!({"top": [top]})).unwrap();
+    }
+}
+
+/// An entity with two architectures, each in a file of its own.
+const CHOICE: [(&str, &str, &str); 3] = [
+    (
+        "work",
+        "leaf.vhd",
+        "entity leaf is
+  port (a : in bit; y : out bit);
+end entity;
+",
+    ),
+    (
+        "work",
+        "plain.vhd",
+        "architecture plain of leaf is
+begin
+  y <= a;
+end architecture;
+",
+    ),
+    (
+        "WORK",
+        "inverted.vhd",
+        "architecture inverted of leaf is
+begin
+  y <= not a;
+end architecture;
+",
+    ),
+];
+
+/// A top with two instances of the entity of [`CHOICE`].
+fn two_leaves(declarations: &str, instance: &str) -> String {
+    format!(
+        "entity t is
+  port (a : in bit; y, z : out bit);
+end entity;
+architecture rtl of t is
+  component leaf is port (a : in bit; y : out bit); end component;
+  {declarations}
+begin
+  u : {instance} port map (a, y);
+  v : {instance} port map (a, z);
+end architecture;
+"
+    )
+}
+
+/// Where nothing names an architecture it is the one analysed last (IEEE 1076-2008 7.3.3), which
+/// the order of the files says, also when another library is between them. A note says so once.
+#[test]
+fn the_last_of_several_architectures_is_used() {
+    let [leaf, plain, inverted] = CHOICE;
+    let other = ("other", "p.vhd", "package p is end package;");
+    let direct = two_leaves("", "entity work.leaf");
+    let bound = two_leaves("", "leaf");
+    for (files, last, names) in [
+        (
+            [leaf, plain, other, inverted],
+            "inverted",
+            "plain, inverted",
+        ),
+        ([leaf, inverted, other, plain], "plain", "inverted, plain"),
+    ] {
+        let message = format!(
+            "entity work.leaf has the architectures {names}, and nothing names one: {last} is used, \
+             the last one in the order of the sources"
+        );
+        let note = said("RTL0466", &message, &[&format!("{last}.vhd: {last}")]);
+        for (top, text) in [("work.leaf", ""), ("work.t", &direct), ("work.t", &bound)] {
+            let mut sources = files.to_vec();
+            if !text.is_empty() {
+                // The order of the file with the instances does not count.
+                sources.insert(1, ("work", "t.vhd", text));
+            }
+            let mut c = with(&sources);
+            run(&mut c, json!({"top": [top]})).unwrap();
+            let all = emitted(&mut c);
+            assert_eq!(shown(&c, &all), std::slice::from_ref(&note), "{top} {text}");
+            let found = word(&c);
+            assert_eq!(found.contains(" not %"), last == "inverted", "{found}");
+
+            // The recorded request has the files in this order.
+            let design = c.db.snapshot().design;
+            let bytes = design.ext::<ElabBundle>(&ELAB_BUNDLE).unwrap().bytes();
+            let again = Request::parse(&bytes).unwrap().read(Library::default());
+            let golden = design.ext::<WordIr>(&WORD_GOLDEN).unwrap();
+            let print = |ir| sc_word::print(ir, &design);
+            assert_eq!(print(&again.unwrap().ir), print(golden));
+        }
+    }
+}
+
+/// An entity has one note, also where its instances have different generics.
+#[test]
+fn the_choice_of_an_architecture_is_said_once() {
+    let text = "entity leaf is
+  generic (n : integer);
+  port (a : in bit_vector(n downto 0); y : out bit_vector(n downto 0));
+end entity;
+architecture plain of leaf is begin y <= a; end architecture;
+architecture inverted of leaf is begin y <= not a; end architecture;
+entity t is
+  port (a : in bit_vector(1 downto 0); y, z : out bit_vector(1 downto 0));
+end entity;
+architecture rtl of t is
+begin
+  z(1) <= a(1);
+  u : entity work.leaf generic map (1) port map (a, y);
+  v : entity work.leaf generic map (0) port map (a(0 downto 0), z(0 downto 0));
+end architecture;
+";
+    let mut c = with(&[("work", "t.vhd", text)]);
+    run(&mut c, json!({"top": ["t"]})).unwrap();
+    assert_eq!(shown_codes(&mut c), ["RTL0466"]);
+    assert_eq!(word(&c).matches(" not %").count(), 2);
+}
+
+/// An architecture that an instance or a configuration names is the one, without a note.
+#[test]
+fn a_named_architecture_is_used_whatever_the_order_is() {
+    let all_plain = "for all : leaf use entity work.leaf(plain);";
+    let through = "for all : leaf use configuration work.of_leaf;";
+    let of_leaf = "configuration of_leaf of leaf is for plain end for; end configuration;\n";
+    let of_t = "configuration of_t of t is for rtl
+  for all : leaf use entity work.leaf(plain); end for;
+end for; end configuration;\n";
+    let bound = two_leaves("", "leaf");
+    for (top, text) in [
+        ("t", two_leaves("", "entity work.leaf(plain)")),
+        ("t", two_leaves("", "configuration work.of_leaf") + of_leaf),
+        ("t", two_leaves(all_plain, "leaf")),
+        ("t", two_leaves(through, "leaf") + of_leaf),
+        ("of_t", bound.clone() + of_t),
+        ("of_leaf", of_leaf.to_owned()),
+    ] {
+        for order in [[0, 1, 2], [0, 2, 1]] {
+            let mut sources = order.map(|i| CHOICE[i]).to_vec();
+            sources.push(("work", "t.vhd", &text));
+            let mut c = with(&sources);
+            run(&mut c, json!({"top": [top]})).unwrap();
+            assert_eq!(shown_codes(&mut c), [""; 0], "{text}");
+            assert!(!word(&c).contains(" not %"), "{text}");
+        }
+    }
+    // A configuration that the design does not use names nothing for it.
+    let mut sources = CHOICE.to_vec();
+    let text = bound + &of_t.replace("plain", "inverted");
+    sources.push(("work", "t.vhd", &text));
+    let mut c = with(&sources);
+    run(&mut c, json!({"top": ["t"]})).unwrap();
+    assert_eq!(shown_codes(&mut c), ["RTL0466"]);
+    // What stands for a cell needs no architecture.
+    let boxed = json!({"module": "leaf", "cell": "sky130_fd_sc_hd__buf_2"});
+    let [leaf, plain, inverted] = CHOICE.map(|(.., text)| {
+        let text = text.replace("y : out", "X : out");
+        text.replace("y <=", "X <=")
+    });
+    let text = two_leaves("", "entity work.leaf");
+    let mut c = with(&[
+        ("work", "leaf.vhd", &leaf),
+        ("work", "plain.vhd", &plain),
+        ("work", "inverted.vhd", &inverted),
+        ("work", "t.vhd", &text),
+    ]);
+    add_cells(&mut c);
+    run(&mut c, json!({"top": ["t"], "black_boxes": [boxed]})).unwrap();
+    assert_eq!(shown_codes(&mut c), [""; 0]);
+}
+
+/// What is wrong with the sources of the top is their error, at its place.
+#[test]
+fn a_top_without_one_architecture_is_an_error_of_the_sources() {
+    let bare = "library ieee;
+entity \\bare\\ is end entity;
+configuration setup of \\bare\\ is for rtl end for; end configuration;
+";
+    let same = "entity same is end entity;
+architecture a of same is begin end architecture;
+architecture a of same is begin end architecture;
+";
+    let twice = "entity t is end entity;
+architecture a of t is begin end architecture;
+";
+    let code = "RTL0448";
+    let none = "entity work.\\bare\\ has no architecture body (LRM 7.3.3, 14.5.4)";
+    let gone = "no architecture work.\\bare\\(rtl)";
+    let again = "duplicate design unit work.same(a); also declared here";
+    let with_error = |text: &str, top: &str, rule: &str, want: &[(&str, &[&str])]| {
+        let mut c = with(&[("work", "a.vhd", text)]);
+        let want: Vec<_> = want.iter().map(|(m, at)| said(code, m, at)).collect();
+        assert_eq!(refused(&mut c, json!({"top": [top]})), want, "{top}");
+        let error = run(&mut c, json!({"top": [top]})).unwrap_err();
+        assert_eq!(error.payload, json!({"downto": rule}), "{top}");
+    };
+    let missing = (gone, &["a.vhd: rtl"][..]);
+    let all = [(none, &["a.vhd: \\bare\\"][..]), missing];
+    with_error(bare, "\\bare\\", "DT0430", &all);
+    with_error(bare, "setup", "DT0202", &[missing]);
+    let copies = &["a.vhd: a", "a.vhd: a"][..];
+    with_error(same, "same", "DT0201", &[(again, copies), (again, copies)]);
+
+    let mut c = with(&[("work", "z.vhd", twice), ("work", "b.vhd", twice)]);
+    let all = refused(&mut c, json!({"top": ["t"]}));
+    let entity = "duplicate design unit work.t; also declared here";
+    assert_eq!(all[0], said(code, entity, &["z.vhd: t", "b.vhd: t"]));
+    assert!(
+        all.contains(&said(code, entity, &["b.vhd: t", "z.vhd: t"])),
+        "{all:?}"
+    );
+    assert!(all.iter().all(|(code, ..)| code == "RTL0448"), "{all:?}");
+    // So it is when the library is not given and there is another one.
+    let mut c = with(&[
+        ("work", "z.vhd", twice),
+        ("work", "b.vhd", twice),
+        ("other", "p.vhd", "package p is end package;"),
+    ]);
+    assert_eq!(refused(&mut c, json!({"top": ["t"]})), all);
+}
+
+/// The notes of the lowering have the code of their kind, and all of them are in the order of the
+/// sources: those on the ports of pad wires stand between the others. An entry without a use has
+/// no place and is before them.
+#[test]
+fn every_note_of_the_lowering_is_in_the_order_of_the_sources() {
+    let wrap = "library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+entity wrap is
+  port (pin, clk, rst : in std_logic; y, q : out std_logic);
+end entity;
+architecture rtl of wrap is
+  component PAD is port (IO : inout std_logic; Y : out std_logic); end component;
+  signal k : std_logic;
+begin
+  k <= pin;
+  u : PAD port map (k, y);
+  process (clk, rst) is
+  begin
+    if rst = '1' then
+      q <= 'X';
+    elsif rising_edge(clk) then
+      q <= not rst;
+    end if;
+  end process;
+end architecture;
+";
+    let text = "library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+entity t is
+  port (a, b : in std_logic; n : in unsigned(3 downto 0); p : out std_logic;
+        x, y, z : out std_logic; q : out unsigned(3 downto 0));
+end entity;
+architecture rtl of t is
+begin
+  z <= a;
+  z <= a;
+  q <= n / \"0000\";
+  u : entity work.wrap port map (p, a, b, x, y);
+end architecture;
+";
+    let mut c = with(&[("work", "z.vhd", wrap), ("work", "a.vhd", text)]);
+    let mut t = c.db.begin();
+    let pad = libs::library(vec![libs::cell("PAD", "IO:p Y:o")]);
+    t.set_libs(pad).unwrap();
+    let _ = t.commit("libs");
+    let gone = json!({"module": "gone", "cell": "X"});
+    run(&mut c, json!({"top": ["t"], "black_boxes": [gone]})).unwrap();
+    let all = emitted(&mut c);
+    let on_pad = |port: &str, module: &str, dir: &str| {
+        format!(
+            "port `{port}` of module `{module}` is declared {dir} and is on a pad wire (an `inout` \
+             pin); it is lowered as an `inout` port"
+        )
+    };
+    let reset = "a bit whose asynchronous value is a metavalue becomes 0";
+    assert_eq!(
+        shown(&c, &all),
+        [
+            said(
+                "RTL0268",
+                "black-box entry `gone` (no parameters) for cell `X` matches no module of the design",
+                &[]
+            ),
+            said("RTL0279", &on_pad("pin", "wrap", "input"), &["z.vhd: pin"]),
+            said("RTL0457", reset, &["z.vhd: q <= 'X';"]),
+            said("RTL0279", &on_pad("p", "t", "output"), &["a.vhd: p"]),
+            said(
+                "RTL0456",
+                "bits [0:0] of signal `z` have 2 drivers with the same value",
+                &["a.vhd: z"]
+            ),
+            said(
+                "RTL0458",
+                "the result of a division by 0 is undefined",
+                &["a.vhd: n / \"0000\""]
+            ),
+        ]
+    );
+}
+
+/// A component without a cell does not wait for the refused constructs, also when the unit that has
+/// both is there with two parameter sets.
+#[test]
+fn a_component_without_a_cell_comes_with_the_refused_constructs() {
+    let leaf = "entity leaf is
+  generic (n : natural);
+  port (a, b, d : in bit; q, y : out bit);
+end entity;
+architecture rtl of leaf is
+  component cell is port (a : in bit; y : out bit); end component;
+begin
+  u : cell port map (a => a, y => y);
+  process (a, b) is
+  begin
+    if a'event and a = '1' then
+      q <= d;
+    end if;
+    if b'event and b = '1' then
+      q <= not d;
+    end if;
+  end process;
+end architecture;
+";
+    let text = "entity t is
+  port (a, b, d : in bit; q, r, y, z : out bit);
+end entity;
+architecture rtl of t is
+  component lone is port (a : in bit; y : out bit); end component;
+  signal s : bit;
+begin
+  v : entity work.leaf generic map (1) port map (a, b, d, q, y);
+  w : entity work.leaf generic map (2) port map (a, b, d, r, s);
+  x : lone port map (s, z);
+end architecture;
+";
+    let mut c = with(&[("work", "z.vhd", leaf), ("work", "a.vhd", text)]);
+    let no_cell = |name: &str, at: &str| {
+        let message = format!("black box `{name}` as cell `{name}`: no library set is loaded");
+        said("RTL0267", &message, &[at])
+    };
+    let clocks = "not supported: register with several clocks";
+    assert_eq!(
+        refused(&mut c, json!({"top": ["t"]})),
+        [
+            no_cell("cell", "z.vhd: u"),
+            said("RTL0451", clocks, &["z.vhd: q <= d;"]),
+            no_cell("lone", "a.vhd: x"),
+        ]
+    );
+}
+
+/// An entry of the black boxes names its entity as the top does: without a library when one library
+/// has it.
+#[test]
+fn an_entry_of_the_black_boxes_names_one_entity() {
+    let buffer = "entity delay is
+  port (A : in bit; X : out bit);
+end entity;
+architecture rtl of delay is
+begin
+  X <= A;
+end architecture;
+";
+    let text = "library one, two;
+entity t is
+  port (a : in bit; y, z : out bit);
+end entity;
+architecture rtl of t is
+begin
+  u : entity one.delay port map (a, y);
+  v : entity two.delay port map (A => a, X => z);
+end architecture;
+";
+    let of = |two: &str| {
+        let mut c = with(&[
+            ("two", "two.vhd", two),
+            ("one", "one.vhd", buffer),
+            ("work", "t.vhd", text),
+        ]);
+        add_cells(&mut c);
+        c
+    };
+    let cell = "sky130_fd_sc_hd__buf_2";
+    let boxes = |names: &[&str]| {
+        let all = names.iter().map(|n| json!({"module": n, "cell": cell}));
+        json!({"top": ["t"], "black_boxes": all.collect::<Vec<_>>()})
+    };
+    let message = "black-box entry `delay` names an entity of several libraries: one, two; name it \
+                   as `library.entity`";
+    // Two entities with other ports cannot be one cell, which is no error beside that of the entry.
+    let ports = "port (A : in bit; X : out bit);";
+    let other = buffer.replace(ports, "port (X : out bit; A : in bit);");
+    assert_eq!(
+        refused(&mut of(&other), boxes(&["delay"])),
+        [said(
+            "RTL0465",
+            message,
+            &["one.vhd: delay", "two.vhd: delay"]
+        )]
+    );
+    let mut c = of(buffer);
+    for (names, modules, cells) in [
+        (&["Two.Delay"][..], 3, 1),
+        (&["one.delay", "two.delay"], 2, 2),
+        // The entry with the library is the one of its entity, and the other one is clear then.
+        (&["delay", "one.delay"], 2, 2),
+    ] {
+        let out = run(&mut c, boxes(names)).unwrap();
+        assert_eq!(out.modules, modules, "{names:?}");
+        let found = word(&c).matches(&format!("inst \"{cell}\"")).count();
+        assert_eq!(found, cells, "{names:?}");
+        assert_eq!(shown_codes(&mut c), [""; 0], "{names:?}");
+    }
 }
 
 /// The name of a top can be an extended identifier, and a dot in it is no end of a library.

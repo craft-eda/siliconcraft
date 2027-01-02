@@ -48,11 +48,12 @@ pub struct ElaborateParams {
 }
 
 impl ElaborateParams {
-    /// The overrides and the black boxes, when the request is well formed.
+    /// The overrides and the black boxes, when the request is well formed. `is_module` says which
+    /// names of modules the reader takes in an entry.
     ///
     /// # Errors
     /// `RTL0008`, `RTL0009`, `RTL0011` or `RTL0012`.
-    pub(super) fn checked(&self) -> Result<Checked, Diagnostic> {
+    pub(super) fn checked(&self, is_module: fn(&str) -> bool) -> Result<Checked, Diagnostic> {
         if self.top.is_empty() || self.top.iter().any(String::is_empty) {
             return Err(Diagnostic::new(
                 NO_TOP,
@@ -64,7 +65,7 @@ impl ElaborateParams {
             ));
         }
         let overrides = name_values(&self.parameters, "parameter override", PARAM_OVERRIDE)?;
-        Ok((overrides, black_boxes(&self.black_boxes)?))
+        Ok((overrides, entries(&self.black_boxes, is_module)?))
     }
 }
 
@@ -173,7 +174,7 @@ elaborate -top mac4 -label elaborate
     }
 
     fn run(&self, ctx: &mut Ctx, p: ElaborateParams) -> Result<Elaborated, Diagnostic> {
-        let (params, black_boxes) = p.checked()?;
+        let (params, black_boxes) = p.checked(is_identifier)?;
         let snap = ctx.db.snapshot();
         let design = &snap.design;
         let rtl = sources(design)?;
@@ -604,9 +605,17 @@ pub(super) fn finish_word(
 /// # Errors
 /// `RTL0011` or `RTL0012` for a black box the request cannot take.
 pub fn black_boxes(list: &[BlackBoxParam]) -> Result<Vec<BlackBox>, Diagnostic> {
+    entries(list, is_identifier)
+}
+
+/// [`black_boxes`] with the names of modules that `is_module` takes.
+fn entries(
+    list: &[BlackBoxParam],
+    is_module: fn(&str) -> bool,
+) -> Result<Vec<BlackBox>, Diagnostic> {
     let mut out = Vec::with_capacity(list.len());
     for b in list {
-        if !is_identifier(&b.module) || b.cell.is_empty() {
+        if !is_module(&b.module) || b.cell.is_empty() {
             return Err(Diagnostic::new(
                 BLACK_BOX_ENTRY,
                 format!(
@@ -678,7 +687,7 @@ fn name_values(
 }
 
 /// Whether `name` is an identifier: `[A-Za-z_][A-Za-z0-9_$]*`.
-fn is_identifier(name: &str) -> bool {
+pub(super) fn is_identifier(name: &str) -> bool {
     let mut chars = name.chars();
     chars
         .next()
