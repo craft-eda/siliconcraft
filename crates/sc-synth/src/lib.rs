@@ -144,7 +144,9 @@ pub use knobs::{
     ExpandShiftxKnobs, LogicOptKnobs, MapKnobs, RunSelfCheck, SynthKnobs, WireTrialKnobs,
     WordPassKnobs, dev_knob_defs, self_check_on,
 };
-pub use legalize_dff::{DffFault, DffReport, LegalizeDff, LegalizeRefinement, carriers_of};
+pub use legalize_dff::{
+    DffFault, DffReport, HoldEvidence, LegalizeDff, LegalizeRefinement, carriers_of,
+};
 #[cfg(feature = "testing")]
 pub use logic_opt::command::run_script_serial;
 pub use logic_opt::command::{

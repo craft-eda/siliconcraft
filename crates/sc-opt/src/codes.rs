@@ -354,6 +354,16 @@ pub const RECOVERY_UNTIMED: Code = Code::note("OPT0178");
 /// The area recovery passed over members of less area that do not fit the footprint of their
 /// cell, in a step that keeps the placement legal.
 pub const RECOVERY_FOOTPRINT: Code = Code::note("OPT0307");
+/// The summary of the buffer recovery.
+pub const BUFFER_RECOVERY_SUMMARY: Code = Code::note("OPT0308");
+/// Buffers whose removal alone was worse on the timer stay.
+pub const BUFFER_RECOVERY_LEFT: Code = Code::note("OPT0309");
+/// The buffer recovery found no timed endpoint.
+pub const BUFFER_RECOVERY_UNTIMED: Code = Code::note("OPT0310");
+/// The buffer recovery could not take a part of a pass back.
+pub const BUFFER_RECOVERY_UNDO_FAILED: Code = Code::error("OPT0311");
+/// The buffer recovery stopped at its pass limit while it still took buffers out.
+pub const BUFFER_RECOVERY_PASS_LIMIT: Code = Code::note("OPT0312");
 /// One pass of the setup sizing.
 pub const SIZING_PASS: Code = Code::note("OPT0247");
 /// The summary of the setup sizing.
@@ -1351,6 +1361,31 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The pass `recover_area` places no cell: a smaller cell stands where the cell it replaces stood. In a step that keeps the placement legal (`legalize_changed` of `optimize`) it therefore takes only a member of the size family that fits the footprint of the cell: the same site and height, a width that is no larger and the same supply on its lower and on its upper edge. In this library a member of less area can be wider, taller or on other rows, so for some cells the nearest member of less area was passed over and the nearest one that fits was offered instead. The message gives the number of those cells at the start of the pass, how many of them have no smaller member that fits and stay as they are, and the first such cell with its cell type and the member passed over. To offer every member, run `optimize` without `legalize_changed` and legalise afterwards. Severity: note.",
     },
     CodeInfo {
+        code: BUFFER_RECOVERY_SUMMARY,
+        summary: "buffer recovery summary",
+        explanation: "The summary of the pass `recover_buffers` (in the phase `recovery` of `optimize`, before the pass `recover_area`): the buffers it took out, the passes and the commits, the cell area and the worst setup slack before and after, the plain buffers it looked at, those the guards held (the clock network, a `set_dont_touch` mark, an object a constraint names, a fixed place, a rule of the netlist such as a port on the net the buffer drives), those the filter of the last pass held back and so did not try (a setup slack below the margin at the output pin, loads that do not fit `opt.max_fanout` on the driver in front, no timing for the buffer), those the removal planner kept in a part, those left because their removal alone was worse on the timer, and why the passes ended. These counts and the buffers taken out add up to the plain buffers. A buffer goes only when the placed timer is no worse without it: the setup figures below `opt.repair_timing.setup_margin`, the design rules on the nets around it and the hold endpoints. Severity: note.",
+    },
+    CodeInfo {
+        code: BUFFER_RECOVERY_LEFT,
+        summary: "buffers stay because their removal was worse on the timer",
+        explanation: "The pass `recover_buffers` takes the buffers of a pass out in one commit and then reads the timer. A part of them was taken out together and the timer judged the result worse (a setup figure below the margin, a new design-rule violation on the nets around them, or a harmed hold endpoint), so the part was taken back and searched: the buffers next to what got worse apart from the others, or in halves, down to one buffer. A buffer whose removal is worse alone stays and is not tried again in this run. The message gives the pass, the parts taken back, the size of the largest with the reason, the buffers that went in smaller parts, the buffers that stay and the commits. Nothing to do: the buffers that stay are needed where they are. Severity: note.",
+    },
+    CodeInfo {
+        code: BUFFER_RECOVERY_UNTIMED,
+        summary: "buffer recovery found no timed endpoint",
+        explanation: "The pass `recover_buffers` takes a buffer out when the setup endpoints are no worse without it. The design has no timed setup endpoint (no clock, or no constrained path), so there is nothing to judge a removal by, and the pass changed nothing. Constrain the design first, or use `remove_buffers` to take buffers out with no timing judgement. Severity: note.",
+    },
+    CodeInfo {
+        code: BUFFER_RECOVERY_UNDO_FAILED,
+        summary: "buffer recovery could not take a part back",
+        explanation: "The pass `recover_buffers` could not take back a part of a pass that the timer judged worse. The pass fails and the command takes back its earlier commits. The message gives the error of the database. This is a bug: please report it with the design. Severity: error.",
+    },
+    CodeInfo {
+        code: BUFFER_RECOVERY_PASS_LIMIT,
+        summary: "buffer recovery stopped at the pass limit",
+        explanation: "The pass `recover_buffers` ran `opt.recovery.max_passes` passes and the last one still took buffers out, so more passes may take more. The message gives the limit and the buffers of the last pass. Raise `opt.recovery.max_passes` to go on. Severity: note.",
+    },
+    CodeInfo {
         code: PHASE_PARAM_UNUSED,
         summary: "optimize parameter of a phase that does not run",
         explanation: "`optimize` was given `unbuffer_scope` without the phase `unbuffer`, or `trees_select` without the phase `trees`, so the value would change nothing. The message names the parameter and its phase. Name the phase in `phases`, or leave the parameter out. Severity: error.",
@@ -1447,6 +1482,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 190);
+        assert_eq!(CODES.len(), 195);
     }
 }

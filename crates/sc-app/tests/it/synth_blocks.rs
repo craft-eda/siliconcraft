@@ -2811,6 +2811,31 @@ fn uniquify_leaves_a_one_instance_netlist_as_it_is() {
     );
 }
 
+/// The metrics of the stage `map` are the same at 1 and 8 threads: the same names and values. The
+/// exact passes of the cover run in rounds only above one thread.
+#[test]
+fn the_metrics_of_map_do_not_depend_on_the_thread_count() {
+    let run = |threads: usize| {
+        sc_kernel::run_at(threads, || {
+            let reg = registry();
+            let mut c = ctx_of(&reg, &[], adder_twice_design());
+            steps(&reg, &mut c, &["lower"]);
+            let _ = c.env.events.take_sorted();
+            steps(&reg, &mut c, &["map"]);
+            let (_, metrics) = c.env.events.take_sorted();
+            metrics
+                .iter()
+                .map(|m| (m.name.clone(), m.value.to_bits()))
+                .collect::<Vec<_>>()
+        })
+        .unwrap()
+    };
+    let (one, eight) = (run(1), run(8));
+    let passes = one.iter().find(|m| m.0 == "synth.map.exact_passes");
+    assert!(f64::from_bits(passes.unwrap().1) >= 1.0, "{one:?}");
+    assert_eq!(one, eight);
+}
+
 /// `dadd` (a 16-bit adder) and a top with two instances of it, `u0` and `u1`.
 fn adder_twice_design() -> (WordIr, WModuleId) {
     let mut ir = WordIr::new();

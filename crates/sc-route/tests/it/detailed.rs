@@ -57,6 +57,7 @@ fn via(name: &str, bottom: u16, cut: u16, top: u16) -> AccessVia {
     AccessVia {
         name: name.to_owned(),
         default: true,
+        generated: false,
         bottom,
         cut,
         top,

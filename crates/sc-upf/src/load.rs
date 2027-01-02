@@ -13,7 +13,7 @@ use crate::codes::{UPF0016, UPF0018, UPF0019, UPF0020, UPF0021, UPF0022, UPF0073
 use crate::interp::{Host, I, host, open, run_on_thread, run_text, typed_error};
 use crate::model::CommandKind;
 use crate::scope::{NameError, Scope};
-use crate::view::{DesignView, ObjectKind};
+use crate::view::{DesignView, ObjectKind, ScopeId, walk_scopes};
 
 /// The deepest nesting of `load_upf`.
 pub const MAX_LOAD_DEPTH: usize = 32;
@@ -240,43 +240,45 @@ pub(crate) fn name_error(h: &mut Host, name: &str, e: &NameError) -> Exception {
     )
 }
 
-/// Walks `path` from the top of the design: every part must be a scope. Gives the module of the
-/// last one, or the code and message: a leaf cell instance on the way is [`UPF0019`], a name
-/// that is not there [`UPF0018`].
+/// The module of the scope at `path` ([`crate::view::walk_scopes`]), or the code and message
+/// for the part of the path that no scope takes, below the scope that takes the most of it: a
+/// leaf cell instance is [`UPF0019`], a name that is not there [`UPF0018`].
 pub(crate) fn check_scope(
     view: &dyn DesignView,
     path: &sc_core::hier_name::HierPath,
 ) -> Result<String, (Code, String)> {
-    let mut at = sc_core::hier_name::HierPath::root();
-    let Some(mut id) = view.scope(&at) else {
+    let flat = path.as_flat();
+    // The shortest part of the path left below a scope.
+    let mut best: Option<(ScopeId, &str)> = None;
+    let found = walk_scopes(view, flat, |s, rest| {
+        if rest.is_empty() {
+            return Some(s);
+        }
+        if best.is_none_or(|(_, r)| rest.len() < r.len()) {
+            best = Some((s, rest));
+        }
+        None
+    });
+    if let Some(s) = found {
+        return Ok(view.module_of(s).to_owned());
+    }
+    let Some((s, rest)) = best else {
         return Err((UPF0018, "the design has no top scope".to_owned()));
     };
-    for seg in path.segments() {
-        let leaf = sc_core::hier_name::seg(seg)
-            .map_err(|_| (UPF0020, format!("`{seg}` is not a name")))?;
-        let next = at.join(leaf);
-        if let Some(n) = view.scope(&next) {
-            id = n;
-            at = next;
-        } else {
-            let leafcell = view
-                .objects(id, ObjectKind::Instance)
-                .binary_search_by(|n| n.as_ref().cmp(seg))
-                .is_ok();
-            return Err(if leafcell {
-                (
-                    UPF0019,
-                    format!("`/{}` is a leaf cell instance, not a scope", next.as_flat()),
-                )
-            } else {
-                (
-                    UPF0018,
-                    format!("`/{}` is not a scope of the design", next.as_flat()),
-                )
-            });
-        }
-    }
-    Ok(view.module_of(id).to_owned())
+    let next = sc_core::hier_name::split(rest).next().unwrap_or(rest);
+    let at = &flat[..flat.len() - rest.len() + next.len()];
+    let leafcell = view
+        .objects(s, ObjectKind::Instance)
+        .binary_search_by(|n| n.as_ref().cmp(next))
+        .is_ok();
+    Err(if leafcell {
+        (
+            UPF0019,
+            format!("`/{at}` is a leaf cell instance, not a scope"),
+        )
+    } else {
+        (UPF0018, format!("`/{at}` is not a scope of the design"))
+    })
 }
 
 /// The `-parameters` list as `(name, value)`: items of one name and one value (6.33).

@@ -73,6 +73,11 @@ pub(crate) fn step_output_of(status: Status, log: &str, command: &str) -> Option
 /// `optimize` runs them: the report of each goes under its name into the report of `setup`.
 const AFTER_SETUP: [&str; 2] = ["restructure", "recovery"];
 
+/// The second report of the phase `recovery`: that of the pass `recover_buffers`, which the
+/// phase runs first with `opt.recovery.buffers`. It goes under this name into the report of
+/// `setup`, next to `recovery`; a phase that did not run the pass has none.
+const RECOVERY_BUFFERS: &str = "recovery_buffers";
+
 /// The report of an `optimize` output that ran exactly one phase of [`PHASES`], or the phase
 /// `setup` followed by `restructure`, `recovery` or both: then the report of `setup` with the
 /// report of each later phase under the name of the phase, so the keys of a setup row are the
@@ -103,6 +108,11 @@ pub(crate) fn optimize_report(value: &Value) -> Result<Value, String> {
             for p in rest {
                 let name = phase_of(p);
                 row[name] = report(p, name)?;
+                if name == "recovery"
+                    && let Some(b) = p.get(RECOVERY_BUFFERS).filter(|b| b.is_object())
+                {
+                    row[RECOVERY_BUFFERS] = b.clone();
+                }
             }
             Ok(row)
         }
@@ -146,8 +156,8 @@ pub(crate) fn optimize_phase_schema(schema: &Value, phase: &str) -> Value {
 
 /// The node of the output schema of `optimize` that the row of `step` keeps: the report of its
 /// phase, for `timing_gp` the report of `restructure` under the key `restructure` and for
-/// every setup step the report of `recovery` under the key `recovery`, as `optimize_report`
-/// builds the row.
+/// every setup step the reports of `recovery` under the keys `recovery` and
+/// `recovery_buffers`, as `optimize_report` builds the row.
 #[cfg(test)]
 pub(crate) fn optimize_step_schema(schema: &Value, step: &str) -> Value {
     let phase = optimize_phase(step);
@@ -164,6 +174,14 @@ pub(crate) fn optimize_step_schema(schema: &Value, step: &str) -> Value {
             "the schema of `optimize` has no phase `{name}`"
         );
         node["properties"][*name] = report.clone();
+    }
+    if !later.is_empty() {
+        let report = &schema["$defs"]["PhaseOut"]["properties"][RECOVERY_BUFFERS];
+        assert!(
+            report.is_object(),
+            "the schema of `optimize` has no report `{RECOVERY_BUFFERS}`"
+        );
+        node["properties"][RECOVERY_BUFFERS] = report.clone();
     }
     node
 }
@@ -305,6 +323,16 @@ mod tests {
         assert_eq!(
             out(&[&setup, &recovery]),
             Some(json!({"end": {"setup_wns_ps": 5.0}, "recovery": {"cells": 7}}))
+        );
+        // The report of the buffer recovery of the phase goes next to it.
+        let both = json!({"phase": "recovery", "ran": true, "recovery": {"cells": 7},
+                          "recovery_buffers": {"removed": 3}});
+        assert_eq!(
+            out(&[&setup, &both]),
+            Some(
+                json!({"end": {"setup_wns_ps": 5.0}, "recovery": {"cells": 7},
+                        "recovery_buffers": {"removed": 3}})
+            )
         );
         assert_eq!(
             out(&[&setup, &restructure, &recovery]),

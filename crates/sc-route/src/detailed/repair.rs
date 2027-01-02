@@ -5974,6 +5974,7 @@ mod tests {
             vias: vec![AccessVia {
                 name: "v12".to_owned(),
                 default: true,
+                generated: false,
                 bottom: 0,
                 cut: 1,
                 top: 2,
@@ -6997,6 +6998,7 @@ mod tests {
             i.vias.push(AccessVia {
                 name: "mcon".to_owned(),
                 default: true,
+                generated: false,
                 bottom: 5,
                 cut: 6,
                 top: 0,
@@ -8059,6 +8061,7 @@ mod queue_tests {
             vias: vec![AccessVia {
                 name: "v12".to_owned(),
                 default: true,
+                generated: false,
                 bottom: 0,
                 cut: 1,
                 top: 2,
@@ -10581,6 +10584,7 @@ mod scope_tests {
             vias: vec![AccessVia {
                 name: "v12".to_owned(),
                 default: true,
+                generated: false,
                 bottom: 0,
                 cut: 1,
                 top: 2,

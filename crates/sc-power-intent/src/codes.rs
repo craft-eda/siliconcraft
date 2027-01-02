@@ -76,7 +76,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BAD_INSTANCE_NAME,
         summary: "an instance name cannot be a part of a path",
-        explanation: "A UPF name is a path of instance names joined with the hierarchy separator. An instance whose name is empty or holds the separator (an escaped Verilog name) cannot be named in a path, so the design cannot be read as scopes. The message names the instance and its module. Severity: error.",
+        explanation: "A UPF name is a path of instance names joined with the hierarchy separator. An instance whose name is empty or holds the separator (an escaped Verilog name) cannot be named in a path, so the design cannot be read as scopes. Before `design.flatten` every such instance is refused. In a flattened design an instance of the flattened hierarchy whose name holds the separator is a scope and is named by the segments of its name; a leaf cell, or an instance below a kept instance, with such a name is still refused. The message names the instance and its module. Severity: error.",
     },
     CodeInfo {
         code: NOT_REGULAR,

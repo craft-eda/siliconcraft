@@ -1,0 +1,118 @@
+# RUN: netlist(recover_buffers{cap_margin=50.0})
+# MUTATE: recover_buffers.keep_worse
+sc.netlist 1
+liberty ../../libs/sky130.lib
+tech_lef ../../libs/sky130.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_4.lef
+wire_rc 0.001 1.0
+sdc create_clock -name clk -period 10 [get_ports clk]
+sdc set_input_transition 0.02 [get_ports a]
+sdc set_input_delay 0.1 -clock clk [get_ports a]
+sdc set_output_delay 0.1 -clock clk [get_ports {z0 z1 z2 z3 z4 z5 o0 o1 o2 o3 o4}]
+sdc set_input_transition 0.02 [get_ports g0]
+sdc set_input_delay 0.1 -clock clk [get_ports g0]
+sdc set_input_transition 0.02 [get_ports g1]
+sdc set_input_delay 0.1 -clock clk [get_ports g1]
+sdc set_input_transition 0.02 [get_ports g2]
+sdc set_input_delay 0.1 -clock clk [get_ports g2]
+sdc set_input_transition 0.02 [get_ports g3]
+sdc set_input_delay 0.1 -clock clk [get_ports g3]
+sdc set_input_transition 0.02 [get_ports g4]
+sdc set_input_delay 0.1 -clock clk [get_ports g4]
+die 0 0 100000 200000
+pin clk 0 10000
+pin a 0 50000
+pin z0 100000 20000
+pin z1 100000 30000
+pin z2 100000 40000
+pin z3 100000 50000
+pin z4 100000 60000
+pin z5 100000 70000
+pin g0 0 100000
+pin o0 100000 100000
+pin g1 0 110000
+pin o1 100000 110000
+pin g2 0 120000
+pin o2 100000 120000
+pin g3 0 130000
+pin o3 100000 130000
+pin g4 0 140000
+pin o4 100000 140000
+place i0 20000 50000
+place b 30000 50000
+place l0 40000 20000
+place l1 40000 30000
+place l2 40000 40000
+place l3 40000 50000
+place l4 40000 60000
+place l5 40000 70000
+place p0 20000 100000
+place q0 40000 100000
+place r0 60000 100000
+place p1 20000 110000
+place q1 40000 110000
+place r1 60000 110000
+place p2 20000 120000
+place q2 40000 120000
+place r2 60000 120000
+place p3 20000 130000
+place q3 40000 130000
+place r3 60000 130000
+place p4 20000 140000
+place q4 40000 140000
+place r4 60000 140000
+module top (clk, a, z0, z1, z2, z3, z4, z5, g0, o0, g1, o1, g2, o2, g3, o3, g4, o4);
+  input clk, a, g0, g1, g2, g3, g4;
+  output z0, z1, z2, z3, z4, z5, o0, o1, o2, o3, o4;
+  wire n1, n2;
+  wire u0, v0;
+  wire u1, v1;
+  wire u2, v2;
+  wire u3, v3;
+  wire u4, v4;
+  sky130_fd_sc_hd__inv_1 i0 (.A(a), .Y(n1));
+  sky130_fd_sc_hd__buf_8 b (.A(n1), .X(n2));
+  sky130_fd_sc_hd__inv_8 l0 (.A(n2), .Y(z0));
+  sky130_fd_sc_hd__inv_8 l1 (.A(n2), .Y(z1));
+  sky130_fd_sc_hd__inv_8 l2 (.A(n2), .Y(z2));
+  sky130_fd_sc_hd__inv_8 l3 (.A(n2), .Y(z3));
+  sky130_fd_sc_hd__inv_8 l4 (.A(n2), .Y(z4));
+  sky130_fd_sc_hd__inv_8 l5 (.A(n2), .Y(z5));
+  sky130_fd_sc_hd__inv_2 p0 (.A(g0), .Y(u0));
+  sky130_fd_sc_hd__buf_1 q0 (.A(u0), .X(v0));
+  sky130_fd_sc_hd__inv_1 r0 (.A(v0), .Y(o0));
+  sky130_fd_sc_hd__inv_2 p1 (.A(g1), .Y(u1));
+  sky130_fd_sc_hd__buf_1 q1 (.A(u1), .X(v1));
+  sky130_fd_sc_hd__inv_1 r1 (.A(v1), .Y(o1));
+  sky130_fd_sc_hd__inv_2 p2 (.A(g2), .Y(u2));
+  sky130_fd_sc_hd__buf_1 q2 (.A(u2), .X(v2));
+  sky130_fd_sc_hd__inv_1 r2 (.A(v2), .Y(o2));
+  sky130_fd_sc_hd__inv_2 p3 (.A(g3), .Y(u3));
+  sky130_fd_sc_hd__buf_1 q3 (.A(u3), .X(v3));
+  sky130_fd_sc_hd__inv_1 r3 (.A(v3), .Y(o3));
+  sky130_fd_sc_hd__inv_2 p4 (.A(g4), .Y(u4));
+  sky130_fd_sc_hd__buf_1 q4 (.A(u4), .X(v4));
+  sky130_fd_sc_hd__inv_1 r4 (.A(v4), .Y(o4));
+endmodule
+# CHECK: module top (clk, a, z0, z1, z2, z3, z4, z5, g0, o0, g1, o1, g2, o2, g3, o3, g4, o4);
+# CHECK-NOT: sky130_fd_sc_hd__buf_1 q
+# CHECK: sky130_fd_sc_hd__buf_8 b (
+# CHECK-NOT: sky130_fd_sc_hd__buf_1 q
+# CHECK: // diag OPT0309: pass 1 of the buffer recovery: 2 parts of its 6 buffers were worse on the timer and were taken back, the largest of 6 buffers since the nets around its cells break
+# CHECK: // diag OPT0308: the buffer recovery took 5 buffers out in 1 passes and 3 commits

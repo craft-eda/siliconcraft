@@ -475,6 +475,22 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "sweep.holds_taken"
+stage = "synth"
+label = "sweep: flops that took their holds into the enable"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep.holds_capped"
+stage = "synth"
+label = "sweep: flops whose hold walk met its bound"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "sweep.gates_removed"
 stage = "synth"
 label = "sweep: gates removed"
@@ -558,6 +574,22 @@ better = "none"
 key = "sweep_flat.hold_reset_other"
 stage = "synth"
 label = "sweep_flat (old files): register bits with another reset"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep_flat.holds_taken"
+stage = "synth"
+label = "sweep_flat (old files): flops that took their holds into the enable"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep_flat.holds_capped"
+stage = "synth"
+label = "sweep_flat (old files): flops whose hold walk met its bound"
 unit = ""
 digits = 0
 better = "none"
@@ -5974,6 +6006,197 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "timing_gp.recovery_buffers.start.wns_ps"
+stage = "placement"
+label = "timing_gp: buffer recovery start wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_gp.recovery_buffers.start.tns_ps"
+stage = "placement"
+label = "timing_gp: buffer recovery start tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_gp.recovery_buffers.start.violating"
+stage = "placement"
+label = "timing_gp: buffer recovery start violating"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_gp.recovery_buffers.start.area_um2"
+stage = "placement"
+label = "timing_gp: buffer recovery start area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "timing_gp.recovery_buffers.end.wns_ps"
+stage = "placement"
+label = "timing_gp: buffer recovery end wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_gp.recovery_buffers.end.tns_ps"
+stage = "placement"
+label = "timing_gp: buffer recovery end tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_gp.recovery_buffers.end.violating"
+stage = "placement"
+label = "timing_gp: buffer recovery end violating"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_gp.recovery_buffers.end.area_um2"
+stage = "placement"
+label = "timing_gp: buffer recovery end area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "timing_gp.recovery_buffers.candidates"
+stage = "placement"
+label = "timing_gp: buffer recovery plain buffers"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.recovery_buffers.held.clock"
+stage = "placement"
+label = "timing_gp: buffer recovery held clock buffers"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.recovery_buffers.held.dont_touch"
+stage = "placement"
+label = "timing_gp: buffer recovery held marked buffers"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.recovery_buffers.held.constrained"
+stage = "placement"
+label = "timing_gp: buffer recovery held buffers a constraint names"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.recovery_buffers.held.fixed"
+stage = "placement"
+label = "timing_gp: buffer recovery held fixed buffers"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.recovery_buffers.held.netlist"
+stage = "placement"
+label = "timing_gp: buffer recovery held by a netlist rule"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.recovery_buffers.passes"
+stage = "placement"
+label = "timing_gp: buffer recovery passes"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.recovery_buffers.removed"
+stage = "placement"
+label = "timing_gp: buffer recovery buffers taken out"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.recovery_buffers.left_out"
+stage = "placement"
+label = "timing_gp: buffer recovery buffers whose removal alone was worse"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.recovery_buffers.planner_kept"
+stage = "placement"
+label = "timing_gp: buffer recovery buffers the removal planner kept in a part"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.recovery_buffers.filtered.below_margin"
+stage = "placement"
+label = "timing_gp: buffer recovery buffers held back for slack below the margin"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.recovery_buffers.filtered.fanout"
+stage = "placement"
+label = "timing_gp: buffer recovery buffers held back for the fanout limit"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.recovery_buffers.filtered.untimed"
+stage = "placement"
+label = "timing_gp: buffer recovery buffers held back as not timed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.recovery_buffers.commits"
+stage = "placement"
+label = "timing_gp: buffer recovery commits"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.recovery_buffers.area_delta_um2"
+stage = "placement"
+label = "timing_gp: buffer recovery area change"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
 key = "respread.cells"
 stage = "placement"
 label = "respread: cells"
@@ -7539,6 +7762,197 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "timing_legal.recovery_buffers.start.wns_ps"
+stage = "placement"
+label = "timing_legal: buffer recovery start wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_legal.recovery_buffers.start.tns_ps"
+stage = "placement"
+label = "timing_legal: buffer recovery start tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_legal.recovery_buffers.start.violating"
+stage = "placement"
+label = "timing_legal: buffer recovery start violating"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_legal.recovery_buffers.start.area_um2"
+stage = "placement"
+label = "timing_legal: buffer recovery start area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "timing_legal.recovery_buffers.end.wns_ps"
+stage = "placement"
+label = "timing_legal: buffer recovery end wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_legal.recovery_buffers.end.tns_ps"
+stage = "placement"
+label = "timing_legal: buffer recovery end tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_legal.recovery_buffers.end.violating"
+stage = "placement"
+label = "timing_legal: buffer recovery end violating"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_legal.recovery_buffers.end.area_um2"
+stage = "placement"
+label = "timing_legal: buffer recovery end area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "timing_legal.recovery_buffers.candidates"
+stage = "placement"
+label = "timing_legal: buffer recovery plain buffers"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.recovery_buffers.held.clock"
+stage = "placement"
+label = "timing_legal: buffer recovery held clock buffers"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.recovery_buffers.held.dont_touch"
+stage = "placement"
+label = "timing_legal: buffer recovery held marked buffers"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.recovery_buffers.held.constrained"
+stage = "placement"
+label = "timing_legal: buffer recovery held buffers a constraint names"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.recovery_buffers.held.fixed"
+stage = "placement"
+label = "timing_legal: buffer recovery held fixed buffers"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.recovery_buffers.held.netlist"
+stage = "placement"
+label = "timing_legal: buffer recovery held by a netlist rule"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.recovery_buffers.passes"
+stage = "placement"
+label = "timing_legal: buffer recovery passes"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.recovery_buffers.removed"
+stage = "placement"
+label = "timing_legal: buffer recovery buffers taken out"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.recovery_buffers.left_out"
+stage = "placement"
+label = "timing_legal: buffer recovery buffers whose removal alone was worse"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.recovery_buffers.planner_kept"
+stage = "placement"
+label = "timing_legal: buffer recovery buffers the removal planner kept in a part"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.recovery_buffers.filtered.below_margin"
+stage = "placement"
+label = "timing_legal: buffer recovery buffers held back for slack below the margin"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.recovery_buffers.filtered.fanout"
+stage = "placement"
+label = "timing_legal: buffer recovery buffers held back for the fanout limit"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.recovery_buffers.filtered.untimed"
+stage = "placement"
+label = "timing_legal: buffer recovery buffers held back as not timed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.recovery_buffers.commits"
+stage = "placement"
+label = "timing_legal: buffer recovery commits"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.recovery_buffers.area_delta_um2"
+stage = "placement"
+label = "timing_legal: buffer recovery area change"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
 key = "legalize_new.cells"
 stage = "placement"
 label = "legalize_new: cells"
@@ -8682,6 +9096,197 @@ stage = "cts"
 label = "timing_cts: recovery cells with no smaller member that fits"
 unit = ""
 digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.recovery_buffers.start.wns_ps"
+stage = "cts"
+label = "timing_cts: buffer recovery start wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_cts.recovery_buffers.start.tns_ps"
+stage = "cts"
+label = "timing_cts: buffer recovery start tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_cts.recovery_buffers.start.violating"
+stage = "cts"
+label = "timing_cts: buffer recovery start violating"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_cts.recovery_buffers.start.area_um2"
+stage = "cts"
+label = "timing_cts: buffer recovery start area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "timing_cts.recovery_buffers.end.wns_ps"
+stage = "cts"
+label = "timing_cts: buffer recovery end wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_cts.recovery_buffers.end.tns_ps"
+stage = "cts"
+label = "timing_cts: buffer recovery end tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_cts.recovery_buffers.end.violating"
+stage = "cts"
+label = "timing_cts: buffer recovery end violating"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_cts.recovery_buffers.end.area_um2"
+stage = "cts"
+label = "timing_cts: buffer recovery end area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "timing_cts.recovery_buffers.candidates"
+stage = "cts"
+label = "timing_cts: buffer recovery plain buffers"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.recovery_buffers.held.clock"
+stage = "cts"
+label = "timing_cts: buffer recovery held clock buffers"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.recovery_buffers.held.dont_touch"
+stage = "cts"
+label = "timing_cts: buffer recovery held marked buffers"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.recovery_buffers.held.constrained"
+stage = "cts"
+label = "timing_cts: buffer recovery held buffers a constraint names"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.recovery_buffers.held.fixed"
+stage = "cts"
+label = "timing_cts: buffer recovery held fixed buffers"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.recovery_buffers.held.netlist"
+stage = "cts"
+label = "timing_cts: buffer recovery held by a netlist rule"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.recovery_buffers.passes"
+stage = "cts"
+label = "timing_cts: buffer recovery passes"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.recovery_buffers.removed"
+stage = "cts"
+label = "timing_cts: buffer recovery buffers taken out"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.recovery_buffers.left_out"
+stage = "cts"
+label = "timing_cts: buffer recovery buffers whose removal alone was worse"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.recovery_buffers.planner_kept"
+stage = "cts"
+label = "timing_cts: buffer recovery buffers the removal planner kept in a part"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.recovery_buffers.filtered.below_margin"
+stage = "cts"
+label = "timing_cts: buffer recovery buffers held back for slack below the margin"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.recovery_buffers.filtered.fanout"
+stage = "cts"
+label = "timing_cts: buffer recovery buffers held back for the fanout limit"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.recovery_buffers.filtered.untimed"
+stage = "cts"
+label = "timing_cts: buffer recovery buffers held back as not timed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.recovery_buffers.commits"
+stage = "cts"
+label = "timing_cts: buffer recovery commits"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.recovery_buffers.area_delta_um2"
+stage = "cts"
+label = "timing_cts: buffer recovery area change"
+unit = "um2"
+digits = 1
 better = "none"
 
 [[metric]]

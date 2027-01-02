@@ -957,7 +957,7 @@ fn rule_violations(
         .collect())
 }
 
-fn figures(f: &Figures, area_um2: f64) -> RecoverFigures {
+pub(crate) fn figures(f: &Figures, area_um2: f64) -> RecoverFigures {
     RecoverFigures {
         wns_ps: f.wns_ps,
         tns_ps: f.tns_ps,
@@ -976,7 +976,7 @@ fn worse_by(now: &Judged, base: &Judged, margin_fixed: i64, harmed: u64) -> Opti
 }
 
 /// [`worse_by`]; `by_count` (a test fault) compares the design-rule violations by their number.
-fn worse_by_with(
+pub(crate) fn worse_by_with(
     now: &Judged,
     base: &Judged,
     margin_fixed: i64,
@@ -1719,10 +1719,35 @@ fn suspects(
     cx: &mut Cx<'_>,
     run: &mut Run<'_>,
     st: &State,
-    part: &[Step],
+    insts: &[InstId],
     now: &Judged,
     before: &Judged,
 ) -> Result<Option<Vec<usize>>, Diagnostic> {
+    let near = near_cells(cx, run, &st.base.below, &st.hold0, now, before)?;
+    let named: Vec<usize> = insts
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| near.contains(i))
+        .map(|(k, _)| k)
+        .collect();
+    Ok((!named.is_empty() && named.len() < insts.len()).then_some(named))
+}
+
+/// The cells next to what made the state the timer holds worse than the last kept state
+/// (`base`: its setup endpoints below the margin, [`Judged::below`], and the hold floor of the
+/// run): the cells on the worst paths of the setup endpoints that lost slack and of the harmed
+/// hold endpoints with the cells next to them, and the cells of the pins of the design-rule
+/// violations of `now` that `before` does not have with the cells two nets away. The rule of
+/// [`suspects`]; the buffer recovery names its buffers by the cells that stood next to them.
+/// Work: the worst paths of at most `LOSERS` endpoints and the cells on their nets.
+pub(crate) fn near_cells(
+    cx: &mut Cx<'_>,
+    run: &mut Run<'_>,
+    base_below: &[(u32, usize, f64)],
+    hold0: &[(usize, f64)],
+    now: &Judged,
+    before: &Judged,
+) -> Result<BTreeSet<InstId>, Diagnostic> {
     let _p = cx.env.live.phase("suspects");
     let snap = cx.db.snapshot();
     let at = DesignPlacement::of(cx.db.id(), &snap);
@@ -1731,11 +1756,9 @@ fn suspects(
     // The endpoints that lost against the base, the most first.
     let mut lost: Vec<(usize, f64)> = Vec::new();
     for &(key, ei, s) in &now.below {
-        let was = st
-            .base
-            .below
+        let was = base_below
             .binary_search_by_key(&key, |&(k, _, _)| k)
-            .map_or(run.margin_ps, |k| st.base.below[k].2.min(run.margin_ps));
+            .map_or(run.margin_ps, |k| base_below[k].2.min(run.margin_ps));
         if s < was - 1e-6 {
             lost.push((ei, was - s));
         }
@@ -1751,10 +1774,9 @@ fn suspects(
         let key = t
             .vertex_key(t.endpoints()[ei].vertex)
             .map_or(usize::MAX - ei, |k| k as usize);
-        let floor = st
-            .hold0
+        let floor = hold0
             .binary_search_by_key(&key, |&(j, _)| j)
-            .map_or(0.0, |k| st.hold0[k].1.min(0.0));
+            .map_or(0.0, |k| hold0[k].1.min(0.0));
         if s + run.ripple_ps < floor {
             harmed.push(ei);
         }
@@ -1798,13 +1820,7 @@ fn suspects(
         near.extend(cells_around(t, &snap, &ring));
         near.extend(two);
     }
-    let named: Vec<usize> = part
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| near.contains(&s.inst))
-        .map(|(k, _)| k)
-        .collect();
-    Ok((!named.is_empty() && named.len() < part.len()).then_some(named))
+    Ok(near)
 }
 
 /// One try of a part: its resizes in one transaction, one timer sync and the keep rule against
@@ -1871,7 +1887,7 @@ fn commit_part(
     let named = if run.faults.keep_worse || run.faults.no_evidence {
         None
     } else {
-        suspects(cx, run, st, part, &now, &before)?
+        suspects(cx, run, st, &insts, &now, &before)?
     };
     let _p = cx.env.live.phase("undo");
     an.back_to(cx.db, mark, &mut []).map_err(|e| {

@@ -129,7 +129,8 @@ pub struct Mapped {
     pub pairs: multi::PairStats,
     /// What the exact passes of the area covers did when they ran in rounds (a pool of more
     /// than one thread; all 0 otherwise), summed over the modules: the first pass, and the
-    /// passes after it together.
+    /// passes after it together. The serial passes have no rounds, so these counts depend on the
+    /// thread count and go into no output of a step.
     pub exact: [RoundStats; 2],
     /// The most exact passes that the area cover of a module ran.
     pub exact_passes: u32,

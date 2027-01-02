@@ -812,6 +812,40 @@ pub enum RecoverFault {
     AnyFootprint,
 }
 
+/// A fault of the buffer recovery (pass `recover_buffers`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecoverBuffersFault {
+    /// No buffer passes the filter of a pass, so none is taken out
+    /// (`recover_buffers.none_goes`).
+    NoneGoes,
+    /// The setup figures of the timer are not compared after the commit of a part
+    /// (`recover_buffers.slack_unchecked`).
+    SlackUnchecked,
+    /// The design-rule violations on the nets around a part are not compared after its commit
+    /// (`recover_buffers.rules_unchecked`).
+    RulesUnchecked,
+    /// A buffer on the clock network is a candidate (`recover_buffers.clock_goes`).
+    ClockGoes,
+    /// A buffer `set_dont_touch` marks, or on a marked net, is a candidate
+    /// (`recover_buffers.marked_goes`).
+    MarkedGoes,
+    /// A part that the timer judges worse is kept (`recover_buffers.keep_worse`).
+    KeepWorse,
+    /// The endpoints are held to slack 0, not to the margin of the setup repair
+    /// (`recover_buffers.no_margin`).
+    NoMargin,
+    /// The hold endpoints are not read after the commit of a part
+    /// (`recover_buffers.hold_unchecked`).
+    HoldUnchecked,
+    /// The passes do not stop at `opt.recovery.max_passes` (`recover_buffers.no_pass_limit`).
+    NoPassLimit,
+    /// The filter of a pass reads no fanout limit (`recover_buffers.fanout_unchecked`).
+    FanoutUnchecked,
+    /// A buffer whose input net a constraint names is a candidate
+    /// (`recover_buffers.named_input_goes`).
+    NamedInputGoes,
+}
+
 /// A fault of the setup sizing (pass `size_setup`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SizeFault {
@@ -938,6 +972,8 @@ pub enum Fault {
     /// A fault of the pass `relax_area`.
     Relax(RelaxFault),
     Recover(RecoverFault),
+    /// A fault of the pass `recover_buffers`.
+    RecoverBuffers(RecoverBuffersFault),
     /// A fault of the pass `size_setup`.
     Size(SizeFault),
     /// A fault of the pass `size_band`.
@@ -1042,6 +1078,11 @@ impl From<RecoverFault> for Fault {
         Fault::Recover(f)
     }
 }
+impl From<RecoverBuffersFault> for Fault {
+    fn from(f: RecoverBuffersFault) -> Fault {
+        Fault::RecoverBuffers(f)
+    }
+}
 impl From<PhaseFault> for Fault {
     fn from(f: PhaseFault) -> Fault {
         Fault::Phase(f)
@@ -1056,8 +1097,9 @@ impl From<PhaseFault> for Fault {
 mod bits {
     use super::{
         BandFault, DatapathFault, DrvFault, EditFault, EngineFault, HoldFault, JointFault,
-        LateCofactorFault, LogicalFault, PhaseFault, RebufferFault, RecoverFault, RelaxFault,
-        RemapUnitFault, RemoveFault, RestructureFault, SizeFault, TreesFault, TrialFault,
+        LateCofactorFault, LogicalFault, PhaseFault, RebufferFault, RecoverBuffersFault,
+        RecoverFault, RelaxFault, RemapUnitFault, RemoveFault, RestructureFault, SizeFault,
+        TreesFault, TrialFault,
     };
 
     pub(super) const EDIT: u16 = 0;
@@ -1082,7 +1124,8 @@ mod bits {
     pub(super) const SIZE: u16 = RELAX + RelaxFault::COUNT as u16;
     pub(super) const BAND: u16 = SIZE + SizeFault::COUNT as u16;
     pub(super) const JOINT: u16 = BAND + BandFault::COUNT as u16;
-    pub(super) const END: u16 = JOINT + JointFault::COUNT as u16;
+    pub(super) const RECOVER_BUFFERS: u16 = JOINT + JointFault::COUNT as u16;
+    pub(super) const END: u16 = RECOVER_BUFFERS + RecoverBuffersFault::COUNT as u16;
 
     // A base is a `u16`, so the table has room past the bits of the armed set and this is the
     // one bound.
@@ -1113,6 +1156,7 @@ impl Fault {
             Fault::Size(f) => bits::SIZE + f as u16,
             Fault::Band(f) => bits::BAND + f as u16,
             Fault::Joint(f) => bits::JOINT + f as u16,
+            Fault::RecoverBuffers(f) => bits::RECOVER_BUFFERS + f as u16,
         };
         ((b / 128) as usize, 1_u128 << (b % 128))
     }
@@ -1388,6 +1432,17 @@ pub const MUTATION_NAMES: &[&str] = &[
     "joint.no_area_weight",
     "joint.end_on_last",
     "joint.runs_when_placed",
+    "recover_buffers.none_goes",
+    "recover_buffers.slack_unchecked",
+    "recover_buffers.rules_unchecked",
+    "recover_buffers.clock_goes",
+    "recover_buffers.marked_goes",
+    "recover_buffers.keep_worse",
+    "recover_buffers.no_margin",
+    "recover_buffers.hold_unchecked",
+    "recover_buffers.no_pass_limit",
+    "recover_buffers.fanout_unchecked",
+    "recover_buffers.named_input_goes",
     "trees.threshold_exclusive",
     "trees.corner_placed",
     "remove.fixed_goes",
@@ -1588,6 +1643,10 @@ mod bit_tests {
                 Fault::Joint(JointFault::EarliestArc),
                 Fault::Joint(JointFault::RunsWhenPlaced),
             ),
+            (
+                Fault::RecoverBuffers(RecoverBuffersFault::NoneGoes),
+                Fault::RecoverBuffers(RecoverBuffersFault::NamedInputGoes),
+            ),
         ];
         for w in groups.windows(2) {
             assert!(
@@ -1734,4 +1793,11 @@ impl RecoverFault {
     /// The number of variants: the last one plus one. A variant added after `AnyFootprint`
     /// changes this line.
     const COUNT: u8 = RecoverFault::AnyFootprint as u8 + 1;
+}
+
+#[cfg(feature = "testing")]
+impl RecoverBuffersFault {
+    /// The number of variants: the last one plus one. A variant added after `NamedInputGoes`
+    /// changes this line.
+    const COUNT: u8 = RecoverBuffersFault::NamedInputGoes as u8 + 1;
 }
