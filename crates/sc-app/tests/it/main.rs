@@ -103,6 +103,7 @@ mod route_estimate;
 mod route_generated_vias;
 mod route_global;
 mod route_map;
+mod route_must_join;
 mod route_pin_access;
 mod route_read_guides;
 mod route_repair_antennas;
