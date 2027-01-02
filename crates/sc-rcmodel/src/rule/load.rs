@@ -230,6 +230,48 @@ fn near(list: &[Entry], at: &[(usize, f64)]) -> Option<[f64; 4]> {
     list.iter().find(here)?.charge
 }
 
+/// The points of a use, to look for many places among them. Those with one value of the size that has the most values are
+/// together, so a look at all places of a grid takes no more than all points for each place of the other sizes.
+struct Listed<'a> {
+    all: &'a [Entry],
+    /// Which size it is, and the points in its order.
+    by: usize,
+    order: Vec<usize>,
+}
+
+impl<'a> Listed<'a> {
+    /// `asked` are the sizes that each question has.
+    fn new(all: &'a [Entry], asked: &[usize]) -> Self {
+        let count = |i: &usize| sizes(all.iter().map(|e| e.at[*i])).len();
+        let by = asked.iter().copied().max_by_key(count).unwrap_or(0);
+        let mut order: Vec<usize> = (0..all.len()).collect();
+        order.sort_by(|a, b| all[*a].at[by].total_cmp(&all[*b].at[by]));
+        Self { all, by, order }
+    }
+
+    /// The first point there.
+    fn find(&self, at: &[(usize, f64)]) -> Option<&'a Entry> {
+        let there = |i: &&usize| at.iter().all(|(k, x)| same(self.all[**i].at[*k], *x));
+        let here = match at.iter().find(|(k, _)| *k == self.by) {
+            Some((_, x)) => {
+                // A little more than what counts as the same, which is looked at then.
+                let [low, high] = [x - 2.0 * SAME, x + 2.0 * SAME];
+                let of = |i: &usize| self.all[*i].at[self.by];
+                let first = self.order.partition_point(|i| of(i) < low);
+                let after = self.order.partition_point(|i| of(i) <= high);
+                &self.order[first..after]
+            }
+            None => &self.order,
+        };
+        steps::count(here.len());
+        here.iter().filter(there).min().map(|i| &self.all[*i])
+    }
+
+    fn charge(&self, at: &[(usize, f64)]) -> Option<[f64; 4]> {
+        self.find(at)?.charge
+    }
+}
+
 /// The ratio of a term with a change to the one without.
 fn ratio(without: f64, with: f64, total: f64) -> f64 {
     if without <= 0.0 {
@@ -291,8 +333,26 @@ impl Loader<'_> {
             let all = (SUMS * each.sum::<f64>()) as usize;
             all
         };
+        // The plain values of wires with neighbours are at the widths of those without.
+        let joined = |role: &Role, all: &[Entry]| {
+            let Role::Wires {
+                layer,
+                change: change @ Change::Plain,
+                planes,
+                count: 1..,
+            } = *role
+            else {
+                return 0;
+            };
+            let alone = self.wires(layer, change, planes, 0).unwrap_or_default();
+            let of = |all: &[Entry], i: usize| sizes(all.iter().map(|e| e.at[i])).len();
+            of(alone, 0) * of(all, 1)
+        };
         let each = self.sorted.iter();
-        let each = each.map(|(role, all)| grid(all).saturating_add(wires(role, all)));
+        let each = each.map(|(role, all)| {
+            let own = grid(all).max(joined(role, all));
+            own.saturating_add(wires(role, all))
+        });
         each.fold(0, usize::saturating_add)
     }
 
@@ -345,11 +405,12 @@ impl Loader<'_> {
             ),
         };
         let three = |c: [f64; 4]| [c[0], c[1], c[2]];
-        let lone = ws.iter().map(|w| near(alone, &[(0, *w)]).map(three));
+        let (alone, list) = (Listed::new(alone, &[0]), Listed::new(list, &[0, 1]));
+        let lone = ws.iter().map(|w| alone.charge(&[(0, *w)]).map(three));
         let lone = Lone::Values(lone.collect());
         let gaps = if count == 0 { Vec::new() } else { gaps };
         let values = gaps.iter().map(|g| {
-            let of = |w: &f64| near(list, &[(0, *w), (1, *g)]).map(three);
+            let of = |w: &f64| list.charge(&[(0, *w), (1, *g)]).map(three);
             ws.iter().map(of).collect::<Vec<_>>()
         });
         let values: Vec<_> = values.collect();
@@ -366,16 +427,21 @@ impl Loader<'_> {
         factor: f64,
     ) -> Option<Surface<T>> {
         let list = self.wires(layer, change, planes, count)?;
-        let one = |count: u8, list: &[Entry], w: f64, gap: Option<f64>| -> Option<[f64; T]> {
+        // The points with the change, and the plain ones.
+        let both = |count: u8| {
+            let asked: &[usize] = if count == 0 { &[0] } else { &[0, 1] };
+            let of = |change| self.wires(layer, change, planes, count);
+            Some([of(change)?, of(Change::Plain)?].map(|l| Listed::new(l, asked)))
+        };
+        let one = |count: u8, both: &[Listed; 2], w: f64, gap: Option<f64>| -> Option<[f64; T]> {
             let place = |f: bool| {
                 let mut at = vec![(0, w)];
                 at.extend(gap.map(|g| (1, g)));
                 at.extend(f.then_some((2, factor)));
                 at
             };
-            let plain = self.wires(layer, Change::Plain, planes, count)?;
-            let without = near(plain, &place(false))?;
-            let with = near(list, &place(true))?;
+            let without = both[1].charge(&place(false))?;
+            let with = both[0].charge(&place(true))?;
             let all = total(&without, count);
             Some(std::array::from_fn(|t| {
                 // Two terms are both planes together, and the neighbour.
@@ -393,13 +459,16 @@ impl Loader<'_> {
         } else {
             sizes(list.iter().map(|e| e.at[1]))
         };
-        let alone = self.wires(layer, change, planes, 0);
-        let lone = match alone {
-            Some(a) => Lone::Values(ws.iter().map(|w| one(0, a, *w, None)).collect()),
-            None => Lone::Same([1.0; T]),
+        let lone = if self.wires(layer, change, planes, 0).is_some() {
+            let alone = both(0);
+            let of = |w: &f64| one(0, alone.as_ref()?, *w, None);
+            Lone::Values(ws.iter().map(of).collect())
+        } else {
+            Lone::Same([1.0; T])
         };
+        let here = both(count);
         let values = gaps.iter().map(|g| {
-            let of = |w: &f64| one(count, list, *w, Some(*g));
+            let of = |w: &f64| one(count, here.as_ref()?, *w, Some(*g));
             ws.iter().map(of).collect::<Vec<_>>()
         });
         let values: Vec<_> = values.collect();
@@ -456,12 +525,21 @@ impl Loader<'_> {
             return None;
         };
         let pair = |p: Plane| if up { [opposite, p] } else { [p, opposite] };
-        let plain = |p: Plane, count: u8| self.wires(layer, Change::Plain, pair(p), count);
+        // By the plane behind, then without neighbours and with two.
+        let plain = [Some(next), behind].map(|p| {
+            [(0, &[0][..]), (2, &[0, 1])].map(|(count, asked)| {
+                let all = self.wires(layer, Change::Plain, pair(p), count)?;
+                Some(Listed::new(all, asked))
+            })
+        });
         let reach = |e: &Entry, count: u8| -> Option<[f64; 4]> {
             let at = [(0, e.at[0]), (1, e.at[1])];
             let at = if count == 0 { &at[..1] } else { &at[..] };
-            let full = near(plain(Some(next), count)?, at)?;
-            let bare = near(plain(behind, count)?, at)?;
+            let of = |plane: usize| {
+                let all = plain[plane][usize::from(count > 0)].as_ref()?;
+                all.charge(at)
+            };
+            let (full, bare) = (of(0)?, of(1)?);
             let c = e.charge?;
             let (here, other) = (usize::from(up), usize::from(!up));
             let crossing = c[0] / full[here];
@@ -485,19 +563,19 @@ impl Loader<'_> {
         };
         let axis = |i: usize| sizes(two.iter().map(|e| e.at[i]));
         let [ws, gaps, widths, spacings] = [0, 1, 2, 3].map(axis);
-        let find = |list: &[Entry], at: &[(usize, f64)], count: u8| {
-            steps::count(list.len());
-            let here = |e: &&Entry| at.iter().all(|(i, x)| same(e.at[*i], *x));
-            list.iter().find(here).and_then(|e| reach(e, count))
-        };
+        let (lone, two) = (
+            Listed::new(lone, &[0, 2, 3]),
+            Listed::new(two, &[0, 1, 2, 3]),
+        );
         let mut curves = Vec::with_capacity(ws.len() * widths.len() * spacings.len());
         for w in &ws {
             for cw in &widths {
                 for cs in &spacings {
-                    let alone = find(lone, &[(0, *w), (2, *cw), (3, *cs)], 0);
+                    let alone = lone.find(&[(0, *w), (2, *cw), (3, *cs)]);
+                    let alone = alone.and_then(|e| reach(e, 0));
                     let each = gaps.iter().rev().filter_map(|g| {
                         let at = [(0, *w), (1, *g), (2, *cw), (3, *cs)];
-                        Some((1.0 / g, find(two, &at, 2)?))
+                        Some((1.0 / g, reach(two.find(&at)?, 2)?))
                     });
                     let each: Vec<(f64, [f64; 4])> = each.collect();
                     curves.push(std::array::from_fn(|t| {

@@ -410,10 +410,16 @@ impl Rule {
         };
         let model = |i: usize| loader.layer(i).ok_or(none);
         let models: Vec<_> = (0..layers.len()).map(model).collect();
+        // By layer, so that no layer looks through the points of all others.
+        let mut points: BTreeMap<usize, Vec<ahead::Ahead>> = BTreeMap::new();
+        for a in ahead {
+            points.entry(a.of().0).or_default().push(a);
+        }
         let front = |i: usize| -> Result<Front, Lack> {
             let l: &Result<Layer, Lack> = &models[i];
             let l = l.as_ref().map_err(|e| *e)?;
-            Front::new(&ahead, i, l.ends.as_ref().map_err(|e| *e)?)
+            let ahead = points.get(&i).map(Vec::as_slice).unwrap_or_default();
+            Front::new(ahead, i, l.ends.as_ref().map_err(|e| *e)?)
         };
         let fronts = (0..layers.len()).map(front).collect();
         let set = find(&c.resistance, &chosen.resistance).ok_or_else(no_corner)?;

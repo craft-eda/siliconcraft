@@ -259,6 +259,63 @@ fn a_charge_is_no_number_of_wires() {
     assert!(here <= usual, "{here} for {usual}");
 }
 
+/// Wires without neighbours at so many widths, and those with one and with two at as many gaps, each in a record of its own.
+fn apart(count: usize) -> Kit {
+    let mut c = made_up();
+    let places = |name: &str, from: f64| {
+        let mut all = axis(name, count);
+        for p in &mut all.points {
+            p[0] = from + 1e-3 * p[0];
+        }
+        all
+    };
+    for r in patterns(&mut c) {
+        let sizes = match r.pattern.as_str() {
+            "alone, planes m2 and m4" => [places("w", 0.1), axis("g", 0)],
+            "one beside, planes m2 and m4" | "two beside, planes m2 and m4" => [
+                Axis {
+                    sets: vec!["w".to_owned()],
+                    points: vec![vec![0.1]],
+                },
+                places("g", 0.1),
+            ],
+            _ => continue,
+        };
+        r.axes = sizes.into_iter().filter(|a| !a.points.is_empty()).collect();
+        for (_, list) in r.charge.iter_mut().chain(&mut r.potential) {
+            let first = list.iter().flatten().next().copied();
+            *list = vec![first; count];
+        }
+        r.missing.clear();
+        r.reached = vec![Some(1e-3)];
+    }
+    Kit::new(c).unwrap()
+}
+
+/// Breaks when the widths of one record and the gaps of another one make a grid that nobody counts, and when one place of it
+/// costs a look at all points.
+#[test]
+fn sizes_of_two_records_are_a_grid() {
+    let work = |count: usize| {
+        let kit = apart(count);
+        steps::take();
+        let found = Rule::new(&kit, Some("typical"));
+        (found.map(|_| ()), steps::take())
+    };
+    let (found, few) = work(50);
+    found.unwrap();
+    let (found, more) = work(200);
+    found.unwrap();
+    // 16 times as many places.
+    assert!(more < 20 * few, "{more} for {few}");
+    assert!(more < 20 * 200 * 200, "{more}");
+    let (found, count) = work(1000);
+    let fault = found.unwrap_err();
+    assert_eq!(fault.code, RCM0102);
+    assert!(fault.text.contains("more than 1000000 places"), "{fault}");
+    assert!(count < 1_000_000, "{count}");
+}
+
 /// Breaks when each point is compared with any number of others.
 #[test]
 fn a_use_has_few_points() {
