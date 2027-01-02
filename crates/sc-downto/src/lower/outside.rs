@@ -34,8 +34,7 @@ impl Build<'_> {
             if !parts.any(|word| word.eq_ignore_ascii_case(KEEP.as_bytes())) {
                 continue;
             }
-            let id = of.id;
-            let text = source.text;
+            let (id, text) = (of.id, source.text);
             let tree = downto::parse(downto::Source { id, text }).tree;
             let units = tree
                 .children()
@@ -119,17 +118,13 @@ fn words(node: &SyntaxNode) -> String {
         .collect()
 }
 
-/// The package or subprogram whose declarative part has the specification `node`, in words.
+/// The package or subprogram around the specification `node`, in words. Neither can have a part of a
+/// unit in it.
 fn holder(node: &SyntaxNode) -> Option<&'static str> {
     node.ancestors().find_map(|outer| match outer.kind() {
-        SyntaxKind::PackageDeclaration | SyntaxKind::PackageBody => Some(Some("package")),
-        SyntaxKind::SubprogramBody => Some(Some("subprogram")),
-        SyntaxKind::ProtectedTypeBody => Some(Some("protected type")),
-        SyntaxKind::EntityDeclaration
-        | SyntaxKind::ArchitectureBody
-        | SyntaxKind::BlockStatement
-        | SyntaxKind::ProcessStatement
-        | SyntaxKind::GenerateStatementBody => Some(None),
+        SyntaxKind::PackageDeclaration | SyntaxKind::PackageBody => Some("package"),
+        SyntaxKind::SubprogramBody => Some("subprogram"),
+        SyntaxKind::ProtectedTypeBody => Some("protected type"),
         _ => None,
-    })?
+    })
 }

@@ -680,6 +680,14 @@ fn keep_in_a_package_or_a_subprogram_is_noted_once() {
             "Ignored: no register or latch holds `s`, so its attribute `keep` has no effect @ keep";
         assert_eq!(of_keep, [want], "{text}");
     }
+    let counter = "type t is protected procedure p; end protected;
+        type t is protected body variable v : natural; attribute keep : string;
+          attribute keep of v : variable is \"true\"; procedure p is begin end; end protected body;";
+    let text = top(PORTS, counter, "q <= d; y <= e;");
+    assert_eq!(
+        notes(&text, &run("top", &text).notes),
+        [note("`v`", "protected type")]
+    );
 }
 
 /// Two modules of one entity beside entities with the names of its copies. An extended identifier
