@@ -1,8 +1,8 @@
 //! The bit-blaster. **This file is formally proved, and no other code of the crate is.** The theorems
-//! are in `lean/ScBlast/Theorems.lean`; `cargo xtask proof prove sc-blast` checks them.
+//! are in `lean/ScBlast/Theorems.lean`; `cargo xtask proof prove craft-blast` checks them.
 //!
 //! Aeneas translates this file to Lean, so it has plain loops, vectors and slices only, and no text.
-//! A change here needs `cargo xtask proof prove --write sc-blast`, which translates the file again and
+//! A change here needs `cargo xtask proof prove --write craft-blast`, which translates the file again and
 //! records its digest when the proof still holds. `cargo xtask ci` fails on a file without its digest.
 //!
 //! How it works: the variable `v` is the output of the gate at place `v` of a list. The operands of a
@@ -18,7 +18,7 @@
     reason = "the proof covers the casts, and the operands of a gate have no better names"
 )]
 
-/// The largest variable, 2^30. This is the limit of `sc-lrat`.
+/// The largest variable, 2^30. This is the limit of `craft-lrat`.
 pub const MAX_VARS: u32 = 0x4000_0000;
 
 /// The literal that is always true. Its variable is a gate without operands.

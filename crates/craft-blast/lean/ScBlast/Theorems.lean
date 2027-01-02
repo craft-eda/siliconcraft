@@ -333,7 +333,7 @@ theorem wires_return :
 /-- `Gates.new` returns. -/
 theorem new_returns : ∃ g, blast.Gates.new = ok g := returns new_spec
 
-/-- With the checker of `sc-lrat` as the sink: `write` returns, the checker comes from a `Run` of its
+/-- With the checker of `craft-lrat` as the sink: `write` returns, the checker comes from a `Run` of its
 own, and each clause `K'` that it took as one of the problem is a clause of the gates. -/
 theorem write_problem {F A c I W P g} (hc : ScLrat.Run F A c) (hg : Run I W P g)
     (vars : Slice U32) :

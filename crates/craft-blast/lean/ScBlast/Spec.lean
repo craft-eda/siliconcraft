@@ -140,7 +140,7 @@ inductive Given {S : Type} (T : blast.Sink S) (s : S) : List (List I32) → S �
   | clause {W s' k b s''} : Given T s W s' → T.clause s' k = ok (b, s'') →
       Given T s (k.val :: W) s''
 
-/-- `Checker.add_problem` of `sc-lrat` as a sink. This is what a caller writes in Rust:
+/-- `Checker.add_problem` of `craft-lrat` as a sink. This is what a caller writes in Rust:
 `impl Sink for Problem { fn clause(&mut self, k: &[i32]) -> bool { self.0.add_problem(k).is_ok() } }`. -/
 def problem : blast.Sink proved.Checker where
   clause c k := do
