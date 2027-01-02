@@ -21,7 +21,7 @@ pub struct AroundCut {
     /// way that the wires of the layer run, from the widest place of the metal at the cut. Infinite for none.
     pub gaps: [[f64; 2]; 2],
     /// The same along that way, to the next metal ahead of each end of the metal at the cut. Infinite where it goes on, and for
-    /// none. The rule has no use for them yet.
+    /// none.
     pub ahead: [[f64; 2]; 2],
     /// A pin of a cell that the cut stands on, or that stands on the cut. Its charge is not that of the net.
     pub pin: Option<Pin>,
@@ -152,6 +152,9 @@ pub(crate) struct Walls {
 /// Where the value of a pin that goes on is reached, past the cut, over the shorter side of the cut.
 const GOES_ON: f64 = 2.0;
 
+/// What metal ahead of an end of the counted metal acts as, over all sides, and the same for an end of a pin.
+const AHEAD: [f64; 2] = [0.25, 0.18];
+
 /// A line from 0 at `a` to 1 at `b`, and no further.
 fn part(x: f64, a: f64, b: f64) -> f64 {
     ((x - a) / (b - a)).clamp(0.0, 1.0)
@@ -221,12 +224,17 @@ impl AskedCut<'_> {
             let why = "no pattern for this cut with its neighbours further away";
             return Err(absent(why));
         };
-        let close = |i: usize| {
+        let of = |gaps: &[[f64; 2]; 2], i: usize| -> f64 {
             let least = self.least[i];
             let wide = least + far.place.gaps[i] - near.place.gaps[i];
-            self.around.gaps[i].map(|gap| part(1.0 / gap.max(least), 1.0 / wide, 1.0 / least))
+            let one = |gap: f64| part(1.0 / gap.max(least), 1.0 / wide, 1.0 / least);
+            gaps[i].into_iter().map(one).sum()
         };
-        let close = [close(0), close(1)].as_flattened().iter().sum::<f64>() / 4.0;
+        let sides = (of(&self.around.gaps, 0) + of(&self.around.gaps, 1)) / 4.0;
+        let pin = [Counts::NotBelow, Counts::NotAbove].map(|c| c == near.place.counts);
+        let ahead = [0, 1].map(|i| AHEAD[usize::from(pin[i])] * of(&self.around.ahead, i));
+        // The ends and the sides take the same charge.
+        let close = sides + (ahead[0] + ahead[1]) * (1.0 - sides);
         let (near, far) = (near.adds?, far.adds?);
         Ok(far + close * (near - far))
     }

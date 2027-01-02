@@ -293,7 +293,7 @@ Each rectangle ahead, in silicon, from the end at its `longer`: metal more than 
 2. *On a pin.* `pin` has its `side`, the part of the drawn cut that it `covers`, its `width` through the middle of the cut, across the way that the wires of its layer run, drawn, its part of the `frame`, and how far it goes `past` the cut, drawn, to both sides along the way that the wires of its layer run. Step 1 gives one value from the patterns where it ends, `l1` past the cut, and one where it goes on, `l2` past it, but no more than two of the shorter side of the cut. Each side has `ln(l/l1)/ln(l2/l1)`, within 0 and 1, and the mean of both is the part that the second value has. With patterns for one length only, which a builder takes from a wire that ends, their value counts for every length, with the mark `replaced` at the side of the pin. All this is done for the narrowest pin of the patterns, `w1` wide in silicon, and for the widest, `w2`. With `b` the width that it counts as, the second one has the part `(1/w1 - 1/b)/(1/w1 - 1/w2)`, within 0 and 1, and the first one alone when there is one width.
 
    A pin counts as wide as a straight one that covers as much around the cut, because at a corner or at the end of a bar it covers less than it is wide. `frame`, from 0 to 1, is the part that it covers of a frame which reaches half of the size of the cut beyond it on all four sides, without the cut. With `c` the shorter side of the cut, as drawn, `v = c (1 + 3 frame)/2`, held between `c` and `2c`, and no more than `width`. For a `width` of at most `2c` the pin counts as `v` wide, else `1/(1/v + frame (1/width - 1/(2c)))`.
-3. `ahead` has for the metal below and above two drawn gaps along the way that its wires run, from each end that the metal has at the cut to the next metal; `null` where it goes on or nothing is there. The rule has no use for it yet.
+3. *Metal ahead.* `ahead` has for the metal below and above two drawn gaps along the way that its wires run, from each end that the metal has at the cut to the next metal; `null` where it goes on or nothing is there. Each has the `t` of step 1 for its layer, and `e` is the sum of all, each times 0.25, or 0.18 when that metal is the pin. In step 1, for patterns with and without a pin, `t + e (1 - t)` stands for the mean `t`.
 4. `covers`, held within 0 and 1, is the part that this has, and the rest is the value without a pin. What has no part is not needed.
 
 No pattern of the size and `pin`, or only one gap, is `absent`; one without a result `unsolved`.
@@ -309,7 +309,7 @@ A via: the `ohm` of its size, or `per_area` over its drawn area, times `F` at th
 
 ## 9. Check
 
-`made-up.json` has charges from short formulas: patterns for two of five routing layers, a variant of one and a plate, three corners, three patterns for `check`, a layer that stands for another, and points without a result. `made-up-questions.json` has 216 questions on it, and `made-up-answers.json` the answers. The values on the way, what is found at load, and the report in it are a help in a form of their own, and no part of an answer. Codes, words and places are part of an answer, and free text is not.
+`made-up.json` has charges from short formulas: patterns for two of five routing layers, a variant of one and a plate, three corners, three patterns for `check`, a layer that stands for another, and points without a result. `made-up-questions.json` has 218 questions on it, and `made-up-answers.json` the answers. The values on the way, what is found at load, and the report in it are a help in a form of their own, and no part of an answer. Codes, words and places are part of an answer, and free text is not.
 
 ## 10. One question with its numbers
 
@@ -464,7 +464,7 @@ Patterns and geometry are of each kit. The numbers that stand on this page are t
 - **The third layer.** The powers, 1 below and 1/2 above, are rounded from solved rows.
 - **Ends.** `3 c0`, `4 c0` and `4.5 c0` are from solved ends near crossing wires. The line in `sqrt(d)` for metal ahead is the best of four forms. That metal more than `8 w` wide is a wire across, and that the charge ends at twice the last distance, are choices that were not varied.
 - **Neighbours that end.** The form for metal in line, its power 1.7 and the stretch of `2 c0` are from solved ends on made-up stacks and on sky130. Only ends that face each other in one line and with one width were solved, so metal that is aside or has another width counts by assumption.
-- **Cuts.** The line in `1/gap`, the mean of the four sides, that each side of a pin counts for itself and how its length does are from solved cuts of sky130. That a cut on a pin in part has that part of both values is a choice.
+- **Cuts.** The line in `1/gap`, the mean of the four sides, that each side of a pin counts for itself and how its length does are from solved cuts of sky130, and so are the parts 0.25 and 0.18 of metal ahead of an end. That a cut on a pin in part has that part of both values is a choice.
 - **Choices without data.** A term that is less than 2 % of the total (the `0.02` of section 5), or a change that is within the tolerance of the solver (`asked` in section 6), gets no correction of its own, and between once and twice that it comes in bit by bit: so the noise of a solver is not taken for an effect. A pair of planes with a weight of at most 0.01 can change a sum by about 1 % at most, and may be missing. The floors `0.001 cs` and 0.0001 fF keep a logarithm from a zero.
 
 ## Known limits
@@ -485,7 +485,7 @@ Patterns and geometry are of each kit. The numbers that stand on this page are t
 - Metal of the next layer that runs along right under or over a wire, for long and with nothing else there, makes the total too low.
 - Capacitance does not follow the density.
 - With one layer above, the mix of two sets of records is between a share of 0 and of 1 on the second layer below, and was not measured between. With one layer below there is no such mix.
-- A cut has more than the rule says where the pad or the pin ends close to other metal ahead, which does not count yet. How a pin with a corner counts was found on cuts in routed nets of sky130. Nothing is known of a neighbour that lies beside the pad and ends before the cut, of several cuts side by side, or of other metal of the net beside the cut, which counts as none.
+- How a pin with a corner counts was found on cuts in routed nets of sky130, and nothing else tests it. Nothing is known of a neighbour that lies beside the pad and ends before the cut, of several cuts side by side, or of other metal of the net beside the cut, which counts as none.
 
 ## In the code
 

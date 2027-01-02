@@ -249,6 +249,14 @@ fn a_cut_has_the_value_of_what_is_around_it() {
     let quarter = CUT_ALONE + 0.25 * (CUT - CUT_ALONE);
     close(value([beside([near, None]), none]), quarter);
     close(value([none, beside([None, near])]), quarter);
+    // Metal ahead of both ends of one metal counts a quarter each.
+    let ahead = AtCut {
+        ahead_um: [near; 2],
+        ..none
+    };
+    let both = f64::midpoint(CUT_ALONE, CUT);
+    close(value([ahead, none]), both);
+    close(value([none, ahead]), both);
     // Half of the cut on a pin, below or above, and then the one that has more of it.
     let pin = |on_pin| AtCut {
         on_pin,
