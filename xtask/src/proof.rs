@@ -30,12 +30,20 @@ pub struct Proof {
 }
 
 /// The proved crates.
-const CRATES: &[Proof] = &[Proof {
-    name: "sc-lrat",
-    library: "ScLrat",
-    namespace: "proved",
-    uses: &[],
-}];
+const CRATES: &[Proof] = &[
+    Proof {
+        name: "sc-lrat",
+        library: "ScLrat",
+        namespace: "proved",
+        uses: &[],
+    },
+    Proof {
+        name: "sc-blast",
+        library: "ScBlast",
+        namespace: "blast",
+        uses: &["sc-lrat"],
+    },
+];
 
 /// The pins of Aeneas with Charon, and of Lean, for all crates.
 const PINS: &[&str] = &["nix/aeneas.nix", "nix/lean-aeneas.nix"];

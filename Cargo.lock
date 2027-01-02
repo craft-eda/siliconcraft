@@ -5330,6 +5330,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-blast"
+version = "0.0.0"
+
+[[package]]
 name = "sc-blif"
 version = "0.0.0"
 dependencies = [
