@@ -216,6 +216,14 @@ impl<S: SatSolver + 'static> Ic3<S> {
         self.pos.stats()
     }
 
+    /// The gates whose clauses are in the solvers of the frames, and the gates the solvers
+    /// would have with the whole cone loaded in each.
+    #[must_use]
+    pub fn frame_gates(&self) -> (usize, usize) {
+        let loaded = self.solvers.iter().map(FrameSolver::gates_loaded).sum();
+        (loaded, self.solvers.len() * self.ctx.gates.len())
+    }
+
     pub(crate) fn level(&self) -> usize {
         self.solvers.len() - 1
     }

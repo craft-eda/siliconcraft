@@ -265,21 +265,71 @@ impl Ctx {
         self.assume_cone = self.cone_of(self.assumptions.iter().map(|l| l.var()));
     }
 
-    /// The clauses of the gates, the constant and the assumptions.
-    pub(crate) fn load_trans<S: SatSolver + ?Sized>(&self, sat: &mut S) {
+    /// The variables and the constant.
+    pub(crate) fn load_vars<S: SatSolver + ?Sized>(&self, sat: &mut S) {
         while sat.num_vars() < self.num_vars {
             sat.new_var();
         }
         sat.add_clause(&[Lit::neg(Var(0))]);
+    }
+
+    /// The clauses of the gates and the constant.
+    pub(crate) fn load_trans<S: SatSolver + ?Sized>(&self, sat: &mut S) {
+        self.load_vars(sat);
         for &(out, a, b) in &self.gates {
             gates::add_and(sat, out, a, b);
         }
+    }
+
+    /// The clauses of the gates in the cones of `roots` that `loaded` does not have yet, and
+    /// marks them. A gate is marked only with the gates below it, so a marked variable has its
+    /// whole cone in the solver. Returns how many gates were added. The order is that of a
+    /// depth first walk from the roots in the order given.
+    pub(crate) fn load_cone<S: SatSolver + ?Sized>(
+        &self,
+        sat: &mut S,
+        loaded: &mut [bool],
+        roots: impl IntoIterator<Item = Var>,
+    ) -> usize {
+        let mut added = 0;
+        let mut stack: Vec<Var> = roots.into_iter().collect();
+        stack.reverse();
+        while let Some(v) = stack.pop() {
+            let Some(done) = loaded.get_mut(v.0 as usize) else {
+                continue;
+            };
+            if *done {
+                continue;
+            }
+            *done = true;
+            let g = self.gate_of[v.0 as usize];
+            if g != NO_GATE {
+                let (out, a, b) = self.gates[g as usize];
+                gates::add_and(sat, out, a, b);
+                added += 1;
+                stack.push(b.var());
+                stack.push(a.var());
+            }
+        }
+        added
     }
 
     pub(crate) fn load_assumptions<S: SatSolver + ?Sized>(&self, sat: &mut S) {
         for &a in &self.assumptions {
             sat.add_clause(&[a]);
         }
+    }
+
+    /// The variables that an initial value reads: the literals of the registers that start at a
+    /// literal.
+    pub(crate) fn init_lits(&self) -> Vec<Var> {
+        self.init
+            .iter()
+            .filter_map(|i| match i {
+                InitVal::Lit(l) => Some(l.var()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The initial values: units for a fixed value, equivalences for a literal.

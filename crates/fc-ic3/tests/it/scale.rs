@@ -121,3 +121,60 @@ fn the_obligations_that_nothing_holds_are_freed() {
     assert!(st.words <= 20 * 40, "{st:?}");
     assert!(st.peak_live >= 1000, "{st:?}");
 }
+
+/// A counter (5 bits, saturates at 22, bad at 30) moved by input 0, with a register `g` beside
+/// it: the bad literal is combined by AND with `g | !g` (true whatever `g` is, so no state needs it), and
+/// `g` takes the root of a tree of gates over `inputs` inputs. The cone of the property holds
+/// the tree as the next-state logic of `g`.
+fn counter_with_wide_register(inputs: u32) -> fc_ts::Ts {
+    let mut b = TsBuilder::new(inputs, 6);
+    let c: Vec<Lit> = (0..5).map(|i| b.reg(i)).collect();
+    let g = b.reg(5);
+    let mut pending: Vec<Lit> = (0..inputs).map(|i| b.input(i)).collect();
+    let en = pending[0];
+    let mut state = 1u64;
+    let mut pick = |n: usize| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 33) as usize % n
+    };
+    while pending.len() > 1 {
+        let x = pending.swap_remove(pick(pending.len()));
+        let y = pending.swap_remove(pick(pending.len()));
+        let e = match pick(3) {
+            0 => b.and(x, y),
+            1 => b.or(x, !y),
+            _ => b.xor(x, y),
+        };
+        pending.push(e);
+    }
+    b.set_next(5, pending[0]);
+    let equals = |b: &mut TsBuilder, k: u32| {
+        c.iter()
+            .enumerate()
+            .fold(Lit::TRUE, |a, (i, &y)| b.and(a, y.not_if(k >> i & 1 == 0)))
+    };
+    let at = equals(&mut b, 22);
+    let mut carry = b.and(en, !at);
+    for (i, &y) in c.iter().enumerate() {
+        let n = b.xor(y, carry);
+        b.set_next(i as u32, n);
+        carry = b.and(y, carry);
+    }
+    let always = b.or(g, !g);
+    let at_bad = equals(&mut b, 30);
+    let bad = b.and(at_bad, always);
+    b.safety(bad);
+    b.build().unwrap()
+}
+
+#[test]
+fn a_solver_loads_the_gates_that_a_query_reads() {
+    let ts = counter_with_wide_register(1000);
+    let ic3 = run_ic3(&ts);
+    let (loaded, whole) = ic3.frame_gates();
+    println!("{loaded} of {whole}");
+    assert!(whole > 20 * 1700, "{loaded} of {whole}");
+    assert!(loaded * 5 < whole, "{loaded} of {whole}");
+}

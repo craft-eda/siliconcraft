@@ -12,6 +12,16 @@
 //! - the model of the last satisfiable call.
 //!
 //! Not taken: a partial model (`flip_to_none`); a total model is used.
+//!
+//! The clauses of a gate are loaded when a query first reads the gate, with the gates below it
+//! (`Ctx::load_cone`): the cones of the assumptions of the call, of the temporary clauses, of the
+//! lemmas that are over gates, of the assumptions of the system and of the initial literals. This
+//! is what the solvers of PDR do in ABC (`Pdr_ObjSatVar` in `src/proof/pdr/pdrCnf.c`: a node gets
+//! its variable and its clauses when a query first names it, and a solver that is recycled
+//! starts empty again) [@pdr-fmcad11]. A gate that no query has read has no clause, so the
+//! solver may assign its variable freely; a model gives the right value to every variable of a
+//! loaded cone, and the lift, which has all the gates, checks the rest. With `restrict_decisions`
+//! the set of a query holds the cones of its roots, which are loaded first.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -170,6 +180,10 @@ pub(crate) struct FrameSolver<S: SatSolver> {
     /// The cube of the last relative induction query.
     relind: Vec<Lit>,
     domain: Option<Vec<Var>>,
+    /// The variables whose cone is in the solver (`Ctx::load_cone`).
+    loaded: Vec<bool>,
+    /// The gates whose clauses are in the solver.
+    gates_loaded: usize,
 }
 
 impl<S: SatSolver> FrameSolver<S> {
@@ -203,36 +217,62 @@ impl<S: SatSolver> FrameSolver<S> {
             assump: Vec::new(),
             relind: Vec::new(),
             domain: None,
+            loaded: vec![false; ctx.num_vars as usize],
+            gates_loaded: 0,
         };
         s.load();
         Ok(s)
     }
 
+    /// Loads the cones of `vars` that are not in the solver.
+    fn ensure(&mut self, vars: impl IntoIterator<Item = Var>) {
+        self.gates_loaded += self.ctx.load_cone(&mut self.sat, &mut self.loaded, vars);
+    }
+
     fn load(&mut self) {
-        self.ctx.load_trans(&mut self.sat);
+        self.ctx.load_vars(&mut self.sat);
+        self.loaded.fill(false);
+        self.gates_loaded = 0;
+        // The registers are the state of every query and a model is read over all of them:
+        // an internal signal is one, and its gate must give it its value.
+        let ctx = self.ctx.clone();
+        self.ensure(ctx.regs.iter().copied());
         if self.assume && self.base != Base::InitOnly {
-            self.ctx.load_assumptions(&mut self.sat);
+            self.ensure(ctx.assumptions.iter().map(|l| l.var()));
+            ctx.load_assumptions(&mut self.sat);
         }
         if self.base != Base::Plain {
-            self.ctx.load_init(&mut self.sat);
+            self.ensure(ctx.init_lits());
+            ctx.load_init(&mut self.sat);
         }
-        for c in &self.clauses {
+        let clauses = std::mem::take(&mut self.clauses);
+        for c in &clauses {
+            self.ensure(c.iter().map(|l| l.var()));
             self.sat.add_clause(c);
         }
+        self.clauses = clauses;
     }
 
     fn renew(&mut self) {
         self.sat.reset();
         self.acts = 0;
         self.load();
-        if let Some(d) = &self.domain {
-            self.sat.restrict_decisions(d);
+        if let Some(d) = self.domain.take() {
+            self.ensure(d.iter().copied());
+            self.sat.restrict_decisions(&d);
+            self.domain = Some(d);
         }
         self.sh.renewed.set(self.sh.renewed.get() + 1);
     }
 
+    /// The gates whose clauses are in the solver.
+    pub(crate) fn gates_loaded(&self) -> usize {
+        self.gates_loaded
+    }
+
     /// Adds the clause of a lemma.
     pub(crate) fn add_clause(&mut self, clause: &[Lit]) {
+        self.ensure(clause.iter().map(|l| l.var()));
         self.clauses.push(clause.to_vec());
         self.sat.add_clause(clause);
     }
@@ -242,6 +282,12 @@ impl<S: SatSolver> FrameSolver<S> {
         if self.acts >= self.sh.limits.renew_after {
             self.renew();
         }
+        self.ensure(
+            assumps
+                .iter()
+                .chain(temps.iter().flatten())
+                .map(|l| l.var()),
+        );
         let mut full: Vec<Lit> = Vec::with_capacity(assumps.len() + 1);
         for &a in assumps {
             if !full.contains(&a) {
@@ -370,6 +416,7 @@ impl<S: SatSolver> FrameSolver<S> {
     /// Limits the decisions to the cones of `lits` (and the registers and the assumptions).
     pub(crate) fn set_domain(&mut self, lits: impl IntoIterator<Item = Lit>) {
         let d = self.ctx.domain(lits.into_iter().map(Lit::var));
+        self.ensure(d.iter().copied());
         self.sat.restrict_decisions(&d);
         self.domain = Some(d);
     }
