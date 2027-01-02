@@ -3012,6 +3012,107 @@ mod tests {
         assert_eq!(router.graph.marks.wire_short[far], ME);
     }
 
+    /// Kept metal (a patch past a clip edge) ends on the east end of a pin that only a via may
+    /// reach. The search takes the step or the via at that node, and keeps every other wire off
+    /// the pin: the straight wire from the west would run through it.
+    #[test]
+    fn kept_metal_on_a_via_only_pin_opens_that_node_and_not_the_rest_of_the_pin() {
+        use super::super::{DetailedInput, DetailedNet, ViaOnlyPin};
+        use super::{Router, Search, Term, grow_tree, touches};
+        use crate::access::{AccessVia, Piece};
+
+        let fix = Fix::new();
+        let kit = fix.kit();
+        let pin = rect(700, 450, 1300, 550);
+        let piece = |layer, h: i32| Piece {
+            layer,
+            rect: rect(-h, -h, h, h),
+        };
+        let input = DetailedInput {
+            vias: vec![AccessVia {
+                name: "v1".to_owned(),
+                default: true,
+                generated: false,
+                bottom: 0,
+                cut: 1,
+                top: 2,
+                pieces: vec![piece(0, 50), piece(1, 30), piece(2, 50)],
+            }],
+            nets: vec![DetailedNet {
+                id: ME,
+                via_only: vec![ViaOnlyPin {
+                    layer: 0,
+                    shapes: vec![(0, pin)],
+                    pads: Vec::new(),
+                }],
+                ..DetailedNet::default()
+            }],
+            ..DetailedInput::default()
+        };
+        let mut g = graph(&kit);
+        let kept = Point { x: 1300, y: 500 };
+        let nodes = [Point { x: 100, y: 500 }, kept].map(|p| g.terminal(&kit, 0, p, ME).unwrap());
+        g.finish(&kit);
+        let (total, all) = (g.total_nodes(), rect(0, 0, 2000, 2000));
+        let mut router = Router {
+            kit: &kit,
+            input: &input,
+            graph: g,
+            prices: Prices {
+                via: 4,
+                short: 64,
+                fixed: super::FIXED_ONE,
+                space: 16,
+                outside: 1,
+                across: 3,
+                off_track: 4,
+                off_guide_via: 4,
+                access: 0,
+                per_length: false,
+                drc: 0,
+                marker: 0,
+                fixed_mult: 0,
+            },
+            rect: all,
+        };
+        let terms = nodes.map(|n| Term {
+            nodes: vec![n],
+            price: vec![0],
+            ..Term::default()
+        });
+        let mut search = Search::new(total, kit.layers.len(), (1, 1));
+        let route = grow_tree(
+            &mut router,
+            (0, 0),
+            0,
+            &[(0, 0, 0), (1, 0, 0)],
+            all,
+            &terms,
+            &Extra::default(),
+            &[],
+            &mut search,
+        );
+        assert!(
+            !route.failed,
+            "no step and no via was taken at the kept node"
+        );
+        for w in route.wires.iter().filter(|w| w.layer == 0) {
+            let metal = rect(
+                w.a.x.min(w.b.x) - 50,
+                w.a.y.min(w.b.y) - 50,
+                w.a.x.max(w.b.x) + 50,
+                w.a.y.max(w.b.y) + 50,
+            );
+            let one_step_at_kept = (w.a == kept || w.b == kept)
+                && (w.a.x - w.b.x).abs() + (w.a.y - w.b.y).abs() <= 200;
+            assert!(
+                !touches(metal, pin) || one_step_at_kept,
+                "{w:?} in {:?}",
+                route.wires
+            );
+        }
+    }
+
     /// Runs `f` on a view over the graph, targeting `target` (a node).
     fn with_view<T>(
         kit: &Kit<'_>,

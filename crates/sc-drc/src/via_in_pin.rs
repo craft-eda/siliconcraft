@@ -255,6 +255,19 @@ fn meet(layer: u16, metal: &[Rect], cuts: &[(Rect, [u16; 2])], terminals: &[Term
     out
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The pins and via pads that the checks of the terminals looked at, on this thread.
+    static LOOKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts one look of the check of a terminal at a pin or at a via pad, in tests only.
+#[inline]
+fn looked() {
+    #[cfg(test)]
+    LOOKED.with(|c| c.set(c.get() + 1));
+}
+
 /// The violations of net `net`: `routed` its wires and vias.
 fn broken_of(
     libs: &LibSet,
@@ -319,14 +332,17 @@ fn broken_of(
             // for every one of them.
             let other_pin = touched.iter().any(|p| {
                 meet.pins.get(p).is_some_and(|on| {
-                    on.iter()
-                        .any(|&j| j != k && !meet.direct.contains(&(j.min(k), j.max(k))))
+                    on.iter().any(|&j| {
+                        looked();
+                        j != k && !meet.direct.contains(&(j.min(k), j.max(k)))
+                    })
                 })
             });
             let via_outside = || {
                 touched.iter().any(|p| {
                     meet.vias.get(p).is_some_and(|pads| {
                         pads.iter().any(|held| {
+                            looked();
                             !held.iter().any(|&c| {
                                 let (cut, metals) = cuts[c];
                                 cut_in_pin(cut, metals, &t.shapes, min_width)
@@ -390,8 +406,15 @@ pub fn broken_pins(
 #[cfg(test)]
 mod tests {
     use sc_core::geom::{Point, Rect};
+    use sc_db::LibSet;
+    use sc_db::LoadedLib;
+    use sc_db::library::{
+        DelayKind, DesignRules, Direction, Layer, LayerKind, Library, RouteRules, Thresholds,
+        WireLoads,
+    };
 
-    use super::{covered, cut_inside};
+    use super::{LOOKED, Terminal, broken_of, covered, cut_inside};
+    use crate::rules::Tech;
 
     fn rect(x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {
         Rect {
@@ -446,5 +469,96 @@ mod tests {
             100,
             &[rect(0, 0, 90, 1000)]
         ));
+    }
+
+    /// A net of `pins` pins that only a via may reach, bars of m1 1000 apart, with the routed
+    /// metal `routed`: the violations, and what the checks of the terminals looked at.
+    fn check(pins: i32, routed: &[(u16, Rect)]) -> (usize, u64) {
+        let terminals: Vec<Terminal> = (0..pins)
+            .map(|i| Terminal {
+                shapes: vec![(0, rect(i * 1000, 0, i * 1000 + 200, 100))],
+                via_only: true,
+            })
+            .collect();
+        let libs = libs();
+        let (tech, _) = Tech::new(libs.layers(), &[], 1000, 0);
+        LOOKED.with(|c| c.set(0));
+        let found = broken_of(&libs, &tech, 0, &terminals, routed).len();
+        (found, LOOKED.with(std::cell::Cell::get))
+    }
+
+    /// The looks grow with the pins of a net, not with their square: 400 pins, on one wire
+    /// (each breaks the rule) and each under a via of its own (none does).
+    #[test]
+    fn the_work_of_the_check_grows_with_the_pins_of_a_net_not_their_square() {
+        const PINS: i32 = 400;
+        let bound = 3 * u64::from(PINS.unsigned_abs());
+        let wire = [(0, rect(0, 0, PINS * 1000, 100))];
+        let (found, looks) = check(PINS, &wire);
+        assert_eq!(found, 400);
+        assert!((1..=bound).contains(&looks), "one wire: {looks} looks");
+        let vias: Vec<(u16, Rect)> = (0..PINS)
+            .flat_map(|i| {
+                let x = i * 1000 + 50;
+                let pad = rect(x, 0, x + 100, 100);
+                [(0, pad), (1, rect(x + 20, 20, x + 80, 80)), (2, pad)]
+            })
+            .collect();
+        let (found, looks) = check(PINS, &vias);
+        assert_eq!(found, 0);
+        assert!((1..=bound).contains(&looks), "a via each: {looks} looks");
+    }
+
+    /// m1, v1 and m2, 100 wide.
+    fn libs() -> LibSet {
+        let layer = |name: &str, kind, direction| Layer {
+            masks: None,
+            name: name.to_owned(),
+            kind,
+            direction,
+            pitch: Point { x: 200, y: 200 },
+            offset: Point { x: 0, y: 0 },
+            width: 100,
+            r_kohm_per_um: None,
+            c_ff_per_um: None,
+            via_r_kohm: None,
+        };
+        let library = Library {
+            fixed_mask: false,
+            mask_shift: Vec::new(),
+            rcx_rules: None,
+            route: RouteRules::default(),
+            name: "t".into(),
+            dbu_per_micron: 1000,
+            manufacturing_grid: 0,
+            delay: DelayKind::Liberty,
+            ref_slew: None,
+            thresholds: Thresholds::default(),
+            design_rules: DesignRules::default(),
+            wire_loads: WireLoads::default(),
+            nom_voltage_v: None,
+            operating_conditions: Vec::new(),
+            default_operating_conditions: None,
+            source_units: None,
+            inputs: Vec::new(),
+            layers: vec![
+                layer("m1", LayerKind::Routing, Some(Direction::Horizontal)),
+                layer("v1", LayerKind::Cut, None),
+                layer("m2", LayerKind::Routing, Some(Direction::Vertical)),
+            ],
+            sites: Vec::new(),
+            masters: Vec::new(),
+            families: Vec::new(),
+            footprints: Vec::new(),
+        };
+        LibSet::from_libraries(
+            "tt",
+            vec![LoadedLib {
+                path: "t.sclib".into(),
+                digest: [0; 32],
+                library: std::sync::Arc::new(library),
+            }],
+        )
+        .unwrap()
     }
 }
