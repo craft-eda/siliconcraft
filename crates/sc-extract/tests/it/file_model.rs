@@ -5,7 +5,7 @@
 
 use sc_core::geom::Rect;
 use sc_core::id::{LayerId, NetId};
-use sc_extract::{AtCut, Extraction, FileModel, WireModel as _, extract_model};
+use sc_extract::{AtCut, Extraction, FileModel, Lacks, WireModel as _, extract_model};
 use sc_kernel::Job;
 use sc_rckit::Corner;
 use sc_rckit::expected::planes;
@@ -190,6 +190,18 @@ fn a_via_has_the_resistance_of_the_file() {
     close(e.nets[0].rc.res[0].2, 1.1 * VIA / 1000.0 / 0.02);
     close(e.nets[1].rc.res[0].2, 0.015);
     assert_eq!(codes(&e), ["EXT0120", "EXT0131"]);
+    let warned = e
+        .diags
+        .iter()
+        .filter(|d| d.severity() == sc_api::diag::Severity::Warning);
+    assert_eq!(warned.count(), 2);
+    assert_eq!(
+        e.lacks,
+        Lacks {
+            cuts: 1,
+            ..Lacks::default()
+        }
+    );
     for d in &e.diags {
         assert!(
             d.message
@@ -214,6 +226,7 @@ fn a_via_has_the_resistance_of_the_file() {
     let (without, _) = ask(&w, ready(plain), &["m1", "m2", "m3"], &metal_of);
     let of_cuts = codes(&without).into_iter().filter(|c| *c == "EXT0131");
     assert_eq!(of_cuts.count(), 2);
+    assert_eq!(without.lacks.cuts, 2);
     let other = &without.nets[0].rc;
     for (m, layer) in [(0, M1), (1, M2)] {
         let n = other.nodes.iter().position(|n| n.layer == Some(layer));
@@ -300,6 +313,7 @@ fn a_wire_with_two_ends_is_a_stretch_of_the_file() {
     patterns.retain(|p| !(p.per_box && p.pattern.starts_with("m1 ")));
     let (e, _) = ask(&w, ready(without), &names, &metal_of);
     assert_eq!(codes(&e), ["EXT0124"; 2]);
+    assert!(e.lacks.ends > 0 && e.lacks.neighbours > 0, "{:?}", e.lacks);
     for (d, told) in e.diags.iter().zip([
         "net a and 1 more: layer m1: no patterns for ends",
         "; 2 ends of neighbours act only as far as they are drawn",
@@ -537,6 +551,8 @@ fn an_end_keeps_its_capacitance_without_an_answer_for_metal_ahead() {
         let notes: Vec<String> = notes.map(|d| d.message.clone()).collect();
         let to_b: f64 = n.couplings.by_net().iter().map(|c| c.1).sum();
         assert!(!codes(&e).contains(&"EXT0124"), "{:?}", e.diags);
+        // Each of the two wires has an end that faces the other one.
+        assert_eq!(e.lacks.ahead, 2 * notes.len() as u64);
         (n.rc.gnd.iter().sum::<f64>(), to_b, notes)
     };
     // The made-up file of this crate has ends and nothing ahead of them.

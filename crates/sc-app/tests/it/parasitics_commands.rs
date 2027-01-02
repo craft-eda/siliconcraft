@@ -1368,6 +1368,20 @@ fn coupled_networks_are_written_as_spef() {
     );
 }
 
+/// What the file has no value for is counted, and a warning says it. The made-up file has cuts of other sizes than those of
+/// the vias here.
+fn lacks_are_counted(out: &serde_json::Value, told: &str) {
+    let lacks = |key: &str| out["model"][key].as_u64().unwrap();
+    for (key, code) in [
+        ("no_cap_ends", "EXT0124"),
+        ("no_ahead_ends", "EXT0133"),
+        ("no_cap_cuts", "EXT0131"),
+    ] {
+        assert_eq!(lacks(key) > 0, told.contains(code), "{key}: {out} {told}");
+    }
+    assert!(lacks("no_cap_cuts") > 0, "{out}");
+}
+
 /// `route.extract` with a model file: the stored networks are the folded ones, and the files have
 /// the couplings that the database does not store.
 #[test]
@@ -1414,6 +1428,7 @@ fn route_extract_takes_a_model_file() {
     );
     assert!(coupling > 0.0 && total > coupling, "{out}");
     assert!(number(&out["model"]["length_um"]) > 100.0, "{out}");
+    lacks_are_counted(&out, &told);
 
     // One line per net, whose sums are those of the output, and the stored network has the total.
     let snap = ctx.db.snapshot();

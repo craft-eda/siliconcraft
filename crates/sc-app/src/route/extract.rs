@@ -95,6 +95,14 @@ pub struct ModelSums {
     pub no_cap_um: f64,
     /// The length whose resistance is that of the library in um.
     pub no_res_um: f64,
+    /// The number of ends of wires that add no capacitance.
+    pub no_cap_ends: u64,
+    /// The number of ends of wires that are taken as if nothing were ahead of them.
+    pub no_ahead_ends: u64,
+    /// The number of ends of neighbours that act only as far as they are drawn.
+    pub no_past_ends: u64,
+    /// The number of vias whose cuts add no capacitance.
+    pub no_cap_cuts: u64,
 }
 
 /// The networks to store, the diagnostics and the sums of a model.
@@ -373,6 +381,10 @@ fn from_model(
         length_um: sum(|c| c.length_um),
         no_cap_um: sum(|c| c.no_cap_um),
         no_res_um: sum(|c| c.no_res_um),
+        no_cap_ends: made.lacks.ends,
+        no_ahead_ends: made.lacks.ahead,
+        no_past_ends: made.lacks.neighbours,
+        no_cap_cuts: made.lacks.cuts,
     };
     diags.extend(made.diags.iter().cloned());
     diags.extend(model.plates_note());

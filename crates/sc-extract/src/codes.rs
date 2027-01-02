@@ -59,11 +59,11 @@ pub const EXT0129: Code = Code::note("EXT0129");
 /// Metal two layers away that is taken as a solid plate because the model does not know it.
 pub const EXT0130: Code = Code::note("EXT0130");
 /// A wire model has no capacitance for the cuts of a via.
-pub const EXT0131: Code = Code::note("EXT0131");
+pub const EXT0131: Code = Code::warning("EXT0131");
 /// The couplings of the nodes were not kept.
 pub const EXT0132: Code = Code::error("EXT0132");
 /// A wire model does not know metal ahead of the end of a wire.
-pub const EXT0133: Code = Code::note("EXT0133");
+pub const EXT0133: Code = Code::warning("EXT0133");
 /// A pin or I/O pin has no shape.
 pub const EXT0113: Code = Code::warning("EXT0113");
 /// A metal layer has no horizontal or vertical preferred direction.
@@ -252,7 +252,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EXT0131,
         summary: "no capacitance for the cuts of a via in the model",
-        explanation: "The cuts of a via have capacitance to what is around them, in addition to that of the two pads. The wire model has numbers for the cuts of some vias and none for this one, so its cuts add nothing. The value is small for each via, so it counts most for short nets. The message names the net (the first one and how many more), the via and the reason. Severity: note.",
+        explanation: "The cuts of a via have capacitance to what is around them, in addition to that of the two pads. The wire model has numbers for the cuts of some vias and none for this one, so its cuts add nothing. The value is small for each via, so it counts most for short nets, which are too low then. The message names the net (the first one and how many more), the via, the reason and the number of vias. The output `model.no_cap_cuts` of `route.extract` has the number for all. Severity: warning.",
     },
     CodeInfo {
         code: EXT0132,
@@ -262,6 +262,6 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EXT0133,
         summary: "metal ahead of an end of a wire not in the model",
-        explanation: "The end of a wire has a coupling to metal of its own layer ahead of it. The model file has no patterns for that, or one of them has no result, so the end is taken as if nothing were ahead of it. It keeps its other capacitance. What is missing is the coupling of an end close to other metal, which counts most for short nets. The message names the net (the first one and how many more), the layer, the reason of the model and the number of ends. Use a model file with these patterns. Severity: note.",
+        explanation: "The end of a wire has a coupling to metal of its own layer ahead of it. The model file has no patterns for that, or one of them has no result, so the end is taken as if nothing were ahead of it. It keeps its other capacitance. What is missing is the coupling of an end close to other metal, which counts most for short nets. The message names the net (the first one and how many more), the layer, the reason of the model and the number of ends. The output `model.no_ahead_ends` of `route.extract` has the number for all. Use a model file with these patterns. Severity: warning.",
     },
 ];

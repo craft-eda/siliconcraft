@@ -72,7 +72,7 @@ use sc_rcx_rules::{Context, Rules};
 
 pub use codes::CODES;
 pub use coupled::{
-    CoupledNet, Coupling, Couplings, Coverage, Extraction, Keep, PairCap, net_label,
+    CoupledNet, Coupling, Couplings, Coverage, Extraction, Keep, Lacks, PairCap, net_label,
 };
 pub use file_model::FileModel;
 pub use model::{
@@ -963,15 +963,20 @@ pub fn extract_model(
     let (made, more) = each_net(d, &tech, &by, Some(of_model), job, |net, g, issues| {
         let caps = around::net_caps(&run, g, net, &tech, (&strips, &cells), issues);
         let couplings = Couplings::new(caps.couplings, g.nodes.len(), keep);
-        (caps.gnd, (couplings, caps.cover, caps.below))
+        (
+            caps.gnd,
+            (couplings, caps.cover, caps.below, Lacks::of(issues)),
+        )
     })?;
     let mut diags = tech.notes.clone();
     diags.extend(more);
     let mut cover: BTreeMap<usize, around::Cover> = BTreeMap::new();
     let mut nets = Vec::with_capacity(made.len());
     let mut sums = BelowZero::default();
-    for (net, rc, (couplings, of_net, below)) in made {
+    let mut lacks = Lacks::default();
+    for (net, rc, (couplings, of_net, below, of_cuts)) in made {
         sums.add(net, &below);
+        lacks.add(&of_cuts);
         for (slot, c) in of_net {
             cover.entry(slot).or_default().add(&c);
         }
@@ -1001,6 +1006,7 @@ pub fn extract_model(
     Ok(Extraction {
         nets,
         coverage,
+        lacks,
         diags,
     })
 }
@@ -1185,7 +1191,10 @@ fn of_model(issue: &Issue, who: &str, dbu: f64) -> (Code, String) {
         ),
         IssueKind::ModelNoCut => (
             codes::EXT0131,
-            format!("{who}: {what}; its cuts add no capacitance"),
+            format!(
+                "{who}: {what}; the cuts of {} vias add no capacitance",
+                issue.length
+            ),
         ),
         IssueKind::ModelNoFront => (
             codes::EXT0133,

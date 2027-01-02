@@ -1786,7 +1786,7 @@ fn cut_walls(
             Err(why) => why,
         };
         let what = format!("via {}: {why}", c.via);
-        issues.push(Issue::new(IssueKind::ModelNoCut, what));
+        issues.push(Issue::new(IssueKind::ModelNoCut, what).with_length(1));
     }
     out
 }

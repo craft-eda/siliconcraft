@@ -14,6 +14,7 @@ use sc_db::{Csr, Design, RcNet, RcNode};
 use sc_kernel::{csr_from_pairs, try_map, try_map_costed};
 
 use crate::codes::EXT0132;
+use crate::{Issue, IssueKind};
 
 /// A capacitor from a node of a net to another net.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -135,6 +136,43 @@ pub struct Coverage {
     pub least_gap_um: f64,
 }
 
+/// The places of the extracted nets where the model had no answer, beside the lengths of [`Coverage`]. Each makes the
+/// capacitance of its net too low, and has a warning.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Lacks {
+    /// The ends of wires that add no capacitance (`EXT0124`).
+    pub ends: u64,
+    /// The ends of wires that are taken as if nothing were ahead of them (`EXT0133`).
+    pub ahead: u64,
+    /// The ends of neighbours that act only as far as they are drawn (`EXT0124`).
+    pub neighbours: u64,
+    /// The vias whose cuts add no capacitance (`EXT0131`).
+    pub cuts: u64,
+}
+
+impl Lacks {
+    /// Those of one net.
+    pub(crate) fn of(issues: &[Issue]) -> Self {
+        let sum = |kind: IssueKind| {
+            let same = issues.iter().filter(|i| i.kind == kind);
+            same.map(|i| u64::try_from(i.length).unwrap_or(0)).sum()
+        };
+        Self {
+            ends: sum(IssueKind::ModelNoEnd),
+            ahead: sum(IssueKind::ModelNoFront),
+            neighbours: sum(IssueKind::ModelNoPast),
+            cuts: sum(IssueKind::ModelNoCut),
+        }
+    }
+
+    pub(crate) fn add(&mut self, of: &Self) {
+        self.ends += of.ends;
+        self.ahead += of.ahead;
+        self.neighbours += of.neighbours;
+        self.cuts += of.cuts;
+    }
+}
+
 /// The coupling between two nets as one value.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PairCap {
@@ -157,6 +195,8 @@ pub struct Extraction {
     pub nets: Vec<CoupledNet>,
     /// The covered length of each layer with wires, in layer order.
     pub coverage: Vec<Coverage>,
+    /// What the model had no answer for, beside lengths of wire.
+    pub lacks: Lacks,
     /// The diagnostics, folded, in the order of the first net they occur on.
     pub diags: Vec<Diagnostic>,
 }
