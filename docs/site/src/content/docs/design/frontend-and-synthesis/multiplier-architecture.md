@@ -11,6 +11,8 @@ The reason is the proof. A product built as an array on one side and as a counte
 
 The architecture only decides the structure, never the function: every architecture computes the product modulo $2^w$. A gold model built in an architecture that synthesis did not use is still correct; it can only make the proof slower or leave it undecided. The array (`array`) stays in the gold model for cross-checks, chosen by the knob `equiv.gold_mul`. The sums that contain a product follow the same rule, in the section [Sums](#sums).
 
+Two passes change what a sum is built of, and both are off by default. `legalize_booth` writes a product as the rows of its radix-4 Booth digits ([Booth rows](#booth-rows)). `tree_arrival` builds the counter tree of a sum again from the arrival times of its bits ([The tree from arrival times](#the-tree-from-arrival-times)). Each records what it did, and the golden side of `synth.check` repeats it from the record and proves it, so the two sides still share the rows and the counters. With both off the netlist is the one of `dadda_bk`, bit for bit.
+
 ## The operator
 
 `mul` has two operands `a` and `b` of width $w \ge 1$ and a result of width `w`, the low `w` bits of the product. Signed and unsigned products are the same function at this width. The operands are bit vectors, bit 0 first, after any sign or zero extension. A bit is a literal: the constant 0, the constant 1, or a signal (possibly complemented).
@@ -121,9 +123,19 @@ A sum of several terms, or a sum with a product, is one counter tree and one fin
 
 The x rail follows the chain, in every bit of the root whether it is read or not: the root is x, in every result bit, when an x bit sits in a bit of an addend or in any bit of a product factor. The one exception is a constant shift that sits directly on an addend: the bits it pushes out of the width carry no x. The x of an `add`, `sub` or unary `-` is one literal for all its bits, so a shift above such a node never drops it, whatever the position of the x in its operands. A shift of the width or more drops the addend, and its x with it; its operand is still read as an operand of the shift, so a z there is refused (`EQV0311`) as in the chain. In the two-valued encoding each result bit that may be x is a fresh free input, as for the other arithmetic operators.
 
+## Booth rows
+
+The pass `legalize_booth` (`sc-synth`, `legalize_booth.rs`; stage `lower`, after `csa_merge` and `expand_mul`) writes a product of two factors that are no constants as the rows of its radix-4 Booth digits [@macsorley61], plain terms of a `macc`. `lower` makes a `macc` of plain terms one counter tree and one final adder, so the rows reach the same tree as the AND rows and `lower` still makes no choice. The choice reads the cells of the target, so the pass is a `legalize_*` pass. The knob `synth.word.legalize_booth.rows` turns it on (off by default).
+
+- The digits. The multiplier `y` of `k` bits is read as a two's complement number, with a 0 on top when it is unsigned. Digit `i` is $d_i = y_{2i-1} + y_{2i} - 2 y_{2i+1}$, with $y_{-1} = 0$. The factor with fewer digits is the multiplier. A digit whose column is at or above the width is not made.
+- The rows. The multiplicand `x` of `n` bits is extended to $R = \min(w, n + 2)$ bits. The complement comes first: `t = x ^ neg`, with `neg` the top bit of the window, once per row, and `t2` is `t` shifted up by one with `neg` in bit 0. The row is `(one & t) | (two & t2)`. So bit `j` of a row is one AND-OR of four signals, one cell of the AND-OR-invert class, the XOR of a bit is shared by two neighbouring row bits, and a path from the selects crosses one cell. The carry-in of a row, `neg` when the digit is not 0, is a plain term at the column of the row. The sign bit of a row weighs negative in the tree [@bewick94].
+- The choice (`synth.word.legalize_booth.mode`: `auto`, `always`, `never`). `auto` estimates the delay of the sum both ways with the cells of the library: $T_{and} = d(and2) + stages(h_{and}) \cdot d_{fa}$ and $T_{booth} = d(xor2) + d(select) + stages(h_{booth}) \cdot d_{fa}$, with `stages(h)` the stages of a Dadda tree of height `h` [@dadda65], $d_{fa}$ the full adder from its slowest input to the sum, and the heights counted from the rows of the sum. It takes the product when $T_{booth} + margin \cdot T_{and} \le T_{and}$ (`margin_pct`, 0 by default). A library without the cells gives unit delays and the note `SYN1732`. The note `SYN1733` gives both estimates of the first products of a run.
+- The record and the proof. The stage records the settings and the delays of the estimate with the design. The golden side of `synth.check` runs the same pass with them, so it makes the same choices whatever the knobs and the library say at check time. It then proves each rewritten product from the Word IR before and after the pass and from nothing else of the pass (`booth_prove.rs`): the factors are the factors of the term, each row with its carry-in is the digit times `x` on every value of its window (a linear form over the bits of `x`), and the digits sum to `y`. No step builds a circuit or calls a solver. A product that is not proved stays a product on the golden side (`SYN1734`) and the comparison decides.
+- Cost and parallelism. One scan per module in parallel; the edits are serial and edit-sized. The proofs run in parallel by product, in product order.
+
 ## The tree from arrival times
 
-Lowering has no arrival times and no choices, so every counter tree it makes is the Dadda tree of the table. A `macc` op, which states a sum of plain and product terms, is one such tree: the rows of all its terms (products as partial-product rows, the Baugh-Wooley form for sign extended factors, a constant factor as signed digits) in one matrix, then the Dadda tree and the final adder of the table, with the record of its addends on the `Sum` region. A tree can also be planned from the time each bit is ready (`sc-synth`, `tdm.rs`). That is library code for a pass that rebuilds the counter tree of a sum region from a timing view (the first choice of an arithmetic region and its re-pick); no pass calls it yet, and lowering never does. It is the Three Dimensional Method [@oklobdzija96, section 3], in the form of three-greedy choices that Stelling et al. state [@stelling98, section 2.5]:
+Lowering has no arrival times and no choices, so every counter tree it makes is the Dadda tree of the table. A `macc` op, which states a sum of plain and product terms, is one such tree: the rows of all its terms (products as partial-product rows, the Baugh-Wooley form for sign extended factors, a constant factor as signed digits) in one matrix, then the Dadda tree and the final adder of the table, with the record of its addends on the `Sum` region. The pass `tree_arrival` of the stage `datapath` (`sc-opt`, `datapath/tree.rs`; `sc-synth`, `tree_arrival.rs` and `tdm.rs`; knob `datapath.tree`, off by default) builds the counter tree of a sum region again from the time each bit is ready in a trial map, before the choice of the adder architecture. Lowering never does. The plan is the Three Dimensional Method [@oklobdzija96, section 3], in the form of three-greedy choices that Stelling et al. state [@stelling98, section 2.5]:
 
 - The bits of one weight are a list sorted by ready time. The columns go from the least significant up; the inputs of a column are its own bits and the carries of the column below.
 - A full adder takes the three earliest bits, the latest of them on its fastest pin; its sum goes back into the list and its carry into the next column. A half adder takes the two earliest first when the column has the parity that needs one: in the paper the column has an even number of inputs and the carry of its last adder goes straight to the final adder; here that carry is an input of the next column, so the rule reads an odd number of inputs above two. A late bit therefore meets only the last counters.
@@ -132,6 +144,15 @@ Lowering has no arrival times and no choices, so every counter tree it makes is 
 - The delays of the counters are parameters of the method (the paper: they "can have any value", fixed by the technology and the circuit). A `CounterModel` holds the time from each input pin to the sum and to the carry of a full adder and of a half adder, read from the smallest full adder and half adder cell of the library (`CounterModel::from_lib`, the arcs at the gain of the cover). The three signals of a full adder go to the pins by the least finish time, which puts the latest on the fastest pin. The counter model of the gate-level counters (`CounterModel::gates`, half units of an XOR) is for the tests.
 - The mapper wires the symmetric inputs of a full adder or half adder cell by the arrival of its leaves, the latest on the fastest pin (the delay cover, page "Technology mapping"). `tdm::apply` makes the gates in the order of the plan; the mapper binds the pins, so the order of the gate numbers does not decide which leaf is on which pin. `apply` refuses a plan that does not fit the inputs given or cannot be ordered.
 - A Wallace tree [@wallace64] with the columns ordered by arrival (`tdm::wallace`) is a row of the bench and nothing else.
+
+### The pass
+
+- The sites. A site is a `Sum` region with the record of its addends, one adder region inside it (its final adder), every operand role the record names and an intact boundary. Any other sum region is left as lowered and counted by reason (`SYN1417`).
+- The matrix of a plan. The rows are placed again from the record and the role literals, by the placement the lowering uses, with one difference: every bit a row places stays a bit of its column, a constant and a folded partial product too. The column heights then depend on the record alone and never on the values of the literals. Logic optimisation runs between the lowering and the pass and can make a role literal a constant on the netlist side only; a plan that counted values would not fit the matrix of the golden side.
+- The judgement. The plan and the Dadda tree the region has are timed in the same counter model on the same arrivals (the counters from the full adder and half adder cells of the library; a counter with no cell as its gates, `SYN1418`; no timed gates, no plan, `SYN1419`). A plan is taken only when it is strictly earlier; a tree that gains nothing is kept.
+- The rebuild. The counters of the plan are built in the region, then the adder of the table, and the roles of the final adder are set so the adder choice that follows reads a normal adder region. Each rebuilt region is checked against the region it replaces (`SYN1415` on a difference, `SYN1416` when the check left outputs open).
+- The record and the proof. The plan of each rebuilt region (column heights, counters by input, the two rows) is stored with the design. The golden side of `synth.check` matches a plan to its own sum by module, width and addends, builds the counters of the plan on its own matrix and proves the tree as it proves every tree. The record is a claim and is never trusted: a plan that does not fit is not built (`SYN1735`) and the sum is the Dadda tree; a tree that is not proved is chained adders (`SYN1736`). A wrong match costs shared points and never a verdict.
+- Cost and parallelism. The plans are made in parallel by site. The rebuild is serial in site order; it is sized by the gates of the rebuilt regions. The pass runs its own trial map, because the adder choice must time the rebuilt rows.
 
 ### Evidence of the arrival tree
 
@@ -160,6 +181,31 @@ Lowering has no arrival times and no choices, so every counter tree it makes is 
   The Wallace rows are 1.2 to 2.3 times slower than Dadda on the array and 1.1 times slower on the rows, and between 5 percent smaller and 7 percent larger than Dadda on the array.
 - Stelling et al. [@stelling98] show that the three-greedy choice gives the lexicographically smallest carry vector of a column, that the heuristic does not always give the optimum Three Dimensional circuit of a whole multiplier and is near it in delay, and that a search finds better trees for the whole multiplier up to 40 bits. Their search and the optimal single-column sum are not built here: the tree is the heuristic.
 
+### Evidence in the flow
+
+Inputs: three designs of the open benchmark set on two open kits, through synthesis and placement to the legal, optimised placement (`bench corpus pnr`, stop after legalisation, 16 threads, flow of commit `f06cd4d47e`), at target periods around the least period of each design: ASAP7 `cv32e40p.default` at 990, 1000 and 1010 ps; ASAP7 `ibex.minimal` at 693, 697, 700, 703 and 707 ps; sky130 `ibex.minimal` at 6435, 6500 and 6565 ps. The period is the target less the worst setup slack; each number is the median of the points of its row. Booth rows are `mode = always`.
+
+| kit, design | arm | period (ps) | area (um²) | period | area |
+|---|---|---:|---:|---:|---:|
+| ASAP7, `cv32e40p.default` | both off | 1065.9 | 2873.2 | | |
+| | Booth rows | 1054.7 | 2800.7 | -1.1 % | -2.5 % |
+| | arrival tree | 1034.6 | 2845.1 | -2.9 % | -1.0 % |
+| | both | 1034.0 | 2837.0 | -3.0 % | -1.3 % |
+| ASAP7, `ibex.minimal` | both off | 1115.3 | 2061.0 | | |
+| | Booth rows | 1132.5 | 2035.7 | +1.5 % | -1.2 % |
+| | arrival tree | 1116.9 | 2090.9 | +0.1 % | +1.5 % |
+| | both | 1136.7 | 2041.1 | +1.9 % | -1.0 % |
+| sky130, `ibex.minimal` | both off | 7090.7 | 130954.3 | | |
+| | Booth rows | 7033.9 | 126138.5 | -0.8 % | -3.7 % |
+| | arrival tree | 6972.5 | 128817.3 | -1.7 % | -1.6 % |
+| | both | 7118.3 | 126496.3 | +0.4 % | -3.4 % |
+
+- The points of one row spread by 2 to 6 % of the period (ASAP7 `ibex.minimal`, both: 1102.8 to 1171.2 ps; sky130 `ibex.minimal`, Booth rows: 6948.7 to 7241.8 ps), as much as the differences of the medians.
+- Booth rows make the area smaller in all three cases, by 1.0 to 3.7 %. The period gets shorter in one case with both passes, longer on ASAP7 `ibex.minimal`, and stays within the spread on sky130.
+- Under `mode = auto` the estimate takes the product of `ibex.minimal` on both kits (`SYN1733`: heights 19 and 12), also on ASAP7, where the placed result with it is slower. The estimate does not separate the cases, so both passes are off by default.
+- With both knobs off the synthesised netlist is the netlist of the flow without the passes, byte for byte: `ibex.minimal` on both kits and `cv32e40p.default` on ASAP7.
+- `synth.check` proves every output in all 22 runs of the two rows with the arrival tree (5985 outputs of `ibex.minimal`, 6619 of `cv32e40p.default`; none unproved, none different), and in the runs with Booth rows alone. No plan of the record is refused or left unproved on the golden side. One sum of `cv32e40p.default` with Booth rows is not proved by the proof of the tree (`SYN0132`); it is chained adders on the golden side, and the comparison proves its outputs.
+
 ## Scope
 
 The gold model builds a sum that is not a tree (two plain addends, or a value with another reader) with its own adders, as synthesis does.
@@ -184,6 +230,8 @@ The architecture builds the value of the product. The x rule of the gold model d
 ## What would change it
 
 - A mapped delay of the arrival tree above Dadda's with equal arrivals: the model of the counters, the tie-break of equal arrival times or the order of the gates changes.
-- A second architecture in synthesis (Booth recoding, a Wallace tree, another final adder): it gets a name and its own section here, and the gold model gets the same builder.
+- A second architecture in synthesis (Booth recoding of a higher radix, a Wallace tree, another final adder): it gets a name and its own section here, and the gold model gets the same builder.
+- An estimate of `legalize_booth` that takes Booth rows only where the placed result wins, on every design of the open benchmark set: `synth.word.legalize_booth.rows` goes on by default, and `datapath.tree` with it where the pair wins.
+- A plan of the arrival tree that the golden side cannot build or prove on a benchmark design: the record or the matrix of the plan changes, not the budget of the proof.
 - A logic optimisation that removes the internal points of the tree: the shared points are then gone from the netlist and the architecture no longer helps the proof.
 - A change of the collection or row rules in synthesis: the gold builder and the drift test change with it.
