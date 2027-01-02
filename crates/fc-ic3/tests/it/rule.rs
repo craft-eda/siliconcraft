@@ -14,7 +14,13 @@ fn ts(text: &str) -> Ts {
 }
 
 fn check(t: &Ts, clauses: Vec<Vec<Lit>>) -> Result<(), InvariantError> {
-    check_invariant(t, 0, &Invariant { clauses }, &BatSolver::new, &Job::default())
+    check_invariant(
+        t,
+        0,
+        &Invariant { clauses },
+        &BatSolver::new,
+        &Job::default(),
+    )
 }
 
 /// Input 1, register 2 (next: the input, initially 0), and gate 3 = register and input.
@@ -31,14 +37,20 @@ fn not(node: u32) -> Lit {
 fn a_false_clause_over_an_input_is_refused() {
     // The input can be 1 in the first cycle.
     let t = ts(GATE);
-    assert_eq!(check(&t, vec![vec![not(1)]]), Err(InvariantError::InitNotIncluded));
+    assert_eq!(
+        check(&t, vec![vec![not(1)]]),
+        Err(InvariantError::InitNotIncluded)
+    );
 }
 
 #[test]
 fn a_false_clause_over_a_gate_that_an_input_reaches_is_refused() {
     // The gate is 0 in the first cycle, and 1 in the second one when the input is 1 twice.
     let t = ts(GATE);
-    assert_eq!(check(&t, vec![vec![not(3)]]), Err(InvariantError::NotInductive));
+    assert_eq!(
+        check(&t, vec![vec![not(3)]]),
+        Err(InvariantError::NotInductive)
+    );
 }
 
 #[test]
@@ -55,7 +67,9 @@ fn the_bad_literal_as_a_clause_is_accepted_when_the_assumption_excludes_it_in_th
     let t = ts(GATE_CONSTRAINED);
     assert_eq!(check(&t, vec![vec![not(3)]]), Ok(()));
     // The witness of such an invariant holds by the oracle.
-    let inv = Invariant { clauses: vec![vec![not(3)]] };
+    let inv = Invariant {
+        clauses: vec![vec![not(3)]],
+    };
     let w = witness(&t, 0, &inv).unwrap();
     let rep = fc_oracle::check(&w, &Limits::default()).unwrap();
     assert_eq!(rep.safety, vec![Verdict::Holds]);
@@ -65,8 +79,14 @@ fn the_bad_literal_as_a_clause_is_accepted_when_the_assumption_excludes_it_in_th
 fn the_witness_of_a_false_clause_does_not_hold() {
     // The clause "not input" is false in the system without the constraint: the witness fails.
     let t = ts(GATE);
-    let inv = Invariant { clauses: vec![vec![not(1)]] };
+    let inv = Invariant {
+        clauses: vec![vec![not(1)]],
+    };
     let w = witness(&t, 0, &inv).unwrap();
     let rep = fc_oracle::check(&w, &Limits::default()).unwrap();
-    assert!(matches!(rep.safety[0], Verdict::Fails { .. }), "{:?}", rep.safety);
+    assert!(
+        matches!(rep.safety[0], Verdict::Fails { .. }),
+        "{:?}",
+        rep.safety
+    );
 }

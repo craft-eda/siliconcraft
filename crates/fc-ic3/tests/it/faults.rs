@@ -76,7 +76,12 @@ fn planted(fault: Fault, self_check: bool, seeds: std::ops::Range<u64>) -> Caugh
     planted_with(&cfg(), fault, self_check, seeds)
 }
 
-fn planted_with(base: &Config, fault: Fault, self_check: bool, seeds: std::ops::Range<u64>) -> Caught {
+fn planted_with(
+    base: &Config,
+    fault: Fault,
+    self_check: bool,
+    seeds: std::ops::Range<u64>,
+) -> Caught {
     let c = hunt_with(base, fault, self_check, seeds);
     println!("{fault:?} (self_check {self_check}): {c:?}");
     assert!(c.total() > 0, "{fault:?} is not caught in {} runs", c.runs);
@@ -140,17 +145,35 @@ fn a_bad_cycle_without_the_assumptions() {
 
 #[test]
 fn an_internal_signal_whose_next_is_itself() {
-    planted_with(&Config { inn: true, ..cfg() }, Fault::InnNextIsCurrent, true, SEEDS);
+    planted_with(
+        &Config { inn: true, ..cfg() },
+        Fault::InnNextIsCurrent,
+        true,
+        SEEDS,
+    );
 }
 
 #[test]
 fn an_internal_signal_with_the_wrong_initial_value() {
-    planted_with(&Config { inn: true, ..cfg() }, Fault::InnInitFlipped, true, SEEDS);
+    planted_with(
+        &Config { inn: true, ..cfg() },
+        Fault::InnInitFlipped,
+        true,
+        SEEDS,
+    );
 }
 
 #[test]
 fn a_predicate_property_without_the_base_query() {
-    planted_with(&Config { pred_prop: true, ..cfg() }, Fault::PredPropNoBase, true, SEEDS);
+    planted_with(
+        &Config {
+            pred_prop: true,
+            ..cfg()
+        },
+        Fault::PredPropNoBase,
+        true,
+        SEEDS,
+    );
 }
 
 #[test]
@@ -159,7 +182,10 @@ fn a_bad_state_query_without_the_lemmas() {
     // "no answer".
     let base = Config {
         pred_prop: true,
-        limits: Limits { max_queries: Some(1500), ..crate::common::bounds() },
+        limits: Limits {
+            max_queries: Some(1500),
+            ..crate::common::bounds()
+        },
         ..cfg()
     };
     planted_with(&base, Fault::PredPropBadLemmasIgnored, true, 0..300);
@@ -167,17 +193,41 @@ fn a_bad_state_query_without_the_lemmas() {
 
 #[test]
 fn a_bad_state_query_with_a_free_second_cycle() {
-    planted_with(&Config { pred_prop: true, ..cfg() }, Fault::PredPropSecondCycleFree, true, SEEDS);
+    planted_with(
+        &Config {
+            pred_prop: true,
+            ..cfg()
+        },
+        Fault::PredPropSecondCycleFree,
+        true,
+        SEEDS,
+    );
 }
 
 #[test]
 fn an_abstract_path_taken_for_a_counterexample() {
-    planted_with(&Config { abs_trans: true, ..cfg() }, Fault::LocalAbsTrustsCex, true, SEEDS);
+    planted_with(
+        &Config {
+            abs_trans: true,
+            ..cfg()
+        },
+        Fault::LocalAbsTrustsCex,
+        true,
+        SEEDS,
+    );
 }
 
 #[test]
 fn a_check_of_an_abstract_path_that_assumes_nothing() {
-    planted_with(&Config { abs_trans: true, ..cfg() }, Fault::LocalAbsAssumesNothing, true, SEEDS);
+    planted_with(
+        &Config {
+            abs_trans: true,
+            ..cfg()
+        },
+        Fault::LocalAbsAssumesNothing,
+        true,
+        SEEDS,
+    );
 }
 
 #[test]
@@ -186,7 +236,10 @@ fn a_check_of_an_abstract_path_that_refines_nothing() {
     // "no answer".
     let base = Config {
         abs_trans: true,
-        limits: Limits { max_queries: Some(1500), ..crate::common::bounds() },
+        limits: Limits {
+            max_queries: Some(1500),
+            ..crate::common::bounds()
+        },
         ..cfg()
     };
     planted_with(&base, Fault::LocalAbsNoRefine, true, 0..300);

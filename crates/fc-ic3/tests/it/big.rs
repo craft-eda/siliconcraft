@@ -94,17 +94,59 @@ fn accumulators(pairs: u32, bug: bool) -> Ts {
 fn options() -> Vec<(&'static str, Config)> {
     let base = Config {
         self_check: false,
-        limits: Limits { max_queries: Some(600_000), max_frames: Some(250), ..Limits::default() },
+        limits: Limits {
+            max_queries: Some(600_000),
+            max_frames: Some(250),
+            ..Limits::default()
+        },
         ..Config::default()
     };
     vec![
         ("default", base.clone()),
-        ("inn", Config { inn: true, ..base.clone() }),
-        ("pred_prop", Config { pred_prop: true, ..base.clone() }),
-        ("abs_trans", Config { abs_trans: true, ..base.clone() }),
-        ("abs_cst", Config { abs_cst: true, ..base.clone() }),
-        ("abs_trans+abs_cst", Config { abs_trans: true, abs_cst: true, ..base.clone() }),
-        ("pred_prop+abs_trans", Config { pred_prop: true, abs_trans: true, ..base }),
+        (
+            "inn",
+            Config {
+                inn: true,
+                ..base.clone()
+            },
+        ),
+        (
+            "pred_prop",
+            Config {
+                pred_prop: true,
+                ..base.clone()
+            },
+        ),
+        (
+            "abs_trans",
+            Config {
+                abs_trans: true,
+                ..base.clone()
+            },
+        ),
+        (
+            "abs_cst",
+            Config {
+                abs_cst: true,
+                ..base.clone()
+            },
+        ),
+        (
+            "abs_trans+abs_cst",
+            Config {
+                abs_trans: true,
+                abs_cst: true,
+                ..base.clone()
+            },
+        ),
+        (
+            "pred_prop+abs_trans",
+            Config {
+                pred_prop: true,
+                abs_trans: true,
+                ..base
+            },
+        ),
     ]
 }
 

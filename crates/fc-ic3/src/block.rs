@@ -11,8 +11,8 @@ use crate::config::Fault;
 use crate::frame::FrameAt;
 use crate::ic3::Ic3;
 use crate::litvec::LitOrdVec;
-use crate::predprop::BadState;
 use crate::mic::{DropVarParameter, MicType};
+use crate::predprop::BadState;
 use crate::proofoblig::{PoId, ProofObligation};
 use crate::solver::{Base, FrameSolver, R};
 

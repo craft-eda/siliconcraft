@@ -35,7 +35,10 @@ pub(crate) struct Cex {
 }
 
 #[derive(Clone)]
-#[allow(clippy::struct_field_names, reason = "`num_unroll` is the name of rIC3")]
+#[allow(
+    clippy::struct_field_names,
+    reason = "`num_unroll` is the name of rIC3"
+)]
 pub(crate) struct Unroll {
     pub(crate) ctx: Rc<Ctx>,
     pub(crate) num_unroll: usize,
@@ -67,7 +70,10 @@ impl Unroll {
         }
     }
 
-    #[allow(dead_code, reason = "no engine of this crate takes a simple path; its test is here")]
+    #[allow(
+        dead_code,
+        reason = "no engine of this crate takes a simple path; its test is here"
+    )]
     pub(crate) fn enable_simple_path(&mut self) {
         assert_eq!(self.num_unroll, 0);
         self.simple_path = Some(Vec::new());
@@ -206,7 +212,12 @@ impl Unroll {
 
     /// Loads the constant and the gates of cycle `u`, and with `constraint` its assumptions,
     /// and what the options add for the cycle.
-    pub(crate) fn load_trans<S: SatSolver + ?Sized>(&self, sat: &mut S, u: usize, constraint: bool) {
+    pub(crate) fn load_trans<S: SatSolver + ?Sized>(
+        &self,
+        sat: &mut S,
+        u: usize,
+        constraint: bool,
+    ) {
         while sat.num_vars() <= self.max_var {
             sat.new_var();
         }
@@ -273,7 +284,8 @@ impl Unroll {
                 _ => None,
             };
         }
-        let lit_value = |value: &[Option<bool>], l: Lit| value[l.var().0 as usize].map(|v| v ^ l.is_neg());
+        let lit_value =
+            |value: &[Option<bool>], l: Lit| value[l.var().0 as usize].map(|v| v ^ l.is_neg());
         let mut gates_of_internal = Vec::new();
         for (g, &(out, a, b)) in base.gates.iter().enumerate() {
             let o = out.var().0 as usize;
@@ -299,7 +311,11 @@ impl Unroll {
             let v = out.var();
             let copy = Lit::pos(self.var_next(v, 1));
             ctx.regs.push(v);
-            ctx.next.push(if fault == Some(Fault::InnNextIsCurrent) { Lit::pos(v) } else { copy });
+            ctx.next.push(if fault == Some(Fault::InnNextIsCurrent) {
+                Lit::pos(v)
+            } else {
+                copy
+            });
             ctx.init.push(match value[v.0 as usize] {
                 Some(x) => {
                     let x = x ^ (fault == Some(Fault::InnInitFlipped));
@@ -309,7 +325,8 @@ impl Unroll {
             });
             ctx.reg_of.push(NOT_A_REGISTER);
             ctx.gate_of[copy.var().0 as usize] = ctx.gates.len() as u32;
-            ctx.gates.push((copy, self.lit_next(a, 1), self.lit_next(b, 1)));
+            ctx.gates
+                .push((copy, self.lit_next(a, 1), self.lit_next(b, 1)));
         }
         ctx
     }
@@ -319,10 +336,20 @@ impl Unroll {
         let mut cex = Cex::default();
         for k in 0..=self.num_unroll {
             let value = |v: Var| model.lit_value(self.lit_next(Lit::pos(v), k));
-            cex.input
-                .push(self.ctx.inputs.iter().map(|&v| Lit::new(v, value(v))).collect());
-            cex.state
-                .push(self.ctx.regs.iter().map(|&v| Lit::new(v, value(v))).collect());
+            cex.input.push(
+                self.ctx
+                    .inputs
+                    .iter()
+                    .map(|&v| Lit::new(v, value(v)))
+                    .collect(),
+            );
+            cex.state.push(
+                self.ctx
+                    .regs
+                    .iter()
+                    .map(|&v| Lit::new(v, value(v)))
+                    .collect(),
+            );
         }
         cex
     }
@@ -455,14 +482,20 @@ mod tests {
             // One cycle before the least depth, the bad literal is false when all are
             // connected. With none connected it can be true when a register is in the cone.
             let earlier = u.lit_next(ctx.bad, depth - 1);
-            let r = s.solve(&[earlier], Budget::UNLIMITED, &Job::default()).unwrap();
+            let r = s
+                .solve(&[earlier], Budget::UNLIMITED, &Job::default())
+                .unwrap();
             if matches!(r, SatResult::Sat(_)) {
                 cut += 1;
             }
             let mut with = all;
             with.push(earlier);
             let r = s.solve(&with, Budget::UNLIMITED, &Job::default()).unwrap();
-            assert!(matches!(r, SatResult::Unsat(_)), "seed {seed}: all connected, cycle {}", depth - 1);
+            assert!(
+                matches!(r, SatResult::Unsat(_)),
+                "seed {seed}: all connected, cycle {}",
+                depth - 1
+            );
         }
         assert!(cut > 5, "{cut}");
     }

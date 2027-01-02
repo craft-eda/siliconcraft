@@ -25,8 +25,17 @@ fn internal_signals_with_the_other_options() {
     for c in [
         Config { ctp: true, ..on() },
         Config { ctg: false, ..on() },
-        Config { self_check: true, ..Config { inn: true, ..Config::dynamic() } },
-        Config { parent_lemma: false, ..on() },
+        Config {
+            self_check: true,
+            ..Config {
+                inn: true,
+                ..Config::dynamic()
+            }
+        },
+        Config {
+            parent_lemma: false,
+            ..on()
+        },
         Config { seed: 5, ..on() },
     ] {
         let s = sweep_option(0..300, &c, |r| r.statistic.inn_lits);
@@ -40,7 +49,10 @@ fn internal_signals_give_the_same_result_twice() {
     for seed in 0..200 {
         let g = generate(seed);
         for k in 0..g.ts.safety().len() as u32 {
-            let c = Config { property: k, ..on() };
+            let c = Config {
+                property: k,
+                ..on()
+            };
             let a = run(&g.ts, &c).unwrap();
             let b = run(&g.ts, &c).unwrap();
             assert_eq!(a.0, b.0, "seed {seed}");

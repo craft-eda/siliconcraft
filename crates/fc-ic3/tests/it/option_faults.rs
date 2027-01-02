@@ -10,9 +10,27 @@ use crate::common::{cfg, run};
 fn options() -> Vec<(&'static str, Config)> {
     vec![
         ("inn", Config { inn: true, ..cfg() }),
-        ("pred_prop", Config { pred_prop: true, ..cfg() }),
-        ("abs_trans", Config { abs_trans: true, ..cfg() }),
-        ("abs_cst", Config { abs_cst: true, ..cfg() }),
+        (
+            "pred_prop",
+            Config {
+                pred_prop: true,
+                ..cfg()
+            },
+        ),
+        (
+            "abs_trans",
+            Config {
+                abs_trans: true,
+                ..cfg()
+            },
+        ),
+        (
+            "abs_cst",
+            Config {
+                abs_cst: true,
+                ..cfg()
+            },
+        ),
     ]
 }
 
@@ -63,9 +81,10 @@ fn a_call_without_an_answer_that_counts_as_unsatisfiable_with_each_option() {
                 conf.limits.conflicts_per_query = Some(0);
                 caught += match (run(&ts, &conf), want) {
                     (Err(Ic3Error::InvariantRejected(_) | Ic3Error::TraceRejected(_)), _) => 1,
-                    (Ok((Outcome::Unknown { bound: Some(b) }, _)), Verdict::Fails { depth, .. }) => {
-                        u32::from(*depth <= b)
-                    }
+                    (
+                        Ok((Outcome::Unknown { bound: Some(b) }, _)),
+                        Verdict::Fails { depth, .. },
+                    ) => u32::from(*depth <= b),
                     (Ok(_), _) => 0,
                     (Err(e), _) => panic!("{name}: {e}"),
                 };

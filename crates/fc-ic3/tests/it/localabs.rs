@@ -7,11 +7,17 @@ use crate::common::{bounds, cfg, run};
 use crate::sweep::sweep_option;
 
 fn trans() -> Config {
-    Config { abs_trans: true, ..cfg() }
+    Config {
+        abs_trans: true,
+        ..cfg()
+    }
 }
 
 fn cst() -> Config {
-    Config { abs_cst: true, ..cfg() }
+    Config {
+        abs_cst: true,
+        ..cfg()
+    }
 }
 
 #[test]
@@ -44,7 +50,10 @@ fn the_abstraction_of_the_assumptions_refines_on_systems_with_assumptions() {
             continue;
         }
         for k in 0..g.ts.safety().len() as u32 {
-            let c = Config { property: k, ..cst() };
+            let c = Config {
+                property: k,
+                ..cst()
+            };
             let (_, r) = run(&g.ts, &c).unwrap();
             with_assumptions += 1;
             refined += u32::from(r.statistic.abs_refine > 0);
@@ -56,7 +65,11 @@ fn the_abstraction_of_the_assumptions_refines_on_systems_with_assumptions() {
 
 #[test]
 fn both_abstractions_agree_with_the_oracle() {
-    let c = Config { abs_cst: true, abs_trans: true, ..cfg() };
+    let c = Config {
+        abs_cst: true,
+        abs_trans: true,
+        ..cfg()
+    };
     let s = sweep_option(0..1500, &c, |r| r.statistic.abs_refine);
     println!("abs both: {s:?}");
     assert_eq!(s.different, 0);
@@ -66,13 +79,39 @@ fn both_abstractions_agree_with_the_oracle() {
 #[test]
 fn the_abstractions_with_the_other_options() {
     for c in [
-        Config { ctp: true, ..trans() },
-        Config { ctg: false, ..trans() },
-        Config { abs_trans: true, ..Config { self_check: true, ..Config::dynamic() } },
-        Config { pred_prop: true, ..trans() },
-        Config { pred_prop: true, abs_cst: true, abs_trans: true, ..cfg() },
+        Config {
+            ctp: true,
+            ..trans()
+        },
+        Config {
+            ctg: false,
+            ..trans()
+        },
+        Config {
+            abs_trans: true,
+            ..Config {
+                self_check: true,
+                ..Config::dynamic()
+            }
+        },
+        Config {
+            pred_prop: true,
+            ..trans()
+        },
+        Config {
+            pred_prop: true,
+            abs_cst: true,
+            abs_trans: true,
+            ..cfg()
+        },
         Config { seed: 5, ..cst() },
-        Config { limits: Limits { renew_after: 1, ..bounds() }, ..trans() },
+        Config {
+            limits: Limits {
+                renew_after: 1,
+                ..bounds()
+            },
+            ..trans()
+        },
     ] {
         let s = sweep_option(0..300, &c, |r| r.statistic.abs_cex);
         assert_eq!(s.different, 0, "{c:?}");
@@ -99,7 +138,18 @@ fn the_abstractions_give_the_same_result_twice() {
 #[test]
 fn an_abstraction_and_internal_signals_do_not_go_together() {
     let g = generate(1);
-    for c in [Config { inn: true, abs_trans: true, ..cfg() }, Config { inn: true, abs_cst: true, ..cfg() }] {
+    for c in [
+        Config {
+            inn: true,
+            abs_trans: true,
+            ..cfg()
+        },
+        Config {
+            inn: true,
+            abs_cst: true,
+            ..cfg()
+        },
+    ] {
         assert!(matches!(run(&g.ts, &c), Err(fc_ic3::Ic3Error::BadInput(_))));
     }
 }

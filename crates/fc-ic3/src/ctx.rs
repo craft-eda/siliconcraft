@@ -115,10 +115,13 @@ impl Ctx {
             has_lit_init,
             assume_cone: Vec::new(),
         };
-        ctx.num_vars = ctx
-            .num_vars
-            .max(ctx.bad.var().0 + 1)
-            .max(ctx.assumptions.iter().map(|l| l.var().0 + 1).max().unwrap_or(1));
+        ctx.num_vars = ctx.num_vars.max(ctx.bad.var().0 + 1).max(
+            ctx.assumptions
+                .iter()
+                .map(|l| l.var().0 + 1)
+                .max()
+                .unwrap_or(1),
+        );
         ctx.gate_of = vec![NO_GATE; ctx.num_vars as usize];
         for (i, &(out, _, _)) in ctx.gates.iter().enumerate() {
             ctx.gate_of[out.var().0 as usize] = i as u32;

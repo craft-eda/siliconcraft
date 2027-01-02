@@ -58,7 +58,8 @@ impl<S: SatSolver> PredProp<S> {
     /// initial values at frame 0, and the clauses.
     fn load(&mut self, frame0: bool, clauses: &[Vec<Lit>]) {
         self.unroll.load_trans(&mut self.sat, 0, true);
-        self.unroll.load_trans(&mut self.sat, 1, !self.free_second_cycle);
+        self.unroll
+            .load_trans(&mut self.sat, 1, !self.free_second_cycle);
         self.sat.add_clause(&[!self.ctx.bad]);
         if frame0 {
             self.ctx.load_init(&mut self.sat);
