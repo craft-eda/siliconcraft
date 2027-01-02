@@ -277,6 +277,56 @@ fn a_hierarchy_with_a_cell_reaches_the_gate_level() {
     );
 }
 
+/// An entry of `black_boxes` with the generics of an entity makes its instances the cell, an entry
+/// that names nothing is a warning, and a cell that does not fit is an error that changes nothing.
+#[test]
+fn an_entity_stands_for_the_cell_of_its_entry() {
+    let text = "entity delay is
+  generic (stages : positive; named : string := \"x\");
+  port (A : in bit; X : out bit);
+end entity;
+architecture empty of delay is
+begin
+end architecture;
+entity t is
+  port (a : in bit; y : out bit);
+end entity;
+architecture rtl of t is
+begin
+  u : entity work.delay generic map (stages => 4) port map (a, y);
+end architecture;
+";
+    let mut c = with(&[("work", "t.vhd", text)]);
+    add_cells(&mut c);
+    let entry = |module: &str, stages: u32, cell: &str| {
+        let parameters = [format!("stages={stages}")];
+        json!({"module": module, "parameters": parameters, "ignore": ["named"], "cell": cell})
+    };
+    let boxes = |entries: &[Value]| json!({"top": ["t"], "black_boxes": entries});
+    let all = refused(
+        &mut c,
+        boxes(&[entry("delay", 5, "sky130_fd_sc_hd__buf_2")]),
+    );
+    let message = "module `delay` is a black box, but no black-box entry matches its parameters: \
+                   stages=4, named=\"x\"";
+    assert_eq!(all, [said("RTL0266", message, &["t.vhd: delay"])]);
+    let all = refused(
+        &mut c,
+        boxes(&[entry("delay", 4, "sky130_fd_sc_hd__inv_2")]),
+    );
+    let message = "black box `delay` as cell `sky130_fd_sc_hd__inv_2`: port `x` needs the pin \
+                   `x[0]`, which the cell lacks";
+    assert_eq!(all, [said("RTL0267", message, &["t.vhd: delay"])]);
+    let good = entry("delay", 4, "sky130_fd_sc_hd__buf_2");
+    let out = run(&mut c, boxes(&[good, entry("gone", 1, "X")])).unwrap();
+    assert_eq!((out.modules, out.instances), (2, 1));
+    let part = "inst \"sky130_fd_sc_hd__buf_2\" \"u\"";
+    assert!(word(&c).contains(part), "{}", word(&c));
+    let all = emitted(&mut c);
+    let message = "black-box entry `gone` (stages=1) for cell `X` matches no module of the design";
+    assert_eq!(shown(&c, &all), [said("RTL0268", message, &[])]);
+}
+
 /// Warnings and notes do not fail the run. They come in the order of the sources, whichever part of
 /// the reader gives them, and equal ones are one.
 #[test]
