@@ -182,7 +182,8 @@ impl Process<'_> {
     /// An assignment to a signal of this process or to a variable.
     fn assignment(&mut self) -> String {
         let id = self.id;
-        match self.gen_.below(16) {
+        match self.gen_.below(20) {
+            16..20 => self.slice(),
             0 | 1 if id == 0 => format!("{{n}} ~ {};", self.number()),
             0 if id == 1 => format!("{{v}} ~ {};", self.five()),
             1 if id == 1 => format!("{{v({})}} ~ {};", self.small(5), self.bit()),
@@ -218,6 +219,76 @@ impl Process<'_> {
             13 => format!("z({} + 2).bits := {};", self.small(3), self.five()),
             14 => format!("z({} + 2).flag := {};", self.small(3), self.bit()),
             _ => "y := y(1 to 3) & y(0);".to_owned(),
+        }
+    }
+
+    /// The value of a slice of two bits with the index range `range` or the other way round.
+    fn two(&mut self, (high, low): (&str, &str)) -> String {
+        let (a, b) = (self.bit(), self.bit());
+        match self.gen_.below(7) {
+            0 => format!("b({high} downto {low})"),
+            1 => "b(2 downto 1)".to_owned(),
+            2 => "std_ulogic_vector(n(3 downto 2))".to_owned(),
+            3 => format!("(others => {a})"),
+            4 => format!("(0 => {a}, 1 => {b})"),
+            _ => format!("({a}, {b})"),
+        }
+    }
+
+    /// An assignment to a slice whose bounds can depend on values. The same index stands in both of
+    /// them, or the number of elements is that of the value.
+    fn slice(&mut self) -> String {
+        let id = self.id;
+        let at = self.small(3);
+        // A bound that does not say how far it is from the other one.
+        let next = match self.gen_.below(3) {
+            0 => format!("(({at} + 1) mod 8)"),
+            _ => format!("{at} + 1"),
+        };
+        let two = self.two((&format!("{at} + 1"), &at));
+        let number = |two: &str| {
+            if two.starts_with("b(") {
+                format!("unsigned({two})")
+            } else if two.starts_with("std_") {
+                "n(3 downto 2)".to_owned()
+            } else {
+                two.to_owned()
+            }
+        };
+        // Only an aggregate without a length of its own needs bounds that say it.
+        let next = if two.starts_with("(others") {
+            format!("{at} + 1")
+        } else {
+            next
+        };
+        let rows = self.gen_.one(&["y(1 to 2)", "y(0) & y(3)", "(y(1), y(2))"]);
+        match self.gen_.below(9) {
+            0 if id == 0 => format!("{{n({next} downto {at})}} ~ {};", number(&two)),
+            0 => format!("{{v({at} to {at} + 2)}} ~ {};", self.three()),
+            1 if id == 0 => format!("{{m.mem({next} downto {at})}} ~ {rows};"),
+            1 => format!("{{t({} + 2).bits({at} to {next})}} ~ {two};", self.small(3)),
+            2 if id == 0 => format!(
+                "{{m.mem({})({at} downto {at})}} ~ (0 => {});",
+                self.small(4),
+                self.bit()
+            ),
+            2 => {
+                let low = self.small(2);
+                format!(
+                    "{{v({low} + 1 to {low} + 2)(2 to 2)}} ~ (2 => {});",
+                    self.bit()
+                )
+            }
+            3 => format!("{{g({id})({at} + 2 to {at} + 3)}} ~ {rows};"),
+            4 => {
+                let (row, low) = (self.small(4), self.small(2));
+                let two = self.two((&format!("{low} + 1"), &low));
+                format!("{{g({id})({row} + 2)({low} + 1 downto {low})}} ~ {two};")
+            }
+            5 => format!("w({next} downto {at}) := {};", number(&two)),
+            6 => format!("y({at} to {next}) := {rows};"),
+            7 => format!("z({} + 2).bits({at} to {next}) := {two};", self.small(3)),
+            _ => format!("w({at} + 1 downto {at})({next}) := {};", self.bit()),
         }
     }
 
@@ -257,6 +328,22 @@ impl Process<'_> {
                 self.three(),
                 self.bit()
             ),
+            4 => {
+                // Each aggregate has the range of the slice in its iteration.
+                let (a, b) = (self.bit(), self.bit());
+                let pair = match self.gen_.below(3) {
+                    0 => format!("({a}, {b})"),
+                    1 => format!("(others => {a})"),
+                    _ => format!("(1 => {a}, 0 => {b})"),
+                };
+                let own = ["{n(2 * j + 1 downto 2 * j)}", "{v(2 * j to 2 * j + 1)}"][self.id];
+                let at = self.small(4);
+                format!(
+                    "for j in 0 to 1 loop {own} ~ {pair}; w(2 * j + 1 downto 2 * j) := {pair};
+                     {{g({})({at} + 2)(j + 1 downto j)}} ~ (others => {b}); end loop;\n",
+                    self.id
+                )
+            }
             _ => self.assignment() + "\n",
         }
     }
@@ -335,7 +422,18 @@ fn design(seed: u64) -> Design {
         Process { gen_, id }.body()
     });
     // A latch reads no variable and not itself.
-    let latch = match gen_.below(4) {
+    let latch = match gen_.below(9) {
+        4 => "if e = '1' then {h(a mod 5)} ~ x; end if;",
+        5 => "if e = '1' then {h(a mod 4 to a mod 4 + 1)} ~ b(2 downto 1); end if;",
+        6 => {
+            "if e = '1' then {h(a mod 3 to a mod 3 + 2)} ~ v(0 to 2); if x = '1' then
+              {h(0)} ~ b(3); end if; elsif x = '0' then {h(3 to 4)} ~ std_ulogic_vector(n(1 downto 0)); end if;"
+        }
+        7 => {
+            "case b(1 downto 0) is when \"00\" => null; when \"01\" => {h} ~ (others => x);
+              when \"10\" => {h(a mod 3 + 1 to a mod 3 + 2)} ~ (x, e);
+              when others => {h(a mod 4)} ~ n(0); end case;"
+        }
         0 => "if e = '1' then {h} ~ v xor (b & x); end if;",
         1 => "if f = '1' then {h(0 to 1)} ~ b(1 downto 0); else {h(3)} ~ n(0); end if;",
         2 => "if x = '0' and e = '1' then {h} ~ t(3).bits; elsif i > 3 then {h(4)} ~ x; end if;",
@@ -507,12 +605,7 @@ fn check(seed: u64) -> bool {
     let ir = match lower(&circuit) {
         Ok(ir) => ir,
         Err(Failure::Unsupported(all)) => {
-            let known = [
-                "(DT07",
-                "asynchronous value",
-                "asynchronous branches",
-                "latch that keeps",
-            ];
+            let known = ["(DT07", "asynchronous value", "asynchronous branches"];
             assert!(
                 all.iter()
                     .all(|u| known.iter().any(|k| u.construct.contains(k))),

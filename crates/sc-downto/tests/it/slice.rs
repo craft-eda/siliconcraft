@@ -130,11 +130,12 @@ impl Slice {
         .collect()
     }
 
-    /// A function that gives the bits of the slice of the array with the bits `a`.
-    fn function(&self) -> String {
+    /// A function of the array with the bits `a` and the input `k`. It gives the bits of the slice,
+    /// or with a `new` value those of the array after an assignment of it to the slice, whose
+    /// elements have the bits `b`.
+    fn function(&self, new: Option<&str>) -> String {
         let Self {
             ty,
-            row,
             left,
             right,
             is_up,
@@ -150,38 +151,69 @@ impl Slice {
         };
         let (way, sign) = if *is_up { ("to", "+") } else { ("downto", "-") };
         let (all, some) = self.widths();
-        let place = format!("{left} {sign} i");
-        let (load, store) = match *row {
-            1 => (format!("p({place}) := a(i);"), "r(i) := y(i);".to_owned()),
-            3 => (
-                format!("p({place}) := a(3 * i to 3 * i + 2);"),
-                "r(3 * i to 3 * i + 2) := y(i);".to_owned(),
+        let place = format!("p({left} {sign} i)");
+        let (last, end) = (self.count() - 1, len - 1);
+        let load = self.copied(&place, "a", true);
+        let (given, work, out, back) = match new {
+            None => (
+                String::new(),
+                format!("y := p({range});"),
+                some,
+                format!(
+                    "for i in 0 to {end} loop {} end loop;",
+                    self.copied("y(i)", "r", false)
+                ),
             ),
-            _ => (
-                format!("p({place}).u := a(5 * i); p({place}).v := a(5 * i + 1 to 5 * i + 4);"),
-                "r(5 * i) := y(i).u; r(5 * i + 1 to 5 * i + 4) := y(i).v;".to_owned(),
+            Some(new) => (
+                format!("; b : std_ulogic_vector(0 to {})", some - 1),
+                format!(
+                    "for i in 0 to {end} loop {} end loop; p({range}) := {new};",
+                    self.copied("y(i)", "b", true)
+                ),
+                all,
+                format!(
+                    "for i in 0 to {last} loop {} end loop;",
+                    self.copied(&place, "r", false)
+                ),
             ),
         };
         format!(
             "{TYPES}
-             function f(a : std_ulogic_vector(0 to {}); k : std_ulogic_vector(3 downto 0))
+             function f(a : std_ulogic_vector(0 to {}); k : std_ulogic_vector(3 downto 0){given})
                return std_ulogic_vector is
-               variable p : {ty}({left} {way} {right}); variable y : {ty}(0 to {});
+               variable p : {ty}({left} {way} {right}); variable y : {ty}(0 to {end});
                variable x, h, l, s : integer; variable r : std_ulogic_vector(0 to {});
              begin
                x := to_integer(unsigned(k)); s := to_integer(signed(k));
                h := to_integer(unsigned(k(3 downto 2))); l := to_integer(unsigned(k(1 downto 0)));
-               for i in 0 to {} loop {load} end loop;
-               y := p({range});
-               for i in 0 to {} loop {store} end loop;
+               for i in 0 to {last} loop {load} end loop;
+               {work}
+               {back}
                return r;
              end;",
             all - 1,
-            len - 1,
-            some - 1,
-            self.count() - 1,
-            len - 1,
+            out - 1,
         )
+    }
+
+    /// Assignments of the bits of element `i` in the vector `bits` to the element `to`, or back.
+    fn copied(&self, to: &str, bits: &str, is_load: bool) -> String {
+        let pairs = match self.row {
+            1 => vec![(to.to_owned(), format!("{bits}(i)"))],
+            3 => vec![(to.to_owned(), format!("{bits}(3 * i to 3 * i + 2)"))],
+            _ => vec![
+                (format!("{to}.u"), format!("{bits}(5 * i)")),
+                (format!("{to}.v"), format!("{bits}(5 * i + 1 to 5 * i + 4)")),
+            ],
+        };
+        let assign = |(a, b): (String, String)| {
+            if is_load {
+                format!("{a} := {b};")
+            } else {
+                format!("{b} := {a};")
+            }
+        };
+        pairs.into_iter().map(assign).collect()
     }
 }
 
@@ -198,7 +230,7 @@ fn check(seed: u64) {
     let mut gen_ = Gen { state: seed };
     let slice = Slice::new(&mut gen_);
     let (all, some) = slice.widths();
-    let function = slice.function();
+    let function = slice.function(None);
     let text = top(
         &format!(
             "a : in std_ulogic_vector(0 to {}); k : in std_ulogic_vector(3 downto 0);
@@ -233,6 +265,12 @@ fn check(seed: u64) {
         wanted.extend(want);
     }
     assert!(!wanted.is_empty(), "seed {seed}\n{text}");
+    check_execution(&function, &executed, &wanted);
+}
+
+/// Compares what `downto` computes for the concatenation `executed` of calls of the function.
+#[track_caller]
+fn check_execution(function: &str, executed: &str, wanted: &[Option<bool>]) {
     let execution = top(
         &format!("q : out std_ulogic_vector(0 to {})", wanted.len() - 1),
         &format!(
@@ -245,7 +283,7 @@ fn check(seed: u64) {
     let found = run("top", &execution);
     let mut got = Machine::new(&found.ir).bits("q");
     got.reverse();
-    assert_eq!(got, wanted, "seed {seed}\n{execution}");
+    assert_eq!(got, wanted, "{execution}");
 }
 
 #[test]
@@ -323,18 +361,79 @@ fn a_slice_without_a_form_is_refused() {
         let body = format!("process (a, b, i, n) begin {body} end process;");
         assert_eq!(refused(&top(ports, "", &body), "top"), [want]);
     }
-    // `downto` has no form for the other side.
-    let write = top(
-        ports,
-        "",
-        "process (all) variable v : std_ulogic_vector(7 downto 0); begin
-           v := a; v(i + 3 downto i) := b(0 to 3); q <= v(3 downto 0); end process;",
+}
+
+/// Checks the array of `seed` after an assignment to a slice of it, for every value of the input
+/// with bounds inside the array.
+fn check_write(seed: u64) {
+    let mut gen_ = Gen { state: seed };
+    let mut slice = Slice::new(&mut gen_);
+    let (all, some) = slice.widths();
+    // What the assignment gives each element of the slice, as the element of `b`.
+    let (new, first) = match gen_.below(4) {
+        0 => ("(others => y(0))".to_owned(), true),
+        1 if slice.len > 1 => (format!("y(0) & y(1 to {})", slice.len - 1), false),
+        _ => ("y".to_owned(), false),
+    };
+    if !first && !slice.is_signed && gen_.below(3) == 0 {
+        // The number of elements is that of the value, since these bounds do not say it.
+        slice.high = slice.high.replace('x', "(x mod 16)");
+    }
+    let function = slice.function(Some(&new));
+    let text = top(
+        &format!(
+            "a : in std_ulogic_vector(0 to {}); k : in std_ulogic_vector(3 downto 0);
+             b : in std_ulogic_vector(0 to {}); q : out std_ulogic_vector(0 to {})",
+            all - 1,
+            some - 1,
+            all - 1
+        ),
+        &function,
+        "q <= f(a, k, b);",
     );
-    let all = refused(&write, "top");
-    assert!(
-        all.len() == 1 && all[0].starts_with("a target of this form") && all[0].contains("DT0700"),
-        "{all:#?}"
-    );
+    let found = run("top", &text);
+    let mut machine = Machine::new(&found.ir);
+    let mut bits = |count: usize| -> Vec<bool> { (0..count).map(|_| gen_.below(2) == 0).collect() };
+    let (before, given) = (bits(all), bits(some));
+    for (name, value) in [("a", &before), ("b", &given)] {
+        machine.set_bits(name, &value.iter().rev().copied().collect::<Vec<bool>>());
+    }
+    let digits =
+        |bits: &[bool]| -> String { bits.iter().map(|b| if *b { '1' } else { '0' }).collect() };
+    let (mut executed, mut wanted) = (String::new(), Vec::new());
+    for k in 0..16 {
+        machine.set("k", k);
+        machine.step();
+        let mut got = machine.bits("q");
+        got.reverse();
+        let Some(places) = slice.places(k.try_into().unwrap()) else {
+            continue;
+        };
+        let mut want = before.clone();
+        for (i, place) in places.into_iter().enumerate() {
+            let from = if first { 0 } else { i * slice.row };
+            let new = &given[from..from + slice.row];
+            want[place * slice.row..(place + 1) * slice.row].copy_from_slice(new);
+        }
+        let want: Vec<Option<bool>> = want.into_iter().map(Some).collect();
+        assert_eq!(got, want, "seed {seed}, {k}\n{text}\n{:#?}", ops(&found.ir));
+        let _ = write!(
+            executed,
+            " & f(\"{}\", \"{k:04b}\", \"{}\")",
+            digits(&before),
+            digits(&given)
+        );
+        wanted.extend(want);
+    }
+    assert!(!wanted.is_empty(), "seed {seed}\n{text}");
+    check_execution(&function, &executed, &wanted);
+}
+
+#[test]
+fn a_generated_write_to_a_slice_changes_the_elements_that_its_bounds_name() {
+    for seed in 0..120 {
+        check_write(seed);
+    }
 }
 
 /// An index with few bits: the first bit of a row has a larger number than the row.

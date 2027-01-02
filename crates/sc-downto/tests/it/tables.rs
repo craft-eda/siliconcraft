@@ -134,6 +134,11 @@ fn change(gen_: &mut Gen) -> String {
         "if b(0) = '1' then v := a; end if;",
         "v(m) := b(0);",
         "v(2) := b(0);",
+        "v(m mod 3 + 1 downto m mod 3) := b(1 downto 0);",
+        "v(m mod 3 + 1 downto m mod 3) := w(2 downto 1);",
+        "v := a; v(m mod 2 + 2 downto m mod 2) := k(n)(3 downto 1);",
+        "w(n mod 3 + 1 downto n mod 3) := v(1 downto 0); v := w;",
+        "t(m mod 3 to m mod 3 + 1) := (a, k2(n)); v := t(n);",
         "v := std_ulogic_vector(resize(signed(v(2 downto 0)), 4));",
         "v := v(0) & v(3 downto 1);",
         "v := a and v;",
@@ -374,6 +379,8 @@ const ROM: &str = "type rom is array (natural range <>) of std_ulogic_vector(1 d
     constant o : rom(0 to 1) := (\"1Z\", \"00\"); constant u : rom(0 to 1) := (\"W1\", \"00\");
     constant l : rom(0 to 1) := (\"1L\", \"0H\");
     constant flat : std_ulogic_vector(0 to 3) := \"1-00\";
+    function over(n : natural; x : std_ulogic_vector) return std_ulogic_vector is
+      variable r : std_ulogic_vector(2 downto 0) := \"-10\"; begin r(n + 1 downto n) := x; return r; end;
     function pick(n : natural) return std_ulogic_vector is begin
       if n = 0 then return \"1-\"; end if; return \"00\"; end;
     function put(n : natural) return std_ulogic_vector is
@@ -457,6 +464,12 @@ fn a_comparison_looks_at_the_metavalue_of_a_table() {
             "is_x(abs (abs ('0' & signed(k(n))(0 downto 0))))",
             "11110000",
         ),
+        // An assignment to a moving slice brings the metavalues of its value and keeps the others.
+        ("is_x(over(n, a))", "11110000"),
+        ("std_match(over(n, a), \"110\")", "00100001"),
+        ("over(n, a) = \"110\"", "00000001"),
+        ("is_x(over(n, k(n))(0))", "11110000"),
+        ("is_x(over(n, k(n))(1))", "00000000"),
         // A strength conversion gives the metavalue on.
         ("to_x01(x(n)) = a", "00001000"),
         ("is_x(to_x01(x(n)))", "11110000"),

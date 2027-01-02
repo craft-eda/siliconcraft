@@ -20,23 +20,23 @@ use crate::sim::{Difference, compare};
 use crate::word::{of_frontend, parse, refused, run};
 
 /// The cases that are equal to their recording.
-const EQUAL: [(&str, &str); 9] = [
+const EQUAL: [(&str, &str); 10] = [
     ("vhdl", "alu_numeric_std"),
     ("vhdl", "case_match"),
     ("vhdl", "counter"),
     ("vhdl", "for_generate"),
     ("vhdl", "hierarchy"),
     ("vhdl", "ignored_assert_after"),
+    ("vhdl", "records_arrays"),
     ("vhdl", "subprograms"),
     ("mixed", "buf_x1"),
     ("mixed", "nand2_x1"),
 ];
 
 /// The cases that are not, each with a test of its own that has the reason.
-const OTHERS: [(&str, &str); 4] = [
+const OTHERS: [(&str, &str); 3] = [
     ("vhdl", "error_wait_real"),
     ("vhdl", "fsm_enum"),
-    ("vhdl", "records_arrays"),
     ("mixed", "vhdl_top_sv_sub"),
 ];
 
@@ -220,32 +220,6 @@ fn in_state(ir: &WordIr, state: u64, inputs: u64) -> [Val; 2] {
     let output = ir.op_args(output)[0];
     let output = values.iter().find(|(v, _)| *v == output).unwrap();
     [reg_next(ir, register, &values).unwrap(), output.1.clone()]
-}
-
-/// The rule for the signals that a concurrent assignment waits for goes into the expressions of an
-/// indexed name, but not into those in the prefix of a selected name (IEEE 1076-2008 10.2), so
-/// `downto` refuses `rdata <= mem(i).data;`. With a signal for the element the rest is compared.
-#[test]
-fn the_recorded_memory_of_records_needs_a_signal_for_the_element_that_is_read() {
-    let name = "records_arrays";
-    let text = text("vhdl", name);
-    let read = "rdata <= mem(to_integer(unsigned(raddr))).data;";
-    let all = refused(&text, name);
-    let want = "the process does not wait for raddr (DT0713) @ unsigned(raddr)";
-    assert_eq!(all, [want]);
-    let text = text
-        .replace(
-            read,
-            "row <= mem(to_integer(unsigned(raddr))); rdata <= row.data;",
-        )
-        .replace(
-            "signal mem : mem_t;",
-            "signal mem : mem_t; signal row : entry_t;",
-        );
-    let found = run(name, &text);
-    for reference in references("vhdl", name) {
-        check(&reference, &found.ir, &[]);
-    }
 }
 
 /// Both refuse the wait for a time, at the same place.
