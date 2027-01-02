@@ -23,6 +23,7 @@ mod options;
 mod pads;
 mod scaling;
 mod sequential;
+mod settled;
 #[path = "../../../sc-astli/tests/it/sim.rs"]
 mod sim;
 mod slice;
