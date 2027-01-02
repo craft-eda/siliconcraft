@@ -75,8 +75,8 @@ fn run() -> Result<(), String> {
         println!("{}", if ok { "sat" } else { "unknown" });
         return Ok(());
     }
-    let mut sat = Cadical::from_env(!no_proof)
-        .ok_or("SC_CADICAL and SC_LRAT_TRIM are not set; use the shell `smt`")?;
+    let mut sat =
+        Cadical::from_env(!no_proof).ok_or("SC_CADICAL is not set; use the shell `smt`")?;
     if let Some(p) = dump {
         sat.dump_to(p);
     }

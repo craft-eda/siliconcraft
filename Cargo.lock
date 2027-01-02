@@ -5399,6 +5399,7 @@ dependencies = [
  "sc-api",
  "sc-core",
  "sc-kernel",
+ "sc-lrat",
  "sc-sat",
  "serde_json",
  "tempfile",

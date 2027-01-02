@@ -3,7 +3,7 @@
 //! The solver runs in its own process group. The CPU time of its whole tree is polled from
 //! `/proc`, and the tree is killed when it passes the limit. A wall-clock limit only guards
 //! against a hang, and a run that it ends is reported as `guard`, not as a timeout. The
-//! proof checker of sc-bv is not counted and not limited by the CPU limit.
+//! proof checker of sc-bv (a thread of its process) is not counted and not limited by the CPU limit.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -18,8 +18,8 @@ use crate::args::Args;
 use crate::procfs::tree_cpu;
 use crate::report::{Rec, family_of};
 
-/// The process that checks proofs; its time is reported apart.
-const CHECKER: &str = "lrat-trim";
+/// The thread that checks proofs; its time is reported apart.
+const CHECKER: &str = sc_bv::cadical::CHECK_THREAD;
 const POLL: Duration = Duration::from_millis(20);
 
 /// The solvers of the benchmark.
@@ -186,7 +186,7 @@ pub(crate) fn run_one(
             Err(e) => return Err(e.to_string()),
         }
         last = tree_cpu(child.id(), skip);
-        // Two polls in a row: the seconds of a checker that has just ended are in the totals
+        // Two polls in a row: the seconds of a solver that has just ended are in the totals
         // of its parent for a moment.
         over = if last > limit { over + 1 } else { 0 };
         let gone = std::os::unix::process::parent_id() != parent;

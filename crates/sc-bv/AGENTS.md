@@ -4,8 +4,8 @@
 
 Layer 3, see `xtask/layers.toml`. Decides quantifier-free bit-vector formulas (`QF_BV`). The steps: `parse.rs` (SMT-LIB 2), `simplify.rs`, `normalize.rs` (sums and products as polynomials), `wide.rs` and `cases.rs` (more rules that only decide an equality and never write a term) and `build.rs` (word-level rewriting), `blast.rs` and `aig.rs` (circuits and clauses), `abstraction.rs` (wide products, quotients and remainders get fresh bits and are refined by lemmas), a `sc_sat::SatSolver`, and `solve.rs`, which checks a model on the formula as read.
 
-- Depends on `sc-api`, `sc-core`, `sc-kernel` and `sc-sat`, and on no other workspace crate. Only `sc-app` uses it, for the table of codes (`CODES` of `cadical` and `solve`); no command calls it yet.
-- `cadical.rs` is the only place that knows the external SAT solver and the proof checker. An engine with proofs implements `Certified` next to `SatSolver`; there is no second solver trait.
+- Depends on `sc-api`, `sc-core`, `sc-kernel`, `sc-lrat` (layer 0, the formally proved proof checker) and `sc-sat`, and on no other workspace crate. Only `sc-app` uses it, for the table of codes (`CODES` of `cadical` and `solve`); no command calls it yet.
+- `cadical.rs` is the only place that knows the external SAT solver and the proof checker. The solver writes its binary LRAT proof to a pipe, and the thread `sc-lrat-check` gives it to `sc-lrat` (RUP steps only; the problem is the clauses of the DIMACS file in order, the assumptions last). Its CPU time is `checker_cpu`, and the benchmark leaves the thread out of the scored time by its name. An engine with proofs implements `Certified` next to `SatSolver`; there is no second solver trait.
 - Parts are ports of Bitwuzla 0.9.1 (MIT, `LICENSE-BITWUZLA`) and of Lean 4 (Apache-2.0). Each ported file names its source.
 - Each rule of `wide.rs` and `cases.rs` names its source in the module docs and holds for all values, a divisor of 0 included.
 - `normalize.rs` holds each polynomial once by term id; a result kept by term id depends on the term only (the cost guard counts the sums and products below it, never its uses).

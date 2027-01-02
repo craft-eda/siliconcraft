@@ -1,17 +1,26 @@
-//! `CaDiCaL` as a process behind [`SatSolver`], with an LRAT proof that `lrat-trim` checks
-//! \[@lrat17\] \[@lrat-trim23\].
+//! `CaDiCaL` as a process behind [`SatSolver`], with an LRAT proof that the formally proved
+//! checker `sc-lrat` checks \[@lrat17\].
 //!
-//! This is the one place that knows the two tools. A call runs them on files, one after the
-//! other, so that the cost of each is known.
+//! This is the one place that knows the solver and the checker. The solver reads the clauses from
+//! a file and writes its binary LRAT proof to a pipe. A thread of this process, named
+//! [`CHECK_THREAD`], reads the pipe and gives the steps to the checker while the solver runs, so
+//! that the CPU seconds of the check are known apart from those of the solver. The problem of the
+//! checker is the clauses of the file in their order, the assumptions last. The proof has RUP
+//! steps only, as `sc_lrat` takes no others: `CaDiCaL` 3.0.1 writes no other step with the options
+//! that this module gives it, and a step that the checker refuses is the error [`PROOF`].
 
 use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 use nix::sys::resource::{UsageWho, getrusage};
+use nix::time::{ClockId, clock_gettime};
 use sc_api::diag::{Code, CodeInfo, Diagnostic};
 use sc_kernel::Job;
+use sc_lrat::proved::Checker;
+use sc_lrat::reader::check_proof;
 use sc_sat::{Budget, Lit, Model, SatResult, SatSolver, SatStats, Var};
 
 /// A solver process failed.
@@ -24,15 +33,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: TOOL,
         summary: "SAT solver process failed",
-        explanation: "The SAT solver or the proof checker could not be started, could not write \
-                      its files or ended in a way that is no answer. There is no result. \
-                      Severity: error.",
+        explanation: "The SAT solver could not be started, could not write its files or ended \
+                      in a way that is no answer, or the checker thread of the proof failed. \
+                      There is no result. Severity: error.",
     },
     CodeInfo {
         code: PROOF,
         summary: "unsatisfiability proof refused",
         explanation: "The SAT solver said that the clauses are unsatisfiable, but the proof \
-                      checker did not accept its proof. The answer is not used. Severity: error.",
+                      checker did not refute the clauses with its proof: a step is refused, the \
+                      proof is not in the binary LRAT form, is not RUP steps only or ends \
+                      without the empty clause. The answer is not used. Severity: error.",
     },
 ];
 
@@ -43,11 +54,63 @@ pub trait Certified: SatSolver {
     fn proof_checked(&self) -> bool;
 }
 
+/// The name of the thread that checks proofs. The benchmark leaves its CPU time out of the
+/// scored time by this name.
+pub const CHECK_THREAD: &str = "sc-lrat-check";
+
+/// What the checker thread gets for one proof.
+struct Proof {
+    text: Vec<u8>,
+    vars: u32,
+    units: Vec<i32>,
+    steps: Box<dyn Read + Send>,
+}
+
+/// The checker thread. It lives as long as its engine, so that its CPU time stays in the process
+/// counters of the operating system under its own name.
+struct Worker {
+    jobs: Sender<Proof>,
+    answers: Receiver<(Result<(), String>, f64)>,
+}
+
+/// CPU seconds of the calling thread.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "seconds of CPU time, far below 2^52"
+)]
+fn thread_cpu() -> f64 {
+    clock_gettime(ClockId::CLOCK_THREAD_CPUTIME_ID)
+        .map_or(0.0, |t| t.tv_sec() as f64 + t.tv_nsec() as f64 * 1e-9)
+}
+
+impl Worker {
+    fn start() -> std::io::Result<Self> {
+        let (jobs, job_rx) = channel::<Proof>();
+        let (answer_tx, answers) = channel();
+        std::thread::Builder::new()
+            .name(CHECK_THREAD.to_owned())
+            .spawn(move || {
+                for mut job in job_rx {
+                    let start = thread_cpu();
+                    let verdict = check(&job.text, job.vars, &job.units, &mut job.steps)
+                        .map_err(|d| d.message);
+                    // The proof is read to its end, so that the solver can finish.
+                    let _ = std::io::copy(&mut job.steps, &mut std::io::sink());
+                    if answer_tx.send((verdict, thread_cpu() - start)).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self { jobs, answers })
+    }
+}
+
 /// The engine.
 pub struct Cadical {
     program: PathBuf,
-    /// The proof checker; without it no proof is written.
-    checker: Option<PathBuf>,
+    /// Whether an unsatisfiable answer gets a proof and a check.
+    check: bool,
+    worker: Option<Worker>,
     /// Called between the answer of the solver and the check of the proof.
     on_answer: Option<fn(bool)>,
     /// Where the clauses of a call are written instead of solved.
@@ -60,7 +123,7 @@ pub struct Cadical {
     stats: SatStats,
     /// CPU seconds of the solver processes.
     pub solver_cpu: f64,
-    /// CPU seconds of the checker processes.
+    /// CPU seconds of the checker thread.
     pub checker_cpu: f64,
 }
 
@@ -83,12 +146,14 @@ pub fn children_cpu() -> f64 {
 }
 
 impl Cadical {
-    /// The engine with the given programs.
+    /// The engine with the given solver program; with `check` an unsatisfiable answer comes with
+    /// a checked proof.
     #[must_use]
-    pub fn new(cadical: PathBuf, checker: Option<PathBuf>) -> Self {
+    pub fn new(cadical: PathBuf, check: bool) -> Self {
         Self {
             program: cadical,
-            checker,
+            check,
+            worker: None,
             on_answer: None,
             dump: None,
             vars: 0,
@@ -101,16 +166,13 @@ impl Cadical {
         }
     }
 
-    /// The programs that the variables `SC_CADICAL` and `SC_LRAT_TRIM` of the `smt` shell name.
+    /// The solver that the variable `SC_CADICAL` of the `smt` shell names.
     #[must_use]
     pub fn from_env(check: bool) -> Option<Self> {
-        let path = |k| std::env::var_os(k).map(PathBuf::from);
-        let checker = if check {
-            Some(path("SC_LRAT_TRIM")?)
-        } else {
-            None
-        };
-        Some(Self::new(path("SC_CADICAL")?, checker))
+        Some(Self::new(
+            std::env::var_os("SC_CADICAL").map(PathBuf::from)?,
+            check,
+        ))
     }
 
     /// Sets a function that is called with the answer (true for satisfiable) before the proof is
@@ -139,6 +201,62 @@ impl Cadical {
         }
         w.flush()
     }
+}
+
+/// A checker that holds the clauses of `text` (`l1 l2 ... 0` for each clause, in the order of the
+/// DIMACS file) and then the unit clauses `units`.
+fn problem(text: &[u8], vars: u32, units: &[i32]) -> Result<Checker, String> {
+    let refused = |e: sc_lrat::proved::Error| e.to_string();
+    let mut checker = Checker::new(vars).map_err(refused)?;
+    let mut clause = Vec::new();
+    for word in text
+        .split(u8::is_ascii_whitespace)
+        .filter(|w| !w.is_empty())
+    {
+        let lit: i32 = std::str::from_utf8(word)
+            .ok()
+            .and_then(|w| w.parse().ok())
+            .ok_or("the clauses are not a DIMACS body")?;
+        if lit == 0 {
+            checker.add_problem(&clause).map_err(refused)?;
+            clause.clear();
+        } else {
+            clause.push(lit);
+        }
+    }
+    if !clause.is_empty() {
+        return Err("the last clause has no end".to_owned());
+    }
+    for &u in units {
+        checker.add_problem(&[u]).map_err(refused)?;
+    }
+    Ok(checker)
+}
+
+/// Checks that the binary LRAT `proof` refutes the clauses of `text` (`l1 l2 ... 0` for each
+/// clause, in the order of the DIMACS file, over the variables `1..=vars`) and then the unit
+/// clauses `units`. The checker is `sc-lrat`.
+///
+/// # Errors
+///
+/// [`PROOF`] with the reason when the proof does not refute the clauses: a step that the checker
+/// refuses (a RAT step included), bytes that are not binary LRAT, a proof without the empty
+/// clause, or clauses that the checker refuses.
+pub fn check(text: &[u8], vars: u32, units: &[i32], proof: impl Read) -> Result<(), Diagnostic> {
+    let refused = |why: String| Diagnostic::new(PROOF, format!("the proof is refused: {why}"));
+    let mut checker = problem(text, vars, units).map_err(refused)?;
+    check_proof(&mut checker, proof).map_err(|e| refused(e.to_string()))?;
+    if checker.is_refuted() {
+        Ok(())
+    } else {
+        Err(refused(
+            "the checker does not refute the clauses".to_owned(),
+        ))
+    }
+}
+
+fn dimacs_i32(l: Lit) -> i32 {
+    i32::try_from(dimacs(l)).unwrap_or(0)
 }
 
 fn dimacs(l: Lit) -> i64 {
@@ -214,7 +332,7 @@ impl SatSolver for Cadical {
             return Ok(SatResult::Exhausted);
         }
         let dir = tempfile::tempdir().map_err(|e| tool("cannot make a folder", e))?;
-        let (cnf, proof) = (dir.path().join("f.cnf"), dir.path().join("f.lrat"));
+        let (cnf, out) = (dir.path().join("f.cnf"), dir.path().join("f.out"));
         self.write(&cnf, assumptions)
             .map_err(|e| tool("cannot write the clauses", e))?;
         let before = children_cpu();
@@ -230,22 +348,60 @@ impl SatSolver for Cadical {
             c.arg("-c").arg(n.min(i32::MAX as u64).to_string());
         }
         c.arg(&cnf);
-        if self.checker.is_some() {
-            c.arg("--lrat").arg(&proof);
+        if self.check {
+            // The proof goes to the standard error output, which the quiet solver does not use.
+            // The assignment goes to a file, so that no pipe waits for the other.
+            c.arg("--lrat").arg("/dev/fd/2").stderr(Stdio::piped());
+        } else {
+            c.stderr(Stdio::null());
         }
-        let out = c
+        let file = File::create(&out).map_err(|e| tool("cannot write the output of cadical", e))?;
+        let mut child = c
             .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
+            .stdout(file)
+            .spawn()
             .map_err(|e| tool("cannot start cadical", e))?;
+        let mut sent = false;
+        if let Some(proof) = child.stderr.take() {
+            if self.worker.is_none() {
+                self.worker =
+                    Some(Worker::start().map_err(|e| tool("cannot start the checker thread", e))?);
+            }
+            let units = assumptions.iter().map(|&l| dimacs_i32(l)).collect();
+            let sent_job = self.worker.as_ref().map(|w| {
+                w.jobs.send(Proof {
+                    text: self.text.clone(),
+                    vars: self.vars,
+                    units,
+                    steps: Box::new(proof),
+                })
+            });
+            sent = matches!(sent_job, Some(Ok(())));
+        }
+        let status = child
+            .wait()
+            .map_err(|e| tool("cannot wait for cadical", e))?;
         self.solver_cpu += children_cpu() - before;
+        let verdict = if sent {
+            let answer = self.worker.as_ref().map(|w| w.answers.recv());
+            match answer {
+                Some(Ok((v, cpu))) => {
+                    self.checker_cpu += cpu;
+                    Some(v)
+                }
+                _ => return Err(tool("the checker thread", "it ended")),
+            }
+        } else {
+            None
+        };
         job.charge(1)?;
-        match out.status.code() {
+        match status.code() {
             Some(10) => {
                 if let Some(f) = self.on_answer {
                     f(true);
                 }
-                let m = model(&out.stdout, self.vars)
+                let text = std::fs::read(&out).map_err(|e| tool("cannot read cadical", e))?;
+                let m = model(&text, self.vars)
                     .ok_or_else(|| tool("cadical", "the assignment cannot be read"))?;
                 Ok(SatResult::Sat(Model::new(m)))
             }
@@ -253,22 +409,12 @@ impl SatSolver for Cadical {
                 if let Some(f) = self.on_answer {
                     f(false);
                 }
-                if let Some(t) = &self.checker {
-                    let before = children_cpu();
-                    let s = Command::new(t)
-                        .env_clear()
-                        .arg("--quiet")
-                        .args([&cnf, &proof])
-                        .stdin(Stdio::null())
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .status()
-                        .map_err(|e| tool("cannot start lrat-trim", e))?;
-                    self.checker_cpu += children_cpu() - before;
-                    if s.code() != Some(20) {
-                        return Err(Diagnostic::new(PROOF, format!("lrat-trim ended with {s}")));
+                if self.check {
+                    match verdict {
+                        Some(Ok(())) => self.checked = true,
+                        Some(Err(why)) => return Err(Diagnostic::new(PROOF, why)),
+                        None => return Err(tool("the checker thread", "it got no proof")),
                     }
-                    self.checked = true;
                 }
                 let mut core = assumptions.to_vec();
                 core.sort_unstable();
@@ -276,7 +422,7 @@ impl SatSolver for Cadical {
                 Ok(SatResult::Unsat(core))
             }
             Some(0) if limit.is_some() => Ok(SatResult::Exhausted),
-            _ => Err(tool("cadical ended with", out.status)),
+            _ => Err(tool("cadical ended with", status)),
         }
     }
 

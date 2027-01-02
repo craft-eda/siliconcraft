@@ -24,9 +24,14 @@ pub(crate) fn parse_stat(text: &str) -> Option<Stat> {
     })
 }
 
+/// The threads of a process.
+fn threads(pid: u32) -> std::io::Result<fs::ReadDir> {
+    fs::read_dir(format!("/proc/{pid}/task"))
+}
+
 fn children(pid: u32) -> Vec<u32> {
     let mut out = Vec::new();
-    let Ok(tasks) = fs::read_dir(format!("/proc/{pid}/task")) else {
+    let Ok(tasks) = threads(pid) else {
         return out;
     };
     for t in tasks.flatten() {
@@ -40,8 +45,24 @@ fn children(pid: u32) -> Vec<u32> {
     out
 }
 
+/// The ticks of the live threads of `pid` other than its main thread whose name contains `skip`.
+fn skipped_ticks(pid: u32, skip: &str) -> u64 {
+    let Ok(tasks) = threads(pid) else {
+        return 0;
+    };
+    tasks
+        .flatten()
+        .filter(|t| t.file_name().to_str().and_then(|n| n.parse().ok()) != Some(pid))
+        .filter_map(|t| fs::read_to_string(t.path().join("stat")).ok())
+        .filter_map(|t| parse_stat(&t))
+        .filter(|s| s.comm.contains(skip))
+        .map(|s| s.ticks)
+        .sum()
+}
+
 /// CPU seconds of the process `root`, its live descendants and every child that they have
-/// waited for, except the processes whose name contains `skip` and what is below them.
+/// waited for, except the processes whose name contains `skip` and what is below them, and the
+/// live threads whose name contains `skip`.
 pub(crate) fn tree_cpu(root: u32, skip: Option<&str>) -> f64 {
     let (mut total, mut stack) = (0u64, vec![root]);
     while let Some(pid) = stack.pop() {
@@ -55,6 +76,9 @@ pub(crate) fn tree_cpu(root: u32, skip: Option<&str>) -> f64 {
             continue;
         }
         total += s.ticks;
+        if let Some(k) = skip {
+            total = total.saturating_sub(skipped_ticks(pid, k));
+        }
         stack.extend(children(pid));
     }
     total as f64 / TICKS
@@ -79,6 +103,31 @@ mod tests {
                 .expect("parsed");
         assert_eq!(s.comm, "a) b (c");
         assert_eq!(s.ticks, 300 + 40 + 5 + 6);
+    }
+
+    #[test]
+    fn a_thread_with_the_name_is_left_out_and_the_others_are_not() {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let spin = |name: &str| {
+            let stop = stop.clone();
+            std::thread::Builder::new()
+                .name(name.to_owned())
+                .spawn(move || {
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        std::hint::spin_loop();
+                    }
+                })
+                .expect("thread")
+        };
+        let (skipped, counted) = (spin("skip-me"), spin("count-me"));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let me = std::process::id();
+        let (all, left) = (tree_cpu(me, None), tree_cpu(me, Some("skip-me")));
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        skipped.join().expect("join");
+        counted.join().expect("join");
+        assert!(all - left > 0.3, "{all} {left}");
+        assert!(left > 0.3, "{left}");
     }
 
     #[test]

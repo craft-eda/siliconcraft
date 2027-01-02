@@ -19,6 +19,7 @@ mod limits;
 mod normalize;
 mod ops;
 mod planted;
+mod proof;
 mod rules;
 mod script;
 mod sls;

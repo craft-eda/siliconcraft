@@ -34,7 +34,7 @@
 //! - [`mod@solve`]: the whole procedure, with [`Options`], [`Answer`] and the codes `SBV0003` and
 //!   `SBV0004`.
 //! - [`limits`]: the limits of the counts, in [`Options::caps`].
-//! - [`cadical`]: `CaDiCaL` as a process behind `sc_sat::SatSolver`, with a checked LRAT proof.
+//! - [`cadical`]: `CaDiCaL` as a process behind `sc_sat::SatSolver`, with an LRAT proof checked by `sc-lrat`.
 //!
 //! The steps inside are not part of the interface (they are hidden in the documentation and
 //! used by the tests and the benchmark): `build` (rewriting), `normalize` and `simplify`,
