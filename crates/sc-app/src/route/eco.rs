@@ -171,6 +171,19 @@ fn metal_of(
         let ext_ok = [d.segs.ext_a.get(r), d.segs.ext_b.get(r)]
             .iter()
             .all(|e| e.is_none_or(|e| e == half));
+        let id = *d.segs.layer.get(r);
+        let wider = libs.wire_width(id, a.y == b.y);
+        if straight && !width_ok && *d.segs.width.get(r) == wider {
+            return Err(format!(
+                "a wire from ({}, {}) to ({}, {}) against the direction of layer `{}`, with the width {wider} that the technology has for such wires; the router makes none there and would take it as {} wide",
+                a.x,
+                a.y,
+                b.x,
+                b.y,
+                libs.layers()[lib].name,
+                layer.width
+            ));
+        }
         if !straight || !width_ok || !ext_ok {
             return Err(format!(
                 "a wire from ({}, {}) to ({}, {}) that is not a straight path of the width of its layer",

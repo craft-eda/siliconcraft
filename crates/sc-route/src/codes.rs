@@ -342,7 +342,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: ECO_BAD_WIRING,
         summary: "wiring that ECO routing cannot read",
-        explanation: "A regular wire or via of a net is not metal the detailed router makes: a wire that is not straight along the tracks, one whose width is not the width of its layer, one on a layer outside the routing layers of the global route, or a via that is none of the vias of the technology. `route.eco` keeps the metal of the nets that did not change shape by shape and cannot keep what it cannot read. The message gives the count and the first net. Route the net again with `route.detailed`, or remove its wiring. Severity: error.",
+        explanation: "A regular wire or via of a net is not metal the detailed router makes: a wire that is not straight along the tracks, one whose width is not the width of its layer (also the wider one that a technology has for wires against the direction, which the router does not make), one on a layer outside the routing layers of the global route, or a via that is none of the vias of the technology. `route.eco` keeps the metal of the nets that did not change shape by shape and cannot keep what it cannot read. The message gives the count and the first net. Route the net again with `route.detailed`, or remove its wiring. Severity: error.",
     },
     CodeInfo {
         code: ECO_SUMMARY,

@@ -10,11 +10,15 @@ use sc_core::id::{PinId, SegId};
 use sc_db::RouteKind;
 use serde_json::{Value, json};
 
-use crate::timing_driven::{new_ctx, run, sclib, standard};
+use crate::timing_driven::{new_ctx, run, sclib, standard, wider_sclib};
 
 type Wiring = BTreeSet<String>;
 
 fn routed() -> sc_kernel::Ctx {
+    routed_with(sclib(&standard()))
+}
+
+fn routed_with(lib: &str) -> sc_kernel::Ctx {
     let reg = standard();
     let mut ctx = new_ctx();
     for d in sc_route::RouteEstimateKnobs::defs()
@@ -34,7 +38,7 @@ fn routed() -> sc_kernel::Ctx {
         &reg,
         "lib.load",
         &mut ctx,
-        json!({"corner": "tt", "sclib": [sclib(&reg)]}),
+        json!({"corner": "tt", "sclib": [lib]}),
     )
     .unwrap();
     let def =
@@ -252,6 +256,42 @@ fn the_eco_is_the_same_at_one_and_eight_threads() {
         .unwrap()
     };
     assert_eq!(at(1), at(8));
+}
+
+/// Breaks when a wire against the direction of its layer, with the width that the technology has for it, is refused for
+/// another reason, or is taken as a narrower one.
+#[test]
+fn a_wider_wire_against_the_direction_is_refused_with_the_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = standard();
+    let mut ctx = routed_with(&wider_sclib(&reg, dir.path(), &["met2"]));
+    let wire = {
+        let snap = ctx.db.snapshot();
+        let d = &snap.design;
+        let libs = d.libs.as_ref().unwrap();
+        let met2 = libs.layers().iter().position(|l| l.name == "met2").unwrap();
+        let mut wire = (0..d.segs.len())
+            .filter(|&r| *d.segs.alive.get(r) && *d.segs.kind.get(r) == RouteKind::Regular)
+            .map(|r| d.segs.row(SegId::new(r)))
+            .find(|s| s.layer.index() == met2)
+            .unwrap();
+        assert_eq!(wire.a.x, wire.b.x, "met2 is vertical");
+        wire.b = wire.a;
+        wire.b.x += 1_000;
+        wire.width = libs.wire_width(wire.layer, true);
+        assert_eq!(wire.width, libs.layers()[met2].width + 100);
+        wire
+    };
+    commit(&mut ctx, |t| {
+        t.add_seg(wire).unwrap();
+    });
+    let e = run(&reg, "route.eco", &mut ctx, json!({})).unwrap_err();
+    assert_eq!(e.code().as_str(), "RTE0061");
+    assert!(
+        e.message.contains("against the direction of layer `met2`"),
+        "{}",
+        e.message
+    );
 }
 
 #[test]
