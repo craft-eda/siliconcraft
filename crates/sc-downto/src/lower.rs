@@ -35,6 +35,7 @@ use downto::design::{Design, SourceSpan};
 use downto::word::WordUnit;
 use sc_api::diag::{Diagnostic, Location};
 use sc_core::copy_name::module_names;
+use sc_frontend::cells::several_libraries;
 use sc_word::{WModuleId, WordIr};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -147,7 +148,8 @@ fn roles(design: &Design, boxes: &Boxes<'_>) -> (Vec<Role>, Vec<(String, String)
             continue;
         }
         let du = &design.units[i];
-        if boxes.has(du.unit.entity.as_str()) {
+        let (library, entity) = (du.unit.library.as_str(), du.unit.entity.as_str());
+        if boxes.entry_of(library, entity).is_some() {
             roles[i] = Role::Cell;
             continue;
         }
@@ -165,6 +167,33 @@ fn roles(design: &Design, boxes: &Boxes<'_>) -> (Vec<Role>, Vec<(String, String)
         roles[i] = Role::Module(name);
     }
     (roles, links)
+}
+
+/// Reports each entry of the black boxes without a library whose entities are of several. They
+/// stand for no cell then.
+fn check_libraries<'a>(build: &mut Build<'a>, design: &'a Design, roles: &mut [Role]) {
+    let mut named: BTreeMap<&str, BTreeMap<&str, Vec<usize>>> = BTreeMap::new();
+    for (i, du) in design.units.iter().enumerate() {
+        let (library, entity) = (du.unit.library.as_str(), du.unit.entity.as_str());
+        if matches!(roles[i], Role::Cell)
+            && let Some((entry, false)) = build.boxes.entry_of(library, entity)
+        {
+            let of = named.entry(entry).or_default().entry(library);
+            of.or_default().push(i);
+        }
+    }
+    for (entry, libraries) in named.into_iter().filter(|(_, of)| of.len() > 1) {
+        let places = libraries.iter().filter_map(|(library, units)| {
+            let du = &design.units[*units.first()?];
+            let at = build.log.place(du.span(du.unit.entity_span))?;
+            Some((*library, cells::location(at)))
+        });
+        let error = several_libraries(entry, &places.collect::<Vec<_>>());
+        build.boxes.errors.push(error);
+        for i in libraries.into_values().flatten() {
+            roles[i] = Role::Unused;
+        }
+    }
 }
 
 /// Puts diagnostics in the order of the sources, each once: a unit can have several modules.
@@ -190,7 +219,7 @@ pub(crate) fn lower(
     library: Library<'_>,
 ) -> Result<Lowered, (Failure, Vec<Diagnostic>)> {
     let mut boxes = Boxes::new(library);
-    let (roles, parameter_sets) = roles(design, &boxes);
+    let (mut roles, parameter_sets) = roles(design, &boxes);
     boxes.modules(roles.iter().filter_map(|role| match role {
         Role::Module(name) => Some(name.as_str()),
         _ => None,
@@ -212,6 +241,7 @@ pub(crate) fn lower(
         units: Vec::with_capacity(design.units.len()),
         enables: BTreeMap::new(),
     };
+    check_libraries(&mut build, design, &mut roles);
     for (i, ((du, word), role)) in design.units.iter().zip(units).zip(&roles).enumerate() {
         let is_top = design.top.is_some_and(|top| top.index() == i);
         let made = match role {

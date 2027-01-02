@@ -39,6 +39,8 @@ pub(super) struct Boxes<'a> {
 
 /// What stands for a cell: a component or an entity.
 pub(super) struct Standin<'s, 'a> {
+    /// The library of an entity. A component has none.
+    pub(super) library: Option<&'s str>,
     pub(super) name: &'s str,
     /// The generics with their values as text.
     pub(super) generics: Vec<(String, String)>,
@@ -71,9 +73,13 @@ impl<'a> Boxes<'a> {
         spelled(name, all)
     }
 
-    /// Whether an entry of the black boxes names the entity `name`.
-    pub(super) fn has(&self, name: &str) -> bool {
-        self.entry(name).is_some()
+    /// The name of the entries for the entity `name` of `library`, and whether it has the library.
+    pub(super) fn entry_of(&self, library: &str, name: &str) -> Option<(&'a str, bool)> {
+        let all = self.library.black_boxes.iter().map(|b| b.module.as_str());
+        let (name, is_extended) = plain(name);
+        let whole = (format!("{}.{name}", plain(library).0), is_extended);
+        let whole = only(&whole, all.clone()).map(|entry| (entry, true));
+        whole.or_else(|| Some((only(&(name, is_extended), all)?, false)))
     }
 
     pub(super) fn is_cell(&self, name: &str) -> bool {
@@ -138,12 +144,19 @@ fn plain(name: &str) -> (String, bool) {
 /// The one of `all` that the name `name` of VHDL stands for: the equal one, or else the only one
 /// that is equal without case.
 fn spelled<'n>(name: &str, all: impl Iterator<Item = &'n str> + Clone) -> Option<&'n str> {
-    let (name, is_extended) = plain(name);
+    only(&plain(name), all)
+}
+
+/// [`spelled`] for what [`plain`] gives for the name.
+fn only<'n>(
+    (name, is_extended): &(String, bool),
+    all: impl Iterator<Item = &'n str> + Clone,
+) -> Option<&'n str> {
     if let Some(same) = all.clone().find(|n| *n == name) {
         return Some(same);
     }
     let mut found = None;
-    for other in all.filter(|n| !is_extended && n.eq_ignore_ascii_case(&name)) {
+    for other in all.filter(|n| !is_extended && n.eq_ignore_ascii_case(name)) {
         if *found.get_or_insert(other) != other {
             return None;
         }
@@ -180,7 +193,13 @@ pub(super) fn location(at: Place<'_>) -> Location {
 impl<'a> Build<'a> {
     /// The library module of the cell that `of` stands for.
     pub(super) fn cell(&mut self, of: Standin<'_, 'a>) -> R<Interface> {
-        let entry = self.boxes.entry(of.name);
+        let entry = match of.library {
+            Some(library) => self
+                .boxes
+                .entry_of(library, of.name)
+                .map(|(entry, _)| entry),
+            None => self.boxes.entry(of.name),
+        };
         let module = entry.map_or_else(|| plain(of.name).0, str::to_owned);
         let at = location(of.at);
         let entries = self.boxes.library.black_boxes.iter();
@@ -316,6 +335,7 @@ impl<'a> Build<'a> {
             return Err(Stop);
         }
         self.cell(Standin {
+            library: Some(unit.library.as_str()),
             name: unit.entity.as_str(),
             generics,
             ports,

@@ -396,6 +396,8 @@ pub const VHDL_METAVALUE: Code = Code::note("RTL0457");
 pub const VHDL_DIVISION: Code = Code::note("RTL0458");
 /// Regions of VHDL sources between comment directives are skipped.
 pub const VHDL_REGIONS_SKIPPED: Code = Code::note("RTL0459");
+/// An entry of the black boxes names an entity that several VHDL libraries have.
+pub const VHDL_BLACK_BOX_LIBRARY: Code = Code::error("RTL0465");
 
 /// Every code of this crate, each with a summary and an explanation that ends with its
 /// severity.
@@ -1483,6 +1485,11 @@ pub const CODES: &[CodeInfo] = &[
         summary: "regions of VHDL sources skipped",
         explanation: "The knob `frontend.translate_off` is on, so the text of VHDL sources between a comment `-- synthesis translate_off` and the next `-- synthesis translate_on` is not read. The first word of a directive is `synthesis`, `synopsys` or `pragma`, and the second one is `translate_off` or `synthesis_off`, in any case; the directive that ends a region has the same words with `_on`. The message counts the regions. A directive without its other half is an error (`RTL0451`). Switch the knob off to have each region refused. Severity: note.",
     },
+    CodeInfo {
+        code: VHDL_BLACK_BOX_LIBRARY,
+        summary: "black-box entry names entities of several VHDL libraries",
+        explanation: "An entry of `black_boxes` names an entity without its library, and the design has entities of this name from several libraries. They are different entities, and an entry stands for one of them. The locations are the entities, and the message names their libraries. Name the entity in the entry as `library.entity`. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -1699,6 +1706,7 @@ mod tests {
             (VHDL_METAVALUE, "note"),
             (VHDL_DIVISION, "note"),
             (VHDL_REGIONS_SKIPPED, "note"),
+            (VHDL_BLACK_BOX_LIBRARY, "error"),
         ];
         for (code, sev) in want {
             let info = CODES

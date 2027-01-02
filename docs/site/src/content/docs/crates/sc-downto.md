@@ -155,9 +155,10 @@ Two things stand for a library cell, by the rules and the code of the other read
 | In the design | Cell |
 | --- | --- |
 | Component without a design entity | The cell of the entry of `black_boxes` that has the values of its generics, or the cell of its name when it has no generics and no entry |
-| Entity that an entry of `black_boxes` names | The cell of the entry. What is in the entity is not lowered |
+| Entity that an entry of `black_boxes` names | The cell of the entry, whose name is `entity` or `library.entity`. What is in the entity is not lowered |
 
 - A name is first looked for as `downto` gives it, and then without case when one name fits. So it is for cells, entries, generics and pins. The case of an extended identifier counts. Each entry has its own case of the names of generics; an entry that fits with equal names comes before one that fits without case.
+- An entry without a library stands for the entities of one library. When the design has entities of its name from several, and no entry with the library names them, it is an error with the place of each.
 - A generic has its value as the text of a literal: `8`, `true`, `1.5`, `"0101"`, and a physical value as the number of its primary unit, such as `1000000 fs`.
 - A port is the pin of its name, or the pins `p[0]` to `p[n]`; it has the type of one bit or of an array of bits. A null array has no pin.
 - A component with generics and without an entry is refused, since a cell has none. So is one that has the name of a module of the design.

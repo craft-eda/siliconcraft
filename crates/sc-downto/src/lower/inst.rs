@@ -293,6 +293,7 @@ impl<'a> Linker<'_, 'a> {
                     });
                 }
                 let interface = self.build.cell(Standin {
+                    library: None,
                     name: name.as_str(),
                     generics: generics?,
                     ports: formals?,

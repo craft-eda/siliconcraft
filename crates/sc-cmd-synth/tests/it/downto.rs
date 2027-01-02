@@ -659,6 +659,10 @@ fn the_parameters_of_the_command_are_checked() {
             json!({"top": ["reg"], "black_boxes": [{"module": "1", "cell": "X"}]}),
             "RTL0011",
         ),
+        (
+            json!({"top": ["reg"], "black_boxes": [{"module": "a.b.c", "cell": "X"}]}),
+            "RTL0011",
+        ),
     ] {
         assert_eq!(refused(&mut c, params)[0].0, code);
     }
@@ -980,6 +984,70 @@ end architecture;
             no_cell("lone", "a.vhd: x"),
         ]
     );
+}
+
+/// An entry of the black boxes names its entity as the top does: without a library when one library
+/// has it.
+#[test]
+fn an_entry_of_the_black_boxes_names_one_entity() {
+    let buffer = "entity delay is
+  port (A : in bit; X : out bit);
+end entity;
+architecture rtl of delay is
+begin
+  X <= A;
+end architecture;
+";
+    let text = "library one, two;
+entity t is
+  port (a : in bit; y, z : out bit);
+end entity;
+architecture rtl of t is
+begin
+  u : entity one.delay port map (a, y);
+  v : entity two.delay port map (A => a, X => z);
+end architecture;
+";
+    let of = |two: &str| {
+        let mut c = with(&[
+            ("two", "two.vhd", two),
+            ("one", "one.vhd", buffer),
+            ("work", "t.vhd", text),
+        ]);
+        add_cells(&mut c);
+        c
+    };
+    let cell = "sky130_fd_sc_hd__buf_2";
+    let boxes = |names: &[&str]| {
+        let all = names.iter().map(|n| json!({"module": n, "cell": cell}));
+        json!({"top": ["t"], "black_boxes": all.collect::<Vec<_>>()})
+    };
+    let message = "black-box entry `delay` names an entity of several libraries: one, two; name it \
+                   as `library.entity`";
+    // Two entities with other ports cannot be one cell, which is no error beside that of the entry.
+    let ports = "port (A : in bit; X : out bit);";
+    let other = buffer.replace(ports, "port (X : out bit; A : in bit);");
+    assert_eq!(
+        refused(&mut of(&other), boxes(&["delay"])),
+        [said(
+            "RTL0465",
+            message,
+            &["one.vhd: delay", "two.vhd: delay"]
+        )]
+    );
+    let mut c = of(buffer);
+    for (names, modules, cells) in [
+        (&["Two.Delay"][..], 3, 1),
+        (&["one.delay", "two.delay"], 2, 2),
+        // The entry with the library is the one of its entity, and the other one is clear then.
+        (&["delay", "one.delay"], 2, 2),
+    ] {
+        let out = run(&mut c, boxes(names)).unwrap();
+        assert_eq!(out.modules, modules, "{names:?}");
+        let found = word(&c).matches(&format!("inst \"{cell}\"")).count();
+        assert_eq!(found, cells, "{names:?}");
+        assert_eq!(shown_codes(&mut c), [""; 0], "{names:?}");
+    }
 }
 
 /// The name of a top can be an extended identifier, and a dot in it is no end of a library.
