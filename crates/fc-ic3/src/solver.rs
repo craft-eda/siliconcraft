@@ -32,6 +32,7 @@ use sc_sat::{Budget, Lit, Model, SatResult, SatSolver, Var};
 
 use crate::config::{Config, Fault, Limits};
 use crate::ctx::Ctx;
+use crate::litvec::dedup_in_order;
 
 /// Why a run stops before it knows.
 #[derive(Debug)]
@@ -288,12 +289,8 @@ impl<S: SatSolver> FrameSolver<S> {
                 .chain(temps.iter().flatten())
                 .map(|l| l.var()),
         );
-        let mut full: Vec<Lit> = Vec::with_capacity(assumps.len() + 1);
-        for &a in assumps {
-            if !full.contains(&a) {
-                full.push(a);
-            }
-        }
+        let mut full = dedup_in_order(assumps);
+        full.reserve(1);
         self.assump.clone_from(&full);
         let act = if temps.is_empty() {
             None
