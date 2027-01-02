@@ -56,15 +56,6 @@ impl Dim {
         }
     }
 
-    /// `1 to len`.
-    pub(crate) fn up(len: u32) -> Self {
-        Self {
-            left: 1,
-            right: i32::try_from(len).unwrap_or(i32::MAX),
-            len,
-        }
-    }
-
     pub(crate) fn of(range: &Range) -> Result<Self, String> {
         use downto::design::Direction::{Downto, To};
         let bound = |b| i32::try_from(b).map_err(|_| format!("index bound {b} above 32 bits"));
