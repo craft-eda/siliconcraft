@@ -35,6 +35,8 @@ Layer 3, see `xtask/layers.toml`. The IC3 / PDR engine for the safety properties
 - `witness` makes the system of a certificate for certifaiger, as rIC3 does; the tests check it with the oracle. `examples/compare.rs` (rIC3 on one model) and `examples/certificates.rs` (certifaiger on the proofs of many systems) are for hand use; CI does not run them.
 - The frames of the lemmas are delta frames. Frame 0 holds only the cubes that the initial values exclude, and no solver above 0 has a clause of it.
 
+- Faults of the options: `InnNextIsCurrent`, `InnInitFlipped`, `PredPropNoBase`, `PredPropBadLemmasIgnored`, `PredPropSecondCycleFree`, `LocalAbsTrustsCex`, `LocalAbsAssumesNothing`, `LocalAbsNoRefine`. `WrongGate` and `ExhaustedIsUnsat` also run with each option on (`tests/it/option_faults.rs`); `tests/it/big.rs` runs systems of more than 100 registers with each option.
+
 ## Recurring mistakes
 
 - Do not copy from rIC3 anything but commit 2c23284, and not the parts listed above. The Nix store copy of rIC3 is older and GPL.
